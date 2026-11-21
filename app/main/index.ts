@@ -1,3 +1,4 @@
+import { pathToFileURL } from "node:url";
 import {powerMonitor} from "electron";
 import { translateAppText } from "../shared/i18n/app-messages";
 import { projectWindowRoute } from "../shared/project-window";
@@ -72,6 +73,7 @@ import { armSessionDirReady, primeSessionManagerClass } from "./services/pi-sess
 import { cleanupOrphanCaches, cleanupTempCaches } from "./services/session-cache";
 import { listOpenProjectIds, waitForProjectWindow, watchProjectWindow } from "./services/window-manager";
 import { setDesktopSessions, removeDesktopSessions } from "./services/session-visibility";
+import { registerMintBot } from "./services/mintbot-service";
 import { SessionCoordinator } from "./services/session-coordinator";
 import { RemoteCommandRouter } from "./services/remote-command-router";
 import { RemoteTerminalService } from "./services/remote-terminal-service";
@@ -245,6 +247,9 @@ export async function createWindow(hash?: string, isMain = false): Promise<Brows
     const { autoClean } = require("./services/upload-cache");
     autoClean();
     registerIpcHandlers({ mainWindow: window, ...sharedServices });
+    const mintBotUrl = isDev ? "http://localhost:5173/#/mintbot"
+      : pathToFileURL(path.join(__dirname, "..", "..", "renderer", "dist", "index.html")).href + "#/mintbot";
+    registerMintBot(store, coordinator, projectService, agentService, mintBotUrl, path.join(__dirname, "..", "..", "preload", "dist", "preload.cjs"));
     // 手机浏览器访问：装配静态服务控制器并按磁盘开关启停（默认关闭）。
     // 放在 registerIpcHandlers 之后，确保 firewall-hint 等事件监听已就位再启动服务。
     mobileWebController.configure({

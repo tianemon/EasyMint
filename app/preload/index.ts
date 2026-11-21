@@ -1,3 +1,4 @@
+import type { MintBotApi } from "../shared/mintbot";
 import type { UiLanguageState } from "../shared/i18n/locale";
 import type { ConversationConfig, MainChatProfile, CollaborationMode } from "../shared/collaboration";
 import { contextBridge, ipcRenderer } from "electron";
@@ -13,7 +14,27 @@ interface MobileWebStatusShape {
   bridgeReady: boolean;
 }
 
+const mintBot: MintBotApi = {
+  profile: () => ipcRenderer.invoke("mintbot:profile"),
+  saveProfile: (name, web) => ipcRenderer.invoke("mintbot:save-profile", { name, web }),
+  chooseAvatar: () => ipcRenderer.invoke("mintbot:choose-avatar"),
+  resetAvatar: () => ipcRenderer.invoke("mintbot:reset-avatar"),
+  open: sessionId => ipcRenderer.invoke("mintbot:open", sessionId),
+  view: () => ipcRenderer.invoke("mintbot:view"),
+  send: (text, destination) => ipcRenderer.invoke("mintbot:send", { text, destination }),
+  onDraft: listener => {
+    const receive = (_event: Electron.IpcRendererEvent, draft: string) => listener(draft);
+    ipcRenderer.on("mintbot:draft", receive);
+    return () => ipcRenderer.removeListener("mintbot:draft", receive);
+  },
+  onChange: listener => {
+    ipcRenderer.on("mintbot:changed", listener);
+    return () => ipcRenderer.removeListener("mintbot:changed", listener);
+  },
+};
+
 contextBridge.exposeInMainWorld("electronAPI", {
+  mintBot,
   platform: process.platform,
   window: {
     openProject: (projectId: string, sessionId?: string, init?: boolean) => ipcRenderer.invoke("window:open-project", { projectId, sessionId, init }),

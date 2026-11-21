@@ -218,6 +218,7 @@ interface MobileWebStatus {
 }
 
 interface ElectronAPI {
+  mintBot: import("../shared/mintbot").MintBotApi;
   memory: import("../shared/memory").MemoryApi;
   platform: string;
   piExtension: {

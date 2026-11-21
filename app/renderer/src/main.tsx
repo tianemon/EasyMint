@@ -3,6 +3,7 @@ import { useSettingsStore } from "./stores/settings-store";
 import React from "react";
 import ReactDOM from "react-dom/client";
 import { App } from "./App";
+import { MintBotWindow } from "./components/MintBot";
 import { initTheme } from "./stores/theme-store";
 import "./index.css";
 
@@ -33,9 +34,10 @@ async function mount(): Promise<void> {
   } catch (error) {
     console.error("[i18n] Failed to load UI language; using Chinese", error);
   }
+  const Screen = window.location.hash === "#/mintbot" ? MintBotWindow : App;
   ReactDOM.createRoot(document.getElementById("root")!).render(
     <React.StrictMode>
-      <App />
+      <Screen />
     </React.StrictMode>
   );
 }

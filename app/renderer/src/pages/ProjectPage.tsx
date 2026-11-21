@@ -1,3 +1,4 @@
+import { MintBotLauncher } from "../components/MintBot";
 import { DialogCloseButton } from "../components/ui/DialogCloseButton";
 import { appText,uiText, useUiLocale } from "../lib/i18n";
 import React, { useState, useEffect, useCallback, useRef } from "react";
@@ -502,6 +503,7 @@ export function ProjectPage(): JSX.Element {
           )}
         </div>
         </>}
+        <MintBotLauncher sessionId={tabs.find(tab => tab.id === activeTabId && tab.type === "chat")?.sessionId} />
       </main>
 
       <SettingsDialog open={showSettings} onClose={() => { setShowSettings(false); setEnvironmentTarget(undefined); setSettingsTab(undefined); }} initialTab={settingsTab} environmentTarget={environmentTarget} projectPath={projectPath} />
