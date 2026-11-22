@@ -40,7 +40,11 @@ vi.mock("./pi-extension-ui", () => ({ bindPiExtensionWindow: vi.fn() }));
 vi.mock("./window-manager", () => ({ getWindowProjectId: () => "project-a" }));
 vi.mock("./session-service", () => ({ getSessionInfo: async () => ({}), getSessionMessages: (...args: unknown[]) => fixture.history(...args) }));
 vi.mock("./pi-sdk", () => ({
-  createAgentSession: (options: unknown) => fixture.create(options),
+  createAgentSession: async (options: unknown) => {
+    const result = await fixture.create(options);
+    result.session.bindExtensions ??= async () => {};
+    return result;
+  },
   getDefineToolFn: async () => (tool: ToolDefinition) => tool,
   getSessionManagerClass: async () => ({ open: fixture.open, create: () => ({ setSessionFile: vi.fn() }) }),
   getSettingsManagerClass: async () => ({ inMemory: vi.fn() }),
@@ -114,7 +118,7 @@ it("isolates background research and delivers explicitly addressed project work"
   expect(toolsSeen[0]).toContain("send_to_window_session");
   expect(toolsSeen[0]).not.toContain("web_search");
   await vi.waitFor(() => {
-    expect(toolsSeen[1]).toEqual(["web_search"]);
+    expect(toolsSeen[1]).toEqual(["web_search", "report_to_parent"]);
     const records = JSON.parse(readFileSync(path.join(fixture.directory, "mintbot", "tasks.json"), "utf8"));
     expect(records[0]).toMatchObject({ kind: "research", state: "result", result: "Finished" });
   });
@@ -136,6 +140,7 @@ it("recovers a completed legacy journal before marking missing executions interr
     if (file.includes(corrupt)) throw new Error("Invalid journal");
     return { getBranch: () => [{ type: "message", message: { role: "assistant", stopReason: "stop", content: "Saved result" } }] };
   });
+  await call("refresh-tasks");
   const rows = await call("tasks");
   expect(rows).toEqual(expect.arrayContaining([
     expect.objectContaining({ id, state: "result", revision: 1, runId: id }),
@@ -156,12 +161,14 @@ it("waits for SDK retries and skips compression notices without consuming the ne
   ];
   fixture.history.mockResolvedValue(history);
   busy.mockReturnValue({ busy: true });
+  await call("refresh-tasks");
   expect(await call("tasks")).toMatchObject([{ state: "running" }]);
   fixture.history.mockResolvedValue([...history,
     { type: "assistant", message: { stopReason: "stop", content: "Correct result" } },
     { type: "user", message: { content: "Different job" } },
     { type: "assistant", message: { stopReason: "stop", content: "Unrelated result" } },
   ]);
+  await call("refresh-tasks");
   expect(await call("task-runs", id)).toMatchObject([{ state: "result", result: "Correct result" }]);
 });
 
@@ -209,6 +216,7 @@ it("honours a persisted stop after process exit and ignores inherited results wi
     { type: "message", message: { role: "assistant", content: "Parent reply", stopReason: "stop" } },
     { type: "custom", customType: "mintbot-run", data: child },
   ] });
+  await call("refresh-tasks");
   expect(await call("task-runs", id)).toMatchObject([
     { runId: child, state: "interrupted" }, { runId: id, state: "stopped" },
   ]);
@@ -297,6 +305,7 @@ it("recovers just the requested turn of a reused agent and returns only final te
     ? [answer("process", "toolUse"), answer("partial", "aborted"), answer("conclusion")]
     : [{ type: "custom", customType: "mintbot-run", data: id }, answer("first result"),
        { type: "custom", customType: "mintbot-run", data: next }, answer("different task")] }));
+  await call("refresh-tasks");
   expect(await call("task-runs", id)).toMatchObject([{ result: "first result" }]);
   expect(await call("view")).toMatchObject({ messages: [{ role: "assistant", text: "conclusion" }] });
 });
@@ -375,4 +384,30 @@ it("honours a fresh-session request even if the model proposes a former research
   const records = JSON.parse(readFileSync(taskFile(), "utf8"));
   expect(records.slice(2)).toHaveLength(2);
   for (const row of records.slice(2)) expect(Object.values(prior)).not.toContain(row.agentId);
+});
+
+it("keeps task panel reads pure and returns minimal views rather than host execution records", async () => {
+  const id = randomUUID();
+  const stored = JSON.stringify([{ id, runId: id, revision: 1, kind: "research", state: "running",
+    title: "Example", instruction: "specific instruction", agentId: randomUUID(), requestId: "private-request" }]);
+  writeFileSync(taskFile(), stored);
+  const list = await call("tasks") as Record<string, unknown>[];
+  const details = await call("task-runs", id) as Record<string, unknown>[];
+  expect(readFileSync(taskFile(), "utf8")).toBe(stored);
+  for (const row of [...list, ...details]) {
+    expect(row).not.toHaveProperty("agentId");
+    expect(row).not.toHaveProperty("requestId");
+  }
+  expect(details[0].state).toBe("running");
+  await call("refresh-tasks");
+  expect(await call("task-runs", id)).toMatchObject([{ state: "interrupted" }]);
+});
+
+it("recovers the host terminal receipt if the process exited before Pi appended the final JSONL entry", async () => {
+  const id = randomUUID();
+  writeFileSync(taskFile(), JSON.stringify([{ id, kind: "research", state: "running", title: "T", instruction: "A",
+    intakeClosed: true, events: [{ key: "terminal", kind: "final", version: 1, text: "Host-saved result" }] }]));
+  await call("refresh-tasks");
+  expect(await call("task-runs", id)).toMatchObject([{ state: "result", result: "Host-saved result" }]);
+  expect(fixture.create).not.toHaveBeenCalled();
 });

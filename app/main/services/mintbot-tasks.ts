@@ -1,4 +1,3 @@
-import { existsSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import type { MintBotTaskRun, MintBotTaskSummary } from "../../shared/mintbot";
 import type { AgentSession } from "./pi-sdk";
 
@@ -16,29 +15,6 @@ export function latestTaskRuns(runs: MintBotTaskRun[]): MintBotTaskRun[] {
 export function taskSummary(run: MintBotTaskRun): MintBotTaskSummary {
   const { id, runId, revision, kind, title, instruction, state, projectId, projectName, sessionId, agentId } = run;
   return { id, runId, revision, kind, title, instruction, state, projectId, projectName, sessionId, agentId };
-}
-
-export class MintBotTaskStore {
-  constructor(private file: string, private changed: () => void) {}
-
-  all(): MintBotTaskRun[] {
-    if (!existsSync(this.file)) return [];
-    const rows: MintBotTaskRun[] = JSON.parse(readFileSync(this.file, "utf8"));
-    return rows.map(row => ({
-      ...row, kind: row.kind ?? "session", runId: row.runId ?? row.id, revision: row.revision ?? 1,
-    }));
-  }
-
-  save(run: MintBotTaskRun): void {
-    const rows = this.all();
-    const index = rows.findIndex(row => row.runId === run.runId);
-    if (index < 0) rows.push(run);
-    else rows[index] = run;
-    const temporary = this.file + ".tmp";
-    writeFileSync(temporary, JSON.stringify(rows), { mode: 0o600 });
-    renameSync(temporary, this.file);
-    this.changed();
-  }
 }
 
 export function messageText(content: unknown): string {

@@ -1,0 +1,80 @@
+import { randomUUID } from "node:crypto";
+import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
+import type { AgentSession, ToolDefinition } from "./pi-sdk";
+import { type MintBotHandoff, type RequestScope } from "./mintbot-handoff";
+import { messageText } from "./mintbot-tasks";
+
+/** One capability per execution. No child-supplied task, recipient, version or filesystem path. */
+export class ResearchInbox {
+  private prepared?: { scope: RequestScope; marker: string };
+  private attempt?: { id: string; scope: RequestScope };
+  private basis = 1;
+  private session?: AgentSession;
+  private network = new AbortController();
+  constructor(private handoff: MintBotHandoff, private runId: string) {}
+
+  get requestVersion() { return this.basis; }
+
+  attach(session: AgentSession) {
+    this.session = session;
+    if (!this.handoff.scope(this.runId).web) session.setActiveToolsByName(["report_to_parent"]);
+  }
+
+  restrict() {
+    this.network.abort();
+    this.network = new AbortController();
+    if (!this.handoff.scope(this.runId).web) this.session?.setActiveToolsByName(["report_to_parent"]);
+  }
+
+  extension = (pi: ExtensionAPI) => {
+    pi.on("context", event => {
+      const scope = this.handoff.scope(this.runId);
+      const marker = `mintbot-input-${randomUUID()}`;
+      this.attempt = undefined;
+      this.basis = scope.entries.length ? 0 : 1;
+      this.prepared = { scope, marker };
+      if (!scope.entries.length) return;
+      const content = marker + "\n本次执行的用户追加（按先后顺序）。范围变更自标注版本起生效。\n"
+        + JSON.stringify(scope.entries.map(({ version, text, kind }) => ({ version, text, kind })));
+      return { messages: [...event.messages, { role: "custom" as const, customType: "mintbot-inbox", content,
+        display: false, timestamp: Date.now() }] };
+    });
+    pi.on("before_provider_request", event => {
+      const snapshot = this.prepared;
+      this.attempt = undefined;
+      this.basis = snapshot && !snapshot.scope.entries.length ? 1 : 0;
+      if (!snapshot || (snapshot.scope.entries.length && !JSON.stringify(event.payload)?.includes(snapshot.marker))) return;
+      this.attempt = { id: randomUUID(), scope: snapshot.scope };
+      this.handoff.receipt(this.runId, this.attempt.id, snapshot.scope, false);
+    });
+    pi.on("after_provider_response", event => {
+      if (this.attempt && event.status >= 200 && event.status < 300) {
+        this.basis = this.attempt.scope.version;
+        this.handoff.receipt(this.runId, this.attempt.id, this.attempt.scope, true);
+      }
+    });
+    pi.on("message_end", event => {
+      const message = event.message;
+      if (message.role === "assistant" && message.stopReason === "stop") {
+        const text = messageText(message.content).trim();
+        if (text) this.handoff.report(this.runId, this.basis, "terminal", "final", text, this.attempt?.id);
+      }
+    });
+  };
+
+  tools(web: ToolDefinition[], reportTool: ToolDefinition): ToolDefinition[] {
+    return [...web.map(tool => ({ ...tool, execute: async (...args: Parameters<typeof tool.execute>) => {
+      const scope = this.handoff.scope(this.runId);
+      if (!scope.web || scope.entries.some(e => e.kind === "scope" && e.version > this.basis)) throw new Error("范围已更新，请按当前范围重新判断。");
+      const signal = this.network.signal;
+      args[2] = args[2] ? AbortSignal.any([args[2], signal]) : signal;
+      const result = await tool.execute(...args);
+      signal.throwIfAborted();
+      return result;
+    } })), reportTool];
+  }
+
+  report(key: string, kind: "finding" | "decision", text: string) {
+    this.handoff.report(this.runId, this.basis, "tool:" + key, kind, text, this.attempt?.id);
+  }
+}

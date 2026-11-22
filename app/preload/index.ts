@@ -23,6 +23,7 @@ const mintBot: MintBotApi = {
   view: historyLimit => ipcRenderer.invoke("mintbot:view", historyLimit),
   send: (text, requestId, source) => ipcRenderer.invoke("mintbot:send", { text, requestId, source }),
   stopReply: turnId => ipcRenderer.invoke("mintbot:stop-reply", turnId),
+  refreshTasks: () => ipcRenderer.invoke("mintbot:refresh-tasks"),
   listTasks: () => ipcRenderer.invoke("mintbot:tasks"),
   taskRuns: taskId => ipcRenderer.invoke("mintbot:task-runs", taskId),
   stopResearch: (taskId, runId) => ipcRenderer.invoke("mintbot:stop-task", { taskId, runId }),
@@ -37,8 +38,7 @@ const mintBot: MintBotApi = {
   },
 };
 
-contextBridge.exposeInMainWorld("electronAPI", {
-  mintBot,
+const desktopApi = {
   platform: process.platform,
   window: {
     openProject: (projectId: string, sessionId?: string, init?: boolean) => ipcRenderer.invoke("window:open-project", { projectId, sessionId, init }),
@@ -700,4 +700,13 @@ contextBridge.exposeInMainWorld("electronAPI", {
     ipcRenderer.on("device:firewall-hint", h);
     return () => ipcRenderer.removeListener("device:firewall-hint", h);
   },
-});
+};
+const launcher = { profile: mintBot.profile, open: mintBot.open, saveProfile: mintBot.saveProfile,
+  chooseAvatar: mintBot.chooseAvatar, resetAvatar: mintBot.resetAvatar, onChange: mintBot.onChange };
+const inBotWindow = process.argv.includes("--em-mintbot-window");
+contextBridge.exposeInMainWorld("electronAPI", inBotWindow ? {
+  mintBot, platform: process.platform,
+  win: { minimize: desktopApi.win.minimize, maximize: desktopApi.win.maximize, close: desktopApi.win.close,
+    isMaximized: desktopApi.win.isMaximized, onMaximizedChanged: desktopApi.win.onMaximizedChanged },
+  settings: { getUiLanguage: desktopApi.settings.getUiLanguage, onUiLanguageChanged: desktopApi.settings.onUiLanguageChanged },
+} : { ...desktopApi, mintBot: launcher });

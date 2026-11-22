@@ -183,7 +183,7 @@ export function MintBotWindow(): JSX.Element {
       if (retry.current?.key !== key) retry.current = { key, id: crypto.randomUUID() };
       try { localStorage.setItem(retryStorage, JSON.stringify(retry.current)); } catch { /* use live retry identity */ }
       const receipt = await api.send(text, retry.current.id, { projectId: target?.projectId ?? null, sessionId: target?.sessionId });
-      if (receipt === "recorded") setPanel("tasks");
+      if (receipt === "recorded") { setError(uiText("ui.MintBot.partialReceipt")); setPanel("tasks"); }
       retry.current = undefined;
       try { localStorage.removeItem(retryStorage); } catch { /* storage disabled */ }
     } catch (error) {

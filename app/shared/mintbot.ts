@@ -33,6 +33,7 @@ export interface MintBotApi {
   view(historyLimit?: number): Promise<MintBotView>;
   send(text: string, requestId?: string, source?: MintBotSource): Promise<"sent" | "recorded">;
   stopReply(turnId: string): Promise<void>;
+  refreshTasks(): Promise<void>;
   listTasks(): Promise<MintBotTaskSummary[]>;
   taskRuns(taskId: string): Promise<MintBotTaskRun[]>;
   stopResearch(taskId: string, runId: string): Promise<void>;
@@ -42,13 +43,13 @@ export interface MintBotApi {
 }
 
 export type MintBotTaskState = "recorded" | "submitted" | "received" | "running" | "queued" | "stopping"
-  | "stopped" | "uncertain" | "result" | "failed" | "interrupted";
+  | "stopped" | "uncertain" | "result" | "failed" | "interrupted" | "waiting" | "attention";
 
 export interface MintBotTaskSummary {
   id: string;
   runId: string;
   revision: number;
-  kind: "research" | "session";
+  kind: "research" | "session" | "parent";
   title: string;
   instruction: string;
   state: MintBotTaskState;
@@ -64,4 +65,9 @@ export interface MintBotTaskRun extends MintBotTaskSummary {
   requestId?: string;
   followUp?: string;
   parentRunId?: string;
+  condition?: { when: "results" | "decision"; notify: boolean; sources: string[] };
+  effectiveInstruction?: string;
+  scopeVersion?: number;
+  inbox?: { text: string; status: "pending" | "attempted" | "included" | "unused" | "unknown" | "superseded"; version: number }[];
+  reports?: { text: string; kind: "finding" | "decision" | "final"; version: number }[];
 }
