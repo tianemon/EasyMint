@@ -1,5 +1,5 @@
 import { setTimeout as delay } from "node:timers/promises";
-import { addressedSession, MintBotAgentPool } from "./mintbot-agent-pool";
+import { addressedSession, requestsFreshSession, MintBotAgentPool } from "./mintbot-agent-pool";
 import { randomUUID } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, renameSync, statSync, writeFileSync } from "node:fs";
 import path from "node:path";
@@ -322,8 +322,16 @@ export function registerMintBot(
       recentTasks: currentTasks().slice(0, 8).map(({ id, runId, revision, kind, agentId, projectId, title, instruction }) =>
         ({ id, runId, revision, kind, reusable: !!agentId && projectId === current?.projectId, title, instruction: instruction.slice(0, 220) })),
     });
+    let namedLookup: Promise<string | undefined> | undefined;
+    const fresh = requestsFreshSession(text);
+    function namedSession() {
+      if (!current || fresh) return undefined;
+      namedLookup ??= coordinator.listProjectSessions(current.projectId).then(list => addressedSession(text, list, current.sessionId));
+      return namedLookup;
+    }
+
     function reusableTask(id: string | undefined, kind: "session" | "research") {
-      if (!id) return undefined;
+      if (!id || fresh) return undefined;
       const task = latest(id);
       if (!task?.agentId || task.kind !== kind || task.projectId !== current?.projectId) {
         throw new Error("该任务没有此项目中可复用的同类型代理。请新建后台会话。");
@@ -399,18 +407,10 @@ export function registerMintBot(
           const input = z.object({ instruction: z.string().trim().min(1).max(12000), title: z.string().trim().max(120).optional(),
             reuseTaskId: z.uuid().optional(), sessionId: z.string().max(200).optional() }).parse(raw);
           if (!activeSource(current)) throw new Error("来源窗口已关闭或切换。");
-          const prior = reusableTask(input.reuseTaskId, "session");
-          const explicitId = input.sessionId;
-          if (prior && explicitId) throw new Error("请使用一个派单目标。");
-          let selectedTitle: string | undefined;
-          if (explicitId) {
-            const target = await targetSession(current, explicitId);
-            selectedTitle = target.session.title;
-            const sessions = await coordinator.listProjectSessions(current.projectId);
-            if (addressedSession(text, sessions, current.sessionId) !== explicitId) {
-              throw new Error("用户本轮没有明确指派给这个旧会话。普通项目任务应新建会话。");
-            }
-          }
+          const explicitId = await namedSession();
+          if (input.sessionId && input.sessionId !== explicitId) throw new Error("用户本轮没有明确指派给这个旧会话。普通项目任务应新建会话。");
+          const prior = explicitId ? undefined : reusableTask(input.reuseTaskId, "session");
+          const selectedTitle = explicitId ? (await targetSession(current, explicitId)).session.title : undefined;
           const project = coordinator.getOpenProject(current.projectId);
           const key = JSON.stringify([explicitId, prior?.agentId, input.instruction]);
           const previous = dispatched.get(key);
@@ -489,6 +489,7 @@ export function registerMintBot(
       async execute(_id: string, input: { title: string; instruction: string; reuseTaskId?: string }) {
         const title = z.string().trim().min(1).max(120).parse(input.title);
         const instruction = z.string().trim().min(1).max(12_000).parse(input.instruction);
+        if (await namedSession()) throw new Error("用户已点名项目会话，请使用项目派单。");
         const prior = reusableTask(input.reuseTaskId, "research");
         const key = JSON.stringify([instruction, prior?.agentId]);
         const previous = dispatched.get(key);
@@ -511,6 +512,7 @@ export function registerMintBot(
       async execute(_id: string, data: unknown) {
         const input = z.object({ action: z.enum(["stop", "revise"]), taskId: z.uuid(), runId: z.uuid(), instruction: z.string().optional() }).parse(data);
         signal.throwIfAborted();
+        if (input.action === "revise" && (fresh || await namedSession())) throw new Error("请按用户要求新建或发给点名的会话。");
         const task = requireResearch(input.taskId, input.runId);
         if (input.action === "revise") return toolResult(await reviseResearch(task.id, task.runId,
           z.string().trim().min(1).max(12000).parse(input.instruction), signal, requestId));

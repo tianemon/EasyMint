@@ -352,3 +352,27 @@ it("binds a new EM session before send returns and queues work while the target 
   await vi.waitFor(() => expect(sendMessage).toHaveBeenCalledTimes(2));
   expect(sendMessage.mock.calls[1]?.[2]).toBe(createdSession);
 });
+
+it("honours a fresh-session request even if the model proposes a former research or project agent", async () => {
+  const prior = { research: randomUUID(), session: randomUUID() };
+  writeFileSync(taskFile(), JSON.stringify(Object.entries(prior).map(([kind, id]) => ({
+    id, agentId: id, kind, state: "result", projectId: "project-a", title: "Previous", instruction: "Previous",
+    ...(kind === "session" ? { sessionId: "previous-chat" } : {}),
+  }))));
+  fixture.create.mockImplementation(async ({ customTools }: { customTools: ToolDefinition[] }) => {
+    const messages: unknown[] = [];
+    return { session: { messages, sessionManager: { appendCustomEntry: vi.fn() }, prompt: async (text: string) => {
+      const kind = text.includes("资料") ? "research" : "session";
+      const tool = customTools.find(t => t.name === (kind === "research" ? "dispatch_research" : "send_to_window_session"));
+      if (tool) await tool.execute("dispatch", { reuseTaskId: prior[kind], title: "New", instruction: "New task" }, undefined, undefined, {} as never);
+      messages.push({ role: "assistant", stopReason: "stop", content: "Done" });
+    } } };
+  });
+  await call("send", { text: "新建会话调查资料" });
+  await call("send", { text: "新开一个项目会话复核代码" });
+  await vi.waitFor(() => expect(sendMessage).toHaveBeenCalledOnce());
+  expect(sendMessage.mock.calls[0]?.[2]).toBeNull();
+  const records = JSON.parse(readFileSync(taskFile(), "utf8"));
+  expect(records.slice(2)).toHaveLength(2);
+  for (const row of records.slice(2)) expect(Object.values(prior)).not.toContain(row.agentId);
+});
