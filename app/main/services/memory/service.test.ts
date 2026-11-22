@@ -413,3 +413,47 @@ it("does not enqueue or adopt a child cancelled during asynchronous source valid
  expect(f.db.status().pending).toBe(0);await f.service.pump(true);const rows=f.db.query({projectId:"p",confidence:"all",history:true}).items;
  expect(rows).toHaveLength(0);expect(f.complete).not.toHaveBeenCalled();
 });
+
+it("keeps MintBot references global and leaves project progress out of its prompt", async () => {
+  const f = setup();
+  await f.service.initialize();
+  f.db.save({ kind: "decision", text: "本机长期总是采用无项目模式" }, { confirmed: true, source: { ref: "global-fixture", type: "manual" } });
+  f.db.save({ kind: "decision", text: "另一个项目限定的敏感约定" }, { confirmed: true, projectId: "p", source: { ref: "project-fixture", type: "manual" } });
+  const reference = await f.service.reference({ ...f.context(), mintBot: true }, "以前如何约定");
+  expect(reference?.content).toContain("本机长期总是采用无项目模式");
+  expect(reference?.content).not.toContain("另一个项目限定的敏感约定");
+  await f.service.configure({ enabled: false });
+  expect(await f.service.reference({ ...f.context(), mintBot: true }, "以前如何约定")).toBeUndefined();
+});
+
+it("queues only the latest MintBot turn and learns only explicit global decisions or preferences", async () => {
+  const f = setup();
+  await f.service.initialize();
+  const now = (f.db.metadata<number>("recordingStartedAt") ?? 0) + 1000;
+  const ctx = f.context("bot");
+  const original = ctx.entries as ReturnType<typeof entries>;
+  for (const entry of original) entry.message.timestamp = now;
+  const latest = entries("fresh");
+  latest[0].message.content = "从现在起我偏好先看简短结论。";
+  for (const entry of latest) entry.message.timestamp = now;
+  ctx.entries = [...original, ...latest];
+  f.sources.set(ctx.sessionId, ctx.entries);
+  f.complete.mockImplementation(async (_model, context) => {
+    const { conclusions } = JSON.parse(context.messages[0].content);
+    expect(conclusions).toHaveLength(1);
+    expect(conclusions[0].userEvidence).toContain("先看简短结论");
+    expect(conclusions[0].userEvidence).not.toContain("跨平台验证");
+    return reply([
+      { sourceRef: conclusions[0].ref, kind: "preference", text: "偏好先看简短结论", scope: "global", basis: "explicit", quote: "从现在起我偏好先看简短结论。" },
+      { sourceRef: conclusions[0].ref, kind: "activity", text: "不保留普通活动", scope: "global", basis: "reported" },
+    ]);
+  });
+  await f.service.capture({ ...ctx, mintBot: true }, "fixture");
+  expect(f.db.status().pending).toBe(1);
+  const release = f.service.holdForeground();
+  await f.service.pump(true);
+  expect(f.complete).not.toHaveBeenCalled();
+  release();
+  await f.service.pump(true);
+  expect(f.db.query({ scope: "global" }).items.map(item => item.text)).toEqual(["偏好先看简短结论"]);
+});

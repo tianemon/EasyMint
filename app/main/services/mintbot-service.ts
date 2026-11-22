@@ -14,6 +14,9 @@ import { broadcast } from "./ipc-broadcast";
 import { MintBotHandoff, taskLabel, authorizedWait, authorizedContinuation } from "./mintbot-handoff";
 import { ResearchInbox } from "./mintbot-inbox";
 import { latestTaskRuns, messageText, promptWithStop, terminalReply } from "./mintbot-tasks";
+import type { MemorySessionContext } from "./memory/service";
+import type { AgentSession } from "./pi-sdk";
+import { botMemoryIntent, createMintBotMemoryTool } from "./mintbot-memory";
 import { mintbot, mintbotResearchPrompt } from "./mintbot";
 import { attachmentCount, attachmentHistory, attachmentPrompt, readMintBotAttachment, textExtensions } from "./mintbot-attachments";
 import { mintBotCompaction } from "./mintbot-compaction";
@@ -238,7 +241,7 @@ export function registerMintBot(
 
   const selectedModelSchema = z.object({ provider: z.string().min(1).max(128), id: z.string().min(1).max(256) });
 
-  async function openAgent(systemPrompt: string, file: string, customTools: ToolDefinition[], fork?: { parent: string; runId: string }, inbox?: ResearchInbox) {
+  async function openAgent(systemPrompt: string, file: string, customTools: ToolDefinition[], fork?: { parent: string; runId: string }, inbox?: ResearchInbox, memoryReference?: () => Promise<Awaited<ReturnType<AgentService["memory"]["reference"]>>>, canUseMemory?: () => boolean) {
     const isBot = file === sessionFile || path.basename(file).startsWith("parent-");
     const preferences = isBot ? profile() : undefined;
     const [modelRuntime, SessionManager, ResourceLoader, SettingsManager] = await Promise.all([
@@ -278,7 +281,20 @@ export function registerMintBot(
       cwd: directory, agentDir, settingsManager,
       noExtensions: true, noSkills: true, noContextFiles: true, noPromptTemplates: true, noThemes: true,
       disabledBuiltinExtensions: ["mcp"], systemPrompt,
-      extensionFactories: inbox ? [{ name: "mintbot-handoff", factory: inbox.extension }] : [],
+      extensionFactories: [
+        ...(inbox ? [{ name: "mintbot-handoff", factory: inbox.extension }] : []),
+        ...(memoryReference ? [{ name: "mintbot-memory", factory: (pi: import("@earendil-works/pi-coding-agent").ExtensionAPI) => {
+          pi.on("context", event => {
+            if (canUseMemory?.()) return;
+            return { messages: event.messages.filter(message => message.role !== "custom" || message.customType !== "easymint_memory") };
+          });
+          pi.on("before_agent_start", async event => {
+            if (event.messageType !== "user") return;
+            const message = await memoryReference();
+            if (message) return { message };
+          });
+        } }] : []),
+      ],
     });
     await resourceLoader.reload();
     if (fork && !existsSync(file)) {
@@ -292,7 +308,7 @@ export function registerMintBot(
       ...(thinking ? { thinkingLevel: thinking } : {}),
       customTools, tools: customTools.map(tool => tool.name),
     });
-    if (inbox) {
+    if (inbox || memoryReference) {
       try { await session.bindExtensions({ mode: "rpc" }); }
       catch (error) { await disposePiSession(session); throw error; }
     }
@@ -718,7 +734,28 @@ export function registerMintBot(
       },
     }));
     if (profile().web) customTools.push(...webTools);
-    const session = await openAgent(mintbot.systemPrompt + "\n本轮来源窗口（数据） " + context, sessionFile, customTools);
+    const memory = agents.memory;
+    const intent = botMemoryIntent(text);
+    let session: AgentSession;
+    const memoryContext = (): MemorySessionContext => {
+      const projection = session.sessionManager.buildSessionProjection();
+      const usage = session.getContextUsage();
+      return { sessionId: session.sessionId, sessionFile: session.sessionManager.getSessionFile() ?? undefined,
+        projectPath: directory, mintBot: true, entries: session.sessionManager.getEntries(), projection: projection.entries,
+        current: memoryContext, signal, ...(usage ? { usage: { tokens: usage.tokens, contextWindow: usage.contextWindow } } : {}) };
+    };
+    const readMemory = memory ? async () => {
+      try { return await memory.reference(memoryContext(), text); }
+      catch (error) { console.warn("[mintbot] Global memory unavailable:", (error as Error).message); return undefined; }
+    } : undefined;
+    if (memory?.settings().enabled) customTools.push(await createMintBotMemoryTool(memory, memoryContext, text));
+    const releaseMemory = memory?.holdForeground();
+    try {
+      session = await openAgent(mintbot.systemPrompt + "\n本轮来源窗口（数据） " + context, sessionFile, customTools, undefined, undefined, readMemory, () => memory.canRead(memoryContext()));
+    } catch (error) {
+      releaseMemory?.();
+      throw error;
+    }
     try {
       const notices = ledger.notices();
       if (notices.length) {
@@ -736,7 +773,12 @@ export function registerMintBot(
       if (last?.role === "assistant" && last.stopReason === "error") {
         throw new Error(last.errorMessage ?? "模型请求失败。");
       }
+      if (intent === "decision" && last?.role === "assistant" && last.stopReason === "stop" && !files.length && !signal.aborted) {
+        try { await memory?.capture(memoryContext(), sessionFile); }
+        catch (error) { console.warn("[mintbot] Memory capture failed:", (error as Error).message); }
+      }
     } finally {
+      releaseMemory?.();
       await disposePiSession(session);
     }
   }

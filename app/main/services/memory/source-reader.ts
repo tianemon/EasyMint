@@ -33,15 +33,15 @@ async function indexFile(file:FileHandle,name:string):Promise<FileIndex>{
 }
 
 /** 仅搜索当前项目的权威会话树，包含嵌套子会话；旧绝对路径不能优先于当前分支。 */
-export async function resolveSessionSource(root:string,sessionId:string):Promise<string|undefined> {
+export async function resolveSessionSource(root:string,sessionId:string,filename?:string):Promise<string|undefined> {
  const directory=await fs.lstat(root).catch((error:NodeJS.ErrnoException)=>{if(error.code==="ENOENT")return undefined;throw error;});
  if(!directory)return;if(!directory.isDirectory()||directory.isSymbolicLink())throw new Error("来源会话目录不是普通目录");
  const canonical=await fs.realpath(root);let found:string|undefined;
  const walk=async(dir:string):Promise<void>=>{
   for(const entry of await fs.readdir(dir,{withFileTypes:true})){
    const file=path.join(dir,entry.name);
-   if(entry.isSymbolicLink())continue;
-   if(entry.isDirectory()){await walk(file);continue;}
+   if(entry.isSymbolicLink() || (filename && entry.name!==filename))continue;
+   if(entry.isDirectory()){if(!filename)await walk(file);continue;}
    if(!entry.isFile()||!entry.name.endsWith(".jsonl"))continue;
    const handle=await fs.open(file,constants.O_RDONLY|(constants.O_NOFOLLOW ?? 0));
    try{

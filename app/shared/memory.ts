@@ -8,6 +8,7 @@ export const MEMORY_TEXT_LIMIT = 600;
 export const MEMORY_DETAILS_LIMIT = 2000;
 export const MEMORY_SUMMARY_LIMIT = 160;
 export interface MemorySource {
+  mintBot?: boolean;
   ref: string;
   type: "session" | "manual";
   sessionId?: string;
@@ -117,6 +118,7 @@ export interface MemoryExecutionSource {
   delegationId?:string;taskIndex?:number;
 }
 export interface MemoryConclusion {
+  mintBot?: boolean;
   execution?:MemoryExecutionSource;
   toolEntryIds?:string[];
   ref: string;

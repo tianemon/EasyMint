@@ -39,6 +39,8 @@ export interface MemorySessionContext {
   sessionFile?:string;
   readOnly?:boolean;
   limited?:boolean;
+  /** Host-owned MintBot main conversation. */
+  mintBot?:boolean;
   signal?:AbortSignal;
   delegationId?:string;
   taskIndex?:number;
@@ -94,6 +96,19 @@ export class MemoryService {
   mode(sessionId:string):"record"|"use"|"off" { return readCache(sessionId)?.memoryMode ?? "record"; }
   canRecord(value:string|MemorySessionContext):boolean {const context=typeof value==="string"?undefined:value,id=typeof value==="string"?value:value.permissionSessionId ?? value.sessionId;return !this.stopped&&this.settings().enabled&&this.mode(id)==="record"&&readCache(id)?.permissionMode!=="readonly"&&!context?.readOnly&&!context?.signal?.aborted;}
   canRead(value:string|MemorySessionContext):boolean {const context=typeof value==="string"?undefined:value,id=typeof value==="string"?value:value.permissionSessionId ?? value.sessionId;return !this.stopped&&this.settings().enabled&&this.mode(id)!=="off"&&!context?.signal?.aborted;}
+  private foregroundHolders = 0;
+  private busy(): boolean { return this.foregroundHolders > 0 || this.deps.busy(); }
+  holdForeground(): () => void {
+    this.foregroundHolders++;
+    this.frontActivity();
+    let released = false;
+    return () => {
+      if (released) return;
+      released = true;
+      this.foregroundHolders--;
+      this.frontIdle();
+    };
+  }
   private routinePaused=false;
   frontActivity():void { this.readEpoch++;if(this.pumping)this.routinePaused=true;this.sourceCache.clear(); this.controller?.abort(new MemoryPaused("前台优先，后台稍后恢复")); }
   private machineCache:MachineCache={at:0};
@@ -193,7 +208,7 @@ export class MemoryService {
   private armPump():void {
     if(this.stopped||this.pumping||!this.initialized||!this.settings().enabled||!this.routineDueAt)return;
     if(this.timer)clearTimeout(this.timer);
-    if(this.deps.busy()&&Date.now()>=this.routineDueAt){this.timer=undefined;return;}
+    if(this.busy()&&Date.now()>=this.routineDueAt){this.timer=undefined;return;}
     const delay=Math.max(1,Math.min(ROUTINE_INTERVAL,this.routineDueAt-Date.now()));
     this.timer=setTimeout(()=>{this.timer=undefined;void this.pump().catch(error=>{this.warning=(error as Error).message;});},delay);this.timer.unref?.();
   }
@@ -419,7 +434,7 @@ export class MemoryService {
     const messages=await this.validateSession(context);
     if(!messages)return;
     const settings=this.settings();if(!settings.background)return;
-    const project=this.project(context.projectPath),version=(await getSessionDataHelpers()).currentVersion;
+    const project=context.mintBot ? undefined : this.project(context.projectPath),version=(await getSessionDataHelpers()).currentVersion;
     let execution:import("../../../shared/memory").MemoryExecutionSource|undefined;
     if(context.limited){
       if(!project||!context.permissionSessionId||!context.ownerEntryId||!context.ownerHash||!context.ownerMessageEntryId||!context.ownerSessionFile)return;
@@ -430,9 +445,9 @@ export class MemoryService {
     const captured:Array<{ref:string;generation:string}>=[];
     const cutoff=Math.max(this.cachedStatus.recordingStartedAt ?? 0,settings.enabledAt ?? Date.now());
     // 只接收边界之后开始并完成的新回合，避免旧回合在上线或恢复开关后收尾时被重新提炼。
-    for(const snapshot of completedRounds(messages))if(snapshot.assistant.timestamp>=cutoff && snapshot.users.length>0 && snapshot.users.every(user=>user.timestamp>=cutoff)){
+    for(const snapshot of (context.mintBot ? completedRounds(messages).slice(-1) : completedRounds(messages)))if(snapshot.assistant.timestamp>=cutoff && (!context.mintBot || snapshot.users.length===1) && snapshot.users.length>0 && snapshot.users.every(user=>user.timestamp>=cutoff)){
       if(!this.canRecord(context)||!this.settings().background){await db.call("cancelCapture",captured);return;}
-      const job=bindConclusion(snapshot,{sessionId:context.sessionId,sessionFile,projectId:project?.id,projectPath:context.projectPath,version,execution});
+      const job=bindConclusion(snapshot,{sessionId:context.sessionId,sessionFile,projectId:project?.id,projectPath:context.projectPath,version,execution,mintBot:context.mintBot});
       const ticket=await db.call("enqueue",job);if(ticket)captured.push(ticket);
     }
     if(!this.canRecord(context)||!this.settings().background){await db.call("cancelCapture",captured);return;}
@@ -441,11 +456,11 @@ export class MemoryService {
   async reference(context:MemorySessionContext,_prompt:string):Promise<{customType:string;content:string;display:boolean;details:{memoryDelivery:MemoryDelivery}}|undefined> {
     if(!this.settings().enabled || this.mode(context.sessionId)==="off" || (this.initPromise && !this.initialized))return;
     const visibility=memoryVisibility(context.projection);
-    const allowance=memoryAllowance(visibility,context.usage,false,8000);
+    const allowance=memoryAllowance(visibility,context.usage,false,context.mintBot ? 1200 : 8000);
     if(allowance<120)return;
     // 收敛后的唯一取数口径：约定取 MEMORY.md，项目进度取开发记录（无则退回仓库证据），本机现采并进程内缓存。
     const projectPath=context.projectPath;
-    const project=this.project(projectPath);
+    const project=context.mintBot ? undefined : this.project(projectPath);
     let memory:string|null=null,authoritative=false;
     const canonical=new Map<string,string>(),invalidKeys:string[]=[],readVersions=new Map<string,number>();
     try{
@@ -461,14 +476,14 @@ export class MemoryService {
       authoritative=true;
     }catch(error){memory=null;canonical.clear();readVersions.clear();this.warning=`记忆索引暂不可用：${(error as Error).message}`;}
 
-    const developText=readDevelopLog(projectPath,{readFile:file=>{try{return syncFs.readFileSync(file,"utf8");}catch{return null;}}});
+    const developText=context.mintBot ? null : readDevelopLog(projectPath,{readFile:file=>{try{return syncFs.readFileSync(file,"utf8");}catch{return null;}}});
     // 只有真解析出内容才算"有开发记录"；空模板/畸形文件应继续降级。
     const parsedDevelop=parseDevelopLog(developText ?? "");
     const hasDevelop=parsedDevelop.snapshot.length>0 || parsedDevelop.index.length>0;
     const developLog=hasDevelop?developText:null;
-    const evidence=hasDevelop?undefined:this.cachedEvidence(projectPath);
-    const session=!hasDevelop && !evidence?.hasContent ? await this.cachedLastSession(projectPath) : undefined;
-    const deliverables=buildDeliverables({memory,projectName:project?.name,developLog,evidence,session,machine:this.cachedMachine(),toolHint:this.cachedToolHint(projectPath),recentProjects:this.recentProjects()});
+    const evidence=context.mintBot || hasDevelop?undefined:this.cachedEvidence(projectPath);
+    const session=!context.mintBot && !hasDevelop && !evidence?.hasContent ? await this.cachedLastSession(projectPath) : undefined;
+    const deliverables=buildDeliverables({memory,projectName:project?.name,developLog,evidence,session,machine:context.mintBot ? undefined : this.cachedMachine(),toolHint:context.mintBot ? undefined : this.cachedToolHint(projectPath),recentProjects:context.mintBot ? undefined : this.recentProjects()});
     if(!deliverables.length && !authoritative)return;
     const changed=deliverables.map(original=>{const item={...original,revision:canonical.get(original.key) ?? original.revision};return {...item,priority:item.key.startsWith("memory:")&&visibility.delivered.has(item.key)&&visibility.delivered.get(item.key)!==item.revision?0:item.priority};});
     const removedKeys=authoritative?invalidKeys:[];
@@ -491,9 +506,9 @@ export class MemoryService {
     const reported=basis==="reported" && kind==="activity";
     const anchor=explicit?user:assistant ?? user;
     if(!anchor)throw new Error("缺少可定位的记忆来源，未保存");
-    const source:MemorySource={sessionFile:this.deps.getSession?.(context.sessionId)?.file,ref:`${explicit?"user":"assistant"}:${context.sessionId}:${anchor.entryId}`,type:"session",sessionId:context.sessionId,
+    const source:MemorySource={sessionFile:context.sessionFile ?? this.deps.getSession?.(context.sessionId)?.file,ref:`${explicit?"user":"assistant"}:${context.sessionId}:${anchor.entryId}`,type:"session",mintBot:context.mintBot,sessionId:context.sessionId,
       entryId:anchor.entryId,hash:this.validHashes(messages).get(anchor.entryId),role:explicit?"user":"assistant",timezone:Intl.DateTimeFormat().resolvedOptions().timeZone,
-      ...(this.project(context.projectPath)?{projectId:this.project(context.projectPath)!.id}:{}),
+      ...(!context.mintBot && this.project(context.projectPath)?{projectId:this.project(context.projectPath)!.id}:{}),
       ...(user?{anchorRef:`user:${context.sessionId}:${user.entryId}`}:{ })};
     signal?.throwIfAborted();
     return {source,explicit,reported,evidenceAt:anchor.timestamp,pinned:explicit&&explicitLongTerm(kind,quote)};
@@ -514,10 +529,10 @@ export class MemoryService {
     const currentUser=visible.filter(entry=>entry.role==="user").at(-1);
     const selected=submission.evidenceEntryIds?.length?submission.evidenceEntryIds.map(id=>{const found=tools.find(entry=>entry.entryId===id);if(!found)throw new Error("验证来源不存在或已退出当前上下文");return found;}):tools.filter(entry=>entry.userEntryId===currentUser?.entryId).slice(-5);
     const user=currentUser,quoteUser=typeof quote==="string"?[...visible].reverse().find(entry=>entry.role==="user"&&entry.text.includes(quote)):undefined;
-    bound.explicit=!context.limited&&basis==="explicit"&&Boolean(quoteUser&&quote?.trim()&&!/^(可以|好的|同意|没问题|是的|yes|ok|sure)[!。.\s]*$/iu.test(quote.trim()));
+    bound.explicit=!context.limited&&basis==="explicit"&&(!context.mintBot || user?.entryId===quoteUser?.entryId)&&Boolean(quoteUser&&quote?.trim()&&!/^(可以|好的|同意|没问题|是的|yes|ok|sure)[!。.\s]*$/iu.test(quote.trim()));
     const evidence=bound.explicit&&quoteUser?[quoteUser]:selected;
     const observed=basis==="observed"&&selected.length>0;
-    const source:MemorySource={ref:`submission:${context.sessionId}:${submission.toolCallId}:${call.hash.slice(0,16)}`,type:"session",sessionId:context.sessionId,entryId:call.entryId,hash:call.hash,
+    const source:MemorySource={ref:`submission:${context.sessionId}:${submission.toolCallId}:${call.hash.slice(0,16)}`,type:"session",mintBot:context.mintBot,sessionId:context.sessionId,entryId:call.entryId,hash:call.hash,
       submissionId:submission.toolCallId,evidence:evidence.map(entry=>({entryId:entry.entryId,hash:entry.hash})),evidenceEntryId:evidence[0]?.entryId,
       messageEntryIds:[...new Set([...evidence.map(entry=>entry.entryId),...context.entries.filter((entry:any)=>entry?.type==="message"&&Array.isArray(entry.message?.content)&&entry.message.content.some((part:any)=>part?.type==="toolCall"&&part.id===submission.toolCallId)).map((entry:any)=>entry.id)])],
       userEntryIds:messages.filter(entry=>entry.role==="user").map(entry=>entry.entryId),
@@ -670,7 +685,7 @@ export class MemoryService {
     };
     const live=this.deps.getSession?.(source.sessionId);
     if(live && !history)return readText(live.entries);
-    const located=await this.sourceFile(source.sessionId,source.projectId ?? item.projectId);
+    const located=await this.sourceFile(source.sessionId,source.projectId ?? item.projectId,undefined,source.mintBot);
     if(!located)throw new Error("原会话已不可访问；记忆摘要不能还原原话");
     const readerId=source.entryId.startsWith("toolcall:")?source.messageEntryIds?.at(-1) ?? targetId:source.entryId;
     const job={ref:source.ref,sessionId:source.sessionId,entryId:readerId,messageEntryIds:[...(source.messageEntryIds ?? []),...(!targetId.startsWith("toolcall:")?[targetId]:[])],toolEntryIds:source.evidence?.map(entry=>entry.entryId),userEntryIds:source.userEntryIds,sessionFile:located.file,sourceRoot:located.root,projectPath:context.projectPath,timestamp:item.occurredAt,hash:source.hash ?? "",version:(await getSessionDataHelpers()).currentVersion};
@@ -688,7 +703,12 @@ export class MemoryService {
     return this.deliverRead(context,items,()=>({...page,items,offsets}),history,undefined,project?.id);
   }
   private canRecordJob(job:MemoryJob):boolean {return this.canRecord(job.execution?.permissionSessionId ?? job.sessionId);}
-  private async sourceFile(sessionId:string,projectId:string|undefined,projectPath?:string):Promise<{file:string;root:string}|undefined> {
+  private async sourceFile(sessionId:string,projectId:string|undefined,projectPath?:string,mintBot?:boolean):Promise<{file:string;root:string}|undefined> {
+    if (mintBot) {
+      const root = path.join(this.store.getDataDir(), "mintbot");
+      const file = await resolveSessionSource(root, sessionId, "conversation.jsonl");
+      return file ? { file, root: await fs.realpath(root) } : undefined;
+    }
     const project=projectId?this.projectById(projectId):projectPath?this.project(projectPath):undefined;
     if(projectId&&!project)return;
     const cwd=project?.path ?? projectPath;
@@ -736,7 +756,7 @@ export class MemoryService {
   }
   async pump(force=false):Promise<void> {
     this.markUnavailable();
-    if(this.pumping||this.stopped||!this.initialized||this.port?.unavailable||!this.settings().enabled||this.deps.busy())return;
+    if(this.pumping||this.stopped||!this.initialized||this.port?.unavailable||!this.settings().enabled||this.busy())return;
     if(!force&&Date.now()<this.routineDueAt){this.armPump();return;}
     this.pumping=true;this.routinePaused=false;let markDone!:()=>void;this.pumpDone=new Promise<void>(resolve=>{markDone=resolve;});
     try{
@@ -744,10 +764,10 @@ export class MemoryService {
       await db.call("reviveFailed");
       // A bounded idle pass prevents an imported backlog from issuing an unbounded
       // number of paid requests. Remaining source watermarks stay pending.
-      for(let batch=0;batch<4&&this.settings().background&&this.settings().enabled&&!this.stopped&&!this.deps.busy();batch++)if(!await this.processBatch())break;
+      for(let batch=0;batch<4&&this.settings().background&&this.settings().enabled&&!this.stopped&&!this.busy();batch++)if(!await this.processBatch())break;
     }finally{
       this.controller=undefined;
-      if(!this.routinePaused&&!this.deps.busy()&&!this.stopped&&this.port)try{this.routineDueAt=(await this.port.call("finishRoutine")).nextDueAt;}catch(error){this.warning=`记忆调度检查点未保存：${(error as Error).message}`;this.routineDueAt=Date.now()+ROUTINE_INTERVAL;}
+      if(!this.routinePaused&&!this.busy()&&!this.stopped&&this.port)try{this.routineDueAt=(await this.port.call("finishRoutine")).nextDueAt;}catch(error){this.warning=`记忆调度检查点未保存：${(error as Error).message}`;this.routineDueAt=Date.now()+ROUTINE_INTERVAL;}
       this.pumping=false;markDone();this.armPump();
     }
   }
@@ -794,7 +814,7 @@ export class MemoryService {
         if(estimated+outputBudget+512>model.contextWindow)throw new MemoryRoundTooLarge("完整回合超过此会话模型的上下文容量，原始会话保留，未截断或标为完成");
         controller.signal.throwIfAborted();
         for(const entry of chosen)if(!await this.load(entry.job))throw new MemoryPaused("来源已变化，后台暂停");
-        if(!this.settings().enabled || !this.settings().background || this.stopped || this.deps.busy() || chosen.some(entry=>!this.canRecordJob(entry.job)))throw new MemoryPaused("设置或前台状态已变化，后台暂停");
+        if(!this.settings().enabled || !this.settings().background || this.stopped || this.busy() || chosen.some(entry=>!this.canRecordJob(entry.job)))throw new MemoryPaused("设置或前台状态已变化，后台暂停");
         controller.signal.throwIfAborted();
         // Persist a conservative reservation before submitting. A process crash must not make a paid attempt free.
         reservedTokens=estimated+outputBudget;
@@ -802,7 +822,7 @@ export class MemoryService {
         if(!await db.call("reserveUsage",reservedTokens,day,Number.MAX_SAFE_INTEGER))reservedTokens=0;
         tokens=-reservedTokens; // Refund if cancellation wins before submission.
         controller.signal.throwIfAborted();
-        if(!this.settings().background || this.stopped || this.deps.busy() || chosen.some(entry=>!this.canRecordJob(entry.job)))throw new MemoryPaused("状态已变化，后台暂停");
+        if(!this.settings().background || this.stopped || this.busy() || chosen.some(entry=>!this.canRecordJob(entry.job)))throw new MemoryPaused("状态已变化，后台暂停");
         assertBackendCurrent();
         tokens=0; // Once submitted, unknown usage keeps its reservation.
         reply=await cancellable(runtime.completeSimple(model,{systemPrompt:ANALYSIS_PROMPT,messages:[{role:"user",content:payload,timestamp:Date.now()}]},
@@ -826,8 +846,9 @@ export class MemoryService {
           if(![item.title,item.when,item.do,item.verification,item.limits].every(value=>typeof value==="string"&&value.trim()))return [];
           item={...item,kind:"lesson",text:item.title,details:[`适用：${item.when}`,`做法：${item.do}`,`验证依据：${item.verification}`,`边界：${item.limits}`,...(item.why?[`原因：${item.why}`]:[])].join("\n\n"),scope:"project",basis:"observed"};
         }
-        if(!["background","attention","activity","decision","lesson"].includes(item.kind)||typeof item.text!=="string")throw new Error("后台条目无效");
         const {job,snapshot}=origin;
+        if(!(job.mintBot ? ["decision","background","preference"] : ["background","attention","activity","decision","lesson"]).includes(item.kind)||typeof item.text!=="string")throw new Error("后台条目无效");
+        if(job.mintBot && (item.scope!=="global" || item.basis!=="explicit")) return [];
         if(item.scope==="project"&&!job.projectId)return [];
         validateMemoryWrite(item);assertCondensed(item,origin.userEvidence);
         const quoteUser=typeof item.quote==="string"?[...snapshot.users].reverse().find(user=>user.text.includes(item.quote!)):undefined;
@@ -837,8 +858,9 @@ export class MemoryService {
         const observed=item.basis==="observed"&&evidence.length>0,reported=item.basis==="reported"&&item.kind==="activity";
         if(!explicit&&!observed&&!reported)return [];
         if(origin.alreadySubmitted.some(entry=>entry.text===item.text&&entry.kind===item.kind))return [];
-        const source:MemorySource={...(job.execution?{ownerSessionId:job.execution.permissionSessionId,ownerEntryId:job.execution.ownerEntryId,ownerHash:job.execution.ownerHash,delegationId:job.execution.delegationId,taskIndex:job.execution.taskIndex}:{}),sessionFile:job.sessionFile,evidenceEntryId:quoteUser?.entryId,messageEntryIds:job.messageEntryIds,userEntryIds:job.userEntryIds,anchorRefs:snapshot.users.map(user=>`user:${job.sessionId}:${user.entryId}`),ref:job.ref,type:"session",sessionId:job.sessionId,entryId:job.entryId,hash:job.hash,evidence:evidence.map(tool=>({entryId:tool.entryId,hash:tool.hash})),anchorRef:job.anchorRef,timezone:job.timezone,
+        const source:MemorySource={...(job.execution?{ownerSessionId:job.execution.permissionSessionId,ownerEntryId:job.execution.ownerEntryId,ownerHash:job.execution.ownerHash,delegationId:job.execution.delegationId,taskIndex:job.execution.taskIndex}:{}),sessionFile:job.sessionFile,evidenceEntryId:quoteUser?.entryId,messageEntryIds:job.messageEntryIds,userEntryIds:job.userEntryIds,anchorRefs:snapshot.users.map(user=>`user:${job.sessionId}:${user.entryId}`),ref:job.ref,type:"session",mintBot:job.mintBot,sessionId:job.sessionId,entryId:job.entryId,hash:job.hash,evidence:evidence.map(tool=>({entryId:tool.entryId,hash:tool.hash})),anchorRef:job.anchorRef,timezone:job.timezone,
           ...(job.projectId?{projectId:job.projectId}:{}),...(explicit?{role:"user" as const}:{role:"assistant" as const})};
+        if(job.mintBot && !explicit) return [];
         const projectSpecific=typeof item.quote==="string" && /(本项目|当前项目|这个项目|this project)/iu.test(item.quote);
         return [{input:{kind:item.kind,text:reported?`助手报告，未经独立核实：${item.text}`:item.text,
           details:item.details,tags:item.tags,importance:item.importance,occurredAt:item.occurredAt || undefined,expiresAt:item.expiresAt || undefined,summary:item.summary,effectiveAt:item.effectiveAt || undefined},
@@ -849,7 +871,7 @@ export class MemoryService {
 
       await withSessionCreationLock(async()=>{
         controller.signal.throwIfAborted();
-        if(this.stopped||this.deps.busy()||!this.settings().enabled||!this.settings().background)throw new MemoryPaused("后台状态已变化");
+        if(this.stopped||this.busy()||!this.settings().enabled||!this.settings().background)throw new MemoryPaused("后台状态已变化");
         const valid:Prepared[]=[];
         for(const entry of chosen) {
           const latest=await this.load(entry.job);
@@ -859,7 +881,7 @@ export class MemoryService {
           else await db.call("releaseJob",entry.job,0,day);
         }
         controller.signal.throwIfAborted();
-        if(this.deps.busy()||this.stopped||!this.settings().enabled||!this.settings().background)throw new MemoryPaused("后台状态已变化");
+        if(this.busy()||this.stopped||!this.settings().enabled||!this.settings().background)throw new MemoryPaused("后台状态已变化");
         assertBackendCurrent(false);
         await db.call("finishBatch",valid.map(entry=>({job:entry.job})),items,tokens,day) as {refs:string[];saved?:Array<{key:string;text:string;revision:number}>};
         accounted=true;
