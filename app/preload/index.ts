@@ -20,8 +20,17 @@ const mintBot: MintBotApi = {
   chooseAvatar: () => ipcRenderer.invoke("mintbot:choose-avatar"),
   resetAvatar: () => ipcRenderer.invoke("mintbot:reset-avatar"),
   open: sessionId => ipcRenderer.invoke("mintbot:open", sessionId),
-  view: () => ipcRenderer.invoke("mintbot:view"),
-  send: (text, destination) => ipcRenderer.invoke("mintbot:send", { text, destination }),
+  view: historyLimit => ipcRenderer.invoke("mintbot:view", historyLimit),
+  send: (text, destination, requestId, source) => ipcRenderer.invoke("mintbot:send", { text, destination, requestId, source }),
+  stopReply: turnId => ipcRenderer.invoke("mintbot:stop-reply", turnId),
+  listTasks: () => ipcRenderer.invoke("mintbot:tasks"),
+  taskRuns: taskId => ipcRenderer.invoke("mintbot:task-runs", taskId),
+  stopResearch: (taskId, runId) => ipcRenderer.invoke("mintbot:stop-task", { taskId, runId }),
+  reviseResearch: (taskId, runId, instruction, followUp) => ipcRenderer.invoke("mintbot:revise-task", { taskId, runId, instruction, followUp }),
+  onTasksChanged: listener => {
+    ipcRenderer.on("mintbot:tasks-changed", listener);
+    return () => ipcRenderer.removeListener("mintbot:tasks-changed", listener);
+  },
   onDraft: listener => {
     const receive = (_event: Electron.IpcRendererEvent, draft: string) => listener(draft);
     ipcRenderer.on("mintbot:draft", receive);

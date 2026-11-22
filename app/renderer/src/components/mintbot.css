@@ -44,3 +44,21 @@
 .mintbot-compose-actions { display: flex; width: 100%; align-items: end; justify-content: space-between; gap: 10px; }
 .mintbot-compose-actions label { display: grid; min-width: 0; max-width: 74%; gap: 4px; font-size: 12px; color: var(--color-text-secondary); }
 .mintbot-compose-actions select { min-width: 0; max-width: 100%; padding: 4px 8px; }
+.mintbot-header-actions { margin-left: auto; display: flex; flex-shrink: 0; gap: 6px; }
+.mintbot-header > div { min-width: 0; overflow-wrap: anywhere; }
+.mintbot-panel, .mintbot-settings { border-radius: var(--radius-lg); background: var(--modal-fill); box-shadow: var(--shadow-menu); color: var(--color-text-primary); }
+.mintbot-panel { width: min(580px, 92vw); max-height: 85dvh; display: flex; flex-direction: column; }
+.mintbot-panel header, .mintbot-settings header { display: flex; align-items: center; gap: 8px; }
+.mintbot-panel header { padding: 14px 16px; border-bottom: 1px solid var(--color-border); }
+.mintbot-panel h2, .mintbot-settings h2 { flex: 1; overflow-wrap: anywhere; font-weight: 600; }
+.mintbot-panel-body { padding: 12px 16px; overflow: auto; min-height: 0; }
+.mintbot-panel details { padding: 8px 0; border-bottom: 1px solid var(--color-border); }
+.mintbot-panel summary { cursor: pointer; }
+.mintbot-panel-body p, .mintbot-panel-body .prose { overflow-wrap: anywhere; }
+.mintbot-task-row { width: 100%; display: grid; gap: 4px; text-align: left; padding: 9px 0; border-bottom: 1px solid var(--color-border); }
+.mintbot-task-row small { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.mintbot-task-row span, .mintbot-task-row small { font-size: 12px; color: var(--color-text-secondary); }
+.mintbot-instruction { margin: 8px 0; white-space: pre-wrap; }
+.mintbot-task-actions { display: flex; flex-wrap: wrap; gap: 8px; padding: 10px 0; }
+.mintbot-task-actions form, .mintbot-task-actions textarea { width: 100%; }
+.mintbot-task-actions textarea { padding: 6px 8px; }

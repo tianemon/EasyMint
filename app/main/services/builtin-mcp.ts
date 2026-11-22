@@ -37,7 +37,7 @@ function noArgTool(name: string, label: string, desc: string, fn: () => void | s
 
 // ── 产品工具列表 ────────────────────────────────────
 
-export async function createProductTools(projectPath?: string): Promise<ToolDefinition[]> {
+export async function createProductTools(projectPath?: string, options?: { cancellableWeb?: boolean }): Promise<ToolDefinition[]> {
   const defineTool = await getDefineToolFn();
   const tools: ToolDefinition[] = [];
 
@@ -194,9 +194,9 @@ export async function createProductTools(projectPath?: string): Promise<ToolDefi
         },
         required: ["url"],
       }),
-      async execute(_tid: any, params: any) {
+      async execute(_tid: any, params: any, signal?: AbortSignal) {
         const args = stripIntentParams(params) as { url: string; prompt?: string };
-        try { const t = await webFetch(args); return { content: [{ type: "text" as const, text: t }] }; }
+        try { const t = await webFetch(args, options?.cancellableWeb ? signal : undefined); return { content: [{ type: "text" as const, text: t }] }; }
         catch (e) { return { content: [{ type: "text" as const, text: `web_fetch 失败: ${(e as Error).message}` }] }; }
       },
     } as any) as any);
@@ -222,9 +222,9 @@ export async function createProductTools(projectPath?: string): Promise<ToolDefi
         },
         required: ["query"],
       }),
-      async execute(_tid: any, params: any) {
+      async execute(_tid: any, params: any, signal?: AbortSignal) {
         const args = stripIntentParams(params) as { query: string; max_results?: number };
-        try { const t = await webSearch(args); return { content: [{ type: "text" as const, text: t }] }; }
+        try { const t = await webSearch(args, options?.cancellableWeb ? signal : undefined); return { content: [{ type: "text" as const, text: t }] }; }
         catch (e) { return { content: [{ type: "text" as const, text: `web_search 失败: ${(e as Error).message}` }] }; }
       },
     } as any) as any);

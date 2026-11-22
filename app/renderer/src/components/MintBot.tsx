@@ -2,6 +2,8 @@ import { memo, useEffect, useRef, useState } from "react";
 import type { MintBotDestination, MintBotProfile, MintBotView } from "@shared/mintbot";
 import { appText, uiText, useUiLocale } from "../lib/i18n";
 import { MARKDOWN_PROSE_CLASS, renderMarkdownToHtml } from "../lib/markdown";
+import { MintBotTasks } from "./MintBotTasks";
+import { DialogCloseButton } from "./ui/DialogCloseButton";
 import { Modal } from "./ui/Modal";
 import { toast } from "./ui/Toast";
 import "./mintbot.css";
@@ -16,8 +18,6 @@ export function MintBotLauncher({ sessionId }: { sessionId?: string }): JSX.Elem
   const api = window.electronAPI.mintBot;
   const [profile, setProfile] = useState<MintBotProfile>();
   const [settingsOpen, setSettingsOpen] = useState(false);
-  const [name, setName] = useState("");
-  const [web, setWeb] = useState(false);
   const report = (error: unknown) => toast(appText(error instanceof Error ? error.message : String(error)));
 
   useEffect(() => {
@@ -29,8 +29,6 @@ export function MintBotLauncher({ sessionId }: { sessionId?: string }): JSX.Elem
   }, [api]);
 
   function openSettings(): void {
-    setName(profile?.name ?? "MintBot");
-    setWeb(profile?.web ?? false);
     setSettingsOpen(true);
   }
 
@@ -54,40 +52,58 @@ export function MintBotLauncher({ sessionId }: { sessionId?: string }): JSX.Elem
           <span>{profile?.name ?? "MintBot"}</span>
         </button>
       </div>
-      {settingsOpen && (
-        <Modal onClose={() => setSettingsOpen(false)}>
-          <form className="mintbot-settings" onSubmit={event => {
-            event.preventDefault();
-            void api.saveProfile(name.trim(), web).then(() => setSettingsOpen(false)).catch(report);
-          }}>
-            <h2>{uiText("ui.MintBot.settings")}</h2>
-            <label>
-              {uiText("ui.MintBot.name")}
-              <input className="input" autoFocus maxLength={60} required value={name} onChange={event => setName(event.target.value)} />
-            </label>
-            <div className="mintbot-profile-actions">
-              <Avatar profile={profile} />
-              <button type="button" className="settings-action" onClick={() => void api.chooseAvatar().catch(report)}>
-                {uiText("ui.MintBot.avatar")}
-              </button>
-              {profile?.avatar && (
-                <button type="button" className="settings-action" onClick={() => void api.resetAvatar().catch(report)}>
-                  {uiText("ui.MintBot.resetAvatar")}
-                </button>
-              )}
-            </div>
-            <label className="mintbot-web">
-              <input type="checkbox" checked={web} onChange={event => setWeb(event.target.checked)} />
-              {uiText("ui.MintBot.web")}
-            </label>
-            <button type="submit" className="settings-action btn-accent" disabled={!name.trim()}>
-              {uiText("ui.MintBot.save")}
-            </button>
-          </form>
-        </Modal>
-      )}
+      {settingsOpen && <BotSettings profile={profile} onClose={() => setSettingsOpen(false)} />}
     </>
   );
+}
+
+function BotSettings({ profile, onClose }: { profile?: MintBotProfile; onClose: () => void }) {
+  const api = window.electronAPI.mintBot;
+  const [name, setName] = useState(profile?.name ?? "MintBot");
+  const [web, setWeb] = useState(profile?.web ?? false);
+  const [error, setError] = useState("");
+  const report = (e: unknown) => setError(appText(e instanceof Error ? e.message : String(e)));
+  return (
+    <Modal onClose={onClose} overlayClassName="bg-black/40">
+      <form className="mintbot-settings" onSubmit={event => {
+        event.preventDefault();
+        void api.saveProfile(name.trim(), web).then(onClose).catch(report);
+      }}>
+        <header><h2>{uiText("ui.MintBot.settings")}</h2><DialogCloseButton onClick={onClose} /></header>
+        {error && <p role="alert">{error}</p>}
+        <label>
+          {uiText("ui.MintBot.name")}
+          <input className="input" autoFocus maxLength={60} required value={name} onChange={event => setName(event.target.value)} />
+        </label>
+        <div className="mintbot-profile-actions">
+          <Avatar profile={profile} />
+          <button type="button" className="settings-action" onClick={() => void api.chooseAvatar().catch(report)}>
+            {uiText("ui.MintBot.avatar")}
+          </button>
+          {profile?.avatar && (
+            <button type="button" className="settings-action" onClick={() => void api.resetAvatar().catch(report)}>
+              {uiText("ui.MintBot.resetAvatar")}
+            </button>
+          )}
+        </div>
+        <label className="mintbot-web">
+          <input type="checkbox" checked={web} onChange={event => setWeb(event.target.checked)} />
+          {uiText("ui.MintBot.web")}
+        </label>
+        <button type="submit" className="settings-action btn-accent" disabled={!name.trim()}>
+          {uiText("ui.MintBot.save")}
+        </button>
+      </form>
+    </Modal>
+  );
+}
+
+// Keep only the retry identity and a digest of the original request across window recreation.
+const retryStorage = "mintbot.pending-request";
+async function requestKey(text: string, project?: string, session?: string, destination?: MintBotDestination) {
+  const bytes = new TextEncoder().encode(JSON.stringify([text, project, session, destination]));
+  const hash = await crypto.subtle.digest("SHA-256", bytes);
+  return Array.from(new Uint8Array(hash), byte => byte.toString(16).padStart(2, "0")).join("");
 }
 
 const BotMarkdown = memo(function BotMarkdown({ text }: { text: string }): JSX.Element {
@@ -100,6 +116,10 @@ export function MintBotWindow(): JSX.Element {
   const [view, setView] = useState<MintBotView>();
   const [input, setInput] = useState("");
   const [sending, setSending] = useState(false);
+  const [panel, setPanel] = useState<"settings" | "tasks">();
+  const [historyLimit, setHistoryLimit] = useState(80);
+  const retry = useRef<{ key: string; id: string } | undefined>(undefined);
+  const sendLock = useRef(false);
   const [draft, setDraft] = useState("");
   const [pending, setPending] = useState("");
   const [destination, setDestination] = useState<MintBotDestination>();
@@ -113,12 +133,16 @@ export function MintBotWindow(): JSX.Element {
     && target?.sessions.some(session => session.id === destination?.sessionId) ? destination : undefined;
 
   useEffect(() => {
+    setDestination(undefined);
+  }, [target?.projectId, target?.sessionId]);
+
+  useEffect(() => {
     let revision = 0;
     let draftRevision = 0;
     const refresh = () => {
       const latest = ++revision;
       const draftAtRequest = draftRevision;
-      void api.view().then(next => {
+      void api.view(historyLimit).then(next => {
         if (latest !== revision) return;
         setView(next);
         if (!next.busy || draftAtRequest === draftRevision) setDraft(next.draft);
@@ -130,7 +154,7 @@ export function MintBotWindow(): JSX.Element {
     const offDraft = api.onDraft(text => { draftRevision++; setDraft(text); });
     refresh();
     return () => { revision++; off(); offDraft(); };
-  }, [api]);
+  }, [api, historyLimit]);
 
   useEffect(() => {
     const list = messages.current;
@@ -138,7 +162,8 @@ export function MintBotWindow(): JSX.Element {
   }, [count, pending, draft]);
 
   async function send(): Promise<void> {
-    if (!input.trim() || busy || !view) return;
+    if (!input.trim() || busy || sendLock.current || !view) return;
+    sendLock.current = true;
     const text = input.trim();
     followLatest.current = true;
     setSending(true);
@@ -146,12 +171,23 @@ export function MintBotWindow(): JSX.Element {
     setInput("");
     setError("");
     try {
-      await api.send(text, selected);
+      const key = await requestKey(text, target?.projectId, target?.sessionId, selected);
+      if (!retry.current) {
+        try { retry.current = JSON.parse(localStorage.getItem(retryStorage) ?? "null") ?? undefined; }
+        catch { /* Storage may be unavailable. The live window still retains its request ID. */ }
+      }
+      if (retry.current?.key !== key) retry.current = { key, id: crypto.randomUUID() };
+      try { localStorage.setItem(retryStorage, JSON.stringify(retry.current)); } catch { /* use live retry identity */ }
+      const receipt = await api.send(text, selected, retry.current.id, { projectId: target?.projectId ?? null, sessionId: target?.sessionId });
+      if (receipt === "recorded") setPanel("tasks");
+      retry.current = undefined;
+      try { localStorage.removeItem(retryStorage); } catch { /* storage disabled */ }
       setDestination(undefined);
     } catch (error) {
       setError(appText(error instanceof Error ? error.message : String(error)));
       setInput(text);
     } finally {
+      sendLock.current = false;
       setSending(false);
       setDraft("");
       setPending("");
@@ -168,17 +204,26 @@ export function MintBotWindow(): JSX.Element {
             ? [view.target.project, view.target.session].filter(Boolean).join(" / ")
             : uiText("ui.MintBot.noProject")}</p>
         </div>
+        <nav className="mintbot-header-actions">
+          <button className="settings-action" onClick={() => setPanel("tasks")}>{uiText("ui.MintBot.tasks")}</button>
+          <button className="settings-action" disabled={!view} onClick={() => setPanel("settings")}>{uiText("ui.MintBot.settings")}</button>
+        </nav>
       </header>
+      {panel === "tasks" && <MintBotTasks onClose={() => setPanel(undefined)} />}
+      {panel === "settings" && <BotSettings profile={view?.profile} onClose={() => setPanel(undefined)} />}
       <div className="mintbot-messages selectable" ref={messages} role="log" onScroll={event => {
         const list = event.currentTarget;
         followLatest.current = list.scrollHeight - list.scrollTop - list.clientHeight < 48;
       }}>
+        {view?.hasOlder && <button className="settings-action" onClick={() => {
+          followLatest.current = false; setHistoryLimit(limit => limit + 80);
+        }}>{uiText("ui.MintBot.older")}</button>}
         {view?.messages.map((message, index) => (
           <div key={index} className="mintbot-message" data-role={message.role}>
             {message.role === "assistant" ? <BotMarkdown text={message.text} /> : message.text}
           </div>
         ))}
-        {pending && view?.messages.at(-1)?.text !== pending && <div className="mintbot-message" data-role="user">{pending}</div>}
+        {(pending || view?.pending) && !(view?.messages.at(-1)?.role === "user" && view.messages.at(-1)?.text === (pending || view.pending)) && <div className="mintbot-message" data-role="user">{pending || view?.pending}</div>}
         {busy && draft && <div className="mintbot-message" data-role="assistant"><BotMarkdown text={draft} /></div>}
       </div>
       <form className="mintbot-compose" onSubmit={event => { event.preventDefault(); void send(); }}>
@@ -206,9 +251,12 @@ export function MintBotWindow(): JSX.Element {
               {target?.sessions.map(session => <option key={session.id} value={session.id}>{session.title}</option>)}
             </select>
           </label>
-          <button type="submit" className="settings-action btn-accent" disabled={!view || !input.trim() || busy}>
+          {busy && view?.turnId ? <button type="button" className="settings-action"
+            onClick={() => void api.stopReply(view.turnId!).catch(error => setError(appText(String(error))))}>
+            {uiText("ui.MintBot.stopReply")}
+          </button> : <button type="submit" className="settings-action btn-accent" disabled={!view || !input.trim() || busy}>
             {uiText("ui.MintBot.send")}
-          </button>
+          </button>}
         </div>
       </form>
     </main>

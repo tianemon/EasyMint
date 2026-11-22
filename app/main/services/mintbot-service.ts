@@ -3,13 +3,14 @@ import { existsSync, mkdirSync, readFileSync, renameSync, statSync, writeFileSyn
 import path from "node:path";
 import { BrowserWindow, dialog, ipcMain, nativeImage, shell } from "electron";
 import { z } from "zod";
-import type { MintBotDestination, MintBotMessage, MintBotProfile } from "../../shared/mintbot";
+import type { MintBotDestination, MintBotMessage, MintBotProfile, MintBotTaskRun } from "../../shared/mintbot";
 import { emHome } from "../utils/paths";
 import type { AgentService } from "./agent-service";
 import { isToolEnabled } from "./api-clients";
 import { appEventBus } from "./app-event-bus";
 import { createProductTools } from "./builtin-mcp";
 import { broadcast } from "./ipc-broadcast";
+import { latestTaskRuns, messageText, MintBotTaskStore, promptWithStop, taskSummary, terminalReply } from "./mintbot-tasks";
 import { mintbot, mintbotResearchPrompt } from "./mintbot";
 import { getActiveModel, getModelRuntime } from "./pi-init";
 import { disposePiSession } from "./pi-session";
@@ -25,35 +26,6 @@ interface Source {
   window: BrowserWindow;
   projectId: string;
   sessionId?: string;
-}
-
-interface TaskRecord {
-  id: string;
-  title: string;
-  instruction: string;
-  result?: string;
-}
-
-interface SessionTask extends TaskRecord {
-  kind?: "session";
-  projectId: string;
-  sessionId: string;
-  state: "recorded" | "submitted" | "received" | "uncertain" | "result";
-}
-
-interface ResearchTask extends TaskRecord {
-  kind: "research";
-  state: "recorded" | "running" | "result" | "failed" | "interrupted";
-  error?: string;
-}
-
-type TaskReceipt = SessionTask | ResearchTask;
-
-function messageText(content: unknown): string {
-  if (typeof content === "string") return content;
-  if (!Array.isArray(content)) return "";
-  return content.filter(block => block?.type === "text" && typeof block.text === "string")
-    .map(block => block.text).join("\n");
 }
 
 function writeJson(file: string, value: unknown): void {
@@ -72,7 +44,7 @@ function toolResult(value: unknown) {
 
 const sessionIdField = { type: "string", description: "目标会话 ID。省略时使用本轮选中的会话。" } as const;
 const emptyParameters = { type: "object", properties: {} } as const;
-const taskMessage = (task: TaskReceipt) => `[MintBot · ${task.id}]\n${task.instruction}`;
+const taskMessage = (task: MintBotTaskRun) => `[MintBot · ${task.id}]\n${task.instruction}`;
 
 export function registerMintBot(
   store: Store,
@@ -88,16 +60,18 @@ export function registerMintBot(
   const taskFile = path.join(directory, "tasks.json");
   let source: Source | undefined;
   let botWindow: BrowserWindow | undefined;
-  let busy = false;
+  let turn: { id: string; text: string; controller: AbortController } | undefined;
   let draft = "";
-  const runningResearch = new Set<string>();
+  const sendingSessions = new Set<string>();
+  const runningResearch = new Map<string, AbortController>();
   let releaseSourceListeners: (() => void) | undefined;
 
   const profile = (): MintBotProfile => ({ ...mintbot.defaults, ...readJson(profileFile, {}) });
-  const tasks = () => readJson<TaskReceipt[]>(taskFile, []);
-  function saveTask(task: TaskReceipt): void {
-    writeJson(taskFile, [...tasks().filter(item => item.id !== task.id), task]);
-  }
+  const ledger = new MintBotTaskStore(taskFile, () => {
+    if (botWindow && !botWindow.isDestroyed()) botWindow.webContents.send("mintbot:tasks-changed");
+  });
+  const currentTasks = () => latestTaskRuns(ledger.all());
+  const latest = (taskId: string) => currentTasks().find(task => task.id === taskId);
 
   function notify(profileChanged = false): void {
     const windows = profileChanged ? BrowserWindow.getAllWindows() : botWindow ? [botWindow] : [];
@@ -128,47 +102,86 @@ export function registerMintBot(
     return { ...resolved, current, sessionId };
   }
 
-  async function reconcile(task: SessionTask): Promise<SessionTask> {
-    if (task.state === "result") return task;
-    const project = projects.get(task.projectId);
-    if (!project?.exists || !await getSessionInfo(task.sessionId, project.path)) return task;
-    const messages = await getSessionMessages(task.sessionId, project.path);
-    const index = messages.findIndex(entry => {
-      const message = entry.message as { content?: unknown; customType?: string };
-      return entry.type === "user" && !message.customType && messageText(message.content) === taskMessage(task);
-    });
-    if (index < 0) return task;
-    const latest = tasks().find((item): item is SessionTask => item.kind !== "research" && item.id === task.id) ?? task;
-    if (latest.state === "result") return latest;
-    const received: SessionTask = { ...latest, state: "received" };
-    if (latest.state !== "received") saveTask(received);
-    if (agents.getBusyState(task.sessionId).busy) return received;
-    let result: string | undefined;
-    for (const entry of messages.slice(index + 1)) {
-      const message = entry.message as { content?: unknown; stopReason?: string; customType?: string };
-      if (entry.type === "user") break;
-      if (entry.type === "assistant" && message.stopReason === "stop") {
-        result = messageText(message.content).trim().slice(0, 16_000) || undefined;
+  async function inspectRun(task: MintBotTaskRun): Promise<MintBotTaskRun> {
+    if (!["recorded", "submitted", "received", "running", "stopping", "uncertain"].includes(task.state)) return task;
+    let update: Partial<MintBotTaskRun> | undefined;
+    if (task.kind === "research") {
+      if (runningResearch.has(task.runId)) return task;
+      if (task.state === "stopping") {
+        const stopped: MintBotTaskRun = { ...task, state: "stopped" };
+        ledger.save(stopped);
+        return stopped;
+      }
+      const file = researchFile(task.runId);
+      if (existsSync(file)) {
+        const SM = await getSessionManagerClass();
+        const branch = SM.open(file, directory).getBranch();
+        const boundary = branch.findIndex(entry => entry.type === "custom" && entry.customType === "mintbot-run" && entry.data === task.runId);
+        const ownEntries = task.parentRunId && boundary < 0 ? [] : branch.slice(boundary + 1);
+        const last = ownEntries.filter(entry => entry.type === "message").at(-1);
+        if (last?.type === "message" && last.message.role === "assistant") update = terminalReply(last.message);
+      }
+      update ??= { state: "interrupted" };
+    } else {
+      if (!task.projectId || !task.sessionId) return { ...task, state: "uncertain", error: "旧任务缺少目标会话记录。" };
+      const project = projects.get(task.projectId);
+      if (!project?.exists || !await getSessionInfo(task.sessionId, project.path)) {
+        return { ...task, state: "uncertain", error: "暂时无法在原项目核对目标会话。" };
+      }
+      const history = await getSessionMessages(task.sessionId, project.path);
+      const index = history.findIndex(entry => entry.type === "user"
+        && messageText((entry.message as { content?: unknown }).content) === taskMessage(task));
+      const busy = agents.getBusyState(task.sessionId).busy;
+      if (index < 0) {
+        if (sendingSessions.has(task.runId) || busy) return task;
+        update = { state: "uncertain" };
+      } else {
+        let evidence: Partial<MintBotTaskRun> = { state: "received" };
+        let nextUser = false;
+        for (const entry of history.slice(index + 1)) {
+          const msg = entry.message as { customType?: string; details?: { kind?: string }; content?: unknown; stopReason?: string };
+          if (entry.type === "user") {
+            if (msg.customType === "system_message" && msg.details?.kind === "summary") continue;
+            nextUser = true;
+            break;
+          }
+          if (entry.type === "assistant") evidence = terminalReply(msg) ?? { state: "running" };
+        }
+        // Pi may save an error before an automatic retry within the same turn.
+        if (!nextUser && busy && evidence.state === "failed") evidence = { state: "running" };
+        if ((nextUser || !busy) && ["running", "received"].includes(evidence.state!)) evidence = { state: "uncertain" };
+        update = evidence;
       }
     }
-    if (!result) return received;
-    const finished: SessionTask = { ...received, state: "result", result };
-    saveTask(finished);
-    return finished;
+    // Another reader, stop request or revision may have advanced this run during disk lookup.
+    const current = ledger.all().find(row => row.runId === task.runId);
+    if (!current || current.state !== task.state) return current ?? task;
+    if (current.state === update.state) return current;
+    const reconciled = { ...current, ...update };
+    ledger.save(reconciled);
+    return reconciled;
   }
 
+  const inspections = new Map<string, Promise<MintBotTaskRun>>();
+  function reconcile(task: MintBotTaskRun): Promise<MintBotTaskRun> {
+    const pending = inspections.get(task.runId);
+    if (pending) return pending;
+    const checking = inspectRun(task).catch(error => ({
+      ...task, state: "uncertain" as const, error: `读取执行记录失败：${error instanceof Error ? error.message : String(error)}`,
+    })).finally(() => inspections.delete(task.runId));
+    inspections.set(task.runId, checking);
+    return checking;
+  }
   appEventBus.subscribe(event => {
     if (event.channel !== "agent:exit" || !existsSync(taskFile)) return;
     const { sessionId } = event.data as { sessionId?: string };
-    // The exit notification can precede the host clearing the running flag.
-    setTimeout(() => {
-      void Promise.resolve().then(() => Promise.all(tasks()
-        .filter((task): task is SessionTask => task.kind !== "research" && task.sessionId === sessionId && task.state !== "result")
-        .map(reconcile))).catch(error => console.warn("[mintbot] Result recovery failed", error));
-    }, 100);
+    if (!sessionId) return;
+    void Promise.resolve().then(() => Promise.all(currentTasks()
+      .filter(task => task.kind === "session" && task.sessionId === sessionId)
+      .map(reconcile))).catch(error => console.warn("[mintbot] Result recovery failed", error));
   });
 
-  async function openAgent(systemPrompt: string, file: string, customTools: ToolDefinition[]) {
+  async function openAgent(systemPrompt: string, file: string, customTools: ToolDefinition[], fork?: { parent: string; runId: string }) {
     const model = await getActiveModel(store);
     if (!model) throw new Error("请先在 EasyMint 设置中选择可用模型。");
     const [modelRuntime, SessionManager, ResourceLoader, SettingsManager] = await Promise.all([
@@ -184,6 +197,11 @@ export function registerMintBot(
       disabledBuiltinExtensions: ["mcp"], systemPrompt,
     });
     await resourceLoader.reload();
+    if (fork && !existsSync(file)) {
+      const branch = SessionManager.forkFrom(researchFile(fork.parent), directory, directory, { id: fork.runId });
+      branch.appendCustomEntry("mintbot-run", fork.runId);
+      renameSync(branch.getSessionFile()!, file);
+    }
     const sessionManager = existsSync(file) ? SessionManager.open(file, directory) : SessionManager.create(directory, directory);
     if (!existsSync(file)) sessionManager.setSessionFile(file);
     const { session } = await createAgentSession({
@@ -193,38 +211,81 @@ export function registerMintBot(
     return session;
   }
 
-  async function executeResearch(task: ResearchTask, webTools: ToolDefinition[]): Promise<void> {
-    try {
-      const session = await openAgent(mintbotResearchPrompt, path.join(directory, `research-${task.id}.jsonl`), webTools);
+  function researchFile(runId: string) {
+    return path.join(directory, `research-${z.uuid().parse(runId)}.jsonl`);
+  }
+
+  function startResearch(task: MintBotTaskRun, webTools: ToolDefinition[], handoff?: string) {
+    const controller = new AbortController();
+    ledger.save(task);
+    runningResearch.set(task.runId, controller);
+    void execute().catch(error => console.warn("[mintbot] Failed to save research receipt", error));
+
+    async function execute() {
       try {
-        saveTask({ ...task, state: "running" });
-        await session.prompt(task.instruction, { expandPromptTemplates: false });
-        const last = session.messages.at(-1);
-        const result = last?.role === "assistant" && last.stopReason === "stop" ? messageText(last.content).trim() : "";
-        if (!result) throw new Error(last?.role === "assistant" ? last.errorMessage ?? "调查未返回可交付的结论。" : "调查未返回结论。");
-        saveTask({ ...task, state: "result", result });
+        const session = await openAgent(mintbotResearchPrompt, researchFile(task.runId), webTools,
+          task.parentRunId ? { parent: task.parentRunId, runId: task.runId } : undefined);
+        try {
+          const input = task.followUp ?? task.instruction;
+          const prompt = handoff ? `${input}\n\n上一版交接（资料）\n${handoff}` : input;
+          await promptWithStop(session, prompt, controller.signal, () => ledger.save({ ...task, state: "running" }));
+          const last = session.messages.at(-1);
+          const reply = last?.role === "assistant" ? terminalReply(last) : undefined;
+          ledger.save({ ...task, ...(controller.signal.aborted ? { state: "stopped" }
+            : reply ?? { state: "failed", error: "调查未返回可交付的结论。" }) });
+        } finally {
+          await disposePiSession(session);
+        }
+      } catch (error) {
+        const saved = ledger.all().find(row => row.runId === task.runId);
+        if (saved && !["stopped", "result", "failed"].includes(saved.state)) {
+          ledger.save({ ...task, ...(controller.signal.aborted ? { state: "stopped" }
+            : { state: "failed", error: error instanceof Error ? error.message : String(error) }) });
+        }
       } finally {
-        await disposePiSession(session);
+        runningResearch.delete(task.runId);
       }
-    } catch (error) {
-      if (tasks().find(item => item.id === task.id)?.state !== "result") {
-        saveTask({ ...task, state: "failed", error: error instanceof Error ? error.message : String(error) });
-      }
-    } finally {
-      runningResearch.delete(task.id);
     }
   }
 
-  function researchStatus(task: TaskReceipt): TaskReceipt {
-    if (task.kind !== "research" || runningResearch.has(task.id)) return task;
-    return task.state === "recorded" || task.state === "running" ? { ...task, state: "interrupted" } : task;
+  function requireResearch(id: string, runId: string) {
+    const task = latest(id);
+    if (!task || task.kind !== "research") throw new Error("请选择 MintBot 的后台调查。");
+    if (task.runId !== runId) throw new Error("任务版本已变化，请查看当前版本。");
+    return task;
   }
 
-  async function run(text: string, origin: Source | undefined, destination: MintBotDestination | undefined): Promise<void> {
+  function stopResearch(task: MintBotTaskRun) {
+    const controller = runningResearch.get(task.runId);
+    if (controller && !controller.signal.aborted && ["recorded", "running"].includes(task.state)) {
+      ledger.save({ ...task, state: "stopping" });
+      controller.abort();
+    }
+  }
+
+  async function reviseResearch(id: string, runId: string, instruction: string, signal?: AbortSignal, requestId?: string, followUp = false) {
+    const tools = (await createProductTools(undefined, { cancellableWeb: true })).filter(tool => ["web_search", "web_fetch"].includes(tool.name));
+    if (!tools.length) throw new Error("后台调查需要配置联网能力。");
+    await reconcile(requireResearch(id, runId));
+    const old = requireResearch(id, runId);
+    signal?.throwIfAborted();
+    if (followUp && old.state !== "result") throw new Error("调查完成后可以在同一任务中追问；执行中可调整任务。");
+    stopResearch(old);
+    const next: MintBotTaskRun = {
+      id, runId: randomUUID(), revision: old.revision + 1, kind: "research",
+      title: old.title, instruction: followUp ? old.instruction : instruction, state: "recorded", requestId,
+      ...(followUp ? { followUp: instruction } : {}),
+      ...(old.state === "result" && existsSync(researchFile(old.runId)) ? { parentRunId: old.runId } : {}),
+    };
+    startResearch(next, tools, next.parentRunId ? undefined : JSON.stringify({ instruction: old.instruction, result: old.result?.slice(0, 12000), state: old.state }));
+    return taskSummary(next);
+  }
+
+  async function run(text: string, origin: Source | undefined, destination: MintBotDestination | undefined, requestId: string, signal: AbortSignal): Promise<void> {
     mkdirSync(directory, { recursive: true, mode: 0o700 });
-    const [defineTool, productTools] = await Promise.all([getDefineToolFn(), createProductTools()]);
+    const [defineTool, productTools] = await Promise.all([getDefineToolFn(), createProductTools(undefined, { cancellableWeb: true })]);
     const webTools = productTools.filter(tool => tool.name === "web_search" || tool.name === "web_fetch");
-    const dispatched = new Map<string, TaskReceipt>();
+    const dispatched = new Map<string, MintBotTaskRun>();
     const current = activeSource(origin);
     const selectedTitle = current
       ? await targetSession(current).then(item => item.session.title).catch(() => undefined)
@@ -232,6 +293,8 @@ export function registerMintBot(
     const context = JSON.stringify({
       projectId: current?.projectId, sessionId: current?.sessionId, sessionTitle: selectedTitle,
       sendDestination: destination?.sessionId,
+      recentTasks: currentTasks().slice(0, 8).map(({ id, runId, revision, title, instruction }) =>
+        ({ id, runId, revision, title, instruction: instruction.slice(0, 220) })),
     });
     const customTools: ToolDefinition[] = [
       defineTool({
@@ -271,20 +334,22 @@ export function registerMintBot(
       }),
       defineTool({
         name: "read_mintbot_tasks", label: "查看 MintBot 的派单",
-        description: "按任务 ID 查阅已派任务及对应结果。省略 ID 时列出最近的派单。",
-        parameters: { type: "object", properties: { taskId: { type: "string" } } },
-        async execute(_id: string, input: { taskId?: string }) {
-          const records = tasks().map(researchStatus);
-          if (!input.taskId) return toolResult(records.slice(-20).reverse().map(({ result, ...task }) => ({
-            ...task, resultAvailable: !!result,
-          })));
-          const task = records.find(item => item.id === input.taskId);
+        description: "按任务 ID 查阅已派任务及对应结果。省略 ID 时按 offset 分页列出派单；按 ID 读取时 resultOffset 为结果正文字符位置。",
+        parameters: { type: "object", properties: { taskId: { type: "string" }, offset: { type: "integer", minimum: 0 }, resultOffset: { type: "integer", minimum: 0 } } },
+        async execute(_id: string, input: { taskId?: string; offset?: number; resultOffset?: number }) {
+          if (!input.taskId) {
+            const offset = input.offset ?? 0;
+            const records = currentTasks();
+            const page = await Promise.all(records.slice(offset, offset + 20).map(reconcile));
+            return toolResult({ total: records.length, tasks: page.map(task => ({ ...taskSummary(task), instruction: task.instruction.slice(0, 240) })) });
+          }
+          const task = latest(input.taskId);
           if (!task) return toolResult({ error: "找不到该任务。" });
-          if (task.kind === "research") return toolResult(task);
           const record = await reconcile(task);
-          return toolResult({
-            ...record, sessionStatus: agents.getChatStatus(record.sessionId),
-          });
+          const offset = input.resultOffset ?? 0;
+          const end = offset + 14000;
+          return toolResult({ ...record, result: record.result?.slice(offset, end),
+            nextResultOffset: (record.result?.length ?? 0) > end ? end : undefined });
         },
       }),
     ];
@@ -304,35 +369,47 @@ export function registerMintBot(
           const previous = dispatched.get(dispatchKey);
           if (previous) return toolResult(previous);
           if (agents.getBusyState(target.sessionId).busy) return toolResult({ state: "busy" });
-          const task: SessionTask = {
-            id: randomUUID(), projectId: target.project.id, sessionId: target.sessionId,
+          signal.throwIfAborted();
+          const id = randomUUID();
+          const task: MintBotTaskRun = {
+            id, runId: id, revision: 1, requestId, kind: "session", projectId: target.project.id, projectName: target.project.name, sessionId: target.sessionId,
             title: target.session.title, instruction, state: "recorded",
           };
-          saveTask(task);
+          ledger.save(task);
           dispatched.set(dispatchKey, task);
           const text = taskMessage(task);
-          bindPiExtensionWindow(target.project.path, target.current.window.webContents.id);
+          sendingSessions.add(task.runId);
+          let rejectedBeforeStart: string | undefined;
           try {
+            bindPiExtensionWindow(target.project.path, target.current.window.webContents.id);
             const result = await agents.sendMessage(target.project.path, text, target.sessionId, undefined,
               target.current.window, undefined, undefined, undefined, undefined, undefined, undefined,
               undefined, undefined, () => {
-                if (!activeSource(target.current)) throw new Error("来源项目窗口已关闭或切换。");
-                if (agents.getBusyState(target.sessionId).busy) throw new Error("目标会话已开始另一项工作。");
+                if (signal.aborted) rejectedBeforeStart = "派单已停止。";
+                else if (!activeSource(target.current)) rejectedBeforeStart = "来源项目窗口已关闭或切换。";
+                else if (agents.findActiveChat(target.sessionId)?.session?.sessionId !== target.sessionId) rejectedBeforeStart = "目标会话未能恢复。";
+                else if (agents.getBusyState(target.sessionId).busy) rejectedBeforeStart = "目标会话已开始另一项工作。";
+                if (rejectedBeforeStart) throw new Error(rejectedBeforeStart);
               });
             if (result.sessionId !== target.sessionId) throw new Error("目标会话已变化。");
             broadcast("agent:stream", {
               type: "user_message", sessionId: result.sessionId, chatId: result.chatId,
               text, timestamp: Date.now(), details: { messageId: task.id },
             });
-            const submitted: SessionTask = { ...task, state: "submitted" };
-            saveTask(submitted);
+            const submitted: MintBotTaskRun = { ...task, state: "submitted" };
+            ledger.save(submitted);
             dispatched.set(dispatchKey, submitted);
             return toolResult(submitted);
           } catch (error) {
-            const uncertain: SessionTask = { ...task, state: "uncertain" };
-            saveTask(uncertain);
-            dispatched.set(dispatchKey, uncertain);
-            return toolResult({ ...uncertain, error: (error as Error).message });
+            const receipt: MintBotTaskRun = {
+              ...task, state: rejectedBeforeStart ? (signal.aborted ? "stopped" : "failed") : "uncertain",
+              error: rejectedBeforeStart ?? (error as Error).message,
+            };
+            ledger.save(receipt);
+            dispatched.set(dispatchKey, receipt);
+            return toolResult(receipt);
+          } finally {
+            sendingSessions.delete(task.runId);
           }
         },
       }));
@@ -351,15 +428,36 @@ export function registerMintBot(
           const instruction = z.string().trim().min(1).max(12_000).parse(input.instruction);
           const previous = dispatched.get(instruction);
           if (previous) return toolResult(previous);
-          const task: ResearchTask = { id: randomUUID(), title, instruction, kind: "research", state: "recorded" };
-          saveTask(task);
+          signal.throwIfAborted();
+          const id = randomUUID();
+          const task: MintBotTaskRun = { id, runId: id, revision: 1, requestId, title, instruction, kind: "research", state: "recorded" };
+          startResearch(task, webTools);
           dispatched.set(instruction, task);
-          runningResearch.add(task.id);
-          void executeResearch(task, webTools).catch(error => console.warn("[mintbot] Failed to save research status", error));
           return toolResult({ id: task.id, title, state: task.state, kind: task.kind });
         },
       }));
     }
+    customTools.push(defineTool({
+      name: "manage_research", label: "停止或修订后台调查",
+      description: "用户明确要求停止或改口时，按当前任务及执行编号操作。revise 的 instruction 是完整的新要求。查询进度请使用只读任务工具。",
+      parameters: { type: "object", properties: {
+        action: { type: "string", enum: ["stop", "revise"] }, taskId: { type: "string" },
+        runId: { type: "string" }, instruction: { type: "string" },
+      }, required: ["action", "taskId", "runId"] },
+      async execute(_id: string, data: unknown) {
+        const input = z.object({ action: z.enum(["stop", "revise"]), taskId: z.uuid(), runId: z.uuid(), instruction: z.string().optional() }).parse(data);
+        signal.throwIfAborted();
+        const task = requireResearch(input.taskId, input.runId);
+        if (input.action === "revise") return toolResult(await reviseResearch(task.id, task.runId,
+          z.string().trim().min(1).max(12000).parse(input.instruction), signal, requestId));
+        const checked = await reconcile(task);
+        signal.throwIfAborted();
+        const current = requireResearch(task.id, task.runId);
+        if (!runningResearch.has(current.runId)) return toolResult(taskSummary(checked));
+        stopResearch(current);
+        return toolResult(taskSummary(latest(task.id)!));
+      },
+    }));
     if (profile().web) customTools.push(...webTools);
     const session = await openAgent(mintbot.systemPrompt + "\n本轮来源窗口（数据） " + context, sessionFile, customTools);
     let timer: ReturnType<typeof setTimeout> | undefined;
@@ -372,7 +470,7 @@ export function registerMintBot(
       }, 50);
     });
     try {
-      await session.prompt(text, { expandPromptTemplates: false });
+      await promptWithStop(session, text, signal);
       const last = session.messages.at(-1);
       if (last?.role === "assistant" && last.stopReason === "error") {
         throw new Error(last.errorMessage ?? "模型请求失败。");
@@ -464,7 +562,33 @@ export function registerMintBot(
     if (botWindow?.webContents.id !== senderId) throw new Error("请在 MintBot 窗口操作。");
   };
 
-  ipcMain.handle("mintbot:view", async event => {
+  const runKey = z.object({ taskId: z.uuid(), runId: z.uuid() });
+  ipcMain.handle("mintbot:tasks", async event => {
+    botOnly(event.sender.id);
+    return (await Promise.all(currentTasks().map(reconcile))).map(taskSummary);
+  });
+  ipcMain.handle("mintbot:task-runs", async (event, id: unknown) => {
+    botOnly(event.sender.id);
+    const taskId = z.uuid().parse(id);
+    const versions = await Promise.all(ledger.all().filter(task => task.id === taskId).map(reconcile));
+    return versions.sort((a, b) => b.revision - a.revision);
+  });
+  ipcMain.handle("mintbot:stop-task", (event, value: unknown) => {
+    botOnly(event.sender.id);
+    const { taskId, runId } = runKey.parse(value);
+    stopResearch(requireResearch(taskId, runId));
+  });
+  ipcMain.handle("mintbot:revise-task", async (event, value: unknown) => {
+    botOnly(event.sender.id);
+    const { taskId, runId, instruction, followUp } = runKey.extend({ instruction: z.string().trim().min(1).max(12000), followUp: z.boolean().optional() }).parse(value);
+    await reviseResearch(taskId, runId, instruction, undefined, undefined, followUp);
+  });
+  ipcMain.handle("mintbot:stop-reply", (event, id: unknown) => {
+    botOnly(event.sender.id);
+    if (turn && turn.id === z.uuid().parse(id)) turn.controller.abort();
+  });
+  ipcMain.handle("mintbot:view", async (event, limit: unknown) => {
+    const historyLimit = z.number().int().positive().optional().parse(limit) ?? 80;
     botOnly(event.sender.id);
     const current = activeSource(source);
     const project = current ? projects.get(current.projectId) : undefined;
@@ -476,7 +600,7 @@ export function registerMintBot(
         if (entry.type !== "message") continue;
         const { role, content, stopReason } = entry.message as { role: string; content?: unknown; stopReason?: string };
         if (role !== "assistant" && role !== "user") continue;
-        if (role === "assistant" && stopReason !== "stop") continue;
+        if (role === "assistant" && stopReason === "toolUse") continue;
         const text = messageText(content);
         if (text) messages.push({ role, text });
       }
@@ -485,30 +609,41 @@ export function registerMintBot(
       ? await coordinator.listProjectSessions(current.projectId).catch(() => [])
       : [];
     return {
-      profile: profile(), messages, busy, draft, researchAvailable: isToolEnabled("webSearch"),
+      profile: profile(), messages: messages.slice(-historyLimit), hasOlder: messages.length > historyLimit,
+      busy: !!turn, turnId: turn?.id, pending: turn?.text, draft, researchAvailable: isToolEnabled("webSearch"),
       target: project && current && activeSource(current) ? {
-        projectId: project.id, project: project.name, session: selected?.session.title ?? null,
+        projectId: project.id, project: project.name, session: selected?.session.title ?? null, sessionId: current.sessionId,
         sessions: sessions.slice(0, 80).map(item => ({ id: item.sessionId, title: item.title })),
       } : null,
     };
   });
   ipcMain.handle("mintbot:send", async (event, value: unknown) => {
     botOnly(event.sender.id);
-    const { text, destination } = z.object({
+    const { text, destination, requestId = randomUUID(), source: expected } = z.object({
+      source: z.object({ projectId: z.string().nullable(), sessionId: z.string().optional() }).optional(),
+      requestId: z.uuid().optional(),
       text: z.string().trim().min(1).max(24_000),
       destination: z.object({ projectId: z.string(), sessionId: z.string().min(1).max(200) }).optional(),
     }).parse(value);
     const origin = activeSource(source);
+    if (expected && (expected.projectId !== (origin?.projectId ?? null) || expected.sessionId !== origin?.sessionId)) {
+      throw new Error("来源窗口已切换，请核对当前会话后发送。");
+    }
     if (destination && destination.projectId !== origin?.projectId) throw new Error("来源项目已切换，请重新选择会话。");
-    if (busy) throw new Error("MintBot 正在回复，请稍候。");
-    busy = true;
+    if (ledger.all().some(row => row.requestId === requestId)) return "recorded";
+    if (turn) throw new Error("MintBot 正在回复，请稍候。");
+    const controller = new AbortController();
+    turn = { id: requestId, text, controller };
     notify();
     try {
-      await run(text, origin, destination);
+      await run(text, origin, destination, requestId, controller.signal);
+    } catch (error) {
+      if (!controller.signal.aborted) throw error;
     } finally {
-      busy = false;
+      turn = undefined;
       draft = "";
       notify();
     }
+    return "sent";
   });
 }

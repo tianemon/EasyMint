@@ -145,7 +145,7 @@ export async function describeImage(args: { path: string; prompt?: string }): Pr
 
 // ── Web Fetch ───────────────────────────────────────
 
-export async function webFetch(args: { url: string; prompt?: string }): Promise<string> {
+export async function webFetch(args: { url: string; prompt?: string }, signal?: AbortSignal): Promise<string> {
   const keys = readApiKeys();
   const tavilyKey = keys.TAVILY_API_KEY;
 
@@ -154,6 +154,7 @@ export async function webFetch(args: { url: string; prompt?: string }): Promise<
       const resp = await fetch("https://api.tavily.com/extract", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
+        ...(signal && { signal: AbortSignal.any([signal, AbortSignal.timeout(15000)]) }),
         body: JSON.stringify({ api_key: tavilyKey, urls: [args.url], extract_depth: "basic", format: "markdown" }),
       });
       if (resp.ok) {
@@ -161,14 +162,14 @@ export async function webFetch(args: { url: string; prompt?: string }): Promise<
         const content = data.results?.[0]?.raw_content;
         if (content) return `[Web Fetch: ${args.url}]\n${content.slice(0, 50000)}`;
       }
-    } catch { /* fall through */ }
+    } catch { signal?.throwIfAborted(); }
   }
 
   try {
     if (!/^https?:\/\//i.test(args.url)) return "只支持 http/https URL";
     const resp = await fetch(args.url, {
       headers: { "User-Agent": "EasyMint/1.0" },
-      signal: AbortSignal.timeout(15000),
+      signal: signal ? AbortSignal.any([signal, AbortSignal.timeout(15000)]) : AbortSignal.timeout(15000),
     });
     if (!resp.ok) return `抓取失败 (${resp.status})`;
     const ct = resp.headers.get("content-type") || "";
@@ -185,7 +186,7 @@ export async function webFetch(args: { url: string; prompt?: string }): Promise<
 
 // ── Web Search ──────────────────────────────────────
 
-export async function webSearch(args: { query: string; max_results?: number }): Promise<string> {
+export async function webSearch(args: { query: string; max_results?: number }, signal?: AbortSignal): Promise<string> {
   const keys = readApiKeys();
   const tavilyKey = keys.TAVILY_API_KEY;
   if (!tavilyKey) return "TAVILY_API_KEY 未配置，请在设置→模型能力增强→联网能力中填写 API Key。";
@@ -207,7 +208,7 @@ export async function webSearch(args: { query: string; max_results?: number }): 
         topic: "general",
       }),
       // 超时对齐 webFetch 的直连分支：Tavily 无响应时不能让工具调用挂住整个回合
-      signal: AbortSignal.timeout(15000),
+      signal: signal ? AbortSignal.any([signal, AbortSignal.timeout(15000)]) : AbortSignal.timeout(15000),
     });
     if (!resp.ok) return `搜索失败 (${resp.status})`;
     const data = await resp.json() as { results?: Array<{ title?: string; url?: string; snippet?: string }> };
