@@ -12,7 +12,7 @@ describe("MintBot global memory intake", () => {
   });
 
   it("keeps project requests, a casual correction and quoted examples out of the global write path", () => {
-    for (const text of ["请记住：本项目只使用 pnpm。", "更正一下，第二项选 B。", "记住这次任务只做导出。", "例如我说请记住，以后都静默。", "以后我说的话不要记录", "你好"]) {
+    for (const text of ["请记住：本项目只使用 pnpm。", "更正一下，第二项选 B。", "记住这次任务只做导出。", "例如我说请记住，以后都静默。", "以后我说的话不要记录", "以后不需要保存我的个人偏好", "From now on, don't save my preferences", "你好"]) {
       expect(botMemoryIntent(text)).toBeUndefined();
     }
   });
