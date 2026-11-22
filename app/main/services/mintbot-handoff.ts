@@ -295,22 +295,33 @@ export class MintBotHandoff {
   }
 }
 
-// Only an explicit conditional instruction can authorize a later model call.
-// An ambiguous clause can be clarified in conversation without scheduling work.
+// A quoted substring cannot override a prohibition in the user's full sentence.
+const hypothetical = /举例|例如|假设我说|先讨论|只讨论|考虑是否|是否应该|不要执行|do not execute|for example|considering whether/i;
+const notification = /通知|告诉|提醒|打扰|问我|向我确认|notify|tell|ask/i;
+const synthesis = /比较|对比|汇总|总结|合并|整理|分析|综合|核对差异|compare|summari[sz]e|combine/i;
+const negative = /不(?:需要|想|希望|用|必|要|准|可|能|得|应|再|愿|打算|允许)|无[须需]|禁止|别|勿|do not|don't|no need|never/i;
+
+function forbids(user: string, action: RegExp) {
+  return user.split(/[，,。；;！!？?\n]/u).some(clause => {
+    const no = negative.exec(clause);
+    return !!no && action.test(clause.slice(no.index));
+  });
+}
+
 export function authorizedWait(user: string, quote: string, when: Wait["when"], notify?: string) {
-  if (!user.includes(quote) || /(?:不要|别|无需|不用|禁止|do not|don't|never).{0,12}(?:汇总|比较|后续|处理|compare|summari[sz]e)/i.test(user)) return false;
-  const condition = when === "results" ? /(?:完成|结束|查完|查好|齐了|到齐|都到|拿到|返回|收到|出结果|查清|once|after|when)/i
+  if (!user.includes(quote) || hypothetical.test(user)
+    || /[“「『《"']/.test(user.slice(0, user.indexOf(quote)).trimEnd().slice(-1))) return false;
+  const condition = when === "results" ? /(?:完成后|结束后|查完|查好|齐了|到齐|都到|拿到|收到|出结果|查清|once|after|when)/i
     : /(?:遇到|需要|如果|若|碰到|when|if).{0,30}(?:决定|选择|确认|决策|取舍|decision|input|approval)/i;
-  if (!condition.test(quote)) return false;
-  if (when === "decision" && !/(?:问我|告诉我|通知我|提醒我|向我确认|报告|汇报|整理|列出|ask me|notify me|tell me|report)/i.test(quote)) return false;
-  if (when === "results" && !/(?:比较|对比|汇总|总结|合并|整理|分析|综合|compare|summari[sz]e|combine)/i.test(quote)) return false;
-  if (/[“「『《"']/.test(user.slice(0, user.indexOf(quote)).trimEnd().slice(-1))
-    || /(?:举例|例如|假设我说|不要执行|先讨论|只讨论|do not execute|for example)/i.test(user)) return false;
-  return !notify || (user.includes(notify) && /(?:问我|告诉我|通知我|提醒我|向我确认|ask me|notify me|tell me)/i.test(notify)
-    && !/(?:不[用必]|不要|别|无需|禁止|do not|don't|never).{0,18}(?:通知|告诉|提醒|打扰|问我|notify|tell|ask)|等我问|我再问/i.test(user));
+  const action = when === "results" ? synthesis : /问我|告诉我|通知我|提醒我|向我确认|报告|汇报|整理|列出|ask me|notify me|tell me|report/i;
+  if (!condition.test(quote) || !action.test(quote) || forbids(user, action)) return false;
+  return !notify || (user.includes(notify) && /问我|告诉我|通知我|提醒我|向我确认|ask me|notify me|tell me/i.test(notify)
+    && !forbids(user, notification) && !/等我问|我再问/i.test(user));
 }
 
 export function authorizedContinuation(user: string, quote: string) {
-  return user.includes(quote) && /(?:必须|务必|一定要|记得|仍要|也要|must|required).{0,40}(?:验证|完成|执行|处理|继续|续做|核对|检查|补做|check|continue|finish|complete|verify)/i.test(quote)
-    && !/(?:不要|不用|不必|别|无需|禁止|不能|不得|勿).{0,10}(?:另开|再开|重开|重跑|重新|执行|补做|继续|续做)|来不及.{0,4}算了|do not|don't|never/i.test(user);
+  return user.includes(quote) && !hypothetical.test(user)
+    && /(?:必须|务必|一定要|记得|仍要|也要|must|required).{0,40}(?:验证|完成|执行|处理|继续|续做|核对|检查|补做|check|continue|finish|complete|verify)/i.test(quote)
+    && !forbids(user, /另开|再开|重开|重跑|重新|执行|补做|继续|续做|重试|retry|restart|continue|run/i)
+    && !/来不及.{0,4}算了/i.test(user);
 }

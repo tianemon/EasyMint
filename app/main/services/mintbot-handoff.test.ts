@@ -83,6 +83,10 @@ it("does not turn quoted fragments or negative instructions into wake or retry a
   expect(authorizedWait("查一下天气","天气","results")).toBe(false);
   expect(authorizedWait("两份结果到齐后比较，不要主动通知我","两份结果到齐后比较","results","主动通知我")).toBe(false);
   expect(authorizedWait("如果需要我决定就问我","如果需要我决定就问我","decision","问我")).toBe(true);
+  for (const veto of ["不需要主动通知我", "无须告诉我", "不想收到提醒"]) {
+    expect(authorizedWait("两份结果到齐后比较，" + veto,"两份结果到齐后比较","results","通知我")).toBe(false);
+  }
+  expect(authorizedContinuation("本轮必须验证样例，但不需要为了它重新开始","必须验证样例")).toBe(false);
   expect(authorizedContinuation("务必不要重新开始","务必")).toBe(false);
   expect(authorizedContinuation("最后必须验证样例 B","必须验证样例 B")).toBe(true);
 });
