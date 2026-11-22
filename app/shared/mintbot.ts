@@ -9,11 +9,6 @@ export interface MintBotMessage {
   text: string;
 }
 
-export interface MintBotDestination {
-  projectId: string;
-  sessionId: string;
-}
-
 export interface MintBotSource {
   projectId: string | null;
   sessionId?: string;
@@ -21,14 +16,12 @@ export interface MintBotSource {
 
 export interface MintBotView {
   profile: MintBotProfile;
-  target: { projectId: string; project: string; session: string | null; sessionId?: string; sessions: { id: string; title: string }[] } | null;
+  target: { projectId: string; project: string; session: string | null; sessionId?: string } | null;
   messages: MintBotMessage[];
   busy: boolean;
   turnId?: string;
   pending?: string;
   hasOlder: boolean;
-  draft: string;
-  researchAvailable: boolean;
 }
 
 export interface MintBotApi {
@@ -38,18 +31,17 @@ export interface MintBotApi {
   resetAvatar(): Promise<MintBotProfile>;
   open(sessionId?: string): Promise<void>;
   view(historyLimit?: number): Promise<MintBotView>;
-  send(text: string, destination?: MintBotDestination, requestId?: string, source?: MintBotSource): Promise<"sent" | "recorded">;
+  send(text: string, requestId?: string, source?: MintBotSource): Promise<"sent" | "recorded">;
   stopReply(turnId: string): Promise<void>;
   listTasks(): Promise<MintBotTaskSummary[]>;
   taskRuns(taskId: string): Promise<MintBotTaskRun[]>;
   stopResearch(taskId: string, runId: string): Promise<void>;
   reviseResearch(taskId: string, runId: string, instruction: string, followUp?: boolean): Promise<void>;
   onTasksChanged(listener: () => void): () => void;
-  onDraft(listener: (draft: string) => void): () => void;
   onChange(listener: () => void): () => void;
 }
 
-export type MintBotTaskState = "recorded" | "submitted" | "received" | "running" | "stopping"
+export type MintBotTaskState = "recorded" | "submitted" | "received" | "running" | "queued" | "stopping"
   | "stopped" | "uncertain" | "result" | "failed" | "interrupted";
 
 export interface MintBotTaskSummary {
@@ -62,6 +54,7 @@ export interface MintBotTaskSummary {
   state: MintBotTaskState;
   projectId?: string;
   projectName?: string;
+  agentId?: string;
   sessionId?: string;
 }
 

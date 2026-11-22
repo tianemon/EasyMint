@@ -13,6 +13,7 @@ const fixture = {
   create: vi.fn(),
   history: vi.fn(),
   open: vi.fn(),
+  events: new EventEmitter(),
 };
 
 vi.mock("electron", async () => {
@@ -30,7 +31,7 @@ vi.mock("electron", async () => {
 });
 vi.mock("../utils/paths", () => ({ emHome: () => fixture.directory }));
 vi.mock("./api-clients", () => ({ isToolEnabled: () => true }));
-vi.mock("./app-event-bus", () => ({ appEventBus: { subscribe: vi.fn() } }));
+vi.mock("./app-event-bus", () => ({ appEventBus: { subscribe: (listener: () => void) => fixture.events.on("event", listener) } }));
 vi.mock("./builtin-mcp", () => ({ createProductTools: async () => [{ name: "web_search" }, { name: "refresh_tasks" }] }));
 vi.mock("./ipc-broadcast", () => ({ broadcast: vi.fn() }));
 vi.mock("./pi-init", () => ({ getActiveModel: async () => ({}), getModelRuntime: async () => ({}) }));
@@ -67,36 +68,38 @@ beforeEach(async () => {
   busy.mockReturnValue({ busy: false });
   sendMessage.mockClear();
   const { registerMintBot } = await import("./mintbot-service");
+  const project = { id: "project-a", path: "/project-a", name: "Project A" };
   const requireSession = async () => ({
     project: { id: "project-a", path: "/project-a", name: "Project A" }, session: { title: "Test chat" },
   });
-  registerMintBot({} as Parameters<Register>[0], { requireSession } as unknown as Parameters<Register>[1],
+  registerMintBot({ getSettings: () => ({}), getProjects: () => [] } as unknown as Parameters<Register>[0], { requireSession, getOpenProject: () => project, listProjectSessions: async () => [] } as unknown as Parameters<Register>[1],
     { get: () => ({ exists: true, path: "/project-a" }) } as unknown as Parameters<Register>[2],
     { sendMessage, getBusyState: busy, findActiveChat: () => ({ session: { sessionId: "another-sdk-session" } }) } as unknown as Parameters<Register>[3], "http://test", "/preload");
   await call("open", "old-tab", { id: 1, owner });
 });
 afterEach(() => {
+  fixture.events.removeAllListeners();
   owner.removeAllListeners();
   owner.webContents.removeAllListeners();
   rmSync(fixture.directory, { recursive: true, force: true });
 });
 
-it("isolates background research and binds old-session dispatch to the UI-selected destination", async () => {
+it("isolates background research and delivers explicitly addressed project work", async () => {
   const toolsSeen: string[][] = [];
   fixture.create.mockImplementation(async ({ customTools }: { customTools: ToolDefinition[] }) => {
     toolsSeen.push(customTools.map(tool => tool.name));
     const messages: unknown[] = [];
     return {
       session: {
-        messages, subscribe: () => () => {},
+        messages, sessionManager: { appendCustomEntry: vi.fn() }, subscribe: () => () => {},
         prompt: async (input: string) => {
           if (input === "dispatch") {
             const tool = customTools.find(item => item.name === "dispatch_research")!;
             await tool.execute("research", { title: "Weather", instruction: "Check weather" }, undefined, undefined, {} as never);
           }
-          if (input === "send to old session") {
+          if (input === "让当前会话继续检查") {
             const tool = customTools.find(item => item.name === "send_to_window_session")!;
-            await tool.execute("send", { instruction: "Continue", sessionId: "model-picked" }, undefined, undefined, {} as never);
+            await tool.execute("send", { instruction: "Continue", sessionId: "old-tab" }, undefined, undefined, {} as never);
           }
           messages.push({ role: "assistant", stopReason: "stop", content: [{ type: "text", text: "Finished" }] });
         },
@@ -108,7 +111,7 @@ it("isolates background research and binds old-session dispatch to the UI-select
   await call("send", { text: "dispatch", requestId });
   await expect(call("send", { text: "dispatch", requestId })).resolves.toBe("recorded");
   expect(toolsSeen[0]).toContain("dispatch_research");
-  expect(toolsSeen[0]).not.toContain("send_to_window_session");
+  expect(toolsSeen[0]).toContain("send_to_window_session");
   expect(toolsSeen[0]).not.toContain("web_search");
   await vi.waitFor(() => {
     expect(toolsSeen[1]).toEqual(["web_search"]);
@@ -117,9 +120,9 @@ it("isolates background research and binds old-session dispatch to the UI-select
   });
   expect(sendMessage).not.toHaveBeenCalled();
 
-  await call("send", { text: "send to old session", destination: { projectId: "project-a", sessionId: "selected-by-user" } });
-  expect(sendMessage).toHaveBeenCalledOnce();
-  expect(sendMessage.mock.calls[0]?.[2]).toBe("selected-by-user");
+  await call("send", { text: "让当前会话继续检查" });
+  await vi.waitFor(() => expect(sendMessage).toHaveBeenCalledOnce());
+  expect(sendMessage.mock.calls[0]?.[2]).toBe("old-tab");
 });
 
 it("recovers a completed legacy journal before marking missing executions interrupted", async () => {
@@ -226,11 +229,11 @@ it("does not confirm delivery to an SDK session with a different identity", asyn
       messages: [], subscribe: () => () => {},
       prompt: async () => {
         const tool = customTools.find(item => item.name === "send_to_window_session")!;
-        await tool.execute("send", { instruction: "Continue" }, undefined, undefined, {} as never);
+        await tool.execute("send", { instruction: "Continue", sessionId: "old-tab" }, undefined, undefined, {} as never);
       },
     },
   }));
-  await call("send", { text: "send", destination: { projectId: "project-a", sessionId: "selected-by-user" } });
+  await call("send", { text: "继续用当前会话处理" });
   expect(launched).not.toHaveBeenCalled();
   const saved = JSON.parse(readFileSync(taskFile(), "utf8"));
   expect(saved[0]).toMatchObject({ state: "failed", error: "目标会话未能恢复。" });
@@ -241,4 +244,111 @@ it("rejects sends from a stale source even when no old-session destination was s
     text: "Read this conversation", source: { projectId: "project-a", sessionId: "other-tab" },
   })).rejects.toThrow("来源窗口已切换");
   expect(fixture.create).not.toHaveBeenCalled();
+});
+
+it("serializes related research on one agent and starts unrelated research independently", async () => {
+  const entered: string[] = [];
+  const release = new Map<string, () => void>();
+  let original = "";
+  fixture.create.mockImplementation(async ({ customTools }: { customTools: ToolDefinition[] }) => {
+    const dispatch = customTools.find(tool => tool.name === "dispatch_research");
+    const messages: unknown[] = [];
+    return { session: {
+      sessionManager: { appendCustomEntry: vi.fn() }, messages,
+      prompt: async (input: string) => {
+        if (dispatch) {
+          const receipt = await dispatch.execute("dispatch", {
+            title: input, instruction: input, reuseTaskId: input === "Weather tomorrow" ? original : undefined,
+          }, undefined, undefined, {} as never);
+          if (!original && receipt.content[0]?.type === "text") original = JSON.parse(receipt.content[0].text).id;
+        } else {
+          entered.push(input);
+          await new Promise<void>(resolve => release.set(input, resolve));
+        }
+        messages.push({ role: "assistant", stopReason: "stop", content: input });
+      },
+    } };
+  });
+  await call("send", { text: "Weather today" });
+  await call("send", { text: "Weather tomorrow" });
+  await call("send", { text: "Music" });
+  await vi.waitFor(() => expect(entered).toEqual(["Weather today", "Music"]));
+  const rows = JSON.parse(readFileSync(taskFile(), "utf8"));
+  expect(rows[0].agentId).toBe(rows[1].agentId);
+  expect(rows[0].id).not.toBe(rows[1].id);
+  expect(rows[2].agentId).not.toBe(rows[0].agentId);
+  expect(rows[1].state).toBe("queued");
+  release.get("Weather today")!();
+  release.get("Music")!();
+  await vi.waitFor(() => expect(entered).toContain("Weather tomorrow"));
+  release.get("Weather tomorrow")!();
+  await vi.waitFor(() => expect(JSON.parse(readFileSync(taskFile(), "utf8")).map((row: { state: string }) => row.state)).toEqual(["result", "result", "result"]));
+});
+
+it("recovers just the requested turn of a reused agent and returns only final text in the Bot window", async () => {
+  const id = randomUUID(), next = randomUUID();
+  writeFileSync(taskFile(), JSON.stringify([{ id, agentId: id, kind: "research", state: "running" }]));
+  const botDir = path.dirname(taskFile());
+  writeFileSync(path.join(botDir, `research-${id}.jsonl`), "fixture");
+  writeFileSync(path.join(botDir, "conversation.jsonl"), "fixture");
+  const answer = (text: string, stopReason = "stop") => ({ type: "message", message: { role: "assistant", stopReason,
+    content: [{ type: "thinking", thinking: "private" }, { type: "text", text }] } });
+  fixture.open.mockImplementation((file: string) => ({ getBranch: () => file.endsWith("conversation.jsonl")
+    ? [answer("process", "toolUse"), answer("partial", "aborted"), answer("conclusion")]
+    : [{ type: "custom", customType: "mintbot-run", data: id }, answer("first result"),
+       { type: "custom", customType: "mintbot-run", data: next }, answer("different task")] }));
+  expect(await call("task-runs", id)).toMatchObject([{ result: "first result" }]);
+  expect(await call("view")).toMatchObject({ messages: [{ role: "assistant", text: "conclusion" }] });
+});
+
+it("starts a fresh project session by default and will not accept a model-picked unrelated old chat", async () => {
+  fixture.create.mockImplementation(async ({ customTools }: { customTools: ToolDefinition[] }) => ({
+    session: { messages: [], prompt: async (text: string) => {
+      const tool = customTools.find(t => t.name === "send_to_window_session")!;
+      await tool.execute("project", { title: "Code check", instruction: "Review code",
+        ...(text === "new project task" ? {} : { sessionId: "old-tab" }) }, undefined, undefined, {} as never);
+    } },
+  }));
+  await call("send", { text: "new project task" });
+  await vi.waitFor(() => expect(sendMessage).toHaveBeenCalledOnce());
+  expect(sendMessage.mock.calls[0]?.[2]).toBeNull();
+  await expect(call("send", { text: "开一个新会话，不要用当前会话" })).rejects.toThrow("旧会话");
+  expect(sendMessage).toHaveBeenCalledOnce();
+});
+
+it("binds a new EM session before send returns and queues work while the target is busy", async () => {
+  const createdSession = randomUUID();
+  let first = "";
+  let accept!: () => void;
+  sendMessage.mockImplementationOnce(async (...args) => {
+    fixture.events.emit("event", { channel: "agent:chat-session", data: {
+      tabId: (args as unknown[])[10], sessionId: createdSession,
+    } });
+    await new Promise<void>(resolve => { accept = resolve; });
+    return { sessionId: createdSession, chatId: "one" };
+  });
+  const records = () => JSON.parse(readFileSync(taskFile(), "utf8"));
+  fixture.create.mockImplementation(async ({ customTools }: { customTools: ToolDefinition[] }) => ({
+    session: { messages: [], prompt: async (input: string) => {
+      const tool = customTools.find(t => t.name === "send_to_window_session")!;
+      const receipt = await tool.execute("project", { instruction: input, reuseTaskId: first || undefined },
+        undefined, undefined, {} as never);
+      if (!first && receipt.content[0]?.type === "text") first = JSON.parse(receipt.content[0].text).id;
+    } },
+  }));
+  await call("send", { text: "First job" });
+  await vi.waitFor(() => expect(records()[0].sessionId).toBe(createdSession));
+  busy.mockReturnValue({ busy: true });
+  await call("send", { text: "Second job" });
+  expect(records()[1].state).toBe("queued");
+  accept();
+  expect(sendMessage).toHaveBeenCalledTimes(1);
+  // Cancel while the existing conversation is occupied. Its current run must continue.
+  const queued = records()[1];
+  await call("stop-task", { taskId: queued.id, runId: queued.runId });
+  await vi.waitFor(() => expect(records()[1].state).toBe("stopped"));
+  busy.mockReturnValue({ busy: false });
+  await call("send", { text: "Third job" });
+  await vi.waitFor(() => expect(sendMessage).toHaveBeenCalledTimes(2));
+  expect(sendMessage.mock.calls[1]?.[2]).toBe(createdSession);
 });

@@ -77,8 +77,10 @@ export function MintBotTasks({ onClose }: { onClose: () => void }) {
             {run.error && <p>{appText(run.error)}</p>}
             {run.result && <div className={MARKDOWN_PROSE_CLASS} dangerouslySetInnerHTML={{ __html: renderMarkdownToHtml(run.result) }} />}
           </details>)}
+          {current.kind === "session" && current.state === "queued" && <button className="settings-action" disabled={working}
+            onClick={() => void change(true)}>{uiText("ui.MintBot.cancelQueued")}</button>}
           {current.kind === "research" && <div className="mintbot-task-actions">
-            {["recorded", "running"].includes(current.state) && <button className="settings-action" disabled={working}
+            {["queued", "recorded", "running"].includes(current.state) && <button className="settings-action" disabled={working}
               onClick={() => void change(true)}>{uiText("ui.MintBot.stopTask")}</button>}
             {!edit && current.state === "result" && <button className="settings-action" disabled={working}
               onClick={() => setEdit({ runId: current.runId, text: "", followUp: true })}>{uiText("ui.MintBot.followUp")}</button>}

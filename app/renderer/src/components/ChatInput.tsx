@@ -1,3 +1,4 @@
+import { ChatInputCard, ChatTextarea } from "./ChatInputCard";
 import { uiText, useUiLocale } from "../lib/i18n";
 import { memo, useRef, useState, useCallback, useMemo, useEffect, useId } from "react";
 import { createPortal } from "react-dom";
@@ -409,7 +410,7 @@ export const ChatInput = memo(function ChatInput({
   }, [input, attaches, onSend, busy, inputDisabled]);
 
   return (
-    <div className="input-card">
+    <ChatInputCard>
       {/* 状态指示光效(活跃=bussy||agentActive||shellActive):三预设全 canvas 绘制,组件挂载即动画;
           参数固定(粗细/速度/拖尾为组件内部常量,仅颜色可改) */}
       {glowActive && glowEffect !== "off" && (glowEffect === "orbit" ? (
@@ -432,7 +433,7 @@ export const ChatInput = memo(function ChatInput({
       <div className="input-top">
         {!busy && attaches.length > 0 && <AttachPreview attaches={attaches} setAttaches={setAttaches} onPreview={onPreviewImage} />}
         <div className="chat-input-field">
-          <textarea
+          <ChatTextarea
             ref={textareaRef}
             value={input}
             onChange={(e) => handleInputChange(e.target.value)}
@@ -441,7 +442,6 @@ export const ChatInput = memo(function ChatInput({
             placeholder={compacting ? undefined : instructionPlaceholder}
             rows={4}
             disabled={inputDisabled}
-            className="chat-input"
           />
           {!input && !compacting && (
             <div className="chat-input-placeholder" aria-hidden="true">
@@ -562,6 +562,6 @@ export const ChatInput = memo(function ChatInput({
           ><svg width="14" height="14" viewBox="0 0 16 16" fill="currentColor"><path d="M1 1l14 7-14 7 4-7-4-7z"/></svg></button>
         )}
       </div>
-    </div>
+    </ChatInputCard>
   );
 });

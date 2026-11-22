@@ -21,31 +21,42 @@
 .mintbot-launcher:hover { box-shadow: 0 2px 10px #0002; }
 .mintbot-launcher > span:last-child { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .mintbot-avatar { width: 26px; height: 26px; flex: none; border-radius: 50%; object-fit: cover; }
-.mintbot-initial { display: grid; place-items: center; background: #28685b; color: #fff; font-weight: 600; }
-.mintbot-window { height: 100dvh; display: flex; flex-direction: column; background: var(--color-content); color: var(--color-text-primary); }
-.mintbot-header { display: flex; align-items: center; gap: 12px; padding: 14px 20px; border-bottom: 1px solid var(--color-border); }
-.mintbot-header .mintbot-avatar { width: 36px; height: 36px; }
-.mintbot-header h1 { font-size: 15px; font-weight: 600; }
-.mintbot-header p { font-size: 12px; color: var(--color-text-secondary); overflow-wrap: anywhere; }
-.mintbot-messages { flex: 1; min-height: 0; overflow: auto; padding: 20px; display: flex; flex-direction: column; gap: 14px; }
-.mintbot-message { width: fit-content; max-width: 92%; padding: 9px 12px; border: 1px solid var(--color-border); border-radius: 11px; white-space: pre-wrap; overflow-wrap: anywhere; }
-.mintbot-message[data-role="user"] { align-self: flex-end; background: var(--modal-fill); }
-.mintbot-compose { display: grid; justify-items: end; gap: 8px; padding: 12px 20px 18px; }
-.mintbot-compose textarea { width: 100%; padding: 8px 10px; resize: vertical; }
-.mintbot-compose p { justify-self: start; font-size: 12px; color: var(--color-text-secondary); overflow-wrap: anywhere; }
+.mintbot-initial { display: grid; place-items: center; background: var(--color-accent-soft); color: var(--color-accent); font-weight: 600; }
+.mintbot-window {
+  --mintbot-inset: clamp(14px, 5vw, 54px);
+  height: 100dvh; display: flex; flex-direction: column;
+  background: var(--color-content); color: var(--color-text-primary);
+}
+.mintbot-header.tabbar-v3 {
+  flex: none; align-items: center; gap: var(--s2); overflow: visible;
+  padding: 0 var(--s4); min-height: 48px; background: transparent;
+}
+html[data-platform="darwin"] .mintbot-header { padding-left: 82px; }
+html:is([data-platform="win32"], [data-platform="linux"]) .mintbot-header { padding-right: 128px; }
+.mintbot-header h1 { min-width: 0; font-size: var(--text-base); font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.mintbot-menu-trigger.sb-menu-btn { margin-left: auto; }
+.mintbot-menu { display: grid; min-width: 120px; padding: var(--s1); }
+.mintbot-menu button { text-align: left; padding: var(--s2) var(--s3); border-radius: var(--radius-md); font-size: var(--text-sm); }
+.mintbot-menu button:hover { background: var(--color-sidebar-hover); }
+.mintbot-messages { flex: 1; min-height: 0; overflow: auto; font-size: var(--text-body); }
+.mintbot-thread, .mintbot-compose {
+  width: min(100%, 880px); margin-inline: auto; padding-inline: var(--mintbot-inset);
+}
+.mintbot-thread { display: grid; gap: var(--chat-block-gap); padding-block: 22px; }
+.mintbot-thread > * { min-width: 0; }
+.mintbot-user-row { display: flex; justify-content: flex-end; }
+.mintbot-user-row .msg-bubble-user { max-width: min(78%, 60ch); }
+.mintbot-thread .msg-conclusion { padding-inline: var(--s4); }
+.mintbot-thread pre { overflow-x: auto; }
+.mintbot-compose { flex: none; padding-bottom: clamp(12px, 3vh, 26px); }
+.mintbot-card.input-card { display: flex; align-items: center; margin: 0; padding: 10px var(--s4); }
+.mintbot-card .chat-input { height: 1lh; min-height: 1lh; max-height: 1lh; overflow-y: auto; }
+.mintbot-compose p[role="alert"] { color: var(--color-danger); font-size: var(--text-sm); overflow-wrap: anywhere; }
 .mintbot-settings { display: grid; gap: 14px; width: min(340px, 84vw); padding: 18px; }
 .mintbot-settings label { display: grid; gap: 5px; }
 .mintbot-settings .input { padding: 6px 8px; }
 .mintbot-settings .mintbot-web { display: flex; align-items: center; gap: 8px; }
 .mintbot-profile-actions { display: flex; align-items: center; gap: 8px; }
-.mintbot-message[data-role="assistant"] { white-space: normal; width: min(100%, 74ch); max-width: 100%; }
-.mintbot-message pre { overflow-x: auto; }
-.mintbot-message .prose { overflow-wrap: anywhere; }
-.mintbot-compose-actions { display: flex; width: 100%; align-items: end; justify-content: space-between; gap: 10px; }
-.mintbot-compose-actions label { display: grid; min-width: 0; max-width: 74%; gap: 4px; font-size: 12px; color: var(--color-text-secondary); }
-.mintbot-compose-actions select { min-width: 0; max-width: 100%; padding: 4px 8px; }
-.mintbot-header-actions { margin-left: auto; display: flex; flex-shrink: 0; gap: 6px; }
-.mintbot-header > div { min-width: 0; overflow-wrap: anywhere; }
 .mintbot-panel, .mintbot-settings { border-radius: var(--radius-lg); background: var(--modal-fill); box-shadow: var(--shadow-menu); color: var(--color-text-primary); }
 .mintbot-panel { width: min(580px, 92vw); max-height: 85dvh; display: flex; flex-direction: column; }
 .mintbot-panel header, .mintbot-settings header { display: flex; align-items: center; gap: 8px; }
