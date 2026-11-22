@@ -163,7 +163,7 @@ export function MintBotWindow(): JSX.Element {
   useEffect(() => {
     const list = messages.current;
     if (list && followLatest.current) list.scrollTop = list.scrollHeight;
-  }, [count, pending]);
+  }, [count, pending, busy]);
 
   async function send(): Promise<void> {
     if (!input.trim() || busy || sendLock.current || !view) return;
@@ -231,6 +231,9 @@ export function MintBotWindow(): JSX.Element {
           {view?.messages.map((message, index) => <ChatLine key={index} {...message} />)}
           {(pending || view?.pending) && !(view?.messages.at(-1)?.role === "user" && view.messages.at(-1)?.text === (pending || view.pending)) &&
             <ChatLine role="user" text={pending || view?.pending || ""} />}
+          {busy && <div className="mintbot-waiting" role="status" aria-label={uiText("ui.MintBot.waiting")}>
+            <span aria-hidden="true" /><span aria-hidden="true" /><span aria-hidden="true" />
+          </div>}
         </div>
       </div>
       <div className="mintbot-compose">

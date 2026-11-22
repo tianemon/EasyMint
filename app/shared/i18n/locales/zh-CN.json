@@ -3,6 +3,7 @@
   "window.maximize": "最大化",
   "window.restore": "还原窗口",
   "ui.MintBot.cancelQueued": "取消排队",
+  "ui.MintBot.waiting": "等待回复",
   "ui.MintBot.menu": "MintBot 菜单",
   "ui.MintBot.tasks": "任务",
   "ui.MintBot.back": "返回",

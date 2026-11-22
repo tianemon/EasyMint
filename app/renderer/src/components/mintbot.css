@@ -49,7 +49,7 @@ html:is([data-platform="win32"], [data-platform="linux"]) .mintbot-header { padd
 .mintbot-thread .msg-conclusion { padding-inline: var(--s4); }
 .mintbot-thread pre { overflow-x: auto; }
 .mintbot-compose { flex: none; padding-bottom: clamp(12px, 3vh, 26px); }
-.mintbot-card.input-card { display: flex; align-items: center; margin: 0; padding: 10px var(--s4); }
+.mintbot-card.input-card { display: flex; align-items: center; margin: 0; padding: 10px var(--s4); border-radius: 22px; }
 .mintbot-card .chat-input { height: 1lh; min-height: 1lh; max-height: 1lh; overflow-y: auto; }
 .mintbot-compose p[role="alert"] { color: var(--color-danger); font-size: var(--text-sm); overflow-wrap: anywhere; }
 .mintbot-settings { display: grid; gap: 14px; width: min(340px, 84vw); padding: 18px; }
@@ -73,3 +73,31 @@ html:is([data-platform="win32"], [data-platform="linux"]) .mintbot-header { padd
 .mintbot-task-actions { display: flex; flex-wrap: wrap; gap: 8px; padding: 10px 0; }
 .mintbot-task-actions form, .mintbot-task-actions textarea { width: 100%; }
 .mintbot-task-actions textarea { padding: 6px 8px; }
+
+.mintbot-waiting {
+  display: inline-flex;
+  justify-self: start;
+  align-items: center;
+  gap: 8px;
+  min-height: 48px;
+  margin-inline: var(--s4);
+  padding: 0 18px;
+  border-radius: 999px;
+  background: var(--color-surface-hover);
+}
+.mintbot-waiting span {
+  width: 9px;
+  height: 9px;
+  border-radius: 50%;
+  background: var(--color-text-muted);
+  animation: mintbot-dot 1.2s ease-in-out infinite;
+}
+.mintbot-waiting span:nth-child(2) { animation-delay: 0.15s; }
+.mintbot-waiting span:nth-child(3) { animation-delay: 0.3s; }
+@keyframes mintbot-dot {
+  0%, 60%, 100% { opacity: 0.45; }
+  30% { opacity: 1; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .mintbot-waiting span { animation: none; opacity: 0.7; }
+}

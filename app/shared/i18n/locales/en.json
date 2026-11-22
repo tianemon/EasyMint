@@ -3,6 +3,7 @@
   "window.maximize": "Maximize",
   "window.restore": "Restore window",
   "ui.MintBot.cancelQueued": "Cancel queued task",
+  "ui.MintBot.waiting": "Waiting for reply",
   "ui.MintBot.menu": "MintBot menu",
   "ui.MintBot.tasks": "Tasks",
   "ui.MintBot.back": "Back",
