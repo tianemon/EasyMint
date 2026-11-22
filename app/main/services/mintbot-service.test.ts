@@ -46,7 +46,11 @@ vi.mock("./pi-sdk", () => ({
     return result;
   },
   getDefineToolFn: async () => (tool: ToolDefinition) => tool,
-  getSessionManagerClass: async () => ({ open: fixture.open, create: () => ({ setSessionFile: vi.fn() }) }),
+  getSessionManagerClass: async () => ({
+    open: (...args: unknown[]) => ({ buildSessionProjection: () => ({ messages: [] }), ...fixture.open(...args) }),
+    create: () => ({ setSessionFile: vi.fn(), buildSessionProjection: () => ({ messages: [] }) }),
+  }),
+  getPiTokenEstimator: async () => () => 1,
   getSettingsManagerClass: async () => ({ inMemory: vi.fn() }),
   getDefaultResourceLoaderClass: async () => class { reload = vi.fn(); },
 }));

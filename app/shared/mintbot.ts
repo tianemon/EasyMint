@@ -1,12 +1,17 @@
+import type { ThinkingLevelValue } from "./thinking-levels";
+
 export interface MintBotProfile {
   name: string;
   avatar: string | null;
   web: boolean;
+  model?: { provider: string; id: string };
+  thinking?: ThinkingLevelValue;
 }
 
 export interface MintBotMessage {
   role: "user" | "assistant";
   text: string;
+  attachments?: string;
 }
 
 export interface MintBotSource {
@@ -22,16 +27,21 @@ export interface MintBotView {
   turnId?: string;
   pending?: string;
   hasOlder: boolean;
+  pendingAttachments?: string;
+  draftAttachments: MintBotAttachment[];
 }
 
 export interface MintBotApi {
   profile(): Promise<MintBotProfile>;
-  saveProfile(name: string, web: boolean): Promise<MintBotProfile>;
+  saveProfile(name: string, web: boolean, preferences?: { model: MintBotProfile["model"] | null; thinking: ThinkingLevelValue | null }): Promise<MintBotProfile>;
   chooseAvatar(): Promise<MintBotProfile>;
   resetAvatar(): Promise<MintBotProfile>;
   open(sessionId?: string): Promise<void>;
   view(historyLimit?: number): Promise<MintBotView>;
-  send(text: string, requestId?: string, source?: MintBotSource): Promise<"sent" | "recorded">;
+  models(): Promise<MintBotModel[]>;
+  pickAttachments(): Promise<MintBotAttachment[]>;
+  removeAttachment(id: string): Promise<void>;
+  send(text: string, requestId?: string, source?: MintBotSource, attachmentIds?: string[]): Promise<"sent" | "recorded">;
   stopReply(turnId: string): Promise<void>;
   refreshTasks(): Promise<void>;
   listTasks(): Promise<MintBotTaskSummary[]>;
@@ -71,3 +81,6 @@ export interface MintBotTaskRun extends MintBotTaskSummary {
   inbox?: { text: string; status: "pending" | "attempted" | "included" | "unused" | "unknown" | "superseded"; version: number }[];
   reports?: { text: string; kind: "finding" | "decision" | "final"; version: number }[];
 }
+
+export interface MintBotAttachment { id: string; name: string; fingerprint: string }
+export interface MintBotModel { provider: string; id: string; label: string; thinking: ThinkingLevelValue[]; isDefault: boolean }

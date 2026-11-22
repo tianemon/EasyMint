@@ -198,3 +198,7 @@ export async function getSessionDataHelpers() {
   const sdk = await getSdk();
   return { currentVersion: sdk.CURRENT_SESSION_VERSION, parseSessionEntries: sdk.parseSessionEntries, migrateSessionEntries: sdk.migrateSessionEntries, buildSessionContext: sdk.buildSessionContext, buildSessionProjection: sdk.buildSessionProjection };
 }
+
+export async function getPiTokenEstimator() {
+  return (await getSdk()).estimateTokens;
+}

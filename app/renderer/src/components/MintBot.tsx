@@ -1,5 +1,7 @@
 import { memo, useEffect, useRef, useState } from "react";
-import type { MintBotProfile, MintBotView } from "@shared/mintbot";
+import type { MintBotAttachment, MintBotModel, MintBotProfile, MintBotView } from "@shared/mintbot";
+import { thinkingLevelOptions } from "../lib/thinking-options";
+import type { ThinkingLevelValue } from "@shared/thinking-levels";
 import { appText, uiText, useUiLocale } from "../lib/i18n";
 import { ChatInputCard, ChatTextarea } from "./ChatInputCard";
 import { TextBlockView } from "./ChatBlocks";
@@ -62,17 +64,33 @@ export function MintBotLauncher({ sessionId }: { sessionId?: string }): JSX.Elem
   );
 }
 
-function BotSettings({ profile, onClose }: { profile?: MintBotProfile; onClose: () => void }) {
+function BotSettings({ profile, onClose, editModel = false }: { profile?: MintBotProfile; editModel?: boolean; onClose: () => void }) {
   const api = window.electronAPI.mintBot;
   const [name, setName] = useState(profile?.name ?? "MintBot");
   const [web, setWeb] = useState(profile?.web ?? false);
+  const modelKey = (model: { provider: string; id: string }) => JSON.stringify([model.provider, model.id]);
+  const [models, setModels] = useState<MintBotModel[]>([]);
+  const [model, setModel] = useState(profile?.model ? modelKey(profile.model) : "");
+  const [thinking, setThinking] = useState<ThinkingLevelValue | "">(profile?.thinking ?? "");
+  const levels = models.find(item => model ? modelKey(item) === model : item.isDefault)?.thinking;
+  const [saving, setSaving] = useState(false);
+  useEffect(() => {
+    if (!editModel) return;
+    let active = true;
+    void api.models().then(result => { if (active) setModels(result); })
+      .catch(error => { if (active) setError(appText(String(error))); });
+    return () => { active = false; };
+  }, [api, editModel]);
   const [error, setError] = useState("");
   const report = (e: unknown) => setError(appText(e instanceof Error ? e.message : String(e)));
   return (
     <Modal onClose={onClose} overlayClassName="bg-black/40">
       <form className="mintbot-settings" onSubmit={event => {
         event.preventDefault();
-        void api.saveProfile(name.trim(), web).then(onClose).catch(report);
+        const [provider, id] = model ? JSON.parse(model) as [string, string] : [];
+        const preferences = editModel ? { model: provider && id ? { provider, id } : null, thinking: thinking || null } : undefined;
+        setSaving(true);
+        void api.saveProfile(name.trim(), web, preferences).then(onClose).catch(error => { report(error); setSaving(false); });
       }}>
         <header><h2>{uiText("ui.MintBot.settings")}</h2><DialogCloseButton onClick={onClose} /></header>
         {error && <p role="alert">{error}</p>}
@@ -95,7 +113,28 @@ function BotSettings({ profile, onClose }: { profile?: MintBotProfile; onClose: 
           <input type="checkbox" checked={web} onChange={event => setWeb(event.target.checked)} />
           {uiText("ui.MintBot.web")}
         </label>
-        <button type="submit" className="settings-action btn-accent" disabled={!name.trim()}>
+        {editModel && <>
+          <label>{uiText("ui.MintBot.model")}
+            <select className="input" value={model} onChange={event => {
+              setModel(event.target.value);
+              setThinking("");
+            }}>
+              <option value="">{uiText("ui.MintBot.inheritModel")}</option>
+              {model && !models.some(option => modelKey(option) === model) &&
+                <option value={model}>{JSON.parse(model).join(" / ")}</option>}
+              {models.map(option => <option key={modelKey(option)} value={modelKey(option)}>{option.label} · {option.provider}</option>)}
+            </select>
+          </label>
+          <label>{uiText("ui.ChatInput.thinkingLevel")}
+            <select className="input" value={thinking} onChange={event => setThinking(event.target.value as ThinkingLevelValue | "")}>
+              <option value="">{uiText("ui.MintBot.inheritThinking")}</option>
+              {thinkingLevelOptions(levels).map(option => <option key={option.value} value={option.value}>{option.label}</option>)}
+              {thinking && levels && !levels.includes(thinking) &&
+                <option value={thinking}>{thinkingLevelOptions().find(level => level.value === thinking)?.label}</option>}
+            </select>
+          </label>
+        </>}
+        <button type="submit" className="settings-action btn-accent" disabled={!name.trim() || saving}>
           {uiText("ui.MintBot.save")}
         </button>
       </form>
@@ -105,17 +144,18 @@ function BotSettings({ profile, onClose }: { profile?: MintBotProfile; onClose: 
 
 // Keep only the retry identity and a digest of the original request across window recreation.
 const retryStorage = "mintbot.pending-request";
-async function requestKey(text: string, project?: string, session?: string) {
-  const bytes = new TextEncoder().encode(JSON.stringify([text, project, session]));
+async function requestKey(text: string, project?: string, session?: string, fingerprints: string[] = []) {
+  const bytes = new TextEncoder().encode(JSON.stringify([text, project, session, ...fingerprints]));
   const hash = await crypto.subtle.digest("SHA-256", bytes);
   return Array.from(new Uint8Array(hash), byte => byte.toString(16).padStart(2, "0")).join("");
 }
 
-const ChatLine = memo(function ChatLine({ role, text }: { role: "user" | "assistant"; text: string }) {
+const ChatLine = memo(function ChatLine({ role, text, attachments }: { role: "user" | "assistant"; text: string; attachments?: string }) {
   if (role === "user") return (
     <div className="mintbot-user-row">
       <div className="msg-bubble-user rounded-[var(--radius-lg)] rounded-br-[4px] px-[14px] py-1.5 leading-[1.55] min-w-0">
-        <UserMessageText text={text} />
+        {attachments && <p className="mintbot-message-files">{attachments}</p>}
+        {text && <UserMessageText text={text} />}
       </div>
     </div>
   );
@@ -137,7 +177,10 @@ export function MintBotWindow(): JSX.Element {
   const [historyLimit, setHistoryLimit] = useState(80);
   const retry = useRef<{ key: string; id: string } | undefined>(undefined);
   const sendLock = useRef(false);
-  const [pending, setPending] = useState("");
+  const [pending, setPending] = useState<{ text: string; attachments?: string }>();
+  const [files, setFiles] = useState<MintBotAttachment[]>([]);
+  const [picking, setPicking] = useState(false);
+  const attachmentRevision = useRef(0);
   const [error, setError] = useState("");
   const messages = useRef<HTMLDivElement>(null);
   const count = view?.messages.length ?? 0;
@@ -148,9 +191,11 @@ export function MintBotWindow(): JSX.Element {
     let revision = 0;
     const refresh = () => {
       const latest = ++revision;
+      const selectedAtRequest = attachmentRevision.current;
       void api.view(historyLimit).then(next => {
         if (latest !== revision) return;
         setView(next);
+        if (selectedAtRequest === attachmentRevision.current) setFiles(next.draftAttachments ?? []);
       }).catch(error => {
         if (latest === revision) setError(appText(error.message));
       });
@@ -166,24 +211,27 @@ export function MintBotWindow(): JSX.Element {
   }, [count, pending, busy]);
 
   async function send(): Promise<void> {
-    if (!input.trim() || busy || sendLock.current || !view) return;
+    if ((!input.trim() && !files.length) || busy || picking || sendLock.current || !view) return;
     sendLock.current = true;
     const text = input.trim();
     followLatest.current = true;
     setSending(true);
-    setPending(text);
+    const attachmentIds = files.map(file => file.id);
+    setPending({ text, attachments: files.map(file => file.name).join("、") || undefined });
     setInput("");
     setError("");
     try {
-      const key = await requestKey(text, target?.projectId, target?.sessionId);
+      const key = await requestKey(text, target?.projectId, target?.sessionId, files.map(file => file.fingerprint));
       if (!retry.current) {
         try { retry.current = JSON.parse(localStorage.getItem(retryStorage) ?? "null") ?? undefined; }
         catch { /* Storage may be unavailable. The live window still retains its request ID. */ }
       }
       if (retry.current?.key !== key) retry.current = { key, id: crypto.randomUUID() };
       try { localStorage.setItem(retryStorage, JSON.stringify(retry.current)); } catch { /* use live retry identity */ }
-      const receipt = await api.send(text, retry.current.id, { projectId: target?.projectId ?? null, sessionId: target?.sessionId });
+      const receipt = await api.send(text, retry.current.id, { projectId: target?.projectId ?? null, sessionId: target?.sessionId }, attachmentIds);
       if (receipt === "recorded") { setError(uiText("ui.MintBot.partialReceipt")); setPanel("tasks"); }
+      attachmentRevision.current++;
+      setFiles([]);
       retry.current = undefined;
       try { localStorage.removeItem(retryStorage); } catch { /* storage disabled */ }
     } catch (error) {
@@ -192,8 +240,30 @@ export function MintBotWindow(): JSX.Element {
     } finally {
       sendLock.current = false;
       setSending(false);
-      setPending("");
+      setPending(undefined);
     }
+  }
+
+  const pendingMessage = pending ?? (view?.busy ? { text: view.pending ?? "", attachments: view.pendingAttachments } : undefined);
+  const last = view?.messages.at(-1);
+
+  async function pick() {
+    setPicking(true);
+    setError("");
+    try {
+      const selected = await api.pickAttachments();
+      attachmentRevision.current++;
+      setFiles(previous => [...new Map([...previous, ...selected].map(file => [file.id, file])).values()]);
+    } catch (error) { setError(appText(String(error))); }
+    finally { setPicking(false); }
+  }
+
+  async function remove(id: string) {
+    try {
+      await api.removeAttachment(id);
+      attachmentRevision.current++;
+      setFiles(previous => previous.filter(file => file.id !== id));
+    } catch (error) { setError(appText(String(error))); }
   }
 
   return (
@@ -219,7 +289,7 @@ export function MintBotWindow(): JSX.Element {
         <WindowControls includeLinux />
       </header>
       {panel === "tasks" && <MintBotTasks onClose={() => setPanel(undefined)} />}
-      {panel === "settings" && <BotSettings profile={view?.profile} onClose={() => setPanel(undefined)} />}
+      {panel === "settings" && <BotSettings profile={view?.profile} editModel onClose={() => setPanel(undefined)} />}
       <div className="chat-messages mintbot-messages selectable" ref={messages} role="log" onScroll={event => {
         const list = event.currentTarget;
         followLatest.current = list.scrollHeight - list.scrollTop - list.clientHeight < 48;
@@ -229,8 +299,8 @@ export function MintBotWindow(): JSX.Element {
             followLatest.current = false; setHistoryLimit(limit => limit + 80);
           }}>{uiText("ui.MintBot.older")}</button>}
           {view?.messages.map((message, index) => <ChatLine key={index} {...message} />)}
-          {(pending || view?.pending) && !(view?.messages.at(-1)?.role === "user" && view.messages.at(-1)?.text === (pending || view.pending)) &&
-            <ChatLine role="user" text={pending || view?.pending || ""} />}
+          {pendingMessage && !(last?.role === "user" && last.text === pendingMessage.text && last.attachments === pendingMessage.attachments) &&
+            <ChatLine role="user" {...pendingMessage} />}
           {busy && <div className="mintbot-waiting" role="status" aria-label={uiText("ui.MintBot.waiting")}>
             <span aria-hidden="true" /><span aria-hidden="true" /><span aria-hidden="true" />
           </div>}
@@ -238,7 +308,19 @@ export function MintBotWindow(): JSX.Element {
       </div>
       <div className="mintbot-compose">
         {error && <p role="alert">{error}</p>}
+        {files.length > 0 && <div className="mintbot-files">
+          {files.map(file => <div className="mintbot-file" key={file.id}>
+            <span title={file.name}>{file.name}</span>
+            <button type="button" disabled={busy} aria-label={uiText("ui.MintBot.removeAttachment", { name: file.name })}
+              onClick={() => void remove(file.id)}>×</button>
+          </div>)}
+        </div>}
         <ChatInputCard className="mintbot-card">
+          <button type="button" className="mintbot-add-attachment inp-icon-btn"
+            aria-label={uiText("ui.ChatInput.attachments")} title={uiText("ui.ChatInput.attachments")}
+            disabled={busy || picking} onClick={() => void pick()}>
+            <span aria-hidden="true">+</span>
+          </button>
           <ChatTextarea
             rows={1} maxLength={24000} autoFocus value={input}
             placeholder={uiText("ui.MintBot.placeholder")} aria-label={uiText("ui.MintBot.placeholder")}

@@ -16,12 +16,15 @@ interface MobileWebStatusShape {
 
 const mintBot: MintBotApi = {
   profile: () => ipcRenderer.invoke("mintbot:profile"),
-  saveProfile: (name, web) => ipcRenderer.invoke("mintbot:save-profile", { name, web }),
+  saveProfile: (name, web, preferences) => ipcRenderer.invoke("mintbot:save-profile", { name, web, preferences }),
   chooseAvatar: () => ipcRenderer.invoke("mintbot:choose-avatar"),
   resetAvatar: () => ipcRenderer.invoke("mintbot:reset-avatar"),
   open: sessionId => ipcRenderer.invoke("mintbot:open", sessionId),
   view: historyLimit => ipcRenderer.invoke("mintbot:view", historyLimit),
-  send: (text, requestId, source) => ipcRenderer.invoke("mintbot:send", { text, requestId, source }),
+  models: () => ipcRenderer.invoke("mintbot:models"),
+  pickAttachments: () => ipcRenderer.invoke("mintbot:pick-attachments"),
+  removeAttachment: id => ipcRenderer.invoke("mintbot:remove-attachment", id),
+  send: (text, requestId, source, attachmentIds) => ipcRenderer.invoke("mintbot:send", { text, requestId, source, attachmentIds }),
   stopReply: turnId => ipcRenderer.invoke("mintbot:stop-reply", turnId),
   refreshTasks: () => ipcRenderer.invoke("mintbot:refresh-tasks"),
   listTasks: () => ipcRenderer.invoke("mintbot:tasks"),

@@ -35,13 +35,14 @@ export function terminalReply(message: { stopReason?: string; content?: unknown;
   return result ? { state: "result" as const, result } : { state: "failed" as const, error: "执行结束，未返回正文。" };
 }
 
-export async function promptWithStop(session: AgentSession, text: string, signal: AbortSignal, started?: () => void) {
+export async function promptWithStop(session: AgentSession, text: string, signal: AbortSignal, started?: () => void, images?: NonNullable<Parameters<AgentSession["prompt"]>[1]>["images"]) {
   const abort = () => { void session.abort().catch(error => console.warn("[mintbot] Abort failed", error)); };
   signal.throwIfAborted();
   signal.addEventListener("abort", abort, { once: true });
   try {
     await session.prompt(text, {
       expandPromptTemplates: false,
+      ...(images?.length ? { images } : {}),
       preflightResult(disposition) {
         if (disposition !== "started") return;
         if (signal.aborted) queueMicrotask(abort);
