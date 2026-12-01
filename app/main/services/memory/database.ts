@@ -323,7 +323,7 @@ export class MemoryDatabase {
         const anchor=context.source.anchorRef ?? context.source.ref;
         const newEvidence=!prior.sources.some(source=>(source.anchorRef ?? source.ref)===anchor);
         const revoked = prior.revokedAt!==undefined;
-        if (revoked && !(context.allowRevokedReuse && context.confirmed && context.source.mintBot && context.source.role==="user" && newEvidence))
+        if (revoked && !(context.allowRevokedReuse && context.confirmed && context.source.role==="user" && newEvidence))
           throw new ProtectedMemoryWrite("这条记忆已撤销，只有用户明确重新采用才可生效");
         if (context.source.mintBot && !this.editableBody(prior)) throw new ProtectedMemoryWrite("记忆文档已手工修改，未覆盖原文");
         if (revoked) delete prior.revokedAt;

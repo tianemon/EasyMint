@@ -566,7 +566,7 @@ export class MemoryService {
       if(!this.canRecord(context.current?.() ?? context))throw new Error("当前会话不允许记录记忆");
       const result=await db.call("save",{...input,...(bound.reported?{text:`助手报告，未经独立核实：${input.text}`}:{})},
         {projectId:project?.id,source:bound.source,confirmed:bound.explicit||bound.reported||bound.observed,pinned:bound.pinned,evidenceAt:bound.evidenceAt,
-          ...(context.mintBot && bound.explicit ? {allowRevokedReuse:true} : {})});
+          ...(bound.explicit && !context.limited ? {allowRevokedReuse:true} : {})});
             this.notify();return result;
     });
   }

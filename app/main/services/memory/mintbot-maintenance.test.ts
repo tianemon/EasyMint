@@ -63,7 +63,7 @@ it("retires all previous sources atomically, then survives restart without recal
   expect(db.getRevision(original.key,corrected.revision)?.text).toBe(english.text);
   expect(()=>db.save(english,{source:second,confirmed:true})).toThrow("旧来源");
   expect(()=>db.save(english,{source:source("assistant-replay"),confirmed:true})).toThrow("已撤销");
-  const adopted=db.save(english,{source:source("explicit-new-adoption"),confirmed:true,allowRevokedReuse:true}).item;
+  const adopted=db.save(english,{source:{...source("explicit-new-adoption"),mintBot:false},confirmed:true,allowRevokedReuse:true}).item;
   expect(adopted).toMatchObject({key:original.key,lifecycle:"active",text:english.text});
   expect(adopted.revokedAt).toBeUndefined();
 });
