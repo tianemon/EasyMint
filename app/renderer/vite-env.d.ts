@@ -660,13 +660,7 @@ interface ElectronAPI {
     codexConsumeReset: (creditId?: string) => Promise<import("@shared/codex-quota").ConsumeResetResult>;
     onAuthEvent: (callback: (data: import("@shared/provider-auth").ProviderAuthEventMessage) => void) => () => void;
   };
-  agentTemplates: {
-    list: () => Promise<{ id: string; name: string; description: string; prompt: string; agentType: string; revision?: string }[]>;
-    create: (input: { name: string; description: string; prompt: string; agentType?: string }) => Promise<{ id: string; name: string; description: string; prompt: string; agentType: string; revision?: string }>;
-    update: (id: string, input: { name?: string; description?: string; prompt?: string; agentType?: string }, revision?: string) => Promise<{ id: string; name: string; description: string; prompt: string; agentType: string; revision?: string }>;
-    delete: (id: string, revision?: string) => Promise<void>;
-    restore: (id: string, revision?: string) => Promise<{ id: string; name: string; description: string; prompt: string; agentType: string; revision?: string }>;
-  };
+  agentTemplates: import("@shared/agent-templates").TemplateAdminApi;
   conversation: {
     get: () => Promise<import("@shared/collaboration").ConversationConfig>;
     saveMain: (input: import("@shared/collaboration").MainChatProfile, revision?: string) => Promise<import("@shared/collaboration").ConversationConfig>;

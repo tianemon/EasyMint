@@ -3,6 +3,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { Store } from "./store";
+import { callableTemplates, prepareTemplate } from "./agent-templates";
 import { getSessionManagerClass } from "./pi-sdk";
 import { createPiSession, resumePiSession, listPiSessions, disposePiSession } from "./pi-session";
 import { discoverAvailableExtensions, setPiExtensionApproved } from "./pi-extension-service";
@@ -140,6 +141,23 @@ describe("Pi session 创建期间切档的扩展门禁", () => {
       expect(session.sessionManager.getSessionId()).toBe(manager.getSessionId());
     } finally { await disposePiSession(session); }
   }, 30000);
+
+  it.each(["project-read", "web-research"] as const)("restricts the actual full-parent Pi request to the %s worker loadout", async profile => {
+    const { emDir, agentDir, cwd, topMarker, factoryMarker } = await setupApprovedExtension();
+    const dir = path.join(emDir,"children");
+    const role = profile === "project-read" ? prepareTemplate(callableTemplates("em"),"evaluator",{readOnly:true})
+      : prepareTemplate(callableTemplates("em"),"builtin:web-research");
+    const web = {name:"web_search",label:"web",description:"fixture",parameters:{type:"object" as const,properties:{}},
+      execute:async()=>({content:[{type:"text" as const,text:"ok"}],details:{}})};
+    const session = await createPiSession({cwd,agentDir,store:new Store(emDir),permissionMode:"full",deliveryMode:"task",sessionDir:dir,
+      systemPrompt:role.prompt,workerRole:{caller:"em",role},extraTools:[web,{...web,name:"yield"},{...web,name:"create_agent_template"}],
+      canUseTool:async()=>({behavior:"allow"})});
+    try {
+      expect(session.getActiveToolNames().sort()).toEqual((profile==="project-read"?["read","ls","yield"]:["web_search","yield"]).sort());
+      expect(fs.existsSync(topMarker)).toBe(false);
+      expect(fs.existsSync(factoryMarker)).toBe(false);
+    } finally {await disposePiSession(session);}
+  },30000);
 
   it("新会话：暂停期写入 standard → 模块不加载、工厂不执行、扩展工具不注册", async () => {
     const { emDir, agentDir, cwd, topMarker, factoryMarker } = await setupApprovedExtension();

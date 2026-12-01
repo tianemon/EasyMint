@@ -9,7 +9,7 @@ import type {MemorySessionContext} from "../memory/service";
 import type { ToolDefinition } from "../pi-sdk";
 import { getDefineToolFn } from "../pi-sdk";
 import { Store } from "../store";
-import { listTemplates } from "../agent-templates";
+import { callableTemplates, prepareTemplate } from "../agent-templates";
 import { runSubagents } from "./executor";
 import { createDelegation, resolveParentSessionId, getRunningSummary, setTaskStatus } from "./registry";
 import { writeTaskStatus } from "./task-file";
@@ -32,7 +32,7 @@ export interface TaskToolContext {
   getParentModel?: () => { model?: string; provider?: string } | undefined;
   getParentPermissionMode?: () => string | undefined;
   /** 主会话权限回调（子 Agent 跟随主会话权限模式 standard/full + 绝对禁区） */
-  canUseTool?: (toolName: string, input: Record<string, unknown>, options: any) => Promise<{ behavior: "allow" | "deny"; message?: string; updatedInput?: Record<string, unknown> }>;
+  canUseTool?: import("../pi-session").PiSessionOptions["canUseTool"];
   /** 委派完成回调：结果注入主会话（agent-service 提供） */
   onComplete?: (parentSessionId: string, text: string) => void;
   /** 单任务被用户停止回调：立即注入中止通知（不等整个委派完成）。
@@ -89,15 +89,8 @@ export function formatDelegationResult(result: BatchResult, stopSource?: TaskSto
 export async function createTaskTool(ctx: TaskToolContext): Promise<ToolDefinition> {
   const defineTool = await getDefineToolFn(true);
 
-  // 动态生成 agent 参数描述:列出所有可用模板(id + 名称 + 描述),Mint 可见可选。
-  // 这里**不特判任何业务角色**——某模板特有的调用要求由该模板自己在 description 里声明
-  // （如 mint-designer 的"委派须写明起点"），随下面的清单一起带出。
-  const templates = listTemplates().filter(template => template.id !== "mint");
-  const agentDesc = templates.length > 0
-    ? "可选 Agent 模板:\n" + templates.map((t) =>
-        `  - ${t.id}: ${t.name}——${t.description}`).join("\n")
-        + "\n选择适合任务的模板;省略则不指定模板,创建标准子 Agent(无模板人设)。"
-    : "可选模板名: default-builder(编码)、default-evaluator(验收)。";
+  const catalog = callableTemplates("em");
+  const agentDesc = "可省略 agent 以使用通用执行。需要选择角色时通过 list_agent_templates 获取当前可调用的 ID。";
 
   return defineTool({
     name: "task",
@@ -159,6 +152,7 @@ export async function createTaskTool(ctx: TaskToolContext): Promise<ToolDefiniti
           type: "boolean" as const,
           description: "是否为只读模式（用于验收/审查场景），默认 false",
         },
+        disableWeb: { type: "boolean" as const, description: "本轮禁止联网。需离线的项目命令应先确认有受支持的执行方式。" },
         concurrency: {
           type: "number" as const,
           description: "批量模式的并发数，默认 4",
@@ -210,6 +204,14 @@ export async function createTaskTool(ctx: TaskToolContext): Promise<ToolDefiniti
           readOnly,
           outputSchema: (params.outputSchema as unknown) || undefined,
         });
+      }
+
+      for (const task of tasks) {
+        try {
+          task.preparedRole = prepareTemplate(catalog, task.agent, { readOnly, disableWeb: params.disableWeb === true });
+        } catch (error) {
+          task.templateError = error instanceof Error ? error.message : String(error);
+        }
       }
 
       // 异步委派（对齐 cc 实测行为）：execute 立即返回,子 Agent 后台执行,
@@ -309,7 +311,7 @@ export async function createTaskTool(ctx: TaskToolContext): Promise<ToolDefiniti
         parentThinkingLevel: ctx.getParentThinkingLevel?.(),
         parentModel: parentModel?.model,
         parentProvider: parentModel?.provider,
-        parentPermissionMode: ctx.getParentPermissionMode?.(),
+        parentPermissionMode: ctx.getParentPermissionMode?.(), getPermissionMode: ctx.getParentPermissionMode,
         canUseTool: ctx.canUseTool,
         captureKnowledge:ctx.captureKnowledge?context=>ctx.captureKnowledge!(context,_toolCallId):undefined,
         createKnowledgeTools:ctx.createKnowledgeTools?getContext=>ctx.createKnowledgeTools!(getContext,_toolCallId):undefined,

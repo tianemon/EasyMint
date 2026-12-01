@@ -10,11 +10,11 @@ vi.mock("electron",()=>({app:{isPackaged:false,getPath:()=>"/tmp"}}));
 vi.mock("../pi-sdk",()=>({getDefineToolFn:async ()=> (tool:unknown)=>tool}));
 vi.mock("../pi-session",()=>({getPiSessionDir:(cwd:string)=>cwd,createPiSession:mocks.create}));
 vi.mock("../pi-init",()=>({getActiveModel:async()=>({id:"fixture"}),getModelRuntime:async()=>({})}));
-vi.mock("../agent-templates",()=>({listTemplates:()=>[],getTemplate:()=>undefined}));
 vi.mock("../ipc-broadcast",()=>({broadcast:mocks.broadcast}));
 it("writes failed for a formal task whose selected template has been removed", async()=>{
  const cwd=fs.mkdtempSync(path.join(os.tmpdir(),"release-template-"));
  try{
+  vi.stubEnv("EASYMINT_HOME",cwd);
   const taskFile=path.join(cwd,"task.json");
   fs.writeFileSync(taskFile,JSON.stringify({tasks:[{id:"T1",status:"building"}]}));
   const onComplete=vi.fn();
@@ -26,5 +26,5 @@ it("writes failed for a formal task whose selected template has been removed", a
   expect(events).toEqual(["running","failed"]);
   expect(JSON.parse(fs.readFileSync(taskFile,"utf8")).tasks[0].status).toBe("failed");
   expect(mocks.create).not.toHaveBeenCalled();
- }finally{resetRegistry();fs.rmSync(cwd,{recursive:true,force:true});}
+ }finally{vi.unstubAllEnvs();resetRegistry();fs.rmSync(cwd,{recursive:true,force:true});}
 });

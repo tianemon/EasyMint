@@ -28,6 +28,9 @@ import { createEnhancedEditTool } from "./enhanced-edit";
 import { createEnhancedReadTool } from "./enhanced-read";
 import type { BackgroundShell } from "./background-shell/registry";
 import type { HumanAction } from "./background-shell/human-action";
+import type { PreparedRole, TemplateCaller } from "../../shared/agent-templates";
+import { bindWorkerToolset } from "./tool-registry";
+import { assertTemplateCurrent } from "./agent-templates";
 import type { ThinkingLevel } from "@earendil-works/pi-agent-core";
 import type { Model } from "@earendil-works/pi-ai";
 import { getSettingsManager, getModelRuntime } from "./pi-init";
@@ -66,6 +69,7 @@ export interface PiSessionOptions {
   resumeSessionFile?: string;
   /** A Bot-owned project worker keeps its private journal and host inbox, with only EM's built-in tools. */
   mintBotWorker?: { manager: SessionManager; inbox: InlineExtension };
+  workerRole?: { caller: TemplateCaller; role: PreparedRole };
   /** 会话落盘目录（缺省 getPiSessionDir(cwd)）；子 Agent 传 subagents/ 子目录避免平级出现在列表 */
   sessionDir?: string;
   systemPrompt?: string;
@@ -99,18 +103,39 @@ async function buildSession(
   opts: PiSessionOptions,
   sessionManager: SessionManager,
 ): Promise<AgentSession> {
-  const settingsMgr = await getSettingsManager(opts.cwd, opts.agentDir);
+  const worker = opts.workerRole;
+  const currentMode = () => normalizePermissionMode(opts.getPermissionMode?.() ?? opts.permissionMode);
+  const loadout = worker && bindWorkerToolset({
+    ...worker, cwd: opts.cwd, owner: sessionManager.getSessionId(), getMode: currentMode, authorize: opts.canUseTool,
+    check: () => assertTemplateCurrent(worker.caller, worker.role),
+  });
+  if (loadout) opts = { ...opts, canUseTool: loadout.authorize };
   const modelRuntime = await getModelRuntime(opts.store);
   const DRL = await getDefaultResourceLoaderClass();
-  const createTools = await getCreateCodingTools();
   const sdk = await import("@earendil-works/pi-coding-agent");
+  const admitted = (tool: ToolDefinition) => !loadout || loadout.admits(tool.name);
+  if (loadout?.materials) {
+    const settingsManager = sdk.SettingsManager.inMemory({ compaction: { enabled: true, reserveTokens: 4096 } });
+    const cwd = opts.sessionDir ?? opts.agentDir;
+    const resourceLoader = new DRL({ cwd, agentDir: opts.agentDir, settingsManager, noExtensions: true,
+      disabledBuiltinExtensions: ["mcp"], noSkills: true, noContextFiles: true, noPromptTemplates: true, noThemes: true, systemPrompt: opts.systemPrompt });
+    await resourceLoader.reload();
+    const customTools = (opts.extraTools ?? []).filter(admitted).map(tool => wrapToolWithPermission(tool, { canUseTool: opts.canUseTool }));
+    const { session } = await createAgentSession({ cwd, agentDir: opts.agentDir, modelRuntime, model: opts.model, thinkingLevel: opts.thinkingLevel,
+      sessionManager, settingsManager, resourceLoader, customTools, tools: customTools.map(tool => tool.name) });
+    routingReleases.set(session, trackRoutingSession(modelRuntime, session));
+    return session;
+  }
+  const settingsMgr = await getSettingsManager(opts.cwd, opts.agentDir);
+  const createTools = await getCreateCodingTools();
   // 实时权限门（纵深防御）：主防线是 agent-service 的 withSessionCreationLock——切档提交与
   // 「创建+登记」串行化，提交不会落在 reload 中途。锁外路径或未来回归下，这里在创建期异步
   // 边界复核实时模式：standard 一旦正式提交，后续边界不再把扩展交给 loader / bindExtensions。
   // 注意 await reload() 是单个 await，其内部「import → 工厂执行」无法插入检查——那个窗口
   // 只能靠锁的串行化消除，不是本门禁的能力范围。
-  const liveMode = () => normalizePermissionMode(opts.getPermissionMode?.() ?? opts.permissionMode);
-  const approvedExtensions = !opts.mintBotWorker && liveMode() === "full"
+  const liveMode = () => loadout?.profile === "project-read" ? "readonly" : currentMode();
+  const allowExternal = !opts.mintBotWorker && (!loadout || loadout.external);
+  const approvedExtensions = allowExternal && liveMode() === "full"
     ? (await discoverAvailableExtensions({ projectPath: opts.cwd }))
       .filter((item) => item.approved && item.enabledInPi && !!item.fingerprint)
       .map((item) => item.path)
@@ -163,7 +188,7 @@ async function buildSession(
       createLsToolDefinition(opts.cwd),
       ...(enhancedPowerShell ? [enhancedPowerShell] : []),
     ]),
-  ];
+  ].filter(admitted);
 
   const ownToolNames = new Set(tools.map((tool) => tool.name));
   const permissionExtension: InlineExtension = {
@@ -180,7 +205,8 @@ async function buildSession(
         if (!trustedMcp && normalizePermissionMode(opts.getPermissionMode?.() ?? opts.permissionMode) !== "full") {
           return { block: true, reason: "Pi 扩展工具仅在完全访问模式可用" };
         }
-        const decision = await opts.canUseTool(event.toolName, event.input, {
+        const authorize = loadout?.authorizeExternal ?? opts.canUseTool;
+        const decision = await authorize(event.toolName, event.input, {
           signal: ctx.signal ?? new AbortController().signal,
           toolUseID: event.toolCallId,
           displayName: event.toolName,
@@ -206,7 +232,7 @@ async function buildSession(
   // noExtensions 阻止 SDK 默认路径在授权前执行，只有显式列出的已授权入口会加载。
   // loader 构造前最后一次复核实时模式：若创建期间已切离 full，本会话不加载任何扩展。
   const extensionPaths = liveMode() === "full" ? approvedExtensions : [];
-  const mcpExtensions = opts.canUseTool && !opts.mintBotWorker ? await createMcpSessionExtensions({
+  const mcpExtensions = opts.canUseTool && allowExternal ? await createMcpSessionExtensions({
     cwd: opts.cwd, agentDir: opts.agentDir, owner: opts.executionOwner ?? sessionManager.getSessionId(),
     sessionId: sessionManager.getSessionId(), manager: sessionManager, getMode: () => opts.getPermissionMode?.() ?? opts.permissionMode,
   }) : [];
@@ -221,7 +247,7 @@ async function buildSession(
     settingsManager: resourceSettings,
     noExtensions: true,
     additionalExtensionPaths: extensionPaths,
-    ...(opts.mintBotWorker ? { disabledBuiltinExtensions: ["mcp"] } : {}),
+    ...(!allowExternal ? { disabledBuiltinExtensions: ["mcp"] } : {}),
     additionalSkillPaths: packagePaths(installedPackages.skills),
     additionalPromptTemplatePaths: packagePaths(installedPackages.prompts),
     additionalThemePaths: packagePaths(installedPackages.themes),
@@ -307,7 +333,9 @@ async function buildSession(
     resourceLoader: guardedLoader,
     sessionManager: sessionManager as any,
     customTools: tools,
+    ...(loadout && !allowExternal ? { tools: [...ownToolNames] } : {}),
     noTools: "builtin",
+    excludeTools: ["create_agent_template"],
   };
 
   const { session } = await createAgentSession(sessionOpts);
@@ -351,7 +379,7 @@ export async function createPiSession(opts: PiSessionOptions): Promise<AgentSess
   if (opts.mintBotWorker && !opts.canUseTool) throw new Error("项目执行需要宿主权限检查。");
   const SM = await ensureSessionManagerClass();
   const sessionDir = opts.sessionDir ?? getPiSessionDir(opts.cwd);
-  const sessionManager = opts.mintBotWorker?.manager ?? SM.create(opts.cwd, sessionDir);
+  const sessionManager = opts.mintBotWorker?.manager ?? SM.create(opts.workerRole?.role.profile === "web-research" ? sessionDir : opts.cwd, sessionDir);
   return buildSessionWithDraft(opts, sessionManager);
 }
 

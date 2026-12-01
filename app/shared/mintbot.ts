@@ -1,3 +1,4 @@
+import type { PreparedRole, TemplateProfile } from "./agent-templates";
 import type { ThinkingLevelValue } from "./thinking-levels";
 
 export const MINTBOT_THINKING = ["off", "low", "medium", "high"] as const;
@@ -76,6 +77,11 @@ export interface MintBotTaskSummary {
 }
 
 export interface MintBotTaskRun extends MintBotTaskSummary {
+  /** Host snapshot; public task APIs return only the template reference and observed loadout. */
+  preparedRole?: PreparedRole;
+  executionRole?: { id: string | null; revision?: string; profile: TemplateProfile };
+  executionTools?: string[];
+  executionMode?: string;
   /** Target resolved by the host before a project worker is admitted. */
   requiresCommand?: boolean;
   workspace?: { cwd: string; directoryId: string; permissionMode: "readonly" | "standard" | "full"; permissionSessionId?: string };

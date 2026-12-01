@@ -26,6 +26,7 @@ import { getNativeConfig } from "./native-config";
 import { createPiSession, resumePiSession, listPiSessions, disposePiSession } from "./pi-session";
 import { createWithPermissionGate, withSessionCreationLock } from "./session-permission-gate";
 import { waitForSessionPermissionTransition } from "./session-permission-transition";
+import { templateCatalogHint, createTemplateListTool } from "./agent-templates";
 import { createTaskTool } from "./task/tool";
 import { ensureDesignerTemplates } from "./designer-seed";
 import { isSessionOpenElsewhere } from "./session-visibility";
@@ -800,7 +801,7 @@ export class AgentService {
       const stopAgentTool = await createStopAgentTool(sessionId);
       const listAgentsTool = await createListAgentsTool(sessionId);
       const readAgentLogTool = await createReadAgentLogTool(sessionId);
-      const allTools = [taskTool, stopAgentTool, listAgentsTool, readAgentLogTool, ...productTools];
+      const allTools = [taskTool, await createTemplateListTool("em"), stopAgentTool, listAgentsTool, readAgentLogTool, ...productTools];
       if (this.store.getSettings().nativeAi?.imageModel) allTools.push(createImageGenerationTool(projectPath, this.store, canUseTool));
       // 粘贴导入工具（用户明确意图驱动，恒装——见 import-tools.ts 头注释）
       allTools.push(...(await createImportTools()));
@@ -2009,7 +2010,8 @@ export class AgentService {
         const config = getConversationConfig();
         if (config.warning && config.warning !== lastPromptWarning) broadcast("conversation:changed", config);
         lastPromptWarning = config.warning;
-        return conversationPromptBlocks(readCache(resolveParentSessionId(resumeSessionId ?? newSessionId))?.collaborationModeIds ?? modeIds, config);
+        const blocks = conversationPromptBlocks(readCache(resolveParentSessionId(resumeSessionId ?? newSessionId))?.collaborationModeIds ?? modeIds, config);
+        return { ...blocks, executionTemplates: templateCatalogHint("em") };
       };
 
       // 前端权限模式 → 写入会话缓存：canUseTool 每次调用实时读 readCache(sessionId)。

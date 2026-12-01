@@ -35,10 +35,10 @@ vi.mock("electron", async () => {
   }
   return { app: { once: vi.fn() }, BrowserWindow: Window, dialog: { showOpenDialog: (...args: unknown[]) => fixture.pick(...args) }, ipcMain: { handle: (name: string, handler: never) => fixture.handlers.set(name, handler) } };
 });
-vi.mock("../utils/paths", () => ({ emHome: () => fixture.directory }));
+vi.mock("../utils/paths", async (original) => ({ ...await original<typeof import("../utils/paths")>(), emHome: () => fixture.directory }));
 vi.mock("./api-clients", () => ({ isToolEnabled: () => true }));
 vi.mock("./app-event-bus", () => ({ appEventBus: { subscribe: (listener: () => void) => fixture.events.on("event", listener) } }));
-vi.mock("./builtin-mcp", () => ({ createProductTools: async () => [{ name: "web_search" }, { name: "refresh_tasks" }] }));
+vi.mock("./builtin-mcp", () => ({ createWebTools: async () => [{ name: "web_search" }] }));
 vi.mock("./ipc-broadcast", () => ({ broadcast: vi.fn() }));
 vi.mock("./pi-init", () => ({ getActiveModel: vi.fn(async () => ({})), getModelRuntime: async () => ({ getAvailable: fixture.available }) }));
 vi.mock("./pi-session", () => ({ disposePiSession: async () => {} }));
@@ -844,4 +844,36 @@ it("recovers an interrupted project operation without launching another worker",
   expect(await call("task-runs", id)).toMatchObject([{ state: "interrupted", reports: [{ text: "已写入文件" }] }]);
   expect(fixture.create).not.toHaveBeenCalled();
   expect(sendMessage).not.toHaveBeenCalled();
+});
+
+it("dispatches a user-managed materials role by ID, pins its journal, and rejects cross-route or disabled roles", async () => {
+  const { templateAdmin } = await import("./agent-templates");
+  const role = templateAdmin.create({name:"Release notes",description:"Versions",prompt:"USER_RELEASE_ROLE",profile:"web-research",callers:["mintbot"]});
+  const attempts: string[] = [];
+  const records = () => JSON.parse(readFileSync(taskFile(), "utf8"));
+  fixture.create.mockImplementation(async ({customTools}: {customTools: ToolDefinition[]}) => {
+    const messages: unknown[] = [];
+    return {session:{messages, getActiveToolNames:()=>customTools.map(t=>t.name), prompt: async (text: string) => {
+      const dispatch=customTools.find(t=>t.name==="dispatch_research");
+      if (dispatch) {
+        expect(customTools.map(t=>t.name)).not.toContain("create_agent_template");
+        try { await dispatch.execute("fixture",{title:"版本",instruction:"sources",templateId:text==="错路由"?"default-builder":role.id,contextScope:"public"},undefined,undefined,{} as never); }
+        catch(error){attempts.push(String(error));}
+      }
+      messages.push({role:"assistant",stopReason:"stop",content:"OK"});
+    }}};
+  });
+  await call("send",{text:"查资料"});
+  await vi.waitFor(()=>expect(records()[0].state).toBe("result"));
+  expect(records()[0].preparedRole).toMatchObject({template:{id:role.id,revision:role.revision},prompt:"USER_RELEASE_ROLE"});
+  const [detail]=await call("task-runs",records()[0].id) as Array<Record<string,unknown>>;
+  expect(detail.executionRole).toMatchObject({id:role.id,profile:"web-research"});
+  expect(detail).not.toHaveProperty("preparedRole");
+  expect(detail.executionTools).toEqual(["web_search","report_to_parent"]);
+  await call("send",{text:"错路由"});
+  await vi.waitFor(()=>expect(attempts[0]).toContain("入口"));
+  templateAdmin.update(role.id,{enabled:false},role.revision);
+  await call("send",{text:"再查资料"});
+  await vi.waitFor(()=>expect(attempts[1]).toContain("不可用"));
+  expect(records()).toHaveLength(1);
 });

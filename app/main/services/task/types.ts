@@ -1,3 +1,5 @@
+import type { PreparedRole } from "../../../shared/agent-templates";
+
 /**
  * 子 Agent 系统类型 — 从 omp 精简移植
  */
@@ -79,6 +81,8 @@ export interface AgentProgress {
 
 /** 任务项 */
 export interface TaskItem {
+  preparedRole?: PreparedRole;
+  templateError?: string;
   name?: string;
   agent?: string;
   task: string;

@@ -30,7 +30,7 @@ beforeEach(() => {
   create.mockReset().mockResolvedValue({});
   Object.assign(window, { electronAPI: {
     conversation: { get: async () => config, onChanged: () => () => {}, saveMain, saveMode },
-    agentTemplates: { list: async () => [{ id: "mint", name: "Mint", description: "Main", prompt: "Main rules", agentType: "mint" }, { id: "default-builder", name: "Builder", description: "Implementation", prompt: "Builder rules", agentType: "builder" }], update, create },
+    agentTemplates: { list: async () => [{ id: "mint", name: "Mint", description: "Main", prompt: "Main rules", agentType: "mint" }, { id: "default-builder", name: "Builder", description: "Implementation", prompt: "Builder rules", agentType: "builder", origin:"builtin", profile:"project-work", callers:["em","mintbot"], availableCallers:["em","mintbot"], enabled:true, canRemove:false, canRestorePrompt:true, editableFields:["prompt","enabled","callers"], revision:"fixture-revision" }], update, create },
   } });
   useConversationStore.getState().setConfig(config);
   host = document.createElement("div"); document.body.append(host); root = createRoot(host);
@@ -88,7 +88,7 @@ it("edits only the execution template prompt and sends no main-chat profile fiel
   expect(dialog.querySelector(".overflow-y-auto")!.contains(dialog.querySelector('button[type="submit"]'))).toBe(false);
   await input(dialog.querySelector("textarea")!, "New builder instructions");
   await act(async () => dialog.querySelector("form")!.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true })));
-  expect(update).toHaveBeenCalledWith("default-builder", { prompt: "New builder instructions" }, undefined);
+  expect(update).toHaveBeenCalledWith("default-builder", { prompt: "New builder instructions" }, "fixture-revision");
   expect(document.querySelector('[role="dialog"]')).toBeNull();
   const mainForm=host.querySelector('form[aria-label="主对话"]')!;
   expect(mainForm.querySelectorAll("textarea")).toHaveLength(2);
@@ -111,7 +111,7 @@ it("uses matching template field titles and helpful placeholders when adding a t
   await act(async () => root.render(createElement(AgentTemplateSettings)));
   await clickText("+ 新建角色");
   const dialog = document.querySelector('[role="dialog"]')!;
-  expect([...dialog.querySelectorAll("label")].map(label => label.textContent)).toEqual(["名称", "描述", "规则提示词"]);
+  expect([...dialog.querySelectorAll("label")].map(label => label.textContent)).toEqual(["名称", "描述", "能力组合", "规则提示词"]);
   expect([...dialog.querySelectorAll<HTMLInputElement | HTMLTextAreaElement>("input,textarea")].every(field => field.placeholder.trim())).toBe(true);
 });
 

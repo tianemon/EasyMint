@@ -1,21 +1,87 @@
-/**
- * 工具注册 — Pi 基础工具
- */
+import { createHash } from "node:crypto";
+import type { PreparedRole, TemplateCaller, TemplateProfile } from "../../shared/agent-templates";
+import { permissionService, readonlyDenyReason, type CanUseToolOptions, type PermissionResult } from "./permission/agent-permission-service";
 
-import type { ToolDefinition } from "./pi-sdk";
-import {
-  getCreateCodingTools,
-  getCreateReadOnlyTools,
-} from "./pi-sdk";
+const projectTools = ["read", "ls", "grep", "find", "write", "edit", "bash", "powershell", "stop_shell"];
+const webTools = ["web_search", "web_fetch"];
+const knowledgeTools = ["memory", "experience"];
+const designTool = "set_project_design";
+const profiles = {
+  "web-research": { family: "materials", tools: webTools, extensions: false },
+  "project-read": { family: "project", tools: ["read", "ls"], extensions: false },
+  "project-work": { family: "project", tools: projectTools, extensions: true },
+} as const;
 
-/** 返回基础 coding 工具列表（read/write/edit/bash/grep/glob） */
-export async function getBaseTools(cwd: string): Promise<ToolDefinition[]> {
-  const fn = await getCreateCodingTools();
-  return fn(cwd);
+export function profileRevision(profile: TemplateProfile) {
+  if (!Object.hasOwn(profiles, profile)) throw new Error("未知的角色能力组合。");
+  return createHash("sha256").update(JSON.stringify([1, profile, profiles[profile], webTools, knowledgeTools, designTool])).digest("hex");
 }
 
-/** 返回只读工具列表（read/grep/glob/ls），用于受限场景 */
-export async function getReadOnlyTools(cwd: string): Promise<ToolDefinition[]> {
-  const fn = await getCreateReadOnlyTools();
-  return fn(cwd);
+export function profileFamily(profile: TemplateProfile) { return profiles[profile].family; }
+
+export function effectiveProfile(role: PreparedRole, permissionMode?: string): TemplateProfile {
+  return role.profile === "project-work" && (role.readOnly || permissionMode === "readonly") ? "project-read" : role.profile;
+}
+
+export function workerLoadout(caller: TemplateCaller, role: PreparedRole, permissionMode?: string) {
+  const profile = effectiveProfile(role, permissionMode);
+  const descriptor = profiles[profile];
+  const names = new Set<string>(descriptor.tools);
+  if (caller === "em" && profile !== "web-research") {
+    for (const name of knowledgeTools) names.add(name);
+    if (profile === "project-work") names.add(designTool);
+  }
+  if (caller === "mintbot" && profile === "project-work") for (const name of webTools) names.add(name);
+  if (role.disableWeb || role.readOnly || permissionMode === "readonly") for (const name of webTools) names.delete(name);
+  return {
+    profile, names, external: caller === "em" && descriptor.extensions, materials: descriptor.family === "materials",
+    allows(name: string, input: Record<string, unknown>) {
+      if (!names.has(name)) return false;
+      return profile !== "project-read" || !readonlyDenyReason(name, input);
+    },
+  };
+}
+
+
+type Authorize = (name: string, input: Record<string, unknown>, context: CanUseToolOptions) => Promise<PermissionResult>;
+
+export function bindWorkerToolset(host: {
+  caller: TemplateCaller; role: PreparedRole; cwd: string; owner: string;
+  getMode: () => string; check: () => void; authorize?: Authorize;
+}) {
+  host.check();
+  if (!host.authorize) throw new Error("执行 Agent 缺少宿主权限检查。");
+  const authorize: Authorize = host.authorize;
+  const initial = workerLoadout(host.caller, host.role, host.getMode());
+  const returnTool = host.caller === "mintbot" ? "report_to_parent" : "yield";
+  const readonly = permissionService.createCanUseTool(host.owner, host.cwd, undefined, () => "readonly");
+  function canUse(external: boolean): Authorize {
+    return async (name, input, context) => {
+      const permitted = () => {
+        host.check();
+        context.signal.throwIfAborted();
+        const live = workerLoadout(host.caller, host.role, host.getMode());
+        return external ? initial.external && live.external && !["yield", "report_to_parent", "task", "create_agent_template"].includes(name)
+          : name === returnTool || initial.allows(name, input) && live.allows(name, input);
+      };
+      const denied = { behavior: "deny" as const, message: "该工具不在本次角色的工作范围内。" };
+      if (!permitted()) return denied;
+      if (name !== returnTool && effectiveProfile(host.role, host.getMode()) === "project-read") {
+        const decision = await readonly(name, input, context);
+        if (decision.behavior === "deny") return decision;
+      }
+      const decision = await authorize(name, input, context);
+      if (!permitted()) return denied;
+      if (decision.behavior === "allow" && decision.executionPolicy) {
+        const original = decision.assertExecutionCanStart;
+        return { ...decision, assertExecutionCanStart: () => {
+          if (!permitted()) throw new Error(denied.message);
+          original?.();
+        } };
+      }
+      return decision;
+    };
+  }
+  return { profile: initial.profile, external: initial.external, materials: initial.materials,
+    admits: (name: string) => name === returnTool || initial.names.has(name), authorize: canUse(false), authorizeExternal: canUse(true) };
 }

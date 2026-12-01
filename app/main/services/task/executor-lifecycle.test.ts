@@ -5,7 +5,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import * as agentTemplates from "../agent-templates";
+
 
 import { saveProjectDesign } from "../project-design";
 import { runSubagents } from "./executor";
@@ -15,10 +15,9 @@ import type { Store } from "../store";
 const mocks = vi.hoisted(() => ({ create: vi.fn(), dispose: vi.fn(async () => {}) }));
 vi.mock("../pi-session", () => ({ createPiSession: mocks.create, disposePiSession: mocks.dispose, getPiSessionDir: () => "/fixture/sessions" }));
 vi.mock("../pi-init", () => ({ getActiveModel: async () => ({ id: "fixture", provider: "fixture", reasoning: false }), getModelRuntime: async () => ({ getModel: () => null }) }));
-vi.mock("../tool-registry", () => ({ getReadOnlyTools: async () => [], getBaseTools: async () => [] }));
 vi.mock("../enhanced-edit", () => ({ createEnhancedEditTool: async () => ({ name: "edit" }) }));
 vi.mock("../ipc-broadcast", () => ({ broadcast: vi.fn() }));
-afterEach(() => { resetRegistry(); vi.clearAllMocks(); vi.restoreAllMocks(); });
+afterEach(() => { vi.unstubAllEnvs(); resetRegistry(); vi.clearAllMocks(); vi.restoreAllMocks(); });
 
 describe("subagent lifecycle integration", () => {
   it("keeps task inputs separate from role prompts in regular and structured children", async () => {
@@ -26,7 +25,8 @@ describe("subagent lifecycle integration", () => {
     try {
       saveProjectDesign(root, { styleId: "glass" }, "technical", path.resolve("resources"));
       const task = "UNIQUE_CHILD_TASK_CONTEXT_20261029";
-      vi.spyOn(agentTemplates, "getTemplate").mockReturnValue({ id:"role", name:"Role", description:"fixture", agentType:"builder", prompt:"ROLE_INSTRUCTIONS" });
+      vi.stubEnv("EASYMINT_HOME", root);
+      fs.writeFileSync(path.join(root,"system-prompts-v2.json"),JSON.stringify({version:2,main:{},modes:[],templates:[{id:"role",name:"Role",description:"fixture",agentType:"builder",prompt:"ROLE_INSTRUCTIONS"}]}));
       for (const agent of [undefined, "role"]) for (const outputSchema of [undefined, {}]) {
         const session = { sessionId: "child", model: { id: "fixture" }, subscribe: () => () => {}, abort: vi.fn(async () => {}), prompt: vi.fn(async (_task: string, _options?: unknown) => {}) };
         mocks.create.mockResolvedValueOnce(session);
@@ -47,7 +47,7 @@ describe("subagent lifecycle integration", () => {
     const root = fs.mkdtempSync(path.join(os.tmpdir(), "em-child-ui-craft-"));
     try {
       saveProjectDesign(root, { styleId: "flat" }, "technical", path.resolve("resources"));
-      vi.spyOn(agentTemplates,"getTemplate").mockReturnValue({id:"mint-designer",name:"Mint-D",description:"fixture",agentType:"designer",prompt:DESIGNER_AGENT_PROMPT});
+      vi.stubEnv("EASYMINT_HOME", root);
       for (const outputSchema of [undefined, {}]) {
         const session = {sessionId:"child",model:{id:"fixture"},subscribe:()=>()=>{},abort:vi.fn(async()=>{}),prompt:vi.fn(async()=>{})};
         mocks.create.mockResolvedValueOnce(session);

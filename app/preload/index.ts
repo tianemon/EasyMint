@@ -1,3 +1,4 @@
+import type { TemplateAdminApi, TemplateInput } from "../shared/agent-templates";
 import type { MintBotApi } from "../shared/mintbot";
 import type { UiLanguageState } from "../shared/i18n/locale";
 import type { ConversationConfig, MainChatProfile, CollaborationMode } from "../shared/collaboration";
@@ -223,12 +224,12 @@ const desktopApi = {
   },
   agentTemplates: {
     list: () => ipcRenderer.invoke("agent-template:list"),
-    // 模板只有人设字段——子 Agent 的模型/思考等级一律跟随主会话（2026-09-16 拍板收敛到一处）
-    create: (input: { name: string; description: string; prompt: string; agentType?: string }) => ipcRenderer.invoke("agent-template:create", { input }),
-    update: (id: string, input: { name?: string; description?: string; prompt?: string; agentType?: string }, revision?: string) => ipcRenderer.invoke("agent-template:update", { id, input, revision }),
-    delete: (id: string, revision?: string) => ipcRenderer.invoke("agent-template:delete", { id, revision }),
-    restore: (id: string, revision?: string) => ipcRenderer.invoke("agent-template:restore", { id, revision }),
-  },
+    get: id => ipcRenderer.invoke("agent-template:get", { id }),
+    create: (input: TemplateInput) => ipcRenderer.invoke("agent-template:create", { input }),
+    update: (id, input, revision) => ipcRenderer.invoke("agent-template:update", { id, input, revision }),
+    delete: (id, revision) => ipcRenderer.invoke("agent-template:delete", { id, revision }),
+    restore: (id, revision) => ipcRenderer.invoke("agent-template:restore", { id, revision }),
+  } satisfies TemplateAdminApi,
   conversation: {
     get: (): Promise<ConversationConfig> => ipcRenderer.invoke("conversation:config"),
     getModes: (sessionId: string, legacyDesigner?: boolean, created?:boolean): Promise<string[]> => ipcRenderer.invoke("conversation:modes", { sessionId, legacyDesigner, created }),

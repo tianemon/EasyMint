@@ -166,6 +166,14 @@ export async function createProductTools(projectPath?: string, options?: { cance
     } as any) as any);
   }
 
+  tools.push(...await createWebTools(options));
+  return tools.filter(Boolean) as ToolDefinition[];
+}
+
+/** Shared by project sessions, materials workers and the MintBot foreground. */
+export async function createWebTools(options?: { cancellableWeb?: boolean }): Promise<ToolDefinition[]> {
+  const defineTool = await getDefineToolFn();
+  const tools: ToolDefinition[] = [];
   // web_fetch（按开关）
   if (isToolEnabled("webFetch")) {
     tools.push(defineTool({

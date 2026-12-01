@@ -6,16 +6,16 @@ import { z } from "zod";
 import type { MainChatProfile, CollaborationMode, ConversationConfig } from "../../shared/collaboration";
 import { UI_DESIGN_MODE_ID, DOMAIN_GUIDANCE_MODE_ID, CONVERSATION_SETTINGS_MESSAGE_TYPE, CONVERSATION_CONFIG_FILE } from "../../shared/collaboration";
 import { DESIGNER_TEMPLATE_DIR, designerTemplateTable } from "../../shared/designer-templates";
-import type { AgentTemplate } from "./agent-templates";
+import { TEMPLATE_CALLERS, type AgentTemplate, type TemplateInput } from "../../shared/agent-templates";
 import type { SessionManager } from "./pi-sdk";
 import { emHome, getResourcesDir } from "../utils/paths";
 import { sectionText, sectionRange, writeSection } from "../../shared/memory-doc";
 import {documentTransaction,readDocument} from "./memory/document-store";
 import { atomicWrite, encode, lockConfigDirectory, readText } from "./native-config-storage";
 
-import { assertPromptStoreEntries, builtinTemplateTypes, legacyTemplateSchema, mainSchema, modeFields, modeOverride, retiredIds, storeSchema, templateFields, type PromptStore } from "./prompt-config-schema";
+import { assertPromptStoreEntries, builtinTemplateTypes, bundledTemplateSchema, templateEdit, legacyTemplateSchema, mainSchema, modeFields, modeOverride, retiredIds, storeSchema, templateFields, type PromptStore } from "./prompt-config-schema";
 
-interface Defaults { main: MainChatProfile; templates: AgentTemplate[]; modes: CollaborationMode[]; legacyDesigner: string; legacyHashes: Record<string, string> }
+interface Defaults { main: MainChatProfile; templates: Array<Omit<AgentTemplate, "revision" | "origin">>; modes: CollaborationMode[]; legacyDesigner: string; legacyHashes: Record<string, string> }
 /** Explicit legacy choices survive hash matching until the one-time upgrade is committed. */
 interface LegacyIntent { rules?: string; templateIds: string[]; skippedTemplates?: number }
 interface Snapshot { config: PromptStore; raw: string | null; legacy?: { prompts: string | null; templates: string | null }; legacyIntent?: LegacyIntent; warning?: string }
@@ -44,14 +44,14 @@ export function getPromptDefaults(): Defaults {
   catch { throw new Error(`无法加载应用默认提示词：${file}`); }
   const nonempty = z.string().refine(value => !!value.trim());
   const parsed = z.object({ version: z.literal(1), main: mainSchema.extend({ personality: nonempty }),
-    templates: z.array(legacyTemplateSchema),
+    templates: z.array(bundledTemplateSchema),
     modes: z.array(modeFields.omit({ prompt: true }).extend({ id: z.string().min(1) })),
     design: z.object({ guidelines: nonempty, mainPrefix: nonempty, mainSuffix: nonempty, legacyPrefix: nonempty, legacySuffix: nonempty }),
     legacyHashes: z.record(z.string(), z.string()),
   }).safeParse(raw);
   if (!parsed.success) throw new Error(`应用默认提示词格式无效：${file}`);
   const data = parsed.data;
-  if (data.templates.length !== 2 || !["default-builder", "default-evaluator"].every(id => data.templates.some(template => template.id === id && template.agentType === (id === "default-builder" ? "builder" : "evaluator")))) throw new Error(`应用默认执行模板不完整：${file}`);
+  if ([...builtinTemplateTypes].some(([id, type]) => !data.templates.some(template => template.id === id && template.agentType === type))) throw new Error(`应用默认执行模板不完整：${file}`);
   if (data.modes.length !== 2 || ![UI_DESIGN_MODE_ID, DOMAIN_GUIDANCE_MODE_ID].every(id => data.modes.some(mode => mode.id === id))) throw new Error(`应用默认模式不完整：${file}`);
   const reference = `\n\n## 设计资源说明\n模板目录：${DESIGNER_TEMPLATE_DIR}/\n${designerTemplateTable()}`;
   const ui = [data.design.mainPrefix, data.design.guidelines, data.design.mainSuffix, reference].join("\n\n");
@@ -107,6 +107,7 @@ function convertLegacy(raw: string | null, templatesRaw: string | null): Pick<Sn
     const defaults = getPromptDefaults();
     for (const template of templates) {
       if (retiredIds.has(template.id)) continue;
+      if (template.id.startsWith("builtin:") && builtinTemplateTypes.has(template.id)) throw new Error("旧模板与内置角色 ID 冲突");
       const baseline = defaults.templates.find(item => item.id === template.id);
       if (!baseline) config.templates.push({ id: template.id, ...templateFields.parse(template), agentType: template.agentType ?? "custom" });
       else {
@@ -173,9 +174,18 @@ function upgradedTemplateOverrides(config: PromptStore,intent?:LegacyIntent): Pr
 function resolvedTemplates(config: PromptStore,intent?:LegacyIntent): AgentTemplate[] {
   const defaults = getPromptDefaults();
   config={...config,templates:upgradedTemplateOverrides(config,intent)};
-  return [...defaults.templates.map(template => ({ ...template, ...config.templates.find(item => item.id === template.id), agentType: template.agentType })),
-    ...config.templates.filter(template => !builtinTemplateTypes.has(template.id)).map(template => ({ ...templateFields.parse(template), id: template.id, agentType: template.agentType ?? "custom" }))]
-    .map(template => ({ ...template, customized: config.templates.some(item => item.id === template.id && item.prompt !== undefined), revision: hash(template) }));
+  const merged = [
+    ...defaults.templates.map(template => ({
+      ...template, ...config.templates.find(item => item.id === template.id), agentType: template.agentType,
+      profile: template.profile, origin: "builtin" as const,
+    })),
+    ...config.templates.filter(template => !builtinTemplateTypes.has(template.id)).map(template => ({
+      ...templateFields.parse(template), id: template.id, agentType: template.agentType ?? "custom",
+      profile: template.profile ?? "project-work" as const, callers: template.callers ?? ["em" as const],
+      enabled: template.enabled ?? true, origin: "custom" as const, createdBy: template.createdBy,
+    })),
+  ];
+  return merged.map(template => ({ ...template, customized: config.templates.some(item => item.id === template.id && item.prompt !== undefined), revision: hash(template) }));
 }
 function checkRevision(actual: string | undefined, expected?: string): void {
   if (expected !== undefined && actual !== expected) throw new Error("此项提示词已被其他窗口或程序修改，请重新打开后保存（当前编辑未覆盖磁盘）");
@@ -276,19 +286,65 @@ export function getConversationConfig(): ConversationConfig {
   return {main,mainRevision:hash(main),modes:resolvedModes(config),...(warning?{warning}:{})};
 }
 export function getConfiguredTemplates(): AgentTemplate[] { const snapshot=readSnapshot();return resolvedTemplates(snapshot.config,snapshot.legacyIntent); }
-export function saveConfiguredTemplate(id: string, input: Partial<AgentTemplate>, expectedRevision?: string): AgentTemplate {
+/** Execution must never grant authority from the settings UI's last-valid fallback. */
+export function getCallableTemplateDefinitions(): AgentTemplate[] {
+  try {
+    const snapshot = strictSnapshot();
+    return resolvedTemplates(snapshot.config, snapshot.legacyIntent);
+  } catch (error) {
+    // Isolate damaged rows only in a positively identified policy document.
+    // Keep their IDs reserved so an exact match cannot fall through to a builtin alias.
+    const raw = readText(configPath());
+    if (raw === null) throw error;
+    const document = JSON.parse(raw);
+    if (document?.templatePolicyVersion !== 1 || !Array.isArray(document.templates)) throw error;
+    const base = validated({ ...document, templates: [] });
+    const blocked = new Set<string>(), seen = new Set<string>();
+    for (const row of document.templates) {
+      if (typeof row?.id !== "string" || !row.id) throw error;
+      if (seen.has(row.id)) blocked.add(row.id);
+      seen.add(row.id);
+      try { base.templates.push(validated({ ...base, templates: [row] }).templates[0]); }
+      catch { blocked.add(row.id); }
+    }
+    base.templates = base.templates.filter(row => !blocked.has(row.id));
+    const valid = resolvedTemplates(base).filter(row => !blocked.has(row.id));
+    for (const id of blocked) valid.push({ id, name: "", description: "", prompt: "", agentType: "custom", revision: "",
+      enabled: false, callers: [], origin: "custom", profile: "project-read" });
+    return valid;
+  }
+}
+
+function enableTemplatePolicy(config: PromptStore): void {
+  if (config.templatePolicyVersion) return;
+  for (const item of config.templates) {
+    if (!builtinTemplateTypes.has(item.id)) {
+      item.profile ??= "project-work";
+      item.callers ??= ["em"];
+      item.enabled ??= true;
+    }
+  }
+  config.templatePolicyVersion = 1;
+}
+
+export function saveConfiguredTemplate(id: string, change: Partial<TemplateInput>, expectedRevision?: string): AgentTemplate {
+  const input = templateEdit.parse(change);
   mutate(config => {
     const before = resolvedTemplates(config).find(template => template.id === id);
     checkRevision(before?.revision, expectedRevision);
+    enableTemplatePolicy(config);
     if (builtinTemplateTypes.has(id)) {
-      if (Object.keys(input).some(key => key !== "prompt")) throw new Error("内置执行模板仅支持修改提示词");
-      templateFields.shape.prompt.parse(input.prompt);
+      if (Object.keys(input).some(key => !["prompt", "enabled", "callers"].includes(key))) throw new Error("内置模板的身份和能力组合固定");
+      const baseline = getPromptDefaults().templates.find(item => item.id === id)!;
+      if (input.callers?.some(caller => !baseline.callers.includes(caller))) throw new Error("模板调用范围超出内置定义");
       const saved = config.templates.find(item => item.id === id) ?? { id };
-      saved.prompt = input.prompt;
+      Object.assign(saved, input);
       config.templates = [...config.templates.filter(item => item.id !== id), saved];
     } else {
       const value = templateFields.parse({ ...before, ...input });
-      const next = { id, ...value, agentType: value.agentType ?? "custom" };
+      const next = { id, ...value, agentType: value.agentType ?? "custom", profile: input.profile ?? before?.profile ?? "project-work" as const,
+        callers: input.callers ?? before?.callers ?? [TEMPLATE_CALLERS[0]], enabled: input.enabled ?? before?.enabled ?? true,
+        createdBy: before ? before.createdBy : "user" as const };
       const index = config.templates.findIndex(item => item.id === id);
       if (index < 0) config.templates.push(next); else config.templates[index] = next;
     }

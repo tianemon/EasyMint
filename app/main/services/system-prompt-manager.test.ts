@@ -284,7 +284,7 @@ it("preserves custom prefixes and explicit empty main fields through the one-tim
  const manager=await import("./system-prompt-manager"),custom=beforeFocus.templates.map(template=>({...template,prompt:"USER_PREFIX\n"+template.prompt}));
  write({version:2,rolesInJson:true,main:{personality:"",rules:"USER_PREFIX\n"+beforeFocus.rules},templates:custom,modes:[]});
  manager.initializePromptConfiguration();expect(read().defaultUpgrade).toBe(1);expect(manager.getConversationConfig().main).toMatchObject({personality:"",rules:"USER_PREFIX\n"+beforeFocus.rules});
- expect(manager.getConfiguredTemplates().map(template=>template.prompt)).toEqual(custom.map(template=>template.prompt));
+ for (const previous of custom) expect(manager.getConfiguredTemplates().find(template=>template.id===previous.id)?.prompt).toBe(previous.prompt);
  const config=manager.getConversationConfig(),saved=manager.saveMainChat({...config.main,rules:""},config.mainRevision);expect(saved.main).toMatchObject({personality:"",rules:""});
 });
 

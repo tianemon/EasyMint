@@ -4,6 +4,7 @@ import type { MintBotTaskRun } from "../../shared/mintbot";
 import { resolveThinkingLevel, type ThinkingLevelValue } from "../../shared/thinking-levels";
 import { maskSecrets } from "../utils/secret-mask";
 import { emHome, resolveHome } from "../utils/paths";
+import { callableTemplates, prepareTemplate } from "./agent-templates";
 import { appEventBus } from "./app-event-bus";
 import { backgroundShellRegistry } from "./background-shell/registry";
 import type { MintBotHandoff } from "./mintbot-handoff";
@@ -80,6 +81,7 @@ export async function openProjectWorker(opts: {
   inbox: ResearchInbox; ledger: MintBotHandoff; tools: ToolDefinition[]; control: AbortController;
 }) {
   const { task, store, projects, file, inbox, ledger, control } = opts;
+  const role = task.preparedRole ?? prepareTemplate(callableTemplates("mintbot", "project"));
   const target = task.workspace!;
   const signal = control.signal;
   const mode = () => {
@@ -129,8 +131,9 @@ export async function openProjectWorker(opts: {
     const session = await createPiSession({
       cwd: target.cwd, agentDir: path.join(emHome(), "agent"), sessionDir: path.dirname(file), store, model,
       thinkingLevel: resolveThinkingLevel(store.getSettings().chatThinkingLevel ?? "medium", supportedThinkingLevelsOfSpec(model)) as ThinkingLevelValue,
+      workerRole: { caller: "mintbot", role },
       mintBotWorker: { manager, inbox: { name: "mintbot-handoff", factory: inbox.extension } },
-      systemPrompt: "在当前绑定的 EasyMint 项目执行用户交办的工作，遵守项目规则和最新要求。用已配置的工具检查现状、动手并核对实际结果。需要测试就运行并注明结果。以任务中的前台命令等待验证结束。交付物、运行回执、权限阻塞和未完成项要说准确；禁止把启动或历史结果当成本次验证。最终答复直接给用户，有待决定事项或只能部分完成时用 report_to_parent。",
+      systemPrompt: [role.prompt, "在当前绑定的 EasyMint 项目执行用户交办的工作，遵守项目规则和最新要求。用已配置的工具检查现状、动手并核对实际结果。需要测试就运行并注明结果。以任务中的前台命令等待验证结束。交付物、运行回执、权限阻塞和未完成项要说准确；禁止把启动或历史结果当成本次验证。最终答复直接给用户，有待决定事项或只能部分完成时用 report_to_parent。"].filter(Boolean).join("\n\n"),
       extraTools: opts.tools, deliveryMode: "task", getPermissionMode: mode, executionOwner: owner,
       async canUseTool(name, input, options) {
         if (name === "report_to_parent") { signal.throwIfAborted(); return { behavior: "allow" }; }
@@ -183,7 +186,7 @@ export async function openProjectWorker(opts: {
           maskSecrets([event.toolName + " " + op.subject, state, excerpt].filter(Boolean).join("\n")));
       }
     });
-    return { session, close, waitForShells };
+    return { session, close, waitForShells, mode: () => role.profile === "project-read" || role.readOnly ? "readonly" : mode() };
   } catch (error) {
     await close();
     throw error;
