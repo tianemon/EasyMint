@@ -7,6 +7,8 @@
   "ui.MintBot.menu": "MintBot 菜单",
   "ui.MintBot.scopeVersion": "范围第 {{n}} 版",
   "ui.MintBot.unknownBasis": "依据版本未确认",
+  "ui.MintBot.replyInterruptedWithTasks": "回复中断。已登记的任务可以在任务记录中查看。",
+  "ui.MintBot.replyInterrupted": "回复中断，请根据已有结果决定是否继续。",
   "ui.MintBot.partialReceipt": "这条请求已有交接记录。请核对已登记的任务和后续安排，再补充剩余事项。",
   "ui.MintBot.refreshRecords": "核对记录",
   "ui.MintBot.dependencies": "依赖任务",

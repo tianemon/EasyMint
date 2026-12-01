@@ -10,6 +10,8 @@ export interface MintBotProfile {
 
 export interface MintBotMessage {
   role: "user" | "assistant";
+  requestId?: string;
+  issue?: string;
   text: string;
   attachments?: string;
 }
@@ -23,6 +25,7 @@ export interface MintBotView {
   profile: MintBotProfile;
   target: { projectId: string; project: string; session: string | null; sessionId?: string } | null;
   messages: MintBotMessage[];
+  inputError?: string;
   busy: boolean;
   turnId?: string;
   pending?: string;
@@ -41,7 +44,7 @@ export interface MintBotApi {
   models(): Promise<MintBotModel[]>;
   pickAttachments(): Promise<MintBotAttachment[]>;
   removeAttachment(id: string): Promise<void>;
-  send(text: string, requestId?: string, source?: MintBotSource, attachmentIds?: string[]): Promise<"sent" | "recorded">;
+  send(text: string, requestId?: string, source?: MintBotSource, attachmentIds?: string[]): Promise<"accepted" | "recorded">;
   stopReply(turnId: string): Promise<void>;
   refreshTasks(): Promise<void>;
   listTasks(): Promise<MintBotTaskSummary[]>;

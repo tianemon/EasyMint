@@ -5,6 +5,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import type { ToolDefinition } from "./pi-sdk";
+import { MintBotInputs } from "./mintbot-inputs";
 type Register = typeof import("./mintbot-service").registerMintBot;
 
 const fixture = {
@@ -13,6 +14,7 @@ const fixture = {
   create: vi.fn(),
   history: vi.fn(),
   open: vi.fn(),
+  pick: vi.fn(),
   events: new EventEmitter(),
 };
 
@@ -27,7 +29,7 @@ vi.mock("electron", async () => {
     loadURL = vi.fn();
     static fromWebContents = (sender: { owner: unknown }) => sender.owner;
   }
-  return { BrowserWindow: Window, ipcMain: { handle: (name: string, handler: never) => fixture.handlers.set(name, handler) } };
+  return { BrowserWindow: Window, dialog: { showOpenDialog: (...args: unknown[]) => fixture.pick(...args) }, ipcMain: { handle: (name: string, handler: never) => fixture.handlers.set(name, handler) } };
 });
 vi.mock("../utils/paths", () => ({ emHome: () => fixture.directory }));
 vi.mock("./api-clients", () => ({ isToolEnabled: () => true }));
@@ -42,6 +44,10 @@ vi.mock("./session-service", () => ({ getSessionInfo: async () => ({}), getSessi
 vi.mock("./pi-sdk", () => ({
   createAgentSession: async (options: unknown) => {
     const result = await fixture.create(options);
+    result.session.sessionManager ??= {};
+    result.session.sessionManager.appendCustomEntry ??= vi.fn();
+    result.session.sessionManager.getBranch ??= () => [];
+    result.session.sendCustomMessage ??= vi.fn();
     result.session.bindExtensions ??= async () => {};
     return result;
   },
@@ -75,6 +81,9 @@ beforeEach(async () => {
   fixture.open.mockReset();
   busy.mockReturnValue({ busy: false });
   sendMessage.mockClear();
+  await startHost();
+});
+async function startHost() {
   const { registerMintBot } = await import("./mintbot-service");
   const project = { id: "project-a", path: "/project-a", name: "Project A" };
   const requireSession = async () => ({
@@ -84,7 +93,7 @@ beforeEach(async () => {
     { get: () => ({ exists: true, path: "/project-a" }) } as unknown as Parameters<Register>[2],
     { sendMessage, getBusyState: busy, findActiveChat: () => ({ session: { sessionId: "another-sdk-session" } }) } as unknown as Parameters<Register>[3], "http://test", "/preload");
   await call("open", "old-tab", { id: 1, owner });
-});
+}
 afterEach(() => {
   fixture.events.removeAllListeners();
   owner.removeAllListeners();
@@ -117,7 +126,8 @@ it("isolates background research and delivers explicitly addressed project work"
 
   const requestId = randomUUID();
   await call("send", { text: "dispatch", requestId });
-  await expect(call("send", { text: "dispatch", requestId })).resolves.toBe("recorded");
+  await expect(call("send", { text: "dispatch", requestId })).resolves.toBe("accepted");
+  await vi.waitFor(() => expect(toolsSeen).toHaveLength(2));
   expect(toolsSeen[0]).toContain("dispatch_research");
   expect(toolsSeen[0]).toContain("send_to_window_session");
   expect(toolsSeen[0]).not.toContain("web_search");
@@ -247,8 +257,7 @@ it("does not confirm delivery to an SDK session with a different identity", asyn
   }));
   await call("send", { text: "继续用当前会话处理" });
   expect(launched).not.toHaveBeenCalled();
-  const saved = JSON.parse(readFileSync(taskFile(), "utf8"));
-  expect(saved[0]).toMatchObject({ state: "failed", error: "目标会话未能恢复。" });
+  await vi.waitFor(() => expect(JSON.parse(readFileSync(taskFile(), "utf8"))[0]).toMatchObject({ state: "failed", error: "目标会话未能恢复。" }));
 });
 
 it("rejects sends from a stale source even when no old-session destination was selected", async () => {
@@ -325,7 +334,8 @@ it("starts a fresh project session by default and will not accept a model-picked
   await call("send", { text: "new project task" });
   await vi.waitFor(() => expect(sendMessage).toHaveBeenCalledOnce());
   expect(sendMessage.mock.calls[0]?.[2]).toBeNull();
-  await expect(call("send", { text: "开一个新会话，不要用当前会话" })).rejects.toThrow("旧会话");
+  await expect(call("send", { text: "开一个新会话，不要用当前会话" })).resolves.toBe("accepted");
+  await vi.waitFor(async () => expect(await call("view")).toMatchObject({messages: expect.arrayContaining([expect.objectContaining({issue: expect.stringContaining("旧会话")})])}));
   expect(sendMessage).toHaveBeenCalledOnce();
 });
 
@@ -353,7 +363,7 @@ it("binds a new EM session before send returns and queues work while the target 
   await vi.waitFor(() => expect(records()[0].sessionId).toBe(createdSession));
   busy.mockReturnValue({ busy: true });
   await call("send", { text: "Second job" });
-  expect(records()[1].state).toBe("queued");
+  await vi.waitFor(() => expect(records()[1].state).toBe("queued"));
   accept();
   expect(sendMessage).toHaveBeenCalledTimes(1);
   // Cancel while the existing conversation is occupied. Its current run must continue.
@@ -414,4 +424,71 @@ it("recovers the host terminal receipt if the process exited before Pi appended 
   await call("refresh-tasks");
   expect(await call("task-runs", id)).toMatchObject([{ state: "result", result: "Host-saved result" }]);
   expect(fixture.create).not.toHaveBeenCalled();
+});
+
+it("accepts concurrent input and snapshots attachments before the active response finishes", async () => {
+  let release!: () => void;
+  const gate = new Promise<void>(resolve => { release = resolve; });
+  const actual: string[] = [];
+  fixture.create.mockImplementation(async () => ({
+    session: { messages: [], prompt: async (input: string) => {
+      actual.push(input);
+      if (input === "first") await gate;
+    } },
+  }));
+  await expect(call("send", { text: "first" })).resolves.toBe("accepted");
+  await vi.waitFor(() => expect(actual).toEqual(["first"]));
+  const file = path.join(fixture.directory, "note.md");
+  writeFileSync(file, "original bytes");
+  fixture.pick.mockResolvedValue({ canceled: false, filePaths: [file] });
+  const [attachment] = await call("pick-attachments") as { id: string }[];
+  const second = { text: "second", requestId: randomUUID(), attachmentIds: [attachment.id] };
+  await expect(call("send", second)).resolves.toBe("accepted");
+  await expect(call("send", second)).resolves.toBe("accepted");
+  await expect(call("send", { text: "third" })).resolves.toBe("accepted");
+  writeFileSync(file, "new bytes");
+  expect(actual).toEqual(["first"]);
+  expect(await call("view")).toMatchObject({ busy: true, draftAttachments: [], messages: [
+    { text: "first" }, { text: "second", attachments: "note.md" }, { text: "third" },
+  ] });
+  release();
+  await vi.waitFor(() => expect(actual).toHaveLength(3));
+  expect(actual[1]).toContain("original bytes");
+  expect(actual[1]).not.toContain("new bytes");
+  expect(actual[2]).toBe("third");
+});
+
+it("recovers unstarted input and reconciles completed and interrupted requests without replay", async () => {
+  // Let the empty host finish its initial scan before staging a stopped process.
+  await new Promise<void>(resolve => setImmediate(resolve));
+  const directory = path.dirname(taskFile());
+  const inputs = new MintBotInputs(directory);
+  const [completed, interrupted, queued] = [randomUUID(), randomUUID(), randomUUID()];
+  for (const [id, text] of [[completed, "finished"], [interrupted, "unknown"]]) {
+    inputs.accept({ id, text, files: [] });
+    expect(inputs.claimNext()?.id).toBe(id);
+  }
+  inputs.accept({ id: queued, text: "unstarted", files: [{
+    id: randomUUID(), fingerprint: "snapshot", name: "data.txt", text: "original file",
+  }] });
+  writeFileSync(path.join(directory, "conversation.jsonl"), "fixture");
+  const content = [
+    { type: "custom", customType: "mintbot-input", data: completed },
+    { type: "message", timestamp: new Date().toISOString(), message: { role: "user", content: "finished" } },
+    { type: "custom", customType: "mintbot-input-end", data: completed },
+  ];
+  fixture.open.mockReturnValue({ getBranch: () => content });
+  const prompts: string[] = [];
+  fixture.create.mockImplementation(async () => ({ session: {
+    messages: [], prompt: async (text: string) => { prompts.push(text); },
+  } }));
+  await startHost();
+  await vi.waitFor(() => expect(prompts).toHaveLength(1));
+  expect(prompts[0]).toContain("unstarted");
+  expect(prompts[0]).toContain("original file");
+  expect(await call("view")).toMatchObject({ messages: [
+    { text: "finished", issue: undefined }, { text: "unknown", issue: expect.stringContaining("中断") }, { text: "unstarted" },
+  ] });
+  await expect(call("send", { text: "unknown", requestId: interrupted })).resolves.toBe("accepted");
+  expect(prompts).toHaveLength(1);
 });

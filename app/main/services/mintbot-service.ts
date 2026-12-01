@@ -5,13 +5,14 @@ import { existsSync, mkdirSync, readFileSync, renameSync, statSync, writeFileSyn
 import path from "node:path";
 import { BrowserWindow, dialog, ipcMain, nativeImage, shell } from "electron";
 import { z } from "zod";
-import type { MintBotMessage, MintBotProfile, MintBotTaskRun } from "../../shared/mintbot";
+import type { MintBotMessage, MintBotProfile, MintBotSource, MintBotTaskRun } from "../../shared/mintbot";
 import { emHome } from "../utils/paths";
 import type { AgentService } from "./agent-service";
 import { appEventBus } from "./app-event-bus";
 import { createProductTools } from "./builtin-mcp";
 import { broadcast } from "./ipc-broadcast";
 import { MintBotHandoff, taskLabel, authorizedWait, authorizedContinuation } from "./mintbot-handoff";
+import { MintBotInputs, type AcceptedInput } from "./mintbot-inputs";
 import { ResearchInbox } from "./mintbot-inbox";
 import { latestTaskRuns, messageText, promptWithStop, terminalReply } from "./mintbot-tasks";
 import type { MemorySessionContext } from "./memory/service";
@@ -68,6 +69,8 @@ export function registerMintBot(
   const sessionFile = path.join(directory, "conversation.jsonl");
   const profileFile = path.join(directory, "profile.json");
   const taskFile = path.join(directory, "tasks.json");
+  const inputs = new MintBotInputs(directory);
+  const acceptedSources = new Map<string, Source>();
   let source: Source | undefined;
   let botWindow: BrowserWindow | undefined;
   let turn: { id: string; text: string; attachments?: string; controller: AbortController } | undefined;
@@ -479,7 +482,7 @@ export function registerMintBot(
     return taskLabel(next);
   }
 
-  async function run(text: string, origin: Source | undefined, requestId: string, signal: AbortSignal, files: Awaited<ReturnType<typeof readMintBotAttachment>>[]): Promise<void> {
+  async function run(text: string, origin: Source | undefined, requestId: string, signal: AbortSignal, files: Awaited<ReturnType<typeof readMintBotAttachment>>[], capturedSource?: MintBotSource): Promise<void> {
     mkdirSync(directory, { recursive: true, mode: 0o700 });
     const [defineTool, productTools] = await Promise.all([getDefineToolFn(), createProductTools(undefined, { cancellableWeb: true })]);
     const webTools = productTools.filter(tool => tool.name === "web_search" || tool.name === "web_fetch");
@@ -489,7 +492,7 @@ export function registerMintBot(
       ? await targetSession(current).then(item => item.session.title).catch(() => undefined)
       : undefined;
     const context = JSON.stringify({
-      projectId: current?.projectId, sessionId: current?.sessionId, sessionTitle: selectedTitle,
+      projectId: capturedSource?.projectId, sessionId: capturedSource?.sessionId, sourceWindowAvailable: !!current, sessionTitle: selectedTitle,
       researchWebAvailable: webTools.length > 0,
     });
     let namedLookup: Promise<string | undefined> | undefined;
@@ -767,12 +770,14 @@ export function registerMintBot(
       }
       const payload = attachmentPrompt(text, files);
       if (payload.images.length && !session.model?.input.includes("image")) throw new Error("当前 MintBot 模型不支持图片，请在设置中更换模型。");
+      session.sessionManager.appendCustomEntry("mintbot-input", requestId);
       await promptWithStop(session, payload.text, signal, undefined, payload.images);
       const last = session.messages.at(-1);
       if (last?.role === "assistant" && last.stopReason === "length") throw new Error("回复达到输出上限，请缩小范围后再试。");
       if (last?.role === "assistant" && last.stopReason === "error") {
         throw new Error(last.errorMessage ?? "模型请求失败。");
       }
+      if (!signal.aborted && last?.role === "assistant" && last.stopReason === "stop") session.sessionManager.appendCustomEntry("mintbot-input-end", requestId);
       if (intent === "decision" && last?.role === "assistant" && last.stopReason === "stop" && !files.length && !signal.aborted) {
         try { await memory?.capture(memoryContext(), sessionFile); }
         catch (error) { console.warn("[mintbot] Memory capture failed:", (error as Error).message); }
@@ -954,11 +959,18 @@ export function registerMintBot(
     const current = activeSource(source);
     const project = current ? projects.get(current.projectId) : undefined;
     const selected = current?.sessionId ? await targetSession(current).catch(() => undefined) : undefined;
-    const messages: (MintBotMessage & { timestamp: number })[] = [];
+    const recentInputs = inputs.history(historyLimit + 1);
+    const messages: (MintBotMessage & { timestamp: number })[] = [...recentInputs];
     if (existsSync(sessionFile)) {
       const SessionManager = await getSessionManagerClass();
+      let inputMarker = false;
       for (const entry of SessionManager.open(sessionFile, directory).getBranch()) {
+        if (entry.type === "custom" && entry.customType === "mintbot-input") {
+          inputMarker = recentInputs.length > 0;
+          continue;
+        }
         if (entry.type !== "message") continue;
+        if (inputMarker && entry.message.role === "user") { inputMarker = false; continue; }
         const { role, content, stopReason } = entry.message as { role: string; content?: unknown; stopReason?: string };
         if (role !== "assistant" && role !== "user") continue;
         if (role === "assistant" && stopReason !== "stop") continue;
@@ -970,7 +982,7 @@ export function registerMintBot(
     messages.sort((a,b) => a.timestamp - b.timestamp);
     return {
       profile: profile(), messages: messages.slice(-historyLimit), hasOlder: messages.length > historyLimit,
-      busy: !!turn, turnId: turn?.id, pending: turn?.text, pendingAttachments: turn?.attachments, draftAttachments: [...attachments.values()].map(({ id, name, fingerprint }) => ({ id, name, fingerprint })),
+      inputError, busy: !!turn, turnId: turn?.id, pending: turn?.text, pendingAttachments: turn?.attachments, draftAttachments: [...attachments.values()].map(({ id, name, fingerprint }) => ({ id, name, fingerprint })),
       target: project && current && activeSource(current) ? {
         projectId: project.id, project: project.name, session: selected?.session.title ?? null, sessionId: current.sessionId,
       } : null,
@@ -985,6 +997,11 @@ export function registerMintBot(
       attachmentIds: z.array(z.uuid()).max(attachmentCount).optional(),
       destination: z.never().optional(),
     }).parse(value);
+    if (inputs.has(requestId)) {
+      for (const id of attachmentIds) attachments.delete(id);
+      return "accepted";
+    }
+    if (restoringInputs && inputError) throw new Error(inputError);
     const origin = activeSource(source);
     if (expected && (expected.projectId !== (origin?.projectId ?? null) || expected.sessionId !== origin?.sessionId)) {
       throw new Error("来源窗口已切换，请核对当前会话后发送。");
@@ -993,27 +1010,90 @@ export function registerMintBot(
       for (const id of attachmentIds) attachments.delete(id);
       return "recorded";
     }
-    if (turn) throw new Error("MintBot 正在回复，请稍候。");
     const files = [...new Set(attachmentIds)].map(id => {
       const file = attachments.get(id);
       if (!file) throw new Error("附件已失效，请重新选择。");
       return file;
     });
     if (!text && !files.length) throw new Error("请输入消息或添加附件。");
+    inputs.accept({ id: requestId, text, files, source: origin ? { projectId: origin.projectId, sessionId: origin.sessionId } : undefined });
+    if (origin) acceptedSources.set(requestId, origin);
+    for (const file of files) attachments.delete(file.id);
+    notify();
+    scheduleInputs();
+    return "accepted";
+  });
+
+  function resolveInputSource(input: AcceptedInput): Source | undefined {
+    const remembered = acceptedSources.get(input.id);
+    acceptedSources.delete(input.id);
+    if (remembered) return activeSource(remembered);
+    const original = input.source;
+    if (!original?.projectId) return undefined;
+    const window = BrowserWindow.getAllWindows().find(win => !win.isDestroyed() && getWindowProjectId(win.id) === original.projectId);
+    return window ? { window, projectId: original.projectId, sessionId: original.sessionId } : undefined;
+  }
+
+  async function processInput(input: AcceptedInput) {
     const controller = new AbortController();
-    turn = { id: requestId, text, attachments: files.map(f => f.name).join("、") || undefined, controller };
+    turn = { id: input.id, text: input.text, attachments: input.files.map(f => f.name).join("、") || undefined, controller };
     notify();
     try {
-      await run(text, origin, requestId, controller.signal, files);
-      for (const file of files) attachments.delete(file.id);
+      await run(input.text, resolveInputSource(input), input.id, controller.signal, input.files, input.source);
+      inputs.finish(input.id, controller.signal.aborted ? "stopped" : "done");
     } catch (error) {
-      if (!controller.signal.aborted) throw error;
-      for (const file of files) attachments.delete(file.id);
+      inputs.finish(input.id, controller.signal.aborted ? "stopped" : "failed",
+        controller.signal.aborted ? undefined : error instanceof Error ? error.message : String(error));
     } finally {
       turn = undefined;
       scheduleWake();
       notify();
     }
-    return "sent";
-  });
+  }
+
+  let inputError: string | undefined;
+  function queueError(error: unknown) {
+    inputError = error instanceof Error ? error.message : String(error);
+    console.error("[mintbot] Input queue unavailable", error);
+    notify();
+  }
+
+  let scheduledInput = false;
+  let restoringInputs = true;
+  function scheduleInputs() {
+    if (turn || restoringInputs || scheduledInput) return;
+    scheduledInput = true;
+    setImmediate(() => {
+      scheduledInput = false;
+      try {
+        const input = inputs.claimNext();
+        inputError = undefined;
+        if (input) void processInput(input).then(scheduleInputs).catch(queueError);
+      } catch (error) { queueError(error); }
+    });
+  }
+
+  async function restoreInputs() {
+    const running = inputs.running();
+    if (running.length) {
+      const completed = new Set<unknown>();
+      if (existsSync(sessionFile)) {
+        try {
+          const SM = await getSessionManagerClass();
+          for (const entry of SM.open(sessionFile, directory).getBranch()) {
+            if (entry.type === "custom" && entry.customType === "mintbot-input-end") completed.add(entry.data);
+          }
+        } catch (error) { console.warn("[mintbot] Cannot confirm interrupted input from transcript", error); }
+      }
+      for (const id of running) {
+        if (completed.has(id)) inputs.finish(id, "done");
+        else inputs.finish(id, "interrupted", ledger.requestRecorded(id)
+          ? "回复中断。已登记的任务可以在任务记录中查看。"
+          : "回复中断，请根据已有结果决定是否继续。");
+      }
+    }
+    restoringInputs = false;
+    scheduleInputs();
+  }
+  void restoreInputs().catch(queueError);
 }

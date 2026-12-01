@@ -150,12 +150,13 @@ async function requestKey(text: string, project?: string, session?: string, fing
   return Array.from(new Uint8Array(hash), byte => byte.toString(16).padStart(2, "0")).join("");
 }
 
-const ChatLine = memo(function ChatLine({ role, text, attachments }: { role: "user" | "assistant"; text: string; attachments?: string }) {
+const ChatLine = memo(function ChatLine({ role, text, attachments, issue }: { role: "user" | "assistant"; text: string; attachments?: string; issue?: string }) {
   if (role === "user") return (
     <div className="mintbot-user-row">
       <div className="msg-bubble-user rounded-[var(--radius-lg)] rounded-br-[4px] px-[14px] py-1.5 leading-[1.55] min-w-0">
         {attachments && <p className="mintbot-message-files">{attachments}</p>}
         {text && <UserMessageText text={text} />}
+        {issue && <p role="alert">{appText(issue)}</p>}
       </div>
     </div>
   );
@@ -177,7 +178,6 @@ export function MintBotWindow(): JSX.Element {
   const [historyLimit, setHistoryLimit] = useState(80);
   const retry = useRef<{ key: string; id: string } | undefined>(undefined);
   const sendLock = useRef(false);
-  const [pending, setPending] = useState<{ text: string; attachments?: string }>();
   const [files, setFiles] = useState<MintBotAttachment[]>([]);
   const [picking, setPicking] = useState(false);
   const attachmentRevision = useRef(0);
@@ -208,17 +208,15 @@ export function MintBotWindow(): JSX.Element {
   useEffect(() => {
     const list = messages.current;
     if (list && followLatest.current) list.scrollTop = list.scrollHeight;
-  }, [count, pending, busy]);
+  }, [count, busy]);
 
   async function send(): Promise<void> {
-    if ((!input.trim() && !files.length) || busy || picking || sendLock.current || !view) return;
+    if ((!input.trim() && !files.length) || sending || picking || sendLock.current || !view) return;
     sendLock.current = true;
     const text = input.trim();
     followLatest.current = true;
     setSending(true);
     const attachmentIds = files.map(file => file.id);
-    setPending({ text, attachments: files.map(file => file.name).join("、") || undefined });
-    setInput("");
     setError("");
     try {
       const key = await requestKey(text, target?.projectId, target?.sessionId, files.map(file => file.fingerprint));
@@ -230,22 +228,19 @@ export function MintBotWindow(): JSX.Element {
       try { localStorage.setItem(retryStorage, JSON.stringify(retry.current)); } catch { /* use live retry identity */ }
       const receipt = await api.send(text, retry.current.id, { projectId: target?.projectId ?? null, sessionId: target?.sessionId }, attachmentIds);
       if (receipt === "recorded") { setError(uiText("ui.MintBot.partialReceipt")); setPanel("tasks"); }
+      setInput(current => current === input ? "" : current);
       attachmentRevision.current++;
       setFiles([]);
       retry.current = undefined;
       try { localStorage.removeItem(retryStorage); } catch { /* storage disabled */ }
     } catch (error) {
       setError(appText(error instanceof Error ? error.message : String(error)));
-      setInput(value => value || text);
     } finally {
       sendLock.current = false;
       setSending(false);
-      setPending(undefined);
     }
   }
 
-  const pendingMessage = pending ?? (view?.busy ? { text: view.pending ?? "", attachments: view.pendingAttachments } : undefined);
-  const last = view?.messages.at(-1);
 
   async function pick() {
     setPicking(true);
@@ -299,26 +294,24 @@ export function MintBotWindow(): JSX.Element {
             followLatest.current = false; setHistoryLimit(limit => limit + 80);
           }}>{uiText("ui.MintBot.older")}</button>}
           {view?.messages.map((message, index) => <ChatLine key={index} {...message} />)}
-          {pendingMessage && !(last?.role === "user" && last.text === pendingMessage.text && last.attachments === pendingMessage.attachments) &&
-            <ChatLine role="user" {...pendingMessage} />}
           {busy && <div className="mintbot-waiting" role="status" aria-label={uiText("ui.MintBot.waiting")}>
             <span aria-hidden="true" /><span aria-hidden="true" /><span aria-hidden="true" />
           </div>}
         </div>
       </div>
       <div className="mintbot-compose">
-        {error && <p role="alert">{error}</p>}
+        {(error || view?.inputError) && <p role="alert">{error || appText(view?.inputError)}</p>}
         {files.length > 0 && <div className="mintbot-files">
           {files.map(file => <div className="mintbot-file" key={file.id}>
             <span title={file.name}>{file.name}</span>
-            <button type="button" disabled={busy} aria-label={uiText("ui.MintBot.removeAttachment", { name: file.name })}
+            <button type="button" disabled={sending} aria-label={uiText("ui.MintBot.removeAttachment", { name: file.name })}
               onClick={() => void remove(file.id)}>×</button>
           </div>)}
         </div>}
         <ChatInputCard className="mintbot-card">
           <button type="button" className="mintbot-add-attachment inp-icon-btn"
             aria-label={uiText("ui.ChatInput.attachments")} title={uiText("ui.ChatInput.attachments")}
-            disabled={busy || picking} onClick={() => void pick()}>
+            disabled={sending || picking} onClick={() => void pick()}>
             <span aria-hidden="true">+</span>
           </button>
           <ChatTextarea
