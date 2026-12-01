@@ -43,13 +43,14 @@ describe("unified prompt configuration", () => {
     expect(() => manager.getConversationConfig()).toThrow(/应用/);
     expect(fs.existsSync(file())).toBe(false);
   });
-  it("rejects external overrides of builtin execution types", async () => {
-    write({ version: 2, main: {}, modes: [], templates: [{ id: "default-builder", agentType: "designer" }] });
+  it("keeps archived template data intact when the user edits the main profile", async () => {
+    const rows = [{id:"default-builder", agentType:"designer", metadata:{untouched:true}}, null];
+    write({version:2, main:{}, modes:[], templates:rows, templatePolicyVersion:1});
     const manager = await import("./system-prompt-manager");
-    expect(() => manager.initializePromptConfiguration()).toThrow("执行类型");
-    expect(manager.getConfiguredTemplates().find(template => template.id === "default-builder")?.agentType).toBe("builder");
-    expect(manager.getConversationConfig().warning).toContain("执行类型");
-    expect(read().templates[0].agentType).toBe("designer");
+    manager.saveMainChat({...manager.getConversationConfig().main,nickname:"My EM"});
+    expect(manager.getConversationConfig().main.nickname).toBe("My EM");
+    expect(read().templates).toEqual(rows);
+    expect(read().templatePolicyVersion).toBe(1);
   });
   it("reads defaults without creating files, separates identity from work rules, and keeps required methods", async () => {
     const manager = await import("./system-prompt-manager");
@@ -79,8 +80,7 @@ describe("unified prompt configuration", () => {
     expect(read().legacyPrompts[1].content).toBe("UNSELECTED_CUSTOM");
     expect(manager.getConversationConfig().main.rules).toBe(main);
     expect(manager.getConversationConfig().modes.find(mode => mode.id === "my-mode")?.prompt).toBe("\nCUSTOM_MODE\n");
-    expect(manager.getConfiguredTemplates().find(template => template.id === "default-builder")).toMatchObject({ name: "我的构建者", description: "历史描述", prompt: "\nCUSTOM_BUILDER\n" });
-    expect(manager.getConfiguredTemplates().find(template => template.id === "my-template")?.prompt).toBe("\nCUSTOM_TEMPLATE\n");
+    expect(read().legacyTemplates).toEqual(JSON.parse(oldTemplates));
     expect(fs.readFileSync(oldFile(), "utf8")).toBe(oldTemplates);
     expect(fs.readFileSync(legacyFile(), "utf8")).toBe(before);
     const backup = path.join(root, "config-backups", read().migration.backup);
@@ -91,9 +91,9 @@ describe("unified prompt configuration", () => {
   });
   it("preserves manual template text even without the historical customized marker", async () => {
     fs.writeFileSync(oldFile(), JSON.stringify([{ id: "default-evaluator", name: "Eva", description: "desc", prompt: "MANUAL_OVERRIDE", agentType: "evaluator" }]));
-    const { initializePromptConfiguration, getConfiguredTemplates } = await import("./system-prompt-manager");
+    const { initializePromptConfiguration } = await import("./system-prompt-manager");
     initializePromptConfiguration();
-    expect(getConfiguredTemplates().find(item => item.id === "default-evaluator")?.prompt).toBe("MANUAL_OVERRIDE");
+    expect(read().legacyTemplates[0].prompt).toBe("MANUAL_OVERRIDE");
   });
   it("does not mistake expanded legacy builtin labels for custom wording", async () => {
     const manager = await import("./system-prompt-manager");
@@ -163,23 +163,16 @@ describe("unified prompt configuration", () => {
     vi.restoreAllMocks(); manager.initializePromptConfiguration();
     expect(manager.getConversationConfig().main.rules).toBe("ORIGINAL");
   });
-  it("migrates valid settings even when one old template contains no prompt", async () => {
-    writeLegacy({ prompts: [{ id: "custom", content: "MY_MAIN" }], defaultPromptId: "custom" });
-    const original = JSON.stringify([
-      { id: "empty", name: "Incomplete", description: "", prompt: " " },
-      { id: "valid", name: "Valid", description: "", prompt: "MY_TEMPLATE" },
-    ]);
-    fs.writeFileSync(oldFile(), original);
+  it("archives incomplete legacy role records without blocking unrelated conversation settings", async () => {
+    writeLegacy({prompts:[{id:"custom",content:"MY_MAIN"}],defaultPromptId:"custom"});
+    const rows = [{id:"empty",prompt:"",extra:7}, {id:"valid",prompt:"OLD"}];
+    fs.writeFileSync(oldFile(),JSON.stringify(rows));
     const manager = await import("./system-prompt-manager");
     manager.initializePromptConfiguration();
-    const config = manager.getConversationConfig();
-    expect(config.main.rules).toBe("MY_MAIN");
-    expect(config.warning).toContain("1 个旧执行模板");
-    expect(manager.getConfiguredTemplates().find(template => template.id === "valid")?.prompt).toBe("MY_TEMPLATE");
-    expect(manager.getConfiguredTemplates().some(template => template.id === "empty")).toBe(false);
-    expect(() => manager.saveMainChat({ ...config.main, nickname: "Compatible" })).not.toThrow();
-    expect(fs.readFileSync(oldFile(), "utf8")).toBe(original);
-    expect(JSON.parse(fs.readFileSync(legacyFile(), "utf8")).prompts[0].content).toBe("MY_MAIN");
+    expect(manager.getConversationConfig().main.rules).toBe("MY_MAIN");
+    expect(manager.getConversationConfig().warning).toBeUndefined();
+    expect(read().legacyTemplates).toEqual(rows);
+    expect(fs.readFileSync(path.join(root,"config-backups",read().migration.backup,"agent-templates.json"),"utf8")).toBe(JSON.stringify(rows));
   });
 
 });
@@ -214,20 +207,6 @@ it("preserves legacy role bytes when committing their authoritative JSON fails",
  expect(()=>manager.initializePromptConfiguration()).toThrow("synthetic config error");expect(fs.readFileSync(md,"utf8")).toBe(original);expect(fs.existsSync(file())).toBe(false);
 });
 
-it("upgrades only the exact known Builder default while preserving user custom instructions",async()=>{
- const manager=await import("./system-prompt-manager"),defaults=manager.getPromptDefaults(),current=defaults.templates.find(template=>template.id==="default-builder")!.prompt;
- const old=beforeFocus.templates.find(template=>template.id==="default-builder")!.prompt.replace("引入新依赖时遵循项目实际依赖清单和既定流程，交接说明新增依赖，不假定技术栈","引入新依赖时必须在 package.json 中声明，并告知用户安装了哪个包").replace("同类失败反复出现时重新核查前提，向主会话交接真实原因、证据和待决事项；不因固定失败次数创建额外文件。负责实现与适用自验，不以等待验收代替自身验证","3 次失败写入 escalation.json，附具体失败原因。负责实现与适用自验；需要独立验收时由 Mint 安排，不以等待验收代替自身验证");
- expect((await import("node:crypto")).createHash("sha256").update(old).digest("hex")).toBe(defaults.legacyHashes.BUILDER_BEFORE_RULE_SPLIT);
- write({version:2,main:{},modes:[],templates:[{id:"default-builder",prompt:old}]});expect(manager.getConfiguredTemplates().find(template=>template.id==="default-builder")?.prompt).toBe(current);
- const custom=old+"\nUSER_ADDITIONAL_INSTRUCTIONS";write({version:2,main:{},modes:[],templates:[{id:"default-builder",prompt:custom}]});expect(manager.getConfiguredTemplates().find(template=>template.id==="default-builder")?.prompt).toBe(custom);
-});
-
-it.each(["default-builder","default-evaluator"])("refreshes only the exact prior builtin %s and preserves user edits",async(id)=>{
- const manager=await import("./system-prompt-manager"),previous=beforeFocus.templates.find(template=>template.id===id)!,current=manager.getPromptDefaults().templates.find(template=>template.id===id)!;
- write({version:2,rolesInJson:true,main:{},modes:[],templates:[{id,prompt:previous.prompt,name:"USER_NAME",description:"USER_DESCRIPTION"}]});
- expect(manager.getConfiguredTemplates().find(template=>template.id===id)).toMatchObject({prompt:current.prompt,name:"USER_NAME",description:"USER_DESCRIPTION",customized:false});
- const custom=previous.prompt+"\nUSER_CUSTOM_CONSTRAINT";write({version:2,rolesInJson:true,main:{},modes:[],templates:[{id,prompt:custom}]});expect(manager.getConfiguredTemplates().find(template=>template.id===id)).toMatchObject({prompt:custom,customized:true});expect(read().templates[0].prompt).toBe(custom);
-});
 it("refreshes only the exact prior default personality in JSON or legacy MD and keeps explicit empty/custom text",async()=>{
  const manager=await import("./system-prompt-manager"),current=manager.getPromptDefaults().main.personality;
  for(const personality of [beforeFocus.personality,beforeFocus.personality+"\nMY_PERSONALITY",""]){
@@ -250,22 +229,6 @@ it.each([false,true])("roundtrips explicitly saved historical main prose before/
  vi.resetModules();const reopened=await import("./system-prompt-manager");expect(reopened.getConversationConfig().main).toEqual(next.main);
 });
 
-it.each([false,true].flatMap(initialized=>["default-builder","default-evaluator"].map(id=>({initialized,id}))))("roundtrips an explicit historical $id after migrating other defaults, initialized=$initialized",async({initialized,id})=>{
- const manager=await import("./system-prompt-manager"),previous=beforeFocus.templates.find(template=>template.id===id)!;
- write({version:2,rolesInJson:true,main:{personality:beforeFocus.personality,rules:beforeFocus.rules},modes:[],templates:beforeFocus.templates});
- const raw=fs.readFileSync(file(),"utf8"),initial=manager.getConfiguredTemplates().find(template=>template.id===id)!;
- expect(initial.prompt).not.toBe(previous.prompt);expect(fs.readFileSync(file(),"utf8")).toBe(raw);
- if(initialized)manager.initializePromptConfiguration();
- const saved=manager.saveConfiguredTemplate(id,{prompt:previous.prompt},initial.revision);
- expect(saved).toMatchObject({prompt:previous.prompt,customized:true});expect(read()).toMatchObject({defaultUpgrade:1,rolesInJson:true});
- expect(read().templates.find((template:{id:string})=>template.id===id).prompt).toBe(previous.prompt);
- expect(manager.getConversationConfig().main).toEqual(manager.getPromptDefaults().main);
- const other=manager.getConfiguredTemplates().find(template=>template.id!==id)!;expect(other.prompt).toBe(manager.getPromptDefaults().templates.find(template=>template.id===other.id)!.prompt);expect(other.customized).toBe(false);
- const next=manager.saveConfiguredTemplate(id,{prompt:previous.prompt},saved.revision);expect(next).toEqual(saved);
- const committed=fs.readFileSync(file(),"utf8");manager.initializePromptConfiguration();expect(fs.readFileSync(file(),"utf8")).toBe(committed);
- vi.resetModules();const reopened=await import("./system-prompt-manager");expect(reopened.getConfiguredTemplates().find(template=>template.id===id)).toEqual(saved);
-});
-
 it("commits the default upgrade once with legacy JSON/template and MD-role backups intact",async()=>{
  const manager=await import("./system-prompt-manager");
  writeLegacy({prompts:[{id:"builtin-default",content:beforeFocus.rules}],defaultPromptId:"builtin-default"});fs.writeFileSync(oldFile(),JSON.stringify(beforeFocus.templates));
@@ -274,7 +237,7 @@ it("commits the default upgrade once with legacy JSON/template and MD-role backu
  const raw=fs.readFileSync(legacyFile(),"utf8"),templatesRaw=fs.readFileSync(oldFile(),"utf8");
  expect(manager.getConversationConfig().main).toEqual(manager.getPromptDefaults().main);expect(fs.readFileSync(legacyFile(),"utf8")).toBe(raw);expect(fs.readFileSync(md,"utf8")).toBe(original);
  manager.initializePromptConfiguration();expect(read()).toMatchObject({defaultUpgrade:1,rolesInJson:true});expect(manager.getConversationConfig().main).toEqual(manager.getPromptDefaults().main);
- expect(manager.getConfiguredTemplates().map(template=>template.prompt)).toEqual(manager.getPromptDefaults().templates.map(template=>template.prompt));
+ expect(read().legacyTemplates).toEqual(beforeFocus.templates);
  const backup=path.join(root,"config-backups",read().migration.backup);expect(fs.readFileSync(path.join(backup,"system-prompts.json"),"utf8")).toBe(raw);expect(fs.readFileSync(path.join(backup,"agent-templates.json"),"utf8")).toBe(templatesRaw);expect(fs.readFileSync(oldFile(),"utf8")).toBe(templatesRaw);
  const roleBackup=fs.readdirSync(path.join(root,"config-backups")).find(name=>name.startsWith("roles-"))!;expect(fs.readFileSync(path.join(root,"config-backups",roleBackup,"MEMORY.md"),"utf8")).toBe(original);
  const committed=fs.readFileSync(file(),"utf8");manager.initializePromptConfiguration();expect(fs.readFileSync(file(),"utf8")).toBe(committed);
@@ -284,7 +247,7 @@ it("preserves custom prefixes and explicit empty main fields through the one-tim
  const manager=await import("./system-prompt-manager"),custom=beforeFocus.templates.map(template=>({...template,prompt:"USER_PREFIX\n"+template.prompt}));
  write({version:2,rolesInJson:true,main:{personality:"",rules:"USER_PREFIX\n"+beforeFocus.rules},templates:custom,modes:[]});
  manager.initializePromptConfiguration();expect(read().defaultUpgrade).toBe(1);expect(manager.getConversationConfig().main).toMatchObject({personality:"",rules:"USER_PREFIX\n"+beforeFocus.rules});
- for (const previous of custom) expect(manager.getConfiguredTemplates().find(template=>template.id===previous.id)?.prompt).toBe(previous.prompt);
+ expect(read().templates).toEqual(custom);
  const config=manager.getConversationConfig(),saved=manager.saveMainChat({...config.main,rules:""},config.mainRevision);expect(saved.main).toMatchObject({personality:"",rules:""});
 });
 
@@ -296,16 +259,4 @@ it("preserves an explicitly selected legacy custom prompt even when its body equ
  manager.initializePromptConfiguration();expect(read()).toMatchObject({defaultUpgrade:1,main:{rules:beforeFocus.rules}});expect(manager.getConversationConfig().main.rules).toBe(beforeFocus.rules);
  const config=manager.getConversationConfig(),saved=manager.saveMainChat({...config.main,nickname:"仍保留选择"},config.mainRevision);expect(saved.main.rules).toBe(beforeFocus.rules);
  vi.resetModules();expect((await import("./system-prompt-manager")).getConversationConfig().main.rules).toBe(beforeFocus.rules);
-});
-
-it("preserves explicitly customized legacy templates whose text equals a known old default",async()=>{
- const manager=await import("./system-prompt-manager");
- fs.writeFileSync(oldFile(),JSON.stringify(beforeFocus.templates.map(template=>({...template,customized:true}))));
- const raw=fs.readFileSync(oldFile(),"utf8");
- for(const previous of beforeFocus.templates)expect(manager.getConfiguredTemplates().find(template=>template.id===previous.id)).toMatchObject({prompt:previous.prompt,customized:true});
- expect(fs.readFileSync(oldFile(),"utf8")).toBe(raw);expect(fs.existsSync(file())).toBe(false);
- manager.initializePromptConfiguration();expect(read().defaultUpgrade).toBe(1);
- for(const previous of beforeFocus.templates)expect(manager.getConfiguredTemplates().find(template=>template.id===previous.id)).toMatchObject({prompt:previous.prompt,customized:true});
- const backup=path.join(root,"config-backups",read().migration.backup,"agent-templates.json");expect(fs.readFileSync(backup,"utf8")).toBe(raw);
- vi.resetModules();const reopened=await import("./system-prompt-manager");for(const previous of beforeFocus.templates)expect(reopened.getConfiguredTemplates().find(template=>template.id===previous.id)?.prompt).toBe(previous.prompt);
 });

@@ -105,11 +105,11 @@ export async function createTaskTool(ctx: TaskToolContext): Promise<ToolDefiniti
       + "子 Agent 看不到主对话历史，须在任务输入里补齐必要背景；深度为1，不再委派。模型与思考级别跟随主会话，task没有model/provider覆盖参数。启动信息不是完成，完成结果由异步通知提供，不重复派遣或空转轮询。"
       + "已有正式任务时传taskId关联；任务状态由宿主按结果回写，子Agent不直接编辑task.json。已完成委派后的临时复核不倒退原任务终态；需维护正式状态时使用实际状态入口和ui-sync技能的references/task-execution.md。"
       + agentDesc,
-    promptSnippet: "委派子 Agent 执行任务（默认无模板白板，可指定 default-builder/default-evaluator 等模板）",
+    promptSnippet: "委派子 Agent 执行任务，可选择内置角色",
     // 通过显式适配将已核对指南送入工具description。
     promptGuidelines: [
       "用途：长任务上下文隔离（主要）、独立方向异步并行、指定范围独立复核；是否采用由主会话的任务执行规则决定",
-      "通用任务（查资料、读代码、分析）省略 agent 参数，用默认白板子 Agent；特定角色（写代码→default-builder、验收→default-evaluator 等）才指定 agent",
+      "按任务需要选用目录中的内置角色；省略 agent 使用通用执行者。",
       "已有正式 task.json 任务时传 taskId 关联，完成/失败自动回写状态；临时研究或复核不要求创建 task.json",
     ],
     parameters: {
@@ -117,7 +117,7 @@ export async function createTaskTool(ctx: TaskToolContext): Promise<ToolDefiniti
       properties: {
         agent: {
           type: "string" as const,
-          description: "可选的 Agent 模板名(如 default-builder、default-evaluator),省略则创建标准子 Agent(无模板人设)",
+          description: "可选的内置角色 ID，省略时使用通用执行者。",
         },
         description: {
           type: "string" as const,
@@ -283,7 +283,7 @@ export async function createTaskTool(ctx: TaskToolContext): Promise<ToolDefiniti
             // 文本按停止来源区分(用户→已由用户中止;Mint stop_agent→已中止)——
             // 但都明确是主动停止,Mint 不要误判为意外失败自动重启
             const stopLabel = abortStatusLabel(record.taskStopSources[progress.index] ?? record.stopSource);
-            ctx.onTaskAborted?.(record.parentSessionId, `⏺ ${title} - ${stopLabel}${dur > 0 ? ` · ${dur}s` : ""}${progress.cancellationReason ? "\n" + progress.cancellationReason : ""}`, record.tasks.length === 1);
+            ctx.onTaskAborted?.(record.parentSessionId, `⏺ ${title} - ${stopLabel}${dur > 0 ? ` · ${dur}s` : ""}`, record.tasks.length === 1);
           }
         }
         // 单任务提前完成(委派还有任务在跑)→ 立即注入完成通知,Mint 判断继续等待

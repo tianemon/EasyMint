@@ -27,7 +27,7 @@ describe("subagent lifecycle integration", () => {
       const task = "UNIQUE_CHILD_TASK_CONTEXT_20261029";
       vi.stubEnv("EASYMINT_HOME", root);
       fs.writeFileSync(path.join(root,"system-prompts-v2.json"),JSON.stringify({version:2,main:{},modes:[],templates:[{id:"role",name:"Role",description:"fixture",agentType:"builder",prompt:"ROLE_INSTRUCTIONS"}]}));
-      for (const agent of [undefined, "role"]) for (const outputSchema of [undefined, {}]) {
+      for (const agent of [undefined, "builder"]) for (const outputSchema of [undefined, {}]) {
         const session = { sessionId: "child", model: { id: "fixture" }, subscribe: () => () => {}, abort: vi.fn(async () => {}), prompt: vi.fn(async (_task: string, _options?: unknown) => {}) };
         mocks.create.mockResolvedValueOnce(session);
         const record = createDelegation("parent", [{ task, agent, outputSchema, readOnly: true }]);
@@ -36,7 +36,8 @@ describe("subagent lifecycle integration", () => {
 
         expect(mocks.create.mock.lastCall?.[0].systemPrompt).not.toContain(task);
         expect(mocks.create.mock.lastCall?.[0].deliveryMode).toBe("task");
-        if (agent) expect(mocks.create.mock.lastCall?.[0].systemPrompt).toContain("ROLE_INSTRUCTIONS");
+        if (agent) expect(mocks.create.mock.lastCall?.[0].systemPrompt).toContain("Builder");
+        expect(mocks.create.mock.lastCall?.[0].systemPrompt).not.toContain("ROLE_INSTRUCTIONS");
         expect(session.prompt).toHaveBeenCalledTimes(1);
         expect(session.prompt.mock.calls[0]?.[0]).toBe(task);
       }
@@ -141,28 +142,6 @@ it("reports a queued user stop as aborted and keeps an unrelated subtask's compl
   expect(mocks.create).toHaveBeenCalledOnce();
 });
 
-it("revoking one structured role in preparation settles that item without cancelling a sibling", async () => {
-  const {getActiveModel}=await import("../pi-init");
-  const {callableTemplates,prepareTemplate,templateAdmin}=await import("../agent-templates");
-  const cwd=fs.mkdtempSync(path.join(os.tmpdir(),"em-role-withdraw-"));vi.stubEnv("EASYMINT_HOME",cwd);
-  let allowModel!:(v:Awaited<ReturnType<typeof getActiveModel>>)=>void, finish!:()=>void;
-  try {
-    const model=await getActiveModel({} as Store);
-    vi.spyOn(await import("../pi-init"),"getActiveModel").mockImplementationOnce(()=>new Promise(r=>{allowModel=r;})).mockResolvedValue(model);
-    const role=prepareTemplate(callableTemplates("em"),"builder",{readOnly:true});
-    const abort=vi.fn(async()=>{finish();}), prompt=vi.fn(()=>new Promise<void>(r=>{finish=r;}));
-    mocks.create.mockResolvedValueOnce({sessionId:"sibling",subscribe:()=>()=>{},abort,prompt});
-    const record=createDelegation("parent",[{task:"withdraw",preparedRole:role,outputSchema:{},readOnly:true},{task:"finish",readOnly:true}]);
-    const done=runSubagents(record,{cwd,agentDir:cwd,store:{} as Store,concurrency:2});
-    await vi.waitFor(()=>expect(prompt).toHaveBeenCalledOnce());
-    templateAdmin.update("default-builder",{enabled:false},role.template!.revision);
-    allowModel(model); await new Promise(r=>setImmediate(r));
-    expect(abort).not.toHaveBeenCalled();finish();await done;
-    expect(record.result?.results).toHaveLength(2);
-    expect(record.result?.results[0]?.aborted).toBe(true);
-  } finally {fs.rmSync(cwd,{recursive:true,force:true});}
-});
-
 it("pins the execution permission ceiling while allowing later tightening", async () => {
   let live="full";
   const prompt=vi.fn(async()=>{});
@@ -177,13 +156,12 @@ it("pins the execution permission ceiling while allowing later tightening", asyn
   live="readonly";expect(options.getPermissionMode()).toBe("readonly");
 });
 
-it("tells the parent once why an active single role was withdrawn", async () => {
+it("stopping one active task notifies once and cannot overwrite its next run", async () => {
   const { createTaskTool } = await import("./tool");
-  const { templateAdmin } = await import("../agent-templates");
+  const { abortTask } = await import("./registry");
   const cwd = fs.mkdtempSync(path.join(os.tmpdir(), "em-role-notice-"));
   vi.stubEnv("EASYMINT_HOME", cwd);
   try {
-    const role = templateAdmin.get("default-evaluator");
     const taskFile = path.join(cwd, "task.json");
     const setBuilding = () => fs.writeFileSync(taskFile, JSON.stringify({ tasks: [{ id: "T1", status: "building" }] }));
     const taskStatus = () => JSON.parse(fs.readFileSync(taskFile, "utf8")).tasks[0].status;
@@ -200,10 +178,10 @@ it("tells the parent once why an active single role was withdrawn", async () => 
     });
     const onTaskAborted = vi.fn(), onComplete = vi.fn();
     const tool = await createTaskTool({ cwd, agentDir: cwd, store: {} as Store, parentSessionId: "parent", onTaskAborted, onComplete });
-    await tool.execute("fixture", { agent: role.id, description: "核对", taskId: "T1", readOnly: true }, undefined, undefined, {} as never);
+    const ack = await tool.execute("fixture", { agent: "default-evaluator", description: "核对", taskId: "T1", readOnly: true }, undefined, undefined, {} as never);
     await vi.waitFor(() => expect(prompt).toHaveBeenCalledOnce());
-    templateAdmin.update(role.id, { enabled: false }, role.revision);
-    await vi.waitFor(() => expect(onTaskAborted).toHaveBeenCalledWith("parent", expect.stringContaining("当前不可用"), true));
+    abortTask((ack.details as {delegationId:string}).delegationId, 0);
+    await vi.waitFor(() => expect(onTaskAborted).toHaveBeenCalledWith("parent", expect.stringContaining("中止"), true));
     expect(taskStatus()).toBe("failed");
     setBuilding();
     await new Promise(resolve => setTimeout(resolve, 250));

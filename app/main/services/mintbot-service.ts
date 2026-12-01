@@ -14,7 +14,7 @@ import { appEventBus } from "./app-event-bus";
 import { createMintBotHistoryTools } from "./mintbot-history-mcp";
 import { createWebTools } from "./builtin-mcp";
 import { RESEARCH_TEMPLATE_ID, type PreparedRole } from "../../shared/agent-templates";
-import { assertTemplateCurrent, callableTemplates, createTemplateListTool, prepareTemplate, sameTemplateHistory, templateCatalogHint, watchTemplate } from "./agent-templates";
+import { assertBundledRole, callableTemplates, createTemplateListTool, prepareTemplate, sameTemplateHistory, templateCatalogHint } from "./agent-templates";
 import { workerLoadout } from "./tool-registry";
 import { broadcast } from "./ipc-broadcast";
 import { MintBotHandoff, ownedTask, taskLabel, authorizedWait, authorizedContinuation, authorizedResearchControl, projectNeedsCommand, requiresTestRuns } from "./mintbot-handoff";
@@ -490,7 +490,7 @@ export function registerMintBot(
     const role = task.preparedRole ?? botRole(task.kind === "work" ? "work" : "research");
     if ((task.kind === "research") !== (role.profile === "web-research")) throw new Error("执行快照与任务类型不符。");
     task.preparedRole = role;
-    assertTemplateCurrent("mintbot", role);
+    assertBundledRole(role);
     const controller = new AbortController();
     if (role.disableWeb && task.kind === "research") Object.assign(task, { noWeb: true });
     if (task.agentId && pool.busy(task.agentId)) task.state = "queued";
@@ -500,11 +500,6 @@ export function registerMintBot(
     inboxes.set(task.runId, inbox);
     ledger.record(task);
     runningWorkers.set(task.runId, controller);
-    const releaseRole = watchTemplate("mintbot", role, error => {
-      controller.abort(error);
-      const current = ledger.all().find(row => row.runId === task.runId);
-      if (current && ["queued", "recorded"].includes(current.state)) ledger.transition({ runId: task.runId, state: "interrupted", error: error.message });
-    });
     void pool.run(task.agentId ?? task.runId, execute).catch(error => console.warn("[mintbot] Failed to save research receipt", error));
 
     function stoppedOutcome() {
@@ -515,7 +510,6 @@ export function registerMintBot(
     async function execute() {
       try {
         controller.signal.throwIfAborted();
-        assertTemplateCurrent("mintbot", role);
         const defineTool = await getDefineToolFn();
         const report = defineTool({
           name: "report_to_parent", label: "报告发现或阻塞",
@@ -526,7 +520,6 @@ export function registerMintBot(
             if (!input.text.trim()) throw new Error("请提供有效的报告正文。");
             if (input.kind !== "incomplete" && input.text.length > 8000) throw new Error("阶段回报最多 8000 字，完整结论可以在收口时提交。");
             controller.signal.throwIfAborted();
-            assertTemplateCurrent("mintbot", role);
             inbox.report(key, input.kind, input.text);
             return { ...toolResult({ recorded: true }), terminate: input.kind === "incomplete" };
           },
@@ -545,7 +538,7 @@ export function registerMintBot(
         const researchTools = webTools.filter(tool => names.has(tool.name));
         if (worker) projectModes.set(task.runId, worker.mode);
         const session = worker?.session ?? await openAgent([role.prompt, mintbotResearchDelivery].join("\n\n"), researchFile(task.agentId ?? task.runId),
-          inbox.tools(researchTools, report, () => assertTemplateCurrent("mintbot", role)),
+          inbox.tools(researchTools, report),
           task.parentRunId ? { parent: task.parentRunId, runId: task.runId } : undefined, inbox);
         try {
           controller.signal.throwIfAborted();
@@ -576,7 +569,6 @@ export function registerMintBot(
             : { state: "failed", error: error instanceof Error ? error.message : String(error) }) });
         }
       } finally {
-        releaseRole();
         projectModes.delete(task.runId);
         inboxes.delete(task.runId);
         runningWorkers.delete(task.runId);

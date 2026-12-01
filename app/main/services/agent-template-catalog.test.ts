@@ -3,7 +3,7 @@ import os from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { RESEARCH_TEMPLATE_ID } from "../../shared/agent-templates";
-import { callableTemplates, prepareTemplate, templateAdmin, watchTemplate, assertTemplateCurrent } from "./agent-templates";
+import { callableTemplates, prepareTemplate, assertBundledRole } from "./agent-templates";
 import { bindWorkerToolset } from "./tool-registry";
 vi.mock("electron", () => ({ app: { isPackaged: false } }));
 
@@ -11,43 +11,25 @@ let home: string;
 beforeEach(() => { home = fs.mkdtempSync(path.join(os.tmpdir(), "em-role-catalog-")); vi.stubEnv("EASYMINT_HOME", home); });
 afterEach(() => { vi.unstubAllEnvs(); fs.rmSync(home, { recursive: true, force: true }); });
 
-it("resolves caller and route at dispatch time, preserving IDs, pure listing and the user's editable overrides", () => {
+it("offers the same packaged role to both callers and confines legacy designer to ordinary tasks", () => {
   const em = callableTemplates("em"), bot = callableTemplates("mintbot", "materials");
+  const research = prepareTemplate(bot, RESEARCH_TEMPLATE_ID);
   expect(bot.list().items.map(item => item.id)).toEqual([RESEARCH_TEMPLATE_ID]);
+  expect(prepareTemplate(em, RESEARCH_TEMPLATE_ID)).toEqual(research);
+  expect(JSON.stringify(em.list())).not.toContain(research.prompt);
+  expect(bot.resolve({kind:"template",id:"builder"})).toMatchObject({ok:false,code:"wrong_route"});
+  expect(prepareTemplate(em, "mint-designer").designer).toBe(true);
+  expect(callableTemplates("mintbot").resolve({kind:"template",id:"mint-designer"})).toMatchObject({ok:false,code:"unavailable"});
   expect(fs.readdirSync(home)).toEqual([]);
-  const custom = templateAdmin.create({ name: "Release", description: "Versions", prompt: "PRIVATE_ROLE_TEXT", profile: "web-research" });
-  expect(bot.resolve({ kind: "template", id: custom.id })).toMatchObject({ ok: false, code: "unavailable" });
-  expect(prepareTemplate(em, custom.id).prompt).toBe("PRIVATE_ROLE_TEXT");
-  const changed = templateAdmin.update(custom.id, { callers: ["em", "mintbot"] }, custom.revision);
-  const list = bot.list();
-  expect(list.items.some(item => item.id === custom.id)).toBe(true);
-  expect(JSON.stringify(list)).not.toContain("PRIVATE_ROLE_TEXT");
-  expect(callableTemplates("mintbot", "project").resolve({kind:"template",id:custom.id})).toMatchObject({ok:false,code:"wrong_route"});
-  expect(bot.resolve({kind:"template",id:custom.id,expectedRevision:custom.revision})).toMatchObject({ok:false,code:"revision_conflict"});
-  const role = prepareTemplate(bot, custom.id);
-  const cancel = vi.fn(), release = watchTemplate("mintbot", role, cancel);
-  try {
-    const edited = templateAdmin.update(custom.id, {prompt:"NEXT"}, changed.revision);
-    expect(role.prompt).toBe("PRIVATE_ROLE_TEXT");
-    expect(prepareTemplate(bot, custom.id).prompt).toBe("NEXT");
-    expect(cancel).not.toHaveBeenCalled();
-    templateAdmin.update(custom.id, {enabled:false}, edited.revision);
-    expect(cancel).toHaveBeenCalledOnce();
-    expect(() => assertTemplateCurrent("mintbot", role)).toThrow();
-    expect(bot.list().items.map(item => item.id)).not.toContain(custom.id);
-  } finally { release(); }
 });
 
-it("rejects a corrupt policy row instead of restoring powers from a previous good snapshot", () => {
-  const admin = templateAdmin.create({name:"mine",description:"",prompt:"role",profile:"project-read"});
-  const file = path.join(home, "system-prompts-v2.json");
-  const data = JSON.parse(fs.readFileSync(file, "utf8"));
-  delete data.templates[0].profile;
-  fs.writeFileSync(file, "\uFEFF" + JSON.stringify(data));
-  const catalog = callableTemplates("em");
-  expect(catalog.resolve({kind:"template",id:admin.id}).ok).toBe(false);
-  expect(prepareTemplate(catalog, "builder").template?.id).toBe("default-builder");
-  expect(JSON.parse(fs.readFileSync(file, "utf8").trimStart()).templates[0]).not.toHaveProperty("profile");
+it("refuses stored roles outside the current packaged definition, including unrecognized IDs and changed prompt text", () => {
+  const catalog = callableTemplates("mintbot","materials");
+  const role = prepareTemplate(catalog, RESEARCH_TEMPLATE_ID);
+  expect(() => assertBundledRole(role)).not.toThrow();
+  expect(() => assertBundledRole({...role, prompt:"OLD_USER_OVERRIDE"})).toThrow("内置定义");
+  expect(() => assertBundledRole({...role, template:{id:"user-role",revision:"old"}})).toThrow("内置目录");
+  expect(() => assertBundledRole({...role, template:null})).toThrow();
 });
 
 it("enforces the final tool list and live mode before an admitted command starts", async () => {

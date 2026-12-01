@@ -9,7 +9,7 @@ import { MEMORY_TEXT_LIMIT, MEMORY_DETAILS_LIMIT, MEMORY_SUMMARY_LIMIT } from ".
 import { memoryTokens, validateMemoryWrite } from "./policy";
 import {assertNoUnindexedBodies,cleanupLegacyGlobal,cleanupLegacyProject,memoryHome} from "./first-launch";
 import { CONVERSATION_CONFIG_FILE } from "../../../shared/collaboration";
-import { assertPromptStoreEntries, storeSchema } from "../prompt-config-schema";
+import { assertArchivedRolesForCleanup, assertPromptStoreEntries, storeSchema } from "../prompt-config-schema";
 import {MemoryFileStore,type FileCommit} from "./file-store";
 import {estimateMemoryTokens} from "./context";
 import {roleSnapshot} from "../../../shared/memory-doc";
@@ -84,6 +84,7 @@ export class MemoryDatabase {
             try {
               const config = storeSchema.parse(JSON.parse(readDocument(path.join(memoryHome(root), CONVERSATION_CONFIG_FILE)) ?? "null"));
               assertPromptStoreEntries(config);
+              assertArchivedRolesForCleanup(config.templates);
               ready = config.rolesInJson === true;
             }
             catch{/* 未核实角色真源时必须先保留旧MD。 */}

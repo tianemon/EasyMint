@@ -200,9 +200,9 @@ export async function createWindow(hash?: string, isMain = false): Promise<Brows
     const store = new Store();
     const projectService = new ProjectService(store);
     const fileService = new FileService();
-    // Seed default Agent templates on first launch
-    const { seedDefaults } = require("./services/agent-templates");
-    const promptWarning = seedDefaults();
+    // Migrate the main conversation profile and collaboration settings.
+    const { initializePromptConfigurationForStartup } = require("./services/system-prompt-manager");
+    const promptWarning = initializePromptConfigurationForStartup();
     if (promptWarning) console.warn("[prompts]", promptWarning);
     const agentService = new AgentService(store);
     const resumeMemory=()=>{void agentService.memory.resume().catch(error=>console.warn("[memory] 恢复后调度未完成：",(error as Error).message));};

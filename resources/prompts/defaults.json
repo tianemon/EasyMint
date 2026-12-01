@@ -18,8 +18,7 @@
       "callers": [
         "em",
         "mintbot"
-      ],
-      "enabled": true
+      ]
     },
     {
       "id": "default-evaluator",
@@ -31,8 +30,7 @@
       "callers": [
         "em",
         "mintbot"
-      ],
-      "enabled": true
+      ]
     },
     {
       "id": "builtin:web-research",
@@ -44,8 +42,7 @@
       "callers": [
         "em",
         "mintbot"
-      ],
-      "enabled": true
+      ]
     }
   ],
   "modes": [

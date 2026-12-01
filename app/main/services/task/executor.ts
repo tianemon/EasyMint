@@ -19,7 +19,7 @@ import { revokeWindowsExecutionOwners } from "../sandbox/windows-execution-manag
 import { createWebTools } from "../builtin-mcp";
 import { getActiveModel, getModelRuntime } from "../pi-init";
 import { supportedThinkingLevelsOfSpec } from "../pi-init-static";
-import { callableTemplates, assertTemplateCurrent, prepareTemplate, watchTemplate } from "../agent-templates";
+import { callableTemplates, prepareTemplate } from "../agent-templates";
 import { ensureDesignerTemplates } from "../designer-seed";
 import { isPermissionModeTightening, normalizePermissionMode } from "../permission/execution-context";
 import { createProjectDesignTool } from "../project-design-tool";
@@ -191,7 +191,6 @@ async function runSingleSubagent(opts: SubagentOptions): Promise<SingleResult> {
     if (opts.templateError) return ended(opts.templateError);
     role = opts.preparedRole ?? prepareTemplate(callableTemplates("em"), opts.agent, { readOnly: opts.readOnly });
     checkDirectory();
-    assertTemplateCurrent("em", role);
   } catch (error) { return ended((error as Error).message); }
   const materials = role.profile === "web-research";
   const ceiling = normalizePermissionMode(opts.permissionMode);
@@ -203,7 +202,7 @@ async function runSingleSubagent(opts: SubagentOptions): Promise<SingleResult> {
     if (opts.signal?.aborted) return ended("本项执行已中止。", true);
     try {
       ensureDesignerTemplates(resolvedPath, () => {
-        opts.signal?.throwIfAborted(); checkDirectory(); assertTemplateCurrent("em", role);
+        opts.signal?.throwIfAborted(); checkDirectory();
         if (normalizePermissionMode(opts.getPermissionMode?.() ?? ceiling) === "readonly") throw new Error("当前权限无法准备设计资源。");
       });
     } catch (error) { return ended((error as Error).message, !!opts.signal?.aborted); }
@@ -262,21 +261,15 @@ async function runSingleSubagent(opts: SubagentOptions): Promise<SingleResult> {
     ? "完成工作后用 yield 返回符合下述 schema 的 data：" + JSON.stringify(opts.outputSchema)
     : "完成工作后，在最后一条消息给出工作总结和可核对的证据。";
   const systemPrompt = [role.prompt, delivery, PERMISSION_RULES_PROMPT].filter(Boolean).join("\n\n");
-  const control = new AbortController();
-  const signal = opts.signal ? AbortSignal.any([opts.signal, control.signal]) : control.signal;
+  const signal = opts.signal;
   const getMode = () => {
-    if (readOnly || signal.aborted) return "readonly";
+    if (readOnly || signal?.aborted) return "readonly";
     const live = normalizePermissionMode(opts.getPermissionMode?.() ?? ceiling);
     return isPermissionModeTightening(ceiling, live) ? live : ceiling;
   };
   let failedShell: string | undefined;
-  const release = watchTemplate("em", role, reason => {
-    progress.cancellationReason = reason.message;
-    control.abort(reason);
-    if (knowledgeSession?.sessionId) backgroundShellRegistry.stopBySession(knowledgeSession.sessionId);
-  });
   try {
-    signal.throwIfAborted();
+    signal?.throwIfAborted();
     checkDirectory();
     const session = await createPiSession({
       cwd: resolvedPath, agentDir: opts.agentDir, model, thinkingLevel: adaptSubagentThinkingLevel(subagentThinkingBase, model),
@@ -299,16 +292,11 @@ async function runSingleSubagent(opts: SubagentOptions): Promise<SingleResult> {
     opts.childSessionIds[opts.index] = resolveAgentSessionId(session);
     progress.sessionFile = opts.childSessionFiles[opts.index] || undefined;
     const result = await executeAndCollect(session, opts.task, yieldItems, { ...opts, signal }, progress, id, agentLabel, startMs, opts.outputSchema, () => failedShell);
-    if (control.signal.aborted) {
-      result.stderr = control.signal.reason.message;
-      result.warning = [result.warning, result.stderr].filter(Boolean).join("\n");
-    }
     if (knowledgeSetupWarning) result.warning = [result.warning, knowledgeSetupWarning].filter(Boolean).join("\n");
     return result;
   } catch (e) {
     const msg = e instanceof Error ? e.message : String(e);
-    if (signal.aborted) return ended(control.signal.reason?.message ?? "本项执行已中止。", true);
-    try { assertTemplateCurrent("em", role); } catch (revoked) { return ended((revoked as Error).message, true); }
+    if (signal?.aborted) return ended("本项执行已中止。", true);
     if (opts.outputSchema) throw e;
     console.log(`[task] runSingleSubagent catch idx=${opts.index}: ${msg.slice(0, 120)}`);
     progress.status = "failed";
@@ -321,7 +309,6 @@ async function runSingleSubagent(opts: SubagentOptions): Promise<SingleResult> {
       tokens: progress.tokens, requests: progress.requests,
     };
   } finally {
-    release();
     const owner = opts.childSessionIds[opts.index];
     if (owner && opts.createWorkerPermission) await revokeWindowsExecutionOwners([owner]);
   }

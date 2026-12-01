@@ -22,7 +22,7 @@ it("writes failed for a formal task whose selected template has been removed", a
   const tool=await createTaskTool({cwd,agentDir:cwd,store:{} as never,parentSessionId:"fixture",onComplete});
   const ack=await tool.execute("tool-fixture",{agent:"removed-template",taskId:"T1",description:"Fixture"},undefined,undefined,{} as never);
   expect(ack.content[0]).toMatchObject({text:expect.stringContaining("已启动")});
-  await vi.waitFor(()=>expect(onComplete).toHaveBeenCalledWith("fixture",expect.stringContaining("指定执行模板不存在")));
+  await vi.waitFor(()=>expect(onComplete).toHaveBeenCalledWith("fixture",expect.stringContaining("内置目录")));
   const events=mocks.broadcast.mock.calls.filter(call=>call[0]==="agent:delegation-progress").map(call=>call[1].progress.status);
   expect(events).toEqual(["running","failed"]);
   expect(JSON.parse(fs.readFileSync(taskFile,"utf8")).tasks[0].status).toBe("failed");

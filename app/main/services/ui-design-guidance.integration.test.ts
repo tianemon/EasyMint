@@ -21,7 +21,7 @@ afterAll(() => {
   fs.rmSync(root, { recursive: true, force: true });
 });
 it("routes enhanced Mint and the seeded Mint-D through the actual SDK skill location and read tool", async () => {
-  const [{ AgentService }, { Store }, { seedDefaults, getTemplate }, { saveProjectDesign }, { createPiSession, disposePiSession }] = await Promise.all([
+  const [{ AgentService }, { Store }, { callableTemplates, prepareTemplate }, { saveProjectDesign }, { createPiSession, disposePiSession }] = await Promise.all([
     import("./agent-service"), import("./store"), import("./agent-templates"), import("./project-design"), import("./pi-session"),
   ]);
   const project = path.join(root, "project"); fs.mkdirSync(project);
@@ -32,8 +32,7 @@ it("routes enhanced Mint and the seeded Mint-D through the actual SDK skill loca
   const enhanced = manager.conversationPromptBlocks(["ui-design"])["协作模式"], standard = manager.conversationPromptBlocks([])["协作模式"];
   expect(enhanced).toContain(MINT_DESIGN_BOOST);
   expect(standard).not.toContain(MINT_DESIGN_BOOST);
-  seedDefaults();
-  const designer = getTemplate("mint-designer")!;
+  const designer = prepareTemplate(callableTemplates("em"), "mint-designer");
   expect(designer.prompt).toBe(DESIGNER_AGENT_PROMPT);
   for (const systemPrompt of [enhanced, designer.prompt]) {
     const session = await createPiSession({ cwd:project,agentDir:process.env.PI_CODING_AGENT_DIR!,store,systemPrompt,permissionMode:"standard",canUseTool:async()=>({behavior:"allow"}) });

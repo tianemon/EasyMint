@@ -83,16 +83,14 @@ export class ResearchInbox {
     });
   };
 
-  tools(web: ToolDefinition[], reportTool: ToolDefinition, assertAllowed?: () => void): ToolDefinition[] {
+  tools(web: ToolDefinition[], reportTool: ToolDefinition): ToolDefinition[] {
     return [...web.map(tool => ({ ...tool, execute: async (...args: Parameters<typeof tool.execute>) => {
-      assertAllowed?.();
       const scope = this.handoff.scope(this.runId);
       if (!scope.web || scope.entries.some(e => e.kind === "scope" && e.version > this.basis)) throw new Error("范围已更新，请按当前范围重新判断。");
       const signal = this.network.signal;
       args[2] = args[2] ? AbortSignal.any([args[2], signal]) : signal;
       const result = await tool.execute(...args);
       signal.throwIfAborted();
-      assertAllowed?.();
       return result;
     } })), reportTool];
   }

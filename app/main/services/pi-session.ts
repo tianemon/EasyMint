@@ -31,7 +31,6 @@ import type { HumanAction } from "./background-shell/human-action";
 import type { PreparedRole, TemplateCaller } from "../../shared/agent-templates";
 import { withSessionCreationLock } from "./session-permission-gate";
 import { bindWorkerToolset } from "./tool-registry";
-import { assertTemplateCurrent } from "./agent-templates";
 import type { ThinkingLevel } from "@earendil-works/pi-agent-core";
 import type { Model } from "@earendil-works/pi-ai";
 import { getSettingsManager, getModelRuntime } from "./pi-init";
@@ -107,7 +106,7 @@ async function buildSession(
   const worker = opts.workerRole;
   const currentMode = () => normalizePermissionMode(opts.getPermissionMode?.() ?? opts.permissionMode);
   const checkWorker = () => {
-    if (worker) { worker.signal?.throwIfAborted(); worker.checkTarget?.(); assertTemplateCurrent(worker.caller, worker.role); }
+    if (worker) { worker.signal?.throwIfAborted(); worker.checkTarget?.(); }
   };
   const loadout = worker && bindWorkerToolset({
     ...worker, cwd: opts.cwd, owner: sessionManager.getSessionId(), getMode: currentMode, authorize: worker.createPermission?.(sessionManager.getSessionId()) ?? opts.canUseTool,
@@ -403,7 +402,6 @@ export async function createPiSession(opts: PiSessionOptions): Promise<AgentSess
     const create = async () => {
       worker.signal?.throwIfAborted();
       worker.checkTarget?.();
-      assertTemplateCurrent(worker.caller, worker.role);
       worker.registerOwner?.(sessionManager.getSessionId());
       try { return await buildSessionWithDraft(opts, sessionManager); }
       catch (error) { await disposeMcpSession(sessionManager); throw error; }

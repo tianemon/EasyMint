@@ -1,5 +1,3 @@
-import { withSessionCreationLock } from "./services/session-permission-gate";
-import { fileURLToPath } from "node:url";
 import { registerMemoryIpc } from "./services/memory/ipc";
 import { FORM_ASSIST_KINDS } from "../shared/form-assist";
 import { FormAssistService } from "./services/form-assist-service";
@@ -43,7 +41,6 @@ import { getWindowProjectId, isProjectOpenInAnotherWindow, listOpenProjectIds } 
 import { detectGit } from "./utils/git-detector";
 import { detectNode } from "./utils/node-detector";
 import { detectCodegraph } from "./utils/codegraph-detector";
-import { templateAdmin } from "./services/agent-templates";
 import { getConversationConfig, saveMainChat, restoreMainChat, saveCollaborationMode, deleteCollaborationMode, restoreCollaborationMode } from "./services/system-prompt-manager";
 import { UI_DESIGN_MODE_ID } from "../shared/collaboration";
 import {
@@ -519,21 +516,6 @@ export function registerIpcHandlers({ mainWindow, projectService, fileService, a
     return agentService.killSession(sessionId);
   });
 
-  function templateSettings(event: Electron.IpcMainInvokeEvent) {
-    const owner = BrowserWindow.fromWebContents(event.sender);
-    if (!owner || event.senderFrame !== event.sender.mainFrame || (owner !== mainWindow && !getWindowProjectId(owner.id))) throw new Error("请在 EasyMint 设置中管理角色");
-    const url = new URL(event.senderFrame.url);
-    const localFile = url.protocol === "file:" && p.resolve(fileURLToPath(url)) === p.resolve(__dirname, "../../renderer/dist/index.html");
-    if (!(localFile || (!app.isPackaged && url.origin === "http://localhost:5173" && url.pathname === "/")) || url.hash.startsWith("#/mintbot")) throw new Error("当前窗口无权管理角色");
-    return templateAdmin;
-  }
-  const roleRevision = z.string().min(1, "请重新打开模板以获取当前修订");
-  ipcMain.handle("agent-template:list", event => templateSettings(event).list());
-  ipcMain.handle("agent-template:get", (event, {id}) => templateSettings(event).get(z.string().parse(id)));
-  ipcMain.handle("agent-template:create", (event, {input}) => withSessionCreationLock(async () => templateSettings(event).create(input)));
-  ipcMain.handle("agent-template:update", (event, {id, input, revision}) => withSessionCreationLock(async () => templateSettings(event).update(z.string().parse(id), input, roleRevision.parse(revision))));
-  ipcMain.handle("agent-template:delete", (event, {id, revision}) => withSessionCreationLock(async () => templateSettings(event).remove(z.string().parse(id), roleRevision.parse(revision))));
-  ipcMain.handle("agent-template:restore", (event, {id, revision}) => withSessionCreationLock(async () => templateSettings(event).restorePrompt(z.string().parse(id), roleRevision.parse(revision))));
   ipcMain.handle("conversation:config", () => getConversationConfig());
   ipcMain.handle("conversation:modes", (_e, { sessionId, legacyDesigner, created }) => {
     const saved = readCache(sessionId)?.collaborationModeIds;

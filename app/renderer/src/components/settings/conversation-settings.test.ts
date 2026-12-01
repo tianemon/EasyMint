@@ -9,7 +9,7 @@ import type { ConversationConfig } from "@shared/collaboration";
 
 import { uiI18n } from "../../lib/i18n";
 import { MainChatSettings, CollaborationSettings } from "./ConversationSettings";
-import { AgentTemplateSettings } from "../AgentTemplateSettings";
+import { AgentTab } from "./AgentTab";
 import { CollaborationModePicker } from "../CollaborationModePicker";
 import { useConversationStore } from "../../stores/conversation-store";
 import { SettingsDialog } from "../SettingsDialog";
@@ -17,7 +17,7 @@ import { useCollaborationModes } from "../../hooks/useCollaborationModes";
 
 let host: HTMLDivElement, root: Root;
 let config: ConversationConfig;
-const saveMain = vi.fn(), saveMode = vi.fn(), update = vi.fn(), create = vi.fn();
+const saveMain = vi.fn(), saveMode = vi.fn();
 beforeEach(() => {
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
   config = { main: { ...DEFAULT_MAIN_CHAT, rules: "Existing rules" }, modes: [
@@ -26,11 +26,8 @@ beforeEach(() => {
   ] };
   saveMain.mockReset().mockImplementation(async main => { config = { ...config, main }; return config; });
   saveMode.mockReset().mockResolvedValue(config);
-  update.mockReset().mockResolvedValue({});
-  create.mockReset().mockResolvedValue({});
   Object.assign(window, { electronAPI: {
     conversation: { get: async () => config, onChanged: () => () => {}, saveMain, saveMode },
-    agentTemplates: { list: async () => [{ id: "mint", name: "Mint", description: "Main", prompt: "Main rules", agentType: "mint" }, { id: "default-builder", name: "Builder", description: "Implementation", prompt: "Builder rules", agentType: "builder", origin:"builtin", profile:"project-work", callers:["em","mintbot"], availableCallers:["em","mintbot"], enabled:true, canRemove:false, canRestorePrompt:true, editableFields:["prompt","enabled","callers"], revision:"fixture-revision" }], update, create },
   } });
   useConversationStore.getState().setConfig(config);
   host = document.createElement("div"); document.body.append(host); root = createRoot(host);
@@ -73,30 +70,8 @@ it.each([false, true])("refreshes an untouched editor but preserves a dirty draf
   expect(saveMain.mock.lastCall?.[1]).toBe(dirty ? "old-revision" : "fresh-revision");
 });
 
-it("edits only the execution template prompt and sends no main-chat profile fields", async () => {
-  await act(async () => root.render(createElement(AgentTemplateSettings)));
-  const builder = [...host.querySelectorAll("div.group")].find(row => row.textContent?.includes("Builder"))!;
-  await act(async () => builder.querySelector<HTMLButtonElement>("button")!.click());
-  const dialog = document.querySelector('[role="dialog"]')!;
-  expect(dialog).not.toBeNull();
-  const metadata = dialog.querySelectorAll("input");
-  expect(metadata).toHaveLength(2);
-  expect([...metadata].every(field => field.readOnly)).toBe(true);
-  expect(metadata[0]!.value).toBe("Builder");
-  expect(metadata[1]!.value).toBe("Implementation");
-  expect(dialog.querySelectorAll("textarea")).toHaveLength(1);
-  expect(dialog.querySelector(".overflow-y-auto")!.contains(dialog.querySelector('button[type="submit"]'))).toBe(false);
-  await input(dialog.querySelector("textarea")!, "New builder instructions");
-  await act(async () => dialog.querySelector("form")!.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true })));
-  expect(update).toHaveBeenCalledWith("default-builder", { prompt: "New builder instructions" }, "fixture-revision");
-  expect(document.querySelector('[role="dialog"]')).toBeNull();
-  const mainForm=host.querySelector('form[aria-label="主对话"]')!;
-  expect(mainForm.querySelectorAll("textarea")).toHaveLength(2);
-  expect(document.querySelector('[role="dialog"]')).toBeNull();
-});
-
 it("shows the main profile inline and keeps its saved nickname without a duplicate role card",async()=>{
-  await act(async()=>root.render(createElement(AgentTemplateSettings)));
+  await act(async()=>root.render(createElement(AgentTab)));
   const form=host.querySelector('form[aria-label="主对话"]')!;
   expect(form).not.toBeNull();expect(document.querySelector('[role="dialog"]')).toBeNull();
   expect(form.querySelector('input[type="file"]')).not.toBeNull();
@@ -104,36 +79,8 @@ it("shows the main profile inline and keeps its saved nickname without a duplica
   await act(async()=>form.dispatchEvent(new Event("submit",{bubbles:true,cancelable:true})));
   expect(saveMain.mock.lastCall?.[0].nickname).toBe("Mori");
   expect(form.querySelector<HTMLInputElement>('input:not([type="file"])')!.value).toBe("Mori");
-  expect([...host.querySelectorAll('div.group')].map(row=>row.querySelector('span')?.textContent)).toEqual(["Builder"]);
-});
-
-it("uses matching template field titles and helpful placeholders when adding a template", async () => {
-  await act(async () => root.render(createElement(AgentTemplateSettings)));
-  await clickText("+ 新建角色");
-  const dialog = document.querySelector('[role="dialog"]')!;
-  expect([...dialog.querySelectorAll("label")].map(label => label.textContent)).toEqual(["名称", "描述", "能力组合", "规则提示词"]);
-  expect([...dialog.querySelectorAll<HTMLInputElement | HTMLTextAreaElement>("input,textarea")].every(field => field.placeholder.trim())).toBe(true);
-});
-
-it("keeps a saving template dialog open until its request settles", async () => {
-  let finish!: () => void;
-  update.mockImplementationOnce(() => new Promise<void>(resolve => { finish = resolve; }));
-  await act(async () => root.render(createElement(AgentTemplateSettings)));
-  const builder = [...host.querySelectorAll("div.group")].find(row => row.textContent?.includes("Builder"))!;
-  await act(async () => builder.querySelector<HTMLButtonElement>("button")!.click());
-  const dialog = document.querySelector('[role="dialog"]')!;
-  await act(async () => dialog.querySelector("form")!.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true })));
-  expect(dialog.querySelector<HTMLButtonElement>('[aria-label="关闭"]')!.disabled).toBe(true);
-  await act(async () => window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true })));
-  expect(document.querySelector('[role="dialog"]')).toBe(dialog);
-  await act(async () => {
-    const overlay = dialog.parentElement!;
-    overlay.dispatchEvent(new MouseEvent("mousedown", { bubbles: true }));
-    overlay.dispatchEvent(new MouseEvent("mouseup", { bubbles: true }));
-  });
-  expect(document.querySelector('[role="dialog"]')).toBe(dialog);
-  await act(async () => finish());
-  expect(document.querySelector('[role="dialog"]')).toBeNull();
+  expect(host.textContent).not.toMatch(/新建角色|Builder|Evaluator/);
+  expect(host.textContent).toContain("协作模式");
 });
 
 it("creates a custom mode without configuring an icon and supports stacked selections", async () => {
@@ -215,31 +162,6 @@ it("locks main profile fields during a request and retains an editable draft aft
   expect([...form.querySelectorAll<HTMLInputElement | HTMLTextAreaElement>("input,textarea")].every(field => !field.disabled)).toBe(true);
   await act(async () => form.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true })));
   expect(close).toHaveBeenCalledOnce();
-});
-
-it.each(["builder", "custom"])("locks %s template fields and allows retry after a failed save", async kind => {
-  const api = kind === "builder" ? update : create;
-  let fail!: (error: Error) => void;
-  api.mockImplementationOnce(() => new Promise((_resolve, reject) => { fail = reject; }));
-  await act(async () => root.render(createElement(AgentTemplateSettings)));
-  if (kind === "builder") {
-    const row = [...host.querySelectorAll("div.group")].find(node => node.textContent?.includes("Builder"))!;
-    await act(async () => row.querySelector<HTMLButtonElement>("button")!.click());
-  } else {
-    await clickText("+ 新建角色");
-    await input(document.querySelector('[role="dialog"] input')!, "New template");
-  }
-  const dialog = document.querySelector('[role="dialog"]')!, form = dialog.querySelector("form")!;
-  await input(dialog.querySelector("textarea")!, "Retained template draft");
-  await act(async () => { form.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true })); form.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true })); });
-  expect(api).toHaveBeenCalledOnce();
-  expect([...form.querySelectorAll<HTMLInputElement | HTMLTextAreaElement>('input:not([readonly]),textarea')].every(field => field.disabled)).toBe(true);
-  await act(async () => fail(new Error("synthetic template failure")));
-  expect(document.querySelector('[role="dialog"]')).toBe(dialog);
-  expect(dialog.querySelector("textarea")!.value).toBe("Retained template draft");
-  expect([...form.querySelectorAll<HTMLInputElement | HTMLTextAreaElement>('input:not([readonly]),textarea')].every(field => !field.disabled)).toBe(true);
-  await act(async () => form.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true })));
-  expect(document.querySelector('[role="dialog"]')).toBeNull();
 });
 
 it("locks mode edits during save and preserves them for retry after failure", async () => {
@@ -346,17 +268,4 @@ it("does not confuse temporary send blocking with a created conversation",async(
  expect(get).toHaveBeenCalledExactlyOnceWith('__new_waiting',undefined,false);expect(current.editable).toBe(false);
  await act(async()=>root.render(createElement(Harness,{blocked:false})));
  expect(current.editable).toBe(true);expect(get).toHaveBeenCalledOnce();
-});
-
-it("saves an audience change without rewriting the existing role text", async () => {
-  const existing = await window.electronAPI.agentTemplates.list();
-  const role = existing.find(row => row.id === "default-builder")!;
-  const original = "    保留缩进\n\n";
-  vi.spyOn(window.electronAPI.agentTemplates, "list").mockResolvedValue([{...role,prompt:original}]);
-  await act(async () => root.render(createElement(AgentTemplateSettings)));
-  await clickText("编辑");
-  const dialog = document.querySelector('[role="dialog"]')!;
-  await act(async()=>dialog.querySelector<HTMLButtonElement>('[role=switch][aria-label=MintBot]')!.click());
-  await act(async()=>dialog.querySelector("form")!.dispatchEvent(new Event("submit",{bubbles:true,cancelable:true})));
-  expect(update).toHaveBeenCalledWith(role.id,{callers:["em"]},role.revision);
 });

@@ -1,4 +1,3 @@
-import type { TemplateAdminApi, TemplateInput } from "../shared/agent-templates";
 import type { MintBotApi } from "../shared/mintbot";
 import type { UiLanguageState } from "../shared/i18n/locale";
 import type { ConversationConfig, MainChatProfile, CollaborationMode } from "../shared/collaboration";
@@ -222,14 +221,6 @@ const desktopApi = {
       return () => ipcRenderer.removeListener("provider:authEvent", handler);
     },
   },
-  agentTemplates: {
-    list: () => ipcRenderer.invoke("agent-template:list"),
-    get: id => ipcRenderer.invoke("agent-template:get", { id }),
-    create: (input: TemplateInput) => ipcRenderer.invoke("agent-template:create", { input }),
-    update: (id, input, revision) => ipcRenderer.invoke("agent-template:update", { id, input, revision }),
-    delete: (id, revision) => ipcRenderer.invoke("agent-template:delete", { id, revision }),
-    restore: (id, revision) => ipcRenderer.invoke("agent-template:restore", { id, revision }),
-  } satisfies TemplateAdminApi,
   conversation: {
     get: (): Promise<ConversationConfig> => ipcRenderer.invoke("conversation:config"),
     getModes: (sessionId: string, legacyDesigner?: boolean, created?:boolean): Promise<string[]> => ipcRenderer.invoke("conversation:modes", { sessionId, legacyDesigner, created }),

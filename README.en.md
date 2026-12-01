@@ -207,7 +207,7 @@ Task progress is visible in the panel. Role-specific tasks use their assigned te
 
 ### Agent templates
 
-In Settings → Agent roles, edit the main chat profile and manage Builder, Evaluator, Web research, and roles you create yourself. Choose which roles are enabled and which callers can use them. Project chats and MintBot share the catalog and apply the permissions of each task.
+Project chats and MintBot use the built-in Builder, Evaluator, and Web research roles. EasyMint assigns tools according to the role, target project, and task permissions. Edit the main chat profile in Settings → Agent → Main chat.
 
 ### Project management
 
