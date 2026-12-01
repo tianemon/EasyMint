@@ -27,9 +27,11 @@ vi.mock("electron", async () => {
     });
     isDestroyed = () => false;
     loadURL = vi.fn();
+    setTitle = vi.fn();
+    static getAllWindows = () => [];
     static fromWebContents = (sender: { owner: unknown }) => sender.owner;
   }
-  return { BrowserWindow: Window, dialog: { showOpenDialog: (...args: unknown[]) => fixture.pick(...args) }, ipcMain: { handle: (name: string, handler: never) => fixture.handlers.set(name, handler) } };
+  return { app: { once: vi.fn() }, BrowserWindow: Window, dialog: { showOpenDialog: (...args: unknown[]) => fixture.pick(...args) }, ipcMain: { handle: (name: string, handler: never) => fixture.handlers.set(name, handler) } };
 });
 vi.mock("../utils/paths", () => ({ emHome: () => fixture.directory }));
 vi.mock("./api-clients", () => ({ isToolEnabled: () => true }));
@@ -132,8 +134,9 @@ it("isolates background research and delivers explicitly addressed project work"
   await vi.waitFor(() => expect(toolsSeen).toHaveLength(2));
   expect(fixture.create.mock.calls[0][0].thinkingLevel).toBe("off");
   expect(fixture.create.mock.calls[1][0].thinkingLevel).toBeUndefined();
-  expect(toolsSeen[0]).toEqual(expect.arrayContaining(["dispatch_research", "project_session_read", "aab"]));
+  expect(toolsSeen[0]).toEqual(expect.arrayContaining(["dispatch_research", "project_session_read"]));
   expect(toolsSeen[0]).toContain("send_to_window_session");
+  expect(toolsSeen[0]).not.toContain("aab");
   expect(toolsSeen[0]).not.toContain("web_search");
   await vi.waitFor(() => {
     expect(toolsSeen[1]).toEqual(["web_search", "report_to_parent"]);
@@ -147,13 +150,17 @@ it("isolates background research and delivers explicitly addressed project work"
   expect(sendMessage.mock.calls[0]?.[2]).toBe("old-tab");
 });
 
-it("does not send a foreground request when the model would clamp off to a reasoning level", async () => {
-  const { getActiveModel } = await import("./pi-init");
-  vi.mocked(getActiveModel).mockResolvedValueOnce({ reasoning: true, thinkingLevelMap: { off: null } } as Awaited<ReturnType<typeof getActiveModel>>);
-  await call("send", { text: "你好" });
-  const queue = new MintBotInputs(path.dirname(taskFile()));
-  await vi.waitFor(() => expect(queue.history(1)[0].issue).toContain("无法关闭思考"));
-  expect(fixture.create).not.toHaveBeenCalled();
+it.each([
+  ["off", {off:null, minimal:null, low:"low"}, "low"],
+  ["medium", {medium:null, low:"low"}, "low"],
+  ["high", {}, "high"],
+])("maps the foreground preference %s through the selected model", async (chatThinking, map, actual) => {
+  writeFileSync(path.join(path.dirname(taskFile()),"profile.json"),JSON.stringify({chatThinking,thinking:"high"}));
+  const {getActiveModel}=await import("./pi-init");
+  vi.mocked(getActiveModel).mockResolvedValueOnce({reasoning:true,thinkingLevelMap:map} as Awaited<ReturnType<typeof getActiveModel>>);
+  fixture.create.mockResolvedValue({session:{messages:[],prompt:async()=>{}}});
+  await call("send",{text:"你好"});
+  await vi.waitFor(()=>expect(fixture.create.mock.calls[0]?.[0].thinkingLevel).toBe(actual));
 });
 
 it("recovers a completed legacy journal before marking missing executions interrupted", async () => {
@@ -393,10 +400,10 @@ it("starts a fresh project session by default and will not accept a model-picked
     session: { messages: [], prompt: async (text: string) => {
       const tool = customTools.find(t => t.name === "send_to_window_session")!;
       await tool.execute("project", { title: "Code check", instruction: "Review code",
-        ...(text === "new project task" ? {} : { sessionId: "old-tab" }) }, undefined, undefined, {} as never);
+        ...(text === "新开一个会话处理项目任务" ? {} : { sessionId: "old-tab" }) }, undefined, undefined, {} as never);
     } },
   }));
-  await call("send", { text: "new project task" });
+  await call("send", { text: "新开一个会话处理项目任务" });
   await vi.waitFor(() => expect(sendMessage).toHaveBeenCalledOnce());
   expect(sendMessage.mock.calls[0]?.[2]).toBeNull();
   await expect(call("send", { text: "开一个新会话，不要用当前会话" })).resolves.toBe("accepted");
@@ -424,7 +431,7 @@ it("binds a new EM session before send returns and queues work while the target 
       if (!first && receipt.content[0]?.type === "text") first = JSON.parse(receipt.content[0].text).id;
     } },
   }));
-  await call("send", { text: "First job" });
+  await call("send", { text: "新开一个会话处理 First job" });
   await vi.waitFor(() => expect(records()[0].sessionId).toBe(createdSession));
   busy.mockReturnValue({ busy: true });
   await call("send", { text: "Second job" });
@@ -750,4 +757,27 @@ it("carries prior public deliveries into a greeting as references while keeping 
   expect(notes[0]).toContain("noticeId");
   expect(notes[0]).not.toContain(body);
   expect(ledger.notices()[0].text).toBe(body);
+});
+
+it("persists the four-level chat preference independently of legacy synthesis and profile-only edits", async () => {
+  const file = path.join(path.dirname(taskFile()), "profile.json");
+  writeFileSync(file, JSON.stringify({ name: "Mint", thinking: "high", web: false }));
+  expect(await call("profile")).toMatchObject({ chatThinking: "off", thinking: "high" });
+  await call("save-profile", { name: "Mint", web: false, preferences: { model: null, chatThinking: "medium", thinking: "high" } });
+  await call("save-profile", { name: "新名称", web: false });
+  await call("save-profile", { name: "新名称", web: false, preferences: { model: null, thinking: "low" } });
+  expect(JSON.parse(readFileSync(file, "utf8"))).toMatchObject({ chatThinking: "medium", thinking: "low" });
+  await expect(call("save-profile", { name: "Mint", web: false, preferences: { model: null, chatThinking: "max", thinking: null } })).rejects.toThrow();
+  expect((await call("profile") as { chatThinking: string }).chatThinking).toBe("medium");
+});
+
+it("recovers an interrupted project operation without launching another worker", async () => {
+  const id = randomUUID();
+  writeFileSync(taskFile(), JSON.stringify([{ id, runId: id, revision: 1, kind: "work", state: "running", title: "导出",
+    instruction: "运行导出", deliveries: [], events: [{ kind: "operation", key: "performed:write", version: 1, text: "已写入文件" }] }]));
+  await call("refresh-tasks");
+  await call("refresh-tasks");
+  expect(await call("task-runs", id)).toMatchObject([{ state: "interrupted", reports: [{ text: "已写入文件" }] }]);
+  expect(fixture.create).not.toHaveBeenCalled();
+  expect(sendMessage).not.toHaveBeenCalled();
 });

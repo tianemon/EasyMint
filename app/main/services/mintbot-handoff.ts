@@ -47,6 +47,7 @@ type Row = Omit<MintBotTaskRun, "inbox" | "reports"> & {
   noWeb?: boolean;
 };
 export type RequestScope = { version: number; entries: Entry[]; web: boolean };
+export const ownedTask = (run?: Pick<MintBotTaskRun, "kind">) => run?.kind === "research" || run?.kind === "work";
 export const openRun = (state: MintBotTaskRun["state"]) => ["queued", "recorded", "submitted", "received", "running", "uncertain", "stopping"].includes(state);
 const decisionEligible = (state: MintBotTaskRun["state"]) => ["recorded", "submitted", "received", "running", "attention"].includes(state);
 const accepting = (state: MintBotTaskRun["state"]) => ["queued", "recorded", "running"].includes(state);
@@ -97,7 +98,7 @@ function visible(run: Row): MintBotTaskRun {
     id, kind, title, state, runId: run.runId, revision: run.revision, instruction: run.instruction,
     muted: run.muted, receivedDay: run.receivedDay, followUpDay: run.followUpDay,
     effectiveInstruction: scope?.text, effectiveDay: scope?.day,
-    projectName: run.projectName, followUp: run.followUp, result: run.result, error: run.error,
+    projectId: run.projectId, projectName: run.projectName, followUp: run.followUp, result: run.result, error: run.error,
     scopeVersion: version(run),
     inbox: run.entries?.map(({ text, status, version }) => ({ text, status, version })),
     reports: run.events?.map(({ text, kind, version }) => ({ text, kind, version })),
@@ -135,7 +136,7 @@ export class MintBotHandoff {
   }
 
   all(): MintBotTaskRun[] {
-    return this.rows().map(row => ({ ...taskSummary(row), requestId: row.requestId, parentRunId: row.parentRunId,
+    return this.rows().map(row => ({ ...taskSummary(row), workspace: row.workspace, requestId: row.requestId, parentRunId: row.parentRunId,
       followUp: row.followUp, receivedDay: row.receivedDay, followUpDay: row.followUpDay, error: row.error, result: row.result,
       effectiveInstruction: row.entries?.filter(entry => entry.kind === "scope").at(-1)?.text }));
   }
@@ -172,7 +173,7 @@ export class MintBotHandoff {
   withdrawUndelivered(runId: string) {
     const rows = this.rows();
     const run = rows.find(r => r.runId === runId);
-    if (run?.kind !== "research" || !run.deliveries?.some(d => !d.handled && d.publishedAt === undefined)) return false;
+    if (!run || !ownedTask(run) || !run.deliveries?.some(d => !d.handled && d.publishedAt === undefined)) return false;
     // Keep completed work in history. Cancel only outstanding publications and
     // arrangements which still depend on this withdrawn delivery.
     for (const row of rows) {
@@ -191,7 +192,7 @@ export class MintBotHandoff {
   setMuted(id: string, runId: string, muted: boolean) {
     const rows = this.rows();
     const run = latestTaskRuns(rows).find(r => r.id === id);
-    if (run?.kind !== "research" || run.runId !== runId) throw new Error("本次调查已变化，请重新定位。");
+    if (!run || !ownedTask(run) || run.runId !== runId) throw new Error("本次调查已变化，请重新定位。");
     run.muted = muted;
     for (const row of rows) {
       if (row !== run) {
@@ -211,7 +212,7 @@ export class MintBotHandoff {
   }
 
   needsSettlement(runId: string) {
-    return this.rows().some(row => row.runId === runId && row.kind === "research" && !!row.deliveries);
+    return this.rows().some(row => row.runId === runId && ownedTask(row) && !!row.deliveries);
   }
 
   finalReport(runId: string) {
@@ -223,7 +224,7 @@ export class MintBotHandoff {
     if (rows.some(r => r.runId === run.runId)) return;
     const previous = run.revision > 1 ? rows.find(r => r.id === run.id && r.revision === run.revision - 1) : undefined;
     this.persistRun({ ...taskSummary(run), requestId: run.requestId, parentRunId: run.parentRunId,
-      followUp: run.followUp, receivedDay: run.receivedDay, followUpDay: run.followUpDay, noWeb: run.noWeb, muted: run.muted ?? previous?.muted, deliveries: run.kind === "research" ? [] : undefined });
+      followUp: run.followUp, receivedDay: run.receivedDay, followUpDay: run.followUpDay, noWeb: run.noWeb, muted: run.muted ?? previous?.muted, workspace: run.workspace, requiresCommand: run.requiresCommand, deliveries: ownedTask(run) ? [] : undefined });
   }
 
   transition(update: Pick<MintBotTaskRun, "runId" | "state" | "error" | "result" | "sessionId">, basis?: number) {
@@ -263,8 +264,26 @@ export class MintBotHandoff {
       row.state = "attention";
       row.error = "本轮报告了待决定事项，交付仍待核对。";
     }
+    if (row.kind === "work" && row.state === "result") {
+      const events = row.events ?? [];
+      const ended = new Set(events.filter(e => e.key.startsWith("shell-exit:") || e.key.startsWith("shell-failed:")).map(e => e.key.split(":")[1]));
+      const pendingShell = events.some(e => e.key.startsWith("shell-start:") && !ended.has(e.key.slice("shell-start:".length)));
+      const receipts = events.filter(e => e.version === version(row)).reverse();
+      const operated = receipts.some(e => e.kind === "command_exit" || e.key.startsWith("performed:"));
+      const latestScope = row.entries?.filter(e => e.kind === "scope").at(-1);
+      const needsCommand = latestScope ? projectNeedsCommand(latestScope.text) : row.requiresCommand;
+      const missingCommand = needsCommand && !receipts.some(e => e.kind === "command_exit");
+      const failedShell = receipts.find(e => e.key.startsWith("shell-failed:"));
+      if (pendingShell || failedShell || missingCommand || !operated) {
+        row.state = "attention";
+        const refused = receipts.find(e => e.key.startsWith("denied:") || e.key.startsWith("unconfirmed:"));
+        row.error = pendingShell ? "命令只有启动回执，退出结果尚待核对。"
+          : failedShell?.text ?? refused?.text ?? (missingCommand ? "本轮缺少命令退出回执，实际运行结果尚待核对。" : "本次项目操作还没有可核对的执行回执。");
+        delete row.result;
+      }
+    }
     if (!openRun(row.state) || row.state === "stopping") this.close(row);
-    if (row.kind === "research" && row.deliveries) {
+    if (ownedTask(row) && row.deliveries) {
       if (row.state === "result" && row.result) {
         enqueueDelivery(row, rows, "terminal", "final", row.result, version(row));
       } else if (row.state === "attention" && partial && row.result) {
@@ -315,7 +334,7 @@ export class MintBotHandoff {
     source?: { projectId?: string; publicOnly: boolean; isolated?: boolean; day?: string }) {
     const rows = this.rows();
     const run = latestTaskRuns(rows).find(r => r.id === id);
-    if (!run || run.kind !== "research" || run.revision !== execution) throw new Error("目标执行已经变化，请重新查看任务。");
+    if (!run || !ownedTask(run) || run.revision !== execution) throw new Error("目标执行已经变化，请重新查看任务。");
     const row = rows.find(r => r.runId === run.runId)!;
     const previous = row.entries?.find(e => e.key === key);
     if (previous) return { version: previous.version, status: previous.status };
@@ -325,7 +344,7 @@ export class MintBotHandoff {
     if (kind === "scope") for (const e of row.entries ?? []) {
       if (e.kind === "scope" && e.status === "pending") e.status = "superseded";
     }
-    if (source && !source.publicOnly && row.researchScope !== "isolated") {
+    if (row.kind === "research" && source && !source.publicOnly && row.researchScope !== "isolated") {
       row.researchScope = !source.isolated && row.projectId === source.projectId ? "project" : "isolated";
     }
     (row.entries ??= []).push({ key, text, kind, disableWeb, requiredQuote, day: source?.day, version: v, status: "pending" });
@@ -364,7 +383,7 @@ export class MintBotHandoff {
       if (key === "terminal") this.close(row);
       if (row.events?.some(e => e.key === key && e.version === basis)) return;
       (row.events ??= []).push({ key, kind, text, version: basis, request });
-      if (row.kind === "research" && (kind === "finding" || kind === "decision") && !row.intakeClosed && accepting(row.state)) {
+      if (ownedTask(row) && (kind === "finding" || kind === "decision") && !row.intakeClosed && accepting(row.state)) {
         enqueueDelivery(row, rows, key, kind, text, basis);
       }
     });
@@ -380,10 +399,10 @@ export class MintBotHandoff {
     const previous = rows.find(row => row.requestId === requestId && row.wait?.when === when && row.wait.quote === quote
       && JSON.stringify(row.wait.refs) === JSON.stringify(refs));
     if (previous) return this.waitReceipt(previous);
-    const ownedResearch = refs.some(ref => rows.find(r => r.runId === ref.runId)?.kind === "research");
+    const hasOwned = refs.some(ref => ownedTask(rows.find(r => r.runId === ref.runId)));
     const id = randomUUID();
     const row: Row = { id, runId: id, revision: 1, kind: "parent", title: quote.slice(0,80), instruction: quote,
-      state: "waiting", requestId, deliveries: [], wait: { refs, quote, when, notify: !!notifyQuote || publishOnReady, notifyQuote, quietSources, requiresTestRuns: when === "results" && requireRuns && ownedResearch } };
+      state: "waiting", requestId, deliveries: [], wait: { refs, quote, when, notify: !!notifyQuote || publishOnReady, notifyQuote, quietSources, requiresTestRuns: when === "results" && requireRuns && hasOwned } };
     rows.push(row);
     this.commit(rows);
     return this.waitReceipt(row);
@@ -391,7 +410,7 @@ export class MintBotHandoff {
 
   private waitReceipt(row: Row) {
     return { ...taskLabel(row), evidenceRequired: row.wait?.requiresTestRuns ? "test_runs" : "reports",
-      ...(row.wait?.requiresTestRuns ? { limitation: "资料调查可以核对已有记录，但不会执行实机测试。缺少运行回执时只说明缺口。" } : {}) };
+      ...(row.wait?.requiresTestRuns ? { limitation: "实测比较需要所依赖任务的本轮运行回执。" } : {}) };
   }
 
   /** Claim once on disk before asking the parent model. An ambiguous crash is never replayed. */
@@ -406,7 +425,11 @@ export class MintBotHandoff {
       }
       const evidence = inputs.flatMap(r => {
         if (!r) return [];
-        if (row.wait!.when === "results") return r.state === "result" ? [{ title: r.title, text: r.result ?? "" }] : [];
+        if (row.wait!.when === "results") {
+          if (r.state !== "result") return [];
+          const receipts = row.wait!.requiresTestRuns ? r.events?.filter(e => e.kind === "command_exit" && e.version === version(r)).map(e => e.text) : undefined;
+          return [{ title: r.title, text: [r.result, ...(receipts ?? [])].filter(Boolean).join("\n\n") }];
+        }
         if (!decisionEligible(r.state)) return [];
         return (r.events ?? []).filter(e => e.kind === "decision" && e.version === version(r)).map(e => ({ title: r.title, text: e.text }));
       });
@@ -429,9 +452,9 @@ export class MintBotHandoff {
       }
       // A read-only researcher can review existing materials, but cannot
       // attest that a requested new test actually ran. Prose is not a run receipt.
-      if (row.wait.requiresTestRuns) {
+      if (row.wait.requiresTestRuns && inputs.some(r => !r?.events?.some(e => e.kind === "command_exit" && e.version === version(r)))) {
         row.state = "attention";
-        row.error = "目前只有资料调查报告，还缺实际运行记录，尚不能按实测结果比较。";
+        row.error = "还缺实际运行记录，尚不能按实测结果比较。";
         parentStatus(row, rows, `关于“${row.title}”，${row.error}`);
         dirty = true;
         continue;
@@ -498,7 +521,7 @@ export class MintBotHandoff {
         || (item.kind === "status" && row.wait && willNotify(row.wait) && this.matches(row.wait, rows));
       const valid = newest.get(row.id) === row.runId && applicable(row, item) && validParent;
       if (valid && owners.length && owners.every(owner => owner.state !== "result")) continue;
-      const displayed = row.kind === "research" && item.kind !== "status" ? forwardedText(item.text) : item.text;
+      const displayed = ownedTask(row) && item.kind !== "status" ? forwardedText(item.text) : item.text;
       const sameText = row.deliveries?.some(other => other !== item && (other.publishedAt !== undefined || other.handled === "covered")
         && other.version === item.version && other.text === displayed);
       const answered = covered?.refs.some(ref => ref.runId === row.runId && ref.version === item.version)
@@ -553,6 +576,13 @@ function forbids(user: string, action: RegExp) {
     const no = negative.exec(clause);
     return !!no && action.test(clause.slice(no.index));
   });
+}
+
+export function projectNeedsCommand(text: string) {
+  const action = unquotedUserText(text).split(/[，,。；;！？!?\n]/u).some(clause =>
+    !/(?:不用|无需|不必|不要|别|先不|do not|don.t|skip)\s*(?:再|实际|重新)?\s*(?:跑|执行|运行|构建|测试|run|test|build)/iu.test(clause) &&
+    /(?:跑|运行|执行).{0,18}(?:测试|验证|用例|构建)|(?:再跑|重跑)(?:一遍|一次|一下)|\b(?:re)?run\b.{0,24}\b(?:tests?|build|checks?|verification)\b/iu.test(clause));
+  return requiresTestRuns(text, action);
 }
 
 // Distinguish waiting for a new execution from comparing records already supplied.

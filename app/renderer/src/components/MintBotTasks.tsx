@@ -76,7 +76,7 @@ export function MintBotTasks({ onClose }: { onClose: () => void }) {
           <small>{task.instruction}</small>
         </button>)}
         {current && <>
-          {current.kind === "session" && <p>{current.projectName ?? current.projectId} / {current.title}</p>}
+          {(current.kind === "session" || current.kind === "work") && <p>{current.projectName ?? current.projectId} / {current.title}</p>}
           <p>{uiText("ui.MintBot." + current.kind)} · {uiText("ui.MintBot.state." + current.state)}</p>
           {current.condition && <p>{uiText("ui.MintBot.dependencies")} · {current.condition.sources.join(" / ")} · {uiText(current.condition.notify ? "ui.MintBot.announce" : "ui.MintBot.archiveResult")}</p>}
           {runs.map((run, index) => <details key={run.runId} open={index === 0 || undefined}>
@@ -90,12 +90,12 @@ export function MintBotTasks({ onClose }: { onClose: () => void }) {
           </details>)}
           {((current.kind === "session" && current.state === "queued") || (current.kind === "parent" && ["waiting","running"].includes(current.state))) && <button className="settings-action" disabled={working}
             onClick={() => void change(true)}>{uiText("ui.MintBot.cancelQueued")}</button>}
-          {current.kind === "research" && <div className="mintbot-task-actions">
+          {(current.kind === "research" || current.kind === "work") && <div className="mintbot-task-actions">
             {["queued", "recorded", "running"].includes(current.state) && <button className="settings-action" disabled={working}
               onClick={() => void change(true)}>{uiText("ui.MintBot.stopTask")}</button>}
-            {!edit && current.state === "result" && <button className="settings-action" disabled={working}
+            {current.kind === "research" && !edit && current.state === "result" && <button className="settings-action" disabled={working}
               onClick={() => setEdit({ runId: current.runId, text: "", followUp: true })}>{uiText("ui.MintBot.followUp")}</button>}
-            {!edit && <button className="settings-action" disabled={working} onClick={() => setEdit({
+            {current.kind === "research" && !edit && <button className="settings-action" disabled={working} onClick={() => setEdit({
               runId: current.runId, text: current.effectiveInstruction ?? current.instruction,
             })}>{uiText("ui.MintBot.revise")}</button>}
             {edit && <form onSubmit={e => { e.preventDefault(); void change(false); }}>

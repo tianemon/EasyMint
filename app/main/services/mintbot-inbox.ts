@@ -14,19 +14,19 @@ export class ResearchInbox {
   private session?: AgentSession;
   private network = new AbortController();
   constructor(private handoff: MintBotHandoff, private runId: string,
-    private returnTopic?: () => string | undefined) {}
+    private returnTopic?: () => string | undefined, private projectWork = false) {}
 
   get requestVersion() { return this.basis; }
 
   attach(session: AgentSession) {
     this.session = session;
-    if (!this.handoff.scope(this.runId).web) session.setActiveToolsByName(["report_to_parent"]);
+    if (!this.projectWork && !this.handoff.scope(this.runId).web) session.setActiveToolsByName(["report_to_parent"]);
   }
 
   restrict() {
     this.network.abort();
     this.network = new AbortController();
-    if (!this.handoff.scope(this.runId).web) this.session?.setActiveToolsByName(["report_to_parent"]);
+    if (!this.projectWork && !this.handoff.scope(this.runId).web) this.session?.setActiveToolsByName(["report_to_parent"]);
   }
 
   extension = (pi: ExtensionAPI) => {

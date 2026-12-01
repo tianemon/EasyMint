@@ -80,17 +80,18 @@ export class AgentPermissionService {
     sessionId: string,
     cwd: string,
     resolveSessionId?: (sid: string) => string,
+    getPermissionMode?: () => string,
   ): (toolName: string, input: Record<string, unknown>, options: CanUseToolOptions) => Promise<PermissionResult> {
     return async (toolName, input) => {
       const sid = resolveSessionId ? resolveSessionId(sessionId) : sessionId;
-      const mode = effectiveWindowsExecutionMode(normalizeMode(readCache(sid)?.permissionMode || "auto"));
+      const mode = effectiveWindowsExecutionMode(normalizeMode(getPermissionMode?.() ?? readCache(sid)?.permissionMode));
       const allow = (executionPolicy?: ExecutionContext): PermissionResult => ({
         behavior: "allow",
         updatedInput: input,
         executionPolicy,
         assertExecutionCanStart: executionPolicy && (() => {
           const currentSid = resolveSessionId?.(sessionId) ?? sessionId;
-          const currentMode = effectiveWindowsExecutionMode(normalizeMode(readCache(currentSid)?.permissionMode || "auto"));
+          const currentMode = effectiveWindowsExecutionMode(normalizeMode(getPermissionMode?.() ?? readCache(currentSid)?.permissionMode));
           if (isPermissionModeTightening(mode, currentMode)) throw new Error("命令准备期间会话权限已收紧，未启动命令");
         }),
       });

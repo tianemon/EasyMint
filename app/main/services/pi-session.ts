@@ -64,6 +64,8 @@ export interface PiSessionOptions {
   thinkingLevel?: ThinkingLevel;
   store: Store;
   resumeSessionFile?: string;
+  /** A Bot-owned project worker keeps its private journal and host inbox, with only EM's built-in tools. */
+  mintBotWorker?: { manager: SessionManager; inbox: InlineExtension };
   /** 会话落盘目录（缺省 getPiSessionDir(cwd)）；子 Agent 传 subagents/ 子目录避免平级出现在列表 */
   sessionDir?: string;
   systemPrompt?: string;
@@ -108,7 +110,7 @@ async function buildSession(
   // 注意 await reload() 是单个 await，其内部「import → 工厂执行」无法插入检查——那个窗口
   // 只能靠锁的串行化消除，不是本门禁的能力范围。
   const liveMode = () => normalizePermissionMode(opts.getPermissionMode?.() ?? opts.permissionMode);
-  const approvedExtensions = liveMode() === "full"
+  const approvedExtensions = !opts.mintBotWorker && liveMode() === "full"
     ? (await discoverAvailableExtensions({ projectPath: opts.cwd }))
       .filter((item) => item.approved && item.enabledInPi && !!item.fingerprint)
       .map((item) => item.path)
@@ -124,6 +126,7 @@ async function buildSession(
   // bash 用增强版替换(原生 + background 参数):同名工具后者覆盖前者(agent-session Map.set)
   // 放在最后,确保覆盖 codingTools 中的原生 bash
   const enhancedBash = await createEnhancedBashTool(opts.cwd, {
+    includeExitReceipt: !!opts.mintBotWorker,
     onExit: opts.onShellExit,
     onHumanAction: opts.onShellHumanAction,
   });
@@ -143,7 +146,7 @@ async function buildSession(
     createFindToolDefinition,
     createLsToolDefinition,
   } = await getCreateExtraBuiltinTools();
-  const enhancedPowerShell = process.platform === "win32" ? await createEnhancedPowerShellTool(opts.cwd) : undefined;
+  const enhancedPowerShell = process.platform === "win32" ? await createEnhancedPowerShellTool(opts.cwd, !!opts.mintBotWorker) : undefined;
   // 统一权限包装：extraTools 与基础 coding 工具、额外内置工具全部生效
   const wrapAll = (tools: ToolDefinition[]): ToolDefinition[] =>
     opts.canUseTool ? tools.map((t) => wrapToolWithPermission(t, { canUseTool: opts.canUseTool })) : tools;
@@ -203,7 +206,7 @@ async function buildSession(
   // noExtensions 阻止 SDK 默认路径在授权前执行，只有显式列出的已授权入口会加载。
   // loader 构造前最后一次复核实时模式：若创建期间已切离 full，本会话不加载任何扩展。
   const extensionPaths = liveMode() === "full" ? approvedExtensions : [];
-  const mcpExtensions = opts.canUseTool ? await createMcpSessionExtensions({
+  const mcpExtensions = opts.canUseTool && !opts.mintBotWorker ? await createMcpSessionExtensions({
     cwd: opts.cwd, agentDir: opts.agentDir, owner: opts.executionOwner ?? sessionManager.getSessionId(),
     sessionId: sessionManager.getSessionId(), manager: sessionManager, getMode: () => opts.getPermissionMode?.() ?? opts.permissionMode,
   }) : [];
@@ -218,10 +221,11 @@ async function buildSession(
     settingsManager: resourceSettings,
     noExtensions: true,
     additionalExtensionPaths: extensionPaths,
+    ...(opts.mintBotWorker ? { disabledBuiltinExtensions: ["mcp"] } : {}),
     additionalSkillPaths: packagePaths(installedPackages.skills),
     additionalPromptTemplatePaths: packagePaths(installedPackages.prompts),
     additionalThemePaths: packagePaths(installedPackages.themes),
-    extensionFactories: [...mcpExtensions, permissionExtension, {
+    extensionFactories: [...mcpExtensions, permissionExtension, ...(opts.mintBotWorker ? [opts.mintBotWorker.inbox] : []), {
       name: "easymint-project-visual", hidden: true, factory: pi => {
         pi.on("before_agent_start", async (event) => {
           if(ruleRevision!==projectRuleRevision(opts.cwd)||event.messageType==="user"&&/(重新|刷新|重读|reload|refresh).{0,12}(项目规则|AGENTS|CLAUDE|CODEBUDDY|project rules)/iu.test(event.prompt)){
@@ -344,9 +348,10 @@ async function buildSession(
 }
 
 export async function createPiSession(opts: PiSessionOptions): Promise<AgentSession> {
+  if (opts.mintBotWorker && !opts.canUseTool) throw new Error("项目执行需要宿主权限检查。");
   const SM = await ensureSessionManagerClass();
   const sessionDir = opts.sessionDir ?? getPiSessionDir(opts.cwd);
-  const sessionManager = SM.create(opts.cwd, sessionDir);
+  const sessionManager = opts.mintBotWorker?.manager ?? SM.create(opts.cwd, sessionDir);
   return buildSessionWithDraft(opts, sessionManager);
 }
 

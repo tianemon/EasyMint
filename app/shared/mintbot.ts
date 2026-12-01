@@ -1,11 +1,15 @@
 import type { ThinkingLevelValue } from "./thinking-levels";
 
+export const MINTBOT_THINKING = ["off", "low", "medium", "high"] as const;
+export type MintBotChatThinking = typeof MINTBOT_THINKING[number];
+
 export interface MintBotProfile {
   name: string;
   avatar: string | null;
   web: boolean;
   model?: { provider: string; id: string };
-  /** Applies to background synthesis. The foreground chat always requests off. */
+  chatThinking?: MintBotChatThinking;
+  /** Existing preference for background synthesis. */
   thinking?: ThinkingLevelValue;
 }
 
@@ -37,7 +41,7 @@ export interface MintBotView {
 
 export interface MintBotApi {
   profile(): Promise<MintBotProfile>;
-  saveProfile(name: string, web: boolean, preferences?: { model: MintBotProfile["model"] | null; thinking: ThinkingLevelValue | null }): Promise<MintBotProfile>;
+  saveProfile(name: string, web: boolean, preferences?: { chatThinking?: MintBotChatThinking; model: MintBotProfile["model"] | null; thinking: ThinkingLevelValue | null }): Promise<MintBotProfile>;
   chooseAvatar(): Promise<MintBotProfile>;
   resetAvatar(): Promise<MintBotProfile>;
   open(sessionId?: string): Promise<void>;
@@ -63,7 +67,7 @@ export interface MintBotTaskSummary {
   id: string;
   runId: string;
   revision: number;
-  kind: "research" | "session" | "parent";
+  kind: "research" | "work" | "session" | "parent";
   title: string;
   instruction: string;
   state: MintBotTaskState;
@@ -75,6 +79,9 @@ export interface MintBotTaskSummary {
 }
 
 export interface MintBotTaskRun extends MintBotTaskSummary {
+  /** Target resolved by the host before a project worker is admitted. */
+  requiresCommand?: boolean;
+  workspace?: { cwd: string; directoryId: string; permissionMode: "readonly" | "standard" | "full"; permissionSessionId?: string };
   muted?: boolean;
   receivedDay?: string;
   followUpDay?: string;
@@ -88,7 +95,7 @@ export interface MintBotTaskRun extends MintBotTaskSummary {
   effectiveDay?: string;
   scopeVersion?: number;
   inbox?: { text: string; status: "pending" | "attempted" | "included" | "unused" | "unknown" | "superseded"; version: number }[];
-  reports?: { text: string; kind: "finding" | "decision" | "incomplete" | "final"; version: number }[];
+  reports?: { text: string; kind: "finding" | "decision" | "incomplete" | "final" | "operation" | "command_exit"; version: number }[];
 }
 
 export interface MintBotAttachment { id: string; name: string; fingerprint: string }

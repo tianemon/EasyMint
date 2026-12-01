@@ -3,6 +3,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { Store } from "./store";
+import { getSessionManagerClass } from "./pi-sdk";
 import { createPiSession, resumePiSession, listPiSessions, disposePiSession } from "./pi-session";
 import { discoverAvailableExtensions, setPiExtensionApproved } from "./pi-extension-service";
 import { withSessionCreationLock } from "./session-permission-gate";
@@ -117,6 +118,27 @@ describe("Pi session 创建期间切档的扩展门禁", () => {
     expect(fs.existsSync(factoryMarker)).toBe(true);
     expect(session.agent.state.tools.some((tool) => tool.name === "native_tool")).toBe(true);
     await disposePiSession(session);
+  }, 30000);
+
+  it("gives a full-access Bot worker the EM coding tools while keeping an approved external extension out of its journal", async () => {
+    const { emDir, agentDir, cwd, topMarker, factoryMarker } = await setupApprovedExtension();
+    const SM = await getSessionManagerClass();
+    const directory = path.join(emDir, "mintbot");
+    const manager = SM.create(cwd, directory);
+    const session = await createPiSession({
+      cwd, agentDir, store: new Store(emDir), permissionMode: "full", deliveryMode: "task", sessionDir: directory,
+      canUseTool: async () => ({behavior: "allow"}),
+      mintBotWorker: { manager, inbox: {name: "mintbot-handoff", factory: () => {}} },
+    });
+    try {
+      const tools = session.getActiveToolNames();
+      expect(tools).toEqual(expect.arrayContaining(["read", "write", "edit", "bash"]));
+      expect(tools).not.toContain("native_tool");
+      expect(tools).not.toContain("aab");
+      expect(fs.existsSync(topMarker)).toBe(false);
+      expect(fs.existsSync(factoryMarker)).toBe(false);
+      expect(session.sessionManager.getSessionId()).toBe(manager.getSessionId());
+    } finally { await disposePiSession(session); }
   }, 30000);
 
   it("新会话：暂停期写入 standard → 模块不加载、工厂不执行、扩展工具不注册", async () => {

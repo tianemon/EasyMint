@@ -7,7 +7,7 @@ import { ensureSandbox, isSandboxBypassedForMode, wrapForSandbox } from "../sand
 import { EXECUTION_POLICY, EXECUTION_START_CHECK } from "../permission/wrap-tool";
 import { createExecutionContext, type ExecutionContext } from "../permission/execution-context";
 
-export async function createEnhancedPowerShellTool(cwd: string): Promise<ToolDefinition> {
+export async function createEnhancedPowerShellTool(cwd: string, includeExitReceipt = false): Promise<ToolDefinition> {
   const { createPowerShellToolDefinition } = await getCreateExtraBuiltinTools();
   const native = createPowerShellToolDefinition(cwd);
   const defineTool = await getDefineToolFn();
@@ -34,8 +34,9 @@ export async function createEnhancedPowerShellTool(cwd: string): Promise<ToolDef
           typeof params.timeout === "number" ? params.timeout : undefined,
           ctx,
           onUpdate ? partial => onUpdate({ ...partial, details: undefined }) : undefined,
+          undefined, includeExitReceipt,
         );
-        return { ...result, details: {} };
+        return { ...result, details: result.details ?? {} };
       } catch (error) {
         return { content: [{ type: "text" as const, text: `PowerShell 执行失败：${(error as Error).message}` }], details: {}, isError: true };
       }

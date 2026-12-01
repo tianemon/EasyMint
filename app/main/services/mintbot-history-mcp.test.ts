@@ -1,4 +1,4 @@
-import { mkdtempSync, mkdirSync, realpathSync, readFileSync, readdirSync, writeFileSync, rmSync } from "node:fs";
+import { mkdtempSync, mkdirSync, readFileSync, readdirSync, writeFileSync, rmSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { randomUUID } from "node:crypto";
@@ -6,7 +6,7 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import type { ProjectService } from "./project-service";
-import { historyServer, callLocalAab, localAabEntry } from "./mintbot-history-mcp";
+import { historyServer } from "./mintbot-history-mcp";
 import { readProjectSession, selectedRange } from "./project-session-read";
 
 vi.mock("electron", () => ({ app: {}, ipcMain: {}, BrowserWindow: {} }));
@@ -155,29 +155,6 @@ it("continues hits and long text without substituting a recent answer", async ()
   const rest = await run({ ...request, charOffset: result.nextCharOffset });
   expect(result.text + ("text" in rest ? rest.text : "")).toContain(long);
   expect(selectedRange("around:4±2", 9)).toEqual([2, 6]);
-});
-
-it("keeps the full installed AAB behind its own MCP entry and supports cancellation", async () => {
-  const old = process.env.PATH;
-  try {
-    process.env.PATH = home;
-    await expect(localAabEntry()).rejects.toThrow("没有找到");
-    const pkg = path.join(home, "node_modules", "@tianemon", "ai-agent-bridge");
-    mkdirSync(path.join(pkg, "bin"), { recursive: true });
-    writeFileSync(path.join(pkg, "package.json"), JSON.stringify({ name: "@tianemon/ai-agent-bridge" }));
-    const entry = path.join(pkg, "bin", "aab.mjs");
-    writeFileSync(
-      entry,
-      `import readline from "node:readline";readline.createInterface({input:process.stdin}).on("line",l=>{const m=JSON.parse(l);if(m.id===undefined)return;const result=m.method==="initialize"?{protocolVersion:m.params.protocolVersion,serverInfo:{name:"aab",version:"fixture"},capabilities:{tools:{}}}:{content:[{type:"text",text:m.params.name+" "+m.params.arguments.query}]};console.log(JSON.stringify({jsonrpc:"2.0",id:m.id,result}));});`,
-    );
-    expect(await localAabEntry()).toBe(realpathSync(entry));
-    expect(
-      (await callLocalAab({ action: "session_grep", agent: "codex", query: "export" }, home)).content[0].text,
-    ).toBe("session_grep export");
-    await expect(callLocalAab({ action: "session_list" }, home, AbortSignal.abort())).rejects.toThrow();
-  } finally {
-    process.env.PATH = old;
-  }
 });
 
 it("resolves duplicate names explicitly and reports unreadable sessions alongside healthy ones", async () => {

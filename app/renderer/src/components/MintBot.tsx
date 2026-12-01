@@ -1,7 +1,7 @@
 import { memo, useEffect, useRef, useState } from "react";
-import type { MintBotAttachment, MintBotModel, MintBotProfile, MintBotView } from "@shared/mintbot";
-import { thinkingLevelOptions } from "../lib/thinking-options";
-import type { ThinkingLevelValue } from "@shared/thinking-levels";
+import { MINTBOT_THINKING, type MintBotAttachment, type MintBotChatThinking, type MintBotModel, type MintBotProfile, type MintBotView } from "@shared/mintbot";
+import { resolveThinkingLevel, type ThinkingLevelValue } from "@shared/thinking-levels";
+import { thinkingLevelLabel, thinkingLevelOptions } from "../lib/thinking-options";
 import { appText, uiText, useUiLocale } from "../lib/i18n";
 import { ChatInputCard, ChatTextarea } from "./ChatInputCard";
 import { TextBlockView } from "./ChatBlocks";
@@ -71,8 +71,10 @@ function BotSettings({ profile, onClose, editModel = false }: { profile?: MintBo
   const modelKey = (model: { provider: string; id: string }) => JSON.stringify([model.provider, model.id]);
   const [models, setModels] = useState<MintBotModel[]>([]);
   const [model, setModel] = useState(profile?.model ? modelKey(profile.model) : "");
+  const [chatThinking, setChatThinking] = useState<MintBotChatThinking>(profile?.chatThinking ?? "off");
   const [thinking, setThinking] = useState<ThinkingLevelValue | "">(profile?.thinking ?? "");
   const levels = models.find(item => model ? modelKey(item) === model : item.isDefault)?.thinking;
+  const actualThinking = resolveThinkingLevel(chatThinking, levels);
   const [saving, setSaving] = useState(false);
   useEffect(() => {
     if (!editModel) return;
@@ -88,7 +90,7 @@ function BotSettings({ profile, onClose, editModel = false }: { profile?: MintBo
       <form className="mintbot-settings" onSubmit={event => {
         event.preventDefault();
         const [provider, id] = model ? JSON.parse(model) as [string, string] : [];
-        const preferences = editModel ? { model: provider && id ? { provider, id } : null, thinking: thinking || null } : undefined;
+        const preferences = editModel ? { chatThinking, model: provider && id ? { provider, id } : null, thinking: thinking || null } : undefined;
         setSaving(true);
         void api.saveProfile(name.trim(), web, preferences).then(onClose).catch(error => { report(error); setSaving(false); });
       }}>
@@ -119,12 +121,17 @@ function BotSettings({ profile, onClose, editModel = false }: { profile?: MintBo
               setModel(event.target.value);
               setThinking("");
             }}>
-              <option value="" disabled={models.some(item => item.isDefault && !item.thinking.includes("off"))}>{uiText("ui.MintBot.inheritModel")}</option>
+              <option value="">{uiText("ui.MintBot.inheritModel")}</option>
               {model && !models.some(option => modelKey(option) === model) &&
                 <option value={model}>{JSON.parse(model).join(" / ")}</option>}
-              {models.map(option => <option key={modelKey(option)} value={modelKey(option)}
-                disabled={!option.thinking.includes("off")}>{option.label} · {option.provider}</option>)}
+              {models.map(option => <option key={modelKey(option)} value={modelKey(option)}>{option.label} · {option.provider}</option>)}
             </select>
+          </label>
+          <label>{uiText("ui.MintBot.chatThinking")}
+            <select className="input" value={chatThinking} onChange={event => setChatThinking(event.target.value as MintBotChatThinking)}>
+              {MINTBOT_THINKING.map(level => <option key={level} value={level}>{thinkingLevelLabel(level)}</option>)}
+            </select>
+            {levels && actualThinking !== chatThinking && <small>{uiText("ui.MintBot.effectiveThinking", { level: thinkingLevelLabel(actualThinking) })}</small>}
           </label>
           <label>{uiText("ui.MintBot.summaryThinking")}
             <select className="input" value={thinking} onChange={event => setThinking(event.target.value as ThinkingLevelValue | "")}>

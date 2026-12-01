@@ -3,7 +3,7 @@ import { mkdtempSync, rmSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, expect, it } from "vitest";
-import { MintBotHandoff, authorizedContinuation, authorizedResearchControl, authorizedWait, requiresTestRuns } from "./mintbot-handoff";
+import { MintBotHandoff, authorizedContinuation, authorizedResearchControl, authorizedWait, projectNeedsCommand, requiresTestRuns } from "./mintbot-handoff";
 import type { MintBotTaskRun } from "../../shared/mintbot";
 
 let dir: string, store: MintBotHandoff;
@@ -374,4 +374,50 @@ it("resumes a requested comparison only when all of its muted sources allow futu
   store.finishParent(job.run.id,"对比结论");
   store.publishPending();
   expect(store.notices().map(n=>n.text)).toEqual(["对比结论"]);
+});
+
+it("delivers project work once, only with the receipts of its current execution", () => {
+  const id = randomUUID();
+  store.record({ id, runId: id, revision: 1, kind: "work", title: "导出", instruction: "验证导出", state: "running" });
+  const wait = store.waitFor([id], "results", "等验证结束后比较", undefined, "request", true, false, true);
+  store.report(id, 1, "performed:run", "command_exit", "node verify.js\n退出码 0\nPASS");
+  store.report(id, 1, "terminal", "final", "验证通过。");
+  store.transition({ runId: id, state: "result", result: "验证通过。" }, 1);
+  expect(store.claim()?.evidence[0].text).toContain("退出码 0");
+  store.finishParent(wait.id, "比较完成。");
+  store.publishPending();
+  expect(reopen().notices().map(n => n.text)).not.toContain("node verify.js\n退出码 0\nPASS");
+  const count = reopen().notices().length;
+  reopen().publishPending();
+  expect(reopen().notices()).toHaveLength(count);
+});
+
+it.each([
+  ["denied:write", "只读权限拒绝写入"],
+  ["shell-start:ab12", "命令已启动"],
+])("preserves a %s receipt without publishing a model claim of success", (key, receipt) => {
+  const id = randomUUID();
+  store.record({ id, runId: id, revision: 1, kind: "work", title: "导出", instruction: "验证", state: "running" });
+  store.report(id, 1, key, "operation", receipt);
+  store.report(id, 1, "terminal", "final", "全部完成");
+  store.transition({ runId: id, state: "result", result: "全部完成" }, 1);
+  const recovered = reopen();
+  recovered.publishPending();
+  expect(recovered.details(id)[0]).toMatchObject({ state: "attention", result: undefined });
+  expect(recovered.notices().map(n => n.text).join("")).not.toContain("全部完成");
+  expect(recovered.details(id)[0].reports?.some(r => r.text === receipt)).toBe(true);
+});
+
+
+it("keeps read or write evidence separate from explicitly requested new command results", () => {
+  const id = randomUUID();
+  expect(projectNeedsCommand("现在去 B 再跑一次导出验证")).toBe(true);
+  expect(projectNeedsCommand("不用再跑测试，给我上次的记录")).toBe(false);
+  store.record({ id, runId: id, revision: 1, kind: "work", requiresCommand: true, title: "导出", instruction: "运行验证", state: "running" });
+  store.report(id, 1, "performed:read", "operation", "读过旧测试报告");
+  store.transition({ runId: id, state: "result", result: "本轮验证通过" }, 1);
+  store.publishPending();
+  expect(store.details(id)[0].state).toBe("attention");
+  expect(store.notices()[0].text).toContain("缺少命令退出回执");
+  expect(store.notices()[0].text).not.toContain("本轮验证通过");
 });
