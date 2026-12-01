@@ -111,7 +111,8 @@ export class MintBotHandoff {
 
   all(): MintBotTaskRun[] {
     return this.rows().map(row => ({ ...taskSummary(row), requestId: row.requestId, parentRunId: row.parentRunId,
-      followUp: row.followUp, error: row.error, result: row.result }));
+      followUp: row.followUp, error: row.error, result: row.result,
+      effectiveInstruction: row.entries?.filter(entry => entry.kind === "scope").at(-1)?.text }));
   }
   details(taskId: string) {
     const rows = this.rows();

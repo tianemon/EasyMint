@@ -278,10 +278,18 @@ it("serializes related research on one agent and starts unrelated research indep
       sessionManager: { appendCustomEntry: vi.fn() }, messages,
       prompt: async (input: string) => {
         if (dispatch) {
-          const receipt = await dispatch.execute("dispatch", {
-            title: input, instruction: input, reuseTaskId: input === "Weather tomorrow" ? original : undefined,
-          }, undefined, undefined, {} as never);
-          if (!original && receipt.content[0]?.type === "text") original = JSON.parse(receipt.content[0].text).id;
+          const args = { title: input, instruction: input, contextScope: "public" };
+          const receipt = await dispatch.execute("dispatch", args, undefined, undefined, {} as never);
+          if (receipt.content[0]?.type !== "text") throw new Error("Expected a routing receipt");
+          const route = JSON.parse(receipt.content[0].text);
+          if (input === "Weather today") original = route.id;
+          else {
+            expect(route.status).toBe("choose_session");
+            expect(route.candidates).toHaveLength(1);
+            if (input === "Weather tomorrow") expect(route.candidates[0].taskId).toBe(original);
+            await dispatch.execute("choose", { ...args, ...(input === "Weather tomorrow"
+              ? { reuseTaskId: original } : { newSessionReason: "different_topic" }) }, undefined, undefined, {} as never);
+          }
         } else {
           entered.push(input);
           await new Promise<void>(resolve => release.set(input, resolve));
@@ -304,6 +312,50 @@ it("serializes related research on one agent and starts unrelated research indep
   await vi.waitFor(() => expect(entered).toContain("Weather tomorrow"));
   release.get("Weather tomorrow")!();
   await vi.waitFor(() => expect(JSON.parse(readFileSync(taskFile(), "utf8")).map((row: { state: string }) => row.state)).toEqual(["result", "result", "result"]));
+});
+
+it("restores a public research journal after a window change and isolates an independent verification", async () => {
+  const oldPublic = randomUUID(), oldPrivate = randomUUID();
+  const rows = [oldPublic, oldPrivate].map(id => ({
+    id, runId: id, agentId: id, projectId: "other-project", kind: "research", revision: 1,
+    researchScope: id === oldPublic ? "public" : "project", title: id === oldPublic ? "通州天气" : "项目设计",
+    instruction: "old investigation", result: "earlier answer", state: "result",
+  }));
+  writeFileSync(taskFile(), JSON.stringify(rows));
+  const publicFile = path.join(path.dirname(taskFile()), `research-${oldPublic}.jsonl`);
+  writeFileSync(publicFile, "fixture");
+  fixture.open.mockReturnValue({ getBranch: () => [], appendCustomEntry: vi.fn() });
+  fixture.create.mockImplementation(async ({ customTools }: { customTools: ToolDefinition[] }) => {
+    const tool = customTools.find(t => t.name === "dispatch_research");
+    const messages: unknown[] = [];
+    return { session: { messages, sessionManager: { appendCustomEntry: vi.fn() }, prompt: async (text: string) => {
+      if (tool) {
+        const args = { title: "周日风况", instruction: text, contextScope: "public" };
+        if (!text.includes("独立")) {
+          const append = customTools.find(t => t.name === "append_to_research")!;
+          const closed = await append.execute("append", { taskId: oldPublic, execution: 1, kind: "note", text }, undefined, undefined, {} as never);
+          const status = closed.content[0];
+          expect(status.type === "text" && JSON.parse(status.text)).toMatchObject({ status: "intake_closed", received: false, reuseTaskId: oldPublic });
+          const selection = await tool.execute("inspect", args, undefined, undefined, {} as never);
+          const content = selection.content[0];
+          expect(content.type === "text" && JSON.parse(content.text).candidates.map((r: { taskId: string }) => r.taskId)).toEqual([oldPublic]);
+          await expect(tool.execute("invalid", { ...args, reuseTaskId: oldPrivate }, undefined, undefined, {} as never)).rejects.toThrow("可用范围");
+        }
+        await tool.execute("continue", { ...args, reuseTaskId: oldPublic }, undefined, undefined, {} as never);
+      }
+      messages.push({ role: "assistant", stopReason: "stop", content: "fixture result" });
+    } } };
+  });
+  await call("send", { text: "那周日上午风大吗" });
+  await call("send", { text: "用另一份原始资料独立核对" });
+  await vi.waitFor(() => {
+    const recorded = JSON.parse(readFileSync(taskFile(), "utf8"));
+    expect(recorded).toHaveLength(4);
+    expect(recorded[2]).toMatchObject({ agentId: oldPublic, projectId: "project-a", state: "result" });
+    expect(recorded[3]).toMatchObject({ agentId: recorded[3].id, state: "result" });
+    expect(recorded[3].agentId).not.toEqual(oldPublic);
+  });
+  expect(fixture.open.mock.calls.some(([file]) => file === publicFile)).toBe(true);
 });
 
 it("recovers just the requested turn of a reused agent and returns only final text in the Bot window", async () => {

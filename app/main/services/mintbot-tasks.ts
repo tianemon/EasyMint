@@ -13,8 +13,8 @@ export function latestTaskRuns(runs: MintBotTaskRun[]): MintBotTaskRun[] {
 }
 
 export function taskSummary(run: MintBotTaskRun): MintBotTaskSummary {
-  const { id, runId, revision, kind, title, instruction, state, projectId, projectName, sessionId, agentId } = run;
-  return { id, runId, revision, kind, title, instruction, state, projectId, projectName, sessionId, agentId };
+  const { id, runId, revision, kind, title, instruction, state, projectId, projectName, sessionId, agentId, researchScope } = run;
+  return { id, runId, revision, kind, title, instruction, state, projectId, projectName, sessionId, agentId, researchScope };
 }
 
 export function messageText(content: unknown): string {

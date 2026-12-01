@@ -1,5 +1,6 @@
+import type { MintBotTaskRun } from "../../shared/mintbot";
 import { expect, it } from "vitest";
-import { addressedSession, requestsFreshSession } from "./mintbot-agent-pool";
+import { addressedSession, requestsFreshSession, independentResearch, researchCandidates, researchChoices, publicResearchEvidence } from "./mintbot-agent-pool";
 
 it("routes only the uniquely addressed chat, including overlapping and duplicate titles", () => {
   const chats = [{ title: "导出", sessionId: "a" }, { title: "导出排查", sessionId: "b" }];
@@ -11,4 +12,40 @@ it("routes only the uniquely addressed chat, including overlapping and duplicate
   expect(requestsFreshSession("新开一个项目会话，不要沿用之前的")).toBe(true);
   expect(requestsFreshSession("不要新建会话，交给当前会话")).toBe(false);
   expect(addressedSession("把更新交给当前会话", chats, "b")).toBe("b");
+});
+
+it("uses the entire agent journal to validate reuse across projects, including old records and revisions", () => {
+  const task = (id: string, agentId: string, projectId: string, researchScope?: MintBotTaskRun["researchScope"]): MintBotTaskRun => ({
+    id, agentId, projectId, researchScope, kind: "research", revision: 1, runId: id, title: id, instruction: id, state: "result",
+  });
+  const runs = [task("weather", "w", "A", "public"), task("legacy", "l", "A"), task("office", "s", "A", "project"),
+    task("mixed-public", "m", "A", "public"), task("mixed-private", "m", "B", "project"), task("locked", "k", "A", "isolated")];
+  expect(publicResearchEvidence(runs, ["weather"])).toBe(true);
+  expect(publicResearchEvidence(runs, ["weather", "mixed-public"])).toBe(false);
+  expect(publicResearchEvidence(runs, ["legacy"])).toBe(false);
+  expect(publicResearchEvidence(runs, [])).toBe(false);
+  expect(researchCandidates(runs, "public", "C").map(r => r.id)).toEqual(["weather"]);
+  expect(researchCandidates(runs, "project", "B")).toEqual([]);
+  expect(researchCandidates(runs, "public", "A").map(r => r.id)).toEqual(["weather", "legacy", "office"]);
+  expect(researchCandidates(runs, "public", "B").map(r => r.id)).toContain("mixed-private");
+});
+
+it("ranks topic candidates across the whole history and deduplicates a reusable agent", () => {
+  const runs: MintBotTaskRun[] = Array.from({ length: 18 }, (_, i) => ({
+    id: String(i), runId: String(i), agentId: String(i), kind: "research", revision: 1,
+    state: "result", title: i === 0 ? "通州天气" : "音乐", instruction: i === 0 ? "周末骑车天气" : "音乐",
+  }));
+  runs.push({ ...runs[0], id: "later", title: "风况" });
+  const page = researchChoices(runs, "通州 周末 天气", 0);
+  expect(page.candidates[0].taskId).toBe("0");
+  expect(page.nextOffset).toBe(12);
+  const tail = researchChoices(runs, "通州 周末 天气", 12);
+  expect(tail.candidates).toHaveLength(6);
+  expect(tail.nextOffset).toBeUndefined();
+});
+
+it("recognizes an independent check even when the user does not specify a new session", () => {
+  expect(independentResearch("用另一份原始数据独立核对")).toBe(true);
+  expect(independentResearch("please independently verify today's forecast")).toBe(true);
+  expect(independentResearch("不必独立核对，沿用上次资料即可")).toBe(false);
 });
