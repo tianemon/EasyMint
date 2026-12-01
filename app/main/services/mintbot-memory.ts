@@ -54,7 +54,8 @@ function hasDirectMemoryQuote(text: string, quote: string) {
   return false;
 }
 
-export async function createMintBotMemoryTool(memory: MemoryService, context: () => MemorySessionContext, userText: string) {
+export async function createMintBotMemoryTool(memory: MemoryService, context: () => MemorySessionContext, userText: string,
+    readEvidence?: (hasEvidence:boolean)=>Record<string,unknown>) {
   const define = await getDefineToolFn();
   const intent = botMemoryIntent(userText);
   const queried = new Map<string, { revision: number; kind: MemoryKind }>();
@@ -91,12 +92,13 @@ export async function createMintBotMemoryTool(memory: MemoryService, context: ()
       const ctx = context();
       if (input.action === "search") {
         const page = await memory.query(ctx, { scope: "global", query: input.query, limit: 6, ...(input.history ? {history:true} : {}) });
+        signal?.throwIfAborted();
         if (!input.history) for (const item of page.items) queried.set(item.key, { revision: item.revision, kind: item.kind });
         return { content: [{ type: "text" as const, text: JSON.stringify(page.items.map(item => ({
           key: item.key, revision: item.revision, text: item.text.slice(0, 400), occurredAt: item.occurredAt,
           ...(input.history ? {lifecycle:item.lifecycle,revokedAt:item.revokedAt,matchedRevision:item.matchedRevision} : {}),
           sources: item.sources.slice(-2).map(({ type, ref, sessionId, entryId }) => ({ type, ref, sessionId, entryId })),
-        }))) }], details: undefined };
+        }))) }], details: readEvidence?.(page.items.length>0) };
       }
       if (input.action === "read_history") {
         if (!input.key || !input.revision) throw new Error("需要全局条目的编号和历史修订。");
@@ -106,14 +108,14 @@ export async function createMintBotMemoryTool(memory: MemoryService, context: ()
         catch (error) { signal?.throwIfAborted();originalIssue=(error as Error).message; }
         signal?.throwIfAborted();
         return {content:[{type:"text" as const,text:JSON.stringify({key:item.key,revision:item.revision,lifecycle:item.lifecycle,confidence:item.confidence,
-          text:item.text.slice(0,400),original:original?.slice(0,4000),originalIssue,originalTruncated:original!==undefined&&original.length>4000})}],details:undefined};
+          text:item.text.slice(0,400),original:original?.slice(0,4000),originalIssue,originalTruncated:original!==undefined&&original.length>4000})}],details:readEvidence?.(true)};
       }
       if (ctx.readOnly) throw new Error("当前会话为只读，无法修改全局记忆。");
       if (input.action === "revoke") {
         if (intent!=="revoke" || !input.key || !input.revision || queried.get(input.key)?.revision!==input.revision || !input.quote ||
           !hasDirectMemoryQuote(userText,input.quote) || botMemoryIntent(input.quote)!=="revoke") throw new Error("撤销需要本轮明确原话及已查到的现行全局条目版本。");
         const item = await memory.revokeGlobalFromBot(ctx,input.key,input.revision,input.quote,{toolCallId},signal);
-        return {content:[{type:"text" as const,text:JSON.stringify({revoked:true,key:item.key,revision:item.revision,lifecycle:item.lifecycle,historyRetained:true})}],details:undefined};
+        return {content:[{type:"text" as const,text:JSON.stringify({revoked:true,key:item.key,revision:item.revision,lifecycle:item.lifecycle,historyRetained:true})}],details:readEvidence?.(true)};
       }
       if ((intent !== "remember" && intent !== "correct") || !input.text || !input.quote ||
           !hasDirectMemoryQuote(userText, input.quote) || botMemoryIntent(input.quote) !== intent) {
@@ -132,7 +134,7 @@ export async function createMintBotMemoryTool(memory: MemoryService, context: ()
         : await memory.saveFromAgent(ctx, write, "global", input.quote, "explicit", signal, submission);
       return {
         content: [{ type: "text" as const, text: JSON.stringify({ saved: true, text: result.item.text, revision: result.item.revision }) }],
-        details: { memoryDelivery: { items: [{ key: `memory:${result.item.key}`, revision: recordDeliveryRevision(result.item) }], tokens: Math.ceil(result.item.text.length / 2) } },
+        details: { ...readEvidence?.(true), memoryDelivery: { items: [{ key: `memory:${result.item.key}`, revision: recordDeliveryRevision(result.item) }], tokens: Math.ceil(result.item.text.length / 2) } },
       };
     },
   });

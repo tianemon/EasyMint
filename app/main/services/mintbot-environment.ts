@@ -235,7 +235,7 @@ export async function createMintBotEnvironmentTool(options: {
   user:string;signal:AbortSignal;
   defaultProjectDir:()=>string;projects:()=>RegisteredProject[];
   project:(name:string)=>Promise<ProjectDirectory & {project:{id:string;name:string}}>;
-  noteLocalEvidence?:(projectId?:string)=>void;
+  noteLocalEvidence?:(projectId?:string)=>Record<string,unknown>|void;
   runtime?: ReturnType<typeof createRuntimeReader>;
 }) {
   const define = await getDefineToolFn();
@@ -279,8 +279,7 @@ export async function createMintBotEnvironmentTool(options: {
         }
       }
       stop.throwIfAborted();
-      options.noteLocalEvidence?.(projectEvidence);
-      return {content:[{type:"text" as const,text:JSON.stringify(result)}],details:{}};
+      return {content:[{type:"text" as const,text:JSON.stringify(result)}],details:options.noteLocalEvidence?.(projectEvidence) ?? {}};
     },
   });
 }

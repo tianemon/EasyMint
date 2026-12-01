@@ -25,7 +25,7 @@ import { MintBotHandoff, ownedTask, taskLabel, authorizedWait, authorizedContinu
 import { registerBotHost, type BotHost } from "./mintbot-lifecycle";
 import { botDirectory } from "./mintbot-generation";
 import { botSessionFactory, researchJournal } from "./mintbot-session";
-import { deliveredContext, limitDeliveryProjection, taskReadScope } from "./mintbot-delivery-context";
+import { deliveredContext, indexDeliveryEvidence, limitDeliveryProjection, localReadScope, taskReadScope } from "./mintbot-delivery-context";
 import { MintBotTimeline, acceptanceMessage } from "./mintbot-timeline";
 import { authorizesTaskAmendment, isDirectTaskQuote, permitsProjectExecution, requestsContinuation } from "./mintbot-tasks";
 import { MintBotInputs, type AcceptedInput } from "./mintbot-inputs";
@@ -665,6 +665,8 @@ function createBotRuntime(host:BotHost, store:Store, coordinator:SessionCoordina
     let hasProjectMaterial = files.length > 0;
     let crossProjectHistory = false;
     let materialSourceBound = hasProjectMaterial;
+    let retainedMaterial = false;
+    const currentReadProjects = new Set<string|null>();
     let researchProject = capturedSource?.projectId ?? origin?.projectId;
     const current = activeSource(origin);
     const selectedTitle = current
@@ -722,11 +724,17 @@ function createBotRuntime(host:BotHost, store:Store, coordinator:SessionCoordina
       return task;
     }
 
-    function rememberMaterialSource(id?: string) {
+    function rememberMaterialSource(id?: string, retained = false) {
+      if (!retained) currentReadProjects.add(id ?? null);
       if (!id || (materialSourceBound && researchProject !== id)) crossProjectHistory = true;
       else researchProject = id;
       materialSourceBound = true;
       hasProjectMaterial = true;
+    }
+
+    function localReadDetails(projectId?: string, hasEvidence = true) {
+      if (hasEvidence) rememberMaterialSource(projectId);
+      return {mintbotTaskRead:localReadScope(generation,projectId,hasEvidence)};
     }
 
     function deliveryEvidenceResult(value:unknown,sources?:unknown,notice?:ReturnType<typeof ledger.notices>[number]) {
@@ -757,19 +765,16 @@ function createBotRuntime(host:BotHost, store:Store, coordinator:SessionCoordina
     }
 
     const customTools: ToolDefinition[] = [
-      await timeline.tool(requestId,receivedAt.getTime(),cutoff, () => rememberMaterialSource()),
+      await timeline.tool(requestId,receivedAt.getTime(),cutoff, hasEvidence => localReadDetails(undefined,hasEvidence)),
       await createMintBotEnvironmentTool({user:text,signal,defaultProjectDir:()=>store.getSettings().defaultProjectDir,projects:()=>projects.list(),
-        project:projectTarget,noteLocalEvidence:rememberMaterialSource }),
+        project:projectTarget,noteLocalEvidence:localReadDetails }),
       await createBotFileTool({
         user:text, owner:requestId, inputs,
         project: projectTarget,
         projectRequested: file => refersToProjectWrite(projects,text,file),
         writable: checkForegroundWrite,
       }),
-      ...createMintBotHistoryTools(defineTool, projects, (source, id) => {
-        if (source === "catalog") hasProjectMaterial = true;
-        else rememberMaterialSource(id);
-      }, receivedAt, {
+      ...createMintBotHistoryTools(defineTool, projects, (_source,id,hasEvidence) => localReadDetails(id,hasEvidence), receivedAt, {
         source: () => activeSource(origin),
         status: id => agents.getChatStatus(id),
         async recent(sessionId) {
@@ -979,12 +984,27 @@ function createBotRuntime(host:BotHost, store:Store, coordinator:SessionCoordina
       const title = input.title;
       const instruction = input.instruction;
       const mustReuse = wantsExistingResearch(text);
-      if (mustReuse && crossProjectHistory) throw new Error("本轮读取了多个项目的资料，请单独核对。");
-      const freshResearch = crossProjectHistory || (!mustReuse && (independentResearch(text) || input.newSessionReason === "independent"));
-      const requested = !freshResearch && input.reuseTaskId ? latest(input.reuseTaskId) : undefined;
+      const freshByIntent = !mustReuse && (independentResearch(text) || input.newSessionReason === "independent");
+      const selected = !freshByIntent && input.reuseTaskId ? latest(input.reuseTaskId) : undefined;
+      const localFilesRequested = refersToProjectFiles(projects,text);
+      const journalEvidence = indexDeliveryEvidence(ledger.all());
+      // The child receives only these two user quotations and an independently verified journal, if chosen.
+      const direct = retainedMaterial && input.role===RESEARCH_TEMPLATE_ID && !files.length && !input.reportPath &&
+        isDirectTaskQuote(text,title) && isDirectTaskQuote(text,instruction);
+      const continuing = mustReuse || requestsContinuation(text);
+      const independentPublic = direct && input.contextScope==="public" && !input.project && !localFilesRequested && !currentReadProjects.size &&
+        (selected ? selected.kind==="research" && !journalEvidence.forRun(selected).length
+          : !continuing && !input.reuseTaskId);
+      const sameProject = direct && continuing && selected?.kind==="research" && selected.researchScope==="project" && selected.projectId &&
+        selected.projectId===sourceId && [...currentReadProjects].every(project=>project===selected.projectId) &&
+        journalEvidence.forRun(selected).every(project=>project===selected.projectId);
+      const usesOnlyBoundContext = independentPublic || sameProject;
+      if (mustReuse && crossProjectHistory && !usesOnlyBoundContext) throw new Error("所用资料跨越多个项目，请单独核对。");
+      const freshResearch = freshByIntent || (crossProjectHistory && !usesOnlyBoundContext);
+      const requested = freshResearch ? undefined : selected;
       let workspace = requested?.workspace;
-      let projectId = researchProject;
-      const localIntent = (input.project || input.contextScope !== "public") && refersToProjectFiles(projects,text);
+      let projectId = usesOnlyBoundContext ? sourceId : researchProject;
+      const localIntent = (input.project || input.contextScope !== "public") && localFilesRequested;
       if (input.project && !workspace && !localIntent && !refersToPreviousWork(text)) {
         throw new Error("请按用户指定的本机资料定位项目，公开调查请省略 project。");
       }
@@ -996,18 +1016,19 @@ function createBotRuntime(host:BotHost, store:Store, coordinator:SessionCoordina
         workspace = {cwd:bound.cwd, directoryId:bound.directoryId, permissionMode:bound.permissionMode, permissionSessionId:bound.permissionSessionId};
         projectId = bound.project.id;
       }
-      const mixed = crossProjectHistory || (!!workspace && materialSourceBound && researchProject !== projectId);
+      const mixed = !usesOnlyBoundContext && (crossProjectHistory || (!!workspace && materialSourceBound && researchProject !== projectId));
       if (input.reportPath && (!workspace || !requestsDocument(text) || !explicitlyNamesFile(text,input.reportPath))) throw new Error("项目报告应写到用户指定的位置。");
       if (input.reportPath && workspace) {
         if (!/\.(?:md|txt)$/iu.test(input.reportPath)) throw new Error("项目报告须为 Markdown 或文本文件。");
         checkedFile(workspace,input.reportPath,true);
       }
-      const scope = mixed ? "isolated" : hasProjectMaterial || workspace ? "project" : input.contextScope ?? "project";
+      const scope = mixed ? "isolated" : sameProject || (!independentPublic && hasProjectMaterial) || workspace ? "project" : input.contextScope ?? "project";
       const key = JSON.stringify(["research",projectId,instruction,scope,input.role,input.readOnly,input.disableWeb,input.reportPath,input.reuseTaskId,input.newSessionReason]);
       const previous = dispatched.get(key);
       if (previous) return toolResult(taskLabel(previous));
       const role = botRole("research",input.role,requested,input.readOnly || (workspace?.permissionMode ?? workMode(store,sourceSession)) === "readonly",input.disableWeb);
-      const scoped = freshResearch || mixed ? [] : researchCandidates(ledger.all(),scope === "public" ? "public" : "project",projectId);
+      const scoped = freshResearch || mixed ? [] : researchCandidates(ledger.all(),scope === "public" ? "public" : "project",projectId)
+        .filter(task=>scope!=="public" || !journalEvidence.forRun(task).length);
       const candidates = scoped.filter(task => compatibleRole(task, role) && (workspace ? !!task.workspace && sameWorkDirectory(workspace,task.workspace) && workspace.permissionMode === task.workspace.permissionMode && workspace.permissionSessionId === task.workspace.permissionSessionId : !task.workspace));
       const prior = candidates.find(r => r.id === input.reuseTaskId);
       if (input.reuseTaskId && !freshResearch && !scoped.some(r => r.id === input.reuseTaskId)) throw new Error("指定的资料会话不属于本次可用范围。请重新查看候选。");
@@ -1028,7 +1049,7 @@ function createBotRuntime(host:BotHost, store:Store, coordinator:SessionCoordina
 
     customTools.push(defineTool({
       name: "dispatch_agent", label: "安排后台任务",
-      description: "选择内置角色和交付目标。资料调查可选登记项目查本地材料；Builder 负责实施与运行，Evaluator 用于独立验收。相关工作传 reuseTaskId，新主题可传 different_topic。当前发言的最后一个动作才传 replyOnAccept；普通任务填自然接话，只要最终结果填空字符串；还有动作时省略此字段。quietQuote 只用于等用户询问才回报。",
+      description: "选择内置角色和交付目标。资料调查可选登记项目查本地材料；Builder 负责实施与运行，Evaluator 用于独立验收。相关工作传 reuseTaskId，新主题可传 different_topic。独立的公开查询或点名原项目的续做，如果本轮原话已足够，标题和说明直接选本轮原话，由宿主核对可用会话。需要引用旧资料时按资料所属范围派单。当前发言的最后一个动作才传 replyOnAccept；普通任务填自然接话，只要最终结果填空字符串；还有动作时省略此字段。quietQuote 只用于等用户询问才回报。",
       parameters: {type:"object", additionalProperties:false, properties:{
         role:{type:"string", enum:callableTemplates("mintbot").list().items.map(item => item.id)},
         project:{type:"string",description:"用户要读取本机资料或操作的登记项目。公开调查请省略。"}, reportPath:{type:"string",description:"仅资料角色，可选本轮用户点名的项目内报告相对路径"}, title:{type:"string"}, instruction:{type:"string"},
@@ -1146,7 +1167,11 @@ function createBotRuntime(host:BotHost, store:Store, coordinator:SessionCoordina
           }
           if (!requestsContinuation(text)) throw new Error("本轮没有要求续做原任务。");
           if (task.workspace) await projectTarget(undefined,task);
-          else if (task.kind === "research" && task.researchScope !== "public" && task.projectId !== researchProject) throw new Error("请核对原项目后续做。");
+          else if (task.kind === "research" && task.researchScope !== "public" && task.projectId !== researchProject) {
+            const sameProject=task.projectId && task.projectId===sourceId && [...currentReadProjects].every(project=>project===task.projectId) &&
+              indexDeliveryEvidence(ledger.all()).forRun(task).every(project=>project===task.projectId);
+            if (!sameProject) throw new Error("请核对原项目后续做。");
+          }
           signal.throwIfAborted();
           return toolResult(continueOwned(task,input.text,requestId,input.scopeVersion,text));
         }
@@ -1186,10 +1211,16 @@ function createBotRuntime(host:BotHost, store:Store, coordinator:SessionCoordina
         ...(usage ? { usage: { tokens: usage.tokens, contextWindow: usage.contextWindow } } : {}) };
     };
     const readMemory = memory ? async () => {
-      try { return await memory.reference(memoryContext(), text); }
+      try {
+        const reference=await memory.reference(memoryContext(),text);
+        if (!reference) return;
+        retainedMaterial=true;
+        rememberMaterialSource(undefined,true);
+        return {...reference,details:{...reference.details,mintbotTaskRead:localReadScope(generation)}};
+      }
       catch (error) { console.warn("[mintbot] Global memory unavailable:", (error as Error).message); return undefined; }
     } : undefined;
-    if (memory) customTools.push(await createMintBotMemoryTool(memory, memoryContext, text));
+    if (memory) customTools.push(await createMintBotMemoryTool(memory, memoryContext, text, hasEvidence=>localReadDetails(undefined,hasEvidence)));
     const releaseMemory = memory?.holdForeground();
     try {
       session = await openAgent({systemPrompt:mintbot.systemPrompt + "\n本轮来源窗口（数据） " + context, file:sessionFile, customTools, memoryReference:readMemory, canUseMemory:() => memory.canRead(memoryContext()), foregroundPolicy:{signal,cutoff}});
@@ -1199,7 +1230,8 @@ function createBotRuntime(host:BotHost, store:Store, coordinator:SessionCoordina
     }
     try {
       const materialSources = await deliveredContext(session, ledger, inputs, generation, cutoff, text, signal);
-      for (const project of materialSources) rememberMaterialSource(project ?? undefined);
+      retainedMaterial = materialSources.size > 0;
+      for (const project of materialSources) rememberMaterialSource(project ?? undefined,true);
       const payload = attachmentPrompt(text, files);
       if (payload.images.length && !session.model?.input.includes("image")) throw new Error("当前 MintBot 模型不支持图片，请在设置中更换模型。");
       if(session.model?.contextWindow && session.sessionManager.buildSessionProjection) {

@@ -1,4 +1,5 @@
 import { SessionManager } from "@earendil-works/pi-coding-agent";
+import { fauxAssistantMessage } from "@earendil-works/pi-ai/providers/faux";
 import { randomUUID } from "node:crypto";
 import { EventEmitter } from "node:events";
 import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
@@ -111,7 +112,7 @@ async function startHost() {
   });
   registerMintBot({ getSettings: () => ({ chatThinkingLevel: fixture.globalThinking }), getProjects: () => [] } as unknown as Parameters<Register>[0], { requireSession, getOpenProject: () => project, listProjectSessions: async () => [] } as unknown as Parameters<Register>[1],
     { list: () => [{...project,exists:true},...fixture.extraProjects], get: (id:string) => fixture.extraProjects.find(p=>p.id===id) ?? ({...project,exists:true}) } as unknown as Parameters<Register>[2],
-    { sendMessage, getBusyState: busy, findActiveChat: () => ({ session: { sessionId: "another-sdk-session" } }) } as unknown as Parameters<Register>[3], "http://test", "/preload");
+    { sendMessage, getBusyState: busy, getChatStatus: () => "idle", findActiveChat: () => ({ session: { sessionId: "another-sdk-session" } }) } as unknown as Parameters<Register>[3], "http://test", "/preload");
   await call("open", "old-tab", { id: 1, owner });
 }
 afterEach(() => {
@@ -1228,4 +1229,71 @@ it("carries the original project scope when read_mintbot_tasks retrieves a super
   await call("send",{text:"请读这份旧结论并核对另一个来源",boundary:{generation:"initial",sequence:0}});
   await vi.waitFor(()=>expect(ledger.all().filter(row=>row.id!==id)).toMatchObject([{state:"result",researchScope:"project",projectId:"original-project"}]));
   expect(observed).toBe("ORIGINAL_PROJECT_EVIDENCE");
+});
+
+it("retains a project read across real journal rounds and still permits a user-worded public question and same-project reuse",async()=>{
+  const {MintBotHandoff}=await import("./mintbot-handoff");
+  const ledger=new MintBotHandoff(taskFile(),()=>{}),dir=path.dirname(taskFile());
+  const sessionFile=path.join(dir,"conversation.jsonl");
+  let journal=SessionManager.create(dir,dir);
+  journal.setSessionFile(sessionFile);
+  const privateText="PRIVATE_PREVIOUS_PROJECT_EVIDENCE";
+  const readText="请读当前项目最近的会话";
+  const derivedText="请核对刚才的证据";
+  const publicText="请调查公开的蒸汽机历史";
+  const publicFollowUp="继续核对公开的蒸汽机历史";
+  const resumeText="继续核对原来的资料";
+  const observed:unknown[]=[];
+  let previousTask:string|undefined,publicTask:string|undefined,reusedPublicTask:string|undefined,resumedTask:string|undefined;
+  fixture.history.mockResolvedValue([{type:"user",message:{content:privateText}}]);
+  fixture.create.mockImplementation(async({customTools}:{customTools:ToolDefinition[]})=>{
+    const dispatch=customTools.find(tool=>tool.name==="dispatch_agent");
+    const read=customTools.find(tool=>tool.name==="project_session_read");
+    const messages:unknown[]=[];
+    return {session:{messages,...(dispatch?{sessionManager:journal}:{}),prompt:async(input:string)=>{
+      if(dispatch){
+        const timestamp=Date.now();
+        journal.appendMessage({role:"user",content:input,timestamp});
+        if(input===readText){
+          const receipt=await read!.execute("read-local",{action:"read_recent"},undefined,undefined,{} as never);
+          observed.push(receipt.details);
+          expect(JSON.stringify(receipt.content)).toContain(privateText);
+          type ToolResult = Extract<Parameters<typeof journal.appendMessage>[0],{role:"toolResult"}>;
+          journal.appendMessage({role:"toolResult",toolName:"project_session_read",toolCallId:"read-local",isError:false,content:receipt.content,
+            details:receipt.details as ToolResult["details"],timestamp});
+        }else{
+          const resumeProject=input===resumeText,publicQuestion=input===publicText||input===publicFollowUp;
+          const reuseTaskId=resumeProject?previousTask:input===publicFollowUp?publicTask:undefined;
+          const result=await dispatch.execute("dispatch",{role:"builtin:web-research",contextScope:resumeProject?"project":"public",
+            title:publicQuestion?"蒸汽机历史":resumeProject?"原来的资料":"后续核对",instruction:publicQuestion||resumeProject?input:`核对 ${privateText}`,
+            ...(reuseTaskId?{reuseTaskId}:{newSessionReason:"different_topic"})},undefined,undefined,{} as never);
+          const id=JSON.parse((result.content[0] as {text:string}).text).id;
+          if(resumeProject)resumedTask=id;else if(input===publicFollowUp)reusedPublicTask=id;else if(publicQuestion)publicTask=id;else previousTask=id;
+        }
+        journal.appendMessage(fauxAssistantMessage("收到"));
+      }
+      messages.push({role:"assistant",content:"已完成",stopReason:"stop"});
+    }}};
+  });
+  const send=async(text:string)=>{
+    await call("send",{text,boundary:{generation:"initial",sequence:0}});
+    await vi.waitFor(()=>expect(new MintBotInputs(dir).pending()).toBe(false));
+  };
+  await send(readText);
+  expect(journal.getBranch().some(entry=>entry.type==="message"&&entry.message.role==="toolResult")).toBe(true);
+  const anchor=journal.appendMessage({role:"user",content:"保留最近一问",timestamp:Date.now()});
+  journal.appendCompaction("压缩摘要保留了原会话证据",anchor,100);
+  journal=SessionManager.open(sessionFile,dir);
+  expect(JSON.stringify(journal.buildSessionProjection().messages)).not.toContain(privateText);
+  await send(derivedText);
+  await vi.waitFor(()=>expect(ledger.all().find(row=>row.id===previousTask)).toMatchObject({researchScope:"project",projectId:"project-a",state:"result"}));
+  expect(observed).toMatchObject([{mintbotTaskRead:{generation:"initial",local:true,projects:["project-a"]}}]);
+  await send(publicText);
+  await vi.waitFor(()=>expect(ledger.all().find(row=>row.id===publicTask)).toMatchObject({researchScope:"public",state:"result"}));
+  await send(publicFollowUp);
+  await vi.waitFor(()=>expect(ledger.all().find(row=>row.id===reusedPublicTask)).toMatchObject({researchScope:"public",agentId:publicTask,state:"result"}));
+  journal.appendMessage({role:"toolResult",toolName:"local_environment",toolCallId:"legacy-local",isError:false,
+    content:[{type:"text",text:"旧版机器回执"}],details:{},timestamp:Date.now()});
+  await send(resumeText);
+  await vi.waitFor(()=>expect(ledger.all().find(row=>row.id===resumedTask)).toMatchObject({researchScope:"project",agentId:previousTask,state:"result"}));
 });

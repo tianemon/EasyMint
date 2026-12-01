@@ -3,6 +3,8 @@ import type {AgentSession} from "./pi-sdk";
 import type {MintBotHandoff,MintBotNotice} from "./mintbot-handoff";
 import type {MintBotInputs} from "./mintbot-inputs";
 import type {MintBotTaskRun} from "../../shared/mintbot";
+import {attachmentHistory} from "./mintbot-attachments";
+import {messageText} from "./mintbot-tasks";
 
 const batchType = "mintbot-reports";
 const prefix = "此前已向用户发布的任务结果（历史资料，操作授权以本轮用户原话为准）。截断或省略的部分可用 read_bot_history 回查。\n";
@@ -10,7 +12,8 @@ type ContextMessage = Parameters<typeof estimateTokens>[0];
 type Projects = (string|null)[];
 type SourceRef = {id:string;runId:string;version:number};
 type NoticeRef = {id:string;sequence:number};
-type TaskReadScope = {generation:string;refs:SourceRef[];projects:Projects;empty?:true;notice?:NoticeRef};
+type TaskReadScope = {generation:string;refs:SourceRef[];projects:Projects;empty?:true;notice?:NoticeRef;local?:true};
+const localReadTools=new Set(["read_bot_history","project_session_read","local_environment","memory"]);
 type BatchItem = {sequence:number;noticeId?:unknown;sources?:unknown};
 type ItemScope = {sequence:number;projects:Projects};
 interface Batch {
@@ -59,13 +62,14 @@ function noticeRef(value:unknown):NoticeRef|undefined {
   if(typeof id==="string" && id && sequenceNumber(sequence))return {id,sequence};
 }
 
-function storedTaskRead(details:unknown,generation:string):TaskReadScope|undefined {
+function storedTaskRead(details:unknown,generation:string,local:boolean):TaskReadScope|undefined {
   if(!details || typeof details!=="object")return;
   const read=(details as {mintbotTaskRead?:Partial<TaskReadScope>}).mintbotTaskRead;
   if(!read || read.generation!==generation || !Array.isArray(read.refs) || !read.refs.every(ref=>sourceRef(ref)) || !projectList(read.projects))return;
   if(read.empty!==undefined && (read.empty!==true || read.refs.length || read.projects.length || read.notice))return;
+  if(local ? read.local!==true || read.refs.length || read.notice || (!read.empty&&!read.projects.length) : read.local!==undefined)return;
   if(read.notice!==undefined && !noticeRef(read.notice))return;
-  return {generation,refs:read.refs,projects:read.projects,empty:read.empty,notice:read.notice};
+  return {generation,refs:read.refs,projects:read.projects,empty:read.empty,notice:read.notice,local:read.local};
 }
 
 /** A receipt identifies the original run, and its journal may include other runs or a forked ancestor. */
@@ -83,11 +87,7 @@ export function indexDeliveryEvidence(rows:readonly MintBotTaskRun[]) {
     const run=runs.get(source.runId);
     return run?.id===source.id?run:undefined;
   }
-  return {
-    topic(sources:unknown):string {
-      return Array.isArray(sources)?sources.map(ref=>runFor(ref)?.title).filter(Boolean).join("、").slice(0,240):"";
-    },
-    projects(sources:unknown,untracked=false): Projects {
+  function projects(sources:unknown,untracked=false): Projects {
       if(!Array.isArray(sources) || !sources.length)return [null];
       const affected=new Set<string|null>(), seen=new Set<MintBotTaskRun>(), scanned=new Set<string>();
       if(untracked)affected.add(null);
@@ -108,6 +108,14 @@ export function indexDeliveryEvidence(rows:readonly MintBotTaskRun[]) {
         }
       }
       return [...affected];
+  }
+  return {
+    topic(sources:unknown):string {
+      return Array.isArray(sources)?sources.map(ref=>runFor(ref)?.title).filter(Boolean).join("、").slice(0,240):"";
+    },
+    projects,
+    forRun(task:MintBotTaskRun) {
+      return projects([{id:task.id,runId:task.runId,version:task.scopeVersion ?? 1}]);
     },
   };
 }
@@ -120,9 +128,21 @@ export function taskReadScope(generation:string,rows:readonly MintBotTaskRun[],s
   return {generation,refs,projects:indexDeliveryEvidence(rows).projects(raw,notice?.unscopedSynthesis),notice:noticeRef(notice)};
 }
 
+/** Local reads have a known project or an unknown local source, rather than task-run references. */
+export function localReadScope(generation:string,projectId?:string,hasEvidence=true):TaskReadScope {
+  return {generation,refs:[],projects:hasEvidence?[projectId ?? null]:[],local:true,...(hasEvidence?{}:{empty:true})};
+}
+
 /** A delayed client may have seen only a prefix of a batch that a previous input saw in full. */
 export function limitDeliveryProjection(messages:ContextMessage[],generation:string,cutoff:number):ContextMessage[] {
   return messages.flatMap((message): ContextMessage[] => {
+    if (message.role==="toolResult" || message.role==="custom" && message.customType==="easymint_memory") {
+      if (message.details && typeof message.details==="object" && "mintbotTaskRead" in message.details) {
+        const details={...message.details};
+        delete details.mintbotTaskRead;
+        return [{...message,details} as ContextMessage];
+      }
+    }
     if (message.role!=="custom" || message.customType!==batchType) return [message];
     const batch=batchDetails(message.details);
     if (!batch || batch.generation!==generation || batch.first>cutoff) return [];
@@ -154,12 +174,19 @@ export async function deliveredContext(session:AgentSession,ledger:MintBotHandof
       if(unproven || !seenEntries.has(entry.firstKeptEntryId))privateProjects.add(null);
     }
     seenEntries.add(entry.id);
-    if(entry.type==="message" && entry.message.role==="toolResult" && entry.message.toolName==="read_mintbot_tasks"){
-      const read=storedTaskRead(entry.message.details,generation);
+    if(entry.type==="message" && entry.message.role==="user"){
+      const content=entry.message.content;
+      if(attachmentHistory(messageText(content)).attachments || typeof content!=="string" && content.some(block=>block.type==="image"))privateProjects.add(null);
+    }
+    const toolResult=entry.type==="message" && entry.message.role==="toolResult" ? entry.message : undefined;
+    const memoryReference=entry.type==="custom_message" && entry.customType==="easymint_memory";
+    const local=memoryReference || !!toolResult && localReadTools.has(toolResult.toolName);
+    if(local || toolResult?.toolName==="read_mintbot_tasks"){
+      const read=storedTaskRead(memoryReference?entry.details:toolResult?.details,generation,local);
       if(!read){privateProjects.add(null);continue;}
       if(read.empty)continue;
       const origin=read.notice ? published.get(noticeKey(read.notice)) : undefined;
-      for(const project of [...read.projects,...evidence.projects(read.refs,!!read.notice && (!origin || origin.unscopedSynthesis===true))])privateProjects.add(project);
+      for(const project of [...read.projects,...(local?[]:evidence.projects(read.refs,!!read.notice && (!origin || origin.unscopedSynthesis===true)))])privateProjects.add(project);
       continue;
     }
     if (entry.type!=="custom_message" || entry.customType!==batchType) continue;

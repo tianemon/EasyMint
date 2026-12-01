@@ -45,7 +45,7 @@ function toolResponse(response: Record<string, unknown>) {
 export function createMintBotHistoryTools(
   defineTool: Awaited<ReturnType<typeof getDefineToolFn>>,
   projects: ReadProjects,
-  onRead: ReadOrigin,
+  onRead: (source:"catalog"|"em",projectId?:string,hasEvidence?:boolean)=>Record<string,unknown>|void,
   requestedAt?: Date,
   live?: {
     source(): {projectId: string; sessionId?: string} | undefined;
@@ -67,16 +67,17 @@ export function createMintBotHistoryTools(
         if (raw.action === "read_recent" && live) {
           if (!source || (raw.project && raw.project !== source.projectId && raw.project !== projects.list().find(p => p.id === source.projectId)?.name)) throw new Error("请在来源项目读取实时状态，其他项目请读取历史轮次。");
           const snapshot = await live.recent(typeof raw.sessionId === "string" ? raw.sessionId : undefined);
-          onRead("em", source.projectId);
-          return { content: [{type:"text" as const, text:JSON.stringify(snapshot)}], details:{} };
+          signal?.throwIfAborted();
+          return { content: [{type:"text" as const, text:JSON.stringify(snapshot)}], details:onRead("em",source.projectId,true) ?? {} };
         }
         const args = { ...raw };
         if (source && args.action !== "list_projects") {
           args.project ??= source.projectId;
           if (args.action === "read_turns" && args.project === source.projectId && !args.sessionId) args.sessionId = source.sessionId;
         }
+        let origin:"catalog"|"em"="catalog",projectId:string|undefined;
         const [server, { Client }, { InMemoryTransport }] = await Promise.all([
-          historyServer(projects, onRead, emHome(), requestedAt),
+          historyServer(projects,(source,id)=>{origin=source;projectId=id;},emHome(),requestedAt),
           import("@modelcontextprotocol/sdk/client/index.js"),
           import("@modelcontextprotocol/sdk/inMemory.js"),
         ]);
@@ -90,15 +91,18 @@ export function createMintBotHistoryTools(
             timeout: 60000,
           });
           const result = toolResponse(response);
-          if (source && live && live.source()?.projectId === source.projectId && args.action === "list_sessions" && result.content[0]) {
-            const page = JSON.parse(result.content[0].text);
+          const page=result.content[0] ? JSON.parse(result.content[0].text) : undefined;
+          if (source && live && live.source()?.projectId === source.projectId && args.action === "list_sessions" && page && result.content[0]) {
             if (page.projectId === source.projectId && Array.isArray(page.sessions)) {
               page.selectedSessionId = source.sessionId;
               for (const session of page.sessions) session.status = live.status(session.sessionId);
               result.content[0].text = JSON.stringify(page);
             }
           }
-          return result;
+          signal?.throwIfAborted();
+          // A known-empty catalog has no paths or names. Ranked pages with local identifiers remain evidence.
+          const emptyCatalog=Array.isArray(page?.projects) && !page.projects.length && !page.total && !page.nextOffset;
+          return {...result,details:onRead(origin,projectId,!emptyCatalog) ?? {}};
         } finally {
           await client.close();
           await server.close();

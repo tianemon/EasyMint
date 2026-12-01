@@ -263,7 +263,7 @@ export class MintBotTimeline {
     return {messages,hasOlder:rows.length>limit,sequence:s.sequence};
   }
 
-  async tool(request:string,at:number,cutoff:number,onRead:()=>void) {
+  async tool(request:string,at:number,cutoff:number,onRead:(hasEvidence:boolean)=>Record<string,unknown>|void) {
     const define=await getDefineToolFn();
     const schema=z.object({action:z.enum(["latest","search","read","deliveries"]),query:z.string().trim().min(1).max(4000).optional(),
       day:z.string().optional(),ref:z.string().optional(),around:z.number().int().min(0).max(3).default(1),
@@ -297,12 +297,12 @@ export class MintBotTimeline {
         const cacheKey=JSON.stringify([bound.at,bound.throughRow,visibleCutoff,onlyDeliveries]);
         if(cached?.key===cacheKey && !onlyDeliveries && !sameBranch(this.sessionFile,(await cached.snapshot).branch,stamp(this.sessionFile))) cached=undefined;
         if(cached?.key!==cacheKey)cached={key:cacheKey,snapshot:this.snapshot(bound,visibleCutoff,onlyDeliveries)};
-        const s=await cached.snapshot;signal?.throwIfAborted();onRead();
+        const s=await cached.snapshot;signal?.throwIfAborted();
         const fullRef=(l:Line)=>this.generation+":"+l.ref;
         const brief=(l:Line,offset=0,length=800)=>({ref:fullRef(l),role:l.role,source:l.source,time:l.timestamp===-max?null:l.timestamp,sequence:l.sequence,
           text:l.text.slice(offset,offset+length),length:l.text.length,charOffset:offset,truncated:offset>0 || offset+length<l.text.length,
           nextCharOffset:offset+length<l.text.length?offset+length:undefined,attachments:l.attachments,files:l.files});
-        let output:unknown;
+        let output:unknown,hasEvidence:boolean;
         if(a.action==="read"){
           if(!a.ref?.startsWith(this.generation+":"))throw new Error("该引用不属于当前 Bot 对话代次。");
           const hit=this.resolve(s,a.ref.slice(this.generation.length+1));
@@ -310,6 +310,7 @@ export class MintBotTimeline {
           if(a.charOffset>hit.text.length)throw new Error("正文位置超出原文范围。");
           const before=this.withFiles(s,this.window(s,a.around,hit).reverse()),after=this.withFiles(s,this.window(s,a.around,hit,true));
           const match=brief(this.withFiles(s,[hit])[0],a.charOffset,6000);
+          hasEvidence=true;
           output={match:{...match,originalAvailable:true,attachmentContentAvailable:match.attachments?false:undefined,
             files:match.files?.map(f=>{
               const receipt=this.inputs.deliveredFile(f.id);
@@ -320,6 +321,7 @@ export class MintBotTimeline {
           const user=[...s.users.slice(-1),...sql].sort(order).at(-1);
           const replies=user?s.replies.get(user.ref)??[]:[];
           const rows=user?[user,...replies.slice(-7)]:[];
+          hasEvidence=rows.length>0;
           output={messages:this.withFiles(s,rows).map(l=>brief(l)),answered:!!replies.length&&(!user?.state||user.state==="done")};
         }else{
           const anchor=start?this.resolve(s,start):undefined;
@@ -336,10 +338,11 @@ export class MintBotTimeline {
             if(hits.length===resultLimit)break;
           }
           const hasMore=visited<rows.length;
+          hasEvidence=hits.length>0;
           output={matches:hits,scanned:visited,hasMore,nextCursor:hasMore?encodeCursor(JSON.stringify({generation:this.generation,
             query:key,at:bound.at,throughRow:bound.throughRow,cutoff:visibleCutoff,ref:candidates[visited-1].ref})):undefined};
         }
-        return {content:[{type:"text" as const,text:JSON.stringify(output)}],details:{}};
+        return {content:[{type:"text" as const,text:JSON.stringify(output)}],details:onRead(hasEvidence) ?? {}};
       },
     });
   }

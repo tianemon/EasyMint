@@ -8,7 +8,8 @@ import {createAgentSession,DefaultResourceLoader,defineTool,ModelRuntime,Session
 import {fauxAssistantMessage,fauxProvider,fauxToolCall} from "@earendil-works/pi-ai/providers/faux";
 import {MintBotInputs} from "./mintbot-inputs";
 import {MintBotHandoff,type MintBotNotice} from "./mintbot-handoff";
-import {deliveredContext,indexDeliveryEvidence,limitDeliveryProjection,taskReadScope} from "./mintbot-delivery-context";
+import {attachmentPrompt} from "./mintbot-attachments";
+import {deliveredContext,indexDeliveryEvidence,limitDeliveryProjection,localReadScope,taskReadScope} from "./mintbot-delivery-context";
 import type {AgentSession} from "./pi-sdk";
 import type {MintBotTaskRun} from "../../shared/mintbot";
 
@@ -184,6 +185,55 @@ describe("MintBot publication boundary",()=>{
         expect([...await deliveredContext(reopened,ledger,inputs,"initial",0,"旧工具的下一轮",signal)]).toEqual(["read-project",null]);
       } finally {await reopened.dispose();}
     } finally {rmSync(root,{recursive:true,force:true});}
+  });
+
+  it("ignores verified empty local reads and fails closed for old, mismatched or malformed receipts",async()=>{
+    const manager=SessionManager.inMemory();
+    const session={sessionManager:manager} as AgentSession;
+    const ledger={all:()=>[],notices:()=>[]} as unknown as MintBotHandoff;
+    const signal=new AbortController().signal;
+    type ToolResult = Extract<Parameters<typeof manager.appendMessage>[0],{role:"toolResult"}>;
+    const read=(toolName:string,details:ToolResult["details"])=>manager.appendMessage({role:"toolResult",toolName,toolCallId:randomUUID(),
+      isError:false,content:[{type:"text",text:"测试查询结果"}],details,timestamp:Date.now()});
+    const sources=()=>deliveredContext(session,ledger,{} as MintBotInputs,"active",0,"",signal);
+    read("read_bot_history",{mintbotTaskRead:localReadScope("active",undefined,false)});
+    read("project_session_read",{mintbotTaskRead:localReadScope("active",undefined,false)});
+    read("memory",{mintbotTaskRead:localReadScope("active",undefined,false)});
+    expect([...await sources()]).toEqual([]);
+    read("project_session_read",{mintbotTaskRead:localReadScope("active","allowed-project")});
+    expect([...await sources()]).toEqual(["allowed-project"]);
+    for(const [name,details] of [
+      ["read_bot_history",{}],
+      ["local_environment",{mintbotTaskRead:localReadScope("retired",undefined,false)}],
+      ["project_session_read",{mintbotTaskRead:{...localReadScope("active","allowed-project"),projects:[]}}],
+    ] as const){
+      const previous=manager.getLeafId()!;
+      read(name,details);
+      expect([...await sources()]).toEqual(["allowed-project",null]);
+      manager.branch(previous);
+    }
+    const branch=manager.getLeafId()!;
+    manager.appendCustomMessageEntry("easymint_memory","既有私有记忆",false);
+    expect([...await sources()]).toEqual(["allowed-project",null]);
+    manager.branch(branch);
+    const attached=attachmentPrompt("请读附件",[{id:"fixture",fingerprint:"fixture",name:"测试附件.md",text:"附件正文"}]);
+    manager.appendMessage({role:"user",content:attached.text,timestamp:Date.now()});
+    expect([...await sources()]).toEqual(["allowed-project",null]);
+  });
+
+  it("keeps local read metadata in the journal and out of the model projection",()=>{
+    const manager=SessionManager.inMemory(),generation="initial";
+    const details={mintbotTaskRead:localReadScope(generation,"HOST_ONLY_PROJECT"),memoryDelivery:{items:[],tokens:0}};
+    manager.appendMessage({role:"toolResult",toolName:"project_session_read",toolCallId:"read",isError:false,
+      content:[{type:"text",text:"可见的查询正文"}],details,timestamp:Date.now()});
+    manager.appendCustomMessageEntry("easymint_memory","可见的历史记忆",false,details);
+    const projection=manager.buildSessionProjection().messages;
+    const visible=JSON.stringify(limitDeliveryProjection(projection,generation,0));
+    expect(visible).not.toContain("HOST_ONLY_PROJECT");
+    expect(visible).toContain("可见的查询正文");
+    expect(visible).toContain("可见的历史记忆");
+    expect(visible).toContain("memoryDelivery");
+    expect(JSON.stringify(projection)).toContain("HOST_ONLY_PROJECT");
   });
 
   it.each([false,true])("drops contradictory batches and repairs their gap around a valid later batch (reversed=%s)",async reversed=>{
