@@ -1,4 +1,5 @@
 import type { MintBotMessage } from "@shared/mintbot";
+import {MintAvatar} from "./MintAvatar";
 import { memo, useEffect, useRef, useState } from "react";
 import { MINTBOT_THINKING, type MintBotAttachment, type MintBotChatThinking, type MintBotModel, type MintBotProfile, type MintBotView } from "@shared/mintbot";
 import { resolveThinkingLevel } from "@shared/thinking-levels";
@@ -19,24 +20,32 @@ import "./mintbot.css";
 
 function Avatar({ profile }: { profile: MintBotProfile | undefined }): JSX.Element {
   if (profile?.avatar) return <img className="mintbot-avatar" src={profile.avatar} alt="" />;
-  return <span className="mintbot-avatar mintbot-initial" aria-hidden="true">{Array.from(profile?.name ?? "MintBot")[0]}</span>;
+  return <span className="mintbot-avatar mint-live" aria-hidden="true"><MintAvatar size={32}/></span>;
 }
 
-export function MintBotLauncher({ sessionId }: { sessionId?: string }): JSX.Element {
+export function MintBotLauncher({ sessionId }: { sessionId?: string }): JSX.Element | null {
   useUiLocale();
   const api = window.electronAPI.mintBot;
   const [profile, setProfile] = useState<MintBotProfile>();
+  const [enabled,setEnabled]=useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const report = (error: unknown) => toast(appText(error instanceof Error ? error.message : String(error)));
 
   useEffect(() => {
     if (!api) return;
-    const refresh = () => { void api.profile().then(setProfile).catch(console.error); };
+    let revision=0;
+    const refresh = () => {
+      const token=++revision;
+      void Promise.all([api.availability(),api.profile()]).then(([state,profile])=>{
+        if(token===revision){setEnabled(state.enabled);setProfile(profile);if(!state.enabled)setSettingsOpen(false);}
+      }).catch(console.error);
+    };
     const off = api.onChange(refresh);
     refresh();
-    return off;
+    return () => { ++revision; off(); };
   }, [api]);
 
+  if (!enabled)return null;
   function openSettings(): void {
     setSettingsOpen(true);
   }
@@ -47,7 +56,7 @@ export function MintBotLauncher({ sessionId }: { sessionId?: string }): JSX.Elem
         <button
           type="button"
           className="mintbot-launcher"
-          title={uiText("ui.MintBot.open")}
+          aria-label={profile?.name ?? "MintBot"} title={profile?.name ?? "MintBot"}
           onClick={() => void api.open(sessionId).catch(report)}
           onContextMenu={event => { event.preventDefault(); openSettings(); }}
           onKeyDown={event => {
@@ -58,7 +67,6 @@ export function MintBotLauncher({ sessionId }: { sessionId?: string }): JSX.Elem
           }}
         >
           <Avatar profile={profile} />
-          <span>{profile?.name ?? "MintBot"}</span>
         </button>
       </div>
       {settingsOpen && <BotSettings profile={profile} onClose={() => setSettingsOpen(false)} />}
@@ -203,6 +211,7 @@ export function MintBotWindow(): JSX.Element {
   const api = window.electronAPI.mintBot;
   const [view, setView] = useState<MintBotView>();
   const [input, setInput] = useState("");
+  const lastActivity = useRef(0);
   const [sending, setSending] = useState(false);
   const [panel, setPanel] = useState<"settings" | "tasks">();
   const [menu, setMenu] = useState(false);
@@ -252,14 +261,14 @@ export function MintBotWindow(): JSX.Element {
     const attachmentIds = files.map(file => file.id);
     setError("");
     try {
-      const key = await requestKey(text, target?.projectId, target?.sessionId, files.map(file => file.fingerprint));
+      const key = await requestKey(text, (view?.generation ?? "") + "/" + (target?.projectId ?? ""), target?.sessionId, files.map(file => file.fingerprint));
       if (!retry.current) {
         try { retry.current = JSON.parse(localStorage.getItem(retryStorage) ?? "null") ?? undefined; }
         catch { /* Storage may be unavailable. The live window still retains its request ID. */ }
       }
       if (retry.current?.key !== key) retry.current = { key, id: crypto.randomUUID() };
       try { localStorage.setItem(retryStorage, JSON.stringify(retry.current)); } catch { /* use live retry identity */ }
-      const receipt = await api.send(text, retry.current.id, { projectId: target?.projectId ?? null, sessionId: target?.sessionId }, attachmentIds);
+      const receipt = await api.send(text, retry.current.id, { projectId: target?.projectId ?? null, sessionId: target?.sessionId }, attachmentIds, view && {generation:view.generation,sequence:view.sequence});
       if (receipt === "recorded") { setError(uiText("ui.MintBot.partialReceipt")); setPanel("tasks"); }
       setInput(current => current === input ? "" : current);
       attachmentRevision.current++;
@@ -350,7 +359,13 @@ export function MintBotWindow(): JSX.Element {
           <ChatTextarea
             rows={1} maxLength={24000} autoFocus value={input}
             placeholder={uiText("ui.MintBot.placeholder")} aria-label={uiText("ui.MintBot.placeholder")}
-            onChange={event => setInput(event.target.value)}
+            onChange={event => {
+              setInput(event.target.value);
+              if (Date.now()-lastActivity.current>1000) {
+                lastActivity.current=Date.now();
+                void api.activity().catch(console.error);
+              }
+            }}
             onKeyDown={event => {
               if (event.nativeEvent.isComposing || event.keyCode === 229) return;
               if (event.key === "Escape" && view?.turnId) {

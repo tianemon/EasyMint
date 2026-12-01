@@ -16,12 +16,13 @@ type Delivery = {
   text: string;
   order: number;
   publishedAt?: number;
+  publishedSeq?: number;
   handled?: "obsolete" | "covered";
   coveredBy?: string;
 };
 type DeliveryCoverage = { requestId?:string; refs: ReadonlyArray<{ runId: string; version: number }>; answer: string };
 type TaskRef = { id: string; runId: string; version: number };
-type Notice = { timestamp: number; id: string; refs: string[]; sources: TaskRef[]; text: string; withFiles?: boolean };
+export type MintBotNotice = { sequence:number; timestamp: number; id: string; refs: string[]; sources: TaskRef[]; text: string; withFiles?: boolean };
 type Wait = {
   when: "results" | "decision";
   refs: TaskRef[];
@@ -612,6 +613,8 @@ export class MintBotHandoff {
     const now = Date.now();
     let changed = false;
     let published = 0;
+    if (!pending.length) return 0;
+    let sequence = this.notices().at(-1)?.sequence ?? 0;
     for (const { row, item } of pending) {
       const owners = waits.filter(parent => parent.wait?.refs.some(ref => ref.runId === row.runId && ref.version === item.version)
         && ((item.kind === "decision" && parent.wait.when === "decision" && (parent.state === "waiting"
@@ -641,7 +644,7 @@ export class MintBotHandoff {
           item.handled = "covered";
           if (answered && hasFiles) item.coveredBy = covered?.requestId;
         }
-        else item.publishedAt = now;
+        else { item.publishedAt = now; item.publishedSeq = ++sequence; }
       }
       if (item.publishedAt === undefined) continue;
       published++;
@@ -662,22 +665,27 @@ export class MintBotHandoff {
     return result;
   }
 
-  notices(options?: { taskIds?: ReadonlySet<string>; limit?: number }): Notice[] {
+  notices(options?: { taskIds?: ReadonlySet<string>; limit?: number }): MintBotNotice[] {
     const all = this.rows().flatMap(row => {
       const sources = row.wait?.refs ?? [{ id: row.id, runId: row.runId, version: version(row) }];
-      if (options?.taskIds && !sources.some(s => options.taskIds!.has(s.id))) return [];
       const refs = sources.map(s => s.id);
-      const notices: (Notice & { order: number })[] = [];
-      if (row.publishedAt && row.result) notices.push({ timestamp: row.publishedAt, order: 0, id: row.id, refs, sources, text: row.result, withFiles:true });
+      const notices: (MintBotNotice & { order: number })[] = [];
+      if (row.publishedAt && row.result) notices.push({ sequence:0, timestamp: row.publishedAt, order: 0, id: row.id, refs, sources, text: row.result, withFiles:true });
       for (const item of row.deliveries ?? []) {
         if (item.publishedAt === undefined) continue;
         const id = row.wait ? row.id : JSON.stringify([row.id, row.runId, item.version, item.key]);
-        notices.push({ timestamp: item.publishedAt, order: item.order, id, refs,
+        notices.push({ sequence:item.publishedSeq ?? 0, timestamp: item.publishedAt, order: item.order, id, refs,
           sources: row.wait ? sources : [{ id: row.id, runId: row.runId, version: item.version }], text: item.text, withFiles:["final","parent","incomplete"].includes(item.kind) });
       }
       return notices;
-    }).sort((a, b) => a.timestamp - b.timestamp || a.order - b.order);
-    return options?.limit === undefined ? all : all.slice(Math.max(0, all.length - options.limit));
+    }).sort((a, b) => a.timestamp - b.timestamp || a.order - b.order || a.id.localeCompare(b.id));
+    // Pre-sequence deliveries retain their original order. Allocate their positions
+    // before filtering by task so a notice has the same reference in every view.
+    let legacy = 0;
+    for (const notice of all) if (!notice.sequence) notice.sequence = ++legacy;
+    all.sort((a,b) => a.sequence - b.sequence);
+    const visible = options?.taskIds ? all.filter(n => n.refs.some(id => options.taskIds!.has(id))) : all;
+    return options?.limit === undefined ? visible : visible.slice(Math.max(0, visible.length - options.limit));
   }
 }
 

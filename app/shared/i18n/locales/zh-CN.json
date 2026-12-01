@@ -1,4 +1,10 @@
 {
+  "mintbot.clearHistory": "清空 MintBot 历史对话",
+  "mintbot.disableTitle": "停用 MintBot",
+  "mintbot.clearDetail": "清空会移除 Bot 主聊天及摘要。项目会话、执行证据、已保存文件和全局记忆会保留。",
+  "mintbot.pauseDetail": "停用后入口会隐藏，新工作暂停，已经执行的操作保留回执。",
+  "mintbot.keepHistory": "停用并保留历史",
+  "mintbot.disableClear": "停用并清空历史",
   "window.minimize": "最小化",
   "window.maximize": "最大化",
   "window.restore": "还原窗口",

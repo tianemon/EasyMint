@@ -1,3 +1,4 @@
+import {MintBotControls} from "./MintBotControls";
 import { useState } from "react";
 import { CollaborationSettings, MainChatSettings, type RoleFooterSlots } from "./ConversationSettings";
 import { uiText, useUiLocale } from "../../lib/i18n";
@@ -20,7 +21,7 @@ export function AgentTab({onSavingChange, roleFooter}:{onSavingChange?:(saving:b
           </button>)}
         </div>
       </div>
-      {tab === "main" ? <MainChatSettings onSavingChange={savingChanged} roleFooter={roleFooter} /> : <CollaborationSettings />}
+      {tab === "main" ? <><MainChatSettings onSavingChange={savingChanged} roleFooter={roleFooter} /><MintBotControls /></> : <CollaborationSettings />}
     </div>
   );
 }

@@ -750,7 +750,7 @@ it("keeps a live investigation running through quoted stop instructions and an e
   } finally { release(); }
 });
 
-it("carries prior public deliveries into a greeting as references while keeping their full text available", async () => {
+it("carries the published report into the next model request without publishing a second chat message", async () => {
   const {MintBotHandoff} = await import("./mintbot-handoff");
   const ledger = new MintBotHandoff(taskFile(),()=>{});
   const id=randomUUID(), body="上次的授权测试尚未实测";
@@ -764,7 +764,7 @@ it("carries prior public deliveries into a greeting as references while keeping 
   await call("send",{text:"中午好"});
   await vi.waitFor(()=>expect(notes.length).toBe(1));
   expect(notes[0]).toContain("noticeId");
-  expect(notes[0]).not.toContain(body);
+  expect(notes[0]).toContain(body);
   expect(ledger.notices()[0].text).toBe(body);
 });
 

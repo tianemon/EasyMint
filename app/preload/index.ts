@@ -15,6 +15,9 @@ interface MobileWebStatusShape {
 }
 
 const mintBot: MintBotApi = {
+  availability:()=>ipcRenderer.invoke("mintbot:availability"),
+  configure:change=>ipcRenderer.invoke("mintbot:configure",change),
+  activity:()=>ipcRenderer.invoke("mintbot:activity"),
   profile: () => ipcRenderer.invoke("mintbot:profile"),
   saveProfile: (name, preferences) => ipcRenderer.invoke("mintbot:save-profile", { name, preferences }),
   chooseAvatar: () => ipcRenderer.invoke("mintbot:choose-avatar"),
@@ -24,7 +27,7 @@ const mintBot: MintBotApi = {
   models: () => ipcRenderer.invoke("mintbot:models"),
   pickAttachments: () => ipcRenderer.invoke("mintbot:pick-attachments"),
   removeAttachment: id => ipcRenderer.invoke("mintbot:remove-attachment", id),
-  send: (text, requestId, source, attachmentIds) => ipcRenderer.invoke("mintbot:send", { text, requestId, source, attachmentIds }),
+  send: (text, requestId, source, attachmentIds,boundary) => ipcRenderer.invoke("mintbot:send", { text, requestId, source, attachmentIds,boundary }),
   stopReply: turnId => ipcRenderer.invoke("mintbot:stop-reply", turnId),
   openDelivery: id => ipcRenderer.invoke("mintbot:open-delivery",id),
   refreshTasks: () => ipcRenderer.invoke("mintbot:refresh-tasks"),
@@ -713,11 +716,11 @@ const desktopApi = {
     return () => ipcRenderer.removeListener("device:firewall-hint", h);
   },
 };
-const launcher = { profile: mintBot.profile, open: mintBot.open, saveProfile: mintBot.saveProfile,
+const launcher = { availability:mintBot.availability,configure:mintBot.configure,profile: mintBot.profile, open: mintBot.open, saveProfile: mintBot.saveProfile,
   chooseAvatar: mintBot.chooseAvatar, resetAvatar: mintBot.resetAvatar, onChange: mintBot.onChange };
 const inBotWindow = process.argv.includes("--em-mintbot-window");
 contextBridge.exposeInMainWorld("electronAPI", inBotWindow ? {
-  mintBot, platform: process.platform,
+  mintBot: {...mintBot,configure:undefined}, platform: process.platform,
   win: { minimize: desktopApi.win.minimize, maximize: desktopApi.win.maximize, close: desktopApi.win.close,
     isMaximized: desktopApi.win.isMaximized, onMaximizedChanged: desktopApi.win.onMaximizedChanged },
   settings: { getUiLanguage: desktopApi.settings.getUiLanguage, onUiLanguageChanged: desktopApi.settings.onUiLanguageChanged },

@@ -25,7 +25,9 @@ export interface MintBotSource {
   sessionId?: string;
 }
 
-export interface MintBotView {
+export interface MintBotAvailability {enabled:boolean;generation:string;revision:number}
+export interface MintBotBoundary {generation:string;sequence:number}
+export interface MintBotView extends MintBotBoundary {
   profile: MintBotProfile;
   target: { projectId: string; project: string; session: string | null; sessionId?: string } | null;
   messages: MintBotMessage[];
@@ -39,6 +41,9 @@ export interface MintBotView {
 }
 
 export interface MintBotApi {
+  availability():Promise<MintBotAvailability>;
+  configure(change:MintBotAvailability & {clear:boolean}):Promise<void>;
+  activity():Promise<void>;
   profile(): Promise<MintBotProfile>;
   saveProfile(name: string, preferences?: { chatThinking?: MintBotChatThinking; model?: MintBotProfile["model"] | null }): Promise<MintBotProfile>;
   chooseAvatar(): Promise<MintBotProfile>;
@@ -48,7 +53,7 @@ export interface MintBotApi {
   models(): Promise<MintBotModel[]>;
   pickAttachments(): Promise<MintBotAttachment[]>;
   removeAttachment(id: string): Promise<void>;
-  send(text: string, requestId?: string, source?: MintBotSource, attachmentIds?: string[]): Promise<"accepted" | "recorded">;
+  send(text: string, requestId?: string, source?: MintBotSource, attachmentIds?: string[],boundary?:MintBotBoundary): Promise<"accepted" | "recorded">;
   stopReply(turnId: string): Promise<void>;
   refreshTasks(): Promise<void>;
   openDelivery(id: string): Promise<void>;

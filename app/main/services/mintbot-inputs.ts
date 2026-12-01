@@ -9,6 +9,7 @@ type Attachment = Awaited<ReturnType<typeof readMintBotAttachment>>;
 export interface AcceptedInput {
   id: string;
   text: string;
+  cutoff?: number;
   source?: MintBotSource;
   files: Attachment[];
 }
@@ -19,7 +20,7 @@ type InputState = "queued" | "running" | "done" | "failed" | "interrupted" | "st
 export class MintBotInputs {
   private readonly file: string;
 
-  constructor(private directory: string) {
+  constructor(private directory: string, readonly generation = "initial") {
     this.file = path.join(directory, "inputs.sqlite");
   }
 
@@ -29,13 +30,16 @@ export class MintBotInputs {
     try {
       db.exec(`CREATE TABLE IF NOT EXISTS inputs (
         id TEXT PRIMARY KEY, text TEXT NOT NULL, source TEXT, files TEXT, names TEXT,
-        timestamp INTEGER NOT NULL, state TEXT NOT NULL, issue TEXT
+        timestamp INTEGER NOT NULL, state TEXT NOT NULL, issue TEXT, generation TEXT NOT NULL DEFAULT 'initial', cutoff INTEGER
       );
       CREATE INDEX IF NOT EXISTS inputs_state ON inputs(state);
       CREATE TABLE IF NOT EXISTS file_receipts (
         id TEXT PRIMARY KEY, owner TEXT NOT NULL, version INTEGER NOT NULL, path TEXT NOT NULL, digest TEXT NOT NULL,
         identity TEXT, UNIQUE(owner, version, path, digest)
       )`);
+      const columns = db.prepare("PRAGMA table_info(inputs)").all();
+      if (!columns.some(c => c.name === "generation")) db.exec("ALTER TABLE inputs ADD COLUMN generation TEXT NOT NULL DEFAULT 'initial'");
+      if (!columns.some(c => c.name === "cutoff")) db.exec("ALTER TABLE inputs ADD COLUMN cutoff INTEGER");
       return action(db);
     } finally { db.close(); }
   }
@@ -91,8 +95,8 @@ export class MintBotInputs {
   deliveredFile(id: string) {
     if (!existsSync(this.file)) return;
     return this.use(db => {
-      const row = db.prepare("SELECT path,identity FROM file_receipts WHERE id=? AND identity IS NOT NULL").get(id);
-      if (row) return {path:String(row.path),identity:String(row.identity)};
+      const row = db.prepare("SELECT path,identity,owner FROM file_receipts WHERE id=? AND identity IS NOT NULL").get(id);
+      if (row) return {path:String(row.path),identity:String(row.identity),owner:String(row.owner)};
     });
   }
 
@@ -100,21 +104,30 @@ export class MintBotInputs {
     return existsSync(this.file) && this.use(db => !!db.prepare("SELECT 1 FROM inputs WHERE id = ?").get(id));
   }
 
+  current(id:string) {
+    return existsSync(this.file) && this.use(db => !!db.prepare("SELECT 1 FROM inputs WHERE id=? AND generation=? AND state!='cleared'").get(id,this.generation));
+  }
+
+  pending() {
+    const {accepted,finished}=this.frontier();
+    return accepted>finished;
+  }
+
   accept(input: AcceptedInput): void {
     this.use(db => db.prepare(
-      "INSERT INTO inputs (id, text, source, files, names, timestamp, state) VALUES (?, ?, ?, ?, ?, ?, 'queued')"
+      "INSERT INTO inputs (id, text, source, files, names, timestamp, generation, cutoff, state) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'queued')"
     ).run(input.id, input.text, JSON.stringify(input.source ?? null), JSON.stringify(input.files),
-      input.files.map(f => f.name).join("、") || null, Date.now()));
+      input.files.map(f => f.name).join("、") || null, Date.now(), this.generation, input.cutoff ?? null));
   }
 
   claimNext(): (AcceptedInput & { receivedAt: number }) | undefined {
     if (!existsSync(this.file)) return;
     return this.use(db => {
       const row = db.prepare(`UPDATE inputs SET state = 'running' WHERE rowid = (
-        SELECT rowid FROM inputs WHERE state = 'queued' ORDER BY rowid LIMIT 1
-      ) RETURNING id, text, source, files, timestamp`).get();
+        SELECT rowid FROM inputs WHERE generation=? AND state = 'queued' ORDER BY rowid LIMIT 1
+      ) RETURNING id, text, source, files, timestamp, cutoff`).get(this.generation);
       if (row) return {
-        id: String(row.id), text: String(row.text), receivedAt: Number(row.timestamp),
+        id: String(row.id), text: String(row.text), cutoff:row.cutoff == null ? undefined : Number(row.cutoff), receivedAt: Number(row.timestamp),
         source: JSON.parse(String(row.source)) ?? undefined, files: JSON.parse(String(row.files)),
       };
     });
@@ -131,24 +144,33 @@ export class MintBotInputs {
     if (!existsSync(this.file)) return { accepted: 0, finished: 0 };
     return this.use(db => {
       const row = db.prepare(`SELECT
-        (SELECT MAX(rowid) FROM inputs) AS last,
-        (SELECT MIN(rowid) FROM inputs WHERE state IN ('queued', 'running')) AS pending`).get()!;
+        (SELECT MAX(rowid) FROM inputs WHERE generation=?) AS last,
+        (SELECT MIN(rowid) FROM inputs WHERE generation=? AND state IN ('queued', 'running')) AS pending`).get(this.generation,this.generation)!;
       const accepted = Number(row.last ?? 0);
       return { accepted, finished: row.pending == null ? accepted : Number(row.pending) - 1 };
     });
   }
 
-  running(): string[] {
-    if (!existsSync(this.file)) return [];
-    return this.use(db => db.prepare("SELECT id FROM inputs WHERE state = 'running'").all().map(r => String(r.id)));
+  clearHistory() {
+    if (!existsSync(this.file)) return;
+    this.use(db => {
+      db.exec("PRAGMA secure_delete=ON");
+      db.prepare("UPDATE inputs SET text='',files=NULL,names=NULL,source=NULL,issue=NULL,state='cleared' WHERE generation=?").run(this.generation);
+    });
   }
 
-  history(limit: number): (MintBotMessage & { timestamp: number })[] {
+  running(): string[] {
     if (!existsSync(this.file)) return [];
-    return this.use(db => db.prepare("SELECT id, text, names, timestamp, issue FROM inputs ORDER BY rowid DESC LIMIT ?")
-      .all(limit).reverse().map(row => ({
-        requestId: String(row.id), role: "user", text: String(row.text), attachments: row.names ? String(row.names) : undefined,
-        timestamp: Number(row.timestamp), issue: row.issue ? String(row.issue) : undefined,
+    return this.use(db => db.prepare("SELECT id FROM inputs WHERE generation=? AND state = 'running'").all(this.generation).map(r => String(r.id)));
+  }
+
+  history(limit:number, through?:string): (MintBotMessage & {timestamp:number;cutoff?:number})[] {
+    if (!existsSync(this.file))return [];
+    const boundary=through ? " AND rowid <= (SELECT rowid FROM inputs WHERE id=? AND generation=?)" : "";
+    return this.use(db=>db.prepare("SELECT id,text,names,timestamp,issue,cutoff FROM inputs WHERE generation=?" + boundary + " ORDER BY rowid DESC LIMIT ?")
+      .all(this.generation,...(through?[through,this.generation]:[]),limit).reverse().map(row=>({
+        requestId:String(row.id),role:"user",text:String(row.text),attachments:row.names?String(row.names):undefined,
+        cutoff:row.cutoff==null?undefined:Number(row.cutoff),timestamp:Number(row.timestamp),issue:row.issue?String(row.issue):undefined,
       })));
   }
 }

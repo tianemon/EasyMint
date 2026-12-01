@@ -1,4 +1,10 @@
 {
+  "mintbot.clearHistory": "Clear MintBot chat history",
+  "mintbot.disableTitle": "Disable MintBot",
+  "mintbot.clearDetail": "Clearing removes the Bot chat and its summaries. Project chats, execution records, saved files, and global memory are kept.",
+  "mintbot.pauseDetail": "Disabling hides the launcher and pauses new work. Completed operations keep their receipts.",
+  "mintbot.keepHistory": "Disable and keep history",
+  "mintbot.disableClear": "Disable and clear history",
   "window.minimize": "Minimize",
   "window.maximize": "Maximize",
   "window.restore": "Restore window",
