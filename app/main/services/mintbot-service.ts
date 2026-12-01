@@ -26,7 +26,7 @@ import { registerBotHost, type BotHost } from "./mintbot-lifecycle";
 import { botDirectory } from "./mintbot-generation";
 import { deliveredContext, indexDeliveryEvidence, limitDeliveryProjection } from "./mintbot-delivery-context";
 import { MintBotTimeline, acceptanceMessage } from "./mintbot-timeline";
-import { permitsProjectExecution, requestsContinuation } from "./mintbot-tasks";
+import { authorizesTaskAmendment, isDirectTaskQuote, permitsProjectExecution, requestsContinuation } from "./mintbot-tasks";
 import { MintBotInputs, type AcceptedInput } from "./mintbot-inputs";
 import { bindWorkProject, openProjectWorker, planProjectVerification, refersToProjectFiles, refersToProjectWrite, refersToPreviousWork, sameWorkDirectory, workMode } from "./mintbot-project-work";
 import { attachProjectTurn, ownedConversation, trackedConversation, projectOutcome, type ProjectTurnControl } from "./mintbot-task-chat";
@@ -1140,14 +1140,21 @@ function createBotRuntime(host:BotHost, store:Store, coordinator:SessionCoordina
     async function appendTask(input: z.infer<typeof updateSchema> & {kind:"note"|"scope";text:string}) {
       signal.throwIfAborted();
       if (independentResearch(text)) throw new Error("独立验证需要新的调查会话。");
+      const authorize = () => {
+        if (!authorizesTaskAmendment(text,input.text,input.kind,input.disableWeb)) {
+          throw new Error("任务追加须来自用户本轮直接提出的补充或改口。");
+        }
+      };
       const task = latest(input.taskId);
       if (task?.kind === "session") {
         if (task.revision !== input.execution) throw new Error("任务执行版次已变化。");
         const control = await projectControl(task, origin);
         signal.throwIfAborted();
-        if (!control.live() || !text.includes(input.text)) throw new Error("普通会话的引导须来自本轮用户原话。");
+        if (!control.live()) throw new Error("原执行已经结束。");
         if (input.disableWeb || input.requiredQuote || input.reportPath) throw new Error("普通会话仅支持本轮文本引导。");
         if (input.kind === "scope" && input.scopeVersion === undefined) throw new Error("修改范围需要当前范围版本。");
+        if (input.scopeVersion !== undefined && ledger.scope(task.runId).version !== input.scopeVersion) throw new Error("范围已变化，请核对后再追加。");
+        authorize();
         const key = requestId + "/" + createHash("sha256").update(JSON.stringify(input)).digest("hex");
         return toolResult(ledger.append(task.id,task.revision,key,input.text,input.kind,false,undefined,input.scopeVersion));
       }
@@ -1166,6 +1173,7 @@ function createBotRuntime(host:BotHost, store:Store, coordinator:SessionCoordina
         // The correction was accepted before publication. Bind it to a new
         // revision of this same finished read-only task, invalidating its old delivery.
         if (task.kind === "research" && input.kind === "scope" && ledger.hasUnpublishedFinal(task.runId)) {
+          authorize();
           const receipt = await reviseResearch(task.id, task.runId, input.text, signal, requestId, false, researchProject,
             { publicOnly: !!input.publicOnly && !hasProjectMaterial, disableWeb: !!input.disableWeb, isolated: crossProjectHistory, hasProjectMaterial, requiresReport, reportPath:input.reportPath }, userDay);
           return toolResult({ ...receipt, status: "revised" });
@@ -1174,6 +1182,7 @@ function createBotRuntime(host:BotHost, store:Store, coordinator:SessionCoordina
           nextAction: task.kind === "work" ? "本轮已结束，只有用户明确要求续做时才用 dispatch_agent 和原 reuseTaskId 启动新一轮。" : "本次追加尚未执行。用户若在追问或要求原调查再核对，立即调用 dispatch_agent，传 reuseTaskId、这次的任务说明和资料范围。只问已有结果时可以读取原答复。",
           reuseTaskId: task.id });
       }
+      authorize();
       const mode = projectModes.get(task.runId)?.() ?? (task.workspace?.permissionSessionId
         ? workMode(store, task.workspace.permissionSessionId) : task.workspace?.permissionMode);
       if (task.kind === "work" && input.disableWeb && task.preparedRole?.profile !== "project-read" && !task.preparedRole?.readOnly && task.workspace?.permissionMode !== "readonly" && mode !== "readonly") {
@@ -1207,7 +1216,7 @@ function createBotRuntime(host:BotHost, store:Store, coordinator:SessionCoordina
     }));
     customTools.push(defineTool({
       name: "update_task", label: "更新后台任务",
-      description: "note 补资料，scope 改当前范围并传 scopeVersion。stop 停止，mute 暂缓回报，unmute 恢复回报。用户直接要求原任务结束后续做时用 continue，传原执行、scopeVersion 和用户本轮原话。",
+      description: "note 补资料，scope 改当前范围并传 scopeVersion，text 使用用户本轮直接提出的原话。stop 停止，mute 暂缓回报，unmute 恢复回报。用户直接要求原任务结束后续做时用 continue，传原执行、scopeVersion 和用户本轮原话。",
       parameters: {type:"object", additionalProperties:false, properties:{
         action:{type:"string",enum:["note","scope","continue","stop","mute","unmute"]},taskId:{type:"string"},execution:{type:"integer"},
         text:{type:"string"},scopeVersion:{type:"integer"},reportPath:{type:"string"},publicOnly:{type:"boolean"},disableWeb:{type:"boolean"},requiredQuote:{type:"string"},
@@ -1216,7 +1225,7 @@ function createBotRuntime(host:BotHost, store:Store, coordinator:SessionCoordina
         const input = updateSchema.parse(raw);
         if (input.action === "continue") {
           const task = latest(input.taskId);
-          if (!task || task.revision !== input.execution || input.scopeVersion === undefined || !input.text || !unquotedUserText(text).includes(input.text)) {
+          if (!task || task.revision !== input.execution || input.scopeVersion === undefined || !input.text || !isDirectTaskQuote(text,input.text)) {
             throw new Error("续做须核对原执行和范围版本，并传入本轮用户直接提出的后续要求。");
           }
           if (!requestsContinuation(text)) throw new Error("本轮没有要求续做原任务。");

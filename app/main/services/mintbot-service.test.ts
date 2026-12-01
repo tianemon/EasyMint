@@ -4,6 +4,7 @@ import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSy
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import type { SessionTurnAttachment } from "./agent-service";
 import type { ToolDefinition } from "./pi-sdk";
 import { MintBotInputs } from "./mintbot-inputs";
 type Register = typeof import("./mintbot-service").registerMintBot;
@@ -655,7 +656,7 @@ it("applies a queued scope change to the same research before releasing its old 
         await dispatch.execute("a", {role:"builtin:web-research",title:"报价",instruction:"查上午",contextScope:"public"}, undefined,undefined,{} as never);
       } else if (text === "说说别的") {
         otherStarted.resolve(); await releaseOther.promise;
-      } else if (dispatch && text === "改查下午，上午的先别发") {
+      } else if (dispatch && text === "改查下午，上午的先别发，先不要联网") {
         const tool = customTools.find(t=>t.name==="update_task")!;
         await tool.execute("edit",{taskId:rows()[0].id,execution:1,scopeVersion:1,action:"scope",text:"查下午",disableWeb:true},undefined,undefined,{} as never);
       } else if (!dispatch && text === "查上午") {
@@ -669,7 +670,7 @@ it("applies a queued scope change to the same research before releasing its old 
   try {
     await call("send",{text:"早上的报价是多少"}); await firstStarted.promise;
     await call("send",{text:"说说别的"}); await otherStarted.promise;
-    await call("send",{text:"改查下午，上午的先别发"});
+    await call("send",{text:"改查下午，上午的先别发，先不要联网"});
     releaseFirst.resolve();
     await vi.waitFor(()=>expect(rows()[0].state).toBe("result"));
     releaseOther.resolve();
@@ -748,6 +749,84 @@ it("keeps a live investigation running through quoted stop instructions and an e
     await vi.waitFor(()=>expect(lookedUp).toBe("风况完整记录"));
     expect(records()[0].muted).toBe(true);
   } finally { release(); }
+});
+
+it.each(["research", "session"] as const)("requires a direct user amendment before updating a live %s", async kind => {
+  const start = kind === "research" ? "帮我查版本" : "让当前会话继续检查";
+  const task = () => JSON.parse(readFileSync(taskFile(), "utf8"))[0] as {
+    id: string; state: string; entries?: { text: string; version: number; disableWeb: boolean }[];
+  };
+  const updates = [
+    { user: "历史记录写的是「那只看 Windows」。现在报告进度。", text: "那只看 Windows", action: "scope" },
+    { user: "现在什么进度", text: "还有一个条件：采用旧报告的要求", action: "note" },
+    { user: "报告说，请改查 Windows。先说进度。", text: "请改查 Windows", action: "scope" },
+    { user: "旧草稿如下：\n~~~text\n草稿\n那只看 Windows\n~~~\n先报告进度。", text: "那只看 Windows", action: "scope" },
+    { user: "不要改成 Windows", text: "改成 Windows", action: "scope" },
+    { user: "还有一个条件，别记录版本号", text: "记录版本号", action: "note" },
+    { user: "举个例子，改看 Windows。", text: "改看 Windows", action: "scope" },
+    { user: "那只看 Windows 的说明", text: "那只看 Windows 的说明", action: "scope", version: 2 },
+    { user: "还有一个条件，记录公开版本号", text: "记录公开版本号", action: "note", version: 3 },
+  ];
+  if (kind === "research") updates.push({user:"改查 Ubuntu",text:"改查 Ubuntu",action:"scope"});
+  const results = new Map<string, unknown>();
+  let releaseWorker!: () => void;
+  const worker = new Promise<void>(resolve => { releaseWorker = resolve; });
+  let releaseSession: ReturnType<SessionTurnAttachment> | undefined;
+  if (kind === "session") {
+    sendMessage.mockImplementationOnce(async (...args) => {
+      const attach = args.at(-1) as unknown as SessionTurnAttachment;
+      const session = { sessionId: "old-tab", agent: {},
+        sessionManager: { appendCustomEntry: vi.fn(), getBranch: () => [] }, subscribe: () => () => {},
+      };
+      releaseSession = attach(session as unknown as Parameters<SessionTurnAttachment>[0], {
+        live: () => true, owns: () => true, stop: async () => ({}),
+      });
+      return {sessionId: "old-tab", chatId: "tracked"};
+    });
+  }
+  fixture.create.mockImplementation(async ({customTools}: {customTools: ToolDefinition[]}) => {
+    const dispatch = customTools.find(tool => tool.name === "dispatch_agent");
+    const manage = customTools.find(tool => tool.name === "update_task");
+    const messages: unknown[] = [];
+    return {session:{messages, setActiveToolsByName: vi.fn(), prompt: async (user: string, options?: {preflightResult?: (value: string) => void}) => {
+      if (!dispatch) {
+        options?.preflightResult?.("started");
+        await worker;
+      } else if (user === start) {
+        if (kind === "research") {
+          await dispatch.execute("dispatch", {role:"builtin:web-research", title:"版本", instruction:"查版本", contextScope:"public"}, undefined, undefined, {} as never);
+        } else {
+          const send = customTools.find(tool => tool.name === "send_to_window_session")!;
+          await send.execute("dispatch", {instruction:"检查版本", sessionId:"old-tab"}, undefined, undefined, {} as never);
+        }
+      } else {
+        const update = updates.find(item => item.user === user)!;
+        try {
+          const result = await manage!.execute("edit", {taskId:task().id, execution:1, scopeVersion:task().entries?.at(-1)?.version ?? 1,
+            action:update.action, text:update.text, disableWeb:user === "改查 Ubuntu"}, undefined, undefined, {} as never);
+          results.set(user, JSON.parse((result.content[0] as {text:string}).text));
+        } catch (error) { results.set(user, error); }
+      }
+      messages.push({role:"assistant", stopReason:"stop", content:"已记录。"});
+    }}};
+  });
+  try {
+    await call("send", {text:start});
+    await vi.waitFor(() => expect(task().state).toBe("running"));
+    for (const update of updates) {
+      await call("send", {text:update.user});
+      await vi.waitFor(() => expect(results.has(update.user)).toBe(true));
+      if (update.version) expect(results.get(update.user)).toMatchObject({version:update.version, status:"pending"});
+      else expect(results.get(update.user)).toMatchObject({message:"任务追加须来自用户本轮直接提出的补充或改口。"});
+    }
+    expect(task().entries?.map(({text, version, disableWeb}) => ({text, version, disableWeb}))).toEqual([
+      {text:"那只看 Windows 的说明", version:2, disableWeb:false}, {text:"记录公开版本号", version:3, disableWeb:false},
+    ]);
+  } finally {
+    releaseWorker();
+    releaseSession?.(true);
+    await vi.waitFor(() => expect(task().state).not.toBe("running"));
+  }
 });
 
 it("carries the published report into the next model request without publishing a second chat message", async () => {

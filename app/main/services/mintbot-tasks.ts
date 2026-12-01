@@ -23,6 +23,66 @@ export function unquotedUserText(text: string) {
   return text.replace(/“[^”]*”|‘[^’]*’|「[^」]*」|『[^』]*』|《[^》]*》|"[^"]*"|(?<![a-z])'[^'\n]+'(?![a-z])/giu, quoted => " ".repeat(quoted.length));
 }
 
+const taskClause = /[^，,。；;！？!?\n]+/gu;
+const referenceTaskText = /^\s*(?:举个?例|例如|示例|假设|for example|(?:(?:这份|该|原来|之前|上次|刚才)(?:的)?\s*)?(?:(?:网页|文档|报告|记录)(?:上|里|中)?|(?:同事|客户|别人|有人|对方|他|她|你|助手)(?:之前|刚才|曾经)?|(?:the )?(?:report|document)|he\b|she\b|they\b)\s*(?:说|写道|写着|要求|建议|提到|\b(?:said|wrote|asked|suggested)\b))/iu;
+const taskConstraint = /不要|别|勿|不许|不用|无需|不需要|禁止|不能|没有(?:要求|让)|除非|\b(?:don.t|do not|unless)\b/iu;
+
+function directTaskText(text: string) {
+  const hide = (value: string) => " ".repeat(value.length);
+  const prose = text.replace(/(`{3,}|~{3,})[\s\S]*?(?:\1|$)/gu, hide)
+    .replace(/^[ \t]*(?:>|(?:用户|助手|Bot|User|Assistant)[：:])[^\n]*/gimu, hide);
+  return unquotedUserText(prose).replace(/`[^`\n]*`/gu, hide)
+    .replace(/[^。；;！？!?\n]+/gu, sentence => {
+      const report = [...sentence.matchAll(taskClause)].find(clause => referenceTaskText.test(clause[0]));
+      return report ? sentence.slice(0, report.index) + hide(sentence.slice(report.index)) : sentence;
+    })
+    .split(/(?:仅供参考|仅作参考|只供参考|for reference only)\s*[:：\n]/iu)[0];
+}
+
+function directQuoteOffsets(user: string, quote: string, direct: string) {
+  const projected = directTaskText(quote);
+  const offsets: number[] = [];
+  if (!projected.trim()) return offsets;
+  for (let at = user.indexOf(quote); at >= 0; at = user.indexOf(quote, at + quote.length)) {
+    if (direct.slice(at, at + quote.length) === projected) offsets.push(at);
+  }
+  return offsets;
+}
+
+export function isDirectTaskQuote(user: string, quote: string) {
+  return directQuoteOffsets(user, quote, directTaskText(user)).length > 0;
+}
+
+const taskNote = /补充|补(?:一下|份|个)?资料|追加|加上|加(?:个|一个)(?:条件|要求|约束)|另(?:外)?(?:还有|补充)|还有(?:一个|一条|一点|个|条|点)|another condition|one more|also add|additional requirement/iu;
+const taskScope = /改(?:查|看|测|为|成|用|口|范围)|换(?:成|查|看)|更改|调整范围|缩小范围|扩大范围|变更范围|(?:只|仅)(?:看|查|检查|核对|测|验证|用|保留|处理|对比|分析|关注|跑|做)|instead|change.{0,12}(?:scope|to)|only (?:check|read|test|use|review)/iu;
+const noWeb = /(?:不要|禁止|不能|不允许|不用|无需|别|不)(?:再)?(?:联网|上网|用网|用网页)|(?:只|仅)(?:用|使用)(?:已有|给定|交接|本地|本机)(?:材料|资料|文件)|(?:改成|改为|请|只|仅)\s*离线|\b(?:run offline|go offline|do not use the web|do not go online)\b/iu;
+const noteIntroduction = /^\s*(?:(?:请|我来|我再|先|另外)\s*)?(?:还有(?:个|一个|一条|一点)(?:条件|要求|约束|补充)|(?:补充|追加)(?:一下|几点|说明)?|another condition|one more)\s*[:：]?\s*$/iu;
+
+export function authorizesTaskAmendment(user: string, amendment: string, kind: "note" | "scope", disableWeb = false) {
+  const direct = directTaskText(user);
+  const clauses = [...direct.matchAll(taskClause)];
+  const cue = kind === "note" ? taskNote : taskScope;
+  const spoken = (clause: string, pattern: RegExp) => {
+    const instruction = pattern.exec(clause);
+    const prefix = instruction ? clause.slice(0,instruction.index) : "";
+    return !!instruction &&
+      !taskConstraint.test(prefix) &&
+      !/(?:举例|例如|示例|假设|先讨论|是否|要不要|怎么|如何|不想|\b(?:how|what|whether)\b)/iu.test(prefix) &&
+      !/(?:吗|么|可不可以|行不行|能不能)\s*$/u.test(clause);
+  };
+  if (disableWeb && !clauses.some(clause => spoken(clause[0], noWeb))) return false;
+  return directQuoteOffsets(user, amendment, direct).some(offset => {
+    const index = clauses.findIndex(clause => clause.index <= offset && offset < clause.index + clause[0].length);
+    if (index < 0) return false;
+    const clause = clauses[index];
+    if (taskConstraint.test(direct.slice(clause.index, offset))) return false;
+    if (spoken(clause[0], cue) || kind === "scope" && spoken(clause[0], noWeb)) return true;
+    const previous = clauses[index - 1];
+    return kind === "note" && !!previous && noteIntroduction.test(previous[0]) &&
+      /^[，,\s]*$/u.test(direct.slice(previous.index + previous[0].length,clause.index));
+  });
+}
+
 /** Only direct instructions in this input can expand a lookup into mutating project work. */
 export function permitsProjectExecution(text:string) {
   const direct = unquotedUserText(text.replace(/(`{3,}|~{3,})[\s\S]*?(?:\1|$)/gu," ").replace(/^\s*(?:>|(?:Bot|Assistant|助手)[：:]).*$/gimu," "));
