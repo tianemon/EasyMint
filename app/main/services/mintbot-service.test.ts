@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { EventEmitter } from "node:events";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
@@ -10,6 +10,7 @@ type Register = typeof import("./mintbot-service").registerMintBot;
 
 const fixture = {
   directory: "",
+  extraProjects: [] as {id:string;name:string;path:string;exists:boolean}[],
   handlers: new Map<string, (event: { sender: { id: number } }, input?: unknown) => Promise<unknown>>(),
   create: vi.fn(),
   history: vi.fn(),
@@ -78,6 +79,7 @@ const busy = vi.fn(() => ({ busy: false }));
 const taskFile = () => path.join(fixture.directory, "mintbot", "tasks.json");
 
 beforeEach(async () => {
+  fixture.extraProjects = [];
   fixture.directory = mkdtempSync(path.join(tmpdir(), "mintbot-test-"));
   mkdirSync(path.dirname(taskFile()));
   fixture.create.mockReset();
@@ -98,7 +100,7 @@ async function startHost() {
     project: { id: "project-a", path: "/project-a", name: "Project A" }, session: { title: "Test chat" },
   });
   registerMintBot({ getSettings: () => ({ chatThinkingLevel: fixture.globalThinking }), getProjects: () => [] } as unknown as Parameters<Register>[0], { requireSession, getOpenProject: () => project, listProjectSessions: async () => [] } as unknown as Parameters<Register>[1],
-    { list: () => [{...project,exists:true}], get: () => ({...project,exists:true}) } as unknown as Parameters<Register>[2],
+    { list: () => [{...project,exists:true},...fixture.extraProjects], get: (id:string) => fixture.extraProjects.find(p=>p.id===id) ?? ({...project,exists:true}) } as unknown as Parameters<Register>[2],
     { sendMessage, getBusyState: busy, findActiveChat: () => ({ session: { sessionId: "another-sdk-session" } }) } as unknown as Parameters<Register>[3], "http://test", "/preload");
   await call("open", "old-tab", { id: 1, owner });
 }
@@ -945,4 +947,42 @@ it("recovers a pre-template continuation with its original web-only ceiling", as
   await vi.waitFor(()=>expect(tools).toEqual(["report_to_parent"]));
   const stored=JSON.parse(readFileSync(taskFile(),"utf8")).find((r:{runId:string})=>r.runId===next);
   expect(stored.preparedRole).toMatchObject({profile:"web-research",disableWeb:true});
+});
+
+it("delivers a local project report to the original Bot chat using the research role's actual file tools", async () => {
+  const directory = mkdtempSync(path.join(tmpdir(),"em-bound-research-"));
+  fixture.extraProjects.push({id:"bound-project",name:"蓝杉",path:directory,exists:true});
+  writeFileSync(path.join(directory,"source.txt"),"only-in-the-bound-project");
+  const text = "在蓝杉项目里核对本机资料，保存到 report.md，做完再告诉我。";
+  try {
+    fixture.create.mockImplementation(async ({customTools}:{customTools:ToolDefinition[]}) => {
+      const tools = new Map(customTools.map(tool=>[tool.name,tool]));
+      const messages:unknown[] = [];
+      return {session:{messages,prompt:async () => {
+        const dispatch=tools.get("dispatch_agent");
+        if (dispatch) {
+          const args={role:"builtin:web-research",title:"核对资料",instruction:"核对文件并留档",reportPath:"report.md",replyOnAccept:""};
+          messages.push({role:"assistant",content:[{type:"toolCall",id:"job",name:dispatch.name,arguments:args}]});
+          const result=await dispatch.execute("job",args,undefined,undefined,{} as never);
+          messages.push({role:"toolResult",toolCallId:"job",isError:false,content:result.content});
+          return;
+        }
+        expect(tools.has("bash")).toBe(false);
+        expect(tools.has("write")).toBe(false);
+        expect(tools.has("project_session_read")).toBe(true);
+        const evidence=await tools.get("read_material")!.execute("read",{action:"read",path:"source.txt"},undefined,undefined,{} as never);
+        const content = JSON.parse((evidence.content[0] as {text:string}).text).text;
+        await tools.get("save_report")!.execute("save",{name:"report.md",content:"source.txt — "+content},undefined,undefined,{} as never);
+        messages.push({role:"assistant",stopReason:"stop",content:"蓝杉资料已核对。"});
+      }}};
+    });
+    await call("send",{text});
+    await vi.waitFor(async () => {
+      const view = await call("view") as {messages:{text:string;files?:{path:string}[]}[]};
+      expect(view.messages.find(line=>line.text==="蓝杉资料已核对。")?.files).toMatchObject([{path:path.join(realpathSync.native(directory),"report.md")}]);
+    });
+    expect(readFileSync(path.join(directory,"report.md"),"utf8")).toBe("source.txt — only-in-the-bound-project");
+    const [record] = JSON.parse(readFileSync(taskFile(),"utf8"));
+    expect(record).toMatchObject({kind:"research",projectId:"bound-project",researchScope:"project",state:"result",requiresReport:true});
+  } finally { rmSync(directory,{recursive:true,force:true}); }
 });
