@@ -81,9 +81,6 @@ export function MintBotTasks({ onClose }: { onClose: () => void }) {
           {current.condition && <p>{uiText("ui.MintBot.dependencies")} · {current.condition.sources.join(" / ")} · {uiText(current.condition.notify ? "ui.MintBot.announce" : "ui.MintBot.archiveResult")}</p>}
           {runs.map((run, index) => <details key={run.runId} open={index === 0 || undefined}>
             <summary>{uiText("ui.MintBot.version", { n: run.revision })} · {uiText("ui.MintBot.state." + run.state)}</summary>
-            {run.executionRole && <p>{uiText("agentCatalog.profile." + run.executionRole.profile)} · {run.executionRole.id ?? uiText("agentCatalog.general")}
-              {run.executionRole.revision && <> · {run.executionRole.revision.slice(0, 8)}</>}{run.executionMode && <> · {uiText("agentCatalog.mode." + run.executionMode)}</>}</p>}
-            {run.executionTools?.length ? <p>{uiText("agentCatalog.effectiveTools")} · {run.executionTools.join(", ")}</p> : null}
             <p className="mintbot-instruction">{run.followUp ?? run.instruction}</p>
             {run.inbox?.map(item => <p key={item.version}>{uiText("ui.MintBot.receipt." + item.status)} · {item.text}</p>)}
             {run.reports?.filter(report => report.version !== run.scopeVersion || (report.kind !== "final" && report.kind !== "incomplete")).map((report, index) =>
