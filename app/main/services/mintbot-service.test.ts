@@ -121,8 +121,8 @@ it("isolates background research and delivers explicitly addressed project work"
         messages, sessionManager: { appendCustomEntry: vi.fn() }, subscribe: () => () => {},
         prompt: async (input: string) => {
           if (input === question) {
-            const tool = customTools.find(item => item.name === "dispatch_research")!;
-            await tool.execute("research", { title: "Weather", instruction: "Check weather" }, undefined, undefined, {} as never);
+            const tool = customTools.find(item => item.name === "dispatch_agent")!;
+            await tool.execute("research", { role:"builtin:web-research", title: "Weather", instruction: "Check weather" }, undefined, undefined, {} as never);
           }
           if (input === "让当前会话继续检查") {
             const tool = customTools.find(item => item.name === "send_to_window_session")!;
@@ -140,8 +140,8 @@ it("isolates background research and delivers explicitly addressed project work"
   await vi.waitFor(() => expect(toolsSeen).toHaveLength(2));
   expect(fixture.create.mock.calls[0][0].thinkingLevel).toBe("off");
   expect(fixture.create.mock.calls[1][0].thinkingLevel).toBeUndefined();
-  expect(toolsSeen[0]).toEqual(expect.arrayContaining(["dispatch_research", "project_session_read"]));
-  expect(toolsSeen[0]).toContain("send_to_window_session");
+  expect(toolsSeen[0]).toEqual(expect.arrayContaining(["dispatch_agent", "project_session_read"]));
+  expect(toolsSeen[0]).not.toContain("send_to_window_session");
   expect(toolsSeen[0]).not.toContain("aab");
   expect(toolsSeen[0]).toContain("web_search");
   expect(toolsSeen[0]).not.toContain("refresh_tasks");
@@ -299,18 +299,18 @@ it("serializes related research on one agent and starts unrelated research indep
   const release = new Map<string, () => void>();
   let original = "";
   fixture.create.mockImplementation(async ({ customTools }: { customTools: ToolDefinition[] }) => {
-    const dispatch = customTools.find(tool => tool.name === "dispatch_research");
+    const dispatch = customTools.find(tool => tool.name === "dispatch_agent");
     const messages: unknown[] = [];
     return { session: {
       sessionManager: { appendCustomEntry: vi.fn() }, messages,
       prompt: async (input: string) => {
         if (dispatch) {
-          const args = { title: input, instruction: input, contextScope: "public" };
+          const args = { role: "builtin:web-research", title: input, instruction: input, contextScope: "public" };
           const receipt = await dispatch.execute("dispatch", args, undefined, undefined, {} as never);
           if (receipt.content[0]?.type !== "text") throw new Error("Expected a routing receipt");
           const route = JSON.parse(receipt.content[0].text);
           if (input === "Saturday weather") original = route.id;
-          else {
+          else if (input === "Sunday weather") {
             expect(route.status).toBe("choose_session");
             expect(route.candidates).toHaveLength(1);
             if (input === "Sunday weather") expect(route.candidates[0].taskId).toBe(original);
@@ -353,14 +353,14 @@ it("restores a public research journal after a window change and isolates an ind
   writeFileSync(publicFile, "fixture");
   fixture.open.mockReturnValue({ getBranch: () => [], appendCustomEntry: vi.fn() });
   fixture.create.mockImplementation(async ({ customTools }: { customTools: ToolDefinition[] }) => {
-    const tool = customTools.find(t => t.name === "dispatch_research");
+    const tool = customTools.find(t => t.name === "dispatch_agent");
     const messages: unknown[] = [];
     return { session: { messages, sessionManager: { appendCustomEntry: vi.fn() }, prompt: async (text: string) => {
       if (tool) {
-        const args = { title: "周日风况", instruction: text, contextScope: "public" };
+        const args = { role: "builtin:web-research", title: "周日风况", instruction: text, contextScope: "public" };
         if (!text.includes("独立")) {
-          const append = customTools.find(t => t.name === "append_to_research")!;
-          const closed = await append.execute("append", { taskId: oldPublic, execution: 1, kind: "note", text }, undefined, undefined, {} as never);
+          const append = customTools.find(t => t.name === "update_task")!;
+          const closed = await append.execute("append", { taskId: oldPublic, execution: 1, action: "note", text }, undefined, undefined, {} as never);
           const status = closed.content[0];
           expect(status.type === "text" && JSON.parse(status.text)).toMatchObject({ status: "intake_closed", received: false, reuseTaskId: oldPublic });
           const selection = await tool.execute("inspect", args, undefined, undefined, {} as never);
@@ -441,7 +441,7 @@ it("binds a new EM session before send returns and queues work while the target 
   await call("send", { text: "新开一个会话处理 First job" });
   await vi.waitFor(() => expect(records()[0].sessionId).toBe(createdSession));
   busy.mockReturnValue({ busy: true });
-  await call("send", { text: "Second job" });
+  await call("send", { text: "发给原会话 Second job" });
   await vi.waitFor(() => expect(records()[1].state).toBe("queued"));
   accept();
   expect(sendMessage).toHaveBeenCalledTimes(1);
@@ -450,7 +450,7 @@ it("binds a new EM session before send returns and queues work while the target 
   await call("stop-task", { taskId: queued.id, runId: queued.runId });
   await vi.waitFor(() => expect(records()[1].state).toBe("stopped"));
   busy.mockReturnValue({ busy: false });
-  await call("send", { text: "Third job" });
+  await call("send", { text: "发给原会话 Third job" });
   await vi.waitFor(() => expect(sendMessage).toHaveBeenCalledTimes(2));
   expect(sendMessage.mock.calls[1]?.[2]).toBe(createdSession);
 });
@@ -465,8 +465,8 @@ it("honours a fresh-session request even if the model proposes a former research
     const messages: unknown[] = [];
     return { session: { messages, sessionManager: { appendCustomEntry: vi.fn() }, prompt: async (text: string) => {
       const kind = text.includes("资料") ? "research" : "session";
-      const tool = customTools.find(t => t.name === (kind === "research" ? "dispatch_research" : "send_to_window_session"));
-      if (tool) await tool.execute("dispatch", { reuseTaskId: prior[kind], title: "New", instruction: "New task" }, undefined, undefined, {} as never);
+      const tool = customTools.find(t => t.name === (kind === "research" ? "dispatch_agent" : "send_to_window_session"));
+      if (tool) await tool.execute("dispatch", { ...(kind === "research" ? {role:"builtin:web-research"} : {}), reuseTaskId: prior[kind], title: "New", instruction: "New task" }, undefined, undefined, {} as never);
       messages.push({ role: "assistant", stopReason: "stop", content: "Done" });
     } } };
   });
@@ -612,11 +612,11 @@ it("accepts an unrelated single lookup with its natural reply in the first model
   const delivered = vi.fn();
   let terminated: boolean | undefined;
   fixture.create.mockImplementation(async ({ customTools }: { customTools: ToolDefinition[] }) => {
-    const dispatch = customTools.find(t => t.name === "dispatch_research");
+    const dispatch = customTools.find(t => t.name === "dispatch_agent");
     const messages: unknown[] = [];
     return { session: { messages, sendCustomMessage: delivered, prompt: async () => {
       if (dispatch) {
-        const args = { title: "家庭共享", instruction: "查家庭共享支持哪些设备", contextScope: "public",
+        const args = { role: "builtin:web-research", title: "家庭共享", instruction: "查家庭共享支持哪些设备", contextScope: "public",
           newSessionReason: "different_topic", replyOnAccept: say };
         messages.push({ role: "assistant", content: [{ type: "toolCall", id: "route", name: dispatch.name, arguments: args }] });
         const receipt = await dispatch.execute("route", args, undefined, undefined, {} as never);
@@ -645,17 +645,17 @@ it("applies a queued scope change to the same research before releasing its old 
   const updated = gate();
   const rows = () => JSON.parse(readFileSync(taskFile(), "utf8"));
   fixture.create.mockImplementation(async ({ customTools }: { customTools: ToolDefinition[] }) => {
-    const dispatch = customTools.find(t => t.name === "dispatch_research");
+    const dispatch = customTools.find(t => t.name === "dispatch_agent");
     const messages: unknown[] = [];
     return { session: { messages, prompt: async (text: string) => {
       let answer = "好。";
       if (dispatch && text === "早上的报价是多少") {
-        await dispatch.execute("a", {title:"报价",instruction:"查上午",contextScope:"public"}, undefined,undefined,{} as never);
+        await dispatch.execute("a", {role:"builtin:web-research",title:"报价",instruction:"查上午",contextScope:"public"}, undefined,undefined,{} as never);
       } else if (text === "说说别的") {
         otherStarted.resolve(); await releaseOther.promise;
       } else if (dispatch && text === "改查下午，上午的先别发") {
-        const tool = customTools.find(t=>t.name==="append_to_research")!;
-        await tool.execute("edit",{taskId:rows()[0].id,execution:1,scopeVersion:1,kind:"scope",text:"查下午",disableWeb:true},undefined,undefined,{} as never);
+        const tool = customTools.find(t=>t.name==="update_task")!;
+        await tool.execute("edit",{taskId:rows()[0].id,execution:1,scopeVersion:1,action:"scope",text:"查下午",disableWeb:true},undefined,undefined,{} as never);
       } else if (!dispatch && text === "查上午") {
         firstStarted.resolve(); await releaseFirst.promise; answer = "上午旧价";
       } else if (!dispatch && text === "查下午") {
@@ -688,10 +688,10 @@ it("keeps the date of a queued question when research starts on another day", as
   try { inputs.accept({id,text:question,files:[]}); } finally { clock.mockRestore(); }
   const seen: string[]=[];
   fixture.create.mockImplementation(async ({ customTools }: { customTools: ToolDefinition[] }) => {
-    const dispatch=customTools.find(t=>t.name==="dispatch_research");
+    const dispatch=customTools.find(t=>t.name==="dispatch_agent");
     const messages:unknown[]=[];
     return {session:{messages,prompt:async(text:string)=>{
-      if (dispatch) await dispatch.execute("time",{title:"骑行风况",instruction:"核对明天上午的阵风",contextScope:"public"},undefined,undefined,{} as never);
+      if (dispatch) await dispatch.execute("time",{role:"builtin:web-research",title:"骑行风况",instruction:"核对明天上午的阵风",contextScope:"public"},undefined,undefined,{} as never);
       else seen.push(text);
       messages.push({role:"assistant",stopReason:"stop",content:"好了"});
     }}};
@@ -708,13 +708,13 @@ it("keeps a live investigation running through quoted stop instructions and an e
   let lookedUp: string | undefined;
   const records = () => JSON.parse(readFileSync(taskFile(), "utf8"));
   fixture.create.mockImplementation(async ({customTools}: {customTools: ToolDefinition[]}) => {
-    const dispatch = customTools.find(t => t.name === "dispatch_research");
-    const manage = customTools.find(t => t.name === "manage_research");
+    const dispatch = customTools.find(t => t.name === "dispatch_agent");
+    const manage = customTools.find(t => t.name === "update_task");
     const messages: unknown[] = [];
     return {session:{messages, prompt:async (text: string) => {
       if (!dispatch) await gate;
       else if (text === "看看风况") {
-        await dispatch.execute("work", {title:"风况",instruction:"查风况",contextScope:"public"},undefined,undefined,{} as never);
+        await dispatch.execute("work", {role:"builtin:web-research",title:"风况",instruction:"查风况",contextScope:"public"},undefined,undefined,{} as never);
       } else if (text === "现在结果呢") {
         const read = customTools.find(t => t.name === "read_mintbot_tasks")!;
         const receipt = await read.execute("read", {taskId:records()[0].id}, undefined, undefined, {} as never);
@@ -855,10 +855,10 @@ it("dispatches the packaged materials role, records its actual tools and rejects
   fixture.create.mockImplementation(async ({customTools}: {customTools: ToolDefinition[]}) => {
     const messages: unknown[] = [];
     return {session:{messages, getActiveToolNames:()=>customTools.map(t=>t.name), prompt: async (text: string) => {
-      const dispatch=customTools.find(t=>t.name==="dispatch_research");
+      const dispatch=customTools.find(t=>t.name==="dispatch_agent");
       if (dispatch) {
         expect(customTools.map(t=>t.name)).not.toContain("create_agent_template");
-        try { await dispatch.execute("fixture",{title:"版本",instruction:"sources",templateId:text==="错路由"?"default-builder":text==="再查资料"?"retired-user-role":role.id,contextScope:"public"},undefined,undefined,{} as never); }
+        try { await dispatch.execute("fixture",{title:"版本",instruction:"sources",role:text==="错路由"?"mint-designer":text==="再查资料"?"retired-user-role":role.id,contextScope:"public"},undefined,undefined,{} as never); }
         catch(error){attempts.push(String(error));}
       }
       messages.push({role:"assistant",stopReason:"stop",content:"OK"});
@@ -872,7 +872,7 @@ it("dispatches the packaged materials role, records its actual tools and rejects
   expect(detail).not.toHaveProperty("preparedRole");
   expect(detail.executionTools).toEqual(["web_search","report_to_parent"]);
   await call("send",{text:"错路由"});
-  await vi.waitFor(()=>expect(attempts[0]).toContain("入口"));
+  await vi.waitFor(()=>expect(attempts[0]).toContain("内置目录"));
   await call("send",{text:"再查资料"});
   await vi.waitFor(()=>expect(attempts[1]).toContain("内置目录"));
   expect(records()).toHaveLength(1);
@@ -888,10 +888,10 @@ it("carries a runtime offline restriction into an explicit reuseTaskId follow-up
   ledger.report(id,2,"terminal","final","first");ledger.transition({runId:id,state:"result",result:"first"},2);
   let childTools:string[]|undefined;
   fixture.create.mockImplementation(async ({customTools}:{customTools:ToolDefinition[]})=>{
-    const dispatch=customTools.find(t=>t.name==="dispatch_research");
+    const dispatch=customTools.find(t=>t.name==="dispatch_agent");
     const messages:unknown[]=[];
     return {session:{messages,setActiveToolsByName:vi.fn(),prompt:async()=>{
-      if(dispatch)await dispatch.execute("follow",{title:"release",instruction:"再核对已有材料",reuseTaskId:id,contextScope:"public"},undefined,undefined,{} as never);
+      if(dispatch)await dispatch.execute("follow",{role:"builtin:web-research",title:"release",instruction:"再核对已有材料",reuseTaskId:id,contextScope:"public"},undefined,undefined,{} as never);
       else childTools=customTools.map(t=>t.name);
       messages.push({role:"assistant",stopReason:"stop",content:"result"});
     }}};

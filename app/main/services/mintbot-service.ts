@@ -1,6 +1,6 @@
 import { getPromptDefaults } from "./system-prompt-manager";
 import { setTimeout as delay } from "node:timers/promises";
-import { addressedSession, sessionDirections, wantsExistingResearch, requestsFreshSession, independentResearch, researchCandidates, researchChoices, publicResearchEvidence, type ResearchScope, MintBotAgentPool } from "./mintbot-agent-pool";
+import { addressedSession, sessionDirections, wantsExistingResearch, requestsFreshSession, independentResearch, researchCandidates, researchChoices, hasRelatedCandidate, publicResearchEvidence, type ResearchScope, MintBotAgentPool } from "./mintbot-agent-pool";
 import { createHash, randomUUID } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, renameSync, statSync, writeFileSync } from "node:fs";
 import path from "node:path";
@@ -14,14 +14,14 @@ import { appEventBus } from "./app-event-bus";
 import { createMintBotHistoryTools } from "./mintbot-history-mcp";
 import { createWebTools } from "./builtin-mcp";
 import { RESEARCH_TEMPLATE_ID, type PreparedRole } from "../../shared/agent-templates";
-import { assertBundledRole, callableTemplates, createTemplateListTool, prepareTemplate, sameTemplateHistory, templateCatalogHint } from "./agent-templates";
+import { assertBundledRole, callableTemplates, prepareTemplate, sameTemplateHistory, templateCatalogHint } from "./agent-templates";
 import { workerLoadout } from "./tool-registry";
 import { broadcast } from "./ipc-broadcast";
 import { MintBotHandoff, ownedTask, taskLabel, authorizedWait, authorizedContinuation, authorizedResearchControl, projectNeedsCommand, requiresTestRuns } from "./mintbot-handoff";
 import { MintBotInputs, type AcceptedInput } from "./mintbot-inputs";
 import { bindWorkProject, openProjectWorker, refersToPreviousWork, sameWorkDirectory, workMode } from "./mintbot-project-work";
 import { ResearchInbox } from "./mintbot-inbox";
-import { dateBoundInstruction, latestTaskRuns, messageText, promptWithStop, terminalReply } from "./mintbot-tasks";
+import { dateBoundInstruction, latestTaskRuns, messageText, unquotedUserText, promptWithStop, terminalReply } from "./mintbot-tasks";
 import { memoryDay } from "./memory/codec";
 import type { MemorySessionContext } from "./memory/service";
 import type { AgentSession } from "./pi-sdk";
@@ -66,8 +66,6 @@ function toolResult(value: unknown) {
   return { content: [{ type: "text" as const, text: JSON.stringify(value) }], details: {} };
 }
 
-const sessionIdField = { type: "string", description: "目标会话 ID。省略时使用本轮选中的会话。" } as const;
-const emptyParameters = { type: "object", properties: {} } as const;
 const taskMessage = (task: MintBotTaskRun) => `[MintBot · ${task.id}]\n${task.instruction}`;
 
 export function registerMintBot(
@@ -624,9 +622,10 @@ export function registerMintBot(
 
   async function run(text: string, origin: Source | undefined, requestId: string, signal: AbortSignal, files: Awaited<ReturnType<typeof readMintBotAttachment>>[], receivedAt: Date, capturedSource?: MintBotSource): Promise<void> {
     mkdirSync(directory, { recursive: true, mode: 0o700 });
-    const [defineTool, webTools] = await Promise.all([getDefineToolFn(), createWebTools({ cancellableWeb: true })]);
+    const [defineTool, webTools] = await Promise.all([getDefineToolFn(), createWebTools({ cancellableWeb: true, publicSourcesOnly: true })]);
     const dispatched = new Map<string, MintBotTaskRun>();
     const readScopes = new Map<string, number>();
+    const resultOnly = /做完再(?:说|报|告诉我)|(?:只|仅)(?:要|看|告诉我|发)?(?:最终|最后)结果|只在.{0,8}(?:完成|做完).{0,8}(?:回复|通知)|only (?:send|tell me|reply with) (?:the )?(?:final )?result/iu.test(unquotedUserText(text));
     let directReply: { callId: string; text: string } | undefined;
     let hasProjectMaterial = files.length > 0;
     let crossProjectHistory = false;
@@ -662,11 +661,11 @@ export function registerMintBot(
 
     function acceptTask(task: MintBotTaskRun, callId: string, reply?: string) {
       const receipt = toolResult(taskLabel(task));
-      if (reply && dispatched.size === 1 && !authorizedWait(text, text, "results") && !authorizedWait(text, text, "decision")) {
+      if ((reply || resultOnly) && dispatched.size === 1 && !authorizedWait(text, text, "results") && !authorizedWait(text, text, "decision")) {
         const message = session.messages.at(-1);
         const calls = message?.role === "assistant" ? message.content.filter(block => block.type === "toolCall") : [];
         if (calls.length === 1 && calls[0].id === callId) {
-          directReply = { callId, text: reply };
+          directReply = { callId, text: resultOnly ? "" : reply! };
           return { ...receipt, terminate: true };
         }
       }
@@ -690,45 +689,23 @@ export function registerMintBot(
     }
 
     const customTools: ToolDefinition[] = [
-      await createTemplateListTool("mintbot"),
       ...createMintBotHistoryTools(defineTool, projects, (source, id) => {
         if (source === "catalog") hasProjectMaterial = true;
         else rememberMaterialSource(id);
-      }, receivedAt),
-      defineTool({
-        name: "list_window_sessions", label: "列出来源窗口的会话",
-        description: "列出来源项目可打开的近期会话及运行状态，包含选中的会话 ID。",
-        parameters: emptyParameters,
-        async execute() {
-          const current = activeSource(origin);
-          if (!current) return toolResult({ error: "当前没有来源项目窗口。" });
-          const list = await coordinator.listProjectSessions(current.projectId);
-          if (!activeSource(current)) return toolResult({ error: "来源项目窗口已关闭或切换。" });
-          return toolResult({
-            selectedSessionId: current.sessionId,
-            sessions: list.slice(0, 80).map(item => ({
-              id: item.sessionId, title: item.title, updatedAt: item.updatedAt,
-              status: agents.getChatStatus(item.sessionId),
-            })),
-          });
-        },
-      }),
-      defineTool({
-        name: "read_window_session", label: "读取会话",
-        description: "读取来源窗口中指定会话的最近用户和助手消息及当前运行状态。",
-        parameters: { type: "object", properties: { sessionId: sessionIdField } },
-        async execute(_id: string, input: { sessionId?: string }) {
-          rememberMaterialSource(current?.projectId);
-          const target = await targetSession(origin, input.sessionId);
+      }, receivedAt, {
+        source: () => activeSource(origin),
+        status: id => agents.getChatStatus(id),
+        async recent(sessionId) {
+          const target = await targetSession(origin, sessionId);
           const messages = await getSessionMessages(target.sessionId, target.project.path);
           if (!activeSource(target.current)) throw new Error("来源项目窗口已关闭或切换。");
-          return toolResult({
+          return {
             status: agents.getChatStatus(target.sessionId),
             messages: messages.filter(entry => entry.type !== "toolResult").slice(-12).map(entry => ({
               role: entry.type,
               text: messageText((entry.message as { content?: unknown }).content).slice(0, 4_000),
             })),
-          });
+          };
         },
       }),
       defineTool({
@@ -770,7 +747,7 @@ export function registerMintBot(
         },
       }),
     ];
-    if (current) {
+    if (current && (directions.length || fresh || wantsExistingResearch(text))) {
       customTools.push(defineTool({
         name: "send_to_window_session", label: "派发项目任务",
         description: "用户明确指定普通 EasyMint 会话或要打开独立窗口时使用。相关任务可用 reuseTaskId 续用该项目的已有代理。仅用户在本条消息明确指名旧会话时传 sessionId。",
@@ -785,7 +762,7 @@ export function registerMintBot(
           if (input.sessionId && input.sessionId !== explicitId) throw new Error("用户本轮没有明确指派给这个旧会话。普通项目任务应新建会话。");
           const prior = explicitId ? undefined : reusableProjectTask(input.reuseTaskId);
           const selectedTitle = explicitId ? (await targetSession(current, explicitId)).session.title : undefined;
-          if (!explicitId && !prior && !fresh) throw new Error("本轮未指定普通 EM 会话，项目工作请使用 dispatch_project_work。");
+          if (!explicitId && !prior && !fresh) throw new Error("本轮未指定普通 EM 会话，项目工作请使用 dispatch_agent。");
           const project = coordinator.getOpenProject(current.projectId);
           const key = JSON.stringify([explicitId, prior?.agentId, input.instruction]);
           const previous = dispatched.get(key);
@@ -853,160 +830,151 @@ export function registerMintBot(
         },
       }));
     }
+    const dispatchSchema = z.object({
+      role: z.string().min(1), project: z.string().trim().min(1).optional(), title: z.string().trim().min(1).max(120),
+      instruction: z.string().trim().min(1).max(12000), contextScope: z.enum(["public","project"]).optional(),
+      readOnly: z.boolean().optional(), disableWeb: z.boolean().optional(), reuseTaskId: z.uuid().optional(),
+      newSessionReason: z.enum(["different_topic","independent"]).optional(), candidateOffset: z.number().int().nonnegative().default(0),
+      replyOnAccept: z.string().trim().min(1).max(300).optional(), quietQuote: z.string().trim().min(1).max(2000).optional(),
+    }).strict();
+    type Dispatch = z.infer<typeof dispatchSchema>;
+    async function dispatchWork(callId: string, input: Dispatch) {
+      if (await namedSession()) throw new Error("本次点名了已有会话，请向指定会话发送。");
+      if (input.quietQuote && !authorizedResearchControl(text, "mute", input.quietQuote)) throw new Error("找不到本项暂缓回报的用户要求。");
+      const mustReuse = wantsExistingResearch(text);
+      const freshWork = !mustReuse && (independentResearch(text) || input.newSessionReason === "independent");
+      const prior = input.reuseTaskId && !freshWork ? latest(input.reuseTaskId) : undefined;
+      const role = botRole("work", input.role, prior, input.readOnly, input.disableWeb);
+      const sourceId = capturedSource?.projectId ?? current?.projectId;
+      const lastQuestion = !prior && (refersToPreviousWork(text) || input.project && input.project !== sourceId)
+        ? (await recentConversation()).filter(m => m.role === "user" && m.text !== text).at(-1)?.text : undefined;
+      const bound = bindWorkProject(projects, input.project, sourceId, text, lastQuestion, prior?.projectId);
+      const { project, cwd, directoryId } = bound;
+      if (input.reuseTaskId && !freshWork && (!prior || prior.kind !== "work" || !prior.workspace || prior.projectId !== project.id ||
+          !sameWorkDirectory(prior.workspace, bound))) throw new Error("这次工作需要使用目标项目自己的执行会话。");
+      const permissionSessionId = (sourceId === project.id ? capturedSource?.sessionId : undefined) ?? prior?.workspace?.permissionSessionId;
+      if (permissionSessionId && !await getSessionInfo(permissionSessionId, project.path)) {
+        throw new Error("无法在目标项目核对原会话的权限，请重新选择工作位置。");
+      }
+      const permissionMode = workMode(store, permissionSessionId);
+      const sameAuthority = (t: MintBotTaskRun) => t.workspace?.permissionMode === permissionMode && t.workspace.permissionSessionId === permissionSessionId;
+      const reuseJournal = !!prior && compatibleRole(prior, role) && sameAuthority(prior);
+      signal.throwIfAborted();
+      if (prior && latest(prior.id)?.runId !== prior.runId) throw new Error("任务版次已经变化，请按当前执行追加。");
+      const key = JSON.stringify(["work", project.id, input.reuseTaskId, role.template?.id, role.readOnly, role.disableWeb, input.instruction]);
+      const duplicate = dispatched.get(key);
+      if (duplicate) return toolResult(taskLabel(duplicate));
+      if (!prior && !freshWork && (!input.newSessionReason || mustReuse)) {
+        const candidates = currentTasks().filter(t => t.kind === "work" && t.projectId === project.id && t.workspace && sameWorkDirectory(t.workspace, bound) && sameAuthority(t) && compatibleRole(t, role));
+        if (candidates.length && (mustReuse || /^(?:那|再|还是|接着|继续)/u.test(text) || hasRelatedCandidate(candidates, input.title + " " + input.instruction))) return toolResult({ status: "choose_session", ...researchChoices(candidates, input.title + " " + input.instruction, input.candidateOffset),
+          instruction: "同一工作传 reuseTaskId 续用。无关任务用 different_topic 开新会话，独立复核用 independent。" });
+        if (mustReuse) throw new Error("找不到该项目可续用的执行会话。");
+      }
+      if (prior && ["queued", "recorded", "running", "stopping"].includes(prior.state)) {
+        if (!reuseJournal) throw new Error("原执行的角色或能力不同，请按最新要求独立派单。");
+        return toolResult({ ...taskLabel(prior), status: "still_running", instruction: "请向当前版次追加用户的新要求。" });
+      }
+      if (prior && mustReuse && !reuseJournal) throw new Error("角色或资料范围已变化，原会话无法安全续用。");
+      const id = prior?.id ?? randomUUID(), runId = prior ? randomUUID() : id;
+      const task: MintBotTaskRun = { id, runId, revision: (prior?.revision ?? 0) + 1, kind: "work", preparedRole: role, agentId: reuseJournal ? prior!.agentId ?? id : runId,
+        projectId: project.id, projectName: project.name, requiresCommand: projectNeedsCommand(text) || projectNeedsCommand(input.instruction),
+        workspace: { cwd, directoryId, permissionSessionId, permissionMode },
+        state: "recorded", title: input.title, instruction: input.instruction, requestId, receivedDay: userDay, muted: input.quietQuote ? true : undefined };
+      startOwnedTask(task);
+      dispatched.set(key, task);
+      return acceptTask(task, callId, input.replyOnAccept);
+    }
+
+    async function dispatchResearch(callId: string, input: Dispatch) {
+      if (await namedSession()) throw new Error("用户已点名项目会话，请使用项目派单。");
+      signal.throwIfAborted();
+      if (input.quietQuote && !authorizedResearchControl(text, "mute", input.quietQuote)) throw new Error("找不到本项暂缓回报的用户要求。");
+      const title = input.title;
+      const instruction = input.instruction;
+      const scope: ResearchScope = hasProjectMaterial || input.project ? "project" : input.contextScope ?? "project";
+      const key = JSON.stringify(["research", instruction, scope, input.role, input.disableWeb, input.reuseTaskId, input.newSessionReason]);
+      const previous = dispatched.get(key);
+      if (previous) return toolResult(taskLabel(previous));
+      const mustReuse = wantsExistingResearch(text);
+      if (mustReuse && crossProjectHistory) throw new Error("本轮读取了其他项目或工具的记录，需要独立的资料会话。");
+      const freshResearch = crossProjectHistory || (!mustReuse && (independentResearch(text) || input.newSessionReason === "independent"));
+      const requested = !freshResearch && input.reuseTaskId ? latest(input.reuseTaskId) : undefined;
+      const role = botRole("research", input.role, requested, undefined, input.disableWeb);
+      const scoped = freshResearch ? [] : researchCandidates(ledger.all(), scope, researchProject);
+      const candidates = scoped.filter(task => compatibleRole(task, role));
+      const prior = candidates.find(r => r.id === input.reuseTaskId);
+      if (input.reuseTaskId && !freshResearch && !scoped.some(r => r.id === input.reuseTaskId)) throw new Error("指定的资料会话不属于本次可用范围。请重新查看候选。");
+      if (requested && mustReuse && !prior) throw new Error("模板或资料范围已变化，原会话无法安全续用。");
+      if (mustReuse && !candidates.length) return toolResult({ status: "no_matching_session", instruction: "用户要求沿用，但没有可恢复的同类调查。请核对所指事项。" });
+      const canChooseNew = !mustReuse && input.newSessionReason === "different_topic";
+      if (!prior && !requested && candidates.length && !canChooseNew && (mustReuse || /^(?:那|再|还是|接着|继续)/u.test(text) || hasRelatedCandidate(candidates, title + " " + instruction))) {
+        return toolResult({ status: "choose_session", ...researchChoices(candidates, title + " " + instruction, input.candidateOffset),
+          instruction: "此次尚未派出任务。结合用户意图、候选和对话上下文，复用时再次调用并传 reuseTaskId。可通过 candidateOffset 查看后续页。没有相关会话则保留原派单参数并注明 different_topic。" });
+      }
+      const id = randomUUID();
+      const task: MintBotTaskRun = { id, runId: id, preparedRole: role, agentId: prior?.agentId ?? id, projectId: researchProject, researchScope: crossProjectHistory ? "isolated" : scope,
+        revision: 1, requestId, title, instruction, receivedDay: userDay, muted: input.quietQuote ? true : undefined, kind: "research", state: "recorded" };
+      startOwnedTask(task);
+      dispatched.set(key, task);
+      return acceptTask(task, callId, input.replyOnAccept);
+    }
+
     customTools.push(defineTool({
-      name: "dispatch_project_work", label: "执行本机项目任务",
-      description: "可指定项目类 templateId，纯查看可设 readOnly。用户要实际检查文件、修改或运行验证时使用。project 是登记的项目 ID 或唯一全名，省略使用来源项目。相关后续传 reuseTaskId；执行中改口用 append_to_research。才刚问过历史时，沿用用户指的项目。replyOnAccept 用自然语言接话；还有其他动作要做时省略。",
-      parameters: { type: "object", additionalProperties: false, properties: {
-        project: { type: "string" }, title: { type: "string" }, instruction: { type: "string" },
-        templateId: { type: "string" }, readOnly: { type: "boolean" }, disableWeb: { type: "boolean" }, reuseTaskId: { type: "string" }, newSessionReason: { type: "string", enum: ["different_topic", "independent"] },
-        candidateOffset: { type: "integer", minimum: 0 }, replyOnAccept: { type: "string" }, quietQuote: { type: "string" },
-      }, required: ["title", "instruction"] },
-      async execute(callId: string, raw: unknown) {
-        const input = z.object({ templateId: z.string().min(1).optional(), readOnly: z.boolean().optional(), disableWeb: z.boolean().optional(), project: z.string().trim().min(1).optional(), title: z.string().trim().min(1).max(120),
-          instruction: z.string().trim().min(1).max(12000), reuseTaskId: z.uuid().optional(), newSessionReason: z.enum(["different_topic", "independent"]).optional(),
-          candidateOffset: z.number().int().nonnegative().default(0), replyOnAccept: z.string().trim().min(1).max(300).optional(),
-          quietQuote: z.string().trim().min(1).max(2000).optional() }).strict().parse(raw);
-        if (await namedSession()) throw new Error("本次点名了已有会话，请向指定会话发送。");
-        if (input.quietQuote && !authorizedResearchControl(text, "mute", input.quietQuote)) throw new Error("找不到本项暂缓回报的用户要求。");
-        const mustReuse = wantsExistingResearch(text);
-        const freshWork = !mustReuse && (independentResearch(text) || input.newSessionReason === "independent");
-        const prior = input.reuseTaskId && !freshWork ? latest(input.reuseTaskId) : undefined;
-        const role = botRole("work", input.templateId, prior, input.readOnly, input.disableWeb);
-        const sourceId = capturedSource?.projectId ?? current?.projectId;
-        const lastQuestion = !prior && (refersToPreviousWork(text) || input.project && input.project !== sourceId)
-          ? (await recentConversation()).filter(m => m.role === "user" && m.text !== text).at(-1)?.text : undefined;
-        const bound = bindWorkProject(projects, input.project, sourceId, text, lastQuestion, prior?.projectId);
-        const { project, cwd, directoryId } = bound;
-        if (input.reuseTaskId && !freshWork && (!prior || prior.kind !== "work" || !prior.workspace || prior.projectId !== project.id ||
-            !sameWorkDirectory(prior.workspace, bound))) throw new Error("这次工作需要使用目标项目自己的执行会话。");
-        const permissionSessionId = (sourceId === project.id ? capturedSource?.sessionId : undefined) ?? prior?.workspace?.permissionSessionId;
-        if (permissionSessionId && !await getSessionInfo(permissionSessionId, project.path)) {
-          throw new Error("无法在目标项目核对原会话的权限，请重新选择工作位置。");
-        }
-        const permissionMode = workMode(store, permissionSessionId);
-        const sameAuthority = (t: MintBotTaskRun) => t.workspace?.permissionMode === permissionMode && t.workspace.permissionSessionId === permissionSessionId;
-        const reuseJournal = !!prior && compatibleRole(prior, role) && sameAuthority(prior);
-        signal.throwIfAborted();
-        if (prior && latest(prior.id)?.runId !== prior.runId) throw new Error("任务版次已经变化，请按当前执行追加。");
-        const key = JSON.stringify(["work", project.id, input.reuseTaskId, role.template?.id, role.readOnly, role.disableWeb, input.instruction]);
-        const duplicate = dispatched.get(key);
-        if (duplicate) return toolResult(taskLabel(duplicate));
-        if (!prior && !freshWork && (!input.newSessionReason || mustReuse)) {
-          const candidates = currentTasks().filter(t => t.kind === "work" && t.projectId === project.id && t.workspace && sameWorkDirectory(t.workspace, bound) && sameAuthority(t) && compatibleRole(t, role));
-          if (candidates.length) return toolResult({ status: "choose_session", ...researchChoices(candidates, input.title + " " + input.instruction, input.candidateOffset),
-            instruction: "同一工作传 reuseTaskId 续用。无关任务用 different_topic 开新会话，独立复核用 independent。" });
-          if (mustReuse) throw new Error("找不到该项目可续用的执行会话。");
-        }
-        if (prior && ["queued", "recorded", "running", "stopping"].includes(prior.state)) {
-          if (!reuseJournal) throw new Error("原执行的角色或能力不同，请按最新要求独立派单。");
-          return toolResult({ ...taskLabel(prior), status: "still_running", instruction: "请向当前版次追加用户的新要求。" });
-        }
-        if (prior && mustReuse && !reuseJournal) throw new Error("角色或资料范围已变化，原会话无法安全续用。");
-        const id = prior?.id ?? randomUUID(), runId = prior ? randomUUID() : id;
-        const task: MintBotTaskRun = { id, runId, revision: (prior?.revision ?? 0) + 1, kind: "work", preparedRole: role, agentId: reuseJournal ? prior!.agentId ?? id : runId,
-          projectId: project.id, projectName: project.name, requiresCommand: projectNeedsCommand(text) || projectNeedsCommand(input.instruction),
-          workspace: { cwd, directoryId, permissionSessionId, permissionMode },
-          state: "recorded", title: input.title, instruction: input.instruction, requestId, receivedDay: userDay, muted: input.quietQuote ? true : undefined };
-        startOwnedTask(task);
-        dispatched.set(key, task);
-        return acceptTask(task, callId, input.replyOnAccept);
+      name: "dispatch_agent", label: "安排后台任务",
+      description: "选择内置角色和交付目标。资料调查可选登记项目查本地材料；Builder 负责实施与运行，Evaluator 用于独立验收。相关工作传 reuseTaskId，新主题可传 different_topic。普通单项可用 replyOnAccept 接话；做完再说省略首句，quietQuote 只用于等用户询问才回报。",
+      parameters: {type:"object", additionalProperties:false, properties:{
+        role:{type:"string", enum:callableTemplates("mintbot").list().items.map(item => item.id)},
+        project:{type:"string",description:"要查或操作的本机项目 ID 或全名"}, title:{type:"string"}, instruction:{type:"string"},
+        contextScope:{type:"string",enum:["public","project"]}, readOnly:{type:"boolean"}, disableWeb:{type:"boolean"},
+        reuseTaskId:{type:"string"}, newSessionReason:{type:"string",enum:["different_topic","independent"]},
+        candidateOffset:{type:"integer",minimum:0}, replyOnAccept:{type:"string"}, quietQuote:{type:"string"},
+      }, required:["role","title","instruction"]},
+      async execute(callId, raw) {
+        const input = dispatchSchema.parse(raw);
+        const role = prepareTemplate(callableTemplates("mintbot"), input.role);
+        return role.profile === "web-research" ? dispatchResearch(callId, input) : dispatchWork(callId, input);
       },
     }));
-    customTools.push(defineTool({
-      name: "dispatch_research", label: "派发后台资料调查",
-      description: "可用 templateId 选择资料类角色。用户的自然提问需要查资料或核实事实时直接使用。登记后即返回，可先回应用户，结果随后自动送达。公开资料选 public，涉及项目或附件选 project。从 researchCandidates 定位同类任务的 reuseTaskId，隔了一段时间仍可续用。独立复核只传原始材料和标准。返回 choose_session 表示尚未派单：根据候选上下文选择可续用任务；没有匹配时使用 different_topic，独立验证用 independent。",
-      parameters: {
-        type: "object",
-        properties: {
-          title: { type: "string" }, instruction: { type: "string" }, templateId: { type: "string" }, disableWeb: { type: "boolean" }, reuseTaskId: { type: "string" },
-          contextScope: { type: "string", enum: ["public", "project"] },
-          newSessionReason: { type: "string", enum: ["different_topic", "independent"] },
-          quietQuote: { type: "string", description: "用户要求本项先别报、等他问时，填本轮对应原话。普通交付自动进行。" },
-          replyOnAccept: { type: "string", description: "普通单项查询，在此写给用户的自然接话。还需登记比较条件或完成其他动作时省略。" },
-          candidateOffset: { type: "integer", minimum: 0 },
-        },
-        required: ["title", "instruction", "contextScope"],
-      },
-      async execute(callId: string, raw: unknown) {
-        const input = z.object({ templateId: z.string().min(1).optional(), disableWeb: z.boolean().optional(), title: z.string().trim().min(1).max(120), instruction: z.string().trim().min(1).max(12_000),
-          quietQuote: z.string().trim().min(1).max(2000).optional(), replyOnAccept: z.string().trim().min(1).max(300).optional(),
-          contextScope: z.enum(["public", "project"]).default("project"), reuseTaskId: z.uuid().optional(),
-          newSessionReason: z.enum(["different_topic", "independent"]).optional(), candidateOffset: z.number().int().nonnegative().default(0) }).parse(raw);
-        if (await namedSession()) throw new Error("用户已点名项目会话，请使用项目派单。");
-        signal.throwIfAborted();
-        if (input.quietQuote && !authorizedResearchControl(text, "mute", input.quietQuote)) throw new Error("找不到本项暂缓回报的用户要求。");
-        const title = input.title;
-        const instruction = input.instruction;
-        const scope: ResearchScope = hasProjectMaterial ? "project" : input.contextScope;
-        const key = JSON.stringify(["research", instruction, scope, input.templateId, input.disableWeb, input.reuseTaskId, input.newSessionReason]);
-        const previous = dispatched.get(key);
-        if (previous) return toolResult(taskLabel(previous));
-        const mustReuse = wantsExistingResearch(text);
-        if (mustReuse && crossProjectHistory) throw new Error("本轮读取了其他项目或工具的记录，需要独立的资料会话。");
-        const freshResearch = crossProjectHistory || (!mustReuse && (independentResearch(text) || input.newSessionReason === "independent"));
-        const requested = !freshResearch && input.reuseTaskId ? latest(input.reuseTaskId) : undefined;
-        const role = botRole("research", input.templateId, requested, undefined, input.disableWeb);
-        const scoped = freshResearch ? [] : researchCandidates(ledger.all(), scope, researchProject);
-        const candidates = scoped.filter(task => compatibleRole(task, role));
-        const prior = candidates.find(r => r.id === input.reuseTaskId);
-        if (input.reuseTaskId && !freshResearch && !scoped.some(r => r.id === input.reuseTaskId)) throw new Error("指定的资料会话不属于本次可用范围。请重新查看候选。");
-        if (requested && mustReuse && !prior) throw new Error("模板或资料范围已变化，原会话无法安全续用。");
-        if (mustReuse && !candidates.length) return toolResult({ status: "no_matching_session", instruction: "用户要求沿用，但没有可恢复的同类调查。请核对所指事项。" });
-        const canChooseNew = !mustReuse && input.newSessionReason === "different_topic";
-        if (!prior && !requested && candidates.length && !canChooseNew) {
-          return toolResult({ status: "choose_session", ...researchChoices(candidates, title + " " + instruction, input.candidateOffset),
-            instruction: "此次尚未派出任务。结合用户意图、候选和对话上下文，复用时再次调用并传 reuseTaskId。可通过 candidateOffset 查看后续页。没有相关会话则保留原派单参数并注明 different_topic。" });
+
+    const updateSchema = z.object({
+      taskId:z.uuid(), execution:z.number().int().positive(), action:z.enum(["note","scope","stop","mute","unmute"]),
+      text:z.string().trim().min(1).max(12000).optional(), scopeVersion:z.number().int().positive().optional(),
+      publicOnly:z.boolean().optional(), disableWeb:z.boolean().optional(), requiredQuote:z.string().trim().min(2).max(1000).optional(),
+    }).strict();
+    async function appendTask(input: z.infer<typeof updateSchema> & {kind:"note"|"scope";text:string}) {
+      signal.throwIfAborted();
+      if (independentResearch(text)) throw new Error("独立验证需要新的调查会话。");
+      const task = latest(input.taskId);
+      if (!task || !ownedTask(task)) throw new Error("找不到该后台任务，请按任务编号重新定位。");
+      if (task.revision !== input.execution) throw new Error("任务执行版次已变化，请重新核对。");
+      if (input.kind === "scope" && input.scopeVersion === undefined) throw new Error("更改范围需要先查看当前范围版本。");
+      if (input.scopeVersion !== undefined && ledger.scope(task.runId).version !== input.scopeVersion) throw new Error("范围已变化，请核对后再追加。");
+      if (input.requiredQuote && !authorizedContinuation(text, input.requiredQuote)) throw new Error("续做需要用户明确的必做要求。");
+      if (!inboxes.has(task.runId) || !["queued", "recorded", "running"].includes(task.state) || ledger.finalReport(task.runId)) {
+        // The correction was accepted before publication. Bind it to a new
+        // revision of this same finished read-only task, invalidating its old delivery.
+        if (task.kind === "research" && input.kind === "scope" && ledger.hasUnpublishedFinal(task.runId)) {
+          const receipt = await reviseResearch(task.id, task.runId, input.text, signal, requestId, false, researchProject,
+            { publicOnly: !!input.publicOnly && !hasProjectMaterial, disableWeb: !!input.disableWeb, isolated: crossProjectHistory }, userDay);
+          return toolResult({ ...receipt, status: "revised" });
         }
-        const id = randomUUID();
-        const task: MintBotTaskRun = { id, runId: id, preparedRole: role, agentId: prior?.agentId ?? id, projectId: researchProject, researchScope: crossProjectHistory ? "isolated" : scope,
-          revision: 1, requestId, title, instruction, receivedDay: userDay, muted: input.quietQuote ? true : undefined, kind: "research", state: "recorded" };
-        startOwnedTask(task);
-        dispatched.set(key, task);
-        return acceptTask(task, callId, input.replyOnAccept);
-      },
-    }));
-    customTools.push(defineTool({
-      name: "append_to_research", label: "追加本轮资料或收紧范围",
-      description: "向正在进行的调查或项目执行追加资料或范围。改范围时带当前 scopeVersion。禁网用 disableWeb；项目命令在收到该要求时停止。已结束会返回 intake_closed，按返回的任务类型和 reuseTaskId 处理用户的续做要求。",
-      parameters: { type: "object", properties: {
-        taskId: { type: "string" }, execution: { type: "integer" }, kind: { type: "string", enum: ["note", "scope"] }, text: { type: "string" }, scopeVersion: { type: "integer" }, publicOnly: { type: "boolean", description: "仅在追加内容完全由公开资料构成时设为 true" }, disableWeb: { type: "boolean" }, requiredQuote: { type: "string", description: "只有用户明确要求本轮未带入也必须续办时，逐字引用相应原话。" },
-      }, required: ["taskId", "execution", "kind", "text"] },
-      async execute(_callId: string, raw: unknown) {
-        signal.throwIfAborted();
-        const input = z.object({ taskId: z.uuid(), execution: z.number().int().positive(), kind: z.enum(["note", "scope"]),
-          text: z.string().trim().min(1).max(12000), scopeVersion: z.number().int().positive().optional(), publicOnly: z.boolean().optional(), disableWeb: z.boolean().optional(), requiredQuote: z.string().trim().min(2).max(1000).optional() }).parse(raw);
-        if (independentResearch(text)) throw new Error("独立验证需要新的调查会话。");
-        const task = latest(input.taskId);
-        if (!task || !ownedTask(task)) throw new Error("找不到该后台任务，请按任务编号重新定位。");
-        if (task.revision !== input.execution) throw new Error("任务执行版次已变化，请重新核对。");
-        if (input.kind === "scope" && input.scopeVersion === undefined) throw new Error("更改范围需要先查看当前范围版本。");
-        if (input.scopeVersion !== undefined && ledger.scope(task.runId).version !== input.scopeVersion) throw new Error("范围已变化，请核对后再追加。");
-        if (input.requiredQuote && !authorizedContinuation(text, input.requiredQuote)) throw new Error("续做需要用户明确的必做要求。");
-        if (!inboxes.has(task.runId) || !["queued", "recorded", "running"].includes(task.state) || ledger.finalReport(task.runId)) {
-          // The correction was accepted before publication. Bind it to a new
-          // revision of this same finished read-only task, invalidating its old delivery.
-          if (task.kind === "research" && input.kind === "scope" && ledger.hasUnpublishedFinal(task.runId)) {
-            const receipt = await reviseResearch(task.id, task.runId, input.text, signal, requestId, false, researchProject,
-              { publicOnly: !!input.publicOnly && !hasProjectMaterial, disableWeb: !!input.disableWeb, isolated: crossProjectHistory }, userDay);
-            return toolResult({ ...receipt, status: "revised" });
-          }
-          return toolResult({ ...taskLabel(task), status: "intake_closed", received: false,
-            nextAction: task.kind === "work" ? "本轮已结束，只有用户明确要求续做时才用 dispatch_project_work 和原 reuseTaskId 启动新一轮。" : "本次追加尚未执行。用户若在追问或要求原调查再核对，立即调用 dispatch_research，传 reuseTaskId、这次的任务说明和资料范围。只问已有结果时可以读取原答复。",
-            reuseTaskId: task.id });
-        }
-        const mode = projectModes.get(task.runId)?.() ?? (task.workspace?.permissionSessionId
-          ? workMode(store, task.workspace.permissionSessionId) : task.workspace?.permissionMode);
-        if (task.kind === "work" && input.disableWeb && task.preparedRole?.profile !== "project-read" && !task.preparedRole?.readOnly && task.workspace?.permissionMode !== "readonly" && mode !== "readonly") {
-          stopResearch(task);
-          return toolResult({ status: "stopping", instruction: "已要求停止原执行。通用命令不能保证离线，后续可使用禁网的只读调查。请核对已执行的操作。" });
-        }
-        const key = requestId + "/" + createHash("sha256").update(JSON.stringify(input)).digest("hex");
-        const receipt = ledger.append(task.id, input.execution, key, input.text, input.kind, !!input.disableWeb, input.requiredQuote, input.scopeVersion,
-          { projectId: researchProject, publicOnly: !!input.publicOnly && !hasProjectMaterial, isolated: crossProjectHistory, day: userDay });
-        if (input.kind === "scope" || input.disableWeb) inboxes.get(task.runId)?.restrict();
-        return toolResult(receipt);
-      },
-    }), defineTool({
+        return toolResult({ ...taskLabel(task), status: "intake_closed", received: false,
+          nextAction: task.kind === "work" ? "本轮已结束，只有用户明确要求续做时才用 dispatch_agent 和原 reuseTaskId 启动新一轮。" : "本次追加尚未执行。用户若在追问或要求原调查再核对，立即调用 dispatch_agent，传 reuseTaskId、这次的任务说明和资料范围。只问已有结果时可以读取原答复。",
+          reuseTaskId: task.id });
+      }
+      const mode = projectModes.get(task.runId)?.() ?? (task.workspace?.permissionSessionId
+        ? workMode(store, task.workspace.permissionSessionId) : task.workspace?.permissionMode);
+      if (task.kind === "work" && input.disableWeb && task.preparedRole?.profile !== "project-read" && !task.preparedRole?.readOnly && task.workspace?.permissionMode !== "readonly" && mode !== "readonly") {
+        stopResearch(task);
+        return toolResult({ status: "stopping", instruction: "已要求停止原执行。通用命令不能保证离线，后续可使用禁网的只读调查。请核对已执行的操作。" });
+      }
+      const key = requestId + "/" + createHash("sha256").update(JSON.stringify(input)).digest("hex");
+      const receipt = ledger.append(task.id, input.execution, key, input.text, input.kind, !!input.disableWeb, input.requiredQuote, input.scopeVersion,
+        { projectId: researchProject, publicOnly: !!input.publicOnly && !hasProjectMaterial, isolated: crossProjectHistory, day: userDay });
+      if (input.kind === "scope" || input.disableWeb) inboxes.get(task.runId)?.restrict();
+      return toolResult(receipt);
+    }
+    if (authorizedWait(text, text, "results") || authorizedWait(text, text, "decision")) customTools.push(defineTool({
       name: "wait_for_task_reports", label: "登记后续处理条件",
       description: "仅在用户明确要求结果齐备后汇总，或遇到决策时询问，登记同一主会话已派任务的后续工作。quote 必须逐字引用用户本轮的后续授权。notifyQuote 仅在用户明确要求主动告知时提供。",
       parameters: { type: "object", properties: { taskIds: { type: "array", items: { type: "string" } }, when: { type: "string", enum: ["results", "decision"] },
@@ -1024,17 +992,19 @@ export function registerMintBot(
       },
     }));
     customTools.push(defineTool({
-      name: "manage_research", label: "停止或修订后台调查",
-      description: "仅操作已定位的任务和版次。stop 停止执行，revise 修改完整要求，mute 继续工作并仅供按需查询，unmute 恢复后续主动回报。换话题照常交谈。停止和变更回报方式以用户本轮的直接要求为准。",
-      parameters: { type: "object", properties: {
-        action: { type: "string", enum: ["stop", "revise", "mute", "unmute"] }, taskId: { type: "string" },
-        execution: { type: "integer" }, instruction: { type: "string" },
-      }, required: ["action", "taskId", "execution"] },
-      async execute(_id: string, data: unknown) {
-        const input = z.object({ action: z.enum(["stop", "revise", "mute", "unmute"]), taskId: z.uuid(), execution: z.number().int().positive(), instruction: z.string().optional() }).parse(data);
+      name: "update_task", label: "更新后台任务",
+      description: "note 补资料，scope 改当前范围并传 scopeVersion。stop 停止，mute 暂缓回报，unmute 恢复回报。收件关闭后按用户新要求用原工作线续做。",
+      parameters: {type:"object", additionalProperties:false, properties:{
+        action:{type:"string",enum:["note","scope","stop","mute","unmute"]},taskId:{type:"string"},execution:{type:"integer"},
+        text:{type:"string"},scopeVersion:{type:"integer"},publicOnly:{type:"boolean"},disableWeb:{type:"boolean"},requiredQuote:{type:"string"},
+      },required:["action","taskId","execution"]},
+      async execute(_id, raw) {
+        const input = updateSchema.parse(raw);
+        if (input.action === "note" || input.action === "scope") {
+          return appendTask({...input,kind:input.action,text:z.string().min(1).parse(input.text)});
+        }
         signal.throwIfAborted();
-        if (input.action !== "revise" && !authorizedResearchControl(text, input.action)) throw new Error("本轮没有相应的直接要求，任务保持原状态。");
-        if (input.action === "revise" && (independentResearch(text) || await namedSession())) throw new Error("请按用户要求新建或发给点名的会话。");
+        if (!authorizedResearchControl(text, input.action)) throw new Error("本轮没有相应的直接要求，任务保持原状态。");
         const task = latest(input.taskId);
         if (task?.kind === "parent" && task.revision === input.execution && input.action === "stop") {
           cancelParent(task);
@@ -1042,9 +1012,6 @@ export function registerMintBot(
         }
         if (!task || !ownedTask(task) || task.revision !== input.execution) throw new Error("目标执行已变化，请重新查询。");
         if (input.action === "mute" || input.action === "unmute") return toolResult(ledger.setMuted(task.id, task.runId, input.action === "mute"));
-        if (input.action === "revise" && task.kind === "work") throw new Error("执行中请向本轮追加范围；执行结束后按本轮要求续做项目任务。");
-        if (input.action === "revise") return toolResult(await reviseResearch(task.id, task.runId,
-          z.string().trim().min(1).max(12000).parse(input.instruction), signal, requestId, false, researchProject, { isolated: crossProjectHistory }, userDay));
         await reconcile(task);
         signal.throwIfAborted();
         if (latest(task.id)?.runId !== task.runId) throw new Error("任务版次已变化。");
@@ -1094,7 +1061,7 @@ export function registerMintBot(
       if (directReply && !signal.aborted && last?.role === "toolResult" && !last.isError && last.toolCallId === directReply.callId) {
         // Persist the model's own acceptance sentence through Pi after tool settlement.
         // It is conversation history and must never become an instruction to the child.
-        await session.sendCustomMessage({ customType: "mintbot-ack", display: false,
+        if (directReply.text) await session.sendCustomMessage({ customType: "mintbot-ack", display: false,
           content: "此前 MintBot 已对用户回复（历史资料）：" + JSON.stringify(directReply.text),
           details: { requestId, text: directReply.text } }, { triggerTurn: false });
         session.sessionManager.appendCustomEntry("mintbot-input-end", requestId);

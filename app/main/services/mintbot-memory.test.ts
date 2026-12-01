@@ -8,6 +8,8 @@ describe("MintBot global memory intake", () => {
     expect(botMemoryIntent("请帮我记住：以后都用中文")).toBe("remember");
     expect(botMemoryIntent("请你记住，以后用中文")).toBe("remember");
     expect(botMemoryIntent("更正一下之前的全局记忆：以后用英文。")).toBe("correct");
+    expect(botMemoryIntent("以后回答先给结论，这条帮我记住。")).toBe("remember");
+    expect(botMemoryIntent("以后先给结论，把这条记忆更新一下。")).toBe("correct");
     expect(botMemoryIntent("我决定以后先运行本机验证。")).toBe("decision");
   });
 

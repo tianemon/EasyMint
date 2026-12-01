@@ -45,16 +45,28 @@ export function bindWorkProject(projects: Pick<ProjectService, "list">, requeste
   const named = catalog.filter(p => mentionsProject(question, p.name) || mentionsProject(question, p.id));
   const previous = !named.length && !continuingId && refersToPreviousWork(question) && precedingQuestion
     ? catalog.filter(p => mentionsProject(precedingQuestion, p.name) || mentionsProject(precedingQuestion, p.id)) : [];
-  const referredId = previous.length === 1 ? previous[0].id : undefined;
-  const target = requested ?? (named.length === 1 ? named[0].id : continuingId ?? referredId ?? sourceId);
+  const directed = named.filter(p => {
+    const alternatives = [p.name, p.id].map(term => term.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")).join("|");
+    return new RegExp(`(?:在|去|到|给|写入|保存到|追加到|in\\s+|into\\s+|to\\s+)\\s*(?:项目\\s*)?[「“"]?(?:${alternatives})(?![a-z0-9_])`, "iu").test(question);
+  });
+  const namedTargets = directed.length ? directed : named;
+  const explicitCurrent = /当前项目|本项目|这个项目|current project|this project/iu.test(question);
+  const foreignReference = /(?:在|去|到|给|写入|保存到)\s*[^，。；;\n]{1,50}?项目(?:里|中|内|的|跑|做|执行|写|查)|(?:in|into|to) (?:the )?project [\w-]+/iu.test(question);
+  if ((!named.length && foreignReference && !explicitCurrent) || (!named.length && previous.length > 1 && !explicitCurrent)) {
+    throw new Error("请确认唯一的目标项目，再开始执行。");
+  }
+  const referredId = previous.length === 1 && !explicitCurrent ? previous[0].id : undefined;
+  const intended = namedTargets.length === 1 ? namedTargets[0].id : explicitCurrent ? sourceId : continuingId ?? referredId;
+  const target = requested ?? intended ?? sourceId;
   const byId = catalog.find(p => p.id === target);
   const matches = byId ? [byId] : catalog.filter(p => target && p.name.toLowerCase() === target.toLowerCase());
-  if (matches.length !== 1 || (!requested && named.length > 1)) throw new Error("请先用 project_session_read 确认唯一的目标项目。");
+  if (matches.length !== 1) throw new Error("请先用 project_session_read 确认唯一的目标项目。");
   const project = matches[0];
-  const ambiguousName = named.length > 1 && catalog.some(p => p.id !== project.id && p.name.toLowerCase() === project.name.toLowerCase());
-  if (ambiguousName && project.id !== continuingId && !mentionsProject(question, project.id)) throw new Error("目标项目重名，请按项目 ID 确认。");
-  if (referredId && referredId !== project.id || (named.length && !named.some(p => p.id === project.id)) || (!named.length && project.id !== sourceId &&
-      project.id !== continuingId && !mentionsProject(precedingQuestion ?? "", project.name) && !mentionsProject(precedingQuestion ?? "", project.id))) {
+  if (namedTargets.length > 1 && !mentionsProject(question, project.id)) {
+    throw new Error("目标项目不唯一或重名，请按项目 ID 确认。");
+  }
+  if ((intended && intended !== project.id) || (namedTargets.length && !namedTargets.some(p => p.id === project.id)) ||
+      (!namedTargets.length && project.id !== sourceId && project.id !== continuingId && project.id !== referredId)) {
     throw new Error("请确认用户要求执行的目标项目。");
   }
   if (!project.exists) throw new Error("登记的目标项目目录当前不可用。");

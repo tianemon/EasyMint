@@ -80,6 +80,12 @@ function words(text: string): Set<string> {
   return new Set([...segmenter.segment(text.toLowerCase())].filter(word => word.isWordLike).map(word => word.segment));
 }
 
+export function hasRelatedCandidate(candidates: MintBotTaskRun[], query: string) {
+  const terms = words(query);
+  return candidates.some(run => [...words(run.title + " " + (run.effectiveInstruction ?? run.instruction))]
+    .some(word => terms.has(word) && !/^(?:的|在|了|查|帮|我|一下|the|a|for|of|and|check|please)$/iu.test(word)));
+}
+
 /** Keywords rank the candidates sent to the main model. Only that model decides semantic relatedness. */
 export function researchChoices(candidates: MintBotTaskRun[], query: string, offset: number) {
   const terms = words(query);

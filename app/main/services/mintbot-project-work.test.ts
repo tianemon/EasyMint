@@ -45,6 +45,9 @@ it("binds a named closed project, detects ambiguity and rejects unrelated or raw
   expect(() => bindWorkProject(projects,"pid-a","pid-a","现在再跑一次","昨天 B 的导出做到哪了")).toThrow("确认");
   expect(() => bindWorkProject(projects, "pid-a", "pid-a", "去 B 跑一次")).toThrow("确认");
   expect(() => bindWorkProject(projects, b, "pid-a", "去 B 跑一次")).toThrow("唯一");
+  expect(() => bindWorkProject(projects, undefined, "pid-a", "在未知项目里跑一次验证")).toThrow("确认");
+  expect(() => bindWorkProject(projects, undefined, "pid-a", "再跑一次", "昨天比较了 A 和 B")).toThrow("确认");
+  expect(() => bindWorkProject(projects, "pid-a", "pid-a", "参考 A，在 B 跑一次验证")).toThrow("确认");
   const duplicate = { list: () => [...catalog(),{...catalog()[1], id: "other-b"}] } as unknown as ProjectService;
   expect(() => bindWorkProject(duplicate, "B", "pid-a", "去 B")).toThrow("唯一");
   expect(() => bindWorkProject(duplicate, "pid-b", "pid-a", "去 B")).toThrow("重名");

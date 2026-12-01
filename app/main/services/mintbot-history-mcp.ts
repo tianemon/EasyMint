@@ -47,15 +47,34 @@ export function createMintBotHistoryTools(
   projects: ReadProjects,
   onRead: ReadOrigin,
   requestedAt?: Date,
+  live?: {
+    source(): {projectId: string; sessionId?: string} | undefined;
+    status(id: string): string;
+    recent(sessionId?: string): Promise<unknown>;
+  },
 ) {
   return [
     defineTool({
       name: historyTool.name,
       label: "EasyMint 项目与会话记录",
-      description: historyTool.description,
-      parameters: historyTool.inputSchema,
+      description: historyTool.description + (live ? " 省略项目可使用来源项目。read_recent 读取当前窗口所选或点名会话的最近消息和实时状态。" : ""),
+      parameters: live ? { ...historyTool.inputSchema, properties: { ...historyTool.inputSchema.properties,
+        action: {type:"string", enum:[...historyTool.inputSchema.properties.action.enum, "read_recent"]},
+      } } : historyTool.inputSchema,
       async execute(_id: string, raw: Record<string, unknown>, signal?: AbortSignal) {
         signal?.throwIfAborted();
+        const source = live?.source();
+        if (raw.action === "read_recent" && live) {
+          if (!source || (raw.project && raw.project !== source.projectId && raw.project !== projects.list().find(p => p.id === source.projectId)?.name)) throw new Error("请在来源项目读取实时状态，其他项目请读取历史轮次。");
+          const snapshot = await live.recent(typeof raw.sessionId === "string" ? raw.sessionId : undefined);
+          onRead("em", source.projectId);
+          return { content: [{type:"text" as const, text:JSON.stringify(snapshot)}], details:{} };
+        }
+        const args = { ...raw };
+        if (source && args.action !== "list_projects") {
+          args.project ??= source.projectId;
+          if (args.action === "read_turns" && args.project === source.projectId && !args.sessionId) args.sessionId = source.sessionId;
+        }
         const [server, { Client }, { InMemoryTransport }] = await Promise.all([
           historyServer(projects, onRead, emHome(), requestedAt),
           import("@modelcontextprotocol/sdk/client/index.js"),
@@ -66,11 +85,20 @@ export function createMintBotHistoryTools(
         try {
           await server.connect(remote);
           await client.connect(local, { signal });
-          const response = await client.callTool({ name: historyTool.name, arguments: raw }, undefined, {
+          const response = await client.callTool({ name: historyTool.name, arguments: args }, undefined, {
             signal,
             timeout: 60000,
           });
-          return toolResponse(response);
+          const result = toolResponse(response);
+          if (source && live && live.source()?.projectId === source.projectId && args.action === "list_sessions" && result.content[0]) {
+            const page = JSON.parse(result.content[0].text);
+            if (page.projectId === source.projectId && Array.isArray(page.sessions)) {
+              page.selectedSessionId = source.sessionId;
+              for (const session of page.sessions) session.status = live.status(session.sessionId);
+              result.content[0].text = JSON.stringify(page);
+            }
+          }
+          return result;
         } finally {
           await client.close();
           await server.close();

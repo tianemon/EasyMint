@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { unquotedUserText } from "./mintbot-tasks";
 import type { MemoryKind } from "../../shared/memory";
 import type { MemoryService, MemorySessionContext } from "./memory/service";
 import { getDefineToolFn } from "./pi-sdk";
@@ -7,13 +8,15 @@ import { recordDeliveryRevision } from "./memory/deliverables";
 export function botMemoryIntent(text: string): "remember" | "correct" | "decision" | undefined {
   // Only deliberate first-person instructions. Quoted examples and unrecorded
   // discussions must stay in the conversation.
-  const start = text.trim().replace(/^(?:(?:请你|请|麻烦你|麻烦|帮我|please|could you)\s*)+/iu, "");
+  const start = unquotedUserText(text).replace(/`[^`]*`/g, " ").trim().replace(/^(?:(?:请你|请|麻烦你|麻烦|帮我|please|could you)\s*)+/iu, "");
   if (/(?:不要|别|不用|无需|无须|不必|不需要|不希望|不想|请勿|禁止).{0,8}(?:记录|记住|保存)|仅讨论|先讨论|例如|如果我说|(?:do not|don't|never)\s+(?:remember|save|record)/iu.test(start)) return;
   if (/(?:本项目|这个项目|当前项目|本仓库|这个仓库|当前仓库|this project|只针对.{0,10}(?:项目|任务)|这次任务|暂时|本轮)/iu.test(start)) return;
+  if (/(?:把|将)(?:这条|这个|先前的|之前的)?(?:全局|长期)?(?:记忆|偏好|约定).{0,15}(?:更新|纠正|更正|改一下|改成|改为)|(?:请|帮我)(?:更新|更正)(?:这条|这个)?(?:记忆|长期偏好)/u.test(start)) return "correct";
   if (/^(?:更正(?:一下)?|纠正(?:一下)?|改口|我改口|把.+(?:记忆|约定).{0,12}(?:改|更新)|(?:之前|原来)(?:那条|说的|记的).{0,60}(?:改成|改为|更正)|correct|update my memory)/iu.test(start)) {
     return /(?:记忆|长期|全局|偏好|约定|记住|以后|今后|从现在起|memory|preference|from now on)/iu.test(start) ? "correct" : undefined;
   }
   if (/^(?:(?:长期|永久)\s*)?(?:记住|记一下|记下来|保存(?:这条|为记忆)|remember|save this)/iu.test(start)) return "remember";
+  if (/(?:这(?:一条|条|个偏好|个约定|件事)|请你|帮我|请|麻烦你)\s*(?:长期)?(?:记住|记一下|记下来)|(?:please remember|remember this)(?:[.! ]|$)/iu.test(start)) return "remember";
   if (/^(?:今后|以后|从现在起|我决定|我确定|我的偏好是|最终决定|定下来|going forward|from now on)/iu.test(start)) return "decision";
 }
 
