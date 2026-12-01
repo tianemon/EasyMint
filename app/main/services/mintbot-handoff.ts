@@ -22,7 +22,7 @@ type Delivery = {
 };
 type DeliveryCoverage = { requestId?:string; refs: ReadonlyArray<{ runId: string; version: number }>; answer: string };
 type TaskRef = { id: string; runId: string; version: number };
-export type MintBotNotice = { sequence:number; timestamp: number; id: string; refs: string[]; sources: TaskRef[]; text: string; withFiles?: boolean };
+export type MintBotNotice = { sequence:number; timestamp: number; id: string; refs: string[]; sources: TaskRef[]; text: string; withFiles?: boolean; unscopedSynthesis?: true };
 type Wait = {
   when: "results" | "decision";
   refs: TaskRef[];
@@ -40,6 +40,8 @@ type Row = Omit<MintBotTaskRun, "inbox" | "reports"> & {
   attempts?: { id: string; version: number; entries: number[]; accepted: boolean }[];
   events?: Event[];
   wait?: Wait;
+  /** The claimed synthesis receives only its authorized quote and the referenced tasks. */
+  scopedSynthesis?: true;
   triggerRunIds?: string[];
   triggerReports?: { runId: string; key: string }[];
   publishedAt?: number;
@@ -561,6 +563,7 @@ export class MintBotHandoff {
         continue;
       }
       row.state = "running";
+      row.scopedSynthesis = true;
       if (row.wait.when === "decision") {
         row.triggerReports = inputs.flatMap(r => !r || !decisionEligible(r.state) ? []
           : (r.events ?? []).filter(e => e.kind === "decision" && e.version === version(r)).map(e => ({ runId: r.runId, key: e.key })));
@@ -671,12 +674,15 @@ export class MintBotHandoff {
       const sources = row.wait?.refs ?? [{ id: row.id, runId: row.runId, version: version(row) }];
       const refs = sources.map(s => s.id);
       const notices: (MintBotNotice & { order: number })[] = [];
-      if (row.publishedAt && row.result) notices.push({ sequence:0, timestamp: row.publishedAt, order: 0, id: row.id, refs, sources, text: row.result, withFiles:true });
+      const legacySynthesis = row.kind === "parent" && !row.scopedSynthesis;
+      if (row.publishedAt && row.result) notices.push({ sequence:0, timestamp: row.publishedAt, order: 0, id: row.id, refs, sources, text: row.result, withFiles:true,
+        ...(legacySynthesis ? {unscopedSynthesis:true} : {}) });
       for (const item of row.deliveries ?? []) {
         if (item.publishedAt === undefined) continue;
         const id = row.wait ? row.id : JSON.stringify([row.id, row.runId, item.version, item.key]);
         notices.push({ sequence:item.publishedSeq ?? 0, timestamp: item.publishedAt, order: item.order, id, refs,
-          sources: row.wait ? sources : [{ id: row.id, runId: row.runId, version: item.version }], text: item.text, withFiles:["final","parent","incomplete"].includes(item.kind) });
+          sources: row.wait ? sources : [{ id: row.id, runId: row.runId, version: item.version }], text: item.text, withFiles:["final","parent","incomplete"].includes(item.kind),
+          ...(legacySynthesis && item.kind === "parent" ? {unscopedSynthesis:true} : {}) });
       }
       return notices;
     }).sort((a, b) => a.timestamp - b.timestamp || a.order - b.order || a.id.localeCompare(b.id));

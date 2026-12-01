@@ -216,6 +216,7 @@ it("publishes a ready comparison once and checks its dependencies again before s
   expect(store.notices()).toEqual([]);
   expect(store.publishPending()).toBe(1);
   expect(store.notices().map(n=>n.text)).toEqual(["A differs from B"]);
+  expect(reopen().notices()[0].unscopedSynthesis).toBeUndefined();
   expect(reopen().publishPending()).toBe(0);
 });
 
@@ -232,6 +233,7 @@ it("publishes an actionable failure, skips historical deliveries, and keeps old 
   store.transition({...b,state:"failed",error:"source is unavailable"});
   expect(store.publishPending()).toBe(1);
   expect(store.notices().map(n=>n.text)).toEqual(["Old notice", "Investigation：source is unavailable"]);
+  expect(reopen().notices()[0].unscopedSynthesis).toBe(true);
 });
 
 it("keeps raw evidence and changes only a literal unquoted address when forwarding", () => {
