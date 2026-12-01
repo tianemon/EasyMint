@@ -340,48 +340,6 @@ export async function createTaskTool(ctx: TaskToolContext): Promise<ToolDefiniti
   });
 }
 
-/** Mint 建模板工具:一句话创建 Agent 模板(阶段D)。
-    注入到主会话工具集,Mint 可用它动态创建子 Agent 模板 */
-export async function createAgentTemplateTool(): Promise<ToolDefinition> {
-  const defineTool = await getDefineToolFn(true);
-  return defineTool({
-    name: "create_agent_template",
-    label: "创建 Agent 模板",
-    description:
-      "创建自定义的子 Agent 模板，指定名称、职责说明和模板提示词。模型与思考级别跟随主会话。"
-      + "创建后 Mint 可用 task 工具的 agent 参数选择该模板进行委派。"
-      + "示例：\"测试员\"跑测试，\"审查员\"只读代码审查。",
-    promptSnippet: "创建可复用的子 Agent 模板（名字+职责+人设，供 task 委派选用）",
-    promptGuidelines: [
-      "需要反复委派同一类任务（写测试、UI 设计、代码审查等）时，先建模板再委派",
-      "模板的 prompt 是子 Agent 的系统提示词，定义它的行为方式与专业领域",
-    ],
-    parameters: {
-      type: "object" as const,
-      properties: {
-        name: { type: "string" as const, description: "模板显示名(如 测试员、代码审查员)" },
-        description: { type: "string" as const, description: "一句话描述(如 专门写测试用)" },
-        prompt: { type: "string" as const, description: "人格/职责 prompt(注入子 Agent system prompt,定义它的行为方式)" },
-      },
-      required: ["name", "description", "prompt"],
-    },
-    async execute(_tid: string, params: Record<string, unknown>) {
-      const { createTemplate } = await import("../agent-templates");
-      try {
-        const tpl = createTemplate({
-          name: String(params.name || ""),
-          description: String(params.description || ""),
-          prompt: String(params.prompt || ""),
-          agentType: "custom",
-        });
-        return { content: [{ type: "text" as const, text: `Agent 模板已创建: ${tpl.id}\\n名称: ${tpl.name}\\n可通过 task 工具 agent="${tpl.id}" 选用。` }], details: undefined };
-      } catch (e) {
-        return { content: [{ type: "text" as const, text: `创建失败: ${(e as Error).message}` }], details: undefined };
-      }
-    },
-  });
-}
-
 function buildPrompt(description: string, prompt: string): string {
   const parts: string[] = [];
   parts.push(`## 任务: ${description}`);

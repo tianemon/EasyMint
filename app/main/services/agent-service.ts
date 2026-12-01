@@ -27,7 +27,6 @@ import { createPiSession, resumePiSession, listPiSessions, disposePiSession } fr
 import { createWithPermissionGate, withSessionCreationLock } from "./session-permission-gate";
 import { waitForSessionPermissionTransition } from "./session-permission-transition";
 import { createTaskTool } from "./task/tool";
-import { createAgentTemplateTool } from "./task/tool";
 import { ensureDesignerTemplates } from "./designer-seed";
 import { isSessionOpenElsewhere } from "./session-visibility";
 import { sumUsage, type UsageEntry } from "./usage-totals";
@@ -798,11 +797,10 @@ export class AgentService {
         onTaskCompleted: (sid, text) => this.injectSystemMessage(sid, text, "delegation"),
       });
       const productTools = await createProductTools(projectPath);
-      const agentTemplateTool = await createAgentTemplateTool();
       const stopAgentTool = await createStopAgentTool(sessionId);
       const listAgentsTool = await createListAgentsTool(sessionId);
       const readAgentLogTool = await createReadAgentLogTool(sessionId);
-      const allTools = [taskTool, agentTemplateTool, stopAgentTool, listAgentsTool, readAgentLogTool, ...productTools];
+      const allTools = [taskTool, stopAgentTool, listAgentsTool, readAgentLogTool, ...productTools];
       if (this.store.getSettings().nativeAi?.imageModel) allTools.push(createImageGenerationTool(projectPath, this.store, canUseTool));
       // 粘贴导入工具（用户明确意图驱动，恒装——见 import-tools.ts 头注释）
       allTools.push(...(await createImportTools()));
