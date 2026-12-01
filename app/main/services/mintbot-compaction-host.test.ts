@@ -7,6 +7,8 @@ import { expect, it, vi } from "vitest";
 import { ModelRuntime, SessionManager } from "@earendil-works/pi-coding-agent";
 import { fauxAssistantMessage, fauxProvider } from "@earendil-works/pi-ai/providers/faux";
 import type { BotHost } from "./mintbot-lifecycle";
+import { MintBotHandoff } from "./mintbot-handoff";
+import type { MintBotView } from "../../shared/mintbot";
 
 const fixture = vi.hoisted(() => ({
   model: undefined as ReturnType<ReturnType<typeof fauxProvider>["getModel"]>,
@@ -81,13 +83,16 @@ it("durably accepts real foreground work while Pi waits for a late summary and s
     }
     const leaf = [...manager.buildSessionProjection().entries].reverse().find(entry => entry.messages.length > 0)?.sourceEntry.id;
     manager.appendCustomEntry("mintbot-budget",{model:fixture.model!.provider+"/"+fixture.model!.id,window:16000,projectedLeaf:leaf,tokens:14000});
-    let summarySignal: AbortSignal | undefined;
+    let summarySignal: AbortSignal | undefined, foregroundRequest = "";
     faux.setResponses([async (_context, options) => {
       summarySignal = options?.signal;
       summaryStarted.release();
       await lateSummary.ready;
       return fauxAssistantMessage("LATE_SUMMARY_MUST_NOT_COMMIT");
-    }, fauxAssistantMessage("FOREGROUND_AFTER_WRITER_RELEASE")]);
+    }, context => {
+      foregroundRequest = JSON.stringify(context.messages);
+      return fauxAssistantMessage("FOREGROUND_AFTER_WRITER_RELEASE");
+    }]);
     vi.useFakeTimers();
     const {registerMintBot} = await import("./mintbot-service");
     const store = {getSettings:()=>({}),getProjects:()=>[]} as unknown as Parameters<typeof registerMintBot>[0];
@@ -99,17 +104,36 @@ it("durably accepts real foreground work while Pi waits for a late summary and s
     await ipc("open",undefined);
     await vi.advanceTimersByTimeAsync(180_000);
     await summaryStarted.ready;
-    expect(await ipc("send",{text:"请给我前台回复"})).toBe("accepted");
+    const ledger = new MintBotHandoff(path.join(directory,"tasks.json"),()=>{});
+    const report = (body:string) => {
+      const id = randomUUID();
+      ledger.record({id,runId:id,agentId:id,revision:1,kind:"research",researchScope:"public",state:"running",title:"测试报告",instruction:"查资料"});
+      ledger.transition({runId:id,state:"result",result:body},1);
+    };
+    report("FIRST_VISIBLE_REPORT");
+    await ipc("refresh-tasks");
+    await vi.waitFor(() => expect(ledger.notices().length).toBe(1));
+    const visible = await ipc("view",5) as MintBotView;
+    expect(visible.messages.filter(message=>message.text==="FIRST_VISIBLE_REPORT")).toHaveLength(1);
+    const user = "第一份报告请给我第二点";
+    expect(await ipc("send",{text:user,boundary:{generation:visible.generation,sequence:visible.sequence}})).toBe("accepted");
     expect(summarySignal?.aborted).toBe(true);
     expect(faux.state.callCount).toBe(1);
-    const queued = await ipc("view",5) as {messages: {text:string}[]};
-    expect(queued.messages.some(message => message.text === "请给我前台回复")).toBe(true);
+    report("LATER_REPORT_AFTER_ACCEPTANCE");
+    await ipc("refresh-tasks");
+    const queued = await ipc("view",5) as MintBotView;
+    expect(queued.messages.some(message => message.text === user)).toBe(true);
     lateSummary.release();
     await vi.waitFor(() => expect(faux.state.callCount).toBe(2));
     await vi.waitFor(async () => {
-      const view = await ipc("view",5) as {messages: {text:string}[]};
+      const view = await ipc("view",5) as MintBotView;
       expect(view.messages.some(message => message.text === "FOREGROUND_AFTER_WRITER_RELEASE")).toBe(true);
+      expect(view.messages.filter(message=>message.text==="LATER_REPORT_AFTER_ACCEPTANCE")).toHaveLength(1);
     });
+    expect(foregroundRequest.match(/FIRST_VISIBLE_REPORT/gu)).toHaveLength(1);
+    expect(foregroundRequest.indexOf("FIRST_VISIBLE_REPORT")).toBeLessThan(foregroundRequest.indexOf(user));
+    expect(foregroundRequest).not.toMatch(/LATE_SUMMARY_MUST_NOT_COMMIT|LATER_REPORT_AFTER_ACCEPTANCE/u);
+    expect(faux.state.callCount).toBe(2);
     expect(SessionManager.open(file,directory).getBranch().some(entry => entry.type === "compaction")).toBe(false);
   } finally {
     lateSummary.release();
