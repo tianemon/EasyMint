@@ -43,6 +43,7 @@ export interface StructuredSubagentOutput {
 
 /** 子 Agent 进度（简化版） */
 export interface AgentProgress {
+  cancellationReason?: string;
   index: number;
   id: string;
   agent: string;

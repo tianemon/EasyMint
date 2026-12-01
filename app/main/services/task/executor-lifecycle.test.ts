@@ -176,3 +176,40 @@ it("pins the execution permission ceiling while allowing later tightening", asyn
   expect(policy.mock.lastCall).toEqual(["bounded",expect.any(Function),"/fixture"]);
   live="readonly";expect(options.getPermissionMode()).toBe("readonly");
 });
+
+it("tells the parent once why an active single role was withdrawn", async () => {
+  const {createTaskTool}=await import("./tool");
+  const {templateAdmin}=await import("../agent-templates");
+  const cwd=fs.mkdtempSync(path.join(os.tmpdir(),"em-role-notice-")); vi.stubEnv("EASYMINT_HOME",cwd);
+  try {
+    const role=templateAdmin.get("default-evaluator");
+    let release!:()=>void;
+    const prompt=vi.fn(async()=>new Promise<void>(r=>{release=r;})), onTaskAborted=vi.fn(), onComplete=vi.fn();
+    mocks.create.mockResolvedValueOnce({sessionId:"child",subscribe:()=>()=>{},abort:async()=>release(),prompt});
+    const tool=await createTaskTool({cwd,agentDir:cwd,store:{} as Store,parentSessionId:"parent",onTaskAborted,onComplete});
+    await tool.execute("fixture",{agent:role.id,description:"核对",readOnly:true},undefined,undefined,{} as never);
+    await vi.waitFor(()=>expect(prompt).toHaveBeenCalledOnce());
+    templateAdmin.update(role.id,{enabled:false},role.revision);
+    await vi.waitFor(()=>expect(onTaskAborted).toHaveBeenCalledWith("parent",expect.stringContaining("当前不可用"),true));
+    expect(onTaskAborted).toHaveBeenCalledOnce();expect(onComplete).not.toHaveBeenCalled();
+  } finally { fs.rmSync(cwd,{recursive:true,force:true}); }
+});
+
+it("merges a late shell failure into one final state and retains the worker's structured evidence", async () => {
+  const cwd=fs.mkdtempSync(path.join(os.tmpdir(),"em-shell-evidence-"));
+  try {
+    let listener:(event:unknown)=>void;
+    mocks.create.mockImplementationOnce(async options=>({sessionId:"local-shell",subscribe:(cb:typeof listener)=>{listener=cb;return ()=>{};},abort:async()=>{},
+      prompt:async()=>{
+        const yieldTool=options.extraTools.find((tool:{name:string})=>tool.name==="yield");
+        await yieldTool.execute("y",{data:{observed:"fixture evidence"}});
+        listener({type:"message_end",message:{role:"assistant",stopReason:"stop",content:[{type:"text",text:"evidence returned"}]}});
+        options.onShellExit({id:"fixture",exitCode:7,stopped:false});
+      }}));
+    const record=createDelegation("parent",[{task:"inspect",outputSchema:{observed:"string"}}]);
+    const states:string[]=[];
+    await runSubagents(record,{cwd,agentDir:cwd,store:{} as Store,onProgress:update=>states.push(update.status)});
+    expect(states.filter(state=>["completed","failed","aborted"].includes(state))).toEqual(["failed"]);
+    expect(record.result?.results[0]).toMatchObject({exitCode:1,error:expect.stringContaining("7"),structuredOutput:{status:"valid",data:{observed:"fixture evidence"}}});
+  } finally { fs.rmSync(cwd,{recursive:true,force:true}); }
+});

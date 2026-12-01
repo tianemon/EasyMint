@@ -54,3 +54,16 @@ describe("ensureDesignerTemplates", () => {
     expect(() => ensureDesignerTemplates("\u0000bad\u0000path")).not.toThrow();
   });
 });
+
+it.skipIf(process.platform === "win32")("rejects a linked seed directory before making any copies", async () => {
+  const fs = await import("node:fs");
+  const { ensureDesignerTemplates } = await import("./designer-seed");
+  const root = mkdtempSync(path.join(os.tmpdir(),"em-seed-boundary-"));
+  const project = path.join(root,"project"), shared = path.join(root,"shared");
+  try {
+    mkdirSync(path.join(project,".easymint"),{recursive:true});mkdirSync(shared);
+    fs.symlinkSync(shared,path.join(project,".easymint","templates"));
+    expect(()=>ensureDesignerTemplates(project)).toThrow("项目内");
+    expect(fs.readdirSync(shared)).toEqual([]);
+  } finally { fs.rmSync(root,{recursive:true,force:true}); }
+});

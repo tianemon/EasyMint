@@ -210,8 +210,9 @@ export async function createTaskTool(ctx: TaskToolContext): Promise<ToolDefiniti
 
       for (const task of tasks) {
         try {
+          if (task.taskId) task.directory = bindProjectDirectory(ctx.cwd);
           task.preparedRole = prepareTemplate(catalog, task.agent, { readOnly, disableWeb: params.disableWeb === true });
-          if (task.preparedRole.profile !== "web-research") task.directory = bindProjectDirectory(ctx.cwd);
+          if (!task.directory && task.preparedRole.profile !== "web-research") task.directory = bindProjectDirectory(ctx.cwd);
         } catch (error) {
           task.templateError = error instanceof Error ? error.message : String(error);
         }
@@ -266,7 +267,8 @@ export async function createTaskTool(ctx: TaskToolContext): Promise<ToolDefiniti
         // 不等委派整体收尾(TaskPanel 单行即时变绿)
         if (progress.taskId && progress.status !== "running" && progress.status !== "pending") {
           const ok = progress.status === "completed" && !progress.retryFailure;
-          writeTaskStatus(ctx.cwd, progress.taskId, ok ? "done" : "failed");
+          const directory = record.tasks[progress.index]?.directory;
+          if (directory) writeTaskStatus(ctx.cwd, progress.taskId, ok ? "done" : "failed", directory);
         }
         // 任务离开 running(完成/中止/失败)→ 同步刷新 AgentBar 运行中列表
         if (progress.status !== "running") broadcastCount();
@@ -281,7 +283,7 @@ export async function createTaskTool(ctx: TaskToolContext): Promise<ToolDefiniti
             // 文本按停止来源区分(用户→已由用户中止;Mint stop_agent→已中止)——
             // 但都明确是主动停止,Mint 不要误判为意外失败自动重启
             const stopLabel = abortStatusLabel(record.taskStopSources[progress.index] ?? record.stopSource);
-            ctx.onTaskAborted?.(record.parentSessionId, `⏺ ${title} - ${stopLabel}${dur > 0 ? ` · ${dur}s` : ""}`, record.tasks.length === 1);
+            ctx.onTaskAborted?.(record.parentSessionId, `⏺ ${title} - ${stopLabel}${dur > 0 ? ` · ${dur}s` : ""}${progress.cancellationReason ? "\n" + progress.cancellationReason : ""}`, record.tasks.length === 1);
           }
         }
         // 单任务提前完成(委派还有任务在跑)→ 立即注入完成通知,Mint 判断继续等待

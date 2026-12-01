@@ -207,7 +207,7 @@ Task progress is visible in the panel. Role-specific tasks use their assigned te
 
 ### Agent templates
 
-Mint, Mint-D, Builder, and Evaluator are built-in **read-only** templates. To customize a role, create a template with its name, responsibility description, and prompt. Subagents inherit the main session's provider, model, and thinking level; those settings are not configured per template.
+In Settings → Agent roles, edit the main chat profile and manage Builder, Evaluator, Web research, and roles you create yourself. Choose which roles are enabled and which callers can use them. Project chats and MintBot share the catalog and apply the permissions of each task.
 
 ### Project management
 

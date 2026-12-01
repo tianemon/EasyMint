@@ -201,8 +201,12 @@ async function runSingleSubagent(opts: SubagentOptions): Promise<SingleResult> {
     const allowed = await opts.canUseTool?.("set_project_design", {}, { signal: opts.signal ?? new AbortController().signal, toolUseID: id });
     if (allowed?.behavior !== "allow") return ended("当前权限无法准备设计资源。");
     if (opts.signal?.aborted) return ended("本项执行已中止。", true);
-    try { assertTemplateCurrent("em", role); } catch (error) { return ended((error as Error).message, true); }
-    ensureDesignerTemplates(resolvedPath);
+    try {
+      ensureDesignerTemplates(resolvedPath, () => {
+        opts.signal?.throwIfAborted(); checkDirectory(); assertTemplateCurrent("em", role);
+        if (normalizePermissionMode(opts.getPermissionMode?.() ?? ceiling) === "readonly") throw new Error("当前权限无法准备设计资源。");
+      });
+    } catch (error) { return ended((error as Error).message, !!opts.signal?.aborted); }
   }
 
   const model = await resolveSubagentModel(opts);
@@ -267,6 +271,7 @@ async function runSingleSubagent(opts: SubagentOptions): Promise<SingleResult> {
   };
   let failedShell: string | undefined;
   const release = watchTemplate("em", role, reason => {
+    progress.cancellationReason = reason.message;
     control.abort(reason);
     if (knowledgeSession?.sessionId) backgroundShellRegistry.stopBySession(knowledgeSession.sessionId);
   });
@@ -294,7 +299,10 @@ async function runSingleSubagent(opts: SubagentOptions): Promise<SingleResult> {
     opts.childSessionIds[opts.index] = resolveAgentSessionId(session);
     progress.sessionFile = opts.childSessionFiles[opts.index] || undefined;
     const result = await executeAndCollect(session, opts.task, yieldItems, { ...opts, signal }, progress, id, agentLabel, startMs, opts.outputSchema, () => failedShell);
-    if (control.signal.aborted) result.stderr = control.signal.reason.message;
+    if (control.signal.aborted) {
+      result.stderr = control.signal.reason.message;
+      result.warning = [result.warning, result.stderr].filter(Boolean).join("\n");
+    }
     if (knowledgeSetupWarning) result.warning = [result.warning, knowledgeSetupWarning].filter(Boolean).join("\n");
     return result;
   } catch (e) {
