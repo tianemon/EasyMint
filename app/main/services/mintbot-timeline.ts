@@ -1,125 +1,347 @@
-import {existsSync} from "node:fs";
+import {closeSync, createReadStream, openSync, readSync, statSync} from "node:fs";
+import {createInterface} from "node:readline";
+import {createHash} from "node:crypto";
+import type {FileEntry, SessionEntry} from "@earendil-works/pi-coding-agent";
 import {z} from "zod";
 import type { MintBotMessage } from "../../shared/mintbot";
 import type { MintBotHandoff } from "./mintbot-handoff";
-import type { MintBotInputs } from "./mintbot-inputs";
+import type { MintBotInputs, HistoryBound, HistoryInput } from "./mintbot-inputs";
 import { getDefineToolFn, getSessionManagerClass } from "./pi-sdk";
 import {messageText} from "./mintbot-tasks";
+import {sameDeliveredFile} from "./agent-materials";
 import {attachmentHistory} from "./mintbot-attachments";
 
-type Line = MintBotMessage & {ref:string;timestamp:number;replyTo?:string};
+type FileRef = {owner:string; version:number};
+type Source = "input" | "pi" | "ack" | "delivery";
+type Line = MintBotMessage & {ref:string;timestamp:number;position:number;source:Source;replyTo?:string;ownerRow?:number;sequence?:number;fileRefs?:FileRef[];state?:string};
+const max = Number.MAX_SAFE_INTEGER;
+const scanLimit = 500, resultLimit = 8;
+const fileDetails=z.object({requestId:z.string(),refs:z.array(z.object({owner:z.uuid(),version:z.number().int().positive()}))});
+const rank = (s:Source) => s==="input"?0:s==="delivery"?2:1;
+const order=(a:Line,b:Line) => a.timestamp-b.timestamp || rank(a.source)-rank(b.source) || a.position-b.position || a.ref.localeCompare(b.ref);
+const rowLine=(row:HistoryInput):Line=>({...row,ref:"input/"+row.requestId,source:"input"});
+const encodeCursor=(text:string)=>Buffer.from(text).toString("base64url");
+const legacyId=(pos:number,role:string,time:number,text:string)=>
+  "legacy-"+pos+"-"+createHash("sha256").update([role,time,text].join("\0")).digest("hex").slice(0,16);
 
 export function acceptanceMessage(details: unknown): { requestId: string; text: string } | undefined {
   if (typeof details !== "object" || !details || !("requestId" in details) || !("text" in details)) return;
   if (typeof details.requestId === "string" && typeof details.text === "string") return { requestId: details.requestId, text: details.text };
 }
 
+function lowerBound(rows:Line[],before:(line:Line)=>boolean) {
+  let left=0,right=rows.length;
+  while(left<right){const mid=left+Math.floor((right-left)/2);if(before(rows[mid]))left=mid+1;else right=mid;}
+  return left;
+}
+
+function localDay(day?:string) {
+  if (!day) return {start:-max,end:max};
+  const [y,m,d]=day.split("-").map(Number);
+  const start=new Date(y,m-1,d),next=new Date(y,m-1,d+1);
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(day) || start.getFullYear()!==y || start.getMonth()!==m-1 || start.getDate()!==d)
+    throw new Error("日期请使用有效的本机日期 YYYY-MM-DD。");
+  return {start:start.getTime(),end:next.getTime()-1};
+}
+
+interface BranchStamp { file:string; bytes:number; mtime:bigint; leaf?:string }
+interface Snapshot {
+  external:Line[]; byRef:Map<string,Line>; replies:Map<string,Line[]>;users:Line[];deliveries:Line[];
+  fileRefs:Map<string,FileRef[]>;bound:HistoryBound;sequence:number;branch?:BranchStamp;
+}
+function stamp(file:string):BranchStamp|undefined {
+  const stat=statSync(file,{bigint:true,throwIfNoEntry:false});
+  return stat?{file:stat.dev+"/"+stat.ino,bytes:Number(stat.size),mtime:stat.mtimeNs}:undefined;
+}
+/** Appending regular tool turns preserves the frozen lookup. A fork changes parentId;
+ * invalidate rather than serving an abandoned branch. Large/ambiguous edits are rebuilt. */
+function sameBranch(file:string,previous:BranchStamp|undefined,now:BranchStamp|undefined) {
+  if(!previous||!now)return previous===now;
+  if(previous.file!==now.file)return false;
+  if(previous.bytes===now.bytes)return previous.mtime===now.mtime;
+  const delta=now.bytes-previous.bytes;
+  if(!previous.leaf||delta<=0||delta>128*1024||previous.bytes<1)return false;
+  const fd=openSync(file,"r");
+  try {
+    const bytes=Buffer.alloc(delta+1);
+    if(readSync(fd,bytes,0,bytes.length,previous.bytes-1)!==bytes.length || bytes[0]!==10 || bytes.at(-1)!==10)return false;
+    let leaf=previous.leaf;
+    for(const line of bytes.toString("utf8",1).trimEnd().split("\n")){
+      const entry=JSON.parse(line);
+      if(typeof entry.id!=="string" || entry.parentId!==leaf)return false;
+      leaf=entry.id;
+    }
+    Object.assign(previous,now,{leaf});
+    return true;
+  }catch{return false;}finally{closeSync(fd);}
+}
+const cursorSchema=z.object({generation:z.string(),query:z.string(),at:z.number().safe(),throughRow:z.number().safe(),
+  cutoff:z.number().safe(),ref:z.string()}).strict();
+
 export class MintBotTimeline {
+  private journalCache?: {signature:string; pending:Promise<ReturnType<MintBotTimeline["project"]>>};
   constructor(private sessionFile:string, private directory:string, private generation:string, private inputs:MintBotInputs, private ledger:MintBotHandoff) {}
 
   sequence() { return this.ledger.notices().at(-1)?.sequence ?? 0; }
   legacyCutoff(at:number) {
-    return this.ledger.notices().filter(n => n.timestamp < at).at(-1)?.sequence ?? 0;
+    let sequence=0;
+    for(const n of this.ledger.notices()){if(n.timestamp>=at)break;sequence=n.sequence;}
+    return sequence;
   }
 
-  async page(historyLimit?:number, cutoff=Infinity, throughInput?:string) {
-    const notices = this.ledger.notices().filter(n => n.sequence<=cutoff);
-    const recentInputs = this.inputs.history(historyLimit === undefined ? -1 : historyLimit + 1, throughInput);
-    const messages: (Line & { fileRefs?: {owner:string;version:number}[] })[] = recentInputs.map(line => ({...line,ref:"input/"+line.requestId}));
-    const inputReplies = new Set<string>();
-    const coveredFiles = this.ledger.coveredFileRefs();
-    if (existsSync(this.sessionFile)) {
-      const SessionManager = await getSessionManagerClass();
-      let inputMarker = false;
-      let requestId: string | undefined;
-      const branch = SessionManager.open(this.sessionFile, this.directory).getBranch();
-      for (const entry of branch) {
-        if (entry.type !== "custom" || entry.customType !== "mintbot-file-refs") continue;
-        const data = z.object({requestId:z.string(),refs:z.array(z.object({owner:z.uuid(),version:z.number().int().positive()}))}).safeParse(entry.data);
-        if (data.success) coveredFiles.set(data.data.requestId,[...(coveredFiles.get(data.data.requestId) ?? []),...data.data.refs]);
-      }
-      for (const entry of branch) {
-        if (entry.type === "custom" && entry.customType === "mintbot-input") {
-          requestId = typeof entry.data === "string" ? entry.data : undefined;
-          inputMarker = recentInputs.length > 0;
-          continue;
-        }
-        if (entry.type === "custom_message" && entry.customType === "mintbot-ack") {
-          const ack = acceptanceMessage(entry.details);
-          if (ack) messages.push({ role: "assistant", ref:"ack/"+ack.requestId,replyTo:ack.requestId,text: ack.text, timestamp: Date.parse(entry.timestamp) });
-          continue;
-        }
-        if (entry.type !== "message") continue;
-        if (inputMarker && entry.message.role === "user") { inputMarker = false; continue; }
-        const { role, content, stopReason } = entry.message as { role: string; content?: unknown; stopReason?: string };
-        if (role !== "assistant" && role !== "user") continue;
-        if (role === "assistant" && stopReason !== "stop") continue;
-        const text = messageText(content);
-        if (text) {
-          const fileRefs = role === "assistant" && requestId ? [{owner:requestId,version:1}] : undefined;
-          if (fileRefs && requestId) {
-            inputReplies.add(requestId);
-            fileRefs.push(...(coveredFiles.get(requestId) ?? []));
-          }
-          messages.push({ role, ref:"pi/"+entry.id, replyTo:role==="assistant"?requestId:undefined, ...(role === "user" ? attachmentHistory(text) : {text}), fileRefs, timestamp:Date.parse(entry.timestamp) });
-        }
-      }
-    }
-    for (const notice of notices) {
-      messages.push({ role:"assistant", ref:"delivery/"+notice.id, text:notice.text, timestamp:notice.timestamp,
-        fileRefs:notice.withFiles ? notice.sources.map(source => ({owner:source.runId,version:source.version})) : undefined });
-    }
-    messages.sort((a,b) => a.timestamp - b.timestamp);
-    const page = historyLimit === undefined ? messages : messages.slice(-historyLimit);
-    for (const line of page) if (line.requestId && !inputReplies.has(line.requestId)) line.fileRefs = [{owner:line.requestId,version:1}];
-    const fileIndex = this.inputs.deliveryIndex(page.flatMap(line => line.fileRefs ?? []));
-    const visible = page.map(({fileRefs,...line}) => {
-      const files = fileRefs?.flatMap(ref => fileIndex.get(ref.owner + "/" + ref.version) ?? []);
-      return files?.length ? {...line,files:[...new Map(files.map(file=>[file.id,file])).values()]} : line;
+  private project(branch:SessionEntry[],sessionId:string,legacy:boolean) {
+    const markers=branch.flatMap(e=>{
+      if(e.type==="custom" && e.customType==="mintbot-input" && typeof e.data==="string")return [e.data];
+      if(e.type==="custom_message" && e.customType==="mintbot-ack"){const ack=acceptanceMessage(e.details);return ack?[ack.requestId]:[];}
+      return [];
     });
-    return {messages:visible,hasOlder:historyLimit!==undefined && messages.length>historyLimit,sequence:notices.at(-1)?.sequence ?? 0};
+    const positions=this.inputs.historyPositions(markers);
+    const lines:Line[]=[],covered=new Map<string,FileRef[]>(),acks=new Set<string>();
+    let inputId:string|undefined, replyTo:string|undefined, markedUser=false;
+    for (const [position,entry] of branch.entries()) {
+      if(entry.type==="custom"){
+        if(entry.customType==="mintbot-input") {
+          inputId=typeof entry.data==="string"?entry.data:undefined; markedUser=true;replyTo=undefined;
+        } else if(entry.customType==="mintbot-input-end"){
+          inputId=undefined;replyTo=undefined;markedUser=false;
+        } else if(entry.customType==="mintbot-file-refs"){
+          const data=fileDetails.safeParse(entry.data);
+          if(data.success)covered.set(data.data.requestId,[...(covered.get(data.data.requestId)??[]),...data.data.refs]);
+        }
+        continue;
+      }
+      if(inputId && positions.get(inputId)===0) continue;
+      const timestamp=Date.parse(entry.timestamp);
+      const point={timestamp:Number.isFinite(timestamp)?timestamp:-max,position};
+      if(entry.type==="custom_message" && entry.customType==="mintbot-ack"){
+        const ack=acceptanceMessage(entry.details);
+        if(ack && positions.get(ack.requestId)!==0 && !acks.has(ack.requestId)) lines.push({...point,source:"ack",ref:"ack/"+ack.requestId,role:"assistant",replyTo:"input/"+ack.requestId,
+          ownerRow:positions.get(ack.requestId),text:ack.text});
+        if(ack)acks.add(ack.requestId);
+        continue;
+      }
+      if(entry.type!=="message") continue;
+      const msg=entry.message;
+      if(msg.role!=="user" && (msg.role!=="assistant" || msg.stopReason!=="stop"))continue;
+      const body=messageText(msg.content);
+      const visible=msg.role==="user"?attachmentHistory(body):{text:body};
+      const ref="pi/"+sessionId+"/"+(legacy || !entry.id ? legacyId(position,msg.role,point.timestamp,visible.text) : entry.id);
+      if(msg.role==="user"){
+        if(markedUser && inputId && positions.has(inputId)){
+          markedUser=false;replyTo="input/"+inputId;continue;
+        }
+        markedUser=false;inputId=undefined;replyTo=ref;
+      }
+      if(!visible.text && !("attachments" in visible && visible.attachments))continue;
+      lines.push({...point,source:"pi",ref,role:msg.role,replyTo:msg.role==="assistant"?replyTo:undefined,
+        ownerRow:inputId?positions.get(inputId):undefined, ...visible,
+        fileRefs:msg.role==="assistant"&&inputId?[{owner:inputId,version:1}]:undefined});
+    }
+    return {lines,covered,leaf:branch.at(-1)?.id};
   }
 
-  async tool(request:string, at:number, cutoff:number, onRead:()=>void) {
-    const define = await getDefineToolFn();
-    const schema = z.object({action:z.enum(["latest","search","read"]),query:z.string().trim().min(1).optional(),day:z.string().optional(),ref:z.string().optional(),
-      around:z.number().int().min(0).max(3).default(1),cursor:z.string().optional(),charOffset:z.number().int().min(0).default(0)}).strict();
+  private async journal() {
+    const stat=statSync(this.sessionFile,{bigint:true,throwIfNoEntry:false});
+    if(!stat){this.journalCache=undefined;return {lines:[] as Line[],covered:new Map<string,FileRef[]>(),leaf:undefined};}
+    const signature=[stat.dev,stat.ino,stat.size,stat.mtimeNs].join("/");
+    if(this.journalCache?.signature===signature)return this.journalCache.pending;
+    const pending=(async()=>{
+      const SM=await getSessionManagerClass();
+      // Opening old session files with a writable manager can migrate them on disk.
+      // The production SDK can project a read-only snapshot, including its active branch.
+      if(typeof SM.inMemory!=="function"){
+        const manager=SM.open(this.sessionFile,this.directory);
+        return this.project(manager.getBranch(),manager.getSessionId?.()??"conversation",false);
+      }
+      const entries:FileEntry[]=[];
+      const stream=createReadStream(this.sessionFile,{end:Math.max(0,Number(stat.size)-1)});
+      try {
+        for await(const line of createInterface({input:stream,crlfDelay:Infinity})) {
+          if(!line.trim()) continue;
+          try {
+            const e: FileEntry=JSON.parse(line);
+            // The chronology uses tree links and displayed text only. In particular,
+            // do not retain image bytes, tool results, thinking, or hidden deliveries
+            // while reconstructing a long active branch.
+            if(e.type==="message") {
+              const m=e.message;
+              if(m.role==="user") m.content=messageText(m.content);
+              else if(m.role==="assistant") m.content=m.stopReason==="stop"?[{type:"text",text:messageText(m.content)}]:[];
+              else if(m.role==="toolResult"){m.content=[];m.details=undefined;}
+            } else if(e.type==="custom_message") {e.content="";if(e.customType!=="mintbot-ack")e.details=undefined;}
+            else if(e.type==="custom" && !["mintbot-input","mintbot-input-end","mintbot-file-refs"].includes(e.customType))e.data=undefined;
+            entries.push(e);
+          } catch { /* an incomplete trailing append is invisible until the next revision */ }
+        }
+      } finally {stream.destroy();}
+      const header=entries.find(e=>e?.type==="session");
+      if(!header)return {lines:[] as Line[],covered:new Map<string,FileRef[]>(),leaf:undefined};
+      const legacy=(header.version??1)<2;
+      const manager=SM.inMemory(this.directory,undefined,entries);
+      return this.project(manager.getBranch(),manager.getSessionId(),legacy);
+    })();
+    this.journalCache={signature,pending};
+    try {return await pending;}
+    catch(error){if(this.journalCache?.pending===pending)this.journalCache=undefined;throw error;}
+  }
+
+  private boundary(request?:string,at=max,exclude=false) {
+    const input=request?this.inputs.inputBoundary(request):undefined;
+    return {at:Math.min(at,input?.timestamp??(request && at<max?at-1:at)),throughRow:input?input.position-Number(exclude):this.inputs.lastHistoryPosition(),cutoff:input?.cutoff};
+  }
+
+  private async snapshot(bound:HistoryBound,cutoff:number,onlyDeliveries=false):Promise<Snapshot> {
+    const branch=onlyDeliveries?undefined:stamp(this.sessionFile);
+    const journal=onlyDeliveries?{lines:[],covered:new Map<string,FileRef[]>(),leaf:undefined}:await this.journal();
+    const notices=this.ledger.notices().filter(n=>n.sequence<=cutoff && n.timestamp<=bound.at);
+    const fileRefs=onlyDeliveries?new Map<string,FileRef[]>():this.ledger.coveredFileRefs();
+    for(const [id,refs] of journal.covered) fileRefs.set(id,[...(fileRefs.get(id)??[]),...refs]);
+    const external:Line[]=journal.lines.filter(l=>l.timestamp<=bound.at && (l.ownerRow??0)<=bound.throughRow);
+    const noticeIds=new Set<string>();
+    for(const n of notices){
+      if(noticeIds.has(n.id)) continue;
+      noticeIds.add(n.id);
+      external.push({source:"delivery",role:"assistant",ref:"delivery/"+n.id,text:n.text,timestamp:n.timestamp,
+        position:n.sequence,sequence:n.sequence,fileRefs:n.withFiles?n.sources.map(s=>({owner:s.runId,version:s.version})):undefined});
+    }
+    external.sort(order);
+    const byRef=new Map<string,Line>(),replies=new Map<string,Line[]>(),users:Line[]=[],deliveries:Line[]=[];
+    for(const line of external){
+      byRef.set(line.ref,line);
+      if(line.source==="pi")byRef.set("pi/"+line.ref.slice(line.ref.lastIndexOf("/")+1),line);
+      if(line.role==="user")users.push(line);
+      if(line.source==="delivery")deliveries.push(line);
+      if(line.replyTo){const group=replies.get(line.replyTo); if(group)group.push(line);else replies.set(line.replyTo,[line]);}
+    }
+    if(branch)branch.leaf=journal.leaf;
+    return {external,byRef,replies,users,deliveries,fileRefs,bound,branch,sequence:notices.at(-1)?.sequence??0};
+  }
+
+  private window(s:Snapshot,count:number,anchor?:Line,newer=false,range=localDay(),onlyDeliveries=false) {
+    const list=onlyDeliveries?s.deliveries:s.external;
+    const first=lowerBound(list,l=>l.timestamp<range.start);
+    const last=lowerBound(list,l=>l.timestamp<=range.end);
+    const edge=anchor?lowerBound(list,l=>newer?order(l,anchor)<=0:order(l,anchor)<0):newer?first:last;
+    const rows=newer ? list.slice(Math.max(first,edge),Math.min(last,Math.max(first,edge)+count))
+      : list.slice(Math.max(first,Math.min(last,edge)-count),Math.min(last,edge)).reverse();
+    if(onlyDeliveries)return rows;
+    const inputs=this.inputs.historyWindow(count,s.bound,{...range,newer,anchor:anchor?{time:anchor.timestamp,
+      position:anchor.source==="input"?anchor.position:max}:undefined}).map(rowLine);
+    return [...rows,...inputs].sort(newer?order:(a,b)=>order(b,a)).slice(0,count);
+  }
+
+  private resolve(s:Snapshot,id:string) {
+    if(id.startsWith("input/")){
+      const row=this.inputs.getHistoryInput(id.slice(6),s.bound);return row?rowLine(row):undefined;
+    }
+    const match=s.byRef.get(id);
+    if(match)return match;
+    // v1 references survive a later native migration to tree IDs. Recheck the
+    // content fingerprint so a different branch cannot inherit the reference.
+    const old=/^(pi\/[^/]+\/)legacy-(\d+)-[a-f0-9]{16}$/.exec(id);
+    if(old) return s.external.find(l=>l.source==="pi" && l.position===Number(old[2]) && l.ref.startsWith(old[1])
+      && old[1]+legacyId(l.position,l.role,l.timestamp,l.text)===id);
+  }
+
+  private withFiles(s:Snapshot,rows:Line[]) {
+    const refs=rows.map(l=>{
+      if(l.source==="input" && !s.replies.get(l.ref)?.some(r=>r.source==="pi")) return [{owner:l.requestId!,version:1}];
+      const input=l.replyTo?.startsWith("input/")?l.replyTo.slice(6):undefined;
+      return [...(l.fileRefs??[]),...(l.source==="pi" && input?s.fileRefs.get(input)??[]:[])];
+    });
+    const files=this.inputs.deliveryIndex(refs.flat());
+    return rows.map((l,i)=>{
+      const found=refs[i].flatMap(r=>files.get(r.owner+"/"+r.version)??[]);
+      return found.length?{...l,files:[...new Map(found.map(f=>[f.id,f])).values()]}:l;
+    });
+  }
+
+  async page(limit=80,cutoff=Infinity,throughInput?:string) {
+    const bound=this.boundary(throughInput);
+    const s=await this.snapshot(bound,Math.min(cutoff,bound.cutoff??max));
+    const rows=this.window(s,limit+1);
+    const messages=this.withFiles(s,rows.slice(0,limit).reverse()).map(line=>({
+      ref:this.generation+":"+line.ref, role:line.role, text:line.text, timestamp:line.timestamp, requestId:line.requestId,
+      attachments:line.attachments, files:line.files, issue:line.issue,
+    }));
+    return {messages,hasOlder:rows.length>limit,sequence:s.sequence};
+  }
+
+  async tool(request:string,at:number,cutoff:number,onRead:()=>void) {
+    const define=await getDefineToolFn();
+    const schema=z.object({action:z.enum(["latest","search","read","deliveries"]),query:z.string().trim().min(1).max(4000).optional(),
+      day:z.string().optional(),ref:z.string().optional(),around:z.number().int().min(0).max(3).default(1),
+      cursor:z.string().max(8192).optional(),charOffset:z.number().int().min(0).default(0)}).strict();
+    let cached:{key:string;snapshot:Promise<Snapshot>}|undefined;
+    let hadInput=false;
     return define({
       name:"read_bot_history",label:"查当前 Bot 对话原文",
-      description:"只读本次 MintBot 对话的可见原文。latest 回看最近发言，search 按关键词或本机日期找，read 按 ref 读命中及前后文。长正文用 charOffset 续读。",
-      parameters:{type:"object",additionalProperties:false,properties:{action:{type:"string",enum:["latest","search","read"]},query:{type:"string"},day:{type:"string"},ref:{type:"string"},around:{type:"integer"},cursor:{type:"string"},charOffset:{type:"integer"}},required:["action"]},
-      execute: async (_id, raw, signal) => {
-        const args=schema.parse(raw);
+      description:"latest 返回最近一轮及是否已回答；search 按关键词、文件名或本机日期查原文；deliveries 分页列出此次发言前已发布的结果；read 按 ref 读原文和相邻消息。nextCursor 与 nextCharOffset 可续查。",
+      parameters:{type:"object",additionalProperties:false,properties:{action:{type:"string",enum:["latest","search","read","deliveries"]},
+        query:{type:"string"},day:{type:"string"},ref:{type:"string"},around:{type:"integer"},cursor:{type:"string"},charOffset:{type:"integer"}},required:["action"]},
+      execute:async(_id,raw,signal)=>{
+        const a=schema.parse(raw),range=localDay(a.day);
+        if(a.action==="search"&&!a.query&&!a.day)throw new Error("请提供关键词或日期。");
         signal?.throwIfAborted();
-        if (args.action==="search" && !args.query && !args.day) throw new Error("请提供关键词或日期。");
-        if (args.day && !/^\d{4}-\d{2}-\d{2}$/.test(args.day)) throw new Error("日期请使用 YYYY-MM-DD。");
-        const {messages}=await this.page(undefined,cutoff,request);
-        signal?.throwIfAborted(); onRead();
-        const rows=messages.filter(line=>line.timestamp<=at && line.requestId!==request);
-        const ref=(line:Line)=>this.generation+":"+line.ref;
-        const brief=(line:Line,offset=0,length=800)=>({ref:ref(line),role:line.role,time:line.timestamp,text:line.text.slice(offset,offset+length),
-          length:line.text.length,nextCharOffset:offset+length<line.text.length?offset+length:undefined,files:line.files});
-        let output: unknown;
-        if(args.action==="read"){
-          const i=rows.findIndex(line=>ref(line)===args.ref);
-          if(i<0) throw new Error("该原文引用不属于当前可见对话。");
-          output={match:brief(rows[i],args.charOffset,6000),before:rows.slice(Math.max(0,i-args.around),i).map(line=>brief(line)),after:rows.slice(i+1,i+1+args.around).map(line=>brief(line))};
-        } else if(args.action==="latest"){
-          const lastUser=rows.map(line=>line.role).lastIndexOf("user");
-          const tail=rows.slice(Math.max(0,lastUser));
-          output={messages:tail.slice(-8).map(line=>brief(line)),answered:tail.some(line=>line.replyTo===rows[lastUser]?.requestId && line.role==="assistant" && !line.ref.startsWith("delivery/"))};
-        } else {
-          const newest=[...rows].reverse();
-          const start=args.cursor?newest.findIndex(line=>ref(line)===args.cursor)+1:0;
-          if(args.cursor && !start) throw new Error("分页位置已失效，请重新查询。");
-          const hits=[];let i=start;
-          for(;i<Math.min(start+500,newest.length)&&hits.length<8;i++){
-            const line=newest[i],date=new Date(line.timestamp);
-            const day=[date.getFullYear(),String(date.getMonth()+1).padStart(2,"0"),String(date.getDate()).padStart(2,"0")].join("-");
-            const index=args.query?line.text.toLowerCase().indexOf(args.query.toLowerCase()):0;
-            if(index>=0 && (!args.day||args.day===day)) hits.push(brief(line,Math.max(0,index-100)));
+        const present=this.inputs.current(request);
+        if(!present && (hadInput || this.inputs.has(request)))throw new Error("该次输入所属的对话已清空。");
+        hadInput ||= present;
+        const current=this.boundary(request,at,true);
+        const key=createHash("sha256").update(JSON.stringify([a.action,a.query,a.day])).digest("hex");
+        let bound:HistoryBound=current,visibleCutoff=Math.min(cutoff,current.cutoff??max,max),start:string|undefined;
+        if(a.cursor){
+          let c:z.infer<typeof cursorSchema>;
+          try {c=cursorSchema.parse(JSON.parse(Buffer.from(a.cursor,"base64url").toString()));}
+          catch {throw new Error("分页位置无效，请重新查询。");}
+          if(c.generation!==this.generation || c.query!==key || c.at>current.at || c.throughRow>current.throughRow || c.cutoff>visibleCutoff)
+            throw new Error("分页位置不属于当前可见查询。");
+          bound={at:c.at,throughRow:c.throughRow};visibleCutoff=c.cutoff;start=c.ref;
+        }
+        const onlyDeliveries=a.action==="deliveries";
+        const cacheKey=JSON.stringify([bound.at,bound.throughRow,visibleCutoff,onlyDeliveries]);
+        if(cached?.key===cacheKey && !onlyDeliveries && !sameBranch(this.sessionFile,(await cached.snapshot).branch,stamp(this.sessionFile))) cached=undefined;
+        if(cached?.key!==cacheKey)cached={key:cacheKey,snapshot:this.snapshot(bound,visibleCutoff,onlyDeliveries)};
+        const s=await cached.snapshot;signal?.throwIfAborted();onRead();
+        const fullRef=(l:Line)=>this.generation+":"+l.ref;
+        const brief=(l:Line,offset=0,length=800)=>({ref:fullRef(l),role:l.role,source:l.source,time:l.timestamp===-max?null:l.timestamp,sequence:l.sequence,
+          text:l.text.slice(offset,offset+length),length:l.text.length,charOffset:offset,truncated:offset>0 || offset+length<l.text.length,
+          nextCharOffset:offset+length<l.text.length?offset+length:undefined,attachments:l.attachments,files:l.files});
+        let output:unknown;
+        if(a.action==="read"){
+          if(!a.ref?.startsWith(this.generation+":"))throw new Error("该引用不属于当前 Bot 对话代次。");
+          const hit=this.resolve(s,a.ref.slice(this.generation.length+1));
+          if(!hit)throw new Error("原文已离开有效分支，或不在这次发言可见的范围。");
+          if(a.charOffset>hit.text.length)throw new Error("正文位置超出原文范围。");
+          const before=this.withFiles(s,this.window(s,a.around,hit).reverse()),after=this.withFiles(s,this.window(s,a.around,hit,true));
+          const match=brief(this.withFiles(s,[hit])[0],a.charOffset,6000);
+          output={match:{...match,originalAvailable:true,attachmentContentAvailable:match.attachments?false:undefined,
+            files:match.files?.map(f=>{
+              const receipt=this.inputs.deliveredFile(f.id);
+              return {...f,available:!!receipt && sameDeliveredFile(f.path,receipt.identity)};
+            })},before:before.map(l=>brief(l)),after:after.map(l=>brief(l))};
+        }else if(a.action==="latest"){
+          const sql=this.inputs.historyWindow(1,s.bound,{...localDay()}).map(rowLine);
+          const user=[...s.users.slice(-1),...sql].sort(order).at(-1);
+          const replies=user?s.replies.get(user.ref)??[]:[];
+          const rows=user?[user,...replies.slice(-7)]:[];
+          output={messages:this.withFiles(s,rows).map(l=>brief(l)),answered:!!replies.length&&(!user?.state||user.state==="done")};
+        }else{
+          const anchor=start?this.resolve(s,start):undefined;
+          if(start&&!anchor)throw new Error("分页位置已离开有效分支，请重新查询。");
+          const rows=this.window(s,scanLimit+1,anchor,false,range,a.action==="deliveries");
+          const candidates=this.withFiles(s,rows.slice(0,scanLimit));
+          const term=a.query?.toLowerCase(),hits=[];
+          let visited=0;
+          for(const l of candidates){
+            visited++;
+            const index=term?l.text.toLowerCase().indexOf(term):0;
+            if(index>=0 || term && [l.attachments,...(l.files??[]).map(f=>f.path)].some(name=>name?.toLowerCase().includes(term)))
+              hits.push(brief(l,Math.max(0,index-100)));
+            if(hits.length===resultLimit)break;
           }
-          output={matches:hits,nextCursor:i<newest.length?ref(newest[i-1]):undefined};
+          const hasMore=visited<rows.length;
+          output={matches:hits,scanned:visited,hasMore,nextCursor:hasMore?encodeCursor(JSON.stringify({generation:this.generation,
+            query:key,at:bound.at,throughRow:bound.throughRow,cutoff:visibleCutoff,ref:candidates[visited-1].ref})):undefined};
         }
         return {content:[{type:"text" as const,text:JSON.stringify(output)}],details:{}};
       },

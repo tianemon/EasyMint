@@ -16,6 +16,24 @@ export interface AcceptedInput {
 
 type InputState = "queued" | "running" | "done" | "failed" | "interrupted" | "stopped";
 
+export interface HistoryBound {
+  at: number;
+  throughRow: number;
+}
+export interface HistoryInput extends MintBotMessage {
+  requestId: string;
+  timestamp: number;
+  position: number;
+  state: string;
+  cutoff?: number;
+}
+export interface InputWindow {
+  start: number;
+  end: number;
+  anchor?: {time:number; position:number};
+  newer?: boolean;
+}
+
 /** This queue is written only by the Electron main process. The insert is the IPC receipt. */
 export class MintBotInputs {
   private readonly file: string;
@@ -40,6 +58,7 @@ export class MintBotInputs {
       const columns = db.prepare("PRAGMA table_info(inputs)").all();
       if (!columns.some(c => c.name === "generation")) db.exec("ALTER TABLE inputs ADD COLUMN generation TEXT NOT NULL DEFAULT 'initial'");
       if (!columns.some(c => c.name === "cutoff")) db.exec("ALTER TABLE inputs ADD COLUMN cutoff INTEGER");
+      db.exec("CREATE INDEX IF NOT EXISTS inputs_history_time ON inputs(generation,timestamp)");
       return action(db);
     } finally { db.close(); }
   }
@@ -134,8 +153,8 @@ export class MintBotInputs {
   }
 
   finish(id: string, state: Exclude<InputState, "queued" | "running">, issue?: string): void {
-    this.use(db => db.prepare("UPDATE inputs SET state = ?, issue = ?, files = NULL WHERE id = ? AND state = 'running'")
-      .run(state, issue ?? null, id));
+    this.use(db => db.prepare("UPDATE inputs SET state = ?, issue = ?, files = NULL WHERE id = ? AND generation = ? AND state = 'running'")
+      .run(state, issue ?? null, id, this.generation));
   }
 
   // Inputs accepted before a publication boundary get to apply their instructions
@@ -164,10 +183,63 @@ export class MintBotInputs {
     return this.use(db => db.prepare("SELECT id FROM inputs WHERE generation=? AND state = 'running'").all(this.generation).map(r => String(r.id)));
   }
 
+  /** Physical rowid resolves simultaneous submissions in their actual accepted order. */
+  inputBoundary(id: string): { position:number; timestamp:number; cutoff?:number } | undefined {
+    if (!existsSync(this.file)) return;
+    return this.use(db => {
+      const row = db.prepare("SELECT rowid,timestamp,cutoff FROM inputs WHERE id=? AND generation=? AND state!='cleared'").get(id,this.generation);
+      if(row) return {position:Number(row.rowid),timestamp:Number(row.timestamp),cutoff:row.cutoff==null?undefined:Number(row.cutoff)};
+    });
+  }
+
+  historyPositions(ids:string[]): Map<string,number> {
+    const known=new Map<string,number>();
+    if(!ids.length || !existsSync(this.file)) return known;
+    this.use(db=>{
+      for(let i=0;i<ids.length;i+=400) {
+        const part=ids.slice(i,i+400);
+        const sql="SELECT id,rowid,generation,state FROM inputs WHERE id IN (" + part.map(()=>"?").join(",") + ")";
+        for(const row of db.prepare(sql).all(...part)) known.set(String(row.id),row.generation===this.generation && row.state!=="cleared" ? Number(row.rowid):0);
+      }
+    });
+    return known;
+  }
+
+  private inputRow(row: Record<string,unknown>): HistoryInput {
+    return {requestId:String(row.id),role:"user",text:String(row.text),timestamp:Number(row.timestamp),
+      state:String(row.state),position:Number(row.rowid),cutoff:row.cutoff==null?undefined:Number(row.cutoff),
+      attachments:row.names?String(row.names):undefined,issue:row.issue?String(row.issue):undefined};
+  }
+
+  lastHistoryPosition(): number {
+    if(!existsSync(this.file))return 0;
+    return this.use(db=>Number(db.prepare("SELECT MAX(rowid) AS last FROM inputs WHERE generation=? AND state!='cleared'").get(this.generation)?.last??0));
+  }
+
+  getHistoryInput(id:string,bound:HistoryBound): HistoryInput | undefined {
+    if(!existsSync(this.file)) return;
+    return this.use(db=>{
+      const row=db.prepare("SELECT rowid,id,text,names,timestamp,issue,cutoff,state FROM inputs WHERE id=? AND generation=? AND state!='cleared' AND timestamp<=? AND rowid<=?")
+        .get(id,this.generation,bound.at,bound.throughRow);
+      if(row) return this.inputRow(row);
+    });
+  }
+
+  historyWindow(limit:number,bound:HistoryBound,window:InputWindow): HistoryInput[] {
+    if (limit<=0 || !existsSync(this.file)) return [];
+    const operator=window.newer?">":"<", direction=window.newer?"ASC":"DESC";
+    const anchor=window.anchor ? ` AND (timestamp,rowid) ${operator} (?,?)` : "";
+    const query=`SELECT rowid,id,text,names,timestamp,issue,cutoff,state FROM inputs
+      WHERE generation=? AND state!='cleared' AND timestamp BETWEEN ? AND ? AND rowid<=?${anchor}
+      ORDER BY timestamp ${direction},rowid ${direction} LIMIT ?`;
+    return this.use(db=>db.prepare(query).all(this.generation,window.start,Math.min(bound.at,window.end),bound.throughRow,
+      ...(window.anchor?[window.anchor.time,window.anchor.position]:[]),limit).map(row=>this.inputRow(row)));
+  }
+
   history(limit:number, through?:string): (MintBotMessage & {timestamp:number;cutoff?:number})[] {
     if (!existsSync(this.file))return [];
     const boundary=through ? " AND rowid <= (SELECT rowid FROM inputs WHERE id=? AND generation=?)" : "";
-    return this.use(db=>db.prepare("SELECT id,text,names,timestamp,issue,cutoff FROM inputs WHERE generation=?" + boundary + " ORDER BY rowid DESC LIMIT ?")
+    return this.use(db=>db.prepare("SELECT id,text,names,timestamp,issue,cutoff FROM inputs WHERE generation=? AND state!='cleared'" + boundary + " ORDER BY rowid DESC LIMIT ?")
       .all(this.generation,...(through?[through,this.generation]:[]),limit).reverse().map(row=>({
         requestId:String(row.id),role:"user",text:String(row.text),attachments:row.names?String(row.names):undefined,
         cutoff:row.cutoff==null?undefined:Number(row.cutoff),timestamp:Number(row.timestamp),issue:row.issue?String(row.issue):undefined,
