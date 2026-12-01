@@ -841,7 +841,7 @@ function createBotRuntime(host:BotHost, store:Store, coordinator:SessionCoordina
     const customTools: ToolDefinition[] = [
       await timeline.tool(requestId,receivedAt.getTime(),cutoff, () => rememberMaterialSource()),
       await createMintBotEnvironmentTool({user:text,signal,defaultProjectDir:()=>store.getSettings().defaultProjectDir,projects:()=>projects.list(),
-        project:async name=>{const target=await projectTarget(name);rememberMaterialSource(target.project.id);return target;} }),
+        project:projectTarget,noteLocalEvidence:rememberMaterialSource }),
       await createBotFileTool({
         user:text, owner:requestId, inputs,
         project: projectTarget,

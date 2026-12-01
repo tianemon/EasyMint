@@ -66,7 +66,8 @@ it("reports project declarations separately from sampled binaries and omits othe
   fs.writeFileSync(path.join(folder,"package-lock.json"),JSON.stringify({packages:{"":{engines:{node:"^21.0.0"}}}}));
   fs.writeFileSync(path.join(folder,".python-version"),"3.12.5\n");
   const runtime=vi.fn(async()=>({sampledAt:1_000,tools:[],cached:false,limited:false}));
-  const get=await callTool("查询 work 项目的运行环境",{project:async()=>({...bound,project:{id:"fixed-project",name:"work"}}),runtime});
+  const noteLocalEvidence=vi.fn();
+  const get=await callTool("查询 work 项目的运行环境",{project:async()=>({...bound,project:{id:"fixed-project",name:"work"}}),runtime,noteLocalEvidence});
   const result=await get({action:"query",project:"work"});
   expect(result).toMatchObject({scope:"project_runtime_and_em_path",project:{id:"fixed-project"},declarations:[
     {tool:"node",constraint:">=22.0.0",source:"package.json#engines.node"},
@@ -76,6 +77,7 @@ it("reports project declarations separately from sampled binaries and omits othe
   ]});
   expect(JSON.stringify(result)).not.toContain("do not expose me");
   expect(runtime).toHaveBeenCalledWith(expect.objectContaining(bound),false,expect.any(AbortSignal));
+  expect(noteLocalEvidence).toHaveBeenCalledWith("fixed-project");
 });
 
 it("paginates only candidate projects inside the configured shallow scope",async()=>{
@@ -86,7 +88,8 @@ it("paginates only candidate projects inside the configured shallow scope",async
   const protectedDir=project("protected");vi.stubEnv("EASYMINT_HOME",protectedDir);
   const outside=project("outside",directory);
   if(process.platform!=="win32")fs.symlinkSync(outside,path.join(root,"redirect"));
-  const get=await callTool("查找未登记的工程",{projects:()=>[{id:"registered",name:"Already",path:registered,exists:true}]});
+  const noteLocalEvidence=vi.fn();
+  const get=await callTool("查找未登记的工程",{projects:()=>[{id:"registered",name:"Already",path:registered,exists:true}],noteLocalEvidence});
   const first=await get({action:"find_projects"});
   expect(first).toMatchObject({scope:"configured_project_root",root:fs.realpathSync.native(root),nextOffset:20,limits:{depth:2}});
   expect(first.candidates).toHaveLength(20);
@@ -94,6 +97,7 @@ it("paginates only candidate projects inside the configured shallow scope",async
   expect(next.candidates).toHaveLength(3);
   expect(next.sampledAt).toBe(first.sampledAt);
   expect([...first.candidates,...next.candidates].every((item:{name:string;markers:string[]})=>item.name.startsWith("candidate-")&&item.markers.includes("package.json"))).toBe(true);
+  expect(noteLocalEvidence.mock.calls).toEqual([[undefined],[undefined]]);
 });
 
 it("requires a direct choice for a different scan root and otherwise exposes only the configured scope",async()=>{

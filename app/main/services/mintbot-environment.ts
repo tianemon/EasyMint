@@ -235,6 +235,7 @@ export async function createMintBotEnvironmentTool(options: {
   user:string;signal:AbortSignal;
   defaultProjectDir:()=>string;projects:()=>RegisteredProject[];
   project:(name:string)=>Promise<ProjectDirectory & {project:{id:string;name:string}}>;
+  noteLocalEvidence?:(projectId?:string)=>void;
   runtime?: ReturnType<typeof createRuntimeReader>;
 }) {
   const define = await getDefineToolFn();
@@ -252,8 +253,10 @@ export async function createMintBotEnvironmentTool(options: {
       stop.throwIfAborted();
       const input = inputSchema.parse(raw);
       let result: unknown;
+      let projectEvidence: string|undefined;
       if (input.action==="query") {
         const project = input.project ? await options.project(input.project) : undefined;
+        projectEvidence=project?.project.id;
         const refresh = !!input.refresh && /现在|当前|最新|刷新|重新(?:检查|检测|查询)|\b(?:now|refresh|current|latest)\b/iu.test(userWords(options.user));
         const declarations = project ? await projectDeclarations(project,stop) : undefined;
         const snapshot = await (options.runtime ?? readRuntime)(project,refresh,stop);
@@ -276,6 +279,7 @@ export async function createMintBotEnvironmentTool(options: {
         }
       }
       stop.throwIfAborted();
+      options.noteLocalEvidence?.(projectEvidence);
       return {content:[{type:"text" as const,text:JSON.stringify(result)}],details:{}};
     },
   });
