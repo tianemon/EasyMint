@@ -25,7 +25,7 @@ import { botMemoryIntent, createMintBotMemoryTool } from "./mintbot-memory";
 import { mintbot, mintbotResearchPrompt } from "./mintbot";
 import { attachmentCount, attachmentHistory, attachmentPrompt, readMintBotAttachment, textExtensions } from "./mintbot-attachments";
 import { mintBotCompaction } from "./mintbot-compaction";
-import { resolveThinkingLevel, THINKING_ORDER, type ThinkingLevelValue } from "../../shared/thinking-levels";
+import { resolveThinkingLevel, type ThinkingLevelValue } from "../../shared/thinking-levels";
 import { supportedThinkingLevelsOfSpec } from "./pi-init-static";
 import { getActiveModel, getModelRuntime } from "./pi-init";
 import { disposePiSession } from "./pi-session";
@@ -98,7 +98,11 @@ export function registerMintBot(
     for (const control of runningWorkers.values()) control.abort(new Error("EasyMint 已退出，请先核对本次执行的回执。"));
   });
 
-  const profile = (): MintBotProfile => ({ ...mintbot.defaults, ...readJson(profileFile, {}) });
+  function profile(): MintBotProfile {
+    // Select the active fields so retired preferences also disappear on the next save.
+    const { name, avatar, model, chatThinking } = { ...mintbot.defaults, ...readJson<Partial<MintBotProfile>>(profileFile, {}) };
+    return { name, avatar, model, chatThinking };
+  }
   const inboxes = new Map<string, ResearchInbox>();
   const launchingContinuations = new Set<string>();
   let wakeScheduled = false;
@@ -270,14 +274,26 @@ export function registerMintBot(
 
   const selectedModelSchema = z.object({ provider: z.string().min(1).max(128), id: z.string().min(1).max(256) });
 
+  async function currentBotModels() {
+    const [runtime, defaultModel] = await Promise.all([getModelRuntime(store), getActiveModel(store)]);
+    const provider = defaultModel?.provider ?? store.getSettings().apiProviders?.current;
+    const models = provider ? await runtime.getAvailable(provider) : [];
+    return { defaultModel, models };
+  }
+
   async function openAgent(systemPrompt: string, file: string, customTools: ToolDefinition[], fork?: { parent: string; runId: string }, inbox?: ResearchInbox, memoryReference?: () => Promise<Awaited<ReturnType<AgentService["memory"]["reference"]>>>, canUseMemory?: () => boolean) {
     const isBot = file === sessionFile || path.basename(file).startsWith("parent-");
     const preferences = isBot ? profile() : undefined;
-    const [modelRuntime, SessionManager, ResourceLoader, SettingsManager] = await Promise.all([
-      getModelRuntime(store), getSessionManagerClass(), getDefaultResourceLoaderClass(), getSettingsManagerClass(),
+    const [modelRuntime, defaultModel, SessionManager, ResourceLoader, SettingsManager] = await Promise.all([
+      getModelRuntime(store), getActiveModel(store), getSessionManagerClass(), getDefaultResourceLoaderClass(), getSettingsManagerClass(),
     ]);
-    const model = preferences?.model ? modelRuntime.getModel(preferences.model.provider, preferences.model.id) : await getActiveModel(store);
-    if (!model) throw new Error(preferences?.model ? "MintBot 所选模型已不可用，请重新选择。" : "请先在 EasyMint 设置中选择可用模型。");
+    const selected = preferences?.model;
+    const provider = defaultModel?.provider ?? store.getSettings().apiProviders?.current;
+    let model = defaultModel;
+    if (selected && selected.provider === provider && selected.id !== defaultModel?.id) {
+      model = (await modelRuntime.getAvailable(selected.provider)).find(candidate => candidate.id === selected.id) ?? defaultModel;
+    }
+    if (!model) throw new Error("请先在 EasyMint 设置中选择可用模型。");
     let sessionManager = existsSync(file) ? SessionManager.open(file, directory) : SessionManager.create(directory, directory);
     if (!existsSync(file)) sessionManager.setSessionFile(file);
     const foreground = file === sessionFile;
@@ -289,7 +305,7 @@ export function registerMintBot(
     const levels = supportedThinkingLevelsOfSpec(model);
     let thinking: ThinkingLevelValue | undefined;
     if (foreground) thinking = resolveThinkingLevel(preferences?.chatThinking ?? "off", levels) as ThinkingLevelValue;
-    else if (preferences) thinking = resolveThinkingLevel(preferences.thinking ?? store.getSettings().chatThinkingLevel ?? "medium", levels) as ThinkingLevelValue;
+    else if (preferences) thinking = resolveThinkingLevel(store.getSettings().chatThinkingLevel ?? "medium", levels) as ThinkingLevelValue;
     const settingsManager = SettingsManager.inMemory({ compaction });
     if (estimator && model.contextWindow > 0) {
       // Pi may compact after generating a long reply. Refresh the tail budget
@@ -990,7 +1006,7 @@ export function registerMintBot(
         return toolResult({ ...taskLabel(latest(task.id)!), deliveryWithdrawn: !!withdrawn });
       },
     }));
-    if (profile().web) customTools.push(...webTools);
+    customTools.push(...webTools);
     const memory = agents.memory;
     const intent = botMemoryIntent(text);
     let session: AgentSession;
@@ -1057,20 +1073,24 @@ export function registerMintBot(
 
   ipcMain.handle("mintbot:profile", () => profile());
   ipcMain.handle("mintbot:save-profile", async (event, input: unknown) => {
-    const { name, web, preferences } = z.object({
-      name: z.string().trim().min(1).max(60), web: z.boolean(),
-      preferences: z.object({ model: selectedModelSchema.nullable(), chatThinking: z.enum(MINTBOT_THINKING).optional(), thinking: z.enum(THINKING_ORDER).nullable() }).optional(),
+    const { name, preferences } = z.object({
+      name: z.string().trim().min(1).max(60),
+      preferences: z.object({ model: selectedModelSchema.nullable().optional(), chatThinking: z.enum(MINTBOT_THINKING).optional() }).optional(),
     }).parse(input);
-    if (!preferences) return saveProfile({ ...profile(), name, web });
+    if (!preferences) return saveProfile({ ...profile(), name });
     botOnly(event);
-    const { model, thinking, chatThinking = profile().chatThinking ?? "off" } = preferences;
-    const current = profile().model;
-    if (model && (model.id !== current?.id || model.provider !== current?.provider)) {
-      const runtime = await getModelRuntime(store);
-      if (!(await runtime.getAvailable(model.provider)).some(candidate => candidate.id === model.id)) throw new Error("所选模型未配置或不可用。");
+    const { model, chatThinking } = preferences;
+    if (model) {
+      const { models } = await currentBotModels();
+      if (!models.some(candidate => candidate.provider === model.provider && candidate.id === model.id)) {
+        throw new Error("所选模型已不在当前供应商的可用列表中，请重新选择。");
+      }
     }
     botOnly(event);
-    return saveProfile({ ...profile(), name, web, model: model ?? undefined, chatThinking, thinking: thinking ?? undefined });
+    const next = { ...profile(), name };
+    if (model !== undefined) next.model = model ?? undefined;
+    if (chatThinking !== undefined) next.chatThinking = chatThinking;
+    return saveProfile(next);
   });
   ipcMain.handle("mintbot:choose-avatar", async event => {
     const owner = BrowserWindow.fromWebContents(event.sender);
@@ -1158,12 +1178,11 @@ export function registerMintBot(
   const runKey = z.object({ taskId: z.uuid(), runId: z.uuid() });
   ipcMain.handle("mintbot:models", async event => {
     botOnly(event);
-    const runtime = await getModelRuntime(store);
-    const fallback = await getActiveModel(store);
-    return (await runtime.getAvailable()).map(model => ({
+    const { defaultModel, models } = await currentBotModels();
+    return models.map(model => ({
       provider: model.provider, id: model.id, label: model.name,
       thinking: (supportedThinkingLevelsOfSpec(model) ?? ["off"]) as ThinkingLevelValue[],
-      isDefault: model.provider === fallback?.provider && model.id === fallback.id,
+      isDefault: model.provider === defaultModel?.provider && model.id === defaultModel.id,
     }));
   });
   ipcMain.handle("mintbot:pick-attachments", async event => {

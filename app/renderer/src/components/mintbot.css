@@ -50,14 +50,33 @@ html:is([data-platform="win32"], [data-platform="linux"]) .mintbot-header { padd
 .mintbot-thread pre { overflow-x: auto; }
 .mintbot-compose { flex: none; padding-bottom: clamp(12px, 3vh, 26px); }
 .mintbot-card.input-card { display: flex; align-items: center; margin: 0; padding: 10px var(--s4); border-radius: 22px; }
-.mintbot-card .chat-input { height: 1lh; min-height: 1lh; max-height: 1lh; overflow-y: auto; }
+.mintbot-card .chat-input { field-sizing: content; min-height: 1lh; max-height: 5lh; overflow-y: auto; overscroll-behavior: contain; }
 .mintbot-compose p[role="alert"] { color: var(--color-danger); font-size: var(--text-sm); overflow-wrap: anywhere; }
-.mintbot-settings { display: grid; gap: 14px; width: min(340px, 84vw); max-height: 88dvh; overflow-y: auto; padding: 18px; }
-.mintbot-settings label { display: grid; gap: 5px; }
-.mintbot-settings .input { padding: 6px 8px; }
-.mintbot-settings .mintbot-web { display: flex; align-items: center; gap: 8px; }
-.mintbot-profile-actions { display: flex; align-items: center; gap: 8px; }
-.mintbot-panel, .mintbot-settings { border-radius: var(--radius-lg); background: var(--modal-fill); box-shadow: var(--shadow-menu); color: var(--color-text-primary); }
+.mintbot-settings {
+  display: flex; flex-direction: column;
+  width: min(400px, calc(100vw - 2 * var(--s4))); max-height: calc(100dvh - 2 * var(--s4));
+  border-radius: var(--radius-lg); background: var(--modal-fill); color: var(--color-text-primary);
+}
+.mintbot-settings header { padding: var(--s4) var(--s6) var(--s2); }
+.mintbot-settings-body { display: grid; gap: var(--s4); min-height: 0; overflow-y: auto; padding: var(--s3) var(--s6); }
+.mintbot-setting-field { display: grid; gap: var(--s2); min-width: 0; }
+.mintbot-setting-field label { color: var(--color-text-secondary); font-size: var(--text-sm); font-weight: 500; }
+.mintbot-setting-field small { color: var(--color-text-muted); font-size: var(--text-xs); }
+.mintbot-settings :is(.em-input, .em-select-trigger) { border: 0; min-height: 40px; }
+.mintbot-profile-row { display: flex; align-items: center; gap: var(--s3); }
+.mintbot-profile-row .em-input { min-width: 0; padding-inline: var(--s3); }
+.mintbot-avatar-picker { flex: none; border: 0; border-radius: var(--radius-full); cursor: pointer; }
+.mintbot-avatar-picker .mintbot-avatar { width: 40px; height: 40px; }
+.mintbot-settings footer { display: flex; align-items: center; gap: var(--s2); padding: var(--s3) var(--s6) var(--s4); }
+.mintbot-settings button[type="submit"] { margin-left: auto; padding-inline: var(--s6); }
+.mintbot-settings [role="alert"] { font-size: var(--text-sm); color: var(--color-danger); overflow-wrap: anywhere; }
+.mintbot-settings-options { max-width: calc(100vw - var(--s4)); }
+.mintbot-settings-options [aria-selected="true"] { background: var(--color-accent-soft); }
+.mintbot-settings-options [role="option"]:focus-visible,
+.mintbot-settings :is(.mintbot-avatar-picker, .dialog-close-button, .settings-action):focus-visible {
+  outline: none; box-shadow: inset 0 0 0 999px var(--hover-2);
+}
+.mintbot-panel { border-radius: var(--radius-lg); background: var(--modal-fill); box-shadow: var(--shadow-menu); color: var(--color-text-primary); }
 .mintbot-panel { width: min(580px, 92vw); max-height: 85dvh; display: flex; flex-direction: column; }
 .mintbot-panel header, .mintbot-settings header { display: flex; align-items: center; gap: 8px; }
 .mintbot-panel header { padding: 14px 16px; border-bottom: 1px solid var(--color-border); }
@@ -103,10 +122,9 @@ html:is([data-platform="win32"], [data-platform="linux"]) .mintbot-header { padd
 }
 
 .mintbot-card.input-card { gap: 8px; padding-inline-start: 8px; }
-.mintbot-add-attachment.inp-icon-btn { flex: 0 0 24px; width: 24px; height: 24px; border-radius: 50%; background: var(--color-surface-hover); font-size: 18px; line-height: 1; }
+.mintbot-add-attachment.inp-icon-btn { align-self: flex-end; flex: 0 0 24px; width: 24px; height: 24px; border-radius: 50%; background: var(--color-surface-hover); font-size: 18px; line-height: 1; }
 .mintbot-files { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 7px; }
 .mintbot-file { display: flex; align-items: center; gap: 6px; min-width: 0; max-width: 100%; padding: 2px 8px; border-radius: var(--radius-lg); background: var(--color-surface-hover); font-size: var(--text-xs); }
 .mintbot-file span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .mintbot-file button { min-width: 16px; }
 .mintbot-message-files { font-size: var(--text-xs); overflow-wrap: anywhere; }
-.mintbot-settings select { min-width: 0; max-width: 100%; }

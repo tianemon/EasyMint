@@ -16,7 +16,7 @@ interface MobileWebStatusShape {
 
 const mintBot: MintBotApi = {
   profile: () => ipcRenderer.invoke("mintbot:profile"),
-  saveProfile: (name, web, preferences) => ipcRenderer.invoke("mintbot:save-profile", { name, web, preferences }),
+  saveProfile: (name, preferences) => ipcRenderer.invoke("mintbot:save-profile", { name, preferences }),
   chooseAvatar: () => ipcRenderer.invoke("mintbot:choose-avatar"),
   resetAvatar: () => ipcRenderer.invoke("mintbot:reset-avatar"),
   open: sessionId => ipcRenderer.invoke("mintbot:open", sessionId),

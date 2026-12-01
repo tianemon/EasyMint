@@ -6,11 +6,8 @@ export type MintBotChatThinking = typeof MINTBOT_THINKING[number];
 export interface MintBotProfile {
   name: string;
   avatar: string | null;
-  web: boolean;
   model?: { provider: string; id: string };
   chatThinking?: MintBotChatThinking;
-  /** Existing preference for background synthesis. */
-  thinking?: ThinkingLevelValue;
 }
 
 export interface MintBotMessage {
@@ -41,7 +38,7 @@ export interface MintBotView {
 
 export interface MintBotApi {
   profile(): Promise<MintBotProfile>;
-  saveProfile(name: string, web: boolean, preferences?: { chatThinking?: MintBotChatThinking; model: MintBotProfile["model"] | null; thinking: ThinkingLevelValue | null }): Promise<MintBotProfile>;
+  saveProfile(name: string, preferences?: { chatThinking?: MintBotChatThinking; model?: MintBotProfile["model"] | null }): Promise<MintBotProfile>;
   chooseAvatar(): Promise<MintBotProfile>;
   resetAvatar(): Promise<MintBotProfile>;
   open(sessionId?: string): Promise<void>;

@@ -13,6 +13,8 @@ const fixture = {
   handlers: new Map<string, (event: { sender: { id: number } }, input?: unknown) => Promise<unknown>>(),
   create: vi.fn(),
   history: vi.fn(),
+  available: vi.fn(),
+  globalThinking: "medium",
   open: vi.fn(),
   pick: vi.fn(),
   events: new EventEmitter(),
@@ -38,7 +40,7 @@ vi.mock("./api-clients", () => ({ isToolEnabled: () => true }));
 vi.mock("./app-event-bus", () => ({ appEventBus: { subscribe: (listener: () => void) => fixture.events.on("event", listener) } }));
 vi.mock("./builtin-mcp", () => ({ createProductTools: async () => [{ name: "web_search" }, { name: "refresh_tasks" }] }));
 vi.mock("./ipc-broadcast", () => ({ broadcast: vi.fn() }));
-vi.mock("./pi-init", () => ({ getActiveModel: vi.fn(async () => ({})), getModelRuntime: async () => ({}) }));
+vi.mock("./pi-init", () => ({ getActiveModel: vi.fn(async () => ({})), getModelRuntime: async () => ({ getAvailable: fixture.available }) }));
 vi.mock("./pi-session", () => ({ disposePiSession: async () => {} }));
 vi.mock("./pi-extension-ui", () => ({ bindPiExtensionWindow: vi.fn() }));
 vi.mock("./window-manager", () => ({ getWindowProjectId: () => "project-a" }));
@@ -80,6 +82,10 @@ beforeEach(async () => {
   mkdirSync(path.dirname(taskFile()));
   fixture.create.mockReset();
   fixture.history.mockReset();
+  fixture.available.mockReset().mockResolvedValue([]);
+  fixture.globalThinking = "medium";
+  const { getActiveModel } = await import("./pi-init");
+  vi.mocked(getActiveModel).mockReset().mockResolvedValue({} as NonNullable<Awaited<ReturnType<typeof getActiveModel>>>);
   fixture.open.mockReset();
   busy.mockReturnValue({ busy: false });
   sendMessage.mockClear();
@@ -91,7 +97,7 @@ async function startHost() {
   const requireSession = async () => ({
     project: { id: "project-a", path: "/project-a", name: "Project A" }, session: { title: "Test chat" },
   });
-  registerMintBot({ getSettings: () => ({}), getProjects: () => [] } as unknown as Parameters<Register>[0], { requireSession, getOpenProject: () => project, listProjectSessions: async () => [] } as unknown as Parameters<Register>[1],
+  registerMintBot({ getSettings: () => ({ chatThinkingLevel: fixture.globalThinking }), getProjects: () => [] } as unknown as Parameters<Register>[0], { requireSession, getOpenProject: () => project, listProjectSessions: async () => [] } as unknown as Parameters<Register>[1],
     { get: () => ({ exists: true, path: "/project-a" }) } as unknown as Parameters<Register>[2],
     { sendMessage, getBusyState: busy, findActiveChat: () => ({ session: { sessionId: "another-sdk-session" } }) } as unknown as Parameters<Register>[3], "http://test", "/preload");
   await call("open", "old-tab", { id: 1, owner });
@@ -105,7 +111,7 @@ afterEach(() => {
 
 it("isolates background research and delivers explicitly addressed project work", async () => {
   const question = "这周日上午在通州骑车，风大吗？";
-  writeFileSync(path.join(path.dirname(taskFile()), "profile.json"), JSON.stringify({ thinking: "high" }));
+  writeFileSync(path.join(path.dirname(taskFile()), "profile.json"), JSON.stringify({ thinking: "high", web: false }));
   const toolsSeen: string[][] = [];
   fixture.create.mockImplementation(async ({ customTools }: { customTools: ToolDefinition[] }) => {
     toolsSeen.push(customTools.map(tool => tool.name));
@@ -137,7 +143,8 @@ it("isolates background research and delivers explicitly addressed project work"
   expect(toolsSeen[0]).toEqual(expect.arrayContaining(["dispatch_research", "project_session_read"]));
   expect(toolsSeen[0]).toContain("send_to_window_session");
   expect(toolsSeen[0]).not.toContain("aab");
-  expect(toolsSeen[0]).not.toContain("web_search");
+  expect(toolsSeen[0]).toContain("web_search");
+  expect(toolsSeen[0]).not.toContain("refresh_tasks");
   await vi.waitFor(() => {
     expect(toolsSeen[1]).toEqual(["web_search", "report_to_parent"]);
     const records = JSON.parse(readFileSync(path.join(fixture.directory, "mintbot", "tasks.json"), "utf8"));
@@ -759,16 +766,73 @@ it("carries prior public deliveries into a greeting as references while keeping 
   expect(ledger.notices()[0].text).toBe(body);
 });
 
-it("persists the four-level chat preference independently of legacy synthesis and profile-only edits", async () => {
+it("ignores retired profile settings without writing during a read, and preserves Bot thinking on a name-only save", async () => {
   const file = path.join(path.dirname(taskFile()), "profile.json");
-  writeFileSync(file, JSON.stringify({ name: "Mint", thinking: "high", web: false }));
-  expect(await call("profile")).toMatchObject({ chatThinking: "off", thinking: "high" });
-  await call("save-profile", { name: "Mint", web: false, preferences: { model: null, chatThinking: "medium", thinking: "high" } });
-  await call("save-profile", { name: "新名称", web: false });
-  await call("save-profile", { name: "新名称", web: false, preferences: { model: null, thinking: "low" } });
-  expect(JSON.parse(readFileSync(file, "utf8"))).toMatchObject({ chatThinking: "medium", thinking: "low" });
-  await expect(call("save-profile", { name: "Mint", web: false, preferences: { model: null, chatThinking: "max", thinking: null } })).rejects.toThrow();
-  expect((await call("profile") as { chatThinking: string }).chatThinking).toBe("medium");
+  const original = JSON.stringify({ name: "Mint", thinking: "high", web: false, avatar: "existing-avatar" });
+  writeFileSync(file, original);
+  expect(await call("profile")).toEqual({ name: "Mint", avatar: "existing-avatar", chatThinking: "off" });
+  expect(readFileSync(file, "utf8")).toBe(original);
+  await call("save-profile", { name: "Mint", preferences: { model: null, chatThinking: "medium" } });
+  // An older renderer may still send the retired fields.
+  await call("save-profile", { name: "新名称", web: false, preferences: { thinking: "high" } });
+  await call("save-profile", { name: "MintBot" });
+  expect(JSON.parse(readFileSync(file, "utf8"))).toEqual({ name: "MintBot", avatar: "existing-avatar", chatThinking: "medium" });
+  await expect(call("save-profile", { name: "Mint", preferences: { chatThinking: "max" } })).rejects.toThrow();
+});
+
+it("lists, saves and runs only models from the active provider and follows global default changes", async () => {
+  const { getActiveModel } = await import("./pi-init");
+  const model = (provider: string, id: string) => ({ provider, id, name: id, reasoning: false }) as NonNullable<Awaited<ReturnType<typeof getActiveModel>>>;
+  const a = model("provider-a", "default-a"), pin = model("provider-a", "shared");
+  const b = model("provider-b", "default-b"), other = model("provider-b", "shared");
+  let active = a;
+  let catalog = [a, pin, b, other];
+  vi.mocked(getActiveModel).mockImplementation(async () => active);
+  fixture.available.mockImplementation(async (provider: string) => catalog.filter(item => item.provider === provider));
+  fixture.create.mockResolvedValue({ session: { messages: [], prompt: async () => {} } });
+  const ask = async (expected: typeof a) => {
+    const index = fixture.create.mock.calls.length;
+    await call("send", { text: "你好" });
+    await vi.waitFor(() => expect(fixture.create.mock.calls[index]?.[0].model).toBe(expected));
+  };
+  const pick = (selected: typeof a | null) => call("save-profile", { name: "Bot", preferences: {
+    model: selected && { provider: selected.provider, id: selected.id },
+  } });
+  expect(await call("models")).toMatchObject([{ id: a.id, isDefault: true }, { id: pin.id, isDefault: false }]);
+  expect(fixture.available).toHaveBeenCalledWith(a.provider);
+  await ask(a);
+  await pick(pin);
+  await ask(pin);
+  catalog = [a, b, other];
+  await ask(a);
+  catalog.push(pin);
+  active = b;
+  expect(await call("models")).toMatchObject([{ provider: b.provider, id: b.id }, { provider: b.provider, id: other.id }]);
+  await expect(pick(pin)).rejects.toThrow("当前供应商");
+  await ask(b);
+  await pick(null);
+  active = other;
+  await ask(other);
+});
+
+it("opens background synthesis at the current global thinking level even with old and foreground overrides", async () => {
+  const { MintBotHandoff } = await import("./mintbot-handoff");
+  const { getActiveModel } = await import("./pi-init");
+  const ledger = new MintBotHandoff(taskFile(), () => {});
+  writeFileSync(path.join(path.dirname(taskFile()), "profile.json"), JSON.stringify({ thinking: "high", chatThinking: "off" }));
+  vi.mocked(getActiveModel).mockResolvedValue({ reasoning: true, thinkingLevelMap: { medium: null } } as NonNullable<Awaited<ReturnType<typeof getActiveModel>>>);
+  fixture.create.mockResolvedValue({ session: { messages: [{ role: "assistant", stopReason: "stop", content: "已汇总" }], prompt: async () => {} } });
+  for (const [globalLevel, effective] of [["medium", "low"], ["off", "off"]]) {
+    fixture.globalThinking = globalLevel;
+    const id = randomUUID();
+    ledger.record({ id, runId: id, revision: 1, kind: "research", title: "资料", state: "running", instruction: "查资料" });
+    ledger.transition({ runId: id, state: "result", result: "证据" });
+    const parent = ledger.waitFor([id], "results", "齐了再汇总", undefined, randomUUID());
+    const index = fixture.create.mock.calls.length;
+    await call("refresh-tasks");
+    await vi.waitFor(() => expect(ledger.details(parent.id)[0].state).toBe("result"));
+    expect(fixture.create.mock.calls[index][0].thinkingLevel).toBe(effective);
+  }
 });
 
 it("recovers an interrupted project operation without launching another worker", async () => {

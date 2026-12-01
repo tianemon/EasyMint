@@ -1,8 +1,9 @@
 import { memo, useEffect, useRef, useState } from "react";
 import { MINTBOT_THINKING, type MintBotAttachment, type MintBotChatThinking, type MintBotModel, type MintBotProfile, type MintBotView } from "@shared/mintbot";
-import { resolveThinkingLevel, type ThinkingLevelValue } from "@shared/thinking-levels";
-import { thinkingLevelLabel, thinkingLevelOptions } from "../lib/thinking-options";
+import { resolveThinkingLevel } from "@shared/thinking-levels";
+import { thinkingLevelLabel } from "../lib/thinking-options";
 import { appText, uiText, useUiLocale } from "../lib/i18n";
+import { Select } from "./Select";
 import { ChatInputCard, ChatTextarea } from "./ChatInputCard";
 import { TextBlockView } from "./ChatBlocks";
 import { UserMessageText } from "./UserMessageText";
@@ -67,84 +68,100 @@ export function MintBotLauncher({ sessionId }: { sessionId?: string }): JSX.Elem
 function BotSettings({ profile, onClose, editModel = false }: { profile?: MintBotProfile; editModel?: boolean; onClose: () => void }) {
   const api = window.electronAPI.mintBot;
   const [name, setName] = useState(profile?.name ?? "MintBot");
-  const [web, setWeb] = useState(profile?.web ?? false);
-  const modelKey = (model: { provider: string; id: string }) => JSON.stringify([model.provider, model.id]);
-  const [models, setModels] = useState<MintBotModel[]>([]);
-  const [model, setModel] = useState(profile?.model ? modelKey(profile.model) : "");
+  const [models, setModels] = useState<MintBotModel[]>();
+  // Undefined keeps the saved preference, null explicitly follows the global model.
+  const [modelChoice, setModelChoice] = useState<MintBotProfile["model"] | null>();
   const [chatThinking, setChatThinking] = useState<MintBotChatThinking>(profile?.chatThinking ?? "off");
-  const [thinking, setThinking] = useState<ThinkingLevelValue | "">(profile?.thinking ?? "");
-  const levels = models.find(item => model ? modelKey(item) === model : item.isDefault)?.thinking;
-  const actualThinking = resolveThinkingLevel(chatThinking, levels);
   const [saving, setSaving] = useState(false);
+  const [error, setError] = useState("");
+  const requested = modelChoice === undefined ? profile?.model : modelChoice;
+  const selected = models?.find(item => item.provider === requested?.provider && item.id === requested.id);
+  const defaultModel = models?.find(item => item.isDefault);
+  const levels = (selected ?? defaultModel)?.thinking;
+  const actualThinking = resolveThinkingLevel(chatThinking, levels);
+  const inherit = defaultModel
+    ? uiText("ui.MintBot.inheritNamedModel", { model: defaultModel.label })
+    : uiText("ui.MintBot.inheritModel");
+  const report = (e: unknown) => setError(appText(e instanceof Error ? e.message : String(e)));
+
   useEffect(() => {
     if (!editModel) return;
-    let active = true;
-    void api.models().then(result => { if (active) setModels(result); })
-      .catch(error => { if (active) setError(appText(String(error))); });
-    return () => { active = false; };
+    let revision = 0;
+    const refresh = () => {
+      const current = ++revision;
+      void api.models().then(result => {
+        if (current !== revision) return;
+        setModels(result);
+        setModelChoice(choice => choice && !result.some(m => m.provider === choice.provider && m.id === choice.id) ? null : choice);
+        setError("");
+      }).catch(error => { if (current === revision) report(error); });
+    };
+    refresh();
+    window.addEventListener("focus", refresh);
+    return () => { revision++; window.removeEventListener("focus", refresh); };
   }, [api, editModel]);
-  const [error, setError] = useState("");
-  const report = (e: unknown) => setError(appText(e instanceof Error ? e.message : String(e)));
+
+  async function save() {
+    if (saving || !name.trim()) return;
+    setSaving(true);
+    try {
+      await api.saveProfile(name.trim(), editModel ? { chatThinking, model: modelChoice } : undefined);
+      onClose();
+    } catch (error) { report(error); setSaving(false); }
+  }
+
   return (
     <Modal onClose={onClose} overlayClassName="bg-black/40">
-      <form className="mintbot-settings" onSubmit={event => {
-        event.preventDefault();
-        const [provider, id] = model ? JSON.parse(model) as [string, string] : [];
-        const preferences = editModel ? { chatThinking, model: provider && id ? { provider, id } : null, thinking: thinking || null } : undefined;
-        setSaving(true);
-        void api.saveProfile(name.trim(), web, preferences).then(onClose).catch(error => { report(error); setSaving(false); });
-      }}>
-        <header><h2>{uiText("ui.MintBot.settings")}</h2><DialogCloseButton onClick={onClose} /></header>
-        {error && <p role="alert">{error}</p>}
-        <label>
-          {uiText("ui.MintBot.name")}
-          <input className="input" autoFocus maxLength={60} required value={name} onChange={event => setName(event.target.value)} />
-        </label>
-        <div className="mintbot-profile-actions">
-          <Avatar profile={profile} />
-          <button type="button" className="settings-action" onClick={() => void api.chooseAvatar().catch(report)}>
-            {uiText("ui.MintBot.avatar")}
-          </button>
-          {profile?.avatar && (
-            <button type="button" className="settings-action" onClick={() => void api.resetAvatar().catch(report)}>
-              {uiText("ui.MintBot.resetAvatar")}
-            </button>
-          )}
+      <form className="mintbot-settings em-flat-fields" noValidate aria-label={uiText("ui.MintBot.settings")}
+        onSubmit={event => { event.preventDefault(); void save(); }}>
+        <header>
+          <h2>{uiText("ui.MintBot.settings")}</h2>
+          <DialogCloseButton onClick={onClose} />
+        </header>
+        <div className="mintbot-settings-body">
+          <div className="mintbot-setting-field">
+            <label htmlFor="mintbot-settings-name">{uiText("ui.MintBot.name")}</label>
+            <div className="mintbot-profile-row">
+              <button type="button" className="mintbot-avatar-picker em-hover-control" disabled={saving}
+                aria-label={uiText("ui.MintBot.avatar")} title={uiText("ui.MintBot.avatar")}
+                onClick={() => void api.chooseAvatar().catch(report)}>
+                <Avatar profile={profile} />
+              </button>
+              <input id="mintbot-settings-name" className="em-input" autoFocus maxLength={60} required
+                disabled={saving} value={name} onChange={event => setName(event.target.value)} />
+            </div>
+          </div>
+          {editModel && <>
+            <div className="mintbot-setting-field">
+              <label htmlFor="mintbot-settings-model">{uiText("ui.MintBot.model")}</label>
+              <Select id="mintbot-settings-model" block borderless menuClassName="mintbot-settings-options"
+                value={selected?.id ?? ""} disabled={saving || !models?.length}
+                options={[{ value: "", label: inherit }, ...(models ?? []).map(item => ({ value: item.id, label: item.label }))]}
+                onChange={id => {
+                  const choice = models?.find(item => item.id === id);
+                  setModelChoice(choice ? { provider: choice.provider, id: choice.id } : null);
+                }} />
+            </div>
+            <div className="mintbot-setting-field">
+              <label htmlFor="mintbot-settings-thinking">{uiText("ui.MintBot.chatThinking")}</label>
+              <Select id="mintbot-settings-thinking" block borderless menuClassName="mintbot-settings-options"
+                value={chatThinking} disabled={saving} onChange={value => setChatThinking(value as MintBotChatThinking)}
+                options={MINTBOT_THINKING.map(value => ({ value, label: thinkingLevelLabel(value) }))}
+                aria-describedby={levels && actualThinking !== chatThinking ? "mintbot-effective-thinking" : undefined} />
+              {levels && actualThinking !== chatThinking && <small id="mintbot-effective-thinking">
+                {uiText("ui.MintBot.effectiveThinking", { level: thinkingLevelLabel(actualThinking) })}
+              </small>}
+            </div>
+          </>}
+          {error && <p role="alert">{error}</p>}
         </div>
-        <label className="mintbot-web">
-          <input type="checkbox" checked={web} onChange={event => setWeb(event.target.checked)} />
-          {uiText("ui.MintBot.web")}
-        </label>
-        {editModel && <>
-          <label>{uiText("ui.MintBot.model")}
-            <select className="input" value={model} onChange={event => {
-              setModel(event.target.value);
-              setThinking("");
-            }}>
-              <option value="">{uiText("ui.MintBot.inheritModel")}</option>
-              {model && !models.some(option => modelKey(option) === model) &&
-                <option value={model}>{JSON.parse(model).join(" / ")}</option>}
-              {models.map(option => <option key={modelKey(option)} value={modelKey(option)}>{option.label} · {option.provider}</option>)}
-            </select>
-          </label>
-          <label>{uiText("ui.MintBot.chatThinking")}
-            <select className="input" value={chatThinking} onChange={event => setChatThinking(event.target.value as MintBotChatThinking)}>
-              {MINTBOT_THINKING.map(level => <option key={level} value={level}>{thinkingLevelLabel(level)}</option>)}
-            </select>
-            {levels && actualThinking !== chatThinking && <small>{uiText("ui.MintBot.effectiveThinking", { level: thinkingLevelLabel(actualThinking) })}</small>}
-          </label>
-          <label>{uiText("ui.MintBot.summaryThinking")}
-            <select className="input" value={thinking} onChange={event => setThinking(event.target.value as ThinkingLevelValue | "")}>
-              <option value="">{uiText("ui.MintBot.inheritThinking")}</option>
-              {thinkingLevelOptions(levels).map(option => <option key={option.value} value={option.value}>{option.label}</option>)}
-              {thinking && levels && !levels.includes(thinking) &&
-                <option value={thinking}>{thinkingLevelOptions().find(level => level.value === thinking)?.label}</option>}
-            </select>
-          </label>
-        </>}
-        <button type="submit" className="settings-action btn-accent" disabled={!name.trim() || saving}>
-          {uiText("ui.MintBot.save")}
-        </button>
+        <footer>
+          {profile?.avatar && <button type="button" className="settings-action" data-tone="quiet" disabled={saving}
+            onClick={() => void api.resetAvatar().catch(report)}>{uiText("ui.MintBot.resetAvatar")}</button>}
+          <button type="submit" className="settings-action btn-accent" disabled={!name.trim() || saving}>
+            {uiText("ui.MintBot.save")}
+          </button>
+        </footer>
       </form>
     </Modal>
   );
