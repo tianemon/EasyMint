@@ -69,6 +69,7 @@ export interface MintBotTaskSummary {
   projectId?: string;
   projectName?: string;
   agentId?: string;
+  researchScope?: "public" | "project" | "isolated";
   sessionId?: string;
 }
 
