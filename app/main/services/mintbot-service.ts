@@ -108,6 +108,7 @@ export function registerMintBot(
     return { name, avatar, model, chatThinking };
   }
   const inboxes = new Map<string, ResearchInbox>();
+  const projectModes = new Map<string, () => string>();
   const launchingContinuations = new Set<string>();
   let wakeScheduled = false;
   let waking = false;
@@ -542,6 +543,7 @@ export function registerMintBot(
         }) : undefined;
         const { names } = workerLoadout("mintbot", role);
         const researchTools = webTools.filter(tool => names.has(tool.name));
+        if (worker) projectModes.set(task.runId, worker.mode);
         const session = worker?.session ?? await openAgent([role.prompt, mintbotResearchDelivery].join("\n\n"), researchFile(task.agentId ?? task.runId),
           inbox.tools(researchTools, report, () => assertTemplateCurrent("mintbot", role)),
           task.parentRunId ? { parent: task.parentRunId, runId: task.runId } : undefined, inbox);
@@ -575,6 +577,7 @@ export function registerMintBot(
         }
       } finally {
         releaseRole();
+        projectModes.delete(task.runId);
         inboxes.delete(task.runId);
         runningWorkers.delete(task.runId);
       }
@@ -607,7 +610,7 @@ export function registerMintBot(
     const old = requireResearch(id, runId);
     const inherited = ledger.inheritedScope(old.runId);
     const role = botRole("research", undefined, old, undefined, inherited.noWeb || restrictions?.disableWeb);
-    const isolated = !!restrictions?.isolated || (old.projectId !== sourceProjectId && (old.researchScope !== "public" || !restrictions?.publicOnly));
+    const isolated = !!restrictions?.isolated || (old.projectId !== sourceProjectId && (!restrictions?.publicOnly || !publicResearchEvidence(ledger.all(), [old.id])));
     const compatible = !isolated && compatibleRole(old, role);
     signal?.throwIfAborted();
     if (followUp && old.state !== "result") throw new Error("调查完成后可以在同一任务中追问；执行中可调整任务。");
@@ -999,7 +1002,9 @@ export function registerMintBot(
             nextAction: task.kind === "work" ? "本轮已结束，只有用户明确要求续做时才用 dispatch_project_work 和原 reuseTaskId 启动新一轮。" : "本次追加尚未执行。用户若在追问或要求原调查再核对，立即调用 dispatch_research，传 reuseTaskId、这次的任务说明和资料范围。只问已有结果时可以读取原答复。",
             reuseTaskId: task.id });
         }
-        if (task.kind === "work" && input.disableWeb && task.preparedRole?.profile !== "project-read" && !task.preparedRole?.readOnly && task.workspace?.permissionMode !== "readonly") {
+        const mode = projectModes.get(task.runId)?.() ?? (task.workspace?.permissionSessionId
+          ? workMode(store, task.workspace.permissionSessionId) : task.workspace?.permissionMode);
+        if (task.kind === "work" && input.disableWeb && task.preparedRole?.profile !== "project-read" && !task.preparedRole?.readOnly && task.workspace?.permissionMode !== "readonly" && mode !== "readonly") {
           stopResearch(task);
           return toolResult({ status: "stopping", instruction: "已要求停止原执行。通用命令不能保证离线，后续可使用禁网的只读调查。请核对已执行的操作。" });
         }

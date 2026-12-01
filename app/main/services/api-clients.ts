@@ -151,7 +151,7 @@ export async function webFetch(args: { url: string; prompt?: string }, signal?: 
     const url = new URL(args.url);
     const host = url.hostname.replace(/^\[|\]$/g, "").replace(/\.$/, "");
     if (!["http:", "https:"].includes(url.protocol) || !!url.username || !!url.password || isLocalNetworkHost(host) ||
-        host === "::" || host === "::1" || host.startsWith("::ffff:")) throw new Error("资料调查仅抓取公开网页。");
+        /^(?:127|0)\./.test(host) || host.endsWith(".localhost") || host === "::" || host === "::1" || host.startsWith("::ffff:")) throw new Error("资料调查仅抓取公开网页。");
   }
   const keys = readApiKeys();
   const tavilyKey = keys.TAVILY_API_KEY?.trim();
@@ -195,9 +195,10 @@ export async function webFetch(args: { url: string; prompt?: string }, signal?: 
 
 // ── Web Search ──────────────────────────────────────
 
-export async function webSearch(args: { query: string; max_results?: number }, signal?: AbortSignal): Promise<string> {
+export async function webSearch(args: { query: string; max_results?: number }, signal?: AbortSignal, publicSourcesOnly = false): Promise<string> {
   const keys = readApiKeys();
-  const tavilyKey = keys.TAVILY_API_KEY;
+  const tavilyKey = keys.TAVILY_API_KEY?.trim();
+  if (!tavilyKey && publicSourcesOnly) throw new Error("网页搜索服务未配置。");
   if (!tavilyKey) return "TAVILY_API_KEY 未配置，请在设置→模型能力增强→联网能力中填写 API Key。";
   if (!args.query) return "搜索查询不能为空。";
   // 上限 20 取自 Tavily 官方 Search 文档的 max_results 取值范围（0–20，默认值文档标 10、
@@ -206,7 +207,7 @@ export async function webSearch(args: { query: string; max_results?: number }, s
   const maxResults = Math.min(Math.max(Math.floor(Number(args.max_results) || 5), 1), 20);
   try {
     const resp = await fetch("https://api.tavily.com/search", {
-      method: "POST",
+      method: "POST", ...(publicSourcesOnly && { redirect: "error" }),
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({
         api_key: tavilyKey,

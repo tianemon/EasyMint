@@ -786,7 +786,7 @@ export class AgentService {
           return undefined;
         },
         getParentPermissionMode: () => readCache(resolveParentSessionId(sessionId))?.permissionMode,
-        createWorkerPermission: (owner, getMode) => permissionService.createCanUseTool(owner, projectPath, undefined, getMode),
+        createWorkerPermission: (owner, getMode, boundCwd) => permissionService.createCanUseTool(owner, boundCwd, undefined, getMode),
         // 子 Agent 跟随主会话权限（standard/full + 绝对禁区）——委派写操作与主会话同边界
         canUseTool,
         // 委派收尾汇总 → 开回合让 Mint 自动响应总结(最后一条通知,无后续排队;

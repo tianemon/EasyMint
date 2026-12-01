@@ -173,6 +173,6 @@ it("pins the execution permission ceiling while allowing later tightening", asyn
   const options=mocks.create.mock.lastCall?.[0];
   expect(options.getPermissionMode()).toBe("standard");
   options.workerRole.createPermission("bounded");
-  expect(policy.mock.lastCall).toEqual(["bounded",expect.any(Function)]);
+  expect(policy.mock.lastCall).toEqual(["bounded",expect.any(Function),"/fixture"]);
   live="readonly";expect(options.getPermissionMode()).toBe("readonly");
 });

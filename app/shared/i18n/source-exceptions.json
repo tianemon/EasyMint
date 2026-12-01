@@ -10,11 +10,6 @@
     "reason": "Internal environment handoff prompt; retained in its original language"
   },
   {
-    "file": "app/renderer/src/components/AgentTemplateSettings.tsx",
-    "text": "UI 设计师。",
-    "reason": "Identifies the original built-in description without rewriting editable content"
-  },
-  {
     "file": "app/renderer/src/components/AskUserCard.tsx",
     "text": "多选",
     "reason": "Legacy multiple-choice hint detection in model-provided text"

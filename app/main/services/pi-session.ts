@@ -70,7 +70,7 @@ export interface PiSessionOptions {
   resumeSessionFile?: string;
   /** A Bot-owned project worker keeps its private journal and host inbox, with only EM's built-in tools. */
   mintBotWorker?: { manager: SessionManager; inbox: InlineExtension };
-  workerRole?: { caller: TemplateCaller; role: PreparedRole; signal?: AbortSignal; registerOwner?: (id: string) => void; createPermission?: (owner: string) => NonNullable<PiSessionOptions["canUseTool"]> };
+  workerRole?: { caller: TemplateCaller; role: PreparedRole; signal?: AbortSignal; checkTarget?: () => void; registerOwner?: (id: string) => void; createPermission?: (owner: string) => NonNullable<PiSessionOptions["canUseTool"]> };
   /** 会话落盘目录（缺省 getPiSessionDir(cwd)）；子 Agent 传 subagents/ 子目录避免平级出现在列表 */
   sessionDir?: string;
   systemPrompt?: string;
@@ -107,7 +107,7 @@ async function buildSession(
   const worker = opts.workerRole;
   const currentMode = () => normalizePermissionMode(opts.getPermissionMode?.() ?? opts.permissionMode);
   const checkWorker = () => {
-    if (worker) { worker.signal?.throwIfAborted(); assertTemplateCurrent(worker.caller, worker.role); }
+    if (worker) { worker.signal?.throwIfAborted(); worker.checkTarget?.(); assertTemplateCurrent(worker.caller, worker.role); }
   };
   const loadout = worker && bindWorkerToolset({
     ...worker, cwd: opts.cwd, owner: sessionManager.getSessionId(), getMode: currentMode, authorize: worker.createPermission?.(sessionManager.getSessionId()) ?? opts.canUseTool,
@@ -315,6 +315,7 @@ async function buildSession(
     },
     appendSystemPromptOverride: base => usesSdkDefaultPrompt ? [...base, withAgentDeliveryRules("", ruleWarnings, opts.deliveryMode)] : base,
     agentsFilesOverride: ({ agentsFiles }) => {
+      checkWorker();
       ruleWarnings = [];
       ruleFiles=loadProjectRuleFiles(opts.cwd,agentsFiles,message=>{ruleWarnings.push(message);console.warn(message);},confined ? opts.agentDir : undefined);ruleRevision=projectRuleRevision(opts.cwd);
       return {agentsFiles:ruleFiles};
@@ -370,6 +371,7 @@ async function buildSession(
   // reload 期间切档的兜底：工厂已在 reload 中执行（单个 await 内无法抢占），但不再把
   // 扩展事件与 UI 绑定进会话；调用方（agent-service 的创建门禁）会弃用此会话按收紧后的模式重建。
   try {
+    checkWorker();
     if (extensionPaths.length === 0 || liveMode() === "full") await session.bindExtensions({
       mode: "rpc",
       uiContext: createPiExtensionUi(opts.cwd),
@@ -379,6 +381,7 @@ async function buildSession(
         console.error(`[pi-extension] ${error.extensionPath} ${error.event}: ${error.error}`);
       },
     });
+    checkWorker();
   } catch (error) {
     await disposePiSession(session);
     throw error;
@@ -399,6 +402,7 @@ export async function createPiSession(opts: PiSessionOptions): Promise<AgentSess
     const worker = opts.workerRole;
     const create = async () => {
       worker.signal?.throwIfAborted();
+      worker.checkTarget?.();
       assertTemplateCurrent(worker.caller, worker.role);
       worker.registerOwner?.(sessionManager.getSessionId());
       try { return await buildSessionWithDraft(opts, sessionManager); }

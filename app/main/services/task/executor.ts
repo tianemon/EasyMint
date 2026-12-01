@@ -102,7 +102,7 @@ export interface SubagentOptions {
   parentProvider?: string;
   permissionMode?: string;
   getPermissionMode?: () => string | undefined;
-  createWorkerPermission?: (owner: string, getMode: () => string) => NonNullable<import("../pi-session").PiSessionOptions["canUseTool"]>;
+  createWorkerPermission?: (owner: string, getMode: () => string, boundCwd: string) => NonNullable<import("../pi-session").PiSessionOptions["canUseTool"]>;
   /** 主会话权限回调（跟随主会话权限模式：标准/完全访问 + 绝对禁区）；缺省不拦截 */
   canUseTool?: import("../pi-session").PiSessionOptions["canUseTool"];
 }
@@ -275,9 +275,9 @@ async function runSingleSubagent(opts: SubagentOptions): Promise<SingleResult> {
     checkDirectory();
     const session = await createPiSession({
       cwd: resolvedPath, agentDir: opts.agentDir, model, thinkingLevel: adaptSubagentThinkingLevel(subagentThinkingBase, model),
-      store: opts.store, systemPrompt, extraTools, workerRole: { caller: "em", role, signal,
+      store: opts.store, systemPrompt, extraTools, workerRole: { caller: "em", role, signal, checkTarget: checkDirectory,
         registerOwner: owner => { opts.childSessionIds[opts.index] = owner; },
-        createPermission: opts.createWorkerPermission && (owner => opts.createWorkerPermission!(owner, getMode)) },
+        createPermission: opts.createWorkerPermission && (owner => opts.createWorkerPermission!(owner, getMode, resolvedPath)) },
       onShellExit: shell => {
         knowledgeSession?.sessionManager?.appendCustomEntry?.("em-worker-shell-exit", { id: shell.id, exitCode: shell.exitCode, stopped: shell.stopped });
         if (shell.exitCode !== 0 || shell.stopped) failedShell = `后台命令已结束，退出码 ${shell.exitCode ?? "未知"}。`;
@@ -293,9 +293,8 @@ async function runSingleSubagent(opts: SubagentOptions): Promise<SingleResult> {
     opts.childSessionFiles[opts.index] = session.sessionFile ?? "";
     opts.childSessionIds[opts.index] = resolveAgentSessionId(session);
     progress.sessionFile = opts.childSessionFiles[opts.index] || undefined;
-    const result = await executeAndCollect(session, opts.task, yieldItems, { ...opts, signal }, progress, id, agentLabel, startMs, opts.outputSchema);
-    if (control.signal.aborted) return ended(control.signal.reason.message, true);
-    if (failedShell && !result.aborted) return ended(failedShell);
+    const result = await executeAndCollect(session, opts.task, yieldItems, { ...opts, signal }, progress, id, agentLabel, startMs, opts.outputSchema, () => failedShell);
+    if (control.signal.aborted) result.stderr = control.signal.reason.message;
     if (knowledgeSetupWarning) result.warning = [result.warning, knowledgeSetupWarning].filter(Boolean).join("\n");
     return result;
   } catch (e) {
@@ -331,6 +330,7 @@ async function executeAndCollect(
   agentLabel: string,
   startMs: number,
   outputSchema?: unknown,
+  shellError?: () => string | undefined,
 ): Promise<SingleResult> {
   const collector = new ResultCollector();
   const scheduleProgress = (() => {
@@ -515,6 +515,7 @@ async function executeAndCollect(
     outputSchemaRequested: !!outputSchema,
     yieldCount: yieldItems.length,
   });
+  if (!aborted && !verdict.error) verdict.error = shellError?.();
   const status: AgentProgress["status"] = aborted || lastStopReason === "aborted"
     ? "aborted"
     : verdict.error ? "failed" : "completed";
@@ -558,7 +559,7 @@ export interface DelegationRuntime {
   parentProvider?: string;
   parentPermissionMode?: string;
   getPermissionMode?: () => string | undefined;
-  createWorkerPermission?: (owner: string, getMode: () => string) => NonNullable<import("../pi-session").PiSessionOptions["canUseTool"]>;
+  createWorkerPermission?: (owner: string, getMode: () => string, boundCwd: string) => NonNullable<import("../pi-session").PiSessionOptions["canUseTool"]>;
   /** 主会话权限回调（子 Agent 跟随主会话权限模式 + 绝对禁区）；缺省走旧只读包装 */
   canUseTool?: import("../pi-session").PiSessionOptions["canUseTool"];
   captureKnowledge?:(context:MemorySessionContext)=>Promise<void>;

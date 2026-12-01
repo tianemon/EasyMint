@@ -232,8 +232,8 @@ export async function createWebTools(options?: { cancellableWeb?: boolean; publi
       }),
       async execute(_tid: any, params: any, signal?: AbortSignal) {
         const args = stripIntentParams(params) as { query: string; max_results?: number };
-        try { const t = await webSearch(args, options?.cancellableWeb ? signal : undefined); return { content: [{ type: "text" as const, text: t }] }; }
-        catch (e) { return { content: [{ type: "text" as const, text: `web_search 失败: ${(e as Error).message}` }] }; }
+        try { const t = await webSearch(args, options?.cancellableWeb ? signal : undefined, options?.publicSourcesOnly); return { content: [{ type: "text" as const, text: t }] }; }
+        catch (e) { return { ...(options?.publicSourcesOnly && { isError: true }), content: [{ type: "text" as const, text: `web_search 失败: ${(e as Error).message}` }] }; }
       },
     } as any) as any);
   }

@@ -74,6 +74,7 @@ export async function openProjectWorker(opts: {
   const target = task.workspace!;
   const signal = control.signal;
   const mode = () => {
+    if (role.readOnly || role.profile === "project-read" || !ledger.scope(task.runId).web) return "readonly";
     if (!target.permissionSessionId) return target.permissionMode;
     const current = workMode(store, target.permissionSessionId);
     return isPermissionModeTightening(target.permissionMode, current) ? current : target.permissionMode;
@@ -118,7 +119,7 @@ export async function openProjectWorker(opts: {
     const session = await createPiSession({
       cwd: target.cwd, agentDir: path.join(emHome(), "agent"), sessionDir: path.dirname(file), store, model,
       thinkingLevel: resolveThinkingLevel(store.getSettings().chatThinkingLevel ?? "medium", supportedThinkingLevelsOfSpec(model)) as ThinkingLevelValue,
-      workerRole: { caller: "mintbot", role, signal },
+      workerRole: { caller: "mintbot", role, signal, checkTarget },
       mintBotWorker: { manager, inbox: { name: "mintbot-handoff", factory: inbox.extension } },
       systemPrompt: [role.prompt, "在当前绑定的 EasyMint 项目执行用户交办的工作，遵守项目规则和最新要求。用已配置的工具检查现状、动手并核对实际结果。需要测试就运行并注明结果。以任务中的前台命令等待验证结束。交付物、运行回执、权限阻塞和未完成项要说准确；禁止把启动或历史结果当成本次验证。最终答复直接给用户，有待决定事项或只能部分完成时用 report_to_parent。"].filter(Boolean).join("\n\n"),
       extraTools: opts.tools, deliveryMode: "task", getPermissionMode: mode, executionOwner: owner,
@@ -172,7 +173,7 @@ export async function openProjectWorker(opts: {
           maskSecrets([event.toolName + " " + op.subject, state, excerpt].filter(Boolean).join("\n")));
       }
     });
-    return { session, close, waitForShells, mode: () => role.profile === "project-read" || role.readOnly ? "readonly" : mode() };
+    return { session, close, waitForShells, mode };
   } catch (error) {
     await close();
     throw error;
