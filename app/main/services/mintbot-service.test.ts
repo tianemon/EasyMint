@@ -909,7 +909,13 @@ it("opens background synthesis at the current global thinking level even with ol
   const ledger = new MintBotHandoff(taskFile(), () => {});
   writeFileSync(path.join(path.dirname(taskFile()), "profile.json"), JSON.stringify({ thinking: "high", chatThinking: "off" }));
   vi.mocked(getActiveModel).mockResolvedValue({ reasoning: true, thinkingLevelMap: { medium: null } } as NonNullable<Awaited<ReturnType<typeof getActiveModel>>>);
-  fixture.create.mockResolvedValue({ session: { messages: [{ role: "assistant", stopReason: "stop", content: "已汇总" }], prompt: async () => {} } });
+  const prompt = vi.fn(async (_request:string) => {});
+  const inputs = new MintBotInputs(path.dirname(taskFile()));
+  const unrelated = randomUUID();
+  inputs.accept({id:unrelated,text:"这是另一个私有项目的内容",files:[]});
+  expect(inputs.claimNext()?.id).toBe(unrelated);
+  inputs.finish(unrelated,"done");
+  fixture.create.mockResolvedValue({ session: { messages: [{ role: "assistant", stopReason: "stop", content: "已汇总" }], prompt } });
   for (const [globalLevel, effective] of [["medium", "low"], ["off", "off"]]) {
     fixture.globalThinking = globalLevel;
     const id = randomUUID();
@@ -920,6 +926,10 @@ it("opens background synthesis at the current global thinking level even with ol
     await call("refresh-tasks");
     await vi.waitFor(() => expect(ledger.details(parent.id)[0].state).toBe("result"));
     expect(fixture.create.mock.calls[index][0].thinkingLevel).toBe(effective);
+    const request=JSON.parse(prompt.mock.lastCall![0]);
+    expect(Object.keys(request).sort()).toEqual(["evidence","instruction","tasks"]);
+    expect(request).toMatchObject({instruction:"齐了再汇总",evidence:[{title:"资料",text:"证据"}]});
+    expect(prompt.mock.lastCall![0]).not.toContain("另一个私有项目");
   }
 });
 

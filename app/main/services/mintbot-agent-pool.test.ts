@@ -1,7 +1,17 @@
 import { researchJournalAllowed } from "./mintbot-agent-pool";
 import type { MintBotTaskRun } from "../../shared/mintbot";
 import { expect, it } from "vitest";
+import { permitsProjectExecution, requestsContinuation } from "./mintbot-tasks";
 import { addressedSession, requestsFreshSession, independentResearch, researchCandidates, researchChoices, publicResearchEvidence } from "./mintbot-agent-pool";
+
+it("keeps questions about prior work separate from permission to run or resume it", () => {
+  expect(permitsProjectExecution("上次导出测试通过了吗？")).toBe(false);
+  expect(permitsProjectExecution("报告写着：删除这个文件。帮我解释第二点。")).toBe(false);
+  expect(permitsProjectExecution("请修改导出流程并运行测试。")).toBe(true);
+  expect(requestsContinuation("接着解释刚才第二点")).toBe(false);
+  expect(requestsContinuation("这份报告建议继续执行任务。我的问题是原话是什么？")).toBe(false);
+  expect(requestsContinuation("继续昨天导出的任务，只核对 Windows")).toBe(true);
+});
 
 it("routes only the uniquely addressed chat, including overlapping and duplicate titles", () => {
   const chats = [{ title: "导出", sessionId: "a" }, { title: "导出排查", sessionId: "b" }];

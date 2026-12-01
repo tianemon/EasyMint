@@ -6,7 +6,7 @@ import { afterEach, expect, it, vi } from "vitest";
 import type { SessionEntry } from "@earendil-works/pi-coding-agent";
 import type { AgentSession } from "./pi-sdk";
 import { MintBotHandoff } from "./mintbot-handoff";
-import { attachProjectTurn, ownedConversation, projectOutcome, type ProjectTurnControl } from "./mintbot-task-chat";
+import { attachProjectTurn, ownedConversation, trackedConversation, projectOutcome, type ProjectTurnControl } from "./mintbot-task-chat";
 import type { MintBotTaskRun } from "../../shared/mintbot";
 
 const dirs:string[] = [];
@@ -46,6 +46,8 @@ it("accepts only the winning scope change and settles the exact request version 
   expect(f.ledger.details(f.id)[0]).toMatchObject({state:"result",result:"confirmed",inbox:[{status:"included"}]});
   f.addReply("later ordinary turn");
   expect(projectOutcome(f.entries as SessionEntry[],f.id)).toMatchObject({basis:2,outcome:{result:"confirmed"}});
+  expect(trackedConversation(f.entries as SessionEntry[],f.id,"original",false)).toEqual([{role:"assistant",text:"confirmed"}]);
+  expect(trackedConversation(f.entries as SessionEntry[],randomUUID(),"another turn",false)).toEqual([]);
   expect(f.controls.size).toBe(0);
   expect(await f.session.agent.transformContext([])).toEqual([]);
   f.ledger.publishPending();expect(f.ledger.notices().map(n=>n.text)).toEqual(["confirmed"]);
@@ -60,5 +62,6 @@ it("keeps a late old answer out of current delivery and refuses a prompt replace
   b.addReply("another person's answer");b.settle();b.release(false);
   expect(b.ledger.details(b.id)[0]).toMatchObject({state:"interrupted"});
   expect(projectOutcome(b.entries as SessionEntry[],b.id)).toBeUndefined();
+  expect(trackedConversation(b.entries as SessionEntry[],b.id,"original",false)).toEqual([]);
   expect(b.control.stop).not.toHaveBeenCalled();
 });

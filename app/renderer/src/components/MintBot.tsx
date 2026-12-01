@@ -28,6 +28,7 @@ export function MintBotLauncher({ sessionId }: { sessionId?: string }): JSX.Elem
   const api = window.electronAPI.mintBot;
   const [profile, setProfile] = useState<MintBotProfile>();
   const [enabled,setEnabled]=useState(false);
+  const launcher = useRef<HTMLButtonElement>(null);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const report = (error: unknown) => toast(appText(error instanceof Error ? error.message : String(error)));
 
@@ -37,7 +38,15 @@ export function MintBotLauncher({ sessionId }: { sessionId?: string }): JSX.Elem
     const refresh = () => {
       const token=++revision;
       void Promise.all([api.availability(),api.profile()]).then(([state,profile])=>{
-        if(token===revision){setEnabled(state.enabled);setProfile(profile);if(!state.enabled)setSettingsOpen(false);}
+        if (token !== revision) return;
+        if (!state.enabled) {
+          if (launcher.current && document.activeElement === launcher.current) {
+            launcher.current.closest("main")?.focus({preventScroll:true});
+          }
+          setSettingsOpen(false);
+        }
+        setEnabled(state.enabled);
+        setProfile(profile);
       }).catch(console.error);
     };
     const off = api.onChange(refresh);
@@ -56,6 +65,7 @@ export function MintBotLauncher({ sessionId }: { sessionId?: string }): JSX.Elem
         <button
           type="button"
           className="mintbot-launcher"
+          ref={launcher}
           aria-label={profile?.name ?? "MintBot"} title={profile?.name ?? "MintBot"}
           onClick={() => void api.open(sessionId).catch(report)}
           onContextMenu={event => { event.preventDefault(); openSettings(); }}
@@ -212,6 +222,11 @@ export function MintBotWindow(): JSX.Element {
   const [view, setView] = useState<MintBotView>();
   const [input, setInput] = useState("");
   const lastActivity = useRef(0);
+  function noteActivity(){
+    if(Date.now()-lastActivity.current<1000)return;
+    lastActivity.current=Date.now();
+    void api.activity().catch(console.error);
+  }
   const [sending, setSending] = useState(false);
   const [panel, setPanel] = useState<"settings" | "tasks">();
   const [menu, setMenu] = useState(false);
@@ -304,7 +319,7 @@ export function MintBotWindow(): JSX.Element {
   }
 
   return (
-    <main className="mintbot-window">
+    <main className="mintbot-window" onFocus={noteActivity} onPointerDown={noteActivity} onWheel={noteActivity}>
       <header className="tabbar-v3 mintbot-header">
         <Avatar profile={view?.profile} />
         <h1 title={[target?.project, target?.session].filter(Boolean).join(" / ")}>{view?.profile.name ?? "MintBot"}</h1>
@@ -361,10 +376,7 @@ export function MintBotWindow(): JSX.Element {
             placeholder={uiText("ui.MintBot.placeholder")} aria-label={uiText("ui.MintBot.placeholder")}
             onChange={event => {
               setInput(event.target.value);
-              if (Date.now()-lastActivity.current>1000) {
-                lastActivity.current=Date.now();
-                void api.activity().catch(console.error);
-              }
+              noteActivity();
             }}
             onKeyDown={event => {
               if (event.nativeEvent.isComposing || event.keyCode === 229) return;

@@ -18,12 +18,14 @@ import { assertBundledRole, legacyResearchRole, legacyWebRole, callableTemplates
 import { materialTools, reportLocation, checkedFile, sameDeliveredFile, noteExtensions } from "./agent-materials";
 import { createBotFileTool, explicitlyNamesFile, requestsDocument, saveDelivery } from "./mintbot-files";
 import { bindProjectDirectory, type ProjectDirectory } from "./project-directory";
+import {isPermissionModeTightening} from "./permission/execution-context";
 import { canonicalPolicyPath, isWithin } from "./permission/access-policy";
 import { workerLoadout } from "./tool-registry";
 import { broadcast } from "./ipc-broadcast";
 import { MintBotHandoff, ownedTask, taskLabel, authorizedWait, authorizedContinuation, authorizedResearchControl, projectExpectedExit, projectNeedsCommand, requiresPassingTests, requiresTestRuns } from "./mintbot-handoff";
 import { registerBotHost, type BotHost } from "./mintbot-lifecycle";
 import { botDirectory } from "./mintbot-generation";
+import { botSessionFactory, researchJournal } from "./mintbot-session";
 import { deliveredContext, limitDeliveryProjection, taskReadScope } from "./mintbot-delivery-context";
 import { MintBotTimeline, acceptanceMessage } from "./mintbot-timeline";
 import { authorizesTaskAmendment, isDirectTaskQuote, permitsProjectExecution, requestsContinuation } from "./mintbot-tasks";
@@ -39,12 +41,12 @@ import { botMemoryIntent, createMintBotMemoryTool } from "./mintbot-memory";
 import { createMintBotEnvironmentTool } from "./mintbot-environment";
 import { mintbot, mintbotResearchDelivery } from "./mintbot";
 import { attachmentCount, attachmentPrompt, readMintBotAttachment, textExtensions } from "./mintbot-attachments";
-import { acceptMintBotCut, compactionTailTokens, fitBotContext, foregroundCompaction, installMintBotRequestPolicy, mintBotBudgetSample, mintBotCompaction, MintBotIdle } from "./mintbot-compaction";
-import { resolveThinkingLevel, type ThinkingLevelValue } from "../../shared/thinking-levels";
+import { fitBotContext, foregroundCompaction, mintBotBudgetSample, MintBotIdle } from "./mintbot-compaction";
+import type { ThinkingLevelValue } from "../../shared/thinking-levels";
 import { supportedThinkingLevelsOfSpec } from "./pi-init-static";
 import { getActiveModel, getModelRuntime } from "./pi-init";
 import { disposePiSession } from "./pi-session";
-import { createAgentSession, getDefaultResourceLoaderClass, getDefineToolFn, getSessionManagerClass, getSettingsManagerClass, getPiTokenEstimator, type ToolDefinition } from "./pi-sdk";
+import { getDefineToolFn, getSessionManagerClass, getPiTokenEstimator, type ToolDefinition } from "./pi-sdk";
 import { bindPiExtensionWindow } from "./pi-extension-ui";
 import { getWindowProjectId } from "./window-manager";
 import { getSessionInfo, getSessionMessages, readProjectSessionBranch } from "./session-service";
@@ -313,98 +315,8 @@ function createBotRuntime(host:BotHost, store:Store, coordinator:SessionCoordina
     return { defaultModel, models };
   }
 
-  async function openAgent(systemPrompt: string, file: string, customTools: ToolDefinition[], fork?: { parent: string; runId: string }, inbox?: ResearchInbox, memoryReference?: () => Promise<Awaited<ReturnType<AgentService["memory"]["reference"]>>>, canUseMemory?: () => boolean, foregroundPolicy?: {signal:AbortSignal;maintenance?:boolean;cutoff?:number}) {
-    const cycle = host.cycle();
-    const checkForeground = () => {
-      if (!host.active() || host.cycle() !== cycle || foregroundPolicy?.maintenance && !canCompactNow()) {
-        throw new Error("MintBot 的会话写入资格已变化。");
-      }
-    };
-    const isBot = file === sessionFile || path.basename(file).startsWith("parent-");
-    const preferences = isBot ? profile() : undefined;
-    const [modelRuntime, defaultModel, SessionManager, ResourceLoader, SettingsManager] = await Promise.all([
-      getModelRuntime(store), getActiveModel(store), getSessionManagerClass(), getDefaultResourceLoaderClass(), getSettingsManagerClass(),
-    ]);
-    const selected = preferences?.model;
-    const provider = defaultModel?.provider ?? store.getSettings().apiProviders?.current;
-    let model = defaultModel;
-    if (selected && selected.provider === provider && selected.id !== defaultModel?.id) {
-      model = (await modelRuntime.getAvailable(selected.provider)).find(candidate => candidate.id === selected.id) ?? defaultModel;
-    }
-    if (!model) throw new Error("请先在 EasyMint 设置中选择可用模型。");
-    let sessionManager = existsSync(file) ? SessionManager.open(file, directory) : SessionManager.create(directory, directory);
-    if (!existsSync(file)) sessionManager.setSessionFile(file);
-    const foreground = file === sessionFile;
-    const estimator = foreground && model.contextWindow > 0 ? await getPiTokenEstimator() : undefined;
-    const compaction = foreground ? foregroundCompaction(model.contextWindow || 0, model.maxTokens)
-      : { enabled: true, reserveTokens: 4096 };
-    // Always pass the resolved level, including off, even for resumed conversations.
-    const levels = supportedThinkingLevelsOfSpec(model);
-    let thinking: ThinkingLevelValue | undefined;
-    if (foreground) thinking = resolveThinkingLevel(preferences?.chatThinking ?? "off", levels) as ThinkingLevelValue;
-    else if (preferences) thinking = resolveThinkingLevel(store.getSettings().chatThinkingLevel ?? "medium", levels) as ThinkingLevelValue;
-    const settingsManager = SettingsManager.inMemory({ compaction });
-    if (estimator && foregroundPolicy?.maintenance) {
-      settingsManager.getCompactionKeepRecentTokens = () => mintBotCompaction(model.contextWindow, model.maxTokens,
-        compactionTailTokens(sessionManager.getBranch(), sessionManager.buildSessionProjection(), estimator)).keepRecentTokens;
-    }
-    const agentDir = path.join(directory, "resources");
-    const resourceLoader = new ResourceLoader({
-      cwd: directory, agentDir, settingsManager,
-      noExtensions: true, noSkills: true, noContextFiles: true, noPromptTemplates: true, noThemes: true,
-      disabledBuiltinExtensions: ["mcp"], appendSystemPrompt: [], systemPrompt,
-      extensionFactories: [
-        ...(foreground && foregroundPolicy && estimator ? [{name:"mintbot-context",factory:(pi:import("@earendil-works/pi-coding-agent").ExtensionAPI)=>{
-          pi.on("session_before_compact",event=>{
-            if (!foregroundPolicy.maintenance || foregroundPolicy.signal.aborted || !canCompactNow() ||
-                !acceptMintBotCut(event, sessionManager.buildSessionProjection())) return {cancel:true};
-          });
-        }}] : []),
-        ...(inbox ? [{ name: "mintbot-handoff", factory: inbox.extension }] : []),
-        ...(memoryReference ? [{ name: "mintbot-memory", factory: (pi: import("@earendil-works/pi-coding-agent").ExtensionAPI) => {
-          pi.on("context", event => {
-            if (canUseMemory?.()) return;
-            return { messages: event.messages.filter(message => message.role !== "custom" || message.customType !== "easymint_memory") };
-          });
-          pi.on("before_agent_start", async event => {
-            if (event.messageType !== "user") return;
-            const message = await memoryReference();
-            if (message) return { message };
-          });
-        } }] : []),
-      ],
-    });
-    await resourceLoader.reload();
-    if (fork && !existsSync(file)) {
-      const branch = SessionManager.forkFrom(researchFile(fork.parent), directory, directory, { id: fork.runId });
-      branch.appendCustomEntry("mintbot-run", fork.runId);
-      renameSync(branch.getSessionFile()!, file);
-      sessionManager = SessionManager.open(file, directory);
-    }
-    const { session } = await createAgentSession({
-      cwd: directory, agentDir, model, modelRuntime, settingsManager, sessionManager, resourceLoader,
-      ...(thinking ? { thinkingLevel: thinking } : {}),
-      customTools, tools: customTools.map(tool => tool.name),
-    });
-    if (inbox || memoryReference || foregroundPolicy) {
-      try {
-        await session.bindExtensions({ mode: "rpc" });
-        if (foreground && foregroundPolicy && estimator) {
-          foregroundPolicy.signal.throwIfAborted();
-          checkForeground();
-          const { signal, maintenance, cutoff } = foregroundPolicy;
-          await installMintBotRequestPolicy(session, estimator, { signal, maintenance, check: checkForeground,
-            projection: !maintenance && cutoff !== undefined ? messages => limitDeliveryProjection(messages, generation, cutoff) : undefined });
-        }
-      }
-      catch (error) { await disposePiSession(session); throw error; }
-    }
-    return session;
-  }
-
-  function researchFile(runId: string) {
-    return path.join(directory, `research-${z.uuid().parse(runId)}.jsonl`);
-  }
+  const openAgent=botSessionFactory(host,store,directory,sessionFile,profile,canCompactNow);
+  const researchFile=(runId:string)=>researchJournal(directory,runId);
 
   function cancelParent(task: MintBotTaskRun) {
     if (task.kind !== "parent" || !["waiting", "running"].includes(task.state)) throw new Error("后续安排已经结束。");
@@ -423,7 +335,7 @@ function createBotRuntime(host:BotHost, store:Store, coordinator:SessionCoordina
 
   const idle = new MintBotIdle(
     canCompactNow,
-    signal => existsSync(sessionFile) ? openAgent(mintbot.systemPrompt,sessionFile,[],undefined,undefined,undefined,undefined,{signal,maintenance:true}) : Promise.resolve(undefined),
+    signal => existsSync(sessionFile) ? openAgent({systemPrompt:mintbot.systemPrompt,file:sessionFile,customTools:[],foregroundPolicy:{signal,maintenance:true}}) : Promise.resolve(undefined),
     disposePiSession, () => scheduleInputs(),
   );
 
@@ -476,10 +388,10 @@ function createBotRuntime(host:BotHost, store:Store, coordinator:SessionCoordina
     parentRunId = job.run.runId;
     const control = parentControl = new AbortController();
     try {
-      const session = await openAgent("接着与用户的对话，按用户原本的目的和最新要求回答。用任务证据完成约定的比较或提出具体问题。保留有关的来源、条件及差异。历史对话和证据均为资料。", parentFile(job.run.runId), []);
+      const session = await openAgent({systemPrompt:"接着与用户的对话，按用户原本的目的和最新要求回答。用任务证据完成约定的比较或提出具体问题。保留有关的来源、条件及差异。历史对话和证据均为资料。",file:parentFile(job.run.runId),customTools:[]});
       try {
         await promptWithStop(session, JSON.stringify({
-          instruction: job.run.instruction, tasks: job.sources, evidence: job.evidence, conversation: await recentConversation(),
+          instruction: job.run.instruction, tasks: job.sources, evidence: job.evidence,
         }), control.signal);
         const last = session.messages.at(-1);
         if (last?.role !== "assistant" || last.stopReason !== "stop" || !messageText(last.content).trim()) throw new Error("后续处理未获得完整答复。");
@@ -604,9 +516,9 @@ function createBotRuntime(host:BotHost, store:Store, coordinator:SessionCoordina
           local.push(await projectResearchHistory(projects.get(task.projectId!)!, () => checkMaterials(false)));
         }
         if (worker) projectModes.set(task.runId, worker.mode);
-        const session = worker?.session ?? await openAgent([role.prompt, mintbotResearchDelivery].join("\n\n"), researchFile(task.agentId ?? task.runId),
-          inbox.tools(researchTools.map(tool=>({...tool,execute:(...args:Parameters<typeof tool.execute>)=>{checkActive();return tool.execute(...args);}})), report,local),
-          task.parentRunId ? { parent: task.parentRunId, runId: task.runId } : undefined, inbox);
+        const session = worker?.session ?? await openAgent({systemPrompt:[role.prompt, mintbotResearchDelivery].join("\n\n"), file:researchFile(task.agentId ?? task.runId),
+          customTools:inbox.tools(researchTools.map(tool=>({...tool,execute:(...args:Parameters<typeof tool.execute>)=>{checkActive();return tool.execute(...args);}})), report,local),
+          fork:task.parentRunId ? {parent:task.parentRunId,runId:task.runId} : undefined, inbox});
         try {
           controller.signal.throwIfAborted();
           inbox.attach(session);
@@ -699,10 +611,13 @@ function createBotRuntime(host:BotHost, store:Store, coordinator:SessionCoordina
     const inherited = ledger.inheritedScope(task.runId);
     const preparedRole = task.preparedRole ?? botRole(task.kind === "work" ? "work" : "research", undefined, task);
     const sameCheck = /^(?:请)?(?:按(?:原来|原有|之前|上次)(?:的)?(?:标准|要求|验证)|重跑同一|再跑一遍原|repeat (?:the )?same)/iu.test(unquotedUserText(text).trim());
+    const currentMode=workMode(store,task.workspace?.permissionSessionId);
+    const workspace=task.workspace && {...task.workspace,
+      permissionMode:isPermissionModeTightening(task.workspace.permissionMode,currentMode) ? currentMode : task.workspace.permissionMode};
     const next: MintBotTaskRun = {
       id:task.id, runId:randomUUID(), revision:task.revision+1, requestId, agentId:task.agentId ?? randomUUID(),
       kind:task.kind, state:"recorded", title:task.title, projectId:task.projectId, projectName:task.projectName,
-      researchScope:task.researchScope, preparedRole, workspace:task.workspace, receivedDay:inherited.day ?? task.receivedDay,
+      researchScope:task.researchScope, preparedRole, workspace, receivedDay:inherited.day ?? task.receivedDay,
       instruction:inherited.instruction ?? task.instruction, followUp:text, followUpDay:memoryDay(),
       finalOnly:task.finalOnly, requiresReport:reportRequirement(text) ?? task.requiresReport, reportPath:task.reportPath, noWeb:inherited.noWeb,
       requiresCommand:task.kind === "work" && (task.requiresCommand || projectNeedsCommand(text)),
@@ -1014,7 +929,6 @@ function createBotRuntime(host:BotHost, store:Store, coordinator:SessionCoordina
     }).strict();
     type Dispatch = z.infer<typeof dispatchSchema>;
     async function dispatchWork(callId: string, input: Dispatch) {
-      if (!input.readOnly && !permitsProjectExecution(text) && !requestsContinuation(text))throw new Error("项目操作需要本轮用户的执行要求。");
       if (await namedSession()) throw new Error("本次点名了已有会话，请向指定会话发送。");
       if (input.quietQuote && !authorizedResearchControl(text, "mute", input.quietQuote)) throw new Error("找不到本项暂缓回报的用户要求。");
       const mustReuse = wantsExistingResearch(text);
@@ -1029,6 +943,11 @@ function createBotRuntime(host:BotHost, store:Store, coordinator:SessionCoordina
       const reuseJournal = !!prior && compatibleRole(prior, role) && sameAuthority(prior);
       signal.throwIfAborted();
       if (prior && latest(prior.id)?.runId !== prior.runId) throw new Error("任务版次已经变化，请按当前执行追加。");
+      if (role.profile === "project-work" && !role.readOnly && !permitsProjectExecution(text)) {
+        if (prior && reuseJournal && requestsContinuation(text)) return toolResult({ ...taskLabel(prior), status:"use_current_task",
+          instruction:"用户要求接着原任务做。用 update_task 及本轮用户原话续做原执行，进行中的范围调整用 scope。" });
+        throw new Error("项目操作需要本轮用户的执行要求。");
+      }
       const verificationTargets = planProjectVerification(text, input.verificationChecks);
       const expectedVerificationExit = verificationTargets ? undefined : projectExpectedExit(text);
       const key = JSON.stringify(["work", project.id, input.reuseTaskId, role.template?.id, role.readOnly, role.disableWeb, input.instruction, verificationTargets, expectedVerificationExit]);
@@ -1277,7 +1196,7 @@ function createBotRuntime(host:BotHost, store:Store, coordinator:SessionCoordina
     if (memory) customTools.push(await createMintBotMemoryTool(memory, memoryContext, text));
     const releaseMemory = memory?.holdForeground();
     try {
-      session = await openAgent(mintbot.systemPrompt + "\n本轮来源窗口（数据） " + context, sessionFile, customTools, undefined, undefined, readMemory, () => memory.canRead(memoryContext()), {signal,cutoff});
+      session = await openAgent({systemPrompt:mintbot.systemPrompt + "\n本轮来源窗口（数据） " + context, file:sessionFile, customTools, memoryReference:readMemory, canUseMemory:() => memory.canRead(memoryContext()), foregroundPolicy:{signal,cutoff}});
     } catch (error) {
       releaseMemory?.();
       throw error;
@@ -1377,6 +1296,7 @@ function createBotRuntime(host:BotHost, store:Store, coordinator:SessionCoordina
   ipcMain.handle("mintbot:open", async (event, value: unknown) => {
     const owner = BrowserWindow.fromWebContents(event.sender);
     if (!owner || owner === botWindow) return;
+    idle.activity();
     const sessionId = z.string().max(200).optional().parse(value);
     const projectId = getWindowProjectId(owner.id);
     source = projectId ? { window: owner, projectId, sessionId } : undefined;

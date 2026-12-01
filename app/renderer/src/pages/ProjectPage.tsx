@@ -467,7 +467,7 @@ export function ProjectPage(): JSX.Element {
         onEnvironmentRepair={id => { setEnvironmentTarget(id); setSettingsTab("general"); setShowSettings(true); }}
       />
 
-      <main className="main-area">
+      <main className="main-area" tabIndex={-1}>
         {projectId && !projectExists ? (
           <div className="flex flex-1 flex-col items-center justify-center gap-3 px-4 text-sm text-text-secondary">
             <p>{uiText("ui.ProjectPage.directoryDeleted2")}</p>
