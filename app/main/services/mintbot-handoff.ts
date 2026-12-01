@@ -278,7 +278,7 @@ export class MintBotHandoff {
   pendingContinuation(runId: string) { return !!this.rows().find(r => r.runId === runId)?.pendingContinuation; }
 
   append(id: string, execution: number, key: string, text: string, kind: Entry["kind"], disableWeb: boolean, requiredQuote?: string, expected?: number,
-    source?: { projectId?: string; publicOnly: boolean }) {
+    source?: { projectId?: string; publicOnly: boolean; isolated?: boolean }) {
     const rows = this.rows();
     const run = latestTaskRuns(rows).find(r => r.id === id);
     if (!run || run.kind !== "research" || run.revision !== execution) throw new Error("目标执行已经变化，请重新查看任务。");
@@ -292,7 +292,7 @@ export class MintBotHandoff {
       if (e.kind === "scope" && e.status === "pending") e.status = "superseded";
     }
     if (source && !source.publicOnly && row.researchScope !== "isolated") {
-      row.researchScope = row.projectId === source.projectId ? "project" : "isolated";
+      row.researchScope = !source.isolated && row.projectId === source.projectId ? "project" : "isolated";
     }
     (row.entries ??= []).push({ key, text, kind, disableWeb, requiredQuote, version: v, status: "pending" });
     this.commit(rows);

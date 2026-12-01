@@ -132,7 +132,7 @@ it("isolates background research and delivers explicitly addressed project work"
   await vi.waitFor(() => expect(toolsSeen).toHaveLength(2));
   expect(fixture.create.mock.calls[0][0].thinkingLevel).toBe("off");
   expect(fixture.create.mock.calls[1][0].thinkingLevel).toBeUndefined();
-  expect(toolsSeen[0]).toContain("dispatch_research");
+  expect(toolsSeen[0]).toEqual(expect.arrayContaining(["dispatch_research", "project_session_read", "aab"]));
   expect(toolsSeen[0]).toContain("send_to_window_session");
   expect(toolsSeen[0]).not.toContain("web_search");
   await vi.waitFor(() => {

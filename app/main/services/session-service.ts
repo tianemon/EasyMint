@@ -1,3 +1,4 @@
+import type { FileEntry } from "@earendil-works/pi-coding-agent";
 import { toolMessageForUi } from "../../shared/tool-presentation";
 /**
  * Session Service — 基于 Pi SessionManager 的会话管理
@@ -100,8 +101,8 @@ function writeArchived(data: Record<string, number>): void {
   writeJson(ARCHIVED_PATH, data);
 }
 
-function readTitles(): Record<string, string> {
-  return readJson(TITLES_PATH, {});
+export function readTitles(dataDir = DATA_DIR): Record<string, string> {
+  return readJson(path.join(dataDir, "session-titles.json"), {});
 }
 
 function writeTitles(data: Record<string, string>): void {
@@ -248,6 +249,7 @@ function currentBranchEntries(mgr: { getEntries(): unknown[]; getLeafId(): strin
   let cur = byId.get(tail.id);
   const onPath = new Set<string>();
   while (cur) {
+    if (onPath.has(cur.id)) throw new Error("会话分支记录存在循环。");
     onPath.add(cur.id);
     cur = cur.parentId ? byId.get(cur.parentId) : undefined;
   }
@@ -345,6 +347,14 @@ async function parseEntriesToMessages(mgr: { getEntries(): unknown[]; getLeafId(
     }
   }
   return messages;
+}
+
+/** Decode and migrate only the in-memory copy. Opening a legacy journal for
+ * writing here could migrate the user's file during a read-only Bot lookup. */
+export async function decodeHistorySnapshot(entries: FileEntry[], cwd: string, id: string, evidence: boolean) {
+  const SM = await getSessionManagerClass();
+  const manager = SM.inMemory(cwd, undefined, entries);
+  return { title: manager.getSessionName(), messages: await parseEntriesToMessages(manager, id, evidence) };
 }
 
 /** 读取子 Agent 会话消息(前端查看 Agent 过程用)。

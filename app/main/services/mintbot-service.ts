@@ -9,6 +9,7 @@ import type { MintBotMessage, MintBotProfile, MintBotSource, MintBotTaskRun } fr
 import { emHome } from "../utils/paths";
 import type { AgentService } from "./agent-service";
 import { appEventBus } from "./app-event-bus";
+import { createMintBotHistoryTools } from "./mintbot-history-mcp";
 import { createProductTools } from "./builtin-mcp";
 import { broadcast } from "./ipc-broadcast";
 import { MintBotHandoff, taskLabel, authorizedWait, authorizedContinuation, requiresTestRuns } from "./mintbot-handoff";
@@ -530,7 +531,7 @@ export function registerMintBot(
     return ledger.withdrawUndelivered(task.runId);
   }
 
-  async function reviseResearch(id: string, runId: string, instruction: string, signal?: AbortSignal, requestId?: string, followUp = false, sourceProjectId?: string, restrictions?: { publicOnly: boolean; disableWeb: boolean }) {
+  async function reviseResearch(id: string, runId: string, instruction: string, signal?: AbortSignal, requestId?: string, followUp = false, sourceProjectId?: string, restrictions?: { publicOnly?: boolean; disableWeb?: boolean; isolated?: boolean }) {
     const tools = (await createProductTools(undefined, { cancellableWeb: true })).filter(tool => ["web_search", "web_fetch"].includes(tool.name));
     await reconcile(requireResearch(id, runId));
     const old = requireResearch(id, runId);
@@ -541,7 +542,7 @@ export function registerMintBot(
     const next = {
       id, runId: randomUUID(), revision: old.revision + 1, kind: "research" as const,
       agentId: old.agentId, projectId: old.projectId, projectName: old.projectName,
-      researchScope: restrictions?.publicOnly && old.researchScope === "public" ? "public" as const
+      researchScope: restrictions?.isolated ? "isolated" as const : restrictions?.publicOnly && old.researchScope === "public" ? "public" as const
         : old.researchScope === "isolated" || old.projectId !== sourceProjectId ? "isolated" as const : "project" as const,
       title: old.title, instruction: followUp ? inherited.instruction ?? old.instruction : instruction, state: "recorded" as const, requestId, noWeb: inherited.noWeb || restrictions?.disableWeb,
       ...(followUp ? { followUp: instruction } : {}),
@@ -559,7 +560,9 @@ export function registerMintBot(
     const readScopes = new Map<string, number>();
     let directReply: { callId: string; text: string } | undefined;
     let hasProjectMaterial = files.length > 0;
-    const researchProject = capturedSource?.projectId ?? origin?.projectId;
+    let crossProjectHistory = false;
+    let materialSourceBound = hasProjectMaterial;
+    let researchProject = capturedSource?.projectId ?? origin?.projectId;
     const current = activeSource(origin);
     const selectedTitle = current
       ? await targetSession(current).then(item => item.session.title).catch(() => undefined)
@@ -595,7 +598,21 @@ export function registerMintBot(
       return task;
     }
 
+    function rememberMaterialSource(id?: string) {
+      if (!id || (materialSourceBound && researchProject !== id)) crossProjectHistory = true;
+      else researchProject = id;
+      materialSourceBound = true;
+      hasProjectMaterial = true;
+    }
+
     const customTools: ToolDefinition[] = [
+      ...createMintBotHistoryTools(defineTool, projects, () => {
+        const project = current && projects.get(current.projectId);
+        return project?.exists ? project.path : directory;
+      }, (source, id) => {
+        if (source === "catalog") hasProjectMaterial = true;
+        else rememberMaterialSource(source === "em" ? id : undefined);
+      }),
       defineTool({
         name: "list_window_sessions", label: "列出来源窗口的会话",
         description: "列出来源项目可打开的近期会话及运行状态，包含选中的会话 ID。",
@@ -619,7 +636,7 @@ export function registerMintBot(
         description: "读取来源窗口中指定会话的最近用户和助手消息及当前运行状态。",
         parameters: { type: "object", properties: { sessionId: sessionIdField } },
         async execute(_id: string, input: { sessionId?: string }) {
-          hasProjectMaterial = true;
+          rememberMaterialSource(current?.projectId);
           const target = await targetSession(origin, input.sessionId);
           const messages = await getSessionMessages(target.sessionId, target.project.path);
           if (!activeSource(target.current)) throw new Error("来源项目窗口已关闭或切换。");
@@ -640,7 +657,9 @@ export function registerMintBot(
           if (input.noticeId) {
             const notice = ledger.notices().find(item => item.id === input.noticeId);
             if (!notice) return toolResult({ error: "找不到这条回报。" });
-            if (!publicResearchEvidence(ledger.all(), notice.refs)) hasProjectMaterial = true;
+            if (!publicResearchEvidence(ledger.all(), notice.refs)) {
+              for (const ref of notice.refs) rememberMaterialSource(latest(ref)?.projectId);
+            }
             const offset = input.resultOffset ?? 0;
             const end = offset + 14000;
             return toolResult({ tasks: notice.refs, result: notice.text.slice(offset, end),
@@ -654,7 +673,7 @@ export function registerMintBot(
           }
           const task = latest(input.taskId);
           if (!task) return toolResult({ error: "找不到该任务。" });
-          if (!publicResearchEvidence(ledger.all(), [task.id])) hasProjectMaterial = true;
+          if (!publicResearchEvidence(ledger.all(), [task.id])) rememberMaterialSource(task.projectId);
           const record = ledger.details(task.id)[0];
           const delivered = ledger.notices({ taskIds: new Set([task.id]) }).reverse();
           const noticeOffset = input.offset ?? 0;
@@ -777,7 +796,8 @@ export function registerMintBot(
         const previous = dispatched.get(key);
         if (previous) return toolResult(taskLabel(previous));
         const mustReuse = wantsExistingResearch(text);
-        const freshResearch = !mustReuse && (independentResearch(text) || input.newSessionReason === "independent");
+        if (mustReuse && crossProjectHistory) throw new Error("本轮读取了其他项目或工具的记录，需要独立的资料会话。");
+        const freshResearch = crossProjectHistory || (!mustReuse && (independentResearch(text) || input.newSessionReason === "independent"));
         const candidates = freshResearch ? [] : researchCandidates(ledger.all(), scope, researchProject);
         const prior = freshResearch || !input.reuseTaskId ? undefined : candidates.find(r => r.id === input.reuseTaskId);
         if (input.reuseTaskId && !freshResearch && !prior) throw new Error("指定的资料会话不属于本次可用范围。请重新查看候选。");
@@ -788,7 +808,7 @@ export function registerMintBot(
             instruction: "此次尚未派出任务。结合用户意图、候选和对话上下文，复用时再次调用并传 reuseTaskId。可通过 candidateOffset 查看后续页。没有相关会话则保留原派单参数并注明 different_topic。" });
         }
         const id = randomUUID();
-        const task: MintBotTaskRun = { id, runId: id, agentId: prior?.agentId ?? id, projectId: researchProject, researchScope: scope,
+        const task: MintBotTaskRun = { id, runId: id, agentId: prior?.agentId ?? id, projectId: researchProject, researchScope: crossProjectHistory ? "isolated" : scope,
           revision: 1, requestId, title, instruction, kind: "research", state: "recorded" };
         startResearch(task, webTools);
         dispatched.set(key, task);
@@ -826,7 +846,7 @@ export function registerMintBot(
           // revision of this same finished read-only task, invalidating its old delivery.
           if (input.kind === "scope" && ledger.hasUnpublishedFinal(task.runId)) {
             const receipt = await reviseResearch(task.id, task.runId, input.text, signal, requestId, false, researchProject,
-              { publicOnly: !!input.publicOnly && !hasProjectMaterial, disableWeb: !!input.disableWeb });
+              { publicOnly: !!input.publicOnly && !hasProjectMaterial, disableWeb: !!input.disableWeb, isolated: crossProjectHistory });
             return toolResult({ ...receipt, status: "revised" });
           }
           return toolResult({ ...taskLabel(task), status: "intake_closed", received: false,
@@ -835,7 +855,7 @@ export function registerMintBot(
         }
         const key = requestId + "/" + createHash("sha256").update(JSON.stringify(input)).digest("hex");
         const receipt = ledger.append(task.id, input.execution, key, input.text, input.kind, !!input.disableWeb, input.requiredQuote, input.scopeVersion,
-          { projectId: researchProject, publicOnly: !!input.publicOnly && !hasProjectMaterial });
+          { projectId: researchProject, publicOnly: !!input.publicOnly && !hasProjectMaterial, isolated: crossProjectHistory });
         if (input.kind === "scope" || input.disableWeb) inboxes.get(task.runId)?.restrict();
         return toolResult(receipt);
       },
@@ -874,7 +894,7 @@ export function registerMintBot(
         }
         if (!task || task.kind !== "research" || task.revision !== input.execution) throw new Error("目标执行已变化，请重新查询。");
         if (input.action === "revise") return toolResult(await reviseResearch(task.id, task.runId,
-          z.string().trim().min(1).max(12000).parse(input.instruction), signal, requestId, false, researchProject));
+          z.string().trim().min(1).max(12000).parse(input.instruction), signal, requestId, false, researchProject, { isolated: crossProjectHistory }));
         await reconcile(task);
         signal.throwIfAborted();
         const withdrawn = stopResearch(requireResearch(task.id, task.runId));

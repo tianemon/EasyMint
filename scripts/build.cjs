@@ -27,6 +27,7 @@ const EXTERNALS = [
   "@earendil-works/pi-ai",
   "@earendil-works/pi-ai/compat",
   "@earendil-works/pi-mcp",
+  "@modelcontextprotocol/sdk",
   "@earendil-works/pi-codemode",
   "electron-updater",
   "@aws-sdk/*",
