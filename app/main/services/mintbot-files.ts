@@ -68,7 +68,7 @@ export function saveDelivery(inputs: MintBotInputs, owner:string, version:number
 export async function createBotFileTool(options: {
   user: string; owner: string; inputs: MintBotInputs;
   project(name?:string): Promise<ProjectDirectory>;
-  projectRequested?: () => boolean;
+  projectRequested?: (file: string) => boolean;
   writable(project: ProjectDirectory | undefined, target: string): void;
 }) {
   const define = await getDefineToolFn();
@@ -85,7 +85,9 @@ export async function createBotFileTool(options: {
       if ((input.project || input.action === "append") && !named) throw new Error("请核对用户指定的目标文件。");
       if (!named && fileMention(input.path)?.test(options.user)) throw new Error("请核对用户指定的目标文件。");
       const absolute = path.isAbsolute(input.path) || /^~[/\\]/u.test(input.path);
-      const projectTarget = !!input.project || (!absolute && options.projectRequested?.());
+      const projectRequested = options.projectRequested?.(input.path);
+      if (input.project && !absolute && projectRequested === false) throw new Error("请在本轮明确指定保存目标项目。");
+      const projectTarget = !!input.project || projectRequested;
       let project: ProjectDirectory | undefined;
       let root: ProjectDirectory, relative: string;
       const absoluteTarget = absolute ? path.resolve(resolveHome(input.path)) : undefined;

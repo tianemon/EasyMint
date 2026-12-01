@@ -23,7 +23,7 @@ import { workerLoadout } from "./tool-registry";
 import { broadcast } from "./ipc-broadcast";
 import { MintBotHandoff, ownedTask, taskLabel, authorizedWait, authorizedContinuation, authorizedResearchControl, projectNeedsCommand, requiresTestRuns } from "./mintbot-handoff";
 import { MintBotInputs, type AcceptedInput } from "./mintbot-inputs";
-import { bindWorkProject, openProjectWorker, refersToProjectFiles, refersToPreviousWork, sameWorkDirectory, workMode } from "./mintbot-project-work";
+import { bindWorkProject, openProjectWorker, refersToProjectFiles, refersToProjectWrite, refersToPreviousWork, sameWorkDirectory, workMode } from "./mintbot-project-work";
 import { ResearchInbox } from "./mintbot-inbox";
 import { dateBoundInstruction, latestTaskRuns, messageText, unquotedUserText, finalDeliveryOnly, promptWithStop, terminalReply } from "./mintbot-tasks";
 import { memoryDay } from "./memory/codec";
@@ -767,7 +767,7 @@ export function registerMintBot(
       await createBotFileTool({
         user:text, owner:requestId, inputs,
         project: projectTarget,
-        projectRequested: () => refersToProjectFiles(projects,text),
+        projectRequested: file => refersToProjectWrite(projects,text,file),
         writable: checkForegroundWrite,
       }),
       ...createMintBotHistoryTools(defineTool, projects, (source, id) => {

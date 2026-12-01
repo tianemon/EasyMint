@@ -5,7 +5,9 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { FileNotWrittenError } from "./agent-materials";
 import { MintBotInputs } from "./mintbot-inputs";
 import { createBotFileTool, explicitlyNamesFile, requestsDocument, saveDelivery } from "./mintbot-files";
+import { bindWorkProject, refersToProjectWrite } from "./mintbot-project-work";
 import { bindProjectDirectory } from "./project-directory";
+import type { ProjectService } from "./project-service";
 import type { ToolDefinition } from "./pi-sdk";
 
 const fixture = vi.hoisted(() => ({ documents: "" }));
@@ -79,4 +81,55 @@ it("allows a retry after a proved no-write failure and deduplicates the complete
   const receipt = save();
   expect(save()).toEqual(receipt);
   expect(fs.readFileSync(file,"utf8")).toBe("original addition");
+});
+
+function fixtureProjects(otherPath: string) {
+  return {list:() => [
+    {id:"source",name:"Alpha",path:otherPath,exists:true},
+    {id:"destination",name:"Beta",path:project.cwd,exists:true},
+  ]} as Pick<ProjectService,"list">;
+}
+
+it("keeps a named save project binding when the tool omits project and the absolute path is in Documents", async () => {
+  const other = path.join(fixture.documents,"another-project");
+  fs.mkdirSync(other,{recursive:true});
+  const projects = fixtureProjects(other);
+  const target = path.join(other,"wrong.md");
+  const user = `请在 Beta 项目保存报告到 \`${target}\``;
+  const locate = vi.fn(async (name?:string) => bindWorkProject(projects,name,"source",user));
+  const writable = vi.fn();
+  const tool = await createBotFileTool({user,owner:"fixture",inputs,project:locate,projectRequested:file=>refersToProjectWrite(projects,user,file),writable});
+  await expect(tool.execute("fixture",{action:"create",path:target,content:"fixture"},undefined,undefined,{} as never)).rejects.toThrow("正常相对路径");
+  expect(locate).toHaveBeenCalledWith(undefined);
+  expect(writable).not.toHaveBeenCalled();
+  expect(fs.existsSync(target)).toBe(false);
+});
+
+it("treats a project mentioned as the source as a personal-document save", async () => {
+  const projects = fixtureProjects(directory);
+  const user = "请把 Beta 项目的摘要保存到 `小结.md`";
+  const locate = vi.fn(async (name?:string) => bindWorkProject(projects,name,"source",user));
+  const writable = vi.fn();
+  const tool = await createBotFileTool({user,owner:"fixture",inputs,project:locate,projectRequested:file=>refersToProjectWrite(projects,user,file),writable});
+  const input = {action:"create",path:"小结.md",content:"fixture"};
+  await tool.execute("fixture",input,undefined,undefined,{} as never);
+  await expect(tool.execute("fixture",{...input,project:"Beta"},undefined,undefined,{} as never)).rejects.toThrow("指定保存目标项目");
+  expect(locate).not.toHaveBeenCalled();
+  const expected = path.join(fs.realpathSync.native(directory),"Documents","EasyMint","MintBot","Notes","小结.md");
+  expect(writable).toHaveBeenCalledWith(undefined,expected);
+  expect(fs.readFileSync(expected,"utf8")).toBe("fixture");
+  expect(fs.existsSync(path.join(project.cwd,"小结.md"))).toBe(false);
+});
+
+it("appends to the unquoted file in a named project without an explicit tool project", async () => {
+  const projects = fixtureProjects(directory);
+  const user = "请在 Beta 项目的 note.md 追加第二行";
+  const locate = vi.fn(async (name?:string) => bindWorkProject(projects,name,"source",user));
+  const writable = vi.fn();
+  const tool = await createBotFileTool({user,owner:"fixture",inputs,project:locate,projectRequested:file=>refersToProjectWrite(projects,user,file),writable});
+  const target = path.join(project.cwd,"note.md");
+  fs.writeFileSync(target,"第一行\n");
+  await tool.execute("fixture",{action:"append",path:"note.md",content:"第二行"},undefined,undefined,{} as never);
+  expect(writable).toHaveBeenCalledWith(expect.objectContaining(project),target);
+  expect(fs.readFileSync(target,"utf8")).toBe("第一行\n第二行");
 });

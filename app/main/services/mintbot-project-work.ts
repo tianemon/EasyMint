@@ -73,6 +73,31 @@ export function refersToProjectFiles(projects: Pick<ProjectService,"list">, ques
   });
 }
 
+/** A project mentioned as the source of a note does not authorize saving it into that project. */
+export function refersToProjectWrite(projects: Pick<ProjectService,"list">, question: string, file: string) {
+  const names = new Set(projects.list().flatMap(project => [project.name,project.id]).map(name => name.trim().toLowerCase()).filter(Boolean));
+  const escape = (text: string) => text.replace(/[.*+?^${}()|[\]\\]/g,"\\$&");
+  const escaped = [...names].map(escape);
+  const targets = [currentProject.source];
+  if (escaped.length) targets.push(`(?:项目\\s*|project\\s+)?(?:${escaped.join("|")})(?![a-z0-9_-])`);
+  const target = `(?:${targets.join("|")})`;
+  const write = "(?:保存|另存|新建|创建|追加|生成|写(?:入|到|进|一?[份个]|成|下)|记下|放入|\\b(?:save|write|create|append)\\b)";
+  const direction = "(?:写入|写进|写到|(?:保存|另存|追加|存|记|放)\\s*(?:到|在|进))";
+  const scope = "(?:\\s*项目)?(?:\\s*(?:目录(?:下|里|中|内)?|里|内|中|下))?\\s*(?:的\\s*)?(?:请\\s*)?";
+  const destinationFile = file ? `(?:${escape(file)}\\s*)?` : "";
+  const english = "\\b(?:save|write|create|append)\\b(?:(?!\\b(?:from|located|stored|found)\\b).)*?\\s+\\b(?:to|into|in)\\s+(?:the\\s+)?";
+  const placeEnd = "(?=\\s*(?:$|[，,。；;！？!?]|项目(?=\\s|里|内|中|下|目录|的|$)|目录|里|内|中|下|的))";
+  const destination = new RegExp(`(?:${direction}\\s*${target}${placeEnd}|${english}${target}${placeEnd}|` +
+    `(?:在|去|到|给|\\bin\\s+)(?:the\\s+)?\\s*${target}${scope}${destinationFile}${write}|` +
+    `(?:^|\\s)${target}(?:\\s*项目)?\\s*(?:里|内|中|下|目录下)\\s*${destinationFile}${write})`,"iu");
+  return projectInstruction(question,names).split(/[，,。；;！？!?\n]|并(?=在|写入|保存|另存|追加|把|将)/u).some(part => {
+    const clause = part.trim();
+    if (excludedTarget.test(clause)) return false;
+    const located = destination.exec(clause);
+    return !!located && (!referenceClause.test(clause) || [...names].some(name => mentionsProject(clause.slice(0,located.index),name)));
+  });
+}
+
 export function bindWorkProject(projects: Pick<ProjectService, "list">, requested: string | undefined,
   sourceId: string | null | undefined, question: string, precedingQuestion?: string, continuingId?: string) {
   const catalog = projects.list();
