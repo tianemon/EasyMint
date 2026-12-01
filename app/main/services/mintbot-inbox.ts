@@ -9,6 +9,7 @@ export class ResearchInbox {
   private prepared?: { scope: RequestScope; marker: string };
   private attempt?: { id: string; scope: RequestScope };
   private basis = 1;
+  private finalCandidate?: { text: string; basis: number; request?: string };
   private session?: AgentSession;
   private network = new AbortController();
   constructor(private handoff: MintBotHandoff, private runId: string) {}
@@ -32,6 +33,7 @@ export class ResearchInbox {
       const marker = `mintbot-input-${randomUUID()}`;
       this.attempt = undefined;
       this.basis = scope.entries.length ? 0 : 1;
+      this.finalCandidate = undefined;
       this.prepared = { scope, marker };
       if (!scope.entries.length) return;
       const content = marker + "\n本次执行的用户追加（按先后顺序）。范围变更自标注版本起生效。\n"
@@ -55,10 +57,15 @@ export class ResearchInbox {
     });
     pi.on("message_end", event => {
       const message = event.message;
-      if (message.role === "assistant" && message.stopReason === "stop") {
-        const text = messageText(message.content).trim();
-        if (text) this.handoff.report(this.runId, this.basis, "terminal", "final", text, this.attempt?.id);
-      }
+      if (message.role !== "assistant") return;
+      const text = message.stopReason === "stop" ? messageText(message.content).trim() : "";
+      this.finalCandidate = text ? { text, basis: this.basis, request: this.attempt?.id } : undefined;
+    });
+    pi.on("agent_settled", event => {
+      const final = this.finalCandidate;
+      this.finalCandidate = undefined;
+      if (final && !event.aborted) this.handoff.report(this.runId, final.basis, "terminal", "final", final.text, final.request);
+      else this.handoff.closeIntake(this.runId);
     });
   };
 

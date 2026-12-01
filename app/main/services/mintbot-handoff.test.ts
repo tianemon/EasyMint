@@ -120,3 +120,117 @@ it("checks every decision included in a parent question before publishing it", (
   store.finishParent(job.run.id,"A and B?");
   expect(store.notices()).toEqual([]);
 });
+
+it("keeps intake open through intermediate stop messages and certifies only the settled candidate", async () => {
+  const { ResearchInbox } = await import("./mintbot-inbox");
+  const run = research(), inbox = new ResearchInbox(store, run.runId);
+  const hooks = new Map<string, (event: any) => any>();
+  inbox.extension({ on: (name: string, fn: (e: any) => any) => hooks.set(name, fn) } as never);
+  const sendFinal = (text: string) => hooks.get("message_end")!({ message: { role: "assistant", stopReason: "stop", content: text } });
+  sendFinal("early");
+  expect(reopen().finalReport(run.id)).toBeUndefined();
+  store.append(run.id, 1, "more", "Latest scope", "scope", false, undefined, 1);
+  const context = hooks.get("context")!({ messages: [] });
+  hooks.get("before_provider_request")!({ payload: context.messages });
+  hooks.get("after_provider_response")!({ status: 200 });
+  sendFinal("last");
+  hooks.get("agent_settled")!({ aborted: false });
+  const final = reopen().finalReport(run.id)!;
+  expect(final).toMatchObject({ version: 2, text: "last" });
+  expect(() => store.append(run.id, 1, "late", "late", "note", false)).toThrow("关闭");
+  expect(store.publishPending()).toBe(0);
+  reopen().transition({ ...run, state: "result", result: final.text }, final.version);
+  expect(reopen().publishPending()).toBe(1);
+  expect(reopen().notices().map(n => n.text)).toEqual(["last"]);
+});
+
+it("persists pending reports in arrival order, preserves full text and suppresses stale and repeated evidence", () => {
+  const a = research(), b = research();
+  const body = "Detailed data:\n" + "evidence".repeat(1500) + "\nhttps://example.test/source";
+  store.report(b.id, 1, "b", "finding", "first");
+  store.report(a.id, 1, "a", "finding", body);
+  expect(reopen().notices()).toEqual([]);
+  expect(reopen().publishPending()).toBe(2);
+  store.report(a.id, 1, "a", "finding", body);
+  store.report(b.id, 1, "outdated", "decision", "Old question?");
+  store.append(b.id, 1, "revision", "New scope", "scope", false);
+  store.transition({ ...a, state: "result", result: body }, 1);
+  expect(reopen().publishPending()).toBe(0);
+  expect(reopen().notices().map(r => r.text)).toEqual(["first", body]);
+  expect(reopen().notices({taskIds: new Set([a.id]), limit: 1})[0].sources).toEqual([{ id: a.id, runId: a.id, version: 1 }]);
+});
+
+it("only a complete foreground answer for the same run and scope can cover its delivery", () => {
+  const a = research(), b = research();
+  store.report(a.id, 1, "a", "finding", "exact full content");
+  store.report(b.id, 1, "b", "finding", "exact full content");
+  expect(store.publishPending({ refs: [{runId:a.id, version:1}, {runId:b.id, version:2}], answer:"Here: exact full content" })).toBe(1);
+  expect(store.notices()[0].refs).toEqual([b.id]);
+  store.transition({...a,state:"result",result:"exact full content"},1);
+  expect(store.publishPending()).toBe(0);
+});
+
+it("holds explicit aggregate results until ready and releases valid results if the comparison fails", () => {
+  const a = research(), b = research();
+  const job = store.waitFor([a.id,b.id], "results", "比较两份", undefined, "user-request", true);
+  store.transition({...a,state:"result",result:"A"});
+  expect(store.publishPending()).toBe(0);
+  store.transition({...b,state:"result",result:"B"});
+  const claim = store.claim()!;
+  expect(claim.sources.map(s => s.instruction)).toEqual(["Study A","Study A"]);
+  store.transition({...claim.run,state:"failed",error:"Unable to compare"});
+  expect(store.publishPending()).toBe(2);
+  expect(store.notices().map(n=>n.text)).toEqual(["A","B"]);
+  expect(store.details(job.id)[0].state).toBe("failed");
+});
+
+it("publishes a ready comparison once and checks its dependencies again before showing it", () => {
+  const a = research(), b = research();
+  store.waitFor([a.id,b.id],"results","比较",undefined,"req",true);
+  store.transition({...a,state:"result",result:"A"}); store.transition({...b,state:"result",result:"B"});
+  const claim = store.claim()!;
+  store.finishParent(claim.run.runId, "A differs from B");
+  expect(store.notices()).toEqual([]);
+  expect(store.publishPending()).toBe(1);
+  expect(store.notices().map(n=>n.text)).toEqual(["A differs from B"]);
+  expect(reopen().publishPending()).toBe(0);
+});
+
+it("publishes an actionable failure, skips historical deliveries, and keeps old published notices", async () => {
+  const { writeFileSync } = await import("node:fs");
+  const a=research();
+  writeFileSync(path.join(dir,"tasks.json"), JSON.stringify([
+    {...a,state:"result",result:"Old report"},
+    {id:"old",runId:"old",revision:1,kind:"parent",state:"result",result:"Old notice",publishedAt:1}
+  ]));
+  expect(reopen().needsSettlement(a.id)).toBe(false);
+  const b=research();
+  expect(store.needsSettlement(b.id)).toBe(true);
+  store.transition({...b,state:"failed",error:"source is unavailable"});
+  expect(store.publishPending()).toBe(1);
+  expect(store.notices().map(n=>n.text)).toEqual(["Old notice", "Investigation：source is unavailable"]);
+});
+
+it("keeps raw evidence and changes only a literal unquoted address when forwarding", () => {
+  const a = research();
+  const prefix = "请主 Agent 提醒用户：";
+  const bodies = [prefix + "周日 8–10 点可能降雨。\n来源：https://example.test\n限制：仅供参考。",
+    "“" + prefix + "引文”", "```md\n" + prefix + "代码\n```", prefix + "“有歧义的引文”"];
+  for (const [i, text] of bodies.entries()) store.report(a.id, 1, "tool-" + i, "finding", text);
+  expect(store.publishPending()).toBe(bodies.length);
+  expect(store.details(a.id)[0].reports?.map(r => r.text)).toEqual(bodies);
+  expect(reopen().notices().map(n => n.text)).toEqual([bodies[0].slice(prefix.length), ...bodies.slice(1)]);
+  store.transition({ ...a, state: "result", result: bodies[0] });
+  expect(store.publishPending()).toBe(0);
+});
+
+it("honors an explicit request to keep matched reports quiet without silencing unrelated tasks", () => {
+  const a = research(), other = research();
+  store.waitFor([a.id], "results", "查完后比较，不要主动告诉我", undefined, "req", false, true);
+  store.report(a.id, 1, "f", "finding", "internal only");
+  store.transition({ ...a, state: "result", result: "stored only" });
+  store.transition({ ...other, state: "result", result: "unrelated" });
+  expect(store.publishPending()).toBe(1);
+  expect(reopen().notices().map(n => n.text)).toEqual(["unrelated"]);
+  expect(reopen().details(a.id)[0].result).toBe("stored only");
+});
