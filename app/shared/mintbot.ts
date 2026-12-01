@@ -5,6 +5,7 @@ export interface MintBotProfile {
   avatar: string | null;
   web: boolean;
   model?: { provider: string; id: string };
+  /** Applies to background synthesis. The foreground chat always requests off. */
   thinking?: ThinkingLevelValue;
 }
 

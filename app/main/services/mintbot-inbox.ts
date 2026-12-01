@@ -12,7 +12,8 @@ export class ResearchInbox {
   private finalCandidate?: { text: string; basis: number; request?: string };
   private session?: AgentSession;
   private network = new AbortController();
-  constructor(private handoff: MintBotHandoff, private runId: string) {}
+  constructor(private handoff: MintBotHandoff, private runId: string,
+    private returnTopic?: () => string | undefined) {}
 
   get requestVersion() { return this.basis; }
 
@@ -35,10 +36,15 @@ export class ResearchInbox {
       this.basis = scope.entries.length ? 0 : 1;
       this.finalCandidate = undefined;
       this.prepared = { scope, marker };
-      if (!scope.entries.length) return;
-      const content = marker + "\n本次执行的用户追加（按先后顺序）。范围变更自标注版本起生效。\n"
-        + JSON.stringify(scope.entries.map(({ version, text, kind }) => ({ version, text, kind })));
-      return { messages: [...event.messages, { role: "custom" as const, customType: "mintbot-inbox", content,
+      const notes: string[] = [];
+      if (scope.entries.length) {
+        notes.push(marker + "\n本次执行的用户追加（按先后顺序）。范围变更自标注版本起生效。\n"
+          + JSON.stringify(scope.entries.map(({ version, text, kind }) => ({ version, text, kind }))));
+      }
+      const topic = this.returnTopic?.();
+      if (topic) notes.push("主对话在这次查询后又有了新发言。回答时可自然接回原问题。原话题为 " + JSON.stringify(topic));
+      if (!notes.length) return;
+      return { messages: [...event.messages, { role: "custom" as const, customType: "mintbot-inbox", content: notes.join("\n\n"),
         display: false, timestamp: Date.now() }] };
     });
     pi.on("before_provider_request", event => {

@@ -53,6 +53,8 @@
   "ui.MintBot.open": "Open MintBot",
   "ui.MintBot.model": "Model",
   "ui.MintBot.inheritModel": "Use the EasyMint default model",
+  "ui.MintBot.foregroundModelNeedsOff": "This model requires reasoning. Choose a model in MintBot settings that supports turning thinking off.",
+  "ui.MintBot.summaryThinking": "Thinking level for background summaries",
   "ui.MintBot.inheritThinking": "Use the EasyMint thinking default",
   "ui.MintBot.removeAttachment": "Remove attachment {{name}}",
   "ui.MintBot.settings": "MintBot settings",

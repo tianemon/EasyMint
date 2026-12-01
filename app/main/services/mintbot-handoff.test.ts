@@ -121,6 +121,28 @@ it("checks every decision included in a parent question before publishing it", (
   expect(store.notices()).toEqual([]);
 });
 
+it("reconnects a later research request to its original topic without changing the user's task scope", async () => {
+  const { ResearchInbox } = await import("./mintbot-inbox");
+  const run = research();
+  const topic = "通州周日上午的骑行风况";
+  let anotherTurnStarted = false;
+  const inbox = new ResearchInbox(store, run.runId, () => anotherTurnStarted ? topic : undefined);
+  const hooks = new Map<string, (event: any) => any>();
+  inbox.extension({ on: (name: string, handler: (event: any) => any) => hooks.set(name, handler) } as never);
+  const context = hooks.get("context")!;
+  expect(context({ messages: [] })).toBeUndefined();
+  anotherTurnStarted = true;
+  const messages = context({ messages: [] }).messages;
+  expect(messages).toHaveLength(1);
+  expect(messages[0]).toMatchObject({ role: "custom", display: false, content: expect.stringContaining(topic) });
+  expect(store.scope(run.id)).toMatchObject({ version: 1, entries: [] });
+  store.append(run.id, 1, "scope", "仅看上午", "scope", false);
+  const revised = context({ messages: [] }).messages;
+  hooks.get("before_provider_request")!({ payload: revised });
+  hooks.get("after_provider_response")!({ status: 200 });
+  expect(inbox.requestVersion).toBe(2);
+});
+
 it("keeps intake open through intermediate stop messages and certifies only the settled candidate", async () => {
   const { ResearchInbox } = await import("./mintbot-inbox");
   const run = research(), inbox = new ResearchInbox(store, run.runId);

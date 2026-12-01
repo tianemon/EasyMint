@@ -76,6 +76,7 @@ export function registerMintBot(
   let turn: { id: string; text: string; attachments?: string; controller: AbortController } | undefined;
   const attachments = new Map<string, Awaited<ReturnType<typeof readMintBotAttachment>>>();
   let picking = false;
+  let latestStartedInputId: string | undefined;
   const pool = new MintBotAgentPool();
   const sendingSessions = new Map<string, AbortController>();
   const runningResearch = new Map<string, AbortController>();
@@ -268,10 +269,13 @@ export function registerMintBot(
     const compaction = foreground && model.contextWindow > 0
       ? mintBotCompaction(model.contextWindow, model.maxTokens, 0)
       : { enabled: true, reserveTokens: 4096 };
-    // Passing an explicit level prevents a previously saved transcript selection
-    // from taking effect after the user resets the Bot override.
-    const thinking = isBot ? resolveThinkingLevel(preferences?.thinking ?? store.getSettings().chatThinkingLevel ?? "medium",
-      supportedThinkingLevelsOfSpec(model)) as ThinkingLevelValue : undefined;
+    // Pi would otherwise restore the previous session's thinking level, or
+    // clamp "off" upwards on a reasoning-only model before sending a request.
+    const levels = supportedThinkingLevelsOfSpec(model);
+    if (foreground && levels && !levels.includes("off")) throw new Error("这个模型无法关闭思考，请在 MintBot 设置中选择支持关闭思考的模型。");
+    let thinking: ThinkingLevelValue | undefined;
+    if (foreground) thinking = "off";
+    else if (preferences) thinking = resolveThinkingLevel(preferences.thinking ?? store.getSettings().chatThinkingLevel ?? "medium", levels) as ThinkingLevelValue;
     const settingsManager = SettingsManager.inMemory({ compaction });
     if (estimator && model.contextWindow > 0) {
       // Pi may compact after generating a long reply. Refresh the tail budget
@@ -434,7 +438,9 @@ export function registerMintBot(
   function startResearch(task: MintBotTaskRun, webTools: ToolDefinition[], handoff?: string) {
     const controller = new AbortController();
     if (task.agentId && pool.busy(task.agentId)) task.state = "queued";
-    const inbox = new ResearchInbox(ledger, task.runId);
+    const originInput = task.requestId ?? latestStartedInputId;
+    const inbox = new ResearchInbox(ledger, task.runId, () =>
+      originInput && latestStartedInputId && latestStartedInputId !== originInput ? task.title : undefined);
     inboxes.set(task.runId, inbox);
     ledger.record(task);
     runningResearch.set(task.runId, controller);
@@ -721,7 +727,7 @@ export function registerMintBot(
     }
     customTools.push(defineTool({
       name: "dispatch_research", label: "派发后台资料调查",
-      description: "委派只读资料工作。公开资料选 public，涉及项目或附件选 project。优先传同类任务的 reuseTaskId。返回 choose_session 表示尚未派单：根据候选上下文选择可续用任务；没有匹配时使用 different_topic，独立验证用 independent。",
+      description: "用户的自然提问需要查资料或核实事实时直接使用。登记后即返回，可先回应用户，结果随后自动送达。公开资料选 public，涉及项目或附件选 project。优先传同类任务的 reuseTaskId。返回 choose_session 表示尚未派单：根据候选上下文选择可续用任务；没有匹配时使用 different_topic，独立验证用 independent。",
       parameters: {
         type: "object",
         properties: {
@@ -1135,6 +1141,7 @@ export function registerMintBot(
 
   async function processInput(input: AcceptedInput) {
     const controller = new AbortController();
+    latestStartedInputId = input.id;
     turn = { id: input.id, text: input.text, attachments: input.files.map(f => f.name).join("、") || undefined, controller };
     notify();
     try {

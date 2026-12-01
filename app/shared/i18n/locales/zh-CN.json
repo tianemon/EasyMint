@@ -53,6 +53,8 @@
   "ui.MintBot.open": "打开 MintBot",
   "ui.MintBot.model": "模型",
   "ui.MintBot.inheritModel": "使用 EasyMint 默认模型",
+  "ui.MintBot.foregroundModelNeedsOff": "这个模型无法关闭思考，请在 MintBot 设置中选择支持关闭思考的模型。",
+  "ui.MintBot.summaryThinking": "后台汇总的思考等级",
   "ui.MintBot.inheritThinking": "使用 EasyMint 默认思考等级",
   "ui.MintBot.removeAttachment": "移除附件 {{name}}",
   "ui.MintBot.settings": "MintBot 设置",

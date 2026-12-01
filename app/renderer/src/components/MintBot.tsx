@@ -119,13 +119,14 @@ function BotSettings({ profile, onClose, editModel = false }: { profile?: MintBo
               setModel(event.target.value);
               setThinking("");
             }}>
-              <option value="">{uiText("ui.MintBot.inheritModel")}</option>
+              <option value="" disabled={models.some(item => item.isDefault && !item.thinking.includes("off"))}>{uiText("ui.MintBot.inheritModel")}</option>
               {model && !models.some(option => modelKey(option) === model) &&
                 <option value={model}>{JSON.parse(model).join(" / ")}</option>}
-              {models.map(option => <option key={modelKey(option)} value={modelKey(option)}>{option.label} · {option.provider}</option>)}
+              {models.map(option => <option key={modelKey(option)} value={modelKey(option)}
+                disabled={!option.thinking.includes("off")}>{option.label} · {option.provider}</option>)}
             </select>
           </label>
-          <label>{uiText("ui.ChatInput.thinkingLevel")}
+          <label>{uiText("ui.MintBot.summaryThinking")}
             <select className="input" value={thinking} onChange={event => setThinking(event.target.value as ThinkingLevelValue | "")}>
               <option value="">{uiText("ui.MintBot.inheritThinking")}</option>
               {thinkingLevelOptions(levels).map(option => <option key={option.value} value={option.value}>{option.label}</option>)}

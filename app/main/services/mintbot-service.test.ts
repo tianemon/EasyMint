@@ -36,7 +36,7 @@ vi.mock("./api-clients", () => ({ isToolEnabled: () => true }));
 vi.mock("./app-event-bus", () => ({ appEventBus: { subscribe: (listener: () => void) => fixture.events.on("event", listener) } }));
 vi.mock("./builtin-mcp", () => ({ createProductTools: async () => [{ name: "web_search" }, { name: "refresh_tasks" }] }));
 vi.mock("./ipc-broadcast", () => ({ broadcast: vi.fn() }));
-vi.mock("./pi-init", () => ({ getActiveModel: async () => ({}), getModelRuntime: async () => ({}) }));
+vi.mock("./pi-init", () => ({ getActiveModel: vi.fn(async () => ({})), getModelRuntime: async () => ({}) }));
 vi.mock("./pi-session", () => ({ disposePiSession: async () => {} }));
 vi.mock("./pi-extension-ui", () => ({ bindPiExtensionWindow: vi.fn() }));
 vi.mock("./window-manager", () => ({ getWindowProjectId: () => "project-a" }));
@@ -102,6 +102,8 @@ afterEach(() => {
 });
 
 it("isolates background research and delivers explicitly addressed project work", async () => {
+  const question = "这周日上午在通州骑车，风大吗？";
+  writeFileSync(path.join(path.dirname(taskFile()), "profile.json"), JSON.stringify({ thinking: "high" }));
   const toolsSeen: string[][] = [];
   fixture.create.mockImplementation(async ({ customTools }: { customTools: ToolDefinition[] }) => {
     toolsSeen.push(customTools.map(tool => tool.name));
@@ -110,7 +112,7 @@ it("isolates background research and delivers explicitly addressed project work"
       session: {
         messages, sessionManager: { appendCustomEntry: vi.fn() }, subscribe: () => () => {},
         prompt: async (input: string) => {
-          if (input === "dispatch") {
+          if (input === question) {
             const tool = customTools.find(item => item.name === "dispatch_research")!;
             await tool.execute("research", { title: "Weather", instruction: "Check weather" }, undefined, undefined, {} as never);
           }
@@ -125,9 +127,11 @@ it("isolates background research and delivers explicitly addressed project work"
   });
 
   const requestId = randomUUID();
-  await call("send", { text: "dispatch", requestId });
-  await expect(call("send", { text: "dispatch", requestId })).resolves.toBe("accepted");
+  await call("send", { text: question, requestId });
+  await expect(call("send", { text: question, requestId })).resolves.toBe("accepted");
   await vi.waitFor(() => expect(toolsSeen).toHaveLength(2));
+  expect(fixture.create.mock.calls[0][0].thinkingLevel).toBe("off");
+  expect(fixture.create.mock.calls[1][0].thinkingLevel).toBeUndefined();
   expect(toolsSeen[0]).toContain("dispatch_research");
   expect(toolsSeen[0]).toContain("send_to_window_session");
   expect(toolsSeen[0]).not.toContain("web_search");
@@ -141,6 +145,15 @@ it("isolates background research and delivers explicitly addressed project work"
   await call("send", { text: "让当前会话继续检查" });
   await vi.waitFor(() => expect(sendMessage).toHaveBeenCalledOnce());
   expect(sendMessage.mock.calls[0]?.[2]).toBe("old-tab");
+});
+
+it("does not send a foreground request when the model would clamp off to a reasoning level", async () => {
+  const { getActiveModel } = await import("./pi-init");
+  vi.mocked(getActiveModel).mockResolvedValueOnce({ reasoning: true, thinkingLevelMap: { off: null } } as Awaited<ReturnType<typeof getActiveModel>>);
+  await call("send", { text: "你好" });
+  const queue = new MintBotInputs(path.dirname(taskFile()));
+  await vi.waitFor(() => expect(queue.history(1)[0].issue).toContain("无法关闭思考"));
+  expect(fixture.create).not.toHaveBeenCalled();
 });
 
 it("recovers a completed legacy journal before marking missing executions interrupted", async () => {
