@@ -33,6 +33,7 @@ type Row = Omit<MintBotTaskRun, "inbox" | "reports"> & {
   events?: Event[];
   wait?: Wait;
   triggerRunIds?: string[];
+  triggerReports?: { runId: string; key: string }[];
   publishedAt?: number;
   // Absent on old executions. Historical results keep their original visibility.
   deliveries?: Delivery[];
@@ -325,8 +326,9 @@ export class MintBotHandoff {
       }
       row.state = "running";
       if (row.wait.when === "decision") {
-        row.triggerRunIds = inputs.flatMap(r => r && decisionEligible(r.state)
-          && r.events?.some(e => e.kind === "decision" && e.version === version(r)) ? [r.runId] : []);
+        row.triggerReports = inputs.flatMap(r => !r || !decisionEligible(r.state) ? []
+          : (r.events ?? []).filter(e => e.kind === "decision" && e.version === version(r)).map(e => ({ runId: r.runId, key: e.key })));
+        row.triggerRunIds = [...new Set(row.triggerReports.map(event => event.runId))];
       }
       this.commit(rows);
       const sources = row.wait.refs.map(ref => {
@@ -377,7 +379,9 @@ export class MintBotHandoff {
     let published = 0;
     for (const { row, item } of pending) {
       const owners = waits.filter(parent => parent.wait?.refs.some(ref => ref.runId === row.runId && ref.version === item.version)
-        && ((item.kind === "decision" && parent.wait.when === "decision") || (item.kind === "final" && parent.wait.when === "results")));
+        && ((item.kind === "decision" && parent.wait.when === "decision" && (parent.state === "waiting"
+          || parent.triggerReports?.some(e => e.runId === row.runId && e.key === item.key)))
+          || (item.kind === "final" && parent.wait.when === "results")));
       const valid = newest.get(row.id) === row.runId && applicable(row, item) && (row.kind !== "parent" || waits.includes(row));
       if (valid && owners.length && owners.every(owner => owner.state !== "result")) continue;
       changed = true;

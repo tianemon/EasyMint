@@ -234,3 +234,20 @@ it("honors an explicit request to keep matched reports quiet without silencing u
   expect(reopen().notices().map(n => n.text)).toEqual(["unrelated"]);
   expect(reopen().details(a.id)[0].result).toBe("stored only");
 });
+
+it("only coalesces the actual decisions that a parent already claimed", () => {
+  const run = research();
+  store.waitFor([run.id], "decision", "如果需要决定请问我", "请问我", "request");
+  store.report(run.id, 1, "q1", "decision", "First question?");
+  expect(store.publishPending()).toBe(0);
+  const claim = store.claim()!;
+  expect(claim.evidence.map(e => e.text)).toEqual(["First question?"]);
+  store.report(run.id, 1, "q2", "decision", "Independent second question?");
+  store.finishParent(claim.run.runId, "Could you answer the first question?");
+  expect(store.publishPending()).toBe(2);
+  store.report(run.id, 1, "q3", "decision", "Third question?");
+  expect(reopen().publishPending()).toBe(1);
+  expect(reopen().notices().map(n => n.text)).toEqual([
+    "Independent second question?", "Could you answer the first question?", "Third question?"
+  ]);
+});
