@@ -80,7 +80,7 @@ function RoleForm({ initial, onClose, onBusy }: { initial?: ManagedTemplate; onC
         const restored = await api.restore(role.id, role.revision);
         setPrompt(restored.prompt); setRole(restored);
       } else {
-        const data = { name: name.trim(), description: description.trim(), prompt: prompt.trim(), profile, enabled, callers };
+        const data = { name: role?.name === name ? name : name.trim(), description, prompt, profile, enabled, callers };
         if (role) {
           const patch = Object.fromEntries(Object.entries(data).filter(([key, value]) => editable(key as keyof TemplateInput) && JSON.stringify(value) !== JSON.stringify(role[key as keyof TemplateInput])));
           await api.update(role.id, patch, role.revision);

@@ -347,3 +347,16 @@ it("does not confuse temporary send blocking with a created conversation",async(
  await act(async()=>root.render(createElement(Harness,{blocked:false})));
  expect(current.editable).toBe(true);expect(get).toHaveBeenCalledOnce();
 });
+
+it("saves an audience change without rewriting the existing role text", async () => {
+  const existing = await window.electronAPI.agentTemplates.list();
+  const role = existing.find(row => row.id === "default-builder")!;
+  const original = "    保留缩进\n\n";
+  vi.spyOn(window.electronAPI.agentTemplates, "list").mockResolvedValue([{...role,prompt:original}]);
+  await act(async () => root.render(createElement(AgentTemplateSettings)));
+  await clickText("编辑");
+  const dialog = document.querySelector('[role="dialog"]')!;
+  await act(async()=>dialog.querySelector<HTMLButtonElement>('[role=switch][aria-label=MintBot]')!.click());
+  await act(async()=>dialog.querySelector("form")!.dispatchEvent(new Event("submit",{bubbles:true,cancelable:true})));
+  expect(update).toHaveBeenCalledWith(role.id,{callers:["em"]},role.revision);
+});

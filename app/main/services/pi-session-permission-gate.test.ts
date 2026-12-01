@@ -149,10 +149,29 @@ describe("Pi session 创建期间切档的扩展门禁", () => {
       : prepareTemplate(callableTemplates("em"),"builtin:web-research");
     const web = {name:"web_search",label:"web",description:"fixture",parameters:{type:"object" as const,properties:{}},
       execute:async()=>({content:[{type:"text" as const,text:"ok"}],details:{}})};
+    fs.mkdirSync(agentDir,{recursive:true});
+    fs.writeFileSync(path.join(agentDir,"APPEND_SYSTEM.md"),"GLOBAL_APPEND_SENTINEL");
+    fs.writeFileSync(path.join(cwd,"AGENTS.md"),"PROJECT_RULE_SENTINEL");
+    const externalDoc=path.join(path.dirname(cwd),"other-document.txt");
+    fs.writeFileSync(externalDoc,"private sibling document");
+    fs.writeFileSync(path.join(cwd,"inside.txt"),"bound project");
     const session = await createPiSession({cwd,agentDir,store:new Store(emDir),permissionMode:"full",deliveryMode:"task",sessionDir:dir,
       systemPrompt:role.prompt,workerRole:{caller:"em",role},extraTools:[web,{...web,name:"yield"},{...web,name:"create_agent_template"}],
       canUseTool:async()=>({behavior:"allow"})});
     try {
+      expect(session.systemPrompt).not.toContain("GLOBAL_APPEND_SENTINEL");
+      if (profile==="web-research") expect(session.systemPrompt).not.toContain("PROJECT_RULE_SENTINEL");
+      else {
+        expect(session.systemPrompt).toContain("PROJECT_RULE_SENTINEL");
+        const reader=session.agent.state.tools.find(t=>t.name==="read")!;
+        const result=await reader.execute("ok",{path:"inside.txt"},undefined);
+        expect(JSON.stringify(result.content)).toContain("bound project");
+        await expect(reader.execute("outside",{path:externalDoc},undefined)).rejects.toThrow("绑定的项目");
+        if(process.platform!=="win32") {
+          fs.symlinkSync(externalDoc,path.join(cwd,"linked.txt"));
+          await expect(reader.execute("link",{path:"linked.txt"},undefined)).rejects.toThrow("绑定的项目");
+        }
+      }
       expect(session.getActiveToolNames().sort()).toEqual((profile==="project-read"?["read","ls","yield"]:["web_search","yield"]).sort());
       expect(fs.existsSync(topMarker)).toBe(false);
       expect(fs.existsSync(factoryMarker)).toBe(false);

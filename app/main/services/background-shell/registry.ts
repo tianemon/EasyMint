@@ -130,9 +130,30 @@ export function resolveSpawn(command: string, cwd: string, environment?: NodeJS.
 
 class BackgroundShellRegistry {
   private shells = new Map<string, BackgroundShell>();
+  private waiters = new Map<string, Set<() => void>>();
+
+  waitForSession(sessionId: string): Promise<void> {
+    if (!this.list().some(shell => shell.sessionId === sessionId)) return Promise.resolve();
+    return new Promise(resolve => {
+      const waiting = this.waiters.get(sessionId) ?? new Set();
+      waiting.add(resolve);
+      this.waiters.set(sessionId, waiting);
+    });
+  }
 
   /** 广播当前 shell 列表给前端(ShellBar 显示/展开) */
+  private notifyExit(shell: BackgroundShell): void {
+    try { shell.onExit?.(shell); }
+    catch (error) { console.warn("[bg-shell] Exit receipt failed", error); }
+    finally { this.broadcastCount(); }
+  }
+
   private broadcastCount(): void {
+    for (const [id, waiting] of this.waiters) {
+      if (this.list().some(shell => shell.sessionId === id)) continue;
+      this.waiters.delete(id);
+      for (const resolve of waiting) resolve();
+    }
     broadcast("agent:shell-count", this.list().map((s) => ({
       id: s.id, command: s.command, startedAt: s.startedAt, status: s.status, logPath: s.logPath,
       sessionId: s.sessionId,
@@ -216,8 +237,7 @@ class BackgroundShellRegistry {
           this.shells.delete(id);
           logStream?.end();
           void shell.releaseSandboxLease?.().catch(error => { console.warn(`[bg-shell] lease release failed ${id}:`, error); });
-          shell.onExit?.(shell);
-          this.broadcastCount();
+          this.notifyExit(shell);
         }
       }, 0);
       return { id, logPath };
@@ -301,8 +321,7 @@ class BackgroundShellRegistry {
       logStream?.end();
       void shell.releaseSandboxLease?.().catch(error => { console.warn(`[bg-shell] lease release failed ${id}:`, error); });
       console.log(`[bg-shell] exit ${id}: code=${code} stopped=${shell.stopped}`);
-      shell.onExit?.(shell);
-      this.broadcastCount();
+      this.notifyExit(shell);
     });
     child.on("error", (err) => {
       untrackChild(child);
@@ -317,8 +336,7 @@ class BackgroundShellRegistry {
         logStream?.end();
         void shell.releaseSandboxLease?.().catch(error => { console.warn(`[bg-shell] lease release failed ${id}:`, error); });
         console.log(`[bg-shell] spawn error ${id}: ${err.message}`);
-        shell.onExit?.(shell);
-        this.broadcastCount();
+        this.notifyExit(shell);
       }
     });
     return { id, logPath };

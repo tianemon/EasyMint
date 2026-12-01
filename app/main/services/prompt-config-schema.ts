@@ -29,6 +29,15 @@ export const storeSchema = z.object({ version: z.literal(2), templatePolicyVersi
 export type PromptStore = z.infer<typeof storeSchema>;
 
 export const builtinTemplateTypes = new Map(packagedTemplates.map(template => [template.id, template.agentType]));
+export function matchesBundledTemplates(rows: z.infer<typeof bundledTemplateSchema>[]): boolean {
+  if (rows.length !== packagedTemplates.length) return false;
+  return packagedTemplates.every(expected => {
+    const row = rows.find(item => item.id === expected.id);
+    return row?.name === expected.name && row.description === expected.description && row.prompt === expected.prompt &&
+      row.agentType === expected.agentType && row.profile === expected.profile && row.enabled === expected.enabled &&
+      JSON.stringify(row.callers) === JSON.stringify(expected.callers);
+  });
+}
 export const retiredIds = new Set(["mint", "mint-designer", "default-orchestrator"]);
 const builtinModes = new Set([UI_DESIGN_MODE_ID, DOMAIN_GUIDANCE_MODE_ID]);
 

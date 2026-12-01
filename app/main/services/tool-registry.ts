@@ -1,4 +1,8 @@
 import { createHash } from "node:crypto";
+import { realpath } from "node:fs/promises";
+import { bindProjectDirectory, sameProjectDirectory } from "./project-directory";
+import { isWithin } from "./permission/access-policy";
+import { resolvePiReadTarget } from "./pi-sdk";
 import type { PreparedRole, TemplateCaller, TemplateProfile } from "../../shared/agent-templates";
 import { permissionService, readonlyDenyReason, type CanUseToolOptions, type PermissionResult } from "./permission/agent-permission-service";
 
@@ -14,7 +18,7 @@ const profiles = {
 
 export function profileRevision(profile: TemplateProfile) {
   if (!Object.hasOwn(profiles, profile)) throw new Error("未知的角色能力组合。");
-  return createHash("sha256").update(JSON.stringify([1, profile, profiles[profile], webTools, knowledgeTools, designTool])).digest("hex");
+  return createHash("sha256").update(JSON.stringify([2, profile, profiles[profile], webTools, knowledgeTools, designTool])).digest("hex");
 }
 
 export function profileFamily(profile: TemplateProfile) { return profiles[profile].family; }
@@ -53,12 +57,14 @@ export function bindWorkerToolset(host: {
   if (!host.authorize) throw new Error("执行 Agent 缺少宿主权限检查。");
   const authorize: Authorize = host.authorize;
   const initial = workerLoadout(host.caller, host.role, host.getMode());
+  const directory = initial.materials ? undefined : bindProjectDirectory(host.cwd);
   const returnTool = host.caller === "mintbot" ? "report_to_parent" : "yield";
   const readonly = permissionService.createCanUseTool(host.owner, host.cwd, undefined, () => "readonly");
   function canUse(external: boolean): Authorize {
     return async (name, input, context) => {
       const permitted = () => {
         host.check();
+        if (directory && !sameProjectDirectory(directory, bindProjectDirectory(host.cwd))) return false;
         context.signal.throwIfAborted();
         const live = workerLoadout(host.caller, host.role, host.getMode());
         return external ? initial.external && live.external && !["yield", "report_to_parent", "task", "create_agent_template"].includes(name)
@@ -66,7 +72,15 @@ export function bindWorkerToolset(host: {
       };
       const denied = { behavior: "deny" as const, message: "该工具不在本次角色的工作范围内。" };
       if (!permitted()) return denied;
+      let boundPath: string | undefined;
       if (name !== returnTool && effectiveProfile(host.role, host.getMode()) === "project-read") {
+        if (name === "read" || name === "ls") {
+          const requested = typeof input.path === "string" ? input.path : ".";
+          const target = await realpath(await resolvePiReadTarget(name, requested, host.cwd));
+          if (!directory || !isWithin(directory.cwd, target)) return { behavior: "deny", message: "只读角色只能检查本次绑定的项目。" };
+          boundPath = target;
+          input = { ...input, path: target };
+        }
         const decision = await readonly(name, input, context);
         if (decision.behavior === "deny") return decision;
       }
@@ -79,7 +93,7 @@ export function bindWorkerToolset(host: {
           original?.();
         } };
       }
-      return decision;
+      return decision.behavior === "allow" && boundPath ? { ...decision, updatedInput: { ...decision.updatedInput, path: boundPath } } : decision;
     };
   }
   return { profile: initial.profile, external: initial.external, materials: initial.materials,

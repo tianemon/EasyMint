@@ -14,12 +14,14 @@ import type { AgentSessionEvent,AgentSession,ToolDefinition } from "../pi-sdk";
 import { createPiSession, disposePiSession, getPiSessionDir } from "../pi-session";
 import type { PreparedRole } from "../../../shared/agent-templates";
 import { backgroundShellRegistry } from "../background-shell/registry";
+import { bindProjectDirectory, sameProjectDirectory, type ProjectDirectory } from "../project-directory";
+import { revokeWindowsExecutionOwners } from "../sandbox/windows-execution-manager";
 import { createWebTools } from "../builtin-mcp";
 import { getActiveModel, getModelRuntime } from "../pi-init";
 import { supportedThinkingLevelsOfSpec } from "../pi-init-static";
 import { callableTemplates, assertTemplateCurrent, prepareTemplate, watchTemplate } from "../agent-templates";
 import { ensureDesignerTemplates } from "../designer-seed";
-import { normalizePermissionMode } from "../permission/execution-context";
+import { isPermissionModeTightening, normalizePermissionMode } from "../permission/execution-context";
 import { createProjectDesignTool } from "../project-design-tool";
 import { resolveThinkingLevel } from "../../../shared/thinking-levels";
 import { PERMISSION_RULES_PROMPT } from "../prompt-sections";
@@ -90,6 +92,7 @@ export interface SubagentOptions {
   /** Agent 模板名(如 builder/evaluator)——只取它的 prompt 作子 Agent 人格;模型与等级不来自模板 */
   agent?: string;
   preparedRole?: PreparedRole;
+  directory?: ProjectDirectory;
   templateError?: string;
   /** 主会话当前生效的思考等级——**唯一来源**(子 Agent 不再有任何等级配置) */
   parentThinkingLevel?: string;
@@ -99,6 +102,7 @@ export interface SubagentOptions {
   parentProvider?: string;
   permissionMode?: string;
   getPermissionMode?: () => string | undefined;
+  createWorkerPermission?: (owner: string, getMode: () => string) => NonNullable<import("../pi-session").PiSessionOptions["canUseTool"]>;
   /** 主会话权限回调（跟随主会话权限模式：标准/完全访问 + 绝对禁区）；缺省不拦截 */
   canUseTool?: import("../pi-session").PiSessionOptions["canUseTool"];
 }
@@ -166,38 +170,43 @@ async function runSingleSubagent(opts: SubagentOptions): Promise<SingleResult> {
   };
   opts.onProgress?.(progress);
 
-  const failBeforeStart = (message: string, stderr = message): SingleResult => {
+  const ended = (message: string, aborted = false): SingleResult => {
     const durationMs = Date.now() - startMs;
     // Formal task status is written from progress, even when no SDK session was created.
-    opts.onProgress?.({ ...progress, status: "failed", durationMs });
+    opts.onProgress?.({ ...progress, status: aborted ? "aborted" : "failed", durationMs });
     return {
       index: opts.index, id, agent: agentLabel, task: opts.task, taskId: opts.taskId,
-      exitCode: 1, output: "", stderr, truncated: false, durationMs, error: message, tokens: 0, requests: 0,
+      exitCode: 1, output: aborted ? message : "", stderr: message, truncated: false, durationMs, aborted, error: aborted ? undefined : message, tokens: 0, requests: 0,
     };
   };
 
-  const resolvedPath = path.resolve(resolveHome(opts.cwd));
+  const resolvedPath = opts.directory?.cwd ?? path.resolve(resolveHome(opts.cwd));
+  const checkDirectory = () => {
+    if (opts.directory && !sameProjectDirectory(opts.directory, bindProjectDirectory(opts.cwd))) throw new Error("目标项目目录已变化，请重新确认。");
+  };
 
   let role: PreparedRole;
   try {
-    opts.signal?.throwIfAborted();
-    if (opts.templateError) return failBeforeStart(opts.templateError);
+    if (opts.signal?.aborted) return ended("本项执行已中止。", true);
+    if (opts.templateError) return ended(opts.templateError);
     role = opts.preparedRole ?? prepareTemplate(callableTemplates("em"), opts.agent, { readOnly: opts.readOnly });
+    checkDirectory();
     assertTemplateCurrent("em", role);
-  } catch (error) { return failBeforeStart((error as Error).message); }
+  } catch (error) { return ended((error as Error).message); }
   const materials = role.profile === "web-research";
+  const ceiling = normalizePermissionMode(opts.permissionMode);
   const readOnly = role.readOnly || role.profile === "project-read" || normalizePermissionMode(opts.permissionMode) === "readonly";
   opts = { ...opts, readOnly, captureKnowledge: materials ? undefined : opts.captureKnowledge };
   if (!readOnly && role.designer) {
     const allowed = await opts.canUseTool?.("set_project_design", {}, { signal: opts.signal ?? new AbortController().signal, toolUseID: id });
-    if (allowed?.behavior !== "allow") return failBeforeStart("当前权限无法准备设计资源。");
-    opts.signal?.throwIfAborted();
-    assertTemplateCurrent("em", role);
+    if (allowed?.behavior !== "allow") return ended("当前权限无法准备设计资源。");
+    if (opts.signal?.aborted) return ended("本项执行已中止。", true);
+    try { assertTemplateCurrent("em", role); } catch (error) { return ended((error as Error).message, true); }
     ensureDesignerTemplates(resolvedPath);
   }
 
   const model = await resolveSubagentModel(opts);
-  if (!model) return failBeforeStart("未配置 AI 模型");
+  if (!model) return ended("未配置 AI 模型");
 
   if ((model as any).contextWindow) {
     progress.contextWindow = (model as any).contextWindow;
@@ -208,7 +217,7 @@ async function runSingleSubagent(opts: SubagentOptions): Promise<SingleResult> {
   // 再经 adaptSubagentThinkingLevel 按子 Agent 模型能力自适应（模型不支持的档会自动降）。
   const subagentThinkingBase = subagentThinkingLevel(opts.parentThinkingLevel);
 
-  const extraTools: ToolDefinition[] = materials && !readOnly && !role.disableWeb ? await createWebTools({ cancellableWeb: true }) : [];
+  const extraTools: ToolDefinition[] = materials && !readOnly && !role.disableWeb ? await createWebTools({ cancellableWeb: true, publicSourcesOnly: true }) : [];
   if (!materials && !readOnly) extraTools.push(await createProjectDesignTool(resolvedPath));
 
   let knowledgeSession:AgentSession|undefined;
@@ -251,32 +260,48 @@ async function runSingleSubagent(opts: SubagentOptions): Promise<SingleResult> {
   const systemPrompt = [role.prompt, delivery, PERMISSION_RULES_PROMPT].filter(Boolean).join("\n\n");
   const control = new AbortController();
   const signal = opts.signal ? AbortSignal.any([opts.signal, control.signal]) : control.signal;
+  const getMode = () => {
+    if (readOnly || signal.aborted) return "readonly";
+    const live = normalizePermissionMode(opts.getPermissionMode?.() ?? ceiling);
+    return isPermissionModeTightening(ceiling, live) ? live : ceiling;
+  };
+  let failedShell: string | undefined;
   const release = watchTemplate("em", role, reason => {
     control.abort(reason);
     if (knowledgeSession?.sessionId) backgroundShellRegistry.stopBySession(knowledgeSession.sessionId);
   });
   try {
     signal.throwIfAborted();
+    checkDirectory();
     const session = await createPiSession({
       cwd: resolvedPath, agentDir: opts.agentDir, model, thinkingLevel: adaptSubagentThinkingLevel(subagentThinkingBase, model),
-      store: opts.store, systemPrompt, extraTools, workerRole: { caller: "em", role }, deliveryMode: "task", sessionDir: opts.sessionDir,
+      store: opts.store, systemPrompt, extraTools, workerRole: { caller: "em", role, signal,
+        registerOwner: owner => { opts.childSessionIds[opts.index] = owner; },
+        createPermission: opts.createWorkerPermission && (owner => opts.createWorkerPermission!(owner, getMode)) },
+      onShellExit: shell => {
+        knowledgeSession?.sessionManager?.appendCustomEntry?.("em-worker-shell-exit", { id: shell.id, exitCode: shell.exitCode, stopped: shell.stopped });
+        if (shell.exitCode !== 0 || shell.stopped) failedShell = `后台命令已结束，退出码 ${shell.exitCode ?? "未知"}。`;
+      }, deliveryMode: "task", sessionDir: opts.sessionDir,
       canUseTool: opts.canUseTool ?? (async () => ({ behavior: "deny", message: "子 Agent 缺少宿主权限" })),
       permissionMode: readOnly ? "readonly" : opts.permissionMode,
-      getPermissionMode: () => readOnly || signal.aborted ? "readonly" : opts.getPermissionMode?.() ?? opts.permissionMode,
+      getPermissionMode: getMode,
       executionOwner: getDelegation(opts.delegationId)?.parentSessionId,
     });
     knowledgeSession = session;
     session.sessionManager?.appendCustomEntry?.("em-execution-role", { template: role.template, profile: role.profile, profileRevision: role.profileRevision,
-      mode: readOnly ? "readonly" : opts.getPermissionMode?.() ?? opts.permissionMode, tools: session.getActiveToolNames?.() });
+      mode: getMode(), tools: session.getActiveToolNames?.() });
     opts.childSessionFiles[opts.index] = session.sessionFile ?? "";
     opts.childSessionIds[opts.index] = resolveAgentSessionId(session);
     progress.sessionFile = opts.childSessionFiles[opts.index] || undefined;
     const result = await executeAndCollect(session, opts.task, yieldItems, { ...opts, signal }, progress, id, agentLabel, startMs, opts.outputSchema);
-    if (control.signal.aborted) return failBeforeStart(control.signal.reason.message);
+    if (control.signal.aborted) return ended(control.signal.reason.message, true);
+    if (failedShell && !result.aborted) return ended(failedShell);
     if (knowledgeSetupWarning) result.warning = [result.warning, knowledgeSetupWarning].filter(Boolean).join("\n");
     return result;
   } catch (e) {
     const msg = e instanceof Error ? e.message : String(e);
+    if (signal.aborted) return ended(control.signal.reason?.message ?? "本项执行已中止。", true);
+    try { assertTemplateCurrent("em", role); } catch (revoked) { return ended((revoked as Error).message, true); }
     if (opts.outputSchema) throw e;
     console.log(`[task] runSingleSubagent catch idx=${opts.index}: ${msg.slice(0, 120)}`);
     progress.status = "failed";
@@ -288,7 +313,11 @@ async function runSingleSubagent(opts: SubagentOptions): Promise<SingleResult> {
       durationMs: progress.durationMs, error: msg,
       tokens: progress.tokens, requests: progress.requests,
     };
-  } finally { release(); }
+  } finally {
+    release();
+    const owner = opts.childSessionIds[opts.index];
+    if (owner && opts.createWorkerPermission) await revokeWindowsExecutionOwners([owner]);
+  }
 }
 
 /** 执行 session.prompt() + ResultCollector 收集 + 结构化验证 */
@@ -342,6 +371,7 @@ async function executeAndCollect(
   // 中止传播：signal abort 时立即中止子会话（不能只依赖事件回调——
   // 子 Agent 等待模型输出时无事件到达，回调永远不会执行）
   const onAbort = () => {
+    backgroundShellRegistry.stopBySession(resolveAgentSessionId(session));
     console.log(`[task] subagent abort triggered idx=${progress.index}`);
     session.abort().catch(() => {});
   };
@@ -446,9 +476,12 @@ async function executeAndCollect(
         });
       },
     });
+    await backgroundShellRegistry.waitForSession(resolveAgentSessionId(session));
     console.log(`[task] subagent prompt resolved idx=${progress.index} aborted=${opts.signal?.aborted ?? false}`);
   } catch (e) {
     const msg = e instanceof Error ? e.message : String(e);
+    backgroundShellRegistry.stopBySession(resolveAgentSessionId(session));
+    await backgroundShellRegistry.waitForSession(resolveAgentSessionId(session));
     console.log(`[task] subagent prompt threw idx=${progress.index}: ${msg.slice(0, 120)}`);
     throw e;
   } finally {
@@ -525,6 +558,7 @@ export interface DelegationRuntime {
   parentProvider?: string;
   parentPermissionMode?: string;
   getPermissionMode?: () => string | undefined;
+  createWorkerPermission?: (owner: string, getMode: () => string) => NonNullable<import("../pi-session").PiSessionOptions["canUseTool"]>;
   /** 主会话权限回调（子 Agent 跟随主会话权限模式 + 绝对禁区）；缺省走旧只读包装 */
   canUseTool?: import("../pi-session").PiSessionOptions["canUseTool"];
   captureKnowledge?:(context:MemorySessionContext)=>Promise<void>;
@@ -570,13 +604,13 @@ export async function runSubagents(
       childSessionFiles: record.childSessionFiles,
       childSessionIds: record.childSessionIds,
       agent: task.agent,
-      preparedRole: task.preparedRole, templateError: task.templateError,
+      preparedRole: task.preparedRole, directory: task.directory, templateError: task.templateError,
       model: task.model,
       provider: task.provider,
       parentThinkingLevel: runtime.parentThinkingLevel,
       parentModel: runtime.parentModel,
       parentProvider: runtime.parentProvider,
-      permissionMode: runtime.parentPermissionMode, getPermissionMode: runtime.getPermissionMode,
+      permissionMode: runtime.parentPermissionMode, getPermissionMode: runtime.getPermissionMode, createWorkerPermission: runtime.createWorkerPermission,
       canUseTool: runtime.canUseTool,
       createKnowledgeTools:runtime.createKnowledgeTools,captureKnowledge:runtime.captureKnowledge,
     },

@@ -1,3 +1,4 @@
+import { isLocalNetworkHost } from "./system-proxy";
 /**
  * 外部 API 客户端 — Vision（DashScope）和 Web Fetch（Tavily）
  *
@@ -145,14 +146,21 @@ export async function describeImage(args: { path: string; prompt?: string }): Pr
 
 // ── Web Fetch ───────────────────────────────────────
 
-export async function webFetch(args: { url: string; prompt?: string }, signal?: AbortSignal): Promise<string> {
+export async function webFetch(args: { url: string; prompt?: string }, signal?: AbortSignal, publicSourcesOnly = false): Promise<string> {
+  if (publicSourcesOnly) {
+    const url = new URL(args.url);
+    const host = url.hostname.replace(/^\[|\]$/g, "").replace(/\.$/, "");
+    if (!["http:", "https:"].includes(url.protocol) || !!url.username || !!url.password || isLocalNetworkHost(host) ||
+        host === "::" || host === "::1" || host.startsWith("::ffff:")) throw new Error("资料调查仅抓取公开网页。");
+  }
   const keys = readApiKeys();
-  const tavilyKey = keys.TAVILY_API_KEY;
+  const tavilyKey = keys.TAVILY_API_KEY?.trim();
+  if (publicSourcesOnly && !tavilyKey) throw new Error("网页抓取服务未配置。");
 
   if (tavilyKey) {
     try {
       const resp = await fetch("https://api.tavily.com/extract", {
-        method: "POST",
+        method: "POST", ...(publicSourcesOnly && { redirect: "error" }),
         headers: { "Content-Type": "application/json" },
         ...(signal && { signal: AbortSignal.any([signal, AbortSignal.timeout(15000)]) }),
         body: JSON.stringify({ api_key: tavilyKey, urls: [args.url], extract_depth: "basic", format: "markdown" }),
@@ -165,6 +173,7 @@ export async function webFetch(args: { url: string; prompt?: string }, signal?: 
     } catch { signal?.throwIfAborted(); }
   }
 
+  if (publicSourcesOnly) throw new Error("已配置的网页服务未取得公开来源。");
   try {
     if (!/^https?:\/\//i.test(args.url)) return "只支持 http/https URL";
     const resp = await fetch(args.url, {

@@ -171,7 +171,7 @@ export async function createProductTools(projectPath?: string, options?: { cance
 }
 
 /** Shared by project sessions, materials workers and the MintBot foreground. */
-export async function createWebTools(options?: { cancellableWeb?: boolean }): Promise<ToolDefinition[]> {
+export async function createWebTools(options?: { cancellableWeb?: boolean; publicSourcesOnly?: boolean }): Promise<ToolDefinition[]> {
   const defineTool = await getDefineToolFn();
   const tools: ToolDefinition[] = [];
   // web_fetch（按开关）
@@ -204,8 +204,8 @@ export async function createWebTools(options?: { cancellableWeb?: boolean }): Pr
       }),
       async execute(_tid: any, params: any, signal?: AbortSignal) {
         const args = stripIntentParams(params) as { url: string; prompt?: string };
-        try { const t = await webFetch(args, options?.cancellableWeb ? signal : undefined); return { content: [{ type: "text" as const, text: t }] }; }
-        catch (e) { return { content: [{ type: "text" as const, text: `web_fetch 失败: ${(e as Error).message}` }] }; }
+        try { const t = await webFetch(args, options?.cancellableWeb ? signal : undefined, options?.publicSourcesOnly); return { content: [{ type: "text" as const, text: t }] }; }
+        catch (e) { return { ...(options?.publicSourcesOnly && { isError: true }), content: [{ type: "text" as const, text: `web_fetch 失败: ${(e as Error).message}` }] }; }
       },
     } as any) as any);
   }
@@ -238,5 +238,9 @@ export async function createWebTools(options?: { cancellableWeb?: boolean }): Pr
     } as any) as any);
   }
 
+  if (options?.publicSourcesOnly) for (const tool of tools) {
+    // These workers have no generic MCP or machine-local fallback.
+    tool.description = tool.description.split("**与 Tavily MCP")[0].trim() + "\n" + INTENT_REQUIREMENT;
+  }
   return tools.filter(Boolean) as ToolDefinition[];
 }

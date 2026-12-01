@@ -29,6 +29,7 @@ import { createEnhancedReadTool } from "./enhanced-read";
 import type { BackgroundShell } from "./background-shell/registry";
 import type { HumanAction } from "./background-shell/human-action";
 import type { PreparedRole, TemplateCaller } from "../../shared/agent-templates";
+import { withSessionCreationLock } from "./session-permission-gate";
 import { bindWorkerToolset } from "./tool-registry";
 import { assertTemplateCurrent } from "./agent-templates";
 import type { ThinkingLevel } from "@earendil-works/pi-agent-core";
@@ -69,7 +70,7 @@ export interface PiSessionOptions {
   resumeSessionFile?: string;
   /** A Bot-owned project worker keeps its private journal and host inbox, with only EM's built-in tools. */
   mintBotWorker?: { manager: SessionManager; inbox: InlineExtension };
-  workerRole?: { caller: TemplateCaller; role: PreparedRole };
+  workerRole?: { caller: TemplateCaller; role: PreparedRole; signal?: AbortSignal; registerOwner?: (id: string) => void; createPermission?: (owner: string) => NonNullable<PiSessionOptions["canUseTool"]> };
   /** 会话落盘目录（缺省 getPiSessionDir(cwd)）；子 Agent 传 subagents/ 子目录避免平级出现在列表 */
   sessionDir?: string;
   systemPrompt?: string;
@@ -105,9 +106,12 @@ async function buildSession(
 ): Promise<AgentSession> {
   const worker = opts.workerRole;
   const currentMode = () => normalizePermissionMode(opts.getPermissionMode?.() ?? opts.permissionMode);
+  const checkWorker = () => {
+    if (worker) { worker.signal?.throwIfAborted(); assertTemplateCurrent(worker.caller, worker.role); }
+  };
   const loadout = worker && bindWorkerToolset({
-    ...worker, cwd: opts.cwd, owner: sessionManager.getSessionId(), getMode: currentMode, authorize: opts.canUseTool,
-    check: () => assertTemplateCurrent(worker.caller, worker.role),
+    ...worker, cwd: opts.cwd, owner: sessionManager.getSessionId(), getMode: currentMode, authorize: worker.createPermission?.(sessionManager.getSessionId()) ?? opts.canUseTool,
+    check: checkWorker,
   });
   if (loadout) opts = { ...opts, canUseTool: loadout.authorize };
   const modelRuntime = await getModelRuntime(opts.store);
@@ -117,16 +121,19 @@ async function buildSession(
   if (loadout?.materials) {
     const settingsManager = sdk.SettingsManager.inMemory({ compaction: { enabled: true, reserveTokens: 4096 } });
     const cwd = opts.sessionDir ?? opts.agentDir;
-    const resourceLoader = new DRL({ cwd, agentDir: opts.agentDir, settingsManager, noExtensions: true,
+    const resourceLoader = new DRL({ cwd, agentDir: cwd, settingsManager, noExtensions: true, appendSystemPrompt: [],
       disabledBuiltinExtensions: ["mcp"], noSkills: true, noContextFiles: true, noPromptTemplates: true, noThemes: true, systemPrompt: opts.systemPrompt });
+    checkWorker();
     await resourceLoader.reload();
+    checkWorker();
     const customTools = (opts.extraTools ?? []).filter(admitted).map(tool => wrapToolWithPermission(tool, { canUseTool: opts.canUseTool }));
     const { session } = await createAgentSession({ cwd, agentDir: opts.agentDir, modelRuntime, model: opts.model, thinkingLevel: opts.thinkingLevel,
       sessionManager, settingsManager, resourceLoader, customTools, tools: customTools.map(tool => tool.name) });
     routingReleases.set(session, trackRoutingSession(modelRuntime, session));
     return session;
   }
-  const settingsMgr = await getSettingsManager(opts.cwd, opts.agentDir);
+  const confined = loadout?.profile === "project-read";
+  const settingsMgr = confined ? sdk.SettingsManager.inMemory({ compaction: { enabled: true, reserveTokens: 4096 } }) : await getSettingsManager(opts.cwd, opts.agentDir);
   const createTools = await getCreateCodingTools();
   // 实时权限门（纵深防御）：主防线是 agent-service 的 withSessionCreationLock——切档提交与
   // 「创建+登记」串行化，提交不会落在 reload 中途。锁外路径或未来回归下，这里在创建期异步
@@ -134,13 +141,17 @@ async function buildSession(
   // 注意 await reload() 是单个 await，其内部「import → 工厂执行」无法插入检查——那个窗口
   // 只能靠锁的串行化消除，不是本门禁的能力范围。
   const liveMode = () => loadout?.profile === "project-read" ? "readonly" : currentMode();
+  const visualContext = () => {
+    checkWorker();
+    return safeProjectDesignSection(opts.cwd, !!loadout && liveMode() === "readonly");
+  };
   const allowExternal = !opts.mintBotWorker && (!loadout || loadout.external);
   const approvedExtensions = allowExternal && liveMode() === "full"
     ? (await discoverAvailableExtensions({ projectPath: opts.cwd }))
       .filter((item) => item.approved && item.enabledInPi && !!item.fingerprint)
       .map((item) => item.path)
     : [];
-  const installedPackages = await new sdk.DefaultPackageManager({
+  const installedPackages = confined ? { skills: [], prompts: [], themes: [] } : await new sdk.DefaultPackageManager({
     cwd: opts.cwd, agentDir: opts.agentDir, settingsManager: settingsMgr,
   }).resolve(async () => "skip");
   const packagePaths = (items: typeof installedPackages.skills) => items
@@ -218,7 +229,7 @@ async function buildSession(
   };
   // Resource discovery must not install packages merely because a project settings.json
   // names them. Extensions are resolved from the approved, already-installed file paths.
-  const resourceSettings = sdk.SettingsManager.fromStorage({
+  const resourceSettings = confined ? settingsMgr : sdk.SettingsManager.fromStorage({
     withLock(scope, fn) {
       const file = scope === "global"
         ? path.join(opts.agentDir, "settings.json")
@@ -245,6 +256,7 @@ async function buildSession(
     cwd: opts.cwd,
     agentDir: opts.agentDir,
     settingsManager: resourceSettings,
+    ...(confined ? { noContextFiles: true, noSkills: true, noThemes: true, noPromptTemplates: true, appendSystemPrompt: [], systemPrompt: opts.systemPrompt } : {}),
     noExtensions: true,
     additionalExtensionPaths: extensionPaths,
     ...(!allowExternal ? { disabledBuiltinExtensions: ["mcp"] } : {}),
@@ -255,10 +267,10 @@ async function buildSession(
       name: "easymint-project-visual", hidden: true, factory: pi => {
         pi.on("before_agent_start", async (event) => {
           if(ruleRevision!==projectRuleRevision(opts.cwd)||event.messageType==="user"&&/(重新|刷新|重读|reload|refresh).{0,12}(项目规则|AGENTS|CLAUDE|CODEBUDDY|project rules)/iu.test(event.prompt)){
-            ruleWarnings=[];ruleFiles=loadProjectRuleFiles(opts.cwd,ruleFiles,message=>ruleWarnings.push(message));ruleRevision=projectRuleRevision(opts.cwd);
+            ruleWarnings=[];ruleFiles=loadProjectRuleFiles(opts.cwd,ruleFiles,message=>ruleWarnings.push(message),confined ? opts.agentDir : undefined);ruleRevision=projectRuleRevision(opts.cwd);
           }
           event.systemPromptOptions.contextFiles=ruleFiles;
-          const visual = safeProjectDesignSection(opts.cwd).trim();
+          const visual = visualContext().trim();
           const sections = event.systemPromptOptions.sections;
           sections.easymint_rule_loading=ruleWarnings.length?`项目规则加载诊断（不是新规则）：\n${ruleWarnings.join("\n")}\n不得声称已读取失败的文件。`:"";
           const open = "<easymint_project_visual>", close = "</easymint_project_visual>";
@@ -304,17 +316,20 @@ async function buildSession(
     appendSystemPromptOverride: base => usesSdkDefaultPrompt ? [...base, withAgentDeliveryRules("", ruleWarnings, opts.deliveryMode)] : base,
     agentsFilesOverride: ({ agentsFiles }) => {
       ruleWarnings = [];
-      ruleFiles=loadProjectRuleFiles(opts.cwd,agentsFiles,message=>{ruleWarnings.push(message);console.warn(message);});ruleRevision=projectRuleRevision(opts.cwd);
+      ruleFiles=loadProjectRuleFiles(opts.cwd,agentsFiles,message=>{ruleWarnings.push(message);console.warn(message);},confined ? opts.agentDir : undefined);ruleRevision=projectRuleRevision(opts.cwd);
       return {agentsFiles:ruleFiles};
     },
     skillsOverride: (base) => ({
-      skills: [...base.skills, ...mergeIntoPiSkills(opts.cwd, base.skills)],
+      skills: confined ? [] : [...base.skills, ...mergeIntoPiSkills(opts.cwd, base.skills)],
       diagnostics: base.diagnostics,
     }),
   });
   for (const extensionPath of extensionPaths) recordPiExtensionError(extensionPath);
   await clearPiExtensionCache();
+  checkWorker();
+  if (worker && extensionPaths.length && liveMode() !== "full") throw new Error("执行权限已收紧，停止加载扩展。");
   await guardedLoader.reload();
+  checkWorker();
   for (const extension of guardedLoader.getExtensions().extensions) {
     recordPiExtensionStats(extension.resolvedPath, extension.tools.size, extension.commands.size);
   }
@@ -342,15 +357,15 @@ async function buildSession(
   // Pi 1.3 catches before_agent_start errors (extensions/runner.js). Validate public
   // turn entry points before Pi mutates history; the hook also aborts queued turns.
   const prompt = session.prompt.bind(session);
-  session.prompt = async (...args) => { safeProjectDesignSection(opts.cwd); return prompt(...args); };
+  session.prompt = async (...args) => { visualContext(); return prompt(...args); };
   const customMessage = session.sendCustomMessage.bind(session);
-  session.sendCustomMessage = async (...args) => { safeProjectDesignSection(opts.cwd); return customMessage(...args); };
+  session.sendCustomMessage = async (...args) => { visualContext(); return customMessage(...args); };
   const userMessage = session.sendUserMessage.bind(session);
-  session.sendUserMessage = async (...args) => { safeProjectDesignSection(opts.cwd); return userMessage(...args); };
+  session.sendUserMessage = async (...args) => { visualContext(); return userMessage(...args); };
   const steer = session.steer.bind(session);
-  session.steer = async (...args) => { safeProjectDesignSection(opts.cwd); return steer(...args); };
+  session.steer = async (...args) => { visualContext(); return steer(...args); };
   const followUp = session.followUp.bind(session);
-  session.followUp = async (...args) => { safeProjectDesignSection(opts.cwd); return followUp(...args); };
+  session.followUp = async (...args) => { visualContext(); return followUp(...args); };
   routingReleases.set(session, trackRoutingSession(modelRuntime, session));
   // reload 期间切档的兜底：工厂已在 reload 中执行（单个 await 内无法抢占），但不再把
   // 扩展事件与 UI 绑定进会话；调用方（agent-service 的创建门禁）会弃用此会话按收紧后的模式重建。
@@ -380,6 +395,18 @@ export async function createPiSession(opts: PiSessionOptions): Promise<AgentSess
   const SM = await ensureSessionManagerClass();
   const sessionDir = opts.sessionDir ?? getPiSessionDir(opts.cwd);
   const sessionManager = opts.mintBotWorker?.manager ?? SM.create(opts.workerRole?.role.profile === "web-research" ? sessionDir : opts.cwd, sessionDir);
+  if (opts.workerRole) {
+    const worker = opts.workerRole;
+    const create = async () => {
+      worker.signal?.throwIfAborted();
+      assertTemplateCurrent(worker.caller, worker.role);
+      worker.registerOwner?.(sessionManager.getSessionId());
+      try { return await buildSessionWithDraft(opts, sessionManager); }
+      catch (error) { await disposeMcpSession(sessionManager); throw error; }
+    };
+    return worker.caller === "em" && worker.role.profile === "project-work" && !worker.role.readOnly
+      ? withSessionCreationLock(create) : create();
+  }
   return buildSessionWithDraft(opts, sessionManager);
 }
 

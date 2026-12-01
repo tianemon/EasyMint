@@ -3,7 +3,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { createHash } from 'node:crypto';
 import { afterEach, describe, it, expect, vi } from 'vitest';
-import { saveProjectDesign, readProjectDesign, projectDesignSection, ensureProjectDesign, loadVisualAssets, recoverProjectDesign } from './project-design';
+import { safeProjectDesignSection, saveProjectDesign, readProjectDesign, projectDesignSection, ensureProjectDesign, loadVisualAssets, recoverProjectDesign } from './project-design';
 import { createVisualSpec, visualVariables, presetFromVisualSpec, parseVisualSpec, BRAND_REFERENCES } from '../../shared/visual-design/spec';
 import { STYLE_PRESETS } from '../../shared/visual-design/presets';
 import { deriveThemeCss, renderVisualDocument } from '../../shared/visual-design/document';
@@ -175,4 +175,21 @@ describe('project visual pipeline', () => {
         }
     });
     it('produces standalone HTML without project-name injection and deterministic shared CSS', () => { const s = createVisualSpec({ styleId: 'glass' }), assets = loadVisualAssets(resources); const html = renderVisualDocument(s, assets, { title: '<script>alert(1)</script>' }); expect(html).toContain('&lt;script&gt;'); expect(html).toContain(deriveThemeCss(s)); expect(visualVariables(s)['--sample-card-shadow']).toBe(presetFromVisualSpec(s).recipes.card.shadow); expect(createHash('sha256').update(deriveThemeCss(s)).digest('hex')).toBe(createHash('sha256').update(deriveThemeCss(createVisualSpec({ styleId: 'glass' }))).digest('hex')); });
+});
+
+it("preserves an unfinished design transaction while assembling read-only worker context", () => {
+    const cwd = fs.mkdtempSync(path.join(os.tmpdir(), "em-role-design-"));
+    try {
+        const dir = path.join(cwd, ".easymint/design");
+        fs.mkdirSync(dir, {recursive:true});
+        const css = path.join(dir,"theme.css"), journal = path.join(dir,".transaction.json");
+        fs.writeFileSync(css,"after");
+        fs.writeFileSync(journal, JSON.stringify([{relative:".easymint/design/theme.css",before:"before",after:"after"}]));
+        expect(safeProjectDesignSection(cwd,true)).toContain("待恢复");
+        expect(fs.readFileSync(css,"utf8")).toBe("after");
+        expect(fs.existsSync(journal)).toBe(true);
+        safeProjectDesignSection(cwd);
+        expect(fs.readFileSync(css,"utf8")).toBe("before");
+        expect(fs.existsSync(journal)).toBe(false);
+    } finally { fs.rmSync(cwd,{recursive:true,force:true}); }
 });

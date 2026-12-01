@@ -421,3 +421,14 @@ it("keeps read or write evidence separate from explicitly requested new command 
   expect(store.notices()[0].text).toContain("缺少命令退出回执");
   expect(store.notices()[0].text).not.toContain("本轮验证通过");
 });
+
+it("pins an old pending continuation when it first acquires a real execution role", async () => {
+  const {prepareTemplate,callableTemplates}=await import("./agent-templates");
+  const id=randomUUID();
+  store.record({id,runId:id,revision:1,kind:"work",title:"old",instruction:"read",state:"recorded"});
+  const role=prepareTemplate(callableTemplates("mintbot","project"),undefined,{readOnly:true});
+  store.record({id,runId:id,revision:1,kind:"work",title:"old",instruction:"read",state:"recorded",preparedRole:role});
+  store.noteLoadout(id,["read","ls","report_to_parent"],"readonly");
+  expect(reopen().details(id)[0]).toMatchObject({executionRole:{id:null,profile:"project-work"},executionTools:["read","ls","report_to_parent"],executionMode:"readonly"});
+  expect(reopen().details(id)[0]).not.toHaveProperty("preparedRole");
+});

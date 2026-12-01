@@ -13,7 +13,7 @@ import { sectionText, sectionRange, writeSection } from "../../shared/memory-doc
 import {documentTransaction,readDocument} from "./memory/document-store";
 import { atomicWrite, encode, lockConfigDirectory, readText } from "./native-config-storage";
 
-import { assertPromptStoreEntries, builtinTemplateTypes, bundledTemplateSchema, templateEdit, legacyTemplateSchema, mainSchema, modeFields, modeOverride, retiredIds, storeSchema, templateFields, type PromptStore } from "./prompt-config-schema";
+import { assertPromptStoreEntries, builtinTemplateTypes, matchesBundledTemplates, bundledTemplateSchema, templateEdit, legacyTemplateSchema, mainSchema, modeFields, modeOverride, retiredIds, storeSchema, templateFields, type PromptStore } from "./prompt-config-schema";
 
 interface Defaults { main: MainChatProfile; templates: Array<Omit<AgentTemplate, "revision" | "origin">>; modes: CollaborationMode[]; legacyDesigner: string; legacyHashes: Record<string, string> }
 /** Explicit legacy choices survive hash matching until the one-time upgrade is committed. */
@@ -51,7 +51,7 @@ export function getPromptDefaults(): Defaults {
   }).safeParse(raw);
   if (!parsed.success) throw new Error(`应用默认提示词格式无效：${file}`);
   const data = parsed.data;
-  if ([...builtinTemplateTypes].some(([id, type]) => !data.templates.some(template => template.id === id && template.agentType === type))) throw new Error(`应用默认执行模板不完整：${file}`);
+  if (!matchesBundledTemplates(data.templates)) throw new Error(`应用默认执行模板不完整：${file}`);
   if (data.modes.length !== 2 || ![UI_DESIGN_MODE_ID, DOMAIN_GUIDANCE_MODE_ID].every(id => data.modes.some(mode => mode.id === id))) throw new Error(`应用默认模式不完整：${file}`);
   const reference = `\n\n## 设计资源说明\n模板目录：${DESIGNER_TEMPLATE_DIR}/\n${designerTemplateTable()}`;
   const ui = [data.design.mainPrefix, data.design.guidelines, data.design.mainSuffix, reference].join("\n\n");
@@ -296,15 +296,16 @@ export function getCallableTemplateDefinitions(): AgentTemplate[] {
     // Keep their IDs reserved so an exact match cannot fall through to a builtin alias.
     const raw = readText(configPath());
     if (raw === null) throw error;
-    const document = JSON.parse(raw);
+    const document = z.object({ templatePolicyVersion: z.literal(1), templates: z.array(z.unknown()) }).passthrough().parse(parseJson(raw, configPath()));
     if (document?.templatePolicyVersion !== 1 || !Array.isArray(document.templates)) throw error;
     const base = validated({ ...document, templates: [] });
     const blocked = new Set<string>(), seen = new Set<string>();
-    for (const row of document.templates) {
+    for (const value of document.templates) {
+      const row = z.object({ id: z.string().min(1) }).passthrough().parse(value);
       if (typeof row?.id !== "string" || !row.id) throw error;
       if (seen.has(row.id)) blocked.add(row.id);
       seen.add(row.id);
-      try { base.templates.push(validated({ ...base, templates: [row] }).templates[0]); }
+      try { base.templates.push(validated({ ...base, templates: [row] }).templates[0]!); }
       catch { blocked.add(row.id); }
     }
     base.templates = base.templates.filter(row => !blocked.has(row.id));

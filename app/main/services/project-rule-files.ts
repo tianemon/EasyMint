@@ -1,7 +1,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import {createHash} from "node:crypto";
-import {pathHitsAny,protectedCredentialPaths} from "./permission/access-policy";
+import {isWithin,pathHitsAny,protectedCredentialPaths} from "./permission/access-policy";
 import {atomicWrite} from "./native-config-storage";
 
 export interface ProjectRuleFile {path:string;content:string}
@@ -36,14 +36,19 @@ function candidatePath(dir:string,name:string):string {
     if(!match)return direct;
   }return current;
 }
-function readRule(file:string,cwd:string):string {
-  const canonical=fs.realpathSync(file);if(pathHitsAny(canonical,protectedCredentialPaths(),cwd))throw Object.assign(new Error("规则目标属于受控或敏感资料"),{code:"EACCES"});
+function readRule(file:string,cwd:string,confinedRoot?:string):string {
+  const canonical=fs.realpathSync(file);
+  if (confinedRoot && !isWithin(fs.realpathSync(confinedRoot), canonical) &&
+      canonical !== path.resolve(fs.realpathSync(cwd),path.relative(cwd,file))) {
+    throw Object.assign(new Error("规则链接超出本次项目范围"),{code:"EACCES"});
+  }
+  if(pathHitsAny(canonical,protectedCredentialPaths(),cwd))throw Object.assign(new Error("规则目标属于受控或敏感资料"),{code:"EACCES"});
   return fs.readFileSync(canonical,"utf8").replace(/^\uFEFF/u,"");
 }
 
 /** Discovery and loading use the same ordered adapters. An unreadable/empty
  * selected file is still an existing user choice, never permission to seed. */
-export function discoverProjectRules(cwd:string,ancestors=true):{files:ProjectRuleFile[];warnings:string[];hasExisting:boolean} {
+export function discoverProjectRules(cwd:string,ancestors=true,confinedRoot?:string):{files:ProjectRuleFile[];warnings:string[];hasExisting:boolean} {
   const files:ProjectRuleFile[]=[],warnings:string[]=[];let hasExisting=false;
   for(const dir of ancestors?projectRuleDirectories(cwd):[path.resolve(cwd)]){
     let selected=false;
@@ -54,7 +59,7 @@ export function discoverProjectRules(cwd:string,ancestors=true):{files:ProjectRu
         hasExisting=true;selected=true;
         const stat=fs.statSync(file);
         if(!stat.isFile()){warnings.push(`项目规则不是普通文件：${file}`);break;}
-        const content=readRule(file,dir);files.push({path:file,content});break;
+        const content=readRule(file,dir,confinedRoot);files.push({path:file,content});break;
       }catch(error){if(!optional(error))throw error;if(!selected&&(error.code==="ENOENT"||error.code==="ENOTDIR"))continue;hasExisting=true;selected=true;warnings.push(`项目规则未读取：${file}（${error.code}）`);break;}
     }
     for(const name of UNSUPPORTED){let file=path.join(dir,...name.split("/"));try{file=candidatePath(dir,name);if(fs.lstatSync(file,{throwIfNoEntry:false})){hasExisting=true;warnings.push(`发现条件式项目规则，未自动解析，保留原入口：${file}`);}}catch(error){if(!optional(error))throw error;if(error.code!=="ENOENT"&&error.code!=="ENOTDIR"){hasExisting=true;warnings.push(`项目规则入口未检查：${file}（${error.code}）`);}}}
@@ -62,7 +67,13 @@ export function discoverProjectRules(cwd:string,ancestors=true):{files:ProjectRu
   return {files,warnings,hasExisting};
 }
 
-export function loadProjectRuleFiles(cwd:string,supplied:ProjectRuleFile[],warn:(message:string)=>void=console.warn):ProjectRuleFile[] {
+export function loadProjectRuleFiles(cwd:string,supplied:ProjectRuleFile[],warn:(message:string)=>void=console.warn,readOnlyAgentDir?:string):ProjectRuleFile[] {
+  if (readOnlyAgentDir) {
+    const user=fs.existsSync(readOnlyAgentDir) ? discoverProjectRules(readOnlyAgentDir,false,readOnlyAgentDir) : {files:[],warnings:[]};
+    const project=discoverProjectRules(cwd,true,cwd);
+    [...user.warnings,...project.warnings].forEach(warn);
+    return [...new Map([...user.files,...project.files].map(file=>[file.path,file])).values()];
+  }
   const loaded=discoverProjectRules(cwd),dirs=[...new Set([...projectRuleDirectories(cwd),...projectRuleDirectories(cwd,false)])];loaded.warnings.forEach(warn);
   const owned=(file:string)=>dirs.some(dir=>[...PRIMARY,...ADDITIONAL].some(name=>path.relative(dir,path.resolve(file)).split(path.sep).join("/").toLowerCase()===name.toLowerCase()));
   // Keep SDK user-level resources outside the project's ancestor chain. Inside

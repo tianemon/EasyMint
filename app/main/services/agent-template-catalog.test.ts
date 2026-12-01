@@ -43,11 +43,11 @@ it("rejects a corrupt policy row instead of restoring powers from a previous goo
   const file = path.join(home, "system-prompts-v2.json");
   const data = JSON.parse(fs.readFileSync(file, "utf8"));
   delete data.templates[0].profile;
-  fs.writeFileSync(file, JSON.stringify(data));
+  fs.writeFileSync(file, "\uFEFF" + JSON.stringify(data));
   const catalog = callableTemplates("em");
   expect(catalog.resolve({kind:"template",id:admin.id}).ok).toBe(false);
   expect(prepareTemplate(catalog, "builder").template?.id).toBe("default-builder");
-  expect(JSON.parse(fs.readFileSync(file, "utf8")).templates[0]).not.toHaveProperty("profile");
+  expect(JSON.parse(fs.readFileSync(file, "utf8").trimStart()).templates[0]).not.toHaveProperty("profile");
 });
 
 it("enforces the final tool list and live mode before an admitted command starts", async () => {

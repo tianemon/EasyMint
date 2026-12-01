@@ -1,9 +1,11 @@
-import { existsSync, realpathSync, statSync } from "node:fs";
+import { bindProjectDirectory, sameProjectDirectory } from "./project-directory";
+export { sameProjectDirectory as sameWorkDirectory } from "./project-directory";
+import { existsSync } from "node:fs";
 import path from "node:path";
 import type { MintBotTaskRun } from "../../shared/mintbot";
 import { resolveThinkingLevel, type ThinkingLevelValue } from "../../shared/thinking-levels";
 import { maskSecrets } from "../utils/secret-mask";
-import { emHome, resolveHome } from "../utils/paths";
+import { emHome } from "../utils/paths";
 import { callableTemplates, prepareTemplate } from "./agent-templates";
 import { appEventBus } from "./app-event-bus";
 import { backgroundShellRegistry } from "./background-shell/registry";
@@ -20,15 +22,6 @@ import { releaseCreationOwnership, type ProjectService } from "./project-service
 import { revokeWindowsExecutionOwners } from "./sandbox/windows-execution-manager";
 import { readCache } from "./session-cache";
 import type { Store } from "./store";
-
-type Workspace = NonNullable<MintBotTaskRun["workspace"]>;
-
-function directoryBinding(projectPath: string) {
-  const cwd = realpathSync.native(resolveHome(projectPath));
-  const stat = statSync(cwd, { bigint: true });
-  if (!stat.isDirectory()) throw new Error("目标项目目录不可用。");
-  return { cwd, directoryId: stat.dev + ":" + stat.ino };
-}
 
 function mentionsProject(text: string, term: string) {
   // ASCII project names such as B must not match unrelated words such as build.
@@ -65,15 +58,11 @@ export function bindWorkProject(projects: Pick<ProjectService, "list">, requeste
     throw new Error("请确认用户要求执行的目标项目。");
   }
   if (!project.exists) throw new Error("登记的目标项目目录当前不可用。");
-  return { project, ...directoryBinding(project.path) };
+  return { project, ...bindProjectDirectory(project.path) };
 }
 
 export function workMode(store: Store, sessionId?: string) {
   return normalizePermissionMode(sessionId ? readCache(sessionId)?.permissionMode : store.getSettings().chatPermissionMode);
-}
-
-export function sameWorkDirectory(a: Pick<Workspace, "cwd" | "directoryId">, b: Pick<Workspace, "cwd" | "directoryId">) {
-  return a.cwd === b.cwd && a.directoryId === b.directoryId;
 }
 
 export async function openProjectWorker(opts: {
@@ -92,7 +81,7 @@ export async function openProjectWorker(opts: {
   function checkTarget() {
     signal.throwIfAborted();
     const project = projects.get(task.projectId!);
-    if (!project?.exists || !sameWorkDirectory(target, directoryBinding(project.path))) throw new Error("目标项目目录已变化，请重新确认工作位置。");
+    if (!project?.exists || !sameProjectDirectory(target, bindProjectDirectory(project.path))) throw new Error("目标项目目录已变化，请重新确认工作位置。");
   }
   function checkScope() {
     checkTarget();
@@ -124,14 +113,12 @@ export async function openProjectWorker(opts: {
     let releasedCreation = false;
     const ops = new Map<string, { subject: string; version: number }>();
     const shellVersions = new Map<string, number>();
-    let drained: (() => void) | undefined;
-    const hasShells = () => backgroundShellRegistry.list().some(shell => shell.sessionId === owner);
-    const waitForShells = () => hasShells() ? new Promise<void>(resolve => { drained = resolve; }) : Promise.resolve();
+    const waitForShells = () => backgroundShellRegistry.waitForSession(owner);
     checkTarget();
     const session = await createPiSession({
       cwd: target.cwd, agentDir: path.join(emHome(), "agent"), sessionDir: path.dirname(file), store, model,
       thinkingLevel: resolveThinkingLevel(store.getSettings().chatThinkingLevel ?? "medium", supportedThinkingLevelsOfSpec(model)) as ThinkingLevelValue,
-      workerRole: { caller: "mintbot", role },
+      workerRole: { caller: "mintbot", role, signal },
       mintBotWorker: { manager, inbox: { name: "mintbot-handoff", factory: inbox.extension } },
       systemPrompt: [role.prompt, "在当前绑定的 EasyMint 项目执行用户交办的工作，遵守项目规则和最新要求。用已配置的工具检查现状、动手并核对实际结果。需要测试就运行并注明结果。以任务中的前台命令等待验证结束。交付物、运行回执、权限阻塞和未完成项要说准确；禁止把启动或历史结果当成本次验证。最终答复直接给用户，有待决定事项或只能部分完成时用 report_to_parent。"].filter(Boolean).join("\n\n"),
       extraTools: opts.tools, deliveryMode: "task", getPermissionMode: mode, executionOwner: owner,
@@ -161,7 +148,6 @@ export async function openProjectWorker(opts: {
         shellVersions.delete(shell.id);
         ledger.report(task.runId, basis, (shell.stopped || shell.exitCode !== 0 ? "shell-failed:" : "shell-exit:") + shell.id, !shell.stopped && shell.exitCode !== null ? "command_exit" : "operation",
           maskSecrets(shell.command + "\n" + (shell.stopped ? "已停止" : "退出码 " + (shell.exitCode ?? "未知")) + "\n" + shell.output.slice(-1500)));
-        if (!hasShells()) drained?.();
       },
     });
     session.subscribe(event => {

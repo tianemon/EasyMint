@@ -1,3 +1,4 @@
+import { getPromptDefaults } from "./system-prompt-manager";
 import { setTimeout as delay } from "node:timers/promises";
 import { addressedSession, sessionDirections, wantsExistingResearch, requestsFreshSession, independentResearch, researchCandidates, researchChoices, publicResearchEvidence, type ResearchScope, MintBotAgentPool } from "./mintbot-agent-pool";
 import { createHash, randomUUID } from "node:crypto";
@@ -329,7 +330,7 @@ export function registerMintBot(
     const resourceLoader = new ResourceLoader({
       cwd: directory, agentDir, settingsManager,
       noExtensions: true, noSkills: true, noContextFiles: true, noPromptTemplates: true, noThemes: true,
-      disabledBuiltinExtensions: ["mcp"], systemPrompt,
+      disabledBuiltinExtensions: ["mcp"], appendSystemPrompt: [], systemPrompt,
       extensionFactories: [
         ...(inbox ? [{ name: "mintbot-handoff", factory: inbox.extension }] : []),
         ...(memoryReference ? [{ name: "mintbot-memory", factory: (pi: import("@earendil-works/pi-coding-agent").ExtensionAPI) => {
@@ -427,9 +428,8 @@ export function registerMintBot(
       waking = true;
       launchingContinuations.add(continuation.runId);
       try {
-        const tools = await createWebTools({ cancellableWeb: true });
         const current = latest(continuation.id);
-        if (current?.runId === continuation.runId && current.state === "recorded") startOwnedTask(continuation, tools);
+        if (current?.runId === continuation.runId && current.state === "recorded") startOwnedTask(continuation);
       } catch (error) { ledger.transition({ ...continuation, state: "failed", error: String(error) }); }
       finally { launchingContinuations.delete(continuation.runId); waking = false; scheduleWake(); }
       return;
@@ -474,16 +474,18 @@ export function registerMintBot(
 
   function botRole(kind: "work" | "research", id?: string, prior?: MintBotTaskRun, readOnly?: boolean, disableWeb?: boolean) {
     const templateId = id ?? prior?.preparedRole?.template?.id ?? (kind === "research" ? RESEARCH_TEMPLATE_ID : undefined);
+    const offline = disableWeb || prior?.preparedRole?.disableWeb || (prior?.kind === "research" && ledger.inheritedScope(prior.runId).noWeb);
     return prepareTemplate(callableTemplates("mintbot", kind === "research" ? "materials" : "project"), templateId,
-      { readOnly: readOnly || prior?.preparedRole?.readOnly, disableWeb: disableWeb || prior?.preparedRole?.disableWeb });
+      { readOnly: readOnly || prior?.preparedRole?.readOnly, disableWeb: offline });
   }
 
   function compatibleRole(task: MintBotTaskRun, role: PreparedRole) {
     if (task.preparedRole) return sameTemplateHistory(task.preparedRole, role);
-    return task.kind === "research" ? role.template?.id === RESEARCH_TEMPLATE_ID : role.template === null && !role.readOnly;
+    return task.kind === "research" ? role.template?.id === RESEARCH_TEMPLATE_ID && role.prompt === getPromptDefaults().templates.find(row => row.id === RESEARCH_TEMPLATE_ID)?.prompt
+      : role.template === null && !role.readOnly;
   }
 
-  function startOwnedTask(task: MintBotTaskRun, webTools: ToolDefinition[], handoff?: string) {
+  function startOwnedTask(task: MintBotTaskRun, handoff?: string) {
     const role = task.preparedRole ?? botRole(task.kind === "work" ? "work" : "research");
     if ((task.kind === "research") !== (role.profile === "web-research")) throw new Error("执行快照与任务类型不符。");
     task.preparedRole = role;
@@ -532,6 +534,8 @@ export function registerMintBot(
         if (task.kind === "research" && task.agentId && task.agentId !== task.id && task.revision === 1 &&
             !researchCandidates(ledger.all(), task.researchScope === "public" ? "public" : "project", task.projectId)
               .some(candidate => candidate.runId === task.runId)) throw new Error("排队期间资料会话的可用范围发生变化，请重新选择执行会话。");
+        const webTools = role.disableWeb ? [] : await createWebTools({ cancellableWeb: true, publicSourcesOnly: task.kind === "research" });
+        controller.signal.throwIfAborted();
         const worker = task.kind === "work" ? await openProjectWorker({
           store, projects, task, file: path.join(directory, "work-" + z.uuid().parse(task.agentId) + ".jsonl"),
           inbox, ledger, tools: [report, ...webTools], control: controller,
@@ -599,26 +603,27 @@ export function registerMintBot(
   }
 
   async function reviseResearch(id: string, runId: string, instruction: string, signal?: AbortSignal, requestId?: string, followUp = false, sourceProjectId?: string, restrictions?: { publicOnly?: boolean; disableWeb?: boolean; isolated?: boolean }, receivedDay = memoryDay()) {
-    const tools = await createWebTools({ cancellableWeb: true });
     await reconcile(requireResearch(id, runId));
     const old = requireResearch(id, runId);
     const inherited = ledger.inheritedScope(old.runId);
     const role = botRole("research", undefined, old, undefined, inherited.noWeb || restrictions?.disableWeb);
-    const compatible = compatibleRole(old, role);
+    const isolated = !!restrictions?.isolated || (old.projectId !== sourceProjectId && (old.researchScope !== "public" || !restrictions?.publicOnly));
+    const compatible = !isolated && compatibleRole(old, role);
     signal?.throwIfAborted();
     if (followUp && old.state !== "result") throw new Error("调查完成后可以在同一任务中追问；执行中可调整任务。");
     if (["queued", "recorded", "running"].includes(old.state)) stopResearch(old);
     const next = {
       id, runId: randomUUID(), revision: old.revision + 1, kind: "research" as const,
-      preparedRole: role, agentId: compatible ? old.agentId : randomUUID(), projectId: old.projectId, projectName: old.projectName,
+      preparedRole: role, agentId: compatible || !old.agentId ? old.agentId : randomUUID(), projectId: isolated ? sourceProjectId : old.projectId, projectName: isolated ? undefined : old.projectName,
       researchScope: restrictions?.isolated ? "isolated" as const : restrictions?.publicOnly && old.researchScope === "public" ? "public" as const
         : old.researchScope === "isolated" || old.projectId !== sourceProjectId ? "isolated" as const : "project" as const,
-      title: old.title, instruction: followUp ? inherited.instruction ?? old.instruction : instruction,
-      receivedDay: followUp ? inherited.day : receivedDay, state: "recorded" as const, requestId, noWeb: inherited.noWeb || restrictions?.disableWeb,
-      ...(followUp ? { followUp: instruction, followUpDay: receivedDay } : {}),
+      title: old.title, instruction: followUp && !isolated ? inherited.instruction ?? old.instruction : instruction,
+      receivedDay: followUp && !isolated ? inherited.day : receivedDay, state: "recorded" as const, requestId, noWeb: inherited.noWeb || restrictions?.disableWeb,
+      ...(followUp && !isolated ? { followUp: instruction, followUpDay: receivedDay } : {}),
       ...(compatible && !old.agentId && old.state === "result" && existsSync(researchFile(old.runId)) ? { parentRunId: old.runId } : {}),
     };
-    startOwnedTask(next, tools, next.agentId || next.parentRunId ? undefined : JSON.stringify({ instruction: old.instruction, result: old.result?.slice(0, 12000), state: old.state }));
+    const needsHandoff = !isolated && (!compatible || (!next.agentId && !next.parentRunId));
+    startOwnedTask(next, needsHandoff ? JSON.stringify({ instruction: old.instruction, result: old.result?.slice(0, 12000), state: old.state }) : undefined);
     return taskLabel(next);
   }
 
@@ -763,7 +768,8 @@ export function registerMintBot(
           if (ownedTask(record)) readScopes.set(record.runId, record.scopeVersion ?? 1);
           const offset = input.resultOffset ?? 0;
           const end = offset + 14000;
-          return toolResult({ ...taskLabel(record), notices, nextNoticeOffset: delivered.length > noticeOffset + 20 ? noticeOffset + 20 : undefined, instruction: record.effectiveInstruction ?? record.instruction, receivedDay: record.effectiveDay ?? record.receivedDay, condition: record.condition, muted: !!record.muted, error: record.error, scopeVersion: record.scopeVersion, inbox: record.inbox,
+          return toolResult({ ...taskLabel(record), notices, nextNoticeOffset: delivered.length > noticeOffset + 20 ? noticeOffset + 20 : undefined, executionRole: record.executionRole, executionMode: record.executionMode, executionTools: record.executionTools,
+            instruction: record.effectiveInstruction ?? record.instruction, receivedDay: record.effectiveDay ?? record.receivedDay, condition: record.condition, muted: !!record.muted, error: record.error, scopeVersion: record.scopeVersion, inbox: record.inbox,
             reports: record.reports?.filter(r => r.version !== record.scopeVersion || (r.kind !== "final" && r.kind !== "incomplete")).slice(-12).map(r => ({ ...r, text: r.text.slice(0, 2000) })), result: record.result?.slice(offset, end),
             nextResultOffset: (record.result?.length ?? 0) > end ? end : undefined });
         },
@@ -906,7 +912,7 @@ export function registerMintBot(
           projectId: project.id, projectName: project.name, requiresCommand: projectNeedsCommand(text) || projectNeedsCommand(input.instruction),
           workspace: { cwd, directoryId, permissionSessionId, permissionMode },
           state: "recorded", title: input.title, instruction: input.instruction, requestId, receivedDay: userDay, muted: input.quietQuote ? true : undefined };
-        startOwnedTask(task, webTools);
+        startOwnedTask(task);
         dispatched.set(key, task);
         return acceptTask(task, callId, input.replyOnAccept);
       },
@@ -959,7 +965,7 @@ export function registerMintBot(
         const id = randomUUID();
         const task: MintBotTaskRun = { id, runId: id, preparedRole: role, agentId: prior?.agentId ?? id, projectId: researchProject, researchScope: crossProjectHistory ? "isolated" : scope,
           revision: 1, requestId, title, instruction, receivedDay: userDay, muted: input.quietQuote ? true : undefined, kind: "research", state: "recorded" };
-        startOwnedTask(task, webTools);
+        startOwnedTask(task);
         dispatched.set(key, task);
         return acceptTask(task, callId, input.replyOnAccept);
       },
@@ -993,7 +999,7 @@ export function registerMintBot(
             nextAction: task.kind === "work" ? "本轮已结束，只有用户明确要求续做时才用 dispatch_project_work 和原 reuseTaskId 启动新一轮。" : "本次追加尚未执行。用户若在追问或要求原调查再核对，立即调用 dispatch_research，传 reuseTaskId、这次的任务说明和资料范围。只问已有结果时可以读取原答复。",
             reuseTaskId: task.id });
         }
-        if (task.kind === "work" && input.disableWeb) {
+        if (task.kind === "work" && input.disableWeb && task.preparedRole?.profile !== "project-read" && !task.preparedRole?.readOnly && task.workspace?.permissionMode !== "readonly") {
           stopResearch(task);
           return toolResult({ status: "stopping", instruction: "已要求停止原执行。通用命令不能保证离线，后续可使用禁网的只读调查。请核对已执行的操作。" });
         }

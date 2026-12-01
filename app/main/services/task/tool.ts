@@ -9,6 +9,7 @@ import type {MemorySessionContext} from "../memory/service";
 import type { ToolDefinition } from "../pi-sdk";
 import { getDefineToolFn } from "../pi-sdk";
 import { Store } from "../store";
+import { bindProjectDirectory } from "../project-directory";
 import { callableTemplates, prepareTemplate } from "../agent-templates";
 import { runSubagents } from "./executor";
 import { createDelegation, resolveParentSessionId, getRunningSummary, setTaskStatus } from "./registry";
@@ -31,6 +32,7 @@ export interface TaskToolContext {
   /** 懒取主会话当前模型——子 Agent 模型的**唯一来源**（委派方不再能指定模型） */
   getParentModel?: () => { model?: string; provider?: string } | undefined;
   getParentPermissionMode?: () => string | undefined;
+  createWorkerPermission?: import("./executor").DelegationRuntime["createWorkerPermission"];
   /** 主会话权限回调（子 Agent 跟随主会话权限模式 standard/full + 绝对禁区） */
   canUseTool?: import("../pi-session").PiSessionOptions["canUseTool"];
   /** 委派完成回调：结果注入主会话（agent-service 提供） */
@@ -209,6 +211,7 @@ export async function createTaskTool(ctx: TaskToolContext): Promise<ToolDefiniti
       for (const task of tasks) {
         try {
           task.preparedRole = prepareTemplate(catalog, task.agent, { readOnly, disableWeb: params.disableWeb === true });
+          if (task.preparedRole.profile !== "web-research") task.directory = bindProjectDirectory(ctx.cwd);
         } catch (error) {
           task.templateError = error instanceof Error ? error.message : String(error);
         }
@@ -311,7 +314,7 @@ export async function createTaskTool(ctx: TaskToolContext): Promise<ToolDefiniti
         parentThinkingLevel: ctx.getParentThinkingLevel?.(),
         parentModel: parentModel?.model,
         parentProvider: parentModel?.provider,
-        parentPermissionMode: ctx.getParentPermissionMode?.(), getPermissionMode: ctx.getParentPermissionMode,
+        parentPermissionMode: ctx.getParentPermissionMode?.(), createWorkerPermission: ctx.createWorkerPermission, getPermissionMode: ctx.getParentPermissionMode,
         canUseTool: ctx.canUseTool,
         captureKnowledge:ctx.captureKnowledge?context=>ctx.captureKnowledge!(context,_toolCallId):undefined,
         createKnowledgeTools:ctx.createKnowledgeTools?getContext=>ctx.createKnowledgeTools!(getContext,_toolCallId):undefined,

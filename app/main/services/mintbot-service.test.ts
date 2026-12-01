@@ -877,3 +877,26 @@ it("dispatches a user-managed materials role by ID, pins its journal, and reject
   await vi.waitFor(()=>expect(attempts[1]).toContain("不可用"));
   expect(records()).toHaveLength(1);
 });
+
+it("carries a runtime offline restriction into an explicit reuseTaskId follow-up", async () => {
+  const { MintBotHandoff }=await import("./mintbot-handoff");
+  const { prepareTemplate, callableTemplates }=await import("./agent-templates");
+  const ledger=new MintBotHandoff(taskFile(),()=>{}), id=randomUUID();
+  const role=prepareTemplate(callableTemplates("mintbot","materials"),"builtin:web-research");
+  ledger.record({id,runId:id,agentId:id,revision:1,kind:"research",title:"release",instruction:"v1",state:"running",researchScope:"public",preparedRole:role});
+  ledger.append(id,1,"amend","只用给定材料","scope",true,undefined,1);
+  ledger.report(id,2,"terminal","final","first");ledger.transition({runId:id,state:"result",result:"first"},2);
+  let childTools:string[]|undefined;
+  fixture.create.mockImplementation(async ({customTools}:{customTools:ToolDefinition[]})=>{
+    const dispatch=customTools.find(t=>t.name==="dispatch_research");
+    const messages:unknown[]=[];
+    return {session:{messages,setActiveToolsByName:vi.fn(),prompt:async()=>{
+      if(dispatch)await dispatch.execute("follow",{title:"release",instruction:"再核对已有材料",reuseTaskId:id,contextScope:"public"},undefined,undefined,{} as never);
+      else childTools=customTools.map(t=>t.name);
+      messages.push({role:"assistant",stopReason:"stop",content:"result"});
+    }}};
+  });
+  await call("send",{text:"接着核对刚才的资料"});await vi.waitFor(()=>expect(childTools).toEqual(["report_to_parent"]));
+  const next=ledger.all().find(row=>row.id!==id)!;
+  expect(next.agentId).toBe(id);expect(ledger.scope(next.runId).web).toBe(false);
+});

@@ -82,6 +82,7 @@ export interface AgentProgress {
 /** 任务项 */
 export interface TaskItem {
   preparedRole?: PreparedRole;
+  directory?: import("../project-directory").ProjectDirectory;
   templateError?: string;
   name?: string;
   agent?: string;

@@ -1,3 +1,4 @@
+import { withSessionCreationLock } from "./services/session-permission-gate";
 import { fileURLToPath } from "node:url";
 import { registerMemoryIpc } from "./services/memory/ipc";
 import { FORM_ASSIST_KINDS } from "../shared/form-assist";
@@ -529,10 +530,10 @@ export function registerIpcHandlers({ mainWindow, projectService, fileService, a
   const roleRevision = z.string().min(1, "请重新打开模板以获取当前修订");
   ipcMain.handle("agent-template:list", event => templateSettings(event).list());
   ipcMain.handle("agent-template:get", (event, {id}) => templateSettings(event).get(z.string().parse(id)));
-  ipcMain.handle("agent-template:create", (event, {input}) => templateSettings(event).create(input));
-  ipcMain.handle("agent-template:update", (event, {id, input, revision}) => templateSettings(event).update(z.string().parse(id), input, roleRevision.parse(revision)));
-  ipcMain.handle("agent-template:delete", (event, {id, revision}) => templateSettings(event).remove(z.string().parse(id), roleRevision.parse(revision)));
-  ipcMain.handle("agent-template:restore", (event, {id, revision}) => templateSettings(event).restorePrompt(z.string().parse(id), roleRevision.parse(revision)));
+  ipcMain.handle("agent-template:create", (event, {input}) => withSessionCreationLock(async () => templateSettings(event).create(input)));
+  ipcMain.handle("agent-template:update", (event, {id, input, revision}) => withSessionCreationLock(async () => templateSettings(event).update(z.string().parse(id), input, roleRevision.parse(revision))));
+  ipcMain.handle("agent-template:delete", (event, {id, revision}) => withSessionCreationLock(async () => templateSettings(event).remove(z.string().parse(id), roleRevision.parse(revision))));
+  ipcMain.handle("agent-template:restore", (event, {id, revision}) => withSessionCreationLock(async () => templateSettings(event).restorePrompt(z.string().parse(id), roleRevision.parse(revision))));
   ipcMain.handle("conversation:config", () => getConversationConfig());
   ipcMain.handle("conversation:modes", (_e, { sessionId, legacyDesigner, created }) => {
     const saved = readCache(sessionId)?.collaborationModeIds;

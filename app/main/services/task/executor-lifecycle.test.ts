@@ -125,3 +125,54 @@ describe("subagent lifecycle integration", () => {
     expect(mocks.dispose).toHaveBeenCalledTimes(1);
   });
 });
+
+it("reports a queued user stop as aborted and keeps an unrelated subtask's completion", async () => {
+  const {abortTask}=await import("./registry");
+  const record=createDelegation("parent",[{task:"first",readOnly:true},{task:"cancel me",readOnly:true}]);
+  let release!:()=>void;
+  const prompt=vi.fn(()=>new Promise<void>(r=>{release=r;}));
+  mocks.create.mockResolvedValueOnce({sessionId:"one",subscribe:()=>()=>{},abort:async()=>{},prompt});
+  const onProgress=vi.fn();
+  const work=runSubagents(record,{cwd:"/fixture",agentDir:"/fixture",store:{} as Store,concurrency:1,onProgress});
+  await vi.waitFor(()=>expect(prompt).toHaveBeenCalledOnce());
+  abortTask(record.delegationId,1);release();await work;
+  expect(record.result?.results[1]).toMatchObject({aborted:true});
+  expect(onProgress.mock.calls.filter(([ev])=>ev.index===1).at(-1)?.[0].status).toBe("aborted");
+  expect(mocks.create).toHaveBeenCalledOnce();
+});
+
+it("revoking one structured role in preparation settles that item without cancelling a sibling", async () => {
+  const {getActiveModel}=await import("../pi-init");
+  const {callableTemplates,prepareTemplate,templateAdmin}=await import("../agent-templates");
+  const cwd=fs.mkdtempSync(path.join(os.tmpdir(),"em-role-withdraw-"));vi.stubEnv("EASYMINT_HOME",cwd);
+  let allowModel!:(v:Awaited<ReturnType<typeof getActiveModel>>)=>void, finish!:()=>void;
+  try {
+    const model=await getActiveModel({} as Store);
+    vi.spyOn(await import("../pi-init"),"getActiveModel").mockImplementationOnce(()=>new Promise(r=>{allowModel=r;})).mockResolvedValue(model);
+    const role=prepareTemplate(callableTemplates("em"),"builder",{readOnly:true});
+    const abort=vi.fn(async()=>{finish();}), prompt=vi.fn(()=>new Promise<void>(r=>{finish=r;}));
+    mocks.create.mockResolvedValueOnce({sessionId:"sibling",subscribe:()=>()=>{},abort,prompt});
+    const record=createDelegation("parent",[{task:"withdraw",preparedRole:role,outputSchema:{},readOnly:true},{task:"finish",readOnly:true}]);
+    const done=runSubagents(record,{cwd,agentDir:cwd,store:{} as Store,concurrency:2});
+    await vi.waitFor(()=>expect(prompt).toHaveBeenCalledOnce());
+    templateAdmin.update("default-builder",{enabled:false},role.template!.revision);
+    allowModel(model); await new Promise(r=>setImmediate(r));
+    expect(abort).not.toHaveBeenCalled();finish();await done;
+    expect(record.result?.results).toHaveLength(2);
+    expect(record.result?.results[0]?.aborted).toBe(true);
+  } finally {fs.rmSync(cwd,{recursive:true,force:true});}
+});
+
+it("pins the execution permission ceiling while allowing later tightening", async () => {
+  let live="full";
+  const prompt=vi.fn(async()=>{});
+  mocks.create.mockResolvedValueOnce({sessionId:"bounded",subscribe:()=>()=>{},abort:async()=>{},prompt});
+  const policy=vi.fn(()=>async()=>({behavior:"allow" as const}));
+  const record=createDelegation("parent",[{task:"verify"}]);
+  await runSubagents(record,{cwd:"/fixture",agentDir:"/fixture",store:{} as Store,parentPermissionMode:"standard",getPermissionMode:()=>live,createWorkerPermission:policy});
+  const options=mocks.create.mock.lastCall?.[0];
+  expect(options.getPermissionMode()).toBe("standard");
+  options.workerRole.createPermission("bounded");
+  expect(policy.mock.lastCall).toEqual(["bounded",expect.any(Function)]);
+  live="readonly";expect(options.getPermissionMode()).toBe("readonly");
+});

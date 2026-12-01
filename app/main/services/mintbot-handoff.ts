@@ -223,7 +223,15 @@ export class MintBotHandoff {
 
   record(run: MintBotTaskRun & { noWeb?: boolean }) {
     const rows = this.rows();
-    if (rows.some(r => r.runId === run.runId)) return;
+    const existing = rows.find(r => r.runId === run.runId);
+    if (existing) {
+      // A pre-catalog pending continuation first acquires a host role when it is claimed.
+      if (run.preparedRole && !existing.preparedRole && existing.state === "recorded" && existing.id === run.id && existing.kind === run.kind) {
+        existing.preparedRole = run.preparedRole;
+        this.commit(rows);
+      }
+      return;
+    }
     const previous = run.revision > 1 ? rows.find(r => r.id === run.id && r.revision === run.revision - 1) : undefined;
     this.persistRun({ ...taskSummary(run), requestId: run.requestId, parentRunId: run.parentRunId,
       followUp: run.followUp, receivedDay: run.receivedDay, followUpDay: run.followUpDay, noWeb: run.noWeb, muted: run.muted ?? previous?.muted, workspace: run.workspace, preparedRole: run.preparedRole, requiresCommand: run.requiresCommand, deliveries: ownedTask(run) ? [] : undefined });
