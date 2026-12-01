@@ -221,11 +221,11 @@ export async function webSearch(args: { query: string; max_results?: number }, s
       signal: signal ? AbortSignal.any([signal, AbortSignal.timeout(15000)]) : AbortSignal.timeout(15000),
     });
     if (!resp.ok) return `搜索失败 (${resp.status})`;
-    const data = await resp.json() as { results?: Array<{ title?: string; url?: string; snippet?: string }> };
+    const data = await resp.json() as { results?: Array<{ title?: string; url?: string; content?: string; snippet?: string }> };
     const results = data.results || [];
     if (results.length === 0) return `[Web Search: ${args.query}]\n没有匹配结果。换个关键词试试。`;
     const lines = results.map((r, i) =>
-      `${i + 1}. ${r.title || "(无标题)"} — ${r.url}\n   ${r.snippet || ""}`.trim()
+      `${i + 1}. ${r.title || "(无标题)"} — ${r.url}\n   ${r.content || r.snippet || ""}`.trim()
     );
     return `[Web Search: ${args.query}]（${results.length} 条）\n${lines.join("\n\n")}`;
   } catch (e) { return `搜索请求失败：${(e as Error).message}。请稍后重试。`; }
