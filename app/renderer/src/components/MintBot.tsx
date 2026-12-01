@@ -37,7 +37,8 @@ export function MintBotLauncher({ sessionId }: { sessionId?: string }): JSX.Elem
     let revision=0;
     const refresh = () => {
       const token=++revision;
-      void Promise.all([api.availability(),api.profile()]).then(([state,profile])=>{
+      void api.availability().then(async state => {
+        const profile = state.enabled ? await api.profile() : undefined;
         if (token !== revision) return;
         if (!state.enabled) {
           if (launcher.current && document.activeElement === launcher.current) {

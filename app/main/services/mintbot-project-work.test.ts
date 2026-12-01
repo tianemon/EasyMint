@@ -136,6 +136,20 @@ it("keeps an absent session cache at standard and revokes an active worker on a 
   } finally { await channel.close(); }
 });
 
+it("applies a new global read-only setting to an active project worker without a selected session", async () => {
+  const {channel, use} = await worker();
+  try {
+    const approved = await use("bash",{command:"echo receipt"});
+    expect(approved.behavior).toBe("allow");
+    getSettings.mockReturnValue({chatPermissionMode:"readonly"});
+    if (approved.behavior === "allow") expect(() => approved.assertExecutionCanStart!()).toThrow("收紧");
+    expect(await use("write",{path:"blocked.txt"})).toMatchObject({behavior:"deny"});
+    expect(await use("report_to_parent",{})).toMatchObject({behavior:"allow"});
+    getSettings.mockReturnValue({chatPermissionMode:"full"});
+    expect(channel.mode()).toBe("standard");
+  } finally {await channel.close();}
+});
+
 it("binds named verifications to distinct real commands and checks a nonzero expectation", () => {
   const wording = "先运行单元测试，再运行负例，预期退出码为 4。";
   expect(planProjectVerification(wording, [

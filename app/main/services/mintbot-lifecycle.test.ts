@@ -39,6 +39,16 @@ function mount(pause=vi.fn(async(_retire:boolean)=>{}),read?:()=>Promise<string>
   return {hosts,pause,resume};
 }
 
+it("keeps ordinary EM startup available when the stored Bot generation cannot be trusted", async () => {
+  const file=path.join(base,"control.json");
+  fs.writeFileSync(file,'{"enabled":false,');
+  vi.spyOn(console,"error").mockImplementation(()=>{});
+  const {hosts}=mount();
+  expect(hosts).toEqual([]);
+  await expect(availability()).rejects.toThrow("control.json");
+  expect(fs.readFileSync(file,"utf8")).toBe('{"enabled":false,');
+});
+
 it("freezes the old generation before clearing, then re-enables the new generation and preserves preferences",async()=>{
   const cleared=gate(),started=gate();
   const oldFile=path.join(base,"conversation.jsonl"),profile=path.join(base,"profile.json");

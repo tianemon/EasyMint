@@ -36,7 +36,15 @@ function settingsWindow(event:Electron.IpcMainInvokeEvent,botWindows:WeakSet<Ele
 
 /** Each generation captures its own journals and callbacks; a retired worker cannot target a new chat. */
 export function registerBotHost(base:string,create:(host:BotHost)=>Runtime) {
-  let state=botConfiguration(base),cycle=0,changing=false;
+  let state: BotConfiguration;
+  try { state = botConfiguration(base); }
+  catch (error) {
+    // A damaged optional Bot configuration must never activate a retired chat or abort EM startup.
+    console.error("[mintbot] 无法读取 control.json，保留原始记录",error);
+    ipcMain.handle("mintbot:availability",() => {throw new Error("MintBot 无法读取本机启用状态。请核对 mintbot/control.json 后重启 EasyMint。");});
+    return;
+  }
+  let cycle=0,changing=false;
   let routes=new Map<string,Handler>();
   const registered=new Set<string>(),waiting=new Set<()=>void>(),botWindows=new WeakSet<Electron.WebContents>();
   const save=(next:BotConfiguration)=>{atomicWrite(path.join(base,"control.json"),JSON.stringify(next));state=next;};

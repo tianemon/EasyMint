@@ -166,6 +166,12 @@ export function workMode(store: Store, sessionId?: string) {
   return normalizePermissionMode(sessionId ? readCache(sessionId)?.permissionMode : store.getSettings().chatPermissionMode);
 }
 
+/** The launch grant is the ceiling. A live session or global restriction applies before the next tool. */
+export function effectiveWorkMode(store: Store, target: NonNullable<MintBotTaskRun["workspace"]>) {
+  const current = workMode(store, target.permissionSessionId);
+  return isPermissionModeTightening(target.permissionMode, current) ? current : target.permissionMode;
+}
+
 function verificationCommand(command: string): "test" | "build" | "check" | undefined {
   let args: string[];
   try {
@@ -232,9 +238,7 @@ export async function openProjectWorker(opts: {
   const signal = control.signal;
   const mode = () => {
     if (role.readOnly || role.profile === "project-read" || !ledger.scope(task.runId).web) return "readonly";
-    if (!target.permissionSessionId) return target.permissionMode;
-    const current = workMode(store, target.permissionSessionId);
-    return isPermissionModeTightening(target.permissionMode, current) ? current : target.permissionMode;
+    return effectiveWorkMode(store, target);
   };
   function checkTarget() {
     opts.checkActive?.();

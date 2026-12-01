@@ -18,7 +18,6 @@ import { assertBundledRole, legacyResearchRole, legacyWebRole, callableTemplates
 import { materialTools, reportLocation, checkedFile, sameDeliveredFile, noteExtensions } from "./agent-materials";
 import { createBotFileTool, explicitlyNamesFile, requestsDocument, saveDelivery } from "./mintbot-files";
 import { bindProjectDirectory, type ProjectDirectory } from "./project-directory";
-import {isPermissionModeTightening} from "./permission/execution-context";
 import { canonicalPolicyPath, isWithin } from "./permission/access-policy";
 import { workerLoadout } from "./tool-registry";
 import { broadcast } from "./ipc-broadcast";
@@ -30,7 +29,7 @@ import { deliveredContext, limitDeliveryProjection, taskReadScope } from "./mint
 import { MintBotTimeline, acceptanceMessage } from "./mintbot-timeline";
 import { authorizesTaskAmendment, isDirectTaskQuote, permitsProjectExecution, requestsContinuation } from "./mintbot-tasks";
 import { MintBotInputs, type AcceptedInput } from "./mintbot-inputs";
-import { bindWorkProject, openProjectWorker, planProjectVerification, refersToProjectFiles, refersToProjectWrite, refersToPreviousWork, sameWorkDirectory, workMode } from "./mintbot-project-work";
+import { bindWorkProject, effectiveWorkMode, openProjectWorker, planProjectVerification, refersToProjectFiles, refersToProjectWrite, refersToPreviousWork, sameWorkDirectory, workMode } from "./mintbot-project-work";
 import { attachProjectTurn, ownedConversation, trackedConversation, projectOutcome, type ProjectTurnControl } from "./mintbot-task-chat";
 import { ResearchInbox } from "./mintbot-inbox";
 import { dateBoundInstruction, latestTaskRuns, messageText, unquotedUserText, finalDeliveryOnly, promptWithStop, terminalReply } from "./mintbot-tasks";
@@ -611,9 +610,7 @@ function createBotRuntime(host:BotHost, store:Store, coordinator:SessionCoordina
     const inherited = ledger.inheritedScope(task.runId);
     const preparedRole = task.preparedRole ?? botRole(task.kind === "work" ? "work" : "research", undefined, task);
     const sameCheck = /^(?:请)?(?:按(?:原来|原有|之前|上次)(?:的)?(?:标准|要求|验证)|重跑同一|再跑一遍原|repeat (?:the )?same)/iu.test(unquotedUserText(text).trim());
-    const currentMode=workMode(store,task.workspace?.permissionSessionId);
-    const workspace=task.workspace && {...task.workspace,
-      permissionMode:isPermissionModeTightening(task.workspace.permissionMode,currentMode) ? currentMode : task.workspace.permissionMode};
+    const workspace = task.workspace && {...task.workspace, permissionMode:effectiveWorkMode(store,task.workspace)};
     const next: MintBotTaskRun = {
       id:task.id, runId:randomUUID(), revision:task.revision+1, requestId, agentId:task.agentId ?? randomUUID(),
       kind:task.kind, state:"recorded", title:task.title, projectId:task.projectId, projectName:task.projectName,
@@ -1102,8 +1099,7 @@ function createBotRuntime(host:BotHost, store:Store, coordinator:SessionCoordina
           reuseTaskId: task.id });
       }
       authorize();
-      const mode = projectModes.get(task.runId)?.() ?? (task.workspace?.permissionSessionId
-        ? workMode(store, task.workspace.permissionSessionId) : task.workspace?.permissionMode);
+      const mode = projectModes.get(task.runId)?.() ?? (task.workspace && effectiveWorkMode(store,task.workspace));
       if (task.kind === "work" && input.disableWeb && task.preparedRole?.profile !== "project-read" && !task.preparedRole?.readOnly && task.workspace?.permissionMode !== "readonly" && mode !== "readonly") {
         stopResearch(task);
         return toolResult({ status: "stopping", instruction: "已要求停止原执行。通用命令不能保证离线，后续可使用禁网的只读调查。请核对已执行的操作。" });
