@@ -5,7 +5,7 @@ import { afterEach, expect, it, vi } from "vitest";
 import { createAgentSession, DefaultResourceLoader, estimateTokens, ModelRuntime, SessionManager, SettingsManager,
   type AgentSession, type CreateAgentSessionOptions, type InlineExtension } from "@earendil-works/pi-coding-agent";
 import { fauxAssistantMessage, fauxProvider, fauxToolCall } from "@earendil-works/pi-ai/providers/faux";
-import { acceptMintBotCut, compactionTailTokens, foregroundCompaction, finishedRounds, installMintBotRequestPolicy, mintBotCompaction,
+import { acceptMintBotCut, compactionTailTokens, foregroundCompaction, finishedRounds, installMintBotRequestPolicy, mintBotCompaction, projectionMeasure,
   MintBotIdle } from "./mintbot-compaction";
 
 const directories: string[] = [];
@@ -116,12 +116,16 @@ it("checks the idle delay, exact 75% threshold and complete-round threshold befo
   expect(finishedRounds(f.manager.getBranch(),f.manager.buildSessionProjection())).toBe(0);
 });
 
-it("keeps the latest 20 completed rounds and leaves original history readable after actual compaction", async () => {
-  const f = await fixture();
-  f.fill(50);
-  f.fill(2,true);
-  f.fill(5);
-  f.sample(9200);
+it("measures a 128k conversation without a stored usage sample and preserves the latest 20 complete rounds", async () => {
+  const capacity = 128_000;
+  const f = await fixture(capacity);
+  f.fill(50,false,520);
+  f.fill(2,true,520);
+  f.fill(5,false,520);
+  const measure=await projectionMeasure(estimateTokens);
+  const before=measure(f.manager.buildSessionProjection().messages);
+  expect(before).toBeGreaterThanOrEqual(capacity * 0.75);
+  expect(before).toBeLessThan(capacity);
   f.faux.setResponses([fauxAssistantMessage("只压早期已收口的事实")]);
   const free = gate();
   const idle = new MintBotIdle(() => true, signal => f.create(signal,true), release, free.open);
@@ -130,6 +134,8 @@ it("keeps the latest 20 completed rounds and leaves original history readable af
   await vi.advanceTimersByTimeAsync(180_000);
   await free.ready;
   const projection = f.manager.buildSessionProjection().messages;
+  expect(f.faux.state.callCount).toBe(1);
+  expect(measure(projection)).toBeLessThan(capacity * 0.75);
   expect(projection.filter(message => message.role === "user")).toHaveLength(22);
   expect(JSON.stringify(projection)).toContain("question r36 ");
   expect(JSON.stringify(projection)).not.toContain("question r35 ");
