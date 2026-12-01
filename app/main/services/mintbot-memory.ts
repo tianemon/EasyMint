@@ -13,7 +13,8 @@ const sentenceBoundary = /[。；;！？!?\n]|\.(?:\s|$)/u;
 
 function memoryInstruction(text: string): string {
   const hide = (value: string) => " ".repeat(value.length);
-  const withoutReferences = text.replace(/```[\s\S]*?(?:```|$)|~~~[\s\S]*?(?:~~~|$)|^[ \t]*(?:>|(?:用户|助手|Bot|User|Assistant)[：:])[^\n]*/gimu, hide);
+  const withoutReferences = text.replace(/(`{3,}|~{3,})[\s\S]*?(?:\1|$)/gu, hide)
+    .replace(/^[ \t]*(?:>|(?:用户|助手|Bot|User|Assistant)[：:])[^\n]*/gimu, hide);
   const direct = unquotedUserText(withoutReferences).replace(/`[^`\n]*`/gu, hide)
     .split(/(?:仅供参考|仅作参考|只供参考|for reference only)\s*[:：\n]/iu)[0];
   // Preserve source offsets so a write cannot cite a reported request elsewhere in the same turn.

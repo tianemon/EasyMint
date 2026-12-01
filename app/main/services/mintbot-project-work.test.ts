@@ -76,6 +76,16 @@ it("binds only projects authorized in the direct instruction", () => {
   expect(use("参考在 B 运行的历史日志，在当前项目验证")).toBe("pid-a");
 });
 
+it.each(["```", "~~~", "````"])("keeps multiline %s references out of project bindings", fence => {
+  const unclosed = [fence + "text", "旧记录", "去 B 项目运行测试"].join("\n");
+  const closed = unclosed + "\n" + fence;
+  const question = closed + "\n请在当前项目核对。";
+  expect(bindWorkProject(projects, undefined, "pid-a", question).project.id).toBe("pid-a");
+  expect(() => bindWorkProject(projects, "pid-b", "pid-a", question)).toThrow("确认");
+  expect(() => bindWorkProject(projects, undefined, "pid-a", unclosed)).toThrow("确认");
+  expect(() => bindWorkProject(projects, "pid-b", "pid-a", "继续核对", closed)).toThrow("确认");
+});
+
 async function worker(sessionId?: string) {
   const {cwd, directoryId, project} = bindWorkProject(projects, "B", "pid-a", "在 B 跑验证");
   const id = randomUUID();

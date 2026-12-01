@@ -41,7 +41,8 @@ export const refersToPreviousWork = (question: string) => /再跑|再验|再测|
 
 function projectInstruction(text: string, names: ReadonlySet<string>) {
   const hide = (value: string) => " ".repeat(value.length);
-  const prose = text.replace(/```[\s\S]*?(?:```|$)|~~~[\s\S]*?(?:~~~|$)|^[ \t]*(?:>|(?:用户|助手|Bot|User|Assistant)[：:])[^\n]*/gimu, hide);
+  const prose = text.replace(/(`{3,}|~{3,})[\s\S]*?(?:\1|$)/gu, hide)
+    .replace(/^[ \t]*(?:>|(?:用户|助手|Bot|User|Assistant)[：:])[^\n]*/gimu, hide);
   const unquoted = (value: string) => unquotedUserText(value).replace(/`[^`\n]*`/gu, hide);
   const direct = unquoted(prose);
   const reference = direct.search(/(?:仅供参考|仅作参考|只供参考|for reference only)\s*[:：\n]/iu);
