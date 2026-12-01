@@ -6,7 +6,7 @@ import { resolveThinkingLevel } from "@shared/thinking-levels";
 import { thinkingLevelLabel } from "../lib/thinking-options";
 import { appText, uiText, useUiLocale } from "../lib/i18n";
 import { Select } from "./Select";
-import { ChatInputCard, ChatTextarea } from "./ChatInputCard";
+import { ChatInputCard, ChatSendButton, ChatTextarea } from "./ChatInputCard";
 import { TextBlockView } from "./ChatBlocks";
 import { CopyBubbleBtn } from "./ChatBubbleActions";
 import { UserMessageText } from "./UserMessageText";
@@ -233,13 +233,18 @@ const ChatLine = memo(function ChatLine({ role, text, attachments, issue, files,
     </div>
   );
   return <div className="mintbot-reply">
-    <Avatar profile={profile} size={28} live={false} />
-    <div className="mintbot-reply-bubble msg-bubble-agent">
-      <div className="mintbot-reply-body msg-conclusion" ref={replyBody}>
-        <TextBlockView block={{ kind: "text", text }} />
+    <div className="msg-assistant-identity mintbot-reply-identity">
+      <Avatar profile={profile} size={28} live={false} />
+      <span>{profile?.name ?? "MintBot"}</span>
+    </div>
+    <div className="mintbot-reply-row">
+      <div className="mintbot-reply-bubble msg-bubble-agent">
+        <div className="mintbot-reply-body msg-conclusion" ref={replyBody}>
+          <TextBlockView block={{ kind: "text", text }} />
+        </div>
+        {deliveries}
+        {error && <p role="alert">{error}</p>}
       </div>
-      {deliveries}
-      {error && <p role="alert">{error}</p>}
       {text && <div className="mintbot-reply-actions"><CopyBubbleBtn text={copyText} /></div>}
     </div>
   </div>;
@@ -250,6 +255,7 @@ export function MintBotWindow(): JSX.Element {
   const api = window.electronAPI.mintBot;
   const [view, setView] = useState<MintBotView>();
   const [input, setInput] = useState("");
+  const textarea = useRef<HTMLTextAreaElement>(null);
   const lastActivity = useRef(0);
   function noteActivity(){
     if(Date.now()-lastActivity.current<1000)return;
@@ -290,6 +296,7 @@ export function MintBotWindow(): JSX.Element {
     }).catch(console.error);
   },[api,generation,panel,replyCount]);
   const busy = sending || !!view?.busy;
+  const canSend = view !== undefined && !sending && !picking && (input.trim().length > 0 || files.length > 0);
   const target = view?.target;
   useEffect(() => {
     let revision = 0;
@@ -326,7 +333,7 @@ export function MintBotWindow(): JSX.Element {
   }, [markVisibleReplies]);
 
   async function send(): Promise<void> {
-    if ((!input.trim() && !files.length) || sending || picking || sendLock.current || !view) return;
+    if (!canSend || sendLock.current) return;
     sendLock.current = true;
     const text = input.trim();
     followLatest.current = true;
@@ -334,14 +341,14 @@ export function MintBotWindow(): JSX.Element {
     const attachmentIds = files.map(file => file.id);
     setError("");
     try {
-      const key = await requestKey(text, (view?.generation ?? "") + "/" + (target?.projectId ?? ""), target?.sessionId, files.map(file => file.fingerprint));
+      const key = await requestKey(text, view.generation + "/" + (target?.projectId ?? ""), target?.sessionId, files.map(file => file.fingerprint));
       if (!retry.current) {
         try { retry.current = JSON.parse(localStorage.getItem(retryStorage) ?? "null") ?? undefined; }
         catch { /* Storage may be unavailable. The live window still retains its request ID. */ }
       }
       if (retry.current?.key !== key) retry.current = { key, id: crypto.randomUUID() };
       try { localStorage.setItem(retryStorage, JSON.stringify(retry.current)); } catch { /* use live retry identity */ }
-      const receipt = await api.send(text, retry.current.id, { projectId: target?.projectId ?? null, sessionId: target?.sessionId }, attachmentIds, view && {generation:view.generation,sequence:view.sequence});
+      const receipt = await api.send(text, retry.current.id, { projectId: target?.projectId ?? null, sessionId: target?.sessionId }, attachmentIds, {generation:view.generation,sequence:view.sequence});
       if (receipt === "recorded") { setError(uiText("ui.MintBot.partialReceipt")); setPanel("tasks"); }
       setInput(current => current === input ? "" : current);
       attachmentRevision.current++;
@@ -435,7 +442,7 @@ export function MintBotWindow(): JSX.Element {
             imageLabel={uiText("ui.MintBot.addImage")} fileLabel={uiText("ui.MintBot.addFile")}
             onClose={() => setAttachmentsOpen(false)} onChoose={kind => void pick(kind)} />}
           <ChatTextarea
-            rows={1} maxLength={24000} autoFocus value={input}
+            ref={textarea} rows={1} maxLength={24000} autoFocus value={input}
             placeholder={uiText("ui.MintBot.placeholder")} aria-label={uiText("ui.MintBot.placeholder")}
             onChange={event => {
               setInput(event.target.value);
@@ -450,6 +457,7 @@ export function MintBotWindow(): JSX.Element {
               }
             }}
           />
+          <ChatSendButton disabled={!canSend} onClick={() => { void send(); textarea.current?.focus(); }} />
         </ChatInputCard>
       </div>
     </main>

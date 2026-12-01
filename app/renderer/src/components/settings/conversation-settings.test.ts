@@ -71,10 +71,18 @@ it.each([false, true])("refreshes an untouched editor but preserves a dirty draf
   expect(saveMain.mock.lastCall?.[1]).toBe(dirty ? "old-revision" : "fresh-revision");
 });
 
-it("shows the main profile inline and keeps its saved nickname without a duplicate role card",async()=>{
+it("groups development chat and the global assistant under Conversations and keeps the inline profile editable",async()=>{
+  Object.assign(window.electronAPI,{mintBot:{
+    availability:async()=>({enabled:true,generation:"initial",revision:0}),
+    onChange:()=>()=>{},
+  }});
   await act(async()=>root.render(createElement(AgentTab)));
-  const form=host.querySelector('form[aria-label="主对话"]')!;
+  expect(host.querySelector('button[aria-pressed="true"]')?.textContent).toBe("聊天对话");
+  expect([...host.querySelectorAll("section h3")].map(heading=>heading.textContent)).toEqual(["开发对话","全局助手"]);
+  const form=host.querySelector('form[aria-label="开发对话"]')!;
   expect(form).not.toBeNull();expect(document.querySelector('[role="dialog"]')).toBeNull();
+  expect(form.closest("section")?.querySelector("h3")?.textContent).toBe("开发对话");
+  expect(host.querySelector('[role="switch"][aria-label="MintBot"]')?.closest("section")?.querySelector("h3")?.textContent).toBe("全局助手");
   expect(form.querySelector('input[type="file"]')).not.toBeNull();
   await input(form.querySelector('input:not([type="file"])')!,"Mori");
   await act(async()=>form.dispatchEvent(new Event("submit",{bubbles:true,cancelable:true})));
@@ -250,7 +258,7 @@ it("freezes a draft selection while creation is pending, unlocks on failure, and
 it("keeps the inline profile mounted while saving and releases settings navigation after failure",async()=>{
  let fail!:(error:Error)=>void;saveMain.mockImplementationOnce(()=>new Promise((_done,reject)=>{fail=reject;}));
  const close=vi.fn();await act(async()=>root.render(createElement(SettingsDialog,{open:true,initialTab:'agent',onClose:close})));
- const form=host.querySelector('form[aria-label="主对话"]')!;await input(form.querySelectorAll('textarea')[1]!,'Inline draft protected');
+ const form=host.querySelector('form[aria-label="开发对话"]')!;await input(form.querySelectorAll('textarea')[1]!,'Inline draft protected');
  await act(async()=>form.dispatchEvent(new Event('submit',{bubbles:true,cancelable:true})));
  expect([...host.querySelectorAll<HTMLButtonElement>('.settings-header-tab,.settings-header .dialog-close-button')].every(button=>button.disabled)).toBe(true);
  expect([...host.querySelectorAll<HTMLButtonElement>('button')].find(button=>button.textContent==='协作模式')!.disabled).toBe(true);

@@ -1,4 +1,4 @@
-import { ChatInputCard, ChatTextarea } from "./ChatInputCard";
+import { ChatInputCard, ChatSendButton, ChatTextarea } from "./ChatInputCard";
 import { uiText, useUiLocale } from "../lib/i18n";
 import { memo, useRef, useState, useCallback, useMemo, useEffect, useId } from "react";
 import { createPortal } from "react-dom";
@@ -520,16 +520,15 @@ export const ChatInput = memo(function ChatInput({
           </div>
         </Tooltip>
         {inputDisabled ? (
-          <button className="send-btn" disabled><svg width="14" height="14" viewBox="0 0 16 16" fill="currentColor"><path d="M1 1l14 7-14 7 4-7-4-7z"/></svg></button>
+          <ChatSendButton disabled />
         ) : busy && !input.trim() && attaches.length === 0 ? (
           // 忙碌且无输入 → 打断按钮；有输入 → 发送按钮（插话打断）
           <button onClick={onStop} className="stop-btn"><svg className="w-4 h-4" viewBox="0 0 16 16" fill="currentColor"><rect x="3" y="3" width="10" height="10" rx="1"/></svg></button>
         ) : (
-          <button
-            className="send-btn"
+          <ChatSendButton
             disabled={!input.trim() && attaches.length === 0}
             onClick={() => { onSend(input); setInput(""); textareaRef.current?.focus(); }}
-          ><svg width="14" height="14" viewBox="0 0 16 16" fill="currentColor"><path d="M1 1l14 7-14 7 4-7-4-7z"/></svg></button>
+          />
         )}
       </div>
     </ChatInputCard>

@@ -50,7 +50,7 @@ export function MintBotTaskConversation({run, latest,onContinued}: {run:MintBotT
         onChange={e=>{setDraft(e.target.value); setBase({version:base?.version??run.scopeVersion??1,requestId:crypto.randomUUID(),ended:base?.ended??ended});}}/>
       {!ended && <label><input type="checkbox" checked={scope} onChange={e=>setScope(e.target.checked)}/>{uiText("ui.MintBot.changeScope")}</label>}
       <button className="settings-action btn-accent" disabled={working||!draft.trim()||!base||base.ended!==ended}>
-        {uiText(ended?"ui.MintBot.followUp":"ui.MintBot.send")}
+        {uiText(ended?"ui.MintBot.followUp":"common.send")}
       </button>
       {draft && (!base || base.ended!==ended) && <button type="button" className="settings-action" onClick={()=>setBase({version:run.scopeVersion??1,requestId:crypto.randomUUID(),ended})}>{uiText("ui.MintBot.confirmCurrentScope")}</button>}
     </form>}

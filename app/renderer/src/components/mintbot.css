@@ -57,20 +57,24 @@ html:is([data-platform="win32"], [data-platform="linux"]) .mintbot-header { padd
 .mintbot-user-row { display: flex; justify-content: flex-end; }
 .mintbot-user-row .msg-bubble-user { max-width: 70%; }
 .mintbot-reply { display: flex; flex-direction: column; align-items: flex-start; gap: var(--s2); }
-.mintbot-reply > .mintbot-avatar { width: 28px; height: 28px; border-radius: var(--radius-lg); }
+.mintbot-reply-identity { max-width: 100%; }
+.mintbot-reply-identity > .mintbot-avatar { width: 28px; height: 28px; border-radius: var(--radius-lg); }
+.mintbot-reply-identity > span:last-child { min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.mintbot-reply-row { display: flex; align-items: center; gap: var(--s2); width: 100%; }
 .mintbot-reply-bubble {
-  width: 80%;
+  flex: 0 0 80%;
   min-width: 0;
   padding: 6px 14px;
   border-radius: var(--radius-lg);
   border-end-start-radius: var(--radius-sm);
   overflow-wrap: anywhere;
 }
-.mintbot-reply-actions { display: flex; justify-content: flex-end; margin-block-start: var(--s1); }
+.mintbot-reply-actions { flex: none; }
 .mintbot-reply-body[data-copying] :is(button, [data-copy-control]) { display: none !important; }
 .mintbot-thread pre { overflow-x: auto; }
 .mintbot-compose { flex: none; padding-bottom: clamp(12px, 3vh, 26px); }
-.mintbot-card.input-card { display: flex; align-items: center; margin: 0; padding: 10px var(--s4); border-radius: 22px; }
+.mintbot-card.input-card { display: flex; align-items: center; gap: var(--s2); margin: 0; padding: 6px var(--s2); border-radius: 22px; }
+.mintbot-card .send-btn { align-self: flex-end; }
 .mintbot-card .chat-input { field-sizing: content; min-height: 1lh; max-height: 5lh; overflow-y: auto; overscroll-behavior: contain; }
 .mintbot-compose p[role="alert"] { color: var(--color-danger); font-size: var(--text-sm); overflow-wrap: anywhere; }
 .mintbot-settings {
@@ -143,7 +147,6 @@ html:is([data-platform="win32"], [data-platform="linux"]) .mintbot-header { padd
   .mintbot-waiting span { animation: none; opacity: 0.7; }
 }
 
-.mintbot-card.input-card { gap: 8px; padding-inline-start: 8px; }
 .mintbot-add-attachment.inp-icon-btn {
   display: grid;
   place-items: center;
@@ -151,6 +154,7 @@ html:is([data-platform="win32"], [data-platform="linux"]) .mintbot-header { padd
   flex: 0 0 24px;
   width: 24px;
   height: 24px;
+  margin-block-end: var(--s1);
   padding: 0;
   border-radius: 50%;
   background: var(--color-surface-hover);

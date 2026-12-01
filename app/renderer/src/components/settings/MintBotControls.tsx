@@ -52,8 +52,8 @@ export function MintBotControls() {
   }
   if (!state) return error ? <p role="alert">{error}</p> : null;
   const disabling = confirmation?.action === "disable";
-  return <section className="mt-3 space-y-2">
-    <div className="flex items-center gap-2">
+  return <div className="space-y-2">
+    <div className="flex flex-wrap items-center gap-2">
       <span className="text-sm font-medium">MintBot</span>
       <Toggle checked={state.enabled} ariaLabel="MintBot" disabled={busy} onChange={enabled => {
         if (enabled) void change(state, true, false);
@@ -79,5 +79,5 @@ export function MintBotControls() {
         </div>
       </section>
     </Modal>}
-  </section>;
+  </div>;
 }

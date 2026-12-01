@@ -73,7 +73,7 @@ function MainChatForm({ initial, initialRevision, warning, onSaved, onSavingChan
   };
   const restoreAction = <button type="button" disabled={saving} onClick={() => void save(true)} className="settings-action mr-auto" data-tone="quiet">{uiText("collaboration.restore")}</button>;
   const saveAction = <button type="submit" form={formId} disabled={saving || !profile.nickname.trim()} className="btn-accent rounded-[var(--radius-lg)] px-5 py-1.5 text-sm font-medium disabled:opacity-50">{uiText("ui.AgentTemplateSettings.save")}</button>;
-  return <form id={formId} noValidate aria-label={uiText("collaboration.mainChat")} className="flex flex-col gap-3" onSubmit={event => { event.preventDefault(); event.stopPropagation(); void save(); }}>
+  return <form id={formId} noValidate aria-label={uiText("collaboration.developmentChat")} className="flex flex-col gap-3" onSubmit={event => { event.preventDefault(); event.stopPropagation(); void save(); }}>
     <div className="settings-body flex flex-col gap-3">
     {warning && <p role="alert" className="text-sm text-warning break-words">{appText(warning)}</p>}
     <div className="flex items-center gap-4 shrink-0 pb-1">
