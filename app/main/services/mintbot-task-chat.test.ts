@@ -17,13 +17,15 @@ function fixture() {
     projectId:"project",sessionId:"session",title:"Scoped task",instruction:"original",state:"recorded"};
   const ledger=new MintBotHandoff(path.join(dir,"tasks.json"),()=>{}); ledger.record(task);
   const entries:unknown[]=[], controls=new Map<string,ProjectTurnControl>();
-  let listener:((e:{type:"agent_settled";aborted:boolean})=>void)|undefined;
+  type Event = {type:"agent_settled";aborted:boolean} | {type:"message_start";message:{role:"user"}};
+  let listener:((e:Event)=>void)|undefined;
   const session={sessionId:"session", agent:{transformContext:vi.fn(async(messages:unknown[])=>messages),onResponse:vi.fn(),onPayload:vi.fn()},sessionManager:{
     getBranch:()=>entries,appendCustomEntry:(customType:string,data:unknown)=>entries.push({id:randomUUID(),type:"custom",customType,data}),
   },subscribe:(fn:typeof listener)=>{listener=fn;return ()=>{listener=undefined;};}};
   const control={owns:vi.fn(()=>true),live:vi.fn(()=>true),stop:vi.fn()};
   const release=attachProjectTurn(task,ledger,controls,()=>{})(session as unknown as AgentSession,control);
   return {id,ledger,entries,controls,control,session,release,settle:(aborted=false)=>listener!({type:"agent_settled",aborted}),
+    user:(text:string)=>{listener!({type:"message_start",message:{role:"user"}});entries.push({type:"message",id:randomUUID(),message:{role:"user",content:text}});},
     addReply:(text:string)=>entries.push({type:"message",id:randomUUID(),message:{role:"assistant",content:[{type:"text",text}],stopReason:"stop"}})};
 }
 
@@ -64,4 +66,20 @@ it("keeps a late old answer out of current delivery and refuses a prompt replace
   expect(projectOutcome(b.entries as SessionEntry[],b.id)).toBeUndefined();
   expect(trackedConversation(b.entries as SessionEntry[],b.id,"original",false)).toEqual([]);
   expect(b.control.stop).not.toHaveBeenCalled();
+});
+
+it("closes the original run before Pi consumes another person's queued input within the same SDK prompt", async () => {
+  const f=fixture();
+  f.user("original task");f.addReply("original result");
+  f.user("another person's question");
+  expect(f.controls.has(f.id)).toBe(false);
+  expect(await f.session.agent.transformContext([])).toEqual([]);
+  f.addReply("another person's answer");f.settle();f.release(false);
+  expect(f.ledger.details(f.id)[0]).toMatchObject({state:"result",result:"original result"});
+  expect(trackedConversation(f.entries as SessionEntry[],f.id,"original task",false).map(m=>m.text)).toEqual(["original task","original result"]);
+  const early=fixture();
+  early.user("unfinished task");early.user("ordinary steering before the result");
+  early.addReply("answer to the new user input");early.settle();early.release(false);
+  expect(early.ledger.details(early.id)[0]).toMatchObject({state:"interrupted"});
+  expect(early.ledger.notices().some(notice=>notice.text.includes("answer to the new user input"))).toBe(false);
 });

@@ -113,7 +113,16 @@ export function attachProjectTurn(task: MintBotTaskRun, ledger: MintBotHandoff,
       ledger.transition({runId:task.runId,sessionId:session.sessionId,...outcome},basis);
       changed();
     };
-    const off = session.subscribe(e => {if(e.type === "agent_settled" && control.owns()) finish(e.aborted,true);});
+    let startedUser = false;
+    const off = session.subscribe(event => {
+      if (settled || !control.owns()) return;
+      if (event.type === "message_start" && event.message.role === "user") {
+        // Pi may consume a person's queued question before agent_settled. Close at the
+        // boundary before that question is written into the ordinary session's history.
+        if (startedUser) finish(false,true);
+        startedUser = true;
+      } else if (event.type === "agent_settled") finish(event.aborted,true);
+    });
     return aborted => {
       off();
       if (agent.transformContext===transform) agent.transformContext=oldTransform;

@@ -217,11 +217,16 @@ it("binds project-task stop to its own launch and refuses a later turn in the sa
   launch(session,"session","chat","",chat,undefined,sys,(_:unknown,control:NonNullable<typeof old>)=>{old=control;return ()=>{};});
   await vi.waitFor(()=>expect(gates.length).toBe(1));
   expect(old?.live()).toBe(true);
-  gates[0]();await chat.promptDone;
+  const clearQueue=vi.spyOn(session,"clearQueue");
+  const stopped=old!.stop();
+  gates[0]();await chat.promptDone;await stopped;
+  expect(clearQueue).not.toHaveBeenCalled();
+  const called=session.abort.mock.calls.length;
+  expect(called).toBeGreaterThan(0);
   expect(old?.live()).toBe(false);
   launch(session,"session","chat","",chat,undefined,sys);
   await vi.waitFor(()=>expect(gates.length).toBe(2));
   expect(old?.owns()).toBe(false);expect(()=>old?.stop()).toThrow("结束");
-  expect(session.abort).not.toHaveBeenCalled();
+  expect(session.abort).toHaveBeenCalledTimes(called);
   gates[1]();await chat.promptDone;
 });

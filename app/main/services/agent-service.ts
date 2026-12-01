@@ -1131,7 +1131,7 @@ export class AgentService {
       live, owns,
       stop: () => {
         if (!live()) throw new Error("原执行已经结束。");
-        return this.abort(chatId, { clearQueue: true });
+        return this.abort(chatId);
       },
     });
     const promptDone = this.promptAndBridge(session, sessionId, chatId, text, chat, images, systemPayload).catch((err: unknown) => {
