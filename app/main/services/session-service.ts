@@ -193,6 +193,15 @@ export async function listDesignSessions(projectPath: string): Promise<SessionLi
   );
 }
 
+/** Host-only lookup for reconciling a specific project turn after a restart. */
+export async function readProjectSessionBranch(sessionId: string, projectPath: string) {
+  const cwd = path.resolve(resolveHome(projectPath));
+  const info = (await listPiSessions(cwd)).find(s => s.id === sessionId);
+  if (!info) return [];
+  const SM = await getSessionManagerClass();
+  return SM.open(info.path, getPiSessionDir(cwd), cwd).getBranch();
+}
+
 export async function getSessionMessages(
   sessionId: string,
   projectPath: string,

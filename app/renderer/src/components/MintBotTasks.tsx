@@ -3,6 +3,7 @@ import type { MintBotTaskRun, MintBotTaskSummary } from "@shared/mintbot";
 import { appText, uiText } from "../lib/i18n";
 import { MARKDOWN_PROSE_CLASS, renderMarkdownToHtml } from "../lib/markdown";
 import { DialogCloseButton } from "./ui/DialogCloseButton";
+import { MintBotTaskConversation } from "./MintBotTaskConversation";
 import { Modal } from "./ui/Modal";
 
 export function MintBotTasks({ onClose }: { onClose: () => void }) {
@@ -14,7 +15,7 @@ export function MintBotTasks({ onClose }: { onClose: () => void }) {
   const [loading, setLoading] = useState(true);
   const [working, setWorking] = useState(false);
   const [refreshCount, setRefreshCount] = useState(0);
-  const [edit, setEdit] = useState<{ runId: string; text: string; followUp?: boolean }>();
+  const [conversation,setConversation]=useState<string>();
   const current = runs[0]?.id === selected ? runs[0] : undefined;
 
   useEffect(() => {
@@ -36,14 +37,12 @@ export function MintBotTasks({ onClose }: { onClose: () => void }) {
     return () => { revision++; off(); };
   }, [api, selected, refreshCount]);
 
-  async function change(stop: boolean) {
+  async function stopTask() {
     if (!current || working) return;
     setWorking(true);
     setError("");
     try {
-      if (stop) await api.stopResearch(current.id, current.runId);
-      else if (edit) await api.reviseResearch(current.id, edit.runId, edit.text.trim(), edit.followUp);
-      setEdit(undefined);
+      await api.stopResearch(current.id,current.runId);
     } catch (e) {
       setError(appText(String(e)));
     } finally {
@@ -55,7 +54,7 @@ export function MintBotTasks({ onClose }: { onClose: () => void }) {
     <section className="mintbot-panel" role="dialog" aria-label={uiText("ui.MintBot.tasks")}>
       <header>
         {selected && <button type="button" className="settings-action" onClick={() => {
-          setSelected(undefined); setEdit(undefined); setError("");
+          if(conversation)setConversation(undefined); else setSelected(undefined); setError("");
         }}>{uiText("ui.MintBot.back")}</button>}
         <h2>{current?.title ?? uiText("ui.MintBot.tasks")}</h2>
         <button type="button" className="settings-action" disabled={working} onClick={async () => {
@@ -79,9 +78,12 @@ export function MintBotTasks({ onClose }: { onClose: () => void }) {
           {(current.kind === "session" || current.kind === "work") && <p>{current.projectName ?? current.projectId} / {current.title}</p>}
           <p>{uiText("ui.MintBot." + current.kind)} · {uiText("ui.MintBot.state." + current.state)}</p>
           {current.condition && <p>{uiText("ui.MintBot.dependencies")} · {current.condition.sources.join(" / ")} · {uiText(current.condition.notify ? "ui.MintBot.announce" : "ui.MintBot.archiveResult")}</p>}
-          {runs.map((run, index) => <details key={run.runId} open={index === 0 || undefined}>
+          {conversation && runs.some(r=>r.runId===conversation) && <MintBotTaskConversation key={conversation}
+            run={runs.find(r=>r.runId===conversation)!} latest={current.runId===conversation} onContinued={setConversation}/>}
+          {!conversation && runs.map((run, index) => <details key={run.runId} open={index === 0 || undefined}>
             <summary>{uiText("ui.MintBot.version", { n: run.revision })} · {uiText("ui.MintBot.state." + run.state)}</summary>
             <p className="mintbot-instruction">{run.followUp ?? run.instruction}</p>
+            {run.kind!=="parent" && <button className="settings-action" onClick={()=>setConversation(run.runId)}>{uiText("ui.MintBot.enterTaskChat")}</button>}
             {run.inbox?.map(item => <p key={item.version}>{uiText("ui.MintBot.receipt." + item.status)} · {item.text}</p>)}
             {run.reports?.filter(report => report.version !== run.scopeVersion || (report.kind !== "final" && report.kind !== "incomplete")).map((report, index) =>
               <p key={index}>{uiText("ui.MintBot.report." + report.kind)} · {report.version ? uiText("ui.MintBot.scopeVersion", { n: report.version }) : uiText("ui.MintBot.unknownBasis")} · {report.text}</p>)}
@@ -89,21 +91,9 @@ export function MintBotTasks({ onClose }: { onClose: () => void }) {
             {run.result && <div className={MARKDOWN_PROSE_CLASS} dangerouslySetInnerHTML={{ __html: renderMarkdownToHtml(run.result) }} />}
           </details>)}
           {((current.kind === "session" && current.state === "queued") || (current.kind === "parent" && ["waiting","running"].includes(current.state))) && <button className="settings-action" disabled={working}
-            onClick={() => void change(true)}>{uiText("ui.MintBot.cancelQueued")}</button>}
-          {(current.kind === "research" || current.kind === "work") && <div className="mintbot-task-actions">
-            {["queued", "recorded", "running"].includes(current.state) && <button className="settings-action" disabled={working}
-              onClick={() => void change(true)}>{uiText("ui.MintBot.stopTask")}</button>}
-            {current.kind === "research" && !edit && current.state === "result" && <button className="settings-action" disabled={working}
-              onClick={() => setEdit({ runId: current.runId, text: "", followUp: true })}>{uiText("ui.MintBot.followUp")}</button>}
-            {current.kind === "research" && !edit && <button className="settings-action" disabled={working} onClick={() => setEdit({
-              runId: current.runId, text: current.effectiveInstruction ?? current.instruction,
-            })}>{uiText("ui.MintBot.revise")}</button>}
-            {edit && <form onSubmit={e => { e.preventDefault(); void change(false); }}>
-              <textarea autoFocus className="input" rows={4} maxLength={12000} value={edit.text}
-                aria-label={uiText("ui.MintBot.newInstruction")} onChange={e => setEdit({ ...edit, text: e.target.value })} />
-              <button className="settings-action btn-accent" disabled={working || !edit.text.trim()}>{uiText(edit.followUp ? "ui.MintBot.send" : "ui.MintBot.runVersion")}</button>
-            </form>}
-          </div>}
+            onClick={() => void stopTask()}>{uiText("ui.MintBot.cancelQueued")}</button>}
+          {((current.kind === "research" || current.kind === "work") && ["queued","recorded","running"].includes(current.state) || current.canGuide) &&
+            <button className="settings-action" disabled={working} onClick={()=>void stopTask()}>{uiText("ui.MintBot.stopTask")}</button>}
         </>}
       </div>
     </section>

@@ -53,6 +53,8 @@ export interface MintBotApi {
   refreshTasks(): Promise<void>;
   openDelivery(id: string): Promise<void>;
   listTasks(): Promise<MintBotTaskSummary[]>;
+  taskConversation(taskId: string, runId: string): Promise<MintBotMessage[]>;
+  taskInput(taskId: string, runId: string, version: number, action: "note" | "scope" | "continue", text: string, requestId: string): Promise<{version:number;status:string;runId?:string}>;
   taskRuns(taskId: string): Promise<MintBotTaskRun[]>;
   stopResearch(taskId: string, runId: string): Promise<void>;
   reviseResearch(taskId: string, runId: string, instruction: string, followUp?: boolean): Promise<void>;
@@ -97,6 +99,8 @@ export interface MintBotCommandReceipt {
 
 export interface MintBotTaskRun extends MintBotTaskSummary {
   /** Host snapshot; public task APIs return only the template reference and observed loadout. */
+  trackedSession?: boolean;
+  canGuide?: boolean;
   preparedRole?: PreparedRole;
   executionRole?: { id: string | null; revision?: string; profile: TemplateProfile };
   executionTools?: string[];

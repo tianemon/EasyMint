@@ -270,7 +270,7 @@ it("does not confirm delivery to an SDK session with a different identity", asyn
   // The real AgentService runs the handoff gate before launching the target prompt.
   const launched = vi.fn();
   sendMessage.mockImplementationOnce(async (...args) => {
-    const ready = (args as unknown[]).at(-1) as () => void;
+    const ready = (args as unknown[])[13] as () => void;
     ready();
     launched();
     return { sessionId: "selected-by-user", chatId: "chat" };
@@ -1006,4 +1006,47 @@ it("delivers a local project report to the original Bot chat using the research 
     const [record] = JSON.parse(readFileSync(taskFile(),"utf8"));
     expect(record).toMatchObject({kind:"research",projectId:"bound-project",researchScope:"project",state:"result",requiresReport:true});
   } finally { rmSync(directory,{recursive:true,force:true}); }
+});
+
+it("arbitrates task-page and main-window scope changes and continues the same finished task only once", async()=>{
+  const text="对照两份材料核对天气";
+  let workerReady: (()=>void)|undefined, taskId="", fromMain:ToolDefinition|undefined;
+  fixture.create.mockImplementation(async({customTools}:{customTools:ToolDefinition[]})=>{
+    const dispatch=customTools.find(t=>t.name==="dispatch_agent");
+    const messages:unknown[]=[];
+    return {session:{messages,prompt:async(input:string)=>{
+      if(dispatch && input===text){
+        const result=await dispatch.execute("dispatch",{role:"builtin:web-research",title:"weather",instruction:"check sources"},undefined,undefined,{} as never);
+        taskId=JSON.parse((result.content[0] as {text:string}).text).id;
+        fromMain=customTools.find(t=>t.name==="update_task");
+      } else if(!dispatch && input==="check sources")await new Promise<void>(resolve=>{workerReady=resolve;});
+      messages.push({role:"assistant",stopReason:"stop",content:"worker result"});
+    }}};
+  });
+  await call("send",{text});await vi.waitFor(()=>expect(workerReady).toBeTypeOf("function"));
+  const first=(await call("tasks") as {id:string;runId:string}[])[0];expect(taskId).toBe(first.id);
+  const input={taskId,runId:first.runId,version:1,text:"new scope",action:"scope",requestId:randomUUID()};
+  await expect(call("task-input",input)).resolves.toMatchObject({status:"pending",version:2});
+  await expect(fromMain!.execute("other",{taskId,execution:1,scopeVersion:1,text:"other scope",action:"scope"},undefined,undefined,{} as never)).rejects.toThrow("范围");
+  expect(await call("task-input",input)).toMatchObject({version:2}); // lost IPC reply
+  workerReady!();await vi.waitFor(async()=>expect(await call("task-runs",taskId)).toMatchObject([{state:"attention"}]));
+  const next={...input,version:2,text:"follow up",action:"continue",requestId:randomUUID()};
+  const receipt=await call("task-input",next) as {version:number;runId:string};
+  expect(receipt.version).toBe(2);expect(receipt.runId).not.toBe(first.runId);
+  expect(await call("task-input",next)).toEqual(receipt);
+  await vi.waitFor(async()=>expect(await call("task-runs",taskId)).toMatchObject([{id:taskId,runId:receipt.runId,state:"result"},{runId:first.runId}]));
+});
+
+it("reads the selected task interval only and falls back to receipts for legacy unmarked tasks",async()=>{
+  const id=randomUUID(), agentId=randomUUID();
+  writeFileSync(taskFile(),JSON.stringify([{id,runId:id,agentId,revision:1,title:"own",instruction:"public input",kind:"research",state:"result",result:"answer"}]));
+  writeFileSync(path.join(path.dirname(taskFile()),"research-"+agentId+".jsonl"),"fixture");
+  const marker=(data:string)=>({type:"custom",customType:"mintbot-run",data});
+  const msg=(role:string,content:string)=>({type:"message",message:{role,content}});
+  fixture.open.mockReturnValue({getBranch:()=>[msg("assistant","earlier"),marker(id),msg("user","internal instruction"),
+    msg("assistant","answer"),marker(randomUUID()),msg("assistant","another task")]});
+  expect(await call("task-conversation",{taskId:id,runId:id})).toEqual([{role:"user",text:"public input"},{role:"assistant",text:"answer"}]);
+  fixture.open.mockReturnValue({getBranch:()=>[msg("assistant","ambiguous history")]});
+  expect(await call("task-conversation",{taskId:id,runId:id})).toEqual([]);
+  expect(await call("task-runs",id)).toMatchObject([{result:"answer"}]);
 });

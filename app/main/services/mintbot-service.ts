@@ -24,6 +24,7 @@ import { broadcast } from "./ipc-broadcast";
 import { MintBotHandoff, ownedTask, taskLabel, authorizedWait, authorizedContinuation, authorizedResearchControl, projectExpectedExit, projectNeedsCommand, requiresPassingTests, requiresTestRuns } from "./mintbot-handoff";
 import { MintBotInputs, type AcceptedInput } from "./mintbot-inputs";
 import { bindWorkProject, openProjectWorker, planProjectVerification, refersToProjectFiles, refersToProjectWrite, refersToPreviousWork, sameWorkDirectory, workMode } from "./mintbot-project-work";
+import { attachProjectTurn, ownedConversation, projectOutcome, type ProjectTurnControl } from "./mintbot-task-chat";
 import { ResearchInbox } from "./mintbot-inbox";
 import { dateBoundInstruction, latestTaskRuns, messageText, unquotedUserText, finalDeliveryOnly, promptWithStop, terminalReply } from "./mintbot-tasks";
 import { memoryDay } from "./memory/codec";
@@ -41,7 +42,7 @@ import { disposePiSession } from "./pi-session";
 import { createAgentSession, getDefaultResourceLoaderClass, getDefineToolFn, getSessionManagerClass, getSettingsManagerClass, getPiTokenEstimator, type ToolDefinition } from "./pi-sdk";
 import { bindPiExtensionWindow } from "./pi-extension-ui";
 import { getWindowProjectId } from "./window-manager";
-import { getSessionInfo, getSessionMessages } from "./session-service";
+import { getSessionInfo, getSessionMessages, readProjectSessionBranch } from "./session-service";
 import type { SessionCoordinator } from "./session-coordinator";
 import { releaseCreationOwnership, type ProjectService } from "./project-service";
 import type { Store } from "./store";
@@ -94,6 +95,7 @@ export function registerMintBot(
   let picking = false;
   let latestStartedInputId: string | undefined;
   const pool = new MintBotAgentPool();
+  const sessionTurns = new Map<string,ProjectTurnControl>();
   const sendingSessions = new Map<string, AbortController>();
   const runningWorkers = new Map<string, AbortController>();
   let releaseSourceListeners: (() => void) | undefined;
@@ -203,6 +205,14 @@ export function registerMintBot(
         if (last?.type === "message" && last.message.role === "assistant") update = terminalReply(last.message);
       }
       update ??= { state: "interrupted" };
+    } else if (task.trackedSession) {
+      if (sessionTurns.has(task.runId) || sendingSessions.has(task.runId)) return task;
+      const project = task.projectId && projects.get(task.projectId);
+      const proof = task.sessionId && project && project.exists
+        ? projectOutcome(await readProjectSessionBranch(task.sessionId, project.path), task.runId) : undefined;
+      const outcome = proof?.outcome ?? {state:"interrupted" as const, error:"原执行已断开，未取得其正式交付。"};
+      ledger.transition({...task,...outcome},proof?.basis);
+      return latest(task.id) ?? task;
     } else {
       if (sendingSessions.has(task.runId)) return task;
       if (task.state === "queued") {
@@ -638,6 +648,47 @@ export function registerMintBot(
     if (requestsDocument(user) && /报告|文档|文件|report|document|\.md\b|\.txt\b/iu.test(direct)) return true;
   }
 
+  async function projectControl(task: MintBotTaskRun, origin: Source | undefined) {
+    const current = activeSource(origin);
+    const matchesSource = () => !!current && !!activeSource(current) && source?.window === current.window
+      && source.projectId === current.projectId && source.sessionId === current.sessionId;
+    if (!task.trackedSession || !task.sessionId || !current || !matchesSource() || current.projectId !== task.projectId) {
+      throw new Error("请在原项目核对任务所属的会话。");
+    }
+    await targetSession(current, task.sessionId);
+    const control = sessionTurns.get(task.runId);
+    if (!matchesSource() || latest(task.id)?.runId !== task.runId || !control?.live()) {
+      throw new Error("原执行已经结束或来源已切换，请重新核对。");
+    }
+    return {
+      live: () => matchesSource() && sessionTurns.get(task.runId) === control && control.live(),
+      stop: () => {
+        if (!matchesSource() || sessionTurns.get(task.runId) !== control) throw new Error("来源或原执行已变化。");
+        return control.stop();
+      },
+    };
+  }
+
+  function continueOwned(task: MintBotTaskRun, text: string, requestId: string, expected: number) {
+    if (!ownedTask(task) || latest(task.id)?.runId !== task.runId || ledger.scope(task.runId).version !== expected) {
+      throw new Error("任务执行或范围已变化，请重新核对。");
+    }
+    if (!["result","failed","stopped","interrupted","attention"].includes(task.state)) throw new Error("请在本轮结束后再续做。");
+    const inherited = ledger.inheritedScope(task.runId);
+    const preparedRole = task.preparedRole ?? botRole(task.kind === "work" ? "work" : "research", undefined, task);
+    const next: MintBotTaskRun = {
+      id:task.id, runId:randomUUID(), revision:task.revision+1, requestId, agentId:task.agentId ?? randomUUID(),
+      kind:task.kind, state:"recorded", title:task.title, projectId:task.projectId, projectName:task.projectName,
+      researchScope:task.researchScope, preparedRole, workspace:task.workspace, receivedDay:inherited.day ?? task.receivedDay,
+      instruction:inherited.instruction ?? task.instruction, followUp:text, followUpDay:memoryDay(),
+      finalOnly:task.finalOnly, requiresReport:reportRequirement(text) ?? task.requiresReport, reportPath:task.reportPath, noWeb:inherited.noWeb,
+      requiresCommand:task.kind === "work" && (task.requiresCommand || projectNeedsCommand(text)),
+      verificationTargets:task.verificationTargets, expectedVerificationExit:projectExpectedExit(text) ?? task.expectedVerificationExit,
+    };
+    startOwnedTask(next,task.agentId ? undefined : JSON.stringify({instruction:task.instruction,result:task.result}));
+    return {version:next.revision,runId:next.runId,status:"recorded"};
+  }
+
   async function reviseResearch(id: string, runId: string, instruction: string, signal?: AbortSignal, requestId?: string, followUp = false, sourceProjectId?: string, restrictions?: { publicOnly?: boolean; disableWeb?: boolean; isolated?: boolean; hasProjectMaterial?:boolean; requiresReport?:boolean; reportPath?:string }, receivedDay = memoryDay()) {
     await reconcile(requireResearch(id, runId));
     const old = requireResearch(id, runId);
@@ -864,7 +915,7 @@ export function registerMintBot(
           const agentId = explicitId ? owner?.agentId || undefined : prior?.agentId ?? id;
           const slot = agentId ?? explicitId!;
           const task: MintBotTaskRun = {
-            id, runId: id, revision: 1, requestId, kind: "session", projectId: project.id, projectName: project.name,
+            id, runId: id, revision: 1, requestId, kind: "session", trackedSession:true, muted:authorizedResearchControl(text,"mute"), finalOnly:resultOnly, projectId: project.id, projectName: project.name,
             sessionId: explicitId, agentId, title: input.title || selectedTitle || input.instruction.slice(0, 60),
             instruction: input.instruction, state: pool.busy(slot) ? "queued" : "recorded",
           };
@@ -900,11 +951,13 @@ export function registerMintBot(
                   if (sessionId && agents.getBusyState(sessionId).busy) throw new Error("目标会话已开始另一项工作。");
                   releaseCreationOwnership(store, project.path);
                   handedOff = true;
-                });
+                }, undefined, undefined, attachProjectTurn(task,ledger,sessionTurns,notify));
               if (sessionId && result.sessionId !== sessionId) throw new Error("目标会话已变化。");
               task.sessionId = result.sessionId;
-              task.state = "submitted";
-              ledger.transition(task);
+              if (latest(task.id)?.state === "recorded") {
+                task.state = "submitted";
+                ledger.transition(task);
+              }
               broadcast("agent:stream", { type: "user_message", sessionId: result.sessionId, chatId: result.chatId,
                 text: taskMessage(task), timestamp: Date.now(), details: { messageId: task.id } });
             } catch (error) {
@@ -1050,7 +1103,7 @@ export function registerMintBot(
     }));
 
     const updateSchema = z.object({
-      taskId:z.uuid(), execution:z.number().int().positive(), action:z.enum(["note","scope","stop","mute","unmute"]),
+      taskId:z.uuid(), execution:z.number().int().positive(), action:z.enum(["note","scope","continue","stop","mute","unmute"]),
       text:z.string().trim().min(1).max(12000).optional(), scopeVersion:z.number().int().positive().optional(),
       reportPath:z.string().min(1).optional(), publicOnly:z.boolean().optional(), disableWeb:z.boolean().optional(), requiredQuote:z.string().trim().min(2).max(1000).optional(),
     }).strict();
@@ -1058,6 +1111,16 @@ export function registerMintBot(
       signal.throwIfAborted();
       if (independentResearch(text)) throw new Error("独立验证需要新的调查会话。");
       const task = latest(input.taskId);
+      if (task?.kind === "session") {
+        if (task.revision !== input.execution) throw new Error("任务执行版次已变化。");
+        const control = await projectControl(task, origin);
+        signal.throwIfAborted();
+        if (!control.live() || !text.includes(input.text)) throw new Error("普通会话的引导须来自本轮用户原话。");
+        if (input.disableWeb || input.requiredQuote || input.reportPath) throw new Error("普通会话仅支持本轮文本引导。");
+        if (input.kind === "scope" && input.scopeVersion === undefined) throw new Error("修改范围需要当前范围版本。");
+        const key = requestId + "/" + createHash("sha256").update(JSON.stringify(input)).digest("hex");
+        return toolResult(ledger.append(task.id,task.revision,key,input.text,input.kind,false,undefined,input.scopeVersion));
+      }
       if (!task || !ownedTask(task)) throw new Error("找不到该后台任务，请按任务编号重新定位。");
       if (task.revision !== input.execution) throw new Error("任务执行版次已变化，请重新核对。");
       if (input.kind === "scope" && input.scopeVersion === undefined) throw new Error("更改范围需要先查看当前范围版本。");
@@ -1114,13 +1177,23 @@ export function registerMintBot(
     }));
     customTools.push(defineTool({
       name: "update_task", label: "更新后台任务",
-      description: "note 补资料，scope 改当前范围并传 scopeVersion。stop 停止，mute 暂缓回报，unmute 恢复回报。收件关闭后按用户新要求用原工作线续做。",
+      description: "note 补资料，scope 改当前范围并传 scopeVersion。stop 停止，mute 暂缓回报，unmute 恢复回报。用户直接要求原任务结束后续做时用 continue，传原执行、scopeVersion 和用户本轮原话。",
       parameters: {type:"object", additionalProperties:false, properties:{
-        action:{type:"string",enum:["note","scope","stop","mute","unmute"]},taskId:{type:"string"},execution:{type:"integer"},
+        action:{type:"string",enum:["note","scope","continue","stop","mute","unmute"]},taskId:{type:"string"},execution:{type:"integer"},
         text:{type:"string"},scopeVersion:{type:"integer"},reportPath:{type:"string"},publicOnly:{type:"boolean"},disableWeb:{type:"boolean"},requiredQuote:{type:"string"},
       },required:["action","taskId","execution"]},
       async execute(_id, raw) {
         const input = updateSchema.parse(raw);
+        if (input.action === "continue") {
+          const task = latest(input.taskId);
+          if (!task || task.revision !== input.execution || input.scopeVersion === undefined || !input.text || !unquotedUserText(text).includes(input.text)) {
+            throw new Error("续做须核对原执行和范围版本，并传入本轮用户直接提出的后续要求。");
+          }
+          if (!wantsExistingResearch(text) && !/(?:继续|接着|再(?:做|查|跑|核对|验证))/.test(unquotedUserText(text))) throw new Error("本轮没有要求续做原任务。");
+          if (task.workspace) await projectTarget(undefined,task);
+          else if (task.kind === "research" && task.researchScope !== "public" && task.projectId !== researchProject) throw new Error("请核对原项目后续做。");
+          return toolResult(continueOwned(task,input.text,requestId,input.scopeVersion));
+        }
         if (input.action === "note" || input.action === "scope") {
           return appendTask({...input,kind:input.action,text:z.string().min(1).parse(input.text)});
         }
@@ -1131,7 +1204,11 @@ export function registerMintBot(
           cancelParent(task);
           return toolResult(taskLabel(latest(task.id)!));
         }
-        if (!task || !ownedTask(task) || task.revision !== input.execution) throw new Error("目标执行已变化，请重新查询。");
+        if (task?.kind === "session" && task.revision === input.execution && input.action === "stop") {
+          await stopSessionTask(task,origin);
+          return toolResult(taskLabel(latest(task.id)!));
+        }
+        if (!task || (!ownedTask(task) && !task.trackedSession) || task.revision !== input.execution) throw new Error("目标执行已变化，请重新查询。");
         if (input.action === "mute" || input.action === "unmute") return toolResult(ledger.setMuted(task.id, task.runId, input.action === "mute"));
         await reconcile(task);
         signal.throwIfAborted();
@@ -1360,21 +1437,60 @@ export function registerMintBot(
       if (error) throw new Error(error);
     } else shell.showItemInFolder(file.path);
   });
+  ipcMain.handle("mintbot:task-conversation",async (event,raw:unknown) => {
+    botOnly(event);
+    const {taskId,runId} = runKey.parse(raw);
+    const run = ledger.all().find(r => r.id === taskId && r.runId === runId);
+    if (!run || !ownedTask(run)) return [];
+    const file = run.kind === "work" ? path.join(directory,"work-"+z.uuid().parse(run.agentId ?? runId)+".jsonl") : researchFile(run.agentId ?? runId);
+    if (!existsSync(file)) return [];
+    const SM = await getSessionManagerClass();
+    botOnly(event);
+    return ownedConversation(SM.open(file,directory).getBranch(),runId,run.followUp ?? run.instruction);
+  });
+  ipcMain.handle("mintbot:task-input",async (event,raw:unknown) => {
+    botOnly(event);
+    const input = runKey.extend({version:z.number().int().positive(),text:z.string().trim().min(1).max(12000),
+      action:z.enum(["note","scope","continue"]),requestId:z.uuid()}).parse(raw);
+    const task = latest(input.taskId);
+    if (!task) throw new Error("任务不存在。");
+    if (input.action === "continue" && task.requestId === input.requestId) return {version:task.revision,runId:task.runId,status:"recorded"};
+    if (task.runId !== input.runId) throw new Error("任务执行版次已变化。");
+    if (input.action === "continue") return continueOwned(task,input.text,input.requestId,input.version);
+    if (task.kind === "session") { const control = await projectControl(task,source); botOnly(event); if (!control.live()) throw new Error("原执行已经结束。"); }
+    else if (!ownedTask(task) || !inboxes.has(task.runId)) throw new Error("本轮已关闭收件。");
+    const disableWeb = /(?:不要|禁止|不能|不允许|别)(?:再)?(?:联网|上网)|do not (?:go online|use the web)/iu.test(input.text);
+    if (task.kind === "session" && disableWeb) throw new Error("普通会话仅支持本轮文本引导。");
+    if (task.kind === "work" && disableWeb && task.preparedRole?.profile !== "project-read" && !task.preparedRole?.readOnly && task.workspace?.permissionMode !== "readonly") {
+      throw new Error("请先停止当前项目执行，再以禁网的只读角色续做。");
+    }
+    const receipt = ledger.append(task.id,task.revision,input.requestId+"/task-dialog",input.text,input.action,disableWeb,undefined,input.version,
+      {projectId:task.projectId,publicOnly:false,day:memoryDay(),requiresReport:reportRequirement(input.text)});
+    if (input.action === "scope" || disableWeb) inboxes.get(task.runId)?.restrict();
+    return receipt;
+  });
+  async function stopSessionTask(task: MintBotTaskRun,origin: Source | undefined) {
+    if (task.state === "queued" && sendingSessions.has(task.runId)) {
+      if (activeSource(origin)?.projectId !== task.projectId || origin?.window !== source?.window || origin?.sessionId !== source?.sessionId) throw new Error("请在原项目核对派单。");
+      sendingSessions.get(task.runId)!.abort();
+      ledger.transition({...task,state:"stopped"});
+      return;
+    }
+    const control = await projectControl(task,origin);
+    const stopped = await control.stop();
+    if (stopped.stopTimedOut) throw new Error("停止已请求，原执行尚待确认。");
+  }
   ipcMain.handle("mintbot:task-runs", async (event, id: unknown) => {
     botOnly(event);
     const taskId = z.uuid().parse(id);
-    return ledger.details(taskId).map(run => ({...run,files:inputs.deliveredFiles(run.runId,run.scopeVersion ?? 1)}));
+    return ledger.details(taskId).map(run => ({...run,canGuide: run.kind === "session" && !!sessionTurns.get(run.runId)?.live() && activeSource(source)?.projectId === latest(taskId)?.projectId,files:inputs.deliveredFiles(run.runId,run.scopeVersion ?? 1)}));
   });
   ipcMain.handle("mintbot:stop-task", (event, value: unknown) => {
     botOnly(event);
     const { taskId, runId } = runKey.parse(value);
     const task = latest(taskId);
     if (task?.kind === "parent" && task.runId === runId) return cancelParent(task);
-    if (task?.kind === "session" && task.state === "queued" && task.runId === runId) {
-      sendingSessions.get(runId)?.abort();
-      ledger.transition({ ...task, state: "stopped" });
-      return;
-    }
+    if (task?.kind === "session" && task.runId === runId) return stopSessionTask(task,source);
     if (task?.kind === "work" && task.runId === runId) return stopResearch(task);
     stopResearch(requireResearch(taskId, runId));
   });

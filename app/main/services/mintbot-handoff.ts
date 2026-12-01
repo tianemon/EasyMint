@@ -204,7 +204,7 @@ export class MintBotHandoff {
   }
 
   all(): MintBotTaskRun[] {
-    return this.rows().map(row => ({ ...taskSummary(row), requiresCommand:row.requiresCommand, verificationTargets:row.verificationTargets, expectedVerificationExit:row.expectedVerificationExit, preparedRole: row.preparedRole, reportPath:row.reportPath, finalOnly:row.finalOnly, requiresReport:row.requiresReport, workspace: row.workspace, requestId: row.requestId, parentRunId: row.parentRunId,
+    return this.rows().map(row => ({ ...taskSummary(row), trackedSession:row.trackedSession, requiresCommand:row.requiresCommand, verificationTargets:row.verificationTargets, expectedVerificationExit:row.expectedVerificationExit, preparedRole: row.preparedRole, reportPath:row.reportPath, finalOnly:row.finalOnly, requiresReport:row.requiresReport, workspace: row.workspace, requestId: row.requestId, parentRunId: row.parentRunId,
       followUp: row.followUp, receivedDay: row.receivedDay, followUpDay: row.followUpDay, error: row.error, result: row.result,
       effectiveInstruction: row.entries?.filter(entry => entry.kind === "scope").at(-1)?.text }));
   }
@@ -260,7 +260,7 @@ export class MintBotHandoff {
   setMuted(id: string, runId: string, muted: boolean) {
     const rows = this.rows();
     const run = latestTaskRuns(rows).find(r => r.id === id);
-    if (!run || !ownedTask(run) || run.runId !== runId) throw new Error("本次调查已变化，请重新定位。");
+    if (!run || (!ownedTask(run) && !run.trackedSession) || run.runId !== runId) throw new Error("本次执行已变化，请重新定位。");
     run.muted = muted;
     for (const row of rows) {
       if (row !== run) {
@@ -299,9 +299,9 @@ export class MintBotHandoff {
       return;
     }
     const previous = run.revision > 1 ? rows.find(r => r.id === run.id && r.revision === run.revision - 1) : undefined;
-    this.persistRun({ ...taskSummary(run), requestId: run.requestId, parentRunId: run.parentRunId,
+    this.persistRun({ ...taskSummary(run), trackedSession:run.trackedSession, requestId: run.requestId, parentRunId: run.parentRunId,
       followUp: run.followUp, receivedDay: run.receivedDay, followUpDay: run.followUpDay, noWeb: run.noWeb, reportPath:run.reportPath, requiresReport:run.requiresReport, finalOnly:run.finalOnly ?? previous?.finalOnly, muted: run.muted ?? previous?.muted, workspace: run.workspace, preparedRole: run.preparedRole,
-      requiresCommand: run.requiresCommand, verificationTargets: run.verificationTargets, expectedVerificationExit: run.expectedVerificationExit, deliveries: ownedTask(run) ? [] : undefined });
+      requiresCommand: run.requiresCommand, verificationTargets: run.verificationTargets, expectedVerificationExit: run.expectedVerificationExit, deliveries: ownedTask(run) || run.trackedSession ? [] : undefined });
   }
 
   noteLoadout(runId: string, tools: string[], mode: string) {
@@ -373,7 +373,7 @@ export class MintBotHandoff {
       }
     }
     if (!openRun(row.state) || row.state === "stopping") this.close(row);
-    if (ownedTask(row) && row.deliveries) {
+    if ((ownedTask(row) || row.trackedSession) && row.deliveries) {
       if (row.state === "result" && row.result) {
         enqueueDelivery(row, rows, "terminal", "final", row.result, version(row));
       } else if (row.state === "attention" && partial && row.result) {
@@ -424,7 +424,7 @@ export class MintBotHandoff {
     source?: { projectId?: string; publicOnly: boolean; isolated?: boolean; day?: string; requiresReport?:boolean;reportPath?:string }) {
     const rows = this.rows();
     const run = latestTaskRuns(rows).find(r => r.id === id);
-    if (!run || !ownedTask(run) || run.revision !== execution) throw new Error("目标执行已经变化，请重新查看任务。");
+    if (!run || (!ownedTask(run) && !run.trackedSession) || run.revision !== execution) throw new Error("目标执行已经变化，请重新查看任务。");
     const row = rows.find(r => r.runId === run.runId)!;
     const previous = row.entries?.find(e => e.key === key);
     if (previous) return { version: previous.version, status: previous.status };

@@ -105,6 +105,9 @@ type ImageMutationResult =
   | { ok: true; removedBytes: number; removedImages: number }
   | { ok: false; error: string; reloadRequired?: boolean };
 
+type TurnControl = { owns(): boolean; live(): boolean; stop(): Promise<{ stopTimedOut?: boolean }> };
+export type SessionTurnAttachment = (session: AgentSession, control: TurnControl) => (aborted: boolean) => void;
+
 interface ActiveChat {
   waitingForUser?: boolean;
   chatId: string;
@@ -1113,6 +1116,7 @@ export class AgentService {
     chat?: ActiveChat,
     images?: Array<{ type: "image"; data: string; mimeType: string }>,
     systemPayload?: SystemMessagePayload,
+    attach?: SessionTurnAttachment,
   ): void {
     this.assertAcceptingWork();
     // 记本轮起点：打断时若本轮无产出，就退回到这里（消息退出上下文，见 abort 的 rewind）
@@ -1120,6 +1124,16 @@ export class AgentService {
       chat.leafBeforePrompt = session.sessionManager?.getLeafId?.() ?? null;
       chat.abortController = new AbortController();
     }
+    const controller = chat?.abortController;
+    const owns = () => !!chat && !!controller && this.findActiveChat(sessionId) === chat && chat.session === session && chat.abortController === controller;
+    const live = () => owns() && !controller!.signal.aborted && this.activePromptSessions.has(sessionId) && !this.closingChats.has(chatId);
+    const detach = attach?.(session, {
+      live, owns,
+      stop: () => {
+        if (!live()) throw new Error("原执行已经结束。");
+        return this.abort(chatId, { clearQueue: true });
+      },
+    });
     const promptDone = this.promptAndBridge(session, sessionId, chatId, text, chat, images, systemPayload).catch((err: unknown) => {
       const raw = err instanceof Error ? `${err.name}: ${err.message}` : String(err);
       console.error(`[agent] 回合启动失败(未预期) chatId=${chatId} sessionId=${sessionId}:`, raw);
@@ -1134,6 +1148,7 @@ export class AgentService {
       }
       broadcast("agent:exit", { runId: chatId, sessionId, code: -1 });
     });
+    if (detach) void promptDone.then(() => detach(!!controller?.signal.aborted)).catch(error => console.error("[agent] turn receipt failed", error));
     if (chat) {
       chat.promptDone = promptDone;
       void promptDone.finally(() => { if (chat.promptDone === promptDone) chat.promptDone = undefined; });
@@ -1890,6 +1905,7 @@ export class AgentService {
     onSessionReady?:()=>void,
     sandboxDraftKey?: string,
     sandboxStatusToOrigin?: (data: { sessionId: string; tabId?: string; state: import("./sandbox/windows-session-prewarm").WindowsPreparationStatus; error?: string; preparationId: string }) => void,
+    attachTurn?: SessionTurnAttachment,
   ): Promise<{ chatId: string; sessionId: string }> {
     if (resumeSessionId) await waitForSessionPermissionTransition(resumeSessionId);
     this.assertAcceptingWork();
@@ -1978,7 +1994,7 @@ export class AgentService {
           this.assertAcceptingWork();
           if (fixedModes?.includes(UI_DESIGN_MODE_ID) && normalizePermissionMode(readCache(resumeSessionId)?.permissionMode ?? permissionMode) !== "readonly") ensureDesignerTemplates(resolvedPath);
           handoff();
-          this.launchPrompt(existing.session, resumeSessionId, existing.chatId, message, existing, images, systemPayload);
+          this.launchPrompt(existing.session, resumeSessionId, existing.chatId, message, existing, images, systemPayload, attachTurn);
           return { chatId: existing.chatId, sessionId: existing.sessionId };
         }
       }
@@ -2229,7 +2245,7 @@ export class AgentService {
       }
 
       // 发起第一轮对话
-      this.launchPrompt(session, chat.sessionId, chatId, message, chat, images, systemPayload);
+      this.launchPrompt(session, chat.sessionId, chatId, message, chat, images, systemPayload, attachTurn);
 
       return { chatId, sessionId: chat.sessionId };
     } finally {
