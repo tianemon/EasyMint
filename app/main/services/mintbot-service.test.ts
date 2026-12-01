@@ -98,7 +98,7 @@ async function startHost() {
     project: { id: "project-a", path: "/project-a", name: "Project A" }, session: { title: "Test chat" },
   });
   registerMintBot({ getSettings: () => ({ chatThinkingLevel: fixture.globalThinking }), getProjects: () => [] } as unknown as Parameters<Register>[0], { requireSession, getOpenProject: () => project, listProjectSessions: async () => [] } as unknown as Parameters<Register>[1],
-    { get: () => ({ exists: true, path: "/project-a" }) } as unknown as Parameters<Register>[2],
+    { list: () => [{...project,exists:true}], get: () => ({...project,exists:true}) } as unknown as Parameters<Register>[2],
     { sendMessage, getBusyState: busy, findActiveChat: () => ({ session: { sessionId: "another-sdk-session" } }) } as unknown as Parameters<Register>[3], "http://test", "/preload");
   await call("open", "old-tab", { id: 1, owner });
 }
@@ -927,4 +927,22 @@ it("finishes all requested dispatches before silently accepting the final action
   await vi.waitFor(()=>expect(accepted).toEqual([false,true]));
   await vi.waitFor(()=>expect(JSON.parse(readFileSync(taskFile(),"utf8")).map((r:{state:string})=>r.state)).toEqual(["result","result"]));
   expect(delivered.mock.calls.filter(([message])=>message.customType==="mintbot-ack")).toEqual([]);
+});
+
+it("recovers a pre-template continuation with its original web-only ceiling", async () => {
+  const id=randomUUID(), first=randomUUID(), next=randomUUID();
+  const row={id,agentId:id,kind:"research",title:"旧调查",instruction:"核对已交接的资料",projectId:"project-a",researchScope:"project"};
+  writeFileSync(taskFile(),JSON.stringify([
+    {...row,revision:1,runId:first,state:"result",result:"old"},
+    {...row,revision:2,runId:next,state:"queued",pendingContinuation:true,noWeb:true,deliveries:[]},
+  ]));
+  let tools: string[] | undefined;
+  fixture.create.mockImplementation(async ({customTools}:{customTools:ToolDefinition[]})=>{
+    tools=customTools.map(tool=>tool.name);
+    return {session:{messages:[{role:"assistant",stopReason:"stop",content:"核对完毕"}],prompt:async()=>{},setActiveToolsByName:vi.fn()}};
+  });
+  await call("refresh-tasks");
+  await vi.waitFor(()=>expect(tools).toEqual(["report_to_parent"]));
+  const stored=JSON.parse(readFileSync(taskFile(),"utf8")).find((r:{runId:string})=>r.runId===next);
+  expect(stored.preparedRole).toMatchObject({profile:"web-research",disableWeb:true});
 });

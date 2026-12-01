@@ -58,7 +58,10 @@ export async function createMintBotMemoryTool(memory: MemoryService, context: ()
   const queried = new Map<string, { revision: number; kind: MemoryKind }>();
   return define({
     name: "memory", label: "本机全局记忆",
-    description: "按关键词查本机已确认的全局记忆。仅用户本轮明确要求记住或更正时写入；更正先查目标，按 key 和 revision 更新。quote 引用本轮用户提出记住或更正的原话。",
+    description: "按关键词查本机已确认的全局记忆。" + (intent === "remember"
+      ? "本轮可用 save 保存用户明确提出的全局约定，quote 引用这条指令原文。"
+      : intent === "correct" ? "本轮可更正记忆：先查目标，再按 key、revision 和本轮更正原话更新。"
+      : "本轮只读。用户明确要求记住或更正的那一轮，宿主才开放相应写入动作。"),
     parameters: {
       type: "object", properties: {
         action: { type: "string", enum: intent === "remember" ? ["search", "save"] : intent === "correct" ? ["search", "update"] : ["search"] },

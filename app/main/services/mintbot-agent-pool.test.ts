@@ -1,3 +1,4 @@
+import { researchJournalAllowed } from "./mintbot-agent-pool";
 import type { MintBotTaskRun } from "../../shared/mintbot";
 import { expect, it } from "vitest";
 import { addressedSession, requestsFreshSession, independentResearch, researchCandidates, researchChoices, publicResearchEvidence } from "./mintbot-agent-pool";
@@ -70,4 +71,12 @@ it("does not force an independent run when the user explicitly rejects starting 
   for (const text of ["不需要新建会话，沿用昨天的结论，只补 Windows ARM", "无需另建会话，接着上次做", "do not start a new session"]) {
     expect(independentResearch(text)).toBe(false);
   }
+});
+
+it("rechecks the whole journal for resumed public tasks, including the original owner's later revisions", () => {
+  const run: MintBotTaskRun = {id:"old",agentId:"old",runId:"resume",title:"Weather",instruction:"verify",kind:"research",state:"queued",revision:2,projectId:"A",researchScope:"public"};
+  const publicTask = {...run,id:"other",runId:"prior",state:"result" as const,projectId:"B"};
+  expect(researchJournalAllowed(run,[publicTask,run])).toBe(true);
+  expect(researchJournalAllowed(run,[{...publicTask,researchScope:"project"},run])).toBe(false);
+  expect(researchJournalAllowed({...run,agentId:"new",parentRunId:"old"},[{...publicTask,researchScope:"project"}])).toBe(false);
 });

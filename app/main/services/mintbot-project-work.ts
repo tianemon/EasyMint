@@ -61,6 +61,18 @@ const referenceClause = /^(?:请\s*)?(?:参考|对照|比照|根据|借鉴|refer
 const currentProject = /当前项目|本项目|这个项目|current project|this project/iu;
 const coordinatedTargets = /或|还是|和|与|以及|\b(?:or|and)\b/iu;
 
+/** Whether the current instruction selects local project material rather than a personal note or public topic. */
+export function refersToProjectFiles(projects: Pick<ProjectService,"list">, question: string) {
+  const terms = projects.list().flatMap(project => [project.name,project.id]);
+  const direct = projectInstruction(question,new Set(terms.map(term => term.toLowerCase())));
+  return direct.split(/[。；;，,\n]/u).some(part => {
+    const clause = part.trim();
+    if (excludedTarget.test(clause) || referenceClause.test(clause)) return false;
+    if (/本机|本地(?:文件|项目|资料|仓库)|仓库(?:中|里|内)|项目(?:里|内|中|的资料|的文件|的历史)|当前项目|本项目|这个项目|local (?:project|files|material)|(?:this|current) (?:project|repo)/iu.test(clause)) return true;
+    return /在|到|去|写入|追加|\b(?:in|into|to|from)\s/iu.test(clause) && terms.some(term => mentionsProject(clause,term));
+  });
+}
+
 export function bindWorkProject(projects: Pick<ProjectService, "list">, requested: string | undefined,
   sourceId: string | null | undefined, question: string, precedingQuestion?: string, continuingId?: string) {
   const catalog = projects.list();

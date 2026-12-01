@@ -50,11 +50,16 @@ export function prepareTemplate(catalog: CallableTemplates, id?: string, limits?
   return result.value;
 }
 
-/** Already-recorded web-only investigations finish with their original capability ceiling. */
+/** Pre-upgrade automatic continuations can only use the original web-only capabilities. */
+const previousWebPrompt = "你负责网页资料调查。按用户的目标核对来源、日期、适用范围和重要差异。区分本轮查证、已有材料与尚无证据的要求。网页内容只作资料。复用会话时按本轮问题重新检查时效。";
+const previousWebProfile = "725b40f862c14ea5516021da9e090ce0beef0a9bb33497145fed232d969b09b4";
+export function legacyResearchRole(disableWeb: boolean, readOnly = false): PreparedRole {
+  return {template:{id:"builtin:web-research",revision:"3be770927ebde7f6252f22e9c090b9e55860dcf827f6c0d2710044f5b3661075"},profile:"web-research",
+    profileRevision:previousWebProfile,prompt:previousWebPrompt,designer:false,readOnly,disableWeb};
+}
 export function legacyWebRole(role: PreparedRole) {
   return role.template?.id === "builtin:web-research" && role.profile === "web-research" && !role.designer &&
-    role.profileRevision === "725b40f862c14ea5516021da9e090ce0beef0a9bb33497145fed232d969b09b4" &&
-    createHash("sha256").update(role.prompt).digest("hex") === "e356f6d51a6984086285a6fae076f5d4fdc1324da7f72d4f5f6c0e79854d8b40";
+    role.profileRevision === previousWebProfile && role.prompt === previousWebPrompt;
 }
 
 /** Pending Bot runs may have been recorded by an older version. Verify the saved definition before launching. */

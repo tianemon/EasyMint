@@ -14,7 +14,7 @@ import { appEventBus } from "./app-event-bus";
 import { createMintBotHistoryTools, projectResearchHistory } from "./mintbot-history-mcp";
 import { createWebTools } from "./builtin-mcp";
 import { RESEARCH_TEMPLATE_ID, type PreparedRole } from "../../shared/agent-templates";
-import { assertBundledRole, legacyWebRole, callableTemplates, prepareTemplate, sameTemplateHistory, templateCatalogHint } from "./agent-templates";
+import { assertBundledRole, legacyResearchRole, legacyWebRole, callableTemplates, prepareTemplate, sameTemplateHistory, templateCatalogHint } from "./agent-templates";
 import { materialTools, reportLocation, checkedFile, sameDeliveredFile, noteExtensions } from "./agent-materials";
 import { createBotFileTool, explicitlyNamesFile, requestsDocument, saveDelivery } from "./mintbot-files";
 import { bindProjectDirectory, type ProjectDirectory } from "./project-directory";
@@ -23,7 +23,7 @@ import { workerLoadout } from "./tool-registry";
 import { broadcast } from "./ipc-broadcast";
 import { MintBotHandoff, ownedTask, taskLabel, authorizedWait, authorizedContinuation, authorizedResearchControl, projectNeedsCommand, requiresTestRuns } from "./mintbot-handoff";
 import { MintBotInputs, type AcceptedInput } from "./mintbot-inputs";
-import { bindWorkProject, openProjectWorker, refersToPreviousWork, sameWorkDirectory, workMode } from "./mintbot-project-work";
+import { bindWorkProject, openProjectWorker, refersToProjectFiles, refersToPreviousWork, sameWorkDirectory, workMode } from "./mintbot-project-work";
 import { ResearchInbox } from "./mintbot-inbox";
 import { dateBoundInstruction, latestTaskRuns, messageText, unquotedUserText, finalDeliveryOnly, promptWithStop, terminalReply } from "./mintbot-tasks";
 import { memoryDay } from "./memory/codec";
@@ -243,6 +243,10 @@ export function registerMintBot(
     const current = ledger.all().find(row => row.runId === task.runId);
     if (!current || current.state !== task.state) return current ?? task;
     if (current.state === update.state) return current;
+    if (current.kind === "research" && update.state === "result" && current.requiresReport) {
+      const basis = ledger.scope(task.runId).version;
+      for (const file of inputs.deliveredFiles(task.runId,basis)) ledger.report(task.runId,basis,"report-file:" + file.id,"operation",file.path);
+    }
     const reconciled = { ...current, ...update };
     ledger.transition(reconciled);
     return reconciled;
@@ -478,18 +482,21 @@ export function registerMintBot(
   function botRole(kind: "work" | "research", id?: string, prior?: MintBotTaskRun, readOnly?: boolean, disableWeb?: boolean) {
     const templateId = id ?? prior?.preparedRole?.template?.id ?? (kind === "research" ? RESEARCH_TEMPLATE_ID : undefined);
     const offline = disableWeb || prior?.preparedRole?.disableWeb || (prior?.kind === "research" && ledger.inheritedScope(prior.runId).noWeb);
+    if (kind === "research" && !id && prior?.kind === "research" && (!prior.preparedRole || legacyWebRole(prior.preparedRole))) {
+      return legacyResearchRole(!!(offline || prior.noWeb), !!(readOnly || prior.preparedRole?.readOnly));
+    }
     return prepareTemplate(callableTemplates("mintbot", kind === "research" ? "materials" : "project"), templateId,
       { readOnly: readOnly || prior?.preparedRole?.readOnly, disableWeb: offline });
   }
 
   function compatibleRole(task: MintBotTaskRun, role: PreparedRole) {
     if (task.preparedRole) return sameTemplateHistory(task.preparedRole, role);
-    return task.kind === "research" ? role.template?.id === RESEARCH_TEMPLATE_ID && role.prompt === getPromptDefaults().templates.find(row => row.id === RESEARCH_TEMPLATE_ID)?.prompt
+    return task.kind === "research" ? role.template?.id === RESEARCH_TEMPLATE_ID && (legacyWebRole(role) || role.prompt === getPromptDefaults().templates.find(row => row.id === RESEARCH_TEMPLATE_ID)?.prompt)
       : role.template === null && !role.readOnly;
   }
 
   function startOwnedTask(task: MintBotTaskRun, handoff?: string) {
-    const role = task.preparedRole ?? botRole(task.kind === "work" ? "work" : "research");
+    const role = task.preparedRole ?? botRole(task.kind === "work" ? "work" : "research", undefined, task);
     if ((task.kind === "research") !== (role.profile === "web-research")) throw new Error("执行快照与任务类型不符。");
     task.preparedRole = role;
     assertBundledRole(role);
@@ -665,6 +672,7 @@ export function registerMintBot(
     const [defineTool, webTools] = await Promise.all([getDefineToolFn(), createWebTools({ cancellableWeb: true, publicSourcesOnly: true })]);
     const dispatched = new Map<string, MintBotTaskRun>();
     const readScopes = new Map<string, number>();
+    const readFiles = new Map<string,number>();
     const resultOnly = finalDeliveryOnly(text);
     let directReply: { callId: string; text: string } | undefined;
     let hasProjectMaterial = files.length > 0;
@@ -759,6 +767,7 @@ export function registerMintBot(
       await createBotFileTool({
         user:text, owner:requestId, inputs,
         project: projectTarget,
+        projectRequested: () => refersToProjectFiles(projects,text),
         writable: checkForegroundWrite,
       }),
       ...createMintBotHistoryTools(defineTool, projects, (source, id) => {
@@ -793,7 +802,12 @@ export function registerMintBot(
             }
             const offset = input.resultOffset ?? 0;
             const end = offset + 14000;
-            return toolResult({ tasks: notice.refs, files:notice.withFiles ? notice.sources.flatMap(ref => inputs.deliveredFiles(ref.runId,ref.version)) : [], result: notice.text.slice(offset, end),
+            const files = notice.withFiles ? notice.sources.flatMap(ref => {
+              const delivered = inputs.deliveredFiles(ref.runId,ref.version);
+              if (delivered.length) readFiles.set(ref.runId,ref.version);
+              return delivered;
+            }) : [];
+            return toolResult({ tasks: notice.refs, files, result: notice.text.slice(offset, end),
               nextResultOffset: notice.text.length > end ? end : undefined });
           }
           if (!input.taskId) {
@@ -812,7 +826,9 @@ export function registerMintBot(
           if (ownedTask(record)) readScopes.set(record.runId, record.scopeVersion ?? 1);
           const offset = input.resultOffset ?? 0;
           const end = offset + 14000;
-          return toolResult({ ...taskLabel(record), notices, nextNoticeOffset: delivered.length > noticeOffset + 20 ? noticeOffset + 20 : undefined, files:inputs.deliveredFiles(task.runId,record.scopeVersion ?? 1), executionRole: record.executionRole, executionMode: record.executionMode, executionTools: record.executionTools,
+          const files = inputs.deliveredFiles(task.runId, record.scopeVersion ?? 1);
+          if (files.length) readFiles.set(task.runId,record.scopeVersion ?? 1);
+          return toolResult({ ...taskLabel(record), notices, nextNoticeOffset: delivered.length > noticeOffset + 20 ? noticeOffset + 20 : undefined, files, executionRole: record.executionRole, executionMode: record.executionMode, executionTools: record.executionTools,
             instruction: record.effectiveInstruction ?? record.instruction, receivedDay: record.effectiveDay ?? record.receivedDay, condition: record.condition, muted: !!record.muted, error: record.error, scopeVersion: record.scopeVersion, inbox: record.inbox,
             reports: record.reports?.filter(r => r.version !== record.scopeVersion || (r.kind !== "final" && r.kind !== "incomplete")).slice(-12).map(r => ({ ...r, text: r.text.slice(0, 2000) })), result: record.result?.slice(offset, end),
             nextResultOffset: (record.result?.length ?? 0) > end ? end : undefined });
@@ -961,7 +977,12 @@ export function registerMintBot(
       const requested = !freshResearch && input.reuseTaskId ? latest(input.reuseTaskId) : undefined;
       let workspace = requested?.workspace;
       let projectId = researchProject;
-      if (input.project || workspace) {
+      const localIntent = (input.project || input.contextScope !== "public") && refersToProjectFiles(projects,text);
+      if (input.project && !workspace && !localIntent && !refersToPreviousWork(text)) {
+        throw new Error("请按用户指定的本机资料定位项目，公开调查请省略 project。");
+      }
+      const localRequested = input.project || workspace || localIntent;
+      if (localRequested) {
         const bound = await projectTarget(input.project,requested);
         if (workspace && (requested?.projectId !== bound.project.id || !sameWorkDirectory(workspace,bound) || workspace.permissionSessionId !== bound.permissionSessionId))
           throw new Error("原调查的项目或权限来源不同，请独立派单。");
@@ -1159,6 +1180,9 @@ export function registerMintBot(
       }
       if (last?.role === "assistant" && last.stopReason === "stop" && readScopes.size && !signal.aborted) {
         coveredReply = { requestId, refs: Array.from(readScopes, ([runId, version]) => ({ runId, version })), answer: messageText(last.content) };
+      }
+      if (!signal.aborted && last?.role === "assistant" && last.stopReason === "stop" && readFiles.size) {
+        session.sessionManager.appendCustomEntry("mintbot-file-refs",{requestId,refs:Array.from(readFiles,([owner,version])=>({owner,version}))});
       }
       if (!signal.aborted && last?.role === "assistant" && last.stopReason === "stop") session.sessionManager.appendCustomEntry("mintbot-input-end", requestId);
       if (intent === "decision" && last?.role === "assistant" && last.stopReason === "stop" && !files.length && !signal.aborted) {
@@ -1363,7 +1387,13 @@ export function registerMintBot(
       const SessionManager = await getSessionManagerClass();
       let inputMarker = false;
       let requestId: string | undefined;
-      for (const entry of SessionManager.open(sessionFile, directory).getBranch()) {
+      const branch = SessionManager.open(sessionFile, directory).getBranch();
+      for (const entry of branch) {
+        if (entry.type !== "custom" || entry.customType !== "mintbot-file-refs") continue;
+        const data = z.object({requestId:z.string(),refs:z.array(z.object({owner:z.uuid(),version:z.number().int().positive()}))}).safeParse(entry.data);
+        if (data.success) coveredFiles.set(data.data.requestId,[...(coveredFiles.get(data.data.requestId) ?? []),...data.data.refs]);
+      }
+      for (const entry of branch) {
         if (entry.type === "custom" && entry.customType === "mintbot-input") {
           requestId = typeof entry.data === "string" ? entry.data : undefined;
           inputMarker = recentInputs.length > 0;
@@ -1398,7 +1428,10 @@ export function registerMintBot(
     const page = messages.slice(-historyLimit);
     for (const line of page) if (line.requestId && !inputReplies.has(line.requestId)) line.fileRefs = [{owner:line.requestId,version:1}];
     const fileIndex = inputs.deliveryIndex(page.flatMap(line => line.fileRefs ?? []));
-    const visible = page.map(({fileRefs,...line}) => ({...line,files:fileRefs?.flatMap(ref => fileIndex.get(ref.owner + "/" + ref.version) ?? [])}));
+    const visible = page.map(({fileRefs,...line}) => {
+      const files = fileRefs?.flatMap(ref => fileIndex.get(ref.owner + "/" + ref.version) ?? []);
+      return files?.length ? {...line,files:[...new Map(files.map(file=>[file.id,file])).values()]} : line;
+    });
     return {
       profile: profile(), messages:visible, hasOlder:messages.length > historyLimit,
       inputError, busy: !!turn, turnId: turn?.id, pending: turn?.text, pendingAttachments: turn?.attachments, draftAttachments: [...attachments.values()].map(({ id, name, fingerprint }) => ({ id, name, fingerprint })),
@@ -1510,6 +1543,8 @@ export function registerMintBot(
       }
       for (const id of running) {
         if (completed.has(id)) inputs.finish(id, "done");
+        else if (inputs.pendingFiles(id).length) inputs.finish(id,"interrupted","文件操作中断，请先核对这些文件：" + inputs.pendingFiles(id).join("、"));
+        else if (inputs.deliveredFiles(id,1).length) inputs.finish(id,"interrupted","回复中断，已保存的文件附在这条消息中。");
         else inputs.finish(id, "interrupted", ledger.requestRecorded(id)
           ? "回复中断。已登记的任务可以在任务记录中查看。"
           : "回复中断，请根据已有结果决定是否继续。");

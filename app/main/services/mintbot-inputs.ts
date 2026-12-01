@@ -46,10 +46,12 @@ export class MintBotInputs {
       const previous = db.prepare("SELECT id,identity FROM file_receipts WHERE owner=? AND version=? AND path=? AND digest=?").get(owner,version,file,digest);
       if (previous) {
         if (!previous.identity) throw new Error("上次文件操作缺少完成回执，请先核对文件。");
-        const current = lstatSync(file,{throwIfNoEntry:false});
-        if (!current?.isFile() || previous.identity !== current.dev + ":" + current.ino) throw new Error("原交付文件已移动或替换，请核对位置。");
+        const current = lstatSync(file,{throwIfNoEntry:false,bigint:true});
+        if (!current?.isFile() || current.nlink !== 1n || previous.identity !== current.dev + ":" + current.ino) throw new Error("原交付文件已移动或替换，请核对位置。");
         return {id:String(previous.id),path:file};
       }
+      if (db.prepare("SELECT 1 FROM file_receipts WHERE owner=? AND version=? AND path=? AND identity IS NULL").get(owner,version,file))
+        throw new Error("该目标还有缺少完成回执的操作，请先核对文件。");
       const id = randomUUID();
       db.prepare("INSERT INTO file_receipts(id,owner,version,path,digest) VALUES(?,?,?,?,?)").run(id,owner,version,file,digest);
       let result: {identity:string};
@@ -79,6 +81,11 @@ export class MintBotInputs {
 
   deliveredFiles(owner: string, version: number) {
     return this.deliveryIndex([{owner,version}]).get(owner + "/" + version) ?? [];
+  }
+
+  pendingFiles(owner: string) {
+    if (!existsSync(this.file)) return [];
+    return this.use(db => db.prepare("SELECT DISTINCT path FROM file_receipts WHERE owner=? AND identity IS NULL").all(owner).map(row => String(row.path)));
   }
 
   deliveredFile(id: string) {
