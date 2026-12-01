@@ -1050,3 +1050,34 @@ it("reads the selected task interval only and falls back to receipts for legacy 
   expect(await call("task-conversation",{taskId:id,runId:id})).toEqual([]);
   expect(await call("task-runs",id)).toMatchObject([{result:"answer"}]);
 });
+
+it("carries the original project scope when read_mintbot_tasks retrieves a superseded notice",async()=>{
+  const {MintBotHandoff}=await import("./mintbot-handoff");
+  const ledger=new MintBotHandoff(taskFile(),()=>{}),id=randomUUID();
+  const original={id,runId:id,agentId:id,revision:1,kind:"research" as const,title:"旧项目资料",instruction:"核对资料",state:"running" as const,
+    researchScope:"project" as const,projectId:"original-project"};
+  ledger.record(original);ledger.transition({...original,state:"result",result:"ORIGINAL_PROJECT_EVIDENCE"},1);
+  expect(ledger.publishPending()).toBe(1);
+  const notice=ledger.notices()[0]!;
+  const replacement=randomUUID();
+  ledger.record({...original,runId:replacement,agentId:replacement,revision:2,state:"stopped",researchScope:"public",projectId:undefined});
+  let observed:string|undefined;
+  fixture.create.mockImplementation(async({customTools}:{customTools:ToolDefinition[]})=>{
+    const dispatch=customTools.find(tool=>tool.name==="dispatch_agent");
+    const read=customTools.find(tool=>tool.name==="read_mintbot_tasks");
+    const messages:unknown[]=[];
+    return {session:{messages,prompt:async()=>{
+      if(read && dispatch){
+        const receipt=await read.execute("read-origin",{noticeId:notice.id},undefined,undefined,{} as never);
+        observed=JSON.parse((receipt.content[0] as {text:string}).text).result;
+        await dispatch.execute("follow",{role:"builtin:web-research",title:"核对新来源",instruction:"按原报告核对一个新来源",
+          contextScope:"public",newSessionReason:"different_topic"},undefined,undefined,{} as never);
+      }
+      messages.push({role:"assistant",content:"工作已完成",stopReason:"stop"});
+    }}};
+  });
+  // Suppress automatic injection so this fixture specifically tests the notice tool's provenance.
+  await call("send",{text:"请读这份旧结论并核对另一个来源",boundary:{generation:"initial",sequence:0}});
+  await vi.waitFor(()=>expect(ledger.all().filter(row=>row.id!==id)).toMatchObject([{state:"result",researchScope:"project",projectId:"original-project"}]));
+  expect(observed).toBe("ORIGINAL_PROJECT_EVIDENCE");
+});

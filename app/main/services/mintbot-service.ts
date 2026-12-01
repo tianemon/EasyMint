@@ -24,7 +24,7 @@ import { broadcast } from "./ipc-broadcast";
 import { MintBotHandoff, ownedTask, taskLabel, authorizedWait, authorizedContinuation, authorizedResearchControl, projectExpectedExit, projectNeedsCommand, requiresPassingTests, requiresTestRuns } from "./mintbot-handoff";
 import { registerBotHost, type BotHost } from "./mintbot-lifecycle";
 import { botDirectory } from "./mintbot-generation";
-import { deliveredContext, limitDeliveryProjection } from "./mintbot-delivery-context";
+import { deliveredContext, indexDeliveryEvidence, limitDeliveryProjection } from "./mintbot-delivery-context";
 import { MintBotTimeline, acceptanceMessage } from "./mintbot-timeline";
 import { permitsProjectExecution, requestsContinuation } from "./mintbot-tasks";
 import { MintBotInputs, type AcceptedInput } from "./mintbot-inputs";
@@ -817,6 +817,10 @@ function createBotRuntime(host:BotHost, store:Store, coordinator:SessionCoordina
       hasProjectMaterial = true;
     }
 
+    function rememberDeliveryEvidence(sources:unknown) {
+      for(const project of indexDeliveryEvidence(ledger.all()).projects(sources))rememberMaterialSource(project ?? undefined);
+    }
+
     const sourceId = capturedSource?.projectId ?? current?.projectId;
     const sourceSession = capturedSource?.sessionId ?? current?.sessionId;
     const initialWriteMode = workMode(store, sourceSession);
@@ -875,9 +879,7 @@ function createBotRuntime(host:BotHost, store:Store, coordinator:SessionCoordina
           if (input.noticeId) {
             const notice = ledger.notices().find(item => item.id === input.noticeId);
             if (!notice) return toolResult({ error: "找不到这条回报。" });
-            if (!publicResearchEvidence(ledger.all(), notice.refs)) {
-              for (const ref of notice.refs) rememberMaterialSource(latest(ref)?.projectId);
-            }
+            rememberDeliveryEvidence(notice.sources);
             const offset = input.resultOffset ?? 0;
             const end = offset + 14000;
             const files = notice.withFiles ? notice.sources.flatMap(ref => {
@@ -892,12 +894,14 @@ function createBotRuntime(host:BotHost, store:Store, coordinator:SessionCoordina
             const offset = input.offset ?? 0;
             const records = currentTasks();
             const page = records.slice(offset, offset + 20);
+            if(page.length)rememberDeliveryEvidence(page.map(task=>({id:task.id,runId:task.runId,version:task.scopeVersion ?? 1})));
             return toolResult({ total: records.length, tasks: page.map(taskLabel) });
           }
           const task = latest(input.taskId);
           if (!task) return toolResult({ error: "找不到该任务。" });
-          if (!publicResearchEvidence(ledger.all(), [task.id])) rememberMaterialSource(task.projectId);
           const record = ledger.details(task.id)[0];
+          if (!record) return toolResult({error:"找不到该任务。"});
+          rememberDeliveryEvidence([{id:record.id,runId:record.runId,version:record.scopeVersion ?? 1}]);
           const delivered = ledger.notices({ taskIds: new Set([task.id]) }).reverse();
           const noticeOffset = input.offset ?? 0;
           const notices = delivered.slice(noticeOffset, noticeOffset + 20).map(n => ({ noticeId: n.id, timestamp: n.timestamp }));
