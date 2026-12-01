@@ -224,6 +224,11 @@ async function runSingleSubagent(opts: SubagentOptions): Promise<SingleResult> {
   const extraTools: ToolDefinition[] = materials && !readOnly && !role.disableWeb ? await createWebTools({ cancellableWeb: true, publicSourcesOnly: true }) : [];
   if (materials) {
     const directory = opts.directory ?? bindProjectDirectory(resolvedPath);
+    const project = opts.store.getProjects?.().find(row => path.resolve(resolveHome(row.path)) === path.resolve(opts.cwd));
+    if (project) {
+      const {projectResearchHistory} = await import("../mintbot-history-mcp");
+      extraTools.push(await projectResearchHistory({...project,exists:true},() => { opts.signal?.throwIfAborted(); checkDirectory(); }));
+    }
     extraTools.push(...await materialTools({
       directory,
       check: write => {

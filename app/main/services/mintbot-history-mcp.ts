@@ -107,3 +107,20 @@ export function createMintBotHistoryTools(
     }),
   ];
 }
+
+/** A research worker may query only the project bound at admission. */
+export async function projectResearchHistory(project: ReturnType<ReadProjects["list"]>[number], check: () => void) {
+  const { getDefineToolFn } = await import("./pi-sdk");
+  const define = await getDefineToolFn();
+  const [tool] = createMintBotHistoryTools(define, {list:() => [project]}, check);
+  return define({
+    ...tool,
+    description:"读取本次绑定项目的 EasyMint 会话记录。list_sessions 列会话，search_turns 定位轮次，read_turns 读取结论与证据。",
+    async execute(id, raw, signal, onUpdate, context) {
+      check();
+      const input = raw as Record<string,unknown>;
+      if (input.project && input.project !== project.id && input.project !== project.name) throw new Error("仅可读取本次调查绑定的项目。");
+      return tool.execute(id,{...input,project:project.id},signal,onUpdate,context);
+    },
+  });
+}

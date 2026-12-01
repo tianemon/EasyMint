@@ -11,7 +11,7 @@ const webTools = ["web_search", "web_fetch"];
 const knowledgeTools = ["memory", "experience"];
 const designTool = "set_project_design";
 const profiles = {
-  "web-research": { family: "materials", tools: [...webTools,"read_material","save_report"], extensions: false },
+  "web-research": { family: "materials", tools: [...webTools,"read_material","save_report","project_session_read"], extensions: false },
   "project-read": { family: "project", tools: ["read", "ls"], extensions: false },
   "project-work": { family: "project", tools: projectTools, extensions: true },
 } as const;
@@ -87,7 +87,7 @@ export function bindWorkerToolset(host: {
       }
       // Bound materials tools perform their own target-specific checks; use real read/write
       // operations for the host policy instead of interpreting role tool names as shell capabilities.
-      if (initial.materials && ["read_material","save_report"].includes(name)) return {behavior:"allow",updatedInput:input};
+      if (initial.materials && ["read_material","save_report","project_session_read"].includes(name)) return {behavior:"allow",updatedInput:input};
       const decision = await authorize(name, input, context);
       if (!permitted()) return denied;
       if (decision.behavior === "allow" && decision.executionPolicy) {

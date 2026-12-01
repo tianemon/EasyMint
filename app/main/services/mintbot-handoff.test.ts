@@ -432,3 +432,22 @@ it("pins an old pending continuation when it first acquires a real execution rol
   expect(reopen().details(id)[0]).toMatchObject({executionRole:{id:null,profile:"project-work"},executionTools:["read","ls","report_to_parent"],executionMode:"readonly"});
   expect(reopen().details(id)[0]).not.toHaveProperty("preparedRole");
 });
+
+it("attaches a saved report to the foreground answer that already delivers its text", () => {
+  const task=research(), input=randomUUID();
+  store.report(task.runId,1,"report-file:fixture","operation","report.md");
+  store.transition({...task,state:"result",result:"已经核对的完整结果"},1);
+  expect(store.publishPending({requestId:input,refs:[{runId:task.runId,version:1}],answer:"已经核对的完整结果"})).toBe(0);
+  expect(reopen().coveredFileRefs().get(input)).toEqual([{owner:task.runId,version:1}]);
+});
+
+it("keeps a result-only job quiet until its final; a required report needs a write receipt", () => {
+  const task=research(), id=randomUUID();
+  store.record({...task,id,runId:id,finalOnly:true,requiresReport:true});
+  store.report(id,1,"found","finding","阶段进展");
+  expect(store.publishPending()).toBe(0);
+  store.transition({runId:id,state:"result",result:"未经核对的已保存声明"},1);
+  expect(reopen().details(id)[0]).toMatchObject({state:"attention",error:expect.stringContaining("保存回执")});
+  expect(store.publishPending()).toBe(1);
+  expect(store.notices()[0].text).not.toContain("未经核对");
+});

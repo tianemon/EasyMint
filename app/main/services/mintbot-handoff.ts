@@ -17,10 +17,11 @@ type Delivery = {
   order: number;
   publishedAt?: number;
   handled?: "obsolete" | "covered";
+  coveredBy?: string;
 };
-type DeliveryCoverage = { refs: ReadonlyArray<{ runId: string; version: number }>; answer: string };
+type DeliveryCoverage = { requestId?:string; refs: ReadonlyArray<{ runId: string; version: number }>; answer: string };
 type TaskRef = { id: string; runId: string; version: number };
-type Notice = { timestamp: number; id: string; refs: string[]; sources: TaskRef[]; text: string };
+type Notice = { timestamp: number; id: string; refs: string[]; sources: TaskRef[]; text: string; withFiles?: boolean };
 type Wait = {
   when: "results" | "decision";
   refs: TaskRef[];
@@ -138,7 +139,7 @@ export class MintBotHandoff {
   }
 
   all(): MintBotTaskRun[] {
-    return this.rows().map(row => ({ ...taskSummary(row), preparedRole: row.preparedRole, reportPath:row.reportPath, finalOnly:row.finalOnly, workspace: row.workspace, requestId: row.requestId, parentRunId: row.parentRunId,
+    return this.rows().map(row => ({ ...taskSummary(row), preparedRole: row.preparedRole, reportPath:row.reportPath, finalOnly:row.finalOnly, requiresReport:row.requiresReport, workspace: row.workspace, requestId: row.requestId, parentRunId: row.parentRunId,
       followUp: row.followUp, receivedDay: row.receivedDay, followUpDay: row.followUpDay, error: row.error, result: row.result,
       effectiveInstruction: row.entries?.filter(entry => entry.kind === "scope").at(-1)?.text }));
   }
@@ -234,7 +235,7 @@ export class MintBotHandoff {
     }
     const previous = run.revision > 1 ? rows.find(r => r.id === run.id && r.revision === run.revision - 1) : undefined;
     this.persistRun({ ...taskSummary(run), requestId: run.requestId, parentRunId: run.parentRunId,
-      followUp: run.followUp, receivedDay: run.receivedDay, followUpDay: run.followUpDay, noWeb: run.noWeb, reportPath:run.reportPath, finalOnly:run.finalOnly ?? previous?.finalOnly, muted: run.muted ?? previous?.muted, workspace: run.workspace, preparedRole: run.preparedRole, requiresCommand: run.requiresCommand, deliveries: ownedTask(run) ? [] : undefined });
+      followUp: run.followUp, receivedDay: run.receivedDay, followUpDay: run.followUpDay, noWeb: run.noWeb, reportPath:run.reportPath, requiresReport:run.requiresReport, finalOnly:run.finalOnly ?? previous?.finalOnly, muted: run.muted ?? previous?.muted, workspace: run.workspace, preparedRole: run.preparedRole, requiresCommand: run.requiresCommand, deliveries: ownedTask(run) ? [] : undefined });
   }
 
   noteLoadout(runId: string, tools: string[], mode: string) {
@@ -278,6 +279,12 @@ export class MintBotHandoff {
       row.state = "attention";
       row.error = "本轮报告了待决定事项，交付仍待核对。";
     }
+    if (row.kind === "research" && row.requiresReport && row.state === "result" &&
+        !row.events?.some(event => event.kind === "operation" && event.key.startsWith("report-file:") && event.version === version(row))) {
+      row.state = "attention";
+      row.error = "本轮尚未取得所需调查文档的保存回执。";
+      delete row.result;
+    }
     if (row.kind === "work" && row.state === "result") {
       const events = row.events ?? [];
       const ended = new Set(events.filter(e => e.key.startsWith("shell-exit:") || e.key.startsWith("shell-failed:")).map(e => e.key.split(":")[1]));
@@ -316,7 +323,7 @@ export class MintBotHandoff {
     if (required?.length && row.kind === "research" && ["result", "attention"].includes(row.state) && !rows.some(r => r.id === row.id && r.revision > row.revision)) {
       const scope = row.entries?.filter(e => e.kind === "scope").at(-1);
       rows.push({ id: row.id, runId: randomUUID(), kind: "research", revision: row.revision + 1,
-        title: row.title, projectId: row.projectId, researchScope: row.researchScope, agentId: row.agentId, preparedRole: row.preparedRole, workspace:row.workspace, reportPath:row.reportPath, finalOnly:row.finalOnly,
+        title: row.title, projectId: row.projectId, researchScope: row.researchScope, agentId: row.agentId, preparedRole: row.preparedRole, workspace:row.workspace, reportPath:row.reportPath, finalOnly:row.finalOnly, requiresReport:row.requiresReport,
         instruction: [dateBoundInstruction(scope?.text ?? row.instruction, scope?.day ?? row.receivedDay),
           ...(!scope && row.followUp ? [dateBoundInstruction(row.followUp, row.followUpDay)] : []),
           ...(row.entries ?? []).filter(e => e.kind === "note").map(e => dateBoundInstruction(e.text, e.day))].join("\n"),
@@ -339,13 +346,13 @@ export class MintBotHandoff {
     row.pendingContinuation = false;
     row.state = "recorded";
     this.commit(rows);
-    return { ...taskSummary(row), preparedRole: row.preparedRole, workspace:row.workspace, reportPath:row.reportPath, finalOnly:row.finalOnly, noWeb:row.noWeb };
+    return { ...taskSummary(row), preparedRole: row.preparedRole, workspace:row.workspace, reportPath:row.reportPath, finalOnly:row.finalOnly, requiresReport:row.requiresReport, noWeb:row.noWeb };
   }
 
   pendingContinuation(runId: string) { return !!this.rows().find(r => r.runId === runId)?.pendingContinuation; }
 
   append(id: string, execution: number, key: string, text: string, kind: Entry["kind"], disableWeb: boolean, requiredQuote?: string, expected?: number,
-    source?: { projectId?: string; publicOnly: boolean; isolated?: boolean; day?: string }) {
+    source?: { projectId?: string; publicOnly: boolean; isolated?: boolean; day?: string; requiresReport?:boolean;reportPath?:string }) {
     const rows = this.rows();
     const run = latestTaskRuns(rows).find(r => r.id === id);
     if (!run || !ownedTask(run) || run.revision !== execution) throw new Error("目标执行已经变化，请重新查看任务。");
@@ -360,6 +367,11 @@ export class MintBotHandoff {
     }
     if (row.kind === "research" && source && !source.publicOnly && row.researchScope !== "isolated") {
       row.researchScope = !source.isolated && row.projectId === source.projectId ? "project" : "isolated";
+    }
+    if (row.kind === "research" && source?.requiresReport !== undefined) {
+      row.requiresReport = source.requiresReport;
+      if (!source.requiresReport) delete row.reportPath;
+      else if (source.reportPath) row.reportPath = source.reportPath;
     }
     (row.entries ??= []).push({ key, text, kind, disableWeb, requiredQuote, day: source?.day, version: v, status: "pending" });
     this.commit(rows);
@@ -536,7 +548,8 @@ export class MintBotHandoff {
       const valid = newest.get(row.id) === row.runId && applicable(row, item) && validParent;
       if (valid && owners.length && owners.every(owner => owner.state !== "result")) continue;
       const displayed = ownedTask(row) && item.kind !== "status" ? forwardedText(item.text) : item.text;
-      const sameText = row.deliveries?.some(other => other !== item && (other.publishedAt !== undefined || other.handled === "covered")
+      const hasFiles = item.kind === "final" && row.events?.some(e => e.version === item.version && e.key.startsWith("report-file:"));
+      const sameText = !hasFiles && row.deliveries?.some(other => other !== item && (other.publishedAt !== undefined || other.handled === "covered")
         && other.version === item.version && other.text === displayed);
       const answered = covered?.refs.some(ref => ref.runId === row.runId && ref.version === item.version)
         && covered.answer.includes(displayed);
@@ -550,7 +563,10 @@ export class MintBotHandoff {
         item.handled = "obsolete";
       } else {
         item.text = displayed;
-        if (owners.length || sameText || answered) item.handled = "covered";
+        if (owners.length || sameText || answered) {
+          item.handled = "covered";
+          if (answered && hasFiles) item.coveredBy = covered?.requestId;
+        }
         else item.publishedAt = now;
       }
       if (item.publishedAt === undefined) continue;
@@ -560,18 +576,30 @@ export class MintBotHandoff {
     return published;
   }
 
+  coveredFileRefs() {
+    const result = new Map<string,{owner:string;version:number}[]>();
+    for (const run of this.rows()) for (const delivery of run.deliveries ?? []) {
+      if (delivery.coveredBy) {
+        const refs = result.get(delivery.coveredBy) ?? [];
+        refs.push({owner:run.runId,version:delivery.version});
+        result.set(delivery.coveredBy,refs);
+      }
+    }
+    return result;
+  }
+
   notices(options?: { taskIds?: ReadonlySet<string>; limit?: number }): Notice[] {
     const all = this.rows().flatMap(row => {
       const sources = row.wait?.refs ?? [{ id: row.id, runId: row.runId, version: version(row) }];
       if (options?.taskIds && !sources.some(s => options.taskIds!.has(s.id))) return [];
       const refs = sources.map(s => s.id);
       const notices: (Notice & { order: number })[] = [];
-      if (row.publishedAt && row.result) notices.push({ timestamp: row.publishedAt, order: 0, id: row.id, refs, sources, text: row.result });
+      if (row.publishedAt && row.result) notices.push({ timestamp: row.publishedAt, order: 0, id: row.id, refs, sources, text: row.result, withFiles:true });
       for (const item of row.deliveries ?? []) {
         if (item.publishedAt === undefined) continue;
         const id = row.wait ? row.id : JSON.stringify([row.id, row.runId, item.version, item.key]);
         notices.push({ timestamp: item.publishedAt, order: item.order, id, refs,
-          sources: row.wait ? sources : [{ id: row.id, runId: row.runId, version: item.version }], text: item.text });
+          sources: row.wait ? sources : [{ id: row.id, runId: row.runId, version: item.version }], text: item.text, withFiles:["final","parent","incomplete"].includes(item.kind) });
       }
       return notices;
     }).sort((a, b) => a.timestamp - b.timestamp || a.order - b.order);
@@ -643,7 +671,7 @@ export function authorizedResearchControl(user: string, action: "stop" | "mute" 
   // Keep offsets for matching the cited span. Reference introductions apply to
   // the material that follows them; a direct request before the material survives.
   const masked = unquotedUserText(user.replace(
-    /```[\s\S]*?(?:```|$)|~~~[\s\S]*?(?:~~~|$)|^[ \t]*(?:>|(?:用户|助手|Bot|User|Assistant)[：:])[^\n]*/gimu,
+    /```[\s\S]*?(?:```|(?![\s\S]))|~~~[\s\S]*?(?:~~~|(?![\s\S]))|^[ \t]*(?:>|(?:用户|助手|Bot|User|Assistant)[：:])[^\n]*/gimu,
     match => " ".repeat(match.length),
   ));
   const direct = masked.split(/(?:仅供参考|仅作参考|只供参考|for reference only)\s*[:：\n]/iu)[0];

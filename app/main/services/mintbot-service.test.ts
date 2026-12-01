@@ -900,3 +900,31 @@ it("carries a runtime offline restriction into an explicit reuseTaskId follow-up
   const next=ledger.all().find(row=>row.id!==id)!;
   expect(next.agentId).toBe(id);expect(ledger.scope(next.runId).web).toBe(false);
 });
+
+it("finishes all requested dispatches before silently accepting the final action", async () => {
+  const accepted: unknown[] = [];
+  const delivered = vi.fn();
+  fixture.create.mockImplementation(async ({customTools}:{customTools:ToolDefinition[]}) => {
+    const dispatch=customTools.find(tool=>tool.name==="dispatch_agent"), messages:unknown[]=[];
+    return {session:{messages, sendCustomMessage:delivered, prompt:async () => {
+      if (!dispatch) {
+        messages.push({role:"assistant",stopReason:"stop",content:"已核对。"});
+        return;
+      }
+      for (const [i,title] of ["甲资料","乙资料"].entries()) {
+        const id=randomUUID();
+        const args={role:"builtin:web-research",title,instruction:title,contextScope:"public",newSessionReason:"different_topic",
+          ...(i===1 ? {replyOnAccept:""} : {})};
+        messages.push({role:"assistant",content:[{type:"toolCall",id,name:dispatch.name,arguments:args}]});
+        const result=await dispatch.execute(id,args,undefined,undefined,{} as never);
+        accepted.push(result.terminate ?? false);
+        messages.push({role:"toolResult",toolCallId:id,isError:false,content:result.content});
+        if (result.terminate) break;
+      }
+    }}};
+  });
+  await call("send",{text:"分别查甲资料和乙资料，只要最终结果。"});
+  await vi.waitFor(()=>expect(accepted).toEqual([false,true]));
+  await vi.waitFor(()=>expect(JSON.parse(readFileSync(taskFile(),"utf8")).map((r:{state:string})=>r.state)).toEqual(["result","result"]));
+  expect(delivered.mock.calls.filter(([message])=>message.customType==="mintbot-ack")).toEqual([]);
+});

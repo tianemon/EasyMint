@@ -86,6 +86,8 @@ export interface MintBotTaskRun extends MintBotTaskSummary {
   executionMode?: string;
   /** Target resolved by the host before a project worker is admitted. */
   requiresCommand?: boolean;
+  requiresReport?: boolean;
+  files?: {id:string;path:string}[];
   workspace?: { cwd: string; directoryId: string; permissionMode: "readonly" | "standard" | "full"; permissionSessionId?: string };
   muted?: boolean;
   finalOnly?: boolean;

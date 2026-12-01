@@ -58,10 +58,21 @@ export function researchCandidates(runs: MintBotTaskRun[], scope: ResearchScope,
   const blocked = new Set<string>();
   for (const run of runs) {
     if (run.kind !== "research" || !run.agentId) continue;
-    if (run.researchScope === "isolated" ||
+    if ((scope === "public" && run.researchScope !== "public") || run.researchScope === "isolated" ||
         (run.projectId !== projectId && !(scope === "public" && run.researchScope === "public"))) blocked.add(run.agentId);
   }
   return latestTaskRuns(runs).reverse().filter(run => run.kind === "research" && run.agentId && !blocked.has(run.agentId));
+}
+
+/** A task can be resumed after a later run has added private material to the same journal. */
+export function researchJournalAllowed(task: MintBotTaskRun, rows: MintBotTaskRun[]) {
+  const journals = new Set([task.agentId ?? task.runId, task.parentRunId].filter(Boolean));
+  return rows.every(other => {
+    if (other.kind !== "research" || other.runId === task.runId || !journals.has(other.agentId ?? other.runId)) return true;
+    if (task.researchScope === "public") return other.researchScope === "public";
+    if (task.projectId !== other.projectId) return false;
+    return (other.researchScope !== "isolated" && task.researchScope !== "isolated") || other.id === task.id;
+  });
 }
 
 /** A delivery can contain facts from every earlier use of its worker journal. */

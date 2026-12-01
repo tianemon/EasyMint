@@ -1,5 +1,5 @@
 import { createHash, randomUUID } from "node:crypto";
-import { existsSync, mkdirSync } from "node:fs";
+import { existsSync, mkdirSync, lstatSync } from "node:fs";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import type { MintBotMessage, MintBotSource } from "../../shared/mintbot";
@@ -40,26 +40,45 @@ export class MintBotInputs {
     } finally { db.close(); }
   }
 
-  saveFile(owner: string, version: number, file: string, action: string, body: string, write: () => {identity:string}) {
+  saveFile(owner: string, version: number, file: string, action: string, body: string, write: () => {identity:string}, noEffect: (error:unknown) => boolean) {
     const digest = createHash("sha256").update(action).update("\0").update(body).digest("hex");
     return this.use(db => {
       const previous = db.prepare("SELECT id,identity FROM file_receipts WHERE owner=? AND version=? AND path=? AND digest=?").get(owner,version,file,digest);
       if (previous) {
         if (!previous.identity) throw new Error("上次文件操作缺少完成回执，请先核对文件。");
+        const current = lstatSync(file,{throwIfNoEntry:false});
+        if (!current?.isFile() || previous.identity !== current.dev + ":" + current.ino) throw new Error("原交付文件已移动或替换，请核对位置。");
         return {id:String(previous.id),path:file};
       }
       const id = randomUUID();
       db.prepare("INSERT INTO file_receipts(id,owner,version,path,digest) VALUES(?,?,?,?,?)").run(id,owner,version,file,digest);
-      const result = write();
+      let result: {identity:string};
+      try { result = write(); }
+      catch (error) {
+        // Release only a reservation for which the filesystem layer proved that no write took place.
+        if (noEffect(error)) db.prepare("DELETE FROM file_receipts WHERE id=?").run(id);
+        throw error;
+      }
       db.prepare("UPDATE file_receipts SET identity=? WHERE id=?").run(result.identity,id);
       return {id,path:file};
     });
   }
 
+  deliveryIndex(refs: {owner:string; version:number}[]) {
+    const files = new Map<string, {id:string; path:string}[]>();
+    if (!refs.length || !existsSync(this.file)) return files;
+    this.use(db => {
+      const query = db.prepare("SELECT id,path FROM file_receipts WHERE owner=? AND version=? AND identity IS NOT NULL ORDER BY rowid");
+      for (const {owner,version} of refs) {
+        const key = owner + "/" + version;
+        if (!files.has(key)) files.set(key,query.all(owner,version).map(row => ({id:String(row.id),path:String(row.path)})));
+      }
+    });
+    return files;
+  }
+
   deliveredFiles(owner: string, version: number) {
-    if (!existsSync(this.file)) return [];
-    return this.use(db => db.prepare("SELECT id,path FROM file_receipts WHERE owner=? AND version=? AND identity IS NOT NULL ORDER BY rowid")
-      .all(owner,version).map(row => ({id:String(row.id),path:String(row.path)})));
+    return this.deliveryIndex([{owner,version}]).get(owner + "/" + version) ?? [];
   }
 
   deliveredFile(id: string) {

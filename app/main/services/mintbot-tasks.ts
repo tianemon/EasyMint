@@ -23,6 +23,16 @@ export function unquotedUserText(text: string) {
   return text.replace(/“[^”]*”|‘[^’]*’|「[^」]*」|『[^』]*』|《[^》]*》|"[^"]*"|(?<![a-z])'[^'\n]+'(?![a-z])/giu, quoted => " ".repeat(quoted.length));
 }
 
+export function finalDeliveryOnly(user: string) {
+  const direct = unquotedUserText(user.replace(/```[\s\S]*?(?:```|$)/gu, ""));
+  if (/仅供参考|仅作参考|举例|例如|假设我说|for example/iu.test(direct)) return false;
+  const cue = /(?:做完|完成|查完|跑完)(?:(?:以|之)?后)?再(?:说|报|告诉我)|(?:只|仅)(?:要|看|告诉我|发)?(?:最终|最后)?结果|只在.{0,8}(?:完成|做完).{0,8}(?:回复|通知)|only (?:send|tell me|reply with) (?:the )?(?:final )?result/iu;
+  return direct.split(/[，,；;。!?！？\n]/u).some(clause => {
+    const match = cue.exec(clause);
+    return !!match && !/(?:不要|不必|不希望|不是|不用|别|don.t|do not)\s*(?:等)?\s*$/iu.test(clause.slice(0,match.index));
+  });
+}
+
 // Keep relative dates tied to the request even if this instruction is queued,
 // persisted or combined with later scope revisions.
 export function dateBoundInstruction(text: string, day?: string): string {

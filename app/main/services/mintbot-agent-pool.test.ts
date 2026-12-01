@@ -26,8 +26,9 @@ it("uses the entire agent journal to validate reuse across projects, including o
   expect(publicResearchEvidence(runs, [])).toBe(false);
   expect(researchCandidates(runs, "public", "C").map(r => r.id)).toEqual(["weather"]);
   expect(researchCandidates(runs, "project", "B")).toEqual([]);
-  expect(researchCandidates(runs, "public", "A").map(r => r.id)).toEqual(["weather", "legacy", "office"]);
-  expect(researchCandidates(runs, "public", "B").map(r => r.id)).toContain("mixed-private");
+  expect(researchCandidates(runs, "public", "A").map(r => r.id)).toEqual(["weather"]);
+  expect(researchCandidates(runs, "project", "A").map(r => r.id)).toEqual(["weather","legacy","office"]);
+  expect(researchCandidates(runs, "public", "B").map(r => r.id)).not.toContain("mixed-private");
 });
 
 it("ranks topic candidates across the whole history and deduplicates a reusable agent", () => {
