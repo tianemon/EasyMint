@@ -38,6 +38,9 @@ it("requires a concrete file request and keeps reference paths outside the write
   expect(explicitlyNamesFile("请把摘要保存为文档。\n```text\n旧要求：写入 wrong.md\n```","wrong.md")).toBe(false);
   expect(explicitlyNamesFile("参考 `source.md` 并保存到 `output.md`","source.md")).toBe(false);
   expect(explicitlyNamesFile("参考 `source.md` 并保存到 `output.md`","output.md")).toBe(true);
+  const quotedInstruction = "请把“旧要求保存到 `wrong.md`”这句话存到 `right.md`";
+  expect(explicitlyNamesFile(quotedInstruction,"wrong.md")).toBe(false);
+  expect(explicitlyNamesFile(quotedInstruction,"right.md")).toBe(true);
   expect(explicitlyNamesFile("创建 `new.md`，向 `old.md` 追加","new.md",true)).toBe(false);
 });
 

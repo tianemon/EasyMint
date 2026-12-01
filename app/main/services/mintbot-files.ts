@@ -3,7 +3,6 @@ import { z } from "zod";
 import { resolveHome } from "../utils/paths";
 import type { ProjectDirectory } from "./project-directory";
 import { checkedFile, documentLocation, documentsDirectory, FileNotWrittenError, reportLocation, writeTextFile } from "./agent-materials";
-import { unquotedUserText } from "./mintbot-tasks";
 import { getDefineToolFn } from "./pi-sdk";
 import type { MintBotInputs } from "./mintbot-inputs";
 import { canonicalPolicyPath, isWithin } from "./permission/access-policy";
@@ -15,10 +14,15 @@ const destinationCue = /目标|文件名|路径|保存位置|\b(?:target|filenam
 const excludedClause = /^(?:请\s*)?(?:仅供参考|仅作参考|只供参考|举例|例如|假设|引用|参考|对照|比照|借鉴|读取|查看|读一下|先讨论|只讨论|(?:for reference only|for example|refer to|read|compare with)\b)/iu;
 const excludedAction = /(?:不要|别|不用|无需|请勿|不必|禁止|不能)[^，。；\n]{0,14}(?:创建|新建|写|存|追加|修改|动)|(?:怎么|如何)(?:创建|新建|写|保存|追加)|\b(?:don't|do not|never|how to)\s+(?:write|save|append|create)\b/iu;
 
+function directText(text: string, fileName?: string) {
+  return text.replace(/“[^”]*”|‘[^’]*’|「[^」]*」|『[^』]*』|《[^》]*》|"[^"]*"|(?<![a-z])'[^'\n]+'(?![a-z])|`[^`\n]*`/giu,
+    quote => quote.slice(1,-1) === fileName ? quote : " ".repeat(quote.length));
+}
+
 function fileInstructions(user: string) {
   const raw = user.replace(/```[\s\S]*?(?:```|$)|~~~[\s\S]*?(?:~~~|$)/gu,"\n")
     .replace(/^[ \t]*(?:>|(?:用户|助手|User|Bot|Assistant)[：:])[^\n]*/gimu,"\n");
-  const words = unquotedUserText(raw).replace(/`[^`\n]*`/gu, quoted => " ".repeat(quoted.length));
+  const words = directText(raw);
   // Split prose using its original offsets so a quoted path keeps its punctuation.
   const slices: Array<{text:string; words:string}> = [];
   let start = 0;
@@ -48,10 +52,11 @@ function fileMention(name: string) {
 }
 
 export function explicitlyNamesFile(user: string, name: string, append = false) {
-  const mention = fileMention(name);
-  return !!mention && fileInstructions(user).some(clause => mention.test(clause.text) && (
+  const requested = name.trim();
+  const mention = fileMention(requested);
+  return !!mention && fileInstructions(user).some(clause => mention.test(directText(clause.text,requested)) && (
     (append ? appendAction : writeAction).test(clause.words) || destinationCue.test(clause.words) ||
-    clause.text.replace(/^["'`“‘「『《]|["'`”’」』》]$/gu, "") === name.trim()));
+    clause.text.replace(/^["'`“‘「『《]|["'`”’」』》]$/gu, "") === requested));
 }
 
 export function saveDelivery(inputs: MintBotInputs, owner:string, version:number, root:ProjectDirectory,
