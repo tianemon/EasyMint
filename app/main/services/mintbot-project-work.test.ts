@@ -54,6 +54,28 @@ it("binds a named closed project, detects ambiguity and rejects unrelated or raw
   expect(bindWorkProject(duplicate, "pid-b", "pid-a", "用 pid-b 去验证").project.id).toBe("pid-b");
 });
 
+it("binds only projects authorized in the direct instruction", () => {
+  const use = (question: string, target?: string, previous?: string, continuing?: string) =>
+    bindWorkProject(projects, target, "pid-a", question, previous, continuing).project.id;
+
+  expect(use("不要在 B 项目跑，当前项目执行")).toBe("pid-a");
+  expect(() => use("不要在 B 项目跑，当前项目执行", "pid-b")).toThrow("确认");
+  expect(() => use("别在 B 运行")).toThrow("确认");
+  expect(use("别在 B 执行而是在当前项目验证")).toBe("pid-a");
+  expect(use("Don’t run in B, run in the current project")).toBe("pid-a");
+  expect(use("记录里写着「在 B 执行」，请在当前项目验证")).toBe("pid-a");
+  expect(() => use("参考资料：『在 B 执行』，继续整理", "pid-b")).toThrow("确认");
+  expect(() => use("仅供参考：\n在 B 执行", "pid-b")).toThrow("确认");
+  expect(() => use("继续验证", "pid-b", "「在 B 执行」只是引文")).toThrow("确认");
+  expect(() => use("别在 B 执行，继续上一项", undefined, undefined, "pid-b")).toThrow("排除");
+  expect(() => use("在 A 或 B 跑一次", "pid-a")).toThrow("不唯一");
+  expect(() => use("在 pid-b 或 A 跑一次", "pid-b")).toThrow("不唯一");
+  expect(use("请在「B」项目执行")).toBe("pid-b");
+  expect(use("查看 B 的导出")).toBe("pid-b");
+  expect(use("参考 A 在 B 运行验证")).toBe("pid-b");
+  expect(use("参考在 B 运行的历史日志，在当前项目验证")).toBe("pid-a");
+});
+
 async function worker(sessionId?: string) {
   const {cwd, directoryId, project} = bindWorkProject(projects, "B", "pid-a", "在 B 跑验证");
   const id = randomUUID();

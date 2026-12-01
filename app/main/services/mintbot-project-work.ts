@@ -11,7 +11,7 @@ import { appEventBus } from "./app-event-bus";
 import { backgroundShellRegistry } from "./background-shell/registry";
 import type { MintBotHandoff } from "./mintbot-handoff";
 import type { ResearchInbox } from "./mintbot-inbox";
-import { messageText } from "./mintbot-tasks";
+import { messageText, unquotedUserText } from "./mintbot-tasks";
 import { permissionService } from "./permission/agent-permission-service";
 import { isPermissionModeTightening, normalizePermissionMode } from "./permission/execution-context";
 import { getActiveModel } from "./pi-init";
@@ -39,20 +39,66 @@ function mentionsProject(text: string, term: string) {
 
 export const refersToPreviousWork = (question: string) => /再跑|再验|再测|接着|刚才|还是那个|再来一次|run it again|rerun|continue|same project/iu.test(question);
 
+function projectInstruction(text: string, names: ReadonlySet<string>) {
+  const hide = (value: string) => " ".repeat(value.length);
+  const prose = text.replace(/```[\s\S]*?(?:```|$)|~~~[\s\S]*?(?:~~~|$)|^[ \t]*(?:>|(?:用户|助手|Bot|User|Assistant)[：:])[^\n]*/gimu, hide);
+  const unquoted = (value: string) => unquotedUserText(value).replace(/`[^`\n]*`/gu, hide);
+  const direct = unquoted(prose);
+  const reference = direct.search(/(?:仅供参考|仅作参考|只供参考|for reference only)\s*[:：\n]/iu);
+  const request = reference < 0 ? direct : direct.slice(0, reference);
+  // A quoted name can identify a project. A quoted instruction remains reference material.
+  return request.replace(/ +/g, (spaces, offset: number) => {
+    const quoted = prose.slice(offset, offset + spaces.length).trim();
+    if (!quoted || unquoted(quoted).trim()) return spaces;
+    const name = quoted.slice(1, -1).trim();
+    return names.has(name.toLowerCase()) ? ` ${name} ` : spaces;
+  });
+}
+
+const excludedTarget = /(?:不要|别|请勿|不用|无需|不必|不需要|禁止|避免|不准|不能|并非|不是)\s*(?:再|继续|直接|在|去|到|给|选|用|向|运行|执行|操作|跑|做|查|写|碰|修改|切换)|不(?:在|去|到)|(?:\b(?:do not|don['’]t|never|not)\s+(?:run|execute|use|work|write|switch|go|touch|modify|in|into|on|to)\b|\binstead of\b)/iu;
+const referenceClause = /^(?:请\s*)?(?:参考|对照|比照|根据|借鉴|refer to|based on|use .+ as reference)/iu;
+const currentProject = /当前项目|本项目|这个项目|current project|this project/iu;
+const coordinatedTargets = /或|还是|和|与|以及|\b(?:or|and)\b/iu;
+
 export function bindWorkProject(projects: Pick<ProjectService, "list">, requested: string | undefined,
   sourceId: string | null | undefined, question: string, precedingQuestion?: string, continuingId?: string) {
   const catalog = projects.list();
-  const named = catalog.filter(p => mentionsProject(question, p.name) || mentionsProject(question, p.id));
-  const previous = !named.length && !continuingId && refersToPreviousWork(question) && precedingQuestion
-    ? catalog.filter(p => mentionsProject(precedingQuestion, p.name) || mentionsProject(precedingQuestion, p.id)) : [];
-  const directed = named.filter(p => {
-    const alternatives = [p.name, p.id].map(term => term.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")).join("|");
-    return new RegExp(`(?:在|去|到|给|写入|保存到|追加到|in\\s+|into\\s+|to\\s+)\\s*(?:项目\\s*)?[「“"]?(?:${alternatives})(?![a-z0-9_])`, "iu").test(question);
-  });
-  const namedTargets = directed.length ? directed : named;
-  const explicitCurrent = /当前项目|本项目|这个项目|current project|this project/iu.test(question);
-  const foreignReference = /(?:在|去|到|给|写入|保存到)\s*[^，。；;\n]{1,50}?项目(?:里|中|内|的|跑|做|执行|写|查)|(?:in|into|to) (?:the )?project [\w-]+/iu.test(question);
-  if ((!named.length && foreignReference && !explicitCurrent) || (!named.length && previous.length > 1 && !explicitCurrent)) {
+  const names = new Set(catalog.flatMap(project => [project.name, project.id].map(name => name.trim().toLowerCase())));
+  const clauses = (text: string) => projectInstruction(text, names)
+    .split(/[，,。；;！？!?\n]|(?:而是|改为)|(?=改在|改到|改去|\b(?:but|instead)\b)/iu)
+    .map(clause => clause.trim()).filter(Boolean);
+  const mentions = (text: string) => catalog.filter(project => mentionsProject(text, project.name) || mentionsProject(text, project.id));
+  function directedProjects(text: string) {
+    const named = mentions(text);
+    const reference = referenceClause.test(text);
+    const located = named.filter(project => {
+      const terms = [project.name, project.id].map(term => term.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")).join("|");
+      const match = new RegExp(`(?:在|去|到|给|写入|保存到|追加到|in\\s+|into\\s+|to\\s+)\\s*(?:项目\\s*)?(?:${terms})(?![a-z0-9_])`, "iu").exec(text);
+      if (!match || !reference) return !!match;
+      // "参考 A 在 B 运行" names an execution target. "参考在 B 运行的日志" only names a source.
+      return mentions(text.slice(0, match.index)).length > 0 &&
+        /^\s*(?:项目\s*)?(?:里|中|内)?\s*(?:跑|做|执行|运行|写|保存|验证|build\b|run\b|write\b)/iu.test(text.slice(match.index + match[0].length));
+    });
+    if (!located.length || reference) return located;
+    // A single locator can govern a coordinated list, such as "在 A 或 B 运行".
+    const byId = located.filter(project => mentionsProject(text, project.id));
+    return byId.length && !coordinatedTargets.test(text) ? byId : named;
+  }
+  const supplied = clauses(question);
+  const direct = supplied.filter(clause => !excludedTarget.test(clause));
+  const excluded = supplied.filter(clause => excludedTarget.test(clause));
+  const positive = direct.filter(clause => !referenceClause.test(clause)).join("\n");
+  const directed = new Set(direct.flatMap(directedProjects));
+  const explicitCurrent = currentProject.test(positive);
+  const named = explicitCurrent ? [] : mentions(positive);
+  const namedTargets = directed.size ? [...directed] : named;
+  const previous = !namedTargets.length && !continuingId && refersToPreviousWork(positive) && precedingQuestion
+    ? mentions(clauses(precedingQuestion).filter(clause => !excludedTarget.test(clause)).join("\n")) : [];
+  const foreignReference = /(?:在|去|到|给|写入|保存到)\s*[^，。；;\n]{1,50}?项目(?:里|中|内|的|跑|做|执行|写|查)|(?:in|into|to) (?:the )?project [\w-]+/iu.test(positive);
+  if (!direct.length || (explicitCurrent && [...directed].some(project => project.id !== sourceId))) {
+    throw new Error("请确认唯一的目标项目，再开始执行。");
+  }
+  if (!namedTargets.length && !explicitCurrent && (foreignReference || previous.length > 1)) {
     throw new Error("请确认唯一的目标项目，再开始执行。");
   }
   const referredId = previous.length === 1 && !explicitCurrent ? previous[0].id : undefined;
@@ -62,8 +108,11 @@ export function bindWorkProject(projects: Pick<ProjectService, "list">, requeste
   const matches = byId ? [byId] : catalog.filter(p => target && p.name.toLowerCase() === target.toLowerCase());
   if (matches.length !== 1) throw new Error("请先用 project_session_read 确认唯一的目标项目。");
   const project = matches[0];
-  if (namedTargets.length > 1 && !mentionsProject(question, project.id)) {
+  if (namedTargets.length > 1) {
     throw new Error("目标项目不唯一或重名，请按项目 ID 确认。");
+  }
+  if (excluded.some(clause => mentions(clause).includes(project) || project.id === sourceId && currentProject.test(clause))) {
+    throw new Error("用户已排除该项目，请确认目标后再执行。");
   }
   if ((intended && intended !== project.id) || (namedTargets.length && !namedTargets.some(p => p.id === project.id)) ||
       (!namedTargets.length && project.id !== sourceId && project.id !== continuingId && project.id !== referredId)) {
