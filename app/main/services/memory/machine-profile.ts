@@ -24,7 +24,7 @@ export interface MachineProfile {
   fingerprint: string;
 }
 
-const TOOL_COMMANDS: Array<{ name: string; command: string; pattern: RegExp }> = [
+export const MACHINE_TOOL_COMMANDS: ReadonlyArray<{ name: string; command: string; pattern: RegExp }> = [
   { name: "node", command: "node -v", pattern: /v?\d+\.\d+\.\d+/u },
   { name: "npm", command: "npm -v", pattern: /\d+\.\d+\.\d+/u },
   { name: "pnpm", command: "pnpm -v", pattern: /\d+\.\d+\.\d+/u },
@@ -90,7 +90,7 @@ function collectWindows(probe: MachineProbe): Partial<MachineProfile> {
 
 function collectTools(probe: MachineProbe): Record<string, string> {
   const tools: Record<string, string> = {};
-  for (const { name, command, pattern } of TOOL_COMMANDS) {
+  for (const { name, command, pattern } of MACHINE_TOOL_COMMANDS) {
     const raw = probe.run(command);
     const match = raw?.match(pattern);
     if (match) tools[name] = match[0].replace(/^v/u, "");

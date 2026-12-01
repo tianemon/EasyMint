@@ -30,6 +30,7 @@ import { memoryDay } from "./memory/codec";
 import type { MemorySessionContext } from "./memory/service";
 import type { AgentSession } from "./pi-sdk";
 import { botMemoryIntent, createMintBotMemoryTool } from "./mintbot-memory";
+import { createMintBotEnvironmentTool } from "./mintbot-environment";
 import { mintbot, mintbotResearchDelivery } from "./mintbot";
 import { attachmentCount, attachmentHistory, attachmentPrompt, readMintBotAttachment, textExtensions } from "./mintbot-attachments";
 import { mintBotCompaction } from "./mintbot-compaction";
@@ -764,6 +765,8 @@ export function registerMintBot(
     }
 
     const customTools: ToolDefinition[] = [
+      await createMintBotEnvironmentTool({user:text,signal,defaultProjectDir:()=>store.getSettings().defaultProjectDir,projects:()=>projects.list(),
+        project:async name=>{const target=await projectTarget(name);rememberMaterialSource(target.project.id);return target;} }),
       await createBotFileTool({
         user:text, owner:requestId, inputs,
         project: projectTarget,
@@ -1146,13 +1149,14 @@ export function registerMintBot(
       const usage = session.getContextUsage();
       return { sessionId: session.sessionId, sessionFile: session.sessionManager.getSessionFile() ?? undefined,
         projectPath: directory, mintBot: true, entries: session.sessionManager.getEntries(), projection: projection.entries,
-        current: memoryContext, signal, ...(usage ? { usage: { tokens: usage.tokens, contextWindow: usage.contextWindow } } : {}) };
+        current: memoryContext, signal, readOnly:initialWriteMode === "readonly" || workMode(store,sourceSession) === "readonly",
+        ...(usage ? { usage: { tokens: usage.tokens, contextWindow: usage.contextWindow } } : {}) };
     };
     const readMemory = memory ? async () => {
       try { return await memory.reference(memoryContext(), text); }
       catch (error) { console.warn("[mintbot] Global memory unavailable:", (error as Error).message); return undefined; }
     } : undefined;
-    if (memory?.settings().enabled) customTools.push(await createMintBotMemoryTool(memory, memoryContext, text));
+    if (memory) customTools.push(await createMintBotMemoryTool(memory, memoryContext, text));
     const releaseMemory = memory?.holdForeground();
     try {
       session = await openAgent(mintbot.systemPrompt + "\n本轮来源窗口（数据） " + context, sessionFile, customTools, undefined, undefined, readMemory, () => memory.canRead(memoryContext()));

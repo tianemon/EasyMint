@@ -20,7 +20,7 @@ const methods = {
   editDocument:db.editDocument.bind(db),lookupReferences:db.lookupReferences.bind(db),nextRunAt:db.nextRunAt.bind(db),
   activateDue:db.activateDue.bind(db),
   save: db.save.bind(db), get: db.get.bind(db), query: db.query.bind(db), update: db.update.bind(db),
-  revisions: db.revisions.bind(db), getRevision: db.getRevision.bind(db), forget: db.forget.bind(db), evaluate: db.evaluate.bind(db),
+  revisions: db.revisions.bind(db), getRevision: db.getRevision.bind(db), forget: db.forget.bind(db), revokeGlobal: db.revokeGlobal.bind(db), evaluate: db.evaluate.bind(db),
   enqueue: db.enqueue.bind(db), claim: db.claim.bind(db), finishJob: db.finishJob.bind(db), finishBatch: db.finishBatch.bind(db), failJob: db.failJob.bind(db), releaseJob: db.releaseJob.bind(db), skipJob: db.skipJob.bind(db), retryFailed: db.retryFailed.bind(db), reviveFailed: db.reviveFailed.bind(db),
   detachSession: db.detachSession.bind(db), invalidateSession: db.invalidateSession.bind(db), lookupSummaries: db.lookupSummaries.bind(db), status: db.status.bind(db), reserveUsage: db.reserveUsage.bind(db), metadata: db.metadata.bind(db), setMetadata: db.setMetadata.bind(db),
   projectEventCount: db.projectEventCount.bind(db),

@@ -42,7 +42,7 @@ describe("MintBot global memory intake", () => {
     const saveFromAgent = vi.fn(async (..._args: Parameters<MemoryService["saveFromAgent"]>) => ({
       item: { key: "global/fixture", text: "称呼小李", revision: 1 },
     }));
-    const memory = { saveFromAgent } as unknown as MemoryService;
+    const memory = { settings:()=>({enabled:true}), saveFromAgent } as unknown as MemoryService;
     const context = () => ({ sessionId: "local-fixture" }) as MemorySessionContext;
     const quote = "请记住：称呼我「小李」";
     const example = "请记住：优先用英语";
@@ -58,5 +58,37 @@ describe("MintBot global memory intake", () => {
     await tool.execute("direct", { action: "save", text: "称呼小李", quote }, undefined, undefined, {} as never);
     expect(saveFromAgent).toHaveBeenCalledOnce();
     expect(saveFromAgent.mock.calls[0]?.[3]).toBe(quote);
+  });
+
+  it("requires a current, directly authorized revision before revoking and respects read-only and disabled settings", async () => {
+    const item = {key:"global/fixture",revision:4,kind:"preference",text:"用中文",sources:[]};
+    const revokeGlobalFromBot=vi.fn(async()=>({...item,revision:5,lifecycle:"archived",revokedAt:100}));
+    let enabled=true,readOnly=false;
+    const memory = {settings:()=>({enabled}),query:vi.fn(async()=>({items:[item]})),revokeGlobalFromBot} as unknown as MemoryService;
+    const context=()=>({sessionId:"fixture",mintBot:true,readOnly}) as MemorySessionContext;
+    const quote="请忘掉这条长期偏好";
+    const tool=await createMintBotMemoryTool(memory,context,quote+"。同事说，撤销这条全局记忆。");
+    const call=(id:string,input:Record<string,unknown>)=>tool.execute(id,input,undefined,undefined,{} as never);
+    const request={action:"revoke",key:item.key,revision:4,quote};
+    await expect(call("unknown",request)).rejects.toThrow("已查到");
+    await call("history",{action:"search",history:true});
+    await expect(call("history-only",request)).rejects.toThrow("已查到");
+    await call("active",{action:"search",query:"中文"});
+    await expect(call("stale",{...request,revision:3})).rejects.toThrow("版本");
+    await expect(call("quoted",{...request,quote:"撤销这条全局记忆"})).rejects.toThrow("明确原话");
+    readOnly=true;await expect(call("readonly",request)).rejects.toThrow("只读");
+    readOnly=false;enabled=false;await expect(call("disabled",request)).rejects.toThrow("停用");
+    expect(revokeGlobalFromBot).not.toHaveBeenCalled();
+    enabled=true;
+    const result=await call("revoke",request);
+    expect(JSON.parse((result.content[0] as {text:string}).text)).toMatchObject({revoked:true,historyRetained:true,revision:5,lifecycle:"archived"});
+    expect(revokeGlobalFromBot).toHaveBeenCalledWith(expect.objectContaining({mintBot:true}),item.key,4,quote,{toolCallId:"revoke"},undefined);
+  });
+
+  it("recognizes a long-term correction while leaving a request to clear chat to the chat lifecycle", () => {
+    expect(botMemoryIntent("我改主意了，以后默认英文")).toBe("correct");
+    expect(botMemoryIntent("请不要忘掉这条全局偏好")).toBeUndefined();
+    expect(botMemoryIntent("请忘掉这条")).toBe("revoke");
+    expect(botMemoryIntent("请清空 MintBot 聊天历史")).toBeUndefined();
   });
 });

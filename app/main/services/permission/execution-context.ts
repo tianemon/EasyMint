@@ -77,7 +77,7 @@ function realWorkspace(workspace: string): string {
   try { return fs.realpathSync.native(absolute); } catch { return absolute; }
 }
 
-function toolPathEntries(runtime: DevelopmentRuntime): string[] {
+export function toolPathEntries(runtime: DevelopmentRuntime): string[] {
   const suffix = process.platform === "win32" ? "Scripts" : "bin";
   return [
     path.join(runtime.tools, "bin"),

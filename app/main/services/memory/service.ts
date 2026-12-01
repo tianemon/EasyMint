@@ -5,6 +5,8 @@ import type { MemoryInitPhase,MemoryStatus, MemoryQuery, MemoryRecord, MemorySet
 import {  parseMemorySettings } from "../../../shared/memory";
 import type { Store } from "../store";
 import { readCache } from "../session-cache";
+import { botConfiguration, currentBotDirectory } from "../mintbot-generation";
+import { normalizePermissionMode } from "../permission/execution-context";
 import { withSessionCreationLock } from "../session-permission-gate";
 import { MemoryClient, type MemoryPort } from "./client";
 import { bindConclusion, conclusionSnapshot, evidenceMessages, messageText, type EvidenceMessage,completedRounds } from "./source";
@@ -561,9 +563,10 @@ export class MemoryService {
       assertCondensed(input,(await evidenceMessages(context.entries,true)).filter(message=>bound.source.evidence?.some(ref=>ref.entryId===message.entryId)||!submission&&message.entryId===bound.source.entryId).map(message=>message.text).join("\n"));
       const db=await this.database();signal?.throwIfAborted();context.signal?.throwIfAborted();
       if(submission)await this.recheckSubmission(context,submission,bound,basis,quote,input.kind,signal);
-      if(!this.canRecord(context))throw new Error("当前会话不允许记录记忆");
+      if(!this.canRecord(context.current?.() ?? context))throw new Error("当前会话不允许记录记忆");
       const result=await db.call("save",{...input,...(bound.reported?{text:`助手报告，未经独立核实：${input.text}`}:{})},
-        {projectId:project?.id,source:bound.source,confirmed:bound.explicit||bound.reported||bound.observed,pinned:bound.pinned,evidenceAt:bound.evidenceAt});
+        {projectId:project?.id,source:bound.source,confirmed:bound.explicit||bound.reported||bound.observed,pinned:bound.pinned,evidenceAt:bound.evidenceAt,
+          ...(context.mintBot && bound.explicit ? {allowRevokedReuse:true} : {})});
             this.notify();return result;
     });
   }
@@ -577,7 +580,7 @@ export class MemoryService {
       if(!bound.explicit&&!bound.reported&&!bound.observed)throw new Error("需要用户依据或可定位的更正证据");
       assertCondensed(input,(await evidenceMessages(context.entries,true)).filter(message=>bound.source.evidence?.some(ref=>ref.entryId===message.entryId)||!submission&&message.entryId===bound.source.entryId).map(message=>message.text).join("\n"));
       if(submission)await this.recheckSubmission(context,submission,bound,basis,quote,input.kind,signal);
-      if(!this.canRecord(context))throw new Error("当前会话不允许修改记忆");
+      if(!this.canRecord(context.current?.() ?? context))throw new Error("当前会话不允许修改记忆");
       const item=await db.call("update",key,project?.id,revision,{...input,...(bound.reported?{text:`助手报告，未经独立核实：${input.text}`}:{ }),confidence:bound.explicit||bound.reported||bound.observed?"confirmed":"unconfirmed",...(bound.explicit?{lifecycle:"active" as const}:{}),sources:[bound.source]},Date.now(),bound.evidenceAt);
             this.notify();return {item,existing:false};
     });
@@ -609,6 +612,25 @@ export class MemoryService {
       const result=await db.call("forget",key,project?.id);
             this.notify(); return {...result,contextNotice:result.forgotten?"持久记忆已移除；本次聊天原话和已发送参考可能仍在上下文，新聊天不再自动召回该条。":"未找到该范围内的持久条目；没有移除任何内容。"};
     });
+  }
+  async revokeGlobalFromBot(context:MemorySessionContext,key:string,revision:number,quote:string,submission:MemorySubmission,signal?:AbortSignal) {
+    return withSessionCreationLock(async()=>{
+      if(!context.mintBot || context.limited || !key.startsWith("global/") || !this.canRecord(context))throw new Error("当前会话不允许撤销全局记忆");
+      const bound=await this.bindSubmission(context,submission,"explicit",quote,signal,"preference");
+      if(!bound.explicit)throw new Error("撤销需要本轮用户的明确原话");
+      const db=await this.database();
+      await this.recheckSubmission(context,submission,bound,"explicit",quote,"preference",signal);
+      if(!this.canRecord(context.current?.() ?? context))throw new Error("当前会话不允许撤销全局记忆");
+      const item=await db.call("revokeGlobal",key,revision,bound.source);
+      this.notify();
+      return item;
+    });
+  }
+  async readBotMemoryRevision(context:MemorySessionContext,key:string,revision:number,signal?:AbortSignal) {
+    if(!context.mintBot || !key.startsWith("global/") || !this.canRead(context))throw new Error("当前会话不能读取该全局记忆");
+    const db=await this.readDatabase(),item=await db.call("getRevision",key,revision);
+    if(!item || item.kind==="lesson" || item.confidence!=="confirmed" && !item.invalidatedAt)throw new Error("找不到这条历史记忆修订");
+    return this.deliverRead(context,[item],()=>item,true,signal);
   }
   private async currentUserMessage(context:MemorySessionContext):Promise<EvidenceMessage|undefined> {
     return (await evidenceMessages((context.current?.() ?? context).entries)).filter(item=>item.role==="user").at(-1);
@@ -677,16 +699,20 @@ export class MemoryService {
     if(!this.canRead(context))throw new Error("本次会话已关闭记忆");
     const source=(history?[...item.sources,...(item.pending?.patch.sources ?? [])]:item.sources)[index];if(!source || !source.sessionId || !source.entryId || source.deleted)throw new Error("该来源无法直接读取，请按来源信息查看原资料；不会用摘要编造原话");
     const targetId=source.evidenceEntryId ?? source.entryId;
+    const generationRoot=source.mintBot ? currentBotDirectory(this.botBase()) : undefined;
     const readText=async(entries:unknown[]):Promise<string>=>{
       const messages=await evidenceMessages(entries,true),found=messages.find(entry=>entry.entryId===targetId);
       if(!found)throw new Error("原来源已退出有效分支；仅在明确查历史时读取，不能从摘要猜原话");
       if(!history){const hashes=this.validHashes(messages,new Set([source.entryId!,...(source.evidence ?? []).map(entry=>entry.entryId)]));if(source.hash&&hashes.get(source.entryId!)!==source.hash || source.evidence?.some(entry=>hashes.get(entry.entryId)!==entry.hash))throw new Error("原来源已变化，请重新读取记忆");}
-      return this.deliverRead(context,[item],()=>found.text,history,undefined,item.projectId);
+      return this.deliverRead(context,[item],()=>{
+        if(generationRoot && generationRoot!==currentBotDirectory(this.botBase()))throw new Error("MintBot 原对话已清空或原文已不可用；已确认的长期记忆仍保留。");
+        return found.text;
+      },history,undefined,item.projectId);
     };
-    const live=this.deps.getSession?.(source.sessionId);
+    const live=source.mintBot?undefined:this.deps.getSession?.(source.sessionId);
     if(live && !history)return readText(live.entries);
     const located=await this.sourceFile(source.sessionId,source.projectId ?? item.projectId,undefined,source.mintBot);
-    if(!located)throw new Error("原会话已不可访问；记忆摘要不能还原原话");
+    if(!located)throw new Error(source.mintBot ? "MintBot 原对话已清空或原文已不可用；已确认的长期记忆仍保留。" : "原会话已不可访问；记忆摘要不能还原原话");
     const readerId=source.entryId.startsWith("toolcall:")?source.messageEntryIds?.at(-1) ?? targetId:source.entryId;
     const job={ref:source.ref,sessionId:source.sessionId,entryId:readerId,messageEntryIds:[...(source.messageEntryIds ?? []),...(!targetId.startsWith("toolcall:")?[targetId]:[])],toolEntryIds:source.evidence?.map(entry=>entry.entryId),userEntryIds:source.userEntryIds,sessionFile:located.file,sourceRoot:located.root,projectPath:context.projectPath,timestamp:item.occurredAt,hash:source.hash ?? "",version:(await getSessionDataHelpers()).currentVersion};
     const entries=await (await this.readDatabase()).call("readSource",job,history);
@@ -702,10 +728,17 @@ export class MemoryService {
     const items=visible.map(entry=>entry.item),offsets=visible.map(entry=>entry.offset);
     return this.deliverRead(context,items,()=>({...page,items,offsets}),history,undefined,project?.id);
   }
-  private canRecordJob(job:MemoryJob):boolean {return this.canRecord(job.execution?.permissionSessionId ?? job.sessionId);}
+  private botBase():string {return path.join(this.store.getDataDir(),"mintbot");}
+  private currentBotJob(job:MemoryJob):boolean {
+    return !job.mintBot || path.resolve(job.sessionFile)===path.resolve(currentBotDirectory(this.botBase()),"conversation.jsonl");
+  }
+  private canRecordJob(job:MemoryJob):boolean {
+    return (!job.mintBot || this.currentBotJob(job) && botConfiguration(this.botBase()).enabled &&
+      normalizePermissionMode(this.store.getSettings().chatPermissionMode)!=="readonly") && this.canRecord(job.execution?.permissionSessionId ?? job.sessionId);
+  }
   private async sourceFile(sessionId:string,projectId:string|undefined,projectPath?:string,mintBot?:boolean):Promise<{file:string;root:string}|undefined> {
     if (mintBot) {
-      const root = path.join(this.store.getDataDir(), "mintbot");
+      const root = currentBotDirectory(this.botBase());
       const file = await resolveSessionSource(root, sessionId, "conversation.jsonl");
       return file ? { file, root: await fs.realpath(root) } : undefined;
     }
@@ -730,7 +763,7 @@ export class MemoryService {
   }
   private async load(job:MemoryJob):Promise<NonNullable<ReturnType<typeof conclusionSnapshot>>|undefined> {
     if(!await this.jobOwnerValid(job))return;
-    const live=this.deps.getSession?.(job.sessionId);
+    const live=job.mintBot?undefined:this.deps.getSession?.(job.sessionId);
     let messages:EvidenceMessage[];
     if(live) {
       const last=live.entries.at(-1) as {id?:string}|undefined;
@@ -739,7 +772,7 @@ export class MemoryService {
       messages=cached?.stamp===stamp?cached.messages:await evidenceMessages(live.entries,true);
       this.sourceCache.set(job.sessionId,{stamp,messages});
     } else {
-      const source=await this.sourceFile(job.sessionId,job.projectId,job.projectPath);
+      const source=await this.sourceFile(job.sessionId,job.projectId,job.projectPath,job.mintBot);
       if(!source)return;const file=source.file,stat=await statIfExists(file);if(!stat)return;
       const stamp=`${file}:${stat.size}:${stat.mtimeMs}`;
       const cached=this.sourceCache.get(job.ref);
@@ -783,7 +816,7 @@ export class MemoryService {
       const prepared:Prepared[]=[];let inputTokens=0;
       for(let count=0;count<1000;count++){
         const job=jobs.at(-1)!;
-        if(!this.canRecordJob(job)){if(this.mode(job.execution?.permissionSessionId ?? job.sessionId)==="off")await db.call("skipJob",job);else await db.call("releaseJob",job,0,day);}
+        if(!this.canRecordJob(job)){if(!this.currentBotJob(job)||this.mode(job.execution?.permissionSessionId ?? job.sessionId)==="off")await db.call("skipJob",job);else await db.call("releaseJob",job,0,day);}
         else {
           const snapshot=await this.load(job);
           if(!snapshot)await db.call("skipJob",job);
@@ -881,7 +914,7 @@ export class MemoryService {
           else await db.call("releaseJob",entry.job,0,day);
         }
         controller.signal.throwIfAborted();
-        if(this.busy()||this.stopped||!this.settings().enabled||!this.settings().background)throw new MemoryPaused("后台状态已变化");
+        if(this.busy()||this.stopped||!this.settings().enabled||!this.settings().background||valid.some(entry=>!this.canRecordJob(entry.job)))throw new MemoryPaused("后台状态已变化");
         assertBackendCurrent(false);
         await db.call("finishBatch",valid.map(entry=>({job:entry.job})),items,tokens,day) as {refs:string[];saved?:Array<{key:string;text:string;revision:number}>};
         accounted=true;

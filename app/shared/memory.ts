@@ -53,6 +53,7 @@ export interface MemoryRecord {
   substantiveAt: number;
   expiresAt?: number;
   archivedAt?: number;
+  revokedAt?: number;
   pinned: boolean;
   importance: "normal" | "high";
   sources: MemorySource[];

@@ -436,8 +436,12 @@ it("queues only the latest MintBot turn and learns only explicit global decision
   const latest = entries("fresh");
   latest[0].message.content = "从现在起我偏好先看简短结论。";
   for (const entry of latest) entry.message.timestamp = now;
-  ctx.entries = [...original, ...latest];
+  ctx.entries = [...original, {...latest[0],parentId:original.at(-1)!.id}, latest[1]];
   f.sources.set(ctx.sessionId, ctx.entries);
+  const botDirectory=path.join(f.root,"mintbot");
+  const sessionFile=path.join(botDirectory,"conversation.jsonl");
+  fs.mkdirSync(botDirectory);
+  fs.writeFileSync(sessionFile,[{type:"session",version:3,id:ctx.sessionId},...ctx.entries].map(entry=>JSON.stringify(entry)).join("\n")+"\n");
   f.complete.mockImplementation(async (_model, context) => {
     const { conclusions } = JSON.parse(context.messages[0].content);
     expect(conclusions).toHaveLength(1);
@@ -448,7 +452,7 @@ it("queues only the latest MintBot turn and learns only explicit global decision
       { sourceRef: conclusions[0].ref, kind: "activity", text: "不保留普通活动", scope: "global", basis: "reported" },
     ]);
   });
-  await f.service.capture({ ...ctx, mintBot: true }, "fixture");
+  await f.service.capture({ ...ctx, mintBot: true, projectPath:botDirectory,sessionFile }, sessionFile);
   expect(f.db.status().pending).toBe(1);
   const release = f.service.holdForeground();
   await f.service.pump(true);

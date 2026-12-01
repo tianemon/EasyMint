@@ -21,7 +21,7 @@ export function summarize(item: MemoryRecord): MemorySummary {
   return { ...rest,pendingAt:pending?.at, sources: sources.map(source=>({...source})) };
 }
 const recordSources=(item:MemoryRecord)=>[...item.sources,...(item.pending?.patch.sources ?? [])];
-export interface WriteContext { projectId?: string; source: MemorySource; confirmed: boolean; pinned?: boolean; now?: number; evidenceAt?:number }
+export interface WriteContext { projectId?: string; source: MemorySource; confirmed: boolean; pinned?: boolean; now?: number; evidenceAt?:number; allowRevokedReuse?:boolean }
 export interface MemoryAnalysisWrite { input:MemoryWrite; context:WriteContext; target?:{key:string;revision:number} }
 export interface MemoryCaptureTicket {ref:string;generation:string}
 export interface MemoryJob extends MemoryConclusion { attempts: number; retryAt: number; generation?:string; lease?: string; cursor?: number; error?:string }
@@ -31,6 +31,7 @@ export const MEMORY_SOFT_CAPACITY=6500;
 export const MEMORY_COMPACT_TARGET=5500;
 const MEMORY_APPLICATION_ID=0x454d4d31;
 const LEGACY_MISSING_MODEL = "该会话未配置后台分析可用的模型";
+class ProtectedMemoryWrite extends Error {}
 export class MemoryDatabase {
   readonly db: DatabaseSync;
   private inTransaction = false;
@@ -220,6 +221,12 @@ export class MemoryDatabase {
     this.replaceBody(key,item,false,file);
     this.db.prepare("UPDATE revisions SET json=? WHERE key=? AND revision=?").run(this.recordJson({...old,bodyFile:file,bodyKey:key}),item.key,item.revision);
   }
+  private editableBody(item:MemoryRecord):boolean {
+    const indexed = item as IndexedRecord & {bodyHash?:string};
+    const shallow = this.bodyEntries().get(item.key);
+    const expected = indexed.shallowHash ?? (indexed.bodyFile==="MEMORY.md" ? indexed.bodyHash : undefined);
+    return !!item.text && (shallow ? this.bodyHash(shallow)===expected && shallow.dbRevision===item.revision : expected===undefined);
+  }
   private persist(item:MemoryRecord,keepRevision=true,now=Date.now()):void {
     const indexed=item as IndexedRecord;
     item.text=item.text.trim().replace(/[\r\n]+/gu," ");if(item.summary!==undefined&&(!item.summary.trim()||item.summary.trim()===item.text))delete item.summary;if(item.details!==undefined&&!item.details.trim())delete item.details;item.memoryDate ??= memoryDay(new Date(item.createdAt));
@@ -262,7 +269,7 @@ export class MemoryDatabase {
   private enforceCapacity(limit:number):void {
     if(estimateMemoryTokens(this.documentValue)<=limit)return;
     const entries=parseEntries(this.documentValue),records=entries.flatMap(entry=>{const item=this.get(entry.key);if(item)return [item];const match=/^project:([^/]+)\//u.exec(entry.key);const project=match?this.get(entry.key,match[1]):undefined;return project?[project]:[];})
-      .filter(item=>item.kind!=="lesson").sort((a,b)=>Number(a.pinned)-Number(b.pinned)||Number(a.importance==="high")-Number(b.importance==="high")||(a.memoryDate ?? "").localeCompare(b.memoryDate ?? "")||a.createdAt-b.createdAt);
+      .filter(item=>item.kind!=="lesson" && this.editableBody(item)).sort((a,b)=>Number(a.pinned)-Number(b.pinned)||Number(a.importance==="high")-Number(b.importance==="high")||(a.memoryDate ?? "").localeCompare(b.memoryDate ?? "")||a.createdAt-b.createdAt);
     for(const item of records){if(estimateMemoryTokens(this.documentValue)<=limit)break;if(item.details)this.moveToDeep(item,true);}
     for(const item of records){if(estimateMemoryTokens(this.documentValue)<=limit)break;this.moveToDeep(this.get(item.key,item.projectId) ?? item,false);}
     if(estimateMemoryTokens(this.documentValue)>MEMORY_CAPACITY)throw new Error("主记忆包含无法自动整理的内容，原件保留，未覆盖");
@@ -315,8 +322,13 @@ export class MemoryDatabase {
         const newSource = !prior.sources.some(source => source.ref === context.source.ref);
         const anchor=context.source.anchorRef ?? context.source.ref;
         const newEvidence=!prior.sources.some(source=>(source.anchorRef ?? source.ref)===anchor);
+        const revoked = prior.revokedAt!==undefined;
+        if (revoked && !(context.allowRevokedReuse && context.confirmed && context.source.mintBot && context.source.role==="user" && newEvidence))
+          throw new ProtectedMemoryWrite("这条记忆已撤销，只有用户明确重新采用才可生效");
+        if (context.source.mintBot && !this.editableBody(prior)) throw new ProtectedMemoryWrite("记忆文档已手工修改，未覆盖原文");
+        if (revoked) delete prior.revokedAt;
                 if (newSource) prior.sources.push(context.source);
-        if (context.confirmed && newEvidence && (prior.confidence !== "confirmed" || (prior.lifecycle!=="active" && prior.kind!=="activity") || (prior.expiresAt!==undefined && prior.expiresAt<=now))) {
+        if (context.confirmed && newEvidence && (revoked || prior.confidence !== "confirmed" || (prior.lifecycle!=="active" && prior.kind!=="activity") || (prior.expiresAt!==undefined && prior.expiresAt<=now))) {
           prior.text=candidate.text;prior.details=candidate.details;prior.summary=candidate.summary;prior.confidence="confirmed"; prior.lifecycle="active"; prior.invalidatedAt=undefined; prior.revision++; prior.substantiveAt=Math.max(prior.substantiveAt,context.evidenceAt ?? now); prior.updatedAt=now;
           if(input.expiresAt!==undefined)prior.expiresAt=input.expiresAt ?? undefined;
           else if(prior.expiresAt!==undefined && prior.expiresAt<=now)delete prior.expiresAt;
@@ -348,15 +360,17 @@ export class MemoryDatabase {
     const item=this.get(ref,projectId);
     return item?this.parse(this.db.prepare("SELECT json FROM revisions WHERE key=? AND revision=?").get(item.key,revision)):undefined;
   }
-  update(ref: string, projectId: string | undefined, revision: number, patch: Partial<MemoryWrite> & Pick<Partial<MemoryRecord>, "confidence" | "lifecycle" | "pinned" | "reason" | "sources"> & {cancelPending?:boolean}, now = Date.now(), evidenceAt=now): MemoryRecord {
+  update(ref: string, projectId: string | undefined, revision: number, patch: Partial<MemoryWrite> & Pick<Partial<MemoryRecord>, "confidence" | "lifecycle" | "pinned" | "reason" | "sources" | "revokedAt"> & {cancelPending?:boolean}, now = Date.now(), evidenceAt=now): MemoryRecord {
     return this.transaction(() => {
       const item = this.get(ref,projectId);
       if (!item) throw new Error("记忆不存在或不属于当前范围");
       if (item.revision !== revision) throw new Error("记忆已更新，请重新读取后再修改");
       const incoming=patch.sources ?? [];
+      if (item.revokedAt!==undefined && patch.lifecycle==="active") throw new ProtectedMemoryWrite("已撤销的记忆需要用户重新确认并保存");
+      if (incoming.some(source=>source.mintBot) && !this.editableBody(item)) throw new ProtectedMemoryWrite("记忆文档已手工修改，未覆盖原文");
       const newManual=incoming.some(source=>source.type==="manual" && !item.sources.some(old=>old.ref===source.ref));
       const editsKnowledge=["text","details","kind","tags","occurredAt","expiresAt","importance"].some(key=>Object.hasOwn(patch,key)) || patch.confidence==="confirmed";
-      if(!newManual && editsKnowledge && incoming.some(source=>this.isBlocked(source.ref) || (source.anchorRef && this.isBlocked(source.anchorRef))))throw new Error("该旧来源已被遗忘，不可用于改写其他记忆；需要新的明确依据");
+      if(!newManual && editsKnowledge && incoming.some(source=>[source.ref,source.anchorRef,...(source.anchorRefs ?? [])].some(ref=>ref&&this.isBlocked(ref))))throw new Error("该旧来源已被撤销或遗忘，不可用于改写其他记忆；需要新的明确依据");
       const definedPatch=Object.fromEntries(Object.entries(patch).filter(([key,value])=>key!=="cancelPending" && value!==undefined && !(value===null && ["expiresAt","effectiveAt"].includes(key) && item[key as keyof MemoryRecord]===undefined)));
       if(typeof patch.effectiveAt==="number" && patch.effectiveAt>now && ["text","details","kind"].some(key=>Object.hasOwn(definedPatch,key) && JSON.stringify(item[key as keyof MemoryRecord])!==JSON.stringify(definedPatch[key]))) {
         validateMemoryWrite({...item,...definedPatch} as MemoryWrite);
@@ -442,18 +456,31 @@ export class MemoryDatabase {
     });
     return { items, total, ...(offset + items.length < total ? { next: offset + items.length } : {}) };
   }
+  private blockMemorySources(sources: MemorySource[]): void {
+    const refs = new Set(sources.flatMap(source=>[source.ref,source.anchorRef,...(source.anchorRefs ?? [])]).filter((ref):ref is string=>!!ref));
+    const block = this.db.prepare("INSERT OR IGNORE INTO blocked_sources(ref) VALUES (?)");
+    const removeJobs = this.db.prepare("DELETE FROM jobs WHERE ref=? OR json_extract(json,'$.anchorRef')=? OR EXISTS (SELECT 1 FROM json_each(json_extract(jobs.json,'$.userEntryIds')) u WHERE 'user:'||json_extract(jobs.json,'$.sessionId')||':'||u.value=?)");
+    for (const ref of refs) { block.run(ref); removeJobs.run(ref,ref,ref); }
+  }
+  revokeGlobal(key:string,revision:number,source:MemorySource,now=Date.now()): MemoryRecord {
+    return this.transaction(()=>{
+      const item = key.startsWith("global/") ? this.get(key) : undefined;
+      if (!item || item.scope!=="global" || item.kind==="lesson" || item.confidence!=="confirmed") throw new Error("找不到可撤销的全局记忆");
+      if (item.revokedAt!==undefined && item.revision===revision+1 && item.sources.some(previous=>previous.ref===source.ref)) return item;
+      if (item.revision!==revision || item.lifecycle!=="active") throw new Error("记忆已变更，请重新读取后撤销");
+      const older = [item,...this.revisions(item.key)].flatMap(recordSources);
+      const revoked = this.update(item.key,undefined,revision,{lifecycle:"archived",revokedAt:now,reason:"用户明确撤销",cancelPending:true,sources:[...item.sources,source]},now);
+      this.blockMemorySources(older);
+      return revoked;
+    });
+  }
   forget(ref: string, projectId?: string): { forgotten: boolean } {
     return this.transaction(() => {
       const item = this.get(ref,projectId);
       if (!item) return { forgotten: false };
       const related=[item];
       const sources=related.flatMap(entry=>[...recordSources(entry),...this.revisions(entry.key,entry.projectId).flatMap(recordSources)]);
-      for (const source of sources) {
-        for(const ref of [source.ref,source.anchorRef,...(source.anchorRefs ?? [])].filter((ref):ref is string=>Boolean(ref))) {
-          this.db.prepare("INSERT OR IGNORE INTO blocked_sources(ref) VALUES (?)").run(ref);
-          this.db.prepare("DELETE FROM jobs WHERE ref=? OR json_extract(json,'$.anchorRef')=? OR EXISTS (SELECT 1 FROM json_each(json_extract(jobs.json,'$.userEntryIds')) u WHERE 'user:'||json_extract(jobs.json,'$.sessionId')||':'||u.value=?)").run(ref,ref,ref);
-        }
-      }
+      this.blockMemorySources(sources);
       for(const entry of related){
         const variants=[entry,...this.revisions(entry.key,entry.projectId)] as IndexedRecord[];
         for(const variant of variants){if(variant.bodyFile)this.removeBody(variant.bodyKey ?? variant.key,variant.bodyFile);if(variant.pending)this.removeBody(variant.pending.bodyKey ?? `${variant.key}!pending`,variant.pending.bodyFile ?? "MEMORY.md");}
@@ -533,6 +560,7 @@ export class MemoryDatabase {
         const item=this.get(key,projectId)!;
         const details=prior.details===undefined&&entry.details===undefined?item.details:entry.details;
         validateMemoryWrite({...item,text:entry.text,details,summary:entry.summary});
+        this.archiveBody(item);
         this.persist({...item,text:entry.text,details,summary:entry.summary,revision:item.revision+1,updatedAt:Date.now()});
       }
       for(const [key] of before)if(!after.has(key)){const item=this.get(key,projectId);if(item)this.moveToDeep(item,false);}
@@ -620,6 +648,16 @@ export class MemoryDatabase {
       const saved:MemoryRecord[]=[];
       for(const item of items) if(valid.has(item.context.source.ref)) {
         const target=item.target ? this.get(item.target.key,item.context.projectId) : undefined;
+        if(item.context.source.mintBot){
+          if(item.target && (!target || target.revokedAt!==undefined || !this.editableBody(target) || target.revision!==item.target.revision ||
+              target.projectId!==item.context.projectId || target.kind!==item.input.kind || (item.context.evidenceAt ?? Date.now())<target.substantiveAt))continue;
+          try {
+            if(target && target.text.trim()===item.input.text.trim() && (target.details ?? "")===(item.input.details ?? "")) {
+              if(!target.sources.some(source=>source.ref===item.context.source.ref))saved.push(this.update(target.key,target.projectId,target.revision,{sources:[...target.sources,item.context.source]}));
+            } else saved.push(this.save(item.input,target?{...item.context,confirmed:false,pinned:false}:item.context).item);
+          } catch(error) { if(!(error instanceof ProtectedMemoryWrite))throw error; }
+          continue;
+        }
         if(item.target && target && target.projectId===item.context.projectId && target.kind===item.input.kind && item.context.confirmed
           && item.target.revision===target.revision && (item.context.evidenceAt ?? Date.now())>=target.substantiveAt) {
           saved.push(this.update(target.key,item.context.projectId,target.revision,{...item.input,confidence:"confirmed",sources:[item.context.source],pinned:target.pinned || item.context.pinned===true},Date.now(),item.context.evidenceAt));
