@@ -619,7 +619,8 @@ export class MintBotHandoff {
       const owners = waits.filter(parent => parent.wait?.refs.some(ref => ref.runId === row.runId && ref.version === item.version)
         && ((item.kind === "decision" && parent.wait.when === "decision" && (parent.state === "waiting"
           || parent.triggerReports?.some(e => e.runId === row.runId && e.key === item.key)))
-          || (item.kind === "final" && parent.wait.when === "results")));
+          || (parent.wait.when === "results" && (item.kind === "final" || (item.kind === "status" &&
+            row.kind === "work" && row.state === "attention" && parent.wait.requiresTestRuns && !parent.wait.requiresPassingTests && verificationState(row).ran)))));
       const validParent = row.kind !== "parent" || waits.includes(row)
         || (item.kind === "status" && row.wait && willNotify(row.wait) && this.matches(row.wait, rows));
       const valid = newest.get(row.id) === row.runId && applicable(row, item) && validParent;

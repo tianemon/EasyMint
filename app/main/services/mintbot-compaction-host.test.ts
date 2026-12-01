@@ -1,0 +1,122 @@
+import { randomUUID } from "node:crypto";
+import { EventEmitter } from "node:events";
+import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { expect, it, vi } from "vitest";
+import { ModelRuntime, SessionManager } from "@earendil-works/pi-coding-agent";
+import { fauxAssistantMessage, fauxProvider } from "@earendil-works/pi-ai/providers/faux";
+import type { BotHost } from "./mintbot-lifecycle";
+
+const fixture = vi.hoisted(() => ({
+  model: undefined as ReturnType<ReturnType<typeof fauxProvider>["getModel"]>,
+  models: undefined as ModelRuntime | undefined,
+  handlers: new Map<string, (event: { sender: unknown; senderFrame: unknown }, ...args: unknown[]) => unknown>(),
+  pause: undefined as undefined | ((retire: boolean) => Promise<void>),
+}));
+
+vi.mock("electron", async () => {
+  const { EventEmitter: Emitter } = await import("node:events");
+  class TestWindow extends Emitter {
+    id = 2;
+    webContents = Object.assign(new Emitter(), {
+      id: 2, isDestroyed: () => false, send: () => {}, setWindowOpenHandler: () => {},
+    });
+    isDestroyed = () => false;
+    loadURL = async () => {};
+    show = () => {};
+    removeMenu = () => {};
+    destroy = () => {};
+    static getAllWindows = () => [];
+    static fromWebContents = (sender: { owner?: unknown }) => sender.owner;
+  }
+  return { app: { once: () => {}, removeListener: () => {}, isPackaged: false }, BrowserWindow: TestWindow, dialog: {}, shell: {} };
+});
+
+vi.mock("./mintbot-lifecycle", () => ({
+  registerBotHost(base: string, create: (host: BotHost) => { pause(retire: boolean): Promise<void> }) {
+    const host = {
+      base, generation: "initial", cycle: () => 0, active: () => true, registerBotWindow: () => {},
+      handle(name: string, fn: (event: {sender: unknown;senderFrame: unknown}, ...args: unknown[]) => unknown) {
+        fixture.handlers.set(name, fn);
+      },
+    } as unknown as BotHost;
+    fixture.pause = create(host).pause;
+  },
+}));
+vi.mock("./pi-init", () => ({ getActiveModel: async () => fixture.model, getModelRuntime: async () => fixture.models }));
+vi.mock("./window-manager", () => ({ getWindowProjectId: () => undefined }));
+vi.mock("./builtin-mcp", () => ({ createWebTools: async () => [] }));
+vi.mock("./ipc-broadcast", () => ({ broadcast: () => {} }));
+
+function gate() {
+  let release!: () => void;
+  const ready = new Promise<void>(resolve => { release = resolve; });
+  return { ready, release };
+}
+
+it("durably accepts real foreground work while Pi waits for a late summary and starts it only after release", async () => {
+  const home = mkdtempSync(path.join(os.tmpdir(), "mintbot-compaction-host-"));
+  vi.stubEnv("EASYMINT_HOME", home);
+  vi.stubEnv("PI_CODING_AGENT_DIR", path.join(home,"runtime"));
+  const directory = path.join(home, "mintbot");
+  mkdirSync(directory);
+  const file = path.join(directory,"conversation.jsonl");
+  const summaryStarted = gate(), lateSummary = gate();
+  try {
+    const runtime = await ModelRuntime.create({modelsPath:null,authPath:path.join(home,"auth.json"),allowModelNetwork:false});
+    const faux = fauxProvider({provider:"mintbot-host-fixture",models:[{id:"local",contextWindow:16000,maxTokens:800}],tokensPerSecond:0});
+    runtime.registerNativeProvider(faux.provider);
+    await runtime.refresh({allowNetwork:false});
+    fixture.models = runtime;
+    fixture.model = faux.getModel();
+    const manager = SessionManager.create(directory,directory);
+    manager.setSessionFile(file);
+    for (let index = 0; index < 55; index++) {
+      const requestId = randomUUID();
+      manager.appendCustomEntry("mintbot-input",requestId);
+      manager.appendMessage({role:"user",content:"fixture past question " + index,timestamp:Date.now()});
+      manager.appendMessage(fauxAssistantMessage("fixture past answer " + index));
+      manager.appendCustomEntry("mintbot-input-end",requestId);
+    }
+    const leaf = [...manager.buildSessionProjection().entries].reverse().find(entry => entry.messages.length > 0)?.sourceEntry.id;
+    manager.appendCustomEntry("mintbot-budget",{model:fixture.model!.provider+"/"+fixture.model!.id,window:16000,projectedLeaf:leaf,tokens:14000});
+    let summarySignal: AbortSignal | undefined;
+    faux.setResponses([async (_context, options) => {
+      summarySignal = options?.signal;
+      summaryStarted.release();
+      await lateSummary.ready;
+      return fauxAssistantMessage("LATE_SUMMARY_MUST_NOT_COMMIT");
+    }, fauxAssistantMessage("FOREGROUND_AFTER_WRITER_RELEASE")]);
+    vi.useFakeTimers();
+    const {registerMintBot} = await import("./mintbot-service");
+    const store = {getSettings:()=>({}),getProjects:()=>[]} as unknown as Parameters<typeof registerMintBot>[0];
+    registerMintBot(store, {} as Parameters<typeof registerMintBot>[1], {list:()=>[],get:()=>undefined} as unknown as Parameters<typeof registerMintBot>[2],
+      {} as Parameters<typeof registerMintBot>[3],"http://localhost:5173","/preload");
+    const owner = Object.assign(new EventEmitter(),{id:1,webContents:Object.assign(new EventEmitter(),{isDestroyed:()=>false})});
+    const frame = {};
+    const ipc = (name: string, ...args: unknown[]) => fixture.handlers.get("mintbot:"+name)!({sender:{id:2,owner,mainFrame:frame},senderFrame:frame}, ...args);
+    await ipc("open",undefined);
+    await vi.advanceTimersByTimeAsync(180_000);
+    await summaryStarted.ready;
+    expect(await ipc("send",{text:"请给我前台回复"})).toBe("accepted");
+    expect(summarySignal?.aborted).toBe(true);
+    expect(faux.state.callCount).toBe(1);
+    const queued = await ipc("view",5) as {messages: {text:string}[]};
+    expect(queued.messages.some(message => message.text === "请给我前台回复")).toBe(true);
+    lateSummary.release();
+    await vi.waitFor(() => expect(faux.state.callCount).toBe(2));
+    await vi.waitFor(async () => {
+      const view = await ipc("view",5) as {messages: {text:string}[]};
+      expect(view.messages.some(message => message.text === "FOREGROUND_AFTER_WRITER_RELEASE")).toBe(true);
+    });
+    expect(SessionManager.open(file,directory).getBranch().some(entry => entry.type === "compaction")).toBe(false);
+  } finally {
+    lateSummary.release();
+    await fixture.pause?.(true);
+    fixture.handlers.clear();
+    vi.useRealTimers();
+    vi.unstubAllEnvs();
+    rmSync(home,{recursive:true,force:true});
+  }
+});

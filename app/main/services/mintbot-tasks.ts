@@ -23,6 +23,26 @@ export function unquotedUserText(text: string) {
   return text.replace(/“[^”]*”|‘[^’]*’|「[^」]*」|『[^』]*』|《[^》]*》|"[^"]*"|(?<![a-z])'[^'\n]+'(?![a-z])/giu, quoted => " ".repeat(quoted.length));
 }
 
+/** Only direct instructions in this input can expand a lookup into mutating project work. */
+export function permitsProjectExecution(text:string) {
+  const direct = unquotedUserText(text.replace(/(`{3,}|~{3,})[\s\S]*?(?:\1|$)/gu," ").replace(/^\s*(?:>|(?:Bot|Assistant|助手)[：:]).*$/gimu," "));
+  if (/仅供参考|仅作参考|仅讨论|先讨论|只讨论|不要执行|不要动手|do not execute|for reference only/iu.test(direct))return false;
+  const action=/实现|修复|修改|改成|改为|改一下|新增|添加|创建|新建|优化|部署|提交|发布|删除|写入|保存|追加|写.{0,6}(?:文件|脚本|代码)|运行|重跑|跑.{0,5}(?:验证|测试|构建)|构建|编译|安装|执行|实施|落地|照做|动手|开发|做完|处理|验证|测试|调试|implement|fix|change|add|create|write|deploy|commit|delete|run|build|install|test|verify/iu;
+  return direct.split(/[，,。；;！？!?\n]/u).some(clause=>{
+    const match=action.exec(clause);
+    return !!match && !/(?:怎么|如何|为什么|能否考虑|是否需要|要不要|不要|不用|无需|别|没有让你|how to|why|don.t|do not)/iu.test(clause.slice(0,match.index));
+  });
+}
+
+export function requestsContinuation(text:string) {
+  const direct=unquotedUserText(text.replace(/(`{3,}|~{3,})[\s\S]*?(?:\1|$)/gu," ").replace(/^\s*>.*$/gmu," "));
+  if (/仅供参考|举例|先讨论|是否|要不要|继续了吗|继续了[吗么]|吗[？?]?\s*$|[？?]\s*$/iu.test(direct))return false;
+  return direct.split(/[，,；;。!?！？\n]/u).some(clause=>{
+    const move=/(?:继续|接着|再(?:做|查|跑|核对|验证)|续做|重跑|rerun|continue|retry)/iu.exec(clause);
+    return !!move && !/(?:不|别|停|无需|不用|勿|don.t|do not)/iu.test(clause.slice(0,move.index));
+  });
+}
+
 export function finalDeliveryOnly(user: string) {
   const direct = unquotedUserText(user.replace(/```[\s\S]*?(?:```|$)/gu, ""));
   if (/仅供参考|仅作参考|举例|例如|假设我说|for example/iu.test(direct)) return false;

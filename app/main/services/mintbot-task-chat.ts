@@ -21,8 +21,19 @@ function runEntries(entries: SessionEntry[], type: string, runId: string) {
 
 /** A shared worker journal can contain unrelated work on both sides of this marker. */
 export function ownedConversation(entries: SessionEntry[], runId: string, visibleInstruction: string): MintBotMessage[] {
+  return conversationMessages(runEntries(entries,"mintbot-run",runId),visibleInstruction);
+}
+
+export function trackedConversation(entries: SessionEntry[], runId:string, visibleInstruction:string,ownsActive:boolean) {
+  const slice=runEntries(entries,begin,runId);
+  const boundary=slice.findIndex(entry=>entry.type==="custom" && entry.customType===end && (entry.data as EndRecord)?.runId===runId);
+  if (boundary<0 && !ownsActive) return [];
+  return conversationMessages(boundary<0?slice:slice.slice(0,boundary),visibleInstruction);
+}
+
+function conversationMessages(entries:SessionEntry[],visibleInstruction:string):MintBotMessage[] {
   let firstUser = true;
-  return runEntries(entries, "mintbot-run", runId).flatMap(entry => {
+  return entries.flatMap(entry => {
     if (entry.type !== "message") return [];
     const msg = entry.message;
     if (msg.role !== "user" && msg.role !== "assistant") return [];
