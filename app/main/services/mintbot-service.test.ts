@@ -492,3 +492,35 @@ it("recovers unstarted input and reconciles completed and interrupted requests w
   await expect(call("send", { text: "unknown", requestId: interrupted })).resolves.toBe("accepted");
   expect(prompts).toHaveLength(1);
 });
+
+it("recalls a delivered passage outside the recent-notice window by task and pages its full text", async () => {
+  const { MintBotHandoff } = await import("./mintbot-handoff");
+  const handoff = new MintBotHandoff(taskFile(), () => {});
+  const fullText = "原始值 10.75，限制条件保留。".repeat(1100);
+  const ids = Array.from({ length: 7 }, () => randomUUID());
+  for (const [index, id] of ids.entries()) {
+    handoff.record({ id, runId: id, agentId: id, kind: "research", state: "running", revision: 1, title: "调查", instruction: "核对" });
+    handoff.transition({ runId: id, state: "result", result: index === 0 ? fullText : String(index) }, 1);
+  }
+  handoff.publishPending();
+  const early = handoff.notices()[0];
+  expect(handoff.notices({ limit: 5 }).some(notice => notice.id === early.id)).toBe(false);
+  let recovered: string | undefined;
+  fixture.create.mockImplementation(async ({ customTools }: { customTools: ToolDefinition[] }) => ({
+    session: { messages: [], prompt: async () => {
+      const tool = customTools.find(t => t.name === "read_mintbot_tasks")!;
+      const read = async (args: object) => {
+        const result = await tool.execute("lookup", args, undefined, undefined, {} as never);
+        const block = result.content[0];
+        if (block.type !== "text") throw new Error("expected a text tool result");
+        return JSON.parse(block.text);
+      };
+      const record = await read({ taskId: ids[0] });
+      const first = await read({ noticeId: record.notices[0].noticeId });
+      const rest = await read({ noticeId: record.notices[0].noticeId, resultOffset: first.nextResultOffset });
+      recovered = first.result + rest.result;
+    } },
+  }));
+  await call("send", { text: "之前第一份调查的限制是什么？" });
+  await vi.waitFor(() => expect(recovered).toBe(fullText));
+});
