@@ -40,7 +40,7 @@ import type { AgentSession } from "./pi-sdk";
 import { botMemoryIntent, createMintBotMemoryTool } from "./mintbot-memory";
 import { createMintBotEnvironmentTool } from "./mintbot-environment";
 import { mintbot, mintbotResearchDelivery } from "./mintbot";
-import { attachmentCount, attachmentPrompt, readMintBotAttachment, textExtensions } from "./mintbot-attachments";
+import { attachmentCount, attachmentPrompt, imageExtensions, readMintBotAttachment, textExtensions } from "./mintbot-attachments";
 import { fitBotContext, foregroundCompaction, mintBotBudgetSample, MintBotIdle } from "./mintbot-compaction";
 import type { ThinkingLevelValue } from "../../shared/thinking-levels";
 import { supportedThinkingLevelsOfSpec } from "./pi-init-static";
@@ -140,11 +140,23 @@ function createBotRuntime(host:BotHost, store:Store, coordinator:SessionCoordina
     if (botWindow && !botWindow.isDestroyed()) botWindow.webContents.send("mintbot:tasks-changed");
   });
   const timeline = new MintBotTimeline(sessionFile, directory, generation, inputs, ledger);
+  let repliesRead = 0;
+  let displayedReplyCount = 0;
+  const unreadReady = (async () => {
+    const saved = inputs.repliesRead();
+    if (saved !== undefined) {
+      repliesRead = saved;
+      return;
+    }
+    // Seed existing installations before the first new reply or recovered report becomes visible.
+    repliesRead = await timeline.replyCount();
+    inputs.markRepliesRead(repliesRead);
+  })().catch(error => console.warn("[mintbot] Unread state could not be initialized", error));
   const currentTasks = () => latestTaskRuns(ledger.all());
   const latest = (taskId: string) => currentTasks().find(task => task.id === taskId);
 
-  function notify(profileChanged = false): void {
-    const windows = profileChanged ? BrowserWindow.getAllWindows() : botWindow ? [botWindow] : [];
+  function notify(allWindows = false): void {
+    const windows = allWindows ? BrowserWindow.getAllWindows() : botWindow ? [botWindow] : [];
     for (const window of windows) {
       if (!window.isDestroyed() && !window.webContents.isDestroyed()) window.webContents.send("mintbot:changed");
     }
@@ -344,7 +356,7 @@ function createBotRuntime(host:BotHost, store:Store, coordinator:SessionCoordina
     if (!host.active() || turn || recovering) return;
     const covered = coveredReply;
     coveredReply = undefined;
-    if (ledger.publishPending(covered, inputs.frontier())) {idle.activity();notify();}
+    if (ledger.publishPending(covered, inputs.frontier())) {idle.activity();notify(true);}
   }
 
   function scheduleDelivery() {
@@ -1279,6 +1291,10 @@ function createBotRuntime(host:BotHost, store:Store, coordinator:SessionCoordina
   }
 
   ipcMain.handle("mintbot:profile", () => profile());
+  ipcMain.handle("mintbot:unread", async () => {
+    await unreadReady;
+    return Math.max(0, await timeline.replyCount() - repliesRead);
+  });
   ipcMain.handle("mintbot:save-profile", async (event, input: unknown) => {
     const { name, preferences } = z.object({
       name: z.string().trim().min(1).max(60),
@@ -1370,6 +1386,7 @@ function createBotRuntime(host:BotHost, store:Store, coordinator:SessionCoordina
     window.on("closed", () => {
       if (botWindow !== window) return;
       botWindow = undefined;
+      displayedReplyCount = 0;
       attachments.clear();
       releaseSourceListeners?.();
       releaseSourceListeners = undefined;
@@ -1389,6 +1406,23 @@ function createBotRuntime(host:BotHost, store:Store, coordinator:SessionCoordina
   };
 
   ipcMain.handle("mintbot:activity",event=>{botOnly(event);idle.activity();});
+  ipcMain.handle("mintbot:mark-read", async (event, value: unknown) => {
+    botOnly(event);
+    const { generation: requestedGeneration, replyCount } = z.object({
+      generation: z.string(),
+      replyCount: z.number().int().nonnegative(),
+    }).strict().parse(value);
+    await unreadReady;
+    botOnly(event);
+    // Only the focused Bot window can acknowledge a snapshot it has received.
+    if (requestedGeneration !== generation || replyCount > displayedReplyCount || !botWindow?.isFocused()) return false;
+    if (replyCount > repliesRead) {
+      inputs.markRepliesRead(replyCount);
+      repliesRead = replyCount;
+      notify(true);
+    }
+    return true;
+  });
 
   const runKey = z.object({ taskId: z.uuid(), runId: z.uuid() });
   ipcMain.handle("mintbot:models", async event => {
@@ -1400,20 +1434,23 @@ function createBotRuntime(host:BotHost, store:Store, coordinator:SessionCoordina
       isDefault: model.provider === defaultModel?.provider && model.id === defaultModel.id,
     }));
   });
-  ipcMain.handle("mintbot:pick-attachments", async event => {
+  ipcMain.handle("mintbot:pick-attachments", async (event, value: unknown) => {
     botOnly(event);
+    const kind = z.enum(["image", "file"]).parse(value);
     if (picking) return [];
     picking = true;
     try {
       const remaining = attachmentCount - attachments.size;
       if (!remaining) throw new Error("最多添加 6 个附件。");
+      const filter = kind === "image" ? { name: "Images", extensions: imageExtensions }
+        : { name: "Text files", extensions: textExtensions };
       const selected = await dialog.showOpenDialog(botWindow!, {
         properties: ["openFile", "multiSelections"],
-        filters: [{ name: "Images and text", extensions: ["png", "jpg", "jpeg", "webp", ...textExtensions] }],
+        filters: [filter],
       });
       if (selected.canceled) return [];
       if (selected.filePaths.length > remaining) throw new Error("最多添加 6 个附件。");
-      const files = await Promise.all(selected.filePaths.map(readMintBotAttachment));
+      const files = await Promise.all(selected.filePaths.map(file => readMintBotAttachment(file, kind)));
       botOnly(event);
       for (const file of files) attachments.set(file.id, file);
       return files.map(({ id, name, fingerprint }) => ({ id, name, fingerprint }));
@@ -1517,9 +1554,11 @@ function createBotRuntime(host:BotHost, store:Store, coordinator:SessionCoordina
     const current = activeSource(source);
     const project = current ? projects.get(current.projectId) : undefined;
     const selected = current?.sessionId ? await targetSession(current).catch(() => undefined) : undefined;
-    const {messages, hasOlder, sequence} = await timeline.page(historyLimit);
+    const {messages, hasOlder, sequence, replyCount} = await timeline.page(historyLimit);
+    botOnly(event);
+    displayedReplyCount = Math.max(displayedReplyCount,replyCount);
     return {
-      profile:profile(), messages, hasOlder, sequence, generation,
+      profile:profile(), messages, hasOlder, sequence, generation, replyCount,
       inputError, busy: !!turn, turnId: turn?.id, pending: turn?.text, pendingAttachments: turn?.attachments, draftAttachments: [...attachments.values()].map(({ id, name, fingerprint }) => ({ id, name, fingerprint })),
       target: project && current && activeSource(current) ? {
         projectId: project.id, project: project.name, session: selected?.session.title ?? null, sessionId: current.sessionId,
@@ -1593,7 +1632,7 @@ function createBotRuntime(host:BotHost, store:Store, coordinator:SessionCoordina
       idle.activity();
       publishReadyReports();
       scheduleWake();
-      notify();
+      notify(true);
     }
   }
 
@@ -1662,7 +1701,7 @@ function createBotRuntime(host:BotHost, store:Store, coordinator:SessionCoordina
         for(const controller of sendingSessions.values())controller.abort();
         for(const controller of runningWorkers.values())controller.abort();
       }
-      await restored;
+      await Promise.all([restored,unreadReady]);
       await Promise.all([maintenance,processing]);
     },
     resume(){

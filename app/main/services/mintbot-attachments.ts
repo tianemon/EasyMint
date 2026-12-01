@@ -3,19 +3,23 @@ import { open } from "node:fs/promises";
 import path from "node:path";
 import { createHash, randomUUID } from "node:crypto";
 import type { ImageContent } from "@earendil-works/pi-ai";
-import type { MintBotAttachment } from "../../shared/mintbot";
+import type { MintBotAttachment, MintBotAttachmentKind } from "../../shared/mintbot";
 
 const textLimit = 16 * 1024;
 const imageLimit = 4 * 1024 * 1024;
 export const attachmentCount = 6;
 const imageTypes: Record<string, string> = { png: "image/png", jpg: "image/jpeg", jpeg: "image/jpeg", webp: "image/webp" };
+export const imageExtensions = Object.keys(imageTypes);
 export const textExtensions = ["txt", "md", "csv", "tsv", "json", "jsonl", "log", "yaml", "yml", "xml", "html", "css", "js", "ts", "tsx", "py", "sql", "toml", "ini"];
 type Selected = MintBotAttachment & { text?: string; image?: ImageContent };
 
-export async function readMintBotAttachment(file: string): Promise<Selected> {
+export async function readMintBotAttachment(file: string, kind?: MintBotAttachmentKind): Promise<Selected> {
   const extension = path.extname(file).slice(1).toLowerCase();
-  const mime = imageTypes[extension];
-  if (!mime && !textExtensions.includes(extension)) throw new Error("请选择支持的图片或文本文件。");
+  const mime = Object.hasOwn(imageTypes, extension) ? imageTypes[extension] : undefined;
+  if (kind === "image" && !mime) throw new Error("请选择支持的图片文件。");
+  if ((!mime || kind === "file") && !textExtensions.includes(extension)) {
+    throw new Error(kind === "file" ? "请选择支持的文本文件。" : "请选择支持的图片或文本文件。");
+  }
   const limit = mime ? imageLimit : textLimit;
   const handle = await open(file, process.platform === "win32" ? constants.O_RDONLY : constants.O_RDONLY | constants.O_NONBLOCK);
   try {

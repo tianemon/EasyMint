@@ -21,6 +21,7 @@ const fixture = {
   globalThinking: "medium",
   open: vi.fn(),
   pick: vi.fn(),
+  focused: true,
   events: new EventEmitter(),
 };
 
@@ -32,6 +33,7 @@ vi.mock("electron", async () => {
       id: 2, isDestroyed: () => false, send: vi.fn(), setWindowOpenHandler: vi.fn(),
     });
     isDestroyed = () => false;
+    isFocused = () => fixture.focused;
     loadURL = vi.fn();
     setTitle = vi.fn();
     static getAllWindows = () => [];
@@ -91,6 +93,7 @@ function writeTestConversation(directory:string,entries:object[]) {
 
 beforeEach(async () => {
   fixture.extraProjects = [];
+  fixture.focused = true;
   fixture.directory = mkdtempSync(path.join(tmpdir(), "mintbot-test-"));
   mkdirSync(path.dirname(taskFile()));
   fixture.create.mockReset();
@@ -531,7 +534,12 @@ it("accepts concurrent input and snapshots attachments before the active respons
   const file = path.join(fixture.directory, "note.md");
   writeFileSync(file, "original bytes");
   fixture.pick.mockResolvedValue({ canceled: false, filePaths: [file] });
-  const [attachment] = await call("pick-attachments") as { id: string }[];
+  await expect(call("pick-attachments", "image")).rejects.toThrow("图片文件");
+  expect(fixture.pick.mock.lastCall?.[1].filters[0].extensions).toContain("png");
+  expect(fixture.pick.mock.lastCall?.[1].filters[0].extensions).not.toContain("md");
+  const [attachment] = await call("pick-attachments", "file") as { id: string }[];
+  expect(fixture.pick.mock.lastCall?.[1].filters[0].extensions).toContain("md");
+  expect(fixture.pick.mock.lastCall?.[1].filters[0].extensions).not.toContain("png");
   const second = { text: "second", requestId: randomUUID(), attachmentIds: [attachment.id] };
   await expect(call("send", second)).resolves.toBe("accepted");
   await expect(call("send", second)).resolves.toBe("accepted");
@@ -546,6 +554,42 @@ it("accepts concurrent input and snapshots attachments before the active respons
   expect(actual[1]).toContain("original bytes");
   expect(actual[1]).not.toContain("new bytes");
   expect(actual[2]).toBe("third");
+});
+
+it("tracks only visible incoming replies across restarts and acknowledges only the focused snapshot", async () => {
+  const {MintBotHandoff} = await import("./mintbot-handoff");
+  const directory = path.dirname(taskFile());
+  const inputs = new MintBotInputs(directory);
+  const ledger = new MintBotHandoff(taskFile(), () => {});
+  expect(await call("unread")).toBe(0);
+
+  function finishTask(text: string, muted = false) {
+    const id = randomUUID();
+    ledger.record({id,runId:id,kind:"research",revision:1,title:text,instruction:"查资料",state:"running",muted});
+    ledger.transition({runId:id,result:text,state:"result"},1);
+    ledger.publishPending();
+  }
+  const question = {type:"message",message:{role:"user",content:"提问"}};
+  const reply = {type:"message",message:{role:"assistant",content:"已展示的答复",stopReason:"stop"}};
+  writeTestConversation(directory,[question,reply]);
+  finishTask("第一份回报");
+  finishTask("静音结果",true);
+  expect(await call("unread")).toBe(2);
+  const visible = await call("view",1) as {generation:string;replyCount:number;messages:{text:string}[]};
+  expect(visible.replyCount).toBe(2);
+  expect(visible.messages).toHaveLength(1);
+
+  fixture.focused = false;
+  await expect(call("mark-read",{generation:visible.generation,replyCount:visible.replyCount})).resolves.toBe(false);
+  fixture.focused = true;
+  finishTask("在查看之后才到达的回报");
+  await expect(call("mark-read",{generation:visible.generation,replyCount:3})).resolves.toBe(false);
+  await expect(call("mark-read",{generation:"retired",replyCount:visible.replyCount})).resolves.toBe(false);
+  await expect(call("mark-read",{generation:visible.generation,replyCount:visible.replyCount})).resolves.toBe(true);
+  expect(await call("unread")).toBe(1);
+  expect(inputs.repliesRead()).toBe(2);
+  await startHost();
+  expect(await call("unread")).toBe(1);
 });
 
 it("recovers unstarted input and reconciles completed and interrupted requests without replay", async () => {

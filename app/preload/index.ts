@@ -19,13 +19,15 @@ const mintBot: MintBotApi = {
   configure:change=>ipcRenderer.invoke("mintbot:configure",change),
   activity:()=>ipcRenderer.invoke("mintbot:activity"),
   profile: () => ipcRenderer.invoke("mintbot:profile"),
+  unread: () => ipcRenderer.invoke("mintbot:unread"),
+  markRead: (generation, replyCount) => ipcRenderer.invoke("mintbot:mark-read", { generation, replyCount }),
   saveProfile: (name, preferences) => ipcRenderer.invoke("mintbot:save-profile", { name, preferences }),
   chooseAvatar: () => ipcRenderer.invoke("mintbot:choose-avatar"),
   resetAvatar: () => ipcRenderer.invoke("mintbot:reset-avatar"),
   open: sessionId => ipcRenderer.invoke("mintbot:open", sessionId),
   view: historyLimit => ipcRenderer.invoke("mintbot:view", historyLimit),
   models: () => ipcRenderer.invoke("mintbot:models"),
-  pickAttachments: () => ipcRenderer.invoke("mintbot:pick-attachments"),
+  pickAttachments: kind => ipcRenderer.invoke("mintbot:pick-attachments", kind),
   removeAttachment: id => ipcRenderer.invoke("mintbot:remove-attachment", id),
   send: (text, requestId, source, attachmentIds,boundary) => ipcRenderer.invoke("mintbot:send", { text, requestId, source, attachmentIds,boundary }),
   stopReply: turnId => ipcRenderer.invoke("mintbot:stop-reply", turnId),
@@ -716,7 +718,7 @@ const desktopApi = {
     return () => ipcRenderer.removeListener("device:firewall-hint", h);
   },
 };
-const launcher = { availability:mintBot.availability,configure:mintBot.configure,profile: mintBot.profile, open: mintBot.open, saveProfile: mintBot.saveProfile,
+const launcher = { availability:mintBot.availability,configure:mintBot.configure,profile: mintBot.profile, unread:mintBot.unread, open: mintBot.open, saveProfile: mintBot.saveProfile,
   chooseAvatar: mintBot.chooseAvatar, resetAvatar: mintBot.resetAvatar, onChange: mintBot.onChange };
 const inBotWindow = process.argv.includes("--em-mintbot-window");
 contextBridge.exposeInMainWorld("electronAPI", inBotWindow ? {

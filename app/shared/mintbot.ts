@@ -30,12 +30,13 @@ export interface MintBotBoundary {generation:string;sequence:number}
 export interface MintBotView extends MintBotBoundary {
   profile: MintBotProfile;
   target: { projectId: string; project: string; session: string | null; sessionId?: string } | null;
-  messages: MintBotMessage[];
+  messages: (MintBotMessage & { ref: string })[];
   inputError?: string;
   busy: boolean;
   turnId?: string;
   pending?: string;
   hasOlder: boolean;
+  replyCount: number;
   pendingAttachments?: string;
   draftAttachments: MintBotAttachment[];
 }
@@ -45,13 +46,15 @@ export interface MintBotApi {
   configure(change:MintBotAvailability & {clear:boolean}):Promise<void>;
   activity():Promise<void>;
   profile(): Promise<MintBotProfile>;
+  unread(): Promise<number>;
+  markRead(generation: string, replyCount: number): Promise<boolean>;
   saveProfile(name: string, preferences?: { chatThinking?: MintBotChatThinking; model?: MintBotProfile["model"] | null }): Promise<MintBotProfile>;
   chooseAvatar(): Promise<MintBotProfile>;
   resetAvatar(): Promise<MintBotProfile>;
   open(sessionId?: string): Promise<void>;
   view(historyLimit?: number): Promise<MintBotView>;
   models(): Promise<MintBotModel[]>;
-  pickAttachments(): Promise<MintBotAttachment[]>;
+  pickAttachments(kind: MintBotAttachmentKind): Promise<MintBotAttachment[]>;
   removeAttachment(id: string): Promise<void>;
   send(text: string, requestId?: string, source?: MintBotSource, attachmentIds?: string[],boundary?:MintBotBoundary): Promise<"accepted" | "recorded">;
   stopReply(turnId: string): Promise<void>;
@@ -66,6 +69,8 @@ export interface MintBotApi {
   onTasksChanged(listener: () => void): () => void;
   onChange(listener: () => void): () => void;
 }
+
+export type MintBotAttachmentKind = "image" | "file";
 
 export type MintBotTaskState = "recorded" | "submitted" | "received" | "running" | "queued" | "stopping"
   | "stopped" | "uncertain" | "result" | "failed" | "interrupted" | "waiting" | "attention";

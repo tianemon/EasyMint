@@ -145,6 +145,7 @@
   color: var(--color-text-muted); font-size: var(--text-xs); text-align: left;
 }
 .execution-time-heading { margin-inline: calc(var(--s8) + var(--s4)); width: calc(100% - 2 * (var(--s8) + var(--s4))); }
+.chat-flow-row :is(.execution-time-heading, .execution-turn-time) { border-bottom: 0; }
 .execution-turn-time:enabled { cursor: pointer; }
 .execution-turn-time:enabled:hover { color: var(--color-text-primary); }
 .execution-transcript-message { margin-bottom: 0; }

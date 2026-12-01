@@ -4,17 +4,17 @@ import { PinIcon } from "./PinLayer";
 import { usePinStore } from "../stores/pin-store";
 
 /** 气泡复制按钮：复制整条文本 */
-function CopyBubbleBtn({ text }: { text: string }): JSX.Element {
+export function CopyBubbleBtn({ text }: { text: string | (() => string) }): JSX.Element {
   useUiLocale();
   const [copied, setCopied] = useState(false);
   const handleCopy = () => {
-    navigator.clipboard.writeText(text).then(() => {
+    navigator.clipboard.writeText(typeof text === "function" ? text() : text).then(() => {
       setCopied(true);
       setTimeout(() => setCopied(false), 2000);
     }).catch(() => {});
   };
   return (
-    <button
+    <button type="button"
       onClick={handleCopy}
       aria-label={uiText("common.copy")}
       title={uiText("common.copy")}

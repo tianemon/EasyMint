@@ -11,7 +11,7 @@ import { Select } from "./Select";
 import { Tooltip } from "./ui/Tooltip";
 import { PlanUsageButton } from "./PlanUsageButton";
 import { TodoButton } from "./TodoButton";
-import { ComposerPopover } from "./ui/ComposerPopover";
+import { ChatAttachmentMenu } from "./ui/ChatAttachmentMenu";
 import { ProjectMenuIcon } from "./ui/ProjectMenuIcon";
 import { AgentBar } from "./AgentBar";
 import { ShellBar } from "./ShellBar";
@@ -316,10 +316,6 @@ export const ChatInput = memo(function ChatInput({
   useEffect(() => { if (!active) setAttachMenuOpen(false); }, [active]);
   const attachMenuId = useId();
   const attachTrigger = useRef<HTMLButtonElement>(null);
-  const attachMenuRef = useRef<HTMLDivElement>(null);
-  useEffect(() => {
-    if (attachMenuOpen) attachMenuRef.current?.querySelector("button")?.focus();
-  }, [attachMenuOpen]);
   const availableModels = useSettingsStore((s) => s.availableModels);
   // 自添加模型用名称展示(值 = 请求标识),官方模型显示目录 name
   const modelLabels = useSettingsStore((s) => s.modelLabels);
@@ -472,36 +468,10 @@ export const ChatInput = memo(function ChatInput({
             <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round"><path d="M21.44 11.05l-9.19 9.19a6 6 0 01-8.49-8.49l9.19-9.19a4 4 0 015.66 5.66l-9.2 9.19a2 2 0 01-2.83-2.83l8.49-8.48"/></svg>
           </button>
           {attachMenuOpen && (
-            <ComposerPopover anchor={attachTrigger} panel={attachMenuRef} id={attachMenuId} aria-label={uiText("ui.ChatInput.attachments")}
-              onDismiss={reason => { setAttachMenuOpen(false); if (reason === "escape") attachTrigger.current?.focus(); }} className="w-max min-w-28 p-1.5"
-              onKeyDown={event => {
-                if (event.key === "Tab") {
-                  attachTrigger.current?.focus();
-                  setAttachMenuOpen(false);
-                  return;
-                }
-                if (event.key !== "ArrowUp" && event.key !== "ArrowDown") return;
-                event.preventDefault();
-                const buttons = Array.from(event.currentTarget.querySelectorAll("button"));
-                buttons.find(button => button !== document.activeElement)?.focus();
-              }}>
-              <button
-                type="button"
-                className="composer-option flex w-full items-center gap-2.5 rounded-[var(--radius-md)] px-2.5 py-2 text-xs whitespace-nowrap text-text-primary hover:bg-surface-hover transition-colors"
-                onClick={() => { setAttachMenuOpen(false); attachTrigger.current?.focus(); imgInputRef.current?.click(); }}
-              >
-                <svg width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.4"><rect x="1.5" y="2.5" width="13" height="11" rx="2"/><circle cx="5" cy="6" r="1.2"/><path d="M1.5 11l3.5-3.5 2.5 2.5 3-4 4 5"/></svg>
-                <span>{uiText("ui.ChatInput.image")}</span>
-              </button>
-              <button
-                type="button"
-                className="composer-option flex w-full items-center gap-2.5 rounded-[var(--radius-md)] px-2.5 py-2 text-xs whitespace-nowrap text-text-primary hover:bg-surface-hover transition-colors"
-                onClick={() => { setAttachMenuOpen(false); attachTrigger.current?.focus(); docInputRef.current?.click(); }}
-              >
-                <svg width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.4"><path d="M3 2h7l4 4v9a1 1 0 01-1 1H3a1 1 0 01-1-1V3a1 1 0 011-1z"/><path d="M10 2v4h4M6 9h4M6 12h4"/></svg>
-                <span>{uiText("ui.ChatInput.document")}</span>
-              </button>
-            </ComposerPopover>
+            <ChatAttachmentMenu anchor={attachTrigger} id={attachMenuId}
+              imageLabel={uiText("ui.ChatInput.image")} fileLabel={uiText("ui.ChatInput.document")}
+              onClose={() => setAttachMenuOpen(false)}
+              onChoose={kind => (kind === "image" ? imgInputRef : docInputRef).current?.click()} />
           )}
         </div>
         {/* 用户待办：想法与计划清单（.easymint/todos.json）——与 Mint 执行追踪(session-todos)是两套 */}

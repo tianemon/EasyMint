@@ -51,6 +51,9 @@ export class MintBotInputs {
         timestamp INTEGER NOT NULL, state TEXT NOT NULL, issue TEXT, generation TEXT NOT NULL DEFAULT 'initial', cutoff INTEGER
       );
       CREATE INDEX IF NOT EXISTS inputs_state ON inputs(state);
+      CREATE TABLE IF NOT EXISTS reply_read_state (
+        generation TEXT PRIMARY KEY, reply_count INTEGER NOT NULL
+      );
       CREATE TABLE IF NOT EXISTS file_receipts (
         id TEXT PRIMARY KEY, owner TEXT NOT NULL, version INTEGER NOT NULL, path TEXT NOT NULL, digest TEXT NOT NULL,
         identity TEXT, UNIQUE(owner, version, path, digest)
@@ -175,7 +178,22 @@ export class MintBotInputs {
     this.use(db => {
       db.exec("PRAGMA secure_delete=ON");
       db.prepare("UPDATE inputs SET text='',files=NULL,names=NULL,source=NULL,issue=NULL,state='cleared' WHERE generation=?").run(this.generation);
+      db.prepare("DELETE FROM reply_read_state WHERE generation=?").run(this.generation);
     });
+  }
+
+  repliesRead(): number | undefined {
+    if (!existsSync(this.file)) return;
+    return this.use(db => {
+      const count = db.prepare("SELECT reply_count FROM reply_read_state WHERE generation=?").get(this.generation)?.reply_count;
+      return typeof count === "number" ? count : undefined;
+    });
+  }
+
+  markRepliesRead(count: number): void {
+    this.use(db => db.prepare(`INSERT INTO reply_read_state(generation,reply_count) VALUES(?,?)
+      ON CONFLICT(generation) DO UPDATE SET reply_count=excluded.reply_count
+      WHERE excluded.reply_count > reply_read_state.reply_count`).run(this.generation,count));
   }
 
   running(): string[] {

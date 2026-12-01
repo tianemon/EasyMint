@@ -83,6 +83,12 @@ export class MintBotTimeline {
   constructor(private sessionFile:string, private directory:string, private generation:string, private inputs:MintBotInputs, private ledger:MintBotHandoff) {}
 
   sequence() { return this.ledger.notices().at(-1)?.sequence ?? 0; }
+  /** A generation appends replies and deliveries to the same visible history, including after compaction. */
+  async replyCount() {
+    const notices = new Set(this.ledger.notices().map(notice => notice.id));
+    const { lines } = await this.journal();
+    return notices.size + lines.filter(line => line.role === "assistant").length;
+  }
   legacyCutoff(at:number) {
     let sequence=0;
     for(const n of this.ledger.notices()){if(n.timestamp>=at)break;sequence=n.sequence;}
@@ -260,7 +266,8 @@ export class MintBotTimeline {
       ref:this.generation+":"+line.ref, role:line.role, text:line.text, timestamp:line.timestamp, requestId:line.requestId,
       attachments:line.attachments, files:line.files, issue:line.issue,
     }));
-    return {messages,hasOlder:rows.length>limit,sequence:s.sequence};
+    return {messages,hasOlder:rows.length>limit,sequence:s.sequence,
+      replyCount:s.external.filter(line=>line.role==="assistant").length};
   }
 
   async tool(request:string,at:number,cutoff:number,onRead:(hasEvidence:boolean)=>Record<string,unknown>|void) {
