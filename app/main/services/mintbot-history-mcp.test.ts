@@ -7,7 +7,7 @@ import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import type { ProjectService } from "./project-service";
 import { historyServer } from "./mintbot-history-mcp";
-import { readProjectSession, selectedRange } from "./project-session-read";
+import { readProjectSession, readProjectSessionBranch, selectedRange } from "./project-session-read";
 
 vi.mock("electron", () => ({ app: {}, ipcMain: {}, BrowserWindow: {} }));
 let home: string, a: string, b: string;
@@ -134,6 +134,9 @@ it("keeps legacy references stable without migrating the source or admitting col
     await run({ action: "read_turns", project: "b", sessionId: original.id, turnRef: hits.hits[0].turnRef }),
   ).toMatchObject({ text: expect.stringContaining("旧版结论") });
   expect(await run({ action: "list_sessions", project: "b" })).toMatchObject({ total: 1 });
+  const branch = await readProjectSessionBranch(original.id,b,home);
+  expect(branch.some(entry => entry.type === "message" && entry.message.role === "assistant")).toBe(true);
+  expect(await readProjectSessionBranch(original.id,a,home)).toEqual([]);
   expect(readFileSync(original.file, "utf8")).toEqual(before);
 });
 

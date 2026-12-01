@@ -11,6 +11,7 @@ import { emHome, resolveHome } from "../utils/paths";
 import type { ProjectService } from "./project-service";
 import { decodeHistorySnapshot, readTitles } from "./session-service";
 import { messageText } from "./mintbot-tasks";
+import { getSessionManagerClass } from "./pi-sdk";
 
 const actions = ["list_projects", "list_sessions", "search_turns", "read_turns"] as const;
 export const historyTool = {
@@ -98,7 +99,7 @@ type Project = { id: string; name: string; path: string; exists: boolean };
 const missing = (error: unknown) => (error as NodeJS.ErrnoException).code === "ENOENT";
 const flags = constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0) | (constants.O_NONBLOCK ?? 0);
 
-async function catalog(project: Project, home: string, signal?: AbortSignal) {
+async function catalog(project: Pick<Project,"path">, home: string, signal?: AbortSignal) {
   const cwd = path.resolve(resolveHome(project.path));
   // Same directory convention as Pi and EM's read-only memory discovery. The
   // encoded directory alone is ambiguous (e.g. a/b and a-b). Verify every header.
@@ -166,7 +167,7 @@ async function catalog(project: Project, home: string, signal?: AbortSignal) {
   return rows.sort((a, b) => b.modified - a.modified || a.id.localeCompare(b.id));
 }
 
-async function snapshot(project: Project, journal: Journal, evidence: boolean, signal?: AbortSignal) {
+async function readJournalEntries(project: Pick<Project,"path">, journal: Journal, evidence: boolean, signal?: AbortSignal) {
   const handle = await open(journal.file, flags);
   try {
     if (!(await handle.stat()).isFile()) throw new Error("会话文件已变化。");
@@ -213,68 +214,83 @@ async function snapshot(project: Project, journal: Journal, evidence: boolean, s
       stream.destroy();
     }
     if (!entries.length) throw new Error("会话文件已清空。");
-    const legacy = entries[0].type === "session" && (entries[0].version ?? 1) < 2;
-    const { title, messages } = await decodeHistorySnapshot(entries, project.path, journal.id, evidence);
-    const turns: Turn[] = [];
-    let active: Turn | undefined;
-    const calls = new Map<string, string>();
-    for (const row of messages) {
-      const m = row.message as {
-        content?: unknown;
-        customType?: string;
-        stopReason?: string;
-        toolName?: string;
-        toolCallId?: string;
-        isError?: boolean;
-        excludeFromContext?: boolean;
-      };
-      if (m.customType) continue;
-      const timestamp = row.created_at;
-      const at = typeof timestamp === "number" ? timestamp : Date.parse(String(timestamp));
-      const text = messageText(m.content);
-      if (row.type === "user") {
-        calls.clear();
-        active = undefined;
-        if (
-          row.out_of_context ||
-          m.excludeFromContext ||
-          /^(?:# AGENTS\.md instructions|<environment_context>|<system-reminder>|Caveat:)/i.test(text.trimStart())
-        )
-          continue;
-        const ref = legacy
-          ? createHash("sha256")
-              .update(JSON.stringify([journal.id, turns.length + 1, at, text]))
-              .digest("hex")
-          : row.uuid;
-        active = { ref, question: { at, text }, state: "no_final", evidence: [] };
-        turns.push(active);
-      } else if (active && !row.out_of_context && row.type === "assistant") {
-        const hasToolCall = Array.isArray(m.content) && m.content.some((block) => block.type === "tool_use");
-        active.state =
-          m.stopReason === "stop"
-            ? text.trim() && !hasToolCall
-              ? "answered"
-              : "no_final"
-            : (m.stopReason ?? "no_final");
-        active.final = active.state === "answered" ? { at, text } : undefined;
-        if (evidence && Array.isArray(m.content))
-          for (const block of m.content) {
-            if (block.type === "tool_use" && typeof block.id === "string" && typeof block.name === "string") {
-              const command = typeof block.input?.command === "string" ? block.input.command : undefined;
-              calls.set(block.id, command ? block.name + " " + command : block.name);
-            }
-          }
-      } else if (active && evidence && !row.out_of_context && m.toolCallId && calls.has(m.toolCallId)) {
-        active.evidence.push({
-          at,
-          text: (calls.get(m.toolCallId) ?? "tool") + (m.isError ? " (error)" : "") + "\n" + text,
-        });
-      }
-    }
-    return { title: journal.title || title || turns[0]?.question.text.slice(0, 80) || "新会话", turns };
+    return entries;
   } finally {
     await handle.close();
   }
+}
+
+/** Read the actual turn markers without acquiring a writer or migrating an ordinary EM journal. */
+export async function readProjectSessionBranch(sessionId: string, projectPath: string, home = emHome()) {
+  const project = {path:path.resolve(resolveHome(projectPath))};
+  const matches = (await catalog(project,home)).filter(journal => journal.id === sessionId);
+  if (matches.length !== 1) return [];
+  const entries = await readJournalEntries(project,matches[0]!,false);
+  const SM = await getSessionManagerClass();
+  return SM.inMemory(project.path,undefined,entries).getBranch();
+}
+
+async function snapshot(project: Project, journal: Journal, evidence: boolean, signal?: AbortSignal) {
+  const entries = await readJournalEntries(project,journal,evidence,signal);
+  const legacy = entries[0].type === "session" && (entries[0].version ?? 1) < 2;
+  const { title, messages } = await decodeHistorySnapshot(entries, project.path, journal.id, evidence);
+  const turns: Turn[] = [];
+  let active: Turn | undefined;
+  const calls = new Map<string, string>();
+  for (const row of messages) {
+    const m = row.message as {
+      content?: unknown;
+      customType?: string;
+      stopReason?: string;
+      toolName?: string;
+      toolCallId?: string;
+      isError?: boolean;
+      excludeFromContext?: boolean;
+    };
+    if (m.customType) continue;
+    const timestamp = row.created_at;
+    const at = typeof timestamp === "number" ? timestamp : Date.parse(String(timestamp));
+    const text = messageText(m.content);
+    if (row.type === "user") {
+      calls.clear();
+      active = undefined;
+      if (
+        row.out_of_context ||
+        m.excludeFromContext ||
+        /^(?:# AGENTS\.md instructions|<environment_context>|<system-reminder>|Caveat:)/i.test(text.trimStart())
+      )
+        continue;
+      const ref = legacy
+        ? createHash("sha256")
+            .update(JSON.stringify([journal.id, turns.length + 1, at, text]))
+            .digest("hex")
+        : row.uuid;
+      active = { ref, question: { at, text }, state: "no_final", evidence: [] };
+      turns.push(active);
+    } else if (active && !row.out_of_context && row.type === "assistant") {
+      const hasToolCall = Array.isArray(m.content) && m.content.some((block) => block.type === "tool_use");
+      active.state =
+        m.stopReason === "stop"
+          ? text.trim() && !hasToolCall
+            ? "answered"
+            : "no_final"
+          : (m.stopReason ?? "no_final");
+      active.final = active.state === "answered" ? { at, text } : undefined;
+      if (evidence && Array.isArray(m.content))
+        for (const block of m.content) {
+          if (block.type === "tool_use" && typeof block.id === "string" && typeof block.name === "string") {
+            const command = typeof block.input?.command === "string" ? block.input.command : undefined;
+            calls.set(block.id, command ? block.name + " " + command : block.name);
+          }
+        }
+    } else if (active && evidence && !row.out_of_context && m.toolCallId && calls.has(m.toolCallId)) {
+      active.evidence.push({
+        at,
+        text: (calls.get(m.toolCallId) ?? "tool") + (m.isError ? " (error)" : "") + "\n" + text,
+      });
+    }
+  }
+  return { title: journal.title || title || turns[0]?.question.text.slice(0, 80) || "新会话", turns };
 }
 
 export async function readProjectSession(
