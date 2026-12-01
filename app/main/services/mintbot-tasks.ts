@@ -67,10 +67,6 @@ function hasDirectInstruction(clause: string, pattern: RegExp) {
     !/(?:吗|么|可不可以|行不行|能不能)\s*$/u.test(clause);
 }
 
-export function requestsOffline(user: string) {
-  return [...directTaskText(user).matchAll(taskClause)].some(clause => hasDirectInstruction(clause[0], noWeb));
-}
-
 export function authorizesTaskAmendment(user: string, amendment: string, kind: "note" | "scope", disableWeb = false) {
   const direct = directTaskText(user);
   const clauses = [...direct.matchAll(taskClause)];

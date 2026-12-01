@@ -28,7 +28,7 @@ import { botSessionFactory, researchJournal } from "./mintbot-session";
 import { indexDeliveryEvidence } from "./mintbot-evidence";
 import { deliveredContext, limitDeliveryProjection, localReadScope, taskReadScope } from "./mintbot-delivery-context";
 import { MintBotTimeline, acceptanceMessage } from "./mintbot-timeline";
-import { authorizesTaskAmendment, isDirectTaskQuote, permitsProjectExecution, requestsContinuation, requestsOffline } from "./mintbot-tasks";
+import { authorizesTaskAmendment, isDirectTaskQuote, permitsProjectExecution, requestsContinuation } from "./mintbot-tasks";
 import { MintBotInputs, type AcceptedInput } from "./mintbot-inputs";
 import { bindWorkProject, effectiveWorkMode, openProjectWorker, planProjectVerification, refersToProjectFiles, refersToProjectWrite, refersToPreviousWork, sameWorkDirectory, workMode } from "./mintbot-project-work";
 import { attachProjectTurn, ownedConversation, trackedConversation, projectOutcome, type ProjectTurnControl } from "./mintbot-task-chat";
@@ -615,17 +615,15 @@ function createBotRuntime(host:BotHost, store:Store, coordinator:SessionCoordina
     }
     if (!["result","failed","stopped","interrupted","attention"].includes(task.state)) throw new Error("请在本轮结束后再续做。");
     const inherited = ledger.inheritedScope(task.runId);
-    const role = task.preparedRole ?? botRole(task.kind === "work" ? "work" : "research", undefined, task);
+    const preparedRole = task.preparedRole ?? botRole(task.kind === "work" ? "work" : "research", undefined, task);
     const sameCheck = /^(?:请)?(?:按(?:原来|原有|之前|上次)(?:的)?(?:标准|要求|验证)|重跑同一|再跑一遍原|repeat (?:the )?same)/iu.test(unquotedUserText(text).trim());
     const workspace = task.workspace && {...task.workspace, permissionMode:effectiveWorkMode(store,task.workspace)};
-    const offline = role.disableWeb || inherited.noWeb || requestsOffline(userText);
-    const preparedRole = offline ? {...role, disableWeb:true, readOnly:role.readOnly || workspace?.permissionMode === "readonly"} : role;
     const next: MintBotTaskRun = {
       id:task.id, runId:randomUUID(), revision:task.revision+1, requestId, agentId:task.agentId ?? randomUUID(),
       kind:task.kind, state:"recorded", title:task.title, projectId:task.projectId, projectName:task.projectName,
       researchScope:task.researchScope, preparedRole, workspace, receivedDay:inherited.day ?? task.receivedDay,
       instruction:inherited.instruction ?? task.instruction, followUp:text, followUpDay:memoryDay(),
-      finalOnly:task.finalOnly, requiresReport:reportRequirement(text) ?? task.requiresReport, reportPath:task.reportPath, noWeb:offline,
+      finalOnly:task.finalOnly, requiresReport:reportRequirement(text) ?? task.requiresReport, reportPath:task.reportPath, noWeb:inherited.noWeb,
       requiresCommand:task.kind === "work" && (task.requiresCommand || projectNeedsCommand(text)),
       verificationTargets:sameCheck ? task.verificationTargets : undefined, expectedVerificationExit:projectExpectedExit(userText) ?? (sameCheck ? task.expectedVerificationExit : undefined),
     };
@@ -661,10 +659,9 @@ function createBotRuntime(host:BotHost, store:Store, coordinator:SessionCoordina
 
   async function run(text: string, origin: Source | undefined, requestId: string, signal: AbortSignal, files: Awaited<ReturnType<typeof readMintBotAttachment>>[], receivedAt: Date, capturedSource?: MintBotSource, cutoff = 0): Promise<void> {
     mkdirSync(directory, { recursive: true, mode: 0o700 });
-    const offline = requestsOffline(text);
     const [defineTool, webTools] = await Promise.all([
       getDefineToolFn(),
-      offline ? [] : createWebTools({ cancellableWeb: true, publicSourcesOnly: true }),
+      createWebTools({ cancellableWeb: true, publicSourcesOnly: true }),
     ]);
     const dispatched = new Map<string, MintBotTaskRun>();
     const readScopes = new Map<string, number>();
@@ -851,7 +848,6 @@ function createBotRuntime(host:BotHost, store:Store, coordinator:SessionCoordina
         async execute(_id: string, raw: unknown) {
           const input = z.object({ instruction: z.string().trim().min(1).max(12000), title: z.string().trim().max(120).optional(),
             reuseTaskId: z.uuid().optional(), sessionId: z.string().max(200).optional() }).parse(raw);
-          if (offline) throw new Error("普通会话沿用原有工具权限。离线工作请使用后台只读角色。");
           if (!activeSource(current)) throw new Error("来源窗口已关闭或切换。");
           const explicitId = await namedSession();
           if (input.sessionId && input.sessionId !== explicitId) throw new Error("用户本轮没有明确指派给这个旧会话。普通项目任务应新建会话。");
@@ -944,7 +940,7 @@ function createBotRuntime(host:BotHost, store:Store, coordinator:SessionCoordina
       const mustReuse = wantsExistingResearch(text);
       const freshWork = !mustReuse && (independentResearch(text) || input.newSessionReason === "independent");
       const prior = input.reuseTaskId && !freshWork ? latest(input.reuseTaskId) : undefined;
-      const role = botRole("work", input.role, prior, input.readOnly, offline || input.disableWeb);
+      const role = botRole("work", input.role, prior, input.readOnly, input.disableWeb);
       const bound = await projectTarget(input.project,prior);
       const {project,cwd,directoryId,permissionMode,permissionSessionId} = bound;
       if (input.reuseTaskId && !freshWork && (!prior || prior.kind !== "work" || !prior.workspace || prior.projectId !== project.id ||
@@ -1034,7 +1030,7 @@ function createBotRuntime(host:BotHost, store:Store, coordinator:SessionCoordina
       const key = JSON.stringify(["research",projectId,instruction,scope,input.role,input.readOnly,input.disableWeb,input.reportPath,input.reuseTaskId,input.newSessionReason]);
       const previous = dispatched.get(key);
       if (previous) return toolResult(taskLabel(previous));
-      const role = botRole("research",input.role,requested,input.readOnly || (workspace?.permissionMode ?? workMode(store,sourceSession)) === "readonly",offline || input.disableWeb);
+      const role = botRole("research",input.role,requested,input.readOnly || (workspace?.permissionMode ?? workMode(store,sourceSession)) === "readonly",input.disableWeb);
       const scoped = freshResearch || mixed ? [] : researchCandidates(ledger.all(),scope === "public" ? "public" : "project",projectId);
       const candidates = scoped.filter(task => compatibleRole(task, role) && (workspace ? !!task.workspace && sameWorkDirectory(workspace,task.workspace) && workspace.permissionMode === task.workspace.permissionMode && workspace.permissionSessionId === task.workspace.permissionSessionId : !task.workspace));
       const prior = candidates.find(r => r.id === input.reuseTaskId);
@@ -1084,7 +1080,7 @@ function createBotRuntime(host:BotHost, store:Store, coordinator:SessionCoordina
     async function appendTask(input: z.infer<typeof updateSchema> & {kind:"note"|"scope";text:string}) {
       signal.throwIfAborted();
       if (independentResearch(text)) throw new Error("独立验证需要新的调查会话。");
-      const disableWeb = !!input.disableWeb || requestsOffline(input.text);
+      const disableWeb = !!input.disableWeb;
       const authorize = () => {
         if (!authorizesTaskAmendment(text,input.text,input.kind,disableWeb)) {
           throw new Error("任务追加须来自用户本轮直接提出的补充或改口。");
@@ -1502,14 +1498,9 @@ function createBotRuntime(host:BotHost, store:Store, coordinator:SessionCoordina
     if (input.action === "continue") return continueOwned(task,input.text,input.requestId,input.version);
     if (task.kind === "session") { const control = await projectControl(task,source); botOnly(event); if (!control.live()) throw new Error("原执行已经结束。"); }
     else if (!ownedTask(task) || !inboxes.has(task.runId)) throw new Error("本轮已关闭收件。");
-    const disableWeb = requestsOffline(input.text);
-    if (task.kind === "session" && disableWeb) throw new Error("普通会话仅支持本轮文本引导。");
-    if (task.kind === "work" && disableWeb && task.preparedRole?.profile !== "project-read" && !task.preparedRole?.readOnly && task.workspace?.permissionMode !== "readonly") {
-      throw new Error("请先停止当前项目执行，再以禁网的只读角色续做。");
-    }
-    const receipt = ledger.append(task.id,task.revision,input.requestId+"/task-dialog",input.text,input.action,disableWeb,undefined,input.version,
+    const receipt = ledger.append(task.id,task.revision,input.requestId+"/task-dialog",input.text,input.action,false,undefined,input.version,
       {projectId:task.projectId,publicOnly:false,day:memoryDay(),requiresReport:reportRequirement(input.text)});
-    if (input.action === "scope" || disableWeb) inboxes.get(task.runId)?.restrict();
+    if (input.action === "scope") inboxes.get(task.runId)?.restrict();
     return receipt;
   });
   async function stopSessionTask(task: MintBotTaskRun,origin: Source | undefined) {

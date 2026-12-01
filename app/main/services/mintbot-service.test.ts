@@ -1161,7 +1161,7 @@ it("arbitrates task-page and main-window scope changes and continues the same fi
   fixture.create.mockImplementation(async({customTools}:{customTools:ToolDefinition[]})=>{
     const dispatch=customTools.find(t=>t.name==="dispatch_agent");
     const messages:unknown[]=[];
-    return {session:{messages,prompt:async(input:string)=>{
+    return {session:{messages,setActiveToolsByName:vi.fn(),prompt:async(input:string)=>{
       if(dispatch && input===text){
         const result=await dispatch.execute("dispatch",{role:"builtin:web-research",title:"weather",instruction:"check sources"},undefined,undefined,{} as never);
         taskId=JSON.parse((result.content[0] as {text:string}).text).id;
@@ -1172,8 +1172,10 @@ it("arbitrates task-page and main-window scope changes and continues the same fi
   });
   await call("send",{text});await vi.waitFor(()=>expect(workerReady).toBeTypeOf("function"));
   const first=(await call("tasks") as {id:string;runId:string}[])[0];expect(taskId).toBe(first.id);
-  const input={taskId,runId:first.runId,version:1,text:"new scope",action:"scope",requestId:randomUUID()};
+  const input={taskId,runId:first.runId,version:1,text:"只用已有资料核对",action:"scope",requestId:randomUUID()};
   await expect(call("task-input",input)).resolves.toMatchObject({status:"pending",version:2});
+  const {MintBotHandoff}=await import("./mintbot-handoff");
+  expect(new MintBotHandoff(taskFile(),()=>{}).scope(first.runId).web).toBe(true);
   await expect(fromMain!.execute("other",{taskId,execution:1,scopeVersion:1,text:"other scope",action:"scope"},undefined,undefined,{} as never)).rejects.toThrow("范围");
   expect(await call("task-input",input)).toMatchObject({version:2}); // lost IPC reply
   workerReady!();await vi.waitFor(async()=>expect(await call("task-runs",taskId)).toMatchObject([{state:"attention"}]));
@@ -1184,7 +1186,7 @@ it("arbitrates task-page and main-window scope changes and continues the same fi
   await vi.waitFor(async()=>expect(await call("task-runs",taskId)).toMatchObject([{id:taskId,runId:receipt.runId,state:"result"},{runId:first.runId}]));
 });
 
-it.each(["chat","task page"] as const)("applies a new offline instruction when continuing a task from the %s", async entry => {
+it.each(["chat","task page"] as const)("passes the user's follow-up through from the %s with the existing tools", async entry => {
   const {MintBotHandoff}=await import("./mintbot-handoff");
   const {callableTemplates,prepareTemplate}=await import("./agent-templates");
   const ledger=new MintBotHandoff(taskFile(),()=>{});
@@ -1193,24 +1195,26 @@ it.each(["chat","task page"] as const)("applies a new offline instruction when c
   ledger.record({id:taskId,runId:taskId,agentId:taskId,revision:1,kind:"research",state:"running",title:"资料核对",
     instruction:"核对第一份资料",researchScope:"public",preparedRole:role});
   ledger.transition({runId:taskId,state:"result",result:"旧版结果"},1);
-  const user="请继续原来的资料核对，不要联网。";
+  const user="请继续原来的资料核对，只用已有资料。";
   let foreground: string[] | undefined, worker: string[] | undefined;
+  let workerPrompt: string | undefined;
   fixture.create.mockImplementation(async ({customTools}:{customTools:ToolDefinition[]})=>{
     const update=customTools.find(tool=>tool.name==="update_task");
     if(update)foreground=customTools.map(tool=>tool.name);
     else worker=customTools.map(tool=>tool.name);
-    return {session:{messages:[{role:"assistant",content:"已核对",stopReason:"stop"}],setActiveToolsByName:vi.fn(),prompt:async()=>{
+    return {session:{messages:[{role:"assistant",content:"已核对",stopReason:"stop"}],setActiveToolsByName:vi.fn(),prompt:async(input:string)=>{
       if(update)await update.execute("continue",{taskId,action:"continue",execution:1,scopeVersion:1,text:user},undefined,undefined,{} as never);
+      else workerPrompt=input;
     }}};
   });
   if(entry==="chat")await call("send",{text:user});
   else await call("task-input",{taskId,runId:taskId,version:1,action:"continue",text:user,requestId:randomUUID()});
-  await vi.waitFor(()=>expect(worker).toContain("report_to_parent"));
-  if(entry==="chat")expect(foreground).not.toContain("web_search");
-  expect(worker).not.toContain("web_search");
+  await vi.waitFor(()=>expect(workerPrompt).toContain(user));
+  if(entry==="chat")expect(foreground).toContain("web_search");
+  expect(worker).toContain("web_search");
   const run = ledger.details(taskId)[0];
   expect(run.revision).toBe(2);
-  expect(ledger.scope(run.runId).web).toBe(false);
+  expect(ledger.scope(run.runId).web).toBe(true);
 });
 
 it("does not record a continuation when the foreground reply stops during target validation", async () => {
