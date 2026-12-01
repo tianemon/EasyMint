@@ -1224,6 +1224,7 @@ function createBotRuntime(host:BotHost, store:Store, coordinator:SessionCoordina
       async execute(_id, raw) {
         const input = updateSchema.parse(raw);
         if (input.action === "continue") {
+          signal.throwIfAborted();
           const task = latest(input.taskId);
           if (!task || task.revision !== input.execution || input.scopeVersion === undefined || !input.text || !isDirectTaskQuote(text,input.text)) {
             throw new Error("续做须核对原执行和范围版本，并传入本轮用户直接提出的后续要求。");
@@ -1231,6 +1232,7 @@ function createBotRuntime(host:BotHost, store:Store, coordinator:SessionCoordina
           if (!requestsContinuation(text)) throw new Error("本轮没有要求续做原任务。");
           if (task.workspace) await projectTarget(undefined,task);
           else if (task.kind === "research" && task.researchScope !== "public" && task.projectId !== researchProject) throw new Error("请核对原项目后续做。");
+          signal.throwIfAborted();
           return toolResult(continueOwned(task,input.text,requestId,input.scopeVersion,text));
         }
         if (input.action === "note" || input.action === "scope") {

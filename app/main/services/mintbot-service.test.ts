@@ -1116,6 +1116,57 @@ it("arbitrates task-page and main-window scope changes and continues the same fi
   await vi.waitFor(async()=>expect(await call("task-runs",taskId)).toMatchObject([{id:taskId,runId:receipt.runId,state:"result"},{runId:first.runId}]));
 });
 
+it("does not record a continuation when the foreground reply stops during target validation", async () => {
+  const { MintBotHandoff } = await import("./mintbot-handoff");
+  const { bindProjectDirectory } = await import("./project-directory");
+  const sessionService = await import("./session-service");
+  const ledger = new MintBotHandoff(taskFile(), () => {});
+  const project = path.join(fixture.directory, "continuation-project");
+  mkdirSync(project);
+  fixture.extraProjects = [{id:"continued-project",name:"Another project",path:project,exists:true}];
+  const taskId = randomUUID(), requestId = randomUUID();
+  ledger.record({id:taskId,runId:taskId,agentId:taskId,revision:1,kind:"work",state:"running",title:"原任务",instruction:"核对版本",
+    projectId:"continued-project",workspace:{...bindProjectDirectory(project),permissionSessionId:"target-session",permissionMode:"standard"}});
+  ledger.report(taskId,1,"performed:write","operation","原步骤写入回执");
+  ledger.transition({runId:taskId,state:"result",result:"原回执"},1);
+
+  let checking = false, returned = false;
+  let releaseLookup!: () => void;
+  const lookup = new Promise<void>(resolve => { releaseLookup = resolve; });
+  const info = vi.spyOn(sessionService, "getSessionInfo").mockImplementationOnce(async sessionId => {
+    expect(sessionId).toBe("target-session");
+    checking = true;
+    await lookup;
+    return {} as NonNullable<Awaited<ReturnType<typeof sessionService.getSessionInfo>>>;
+  });
+  const user = "继续原来的任务";
+  fixture.create.mockImplementation(async ({customTools}: {customTools: ToolDefinition[]}) => {
+    const manage = customTools.find(tool => tool.name === "update_task");
+    const messages: unknown[] = [];
+    return {session:{messages, abort:async () => {}, prompt:async () => {
+      if (manage) {
+        try {
+          await manage.execute("continue",{action:"continue",taskId,execution:1,scopeVersion:1,text:user},undefined,undefined,{} as never);
+        } finally { returned = true; }
+      }
+      messages.push({role:"assistant",stopReason:"stop",content:"完成。"});
+    }}};
+  });
+  try {
+    await call("send", {text:user,requestId});
+    await vi.waitFor(() => expect(checking).toBe(true));
+    await call("stop-reply", requestId);
+    releaseLookup();
+    await vi.waitFor(() => expect(returned).toBe(true));
+    await vi.waitFor(async () => expect((await call("view") as {busy:boolean}).busy).toBe(false));
+    expect(ledger.details(taskId)).toMatchObject([{revision:1,state:"result",result:"原回执"}]);
+    expect(fixture.create).toHaveBeenCalledOnce();
+  } finally {
+    releaseLookup();
+    info.mockRestore();
+  }
+});
+
 it("reads the selected task interval only and falls back to receipts for legacy unmarked tasks",async()=>{
   const id=randomUUID(), agentId=randomUUID();
   writeFileSync(taskFile(),JSON.stringify([{id,runId:id,agentId,revision:1,title:"own",instruction:"public input",kind:"research",state:"result",result:"answer"}]));
