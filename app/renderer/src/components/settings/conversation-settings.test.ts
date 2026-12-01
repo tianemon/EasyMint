@@ -6,6 +6,7 @@ import { act, createElement } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import type { ConversationConfig } from "@shared/collaboration";
+import type { MintBotAvailability } from "@shared/mintbot";
 
 import { uiI18n } from "../../lib/i18n";
 import { MainChatSettings, CollaborationSettings } from "./ConversationSettings";
@@ -259,6 +260,27 @@ it("keeps the inline profile mounted while saving and releases settings navigati
  expect(form.querySelectorAll('textarea')[1]!.value).toBe('Inline draft protected');
  expect(host.querySelector<HTMLButtonElement>('.settings-header .dialog-close-button')!.disabled).toBe(false);
  await act(async()=>host.querySelector<HTMLButtonElement>('.settings-header .dialog-close-button')!.click());expect(close).toHaveBeenCalledOnce();
+});
+
+it("binds the destructive MintBot confirmation to the chat displayed when it opened", async () => {
+  const original: MintBotAvailability = {enabled:true,generation:"initial",revision:1};
+  let state = original, refresh = () => {};
+  const configure = vi.fn(async (change: MintBotAvailability & {clear:boolean}) => {
+    if (change.generation !== state.generation || change.revision !== state.revision) throw new Error("状态已变化");
+  });
+  Object.assign(window.electronAPI,{mintBot:{availability:async () => state, configure,
+    onChange:(listener:()=>void) => {refresh=listener;return () => {};}}});
+  const close = vi.fn();
+  await act(async () => root.render(createElement(SettingsDialog,{open:true,initialTab:"agent",onClose:close})));
+  await act(async () => host.querySelector<HTMLButtonElement>('button[role="switch"][aria-label="MintBot"]')!.click());
+  const dialog=document.querySelector<HTMLElement>('.mintbot-confirm[role="dialog"]')!;
+  expect(dialog.closest(".z-modal")).toBeTruthy();
+  state = {enabled:true,generation:"new-conversation",revision:3};
+  await act(async () => refresh());
+  await act(async () => dialog.querySelector<HTMLButtonElement>('[data-tone="danger"]')!.click());
+  expect(configure).toHaveBeenCalledExactlyOnceWith({...original,enabled:false,clear:true});
+  expect(host.querySelector('[role="alert"]')?.textContent).toContain("状态已变化");
+  expect(close).not.toHaveBeenCalled();
 });
 it("does not confuse temporary send blocking with a created conversation",async()=>{
  const get=vi.fn(async()=>['ui-design']);window.electronAPI.conversation.getModes=get;
