@@ -1,6 +1,7 @@
 import { z } from "zod";
-import { templates as packagedTemplates } from "../../../resources/prompts/defaults.json";
+import { design, templates as packagedTemplates } from "../../../resources/prompts/defaults.json";
 import { TEMPLATE_CALLERS, TEMPLATE_PROFILES } from "../../shared/agent-templates";
+import { DESIGNER_TEMPLATE_DIR } from "../../shared/designer-templates";
 import { DOMAIN_GUIDANCE_MODE_ID, UI_DESIGN_MODE_ID } from "../../shared/collaboration";
 
 export const mainSchema = z.object({
@@ -17,6 +18,9 @@ export const bundledTemplateSchema = z.object({
   agentType: z.string().min(1), profile: z.enum(TEMPLATE_PROFILES), callers: z.array(z.enum(TEMPLATE_CALLERS)).min(1),
 });
 export const bundledRoleDefinitions = z.array(bundledTemplateSchema).parse(packagedTemplates);
+export const bundledDesignerPrompt = [
+  design.legacyPrefix, design.guidelines, design.legacySuffix, `## 设计资源说明\n模板目录：${DESIGNER_TEMPLATE_DIR}/`,
+].join("\n\n");
 
 export const modeOverride = modeFields.partial().extend({ id });
 export const storeSchema = z.object({ version: z.literal(2), templatePolicyVersion: z.literal(1).optional(), rolesInJson:z.literal(true).optional(), defaultUpgrade:z.literal(1).optional(), main: mainSchema.partial(),

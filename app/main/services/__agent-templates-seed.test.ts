@@ -17,6 +17,16 @@ describe("packaged execution templates", () => {
     expect(prepareTemplate(callableTemplates("em"), "builder").template?.id).toBe("default-builder");
     expect(fs.readFileSync(file, "utf8")).toBe("{broken");
   });
+  it("resolves the historical designer from the build without reading loose runtime resources", async () => {
+    const paths = await import("../utils/paths");
+    const externalResources = vi.spyOn(paths, "getResourcesDir").mockImplementation(() => { throw new Error("unexpected file read"); });
+    try {
+      const {callableTemplates, prepareTemplate} = await import("./agent-templates");
+      const role = prepareTemplate(callableTemplates("em"), "mint-designer");
+      expect(role.prompt).toContain("Mint-D");
+      expect(externalResources).not.toHaveBeenCalled();
+    } finally { externalResources.mockRestore(); }
+  });
   it("ignores historical custom IDs and overrides without changing their stored bytes", async () => {
     const rows = [
       { id:"default-builder", prompt:"OLD_BUILDER" },

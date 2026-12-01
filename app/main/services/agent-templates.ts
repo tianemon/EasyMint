@@ -1,7 +1,6 @@
 import { createHash } from "node:crypto";
 import type { AgentTemplate, CallableTemplates, PreparedRole, TemplateCaller, TemplateCard, TemplateLimits, TemplateRoute } from "../../shared/agent-templates";
-import { bundledRoleDefinitions } from "./prompt-config-schema";
-import { getPromptDefaults } from "./system-prompt-manager";
+import { bundledDesignerPrompt, bundledRoleDefinitions } from "./prompt-config-schema";
 import { profileFamily, profileRevision } from "./tool-registry";
 import { getDefineToolFn } from "./pi-sdk";
 
@@ -15,7 +14,7 @@ export function callableTemplates(caller: TemplateCaller, route: TemplateRoute =
   function lookup(id: string): AgentTemplate | undefined {
     if (id === "mint-designer" && caller === "em") {
       // Historical tasks can still request this packaged role by its exact ID.
-      const prompt = getPromptDefaults().legacyDesigner;
+      const prompt = bundledDesignerPrompt;
       return { id, name: "UI 设计", description: "旧设计任务兼容", prompt,
         agentType: "designer", profile: "project-work", callers: ["em"], revision: hash([id, prompt]) };
     }

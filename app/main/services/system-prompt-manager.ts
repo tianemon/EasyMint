@@ -13,7 +13,7 @@ import { sectionText, sectionRange, writeSection } from "../../shared/memory-doc
 import {documentTransaction,readDocument} from "./memory/document-store";
 import { atomicWrite, encode, lockConfigDirectory, readText } from "./native-config-storage";
 
-import { assertPromptStoreEntries, matchesBundledTemplates, bundledTemplateSchema, mainSchema, modeFields, modeOverride, storeSchema, type PromptStore } from "./prompt-config-schema";
+import { assertPromptStoreEntries, matchesBundledTemplates, bundledDesignerPrompt, bundledTemplateSchema, mainSchema, modeFields, modeOverride, storeSchema, type PromptStore } from "./prompt-config-schema";
 
 interface Defaults { main: MainChatProfile; templates: Array<Omit<AgentTemplate, "revision">>; modes: CollaborationMode[]; legacyDesigner: string; legacyHashes: Record<string, string> }
 /** Explicit legacy choices survive hash matching until the one-time upgrade is committed. */
@@ -60,7 +60,7 @@ export function getPromptDefaults(): Defaults {
   if (!guidance) throw new Error(`应用领域引导提示词为空：${guidancePath}`);
   const value: Defaults = { main: data.main, templates: data.templates,
     modes: data.modes.map(mode => ({ ...mode, builtin: true, prompt: mode.id === UI_DESIGN_MODE_ID ? ui : guidance })),
-    legacyDesigner: [data.design.legacyPrefix, data.design.guidelines, data.design.legacySuffix, `## 设计资源说明\n模板目录：${DESIGNER_TEMPLATE_DIR}/`].join("\n\n"), legacyHashes: data.legacyHashes };
+    legacyDesigner: bundledDesignerPrompt, legacyHashes: data.legacyHashes };
   unique(value.templates, "内置模板"); unique(value.modes, "内置模式");
   if (!value.modes.some(mode => mode.id === UI_DESIGN_MODE_ID) || !value.modes.some(mode => mode.id === DOMAIN_GUIDANCE_MODE_ID)) throw new Error("应用默认模式不完整");
   defaultsCache = { file, value };
