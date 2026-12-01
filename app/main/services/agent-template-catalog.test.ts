@@ -27,6 +27,10 @@ it("refuses stored roles outside the current packaged definition, including unre
   const catalog = callableTemplates("mintbot","materials");
   const role = prepareTemplate(catalog, RESEARCH_TEMPLATE_ID);
   expect(() => assertBundledRole(role)).not.toThrow();
+  const earlier = {...role, template:{id:RESEARCH_TEMPLATE_ID,revision:"previous-metadata-format"}};
+  expect(() => assertBundledRole(earlier)).not.toThrow();
+  expect(earlier.template.revision).toBe("previous-metadata-format");
+  expect(() => assertBundledRole({...earlier, profileRevision:"different-capabilities"})).toThrow("内置定义");
   expect(() => assertBundledRole({...role, prompt:"OLD_USER_OVERRIDE"})).toThrow("内置定义");
   expect(() => assertBundledRole({...role, template:{id:"user-role",revision:"old"}})).toThrow("内置目录");
   expect(() => assertBundledRole({...role, template:null})).toThrow();

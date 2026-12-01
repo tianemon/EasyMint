@@ -55,7 +55,8 @@ export function prepareTemplate(catalog: CallableTemplates, id?: string, limits?
 export function assertBundledRole(role: PreparedRole) {
   const catalog = callableTemplates("mintbot", role.profile === "web-research" ? "materials" : "project");
   const current = prepareTemplate(catalog, role.template?.id, role);
-  if (role.template?.id !== current.template?.id || role.template?.revision !== current.template?.revision ||
+  // The serialized revision also covered historical editor metadata. Compare execution inputs directly.
+  if (role.template?.id !== current.template?.id ||
       role.prompt !== current.prompt || role.profile !== current.profile || role.profileRevision !== current.profileRevision || role.designer !== current.designer)
     throw new Error("这次任务的角色与当前内置定义不符，请重新派单。");
 }
