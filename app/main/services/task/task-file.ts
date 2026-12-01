@@ -21,7 +21,8 @@ export function writeTaskStatus(projectPath: string, taskId: string, status: str
   }
   try {
     if (directory && !sameProjectDirectory(directory, bindProjectDirectory(projectPath))) return false;
-    if (!lstatSync(fp).isFile()) return false;
+    const original = lstatSync(fp);
+    if (!original.isFile()) return false;
     const data = JSON.parse(readFileSync(fp, "utf-8")) as { tasks?: Array<{ id: unknown; status?: string }> };
     const task = (data.tasks || []).find((t) => String(t.id) === String(taskId));
     if (!task) {
@@ -29,7 +30,7 @@ export function writeTaskStatus(projectPath: string, taskId: string, status: str
       return false;
     }
     task.status = status;
-    atomicWrite(fp, JSON.stringify(data, null, 2));
+    atomicWrite(fp, JSON.stringify(data, null, 2), original.mode);
     broadcast("agent:task-status", { taskId: String(taskId), status, projectPath });
     return true;
   } catch (e) {

@@ -341,22 +341,14 @@ async function executeAndCollect(
   shellError?: () => string | undefined,
 ): Promise<SingleResult> {
   const collector = new ResultCollector();
-  const scheduleProgress = (() => {
-    let pending = false;
-    let timer: ReturnType<typeof setTimeout> | null = null;
-    return (flush: boolean) => {
-      if (flush) {
-        if (timer) { clearTimeout(timer); timer = null; }
-        pending = false;
-        opts.onProgress?.(progress);
-        return;
-      }
-      if (!pending) {
-        pending = true;
-        timer = setTimeout(() => { pending = false; timer = null; opts.onProgress?.(progress); }, 200);
-      }
-    };
-  })();
+  let progressTimer: ReturnType<typeof setTimeout> | undefined;
+  const scheduleProgress = () => {
+    if (progressTimer !== undefined) return;
+    progressTimer = setTimeout(() => {
+      progressTimer = undefined;
+      opts.onProgress?.(progress);
+    }, 200);
+  };
 
   let activeModel = progress.resolvedModel;
 
@@ -420,7 +412,7 @@ async function executeAndCollect(
     if (event.type === "tool_execution_start") {
       progress.currentTool = event.toolName;
       progress.toolCount++;
-      scheduleProgress(false);
+      scheduleProgress();
       return;
     }
 
@@ -449,7 +441,7 @@ async function executeAndCollect(
         startedAtMs: Date.now(),
       };
       progress.retryFailure = undefined;
-      scheduleProgress(false);
+      scheduleProgress();
       return;
     }
     if (event.type === "auto_retry_end") {
@@ -458,7 +450,7 @@ async function executeAndCollect(
       if (!event.success) {
         progress.retryFailure = { attempt, errorMessage: event.finalError ?? "重试失败" };
       }
-      scheduleProgress(false);
+      scheduleProgress();
       return;
     }
 
@@ -467,7 +459,7 @@ async function executeAndCollect(
     if (nextModel && nextModel !== activeModel) {
       activeModel = nextModel;
       progress.resolvedModel = nextModel;
-      scheduleProgress(false);
+      scheduleProgress();
     }
 
     // ── 消息收集（按消息 id 替换，杜绝累积快照拼接重复）──
@@ -493,6 +485,8 @@ async function executeAndCollect(
     console.log(`[task] subagent prompt threw idx=${progress.index}: ${msg.slice(0, 120)}`);
     throw e;
   } finally {
+    // A delayed running update must not replay a terminal state after the parent has resumed.
+    clearTimeout(progressTimer);
     unsub();
     opts.signal?.removeEventListener("abort", onAbort);
     try{

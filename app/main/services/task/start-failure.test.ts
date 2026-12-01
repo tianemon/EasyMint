@@ -17,6 +17,7 @@ it("writes failed for a formal task whose selected template has been removed", a
   vi.stubEnv("EASYMINT_HOME",cwd);
   const taskFile=path.join(cwd,"task.json");
   fs.writeFileSync(taskFile,JSON.stringify({tasks:[{id:"T1",status:"building"}]}));
+  if (process.platform !== "win32") fs.chmodSync(taskFile, 0o664);
   const onComplete=vi.fn();
   const tool=await createTaskTool({cwd,agentDir:cwd,store:{} as never,parentSessionId:"fixture",onComplete});
   const ack=await tool.execute("tool-fixture",{agent:"removed-template",taskId:"T1",description:"Fixture"},undefined,undefined,{} as never);
@@ -25,6 +26,7 @@ it("writes failed for a formal task whose selected template has been removed", a
   const events=mocks.broadcast.mock.calls.filter(call=>call[0]==="agent:delegation-progress").map(call=>call[1].progress.status);
   expect(events).toEqual(["running","failed"]);
   expect(JSON.parse(fs.readFileSync(taskFile,"utf8")).tasks[0].status).toBe("failed");
+  if (process.platform !== "win32") expect(fs.statSync(taskFile).mode & 0o777).toBe(0o664);
   expect(mocks.create).not.toHaveBeenCalled();
  }finally{vi.unstubAllEnvs();resetRegistry();fs.rmSync(cwd,{recursive:true,force:true});}
 });

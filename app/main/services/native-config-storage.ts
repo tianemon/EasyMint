@@ -36,12 +36,16 @@ export function readText(file: string): string | null {
   try { return fs.readFileSync(file, "utf8"); }
   catch (error) { if ((error as NodeJS.ErrnoException).code === "ENOENT") return null; throw error; }
 }
-export function atomicWrite(file: string, content: string): void {
+export function atomicWrite(file: string, content: string, existingMode?: number): void {
   fs.mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 });
   const temp = `${file}.${randomUUID()}.tmp`;
   try {
     const fd = fs.openSync(temp, "wx", 0o600);
-    try { fs.writeFileSync(fd, content); fs.fsyncSync(fd); } finally { fs.closeSync(fd); }
+    try {
+      fs.writeFileSync(fd, content);
+      if (existingMode !== undefined && process.platform !== "win32") fs.fchmodSync(fd, existingMode & 0o777);
+      fs.fsyncSync(fd);
+    } finally { fs.closeSync(fd); }
     fs.renameSync(temp, file);
   } finally { fs.rmSync(temp, { force: true }); }
 }

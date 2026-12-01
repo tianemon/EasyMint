@@ -178,21 +178,39 @@ it("pins the execution permission ceiling while allowing later tightening", asyn
 });
 
 it("tells the parent once why an active single role was withdrawn", async () => {
-  const {createTaskTool}=await import("./tool");
-  const {templateAdmin}=await import("../agent-templates");
-  const cwd=fs.mkdtempSync(path.join(os.tmpdir(),"em-role-notice-")); vi.stubEnv("EASYMINT_HOME",cwd);
+  const { createTaskTool } = await import("./tool");
+  const { templateAdmin } = await import("../agent-templates");
+  const cwd = fs.mkdtempSync(path.join(os.tmpdir(), "em-role-notice-"));
+  vi.stubEnv("EASYMINT_HOME", cwd);
   try {
-    const role=templateAdmin.get("default-evaluator");
-    let release!:()=>void;
-    const prompt=vi.fn(async()=>new Promise<void>(r=>{release=r;})), onTaskAborted=vi.fn(), onComplete=vi.fn();
-    mocks.create.mockResolvedValueOnce({sessionId:"child",subscribe:()=>()=>{},abort:async()=>release(),prompt});
-    const tool=await createTaskTool({cwd,agentDir:cwd,store:{} as Store,parentSessionId:"parent",onTaskAborted,onComplete});
-    await tool.execute("fixture",{agent:role.id,description:"核对",readOnly:true},undefined,undefined,{} as never);
-    await vi.waitFor(()=>expect(prompt).toHaveBeenCalledOnce());
-    templateAdmin.update(role.id,{enabled:false},role.revision);
-    await vi.waitFor(()=>expect(onTaskAborted).toHaveBeenCalledWith("parent",expect.stringContaining("当前不可用"),true));
-    expect(onTaskAborted).toHaveBeenCalledOnce();expect(onComplete).not.toHaveBeenCalled();
-  } finally { fs.rmSync(cwd,{recursive:true,force:true}); }
+    const role = templateAdmin.get("default-evaluator");
+    const taskFile = path.join(cwd, "task.json");
+    const setBuilding = () => fs.writeFileSync(taskFile, JSON.stringify({ tasks: [{ id: "T1", status: "building" }] }));
+    const taskStatus = () => JSON.parse(fs.readFileSync(taskFile, "utf8")).tasks[0].status;
+    setBuilding();
+    let release!: () => void;
+    let onEvent!: (event: unknown) => void;
+    const prompt = vi.fn(() => new Promise<void>(resolve => {
+      release = resolve;
+      onEvent({ type: "tool_execution_start", toolName: "read" });
+    }));
+    mocks.create.mockResolvedValueOnce({
+      sessionId: "child", prompt, abort: async () => release(),
+      subscribe: (listener: typeof onEvent) => { onEvent = listener; return () => {}; },
+    });
+    const onTaskAborted = vi.fn(), onComplete = vi.fn();
+    const tool = await createTaskTool({ cwd, agentDir: cwd, store: {} as Store, parentSessionId: "parent", onTaskAborted, onComplete });
+    await tool.execute("fixture", { agent: role.id, description: "核对", taskId: "T1", readOnly: true }, undefined, undefined, {} as never);
+    await vi.waitFor(() => expect(prompt).toHaveBeenCalledOnce());
+    templateAdmin.update(role.id, { enabled: false }, role.revision);
+    await vi.waitFor(() => expect(onTaskAborted).toHaveBeenCalledWith("parent", expect.stringContaining("当前不可用"), true));
+    expect(taskStatus()).toBe("failed");
+    setBuilding();
+    await new Promise(resolve => setTimeout(resolve, 250));
+    expect(taskStatus()).toBe("building");
+    expect(onTaskAborted).toHaveBeenCalledOnce();
+    expect(onComplete).not.toHaveBeenCalled();
+  } finally { fs.rmSync(cwd, { recursive: true, force: true }); }
 });
 
 it("merges a late shell failure into one final state and retains the worker's structured evidence", async () => {
@@ -212,4 +230,24 @@ it("merges a late shell failure into one final state and retains the worker's st
     expect(states.filter(state=>["completed","failed","aborted"].includes(state))).toEqual(["failed"]);
     expect(record.result?.results[0]).toMatchObject({exitCode:1,error:expect.stringContaining("7"),structuredOutput:{status:"valid",data:{observed:"fixture evidence"}}});
   } finally { fs.rmSync(cwd,{recursive:true,force:true}); }
+});
+
+it("discards throttled progress when a worker prompt throws", async () => {
+  const cwd = fs.mkdtempSync(path.join(os.tmpdir(), "em-prompt-error-"));
+  try {
+    let onEvent!: (event: unknown) => void;
+    mocks.create.mockResolvedValueOnce({
+      sessionId: "throwing", abort: async () => {},
+      subscribe: (listener: typeof onEvent) => { onEvent = listener; return () => {}; },
+      prompt: async () => {
+        onEvent({ type: "tool_execution_start", toolName: "read" });
+        throw new Error("fixture failure");
+      },
+    });
+    const record = createDelegation("parent", [{ task: "inspect", readOnly: true }]);
+    const states: string[] = [];
+    await runSubagents(record, { cwd, agentDir: cwd, store: {} as Store, onProgress: update => states.push(update.status) });
+    await new Promise(resolve => setTimeout(resolve, 250));
+    expect(states).toEqual(["running", "failed"]);
+  } finally { fs.rmSync(cwd, { recursive: true, force: true }); }
 });
