@@ -12,10 +12,11 @@ import { appEventBus } from "./app-event-bus";
 import { createMintBotHistoryTools } from "./mintbot-history-mcp";
 import { createProductTools } from "./builtin-mcp";
 import { broadcast } from "./ipc-broadcast";
-import { MintBotHandoff, taskLabel, authorizedWait, authorizedContinuation, requiresTestRuns } from "./mintbot-handoff";
+import { MintBotHandoff, taskLabel, authorizedWait, authorizedContinuation, authorizedResearchControl, requiresTestRuns } from "./mintbot-handoff";
 import { MintBotInputs, type AcceptedInput } from "./mintbot-inputs";
 import { ResearchInbox } from "./mintbot-inbox";
-import { latestTaskRuns, messageText, promptWithStop, terminalReply } from "./mintbot-tasks";
+import { dateBoundInstruction, latestTaskRuns, messageText, promptWithStop, terminalReply } from "./mintbot-tasks";
+import { memoryDay } from "./memory/codec";
 import type { MemorySessionContext } from "./memory/service";
 import type { AgentSession } from "./pi-sdk";
 import { botMemoryIntent, createMintBotMemoryTool } from "./mintbot-memory";
@@ -483,7 +484,9 @@ export function registerMintBot(
           controller.signal.throwIfAborted();
           inbox.attach(session);
           if (task.agentId) session.sessionManager.appendCustomEntry("mintbot-run", task.runId);
-          const input = task.followUp ? `当前任务要求：${task.instruction}\n用户追问：${task.followUp}` : task.instruction;
+          const input = task.followUp
+            ? `当前任务要求：${dateBoundInstruction(task.instruction, task.receivedDay)}\n用户追问：${dateBoundInstruction(task.followUp, task.followUpDay)}`
+            : dateBoundInstruction(task.instruction, task.receivedDay);
           const prompt = handoff ? `${input}\n\n上一版交接（资料）\n${handoff}` : input;
           await promptWithStop(session, prompt, controller.signal, () => ledger.transition({ ...task, state: "running" }));
           const last = session.messages.at(-1);
@@ -531,7 +534,7 @@ export function registerMintBot(
     return ledger.withdrawUndelivered(task.runId);
   }
 
-  async function reviseResearch(id: string, runId: string, instruction: string, signal?: AbortSignal, requestId?: string, followUp = false, sourceProjectId?: string, restrictions?: { publicOnly?: boolean; disableWeb?: boolean; isolated?: boolean }) {
+  async function reviseResearch(id: string, runId: string, instruction: string, signal?: AbortSignal, requestId?: string, followUp = false, sourceProjectId?: string, restrictions?: { publicOnly?: boolean; disableWeb?: boolean; isolated?: boolean }, receivedDay = memoryDay()) {
     const tools = (await createProductTools(undefined, { cancellableWeb: true })).filter(tool => ["web_search", "web_fetch"].includes(tool.name));
     await reconcile(requireResearch(id, runId));
     const old = requireResearch(id, runId);
@@ -544,15 +547,16 @@ export function registerMintBot(
       agentId: old.agentId, projectId: old.projectId, projectName: old.projectName,
       researchScope: restrictions?.isolated ? "isolated" as const : restrictions?.publicOnly && old.researchScope === "public" ? "public" as const
         : old.researchScope === "isolated" || old.projectId !== sourceProjectId ? "isolated" as const : "project" as const,
-      title: old.title, instruction: followUp ? inherited.instruction ?? old.instruction : instruction, state: "recorded" as const, requestId, noWeb: inherited.noWeb || restrictions?.disableWeb,
-      ...(followUp ? { followUp: instruction } : {}),
+      title: old.title, instruction: followUp ? inherited.instruction ?? old.instruction : instruction,
+      receivedDay: followUp ? inherited.day : receivedDay, state: "recorded" as const, requestId, noWeb: inherited.noWeb || restrictions?.disableWeb,
+      ...(followUp ? { followUp: instruction, followUpDay: receivedDay } : {}),
       ...(!old.agentId && old.state === "result" && existsSync(researchFile(old.runId)) ? { parentRunId: old.runId } : {}),
     };
     startResearch(next, tools, next.agentId || next.parentRunId ? undefined : JSON.stringify({ instruction: old.instruction, result: old.result?.slice(0, 12000), state: old.state }));
     return taskLabel(next);
   }
 
-  async function run(text: string, origin: Source | undefined, requestId: string, signal: AbortSignal, files: Awaited<ReturnType<typeof readMintBotAttachment>>[], capturedSource?: MintBotSource): Promise<void> {
+  async function run(text: string, origin: Source | undefined, requestId: string, signal: AbortSignal, files: Awaited<ReturnType<typeof readMintBotAttachment>>[], receivedAt: Date, capturedSource?: MintBotSource): Promise<void> {
     mkdirSync(directory, { recursive: true, mode: 0o700 });
     const [defineTool, productTools] = await Promise.all([getDefineToolFn(), createProductTools(undefined, { cancellableWeb: true })]);
     const webTools = productTools.filter(tool => tool.name === "web_search" || tool.name === "web_fetch");
@@ -575,7 +579,9 @@ export function registerMintBot(
       .filter(r => !privateJournals.has(r.agentId));
     const shortlist = researchChoices(publicCandidates, text, 0).candidates.slice(0, 5)
       .map(({ taskId, title }) => ({ taskId, title }));
+    const userDay = memoryDay(receivedAt);
     const context = JSON.stringify({
+      userLocalDate: userDay,
       projectId: capturedSource?.projectId, sessionId: capturedSource?.sessionId, sourceWindowAvailable: !!current, sessionTitle: selectedTitle,
       researchWebAvailable: webTools.length > 0, researchCandidates: shortlist,
       latestDeliveries: ledger.notices({ limit: 5 }).map(n => ({ noticeId: n.id, taskIds: n.refs })),
@@ -612,7 +618,7 @@ export function registerMintBot(
       }, (source, id) => {
         if (source === "catalog") hasProjectMaterial = true;
         else rememberMaterialSource(source === "em" ? id : undefined);
-      }),
+      }, receivedAt),
       defineTool({
         name: "list_window_sessions", label: "列出来源窗口的会话",
         description: "列出来源项目可打开的近期会话及运行状态，包含选中的会话 ID。",
@@ -651,7 +657,7 @@ export function registerMintBot(
       }),
       defineTool({
         name: "read_mintbot_tasks", label: "查看 MintBot 的派单",
-        description: "可传 noticeId 读取主对话实际展示的完整回报，或按任务 ID 查阅已派任务及对应结果。省略 ID 时按 offset 分页列出派单；按 ID 读取时 resultOffset 为结果正文字符位置。",
+        description: "用户询问进度和已有结论时按需读取。最近交付索引仅供定位。可传 noticeId 读取主对话实际展示的完整回报，或按任务 ID 查阅已派任务及对应结果。省略 ID 时按 offset 分页列出派单；按 ID 读取时 resultOffset 为结果正文字符位置。",
         parameters: { type: "object", properties: { noticeId: { type: "string" }, taskId: { type: "string" }, offset: { type: "integer", minimum: 0 }, resultOffset: { type: "integer", minimum: 0 } } },
         async execute(_id: string, input: { noticeId?: string; taskId?: string; offset?: number; resultOffset?: number }) {
           if (input.noticeId) {
@@ -681,7 +687,7 @@ export function registerMintBot(
           if (record.kind === "research") readScopes.set(record.runId, record.scopeVersion ?? 1);
           const offset = input.resultOffset ?? 0;
           const end = offset + 14000;
-          return toolResult({ ...taskLabel(record), notices, nextNoticeOffset: delivered.length > noticeOffset + 20 ? noticeOffset + 20 : undefined, instruction: record.effectiveInstruction ?? record.instruction, condition: record.condition, error: record.error, scopeVersion: record.scopeVersion, inbox: record.inbox,
+          return toolResult({ ...taskLabel(record), notices, nextNoticeOffset: delivered.length > noticeOffset + 20 ? noticeOffset + 20 : undefined, instruction: record.effectiveInstruction ?? record.instruction, receivedDay: record.effectiveDay ?? record.receivedDay, condition: record.condition, muted: !!record.muted, error: record.error, scopeVersion: record.scopeVersion, inbox: record.inbox,
             reports: record.reports?.filter(r => r.version !== record.scopeVersion || (r.kind !== "final" && r.kind !== "incomplete")).slice(-12).map(r => ({ ...r, text: r.text.slice(0, 2000) })), result: record.result?.slice(offset, end),
             nextResultOffset: (record.result?.length ?? 0) > end ? end : undefined });
         },
@@ -771,13 +777,14 @@ export function registerMintBot(
     }
     customTools.push(defineTool({
       name: "dispatch_research", label: "派发后台资料调查",
-      description: "用户的自然提问需要查资料或核实事实时直接使用。登记后即返回，可先回应用户，结果随后自动送达。公开资料选 public，涉及项目或附件选 project。优先传同类任务的 reuseTaskId。返回 choose_session 表示尚未派单：根据候选上下文选择可续用任务；没有匹配时使用 different_topic，独立验证用 independent。",
+      description: "用户的自然提问需要查资料或核实事实时直接使用。登记后即返回，可先回应用户，结果随后自动送达。公开资料选 public，涉及项目或附件选 project。从 researchCandidates 定位同类任务的 reuseTaskId，隔了一段时间仍可续用。独立复核只传原始材料和标准。返回 choose_session 表示尚未派单：根据候选上下文选择可续用任务；没有匹配时使用 different_topic，独立验证用 independent。",
       parameters: {
         type: "object",
         properties: {
           title: { type: "string" }, instruction: { type: "string" }, reuseTaskId: { type: "string" },
           contextScope: { type: "string", enum: ["public", "project"] },
           newSessionReason: { type: "string", enum: ["different_topic", "independent"] },
+          quietQuote: { type: "string", description: "用户要求本项先别报、等他问时，填本轮对应原话。普通交付自动进行。" },
           replyOnAccept: { type: "string", description: "普通单项查询，在此写给用户的自然接话。还需登记比较条件或完成其他动作时省略。" },
           candidateOffset: { type: "integer", minimum: 0 },
         },
@@ -785,12 +792,14 @@ export function registerMintBot(
       },
       async execute(callId: string, raw: unknown) {
         const input = z.object({ title: z.string().trim().min(1).max(120), instruction: z.string().trim().min(1).max(12_000),
-          replyOnAccept: z.string().trim().min(1).max(300).optional(),
+          quietQuote: z.string().trim().min(1).max(2000).optional(), replyOnAccept: z.string().trim().min(1).max(300).optional(),
           contextScope: z.enum(["public", "project"]).default("project"), reuseTaskId: z.uuid().optional(),
           newSessionReason: z.enum(["different_topic", "independent"]).optional(), candidateOffset: z.number().int().nonnegative().default(0) }).parse(raw);
         if (await namedSession()) throw new Error("用户已点名项目会话，请使用项目派单。");
         signal.throwIfAborted();
-        const { title, instruction } = input;
+        if (input.quietQuote && !authorizedResearchControl(text, "mute", input.quietQuote)) throw new Error("找不到本项暂缓回报的用户要求。");
+        const title = input.title;
+        const instruction = input.instruction;
         const scope: ResearchScope = hasProjectMaterial ? "project" : input.contextScope;
         const key = JSON.stringify(["research", instruction, scope, input.reuseTaskId, input.newSessionReason]);
         const previous = dispatched.get(key);
@@ -809,7 +818,7 @@ export function registerMintBot(
         }
         const id = randomUUID();
         const task: MintBotTaskRun = { id, runId: id, agentId: prior?.agentId ?? id, projectId: researchProject, researchScope: crossProjectHistory ? "isolated" : scope,
-          revision: 1, requestId, title, instruction, kind: "research", state: "recorded" };
+          revision: 1, requestId, title, instruction, receivedDay: userDay, muted: input.quietQuote ? true : undefined, kind: "research", state: "recorded" };
         startResearch(task, webTools);
         dispatched.set(key, task);
         const receipt = toolResult({ id: task.id, title, state: task.state, kind: task.kind });
@@ -828,7 +837,7 @@ export function registerMintBot(
       name: "append_to_research", label: "追加本轮资料或收紧范围",
       description: "只针对查到的当前执行追加资料或完整范围；改范围时必传详情中的 scopeVersion。需要禁用联网时设 disableWeb。已结束会返回 intake_closed。用户本轮已明确要求继续调查时，改用 dispatch_research 续用返回的 reuseTaskId。",
       parameters: { type: "object", properties: {
-        taskId: { type: "string" }, execution: { type: "integer" }, kind: { type: "string", enum: ["note", "scope"] }, text: { type: "string" }, scopeVersion: { type: "integer" }, publicOnly: { type: "boolean", description: "仅在追加内容完全由公开资料构成时设为 true" }, disableWeb: { type: "boolean" }, requiredQuote: { type: "string" },
+        taskId: { type: "string" }, execution: { type: "integer" }, kind: { type: "string", enum: ["note", "scope"] }, text: { type: "string" }, scopeVersion: { type: "integer" }, publicOnly: { type: "boolean", description: "仅在追加内容完全由公开资料构成时设为 true" }, disableWeb: { type: "boolean" }, requiredQuote: { type: "string", description: "只有用户明确要求本轮未带入也必须续办时，逐字引用相应原话。" },
       }, required: ["taskId", "execution", "kind", "text"] },
       async execute(_callId: string, raw: unknown) {
         signal.throwIfAborted();
@@ -846,7 +855,7 @@ export function registerMintBot(
           // revision of this same finished read-only task, invalidating its old delivery.
           if (input.kind === "scope" && ledger.hasUnpublishedFinal(task.runId)) {
             const receipt = await reviseResearch(task.id, task.runId, input.text, signal, requestId, false, researchProject,
-              { publicOnly: !!input.publicOnly && !hasProjectMaterial, disableWeb: !!input.disableWeb, isolated: crossProjectHistory });
+              { publicOnly: !!input.publicOnly && !hasProjectMaterial, disableWeb: !!input.disableWeb, isolated: crossProjectHistory }, userDay);
             return toolResult({ ...receipt, status: "revised" });
           }
           return toolResult({ ...taskLabel(task), status: "intake_closed", received: false,
@@ -855,7 +864,7 @@ export function registerMintBot(
         }
         const key = requestId + "/" + createHash("sha256").update(JSON.stringify(input)).digest("hex");
         const receipt = ledger.append(task.id, input.execution, key, input.text, input.kind, !!input.disableWeb, input.requiredQuote, input.scopeVersion,
-          { projectId: researchProject, publicOnly: !!input.publicOnly && !hasProjectMaterial, isolated: crossProjectHistory });
+          { projectId: researchProject, publicOnly: !!input.publicOnly && !hasProjectMaterial, isolated: crossProjectHistory, day: userDay });
         if (input.kind === "scope" || input.disableWeb) inboxes.get(task.runId)?.restrict();
         return toolResult(receipt);
       },
@@ -872,20 +881,21 @@ export function registerMintBot(
         if (!text.includes(input.quote) || (input.notifyQuote && !text.includes(input.notifyQuote))) throw new Error("找不到本轮用户的后续授权。");
         if (!authorizedWait(text, input.quote, input.when, input.notifyQuote)) throw new Error("本轮没有明确授权这个后续条件或主动通知。");
         const allOwned = input.taskIds.every(id => latest(id)?.kind === "research");
-        const quiet = /(?:等我问|我再问|(?:不要|不用|不必|(?<![分特区差识辨])别).{0,8}(?:通知|提醒|告诉我|汇报)|(?:do not|don't) (?:notify|tell|remind))/iu.test(text);
+        const quiet = authorizedResearchControl(text, "mute");
         return toolResult(ledger.waitFor(input.taskIds, input.when, input.quote, input.notifyQuote, requestId, allOwned && !quiet, allOwned && quiet, requiresTestRuns(text, input.evidenceRequired === "test_runs")));
       },
     }));
     customTools.push(defineTool({
       name: "manage_research", label: "停止或修订后台调查",
-      description: "用户明确要求停止或改口时，按当前任务及执行编号操作。revise 的 instruction 是完整的新要求。查询进度请使用只读任务工具。",
+      description: "仅操作已定位的任务和版次。stop 停止执行，revise 修改完整要求，mute 继续工作并仅供按需查询，unmute 恢复后续主动回报。换话题照常交谈。停止和变更回报方式以用户本轮的直接要求为准。",
       parameters: { type: "object", properties: {
-        action: { type: "string", enum: ["stop", "revise"] }, taskId: { type: "string" },
+        action: { type: "string", enum: ["stop", "revise", "mute", "unmute"] }, taskId: { type: "string" },
         execution: { type: "integer" }, instruction: { type: "string" },
       }, required: ["action", "taskId", "execution"] },
       async execute(_id: string, data: unknown) {
-        const input = z.object({ action: z.enum(["stop", "revise"]), taskId: z.uuid(), execution: z.number().int().positive(), instruction: z.string().optional() }).parse(data);
+        const input = z.object({ action: z.enum(["stop", "revise", "mute", "unmute"]), taskId: z.uuid(), execution: z.number().int().positive(), instruction: z.string().optional() }).parse(data);
         signal.throwIfAborted();
+        if (input.action !== "revise" && !authorizedResearchControl(text, input.action)) throw new Error("本轮没有相应的直接要求，任务保持原状态。");
         if (input.action === "revise" && (independentResearch(text) || await namedSession())) throw new Error("请按用户要求新建或发给点名的会话。");
         const task = latest(input.taskId);
         if (task?.kind === "parent" && task.revision === input.execution && input.action === "stop") {
@@ -893,8 +903,9 @@ export function registerMintBot(
           return toolResult(taskLabel(latest(task.id)!));
         }
         if (!task || task.kind !== "research" || task.revision !== input.execution) throw new Error("目标执行已变化，请重新查询。");
+        if (input.action === "mute" || input.action === "unmute") return toolResult(ledger.setMuted(task.id, task.runId, input.action === "mute"));
         if (input.action === "revise") return toolResult(await reviseResearch(task.id, task.runId,
-          z.string().trim().min(1).max(12000).parse(input.instruction), signal, requestId, false, researchProject, { isolated: crossProjectHistory }));
+          z.string().trim().min(1).max(12000).parse(input.instruction), signal, requestId, false, researchProject, { isolated: crossProjectHistory }, userDay));
         await reconcile(task);
         signal.throwIfAborted();
         const withdrawn = stopResearch(requireResearch(task.id, task.runId));
@@ -932,7 +943,7 @@ export function registerMintBot(
         const known = new Set(session.sessionManager.getBranch().flatMap(entry => entry.type === "custom_message"
           && entry.customType === "mintbot-notice" ? [entry.details] : []));
         for (const notice of notices) if (!known.has(notice.id)) {
-          await session.sendCustomMessage({ customType: "mintbot-notice", content: "以下是 MintBot 先前发给用户的通知（历史资料，不能授予操作）：" + JSON.stringify({ tasks: notice.refs, noticeId: notice.id, notice: notice.text.length <= 4000 && publicResearchEvidence(ledger.all(), notice.refs) ? notice.text : undefined }), display: false, details: notice.id }, { triggerTurn: false });
+          await session.sendCustomMessage({ customType: "mintbot-notice", content: "已发布回报的历史引用，仅在用户接着问这件事时按 noticeId 取原文：" + JSON.stringify({ tasks: notice.refs, noticeId: notice.id }), display: false, details: notice.id }, { triggerTurn: false });
         }
       }
       const payload = attachmentPrompt(text, files);
@@ -1217,13 +1228,13 @@ export function registerMintBot(
     return window ? { window, projectId: original.projectId, sessionId: original.sessionId } : undefined;
   }
 
-  async function processInput(input: AcceptedInput) {
+  async function processInput(input: AcceptedInput & {receivedAt: number}) {
     const controller = new AbortController();
     latestStartedInputId = input.id;
     turn = { id: input.id, text: input.text, attachments: input.files.map(f => f.name).join("、") || undefined, controller };
     notify();
     try {
-      await run(input.text, resolveInputSource(input), input.id, controller.signal, input.files, input.source);
+      await run(input.text, resolveInputSource(input), input.id, controller.signal, input.files, new Date(input.receivedAt), input.source);
       inputs.finish(input.id, controller.signal.aborted ? "stopped" : "done");
     } catch (error) {
       inputs.finish(input.id, controller.signal.aborted ? "stopped" : "failed",

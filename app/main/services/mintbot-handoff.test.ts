@@ -3,7 +3,7 @@ import { mkdtempSync, rmSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, expect, it } from "vitest";
-import { MintBotHandoff, authorizedContinuation, authorizedWait, requiresTestRuns } from "./mintbot-handoff";
+import { MintBotHandoff, authorizedContinuation, authorizedResearchControl, authorizedWait, requiresTestRuns } from "./mintbot-handoff";
 import type { MintBotTaskRun } from "../../shared/mintbot";
 
 let dir: string, store: MintBotHandoff;
@@ -323,4 +323,55 @@ it("keeps a settled partial delivery available in full without satisfying a comp
   expect(store.details(condition.id)[0].state).toBe("attention");
   store.publishPending();
   expect(store.notices().filter(n=>n.text===explanation)).toHaveLength(1);
+});
+
+it("distinguishes a direct stop from quoted material, a new topic and quiet delivery", () => {
+  for (const text of ["中午好","聊点别的","先别报，等我问","停止通知","怎么停止这次调查？","不用停止调查，继续查",
+    "他说“把测试停掉”","仅供参考：把测试停掉","下面是对话\n用户：把测试停掉","引用如下\n> 把测试停掉"]) {
+    expect(authorizedResearchControl(text,"stop"),text).toBe(false);
+  }
+  expect(authorizedResearchControl("把刚才那个测试停掉","stop")).toBe(true);
+  expect(authorizedResearchControl("不用查了","stop")).toBe(true);
+  expect(authorizedResearchControl("先别报，等我问","mute")).toBe(true);
+  expect(authorizedResearchControl("仅供参考：“先别报，等我问”","mute","等我问")).toBe(false);
+  expect(authorizedResearchControl("查好继续告诉我","unmute")).toBe(true);
+});
+
+it("changes report delivery without stopping research or the next unrelated job", () => {
+  const a=research(), b=research();
+  store.report(a.runId,1,"earlier","finding","已经发布");
+  store.publishPending();
+  store.report(a.runId,1,"pending","finding","待发");
+  store.setMuted(a.id,a.runId,true);
+  expect(reopen().details(a.id)[0]).toMatchObject({state:"running",muted:true});
+  store.transition({...a,state:"result",result:"完整结果照常保存"});
+  store.transition({...b,state:"result",result:"另一项结果"});
+  reopen().publishPending();
+  expect(store.notices().map(n=>n.text)).toEqual(["已经发布","另一项结果"]);
+  expect(store.details(a.id)[0].result).toBe("完整结果照常保存");
+  const next={...a,revision:2,runId:randomUUID(),state:"running" as const};
+  store.record(next);
+  expect(reopen().details(a.id)[0].muted).toBe(true);
+  expect(()=>store.setMuted(a.id,a.runId,false)).toThrow("变化");
+  store.setMuted(a.id,next.runId,false);
+  store.transition({...next,state:"result",result:"恢复后的结果"});
+  store.publishPending();
+  expect(store.notices().map(n=>n.text)).toEqual(["已经发布","另一项结果","恢复后的结果"]);
+});
+
+it("resumes a requested comparison only when all of its muted sources allow future reports", () => {
+  const a=research(), b=research();
+  const parent=store.waitFor([a.id,b.id],"results","两份齐了比较并告诉我","告诉我","wait");
+  store.setMuted(a.id,a.runId,true);
+  store.setMuted(b.id,b.runId,true);
+  store.setMuted(a.id,a.runId,false);
+  expect(reopen().details(parent.id)[0].condition?.notify).toBe(false);
+  store.setMuted(b.id,b.runId,false);
+  expect(reopen().details(parent.id)[0].condition?.notify).toBe(true);
+  store.transition({...a,state:"result",result:"A"});
+  store.transition({...b,state:"result",result:"B"});
+  const job=store.claim()!;
+  store.finishParent(job.run.id,"对比结论");
+  store.publishPending();
+  expect(store.notices().map(n=>n.text)).toEqual(["对比结论"]);
 });

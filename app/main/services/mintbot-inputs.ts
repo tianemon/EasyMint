@@ -46,14 +46,14 @@ export class MintBotInputs {
       input.files.map(f => f.name).join("、") || null, Date.now()));
   }
 
-  claimNext(): AcceptedInput | undefined {
+  claimNext(): (AcceptedInput & { receivedAt: number }) | undefined {
     if (!existsSync(this.file)) return;
     return this.use(db => {
       const row = db.prepare(`UPDATE inputs SET state = 'running' WHERE rowid = (
         SELECT rowid FROM inputs WHERE state = 'queued' ORDER BY rowid LIMIT 1
-      ) RETURNING id, text, source, files`).get();
+      ) RETURNING id, text, source, files, timestamp`).get();
       if (row) return {
-        id: String(row.id), text: String(row.text),
+        id: String(row.id), text: String(row.text), receivedAt: Number(row.timestamp),
         source: JSON.parse(String(row.source)) ?? undefined, files: JSON.parse(String(row.files)),
       };
     });

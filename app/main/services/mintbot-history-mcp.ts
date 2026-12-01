@@ -14,7 +14,7 @@ type HistoryResult = Awaited<ReturnType<typeof readProjectSession>>;
 type ReadOrigin = (source: "catalog" | "em" | "aab", projectId?: string) => void;
 
 /** A built-in MCP server, privately connected to the Bot. No listener or session mutation API. */
-export async function historyServer(projects: ReadProjects, onRead: ReadOrigin, dataDir = emHome()) {
+export async function historyServer(projects: ReadProjects, onRead: ReadOrigin, dataDir = emHome(), requestedAt?: Date) {
   const [{ Server }, { CallToolRequestSchema, ListToolsRequestSchema }] = await Promise.all([
     import("@modelcontextprotocol/sdk/server/index.js"),
     import("@modelcontextprotocol/sdk/types.js"),
@@ -28,6 +28,7 @@ export async function historyServer(projects: ReadProjects, onRead: ReadOrigin, 
       req.params.arguments,
       context.signal,
       dataDir,
+      requestedAt,
     );
     if ("projectId" in result && result.projectId) onRead("em", result.projectId);
     else onRead("catalog");
@@ -136,6 +137,7 @@ export function createMintBotHistoryTools(
   projects: ReadProjects,
   getAabCwd: () => string,
   onRead: ReadOrigin,
+  requestedAt?: Date,
 ) {
   return [
     defineTool({
@@ -146,7 +148,7 @@ export function createMintBotHistoryTools(
       async execute(_id: string, raw: Record<string, unknown>, signal?: AbortSignal) {
         signal?.throwIfAborted();
         const [server, { Client }, { InMemoryTransport }] = await Promise.all([
-          historyServer(projects, onRead),
+          historyServer(projects, onRead, emHome(), requestedAt),
           import("@modelcontextprotocol/sdk/client/index.js"),
           import("@modelcontextprotocol/sdk/inMemory.js"),
         ]);

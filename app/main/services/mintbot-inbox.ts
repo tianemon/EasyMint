@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import type { AgentSession, ToolDefinition } from "./pi-sdk";
 import { type MintBotHandoff, type RequestScope } from "./mintbot-handoff";
-import { messageText } from "./mintbot-tasks";
+import { dateBoundInstruction, messageText } from "./mintbot-tasks";
 
 /** One capability per execution. No child-supplied task, recipient, version or filesystem path. */
 export class ResearchInbox {
@@ -40,7 +40,7 @@ export class ResearchInbox {
       const notes: string[] = [];
       if (scope.entries.length) {
         notes.push(marker + "\n本次执行的用户追加（按先后顺序）。范围变更自标注版本起生效。\n"
-          + JSON.stringify(scope.entries.map(({ version, text, kind }) => ({ version, text, kind }))));
+          + JSON.stringify(scope.entries.map(({ version, text, kind, day }) => ({ version, text: dateBoundInstruction(text, day), kind }))));
       }
       const topic = this.returnTopic?.();
       if (topic) notes.push("主对话在这次查询后又有了新发言。回答时可自然接回原问题。原话题为 " + JSON.stringify(topic));

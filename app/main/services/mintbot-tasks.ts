@@ -23,6 +23,21 @@ export function unquotedUserText(text: string) {
   return text.replace(/“[^”]*”|‘[^’]*’|「[^」]*」|『[^』]*』|《[^》]*》|"[^"]*"|(?<![a-z])'[^'\n]+'(?![a-z])/giu, quoted => " ".repeat(quoted.length));
 }
 
+// Keep relative dates tied to the request even if this instruction is queued,
+// persisted or combined with later scope revisions.
+export function dateBoundInstruction(text: string, day?: string): string {
+  if (!day || !/昨天|前天|今天|明天|后天|明早|今晚|[本这上下]周|\b(?:today|tomorrow|yesterday|(?:this|next|last) week)\b/iu.test(text)) return text;
+  const hints = ["用户发言日 " + day];
+  const offsets: [RegExp, string, number][] = [[/昨天|\byesterday\b/iu, "昨天", -1], [/明天|明早|\btomorrow\b/iu, "明天", 1]];
+  for (const [term, label, offset] of offsets) {
+    if (!term.test(unquotedUserText(text))) continue;
+    const date = new Date(day + "T12:00:00Z");
+    date.setUTCDate(date.getUTCDate() + offset);
+    hints.push(label + " " + date.toISOString().slice(0, 10));
+  }
+  return text + "\n\n相对日期参考（" + hints.join("，") + "）。";
+}
+
 export function messageText(content: unknown): string {
   if (typeof content === "string") return content;
   if (!Array.isArray(content)) return "";

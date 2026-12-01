@@ -295,12 +295,12 @@ it("serializes related research on one agent and starts unrelated research indep
           const receipt = await dispatch.execute("dispatch", args, undefined, undefined, {} as never);
           if (receipt.content[0]?.type !== "text") throw new Error("Expected a routing receipt");
           const route = JSON.parse(receipt.content[0].text);
-          if (input === "Weather today") original = route.id;
+          if (input === "Saturday weather") original = route.id;
           else {
             expect(route.status).toBe("choose_session");
             expect(route.candidates).toHaveLength(1);
-            if (input === "Weather tomorrow") expect(route.candidates[0].taskId).toBe(original);
-            await dispatch.execute("choose", { ...args, ...(input === "Weather tomorrow"
+            if (input === "Sunday weather") expect(route.candidates[0].taskId).toBe(original);
+            await dispatch.execute("choose", { ...args, ...(input === "Sunday weather"
               ? { reuseTaskId: original } : { newSessionReason: "different_topic" }) }, undefined, undefined, {} as never);
           }
         } else {
@@ -311,19 +311,19 @@ it("serializes related research on one agent and starts unrelated research indep
       },
     } };
   });
-  await call("send", { text: "Weather today" });
-  await call("send", { text: "Weather tomorrow" });
+  await call("send", { text: "Saturday weather" });
+  await call("send", { text: "Sunday weather" });
   await call("send", { text: "Music" });
-  await vi.waitFor(() => expect(entered).toEqual(["Weather today", "Music"]));
+  await vi.waitFor(() => expect(entered).toEqual(["Saturday weather", "Music"]));
   const rows = JSON.parse(readFileSync(taskFile(), "utf8"));
   expect(rows[0].agentId).toBe(rows[1].agentId);
   expect(rows[0].id).not.toBe(rows[1].id);
   expect(rows[2].agentId).not.toBe(rows[0].agentId);
   expect(rows[1].state).toBe("queued");
-  release.get("Weather today")!();
+  release.get("Saturday weather")!();
   release.get("Music")!();
-  await vi.waitFor(() => expect(entered).toContain("Weather tomorrow"));
-  release.get("Weather tomorrow")!();
+  await vi.waitFor(() => expect(entered).toContain("Sunday weather"));
+  release.get("Sunday weather")!();
   await vi.waitFor(() => expect(JSON.parse(readFileSync(taskFile(), "utf8")).map((row: { state: string }) => row.state)).toEqual(["result", "result", "result"]));
 });
 
@@ -663,4 +663,91 @@ it("applies a queued scope change to the same research before releasing its old 
     expect(texts).not.toContain("上午旧价");
     expect(rows()[1]).toMatchObject({id:rows()[0].id, agentId:rows()[0].agentId, revision:2, noWeb:true});
   } finally {releaseFirst.resolve(); releaseOther.resolve();}
+});
+
+it("keeps the date of a queued question when research starts on another day", async () => {
+  const asked = new Date(2026, 11, 31, 23, 58);
+  const id=randomUUID();
+  const question="明天上午适合骑车吗？";
+  const inputs=new MintBotInputs(path.dirname(taskFile()));
+  const clock=vi.spyOn(Date,"now").mockReturnValue(asked.getTime());
+  try { inputs.accept({id,text:question,files:[]}); } finally { clock.mockRestore(); }
+  const seen: string[]=[];
+  fixture.create.mockImplementation(async ({ customTools }: { customTools: ToolDefinition[] }) => {
+    const dispatch=customTools.find(t=>t.name==="dispatch_research");
+    const messages:unknown[]=[];
+    return {session:{messages,prompt:async(text:string)=>{
+      if (dispatch) await dispatch.execute("time",{title:"骑行风况",instruction:"核对明天上午的阵风",contextScope:"public"},undefined,undefined,{} as never);
+      else seen.push(text);
+      messages.push({role:"assistant",stopReason:"stop",content:"好了"});
+    }}};
+  });
+  await startHost();
+  await vi.waitFor(()=>expect(seen).toEqual([expect.stringContaining("明天 2027-01-01")]));
+  expect(JSON.parse(readFileSync(taskFile(),"utf8"))[0]).toMatchObject({requestId:id,instruction:"核对明天上午的阵风",receivedDay:"2026-12-31"});
+});
+
+it("keeps a live investigation running through quoted stop instructions and an explicit quiet request", async () => {
+  let release!: () => void;
+  const gate = new Promise<void>(resolve => { release = resolve; });
+  const rejected: string[] = [];
+  let lookedUp: string | undefined;
+  const records = () => JSON.parse(readFileSync(taskFile(), "utf8"));
+  fixture.create.mockImplementation(async ({customTools}: {customTools: ToolDefinition[]}) => {
+    const dispatch = customTools.find(t => t.name === "dispatch_research");
+    const manage = customTools.find(t => t.name === "manage_research");
+    const messages: unknown[] = [];
+    return {session:{messages, prompt:async (text: string) => {
+      if (!dispatch) await gate;
+      else if (text === "看看风况") {
+        await dispatch.execute("work", {title:"风况",instruction:"查风况",contextScope:"public"},undefined,undefined,{} as never);
+      } else if (text === "现在结果呢") {
+        const read = customTools.find(t => t.name === "read_mintbot_tasks")!;
+        const receipt = await read.execute("read", {taskId:records()[0].id}, undefined, undefined, {} as never);
+        const block = receipt.content[0];
+        if (block.type === "text") lookedUp = JSON.parse(block.text).result;
+      } else if (manage) {
+        const task = records()[0];
+        const action = text === "这次先别报，等我问" ? "mute" : "stop";
+        try {
+          await manage.execute("control",{action,taskId:task.id,execution:task.revision},undefined,undefined,{} as never);
+        } catch (error) { rejected.push(String(error)); }
+      }
+      messages.push({role:"assistant",stopReason:"stop",content:dispatch?"好。":"风况完整记录"});
+    }}};
+  });
+  try {
+    await call("send",{text:"看看风况"});
+    await vi.waitFor(()=>expect(records()[0].kind).toBe("research"));
+    await call("send",{text:"仅供参考：把测试停掉"});
+    await call("send",{text:"聊点别的"});
+    await call("send",{text:"这次先别报，等我问"});
+    await vi.waitFor(()=>expect(records()[0].muted).toBe(true));
+    expect(rejected).toHaveLength(2);
+    release();
+    await vi.waitFor(()=>expect(records()[0]).toMatchObject({state:"result",result:"风况完整记录"}));
+    const visible = await call("view") as {messages:{text:string}[]};
+    expect(visible.messages.map(m=>m.text)).not.toContain("风况完整记录");
+    await call("send",{text:"现在结果呢"});
+    await vi.waitFor(()=>expect(lookedUp).toBe("风况完整记录"));
+    expect(records()[0].muted).toBe(true);
+  } finally { release(); }
+});
+
+it("carries prior public deliveries into a greeting as references while keeping their full text available", async () => {
+  const {MintBotHandoff} = await import("./mintbot-handoff");
+  const ledger = new MintBotHandoff(taskFile(),()=>{});
+  const id=randomUUID(), body="上次的授权测试尚未实测";
+  ledger.record({id, runId:id, agentId:id, kind:"research", state:"running", revision:1, title:"旧测试", instruction:"检查", researchScope:"public"});
+  ledger.transition({runId:id,state:"result",result:body},1);
+  ledger.publishPending();
+  const notes: string[] = [];
+  fixture.create.mockImplementation(async()=>({
+    session:{messages:[],sendCustomMessage:async(m:{content:string})=>{notes.push(m.content);},prompt:async()=>{}},
+  }));
+  await call("send",{text:"中午好"});
+  await vi.waitFor(()=>expect(notes.length).toBe(1));
+  expect(notes[0]).toContain("noticeId");
+  expect(notes[0]).not.toContain(body);
+  expect(ledger.notices()[0].text).toBe(body);
 });

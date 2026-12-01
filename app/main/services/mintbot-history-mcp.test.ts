@@ -217,3 +217,10 @@ it("continues from the saved turn after another message is appended", async () =
     nextCursor: null,
   });
 });
+
+it("uses the question's local day when a relative history search runs after midnight", async () => {
+  journal(b,[msg("y",null,"user","核对第一份"),msg("today","y","user","核对第二份",{},next)]);
+  const requestedAt = new Date(2026,11,2,23,58);
+  const result = await readProjectSession(projects,{action:"search_turns",project:"b",query:"核对",day:"昨天"},undefined,home,requestedAt);
+  expect(result).toMatchObject({hits:[{turnRef:"y"}]});
+});

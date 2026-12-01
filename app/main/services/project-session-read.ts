@@ -282,6 +282,7 @@ export async function readProjectSession(
   raw: unknown,
   signal?: AbortSignal,
   home = emHome(),
+  requestedAt?: Date,
 ) {
   const args = argsSchema.parse(raw);
   const all = projects.list().map(({ id, name, path, exists }) => ({ id, name, path, exists }));
@@ -377,7 +378,7 @@ export async function readProjectSession(
       nextCharOffset: args.charOffset + args.maxChars < body.length ? args.charOffset + args.maxChars : null,
     };
   }
-  const range = dayRange(args.day),
+  const range = dayRange(args.day, requestedAt),
     query = args.query?.toLowerCase() ?? "";
   if (!query && !range) throw new Error("搜索需要关键词或日期。");
   // File mtimes change during a conversation. Search by immutable session start,

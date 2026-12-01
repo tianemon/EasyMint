@@ -75,6 +75,9 @@ export interface MintBotTaskSummary {
 }
 
 export interface MintBotTaskRun extends MintBotTaskSummary {
+  muted?: boolean;
+  receivedDay?: string;
+  followUpDay?: string;
   result?: string;
   error?: string;
   requestId?: string;
@@ -82,6 +85,7 @@ export interface MintBotTaskRun extends MintBotTaskSummary {
   parentRunId?: string;
   condition?: { when: "results" | "decision"; evidenceRequired?: "reports" | "test_runs"; notify: boolean; sources: string[] };
   effectiveInstruction?: string;
+  effectiveDay?: string;
   scopeVersion?: number;
   inbox?: { text: string; status: "pending" | "attempted" | "included" | "unused" | "unknown" | "superseded"; version: number }[];
   reports?: { text: string; kind: "finding" | "decision" | "incomplete" | "final"; version: number }[];
