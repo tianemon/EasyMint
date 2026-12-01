@@ -58,25 +58,30 @@ const taskScope = /改(?:查|看|测|为|成|用|口|范围)|换(?:成|查|看)|
 const noWeb = /(?:不要|禁止|不能|不允许|不用|无需|别|不)(?:再)?(?:联网|上网|用网|用网页)|(?:只|仅)(?:用|使用)(?:已有|给定|交接|本地|本机)(?:材料|资料|文件)|(?:改成|改为|请|只|仅)\s*离线|\b(?:run offline|go offline|do not use the web|do not go online)\b/iu;
 const noteIntroduction = /^\s*(?:(?:请|我来|我再|先|另外)\s*)?(?:还有(?:个|一个|一条|一点)(?:条件|要求|约束|补充)|(?:补充|追加)(?:一下|几点|说明)?|another condition|one more)\s*[:：]?\s*$/iu;
 
+function hasDirectInstruction(clause: string, pattern: RegExp) {
+  const instruction = pattern.exec(clause);
+  if (!instruction) return false;
+  const prefix = clause.slice(0,instruction.index);
+  return !taskConstraint.test(prefix) &&
+    !/(?:举例|例如|示例|假设|先讨论|是否|要不要|怎么|如何|为什么|不想|\b(?:how|what|whether|why)\b)/iu.test(prefix) &&
+    !/(?:吗|么|可不可以|行不行|能不能)\s*$/u.test(clause);
+}
+
+export function requestsOffline(user: string) {
+  return [...directTaskText(user).matchAll(taskClause)].some(clause => hasDirectInstruction(clause[0], noWeb));
+}
+
 export function authorizesTaskAmendment(user: string, amendment: string, kind: "note" | "scope", disableWeb = false) {
   const direct = directTaskText(user);
   const clauses = [...direct.matchAll(taskClause)];
   const cue = kind === "note" ? taskNote : taskScope;
-  const spoken = (clause: string, pattern: RegExp) => {
-    const instruction = pattern.exec(clause);
-    const prefix = instruction ? clause.slice(0,instruction.index) : "";
-    return !!instruction &&
-      !taskConstraint.test(prefix) &&
-      !/(?:举例|例如|示例|假设|先讨论|是否|要不要|怎么|如何|不想|\b(?:how|what|whether)\b)/iu.test(prefix) &&
-      !/(?:吗|么|可不可以|行不行|能不能)\s*$/u.test(clause);
-  };
-  if (disableWeb && !clauses.some(clause => spoken(clause[0], noWeb))) return false;
+  if (disableWeb && !clauses.some(clause => hasDirectInstruction(clause[0], noWeb))) return false;
   return directQuoteOffsets(user, amendment, direct).some(offset => {
     const index = clauses.findIndex(clause => clause.index <= offset && offset < clause.index + clause[0].length);
     if (index < 0) return false;
     const clause = clauses[index];
     if (taskConstraint.test(direct.slice(clause.index, offset))) return false;
-    if (spoken(clause[0], cue) || kind === "scope" && spoken(clause[0], noWeb)) return true;
+    if (hasDirectInstruction(clause[0], cue) || kind === "scope" && hasDirectInstruction(clause[0], noWeb)) return true;
     const previous = clauses[index - 1];
     return kind === "note" && !!previous && noteIntroduction.test(previous[0]) &&
       /^[，,\s]*$/u.test(direct.slice(previous.index + previous[0].length,clause.index));

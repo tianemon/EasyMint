@@ -8,6 +8,7 @@ import type { MintBotTaskRun } from "../../shared/mintbot";
 import { appEventBus } from "./app-event-bus";
 import { backgroundShellRegistry } from "./background-shell/registry";
 import { MintBotHandoff } from "./mintbot-handoff";
+import { callableTemplates, prepareTemplate } from "./agent-templates";
 import { ResearchInbox } from "./mintbot-inbox";
 import { bindWorkProject, openProjectWorker, planProjectVerification, workMode } from "./mintbot-project-work";
 import { createPiSession } from "./pi-session";
@@ -175,13 +176,16 @@ function observeWorker() {
   return (event: unknown) => listener(event);
 }
 
-it("records a real local foreground failure even when the terminal reply claims it passed", async () => {
+it.each([
+  { file: "verify.js", instruction: "运行验证", requiresCommand: true, verificationId: "verification" },
+  { file: "process-input.js", instruction: "运行本地处理脚本", requiresCommand: false, verificationId: undefined },
+])("does not use a real failure of $file as proof of a successful task", async ({file,instruction,requiresCommand,verificationId}) => {
   const emit = observeWorker();
-  const {channel, task, ledger} = await worker(undefined, { requiresCommand: true, instruction: "运行验证" });
+  const {channel, task, ledger} = await worker(undefined, { requiresCommand, instruction });
   try {
-    writeFileSync(path.join(b, "verify.js"), "console.error('REAL_CHECK_FAILED'); process.exit(3);\n");
-    emit({ type: "tool_execution_start", toolName: "bash", toolCallId: "actual", args: { command: "node verify.js" } });
-    const run = spawnSync(process.execPath, ["verify.js"], { cwd: b, encoding: "utf8" });
+    writeFileSync(path.join(b, file), "console.error('REAL_CHECK_FAILED'); process.exit(3);\n");
+    emit({ type: "tool_execution_start", toolName: "bash", toolCallId: "actual", args: { command: "node " + file } });
+    const run = spawnSync(process.execPath, [file], { cwd: b, encoding: "utf8" });
     expect(run.status).toBe(3);
     emit({ type: "tool_execution_end", toolName: "bash", toolCallId: "actual", isError: true,
       result: { details: { phase: "exited", exitCode: run.status, interrupted: false }, content: [{ type: "text", text: run.stderr }] } });
@@ -189,20 +193,21 @@ it("records a real local foreground failure even when the terminal reply claims 
     const detail = ledger.details(task.id)[0];
     expect(detail).toMatchObject({ state: "attention", error: expect.stringContaining("REAL_CHECK_FAILED") });
     expect(detail.reports).toEqual(expect.arrayContaining([expect.objectContaining({ kind: "command_exit",
-      command: expect.objectContaining({ attemptId: "actual", startedOrder: 1, verificationId: "verification", exitCode: 3 }),
+      command: expect.objectContaining({ attemptId: "actual", startedOrder: 1, exitCode: 3 }),
     })]));
+    expect(detail.reports?.find(event => event.kind === "command_exit")?.command?.verificationId).toBe(verificationId);
   } finally { await channel.close(); }
 });
 
-it("joins a fast real background exit to its launch and lets a later retry supersede it", async () => {
+it.each(["verify.js", "local-process.js"])("joins a fast background exit from %s to its launch and accepts a later successful retry", async (file) => {
   const emit = observeWorker();
-  const {channel, task, ledger, options} = await worker(undefined, { requiresCommand: true, instruction: "运行验证" });
+  const {channel, task, ledger, options} = await worker(undefined, { requiresCommand: file==="verify.js", instruction: "运行本地脚本" });
   try {
-    writeFileSync(path.join(b, "verify.js"), "process.exit(2);\n");
-    const tool = { toolName: "bash", toolCallId: "background-check", args: { command: "node verify.js" } };
+    writeFileSync(path.join(b, file), "process.exit(2);\n");
+    const tool = { toolName: "bash", toolCallId: "background-check", args: { command: "node " + file } };
     emit({type:"tool_execution_start", ...tool});
     const background = backgroundShellRegistry.start({
-      argv: [process.execPath, path.join(b,"verify.js")], env: {},
+      argv: [process.execPath, path.join(b,file)], env: {},
     }, b, options.onShellExit, options.mintBotWorker!.manager.getSessionId());
     await channel.waitForShells();
     emit({ type: "tool_execution_end", ...tool, result: { details: { phase: "accepted", backgroundId: background.id } } });
@@ -210,12 +215,25 @@ it("joins a fast real background exit to its launch and lets a later retry super
     expect(receipts?.map(event => [event.command?.attemptId,event.command?.exitCode])).toEqual([
       ["background-check",undefined],["background-check",2],
     ]);
-    writeFileSync(path.join(b, "verify.js"), "process.exit(0);\n");
-    const retry = spawnSync(process.execPath, ["verify.js"], { cwd: b });
+    writeFileSync(path.join(b, file), "process.exit(0);\n");
+    const retry = spawnSync(process.execPath, [file], { cwd: b });
     expect(retry.status).toBe(0);
     emit({ type: "tool_execution_start", ...tool, toolCallId: "retry" });
     emit({ type: "tool_execution_end", ...tool, toolCallId: "retry", result: { details: { phase: "exited", exitCode: retry.status } } });
     ledger.transition({ runId: task.runId, state: "result", result: "修复后验证通过。" },1);
     expect(ledger.details(task.id)[0]).toMatchObject({state:"result",result:"修复后验证通过。"});
   } finally { await channel.close(); }
+});
+
+it.each([false, true])("treats a read receipt as sufficient only for a read-only project role (readOnly=%s)", async readOnly => {
+  const emit=observeWorker();
+  const role=prepareTemplate(callableTemplates("mintbot","project"),"default-builder",{readOnly});
+  const {channel, task, ledger}=await worker(undefined,{preparedRole:role,instruction:readOnly?"查阅说明":"修改说明"});
+  try {
+    const tool={toolName:"read",toolCallId:"file",args:{path:"README.md"}};
+    emit({type:"tool_execution_start",...tool});
+    emit({type:"tool_execution_end",...tool,result:{content:[{type:"text",text:"文件现状"}]}});
+    ledger.transition({runId:task.runId,state:"result",result:"已完成"},1);
+    expect(ledger.details(task.id)[0].state).toBe(readOnly?"result":"attention");
+  } finally {await channel.close();}
 });

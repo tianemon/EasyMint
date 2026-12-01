@@ -29,15 +29,13 @@ export interface MintBotAvailability {enabled:boolean;generation:string;revision
 export interface MintBotBoundary {generation:string;sequence:number}
 export interface MintBotView extends MintBotBoundary {
   profile: MintBotProfile;
-  target: { projectId: string; project: string; session: string | null; sessionId?: string } | null;
+  target: MintBotSource | null;
   messages: (MintBotMessage & { ref: string })[];
   inputError?: string;
   busy: boolean;
   turnId?: string;
-  pending?: string;
   hasOlder: boolean;
   replyCount: number;
-  pendingAttachments?: string;
   draftAttachments: MintBotAttachment[];
 }
 
@@ -65,7 +63,6 @@ export interface MintBotApi {
   taskInput(taskId: string, runId: string, version: number, action: "note" | "scope" | "continue", text: string, requestId: string): Promise<{version:number;status:string;runId?:string}>;
   taskRuns(taskId: string): Promise<MintBotTaskRun[]>;
   stopResearch(taskId: string, runId: string): Promise<void>;
-  reviseResearch(taskId: string, runId: string, instruction: string, followUp?: boolean): Promise<void>;
   onTasksChanged(listener: () => void): () => void;
   onChange(listener: () => void): () => void;
 }

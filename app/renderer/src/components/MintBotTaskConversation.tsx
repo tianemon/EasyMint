@@ -16,6 +16,9 @@ export function MintBotTaskConversation({run, latest,onContinued}: {run:MintBotT
   const ended = ["result","stopped","failed","interrupted","attention"].includes(run.state);
   const owned = run.kind === "work" || run.kind === "research";
   const writable = latest && (owned ? ended || ["recorded","queued","running"].includes(run.state) : run.canGuide);
+  const scopeVersion = run.scopeVersion ?? 1;
+  const needsReview = !base || base.version !== scopeVersion || base.ended !== ended;
+  const canSend = writable && !working && !!draft.trim() && base !== undefined && !needsReview;
   useEffect(()=>{
     let active=true;
     void api.taskConversation(run.id,run.runId).then(rows=>{if(active)setMessages(rows);})
@@ -23,7 +26,7 @@ export function MintBotTaskConversation({run, latest,onContinued}: {run:MintBotT
     return ()=>{active=false;};
   },[api,run]);
   async function submit() {
-    if (!writable || working || !draft.trim() || !base || base.ended !== ended) return;
+    if (!canSend) return;
     setWorking(true); setError("");
     try {
       const receipt = await api.taskInput(run.id,run.runId,base.version,ended?"continue":scope?"scope":"note",draft.trim(),base.requestId);
@@ -31,7 +34,6 @@ export function MintBotTaskConversation({run, latest,onContinued}: {run:MintBotT
       if (receipt.runId) onContinued(receipt.runId);
     } catch(e) {
       setError(appText(String(e)));
-      if (run.scopeVersion !== base.version) setBase(undefined);
     } finally {setWorking(false);}
   }
   return <div className="mintbot-task-chat">
@@ -46,13 +48,18 @@ export function MintBotTaskConversation({run, latest,onContinued}: {run:MintBotT
     {run.files?.map(f=><button key={f.id} className="settings-action" onClick={()=>void api.openDelivery(f.id).catch(e=>setError(appText(String(e))))}>{f.path}</button>)}
     {run.error && <p>{appText(run.error)}</p>}
     {writable && <form onSubmit={e=>{e.preventDefault();void submit();}}>
-      <textarea className="input" rows={3} maxLength={12000} value={draft} aria-label={uiText("ui.MintBot.newInstruction")}
-        onChange={e=>{setDraft(e.target.value); setBase({version:base?.version??run.scopeVersion??1,requestId:crypto.randomUUID(),ended:base?.ended??ended});}}/>
-      {!ended && <label><input type="checkbox" checked={scope} onChange={e=>setScope(e.target.checked)}/>{uiText("ui.MintBot.changeScope")}</label>}
-      <button className="settings-action btn-accent" disabled={working||!draft.trim()||!base||base.ended!==ended}>
+      <textarea className="input" rows={3} maxLength={12000} value={draft} disabled={working} aria-label={uiText("ui.MintBot.newInstruction")}
+        onChange={e=>{setDraft(e.target.value); setBase({version:base?.version??scopeVersion,requestId:crypto.randomUUID(),ended:base?.ended??ended});}}/>
+      {!ended && <label><input type="checkbox" checked={scope} disabled={working} onChange={e=>{
+        setScope(e.target.checked);
+        setBase(current => current && {...current, requestId:crypto.randomUUID()});
+      }}/>{uiText("ui.MintBot.changeScope")}</label>}
+      <button className="settings-action btn-accent" disabled={!canSend}>
         {uiText(ended?"ui.MintBot.followUp":"common.send")}
       </button>
-      {draft && (!base || base.ended!==ended) && <button type="button" className="settings-action" onClick={()=>setBase({version:run.scopeVersion??1,requestId:crypto.randomUUID(),ended})}>{uiText("ui.MintBot.confirmCurrentScope")}</button>}
+      {draft && needsReview && <button type="button" className="settings-action" disabled={working} onClick={()=>{
+        setBase({version:scopeVersion,requestId:crypto.randomUUID(),ended});setError("");
+      }}>{uiText("ui.MintBot.confirmCurrentScope")}</button>}
     </form>}
     {error && <p role="alert">{error}</p>}
   </div>;

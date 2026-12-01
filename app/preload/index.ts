@@ -38,7 +38,6 @@ const mintBot: MintBotApi = {
   taskInput: (taskId,runId,version,action,text,requestId) => ipcRenderer.invoke("mintbot:task-input",{taskId,runId,version,action,text,requestId}),
   taskRuns: taskId => ipcRenderer.invoke("mintbot:task-runs", taskId),
   stopResearch: (taskId, runId) => ipcRenderer.invoke("mintbot:stop-task", { taskId, runId }),
-  reviseResearch: (taskId, runId, instruction, followUp) => ipcRenderer.invoke("mintbot:revise-task", { taskId, runId, instruction, followUp }),
   onTasksChanged: listener => {
     ipcRenderer.on("mintbot:tasks-changed", listener);
     return () => ipcRenderer.removeListener("mintbot:tasks-changed", listener);

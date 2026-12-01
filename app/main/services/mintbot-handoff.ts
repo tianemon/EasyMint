@@ -83,21 +83,28 @@ const validationLabels: Record<string, string> = {
   "verification:test": "测试", "verification:build": "构建", "verification:check": "静态检查",
 };
 
-function verificationState(row: Row) {
-  const rule = verificationRule(row);
-  const labels = new Map(rule.targets?.map(target => [target.id, target]));
+function currentCommandAttempts(row: Row) {
+  const basis = version(row);
   const latest = new Map<string, Event & { command: MintBotCommandReceipt }>();
   for (const event of row.events ?? []) {
     const command = event.command;
-    if (event.version !== version(row) || !command?.verificationId || !Number.isSafeInteger(command.startedOrder) || command.startedOrder < 1) continue;
-    if (rule.targets && !labels.has(command.verificationId)) continue;
-    const key = JSON.stringify([command.verificationId, command.commandKey]);
+    if (event.version !== basis || !command || !Number.isSafeInteger(command.startedOrder) || command.startedOrder < 1) continue;
+    const key = JSON.stringify([command.verificationId, command.commandKey ?? command.verificationId ?? command.attemptId]);
     const previous = latest.get(key)?.command;
     if (!previous || command.startedOrder > previous.startedOrder || (command.startedOrder === previous.startedOrder && command.attemptId === previous.attemptId)) {
       latest.set(key, { ...event, command });
     }
   }
-  const attempts = [...latest.values()].sort((a,b) => a.command.startedOrder - b.command.startedOrder);
+  return [...latest.values()].sort((a,b) => a.command.startedOrder - b.command.startedOrder);
+}
+
+function verificationState(row: Row, commands = currentCommandAttempts(row)) {
+  const rule = verificationRule(row);
+  const labels = new Map(rule.targets?.map(target => [target.id, target]));
+  const attempts = commands.filter(event => {
+    const id = event.command.verificationId;
+    return !!id && (!rule.targets || labels.has(id));
+  });
   const missing = rule.targets
     ? rule.targets.filter(target => !attempts.some(event => event.command.verificationId === target.id)).map(target => target.label)
     : !rule.required ? [] : rule.kinds.length > 1
@@ -359,15 +366,21 @@ export class MintBotHandoff {
       const ended = new Set(events.filter(e => e.key.startsWith("shell-exit:") || e.key.startsWith("shell-failed:")).map(e => e.key.split(":")[1]));
       const pendingShell = events.some(e => e.key.startsWith("shell-start:") && !ended.has(e.key.slice("shell-start:".length)));
       const receipts = events.filter(e => e.version === version(row)).reverse();
-      const operated = receipts.some(e => e.kind === "command_exit" || e.key.startsWith("performed:"));
       const oldFailure = receipts.find(e => e.key.startsWith("shell-failed:") && !e.command);
-      const verification = verificationState(row);
+      const commands = currentCommandAttempts(row);
+      const commandPassed = commands.some(event => event.kind === "command_exit" && event.command.exitCode === 0 && !event.command.interrupted);
+      const verification = verificationState(row, commands);
+      const writableRole = row.preparedRole?.profile === "project-work" && !row.preparedRole.readOnly;
+      const toolPerformed = receipts.some(event => event.key.startsWith("performed:") &&
+        (!writableRole || /^performed:(?:write|edit)(?::|$)/u.test(event.key) || /^(?:write|edit) /u.test(event.text)));
+      const operated = toolPerformed || commandPassed || (verification.ran && !verification.failed.length);
       if (pendingShell || oldFailure || verification.failed.length || verification.outstanding.length || verification.missing.length || !operated) {
         row.state = "attention";
         const refused = receipts.find(e => e.key.startsWith("denied:") || e.key.startsWith("unconfirmed:"));
         const problems = [
           pendingShell ? "命令只有启动回执，退出结果尚待核对。" : "",
           oldFailure?.text,
+          !operated ? commands.find(event => !event.command.verificationId)?.text : "",
           verification.missing.length ? `本轮缺少命令退出回执：${verification.missing.join("、")}。` : "",
           ...verification.evidence,
         ].filter(Boolean);

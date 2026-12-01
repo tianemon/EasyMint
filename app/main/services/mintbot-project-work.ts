@@ -341,7 +341,7 @@ export async function openProjectWorker(opts: {
               ? rule.kinds.length > 1 ? "verification:" + kind : "verification"
               : undefined;
           op.command = { attemptId: event.toolCallId, startedOrder: ++commandOrder,
-            ...(target ? { verificationId: target, commandKey: createHash("sha256").update(command).digest("hex") } : {}) };
+            commandKey: createHash("sha256").update(command).digest("hex"), verificationId: target };
           ledger.report(task.runId, op.version, "command-start:" + event.toolCallId, "operation",
             maskSecrets(`${event.toolName} ${op.subject}\n等待退出回执`), undefined, op.command);
         }
@@ -359,7 +359,7 @@ export async function openProjectWorker(opts: {
           ? details?.interrupted ? "命令已中断" : "没有可确认的命令退出结果" : undefined;
         const state = exited ? "退出码 " + exitCode : backgroundId ? "已启动，尚无退出回执" : interrupted ?? (event.isError ? "工具返回错误" : "工具返回");
         const key = backgroundId ? "shell-start:" + backgroundId
-          : (exited ? (exitCode === 0 ? "command-exit:" : "command-failed:") : (event.isError || op.command ? "unconfirmed:" : "performed:")) + event.toolCallId;
+          : (exited ? (exitCode === 0 ? "command-exit:" : "command-failed:") : (event.isError || op.command ? "unconfirmed:" : "performed:" + event.toolName + ":")) + event.toolCallId;
         const excerpt = event.isError || op.command ? messageText(r?.content).slice(-1500) : "";
         ledger.report(task.runId, op.version, key, exited ? "command_exit" : "operation",
           maskSecrets([event.toolName + " " + op.subject, state, excerpt].filter(Boolean).join("\n")),

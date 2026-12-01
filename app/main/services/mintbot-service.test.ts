@@ -243,19 +243,25 @@ it("keeps late completions in their own revision and rejects a stale stop or rev
       },
     },
   }));
-  await call("revise-task", { taskId: id, runId: id, instruction: "today" });
+  const continueTask = (runId: string, text: string) =>
+    call("task-input", {taskId:id,runId,text,version:1,action:"continue",requestId:randomUUID()});
+  await continueTask(id,"today");
   await vi.waitFor(() => expect(pending).toHaveLength(1));
   const second = (await call("tasks") as Array<{ runId: string }>)[0];
-  await call("revise-task", { taskId: id, runId: second.runId, instruction: "tomorrow" });
+  await call("stop-task",{taskId:id,runId:second.runId});
+  await expect(continueTask(second.runId,"too early")).rejects.toThrow("本轮结束");
+  pending[0]();
+  await vi.waitFor(async () => expect((await call("task-runs", id) as {state:string}[])[0].state).toBe("stopped"));
+  await continueTask(second.runId,"tomorrow");
   await vi.waitFor(() => expect(pending).toHaveLength(2));
   const third = (await call("tasks") as Array<{ runId: string }>)[0];
   await expect(call("stop-task", { taskId: id, runId: second.runId })).rejects.toThrow("版本");
-  await expect(call("revise-task", { taskId: id, runId: id, instruction: "wrong" })).rejects.toThrow("版本");
+  await expect(continueTask(id,"wrong")).rejects.toThrow("版次");
   await call("stop-task", { taskId: id, runId: third.runId });
-  pending.reverse().forEach(finish => finish());
+  pending[1]();
   await vi.waitFor(async () => expect(await call("task-runs", id)).toMatchObject([
-    { revision: 3, state: "stopped", instruction: "tomorrow" },
-    { revision: 2, state: "stopped", instruction: "today" },
+    { revision: 3, state: "stopped", result: undefined },
+    { revision: 2, state: "stopped", result: undefined },
     { revision: 1, state: "interrupted" },
   ]));
 });
@@ -1176,6 +1182,35 @@ it("arbitrates task-page and main-window scope changes and continues the same fi
   expect(receipt.version).toBe(2);expect(receipt.runId).not.toBe(first.runId);
   expect(await call("task-input",next)).toEqual(receipt);
   await vi.waitFor(async()=>expect(await call("task-runs",taskId)).toMatchObject([{id:taskId,runId:receipt.runId,state:"result"},{runId:first.runId}]));
+});
+
+it.each(["chat","task page"] as const)("applies a new offline instruction when continuing a task from the %s", async entry => {
+  const {MintBotHandoff}=await import("./mintbot-handoff");
+  const {callableTemplates,prepareTemplate}=await import("./agent-templates");
+  const ledger=new MintBotHandoff(taskFile(),()=>{});
+  const taskId=randomUUID();
+  const role=prepareTemplate(callableTemplates("mintbot","materials"),"builtin:web-research");
+  ledger.record({id:taskId,runId:taskId,agentId:taskId,revision:1,kind:"research",state:"running",title:"资料核对",
+    instruction:"核对第一份资料",researchScope:"public",preparedRole:role});
+  ledger.transition({runId:taskId,state:"result",result:"旧版结果"},1);
+  const user="请继续原来的资料核对，不要联网。";
+  let foreground: string[] | undefined, worker: string[] | undefined;
+  fixture.create.mockImplementation(async ({customTools}:{customTools:ToolDefinition[]})=>{
+    const update=customTools.find(tool=>tool.name==="update_task");
+    if(update)foreground=customTools.map(tool=>tool.name);
+    else worker=customTools.map(tool=>tool.name);
+    return {session:{messages:[{role:"assistant",content:"已核对",stopReason:"stop"}],setActiveToolsByName:vi.fn(),prompt:async()=>{
+      if(update)await update.execute("continue",{taskId,action:"continue",execution:1,scopeVersion:1,text:user},undefined,undefined,{} as never);
+    }}};
+  });
+  if(entry==="chat")await call("send",{text:user});
+  else await call("task-input",{taskId,runId:taskId,version:1,action:"continue",text:user,requestId:randomUUID()});
+  await vi.waitFor(()=>expect(worker).toContain("report_to_parent"));
+  if(entry==="chat")expect(foreground).not.toContain("web_search");
+  expect(worker).not.toContain("web_search");
+  const run = ledger.details(taskId)[0];
+  expect(run.revision).toBe(2);
+  expect(ledger.scope(run.runId).web).toBe(false);
 });
 
 it("does not record a continuation when the foreground reply stops during target validation", async () => {

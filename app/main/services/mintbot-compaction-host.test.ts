@@ -123,6 +123,8 @@ it("durably accepts real foreground work while Pi waits for a late summary and s
     await ipc("refresh-tasks");
     const queued = await ipc("view",5) as MintBotView;
     expect(queued.messages.some(message => message.text === user)).toBe(true);
+    expect(queued.busy).toBe(true);
+    expect(queued.turnId).toBeUndefined();
     lateSummary.release();
     await vi.waitFor(() => expect(faux.state.callCount).toBe(2));
     await vi.waitFor(async () => {

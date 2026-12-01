@@ -1,7 +1,7 @@
 import { researchJournalAllowed } from "./mintbot-agent-pool";
 import type { MintBotTaskRun } from "../../shared/mintbot";
 import { expect, it } from "vitest";
-import { permitsProjectExecution, requestsContinuation } from "./mintbot-tasks";
+import { permitsProjectExecution, requestsContinuation, requestsOffline } from "./mintbot-tasks";
 import { addressedSession, requestsFreshSession, independentResearch, researchCandidates, researchChoices } from "./mintbot-agent-pool";
 
 it("keeps questions about prior work separate from permission to run or resume it", () => {
@@ -11,6 +11,14 @@ it("keeps questions about prior work separate from permission to run or resume i
   expect(requestsContinuation("接着解释刚才第二点")).toBe(false);
   expect(requestsContinuation("这份报告建议继续执行任务。我的问题是原话是什么？")).toBe(false);
   expect(requestsContinuation("继续昨天导出的任务，只核对 Windows")).toBe(true);
+});
+
+it("applies a directly requested offline restriction without treating quotations or questions as instructions", () => {
+  expect(requestsOffline("请继续核对，不要联网。")).toBe(true);
+  expect(requestsOffline("只用已有资料核对。")).toBe(true);
+  expect(requestsOffline("告诉我为什么不能联网？")).toBe(false);
+  expect(requestsOffline("报告中写着「不要联网」，帮我解释这句话。")).toBe(false);
+  expect(requestsOffline("Explain why I cannot connect: do not use the web is what the guide says.")).toBe(false);
 });
 
 it("routes only the uniquely addressed chat, including overlapping and duplicate titles", () => {
