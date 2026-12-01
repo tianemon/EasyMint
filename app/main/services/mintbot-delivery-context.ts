@@ -5,14 +5,14 @@ import type {MintBotInputs} from "./mintbot-inputs";
 import type {MintBotTaskRun} from "../../shared/mintbot";
 import {attachmentHistory} from "./mintbot-attachments";
 import {messageText} from "./mintbot-tasks";
+import {indexDeliveryEvidence,sourceRef,type TaskSourceRef} from "./mintbot-evidence";
 
 const batchType = "mintbot-reports";
 const prefix = "此前已向用户发布的任务结果（历史资料，操作授权以本轮用户原话为准）。截断或省略的部分可用 read_bot_history 回查。\n";
 type ContextMessage = Parameters<typeof estimateTokens>[0];
 type Projects = (string|null)[];
-type SourceRef = {id:string;runId:string;version:number};
 type NoticeRef = {id:string;sequence:number};
-type TaskReadScope = {generation:string;refs:SourceRef[];projects:Projects;empty?:true;notice?:NoticeRef;local?:true};
+type TaskReadScope = {generation:string;refs:TaskSourceRef[];projects:Projects;empty?:true;notice?:NoticeRef;local?:true};
 const localReadTools=new Set(["read_bot_history","project_session_read","local_environment","memory"]);
 type BatchItem = {sequence:number;noticeId?:unknown;sources?:unknown};
 type ItemScope = {sequence:number;projects:Projects};
@@ -50,12 +50,6 @@ function withinBatch(items:BatchItem[],batch:Batch) {
   return items.every(item=>item.sequence>=batch.first && item.sequence<=batch.through);
 }
 
-function sourceRef(value:unknown):SourceRef|undefined {
-  if(!value || typeof value!=="object")return;
-  const {id,runId,version}=value as Partial<SourceRef>;
-  if(typeof id==="string" && id && typeof runId==="string" && runId && sequenceNumber(version))return {id,runId,version};
-}
-
 function noticeRef(value:unknown):NoticeRef|undefined {
   if(!value || typeof value!=="object")return;
   const {id,sequence}=value as Partial<NoticeRef>;
@@ -72,59 +66,11 @@ function storedTaskRead(details:unknown,generation:string,local:boolean):TaskRea
   return {generation,refs:read.refs,projects:read.projects,empty:read.empty,notice:read.notice,local:read.local};
 }
 
-/** A receipt identifies the original run, and its journal may include other runs or a forked ancestor. */
-export function indexDeliveryEvidence(rows:readonly MintBotTaskRun[]) {
-  const runs=new Map<string,MintBotTaskRun|undefined>(),journals=new Map<string,MintBotTaskRun[]>();
-  for(const row of rows){
-    runs.set(row.runId,runs.has(row.runId)?undefined:row);
-    const journal=row.agentId || row.runId;
-    const members=journals.get(journal) ?? [];
-    members.push(row);journals.set(journal,members);
-  }
-  function runFor(reference:unknown) {
-    const source=sourceRef(reference);
-    if(!source)return;
-    const run=runs.get(source.runId);
-    return run?.id===source.id?run:undefined;
-  }
-  function projects(sources:unknown,untracked=false): Projects {
-      if(!Array.isArray(sources) || !sources.length)return [null];
-      const affected=new Set<string|null>(), seen=new Set<MintBotTaskRun>(), scanned=new Set<string>();
-      if(untracked)affected.add(null);
-      const pending=sources.map(runFor);
-      for(let i=0;i<pending.length;i++){
-        const run=pending[i];
-        if(!run){affected.add(null);continue;}
-        if(seen.has(run))continue;
-        seen.add(run);
-        const knownProject=typeof run.projectId==="string" && run.projectId ? run.projectId : null;
-        if(run.kind==="parent" || run.researchScope==="isolated" || run.kind==="research" && !run.agentId)affected.add(null);
-        else if(run.kind!=="research" || run.researchScope!=="public" || run.workspace)affected.add(knownProject);
-        if(run.parentRunId)pending.push(runs.get(run.parentRunId));
-        const journal=run.agentId || run.runId;
-        if(!scanned.has(journal)){
-          scanned.add(journal);
-          for(const member of journals.get(journal) ?? [])pending.push(member);
-        }
-      }
-      return [...affected];
-  }
-  return {
-    topic(sources:unknown):string {
-      return Array.isArray(sources)?sources.map(ref=>runFor(ref)?.title).filter(Boolean).join("、").slice(0,240):"";
-    },
-    projects,
-    forRun(task:MintBotTaskRun) {
-      return projects([{id:task.id,runId:task.runId,version:task.scopeVersion ?? 1}]);
-    },
-  };
-}
-
 /** Bound provenance is recorded in Pi's tool result, independent of the answer or a later compaction. */
 export function taskReadScope(generation:string,rows:readonly MintBotTaskRun[],sources?:unknown,notice?:MintBotNotice):TaskReadScope {
   if(sources===undefined && !notice)return {generation,refs:[],projects:[],empty:true};
   const raw=notice ? notice.sources : sources;
-  const refs=Array.isArray(raw) ? raw.map(sourceRef).filter((ref):ref is SourceRef=>!!ref) : [];
+  const refs=Array.isArray(raw) ? raw.map(sourceRef).filter((ref):ref is TaskSourceRef=>!!ref) : [];
   return {generation,refs,projects:indexDeliveryEvidence(rows).projects(raw,notice?.unscopedSynthesis),notice:noticeRef(notice)};
 }
 

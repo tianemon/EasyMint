@@ -9,7 +9,8 @@ import {fauxAssistantMessage,fauxProvider,fauxToolCall} from "@earendil-works/pi
 import {MintBotInputs} from "./mintbot-inputs";
 import {MintBotHandoff,type MintBotNotice} from "./mintbot-handoff";
 import {attachmentPrompt} from "./mintbot-attachments";
-import {deliveredContext,indexDeliveryEvidence,limitDeliveryProjection,localReadScope,taskReadScope} from "./mintbot-delivery-context";
+import {deliveredContext,limitDeliveryProjection,localReadScope,taskReadScope} from "./mintbot-delivery-context";
+import {indexDeliveryEvidence} from "./mintbot-evidence";
 import type {AgentSession} from "./pi-sdk";
 import type {MintBotTaskRun} from "../../shared/mintbot";
 
@@ -132,6 +133,7 @@ describe("MintBot publication boundary",()=>{
     expect(evidence.projects([olderRef])).toEqual(["original"]);
     expect(evidence.projects([{id:inherited.id,runId:inherited.runId,version:1}])).toEqual(["original"]);
     expect(evidence.projects([{...olderRef,id:"conflicting"}])).toEqual([null]);
+    expect(evidence.projects([{...olderRef,version:9}])).toEqual([null]);
     expect(evidence.projects([{...olderRef,runId:"missing"}])).toEqual([null]);
     expect(evidence.projects([{id:legacy.id,runId:legacy.runId,version:1}])).toEqual([null]);
     expect(evidence.projects([])).toEqual([null]);

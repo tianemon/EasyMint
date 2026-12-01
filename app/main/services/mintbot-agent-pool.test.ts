@@ -2,7 +2,7 @@ import { researchJournalAllowed } from "./mintbot-agent-pool";
 import type { MintBotTaskRun } from "../../shared/mintbot";
 import { expect, it } from "vitest";
 import { permitsProjectExecution, requestsContinuation } from "./mintbot-tasks";
-import { addressedSession, requestsFreshSession, independentResearch, researchCandidates, researchChoices, publicResearchEvidence } from "./mintbot-agent-pool";
+import { addressedSession, requestsFreshSession, independentResearch, researchCandidates, researchChoices } from "./mintbot-agent-pool";
 
 it("keeps questions about prior work separate from permission to run or resume it", () => {
   expect(permitsProjectExecution("上次导出测试通过了吗？")).toBe(false);
@@ -31,10 +31,6 @@ it("uses the entire agent journal to validate reuse across projects, including o
   });
   const runs = [task("weather", "w", "A", "public"), task("legacy", "l", "A"), task("office", "s", "A", "project"),
     task("mixed-public", "m", "A", "public"), task("mixed-private", "m", "B", "project"), task("locked", "k", "A", "isolated")];
-  expect(publicResearchEvidence(runs, ["weather"])).toBe(true);
-  expect(publicResearchEvidence(runs, ["weather", "mixed-public"])).toBe(false);
-  expect(publicResearchEvidence(runs, ["legacy"])).toBe(false);
-  expect(publicResearchEvidence(runs, [])).toBe(false);
   expect(researchCandidates(runs, "public", "C").map(r => r.id)).toEqual(["weather"]);
   expect(researchCandidates(runs, "project", "B")).toEqual([]);
   expect(researchCandidates(runs, "public", "A").map(r => r.id)).toEqual(["weather"]);
@@ -89,4 +85,15 @@ it("rechecks the whole journal for resumed public tasks, including the original 
   expect(researchJournalAllowed(run,[publicTask,run])).toBe(true);
   expect(researchJournalAllowed(run,[{...publicTask,researchScope:"project"},run])).toBe(false);
   expect(researchJournalAllowed({...run,agentId:"new",parentRunId:"old"},[{...publicTask,researchScope:"project"}])).toBe(false);
+});
+
+it("excludes public titles and queued workers whose grandparent journal contains another project's facts", () => {
+  const ancestor: MintBotTaskRun = {id:"source",runId:"old-run",agentId:"old-agent",kind:"research",state:"result",revision:1,
+    researchScope:"project",projectId:"private-project",title:"private material",instruction:"read"};
+  const middle: MintBotTaskRun = {...ancestor,id:"middle",runId:"middle-run",agentId:"middle-agent",parentRunId:ancestor.runId,researchScope:"public"};
+  const leaf: MintBotTaskRun = {...middle,id:"leaf",runId:"leaf-run",agentId:"leaf-agent",parentRunId:middle.runId,projectId:"target"};
+  const rows = [ancestor,middle,leaf];
+  expect(researchCandidates(rows,"public")).toEqual([]);
+  expect(researchCandidates(rows,"project","target")).toEqual([]);
+  expect(researchJournalAllowed(leaf,rows)).toBe(false);
 });

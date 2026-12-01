@@ -1,5 +1,6 @@
 import type { MintBotTaskRun } from "../../shared/mintbot";
 import { latestTaskRuns, unquotedUserText } from "./mintbot-tasks";
+import { indexDeliveryEvidence } from "./mintbot-evidence";
 
 // Each agent owns one session journal. Serialize turns even while a session is opening or being disposed.
 export class MintBotAgentPool {
@@ -54,35 +55,30 @@ export function independentResearch(text: string): boolean {
 export type ResearchScope = "public" | "project";
 
 export function researchCandidates(runs: MintBotTaskRun[], scope: ResearchScope, projectId?: string) {
-  // A reused journal contains *all* preceding tasks, including earlier revisions.
-  const blocked = new Set<string>();
-  for (const run of runs) {
-    if (run.kind !== "research" || !run.agentId) continue;
-    if ((scope === "public" && run.researchScope !== "public") || run.researchScope === "isolated" ||
-        (run.projectId !== projectId && !(scope === "public" && run.researchScope === "public"))) blocked.add(run.agentId);
+  const evidence = indexDeliveryEvidence(runs);
+  const outsideProject = new Set<string>();
+  if (scope === "project") for (const run of runs) {
+    if (run.kind === "research" && run.agentId && (run.researchScope === "isolated" || run.projectId !== projectId)) {
+      outsideProject.add(run.agentId);
+    }
   }
-  return latestTaskRuns(runs).reverse().filter(run => run.kind === "research" && run.agentId && !blocked.has(run.agentId));
+  return latestTaskRuns(runs).reverse().filter(run => {
+    if (run.kind !== "research" || !run.agentId || outsideProject.has(run.agentId)) return false;
+    const sources = evidence.forRun(run);
+    return scope === "public" ? !sources.length : sources.every(project => project === (projectId ?? null));
+  });
 }
 
 /** A task can be resumed after a later run has added private material to the same journal. */
 export function researchJournalAllowed(task: MintBotTaskRun, rows: MintBotTaskRun[]) {
+  const sources = indexDeliveryEvidence(rows).forRun(task);
+  if (task.researchScope === "public") return !sources.length;
+  if (task.agentId && task.researchScope !== "isolated" && sources.some(project => project !== (task.projectId ?? null))) return false;
   const journals = new Set([task.agentId ?? task.runId, task.parentRunId].filter(Boolean));
   return rows.every(other => {
     if (other.kind !== "research" || other.runId === task.runId || !journals.has(other.agentId ?? other.runId)) return true;
-    if (task.researchScope === "public") return other.researchScope === "public";
     if (task.projectId !== other.projectId) return false;
     return (other.researchScope !== "isolated" && task.researchScope !== "isolated") || other.id === task.id;
-  });
-}
-
-/** A delivery can contain facts from every earlier use of its worker journal. */
-export function publicResearchEvidence(runs: MintBotTaskRun[], taskIds?: string[]): boolean {
-  if (!taskIds?.length) return false;
-  const privateAgents = new Set(runs.filter(run => run.researchScope !== "public").map(run => run.agentId));
-  const latest = new Map(latestTaskRuns(runs).map(run => [run.id, run]));
-  return taskIds.every(id => {
-    const task = latest.get(id);
-    return task?.kind === "research" && !!task.agentId && !privateAgents.has(task.agentId);
   });
 }
 

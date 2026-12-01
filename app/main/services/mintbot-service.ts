@@ -1,6 +1,6 @@
 import { getPromptDefaults } from "./system-prompt-manager";
 import { setTimeout as delay } from "node:timers/promises";
-import { addressedSession, sessionDirections, wantsExistingResearch, requestsFreshSession, independentResearch, researchCandidates, researchJournalAllowed, researchChoices, hasRelatedCandidate, publicResearchEvidence, MintBotAgentPool } from "./mintbot-agent-pool";
+import { addressedSession, sessionDirections, wantsExistingResearch, requestsFreshSession, independentResearch, researchCandidates, researchJournalAllowed, researchChoices, hasRelatedCandidate, MintBotAgentPool } from "./mintbot-agent-pool";
 import { createHash, randomUUID } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, renameSync, statSync, writeFileSync } from "node:fs";
 import path from "node:path";
@@ -25,7 +25,8 @@ import { MintBotHandoff, ownedTask, taskLabel, authorizedWait, authorizedContinu
 import { registerBotHost, type BotHost } from "./mintbot-lifecycle";
 import { botDirectory } from "./mintbot-generation";
 import { botSessionFactory, researchJournal } from "./mintbot-session";
-import { deliveredContext, indexDeliveryEvidence, limitDeliveryProjection, localReadScope, taskReadScope } from "./mintbot-delivery-context";
+import { indexDeliveryEvidence } from "./mintbot-evidence";
+import { deliveredContext, limitDeliveryProjection, localReadScope, taskReadScope } from "./mintbot-delivery-context";
 import { MintBotTimeline, acceptanceMessage } from "./mintbot-timeline";
 import { authorizesTaskAmendment, isDirectTaskQuote, permitsProjectExecution, requestsContinuation } from "./mintbot-tasks";
 import { MintBotInputs, type AcceptedInput } from "./mintbot-inputs";
@@ -632,7 +633,7 @@ function createBotRuntime(host:BotHost, store:Store, coordinator:SessionCoordina
     const crossesSource = old.projectId !== sourceProjectId;
     const isolated = !!restrictions?.isolated || (crossesSource && (old.workspace
       ? !!restrictions?.hasProjectMaterial
-      : !restrictions?.publicOnly || !publicResearchEvidence(ledger.all(), [old.id])));
+      : !restrictions?.publicOnly || indexDeliveryEvidence(ledger.all()).forRun(old).length > 0));
     const requiresReport = restrictions?.requiresReport ?? reportRequirement(instruction) ?? old.requiresReport;
     const compatible = !isolated && compatibleRole(old, role);
     signal?.throwIfAborted();
@@ -675,9 +676,7 @@ function createBotRuntime(host:BotHost, store:Store, coordinator:SessionCoordina
     // Put a bounded shortlist in the first request. Only public journals may
     // contribute free text here, regardless of which project opened the Bot.
     const history = ledger.all();
-    const privateJournals = new Set(history.filter(r => r.researchScope !== "public").map(r => r.agentId));
-    const publicCandidates = researchCandidates(history, "public", researchProject)
-      .filter(r => !privateJournals.has(r.agentId));
+    const publicCandidates = researchCandidates(history, "public", researchProject);
     const shortlist = researchChoices(publicCandidates, text, 0).candidates.slice(0, 5)
       .map(({ taskId, title }) => ({ taskId, title }));
     const userDay = memoryDay(receivedAt);
@@ -1027,8 +1026,7 @@ function createBotRuntime(host:BotHost, store:Store, coordinator:SessionCoordina
       const previous = dispatched.get(key);
       if (previous) return toolResult(taskLabel(previous));
       const role = botRole("research",input.role,requested,input.readOnly || (workspace?.permissionMode ?? workMode(store,sourceSession)) === "readonly",input.disableWeb);
-      const scoped = freshResearch || mixed ? [] : researchCandidates(ledger.all(),scope === "public" ? "public" : "project",projectId)
-        .filter(task=>scope!=="public" || !journalEvidence.forRun(task).length);
+      const scoped = freshResearch || mixed ? [] : researchCandidates(ledger.all(),scope === "public" ? "public" : "project",projectId);
       const candidates = scoped.filter(task => compatibleRole(task, role) && (workspace ? !!task.workspace && sameWorkDirectory(workspace,task.workspace) && workspace.permissionMode === task.workspace.permissionMode && workspace.permissionSessionId === task.workspace.permissionSessionId : !task.workspace));
       const prior = candidates.find(r => r.id === input.reuseTaskId);
       if (input.reuseTaskId && !freshResearch && !scoped.some(r => r.id === input.reuseTaskId)) throw new Error("指定的资料会话不属于本次可用范围。请重新查看候选。");
