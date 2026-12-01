@@ -1,37 +1,69 @@
 import path from "node:path";
 import { z } from "zod";
 import { resolveHome } from "../utils/paths";
-import { bindProjectDirectory, type ProjectDirectory } from "./project-directory";
-import { checkedFile, documentsDirectory, reportLocation, writeTextFile } from "./agent-materials";
+import type { ProjectDirectory } from "./project-directory";
+import { checkedFile, documentLocation, documentsDirectory, FileNotWrittenError, reportLocation, writeTextFile } from "./agent-materials";
 import { unquotedUserText } from "./mintbot-tasks";
 import { getDefineToolFn } from "./pi-sdk";
 import type { MintBotInputs } from "./mintbot-inputs";
-import { isWithin } from "./permission/access-policy";
+import { canonicalPolicyPath, isWithin } from "./permission/access-policy";
 
-export function requestsDocument(text: string) {
-  const direct = unquotedUserText(text.replace(/```[\s\S]*?(?:```|$)/gu," ").replace(/^(?:>|(?:用户|助手|User|Bot)[：:]).*$/gimu," "));
-  if (/仅供参考|仅作参考|举例|例如|假设|不要(?:创建|写|保存)|不用(?:写|保存)|别(?:写|存)|先讨论|只讨论|怎么写|如何写|don't (?:write|save)|do not (?:write|save)/iu.test(direct)) return false;
-  return /保存|另存|追加|新建|创建|记到|记在|记入|存到|存为|存下|留[一份下]|写[一份个段到入成下]|生成|整理.{0,16}(?:笔记|报告|文档)|\b(?:write|save|append|create|draft)\b/iu.test(direct);
+const writeAction = /保存|另存|追加|新建|创建|记[在入到]|存[到为下]|留一份|写[一份个段到入成下]|生成|整理|交付|\b(?:write|save|append|create|draft|deliver)\b/iu;
+const fileCue = /文件|笔记|报告|文档|备忘|脚本|表格|清单|Markdown|\.(?:md|txt|csv|tsv|js|mjs|cjs|ts|py|sh|ps1|sql)\b|\b(?:files?|notes?|reports?|documents?|scripts?|spreadsheets?)\b/iu;
+const appendAction = /追加|补[到入充]|记[在入到]|写入|加[在到入]|\b(?:append|add to)\b/iu;
+const destinationCue = /目标|文件名|路径|保存位置|\b(?:target|filename|path)\b/iu;
+const excludedClause = /^(?:请\s*)?(?:仅供参考|仅作参考|只供参考|举例|例如|假设|引用|参考|对照|比照|借鉴|读取|查看|读一下|先讨论|只讨论|(?:for reference only|for example|refer to|read|compare with)\b)/iu;
+const excludedAction = /(?:不要|别|不用|无需|请勿|不必|禁止|不能)[^，。；\n]{0,14}(?:创建|新建|写|存|追加|修改|动)|(?:怎么|如何)(?:创建|新建|写|保存|追加)|\b(?:don't|do not|never|how to)\s+(?:write|save|append|create)\b/iu;
+
+function fileInstructions(user: string) {
+  const raw = user.replace(/```[\s\S]*?(?:```|$)|~~~[\s\S]*?(?:~~~|$)/gu,"\n")
+    .replace(/^[ \t]*(?:>|(?:用户|助手|User|Bot|Assistant)[：:])[^\n]*/gimu,"\n");
+  const words = unquotedUserText(raw).replace(/`[^`\n]*`/gu, quoted => " ".repeat(quoted.length));
+  // Split prose using its original offsets so a quoted path keeps its punctuation.
+  const slices: Array<{text:string; words:string}> = [];
+  let start = 0;
+  for (const segment of words.matchAll(/[，,。；;！？!?\n]|(?:而是|改为)|并(?=将|把|保存|另存|写|追加)|$/gu)) {
+    const end = segment.index;
+    const clause = words.slice(start,end).trim();
+    const source = raw.slice(start,end).trim();
+    if (source && !excludedClause.test(clause) && !excludedAction.test(clause)) slices.push({text:source,words:clause});
+    start = end + segment[0].length;
+  }
+  return slices;
 }
 
-export function explicitlyNamesFile(user: string, name: string) {
+export function requestsDocument(text: string) {
+  const instructions = fileInstructions(text);
+  const hasAction = ({words}: {words:string}) => writeAction.test(words) || appendAction.test(words);
+  return instructions.some(clause => hasAction(clause) && fileCue.test(clause.text)) ||
+    (instructions.some(hasAction) && instructions.some(clause => fileCue.test(clause.text) && (!clause.words || destinationCue.test(clause.words))));
+}
+
+function fileMention(name: string) {
   const requested = name.trim();
-  if (!requested || /[\r\n]/u.test(requested)) return false;
+  if (!requested || /[\r\n]/u.test(requested)) return;
   // Require the complete path. A matching basename inside another folder is not a target.
   const escaped = requested.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-  return new RegExp(`(?:^|[^a-zA-Z0-9_./\\\\~-])${escaped}(?=$|[^a-zA-Z0-9_./\\\\~-])`, "u").test(user);
+  return new RegExp(`(?:^|[^a-zA-Z0-9_./\\\\~-])${escaped}(?=$|[^a-zA-Z0-9_./\\\\~-])`, "u");
+}
+
+export function explicitlyNamesFile(user: string, name: string, append = false) {
+  const mention = fileMention(name);
+  return !!mention && fileInstructions(user).some(clause => mention.test(clause.text) && (
+    (append ? appendAction : writeAction).test(clause.words) || destinationCue.test(clause.words) ||
+    clause.text.replace(/^["'`“‘「『《]|["'`”’」』》]$/gu, "") === name.trim()));
 }
 
 export function saveDelivery(inputs: MintBotInputs, owner:string, version:number, root:ProjectDirectory,
     relative:string, action:"create"|"append", content:string) {
   const target = checkedFile(root, relative, true);
-  return inputs.saveFile(owner,version,target,action,content,() => writeTextFile(root,relative,action,content));
+  return inputs.saveFile(owner,version,target,action,content,() => writeTextFile(root,relative,action,content),error => error instanceof FileNotWrittenError);
 }
 
 export async function createBotFileTool(options: {
   user: string; owner: string; inputs: MintBotInputs;
   project(name?:string): Promise<ProjectDirectory>;
-  writable(project?:string): void;
+  writable(project: ProjectDirectory | undefined, target: string): void;
 }) {
   const define = await getDefineToolFn();
   return define({
@@ -41,26 +73,31 @@ export async function createBotFileTool(options: {
     async execute(_id,raw,signal) {
       const input=z.object({action:z.enum(["create","append"]),project:z.string().min(1).optional(),path:z.string().trim().min(1).max(1024),content:z.string().min(1)}).strict().parse(raw);
       if (!requestsDocument(options.user)) throw new Error("当前消息没有要求保存文件。");
-      if (input.action === "append" && !/追加|补[到入充]|记[在入到]|写入|加[在到入]|append|add to/iu.test(unquotedUserText(options.user))) throw new Error("向已有文件追加需要本轮用户的追加要求。");
-      const named = explicitlyNamesFile(options.user,input.path);
+      const append = input.action === "append";
+      if (append && !fileInstructions(options.user).some(clause => appendAction.test(clause.words))) throw new Error("向已有文件追加需要本轮用户的追加要求。");
+      const named = explicitlyNamesFile(options.user,input.path,append);
       if ((input.project || input.action === "append") && !named) throw new Error("请核对用户指定的目标文件。");
+      if (!named && fileMention(input.path)?.test(options.user)) throw new Error("请核对用户指定的目标文件。");
       const absolute = path.isAbsolute(input.path) || /^~[/\\]/u.test(input.path);
-      let root:ProjectDirectory, relative:string;
-      if (input.project) {
-        root = await options.project(input.project);
-        relative = absolute ? path.relative(root.cwd,resolveHome(input.path)) : input.path;
-      } else if (absolute) {
+      let project: ProjectDirectory | undefined;
+      let root: ProjectDirectory, relative: string;
+      const absoluteTarget = absolute ? path.resolve(resolveHome(input.path)) : undefined;
+      if (input.project || absoluteTarget) {
         if (!named) throw new Error("请使用用户明确指定的文件位置。");
-        const docs = bindProjectDirectory(documentsDirectory()), target = resolveHome(input.path);
-        if (isWithin(docs.cwd,target)) root = docs;
-        else root = await options.project();
-        relative = path.relative(root.cwd,target);
+        const documents = input.project ? undefined : path.resolve(documentsDirectory());
+        const docs = documents && absoluteTarget && (isWithin(documents,absoluteTarget) ? documents
+          : canonicalPolicyPath(documents,documents));
+        if (docs && absoluteTarget && isWithin(docs,absoluteTarget)) ({root,relative}=documentLocation(path.relative(docs,absoluteTarget)));
+        else {
+          root = project = await options.project(input.project);
+          relative = absoluteTarget ? path.relative(root.cwd,absoluteTarget) : input.path;
+        }
       } else {
         if (path.basename(input.path)!==input.path || input.path.includes("\\")) throw new Error("项目内的相对路径需要指定项目。");
         ({root,relative}=reportLocation("Notes",input.path));
       }
       signal?.throwIfAborted();
-      options.writable(input.project);
+      options.writable(project,checkedFile(root,relative,true));
       const receipt = saveDelivery(options.inputs, options.owner,1,root,relative,input.action,input.content);
       return {content:[{type:"text" as const,text:JSON.stringify(receipt)}],details:{}};
     },
