@@ -78,6 +78,23 @@ export interface MintBotTaskSummary {
   sessionId?: string;
 }
 
+export interface MintBotVerificationTarget {
+  id: string;
+  label: string;
+  command: string;
+  expectedExitCode?: number | "nonzero";
+}
+
+export interface MintBotCommandReceipt {
+  attemptId: string;
+  startedOrder: number;
+  verificationId?: string;
+  commandKey?: string;
+  processId?: string;
+  exitCode?: number;
+  interrupted?: string;
+}
+
 export interface MintBotTaskRun extends MintBotTaskSummary {
   /** Host snapshot; public task APIs return only the template reference and observed loadout. */
   preparedRole?: PreparedRole;
@@ -86,6 +103,8 @@ export interface MintBotTaskRun extends MintBotTaskSummary {
   executionMode?: string;
   /** Target resolved by the host before a project worker is admitted. */
   requiresCommand?: boolean;
+  verificationTargets?: MintBotVerificationTarget[];
+  expectedVerificationExit?: number | "nonzero";
   requiresReport?: boolean;
   files?: {id:string;path:string}[];
   workspace?: { cwd: string; directoryId: string; permissionMode: "readonly" | "standard" | "full"; permissionSessionId?: string };
@@ -105,7 +124,7 @@ export interface MintBotTaskRun extends MintBotTaskSummary {
   effectiveDay?: string;
   scopeVersion?: number;
   inbox?: { text: string; status: "pending" | "attempted" | "included" | "unused" | "unknown" | "superseded"; version: number }[];
-  reports?: { text: string; kind: "finding" | "decision" | "incomplete" | "final" | "operation" | "command_exit"; version: number }[];
+  reports?: { text: string; kind: "finding" | "decision" | "incomplete" | "final" | "operation" | "command_exit"; version: number; command?: MintBotCommandReceipt }[];
 }
 
 export interface MintBotAttachment { id: string; name: string; fingerprint: string }

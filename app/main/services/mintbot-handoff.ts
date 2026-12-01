@@ -1,6 +1,6 @@
 import { existsSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { randomUUID } from "node:crypto";
-import type { MintBotTaskRun } from "../../shared/mintbot";
+import type { MintBotCommandReceipt, MintBotTaskRun } from "../../shared/mintbot";
 import { dateBoundInstruction, latestTaskRuns, taskSummary, unquotedUserText } from "./mintbot-tasks";
 
 type Receipt = NonNullable<MintBotTaskRun["inbox"]>[number];
@@ -31,6 +31,7 @@ type Wait = {
   quietSources?: boolean;
   mutedTaskIds?: string[];
   requiresTestRuns?: boolean;
+  requiresPassingTests?: boolean;
   afterInput?: number;
 };
 type Row = Omit<MintBotTaskRun, "inbox" | "reports"> & {
@@ -53,6 +54,70 @@ export const openRun = (state: MintBotTaskRun["state"]) => ["queued", "recorded"
 const decisionEligible = (state: MintBotTaskRun["state"]) => ["recorded", "submitted", "received", "running", "attention"].includes(state);
 const accepting = (state: MintBotTaskRun["state"]) => ["queued", "recorded", "running"].includes(state);
 const version = (row: Row) => row.entries?.at(-1)?.version ?? 1;
+
+function verificationRule(row: Row, basis = version(row)) {
+  const scope = row.entries?.filter(entry => entry.kind === "scope" && entry.version <= basis).at(-1);
+  const instruction = scope?.text ?? row.instruction;
+  const clauses = unquotedUserText(instruction).split(/[，,。；;！？!?\n]/u);
+  return {
+    instruction,
+    required: scope ? projectNeedsCommand(scope.text) : !!row.requiresCommand,
+    targets: scope ? undefined : row.verificationTargets,
+    expectedExit: scope ? undefined : row.expectedVerificationExit,
+    kinds: (["test", "build", "check"] as const).filter(kind => {
+      const keyword = validationKeywords[kind];
+      return clauses.some(clause => keyword.test(clause) && !forbids(clause, keyword));
+    }),
+  };
+}
+
+const validationKeywords = {
+  test: /测试|用例|\btests?\b/iu,
+  build: /构建|编译|\bbuild\b/iu,
+  check: /静态检查|类型检查|\b(?:lint|typecheck)\b/iu,
+};
+const validationLabels: Record<string, string> = {
+  "verification:test": "测试", "verification:build": "构建", "verification:check": "静态检查",
+};
+
+function verificationState(row: Row) {
+  const rule = verificationRule(row);
+  const labels = new Map(rule.targets?.map(target => [target.id, target]));
+  const latest = new Map<string, Event & { command: MintBotCommandReceipt }>();
+  for (const event of row.events ?? []) {
+    const command = event.command;
+    if (event.version !== version(row) || !command?.verificationId || !Number.isSafeInteger(command.startedOrder) || command.startedOrder < 1) continue;
+    if (rule.targets && !labels.has(command.verificationId)) continue;
+    const key = JSON.stringify([command.verificationId, command.commandKey]);
+    const previous = latest.get(key)?.command;
+    if (!previous || command.startedOrder > previous.startedOrder || (command.startedOrder === previous.startedOrder && command.attemptId === previous.attemptId)) {
+      latest.set(key, { ...event, command });
+    }
+  }
+  const attempts = [...latest.values()].sort((a,b) => a.command.startedOrder - b.command.startedOrder);
+  const missing = rule.targets
+    ? rule.targets.filter(target => !attempts.some(event => event.command.verificationId === target.id)).map(target => target.label)
+    : !rule.required ? [] : rule.kinds.length > 1
+      ? rule.kinds.filter(kind => !attempts.some(event => event.command.verificationId === "verification:" + kind))
+        .map(kind => validationLabels["verification:" + kind])
+      : !attempts.length ? ["本轮验证"] : [];
+  const outstanding = attempts.filter(event => event.kind !== "command_exit" || !Number.isInteger(event.command.exitCode) || event.command.interrupted);
+  const failed = attempts.filter(event => {
+    const code = event.command.exitCode;
+    if (outstanding.includes(event)) return false;
+    const expected = (rule.targets ? labels.get(event.command.verificationId!)?.expectedExitCode : rule.expectedExit) ?? 0;
+    return expected === "nonzero" ? code === 0 : code !== expected;
+  });
+  return {
+    missing, outstanding, failed,
+    ran: !!attempts.length && !missing.length && !outstanding.length,
+    evidence: attempts.map(event => {
+      const label = labels.get(event.command.verificationId!)?.label ?? validationLabels[event.command.verificationId!] ?? "本轮验证";
+      const status = outstanding.includes(event) ? "待核对" : failed.includes(event) ? "未通过" : "符合预期";
+      return `${label}（${status}）\n${event.text}`;
+    }),
+  };
+}
 
 function enqueueDelivery(row: Row, rows: Row[], key: string, kind: Delivery["kind"], text: string, basis: number) {
   if (row.muted || (row.finalOnly && kind === "finding") || !row.deliveries || row.deliveries.some(item => item.key === key && item.version === basis)) return;
@@ -104,7 +169,7 @@ function visible(run: Row): MintBotTaskRun {
       profile: run.preparedRole.profile }, executionTools: run.executionTools, executionMode: run.executionMode } : {}),
     scopeVersion: version(run),
     inbox: run.entries?.map(({ text, status, version }) => ({ text, status, version })),
-    reports: run.events?.map(({ text, kind, version }) => ({ text, kind, version })),
+    reports: run.events?.map(({ text, kind, version, command }) => ({ text, kind, version, ...(command ? { command } : {}) })),
   };
 }
 
@@ -139,7 +204,7 @@ export class MintBotHandoff {
   }
 
   all(): MintBotTaskRun[] {
-    return this.rows().map(row => ({ ...taskSummary(row), preparedRole: row.preparedRole, reportPath:row.reportPath, finalOnly:row.finalOnly, requiresReport:row.requiresReport, workspace: row.workspace, requestId: row.requestId, parentRunId: row.parentRunId,
+    return this.rows().map(row => ({ ...taskSummary(row), requiresCommand:row.requiresCommand, verificationTargets:row.verificationTargets, expectedVerificationExit:row.expectedVerificationExit, preparedRole: row.preparedRole, reportPath:row.reportPath, finalOnly:row.finalOnly, requiresReport:row.requiresReport, workspace: row.workspace, requestId: row.requestId, parentRunId: row.parentRunId,
       followUp: row.followUp, receivedDay: row.receivedDay, followUpDay: row.followUpDay, error: row.error, result: row.result,
       effectiveInstruction: row.entries?.filter(entry => entry.kind === "scope").at(-1)?.text }));
   }
@@ -235,7 +300,8 @@ export class MintBotHandoff {
     }
     const previous = run.revision > 1 ? rows.find(r => r.id === run.id && r.revision === run.revision - 1) : undefined;
     this.persistRun({ ...taskSummary(run), requestId: run.requestId, parentRunId: run.parentRunId,
-      followUp: run.followUp, receivedDay: run.receivedDay, followUpDay: run.followUpDay, noWeb: run.noWeb, reportPath:run.reportPath, requiresReport:run.requiresReport, finalOnly:run.finalOnly ?? previous?.finalOnly, muted: run.muted ?? previous?.muted, workspace: run.workspace, preparedRole: run.preparedRole, requiresCommand: run.requiresCommand, deliveries: ownedTask(run) ? [] : undefined });
+      followUp: run.followUp, receivedDay: run.receivedDay, followUpDay: run.followUpDay, noWeb: run.noWeb, reportPath:run.reportPath, requiresReport:run.requiresReport, finalOnly:run.finalOnly ?? previous?.finalOnly, muted: run.muted ?? previous?.muted, workspace: run.workspace, preparedRole: run.preparedRole,
+      requiresCommand: run.requiresCommand, verificationTargets: run.verificationTargets, expectedVerificationExit: run.expectedVerificationExit, deliveries: ownedTask(run) ? [] : undefined });
   }
 
   noteLoadout(runId: string, tools: string[], mode: string) {
@@ -291,15 +357,18 @@ export class MintBotHandoff {
       const pendingShell = events.some(e => e.key.startsWith("shell-start:") && !ended.has(e.key.slice("shell-start:".length)));
       const receipts = events.filter(e => e.version === version(row)).reverse();
       const operated = receipts.some(e => e.kind === "command_exit" || e.key.startsWith("performed:"));
-      const latestScope = row.entries?.filter(e => e.kind === "scope").at(-1);
-      const needsCommand = latestScope ? projectNeedsCommand(latestScope.text) : row.requiresCommand;
-      const missingCommand = needsCommand && !receipts.some(e => e.kind === "command_exit");
-      const failedShell = receipts.find(e => e.key.startsWith("shell-failed:"));
-      if (pendingShell || failedShell || missingCommand || !operated) {
+      const oldFailure = receipts.find(e => e.key.startsWith("shell-failed:") && !e.command);
+      const verification = verificationState(row);
+      if (pendingShell || oldFailure || verification.failed.length || verification.outstanding.length || verification.missing.length || !operated) {
         row.state = "attention";
         const refused = receipts.find(e => e.key.startsWith("denied:") || e.key.startsWith("unconfirmed:"));
-        row.error = pendingShell ? "命令只有启动回执，退出结果尚待核对。"
-          : failedShell?.text ?? refused?.text ?? (missingCommand ? "本轮缺少命令退出回执，实际运行结果尚待核对。" : "本次项目操作还没有可核对的执行回执。");
+        const problems = [
+          pendingShell ? "命令只有启动回执，退出结果尚待核对。" : "",
+          oldFailure?.text,
+          verification.missing.length ? `本轮缺少命令退出回执：${verification.missing.join("、")}。` : "",
+          ...verification.evidence,
+        ].filter(Boolean);
+        row.error = problems.join("\n\n") || refused?.text || "本次项目操作还没有可核对的执行回执。";
         delete row.result;
       }
     }
@@ -404,18 +473,24 @@ export class MintBotHandoff {
     });
   }
 
-  report(runId: string, basis: number, key: string, kind: Event["kind"], text: string, request?: string) {
+  verification(runId: string, basis: number) {
+    const row = this.rows().find(item => item.runId === runId);
+    if (!row) throw new Error("执行记录不存在。");
+    return verificationRule(row, basis);
+  }
+
+  report(runId: string, basis: number, key: string, kind: Event["kind"], text: string, request?: string, command?: MintBotCommandReceipt) {
     this.mutate(runId, (row, rows) => {
       if (key === "terminal") this.close(row);
       if (row.events?.some(e => e.key === key && e.version === basis)) return;
-      (row.events ??= []).push({ key, kind, text, version: basis, request });
+      (row.events ??= []).push({ key, kind, text, version: basis, request, ...(command ? { command } : {}) });
       if (ownedTask(row) && (kind === "finding" || kind === "decision") && !row.intakeClosed && accepting(row.state)) {
         enqueueDelivery(row, rows, key, kind, text, basis);
       }
     });
   }
 
-  waitFor(ids: string[], when: Wait["when"], quote: string, notifyQuote: string | undefined, requestId: string, publishOnReady = false, quietSources = false, requireRuns = requiresTestRuns(quote)) {
+  waitFor(ids: string[], when: Wait["when"], quote: string, notifyQuote: string | undefined, requestId: string, publishOnReady = false, quietSources = false, requireRuns = requiresTestRuns(quote), requirePasses = requiresPassingTests(quote)) {
     const rows = this.rows();
     const refs = [...new Set(ids)].map(id => {
       const row = rows.filter(r => r.id === id).sort((a,b) => b.revision - a.revision)[0];
@@ -428,7 +503,8 @@ export class MintBotHandoff {
     const hasOwned = refs.some(ref => ownedTask(rows.find(r => r.runId === ref.runId)));
     const id = randomUUID();
     const row: Row = { id, runId: id, revision: 1, kind: "parent", title: quote.slice(0,80), instruction: quote,
-      state: "waiting", requestId, deliveries: [], wait: { refs, quote, when, notify: !!notifyQuote || publishOnReady, notifyQuote, quietSources, requiresTestRuns: when === "results" && requireRuns && hasOwned } };
+      state: "waiting", requestId, deliveries: [], wait: { refs, quote, when, notify: !!notifyQuote || publishOnReady, notifyQuote, quietSources,
+        requiresTestRuns: when === "results" && (requireRuns || requirePasses) && hasOwned, requiresPassingTests: when === "results" && requirePasses && hasOwned } };
     rows.push(row);
     this.commit(rows);
     return this.waitReceipt(row);
@@ -436,7 +512,8 @@ export class MintBotHandoff {
 
   private waitReceipt(row: Row) {
     return { ...taskLabel(row), evidenceRequired: row.wait?.requiresTestRuns ? "test_runs" : "reports",
-      ...(row.wait?.requiresTestRuns ? { limitation: "实测比较需要所依赖任务的本轮运行回执。" } : {}) };
+      ...(row.wait?.requiresTestRuns ? { limitation: row.wait.requiresPassingTests
+        ? "比较前每项必做验证都须有本轮通过回执。" : "实测比较需要所依赖任务的本轮运行回执。" } : {}) };
   }
 
   /** Claim once on disk before asking the parent model. An ambiguous crash is never replayed. */
@@ -452,16 +529,20 @@ export class MintBotHandoff {
       const evidence = inputs.flatMap(r => {
         if (!r) return [];
         if (row.wait!.when === "results") {
-          if (r.state !== "result") return [];
-          const receipts = row.wait!.requiresTestRuns ? r.events?.filter(e => e.kind === "command_exit" && e.version === version(r)).map(e => e.text) : undefined;
-          return [{ title: r.title, text: [r.result, ...(receipts ?? [])].filter(Boolean).join("\n\n") }];
+          if (!row.wait!.requiresTestRuns) return r.state === "result" ? [{ title: r.title, text: r.result ?? "" }] : [];
+          if (r.kind !== "work" || !["result", "attention", "failed"].includes(r.state)) return [];
+          const verification = verificationState(r);
+          if (!verification.ran || row.wait!.requiresPassingTests && verification.failed.length) return [];
+          return [{ title: r.title, text: verification.evidence.join("\n\n") }];
         }
         if (!decisionEligible(r.state)) return [];
         return (r.events ?? []).filter(e => e.kind === "decision" && e.version === version(r)).map(e => ({ title: r.title, text: e.text }));
       });
       const ready = row.wait.when === "results" ? evidence.length === inputs.length : evidence.length > 0;
       const exhausted = row.wait.when === "results"
-        ? inputs.some(r => r && !openRun(r.state) && r.state !== "result")
+        ? row.wait.requiresTestRuns
+          ? inputs.every(r => r && !openRun(r.state))
+          : inputs.some(r => r && !openRun(r.state) && r.state !== "result")
         : inputs.every(r => r && !openRun(r.state));
       if (!ready && !exhausted) continue;
       const previousCutoff = row.wait.afterInput;
@@ -471,16 +552,9 @@ export class MintBotHandoff {
       }
       if (!ready) {
         row.state = "attention";
-        row.error = "依赖执行已结束，等待条件未满足。";
-        parentStatus(row, rows, `关于“${row.title}”，还缺满足条件的结果，已有资料先发给你。`);
-        dirty = true;
-        continue;
-      }
-      // A read-only researcher can review existing materials, but cannot
-      // attest that a requested new test actually ran. Prose is not a run receipt.
-      if (row.wait.requiresTestRuns && inputs.some(r => !r?.events?.some(e => e.kind === "command_exit" && e.version === version(r)))) {
-        row.state = "attention";
-        row.error = "还缺实际运行记录，尚不能按实测结果比较。";
+        row.error = row.wait.requiresPassingTests ? "还缺必做验证的通过回执，尚不能按通过后的结果比较。"
+          : row.wait.requiresTestRuns ? "还缺实际运行记录，尚不能按实测结果比较。"
+          : "依赖执行已结束，等待条件未满足。";
         parentStatus(row, rows, `关于“${row.title}”，${row.error}`);
         dirty = true;
         continue;
@@ -623,8 +697,23 @@ function forbids(user: string, action: RegExp) {
 export function projectNeedsCommand(text: string) {
   const action = unquotedUserText(text).split(/[，,。；;！？!?\n]/u).some(clause =>
     !/(?:不用|无需|不必|不要|别|先不|do not|don.t|skip)\s*(?:再|实际|重新)?\s*(?:跑|执行|运行|构建|测试|run|test|build)/iu.test(clause) &&
-    /(?:跑|运行|执行).{0,18}(?:测试|验证|用例|构建)|(?:再跑|重跑)(?:一遍|一次|一下)|\b(?:re)?run\b.{0,24}\b(?:tests?|build|checks?|verification)\b/iu.test(clause));
+    /(?:跑|运行|执行).{0,24}(?:测试|验证|用例|构建|\b(?:tests?|build|checks?|verify|lint|pytest|vitest|tsc)\b)|(?:再跑|重跑)(?:一遍|一次|一下)|\b(?:re)?run\b.{0,24}\b(?:tests?|build|checks?|verification)\b/iu.test(clause));
   return requiresTestRuns(text, action);
+}
+
+export function projectExpectedExit(text: string): number | "nonzero" | undefined {
+  const direct = unquotedUserText(text.replace(/(`{3,}|~{3,})[\s\S]*?(?:\1|$)/gu, ""));
+  if (hypothetical.test(direct) || forbids(direct, /退出|错误码|失败|复现|diagnos|reproduc|exit code/iu)) return undefined;
+  const requested = /(?:预期|应当|应该|须|应|expect(?:ed|s)?).{0,18}?(?:退出码|错误码|exit code)\s*(?:为|是|=|of|to be)?\s*(\d+)\b/iu.exec(direct);
+  if (requested) return Number(requested[1]);
+  if (/(?:复现.{0,12}(?:失败|报错)|(?:诊断|定位|排查|查明).{0,14}(?:失败原因|报错原因)|(?:reproduce|diagnose).{0,24}(?:failure|error))/iu.test(direct) &&
+      !/(?:修复|解决后|直到.{0,5}通过|fix|until.{0,8}pass)/iu.test(direct)) return "nonzero";
+}
+
+export function requiresPassingTests(text: string) {
+  const direct = unquotedUserText(text);
+  if (forbids(direct, /通过|成功|pass|succeed/iu)) return false;
+  return /(?:都|均|全部|每项|各项|测试|验证|用例|构建).{0,20}(?:通过|成功)(?:了)?(?:以后|之后|后|才|再)|(?:all.{0,20}(?:tests|checks|builds)|(?:once|after|when).{0,20}(?:tests|checks|builds)).{0,14}(?:passed?|succeed(?:ed)?)/iu.test(direct);
 }
 
 // Distinguish waiting for a new execution from comparing records already supplied.
@@ -652,7 +741,7 @@ export function authorizedWait(user: string, quote: string, when: Wait["when"], 
   if (!quote || !user.includes(quote)) return false;
   const direct = unquotedUserText(user);
   if (hypothetical.test(direct) || /(?:是否应该|要不要)(?:先)?(?:等|安排|登记|比较)/u.test(direct)) return false;
-  const condition = when === "results" ? /(?:完成后|结束后|查完|查好|齐了|到齐|都到|拿到|收到|出结果|查清|(?:跑过|跑完|测完|回来|出来|准备好|弄好|有结果)(?:了)?(?:以后|之后|后|时|再|就)|等.{1,30}(?:齐|回来|出来|跑完|测完)|once|after|when)/iu
+  const condition = when === "results" ? /(?:完成后|结束后|查完|查好|齐了|到齐|都到|拿到|收到|出结果|查清|(?:跑过|跑完|测完|通过|回来|出来|准备好|弄好|有结果)(?:了)?(?:以后|之后|后|时|再|就)|等.{1,30}(?:齐|回来|出来|跑完|测完)|once|after|when)/iu
     : /(?:遇到|需要|如果|若|碰到|when|if).{0,30}(?:决定|选择|确认|决策|取舍|decision|input|approval)/iu;
   const action = when === "results" ? synthesis : /问我|告诉我|通知我|提醒我|向我确认|报告|汇报|整理|列出|ask me|notify me|tell me|report/i;
   if (forbids(direct, action)) return false;

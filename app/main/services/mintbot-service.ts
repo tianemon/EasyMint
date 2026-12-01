@@ -21,9 +21,9 @@ import { bindProjectDirectory, type ProjectDirectory } from "./project-directory
 import { canonicalPolicyPath, isWithin } from "./permission/access-policy";
 import { workerLoadout } from "./tool-registry";
 import { broadcast } from "./ipc-broadcast";
-import { MintBotHandoff, ownedTask, taskLabel, authorizedWait, authorizedContinuation, authorizedResearchControl, projectNeedsCommand, requiresTestRuns } from "./mintbot-handoff";
+import { MintBotHandoff, ownedTask, taskLabel, authorizedWait, authorizedContinuation, authorizedResearchControl, projectExpectedExit, projectNeedsCommand, requiresPassingTests, requiresTestRuns } from "./mintbot-handoff";
 import { MintBotInputs, type AcceptedInput } from "./mintbot-inputs";
-import { bindWorkProject, openProjectWorker, refersToProjectFiles, refersToProjectWrite, refersToPreviousWork, sameWorkDirectory, workMode } from "./mintbot-project-work";
+import { bindWorkProject, openProjectWorker, planProjectVerification, refersToProjectFiles, refersToProjectWrite, refersToPreviousWork, sameWorkDirectory, workMode } from "./mintbot-project-work";
 import { ResearchInbox } from "./mintbot-inbox";
 import { dateBoundInstruction, latestTaskRuns, messageText, unquotedUserText, finalDeliveryOnly, promptWithStop, terminalReply } from "./mintbot-tasks";
 import { memoryDay } from "./memory/codec";
@@ -922,6 +922,8 @@ export function registerMintBot(
       role: z.string().min(1), reportPath:z.string().trim().min(1).optional(), project: z.string().trim().min(1).optional(), title: z.string().trim().min(1).max(120),
       instruction: z.string().trim().min(1).max(12000), contextScope: z.enum(["public","project"]).optional(),
       readOnly: z.boolean().optional(), disableWeb: z.boolean().optional(), reuseTaskId: z.uuid().optional(),
+      verificationChecks: z.array(z.object({ label: z.string().trim().min(1).max(80), command: z.string().trim().min(1).max(2000),
+        quote: z.string().trim().min(2).max(2000), expectedExitCode: z.number().int().min(0).optional() }).strict()).min(1).max(20).optional(),
       newSessionReason: z.enum(["different_topic","independent"]).optional(), candidateOffset: z.number().int().nonnegative().default(0),
       replyOnAccept: z.string().trim().max(300).optional(), quietQuote: z.string().trim().min(1).max(2000).optional(),
     }).strict();
@@ -941,7 +943,9 @@ export function registerMintBot(
       const reuseJournal = !!prior && compatibleRole(prior, role) && sameAuthority(prior);
       signal.throwIfAborted();
       if (prior && latest(prior.id)?.runId !== prior.runId) throw new Error("任务版次已经变化，请按当前执行追加。");
-      const key = JSON.stringify(["work", project.id, input.reuseTaskId, role.template?.id, role.readOnly, role.disableWeb, input.instruction]);
+      const verificationTargets = planProjectVerification(text, input.verificationChecks);
+      const expectedVerificationExit = verificationTargets ? undefined : projectExpectedExit(text);
+      const key = JSON.stringify(["work", project.id, input.reuseTaskId, role.template?.id, role.readOnly, role.disableWeb, input.instruction, verificationTargets, expectedVerificationExit]);
       const duplicate = dispatched.get(key);
       if (duplicate) return toolResult(taskLabel(duplicate));
       if (!prior && !freshWork && (!input.newSessionReason || mustReuse)) {
@@ -957,7 +961,8 @@ export function registerMintBot(
       if (prior && mustReuse && !reuseJournal) throw new Error("角色或资料范围已变化，原会话无法安全续用。");
       const id = prior?.id ?? randomUUID(), runId = prior ? randomUUID() : id;
       const task: MintBotTaskRun = { id, runId, revision: (prior?.revision ?? 0) + 1, kind: "work", preparedRole: role, agentId: reuseJournal ? prior!.agentId ?? id : runId,
-        projectId: project.id, projectName: project.name, requiresCommand: projectNeedsCommand(text) || projectNeedsCommand(input.instruction),
+        projectId: project.id, projectName: project.name, requiresCommand: !!verificationTargets || expectedVerificationExit !== undefined || projectNeedsCommand(text) || projectNeedsCommand(input.instruction),
+        verificationTargets, expectedVerificationExit,
         workspace: { cwd, directoryId, permissionSessionId, permissionMode },
         state: "recorded", title: input.title, instruction: input.instruction, requestId, receivedDay: userDay, finalOnly:resultOnly, muted: input.quietQuote ? true : undefined };
       startOwnedTask(task);
@@ -1026,6 +1031,9 @@ export function registerMintBot(
         role:{type:"string", enum:callableTemplates("mintbot").list().items.map(item => item.id)},
         project:{type:"string",description:"用户要读取本机资料或操作的登记项目。公开调查请省略。"}, reportPath:{type:"string",description:"仅资料角色，可选本轮用户点名的项目内报告相对路径"}, title:{type:"string"}, instruction:{type:"string"},
         contextScope:{type:"string",enum:["public","project"]}, readOnly:{type:"boolean"}, disableWeb:{type:"boolean"},
+        verificationChecks:{type:"array",description:"项目有多项必做验证时逐项提供。command 对应同一项的实际命令。quote 引用用户本轮要求。预期非零退出码须有用户原话。",items:{
+          type:"object",properties:{label:{type:"string"},command:{type:"string"},quote:{type:"string"},expectedExitCode:{type:"integer"}},required:["label","command","quote"],
+        }},
         reuseTaskId:{type:"string"}, newSessionReason:{type:"string",enum:["different_topic","independent"]},
         candidateOffset:{type:"integer",minimum:0}, replyOnAccept:{type:"string"}, quietQuote:{type:"string"},
       }, required:["role","title","instruction"]},
@@ -1033,6 +1041,7 @@ export function registerMintBot(
         const input = dispatchSchema.parse(raw);
         const role = prepareTemplate(callableTemplates("mintbot"), input.role);
         if (input.reportPath && role.profile !== "web-research") throw new Error("reportPath 仅适用于资料调查。");
+        if (input.verificationChecks && role.profile === "web-research") throw new Error("验证项仅适用于项目执行。");
         return role.profile === "web-research" ? dispatchResearch(callId, input) : dispatchWork(callId, input);
       },
     }));
@@ -1095,7 +1104,8 @@ export function registerMintBot(
         if (!authorizedWait(text, input.quote, input.when, input.notifyQuote)) throw new Error("本轮没有明确授权这个后续条件或主动通知。");
         const allOwned = input.taskIds.every(id => ownedTask(latest(id)));
         const quiet = authorizedResearchControl(text, "mute");
-        const receipt = toolResult(ledger.waitFor(input.taskIds, input.when, input.quote, input.notifyQuote, requestId, allOwned && !quiet, allOwned && quiet, requiresTestRuns(text, input.evidenceRequired === "test_runs")));
+        const receipt = toolResult(ledger.waitFor(input.taskIds, input.when, input.quote, input.notifyQuote, requestId, allOwned && !quiet, allOwned && quiet,
+          requiresTestRuns(text, input.evidenceRequired === "test_runs"), requiresPassingTests(text)));
         return finishOnAcceptance(receipt,callId,input.replyOnAccept);
       },
     }));

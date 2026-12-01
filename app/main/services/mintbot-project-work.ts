@@ -1,15 +1,17 @@
 import { bindProjectDirectory, sameProjectDirectory } from "./project-directory";
 export { sameProjectDirectory as sameWorkDirectory } from "./project-directory";
 import { existsSync } from "node:fs";
+import { createHash } from "node:crypto";
 import path from "node:path";
-import type { MintBotTaskRun } from "../../shared/mintbot";
+import { parse as parseCommand } from "shell-quote";
+import type { MintBotCommandReceipt, MintBotTaskRun, MintBotVerificationTarget } from "../../shared/mintbot";
 import { resolveThinkingLevel, type ThinkingLevelValue } from "../../shared/thinking-levels";
 import { maskSecrets } from "../utils/secret-mask";
 import { emHome } from "../utils/paths";
 import { callableTemplates, prepareTemplate } from "./agent-templates";
 import { appEventBus } from "./app-event-bus";
-import { backgroundShellRegistry } from "./background-shell/registry";
-import type { MintBotHandoff } from "./mintbot-handoff";
+import { backgroundShellRegistry, type BackgroundShell } from "./background-shell/registry";
+import { projectExpectedExit, type MintBotHandoff } from "./mintbot-handoff";
 import type { ResearchInbox } from "./mintbot-inbox";
 import { messageText, unquotedUserText } from "./mintbot-tasks";
 import { permissionService } from "./permission/agent-permission-service";
@@ -164,9 +166,65 @@ export function workMode(store: Store, sessionId?: string) {
   return normalizePermissionMode(sessionId ? readCache(sessionId)?.permissionMode : store.getSettings().chatPermissionMode);
 }
 
+function verificationCommand(command: string): "test" | "build" | "check" | undefined {
+  let args: string[];
+  try {
+    const parsed = parseCommand(command);
+    if (!parsed.every(arg => typeof arg === "string")) return;
+    args = parsed as string[];
+  } catch {
+    return;
+  }
+  if (/^(?:env|cross-env)$/iu.test(args[0])) args.shift();
+  while (/^[a-z_][a-z0-9_]*=/iu.test(args[0])) args.shift();
+  let [runner, ...rest] = args;
+  if (!runner) return;
+  if (/^(?:npx|bunx)$/iu.test(runner)) [runner, ...rest] = rest.filter(value => value !== "--yes" && value !== "-y");
+  else if (/^(?:npm|pnpm|yarn|bun)$/iu.test(runner) && rest[0] === "exec") [, runner, ...rest] = rest;
+  if (!runner) return;
+  const name = path.basename(runner).replace(/\.(?:cmd|exe)$/iu, "");
+  const runnerTarget = /^(?:node|bun|deno|python\d*|tsx|bash|sh|powershell|pwsh)$/iu.test(name)
+    ? (rest[0] === "-m" ? rest[1] : rest[0]) ?? ""
+    : "";
+  const method = /^(?:npm|pnpm|yarn|bun|cargo|go|dotnet|gradle|gradlew|mvn|make|flutter|swift)$/iu.test(name)
+    ? (rest[0] === "run" ? rest[1] : rest[0]) ?? ""
+    : "";
+  const targets = [name === "test" ? "" : name, method, path.basename(runnerTarget)];
+  if (targets.some(value => /^(?:test(?:s|[:_.-].*)?|.*\.test\.[cm]?[jt]s|pytest|unittest|vitest|jest|playwright|mocha|ctest)(?:\.exe)?$/iu.test(value))) return "test";
+  if (targets.some(value => /^(?:build(?:[:_.-].*)?|assemble(?:Debug|Release)?|compile|xcodebuild)$/iu.test(value))) return "build";
+  if (targets.some(value => /^(?:check(?:[:_.-].*)?|verify(?:[:_.-].*)?|lint(?:[:_.-].*)?|typecheck(?:[:_.-].*)?|eslint|tsc)$/iu.test(value))) return "check";
+}
+
+export function planProjectVerification(
+  userText: string,
+  proposed?: { label: string; command: string; quote: string; expectedExitCode?: number }[],
+): MintBotVerificationTarget[] | undefined {
+  if (!proposed?.length) return;
+  const noNames = new Set<string>();
+  const direct = projectInstruction(userText, noNames);
+  if (new Set(proposed.map(item => item.command)).size !== proposed.length) throw new Error("不同验证项须绑定不同命令。");
+  return proposed.map(({ label, command, quote, expectedExitCode }, index) => {
+    const projectedQuote = projectInstruction(quote, noNames);
+    const fromUser = !!projectedQuote.trim() && [...userText.matchAll(new RegExp(quote.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"), "gu"))]
+      .some(match => {
+        const lead = direct.slice(0, match.index).split(/[，,。；;！？!?\n]/u).at(-1) ?? "";
+        return direct.slice(match.index, match.index + quote.length) === projectedQuote && !excludedTarget.test(lead + projectedQuote);
+      });
+    if (!fromUser || (!verificationCommand(command) && !quote.includes(command))) {
+      throw new Error("验证项需要本轮用户原话，以及对应的验证命令。");
+    }
+    const statedExit = projectExpectedExit(quote);
+    if (expectedExitCode !== undefined && expectedExitCode !== 0 && statedExit !== expectedExitCode) {
+      throw new Error("非零退出须有用户事先指定的退出码。");
+    }
+    return { id: `verification-${index + 1}`, label, command, expectedExitCode: expectedExitCode ?? statedExit };
+  });
+}
+
 export async function openProjectWorker(opts: {
   store: Store; projects: ProjectService; task: MintBotTaskRun; file: string;
   inbox: ResearchInbox; ledger: MintBotHandoff; tools: ToolDefinition[]; control: AbortController;
+  checkActive?: () => void;
 }) {
   const { task, store, projects, file, inbox, ledger, control } = opts;
   const role = task.preparedRole ?? prepareTemplate(callableTemplates("mintbot", "project"));
@@ -179,6 +237,7 @@ export async function openProjectWorker(opts: {
     return isPermissionModeTightening(target.permissionMode, current) ? current : target.permissionMode;
   };
   function checkTarget() {
+    opts.checkActive?.();
     signal.throwIfAborted();
     const project = projects.get(task.projectId!);
     if (!project?.exists || !sameProjectDirectory(target, bindProjectDirectory(project.path))) throw new Error("目标项目目录已变化，请重新确认工作位置。");
@@ -211,8 +270,21 @@ export async function openProjectWorker(opts: {
   };
   try {
     let releasedCreation = false;
-    const ops = new Map<string, { subject: string; version: number }>();
-    const shellVersions = new Map<string, number>();
+    type Operation = { subject: string; version: number; command?: MintBotCommandReceipt };
+    const ops = new Map<string, Operation>();
+    const backgroundOps = new Map<string, Operation>();
+    const earlyExits = new Map<string, BackgroundShell>();
+    let commandOrder = 0;
+    function shellExit(shell: BackgroundShell, op: Operation) {
+      const exitCode = Number.isInteger(shell.exitCode) && shell.exitCode! >= 0 ? shell.exitCode! : undefined;
+      const interrupted = shell.stopped ? "后台命令已停止" : shell.exitCode === -1 ? "后台命令未能启动"
+        : exitCode === undefined ? "后台命令退出状态不明" : undefined;
+      const failed = !!interrupted || exitCode !== 0;
+      ledger.report(task.runId, op.version, (failed ? "shell-failed:" : "shell-exit:") + shell.id,
+        interrupted ? "operation" : "command_exit",
+        maskSecrets(shell.command + "\n" + (interrupted ?? "退出码 " + exitCode) + "\n" + shell.output.slice(-1500)),
+        undefined, op.command && { ...op.command, processId: shell.id, exitCode, interrupted });
+    }
     const waitForShells = () => backgroundShellRegistry.waitForSession(owner);
     checkTarget();
     const session = await createPiSession({
@@ -220,7 +292,8 @@ export async function openProjectWorker(opts: {
       thinkingLevel: resolveThinkingLevel(store.getSettings().chatThinkingLevel ?? "medium", supportedThinkingLevelsOfSpec(model)) as ThinkingLevelValue,
       workerRole: { caller: "mintbot", role, signal, checkTarget },
       mintBotWorker: { manager, inbox: { name: "mintbot-handoff", factory: inbox.extension } },
-      systemPrompt: [role.prompt, "在当前绑定的 EasyMint 项目执行用户交办的工作，遵守项目规则和最新要求。用已配置的工具检查现状、动手并核对实际结果。需要测试就运行并注明结果。以任务中的前台命令等待验证结束。交付物、运行回执、权限阻塞和未完成项要说准确；禁止把启动或历史结果当成本次验证。最终答复直接给用户，有待决定事项或只能部分完成时用 report_to_parent。"].filter(Boolean).join("\n\n"),
+      systemPrompt: [role.prompt, "在当前绑定的 EasyMint 项目执行用户交办的工作，遵守项目规则和最新要求。用已配置的工具检查现状、动手并核对实际结果。需要测试就运行并注明结果。按任务约定逐项执行验证；修复后用同一验证命令重跑。交付物、运行回执、权限阻塞和未完成项要说准确；禁止把启动或历史结果当成本次验证。最终答复直接给用户，有待决定事项或只能部分完成时用 report_to_parent。",
+        task.verificationTargets?.length ? "本次验证项：" + JSON.stringify(task.verificationTargets) : undefined].filter(Boolean).join("\n\n"),
       extraTools: opts.tools, deliveryMode: "task", getPermissionMode: mode, executionOwner: owner,
       async canUseTool(name, input, options) {
         if (name === "report_to_parent") { signal.throwIfAborted(); return { behavior: "allow" }; }
@@ -244,32 +317,54 @@ export async function openProjectWorker(opts: {
           task.projectName + " 的命令可能需要你操作：" + (action.url ?? action.hint));
       },
       onShellExit(shell) {
-        const basis = shellVersions.get(shell.id) ?? 0;
-        shellVersions.delete(shell.id);
-        ledger.report(task.runId, basis, (shell.stopped || shell.exitCode !== 0 ? "shell-failed:" : "shell-exit:") + shell.id, !shell.stopped && shell.exitCode !== null ? "command_exit" : "operation",
-          maskSecrets(shell.command + "\n" + (shell.stopped ? "已停止" : "退出码 " + (shell.exitCode ?? "未知")) + "\n" + shell.output.slice(-1500)));
+        const op = backgroundOps.get(shell.id);
+        if (!op) { earlyExits.set(shell.id, shell); return; }
+        backgroundOps.delete(shell.id);
+        shellExit(shell, op);
       },
     });
     session.subscribe(event => {
       if (!("toolName" in event) || event.toolName === "report_to_parent") return;
       if (event.type === "tool_execution_start") {
-        const args = event.args as { command?: string; path?: string; file_path?: string };
-        ops.set(event.toolCallId, { subject: String(args.command ?? args.path ?? args.file_path ?? "").slice(0, 500), version: inbox.requestVersion });
+        const args = (event.args ?? {}) as { command?: string; path?: string; file_path?: string };
+        const op: Operation = { subject: String(args.command ?? args.path ?? args.file_path ?? "").slice(0, 500), version: inbox.requestVersion };
+        if ((event.toolName === "bash" || event.toolName === "powershell") && typeof args.command === "string") {
+          const command = args.command.trim();
+          const rule = ledger.verification(task.runId, op.version);
+          const kind = verificationCommand(command);
+          const target = rule.targets ? rule.targets.find(item => item.command === command)?.id
+            : kind && (!rule.kinds.length || rule.kinds.includes(kind))
+              ? rule.kinds.length > 1 ? "verification:" + kind : "verification"
+              : undefined;
+          op.command = { attemptId: event.toolCallId, startedOrder: ++commandOrder,
+            ...(target ? { verificationId: target, commandKey: createHash("sha256").update(command).digest("hex") } : {}) };
+          ledger.report(task.runId, op.version, "command-start:" + event.toolCallId, "operation",
+            maskSecrets(`${event.toolName} ${op.subject}\n等待退出回执`), undefined, op.command);
+        }
+        ops.set(event.toolCallId, op);
       } else if (event.type === "tool_execution_end") {
         const op = ops.get(event.toolCallId);
         ops.delete(event.toolCallId);
         if (!op) return;
         const r = event.result as { details?: { phase?: string; backgroundId?: string; exitCode?: number | null; interrupted?: boolean }; content?: unknown };
         const details = r?.details;
-        if (details?.backgroundId) shellVersions.set(details.backgroundId, op.version);
-        const exited = details?.phase === "exited" && typeof details.exitCode === "number" && !details.interrupted;
-        const shell = event.toolName === "bash" || event.toolName === "powershell";
-        const pending = details?.phase === "accepted" && details.backgroundId;
-        const state = exited ? "退出码 " + details.exitCode : pending ? "已启动，尚无退出回执" : event.isError ? "工具返回错误" : "工具返回";
-        const key = pending ? "shell-start:" + details.backgroundId : (event.isError || shell && !exited ? "unconfirmed:" : "performed:") + event.toolCallId;
-        const excerpt = event.isError || shell ? messageText(r?.content).slice(-1500) : "";
+        const backgroundId = details?.phase === "accepted" && details.backgroundId;
+        const exitCode = details?.phase === "exited" && Number.isInteger(details.exitCode) ? details.exitCode! : undefined;
+        const exited = exitCode !== undefined && !details?.interrupted;
+        const interrupted = op.command && !backgroundId && !exited
+          ? details?.interrupted ? "命令已中断" : "没有可确认的命令退出结果" : undefined;
+        const state = exited ? "退出码 " + exitCode : backgroundId ? "已启动，尚无退出回执" : interrupted ?? (event.isError ? "工具返回错误" : "工具返回");
+        const key = backgroundId ? "shell-start:" + backgroundId
+          : (exited ? (exitCode === 0 ? "command-exit:" : "command-failed:") : (event.isError || op.command ? "unconfirmed:" : "performed:")) + event.toolCallId;
+        const excerpt = event.isError || op.command ? messageText(r?.content).slice(-1500) : "";
         ledger.report(task.runId, op.version, key, exited ? "command_exit" : "operation",
-          maskSecrets([event.toolName + " " + op.subject, state, excerpt].filter(Boolean).join("\n")));
+          maskSecrets([event.toolName + " " + op.subject, state, excerpt].filter(Boolean).join("\n")),
+          undefined, op.command && { ...op.command, ...(backgroundId ? {processId: backgroundId} : {exitCode, interrupted}) });
+        if (backgroundId) {
+          const early = earlyExits.get(backgroundId);
+          if (early) { earlyExits.delete(backgroundId); shellExit(early, op); }
+          else backgroundOps.set(backgroundId, op);
+        }
       }
     });
     return { session, close, waitForShells, mode };

@@ -1,13 +1,15 @@
 import { randomUUID } from "node:crypto";
-import { mkdirSync, mkdtempSync, renameSync, rmSync } from "node:fs";
+import { spawnSync } from "node:child_process";
+import { mkdirSync, mkdtempSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import type { MintBotTaskRun } from "../../shared/mintbot";
 import { appEventBus } from "./app-event-bus";
+import { backgroundShellRegistry } from "./background-shell/registry";
 import { MintBotHandoff } from "./mintbot-handoff";
 import { ResearchInbox } from "./mintbot-inbox";
-import { bindWorkProject, openProjectWorker, workMode } from "./mintbot-project-work";
+import { bindWorkProject, openProjectWorker, planProjectVerification, workMode } from "./mintbot-project-work";
 import { createPiSession } from "./pi-session";
 import type { AgentSession } from "./pi-sdk";
 import type { ProjectService } from "./project-service";
@@ -86,11 +88,12 @@ it.each(["```", "~~~", "````"])("keeps multiline %s references out of project bi
   expect(() => bindWorkProject(projects, "pid-b", "pid-a", "继续核对", closed)).toThrow("确认");
 });
 
-async function worker(sessionId?: string) {
+async function worker(sessionId?: string, overrides: Partial<MintBotTaskRun> = {}) {
   const {cwd, directoryId, project} = bindWorkProject(projects, "B", "pid-a", "在 B 跑验证");
   const id = randomUUID();
   const task: MintBotTaskRun = { id, runId: id, agentId: id, kind: "work", revision: 1, projectId: project.id,
-    title: "验证", instruction: "验证", state: "running", workspace: {cwd, directoryId, permissionSessionId: sessionId, permissionMode: workMode(store,sessionId)} };
+    title: "验证", instruction: "验证", state: "running", workspace: {cwd, directoryId, permissionSessionId: sessionId, permissionMode: workMode(store,sessionId)},
+    ...overrides };
   const ledger = new MintBotHandoff(path.join(dir, "tasks.json"), () => {});
   ledger.record(task);
   const control = new AbortController();
@@ -98,7 +101,7 @@ async function worker(sessionId?: string) {
     inbox: new ResearchInbox(ledger,id,undefined,true), tools: [], control });
   const options = vi.mocked(createPiSession).mock.calls.at(-1)![0];
   const use = (name: string, args: Record<string, unknown>) => options.canUseTool!(name, args, {toolUseID: randomUUID(), signal: control.signal});
-  return {channel, control, task, ledger, use};
+  return {channel, control, task, ledger, use, options};
 }
 
 it("uses the target permission policy and rejects a changed directory or a stale execution scope", async () => {
@@ -130,5 +133,75 @@ it("keeps an absent session cache at standard and revokes an active worker on a 
     expect(control.signal.aborted).toBe(false);
     appEventBus.publish("agent:permission-mode-changed",{sessionId:"b-session",mode:"readonly"});
     expect(control.signal.aborted).toBe(true);
+  } finally { await channel.close(); }
+});
+
+it("binds named verifications to distinct real commands and checks a nonzero expectation", () => {
+  const wording = "先运行单元测试，再运行负例，预期退出码为 4。";
+  expect(planProjectVerification(wording, [
+    { label: "单元", command: "npm run test:unit", quote: "运行单元测试" },
+    { label: "负例", command: "node verify.js", quote: "运行负例，预期退出码为 4", expectedExitCode: 4 },
+  ])).toMatchObject([{ id: "verification-1" }, { id: "verification-2", expectedExitCode: 4 }]);
+  expect(() => planProjectVerification(wording, [
+    { label: "伪造结果", command: "echo passed", quote: "运行单元测试" },
+  ])).toThrow("验证命令");
+  expect(() => planProjectVerification(wording, [
+    { label: "负例", command: "node verify.js", quote: "运行负例", expectedExitCode: 4 },
+  ])).toThrow("事先指定");
+  expect(() => planProjectVerification("不要运行单元测试。", [
+    { label: "单元", command: "npm run test:unit", quote: "运行单元测试" },
+  ])).toThrow("用户原话");
+});
+
+function observeWorker() {
+  let listener!: (event: unknown) => void;
+  vi.mocked(createPiSession).mockResolvedValueOnce({
+    subscribe: (callback: (event: unknown) => void) => { listener = callback; return () => {}; },
+  } as unknown as AgentSession);
+  return (event: unknown) => listener(event);
+}
+
+it("records a real local foreground failure even when the terminal reply claims it passed", async () => {
+  const emit = observeWorker();
+  const {channel, task, ledger} = await worker(undefined, { requiresCommand: true, instruction: "运行验证" });
+  try {
+    writeFileSync(path.join(b, "verify.js"), "console.error('REAL_CHECK_FAILED'); process.exit(3);\n");
+    emit({ type: "tool_execution_start", toolName: "bash", toolCallId: "actual", args: { command: "node verify.js" } });
+    const run = spawnSync(process.execPath, ["verify.js"], { cwd: b, encoding: "utf8" });
+    expect(run.status).toBe(3);
+    emit({ type: "tool_execution_end", toolName: "bash", toolCallId: "actual", isError: true,
+      result: { details: { phase: "exited", exitCode: run.status, interrupted: false }, content: [{ type: "text", text: run.stderr }] } });
+    ledger.transition({ runId: task.runId, state: "result", result: "测试全通过。" }, 1);
+    const detail = ledger.details(task.id)[0];
+    expect(detail).toMatchObject({ state: "attention", error: expect.stringContaining("REAL_CHECK_FAILED") });
+    expect(detail.reports).toEqual(expect.arrayContaining([expect.objectContaining({ kind: "command_exit",
+      command: expect.objectContaining({ attemptId: "actual", startedOrder: 1, verificationId: "verification", exitCode: 3 }),
+    })]));
+  } finally { await channel.close(); }
+});
+
+it("joins a fast real background exit to its launch and lets a later retry supersede it", async () => {
+  const emit = observeWorker();
+  const {channel, task, ledger, options} = await worker(undefined, { requiresCommand: true, instruction: "运行验证" });
+  try {
+    writeFileSync(path.join(b, "verify.js"), "process.exit(2);\n");
+    const tool = { toolName: "bash", toolCallId: "background-check", args: { command: "node verify.js" } };
+    emit({type:"tool_execution_start", ...tool});
+    const background = backgroundShellRegistry.start({
+      argv: [process.execPath, path.join(b,"verify.js")], env: {},
+    }, b, options.onShellExit, options.mintBotWorker!.manager.getSessionId());
+    await channel.waitForShells();
+    emit({ type: "tool_execution_end", ...tool, result: { details: { phase: "accepted", backgroundId: background.id } } });
+    const receipts = ledger.details(task.id)[0].reports?.filter(event => event.command?.processId === background.id);
+    expect(receipts?.map(event => [event.command?.attemptId,event.command?.exitCode])).toEqual([
+      ["background-check",undefined],["background-check",2],
+    ]);
+    writeFileSync(path.join(b, "verify.js"), "process.exit(0);\n");
+    const retry = spawnSync(process.execPath, ["verify.js"], { cwd: b });
+    expect(retry.status).toBe(0);
+    emit({ type: "tool_execution_start", ...tool, toolCallId: "retry" });
+    emit({ type: "tool_execution_end", ...tool, toolCallId: "retry", result: { details: { phase: "exited", exitCode: retry.status } } });
+    ledger.transition({ runId: task.runId, state: "result", result: "修复后验证通过。" },1);
+    expect(ledger.details(task.id)[0]).toMatchObject({state:"result",result:"修复后验证通过。"});
   } finally { await channel.close(); }
 });

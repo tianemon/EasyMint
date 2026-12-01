@@ -1,10 +1,10 @@
 import { randomUUID } from "node:crypto";
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, expect, it } from "vitest";
-import { MintBotHandoff, authorizedContinuation, authorizedResearchControl, authorizedWait, projectNeedsCommand, requiresTestRuns } from "./mintbot-handoff";
-import type { MintBotTaskRun } from "../../shared/mintbot";
+import { MintBotHandoff, authorizedContinuation, authorizedResearchControl, authorizedWait, projectExpectedExit, projectNeedsCommand, requiresPassingTests, requiresTestRuns } from "./mintbot-handoff";
+import type { MintBotCommandReceipt, MintBotTaskRun } from "../../shared/mintbot";
 
 let dir: string, store: MintBotHandoff;
 const reopen = () => new MintBotHandoff(path.join(dir, "tasks.json"), () => {});
@@ -380,7 +380,8 @@ it("delivers project work once, only with the receipts of its current execution"
   const id = randomUUID();
   store.record({ id, runId: id, revision: 1, kind: "work", title: "导出", instruction: "验证导出", state: "running" });
   const wait = store.waitFor([id], "results", "等验证结束后比较", undefined, "request", true, false, true);
-  store.report(id, 1, "performed:run", "command_exit", "node verify.js\n退出码 0\nPASS");
+  store.report(id, 1, "command-exit:run", "command_exit", "node verify.js\n退出码 0\nPASS", undefined,
+    { attemptId: "run", startedOrder: 1, verificationId: "verification", exitCode: 0 });
   store.report(id, 1, "terminal", "final", "验证通过。");
   store.transition({ runId: id, state: "result", result: "验证通过。" }, 1);
   expect(store.claim()?.evidence[0].text).toContain("退出码 0");
@@ -390,6 +391,108 @@ it("delivers project work once, only with the receipts of its current execution"
   const count = reopen().notices().length;
   reopen().publishPending();
   expect(reopen().notices()).toHaveLength(count);
+});
+
+const projectValidation = (options: Partial<MintBotTaskRun> = {}) => {
+  const id = randomUUID();
+  store.record({ id, runId: id, kind: "work", revision: 1, state: "running",
+    title: "验收", instruction: "运行测试", requiresCommand: true, ...options });
+  return id;
+};
+
+function commandReceipt(id: string, key: string, command: MintBotCommandReceipt, version = 1) {
+  store.report(id, version, key, command.exitCode === undefined || command.interrupted ? "operation" : "command_exit",
+    `fixture ${command.attemptId}：退出码 ${command.exitCode ?? "未知"}`, undefined, command);
+}
+
+it("allows comparing actual failed runs but requires a pass when the user asked for all checks to pass", () => {
+  const a = projectValidation(), b = projectValidation();
+  const ran = store.waitFor([a,b], "results", "等两项都跑过后再比较", undefined, "ran", true);
+  const passed = store.waitFor([a,b], "results", "等两项都通过后再比较", undefined, "passed", true);
+  expect(requiresPassingTests("等两项都通过后再比较")).toBe(true);
+  expect(authorizedWait("等两项都通过后再比较", "等两项都通过后再比较", "results")).toBe(true);
+  for (const [id, exitCode] of [[a, 0], [b, 1]] as const) {
+    commandReceipt(id, "command-exit:test", { attemptId: "test", startedOrder: 1, verificationId: "verification", exitCode });
+    store.transition({ runId: id, state: "result", result: "模型说测试全通过" }, 1);
+  }
+  expect(reopen().details(b)[0]).toMatchObject({ state: "attention", error: expect.stringContaining("退出码 1") });
+  expect(reopen().details(b)[0].result).toBeUndefined();
+  const comparison = reopen().claim()!;
+  expect(comparison.run.id).toBe(ran.id);
+  expect(comparison.evidence[1].text).toContain("未通过");
+  expect(comparison.evidence[1].text).not.toContain("模型说测试全通过");
+  expect(reopen().claim()).toBeUndefined();
+  expect(reopen().details(passed.id)[0]).toMatchObject({ state: "attention", error: expect.stringContaining("通过回执") });
+});
+
+it("uses the newest start for each verification and preserves the exits of other required checks", () => {
+  const id = projectValidation({ verificationTargets: [
+    { id: "unit", label: "单元测试", command: "npm run test:unit" },
+    { id: "integration", label: "集成测试", command: "npm run test:integration" },
+  ], expectedVerificationExit: 9 });
+  const unit = { verificationId: "unit", commandKey: "unit-key" };
+  const integration = { verificationId: "integration", commandKey: "integration-key" };
+  commandReceipt(id, "shell-start:older", { ...unit, attemptId: "older", startedOrder: 1 });
+  commandReceipt(id, "command-exit:newer", { ...unit, attemptId: "newer", startedOrder: 2, exitCode: 0 });
+  commandReceipt(id, "shell-failed:older", { ...unit, attemptId: "older", startedOrder: 1, exitCode: 1 });
+  commandReceipt(id, "command-failed:integration", { ...integration, attemptId: "int", startedOrder: 3, exitCode: 2 });
+  commandReceipt(id, "command-exit:unrelated", { attemptId: "unrelated", startedOrder: 4, exitCode: 0 });
+  reopen().transition({ runId: id, state: "result", result: "全部通过" }, 1);
+  const report = reopen().details(id)[0];
+  expect(report).toMatchObject({ state: "attention" });
+  expect(report.error).toContain("单元测试（符合预期）\nfixture newer：退出码 0");
+  expect(report.error).toContain("集成测试（未通过）\nfixture int：退出码 2");
+  expect(report.error).not.toContain("fixture older");
+  expect(report.reports?.find(event => event.command?.attemptId === "older" && event.kind === "command_exit")?.command?.exitCode).toBe(1);
+});
+
+it("does not count old, interrupted or out-of-scope exits as current verification", () => {
+  const id = projectValidation();
+  const known = { verificationId: "verification", commandKey: "test", exitCode: 0 };
+  commandReceipt(id, "command-exit:v1", { ...known, attemptId: "v1", startedOrder: 1 });
+  store.append(id, 1, "refresh", "重新运行测试", "scope", false, undefined, 1);
+  commandReceipt(id, "shell-failed:v2", { ...known, attemptId: "v2", startedOrder: 2, interrupted: "超时" }, 2);
+  reopen().transition({ runId: id, state: "result", result: "都通过了" }, 2);
+  expect(reopen().details(id)[0]).toMatchObject({ state: "attention", error: expect.stringContaining("待核对") });
+
+  const legacy = projectValidation();
+  store.report(legacy, 1, "performed:legacy", "command_exit", "旧任务有退出记录");
+  const comparison = store.waitFor([legacy], "results", "运行完再比较", undefined, "legacy", true, false, true);
+  reopen().transition({ runId: legacy, state: "result", result: "旧的成功说法" }, 1);
+  expect(reopen().claim()).toBeUndefined();
+  expect(reopen().details(comparison.id)[0]).toMatchObject({state:"attention",error:expect.stringContaining("实际运行记录")});
+  expect(reopen().details(legacy)[0].reports?.[0].text).toBe("旧任务有退出记录");
+});
+
+it("accepts the stated nonzero exit for a negative case and keeps the actual code in evidence", () => {
+  expect(projectExpectedExit("运行负例，预期退出码为 4。")).toBe(4);
+  expect(projectExpectedExit("只复现测试失败并定位原因。")).toBe("nonzero");
+  expect(projectExpectedExit("不要预期退出码为 4。")).toBeUndefined();
+  const id = projectValidation({ expectedVerificationExit: 4 });
+  commandReceipt(id, "command-failed:negative", { attemptId: "negative", startedOrder: 1, verificationId: "verification", exitCode: 4 });
+  reopen().transition({ runId: id, state: "result", result: "负例实际返回了 4，符合预期。" }, 1);
+  expect(reopen().details(id)[0]).toMatchObject({ state: "result", result: expect.stringContaining("返回了 4") });
+});
+
+it("requires both distinct implicit validation kinds when tests and a build were requested", () => {
+  const id = projectValidation({ instruction: "先运行测试，再执行构建" });
+  commandReceipt(id, "command-exit:test", { attemptId: "test", startedOrder: 1, verificationId: "verification:test", exitCode: 0 });
+  reopen().transition({ runId: id, state: "result", result: "都通过了" }, 1);
+  expect(reopen().details(id)[0]).toMatchObject({ state: "attention", error: expect.stringContaining("缺少命令退出回执：构建") });
+});
+
+it("keeps an already visible legacy result without accepting it as proof for a new pass condition", () => {
+  const id = randomUUID();
+  writeFileSync(path.join(dir, "tasks.json"), JSON.stringify([{
+    id, runId:id, revision:1, kind:"work", title:"旧验证", instruction:"运行测试", state:"result",
+    result:"当时已向用户说测试完成", publishedAt:1,
+    events:[{key:"performed:legacy",kind:"command_exit",version:1,text:"旧命令退出"}],
+  }]));
+  const wait = store.waitFor([id], "results", "等测试通过后再比较", undefined, "new-comparison", true);
+  expect(reopen().claim()).toBeUndefined();
+  expect(reopen().details(wait.id)[0]).toMatchObject({ state: "attention", error: expect.stringContaining("通过回执") });
+  expect(reopen().notices()[0].text).toBe("当时已向用户说测试完成");
+  expect(reopen().details(id)[0]).toMatchObject({ state: "result" });
 });
 
 it.each([

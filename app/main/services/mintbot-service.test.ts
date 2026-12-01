@@ -848,6 +848,27 @@ it("recovers an interrupted project operation without launching another worker",
   expect(sendMessage).not.toHaveBeenCalled();
 });
 
+it("reconciles settled Builder replies against persisted validation exits before publication", async () => {
+  const { MintBotHandoff } = await import("./mintbot-handoff");
+  const ledger = new MintBotHandoff(taskFile(), () => {});
+  const first = randomUUID(), second = randomUUID();
+  for (const [id, exitCode] of [[first, 3], [second, 0]] as const) {
+    ledger.record({
+      id, runId: id, revision: 1, kind: "work", title: "本地验证", instruction: "运行测试",
+      requiresCommand: true, state: "running",
+    });
+    ledger.report(id, 1, "command-exit:actual", "command_exit", "退出码 " + exitCode, undefined,
+      { attemptId: "actual", startedOrder: 1, verificationId: "verification", exitCode });
+    ledger.report(id, 1, "terminal", "final", "模型声称顺利通过");
+  }
+  await call("refresh-tasks");
+  expect(await call("task-runs", first)).toMatchObject([{
+    state: "attention", error: expect.stringContaining("退出码 3"), result: undefined,
+  }]);
+  expect(await call("task-runs", second)).toMatchObject([{ state: "result", result: "模型声称顺利通过" }]);
+  expect(fixture.create).not.toHaveBeenCalled();
+});
+
 it("dispatches the packaged materials role, records its actual tools and rejects unrelated or retired roles", async () => {
   const { callableTemplates, prepareTemplate } = await import("./agent-templates");
   const shipped = prepareTemplate(callableTemplates("mintbot","materials"),"builtin:web-research");
