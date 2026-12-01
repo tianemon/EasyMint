@@ -24,7 +24,7 @@ import { broadcast } from "./ipc-broadcast";
 import { MintBotHandoff, ownedTask, taskLabel, authorizedWait, authorizedContinuation, authorizedResearchControl, projectExpectedExit, projectNeedsCommand, requiresPassingTests, requiresTestRuns } from "./mintbot-handoff";
 import { registerBotHost, type BotHost } from "./mintbot-lifecycle";
 import { botDirectory } from "./mintbot-generation";
-import { deliveredContext, indexDeliveryEvidence, limitDeliveryProjection } from "./mintbot-delivery-context";
+import { deliveredContext, limitDeliveryProjection, taskReadScope } from "./mintbot-delivery-context";
 import { MintBotTimeline, acceptanceMessage } from "./mintbot-timeline";
 import { authorizesTaskAmendment, isDirectTaskQuote, permitsProjectExecution, requestsContinuation } from "./mintbot-tasks";
 import { MintBotInputs, type AcceptedInput } from "./mintbot-inputs";
@@ -817,8 +817,10 @@ function createBotRuntime(host:BotHost, store:Store, coordinator:SessionCoordina
       hasProjectMaterial = true;
     }
 
-    function rememberDeliveryEvidence(sources:unknown) {
-      for(const project of indexDeliveryEvidence(ledger.all()).projects(sources))rememberMaterialSource(project ?? undefined);
+    function deliveryEvidenceResult(value:unknown,sources?:unknown,notice?:ReturnType<typeof ledger.notices>[number]) {
+      const receipt=taskReadScope(generation,ledger.all(),sources,notice);
+      for(const project of receipt.projects)rememberMaterialSource(project ?? undefined);
+      return {...toolResult(value),details:{mintbotTaskRead:receipt}};
     }
 
     const sourceId = capturedSource?.projectId ?? current?.projectId;
@@ -878,8 +880,7 @@ function createBotRuntime(host:BotHost, store:Store, coordinator:SessionCoordina
         async execute(_id: string, input: { noticeId?: string; taskId?: string; offset?: number; resultOffset?: number }) {
           if (input.noticeId) {
             const notice = ledger.notices().find(item => item.id === input.noticeId);
-            if (!notice) return toolResult({ error: "找不到这条回报。" });
-            rememberDeliveryEvidence(notice.sources);
+            if (!notice) return deliveryEvidenceResult({ error: "找不到这条回报。" });
             const offset = input.resultOffset ?? 0;
             const end = offset + 14000;
             const files = notice.withFiles ? notice.sources.flatMap(ref => {
@@ -887,21 +888,20 @@ function createBotRuntime(host:BotHost, store:Store, coordinator:SessionCoordina
               if (delivered.length) readFiles.set(ref.runId,ref.version);
               return delivered;
             }) : [];
-            return toolResult({ tasks: notice.refs, files, result: notice.text.slice(offset, end),
-              nextResultOffset: notice.text.length > end ? end : undefined });
+            return deliveryEvidenceResult({ tasks: notice.refs, files, result: notice.text.slice(offset, end),
+              nextResultOffset: notice.text.length > end ? end : undefined },undefined,notice);
           }
           if (!input.taskId) {
             const offset = input.offset ?? 0;
             const records = currentTasks();
             const page = records.slice(offset, offset + 20);
-            if(page.length)rememberDeliveryEvidence(page.map(task=>({id:task.id,runId:task.runId,version:task.scopeVersion ?? 1})));
-            return toolResult({ total: records.length, tasks: page.map(taskLabel) });
+            const refs=page.length?page.map(task=>({id:task.id,runId:task.runId,version:task.scopeVersion ?? 1})):undefined;
+            return deliveryEvidenceResult({ total: records.length, tasks: page.map(taskLabel) },refs);
           }
           const task = latest(input.taskId);
-          if (!task) return toolResult({ error: "找不到该任务。" });
+          if (!task) return deliveryEvidenceResult({ error: "找不到该任务。" });
           const record = ledger.details(task.id)[0];
-          if (!record) return toolResult({error:"找不到该任务。"});
-          rememberDeliveryEvidence([{id:record.id,runId:record.runId,version:record.scopeVersion ?? 1}]);
+          if (!record) return deliveryEvidenceResult({error:"找不到该任务。"});
           const delivered = ledger.notices({ taskIds: new Set([task.id]) }).reverse();
           const noticeOffset = input.offset ?? 0;
           const notices = delivered.slice(noticeOffset, noticeOffset + 20).map(n => ({ noticeId: n.id, timestamp: n.timestamp }));
@@ -910,10 +910,10 @@ function createBotRuntime(host:BotHost, store:Store, coordinator:SessionCoordina
           const end = offset + 14000;
           const files = inputs.deliveredFiles(task.runId, record.scopeVersion ?? 1);
           if (files.length) readFiles.set(task.runId,record.scopeVersion ?? 1);
-          return toolResult({ ...taskLabel(record), notices, nextNoticeOffset: delivered.length > noticeOffset + 20 ? noticeOffset + 20 : undefined, files, executionRole: record.executionRole, executionMode: record.executionMode, executionTools: record.executionTools,
+          return deliveryEvidenceResult({ ...taskLabel(record), notices, nextNoticeOffset: delivered.length > noticeOffset + 20 ? noticeOffset + 20 : undefined, files, executionRole: record.executionRole, executionMode: record.executionMode, executionTools: record.executionTools,
             instruction: record.effectiveInstruction ?? record.instruction, receivedDay: record.effectiveDay ?? record.receivedDay, condition: record.condition, muted: !!record.muted, error: record.error, scopeVersion: record.scopeVersion, inbox: record.inbox,
             reports: record.reports?.filter(r => r.version !== record.scopeVersion || (r.kind !== "final" && r.kind !== "incomplete")).slice(-12).map(r => ({ ...r, text: r.text.slice(0, 2000) })), result: record.result?.slice(offset, end),
-            nextResultOffset: (record.result?.length ?? 0) > end ? end : undefined });
+            nextResultOffset: (record.result?.length ?? 0) > end ? end : undefined },[{id:record.id,runId:record.runId,version:record.scopeVersion ?? 1}]);
         },
       }),
     ];

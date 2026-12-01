@@ -1206,6 +1206,7 @@ it("carries the original project scope when read_mintbot_tasks retrieves a super
     return {session:{messages,prompt:async()=>{
       if(read && dispatch){
         const receipt=await read.execute("read-origin",{noticeId:notice.id},undefined,undefined,{} as never);
+        expect(receipt.details).toMatchObject({mintbotTaskRead:{generation:"initial",refs:[{id,runId:id,version:1}],projects:["original-project"]}});
         observed=JSON.parse((receipt.content[0] as {text:string}).text).result;
         await dispatch.execute("follow",{role:"builtin:web-research",title:"核对新来源",instruction:"按原报告核对一个新来源",
           contextScope:"public",newSessionReason:"different_topic"},undefined,undefined,{} as never);
