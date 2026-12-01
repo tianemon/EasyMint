@@ -43,7 +43,7 @@ it("pages through a search budget without reading the full inputs table and free
   try{db.exec("BEGIN");const insert=db.prepare("INSERT INTO inputs(id,text,state,timestamp,generation) VALUES(?,?,'done',?,'initial')");
     for(let i=0;i<510;i++)insert.run("row-"+i,"noise",instant-600+i);db.exec("COMMIT");}finally{db.close();}
   f.add("now","search",instant);
-  const all=vi.spyOn(f.inputs,"history"),windows=vi.spyOn(f.inputs,"historyWindow");
+  const windows=vi.spyOn(f.inputs,"historyWindow");
   const ask=await f.tool(), first=await ask({action:"search",query:"needle"});
   expect(first).toMatchObject({matches:[],scanned:500,hasMore:true});
   f.add("late","needle later",instant);
@@ -53,7 +53,7 @@ it("pages through a search budget without reading the full inputs table and free
   expect(rest.matches.map((m:{text:string})=>m.text)).toEqual(["needle"]);
   expect(rest.hasMore).toBe(false);
   await expect(later({action:"search",query:"different",cursor:first.nextCursor})).rejects.toThrow("当前可见查询");
-  expect(all).not.toHaveBeenCalled();expect(windows.mock.calls.every(([limit])=>limit<=501)).toBe(true);
+  expect(windows).toHaveBeenCalled();expect(windows.mock.calls.every(([limit])=>limit<=501)).toBe(true);
 });
 
 it("clips the current input and later same-millisecond messages and marks an unanswered latest turn",async()=>{
@@ -97,7 +97,7 @@ it("enumerates more than one delivery page and enforces the original persisted c
   const one=await ask({action:"deliveries"}),two=await ask({action:"deliveries",cursor:one.nextCursor});
   expect([...one.matches,...two.matches].map(m=>m.sequence)).toEqual([11,10,9,8,7,6,5,4,3,2,1]);
   expect(two.hasMore).toBe(false);expect((await ask({action:"read",ref:two.matches[2].ref})).match.text).toBe("report 1");
-  f.inputs.clearHistory();expect(f.inputs.history(10)).toEqual([]);
+  f.inputs.clearHistory();expect(f.inputs.getHistoryInput("now",{at:instant,throughRow:Number.MAX_SAFE_INTEGER})).toBeUndefined();
 });
 
 it("reports missing originals and keeps a legacy reference usable after native journal migration",async()=>{

@@ -63,7 +63,7 @@ it("freezes the old generation before clearing, then re-enables the new generati
   expect(fs.readFileSync(profile,"utf8")).toBe("stored profile fixture");
   expect(previous.has(id)).toBe(true);
   expect(previous.current(id)).toBe(false);
-  expect(new MintBotInputs(base,hold.generation).history(10)).toEqual([]);
+  expect(new MintBotInputs(base,hold.generation).lastHistoryPosition()).toBe(0);
   expect(hosts.map(host=>host.generation)).toEqual(["initial",hold.generation]);
   expect(pause).toHaveBeenCalledOnce();
   await expect(call("view")).resolves.toBe(hold.generation);

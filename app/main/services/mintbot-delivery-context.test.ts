@@ -1,3 +1,4 @@
+import { DatabaseSync } from "node:sqlite";
 import {existsSync,mkdtempSync,rmSync} from "node:fs";
 import {tmpdir} from "node:os";
 import path from "node:path";
@@ -145,9 +146,13 @@ describe("MintBot publication boundary",()=>{
       const next=new MintBotInputs(root,randomUUID());
       expect(next.has(id)).toBe(true);
       expect(next.current(id)).toBe(false);
-      expect(next.history(100)).toEqual([]);
+      expect(next.getHistoryInput(id,{at:Number.MAX_SAFE_INTEGER,throughRow:Number.MAX_SAFE_INTEGER})).toBeUndefined();
       expect(next.claimNext()).toBeUndefined();
-      expect(JSON.stringify(old.history(100))).not.toContain("OLD_WORDING");
+      const db=new DatabaseSync(path.join(root,"inputs.sqlite"),{readOnly:true});
+      try {
+        expect(db.prepare("SELECT text,source,files,names,issue,state FROM inputs WHERE id=?").get(id))
+          .toMatchObject({text:"",source:null,files:null,names:null,issue:null,state:"cleared"});
+      } finally {db.close();}
     } finally {rmSync(root,{recursive:true,force:true});}
   });
 });

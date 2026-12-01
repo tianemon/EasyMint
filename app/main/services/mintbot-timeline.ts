@@ -149,10 +149,6 @@ export class MintBotTimeline {
       const SM=await getSessionManagerClass();
       // Opening old session files with a writable manager can migrate them on disk.
       // The production SDK can project a read-only snapshot, including its active branch.
-      if(typeof SM.inMemory!=="function"){
-        const manager=SM.open(this.sessionFile,this.directory);
-        return this.project(manager.getBranch(),manager.getSessionId?.()??"conversation",false);
-      }
       const entries:FileEntry[]=[];
       const stream=createReadStream(this.sessionFile,{end:Math.max(0,Number(stat.size)-1)});
       try {

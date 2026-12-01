@@ -1,3 +1,4 @@
+import { SessionManager } from "@earendil-works/pi-coding-agent";
 import { randomUUID } from "node:crypto";
 import { EventEmitter } from "node:events";
 import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
@@ -59,6 +60,7 @@ vi.mock("./pi-sdk", () => ({
   },
   getDefineToolFn: async () => (tool: ToolDefinition) => tool,
   getSessionManagerClass: async () => ({
+    inMemory: SessionManager.inMemory,
     open: (...args: unknown[]) => ({ buildSessionProjection: () => ({ messages: [] }), ...fixture.open(...args) }),
     create: () => ({ setSessionFile: vi.fn(), buildSessionProjection: () => ({ messages: [] }) }),
   }),
@@ -78,6 +80,13 @@ const sendMessage = vi.fn(async (_project: string, _message: string, sessionId: 
 }));
 const busy = vi.fn(() => ({ busy: false }));
 const taskFile = () => path.join(fixture.directory, "mintbot", "tasks.json");
+
+function writeTestConversation(directory:string,entries:object[]) {
+  const timestamp=new Date().toISOString();
+  const header={type:"session",version:3,id:"conversation",cwd:directory,timestamp};
+  const rows=entries.map((entry,i)=>({id:"entry-"+i,parentId:i?"entry-"+(i-1):null,timestamp,...entry}));
+  writeFileSync(path.join(directory,"conversation.jsonl"),[header,...rows].map(row=>JSON.stringify(row)).join("\n")+"\n");
+}
 
 beforeEach(async () => {
   fixture.extraProjects = [];
@@ -393,12 +402,10 @@ it("recovers just the requested turn of a reused agent and returns only final te
   writeFileSync(taskFile(), JSON.stringify([{ id, agentId: id, kind: "research", state: "running" }]));
   const botDir = path.dirname(taskFile());
   writeFileSync(path.join(botDir, `research-${id}.jsonl`), "fixture");
-  writeFileSync(path.join(botDir, "conversation.jsonl"), "fixture");
   const answer = (text: string, stopReason = "stop") => ({ type: "message", message: { role: "assistant", stopReason,
     content: [{ type: "thinking", thinking: "private" }, { type: "text", text }] } });
-  fixture.open.mockImplementation((file: string) => ({ getBranch: () => file.endsWith("conversation.jsonl")
-    ? [answer("process", "toolUse"), answer("partial", "aborted"), answer("conclusion")]
-    : [{ type: "custom", customType: "mintbot-run", data: id }, answer("first result"),
+  writeTestConversation(botDir,[answer("process","toolUse"),answer("partial","aborted"),answer("conclusion")]);
+  fixture.open.mockImplementation(() => ({ getBranch: () => [{ type: "custom", customType: "mintbot-run", data: id }, answer("first result"),
        { type: "custom", customType: "mintbot-run", data: next }, answer("different task")] }));
   await call("refresh-tasks");
   expect(await call("task-runs", id)).toMatchObject([{ result: "first result" }]);
@@ -553,12 +560,12 @@ it("recovers unstarted input and reconciles completed and interrupted requests w
   inputs.accept({ id: queued, text: "unstarted", files: [{
     id: randomUUID(), fingerprint: "snapshot", name: "data.txt", text: "original file",
   }] });
-  writeFileSync(path.join(directory, "conversation.jsonl"), "fixture");
   const content = [
     { type: "custom", customType: "mintbot-input", data: completed },
     { type: "message", timestamp: new Date().toISOString(), message: { role: "user", content: "finished" } },
     { type: "custom", customType: "mintbot-input-end", data: completed },
   ];
+  writeTestConversation(directory,content);
   fixture.open.mockReturnValue({ getBranch: () => content });
   const prompts: string[] = [];
   fixture.create.mockImplementation(async () => ({ session: {

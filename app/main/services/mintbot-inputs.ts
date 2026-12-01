@@ -236,13 +236,4 @@ export class MintBotInputs {
       ...(window.anchor?[window.anchor.time,window.anchor.position]:[]),limit).map(row=>this.inputRow(row)));
   }
 
-  history(limit:number, through?:string): (MintBotMessage & {timestamp:number;cutoff?:number})[] {
-    if (!existsSync(this.file))return [];
-    const boundary=through ? " AND rowid <= (SELECT rowid FROM inputs WHERE id=? AND generation=?)" : "";
-    return this.use(db=>db.prepare("SELECT id,text,names,timestamp,issue,cutoff FROM inputs WHERE generation=? AND state!='cleared'" + boundary + " ORDER BY rowid DESC LIMIT ?")
-      .all(this.generation,...(through?[through,this.generation]:[]),limit).reverse().map(row=>({
-        requestId:String(row.id),role:"user",text:String(row.text),attachments:row.names?String(row.names):undefined,
-        cutoff:row.cutoff==null?undefined:Number(row.cutoff),timestamp:Number(row.timestamp),issue:row.issue?String(row.issue):undefined,
-      })));
-  }
 }
