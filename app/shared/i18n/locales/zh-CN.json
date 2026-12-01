@@ -25,6 +25,7 @@
   "ui.MintBot.receipt.superseded": "已被后续要求替代",
   "ui.MintBot.report.finding": "执行发现",
   "ui.MintBot.report.decision": "需要决定",
+  "ui.MintBot.report.incomplete": "部分结果",
   "ui.MintBot.report.final": "历史答复",
   "ui.MintBot.tasks": "任务",
   "ui.MintBot.back": "返回",

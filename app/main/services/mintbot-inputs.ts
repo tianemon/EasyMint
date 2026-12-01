@@ -64,6 +64,19 @@ export class MintBotInputs {
       .run(state, issue ?? null, id));
   }
 
+  // Inputs accepted before a publication boundary get to apply their instructions
+  // first. Later arrivals do not indefinitely postpone an already waiting report.
+  frontier(): { accepted: number; finished: number } {
+    if (!existsSync(this.file)) return { accepted: 0, finished: 0 };
+    return this.use(db => {
+      const row = db.prepare(`SELECT
+        (SELECT MAX(rowid) FROM inputs) AS last,
+        (SELECT MIN(rowid) FROM inputs WHERE state IN ('queued', 'running')) AS pending`).get()!;
+      const accepted = Number(row.last ?? 0);
+      return { accepted, finished: row.pending == null ? accepted : Number(row.pending) - 1 };
+    });
+  }
+
   running(): string[] {
     if (!existsSync(this.file)) return [];
     return this.use(db => db.prepare("SELECT id FROM inputs WHERE state = 'running'").all().map(r => String(r.id)));

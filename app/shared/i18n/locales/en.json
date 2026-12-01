@@ -25,6 +25,7 @@
   "ui.MintBot.receipt.superseded": "Superseded",
   "ui.MintBot.report.finding": "Finding",
   "ui.MintBot.report.decision": "Decision needed",
+  "ui.MintBot.report.incomplete": "Partial result",
   "ui.MintBot.report.final": "Historical reply",
   "ui.MintBot.tasks": "Tasks",
   "ui.MintBot.back": "Back",

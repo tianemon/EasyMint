@@ -1,13 +1,15 @@
 import { existsSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { randomUUID } from "node:crypto";
 import type { MintBotTaskRun } from "../../shared/mintbot";
-import { latestTaskRuns, taskSummary } from "./mintbot-tasks";
+import { latestTaskRuns, taskSummary, unquotedUserText } from "./mintbot-tasks";
 
 type Receipt = NonNullable<MintBotTaskRun["inbox"]>[number];
 type Report = NonNullable<MintBotTaskRun["reports"]>[number];
 type Entry = Receipt & { key: string; kind: "note" | "scope"; disableWeb: boolean; requiredQuote?: string };
 type Event = Report & { key: string; request?: string };
+type InputFrontier = { accepted: number; finished: number };
 type Delivery = {
+  afterInput?: number;
   key: string;
   version: number;
   kind: Report["kind"] | "status" | "parent";
@@ -26,6 +28,8 @@ type Wait = {
   notify: boolean;
   notifyQuote?: string;
   quietSources?: boolean;
+  requiresTestRuns?: boolean;
+  afterInput?: number;
 };
 type Row = Omit<MintBotTaskRun, "inbox" | "reports"> & {
   entries?: Entry[];
@@ -53,6 +57,19 @@ function enqueueDelivery(row: Row, rows: Row[], key: string, kind: Delivery["kin
   row.deliveries.push({ key, kind, text, version: basis, order: last + 1 });
 }
 
+/** Freeze the admission cutoff once, so continuous unrelated input cannot starve delivery. */
+function awaitingInput(item: { afterInput?: number }, frontier?: InputFrontier) {
+  if (!frontier || frontier.finished >= frontier.accepted) return false;
+  item.afterInput ??= frontier.accepted;
+  return item.afterInput > frontier.finished;
+}
+
+function parentStatus(row: Row, rows: Row[], message: string) {
+  if (!row.wait?.notify) return;
+  row.deliveries ??= [];
+  enqueueDelivery(row, rows, "parent-status", "status", message, version(row));
+}
+
 function forwardedText(text: string) {
   const body = text.replace(/^请(?:主[ ]*Agent|MintBot)[ ]*(?:告诉|提醒|转告)用户[：:] ?/u, "");
   if (!body.trim() || /^\s*(?:>|【引文】|["'“‘「『]|`|~~~| {4})/u.test(body)) return text;
@@ -61,6 +78,7 @@ function forwardedText(text: string) {
 
 function applicable(row: Row, event: Delivery) {
   if (event.version !== version(row)) return false;
+  if (event.kind === "incomplete") return row.state === "attention";
   if (event.kind === "final") return row.state === "result";
   if (event.kind === "decision") return decisionEligible(row.state);
   if (event.kind === "finding") return ["running", "result", "attention"].includes(row.state);
@@ -118,7 +136,7 @@ export class MintBotHandoff {
     const rows = this.rows();
     return rows.filter(row => row.id === taskId).sort((a,b) => b.revision - a.revision).map(row => {
       const detail = visible(row);
-      if (row.wait) detail.condition = { when: row.wait.when, notify: row.wait.notify,
+      if (row.wait) detail.condition = { when: row.wait.when, notify: row.wait.notify, evidenceRequired: row.wait.requiresTestRuns ? "test_runs" : "reports",
         sources: row.wait.refs.map(ref => rows.find(r => r.runId === ref.runId)?.title ?? "—") };
       return detail;
     });
@@ -137,6 +155,30 @@ export class MintBotHandoff {
 
   closeIntake(runId: string) {
     this.mutate(runId, row => this.close(row));
+  }
+
+  hasUnpublishedFinal(runId: string) {
+    const row = this.rows().find(r => r.runId === runId);
+    return row?.state === "result" && !!row.deliveries?.some(d => d.kind === "final" && !d.handled && d.publishedAt === undefined);
+  }
+
+  withdrawUndelivered(runId: string) {
+    const rows = this.rows();
+    const run = rows.find(r => r.runId === runId);
+    if (run?.kind !== "research" || !run.deliveries?.some(d => !d.handled && d.publishedAt === undefined)) return false;
+    // Keep completed work in history. Cancel only outstanding publications and
+    // arrangements which still depend on this withdrawn delivery.
+    for (const row of rows) {
+      if (row !== run) {
+        if (!row.wait?.refs.some(ref => ref.runId === runId)) continue;
+        if (row.state === "waiting" || row.state === "running") row.state = "stopped";
+      }
+      for (const d of row.deliveries ?? []) {
+        if (d.publishedAt === undefined && !d.handled) d.handled = "obsolete";
+      }
+    }
+    this.commit(rows);
+    return true;
   }
 
   needsSettlement(runId: string) {
@@ -181,6 +223,11 @@ export class MintBotHandoff {
         delete row.result;
       }
     }
+    const partial = row.events?.some(e => e.key === "terminal" && e.kind === "incomplete" && e.version === version(row));
+    if (row.state === "result" && partial) {
+      row.state = "attention";
+      row.error = "已取得部分结果，仍有要求缺少证据。";
+    }
     if (row.state === "result" && row.events?.some(e => e.kind === "decision" && e.version === version(row))) {
       row.state = "attention";
       row.error = "本轮报告了待决定事项，交付仍待核对。";
@@ -189,11 +236,16 @@ export class MintBotHandoff {
     if (row.kind === "research" && row.deliveries) {
       if (row.state === "result" && row.result) {
         enqueueDelivery(row, rows, "terminal", "final", row.result, version(row));
+      } else if (row.state === "attention" && partial && row.result) {
+        enqueueDelivery(row, rows, "terminal", "incomplete", row.result, version(row));
       } else if (row.state === "failed" || row.state === "interrupted" ||
         (row.state === "attention" && !row.events?.some(e => e.kind === "decision" && e.version === version(row)))) {
         const explanation = row.error ?? (row.state === "interrupted" ? "上次查询中断了。" : "查询未能完成。");
         enqueueDelivery(row, rows, "status:" + row.state, "status", row.title + "：" + explanation, version(row));
       }
+    }
+    if (row.kind === "parent" && (row.state === "failed" || row.state === "interrupted")) {
+      parentStatus(row, rows, `关于“${row.title}”，这次后续处理没能完成。已取得的资料保留在原任务里。`);
     }
     // The new run and the unconsumed receipts are committed together. Never replay an uncertain effect.
     const required = row.entries?.filter(e => e.requiredQuote && e.status === "unused");
@@ -278,13 +330,13 @@ export class MintBotHandoff {
       if (key === "terminal") this.close(row);
       if (row.events?.some(e => e.key === key && e.version === basis)) return;
       (row.events ??= []).push({ key, kind, text, version: basis, request });
-      if (row.kind === "research" && kind !== "final" && !row.intakeClosed && accepting(row.state)) {
+      if (row.kind === "research" && (kind === "finding" || kind === "decision") && !row.intakeClosed && accepting(row.state)) {
         enqueueDelivery(row, rows, key, kind, text, basis);
       }
     });
   }
 
-  waitFor(ids: string[], when: Wait["when"], quote: string, notifyQuote: string | undefined, requestId: string, publishOnReady = false, quietSources = false) {
+  waitFor(ids: string[], when: Wait["when"], quote: string, notifyQuote: string | undefined, requestId: string, publishOnReady = false, quietSources = false, requireRuns = requiresTestRuns(quote)) {
     const rows = this.rows();
     const refs = [...new Set(ids)].map(id => {
       const row = rows.filter(r => r.id === id).sort((a,b) => b.revision - a.revision)[0];
@@ -293,17 +345,23 @@ export class MintBotHandoff {
     });
     const previous = rows.find(row => row.requestId === requestId && row.wait?.when === when && row.wait.quote === quote
       && JSON.stringify(row.wait.refs) === JSON.stringify(refs));
-    if (previous) return taskLabel(previous);
+    if (previous) return this.waitReceipt(previous);
+    const ownedResearch = refs.some(ref => rows.find(r => r.runId === ref.runId)?.kind === "research");
     const id = randomUUID();
     const row: Row = { id, runId: id, revision: 1, kind: "parent", title: quote.slice(0,80), instruction: quote,
-      state: "waiting", requestId, deliveries: [], wait: { refs, quote, when, notify: !!notifyQuote || publishOnReady, notifyQuote, quietSources } };
+      state: "waiting", requestId, deliveries: [], wait: { refs, quote, when, notify: !!notifyQuote || publishOnReady, notifyQuote, quietSources, requiresTestRuns: when === "results" && requireRuns && ownedResearch } };
     rows.push(row);
     this.commit(rows);
-    return taskLabel(row);
+    return this.waitReceipt(row);
+  }
+
+  private waitReceipt(row: Row) {
+    return { ...taskLabel(row), evidenceRequired: row.wait?.requiresTestRuns ? "test_runs" : "reports",
+      ...(row.wait?.requiresTestRuns ? { limitation: "资料调查可以核对已有记录，但不会执行实机测试。缺少运行回执时只说明缺口。" } : {}) };
   }
 
   /** Claim once on disk before asking the parent model. An ambiguous crash is never replayed. */
-  claim() {
+  claim(frontier?: InputFrontier) {
     const rows = this.rows();
     let dirty = false;
     for (const row of rows) {
@@ -319,10 +377,29 @@ export class MintBotHandoff {
         return (r.events ?? []).filter(e => e.kind === "decision" && e.version === version(r)).map(e => ({ title: r.title, text: e.text }));
       });
       const ready = row.wait.when === "results" ? evidence.length === inputs.length : evidence.length > 0;
+      const exhausted = row.wait.when === "results"
+        ? inputs.some(r => r && !openRun(r.state) && r.state !== "result")
+        : inputs.every(r => r && !openRun(r.state));
+      if (!ready && !exhausted) continue;
+      const previousCutoff = row.wait.afterInput;
+      if (awaitingInput(row.wait, frontier)) {
+        if (row.wait.afterInput !== previousCutoff) dirty = true;
+        continue;
+      }
       if (!ready) {
-        if (row.wait.when === "results" ? inputs.some(r => r && !openRun(r.state) && r.state !== "result") : inputs.every(r => r && !openRun(r.state))) {
-          row.state = "attention"; row.error = "依赖执行已结束，等待条件未满足。"; dirty = true;
-        }
+        row.state = "attention";
+        row.error = "依赖执行已结束，等待条件未满足。";
+        parentStatus(row, rows, `关于“${row.title}”，还缺满足条件的结果，已有资料先发给你。`);
+        dirty = true;
+        continue;
+      }
+      // A read-only researcher can review existing materials, but cannot
+      // attest that a requested new test actually ran. Prose is not a run receipt.
+      if (row.wait.requiresTestRuns) {
+        row.state = "attention";
+        row.error = "目前只有资料调查报告，还缺实际运行记录，尚不能按实测结果比较。";
+        parentStatus(row, rows, `关于“${row.title}”，${row.error}`);
+        dirty = true;
         continue;
       }
       row.state = "running";
@@ -365,7 +442,7 @@ export class MintBotHandoff {
    * One synchronous transaction at a foreground response boundary. Publishing a report
    * changes the chat projection; it never sends input to either agent.
    */
-  publishPending(covered?: DeliveryCoverage): number {
+  publishPending(covered?: DeliveryCoverage, frontier?: InputFrontier): number {
     const rows = this.rows();
     const newest = new Map(latestTaskRuns(rows).map(row => [row.id, row.runId]));
     const waits = rows.filter(row => row.wait?.notify && ["waiting", "running", "result"].includes(row.state)
@@ -383,14 +460,21 @@ export class MintBotHandoff {
         && ((item.kind === "decision" && parent.wait.when === "decision" && (parent.state === "waiting"
           || parent.triggerReports?.some(e => e.runId === row.runId && e.key === item.key)))
           || (item.kind === "final" && parent.wait.when === "results")));
-      const valid = newest.get(row.id) === row.runId && applicable(row, item) && (row.kind !== "parent" || waits.includes(row));
+      const validParent = row.kind !== "parent" || waits.includes(row)
+        || (item.kind === "status" && row.wait?.notify && this.matches(row.wait, rows));
+      const valid = newest.get(row.id) === row.runId && applicable(row, item) && validParent;
       if (valid && owners.length && owners.every(owner => owner.state !== "result")) continue;
-      changed = true;
       const displayed = row.kind === "research" && item.kind !== "status" ? forwardedText(item.text) : item.text;
       const sameText = row.deliveries?.some(other => other !== item && (other.publishedAt !== undefined || other.handled === "covered")
         && other.version === item.version && other.text === displayed);
       const answered = covered?.refs.some(ref => ref.runId === row.runId && ref.version === item.version)
         && covered.answer.includes(displayed);
+      const previousCutoff = item.afterInput;
+      if (valid && !answered && awaitingInput(item, frontier)) {
+        if (previousCutoff !== item.afterInput) changed = true;
+        continue;
+      }
+      changed = true;
       if (!valid || quiet.some(ref => ref.runId === row.runId && ref.version === item.version)) {
         item.handled = "obsolete";
       } else {
@@ -425,10 +509,10 @@ export class MintBotHandoff {
 }
 
 // A quoted substring cannot override a prohibition in the user's full sentence.
-const hypothetical = /举例|例如|假设我说|先讨论|只讨论|考虑是否|是否应该|不要执行|do not execute|for example|considering whether/i;
+const hypothetical = /举例|例如|假设我说|先讨论|只讨论|考虑是否|不要执行|do not execute|for example|considering whether/i;
 const notification = /通知|告诉|提醒|打扰|问我|向我确认|notify|tell|ask/i;
-const synthesis = /比较|对比|汇总|总结|合并|整理|分析|综合|核对差异|compare|summari[sz]e|combine/i;
-const negative = /不(?:需要|想|希望|用|必|要|准|可|能|得|应|再|愿|打算|允许)|无[须需]|禁止|别|勿|do not|don't|no need|never/i;
+const synthesis = /比较|对比|汇总|总结|合并|整理|分析|综合|差异|区别|异同|差别|哪一?(?:个|家|款|项).{0,12}(?:好|低|高|便宜|合适)|(?:选|挑|推荐).{0,18}(?:低|高|好|合适|便宜|贵|省|优)|compare|summari[sz]e|combine|differences?|choose|recommend/i;
+const negative = /不(?:需要|想|希望|用|必|要|准|可|能|得|应|再|愿|打算|允许)|无[须需]|禁止|(?<![分特区差识辨])别|勿|do not|don't|no need|never/i;
 
 function forbids(user: string, action: RegExp) {
   return user.split(/[，,。；;！!？?\n]/u).some(clause => {
@@ -437,15 +521,42 @@ function forbids(user: string, action: RegExp) {
   });
 }
 
+// Distinguish waiting for a new execution from comparing records already supplied.
+export function requiresTestRuns(text: string, suggested = false) {
+  const direct = unquotedUserText(text);
+  let existingRecordsOnly = false;
+  for (const clause of direct.split(/[，,。；;！？!?\n]/u)) {
+    const action = /实测|真机(?:测试|验证|上跑)|实际(?:测试|验证|运行|跑|测)|运行测试|都跑/iu.exec(clause);
+    if (!action) continue;
+    const before = clause.slice(0, action.index);
+    const after = clause.slice(action.index + action[0].length);
+    if (/(?:不用|不必|不要|无需|无须|不需要|(?<![分特区差识辨])别).{0,8}$/u.test(before)
+      || /^(?:的)?(?:报告|记录|数据|日志|材料|证据)/u.test(after)) {
+      existingRecordsOnly = true;
+      continue;
+    }
+    if (/(?:必须|务必|先|分别|各自|都要|亲自).{0,12}$/u.test(before)
+      || /^(?:都|均|全部|成功|已|各自|执行|测试|一遍|一轮|一下|了)*(?:完成|跑完|测完|完毕|结束|通过|过|完)?(?:了)?(?:以后|之后|后|才|再)/u.test(after)) return true;
+  }
+  if (/(?:once|after|when).{0,50}(?:tests? (?:have |has )?(?:run|passed|finished)|tested on)/iu.test(direct)) return true;
+  return suggested && !existingRecordsOnly;
+}
+
 export function authorizedWait(user: string, quote: string, when: Wait["when"], notify?: string) {
-  if (!user.includes(quote) || hypothetical.test(user)
-    || /[“「『《"']/.test(user.slice(0, user.indexOf(quote)).trimEnd().slice(-1))) return false;
-  const condition = when === "results" ? /(?:完成后|结束后|查完|查好|齐了|到齐|都到|拿到|收到|出结果|查清|once|after|when)/i
-    : /(?:遇到|需要|如果|若|碰到|when|if).{0,30}(?:决定|选择|确认|决策|取舍|decision|input|approval)/i;
+  if (!quote || !user.includes(quote)) return false;
+  const direct = unquotedUserText(user);
+  if (hypothetical.test(direct) || /(?:是否应该|要不要)(?:先)?(?:等|安排|登记|比较)/u.test(direct)) return false;
+  const condition = when === "results" ? /(?:完成后|结束后|查完|查好|齐了|到齐|都到|拿到|收到|出结果|查清|(?:跑过|跑完|测完|回来|出来|准备好|弄好|有结果)(?:了)?(?:以后|之后|后|时|再|就)|等.{1,30}(?:齐|回来|出来|跑完|测完)|once|after|when)/iu
+    : /(?:遇到|需要|如果|若|碰到|when|if).{0,30}(?:决定|选择|确认|决策|取舍|decision|input|approval)/iu;
   const action = when === "results" ? synthesis : /问我|告诉我|通知我|提醒我|向我确认|报告|汇报|整理|列出|ask me|notify me|tell me|report/i;
-  if (!condition.test(quote) || !action.test(quote) || forbids(user, action)) return false;
-  return !notify || (user.includes(notify) && /问我|告诉我|通知我|提醒我|向我确认|ask me|notify me|tell me/i.test(notify)
-    && !forbids(user, notification) && !/等我问|我再问/i.test(user));
+  if (forbids(direct, action)) return false;
+  if (notify && (!direct.includes(notify) || !/问我|告诉我|通知我|提醒我|向我确认|ask me|notify me|tell me/i.test(notify)
+    || forbids(direct, notification) || /等我问|我再问/i.test(direct))) return false;
+  for (let start = user.indexOf(quote); start >= 0; start = user.indexOf(quote, start + quote.length)) {
+    const instructions = direct.slice(start, start + quote.length);
+    if (condition.test(instructions) && action.test(instructions)) return true;
+  }
+  return false;
 }
 
 export function authorizedContinuation(user: string, quote: string) {

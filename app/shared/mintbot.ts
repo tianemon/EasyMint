@@ -80,11 +80,11 @@ export interface MintBotTaskRun extends MintBotTaskSummary {
   requestId?: string;
   followUp?: string;
   parentRunId?: string;
-  condition?: { when: "results" | "decision"; notify: boolean; sources: string[] };
+  condition?: { when: "results" | "decision"; evidenceRequired?: "reports" | "test_runs"; notify: boolean; sources: string[] };
   effectiveInstruction?: string;
   scopeVersion?: number;
   inbox?: { text: string; status: "pending" | "attempted" | "included" | "unused" | "unknown" | "superseded"; version: number }[];
-  reports?: { text: string; kind: "finding" | "decision" | "final"; version: number }[];
+  reports?: { text: string; kind: "finding" | "decision" | "incomplete" | "final"; version: number }[];
 }
 
 export interface MintBotAttachment { id: string; name: string; fingerprint: string }

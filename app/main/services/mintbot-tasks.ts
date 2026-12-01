@@ -17,6 +17,12 @@ export function taskSummary(run: MintBotTaskRun): MintBotTaskSummary {
   return { id, runId, revision, kind, title, instruction, state, projectId, projectName, sessionId, agentId, researchScope };
 }
 
+// Preserve character offsets so an exact quote can be checked at each of its
+// occurrences. A product name in quotes is fine; a quoted instruction cannot grant a turn.
+export function unquotedUserText(text: string) {
+  return text.replace(/“[^”]*”|‘[^’]*’|「[^」]*」|『[^』]*』|《[^》]*》|"[^"]*"|(?<![a-z])'[^'\n]+'(?![a-z])/giu, quoted => " ".repeat(quoted.length));
+}
+
 export function messageText(content: unknown): string {
   if (typeof content === "string") return content;
   if (!Array.isArray(content)) return "";

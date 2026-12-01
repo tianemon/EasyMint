@@ -49,3 +49,24 @@ it("recognizes an independent check even when the user does not specify a new se
   expect(independentResearch("please independently verify today's forecast")).toBe(true);
   expect(independentResearch("不必独立核对，沿用上次资料即可")).toBe(false);
 });
+
+it("keeps quoted feature names out of project-session routing", () => {
+  const chats = [{ sessionId: "s", title: "家庭共享" }];
+  for (const pool of [[], chats]) {
+    expect(addressedSession("帮我查查使用“家庭共享”需要哪些条件", pool)).toBeUndefined();
+    expect(addressedSession("使用“家庭共享”会对现有会话有什么影响？", pool)).toBeUndefined();
+    expect(addressedSession("怎么把邀请发给“家庭共享”里的成员？", pool)).toBeUndefined();
+    expect(addressedSession("“发给家庭共享”这个选项在哪？", pool)).toBeUndefined();
+    expect(addressedSession("How do I use \"家庭共享\"?", pool)).toBeUndefined();
+  }
+  expect(addressedSession("使用“家庭共享”这个会话继续", chats)).toBe("s");
+  expect(independentResearch("“新建会话”在哪个菜单？")).toBe(false);
+  expect(addressedSession("发给“导出，测试”继续", [{title:"导出，测试",sessionId:"p"}])).toBe("p");
+  expect(addressedSession("use the session \"家庭共享\"", chats)).toBe("s");
+});
+
+it("does not force an independent run when the user explicitly rejects starting over", () => {
+  for (const text of ["不需要新建会话，沿用昨天的结论，只补 Windows ARM", "无需另建会话，接着上次做", "do not start a new session"]) {
+    expect(independentResearch(text)).toBe(false);
+  }
+});

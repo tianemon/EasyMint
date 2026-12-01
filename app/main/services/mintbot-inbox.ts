@@ -9,6 +9,7 @@ export class ResearchInbox {
   private prepared?: { scope: RequestScope; marker: string };
   private attempt?: { id: string; scope: RequestScope };
   private basis = 1;
+  private incomplete?: { callId: string; text: string; basis: number; request?: string };
   private finalCandidate?: { text: string; basis: number; request?: string };
   private session?: AgentSession;
   private network = new AbortController();
@@ -70,8 +71,15 @@ export class ResearchInbox {
     pi.on("agent_settled", event => {
       const final = this.finalCandidate;
       this.finalCandidate = undefined;
-      if (final && !event.aborted) this.handoff.report(this.runId, final.basis, "terminal", "final", final.text, final.request);
-      else this.handoff.closeIntake(this.runId);
+      const partial = this.incomplete;
+      const last = this.session?.messages.at(-1);
+      const acceptedPartial = partial && last?.role === "toolResult" && !last.isError && last.toolCallId === partial.callId;
+      this.incomplete = undefined;
+      if (!event.aborted && acceptedPartial) {
+        this.handoff.report(this.runId, partial.basis, "terminal", "incomplete", partial.text, partial.request);
+      } else if (!event.aborted && final) {
+        this.handoff.report(this.runId, final.basis, "terminal", "final", final.text, final.request);
+      } else this.handoff.closeIntake(this.runId);
     });
   };
 
@@ -87,7 +95,11 @@ export class ResearchInbox {
     } })), reportTool];
   }
 
-  report(key: string, kind: "finding" | "decision", text: string) {
+  report(key: string, kind: "finding" | "decision" | "incomplete", text: string) {
+    if (kind === "incomplete") {
+      this.incomplete = { callId: key, text, basis: this.basis, request: this.attempt?.id };
+      return;
+    }
     this.handoff.report(this.runId, this.basis, "tool:" + key, kind, text, this.attempt?.id);
   }
 }

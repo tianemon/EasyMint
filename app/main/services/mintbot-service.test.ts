@@ -589,3 +589,78 @@ it("recalls a delivered passage outside the recent-notice window by task and pag
   await call("send", { text: "之前第一份调查的限制是什么？" });
   await vi.waitFor(() => expect(recovered).toBe(fullText));
 });
+
+it("accepts an unrelated single lookup with its natural reply in the first model request", async () => {
+  const old = randomUUID();
+  writeFileSync(taskFile(), JSON.stringify([{ id: old, agentId: old, runId: old, revision: 1, kind: "research",
+    researchScope: "public", state: "result", title: "周末骑车", instruction: "核对风况", result: "风力很小" }]));
+  const say = "我看看家庭共享对设备有什么要求。";
+  const delivered = vi.fn();
+  let terminated: boolean | undefined;
+  fixture.create.mockImplementation(async ({ customTools }: { customTools: ToolDefinition[] }) => {
+    const dispatch = customTools.find(t => t.name === "dispatch_research");
+    const messages: unknown[] = [];
+    return { session: { messages, sendCustomMessage: delivered, prompt: async () => {
+      if (dispatch) {
+        const args = { title: "家庭共享", instruction: "查家庭共享支持哪些设备", contextScope: "public",
+          newSessionReason: "different_topic", replyOnAccept: say };
+        messages.push({ role: "assistant", content: [{ type: "toolCall", id: "route", name: dispatch.name, arguments: args }] });
+        const receipt = await dispatch.execute("route", args, undefined, undefined, {} as never);
+        terminated = receipt.terminate;
+        messages.push({ role: "toolResult", toolCallId: "route", isError: false, content: receipt.content });
+      } else messages.push({ role: "assistant", stopReason: "stop", content: "支持两台设备。" });
+    } } };
+  });
+  const id = randomUUID();
+  await call("send", { requestId: id, text: "使用“家庭共享”有哪些条件？" });
+  await vi.waitFor(() => expect(delivered).toHaveBeenCalledWith(expect.objectContaining({
+    customType:"mintbot-ack", details:{requestId:id,text:say},
+  }), { triggerTurn:false }));
+  expect(terminated).toBe(true);
+  expect(JSON.parse(readFileSync(taskFile(),"utf8"))).toHaveLength(2);
+});
+
+it("applies a queued scope change to the same research before releasing its old result", async () => {
+  const gate = () => {
+    let resolve!: () => void;
+    const promise = new Promise<void>(done => { resolve = done; });
+    return { promise, resolve };
+  };
+  const releaseFirst = gate(), releaseOther = gate();
+  const firstStarted = gate(), otherStarted = gate();
+  const updated = gate();
+  const rows = () => JSON.parse(readFileSync(taskFile(), "utf8"));
+  fixture.create.mockImplementation(async ({ customTools }: { customTools: ToolDefinition[] }) => {
+    const dispatch = customTools.find(t => t.name === "dispatch_research");
+    const messages: unknown[] = [];
+    return { session: { messages, prompt: async (text: string) => {
+      let answer = "好。";
+      if (dispatch && text === "早上的报价是多少") {
+        await dispatch.execute("a", {title:"报价",instruction:"查上午",contextScope:"public"}, undefined,undefined,{} as never);
+      } else if (text === "说说别的") {
+        otherStarted.resolve(); await releaseOther.promise;
+      } else if (dispatch && text === "改查下午，上午的先别发") {
+        const tool = customTools.find(t=>t.name==="append_to_research")!;
+        await tool.execute("edit",{taskId:rows()[0].id,execution:1,scopeVersion:1,kind:"scope",text:"查下午",disableWeb:true},undefined,undefined,{} as never);
+      } else if (!dispatch && text === "查上午") {
+        firstStarted.resolve(); await releaseFirst.promise; answer = "上午旧价";
+      } else if (!dispatch && text === "查下午") {
+        updated.resolve(); answer = "下午新价";
+      }
+      messages.push({role:"assistant", stopReason:"stop", content:answer});
+    }, setActiveToolsByName:vi.fn() } };
+  });
+  try {
+    await call("send",{text:"早上的报价是多少"}); await firstStarted.promise;
+    await call("send",{text:"说说别的"}); await otherStarted.promise;
+    await call("send",{text:"改查下午，上午的先别发"});
+    releaseFirst.resolve();
+    await vi.waitFor(()=>expect(rows()[0].state).toBe("result"));
+    releaseOther.resolve();
+    await updated.promise;
+    await vi.waitFor(async()=>expect((await call("view") as {messages:{text:string}[]}).messages.map(m=>m.text)).toContain("下午新价"));
+    const texts = (await call("view") as {messages:{text:string}[]}).messages.map(m=>m.text);
+    expect(texts).not.toContain("上午旧价");
+    expect(rows()[1]).toMatchObject({id:rows()[0].id, agentId:rows()[0].agentId, revision:2, noWeb:true});
+  } finally {releaseFirst.resolve(); releaseOther.resolve();}
+});

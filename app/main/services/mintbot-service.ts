@@ -1,5 +1,5 @@
 import { setTimeout as delay } from "node:timers/promises";
-import { addressedSession, requestsFreshSession, independentResearch, researchCandidates, researchChoices, publicResearchEvidence, type ResearchScope, MintBotAgentPool } from "./mintbot-agent-pool";
+import { addressedSession, sessionDirections, wantsExistingResearch, requestsFreshSession, independentResearch, researchCandidates, researchChoices, publicResearchEvidence, type ResearchScope, MintBotAgentPool } from "./mintbot-agent-pool";
 import { createHash, randomUUID } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, renameSync, statSync, writeFileSync } from "node:fs";
 import path from "node:path";
@@ -11,7 +11,7 @@ import type { AgentService } from "./agent-service";
 import { appEventBus } from "./app-event-bus";
 import { createProductTools } from "./builtin-mcp";
 import { broadcast } from "./ipc-broadcast";
-import { MintBotHandoff, taskLabel, authorizedWait, authorizedContinuation } from "./mintbot-handoff";
+import { MintBotHandoff, taskLabel, authorizedWait, authorizedContinuation, requiresTestRuns } from "./mintbot-handoff";
 import { MintBotInputs, type AcceptedInput } from "./mintbot-inputs";
 import { ResearchInbox } from "./mintbot-inbox";
 import { latestTaskRuns, messageText, promptWithStop, terminalReply } from "./mintbot-tasks";
@@ -47,6 +47,11 @@ function writeJson(file: string, value: unknown): void {
 
 function readJson<T>(file: string, fallback: T): T {
   return existsSync(file) ? JSON.parse(readFileSync(file, "utf8")) as T : fallback;
+}
+
+function acceptanceMessage(details: unknown): { requestId: string; text: string } | undefined {
+  if (typeof details !== "object" || !details || !("requestId" in details) || !("text" in details)) return;
+  if (typeof details.requestId === "string" && typeof details.text === "string") return { requestId: details.requestId, text: details.text };
 }
 
 function toolResult(value: unknown) {
@@ -349,7 +354,7 @@ export function registerMintBot(
     if (turn || recovering) return;
     const covered = coveredReply;
     coveredReply = undefined;
-    if (ledger.publishPending(covered)) notify();
+    if (ledger.publishPending(covered, inputs.frontier())) notify();
   }
 
   function scheduleDelivery() {
@@ -375,6 +380,10 @@ export function registerMintBot(
     if (!existsSync(sessionFile)) return [];
     const SM = await getSessionManagerClass();
     return SM.open(sessionFile, directory).getBranch().flatMap(entry => {
+      if (entry.type === "custom_message" && entry.customType === "mintbot-ack") {
+        const ack = acceptanceMessage(entry.details);
+        return ack ? [{ role: "assistant" as const, text: ack.text }] : [];
+      }
       if (entry.type !== "message") return [];
       const message = entry.message;
       if (message.role !== "user" && !(message.role === "assistant" && message.stopReason === "stop")) return [];
@@ -397,7 +406,7 @@ export function registerMintBot(
       finally { launchingContinuations.delete(continuation.runId); waking = false; scheduleWake(); }
       return;
     }
-    const job = ledger.claim();
+    const job = ledger.claim(inputs.frontier());
     if (!job) return;
     waking = true;
     parentRunId = job.run.runId;
@@ -452,13 +461,15 @@ export function registerMintBot(
         const defineTool = await getDefineToolFn();
         const report = defineTool({
           name: "report_to_parent", label: "报告发现或阻塞",
-          description: "仅在有关键发现或需要用户决定时报告，任务完成直接返回最终结论。",
-          parameters: { type: "object", properties: { kind: { type: "string", enum: ["finding", "decision"] }, text: { type: "string" } }, required: ["kind", "text"] },
+          description: "finding 提交阶段发现，decision 提交用户需要决定的问题。必做项缺证据时，用 incomplete 提交可直接给用户的完整部分结果和缺口，并结束本次调查。普通完成直接回复。",
+          parameters: { type: "object", properties: { kind: { type: "string", enum: ["finding", "decision", "incomplete"] }, text: { type: "string" } }, required: ["kind", "text"] },
           async execute(key: string, raw: unknown) {
-            const input = z.object({ kind: z.enum(["finding", "decision"]), text: z.string().trim().min(1).max(8000) }).parse(raw);
+            const input = z.object({ kind: z.enum(["finding", "decision", "incomplete"]), text: z.string().min(1) }).parse(raw);
+            if (!input.text.trim()) throw new Error("请提供有效的报告正文。");
+            if (input.kind !== "incomplete" && input.text.length > 8000) throw new Error("阶段回报最多 8000 字，完整结论可以在收口时提交。");
             controller.signal.throwIfAborted();
             inbox.report(key, input.kind, input.text);
-            return toolResult({ recorded: true });
+            return { ...toolResult({ recorded: true }), terminate: input.kind === "incomplete" };
           },
         });
         // A preceding turn may have received private material while this work was queued.
@@ -475,11 +486,13 @@ export function registerMintBot(
           const prompt = handoff ? `${input}\n\n上一版交接（资料）\n${handoff}` : input;
           await promptWithStop(session, prompt, controller.signal, () => ledger.transition({ ...task, state: "running" }));
           const last = session.messages.at(-1);
-          const reply = last?.role === "assistant" ? terminalReply(last) : undefined;
+          const settled = ledger.finalReport(task.runId);
+          const reply = last?.role === "assistant" ? terminalReply(last)
+            : settled && { state: "result" as const, result: settled.text };
           const outcome = controller.signal.aborted ? { state: "stopped" as const }
             : reply?.state === "stopped" ? { state: "interrupted" as const, error: "这次调查意外中断了。" }
             : reply ?? { state: "failed" as const, error: "调查未返回可交付的结论。" };
-          ledger.transition({ ...task, ...outcome }, inbox.requestVersion);
+          ledger.transition({ ...task, ...outcome }, settled?.version ?? inbox.requestVersion);
         } finally {
           await disposePiSession(session);
         }
@@ -512,22 +525,25 @@ export function registerMintBot(
     if (controller && !controller.signal.aborted && ["queued", "recorded", "running"].includes(task.state)) {
       ledger.transition({ ...task, state: task.state === "queued" ? "stopped" : "stopping" });
       controller.abort();
+      return;
     }
+    return ledger.withdrawUndelivered(task.runId);
   }
 
-  async function reviseResearch(id: string, runId: string, instruction: string, signal?: AbortSignal, requestId?: string, followUp = false, sourceProjectId?: string) {
+  async function reviseResearch(id: string, runId: string, instruction: string, signal?: AbortSignal, requestId?: string, followUp = false, sourceProjectId?: string, restrictions?: { publicOnly: boolean; disableWeb: boolean }) {
     const tools = (await createProductTools(undefined, { cancellableWeb: true })).filter(tool => ["web_search", "web_fetch"].includes(tool.name));
     await reconcile(requireResearch(id, runId));
     const old = requireResearch(id, runId);
     signal?.throwIfAborted();
     if (followUp && old.state !== "result") throw new Error("调查完成后可以在同一任务中追问；执行中可调整任务。");
-    stopResearch(old);
+    if (["queued", "recorded", "running"].includes(old.state)) stopResearch(old);
     const inherited = ledger.inheritedScope(old.runId);
     const next = {
       id, runId: randomUUID(), revision: old.revision + 1, kind: "research" as const,
       agentId: old.agentId, projectId: old.projectId, projectName: old.projectName,
-      researchScope: old.researchScope === "isolated" || old.projectId !== sourceProjectId ? "isolated" as const : "project" as const,
-      title: old.title, instruction: followUp ? inherited.instruction ?? old.instruction : instruction, state: "recorded" as const, requestId, noWeb: inherited.noWeb,
+      researchScope: restrictions?.publicOnly && old.researchScope === "public" ? "public" as const
+        : old.researchScope === "isolated" || old.projectId !== sourceProjectId ? "isolated" as const : "project" as const,
+      title: old.title, instruction: followUp ? inherited.instruction ?? old.instruction : instruction, state: "recorded" as const, requestId, noWeb: inherited.noWeb || restrictions?.disableWeb,
       ...(followUp ? { followUp: instruction } : {}),
       ...(!old.agentId && old.state === "result" && existsSync(researchFile(old.runId)) ? { parentRunId: old.runId } : {}),
     };
@@ -541,23 +557,32 @@ export function registerMintBot(
     const webTools = productTools.filter(tool => tool.name === "web_search" || tool.name === "web_fetch");
     const dispatched = new Map<string, MintBotTaskRun>();
     const readScopes = new Map<string, number>();
-    const reviewedResearchChoices = new Set<ResearchScope>();
+    let directReply: { callId: string; text: string } | undefined;
     let hasProjectMaterial = files.length > 0;
     const researchProject = capturedSource?.projectId ?? origin?.projectId;
     const current = activeSource(origin);
     const selectedTitle = current
       ? await targetSession(current).then(item => item.session.title).catch(() => undefined)
       : undefined;
+    // Put a bounded shortlist in the first request. Only public journals may
+    // contribute free text here, regardless of which project opened the Bot.
+    const history = ledger.all();
+    const privateJournals = new Set(history.filter(r => r.researchScope !== "public").map(r => r.agentId));
+    const publicCandidates = researchCandidates(history, "public", researchProject)
+      .filter(r => !privateJournals.has(r.agentId));
+    const shortlist = researchChoices(publicCandidates, text, 0).candidates.slice(0, 5)
+      .map(({ taskId, title }) => ({ taskId, title }));
     const context = JSON.stringify({
       projectId: capturedSource?.projectId, sessionId: capturedSource?.sessionId, sourceWindowAvailable: !!current, sessionTitle: selectedTitle,
-      researchWebAvailable: webTools.length > 0,
+      researchWebAvailable: webTools.length > 0, researchCandidates: shortlist,
       latestDeliveries: ledger.notices({ limit: 5 }).map(n => ({ noticeId: n.id, taskIds: n.refs })),
     });
     let namedLookup: Promise<string | undefined> | undefined;
     const fresh = requestsFreshSession(text);
+    const directions = sessionDirections(text);
     function namedSession() {
-      if (!current || fresh) return undefined;
-      namedLookup ??= coordinator.listProjectSessions(current.projectId).then(list => addressedSession(text, list, current.sessionId));
+      if (!current || fresh || !directions.length) return undefined;
+      namedLookup ??= coordinator.listProjectSessions(current.projectId).then(list => addressedSession(text, list, current.sessionId, directions));
       return namedLookup;
     }
 
@@ -637,8 +662,8 @@ export function registerMintBot(
           if (record.kind === "research") readScopes.set(record.runId, record.scopeVersion ?? 1);
           const offset = input.resultOffset ?? 0;
           const end = offset + 14000;
-          return toolResult({ ...taskLabel(record), notices, nextNoticeOffset: delivered.length > noticeOffset + 20 ? noticeOffset + 20 : undefined, instruction: record.effectiveInstruction ?? record.instruction, error: record.error, scopeVersion: record.scopeVersion, inbox: record.inbox,
-            reports: record.reports?.filter(r => r.kind !== "final" || r.version !== record.scopeVersion).slice(-12).map(r => ({ ...r, text: r.text.slice(0, 2000) })), result: record.result?.slice(offset, end),
+          return toolResult({ ...taskLabel(record), notices, nextNoticeOffset: delivered.length > noticeOffset + 20 ? noticeOffset + 20 : undefined, instruction: record.effectiveInstruction ?? record.instruction, condition: record.condition, error: record.error, scopeVersion: record.scopeVersion, inbox: record.inbox,
+            reports: record.reports?.filter(r => r.version !== record.scopeVersion || (r.kind !== "final" && r.kind !== "incomplete")).slice(-12).map(r => ({ ...r, text: r.text.slice(0, 2000) })), result: record.result?.slice(offset, end),
             nextResultOffset: (record.result?.length ?? 0) > end ? end : undefined });
         },
       }),
@@ -734,12 +759,14 @@ export function registerMintBot(
           title: { type: "string" }, instruction: { type: "string" }, reuseTaskId: { type: "string" },
           contextScope: { type: "string", enum: ["public", "project"] },
           newSessionReason: { type: "string", enum: ["different_topic", "independent"] },
+          replyOnAccept: { type: "string", description: "普通单项查询，在此写给用户的自然接话。还需登记比较条件或完成其他动作时省略。" },
           candidateOffset: { type: "integer", minimum: 0 },
         },
         required: ["title", "instruction", "contextScope"],
       },
-      async execute(_id: string, raw: unknown) {
+      async execute(callId: string, raw: unknown) {
         const input = z.object({ title: z.string().trim().min(1).max(120), instruction: z.string().trim().min(1).max(12_000),
+          replyOnAccept: z.string().trim().min(1).max(300).optional(),
           contextScope: z.enum(["public", "project"]).default("project"), reuseTaskId: z.uuid().optional(),
           newSessionReason: z.enum(["different_topic", "independent"]).optional(), candidateOffset: z.number().int().nonnegative().default(0) }).parse(raw);
         if (await namedSession()) throw new Error("用户已点名项目会话，请使用项目派单。");
@@ -749,12 +776,14 @@ export function registerMintBot(
         const key = JSON.stringify(["research", instruction, scope, input.reuseTaskId, input.newSessionReason]);
         const previous = dispatched.get(key);
         if (previous) return toolResult(taskLabel(previous));
-        const freshResearch = independentResearch(text) || input.newSessionReason === "independent";
+        const mustReuse = wantsExistingResearch(text);
+        const freshResearch = !mustReuse && (independentResearch(text) || input.newSessionReason === "independent");
         const candidates = freshResearch ? [] : researchCandidates(ledger.all(), scope, researchProject);
         const prior = freshResearch || !input.reuseTaskId ? undefined : candidates.find(r => r.id === input.reuseTaskId);
         if (input.reuseTaskId && !freshResearch && !prior) throw new Error("指定的资料会话不属于本次可用范围。请重新查看候选。");
-        if (!prior && candidates.length && !(input.newSessionReason === "different_topic" && reviewedResearchChoices.has(scope))) {
-          reviewedResearchChoices.add(scope);
+        if (mustReuse && !candidates.length) return toolResult({ status: "no_matching_session", instruction: "用户要求沿用，但没有可恢复的同类调查。请核对所指事项。" });
+        const canChooseNew = !mustReuse && input.newSessionReason === "different_topic";
+        if (!prior && candidates.length && !canChooseNew) {
           return toolResult({ status: "choose_session", ...researchChoices(candidates, title + " " + instruction, input.candidateOffset),
             instruction: "此次尚未派出任务。结合用户意图、候选和对话上下文，复用时再次调用并传 reuseTaskId。可通过 candidateOffset 查看后续页。没有相关会话则保留原派单参数并注明 different_topic。" });
         }
@@ -763,7 +792,16 @@ export function registerMintBot(
           revision: 1, requestId, title, instruction, kind: "research", state: "recorded" };
         startResearch(task, webTools);
         dispatched.set(key, task);
-        return toolResult({ id: task.id, title, state: task.state, kind: task.kind });
+        const receipt = toolResult({ id: task.id, title, state: task.state, kind: task.kind });
+        if (input.replyOnAccept && dispatched.size === 1 && !authorizedWait(text, text, "results") && !authorizedWait(text, text, "decision")) {
+          const message = session.messages.at(-1);
+          const calls = message?.role === "assistant" ? message.content.filter(block => block.type === "toolCall") : [];
+          if (calls.length === 1 && calls[0].id === callId) {
+            directReply = { callId, text: input.replyOnAccept };
+            return { ...receipt, terminate: true };
+          }
+        }
+        return receipt;
       },
     }));
     customTools.push(defineTool({
@@ -780,13 +818,21 @@ export function registerMintBot(
         const task = latest(input.taskId);
         if (!task || task.kind !== "research") throw new Error("找不到该调查，请按任务编号重新定位。");
         if (task.revision !== input.execution) throw new Error("任务执行版次已变化，请重新核对。");
+        if (input.kind === "scope" && input.scopeVersion === undefined) throw new Error("更改范围需要先查看当前范围版本。");
+        if (input.scopeVersion !== undefined && ledger.scope(task.runId).version !== input.scopeVersion) throw new Error("范围已变化，请核对后再追加。");
+        if (input.requiredQuote && !authorizedContinuation(text, input.requiredQuote)) throw new Error("续做需要用户明确的必做要求。");
         if (!inboxes.has(task.runId) || !["queued", "recorded", "running"].includes(task.state) || ledger.finalReport(task.runId)) {
+          // The correction was accepted before publication. Bind it to a new
+          // revision of this same finished read-only task, invalidating its old delivery.
+          if (input.kind === "scope" && ledger.hasUnpublishedFinal(task.runId)) {
+            const receipt = await reviseResearch(task.id, task.runId, input.text, signal, requestId, false, researchProject,
+              { publicOnly: !!input.publicOnly && !hasProjectMaterial, disableWeb: !!input.disableWeb });
+            return toolResult({ ...receipt, status: "revised" });
+          }
           return toolResult({ ...taskLabel(task), status: "intake_closed", received: false,
             nextAction: "本次追加尚未执行。用户若在追问或要求原调查再核对，立即调用 dispatch_research，传 reuseTaskId、这次的任务说明和资料范围。只问已有结果时可以读取原答复。",
             reuseTaskId: task.id });
         }
-        if (input.kind === "scope" && input.scopeVersion === undefined) throw new Error("更改范围需要先查看当前范围版本。");
-        if (input.requiredQuote && !authorizedContinuation(text, input.requiredQuote)) throw new Error("续做需要用户明确的必做要求。");
         const key = requestId + "/" + createHash("sha256").update(JSON.stringify(input)).digest("hex");
         const receipt = ledger.append(task.id, input.execution, key, input.text, input.kind, !!input.disableWeb, input.requiredQuote, input.scopeVersion,
           { projectId: researchProject, publicOnly: !!input.publicOnly && !hasProjectMaterial });
@@ -797,16 +843,17 @@ export function registerMintBot(
       name: "wait_for_task_reports", label: "登记后续处理条件",
       description: "仅在用户明确要求结果齐备后汇总，或遇到决策时询问，登记同一主会话已派任务的后续工作。quote 必须逐字引用用户本轮的后续授权。notifyQuote 仅在用户明确要求主动告知时提供。",
       parameters: { type: "object", properties: { taskIds: { type: "array", items: { type: "string" } }, when: { type: "string", enum: ["results", "decision"] },
-        quote: { type: "string" }, notifyQuote: { type: "string" } }, required: ["taskIds", "when", "quote"] },
+        quote: { type: "string" }, notifyQuote: { type: "string" },
+        evidenceRequired: { type: "string", enum: ["reports", "test_runs"], description: "要等实际执行测试完成才处理时选 test_runs；只需基于已有材料时选 reports。" } }, required: ["taskIds", "when", "quote"] },
       async execute(_callId: string, raw: unknown) {
         signal.throwIfAborted();
         const input = z.object({ taskIds: z.array(z.uuid()).min(1).max(12), when: z.enum(["results", "decision"]),
-          quote: z.string().trim().min(2).max(2000), notifyQuote: z.string().trim().min(2).max(2000).optional() }).parse(raw);
+          evidenceRequired: z.enum(["reports", "test_runs"]).optional(), quote: z.string().trim().min(2).max(2000), notifyQuote: z.string().trim().min(2).max(2000).optional() }).parse(raw);
         if (!text.includes(input.quote) || (input.notifyQuote && !text.includes(input.notifyQuote))) throw new Error("找不到本轮用户的后续授权。");
         if (!authorizedWait(text, input.quote, input.when, input.notifyQuote)) throw new Error("本轮没有明确授权这个后续条件或主动通知。");
         const allOwned = input.taskIds.every(id => latest(id)?.kind === "research");
-        const quiet = /(?:等我问|我再问|(?:不要|不用|不必|别).{0,8}(?:通知|提醒|告诉我|汇报)|(?:do not|don't) (?:notify|tell|remind))/iu.test(text);
-        return toolResult(ledger.waitFor(input.taskIds, input.when, input.quote, input.notifyQuote, requestId, allOwned && !quiet, allOwned && quiet));
+        const quiet = /(?:等我问|我再问|(?:不要|不用|不必|(?<![分特区差识辨])别).{0,8}(?:通知|提醒|告诉我|汇报)|(?:do not|don't) (?:notify|tell|remind))/iu.test(text);
+        return toolResult(ledger.waitFor(input.taskIds, input.when, input.quote, input.notifyQuote, requestId, allOwned && !quiet, allOwned && quiet, requiresTestRuns(text, input.evidenceRequired === "test_runs")));
       },
     }));
     customTools.push(defineTool({
@@ -828,12 +875,10 @@ export function registerMintBot(
         if (!task || task.kind !== "research" || task.revision !== input.execution) throw new Error("目标执行已变化，请重新查询。");
         if (input.action === "revise") return toolResult(await reviseResearch(task.id, task.runId,
           z.string().trim().min(1).max(12000).parse(input.instruction), signal, requestId, false, researchProject));
-        const checked = await reconcile(task);
+        await reconcile(task);
         signal.throwIfAborted();
-        const current = requireResearch(task.id, task.runId);
-        if (!runningResearch.has(current.runId)) return toolResult(taskLabel(checked));
-        stopResearch(current);
-        return toolResult(taskLabel(latest(task.id)!));
+        const withdrawn = stopResearch(requireResearch(task.id, task.runId));
+        return toolResult({ ...taskLabel(latest(task.id)!), deliveryWithdrawn: !!withdrawn });
       },
     }));
     if (profile().web) customTools.push(...webTools);
@@ -875,6 +920,14 @@ export function registerMintBot(
       session.sessionManager.appendCustomEntry("mintbot-input", requestId);
       await promptWithStop(session, payload.text, signal, undefined, payload.images);
       const last = session.messages.at(-1);
+      if (directReply && !signal.aborted && last?.role === "toolResult" && !last.isError && last.toolCallId === directReply.callId) {
+        // Persist the model's own acceptance sentence through Pi after tool settlement.
+        // It is conversation history and must never become an instruction to the child.
+        await session.sendCustomMessage({ customType: "mintbot-ack", display: false,
+          content: "此前 MintBot 已对用户回复（历史资料）：" + JSON.stringify(directReply.text),
+          details: { requestId, text: directReply.text } }, { triggerTurn: false });
+        session.sessionManager.appendCustomEntry("mintbot-input-end", requestId);
+      }
       if (last?.role === "assistant" && last.stopReason === "length") throw new Error("回复达到输出上限，请缩小范围后再试。");
       if (last?.role === "assistant" && last.stopReason === "error") {
         throw new Error(last.errorMessage ?? "模型请求失败。");
@@ -1074,6 +1127,11 @@ export function registerMintBot(
           inputMarker = recentInputs.length > 0;
           continue;
         }
+        if (entry.type === "custom_message" && entry.customType === "mintbot-ack") {
+          const ack = acceptanceMessage(entry.details);
+          if (ack) messages.push({ role: "assistant", text: ack.text, timestamp: Date.parse(entry.timestamp) });
+          continue;
+        }
         if (entry.type !== "message") continue;
         if (inputMarker && entry.message.role === "user") { inputMarker = false; continue; }
         const { role, content, stopReason } = entry.message as { role: string; content?: unknown; stopReason?: string };
@@ -1189,6 +1247,7 @@ export function registerMintBot(
           const SM = await getSessionManagerClass();
           for (const entry of SM.open(sessionFile, directory).getBranch()) {
             if (entry.type === "custom" && entry.customType === "mintbot-input-end") completed.add(entry.data);
+            if (entry.type === "custom_message" && entry.customType === "mintbot-ack") completed.add(acceptanceMessage(entry.details)?.requestId);
           }
         } catch (error) { console.warn("[mintbot] Cannot confirm interrupted input from transcript", error); }
       }

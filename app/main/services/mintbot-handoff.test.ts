@@ -3,7 +3,7 @@ import { mkdtempSync, rmSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, expect, it } from "vitest";
-import { MintBotHandoff, authorizedContinuation, authorizedWait } from "./mintbot-handoff";
+import { MintBotHandoff, authorizedContinuation, authorizedWait, requiresTestRuns } from "./mintbot-handoff";
 import type { MintBotTaskRun } from "../../shared/mintbot";
 
 let dir: string, store: MintBotHandoff;
@@ -201,8 +201,9 @@ it("holds explicit aggregate results until ready and releases valid results if t
   const claim = store.claim()!;
   expect(claim.sources.map(s => s.instruction)).toEqual(["Study A","Study A"]);
   store.transition({...claim.run,state:"failed",error:"Unable to compare"});
-  expect(store.publishPending()).toBe(2);
-  expect(store.notices().map(n=>n.text)).toEqual(["A","B"]);
+  expect(store.publishPending()).toBe(3);
+  expect(store.notices().map(n=>n.text)).toEqual(["A","B",expect.stringContaining("没能完成")]);
+  expect(reopen().publishPending()).toBe(0);
   expect(store.details(job.id)[0].state).toBe("failed");
 });
 
@@ -272,4 +273,54 @@ it("only coalesces the actual decisions that a parent already claimed", () => {
   expect(reopen().notices().map(n => n.text)).toEqual([
     "Independent second question?", "Could you answer the first question?", "Third question?"
   ]);
+});
+
+
+it("lets admitted inputs revise a pending report but does not starve unrelated results", () => {
+  const a = research(), b = research();
+  for (const task of [a,b]) store.transition({runId:task.runId, state:"result", result:task.id}, 1);
+  expect(store.publishPending(undefined, {accepted:4, finished:2})).toBe(0);
+  expect(reopen().hasUnpublishedFinal(a.runId)).toBe(true);
+  store.record({...a, runId:randomUUID(), revision:2, state:"recorded", instruction:"改查下午"});
+  expect(reopen().publishPending(undefined, {accepted:20, finished:4})).toBe(1);
+  expect(store.notices().map(n=>n.text)).toEqual([b.id]);
+});
+
+it("accepts ordinary comparison language while preserving negative and quoted instructions", () => {
+  for (const quote of ["两边都跑过以后，把差异告诉我", "两个报价都回来以后，帮我选总价更低的。", "等两份报告出来，看看哪一个更合适"]) {
+    expect(authorizedWait(quote, quote, "results")).toBe(true);
+    expect(authorizedWait("例如：“"+quote+"”", quote, "results")).toBe(false);
+  }
+  expect(authorizedWait("他说“有一句话是两边都跑过以后，把差异告诉我”，你怎么看？", "两边都跑过以后，把差异告诉我", "results")).toBe(false);
+  expect(authorizedWait("两边都跑过以后，不要把差异告诉我","两边都跑过以后，不要把差异告诉我","results")).toBe(false);
+});
+
+it("does not use documentary conclusions as proof of a new test run", () => {
+  const a = research(), b = research();
+  expect(requiresTestRuns("两边分别实测，等两份结果到齐后比较")).toBe(true);
+  expect(requiresTestRuns("不用实测，按已有文档到齐后比较", true)).toBe(false);
+  const job = store.waitFor([a.id,b.id],"results","两项实测完成后比较并告诉我","告诉我","wait");
+  store.transition({...a,state:"result",result:"文档注明兼容，Windows 还没有实测。"});
+  store.transition({...b,state:"result",result:"这是一份历史运行报告。"});
+  expect(reopen().claim()).toBeUndefined();
+  expect(store.details(job.id)[0]).toMatchObject({state:"attention",condition:{evidenceRequired:"test_runs"}});
+  expect(store.publishPending()).toBe(3);
+  expect(store.notices().at(-1)?.text).toContain("缺实际运行记录");
+  expect(reopen().publishPending()).toBe(0);
+  store.waitFor([a.id,b.id],"results","已有的实测报告到齐后比较",undefined,"records");
+  expect(store.claim()?.evidence).toHaveLength(2);
+});
+
+it("keeps a settled partial delivery available in full without satisfying a comparison", () => {
+  const a=research(), b=research();
+  const condition=store.waitFor([a.id,b.id],"results","到齐后比较",undefined,"partial",true);
+  const explanation="现有文档允许配置 A，但缺少设备端运行记录。\n原始数据：13.75";
+  store.report(a.runId,1,"terminal","incomplete",explanation);
+  store.transition({...a,state:"result",result:explanation},1);
+  store.transition({...b,state:"result",result:"B 已核实"},1);
+  expect(store.details(a.id)[0]).toMatchObject({state:"attention",result:explanation});
+  expect(reopen().claim()).toBeUndefined();
+  expect(store.details(condition.id)[0].state).toBe("attention");
+  store.publishPending();
+  expect(store.notices().filter(n=>n.text===explanation)).toHaveLength(1);
 });
