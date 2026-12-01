@@ -146,7 +146,7 @@ it("isolates background research and delivers explicitly addressed project work"
   expect(toolsSeen[0]).toContain("web_search");
   expect(toolsSeen[0]).not.toContain("refresh_tasks");
   await vi.waitFor(() => {
-    expect(toolsSeen[1]).toEqual(["web_search", "report_to_parent"]);
+    expect(toolsSeen[1]).toEqual(["web_search", "save_report", "report_to_parent"]);
     const records = JSON.parse(readFileSync(path.join(fixture.directory, "mintbot", "tasks.json"), "utf8"));
     expect(records[0]).toMatchObject({ kind: "research", state: "result", result: "Finished" });
   });
@@ -870,7 +870,7 @@ it("dispatches the packaged materials role, records its actual tools and rejects
   const [detail]=await call("task-runs",records()[0].id) as Array<Record<string,unknown>>;
   expect(detail.executionRole).toMatchObject({id:role.id,profile:"web-research"});
   expect(detail).not.toHaveProperty("preparedRole");
-  expect(detail.executionTools).toEqual(["web_search","report_to_parent"]);
+  expect(detail.executionTools).toEqual(["web_search","save_report","report_to_parent"]);
   await call("send",{text:"错路由"});
   await vi.waitFor(()=>expect(attempts[0]).toContain("内置目录"));
   await call("send",{text:"再查资料"});
@@ -896,7 +896,7 @@ it("carries a runtime offline restriction into an explicit reuseTaskId follow-up
       messages.push({role:"assistant",stopReason:"stop",content:"result"});
     }}};
   });
-  await call("send",{text:"接着核对刚才的资料"});await vi.waitFor(()=>expect(childTools).toEqual(["report_to_parent"]));
+  await call("send",{text:"接着核对刚才的资料"});await vi.waitFor(()=>expect(childTools).toEqual(["save_report","report_to_parent"]));
   const next=ledger.all().find(row=>row.id!==id)!;
   expect(next.agentId).toBe(id);expect(ledger.scope(next.runId).web).toBe(false);
 });

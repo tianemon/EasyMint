@@ -54,7 +54,7 @@ const accepting = (state: MintBotTaskRun["state"]) => ["queued", "recorded", "ru
 const version = (row: Row) => row.entries?.at(-1)?.version ?? 1;
 
 function enqueueDelivery(row: Row, rows: Row[], key: string, kind: Delivery["kind"], text: string, basis: number) {
-  if (row.muted || !row.deliveries || row.deliveries.some(item => item.key === key && item.version === basis)) return;
+  if (row.muted || (row.finalOnly && kind === "finding") || !row.deliveries || row.deliveries.some(item => item.key === key && item.version === basis)) return;
   const last = rows.reduce((max, run) => Math.max(max, run.deliveries?.at(-1)?.order ?? 0), 0);
   row.deliveries.push({ key, kind, text, version: basis, order: last + 1 });
 }
@@ -138,7 +138,7 @@ export class MintBotHandoff {
   }
 
   all(): MintBotTaskRun[] {
-    return this.rows().map(row => ({ ...taskSummary(row), preparedRole: row.preparedRole, workspace: row.workspace, requestId: row.requestId, parentRunId: row.parentRunId,
+    return this.rows().map(row => ({ ...taskSummary(row), preparedRole: row.preparedRole, reportPath:row.reportPath, finalOnly:row.finalOnly, workspace: row.workspace, requestId: row.requestId, parentRunId: row.parentRunId,
       followUp: row.followUp, receivedDay: row.receivedDay, followUpDay: row.followUpDay, error: row.error, result: row.result,
       effectiveInstruction: row.entries?.filter(entry => entry.kind === "scope").at(-1)?.text }));
   }
@@ -234,7 +234,7 @@ export class MintBotHandoff {
     }
     const previous = run.revision > 1 ? rows.find(r => r.id === run.id && r.revision === run.revision - 1) : undefined;
     this.persistRun({ ...taskSummary(run), requestId: run.requestId, parentRunId: run.parentRunId,
-      followUp: run.followUp, receivedDay: run.receivedDay, followUpDay: run.followUpDay, noWeb: run.noWeb, muted: run.muted ?? previous?.muted, workspace: run.workspace, preparedRole: run.preparedRole, requiresCommand: run.requiresCommand, deliveries: ownedTask(run) ? [] : undefined });
+      followUp: run.followUp, receivedDay: run.receivedDay, followUpDay: run.followUpDay, noWeb: run.noWeb, reportPath:run.reportPath, finalOnly:run.finalOnly ?? previous?.finalOnly, muted: run.muted ?? previous?.muted, workspace: run.workspace, preparedRole: run.preparedRole, requiresCommand: run.requiresCommand, deliveries: ownedTask(run) ? [] : undefined });
   }
 
   noteLoadout(runId: string, tools: string[], mode: string) {
@@ -316,7 +316,7 @@ export class MintBotHandoff {
     if (required?.length && row.kind === "research" && ["result", "attention"].includes(row.state) && !rows.some(r => r.id === row.id && r.revision > row.revision)) {
       const scope = row.entries?.filter(e => e.kind === "scope").at(-1);
       rows.push({ id: row.id, runId: randomUUID(), kind: "research", revision: row.revision + 1,
-        title: row.title, projectId: row.projectId, researchScope: row.researchScope, agentId: row.agentId, preparedRole: row.preparedRole,
+        title: row.title, projectId: row.projectId, researchScope: row.researchScope, agentId: row.agentId, preparedRole: row.preparedRole, workspace:row.workspace, reportPath:row.reportPath, finalOnly:row.finalOnly,
         instruction: [dateBoundInstruction(scope?.text ?? row.instruction, scope?.day ?? row.receivedDay),
           ...(!scope && row.followUp ? [dateBoundInstruction(row.followUp, row.followUpDay)] : []),
           ...(row.entries ?? []).filter(e => e.kind === "note").map(e => dateBoundInstruction(e.text, e.day))].join("\n"),
@@ -339,7 +339,7 @@ export class MintBotHandoff {
     row.pendingContinuation = false;
     row.state = "recorded";
     this.commit(rows);
-    return { ...taskSummary(row), preparedRole: row.preparedRole };
+    return { ...taskSummary(row), preparedRole: row.preparedRole, workspace:row.workspace, reportPath:row.reportPath, finalOnly:row.finalOnly, noWeb:row.noWeb };
   }
 
   pendingContinuation(runId: string) { return !!this.rows().find(r => r.runId === runId)?.pendingContinuation; }

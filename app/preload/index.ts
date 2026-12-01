@@ -26,6 +26,7 @@ const mintBot: MintBotApi = {
   removeAttachment: id => ipcRenderer.invoke("mintbot:remove-attachment", id),
   send: (text, requestId, source, attachmentIds) => ipcRenderer.invoke("mintbot:send", { text, requestId, source, attachmentIds }),
   stopReply: turnId => ipcRenderer.invoke("mintbot:stop-reply", turnId),
+  openDelivery: id => ipcRenderer.invoke("mintbot:open-delivery",id),
   refreshTasks: () => ipcRenderer.invoke("mintbot:refresh-tasks"),
   listTasks: () => ipcRenderer.invoke("mintbot:tasks"),
   taskRuns: taskId => ipcRenderer.invoke("mintbot:task-runs", taskId),

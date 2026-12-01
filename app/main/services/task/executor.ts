@@ -6,6 +6,7 @@
  * 完成后 finishDelegation 唤醒 completion（agent-service 订阅注入主会话）。
  */
 
+import { materialTools, reportLocation, writeTextFile } from "../agent-materials";
 import * as path from "node:path";
 import { randomUUID } from "node:crypto";
 import type { ThinkingLevel } from "@earendil-works/pi-agent-core";
@@ -221,6 +222,20 @@ async function runSingleSubagent(opts: SubagentOptions): Promise<SingleResult> {
   const subagentThinkingBase = subagentThinkingLevel(opts.parentThinkingLevel);
 
   const extraTools: ToolDefinition[] = materials && !readOnly && !role.disableWeb ? await createWebTools({ cancellableWeb: true, publicSourcesOnly: true }) : [];
+  if (materials) {
+    const directory = opts.directory ?? bindProjectDirectory(resolvedPath);
+    extraTools.push(...await materialTools({
+      directory,
+      check: write => {
+        opts.signal?.throwIfAborted(); checkDirectory();
+        if (write && (readOnly || normalizePermissionMode(opts.getPermissionMode?.() ?? ceiling) === "readonly")) throw new Error("当前研究任务为只读。");
+      },
+      save: readOnly ? undefined : (name,body) => {
+        const {root,relative} = reportLocation(id,name);
+        return writeTextFile(root,relative,"create",body);
+      },
+    }));
+  }
   if (!materials && !readOnly) extraTools.push(await createProjectDesignTool(resolvedPath));
 
   let knowledgeSession:AgentSession|undefined;

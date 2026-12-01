@@ -1,3 +1,4 @@
+import { createHash, randomUUID } from "node:crypto";
 import { existsSync, mkdirSync } from "node:fs";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
@@ -30,9 +31,43 @@ export class MintBotInputs {
         id TEXT PRIMARY KEY, text TEXT NOT NULL, source TEXT, files TEXT, names TEXT,
         timestamp INTEGER NOT NULL, state TEXT NOT NULL, issue TEXT
       );
-      CREATE INDEX IF NOT EXISTS inputs_state ON inputs(state)`);
+      CREATE INDEX IF NOT EXISTS inputs_state ON inputs(state);
+      CREATE TABLE IF NOT EXISTS file_receipts (
+        id TEXT PRIMARY KEY, owner TEXT NOT NULL, version INTEGER NOT NULL, path TEXT NOT NULL, digest TEXT NOT NULL,
+        identity TEXT, UNIQUE(owner, version, path, digest)
+      )`);
       return action(db);
     } finally { db.close(); }
+  }
+
+  saveFile(owner: string, version: number, file: string, action: string, body: string, write: () => {identity:string}) {
+    const digest = createHash("sha256").update(action).update("\0").update(body).digest("hex");
+    return this.use(db => {
+      const previous = db.prepare("SELECT id,identity FROM file_receipts WHERE owner=? AND version=? AND path=? AND digest=?").get(owner,version,file,digest);
+      if (previous) {
+        if (!previous.identity) throw new Error("上次文件操作缺少完成回执，请先核对文件。");
+        return {id:String(previous.id),path:file};
+      }
+      const id = randomUUID();
+      db.prepare("INSERT INTO file_receipts(id,owner,version,path,digest) VALUES(?,?,?,?,?)").run(id,owner,version,file,digest);
+      const result = write();
+      db.prepare("UPDATE file_receipts SET identity=? WHERE id=?").run(result.identity,id);
+      return {id,path:file};
+    });
+  }
+
+  deliveredFiles(owner: string, version: number) {
+    if (!existsSync(this.file)) return [];
+    return this.use(db => db.prepare("SELECT id,path FROM file_receipts WHERE owner=? AND version=? AND identity IS NOT NULL ORDER BY rowid")
+      .all(owner,version).map(row => ({id:String(row.id),path:String(row.path)})));
+  }
+
+  deliveredFile(id: string) {
+    if (!existsSync(this.file)) return;
+    return this.use(db => {
+      const row = db.prepare("SELECT path,identity FROM file_receipts WHERE id=? AND identity IS NOT NULL").get(id);
+      if (row) return {path:String(row.path),identity:String(row.identity)};
+    });
   }
 
   has(id: string): boolean {

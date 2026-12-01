@@ -11,7 +11,7 @@ const webTools = ["web_search", "web_fetch"];
 const knowledgeTools = ["memory", "experience"];
 const designTool = "set_project_design";
 const profiles = {
-  "web-research": { family: "materials", tools: webTools, extensions: false },
+  "web-research": { family: "materials", tools: [...webTools,"read_material","save_report"], extensions: false },
   "project-read": { family: "project", tools: ["read", "ls"], extensions: false },
   "project-work": { family: "project", tools: projectTools, extensions: true },
 } as const;
@@ -37,6 +37,7 @@ export function workerLoadout(caller: TemplateCaller, role: PreparedRole, permis
   }
   if (caller === "mintbot" && profile === "project-work") for (const name of webTools) names.add(name);
   if (role.disableWeb || role.readOnly || permissionMode === "readonly") for (const name of webTools) names.delete(name);
+  if (role.readOnly || permissionMode === "readonly") names.delete("save_report");
   return {
     profile, names, external: caller === "em" && descriptor.extensions, materials: descriptor.family === "materials",
     allows(name: string, input: Record<string, unknown>) {
@@ -84,6 +85,9 @@ export function bindWorkerToolset(host: {
         const decision = await readonly(name, input, context);
         if (decision.behavior === "deny") return decision;
       }
+      // Bound materials tools perform their own target-specific checks; use real read/write
+      // operations for the host policy instead of interpreting role tool names as shell capabilities.
+      if (initial.materials && ["read_material","save_report"].includes(name)) return {behavior:"allow",updatedInput:input};
       const decision = await authorize(name, input, context);
       if (!permitted()) return denied;
       if (decision.behavior === "allow" && decision.executionPolicy) {

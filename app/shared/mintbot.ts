@@ -17,6 +17,7 @@ export interface MintBotMessage {
   issue?: string;
   text: string;
   attachments?: string;
+  files?: {id:string;path:string}[];
 }
 
 export interface MintBotSource {
@@ -50,6 +51,7 @@ export interface MintBotApi {
   send(text: string, requestId?: string, source?: MintBotSource, attachmentIds?: string[]): Promise<"accepted" | "recorded">;
   stopReply(turnId: string): Promise<void>;
   refreshTasks(): Promise<void>;
+  openDelivery(id: string): Promise<void>;
   listTasks(): Promise<MintBotTaskSummary[]>;
   taskRuns(taskId: string): Promise<MintBotTaskRun[]>;
   stopResearch(taskId: string, runId: string): Promise<void>;
@@ -86,6 +88,9 @@ export interface MintBotTaskRun extends MintBotTaskSummary {
   requiresCommand?: boolean;
   workspace?: { cwd: string; directoryId: string; permissionMode: "readonly" | "standard" | "full"; permissionSessionId?: string };
   muted?: boolean;
+  finalOnly?: boolean;
+  reportPath?: string;
+  noWeb?: boolean;
   receivedDay?: string;
   followUpDay?: string;
   result?: string;

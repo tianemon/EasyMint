@@ -1,3 +1,4 @@
+import type { MintBotMessage } from "@shared/mintbot";
 import { memo, useEffect, useRef, useState } from "react";
 import { MINTBOT_THINKING, type MintBotAttachment, type MintBotChatThinking, type MintBotModel, type MintBotProfile, type MintBotView } from "@shared/mintbot";
 import { resolveThinkingLevel } from "@shared/thinking-levels";
@@ -175,18 +176,25 @@ async function requestKey(text: string, project?: string, session?: string, fing
   return Array.from(new Uint8Array(hash), byte => byte.toString(16).padStart(2, "0")).join("");
 }
 
-const ChatLine = memo(function ChatLine({ role, text, attachments, issue }: { role: "user" | "assistant"; text: string; attachments?: string; issue?: string }) {
+const ChatLine = memo(function ChatLine({ role, text, attachments, issue, files }: MintBotMessage) {
+  const [error,setError] = useState("");
+  const deliveries = files?.map(file => <button key={file.id} type="button" className="settings-action"
+    title={file.path} onClick={() => { void window.electronAPI.mintBot.openDelivery(file.id).catch(e => setError(appText(String(e)))); }}>
+    {file.path.split(/[/\\]/u).at(-1)}</button>);
   if (role === "user") return (
     <div className="mintbot-user-row">
       <div className="msg-bubble-user rounded-[var(--radius-lg)] rounded-br-[4px] px-[14px] py-1.5 leading-[1.55] min-w-0">
         {attachments && <p className="mintbot-message-files">{attachments}</p>}
         {text && <UserMessageText text={text} />}
-        {issue && <p role="alert">{appText(issue)}</p>}
+        {deliveries}
+        {(issue || error) && <p role="alert">{appText(issue || error)}</p>}
       </div>
     </div>
   );
   return <div className="msg-conclusion msg-bubble-agent">
     <TextBlockView block={{ kind: "text", text }} />
+    {deliveries}
+    {error && <p role="alert">{error}</p>}
   </div>;
 });
 

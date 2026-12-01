@@ -50,8 +50,16 @@ export function prepareTemplate(catalog: CallableTemplates, id?: string, limits?
   return result.value;
 }
 
+/** Already-recorded web-only investigations finish with their original capability ceiling. */
+export function legacyWebRole(role: PreparedRole) {
+  return role.template?.id === "builtin:web-research" && role.profile === "web-research" && !role.designer &&
+    role.profileRevision === "725b40f862c14ea5516021da9e090ce0beef0a9bb33497145fed232d969b09b4" &&
+    createHash("sha256").update(role.prompt).digest("hex") === "e356f6d51a6984086285a6fae076f5d4fdc1324da7f72d4f5f6c0e79854d8b40";
+}
+
 /** Pending Bot runs may have been recorded by an older version. Verify the saved definition before launching. */
 export function assertBundledRole(role: PreparedRole) {
+  if (legacyWebRole(role)) return;
   const catalog = callableTemplates("mintbot", role.profile === "web-research" ? "materials" : "project");
   const current = prepareTemplate(catalog, role.template?.id, role);
   // The serialized revision also covered historical editor metadata. Compare execution inputs directly.

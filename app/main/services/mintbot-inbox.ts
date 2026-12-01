@@ -18,15 +18,17 @@ export class ResearchInbox {
 
   get requestVersion() { return this.basis; }
 
+  private offlineTools = ["report_to_parent"];
+
   attach(session: AgentSession) {
     this.session = session;
-    if (!this.projectWork && !this.handoff.scope(this.runId).web) session.setActiveToolsByName(["report_to_parent"]);
+    if (!this.projectWork && !this.handoff.scope(this.runId).web) session.setActiveToolsByName(this.offlineTools);
   }
 
   restrict() {
     this.network.abort();
     this.network = new AbortController();
-    if (!this.projectWork && !this.handoff.scope(this.runId).web) this.session?.setActiveToolsByName(["report_to_parent"]);
+    if (!this.projectWork && !this.handoff.scope(this.runId).web) this.session?.setActiveToolsByName(this.offlineTools);
   }
 
   extension = (pi: ExtensionAPI) => {
@@ -83,7 +85,8 @@ export class ResearchInbox {
     });
   };
 
-  tools(web: ToolDefinition[], reportTool: ToolDefinition): ToolDefinition[] {
+  tools(web: ToolDefinition[], reportTool: ToolDefinition, local: ToolDefinition[] = []): ToolDefinition[] {
+    this.offlineTools = [...local.map(tool => tool.name), reportTool.name];
     return [...web.map(tool => ({ ...tool, execute: async (...args: Parameters<typeof tool.execute>) => {
       const scope = this.handoff.scope(this.runId);
       if (!scope.web || scope.entries.some(e => e.kind === "scope" && e.version > this.basis)) throw new Error("范围已更新，请按当前范围重新判断。");
@@ -92,7 +95,7 @@ export class ResearchInbox {
       const result = await tool.execute(...args);
       signal.throwIfAborted();
       return result;
-    } })), reportTool];
+    } })), ...local, reportTool];
   }
 
   report(key: string, kind: "finding" | "decision" | "incomplete", text: string) {

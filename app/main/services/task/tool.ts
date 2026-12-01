@@ -212,7 +212,7 @@ export async function createTaskTool(ctx: TaskToolContext): Promise<ToolDefiniti
         try {
           if (task.taskId) task.directory = bindProjectDirectory(ctx.cwd);
           task.preparedRole = prepareTemplate(catalog, task.agent, { readOnly, disableWeb: params.disableWeb === true });
-          if (!task.directory && task.preparedRole.profile !== "web-research") task.directory = bindProjectDirectory(ctx.cwd);
+          if (!task.directory) task.directory = bindProjectDirectory(ctx.cwd);
         } catch (error) {
           task.templateError = error instanceof Error ? error.message : String(error);
         }
