@@ -69,6 +69,9 @@ export function SessionHistory({
   }, [projectPath]);
 
   useEffect(() => { load(); }, [load]);
+  useEffect(() => window.electronAPI.conv.onCreated?.(({projectPath: target}) => {
+    if (target === (projectPath || getWorkspaceDir())) load();
+  }), [load,projectPath]);
   useEffect(() => { if (refreshKey) load(); }, [refreshKey, load]);
   // 允许其他组件（如 askWorkspace 后台删会话）触发本列表刷新；改名广播就地改标题
   useEffect(() => {

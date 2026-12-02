@@ -159,21 +159,14 @@ it("applies a new global read-only setting to an active project worker without a
   } finally {await channel.close();}
 });
 
-it("binds named verifications to distinct real commands and checks a nonzero expectation", () => {
-  const wording = "先运行单元测试，再运行负例，预期退出码为 4。";
-  expect(planProjectVerification(wording, [
-    { label: "单元", command: "npm run test:unit", quote: "运行单元测试" },
-    { label: "负例", command: "node verify.js", quote: "运行负例，预期退出码为 4", expectedExitCode: 4 },
+it("binds distinct supplied commands without requiring conventional script names", () => {
+  expect(planProjectVerification([
+    { label: "导出冒烟检查", command: "node scripts/smoke-export.js" },
+    { label: "负例", command: "node scripts/invalid-input.js", expectedExitCode: 4 },
   ])).toMatchObject([{ id: "verification-1" }, { id: "verification-2", expectedExitCode: 4 }]);
-  expect(() => planProjectVerification(wording, [
-    { label: "伪造结果", command: "echo passed", quote: "运行单元测试" },
-  ])).toThrow("验证命令");
-  expect(() => planProjectVerification(wording, [
-    { label: "负例", command: "node verify.js", quote: "运行负例", expectedExitCode: 4 },
-  ])).toThrow("事先指定");
-  expect(() => planProjectVerification("不要运行单元测试。", [
-    { label: "单元", command: "npm run test:unit", quote: "运行单元测试" },
-  ])).toThrow("用户原话");
+  expect(() => planProjectVerification([
+    { label: "第一项", command: "node smoke.js" }, { label: "第二项", command: "node smoke.js" },
+  ])).toThrow("不同命令");
 });
 
 function observeWorker() {
@@ -185,9 +178,9 @@ function observeWorker() {
 }
 
 it.each([
-  { file: "verify.js", instruction: "运行验证", requiresCommand: true, verificationId: "verification" },
-  { file: "process-input.js", instruction: "运行本地处理脚本", requiresCommand: false, verificationId: undefined },
-])("does not use a real failure of $file as proof of a successful task", async ({file,instruction,requiresCommand,verificationId}) => {
+  { file: "smoke-export.js", instruction: "运行验证", requiresCommand: true },
+  { file: "process-input.js", instruction: "运行本地处理脚本", requiresCommand: false },
+])("does not use a real failure of $file as proof of a successful task", async ({file,instruction,requiresCommand}) => {
   const emit = observeWorker();
   const {channel, task, ledger} = await worker(undefined, { requiresCommand, instruction });
   try {
@@ -203,7 +196,6 @@ it.each([
     expect(detail.reports).toEqual(expect.arrayContaining([expect.objectContaining({ kind: "command_exit",
       command: expect.objectContaining({ attemptId: "actual", startedOrder: 1, exitCode: 3 }),
     })]));
-    expect(detail.reports?.find(event => event.kind === "command_exit")?.command?.verificationId).toBe(verificationId);
   } finally { await channel.close(); }
 });
 

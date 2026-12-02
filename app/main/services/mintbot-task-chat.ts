@@ -11,9 +11,13 @@ type Outcome = {state:"result"|"failed"|"stopped"|"interrupted";result?:string;e
 type EndRecord = {runId:string; basis:number; state:Outcome["state"]; entryId?:string};
 export type ProjectTurnControl = Parameters<SessionTurnAttachment>[1];
 
+function markerRun(value: unknown): unknown {
+  return typeof value === "object" && value ? (value as {runId?:unknown}).runId : value;
+}
+
 function runEntries(entries: SessionEntry[], type: string, runId: string) {
   let start = -1;
-  entries.forEach((e,i) => { if(e.type === "custom" && e.customType === type && e.data === runId) start=i; });
+  entries.forEach((e,i) => { if(e.type === "custom" && e.customType === type && markerRun(e.data) === runId) start=i; });
   if (start < 0) return [];
   const next = entries.findIndex((e,i) => i > start && e.type === "custom" && e.customType === type);
   return entries.slice(start + 1, next < 0 ? undefined : next);
@@ -93,7 +97,7 @@ export function attachProjectTurn(task: MintBotTaskRun, ledger: MintBotHandoff,
         ledger.receipt(task.runId,attempt,prepared.scope,true);
       }
     };
-    manager.appendCustomEntry(begin, task.runId);
+    manager.appendCustomEntry(begin, {source:"mintbot",taskId:task.id,runId:task.runId,requestId:task.requestId});
     ledger.transition({runId:task.runId,sessionId:session.sessionId,state:"running"});
     controls.set(task.runId,control);
     agent.transformContext=transform; agent.onPayload=payload; agent.onResponse=response;

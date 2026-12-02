@@ -165,6 +165,11 @@ const desktopApi = {
     sessionMode: (sessionId: string, mode?: import("../shared/memory").MemoryMode) => ipcRenderer.invoke("memory:session-mode", { sessionId, mode }),
   } satisfies import("../shared/memory").MemoryApi,
   conv: {
+    onCreated: (callback: (data: {projectPath:string;sessionId:string}) => void) => {
+      const handler = (_event: Electron.IpcRendererEvent, data: {projectPath:string;sessionId:string}) => callback(data);
+      ipcRenderer.on("conv:session-created",handler);
+      return () => ipcRenderer.removeListener("conv:session-created",handler);
+    },
     list: (projectPath: string) => ipcRenderer.invoke("conv:list", { projectPath }),
     listDesign: (projectPath: string) => ipcRenderer.invoke("conv:listDesign", { projectPath }) as Promise<Array<{ sessionId: string; title: string; createdAt: number; updatedAt: number; pinnedAt?: number; archivedAt?: number }>>,
     get: (id: string, projectPath: string) => ipcRenderer.invoke("conv:get", { id, projectPath }),

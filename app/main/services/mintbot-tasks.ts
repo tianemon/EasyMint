@@ -1,8 +1,8 @@
 import type { MintBotTaskRun, MintBotTaskSummary } from "../../shared/mintbot";
 import type { AgentSession } from "./pi-sdk";
 
-export function latestTaskRuns(runs: MintBotTaskRun[]): MintBotTaskRun[] {
-  const latest = new Map<string, MintBotTaskRun>();
+export function latestTaskRuns<T extends MintBotTaskRun>(runs: readonly T[]): T[] {
+  const latest = new Map<string, T>();
   for (const run of runs) {
     if (run.revision > (latest.get(run.id)?.revision ?? 0)) {
       latest.delete(run.id);

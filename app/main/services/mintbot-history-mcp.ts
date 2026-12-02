@@ -1,16 +1,23 @@
 import type { ProjectService } from "./project-service";
 import type { getDefineToolFn } from "./pi-sdk";
-import { historyTool, readProjectSession } from "./project-session-read";
+import { historyTool, projectSessionReadCondition, readProjectSession } from "./project-session-read";
 import { emHome } from "../utils/paths";
 
 type ReadProjects = Pick<ProjectService, "list">;
 const clientInfo = { name: "easymint-mintbot", version: "1" };
 
 type HistoryResult = Awaited<ReturnType<typeof readProjectSession>>;
+/** Device-facing contract. The caller sends project/session references; this implementation resolves local paths. */
+export interface MintBotProjectReader {
+  read(args: Parameters<typeof readProjectSession>[1], signal?: AbortSignal, requestedAt?: Date): Promise<HistoryResult>;
+}
+export function localMintBotProjectReader(projects: ReadProjects, dataDir = emHome()): MintBotProjectReader {
+  return { read: (args,signal,requestedAt) => readProjectSession(projects,args,signal,dataDir,requestedAt) };
+}
 type ReadOrigin = (source: "catalog" | "em", projectId?: string) => void;
 
 /** A built-in MCP server, privately connected to the Bot. No listener or session mutation API. */
-export async function historyServer(projects: ReadProjects, onRead: ReadOrigin, dataDir = emHome(), requestedAt?: Date) {
+export async function historyServer(projects: ReadProjects, onRead: ReadOrigin, dataDir = emHome(), requestedAt?: Date, reader = localMintBotProjectReader(projects,dataDir)) {
   const [{ Server }, { CallToolRequestSchema, ListToolsRequestSchema }] = await Promise.all([
     import("@modelcontextprotocol/sdk/server/index.js"),
     import("@modelcontextprotocol/sdk/types.js"),
@@ -19,13 +26,7 @@ export async function historyServer(projects: ReadProjects, onRead: ReadOrigin, 
   server.setRequestHandler(ListToolsRequestSchema, async () => ({ tools: [historyTool] }));
   server.setRequestHandler(CallToolRequestSchema, async (req, context) => {
     if (req.params.name !== historyTool.name) throw new Error("未知的 EM 历史读取操作。");
-    const result: HistoryResult = await readProjectSession(
-      projects,
-      req.params.arguments,
-      context.signal,
-      dataDir,
-      requestedAt,
-    );
+    const result = await reader.read(req.params.arguments, context.signal, requestedAt);
     if ("projectId" in result && result.projectId) onRead("em", result.projectId);
     else onRead("catalog");
     return { content: [{ type: "text", text: JSON.stringify(result) }] };
@@ -52,6 +53,7 @@ export function createMintBotHistoryTools(
     status(id: string): string;
     recent(sessionId?: string): Promise<unknown>;
   },
+  reader = localMintBotProjectReader(projects),
 ) {
   return [
     defineTool({
@@ -77,7 +79,7 @@ export function createMintBotHistoryTools(
         }
         let origin:"catalog"|"em"="catalog",projectId:string|undefined;
         const [server, { Client }, { InMemoryTransport }] = await Promise.all([
-          historyServer(projects,(source,id)=>{origin=source;projectId=id;},emHome(),requestedAt),
+          historyServer(projects,(source,id)=>{origin=source;projectId=id;},emHome(),requestedAt,reader),
           import("@modelcontextprotocol/sdk/client/index.js"),
           import("@modelcontextprotocol/sdk/inMemory.js"),
         ]);
@@ -102,7 +104,18 @@ export function createMintBotHistoryTools(
           signal?.throwIfAborted();
           // A known-empty catalog has no paths or names. Ranked pages with local identifiers remain evidence.
           const emptyCatalog=Array.isArray(page?.projects) && !page.projects.length && !page.total && !page.nextOffset;
-          return {...result,details:onRead(origin,projectId,!emptyCatalog) ?? {}};
+          const scope = onRead(origin,projectId,!emptyCatalog) ?? {};
+          const successful = page && !page.status && (Boolean(projectId) || args.action === "list_projects" && Array.isArray(page.projects));
+          const listed = args.action === "list_projects" ? page?.projects : args.action === "list_sessions" ? page?.sessions : undefined;
+          const baseline = Array.isArray(listed) && Number.isSafeInteger(page.total) ? {
+            total:page.total, returned:listed.length, offset:typeof args.offset === "number" ? args.offset : 0, nextOffset:page.nextOffset,
+          } : undefined;
+          const observed = successful ? projectSessionReadCondition(args,requestedAt) : undefined;
+          return {...result,details:{...scope,...(observed ? {mintbotDeviceRead:{
+            action:args.action, ...observed,
+            ...(typeof page.sessionId === "string" ? {sessionId:page.sessionId} : {}),
+            ...(baseline ? {baseline} : {}),
+          }} : {})}};
         } finally {
           await client.close();
           await server.close();

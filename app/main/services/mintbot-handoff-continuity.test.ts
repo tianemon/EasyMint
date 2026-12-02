@@ -1,3 +1,4 @@
+import { adoptPendingReports } from "./__fixtures__/mintbot-main-event";
 import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
@@ -53,7 +54,7 @@ it("keeps a decision separate from its answer and the executor confirmation", ()
   open().resolveDecisions(task.runId,scope.version,["qb"],"provider-3");
   finish(task.runId, scope.version, "验证已通过", "provider-3");
   expect(open().details(task.id)[0].state).toBe("result");
-  expect(open().publishPending()).toBe(1);
+  expect(adoptPendingReports(open())).toBe(1);
   expect(open().notices().map(n=>n.text)).toEqual(["验证已通过"]);
   expect(open().publishPending()).toBe(0);
 });
@@ -63,7 +64,7 @@ it("never counts an unbound directory listing as a test run", () => {
   const wait=open().waitFor([t.id],"results","比较实测",undefined,"wait",true,false,true,false);
   open().report(t.runId,1,"pwd","command_exit","pwd",undefined,{attemptId:"pwd",commandKey:"pwd",startedOrder:1,exitCode:0});
   finish(t.runId,1,"读到了工作目录");
-  expect(open().claim()).toBeUndefined();
+  expect(open().claimMainEvent()?.kind).toBe("wait-results");
   expect(open().details(wait.id)[0].state).toBe("attention");
 });
 
@@ -80,10 +81,10 @@ it("retains a declared check across an amendment and requires evidence from the 
 
 it("grounds a short follow-up against the reports visible at admission", () => {
   for (const title of ["核验 CSV 导出与字段转义","核验 PDF 分页与嵌入字体"]) {
-    const t=record(title); finish(t.runId,1,title); open().publishPending();
+    const t=record(title); finish(t.runId,1,title); adoptPendingReports(open());
   }
   expect(selectReport(open(),open().all(),2,"CSV 那条的第二点呢？").sequence).toBe(1);
-  expect(selectReport(open(),open().all(),1,"继续").sequence).toBe(1);
+  expect(selectReport(open(),open().all(),1,"继续").sequence).toBeNull();
 });
 
 it("recovers a claimed but unstarted continuation and never replays after Pi started it", () => {
@@ -144,9 +145,9 @@ it("publishes a complete foreground rendition once, with original file sources a
   finish(t.runId,1,"CSV 已读回，共 3 行。");
   expect(open().presentFinal(t.runId,1,"input","我重新打开了 CSV，读到了 3 行。")).toBe(true);
   expect(open().presentFinal(t.runId,1,"another","第二遍")).toBe(false);
-  expect(open().publishPending(undefined,{accepted:2,finished:1})).toBe(0);
+  expect(open().publishPending({accepted:2,finished:1})).toBe(0);
   expect(open().hasPresentedReply("input")).toBe(true);
-  expect(open().publishPending(undefined,{accepted:2,finished:2})).toBe(1);
+  expect(open().publishPending({accepted:2,finished:2})).toBe(1);
   const [notice]=open().notices();
   expect(notice).toMatchObject({text:"我重新打开了 CSV，读到了 3 行。",withFiles:true});
   expect(notice.sources).toEqual([{id:t.id,runId:t.runId,version:1}]);
@@ -158,9 +159,10 @@ it("publishes a complete foreground rendition once, with original file sources a
 it("retains complete results after a partial reply; selected references take priority over text", () => {
   const a=record("CSV"), b=record("PDF");
   finish(a.runId,1,"CSV 已保存，读回 3 行。");
-  expect(open().publishPending({refs:[{runId:a.runId,version:1}],answer:"CSV 已保存。"})).toBe(1);
+  expect(open().publishPending()).toBe(0);
+  expect(adoptPendingReports(open())).toBe(1);
   const id=open().notices()[0].id;
-  finish(b.runId,1,"PDF 已读回"); open().publishPending();
+  finish(b.runId,1,"PDF 已读回"); adoptPendingReports(open());
   expect(selectReport(open(),open().all(),2,"和 PDF 对比一下",id).sequence).toBe(1);
   expect(selectReport(open(),open().all(),0,"继续",id).sequence).toBeNull();
 });
@@ -168,7 +170,7 @@ it("retains complete results after a partial reply; selected references take pri
 it("keeps ambiguous report bodies out of the projection and offers their project identities", () => {
   for (const project of ["North","South"]) {
     const task=record(project,{title:"导出验证",projectName:project});
-    finish(task.runId,1,"独立结论"); open().publishPending();
+    finish(task.runId,1,"独立结论"); adoptPendingReports(open());
   }
   const selected=selectReport(open(),open().all(),2,"导出验证的第二点？");
   expect(selected.sequence).toBeNull();

@@ -1921,7 +1921,7 @@ export class AgentService {
     message: string,
     resumeSessionId: string | null,
     permissionMode: string | undefined,
-    _mainWindow: BrowserWindow,
+    _mainWindow: BrowserWindow | undefined,
     model?: string,
     isDesigner?: boolean,
     images?: Array<{ type: "image"; data: string; mimeType: string }>,
@@ -1941,6 +1941,10 @@ export class AgentService {
     this.assertAcceptingWork();
     const resolvedPath = path.resolve(resolveHome(projectPath));
     if (resumeSessionId) {
+      const active = attachTurn && this.findActiveChat(resumeSessionId);
+      if (active && (active.projectPath !== resolvedPath || (active.session && active.session.sessionId !== resumeSessionId))) {
+        throw new Error("目标会话不属于本次项目。");
+      }
       if (this.startingSessions.has(resumeSessionId) || this.mutatingSessions.has(resumeSessionId)) {
         throw new Error("会话正在处理另一项操作，请稍后重试");
       }
@@ -2119,7 +2123,11 @@ export class AgentService {
           if (resumeSessionId) {
             const sessions = await listPiSessions(resolvedPath);
             this.assertAcceptingWork();
-            const info = sessions.find((s) => s.id === resumeSessionId);
+            const found = sessions.filter(s => s.id === resumeSessionId);
+            const info = found[0];
+            if (attachTurn && (found.length !== 1 || !info || path.resolve(info.cwd) !== resolvedPath)) {
+              throw new Error("目标会话已变化，无法恢复这次代发。");
+            }
             if (info) {
               return resumePiSession({
                 cwd: resolvedPath,

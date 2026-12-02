@@ -6,10 +6,11 @@ import {randomUUID} from "node:crypto";
 import {describe,expect,it} from "vitest";
 import {createAgentSession,DefaultResourceLoader,defineTool,ModelRuntime,SessionManager,SettingsManager} from "@earendil-works/pi-coding-agent";
 import {fauxAssistantMessage,fauxProvider,fauxToolCall} from "@earendil-works/pi-ai/providers/faux";
+import {seedLegacyPublication} from "./__fixtures__/mintbot-published-history";
 import {MintBotInputs} from "./mintbot-inputs";
 import {MintBotHandoff,type MintBotNotice} from "./mintbot-handoff";
 import {attachmentPrompt} from "./mintbot-attachments";
-import {deliveredContext,limitDeliveryProjection,localReadScope,taskReadScope} from "./mintbot-delivery-context";
+import {deliveredContext, selectReport,limitDeliveryProjection,localReadScope,taskReadScope} from "./mintbot-delivery-context";
 import {indexDeliveryEvidence} from "./mintbot-evidence";
 import type {AgentSession} from "./pi-sdk";
 import type {MintBotTaskRun} from "../../shared/mintbot";
@@ -41,7 +42,7 @@ describe("MintBot publication boundary",()=>{
       const id=randomUUID();
       ledger.record({id,agentId:id,runId:id,revision:1,kind:"research",researchScope:"public",state:"running",title:text,instruction:"查资料"});
       ledger.transition({runId:id,state:"result",result:text},1);
-      expect(ledger.publishPending()).toBe(1);
+      seedLegacyPublication(path.join(root,"tasks.json"),id,text);
     };
     try {
       report("FIRST_EVIDENCE");
@@ -54,8 +55,8 @@ describe("MintBot publication boundary",()=>{
       const session=await localSession(root,SessionManager.inMemory(),calls);
       try {
         const signal=new AbortController().signal;
-        await deliveredContext(session,ledger,inputs,"initial",input.cutoff!,"第二点？",signal);
-        await deliveredContext(session,ledger,inputs,"initial",input.cutoff!,"第二点？",signal);
+        await deliveredContext(session,ledger,inputs,"initial",input.cutoff!,input.cutoff!,signal);
+        await deliveredContext(session,ledger,inputs,"initial",input.cutoff!,input.cutoff!,signal);
         expect(calls).toHaveLength(0);
         await session.prompt(input.text);
         expect(calls).toHaveLength(1);
@@ -63,11 +64,17 @@ describe("MintBot publication boundary",()=>{
         expect(calls[0]).not.toContain("LATER_EVIDENCE");
         expect(calls[0].indexOf("FIRST_EVIDENCE")).toBeLessThan(calls[0].indexOf(input.text));
         expect(ledger.notices()).toHaveLength(2);
-        await deliveredContext(session,ledger,inputs,"initial",2,"接着说",signal);
+        await deliveredContext(session,ledger,inputs,"initial",2,2,signal);
         expect(calls).toHaveLength(1);
+        expect(selectReport(ledger,ledger.all(),2,"中午好").sequence).toBeNull();
+        expect(selectReport(ledger,ledger.all(),2,"FIRST_EVIDENCE 请再看一下").sequence).toBe(1);
+        const latest = limitDeliveryProjection(session.sessionManager.buildSessionProjection().messages,"initial",2,2);
+        expect(JSON.stringify(latest)).toContain("LATER_EVIDENCE");
+        expect(JSON.stringify(latest)).not.toContain("FIRST_EVIDENCE");
+        expect(ledger.notices().map(notice=>notice.text)).toEqual(["FIRST_EVIDENCE","LATER_EVIDENCE"]);
         const branch=session.sessionManager.getBranch();
         expect(branch.filter(e=>e.type==="custom_message"&&e.customType==="mintbot-reports")).toHaveLength(2);
-        const stale=limitDeliveryProjection(session.sessionManager.buildSessionProjection().messages,"initial",1);
+        const stale=limitDeliveryProjection(session.sessionManager.buildSessionProjection().messages,"initial",1,1);
         expect(JSON.stringify(stale)).not.toContain("LATER_EVIDENCE");
       } finally {await session.dispose();}
     } finally {rmSync(root,{recursive:true,force:true});}
@@ -82,17 +89,14 @@ describe("MintBot publication boundary",()=>{
       const id=randomUUID();
       const row:MintBotTaskRun={id,runId:id,agentId:id,revision:1,kind:"research",title,instruction:title,state:"running",researchScope,projectId};
       ledger.record(row);ledger.transition({...row,state:"result",result},1);
-      expect(ledger.publishPending()).toBe(1);
+      seedLegacyPublication(ledgerFile,id,result);
       return row;
     }
     try {
       const a=publish("PUBLIC_ORIGINAL_TITLE","PUBLIC_ORIGINAL_BODY","public");
       const b=publish("PRIVATE_ORIGINAL_TITLE","PRIVATE_ORIGINAL_BODY","project","original-project");
       const wait=ledger.waitFor([a.id,b.id],"results","汇总两份",undefined,"group-request",true);
-      const claimed=ledger.claim()!;
-      expect(claimed.run.id).toBe(wait.id);
-      ledger.finishParent(claimed.run.runId,"COMBINED_ORIGINAL_BODY");
-      expect(ledger.publishPending()).toBe(1);
+      seedLegacyPublication(ledgerFile,wait.id,"COMBINED_ORIGINAL_BODY");
       ledger.record({...a,runId:randomUUID(),agentId:randomUUID(),revision:2,title:"LATEST_PRIVATE_TITLE",researchScope:"project",projectId:"unrelated-replacement"});
       ledger.record({...b,runId:randomUUID(),agentId:randomUUID(),revision:2,title:"LATEST_PUBLIC_TITLE",researchScope:"public",projectId:undefined});
       const manager=SessionManager.create(root,root);
@@ -100,7 +104,7 @@ describe("MintBot publication boundary",()=>{
       const calls:string[]=[];
       const session=await localSession(root,manager,calls);
       try {
-        expect([...await deliveredContext(session,ledger,inputs,"initial",3,"汇总",signal)]).toEqual(["original-project"]);
+        expect([...await deliveredContext(session,ledger,inputs,"initial",3,3,signal)]).toEqual(["original-project"]);
         await session.prompt("核对历史来源");
         expect(calls[0]).toContain("COMBINED_ORIGINAL_BODY");
         expect(calls[0]).toContain("PUBLIC_ORIGINAL_TITLE");
@@ -110,15 +114,15 @@ describe("MintBot publication boundary",()=>{
       const reopened=await localSession(root,SessionManager.open(sessionFile,root),[]);
       const restored=new MintBotHandoff(ledgerFile,()=>{});
       try {
-        expect([...await deliveredContext(reopened,restored,inputs,"initial",1,"第一份",signal)]).toEqual([]);
-        expect([...await deliveredContext(reopened,restored,inputs,"initial",3,"全部",signal)]).toEqual(["original-project"]);
-        const projection=limitDeliveryProjection(reopened.sessionManager.buildSessionProjection().messages,"initial",1);
+        expect([...await deliveredContext(reopened,restored,inputs,"initial",1,1,signal)]).toEqual([]);
+        expect([...await deliveredContext(reopened,restored,inputs,"initial",3,3,signal)]).toEqual(["original-project"]);
+        const projection=limitDeliveryProjection(reopened.sessionManager.buildSessionProjection().messages,"initial",1,1);
         const batch=projection.find(message=>message.role==="custom"&&message.customType==="mintbot-reports");
         expect(batch).toMatchObject({details:{itemScopes:[{sequence:1,projects:[]}],privateProjects:[]}});
         expect(JSON.stringify(batch)).not.toMatch(/PRIVATE_ORIGINAL_BODY|COMBINED_ORIGINAL_BODY/u);
         restored.record({...a,id:randomUUID(),runId:randomUUID(),researchScope:"project",projectId:"same-journal-project"});
-        expect([...await deliveredContext(reopened,restored,inputs,"initial",1,"第一份",signal)]).toEqual(["same-journal-project"]);
-        expect(reopened.sessionManager.getBranch().filter(entry=>entry.type==="custom_message"&&entry.customType==="mintbot-reports")).toHaveLength(1);
+        expect([...await deliveredContext(reopened,restored,inputs,"initial",1,1,signal)]).toEqual(["same-journal-project"]);
+        expect(reopened.sessionManager.getBranch().filter(entry=>entry.type==="custom_message"&&entry.customType==="mintbot-reports")).toHaveLength(2);
       } finally {await reopened.dispose();}
     } finally {rmSync(root,{recursive:true,force:true});}
   });
@@ -143,8 +147,8 @@ describe("MintBot publication boundary",()=>{
     const ledger={all:()=>[old,latest],notices:()=>[originalNotice]} as unknown as MintBotHandoff;
     const session={sessionManager:{getBranch:()=>[branchEntry]}} as unknown as AgentSession;
     const signal=new AbortController().signal;
-    expect([...await deliveredContext(session,ledger,{} as MintBotInputs,"initial",1,"",signal)]).toEqual(["original"]);
-    expect([...await deliveredContext(session,ledger,{} as MintBotInputs,"initial",2,"",signal)]).toEqual(["original",null]);
+    expect([...await deliveredContext(session,ledger,{} as MintBotInputs,"initial",1,1,signal)]).toEqual(["original"]);
+    expect([...await deliveredContext(session,ledger,{} as MintBotInputs,"initial",2,2,signal)]).toEqual([null]);
   });
 
   it("treats a legacy synthesis as untracked even if its published leaf tasks were public",async()=>{
@@ -156,7 +160,7 @@ describe("MintBot publication boundary",()=>{
       content:prefix+JSON.stringify({items:[{sequence:1,noticeId:notice.id,sources:[source],text:notice.text}]})};
     const ledger={all:()=>[row],notices:()=>[notice]} as unknown as MintBotHandoff;
     const session={sessionManager:{getBranch:()=>[branchEntry]}} as unknown as AgentSession;
-    expect([...await deliveredContext(session,ledger,{} as MintBotInputs,"initial",1,"",new AbortController().signal)]).toEqual([null]);
+    expect([...await deliveredContext(session,ledger,{} as MintBotInputs,"initial",1,1,new AbortController().signal)]).toEqual([null]);
   });
 
   it("persists actual Pi tool result provenance and recovers the original journal after reopen and compaction",async()=>{
@@ -164,7 +168,8 @@ describe("MintBot publication boundary",()=>{
     const inputs=new MintBotInputs(root),ledger=new MintBotHandoff(path.join(root,"tasks.json"),()=>{});
     const id=randomUUID(),replacement=randomUUID(),signal=new AbortController().signal;
     const row:MintBotTaskRun={id,runId:id,agentId:id,kind:"research",researchScope:"project",projectId:"read-project",revision:1,title:"原报告",instruction:"检查",state:"running"};
-    ledger.record(row);ledger.transition({...row,state:"result",result:"原报告资料"},1);ledger.publishPending();
+    ledger.record(row);ledger.transition({...row,state:"result",result:"原报告资料"},1);
+    seedLegacyPublication(path.join(root,"tasks.json"),id,"原报告资料");
     const notice=ledger.notices()[0]!;
     ledger.record({...row,runId:replacement,agentId:replacement,revision:2,state:"stopped",researchScope:"public",projectId:undefined});
     try {
@@ -174,17 +179,17 @@ describe("MintBot publication boundary",()=>{
         await original.prompt("回查原报告");
         const read=original.sessionManager.getBranch().find(entry=>entry.type==="message"&&entry.message.role==="toolResult");
         expect(read).toMatchObject({message:{toolName:"read_mintbot_tasks",details:{mintbotTaskRead:{refs:[{id,runId:id,version:1}],projects:["read-project"]}}}});
-        expect([...await deliveredContext(original,ledger,inputs,"initial",0,"下一轮",signal)]).toEqual(["read-project"]);
+        expect([...await deliveredContext(original,ledger,inputs,"initial",0,null,signal)]).toEqual(["read-project"]);
         const anchor=manager.appendMessage({role:"user",content:"近期的后续提问",timestamp:Date.now()});
         manager.appendCompaction("包含前面工具资料的模拟摘要",anchor,100);
       } finally {await original.dispose();}
       const reopened=await localSession(root,SessionManager.open(file,root),[]);
       try {
         expect(JSON.stringify(reopened.sessionManager.buildSessionProjection().messages)).not.toContain("PRIVATE_TOOL_BODY");
-        expect([...await deliveredContext(reopened,ledger,inputs,"initial",0,"重开后的下一轮",signal)]).toEqual(["read-project"]);
+        expect([...await deliveredContext(reopened,ledger,inputs,"initial",0,null,signal)]).toEqual(["read-project"]);
         reopened.sessionManager.appendMessage({role:"toolResult",toolName:"read_mintbot_tasks",toolCallId:"legacy-tool",isError:false,
           content:[{type:"text",text:"旧版工具没有来源凭据"}],details:{},timestamp:Date.now()});
-        expect([...await deliveredContext(reopened,ledger,inputs,"initial",0,"旧工具的下一轮",signal)]).toEqual(["read-project",null]);
+        expect([...await deliveredContext(reopened,ledger,inputs,"initial",0,null,signal)]).toEqual(["read-project",null]);
       } finally {await reopened.dispose();}
     } finally {rmSync(root,{recursive:true,force:true});}
   });
@@ -197,7 +202,7 @@ describe("MintBot publication boundary",()=>{
     type ToolResult = Extract<Parameters<typeof manager.appendMessage>[0],{role:"toolResult"}>;
     const read=(toolName:string,details:ToolResult["details"])=>manager.appendMessage({role:"toolResult",toolName,toolCallId:randomUUID(),
       isError:false,content:[{type:"text",text:"测试查询结果"}],details,timestamp:Date.now()});
-    const sources=()=>deliveredContext(session,ledger,{} as MintBotInputs,"active",0,"",signal);
+    const sources=()=>deliveredContext(session,ledger,{} as MintBotInputs,"active",0,null,signal);
     read("read_bot_history",{mintbotTaskRead:localReadScope("active",undefined,false)});
     read("project_session_read",{mintbotTaskRead:localReadScope("active",undefined,false)});
     read("memory",{mintbotTaskRead:localReadScope("active",undefined,false)});
@@ -230,7 +235,7 @@ describe("MintBot publication boundary",()=>{
       content:[{type:"text",text:"可见的查询正文"}],details,timestamp:Date.now()});
     manager.appendCustomMessageEntry("easymint_memory","可见的历史记忆",false,details);
     const projection=manager.buildSessionProjection().messages;
-    const visible=JSON.stringify(limitDeliveryProjection(projection,generation,0));
+    const visible=JSON.stringify(limitDeliveryProjection(projection,generation,0,null));
     expect(visible).not.toContain("HOST_ONLY_PROJECT");
     expect(visible).toContain("可见的查询正文");
     expect(visible).toContain("可见的历史记忆");
@@ -250,19 +255,19 @@ describe("MintBot publication boundary",()=>{
       content:prefix+JSON.stringify({items:[{sequence:bodySequence,noticeId:id,sources,text}]})});
     const bad=entry("first",1,2,"OUT_OF_RANGE_BODY"),valid=entry("second",2,2,"SECOND_VALID");
     const badMessage={...bad,role:"custom",display:false,timestamp:100} as const;
-    expect(limitDeliveryProjection([badMessage],"initial",1)).toEqual([]);
-    expect(limitDeliveryProjection([badMessage],"initial",2)).toEqual([]);
+    expect(limitDeliveryProjection([badMessage],"initial",1,1)).toEqual([]);
+    expect(limitDeliveryProjection([badMessage],"initial",2,2)).toEqual([]);
     const branch:unknown[]=reversed?[valid,bad]:[bad,valid],written:string[]=[];
     const session={sessionManager:{getBranch:()=>branch},async sendCustomMessage(message:{content:string;details:unknown}) {
       written.push(message.content);branch.push({id:"repair",type:"custom_message",customType:"mintbot-reports",...message});
     }} as unknown as AgentSession;
     const ledger={all:()=>[row],notices:()=>notices} as unknown as MintBotHandoff;
     const signal=new AbortController().signal;
-    await deliveredContext(session,ledger,{} as MintBotInputs,"initial",2,"",signal);
+    await deliveredContext(session,ledger,{} as MintBotInputs,"initial",2,1,signal);
     expect(written).toHaveLength(1);
     expect(written[0]).toContain("FIRST_FROM_LEDGER");
     expect(written[0]).not.toMatch(/SECOND_VALID|OUT_OF_RANGE_BODY/u);
-    await deliveredContext(session,ledger,{} as MintBotInputs,"initial",2,"",signal);
+    await deliveredContext(session,ledger,{} as MintBotInputs,"initial",2,1,signal);
     expect(written).toHaveLength(1);
   });
 
@@ -274,10 +279,10 @@ describe("MintBot publication boundary",()=>{
     const session={sessionManager:{getBranch:()=>branch}} as unknown as AgentSession;
     const ledger={all:()=>[],notices:()=>[]} as unknown as MintBotHandoff;
     const signal=new AbortController().signal;
-    await expect(deliveredContext(session,ledger,{} as MintBotInputs,"initial",1,"",signal)).rejects.toThrow("摘要范围");
-    expect([...await deliveredContext(session,ledger,{} as MintBotInputs,"initial",2,"",signal)]).toEqual([null]);
+    await expect(deliveredContext(session,ledger,{} as MintBotInputs,"initial",1,1,signal)).rejects.toThrow("摘要范围");
+    expect([...await deliveredContext(session,ledger,{} as MintBotInputs,"initial",2,2,signal)]).toEqual([null]);
     bad.content="无法验证序号的旧正文";
-    await expect(deliveredContext(session,ledger,{} as MintBotInputs,"initial",2,"",signal)).rejects.toThrow("摘要范围");
+    await expect(deliveredContext(session,ledger,{} as MintBotInputs,"initial",2,2,signal)).rejects.toThrow("摘要范围");
   });
 
   it("keeps cleared request IDs for deduplication and withholds their text from the next generation",()=>{

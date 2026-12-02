@@ -1,3 +1,4 @@
+import { adoptPendingReports } from "./__fixtures__/mintbot-main-event";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
@@ -52,7 +53,7 @@ it("accepts only the winning scope change and settles the exact request version 
   expect(trackedConversation(f.entries as SessionEntry[],randomUUID(),"another turn",false)).toEqual([]);
   expect(f.controls.size).toBe(0);
   expect(await f.session.agent.transformContext([])).toEqual([]);
-  f.ledger.publishPending();expect(f.ledger.notices().map(n=>n.text)).toEqual(["confirmed"]);
+  adoptPendingReports(f.ledger);expect(f.ledger.notices().map(n=>n.text)).toEqual(["confirmed"]);
 });
 
 it("keeps a late old answer out of current delivery and refuses a prompt replacement",()=>{

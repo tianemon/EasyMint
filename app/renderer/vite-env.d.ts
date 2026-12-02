@@ -558,6 +558,7 @@ interface ElectronAPI {
     onChanged: (callback: (state: import("../shared/environment").EnvironmentState) => void) => () => void;
   };
   conv: {
+    onCreated: (callback: (data: {projectPath:string;sessionId:string}) => void) => () => void;
     list: (projectPath: string) => Promise<{ sessionId: string; title: string; createdAt: number; updatedAt: number; pinnedAt?: number }[]>;
 	    listDesign: (projectPath: string) => Promise<{ sessionId: string; title: string; createdAt: number; updatedAt: number; pinnedAt?: number }[]>;
     get: (id: string, projectPath: string) => Promise<{ sessionId: string; title: string; createdAt: number; updatedAt: number; pinnedAt?: number } | null>;

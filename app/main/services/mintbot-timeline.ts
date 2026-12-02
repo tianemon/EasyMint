@@ -4,16 +4,17 @@ import {createHash} from "node:crypto";
 import type {FileEntry, SessionEntry} from "@earendil-works/pi-coding-agent";
 import {z} from "zod";
 import type { MintBotMessage } from "../../shared/mintbot";
-import type { MintBotHandoff } from "./mintbot-handoff";
+import type { MintBotHandoff, MintBotNotice } from "./mintbot-handoff";
 import type { MintBotInputs, HistoryBound, HistoryInput } from "./mintbot-inputs";
 import { getDefineToolFn, getSessionManagerClass } from "./pi-sdk";
 import {messageText} from "./mintbot-tasks";
 import {sameDeliveredFile} from "./agent-materials";
 import {attachmentHistory} from "./mintbot-attachments";
+import {eventOwner} from "./mintbot-event-journal";
 
 type FileRef = {owner:string; version:number};
 type Source = "input" | "pi" | "ack" | "delivery";
-type Line = MintBotMessage & {ref:string;timestamp:number;position:number;source:Source;replyTo?:string;ownerRow?:number;sequence?:number;fileRefs?:FileRef[];state?:string};
+type Line = MintBotMessage & {ref:string;timestamp:number;position:number;source:Source;replyTo?:string;ownerRow?:number;sequence?:number;publication?:Pick<MintBotNotice,"sources"|"mainEventId"|"adoptedBy">;fileRefs?:FileRef[];state?:string};
 const max = Number.MAX_SAFE_INTEGER;
 const scanLimit = 500, resultLimit = 8;
 const fileDetails=z.object({requestId:z.string(),refs:z.array(z.object({owner:z.uuid(),version:z.number().int().positive()}))});
@@ -104,7 +105,14 @@ export class MintBotTimeline {
     const positions=this.inputs.historyPositions(markers);
     const lines:Line[]=[],covered=new Map<string,FileRef[]>(),acks=new Set<string>();
     let inputId:string|undefined, replyTo:string|undefined, markedUser=false;
+    let eventId: string | undefined;
     for (const [position,entry] of branch.entries()) {
+      eventId = eventOwner(entry, eventId);
+      if (eventId) {
+        // The ledger owns publication for this work turn, including an explicitly adopted verbatim result.
+        inputId=replyTo=undefined; markedUser=false;
+        continue;
+      }
       if(entry.type==="custom"){
         if(entry.customType==="mintbot-input") {
           inputId=typeof entry.data==="string"?entry.data:undefined; markedUser=true;replyTo=undefined;
@@ -171,7 +179,7 @@ export class MintBotTimeline {
               else if(m.role==="assistant") m.content=m.stopReason==="stop"?[{type:"text",text:messageText(m.content)}]:[];
               else if(m.role==="toolResult"){m.content=[];m.details=undefined;}
             } else if(e.type==="custom_message") {e.content="";if(e.customType!=="mintbot-ack")e.details=undefined;}
-            else if(e.type==="custom" && !["mintbot-input","mintbot-input-end","mintbot-file-refs"].includes(e.customType))e.data=undefined;
+            else if(e.type==="custom" && !["mintbot-input","mintbot-input-end","mintbot-file-refs","mintbot-event-start","mintbot-event-end"].includes(e.customType))e.data=undefined;
             entries.push(e);
           } catch { /* an incomplete trailing append is invisible until the next revision */ }
         }
@@ -199,12 +207,20 @@ export class MintBotTimeline {
     const fileRefs=onlyDeliveries?new Map<string,FileRef[]>():this.ledger.coveredFileRefs();
     for(const [id,refs] of journal.covered) fileRefs.set(id,[...(fileRefs.get(id)??[]),...refs]);
     const external:Line[]=journal.lines.filter(l=>l.timestamp<=bound.at && (l.ownerRow??0)<=bound.throughRow);
+    const noticeFiles=this.ledger.indexedFileRefs(notices.flatMap(n=>n.withFiles?n.sources:[]));
     const noticeIds=new Set<string>();
+    const owners=this.inputs.historyPositions(notices.flatMap(n => n.adoptedBy ? [n.adoptedBy] : []));
     for(const n of notices){
-      if(noticeIds.has(n.id)) continue;
+      const ownerRow = n.adoptedBy ? owners.get(n.adoptedBy) : undefined;
+      if (noticeIds.has(n.id) || ownerRow === 0 || (ownerRow ?? 0) > bound.throughRow) continue;
       noticeIds.add(n.id);
       external.push({source:"delivery",role:"assistant",ref:"delivery/"+n.id,text:n.text,timestamp:n.timestamp,
-        position:n.sequence,sequence:n.sequence,fileRefs:n.withFiles?n.sources.map(s=>({owner:s.runId,version:s.version})):undefined});
+        replyTo:n.adoptedBy ? "input/"+n.adoptedBy : undefined, ownerRow,
+        publication:{sources:n.sources,mainEventId:n.mainEventId,adoptedBy:n.adoptedBy},
+        position:n.sequence,sequence:n.sequence,fileRefs:[
+          ...(n.withFiles ? n.sources.flatMap(source => noticeFiles.get(source.runId+"/"+source.version) ?? []) : []),
+          ...[n.mainEventId, n.adoptedBy].flatMap(owner => owner ? [{owner,version:1}] : []),
+        ]});
     }
     external.sort(order);
     const byRef=new Map<string,Line>(),replies=new Map<string,Line[]>(),users:Line[]=[],deliveries:Line[]=[];
@@ -306,7 +322,7 @@ export class MintBotTimeline {
         if(cached?.key!==cacheKey)cached={key:cacheKey,snapshot:this.snapshot(bound,visibleCutoff,onlyDeliveries)};
         const s=await cached.snapshot;signal?.throwIfAborted();
         const fullRef=(l:Line)=>this.generation+":"+l.ref;
-        const brief=(l:Line,offset=0,length=800)=>({ref:fullRef(l),role:l.role,source:l.source,time:l.timestamp===-max?null:l.timestamp,sequence:l.sequence,
+        const brief=(l:Line,offset=0,length=800)=>({ref:fullRef(l),role:l.role,source:l.source,time:l.timestamp===-max?null:l.timestamp,sequence:l.sequence,publication:l.publication,
           text:l.text.slice(offset,offset+length),length:l.text.length,charOffset:offset,truncated:offset>0 || offset+length<l.text.length,
           nextCharOffset:offset+length<l.text.length?offset+length:undefined,attachments:l.attachments,files:l.files});
         let output:unknown,hasEvidence:boolean;

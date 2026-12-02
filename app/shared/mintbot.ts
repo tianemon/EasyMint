@@ -104,6 +104,17 @@ export interface MintBotTaskSummary {
   sessionId?: string;
 }
 
+export interface MintBotReadCheck {
+  tool: string;
+  action?: string;
+  projectId?: string;
+  sessionId?: string;
+  baselineCallId: string;
+  criteria?: string;
+  evidence?: boolean;
+  baseline?: { total?: number; returned?: number; offset?: number; nextOffset?: number | null };
+}
+
 export interface MintBotVerificationTarget {
   id: string;
   label: string;
@@ -152,7 +163,8 @@ export interface MintBotTaskRun extends MintBotTaskSummary {
   carryDecisions?: boolean;
   followUp?: string;
   parentRunId?: string;
-  condition?: { when: "results" | "decision"; evidenceRequired?: "reports" | "test_runs" | "passing_tests"; notify: boolean; sources: string[] };
+  mainReview?: { outcome:"pending" | "reviewing" | "interrupted" | "delivered" | "partial" | "needs_user" | "continued" | "noted"; text?:string };
+  condition?: { when: "results" | "decision"; evidenceRequired?: "reports" | "test_runs" | "passing_tests"; recheck?: MintBotReadCheck; notify: boolean; sources: string[] };
   effectiveInstruction?: string;
   effectiveDay?: string;
   scopeVersion?: number;

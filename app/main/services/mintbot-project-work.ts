@@ -1,9 +1,8 @@
-import { bindProjectDirectory, sameProjectDirectory } from "./project-directory";
+import { bindProjectDirectory, bindRegisteredWorkProject, sameProjectDirectory } from "./project-directory";
 export { sameProjectDirectory as sameWorkDirectory } from "./project-directory";
 import { existsSync } from "node:fs";
 import { createHash } from "node:crypto";
 import path from "node:path";
-import { parse as parseCommand } from "shell-quote";
 import type { MintBotCommandReceipt, MintBotTaskRun, MintBotVerificationTarget } from "../../shared/mintbot";
 import { resolveThinkingLevel, type ThinkingLevelValue } from "../../shared/thinking-levels";
 import { maskSecrets } from "../utils/secret-mask";
@@ -11,7 +10,7 @@ import { emHome } from "../utils/paths";
 import { callableTemplates, prepareTemplate } from "./agent-templates";
 import { appEventBus } from "./app-event-bus";
 import { backgroundShellRegistry, type BackgroundShell } from "./background-shell/registry";
-import { projectExpectedExit, type MintBotHandoff } from "./mintbot-handoff";
+import type { MintBotHandoff } from "./mintbot-handoff";
 import type { ResearchInbox } from "./mintbot-inbox";
 import { messageText, unquotedUserText } from "./mintbot-tasks";
 import { permissionService } from "./permission/agent-permission-service";
@@ -63,18 +62,6 @@ const referenceClause = /^(?:请\s*)?(?:参考|对照|比照|根据|借鉴|refer
 const currentProject = /当前项目|本项目|这个项目|current project|this project/iu;
 const coordinatedTargets = /或|还是|和|与|以及|\b(?:or|and)\b/iu;
 
-/** Whether the current instruction selects local project material rather than a personal note or public topic. */
-export function refersToProjectFiles(projects: Pick<ProjectService,"list">, question: string) {
-  const terms = projects.list().flatMap(project => [project.name,project.id]);
-  const direct = projectInstruction(question,new Set(terms.map(term => term.toLowerCase())));
-  return direct.split(/[。；;，,\n]/u).some(part => {
-    const clause = part.trim();
-    if (excludedTarget.test(clause) || referenceClause.test(clause)) return false;
-    if (/本机|本地(?:文件|项目|资料|仓库)|仓库(?:中|里|内)|项目(?:里|内|中|的资料|的文件|的历史)|当前项目|本项目|这个项目|local (?:project|files|material)|(?:this|current) (?:project|repo)/iu.test(clause)) return true;
-    return /在|到|去|写入|追加|\b(?:in|into|to|from)\s/iu.test(clause) && terms.some(term => mentionsProject(clause,term));
-  });
-}
-
 /** A project mentioned as the source of a note does not authorize saving it into that project. */
 export function refersToProjectWrite(projects: Pick<ProjectService,"list">, question: string, file: string) {
   const names = new Set(projects.list().flatMap(project => [project.name,project.id]).map(name => name.trim().toLowerCase()).filter(Boolean));
@@ -99,6 +86,8 @@ export function refersToProjectWrite(projects: Pick<ProjectService,"list">, ques
     return !!located && (!referenceClause.test(clause) || [...names].some(name => mentionsProject(clause.slice(0,located.index),name)));
   });
 }
+
+export { bindRegisteredWorkProject } from "./project-directory";
 
 export function bindWorkProject(projects: Pick<ProjectService, "list">, requested: string | undefined,
   sourceId: string | null | undefined, question: string, precedingQuestion?: string, continuingId?: string) {
@@ -143,11 +132,8 @@ export function bindWorkProject(projects: Pick<ProjectService, "list">, requeste
   }
   const referredId = previous.length === 1 && !explicitCurrent ? previous[0].id : undefined;
   const intended = namedTargets.length === 1 ? namedTargets[0].id : explicitCurrent ? sourceId : continuingId ?? referredId;
-  const target = requested ?? intended ?? sourceId;
-  const byId = catalog.find(p => p.id === target);
-  const matches = byId ? [byId] : catalog.filter(p => target && p.name.toLowerCase() === target.toLowerCase());
-  if (matches.length !== 1) throw new Error("请先用 project_session_read 确认唯一的目标项目。");
-  const project = matches[0];
+  const bound = bindRegisteredWorkProject(catalog, requested ?? intended ?? sourceId ?? undefined);
+  const { project } = bound;
   if (namedTargets.length > 1) {
     throw new Error("目标项目不唯一或重名，请按项目 ID 确认。");
   }
@@ -158,8 +144,7 @@ export function bindWorkProject(projects: Pick<ProjectService, "list">, requeste
       (!namedTargets.length && project.id !== sourceId && project.id !== continuingId && project.id !== referredId)) {
     throw new Error("请确认用户要求执行的目标项目。");
   }
-  if (!project.exists) throw new Error("登记的目标项目目录当前不可用。");
-  return { project, ...bindProjectDirectory(project.path) };
+  return bound;
 }
 
 export function workMode(store: Store, sessionId?: string) {
@@ -172,59 +157,12 @@ export function effectiveWorkMode(store: Store, target: NonNullable<MintBotTaskR
   return isPermissionModeTightening(target.permissionMode, current) ? current : target.permissionMode;
 }
 
-function verificationCommand(command: string): "test" | "build" | "check" | undefined {
-  let args: string[];
-  try {
-    const parsed = parseCommand(command);
-    if (!parsed.every(arg => typeof arg === "string")) return;
-    args = parsed as string[];
-  } catch {
-    return;
-  }
-  if (/^(?:env|cross-env)$/iu.test(args[0])) args.shift();
-  while (/^[a-z_][a-z0-9_]*=/iu.test(args[0])) args.shift();
-  let [runner, ...rest] = args;
-  if (!runner) return;
-  if (/^(?:npx|bunx)$/iu.test(runner)) [runner, ...rest] = rest.filter(value => value !== "--yes" && value !== "-y");
-  else if (/^(?:npm|pnpm|yarn|bun)$/iu.test(runner) && rest[0] === "exec") [, runner, ...rest] = rest;
-  if (!runner) return;
-  const name = path.basename(runner).replace(/\.(?:cmd|exe)$/iu, "");
-  const runnerTarget = /^(?:node|bun|deno|python\d*|tsx|bash|sh|powershell|pwsh)$/iu.test(name)
-    ? (rest[0] === "-m" ? rest[1] : rest[0]) ?? ""
-    : "";
-  const method = /^(?:npm|pnpm|yarn|bun|cargo|go|dotnet|gradle|gradlew|mvn|make|flutter|swift)$/iu.test(name)
-    ? (rest[0] === "run" ? rest[1] : rest[0]) ?? ""
-    : "";
-  const targets = [name === "test" ? "" : name, method, path.basename(runnerTarget)];
-  if (targets.some(value => /^(?:test(?:s|[:_.-].*)?|.*\.test\.[cm]?[jt]s|pytest|unittest|vitest|jest|playwright|mocha|ctest)(?:\.exe)?$/iu.test(value))) return "test";
-  if (targets.some(value => /^(?:build(?:[:_.-].*)?|assemble(?:Debug|Release)?|compile|xcodebuild)$/iu.test(value))) return "build";
-  if (targets.some(value => /^(?:check(?:[:_.-].*)?|verify(?:[:_.-].*)?|lint(?:[:_.-].*)?|typecheck(?:[:_.-].*)?|eslint|tsc)$/iu.test(value))) return "check";
-}
-
 export function planProjectVerification(
-  userText: string,
-  proposed?: { label: string; command: string; quote: string; expectedExitCode?: number }[],
+  proposed?: { label: string; command: string; expectedExitCode?: number }[],
 ): MintBotVerificationTarget[] | undefined {
   if (!proposed?.length) return;
-  const noNames = new Set<string>();
-  const direct = projectInstruction(userText, noNames);
   if (new Set(proposed.map(item => item.command)).size !== proposed.length) throw new Error("不同验证项须绑定不同命令。");
-  return proposed.map(({ label, command, quote, expectedExitCode }, index) => {
-    const projectedQuote = projectInstruction(quote, noNames);
-    const fromUser = !!projectedQuote.trim() && [...userText.matchAll(new RegExp(quote.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"), "gu"))]
-      .some(match => {
-        const lead = direct.slice(0, match.index).split(/[，,。；;！？!?\n]/u).at(-1) ?? "";
-        return direct.slice(match.index, match.index + quote.length) === projectedQuote && !excludedTarget.test(lead + projectedQuote);
-      });
-    if (!fromUser || (!verificationCommand(command) && !quote.includes(command))) {
-      throw new Error("验证项需要本轮用户原话，以及对应的验证命令。");
-    }
-    const statedExit = projectExpectedExit(quote);
-    if (expectedExitCode !== undefined && expectedExitCode !== 0 && statedExit !== expectedExitCode) {
-      throw new Error("非零退出须有用户事先指定的退出码。");
-    }
-    return { id: `verification-${index + 1}`, label, command, expectedExitCode: expectedExitCode ?? statedExit };
-  });
+  return proposed.map((item, index) => ({ id: "verification-" + (index + 1), ...item }));
 }
 
 export async function openProjectWorker(opts: {
@@ -296,7 +234,7 @@ export async function openProjectWorker(opts: {
       thinkingLevel: resolveThinkingLevel(task.workerSettings?.thinking ?? store.getSettings().chatThinkingLevel ?? "medium", supportedThinkingLevelsOfSpec(model)) as ThinkingLevelValue,
       workerRole: { caller: "mintbot", role, signal, checkTarget },
       mintBotWorker: { manager, inbox: { name: "mintbot-handoff", factory: inbox.extension } },
-      systemPrompt: [role.prompt, "在当前绑定的 EasyMint 项目执行用户交办的工作，遵守项目规则和最新要求。用已配置的工具检查现状、动手并核对实际结果。需要测试就运行并注明结果。按任务约定逐项执行验证；修复后用同一验证命令重跑。交付物、运行回执、权限阻塞和未完成项要说准确；禁止把启动或历史结果当成本次验证。最终答复直接给用户，有待决定事项或只能部分完成时用 report_to_parent。",
+      systemPrompt: [role.prompt, "在当前绑定的 EasyMint 项目执行用户交办的工作，遵守项目规则和最新要求。用已配置的工具检查现状、动手并核对实际结果。需要测试就运行并注明结果。有明确的验收项时逐项核对对应回执。交付物、运行回执、权限阻塞和未完成项要说准确；禁止把启动或历史结果当成本次验证。把最终答复作为执行报告交给 MiBo。有待决定事项或只能部分完成时用 report_to_parent。",
         task.verificationTargets?.length ? "本次验证项：" + JSON.stringify(task.verificationTargets) : undefined].filter(Boolean).join("\n\n"),
       extraTools: opts.tools, deliveryMode: "task", getPermissionMode: mode, executionOwner: owner,
       async canUseTool(name, input, options) {
@@ -334,12 +272,7 @@ export async function openProjectWorker(opts: {
         const op: Operation = { subject: String(args.command ?? args.path ?? args.file_path ?? "").slice(0, 500), version: inbox.requestVersion };
         if ((event.toolName === "bash" || event.toolName === "powershell") && typeof args.command === "string") {
           const command = args.command.trim();
-          const rule = ledger.verification(task.runId, op.version);
-          const kind = verificationCommand(command);
-          const target = rule.targets ? rule.targets.find(item => item.command === command)?.id
-            : kind && (!rule.kinds.length || rule.kinds.includes(kind))
-              ? rule.kinds.length > 1 ? "verification:" + kind : "verification"
-              : undefined;
+          const target = ledger.verification(task.runId, op.version).targets?.find(item => item.command === command)?.id;
           op.command = { attemptId: event.toolCallId, startedOrder: ++commandOrder,
             commandKey: createHash("sha256").update(command).digest("hex"), verificationId: target };
           ledger.report(task.runId, op.version, "command-start:" + event.toolCallId, "operation",

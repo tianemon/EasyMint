@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { EventEmitter } from "node:events";
-import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, rmSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { expect, it, vi } from "vitest";
@@ -8,7 +8,9 @@ import { ModelRuntime, SessionManager } from "@earendil-works/pi-coding-agent";
 import { getCurrentSystemMessage, getCurrentTools, getSystemMessageText } from "@earendil-works/pi-ai";
 import { fauxAssistantMessage, fauxProvider, fauxToolCall } from "@earendil-works/pi-ai/providers/faux";
 import type { BotHost } from "./mintbot-lifecycle";
+import {seedLegacyPublication} from "./__fixtures__/mintbot-published-history";
 import { MintBotHandoff } from "./mintbot-handoff";
+import { beginMintBotEvent, mintBotTaskEventMessage, recordMintBotEventDisposition } from "./mintbot-event-journal";
 import type { MintBotRoleSnapshot, MintBotView } from "../../shared/mintbot";
 import { MemoryService } from "./memory/service";
 
@@ -173,6 +175,7 @@ it("durably accepts real foreground work while Pi waits for a late summary and s
       const id = randomUUID();
       ledger.record({id,runId:id,agentId:id,revision:1,kind:"research",researchScope:"public",state:"running",title:"测试报告",instruction:"查资料"});
       ledger.transition({runId:id,state:"result",result:body},1);
+      seedLegacyPublication(path.join(directory,"tasks.json"),id,body);
     };
     report("FIRST_VISIBLE_REPORT");
     await ipc("refresh-tasks");
@@ -180,7 +183,7 @@ it("durably accepts real foreground work while Pi waits for a late summary and s
     const visible = await ipc("view",5) as MintBotView;
     expect(visible.messages.filter(message=>message.text==="FIRST_VISIBLE_REPORT")).toHaveLength(1);
     const user = "第一份报告请给我第二点";
-    expect(await ipc("send",{text:user,boundary:{generation:visible.generation,sequence:visible.sequence}})).toBe("accepted");
+    expect(await ipc("send",{text:user,boundary:{generation:visible.generation,sequence:visible.sequence,replyToNotice:ledger.notices()[0]!.id}})).toBe("accepted");
     expect(summarySignal?.aborted).toBe(true);
     expect(faux.state.callCount).toBe(1);
     report("LATER_REPORT_AFTER_ACCEPTANCE");
@@ -208,5 +211,139 @@ it("durably accepts real foreground work while Pi waits for a late summary and s
     vi.useRealTimers();
     vi.unstubAllEnvs();
     rmSync(home,{recursive:true,force:true});
+  }
+});
+
+it("finishes a promised device recheck in the original MiBo journal after another user turn, without releasing worker prose as MiBo", async () => {
+  const home=mkdtempSync(path.join(os.tmpdir(),"mibo-main-event-"));
+  vi.stubEnv("EASYMINT_HOME",home);
+  vi.stubEnv("PI_CODING_AGENT_DIR",path.join(home,"agent"));
+  const {registerMintBot}=await import("./mintbot-service");
+  const project={id:"project-b",name:"B",path:home,exists:true};
+  const store={getSettings:()=>({}),getDataDir:()=>home} as unknown as Parameters<typeof registerMintBot>[0];
+  const ids={user:randomUUID(),task:randomUUID()};
+  const otherStarted=gate(),releaseOther=gate();
+  let reads=0;
+  try {
+    const runtime=await ModelRuntime.create({modelsPath:null,authPath:path.join(home,"auth.json"),allowModelNetwork:false});
+    const faux=fauxProvider({provider:"mibo-device-fixture",models:[{id:"local",contextWindow:64000,maxTokens:800}],tokensPerSecond:0});
+    runtime.registerNativeProvider(faux.provider);
+    await runtime.refresh({allowNetwork:false});
+    fixture.models=runtime;fixture.model=faux.getModel();
+    const directory=path.join(home,"mintbot");mkdirSync(directory,{recursive:true});
+    registerMintBot(store,{} as Parameters<typeof registerMintBot>[1],{list:()=>[project],get:()=>project} as unknown as Parameters<typeof registerMintBot>[2],
+      {} as Parameters<typeof registerMintBot>[3],"http://localhost:5173","/preload",{projectHistory:{read:async()=>({
+        projectId:project.id,projectName:project.name,sessions:[],total:++reads===1?27:28,nextOffset:null,
+      })}});
+    const owner=Object.assign(new EventEmitter(),{id:1,webContents:Object.assign(new EventEmitter(),{isDestroyed:()=>false})});
+    const frame={};
+    const ipc=(name:string,...args:unknown[])=>fixture.handlers.get("mintbot:"+name)!({sender:{id:2,owner,mainFrame:frame},senderFrame:frame},...args);
+    await ipc("open",undefined);
+    const ledger=new MintBotHandoff(path.join(directory,"tasks.json"),()=>{});
+    ledger.record({id:ids.task,runId:ids.task,agentId:ids.task,revision:1,kind:"research",state:"running",requestId:randomUUID(),
+      title:"任务 A",instruction:"检查本地样本",researchScope:"project",projectId:project.id});
+    const tool=(name:string,args:Parameters<typeof fauxToolCall>[1],id:string)=>fauxAssistantMessage(fauxToolCall(name,args,{id}),{stopReason:"toolUse"});
+    const query={action:"list_sessions",project:project.id};
+    faux.setResponses([
+      tool("project_session_read",query,"baseline"),
+      tool("wait_for_task_reports",{taskIds:[ids.task],when:"results",instruction:"文件结束后，再查 B 的会话列表并比较。",
+        evidenceRequired:"reports",recheckRef:"baseline"},"wait"),
+      fauxAssistantMessage("我会在文件检查结束后再核对列表。"),
+      async()=>{otherStarted.release();await releaseOther.ready;return fauxAssistantMessage("B 的另一条答复。");},
+      context=>{
+        expect(getCurrentTools(context.messages).map(t=>t.name)).toContain("project_session_read");
+        expect(JSON.stringify(context.messages)).toContain("B 的另一条答复。");
+        const eventBody=context.messages.flatMap(message=>message.role === "user" && Array.isArray(message.content) ? message.content : [])
+          .find(block=>block.type === "text" && block.text.includes("userRequest"));
+        expect(eventBody).toMatchObject({type:"text",text:expect.stringContaining('"total":27')});
+        expect(eventBody).toMatchObject({type:"text",text:expect.stringContaining('"projectId":"project-b"')});
+        expect(getSystemMessageText(getCurrentSystemMessage(context.messages)!)).not.toContain("taskProjects");
+        expect(JSON.stringify(context.messages)).toContain("检查结束后再看 B 的列表。");
+        return tool("finish_task_report",{outcome:"delivered",text:"缺少事后回执的误报"},"premature");
+      },
+      context=>{
+        const last=context.messages.at(-1);
+        expect(last).toMatchObject({role:"toolResult",isError:true});
+        return tool("project_session_read",query,"after-worker");
+      },
+      context=>{
+        expect(JSON.stringify(context.messages.at(-1)?.content)).toContain("28");
+        return tool("finish_task_report",{outcome:"delivered",text:"文件已读回。B 的会话列表从 27 条变成 28 条。"},"deliver");
+      },
+    ]);
+    await ipc("send",{text:"检查结束后再看 B 的列表。",requestId:ids.user});
+    await vi.waitFor(async()=>{
+      const view=await ipc("view") as MintBotView;
+      expect({lines:view.messages.map(m=>m.issue ?? m.text),reads:reads,calls:faux.state.callCount}).toMatchObject({
+        lines:expect.arrayContaining(["我会在文件检查结束后再核对列表。"]),reads:1,calls:3,
+      });
+    },{timeout:3500});
+    await ipc("send",{text:"先聊 B 的另一个问题。"});
+    await vi.waitFor(()=>expect(faux.state.callCount).toBe(4));
+    await otherStarted.ready;
+    ledger.report(ids.task,1,"terminal","final","仅供主会话的执行端报告");
+    ledger.transition({runId:ids.task,state:"result",result:"仅供主会话的执行端报告"},1);
+    await ipc("refresh-tasks");
+    expect(ledger.notices()).toEqual([]);
+    expect(reads).toBe(1);
+    releaseOther.release();
+    await vi.waitFor(()=>expect(ledger.notices().map(n=>n.text)).toEqual(["文件已读回。B 的会话列表从 27 条变成 28 条。"]),{timeout:5000});
+    const view=await ipc("view") as MintBotView;
+    expect(view.messages.filter(m=>m.text.includes("28 条"))).toHaveLength(1);
+    expect(view.messages.map(m=>m.text)).not.toContain("仅供主会话的执行端报告");
+    expect(view.messages.map(m=>m.text)).not.toContain("缺少事后回执的误报");
+    expect(view.messages.filter(m=>m.role==="user")).toHaveLength(2);
+    const entries=SessionManager.open(path.join(directory,"conversation.jsonl"),directory).getBranch();
+    expect(entries.some(e=>e.type==="custom_message" && e.customType==="mintbot-task-event")).toBe(true);
+    expect(reads).toBe(2);
+    expect(faux.state.callCount).toBe(7);
+  }finally{
+    releaseOther.release();
+    await fixture.pause?.(true);fixture.handlers.clear();vi.unstubAllEnvs();rmSync(home,{recursive:true,force:true});
+  }
+},12000);
+
+it.each([true,false])("reopens a claimed MiBo review using its saved disposition, without replaying a draft (%s)",async committed=>{
+  const home=mkdtempSync(path.join(os.tmpdir(),"mibo-recover-review-"));
+  vi.stubEnv("EASYMINT_HOME",home);
+  vi.stubEnv("PI_CODING_AGENT_DIR",path.join(home,"agent"));
+  const directory=path.join(home,"mintbot"),file=path.join(directory,"conversation.jsonl");
+  mkdirSync(directory,{recursive:true});
+  const ledger=new MintBotHandoff(path.join(directory,"tasks.json"),()=>{});
+  const taskId=randomUUID();
+  ledger.record({id:taskId,runId:taskId,revision:1,kind:"research",state:"running",title:"资料核对",instruction:"找来源"});
+  ledger.transition({runId:taskId,state:"result",result:"执行端的正文"},1);
+  const claim=ledger.claimMainEvent();
+  expect(claim?.taskId).toBe(taskId);
+  try {
+    const manager=SessionManager.create(directory,directory);
+    manager.setSessionFile(file);
+    manager.appendMessage({role:"user",content:"先前的普通输入",timestamp:Date.now()});
+    manager.appendMessage(fauxAssistantMessage("先前的普通答复"));
+    expect(existsSync(file)).toBe(true);
+    beginMintBotEvent(manager,claim!.id);
+    const draft=mintBotTaskEventMessage(claim!);
+    manager.appendCustomMessageEntry(draft.customType,draft.content,draft.display,draft.details);
+    manager.appendMessage(fauxAssistantMessage("这句话只是未公开的草稿"));
+    if (committed) recordMintBotEventDisposition(manager,claim!.id,{outcome:"delivered",text:"由主会话核实并交付",projects:[]});
+
+    const {registerMintBot}=await import("./mintbot-service");
+    const store={getSettings:()=>({})} as unknown as Parameters<typeof registerMintBot>[0];
+    fixture.model=undefined;
+    registerMintBot(store,{} as Parameters<typeof registerMintBot>[1],{list:()=>[],get:()=>undefined} as unknown as Parameters<typeof registerMintBot>[2],
+      {} as Parameters<typeof registerMintBot>[3],"http://localhost:5173","/preload");
+    const owner=Object.assign(new EventEmitter(),{id:1,webContents:Object.assign(new EventEmitter(),{isDestroyed:()=>false})});
+    const frame={};
+    const ipc=(name:string,...args:unknown[])=>fixture.handlers.get("mintbot:"+name)!({sender:{id:2,owner,mainFrame:frame},senderFrame:frame},...args);
+    await ipc("open",undefined);
+    await vi.waitFor(()=>expect(ledger.details(taskId)[0]?.mainReview?.outcome).toBe(committed?"delivered":"interrupted"));
+    await vi.waitFor(()=>expect(ledger.notices().map(item=>item.text)).toEqual(committed?["由主会话核实并交付"]:[]));
+    const view=await ipc("view") as MintBotView;
+    expect(view.messages.map(item=>item.text)).not.toContain("这句话只是未公开的草稿");
+    expect(view.messages.filter(item=>item.text==="由主会话核实并交付")).toHaveLength(committed?1:0);
+    expect(ledger.unfinishedMainEvents()).toEqual([]);
+    expect(ledger.claimMainEvent()).toBeUndefined();
+  }finally{
+    await fixture.pause?.(true);fixture.pause=undefined;fixture.handlers.clear();vi.unstubAllEnvs();rmSync(home,{recursive:true,force:true});
   }
 });

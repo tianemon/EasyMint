@@ -15,6 +15,9 @@ export interface AcceptedInput {
   files: Attachment[];
 }
 
+type TaskAuthority = Pick<AcceptedInput,"id"|"text"|"source"> & {taskId:string; runId:string};
+type OriginalRequest = {text:string; source?:MintBotSource; receivedAt:number; origin:"chat"|"task"};
+
 type InputState = "queued" | "running" | "done" | "failed" | "interrupted" | "stopped";
 
 export interface HistoryBound {
@@ -55,6 +58,14 @@ export class MintBotInputs {
       CREATE TABLE IF NOT EXISTS reply_read_state (
         generation TEXT PRIMARY KEY, reply_count INTEGER NOT NULL
       );
+      CREATE TABLE IF NOT EXISTS session_creations (
+        generation TEXT NOT NULL, operation_id TEXT NOT NULL, owner TEXT NOT NULL, project_id TEXT NOT NULL,
+        binding TEXT NOT NULL, completed INTEGER NOT NULL DEFAULT 0, PRIMARY KEY(generation,operation_id)
+      );
+      CREATE TABLE IF NOT EXISTS task_authorities (
+        id TEXT PRIMARY KEY, generation TEXT NOT NULL, task_id TEXT NOT NULL, run_id TEXT NOT NULL,
+        text TEXT NOT NULL, source TEXT, timestamp INTEGER NOT NULL
+      );
       CREATE TABLE IF NOT EXISTS file_receipts (
         id TEXT PRIMARY KEY, owner TEXT NOT NULL, version INTEGER NOT NULL, path TEXT NOT NULL, digest TEXT NOT NULL,
         identity TEXT, UNIQUE(owner, version, path, digest)
@@ -66,6 +77,28 @@ export class MintBotInputs {
       db.exec("CREATE INDEX IF NOT EXISTS inputs_history_time ON inputs(generation,timestamp)");
       return action(db);
     } finally { db.close(); }
+  }
+
+  /** Bind the device action before creating a journal; the SDK ID is the stable operation ID. */
+  sessionCreation(requestId:string, operationId:string, projectId:string, binding:string):"pending" | "created" {
+    return this.use(db => {
+      db.prepare("INSERT OR IGNORE INTO session_creations(generation,operation_id,owner,project_id,binding) VALUES(?,?,?,?,?)")
+        .run(this.generation,operationId,requestId,projectId,binding);
+      const saved=db.prepare("SELECT owner,project_id,binding,completed FROM session_creations WHERE generation=? AND operation_id=?")
+        .get(this.generation,operationId)!;
+      if (saved.owner !== requestId || saved.project_id !== projectId || saved.binding !== binding) throw new Error("普通会话创建操作已绑定其他目标或内容。");
+      return saved.completed ? "created" : "pending";
+    });
+  }
+
+  confirmSessionCreation(operationId:string) {
+    this.use(db => db.prepare("UPDATE session_creations SET completed=1 WHERE generation=? AND operation_id=?").run(this.generation,operationId));
+  }
+
+  sessionCreationRefs(requestId:string):string[] {
+    if (!existsSync(this.file)) return [];
+    return this.use(db => db.prepare("SELECT project_id,operation_id,completed FROM session_creations WHERE generation=? AND owner=?")
+      .all(this.generation,requestId).map(row => (row.completed ? "已创建 " : "待核对 ") + row.project_id + "/" + row.operation_id));
   }
 
   saveFile(owner: string, version: number, file: string, action: string, body: string, write: () => {identity:string}, noEffect: (error:unknown) => boolean) {
@@ -132,16 +165,43 @@ export class MintBotInputs {
     return existsSync(this.file) && this.use(db => !!db.prepare("SELECT 1 FROM inputs WHERE id=? AND generation=? AND state!='cleared'").get(id,this.generation));
   }
 
+  /** A task-dialog command is a user input, but is outside the chat queue and timeline. */
+  rememberTaskRequest(request: TaskAuthority) {
+    return this.use(db => {
+      if (db.prepare("SELECT 1 FROM inputs WHERE id=?").get(request.id)) throw new Error("该请求标识已用于聊天。");
+      const source = JSON.stringify(request.source ?? null);
+      db.prepare("INSERT OR IGNORE INTO task_authorities(id,generation,task_id,run_id,text,source,timestamp) VALUES (?,?,?,?,?,?,?)")
+        .run(request.id,this.generation,request.taskId,request.runId,request.text,source,Date.now());
+      const row = db.prepare("SELECT * FROM task_authorities WHERE id=?").get(request.id);
+      if (row?.generation !== this.generation || row.task_id !== request.taskId || row.run_id !== request.runId ||
+          row.text !== request.text || row.source !== source) throw new Error("该请求标识已用于另一项任务操作。");
+    });
+  }
+
+  /** Look up an authenticated user instruction, never an Agent's report or task-event prose. */
+  originalRequest(id: string | undefined): OriginalRequest | undefined {
+    if (!id || !existsSync(this.file)) return;
+    return this.use(db => {
+      const chat = db.prepare("SELECT text,source,timestamp FROM inputs WHERE id=? AND generation=? AND state!='cleared'").get(id,this.generation);
+      const row = chat ?? db.prepare("SELECT text,source,timestamp FROM task_authorities WHERE id=? AND generation=?").get(id,this.generation);
+      if (row) return {text:String(row.text),source:JSON.parse(String(row.source ?? "null")) ?? undefined,
+        receivedAt:Number(row.timestamp),origin:chat ? "chat" : "task"};
+    });
+  }
+
   pending() {
     const {accepted,finished}=this.frontier();
     return accepted>finished;
   }
 
   accept(input: AcceptedInput): void {
-    this.use(db => db.prepare(
-      "INSERT INTO inputs (id, text, source, files, names, timestamp, generation, cutoff, reply_to_notice, state) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'queued')"
-    ).run(input.id, input.text, JSON.stringify(input.source ?? null), JSON.stringify(input.files),
-      input.files.map(f => f.name).join("、") || null, Date.now(), this.generation, input.cutoff ?? null,input.replyToNotice ?? null));
+    this.use(db => {
+      if (db.prepare("SELECT 1 FROM task_authorities WHERE id=?").get(input.id)) throw new Error("该请求标识已用于任务操作。");
+      db.prepare(
+        "INSERT INTO inputs (id, text, source, files, names, timestamp, generation, cutoff, reply_to_notice, state) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'queued')"
+      ).run(input.id, input.text, JSON.stringify(input.source ?? null), JSON.stringify(input.files),
+        input.files.map(f => f.name).join("、") || null, Date.now(), this.generation, input.cutoff ?? null,input.replyToNotice ?? null);
+    });
   }
 
   claimNext(): (AcceptedInput & { receivedAt: number }) | undefined {
@@ -179,8 +239,10 @@ export class MintBotInputs {
     if (!existsSync(this.file)) return;
     this.use(db => {
       db.exec("PRAGMA secure_delete=ON");
+      db.prepare("DELETE FROM task_authorities WHERE generation=?").run(this.generation);
       db.prepare("UPDATE inputs SET text='',files=NULL,names=NULL,source=NULL,issue=NULL,state='cleared' WHERE generation=?").run(this.generation);
       db.prepare("DELETE FROM reply_read_state WHERE generation=?").run(this.generation);
+      db.prepare("DELETE FROM session_creations WHERE generation=?").run(this.generation);
     });
   }
 

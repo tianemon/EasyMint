@@ -74,6 +74,21 @@ function dayRange(value?: string, now = new Date()): [number, number] | undefine
   return [+start, +end];
 }
 
+/** Record the semantic selection of a successful query for a later check against the same target. */
+export function projectSessionReadCondition(raw: unknown, requestedAt?: Date) {
+  const args = argsSchema.parse(raw);
+  if (args.action === "list_projects") return {criteria:JSON.stringify([args.query ?? ""])};
+  if (args.action === "search_turns") return {
+    criteria:JSON.stringify([args.query?.toLowerCase() ?? "",dayRange(args.day,requestedAt) ?? null]),
+    evidence:args.evidence, sessionId:args.sessionId,
+  };
+  if (args.action === "read_turns") return {
+    criteria:JSON.stringify([args.turnRef ?? null,args.turnRef ? null : (args.turns ?? "last:1").trim().toLowerCase()]),
+    evidence:args.evidence, sessionId:args.sessionId,
+  };
+  return {};
+}
+
 export function selectedRange(spec: string, count: number): [number, number] {
   const m =
     /^(?:(?:last:|-)(\d+)|from:(\d+)|around:(\d+)(?:\s*(?:±|\+\/?-|\+)(\d+))?|(\d+)(?:\s*[-~]\s*(\d+))?)$/i.exec(
@@ -218,6 +233,13 @@ async function readJournalEntries(project: Pick<Project,"path">, journal: Journa
   } finally {
     await handle.close();
   }
+}
+
+/** An action may only address a unique, regular journal whose stored cwd matches this registered project. */
+export async function findProjectSessionJournal(sessionId:string, projectPath:string, home=emHome()) {
+  const matches = (await catalog({path:projectPath},home)).filter(journal => journal.id === sessionId);
+  if (matches.length > 1) throw new Error("此项目存在重复的会话标识。");
+  return matches[0];
 }
 
 /** Read the actual turn markers without acquiring a writer or migrating an ordinary EM journal. */

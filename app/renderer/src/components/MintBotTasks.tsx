@@ -87,6 +87,9 @@ export function MintBotTasks({ onClose }: { onClose: () => void }) {
             {run.inbox?.map(item => <p key={item.version}>{uiText("ui.MintBot.receipt." + item.status)} · {item.text}</p>)}
             {run.reports?.filter(report => report.version !== run.scopeVersion || report.text !== run.result || (report.kind !== "final" && report.kind !== "incomplete")).map((report, index) =>
               <p key={index}>{uiText("ui.MintBot.report." + report.kind)} · {report.version ? uiText("ui.MintBot.scopeVersion", { n: report.version }) : uiText("ui.MintBot.unknownBasis")} · {report.text}{report.decision && <> · {uiText("ui.MintBot.decision." + report.decision.state)}</>}</p>)}
+            {run.mainReview && <p>{uiText("ui.MintBot.review." + run.mainReview.outcome)}
+              {run.mainReview.text && run.mainReview.text !== run.result && run.mainReview.text !== run.error && <> · {appText(run.mainReview.text)}</>}
+            </p>}
             {run.error && <p>{appText(run.error)}</p>}
             {run.result && <div className={MARKDOWN_PROSE_CLASS} dangerouslySetInnerHTML={{ __html: renderMarkdownToHtml(run.result) }} />}
           </details>)}

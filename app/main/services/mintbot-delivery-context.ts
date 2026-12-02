@@ -8,6 +8,7 @@ import {messageText} from "./mintbot-tasks";
 import {indexDeliveryEvidence,sourceRef,type TaskSourceRef} from "./mintbot-evidence";
 
 import {taskWords} from "./mintbot-agent-pool";
+import {eventOwner, publishedReply, publishedReplyReference} from "./mintbot-event-journal";
 
 const batchType = "mintbot-reports";
 const prefix = "此前已向用户发布的任务结果（历史资料，操作授权以本轮用户原话为准）。截断或省略的部分可用 read_bot_history 回查。\n";
@@ -16,7 +17,8 @@ type Projects = (string|null)[];
 type NoticeRef = {id:string;sequence:number};
 type TaskReadScope = {generation:string;refs:TaskSourceRef[];projects:Projects;empty?:true;notice?:NoticeRef;local?:true};
 const localReadTools=new Set(["read_bot_history","project_session_read","project_memory_read","local_environment","memory","write_memory"]);
-type BatchItem = {sequence:number;noticeId?:unknown;sources?:unknown};
+type BatchItem = {sequence:number;text:string;noticeId?:unknown;sources?:unknown;truncated?:boolean};
+const excerptBytes = 2400;
 type ItemScope = {sequence:number;projects:Projects};
 interface Batch {
   generation: string;
@@ -42,10 +44,18 @@ function batchItems(content:unknown) {
   if(typeof content!=="string" || !content.startsWith(prefix))return;
   try {
     const {items} = JSON.parse(content.slice(prefix.length));
-    if(!Array.isArray(items) || !items.every(item=>item && sequenceNumber(item.sequence)) ||
+    if(!Array.isArray(items) || !items.every(item=>item && sequenceNumber(item.sequence) && typeof item.text === "string") ||
       new Set(items.map(item=>item.sequence)).size!==items.length)return;
     return items as BatchItem[];
   } catch {return;}
+}
+
+function clipReport(text: string, bytes = excerptBytes) {
+  return Buffer.from(text).subarray(0, bytes).toString("utf8").replace(/�$/u, "");
+}
+
+function projectsForNotice(evidence: ReturnType<typeof indexDeliveryEvidence>, notice: MintBotNotice) {
+  return [...new Set([...evidence.projects(notice.sources,notice.unscopedSynthesis), ...(notice.projects ?? [])])];
 }
 
 function withinBatch(items:BatchItem[],batch:Batch) {
@@ -73,7 +83,8 @@ export function taskReadScope(generation:string,rows:readonly MintBotTaskRun[],s
   if(sources===undefined && !notice)return {generation,refs:[],projects:[],empty:true};
   const raw=notice ? notice.sources : sources;
   const refs=Array.isArray(raw) ? raw.map(sourceRef).filter((ref):ref is TaskSourceRef=>!!ref) : [];
-  return {generation,refs,projects:indexDeliveryEvidence(rows).projects(raw,notice?.unscopedSynthesis),notice:noticeRef(notice)};
+  const evidence = indexDeliveryEvidence(rows);
+  return {generation,refs,projects:notice ? projectsForNotice(evidence,notice) : evidence.projects(raw),notice:noticeRef(notice)};
 }
 
 /** Local reads have a known project or an unknown local source, rather than task-run references. */
@@ -107,54 +118,76 @@ export function selectReport(ledger: MintBotHandoff, rows: readonly MintBotTaskR
   }
   const candidates=[...matches.values()];
   if (candidates.length > 1) return {sequence:null,choices:candidates.slice(0,4).map(item=>item.choice)};
-  return {sequence:candidates[0]?.sequence ?? notices[0]?.sequence ?? null};
+  return {sequence:candidates[0]?.sequence ?? null};
 }
 
-/** A delayed client may have seen only a prefix of a batch that a previous input saw in full. */
-export function limitDeliveryProjection(messages:ContextMessage[],generation:string,cutoff:number,sequence?:number|null):ContextMessage[] {
-  return messages.flatMap((message): ContextMessage[] => {
-    if (message.role==="toolResult" || message.role==="custom" && message.customType==="easymint_memory") {
-      if (message.details && typeof message.details==="object" && "mintbotTaskRead" in message.details) {
-        const details={...message.details};
+/** A queued input can only see the published report selected at its cutoff. */
+export function limitDeliveryProjection(messages: ContextMessage[], generation: string, cutoff: number, sequence: number | null,
+    published?: ReadonlyMap<string,MintBotNotice>): ContextMessage[] {
+  // A promoted historical publication may have both a legacy batch and a real main-session receipt.
+  let included = !!published && sequence !== null && messages.some(message => message.role === "custom" &&
+    publishedReply(message,generation,published)?.sequence === sequence);
+  // Prefer the newest capture if an older branch captured the same notice too.
+  return [...messages].reverse().flatMap((message): ContextMessage[] => {
+    if (message.role === "toolResult" || message.role === "custom" && message.customType === "easymint_memory") {
+      if (message.details && typeof message.details === "object" && "mintbotTaskRead" in message.details) {
+        const details = { ...message.details };
         delete details.mintbotTaskRead;
-        return [{...message,details} as ContextMessage];
+        return [{ ...message, details } as ContextMessage];
       }
     }
-    if (message.role!=="custom" || message.customType!==batchType) return [message];
-    const batch=batchDetails(message.details);
-    if (!batch || batch.generation!==generation || batch.first>cutoff) return [];
-    const valid=batchItems(message.content);
-    if(!valid || !withinBatch(valid,batch))return [];
-    if (sequence === undefined && batch.through<=cutoff) return [message];
-    const items=valid.filter(item=>item.sequence<=cutoff && (sequence===undefined || item.sequence===sequence));
-    if (!items.length) return [];
-    const retained=new Set(items.map(item=>item.sequence));
-    const known=new Map(batch.itemScopes?.map(item=>[item.sequence,item.projects]));
-    const itemScopes=[...retained].map(sequence=>({sequence,projects:known.get(sequence) ?? [null]}));
-    return [{...message,details:{...batch,through:cutoff,itemScopes,privateProjects:[...new Set(itemScopes.flatMap(item=>item.projects))]},
-      content:prefix+JSON.stringify({first:batch.first,through:cutoff,items})}];
-  });
+    if (message.role !== "custom" || message.customType !== batchType) return [message];
+    if (included || sequence === null || sequence > cutoff) return [];
+    const batch = batchDetails(message.details);
+    const items = batchItems(message.content);
+    if (!batch || batch.generation !== generation || !items || !withinBatch(items, batch)) return [];
+    const item = items.find(item => item.sequence === sequence);
+    if (!item) return [];
+    included = true;
+    const projects = batch.itemScopes?.find(scope => scope.sequence === sequence)?.projects ?? [null];
+    const details: Batch = { generation, first: sequence, through: sequence, itemScopes: [{ sequence, projects }], privateProjects: projects };
+    const text = clipReport(item.text);
+    const excerpt = text === item.text ? item : { ...item, text, truncated: true };
+    return [{ ...message, details, content: prefix + JSON.stringify({ items: [excerpt] }) }];
+  }).reverse();
 }
 
-export async function deliveredContext(session:AgentSession,ledger:MintBotHandoff,inputs:MintBotInputs,
-    generation:string,cutoff:number,user:string,signal:AbortSignal,sequence?:number|null) {
-  const privateProjects=new Set<string|null>();
-  const evidence=indexDeliveryEvidence(ledger.all());
-  const notices=ledger.notices();
-  const noticeKey=({id,sequence}:NoticeRef)=>JSON.stringify([id,sequence]);
-  const published=new Map(notices.map(notice=>[noticeKey(notice),notice]));
-  const ranges:Array<{first:number;through:number}>=[],seenEntries=new Set<string>();
-  let through=0,unproven=false,unbounded=false;
-  for (const entry of session.sessionManager.getBranch()) {
+export async function deliveredContext(session: AgentSession, ledger: MintBotHandoff, inputs: MintBotInputs,
+    generation: string, cutoff: number, sequence: number | null, signal: AbortSignal) {
+  const privateProjects = new Set<string | null>();
+  const evidence = indexDeliveryEvidence(ledger.all());
+  const notices = ledger.notices();
+  const noticeKey = ({ id, sequence }: NoticeRef) => JSON.stringify([id, sequence]);
+  const published = new Map(notices.map(notice => [noticeKey(notice), notice]));
+  const byId = new Map(notices.map(notice => [notice.id, notice]));
+  let active: string | undefined;
+  const seenEntries = new Map<string, number>();
+  let through = 0, unproven = false, unbounded = false;
+  let captureIndex = -1, firstKeptIndex = 0;
+  for (const [index, entry] of session.sessionManager.getBranch().entries()) {
+    active = eventOwner(entry, active);
     if(entry.type==="compaction"){
       if(unbounded)throw new Error("旧摘要范围无法核对，当前对话无法安全使用该摘要。");
       if(through>cutoff)throw new Error("当前窗口的历史已更新，摘要范围超出本轮可见历史，请刷新后重新发送。");
-      if(unproven || !seenEntries.has(entry.firstKeptEntryId))privateProjects.add(null);
+      firstKeptIndex = seenEntries.get(entry.firstKeptEntryId) ?? index + 1;
+      if (unproven || !seenEntries.has(entry.firstKeptEntryId)) privateProjects.add(null);
     }
-    seenEntries.add(entry.id);
+    seenEntries.set(entry.id, index);
+    if (active) continue;
     if(entry.type==="message" && entry.message.role==="user"){
       const content=entry.message.content;
       if(attachmentHistory(messageText(content)).attachments || typeof content!=="string" && content.some(block=>block.type==="image"))privateProjects.add(null);
+    }
+    if (entry.type === "custom_message") {
+      const notice = publishedReply(entry, generation, byId);
+      if (notice) {
+        through = Math.max(through, notice.sequence);
+        if (notice.sequence <= cutoff && notice.sequence === sequence) {
+          captureIndex = index;
+          for (const project of projectsForNotice(evidence,notice)) privateProjects.add(project);
+        }
+        continue;
+      }
     }
     const toolResult=entry.type==="message" && entry.message.role==="toolResult" ? entry.message : undefined;
     const memoryReference=entry.type==="custom_message" && entry.customType==="easymint_memory";
@@ -164,7 +197,7 @@ export async function deliveredContext(session:AgentSession,ledger:MintBotHandof
       if(!read){privateProjects.add(null);continue;}
       if(read.empty)continue;
       const origin=read.notice ? published.get(noticeKey(read.notice)) : undefined;
-      for(const project of [...read.projects,...(local?[]:evidence.projects(read.refs,!!read.notice && (!origin || origin.unscopedSynthesis===true)))])privateProjects.add(project);
+      for(const project of [...read.projects,...(local?[]:evidence.projects(read.refs,!!read.notice && (!origin || origin.unscopedSynthesis===true))),...(origin?.projects ?? [])])privateProjects.add(project);
       continue;
     }
     if (entry.type!=="custom_message" || entry.customType!==batchType) continue;
@@ -178,56 +211,48 @@ export async function deliveredContext(session:AgentSession,ledger:MintBotHandof
       continue;
     }
     through=Math.max(through,batch.through);
-    ranges.push(batch);
-    if(batch.first>cutoff)continue;
-    const captured=new Map(batch.itemScopes?.map(item=>[item.sequence,item.projects]));
-    for(const item of items)if(item.sequence<=cutoff){
-      const saved=captured.get(item.sequence);
-      const source=typeof item.noticeId==="string" ? published.get(noticeKey({id:item.noticeId,sequence:item.sequence})) : undefined;
-      const untracked=source?.unscopedSynthesis===true || (!source && saved===undefined);
-      for(const project of [...(saved ?? []),...evidence.projects(item.sources,untracked)])privateProjects.add(project);
+    const item = items.find(item => item.sequence === sequence);
+    if (!item || item.sequence > cutoff) continue;
+    captureIndex = index;
+    const saved = batch.itemScopes?.find(scope => scope.sequence === item.sequence)?.projects;
+    const source = typeof item.noticeId === "string" ? published.get(noticeKey({ id: item.noticeId, sequence: item.sequence })) : undefined;
+    for (const project of [...(saved ?? []), ...(source?.projects ?? []), ...evidence.projects(item.sources, source?.unscopedSynthesis === true || !source && !saved)]) {
+      privateProjects.add(project);
     }
   }
-  ranges.sort((a,b)=>a.first-b.first);
-  let range=0;
-  const backlog=notices.filter(notice=>{
-    if(notice.sequence>cutoff)return false;
-    while(range<ranges.length && ranges[range]!.through<notice.sequence)range++;
-    return range===ranges.length || ranges[range]!.first>notice.sequence;
-  });
-  if (!backlog.length) return privateProjects;
-  const ranked=backlog.map(notice=>{
-    const topic=evidence.topic(notice.sources);
-    return {notice,topic,mentioned:sequence === undefined ? !!topic && user.includes(topic) : notice.sequence===sequence};
-  }).sort((a,b)=>Number(b.mentioned)-Number(a.mentioned) || b.notice.sequence-a.notice.sequence);
-  const maxBytes=Math.max(64,Math.min(16000,Math.floor((session.model?.contextWindow || 32000)*0.16)));
-  let left=maxBytes;
-  const items=[];
-  const itemScopes:ItemScope[]=[];
-  for(const {notice,topic} of ranked){
-    if(left<192)break;
-    const files=notice.withFiles?notice.sources.flatMap(ref=>inputs.deliveredFiles(ref.runId,ref.version)):[];
-    const item={sequence:notice.sequence,noticeId:notice.id,ref:generation+":delivery/"+notice.id,topic,
-      sources:notice.sources,files:files.slice(0,8),fileCount:files.length,length:notice.text.length,truncated:false,text:""};
-    let space=left-Buffer.byteLength(JSON.stringify(item))-1;
-    if(space<=0 && item.files.length){item.files=[];space=left-Buffer.byteLength(JSON.stringify(item))-1;}
-    if(space<=0)continue;
-    item.text=Buffer.from(notice.text).subarray(0,Math.min(8000,space)).toString("utf8").replace(/�$/u,"");
-    item.truncated=item.text.length<notice.text.length;
-    // JSON escaping can expand dense code or quoted evidence; account for the actual serialized form.
-    while(item.text.length && Buffer.byteLength(JSON.stringify(item))>left){
-      item.text=item.text.slice(0,Math.floor(item.text.length*.75));item.truncated=true;
-    }
-    if (!item.text.length)continue;
-    left-=Buffer.byteLength(JSON.stringify(item))+1;
-    items.push(item);
-    itemScopes.push({sequence:notice.sequence,projects:evidence.projects(notice.sources,notice.unscopedSynthesis)});
+  if (sequence === null || sequence > cutoff || captureIndex >= firstKeptIndex) return privateProjects;
+  const notice = notices.find(notice => notice.sequence === sequence);
+  if (!notice) return privateProjects;
+  const projects = projectsForNotice(evidence,notice);
+  for (const project of projects) privateProjects.add(project);
+  if (notice.mainEventId || notice.adoptedBy) {
+    signal.throwIfAborted();
+    // An explicit reply can recover a reference outside the retained Pi tail. The ledger supplies the body.
+    await session.sendCustomMessage(publishedReplyReference(generation, notice), {triggerTurn:false});
+    return privateProjects;
   }
+  const files = notice.withFiles ? ledger.fileRefs(notice.sources).flatMap(ref => inputs.deliveredFiles(ref.owner, ref.version)) : [];
+  const item = {
+    sequence, noticeId: notice.id, ref: generation + ":delivery/" + notice.id,
+    topic: evidence.topic(notice.sources), sources: notice.sources,
+    files: files.slice(0, 4), fileCount: files.length, length: notice.text.length, truncated: false, text: "",
+  };
+  const maxBytes = Math.min(4800, Math.floor((session.model?.contextWindow || 32000) * 0.16));
+  if (Buffer.byteLength(JSON.stringify(item)) > maxBytes / 2) item.files = [];
+  const space = maxBytes - Buffer.byteLength(JSON.stringify(item));
+  if (space <= 0) return privateProjects;
+  item.text = clipReport(notice.text, Math.min(excerptBytes, space));
+  while (item.text && Buffer.byteLength(JSON.stringify(item)) > maxBytes) {
+    item.text = item.text.slice(0, Math.floor(item.text.length * .75));
+  }
+  if (!item.text) return privateProjects;
+  item.truncated = item.text.length < notice.text.length;
   signal.throwIfAborted();
-  const details:Batch={generation,first:backlog[0].sequence,through:cutoff,itemScopes,privateProjects:[...new Set(itemScopes.flatMap(item=>item.projects))]};
-  await session.sendCustomMessage({customType:batchType,display:false,details,
-    content:prefix+JSON.stringify({first:details.first,through:cutoff,total:backlog.length,
-      items:items.sort((a,b)=>a.sequence-b.sequence)})},{triggerTurn:false});
-  for(const id of details.privateProjects)privateProjects.add(id);
+  const details: Batch = {
+    generation, first: sequence, through: sequence, privateProjects: projects,
+    itemScopes: [{ sequence, projects }],
+  };
+  await session.sendCustomMessage({ customType: batchType, display: false, details,
+    content: prefix + JSON.stringify({ items: [item] }) }, { triggerTurn: false });
   return privateProjects;
 }

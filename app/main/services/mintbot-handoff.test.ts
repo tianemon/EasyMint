@@ -1,9 +1,10 @@
+import { adoptPendingReports } from "./__fixtures__/mintbot-main-event";
 import { randomUUID } from "node:crypto";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, expect, it } from "vitest";
-import { MintBotHandoff, authorizedContinuation, authorizedResearchControl, authorizedWait, projectExpectedExit, projectNeedsCommand, requiresPassingTests, requiresTestRuns } from "./mintbot-handoff";
+import { MintBotHandoff, authorizedResearchControl, requiresPassingTests, requiresTestRuns } from "./mintbot-handoff";
 import type { MintBotCommandReceipt, MintBotTaskRun } from "../../shared/mintbot";
 
 let dir: string, store: MintBotHandoff;
@@ -38,6 +39,28 @@ it("closes intake atomically, archives a late v1 report and schedules required u
   expect(reopen().claimContinuation()).toBeUndefined();
 });
 
+it("delivers the same requirements when a reference note misses the last provider request", () => {
+  const run = research();
+  const attached = store.waitFor([run.id], "results", "结论出来后汇总", undefined, "wait");
+  store.report(run.id, 1, "report-file:artifact", "operation", "/fixture/report.md");
+  store.append(run.id, 1, "reference", "旧日志仅供参考", "note", false);
+  store.report(run.id, 1, "terminal", "final", "Verification from the original request");
+  reopen().transition({ runId: run.id, state: "result", result: "Verification from the original request" }, 1);
+  expect(reopen().details(run.id)[0]).toMatchObject({ state: "result", scopeVersion: 2,
+    inbox: [{ status: "unused", version: 2 }] });
+  const grouped = reopen().claimMainEvent()!;
+  expect(grouped.taskId).toBe(attached.id);
+  reopen().settleMainEvent(grouped.id,{outcome:"delivered",text:"私有核对"});
+  expect(adoptPendingReports(reopen())).toBe(1);
+  const [notice] = reopen().notices();
+  expect(notice.sources).toEqual([{ id: run.id, runId: run.id, version: 1 }]);
+  expect(notice.withFiles).toBe(true);
+  expect(reopen().fileRefs([{ runId: run.id, version: 2 }])).toEqual([
+    { owner: run.id, version: 2 }, { owner: run.id, version: 1 },
+  ]);
+  expect(reopen().publishPending()).toBe(0);
+});
+
 it("only acknowledges entries carried by that request and keeps ambiguous recovery separate", () => {
   const run = research();
   store.append(run.id, 1, "note", "sample B", "note", false);
@@ -52,43 +75,34 @@ it("only acknowledges entries carried by that request and keeps ambiguous recove
   expect(reopen().claimContinuation()).toBeUndefined();
 });
 
-it("claims a parent comparison once across restarts; plain reports do not wake it", () => {
+it("claims a ready comparison once and requires an explicit disposition from its main turn", () => {
   const a = research(), b = research();
-  store.transition({ ...a, state: "result", result: "A" });
-  expect(store.claim()).toBeUndefined();
-  const wait = store.waitFor([a.id,b.id],"results","两份到齐后比较",undefined,"request");
-  expect(store.claim()).toBeUndefined();
-  store.transition({ ...b, state: "result", result: "B" });
-  const job = reopen().claim()!;
-  expect(job.run.id).toBe(wait.id); expect(job.evidence).toHaveLength(2);
-  expect(reopen().claim()).toBeUndefined();
-  store.finishParent(job.run.id,"Comparison");
-  store.finishParent(job.run.id,"duplicate");
+  const wait = store.waitFor([a.id,b.id],"results","两份到齐后比较",undefined,"request",true);
+  store.transition({...a,state:"result",result:"A"});
+  expect(store.claimMainEvent()).toBeUndefined();
+  store.transition({...b,state:"result",result:"B"});
+  const job = reopen().claimMainEvent()!;
+  expect(job).toMatchObject({taskId:wait.id,kind:"wait-results",requestId:"request"});
+  expect(job.evidence).toHaveLength(2);
+  expect(reopen().claimMainEvent()).toBeUndefined();
+  expect(reopen().unfinishedMainEvents().map(event=>event.id)).toEqual([job.id]);
+  expect(reopen().publishPending()).toBe(0);
+  expect(store.settleMainEvent(job.id,{outcome:"delivered",text:"Comparison"})).toBe(true);
+  expect(store.settleMainEvent(job.id,{outcome:"delivered",text:"different"})).toBe(false);
   expect(store.details(wait.id)[0].result).toBe("Comparison");
-  expect(store.notices()).toEqual([]);
+  expect(store.publishPending()).toBe(1);
+  expect(store.notices()).toMatchObject([{mainEventId:job.id,text:"Comparison"}]);
 });
 
 it("suppresses a pending or in-flight decision notification after the child stops", () => {
   const a = research();
   store.waitFor([a.id], "decision", "需要决定时问我","问我","request");
   store.report(a.id,1,"d1","decision","Pick A or B");
-  const job = store.claim()!;
+  const job = store.claimMainEvent()!;
   store.transition({ ...a, state: "stopped" });
-  store.finishParent(job.run.id,"Pick a format");
+  expect(store.settleMainEvent(job.id,{outcome:"needs_user",text:"Pick a format"})).toBe(false);
   expect(store.notices()).toEqual([]);
-  expect(store.details(job.run.id)[0].state).toBe("attention");
-});
-
-it("does not turn quoted fragments or negative instructions into wake or retry authorization", () => {
-  expect(authorizedWait("查一下天气","天气","results")).toBe(false);
-  expect(authorizedWait("两份结果到齐后比较，不要主动通知我","两份结果到齐后比较","results","主动通知我")).toBe(false);
-  expect(authorizedWait("如果需要我决定就问我","如果需要我决定就问我","decision","问我")).toBe(true);
-  for (const veto of ["不需要主动通知我", "无须告诉我", "不想收到提醒"]) {
-    expect(authorizedWait("两份结果到齐后比较，" + veto,"两份结果到齐后比较","results","通知我")).toBe(false);
-  }
-  expect(authorizedContinuation("本轮必须验证样例，但不需要为了它重新开始","必须验证样例")).toBe(false);
-  expect(authorizedContinuation("务必不要重新开始","务必")).toBe(false);
-  expect(authorizedContinuation("最后必须验证样例 B","必须验证样例 B")).toBe(true);
+  expect(store.details(job.taskId)[0].state).toBe("attention");
 });
 
 it("archives a reply when its own provider request omitted the prepared version marker", async () => {
@@ -115,9 +129,9 @@ it("checks every decision included in a parent question before publishing it", (
   const a = research(), b = research();
   store.waitFor([a.id,b.id],"decision","遇到决策问我","问我","request");
   store.report(a.id,1,"a","decision","A?"); store.report(b.id,1,"b","decision","B?");
-  const job = store.claim()!;
+  const job = store.claimMainEvent()!;
   store.transition({ ...b, state: "stopped" });
-  store.finishParent(job.run.id,"A and B?");
+  expect(store.settleMainEvent(job.id,{outcome:"needs_user",text:"A and B?"})).toBe(false);
   expect(store.notices()).toEqual([]);
 });
 
@@ -162,7 +176,7 @@ it("keeps intake open through intermediate stop messages and certifies only the 
   expect(() => store.append(run.id, 1, "late", "late", "note", false)).toThrow("关闭");
   expect(store.publishPending()).toBe(0);
   reopen().transition({ ...run, state: "result", result: final.text }, final.version);
-  expect(reopen().publishPending()).toBe(1);
+  expect(adoptPendingReports(reopen())).toBe(1);
   expect(reopen().notices().map(n => n.text)).toEqual(["last"]);
 });
 
@@ -172,7 +186,7 @@ it("persists pending reports in arrival order, preserves full text and suppresse
   store.report(b.id, 1, "b", "finding", "first");
   store.report(a.id, 1, "a", "finding", body);
   expect(reopen().notices()).toEqual([]);
-  expect(reopen().publishPending()).toBe(2);
+  expect(adoptPendingReports(reopen())).toBe(2);
   store.report(a.id, 1, "a", "finding", body);
   store.report(b.id, 1, "outdated", "decision", "Old question?");
   store.append(b.id, 1, "revision", "New scope", "scope", false);
@@ -182,37 +196,38 @@ it("persists pending reports in arrival order, preserves full text and suppresse
   expect(reopen().notices({taskIds: new Set([a.id]), limit: 1})[0].sources).toEqual([{ id: a.id, runId: a.id, version: 1 }]);
 });
 
-it("only a complete foreground answer for the same run and scope can cover its delivery", () => {
-  const a = research(), b = research();
-  store.report(a.id, 1, "a", "finding", "exact full content");
-  store.report(b.id, 1, "b", "finding", "exact full content");
-  expect(store.publishPending({ refs: [{runId:a.id, version:1}, {runId:b.id, version:2}], answer:"Here: exact full content" })).toBe(1);
-  expect(store.notices()[0].refs).toEqual([b.id]);
-  store.transition({...a,state:"result",result:"exact full content"},1);
+it("requires explicit foreground adoption by run and version even when two reports have identical text", () => {
+  const a=research(), b=research();
+  for (const run of [a,b]) store.transition({...run,state:"result",result:"exact full content"},1);
   expect(store.publishPending()).toBe(0);
+  expect(store.presentFinal(a.runId,2,"user")).toBe(false);
+  expect(store.presentFinal(b.runId,1,"user")).toBe(true);
+  expect(store.publishPending()).toBe(1);
+  expect(store.notices()).toMatchObject([{refs:[b.id],adoptedBy:"user"}]);
+  expect(store.claimMainEvent()?.runId).toBe(a.runId);
 });
 
-it("holds explicit aggregate results until ready and releases valid results if the comparison fails", () => {
-  const a = research(), b = research();
-  const job = store.waitFor([a.id,b.id], "results", "比较两份", undefined, "user-request", true);
+it("keeps an interrupted group and its worker evidence for reconciliation without automatic replay", () => {
+  const a=research(), b=research();
+  const group=store.waitFor([a.id,b.id],"results","比较两份",undefined,"req",true);
   store.transition({...a,state:"result",result:"A"});
-  expect(store.publishPending()).toBe(0);
+  expect(store.claimMainEvent()).toBeUndefined();
   store.transition({...b,state:"result",result:"B"});
-  const claim = store.claim()!;
-  expect(claim.sources.map(s => s.instruction)).toEqual(["Study A","Study A"]);
-  store.transition({...claim.run,state:"failed",error:"Unable to compare"});
-  expect(store.publishPending()).toBe(3);
-  expect(store.notices().map(n=>n.text)).toEqual(["A","B",expect.stringContaining("没能完成")]);
+  const job=store.claimMainEvent()!;
+  expect(job.sources.map(ref=>ref.id)).toEqual([a.id,b.id]);
+  reopen().interruptMainEvent(job.id,"处理曾启动，没有已登记的主会话处置");
+  expect(reopen().claimMainEvent()).toBeUndefined();
   expect(reopen().publishPending()).toBe(0);
-  expect(store.details(job.id)[0].state).toBe("failed");
+  expect(reopen().details(group.id)[0]).toMatchObject({state:"attention",mainReview:{outcome:"interrupted"}});
+  expect(reopen().details(a.id)[0].result).toBe("A");
 });
 
 it("publishes a ready comparison once and checks its dependencies again before showing it", () => {
   const a = research(), b = research();
   store.waitFor([a.id,b.id],"results","比较",undefined,"req",true);
   store.transition({...a,state:"result",result:"A"}); store.transition({...b,state:"result",result:"B"});
-  const claim = store.claim()!;
-  store.finishParent(claim.run.runId, "A differs from B");
+  const claim = store.claimMainEvent()!;
+  store.settleMainEvent(claim.id,{outcome:"delivered",text:"A differs from B",projects:[]});
   expect(store.notices()).toEqual([]);
   expect(store.publishPending()).toBe(1);
   expect(store.notices().map(n=>n.text)).toEqual(["A differs from B"]);
@@ -231,20 +246,20 @@ it("publishes an actionable failure, skips historical deliveries, and keeps old 
   const b=research();
   expect(store.needsSettlement(b.id)).toBe(true);
   store.transition({...b,state:"failed",error:"source is unavailable"});
-  expect(store.publishPending()).toBe(1);
+  expect(adoptPendingReports(store)).toBe(1);
   expect(store.notices().map(n=>n.text)).toEqual(["Old notice", "Investigation：source is unavailable"]);
   expect(reopen().notices()[0].unscopedSynthesis).toBe(true);
 });
 
-it("keeps raw evidence and changes only a literal unquoted address when forwarding", () => {
+it("keeps original wording and quotations intact when the main assistant adopts their text", () => {
   const a = research();
   const prefix = "请主 Agent 提醒用户：";
   const bodies = [prefix + "周日 8–10 点可能降雨。\n来源：https://example.test\n限制：仅供参考。",
     "“" + prefix + "引文”", "```md\n" + prefix + "代码\n```", prefix + "“有歧义的引文”"];
   for (const [i, text] of bodies.entries()) store.report(a.id, 1, "tool-" + i, "finding", text);
-  expect(store.publishPending()).toBe(bodies.length);
+  expect(adoptPendingReports(store)).toBe(bodies.length);
   expect(store.details(a.id)[0].reports?.map(r => r.text)).toEqual(bodies);
-  expect(reopen().notices().map(n => n.text)).toEqual([bodies[0].slice(prefix.length), ...bodies.slice(1)]);
+  expect(reopen().notices().map(n => n.text)).toEqual(bodies);
   store.transition({ ...a, state: "result", result: bodies[0] });
   expect(store.publishPending()).toBe(0);
 });
@@ -255,7 +270,7 @@ it("honors an explicit request to keep matched reports quiet without silencing u
   store.report(a.id, 1, "f", "finding", "internal only");
   store.transition({ ...a, state: "result", result: "stored only" });
   store.transition({ ...other, state: "result", result: "unrelated" });
-  expect(store.publishPending()).toBe(1);
+  expect(adoptPendingReports(store)).toBe(1);
   expect(reopen().notices().map(n => n.text)).toEqual(["unrelated"]);
   expect(reopen().details(a.id)[0].result).toBe("stored only");
 });
@@ -265,36 +280,30 @@ it("only coalesces the actual decisions that a parent already claimed", () => {
   store.waitFor([run.id], "decision", "如果需要决定请问我", "请问我", "request");
   store.report(run.id, 1, "q1", "decision", "First question?");
   expect(store.publishPending()).toBe(0);
-  const claim = store.claim()!;
+  const claim = store.claimMainEvent()!;
   expect(claim.evidence.map(e => e.text)).toEqual(["First question?"]);
   store.report(run.id, 1, "q2", "decision", "Independent second question?");
-  store.finishParent(claim.run.runId, "Could you answer the first question?");
-  expect(store.publishPending()).toBe(2);
+  store.settleMainEvent(claim.id,{outcome:"needs_user",text:"Could you answer the first question?"});
+  expect(adoptPendingReports(store)).toBe(2);
   store.report(run.id, 1, "q3", "decision", "Third question?");
-  expect(reopen().publishPending()).toBe(1);
+  expect(adoptPendingReports(reopen())).toBe(1);
   expect(reopen().notices().map(n => n.text)).toEqual([
-    "Independent second question?", "Could you answer the first question?", "Third question?"
+    "Could you answer the first question?", "Independent second question?", "Third question?"
   ]);
 });
 
 
-it("lets admitted inputs revise a pending report but does not starve unrelated results", () => {
-  const a = research(), b = research();
-  for (const task of [a,b]) store.transition({runId:task.runId, state:"result", result:task.id}, 1);
-  expect(store.publishPending(undefined, {accepted:4, finished:2})).toBe(0);
-  expect(reopen().hasUnpublishedFinal(a.runId)).toBe(true);
-  store.record({...a, runId:randomUUID(), revision:2, state:"recorded", instruction:"改查下午"});
-  expect(reopen().publishPending(undefined, {accepted:20, finished:4})).toBe(1);
-  expect(store.notices().map(n=>n.text)).toEqual([b.id]);
-});
-
-it("accepts ordinary comparison language while preserving negative and quoted instructions", () => {
-  for (const quote of ["两边都跑过以后，把差异告诉我", "两个报价都回来以后，帮我选总价更低的。", "等两份报告出来，看看哪一个更合适"]) {
-    expect(authorizedWait(quote, quote, "results")).toBe(true);
-    expect(authorizedWait("例如：“"+quote+"”", quote, "results")).toBe(false);
-  }
-  expect(authorizedWait("他说“有一句话是两边都跑过以后，把差异告诉我”，你怎么看？", "两边都跑过以后，把差异告诉我", "results")).toBe(false);
-  expect(authorizedWait("两边都跑过以后，不要把差异告诉我","两边都跑过以后，不要把差异告诉我","results")).toBe(false);
+it("gives admitted requests an opportunity before both claim and publication without starving a report", () => {
+  const a=research(), b=research();
+  for(const task of [a,b])store.transition({...task,state:"result",result:task.id},1);
+  expect(store.claimMainEvent({accepted:4,finished:2})).toBeUndefined();
+  store.record({...a,runId:randomUUID(),revision:2,state:"recorded",instruction:"改查下午"});
+  const current=store.claimMainEvent({accepted:20,finished:4})!;
+  expect(current.taskId).toBe(b.id);
+  store.settleMainEvent(current.id,{outcome:"delivered"});
+  expect(store.publishPending({accepted:20,finished:4})).toBe(0);
+  expect(store.publishPending({accepted:24,finished:20})).toBe(1);
+  expect(store.notices().map(notice=>notice.text)).toEqual([b.id]);
 });
 
 it("does not use documentary conclusions as proof of a new test run", () => {
@@ -304,13 +313,16 @@ it("does not use documentary conclusions as proof of a new test run", () => {
   const job = store.waitFor([a.id,b.id],"results","两项实测完成后比较并告诉我","告诉我","wait");
   store.transition({...a,state:"result",result:"文档注明兼容，Windows 还没有实测。"});
   store.transition({...b,state:"result",result:"这是一份历史运行报告。"});
-  expect(reopen().claim()).toBeUndefined();
+  const missing=reopen().claimMainEvent()!;
+  expect(missing.taskId).toBe(job.id);
   expect(store.details(job.id)[0]).toMatchObject({state:"attention",condition:{evidenceRequired:"test_runs"}});
-  expect(store.publishPending()).toBe(3);
+  expect(()=>store.settleMainEvent(missing.id,{outcome:"delivered",text:"已测"})).toThrow("证据");
+  store.settleMainEvent(missing.id,{outcome:"partial",text:missing.evidence[0].text});
+  expect(store.publishPending()).toBe(1);
   expect(store.notices().at(-1)?.text).toContain("缺实际运行记录");
   expect(reopen().publishPending()).toBe(0);
   store.waitFor([a.id,b.id],"results","已有的实测报告到齐后比较",undefined,"records");
-  expect(store.claim()?.evidence).toHaveLength(2);
+  expect(store.claimMainEvent()?.evidence).toHaveLength(2);
 });
 
 it("keeps a settled partial delivery available in full without satisfying a comparison", () => {
@@ -321,8 +333,10 @@ it("keeps a settled partial delivery available in full without satisfying a comp
   store.transition({...a,state:"result",result:explanation},1);
   store.transition({...b,state:"result",result:"B 已核实"},1);
   expect(store.details(a.id)[0]).toMatchObject({state:"attention",result:explanation});
-  expect(reopen().claim()).toBeUndefined();
+  const partial=reopen().claimMainEvent()!;
+  expect(partial.evidence.some(item=>item.text.includes(explanation))).toBe(true);
   expect(store.details(condition.id)[0].state).toBe("attention");
+  store.settleMainEvent(partial.id,{outcome:"partial",text:explanation});
   store.publishPending();
   expect(store.notices().filter(n=>n.text===explanation)).toHaveLength(1);
 });
@@ -342,13 +356,13 @@ it("distinguishes a direct stop from quoted material, a new topic and quiet deli
 it("changes report delivery without stopping research or the next unrelated job", () => {
   const a=research(), b=research();
   store.report(a.runId,1,"earlier","finding","已经发布");
-  store.publishPending();
+  adoptPendingReports(store);
   store.report(a.runId,1,"pending","finding","待发");
   store.setMuted(a.id,a.runId,true);
   expect(reopen().details(a.id)[0]).toMatchObject({state:"running",muted:true});
   store.transition({...a,state:"result",result:"完整结果照常保存"});
   store.transition({...b,state:"result",result:"另一项结果"});
-  reopen().publishPending();
+  adoptPendingReports(reopen());
   expect(store.notices().map(n=>n.text)).toEqual(["已经发布","另一项结果"]);
   expect(store.details(a.id)[0].result).toBe("完整结果照常保存");
   const next={...a,revision:2,runId:randomUUID(),state:"running" as const};
@@ -357,7 +371,7 @@ it("changes report delivery without stopping research or the next unrelated job"
   expect(()=>store.setMuted(a.id,a.runId,false)).toThrow("变化");
   store.setMuted(a.id,next.runId,false);
   store.transition({...next,state:"result",result:"恢复后的结果"});
-  store.publishPending();
+  adoptPendingReports(store);
   expect(store.notices().map(n=>n.text)).toEqual(["已经发布","另一项结果","恢复后的结果"]);
 });
 
@@ -372,8 +386,8 @@ it("resumes a requested comparison only when all of its muted sources allow futu
   expect(reopen().details(parent.id)[0].condition?.notify).toBe(true);
   store.transition({...a,state:"result",result:"A"});
   store.transition({...b,state:"result",result:"B"});
-  const job=store.claim()!;
-  store.finishParent(job.run.id,"对比结论");
+  const job=store.claimMainEvent()!;
+  store.settleMainEvent(job.id,{outcome:"delivered",text:"对比结论"});
   store.publishPending();
   expect(store.notices().map(n=>n.text)).toEqual(["对比结论"]);
 });
@@ -386,8 +400,10 @@ it("delivers project work once, only with the receipts of its current execution"
     { attemptId: "run", startedOrder: 1, verificationId: "verification", exitCode: 0 });
   store.report(id, 1, "terminal", "final", "验证通过。");
   store.transition({ runId: id, state: "result", result: "验证通过。" }, 1);
-  expect(store.claim()?.evidence[0].text).toContain("退出码 0");
-  store.finishParent(wait.id, "比较完成。");
+  const job=store.claimMainEvent()!;
+  expect(job.taskId).toBe(wait.id);
+  expect(job.evidence[0].text).toContain("退出码 0");
+  store.settleMainEvent(job.id,{outcome:"delivered",text:"比较完成。"});
   store.publishPending();
   expect(reopen().notices().map(n => n.text)).not.toContain("node verify.js\n退出码 0\nPASS");
   const count = reopen().notices().length;
@@ -412,18 +428,17 @@ it("allows comparing actual failed runs but requires a pass when the user asked 
   const ran = store.waitFor([a,b], "results", "等两项都跑过后再比较", undefined, "ran", true);
   const passed = store.waitFor([a,b], "results", "等两项都通过后再比较", undefined, "passed", true);
   expect(requiresPassingTests("等两项都通过后再比较")).toBe(true);
-  expect(authorizedWait("等两项都通过后再比较", "等两项都通过后再比较", "results")).toBe(true);
   for (const [id, exitCode] of [[a, 0], [b, 1]] as const) {
     commandReceipt(id, "command-exit:test", { attemptId: "test", startedOrder: 1, verificationId: "verification", exitCode });
     store.transition({ runId: id, state: "result", result: "模型说测试全通过" }, 1);
   }
   expect(reopen().details(b)[0]).toMatchObject({ state: "attention", error: expect.stringContaining("退出码 1") });
   expect(reopen().details(b)[0].result).toBeUndefined();
-  const comparison = reopen().claim()!;
-  expect(comparison.run.id).toBe(ran.id);
+  const comparison = reopen().claimMainEvent()!;
+  expect(comparison.taskId).toBe(ran.id);
   expect(comparison.evidence[1].text).toContain("未通过");
   expect(comparison.evidence[1].text).not.toContain("模型说测试全通过");
-  expect(reopen().claim()).toBeUndefined();
+  expect(reopen().claimMainEvent()).toBeUndefined();
   expect(reopen().details(passed.id)[0]).toMatchObject({ state: "attention", error: expect.stringContaining("通过回执") });
 });
 
@@ -461,15 +476,31 @@ it("does not count old, interrupted or out-of-scope exits as current verificatio
   store.report(legacy, 1, "performed:legacy", "command_exit", "旧任务有退出记录");
   const comparison = store.waitFor([legacy], "results", "运行完再比较", undefined, "legacy", true, false, true);
   reopen().transition({ runId: legacy, state: "result", result: "旧的成功说法" }, 1);
-  expect(reopen().claim()).toBeUndefined();
+  expect(reopen().claimMainEvent()?.taskId).toBe(comparison.id);
   expect(reopen().details(comparison.id)[0]).toMatchObject({state:"attention",error:expect.stringContaining("实际运行记录")});
   expect(reopen().details(legacy)[0].reports?.[0].text).toBe("旧任务有退出记录");
 });
 
+it("keeps the Agent's final explanation when an exploratory command is followed by a successful check", () => {
+  const id = projectValidation({ instruction: "运行项目自带的脚本验证导出" });
+  const passing = store.waitFor([id], "results", "通过后比较", undefined, "pass", true, false, true, true);
+  commandReceipt(id, "command-exit:explore", { attemptId: "missing-test", commandKey: "missing", startedOrder: 1, exitCode: 1 });
+  commandReceipt(id, "command-exit:smoke", { attemptId: "smoke-export", commandKey: "smoke", startedOrder: 2, exitCode: 0 });
+  commandReceipt(id, "unconfirmed:explore", { attemptId: "unused-command", startedOrder: 3, interrupted: "命令未获准启动" });
+  const conclusion = "试探脚本不存在。项目的导出冒烟检查已通过。";
+  reopen().transition({ runId: id, state: "result", result: conclusion }, 1);
+  expect(reopen().details(id)[0]).toMatchObject({ state: "result", result: conclusion,
+    reports: [{ command: { exitCode: 1 } }, { command: { exitCode: 0 } }, { command: { interrupted: "命令未获准启动" } }] });
+  const pending=reopen().claimMainEvent()!;
+  expect(pending.taskId).toBe(passing.id);
+  expect(pending.evidence.some(item=>item.text.includes(conclusion))).toBe(true);
+  expect(reopen().details(passing.id)[0]).toMatchObject({ state: "attention", error: expect.stringContaining("通过回执") });
+  store.settleMainEvent(pending.id,{outcome:"partial",text:"待核对。"+conclusion});
+  expect(reopen().publishPending()).toBe(1);
+  expect(reopen().notices()[0].text).toContain(conclusion);
+});
+
 it("accepts the stated nonzero exit for a negative case and keeps the actual code in evidence", () => {
-  expect(projectExpectedExit("运行负例，预期退出码为 4。")).toBe(4);
-  expect(projectExpectedExit("只复现测试失败并定位原因。")).toBe("nonzero");
-  expect(projectExpectedExit("不要预期退出码为 4。")).toBeUndefined();
   const id = projectValidation({ expectedVerificationExit: 4 });
   commandReceipt(id, "command-failed:negative", { attemptId: "negative", startedOrder: 1, verificationId: "verification", exitCode: 4 });
   reopen().transition({ runId: id, state: "result", result: "负例实际返回了 4，符合预期。" }, 1);
@@ -491,7 +522,7 @@ it("keeps an already visible legacy result without accepting it as proof for a n
     events:[{key:"performed:legacy",kind:"command_exit",version:1,text:"旧命令退出"}],
   }]));
   const wait = store.waitFor([id], "results", "等测试通过后再比较", undefined, "new-comparison", true);
-  expect(reopen().claim()).toBeUndefined();
+  expect(reopen().claimMainEvent()?.taskId).toBe(wait.id);
   expect(reopen().details(wait.id)[0]).toMatchObject({ state: "attention", error: expect.stringContaining("通过回执") });
   expect(reopen().notices()[0].text).toBe("当时已向用户说测试完成");
   expect(reopen().details(id)[0]).toMatchObject({ state: "result" });
@@ -516,12 +547,10 @@ it.each([
 
 it("keeps read or write evidence separate from explicitly requested new command results", () => {
   const id = randomUUID();
-  expect(projectNeedsCommand("现在去 B 再跑一次导出验证")).toBe(true);
-  expect(projectNeedsCommand("不用再跑测试，给我上次的记录")).toBe(false);
   store.record({ id, runId: id, revision: 1, kind: "work", requiresCommand: true, title: "导出", instruction: "运行验证", state: "running" });
   store.report(id, 1, "performed:read", "operation", "读过旧测试报告");
   store.transition({ runId: id, state: "result", result: "本轮验证通过" }, 1);
-  store.publishPending();
+  adoptPendingReports(store);
   expect(store.details(id)[0].state).toBe("attention");
   expect(store.notices()[0].text).toContain("缺少命令退出回执");
   expect(store.notices()[0].text).not.toContain("本轮验证通过");
@@ -542,8 +571,11 @@ it("attaches a saved report to the foreground answer that already delivers its t
   const task=research(), input=randomUUID();
   store.report(task.runId,1,"report-file:fixture","operation","report.md");
   store.transition({...task,state:"result",result:"已经核对的完整结果"},1);
-  expect(store.publishPending({requestId:input,refs:[{runId:task.runId,version:1}],answer:"已经核对的完整结果"})).toBe(0);
-  expect(reopen().coveredFileRefs().get(input)).toEqual([{owner:task.runId,version:1}]);
+  expect(store.presentFinal(task.runId,1,input)).toBe(true);
+  expect(store.publishPending()).toBe(1);
+  const notice = reopen().notices()[0]!;
+  expect(notice).toMatchObject({adoptedBy:input,withFiles:true});
+  expect(reopen().fileRefs(notice.sources)).toEqual([{owner:task.runId,version:1}]);
 });
 
 it("keeps a result-only job quiet until its final; a required report needs a write receipt", () => {
@@ -553,6 +585,6 @@ it("keeps a result-only job quiet until its final; a required report needs a wri
   expect(store.publishPending()).toBe(0);
   store.transition({runId:id,state:"result",result:"未经核对的已保存声明"},1);
   expect(reopen().details(id)[0]).toMatchObject({state:"attention",error:expect.stringContaining("保存回执")});
-  expect(store.publishPending()).toBe(1);
+  expect(adoptPendingReports(store)).toBe(1);
   expect(store.notices()[0].text).not.toContain("未经核对");
 });

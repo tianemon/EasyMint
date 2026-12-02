@@ -7,6 +7,8 @@ import type {ResearchInbox} from "./mintbot-inbox";
 import type {BotHost} from "./mintbot-lifecycle";
 import {acceptMintBotCut,compactionTailTokens,foregroundCompaction,installMintBotRequestPolicy,mintBotCompaction} from "./mintbot-compaction";
 import {limitDeliveryProjection} from "./mintbot-delivery-context";
+import type {MintBotNotice} from "./mintbot-handoff";
+import {prepareMintBotEventHistory, projectMintBotEventMessages} from "./mintbot-event-journal";
 import { resolveMintBotModel } from "./mintbot-model";
 import type { MintBotWorkerSettings } from "../../shared/mintbot";
 import {getModelRuntime} from "./pi-init";
@@ -24,7 +26,7 @@ interface SessionOptions {
   inbox?: ResearchInbox;
   memoryReference?: () => Promise<{ customType: string; content: string; display: boolean; details?: unknown } | undefined>;
   canUseMemory?: () => boolean;
-  foregroundPolicy?: {signal:AbortSignal;maintenance?:boolean;cutoff?:number;reportSequence?:number|null};
+  foregroundPolicy?: {signal:AbortSignal;maintenance?:boolean;cutoff?:number;reportSequence?:number|null;eventId?:string};
 }
 
 export function researchJournal(directory:string,runId:string) {
@@ -39,6 +41,7 @@ export function botSessionFactory(
   sessionFile: string,
   profile: () => MintBotProfile,
   canCompactNow: () => boolean,
+  publishedNotices: () => readonly MintBotNotice[] = () => [],
 ) {
   const generation=host.generation;
   return async function openAgent({systemPrompt,file,customTools,fork,inbox,memoryReference,canUseMemory,foregroundPolicy,workerSettings}:SessionOptions) {
@@ -48,17 +51,27 @@ export function botSessionFactory(
         throw new Error("MintBot 的会话写入资格已变化。");
       }
     };
-    const isBot = file === sessionFile || path.basename(file).startsWith("parent-");
-    const preferences = isBot ? profile() : undefined;
+    const foreground = file === sessionFile;
+    const preferences = foreground ? profile() : undefined;
     const [modelRuntime, model, SessionManager, ResourceLoader, SettingsManager] = await Promise.all([
-      getModelRuntime(store), resolveMintBotModel(store, isBot ? preferences?.model : workerSettings?.model),
+      getModelRuntime(store), resolveMintBotModel(store, foreground ? preferences?.model : workerSettings?.model),
       getSessionManagerClass(), getDefaultResourceLoaderClass(), getSettingsManagerClass(),
     ]);
     if (!model) throw new Error("请先在 EasyMint 设置中选择可用模型。");
     const resuming = existsSync(file);
     let sessionManager = resuming ? SessionManager.open(file, directory) : SessionManager.create(directory, directory);
     if (!resuming) sessionManager.setSessionFile(file);
-    const foreground = file === sessionFile;
+    const notices = foreground && foregroundPolicy ? publishedNotices() : [];
+    const published = new Map(notices.map(notice => [notice.id, notice]));
+    const cutoff = foregroundPolicy?.cutoff ?? Number.MAX_SAFE_INTEGER;
+    const projectHistory = (messages: ReturnType<typeof sessionManager.buildSessionProjection>["messages"]) =>
+      projectMintBotEventMessages(limitDeliveryProjection(messages,generation,cutoff,foregroundPolicy?.reportSequence ?? null,published),
+        generation,cutoff,published,foregroundPolicy?.eventId,foregroundPolicy?.reportSequence);
+    if (foreground && foregroundPolicy) {
+      foregroundPolicy.signal.throwIfAborted();
+      checkForeground();
+      prepareMintBotEventHistory(sessionManager, generation, notices, cutoff);
+    }
     const estimator = foreground && model.contextWindow > 0 ? await getPiTokenEstimator() : undefined;
     const compaction = foreground ? foregroundCompaction(model.contextWindow || 0, model.maxTokens)
       : { enabled: true, reserveTokens: 4096 };
@@ -78,10 +91,15 @@ export function botSessionFactory(
       noExtensions: true, noSkills: true, noContextFiles: true, noPromptTemplates: true, noThemes: true,
       disabledBuiltinExtensions: ["mcp"], appendSystemPrompt: [], systemPrompt,
       extensionFactories: [
-        ...(foreground && foregroundPolicy && estimator ? [{name:"mintbot-context",factory:(pi:import("@earendil-works/pi-coding-agent").ExtensionAPI)=>{
+        ...(foreground && foregroundPolicy ? [{name:"mintbot-context",factory:(pi:import("@earendil-works/pi-coding-agent").ExtensionAPI)=>{
+          // Known windows use the final budget policy after all context extensions.
+          if (!estimator) pi.on("context", event => ({messages:projectHistory(event.messages)}));
           pi.on("session_before_compact",event=>{
-            if (!foregroundPolicy.maintenance || foregroundPolicy.signal.aborted || !canCompactNow() ||
+            if (!estimator || !foregroundPolicy.maintenance || foregroundPolicy.signal.aborted || !canCompactNow() ||
                 !acceptMintBotCut(event, sessionManager.buildSessionProjection())) return {cancel:true};
+            const prep = event.preparation;
+            prep.messagesToSummarize = projectMintBotEventMessages(prep.messagesToSummarize, generation, cutoff, published);
+            prep.turnPrefixMessages = projectMintBotEventMessages(prep.turnPrefixMessages, generation, cutoff, published);
           });
         }}] : []),
         ...(inbox ? [{ name: "mintbot-handoff", factory: inbox.extension }] : []),
@@ -117,9 +135,8 @@ export function botSessionFactory(
         if (foreground && foregroundPolicy && estimator) {
           foregroundPolicy.signal.throwIfAborted();
           checkForeground();
-          const { signal, maintenance, cutoff } = foregroundPolicy;
-          await installMintBotRequestPolicy(session, estimator, { signal, maintenance, check: checkForeground,
-            projection: !maintenance && cutoff !== undefined ? messages => limitDeliveryProjection(messages, generation, cutoff, foregroundPolicy.reportSequence) : undefined });
+          const { signal, maintenance } = foregroundPolicy;
+          await installMintBotRequestPolicy(session, estimator, { signal, maintenance, check: checkForeground, projection: projectHistory });
         }
       }
       catch (error) { await disposePiSession(session); throw error; }
