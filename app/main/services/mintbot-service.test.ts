@@ -16,11 +16,12 @@ type Register = typeof import("./mintbot-service").registerMintBot;
 const fixture = {
   directory: "",
   extraProjects: [] as {id:string;name:string;path:string;exists:boolean}[],
-  handlers: new Map<string, (event: { sender: { id: number } }, input?: unknown) => Promise<unknown>>(),
+  handlers: new Map<string, (event: { sender: { id: number }; senderFrame?: unknown }, input?: unknown) => Promise<unknown>>(),
   create: vi.fn(),
   history: vi.fn(),
   available: vi.fn(),
   globalThinking: "medium",
+  development: new Map<string,{model:{provider:string;id:string;name:string;reasoning:boolean}; thinkingLevel:string}>(),
   open: vi.fn(),
   pick: vi.fn(),
   focused: true,
@@ -36,6 +37,9 @@ vi.mock("electron", async () => {
     });
     isDestroyed = () => false;
     isFocused = () => fixture.focused;
+    isMinimized = () => false;
+    show = () => {};
+    focus = () => {};
     loadURL = vi.fn();
     setTitle = vi.fn();
     static getAllWindows = () => [];
@@ -48,7 +52,7 @@ vi.mock("./api-clients", () => ({ isToolEnabled: () => true }));
 vi.mock("./app-event-bus", () => ({ appEventBus: { subscribe: (listener: () => void) => fixture.events.on("event", listener) } }));
 vi.mock("./builtin-mcp", () => ({ createWebTools: async () => [{ name: "web_search" }] }));
 vi.mock("./ipc-broadcast", () => ({ broadcast: vi.fn() }));
-vi.mock("./pi-init", () => ({ getActiveModel: vi.fn(async () => ({})), getModelRuntime: async () => ({ getAvailable: fixture.available }) }));
+vi.mock("./pi-init", () => ({ getActiveModel: vi.fn(async () => ({})), getModelRuntime: async () => ({ getAvailable: fixture.available, getProvider: (id: string) => ({name:id}) }) }));
 vi.mock("./pi-session", () => ({ disposePiSession: async () => {} }));
 vi.mock("./pi-extension-ui", () => ({ bindPiExtensionWindow: vi.fn() }));
 vi.mock("./window-manager", () => ({ getWindowProjectId: () => "project-a" }));
@@ -78,8 +82,10 @@ const owner = Object.assign(new EventEmitter(), {
   id: 1, isDestroyed: () => false,
   webContents: Object.assign(new EventEmitter(), { id: 1, isDestroyed: () => false }),
 });
-const call = async (name: string, input?: unknown, sender = { id: 2, owner }) =>
-  fixture.handlers.get("mintbot:" + name)!({ sender }, input);
+const call = async (name: string, input?: unknown, sender = { id: 2, owner }) => {
+  const frame = {url:"http://localhost:5173/#/project/project-a"};
+  return fixture.handlers.get("mintbot:" + name)!({sender:Object.assign({mainFrame:frame},sender),senderFrame:frame}, input);
+};
 const sendMessage = vi.fn(async (_project: string, _message: string, sessionId: string) => ({
   sessionId, chatId: "chat",
 }));
@@ -102,6 +108,7 @@ beforeEach(async () => {
   fixture.history.mockReset();
   fixture.available.mockReset().mockResolvedValue([]);
   fixture.globalThinking = "medium";
+  fixture.development.clear();
   const { getActiveModel } = await import("./pi-init");
   vi.mocked(getActiveModel).mockReset().mockResolvedValue({} as NonNullable<Awaited<ReturnType<typeof getActiveModel>>>);
   fixture.open.mockReset();
@@ -118,7 +125,7 @@ async function startHost() {
   registerMintBot({ getSettings: () => ({ chatThinkingLevel: fixture.globalThinking }), getDataDir: () => fixture.directory,
     getProjects: () => [project,...fixture.extraProjects] } as unknown as Parameters<Register>[0], { requireSession, getOpenProject: () => project, listProjectSessions: async () => [] } as unknown as Parameters<Register>[1],
     { list: () => [{...project,exists:true},...fixture.extraProjects], get: (id:string) => fixture.extraProjects.find(p=>p.id===id) ?? ({...project,exists:true}) } as unknown as Parameters<Register>[2],
-    { sendMessage, getBusyState: busy, getChatStatus: () => "idle", findActiveChat: () => ({ session: { sessionId: "another-sdk-session" } }) } as unknown as Parameters<Register>[3], "http://test", "/preload");
+    { sendMessage, getBusyState: busy, getChatStatus: () => "idle", findActiveChat: (id:string) => ({ session: { sessionId:"another-sdk-session", ...fixture.development.get(id) } }) } as unknown as Parameters<Register>[3], "http://test", "/preload");
   await call("open", "old-tab", { id: 1, owner });
 }
 afterEach(() => {
@@ -196,7 +203,7 @@ it("isolates background research and delivers explicitly addressed project work"
   await expect(call("send", { text: question, requestId })).resolves.toBe("accepted");
   await vi.waitFor(() => expect(toolsSeen).toHaveLength(2));
   expect(fixture.create.mock.calls[0][0].thinkingLevel).toBe("off");
-  expect(fixture.create.mock.calls[1][0].thinkingLevel).toBeUndefined();
+  expect(fixture.create.mock.calls[1][0].thinkingLevel).toBe(fixture.globalThinking);
   expect(toolsSeen[0]).toEqual(expect.arrayContaining(["dispatch_agent", "project_session_read"]));
   expect(toolsSeen[0]).not.toContain("send_to_window_session");
   expect(toolsSeen[0]).not.toContain("aab");
@@ -950,49 +957,75 @@ it("ignores retired profile settings without writing during a read, and preserve
   const file = path.join(path.dirname(taskFile()), "profile.json");
   const original = JSON.stringify({ name: "Mint", thinking: "high", web: false, avatar: "existing-avatar" });
   writeFileSync(file, original);
-  expect(await call("profile")).toEqual({ name: "Mint", avatar: "existing-avatar", chatThinking: "off" });
+  expect(await call("profile")).toEqual({ name: "Mint", style: "maid", chatThinking: "off" });
   expect(readFileSync(file, "utf8")).toBe(original);
   await call("save-profile", { name: "Mint", preferences: { model: null, chatThinking: "medium" } });
   // An older renderer may still send the retired fields.
   await call("save-profile", { name: "新名称", web: false, preferences: { thinking: "high" } });
   await call("save-profile", { name: "MintBot" });
-  expect(JSON.parse(readFileSync(file, "utf8"))).toEqual({ name: "MintBot", avatar: "existing-avatar", chatThinking: "medium" });
+  expect(JSON.parse(readFileSync(file, "utf8"))).toEqual({ name: "MintBot", style: "maid", chatThinking: "medium" });
   await expect(call("save-profile", { name: "Mint", preferences: { chatThinking: "max" } })).rejects.toThrow();
 });
 
-it("lists, saves and runs only models from the active provider and follows global default changes", async () => {
+it("pins a provider/model pair independently of global changes, then resumes following the global default", async () => {
   const { getActiveModel } = await import("./pi-init");
   const model = (provider: string, id: string) => ({ provider, id, name: id, reasoning: false }) as NonNullable<Awaited<ReturnType<typeof getActiveModel>>>;
-  const a = model("provider-a", "default-a"), pin = model("provider-a", "shared");
-  const b = model("provider-b", "default-b"), other = model("provider-b", "shared");
-  let active = a;
-  let catalog = [a, pin, b, other];
+  const a = model("provider-a","shared"), b = model("provider-b","shared"), next = model("provider-a","next");
+  let active = a, catalog = [a,b,next];
   vi.mocked(getActiveModel).mockImplementation(async () => active);
-  fixture.available.mockImplementation(async (provider: string) => catalog.filter(item => item.provider === provider));
+  fixture.available.mockImplementation(async (provider?: string) => catalog.filter(item => !provider || item.provider === provider));
   fixture.create.mockResolvedValue({ session: { messages: [], prompt: async () => {} } });
   const ask = async (expected: typeof a) => {
     const index = fixture.create.mock.calls.length;
     await call("send", { text: "你好" });
     await vi.waitFor(() => expect(fixture.create.mock.calls[index]?.[0].model).toBe(expected));
   };
-  const pick = (selected: typeof a | null) => call("save-profile", { name: "Bot", preferences: {
-    model: selected && { provider: selected.provider, id: selected.id },
+  const pick = (selection: typeof a | null) => call("save-profile", { preferences: {
+    model: selection && { provider:selection.provider, id:selection.id },
   } });
-  expect(await call("models")).toMatchObject([{ id: a.id, isDefault: true }, { id: pin.id, isDefault: false }]);
-  expect(fixture.available).toHaveBeenCalledWith(a.provider);
+  expect(await call("models")).toMatchObject([{provider:a.provider,isDefault:true},{provider:b.provider,isDefault:false},{id:next.id}]);
   await ask(a);
-  await pick(pin);
-  await ask(pin);
-  catalog = [a, b, other];
-  await ask(a);
-  catalog.push(pin);
-  active = b;
-  expect(await call("models")).toMatchObject([{ provider: b.provider, id: b.id }, { provider: b.provider, id: other.id }]);
-  await expect(pick(pin)).rejects.toThrow("当前供应商");
+  await pick(b);
+  active = next;
   await ask(b);
+  await call("save-profile",{preferences:{style:"catgirl"}});
+  expect(await call("profile")).toMatchObject({style:"catgirl",model:{provider:b.provider,id:"shared"}});
+  await expect(call("save-profile",{preferences:{style:"data:image/png;base64,fake"}})).rejects.toThrow();
+  catalog = [a,next];
+  await expect(pick(b)).rejects.toThrow("不可用");
+  const {resolveMintBotModel} = await import("./mintbot-model");
+  await expect(resolveMintBotModel({} as never,b)).rejects.toThrow("provider-b/shared");
   await pick(null);
-  active = other;
-  await ask(other);
+  await ask(next);
+});
+
+it("runs the Bot on its pin, research on the launching chat, and a new round without a source on the global model", async () => {
+  const { getActiveModel } = await import("./pi-init");
+  const ref = (provider:string) => ({provider,id:"same",name:provider,reasoning:true});
+  const global = ref("global"), pinned = ref("mibo"), development = ref("development");
+  vi.mocked(getActiveModel).mockResolvedValue(global as NonNullable<Awaited<ReturnType<typeof getActiveModel>>>);
+  fixture.available.mockImplementation(async (id?:string) => [global,pinned,development].filter(m => !id || m.provider===id));
+  fixture.development.set("old-tab",{model:development,thinkingLevel:"high"});
+  await call("save-profile",{preferences:{model:{provider:pinned.provider,id:pinned.id},chatThinking:"off"}});
+  const requests: {provider:string;thinking:string}[] = [];
+  fixture.create.mockImplementation(async opts => {
+    const dispatch = (opts.customTools as ToolDefinition[]).find(t => t.name==="dispatch_agent");
+    const messages: unknown[] = [];
+    return {session:{ messages, prompt: async () => {
+      requests.push({provider:opts.model.provider,thinking:opts.thinkingLevel});
+      if (dispatch) await dispatch.execute("ask",{role:"builtin:web-research",title:"查询天气",instruction:"查询近期天气"},undefined,undefined,{} as never);
+      messages.push({role:"assistant",stopReason:"stop",content:[{type:"text",text:"本地验证完成"}]});
+    }}};
+  });
+  await call("send",{text:"帮我查近期天气"});
+  const runs = () => JSON.parse(readFileSync(taskFile(),"utf8"));
+  await vi.waitFor(() => expect(runs()[0]?.state).toBe("result"));
+  expect(requests).toEqual([{provider:"mibo",thinking:"off"},{provider:"development",thinking:"high"}]);
+  expect(runs()[0].workerSettings).toEqual({model:{provider:"development",id:"same"},thinking:"high"});
+  const first=runs()[0];
+  await call("open",undefined,{id:1,owner});
+  await call("task-input",{taskId:first.id,runId:first.runId,version:1,text:"继续补查天气",action:"continue",requestId:randomUUID()});
+  await vi.waitFor(() => expect(requests[2]).toEqual({provider:"global",thinking:"medium"}));
 });
 
 it("opens background synthesis at the current global thinking level even with old and foreground overrides", async () => {

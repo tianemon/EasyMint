@@ -10,6 +10,7 @@ import type { MintBotAvailability } from "@shared/mintbot";
 
 import { uiI18n } from "../../lib/i18n";
 import { MainChatSettings, CollaborationSettings } from "./ConversationSettings";
+import { MintBotRoleButton } from "./MintBotRoleButton";
 import { AgentTab } from "./AgentTab";
 import { CollaborationModePicker } from "../CollaborationModePicker";
 import { useConversationStore } from "../../stores/conversation-store";
@@ -83,6 +84,7 @@ it("groups development chat and the global assistant under Conversations and kee
   expect(form).not.toBeNull();expect(document.querySelector('[role="dialog"]')).toBeNull();
   expect(form.closest("section")?.querySelector("h3")?.textContent).toBe("开发对话");
   expect(host.querySelector('[role="switch"][aria-label="MiBo"]')?.closest("section")?.querySelector("h3")?.textContent).toBe("全局助手");
+  expect(host.querySelector('[role="switch"][aria-label="MiBo"]')?.closest("section")?.querySelectorAll("button")).toHaveLength(1);
   expect(form.querySelector('input[type="file"]')).not.toBeNull();
   await input(form.querySelector('input:not([type="file"])')!,"Mori");
   await act(async()=>form.dispatchEvent(new Event("submit",{bubbles:true,cancelable:true})));
@@ -101,7 +103,7 @@ it("edits and restores the global assistant role independently of the developmen
     availability: async () => ({ enabled: true, generation: "initial", revision: 0 }),
     onChange: () => () => {}, roleSettings: async () => bot, saveRoleSettings: save,
   } });
-  await act(async () => root.render(createElement(AgentTab)));
+  await act(async () => root.render(createElement(MintBotRoleButton, {})));
   const dialog = () => document.querySelector<HTMLElement>('[role="dialog"]')!;
   await clickText("人格与规则");
   const [personality, rules] = [...dialog().querySelectorAll("textarea")];

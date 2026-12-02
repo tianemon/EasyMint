@@ -1,17 +1,15 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { MEMORY_DOCUMENT_FILES, type MemoryDocument, type MemoryDocumentScope, type MemorySettings, type MemoryView } from "@shared/memory";
 import { Toggle } from "../ui/Toggle";
-import { Select } from "../Select";
 import { appText, uiText, useUiLocale } from "../../lib/i18n";
 
 function errorText(error: unknown): string {
   return appText(error instanceof Error ? error.message : String(error));
 }
 
-export function MemoryTab(): JSX.Element {
+export function MemoryTab({ scope = "global" }: { scope?: MemoryDocumentScope }): JSX.Element {
   useUiLocale();
   const [view, setView] = useState<MemoryView | null>(null);
-  const [scope, setScope] = useState<MemoryDocumentScope>("global");
   const [document, setDocument] = useState<MemoryDocument | null>(null);
   const [draft, setDraft] = useState<string | null>(null);
   const [stateError, setStateError] = useState("");
@@ -26,8 +24,8 @@ export function MemoryTab(): JSX.Element {
   const reload = useCallback(async () => {
     const request = ++latestRequest.current;
     const [status, file] = await Promise.allSettled([
-      window.electronAPI.memory.state(),
-      window.electronAPI.memory.readDocument(scope),
+      scope === "global" ? window.electronAPI.memory.state() : Promise.resolve(null),
+      scope === "bot" ? window.electronAPI.mintBot.readMemory() : window.electronAPI.memory.readDocument(scope),
     ]);
     if (!active.current || request !== latestRequest.current) return;
     if (status.status === "fulfilled") {
@@ -47,13 +45,14 @@ export function MemoryTab(): JSX.Element {
   useEffect(() => {
     active.current = true;
     void reload();
-    const unsubscribe = window.electronAPI.memory.onChanged(() => void reload());
+    const subscribe = scope === "bot" ? window.electronAPI.mintBot.onMemoryChanged : window.electronAPI.memory.onChanged;
+    const unsubscribe = subscribe(() => void reload());
     return () => {
       active.current = false;
       latestRequest.current++;
       unsubscribe();
     };
-  }, [reload]);
+  }, [reload, scope]);
 
   const edit = (text: string | null) => {
     draftRef.current = text;
@@ -81,7 +80,8 @@ export function MemoryTab(): JSX.Element {
   const save = () => {
     if (!document || draft === null) return;
     void run("document", async () => {
-      const saved = await window.electronAPI.memory.saveDocument(draft, document.hash, scope);
+      const saved = scope === "bot" ? await window.electronAPI.mintBot.saveMemory(draft, document.hash)
+        : await window.electronAPI.memory.saveDocument(draft, document.hash, scope);
       if (!active.current) return;
       latestRequest.current++;
       setDocument(saved);
@@ -96,18 +96,10 @@ export function MemoryTab(): JSX.Element {
     void reload();
   };
 
-  const changeScope = (next: string) => {
-    if ((next !== "bot" && next !== "global") || next === scope || pending.current || draftRef.current !== null) return;
-    latestRequest.current++;
-    setDocument(null);
-    setDocumentError("");
-    setActionError("");
-    setScope(next);
-  };
-
   const settings = view?.settings;
   return (
     <div className="flex h-full min-h-0 flex-col gap-4 text-xs">
+      {scope === "global" && <>
       <div className="flex shrink-0 items-center justify-between gap-3">
         <p className="text-text-primary">{uiText("memory.enabled")}</p>
         <Toggle checked={settings?.enabled ?? false} disabled={!settings || !!busy}
@@ -127,13 +119,7 @@ export function MemoryTab(): JSX.Element {
         {uiText("memory.backgroundIssue")} {appText(view.status.error)}
       </p>}
       {stateError && <p role="alert" className="text-danger">{uiText("memory.stateFailed")} {stateError}</p>}
-      <div className="shrink-0">
-        <Select value={scope} onChange={changeScope} disabled={!!busy || draft !== null} borderless
-          options={[
-            { value: "global", label: uiText("memory.globalDocument") },
-            { value: "bot", label: uiText("memory.botDocument") },
-          ]} />
-      </div>
+      </>}
       <label className="flex flex-1 min-h-40 flex-col gap-2">
         <span className="text-text-primary">{MEMORY_DOCUMENT_FILES[scope]}</span>
         <textarea aria-label={MEMORY_DOCUMENT_FILES[scope]} aria-busy={!document && !documentError}

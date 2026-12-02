@@ -162,3 +162,20 @@ it("admits role edits in desktop settings and the active registered Bot window o
   await expect(save(bot)).rejects.toThrow("EasyMint 设置");
   await expect(save(sender())).resolves.toBe("saved");
 });
+
+
+it("allows both settings surfaces to edit MiBo but only permits explicit history clearing from its chat", async () => {
+  const bot = sender({url:"http://localhost:5173/#/mintbot"});
+  registerBotHost(base,host=>{
+    host.registerBotWindow(bot.sender);
+    host.handle("mintbot:save-profile",()=>"saved");
+    return {pause:async()=>{},resume:()=>{}};
+  });
+  for (const event of [sender(),bot]) await expect(call("save-profile",{},event)).resolves.toBe("saved");
+  for (const event of [sender({url:"https://elsewhere.test/"}),sender({subframe:true})])
+    await expect(call("save-profile",{},event)).rejects.toThrow("EasyMint 设置");
+  const old = await availability();
+  await expect(configure(old,false,false,bot)).rejects.toThrow("EasyMint 设置");
+  await configure(old,true,true,bot);
+  expect((await availability()).generation).not.toBe(old.generation);
+});

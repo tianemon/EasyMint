@@ -16,7 +16,7 @@ import type { ResearchInbox } from "./mintbot-inbox";
 import { messageText, unquotedUserText } from "./mintbot-tasks";
 import { permissionService } from "./permission/agent-permission-service";
 import { isPermissionModeTightening, normalizePermissionMode } from "./permission/execution-context";
-import { getActiveModel } from "./pi-init";
+import { resolveMintBotModel } from "./mintbot-model";
 import { supportedThinkingLevelsOfSpec } from "./pi-init-static";
 import { getSessionManagerClass, type ToolDefinition } from "./pi-sdk";
 import { createPiSession } from "./pi-session";
@@ -252,7 +252,7 @@ export async function openProjectWorker(opts: {
     if (scope.entries.some(e => e.kind === "scope" && e.version > inbox.requestVersion)) throw new Error("用户更新了范围，请先按最新要求继续。");
   }
   checkTarget();
-  const [SM, model] = await Promise.all([getSessionManagerClass(), getActiveModel(store)]);
+  const [SM, model] = await Promise.all([getSessionManagerClass(), resolveMintBotModel(store, task.workerSettings?.model)]);
   if (!model) throw new Error("请先在 EasyMint 设置中选择可用模型。");
   const manager = existsSync(file) ? SM.open(file, path.dirname(file)) : SM.create(target.cwd, path.dirname(file));
   if (manager.getCwd() !== target.cwd) throw new Error("保存的执行会话属于其他工作目录。");
@@ -293,7 +293,7 @@ export async function openProjectWorker(opts: {
     checkTarget();
     const session = await createPiSession({
       cwd: target.cwd, agentDir: path.join(emHome(), "agent"), sessionDir: path.dirname(file), store, model,
-      thinkingLevel: resolveThinkingLevel(store.getSettings().chatThinkingLevel ?? "medium", supportedThinkingLevelsOfSpec(model)) as ThinkingLevelValue,
+      thinkingLevel: resolveThinkingLevel(task.workerSettings?.thinking ?? store.getSettings().chatThinkingLevel ?? "medium", supportedThinkingLevelsOfSpec(model)) as ThinkingLevelValue,
       workerRole: { caller: "mintbot", role, signal, checkTarget },
       mintBotWorker: { manager, inbox: { name: "mintbot-handoff", factory: inbox.extension } },
       systemPrompt: [role.prompt, "在当前绑定的 EasyMint 项目执行用户交办的工作，遵守项目规则和最新要求。用已配置的工具检查现状、动手并核对实际结果。需要测试就运行并注明结果。按任务约定逐项执行验证；修复后用同一验证命令重跑。交付物、运行回执、权限阻塞和未完成项要说准确；禁止把启动或历史结果当成本次验证。最终答复直接给用户，有待决定事项或只能部分完成时用 report_to_parent。",

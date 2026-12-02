@@ -214,7 +214,7 @@ export class MintBotHandoff {
   }
 
   all(): MintBotTaskRun[] {
-    return this.rows().map(row => ({ ...taskSummary(row), trackedSession:row.trackedSession, requiresCommand:row.requiresCommand, verificationTargets:row.verificationTargets, expectedVerificationExit:row.expectedVerificationExit, preparedRole: row.preparedRole, reportPath:row.reportPath, finalOnly:row.finalOnly, requiresReport:row.requiresReport, workspace: row.workspace, requestId: row.requestId, parentRunId: row.parentRunId,
+    return this.rows().map(row => ({ ...taskSummary(row), trackedSession:row.trackedSession, requiresCommand:row.requiresCommand, verificationTargets:row.verificationTargets, expectedVerificationExit:row.expectedVerificationExit, preparedRole: row.preparedRole, workerSettings: row.workerSettings, reportPath:row.reportPath, finalOnly:row.finalOnly, requiresReport:row.requiresReport, workspace: row.workspace, requestId: row.requestId, parentRunId: row.parentRunId,
       scopeVersion:version(row), followUp: row.followUp, receivedDay: row.receivedDay, followUpDay: row.followUpDay, error: row.error, result: row.result,
       effectiveInstruction: row.entries?.filter(entry => entry.kind === "scope").at(-1)?.text }));
   }
@@ -310,7 +310,7 @@ export class MintBotHandoff {
     }
     const previous = run.revision > 1 ? rows.find(r => r.id === run.id && r.revision === run.revision - 1) : undefined;
     this.persistRun({ ...taskSummary(run), trackedSession:run.trackedSession, requestId: run.requestId, parentRunId: run.parentRunId,
-      followUp: run.followUp, receivedDay: run.receivedDay, followUpDay: run.followUpDay, noWeb: run.noWeb, reportPath:run.reportPath, requiresReport:run.requiresReport, finalOnly:run.finalOnly ?? previous?.finalOnly, muted: run.muted ?? previous?.muted, workspace: run.workspace, preparedRole: run.preparedRole,
+      followUp: run.followUp, receivedDay: run.receivedDay, followUpDay: run.followUpDay, noWeb: run.noWeb, reportPath:run.reportPath, requiresReport:run.requiresReport, finalOnly:run.finalOnly ?? previous?.finalOnly, muted: run.muted ?? previous?.muted, workspace: run.workspace, preparedRole: run.preparedRole, workerSettings: run.workerSettings,
       requiresCommand: run.requiresCommand, verificationTargets: run.verificationTargets, expectedVerificationExit: run.expectedVerificationExit, deliveries: ownedTask(run) || run.trackedSession ? [] : undefined });
   }
 
@@ -408,7 +408,7 @@ export class MintBotHandoff {
     if (required?.length && row.kind === "research" && ["result", "attention"].includes(row.state) && !rows.some(r => r.id === row.id && r.revision > row.revision)) {
       const scope = row.entries?.filter(e => e.kind === "scope").at(-1);
       rows.push({ id: row.id, runId: randomUUID(), kind: "research", revision: row.revision + 1,
-        title: row.title, projectId: row.projectId, researchScope: row.researchScope, agentId: row.agentId, preparedRole: row.preparedRole, workspace:row.workspace, reportPath:row.reportPath, finalOnly:row.finalOnly, requiresReport:row.requiresReport,
+        title: row.title, projectId: row.projectId, researchScope: row.researchScope, agentId: row.agentId, preparedRole: row.preparedRole, workerSettings: row.workerSettings, workspace:row.workspace, reportPath:row.reportPath, finalOnly:row.finalOnly, requiresReport:row.requiresReport,
         instruction: [dateBoundInstruction(scope?.text ?? row.instruction, scope?.day ?? row.receivedDay),
           ...(!scope && row.followUp ? [dateBoundInstruction(row.followUp, row.followUpDay)] : []),
           ...(row.entries ?? []).filter(e => e.kind === "note").map(e => dateBoundInstruction(e.text, e.day))].join("\n"),
@@ -431,7 +431,7 @@ export class MintBotHandoff {
     row.pendingContinuation = false;
     row.state = "recorded";
     this.commit(rows);
-    return { ...taskSummary(row), preparedRole: row.preparedRole, workspace:row.workspace, reportPath:row.reportPath, finalOnly:row.finalOnly, requiresReport:row.requiresReport, noWeb:row.noWeb };
+    return { ...taskSummary(row), preparedRole: row.preparedRole, workerSettings: row.workerSettings, workspace:row.workspace, reportPath:row.reportPath, finalOnly:row.finalOnly, requiresReport:row.requiresReport, noWeb:row.noWeb };
   }
 
   pendingContinuation(runId: string) { return !!this.rows().find(r => r.runId === runId)?.pendingContinuation; }

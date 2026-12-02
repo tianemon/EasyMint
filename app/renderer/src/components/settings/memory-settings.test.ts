@@ -83,18 +83,16 @@ it("retains the visible document on a refresh error and recovers on the next upd
   expect(host.textContent).not.toContain("synthetic document failure");
 });
 
-it("uses one editor for both scopes and keeps a draft tied to its file", async () => {
+it("opens the same editor in MiBo settings with only the dedicated Bot document", async () => {
   const bot = { file: "/synthetic/BOT_MEMORY.md", hash: "c".repeat(64), content: "# MEMORY\n\n专属正文。" };
-  readDocument.mockImplementation(async scope => structuredClone(scope === "bot" ? bot : documentValue));
-  saveDocument.mockImplementationOnce(async content => ({ ...bot, content }));
-  await act(async () => button("全局记忆")!.click());
-  const option = document.querySelectorAll<HTMLButtonElement>('[role="option"]');
-  await act(async () => [...option].find(node => node.textContent === "MiBo 记忆")!.click());
+  const saveMemory = vi.fn(async content => ({...bot, content}));
+  Object.assign(window.electronAPI,{mintBot:{readMemory:async()=>bot, saveMemory, onMemoryChanged:()=>()=>{}}});
+  await act(async () => root.render(createElement(MemoryTab, {key:"bot", scope:"bot"})));
   const field = host.querySelector("textarea")!;
   expect(field.getAttribute("aria-label")).toBe("BOT_MEMORY.md");
-  expect(field.value).toBe(bot.content);
-  await input(field, "修改专属正文。");
-  expect(button("MiBo 记忆")!.disabled).toBe(true);
+  expect(host.querySelector('[role="switch"]')).toBeNull();
+  await input(field,"修改专属正文。");
   await act(async () => button("保存")!.click());
-  expect(saveDocument).toHaveBeenCalledExactlyOnceWith("修改专属正文。", bot.hash, "bot");
+  expect(saveMemory).toHaveBeenCalledExactlyOnceWith("修改专属正文。",bot.hash);
+  expect(saveDocument).not.toHaveBeenCalled();
 });

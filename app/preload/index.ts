@@ -24,8 +24,10 @@ const mintBot: MintBotApi = {
   unread: () => ipcRenderer.invoke("mintbot:unread"),
   markRead: (generation, replyCount) => ipcRenderer.invoke("mintbot:mark-read", { generation, replyCount }),
   saveProfile: (name, preferences) => ipcRenderer.invoke("mintbot:save-profile", { name, preferences }),
-  chooseAvatar: () => ipcRenderer.invoke("mintbot:choose-avatar"),
-  resetAvatar: () => ipcRenderer.invoke("mintbot:reset-avatar"),
+  clearHistory: expected => ipcRenderer.invoke("mintbot:configure", { ...expected, enabled: true, clear: true }),
+  readMemory: () => desktopApi.memory.readDocument("bot"),
+  saveMemory: (content, hash) => desktopApi.memory.saveDocument(content, hash, "bot"),
+  onMemoryChanged: listener => desktopApi.memory.onChanged(listener),
   open: sessionId => ipcRenderer.invoke("mintbot:open", sessionId),
   view: historyLimit => ipcRenderer.invoke("mintbot:view", historyLimit),
   models: () => ipcRenderer.invoke("mintbot:models"),
@@ -743,7 +745,8 @@ const desktopApi = {
 };
 const launcher = { availability:mintBot.availability,configure:mintBot.configure,profile: mintBot.profile, unread:mintBot.unread, open: mintBot.open, saveProfile: mintBot.saveProfile,
   roleSettings: mintBot.roleSettings, saveRoleSettings: mintBot.saveRoleSettings,
-  chooseAvatar: mintBot.chooseAvatar, resetAvatar: mintBot.resetAvatar, onChange: mintBot.onChange };
+  clearHistory: mintBot.clearHistory, models: mintBot.models, readMemory: mintBot.readMemory,
+  saveMemory: mintBot.saveMemory, onMemoryChanged: mintBot.onMemoryChanged, onChange: mintBot.onChange };
 const inBotWindow = process.argv.includes("--em-mintbot-window");
 contextBridge.exposeInMainWorld("electronAPI", inBotWindow ? {
   mintBot: {...mintBot,configure:undefined}, platform: process.platform,

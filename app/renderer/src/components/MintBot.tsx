@@ -1,15 +1,12 @@
 import type { MintBotMessage } from "@shared/mintbot";
 import { MiBoAvatar } from "./MiBoAvatar";
-import { MintBotRoleButton } from "./settings/MintBotRoleButton";
-import { MintBotLayoutControls } from "./settings/MintBotLayoutControls";
-import { useMintBotLauncherLayout } from "../stores/mintbot-launcher-layout";
+import { MintBotSettings } from "./settings/MintBotSettings";
+import { ContextMenu, type ContextMenuData } from "./ContextMenu";
+import { setCharacterHidden, useMintBotLauncherLayout } from "../stores/mintbot-launcher-layout";
 import { useMintBotLauncherDrag } from "./useMintBotLauncherDrag";
 import { memo, useCallback, useEffect, useId, useLayoutEffect, useRef, useState } from "react";
-import { DEFAULT_MINTBOT_NAME, MINTBOT_THINKING, type MintBotAttachment, type MintBotAttachmentKind, type MintBotChatThinking, type MintBotModel, type MintBotProfile, type MintBotView } from "@shared/mintbot";
-import { resolveThinkingLevel } from "@shared/thinking-levels";
-import { thinkingLevelLabel } from "../lib/thinking-options";
+import { DEFAULT_MINTBOT_NAME, type MintBotAttachment, type MintBotAttachmentKind, type MintBotProfile, type MintBotView } from "@shared/mintbot";
 import { appText, uiText, useUiLocale } from "../lib/i18n";
-import { Select } from "./Select";
 import { ChatInputCard, ChatSendButton, ChatTextarea } from "./ChatInputCard";
 import { TextBlockView } from "./ChatBlocks";
 import { CopyBubbleBtn } from "./ChatBubbleActions";
@@ -19,15 +16,8 @@ import { ComposerPopover } from "./ui/ComposerPopover";
 import { ProjectMenuIcon } from "./ui/ProjectMenuIcon";
 import { WindowControls } from "./WindowControls";
 import { MintBotTasks } from "./MintBotTasks";
-import { DialogCloseButton } from "./ui/DialogCloseButton";
-import { Modal } from "./ui/Modal";
 import { toast } from "./ui/Toast";
 import "./mintbot.css";
-
-function Avatar({ profile, size = 32, companion = false }: { profile?: MintBotProfile; size?: number; companion?: boolean }): JSX.Element {
-  if (profile?.avatar) return <img className="mintbot-avatar" draggable={false} style={{width:size,height:size}} src={profile.avatar} alt="" />;
-  return <MiBoAvatar size={size} companion={companion} />;
-}
 
 export function MintBotLauncher({ sessionId }: { sessionId?: string }): JSX.Element | null {
   useUiLocale();
@@ -36,8 +26,9 @@ export function MintBotLauncher({ sessionId }: { sessionId?: string }): JSX.Elem
   const [unread, setUnread] = useState(0);
   const [enabled,setEnabled]=useState(false);
   const layout = useMintBotLauncherLayout();
-  const drag = useMintBotLauncherDrag(layout.position, enabled, () => toast(uiText("mintbot.layoutSaveFailed")));
+  const drag = useMintBotLauncherDrag(layout.position, enabled && !layout.hidden, () => toast(uiText("mintbot.layoutSaveFailed")));
   const launcher = useRef<HTMLButtonElement>(null);
+  const [contextMenu, setContextMenu] = useState<ContextMenuData | null>(null);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const report = (error: unknown) => toast(appText(error instanceof Error ? error.message : String(error)));
 
@@ -55,6 +46,7 @@ export function MintBotLauncher({ sessionId }: { sessionId?: string }): JSX.Elem
           if (launcher.current && document.activeElement === launcher.current) {
             launcher.current.closest("main")?.focus({preventScroll:true});
           }
+          setContextMenu(null);
           setSettingsOpen(false);
         }
         setEnabled(state.enabled);
@@ -70,8 +62,13 @@ export function MintBotLauncher({ sessionId }: { sessionId?: string }): JSX.Elem
   if (!enabled)return null;
   const name = profile?.name ?? DEFAULT_MINTBOT_NAME;
   const label = unread ? name + " · " + uiText("ui.MintBot.unread", { count: unread }) : name;
-  function openSettings(): void {
-    setSettingsOpen(true);
+  function showMenu(x: number, y: number, anchor?: HTMLElement) {
+    setContextMenu({ x, y, anchor, items: [
+      { id: "settings", label: uiText("environment.settings"), onClick: () => setSettingsOpen(true) },
+      { id: "visibility", label: uiText(layout.hidden ? "mintbot.showCharacter" : "mintbot.hide"), onClick: () => {
+        try { setCharacterHidden(!layout.hidden); } catch { toast(uiText("mintbot.layoutSaveFailed")); }
+      } },
+    ] });
   }
 
   return (
@@ -81,18 +78,19 @@ export function MintBotLauncher({ sessionId }: { sessionId?: string }): JSX.Elem
           type="button"
           className="mintbot-launcher"
           ref={launcher}
-          style={drag.style} data-dragging={drag.dragging || undefined} {...drag.handlers}
-          aria-label={label} title={uiText("mintbot.launcherHint", {name})}
+          style={layout.hidden ? undefined : drag.style} data-compact={layout.hidden || undefined}
+          data-dragging={!layout.hidden && drag.dragging || undefined} {...(layout.hidden ? {} : drag.handlers)}
+          aria-label={label} title={uiText(layout.hidden ? "mintbot.compactHint" : "mintbot.launcherHint", {name})} aria-haspopup="menu"
           onClick={() => void api.open(sessionId).catch(report)}
-          onContextMenu={event => { event.preventDefault(); openSettings(); }}
+          onContextMenu={event => { event.preventDefault(); showMenu(event.clientX, event.clientY); }}
           onKeyDown={event => {
             if (event.key === "ContextMenu" || (event.shiftKey && event.key === "F10")) {
               event.preventDefault();
-              openSettings();
+              showMenu(0, 0, event.currentTarget);
             }
           }}
         >
-          <Avatar profile={profile} size={layout.size} companion />
+          {layout.hidden ? <span aria-hidden="true" className="mintbot-monogram">MiBo</span> : <MiBoAvatar style={profile?.style} size={layout.size} companion />}
           {unread > 0 && <svg className="mintbot-unread" viewBox="0 0 32 32" aria-hidden="true">
             <circle cx="16" cy="14" r="13" />
             <path d="M11 23h10l-4.3 6a.85.85 0 0 1-1.4 0z" />
@@ -100,112 +98,9 @@ export function MintBotLauncher({ sessionId }: { sessionId?: string }): JSX.Elem
           </svg>}
         </button>
       </div>
-      {settingsOpen && <BotSettings profile={profile} onClose={() => setSettingsOpen(false)} />}
+      {contextMenu && <ContextMenu keyboard borderless menu={contextMenu} onClose={() => setContextMenu(null)} />}
+      {settingsOpen && profile && <MintBotSettings profile={profile} onClose={() => setSettingsOpen(false)} />}
     </>
-  );
-}
-
-function BotSettings({ profile, onClose, editModel = false }: { profile?: MintBotProfile; editModel?: boolean; onClose: () => void }) {
-  const api = window.electronAPI.mintBot;
-  const [name, setName] = useState(profile?.name ?? DEFAULT_MINTBOT_NAME);
-  const [models, setModels] = useState<MintBotModel[]>();
-  // Undefined keeps the saved preference, null explicitly follows the global model.
-  const [modelChoice, setModelChoice] = useState<MintBotProfile["model"] | null>();
-  const [chatThinking, setChatThinking] = useState<MintBotChatThinking>(profile?.chatThinking ?? "off");
-  const [saving, setSaving] = useState(false);
-  const [error, setError] = useState("");
-  const requested = modelChoice === undefined ? profile?.model : modelChoice;
-  const selected = models?.find(item => item.provider === requested?.provider && item.id === requested.id);
-  const defaultModel = models?.find(item => item.isDefault);
-  const levels = (selected ?? defaultModel)?.thinking;
-  const actualThinking = resolveThinkingLevel(chatThinking, levels);
-  const inherit = defaultModel
-    ? uiText("ui.MintBot.inheritNamedModel", { model: defaultModel.label })
-    : uiText("ui.MintBot.inheritModel");
-  const report = (e: unknown) => setError(appText(e instanceof Error ? e.message : String(e)));
-
-  useEffect(() => {
-    if (!editModel) return;
-    let revision = 0;
-    const refresh = () => {
-      const current = ++revision;
-      void api.models().then(result => {
-        if (current !== revision) return;
-        setModels(result);
-        setModelChoice(choice => choice && !result.some(m => m.provider === choice.provider && m.id === choice.id) ? null : choice);
-        setError("");
-      }).catch(error => { if (current === revision) report(error); });
-    };
-    refresh();
-    window.addEventListener("focus", refresh);
-    return () => { revision++; window.removeEventListener("focus", refresh); };
-  }, [api, editModel]);
-
-  async function save() {
-    if (saving || !name.trim()) return;
-    setSaving(true);
-    try {
-      await api.saveProfile(name.trim(), editModel ? { chatThinking, model: modelChoice } : undefined);
-      onClose();
-    } catch (error) { report(error); setSaving(false); }
-  }
-
-  return (
-    <Modal onClose={onClose} overlayClassName="bg-black/40">
-      <form className="mintbot-settings em-flat-fields" noValidate aria-label={uiText("ui.MintBot.settings")}
-        onSubmit={event => { event.preventDefault(); void save(); }}>
-        <header>
-          <h2>{uiText("ui.MintBot.settings")}</h2>
-          <DialogCloseButton onClick={onClose} />
-        </header>
-        <div className="mintbot-settings-body">
-          <div className="mintbot-setting-field">
-            <label htmlFor="mintbot-settings-name">{uiText("ui.MintBot.name")}</label>
-            <div className="mintbot-profile-row">
-              <button type="button" className="mintbot-avatar-picker em-hover-control" disabled={saving}
-                aria-label={uiText("ui.MintBot.avatar")} title={uiText("ui.MintBot.avatar")}
-                onClick={() => void api.chooseAvatar().catch(report)}>
-                <Avatar profile={profile} size={40} />
-              </button>
-              <input id="mintbot-settings-name" className="em-input" autoFocus maxLength={60} required
-                disabled={saving} value={name} onChange={event => setName(event.target.value)} />
-            </div>
-          </div>
-          {editModel && <>
-            <div className="mintbot-setting-field">
-              <label htmlFor="mintbot-settings-model">{uiText("ui.MintBot.model")}</label>
-              <Select id="mintbot-settings-model" block borderless menuClassName="mintbot-settings-options"
-                value={selected?.id ?? ""} disabled={saving || !models?.length}
-                options={[{ value: "", label: inherit }, ...(models ?? []).map(item => ({ value: item.id, label: item.label }))]}
-                onChange={id => {
-                  const choice = models?.find(item => item.id === id);
-                  setModelChoice(choice ? { provider: choice.provider, id: choice.id } : null);
-                }} />
-            </div>
-            <div className="mintbot-setting-field">
-              <label htmlFor="mintbot-settings-thinking">{uiText("ui.MintBot.chatThinking")}</label>
-              <Select id="mintbot-settings-thinking" block borderless menuClassName="mintbot-settings-options"
-                value={chatThinking} disabled={saving} onChange={value => setChatThinking(value as MintBotChatThinking)}
-                options={MINTBOT_THINKING.map(value => ({ value, label: thinkingLevelLabel(value) }))}
-                aria-describedby={levels && actualThinking !== chatThinking ? "mintbot-effective-thinking" : undefined} />
-              {levels && actualThinking !== chatThinking && <small id="mintbot-effective-thinking">
-                {uiText("ui.MintBot.effectiveThinking", { level: thinkingLevelLabel(actualThinking) })}
-              </small>}
-            </div>
-          </>}
-          <MintBotLayoutControls disabled={saving} />
-          <div><MintBotRoleButton disabled={saving} /></div>
-          {error && <p role="alert">{error}</p>}
-        </div>
-        <footer>
-          {profile?.avatar && <button type="button" className="settings-action" data-tone="quiet" disabled={saving}
-            onClick={() => void api.resetAvatar().catch(report)}>{uiText("ui.MintBot.resetAvatar")}</button>}
-          <button type="submit" className="settings-action btn-accent" disabled={!name.trim() || saving}>
-            {uiText("ui.MintBot.save")}
-          </button>
-        </footer>
-      </form>
-    </Modal>
   );
 }
 
@@ -217,7 +112,7 @@ async function requestKey(text: string, project?: string, session?: string, fing
   return Array.from(new Uint8Array(hash), byte => byte.toString(16).padStart(2, "0")).join("");
 }
 
-const ChatLine = memo(function ChatLine({ role, text, attachments, issue, files, profile }: MintBotMessage & {profile?: MintBotProfile}) {
+const ChatLine = memo(function ChatLine({ role, text, attachments, issue, files, profile, onChooseStyle }: MintBotMessage & {profile?: MintBotProfile; onChooseStyle: () => void}) {
   const [error,setError] = useState("");
   const replyBody = useRef<HTMLDivElement>(null);
   function copyText() {
@@ -243,7 +138,9 @@ const ChatLine = memo(function ChatLine({ role, text, attachments, issue, files,
   );
   return <div className="mintbot-reply">
     <div className="msg-assistant-identity mintbot-reply-identity">
-      <Avatar profile={profile} size={32} />
+      <button type="button" className="mintbot-chat-avatar" aria-label={uiText("mintbot.appearance")} onClick={onChooseStyle}>
+        <MiBoAvatar style={profile?.style} size={32} />
+      </button>
       <span>{profile?.name ?? DEFAULT_MINTBOT_NAME}</span>
     </div>
     <div className="mintbot-reply-row">
@@ -272,7 +169,8 @@ export function MintBotWindow(): JSX.Element {
     void api.activity().catch(console.error);
   }
   const [sending, setSending] = useState(false);
-  const [panel, setPanel] = useState<"settings" | "tasks">();
+  const [panel, setPanel] = useState<"settings" | "styles" | "tasks">();
+  const chooseStyle = useCallback(() => setPanel("styles"), []);
   const [menu, setMenu] = useState(false);
   const menuTrigger = useRef<HTMLButtonElement>(null);
   const menuPanel = useRef<HTMLDivElement>(null);
@@ -415,7 +313,7 @@ export function MintBotWindow(): JSX.Element {
         <WindowControls includeLinux />
       </header>
       {panel === "tasks" && <MintBotTasks onClose={() => setPanel(undefined)} />}
-      {panel === "settings" && <BotSettings profile={view?.profile} editModel onClose={() => setPanel(undefined)} />}
+      {(panel === "settings" || panel === "styles") && view && <MintBotSettings profile={view.profile} chooseStyle={panel === "styles"} onClose={() => setPanel(undefined)} />}
       <div className="chat-messages mintbot-messages selectable" ref={messages} role="log" onScroll={event => {
         const list = event.currentTarget;
         const wasFollowing = followLatest.current;
@@ -426,7 +324,7 @@ export function MintBotWindow(): JSX.Element {
           {view?.hasOlder && <button className="settings-action" onClick={() => {
             followLatest.current = false; setHistoryLimit(limit => limit + 80);
           }}>{uiText("ui.MintBot.older")}</button>}
-          {view?.messages.map(({ref, ...message}) => <ChatLine key={ref} {...message} profile={view.profile} />)}
+          {view?.messages.map(({ref, ...message}) => <ChatLine key={ref} {...message} profile={view.profile} onChooseStyle={chooseStyle} />)}
           {busy && <div className="mintbot-waiting" role="status" aria-label={uiText("ui.MintBot.waiting")}>
             <span aria-hidden="true" /><span aria-hidden="true" /><span aria-hidden="true" />
           </div>}

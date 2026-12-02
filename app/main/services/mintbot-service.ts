@@ -2,11 +2,11 @@ import { getPromptDefaults } from "./system-prompt-manager";
 import { setTimeout as delay } from "node:timers/promises";
 import { addressedSession, sessionDirections, wantsExistingResearch, requestsFreshSession, independentResearch, researchCandidates, researchJournalAllowed, researchChoices, hasRelatedCandidate, MintBotAgentPool } from "./mintbot-agent-pool";
 import { createHash, randomUUID } from "node:crypto";
-import { existsSync, mkdirSync, statSync } from "node:fs";
+import { existsSync, mkdirSync } from "node:fs";
 import path from "node:path";
-import { app, BrowserWindow, dialog, nativeImage, shell } from "electron";
+import { app, BrowserWindow, dialog, shell } from "electron";
 import { z } from "zod";
-import { MINTBOT_THINKING } from "../../shared/mintbot";
+import { MINTBOT_STYLES, MINTBOT_THINKING } from "../../shared/mintbot";
 import type { MintBotProfile, MintBotSource, MintBotTaskRun } from "../../shared/mintbot";
 import { emHome } from "../utils/paths";
 import type { AgentService } from "./agent-service";
@@ -37,6 +37,7 @@ import { dateBoundInstruction, latestTaskRuns, messageText, unquotedUserText, fi
 import type { AgentSession } from "./pi-sdk";
 import { botMemoryIntent, createMintBotMemoryTools, type MintBotMemoryContext } from "./mintbot-memory";
 import { createProjectMemoryReadTool } from "./mintbot-project-memory";
+import { sourceWorkerSettings } from "./mintbot-model";
 import { mintBotProfileStore } from "./mintbot-profile";
 import { bindWorkerMemory, workerMemoryParameter, workerMemoryScopes, workerMemoryTools } from "./memory/worker-read";
 import { createMintBotEnvironmentTool } from "./mintbot-environment";
@@ -97,7 +98,7 @@ function createBotRuntime(host:BotHost, store:Store, coordinator:SessionCoordina
   const acceptedSources = new Map<string, Source>();
   let source: Source | undefined;
   let botWindow: BrowserWindow | undefined;
-  let turn: { id: string; controller: AbortController } | undefined;
+  let turn: { id: string; controller: AbortController; source?: MintBotSource } | undefined;
   const attachments = new Map<string, Awaited<ReturnType<typeof readMintBotAttachment>>>();
   let picking = false;
   let latestStartedInputId: string | undefined;
@@ -315,9 +316,8 @@ function createBotRuntime(host:BotHost, store:Store, coordinator:SessionCoordina
 
   async function currentBotModels() {
     const [runtime, defaultModel] = await Promise.all([getModelRuntime(store), getActiveModel(store)]);
-    const provider = defaultModel?.provider ?? store.getSettings().apiProviders?.current;
-    const models = provider ? await runtime.getAvailable(provider) : [];
-    return { defaultModel, models };
+    const models = await runtime.getAvailable();
+    return { runtime, defaultModel, models };
   }
 
   const openAgent=botSessionFactory(host,store,directory,sessionFile,profile,canCompactNow);
@@ -450,6 +450,11 @@ function createBotRuntime(host:BotHost, store:Store, coordinator:SessionCoordina
       throw new Error("本次任务的记忆范围与执行目标不符。");
     }
     task.preparedRole = role;
+    if (!task.workerSettings) {
+      const origin = task.requestId && task.requestId === turn?.id ? turn?.source
+        : task.requestId ? activeSource(source) : undefined;
+      task.workerSettings = sourceWorkerSettings(origin?.sessionId, agents, store);
+    }
     assertBundledRole(role);
     const controller = new AbortController();
     if (role.disableWeb && task.kind === "research") Object.assign(task, { noWeb: true });
@@ -527,7 +532,7 @@ function createBotRuntime(host:BotHost, store:Store, coordinator:SessionCoordina
           local.push(await projectResearchHistory(projects.get(task.projectId!)!, () => checkMaterials(false)));
         }
         if (worker) projectModes.set(task.runId, worker.mode);
-        const session = worker?.session ?? await openAgent({systemPrompt:[role.prompt, mintbotResearchDelivery].join("\n\n"), file:researchFile(task.agentId ?? task.runId),
+        const session = worker?.session ?? await openAgent({systemPrompt:[role.prompt, mintbotResearchDelivery].join("\n\n"), file:researchFile(task.agentId ?? task.runId), workerSettings:task.workerSettings,
           customTools:inbox.tools(researchTools.map(tool=>({...tool,execute:(...args:Parameters<typeof tool.execute>)=>{checkActive();return tool.execute(...args);}})), report,[...local, ...memoryTools]),
           fork:task.parentRunId ? {parent:task.parentRunId,runId:task.runId} : undefined, inbox});
         try {
@@ -1308,47 +1313,30 @@ function createBotRuntime(host:BotHost, store:Store, coordinator:SessionCoordina
     await unreadReady;
     return Math.max(0, await timeline.replyCount() - repliesRead);
   });
-  ipcMain.handle("mintbot:save-profile", async (event, input: unknown) => {
+  ipcMain.handle("mintbot:save-profile", async (_event, input: unknown) => {
     const { name, preferences } = z.object({
-      name: z.string().trim().min(1).max(60),
-      preferences: z.object({ model: selectedModelSchema.nullable().optional(), chatThinking: z.enum(MINTBOT_THINKING).optional() }).optional(),
+      name: z.string().trim().min(1).max(60).optional(),
+      preferences: z.object({ style: z.enum(MINTBOT_STYLES).optional(), model: selectedModelSchema.nullable().optional(), chatThinking: z.enum(MINTBOT_THINKING).optional() }).optional(),
     }).parse(input);
-    if (!preferences) return saveProfile({ name });
-    botOnly(event);
-    const { model, chatThinking } = preferences;
+    const { style, model, chatThinking } = preferences ?? {};
+    const cycle = host.cycle();
     if (model) {
       const { models } = await currentBotModels();
       if (!models.some(candidate => candidate.provider === model.provider && candidate.id === model.id)) {
-        throw new Error("所选模型已不在当前供应商的可用列表中，请重新选择。");
+        throw new Error("所选供应商的模型已不可用，请重新选择。");
       }
     }
-    botOnly(event);
-    const next: Partial<MintBotProfile> = { name };
+    if (!host.active() || host.cycle() !== cycle) throw new Error("MiBo 设置已变化，请重新打开。");
+    const next: Partial<MintBotProfile> = {};
+    if (name !== undefined) next.name = name;
+    if (style !== undefined) next.style = style;
     if (model !== undefined) next.model = model ?? undefined;
     if (chatThinking !== undefined) next.chatThinking = chatThinking;
+    if (!Object.keys(next).length) return profile();
     const saved = saveProfile(next);
     idle.activity();
     return saved;
   });
-  ipcMain.handle("mintbot:choose-avatar", async event => {
-    const owner = BrowserWindow.fromWebContents(event.sender);
-    if (!owner) return profile();
-    const cycle=host.cycle();
-    const selection = await dialog.showOpenDialog(owner, {
-      properties: ["openFile"],
-      filters: [{ name: "PNG, JPEG, WebP", extensions: ["png", "jpg", "jpeg", "webp"] }],
-    });
-    if(!host.active() || host.cycle()!==cycle || owner.isDestroyed()) throw new Error("MintBot 设置已变化，请重选头像。");
-    const file = selection.filePaths[0];
-    if (selection.canceled || !file) return profile();
-    if (statSync(file).size > 10 * 1024 * 1024) throw new Error("头像文件须小于 10 MB。");
-    const image = nativeImage.createFromPath(file);
-    if (image.isEmpty()) throw new Error("无法读取头像。");
-    const { width, height } = image.getSize();
-    return saveProfile({ avatar: image.resize(width >= height ? { width: 128 } : { height: 128 }).toDataURL() });
-  });
-  ipcMain.handle("mintbot:reset-avatar", () => saveProfile({ avatar: null }));
-
   ipcMain.handle("mintbot:open", async (event, value: unknown) => {
     const owner = BrowserWindow.fromWebContents(event.sender);
     if (!owner || owner === botWindow) return;
@@ -1438,11 +1426,11 @@ function createBotRuntime(host:BotHost, store:Store, coordinator:SessionCoordina
   });
 
   const runKey = z.object({ taskId: z.uuid(), runId: z.uuid() });
-  ipcMain.handle("mintbot:models", async event => {
-    botOnly(event);
-    const { defaultModel, models } = await currentBotModels();
+  ipcMain.handle("mintbot:models", async () => {
+    const { runtime, defaultModel, models } = await currentBotModels();
+    const configured = store.getSettings().apiProviders?.configs;
     return models.map(model => ({
-      provider: model.provider, id: model.id, label: model.name,
+      provider: model.provider, providerLabel: configured?.[model.provider]?.name || runtime.getProvider(model.provider)?.name || model.provider, id: model.id, label: model.name,
       thinking: (supportedThinkingLevelsOfSpec(model) ?? ["off"]) as ThinkingLevelValue[],
       isDefault: model.provider === defaultModel?.provider && model.id === defaultModel.id,
     }));
@@ -1621,7 +1609,7 @@ function createBotRuntime(host:BotHost, store:Store, coordinator:SessionCoordina
   async function processInput(input: AcceptedInput & {receivedAt: number}) {
     const controller = new AbortController();
     latestStartedInputId = input.id;
-    turn = { id: input.id, controller };
+    turn = { id: input.id, controller, source: input.source };
     notify();
     try {
       await run(input.text, resolveInputSource(input), input.id, controller.signal, input.files, new Date(input.receivedAt), input.source, input.cutoff ?? timeline.legacyCutoff(input.receivedAt));

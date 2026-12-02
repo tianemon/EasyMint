@@ -27,7 +27,13 @@
   -webkit-app-region: no-drag;
 }
 .mintbot-launcher:hover, .mintbot-launcher:focus-visible { background: var(--color-surface-hover); }
-.mintbot-launcher:has(> img) { padding: var(--s3); }
+.mintbot-launcher[data-compact] {
+  right: 12px; bottom: 12px; height: 28px; min-width: 52px; padding-inline: 12px;
+  border-radius: 14px; background: var(--color-surface-elevated); color: var(--color-text-secondary);
+  box-shadow: var(--shadow-sm);
+}
+.mintbot-launcher[data-compact]:is(:hover,:focus-visible) { background: var(--color-surface-hover); color: var(--color-text-primary); }
+.mintbot-monogram { font: 600 12px/1 var(--font-sans); letter-spacing: .025em; }
 .mintbot-launcher[data-dragging] { cursor: grabbing; }
 .mintbot-launcher:has(.mibo-companion):hover:not(:focus-visible) { background: transparent; }
 .mibo-companion {
@@ -74,8 +80,10 @@ html:is([data-platform="win32"], [data-platform="linux"]) .mintbot-header { padd
 .mintbot-user-row { display: flex; justify-content: flex-end; }
 .mintbot-user-row .msg-bubble-user { max-width: 70%; }
 .mintbot-reply { display: flex; flex-direction: column; align-items: flex-start; gap: var(--s2); }
-.mintbot-reply-identity { max-width: 100%; }
-.mintbot-reply-identity > .mintbot-avatar { border-radius: var(--radius-lg); }
+.msg-assistant-identity.mintbot-reply-identity { max-width: 100%; align-items: flex-end; }
+.mintbot-chat-avatar { display: grid; flex: none; padding: 0; border: 0; background: transparent; border-radius: var(--radius-lg); cursor: pointer; }
+.mintbot-chat-avatar .mintbot-avatar { border-radius: inherit; }
+.mintbot-reply-identity > span:last-child { line-height: 1.12; }
 .mintbot-reply-identity > span:last-child { min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
 .mintbot-reply-row { display: flex; align-items: center; gap: var(--s2); width: 100%; }
 .mintbot-reply-bubble {
@@ -105,10 +113,14 @@ html:is([data-platform="win32"], [data-platform="linux"]) .mintbot-header { padd
 .mintbot-setting-field label { color: var(--color-text-secondary); font-size: var(--text-sm); font-weight: 500; }
 .mintbot-setting-field small { color: var(--color-text-muted); font-size: var(--text-xs); }
 .mintbot-settings :is(.em-input, .em-select-trigger) { border: 0; min-height: 40px; }
-.mintbot-profile-row { display: flex; align-items: center; gap: var(--s3); }
+.mintbot-profile-row { display: flex; align-items: flex-end; gap: var(--s3); }
 .mintbot-profile-row .em-input { min-width: 0; padding-inline: var(--s3); }
 .mintbot-avatar-picker { flex: none; border: 0; border-radius: var(--radius-full); cursor: pointer; }
-.mintbot-avatar-picker .mintbot-avatar { width: 40px; height: 40px; }
+.mintbot-avatar-picker { display: grid; }
+.mintbot-style-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: var(--s2); }
+.mintbot-style-grid button { display: grid; place-items: center; gap: var(--s1); padding: var(--s2); border-radius: var(--radius-lg); color: var(--color-text-secondary); font-size: var(--text-xs); }
+.mintbot-style-grid button:is(:hover,:focus-visible) { background: var(--color-surface-hover); }
+.mintbot-style-grid button[aria-pressed="true"] { color: var(--color-accent); background: var(--color-accent-soft); }
 .mintbot-settings footer { display: flex; align-items: center; gap: var(--s2); padding: var(--s3) var(--s6) var(--s4); }
 .mintbot-settings button[type="submit"] { margin-left: auto; padding-inline: var(--s6); }
 .mintbot-settings [role="alert"] { font-size: var(--text-sm); color: var(--color-danger); overflow-wrap: anywhere; }

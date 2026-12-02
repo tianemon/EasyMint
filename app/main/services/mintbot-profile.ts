@@ -1,17 +1,20 @@
 import { createHash } from "node:crypto";
 import path from "node:path";
 import { z } from "zod";
+import { DEFAULT_MINTBOT_STYLE, MINTBOT_STYLES } from "../../shared/mintbot";
 import type { MintBotProfile, MintBotRoleSettings, MintBotRoleSnapshot } from "../../shared/mintbot";
 import { defaultMintBotRole, mintbot, mintBotReplyPrompt } from "./mintbot";
 import { atomicWrite, lockConfigDirectory, readText } from "./native-config-storage";
 
 type Stored = Partial<MintBotProfile> & { role?: Partial<MintBotRoleSettings> };
+const styleSchema = z.enum(MINTBOT_STYLES);
 const roleSchema = z.object({ personality: z.string(), rules: z.string() }).strict();
 const roleChange = z.object({ role: roleSchema.nullable(), revision: z.string().regex(/^[0-9a-f]{64}$/u) }).strict();
 
 function appearance(stored: Stored): MintBotProfile {
-  const { name, avatar, model, chatThinking } = { ...mintbot.defaults, ...stored };
-  return { name, avatar, model, chatThinking };
+  const { name, model, chatThinking } = { ...mintbot.defaults, ...stored };
+  const style = styleSchema.safeParse(stored.style).data ?? DEFAULT_MINTBOT_STYLE;
+  return { name, style, model, chatThinking };
 }
 
 function resolvedRole(stored: Stored): MintBotRoleSettings {

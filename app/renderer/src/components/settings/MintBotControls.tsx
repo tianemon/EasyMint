@@ -1,7 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { DEFAULT_MINTBOT_NAME, type MintBotAvailability } from "@shared/mintbot";
-import { MintBotRoleButton } from "./MintBotRoleButton";
-import { MintBotLayoutControls } from "./MintBotLayoutControls";
 import { uiText } from "../../lib/i18n";
 import { Toggle } from "../ui/Toggle";
 import { Modal } from "../ui/Modal";
@@ -12,7 +10,7 @@ interface Confirmation {
   expected: MintBotAvailability;
 }
 
-export function MintBotControls() {
+export function MintBotControls({ clearOnly = false }: { clearOnly?: boolean } = {}) {
   const api = window.electronAPI.mintBot;
   const [state, setState] = useState<MintBotAvailability>();
   const [confirmation, setConfirmation] = useState<Confirmation>();
@@ -42,7 +40,8 @@ export function MintBotControls() {
     if (busy) return;
     setBusy(true); setError("");
     try {
-      await api.configure({ ...expected, enabled, clear });
+      if (clearOnly) await api.clearHistory(expected);
+      else await api.configure({ ...expected, enabled, clear });
       await refresh();
       setConfirmation(undefined);
       clearButton.current?.focus();
@@ -56,16 +55,15 @@ export function MintBotControls() {
   const disabling = confirmation?.action === "disable";
   return <div className="space-y-2">
     <div className="flex flex-wrap items-center gap-2">
+      {clearOnly ? <button ref={clearButton} type="button" disabled={busy} className="settings-action"
+        onClick={() => setConfirmation({action:"clear",expected:state})}>{uiText("mintbot.clearHistory")}</button> : <>
       <span className="text-sm font-medium">{DEFAULT_MINTBOT_NAME}</span>
       <Toggle checked={state.enabled} ariaLabel={DEFAULT_MINTBOT_NAME} disabled={busy} onChange={enabled => {
         if (enabled) void change(state, true, false);
         else setConfirmation({action:"disable",expected:state});
       }}/>
-      <span className="ml-auto"><MintBotRoleButton disabled={busy} /></span>
-      <button ref={clearButton} disabled={busy} className="settings-action"
-        onClick={() => setConfirmation({action:"clear",expected:state})}>{uiText("mintbot.clearHistory")}</button>
+      </>}
     </div>
-    <MintBotLayoutControls disabled={busy} />
     {error && <p role="alert">{error}</p>}
     {confirmation && <Modal tier="modal" onClose={() => { if (!busy) setConfirmation(undefined); }} overlayClassName="bg-black/40">
       <section className="mintbot-panel mintbot-confirm" role="dialog" aria-modal="true" aria-label={uiText(disabling ? "mintbot.disableTitle" : "mintbot.clearHistory")}>
@@ -73,10 +71,10 @@ export function MintBotControls() {
         {disabling && <p>{uiText("mintbot.pauseDetail")}</p>}
         <p>{uiText("mintbot.clearDetail")}</p>
         <div className="flex flex-wrap justify-end gap-2">
-          <button disabled={busy} data-tone="quiet" className="settings-action" onClick={() => setConfirmation(undefined)}>{uiText("common.cancel")}</button>
-          {disabling && <button disabled={busy} autoFocus data-tone="accent" className="settings-action"
+          <button type="button" disabled={busy} data-tone="quiet" className="settings-action" onClick={() => setConfirmation(undefined)}>{uiText("common.cancel")}</button>
+          {disabling && <button type="button" disabled={busy} autoFocus data-tone="accent" className="settings-action"
             onClick={() => void change(confirmation.expected, false, false)}>{uiText("mintbot.keepHistory")}</button>}
-          <button disabled={busy} data-tone="danger" className="settings-action"
+          <button type="button" disabled={busy} data-tone="danger" className="settings-action"
             onClick={() => void change(confirmation.expected, !disabling && confirmation.expected.enabled, true)}>
             {uiText(disabling ? "mintbot.disableClear" : "mintbot.clearHistory")}
           </button>

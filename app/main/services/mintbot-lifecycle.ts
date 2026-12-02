@@ -88,6 +88,7 @@ export function registerBotHost(base:string,create:(host:BotHost)=>Runtime) {
             return cb(e,...args);
           }
           if(!active())throw new Error("MintBot 已停用或正在切换对话。");
+          if(channel==="mintbot:models" || channel==="mintbot:save-profile") settingsWindow(e,botWindows,true);
           const admitted=cycle;
           const result=cb(e,...args);
           if(result && typeof (result as {then?:unknown}).then==="function")return Promise.resolve(result).then(value=>{
@@ -127,8 +128,8 @@ export function registerBotHost(base:string,create:(host:BotHost)=>Runtime) {
   }
   ipcMain.handle("mintbot:availability",()=>({enabled:available(),generation:state.generation,revision:cycle}));
   ipcMain.handle("mintbot:configure", async(event,raw:unknown)=>{
-    settingsWindow(event,botWindows);
     const input=z.object({enabled:z.boolean(),clear:z.boolean(),generation:z.string(),revision:z.number().int().nonnegative()}).strict().parse(raw);
+    settingsWindow(event,botWindows,available() && input.clear && input.enabled);
     if(changing || input.generation!==state.generation || input.revision!==cycle)throw new Error("MintBot 状态已变化，请刷新设置。");
     changing=true;
     try {

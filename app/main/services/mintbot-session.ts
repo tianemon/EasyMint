@@ -7,7 +7,9 @@ import type {ResearchInbox} from "./mintbot-inbox";
 import type {BotHost} from "./mintbot-lifecycle";
 import {acceptMintBotCut,compactionTailTokens,foregroundCompaction,installMintBotRequestPolicy,mintBotCompaction} from "./mintbot-compaction";
 import {limitDeliveryProjection} from "./mintbot-delivery-context";
-import {getActiveModel,getModelRuntime} from "./pi-init";
+import { resolveMintBotModel } from "./mintbot-model";
+import type { MintBotWorkerSettings } from "../../shared/mintbot";
+import {getModelRuntime} from "./pi-init";
 import {supportedThinkingLevelsOfSpec} from "./pi-init-static";
 import {disposePiSession} from "./pi-session";
 import {createAgentSession,getDefaultResourceLoaderClass,getSessionManagerClass,getSettingsManagerClass,getPiTokenEstimator,type ToolDefinition} from "./pi-sdk";
@@ -17,6 +19,7 @@ interface SessionOptions {
   systemPrompt: string;
   file: string;
   customTools: ToolDefinition[];
+  workerSettings?: MintBotWorkerSettings;
   fork?: {parent:string;runId:string};
   inbox?: ResearchInbox;
   memoryReference?: () => Promise<{ customType: string; content: string; display: boolean; details?: unknown } | undefined>;
@@ -38,7 +41,7 @@ export function botSessionFactory(
   canCompactNow: () => boolean,
 ) {
   const generation=host.generation;
-  return async function openAgent({systemPrompt,file,customTools,fork,inbox,memoryReference,canUseMemory,foregroundPolicy}:SessionOptions) {
+  return async function openAgent({systemPrompt,file,customTools,fork,inbox,memoryReference,canUseMemory,foregroundPolicy,workerSettings}:SessionOptions) {
     const cycle = host.cycle();
     const checkForeground = () => {
       if (!host.active() || host.cycle() !== cycle || foregroundPolicy?.maintenance && !canCompactNow()) {
@@ -47,15 +50,10 @@ export function botSessionFactory(
     };
     const isBot = file === sessionFile || path.basename(file).startsWith("parent-");
     const preferences = isBot ? profile() : undefined;
-    const [modelRuntime, defaultModel, SessionManager, ResourceLoader, SettingsManager] = await Promise.all([
-      getModelRuntime(store), getActiveModel(store), getSessionManagerClass(), getDefaultResourceLoaderClass(), getSettingsManagerClass(),
+    const [modelRuntime, model, SessionManager, ResourceLoader, SettingsManager] = await Promise.all([
+      getModelRuntime(store), resolveMintBotModel(store, isBot ? preferences?.model : workerSettings?.model),
+      getSessionManagerClass(), getDefaultResourceLoaderClass(), getSettingsManagerClass(),
     ]);
-    const selected = preferences?.model;
-    const provider = defaultModel?.provider ?? store.getSettings().apiProviders?.current;
-    let model = defaultModel;
-    if (selected && selected.provider === provider && selected.id !== defaultModel?.id) {
-      model = (await modelRuntime.getAvailable(selected.provider)).find(candidate => candidate.id === selected.id) ?? defaultModel;
-    }
     if (!model) throw new Error("请先在 EasyMint 设置中选择可用模型。");
     const resuming = existsSync(file);
     let sessionManager = resuming ? SessionManager.open(file, directory) : SessionManager.create(directory, directory);
@@ -68,7 +66,7 @@ export function botSessionFactory(
     const levels = supportedThinkingLevelsOfSpec(model);
     let thinking: ThinkingLevelValue | undefined;
     if (foreground) thinking = resolveThinkingLevel(preferences?.chatThinking ?? "off", levels) as ThinkingLevelValue;
-    else if (preferences) thinking = resolveThinkingLevel(store.getSettings().chatThinkingLevel ?? "medium", levels) as ThinkingLevelValue;
+    else thinking = resolveThinkingLevel(workerSettings?.thinking ?? store.getSettings().chatThinkingLevel ?? "medium", levels) as ThinkingLevelValue;
     const settingsManager = SettingsManager.inMemory({ compaction });
     if (estimator && foregroundPolicy?.maintenance) {
       settingsManager.getCompactionKeepRecentTokens = () => mintBotCompaction(model.contextWindow, model.maxTokens,

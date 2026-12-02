@@ -88,7 +88,7 @@ it("saves a natural request through the real Pi tool and projects only the curre
   models.runtime = runtime;
   models.active = runtime.getModel("mintbot-memory-fixture", "local");
   const open = botSessionFactory({ generation: "initial", active: () => true, cycle: () => 0 }, f.store,
-    f.directory, f.file, () => ({ name: "MintBot", avatar: null, chatThinking: "off" }), () => false);
+    f.directory, f.file, () => ({ name: "MintBot", style: "maid", chatThinking: "off" }), () => false);
   f.memory.saveDocument("# MEMORY\n\n- 所有会话共用的约定。\n", f.memory.readDocument().hash);
   f.memory.saveDocument("# MEMORY\n\n- 上次的测试称呼。\n", f.memory.readDocument("bot").hash, "bot");
   const quote = "把我刚才说的偏好记下来。";

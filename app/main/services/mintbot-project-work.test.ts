@@ -17,7 +17,7 @@ import type { ProjectService } from "./project-service";
 import type { Store } from "./store";
 
 vi.mock("./pi-session", () => ({ createPiSession: vi.fn() }));
-vi.mock("./pi-init", () => ({ getActiveModel: () => ({ reasoning: false }) }));
+vi.mock("./pi-init", () => ({ getActiveModel: () => ({ reasoning: false }), getModelRuntime: async () => ({getAvailable:async (provider:string) => [{provider,id:"from-developer",reasoning:true}]}) }));
 const modes = vi.hoisted(() => new Map<string, string>());
 vi.mock("./session-cache", () => ({ readCache: (id: string) => modes.has(id) ? { permissionMode: modes.get(id) } : null }));
 vi.mock("electron", () => ({ app: { isPackaged: false }, BrowserWindow: { getAllWindows: () => [] } }));
@@ -104,6 +104,14 @@ async function worker(sessionId?: string, overrides: Partial<MintBotTaskRun> = {
   const use = (name: string, args: Record<string, unknown>) => options.canUseTool!(name, args, {toolUseID: randomUUID(), signal: control.signal});
   return {channel, control, task, ledger, use, options};
 }
+
+it("applies the source chat model to a worker targeting a different project", async () => {
+  const {channel,options} = await worker(undefined,{workerSettings:{model:{provider:"source",id:"from-developer"},thinking:"high"}});
+  try {
+    expect(options.model).toMatchObject({provider:"source",id:"from-developer"});
+    expect(options.thinkingLevel).toBe("high");
+  } finally { await channel.close(); }
+});
 
 it("uses the target permission policy and rejects a changed directory or a stale execution scope", async () => {
   const {channel, task, ledger, use} = await worker();

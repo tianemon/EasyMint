@@ -3,6 +3,12 @@ import type { ThinkingLevelValue } from "./thinking-levels";
 
 export const MINTBOT_THINKING = ["off", "low", "medium", "high"] as const;
 export const DEFAULT_MINTBOT_NAME = "MiBo";
+export const MINTBOT_STYLES = ["maid", "energy", "overtime", "builder", "teacher", "catgirl"] as const;
+export type MintBotStyle = typeof MINTBOT_STYLES[number];
+export const DEFAULT_MINTBOT_STYLE: MintBotStyle = "maid";
+export interface MintBotModelRef { provider: string; id: string }
+export interface MintBotWorkerSettings { model?: MintBotModelRef; thinking?: string }
+
 export type MintBotChatThinking = typeof MINTBOT_THINKING[number];
 
 export interface MintBotRoleSettings { personality: string; rules: string }
@@ -10,8 +16,8 @@ export interface MintBotRoleSnapshot extends MintBotRoleSettings { revision: str
 
 export interface MintBotProfile {
   name: string;
-  avatar: string | null;
-  model?: { provider: string; id: string };
+  style: MintBotStyle;
+  model?: MintBotModelRef;
   chatThinking?: MintBotChatThinking;
 }
 
@@ -52,9 +58,11 @@ export interface MintBotApi {
   saveRoleSettings(role: MintBotRoleSettings | null, revision: string): Promise<MintBotRoleSnapshot>;
   unread(): Promise<number>;
   markRead(generation: string, replyCount: number): Promise<boolean>;
-  saveProfile(name: string, preferences?: { chatThinking?: MintBotChatThinking; model?: MintBotProfile["model"] | null }): Promise<MintBotProfile>;
-  chooseAvatar(): Promise<MintBotProfile>;
-  resetAvatar(): Promise<MintBotProfile>;
+  saveProfile(name?: string, preferences?: { style?: MintBotStyle; chatThinking?: MintBotChatThinking; model?: MintBotModelRef | null }): Promise<MintBotProfile>;
+  clearHistory(expected: MintBotAvailability): Promise<void>;
+  readMemory(): Promise<import("./memory").MemoryDocument>;
+  saveMemory(content: string, hash: string): Promise<import("./memory").MemoryDocument>;
+  onMemoryChanged(listener: () => void): () => void;
   open(sessionId?: string): Promise<void>;
   view(historyLimit?: number): Promise<MintBotView>;
   models(): Promise<MintBotModel[]>;
@@ -115,6 +123,7 @@ export interface MintBotTaskRun extends MintBotTaskSummary {
   trackedSession?: boolean;
   canGuide?: boolean;
   preparedRole?: PreparedRole;
+  workerSettings?: MintBotWorkerSettings;
   executionRole?: { id: string | null; revision?: string; profile: TemplateProfile };
   executionTools?: string[];
   executionMode?: string;
@@ -145,4 +154,4 @@ export interface MintBotTaskRun extends MintBotTaskSummary {
 }
 
 export interface MintBotAttachment { id: string; name: string; fingerprint: string }
-export interface MintBotModel { provider: string; id: string; label: string; thinking: ThinkingLevelValue[]; isDefault: boolean }
+export interface MintBotModel extends MintBotModelRef { providerLabel: string; label: string; thinking: ThinkingLevelValue[]; isDefault: boolean }
