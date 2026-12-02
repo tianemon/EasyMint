@@ -77,7 +77,7 @@ export function MintBotTasks({ onClose }: { onClose: () => void }) {
         {current && <>
           {(current.kind === "session" || current.kind === "work") && <p>{current.projectName ?? current.projectId} / {current.title}</p>}
           <p>{uiText("ui.MintBot." + current.kind)} · {uiText("ui.MintBot.state." + current.state)}</p>
-          {current.condition && <p>{uiText("ui.MintBot.dependencies")} · {current.condition.sources.join(" / ")} · {uiText(current.condition.notify ? "ui.MintBot.announce" : "ui.MintBot.archiveResult")}</p>}
+          {current.condition && <p>{uiText("ui.MintBot.dependencies")} · {current.condition.sources.join(" / ")} · {uiText("ui.MintBot.evidence." + (current.condition.evidenceRequired ?? "reports"))} · {uiText(current.condition.notify ? "ui.MintBot.announce" : "ui.MintBot.archiveResult")}</p>}
           {conversation && runs.some(r=>r.runId===conversation) && <MintBotTaskConversation key={conversation}
             run={runs.find(r=>r.runId===conversation)!} latest={current.runId===conversation} onContinued={setConversation}/>}
           {!conversation && runs.map((run, index) => <details key={run.runId} open={index === 0 || undefined}>
@@ -85,8 +85,8 @@ export function MintBotTasks({ onClose }: { onClose: () => void }) {
             <p className="mintbot-instruction">{run.followUp ?? run.instruction}</p>
             {run.kind!=="parent" && <button className="settings-action" onClick={()=>setConversation(run.runId)}>{uiText("ui.MintBot.enterTaskChat")}</button>}
             {run.inbox?.map(item => <p key={item.version}>{uiText("ui.MintBot.receipt." + item.status)} · {item.text}</p>)}
-            {run.reports?.filter(report => report.version !== run.scopeVersion || (report.kind !== "final" && report.kind !== "incomplete")).map((report, index) =>
-              <p key={index}>{uiText("ui.MintBot.report." + report.kind)} · {report.version ? uiText("ui.MintBot.scopeVersion", { n: report.version }) : uiText("ui.MintBot.unknownBasis")} · {report.text}</p>)}
+            {run.reports?.filter(report => report.version !== run.scopeVersion || report.text !== run.result || (report.kind !== "final" && report.kind !== "incomplete")).map((report, index) =>
+              <p key={index}>{uiText("ui.MintBot.report." + report.kind)} · {report.version ? uiText("ui.MintBot.scopeVersion", { n: report.version }) : uiText("ui.MintBot.unknownBasis")} · {report.text}{report.decision && <> · {uiText("ui.MintBot.decision." + report.decision.state)}</>}</p>)}
             {run.error && <p>{appText(run.error)}</p>}
             {run.result && <div className={MARKDOWN_PROSE_CLASS} dangerouslySetInnerHTML={{ __html: renderMarkdownToHtml(run.result) }} />}
           </details>)}

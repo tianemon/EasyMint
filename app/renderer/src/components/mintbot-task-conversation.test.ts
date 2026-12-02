@@ -33,7 +33,7 @@ it("keeps a task draft and requires rebasing it when the task scope changes", as
     await act(async () => { rebase!.click(); });
     expect(send.disabled).toBe(false);
     await act(async () => host.querySelector("form")!.dispatchEvent(new Event("submit",{bubbles:true,cancelable:true})));
-    expect(taskInput).toHaveBeenCalledExactlyOnceWith(original.id,original.runId,2,"note","补一份材料",expect.any(String));
+    expect(taskInput).toHaveBeenCalledExactlyOnceWith(original.id,original.runId,2,"note","补一份材料",expect.any(String),undefined);
   } finally {
     await act(async () => root.unmount());
     host.remove();

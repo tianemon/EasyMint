@@ -10,6 +10,7 @@ export interface AcceptedInput {
   id: string;
   text: string;
   cutoff?: number;
+  replyToNotice?: string;
   source?: MintBotSource;
   files: Attachment[];
 }
@@ -61,6 +62,7 @@ export class MintBotInputs {
       const columns = db.prepare("PRAGMA table_info(inputs)").all();
       if (!columns.some(c => c.name === "generation")) db.exec("ALTER TABLE inputs ADD COLUMN generation TEXT NOT NULL DEFAULT 'initial'");
       if (!columns.some(c => c.name === "cutoff")) db.exec("ALTER TABLE inputs ADD COLUMN cutoff INTEGER");
+      if (!columns.some(c => c.name === "reply_to_notice")) db.exec("ALTER TABLE inputs ADD COLUMN reply_to_notice TEXT");
       db.exec("CREATE INDEX IF NOT EXISTS inputs_history_time ON inputs(generation,timestamp)");
       return action(db);
     } finally { db.close(); }
@@ -137,9 +139,9 @@ export class MintBotInputs {
 
   accept(input: AcceptedInput): void {
     this.use(db => db.prepare(
-      "INSERT INTO inputs (id, text, source, files, names, timestamp, generation, cutoff, state) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'queued')"
+      "INSERT INTO inputs (id, text, source, files, names, timestamp, generation, cutoff, reply_to_notice, state) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'queued')"
     ).run(input.id, input.text, JSON.stringify(input.source ?? null), JSON.stringify(input.files),
-      input.files.map(f => f.name).join("、") || null, Date.now(), this.generation, input.cutoff ?? null));
+      input.files.map(f => f.name).join("、") || null, Date.now(), this.generation, input.cutoff ?? null,input.replyToNotice ?? null));
   }
 
   claimNext(): (AcceptedInput & { receivedAt: number }) | undefined {
@@ -147,9 +149,9 @@ export class MintBotInputs {
     return this.use(db => {
       const row = db.prepare(`UPDATE inputs SET state = 'running' WHERE rowid = (
         SELECT rowid FROM inputs WHERE generation=? AND state = 'queued' ORDER BY rowid LIMIT 1
-      ) RETURNING id, text, source, files, timestamp, cutoff`).get(this.generation);
+      ) RETURNING id, text, source, files, timestamp, cutoff, reply_to_notice`).get(this.generation);
       if (row) return {
-        id: String(row.id), text: String(row.text), cutoff:row.cutoff == null ? undefined : Number(row.cutoff), receivedAt: Number(row.timestamp),
+        id: String(row.id), text: String(row.text), cutoff:row.cutoff == null ? undefined : Number(row.cutoff), receivedAt: Number(row.timestamp), ...(row.reply_to_notice ? {replyToNotice:String(row.reply_to_notice)} : {}),
         source: JSON.parse(String(row.source)) ?? undefined, files: JSON.parse(String(row.files)),
       };
     });

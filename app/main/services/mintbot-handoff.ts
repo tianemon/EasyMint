@@ -5,8 +5,43 @@ import { dateBoundInstruction, latestTaskRuns, taskSummary, unquotedUserText } f
 
 type Receipt = NonNullable<MintBotTaskRun["inbox"]>[number];
 type Report = NonNullable<MintBotTaskRun["reports"]>[number];
-type Entry = Receipt & { day?: string; key: string; kind: "note" | "scope"; disableWeb: boolean; requiredQuote?: string };
-type Event = Report & { key: string; request?: string };
+type Entry = Receipt & { verificationTargets?: MintBotTaskRun["verificationTargets"]; materials?: string; day?: string; key: string; kind: "note" | "scope"; disableWeb: boolean; requiredQuote?: string };
+type Event = Report & { key: string; request?: string; resolved?: { version: number; request: string } };
+function decisionState(row: Row, event: Event): NonNullable<Report["decision"]>["state"] {
+  if (event.resolved) return "resolved";
+  if (!coversCurrentScope(row, event.version)) return "superseded";
+  if (row.entries?.some(entry => entry.answerTo === event.key)) return "answered";
+  return "open";
+}
+function pendingDecisions(row: Row) {
+  return (row.events ?? []).filter(event => event.kind === "decision" && !event.resolved && coversCurrentScope(row,event.version));
+}
+/** Carry the question and its latest answer. Provider receipts belong only to the execution that obtained them. */
+function carryDecisionState(previous: Row, answer?: MintBotTaskRun["decisionAnswer"]) {
+  const questions = pendingDecisions(previous);
+  if (answer && !questions.some(question => question.key === answer.id)) throw new Error("这个问题已经解决或执行范围已变化。");
+  if (!questions.length) return {};
+  const entries: Entry[] = [];
+  for (const question of questions) {
+    const latest = previous.entries?.filter(entry => entry.answerTo === question.key).at(-1);
+    const text = answer?.id === question.key ? answer.text : latest?.text;
+    if (text) entries.push({key:"answer/" + question.key, kind:"note", answerTo:question.key, text, day:latest?.day,
+      materials:latest?.materials, version:entries.length+2, status:"pending", disableWeb:false});
+  }
+  return {events:questions.map(({key,kind,text}) => ({key,kind,text,version:1})), entries};
+}
+
+function questionsForUser(row: Row) {
+  return pendingDecisions(row).filter(event => decisionState(row,event) === "open");
+}
+function claimedQuestionsStillOpen(parent: Row, rows: Row[]) {
+  if (!parent.triggerReports) return !rows.some(row => parent.triggerRunIds?.includes(row.runId) && !decisionEligible(row.state));
+  return parent.triggerReports.every(ref => rows.some(row => row.runId === ref.runId && decisionEligible(row.state)
+    && questionsForUser(row).some(event => event.key === ref.key)));
+}
+function evidenceRequirement(wait?: Wait) {
+  return wait?.requiresPassingTests ? "passing_tests" as const : wait?.requiresTestRuns ? "test_runs" as const : "reports" as const;
+}
 type InputFrontier = { accepted: number; finished: number };
 type Delivery = {
   afterInput?: number;
@@ -19,6 +54,7 @@ type Delivery = {
   publishedSeq?: number;
   handled?: "obsolete" | "covered";
   coveredBy?: string;
+  presentation?: {requestId: string; text?: string};
 };
 type DeliveryCoverage = { requestId?:string; refs: ReadonlyArray<{ runId: string; version: number }>; answer: string };
 type TaskRef = { id: string; runId: string; version: number };
@@ -49,6 +85,7 @@ type Row = Omit<MintBotTaskRun, "inbox" | "reports"> & {
   deliveries?: Delivery[];
   intakeClosed?: boolean;
   pendingContinuation?: boolean;
+  continuationClaimed?: boolean;
   noWeb?: boolean;
 };
 export type RequestScope = { version: number; entries: Entry[]; web: boolean };
@@ -58,15 +95,27 @@ const decisionEligible = (state: MintBotTaskRun["state"]) => ["recorded", "submi
 const accepting = (state: MintBotTaskRun["state"]) => ["queued", "recorded", "running"].includes(state);
 const version = (row: Row) => row.entries?.at(-1)?.version ?? 1;
 
+// Intake numbers order all messages. Only a revision of the requirements makes earlier evidence stale.
+function requiredVersion(row: Row, through = version(row)) {
+  return row.entries?.filter(entry => entry.version <= through &&
+    (entry.kind === "scope" || entry.disableWeb || entry.requiredQuote)).at(-1)?.version ?? 1;
+}
+
+function coversCurrentScope(row: Row, basis: number) {
+  return basis >= requiredVersion(row) && basis <= version(row);
+}
+
 function verificationRule(row: Row, basis = version(row)) {
   const scope = row.entries?.filter(entry => entry.kind === "scope" && entry.version <= basis).at(-1);
+  const revised = row.entries?.filter(entry => entry.kind === "scope" && entry.version <= basis && entry.verificationTargets !== undefined).at(-1);
+  const targets = revised ? revised.verificationTargets : row.verificationTargets;
   const instruction = scope?.text ?? row.instruction;
   const clauses = unquotedUserText(instruction).split(/[，,。；;！？!?\n]/u);
   return {
     instruction,
-    required: scope ? projectNeedsCommand(scope.text) : !!row.requiresCommand,
-    targets: scope ? undefined : row.verificationTargets,
-    expectedExit: scope ? undefined : row.expectedVerificationExit,
+    required: revised ? !!targets?.length : !!row.requiresCommand,
+    targets: targets?.length ? targets : undefined,
+    expectedExit: revised ? undefined : row.expectedVerificationExit,
     kinds: (["test", "build", "check"] as const).filter(kind => {
       const keyword = validationKeywords[kind];
       return clauses.some(clause => keyword.test(clause) && !forbids(clause, keyword));
@@ -118,15 +167,49 @@ function verificationState(row: Row, commands = currentCommandAttempts(row)) {
     const expected = (rule.targets ? labels.get(event.command.verificationId!)?.expectedExitCode : rule.expectedExit) ?? 0;
     return expected === "nonzero" ? code === 0 : code !== expected;
   });
+
+  const ran = attempts.length > 0 && !missing.length && !outstanding.length;
   return {
     missing, outstanding, failed,
-    ran: !!attempts.length && !missing.length && !outstanding.length,
+    ran,
     evidence: attempts.map(event => {
       const label = labels.get(event.command.verificationId!)?.label ?? validationLabels[event.command.verificationId!] ?? "本轮验证";
       const status = outstanding.includes(event) ? "待核对" : failed.includes(event) ? "未通过" : "符合预期";
       return `${label}（${status}）\n${event.text}`;
     }),
   };
+}
+
+function queueMissedRequirements(row: Row, rows: Row[], basis?: number) {
+  // The new run and the unconsumed receipts are committed together. Never replay an uncertain effect.
+  const scope = row.entries?.filter(entry => entry.kind === "scope").at(-1);
+  const required = row.entries?.some(entry => entry.status === "unused" && entry.version > (basis ?? 0) && (entry === scope || entry.requiredQuote || entry.answerTo));
+  if (required && ownedTask(row) && ["result","attention"].includes(row.state) && !rows.some(r => r.id === row.id && r.revision > row.revision)) {
+    const sharedReport = !!row.reportPath || !!row.requiresReport || row.events?.some(event => event.key.startsWith("report-file:"));
+    const wrote = row.events?.some(event => event.key.startsWith("performed:write:") || event.key.startsWith("performed:edit:"));
+    const readOnly = !wrote && (row.kind === "research" ? !sharedReport
+      : row.preparedRole?.readOnly || row.preparedRole?.profile === "project-read" || row.workspace?.permissionMode === "readonly");
+    if (readOnly && basis && !row.entries?.some(entry => entry.status === "unknown")) {
+      const notes = (row.entries ?? []).filter(entry => entry.kind === "note");
+      const rule = verificationRule(row);
+      const material = [scope?.materials, ...notes.map(entry => entry.materials)].filter(Boolean).join("\n");
+      rows.push({ id:row.id, runId:randomUUID(), kind:row.kind, revision:row.revision+1, state:"queued", pendingContinuation:true, deliveries:[],
+        title:row.title, projectId:row.projectId, projectName:row.projectName, researchScope:row.researchScope, agentId:row.agentId ?? row.runId,
+        preparedRole:row.preparedRole, workerSettings:row.workerSettings, workspace:row.workspace, reportPath:row.reportPath,
+        finalOnly:row.finalOnly, requiresReport:row.requiresReport, muted:row.muted, receivedDay:scope?.day ?? row.receivedDay,
+        requiresCommand:rule.required, verificationTargets:rule.targets, expectedVerificationExit:rule.expectedExit,
+        instruction:[dateBoundInstruction(scope?.text ?? row.instruction, scope?.day ?? row.receivedDay),
+          ...(!scope && row.followUp ? [dateBoundInstruction(row.followUp,row.followUpDay)] : []),
+          ...notes.filter(entry => !entry.answerTo).map(entry => dateBoundInstruction(entry.text,entry.day))].join("\n"),
+        handoffMaterials:material || undefined, noWeb:!!row.noWeb || !!row.entries?.some(entry => entry.disableWeb),
+        ...carryDecisionState(row) });
+    } else if (row.state === "attention") {
+      const reason = readOnly ? "新要求的接收状态需要核对，请确认后续做。" : "最新要求未执行。请先核对上一轮的文件或操作回执，再按新范围续做。";
+      row.error = reason;
+      const status = row.deliveries?.find(item => item.key === "status:attention" && !item.publishedAt);
+      if (status) status.text = row.title + "：" + reason;
+    }
+  }
 }
 
 function enqueueDelivery(row: Row, rows: Row[], key: string, kind: Delivery["kind"], text: string, basis: number) {
@@ -162,7 +245,7 @@ function applicable(row: Row, event: Delivery) {
   if (event.version !== version(row)) return false;
   if (event.kind === "incomplete") return row.state === "attention";
   if (event.kind === "final") return row.state === "result";
-  if (event.kind === "decision") return decisionEligible(row.state);
+  if (event.kind === "decision") return decisionEligible(row.state) && questionsForUser(row).some(question => question.key === event.key);
   if (event.kind === "finding") return ["running", "result", "attention"].includes(row.state);
   return true;
 }
@@ -178,8 +261,10 @@ function visible(run: Row): MintBotTaskRun {
     ...(run.preparedRole ? { executionRole: { id: run.preparedRole.template?.id ?? null, revision: run.preparedRole.template?.revision,
       profile: run.preparedRole.profile }, executionTools: run.executionTools, executionMode: run.executionMode } : {}),
     scopeVersion: version(run),
-    inbox: run.entries?.map(({ text, status, version }) => ({ text, status, version })),
-    reports: run.events?.map(({ text, kind, version, command }) => ({ text, kind, version, ...(command ? { command } : {}) })),
+    inbox: run.entries?.map(({ text, status, version, answerTo }) => ({ text, status, version, ...(answerTo ? { answerTo } : {}) })),
+    reports: run.events?.map(event => ({ text: event.text, kind: event.kind, version: event.version,
+      ...(event.kind === "decision" ? {decision: {id: event.key, state: decisionState(run,event)}} : {}),
+      ...(event.command ? {command: event.command} : {}) })),
   };
 }
 
@@ -222,13 +307,13 @@ export class MintBotHandoff {
     const rows = this.rows();
     return rows.filter(row => row.id === taskId).sort((a,b) => b.revision - a.revision).map(row => {
       const detail = visible(row);
-      if (row.wait) detail.condition = { when: row.wait.when, notify: willNotify(row.wait), evidenceRequired: row.wait.requiresTestRuns ? "test_runs" : "reports",
+      if (row.wait) detail.condition = { when: row.wait.when, notify: willNotify(row.wait), evidenceRequired: evidenceRequirement(row.wait),
         sources: row.wait.refs.map(ref => rows.find(r => r.runId === ref.runId)?.title ?? "—") };
       return detail;
     });
   }
   requestRecorded(requestId: string) {
-    return this.rows().some(r => r.requestId === requestId || r.entries?.some(e => e.key.startsWith(requestId + "/")));
+    return this.rows().some(r => r.requestId === requestId || r.deliveries?.some(item => item.presentation?.requestId === requestId) || r.entries?.some(e => e.key.startsWith(requestId + "/")));
   }
 
   private close(row: Row) {
@@ -246,6 +331,26 @@ export class MintBotHandoff {
   hasUnpublishedFinal(runId: string) {
     const row = this.rows().find(r => r.runId === runId);
     return row?.state === "result" && !!row.deliveries?.some(d => d.kind === "final" && !d.handled && d.publishedAt === undefined);
+  }
+
+  /** Use the pending final itself for this reply. Its source, artifacts and publication key stay intact. */
+  presentFinal(runId: string, basis: number, requestId: string, wording?: string) {
+    const rows = this.rows();
+    const row = rows.find(run => run.runId === runId);
+    const item = row?.deliveries?.find(delivery => delivery.kind === "final" && !delivery.handled && delivery.publishedAt === undefined);
+    if (!row || !item || row.state !== "result" || row.muted || version(row) !== basis ||
+        latestTaskRuns(rows).find(run => run.id === row.id)?.runId !== runId || !applicable(row,item)) return false;
+    if (item.presentation) return item.presentation.requestId === requestId;
+    if (rows.some(parent => parent.wait && parent.wait.when === "results" && this.matches(parent.wait,rows) &&
+      parent.wait.refs.some(ref => ref.runId === runId) && (parent.wait.quietSources ||
+        willNotify(parent.wait) && ["waiting","running","result"].includes(parent.state)))) return false;
+    item.presentation = {requestId,text:wording?.trim() || undefined};
+    this.commit(rows);
+    return true;
+  }
+
+  hasPresentedReply(requestId:string) {
+    return this.rows().some(row => row.deliveries?.some(item => item.presentation?.requestId === requestId));
   }
 
   withdrawUndelivered(runId: string) {
@@ -309,9 +414,11 @@ export class MintBotHandoff {
       return;
     }
     const previous = run.revision > 1 ? rows.find(r => r.id === run.id && r.revision === run.revision - 1) : undefined;
-    this.persistRun({ ...taskSummary(run), trackedSession:run.trackedSession, requestId: run.requestId, parentRunId: run.parentRunId,
+    const decisions = run.carryDecisions && previous ? carryDecisionState(previous,run.decisionAnswer) : {};
+    this.persistRun({ ...taskSummary(run),
+      ...decisions, trackedSession:run.trackedSession, requestId: run.requestId, parentRunId: run.parentRunId,
       followUp: run.followUp, receivedDay: run.receivedDay, followUpDay: run.followUpDay, noWeb: run.noWeb, reportPath:run.reportPath, requiresReport:run.requiresReport, finalOnly:run.finalOnly ?? previous?.finalOnly, muted: run.muted ?? previous?.muted, workspace: run.workspace, preparedRole: run.preparedRole, workerSettings: run.workerSettings,
-      requiresCommand: run.requiresCommand, verificationTargets: run.verificationTargets, expectedVerificationExit: run.expectedVerificationExit, deliveries: ownedTask(run) || run.trackedSession ? [] : undefined });
+      requiresCommand: run.requiresCommand, verificationTargets: run.verificationTargets, expectedVerificationExit: run.expectedVerificationExit, deliveries: ownedTask(run) || run.trackedSession ? [] : undefined }, undefined, rows);
   }
 
   noteLoadout(runId: string, tools: string[], mode: string) {
@@ -319,41 +426,45 @@ export class MintBotHandoff {
   }
 
   transition(update: Pick<MintBotTaskRun, "runId" | "state" | "error" | "result" | "sessionId">, basis?: number) {
-    const current = this.rows().find(r => r.runId === update.runId);
+    const rows = this.rows();
+    const current = rows.find(r => r.runId === update.runId);
     if (!current) throw new Error("执行记录不存在。");
     if (current.sessionId && update.sessionId && current.sessionId !== update.sessionId) throw new Error("执行目标已绑定。");
     this.persistRun({ ...current, state: update.state, result: update.result, error: update.error,
-      sessionId: current.sessionId ?? update.sessionId }, basis);
+      sessionId: current.sessionId ?? update.sessionId }, basis,rows);
   }
 
-  private persistRun(run: Row, finalVersion?: number) {
-    const rows = this.rows();
+  private persistRun(run: Row, finalVersion?: number, rows = this.rows()) {
     let row = rows.find(r => r.runId === run.runId);
     if (!row) { row = { ...run }; rows.push(row); }
     else {
       if ((!openRun(row.state) && row.state !== "waiting") || (row.state === "stopping" && run.state === "running")) return;
       Object.assign(row, run);
     }
-    if (run.state === "result" && row.entries?.length) {
-      // On crash recovery the transcript alone cannot prove which scope produced a reply.
-      const capture = row.events?.find(e => e.key === "terminal" && e.text === run.result);
-      const basis = finalVersion ?? capture?.version;
-      if (basis !== version(row)) {
-        if (basis !== undefined && !capture) (row.events ??= []).push({ key: "terminal", kind: "final", version: basis, text: run.result ?? "" });
-        row.state = "attention";
-        row.error = "已有回复，最新要求尚待核对。";
-        if (basis === undefined) (row.events ??= []).push({ key: "unconfirmed-final", kind: "final", version: 0, text: run.result ?? "" });
-        delete row.result;
-      }
+    if (row.state !== "queued" && row.state !== "recorded") delete row.continuationClaimed;
+    const terminal = row.events?.find(e => e.key === "terminal" && e.text === run.result);
+    const basis = finalVersion ?? terminal?.version;
+    const minimum = requiredVersion(row);
+    const deliveryBasis = basis && coversCurrentScope(row, basis) ? basis : minimum;
+    if (run.state === "result" && (minimum > 1 || basis !== undefined && basis > version(row)) &&
+        (basis === undefined || !coversCurrentScope(row, basis))) {
+      // Recovery can retain the reply without certifying the latest requirements.
+      if (!terminal) (row.events ??= []).push({ key: basis === undefined ? "unconfirmed-final" : "terminal",
+        kind: "final", version: basis ?? 0, text: run.result ?? "" });
+      row.state = "attention";
+      row.error = "已有回复，最新要求尚待核对。";
+      delete row.result;
     }
     const partial = row.events?.some(e => e.key === "terminal" && e.kind === "incomplete" && e.version === version(row));
     if (row.state === "result" && partial) {
       row.state = "attention";
       row.error = "已取得部分结果，仍有要求缺少证据。";
     }
-    if (row.state === "result" && row.events?.some(e => e.kind === "decision" && e.version === version(row))) {
+    if (row.state === "result" && pendingDecisions(row).length) {
       row.state = "attention";
-      row.error = "本轮报告了待决定事项，交付仍待核对。";
+      if (!terminal && row.result) (row.events ??= []).push({key:"terminal",kind:"final",version:deliveryBasis,text:row.result});
+      delete row.result;
+      row.error = questionsForUser(row).length ? "本轮还有待决定事项。" : "已收到答复，执行端尚未确认问题已解决。";
     }
     if (row.kind === "research" && row.requiresReport && row.state === "result" &&
         !row.events?.some(event => event.kind === "operation" && event.key.startsWith("report-file:") && event.version === version(row))) {
@@ -395,7 +506,7 @@ export class MintBotHandoff {
       } else if (row.state === "attention" && partial && row.result) {
         enqueueDelivery(row, rows, "terminal", "incomplete", row.result, version(row));
       } else if (row.state === "failed" || row.state === "interrupted" ||
-        (row.state === "attention" && !row.events?.some(e => e.kind === "decision" && e.version === version(row)))) {
+        (row.state === "attention" && !questionsForUser(row).length)) {
         const explanation = row.error ?? (row.state === "interrupted" ? "上次查询中断了。" : "查询未能完成。");
         enqueueDelivery(row, rows, "status:" + row.state, "status", row.title + "：" + explanation, version(row));
       }
@@ -403,17 +514,7 @@ export class MintBotHandoff {
     if (row.kind === "parent" && (row.state === "failed" || row.state === "interrupted")) {
       parentStatus(row, rows, `关于“${row.title}”，这次后续处理没能完成。已取得的资料保留在原任务里。`);
     }
-    // The new run and the unconsumed receipts are committed together. Never replay an uncertain effect.
-    const required = row.entries?.filter(e => e.requiredQuote && e.status === "unused");
-    if (required?.length && row.kind === "research" && ["result", "attention"].includes(row.state) && !rows.some(r => r.id === row.id && r.revision > row.revision)) {
-      const scope = row.entries?.filter(e => e.kind === "scope").at(-1);
-      rows.push({ id: row.id, runId: randomUUID(), kind: "research", revision: row.revision + 1,
-        title: row.title, projectId: row.projectId, researchScope: row.researchScope, agentId: row.agentId, preparedRole: row.preparedRole, workerSettings: row.workerSettings, workspace:row.workspace, reportPath:row.reportPath, finalOnly:row.finalOnly, requiresReport:row.requiresReport,
-        instruction: [dateBoundInstruction(scope?.text ?? row.instruction, scope?.day ?? row.receivedDay),
-          ...(!scope && row.followUp ? [dateBoundInstruction(row.followUp, row.followUpDay)] : []),
-          ...(row.entries ?? []).filter(e => e.kind === "note").map(e => dateBoundInstruction(e.text, e.day))].join("\n"),
-        noWeb: !!row.noWeb || !!row.entries?.some(e => e.disableWeb), muted: row.muted, state: "queued", deliveries: [], pendingContinuation: true });
-    }
+    queueMissedRequirements(row,rows,basis);
     this.commit(rows);
   }
 
@@ -429,15 +530,31 @@ export class MintBotHandoff {
     const row = rows.find(r => r.pendingContinuation && r.state === "queued");
     if (!row) return;
     row.pendingContinuation = false;
+    row.continuationClaimed = true;
     row.state = "recorded";
     this.commit(rows);
-    return { ...taskSummary(row), preparedRole: row.preparedRole, workerSettings: row.workerSettings, workspace:row.workspace, reportPath:row.reportPath, finalOnly:row.finalOnly, requiresReport:row.requiresReport, noWeb:row.noWeb };
+    return { ...taskSummary(row), handoffMaterials:row.handoffMaterials, requiresCommand:row.requiresCommand, verificationTargets:row.verificationTargets, expectedVerificationExit:row.expectedVerificationExit, receivedDay:row.receivedDay, muted:row.muted, preparedRole: row.preparedRole, workerSettings: row.workerSettings, workspace:row.workspace, reportPath:row.reportPath, finalOnly:row.finalOnly, requiresReport:row.requiresReport, noWeb:row.noWeb };
+  }
+
+  recoverUnstartedContinuation(runId: string) {
+    return this.mutate(runId, row => {
+      if (!row.continuationClaimed || row.state !== "recorded" || row.attempts?.length || row.events?.some(event => event.kind !== "decision")) return false;
+      row.continuationClaimed = false;
+      row.pendingContinuation = true;
+      row.state = "queued";
+      return true;
+    });
   }
 
   pendingContinuation(runId: string) { return !!this.rows().find(r => r.runId === runId)?.pendingContinuation; }
 
+  inputReceipt(id:string, runId:string, key:string) {
+    const entry = this.rows().find(run => run.id === id && run.runId === runId)?.entries?.find(entry => entry.key === key);
+    return entry && {version:entry.version, status:entry.status};
+  }
+
   append(id: string, execution: number, key: string, text: string, kind: Entry["kind"], disableWeb: boolean, requiredQuote?: string, expected?: number,
-    source?: { projectId?: string; publicOnly: boolean; isolated?: boolean; day?: string; requiresReport?:boolean;reportPath?:string }) {
+    source?: { projectId?: string; publicOnly: boolean; isolated?: boolean; day?: string; requiresReport?:boolean;reportPath?:string;materials?:string; answerTo?:string; verificationTargets?:MintBotTaskRun["verificationTargets"] }) {
     const rows = this.rows();
     const run = latestTaskRuns(rows).find(r => r.id === id);
     if (!run || (!ownedTask(run) && !run.trackedSession) || run.revision !== execution) throw new Error("目标执行已经变化，请重新查看任务。");
@@ -446,6 +563,9 @@ export class MintBotHandoff {
     if (previous) return { version: previous.version, status: previous.status };
     if (row.intakeClosed || !accepting(row.state)) throw new Error("本轮已关闭收件。只有明确续做才会开启后续执行。");
     if (expected !== undefined && expected !== version(row)) throw new Error("范围已变化，请核对后再追加。");
+    if (source?.answerTo && (kind !== "note" || !pendingDecisions(row).some(event => event.key === source.answerTo))) {
+      throw new Error("这个问题已经解决或执行范围已变化。");
+    }
     const v = version(row) + 1;
     if (kind === "scope") for (const e of row.entries ?? []) {
       if (e.kind === "scope" && e.status === "pending") e.status = "superseded";
@@ -458,7 +578,7 @@ export class MintBotHandoff {
       if (!source.requiresReport) delete row.reportPath;
       else if (source.reportPath) row.reportPath = source.reportPath;
     }
-    (row.entries ??= []).push({ key, text, kind, disableWeb, requiredQuote, day: source?.day, version: v, status: "pending" });
+    (row.entries ??= []).push({ key, text, kind, disableWeb, requiredQuote, answerTo:source?.answerTo, verificationTargets:source?.verificationTargets, day: source?.day, materials: source?.materials, version: v, status: "pending" });
     this.commit(rows);
     return { version: v, status: "pending" as const };
   }
@@ -485,6 +605,24 @@ export class MintBotHandoff {
       const keys = new Set(scope.entries.map(e => e.key));
       for (const e of row.entries ?? []) if (keys.has(e.key) && ["pending", "attempted", "superseded"].includes(e.status)) {
         e.status = confirmed ? "included" : "attempted";
+      }
+    });
+  }
+
+  openDecisions(runId: string) {
+    const row = this.rows().find(run => run.runId === runId);
+    return row ? pendingDecisions(row).map(event => ({key:event.key,text:event.text,state:decisionState(row,event)})) : [];
+  }
+
+  resolveDecisions(runId: string, basis: number, ids: string[], request?: string) {
+    this.mutate(runId, row => {
+      const attempt = row.attempts?.find(item => item.id === request && item.accepted && item.version === basis);
+      if (!attempt || row.intakeClosed || !coversCurrentScope(row,basis)) throw new Error("请在已收到答复的当前执行中确认。");
+      for (const id of new Set(ids)) {
+        const event = row.events?.find(item => item.kind === "decision" && item.key === id && coversCurrentScope(row,item.version));
+        const answer = row.entries?.filter(entry => entry.answerTo === id).at(-1);
+        if (!event || !answer || answer.status !== "included" || !attempt.entries.includes(answer.version)) throw new Error("本轮尚未收到这个问题的答复。");
+        event.resolved ??= {version:basis, request:attempt.id};
       }
     });
   }
@@ -527,7 +665,7 @@ export class MintBotHandoff {
   }
 
   private waitReceipt(row: Row) {
-    return { ...taskLabel(row), evidenceRequired: row.wait?.requiresTestRuns ? "test_runs" : "reports",
+    return { ...taskLabel(row), evidenceRequired: evidenceRequirement(row.wait),
       ...(row.wait?.requiresTestRuns ? { limitation: row.wait.requiresPassingTests
         ? "比较前每项必做验证都须有本轮通过回执。" : "实测比较需要所依赖任务的本轮运行回执。" } : {}) };
   }
@@ -552,7 +690,7 @@ export class MintBotHandoff {
           return [{ title: r.title, text: verification.evidence.join("\n\n") }];
         }
         if (!decisionEligible(r.state)) return [];
-        return (r.events ?? []).filter(e => e.kind === "decision" && e.version === version(r)).map(e => ({ title: r.title, text: e.text }));
+        return questionsForUser(r).map(e => ({ title: r.title, text: e.text }));
       });
       const ready = row.wait.when === "results" ? evidence.length === inputs.length : evidence.length > 0;
       const exhausted = row.wait.when === "results"
@@ -579,7 +717,7 @@ export class MintBotHandoff {
       row.scopedSynthesis = true;
       if (row.wait.when === "decision") {
         row.triggerReports = inputs.flatMap(r => !r || !decisionEligible(r.state) ? []
-          : (r.events ?? []).filter(e => e.kind === "decision" && e.version === version(r)).map(e => ({ runId: r.runId, key: e.key })));
+          : questionsForUser(r).map(e => ({ runId: r.runId, key: e.key })));
         row.triggerRunIds = [...new Set(row.triggerReports.map(event => event.runId))];
       }
       this.commit(rows);
@@ -603,7 +741,7 @@ export class MintBotHandoff {
   finishParent(runId: string, result: string) {
     this.mutate(runId, (row, rows) => {
       if (row.state !== "running" || !row.wait) return;
-      if (!this.matches(row.wait, rows) || rows.some(r => row.triggerRunIds?.includes(r.runId) && !decisionEligible(r.state))) { row.state = "attention"; row.error = "汇总期间依赖已修订。"; return; }
+      if (!this.matches(row.wait, rows) || !claimedQuestionsStillOpen(row, rows)) { row.state = "attention"; row.error = "汇总期间依赖已修订。"; return; }
       row.result = result; row.state = "result";
       if (willNotify(row.wait) && !row.publishedAt) {
         row.deliveries ??= [];
@@ -621,7 +759,7 @@ export class MintBotHandoff {
     const newest = new Map(latestTaskRuns(rows).map(row => [row.id, row.runId]));
     const waits = rows.filter(row => row.wait && willNotify(row.wait) && ["waiting", "running", "result"].includes(row.state)
       && this.matches(row.wait, rows)
-      && !rows.some(r => row.triggerRunIds?.includes(r.runId) && !decisionEligible(r.state)));
+      && claimedQuestionsStillOpen(row, rows));
     const quiet = rows.flatMap(row => row.wait?.quietSources ? row.wait.refs : []);
     const pending = rows.flatMap(row => (row.deliveries ?? [])
       .filter(item => !item.handled && item.publishedAt === undefined)
@@ -630,7 +768,7 @@ export class MintBotHandoff {
     let changed = false;
     let published = 0;
     if (!pending.length) return 0;
-    let sequence = this.notices().at(-1)?.sequence ?? 0;
+    let sequence = this.noticesFrom(rows).at(-1)?.sequence ?? 0;
     for (const { row, item } of pending) {
       const owners = waits.filter(parent => parent.wait?.refs.some(ref => ref.runId === row.runId && ref.version === item.version)
         && ((item.kind === "decision" && parent.wait.when === "decision" && (parent.state === "waiting"
@@ -641,11 +779,11 @@ export class MintBotHandoff {
         || (item.kind === "status" && row.wait && willNotify(row.wait) && this.matches(row.wait, rows));
       const valid = newest.get(row.id) === row.runId && applicable(row, item) && validParent;
       if (valid && owners.length && owners.every(owner => owner.state !== "result")) continue;
-      const displayed = ownedTask(row) && item.kind !== "status" ? forwardedText(item.text) : item.text;
-      const hasFiles = item.kind === "final" && row.events?.some(e => e.version === item.version && e.key.startsWith("report-file:"));
-      const sameText = !hasFiles && row.deliveries?.some(other => other !== item && (other.publishedAt !== undefined || other.handled === "covered")
-        && other.version === item.version && other.text === displayed);
-      const answered = covered?.refs.some(ref => ref.runId === row.runId && ref.version === item.version)
+      const displayed = item.presentation?.text ?? (ownedTask(row) && item.kind !== "status" ? forwardedText(item.text) : item.text);
+      const hasFiles = item.kind === "final" && row.events?.some(e => e.version <= item.version && coversCurrentScope(row, e.version) && e.key.startsWith("report-file:"));
+      const sameText = !item.presentation && !hasFiles && row.deliveries?.some(other => other !== item && (other.publishedAt !== undefined || other.handled === "covered")
+        && coversCurrentScope(row, other.version) && other.text === displayed);
+      const answered = !item.presentation && covered?.refs.some(ref => ref.runId === row.runId && coversCurrentScope(row, ref.version))
         && covered.answer.includes(displayed);
       const previousCutoff = item.afterInput;
       if (valid && !answered && awaitingInput(item, frontier)) {
@@ -657,6 +795,7 @@ export class MintBotHandoff {
         item.handled = "obsolete";
       } else {
         item.text = displayed;
+        if (item.presentation) delete item.presentation.text;
         if (owners.length || sameText || answered) {
           item.handled = "covered";
           if (answered && hasFiles) item.coveredBy = covered?.requestId;
@@ -683,8 +822,18 @@ export class MintBotHandoff {
   }
 
   notices(options?: { taskIds?: ReadonlySet<string>; limit?: number }): MintBotNotice[] {
-    const all = this.rows().flatMap(row => {
-      const sources = row.wait?.refs ?? [{ id: row.id, runId: row.runId, version: version(row) }];
+    return this.noticesFrom(this.rows(),options);
+  }
+
+  private noticesFrom(rows:Row[], options?: { taskIds?: ReadonlySet<string>; limit?: number }): MintBotNotice[] {
+    const byRun = new Map(rows.map(run => [run.runId, run]));
+    const all = rows.flatMap(row => {
+      const sources = row.wait?.refs.map(ref => {
+        const run = byRun.get(ref.runId);
+        const terminal = row.wait?.when === "results" ? run?.events?.find(event => event.key === "terminal") : undefined;
+        return run && terminal && coversCurrentScope(run, ref.version) && coversCurrentScope(run, terminal.version)
+          ? { ...ref, version: terminal.version } : ref;
+      }) ?? [{ id: row.id, runId: row.runId, version: version(row) }];
       const refs = sources.map(s => s.id);
       const notices: (MintBotNotice & { order: number })[] = [];
       const legacySynthesis = row.kind === "parent" && !row.scopedSynthesis;

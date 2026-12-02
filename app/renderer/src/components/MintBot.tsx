@@ -112,7 +112,7 @@ async function requestKey(text: string, project?: string, session?: string, fing
   return Array.from(new Uint8Array(hash), byte => byte.toString(16).padStart(2, "0")).join("");
 }
 
-const ChatLine = memo(function ChatLine({ role, text, attachments, issue, files, profile, onChooseStyle }: MintBotMessage & {profile?: MintBotProfile; onChooseStyle: () => void}) {
+const ChatLine = memo(function ChatLine({ role, text, attachments, issue, files, noticeId, profile, onChooseStyle, onReply }: MintBotMessage & {profile?: MintBotProfile; onChooseStyle: () => void; onReply:(id:string,text:string)=>void}) {
   const [error,setError] = useState("");
   const replyBody = useRef<HTMLDivElement>(null);
   function copyText() {
@@ -151,7 +151,8 @@ const ChatLine = memo(function ChatLine({ role, text, attachments, issue, files,
         {deliveries}
         {error && <p role="alert">{error}</p>}
       </div>
-      {text && <div className="mintbot-reply-actions"><CopyBubbleBtn text={copyText} /></div>}
+      {text && <div className="mintbot-reply-actions"><CopyBubbleBtn text={copyText} />
+        {noticeId && <button type="button" className="settings-action" onClick={()=>onReply(noticeId,text)}>{uiText("ui.MintBot.replyToReport")}</button>}</div>}
     </div>
   </div>;
 });
@@ -161,6 +162,13 @@ export function MintBotWindow(): JSX.Element {
   const api = window.electronAPI.mintBot;
   const [view, setView] = useState<MintBotView>();
   const [input, setInput] = useState("");
+  const [quoted,setQuoted] = useState<{id:string;text:string;generation:string}>();
+  const replyTo = quoted?.generation === view?.generation ? quoted : undefined;
+  function quoteReport(id:string,text:string) {
+    if (!view) return;
+    setQuoted({id,text,generation:view.generation});
+    textarea.current?.focus();
+  }
   const textarea = useRef<HTMLTextAreaElement>(null);
   const lastActivity = useRef(0);
   function noteActivity(){
@@ -248,16 +256,17 @@ export function MintBotWindow(): JSX.Element {
     const attachmentIds = files.map(file => file.id);
     setError("");
     try {
-      const key = await requestKey(text, view.generation + "/" + (target?.projectId ?? ""), target?.sessionId, files.map(file => file.fingerprint));
+      const key = await requestKey(text, JSON.stringify([view.generation,target?.projectId,replyTo?.id]), target?.sessionId, files.map(file => file.fingerprint));
       if (!retry.current) {
         try { retry.current = JSON.parse(localStorage.getItem(retryStorage) ?? "null") ?? undefined; }
         catch { /* Storage may be unavailable. The live window still retains its request ID. */ }
       }
       if (retry.current?.key !== key) retry.current = { key, id: crypto.randomUUID() };
       try { localStorage.setItem(retryStorage, JSON.stringify(retry.current)); } catch { /* use live retry identity */ }
-      const receipt = await api.send(text, retry.current.id, { projectId: target?.projectId ?? null, sessionId: target?.sessionId }, attachmentIds, {generation:view.generation,sequence:view.sequence});
+      const receipt = await api.send(text, retry.current.id, { projectId: target?.projectId ?? null, sessionId: target?.sessionId }, attachmentIds, {generation:view.generation,sequence:view.sequence,replyToNotice:replyTo?.id});
       if (receipt === "recorded") { setError(uiText("ui.MintBot.partialReceipt")); setPanel("tasks"); }
       setInput(current => current === input ? "" : current);
+      setQuoted(current => current === quoted ? undefined : current);
       attachmentRevision.current++;
       setFiles([]);
       retry.current = undefined;
@@ -324,7 +333,7 @@ export function MintBotWindow(): JSX.Element {
           {view?.hasOlder && <button className="settings-action" onClick={() => {
             followLatest.current = false; setHistoryLimit(limit => limit + 80);
           }}>{uiText("ui.MintBot.older")}</button>}
-          {view?.messages.map(({ref, ...message}) => <ChatLine key={ref} {...message} profile={view.profile} onChooseStyle={chooseStyle} />)}
+          {view?.messages.map(({ref, ...message}) => <ChatLine key={ref} {...message} profile={view.profile} onChooseStyle={chooseStyle} onReply={quoteReport} />)}
           {busy && <div className="mintbot-waiting" role="status" aria-label={uiText("ui.MintBot.waiting")}>
             <span aria-hidden="true" /><span aria-hidden="true" /><span aria-hidden="true" />
           </div>}
@@ -339,6 +348,8 @@ export function MintBotWindow(): JSX.Element {
               onClick={() => void remove(file.id)}>×</button>
           </div>)}
         </div>}
+        {replyTo && <div className="mintbot-quoted"><span>{replyTo.text}</span><button type="button" className="settings-action"
+          aria-label={uiText("ui.MintBot.clearQuote")} onClick={()=>setQuoted(undefined)}>×</button></div>}
         <ChatInputCard className="mintbot-card">
           <button type="button" className="mintbot-add-attachment inp-icon-btn" ref={attachmentsTrigger}
             aria-label={uiText("ui.ChatInput.attachments")} aria-haspopup="dialog" aria-expanded={attachmentsOpen}

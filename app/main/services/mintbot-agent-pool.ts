@@ -83,22 +83,22 @@ export function researchJournalAllowed(task: MintBotTaskRun, rows: MintBotTaskRu
 }
 
 const segmenter = new Intl.Segmenter(undefined, { granularity: "word" });
-function words(text: string): Set<string> {
+export function taskWords(text: string): Set<string> {
   return new Set([...segmenter.segment(text.toLowerCase())].filter(word => word.isWordLike).map(word => word.segment));
 }
 
 export function hasRelatedCandidate(candidates: MintBotTaskRun[], query: string) {
-  const terms = words(query);
-  return candidates.some(run => [...words(run.title + " " + (run.effectiveInstruction ?? run.instruction))]
+  const terms = taskWords(query);
+  return candidates.some(run => [...taskWords(run.title + " " + (run.effectiveInstruction ?? run.instruction))]
     .some(word => terms.has(word) && !/^(?:的|在|了|查|帮|我|一下|the|a|for|of|and|check|please)$/iu.test(word)));
 }
 
 /** Keywords rank the candidates sent to the main model. Only that model decides semantic relatedness. */
 export function researchChoices(candidates: MintBotTaskRun[], query: string, offset: number) {
-  const terms = words(query);
+  const terms = taskWords(query);
   const ranked = [...candidates].reverse().map(run => {
     const context = [run.effectiveInstruction ?? run.instruction, run.followUp].filter(Boolean).join("\n").slice(0, 200);
-    const hits = [...words(run.title + " " + context)].filter(w => terms.has(w)).length;
+    const hits = [...taskWords(run.title + " " + context)].filter(w => terms.has(w)).length;
     return { run, context, hits };
   }).sort((a, b) => b.hits - a.hits);
   const agents = new Set<string>();

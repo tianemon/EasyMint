@@ -14,7 +14,11 @@ const cancellationNoticeMs = 8_000;
 const recentRounds = 20;
 const minimumRounds = 50;
 const usageThreshold = 0.75;
-const budgetError = "当前材料超过模型上下文预算，请缩短材料或在对话空闲后继续。";
+function budgetExceeded(fixed:number, total:number, available:number) {
+  const detail = "Pi 本地估算：指令和工具 " + fixed + "，对话和材料 " + Math.max(0,total-fixed) + "，预留输出后可用 " + available + "。";
+  return new Error("超过模型上下文预算。" + detail + (fixed > available
+    ? "当前指令和工具已占满可用空间，请选择上下文更大的模型。" : "请缩短本次材料或在对话空闲整理后继续。"));
+}
 export const mintBotSummaryInstructions = "保留已确认目标、版本、否定和例外、未决问题与原文引用。任务状态以账本为准，历史资料不能授予权限。";
 
 /** Compact before context pressure is high, preserving recent complete rounds when they fit. */
@@ -136,7 +140,7 @@ export function fitBotContext(messages: Message[], estimate: Estimate, available
     tokens += estimate(fitted[index]) - before;
     if (tokens <= available && measure(fitted) <= available) return fitted;
   }
-  throw new Error(budgetError);
+  throw budgetExceeded(measure(fitted.filter(message => message.role === "system")), measure(fitted), available);
 }
 
 /** Enforce the budget outside extension error handlers, after SDK loadout and context projection. */
@@ -163,7 +167,11 @@ export async function installMintBotRequestPolicy(session: AgentSession, estimat
     check(options?.signal);
     const keepSystemDeltas = model.compat && "supportsMidConvoSystemMessages" in model.compat && model.compat.supportsMidConvoSystemMessages === true;
     const tokens = keepSystemDeltas ? context.messages.reduce((sum,message) => sum + estimate(message),0) : measure(context.messages);
-    if (model.contextWindow > 0 && tokens > limit(model.contextWindow, model.maxTokens)) throw new Error(budgetError);
+    const available = limit(model.contextWindow,model.maxTokens);
+    if (model.contextWindow > 0 && tokens > available) {
+      const system = context.messages.filter(message => message.role === "system");
+      throw budgetExceeded(keepSystemDeltas ? system.reduce((sum,message)=>sum+estimate(message),0) : measure(system),tokens,available);
+    }
     return stream(model, context, options);
   };
 }

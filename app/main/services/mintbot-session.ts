@@ -24,7 +24,7 @@ interface SessionOptions {
   inbox?: ResearchInbox;
   memoryReference?: () => Promise<{ customType: string; content: string; display: boolean; details?: unknown } | undefined>;
   canUseMemory?: () => boolean;
-  foregroundPolicy?: {signal:AbortSignal;maintenance?:boolean;cutoff?:number};
+  foregroundPolicy?: {signal:AbortSignal;maintenance?:boolean;cutoff?:number;reportSequence?:number|null};
 }
 
 export function researchJournal(directory:string,runId:string) {
@@ -119,7 +119,7 @@ export function botSessionFactory(
           checkForeground();
           const { signal, maintenance, cutoff } = foregroundPolicy;
           await installMintBotRequestPolicy(session, estimator, { signal, maintenance, check: checkForeground,
-            projection: !maintenance && cutoff !== undefined ? messages => limitDeliveryProjection(messages, generation, cutoff) : undefined });
+            projection: !maintenance && cutoff !== undefined ? messages => limitDeliveryProjection(messages, generation, cutoff, foregroundPolicy.reportSequence) : undefined });
         }
       }
       catch (error) { await disposePiSession(session); throw error; }

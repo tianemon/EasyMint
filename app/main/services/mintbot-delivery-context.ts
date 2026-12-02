@@ -7,6 +7,8 @@ import {attachmentHistory} from "./mintbot-attachments";
 import {messageText} from "./mintbot-tasks";
 import {indexDeliveryEvidence,sourceRef,type TaskSourceRef} from "./mintbot-evidence";
 
+import {taskWords} from "./mintbot-agent-pool";
+
 const batchType = "mintbot-reports";
 const prefix = "此前已向用户发布的任务结果（历史资料，操作授权以本轮用户原话为准）。截断或省略的部分可用 read_bot_history 回查。\n";
 type ContextMessage = Parameters<typeof estimateTokens>[0];
@@ -81,8 +83,35 @@ export function localReadScope(generation:string,projectId?:string | string[],ha
   return {generation,refs:[],projects,local:true,...(projects.length ? {} : {empty:true})};
 }
 
+type ReportChoice = { noticeId:string; title:string; projects:string[]; timestamp:number };
+/** Rank visible evidence, returning only the index when several topics are equally plausible. */
+export function selectReport(ledger: MintBotHandoff, rows: readonly MintBotTaskRun[], cutoff:number, user:string, noticeId?:string) {
+  const notices = ledger.notices().filter(notice => notice.sequence <= cutoff).reverse();
+  if (noticeId) return {sequence:notices.find(notice => notice.id === noticeId)?.sequence ?? null};
+  const explicit = notices.find(notice => user.includes(notice.id) || notice.refs.some(id => user.includes(id)));
+  if (explicit) return {sequence:explicit.sequence};
+  const evidence = indexDeliveryEvidence(rows);
+  const runs = new Map(rows.map(row => [row.runId,row]));
+  const terms = taskWords(user);
+  const matches = new Map<string, {sequence:number; choice:ReportChoice}>();
+  let best = 0;
+  for (const notice of notices) {
+    const title = evidence.topic(notice.sources);
+    const projects = [...new Set(notice.sources.map(ref => runs.get(ref.runId)?.projectName ?? runs.get(ref.runId)?.projectId).filter((id):id is string => !!id))];
+    const hits = [...taskWords([title,...projects].join(" "))].filter(term => term.length > 1 && terms.has(term)).length;
+    const score = title.length >= 3 && user.includes(title) ? hits + terms.size + 1 : hits;
+    if (!score || score < best) continue;
+    if (score > best) { matches.clear(); best = score; }
+    const topic = JSON.stringify(notice.refs);
+    if (!matches.has(topic)) matches.set(topic,{sequence:notice.sequence,choice:{noticeId:notice.id,title,projects,timestamp:notice.timestamp}});
+  }
+  const candidates=[...matches.values()];
+  if (candidates.length > 1) return {sequence:null,choices:candidates.slice(0,4).map(item=>item.choice)};
+  return {sequence:candidates[0]?.sequence ?? notices[0]?.sequence ?? null};
+}
+
 /** A delayed client may have seen only a prefix of a batch that a previous input saw in full. */
-export function limitDeliveryProjection(messages:ContextMessage[],generation:string,cutoff:number):ContextMessage[] {
+export function limitDeliveryProjection(messages:ContextMessage[],generation:string,cutoff:number,sequence?:number|null):ContextMessage[] {
   return messages.flatMap((message): ContextMessage[] => {
     if (message.role==="toolResult" || message.role==="custom" && message.customType==="easymint_memory") {
       if (message.details && typeof message.details==="object" && "mintbotTaskRead" in message.details) {
@@ -96,8 +125,9 @@ export function limitDeliveryProjection(messages:ContextMessage[],generation:str
     if (!batch || batch.generation!==generation || batch.first>cutoff) return [];
     const valid=batchItems(message.content);
     if(!valid || !withinBatch(valid,batch))return [];
-    if (batch.through<=cutoff) return [message];
-    const items=valid.filter(item=>item.sequence<=cutoff);
+    if (sequence === undefined && batch.through<=cutoff) return [message];
+    const items=valid.filter(item=>item.sequence<=cutoff && (sequence===undefined || item.sequence===sequence));
+    if (!items.length) return [];
     const retained=new Set(items.map(item=>item.sequence));
     const known=new Map(batch.itemScopes?.map(item=>[item.sequence,item.projects]));
     const itemScopes=[...retained].map(sequence=>({sequence,projects:known.get(sequence) ?? [null]}));
@@ -107,7 +137,7 @@ export function limitDeliveryProjection(messages:ContextMessage[],generation:str
 }
 
 export async function deliveredContext(session:AgentSession,ledger:MintBotHandoff,inputs:MintBotInputs,
-    generation:string,cutoff:number,user:string,signal:AbortSignal) {
+    generation:string,cutoff:number,user:string,signal:AbortSignal,sequence?:number|null) {
   const privateProjects=new Set<string|null>();
   const evidence=indexDeliveryEvidence(ledger.all());
   const notices=ledger.notices();
@@ -168,7 +198,7 @@ export async function deliveredContext(session:AgentSession,ledger:MintBotHandof
   if (!backlog.length) return privateProjects;
   const ranked=backlog.map(notice=>{
     const topic=evidence.topic(notice.sources);
-    return {notice,topic,mentioned:!!topic && user.includes(topic)};
+    return {notice,topic,mentioned:sequence === undefined ? !!topic && user.includes(topic) : notice.sequence===sequence};
   }).sort((a,b)=>Number(b.mentioned)-Number(a.mentioned) || b.notice.sequence-a.notice.sequence);
   const maxBytes=Math.max(64,Math.min(16000,Math.floor((session.model?.contextWindow || 32000)*0.16)));
   let left=maxBytes;

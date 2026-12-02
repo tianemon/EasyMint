@@ -263,7 +263,7 @@ export class MintBotTimeline {
     const s=await this.snapshot(bound,Math.min(cutoff,bound.cutoff??max));
     const rows=this.window(s,limit+1);
     const messages=this.withFiles(s,rows.slice(0,limit).reverse()).map(line=>({
-      ref:this.generation+":"+line.ref, role:line.role, text:line.text, timestamp:line.timestamp, requestId:line.requestId,
+      ref:this.generation+":"+line.ref, ...(line.source === "delivery" ? {noticeId:line.ref.slice("delivery/".length)} : {}), role:line.role, text:line.text, timestamp:line.timestamp, requestId:line.requestId,
       attachments:line.attachments, files:line.files, issue:line.issue,
     }));
     return {messages,hasOlder:rows.length>limit,sequence:s.sequence,

@@ -26,7 +26,7 @@ import { registerBotHost, type BotHost } from "./mintbot-lifecycle";
 import { botDirectory } from "./mintbot-generation";
 import { botSessionFactory, researchJournal } from "./mintbot-session";
 import { indexDeliveryEvidence } from "./mintbot-evidence";
-import { deliveredContext, limitDeliveryProjection, localReadScope, taskReadScope } from "./mintbot-delivery-context";
+import { deliveredContext, selectReport, localReadScope, taskReadScope } from "./mintbot-delivery-context";
 import { MintBotTimeline, acceptanceMessage } from "./mintbot-timeline";
 import { authorizesTaskAmendment, isDirectTaskQuote, permitsProjectExecution, requestsContinuation } from "./mintbot-tasks";
 import { MintBotInputs, type AcceptedInput } from "./mintbot-inputs";
@@ -43,12 +43,12 @@ import { bindWorkerMemory, workerMemoryParameter, workerMemoryScopes, workerMemo
 import { createMintBotEnvironmentTool } from "./mintbot-environment";
 import { mintbotResearchDelivery } from "./mintbot";
 import { attachmentCount, attachmentPrompt, imageExtensions, readMintBotAttachment, textExtensions } from "./mintbot-attachments";
-import { fitBotContext, foregroundCompaction, mintBotSummaryInstructions, mintBotBudgetSample, MintBotIdle } from "./mintbot-compaction";
+import { mintBotSummaryInstructions, mintBotBudgetSample, MintBotIdle } from "./mintbot-compaction";
 import type { ThinkingLevelValue } from "../../shared/thinking-levels";
 import { supportedThinkingLevelsOfSpec } from "./pi-init-static";
 import { getActiveModel, getModelRuntime } from "./pi-init";
 import { disposePiSession } from "./pi-session";
-import { getDefineToolFn, getSessionManagerClass, getPiTokenEstimator, type ToolDefinition } from "./pi-sdk";
+import { getDefineToolFn, getSessionManagerClass, type ToolDefinition } from "./pi-sdk";
 import { bindPiExtensionWindow } from "./pi-extension-ui";
 import { getWindowProjectId } from "./window-manager";
 import { getSessionInfo, getSessionMessages } from "./session-service";
@@ -194,6 +194,7 @@ function createBotRuntime(host:BotHost, store:Store, coordinator:SessionCoordina
       update = { state: "interrupted" };
     } else if (ownedTask(task)) {
       if (ledger.pendingContinuation(task.runId) || launchingContinuations.has(task.runId) || runningWorkers.has(task.runId)) return task;
+      if (task.state === "recorded" && ledger.recoverUnstartedContinuation(task.runId)) return task;
       if (task.state === "stopping") {
         const stopped: MintBotTaskRun = { ...task, state: "stopped" };
         ledger.transition(stopped);
@@ -384,7 +385,7 @@ function createBotRuntime(host:BotHost, store:Store, coordinator:SessionCoordina
       launchingContinuations.add(continuation.runId);
       try {
         const current = latest(continuation.id);
-        if (current?.runId === continuation.runId && current.state === "recorded") startOwnedTask(continuation);
+        if (current?.runId === continuation.runId && current.state === "recorded") startOwnedTask(continuation, continuation.handoffMaterials);
       } catch (error) { ledger.transition({ ...continuation, state: "failed", error: String(error) }); }
       finally { launchingContinuations.delete(continuation.runId); waking = false; scheduleWake(); }
       return;
@@ -483,15 +484,21 @@ function createBotRuntime(host:BotHost, store:Store, coordinator:SessionCoordina
         const defineTool = await getDefineToolFn();
         const report = defineTool({
           name: "report_to_parent", label: "报告发现或阻塞",
-          description: "finding 提交阶段发现，decision 提交用户需要决定的问题。必做项缺证据时，用 incomplete 提交可直接给用户的完整部分结果和缺口，并结束本次调查。普通完成直接回复。",
-          parameters: { type: "object", properties: { kind: { type: "string", enum: ["finding", "decision", "incomplete"] }, text: { type: "string" } }, required: ["kind", "text"] },
+          description: "finding 提交阶段发现，decision 提交用户需要决定的问题。resolved 在实际核实答复已解除阻塞后确认 decisionIds。必做项缺证据时，用 incomplete 提交可直接给用户的完整部分结果和缺口，并结束本次调查。普通完成直接回复。",
+          parameters: { type: "object", properties: { kind: { type: "string", enum: ["finding", "decision", "incomplete", "resolved"] }, text: { type: "string" }, decisionIds: { type:"array", items:{ type:"string" } } }, required: ["kind"] },
           async execute(key: string, raw: unknown) {
+            controller.signal.throwIfAborted();
+            const resolution = z.object({kind:z.literal("resolved"),decisionIds:z.array(z.string().min(1)).min(1).max(32)}).safeParse(raw);
+            if (resolution.success) {
+              inbox.resolve(resolution.data.decisionIds);
+              return toolResult({resolved:resolution.data.decisionIds});
+            }
             const input = z.object({ kind: z.enum(["finding", "decision", "incomplete"]), text: z.string().min(1) }).parse(raw);
             if (!input.text.trim()) throw new Error("请提供有效的报告正文。");
             if (input.kind !== "incomplete" && input.text.length > 8000) throw new Error("阶段回报最多 8000 字，完整结论可以在收口时提交。");
             controller.signal.throwIfAborted();
             inbox.report(key, input.kind, input.text);
-            return { ...toolResult({ recorded: true }), terminate: input.kind === "incomplete" };
+            return { ...toolResult({ recorded: true, ...(input.kind === "decision" ? {decisionId:"tool:" + key} : {}) }), terminate: input.kind === "incomplete" };
           },
         });
         // A preceding turn may have received private material while this work was queued.
@@ -614,25 +621,33 @@ function createBotRuntime(host:BotHost, store:Store, coordinator:SessionCoordina
     };
   }
 
-  function continueOwned(task: MintBotTaskRun, text: string, requestId: string, expected: number, userText=text) {
+  function continueOwned(task: MintBotTaskRun, text: string, requestId: string, expected: number,
+    { userText = text, replace = false, day = localDay(), materials, answerTo, verificationTargets }: {
+      userText?: string; replace?: boolean; day?: string; materials?: string; answerTo?: string; verificationTargets?: MintBotTaskRun["verificationTargets"];
+    } = {}) {
     if (!host.active() || !ownedTask(task) || latest(task.id)?.runId !== task.runId || ledger.scope(task.runId).version !== expected) {
       throw new Error("任务执行或范围已变化，请重新核对。");
     }
-    if (!["result","failed","stopped","interrupted","attention"].includes(task.state)) throw new Error("请在本轮结束后再续做。");
+    const closing = (replace || !!answerTo) && task.state === "running" && !!ledger.finalReport(task.runId);
+    if (!closing && !["result", "failed", "stopped", "interrupted", "attention"].includes(task.state)) {
+      throw new Error("请在本轮结束后再续做。");
+    }
     const inherited = ledger.inheritedScope(task.runId);
     const preparedRole = task.preparedRole ?? botRole(task.kind === "work" ? "work" : "research", undefined, task);
-    const sameCheck = /^(?:请)?(?:按(?:原来|原有|之前|上次)(?:的)?(?:标准|要求|验证)|重跑同一|再跑一遍原|repeat (?:the )?same)/iu.test(unquotedUserText(text).trim());
+    const checks = ledger.verification(task.runId,expected);
     const workspace = task.workspace && {...task.workspace, permissionMode:effectiveWorkMode(store,task.workspace)};
     const next: MintBotTaskRun = {
-      id:task.id, runId:randomUUID(), revision:task.revision+1, requestId, agentId:task.agentId ?? randomUUID(),
+      id:task.id, runId:randomUUID(), revision:task.revision+1, requestId, agentId:task.agentId ?? task.runId,
       kind:task.kind, state:"recorded", title:task.title, projectId:task.projectId, projectName:task.projectName,
-      researchScope:task.researchScope, preparedRole, workspace, receivedDay:inherited.day ?? task.receivedDay,
-      instruction:inherited.instruction ?? task.instruction, followUp:text, followUpDay:localDay(),
-      finalOnly:task.finalOnly, requiresReport:reportRequirement(text) ?? task.requiresReport, reportPath:task.reportPath, noWeb:inherited.noWeb,
-      requiresCommand:task.kind === "work" && (task.requiresCommand || projectNeedsCommand(text)),
-      verificationTargets:sameCheck ? task.verificationTargets : undefined, expectedVerificationExit:projectExpectedExit(userText) ?? (sameCheck ? task.expectedVerificationExit : undefined),
+      researchScope:task.researchScope, preparedRole, workspace, receivedDay:replace ? day : inherited.day ?? task.receivedDay,
+      instruction:replace ? text : inherited.instruction ?? task.instruction, followUp:replace ? undefined : text, followUpDay:replace ? undefined : day,
+      finalOnly:task.finalOnly, requiresReport:reportRequirement(userText) ?? reportRequirement(text) ?? task.requiresReport,
+      reportPath:task.reportPath, noWeb:inherited.noWeb,
+      carryDecisions:!replace, decisionAnswer:answerTo ? {id:answerTo,text} : undefined,
+      requiresCommand:verificationTargets === undefined ? checks.required : !!verificationTargets.length,
+      verificationTargets:verificationTargets ?? checks.targets, expectedVerificationExit:verificationTargets === undefined ? checks.expectedExit : undefined,
     };
-    startOwnedTask(next,task.agentId ? undefined : JSON.stringify({instruction:task.instruction,result:task.result}));
+    startOwnedTask(next,[task.agentId ? undefined : JSON.stringify({instruction:task.instruction,result:task.result}),materials].filter(Boolean).join("\n") || undefined);
     return {version:next.revision,runId:next.runId,status:"recorded"};
   }
 
@@ -662,7 +677,7 @@ function createBotRuntime(host:BotHost, store:Store, coordinator:SessionCoordina
     return taskLabel(next);
   }
 
-  async function run(text: string, origin: Source | undefined, requestId: string, signal: AbortSignal, files: Awaited<ReturnType<typeof readMintBotAttachment>>[], receivedAt: Date, capturedSource?: MintBotSource, cutoff = 0): Promise<void> {
+  async function run(text: string, origin: Source | undefined, requestId: string, signal: AbortSignal, files: Awaited<ReturnType<typeof readMintBotAttachment>>[], receivedAt: Date, capturedSource?: MintBotSource, cutoff = 0, replyToNotice?:string): Promise<void> {
     mkdirSync(directory, { recursive: true, mode: 0o700 });
     const [defineTool, webTools] = await Promise.all([
       getDefineToolFn(),
@@ -670,7 +685,9 @@ function createBotRuntime(host:BotHost, store:Store, coordinator:SessionCoordina
     ]);
     const dispatched = new Map<string, MintBotTaskRun>();
     const readScopes = new Map<string, number>();
+    const readFinalThrough = new Map<string,number>();
     const readFiles = new Map<string,number>();
+    const {sequence:reportSequence,choices:reportChoices} = selectReport(ledger,ledger.all(),cutoff,text,replyToNotice);
     const resultOnly = finalDeliveryOnly(text);
     let directReply: { callId: string; text: string } | undefined;
     let hasProjectMaterial = files.length > 0;
@@ -691,6 +708,7 @@ function createBotRuntime(host:BotHost, store:Store, coordinator:SessionCoordina
       .map(({ taskId, title }) => ({ taskId, title }));
     const userDay = localDay(receivedAt);
     const context = JSON.stringify({
+      reportChoices,
       userLocalDate: userDay,
       projectId: capturedSource?.projectId, sessionId: capturedSource?.sessionId, sourceWindowAvailable: !!current, sessionTitle: selectedTitle,
       executionTemplates: templateCatalogHint("mintbot"), researchWebAvailable: webTools.length > 0, researchCandidates: shortlist,
@@ -707,11 +725,15 @@ function createBotRuntime(host:BotHost, store:Store, coordinator:SessionCoordina
 
     const grouped = authorizedWait(text,text,"results") || authorizedWait(text,text,"decision");
 
+    function soleToolCall(callId:string) {
+      const message = session.messages.at(-1);
+      const calls = message?.role === "assistant" && Array.isArray(message.content) ? message.content.filter(block => block.type === "toolCall") : [];
+      return calls.length === 1 && calls[0].id === callId;
+    }
+
     function finishOnAcceptance(receipt: ReturnType<typeof toolResult>, callId: string, reply?: string) {
       if (reply !== undefined && (reply || resultOnly)) {
-        const message = session.messages.at(-1);
-        const calls = message?.role === "assistant" ? message.content.filter(block => block.type === "toolCall") : [];
-        if (calls.length === 1 && calls[0].id === callId) {
+        if (soleToolCall(callId)) {
           directReply = {callId,text:resultOnly ? "" : reply};
           return {...receipt,terminate:true};
         }
@@ -802,11 +824,28 @@ function createBotRuntime(host:BotHost, store:Store, coordinator:SessionCoordina
       }),
       defineTool({
         name: "read_mintbot_tasks", label: "查看本对话安排的任务",
-        description: "用户询问进度和已有结论时按需读取。最近交付索引仅供定位。可传 noticeId 读取主对话实际展示的完整回报，或按任务 ID 查阅已派任务及对应结果。省略 ID 时按 offset 分页列出派单；按 ID 读取时 resultOffset 为结果正文字符位置。",
-        parameters: { type: "object", properties: { noticeId: { type: "string" }, taskId: { type: "string" }, offset: { type: "integer", minimum: 0 }, resultOffset: { type: "integer", minimum: 0 } } },
-        async execute(_id: string, input: { noticeId?: string; taskId?: string; offset?: number; resultOffset?: number }) {
+        description: "查任务、进度或结果。taskId 查任务，noticeId 查已发给用户的回报。省略 ID 列任务，可用 offset 或 resultOffset 翻页。reportedResult 是仍待核对的原报告。要把待发的完整终稿作为本轮答复，用 presentFinal 指定刚读到的 runId 和版本，宿主一次交付正文和文件。可选 text 仅用于完整改述。部分引用或进度只读即可。",
+        parameters: { type: "object", properties: { presentFinal: {type:"object",properties:{runId:{type:"string"},version:{type:"integer",minimum:1},text:{type:"string"}},required:["runId","version"]}, noticeId: { type: "string" }, taskId: { type: "string" }, offset: { type: "integer", minimum: 0 }, resultOffset: { type: "integer", minimum: 0 } } },
+        async execute(callId: string, input: { noticeId?: string; taskId?: string; offset?: number; resultOffset?: number; presentFinal?: {runId:string; version:number; text?:string} }) {
+          if (input.presentFinal) {
+            signal.throwIfAborted();
+            const output = z.object({runId:z.string(),version:z.number().int().positive(),text:z.string().trim().min(1).optional()}).parse(input.presentFinal);
+            if (!input.taskId || input.noticeId) throw new Error("完整交付需要指定任务。");
+            const record = latest(input.taskId);
+            const result = record?.result;
+            if (!record || record.runId !== output.runId || readScopes.get(output.runId) !== output.version ||
+              (output.text && (!result || (readFinalThrough.get(output.runId) ?? 0) < result.length))) {
+              throw new Error("请先核对当前任务和版本。完整改述前需读完本版正文。");
+            }
+            if (!soleToolCall(callId)) throw new Error("请在其他操作完成后，单独交付完整终稿。");
+            if (!ledger.presentFinal(record.runId,output.version,requestId,output.text)) {
+              return toolResult({presented:false, reason:"没有可单独投递的当前终稿。请按任务记录回答。"});
+            }
+            directReply = { callId, text:"" };
+            return {...toolResult({presented:true}),terminate:true};
+          }
           if (input.noticeId) {
-            const notice = ledger.notices().find(item => item.id === input.noticeId);
+            const notice = ledger.notices().find(item => item.id === input.noticeId && item.sequence <= cutoff);
             if (!notice) return deliveryEvidenceResult({ error: "找不到这条回报。" });
             const offset = input.resultOffset ?? 0;
             const end = offset + 14000;
@@ -822,14 +861,19 @@ function createBotRuntime(host:BotHost, store:Store, coordinator:SessionCoordina
             const offset = input.offset ?? 0;
             const records = currentTasks();
             const page = records.slice(offset, offset + 20);
-            const refs=page.length?page.map(task=>({id:task.id,runId:task.runId,version:task.scopeVersion ?? 1})):undefined;
-            return deliveryEvidenceResult({ total: records.length, tasks: page.map(taskLabel) },refs);
+            const recordTitles = new Map(records.map(record => [record.id,record.title]));
+            const recentReports = ledger.notices().filter(notice => notice.sequence <= cutoff).slice(-5).reverse().map(notice => ({
+              noticeId:notice.id, timestamp:notice.timestamp, topics:notice.refs.map(id => recordTitles.get(id)).filter(Boolean),
+            }));
+            return deliveryEvidenceResult({ total: records.length, recentReports, tasks: page.map(task => ({
+              ...taskLabel(task), project: task.projectName ?? task.projectId,
+            })) });
           }
           const task = latest(input.taskId);
           if (!task) return deliveryEvidenceResult({ error: "找不到该任务。" });
           const record = ledger.details(task.id)[0];
           if (!record) return deliveryEvidenceResult({error:"找不到该任务。"});
-          const delivered = ledger.notices({ taskIds: new Set([task.id]) }).reverse();
+          const delivered = ledger.notices({ taskIds: new Set([task.id]) }).filter(item => item.sequence <= cutoff).reverse();
           const noticeOffset = input.offset ?? 0;
           const notices = delivered.slice(noticeOffset, noticeOffset + 20).map(n => ({ noticeId: n.id, timestamp: n.timestamp }));
           if (ownedTask(record)) readScopes.set(record.runId, record.scopeVersion ?? 1);
@@ -837,7 +881,8 @@ function createBotRuntime(host:BotHost, store:Store, coordinator:SessionCoordina
           const end = offset + 14000;
           const files = inputs.deliveredFiles(task.runId, record.scopeVersion ?? 1);
           if (files.length) readFiles.set(task.runId,record.scopeVersion ?? 1);
-          return deliveryEvidenceResult({ ...taskLabel(record), notices, nextNoticeOffset: delivered.length > noticeOffset + 20 ? noticeOffset + 20 : undefined, files, executionRole: record.executionRole, executionMode: record.executionMode, executionTools: record.executionTools,
+          if (record.result && offset >= 0 && offset <= (readFinalThrough.get(record.runId) ?? 0)) readFinalThrough.set(record.runId,Math.max(readFinalThrough.get(record.runId) ?? 0,Math.min(end,record.result.length)));
+          return deliveryEvidenceResult({ ...taskLabel(record), runId:record.runId,pendingFinal:ledger.hasUnpublishedFinal(record.runId),notices, nextNoticeOffset: delivered.length > noticeOffset + 20 ? noticeOffset + 20 : undefined, files, executionRole: record.executionRole, executionMode: record.executionMode, executionTools: record.executionTools,
             instruction: record.effectiveInstruction ?? record.instruction, receivedDay: record.effectiveDay ?? record.receivedDay, condition: record.condition, muted: !!record.muted, error: record.error, scopeVersion: record.scopeVersion, inbox: record.inbox,
             reports: record.reports?.filter(r => r.version !== record.scopeVersion || (r.kind !== "final" && r.kind !== "incomplete")).slice(-12).map(r => ({ ...r, text: r.text.slice(0, 2000) })), result: record.result?.slice(offset, end),
             nextResultOffset: (record.result?.length ?? 0) > end ? end : undefined },[{id:record.id,runId:record.runId,version:record.scopeVersion ?? 1}]);
@@ -930,6 +975,12 @@ function createBotRuntime(host:BotHost, store:Store, coordinator:SessionCoordina
         },
       }));
     }
+    const verificationChecks = z.array(z.object({
+      quote:z.string().min(1), label:z.string().trim().min(1).max(80), command:z.string().trim().min(1).max(2000), expectedExitCode:z.number().int().min(0).optional(),
+    }).strict()).max(20);
+    const verificationParameter = { type:"array" as const, items:{type:"object" as const, properties:{
+      quote:{type:"string" as const},label:{type:"string" as const},command:{type:"string" as const},expectedExitCode:{type:"integer" as const}},
+      required:["label","command","quote"]} };
     const dispatchSchema = z.object({
       memoryScopes: workerMemoryScopes.optional(),
       role: z.string().min(1), reportPath:z.string().trim().min(1).optional(), project: z.string().trim().min(1).optional(), title: z.string().trim().min(1).max(120),
@@ -1087,7 +1138,7 @@ function createBotRuntime(host:BotHost, store:Store, coordinator:SessionCoordina
 
     const updateSchema = z.object({
       taskId:z.uuid(), execution:z.number().int().positive(), action:z.enum(["note","scope","continue","stop","mute","unmute"]),
-      text:z.string().trim().min(1).max(12000).optional(), scopeVersion:z.number().int().positive().optional(),
+      text:z.string().trim().min(1).max(12000).optional(), scopeVersion:z.number().int().positive().optional(), answerTo:z.string().min(1).optional(),verificationChecks:verificationChecks.optional(),
       reportPath:z.string().min(1).optional(), publicOnly:z.boolean().optional(), disableWeb:z.boolean().optional(), requiredQuote:z.string().trim().min(2).max(1000).optional(),
     }).strict();
     async function appendTask(input: z.infer<typeof updateSchema> & {kind:"note"|"scope";text:string}) {
@@ -1114,6 +1165,8 @@ function createBotRuntime(host:BotHost, store:Store, coordinator:SessionCoordina
       }
       if (!task || !ownedTask(task)) throw new Error("找不到该后台任务，请按任务编号重新定位。");
       if (task.revision !== input.execution) throw new Error("任务执行版次已变化，请重新核对。");
+      if (input.answerTo && (input.kind !== "note" || !ledger.openDecisions(task.runId).some(q=>q.key===input.answerTo))) throw new Error("请选择当前任务待回答的问题。");
+      if (input.verificationChecks && (task.kind!=="work" || input.kind!=="scope")) throw new Error("仅项目范围更新可修订验收项。");
       if (input.kind === "scope" && input.scopeVersion === undefined) throw new Error("更改范围需要先查看当前范围版本。");
       if (input.scopeVersion !== undefined && ledger.scope(task.runId).version !== input.scopeVersion) throw new Error("范围已变化，请核对后再追加。");
       if (input.reportPath) {
@@ -1124,15 +1177,23 @@ function createBotRuntime(host:BotHost, store:Store, coordinator:SessionCoordina
       const requiresReport = input.reportPath ? true : reportRequirement(text);
       if (input.requiredQuote && !authorizedContinuation(text, input.requiredQuote)) throw new Error("续做需要用户明确的必做要求。");
       if (!inboxes.has(task.runId) || !["queued", "recorded", "running"].includes(task.state) || ledger.finalReport(task.runId)) {
+        if(input.answerTo && (task.state==="attention" || ledger.finalReport(task.runId))) return toolResult(continueOwned(task,input.text,requestId,input.scopeVersion ?? task.scopeVersion ?? 1,{answerTo:input.answerTo}));
         // The correction was accepted before publication. Bind it to a new
         // revision of this same finished read-only task, invalidating its old delivery.
-        if (task.kind === "research" && input.kind === "scope" && ledger.hasUnpublishedFinal(task.runId)) {
+        if (task.kind === "research" && input.kind === "scope" && (["result","attention"].includes(task.state) || ledger.finalReport(task.runId))) {
           authorize();
           const receipt = reviseUnpublishedResearch(task, input.text, requestId, userDay, {
             sourceProjectId: researchProject, publicOnly: !!input.publicOnly && !hasProjectMaterial, disableWeb,
             isolated: crossProjectHistory, hasProjectMaterial, requiresReport, reportPath:input.reportPath,
           });
           return toolResult({ ...receipt, status: "revised" });
+        }
+        if (task.kind==="work" && input.kind==="scope" && (["result","attention"].includes(task.state) || ledger.finalReport(task.runId))) {
+          authorize();
+          await projectTarget(undefined,task);
+          signal.throwIfAborted();
+          return toolResult(continueOwned(task,input.text,requestId,input.scopeVersion!,{replace:true,day:userDay,
+            verificationTargets:input.verificationChecks===undefined ? undefined : planProjectVerification(text,input.verificationChecks) ?? []}));
         }
         return toolResult({ ...taskLabel(task), status: "intake_closed", received: false,
           nextAction: task.kind === "work" ? "本轮已结束，只有用户明确要求续做时才用 dispatch_agent 和原 reuseTaskId 启动新一轮。" : "本次追加尚未执行。用户若在追问或要求原调查再核对，立即调用 dispatch_agent，传 reuseTaskId、这次的任务说明和资料范围。只问已有结果时可以读取原答复。",
@@ -1146,7 +1207,7 @@ function createBotRuntime(host:BotHost, store:Store, coordinator:SessionCoordina
       }
       const key = requestId + "/" + createHash("sha256").update(JSON.stringify(input)).digest("hex");
       const receipt = ledger.append(task.id, input.execution, key, input.text, input.kind, disableWeb, input.requiredQuote, input.scopeVersion,
-        { projectId: hasProjectMaterial ? researchProject : task.workspace ? task.projectId : researchProject, publicOnly: !!input.publicOnly && !hasProjectMaterial, isolated: crossProjectHistory, day: userDay, requiresReport, reportPath:input.reportPath });
+        { projectId: hasProjectMaterial ? researchProject : task.workspace ? task.projectId : researchProject, publicOnly: !!input.publicOnly && !hasProjectMaterial, isolated: crossProjectHistory, day: userDay, requiresReport, reportPath:input.reportPath,answerTo:input.answerTo,verificationTargets:input.verificationChecks === undefined ? undefined : planProjectVerification(text,input.verificationChecks) ?? [] });
       if (input.kind === "scope" || disableWeb) inboxes.get(task.runId)?.restrict();
       return toolResult(receipt);
     }
@@ -1174,7 +1235,7 @@ function createBotRuntime(host:BotHost, store:Store, coordinator:SessionCoordina
       description: "note 补资料，scope 改当前范围并传 scopeVersion，text 使用用户本轮直接提出的原话。stop 停止，mute 暂缓回报，unmute 恢复回报。用户直接要求原任务结束后续做时用 continue，传原执行、scopeVersion 和用户本轮原话。",
       parameters: {type:"object", additionalProperties:false, properties:{
         action:{type:"string",enum:["note","scope","continue","stop","mute","unmute"]},taskId:{type:"string"},execution:{type:"integer"},
-        text:{type:"string"},scopeVersion:{type:"integer"},reportPath:{type:"string"},publicOnly:{type:"boolean"},disableWeb:{type:"boolean"},requiredQuote:{type:"string"},
+        answerTo:{type:"string"},verificationChecks:verificationParameter,text:{type:"string"},scopeVersion:{type:"integer"},reportPath:{type:"string"},publicOnly:{type:"boolean"},disableWeb:{type:"boolean"},requiredQuote:{type:"string"},
       },required:["action","taskId","execution"]},
       async execute(_id, raw) {
         const input = updateSchema.parse(raw);
@@ -1184,7 +1245,7 @@ function createBotRuntime(host:BotHost, store:Store, coordinator:SessionCoordina
           if (!task || task.revision !== input.execution || input.scopeVersion === undefined || !input.text || !isDirectTaskQuote(text,input.text)) {
             throw new Error("续做须核对原执行和范围版本，并传入本轮用户直接提出的后续要求。");
           }
-          if (!requestsContinuation(text)) throw new Error("本轮没有要求续做原任务。");
+          if (!input.answerTo && !requestsContinuation(text)) throw new Error("本轮没有要求续做原任务。");
           if (task.workspace) await projectTarget(undefined,task);
           else if (task.kind === "research" && task.researchScope !== "public" && task.projectId !== researchProject) {
             const sameProject=task.projectId && task.projectId===sourceId && [...currentReadProjects].every(project=>project===task.projectId) &&
@@ -1192,7 +1253,7 @@ function createBotRuntime(host:BotHost, store:Store, coordinator:SessionCoordina
             if (!sameProject) throw new Error("请核对原项目后续做。");
           }
           signal.throwIfAborted();
-          return toolResult(continueOwned(task,input.text,requestId,input.scopeVersion,text));
+          return toolResult(continueOwned(task,input.text,requestId,input.scopeVersion,{userText:text,answerTo:input.answerTo,verificationTargets:input.verificationChecks===undefined?undefined:planProjectVerification(text,input.verificationChecks)??[]}));
         }
         if (input.action === "note" || input.action === "scope") {
           return appendTask({...input,kind:input.action,text:z.string().min(1).parse(input.text)});
@@ -1249,25 +1310,17 @@ function createBotRuntime(host:BotHost, store:Store, coordinator:SessionCoordina
     try {
       session = await openAgent({systemPrompt:profiles.replyPrompt() + "\n本轮来源窗口（数据） " + context, file:sessionFile, customTools,
         memoryReference: readMemory, canUseMemory: () => !signal.aborted && (memory?.canRead(session.sessionId) ?? false),
-        foregroundPolicy:{signal,cutoff}});
+        foregroundPolicy:{signal,cutoff,reportSequence}});
     } catch (error) {
       releaseMemory?.();
       throw error;
     }
     try {
-      const materialSources = await deliveredContext(session, ledger, inputs, generation, cutoff, text, signal);
+      const materialSources = await deliveredContext(session, ledger, inputs, generation, cutoff, text, signal, reportSequence);
       retainedMaterial = materialSources.size > 0;
       for (const project of materialSources) rememberMaterialSource(project ?? undefined,true);
       const payload = attachmentPrompt(text, files);
       if (payload.images.length && !session.model?.input.includes("image")) throw new Error("当前助手模型不支持图片，请在设置中更换模型。");
-      if(session.model?.contextWindow && session.sessionManager.buildSessionProjection) {
-        const estimate=await getPiTokenEstimator();
-        const cost=Math.ceil(Buffer.byteLength(session.systemPrompt + JSON.stringify(customTools.map(t=>[t.name,t.description,t.parameters])))/3);
-        const available=session.model.contextWindow - foregroundCompaction(session.model.contextWindow,session.model.maxTokens).reserveTokens - cost;
-        const visible = limitDeliveryProjection(session.sessionManager.buildSessionProjection().messages,generation,cutoff)
-          .filter(message => message.role !== "system");
-        fitBotContext([...visible,{role:"user",content:payload.images.length?[{type:"text",text:payload.text},...payload.images]:payload.text,timestamp:Date.now()}],estimate,available);
-      }
       signal.throwIfAborted();
       session.sessionManager.appendCustomEntry("mintbot-input", requestId);
       await promptWithStop(session, payload.text, signal, undefined, payload.images);
@@ -1498,16 +1551,20 @@ function createBotRuntime(host:BotHost, store:Store, coordinator:SessionCoordina
   ipcMain.handle("mintbot:task-input",async (event,raw:unknown) => {
     botOnly(event);
     const input = runKey.extend({version:z.number().int().positive(),text:z.string().trim().min(1).max(12000),
-      action:z.enum(["note","scope","continue"]),requestId:z.uuid()}).parse(raw);
+      action:z.enum(["note","scope","continue"]),answerTo:z.string().min(1).optional(),requestId:z.uuid()}).parse(raw);
     const task = latest(input.taskId);
     if (!task) throw new Error("任务不存在。");
+    if (input.action !== "continue") {
+      const previous = ledger.inputReceipt(task.id,input.runId,input.requestId+"/task-dialog");
+      if (previous) return previous;
+    }
     if (input.action === "continue" && task.requestId === input.requestId) return {version:task.revision,runId:task.runId,status:"recorded"};
     if (task.runId !== input.runId) throw new Error("任务执行版次已变化。");
-    if (input.action === "continue") return continueOwned(task,input.text,input.requestId,input.version);
+    if (input.action === "continue") return continueOwned(task,input.text,input.requestId,input.version,{answerTo:input.answerTo});
     if (task.kind === "session") { const control = await projectControl(task,source); botOnly(event); if (!control.live()) throw new Error("原执行已经结束。"); }
     else if (!ownedTask(task) || !inboxes.has(task.runId)) throw new Error("本轮已关闭收件。");
     const receipt = ledger.append(task.id,task.revision,input.requestId+"/task-dialog",input.text,input.action,false,undefined,input.version,
-      {projectId:task.projectId,publicOnly:false,day:localDay(),requiresReport:reportRequirement(input.text)});
+      {projectId:task.projectId,publicOnly:false,day:localDay(),requiresReport:reportRequirement(input.text),answerTo:input.answerTo});
     if (input.action === "scope") inboxes.get(task.runId)?.restrict();
     return receipt;
   });
@@ -1564,7 +1621,7 @@ function createBotRuntime(host:BotHost, store:Store, coordinator:SessionCoordina
       requestId: z.uuid().optional(),
       text: z.string().trim().max(24_000),
       attachmentIds: z.array(z.uuid()).max(attachmentCount).optional(),
-      boundary:z.object({generation:z.string(),sequence:z.number().int().nonnegative()}).optional(),
+      boundary:z.object({generation:z.string(),sequence:z.number().int().nonnegative(),replyToNotice:z.string().min(1).max(1024).optional()}).optional(),
       destination: z.never().optional(),
     }).parse(value);
     if ((boundary && boundary.generation !== generation) || (!boundary && generation !== "initial")) throw new Error("对话已更新，请在当前窗口重新发送。");
@@ -1588,7 +1645,9 @@ function createBotRuntime(host:BotHost, store:Store, coordinator:SessionCoordina
       return file;
     });
     if (!text && !files.length) throw new Error("请输入消息或添加附件。");
-    inputs.accept({ id: requestId, text, files, cutoff:Math.min(boundary?.sequence ?? Infinity,timeline.sequence()), source: origin ? { projectId: origin.projectId, sessionId: origin.sessionId } : undefined });
+    const cutoff = Math.min(boundary?.sequence ?? Infinity,timeline.sequence());
+    if (boundary?.replyToNotice && !ledger.notices().some(notice => notice.id === boundary.replyToNotice && notice.sequence <= cutoff)) throw new Error("引用的回报不在本条消息可见的对话中。");
+    inputs.accept({ id: requestId, text, files, cutoff, replyToNotice:boundary?.replyToNotice, source: origin ? { projectId: origin.projectId, sessionId: origin.sessionId } : undefined });
     idle.cancel();
     if (origin) acceptedSources.set(requestId, origin);
     for (const file of files) attachments.delete(file.id);
@@ -1614,7 +1673,7 @@ function createBotRuntime(host:BotHost, store:Store, coordinator:SessionCoordina
     turn = { id: input.id, controller, source: input.source };
     notify();
     try {
-      await run(input.text, resolveInputSource(input), input.id, controller.signal, input.files, new Date(input.receivedAt), input.source, input.cutoff ?? timeline.legacyCutoff(input.receivedAt));
+      await run(input.text, resolveInputSource(input), input.id, controller.signal, input.files, new Date(input.receivedAt), input.source, input.cutoff ?? timeline.legacyCutoff(input.receivedAt), input.replyToNotice);
       inputs.finish(input.id, controller.signal.aborted ? "stopped" : "done");
     } catch (error) {
       inputs.finish(input.id, controller.signal.aborted ? "stopped" : "failed",
@@ -1665,7 +1724,7 @@ function createBotRuntime(host:BotHost, store:Store, coordinator:SessionCoordina
         } catch (error) { console.warn("[mintbot] Cannot confirm interrupted input from transcript", error); }
       }
       for (const id of running) {
-        if (completed.has(id)) inputs.finish(id, "done");
+        if (completed.has(id) || ledger.hasPresentedReply(id)) inputs.finish(id, "done");
         else if (inputs.pendingFiles(id).length) inputs.finish(id,"interrupted","文件操作中断，请先核对这些文件：" + inputs.pendingFiles(id).join("、"));
         else if (inputs.deliveredFiles(id,1).length) inputs.finish(id,"interrupted","回复中断，已保存的文件附在这条消息中。");
         else inputs.finish(id, "interrupted", ledger.requestRecorded(id)

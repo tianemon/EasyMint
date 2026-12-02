@@ -8,6 +8,7 @@ export function MintBotTaskConversation({run, latest,onContinued}: {run:MintBotT
   const [messages,setMessages]=useState<MintBotMessage[]>([]);
   const [draft,setDraft]=useState("");
   const [scope,setScope]=useState(false);
+  const [answerTo,setAnswerTo]=useState<string>();
   const [working,setWorking]=useState(false);
   const [error,setError]=useState("");
   // Bind a draft to the version the user started editing, even if a concurrent
@@ -29,8 +30,8 @@ export function MintBotTaskConversation({run, latest,onContinued}: {run:MintBotT
     if (!canSend) return;
     setWorking(true); setError("");
     try {
-      const receipt = await api.taskInput(run.id,run.runId,base.version,ended?"continue":scope?"scope":"note",draft.trim(),base.requestId);
-      setDraft(""); setBase(undefined);
+      const receipt = await api.taskInput(run.id,run.runId,base.version,ended?"continue":scope?"scope":"note",draft.trim(),base.requestId,answerTo);
+      setDraft(""); setBase(undefined); setAnswerTo(undefined);
       if (receipt.runId) onContinued(receipt.runId);
     } catch(e) {
       setError(appText(String(e)));
@@ -42,7 +43,13 @@ export function MintBotTaskConversation({run, latest,onContinued}: {run:MintBotT
       {m.role==="user" ? m.text : <div dangerouslySetInnerHTML={{__html:renderMarkdownToHtml(m.text)}}/>}
     </div>)}
     {run.inbox?.map(item=><p key={item.version}>{uiText("ui.MintBot.receipt."+item.status)} · {item.text}</p>)}
-    {run.reports?.filter(r=>r.kind!=="final"&&r.kind!=="incomplete").map((r,i)=><p key={i}>{uiText("ui.MintBot.report."+r.kind)} · {r.text}</p>)}
+    {run.reports?.filter(r=>r.kind!=="final"&&r.kind!=="incomplete" || (r.text!==run.result && !messages.some(m=>m.role==="assistant" && m.text===r.text))).map((r,i)=><p key={i}>{uiText("ui.MintBot.report."+r.kind)} · {r.text}
+      {r.decision && <> · {uiText("ui.MintBot.decision."+r.decision.state)}
+        {writable && (r.decision.state === "open" || r.decision.state === "answered") &&
+          <button type="button" className="settings-action" aria-pressed={answerTo===r.decision.id} onClick={()=>{
+            setAnswerTo(answerTo===r.decision!.id ? undefined : r.decision!.id); setScope(false);
+            setBase({version:scopeVersion,requestId:crypto.randomUUID(),ended});
+          }}>{uiText(answerTo===r.decision.id ? "ui.MintBot.clearQuote" : "ui.MintBot.answerQuestion")}</button>}</>}</p>)}
     {run.result && !messages.some(m=>m.role==="assistant" && m.text===run.result) &&
       <div className={MARKDOWN_PROSE_CLASS} dangerouslySetInnerHTML={{__html:renderMarkdownToHtml(run.result)}}/>}
     {run.files?.map(f=><button key={f.id} className="settings-action" onClick={()=>void api.openDelivery(f.id).catch(e=>setError(appText(String(e))))}>{f.path}</button>)}
@@ -51,7 +58,7 @@ export function MintBotTaskConversation({run, latest,onContinued}: {run:MintBotT
       <textarea className="input" rows={3} maxLength={12000} value={draft} disabled={working} aria-label={uiText("ui.MintBot.newInstruction")}
         onChange={e=>{setDraft(e.target.value); setBase({version:base?.version??scopeVersion,requestId:crypto.randomUUID(),ended:base?.ended??ended});}}/>
       {!ended && <label><input type="checkbox" checked={scope} disabled={working} onChange={e=>{
-        setScope(e.target.checked);
+        setScope(e.target.checked); if (e.target.checked) setAnswerTo(undefined);
         setBase(current => current && {...current, requestId:crypto.randomUUID()});
       }}/>{uiText("ui.MintBot.changeScope")}</label>}
       <button className="settings-action btn-accent" disabled={!canSend}>

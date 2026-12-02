@@ -25,6 +25,7 @@ export interface MintBotMessage {
   role: "user" | "assistant";
   requestId?: string;
   issue?: string;
+  noticeId?: string;
   text: string;
   attachments?: string;
   files?: {id:string;path:string}[];
@@ -68,13 +69,13 @@ export interface MintBotApi {
   models(): Promise<MintBotModel[]>;
   pickAttachments(kind: MintBotAttachmentKind): Promise<MintBotAttachment[]>;
   removeAttachment(id: string): Promise<void>;
-  send(text: string, requestId?: string, source?: MintBotSource, attachmentIds?: string[],boundary?:MintBotBoundary): Promise<"accepted" | "recorded">;
+  send(text: string, requestId?: string, source?: MintBotSource, attachmentIds?: string[],boundary?:MintBotBoundary & {replyToNotice?:string}): Promise<"accepted" | "recorded">;
   stopReply(turnId: string): Promise<void>;
   refreshTasks(): Promise<void>;
   openDelivery(id: string): Promise<void>;
   listTasks(): Promise<MintBotTaskSummary[]>;
   taskConversation(taskId: string, runId: string): Promise<MintBotMessage[]>;
-  taskInput(taskId: string, runId: string, version: number, action: "note" | "scope" | "continue", text: string, requestId: string): Promise<{version:number;status:string;runId?:string}>;
+  taskInput(taskId: string, runId: string, version: number, action: "note" | "scope" | "continue", text: string, requestId: string, answerTo?: string): Promise<{version:number;status:string;runId?:string}>;
   taskRuns(taskId: string): Promise<MintBotTaskRun[]>;
   stopResearch(taskId: string, runId: string): Promise<void>;
   onTasksChanged(listener: () => void): () => void;
@@ -143,14 +144,18 @@ export interface MintBotTaskRun extends MintBotTaskSummary {
   result?: string;
   error?: string;
   requestId?: string;
+  /** Durable inputs for a new execution of this same task. Host-only. */
+  handoffMaterials?: string;
+  decisionAnswer?: { id: string; text: string };
+  carryDecisions?: boolean;
   followUp?: string;
   parentRunId?: string;
-  condition?: { when: "results" | "decision"; evidenceRequired?: "reports" | "test_runs"; notify: boolean; sources: string[] };
+  condition?: { when: "results" | "decision"; evidenceRequired?: "reports" | "test_runs" | "passing_tests"; notify: boolean; sources: string[] };
   effectiveInstruction?: string;
   effectiveDay?: string;
   scopeVersion?: number;
-  inbox?: { text: string; status: "pending" | "attempted" | "included" | "unused" | "unknown" | "superseded"; version: number }[];
-  reports?: { text: string; kind: "finding" | "decision" | "incomplete" | "final" | "operation" | "command_exit"; version: number; command?: MintBotCommandReceipt }[];
+  inbox?: { text: string; answerTo?: string; status: "pending" | "attempted" | "included" | "unused" | "unknown" | "superseded"; version: number }[];
+  reports?: { text: string; kind: "finding" | "decision" | "incomplete" | "final" | "operation" | "command_exit"; version: number; decision?: { id: string; state: "open" | "answered" | "resolved" | "superseded" }; command?: MintBotCommandReceipt }[];
 }
 
 export interface MintBotAttachment { id: string; name: string; fingerprint: string }

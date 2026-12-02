@@ -1252,12 +1252,15 @@ it("arbitrates task-page and main-window scope changes and continues the same fi
   expect(new MintBotHandoff(taskFile(),()=>{}).scope(first.runId).web).toBe(true);
   await expect(fromMain!.execute("other",{taskId,execution:1,scopeVersion:1,text:"other scope",action:"scope"},undefined,undefined,{} as never)).rejects.toThrow("范围");
   expect(await call("task-input",input)).toMatchObject({version:2}); // lost IPC reply
-  workerReady!();await vi.waitFor(async()=>expect(await call("task-runs",taskId)).toMatchObject([{state:"attention"}]));
-  const next={...input,version:2,text:"follow up",action:"continue",requestId:randomUUID()};
+  workerReady!();
+  await vi.waitFor(async()=>expect(await call("task-runs",taskId)).toMatchObject([{state:"result",revision:2},{state:"attention",revision:1}]));
+  const [resumed] = await call("task-runs",taskId) as {runId:string}[];
+  expect(await call("task-input",input)).toMatchObject({version:2,status:"unused"});
+  const next={...input,runId:resumed.runId,version:1,text:"follow up",action:"continue",requestId:randomUUID()};
   const receipt=await call("task-input",next) as {version:number;runId:string};
-  expect(receipt.version).toBe(2);expect(receipt.runId).not.toBe(first.runId);
+  expect(receipt.version).toBe(3);expect(receipt.runId).not.toBe(resumed.runId);
   expect(await call("task-input",next)).toEqual(receipt);
-  await vi.waitFor(async()=>expect(await call("task-runs",taskId)).toMatchObject([{id:taskId,runId:receipt.runId,state:"result"},{runId:first.runId}]));
+  await vi.waitFor(async()=>expect(await call("task-runs",taskId)).toMatchObject([{id:taskId,runId:receipt.runId,state:"result"},{runId:resumed.runId},{runId:first.runId}]));
 });
 
 it.each(["chat","task page"] as const)("passes the user's follow-up through from the %s with the existing tools", async entry => {
@@ -1382,9 +1385,13 @@ it("carries the original project scope when read_mintbot_tasks retrieves a super
       messages.push({role:"assistant",content:"工作已完成",stopReason:"stop"});
     }}};
   });
-  // Suppress automatic injection so this fixture specifically tests the notice tool's provenance.
-  await call("send",{text:"请读这份旧结论并核对另一个来源",boundary:{generation:"initial",sequence:0}});
-  await vi.waitFor(()=>expect(ledger.all().filter(row=>row.id!==id)).toMatchObject([{state:"result",researchScope:"project",projectId:"original-project"}]));
+  // A newer visible notice is selected by default. The explicit read must retain the older source.
+  const other=randomUUID();
+  ledger.record({...original,id:other,runId:other,agentId:other,projectId:undefined,researchScope:"public",title:"新来源"});
+  ledger.transition({runId:other,state:"result",result:"NEWER_PUBLIC_REPORT"},1);
+  ledger.publishPending();
+  await call("send",{text:"请读这份旧结论并核对另一个来源",boundary:{generation:"initial",sequence:2}});
+  await vi.waitFor(()=>expect(ledger.all().filter(row=>row.id!==id && row.id!==other)).toMatchObject([{state:"result",researchScope:"project",projectId:"original-project"}]));
   expect(observed).toBe("ORIGINAL_PROJECT_EVIDENCE");
 });
 
@@ -1453,4 +1460,52 @@ it("retains a project read across real journal rounds and still permits a user-w
     content:[{type:"text",text:"旧版机器回执"}],details:{},timestamp:Date.now()});
   await send(resumeText);
   await vi.waitFor(()=>expect(ledger.all().find(row=>row.id===resumedTask)).toMatchObject({researchScope:"project",agentId:previousTask,state:"result"}));
+});
+
+it("uses the admitted notice reference on retry and rejects a report published beyond the input cutoff", async () => {
+  const { MintBotHandoff } = await import("./mintbot-handoff");
+  const ledger = new MintBotHandoff(taskFile(),()=>{});
+  for (const title of ["CSV","PDF"]) {
+    const id=randomUUID();
+    ledger.record({id,runId:id,revision:1,kind:"research",state:"running",title,instruction:title});
+    ledger.transition({runId:id,state:"result",result:title},1);
+    ledger.publishPending();
+  }
+  const [csv,pdf] = ledger.notices();
+  await expect(call("send",{text:"第二点？",boundary:{generation:"initial",sequence:1,replyToNotice:pdf.id}})).rejects.toThrow("引用");
+  const requestId=randomUUID();
+  fixture.create.mockImplementation(async()=>({session:{messages:[],prompt:async()=>{}}}));
+  const input={text:"第二点？",requestId,boundary:{generation:"initial",sequence:2,replyToNotice:csv.id}};
+  expect(await call("send",input)).toBe("accepted");
+  expect(await call("send",input)).toBe("accepted");
+  expect((await call("view") as {messages:{text:string;noticeId?:string}[]}).messages.filter(row=>row.text==="CSV"))
+    .toMatchObject([{noticeId:csv.id}]);
+});
+
+it("delivers the agent's complete rendition through the existing notice and keeps it in the conversation after restarting", async () => {
+  const {MintBotHandoff}=await import("./mintbot-handoff");
+  const ledger=new MintBotHandoff(taskFile(),()=>{});
+  const id=randomUUID(), requestId=randomUUID();
+  const result="CSV 已读回，含 3 行。", wording="我重新打开了 CSV，里头有 3 行。";
+  let delivered=false;
+  fixture.create.mockImplementation(async ({customTools}:{customTools:ToolDefinition[]})=>{
+    const read=customTools.find(tool=>tool.name==="read_mintbot_tasks")!;
+    const messages:unknown[]=[];
+    return {session:{messages,sessionManager:{appendCustomEntry:vi.fn()},prompt:async()=>{
+      ledger.record({id,runId:id,revision:1,kind:"research",title:"CSV",instruction:"读回",state:"running"});
+      ledger.transition({runId:id,state:"result",result},1);
+      await read.execute("lookup",{taskId:id},undefined,undefined,{} as never);
+      const args={taskId:id,presentFinal:{runId:id,version:1,text:wording}};
+      messages.push({role:"assistant",content:[{type:"toolCall",id:"deliver",name:read.name,arguments:args}]});
+      const receipt=await read.execute("deliver",args,undefined,undefined,{} as never);
+      delivered=!!receipt.terminate;
+      messages.push({role:"toolResult",toolCallId:"deliver",toolName:read.name,isError:false,content:receipt.content});
+    }}};
+  });
+  await call("send",{text:"CSV 查到什么了？",requestId});
+  await vi.waitFor(()=>expect(ledger.notices().map(notice=>notice.text)).toEqual([wording]));
+  expect(delivered).toBe(true);
+  await startHost();
+  expect((await call("view") as {messages:{text:string}[]}).messages.map(message=>message.text)).toEqual(["CSV 查到什么了？",wording]);
+  expect(ledger.details(id)[0].result).toBe(result);
 });
