@@ -5,10 +5,12 @@ import os from "node:os";
 import path from "node:path";
 import { expect, it, vi } from "vitest";
 import { ModelRuntime, SessionManager } from "@earendil-works/pi-coding-agent";
-import { fauxAssistantMessage, fauxProvider } from "@earendil-works/pi-ai/providers/faux";
+import { getCurrentSystemMessage, getCurrentTools, getSystemMessageText } from "@earendil-works/pi-ai";
+import { fauxAssistantMessage, fauxProvider, fauxToolCall } from "@earendil-works/pi-ai/providers/faux";
 import type { BotHost } from "./mintbot-lifecycle";
 import { MintBotHandoff } from "./mintbot-handoff";
-import type { MintBotView } from "../../shared/mintbot";
+import type { MintBotRoleSnapshot, MintBotView } from "../../shared/mintbot";
+import { MemoryService } from "./memory/service";
 
 const fixture = vi.hoisted(() => ({
   model: undefined as ReturnType<ReturnType<typeof fauxProvider>["getModel"]>,
@@ -56,6 +58,68 @@ function gate() {
   const ready = new Promise<void>(resolve => { release = resolve; });
   return { ready, release };
 }
+
+it("uses saved role edits on the next turn of the same chat and exposes the direct private memory writer", async () => {
+  const home = mkdtempSync(path.join(os.tmpdir(), "mibo-role-host-"));
+  vi.stubEnv("EASYMINT_HOME", home);
+  vi.stubEnv("PI_CODING_AGENT_DIR", path.join(home, "runtime"));
+  const { registerMintBot } = await import("./mintbot-service");
+  const store = { getSettings: () => ({ memory: { enabled: true, background: false } }), getProjects: () => [],
+    getDataDir: () => home } as unknown as Parameters<typeof registerMintBot>[0];
+  const memory = new MemoryService(store, { busy: () => false, getBackend: async () => { throw new Error("Unexpected model request"); } });
+  try {
+    await memory.initialize();
+    const runtime = await ModelRuntime.create({ modelsPath: null, authPath: path.join(home, "auth.json"), allowModelNetwork: false });
+    const faux = fauxProvider({ provider: "mibo-role-fixture", models: [{ id: "local", contextWindow: 64000, maxTokens: 800 }], tokensPerSecond: 0 });
+    runtime.registerNativeProvider(faux.provider);
+    await runtime.refresh({ allowNetwork: false });
+    fixture.models = runtime;
+    fixture.model = faux.getModel();
+    registerMintBot(store, {} as Parameters<typeof registerMintBot>[1], { list: () => [], get: () => undefined } as unknown as Parameters<typeof registerMintBot>[2],
+      { memory } as Parameters<typeof registerMintBot>[3], "http://localhost:5173", "/preload");
+    const owner = Object.assign(new EventEmitter(), { id: 1, webContents: Object.assign(new EventEmitter(), { isDestroyed: () => false }) });
+    const frame = {};
+    const ipc = (name: string, ...args: unknown[]) => fixture.handlers.get("mintbot:" + name)!({ sender: { id: 2, owner, mainFrame: frame }, senderFrame: frame }, ...args);
+    const view = async () => await ipc("view", 10) as MintBotView;
+    const save = async (personality: string, rules: string) => {
+      const { revision } = await ipc("role-settings") as MintBotRoleSnapshot;
+      await ipc("save-role-settings", { role: { personality, rules }, revision });
+    };
+    const send = async (text: string, reply: string) => {
+      const { generation, sequence } = await view();
+      expect(await ipc("send", { text, boundary: { generation, sequence } })).toBe("accepted");
+      await vi.waitFor(async () => expect((await view()).messages.some(message => message.text === reply)).toBe(true));
+    };
+    const prompts: string[] = [];
+    const quote = "请记住：我喜欢图注带日期。";
+    faux.setResponses([context => {
+      prompts.push(getSystemMessageText(getCurrentSystemMessage(context.messages)!));
+      expect(getCurrentTools(context.messages).map(tool => tool.name)).toEqual(expect.arrayContaining(["memory", "write_memory"]));
+      return fauxAssistantMessage(fauxToolCall("write_memory", { text: "图注带日期。", quote }, { id: "write-fixture" }), { stopReason: "toolUse" });
+    }, () => fauxAssistantMessage("第一轮已写入"), context => {
+      prompts.push(getSystemMessageText(getCurrentSystemMessage(context.messages)!));
+      expect(JSON.stringify(context.messages)).toContain("第一轮已写入");
+      return fauxAssistantMessage("第二轮完成");
+    }]);
+    await ipc("open", undefined);
+    await save("ROLE_FIRST", "RULE_FIRST");
+    await send(quote, "第一轮已写入");
+    expect(memory.readDocument("bot").content).toContain("图注带日期。");
+    expect(memory.readDocument("global").content).not.toContain("图注带日期。");
+    await save("ROLE_SECOND", "");
+    await send("我们继续。", "第二轮完成");
+    expect(prompts[0]).toContain("ROLE_FIRST");
+    expect(prompts[0]).toContain("RULE_FIRST");
+    expect(prompts[1]).toContain("ROLE_SECOND");
+    expect(prompts[1]).not.toMatch(/ROLE_FIRST|RULE_FIRST/u);
+  } finally {
+    await fixture.pause?.(true);
+    fixture.handlers.clear();
+    await memory.close();
+    vi.unstubAllEnvs();
+    rmSync(home, { recursive: true, force: true });
+  }
+});
 
 it("durably accepts real foreground work while Pi waits for a late summary and starts it only after release", async () => {
   const home = mkdtempSync(path.join(os.tmpdir(), "mintbot-compaction-host-"));

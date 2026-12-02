@@ -1,7 +1,8 @@
 import type { MintBotMessage } from "@shared/mintbot";
-import {MintAvatar} from "./MintAvatar";
+import { MiBoAvatar } from "./MiBoAvatar";
+import { MintBotRoleButton } from "./settings/MintBotRoleButton";
 import { memo, useCallback, useEffect, useId, useLayoutEffect, useRef, useState } from "react";
-import { MINTBOT_THINKING, type MintBotAttachment, type MintBotAttachmentKind, type MintBotChatThinking, type MintBotModel, type MintBotProfile, type MintBotView } from "@shared/mintbot";
+import { DEFAULT_MINTBOT_NAME, MINTBOT_THINKING, type MintBotAttachment, type MintBotAttachmentKind, type MintBotChatThinking, type MintBotModel, type MintBotProfile, type MintBotView } from "@shared/mintbot";
 import { resolveThinkingLevel } from "@shared/thinking-levels";
 import { thinkingLevelLabel } from "../lib/thinking-options";
 import { appText, uiText, useUiLocale } from "../lib/i18n";
@@ -20,9 +21,9 @@ import { Modal } from "./ui/Modal";
 import { toast } from "./ui/Toast";
 import "./mintbot.css";
 
-function Avatar({ profile, size = 32, live = true }: { profile?: MintBotProfile; size?: number; live?: boolean }): JSX.Element {
+function Avatar({ profile, size = 32, companion = false }: { profile?: MintBotProfile; size?: number; companion?: boolean }): JSX.Element {
   if (profile?.avatar) return <img className="mintbot-avatar" width={size} height={size} src={profile.avatar} alt="" />;
-  return <span className={live ? "mintbot-avatar mint-live" : "mintbot-avatar"} aria-hidden="true"><MintAvatar size={size} /></span>;
+  return <MiBoAvatar size={companion ? 64 : size} companion={companion} />;
 }
 
 export function MintBotLauncher({ sessionId }: { sessionId?: string }): JSX.Element | null {
@@ -62,7 +63,7 @@ export function MintBotLauncher({ sessionId }: { sessionId?: string }): JSX.Elem
   }, [api]);
 
   if (!enabled)return null;
-  const name = profile?.name ?? "MintBot";
+  const name = profile?.name ?? DEFAULT_MINTBOT_NAME;
   const label = unread ? name + " · " + uiText("ui.MintBot.unread", { count: unread }) : name;
   function openSettings(): void {
     setSettingsOpen(true);
@@ -85,7 +86,7 @@ export function MintBotLauncher({ sessionId }: { sessionId?: string }): JSX.Elem
             }
           }}
         >
-          <Avatar profile={profile} />
+          <Avatar profile={profile} companion />
           {unread > 0 && <svg className="mintbot-unread" viewBox="0 0 32 32" aria-hidden="true">
             <circle cx="16" cy="14" r="13" />
             <path d="M11 23h10l-4.3 6a.85.85 0 0 1-1.4 0z" />
@@ -100,7 +101,7 @@ export function MintBotLauncher({ sessionId }: { sessionId?: string }): JSX.Elem
 
 function BotSettings({ profile, onClose, editModel = false }: { profile?: MintBotProfile; editModel?: boolean; onClose: () => void }) {
   const api = window.electronAPI.mintBot;
-  const [name, setName] = useState(profile?.name ?? "MintBot");
+  const [name, setName] = useState(profile?.name ?? DEFAULT_MINTBOT_NAME);
   const [models, setModels] = useState<MintBotModel[]>();
   // Undefined keeps the saved preference, null explicitly follows the global model.
   const [modelChoice, setModelChoice] = useState<MintBotProfile["model"] | null>();
@@ -158,7 +159,7 @@ function BotSettings({ profile, onClose, editModel = false }: { profile?: MintBo
               <button type="button" className="mintbot-avatar-picker em-hover-control" disabled={saving}
                 aria-label={uiText("ui.MintBot.avatar")} title={uiText("ui.MintBot.avatar")}
                 onClick={() => void api.chooseAvatar().catch(report)}>
-                <Avatar profile={profile} />
+                <Avatar profile={profile} size={40} />
               </button>
               <input id="mintbot-settings-name" className="em-input" autoFocus maxLength={60} required
                 disabled={saving} value={name} onChange={event => setName(event.target.value)} />
@@ -186,6 +187,7 @@ function BotSettings({ profile, onClose, editModel = false }: { profile?: MintBo
               </small>}
             </div>
           </>}
+          <div><MintBotRoleButton disabled={saving} /></div>
           {error && <p role="alert">{error}</p>}
         </div>
         <footer>
@@ -234,8 +236,8 @@ const ChatLine = memo(function ChatLine({ role, text, attachments, issue, files,
   );
   return <div className="mintbot-reply">
     <div className="msg-assistant-identity mintbot-reply-identity">
-      <Avatar profile={profile} size={28} live={false} />
-      <span>{profile?.name ?? "MintBot"}</span>
+      <Avatar profile={profile} size={28} />
+      <span>{profile?.name ?? DEFAULT_MINTBOT_NAME}</span>
     </div>
     <div className="mintbot-reply-row">
       <div className="mintbot-reply-bubble msg-bubble-agent">
@@ -383,8 +385,10 @@ export function MintBotWindow(): JSX.Element {
     } catch (error) { setError(appText(String(error))); }
   }
 
+  const name = view?.profile.name ?? DEFAULT_MINTBOT_NAME;
+  const inputLabel = uiText("ui.MintBot.placeholder", { name });
   return (
-    <main className="mintbot-window" aria-label={view?.profile.name ?? "MintBot"} onFocus={noteActivity} onPointerDown={noteActivity} onWheel={noteActivity}>
+    <main className="mintbot-window" aria-label={name} onFocus={noteActivity} onPointerDown={noteActivity} onWheel={noteActivity}>
       <header className="tabbar-v3 mintbot-header">
         <button type="button" className="mintbot-menu-trigger sb-menu-btn no-drag" ref={menuTrigger}
           title={uiText("ui.MintBot.menu")} aria-label={uiText("ui.MintBot.menu")} aria-expanded={menu}
@@ -443,7 +447,7 @@ export function MintBotWindow(): JSX.Element {
             onClose={() => setAttachmentsOpen(false)} onChoose={kind => void pick(kind)} />}
           <ChatTextarea
             ref={textarea} rows={1} maxLength={24000} autoFocus value={input}
-            placeholder={uiText("ui.MintBot.placeholder")} aria-label={uiText("ui.MintBot.placeholder")}
+            placeholder={inputLabel} aria-label={inputLabel}
             onChange={event => {
               setInput(event.target.value);
               noteActivity();

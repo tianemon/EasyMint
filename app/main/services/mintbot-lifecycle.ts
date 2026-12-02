@@ -20,16 +20,16 @@ export interface BotHost {
 }
 interface Runtime {pause(retire:boolean):Promise<void>; resume():void}
 
-function settingsWindow(event:Electron.IpcMainInvokeEvent,botWindows:WeakSet<Electron.WebContents>) {
+function settingsWindow(event:Electron.IpcMainInvokeEvent,botWindows:WeakSet<Electron.WebContents>, allowBot = false) {
   const window=BrowserWindow.fromWebContents(event.sender);
   const frame=event.senderFrame;
   const deny=()=>{throw new Error("请在 EasyMint 设置中操作。");};
-  if (!window || window.isDestroyed() || !frame || frame!==event.sender.mainFrame || botWindows.has(event.sender)) return deny();
+  if (!window || window.isDestroyed() || !frame || frame!==event.sender.mainFrame) return deny();
   try {
     const url=new URL(frame.url);
     const trusted = url.protocol==="file:" && path.relative(path.resolve(__dirname,"../../renderer/dist/index.html"),fileURLToPath(url))==="" ||
       !app.isPackaged && url.origin==="http://localhost:5173" && url.pathname==="/";
-    if (trusted && !url.hash.startsWith("#/mintbot")) return;
+    if (trusted && (botWindows.has(event.sender) ? allowBot && url.hash === "#/mintbot" : !url.hash.startsWith("#/mintbot"))) return;
   } catch { /* Ignore invalid renderer URLs. */ }
   deny();
 }
@@ -83,6 +83,10 @@ export function registerBotHost(base:string,create:(host:BotHost)=>Runtime) {
       handle(channel,cb) {
         nextRoutes.set(channel,(e,...args)=>{
           if(channel==="mintbot:profile")return cb(e,...args);
+          if(channel==="mintbot:role-settings" || channel==="mintbot:save-role-settings"){
+            settingsWindow(e,botWindows,active());
+            return cb(e,...args);
+          }
           if(!active())throw new Error("MintBot 已停用或正在切换对话。");
           const admitted=cycle;
           const result=cb(e,...args);

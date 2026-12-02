@@ -144,3 +144,21 @@ it("restricts management to the ordinary app main frame and rejects old settings
   await expect(oldReply).rejects.toThrow("启用周期");
   expect(await availability()).toEqual({enabled:true,generation:first.generation,revision:first.revision+2});
 });
+
+it("admits role edits in desktop settings and the active registered Bot window only", async () => {
+  const bot = sender({url:"http://localhost:5173/#/mintbot"});
+  registerBotHost(base, host => {
+    host.registerBotWindow(bot.sender);
+    host.handle("mintbot:save-role-settings", () => "saved");
+    return { pause: async () => {}, resume: () => {} };
+  });
+  const save = (event: Electron.IpcMainInvokeEvent) => call("save-role-settings", {}, event);
+  await expect(save(sender())).resolves.toBe("saved");
+  await expect(save(bot)).resolves.toBe("saved");
+  for (const event of [sender({url:"http://localhost:5173/#/mintbot"}), sender({subframe:true}), sender({url:"http://other.test"})]) {
+    await expect(save(event)).rejects.toThrow("EasyMint 设置");
+  }
+  await configure(await availability(), false, false);
+  await expect(save(bot)).rejects.toThrow("EasyMint 设置");
+  await expect(save(sender())).resolves.toBe("saved");
+});

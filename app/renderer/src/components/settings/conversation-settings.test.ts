@@ -82,7 +82,7 @@ it("groups development chat and the global assistant under Conversations and kee
   const form=host.querySelector('form[aria-label="开发对话"]')!;
   expect(form).not.toBeNull();expect(document.querySelector('[role="dialog"]')).toBeNull();
   expect(form.closest("section")?.querySelector("h3")?.textContent).toBe("开发对话");
-  expect(host.querySelector('[role="switch"][aria-label="MintBot"]')?.closest("section")?.querySelector("h3")?.textContent).toBe("全局助手");
+  expect(host.querySelector('[role="switch"][aria-label="MiBo"]')?.closest("section")?.querySelector("h3")?.textContent).toBe("全局助手");
   expect(form.querySelector('input[type="file"]')).not.toBeNull();
   await input(form.querySelector('input:not([type="file"])')!,"Mori");
   await act(async()=>form.dispatchEvent(new Event("submit",{bubbles:true,cancelable:true})));
@@ -90,6 +90,40 @@ it("groups development chat and the global assistant under Conversations and kee
   expect(form.querySelector<HTMLInputElement>('input:not([type="file"])')!.value).toBe("Mori");
   expect(host.textContent).not.toMatch(/新建角色|Builder|Evaluator/);
   expect(host.textContent).toContain("协作模式");
+});
+
+it("edits and restores the global assistant role independently of the development conversation", async () => {
+  const initial = { personality: "默认伙伴", rules: "", revision: "first" };
+  let bot = initial;
+  const save = vi.fn(async (value: {personality: string; rules: string} | null) =>
+    (bot = value ? { ...value, revision: "second" } : initial));
+  Object.assign(window.electronAPI, { mintBot: {
+    availability: async () => ({ enabled: true, generation: "initial", revision: 0 }),
+    onChange: () => () => {}, roleSettings: async () => bot, saveRoleSettings: save,
+  } });
+  await act(async () => root.render(createElement(AgentTab)));
+  const dialog = () => document.querySelector<HTMLElement>('[role="dialog"]')!;
+  await clickText("人格与规则");
+  const [personality, rules] = [...dialog().querySelectorAll("textarea")];
+  expect(personality!.value).toBe("默认伙伴");
+  await input(personality!, "直说重点");
+  await input(rules!, "保留依据\n说明日期");
+  const submit = () => act(async () => dialog().querySelector("form")!.dispatchEvent(
+    new Event("submit", { bubbles: true, cancelable: true })));
+  save.mockRejectedValueOnce(new Error("配置已更新"));
+  await submit();
+  expect(dialog().querySelector('[role="alert"]')?.textContent).toContain("配置已更新");
+  expect(rules!.value).toBe("保留依据\n说明日期");
+  await submit();
+  expect(save).toHaveBeenLastCalledWith({ personality: "直说重点", rules: "保留依据\n说明日期" }, "first");
+  expect(dialog()).toBeNull();
+  await clickText("人格与规则");
+  expect(dialog().querySelector("textarea")?.value).toBe("直说重点");
+  await act(async () => [...dialog().querySelectorAll("button")].find(button => button.textContent === "恢复默认")!.click());
+  expect(save).toHaveBeenLastCalledWith(null, "second");
+  expect(dialog().querySelector("textarea")?.value).toBe("默认伙伴");
+  expect(saveMain).not.toHaveBeenCalled();
+  expect(config.main.rules).toBe("Existing rules");
 });
 
 it("creates a custom mode without configuring an icon and supports stacked selections", async () => {
@@ -280,7 +314,7 @@ it("binds the destructive MintBot confirmation to the chat displayed when it ope
     onChange:(listener:()=>void) => {refresh=listener;return () => {};}}});
   const close = vi.fn();
   await act(async () => root.render(createElement(SettingsDialog,{open:true,initialTab:"agent",onClose:close})));
-  await act(async () => host.querySelector<HTMLButtonElement>('button[role="switch"][aria-label="MintBot"]')!.click());
+  await act(async () => host.querySelector<HTMLButtonElement>('button[role="switch"][aria-label="MiBo"]')!.click());
   const dialog=document.querySelector<HTMLElement>('.mintbot-confirm[role="dialog"]')!;
   expect(dialog.closest(".z-modal")).toBeTruthy();
   state = {enabled:true,generation:"new-conversation",revision:3};

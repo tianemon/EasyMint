@@ -19,6 +19,8 @@ const mintBot: MintBotApi = {
   configure:change=>ipcRenderer.invoke("mintbot:configure",change),
   activity:()=>ipcRenderer.invoke("mintbot:activity"),
   profile: () => ipcRenderer.invoke("mintbot:profile"),
+  roleSettings: () => ipcRenderer.invoke("mintbot:role-settings"),
+  saveRoleSettings: (role, revision) => ipcRenderer.invoke("mintbot:save-role-settings", { role, revision }),
   unread: () => ipcRenderer.invoke("mintbot:unread"),
   markRead: (generation, replyCount) => ipcRenderer.invoke("mintbot:mark-read", { generation, replyCount }),
   saveProfile: (name, preferences) => ipcRenderer.invoke("mintbot:save-profile", { name, preferences }),
@@ -740,6 +742,7 @@ const desktopApi = {
   },
 };
 const launcher = { availability:mintBot.availability,configure:mintBot.configure,profile: mintBot.profile, unread:mintBot.unread, open: mintBot.open, saveProfile: mintBot.saveProfile,
+  roleSettings: mintBot.roleSettings, saveRoleSettings: mintBot.saveRoleSettings,
   chooseAvatar: mintBot.chooseAvatar, resetAvatar: mintBot.resetAvatar, onChange: mintBot.onChange };
 const inBotWindow = process.argv.includes("--em-mintbot-window");
 contextBridge.exposeInMainWorld("electronAPI", inBotWindow ? {

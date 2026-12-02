@@ -15,7 +15,8 @@ const clausePattern = /[^，,]+/gu;
 const localScope = /本项目|这个项目|当前项目|本仓库|这个仓库|当前仓库|this project|this task|只针对.{0,10}(?:项目|任务)|这次任务/iu;
 // Apply an explicit opt-out to the whole turn, including a citation that omits the opt-out.
 const memoryVeto = /(?:不要|(?<![特区分辨识差])别|先不|不用|无需|无须|不必|不需要|不希望|不想|请勿|禁止)[^，,。；;！？!?\n]{0,8}(?:记录|记住|记下|记(?=$|[这那它入进到在，,。；;！？!?\s])|(?:存入|存进|写入|写进)(?:长期|全局)?记忆|(?:保存|更新|更正|撤销|删除|忘掉|忘记)[^，,。；;！？!?\n]{0,8}(?:偏好|记忆|约定))|\b(?:do not|don['’]t|never)\s+(?:remember|record|save (?:this|my preferences?|in memory)|(?:forget|revoke) (?:this|that|my preference))\b/iu;
-const memoryActions = ["search", "read_history", "save", "update", "revoke"] as const;
+const readActions = ["search", "read_history"] as const;
+const writeActions = ["save", "update", "revoke"] as const;
 const transcriptRemoval = /(?:忘掉|忘记|清空|删除|撤销).{0,12}(?:原始对话|原始聊天|聊天记录|聊天历史|对话历史)|\b(?:forget|delete|clear)\b.{0,25}\b(?:chat|transcript|conversation)\b/iu;
 const sentenceBoundary = /[。；;！？!?\n]|\.(?:\s|$)/u;
 
@@ -76,70 +77,76 @@ function memorySource(context: MintBotMemoryContext, quote: string, toolCallId: 
       break;
     }
     if (message.role === "assistant" && message.content.some(block =>
-      block.type === "toolCall" && block.id === toolCallId && block.name === "memory")) called = true;
+      block.type === "toolCall" && block.id === toolCallId && block.name === "write_memory")) called = true;
   }
   throw new Error("未找到本轮原话及对应的真实记忆工具调用。");
 }
 
-export async function createMintBotMemoryTool(memory: MemoryService, context: () => MintBotMemoryContext, userText: string,
+export async function createMintBotMemoryTools(memory: MemoryService, context: () => MintBotMemoryContext, userText: string,
     { readOnly = false, readEvidence }: { readOnly?: boolean; readEvidence?: (hasEvidence: boolean) => Record<string, unknown> } = {}) {
   const define = await getDefineToolFn();
   const searched = new Map<MemoryDocumentScope, { hash: string; text: string }>();
   const noMatch = "未找到匹配的记忆。";
-  return define({
-    name: "memory", label: "本机记忆",
-    description: "按主题或关键词读取 MintBot 专属记忆和全局记忆。read_history 查全局归档和经验，聊天原话用对话历史工具。" + (readOnly
-      ? "当前会话为只读。"
-      : "用户明确要求记住、更正或撤销时，用 save、update 或 revoke，quote 引用本轮授权原话。默认写 MintBot 专属记忆，用户明确要求所有会话共用时才用 global。更正或撤销先 search，提供目标范围及 replace 原段落。"),
-    parameters: {
-      type: "object", properties: {
-        action: { type: "string", enum: readOnly ? ["search", "read_history"] : [...memoryActions] },
-        scope: { type: "string", enum: ["bot", "global"], description: "search 省略时查两个范围，写入省略时作用于 MintBot 专属记忆。" },
-        query: { type: "string" },
-        text: { type: "string", description: "要保存的新内容，使用自然语言 Markdown。" },
-        quote: { type: "string", description: "用户本轮明确提出记住、更正或撤销的原话。" },
-        replace: { type: "string", description: "本轮查到的现行记忆段落或列表项原文。" },
-      }, required: ["action"],
-    },
-    async execute(toolCallId: string, raw: unknown, signal?: AbortSignal) {
-      signal?.throwIfAborted();
-      const input = z.object({
-        action: z.enum(memoryActions),
-        scope: z.enum(["bot", "global"]).optional(),
-        query: z.string().trim().max(500).optional(),
-        text: z.string().trim().min(2).max(400).optional(),
-        quote: z.string().trim().min(2).max(4000).optional(),
-        replace: z.string().trim().min(2).max(8000).optional(),
-      }).parse(raw);
-      const ctx = context();
-      ctx.signal?.throwIfAborted();
-      if (!memory.canRead(ctx.sessionId)) throw new Error("本机记忆已停用。");
-
-      if (input.action === "search" || input.action === "read_history") {
-        let text: string;
-        if (input.action === "read_history") {
-          if (input.scope === "bot") throw new Error("请用 MintBot 对话历史工具回查原话。");
-          text = memory.readForAgent(ctx, input.query, "global", true);
-        } else {
-          const budget = memoryAllowance(ctx.usage);
-          if (budget < 120) throw new Error("当前上下文空间不足，无法读取记忆");
-          const scopes: MemoryDocumentScope[] = input.scope ? [input.scope] : ["bot", "global"];
-          const docs = scopes.map(scope => ({ scope, ...memory.readDocument(scope) }))
-            .filter(doc => doc.content.trim() !== DOCUMENT_SEED.trim());
-          const excerptBudget = Math.max(0, Math.floor(budget / Math.max(docs.length, 1)) - 24);
-          text = docs.flatMap(doc => {
-            const excerpt = memoryExcerpt(doc.content, excerptBudget, input.query);
-            searched.set(doc.scope, { hash: doc.hash, text: excerpt });
-            const title = doc.scope === "bot" ? "MintBot 专属记忆" : "全局记忆";
-            return excerpt ? [`## ${title} (scope=${doc.scope})\n\n${excerpt}`] : [];
-          }).join("\n\n");
-        }
-        return { content: [{ type: "text" as const, text: text || noMatch }],
-          details: readEvidence?.(!!text && text !== noMatch) };
+  const scopeSchema = z.enum(["bot", "global"]).optional();
+  function current(signal?: AbortSignal) {
+    signal?.throwIfAborted();
+    const ctx = context();
+    ctx.signal?.throwIfAborted();
+    if (!memory.canRead(ctx.sessionId)) throw new Error("本机记忆已停用。");
+    return ctx;
+  }
+  const reader = define({
+    name: "memory", label: "查询本机记忆",
+    description: "按主题查 MiBo 专属记忆和全局记忆。read_history 查全局档案，聊天原话用对话历史工具。",
+    parameters: { type: "object", properties: {
+      action: { type: "string", enum: readActions },
+      scope: { type: "string", enum: ["bot", "global"], description: "省略时检索两个范围。" },
+      query: { type: "string" },
+    }, additionalProperties: false },
+    async execute(_id: string, raw: unknown, signal?: AbortSignal) {
+      const ctx = current(signal);
+      const input = z.object({ action: z.enum(readActions).default("search"), scope: scopeSchema,
+        query: z.string().trim().max(500).optional() }).strict().parse(raw);
+      let text: string;
+      if (input.action === "read_history") {
+        if (input.scope === "bot") throw new Error("请用 MiBo 对话历史工具回查原话。");
+        text = memory.readForAgent(ctx, input.query, "global", true);
+      } else {
+        const budget = memoryAllowance(ctx.usage);
+        if (budget < 120) throw new Error("当前上下文空间不足，无法读取记忆");
+        const scopes: MemoryDocumentScope[] = input.scope ? [input.scope] : ["bot", "global"];
+        const docs = scopes.map(scope => ({ scope, ...memory.readDocument(scope) }))
+          .filter(doc => doc.content.trim() !== DOCUMENT_SEED.trim());
+        const excerptBudget = Math.max(0, Math.floor(budget / Math.max(docs.length, 1)) - 24);
+        text = docs.flatMap(doc => {
+          const excerpt = memoryExcerpt(doc.content, excerptBudget, input.query);
+          searched.set(doc.scope, { hash: doc.hash, text: excerpt });
+          const title = doc.scope === "bot" ? "MiBo 专属记忆" : "全局记忆";
+          return excerpt ? [`## ${title} (scope=${doc.scope})\n\n${excerpt}`] : [];
+        }).join("\n\n");
       }
-
-      if (readOnly || ctx.readOnly || !memory.canRecord(ctx.sessionId)) throw new Error("当前会话不允许写入记忆。");
-      if (!input.quote || !hasDirectMemoryQuote(userText, input.quote)) {
+      return { content: [{ type: "text" as const, text: text || noMatch }],
+        details: readEvidence?.(!!text && text !== noMatch) };
+    },
+  });
+  if (readOnly) return [reader];
+  const writer = define({
+    name: "write_memory", label: "写入长期记忆",
+    description: "用户明确要求记住时直接保存，默认写 MiBo 专属记忆。用户明确要求所有会话共用时选 global。更正或撤销先用 memory 查出目标段落，再提供同一范围和 replace 原文。",
+    parameters: { type: "object", properties: {
+      action: { type: "string", enum: writeActions, description: "默认 save；update 更正，revoke 撤销。" },
+      scope: { type: "string", enum: ["bot", "global"] },
+      text: { type: "string", description: "要保存或更新的简短记忆正文。" },
+      quote: { type: "string", description: "本轮用户要求记住、更正或撤销的原话。" },
+      replace: { type: "string", description: "更正或撤销时，本轮查询返回的原段落或列表项。" },
+    }, required: ["quote"], additionalProperties: false },
+    async execute(toolCallId: string, raw: unknown, signal?: AbortSignal) {
+      const ctx = current(signal);
+      const input = z.object({ action: z.enum(writeActions).default("save"), scope: scopeSchema,
+        text: z.string().trim().min(2).max(400).optional(), quote: z.string().trim().min(2).max(4000),
+        replace: z.string().trim().min(2).max(8000).optional() }).strict().parse(raw);
+      if (ctx.readOnly || !memory.canRecord(ctx.sessionId)) throw new Error("当前会话不允许写入记忆。");
+      if (!hasDirectMemoryQuote(userText, input.quote)) {
         throw new Error("只处理本轮用户明确要求，请提供明确原话。");
       }
       const source = memorySource(ctx, input.quote, toolCallId);
@@ -166,4 +173,5 @@ export async function createMintBotMemoryTool(memory: MemoryService, context: ()
         details: { ...readEvidence?.(true), memorySource: source } };
     },
   });
+  return [reader, writer];
 }

@@ -89,12 +89,12 @@ it("uses one editor for both scopes and keeps a draft tied to its file", async (
   saveDocument.mockImplementationOnce(async content => ({ ...bot, content }));
   await act(async () => button("全局记忆")!.click());
   const option = document.querySelectorAll<HTMLButtonElement>('[role="option"]');
-  await act(async () => [...option].find(node => node.textContent === "MintBot 记忆")!.click());
+  await act(async () => [...option].find(node => node.textContent === "MiBo 记忆")!.click());
   const field = host.querySelector("textarea")!;
   expect(field.getAttribute("aria-label")).toBe("BOT_MEMORY.md");
   expect(field.value).toBe(bot.content);
   await input(field, "修改专属正文。");
-  expect(button("MintBot 记忆")!.disabled).toBe(true);
+  expect(button("MiBo 记忆")!.disabled).toBe(true);
   await act(async () => button("保存")!.click());
   expect(saveDocument).toHaveBeenCalledExactlyOnceWith("修改专属正文。", bot.hash, "bot");
 });

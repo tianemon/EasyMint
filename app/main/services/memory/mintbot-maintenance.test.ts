@@ -6,7 +6,7 @@ import { afterEach, expect, it, vi } from "vitest";
 import { ModelRuntime, SessionManager } from "@earendil-works/pi-coding-agent";
 import { fauxAssistantMessage, fauxProvider, fauxToolCall } from "@earendil-works/pi-ai/providers/faux";
 import type { Api, AssistantMessage, Model } from "@earendil-works/pi-ai";
-import { createMintBotMemoryTool } from "../mintbot-memory";
+import { createMintBotMemoryTools } from "../mintbot-memory";
 import { botSessionFactory } from "../mintbot-session";
 import type { Store } from "../store";
 import { readDocument, writeDocument } from "./document-store";
@@ -65,13 +65,15 @@ async function fixture(background = false) {
   };
   const openTool = async (text: string, initialReadOnly = false) => {
     user(text);
-    const tool = await createMintBotMemoryTool(memory, context, text, { readOnly: initialReadOnly });
+    const [reader, writer] = await createMintBotMemoryTools(memory, context, text, { readOnly: initialReadOnly });
     const execute = (id: string, args: Record<string, unknown>, record = true) => {
+      const tool = args.action === "search" || args.action === "read_history" ? reader : writer;
+      if (!tool) throw new Error("Fixture called an unregistered tool");
       if (record) journal.appendMessage({ role: "assistant", stopReason: "toolUse", timestamp: Date.now(),
-        content: [{ type: "toolCall", id, name: "memory", arguments: args }] } as AssistantMessage);
+        content: [{ type: "toolCall", id, name: tool.name, arguments: args }] } as AssistantMessage);
       return tool.execute(id, args, undefined, undefined, {} as never);
     };
-    return { tool, execute };
+    return { reader, writer, execute };
   };
   return { root, directory, file, memory, context, capture, complete, store, openTool, finish,
     setReadOnly: (value: boolean) => { readOnly = value; } };
@@ -98,7 +100,7 @@ it("saves a natural request through the real Pi tool and projects only the curre
   faux.setResponses([
     context => {
       requests.push(JSON.stringify(context.messages));
-      return fauxAssistantMessage(fauxToolCall("memory", { action: "save", text: "- 用户偏好先看结论。", quote }, { id: "fixture-save" }),
+      return fauxAssistantMessage(fauxToolCall("write_memory", { text: "- 用户偏好先看结论。", quote }, { id: "fixture-save" }),
         { stopReason: "toolUse" });
     },
     captureRequest("已记住。"), captureRequest("好的。"),
@@ -107,13 +109,13 @@ it("saves a natural request through the real Pi tool and projects only the curre
   const context = () => ({
     sessionId: session.sessionId, projectPath: f.directory, entries: session.sessionManager.getBranch(), readOnly: false,
   });
-  const tool = await createMintBotMemoryTool(f.memory, context, quote);
+  const tools = await createMintBotMemoryTools(f.memory, context, quote);
   const memoryReference = async () => {
     const content = await f.memory.reference(context(), "", "bot");
     return content ? { customType: "easymint_memory", content, display: false } : undefined;
   };
   const options = { file: f.file, systemPrompt: "本地测试", memoryReference, canUseMemory: () => true };
-  session = await open({ ...options, customTools: [tool] });
+  session = await open({ ...options, customTools: tools });
   try {
     await session.prompt(quote);
     expect(requests[0]).toContain("上次的测试称呼");
@@ -195,9 +197,10 @@ it("corrects or revokes only a current passage and preserves intervening manual 
 
   const revokeText = "请忘掉这条长期偏好。";
   const parked = await f.openTool(revokeText, true);
-  expect(parked.tool.parameters).toMatchObject({ properties: { action: { enum: ["search", "read_history"] } } });
+  expect(parked.reader.parameters).toMatchObject({ properties: { action: { enum: ["search", "read_history"] } } });
   const revoke = { action: "revoke", quote: revokeText, replace: latest };
-  await expect(parked.execute("readonly-schema", revoke)).rejects.toThrow("不允许写入");
+  expect(parked.writer).toBeUndefined();
+  await expect(parked.reader.execute("readonly-schema", revoke, undefined, undefined, {} as never)).rejects.toThrow();
   const active = await f.openTool(revokeText);
   await active.execute("read-active", { action: "search", query: "偏好" });
   f.setReadOnly(true);
@@ -221,7 +224,7 @@ it("saves an explicitly shared request to global memory and labels both search s
   expect(f.memory.readDocument("bot").content).not.toContain("回答时给出来源");
   const result = await execute("read", { action: "search" });
   const output = JSON.stringify(result.content);
-  expect(output).toContain("MintBot 专属记忆 (scope=bot)");
+  expect(output).toContain("MiBo 专属记忆 (scope=bot)");
   expect(output).toContain("全局记忆 (scope=global)");
 });
 

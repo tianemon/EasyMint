@@ -18,6 +18,9 @@
   -webkit-app-region: no-drag;
 }
 .mintbot-launcher:hover, .mintbot-launcher:focus-visible { background: var(--color-surface-hover); }
+.mintbot-launcher:has(.mibo-companion) { width: 64px; height: 64px; }
+.mintbot-launcher:has(.mibo-companion):hover:not(:focus-visible) { background: transparent; }
+.mibo-companion { display: block; }
 .mintbot-avatar { display: inline-flex; width: 32px; height: 32px; flex: none; border-radius: 50%; object-fit: cover; }
 .mintbot-unread {
   position: absolute;

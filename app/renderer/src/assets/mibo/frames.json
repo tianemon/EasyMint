@@ -1,0 +1,759 @@
+{
+  "image": "ViVi-当前版.png",
+  "width": 1536,
+  "height": 2288,
+  "columns": 8,
+  "rows": 11,
+  "cellWidth": 192,
+  "cellHeight": 208,
+  "animationFrameCount": 57,
+  "lookFrameCount": 16,
+  "cells": [
+    {
+      "state": "idle",
+      "row": 0,
+      "column": 0,
+      "x": 0,
+      "y": 0,
+      "width": 192,
+      "height": 208,
+      "frame": "../03-透明PNG逐帧/idle/00.png"
+    },
+    {
+      "state": "idle",
+      "row": 0,
+      "column": 1,
+      "x": 192,
+      "y": 0,
+      "width": 192,
+      "height": 208,
+      "frame": "../03-透明PNG逐帧/idle/01.png"
+    },
+    {
+      "state": "idle",
+      "row": 0,
+      "column": 2,
+      "x": 384,
+      "y": 0,
+      "width": 192,
+      "height": 208,
+      "frame": "../03-透明PNG逐帧/idle/02.png"
+    },
+    {
+      "state": "idle",
+      "row": 0,
+      "column": 3,
+      "x": 576,
+      "y": 0,
+      "width": 192,
+      "height": 208,
+      "frame": "../03-透明PNG逐帧/idle/03.png"
+    },
+    {
+      "state": "idle",
+      "row": 0,
+      "column": 4,
+      "x": 768,
+      "y": 0,
+      "width": 192,
+      "height": 208,
+      "frame": "../03-透明PNG逐帧/idle/04.png"
+    },
+    {
+      "state": "idle",
+      "row": 0,
+      "column": 5,
+      "x": 960,
+      "y": 0,
+      "width": 192,
+      "height": 208,
+      "frame": "../03-透明PNG逐帧/idle/05.png"
+    },
+    {
+      "state": "running-right",
+      "row": 1,
+      "column": 0,
+      "x": 0,
+      "y": 208,
+      "width": 192,
+      "height": 208,
+      "frame": "../03-透明PNG逐帧/running-right/00.png"
+    },
+    {
+      "state": "running-right",
+      "row": 1,
+      "column": 1,
+      "x": 192,
+      "y": 208,
+      "width": 192,
+      "height": 208,
+      "frame": "../03-透明PNG逐帧/running-right/01.png"
+    },
+    {
+      "state": "running-right",
+      "row": 1,
+      "column": 2,
+      "x": 384,
+      "y": 208,
+      "width": 192,
+      "height": 208,
+      "frame": "../03-透明PNG逐帧/running-right/02.png"
+    },
+    {
+      "state": "running-right",
+      "row": 1,
+      "column": 3,
+      "x": 576,
+      "y": 208,
+      "width": 192,
+      "height": 208,
+      "frame": "../03-透明PNG逐帧/running-right/03.png"
+    },
+    {
+      "state": "running-right",
+      "row": 1,
+      "column": 4,
+      "x": 768,
+      "y": 208,
+      "width": 192,
+      "height": 208,
+      "frame": "../03-透明PNG逐帧/running-right/04.png"
+    },
+    {
+      "state": "running-right",
+      "row": 1,
+      "column": 5,
+      "x": 960,
+      "y": 208,
+      "width": 192,
+      "height": 208,
+      "frame": "../03-透明PNG逐帧/running-right/05.png"
+    },
+    {
+      "state": "running-right",
+      "row": 1,
+      "column": 6,
+      "x": 1152,
+      "y": 208,
+      "width": 192,
+      "height": 208,
+      "frame": "../03-透明PNG逐帧/running-right/06.png"
+    },
+    {
+      "state": "running-right",
+      "row": 1,
+      "column": 7,
+      "x": 1344,
+      "y": 208,
+      "width": 192,
+      "height": 208,
+      "frame": "../03-透明PNG逐帧/running-right/07.png"
+    },
+    {
+      "state": "running-left",
+      "row": 2,
+      "column": 0,
+      "x": 0,
+      "y": 416,
+      "width": 192,
+      "height": 208,
+      "frame": "../03-透明PNG逐帧/running-left/00.png"
+    },
+    {
+      "state": "running-left",
+      "row": 2,
+      "column": 1,
+      "x": 192,
+      "y": 416,
+      "width": 192,
+      "height": 208,
+      "frame": "../03-透明PNG逐帧/running-left/01.png"
+    },
+    {
+      "state": "running-left",
+      "row": 2,
+      "column": 2,
+      "x": 384,
+      "y": 416,
+      "width": 192,
+      "height": 208,
+      "frame": "../03-透明PNG逐帧/running-left/02.png"
+    },
+    {
+      "state": "running-left",
+      "row": 2,
+      "column": 3,
+      "x": 576,
+      "y": 416,
+      "width": 192,
+      "height": 208,
+      "frame": "../03-透明PNG逐帧/running-left/03.png"
+    },
+    {
+      "state": "running-left",
+      "row": 2,
+      "column": 4,
+      "x": 768,
+      "y": 416,
+      "width": 192,
+      "height": 208,
+      "frame": "../03-透明PNG逐帧/running-left/04.png"
+    },
+    {
+      "state": "running-left",
+      "row": 2,
+      "column": 5,
+      "x": 960,
+      "y": 416,
+      "width": 192,
+      "height": 208,
+      "frame": "../03-透明PNG逐帧/running-left/05.png"
+    },
+    {
+      "state": "running-left",
+      "row": 2,
+      "column": 6,
+      "x": 1152,
+      "y": 416,
+      "width": 192,
+      "height": 208,
+      "frame": "../03-透明PNG逐帧/running-left/06.png"
+    },
+    {
+      "state": "running-left",
+      "row": 2,
+      "column": 7,
+      "x": 1344,
+      "y": 416,
+      "width": 192,
+      "height": 208,
+      "frame": "../03-透明PNG逐帧/running-left/07.png"
+    },
+    {
+      "state": "waving",
+      "row": 3,
+      "column": 0,
+      "x": 0,
+      "y": 624,
+      "width": 192,
+      "height": 208,
+      "frame": "../03-透明PNG逐帧/waving/00.png"
+    },
+    {
+      "state": "waving",
+      "row": 3,
+      "column": 1,
+      "x": 192,
+      "y": 624,
+      "width": 192,
+      "height": 208,
+      "frame": "../03-透明PNG逐帧/waving/01.png"
+    },
+    {
+      "state": "waving",
+      "row": 3,
+      "column": 2,
+      "x": 384,
+      "y": 624,
+      "width": 192,
+      "height": 208,
+      "frame": "../03-透明PNG逐帧/waving/02.png"
+    },
+    {
+      "state": "waving",
+      "row": 3,
+      "column": 3,
+      "x": 576,
+      "y": 624,
+      "width": 192,
+      "height": 208,
+      "frame": "../03-透明PNG逐帧/waving/03.png"
+    },
+    {
+      "state": "jumping",
+      "row": 4,
+      "column": 0,
+      "x": 0,
+      "y": 832,
+      "width": 192,
+      "height": 208,
+      "frame": "../03-透明PNG逐帧/jumping/00.png"
+    },
+    {
+      "state": "jumping",
+      "row": 4,
+      "column": 1,
+      "x": 192,
+      "y": 832,
+      "width": 192,
+      "height": 208,
+      "frame": "../03-透明PNG逐帧/jumping/01.png"
+    },
+    {
+      "state": "jumping",
+      "row": 4,
+      "column": 2,
+      "x": 384,
+      "y": 832,
+      "width": 192,
+      "height": 208,
+      "frame": "../03-透明PNG逐帧/jumping/02.png"
+    },
+    {
+      "state": "jumping",
+      "row": 4,
+      "column": 3,
+      "x": 576,
+      "y": 832,
+      "width": 192,
+      "height": 208,
+      "frame": "../03-透明PNG逐帧/jumping/03.png"
+    },
+    {
+      "state": "jumping",
+      "row": 4,
+      "column": 4,
+      "x": 768,
+      "y": 832,
+      "width": 192,
+      "height": 208,
+      "frame": "../03-透明PNG逐帧/jumping/04.png"
+    },
+    {
+      "state": "failed",
+      "row": 5,
+      "column": 0,
+      "x": 0,
+      "y": 1040,
+      "width": 192,
+      "height": 208,
+      "frame": "../03-透明PNG逐帧/failed/00.png"
+    },
+    {
+      "state": "failed",
+      "row": 5,
+      "column": 1,
+      "x": 192,
+      "y": 1040,
+      "width": 192,
+      "height": 208,
+      "frame": "../03-透明PNG逐帧/failed/01.png"
+    },
+    {
+      "state": "failed",
+      "row": 5,
+      "column": 2,
+      "x": 384,
+      "y": 1040,
+      "width": 192,
+      "height": 208,
+      "frame": "../03-透明PNG逐帧/failed/02.png"
+    },
+    {
+      "state": "failed",
+      "row": 5,
+      "column": 3,
+      "x": 576,
+      "y": 1040,
+      "width": 192,
+      "height": 208,
+      "frame": "../03-透明PNG逐帧/failed/03.png"
+    },
+    {
+      "state": "failed",
+      "row": 5,
+      "column": 4,
+      "x": 768,
+      "y": 1040,
+      "width": 192,
+      "height": 208,
+      "frame": "../03-透明PNG逐帧/failed/04.png"
+    },
+    {
+      "state": "failed",
+      "row": 5,
+      "column": 5,
+      "x": 960,
+      "y": 1040,
+      "width": 192,
+      "height": 208,
+      "frame": "../03-透明PNG逐帧/failed/05.png"
+    },
+    {
+      "state": "failed",
+      "row": 5,
+      "column": 6,
+      "x": 1152,
+      "y": 1040,
+      "width": 192,
+      "height": 208,
+      "frame": "../03-透明PNG逐帧/failed/06.png"
+    },
+    {
+      "state": "failed",
+      "row": 5,
+      "column": 7,
+      "x": 1344,
+      "y": 1040,
+      "width": 192,
+      "height": 208,
+      "frame": "../03-透明PNG逐帧/failed/07.png"
+    },
+    {
+      "state": "waiting",
+      "row": 6,
+      "column": 0,
+      "x": 0,
+      "y": 1248,
+      "width": 192,
+      "height": 208,
+      "frame": "../03-透明PNG逐帧/waiting/00.png"
+    },
+    {
+      "state": "waiting",
+      "row": 6,
+      "column": 1,
+      "x": 192,
+      "y": 1248,
+      "width": 192,
+      "height": 208,
+      "frame": "../03-透明PNG逐帧/waiting/01.png"
+    },
+    {
+      "state": "waiting",
+      "row": 6,
+      "column": 2,
+      "x": 384,
+      "y": 1248,
+      "width": 192,
+      "height": 208,
+      "frame": "../03-透明PNG逐帧/waiting/02.png"
+    },
+    {
+      "state": "waiting",
+      "row": 6,
+      "column": 3,
+      "x": 576,
+      "y": 1248,
+      "width": 192,
+      "height": 208,
+      "frame": "../03-透明PNG逐帧/waiting/03.png"
+    },
+    {
+      "state": "waiting",
+      "row": 6,
+      "column": 4,
+      "x": 768,
+      "y": 1248,
+      "width": 192,
+      "height": 208,
+      "frame": "../03-透明PNG逐帧/waiting/04.png"
+    },
+    {
+      "state": "waiting",
+      "row": 6,
+      "column": 5,
+      "x": 960,
+      "y": 1248,
+      "width": 192,
+      "height": 208,
+      "frame": "../03-透明PNG逐帧/waiting/05.png"
+    },
+    {
+      "state": "running",
+      "row": 7,
+      "column": 0,
+      "x": 0,
+      "y": 1456,
+      "width": 192,
+      "height": 208,
+      "frame": "../03-透明PNG逐帧/running/00.png"
+    },
+    {
+      "state": "running",
+      "row": 7,
+      "column": 1,
+      "x": 192,
+      "y": 1456,
+      "width": 192,
+      "height": 208,
+      "frame": "../03-透明PNG逐帧/running/01.png"
+    },
+    {
+      "state": "running",
+      "row": 7,
+      "column": 2,
+      "x": 384,
+      "y": 1456,
+      "width": 192,
+      "height": 208,
+      "frame": "../03-透明PNG逐帧/running/02.png"
+    },
+    {
+      "state": "running",
+      "row": 7,
+      "column": 3,
+      "x": 576,
+      "y": 1456,
+      "width": 192,
+      "height": 208,
+      "frame": "../03-透明PNG逐帧/running/03.png"
+    },
+    {
+      "state": "running",
+      "row": 7,
+      "column": 4,
+      "x": 768,
+      "y": 1456,
+      "width": 192,
+      "height": 208,
+      "frame": "../03-透明PNG逐帧/running/04.png"
+    },
+    {
+      "state": "running",
+      "row": 7,
+      "column": 5,
+      "x": 960,
+      "y": 1456,
+      "width": 192,
+      "height": 208,
+      "frame": "../03-透明PNG逐帧/running/05.png"
+    },
+    {
+      "state": "review",
+      "row": 8,
+      "column": 0,
+      "x": 0,
+      "y": 1664,
+      "width": 192,
+      "height": 208,
+      "frame": "../03-透明PNG逐帧/review/00.png"
+    },
+    {
+      "state": "review",
+      "row": 8,
+      "column": 1,
+      "x": 192,
+      "y": 1664,
+      "width": 192,
+      "height": 208,
+      "frame": "../03-透明PNG逐帧/review/01.png"
+    },
+    {
+      "state": "review",
+      "row": 8,
+      "column": 2,
+      "x": 384,
+      "y": 1664,
+      "width": 192,
+      "height": 208,
+      "frame": "../03-透明PNG逐帧/review/02.png"
+    },
+    {
+      "state": "review",
+      "row": 8,
+      "column": 3,
+      "x": 576,
+      "y": 1664,
+      "width": 192,
+      "height": 208,
+      "frame": "../03-透明PNG逐帧/review/03.png"
+    },
+    {
+      "state": "review",
+      "row": 8,
+      "column": 4,
+      "x": 768,
+      "y": 1664,
+      "width": 192,
+      "height": 208,
+      "frame": "../03-透明PNG逐帧/review/04.png"
+    },
+    {
+      "state": "review",
+      "row": 8,
+      "column": 5,
+      "x": 960,
+      "y": 1664,
+      "width": 192,
+      "height": 208,
+      "frame": "../03-透明PNG逐帧/review/05.png"
+    },
+    {
+      "state": "look",
+      "row": 9,
+      "column": 0,
+      "x": 0,
+      "y": 1872,
+      "width": 192,
+      "height": 208,
+      "frame": "../03-透明PNG逐帧/look/000.0.png",
+      "angleDegrees": 0.0
+    },
+    {
+      "state": "look",
+      "row": 9,
+      "column": 1,
+      "x": 192,
+      "y": 1872,
+      "width": 192,
+      "height": 208,
+      "frame": "../03-透明PNG逐帧/look/022.5.png",
+      "angleDegrees": 22.5
+    },
+    {
+      "state": "look",
+      "row": 9,
+      "column": 2,
+      "x": 384,
+      "y": 1872,
+      "width": 192,
+      "height": 208,
+      "frame": "../03-透明PNG逐帧/look/045.0.png",
+      "angleDegrees": 45.0
+    },
+    {
+      "state": "look",
+      "row": 9,
+      "column": 3,
+      "x": 576,
+      "y": 1872,
+      "width": 192,
+      "height": 208,
+      "frame": "../03-透明PNG逐帧/look/067.5.png",
+      "angleDegrees": 67.5
+    },
+    {
+      "state": "look",
+      "row": 9,
+      "column": 4,
+      "x": 768,
+      "y": 1872,
+      "width": 192,
+      "height": 208,
+      "frame": "../03-透明PNG逐帧/look/090.0.png",
+      "angleDegrees": 90.0
+    },
+    {
+      "state": "look",
+      "row": 9,
+      "column": 5,
+      "x": 960,
+      "y": 1872,
+      "width": 192,
+      "height": 208,
+      "frame": "../03-透明PNG逐帧/look/112.5.png",
+      "angleDegrees": 112.5
+    },
+    {
+      "state": "look",
+      "row": 9,
+      "column": 6,
+      "x": 1152,
+      "y": 1872,
+      "width": 192,
+      "height": 208,
+      "frame": "../03-透明PNG逐帧/look/135.0.png",
+      "angleDegrees": 135.0
+    },
+    {
+      "state": "look",
+      "row": 9,
+      "column": 7,
+      "x": 1344,
+      "y": 1872,
+      "width": 192,
+      "height": 208,
+      "frame": "../03-透明PNG逐帧/look/157.5.png",
+      "angleDegrees": 157.5
+    },
+    {
+      "state": "look",
+      "row": 10,
+      "column": 0,
+      "x": 0,
+      "y": 2080,
+      "width": 192,
+      "height": 208,
+      "frame": "../03-透明PNG逐帧/look/180.0.png",
+      "angleDegrees": 180.0
+    },
+    {
+      "state": "look",
+      "row": 10,
+      "column": 1,
+      "x": 192,
+      "y": 2080,
+      "width": 192,
+      "height": 208,
+      "frame": "../03-透明PNG逐帧/look/202.5.png",
+      "angleDegrees": 202.5
+    },
+    {
+      "state": "look",
+      "row": 10,
+      "column": 2,
+      "x": 384,
+      "y": 2080,
+      "width": 192,
+      "height": 208,
+      "frame": "../03-透明PNG逐帧/look/225.0.png",
+      "angleDegrees": 225.0
+    },
+    {
+      "state": "look",
+      "row": 10,
+      "column": 3,
+      "x": 576,
+      "y": 2080,
+      "width": 192,
+      "height": 208,
+      "frame": "../03-透明PNG逐帧/look/247.5.png",
+      "angleDegrees": 247.5
+    },
+    {
+      "state": "look",
+      "row": 10,
+      "column": 4,
+      "x": 768,
+      "y": 2080,
+      "width": 192,
+      "height": 208,
+      "frame": "../03-透明PNG逐帧/look/270.0.png",
+      "angleDegrees": 270.0
+    },
+    {
+      "state": "look",
+      "row": 10,
+      "column": 5,
+      "x": 960,
+      "y": 2080,
+      "width": 192,
+      "height": 208,
+      "frame": "../03-透明PNG逐帧/look/292.5.png",
+      "angleDegrees": 292.5
+    },
+    {
+      "state": "look",
+      "row": 10,
+      "column": 6,
+      "x": 1152,
+      "y": 2080,
+      "width": 192,
+      "height": 208,
+      "frame": "../03-透明PNG逐帧/look/315.0.png",
+      "angleDegrees": 315.0
+    },
+    {
+      "state": "look",
+      "row": 10,
+      "column": 7,
+      "x": 1344,
+      "y": 2080,
+      "width": 192,
+      "height": 208,
+      "frame": "../03-透明PNG逐帧/look/337.5.png",
+      "angleDegrees": 337.5
+    }
+  ]
+}

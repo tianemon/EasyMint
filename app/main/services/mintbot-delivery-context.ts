@@ -13,7 +13,7 @@ type ContextMessage = Parameters<typeof estimateTokens>[0];
 type Projects = (string|null)[];
 type NoticeRef = {id:string;sequence:number};
 type TaskReadScope = {generation:string;refs:TaskSourceRef[];projects:Projects;empty?:true;notice?:NoticeRef;local?:true};
-const localReadTools=new Set(["read_bot_history","project_session_read","project_memory_read","local_environment","memory"]);
+const localReadTools=new Set(["read_bot_history","project_session_read","project_memory_read","local_environment","memory","write_memory"]);
 type BatchItem = {sequence:number;noticeId?:unknown;sources?:unknown};
 type ItemScope = {sequence:number;projects:Projects};
 interface Batch {

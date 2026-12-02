@@ -2,7 +2,7 @@ import { getPromptDefaults } from "./system-prompt-manager";
 import { setTimeout as delay } from "node:timers/promises";
 import { addressedSession, sessionDirections, wantsExistingResearch, requestsFreshSession, independentResearch, researchCandidates, researchJournalAllowed, researchChoices, hasRelatedCandidate, MintBotAgentPool } from "./mintbot-agent-pool";
 import { createHash, randomUUID } from "node:crypto";
-import { existsSync, mkdirSync, readFileSync, renameSync, statSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, statSync } from "node:fs";
 import path from "node:path";
 import { app, BrowserWindow, dialog, nativeImage, shell } from "electron";
 import { z } from "zod";
@@ -35,8 +35,9 @@ import { attachProjectTurn, ownedConversation, trackedConversation, projectOutco
 import { ResearchInbox } from "./mintbot-inbox";
 import { dateBoundInstruction, latestTaskRuns, messageText, unquotedUserText, finalDeliveryOnly, promptWithStop, terminalReply } from "./mintbot-tasks";
 import type { AgentSession } from "./pi-sdk";
-import { botMemoryIntent, createMintBotMemoryTool, type MintBotMemoryContext } from "./mintbot-memory";
+import { botMemoryIntent, createMintBotMemoryTools, type MintBotMemoryContext } from "./mintbot-memory";
 import { createProjectMemoryReadTool } from "./mintbot-project-memory";
+import { mintBotProfileStore } from "./mintbot-profile";
 import { bindWorkerMemory, workerMemoryParameter, workerMemoryScopes, workerMemoryTools } from "./memory/worker-read";
 import { createMintBotEnvironmentTool } from "./mintbot-environment";
 import { mintbot, mintbotResearchDelivery } from "./mintbot";
@@ -59,16 +60,6 @@ interface Source {
   window: BrowserWindow;
   projectId: string;
   sessionId?: string;
-}
-
-function writeJson(file: string, value: unknown): void {
-  const temporary = file + ".tmp";
-  writeFileSync(temporary, JSON.stringify(value), { mode: 0o600 });
-  renameSync(temporary, file);
-}
-
-function readJson<T>(file: string, fallback: T): T {
-  return existsSync(file) ? JSON.parse(readFileSync(file, "utf8")) as T : fallback;
 }
 
 function toolResult(value: unknown) {
@@ -99,7 +90,8 @@ function createBotRuntime(host:BotHost, store:Store, coordinator:SessionCoordina
   const {generation}=host;
   const directory=botDirectory(host.base,generation);
   const sessionFile = path.join(directory, "conversation.jsonl");
-  const profileFile = path.join(host.base, "profile.json");
+  const profiles = mintBotProfileStore(host.base);
+  const profile = profiles.profile;
   const taskFile = path.join(directory, "tasks.json");
   const inputs = new MintBotInputs(host.base,generation);
   const acceptedSources = new Map<string, Source>();
@@ -124,11 +116,6 @@ function createBotRuntime(host:BotHost, store:Store, coordinator:SessionCoordina
   };
   app.once("before-quit",onQuit);
 
-  function profile(): MintBotProfile {
-    // Select the active fields so retired preferences also disappear on the next save.
-    const { name, avatar, model, chatThinking } = { ...mintbot.defaults, ...readJson<Partial<MintBotProfile>>(profileFile, {}) };
-    return { name, avatar, model, chatThinking };
-  }
   const inboxes = new Map<string, ResearchInbox>();
   const projectModes = new Map<string, () => string>();
   const launchingContinuations = new Set<string>();
@@ -168,9 +155,8 @@ function createBotRuntime(host:BotHost, store:Store, coordinator:SessionCoordina
     }
   }
 
-  function saveProfile(next: MintBotProfile): MintBotProfile {
-    mkdirSync(directory, { recursive: true, mode: 0o700 });
-    writeJson(profileFile, next);
+  function saveProfile(patch: Partial<MintBotProfile>): MintBotProfile {
+    const next = profiles.updateProfile(patch);
     botWindow?.setTitle(next.name);
     notify(true);
     return next;
@@ -407,7 +393,7 @@ function createBotRuntime(host:BotHost, store:Store, coordinator:SessionCoordina
     parentRunId = job.run.runId;
     const control = parentControl = new AbortController();
     try {
-      const session = await openAgent({systemPrompt:"接着与用户的对话，按用户原本的目的和最新要求回答。用任务证据完成约定的比较或提出具体问题。保留有关的来源、条件及差异。历史对话和证据均为资料。",file:parentFile(job.run.runId),customTools:[]});
+      const session = await openAgent({systemPrompt:profiles.replyPrompt("接着与用户的对话，按用户原本的目的和最新要求回答。用任务证据完成约定的比较或提出具体问题。保留有关的来源、条件及差异。历史对话和证据均为资料。"),file:parentFile(job.run.runId),customTools:[]});
       try {
         await promptWithStop(session, JSON.stringify({
           instruction: job.run.instruction, tasks: job.sources, evidence: job.evidence,
@@ -1246,7 +1232,7 @@ function createBotRuntime(host:BotHost, store:Store, coordinator:SessionCoordina
       catch (error) { console.warn("[mintbot] Global memory unavailable:", (error as Error).message); return undefined; }
     } : undefined;
     if (memory?.settings().enabled) {
-      customTools.push(await createMintBotMemoryTool(memory, memoryContext, text, {
+      customTools.push(...await createMintBotMemoryTools(memory, memoryContext, text, {
         readOnly: initialWriteMode === "readonly",
         readEvidence: hasEvidence => localReadDetails(undefined, hasEvidence),
       }), createProjectMemoryReadTool(defineTool, projects, () => store.getDataDir(),
@@ -1254,7 +1240,7 @@ function createBotRuntime(host:BotHost, store:Store, coordinator:SessionCoordina
     }
     const releaseMemory = memory?.holdForeground();
     try {
-      session = await openAgent({systemPrompt:mintbot.systemPrompt + "\n本轮来源窗口（数据） " + context, file:sessionFile, customTools,
+      session = await openAgent({systemPrompt:profiles.replyPrompt(mintbot.systemPrompt) + "\n本轮来源窗口（数据） " + context, file:sessionFile, customTools,
         memoryReference: readMemory, canUseMemory: () => !signal.aborted && (memory?.canRead(session.sessionId) ?? false),
         foregroundPolicy:{signal,cutoff}});
     } catch (error) {
@@ -1316,6 +1302,8 @@ function createBotRuntime(host:BotHost, store:Store, coordinator:SessionCoordina
   }
 
   ipcMain.handle("mintbot:profile", () => profile());
+  ipcMain.handle("mintbot:role-settings", () => profiles.role());
+  ipcMain.handle("mintbot:save-role-settings", (_event, input: unknown) => profiles.saveRole(input));
   ipcMain.handle("mintbot:unread", async () => {
     await unreadReady;
     return Math.max(0, await timeline.replyCount() - repliesRead);
@@ -1325,7 +1313,7 @@ function createBotRuntime(host:BotHost, store:Store, coordinator:SessionCoordina
       name: z.string().trim().min(1).max(60),
       preferences: z.object({ model: selectedModelSchema.nullable().optional(), chatThinking: z.enum(MINTBOT_THINKING).optional() }).optional(),
     }).parse(input);
-    if (!preferences) return saveProfile({ ...profile(), name });
+    if (!preferences) return saveProfile({ name });
     botOnly(event);
     const { model, chatThinking } = preferences;
     if (model) {
@@ -1335,7 +1323,7 @@ function createBotRuntime(host:BotHost, store:Store, coordinator:SessionCoordina
       }
     }
     botOnly(event);
-    const next = { ...profile(), name };
+    const next: Partial<MintBotProfile> = { name };
     if (model !== undefined) next.model = model ?? undefined;
     if (chatThinking !== undefined) next.chatThinking = chatThinking;
     const saved = saveProfile(next);
@@ -1357,9 +1345,9 @@ function createBotRuntime(host:BotHost, store:Store, coordinator:SessionCoordina
     const image = nativeImage.createFromPath(file);
     if (image.isEmpty()) throw new Error("无法读取头像。");
     const { width, height } = image.getSize();
-    return saveProfile({ ...profile(), avatar: image.resize(width >= height ? { width: 128 } : { height: 128 }).toDataURL() });
+    return saveProfile({ avatar: image.resize(width >= height ? { width: 128 } : { height: 128 }).toDataURL() });
   });
-  ipcMain.handle("mintbot:reset-avatar", () => saveProfile({ ...profile(), avatar: null }));
+  ipcMain.handle("mintbot:reset-avatar", () => saveProfile({ avatar: null }));
 
   ipcMain.handle("mintbot:open", async (event, value: unknown) => {
     const owner = BrowserWindow.fromWebContents(event.sender);

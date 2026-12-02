@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import type { MintBotAvailability } from "@shared/mintbot";
+import { DEFAULT_MINTBOT_NAME, type MintBotAvailability } from "@shared/mintbot";
+import { MintBotRoleButton } from "./MintBotRoleButton";
 import { uiText } from "../../lib/i18n";
 import { Toggle } from "../ui/Toggle";
 import { Modal } from "../ui/Modal";
@@ -54,12 +55,13 @@ export function MintBotControls() {
   const disabling = confirmation?.action === "disable";
   return <div className="space-y-2">
     <div className="flex flex-wrap items-center gap-2">
-      <span className="text-sm font-medium">MintBot</span>
-      <Toggle checked={state.enabled} ariaLabel="MintBot" disabled={busy} onChange={enabled => {
+      <span className="text-sm font-medium">{DEFAULT_MINTBOT_NAME}</span>
+      <Toggle checked={state.enabled} ariaLabel={DEFAULT_MINTBOT_NAME} disabled={busy} onChange={enabled => {
         if (enabled) void change(state, true, false);
         else setConfirmation({action:"disable",expected:state});
       }}/>
-      <button ref={clearButton} disabled={busy} className="settings-action ml-auto"
+      <span className="ml-auto"><MintBotRoleButton disabled={busy} /></span>
+      <button ref={clearButton} disabled={busy} className="settings-action"
         onClick={() => setConfirmation({action:"clear",expected:state})}>{uiText("mintbot.clearHistory")}</button>
     </div>
     {error && <p role="alert">{error}</p>}

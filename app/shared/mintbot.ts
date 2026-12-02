@@ -2,7 +2,11 @@ import type { PreparedRole, TemplateProfile } from "./agent-templates";
 import type { ThinkingLevelValue } from "./thinking-levels";
 
 export const MINTBOT_THINKING = ["off", "low", "medium", "high"] as const;
+export const DEFAULT_MINTBOT_NAME = "MiBo";
 export type MintBotChatThinking = typeof MINTBOT_THINKING[number];
+
+export interface MintBotRoleSettings { personality: string; rules: string }
+export interface MintBotRoleSnapshot extends MintBotRoleSettings { revision: string }
 
 export interface MintBotProfile {
   name: string;
@@ -44,6 +48,8 @@ export interface MintBotApi {
   configure(change:MintBotAvailability & {clear:boolean}):Promise<void>;
   activity():Promise<void>;
   profile(): Promise<MintBotProfile>;
+  roleSettings(): Promise<MintBotRoleSnapshot>;
+  saveRoleSettings(role: MintBotRoleSettings | null, revision: string): Promise<MintBotRoleSnapshot>;
   unread(): Promise<number>;
   markRead(generation: string, replyCount: number): Promise<boolean>;
   saveProfile(name: string, preferences?: { chatThinking?: MintBotChatThinking; model?: MintBotProfile["model"] | null }): Promise<MintBotProfile>;
