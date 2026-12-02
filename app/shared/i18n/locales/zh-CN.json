@@ -1,5 +1,9 @@
 {
   "mintbot.personalityAndRules": "人格与规则",
+  "mintbot.launcherSize": "入口形象大小",
+  "mintbot.resetLauncherPosition": "回到右下角",
+  "mintbot.launcherHint": "点击打开 {{name}}，拖动调整位置",
+  "mintbot.layoutSaveFailed": "未能保存 MiBo 的布局，请重试。",
   "mintbot.rulesPlaceholder": "写下希望 MiBo 在聊天和办事时遵守的要求",
   "mintbot.clearHistory": "清空 MiBo 历史对话",
   "mintbot.disableTitle": "停用 MiBo",

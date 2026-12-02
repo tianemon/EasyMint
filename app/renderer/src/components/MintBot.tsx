@@ -1,6 +1,9 @@
 import type { MintBotMessage } from "@shared/mintbot";
 import { MiBoAvatar } from "./MiBoAvatar";
 import { MintBotRoleButton } from "./settings/MintBotRoleButton";
+import { MintBotLayoutControls } from "./settings/MintBotLayoutControls";
+import { useMintBotLauncherLayout } from "../stores/mintbot-launcher-layout";
+import { useMintBotLauncherDrag } from "./useMintBotLauncherDrag";
 import { memo, useCallback, useEffect, useId, useLayoutEffect, useRef, useState } from "react";
 import { DEFAULT_MINTBOT_NAME, MINTBOT_THINKING, type MintBotAttachment, type MintBotAttachmentKind, type MintBotChatThinking, type MintBotModel, type MintBotProfile, type MintBotView } from "@shared/mintbot";
 import { resolveThinkingLevel } from "@shared/thinking-levels";
@@ -22,8 +25,8 @@ import { toast } from "./ui/Toast";
 import "./mintbot.css";
 
 function Avatar({ profile, size = 32, companion = false }: { profile?: MintBotProfile; size?: number; companion?: boolean }): JSX.Element {
-  if (profile?.avatar) return <img className="mintbot-avatar" width={size} height={size} src={profile.avatar} alt="" />;
-  return <MiBoAvatar size={companion ? 64 : size} companion={companion} />;
+  if (profile?.avatar) return <img className="mintbot-avatar" draggable={false} style={{width:size,height:size}} src={profile.avatar} alt="" />;
+  return <MiBoAvatar size={size} companion={companion} />;
 }
 
 export function MintBotLauncher({ sessionId }: { sessionId?: string }): JSX.Element | null {
@@ -32,6 +35,8 @@ export function MintBotLauncher({ sessionId }: { sessionId?: string }): JSX.Elem
   const [profile, setProfile] = useState<MintBotProfile>();
   const [unread, setUnread] = useState(0);
   const [enabled,setEnabled]=useState(false);
+  const layout = useMintBotLauncherLayout();
+  const drag = useMintBotLauncherDrag(layout.position, enabled, () => toast(uiText("mintbot.layoutSaveFailed")));
   const launcher = useRef<HTMLButtonElement>(null);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const report = (error: unknown) => toast(appText(error instanceof Error ? error.message : String(error)));
@@ -71,12 +76,13 @@ export function MintBotLauncher({ sessionId }: { sessionId?: string }): JSX.Elem
 
   return (
     <>
-      <div className="mintbot-dock">
+      <div className="mintbot-dock" ref={drag.area}>
         <button
           type="button"
           className="mintbot-launcher"
           ref={launcher}
-          aria-label={label} title={name}
+          style={drag.style} data-dragging={drag.dragging || undefined} {...drag.handlers}
+          aria-label={label} title={uiText("mintbot.launcherHint", {name})}
           onClick={() => void api.open(sessionId).catch(report)}
           onContextMenu={event => { event.preventDefault(); openSettings(); }}
           onKeyDown={event => {
@@ -86,7 +92,7 @@ export function MintBotLauncher({ sessionId }: { sessionId?: string }): JSX.Elem
             }
           }}
         >
-          <Avatar profile={profile} companion />
+          <Avatar profile={profile} size={layout.size} companion />
           {unread > 0 && <svg className="mintbot-unread" viewBox="0 0 32 32" aria-hidden="true">
             <circle cx="16" cy="14" r="13" />
             <path d="M11 23h10l-4.3 6a.85.85 0 0 1-1.4 0z" />
@@ -187,6 +193,7 @@ function BotSettings({ profile, onClose, editModel = false }: { profile?: MintBo
               </small>}
             </div>
           </>}
+          <MintBotLayoutControls disabled={saving} />
           <div><MintBotRoleButton disabled={saving} /></div>
           {error && <p role="alert">{error}</p>}
         </div>
@@ -236,7 +243,7 @@ const ChatLine = memo(function ChatLine({ role, text, attachments, issue, files,
   );
   return <div className="mintbot-reply">
     <div className="msg-assistant-identity mintbot-reply-identity">
-      <Avatar profile={profile} size={28} />
+      <Avatar profile={profile} size={32} />
       <span>{profile?.name ?? DEFAULT_MINTBOT_NAME}</span>
     </div>
     <div className="mintbot-reply-row">

@@ -24,16 +24,16 @@ export function AgentTab({onSavingChange, roleFooter}:{onSavingChange?:(saving:b
       </div>
       {tab === "chat" ? (
         <div className="space-y-5">
-          <section aria-labelledby={sectionId + "-development"}>
-            <h3 id={sectionId + "-development"} className="text-sm font-medium text-text-secondary mb-2">{uiText("collaboration.developmentChat")}</h3>
-            <div className="bg-surface-alt rounded-[var(--radius-lg)] px-4 py-3">
-              <MainChatSettings onSavingChange={savingChanged} roleFooter={roleFooter} />
-            </div>
-          </section>
           <section aria-labelledby={sectionId + "-assistant"}>
             <h3 id={sectionId + "-assistant"} className="text-sm font-medium text-text-secondary mb-2">{uiText("collaboration.globalAssistant")}</h3>
             <div className="bg-surface-alt rounded-[var(--radius-lg)] px-4 py-3">
               <MintBotControls />
+            </div>
+          </section>
+          <section aria-labelledby={sectionId + "-development"}>
+            <h3 id={sectionId + "-development"} className="text-sm font-medium text-text-secondary mb-2">{uiText("collaboration.developmentChat")}</h3>
+            <div className="bg-surface-alt rounded-[var(--radius-lg)] px-4 py-3">
+              <MainChatSettings onSavingChange={savingChanged} roleFooter={roleFooter} />
             </div>
           </section>
         </div>

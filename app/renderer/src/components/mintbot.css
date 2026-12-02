@@ -1,15 +1,24 @@
 .mintbot-dock {
-  display: flex;
-  justify-content: flex-end;
-  flex: none;
-  padding: 2px 14px 27px;
+  /* A viewport overlay keeps both the empty and the bottom-aligned composer independent
+     of the companion. Leave room above it for the unread badge at the topmost position. */
+  position: fixed;
+  inset: 32px 2px 15px;
+  z-index: var(--z-index-float);
+  pointer-events: none;
 }
 .mintbot-launcher {
-  position: relative;
+  position: absolute;
+  right: 0;
+  bottom: 0;
   display: inline-grid;
   place-items: center;
-  width: 40px;
-  height: 40px;
+  width: max-content;
+  height: max-content;
+  pointer-events: auto;
+  touch-action: none;
+  user-select: none;
+  /* The global button transform transition would lag behind left/top during a drag. */
+  transition-property: background-color;
   padding: 0;
   border: 0;
   border-radius: 50%;
@@ -18,9 +27,14 @@
   -webkit-app-region: no-drag;
 }
 .mintbot-launcher:hover, .mintbot-launcher:focus-visible { background: var(--color-surface-hover); }
-.mintbot-launcher:has(.mibo-companion) { width: 64px; height: 64px; }
+.mintbot-launcher:has(> img) { padding: var(--s3); }
+.mintbot-launcher[data-dragging] { cursor: grabbing; }
 .mintbot-launcher:has(.mibo-companion):hover:not(:focus-visible) { background: transparent; }
-.mibo-companion { display: block; }
+.mibo-companion {
+  display: block;
+  padding: var(--s3);
+}
+.mibo-sprite { display: block; }
 .mintbot-avatar { display: inline-flex; width: 32px; height: 32px; flex: none; border-radius: 50%; object-fit: cover; }
 .mintbot-unread {
   position: absolute;
@@ -61,7 +75,7 @@ html:is([data-platform="win32"], [data-platform="linux"]) .mintbot-header { padd
 .mintbot-user-row .msg-bubble-user { max-width: 70%; }
 .mintbot-reply { display: flex; flex-direction: column; align-items: flex-start; gap: var(--s2); }
 .mintbot-reply-identity { max-width: 100%; }
-.mintbot-reply-identity > .mintbot-avatar { width: 28px; height: 28px; border-radius: var(--radius-lg); }
+.mintbot-reply-identity > .mintbot-avatar { border-radius: var(--radius-lg); }
 .mintbot-reply-identity > span:last-child { min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
 .mintbot-reply-row { display: flex; align-items: center; gap: var(--s2); width: 100%; }
 .mintbot-reply-bubble {

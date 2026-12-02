@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { DEFAULT_MINTBOT_NAME, type MintBotAvailability } from "@shared/mintbot";
 import { MintBotRoleButton } from "./MintBotRoleButton";
+import { MintBotLayoutControls } from "./MintBotLayoutControls";
 import { uiText } from "../../lib/i18n";
 import { Toggle } from "../ui/Toggle";
 import { Modal } from "../ui/Modal";
@@ -64,6 +65,7 @@ export function MintBotControls() {
       <button ref={clearButton} disabled={busy} className="settings-action"
         onClick={() => setConfirmation({action:"clear",expected:state})}>{uiText("mintbot.clearHistory")}</button>
     </div>
+    <MintBotLayoutControls disabled={busy} />
     {error && <p role="alert">{error}</p>}
     {confirmation && <Modal tier="modal" onClose={() => { if (!busy) setConfirmation(undefined); }} overlayClassName="bg-black/40">
       <section className="mintbot-panel mintbot-confirm" role="dialog" aria-modal="true" aria-label={uiText(disabling ? "mintbot.disableTitle" : "mintbot.clearHistory")}>

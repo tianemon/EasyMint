@@ -78,7 +78,7 @@ it("groups development chat and the global assistant under Conversations and kee
   }});
   await act(async()=>root.render(createElement(AgentTab)));
   expect(host.querySelector('button[aria-pressed="true"]')?.textContent).toBe("聊天对话");
-  expect([...host.querySelectorAll("section h3")].map(heading=>heading.textContent)).toEqual(["开发对话","全局助手"]);
+  expect([...host.querySelectorAll("section h3")].map(heading=>heading.textContent)).toEqual(["全局助手","开发对话"]);
   const form=host.querySelector('form[aria-label="开发对话"]')!;
   expect(form).not.toBeNull();expect(document.querySelector('[role="dialog"]')).toBeNull();
   expect(form.closest("section")?.querySelector("h3")?.textContent).toBe("开发对话");

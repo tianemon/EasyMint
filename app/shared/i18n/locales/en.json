@@ -1,5 +1,9 @@
 {
   "mintbot.personalityAndRules": "Personality and rules",
+  "mintbot.launcherSize": "Launcher size",
+  "mintbot.resetLauncherPosition": "Return to bottom right",
+  "mintbot.launcherHint": "Click to open {{name}} or drag to reposition",
+  "mintbot.layoutSaveFailed": "Couldn't save MiBo’s layout. Please try again.",
   "mintbot.rulesPlaceholder": "Enter the instructions MiBo should follow when talking with you and handling your requests",
   "mintbot.clearHistory": "Clear MiBo chat history",
   "mintbot.disableTitle": "Disable MiBo",
