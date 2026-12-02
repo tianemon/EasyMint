@@ -1,5 +1,7 @@
 /** Memory settings and Markdown editing contracts shared with the renderer. */
 export type MemoryMode = "record" | "use" | "off";
+export const MEMORY_DOCUMENT_FILES = { global: "MEMORY.md", bot: "BOT_MEMORY.md" } as const;
+export type MemoryDocumentScope = keyof typeof MEMORY_DOCUMENT_FILES;
 export interface MemorySettings {
   enabled: boolean;
   background: boolean;
@@ -30,7 +32,7 @@ export interface MemoryApi {
   onChanged(callback: (settings?: MemorySettings, session?: { sessionId: string; mode: MemoryMode }) => void): () => void;
   state(): Promise<MemoryView>;
   configure(patch: Partial<Pick<MemorySettings, "enabled" | "background">>): Promise<MemorySettings>;
-  readDocument(): Promise<MemoryDocument>;
-  saveDocument(content: string, hash: string): Promise<MemoryDocument>;
+  readDocument(scope?: MemoryDocumentScope): Promise<MemoryDocument>;
+  saveDocument(content: string, hash: string, scope?: MemoryDocumentScope): Promise<MemoryDocument>;
   sessionMode(sessionId: string, mode?: MemoryMode): Promise<MemoryMode>;
 }

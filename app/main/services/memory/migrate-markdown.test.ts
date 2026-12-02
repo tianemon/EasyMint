@@ -5,12 +5,65 @@ import { afterEach, expect, it, vi } from "vitest";
 import { DatabaseSync } from "node:sqlite";
 import { hashText } from "./codec";
 import { readDocument, writeDocument } from "./document-store";
-import { memoryFile, memoryPath } from "./markdown";
+import { legacyMemoryHistoryFile, memoryFile, memoryPath, readMemoryHistory } from "./markdown";
+import { textFingerprint } from "./migration-cleanup";
 import { migrateLegacyMemory, migrateLegacyProject } from "./migrate-markdown";
 
 const roots: string[] = [];
 afterEach(() => {
   for (const root of roots.splice(0)) fs.rmSync(root, { recursive: true, force: true });
+});
+
+it("renames global and closed-project archives and preserves both contents on a retry", () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "em-memory-history-name-"));
+  roots.push(root);
+  const history = memoryFile(root, undefined, true);
+  const projectHistory = memoryFile(root, "closed-project", true);
+  const legacy = legacyMemoryHistoryFile(history);
+  const legacyProject = legacyMemoryHistoryFile(projectHistory);
+  const shared = "# MEMORY\r\n\r\n- 之前的共用经验。\r\n";
+  const project = "# MEMORY\n\n- 关闭项目的经验。\n";
+  const current = "# MEMORY\r\n\r\n- 用户手工写进新文件的说明。\r\n\r\n";
+  writeDocument(history, current);
+  writeDocument(legacy, shared);
+  writeDocument(legacyProject, project);
+  expect(readMemoryHistory(history)).toBe(current + "- 之前的共用经验。\r\n");
+
+  expect(migrateLegacyMemory(root)).toBeUndefined();
+  expect(path.basename(history)).toBe("MEMORY_HISTORY.md");
+  expect(path.basename(projectHistory)).toBe("MEMORY_HISTORY.md");
+  expect(readDocument(history)).toBe(current + "- 之前的共用经验。\r\n");
+  expect(readDocument(projectHistory)).toBe(project);
+  expect(readDocument(legacy)).toBeNull();
+  expect(readDocument(legacyProject)).toBeNull();
+  // Recreate the source left by an interruption after the target was committed.
+  writeDocument(legacy, shared);
+  expect(migrateLegacyMemory(root)).toBeUndefined();
+  expect(readDocument(history)).toBe(current + "- 之前的共用经验。\r\n");
+  expect(readDocument(legacy)).toBeNull();
+});
+
+it("finishes a project checkpoint that points to the old archive before moving it", () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "em-memory-old-history-checkpoint-"));
+  roots.push(root);
+  const project = { id: "project", path: path.join(root, "project") };
+  const history = memoryFile(root, project.id, true);
+  const legacy = legacyMemoryHistoryFile(history);
+  const pending = path.join(path.dirname(history), "legacy-experience-cleanup");
+  const content = "# MEMORY\n\n- 项目历史已经落盘。\n";
+  writeDocument(legacy, content);
+  writeDocument(pending, JSON.stringify({
+    before: null, after: hashText(content),
+    cleanup: { projectRoot: project.path, outputs: [textFingerprint(root, legacy, content)], sources: [] },
+  }));
+  migrateLegacyMemory(root);
+  expect(readDocument(legacy)).toBe(content);
+  expect(readDocument(history)).toBeNull();
+  fs.mkdirSync(project.path);
+  expect(migrateLegacyProject(root, project)).toBeUndefined();
+  expect(readDocument(history)).toBe(content);
+  expect(readDocument(legacy)).toBeNull();
+  expect(readDocument(pending)).toBeNull();
 });
 
 it("migrates scoped facts and historical notes without reactivating expired content or clobbering user prose", () => {

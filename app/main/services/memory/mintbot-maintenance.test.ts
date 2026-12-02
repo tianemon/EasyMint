@@ -87,7 +87,8 @@ it("saves a natural request through the real Pi tool and projects only the curre
   models.active = runtime.getModel("mintbot-memory-fixture", "local");
   const open = botSessionFactory({ generation: "initial", active: () => true, cycle: () => 0 }, f.store,
     f.directory, f.file, () => ({ name: "MintBot", avatar: null, chatThinking: "off" }), () => false);
-  f.memory.saveDocument("# MEMORY\n\n- 上次的测试称呼。\n", f.memory.readDocument().hash);
+  f.memory.saveDocument("# MEMORY\n\n- 所有会话共用的约定。\n", f.memory.readDocument().hash);
+  f.memory.saveDocument("# MEMORY\n\n- 上次的测试称呼。\n", f.memory.readDocument("bot").hash, "bot");
   const quote = "把我刚才说的偏好记下来。";
   const requests: string[] = [];
   const captureRequest = (text: string) => (context: { messages: unknown[] }) => {
@@ -108,7 +109,7 @@ it("saves a natural request through the real Pi tool and projects only the curre
   });
   const tool = await createMintBotMemoryTool(f.memory, context, quote);
   const memoryReference = async () => {
-    const content = await f.memory.reference(context(), "", "global");
+    const content = await f.memory.reference(context(), "", "bot");
     return content ? { customType: "easymint_memory", content, display: false } : undefined;
   };
   const options = { file: f.file, systemPrompt: "本地测试", memoryReference, canUseMemory: () => true };
@@ -116,13 +117,15 @@ it("saves a natural request through the real Pi tool and projects only the curre
   try {
     await session.prompt(quote);
     expect(requests[0]).toContain("上次的测试称呼");
-    expect(f.memory.readDocument().content).toContain("用户偏好先看结论");
+    expect(requests[0]).toContain("所有会话共用的约定");
+    expect(f.memory.readDocument("bot").content).toContain("用户偏好先看结论");
+    expect(f.memory.readDocument().content).not.toContain("用户偏好先看结论");
     expect(session.messages.find(message => message.role === "toolResult")?.details).toMatchObject({
       memorySource: { sessionId: session.sessionId, entryId: expect.any(String) },
     });
   } finally { await session.dispose(); }
 
-  f.memory.saveDocument("# MEMORY\n\n- 本次更新的测试称呼。\n", f.memory.readDocument().hash);
+  f.memory.saveDocument("# MEMORY\n\n- 本次更新的测试称呼。\n", f.memory.readDocument("bot").hash, "bot");
   session = await open({ ...options, customTools: [] });
   try {
     await session.prompt("说说我的称呼。");
@@ -144,9 +147,11 @@ it("binds writes to the genuine tool call and the direct user quote, including a
   }
   await expect(execute("missing", { action: "save", text: "- 称呼小李。", quote }, false)).rejects.toThrow("真实记忆工具调用");
   const receipt = await execute("direct", { action: "save", text: "- 称呼小李。", quote });
-  expect(receipt.content).toEqual([{ type: "text", text: JSON.stringify({ saved: true, changed: true, text: "- 称呼小李。" }) }]);
-  expect(f.memory.readDocument().content).toContain("称呼小李");
-  expect(f.memory.readDocument().content).not.toContain("不该写入");
+  expect(receipt.content).toEqual([{ type: "text", text: JSON.stringify({ saved: true, changed: true, text: "- 称呼小李。", scope: "bot" }) }]);
+  expect(f.memory.readDocument("bot").file).toBe(path.join(f.root, "memory", "BOT_MEMORY.md"));
+  expect(f.memory.readDocument("bot").content).toContain("称呼小李");
+  expect(f.memory.readDocument("bot").content).not.toContain("不该写入");
+  expect(f.memory.readDocument().content).not.toContain("称呼小李");
 });
 
 it.each([
@@ -159,6 +164,7 @@ it.each([
   const { execute } = await f.openTool(user);
   await expect(execute("save", { action: "save", text: "不该写入", quote })).rejects.toThrow("明确原话");
   expect(f.memory.readDocument().content).toBe("# MEMORY\n\n");
+  expect(f.memory.readDocument("bot").content).toBe("# MEMORY\n\n");
 });
 
 it("corrects or revokes only a current passage and preserves intervening manual edits", async () => {
@@ -166,6 +172,7 @@ it("corrects or revokes only a current passage and preserves intervening manual 
   const old = "- 用户偏好先看长篇说明。";
   const latest = "- 用户偏好先看简短结论。";
   const quote = "之前的回复习惯需要改一下，给我保存成先看结论。";
+  f.memory.saveDocument("# MEMORY\n\n" + old + "\n", f.memory.readDocument("bot").hash, "bot");
   f.memory.saveDocument("# MEMORY\n\n" + old + "\n", f.memory.readDocument().hash);
   writeDocument(memoryFile(f.root, undefined, true), "# MEMORY\n\n- 历史归档说明。\n");
   const { execute } = await f.openTool(quote);
@@ -173,14 +180,18 @@ it("corrects or revokes only a current passage and preserves intervening manual 
   await expect(execute("missing-read", update)).rejects.toThrow("先查到");
   await execute("history", { action: "read_history", query: "历史归档" });
   await expect(execute("history-only", update)).rejects.toThrow("先查到");
+  await execute("global-only", { action: "search", query: "偏好", scope: "global" });
+  await expect(execute("wrong-document", update)).rejects.toThrow("该范围内");
   await execute("read-old", { action: "search", query: "偏好" });
-  f.memory.saveDocument(f.memory.readDocument().content + "\n保留我的手工说明。\n", f.memory.readDocument().hash);
+  const doc = f.memory.readDocument("bot");
+  f.memory.saveDocument(doc.content + "\n保留我的手工说明。\n", doc.hash, "bot");
   await expect(execute("stale", update)).rejects.toThrow("仍有效");
   await execute("read-current", { action: "search", query: "偏好" });
   await execute("current", update);
-  expect(f.memory.readDocument().content).toContain(latest);
-  expect(f.memory.readDocument().content).toContain("手工说明");
-  expect(f.memory.readDocument().content).not.toContain(old);
+  expect(f.memory.readDocument("bot").content).toContain(latest);
+  expect(f.memory.readDocument("bot").content).toContain("手工说明");
+  expect(f.memory.readDocument("bot").content).not.toContain(old);
+  expect(f.memory.readDocument().content).toContain(old);
 
   const revokeText = "请忘掉这条长期偏好。";
   const parked = await f.openTool(revokeText, true);
@@ -193,18 +204,35 @@ it("corrects or revokes only a current passage and preserves intervening manual 
   await expect(active.execute("readonly-live", revoke)).rejects.toThrow("不允许写入");
   f.setReadOnly(false);
   await active.execute("revoke", revoke);
-  expect(f.memory.readDocument().content).not.toContain(latest);
-  expect(f.memory.readDocument().content).toContain("手工说明");
+  expect(f.memory.readDocument("bot").content).not.toContain(latest);
+  expect(f.memory.readDocument("bot").content).toContain("手工说明");
+  expect(f.memory.readDocument().content).toContain(old);
   await f.memory.configure({ enabled: false });
   await expect(active.execute("disabled", { action: "search" })).rejects.toThrow("停用");
 });
 
-it("collects the latest Bot decision into global Markdown and yields to foreground chat", async () => {
+it("saves an explicitly shared request to global memory and labels both search sources", async () => {
+  const f = await fixture();
+  f.memory.saveDocument("# MEMORY\n\n- 专属回复约定。\n", f.memory.readDocument("bot").hash, "bot");
+  const quote = "记住所有会话都共用这条约定：回答时给出来源。";
+  const { execute } = await f.openTool(quote);
+  await execute("write-global", { action: "save", scope: "global", text: "- 回答时给出来源。", quote });
+  expect(f.memory.readDocument().content).toContain("回答时给出来源");
+  expect(f.memory.readDocument("bot").content).not.toContain("回答时给出来源");
+  const result = await execute("read", { action: "search" });
+  const output = JSON.stringify(result.content);
+  expect(output).toContain("MintBot 专属记忆 (scope=bot)");
+  expect(output).toContain("全局记忆 (scope=global)");
+});
+
+it("collects into Bot Markdown, consults shared memory and yields to foreground chat", async () => {
   const f = await fixture(true);
   await f.capture("旧的普通问题。", false);
   await f.capture("从现在起我偏好先看简短结论。");
+  f.memory.saveDocument("# MEMORY\n\n- 全体会话共用的规定。\n", f.memory.readDocument().hash);
   f.complete.mockImplementation(async (_model, context) => {
     expect(JSON.stringify(context.messages)).toContain("先看简短结论");
+    expect(JSON.stringify(context.messages)).toContain("全体会话共用的规定");
     return fauxAssistantMessage(fauxToolCall("edit_memory", { markdown: "- 用户偏好先看简短结论。" }),
       { stopReason: "toolUse" }) as AssistantMessage;
   });
@@ -215,17 +243,20 @@ it("collects the latest Bot decision into global Markdown and yields to foregrou
   release();
   await f.memory.pump(true);
   expect(f.complete).toHaveBeenCalledOnce();
-  expect(f.memory.readDocument().content).toContain("用户偏好先看简短结论");
+  expect(f.memory.readDocument("bot").content).toContain("用户偏好先看简短结论");
+  expect(f.memory.readDocument().content).not.toContain("用户偏好先看简短结论");
   expect(readDocument(memoryFile(f.root, "same-path"))).toBeNull();
   writeDocument(memoryFile(f.root, "same-path"), "# MEMORY\n\n- 项目私有约定。\n");
-  const reference = await f.memory.reference(f.context(), "约定", "global");
+  const reference = await f.memory.reference(f.context(), "约定", "bot");
+  expect(reference).toContain("全体会话共用的规定");
   expect(reference).toContain("用户偏好先看简短结论");
   expect(reference).not.toContain("项目私有约定");
+  expect(f.memory.readForAgent(f.context())).not.toContain("用户偏好先看简短结论");
 });
 
 it("drops queued Bot collection after a memory edit or conversation clear while confirmed memory stays available", async () => {
   const f = await fixture(true);
-  f.memory.saveDocument("# MEMORY\n\n- 一条旧约定。\n", f.memory.readDocument().hash);
+  f.memory.saveDocument("# MEMORY\n\n- 一条旧约定。\n", f.memory.readDocument("bot").hash, "bot");
   await f.capture("从现在起我偏好一条旧约定。");
   const { execute } = await f.openTool("请忘掉这条长期约定。");
   await execute("read", { action: "search", query: "旧约定" });
@@ -234,14 +265,14 @@ it("drops queued Bot collection after a memory edit or conversation clear while 
   await f.memory.pump(true);
   expect(f.complete).not.toHaveBeenCalled();
   expect(f.memory.state().status.pending).toBe(0);
-  expect(f.memory.readDocument().content).not.toContain("一条旧约定");
+  expect(f.memory.readDocument("bot").content).not.toContain("一条旧约定");
 
-  f.memory.saveDocument("# MEMORY\n\n- 清空聊天后保留的全局约定。\n", f.memory.readDocument().hash);
+  f.memory.saveDocument("# MEMORY\n\n- 清空聊天后保留的专属约定。\n", f.memory.readDocument("bot").hash, "bot");
   await f.capture("以后请先给我结论。");
   expect(f.memory.state().status.pending).toBe(1);
   fs.writeFileSync(path.join(f.directory, "control.json"), JSON.stringify({ enabled: true, generation: randomUUID() }));
   await f.memory.pump(true);
   expect(f.complete).not.toHaveBeenCalled();
   expect(f.memory.state().status.pending).toBe(0);
-  expect(f.memory.readDocument().content).toContain("清空聊天后保留的全局约定");
+  expect(f.memory.readDocument("bot").content).toContain("清空聊天后保留的专属约定");
 });

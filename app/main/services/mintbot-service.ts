@@ -1220,7 +1220,7 @@ function createBotRuntime(host:BotHost, store:Store, coordinator:SessionCoordina
     };
     const readMemory = memory ? async () => {
       try {
-        const reference = await memory.reference(memoryContext(), text, "global");
+        const reference = await memory.reference(memoryContext(), text, "bot");
         if (!reference) return;
         retainedMaterial=true;
         rememberMaterialSource(undefined,true);

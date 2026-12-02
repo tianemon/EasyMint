@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import type { MemoryDocument, MemorySettings, MemoryView } from "@shared/memory";
+import { MEMORY_DOCUMENT_FILES, type MemoryDocument, type MemoryDocumentScope, type MemorySettings, type MemoryView } from "@shared/memory";
 import { Toggle } from "../ui/Toggle";
+import { Select } from "../Select";
 import { appText, uiText, useUiLocale } from "../../lib/i18n";
 
 function errorText(error: unknown): string {
@@ -10,6 +11,7 @@ function errorText(error: unknown): string {
 export function MemoryTab(): JSX.Element {
   useUiLocale();
   const [view, setView] = useState<MemoryView | null>(null);
+  const [scope, setScope] = useState<MemoryDocumentScope>("global");
   const [document, setDocument] = useState<MemoryDocument | null>(null);
   const [draft, setDraft] = useState<string | null>(null);
   const [stateError, setStateError] = useState("");
@@ -25,7 +27,7 @@ export function MemoryTab(): JSX.Element {
     const request = ++latestRequest.current;
     const [status, file] = await Promise.allSettled([
       window.electronAPI.memory.state(),
-      window.electronAPI.memory.readDocument(),
+      window.electronAPI.memory.readDocument(scope),
     ]);
     if (!active.current || request !== latestRequest.current) return;
     if (status.status === "fulfilled") {
@@ -33,10 +35,14 @@ export function MemoryTab(): JSX.Element {
       setStateError("");
     } else setStateError(errorText(status.reason));
     if (file.status === "fulfilled") {
-      if (draftRef.current === null) setDocument(file.value);
-      setDocumentError("");
+      if (file.value.file.split(/[\\/]/u).at(-1) !== MEMORY_DOCUMENT_FILES[scope]) {
+        setDocumentError(uiText("memory.documentScopeMismatch"));
+      } else {
+        if (draftRef.current === null) setDocument(file.value);
+        setDocumentError("");
+      }
     } else setDocumentError(errorText(file.reason));
-  }, []);
+  }, [scope]);
 
   useEffect(() => {
     active.current = true;
@@ -75,7 +81,7 @@ export function MemoryTab(): JSX.Element {
   const save = () => {
     if (!document || draft === null) return;
     void run("document", async () => {
-      const saved = await window.electronAPI.memory.saveDocument(draft, document.hash);
+      const saved = await window.electronAPI.memory.saveDocument(draft, document.hash, scope);
       if (!active.current) return;
       latestRequest.current++;
       setDocument(saved);
@@ -88,6 +94,15 @@ export function MemoryTab(): JSX.Element {
     edit(null);
     setActionError("");
     void reload();
+  };
+
+  const changeScope = (next: string) => {
+    if ((next !== "bot" && next !== "global") || next === scope || pending.current || draftRef.current !== null) return;
+    latestRequest.current++;
+    setDocument(null);
+    setDocumentError("");
+    setActionError("");
+    setScope(next);
   };
 
   const settings = view?.settings;
@@ -112,9 +127,16 @@ export function MemoryTab(): JSX.Element {
         {uiText("memory.backgroundIssue")} {appText(view.status.error)}
       </p>}
       {stateError && <p role="alert" className="text-danger">{uiText("memory.stateFailed")} {stateError}</p>}
+      <div className="shrink-0">
+        <Select value={scope} onChange={changeScope} disabled={!!busy || draft !== null} borderless
+          options={[
+            { value: "global", label: uiText("memory.globalDocument") },
+            { value: "bot", label: uiText("memory.botDocument") },
+          ]} />
+      </div>
       <label className="flex flex-1 min-h-40 flex-col gap-2">
-        <span className="text-text-primary">MEMORY.md</span>
-        <textarea aria-label="MEMORY.md" aria-busy={!document && !documentError}
+        <span className="text-text-primary">{MEMORY_DOCUMENT_FILES[scope]}</span>
+        <textarea aria-label={MEMORY_DOCUMENT_FILES[scope]} aria-busy={!document && !documentError}
           spellCheck={false} disabled={!document || busy === "document"}
           value={draft ?? document?.content ?? ""} onChange={event => edit(event.target.value === document?.content ? null : event.target.value)}
           className="em-input em-content-input min-h-0 flex-1 w-full resize-none px-3 py-2 text-text-primary" />

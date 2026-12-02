@@ -2,7 +2,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { execFileSync, execSync } from "node:child_process";
 import type { SessionEntry } from "@earendil-works/pi-coding-agent";
-import { parseMemorySettings, type MemoryMode, type MemorySettings, type MemoryView } from "../../../shared/memory";
+import { parseMemorySettings, type MemoryDocumentScope, type MemoryMode, type MemorySettings, type MemoryView } from "../../../shared/memory";
 import type { Store } from "../store";
 import { readCache } from "../session-cache";
 import { withSessionCreationLock } from "../session-permission-gate";
@@ -12,7 +12,7 @@ import { hashText } from "./codec";
 import { estimateMemoryTokens, memoryAllowance } from "./context";
 import { DOCUMENT_SEED, documentTransaction, readDocument } from "./document-store";
 import { forgetConsent, memoryEditConsent, projectConsent } from "./intent-clauses";
-import { editMemory, memoryExcerpt, memoryFile, readMemory, validateMarkdown, type MemoryEdit } from "./markdown";
+import { editMemory, memoryDocumentFile, memoryExcerpt, memoryFile, readMemory, readMemoryHistory, validateMarkdown, type MemoryEdit } from "./markdown";
 import { machineSnapshot, readDevelopLog, type MachineCache } from "./memory-source";
 import { migrateLegacyMemory, migrateLegacyProject } from "./migrate-markdown";
 import { collectEvidence } from "./project-evidence";
@@ -165,17 +165,17 @@ export class MemoryService {
       error: this.migrationErrors.values().next().value ?? this.backgroundError } };
   }
 
-  readDocument() {
+  readDocument(scope: MemoryDocumentScope = "global") {
     this.ensureDocuments();
-    return readMemory(memoryFile(this.store.getDataDir()));
+    return readMemory(memoryDocumentFile(this.store.getDataDir(), scope));
   }
 
-  saveDocument(content: string, expected: string) {
+  saveDocument(content: string, expected: string, scope: MemoryDocumentScope = "global") {
     validateMarkdown(content);
     this.ensureDocuments();
-    const file = memoryFile(this.store.getDataDir());
+    const file = memoryDocumentFile(this.store.getDataDir(), scope);
     documentTransaction(file, (saved, write) => {
-      if (hashText(saved ?? DOCUMENT_SEED) !== expected) throw new Error("MEMORY.md 已更新，请重新读取");
+      if (hashText(saved ?? DOCUMENT_SEED) !== expected) throw new Error(path.basename(file) + " 已更新，请重新读取");
       if (content !== (saved ?? DOCUMENT_SEED)) write(content);
     });
     this.deps.changed?.();
@@ -205,19 +205,21 @@ export class MemoryService {
     return changed;
   }
 
-  private scopedMarkdown(context: MemorySessionContext, limit: number, query: string, scope?: Scope, history = false, automatic = false): string {
-    if (scope === "project" && !this.project(context.projectPath)) throw new Error("当前会话没有登记项目");
+  private scopedMarkdown(context: MemorySessionContext, limit: number, query: string, scope?: Scope | "bot", history = false, automatic = false): string {
+    const project = scope === "bot" || scope === "global" ? undefined : this.project(context.projectPath);
+    if (scope === "project" && !project) throw new Error("当前会话没有登记项目");
     this.ensureDocuments();
     const home = this.store.getDataDir();
-    const project = this.project(context.projectPath);
-    if (project && scope !== "global") this.ensureProjectDocuments(context.projectPath);
+    if (project) this.ensureProjectDocuments(context.projectPath);
     const documents = [
+      ...(scope === "bot" ? [{ title: "MintBot 专属记忆", file: memoryDocumentFile(home, "bot") }] : []),
       ...(scope !== "project" ? [{ title: "全局记忆", file: memoryFile(home) }] : []),
-      ...(scope !== "global" && project ? [{ title: "当前项目记忆", file: memoryFile(home, project.id) }] : []),
-      ...(history && scope !== "project" ? [{ title: "全局历史及经验", file: memoryFile(home, undefined, true) }] : []),
-      ...(history && scope !== "global" && project ? [{ title: "当前项目历史及经验", file: memoryFile(home, project.id, true) }] : []),
+      ...(project ? [{ title: "当前项目记忆", file: memoryFile(home, project.id) }] : []),
+      ...(history && scope !== "project" ? [{ title: "全局历史及经验", file: memoryFile(home, undefined, true), archive: true }] : []),
+      ...(history && project ? [{ title: "当前项目历史及经验", file: memoryFile(home, project.id, true), archive: true }] : []),
     ].flatMap(item => {
-      const body = readDocument(item.file)?.replace(/^# MEMORY(\r?\n|$)/iu, "").trim();
+      const text = "archive" in item ? readMemoryHistory(item.file) : readDocument(item.file);
+      const body = text?.replace(/^# MEMORY(\r?\n|$)/iu, "").trim();
       if (!body) return [];
       validateMarkdown(body);
       return [{ ...item, body }];
@@ -257,11 +259,12 @@ export class MemoryService {
     }, context.projectPath, round, mintBot);
   }
 
-  async reference(context: MemorySessionContext, prompt: string, scope?: "global"): Promise<string | undefined> {
+  async reference(context: MemorySessionContext, prompt: string, scope?: MemoryDocumentScope): Promise<string | undefined> {
     if (!this.canRead(context.sessionId)) return;
     const budget = memoryAllowance(context.usage, 3_200);
     if (budget < 120) return;
-    const header = "# 记忆与项目参考\n\n以下是背景资料。以当前用户要求和实际权限为准。";
+    const header = "# 记忆与项目参考\n\n以下是背景资料。以当前用户要求和实际权限为准。" +
+      (scope === "bot" ? " 同一偏好有不同约定时，MintBot 专属记忆优先于全局默认。" : "");
     const limit = Math.max(0, budget - estimateMemoryTokens(header) - 60);
     const current = this.scopedMarkdown(context, limit, prompt, scope, false, true);
     const sections = current ? [current] : [];

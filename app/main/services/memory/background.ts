@@ -8,7 +8,7 @@ import { ensureSessionManagerClass, getPiSessionDir } from "../pi-session-dir";
 import { hashText } from "./codec";
 import { estimateMemoryTokens } from "./context";
 import { DOCUMENT_SEED, readDocument, writeDocument } from "./document-store";
-import { containsMemory, editMemory, memoryEditParameters, memoryExcerpt, memoryFile, memoryPath, type MemoryEdit } from "./markdown";
+import { containsMemory, editMemory, memoryDocumentFile, memoryEditParameters, memoryExcerpt, memoryFile, memoryPath, type MemoryEdit } from "./markdown";
 import { completedMemoryRounds, type MemoryRound, type RoundPointer } from "./source";
 import { readPendingRound } from "./source-reader";
 
@@ -45,6 +45,7 @@ const queuedRound = z.object({
   projectId: z.string().optional(),
   hash: z.string().length(64),
   queuedAt: z.number().finite(),
+  memoryScope: z.literal("bot").optional(),
   mintBotMemoryHash: z.string().length(64).optional(),
 });
 type QueuedRound = z.infer<typeof queuedRound>;
@@ -101,7 +102,9 @@ export class MemoryCollector {
     this.commit({
       cursors: { ...state.cursors, [pointer.sessionId]: round.entryId },
       pending: [...state.pending, { ...pointer, projectPath, hash: round.hash, queuedAt: Date.now(),
-        ...(mintBot ? { mintBotMemoryHash: this.globalMemoryHash() } : { projectId: this.options.scope(projectPath) }) }],
+        ...(mintBot
+          ? { memoryScope: "bot" as const, mintBotMemoryHash: this.botMemoryHash() }
+          : { projectId: this.options.scope(projectPath) }) }],
     });
     this.idle();
   }
@@ -165,17 +168,19 @@ export class MemoryCollector {
     }
   }
 
-  private globalMemoryHash(): string {
-    return hashText(readDocument(memoryFile(this.options.home())) ?? DOCUMENT_SEED);
+  private botMemoryHash(): string {
+    return hashText(readDocument(memoryDocumentFile(this.options.home(), "bot")) ?? DOCUMENT_SEED);
   }
 
   private async load(turn: QueuedRound): Promise<MemoryRound | undefined> {
     if (!this.options.canRecord(turn.sessionId)) return;
-    const mintBot = turn.mintBotMemoryHash !== undefined;
-    // Clearing a conversation or editing its global memory invalidates earlier collection work.
+    const mintBot = turn.memoryScope === "bot";
+    // Older Bot jobs were queued for global memory. They cannot be replayed against the new document.
+    if (!mintBot && turn.mintBotMemoryHash !== undefined) return;
+    // A clear or an edit of the target document invalidates earlier collection work.
     if (mintBot) {
       if (turn.projectId !== undefined || this.options.botSessionFile?.() !== turn.sessionFile ||
-          turn.mintBotMemoryHash !== this.globalMemoryHash()) return;
+          turn.mintBotMemoryHash !== this.botMemoryHash()) return;
     } else if (this.options.scope(turn.projectPath) !== turn.projectId) return;
     let entries = mintBot ? undefined : this.options.getEntries?.(turn.sessionId);
     if (!entries) {
@@ -215,7 +220,8 @@ export class MemoryCollector {
       const pending = this.state().pending;
       const first = pending[0];
       if (!first || !force && first.queuedAt + COLLECTION_INTERVAL_MS > Date.now()) return;
-      const group = pending.filter(turn => turn.sessionId === first.sessionId && turn.projectId === first.projectId).slice(0, MAX_ROUNDS);
+      const group = pending.filter(turn => turn.sessionId === first.sessionId && turn.projectId === first.projectId &&
+        turn.memoryScope === first.memoryScope).slice(0, MAX_ROUNDS);
       await this.collectBatch(group, signal);
     }
   }
@@ -247,9 +253,11 @@ export class MemoryCollector {
     if (skipped.length) this.finish(skipped);
     if (!rows.length) return;
     const first = rows[0]!.turn;
-    const file = memoryFile(this.options.home(), first.projectId);
+    const home = this.options.home();
+    const mintBot = first.memoryScope === "bot";
+    const file = mintBot ? memoryDocumentFile(home, "bot") : memoryFile(home, first.projectId);
     const before = readDocument(file);
-    const inherited = first.projectId ? readDocument(memoryFile(this.options.home())) : null;
+    const inherited = mintBot || first.projectId ? readDocument(memoryFile(home)) : null;
     const query = rows.map(row => row.text.slice(0, 300)).join("\n");
     const excerpt = (text: string | null, budget: number) => text && memoryExcerpt(text,
       budget, text.length > budget ? query : "");

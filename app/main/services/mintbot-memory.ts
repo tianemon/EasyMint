@@ -3,8 +3,10 @@ import { unquotedUserText } from "./mintbot-tasks";
 import type { MemoryService, MemorySessionContext } from "./memory/service";
 import { getDefineToolFn } from "./pi-sdk";
 import { memoryAllowance } from "./memory/context";
+import { DOCUMENT_SEED } from "./memory/document-store";
 import { applyMemoryEdits, memoryExcerpt } from "./memory/markdown";
 import { messageText } from "./memory/source";
+import type { MemoryDocumentScope } from "../../shared/memory";
 
 const polite = /^(?:(?:请你|请|麻烦你|麻烦|帮我|please|could you)\s*)+/iu;
 const durable = /记忆|长期|全局|偏好|约定|记住|以后|今后|从现在起|memory|preference|from now on/iu;
@@ -82,16 +84,17 @@ function memorySource(context: MintBotMemoryContext, quote: string, toolCallId: 
 export async function createMintBotMemoryTool(memory: MemoryService, context: () => MintBotMemoryContext, userText: string,
     { readOnly = false, readEvidence }: { readOnly?: boolean; readEvidence?: (hasEvidence: boolean) => Record<string, unknown> } = {}) {
   const define = await getDefineToolFn();
-  let searched: { hash: string; text: string } | undefined;
+  const searched = new Map<MemoryDocumentScope, { hash: string; text: string }>();
   const noMatch = "未找到匹配的记忆。";
   return define({
-    name: "memory", label: "本机全局记忆",
-    description: "按主题或关键词读取本机全局记忆。read_history 查已归档的历史和经验。需要核对聊天原话时使用当前对话的历史工具。" + (readOnly
+    name: "memory", label: "本机记忆",
+    description: "按主题或关键词读取 MintBot 专属记忆和全局记忆。read_history 查全局归档和经验，聊天原话用对话历史工具。" + (readOnly
       ? "当前会话为只读。"
-      : "用户明确要求记住、更正或撤销时，可使用 save、update 或 revoke，quote 引用本轮授权原话。更正和撤销先 search，再用 replace 提供查到的完整段落或列表项。"),
+      : "用户明确要求记住、更正或撤销时，用 save、update 或 revoke，quote 引用本轮授权原话。默认写 MintBot 专属记忆，用户明确要求所有会话共用时才用 global。更正或撤销先 search，提供目标范围及 replace 原段落。"),
     parameters: {
       type: "object", properties: {
         action: { type: "string", enum: readOnly ? ["search", "read_history"] : [...memoryActions] },
+        scope: { type: "string", enum: ["bot", "global"], description: "search 省略时查两个范围，写入省略时作用于 MintBot 专属记忆。" },
         query: { type: "string" },
         text: { type: "string", description: "要保存的新内容，使用自然语言 Markdown。" },
         quote: { type: "string", description: "用户本轮明确提出记住、更正或撤销的原话。" },
@@ -102,6 +105,7 @@ export async function createMintBotMemoryTool(memory: MemoryService, context: ()
       signal?.throwIfAborted();
       const input = z.object({
         action: z.enum(memoryActions),
+        scope: z.enum(["bot", "global"]).optional(),
         query: z.string().trim().max(500).optional(),
         text: z.string().trim().min(2).max(400).optional(),
         quote: z.string().trim().min(2).max(4000).optional(),
@@ -114,30 +118,40 @@ export async function createMintBotMemoryTool(memory: MemoryService, context: ()
       if (input.action === "search" || input.action === "read_history") {
         let text: string;
         if (input.action === "read_history") {
+          if (input.scope === "bot") throw new Error("请用 MintBot 对话历史工具回查原话。");
           text = memory.readForAgent(ctx, input.query, "global", true);
         } else {
           const budget = memoryAllowance(ctx.usage);
           if (budget < 120) throw new Error("当前上下文空间不足，无法读取记忆");
-          const doc = memory.readDocument();
-          text = memoryExcerpt(doc.content, budget, input.query);
-          searched = { hash: doc.hash, text };
+          const scopes: MemoryDocumentScope[] = input.scope ? [input.scope] : ["bot", "global"];
+          const docs = scopes.map(scope => ({ scope, ...memory.readDocument(scope) }))
+            .filter(doc => doc.content.trim() !== DOCUMENT_SEED.trim());
+          const excerptBudget = Math.max(0, Math.floor(budget / Math.max(docs.length, 1)) - 24);
+          text = docs.flatMap(doc => {
+            const excerpt = memoryExcerpt(doc.content, excerptBudget, input.query);
+            searched.set(doc.scope, { hash: doc.hash, text: excerpt });
+            const title = doc.scope === "bot" ? "MintBot 专属记忆" : "全局记忆";
+            return excerpt ? [`## ${title} (scope=${doc.scope})\n\n${excerpt}`] : [];
+          }).join("\n\n");
         }
         return { content: [{ type: "text" as const, text: text || noMatch }],
           details: readEvidence?.(!!text && text !== noMatch) };
       }
 
-      if (readOnly || ctx.readOnly || !memory.canRecord(ctx.sessionId)) throw new Error("当前会话不允许写入全局记忆。");
+      if (readOnly || ctx.readOnly || !memory.canRecord(ctx.sessionId)) throw new Error("当前会话不允许写入记忆。");
       if (!input.quote || !hasDirectMemoryQuote(userText, input.quote)) {
         throw new Error("只处理本轮用户明确要求，请提供明确原话。");
       }
       const source = memorySource(ctx, input.quote, toolCallId);
-      const doc = memory.readDocument();
+      const scope = input.scope ?? "bot";
+      const doc = memory.readDocument(scope);
       const replace = input.replace;
       if (input.action !== "save") {
-        if (!searched || searched.hash !== doc.hash || !replace ||
-            ![...searched.text.split(/\r?\n[ \t]*\r?\n/u), ...searched.text.split(/\r?\n/u)]
+        const match = searched.get(scope);
+        if (!match || match.hash !== doc.hash || !replace ||
+            ![...match.text.split(/\r?\n[ \t]*\r?\n/u), ...match.text.split(/\r?\n/u)]
               .some(fragment => fragment.trim() === replace)) {
-          throw new Error("更正或撤销需要先查到仍有效的全局记忆原文。");
+          throw new Error("更正或撤销需要先查到该范围内仍有效的记忆原文。");
         }
       }
       const markdown = input.action === "revoke" ? "" : input.text;
@@ -146,8 +160,8 @@ export async function createMintBotMemoryTool(memory: MemoryService, context: ()
       signal?.throwIfAborted();
       ctx.signal?.throwIfAborted();
       const changed = content !== doc.content;
-      if (changed) memory.saveDocument(content, doc.hash);
-      const result = input.action === "revoke" ? { revoked: changed } : { saved: true, changed, text: markdown };
+      if (changed) memory.saveDocument(content, doc.hash, scope);
+      const result = input.action === "revoke" ? { revoked: changed, scope } : { saved: true, changed, text: markdown, scope };
       return { content: [{ type: "text" as const, text: JSON.stringify(result) }],
         details: { ...readEvidence?.(true), memorySource: source } };
     },
