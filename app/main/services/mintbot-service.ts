@@ -37,6 +37,7 @@ import { dateBoundInstruction, latestTaskRuns, messageText, unquotedUserText, fi
 import type { AgentSession } from "./pi-sdk";
 import { botMemoryIntent, createMintBotMemoryTool, type MintBotMemoryContext } from "./mintbot-memory";
 import { createProjectMemoryReadTool } from "./mintbot-project-memory";
+import { bindWorkerMemory, workerMemoryParameter, workerMemoryScopes, workerMemoryTools } from "./memory/worker-read";
 import { createMintBotEnvironmentTool } from "./mintbot-environment";
 import { mintbot, mintbotResearchDelivery } from "./mintbot";
 import { attachmentCount, attachmentPrompt, imageExtensions, readMintBotAttachment, textExtensions } from "./mintbot-attachments";
@@ -444,8 +445,9 @@ function createBotRuntime(host:BotHost, store:Store, coordinator:SessionCoordina
     if (kind === "research" && !id && prior?.kind === "research" && (!prior.preparedRole || legacyWebRole(prior.preparedRole))) {
       return legacyResearchRole(!!(offline || prior.noWeb), !!(readOnly || prior.preparedRole?.readOnly));
     }
-    return prepareTemplate(callableTemplates("mintbot", kind === "research" ? "materials" : "project"), templateId,
+    const role = prepareTemplate(callableTemplates("mintbot", kind === "research" ? "materials" : "project"), templateId,
       { readOnly: readOnly || prior?.preparedRole?.readOnly, disableWeb: offline });
+    return prior?.preparedRole?.memory ? { ...role, memory: prior.preparedRole.memory } : role;
   }
 
   function compatibleRole(task: MintBotTaskRun, role: PreparedRole) {
@@ -457,6 +459,10 @@ function createBotRuntime(host:BotHost, store:Store, coordinator:SessionCoordina
   function startOwnedTask(task: MintBotTaskRun, handoff?: string) {
     const role = task.preparedRole ?? botRole(task.kind === "work" ? "work" : "research", undefined, task);
     if ((task.kind === "research") !== (role.profile === "web-research")) throw new Error("执行快照与任务类型不符。");
+    if (role.memory && (legacyWebRole(role) || task.researchScope === "public" ||
+        role.memory.scopes.includes("project") && (!task.workspace || role.memory.projectId !== task.projectId))) {
+      throw new Error("本次任务的记忆范围与执行目标不符。");
+    }
     task.preparedRole = role;
     assertBundledRole(role);
     const controller = new AbortController();
@@ -501,10 +507,6 @@ function createBotRuntime(host:BotHost, store:Store, coordinator:SessionCoordina
         }
         const webTools = role.disableWeb ? [] : await createWebTools({ cancellableWeb: true, publicSourcesOnly: task.kind === "research" });
         controller.signal.throwIfAborted();
-        const worker = task.kind === "work" ? await openProjectWorker({
-          store, projects, task, file: path.join(directory, "work-" + z.uuid().parse(task.agentId) + ".jsonl"),
-          inbox, ledger, tools: [report, ...webTools], control: controller,checkActive,
-        }) : undefined;
         const { names } = workerLoadout("mintbot", role);
         const researchTools = webTools.filter(tool => names.has(tool.name));
         const checkMaterials = (write: boolean) => {
@@ -518,6 +520,11 @@ function createBotRuntime(host:BotHost, store:Store, coordinator:SessionCoordina
           if (write && live.requiresReport === false) throw new Error("本次调查仅交付答复。");
           if (ledger.scope(task.runId).entries.some(e => e.kind === "scope" && e.version > inbox.requestVersion)) throw new Error("请先核对当前调查范围。");
         };
+        const memoryTools = await workerMemoryTools(store, role.memory, task.workspace, () => checkMaterials(false));
+        const worker = task.kind === "work" ? await openProjectWorker({
+          store, projects, task, file: path.join(directory, "work-" + z.uuid().parse(task.agentId) + ".jsonl"),
+          inbox, ledger, tools: [report, ...webTools, ...memoryTools], control: controller,checkActive,
+        }) : undefined;
         const local = !worker && !legacyWebRole(role) ? await materialTools({
           directory:task.workspace, check:checkMaterials,
           save: !names.has("save_report") ? undefined : (name,body) => {
@@ -535,7 +542,7 @@ function createBotRuntime(host:BotHost, store:Store, coordinator:SessionCoordina
         }
         if (worker) projectModes.set(task.runId, worker.mode);
         const session = worker?.session ?? await openAgent({systemPrompt:[role.prompt, mintbotResearchDelivery].join("\n\n"), file:researchFile(task.agentId ?? task.runId),
-          customTools:inbox.tools(researchTools.map(tool=>({...tool,execute:(...args:Parameters<typeof tool.execute>)=>{checkActive();return tool.execute(...args);}})), report,local),
+          customTools:inbox.tools(researchTools.map(tool=>({...tool,execute:(...args:Parameters<typeof tool.execute>)=>{checkActive();return tool.execute(...args);}})), report,[...local, ...memoryTools]),
           fork:task.parentRunId ? {parent:task.parentRunId,runId:task.runId} : undefined, inbox});
         try {
           controller.signal.throwIfAborted();
@@ -931,6 +938,7 @@ function createBotRuntime(host:BotHost, store:Store, coordinator:SessionCoordina
       }));
     }
     const dispatchSchema = z.object({
+      memoryScopes: workerMemoryScopes.optional(),
       role: z.string().min(1), reportPath:z.string().trim().min(1).optional(), project: z.string().trim().min(1).optional(), title: z.string().trim().min(1).max(120),
       instruction: z.string().trim().min(1).max(12000), contextScope: z.enum(["public","project"]).optional(),
       readOnly: z.boolean().optional(), disableWeb: z.boolean().optional(), reuseTaskId: z.uuid().optional(),
@@ -940,15 +948,18 @@ function createBotRuntime(host:BotHost, store:Store, coordinator:SessionCoordina
       replyOnAccept: z.string().trim().max(300).optional(), quietQuote: z.string().trim().min(1).max(2000).optional(),
     }).strict();
     type Dispatch = z.infer<typeof dispatchSchema>;
+    function dispatchMemory(role: PreparedRole, input: Dispatch, projectId?: string, prior?: MintBotTaskRun) {
+      return bindWorkerMemory(role, input.memoryScopes, session.sessionId, projectId, prior ? prior.preparedRole ?? null : undefined);
+    }
     async function dispatchWork(callId: string, input: Dispatch) {
       if (await namedSession()) throw new Error("本次点名了已有会话，请向指定会话发送。");
       if (input.quietQuote && !authorizedResearchControl(text, "mute", input.quietQuote)) throw new Error("找不到本项暂缓回报的用户要求。");
       const mustReuse = wantsExistingResearch(text);
       const freshWork = !mustReuse && (independentResearch(text) || input.newSessionReason === "independent");
       const prior = input.reuseTaskId && !freshWork ? latest(input.reuseTaskId) : undefined;
-      const role = botRole("work", input.role, prior, input.readOnly, input.disableWeb);
       const bound = await projectTarget(input.project,prior);
       const {project,cwd,directoryId,permissionMode,permissionSessionId} = bound;
+      const role = dispatchMemory(botRole("work", input.role, prior, input.readOnly, input.disableWeb), input, project.id, prior);
       if (input.reuseTaskId && !freshWork && (!prior || prior.kind !== "work" || !prior.workspace || prior.projectId !== project.id ||
           !sameWorkDirectory(prior.workspace, bound))) throw new Error("这次工作需要使用目标项目自己的执行会话。");
       const sameAuthority = (t: MintBotTaskRun) => t.workspace?.permissionMode === permissionMode && t.workspace.permissionSessionId === permissionSessionId;
@@ -962,7 +973,7 @@ function createBotRuntime(host:BotHost, store:Store, coordinator:SessionCoordina
       }
       const verificationTargets = planProjectVerification(text, input.verificationChecks);
       const expectedVerificationExit = verificationTargets ? undefined : projectExpectedExit(text);
-      const key = JSON.stringify(["work", project.id, input.reuseTaskId, role.template?.id, role.readOnly, role.disableWeb, input.instruction, verificationTargets, expectedVerificationExit]);
+      const key = JSON.stringify(["work", project.id, input.reuseTaskId, role.template?.id, role.readOnly, role.disableWeb, input.instruction, verificationTargets, expectedVerificationExit, role.memory?.scopes ?? []]);
       const duplicate = dispatched.get(key);
       if (duplicate) return toolResult(taskLabel(duplicate));
       if (!prior && !freshWork && (!input.newSessionReason || mustReuse)) {
@@ -972,6 +983,7 @@ function createBotRuntime(host:BotHost, store:Store, coordinator:SessionCoordina
         if (mustReuse) throw new Error("找不到该项目可续用的执行会话。");
       }
       if (prior && ["queued", "recorded", "running", "stopping"].includes(prior.state)) {
+        if (JSON.stringify(prior.preparedRole?.memory?.scopes ?? []) !== JSON.stringify(role.memory?.scopes ?? [])) throw new Error("原执行仍在进行，新记忆范围请在下一次执行时指定。");
         if (!reuseJournal) throw new Error("原执行的角色或能力不同，请按最新要求独立派单。");
         return toolResult({ ...taskLabel(prior), status: "still_running", instruction: "请向当前版次追加用户的新要求。" });
       }
@@ -1032,11 +1044,12 @@ function createBotRuntime(host:BotHost, store:Store, coordinator:SessionCoordina
         if (!/\.(?:md|txt)$/iu.test(input.reportPath)) throw new Error("项目报告须为 Markdown 或文本文件。");
         checkedFile(workspace,input.reportPath,true);
       }
-      const scope = mixed ? "isolated" : sameProject || (!independentPublic && hasProjectMaterial) || workspace ? "project" : input.contextScope ?? "project";
-      const key = JSON.stringify(["research",projectId,instruction,scope,input.role,input.readOnly,input.disableWeb,input.reportPath,input.reuseTaskId,input.newSessionReason]);
+      const role = dispatchMemory(botRole("research",input.role,requested,input.readOnly || (workspace?.permissionMode ?? workMode(store,sourceSession)) === "readonly",input.disableWeb),
+        input, workspace ? projectId : undefined, requested);
+      const scope = mixed ? "isolated" : sameProject || (!independentPublic && hasProjectMaterial) || workspace || role.memory ? "project" : input.contextScope ?? "project";
+      const key = JSON.stringify(["research",projectId,instruction,scope,input.role,input.readOnly,input.disableWeb,input.reportPath,input.reuseTaskId,input.newSessionReason,role.memory?.scopes ?? []]);
       const previous = dispatched.get(key);
       if (previous) return toolResult(taskLabel(previous));
-      const role = botRole("research",input.role,requested,input.readOnly || (workspace?.permissionMode ?? workMode(store,sourceSession)) === "readonly",input.disableWeb);
       const scoped = freshResearch || mixed ? [] : researchCandidates(ledger.all(),scope === "public" ? "public" : "project",projectId);
       const candidates = scoped.filter(task => compatibleRole(task, role) && (workspace ? !!task.workspace && sameWorkDirectory(workspace,task.workspace) && workspace.permissionMode === task.workspace.permissionMode && workspace.permissionSessionId === task.workspace.permissionSessionId : !task.workspace));
       const prior = candidates.find(r => r.id === input.reuseTaskId);
@@ -1061,6 +1074,7 @@ function createBotRuntime(host:BotHost, store:Store, coordinator:SessionCoordina
       description: "选择内置角色和交付目标。资料调查可选登记项目查本地材料；Builder 负责实施与运行，Evaluator 用于独立验收。相关工作传 reuseTaskId，新主题可传 different_topic。独立的公开查询或点名原项目的续做，如果本轮原话已足够，标题和说明直接选本轮原话，由宿主核对可用会话。需要引用旧资料时按资料所属范围派单。当前发言的最后一个动作才传 replyOnAccept；普通任务填自然接话，只要最终结果填空字符串；还有动作时省略此字段。quietQuote 只用于等用户询问才回报。",
       parameters: {type:"object", additionalProperties:false, properties:{
         role:{type:"string", enum:callableTemplates("mintbot").list().items.map(item => item.id)},
+        memoryScopes: workerMemoryParameter,
         project:{type:"string",description:"用户要读取本机资料或操作的登记项目。公开调查请省略。"}, reportPath:{type:"string",description:"仅资料角色，可选本轮用户点名的项目内报告相对路径"}, title:{type:"string"}, instruction:{type:"string"},
         contextScope:{type:"string",enum:["public","project"]}, readOnly:{type:"boolean"}, disableWeb:{type:"boolean"},
         verificationChecks:{type:"array",description:"项目有多项必做验证时逐项提供。command 对应同一项的实际命令。quote 引用用户本轮要求。预期非零退出码须有用户原话。",items:{

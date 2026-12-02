@@ -12,7 +12,7 @@ import { hashText } from "./codec";
 import { estimateMemoryTokens, memoryAllowance } from "./context";
 import { DOCUMENT_SEED, documentTransaction, readDocument } from "./document-store";
 import { forgetConsent, memoryEditConsent, projectConsent } from "./intent-clauses";
-import { editMemory, memoryDocumentFile, memoryExcerpt, memoryFile, readMemory, readMemoryHistory, validateMarkdown, type MemoryEdit } from "./markdown";
+import { editMemory, memoryDocumentFile, memoryFile, readMemory, readMemoryExcerpts, validateMarkdown, type MemoryEdit } from "./markdown";
 import { machineSnapshot, readDevelopLog, type MachineCache } from "./memory-source";
 import { migrateLegacyMemory, migrateLegacyProject } from "./migrate-markdown";
 import { collectEvidence } from "./project-evidence";
@@ -39,6 +39,10 @@ interface ServiceDeps {
 
 type Scope = "global" | "project";
 const CACHE_MS = 5 * 60_000;
+
+export function sessionCanReadMemory(store: Store, sessionId: string): boolean {
+  return parseMemorySettings(store.getSettings().memory).enabled && readCache(sessionId)?.memoryMode !== "off";
+}
 
 export class MemoryService {
   private readonly collector: MemoryCollector;
@@ -78,7 +82,7 @@ export class MemoryService {
   private mode(sessionId: string): MemoryMode { return readCache(sessionId)?.memoryMode ?? "record"; }
 
   canRead(sessionId: string): boolean {
-    return !this.closed && this.settings().enabled && this.mode(sessionId) !== "off";
+    return !this.closed && sessionCanReadMemory(this.store, sessionId);
   }
 
   canRecord(sessionId: string): boolean {
@@ -211,27 +215,13 @@ export class MemoryService {
     this.ensureDocuments();
     const home = this.store.getDataDir();
     if (project) this.ensureProjectDocuments(context.projectPath);
-    const documents = [
+    return readMemoryExcerpts([
       ...(scope === "bot" ? [{ title: "MintBot 专属记忆", file: memoryDocumentFile(home, "bot") }] : []),
       ...(scope !== "project" ? [{ title: "全局记忆", file: memoryFile(home) }] : []),
       ...(project ? [{ title: "当前项目记忆", file: memoryFile(home, project.id) }] : []),
       ...(history && scope !== "project" ? [{ title: "全局历史及经验", file: memoryFile(home, undefined, true), archive: true }] : []),
       ...(history && project ? [{ title: "当前项目历史及经验", file: memoryFile(home, project.id, true), archive: true }] : []),
-    ].flatMap(item => {
-      const text = "archive" in item ? readMemoryHistory(item.file) : readDocument(item.file);
-      const body = text?.replace(/^# MEMORY(\r?\n|$)/iu, "").trim();
-      if (!body) return [];
-      validateMarkdown(body);
-      return [{ ...item, body }];
-    });
-    const perDocument = Math.floor(limit / Math.max(documents.length, 1));
-    return documents.flatMap(({ title, body }) => {
-      const budget = Math.max(0, perDocument - title.length - 10);
-      const excerpt = automatic && body.length <= budget
-        ? body
-        : memoryExcerpt(body, budget, query) || (automatic ? memoryExcerpt(body, budget) : "");
-      return excerpt ? ["## " + title + "\n\n" + excerpt] : [];
-    }).join("\n\n");
+    ], limit, query, automatic);
   }
 
   readForAgent(context: MemorySessionContext, query = "", scope?: Scope, history = false): string {

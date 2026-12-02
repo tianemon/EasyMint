@@ -7,6 +7,7 @@
  */
 
 import { materialTools, reportLocation, writeTextFile } from "../agent-materials";
+import { workerMemoryTools } from "../memory/worker-read";
 import * as path from "node:path";
 import { randomUUID } from "node:crypto";
 import type { ThinkingLevel } from "@earendil-works/pi-agent-core";
@@ -219,6 +220,10 @@ async function runSingleSubagent(opts: SubagentOptions): Promise<SingleResult> {
   const subagentThinkingBase = subagentThinkingLevel(opts.parentThinkingLevel);
 
   const extraTools: ToolDefinition[] = materials && !readOnly && !role.disableWeb ? await createWebTools({ cancellableWeb: true, publicSourcesOnly: true }) : [];
+  extraTools.push(...await workerMemoryTools(opts.store, role.memory, opts.directory, () => {
+    opts.signal?.throwIfAborted();
+    checkDirectory();
+  }));
   if (materials) {
     const directory = opts.directory ?? bindProjectDirectory(resolvedPath);
     const project = opts.store.getProjects?.().find(row => path.resolve(resolveHome(row.path)) === path.resolve(opts.cwd));

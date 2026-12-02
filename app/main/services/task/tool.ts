@@ -5,11 +5,14 @@
  * 不依赖预定义模板。agent-templates.ts 中的模板（如 builder）是可选捷径。
  */
 
+import path from "node:path";
+import { resolveHome } from "../../utils/paths";
 import type { ToolDefinition } from "../pi-sdk";
 import { getDefineToolFn } from "../pi-sdk";
 import { Store } from "../store";
 import { bindProjectDirectory } from "../project-directory";
 import { callableTemplates, prepareTemplate } from "../agent-templates";
+import { bindWorkerMemory, workerMemoryParameter, workerMemoryScopes } from "../memory/worker-read";
 import { runSubagents } from "./executor";
 import { createDelegation, resolveParentSessionId, getRunningSummary, setTaskStatus } from "./registry";
 import { writeTaskStatus } from "./task-file";
@@ -112,6 +115,7 @@ export async function createTaskTool(ctx: TaskToolContext): Promise<ToolDefiniti
     parameters: {
       type: "object" as const,
       properties: {
+        memoryScopes: workerMemoryParameter,
         agent: {
           type: "string" as const,
           description: "可选的内置角色 ID，省略时使用通用执行者。",
@@ -140,6 +144,7 @@ export async function createTaskTool(ctx: TaskToolContext): Promise<ToolDefiniti
               description: { type: "string" as const },
               prompt: { type: "string" as const },
               agent: { type: "string" as const },
+              memoryScopes: workerMemoryParameter,
               taskId: { type: "string" as const, description: "关联的 task.json 任务 id(完成/中止自动回写状态)" },
               outputSchema: { type: "object" as const },
             },
@@ -169,9 +174,11 @@ export async function createTaskTool(ctx: TaskToolContext): Promise<ToolDefiniti
       // agent 模板名(task 工具参数)
       const agentName = params.agent as string | undefined;
       const tasks: TaskItem[] = [];
+      const memoryScopes = workerMemoryScopes.optional().parse(params.memoryScopes);
+      const batch = Array.isArray(params.tasks) ? params.tasks as Array<Record<string, unknown>> : [];
 
-      if (Array.isArray(params.tasks) && params.tasks.length > 0) {
-        for (const t of params.tasks as Array<Record<string, unknown>>) {
+      if (batch.length > 0) {
+        for (const t of batch) {
           const taskAgent = (t.agent as string) || agentName;
           const prompt = buildPrompt(
             (t.description as string) || "",
@@ -205,10 +212,16 @@ export async function createTaskTool(ctx: TaskToolContext): Promise<ToolDefiniti
         });
       }
 
-      for (const task of tasks) {
+      const cwd = path.resolve(resolveHome(ctx.cwd));
+      const registered = ctx.store.getProjects?.().filter(p => path.resolve(resolveHome(p.path)) === cwd) ?? [];
+      const projectId = registered.length === 1 ? registered[0].id : undefined;
+      for (const [index, task] of tasks.entries()) {
         try {
           if (task.taskId) task.directory = bindProjectDirectory(ctx.cwd);
-          task.preparedRole = prepareTemplate(catalog, task.agent, { readOnly, disableWeb: params.disableWeb === true });
+          const role = prepareTemplate(catalog, task.agent, { readOnly, disableWeb: params.disableWeb === true });
+          const override = batch[index]?.memoryScopes;
+          task.preparedRole = bindWorkerMemory(role, override === undefined ? memoryScopes : workerMemoryScopes.parse(override),
+            resolveParentSessionId(ctx.parentSessionId), projectId);
           if (!task.directory) task.directory = bindProjectDirectory(ctx.cwd);
         } catch (error) {
           task.templateError = error instanceof Error ? error.message : String(error);

@@ -4,7 +4,7 @@ import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { afterEach, expect, it, vi } from "vitest";
 import { ModelRuntime } from "@earendil-works/pi-coding-agent";
-import { getCurrentTools } from "@earendil-works/pi-ai";
+import { getCurrentTools, type Context } from "@earendil-works/pi-ai";
 import { fauxAssistantMessage, fauxProvider, fauxToolCall } from "@earendil-works/pi-ai/providers/faux";
 import { AgentService } from "../agent-service";
 import { getActiveModel, getModelRuntime } from "../pi-init";
@@ -17,6 +17,9 @@ import { createProjectMemoryReadTool } from "../mintbot-project-memory";
 import { getDefineToolFn } from "../pi-sdk";
 import { readProjectSession } from "../project-session-read";
 import { ProjectService } from "../project-service";
+import { createTaskTool } from "../task/tool";
+import { getDelegation } from "../task/registry";
+import { ensureSessionManagerClass } from "../pi-session-dir";
 
 vi.mock("electron", () => ({
   app: { isPackaged: false, getPath: () => os.tmpdir() },
@@ -73,6 +76,46 @@ async function setup(background: boolean) {
   };
   return { root, cwd, faux, store, startHost, send };
 }
+
+it("gives each delegated Pi task only its selected memory on demand", async () => {
+  const f = await setup(false);
+  await ensureSessionManagerClass();
+  writeDocument(memoryFile(f.root), "- SHARED_MEMORY_SENTINEL");
+  writeDocument(memoryFile(f.root, "fixture-project"), "- TARGET_MEMORY_SENTINEL");
+  writeDocument(memoryFile(f.root, "other-project"), "- OTHER_MEMORY_SENTINEL");
+  const received: Array<{ names: string[]; body: string }> = [];
+  const step = (read = false) => (ctx: Context) => {
+    received.push({ names: getCurrentTools(ctx.messages).map(t => t.name), body: JSON.stringify(ctx.messages) });
+    return read ? fauxAssistantMessage(fauxToolCall("memory", { action: "read" }), { stopReason: "toolUse" }) : fauxAssistantMessage("已核对");
+  };
+  const tool = await createTaskTool({ cwd:f.cwd, agentDir:path.join(f.root, "agent"), store:f.store,
+    parentSessionId:"fixture-parent", canUseTool:async()=>({behavior:"allow"}) });
+  const run = async (args: Record<string, unknown>) => {
+    const ack = await tool.execute("dispatch", {readOnly:true,concurrency:1,...args}, undefined, undefined, {} as never);
+    const record = getDelegation((ack.details as {delegationId:string}).delegationId)!;
+    const result = await record.completion;
+    expect(result.results.map(item => item.error)).toEqual(record.tasks.map(() => undefined));
+    return record;
+  };
+  f.faux.setResponses([step(true),step(),step(true),step(),step()]);
+  const batch = await run({ memoryScopes:["global"], tasks:[
+    {agent:"builder",description:"检查本次目标",memoryScopes:["project"]},
+    {agent:"evaluator",description:"查看共用约定"},
+    {agent:"evaluator",description:"独立检查",memoryScopes:[]},
+  ]});
+  expect(batch.tasks.map(t => t.preparedRole?.memory?.scopes ?? [])).toEqual([["project"],["global"],[]]);
+  expect(received).toHaveLength(5);
+  for (const index of [0,2,4]) expect(received[index].body).not.toMatch(/MEMORY_SENTINEL/u);
+  expect(received[1].body).toContain("TARGET_MEMORY_SENTINEL");
+  expect(received[1].body).not.toMatch(/SHARED_MEMORY_SENTINEL|OTHER_MEMORY_SENTINEL/u);
+  expect(received[3].body).toContain("SHARED_MEMORY_SENTINEL");
+  expect(received[3].body).not.toMatch(/TARGET_MEMORY_SENTINEL|OTHER_MEMORY_SENTINEL/u);
+  expect(received[4].names).not.toContain("memory");
+  f.faux.setResponses([step()]);
+  const single = await run({agent:"builder",description:"使用角色默认范围"});
+  expect(single.tasks[0].preparedRole?.memory).toMatchObject({scopes:["project"],projectId:"fixture-project"});
+  expect(received[5].names).toContain("memory");
+}, 25_000);
 
 it("saves an explicit remember request through the real chat tool while background is off and recalls it in a new chat", async () => {
   const f = await setup(false);

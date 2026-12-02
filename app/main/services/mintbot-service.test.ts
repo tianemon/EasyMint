@@ -9,6 +9,8 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import type { SessionTurnAttachment } from "./agent-service";
 import type { ToolDefinition } from "./pi-sdk";
 import { MintBotInputs } from "./mintbot-inputs";
+import { memoryFile } from "./memory/markdown";
+import { writeDocument } from "./memory/document-store";
 type Register = typeof import("./mintbot-service").registerMintBot;
 
 const fixture = {
@@ -113,7 +115,8 @@ async function startHost() {
   const requireSession = async () => ({
     project: { id: "project-a", path: "/project-a", name: "Project A" }, session: { title: "Test chat" },
   });
-  registerMintBot({ getSettings: () => ({ chatThinkingLevel: fixture.globalThinking }), getProjects: () => [] } as unknown as Parameters<Register>[0], { requireSession, getOpenProject: () => project, listProjectSessions: async () => [] } as unknown as Parameters<Register>[1],
+  registerMintBot({ getSettings: () => ({ chatThinkingLevel: fixture.globalThinking }), getDataDir: () => fixture.directory,
+    getProjects: () => [project,...fixture.extraProjects] } as unknown as Parameters<Register>[0], { requireSession, getOpenProject: () => project, listProjectSessions: async () => [] } as unknown as Parameters<Register>[1],
     { list: () => [{...project,exists:true},...fixture.extraProjects], get: (id:string) => fixture.extraProjects.find(p=>p.id===id) ?? ({...project,exists:true}) } as unknown as Parameters<Register>[2],
     { sendMessage, getBusyState: busy, getChatStatus: () => "idle", findActiveChat: () => ({ session: { sessionId: "another-sdk-session" } }) } as unknown as Parameters<Register>[3], "http://test", "/preload");
   await call("open", "old-tab", { id: 1, owner });
@@ -123,6 +126,44 @@ afterEach(() => {
   owner.removeAllListeners();
   owner.webContents.removeAllListeners();
   rmSync(fixture.directory, { recursive: true, force: true });
+});
+
+it("binds a research worker's memory to the named project and retains that grant on continuation", async () => {
+  const target = path.join(fixture.directory, "blue-project");
+  mkdirSync(target);
+  fixture.extraProjects.push({id:"blue",name:"蓝杉",path:target,exists:true});
+  writeDocument(memoryFile(fixture.directory,"blue"), "- 蓝杉的验收约定");
+  writeDocument(memoryFile(fixture.directory,"project-a"), "- 来源窗口私有约定");
+  writeDocument(memoryFile(fixture.directory), "- 全局共用约定");
+  const reads: string[] = [];
+  fixture.create.mockImplementation(async ({customTools}:{customTools:ToolDefinition[]}) => {
+    const tools = new Map(customTools.map(tool => [tool.name, tool]));
+    const messages: unknown[] = [];
+    return { session: {sessionId: "bot-memory-parent", messages, prompt: async () => {
+      const dispatch = tools.get("dispatch_agent");
+      if (dispatch) {
+        const args = {role:"builtin:web-research",project:"blue",title:"蓝杉项目验收",instruction:"查询蓝杉项目验收约定",
+          contextScope:"project",memoryScopes:["project"]};
+        await dispatch.execute("order",args,undefined,undefined,{} as never);
+      } else {
+        const result = await tools.get("memory")!.execute("read",{action:"read"},undefined,undefined,{} as never);
+        reads.push(JSON.stringify(result.content));
+      }
+      messages.push({role:"assistant",stopReason:"stop",content:"核对完成。"});
+    } } };
+  });
+  await call("send",{text:"在蓝杉项目里核对本机资料，帮我查验收约定。"});
+  const runs = () => JSON.parse(readFileSync(taskFile(),"utf8"));
+  await vi.waitFor(() => expect(runs()[0]?.state).toBe("result"));
+  const first = runs()[0];
+  expect(first.preparedRole.memory).toEqual({scopes:["project"],parentSessionId:"bot-memory-parent",projectId:"blue"});
+  await call("task-input",{taskId:first.id,runId:first.runId,version:1,text:"继续确认同一约定",action:"continue",requestId:randomUUID()});
+  await vi.waitFor(() => expect(reads).toHaveLength(2));
+  for (const body of reads) {
+    expect(body).toContain("蓝杉的验收约定");
+    expect(body).not.toMatch(/来源窗口私有约定|全局共用约定/u);
+  }
+  expect(runs().find((item: {runId:string}) => item.runId !== first.runId).preparedRole.memory).toEqual(first.preparedRole.memory);
 });
 
 it("isolates background research and delivers explicitly addressed project work", async () => {

@@ -156,3 +156,23 @@ export function memoryExcerpt(document: string, budget: number, query = ""): str
   }
   return selected.sort((a, b) => a.index - b.index).map(passage => passage.text).join("\n\n");
 }
+
+/** Share one context budget across the permitted Markdown documents. Reads never run a migration. */
+export function readMemoryExcerpts(sources: {title: string; file: string; archive?: boolean}[],
+    limit: number, query: string, automatic = false): string {
+  const documents = sources.flatMap(item => {
+    const text = item.archive ? readMemoryHistory(item.file) : readDocument(item.file);
+    const body = text?.replace(/^# MEMORY(\r?\n|$)/iu, "").trim();
+    if (!body) return [];
+    validateMarkdown(body);
+    return [{ ...item, body }];
+  });
+  const perDocument = Math.floor(limit / Math.max(documents.length, 1));
+  return documents.flatMap(({ title, body }) => {
+    const budget = Math.max(0, perDocument - title.length - 10);
+    const excerpt = automatic && body.length <= budget
+      ? body
+      : memoryExcerpt(body, budget, query) || (automatic ? memoryExcerpt(body, budget) : "");
+    return excerpt ? ["## " + title + "\n\n" + excerpt] : [];
+  }).join("\n\n");
+}

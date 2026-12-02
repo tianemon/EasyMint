@@ -8,7 +8,8 @@ import { permissionService, readonlyDenyReason, type CanUseToolOptions, type Per
 
 const projectTools = ["read", "ls", "grep", "find", "write", "edit", "bash", "powershell", "stop_shell"];
 const webTools = ["web_search", "web_fetch"];
-const knowledgeTools = ["memory", "experience"];
+// Old stored role revisions include these names. Memory is now admitted per execution.
+const legacyKnowledgeNames = ["memory", "experience"];
 const designTool = "set_project_design";
 const profiles = {
   "web-research": { family: "materials", tools: [...webTools,"read_material","save_report","project_session_read"], extensions: false },
@@ -18,7 +19,7 @@ const profiles = {
 
 export function profileRevision(profile: TemplateProfile) {
   if (!Object.hasOwn(profiles, profile)) throw new Error("未知的角色能力组合。");
-  return createHash("sha256").update(JSON.stringify([2, profile, profiles[profile], webTools, knowledgeTools, designTool])).digest("hex");
+  return createHash("sha256").update(JSON.stringify([2, profile, profiles[profile], webTools, legacyKnowledgeNames, designTool])).digest("hex");
 }
 
 export function profileFamily(profile: TemplateProfile) { return profiles[profile].family; }
@@ -31,10 +32,8 @@ export function workerLoadout(caller: TemplateCaller, role: PreparedRole, permis
   const profile = effectiveProfile(role, permissionMode);
   const descriptor = profiles[profile];
   const names = new Set<string>(descriptor.tools);
-  if (caller === "em" && profile !== "web-research") {
-    for (const name of knowledgeTools) names.add(name);
-    if (profile === "project-work") names.add(designTool);
-  }
+  if (role.memory?.scopes.length) names.add("memory");
+  if (caller === "em" && profile === "project-work") names.add(designTool);
   if (caller === "mintbot" && profile === "project-work") for (const name of webTools) names.add(name);
   if (role.disableWeb || role.readOnly || permissionMode === "readonly") for (const name of webTools) names.delete(name);
   if (role.readOnly || permissionMode === "readonly") names.delete("save_report");
@@ -42,6 +41,7 @@ export function workerLoadout(caller: TemplateCaller, role: PreparedRole, permis
     profile, names, external: caller === "em" && descriptor.extensions, materials: descriptor.family === "materials",
     allows(name: string, input: Record<string, unknown>) {
       if (!names.has(name)) return false;
+      if (name === "memory") return input.action === "read" && (input.scope === undefined || role.memory?.scopes.some(scope => scope === input.scope) === true);
       return profile !== "project-read" || !readonlyDenyReason(name, input);
     },
   };
@@ -68,7 +68,7 @@ export function bindWorkerToolset(host: {
         if (directory && !sameProjectDirectory(directory, bindProjectDirectory(host.cwd))) return false;
         context.signal.throwIfAborted();
         const live = workerLoadout(host.caller, host.role, host.getMode());
-        return external ? initial.external && live.external && !["yield", "report_to_parent", "task", "create_agent_template"].includes(name)
+        return external ? initial.external && live.external && !["yield", "report_to_parent", "task", "create_agent_template", "memory"].includes(name)
           : name === returnTool || initial.allows(name, input) && live.allows(name, input);
       };
       const denied = { behavior: "deny" as const, message: "该工具不在本次角色的工作范围内。" };
