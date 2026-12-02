@@ -3,7 +3,7 @@ import path from "node:path";
 import { z } from "zod";
 import { DEFAULT_MINTBOT_STYLE, MINTBOT_STYLES } from "../../shared/mintbot";
 import type { MintBotProfile, MintBotRoleSettings, MintBotRoleSnapshot } from "../../shared/mintbot";
-import { defaultMintBotRole, mintbot, mintBotReplyPrompt } from "./mintbot";
+import { mintbot, mintBotReplyPrompt } from "./mintbot";
 import { atomicWrite, lockConfigDirectory, readText } from "./native-config-storage";
 
 type Stored = Partial<MintBotProfile> & { role?: Partial<MintBotRoleSettings> };
@@ -12,13 +12,15 @@ const roleSchema = z.object({ personality: z.string(), rules: z.string() }).stri
 const roleChange = z.object({ role: roleSchema.nullable(), revision: z.string().regex(/^[0-9a-f]{64}$/u) }).strict();
 
 function appearance(stored: Stored): MintBotProfile {
-  const { name, model, chatThinking } = { ...mintbot.defaults, ...stored };
+  const { model, chatThinking } = { ...mintbot.defaults, ...stored };
+  const name = typeof stored.name === "string" ? stored.name.trim() : "";
   const style = styleSchema.safeParse(stored.style).data ?? DEFAULT_MINTBOT_STYLE;
-  return { name, style, model, chatThinking };
+  return { name: name || mintbot.defaults.name, style, model, chatThinking };
 }
 
 function resolvedRole(stored: Stored): MintBotRoleSettings {
-  return { ...defaultMintBotRole, ...roleSchema.partial().parse(stored.role ?? {}) };
+  const { personality = "", rules = "" } = roleSchema.partial().parse(stored.role ?? {});
+  return { personality, rules };
 }
 
 function snapshot(stored: Stored): MintBotRoleSnapshot {
@@ -48,10 +50,8 @@ export function mintBotProfileStore(base: string) {
       const stored = change(current => {
         if (snapshot(current).revision !== revision) throw new Error("提示词配置已更新，请重新加载后保存");
         const overrides: Partial<MintBotRoleSettings> = {};
-        if (role) {
-          if (role.personality !== defaultMintBotRole.personality) overrides.personality = role.personality;
-          if (role.rules !== defaultMintBotRole.rules) overrides.rules = role.rules;
-        }
+        if (role?.personality.trim()) overrides.personality = role.personality;
+        if (role?.rules.trim()) overrides.rules = role.rules;
         return { ...current, role: Object.keys(overrides).length ? overrides : undefined };
       });
       return snapshot(stored);

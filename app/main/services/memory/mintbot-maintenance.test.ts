@@ -224,8 +224,11 @@ it("saves an explicitly shared request to global memory and labels both search s
   expect(f.memory.readDocument("bot").content).not.toContain("回答时给出来源");
   const result = await execute("read", { action: "search" });
   const output = JSON.stringify(result.content);
-  expect(output).toContain("MiBo 专属记忆 (scope=bot)");
+  expect(output).toContain("助手专属记忆 (scope=bot)");
   expect(output).toContain("全局记忆 (scope=global)");
+  const reference = await f.memory.reference(f.context(), "", "bot");
+  expect(reference).toContain("助手专属记忆");
+  expect(reference).not.toMatch(/MintBot|MiBo/u);
 });
 
 it("collects into Bot Markdown, consults shared memory and yields to foreground chat", async () => {

@@ -256,11 +256,11 @@ it("recovers a completed legacy journal before marking missing executions interr
   expect(fixture.create).not.toHaveBeenCalled();
 });
 
-it("waits for SDK retries and skips compression notices without consuming the next user turn", async () => {
+it.each(["助手任务", "MintBot"])("reconciles %s receipts across retries without consuming the next user turn", async sender => {
   const id = randomUUID();
   writeFileSync(taskFile(), JSON.stringify([{ id, projectId: "project-a", sessionId: "old-tab", instruction: "Check", state: "submitted" }]));
   const history = [
-    { type: "user", message: { content: `[MintBot · ${id}]\nCheck` } },
+    { type: "user", message: { content: `[${sender} · ${id}]\nCheck` } },
     { type: "assistant", message: { stopReason: "error", errorMessage: "retryable" } },
     { type: "user", message: { customType: "system_message", details: { kind: "summary" }, content: "Compressed" } },
   ];

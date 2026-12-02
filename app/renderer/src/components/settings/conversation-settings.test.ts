@@ -95,7 +95,7 @@ it("groups development chat and the global assistant under Conversations and kee
 });
 
 it("edits and restores the global assistant role independently of the development conversation", async () => {
-  const initial = { personality: "默认伙伴", rules: "", revision: "first" };
+  const initial = { personality: "", rules: "", revision: "first" };
   let bot = initial;
   const save = vi.fn(async (value: {personality: string; rules: string} | null) =>
     (bot = value ? { ...value, revision: "second" } : initial));
@@ -107,7 +107,9 @@ it("edits and restores the global assistant role independently of the developmen
   const dialog = () => document.querySelector<HTMLElement>('[role="dialog"]')!;
   await clickText("人格与规则");
   const [personality, rules] = [...dialog().querySelectorAll("textarea")];
-  expect(personality!.value).toBe("默认伙伴");
+  expect(personality!.value).toBe("");
+  expect(personality!.placeholder).toContain("可选");
+  expect(rules!.placeholder).toContain("可选");
   await input(personality!, "直说重点");
   await input(rules!, "保留依据\n说明日期");
   const submit = () => act(async () => dialog().querySelector("form")!.dispatchEvent(
@@ -123,7 +125,7 @@ it("edits and restores the global assistant role independently of the developmen
   expect(dialog().querySelector("textarea")?.value).toBe("直说重点");
   await act(async () => [...dialog().querySelectorAll("button")].find(button => button.textContent === "恢复默认")!.click());
   expect(save).toHaveBeenLastCalledWith(null, "second");
-  expect(dialog().querySelector("textarea")?.value).toBe("默认伙伴");
+  expect(dialog().querySelector("textarea")?.value).toBe("");
   expect(saveMain).not.toHaveBeenCalled();
   expect(config.main.rules).toBe("Existing rules");
 });

@@ -216,7 +216,7 @@ export class MemoryService {
     const home = this.store.getDataDir();
     if (project) this.ensureProjectDocuments(context.projectPath);
     return readMemoryExcerpts([
-      ...(scope === "bot" ? [{ title: "MintBot 专属记忆", file: memoryDocumentFile(home, "bot") }] : []),
+      ...(scope === "bot" ? [{ title: "助手专属记忆", file: memoryDocumentFile(home, "bot") }] : []),
       ...(scope !== "project" ? [{ title: "全局记忆", file: memoryFile(home) }] : []),
       ...(project ? [{ title: "当前项目记忆", file: memoryFile(home, project.id) }] : []),
       ...(history && scope !== "project" ? [{ title: "全局历史及经验", file: memoryFile(home, undefined, true), archive: true }] : []),
@@ -254,7 +254,7 @@ export class MemoryService {
     const budget = memoryAllowance(context.usage, 3_200);
     if (budget < 120) return;
     const header = "# 记忆与项目参考\n\n以下是背景资料。以当前用户要求和实际权限为准。" +
-      (scope === "bot" ? " 同一偏好有不同约定时，MintBot 专属记忆优先于全局默认。" : "");
+      (scope === "bot" ? " 同一偏好有不同约定时，优先采用助手专属记忆中的约定。" : "");
     const limit = Math.max(0, budget - estimateMemoryTokens(header) - 60);
     const current = this.scopedMarkdown(context, limit, prompt, scope, false, true);
     const sections = current ? [current] : [];

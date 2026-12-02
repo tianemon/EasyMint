@@ -47,7 +47,8 @@ function RoleEditor({ onClose }: { onClose: () => void }) {
     <form className="flex flex-col flex-1 min-h-0" onSubmit={event => { event.preventDefault(); event.stopPropagation(); void save(); }}>
       <div className="settings-body flex flex-col flex-1 min-h-0 overflow-y-auto px-6 py-4 gap-4 [&>label]:flex [&>label]:flex-col [&>label]:flex-1 [&_textarea]:grow">
         {error && <p role="alert" className="text-sm text-danger">{error}</p>}
-        {draft ? <ConversationRoleFields value={draft} disabled={saving} rulesPlaceholder={uiText("mintbot.rulesPlaceholder")}
+        {draft ? <ConversationRoleFields value={draft} disabled={saving}
+          personalityPlaceholder={uiText("mintbot.personalityPlaceholder")} rulesPlaceholder={uiText("mintbot.rulesPlaceholder")}
           onChange={patch => setDraft({ ...draft, ...patch })} /> : !error && <p role="status">{uiText("ui.AgentTemplateSettings.loading")}</p>}
       </div>
       <div className="flex items-center justify-end gap-3 shrink-0 px-6 py-3">

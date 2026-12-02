@@ -73,7 +73,7 @@ function localDay(date = new Date()): string {
   return `${part("year")}-${part("month")}-${part("day")}`;
 }
 
-const taskMessage = (task: MintBotTaskRun) => `[MintBot · ${task.id}]\n${task.instruction}`;
+const taskMessage = (task: MintBotTaskRun) => `[助手任务 · ${task.id}]\n${task.instruction}`;
 
 export function registerMintBot(
   store: Store,
@@ -244,8 +244,10 @@ function createBotRuntime(host:BotHost, store:Store, coordinator:SessionCoordina
         return { ...task, state: "uncertain", error: "暂时无法在原项目核对目标会话。" };
       }
       const history = await getSessionMessages(task.sessionId, project.path);
+      // The receipt identifies the task across nickname changes and older session histories.
+      const receipts = [taskMessage(task), `[MintBot · ${task.id}]\n${task.instruction}`];
       const index = history.findIndex(entry => entry.type === "user"
-        && messageText((entry.message as { content?: unknown }).content) === taskMessage(task));
+        && receipts.includes(messageText((entry.message as { content?: unknown }).content)));
       const busy = agents.getBusyState(task.sessionId).busy;
       if (index < 0) {
         if (sendingSessions.has(task.runId) || busy) return task;
@@ -799,7 +801,7 @@ function createBotRuntime(host:BotHost, store:Store, coordinator:SessionCoordina
         },
       }),
       defineTool({
-        name: "read_mintbot_tasks", label: "查看 MintBot 的派单",
+        name: "read_mintbot_tasks", label: "查看本对话安排的任务",
         description: "用户询问进度和已有结论时按需读取。最近交付索引仅供定位。可传 noticeId 读取主对话实际展示的完整回报，或按任务 ID 查阅已派任务及对应结果。省略 ID 时按 offset 分页列出派单；按 ID 读取时 resultOffset 为结果正文字符位置。",
         parameters: { type: "object", properties: { noticeId: { type: "string" }, taskId: { type: "string" }, offset: { type: "integer", minimum: 0 }, resultOffset: { type: "integer", minimum: 0 } } },
         async execute(_id: string, input: { noticeId?: string; taskId?: string; offset?: number; resultOffset?: number }) {
@@ -1257,7 +1259,7 @@ function createBotRuntime(host:BotHost, store:Store, coordinator:SessionCoordina
       retainedMaterial = materialSources.size > 0;
       for (const project of materialSources) rememberMaterialSource(project ?? undefined,true);
       const payload = attachmentPrompt(text, files);
-      if (payload.images.length && !session.model?.input.includes("image")) throw new Error("当前 MintBot 模型不支持图片，请在设置中更换模型。");
+      if (payload.images.length && !session.model?.input.includes("image")) throw new Error("当前助手模型不支持图片，请在设置中更换模型。");
       if(session.model?.contextWindow && session.sessionManager.buildSessionProjection) {
         const estimate=await getPiTokenEstimator();
         const cost=Math.ceil(Buffer.byteLength(session.systemPrompt + JSON.stringify(customTools.map(t=>[t.name,t.description,t.parameters])))/3);
@@ -1274,7 +1276,7 @@ function createBotRuntime(host:BotHost, store:Store, coordinator:SessionCoordina
         // Persist the model's own acceptance sentence through Pi after tool settlement.
         // It is conversation history and must never become an instruction to the child.
         if (directReply.text) await session.sendCustomMessage({ customType: "mintbot-ack", display: false,
-          content: "此前 MintBot 已对用户回复（历史资料）：" + JSON.stringify(directReply.text),
+          content: "你此前已发给用户的回复（历史资料）：" + JSON.stringify(directReply.text),
           details: { requestId, text: directReply.text } }, { triggerTurn: false });
         session.sessionManager.appendCustomEntry("mintbot-input-end", requestId);
       }

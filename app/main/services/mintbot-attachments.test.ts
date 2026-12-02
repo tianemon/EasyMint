@@ -17,7 +17,11 @@ it("adds selected text to the model request while chat history shows only its na
     const userText = "请解释这段文字\n\n[MintBot attachments v1 placeholder]";
     const prompt = attachmentPrompt(userText, [selected]);
     expect(prompt.text).toContain("Attachment body");
+    const envelope = prompt.text.slice(userText.length);
+    expect(envelope).toMatch(/^\n\n\[attachments v1 /u);
     expect(attachmentHistory(prompt.text)).toEqual({ text: userText, attachments: "notes.md" });
+    const legacy = envelope.replace("[attachments v1 ", "[MintBot attachments v1 ");
+    expect(attachmentHistory(userText + legacy)).toEqual({ text: userText, attachments: "notes.md" });
     expect(attachmentHistory(userText)).toEqual({ text: userText });
     await writeFile(file, Buffer.alloc(16 * 1024 + 1));
     await expect(readMintBotAttachment(file)).rejects.toThrow("16 KB");

@@ -97,7 +97,7 @@ export async function createMintBotMemoryTools(memory: MemoryService, context: (
   }
   const reader = define({
     name: "memory", label: "查询本机记忆",
-    description: "按主题查 MiBo 专属记忆和全局记忆。read_history 查全局档案，聊天原话用对话历史工具。",
+    description: "按主题查助手专属记忆和全局记忆。read_history 查全局档案，聊天原话用对话历史工具。",
     parameters: { type: "object", properties: {
       action: { type: "string", enum: readActions },
       scope: { type: "string", enum: ["bot", "global"], description: "省略时检索两个范围。" },
@@ -109,7 +109,7 @@ export async function createMintBotMemoryTools(memory: MemoryService, context: (
         query: z.string().trim().max(500).optional() }).strict().parse(raw);
       let text: string;
       if (input.action === "read_history") {
-        if (input.scope === "bot") throw new Error("请用 MiBo 对话历史工具回查原话。");
+        if (input.scope === "bot") throw new Error("请用本对话的历史工具回查原话。");
         text = memory.readForAgent(ctx, input.query, "global", true);
       } else {
         const budget = memoryAllowance(ctx.usage);
@@ -121,7 +121,7 @@ export async function createMintBotMemoryTools(memory: MemoryService, context: (
         text = docs.flatMap(doc => {
           const excerpt = memoryExcerpt(doc.content, excerptBudget, input.query);
           searched.set(doc.scope, { hash: doc.hash, text: excerpt });
-          const title = doc.scope === "bot" ? "MiBo 专属记忆" : "全局记忆";
+          const title = doc.scope === "bot" ? "助手专属记忆" : "全局记忆";
           return excerpt ? [`## ${title} (scope=${doc.scope})\n\n${excerpt}`] : [];
         }).join("\n\n");
       }
@@ -132,7 +132,7 @@ export async function createMintBotMemoryTools(memory: MemoryService, context: (
   if (readOnly) return [reader];
   const writer = define({
     name: "write_memory", label: "写入长期记忆",
-    description: "用户明确要求记住时直接保存，默认写 MiBo 专属记忆。用户明确要求所有会话共用时选 global。更正或撤销先用 memory 查出目标段落，再提供同一范围和 replace 原文。",
+    description: "用户明确要求记住时直接保存，默认写入助手专属记忆。用户明确要求所有会话共用时选 global。更正或撤销先用 memory 查出目标段落，再提供同一范围和 replace 原文。",
     parameters: { type: "object", properties: {
       action: { type: "string", enum: writeActions, description: "默认 save；update 更正，revoke 撤销。" },
       scope: { type: "string", enum: ["bot", "global"] },
