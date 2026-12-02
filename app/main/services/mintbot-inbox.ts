@@ -44,8 +44,8 @@ export class ResearchInbox {
         notes.push(marker + "\n本次执行的用户追加（按先后顺序）。范围变更自标注版本起生效。所附材料只供核对。\n"
           + JSON.stringify(scope.entries.map(({ version, text, kind, day, materials, answerTo, verificationTargets }) => ({ version, text: dateBoundInstruction(text, day), kind, materials, answerTo, verificationChecks:verificationTargets }))));
       }
-      const decisions = this.handoff.openDecisions(this.runId);
-      if (decisions.length) notes.push("本轮待处理的问题。核实答复已解除阻塞后，用 report_to_parent 的 resolved 确认对应 id。\n" + JSON.stringify(decisions));
+      const decisions = scope.decisions;
+      if (decisions?.length) notes.push("本轮待处理的问题。核实答复已解除阻塞后，用 report_to_parent 的 resolved 确认对应 id。\n" + JSON.stringify(decisions));
       const topic = this.returnTopic?.();
       if (topic) notes.push("主对话在这次查询后又有了新发言。回答时可自然接回原问题。原话题为 " + JSON.stringify(topic));
       if (!notes.length) return;

@@ -1,4 +1,4 @@
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, expect, it } from "vitest";
@@ -179,4 +179,26 @@ it("keeps ambiguous report bodies out of the projection and offers their project
 it("keeps the visible notice and cutoff on a queued SQLite input after reopening", () => {
   new MintBotInputs(directory).accept({id:"queued",text:"其中的第二条？",files:[],cutoff:7,replyToNotice:"older-notice"});
   expect(new MintBotInputs(directory).claimNext()).toMatchObject({id:"queued",cutoff:7,replyToNotice:"older-notice"});
+});
+
+it("keeps the ledger unchanged across requests with no new intake while retaining the first confirmed receipt", () => {
+  const t=record("quiet"), file=path.join(directory,"tasks.json");
+  const baseline=readFileSync(file);
+  const requests=(prefix:string) => {
+    for(let i=0;i<10;i++) {
+      const scope=open().scope(t.runId);
+      open().receipt(t.runId,prefix+i,scope,false);
+      open().receipt(t.runId,prefix+i,scope,true);
+    }
+  };
+  requests("empty");
+  expect(readFileSync(file).equals(baseline)).toBe(true);
+  open().append(t.id,1,"sample","补一条资料","note",false);
+  const scope=open().scope(t.runId);
+  open().receipt(t.runId,"first",scope,false);
+  open().receipt(t.runId,"first",scope,true);
+  const received=readFileSync(file);
+  expect(open().details(t.id)[0].inbox).toMatchObject([{status:"included"}]);
+  requests("seen");
+  expect(readFileSync(file).equals(received)).toBe(true);
 });

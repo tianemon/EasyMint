@@ -31,6 +31,10 @@ function carryDecisionState(previous: Row, answer?: MintBotTaskRun["decisionAnsw
   return {events:questions.map(({key,kind,text}) => ({key,kind,text,version:1})), entries};
 }
 
+function decisionDetails(row: Row) {
+  return pendingDecisions(row).map(event => ({key:event.key,text:event.text,state:decisionState(row,event)}));
+}
+
 function questionsForUser(row: Row) {
   return pendingDecisions(row).filter(event => decisionState(row,event) === "open");
 }
@@ -88,7 +92,7 @@ type Row = Omit<MintBotTaskRun, "inbox" | "reports"> & {
   continuationClaimed?: boolean;
   noWeb?: boolean;
 };
-export type RequestScope = { version: number; entries: Entry[]; web: boolean };
+export type RequestScope = { version: number; entries: Entry[]; web: boolean; decisions?: ReturnType<typeof decisionDetails> };
 export const ownedTask = (run?: Pick<MintBotTaskRun, "kind">) => run?.kind === "research" || run?.kind === "work";
 export const openRun = (state: MintBotTaskRun["state"]) => ["queued", "recorded", "submitted", "received", "running", "uncertain", "stopping"].includes(state);
 const decisionEligible = (state: MintBotTaskRun["state"]) => ["recorded", "submitted", "received", "running", "attention"].includes(state);
@@ -588,11 +592,14 @@ export class MintBotHandoff {
     if (!row) throw new Error("执行不存在。");
     const entries = row.entries ?? [];
     const currentScope = entries.filter(e => e.kind === "scope").at(-1);
-    return { version: version(row), entries: entries.filter(e => e.kind === "note" || e === currentScope),
+    const decisions = decisionDetails(row);
+    return { version: version(row), ...(decisions.length ? {decisions} : {}), entries: entries.filter(e => e.kind === "note" || e === currentScope),
       web: !row.noWeb && !entries.some(e => e.disableWeb) };
   }
 
   receipt(runId: string, requestId: string, scope: RequestScope, confirmed: boolean) {
+    // Pi can make several requests per turn. Only new intake or an answer awaiting confirmation needs a receipt.
+    if (!scope.entries.some(entry => entry.status !== "included" || scope.decisions?.some(question => question.key === entry.answerTo))) return;
     this.mutate(runId, row => {
       if (row.intakeClosed || !accepting(row.state)) return;
       const attempts = row.attempts ??= [];
@@ -611,7 +618,7 @@ export class MintBotHandoff {
 
   openDecisions(runId: string) {
     const row = this.rows().find(run => run.runId === runId);
-    return row ? pendingDecisions(row).map(event => ({key:event.key,text:event.text,state:decisionState(row,event)})) : [];
+    return row ? decisionDetails(row) : [];
   }
 
   resolveDecisions(runId: string, basis: number, ids: string[], request?: string) {
