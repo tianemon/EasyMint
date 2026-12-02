@@ -56,9 +56,9 @@ export function mintBotProfileStore(base: string) {
       });
       return snapshot(stored);
     },
-    replyPrompt(core: string) {
+    replyPrompt(turnInstructions?: string) {
       const current = read();
-      return mintBotReplyPrompt(core, appearance(current).name, resolvedRole(current));
+      return mintBotReplyPrompt(appearance(current).name, resolvedRole(current), turnInstructions);
     },
   };
 }

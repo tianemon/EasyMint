@@ -41,9 +41,9 @@ import { sourceWorkerSettings } from "./mintbot-model";
 import { mintBotProfileStore } from "./mintbot-profile";
 import { bindWorkerMemory, workerMemoryParameter, workerMemoryScopes, workerMemoryTools } from "./memory/worker-read";
 import { createMintBotEnvironmentTool } from "./mintbot-environment";
-import { mintbot, mintbotResearchDelivery } from "./mintbot";
+import { mintbotResearchDelivery } from "./mintbot";
 import { attachmentCount, attachmentPrompt, imageExtensions, readMintBotAttachment, textExtensions } from "./mintbot-attachments";
-import { fitBotContext, foregroundCompaction, mintBotBudgetSample, MintBotIdle } from "./mintbot-compaction";
+import { fitBotContext, foregroundCompaction, mintBotSummaryInstructions, mintBotBudgetSample, MintBotIdle } from "./mintbot-compaction";
 import type { ThinkingLevelValue } from "../../shared/thinking-levels";
 import { supportedThinkingLevelsOfSpec } from "./pi-init-static";
 import { getActiveModel, getModelRuntime } from "./pi-init";
@@ -342,7 +342,7 @@ function createBotRuntime(host:BotHost, store:Store, coordinator:SessionCoordina
 
   const idle = new MintBotIdle(
     canCompactNow,
-    signal => existsSync(sessionFile) ? openAgent({systemPrompt:mintbot.systemPrompt,file:sessionFile,customTools:[],foregroundPolicy:{signal,maintenance:true}}) : Promise.resolve(undefined),
+    signal => existsSync(sessionFile) ? openAgent({systemPrompt:mintBotSummaryInstructions,file:sessionFile,customTools:[],foregroundPolicy:{signal,maintenance:true}}) : Promise.resolve(undefined),
     disposePiSession, () => scheduleInputs(),
   );
 
@@ -1247,7 +1247,7 @@ function createBotRuntime(host:BotHost, store:Store, coordinator:SessionCoordina
     }
     const releaseMemory = memory?.holdForeground();
     try {
-      session = await openAgent({systemPrompt:profiles.replyPrompt(mintbot.systemPrompt) + "\n本轮来源窗口（数据） " + context, file:sessionFile, customTools,
+      session = await openAgent({systemPrompt:profiles.replyPrompt() + "\n本轮来源窗口（数据） " + context, file:sessionFile, customTools,
         memoryReference: readMemory, canUseMemory: () => !signal.aborted && (memory?.canRead(session.sessionId) ?? false),
         foregroundPolicy:{signal,cutoff}});
     } catch (error) {

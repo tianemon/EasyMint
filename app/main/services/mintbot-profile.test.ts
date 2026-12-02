@@ -1,9 +1,11 @@
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { afterEach, beforeEach, expect, it } from "vitest";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { mintbot } from "./mintbot";
 import { mintBotProfileStore } from "./mintbot-profile";
+
+vi.mock("electron", () => ({ app: { isPackaged: false } }));
 
 let directory: string;
 beforeEach(() => { directory = mkdtempSync(path.join(os.tmpdir(), "mibo-profile-")); });
@@ -37,10 +39,14 @@ it("merges appearance changes with independently edited role fields and restores
 
 it("reads the current nickname for each reply and adds only user-authored sections", () => {
   const chat = mintBotProfileStore(directory), settings = mintBotProfileStore(directory);
-  const prompt = () => chat.replyPrompt(mintbot.systemPrompt);
+  const prompt = () => chat.replyPrompt();
   const initial = prompt();
   expect(initial).toContain(JSON.stringify("MiBo"));
-  expect(initial).toContain("日常回答默认简短直接");
+  const policy = mintbot.systemPrompt;
+  expect([...policy.matchAll(/^## (\d+)\. /gm)].map(match => Number(match[1])))
+    .toEqual([1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12]);
+  expect(initial.split(policy)).toHaveLength(2);
+  expect(initial).toContain("日常问题默认简短直接");
   expect(initial).not.toMatch(/## 用户自定义人格|## 用户自定义规则|MintBot/u);
   const name = '阿米 "二号"';
   settings.updateProfile({ name });
@@ -54,7 +60,8 @@ it("reads the current nickname for each reply and adds only user-authored sectio
   settings.saveRole({ role: { personality: "  ", rules }, revision: settings.role().revision });
   expect(settings.role().personality).toBe("");
   expect(prompt()).toBe(renamed + "\n\n## 用户自定义规则\n" + rules);
-  expect(chat.replyPrompt("结合证据交付结果")).toContain(JSON.stringify(name));
+  const summary = chat.replyPrompt("结合证据交付结果");
+  expect(summary).toBe(renamed + "\n\n结合证据交付结果\n\n## 用户自定义规则\n" + rules);
   settings.saveRole({ role: null, revision: settings.role().revision });
   expect(prompt()).toBe(renamed);
 });
