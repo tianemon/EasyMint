@@ -68,6 +68,8 @@ export interface MintBotApi {
   view(historyLimit?: number): Promise<MintBotView>;
   models(): Promise<MintBotModel[]>;
   pickAttachments(kind: MintBotAttachmentKind): Promise<MintBotAttachment[]>;
+  addAttachments(files: MintBotUpload[]): Promise<MintBotAttachment[]>;
+  attachmentImage(id: string): Promise<string | undefined>;
   removeAttachment(id: string): Promise<void>;
   send(text: string, requestId?: string, source?: MintBotSource, attachmentIds?: string[],boundary?:MintBotBoundary & {replyToNotice?:string}): Promise<"accepted" | "recorded">;
   stopReply(turnId: string): Promise<void>;
@@ -158,5 +160,6 @@ export interface MintBotTaskRun extends MintBotTaskSummary {
   reports?: { text: string; kind: "finding" | "decision" | "incomplete" | "final" | "operation" | "command_exit"; version: number; decision?: { id: string; state: "open" | "answered" | "resolved" | "superseded" }; command?: MintBotCommandReceipt }[];
 }
 
-export interface MintBotAttachment { id: string; name: string; fingerprint: string }
+export interface MintBotAttachment { id: string; name: string; fingerprint: string; isImage?: true }
+export interface MintBotUpload { name: string; type: string; data: ArrayBuffer }
 export interface MintBotModel extends MintBotModelRef { providerLabel: string; label: string; thinking: ThinkingLevelValue[]; isDefault: boolean }

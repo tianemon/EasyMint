@@ -1,3 +1,4 @@
+import { ChatAttachmentChip } from "./ChatAttachmentChip";
 import { ChatInputCard, ChatSendButton, ChatTextarea } from "./ChatInputCard";
 import { uiText, useUiLocale } from "../lib/i18n";
 import { memo, useRef, useState, useCallback, useMemo, useEffect, useId } from "react";
@@ -243,41 +244,11 @@ interface AttachPreviewProps {
 }
 
 function AttachPreview_({ attaches, setAttaches, onPreview }: AttachPreviewProps): JSX.Element {
-  const removeAttach = useCallback((idx: number, e: React.MouseEvent) => {
-    e.stopPropagation(); // ✕ 在缩略图点击层之上,阻止冒泡误触查看原图
-    setAttaches((prev) => prev.filter((_, i) => i !== idx));
-  }, [setAttaches]);
-  return (
-    <div className="flex flex-wrap items-end gap-1.5">
-      {attaches.map((a, i) => a.kind === "image" && a.dataUrl ? (
-        // 图片附件:固定 64×64 容器,图片 object-contain 按最长边 64 居中显示(横图限宽/竖图限高,
-        // 纵横比保持),删除按钮贴容器右上角;点击缩略图(✕ 除外)查看原图
-        <div
-          key={i}
-          className={`group relative shrink-0 w-16 h-16 rounded-[var(--radius-lg)] bg-surface-alt overflow-hidden ${onPreview ? "cursor-zoom-in" : ""}`}
-          
-          onClick={() => { if (onPreview && a.dataUrl) onPreview(a.dataUrl, a.name); }}
-        >
-          <img src={a.dataUrl} className="w-full h-full object-contain transition-opacity group-hover:opacity-85" alt={a.name} />
-          <button
-            type="button"
-            className="absolute top-0 right-0 w-5 h-5 rounded-tr-[var(--radius-lg)] bg-surface-alt/95 text-text-secondary hover:text-danger transition-colors flex items-center justify-center text-[length:var(--text-11)] leading-none"
-            onClick={(e) => removeAttach(i, e)}
-          >✕</button>
-        </div>
-      ) : (
-        // 文档附件:与图片同款 64×64 容器,仅显示文档名(单行截断居中,无图标)
-        <div key={i} className="relative shrink-0 w-16 h-16 rounded-[var(--radius-lg)] bg-surface-alt overflow-hidden flex items-center justify-center px-1">
-          <span className="truncate w-full text-center text-[length:var(--text-11)] text-text-primary leading-tight">{a.name}</span>
-          <button
-            type="button"
-            className="absolute top-0 right-0 w-5 h-5 rounded-tr-[var(--radius-lg)] bg-surface-alt/95 text-text-secondary hover:text-danger transition-colors flex items-center justify-center text-[length:var(--text-11)] leading-none"
-            onClick={(e) => removeAttach(i, e)}
-          >✕</button>
-        </div>
-      ))}
-    </div>
-  );
+  return <div className="flex flex-wrap items-end gap-1.5">
+    {attaches.map((item,index) => <ChatAttachmentChip key={index} name={item.name}
+      image={item.kind === "image" ? item.dataUrl : undefined} onPreview={onPreview}
+      onRemove={() => setAttaches(previous => previous.filter((_,i) => i !== index))} />)}
+  </div>;
 }
 export const AttachPreview = memo(AttachPreview_);
 

@@ -42,7 +42,8 @@ import { mintBotProfileStore } from "./mintbot-profile";
 import { bindWorkerMemory, workerMemoryParameter, workerMemoryScopes, workerMemoryTools } from "./memory/worker-read";
 import { createMintBotEnvironmentTool } from "./mintbot-environment";
 import { mintbotResearchDelivery } from "./mintbot";
-import { attachmentCount, attachmentPrompt, imageExtensions, readMintBotAttachment, textExtensions } from "./mintbot-attachments";
+import { attachmentInfo, attachmentPrompt, readMintBotAttachment, uploadedAttachment } from "./mintbot-attachments";
+import { attachmentCount, checkAttachmentCount, imageExtensions, textExtensions } from "../../shared/mintbot-attachments";
 import { mintBotSummaryInstructions, mintBotBudgetSample, MintBotIdle } from "./mintbot-compaction";
 import type { ThinkingLevelValue } from "../../shared/thinking-levels";
 import { supportedThinkingLevelsOfSpec } from "./pi-init-static";
@@ -1490,14 +1491,32 @@ function createBotRuntime(host:BotHost, store:Store, coordinator:SessionCoordina
       isDefault: model.provider === defaultModel?.provider && model.id === defaultModel.id,
     }));
   });
+  function addDraftFiles(files: Awaited<ReturnType<typeof readMintBotAttachment>>[]) {
+    checkAttachmentCount(attachments.size + files.length);
+    for (const file of files) attachments.set(file.id, file);
+    return files.map(attachmentInfo);
+  }
+
+  ipcMain.handle("mintbot:add-attachments", (event, raw:unknown) => {
+    botOnly(event);
+    if (Array.isArray(raw)) checkAttachmentCount(attachments.size + raw.length);
+    const files = z.array(z.object({
+      name: z.string().max(1024), type: z.string().max(128), data: z.instanceof(ArrayBuffer),
+    })).parse(raw);
+    return addDraftFiles(files.map(uploadedAttachment));
+  });
+  ipcMain.handle("mintbot:attachment-image", (event, id:unknown) => {
+    botOnly(event);
+    const image = attachments.get(z.uuid().parse(id))?.image;
+    return image && `data:${image.mimeType};base64,${image.data}`;
+  });
   ipcMain.handle("mintbot:pick-attachments", async (event, value: unknown) => {
     botOnly(event);
     const kind = z.enum(["image", "file"]).parse(value);
     if (picking) return [];
     picking = true;
     try {
-      const remaining = attachmentCount - attachments.size;
-      if (!remaining) throw new Error("最多添加 6 个附件。");
+      checkAttachmentCount(attachments.size + 1);
       const filter = kind === "image" ? { name: "Images", extensions: imageExtensions }
         : { name: "Text files", extensions: textExtensions };
       const selected = await dialog.showOpenDialog(botWindow!, {
@@ -1505,11 +1524,10 @@ function createBotRuntime(host:BotHost, store:Store, coordinator:SessionCoordina
         filters: [filter],
       });
       if (selected.canceled) return [];
-      if (selected.filePaths.length > remaining) throw new Error("最多添加 6 个附件。");
+      checkAttachmentCount(attachments.size + selected.filePaths.length);
       const files = await Promise.all(selected.filePaths.map(file => readMintBotAttachment(file, kind)));
       botOnly(event);
-      for (const file of files) attachments.set(file.id, file);
-      return files.map(({ id, name, fingerprint }) => ({ id, name, fingerprint }));
+      return addDraftFiles(files);
     } finally { picking = false; }
   });
   ipcMain.handle("mintbot:remove-attachment", (event, id: unknown) => {
@@ -1608,7 +1626,7 @@ function createBotRuntime(host:BotHost, store:Store, coordinator:SessionCoordina
     const current = activeSource(source);
     return {
       profile:profile(), messages, hasOlder, sequence, generation, replyCount,
-      inputError, busy: !!turn || inputs.pending(), turnId: turn?.id, draftAttachments: [...attachments.values()].map(({ id, name, fingerprint }) => ({ id, name, fingerprint })),
+      inputError, busy: !!turn || inputs.pending(), turnId: turn?.id, draftAttachments: [...attachments.values()].map(attachmentInfo),
       target: current && projects.get(current.projectId) ? {
         projectId: current.projectId, sessionId: current.sessionId,
       } : null,

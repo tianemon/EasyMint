@@ -40,7 +40,9 @@
   display: block;
   padding: var(--s3);
 }
-.mibo-sprite { display: block; }
+.mibo-sprite { display: block; position: relative; }
+.mibo-head-anchor { position: absolute; width: 0; height: 0; pointer-events: none; }
+.mibo-head-anchor .mintbot-unread { margin-block-end: 2px; }
 .mintbot-avatar { display: inline-flex; width: 32px; height: 32px; flex: none; border-radius: 50%; object-fit: cover; }
 .mintbot-unread {
   position: absolute;
@@ -190,8 +192,4 @@ html:is([data-platform="win32"], [data-platform="linux"]) .mintbot-header { padd
   border-radius: 50%;
   background: var(--color-surface-hover);
 }
-.mintbot-files { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 7px; }
-.mintbot-file { display: flex; align-items: center; gap: 6px; min-width: 0; max-width: 100%; padding: 2px 8px; border-radius: var(--radius-lg); background: var(--color-surface-hover); font-size: var(--text-xs); }
-.mintbot-file span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.mintbot-file button { min-width: 16px; }
 .mintbot-message-files { font-size: var(--text-xs); overflow-wrap: anywhere; }

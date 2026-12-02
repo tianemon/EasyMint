@@ -2,7 +2,7 @@ import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { expect, it } from "vitest";
-import { attachmentHistory, attachmentPrompt, readMintBotAttachment } from "./mintbot-attachments";
+import { attachmentHistory, attachmentPrompt, readMintBotAttachment, uploadedAttachment } from "./mintbot-attachments";
 import { mintBotCompaction } from "./mintbot-compaction";
 
 it("adds selected text to the model request while chat history shows only its name", async () => {
@@ -34,4 +34,19 @@ it("keeps the full recent-turn budget only when there is enough context left for
   expect(mintBotCompaction(64000, 4096, 4400)).toEqual({ enabled: true, reserveTokens: 12800, keepRecentTokens: 4400 });
   const pressure = mintBotCompaction(64000, 40960, 90000);
   expect(pressure.keepRecentTokens + pressure.reserveTokens).toBeLessThan(64000);
+});
+
+it("uses the same fingerprint and image checks for pasted and picked files",async () => {
+  const dir=await mkdtemp(path.join(tmpdir(),"mibo-paste-"));
+  try {
+    const data=Uint8Array.from([137,80,78,71,13,10,26,10]);
+    const file=path.join(dir,"screen.png");
+    await writeFile(file,data);
+    const picked=await readMintBotAttachment(file,"image");
+    const pasted=uploadedAttachment({name:"screen.png",type:"image/png",data:data.buffer});
+    expect(pasted.fingerprint).toBe(picked.fingerprint);
+    expect(pasted.image).toEqual(picked.image);
+    expect(()=>uploadedAttachment({name:"screen.png",type:"image/png",data:new ArrayBuffer(4*1024*1024+1)})).toThrow("4 MB");
+    expect(()=>uploadedAttachment({name:"image.svg",type:"image/svg+xml",data:data.buffer})).toThrow("支持的图片");
+  } finally { await rm(dir,{recursive:true,force:true}); }
 });

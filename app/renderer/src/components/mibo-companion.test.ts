@@ -3,6 +3,7 @@ import { act, createElement } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import layout from "../assets/mibo/frames.json";
+import type { MintBotStyle } from "@shared/mintbot";
 import { MiBoAvatar } from "./MiBoAvatar";
 
 const size = 96;
@@ -92,4 +93,14 @@ it("ignores touch and releases tracking immediately when the window loses focus"
   await act(async () => { window.dispatchEvent(new Event("blur")); });
   await pointer(document.body, "pointermove", 220, 400);
   expectFrame("idle");
+});
+
+it.each([["maid",6,96],["catgirl",30,94]] as const)("anchors the unread badge to the %s head at both size limits",async(style:MintBotStyle,top,x)=>{
+  for (const height of [64,160]) {
+    await act(async()=>root.render(createElement(MiBoAvatar,{style,size:height,companion:true,badge:createElement("svg",{"aria-label":"3"})})));
+    const anchor=host.querySelector<HTMLElement>(".mibo-sprite > .mibo-head-anchor")!;
+    expect(anchor.querySelector("svg")).not.toBeNull();
+    expect(parseFloat(anchor.style.top)).toBeCloseTo(top*height/layout.cellHeight);
+    expect(parseFloat(anchor.style.left)).toBeCloseTo(x*height/layout.cellHeight);
+  }
 });

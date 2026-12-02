@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 import { DEFAULT_MINTBOT_STYLE, type MintBotStyle } from "@shared/mintbot";
 import { miboArt } from "./mibo-art";
 import layout from "../assets/mibo/frames.json";
@@ -25,8 +25,8 @@ function loadAtlas(url: string) {
 }
 
 /** Only the selected launcher loads its full atlas. History and the picker use small posters. */
-export function MiBoAvatar({ size, style = DEFAULT_MINTBOT_STYLE, companion = false }: { size: number; style?: MintBotStyle; companion?: boolean }) {
-  if (companion) return <Companion key={style} size={size} style={style} />;
+export function MiBoAvatar({ size, style = DEFAULT_MINTBOT_STYLE, companion = false, badge }: { size: number; style?: MintBotStyle; companion?: boolean; badge?: ReactNode }) {
+  if (companion) return <Companion key={style} size={size} style={style} badge={badge} />;
   const art = miboArt(style), scale = size / art.crop;
   return <span aria-hidden="true" className="mintbot-avatar" style={{ width: size, height: size,
     backgroundImage: `url("${art.poster}")`, backgroundRepeat: "no-repeat",
@@ -35,8 +35,8 @@ export function MiBoAvatar({ size, style = DEFAULT_MINTBOT_STYLE, companion = fa
   }} />;
 }
 
-function Companion({ size, style }: { size: number; style: MintBotStyle }) {
-  const { atlas, poster, eyeX, eyeY } = miboArt(style);
+function Companion({ size, style, badge }: { size: number; style: MintBotStyle; badge?: ReactNode }) {
+  const { atlas, poster, eyeX, eyeY, crownY } = miboArt(style);
   const ref = useRef<HTMLSpanElement>(null);
   const sprite = useRef<HTMLSpanElement>(null);
   const [frame, setFrame] = useState<Frame>();
@@ -135,6 +135,8 @@ function Companion({ size, style }: { size: number; style: MintBotStyle }) {
       backgroundImage: `url("${frame ? atlas : poster}")`, backgroundRepeat: "no-repeat",
       backgroundSize: frame ? `${layout.width * scale}px ${layout.height * scale}px` : "100% 100%",
       backgroundPosition: frame ? `${-frame.x * scale}px ${-frame.y * scale}px` : "0 0",
-    }} />
+    }}>
+      {badge && <span className="mibo-head-anchor" style={{ left: eyeX * scale, top: crownY * scale }}>{badge}</span>}
+    </span>
   </span>;
 }

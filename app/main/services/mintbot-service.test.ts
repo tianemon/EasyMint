@@ -1509,3 +1509,29 @@ it("delivers the agent's complete rendition through the existing notice and keep
   expect((await call("view") as {messages:{text:string}[]}).messages.map(message=>message.text)).toEqual(["CSV 查到什么了？",wording]);
   expect(ledger.details(id)[0].result).toBe(result);
 });
+
+it("keeps pasted images in the Bot draft and supplies the original image to an image-only turn", async () => {
+  const png = Uint8Array.from(Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAusB9Wl6pG0AAAAASUVORK5CYII=", "base64"));
+  const upload = {name:"截图", type:"image/png", data:png.buffer};
+  await expect(call("add-attachments",[upload],{id:1,owner})).rejects.toThrow("MintBot 窗口");
+  await expect(call("add-attachments",[upload,{...upload,data:new ArrayBuffer(3)}])).rejects.toThrow("图片内容");
+  expect(await call("view")).toMatchObject({draftAttachments:[]});
+  const [file] = await call("add-attachments",[upload]) as {id:string;isImage:boolean}[];
+  expect(file).toMatchObject({name:"截图",isImage:true});
+  expect(await call("view")).toMatchObject({draftAttachments:[file]});
+  expect(file).not.toHaveProperty("data");
+  await expect(call("attachment-image",file!.id,{id:1,owner})).rejects.toThrow("MintBot 窗口");
+  const encoded=Buffer.from(png).toString("base64");
+  expect(await call("attachment-image",file!.id)).toBe("data:image/png;base64,"+encoded);
+  await expect(call("add-attachments",Array(6).fill(upload))).rejects.toThrow("6 个附件");
+  expect(await call("view")).toMatchObject({draftAttachments:[file]});
+  expect(fixture.create).not.toHaveBeenCalled();
+  const prompt=vi.fn(async()=>{});
+  fixture.create.mockResolvedValue({session:{model:{input:["image"]},messages:[],prompt}});
+  await expect(call("send",{text:"",attachmentIds:[file!.id]})).resolves.toBe("accepted");
+  await vi.waitFor(()=>expect(prompt).toHaveBeenCalledWith(expect.any(String),expect.objectContaining({
+    images:[{type:"image",mimeType:"image/png",data:encoded}],
+  })));
+  expect(await call("attachment-image",file!.id)).toBeUndefined();
+  expect(await call("view")).toMatchObject({draftAttachments:[]});
+});

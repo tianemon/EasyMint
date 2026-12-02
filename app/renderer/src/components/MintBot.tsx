@@ -5,8 +5,12 @@ import { ContextMenu, type ContextMenuData } from "./ContextMenu";
 import { setCharacterHidden, useMintBotLauncherLayout } from "../stores/mintbot-launcher-layout";
 import { useMintBotLauncherDrag } from "./useMintBotLauncherDrag";
 import { memo, useCallback, useEffect, useId, useLayoutEffect, useRef, useState } from "react";
-import { DEFAULT_MINTBOT_NAME, type MintBotAttachment, type MintBotAttachmentKind, type MintBotProfile, type MintBotView } from "@shared/mintbot";
+import { DEFAULT_MINTBOT_NAME, type MintBotAttachment, type MintBotProfile, type MintBotView } from "@shared/mintbot";
 import { appText, uiText, useUiLocale } from "../lib/i18n";
+import { attachmentFormat, checkAttachmentCount, checkAttachmentSize } from "@shared/mintbot-attachments";
+import { clipboardFiles } from "../lib/clipboard-files";
+import { ChatAttachmentChip } from "./ChatAttachmentChip";
+import { ImageViewer, type ImageViewerState } from "./ImageViewer";
 import { ChatInputCard, ChatSendButton, ChatTextarea } from "./ChatInputCard";
 import { TextBlockView } from "./ChatBlocks";
 import { CopyBubbleBtn } from "./ChatBubbleActions";
@@ -61,6 +65,11 @@ export function MintBotLauncher({ sessionId }: { sessionId?: string }): JSX.Elem
 
   if (!enabled)return null;
   const name = profile?.name ?? DEFAULT_MINTBOT_NAME;
+  const badge = unread > 0 ? <svg className="mintbot-unread" viewBox="0 0 32 32" aria-hidden="true">
+    <circle cx="16" cy="14" r="13" />
+    <path d="M11 23h10l-4.3 6a.85.85 0 0 1-1.4 0z" />
+    <text x="16" y="14" textAnchor="middle" dominantBaseline="central">{unread > 99 ? "99+" : unread}</text>
+  </svg> : null;
   const label = unread ? name + " · " + uiText("ui.MintBot.unread", { count: unread }) : name;
   function showMenu(x: number, y: number, anchor?: HTMLElement) {
     setContextMenu({ x, y, anchor, items: [
@@ -90,12 +99,8 @@ export function MintBotLauncher({ sessionId }: { sessionId?: string }): JSX.Elem
             }
           }}
         >
-          {layout.hidden ? <span aria-hidden="true" className="mintbot-monogram">MiBo</span> : <MiBoAvatar style={profile?.style} size={layout.size} companion />}
-          {unread > 0 && <svg className="mintbot-unread" viewBox="0 0 32 32" aria-hidden="true">
-            <circle cx="16" cy="14" r="13" />
-            <path d="M11 23h10l-4.3 6a.85.85 0 0 1-1.4 0z" />
-            <text x="16" y="14" textAnchor="middle" dominantBaseline="central">{unread > 99 ? "99+" : unread}</text>
-          </svg>}
+          {layout.hidden ? <><span aria-hidden="true" className="mintbot-monogram">MiBo</span>{badge}</>
+            : <MiBoAvatar style={profile?.style} size={layout.size} companion badge={badge} />}
         </button>
       </div>
       {contextMenu && <ContextMenu keyboard borderless menu={contextMenu} onClose={() => setContextMenu(null)} />}
@@ -157,6 +162,22 @@ const ChatLine = memo(function ChatLine({ role, text, attachments, issue, files,
   </div>;
 });
 
+function DraftAttachment({file,disabled,onRemove,onPreview,onError}:{
+  file:MintBotAttachment; disabled:boolean; onRemove:()=>void;
+  onPreview:(src:string,name:string)=>void; onError:(message:string)=>void;
+}) {
+  const [image,setImage] = useState<string>();
+  useEffect(() => {
+    if (!file.isImage) return;
+    let mounted=true;
+    void window.electronAPI.mintBot.attachmentImage(file.id)
+      .then(src => { if (mounted) setImage(src); })
+      .catch(error => { if (mounted) onError(appText(error instanceof Error ? error.message : String(error))); });
+    return () => { mounted=false; };
+  },[file.id,file.isImage,onError]);
+  return <ChatAttachmentChip name={file.name} image={image} onPreview={onPreview} onRemove={onRemove} disabled={disabled}/>;
+}
+
 export function MintBotWindow(): JSX.Element {
   useUiLocale();
   const api = window.electronAPI.mintBot;
@@ -186,7 +207,11 @@ export function MintBotWindow(): JSX.Element {
   const retry = useRef<{ key: string; id: string } | undefined>(undefined);
   const sendLock = useRef(false);
   const [files, setFiles] = useState<MintBotAttachment[]>([]);
-  const [picking, setPicking] = useState(false);
+  const [changingAttachments, setChangingAttachments] = useState(false);
+  const attachmentQueue = useRef(Promise.resolve());
+  const pendingAttachments = useRef(0);
+  const [preview,setPreview] = useState<ImageViewerState | null>(null);
+  const closePreview = useCallback(() => setPreview(null),[]);
   const [attachmentsOpen, setAttachmentsOpen] = useState(false);
   const attachmentsTrigger = useRef<HTMLButtonElement>(null);
   const attachmentsMenuId = useId();
@@ -211,7 +236,7 @@ export function MintBotWindow(): JSX.Element {
     }).catch(console.error);
   },[api,generation,panel,replyCount]);
   const busy = sending || !!view?.busy;
-  const canSend = view !== undefined && !sending && !picking && (input.trim().length > 0 || files.length > 0);
+  const canSend = view !== undefined && !sending && !changingAttachments && (input.trim().length > 0 || files.length > 0);
   const target = view?.target;
   useEffect(() => {
     let revision = 0;
@@ -248,7 +273,7 @@ export function MintBotWindow(): JSX.Element {
   }, [markVisibleReplies]);
 
   async function send(): Promise<void> {
-    if (!canSend || sendLock.current) return;
+    if (!canSend || sendLock.current || pendingAttachments.current) return;
     sendLock.current = true;
     const text = input.trim();
     followLatest.current = true;
@@ -268,7 +293,7 @@ export function MintBotWindow(): JSX.Element {
       setInput(current => current === input ? "" : current);
       setQuoted(current => current === quoted ? undefined : current);
       attachmentRevision.current++;
-      setFiles([]);
+      setFiles(current => current.filter(file => !attachmentIds.includes(file.id)));
       retry.current = undefined;
       try { localStorage.removeItem(retryStorage); } catch { /* storage disabled */ }
     } catch (error) {
@@ -280,23 +305,42 @@ export function MintBotWindow(): JSX.Element {
   }
 
 
-  async function pick(kind: MintBotAttachmentKind) {
-    setPicking(true);
+  function changeAttachments(change:()=>Promise<void>) {
+    pendingAttachments.current++;
+    setChangingAttachments(true);
     setError("");
-    try {
-      const selected = await api.pickAttachments(kind);
-      attachmentRevision.current++;
-      setFiles(previous => [...new Map([...previous, ...selected].map(file => [file.id, file])).values()]);
-    } catch (error) { setError(appText(String(error))); }
-    finally { setPicking(false); }
+    attachmentQueue.current = attachmentQueue.current.then(change).catch(error => setError(appText(error instanceof Error ? error.message : String(error)))).finally(() => {
+      if (--pendingAttachments.current === 0) setChangingAttachments(false);
+    });
   }
 
-  async function remove(id: string) {
-    try {
+  function addAttachments(load:()=>Promise<MintBotAttachment[]>) {
+    changeAttachments(async () => {
+      const selected = await load();
+      if (!selected.length) return;
+      attachmentRevision.current++;
+      setFiles(previous => [...new Map([...previous,...selected].map(file => [file.id,file])).values()]);
+    });
+  }
+
+  function importFiles(incoming:File[]) {
+    if (!incoming.length) return;
+    addAttachments(async () => {
+      checkAttachmentCount(incoming.length);
+      for (const file of incoming) checkAttachmentSize(file.size,attachmentFormat(file.name,file.type));
+      const uploads = await Promise.all(incoming.map(async file => ({
+        name:file.name, type:file.type, data:await file.arrayBuffer(),
+      })));
+      return api.addAttachments(uploads);
+    });
+  }
+
+  function remove(id:string) {
+    changeAttachments(async () => {
       await api.removeAttachment(id);
       attachmentRevision.current++;
       setFiles(previous => previous.filter(file => file.id !== id));
-    } catch (error) { setError(appText(String(error))); }
+    });
   }
 
   const name = view?.profile.name ?? DEFAULT_MINTBOT_NAME;
@@ -339,14 +383,17 @@ export function MintBotWindow(): JSX.Element {
           </div>}
         </div>
       </div>
-      <div className="mintbot-compose">
+      <ImageViewer view={preview} onClose={closePreview}/>
+      <div className="mintbot-compose" onDragOver={event => {
+        if (Array.from(event.dataTransfer.types).includes("Files")) event.preventDefault();
+      }} onDrop={event => {
+        const files = Array.from(event.dataTransfer.files);
+        if (files.length) { event.preventDefault(); importFiles(files); }
+      }}>
         {(error || view?.inputError) && <p role="alert">{error || appText(view?.inputError)}</p>}
-        {files.length > 0 && <div className="mintbot-files">
-          {files.map(file => <div className="mintbot-file" key={file.id}>
-            <span title={file.name}>{file.name}</span>
-            <button type="button" disabled={sending} aria-label={uiText("ui.MintBot.removeAttachment", { name: file.name })}
-              onClick={() => void remove(file.id)}>×</button>
-          </div>)}
+        {files.length > 0 && <div className="flex flex-wrap items-end gap-1.5 mb-2">
+          {files.map(file => <DraftAttachment key={file.id} file={file} disabled={sending}
+            onRemove={() => remove(file.id)} onError={setError} onPreview={(src,name) => setPreview({src,name})} />)}
         </div>}
         {replyTo && <div className="mintbot-quoted"><span>{replyTo.text}</span><button type="button" className="settings-action"
           aria-label={uiText("ui.MintBot.clearQuote")} onClick={()=>setQuoted(undefined)}>×</button></div>}
@@ -354,16 +401,20 @@ export function MintBotWindow(): JSX.Element {
           <button type="button" className="mintbot-add-attachment inp-icon-btn" ref={attachmentsTrigger}
             aria-label={uiText("ui.ChatInput.attachments")} aria-haspopup="dialog" aria-expanded={attachmentsOpen}
             aria-controls={attachmentsOpen ? attachmentsMenuId : undefined}
-            disabled={sending || picking} onClick={() => setAttachmentsOpen(open => !open)}>
+            disabled={sending || changingAttachments} onClick={() => setAttachmentsOpen(open => !open)}>
             <svg width="16" height="16" viewBox="0 0 16 16" aria-hidden="true" fill="none"
               stroke="currentColor" strokeWidth="1.7" strokeLinecap="round"><path d="M8 3.5v9M3.5 8h9" /></svg>
           </button>
           {attachmentsOpen && <ChatAttachmentMenu anchor={attachmentsTrigger} id={attachmentsMenuId}
             imageLabel={uiText("ui.MintBot.addImage")} fileLabel={uiText("ui.MintBot.addFile")}
-            onClose={() => setAttachmentsOpen(false)} onChoose={kind => void pick(kind)} />}
+            onClose={() => setAttachmentsOpen(false)} onChoose={kind => addAttachments(() => api.pickAttachments(kind))} />}
           <ChatTextarea
             ref={textarea} rows={1} maxLength={24000} autoFocus value={input}
             placeholder={inputLabel} aria-label={inputLabel}
+            onPaste={event => {
+              const files = clipboardFiles(event.clipboardData);
+              if (files.length) { event.preventDefault(); importFiles(files); }
+            }}
             onChange={event => {
               setInput(event.target.value);
               noteActivity();

@@ -31,6 +31,7 @@ import { useStatusStore } from "../stores/status-store";
 import { StatusBar } from "./StatusBar";
 import { useDelegationStore } from "../stores/delegation-store";
 import { classifyApiError, type ErrorTone } from "../../../shared/api-errors";
+import { clipboardFiles } from "../lib/clipboard-files";
 import { ChatInput, AttachPreview, type PermissionMode } from "./ChatInput";
 import { TodoStrip } from "./TodoStrip";
 import { DroppedSteerNotice } from "./DroppedSteerNotice";
@@ -941,22 +942,11 @@ export function ChatPanel({ projectPath, active = true, deferSandboxPrewarm = fa
   // ── Paste ──────────────────────────────────────────
 
   const handlePaste = useCallback((e: React.ClipboardEvent) => {
-    const items = e.clipboardData?.items;
-    if (!items) return;
-    const images: File[] = [];
-    const docs: File[] = [];
-    for (let i = 0; i < items.length; i++) {
-      const item = items[i]!;
-      const file = item.getAsFile();
-      if (!file) continue;
-      e.preventDefault();
-      if (item.type.startsWith("image/")) {
-        images.push(file);
-      } else if (file.type || file.name) {
-        // 文档粘贴（从 Finder/资源管理器复制）
-        docs.push(file);
-      }
-    }
+    const files = clipboardFiles(e.clipboardData);
+    if (!files.length) return;
+    e.preventDefault();
+    const images = files.filter(file => file.type.startsWith("image/"));
+    const docs = files.filter(file => !file.type.startsWith("image/"));
     if (images.length > 0) uploadFiles(images, "image");
     if (docs.length > 0) uploadFiles(docs, "doc");
   }, [uploadFiles]);
