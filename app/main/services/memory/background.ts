@@ -11,6 +11,7 @@ import { DOCUMENT_SEED, readDocument, writeDocument } from "./document-store";
 import { containsMemory, editMemory, memoryDocumentFile, memoryEditParameters, memoryExcerpt, memoryFile, memoryPath, type MemoryEdit } from "./markdown";
 import { completedMemoryRounds, type MemoryRound, type RoundPointer } from "./source";
 import { readPendingRound } from "./source-reader";
+import { appendProjectHistory, type ProjectHistoryNote } from "./project-history";
 
 export const COLLECTION_INTERVAL_MS = 60 * 60 * 1000;
 const MAX_INPUT_TOKENS = 8_000;
@@ -227,15 +228,16 @@ export class MemoryCollector {
   }
 
   private async collectBatch(group: QueuedRound[], signal: AbortSignal): Promise<void> {
-    const rows: Array<{ turn: QueuedRound; text: string }> = [];
+    const rows: Array<{ turn: QueuedRound; text: string; date: string; turnRef?: string }> = [];
     const skipped: QueuedRound[] = [];
     let size = 0;
     for (const turn of group) {
       const round = await cancellable(this.load(turn), signal);
       this.checkActive(signal);
       if (!round) { skipped.push(turn); continue; }
+      const date = new Date(round.sourceTurn?.at ?? round.startedAt).toLocaleDateString("sv-SE");
       const text = [
-        "## 已完成的会话片段",
+        `## 会话片段 ${rows.length + 1} · ${date}`,
         "### 用户",
         excerptForCollection(round.user, 2_000),
         "### 助手结论",
@@ -248,13 +250,16 @@ export class MemoryCollector {
       }
       if (size + tokens > MAX_INPUT_TOKENS - 1_200) break;
       size += tokens;
-      rows.push({ turn, text });
+      rows.push({ turn, text, date, turnRef: round.sourceTurn?.ref });
     }
     if (skipped.length) this.finish(skipped);
     if (!rows.length) return;
     const first = rows[0]!.turn;
     const home = this.options.home();
     const mintBot = first.memoryScope === "bot";
+    const historyFile = first.projectId ? memoryFile(home, first.projectId, true) : undefined;
+    const prompt = historyFile ? ANALYSIS_PROMPT +
+      "\n项目里值得下次回找的具体事项，用 historyRound 指定片段编号，把对象、当时的结论和仍待确认的事写成一两句历史摘要。一次性咨询留在历史，稳定约定留在当前记忆。来源和日期由系统补上。" : ANALYSIS_PROMPT;
     const file = mintBot ? memoryDocumentFile(home, "bot") : memoryFile(home, first.projectId);
     const before = readDocument(file);
     const inherited = mintBot || first.projectId ? readDocument(memoryFile(home)) : null;
@@ -276,11 +281,11 @@ export class MemoryCollector {
     if (backend.isCurrent?.(true) === false) throw new Error("后台整理的模型已变化");
     let input = render(evidence);
     const available = Math.min(MAX_INPUT_TOKENS, backend.model.contextWindow - MAX_OUTPUT_TOKENS - 512);
-    while (rows.length > 1 && estimateMemoryTokens(input + ANALYSIS_PROMPT) > available) {
+    while (rows.length > 1 && estimateMemoryTokens(input + prompt) > available) {
       rows.pop();
       input = render(rows.map(row => row.text).join("\n\n"));
     }
-    if (estimateMemoryTokens(input + ANALYSIS_PROMPT) > available) {
+    if (estimateMemoryTokens(input + prompt) > available) {
       this.finish([rows[0]!.turn]);
       return;
     }
@@ -288,12 +293,14 @@ export class MemoryCollector {
     const timeout = AbortSignal.timeout(90_000);
     const requestSignal = AbortSignal.any([signal, timeout]);
     const reply = await cancellable(backend.runtime.completeSimple(backend.model, {
-      systemPrompt: ANALYSIS_PROMPT,
+      systemPrompt: prompt,
       messages: [{ role: "user", content: input, timestamp: Date.now() }],
       tools: [{
         name: "edit_memory",
         description: "向当前记忆追加 Markdown，或更正一处存在的原文。",
-        parameters: { type: "object", properties: memoryEditParameters, required: ["markdown"], additionalProperties: false },
+        parameters: { type: "object", properties: historyFile ? { ...memoryEditParameters,
+          historyRound: { type: "integer", minimum: 1, maximum: rows.length, description: "记录该片段的项目历史摘要时填写，省略时编辑当前记忆。" },
+        } : memoryEditParameters, required: ["markdown"], additionalProperties: false },
       }],
     }, { maxTokens: MAX_OUTPUT_TOKENS, reasoning: "minimal", signal: requestSignal }), requestSignal);
     this.checkActive(signal);
@@ -301,14 +308,23 @@ export class MemoryCollector {
       throw new Error(reply.errorMessage || "后台整理未完成");
     }
     const edits: MemoryEdit[] = [];
+    const notes: ProjectHistoryNote[] = [];
     for (const block of reply.content) {
       if (block.type !== "toolCall") continue;
-      const { markdown, replace } = block.arguments;
+      const { markdown, replace, historyRound } = block.arguments;
       if (block.name !== "edit_memory" || typeof markdown !== "string" || !markdown.trim()
           || replace !== undefined && (typeof replace !== "string" || !replace.trim())) {
         throw new Error("后台整理返回的 Markdown 编辑无效");
       }
-      if (replace || !inherited || !containsMemory(inherited, markdown)) edits.push({ markdown, replace });
+      if (historyRound !== undefined) {
+        const row = Number.isInteger(historyRound) ? rows[Number(historyRound) - 1] : undefined;
+        if (!historyFile || !row || replace !== undefined) throw new Error("项目历史需要本批的片段编号和摘要。");
+        if (row.turnRef) notes.push({
+          date: row.date, sessionId: row.turn.sessionId, turnRef: row.turnRef, summary: markdown.trim().replace(/\s+/gu, " "),
+        });
+      } else if (replace || !inherited || !containsMemory(inherited, markdown)) {
+        edits.push({ markdown, replace });
+      }
     }
     const selected = rows.map(row => row.turn);
     for (const turn of selected) {
@@ -319,6 +335,7 @@ export class MemoryCollector {
     }
     this.checkActive(signal);
     if (backend.isCurrent?.(false) === false) throw new Error("后台整理的模型已变化");
+    if (historyFile && notes.length) appendProjectHistory(historyFile, notes);
     if (edits.length) editMemory(file, edits, before);
     this.finish(selected);
   }

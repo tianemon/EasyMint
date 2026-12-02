@@ -13,6 +13,10 @@ import { Store } from "../store";
 import { COLLECTION_INTERVAL_MS } from "./background";
 import { memoryFile, memoryPath } from "./markdown";
 import { writeDocument } from "./document-store";
+import { createProjectMemoryReadTool } from "../mintbot-project-memory";
+import { getDefineToolFn } from "../pi-sdk";
+import { readProjectSession } from "../project-session-read";
+import { ProjectService } from "../project-service";
 
 vi.mock("electron", () => ({
   app: { isPackaged: false, getPath: () => os.tmpdir() },
@@ -80,6 +84,7 @@ it("saves an explicit remember request through the real chat tool while backgrou
       const names = getCurrentTools(context.messages).map(tool => tool.name);
       expect(names.filter(name => name === "memory")).toHaveLength(1);
       expect(names).not.toContain("experience");
+      expect(names).not.toContain("project_memory_read");
       return fauxAssistantMessage(fauxToolCall("memory", { action: "save", markdown: userNote }), { stopReason: "toolUse" });
     },
     context => {
@@ -111,6 +116,7 @@ it("resumes queued work from the actual chat log, collects on the idle timer and
   let service = f.startHost();
   const existing = "- 合成项目用本地数据验收。";
   const addition = "- 验收截图使用深色主题。";
+  const outcome = "客户甲本次确认深色验收截图，交付日期待定。";
   f.faux.setResponses([
     fauxAssistantMessage(fauxToolCall("memory", { action: "save", markdown: existing }), { stopReason: "toolUse" }),
     fauxAssistantMessage("已记住。"),
@@ -135,6 +141,8 @@ it("resumes queued work from the actual chat log, collects on the idle timer and
         fauxToolCall("edit_memory", { markdown: "合成项目用本地数据验收" }),
         fauxToolCall("edit_memory", { markdown: addition }),
         fauxToolCall("edit_memory", { markdown: addition }),
+        fauxToolCall("edit_memory", { markdown: outcome, historyRound: 2 }),
+        fauxToolCall("edit_memory", { markdown: outcome, historyRound: 2 }),
       ], { stopReason: "toolUse" });
     },
   ]);
@@ -147,6 +155,20 @@ it("resumes queued work from the actual chat log, collects on the idle timer and
   expect(received[0]).toContain(existing);
   expect(received[0]).toContain("验收截图确定用深色主题");
   expect(document).toBe("# MEMORY\n\n" + existing + "\n\n" + addition + "\n");
+  const history = fs.readFileSync(memoryFile(f.root, "fixture-project", true), "utf8");
+  expect(history.split(outcome)).toHaveLength(2);
+  expect(history).toContain(reply.sessionId);
+  const projects = new ProjectService(f.store);
+  const reader = createProjectMemoryReadTool(await getDefineToolFn(), projects, () => f.root, () => true, ids => ({ ids }));
+  const result = await reader.execute("lookup", { query: "客户甲 深色" }, undefined, undefined, {} as never);
+  const hits = JSON.parse((result.content[0] as {text:string}).text).hits;
+  expect(hits).toHaveLength(1);
+  expect(hits[0]).toMatchObject({ projectId:"fixture-project", file:"MEMORY_HISTORY.md", text:expect.stringContaining(outcome),
+    source:{ sessionId: reply.sessionId, turnRef:expect.any(String) } });
+  expect(result.details).toEqual({ ids: ["fixture-project"] });
+  const original = await readProjectSession(projects, {action:"read_turns", project:hits[0].projectId, ...hits[0].source}, undefined, f.root);
+  expect(original).toMatchObject({ text:expect.stringContaining("验收截图确定用深色主题") });
+  expect(await service.memory.reference({ sessionId:"bot", projectPath:f.cwd, entries:[] }, "客户甲", "bot")).toBeUndefined();
   await vi.advanceTimersByTimeAsync(COLLECTION_INTERVAL_MS * 2);
   expect(received).toHaveLength(1);
   expect(JSON.parse(fs.readFileSync(memoryPath(f.root, "collection.json"), "utf8")).pending).toEqual([]);

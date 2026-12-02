@@ -36,6 +36,7 @@ import { ResearchInbox } from "./mintbot-inbox";
 import { dateBoundInstruction, latestTaskRuns, messageText, unquotedUserText, finalDeliveryOnly, promptWithStop, terminalReply } from "./mintbot-tasks";
 import type { AgentSession } from "./pi-sdk";
 import { botMemoryIntent, createMintBotMemoryTool, type MintBotMemoryContext } from "./mintbot-memory";
+import { createProjectMemoryReadTool } from "./mintbot-project-memory";
 import { createMintBotEnvironmentTool } from "./mintbot-environment";
 import { mintbot, mintbotResearchDelivery } from "./mintbot";
 import { attachmentCount, attachmentPrompt, imageExtensions, readMintBotAttachment, textExtensions } from "./mintbot-attachments";
@@ -740,9 +741,10 @@ function createBotRuntime(host:BotHost, store:Store, coordinator:SessionCoordina
       hasProjectMaterial = true;
     }
 
-    function localReadDetails(projectId?: string, hasEvidence = true) {
-      if (hasEvidence) rememberMaterialSource(projectId);
-      return {mintbotTaskRead:localReadScope(generation,projectId,hasEvidence)};
+    function localReadDetails(projectId?: string | string[], hasEvidence = true) {
+      const receipt = localReadScope(generation, projectId, hasEvidence);
+      for (const id of receipt.projects) rememberMaterialSource(id ?? undefined);
+      return { mintbotTaskRead: receipt };
     }
 
     function deliveryEvidenceResult(value:unknown,sources?:unknown,notice?:ReturnType<typeof ledger.notices>[number]) {
@@ -1229,10 +1231,13 @@ function createBotRuntime(host:BotHost, store:Store, coordinator:SessionCoordina
       }
       catch (error) { console.warn("[mintbot] Global memory unavailable:", (error as Error).message); return undefined; }
     } : undefined;
-    if (memory?.settings().enabled) customTools.push(await createMintBotMemoryTool(memory, memoryContext, text, {
-      readOnly: initialWriteMode === "readonly",
-      readEvidence: hasEvidence => localReadDetails(undefined, hasEvidence),
-    }));
+    if (memory?.settings().enabled) {
+      customTools.push(await createMintBotMemoryTool(memory, memoryContext, text, {
+        readOnly: initialWriteMode === "readonly",
+        readEvidence: hasEvidence => localReadDetails(undefined, hasEvidence),
+      }), createProjectMemoryReadTool(defineTool, projects, () => store.getDataDir(),
+        () => !signal.aborted && memory.canRead(session.sessionId), ids => localReadDetails(ids)));
+    }
     const releaseMemory = memory?.holdForeground();
     try {
       session = await openAgent({systemPrompt:mintbot.systemPrompt + "\n本轮来源窗口（数据） " + context, file:sessionFile, customTools,

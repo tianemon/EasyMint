@@ -13,7 +13,7 @@ type ContextMessage = Parameters<typeof estimateTokens>[0];
 type Projects = (string|null)[];
 type NoticeRef = {id:string;sequence:number};
 type TaskReadScope = {generation:string;refs:TaskSourceRef[];projects:Projects;empty?:true;notice?:NoticeRef;local?:true};
-const localReadTools=new Set(["read_bot_history","project_session_read","local_environment","memory"]);
+const localReadTools=new Set(["read_bot_history","project_session_read","project_memory_read","local_environment","memory"]);
 type BatchItem = {sequence:number;noticeId?:unknown;sources?:unknown};
 type ItemScope = {sequence:number;projects:Projects};
 interface Batch {
@@ -75,8 +75,10 @@ export function taskReadScope(generation:string,rows:readonly MintBotTaskRun[],s
 }
 
 /** Local reads have a known project or an unknown local source, rather than task-run references. */
-export function localReadScope(generation:string,projectId?:string,hasEvidence=true):TaskReadScope {
-  return {generation,refs:[],projects:hasEvidence?[projectId ?? null]:[],local:true,...(hasEvidence?{}:{empty:true})};
+export function localReadScope(generation:string,projectId?:string | string[],hasEvidence=true):TaskReadScope {
+  const origins = Array.isArray(projectId) ? projectId : [projectId ?? null];
+  const projects = hasEvidence ? origins : [];
+  return {generation,refs:[],projects,local:true,...(projects.length ? {} : {empty:true})};
 }
 
 /** A delayed client may have seen only a prefix of a batch that a previous input saw in full. */

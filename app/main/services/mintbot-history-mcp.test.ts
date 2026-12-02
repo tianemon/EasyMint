@@ -8,6 +8,11 @@ import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import type { ProjectService } from "./project-service";
 import { historyServer } from "./mintbot-history-mcp";
 import { readProjectSession, readProjectSessionBranch, selectedRange } from "./project-session-read";
+import { getDefineToolFn } from "./pi-sdk";
+import { createProjectMemoryReadTool } from "./mintbot-project-memory";
+import { memoryFile } from "./memory/markdown";
+import { appendProjectHistory } from "./memory/project-history";
+import { writeDocument } from "./memory/document-store";
 
 vi.mock("electron", () => ({ app: {}, ipcMain: {}, BrowserWindow: {} }));
 let home: string, a: string, b: string;
@@ -52,6 +57,46 @@ beforeEach(() => {
   projects = { list: () => rows } as Pick<ProjectService, "list">;
 });
 afterEach(() => rmSync(home, { recursive: true, force: true }));
+
+it("searches project memory across closed projects only on demand and keeps each hit's scope", async () => {
+  let enabled = true;
+  const reader = createProjectMemoryReadTool(await getDefineToolFn(), projects, () => home,
+    () => enabled, ids => ({ projects: ids }));
+  const read = (input: Record<string, unknown>) => reader.execute("lookup", input, undefined, undefined, {} as never);
+  await expect(read({})).rejects.toThrow("项目或检索关键词");
+  await read({ query: "还没有的记录" });
+  expect(readdirSync(home)).toEqual([]);
+
+  writeDocument(memoryFile(home), "- 全局专有词：客户甲。");
+  writeDocument(memoryFile(home, "not-registered"), "- 未登记项目的客户甲。");
+  writeDocument(memoryFile(home, "a"), "- 客户甲已经确认交期。");
+  writeDocument(memoryFile(home, "b", true), "- 客户甲的导出报告。");
+  const page = await read({ query: "客户甲" });
+  expect(page.details).toEqual({ projects: ["a", "b"] });
+  const text = (page.content[0] as {text:string}).text;
+  expect(JSON.parse(text).hits).toHaveLength(2);
+  expect(text).not.toMatch(/全局专有词|未登记项目/u);
+  const scoped = await read({ project: "导出项目" });
+  expect(scoped.details).toEqual({ projects: ["b"] });
+  await expect(read({project:"../a"})).rejects.toThrow("未找到登记项目");
+  enabled = false;
+  await expect(read({query:"客户甲"})).rejects.toThrow("关闭记忆");
+});
+
+it("omits a source-backed history note after its chat is removed and preserves handwritten history", async () => {
+  const {file,id} = journal(b, [msg("question",null,"user","客户乙关心交期。"), msg("answer","question","assistant","周三交付。",{stopReason:"stop"})]);
+  const archive = memoryFile(home, "b", true);
+  writeDocument(archive, "客户乙手工补充。\n");
+  const note = { date:"2026-12-01", sessionId:id, turnRef:"question", summary:"客户乙确认周三交付。" };
+  appendProjectHistory(archive, [note]);
+  appendProjectHistory(archive, [{ ...note, summary:"同一轮重试时的另一种写法。" }]);
+  const reader = createProjectMemoryReadTool(await getDefineToolFn(), projects, () => home, () => true, () => ({}));
+  const search = async () => JSON.parse(((await reader.execute("lookup", {query:"客户乙"}, undefined, undefined, {} as never)).content[0] as {text:string}).text);
+  expect((await search()).hits).toHaveLength(2);
+  expect(readFileSync(archive,"utf8")).not.toContain("另一种写法");
+  rmSync(file);
+  expect((await search()).hits).toMatchObject([{ text:"客户乙手工补充。" }]);
+});
 
 it("lists all registered projects over MCP and leaves a closed project's filesystem untouched", async () => {
   const server = await historyServer(projects, () => {}, home),

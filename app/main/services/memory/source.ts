@@ -62,6 +62,7 @@ export interface MemoryRound {
   entryId: string;
   messageEntryIds: string[];
   startedAt: number;
+  sourceTurn?: { ref: string; at: number };
   user: string;
   assistant: string;
   hash: string;
@@ -71,12 +72,15 @@ export interface MemoryRound {
 export async function completedMemoryRounds(entries: SessionEntry[]): Promise<MemoryRound[]> {
   const rounds: MemoryRound[] = [];
   let user: Array<{ id: string; text: string; time: number }> = [];
+  let sourceTurn: MemoryRound["sourceTurn"];
   for (const { sourceEntry, messages } of await messagesOnBranch(entries)) {
     if (sourceEntry.type !== "message") continue;
     for (const message of messages) {
       const input = asUserInput(message);
       if (input) {
-        user.push({ id: sourceEntry.id, text: input.text, time: Date.parse(sourceEntry.timestamp) });
+        const time = Date.parse(sourceEntry.timestamp);
+        user.push({ id: sourceEntry.id, text: input.text, time });
+        if (message.role === "user") sourceTurn = { ref: sourceEntry.id, at: time };
         continue;
       }
       if (message.role !== "assistant" || message.stopReason === "toolUse") continue;
@@ -87,12 +91,14 @@ export async function completedMemoryRounds(entries: SessionEntry[]): Promise<Me
           entryId: sourceEntry.id,
           messageEntryIds: [...new Set([...user.map(item => item.id), sourceEntry.id])],
           startedAt: user[0]!.time,
+          sourceTurn,
           user: request,
           assistant,
           hash: hashText(JSON.stringify([request, assistant])),
         });
       }
       user = [];
+      sourceTurn = undefined;
     }
   }
   return rounds;
