@@ -3,7 +3,6 @@ import path from "node:path";
 import {z} from "zod";
 import type {MintBotProfile} from "../../shared/mintbot";
 import {resolveThinkingLevel,type ThinkingLevelValue} from "../../shared/thinking-levels";
-import type {AgentService} from "./agent-service";
 import type {ResearchInbox} from "./mintbot-inbox";
 import type {BotHost} from "./mintbot-lifecycle";
 import {acceptMintBotCut,compactionTailTokens,foregroundCompaction,installMintBotRequestPolicy,mintBotCompaction} from "./mintbot-compaction";
@@ -20,7 +19,7 @@ interface SessionOptions {
   customTools: ToolDefinition[];
   fork?: {parent:string;runId:string};
   inbox?: ResearchInbox;
-  memoryReference?: () => ReturnType<AgentService["memory"]["reference"]>;
+  memoryReference?: () => Promise<{ customType: string; content: string; display: boolean; details?: unknown } | undefined>;
   canUseMemory?: () => boolean;
   foregroundPolicy?: {signal:AbortSignal;maintenance?:boolean;cutoff?:number};
 }
@@ -90,8 +89,9 @@ export function botSessionFactory(
         ...(inbox ? [{ name: "mintbot-handoff", factory: inbox.extension }] : []),
         ...(memoryReference ? [{ name: "mintbot-memory", factory: (pi: import("@earendil-works/pi-coding-agent").ExtensionAPI) => {
           pi.on("context", event => {
-            if (canUseMemory?.()) return;
-            return { messages: event.messages.filter(message => message.role !== "custom" || message.customType !== "easymint_memory") };
+            const currentUser = canUseMemory?.() ? event.messages.map(message => message.role).lastIndexOf("user") : -1;
+            return { messages: event.messages.filter((message, index) => message.role !== "custom" ||
+              message.customType !== "easymint_memory" || (currentUser >= 0 && index > currentUser)) };
           });
           pi.on("before_agent_start", async event => {
             if (event.messageType !== "user") return;

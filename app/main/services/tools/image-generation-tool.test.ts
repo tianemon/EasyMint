@@ -11,17 +11,31 @@ vi.mock("../pi-init", () => ({ getModelRuntime: async () => runtime }));
 const roots: string[] = [];
 afterEach(() => { for (const root of roots.splice(0)) fs.rmSync(root, { recursive: true, force: true }); vi.clearAllMocks(); });
 const png = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jRZkAAAAASUVORK5CYII=", "base64");
-function setup() {
+function setup(onSaved?: Parameters<typeof createImageGenerationTool>[3]) {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), "em-image-")); roots.push(root);
   const store = new Store(path.join(root, "settings"));
   store.saveSettings({ ...store.getSettings(), nativeAi: { imageModel: { provider: "fixture", model: "image" } } });
   const permission = vi.fn<ReturnType<AgentPermissionService["createCanUseTool"]>>(async () => ({ behavior: "allow" }));
-  const tool = createImageGenerationTool(root, store, permission);
+  const tool = createImageGenerationTool(root, store, permission, onSaved);
   return { root, tool, permission };
 }
 const response = () => ({ provider: "fixture", model: "image", stopReason: "stop", output: [{ type: "image", data: png.toString("base64"), mimeType: "image/png" }], usage: { input: 1, output: 2, cacheRead: 0, cacheWrite: 0, totalTokens: 3, cost: { input: 0, output: 0.04, cacheRead: 0, cacheWrite: 0, total: 0.04 } } });
 
 describe("image generation assets", () => {
+  it("registers a saved image once and keeps the original result if the asset index is unavailable", async () => {
+    const saved = vi.fn(async (file: string) => {
+      expect(fs.readFileSync(file)).toEqual(png);
+      throw new Error("test delivery unavailable");
+    });
+    const { tool } = setup(saved);
+    runtime.generateImages.mockResolvedValueOnce(response());
+    const result = await tool.execute("create-once", { prompt: "fixture", output_path: "generated" }, undefined, undefined, {} as never);
+    expect(saved).toHaveBeenCalledTimes(1);
+    expect(runtime.generateImages).toHaveBeenCalledTimes(1);
+    expect(result.details).toMatchObject({generatedImagePath: expect.stringMatching(/generated\.png$/)});
+    expect(result.usage).toEqual(response().usage);
+  });
+
   it("uses native credentials API, passes references and cancellation, and returns metered output", async () => {
     const { root, tool } = setup();
     fs.writeFileSync(path.join(root, "reference.png"), png);

@@ -1,3 +1,4 @@
+import { stripSelectionContext } from "../../shared/page-state";
 /**
  * Pi 单会话封装 — create/resume/prompt/steer/abort/dispose
  *
@@ -75,9 +76,11 @@ export interface PiSessionOptions {
   systemPrompt?: string;
   /** 主对话设置按可见版本追加到消息尾部。 */
   getConversationSettings?: () => Record<string, string>;
-  getMemoryReference?: (prompt: string) => Promise<import("@earendil-works/pi-coding-agent").BeforeAgentStartEventResult["message"] | undefined>;
+  getMemoryReference?: (prompt: string) => Promise<string | undefined>;
   /** 对话角色默认 conversation；后台任务与委派入口显式传 task，不按模板文字猜测。 */
   deliveryMode?: AgentDeliveryMode;
+  /** The chat host can persist and restore inline pages in this project. */
+  inlineChatPages?: boolean;
   isDesigner?: boolean;
   /** 额外的工具（task 等）。createPiSession 会自动追加基础 coding 工具 */
   extraTools?: ToolDefinition[];
@@ -264,7 +267,56 @@ async function buildSession(
     additionalThemePaths: packagePaths(installedPackages.themes),
     extensionFactories: [...mcpExtensions, permissionExtension, ...(opts.mintBotWorker ? [opts.mintBotWorker.inbox] : []), {
       name: "easymint-project-visual", hidden: true, factory: pi => {
+        let memoryPrompt: string | undefined;
+        const withoutOldMemory = <T extends { role: string }>(messages: T[]) => messages.filter(message =>
+          message.role !== "custom" || !("customType" in message) || message.customType !== "easymint_memory");
+        pi.on("context", async event => {
+          const chat = withoutOldMemory(event.messages);
+          let answered = chat.length - 1;
+          for (; answered >= 0; answered--) {
+            const message = chat[answered];
+            if (message?.role === "assistant" &&
+                (message.stopReason === "stop" || message.stopReason === "error" || message.stopReason === "aborted")) break;
+          }
+          // Saved selections still support replay and retry. Only the current
+          // question and its tool loop receive the original selection from Pi.
+          const messages = chat.map((message, index) => {
+            if (index >= answered || message.role !== "user") return message;
+            if (typeof message.content === "string") {
+              const content = stripSelectionContext(message.content);
+              return content === message.content ? message : { ...message, content };
+            }
+            let changed = false;
+            const content = message.content.map(block => {
+              if (block.type !== "text") return block;
+              const text = stripSelectionContext(block.text);
+              if (text === block.text) return block;
+              changed = true;
+              return { ...block, text };
+            });
+            return changed ? { ...message, content } : message;
+          });
+          if (memoryPrompt !== undefined && opts.getMemoryReference) {
+            try {
+              const content = await opts.getMemoryReference(memoryPrompt);
+              let index = messages.length - 1;
+              while (index >= 0 && messages[index]?.role !== "user") index--;
+              if (content && index >= 0) messages.splice(index + 1, 0, {
+                role: "custom", customType: "easymint_memory", content, display: false,
+                timestamp: messages[index]!.timestamp,
+              });
+            } catch (error) {
+              console.warn("[memory] 本轮参考未加载:", (error as Error).message);
+            }
+          }
+          return { messages };
+        });
+        pi.on("session_before_compact", ({ preparation }) => {
+          preparation.messagesToSummarize = withoutOldMemory(preparation.messagesToSummarize);
+          preparation.turnPrefixMessages = withoutOldMemory(preparation.turnPrefixMessages);
+        });
         pi.on("before_agent_start", async (event) => {
+          memoryPrompt = event.messageType === "user" ? event.prompt : undefined;
           if(ruleRevision!==projectRuleRevision(opts.cwd)||event.messageType==="user"&&/(重新|刷新|重读|reload|refresh).{0,12}(项目规则|AGENTS|CLAUDE|CODEBUDDY|project rules)/iu.test(event.prompt)){
             ruleWarnings=[];ruleFiles=loadProjectRuleFiles(opts.cwd,ruleFiles,message=>ruleWarnings.push(message),confined ? opts.agentDir : undefined);ruleRevision=projectRuleRevision(opts.cwd);
           }
@@ -280,14 +332,10 @@ async function buildSession(
             // 已授权扩展可以提供opaque基底；SDK的force会跳过sections，补上当轮宿主拥有的段。
             const current = ["easymint_rule_loading","easymint_project_visual"]
               .filter(key => sections[key]).map(key => `<${key}>\n${sections[key]}\n</${key}>`).join("\n\n");
-            const core=getAgentDeliveryRules(opts.deliveryMode);
+            const core=getAgentDeliveryRules(opts.deliveryMode, opts.inlineChatPages);
             const project=ruleFiles.length?`<project_context>\n${ruleFiles.map(file=>`## ${file.path}\n${file.content}`).join("\n\n")}\n</project_context>`:"";
             const required=[core,project,current].filter(value=>value&&!event.systemPromptOptions.forceSystemPrompt!.includes(value));
             event.systemPromptOptions.forceSystemPrompt+=required.length?`\n\n${required.join("\n\n")}`:"";
-          }
-          if (opts.getMemoryReference && event.messageType === "user") {
-            try { const message = await opts.getMemoryReference(event.prompt); if (message) return { message }; }
-            catch (error) { console.warn("[memory] 本轮参考未加载:", (error as Error).message); }
           }
         });
         const getSettings = opts.getConversationSettings;
@@ -310,9 +358,9 @@ async function buildSession(
     systemPromptOverride: base => {
       const effective = opts.systemPrompt || base;
       usesSdkDefaultPrompt = !effective;
-      return effective ? withAgentDeliveryRules(effective, ruleWarnings, opts.deliveryMode) : effective;
+      return effective ? withAgentDeliveryRules(effective, ruleWarnings, opts.deliveryMode, opts.inlineChatPages) : effective;
     },
-    appendSystemPromptOverride: base => usesSdkDefaultPrompt ? [...base, withAgentDeliveryRules("", ruleWarnings, opts.deliveryMode)] : base,
+    appendSystemPromptOverride: base => usesSdkDefaultPrompt ? [...base, withAgentDeliveryRules("", ruleWarnings, opts.deliveryMode, opts.inlineChatPages)] : base,
     agentsFilesOverride: ({ agentsFiles }) => {
       checkWorker();
       ruleWarnings = [];

@@ -10,8 +10,7 @@ import { materialTools, reportLocation, writeTextFile } from "../agent-materials
 import * as path from "node:path";
 import { randomUUID } from "node:crypto";
 import type { ThinkingLevel } from "@earendil-works/pi-agent-core";
-import type {MemorySessionContext} from "../memory/service";
-import type { AgentSessionEvent,AgentSession,ToolDefinition } from "../pi-sdk";
+import type { AgentSession, AgentSessionEvent, ToolDefinition } from "../pi-sdk";
 import { createPiSession, disposePiSession, getPiSessionDir } from "../pi-session";
 import type { PreparedRole } from "../../../shared/agent-templates";
 import { backgroundShellRegistry } from "../background-shell/registry";
@@ -73,8 +72,6 @@ export interface SubagentOptions {
   signal?: AbortSignal;
   readOnly?: boolean;
   outputSchema?: unknown;
-  captureKnowledge?:(context:MemorySessionContext)=>Promise<void>;
-  createKnowledgeTools?:(getContext:()=>MemorySessionContext)=>Promise<ToolDefinition[]>;
   onProgress?: (progress: AgentProgress) => void;
   /** 任务标题(description 摘要,结果注入显示用) */
   title?: string;
@@ -196,7 +193,7 @@ async function runSingleSubagent(opts: SubagentOptions): Promise<SingleResult> {
   const materials = role.profile === "web-research";
   const ceiling = normalizePermissionMode(opts.permissionMode);
   const readOnly = role.readOnly || role.profile === "project-read" || normalizePermissionMode(opts.permissionMode) === "readonly";
-  opts = { ...opts, readOnly, captureKnowledge: materials ? undefined : opts.captureKnowledge };
+  opts = { ...opts, readOnly };
   if (!readOnly && role.designer) {
     const allowed = await opts.canUseTool?.("set_project_design", {}, { signal: opts.signal ?? new AbortController().signal, toolUseID: id });
     if (allowed?.behavior !== "allow") return ended("当前权限无法准备设计资源。");
@@ -243,16 +240,6 @@ async function runSingleSubagent(opts: SubagentOptions): Promise<SingleResult> {
   }
   if (!materials && !readOnly) extraTools.push(await createProjectDesignTool(resolvedPath));
 
-  let knowledgeSession:AgentSession|undefined;
-  const knowledgeContext=():MemorySessionContext=>{
-    const session=knowledgeSession;if(!session)throw new Error("执行会话尚未就绪");
-    const usage=session.getContextUsage(),window=usage?.contextWindow ?? session.model?.contextWindow ?? 0;
-    return {sessionId:session.sessionId,sessionFile:session.sessionManager.getSessionFile(),projectPath:resolvedPath,entries:session.sessionManager.getEntries(),projection:session.sessionManager.buildSessionProjection().entries,current:knowledgeContext,
-      readOnly:opts.readOnly,limited:true,signal:opts.signal,delegationId:opts.delegationId,taskIndex:opts.index,...(window?{usage:{tokens:usage?.tokens ?? 0,contextWindow:window}}:{})};
-  };
-  let knowledgeSetupWarning:string|undefined;
-  if(!materials && opts.createKnowledgeTools)try{extraTools.push(...await opts.createKnowledgeTools(knowledgeContext));}catch(error){knowledgeSetupWarning=`记忆/经验工具未就绪：${(error as Error).message}`;console.warn(knowledgeSetupWarning);}
-
 
   // 结构化输出收集器（yield 工具写入，执行结束后统一返回）
   const yieldItems: YieldItem[] = [];
@@ -288,6 +275,7 @@ async function runSingleSubagent(opts: SubagentOptions): Promise<SingleResult> {
     return isPermissionModeTightening(ceiling, live) ? live : ceiling;
   };
   let failedShell: string | undefined;
+  let activeSession: AgentSession | undefined;
   try {
     signal?.throwIfAborted();
     checkDirectory();
@@ -297,7 +285,7 @@ async function runSingleSubagent(opts: SubagentOptions): Promise<SingleResult> {
         registerOwner: owner => { opts.childSessionIds[opts.index] = owner; },
         createPermission: opts.createWorkerPermission && (owner => opts.createWorkerPermission!(owner, getMode, resolvedPath)) },
       onShellExit: shell => {
-        knowledgeSession?.sessionManager?.appendCustomEntry?.("em-worker-shell-exit", { id: shell.id, exitCode: shell.exitCode, stopped: shell.stopped });
+        activeSession?.sessionManager?.appendCustomEntry?.("em-worker-shell-exit", { id: shell.id, exitCode: shell.exitCode, stopped: shell.stopped });
         if (shell.exitCode !== 0 || shell.stopped) failedShell = `后台命令已结束，退出码 ${shell.exitCode ?? "未知"}。`;
       }, deliveryMode: "task", sessionDir: opts.sessionDir,
       canUseTool: opts.canUseTool ?? (async () => ({ behavior: "deny", message: "子 Agent 缺少宿主权限" })),
@@ -305,14 +293,13 @@ async function runSingleSubagent(opts: SubagentOptions): Promise<SingleResult> {
       getPermissionMode: getMode,
       executionOwner: getDelegation(opts.delegationId)?.parentSessionId,
     });
-    knowledgeSession = session;
+    activeSession = session;
     session.sessionManager?.appendCustomEntry?.("em-execution-role", { template: role.template, profile: role.profile, profileRevision: role.profileRevision,
       mode: getMode(), tools: session.getActiveToolNames?.() });
     opts.childSessionFiles[opts.index] = session.sessionFile ?? "";
     opts.childSessionIds[opts.index] = resolveAgentSessionId(session);
     progress.sessionFile = opts.childSessionFiles[opts.index] || undefined;
     const result = await executeAndCollect(session, opts.task, yieldItems, { ...opts, signal }, progress, id, agentLabel, startMs, opts.outputSchema, () => failedShell);
-    if (knowledgeSetupWarning) result.warning = [result.warning, knowledgeSetupWarning].filter(Boolean).join("\n");
     return result;
   } catch (e) {
     const msg = e instanceof Error ? e.message : String(e);
@@ -496,13 +483,7 @@ async function executeAndCollect(
     clearTimeout(progressTimer);
     unsub();
     opts.signal?.removeEventListener("abort", onAbort);
-    try{
-      if(opts.captureKnowledge&&!opts.signal?.aborted&&!opts.readOnly){
-        const usage=session.getContextUsage();
-        await opts.captureKnowledge({sessionId:session.sessionId,sessionFile:session.sessionManager.getSessionFile(),projectPath:opts.cwd,entries:session.sessionManager.getEntries(),projection:session.sessionManager.buildSessionProjection().entries,limited:true,readOnly:opts.readOnly,signal:opts.signal,delegationId:opts.delegationId,taskIndex:opts.index,usage:usage?{tokens:usage.tokens ?? 0,contextWindow:usage.contextWindow}:undefined});
-      }
-    }catch(error){console.warn("[memory] 子任务结论未排队:",(error as Error).message);}
-    finally{await disposePiSession(session);}
+    await disposePiSession(session);
   }
 
   const rawOutput = collector.getText();
@@ -571,8 +552,6 @@ export interface DelegationRuntime {
   createWorkerPermission?: (owner: string, getMode: () => string, boundCwd: string) => NonNullable<import("../pi-session").PiSessionOptions["canUseTool"]>;
   /** 主会话权限回调（子 Agent 跟随主会话权限模式 + 绝对禁区）；缺省走旧只读包装 */
   canUseTool?: import("../pi-session").PiSessionOptions["canUseTool"];
-  captureKnowledge?:(context:MemorySessionContext)=>Promise<void>;
-  createKnowledgeTools?:(getContext:()=>MemorySessionContext)=>Promise<ToolDefinition[]>;
   onProgress?: (progress: AgentProgress) => void;
 }
 
@@ -622,7 +601,6 @@ export async function runSubagents(
       parentProvider: runtime.parentProvider,
       permissionMode: runtime.parentPermissionMode, getPermissionMode: runtime.getPermissionMode, createWorkerPermission: runtime.createWorkerPermission,
       canUseTool: runtime.canUseTool,
-      createKnowledgeTools:runtime.createKnowledgeTools,captureKnowledge:runtime.captureKnowledge,
     },
   }));
 

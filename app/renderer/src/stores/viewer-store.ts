@@ -12,7 +12,7 @@ import { toast } from "../components/ui/Toast";
  */
 interface ViewerState {
   image: ImageViewerState | null;
-  openImage: (src: string, name?: string) => void;
+  openImage: (src: string, name?: string, diagram?: boolean) => void;
   closeImage: () => void;
   openImageFile: (path: string) => Promise<void>;
 }
@@ -25,7 +25,7 @@ export function baseName(p: string): string {
 
 export const useViewerStore = create<ViewerState>((set) => ({
   image: null,
-  openImage: (src, name) => set({ image: { src, name } }),
+  openImage: (src, name, diagram) => set({ image: { src, name, diagram } }),
   closeImage: () => set({ image: null }),
   // 磁盘图片必须先经主进程读成 dataUrl：dev 下页面源是 http，Chromium 会拦 file:// 资源。
   // 读不到（非图片 / 不在项目内 / 文件不存在 / 过大）时给可见反馈并退回，用户点了没反应等于功能坏了。

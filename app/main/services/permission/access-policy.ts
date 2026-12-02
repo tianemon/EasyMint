@@ -80,6 +80,8 @@ export function protectedCredentialPaths(platform: NodeJS.Platform = process.pla
     path.join(emHome(), "mintbot"),
     path.join(emHome(), "memory"),
     path.join(emHome(), "experiences"),
+    path.join(emHome(), "experiences.json"),
+    path.join(emHome(), "experiences-archive.json"),
     // 配对凭据：`paired-devices.json` 存 `key`（base64 配对密钥）、`paired-mobile-devices.json` 存
     // `sharedSecret`（派生会话密钥的根）。读到它 = 能接入用户的设备通道，属凭据而非普通状态。
     path.join(emHome(), "paired-devices.json"),
@@ -105,6 +107,7 @@ export function protectedPersistencePaths(cwd: string, platform: NodeJS.Platform
   const paths = [
     // MCP 配置：决定"下次会话能启动哪些本地进程 / 连哪些远端"，属后续执行能力的载体。
     // 新位置（agent/ 下，与 Pi 同层）；旧位置一并列出——迁移未完成时 readUserMcpServers 仍回落读它。
+    path.join(emHome(), "chat-assets"),
     path.join(emAgentDir(), "mcp.json"),
     path.join(emHome(), "mcp.json"),
     // 历史服务器自述已停用，仍保护旧文件，兼容旧版应用回退。
@@ -127,6 +130,8 @@ export function protectedPersistencePaths(cwd: string, platform: NodeJS.Platform
     // 内置运行时、经验与 Agent 模板保留写保护；技能目录按普通路径处理。
     path.join(emHome(), "runtime-tools"),
     path.join(emHome(), "experiences"),
+    path.join(emHome(), "experiences.json"),
+    path.join(emHome(), "experiences-archive.json"),
     path.join(emHome(), "agent-templates.json"),
     path.join(home, ".config", "autostart"),
     path.join(home, ".config", "systemd"),
@@ -145,6 +150,8 @@ export function protectedPersistencePaths(cwd: string, platform: NodeJS.Platform
     path.join(cwd, ".mcp.json"),
     // 项目经验库与全局经验库同口径保护。
     path.join(cwd, ".easymint", "experiences"),
+    path.join(cwd, ".easymint", "experiences.json"),
+    path.join(cwd, ".easymint", "experiences-archive.json"),
   ];
   if (platform === "win32") {
     const appData = process.env.APPDATA || path.win32.join(home, "AppData", "Roaming");

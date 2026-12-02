@@ -70,7 +70,7 @@ function packageNameOf(spec) {
   return spec.startsWith("@") ? parts.slice(0, 2).join("/") : parts[0];
 }
 
-const IMPORT_RE = /(?:from\s+|import\s*\(\s*|require\(\s*)["']([^"']+)["']/g;
+const IMPORT_RE = /(?:from\s+|(?<![\w$.])import\s*\(\s*|require\(\s*)["']([^"']+)["']/g;
 
 function main() {
   const pkg = JSON.parse(fs.readFileSync(path.join(ROOT, "package.json"), "utf-8"));

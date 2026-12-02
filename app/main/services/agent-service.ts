@@ -1,3 +1,7 @@
+import { beginReplyFileWrites, rememberReplyPublication, toolAssetSource } from "./reply-file-writes";
+import { captureReplyPages } from "./reply-pages";
+import { visualMarker } from "../../shared/reply-parts";
+import { publishAsset } from "./chat-asset-store";
 import os from "node:os";
 import { AUTO_MODEL_ID } from "../../shared/native-ai";
 import { createImageGenerationTool } from "./tools/image-generation-tool";
@@ -33,7 +37,7 @@ import { isSessionOpenElsewhere } from "./session-visibility";
 import { sumUsage, type UsageEntry } from "./usage-totals";
 import { createSkillTool, createManageSkillTool } from "./tools/skill-tool";
 import { createMemoryTool } from "./tools/memory-tool";
-import {evidenceMessages,type MemoryUserAnswer} from "./memory/source";
+import type { MemoryUserAnswer } from "./memory/source";
 import {discoverSessions} from "./memory/tool-sessions";
 import { createOtherSessionsTool } from "./tools/other-sessions-tool";
 import { MemoryService, type MemorySessionContext } from "./memory/service";
@@ -668,18 +672,18 @@ export class AgentService {
       },
       // Task children may outlive their parent's active chat entry.
       busy: () => this.activePromptSessions.size > 0 || this.activeRuns.size > 0 || getRunningSummary().count > 0,
-      getSession: id => { const chat = this.findActiveChat(id); return chat?.session ? { entries: chat.session.sessionManager.getEntries(), file:chat.session.sessionManager.getSessionFile() } : undefined; },
+      getSession: id => { const chat = this.findActiveChat(id); return chat?.session ? { entries: chat.session.sessionManager.getEntries() } : undefined; },
     });
     void this.memory.initialize().catch(error => console.warn("[memory] 初始化未完成:", (error as Error).message));
   }
   memoryContext(id: string, projectPath?: string): MemorySessionContext {
     const sessionId = resolveParentSessionId(id), chat = this.findActiveChat(sessionId);
     if (!chat?.session) throw new Error("当前会话尚未就绪");
-    const session = chat.session, projection = session.sessionManager.buildSessionProjection();
+    const session = chat.session;
     const usage = session.getContextUsage();
     const window = usage?.contextWindow ?? session.model?.contextWindow;
-    const tokens = usage?.tokens ?? estimateMemoryTokens(JSON.stringify(projection.messages) + session.systemPrompt) + 2048;
-    return { sessionId, projectPath: projectPath ?? chat.projectPath, current: () => this.memoryContext(sessionId, projectPath), entries: session.sessionManager.getEntries(), projection: projection.entries,
+    const tokens = usage?.tokens ?? estimateMemoryTokens(JSON.stringify(session.messages) + session.systemPrompt) + 2048;
+    return { sessionId, projectPath: projectPath ?? chat.projectPath, entries: session.sessionManager.getEntries(),
       ...(window ? { usage: { tokens, contextWindow: window } } : {}) };
   }
   /** 输出期间被跳过重绑的会话存在 → 回合结束后补一次 refreshActiveSessionsModel */
@@ -735,11 +739,14 @@ export class AgentService {
     return getActiveModel(store) ?? null;
   }
 
+  private chatAssetProject(projectPath: string) {
+    return this.store.getProjects().find(project => path.resolve(project.path) === path.resolve(projectPath));
+  }
+
   private async buildExtraTools(projectPath: string, sessionId: string, chatId?: string, opts?: { worker?: boolean }): Promise<{
     tools: ToolDefinition[];
     canUseTool: CanUseToolFn;
-    /** 主对话记忆工具声明是否已注册（功能与写入权限另在宿主实时校验） */
-    memoryInstalled: boolean;
+    inlineChatPages: boolean;
   }> {
     // 权限回调：按 sessionId 隔离白名单，由 createPiSession 统一包装所有工具（含基础 coding 工具）。
     // cwd 用于标准（半沙盒）模式的越界写判定——只允许写当前工作空间内的文件。
@@ -751,11 +758,7 @@ export class AgentService {
       resolveParentSessionId,
     );
 
-    const childKnowledgeContext=async(getChildContext:()=>MemorySessionContext,ownerToolCallId:string)=>{
-      const ownerFile=this.findActiveChat(sessionId)?.session?.sessionManager.getSessionFile();
-      const parent=this.memoryContext(sessionId,projectPath),owner=(await evidenceMessages(parent.entries,true)).find(entry=>entry.entryId===`toolcall:${ownerToolCallId}`);
-      const getContext=():MemorySessionContext=>({...getChildContext(),current:getContext,permissionSessionId:resolveParentSessionId(sessionId),ownerEntryId:owner?.entryId,ownerHash:owner?.hash,ownerMessageEntryId:owner?.messageEntryId,ownerSessionFile:ownerFile});return getContext;
-    };
+    const assetProject = opts?.worker ? undefined : this.chatAssetProject(projectPath);
     try {
       const taskTool = await createTaskTool({
         cwd: projectPath,
@@ -763,13 +766,6 @@ export class AgentService {
         store: this.store,
         parentSessionId: sessionId,
         chatId,
-        createKnowledgeTools:async(getChildContext,ownerToolCallId)=>{
-          const getContext=await childKnowledgeContext(getChildContext,ownerToolCallId);
-          return [await createMemoryTool(this.memory,getContext),await createMemoryTool(this.memory,getContext,"experience")];
-        },
-        captureKnowledge:async(context,ownerToolCallId)=>{
-          const getContext=await childKnowledgeContext(()=>context,ownerToolCallId);const child=getContext();if(child.sessionFile)await this.memory.capture(child,child.sessionFile);
-        },
         // 思考等级懒取：委派发生时读主会话当前生效值——这是子 Agent 等级的**唯一来源**
         // （模板与委派参数都不再能配等级，见 task/model-resolution.ts）。
         // 以会话真值 session.thinkingLevel 为准（与 broadcastThinkingLevel 同源），
@@ -806,7 +802,21 @@ export class AgentService {
       const listAgentsTool = await createListAgentsTool(sessionId);
       const readAgentLogTool = await createReadAgentLogTool(sessionId);
       const allTools = [taskTool, await createTemplateListTool("em"), stopAgentTool, listAgentsTool, readAgentLogTool, ...productTools];
-      if (this.store.getSettings().nativeAi?.imageModel) allTools.push(createImageGenerationTool(projectPath, this.store, canUseTool));
+      const ownsProject = () => !!assetProject && this.store.getProjects()
+        .some(project => project.id === assetProject.id && project.path === assetProject.path);
+      if (this.store.getSettings().nativeAi?.imageModel) {
+        allTools.push(createImageGenerationTool(projectPath, this.store, canUseTool, assetProject
+          ? async (file, id, ctx, signal) => {
+            const stamp = await publishAsset(assetProject, toolAssetSource(ctx.sessionManager, id), { path: file, referenceOnly: true }, async () => {
+              signal.throwIfAborted();
+              if (!ownsProject()) throw new Error("Project changed");
+              const permission = await canUseTool("write", { path: file }, { signal, toolUseID: id });
+              if (permission.behavior === "deny") throw new Error(permission.message);
+            });
+            rememberReplyPublication(ctx.sessionManager, stamp);
+            broadcast("assets:changed", projectPath);
+          } : undefined));
+      }
       // 粘贴导入工具（用户明确意图驱动，恒装——见 import-tools.ts 头注释）
       allTools.push(...(await createImportTools()));
       // use_skill 非挂起类（读+统计），worker 也装——提示词多处「用 use_skill 加载」在 worker 同样成立；
@@ -831,23 +841,20 @@ export class AgentService {
       if (this.store.getSettings().manageSkillEnabled) {
         allTools.push(await createManageSkillTool(projectPath));
       }
-      // One fixed declaration; live settings and per-chat mode gate all operations in the host.
-      // Background workers do not own user memory. Legacy experience tools no longer write a second store.
-      const memoryInstalled = !opts?.worker;
-      if (memoryInstalled) {
+      // Live memory settings gate the main conversation tool on execution.
+      if (!opts?.worker) {
         allTools.push(await createMemoryTool(this.memory, () => this.memoryContext(sessionId, projectPath)));
-        allTools.push(await createMemoryTool(this.memory, () => this.memoryContext(sessionId, projectPath),"experience"));
         allTools.push(await createOtherSessionsTool(projectPath,async target=>{const project=this.memory.project(target);if(!project)throw new Error("项目未登记");await this.memory.selectedProject(this.memoryContext(sessionId,projectPath),project.id);}));
       }
 
-      return { tools: allTools, canUseTool, memoryInstalled };
+      return { tools: allTools, canUseTool, inlineChatPages: !!assetProject };
     } catch (e) {
       console.error("[agent] tool creation failed:", e);
-      return { tools: [], canUseTool, memoryInstalled: false };
+      return { tools: [], canUseTool, inlineChatPages: !!assetProject };
     }
   }
 
-  private buildSystemPrompt(projectPath: string, _isDesigner?: boolean, _opts?: { worker?: boolean; memoryInstalled?: boolean; collaborationModeIds?: string[] }): string {
+  private buildSystemPrompt(projectPath: string): string {
     const parts: string[] = [];
 
     parts.push("你运行在 EasyMint 桌面应用中。当前身份由主对话配置或任务调度提供；实际工具、权限与宿主事件以运行时为准。");
@@ -855,7 +862,6 @@ export class AgentService {
     // skill 注入已收敛到 Pi 原生 <available_skills>（pi-session skillsOverride 并入四来源），
     // EM 自拼 skills 段（buildSkillsPrompt）退役——避免双重注入
 
-    // 动态 section(借鉴 cc section 组装):项目环境 + 项目类型规范
     const env = buildProjectEnvSection(projectPath);
     if (env) parts.push(env);
 
@@ -929,7 +935,31 @@ export class AgentService {
     };
     // 条目 id 回填:SDK 不对普通 message 条目 emit entry_appended(见 createMessageEntryTracker),
     // 在落盘后回查 sessionManager 补发——前端据此给气泡回填 entryId(编辑/重新生成入口的锚点)
-    const entryTracker = createMessageEntryTracker({ getSession: () => session, emit: emitEvent });
+    const project = chat?.projectPath ? this.chatAssetProject(chat.projectPath) : undefined;
+    const fileRun = project ? beginReplyFileWrites(session.sessionManager, project) : undefined;
+    const captures: Promise<void>[] = [];
+    const entryTracker = createMessageEntryTracker({
+      getSession: () => session, emit: emitEvent,
+      onPersisted: entry => {
+        const message = entry.message;
+        if (!project || !fileRun || !chat || message.role !== "assistant" || message.stopReason !== "stop") return;
+        const needsCapture = message.content.some(b => b.type === "text" &&
+          (b.text.includes(visualMarker[0]!) || (fileRun.writes.produced && b.text.includes("["))));
+        const manager = session.sessionManager;
+        if (!needsCapture || !manager.getSessionFile()) return;
+        const check = async () => {
+          promptAbortSignal?.throwIfAborted();
+          if (!this.store.getProjects().some(p => p.id === project.id && p.path === project.path))
+            throw new Error("Project changed");
+        };
+        captures.push(captureReplyPages(project, manager.getSessionId(), entry.id, message, check, {
+          writes: fileRun.writes,
+          writable: () => normalizePermissionMode(readCache(chat.sessionId)?.permissionMode) !== "readonly",
+        }).then(count => {
+          if (count) broadcast("assets:changed", project.path);
+        }).catch(error => console.warn("[chat-assets] Reply capture failed", error)));
+      },
+    });
 
     const unsub = session.subscribe((event: AgentSessionEvent) => {
       try {
@@ -1008,9 +1038,13 @@ export class AgentService {
           },
         });
       await send;
-      if (chat && this.memory) {
+      entryTracker.flush();
+      await Promise.all(captures);
+      if (chat && !systemPayload && !promptAbortSignal?.aborted) {
         const file = session.sessionManager.getSessionFile();
-        if (file) void this.memory.capture(this.memoryContext(sessionId), file).catch(error => console.warn("[memory] 结论排队未完成:", (error as Error).message));
+        if (file) await this.memory.capture({
+          sessionId, projectPath: chat.projectPath, entries: session.sessionManager.getEntries(),
+        }, file).catch(error => console.warn("[memory] 结论排队未完成:", (error as Error).message));
       }
 
       // (系统消息通知走 injectSystemMessage 的 triggerTurn: false 路径,不经此回合)
@@ -1093,6 +1127,7 @@ export class AgentService {
       }, 500);
     } finally {
       unsub();
+      fileRun?.release();
       if (chat) chat.waitingForUser = false;
       this.activePromptSessions.delete(sessionId);this.memory.frontIdle();
       // 输出中跳过了模型重绑(避免打断回合)的会话:回合结束(空闲)补一次刷新——
@@ -1188,7 +1223,7 @@ export class AgentService {
           model,
           thinkingLevel: "medium",
           store: this.store,
-          systemPrompt: this.buildSystemPrompt(resolvedPath, false, { worker: true }),
+          systemPrompt: this.buildSystemPrompt(resolvedPath),
           deliveryMode: "task",
           extraTools,
           canUseTool,
@@ -1376,7 +1411,6 @@ export class AgentService {
       // 打断路径没有界面可提示（用户按的是停止，撤回失败只是消息留在上下文里，不会两版并存）→ 只记日志；
       // 落点不符时没写 pin、文件尾仍在原处，重开即原样
       if (!rewind.ok) console.warn(`[agent] 打断撤回未生效：${rewind.error}（startId=${startId}）`);
-      else await this.memory.sourceChanged(chat.sessionId, chat.projectPath, session.sessionManager.getEntries());
       return rewind.ok;
     } catch (e) {
       console.warn(`[agent] 打断撤回失败：${(e as Error).name}: ${(e as Error).message}`);
@@ -1567,7 +1601,6 @@ export class AgentService {
       try {
         const rewind = await this.rewindBranchTo(session, rewindId);
         if (!rewind.ok) return rewind;
-        await this.memory.sourceChanged(chat.sessionId, chat.projectPath, mgr.getEntries());
         return toPrompt ? { ok: true, promptEntryId: rewindId } : { ok: true };
       } catch (e) {
         const err = e as Error;
@@ -1677,7 +1710,6 @@ export class AgentService {
           : null;
         const editId = mgr.appendContextEdit(targetEntryId, replacement);
         session.refreshContext();
-        await this.memory.sourceChanged(chat.sessionId, chat.projectPath, mgr.getEntries());
         console.log(`[agent] ${verb}：目标 ${targetEntryId} → 编辑条目 ${editId}（leaf=${mgr.getLeafId() ?? "null"}，模型上下文 ${session.messages.length} 条）`);
         return { ok: true };
       } catch (e) {
@@ -1781,7 +1813,6 @@ export class AgentService {
         session.sessionManager.appendContextEdit(candidate.entryId, { content: content as Array<{ type: "text"; text: string }> });
       }
       session.refreshContext();
-      await this.memory.sourceChanged(sessionId, chat!.projectPath, session.sessionManager.getEntries());
       rollback = null;
       return { ok: true, removedBytes: chosen.reduce((total, entry) => total + entry.encodedBytes, 0), removedImages: chosen.reduce((total, entry) => total + entry.imageCount, 0) };
     } catch (error) {
@@ -1858,7 +1889,6 @@ export class AgentService {
         mgr.appendContextEdit(candidate.entryId, { content: content as Array<{ type: "text"; text: string }> });
       }
       session.refreshContext();
-      await this.memory.sourceChanged(sessionId, chat!.projectPath, session.sessionManager.getEntries());
       rollback = null;
       return {
         ok: true,
@@ -2013,8 +2043,6 @@ export class AgentService {
         throw new Error(resumeSessionId ? "当前供应商没有可用模型，请在设置里配置" : "未配置 AI 模型，请在设置中配置 API");
       }
 
-      // 恢复会话时补全 isDesigner：tab 恢复不会带此标记，从持久化的 session 类型中读取
-      const designer = resumeSessionId ? sessionAgentTypes.get(resumeSessionId) === "designer" : Boolean(isDesigner);
       const modeIds = requestedModes ?? (resumeSessionId
         ? fixedModes!
         : [...new Set([...availableModes.filter(mode => mode.defaultEnabled).map(mode => mode.id), ...(isDesigner ? [UI_DESIGN_MODE_ID] : [])])]);
@@ -2053,7 +2081,7 @@ export class AgentService {
       };
 
       // 新建与恢复会话统一注入工具（历史实现恢复分支留空 → 恢复会话无 task/产品工具、无权限控制）
-      const { tools: extraTools, canUseTool, memoryInstalled } = await this.buildExtraTools(
+      const { tools: extraTools, canUseTool, inlineChatPages } = await this.buildExtraTools(
         resolvedPath,
         resumeSessionId ?? newSessionId,
         chatId,
@@ -2101,10 +2129,11 @@ export class AgentService {
                 thinkingLevel: thinkingLevel as Parameters<typeof resumePiSession>[0]["thinkingLevel"],
                 store: this.store,
                 resumeSessionFile: info.path,
-                systemPrompt: this.buildSystemPrompt(resolvedPath, designer, { memoryInstalled, collaborationModeIds: modeIds }),
+                systemPrompt: this.buildSystemPrompt(resolvedPath),
                 getConversationSettings,
                 getMemoryReference: prompt => this.memory.reference(this.memoryContext(resumeSessionId, resolvedPath), prompt),
                 deliveryMode: "conversation",
+                inlineChatPages,
                 extraTools,
                 canUseTool,
                 permissionMode: modeForCreation,
@@ -2129,10 +2158,11 @@ export class AgentService {
             agentDir: this.getAgentDir(),
             model: piModel ?? undefined,
             store: this.store,
-            systemPrompt: this.buildSystemPrompt(resolvedPath, designer, { memoryInstalled, collaborationModeIds: modeIds }),
+            systemPrompt: this.buildSystemPrompt(resolvedPath),
             getConversationSettings,
             getMemoryReference: prompt => this.memory.reference(this.memoryContext(newSessionId, resolvedPath), prompt),
             deliveryMode: "conversation",
+            inlineChatPages,
             extraTools,
             canUseTool,
             permissionMode: modeForCreation,

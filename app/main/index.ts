@@ -1,4 +1,5 @@
 import { pathToFileURL } from "node:url";
+import { registerAssetScheme, installAssetProtocol } from "./services/chat-asset-stream";
 import {powerMonitor} from "electron";
 import { translateAppText } from "../shared/i18n/app-messages";
 import { projectWindowRoute } from "../shared/project-window";
@@ -337,6 +338,9 @@ export async function createWindow(hash?: string, isMain = false): Promise<Brows
 
   watchRendererGone(window);
 
+  window.webContents.on("will-frame-navigate", event => {
+    if (!event.isMainFrame && event.frame?.url.startsWith("em-asset:")) event.preventDefault();
+  });
   window.webContents.setWindowOpenHandler(({ url }) => {
     shell.openExternal(url);
     return { action: "deny" };
@@ -357,7 +361,9 @@ export async function createWindow(hash?: string, isMain = false): Promise<Brows
   return window;
 }
 
+registerAssetScheme();
 app.whenReady().then(async () => {
+  installAssetProtocol();
   // 先按系统外观应用一次 Dock 图标（仅 macOS；其它平台在 applyDockIcon 内直接返回）。
   // 已知限制：应用有窗口之前调用不会立刻改变可见图标（启动阶段那张 tile 是 macOS 用 bundle 图标画的，
   // 要等窗口出现才重绘）——这步只让那次重绘就用上我们的图标与最接近的主题。

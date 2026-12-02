@@ -1,0 +1,372 @@
+import { isPagePlacement } from "./reply-pages";
+import { pageStateFile, readPageState } from "./page-state-store";
+import { saveLeasedPageState } from "./chat-asset-stream";
+import { BrowserWindow, clipboard, dialog, ipcMain, shell, type IpcMainInvokeEvent } from "electron";
+import { copyFile, readFile, realpath, stat } from "node:fs/promises";
+import path from "node:path";
+import { execFile } from "node:child_process";
+import { promisify } from "node:util";
+import { pathToFileURL } from "node:url";
+import { z } from "zod";
+import { assetFormat, type AssetPreview, type AssetVersion } from "../../shared/chat-assets";
+import { htmlDelivery } from "./chat-html";
+import { fileOpeners } from "./chat-asset-openers";
+import { copyInlinePreview } from "./copy-inline-preview";
+import { renderChatDiagram } from "./chat-diagram";
+import {
+  listAssets,
+  snapshotFile,
+  externalVersionFile,
+  hasFileGrant,
+  grantFileAccess,
+} from "./chat-asset-store";
+import { projectAssetVersion, projectAssetHistory, projectDeliveries } from "./chat-asset-catalog";
+import { archiveCurrentAsset } from "./chat-asset-archive";
+import { broadcast } from "./ipc-broadcast";
+import {
+  canonicalPolicyPath,
+  pathHitsAny,
+  protectedControlPaths,
+  protectedCredentialPaths,
+} from "./permission/access-policy";
+import { getWindowProjectId } from "./window-manager";
+import { resolveAssetFile } from "./chat-asset-files";
+import { leaseAsset, releaseAsset } from "./chat-asset-stream";
+import { t } from "./ui-language";
+import { resolveHome } from "../utils/paths";
+import type { Store } from "./store";
+
+const run = promisify(execFile);
+const targetSchema = z.union([
+  z.object({ path: z.string().min(1).max(16384) }),
+  z.object({
+    assetId: z.string().uuid(),
+    version: z.number().int().positive(),
+  }),
+]);
+const placementSchema = z.object({
+  sessionId: z.string().min(1).max(256),
+  entryId: z.string().min(1).max(256),
+  slot: z.number().int().min(-1).max(1000000),
+});
+const owners = new WeakSet<Electron.WebContents>();
+
+function mainFrameWindow(event: IpcMainInvokeEvent) {
+  const wc = event.sender;
+  const win = BrowserWindow.fromWebContents(wc);
+  if (!win || !event.senderFrame || event.senderFrame !== wc.mainFrame) throw new Error("Invalid window");
+  return win;
+}
+
+function owner(event: IpcMainInvokeEvent, root: unknown, store: Store) {
+  const wc = event.sender;
+  const win = mainFrameWindow(event);
+  const project = store.getProjects().find((p) => p.id === getWindowProjectId(win.id) && p.path === root);
+  if (!project) throw new Error("Project is no longer open");
+  if (!owners.has(wc)) {
+    owners.add(wc);
+    const id = wc.id;
+    wc.once("destroyed", () => releaseAsset(id));
+  }
+  const valid = () =>
+    !wc.isDestroyed() && !win.isDestroyed() && getWindowProjectId(win.id) === project.id;
+  return { win, project, valid };
+}
+
+async function chooseApplication(win: BrowserWindow, file: string) {
+  if (process.platform === "win32") {
+    await run("rundll32.exe", ["shell32.dll,OpenAs_RunDLL", file]);
+    return;
+  }
+  const mac = process.platform === "darwin";
+  const choice = await dialog.showOpenDialog(win, {
+    title: t("assets.openWith"),
+    defaultPath: mac ? "/Applications" : "/usr/share/applications",
+    properties: ["openFile"],
+    filters: [{ name: t("assets.application"), extensions: [mac ? "app" : "desktop"] }],
+  });
+  const selected = choice.filePaths[0];
+  if (choice.canceled || !selected) return;
+  if (mac) await run("/usr/bin/open", ["-a", selected, file]);
+  else await run("gio", ["launch", selected, file]);
+}
+async function copyFileToClipboard(file: string) {
+  if (process.platform === "win32") {
+    await run(
+      "powershell.exe",
+      [
+        "-NoProfile",
+        "-NonInteractive",
+        "-STA",
+        "-Command",
+        "Add-Type -AssemblyName System.Windows.Forms; $files = New-Object System.Collections.Specialized.StringCollection; [void]$files.Add($env:EM_CLIPBOARD_FILE); [Windows.Forms.Clipboard]::SetFileDropList($files)",
+      ],
+      { env: { ...process.env, EM_CLIPBOARD_FILE: file } },
+    );
+    return;
+  }
+  const url = pathToFileURL(file).href;
+  clipboard.writeBuffer(
+    process.platform === "darwin" ? "public.file-url" : "text/uri-list",
+    Buffer.from(url),
+  );
+}
+
+export function registerChatAssetIpc(store: Store): void {
+  async function resolve(event: IpcMainInvokeEvent, root: unknown, raw: unknown, interactive: boolean) {
+    const ctx = owner(event, root, store);
+    const target = targetSchema.parse(raw);
+    let stamp: AssetVersion | undefined;
+    if ("assetId" in target) {
+      stamp = await projectAssetVersion(ctx.project, target.assetId, target.version);
+      if (!stamp.currentFile) {
+        const file = await snapshotFile(ctx.project, stamp);
+        if (!ctx.valid()) throw new Error("Project changed");
+        return {
+          ...ctx,
+          file,
+          stamp,
+          name: stamp.filename,
+          format: assetFormat(stamp.filename)!,
+        };
+      }
+    }
+    const { file, inside } = await resolveAssetFile(
+      ctx.project.path,
+      "path" in target ? target.path : stamp!.sourcePath,
+    );
+    if (stamp?.referenceOnly && !inside) throw new Error("File is unavailable");
+    if (!inside && !(await hasFileGrant(ctx.project, file))) {
+      if (!interactive) throw new Error("Select the file to open it");
+      const selected = await dialog.showOpenDialog(ctx.win, {
+        title: t("assets.selectExternal"),
+        defaultPath: file,
+        properties: ["openFile"],
+      });
+      if (selected.canceled) return null;
+      if (!selected.filePaths[0] || (await realpath(selected.filePaths[0])) !== file)
+        throw new Error("Selected file differs from the reference");
+      if (!ctx.valid()) throw new Error("Project changed");
+      await grantFileAccess(ctx.project, file);
+    }
+    if (!ctx.valid()) throw new Error("Project changed");
+    return {
+      ...ctx,
+      file,
+      stamp,
+      name: path.basename(file),
+      format: assetFormat(file)!,
+    };
+  }
+  ipcMain.handle("assets:copy-inline-image", (event, root, url) => {
+    owner(event, root, store);
+    return copyInlinePreview(event.sender, z.string().max(100).parse(url));
+  });
+  ipcMain.handle("assets:diagram", (event, source) => {
+    mainFrameWindow(event);
+    return renderChatDiagram(z.string().max(32000).parse(source));
+  });
+  ipcMain.handle("assets:timeline", (event, root, sid) =>
+    listAssets(owner(event, root, store).project, z.string().min(1).max(200).parse(sid), true),
+  );
+  ipcMain.handle("assets:list", async (event, root, sid) => {
+    const { project } = owner(event, root, store);
+    const sessionId = z.string().max(200).optional().parse(sid);
+    return projectDeliveries(project, sessionId);
+  });
+  ipcMain.handle("assets:versions", async (event, root, id) => {
+    const { project } = owner(event, root, store);
+    return projectAssetHistory(project, z.string().uuid().parse(id));
+  });
+  ipcMain.handle("assets:reference-path", async (event, root, target) => {
+    const item = await resolve(event, root, target, false);
+    if (!item) throw new Error("File is unavailable");
+    return item.file;
+  });
+  ipcMain.handle("assets:archive", async (event, root, raw) => {
+    const ctx = owner(event, root, store);
+    const target = targetSchema.parse(raw);
+    if (!("assetId" in target)) throw new Error("Select a file delivery to archive");
+    const source = await projectAssetVersion(ctx.project, target.assetId, target.version);
+    const stamp = await archiveCurrentAsset(ctx.project, source, (file) => {
+      if (!ctx.valid()) throw new Error("Project changed");
+      if (pathHitsAny(file, protectedControlPaths(ctx.project.path), ctx.project.path))
+        throw new Error("File is unavailable");
+    });
+    broadcast("assets:changed", ctx.project.path);
+    return stamp;
+  });
+  ipcMain.handle("assets:save-page-state", (event, root, url, raw) => {
+    owner(event, root, store);
+    return saveLeasedPageState(event.sender.id, url, raw);
+  });
+  ipcMain.handle("assets:page-context", async (event, root, target, placement) => {
+    const ctx = owner(event, root, store);
+    const at = placementSchema.parse(placement);
+    const ref = targetSchema.parse(target);
+    if (!("assetId" in ref)) return null;
+    const stamp = await projectAssetVersion(ctx.project, ref.assetId, ref.version);
+    if (!(await isPagePlacement(ctx.project, at, stamp))) return null;
+    const state = await readPageState(pageStateFile(ctx.project, at, stamp));
+    return ctx.valid() ? (state?.modelContent ?? null) : null;
+  });
+  ipcMain.handle(
+    "assets:preview",
+    async (event, root, target, interactive, placement): Promise<AssetPreview | null> => {
+      const item = await resolve(event, root, target, interactive === true);
+      if (!item) return null;
+      const [kind, originalMime] = item.format;
+      const diagram = kind === "diagram" && item.stamp && !item.stamp.currentFile;
+      const file = diagram ? path.join(path.dirname(item.file), "diagram.svg") : item.file;
+      const mime = diagram ? "image/svg+xml" : originalMime;
+      let extractedText: string | undefined;
+      if (
+        kind === "document" &&
+        !mime.startsWith("text/") &&
+        mime !== "application/pdf" &&
+        !item.name.toLowerCase().endsWith(".docx")
+      ) {
+        const { extractDocumentText } = await import("./doc-extract");
+        const result = await extractDocumentText(file);
+        if (!result?.ok) throw new Error(result?.message || "Document preview unavailable");
+        extractedText = result.text;
+      }
+      const standalone =
+        kind === "page"
+          ? item.stamp && !item.stamp.referenceOnly
+            ? !item.stamp.currentFile
+            : !(await htmlDelivery(file, false)).currentFile
+          : undefined;
+      if (diagram && (await stat(item.file)).size > 128_000)
+        throw new Error("Diagram source is too large");
+      const diagramSource = diagram ? await readFile(item.file, "utf8") : undefined;
+      const identity = await stat(file);
+      if (
+        (mime.startsWith("text/") && identity.size > 16 * 1024 * 1024) ||
+        (item.name.toLowerCase().endsWith(".docx") && identity.size > 100 * 1024 * 1024)
+      )
+        throw new Error("File exceeds the inline preview limit");
+      if (!item.valid()) throw new Error("Project changed");
+      const at = placement === undefined ? undefined : placementSchema.parse(placement);
+      const stateFile =
+        at && item.stamp && (await isPagePlacement(item.project, at, item.stamp))
+          ? pageStateFile(item.project, at, item.stamp)
+          : undefined;
+      const url = leaseAsset({
+        stateFile,
+        file,
+        mime,
+        owner: event.sender.id,
+        valid: item.valid,
+        identity: { dev: identity.dev, ino: identity.ino },
+      });
+      return {
+        kind,
+        mime,
+        name: item.name,
+        path: item.file,
+        url,
+        stamp: item.stamp,
+        extractedText,
+        standalone,
+        diagramSource,
+      };
+    },
+  );
+  ipcMain.handle("assets:release", (event, url) => {
+    if (typeof url === "string") releaseAsset(event.sender.id, url);
+  });
+  ipcMain.handle("assets:openers", async (event, root, raw) => {
+    const { project } = owner(event, root, store);
+    const target = targetSchema.parse(raw);
+    let file: string;
+    if ("path" in target) file = (await resolveAssetFile(project.path, target.path)).file;
+    else {
+      const record = await projectAssetVersion(project, target.assetId, target.version);
+      file = record.currentFile
+        ? (await resolveAssetFile(project.path, record.sourcePath)).file
+        : await snapshotFile(project, record);
+    }
+    return fileOpeners(file);
+  });
+  ipcMain.handle("assets:act", async (event, root, target, action, application) => {
+    if (action === "copyPath") {
+      const ctx = owner(event, root, store),
+        value = targetSchema.parse(target);
+      if ("path" in value) {
+        clipboard.writeText(path.resolve(ctx.project.path, resolveHome(value.path)));
+        return;
+      }
+    }
+    const item = await resolve(event, root, target, true);
+    if (!item) return;
+    const shellAction = ["open", "openWith", "reveal", "copyPath", "copyFile"].includes(action);
+    const file =
+      shellAction && item.stamp && !item.stamp.currentFile
+        ? await externalVersionFile(item.project, item.stamp, item.file)
+        : item.file;
+    if (!item.valid()) throw new Error("Project changed");
+    switch (action) {
+      case "open": {
+        const err = await shell.openPath(file);
+        if (err) throw new Error(err);
+        break;
+      }
+      case "openWith": {
+        if (!application) await chooseApplication(item.win, file);
+        else {
+          const allowed = (await fileOpeners(file)).find((a) => a.id === application);
+          if (!allowed || !item.valid()) throw new Error("Application unavailable");
+          if (process.platform === "darwin") await run("/usr/bin/open", ["-a", allowed.id, file]);
+          else if (process.platform === "linux") await run("gio", ["launch", allowed.id, file]);
+          else {
+            const error = await shell.openPath(file);
+            if (error) throw new Error(error);
+          }
+        }
+        break;
+      }
+      case "reveal":
+        shell.showItemInFolder(file);
+        break;
+      case "copyPath":
+        clipboard.writeText(file);
+        break;
+      case "copyFile":
+        await copyFileToClipboard(file);
+        break;
+      case "copyText": {
+        if (item.format[1].startsWith("text/")) {
+          if ((await stat(file)).size > 8 * 1024 * 1024) throw new Error("Text exceeds clipboard limit");
+          clipboard.writeText(await readFile(file, "utf8"));
+        } else if (item.format[0] === "document") {
+          const { extractDocumentText } = await import("./doc-extract");
+          const result = await extractDocumentText(file);
+          if (!result?.ok || result.truncated) throw new Error("Document could not be copied in full");
+          if (item.valid()) clipboard.writeText(result.text);
+        } else throw new Error("File cannot be copied as text");
+        break;
+      }
+      case "save": {
+        const out = await dialog.showSaveDialog(item.win, {
+          defaultPath: item.name,
+        });
+        if (out.canceled || !out.filePath || !item.valid()) break;
+        const dest = canonicalPolicyPath(out.filePath, item.project.path);
+        if (
+          pathHitsAny(
+            dest,
+            [...protectedControlPaths(item.project.path), ...protectedCredentialPaths()],
+            item.project.path,
+          )
+        )
+          throw new Error("Choose a destination outside managed configuration");
+        if ((await realpath(file)) !== file) throw new Error("Source file changed");
+        if (dest !== file) await copyFile(file, dest);
+        break;
+      }
+      default:
+        throw new Error("Unsupported file action");
+    }
+  });
+}

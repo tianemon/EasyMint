@@ -15,6 +15,8 @@ import { fauxAssistantMessage, fauxProvider, fauxToolCall } from "@earendil-work
 import { createPiSession, resumePiSession, disposePiSession } from "./pi-session";
 import { getModelRuntime } from "./pi-init";
 import { Store } from "./store";
+import { CHAT_REPLY_RULES, INLINE_PAGE_RULES } from "./agent-core";
+import { discoverAvailableExtensions, setPiExtensionApproved } from "./pi-extension-service";
 import { getAgentDeliveryRules } from "./agent-context-rules";
 import type { AgentDeliveryMode } from "./agent-context-rules";
 
@@ -44,8 +46,8 @@ async function setup(files: Record<string, string> = {}) {
   runtime.registerNativeProvider(faux.provider); await runtime.refresh({ allowNetwork: false });
   vi.mocked(getModelRuntime).mockResolvedValue(runtime);
   const opts = { cwd, agentDir, store: new Store(root), model: runtime.getModel("delivery-fixture", "fixture")!, permissionMode: "readonly" };
-  return { root, cwd, faux, opts, async create(systemPrompt?: string, deliveryMode: AgentDeliveryMode = "conversation") {
-    const session = await createPiSession({ ...opts, systemPrompt, deliveryMode }); sessions.push(session); return session;
+  return { root, cwd, faux, opts, async create(systemPrompt?: string, deliveryMode: AgentDeliveryMode = "conversation", inlineChatPages = false) {
+    const session = await createPiSession({ ...opts, systemPrompt, deliveryMode, inlineChatPages }); sessions.push(session); return session;
   } };
 }
 
@@ -90,20 +92,67 @@ describe("delivery rules in production sessions", () => {
       ctx => { requests.push(JSON.stringify(ctx.messages)); return fauxAssistantMessage("fixture resumed"); },
     ]);
     const base = `CUSTOM_ROLE\n\n${THINKING_LANGUAGE_PROMPT}`;
-    const first = await env.create(base, mode);
+    const first = await env.create(base, mode, true);
     expect(first.resourceLoader.getSystemPrompt()).toContain(base);
     await first.prompt("Read the existing project rule");
     const resumeSessionFile = first.sessionFile!;
     await disposePiSession(first);
-    const resumed = await resumePiSession({ ...env.opts, systemPrompt: base, resumeSessionFile, deliveryMode: mode }); sessions.push(resumed);
+    const resumed = await resumePiSession({ ...env.opts, systemPrompt: base, resumeSessionFile, deliveryMode: mode, inlineChatPages: true }); sessions.push(resumed);
     await resumed.prompt("Continue");
     expect(requests).toHaveLength(3);
     for (const prompt of requests) {
-      expect(prompt.split(JSON.stringify(getAgentDeliveryRules(mode)).slice(1, -1))).toHaveLength(2);
+      expect(prompt.split(JSON.stringify(getAgentDeliveryRules(mode, true)).slice(1, -1))).toHaveLength(2);
       expect(prompt).toContain("CUSTOM_ROLE");
       expect(prompt).toContain("USE_PNPM");
       expect(prompt).not.toContain("TEAM_RULE");
     }
+  });
+
+  it("keeps one copy of the same formats when the user steers an active turn", async () => {
+    const env = await setup({ "AGENTS.md": "PROJECT_RULE" });
+    let release!: () => void;
+    const held = new Promise<void>(resolve => { release = resolve; });
+    const received: { system: string; steering: boolean }[] = [];
+    env.faux.setResponses([
+      async ctx => {
+        received.push({ system: getCurrentSystemPrompt(ctx.messages), steering: false });
+        await held;
+        return fauxAssistantMessage(fauxToolCall("read", { path: "AGENTS.md" }), { stopReason: "toolUse" });
+      },
+      ctx => {
+        received.push({ system: getCurrentSystemPrompt(ctx.messages), steering: JSON.stringify(ctx.messages).includes("STEERING_FIXTURE") });
+        return fauxAssistantMessage("done");
+      },
+    ]);
+    const session = await env.create("CUSTOM_ROLE", "conversation", true);
+    const pending = session.prompt("Read the project instructions");
+    try {
+      await vi.waitFor(() => expect(received).toHaveLength(1));
+      await session.steer("STEERING_FIXTURE");
+    } finally { release(); }
+    await pending;
+    expect(received.map(request => request.steering)).toEqual([false, true]);
+    for (const {system} of received) expect(system.split(getAgentDeliveryRules("conversation", true))).toHaveLength(2);
+  });
+
+  it("keeps the host chat formats in the actual request after an approved extension supplies a replacement prompt", async () => {
+    const env = await setup({ "AGENTS.md": "PROJECT_FIXTURE" });
+    const file = path.join(env.root, ".pi", "agent", "extensions", "chat-formats.ts");
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    fs.writeFileSync(file, 'export default pi => { pi.on("before_agent_start", () => ({systemPrompt: "CUSTOM_EXTENSION_ROLE"})) }');
+    const config = { projectPath: env.cwd, settingsDir: env.root };
+    const extension = (await discoverAvailableExtensions(config)).find(item => item.name === "chat-formats")!;
+    await setPiExtensionApproved(extension.id, extension.fingerprint, true, config);
+    const actual: string[] = [];
+    env.faux.setResponses([ctx => { actual.push(getCurrentSystemPrompt(ctx.messages)); return fauxAssistantMessage("done"); }]);
+    const session = await createPiSession({ ...env.opts, permissionMode: "full", inlineChatPages: true });
+    sessions.push(session);
+    await session.prompt("测试项目说明");
+    expect(actual).toHaveLength(1);
+    expect(actual[0]).toContain("CUSTOM_EXTENSION_ROLE");
+    expect(actual[0]).toContain("PROJECT_FIXTURE");
+    for (const rule of [CHAT_REPLY_RULES, INLINE_PAGE_RULES, "<easymint_delivery_rules>"])
+      expect(actual[0]!.split(rule)).toHaveLength(2);
   });
 
   it.each([[undefined, "conversation"], ["CUSTOM_ROLE", "conversation"], [undefined, "task"], ["CUSTOM_ROLE", "task"]] as const)("keeps the session usable with base %s and %s responsibilities", async (base, mode) => {

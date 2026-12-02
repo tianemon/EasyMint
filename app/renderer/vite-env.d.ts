@@ -220,6 +220,7 @@ interface MobileWebStatus {
 
 interface ElectronAPI {
   mintBot: import("../shared/mintbot").MintBotApi;
+  assets: import("../shared/chat-assets").ChatAssetAPI;
   memory: import("../shared/memory").MemoryApi;
   platform: string;
   piExtension: {
@@ -563,7 +564,7 @@ interface ElectronAPI {
     messages: (id: string, projectPath: string) => Promise<{ type: string; uuid: string; session_id: string; message: unknown; parent_tool_use_id: string | null; out_of_context?: boolean; image_stripped?: boolean }[]>;
     rename: (id: string, title: string, projectPath: string) => Promise<void>;
     designSessions: () => Promise<string[]>;
-    delete: (id: string, projectPath: string, clearMemories?: boolean) => Promise<void>;
+    delete: (id: string, projectPath: string) => Promise<void>;
     togglePin: (id: string) => Promise<boolean>;
     archiveSession: (sessionId: string) => Promise<void>;
     unarchiveSession: (sessionId: string) => Promise<void>;

@@ -1,3 +1,4 @@
+import { observeReplyFileTool } from "../reply-file-writes";
 import path from "node:path";
 import {markProjectRuleChanged} from "../project-rule-files";
 import { permissionErrorText } from "../../../shared/tool-presentation";
@@ -74,7 +75,16 @@ export function wrapToolWithPermission<T extends { name: string; label?: string;
         });
         Object.defineProperty(finalParams, EXECUTION_START_CHECK, { value: permission.assertExecutionCanStart });
       }
-      const result=await originalExecute.call(definition,toolCallId,finalParams,signal,onUpdate,ctx);
+      const finished = await observeReplyFileTool(ctx?.sessionManager, definition.name, finalParams,
+        permission.executionPolicy?.workspaceRealPath ?? ctx?.cwd);
+      let result;
+      let succeeded = false;
+      try {
+        result = await originalExecute.call(definition, toolCallId, finalParams, signal, onUpdate, ctx);
+        succeeded = !result?.isError && !signal?.aborted;
+      } finally {
+        if (finished) await finished(succeeded);
+      }
       if(["write","edit","read"].includes(definition.name.toLowerCase())&&!result?.isError){
         const file=finalParams.path ?? finalParams.file_path,cwd=permission.executionPolicy?.workspaceRealPath ?? ctx?.cwd;
         if(typeof file==="string"&&(path.isAbsolute(file)||typeof cwd==="string"))markProjectRuleChanged(path.resolve(typeof cwd==="string"?cwd:".",file));

@@ -3,8 +3,6 @@ import {EventEmitter} from "node:events";
 import ts from "typescript";
 import {afterEach,expect,it,vi} from "vitest";
 import {AgentService} from "./services/agent-service";
-import {MemoryService} from "./services/memory/service";
-import {MemoryClient} from "./services/memory/client";
 import {backgroundShellRegistry} from "./services/background-shell/registry";
 import * as piSession from "./services/pi-session";
 import {createDelegation,finishDelegation,resetRegistry} from "./services/task/registry";
@@ -15,23 +13,9 @@ afterEach(()=>{resetRegistry();vi.restoreAllMocks();vi.useRealTimers();});
 it("sends every cancellation and frozen-PID TERM/KILL before a slow memory close exhausts the quit budget",async()=>{
  vi.useFakeTimers();vi.setSystemTime(0);
  const events:Array<{name:string;at:number}>=[],note=(name:string)=>{events.push({name,at:Date.now()});};
- let blocked=false,release!:()=>void,entered!:()=>void;
- const gate=new Promise<void>(resolve=>{release=resolve;}),ready=new Promise<void>(resolve=>{entered=resolve;});
- // No Worker is constructed. Its RPCs are mocked, while both bounded close methods are real.
- const client=Object.create(MemoryClient.prototype) as any;
- Object.assign(client,{closing:false,pending:new Map(),worker:{terminate:vi.fn(async()=>note("memory-worker-terminate"))}});
- client.call=vi.fn(async(method:string)=>{
-   if(method==="close"){note("memory-close-start");return new Promise(()=>{});}
-   if(method==="evaluate"){if(blocked){entered();await gate;}return {count:0};}
-   if(method==="status")return {count:0,pending:0,usedTokens:0};
-   if(method==="cleanupLegacyProjects")return {warnings:[]};
-   if(method==="ensureRoutine")return {nextDueAt:3600000};
-   if(method==="checkCapacity")return {needsCompaction:false};
-   return undefined;
- });
- const store={getSettings:()=>({memory:{enabled:true,background:true,enabledAt:1}}),getDataDir:()=>"/mock-no-files",getProjects:()=>[]} as any;
- const memory=new MemoryService(store,{createPort:()=>client,busy:()=>false,getBackend:vi.fn(async()=>{throw new Error("unexpected model");})});
- await memory.initialize();blocked=true;const pump=memory.pump(true);await ready;
+ let release!:()=>void;
+ const gate=new Promise<void>(resolve=>{release=resolve;});
+ const memory={close:vi.fn(async()=>{note("memory-close-start");await gate;note("memory-close-finished");})};
  const chatController=new AbortController(),workerController=new AbortController();
  let liveProcesses=[102],liveTracked=[103];
  const delegation=createDelegation("detached-parent",[{task:"MOCK_TASK",agent:"default-builder"}]);
@@ -63,6 +47,6 @@ it("sends every cancellation and frozen-PID TERM/KILL before a slow memory close
  await vi.advanceTimersByTimeAsync(2699);expect(events.some(event=>event.name==="app-exit")).toBe(false);
  await vi.advanceTimersByTimeAsync(1);expect(events).toContainEqual({name:"app-exit",at:3000});expect(settled).toBe(false);
  for(const name of ["chat-sdk-abort","worker-sdk-abort","delegated-task-abort","shell-TERM","process-SIGTERM","tracked-SIGTERM"])expect(events).toContainEqual({name,at:0});
- await vi.advanceTimersByTimeAsync(2000);await shutdown;expect(settled).toBe(true);expect(events).toContainEqual({name:"memory-worker-terminate",at:5000});
- release();await pump;await memory.close();vi.clearAllTimers();
+ expect(memory.close).toHaveBeenCalledOnce();release();await shutdown;
+ expect(settled).toBe(true);expect(events).toContainEqual({name:"memory-close-finished",at:3000});vi.clearAllTimers();
 });

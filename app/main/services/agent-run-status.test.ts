@@ -28,7 +28,7 @@ function setup(run: (emit: (event: AgentSessionEvent) => void) => Promise<void>)
   };
   const chat = { chatId: "chat", sessionId: "session", session, abortController: new AbortController(),
     firstUserMessage: "", promptDone: undefined as Promise<void> | undefined };
-  const service = new AgentService({} as Store);
+  const service = new AgentService({ getSettings: () => ({ memory: { enabled: false, background: false } }) } as Store);
   (service as unknown as { activeChats: Map<string, object> }).activeChats.set("chat", chat);
   return { service, chat, session, listeners };
 }

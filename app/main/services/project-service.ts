@@ -1,3 +1,4 @@
+import {chatAssetDirectory} from "./chat-asset-store";
 import { randomUUID,randomBytes,createHash } from "crypto";
 import fs from "fs";
 import path from "path";
@@ -272,6 +273,8 @@ export class ProjectService {
       }
       // 清理 Pi 会话元数据（cache/pinned/archived/titles）→ session-types
       const { cleanupProjectSessions } = await import("./session-service");
+      const assets=chatAssetDirectory(project);
+      if(fs.existsSync(assets))await shell.trashItem(assets);
       const sids = cleanupProjectSessions(project.path);
       if (sids.length > 0) {
         const { removeSessionTypes } = await import("./agent-service");

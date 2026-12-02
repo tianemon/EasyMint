@@ -195,6 +195,7 @@ export interface MessageEntryTracker {
 export function createMessageEntryTracker(opts: {
   getSession: () => { sessionManager: SessionManager } | null;
   emit: (event: PiChatEvent) => void;
+  onPersisted?: (entry: SessionMessageEntry) => void;
 }): MessageEntryTracker {
   const pending: unknown[] = [];
   let scheduled = false;
@@ -211,6 +212,7 @@ export function createMessageEntryTracker(opts: {
       pending.splice(i, 1);
       const ev = entryAppendedEvent(entry);
       if (ev) opts.emit(ev);
+      if (entry.type === "message") opts.onPersisted?.(entry);
     }
   };
 

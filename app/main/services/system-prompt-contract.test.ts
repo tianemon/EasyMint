@@ -52,7 +52,7 @@ describe("Mint 系统提示词 override 契约（纯替换架构）", () => {
   });
   it("内置核心独立于可编辑补充及项目默认文件",()=>{
     expect(getPromptDefaults().main.rules).toBe("");
-    for(const responsibility of ["理解当前目标","主对话默认亲自处理","用户实测反馈","## 记忆与经验","实际权限"])expect(AGENT_CORE).toContain(responsibility);
+    for(const responsibility of ["理解当前目标","主对话默认亲自处理","用户实测反馈","## 记忆","用户明确要求记住","自然语言 Markdown","实际权限"])expect(AGENT_CORE).toContain(responsibility);
     expect(AGENT_CORE).toContain("不依赖项目是否采用EM的AGENTS.md");
     expect(AGENT_CORE).not.toContain("package.json");
     expect(AGENT_CORE).not.toContain("<thinking_language>");

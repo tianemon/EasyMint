@@ -1,4 +1,4 @@
-/** 仅保护这两个既有授权入口，不承担完整自然语言权限解析。
+/** 保护有限的明确请求入口，不承担完整自然语言权限解析。
  * 保留完整相关子句，防止截短引文将否定变成许可。 */
 const FORGET=/(忘记|忘掉|别记|不要再记|删除.*记忆|清除.*记忆|forget|remove.*memor)/iu;
 const NEGATIVE=/(不要|别|不能|禁止|不允许|不准|不用|不必|先不|暂不|勿|不(?:读|看|访问|搜索|检索|修改|编辑|写入|保存|删除|清除))|\b(do not|don't|never|must not|not now)\b/iu;
@@ -18,6 +18,13 @@ function clauses(user:string,trustedSelection:boolean):Array<{text:string;start:
   for(const clause of sentence[0].matchAll(/[^，,]+/gu)){const start=sentence.index!+clause.index!;result.push({text:clause[0],start,end:start+clause[0].length,sentence:sentence[0]});}
  }
  return result;
+}
+export function memoryEditConsent(user: string, trustedSelection = false): boolean {
+  const action = /记住|记下来|记一下|记一条|(?:保存|写入|加入|更正|修改|更新|添加).{0,8}记忆|\b(?:remember|memorize|(?:save|update|correct|add)\b.{0,25}\bmemor(?:y|ies))\b/iu;
+  return clauses(user, trustedSelection).some(({ text }) => {
+    const match = action.exec(text);
+    return Boolean(match && !denied(text.slice(0, match.index)));
+  });
 }
 export function forgetConsent(user:string,quote:string|undefined,trustedSelection=false):boolean {
  if(!quote?.trim()||!FORGET.test(quote))return false;

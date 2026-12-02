@@ -6,6 +6,7 @@ import type { ToolPresentation } from "@shared/tool-presentation";
 import type { NestedToolCalls } from "@shared/nested-calls";
 
 export interface TextEntry {
+  pageOrigin?: import("@shared/reply-parts").PagePlacement;
   kind: "text";
   phase?: import("@shared/response-phase").ResponsePhase;
   text: string;

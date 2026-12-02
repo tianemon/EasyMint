@@ -34,10 +34,8 @@ import { bindWorkProject, effectiveWorkMode, openProjectWorker, planProjectVerif
 import { attachProjectTurn, ownedConversation, trackedConversation, projectOutcome, type ProjectTurnControl } from "./mintbot-task-chat";
 import { ResearchInbox } from "./mintbot-inbox";
 import { dateBoundInstruction, latestTaskRuns, messageText, unquotedUserText, finalDeliveryOnly, promptWithStop, terminalReply } from "./mintbot-tasks";
-import { memoryDay } from "./memory/codec";
-import type { MemorySessionContext } from "./memory/service";
 import type { AgentSession } from "./pi-sdk";
-import { botMemoryIntent, createMintBotMemoryTool } from "./mintbot-memory";
+import { botMemoryIntent, createMintBotMemoryTool, type MintBotMemoryContext } from "./mintbot-memory";
 import { createMintBotEnvironmentTool } from "./mintbot-environment";
 import { mintbot, mintbotResearchDelivery } from "./mintbot";
 import { attachmentCount, attachmentPrompt, imageExtensions, readMintBotAttachment, textExtensions } from "./mintbot-attachments";
@@ -73,6 +71,12 @@ function readJson<T>(file: string, fallback: T): T {
 
 function toolResult(value: unknown) {
   return { content: [{ type: "text" as const, text: JSON.stringify(value) }], details: {} };
+}
+
+function localDay(date = new Date()): string {
+  const parts = new Intl.DateTimeFormat("en-CA", { year: "numeric", month: "2-digit", day: "2-digit" }).formatToParts(date);
+  const part = (type: Intl.DateTimeFormatPartTypes) => parts.find(value => value.type === type)?.value;
+  return `${part("year")}-${part("month")}-${part("day")}`;
 }
 
 const taskMessage = (task: MintBotTaskRun) => `[MintBot · ${task.id}]\n${task.instruction}`;
@@ -622,7 +626,7 @@ function createBotRuntime(host:BotHost, store:Store, coordinator:SessionCoordina
       id:task.id, runId:randomUUID(), revision:task.revision+1, requestId, agentId:task.agentId ?? randomUUID(),
       kind:task.kind, state:"recorded", title:task.title, projectId:task.projectId, projectName:task.projectName,
       researchScope:task.researchScope, preparedRole, workspace, receivedDay:inherited.day ?? task.receivedDay,
-      instruction:inherited.instruction ?? task.instruction, followUp:text, followUpDay:memoryDay(),
+      instruction:inherited.instruction ?? task.instruction, followUp:text, followUpDay:localDay(),
       finalOnly:task.finalOnly, requiresReport:reportRequirement(text) ?? task.requiresReport, reportPath:task.reportPath, noWeb:inherited.noWeb,
       requiresCommand:task.kind === "work" && (task.requiresCommand || projectNeedsCommand(text)),
       verificationTargets:sameCheck ? task.verificationTargets : undefined, expectedVerificationExit:projectExpectedExit(userText) ?? (sameCheck ? task.expectedVerificationExit : undefined),
@@ -684,7 +688,7 @@ function createBotRuntime(host:BotHost, store:Store, coordinator:SessionCoordina
     const publicCandidates = researchCandidates(history, "public", researchProject);
     const shortlist = researchChoices(publicCandidates, text, 0).candidates.slice(0, 5)
       .map(({ taskId, title }) => ({ taskId, title }));
-    const userDay = memoryDay(receivedAt);
+    const userDay = localDay(receivedAt);
     const context = JSON.stringify({
       userLocalDate: userDay,
       projectId: capturedSource?.projectId, sessionId: capturedSource?.sessionId, sourceWindowAvailable: !!current, sessionTitle: selectedTitle,
@@ -1208,28 +1212,32 @@ function createBotRuntime(host:BotHost, store:Store, coordinator:SessionCoordina
     const memory = agents.memory;
     const intent = botMemoryIntent(text);
     let session: AgentSession;
-    const memoryContext = (): MemorySessionContext => {
-      const projection = session.sessionManager.buildSessionProjection();
+    const memoryContext = (): MintBotMemoryContext => {
       const usage = session.getContextUsage();
-      return { sessionId: session.sessionId, sessionFile: session.sessionManager.getSessionFile() ?? undefined,
-        projectPath: directory, mintBot: true, entries: session.sessionManager.getEntries(), projection: projection.entries,
-        current: memoryContext, signal, readOnly:initialWriteMode === "readonly" || workMode(store,sourceSession) === "readonly",
+      return { sessionId: session.sessionId, projectPath: directory, entries: session.sessionManager.getBranch(),
+        signal, readOnly: initialWriteMode === "readonly" || workMode(store, sourceSession) === "readonly",
         ...(usage ? { usage: { tokens: usage.tokens, contextWindow: usage.contextWindow } } : {}) };
     };
     const readMemory = memory ? async () => {
       try {
-        const reference=await memory.reference(memoryContext(),text);
+        const reference = await memory.reference(memoryContext(), text, "global");
         if (!reference) return;
         retainedMaterial=true;
         rememberMaterialSource(undefined,true);
-        return {...reference,details:{...reference.details,mintbotTaskRead:localReadScope(generation)}};
+        return { customType: "easymint_memory", content: reference, display: false,
+          details: { mintbotTaskRead: localReadScope(generation) } };
       }
       catch (error) { console.warn("[mintbot] Global memory unavailable:", (error as Error).message); return undefined; }
     } : undefined;
-    if (memory) customTools.push(await createMintBotMemoryTool(memory, memoryContext, text, hasEvidence=>localReadDetails(undefined,hasEvidence)));
+    if (memory?.settings().enabled) customTools.push(await createMintBotMemoryTool(memory, memoryContext, text, {
+      readOnly: initialWriteMode === "readonly",
+      readEvidence: hasEvidence => localReadDetails(undefined, hasEvidence),
+    }));
     const releaseMemory = memory?.holdForeground();
     try {
-      session = await openAgent({systemPrompt:mintbot.systemPrompt + "\n本轮来源窗口（数据） " + context, file:sessionFile, customTools, memoryReference:readMemory, canUseMemory:() => memory.canRead(memoryContext()), foregroundPolicy:{signal,cutoff}});
+      session = await openAgent({systemPrompt:mintbot.systemPrompt + "\n本轮来源窗口（数据） " + context, file:sessionFile, customTools,
+        memoryReference: readMemory, canUseMemory: () => !signal.aborted && (memory?.canRead(session.sessionId) ?? false),
+        foregroundPolicy:{signal,cutoff}});
     } catch (error) {
       releaseMemory?.();
       throw error;
@@ -1276,7 +1284,10 @@ function createBotRuntime(host:BotHost, store:Store, coordinator:SessionCoordina
       }
       if (!signal.aborted && last?.role === "assistant" && last.stopReason === "stop") session.sessionManager.appendCustomEntry("mintbot-input-end", requestId);
       if (intent === "decision" && last?.role === "assistant" && last.stopReason === "stop" && !files.length && !signal.aborted) {
-        try { await memory?.capture(memoryContext(), sessionFile); }
+        try {
+          const context = memoryContext();
+          if (!context.readOnly) await memory?.capture(context, sessionFile, true);
+        }
         catch (error) { console.warn("[mintbot] Memory capture failed:", (error as Error).message); }
       }
     } finally {
@@ -1499,7 +1510,7 @@ function createBotRuntime(host:BotHost, store:Store, coordinator:SessionCoordina
     if (task.kind === "session") { const control = await projectControl(task,source); botOnly(event); if (!control.live()) throw new Error("原执行已经结束。"); }
     else if (!ownedTask(task) || !inboxes.has(task.runId)) throw new Error("本轮已关闭收件。");
     const receipt = ledger.append(task.id,task.revision,input.requestId+"/task-dialog",input.text,input.action,false,undefined,input.version,
-      {projectId:task.projectId,publicOnly:false,day:memoryDay(),requiresReport:reportRequirement(input.text)});
+      {projectId:task.projectId,publicOnly:false,day:localDay(),requiresReport:reportRequirement(input.text)});
     if (input.action === "scope") inboxes.get(task.runId)?.restrict();
     return receipt;
   });

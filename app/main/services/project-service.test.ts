@@ -131,13 +131,12 @@ describe("会话目录就绪性 —— 同步入口的兜底与搬迁（回归�
     expect(store.getProjects().find((p) => p.id === "p-move")!.path).toBe(newCwd);
   }, SDK_IMPORT_TIMEOUT_MS);
 
-  it("重新定位外部移动的项目，重开后仍可按原 ID 读取会话与记忆来源", async () => {
+  it("重新定位外部移动的项目，重开后仍可按原 ID 读取主会话与子会话", async () => {
     const oldPath = path.join(tmpDir, "初始 项目");
     const newPath = path.join(tmpDir, "移动后 的项目");
     fs.mkdirSync(oldPath);
     fs.writeFileSync(path.join(oldPath, "AGENTS.md"), "项目自己的规则\n");
     const { ensureSessionManagerClass, getPiSessionDir } = await import("./pi-session-dir");
-    const { resolveSessionSource } = await import("./memory/source-reader");
     const SM = await ensureSessionManagerClass();
     const session = SM.create(oldPath);
     const sessionId = session.getSessionId();
@@ -161,7 +160,8 @@ describe("会话目录就绪性 —— 同步入口的兜底与搬迁（回归�
     const resumed = SM.open(history!.path, newHistory, canonical);
     expect(resumed.getCwd()).toBe(canonical);
     expect(resumed.getEntries().some(entry => entry.type === "message")).toBe(true);
-    expect(await resolveSessionSource(newHistory, child.getSessionId())).toBe(path.join(newHistory, sessionId, "subagents", path.basename(child.getSessionFile()!)));
+    const movedChild = path.join(newHistory, sessionId, "subagents", path.basename(child.getSessionFile()!));
+    expect(SM.open(movedChild).getSessionId()).toBe(child.getSessionId());
     expect(fs.existsSync(oldHistory)).toBe(false);
     expect(fs.readFileSync(path.join(newPath, "AGENTS.md"), "utf8")).toBe("项目自己的规则\n");
   }, SDK_IMPORT_TIMEOUT_MS);

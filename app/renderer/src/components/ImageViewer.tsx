@@ -1,7 +1,9 @@
+import { copyImage } from "../lib/image-clipboard";
+import { toast } from "./ui/Toast";
 import { uiText, useUiLocale } from "../lib/i18n";
 import { memo, useCallback, useEffect, useRef, useState } from "react";
 
-export interface ImageViewerState { src: string; name?: string; path?: string; }
+export interface ImageViewerState { src: string; name?: string; path?: string; diagram?: boolean; }
 
 // 缩放界限:下限可缩小看全貌,上限够看清长图细节;双击在「适应窗口 ↔ 原始像素」间切换
 const MIN_SCALE = 0.2;
@@ -69,11 +71,16 @@ function ImageViewer_({ view, onClose, onOpenSource }: { view: ImageViewerState 
   // Esc 关闭:capture 捕获,查看器为顶层模态时优先于下层弹窗的 Escape 处理
   useEffect(() => {
     if (!view) return;
+    const restore = view.diagram && document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    if (view.diagram) rootRef.current?.focus({preventScroll:true});
     const onKey = (e: KeyboardEvent) => {
+      if (view.diagram && (e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "c" && imgRef.current) {
+        e.preventDefault(); void copyImage(imgRef.current).catch(err=>toast(String(err)));
+      }
       if (e.key === "Escape") { e.stopPropagation(); onClose(); }
     };
     window.addEventListener("keydown", onKey, true);
-    return () => window.removeEventListener("keydown", onKey, true);
+    return () => {window.removeEventListener("keydown", onKey, true); if (restore?.isConnected) restore.focus({preventScroll:true});};
   }, [view, onClose]);
 
   // 滚轮缩放(朝光标):React 的 wheel 为 passive,须原生监听才能 preventDefault
@@ -126,6 +133,10 @@ function ImageViewer_({ view, onClose, onOpenSource }: { view: ImageViewerState 
   return (
     <div
       ref={rootRef}
+      data-diagram-view={view.diagram || undefined}
+      tabIndex={view.diagram ? -1 : undefined}
+      role="dialog" aria-label={view.name || uiText("ui.ImageViewer.imagePreview")}
+      onContextMenu={view.diagram ? e => e.preventDefault() : undefined}
       // no-drag:遮罩盖住顶部 TabBar 拖拽区(40px),否则关闭按钮上半段与遮罩顶部点击会被拖窗口拦截(参考 QuestionHistory 抽屉同款处理)
       className="no-drag fixed inset-0 z-top flex items-center justify-center bg-surface/70 backdrop-blur-[2px] modal-overlay"
       onMouseDown={(e) => { overlayDownRef.current = e.target === e.currentTarget; }}
@@ -154,6 +165,10 @@ function ImageViewer_({ view, onClose, onOpenSource }: { view: ImageViewerState 
         onPointerUp={onPointerUp}
         onPointerCancel={onPointerUp}
       />
+      {view.diagram && <button type="button" className="em-viewer-copy" onClick={e=>{
+        e.stopPropagation();
+        if(imgRef.current)void copyImage(imgRef.current).then(()=>toast(uiText("common.copied"))).catch(err=>toast(String(err)));
+      }}>{uiText("assets.copyPicture")}</button>}
       {sourcePath && (
         <button
           type="button"

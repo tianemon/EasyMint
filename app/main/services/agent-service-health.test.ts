@@ -1,9 +1,10 @@
-import { AGENT_CORE } from "./agent-core";
+import { AGENT_CORE, CHAT_REPLY_RULES, INLINE_PAGE_RULES } from "./agent-core";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { AgentService } from "./agent-service";
 import type { Store } from "./store";
 import { broadcast } from "./ipc-broadcast";
 
+import { getAgentDeliveryRules } from "./agent-context-rules";
 import { PERMISSION_RULES_PROMPT } from "./prompt-sections";
 import * as piSessions from "./pi-session";
 
@@ -15,7 +16,7 @@ function create(session?: object) {
   const service = new AgentService({ getSettings: () => ({ memory: { enabled: false } }) } as unknown as Store);
   const internals = service as unknown as {
     activeChats: Map<string, unknown>;
-    buildSystemPrompt(path: string, designer?: boolean, opts?: { worker?: boolean; memoryInstalled?: boolean }): string;
+    buildSystemPrompt(path: string): string;
   };
   if (session) internals.activeChats.set("chat-health", { chatId: "chat-health", sessionId: "session-health", session, abortController: new AbortController() });
   return { service, internals };
@@ -40,9 +41,19 @@ describe("final prompt assembly", () => {
     expect(factory).toHaveBeenCalledOnce();
     expect(factory.mock.calls[0][0]).toMatchObject({ deliveryMode: "task", systemPrompt: expect.stringContaining("EasyMint") });
   });
+  it("owns user-facing formats in a single core section and advertises only supported page rendering", () => {
+    const {internals} = create();
+    expect(internals.buildSystemPrompt("/tmp/visual-project")).not.toContain(CHAT_REPLY_RULES);
+    const projectChat = getAgentDeliveryRules("conversation", true);
+    for (const section of [CHAT_REPLY_RULES, INLINE_PAGE_RULES]) expect(projectChat.split(section)).toHaveLength(2);
+    expect(getAgentDeliveryRules("conversation")).toContain(CHAT_REPLY_RULES);
+    expect(getAgentDeliveryRules("conversation")).not.toContain(INLINE_PAGE_RULES);
+    expect(getAgentDeliveryRules("task", true)).not.toContain(CHAT_REPLY_RULES);
+    expect(getAgentDeliveryRules("task", true)).not.toContain(INLINE_PAGE_RULES);
+  });
   it("keeps the runtime base separate from editable role and thinking language preferences", () => {
     const { internals } = create();
-    const prompt = internals.buildSystemPrompt("/tmp/health-project", true);
+    const prompt = internals.buildSystemPrompt("/tmp/health-project");
     expect(prompt).not.toContain("项目经理 + 架构师");
     expect(prompt).toContain("/tmp/health-project");
     expect(prompt.split(PERMISSION_RULES_PROMPT)).toHaveLength(2);
