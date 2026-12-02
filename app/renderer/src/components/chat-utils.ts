@@ -1,3 +1,6 @@
+import { copyReplyPages } from "@shared/reply-parts";
+import { stripSelectionContext } from "@shared/page-state";
+import { copyChatAssets } from "@shared/chat-assets";
 import { toolActivity } from "./tool-activity";
 import { responsePhase, type ResponsePhase } from "@shared/response-phase";
 import { compactionSummaryBody } from "@shared/prompts";
@@ -73,6 +76,7 @@ export interface ChatMessage {
   provider?: string;
   model?: string;
   text?: string;
+  assetContext?: string;
   attaches?: AttachItem[];
   entries?: StreamEntry[];
   timestamp: number;
@@ -187,12 +191,13 @@ export function mapSessionMessages(msgs: Array<{ type: string; uuid?: string; me
         ? content.map((b: unknown) => (b as { text?: string })?.text ?? "").join("")
         : "";
       if (text) {
-        const { attaches, cleanText } = parseAttachMarkers(text);
+        const visibleText = stripSelectionContext(text);
+        const { attaches, cleanText } = parseAttachMarkers(visibleText);
         const imagesPathOnly = cleanText.includes(IMAGE_PATH_ONLY_NOTE);
         const msgObj = m.message as { customType?: string; details?: Record<string, unknown> };
         const id = ++nextId;
         mapped.push({
-          id, role: "user", text: cleanText.replace(IMAGE_PATH_ONLY_NOTE, "").replace(IMAGE_PARTIAL_PATH_NOTE, "").trim(), keyId: uuid ? `d-${uuid}-${id}` : undefined, entryId: uuid,
+          id, role: "user", ...(visibleText === text ? {} : {assetContext:text.slice(visibleText.length+1)}), text: cleanText.replace(IMAGE_PATH_ONLY_NOTE, "").replace(IMAGE_PARTIAL_PATH_NOTE, "").trim(), keyId: uuid ? `d-${uuid}-${id}` : undefined, entryId: uuid,
           attaches: attaches.length > 0 ? attaches : undefined, timestamp: ts,
           // 系统消息结构身份(custom_message 条目):前端按 customType/kind 渲染
           customType: msgObj.customType, details: msgObj.details,
@@ -431,7 +436,7 @@ export function steerQueueSummary(...lists: Array<readonly string[] | undefined>
 export function getMsgCopyText(msg: ChatMessage): string {
   if (msg.role === "user") return msg.text || "";
   if (!msg.entries) return "";
-  return msg.entries.filter((e) => e.kind === "text").map((e) => e.text).join("\n");
+  return copyChatAssets(copyReplyPages(msg.entries.filter(e => e.kind === "text").map(e => e.text).join("\n")));
 }
 
 /**

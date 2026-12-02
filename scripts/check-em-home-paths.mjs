@@ -50,7 +50,8 @@ const KLASS_FN = {
 const DECLARED = [
   // ── credential：高敏凭据（只读档与标准档都不可读；完全访问免读、但仍禁写）──
   { entry: "em-settings.json", klass: "credential", why: "含API 密钥与供应商设置" },
-  { entry: "memory", klass: "credential", also: "persistence", why: "全局／项目记忆及迁移备份，仅经结构化范围接口读写" },
+  { entry: "chat-assets", klass: "persistence", why: "聊天交付的来源、版本和快照仅由宿主提交" },
+  { entry: "memory", klass: "credential", also: "persistence", why: "全局／项目 Markdown 记忆及迁移备份，仅经受控入口读写" },
   { entry: "config-backups", klass: "credential", also: "persistence", why: "配置迁移备份可能同时含凭据、提示词和模板，不得经普通工具改写" },
   { entry: "agent/mcp-auth-v2.json", klass: "credential", why: "Pi MCP URL 绑定的系统钥匙串密文" },
   { entry: "agent/mcp-auth-v2.json.lockdir", klass: "credential", why: "MCP 凭据读改写锁" },
@@ -98,7 +99,9 @@ const DECLARED = [
   { entry: "runtime-tools", klass: "persistence", why: "内置可执行运行时，改写会影响后续命令执行" },
   { entry: "managed-skills", klass: "none", why: "技能目录按普通路径处理" },
   { entry: "skill-registry.json", klass: "none", why: "只是登记表；注入内容来自技能文件本身，它只决定可见性" },
-  { entry: "experiences", klass: "credential", also:"persistence", why: "经验正文仅通过带作用域的结构化工具读写，不常驻注入" },
+  { entry: "experiences", klass: "credential", also:"persistence", why: "旧经验正文和索引在升级校验后清理" },
+  { entry: "experiences.json", klass: "credential", also:"persistence", why: "早期经验原件，升级时转换为历史 Markdown" },
+  { entry: "experiences-archive.json", klass: "credential", also:"persistence", why: "早期已归档经验及其归档原因" },
   { entry: "learn-state.json", klass: "none", why: "历史自动沉淀节流状态，首次上线时仅清理，不再导入或读写" },
   { entry: "agent-templates.json", klass: "persistence", why: "id + 名称 + 描述拼进 task 工具描述" },
   { entry: "session-types.json", klass: "none", why: "只切换提示词档位（mint/designer），不能注入文本" },

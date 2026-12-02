@@ -233,7 +233,7 @@ function normalizeToolCallBlocks(content: unknown): unknown {
  *  一律把它设成最后一条条目（`_buildIndex`），所以它并不可靠；而撤回成功后追加的
  *  `em_rewind_pin`（见 agent-service 的 rewindBranchTo）保证「文件尾 = 当前分支末端」。
  *  两者不一致时按文件尾解析并留痕——不一致本身就是「有撤回没被钉住」的信号。 */
-function currentBranchEntries(mgr: { getEntries(): unknown[]; getLeafId(): string | null }): unknown[] {
+export function currentBranchEntries(mgr: { getEntries(): unknown[]; getLeafId(): string | null }): unknown[] {
   const all = mgr.getEntries() as Array<{ id: string; parentId?: string | null }>;
   if (all.length === 0) return [];
   const byId = new Map(all.map((e) => [e.id, e]));
@@ -255,7 +255,7 @@ function currentBranchEntries(mgr: { getEntries(): unknown[]; getLeafId(): strin
 }
 
 /** SessionManager entries → SessionMessage[](getSessionMessages / getSubagentMessages 共用)
-    includeToolResult: 子 Agent 过程读取需要 toolResult(工具输出),主会话历史不需要 */
+    includeToolResult 为 true 时按 toolCallId 提供工具输出，供主会话和子 Agent 过程还原 */
 async function parseEntriesToMessages(mgr: { getEntries(): unknown[]; getLeafId(): string | null }, sessionId: string, includeToolResult = false): Promise<SessionMessage[]> {
   const entries = currentBranchEntries(mgr) as Array<{
     type: string;
@@ -366,7 +366,7 @@ export async function getSubagentMessages(sessionFile: string, projectPath?: str
       }
     }
     const mgr = SM.open(sessionFile);
-    // 子 Agent 过程读取需要 toolResult 消息(工具输出)——主会话历史(getSessionMessages)不需要
+    // 子 Agent 和主会话一样按 toolCallId 还原工具输出。
     return parseEntriesToMessages(mgr, sid, true);
   } catch {
     return [];

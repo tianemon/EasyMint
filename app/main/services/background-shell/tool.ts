@@ -115,7 +115,7 @@ export async function executeForeground(
     const { file, args, opts, error } = spawnPlan;
     if (error) {
       void command.release?.();
-      resolve(ok(error));
+      resolve({ ...ok(error), isError: true });
       return;
     }
     // 注入 PI_* 环境变量(对齐 Pi resolveSpawnContext):脚本可读当前会话/模型信息。
@@ -342,7 +342,7 @@ export async function createEnhancedBashTool(
       if (sandboxed) {
         const init = await ensureSandbox(cwd, context.mode);
         if (!init.ok) {
-          return ok(`系统保护初始化失败：${init.reason}`);
+          return { ...ok(`系统保护初始化失败：${init.reason}`), isError: true };
         }
       }
       let execTarget: ExecutionTarget;
@@ -362,6 +362,7 @@ export async function createEnhancedBashTool(
             text: `命令执行准备失败：${(e as Error).message}`,
           }],
           details: undefined,
+          isError: true,
         };
       }
 

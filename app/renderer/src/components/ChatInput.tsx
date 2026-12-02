@@ -20,6 +20,9 @@ import { BreatheGlow } from "./BreatheGlow";
 import { ThinkingIcon } from "./ThinkingIcon";
 import { ModelGlyph } from "./ModelGlyph";
 import { formatTokenWindow } from "../lib/token-format";
+import { useAssets } from "./chat-assets/asset-context";
+import { AssetIcon } from "./chat-assets/AssetIcon";
+import { assetGlyph } from "../lib/asset-glyph";
 
 interface AttachItem { name: string; path: string; dataUrl?: string; kind: "image" | "doc"; }
 
@@ -295,6 +298,15 @@ export const ChatInput = memo(function ChatInput({
   useUiLocale();
   const [input, setInput] = useState("");
   const textareaRef = useRef<HTMLTextAreaElement>(null);
+  const assets = useAssets();
+  const reference = active ? assets?.selection : null;
+  const referenceId = useId();
+  const referenceTitle = reference && !reference.messageOnly && "assetId" in reference.target
+    ? `${reference.name} · V${reference.target.version}`
+    : reference?.name;
+  useEffect(() => {
+    if (reference && assets?.focusComposer) textareaRef.current?.focus({ preventScroll: true });
+  }, [reference, assets?.focusComposer]);
   // 上下文窗口是模型静态属性(无需会话/网络):打开页面或切模型时主动查一次并填上,
   // 这样即使没有会话、也没有 usage 广播,圆环 hover 也能显示窗口
   useEffect(() => {
@@ -431,6 +443,22 @@ export const ChatInput = memo(function ChatInput({
       {/* 上半：输入框 */}
       <div className="input-top">
         {!busy && attaches.length > 0 && <AttachPreview attaches={attaches} setAttaches={setAttaches} onPreview={onPreviewImage} />}
+        {reference && (
+          <div className="em-composer-reference" title={referenceTitle}>
+            <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.3"
+              strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+              <path d={assetGlyph(reference.name, reference.stamp?.kind)} />
+            </svg>
+            <span id={referenceId} aria-label={referenceTitle}>{reference.name}</span>
+            <button type="button" aria-label={uiText("assets.clear")} title={uiText("assets.clear")}
+              onClick={() => {
+                assets?.select(null);
+                textareaRef.current?.focus({ preventScroll: true });
+              }}>
+              <AssetIcon name="close" />
+            </button>
+          </div>
+        )}
         <div className="chat-input-field">
           <textarea
             ref={textareaRef}
@@ -439,6 +467,7 @@ export const ChatInput = memo(function ChatInput({
             onKeyDown={handleKeyDown}
             onPaste={onPaste}
             placeholder={compacting ? undefined : instructionPlaceholder}
+            aria-describedby={reference ? referenceId : undefined}
             rows={4}
             disabled={inputDisabled}
             className="chat-input"
@@ -513,54 +542,60 @@ export const ChatInput = memo(function ChatInput({
           {indicatorOrder.map((k) => (k === "agent" ? <AgentBar key="agent" sessionId={sessionId} /> : <ShellBar key="shell" sessionId={sessionId} />))}
         </div>
         <span className="inp-gap" />
-        <PlanUsageButton />
-        <PermissionModePicker value={permissionMode} onChange={onPermissionModeChange} />
-        {/* 模型标签:神经网络节点图标(三点互联,带三点聚拢动效)——组件见 ModelGlyph;hover 悬浮名称(与缓存命中率一致向上) */}
-        <Tooltip tip={uiText("settings.providers")} className="shrink-0">
-          <ModelGlyph label={uiText("settings.providers")} className="inp-lbl block" style={{ marginRight: -1, marginLeft: 2 }} />
-        </Tooltip>
-        <Select
-          value={chatModel}
-          onChange={onModelChange}
-          options={availableModels.length > 0 ? availableModels.map((m) => ({ value: m, label: modelLabels[m] ?? m })) : [{ value: "", label: uiText("ui.ChatInput.noModelsAvailable") }]}
-          align="center"
-          borderless
-        />
-        {/* 思考等级标签:大脑图标(Lucide brain)——替换原「思考」文字;hover 悬浮名称(与缓存命中率一致向上) */}
-        <Tooltip tip={uiText("ui.ChatInput.thinkingLevel")} className="shrink-0">
-          <ThinkingIcon className="inp-lbl block" style={{ marginRight: -1, marginLeft: 2 }} role="img" aria-label={uiText("ui.ChatInput.thinkingLevel")}>
-            <title>{uiText("ui.ChatInput.thinkingLevel")}</title>
-          </ThinkingIcon>
-        </Tooltip>
-        <Select
-          value={thinkingLevel}
-          onChange={onThinkingLevelChange}
-          options={thinkingLevelOptions(thinkingLevels)}
-          align="center"
-          borderless
-        />
-        {/* 上下文使用率环:点击打开统计;百分比 hover 悬浮显示(圈内不常驻数字,悬浮向上与缓存命中率一致) */}
-        <Tooltip tip={ctxTip(ctxPct, ctxWindow)} className="shrink-0">
-          <div className="ctx-ring" onClick={onStatsClick} style={{ cursor: "pointer" }}>
-            <svg width="20" height="20" viewBox="0 0 20 20">
-              <circle className="ctx-ring-track" cx="10" cy="10" r="8"/>
-              <circle className="ctx-ring-fill" cx="10" cy="10" r="8"
-                strokeDasharray="50.27" strokeDashoffset={ctxPct === null ? 50.27 : 50.27 * (1 - ctxPct / 100)}/>
-            </svg>
+        <div className="composer-settings">
+          <PlanUsageButton />
+          <PermissionModePicker value={permissionMode} onChange={onPermissionModeChange} />
+          {/* 模型标签:神经网络节点图标(三点互联,带三点聚拢动效)——组件见 ModelGlyph;hover 悬浮名称(与缓存命中率一致向上) */}
+          <div className="composer-choice composer-model">
+            <Tooltip tip={uiText("settings.providers")} className="shrink-0">
+              <ModelGlyph label={uiText("settings.providers")} className="inp-lbl block" style={{ marginRight: -1, marginLeft: 2 }} />
+            </Tooltip>
+            <Select
+              value={chatModel}
+              onChange={onModelChange}
+              options={availableModels.length > 0 ? availableModels.map((m) => ({ value: m, label: modelLabels[m] ?? m })) : [{ value: "", label: uiText("ui.ChatInput.noModelsAvailable") }]}
+              align="center"
+              borderless
+            />
           </div>
-        </Tooltip>
-        {inputDisabled ? (
-          <button className="send-btn" disabled><svg width="14" height="14" viewBox="0 0 16 16" fill="currentColor"><path d="M1 1l14 7-14 7 4-7-4-7z"/></svg></button>
-        ) : busy && !input.trim() && attaches.length === 0 ? (
-          // 忙碌且无输入 → 打断按钮；有输入 → 发送按钮（插话打断）
-          <button onClick={onStop} className="stop-btn"><svg className="w-4 h-4" viewBox="0 0 16 16" fill="currentColor"><rect x="3" y="3" width="10" height="10" rx="1"/></svg></button>
-        ) : (
-          <button
-            className="send-btn"
-            disabled={!input.trim() && attaches.length === 0}
-            onClick={() => { onSend(input); setInput(""); textareaRef.current?.focus(); }}
-          ><svg width="14" height="14" viewBox="0 0 16 16" fill="currentColor"><path d="M1 1l14 7-14 7 4-7-4-7z"/></svg></button>
-        )}
+          <div className="composer-choice">
+            {/* 思考等级标签:大脑图标(Lucide brain)——替换原「思考」文字;hover 悬浮名称(与缓存命中率一致向上) */}
+            <Tooltip tip={uiText("ui.ChatInput.thinkingLevel")} className="shrink-0">
+              <ThinkingIcon className="inp-lbl block" style={{ marginRight: -1, marginLeft: 2 }} role="img" aria-label={uiText("ui.ChatInput.thinkingLevel")}>
+                <title>{uiText("ui.ChatInput.thinkingLevel")}</title>
+              </ThinkingIcon>
+            </Tooltip>
+            <Select
+              value={thinkingLevel}
+              onChange={onThinkingLevelChange}
+              options={thinkingLevelOptions(thinkingLevels)}
+              align="center"
+              borderless
+            />
+          </div>
+          {/* 上下文使用率环:点击打开统计;百分比 hover 悬浮显示(圈内不常驻数字,悬浮向上与缓存命中率一致) */}
+          <Tooltip tip={ctxTip(ctxPct, ctxWindow)} className="shrink-0">
+            <div className="ctx-ring" onClick={onStatsClick} style={{ cursor: "pointer" }}>
+              <svg width="20" height="20" viewBox="0 0 20 20">
+                <circle className="ctx-ring-track" cx="10" cy="10" r="8"/>
+                <circle className="ctx-ring-fill" cx="10" cy="10" r="8"
+                  strokeDasharray="50.27" strokeDashoffset={ctxPct === null ? 50.27 : 50.27 * (1 - ctxPct / 100)}/>
+              </svg>
+            </div>
+          </Tooltip>
+          {inputDisabled ? (
+            <button className="send-btn" disabled><svg width="14" height="14" viewBox="0 0 16 16" fill="currentColor"><path d="M1 1l14 7-14 7 4-7-4-7z"/></svg></button>
+          ) : busy && !input.trim() && attaches.length === 0 ? (
+            // 忙碌且无输入 → 打断按钮；有输入 → 发送按钮（插话打断）
+            <button onClick={onStop} className="stop-btn"><svg className="w-4 h-4" viewBox="0 0 16 16" fill="currentColor"><rect x="3" y="3" width="10" height="10" rx="1"/></svg></button>
+          ) : (
+            <button
+              className="send-btn"
+              disabled={!input.trim() && attaches.length === 0}
+              onClick={() => { onSend(input); setInput(""); textareaRef.current?.focus(); }}
+            ><svg width="14" height="14" viewBox="0 0 16 16" fill="currentColor"><path d="M1 1l14 7-14 7 4-7-4-7z"/></svg></button>
+          )}
+        </div>
       </div>
     </div>
   );

@@ -6,7 +6,7 @@ import { buildBlocks, ChatBlockView } from './ChatBlocks';
 import { assistantSegments } from './chat-message-presentation';
 import { toolArguments } from './tool-activity';
 
-export function AssistantContent({ entries, conclusions, messageId, toolInputs, streaming, actions, actionEvents, initiallyExpanded, readOnlyQuestions = false }: {
+export function AssistantContent({ entries, conclusions, messageId, toolInputs, streaming, actions, actionEvents, initiallyExpanded, readOnlyQuestions = false, located }: {
   entries: StreamEntry[];
   conclusions: readonly StreamEntry[];
   messageId: string;
@@ -16,13 +16,17 @@ export function AssistantContent({ entries, conclusions, messageId, toolInputs, 
   readOnlyQuestions?: boolean;
   actions?: ReactNode;
   actionEvents?: HTMLAttributes<HTMLDivElement>;
+  located?: boolean;
 }) {
   const segments = useMemo(() => assistantSegments(entries, conclusions).map((segment, index) => ({
     ...segment, blocks: buildBlocks(segment.entries, `${messageId}-${index}`, toolInputs),
   })), [entries, conclusions, messageId, toolInputs]);
   const lastConclusion = segments.reduce((last, segment, index) => segment.conclusion ? index : last, -1);
+  const location = Math.max(0, segments.findIndex(segment => segment.conclusion));
   return <div className="assistant-content-flow">{segments.map((segment, index) => (
     <div key={index} className={segment.conclusion ? 'msg-conclusion msg-bubble-agent' : 'msg-process-stack'}
+      data-location-edge={index === location ? "start" : undefined}
+      data-chat-located={located && index === location || undefined}
       {...(segment.conclusion ? actionEvents : {})}>
       {segment.blocks.map((block, i) => block.kind === "system" ? <div key={`${messageId}-${index}-${i}`} role="alert" className="text-danger">{appText(block.message)}</div>
         : readOnlyQuestions && block.kind === "tool-group" && block.items.some(item => item.name === "ask_user")

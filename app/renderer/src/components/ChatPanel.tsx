@@ -1,3 +1,11 @@
+import { deliveryRows, useDeliveryTimeline } from "./chat-assets/delivery-timeline";
+import { createPageOriginMapper } from "./chat-assets/reply-page-origins";
+import { InspectInlinePage, ReplyAssetLinks } from "./chat-assets/asset-context";
+import { selectionContext, stripSelectionContext } from "@shared/page-state";
+import { InlineAsset, AssetChatVisible, ReplyTimeline } from "./chat-assets/InlineAsset";
+import { AssetCard } from "./chat-assets/AssetWorkspace";
+import { useAssets } from "./chat-assets/asset-context";
+import { messageFileCards } from "../lib/chat-markdown";
 import type { MemoryMode } from "@shared/memory";
 import { useProcessDisclosure } from "./chat-process-disclosure";
 import { useSandboxDraftPrewarm } from "./use-sandbox-draft-prewarm";
@@ -192,6 +200,7 @@ export function ChatPanel({ projectPath, active = true, deferSandboxPrewarm = fa
   const tempSidRef = useRef<string | null>(null);
   if (!existingSid && !tempSidRef.current) tempSidRef.current = `__new_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
   const initialSid = existingSid ?? tempSidRef.current!;
+  const assets=useAssets();
   const [sid, setSid] = useState<string>(initialSid);
   const memoryModeRef = useRef<MemoryMode>("record");
   const memoryModeRevisionRef = useRef(0);
@@ -210,7 +219,8 @@ export function ChatPanel({ projectPath, active = true, deferSandboxPrewarm = fa
 
   const emptyArr = useRef<ChatMessage[]>([]);
   const rawMsgs = useChatStore((s) => s.messagesBySession[sid]);
-  const messages: ChatMessage[] = rawMsgs || (emptyArr.current as ChatMessage[]);
+  const annotatePages = useMemo(() => createPageOriginMapper(sid), [sid]);
+  const messages = useMemo(() => annotatePages(rawMsgs || (emptyArr.current as ChatMessage[])),[rawMsgs,annotatePages]);
   // 持久错误卡片(3.5):按锚定消息 id 分组,渲染在对应消息行下方
   const emptyErrorsRef = useRef<FlowErrorCard[]>([]);
   const sessionErrors = useChatStore((s) => s.errorsBySession[sid]) || emptyErrorsRef.current;
@@ -233,6 +243,7 @@ export function ChatPanel({ projectPath, active = true, deferSandboxPrewarm = fa
   const currentChatRef = useRef<string | null>(null);
   // sendMessage IPC 尚未返回 chatId 时，停止动作先记在这次发送上；拿到 id 后立即补发 abort。
   // 复用旧提问气泡的发送（编辑/重新生成/重试）打断时保留提问，不走普通新消息的无输出撤回。
+  const referencePreparation = useRef<Promise<void> | null>(null);
   const pendingSendRef = useRef<{ preservePromptOnStop: boolean; sourceMsgId?: number; stopRequested: boolean; abortIssued: boolean; awaitingChatId: boolean; resolvedSessionId?: string; stopSid?: string; stopVersion?: number; ready: Promise<void>; resolveReady: () => void } | null>(null);
   const stoppedRef = useRef(false);
   const busyRef = useRef(false);
@@ -267,7 +278,7 @@ export function ChatPanel({ projectPath, active = true, deferSandboxPrewarm = fa
   const [showNewMsg, setShowNewMsg] = useState(false); // 输出结束且不在底部的"新消息"状态
   const showNewMsgRef = useRef(false); // 与 state 同步(handleScroll 空依赖闭包读 ref)
   // 提问记录跳转高亮:跳转后给目标消息临时 tint 1.5s 渐隐
-  const [highlightMsgId, setHighlightMsgId] = useState<number | null>(null);
+  const [locatedMessage, setLocatedMessage] = useState<{ id: number; process: boolean } | null>(null);
   const highlightTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const [awayFromBottom, setAwayFromBottom] = useState(false); // 用户是否离开底部(渲染驱动)
   const awayFromBottomRef = useRef(false); // 跨阈值去重(滚动高频时只在边界变化时 setState)
@@ -706,6 +717,19 @@ export function ChatPanel({ projectPath, active = true, deferSandboxPrewarm = fa
   // A cancelled/failed run stops its identity clock before the busy flag settles.
   const activeTurnFirst = busy ? Array.from(turnTimings.values()).find(timing => timing.active)?.first : undefined;
   const turnPresentations = useMemo(() => buildTurnPresentations(messages, executionBusy), [messages, executionBusy]);
+  const deliveries=useDeliveryTimeline(projectPath || "",sid,active);
+  const replyTimeline = useMemo(() => ({versions: deliveries ?? [], pending: !deliveries || busy}), [deliveries,busy]);
+  const deliveryCards=useMemo(()=>deliveryRows(messages,turnPresentations,deliveries ?? []),[messages,turnPresentations,deliveries]);
+  const linksByEntry = useMemo(() => {
+    const entries = new Map<string, Map<string, string>>();
+    for (const asset of deliveries ?? []) {
+      if (!asset.replyLinks?.length) continue;
+      const links = entries.get(asset.entryId) ?? new Map<string, string>();
+      for (const href of asset.replyLinks) links.set(href, asset.assetId + "/" + asset.version);
+      entries.set(asset.entryId, links);
+    }
+    return entries;
+  }, [deliveries]);
   const finalAnswerEntries = useMemo(() => buildFinalAnswerEntries(messages, executionBusy), [messages, executionBusy]);
   const runningSlices = useMemo(() => buildRunningProcessSlices(messages, turnPresentations), [messages, turnPresentations]);
   // Supplemental cards retain their source row when its live disclosure moves to the tail.
@@ -745,10 +769,10 @@ export function ChatPanel({ projectPath, active = true, deferSandboxPrewarm = fa
     }
     return true;
   };
-  const inspectProcess = (): void => {
+  const inspectProcess = useCallback(() => {
     autoScrollRef.current = false;
     setInspectingProcess(true);
-  };
+  }, []);
   const virtualizer = useVirtualizer({
     count: messages.length,
     getScrollElement: () => scrollEl,
@@ -809,11 +833,9 @@ export function ChatPanel({ projectPath, active = true, deferSandboxPrewarm = fa
     });
   }, [virtualizer]);
 
-  // 提问记录跳转:滚动到目标消息(顶部对齐) + 临时高亮 1.5s(重复点击重置计时)。
+  // 提问记录和资产来源共用定位。标记落在正文、提问气泡或展开后的执行标题上。
   // 跳转 = 离开底部模式:autoScrollRef 置 false 防止「内容增长跟随」effect 在测量变化时弹回底部
   // (程序性滚动不触发 handleScroll,标记不会被用户滚动逻辑清掉)。
-  // 高亮过渡限定 background-color/border-radius:transition-all 会过渡虚拟滚动的 translateY
-  // 导致滚动错乱;高亮矩形 mt-[5px] 与上方内容留间距
   // pendingJumpRef:首次打开会话时 [0,idx) 大量项未实测(估算 100px/项),一次定位偏差可达数千 px;
   // 且滚过头后目标不在渲染范围、测量不再推进,库的 reconcileScroll 会带着误差提前稳定——
   // 由下方校正 effect 接管:滚动让途经项被实测(估算区间缩短,2-3 轮收敛),目标入渲染范围后按 DOM 实测对齐
@@ -825,7 +847,8 @@ export function ChatPanel({ projectPath, active = true, deferSandboxPrewarm = fa
     autoScrollRef.current = false;
     setInspectingProcess(true);
     const turn = turnPresentations.get(idx);
-    if (turn && !turn.active && !turn.finalEntries.has(idx)) {
+    const process = !!turn && !turn.active && !turn.finalEntries.has(idx);
+    if (process) {
       if (!expandedTurns[`${sid}:${turn.key}`]) toggleProcess(`${sid}:${turn.key}`);
       idx = turn.first;
     }
@@ -837,10 +860,22 @@ export function ChatPanel({ projectPath, active = true, deferSandboxPrewarm = fa
     pendingJumpRef.current = idx;
     jumpStartedAtRef.current = Date.now();
     virtualizer.scrollToIndex(idx, { align: "start" });
-    setHighlightMsgId(msgId);
+    setLocatedMessage({ id: messages[idx]!.id, process });
     if (highlightTimerRef.current) clearTimeout(highlightTimerRef.current);
-    highlightTimerRef.current = setTimeout(() => setHighlightMsgId(null), 1500);
+    highlightTimerRef.current = setTimeout(() => setLocatedMessage(null), 1500);
   }, [messages, virtualizer, turnPresentations, expandedTurns, sid, toggleProcess]);
+  useEffect(()=>{
+    const target=assets?.jump;
+    if(!active || !scrollEl || !target || target.sessionId!==sid)return;
+    const message=messages.find(m=>m.entryId===target.entryId) ?? messages.find(m=>!m.entryId && m.entries?.some(e=>e.kind==="tool_use" && e.id===target.callId));
+    if(message){
+      const turn=turnPresentations.get(messages.indexOf(message));
+      const ref=target.assetId+"/"+target.version;
+      const delivery=Array.from(turn?.finalEntries ?? []).find(([,entries])=>entries.some(e=>e.kind==="text" && e.text.includes(ref)));
+      jumpToMessage(delivery ? messages[delivery[0]]!.id : message.id);
+      assets.clearJump();
+    }
+  },[active,scrollEl,assets,messages,sid,jumpToMessage,turnPresentations]);
 
   // 跳转校正:测量推进(totalSize 变化)时重新对齐;目标进入渲染范围后按 DOM 实测位置
   // 精确对齐并结束。1.2s 超时保险(测量不再变化时 effect 不再触发,靠超时清理 pending)
@@ -1454,7 +1489,7 @@ export function ChatPanel({ projectPath, active = true, deferSandboxPrewarm = fa
         if (messageId && existing.some((message) => message.sourceMessageId === messageId)) return;
         useChatStore.getState().insertUserMsgAt(sidRef.current, {
           role: "user",
-          text: event.text ?? "",
+          text: stripSelectionContext(event.text ?? ""),
           timestamp: event.timestamp ?? Date.now(),
           streaming: true,
           sourceMessageId: messageId,
@@ -2033,8 +2068,9 @@ export function ChatPanel({ projectPath, active = true, deferSandboxPrewarm = fa
     if (messages.length > 0 && prevMsgCountRef.current === 0 && scrollEl) {
       // 打开会话:先滚到估算底,后续测量推进由上方 totalSize effect 自动贴底跟进
       // (每次 totalSize 变化都贴,测量多久都最终精确——不再等收敛/多点贴底)
-      autoScrollRef.current = true;
-      virtualizer.scrollToIndex(messages.length - 1, { align: "end" });
+      // A source-message jump may already have positioned this newly opened tab.
+      if (pendingJumpRef.current === null && autoScrollRef.current)
+        virtualizer.scrollToIndex(messages.length - 1, { align: "end" });
       prevMsgCountRef.current = messages.length;
     }
     // scrollEl 未就绪时不更新 prevMsgCountRef——等就绪后 effect 重跑再贴底
@@ -2180,8 +2216,10 @@ export function ChatPanel({ projectPath, active = true, deferSandboxPrewarm = fa
   const sendText = useCallback(async (text: string, opts?: { skipAppend?: boolean; sourceMsgId?: number; afterRewind?: boolean; forceNewTurn?: boolean; omitImages?: boolean }) => {
     // 上一次发送尚未拿到 chatId（或正补发停止）时先排队；回包后按实时 busyRef 决定插话/新回合。
     // 直接 return 会吞掉用户刚发的消息。
-    const previousPending = pendingSendRef.current;
     const initialSid = sidRef.current;
+    // Preserve send order while resolving a saved file or page selection.
+    if (referencePreparation.current) await referencePreparation.current;
+    const previousPending = pendingSendRef.current;
     if (previousPending?.awaitingChatId) await previousPending.ready;
     while (permissionChangePendingRef.current) await permissionChangePendingRef.current;
     if (sidRef.current !== initialSid && sidRef.current !== previousPending?.resolvedSessionId) return;
@@ -2233,13 +2271,53 @@ export function ChatPanel({ projectPath, active = true, deferSandboxPrewarm = fa
       parts.push(images.length === 0 ? IMAGE_PATH_ONLY_NOTE : IMAGE_PARTIAL_PATH_NOTE);
     }
     if (msg) parts.push(msg);
+    const selection = assets?.selection;
+    const selected = selection?.target;
+    const placement = selection?.at;
+    let selectedContext = retryMsg?.assetContext;
+    if (!retryMsg && active && assets && selection && assets.session === sendSessionId && selected && assets.takeSelection(selection)) {
+      function trackReference(lookup: Promise<unknown>) {
+        const barrier = lookup.then(() => {});
+        referencePreparation.current = barrier;
+        return () => {
+          if (referencePreparation.current === barrier) referencePreparation.current = null;
+        };
+      }
+      if (!placement) {
+        if ("path" in selected) selectedContext = selectionContext(selected);
+        else {
+          const lookup = window.electronAPI.assets.referencePath(assets.root, selected).catch(() => null);
+          const done = trackReference(lookup);
+          const file = await lookup;
+          done();
+          if (sidRef.current !== initialSid && sidRef.current !== sendSessionId) return;
+          if (file) selectedContext = selectionContext({ path: file });
+          else toast(uiText("assets.unavailable"));
+        }
+      }
+      else if (placement.sessionId === sendSessionId) {
+        const visible = useChatStore.getState().messagesBySession[sidRef.current]
+          ?.some(m => m.entryId === placement.entryId && !m.outOfContext);
+        if (visible && selection.modelContent !== undefined) {
+          selectedContext = selectionContext(selected, selection.modelContent);
+        } else if (visible) {
+          const lookup = window.electronAPI.assets.pageContext(assets.root, selected, placement).catch(() => null);
+          const done = trackReference(lookup);
+          const state = await lookup;
+          done();
+          if (sidRef.current !== initialSid && sidRef.current !== sendSessionId) return;
+          selectedContext = selectionContext(selected,state);
+        }
+      }
+    }
+    if (selectedContext) parts.push(selectedContext);
     const agentText = parts.join("\n");
 
     const ts = Date.now();
     // 编辑重发/错误重试(skipAppend):气泡已存在,不再 append 新气泡
     let sentMsgId: number | null = null;
     if (!opts?.skipAppend) {
-      sentMsgId = useChatStore.getState().appendUserMsg(sidRef.current, { role: "user", text: msg || undefined, attaches: [...activeAttaches], timestamp: ts });
+      sentMsgId = useChatStore.getState().appendUserMsg(sidRef.current, { role: "user", text: msg || undefined, assetContext:selectedContext, attaches: [...activeAttaches], timestamp: ts });
     } else if (retryMsg) {
       sentMsgId = retryMsg.id;
     }
@@ -2350,7 +2428,7 @@ export function ChatPanel({ projectPath, active = true, deferSandboxPrewarm = fa
       // 不说这一句的话用户只看到「发送失败」，不知道上下文已经被截断了
       if (sentMsgId != null) showFlowError("send", errText, { sourceMsgId: sentMsgId, anchorMsgId: sentMsgId, tone: "warn", ...(opts?.afterRewind ? { hint: uiText("ui.ChatPanel.thisMessageHasLeftTheContextSelect"), afterRewind: true } : {}) });
     }
-  }, [busy, attaches, projectPath, permissionMode, thinkingLevel, chatModel, collaboration.getIds, collaboration.cancelCreation, tabId, applyStopRewind]);
+  }, [active, assets?.session, assets?.selection, busy, attaches, projectPath, permissionMode, thinkingLevel, chatModel, collaboration.getIds, collaboration.cancelCreation, tabId, applyStopRewind]);
 
   // ── 消息流错误卡片操作(3.5) ──────────────────────────
   const handleDismissError = useCallback((card: FlowErrorCard) => {
@@ -2837,7 +2915,7 @@ export function ChatPanel({ projectPath, active = true, deferSandboxPrewarm = fa
   );
 
   return (
-    <div className="absolute inset-0 flex flex-col" onDragOver={handleDragOver} onDrop={handleDrop}>
+    <AssetChatVisible.Provider value={active}><ReplyTimeline.Provider value={replyTimeline}><InspectInlinePage.Provider value={inspectProcess}><div className="absolute inset-0 flex flex-col" data-chat-active={active || undefined} onDragOver={handleDragOver} onDrop={handleDrop}>
       <div
         ref={attachScrollRef}
         onScroll={handleScroll}
@@ -2871,21 +2949,16 @@ export function ChatPanel({ projectPath, active = true, deferSandboxPrewarm = fa
                 const hidden = isProcessHidden(vi.index);
                 const msg = turn ? { ...originalMsg, entries: turn.active || turn.preserveSegments ? originalMsg.entries : turn.finalEntries.get(vi.index) ?? [] } : originalMsg;
                 const header = turn?.first === vi.index;
+                const located = active && locatedMessage?.id === msg.id ? locatedMessage : null;
                 return (
+                  <ReplyAssetLinks.Provider key={vi.key} value={originalMsg.entryId ? linksByEntry.get(originalMsg.entryId) : undefined}>
                   <div
-                    key={vi.key}
                     data-index={vi.index}
                     ref={virtualizer.measureElement}
                     style={{ position: "absolute", top: 0, left: 0, width: "100%", transform: `translateY(${vi.start}px)` }}
                     // Identity owns animation lifetime independently of this virtual row.
                     className={!hidden || header ? "chat-flow-row" : undefined}
                   >
-                    {/* 跳转高亮层:常驻 absolute 不占布局(虚拟滚动测量零干扰)、opacity 过渡
-                        (圆角始终存在,消失只是淡出,无「圆角变直角」)、仅上边外扩 5px——
-                        高亮矩形上边框与消息内容(含头像)留 5px 间距,其余边贴合内容 */}
-                    <div
-                      className={`absolute -top-[5px] inset-x-[26px] bottom-0 rounded-[var(--radius-lg)] bg-accent-bg transition-opacity duration-500 pointer-events-none ${msg.id === highlightMsgId ? "opacity-100" : "opacity-0"}`}
-                    />
                     {originalMsg.role === "ai" && (header || !turn && !hidden && !!originalMsg.entries?.length && startsMessageIdentity(messages, vi.index)) && (
                       <AssistantIdentity msg={originalMsg} live={vi.index === activeTurnFirst} />
                     )}
@@ -2897,7 +2970,7 @@ export function ChatPanel({ projectPath, active = true, deferSandboxPrewarm = fa
                     )}
                     {header && turn && !turn.active && !turn.preserveSegments && (
                       <div className="execution-process-completed">
-                        <CompletedExecution id={`${sid}:${turn.key}`} sessionId={sid} durationMs={turn.durationMs} interrupted={turn.interrupted} messages={messages} turn={turn} renderSystemMessage={renderSystemMessage} onInspect={inspectProcess} onContextMenu={handleMsgContextMenu} />
+                        <CompletedExecution id={`${sid}:${turn.key}`} sessionId={sid} durationMs={turn.durationMs} interrupted={turn.interrupted} messages={messages} turn={turn} renderSystemMessage={renderSystemMessage} onInspect={inspectProcess} onContextMenu={handleMsgContextMenu} located={located?.process} />
                       </div>
                     )}
                     {!turn && !executionBusy && turnTimings.get(vi.index)?.first === vi.index && (
@@ -2905,6 +2978,7 @@ export function ChatPanel({ projectPath, active = true, deferSandboxPrewarm = fa
                     )}
                     {!hidden && <MemoChatMessage
                       msg={msg}
+                      located={!!located && !located.process}
                       runningSlices={turn?.active || turn?.preserveSegments ? runningSlices.get(vi.index) : undefined}
                       omitProcessKey={liveProcess?.key}
                       processActive={!!turn?.active}
@@ -2919,6 +2993,10 @@ export function ChatPanel({ projectPath, active = true, deferSandboxPrewarm = fa
                       onContextMenu={handleMsgContextMenu}
                       sid={sid}
                     />}
+                    {deliveryCards.get(vi.index)?.map(v=><div className="em-delivery-footer" key={v.assetId+"/"+v.version}>
+                      {v.inlineOnly || v.display==="inline" ? <InlineAsset content={v.assetId+"/"+v.version+"\n"+v.title} at={{sessionId:v.sessionId,entryId:v.entryId,slot:-1}}/> :
+                        <AssetCard item={{target:{assetId:v.assetId,version:v.version},name:v.filename}}/>}
+                    </div>)}
                     {/* 委派进度卡片：任意时刻最多一张(跨批次合并,含所有委派的任务行),
                         固定在「最新 triggerMsgId」对应消息下方(左对齐气泡)；全部委派缺
                         triggerMsgId(委派由 Mint 主动发起,消息未落盘时捕获不到)时
@@ -2946,6 +3024,7 @@ export function ChatPanel({ projectPath, active = true, deferSandboxPrewarm = fa
                       );
                     })()}
                   </div>
+                  </ReplyAssetLinks.Provider>
                 );
               })}
             </div>
@@ -3048,7 +3127,7 @@ export function ChatPanel({ projectPath, active = true, deferSandboxPrewarm = fa
       {/* 内容便签悬浮层：仅当前会话可见，随 tab 显隐 */}
       <PinLayer sessionId={sid} />
       {/* 用户历史提问：右上角按钮 + 右侧抽屉（跳转消息顶部对齐并高亮） */}
-      <QuestionHistory sessionId={sid} messages={messages} onJump={jumpToMessage} />
+      {active && <QuestionHistory sessionId={sid} messages={messages} onJump={jumpToMessage} />}
       <ContextMenu menu={ctxMenu} onClose={closeMenu} />
       {/* 钉住提示 */}
       {pinToast && (
@@ -3056,7 +3135,7 @@ export function ChatPanel({ projectPath, active = true, deferSandboxPrewarm = fa
           {pinToast}
         </div>
       )}
-    </div>
+    </div></InspectInlinePage.Provider></ReplyTimeline.Provider></AssetChatVisible.Provider>
   );
 }
 
@@ -3099,6 +3178,7 @@ export function AssistantIdentity({ msg, live }: { msg: ChatMessage; live: boole
 
 interface MemoChatMessageProps {
   msg: ChatMessage;
+  located?: boolean;
   runningSlices?: RunningProcessSlice[];
   omitProcessKey?: string;
   onInspectProcess?: () => void;
@@ -3117,7 +3197,7 @@ interface MemoChatMessageProps {
   sid: string;
 }
 
-export const MemoChatMessage = memo(function MemoChatMessage({ msg, runningSlices, omitProcessKey, onInspectProcess, processActive, processInterrupted, conclusions, streaming, busy, userBubble, onPin, onRegenerate, onContextMenu, sid }: MemoChatMessageProps) {
+export const MemoChatMessage = memo(function MemoChatMessage({ msg, located, runningSlices, omitProcessKey, onInspectProcess, processActive, processInterrupted, conclusions, streaming, busy, userBubble, onPin, onRegenerate, onContextMenu, sid }: MemoChatMessageProps) {
   useUiLocale();
   const mainNickname = useConversationStore(state => state.config?.main.nickname ?? "Mint");
   // 指令型系统消息的展开/收起（事件型不折叠——无此 state 参与）
@@ -3145,6 +3225,7 @@ export const MemoChatMessage = memo(function MemoChatMessage({ msg, runningSlice
   const [actionsVisible, setActionsVisible] = useState(false);
   const hideTimerRef = useRef<number | null>(null);
   const [actionsFocused, setActionsFocused] = useState(false);
+  const cards = useMemo(() => messageFileCards((conclusions ?? []).filter(e => e.kind === "text").map(e => e.text).join("\n")), [conclusions]);
   const actionFocusProps = {
     tabIndex: 0,
     onFocusCapture: () => setActionsFocused(true),
@@ -3330,7 +3411,7 @@ export const MemoChatMessage = memo(function MemoChatMessage({ msg, runningSlice
         <div className="flex justify-end">
           {/* shrink-0：flex 子项不被压缩（中文 min-content 是单字，压缩会逐字换行）；
              max-w-[60%]：超长文本钳制宽度后由内部 overflow-wrap 换行 */}
-          <div className="relative shrink-0 max-w-[60%] min-w-0" {...actionFocusProps} onMouseEnter={showActions} onMouseLeave={scheduleHideActions}>
+          <div className="relative shrink-0 max-w-[60%] min-w-0" data-location-edge="end" data-chat-located={located || undefined} {...actionFocusProps} onMouseEnter={showActions} onMouseLeave={scheduleHideActions}>
             {userBubble(msg, { text: copyText, onPin, sid, visible: actionsVisible || actionsFocused })}
           </div>
         </div>
@@ -3347,9 +3428,10 @@ export const MemoChatMessage = memo(function MemoChatMessage({ msg, runningSlice
   return (
     <div className={`msg-in msg-ai-flow${hasConclusion && (msg.durationMs !== undefined || msg.usage) ? " msg-with-output-meta" : ""}`} onContextMenu={(e) => onContextMenu((e.target as HTMLElement).closest(".msg-conclusion") ? conclusionMessage : msg, e)} aria-label={displayName}>
       <div className="msg-agent-row">
-        <div className="msg-agent-content min-w-0 relative">
+        <div className="msg-agent-content min-w-0 relative" data-location-edge={runningSlices ? "start" : undefined} data-chat-located={runningSlices && located || undefined}>
           {runningSlices ? <RunningAssistantContent slices={runningSlices} omitProcessKey={omitProcessKey} sessionId={sid} messageId={String(msg.id)} toolInputs={toolInputs} streaming={streaming} active={processActive} interrupted={processInterrupted} onInspect={onInspectProcess} onContextMenu={onContextMenu} /> : <AssistantContent entries={visible} conclusions={conclusions ?? []} messageId={String(msg.id)} toolInputs={toolInputs}
             streaming={streaming}
+            located={located}
             actionEvents={{ ...actionFocusProps, onMouseEnter: showActions, onMouseLeave: scheduleHideActions }}
             actions={hasConclusion && <BubbleActions
             text={copyText}
@@ -3376,6 +3458,7 @@ export const MemoChatMessage = memo(function MemoChatMessage({ msg, runningSlice
             regenerate={{ disabledReason: rewindUnavailableReason(msg, busy, "重新生成"), onClick: () => onRegenerate(msg) }}
           />} />}
         </div>
+        {cards.map(card => <AssetCard key={JSON.stringify(card.target)} item={card} />)}
       </div>
     </div>
   );

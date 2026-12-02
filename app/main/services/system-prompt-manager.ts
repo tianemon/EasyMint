@@ -239,7 +239,7 @@ function initializeSnapshot(snapshot:Snapshot):void {
     return;
   }
   const file=path.join(emHome(),"memory","MEMORY.md");
-  documentTransaction(file,(before)=>{
+  documentTransaction(file,(before,write)=>{
     const main=resolvedMain(snapshot.config,before,snapshot.legacyIntent),config=structuredClone(snapshot.config);
     upgradeDefaultOverrides(config,main,snapshot.legacyIntent);
     config.rolesInJson=true;
@@ -248,8 +248,7 @@ function initializeSnapshot(snapshot:Snapshot):void {
     // Commit the complete role values before removing their old location. A failed
     // cleanup cannot make an older MD override the now-authoritative JSON.
     commit(snapshot,config);
-    // The memory worker removes old role sections through its recoverable
-    // file transaction after this JSON becomes authoritative.
+    if (before !== null && before !== next) write(next);
   });
   initializationWarnings.delete(configPath());
 }

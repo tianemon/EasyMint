@@ -1,3 +1,5 @@
+import { AssetPanelContent } from "../components/chat-assets/AssetPanel";
+import { AssetWorkspace } from "../components/chat-assets/AssetWorkspace";
 import { DialogCloseButton } from "../components/ui/DialogCloseButton";
 import { appText,uiText, useUiLocale } from "../lib/i18n";
 import React, { useState, useEffect, useCallback, useRef } from "react";
@@ -446,6 +448,7 @@ export function ProjectPage(): JSX.Element {
   };
 
   return (
+    <AssetWorkspace key={projectId} root={projectPath} onSource={handleSessionClick} draftTab={activeTabId ?? undefined} session={tabs.find(tab => tab.id === activeTabId)?.sessionId}>
     <div className="shell-v3">
       <Sidebar
         projectPath={projectPath}
@@ -506,6 +509,7 @@ export function ProjectPage(): JSX.Element {
         </div>
         </>}
       </main>
+      <AssetPanelContent />
 
       <SettingsDialog open={showSettings} onClose={() => { setShowSettings(false); setEnvironmentTarget(undefined); setSettingsTab(undefined); }} initialTab={settingsTab} environmentTarget={environmentTarget} projectPath={projectPath} />
 
@@ -734,5 +738,6 @@ export function ProjectPage(): JSX.Element {
         />
       )}
     </div>
+    </AssetWorkspace>
   );
 }

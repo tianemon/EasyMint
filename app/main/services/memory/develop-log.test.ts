@@ -1,7 +1,7 @@
 import { expect, it } from "vitest";
 import fs from "node:fs";
 import path from "node:path";
-import {buildDeliverables,KEY_PROGRESS} from "./deliverables";
+import {buildWorkspaceReference} from "./workspace-reference";
 import {
   EMPTY_DEVELOP_LOG,
   latestRecordDate,
@@ -83,8 +83,8 @@ it("直接解析 dev-docs 技能的导航样例，保留进展并排除下一步
   const log=parseDevelopLog(document);
   expect(log.snapshot).toEqual([{date:"2026-11-17",title:"变更主题",body:"- 本次变更要点（2-4 条，可追溯明细）"}]);
   expect(log.index).toEqual([{date:"2026-08-19",path:"开发记录/2026-08-19.md",summary:"27. 移除请求超时 & 会话卡死修复（v0.10.2）"}]);
-  const progress=buildDeliverables({developLog:document,projectName:"Fixture",evidence:{hasContent:true,signal:"fixture",git:{head:"abcdef",commits:1,dirty:0,lastCommitAt:0,recent:[]}}}).find(item=>item.key===KEY_PROGRESS)!;
-  expect(progress.text).toContain("来源：项目开发记录");expect(progress.text).toContain("变更主题");expect(progress.text).not.toContain("HEAD abcdef");
+  const progress=buildWorkspaceReference({developLog:document,projectName:"Fixture",evidence:{hasContent:true,signal:"fixture",git:{head:"abcdef",commits:1,dirty:0,lastCommitAt:0,recent:[]}}})[0]!;
+  expect(progress).toContain("开发记录");expect(progress).toContain("变更主题");expect(progress).not.toContain("HEAD abcdef");
 });
 
 it("兼容旧技能未包裹快照标题的最近工作与纯文字表格，不臆造明细路径",()=>{
@@ -100,7 +100,7 @@ it("空模板、无效日期及无关章节继续走仓库证据降级",()=>{
   ];
   for(const document of documents){
     expect(parseDevelopLog(document)).toEqual(EMPTY_DEVELOP_LOG);
-    const progress=buildDeliverables({developLog:document,evidence:{hasContent:true,signal:"fixture",git:{head:"abcdef",commits:1,dirty:0,lastCommitAt:0,recent:[]}}}).find(item=>item.key===KEY_PROGRESS)!;
-    expect(progress.text).toContain("该目录无开发记录");expect(progress.text).toContain("HEAD abcdef");
+    const progress=buildWorkspaceReference({developLog:document,evidence:{hasContent:true,signal:"fixture",git:{head:"abcdef",commits:1,dirty:0,lastCommitAt:0,recent:[]}}})[0]!;
+    expect(progress).toContain("仓库现状");expect(progress).toContain("HEAD abcdef");
   }
 });

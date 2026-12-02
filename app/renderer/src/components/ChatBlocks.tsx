@@ -1,14 +1,19 @@
+import { replyParts, openingFence, closesFence, type ReplyPart, type PagePlacement } from "../../../shared/reply-parts";
+import { assetRef } from "@shared/chat-assets";
+import { ReplyAssetLinks } from "./chat-assets/asset-context";
+import { InlineAsset, ReplyPage } from "./chat-assets/InlineAsset";
+import { renderChatMarkdown } from "../lib/chat-markdown";
 import { toolResultText } from "../lib/tool-result-text";
 import { diffBody, protectionRule, toolPresentation, type ToolPresentation } from "@shared/tool-presentation";
 import { appText } from "../lib/i18n";
 import { uiText, useUiLocale } from "../lib/i18n";
-import { useState, useMemo, useEffect, useRef, memo } from "react";
+import { useState, useMemo, useEffect, useRef, useContext, memo } from "react";
 import { ThinkingIcon } from "./ThinkingIcon";
 import { knowledgeToolLabel } from "./tool-activity";
 import { useFoldBody } from "./ui/useFoldBody";
 import type { StreamEntry } from "./StreamPanel";
 import { inferLang, tokenizeLines } from "../lib/diff-highlight";
-import { MARKDOWN_PROSE_CLASS, renderMarkdownToHtml } from "../lib/markdown";
+import { MARKDOWN_PROSE_CLASS } from "../lib/markdown";
 import { fadeTailChars, splitTailText, TAIL_FADE_CHARS } from "../lib/tail-fade";
 import { useTabStore } from "../stores/tab-store";
 import { useViewerStore } from "../stores/viewer-store";
@@ -107,6 +112,7 @@ function toolIconPaths(name: string): JSX.Element | null {
 // ── Block types ──────────────────────────────────────
 
 interface TextBlock {
+  pageOrigin?: PagePlacement;
   kind: "text";
   text: string;
   keyPrefix?: string;
@@ -194,7 +200,9 @@ export function buildBlocks(
   const flushSys = () => { if (sysBuf) { blocks.push({ kind: "system", message: sysBuf.trim() }); sysBuf = ""; } };
 
   for (const e of entries) {
-    if (e.kind === "text") { flushThink(); flushTool(); flushSys(); textBuf += (textBuf ? "\n" : "") + e.text; }
+    if (e.kind === "text") { flushThink(); flushTool(); flushSys();
+      if (e.pageOrigin) { flushText(); blocks.push({kind:"text",text:e.text,keyPrefix,pageOrigin:e.pageOrigin}); }
+      else textBuf += (textBuf ? "\n" : "") + e.text; }
     else if (e.kind === "thinking") { flushText(); flushTool(); flushSys(); thinkBuf += (thinkBuf ? "\n" : "") + e.text; }
     else if (e.kind === "system") { flushText(); flushThink(); flushTool(); sysBuf += (sysBuf ? "\n" : "") + e.message; }
     else if (e.kind === "tool_use") { flushText(); flushThink(); flushSys(); toolBuf.push({ name: e.name, input: e.input, id: e.id, pending: !(e.id && resultIds.has(e.id)), durationMs: e.id ? durations.get(e.id) : undefined, imagePath: e.id ? imagePaths.get(e.id) : undefined, nestedCalls: (e.id && nestedResults.get(e.id)) || e.nestedCalls }); }
@@ -257,6 +265,7 @@ const LANG_LABELS: Record<string, string> = {
   py: "Python", python: "Python",
   sh: "Shell", shell: "Shell", bash: "Bash", zsh: "Zsh",
   dart: "Dart",
+  mermaid: "MERMAID",
   html: "HTML", htm: "HTML", css: "CSS", scss: "SCSS", sass: "Sass", less: "Less",
   json: "JSON", yaml: "YAML", yml: "YAML", toml: "TOML", xml: "XML", ini: "INI",
   c: "C", cpp: "C++", "c++": "C++", "c#": "C#", cs: "C#", "objective-c": "Objective-C",
@@ -284,10 +293,11 @@ const LANG_LABELS: Record<string, string> = {
 /** markdown 单段 HTML 渲染(parse 按 content 字符串缓存);管线与编辑器预览共用(见 lib/markdown)。
  *  fadeTail > 0 时把末尾这几个可见字符包成渐隐 span(流式尾块专用,见 fadeTailChars)。 */
 const MarkdownHtml = memo(function MarkdownHtml({ content, fadeTail }: { content: string; fadeTail?: number }): JSX.Element {
+  const delivered = useContext(ReplyAssetLinks);
   const html = useMemo(() => {
-    const raw = renderMarkdownToHtml(content);
+    const raw = renderChatMarkdown(content, delivered);
     return fadeTail ? fadeTailChars(raw, fadeTail) : raw;
-  }, [content, fadeTail]);
+  }, [content, fadeTail, delivered]);
   // 对象必须 memo：React 判定 dangerouslySetInnerHTML 变没变比的是对象身份，不是 __html 字符串
   // （react-dom 的 props diff 用 !== 比对象），字面量每次渲染都是新对象 → 每次都重写 innerHTML
   // → 内部 DOM 整体重建。内容没变时重建纯属浪费，还会打断内部状态（选中、动画、图片加载结果）。
@@ -295,7 +305,7 @@ const MarkdownHtml = memo(function MarkdownHtml({ content, fadeTail }: { content
   return <div dangerouslySetInnerHTML={inner} />;
 });
 
-type MdRawPart = { type: "html" | "code"; content: string; lang?: string };
+
 
 /** 代码块(memo:同内容重渲染不重建——流式中已完成代码块不再变化) */
 const CodeBlock = memo(function CodeBlock({ language, children }: { language?: string; children: string }): JSX.Element {
@@ -322,50 +332,20 @@ const CodeBlock = memo(function CodeBlock({ language, children }: { language?: s
   );
 });
 
-/** 围栏代码提取 + 分段(原 TextBlockView html useMemo 逻辑抽出,静态/流式共用)。
- *  流式下未闭合围栏(```lang\n 已出现但无闭合)提前按代码块渲染——
- *  避免闭合瞬间整段跳变(用户感知的"闪一下") */
-function splitMarkdownParts(text: string, streaming: boolean): MdRawPart[] {
-  const parts: MdRawPart[] = [];
-  const codeRegex = /```([\w+#-]*)\n([\s\S]*?)```/g;
-  let lastIdx = 0;
-  let match: RegExpExecArray | null;
-  while ((match = codeRegex.exec(text)) !== null) {
-    if (match.index > lastIdx) parts.push({ type: "html", content: text.slice(lastIdx, match.index) });
-    // 语言:映射表能准确识别 → 标准名称;未知/无法识别 → TEXT;代码块内容 trim 首尾换行(避免 pre 顶部/底部空行空隙)
-    parts.push({
-      type: "code",
-      lang: match[1] ? (LANG_LABELS[match[1]] || "TEXT") : "TEXT",
-      content: match[2]!.replace(/^\n+/, "").replace(/\n+$/, ""),
-    });
-    lastIdx = match.index + match[0].length;
-  }
-  if (streaming && lastIdx < text.length) {
-    const tail = text.slice(lastIdx);
-    const openAt = tail.indexOf("```");
-    if (openAt !== -1) {
-      const open = tail.slice(openAt).match(/^```([\w+#-]*)\n([\s\S]*)$/);
-      if (open) {
-        if (openAt > 0) parts.push({ type: "html", content: tail.slice(0, openAt) });
-        parts.push({
-          type: "code",
-          lang: open[1] ? (LANG_LABELS[open[1]] || "TEXT") : "TEXT",
-          content: open[2]!.replace(/^\n+/, ""),
-        });
-        return parts;
-      }
-    }
-  }
-  if (lastIdx < text.length) parts.push({ type: "html", content: text.slice(lastIdx) });
-  return parts;
-}
-
 /** 单段渲染成元素(key 由调用方保证稳定唯一)。fadeChars 只对 html 段有意义——
  *  流式尾块的最后一段传进来，让它的末尾几个字符渐隐 */
-function renderMdPart(p: MdRawPart, key: string, fadeChars?: number): JSX.Element {
-  return p.type === "code"
-    ? <CodeBlock key={key} language={p.lang}>{p.content}</CodeBlock>
-    : <MarkdownHtml key={key} content={p.content} fadeTail={fadeChars} />;
+function renderMdPart(p: ReplyPart, key: string, fadeChars?: number, streaming=false, origin?: PagePlacement): JSX.Element {
+  if (p.type === "pending") return <small key={key} className="text-text-muted" role="status">{uiText("assets.loading")}</small>;
+  const at = origin && p.slot !== undefined ? {...origin,slot:origin.slot+p.slot} : undefined;
+  if (p.type === "page" && p.reference) return <ReplyPage key={key} reference={p.reference} at={at} />;
+  if (p.type === "html") return <MarkdownHtml key={key} content={p.content} fadeTail={fadeChars} />;
+  if (streaming && !p.closed && (p.lang==="em-preview" || (p.lang==="mermaid" && /^\s*(?:graph|flowchart)\b/i.test(p.content))))
+    return <small key={key} className="text-text-muted" role="status">{uiText("assets.loading")}</small>;
+  if (p.closed && p.lang === "mermaid" && /^\s*(?:graph|flowchart)\s+(?:TD|TB|LR|RL|BT)\b/i.test(p.content))
+    return <InlineAsset key={key} content={p.content} diagram />;
+  if (p.closed && p.lang === "em-preview" && assetRef(p.content.split("\n",1)[0]?.trim() ?? ""))
+    return <InlineAsset key={key} content={p.content} at={at}/>;
+  return <CodeBlock key={key} language={p.lang ? LANG_LABELS[p.lang] || "TEXT" : "TEXT"}>{p.content}</CodeBlock>;
 }
 
 /** 在 [from, text.length) 里找最靠后的「可安全冻结」前缀终点。
@@ -375,7 +355,7 @@ function renderMdPart(p: MdRawPart, key: string, fadeChars?: number): JSX.Elemen
 function findStableEnd(text: string, from: number): number {
   const len = text.length;
   let end = from;
-  let inFence = false;
+  let inFence: string | undefined;
   // 自上一个冻结边界以来当前块是否为列表(列表跨空行继续时边界必须后延)
   let curList = false;
   let candidate = -1; // 最近空行后下一个内容行的起点(=冻结候选)
@@ -396,8 +376,12 @@ function findStableEnd(text: string, from: number): number {
         if (!merges) { end = Math.max(end, candidate); curList = false; }
         candidate = -1;
       }
-      if (!inFence && /^\s*```/.test(raw)) { inFence = true; candidate = -1; }
-      else if (inFence && raw.includes("```")) inFence = false;
+      if (inFence) {
+        if (closesFence(raw,inFence)) inFence=undefined;
+      } else {
+        inFence=openingFence(raw);
+        if (inFence) candidate=-1;
+      }
       // 块级列表跟踪:列表标记行使本块成为列表;普通非缩进行结束列表
       if (isMarker) curList = true;
       else if (!indented) curList = false;
@@ -422,7 +406,7 @@ function buildStreamDisp(text: string, cache: StreamCache | null, prefix: string
   const els = reset ? [] : [...cache.els];
   if (end > covered0) {
     // 冻结区段:边界在段落/闭合围栏之后,按静态规则分段并固化为元素(此后不再变化)
-    const parts = splitMarkdownParts(text.slice(covered0, end), false);
+    const parts = replyParts(text.slice(covered0, end));
     for (const p of parts) els.push(renderMdPart(p, `${prefix}-f${els.length}`));
   }
   const covered = Math.max(covered0, end);
@@ -430,12 +414,12 @@ function buildStreamDisp(text: string, cache: StreamCache | null, prefix: string
   // 尾部元素**不进 cache**——它每帧都要重建,若随 cache 复用会在下一帧被当成已冻结
   // 内容保留,与新建的尾部叠加,表现为同一句话逐帧累积(逐字重复)。
   const dispEls = [...els];
-  const tailParts = splitMarkdownParts(text.slice(covered), true);
+  const tailParts = replyParts(text.slice(covered),undefined,true);
   tailParts.forEach((p, idx) => {
     // 末尾渐隐只给**最后一段**：同一尾部里更靠前的段后面还有内容，不是"正在写的位置"。
     // 若最后一段是未闭合围栏（code），renderMdPart 会忽略它——代码块不做字符级淡出
     const fade = tail && idx === tailParts.length - 1 ? TAIL_FADE_CHARS : undefined;
-    dispEls.push(renderMdPart(p, `${prefix}-t${idx}`, fade));
+    dispEls.push(renderMdPart(p, `${prefix}-t${idx}`, fade, true));
   });
   return { disp: { text, els: dispEls }, cache: { covered, coveredText: text.slice(0, covered), els } };
 }
@@ -481,9 +465,9 @@ function StreamingMarkdown({ text, prefix, tail }: { text: string; prefix: strin
 }
 
 /** 静态文本块:完整 markdown 一次 parse(内容不变时 memo 跳过,不重跑 parse) */
-const StaticMarkdown = memo(function StaticMarkdown({ text, prefix }: { text: string; prefix: string }): JSX.Element {
-  const parts = useMemo(() => splitMarkdownParts(text, false), [text]);
-  return <>{parts.map((p, i) => renderMdPart(p, `${prefix}-${i}`))}</>;
+const StaticMarkdown = memo(function StaticMarkdown({ text, prefix, origin }: { text: string; prefix: string; origin?: PagePlacement }): JSX.Element {
+  const parts = useMemo(() => replyParts(text), [text]);
+  return <>{parts.map((p, i) => renderMdPart(p, `${prefix}-${i}`,undefined,false,origin))}</>;
 });
 
 /** 文本块。tail = 流式中且本块是消息尾块（正文正在逐字增长）：末尾几个可见字符渐隐
@@ -493,9 +477,9 @@ export function TextBlockView({ block, streaming, tail }: { block: TextBlock; st
   const prefix = block.keyPrefix || "md";
   return (
     <div className={MARKDOWN_PROSE_CLASS}>
-      {streaming
+      {streaming && !block.pageOrigin
         ? <StreamingMarkdown text={block.text} prefix={prefix} tail={tail} />
-        : <StaticMarkdown text={block.text} prefix={prefix} />}
+        : <StaticMarkdown text={block.text} prefix={prefix} origin={block.pageOrigin} />}
     </div>
   );
 }

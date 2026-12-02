@@ -14,6 +14,26 @@ interface MobileWebStatusShape {
 }
 
 contextBridge.exposeInMainWorld("electronAPI", {
+  assets: {
+    preview: (project, target, interactive, at) => ipcRenderer.invoke("assets:preview", project, target, interactive, at),
+    savePageState: (project,url,raw) => ipcRenderer.invoke("assets:save-page-state",project,url,raw),
+    pageContext: (project,target,at) => ipcRenderer.invoke("assets:page-context",project,target,at),
+    copyInlineImage: (project,url) => ipcRenderer.invoke("assets:copy-inline-image",project,url),
+    diagram: source => ipcRenderer.invoke("assets:diagram",source),
+    release: url => ipcRenderer.invoke("assets:release", url),
+    openers: (project,target) => ipcRenderer.invoke("assets:openers",project,target),
+    act: (project, target, action, application) => ipcRenderer.invoke("assets:act", project, target, action, application),
+    list: (project, session) => ipcRenderer.invoke("assets:list", project, session),
+    timeline: (project,sid) => ipcRenderer.invoke("assets:timeline", project, sid),
+    versions: (project, id) => ipcRenderer.invoke("assets:versions", project, id),
+    referencePath: (project, target) => ipcRenderer.invoke("assets:reference-path", project, target),
+    archive: (project, target) => ipcRenderer.invoke("assets:archive", project, target),
+    onChange: callback => {
+      const handler = (_event: Electron.IpcRendererEvent, project: string) => callback(project);
+      ipcRenderer.on("assets:changed", handler);
+      return () => ipcRenderer.removeListener("assets:changed", handler);
+    },
+  } satisfies import("../shared/chat-assets").ChatAssetAPI,
   platform: process.platform,
   window: {
     openProject: (projectId: string, sessionId?: string, init?: boolean) => ipcRenderer.invoke("window:open-project", { projectId, sessionId, init }),
@@ -96,8 +116,9 @@ contextBridge.exposeInMainWorld("electronAPI", {
   },
   memory: {
     readDocument:()=>ipcRenderer.invoke("memory:read-document"),
+    saveDocument: (content: string, hash: string) => ipcRenderer.invoke("memory:save-document", { content, hash }),
     onChanged: (callback: (settings?: import("../shared/memory").MemorySettings, session?: { sessionId: string; mode: import("../shared/memory").MemoryMode }) => void) => { const handler = (_event: Electron.IpcRendererEvent, payload: { settings?: import("../shared/memory").MemorySettings; session?: { sessionId: string; mode: import("../shared/memory").MemoryMode } }) => callback(payload?.settings,payload?.session); ipcRenderer.on("memory:changed", handler); return () => ipcRenderer.removeListener("memory:changed", handler); },
-    state: (projectPath?: string) => ipcRenderer.invoke("memory:state", { projectPath }),
+    state: () => ipcRenderer.invoke("memory:state"),
     configure: (patch: Parameters<import("../shared/memory").MemoryApi["configure"]>[0]) => ipcRenderer.invoke("memory:configure", patch),
     sessionMode: (sessionId: string, mode?: import("../shared/memory").MemoryMode) => ipcRenderer.invoke("memory:session-mode", { sessionId, mode }),
   } satisfies import("../shared/memory").MemoryApi,
@@ -108,7 +129,7 @@ contextBridge.exposeInMainWorld("electronAPI", {
     messages: (id: string, projectPath: string) => ipcRenderer.invoke("conv:messages", { id, projectPath }),
     rename: (id: string, title: string, projectPath: string) => ipcRenderer.invoke("conv:rename", { id, title, projectPath }),
     designSessions: () => ipcRenderer.invoke("conv:design-sessions") as Promise<string[]>,
-    delete: (id: string, projectPath: string, clearMemories = false) => ipcRenderer.invoke("conv:delete", { id, projectPath, clearMemories }),
+    delete: (id: string, projectPath: string) => ipcRenderer.invoke("conv:delete", { id, projectPath }),
     togglePin: (id: string) => ipcRenderer.invoke("conv:togglePin", { id }),
     archiveSession: (sessionId: string) => ipcRenderer.invoke("conv:archiveSession", { sessionId }),
     unarchiveSession: (sessionId: string) => ipcRenderer.invoke("conv:unarchiveSession", { sessionId }),

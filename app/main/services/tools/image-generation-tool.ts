@@ -37,7 +37,7 @@ async function readReference(file: string, signal: AbortSignal): Promise<Buffer>
 }
 
 /** The selected image model uses Pi auth; model calls remain outside the shell sandbox. */
-export function createImageGenerationTool(cwd: string, store: Store, canUseTool: ReturnType<AgentPermissionService["createCanUseTool"]>): ToolDefinition {
+export function createImageGenerationTool(cwd: string, store: Store, canUseTool: ReturnType<AgentPermissionService["createCanUseTool"]>, onSaved?: (file:string, id:string, ctx:Parameters<ToolDefinition["execute"]>[4], signal:AbortSignal)=>Promise<void>): ToolDefinition {
   return {
     name: "generate_image", label: "Generate image",
     description: "Generate an image or edit reference images with the configured image model. Requires a model selected in Settings. output_path is a file stem WITHOUT an extension, in an existing directory inside this project (relative or absolute). The tool saves the first returned image, adds its actual png/jpg/webp extension and never overwrites a file. reference_paths accepts up to four PNG/JPEG/WebP files. Uses the provider's paid image API; returns the saved asset path.",
@@ -46,7 +46,7 @@ export function createImageGenerationTool(cwd: string, store: Store, canUseTool:
       prompt: { type: "string", minLength: 1 }, output_path: { type: "string", minLength: 1 },
       reference_paths: { type: "array", maxItems: 4, items: { type: "string" } },
     }, required: ["prompt", "output_path"] },
-    async execute(id, raw, signal) {
+    async execute(id, raw, signal, _update, ctx) {
       const input = raw as { prompt: string; output_path: string; reference_paths?: string[] };
       const cancellation = signal ?? new AbortController().signal;
       const check = async (name: string, file: string) => {
@@ -117,6 +117,10 @@ export function createImageGenerationTool(cwd: string, store: Store, canUseTool:
           if (current?.ino === own.ino && current.dev === own.dev) await fs.unlink(file);
           throw error;
         } finally { await handle.close(); }
+        if(onSaved) {
+          try { await onSaved(file,id,ctx,cancellation); }
+          catch(e) { console.warn("[assets] Saved image remains available as a file",String(e)); }
+        }
         return { content: [{ type: "text", text: `Saved image: ${file}\nModel: ${result.provider}/${result.model}` }],
           details: { generatedImagePath: file, usageProvider: result.provider, usageModel: result.model }, usage: result.usage };
       } catch (error) {

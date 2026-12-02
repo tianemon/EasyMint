@@ -19,6 +19,7 @@ import { SelectionIndicator } from "./ui/SelectionIndicator";
 import { ProjectMenuIcon } from "./ui/ProjectMenuIcon";
 import { EnvironmentNotice, useEnvironmentNotice } from "./env/EnvironmentNotice";
 
+import { AssetList } from "./chat-assets/AssetList";
 export type SidebarTab = "sessions" | "files";
 type DrawerTab = "tasks" | "issues" | "runs";
 
@@ -49,6 +50,7 @@ export function Sidebar({
   onFileClick, onNewProject, onOpenProject, onRenameProject,
   onSettings, settingsOpen, onEnvironmentRepair,
 }: SidebarProps): JSX.Element {
+  const [showAssets,setShowAssets]=useState(false);
   const { t, i18n } = useTranslation();
   const [activeTab, setActiveTab] = useState<SidebarTab>("sessions");
   const [drawerTab, setDrawerTab] = useState<DrawerTab>("tasks");
@@ -266,11 +268,16 @@ export function Sidebar({
         {/* files 容器不加 h-full：让内容撑开、由 .sb-content 统一滚动，
             滚动条才会和会话列表落在同一条竖线上（内层自滚会右移 6px 落在 padding 内） */}
         <div className={activeTab === "files" ? undefined : "hidden"}>
-          <FileTreePanel
+          <div className="em-asset-scope" role="group" aria-label={t("nav.files")}>
+            <button aria-pressed={!showAssets} onClick={()=>setShowAssets(false)}>{t("assets.files")}</button>
+            <button aria-pressed={showAssets} onClick={()=>setShowAssets(true)}>{t("assets.project")}</button>
+          </div>
+          {showAssets && activeTab==="files" && <AssetList scope="project"/>}
+          <div hidden={showAssets}><FileTreePanel
             projectPath={projectPath}
             onFileClick={onFileClick}
             refreshToken={fileRefresh}
-          />
+          /></div>
         </div>
       </div>
 

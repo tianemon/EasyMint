@@ -30,20 +30,3 @@ it("keeps first-turn memory off across the temporary SDK identity and does not o
   expect(cache.readCache(session.sessionId)?.memoryMode).toBe("off");
   expect(service.memory.canRecord(session.sessionId)).toBe(false);
 });
-
-it.each(["omit","rewind"])("synchronizes memory sources before a successful %s operation returns",async(action)=>{
-  root=fs.mkdtempSync(path.join(os.tmpdir(),"em-memory-mutation-"));vi.stubEnv("EASYMINT_HOME",root);vi.resetModules();
-  const {Store}=await import("./store"),{AgentService}=await import("./agent-service"),{getSessionManagerClass}=await import("./pi-sdk"),{evidenceMessages}=await import("./memory/source");
-  const SM=await getSessionManagerClass(),mgr=SM.inMemory(root);
-  const u=mgr.appendMessage({role:"user",content:"以后使用中文",timestamp:Date.now()});
-  service=new AgentService(new Store(root));
-  const session={sessionId:"mutation",sessionManager:mgr,messages:[],isCompacting:false,refreshContext:vi.fn()};
-  service.activeChats.set("mutation",{sessionId:"mutation",projectPath:root,session});
-  const memory: import("./memory/service").MemoryService=service.memory;
-  const sync=vi.spyOn(memory,"sourceChanged").mockImplementation(async(_id,_project,entries)=>{
-    expect(await evidenceMessages(entries as unknown[])).toHaveLength(0);
-  });
-  const result=action==="omit"?await service.setEntryInContext("mutation",u,false):await service.rewindToNode("mutation",u);
-  expect(result.ok).toBe(true);expect(sync).toHaveBeenCalledOnce();expect(sync.mock.calls[0]?.slice(0,2)).toEqual(["mutation",root]);
-  service.activeChats.clear();
-});

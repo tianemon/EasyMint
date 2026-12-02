@@ -1,3 +1,5 @@
+import {stripSelectionContext} from "../../shared/page-state";
+import {copyReplyPages} from "../../shared/reply-parts";
 import { createReadStream } from 'node:fs';
 import { stat } from 'node:fs/promises';
 import { createInterface } from 'node:readline';
@@ -46,7 +48,7 @@ async function scanPreview(file: string): Promise<string> {
       const content = role ? message.content : undefined;
       const text = typeof content === 'string' ? content : Array.isArray(content)
         ? content.filter(block => block?.type === 'text' && typeof block.text === 'string').map(block => block.text).join('\n') : '';
-      const node: PreviewNode = { parent: typeof entry.parentId === 'string' ? entry.parentId : null, role, text: text.slice(0, 12_000) };
+      const node: PreviewNode = { parent: typeof entry.parentId === 'string' ? entry.parentId : null, role, text: (role === "user" ? stripSelectionContext(text) : copyReplyPages(text)).slice(0, 12_000) };
       linear.push(node);
       if (typeof entry.id === 'string') { nodes.set(entry.id, node); leaf = entry.id; }
     }

@@ -76,6 +76,30 @@
 .assistant-flow:empty, .assistant-content-flow:empty { display: none; }
 .msg-conclusion .prose > :last-child { margin-bottom: 0; }
 
+/* Locate one content block without painting over the virtual row. */
+[data-location-edge] { position: relative; }
+[data-location-edge]::before {
+  content: "";
+  position: absolute;
+  inset-inline-start: calc(0px - var(--s2));
+  inset-block-start: var(--s1);
+  inline-size: 2px;
+  block-size: 1em;
+  border-radius: var(--radius-full);
+  background: var(--color-link);
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 180ms ease;
+}
+[data-location-edge="end"]::before {
+  inset-inline-start: auto;
+  inset-inline-end: calc(0px - var(--s2));
+}
+[data-chat-located]::before { opacity: 1; }
+@media (prefers-reduced-motion: reduce) {
+  [data-location-edge]::before { transition: none; }
+}
+
 /* Actions keep their layout space while hidden, so following status/process rows cannot overlap. */
 .bubble-actions-with-meta {
   width: 100%;

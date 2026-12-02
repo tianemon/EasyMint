@@ -1,4 +1,3 @@
-import type {MemorySessionContext} from "../memory/service";
 /**
  * task 工具 — Mint 的子 Agent 执行引擎
  *
@@ -24,8 +23,6 @@ export interface TaskToolContext {
   parentSessionId: string;
   /** 会话 chatId（进度广播按它过滤,前端只显示当前窗口的委派） */
   chatId?: string;
-  captureKnowledge?:(context:MemorySessionContext,ownerToolCallId:string)=>Promise<void>;
-  createKnowledgeTools?:(getContext:()=>MemorySessionContext,ownerToolCallId:string)=>Promise<ToolDefinition[]>;
   /** 懒取主会话当前生效的思考等级——子 Agent 等级的**唯一来源** */
   getParentThinkingLevel?: () => string | undefined;
   /** 懒取主会话当前模型——子 Agent 模型的**唯一来源**（委派方不再能指定模型） */
@@ -311,8 +308,6 @@ export async function createTaskTool(ctx: TaskToolContext): Promise<ToolDefiniti
         parentProvider: parentModel?.provider,
         parentPermissionMode: ctx.getParentPermissionMode?.(),
         canUseTool: ctx.canUseTool,
-        captureKnowledge:ctx.captureKnowledge?context=>ctx.captureKnowledge!(context,_toolCallId):undefined,
-        createKnowledgeTools:ctx.createKnowledgeTools?getContext=>ctx.createKnowledgeTools!(getContext,_toolCallId):undefined,
         onProgress: broadcastProgress,
       }).catch(() => {});
 

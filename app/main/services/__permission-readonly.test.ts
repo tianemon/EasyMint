@@ -99,8 +99,9 @@ describe("只读档纯读白名单", () => {
   });
 
   it("统一记忆只放行查询动作，已退出注册的旧经验工具不再保留白名单", () => {
-    for(const action of ["search","read","read_summary"])expect(readonlyDenyReason("memory",{action})).toBeNull();
-    for(const action of ["save","update","forget","write_summary","unknown"])expect(readonlyDenyReason("memory",{action})).not.toBeNull();
+    expect(readonlyDenyReason("memory",{action:"read",query:"主题"})).toBeNull();
+    for(const action of ["save","search","read_summary","unknown"])expect(readonlyDenyReason("memory",{action})).not.toBeNull();
+    expect(readonlyDenyReason("experience",{action:"read"})).not.toBeNull();
     expect(readonlyDenyReason("search_experiences")).not.toBeNull();
   });
 

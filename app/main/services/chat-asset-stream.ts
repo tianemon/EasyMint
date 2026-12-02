@@ -1,0 +1,143 @@
+import { MAX_INLINE_HTML_BYTES } from "../../shared/chat-assets";
+import { readPageState, savePageState } from "./page-state-store";
+import { randomUUID } from "node:crypto";
+import { constants } from "node:fs";
+import { open, realpath } from "node:fs/promises";
+import { Readable } from "node:stream";
+import { inlineHtml } from "./chat-html";
+import { protocol } from "electron";
+
+const prefix = "em-asset://preview/";
+interface Lease {
+  file: string;
+  mime: string;
+  owner: number;
+  stateFile?: string;
+  identity?: { dev: number; ino: number };
+  valid: () => boolean;
+}
+const leases = new Map<string, Lease>();
+
+export function registerAssetScheme(): void {
+  protocol.registerSchemesAsPrivileged([
+    {
+      scheme: "em-asset",
+      privileges: {
+        standard: true,
+        secure: true,
+        supportFetchAPI: true,
+        corsEnabled: true,
+        stream: true,
+      },
+    },
+  ]);
+}
+export function leaseAsset(lease: Lease): string {
+  const url = prefix + randomUUID();
+  leases.set(url, lease);
+  return url;
+}
+export function releaseAsset(owner: number, url?: string): void {
+  if (url) {
+    if (leases.get(url)?.owner === owner) leases.delete(url);
+  } else {
+    for (const [key, lease] of leases) if (lease.owner === owner) leases.delete(key);
+  }
+}
+export function ownsHtmlLease(owner: number, url: string): boolean {
+  const lease = leases.get(url);
+  return !!lease && lease.owner === owner && lease.mime === "text/html" && lease.valid();
+}
+export function saveLeasedPageState(owner: number, url: string, raw: string) {
+  const lease = leases.get(url);
+  if (!lease?.stateFile || !ownsHtmlLease(owner, url)) throw new Error("Invalid page state grant");
+  return savePageState(lease.stateFile, raw);
+}
+const pagePolicy =
+  "sandbox allow-scripts; default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data: blob:; media-src data: blob:; font-src data:; connect-src 'none'; frame-src 'none'; form-action 'none'; base-uri 'none'";
+/** Serve only opaque grants. Chromium can seek without buffering an entire movie in IPC. */
+export async function assetResponse(req: Request): Promise<Response> {
+  const inline = req.url.endsWith("?inline");
+  const lease = leases.get(inline ? req.url.slice(0, -7) : req.url);
+  if (!lease?.valid() || (req.method !== "GET" && req.method !== "HEAD"))
+    return new Response(null, { status: 403 });
+  try {
+    if ((await realpath(lease.file)) !== lease.file) return new Response(null, { status: 403 });
+    const file = await open(lease.file, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0));
+    let streaming = false;
+    try {
+      const stat = await file.stat();
+      if (
+        !stat.isFile() ||
+        (lease.identity && (lease.identity.dev !== stat.dev || lease.identity.ino !== stat.ino)) ||
+        (await realpath(lease.file)) !== lease.file ||
+        !lease.valid()
+      )
+        return new Response(null, { status: 403 });
+      const headers = new Headers({
+        "Content-Type":
+          lease.mime.startsWith("text/") || lease.mime === "image/svg+xml"
+            ? lease.mime + "; charset=utf-8"
+            : lease.mime,
+        "Accept-Ranges": "bytes",
+        "X-Content-Type-Options": "nosniff",
+        "Cache-Control": "no-store",
+        "Access-Control-Allow-Origin": "*",
+        "Content-Security-Policy":
+          lease.mime === "text/html"
+            ? pagePolicy
+            : "default-src 'none'; style-src 'unsafe-inline'; img-src data:; sandbox",
+      });
+      if (inline) {
+        if (lease.mime !== "text/html" || stat.size > MAX_INLINE_HTML_BYTES)
+          return new Response(null, { status: 400 });
+        return new Response(
+          req.method === "HEAD"
+            ? null
+            : inlineHtml(
+                await file.readFile("utf8"),
+                lease.stateFile ? await readPageState(lease.stateFile) : undefined,
+              ),
+          {
+            headers,
+          },
+        );
+      }
+      let start = 0,
+        end = stat.size - 1;
+      const range = req.headers.get("range");
+      if (range) {
+        const match = /^bytes=(\d*)-(\d*)$/.exec(range);
+        if (match && (match[1] || match[2])) {
+          if (match[1]) {
+            start = Number(match[1]);
+            if (match[2]) end = Math.min(end, Number(match[2]));
+          } else start = Math.max(0, stat.size - Number(match[2]));
+        } else start = stat.size;
+        if (start > end || start >= stat.size)
+          return new Response(null, {
+            status: 416,
+            headers: { "Content-Range": "bytes */" + stat.size },
+          });
+        headers.set("Content-Range", "bytes " + start + "-" + end + "/" + stat.size);
+      }
+      headers.set("Content-Length", String(end - start + 1));
+      const init = { headers, status: range ? 206 : 200 };
+      if (req.method === "HEAD" || !stat.size) return new Response(null, init);
+      const stream = file.createReadStream({ start, end, autoClose: true });
+      const abort = () => stream.destroy();
+      req.signal.addEventListener("abort", abort, { once: true });
+      stream.once("close", () => req.signal.removeEventListener("abort", abort));
+      if (req.signal.aborted) abort();
+      streaming = true;
+      return new Response(Readable.toWeb(stream) as ReadableStream<Uint8Array<ArrayBuffer>>, init);
+    } finally {
+      if (!streaming) await file.close();
+    }
+  } catch {
+    return new Response(null, { status: 404 });
+  }
+}
+export function installAssetProtocol(): void {
+  protocol.handle("em-asset", assetResponse);
+}

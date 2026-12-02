@@ -1,10 +1,4 @@
-/**
- * 记忆文档的分节读取。
- *
- * MEMORY.md 同时承载两类内容：角色层（`## 规则` / `## 人设`，仅用户可改，
- * 常驻系统提示）与事实层（记忆条目，模型可写）。这里只做"按标题取正文"这一件事，
- * 不引入额外语法：标题就是 `## ` 开头的一行，段落走到下一个同级标题或文件末尾。
- */
+/** Helpers for migrating editable role sections from old MEMORY.md files. */
 
 const HEADING = /^##\s+(.+?)\s*$/u;
 
@@ -23,18 +17,11 @@ export function sectionRange(content: string, title: string): { start: number; e
  const found=matches[0];if(!found)return null;
  return {start:found.index+1,end:all.find(item=>item.index>found.index)?.index ?? content.split("\n").length};
 }
-export function roleSnapshot(content:string):string {
- return JSON.stringify(ROLE_SECTIONS.map(title=>({title,present:sectionRange(content,title)!==null,body:sectionText(content,title)})));
-}
 export function roleLineIndexes(content:string):Set<number> {
  const result=new Set<number>();
  for(const title of ROLE_SECTIONS){const range=sectionRange(content,title);if(range)for(let index=range.start-1;index<range.end;index++)result.add(index);}
  return result;
 }
-export function isRoleLine(content:string,index:number):boolean {
- return ROLE_SECTIONS.some(title=>{const range=sectionRange(content,title);return range && index>=range.start-1 && index<range.end;});
-}
-
 /** 取某节正文（去首尾空行）；节不存在或为空返回 null。 */
 export function sectionText(content: string, title: string): string | null {
   const range = sectionRange(content, title);

@@ -15,19 +15,18 @@ const writeLegacy = (data: unknown) => fs.writeFileSync(legacyFile(), JSON.strin
 const read = () => JSON.parse(fs.readFileSync(file(), "utf8"));
 
 describe("unified prompt configuration", () => {
-  it("keeps migrated custom roles through the fresh memory first-launch cleanup",async()=>{
-    const manager=await import("./system-prompt-manager"),{MemoryDatabase}=await import("./memory/database");
+  it("moves legacy roles to settings while retaining the user’s memory prose",async()=>{
+    const manager=await import("./system-prompt-manager");
     const personality=manager.getPromptDefaults().main.personality;
     fs.mkdirSync(path.join(root,"memory"));
     fs.writeFileSync(path.join(root,"memory","MEMORY.md"),`# MEMORY\n\n## 人设\n${personality}\n\n## 规则\nKEEP_CUSTOM_RULE\n\n## 记忆\nOLD_TEST_MEMORY\n`);
     write({version:2,main:{},templates:[],modes:[]});manager.initializePromptConfiguration();
     expect(read().main.rules).toBe("KEEP_CUSTOM_RULE");expect(read().main.personality).toBeUndefined();
-    const original=fs.readFileSync(file()),db=new MemoryDatabase(path.join(root,"memory","memory.sqlite"));
-    try{
-      expect(db.query().total).toBe(0);expect(fs.readFileSync(path.join(root,"memory","MEMORY.md"),"utf8")).not.toContain("OLD_TEST_MEMORY");
-      expect(fs.readFileSync(file())).toEqual(original);expect(manager.getConversationConfig().main.rules).toBe("KEEP_CUSTOM_RULE");
-      expect(manager.getConversationConfig().main.personality).toBe(personality);
-    }finally{db.close();}
+    const markdown = fs.readFileSync(path.join(root,"memory","MEMORY.md"),"utf8");
+    expect(markdown).toContain("OLD_TEST_MEMORY");
+    expect(markdown).not.toContain("KEEP_CUSTOM_RULE");
+    expect(manager.getConversationConfig().main.rules).toBe("KEEP_CUSTOM_RULE");
+    expect(manager.getConversationConfig().main.personality).toBe(personality);
   });
   it.each(["templates", "main", "design", "guidance"])("rejects incomplete bundled %s instead of starting with empty roles", async missing => {
     const dir = path.join(root, "resources", "prompts"); fs.mkdirSync(dir, { recursive: true });
@@ -187,7 +186,7 @@ describe("unified prompt configuration", () => {
 it("migrates legacy MD roles to JSON and never lets later MD edits override them",async()=>{
  const manager=await import("./system-prompt-manager");const dir=path.join(root,"memory");fs.mkdirSync(dir);const md=path.join(dir,"MEMORY.md"),original="# MEMORY\n\n## 规则\n\n用户原规则\n\n## 人设\n\n用户原人格\n";fs.writeFileSync(md,original);
  const prior=manager.getConversationConfig();expect(prior.main.rules).toBe("用户原规则");manager.initializePromptConfiguration();const config=manager.getConversationConfig();expect(config.main).toMatchObject({rules:"用户原规则",personality:"用户原人格"});expect(read().rolesInJson).toBe(true);expect(read().main.rules).toBe("用户原规则");
- const {MemoryDatabase}=await import("./memory/database");const db=new MemoryDatabase(path.join(dir,"memory.sqlite"));db.close();expect(fs.readFileSync(md,"utf8")).not.toContain("## 规则");expect(fs.readFileSync(md,"utf8")).not.toContain("## 人设");
+ expect(fs.readFileSync(md,"utf8")).not.toContain("## 规则");expect(fs.readFileSync(md,"utf8")).not.toContain("## 人设");
  fs.writeFileSync(md,"# MEMORY\n\n## 人设\n错误覆盖\n");expect(manager.getConversationConfig().main.personality).toBe("用户原人格");expect(manager.conversationPromptBlocks([])["人格"]).not.toContain("错误覆盖");
  const backup=fs.readdirSync(path.join(root,"config-backups")).find(name=>name.startsWith("roles-"))!;expect(fs.readFileSync(path.join(root,"config-backups",backup,"MEMORY.md"),"utf8")).toBe(original);
 });

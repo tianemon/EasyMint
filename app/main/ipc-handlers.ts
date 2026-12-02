@@ -1,3 +1,4 @@
+import { registerChatAssetIpc } from "./services/chat-asset-ipc";
 import { registerMemoryIpc } from "./services/memory/ipc";
 import { FORM_ASSIST_KINDS } from "../shared/form-assist";
 import { FormAssistService } from "./services/form-assist-service";
@@ -126,6 +127,7 @@ interface Services {
 }
 
 export function registerIpcHandlers({ mainWindow, projectService, fileService, agentService, store, remoteTerminalService }: Services): void {
+  registerChatAssetIpc(store);
   const accountUsage = createProviderUsageService({
     providers: () => store.getSettings().apiProviders,
     snapshotFile: p.join(emHome(), "usage-snapshots.json"),
@@ -710,8 +712,7 @@ export function registerIpcHandlers({ mainWindow, projectService, fileService, a
     agentService.onSessionRenamed(id);
     return renameSession(id, title, projectPath);
   });
-  ipcMain.handle("conv:delete", async (_e, { id, projectPath, clearMemories = false }) => {
-    if (typeof clearMemories !== "boolean") throw new Error("Invalid memory deletion choice");
+  ipcMain.handle("conv:delete", async (_e, { id, projectPath }) => {
     // Step 1: gracefully interrupt and kill the chat
     const chat = agentService.findActiveChat(id);
     if (chat) await agentService.killChat(chat.chatId);
@@ -719,10 +720,7 @@ export function registerIpcHandlers({ mainWindow, projectService, fileService, a
     //   delete the session file. Without the delay the SDK may
     //   recreate an empty file from a still-alive file descriptor.
     await new Promise((r) => setTimeout(r, 150));
-    const deleted = await deleteSession(id, projectPath);
-    try { await agentService.memory.detach(id, clearMemories, projectPath); }
-    catch(error) { throw new Error(`会话记录已删除，但记忆关联更新未完成，请在记忆设置检查：${(error as Error).message}`); }
-    return deleted;
+    return deleteSession(id, projectPath);
   });
   ipcMain.handle("conv:togglePin", (_e, { id }) => togglePin(id));
   ipcMain.handle("conv:archiveSession", (_e, { sessionId }) => { archiveSession(sessionId); });

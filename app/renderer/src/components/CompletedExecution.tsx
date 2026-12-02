@@ -15,6 +15,7 @@ interface CompletedExecutionProps {
   durationMs?: number;
   interrupted?: boolean;
   readOnlyQuestions?: boolean;
+  located?: boolean;
   messages: readonly ChatMessage[];
   turn?: TurnPresentation;
   renderSystemMessage: (message: ChatMessage) => ReactNode;
@@ -25,12 +26,12 @@ interface CompletedExecutionProps {
 /** Closed history owns only a heading; no replay is constructed or mounted. */
 export function CompletedExecution(props: CompletedExecutionProps): JSX.Element {
   useUiLocale();
-  const { id, durationMs, turn, onInspect } = props;
+  const { id, durationMs, turn, onInspect, located } = props;
   const open = useProcessDisclosure(state => !!state.expanded[id]);
   const toggle = useProcessDisclosure(state => state.toggle);
   const label = durationMs === undefined ? uiText("ui.ChatPanel.elapsedUnknown") : <IdentityTime durationMs={durationMs} />;
   return <section className="completed-execution">
-    <button type="button" className="execution-turn-time" disabled={!turn} aria-expanded={turn ? open : undefined} onClick={() => { onInspect?.(); toggle(id); }}>
+    <button type="button" className="execution-turn-time" data-location-edge="start" data-chat-located={located || undefined} disabled={!turn} aria-expanded={turn ? open : undefined} onClick={() => { onInspect?.(); toggle(id); }}>
       <span>{label}</span>
       {turn && <svg width="12" height="12" viewBox="0 0 16 16" fill="none" aria-hidden="true" style={{transform:open ? "rotate(90deg)" : undefined}}><path d="m6 3 5 5-5 5" stroke="currentColor" strokeWidth="1.5" /></svg>}
     </button>

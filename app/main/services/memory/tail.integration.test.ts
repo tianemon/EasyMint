@@ -1,66 +1,220 @@
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { expect,it,vi } from "vitest";
+import { DatabaseSync } from "node:sqlite";
+import { afterEach, expect, it, vi } from "vitest";
 import { ModelRuntime } from "@earendil-works/pi-coding-agent";
-import { getCurrentSystemPrompt } from "@earendil-works/pi-ai";
-import { fauxProvider,fauxAssistantMessage } from "@earendil-works/pi-ai/providers/faux";
-import { MemoryDatabase } from "./database";
-import { MemoryService } from "./service";
-import type { MemoryPort } from "./client";
-vi.mock("electron",()=>({app:{isPackaged:false,getPath:()=>os.tmpdir()},BrowserWindow:{getAllWindows:()=>[]}}));
-vi.mock("../pi-init",async original=>({...await original<object>(),getModelRuntime:vi.fn()}));
-vi.mock("../mcp-runtime",()=>({createMcpSessionExtensions:async()=>[],disposeMcpSession:async()=>{}}));
+import { getCurrentTools } from "@earendil-works/pi-ai";
+import { fauxAssistantMessage, fauxProvider, fauxToolCall } from "@earendil-works/pi-ai/providers/faux";
+import { AgentService } from "../agent-service";
+import { getActiveModel, getModelRuntime } from "../pi-init";
+import { getNativeConfig } from "../native-config";
+import { Store } from "../store";
+import { COLLECTION_INTERVAL_MS } from "./background";
+import { memoryFile, memoryPath } from "./markdown";
+import { writeDocument } from "./document-store";
 
-it("sends real memory-service references after the current user, with unchanged prior input and no duplicate delivery",async()=>{
-  const root=fs.mkdtempSync(path.join(os.tmpdir(),"em-memory-tail-"));
-  let session:any,service:MemoryService|undefined,db:MemoryDatabase|undefined;
-  vi.stubEnv("EASYMINT_HOME",root);vi.stubEnv("PI_CODING_AGENT_DIR",path.join(root,"agent"));
-  try {
-    const runtime=await ModelRuntime.create({modelsPath:null,authPath:path.join(root,"auth.json"),allowModelNetwork:false});
-    const faux=fauxProvider({provider:"memory-tail-fixture",models:[{id:"fixture"}],tokensPerSecond:0});
-    runtime.registerNativeProvider(faux.provider);await runtime.refresh({allowNetwork:false});
-    const {getModelRuntime}=await import("../pi-init");vi.mocked(getModelRuntime).mockResolvedValue(runtime);
-    const {Store}=await import("../store"),{createPiSession}=await import("../pi-session");
-    fs.mkdirSync(path.join(root,"agent"),{recursive:true});
-    const store=new Store(root);store.saveSettings({...store.getSettings(),memory:{enabled:true,background:false}});
-    db=new MemoryDatabase(path.join(root,"memory","memory.sqlite"));
-    const port={call:async(method:string,...args:unknown[])=>{
-      return (db as any)[method](...args);
-    }} as MemoryPort;
-    const backend=vi.fn();service=new MemoryService(store,{port,busy:()=>false,getBackend:backend});
-    await service.initialize();
-    const item=db.save({kind:"preference",text:"用户偏好 MEMORY_REV1",summary:"用户偏好 MEMORY_REV1"},{source:{ref:"manual:test",type:"manual"},confirmed:true}).item;
-    const requests:any[][]=[];
-    faux.setResponses([0,1,2,3].map(()=>context=>{requests.push(structuredClone(context.messages));return fauxAssistantMessage("DONE");}));
-    session=await createPiSession({cwd:root,agentDir:path.join(root,"agent"),store,model:runtime.getModel("memory-tail-fixture","fixture")!,
-      systemPrompt:"STABLE_HOST_PREFIX",permissionMode:"standard",canUseTool:async()=>({behavior:"allow"}),
-      getMemoryReference:prompt=>service!.reference({sessionId:session.sessionId,projectPath:root,entries:session.sessionManager.getEntries(),
-        projection:session.sessionManager.buildSessionProjection().entries,usage:{tokens:1000,contextWindow:100_000}},prompt)});
-    await session.prompt("USER_FIRST 历史决定");await session.prompt("USER_SECOND 历史决定");
-    const updated=db.update(item.key,undefined,1,{text:"用户偏好 MEMORY_REV2_SUPERSEDES_REV1"});
-    await session.prompt("USER_THIRD 历史决定");
-    // 未经索引确认的旧修订不可注入；明确更正后同一会话收到新版。
-    db.update(item.key,undefined,updated.revision,{text:"用户偏好 MEMORY_UPDATED_AGAIN"});
-    await session.prompt("USER_FOURTH 历史决定");
-    expect(requests).toHaveLength(4);
-    expect(JSON.stringify(requests[3]).indexOf("MEMORY_UPDATED_AGAIN")).toBeGreaterThan(JSON.stringify(requests[3]).indexOf("USER_FOURTH"));
-    expect(getCurrentSystemPrompt(requests[1])).toBe(getCurrentSystemPrompt(requests[0]));
-    expect(getCurrentSystemPrompt(requests[2])).toBe(getCurrentSystemPrompt(requests[0]));
-    expect(requests[1]!.slice(0,requests[0]!.length)).toEqual(requests[0]);
-    expect(requests[2]!.slice(0,requests[1]!.length)).toEqual(requests[1]);
-    const first=JSON.stringify(requests[0]),second=JSON.stringify(requests[1]),third=JSON.stringify(requests[2]);
-    expect(first.indexOf("MEMORY_REV1")).toBeGreaterThan(first.indexOf("USER_FIRST"));
-    expect(second.match(/MEMORY_REV1/g)).toHaveLength(1);
-    expect(third.indexOf("MEMORY_REV2_SUPERSEDES_REV1")).toBeGreaterThan(third.indexOf("USER_THIRD"));
-    expect(getCurrentSystemPrompt(requests[0])).not.toContain("MEMORY_REV1");
-    const {getSessionMessages}=await import("../session-service");
-    const history=JSON.stringify(await getSessionMessages(session.sessionId,root));
-    expect(history).toContain("USER_FIRST");
-    expect(history).not.toContain("MEMORY_REV1");expect(history).not.toContain("MEMORY_REV2_SUPERSEDES_REV1");
-    expect(backend).not.toHaveBeenCalled();
-  } finally {
-    if(session)await(await import("../pi-session")).disposePiSession(session);
-    await service?.close();db?.close();vi.unstubAllEnvs();fs.rmSync(root,{recursive:true,force:true});
-  }
-},25_000);
+vi.mock("electron", () => ({
+  app: { isPackaged: false, getPath: () => os.tmpdir() },
+  BrowserWindow: { getAllWindows: () => [], getFocusedWindow: () => null },
+}));
+vi.mock("../pi-init", async original => ({ ...await original<object>(), getActiveModel: vi.fn(), getModelRuntime: vi.fn() }));
+vi.mock("../native-config", async original => ({ ...await original<object>(), getNativeConfig: vi.fn() }));
+vi.mock("../mcp-runtime", () => ({ createMcpSessionExtensions: async () => [], disposeMcpSession: async () => {} }));
+
+const roots: string[] = [];
+const hosts: AgentService[] = [];
+afterEach(async () => {
+  await Promise.all(hosts.splice(0).map(host => host.shutdown()));
+  vi.useRealTimers();
+  vi.unstubAllEnvs();
+  vi.restoreAllMocks();
+  for (const root of roots.splice(0)) fs.rmSync(root, { recursive: true, force: true });
+});
+
+async function setup(background: boolean) {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "em-markdown-memory-"));
+  roots.push(root);
+  const cwd = path.join(root, "project");
+  const agentDir = path.join(root, "agent");
+  fs.mkdirSync(cwd);
+  fs.mkdirSync(agentDir);
+  vi.stubEnv("EASYMINT_HOME", root);
+  vi.stubEnv("PI_CODING_AGENT_DIR", agentDir);
+  vi.spyOn(os, "homedir").mockReturnValue(root);
+  const runtime = await ModelRuntime.create({ modelsPath: null, authPath: path.join(root, "auth.json"), allowModelNetwork: false });
+  const faux = fauxProvider({ provider: "memory-fixture", models: [{ id: "fixture" }], tokensPerSecond: 0 });
+  runtime.registerNativeProvider(faux.provider);
+  await runtime.refresh({ allowNetwork: false });
+  const model = runtime.getModel("memory-fixture", "fixture")!;
+  vi.mocked(getActiveModel).mockResolvedValue(model);
+  vi.mocked(getModelRuntime).mockResolvedValue(runtime);
+  vi.mocked(getNativeConfig).mockResolvedValue({
+    modelConfigRevision: () => "fixture",
+    getRuntime: async () => runtime,
+  } as never);
+  const store = new Store(root);
+  store.saveSettings({ ...store.getSettings(), memory: { enabled: true, background } });
+  const now = new Date().toISOString();
+  store.saveProjects([{ id: "fixture-project", path: cwd, name: "合成项目", createdAt: now, lastOpenedAt: now, status: "development", description: "" }]);
+  const startHost = () => {
+    const service = new AgentService(store);
+    hosts.push(service);
+    return service;
+  };
+  const send = async (service: AgentService, text: string, sessionId: string | null = null) => {
+    const reply = await service.sendMessage(cwd, text, sessionId, "standard", {} as never);
+    await service.findActiveChat(reply.sessionId)?.promptDone;
+    return reply;
+  };
+  return { root, cwd, faux, store, startHost, send };
+}
+
+it("saves an explicit remember request through the real chat tool while background is off and recalls it in a new chat", async () => {
+  const f = await setup(false);
+  const service = f.startHost();
+  const userNote = "- 蓝色记忆测试使用午后模式。";
+  const seen: string[] = [];
+  f.faux.setResponses([
+    context => {
+      const names = getCurrentTools(context.messages).map(tool => tool.name);
+      expect(names.filter(name => name === "memory")).toHaveLength(1);
+      expect(names).not.toContain("experience");
+      return fauxAssistantMessage(fauxToolCall("memory", { action: "save", markdown: userNote }), { stopReason: "toolUse" });
+    },
+    context => {
+      expect(JSON.stringify(context.messages)).toContain("记忆已保存");
+      return fauxAssistantMessage("已记住。");
+    },
+    context => {
+      seen.push(JSON.stringify(context.messages));
+      return fauxAssistantMessage("午后模式。");
+    },
+  ]);
+  const first = await service.sendMessage(f.cwd, "记住，蓝色记忆测试使用午后模式。", null, "standard", {} as never);
+  await service.findActiveChat(first.sessionId)?.promptDone;
+  const file = memoryFile(f.root, "fixture-project");
+  expect(fs.readFileSync(file, "utf8")).toBe("# MEMORY\n\n" + userNote + "\n");
+  expect(service.memory.state().status.pending).toBe(0);
+  const next = await f.send(service, "合成项目采用什么模式？");
+  expect(next.sessionId).not.toBe(first.sessionId);
+  expect(seen).toHaveLength(1);
+  expect(seen[0]).toContain(userNote);
+  expect(seen[0]).not.toContain("memory:project:");
+  expect(fs.existsSync(memoryPath(f.root, "memory.sqlite"))).toBe(false);
+  const log = service.findActiveChat(next.sessionId)?.session?.sessionManager.getSessionFile();
+  expect(fs.readFileSync(log!, "utf8")).not.toContain(userNote);
+}, 25_000);
+
+it("resumes queued work from the actual chat log, collects on the idle timer and avoids duplicate notes", async () => {
+  const f = await setup(true);
+  let service = f.startHost();
+  const existing = "- 合成项目用本地数据验收。";
+  const addition = "- 验收截图使用深色主题。";
+  f.faux.setResponses([
+    fauxAssistantMessage(fauxToolCall("memory", { action: "save", markdown: existing }), { stopReason: "toolUse" }),
+    fauxAssistantMessage("已记住。"),
+    fauxAssistantMessage("已确认用深色主题截验收图。"),
+  ]);
+  const first = await service.sendMessage(f.cwd, "记住，合成项目用本地数据验收。", null, "standard", {} as never);
+  await service.findActiveChat(first.sessionId)?.promptDone;
+  const reply = await service.sendMessage(f.cwd, "验收截图确定用深色主题。", first.sessionId, "standard", {} as never);
+  await service.findActiveChat(reply.sessionId)?.promptDone;
+  expect(service.memory.state().status.pending).toBe(2);
+  const progress = fs.readFileSync(memoryPath(f.root, "collection.json"), "utf8");
+  expect(progress).not.toContain("深色主题");
+  expect(progress).not.toContain("本地数据");
+  await service.shutdown();
+  hosts.pop();
+
+  const received: string[] = [];
+  f.faux.setResponses([
+    context => {
+      received.push(JSON.stringify(context.messages));
+      return fauxAssistantMessage([
+        fauxToolCall("edit_memory", { markdown: "合成项目用本地数据验收" }),
+        fauxToolCall("edit_memory", { markdown: addition }),
+        fauxToolCall("edit_memory", { markdown: addition }),
+      ], { stopReason: "toolUse" });
+    },
+  ]);
+  vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] });
+  service = f.startHost();
+  await vi.advanceTimersByTimeAsync(COLLECTION_INTERVAL_MS + 5);
+  await vi.waitFor(() => expect(service.memory.state().status.pending).toBe(0));
+  const document = fs.readFileSync(memoryFile(f.root, "fixture-project"), "utf8");
+  expect(received).toHaveLength(1);
+  expect(received[0]).toContain(existing);
+  expect(received[0]).toContain("验收截图确定用深色主题");
+  expect(document).toBe("# MEMORY\n\n" + existing + "\n\n" + addition + "\n");
+  await vi.advanceTimersByTimeAsync(COLLECTION_INTERVAL_MS * 2);
+  expect(received).toHaveLength(1);
+  expect(JSON.parse(fs.readFileSync(memoryPath(f.root, "collection.json"), "utf8")).pending).toEqual([]);
+}, 25_000);
+
+it("exposes migrated facts and history as readable Markdown through the real chat entry", async () => {
+  const f = await setup(false);
+  const original = [
+    "# MEMORY", "", "## 全局",
+    "- 使用中文沟通 <!-- memory:global/preference r:1 -->",
+    '  <!-- memory-meta {"scope":"global","confidence":"confirmed","lifecycle":"active"} -->',
+    "- 这个项目使用本机验收 <!-- memory:project:fixture-project/fact r:1 -->",
+    "", "## 待生效", "- 将来再更换设置 <!-- memory:global/pending r:1 -->", "",
+  ].join("\n");
+  writeDocument(memoryFile(f.root), original);
+  const experience = path.join(f.root, "experiences", "old.md");
+  const priorExperience = "# 经验\n\n- 先对照新进程 <!-- memory:project:fixture-project/lesson r:1 -->\n  详情：只验证过当前模块。\n";
+  writeDocument(experience, priorExperience);
+  writeDocument(path.join(f.root, "experiences", "archive", "global.md"), "# 旧经验\n\n全局历史里的经验。\n");
+  writeDocument(path.join(f.cwd, ".easymint", "experiences", "archive", "project.md"),
+    "# 旧项目经验\n\n- 旧项目专属步骤 <!-- m:legacy -->\n");
+  const database = new DatabaseSync(memoryPath(f.root, "memory.sqlite"));
+  database.exec("PRAGMA application_id=1162693937; PRAGMA user_version=5; CREATE TABLE memory(key TEXT, json TEXT)");
+  const insert = database.prepare("INSERT INTO memory VALUES (?, ?)");
+  insert.run("global/preference", JSON.stringify({ revision: 1, scope: "global", confidence: "confirmed", lifecycle: "active" }));
+  insert.run("project:fixture-project/fact", JSON.stringify({ revision: 1, scope: "project", projectId: "fixture-project", confidence: "confirmed", lifecycle: "active" }));
+  database.close();
+  const requests: string[] = [];
+  f.faux.setResponses([
+    context => {
+      requests.push(JSON.stringify(context.messages));
+      return fauxAssistantMessage(fauxToolCall("memory", { action: "read", history: true }), { stopReason: "toolUse" });
+    },
+    context => {
+      requests.push(JSON.stringify(context.messages));
+      return fauxAssistantMessage("已读取。");
+    },
+  ]);
+  const service = f.startHost();
+
+  await f.send(service, "请回顾当前记忆和历史。");
+
+  expect(requests).toHaveLength(2);
+  expect(requests[0]).toContain("使用中文沟通");
+  expect(requests[0]).toContain("这个项目使用本机验收");
+  expect(requests[0]).not.toContain("将来再更换设置");
+  expect(requests[1]).toContain("先对照新进程");
+  expect(requests[1]).toContain("只验证过当前模块");
+  expect(requests[1]).toContain("将来再更换设置");
+  expect(requests[1]).toContain("全局历史里的经验");
+  expect(requests[1]).toContain("旧项目专属步骤");
+  for (const request of requests) expect(request).not.toMatch(/<!--\s*(?:m:|memory[:-])|memory:global\/|memory:project:/u);
+  expect(service.memory.readDocument().content).toContain("使用中文沟通");
+  expect(service.memory.readDocument().content).not.toContain("<!-- memory");
+  expect(fs.existsSync(experience)).toBe(false);
+  expect(fs.existsSync(memoryPath(f.root, "memory.sqlite"))).toBe(false);
+
+  await service.shutdown();
+  hosts.pop();
+  fs.writeFileSync(memoryPath(f.root, "memory.sqlite"), "旧数据库不可用");
+  let reopenedRequest = "";
+  f.faux.setResponses([context => {
+    reopenedRequest = JSON.stringify(context.messages);
+    return fauxAssistantMessage("已读取转换后的记忆。");
+  }]);
+  const reopened = f.startHost();
+  await f.send(reopened, "请继续使用已有记忆。");
+  expect(reopenedRequest).toContain("使用中文沟通");
+  expect(reopenedRequest).toContain("这个项目使用本机验收");
+  expect(reopenedRequest).not.toMatch(/<!--\s*(?:m:|memory[:-])|memory:global\/|memory:project:/u);
+}, 25_000);

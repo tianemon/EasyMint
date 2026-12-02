@@ -22,7 +22,7 @@ export async function createEnhancedPowerShellTool(cwd: string): Promise<ToolDef
       const sandboxed = !isSandboxBypassedForMode(context.mode);
       if (sandboxed) {
         const initialized = await ensureSandbox(context.workspaceRealPath, context.mode);
-        if (!initialized.ok) return { content: [{ type: "text" as const, text: `系统保护初始化失败：${initialized.reason}` }], details: {} };
+        if (!initialized.ok) return { content: [{ type: "text" as const, text: `系统保护初始化失败：${initialized.reason}` }], details: {}, isError: true };
       }
       try {
         const wrapped = await wrapForSandbox(command, { context, windowsShell: "powershell", signal });
