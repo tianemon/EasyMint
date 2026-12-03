@@ -13,32 +13,29 @@ const waveHeight = 24;
 const waveCenter = waveHeight / 2;
 const flatEndWidth = 8;
 const waveSpan = waveWidth - flatEndWidth * 2;
+const peakSpacing = 5;
+const sampleIntervalMs = 70;
+const sampleCount = Math.ceil(waveSpan / peakSpacing) + 1;
 const flatWave = `M0 ${waveCenter}H${waveWidth}`;
 
-function wavePath(level: number, phase: number): string {
-  const bendCount = 3;
-  const path = [`M0 ${waveCenter}`];
-  for (let index = 0; index < bendCount; index++) {
-    const up = index % 2 === 0;
-    const direction = up ? -1 : 1;
-    const center = flatEndWidth + (index + 0.5) * waveSpan / bendCount;
-    const height = level * (waveCenter - 2) * (0.78 + 0.22 * Math.sin(phase + index * Math.PI * 2 / bendCount));
-    const radius = Math.min(2.25, height / 2);
-    const join = Math.min(1.5, height / 4);
-    const left = (center - radius).toFixed(2);
-    const right = (center + radius).toFixed(2);
-    const stem = (waveCenter + direction * join).toFixed(2);
-    const turn = (waveCenter + direction * (height - radius)).toFixed(2);
-    const arc = radius.toFixed(2);
-    path.push(
-      `H${(center - radius - join).toFixed(2)}`,
-      `Q${left} ${waveCenter} ${left} ${stem}V${turn}`,
-      `A${arc} ${arc} 0 0 ${up ? 1 : 0} ${right} ${turn}V${stem}`,
-      `Q${right} ${waveCenter} ${(center + radius + join).toFixed(2)} ${waveCenter}`,
-    );
+function wavePath(samples: readonly number[], offset: number): string {
+  let path = `M0 ${waveCenter}H${flatEndWidth}`;
+  let previousX = flatEndWidth, previousY = waveCenter;
+  function curveTo(x: number, y: number) {
+    const middle = ((x + previousX) / 2).toFixed(2);
+    path += `C${middle} ${previousY.toFixed(2)} ${middle} ${y.toFixed(2)} ${x.toFixed(2)} ${y.toFixed(2)}`;
+    previousX = x;
+    previousY = y;
   }
-  path.push(`H${waveWidth}`);
-  return path.join("");
+  for (const [index, sample] of samples.entries()) {
+    const x = index * peakSpacing - offset;
+    if (x <= 0 || x >= waveSpan) continue;
+    // The amplitude follows the samples; the taper stays fixed to the viewport.
+    const taper = Math.sin(Math.PI * x / waveSpan) ** 2;
+    curveTo(flatEndWidth + x, waveCenter + sample * taper * (waveCenter - 2));
+  }
+  curveTo(waveWidth - flatEndWidth, waveCenter);
+  return `${path}H${waveWidth}`;
 }
 
 interface Recording {
@@ -163,7 +160,10 @@ export function VoiceInputButton({ active, owner, onText }: { active: boolean; o
     if (phase !== "recording" || !recording?.capture || !path) return;
     const capture = recording.capture;
     const reducedMotion = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+    const samples = Array<number>(sampleCount).fill(0);
     let amplitude = 0;
+    let offset = 0;
+    let direction = 1;
     let previousTime = 0;
     let previousPath = flatWave;
     let frame = 0;
@@ -172,7 +172,19 @@ export function VoiceInputButton({ active, owner, onText }: { active: boolean; o
       const elapsed = previousTime ? Math.min(50, now - previousTime) : 16;
       previousTime = now;
       amplitude += ((level > 0.04 ? level : 0) - amplitude) * (1 - Math.exp(-elapsed / 65));
-      const nextPath = amplitude > 0.02 ? wavePath(amplitude, reducedMotion ? 0 : now * 0.011) : flatWave;
+      const sample = amplitude > 0.02 ? amplitude : 0;
+      if (reducedMotion) {
+        for (let index = 0; index < samples.length; index++) samples[index] = index % 2 ? -sample : sample;
+      } else {
+        offset += elapsed * peakSpacing / sampleIntervalMs;
+        if (offset >= peakSpacing) {
+          offset -= peakSpacing;
+          samples.shift();
+          samples.push(direction * sample);
+          direction = -direction;
+        }
+      }
+      const nextPath = samples.some(Boolean) ? wavePath(samples, offset) : flatWave;
       if (nextPath !== previousPath) path.setAttribute("d", nextPath);
       previousPath = nextPath;
       frame = window.requestAnimationFrame(draw);
@@ -192,9 +204,9 @@ export function VoiceInputButton({ active, owner, onText }: { active: boolean; o
       {(phase === "permission" || phase === "recording") && <svg className="voice-input-wave" width={waveWidth} height={waveHeight} viewBox={`0 0 ${waveWidth} ${waveHeight}`} aria-hidden="true">
         <path ref={wave} d={flatWave} />
       </svg>}
-      {phase === "transcribing" && <span className="text-xs text-text-secondary" role="status">{uiText("voiceInput.transcribing")}</span>}
       <button ref={trigger} type="button" className="inp-icon-btn voice-input-trigger" disabled={!active}
         data-unconfigured={!configured} data-recording={phase === "recording"} aria-label={label}
+        aria-description={phase === "transcribing" ? uiText("voiceInput.transcribing") : undefined}
         aria-busy={phase === "permission" || phase === "transcribing"}
         aria-expanded={popover} aria-controls={popover ? popupId : undefined} aria-keyshortcuts={mac ? "Meta+Shift+M" : "Control+Shift+M"}
         onFocus={showPopover} onClick={() => void toggle()}>
