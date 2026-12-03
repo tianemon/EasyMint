@@ -1090,14 +1090,8 @@ html[data-platform="win32"] .tabbar-v3 { padding-right: 120px; }
 .inp-icon-btn.voice-input-trigger { color: var(--color-text-primary); }
 .inp-icon-btn.voice-input-trigger[data-unconfigured="true"] { color: var(--color-text-muted); opacity: 0.55; }
 .inp-icon-btn.voice-input-trigger[data-recording="true"] { color: white; background: #3d3d3d; }
-.voice-input-wave { display: inline-flex; align-items: center; gap: 2px; height: 16px; color: var(--color-text-secondary); }
-.voice-input-wave > span {
-  width: 2px; height: 16px; border-radius: 999px; background: currentColor;
-  transform: scaleY(var(--voice-bar-scale, 0.15)); transition: transform 100ms var(--ease-smooth);
-}
-@media (prefers-reduced-motion: reduce) {
-  .voice-input-wave > span { transform: scaleY(0.35); transition: none; }
-}
+.voice-input-wave { display: block; flex-shrink: 0; color: var(--color-text-secondary); }
+.voice-input-wave > path { fill: none; stroke: currentColor; stroke-width: 1.25; stroke-linecap: round; stroke-linejoin: round; }
 .voice-input-popover {
   display: flex; align-items: center; gap: var(--s2); padding: var(--s2);
   white-space: nowrap; color: var(--color-text-secondary); font-size: var(--text-xs);

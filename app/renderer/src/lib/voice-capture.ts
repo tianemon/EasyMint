@@ -3,6 +3,10 @@ import processorUrl from "./voice-input.worklet.js?url&no-inline";
 
 const maxSamples = voiceSampleRate * voiceMaxSeconds;
 
+export function appendVoiceTranscript(draft: string, transcript: string): string {
+  return draft && !/\s$/u.test(draft) ? draft + "\n" + transcript : draft + transcript;
+}
+
 export function encodeVoiceWav(chunks: readonly Float32Array[]): ArrayBuffer | undefined {
   const samples = Math.min(maxSamples, chunks.reduce((total, chunk) => total + chunk.length, 0));
   if (!samples) return undefined;

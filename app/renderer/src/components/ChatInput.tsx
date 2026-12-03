@@ -20,6 +20,7 @@ import { OrbitGlow } from "./OrbitGlow";
 import { SlideGlow } from "./SlideGlow";
 import { BreatheGlow } from "./BreatheGlow";
 import { formatTokenWindow } from "../lib/token-format";
+import { appendVoiceTranscript } from "../lib/voice-capture";
 import { useAssets } from "./chat-assets/asset-context";
 import { AssetIcon } from "./chat-assets/AssetIcon";
 import { assetGlyph } from "../lib/asset-glyph";
@@ -343,7 +344,7 @@ export const ChatInput = memo(function ChatInput({
     setInput(value);
   }, []);
   const appendDictation = useCallback((text: string) => {
-    setInput(draft => draft && !/\s$/u.test(draft) ? draft + "\n" + text : draft + text);
+    setInput(draft => appendVoiceTranscript(draft, text));
   }, []);
 
   const handleKeyDown = useCallback((e: React.KeyboardEvent) => {

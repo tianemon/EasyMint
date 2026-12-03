@@ -30,12 +30,13 @@ export function VoiceInputSettingsDialog({ configured, onClose }: { configured: 
   const [failed, setFailed] = useState(false);
   const [reuseAvailable, setReuseAvailable] = useState(false);
   useEffect(() => {
+    if (configured) return;
     let current = true;
     void window.electronAPI?.voiceInput?.canReuseDeepSeekKey?.().then((available) => {
       if (current) setReuseAvailable(available);
     }).catch(() => {});
     return () => { current = false; };
-  }, []);
+  }, [configured]);
   const close = () => { if (!saving) onClose(); };
   async function save(value?: string) {
     const api = window.electronAPI?.voiceInput;
@@ -63,14 +64,15 @@ export function VoiceInputSettingsDialog({ configured, onClose }: { configured: 
           <DialogCloseButton disabled={saving} onClick={close} />
         </div>
         <div className="settings-body px-5 py-4 space-y-2">
-          {reuseAvailable && <div className="mb-3 flex items-center justify-between gap-3 rounded-[var(--radius-lg)] bg-surface-alt px-3 py-2">
+          {!configured && reuseAvailable && <div className="mb-3 flex items-center justify-between gap-3 rounded-[var(--radius-lg)] bg-surface-alt px-3 py-2">
             <span className="text-xs text-text-secondary">{uiText("voiceInput.reuseDeepSeekPrompt")}</span>
             <button type="button" className="settings-action shrink-0" disabled={saving} onClick={() => void save()}>{uiText("voiceInput.reuseDeepSeekConfirm")}</button>
           </div>}
           <label htmlFor={id} className="block text-xs font-medium text-text-secondary">DeepSeek API Key</label>
           <input id={id} type="password" autoComplete="off" spellCheck={false} autoFocus maxLength={512} disabled={saving}
             value={key} onChange={(event) => setKey(event.target.value)} className="em-input w-full h-8 px-2.5 text-sm"
-            placeholder={configured ? uiText("voiceInput.replaceKey") : "sk-…"} />
+            aria-description={configured ? uiText("voiceInput.replaceKey") : undefined}
+            placeholder={configured ? "••••••••••••" : "sk-…"} />
           <p className="text-xs text-text-secondary">{uiText("voiceInput.keyDescription")}</p>
           {failed && <p role="alert" className="text-xs text-danger">{uiText("voiceInput.saveFailed")}</p>}
         </div>

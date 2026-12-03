@@ -771,6 +771,7 @@ const launcher = { availability:mintBot.availability,configure:mintBot.configure
 const inBotWindow = process.argv.includes("--em-mintbot-window");
 contextBridge.exposeInMainWorld("electronAPI", inBotWindow ? {
   mintBot: {...mintBot,configure:undefined}, platform: process.platform,
+  voiceInput: desktopApi.voiceInput,
   win: { minimize: desktopApi.win.minimize, maximize: desktopApi.win.maximize, close: desktopApi.win.close,
     isMaximized: desktopApi.win.isMaximized, onMaximizedChanged: desktopApi.win.onMaximizedChanged },
   settings: { getUiLanguage: desktopApi.settings.getUiLanguage, onUiLanguageChanged: desktopApi.settings.onUiLanguageChanged },

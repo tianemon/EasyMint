@@ -8,13 +8,24 @@ import { toast } from "./ui/Toast";
 import { useVoiceInputConfigured, VoiceInputSettingsDialog } from "./settings/VoiceInputSettings";
 
 type VoicePhase = "idle" | "permission" | "recording" | "transcribing";
-const waveBars = Array.from({ length: 7 }, (_, index) => index);
+const waveWidth = 52;
+const flatWave = `M0 8H${waveWidth}`;
+
+function wavePath(level: number, phase: number): string {
+  let path = "M0 8";
+  for (let x = 2; x < waveWidth; x += 2) {
+    const fraction = x / waveWidth;
+    const offset = Math.sin(fraction * Math.PI * 3 - phase) * Math.sin(fraction * Math.PI) * level * 6;
+    path += `L${x} ${(8 + offset).toFixed(2)}`;
+  }
+  return path + `L${waveWidth} 8`;
+}
+
 interface Recording {
   id: string;
   owner: string;
   controller: AbortController;
   capture?: VoiceCapture;
-  startedAt?: number;
   stopping?: boolean;
   transcribing?: boolean;
 }
@@ -26,12 +37,11 @@ export function VoiceInputButton({ active, owner, onText }: { active: boolean; o
   const shortcut = mac ? "⌘⇧M" : "Ctrl+Shift+M";
   const configured = useVoiceInputConfigured();
   const [phase, setPhase] = useState<VoicePhase>("idle");
-  const [seconds, setSeconds] = useState(0);
   const [popover, setPopover] = useState(false);
   const [settings, setSettings] = useState(false);
   const trigger = useRef<HTMLButtonElement>(null);
   const panel = useRef<HTMLDivElement>(null);
-  const meter = useRef<HTMLSpanElement>(null);
+  const wave = useRef<SVGPathElement>(null);
   const popupId = useId();
   const hideTimer = useRef<number | undefined>(undefined);
   const pending = useRef<Recording | undefined>(undefined);
@@ -92,7 +102,6 @@ export function VoiceInputButton({ active, owner, onText }: { active: boolean; o
     if (!navigator.mediaDevices?.getUserMedia) { toast(uiText("voiceInput.error.noDevice")); return; }
     const recording: Recording = { id: crypto.randomUUID(), owner, controller: new AbortController() };
     pending.current = recording;
-    setSeconds(0);
     setPhase("permission");
     try {
       const capture = await startVoiceCapture(recording.controller.signal, () => void finish(recording), () => {
@@ -100,7 +109,6 @@ export function VoiceInputButton({ active, owner, onText }: { active: boolean; o
       });
       if (!current(recording)) { recording.controller.abort(); return; }
       recording.capture = capture;
-      recording.startedAt = Date.now();
       setPhase("recording");
     } catch (error) {
       if (!current(recording)) return;
@@ -116,50 +124,58 @@ export function VoiceInputButton({ active, owner, onText }: { active: boolean; o
   useEffect(() => {
     if (!api || !active) return;
     const keyDown = (event: KeyboardEvent) => {
-      if (event.defaultPrevented || event.repeat || event.isComposing || hasOpenModal() || document.querySelector(".settings-overlay-v3.open")) return;
+      if (event.defaultPrevented || event.repeat || event.isComposing || event.keyCode === 229 || hasOpenModal() || document.querySelector(".settings-overlay-v3.open")) return;
       const shortcutModifier = mac ? event.metaKey && !event.ctrlKey : event.ctrlKey && !event.metaKey;
       if (pending.current && event.key === "Escape") {
         event.preventDefault();
+        event.stopPropagation();
         cancel();
       } else if (shortcutModifier && event.code === "KeyM" && event.shiftKey && !event.altKey) {
         event.preventDefault();
         void actions.current.toggle();
       }
     };
-    window.addEventListener("keydown", keyDown);
-    return () => window.removeEventListener("keydown", keyDown);
+    window.addEventListener("keydown", keyDown, true);
+    return () => window.removeEventListener("keydown", keyDown, true);
   }, [active, api, cancel, mac]);
   useEffect(() => {
-    if (phase !== "recording") return;
-    const bars = Array.from(meter.current?.querySelectorAll("span") ?? []);
-    const levels = bars.map(() => 0);
-    const timer = window.setInterval(() => {
-      const recording = pending.current;
-      if (!recording?.startedAt) return;
-      levels.shift();
-      levels.push(recording.capture?.level() ?? 0);
-      bars.forEach((bar, index) => bar.style.setProperty("--voice-bar-scale", String(0.15 + levels[index]! * 0.85)));
-      const elapsed = Math.floor((Date.now() - recording.startedAt) / 1000);
-      setSeconds(Math.min(elapsed, voiceMaxSeconds));
-      if (elapsed >= voiceMaxSeconds) void actions.current.finish(recording);
-    }, 80);
-    return () => window.clearInterval(timer);
+    const recording = pending.current, path = wave.current;
+    if (phase !== "recording" || !recording?.capture || !path) return;
+    const capture = recording.capture;
+    const reducedMotion = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+    let amplitude = 0;
+    let previousTime = 0;
+    let previousPath = flatWave;
+    let frame = 0;
+    const draw = (now: number) => {
+      const level = capture.level();
+      const elapsed = previousTime ? Math.min(50, now - previousTime) : 16;
+      previousTime = now;
+      amplitude += ((level > 0.04 ? level : 0) - amplitude) * (1 - Math.exp(-elapsed / 65));
+      const nextPath = amplitude > 0.02 ? wavePath(amplitude, reducedMotion ? 0 : now * 0.011) : flatWave;
+      if (nextPath !== previousPath) path.setAttribute("d", nextPath);
+      previousPath = nextPath;
+      frame = window.requestAnimationFrame(draw);
+    };
+    frame = window.requestAnimationFrame(draw);
+    const timer = window.setTimeout(() => void actions.current.finish(recording), voiceMaxSeconds * 1000);
+    return () => { window.cancelAnimationFrame(frame); window.clearTimeout(timer); };
   }, [phase]);
 
   if (!api) return null;
   const showPopover = () => { window.clearTimeout(hideTimer.current); if (active && phase === "idle" && !settings) setPopover(true); };
   const hidePopover = () => { window.clearTimeout(hideTimer.current); hideTimer.current = window.setTimeout(() => setPopover(false), 240); };
-  const status = phase === "recording" ? uiText("voiceInput.recording", { seconds }) : phase === "transcribing" ? uiText("voiceInput.transcribing") : uiText("voiceInput.permission");
   const label = phase === "idle" ? uiText("voiceInput.title") : phase === "recording" ? uiText("voiceInput.stop") : uiText("common.cancel");
   return (
     <div className="flex shrink-0 items-center gap-1" onMouseEnter={showPopover} onMouseLeave={hidePopover}
       onBlur={(event) => { if (!event.relatedTarget || !event.currentTarget.contains(event.relatedTarget) && !panel.current?.contains(event.relatedTarget)) hidePopover(); }}>
-      {phase === "recording" && <span ref={meter} className="voice-input-wave" aria-hidden="true">
-        {waveBars.map((index) => <span key={index} />)}
-      </span>}
-      {phase !== "idle" && <span className="text-xs text-text-secondary tabular-nums" role="status">{status}</span>}
+      {(phase === "permission" || phase === "recording") && <svg className="voice-input-wave" width={waveWidth} height="16" viewBox={`0 0 ${waveWidth} 16`} aria-hidden="true">
+        <path ref={wave} d={flatWave} />
+      </svg>}
+      {phase === "transcribing" && <span className="text-xs text-text-secondary" role="status">{uiText("voiceInput.transcribing")}</span>}
       <button ref={trigger} type="button" className="inp-icon-btn voice-input-trigger" disabled={!active}
         data-unconfigured={!configured} data-recording={phase === "recording"} aria-label={label}
+        aria-busy={phase === "permission" || phase === "transcribing"}
         aria-expanded={popover} aria-controls={popover ? popupId : undefined} aria-keyshortcuts={mac ? "Meta+Shift+M" : "Control+Shift+M"}
         onFocus={showPopover} onClick={() => void toggle()}>
         <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">

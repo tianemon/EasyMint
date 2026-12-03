@@ -12,6 +12,8 @@ import { clipboardFiles } from "../lib/clipboard-files";
 import { ChatAttachmentChip } from "./ChatAttachmentChip";
 import { ImageViewer, type ImageViewerState } from "./ImageViewer";
 import { ChatInputCard, ChatSendButton, ChatTextarea } from "./ChatInputCard";
+import { VoiceInputButton } from "./VoiceInputButton";
+import { appendVoiceTranscript } from "../lib/voice-capture";
 import { TextBlockView } from "./ChatBlocks";
 import { CopyBubbleBtn, DocIcon } from "./ChatBubbleActions";
 import { UserMessageText } from "./UserMessageText";
@@ -317,6 +319,7 @@ export function MintBotWindow(): JSX.Element {
   const attachmentRevision = useRef(0);
   const [error, setError] = useState("");
   const messages = useRef<HTMLDivElement>(null);
+  const thread = useRef<HTMLDivElement>(null);
   const count = view?.messages.length ?? 0;
   const latestMessage = view?.messages.at(-1)?.ref;
   const followLatest = useRef(true);
@@ -355,10 +358,22 @@ export function MintBotWindow(): JSX.Element {
     return () => { revision++; off(); };
   }, [api, historyLimit]);
 
-  useLayoutEffect(() => {
+  const scrollToLatest = useCallback(() => {
     const list = messages.current;
     if (list && followLatest.current) list.scrollTop = list.scrollHeight;
-  }, [count, latestMessage, busy]);
+  }, []);
+
+  useLayoutEffect(scrollToLatest, [scrollToLatest, count, latestMessage, busy]);
+
+  useLayoutEffect(() => {
+    const list = messages.current, content = thread.current;
+    if (!list || !content || typeof ResizeObserver === "undefined") return;
+    // Image previews load after the message, and the composer can change the viewport height.
+    const observer = new ResizeObserver(scrollToLatest);
+    observer.observe(content);
+    observer.observe(list);
+    return () => observer.disconnect();
+  }, [scrollToLatest]);
 
   useEffect(() => {
     const frame = requestAnimationFrame(markVisibleReplies);
@@ -472,7 +487,7 @@ export function MintBotWindow(): JSX.Element {
         followLatest.current = list.scrollHeight - list.scrollTop - list.clientHeight < 48;
         if (!wasFollowing && followLatest.current) markVisibleReplies();
       }}>
-        <div className="mintbot-thread">
+        <div className="mintbot-thread" ref={thread}>
           {view?.hasOlder && <button className="settings-action" onClick={() => {
             followLatest.current = false; setHistoryLimit(limit => limit + 80);
           }}>{uiText("ui.MintBot.older")}</button>}
@@ -528,7 +543,13 @@ export function MintBotWindow(): JSX.Element {
               }
             }}
           />
-          <ChatSendButton disabled={!canSend} onClick={() => { void send(); textarea.current?.focus(); }} />
+          <div className="flex shrink-0 items-center gap-1 self-end">
+            <VoiceInputButton active={!!view && !panel} owner={generation ?? ""} onText={(text) => {
+              setInput(draft => appendVoiceTranscript(draft, text));
+              noteActivity();
+            }} />
+            <ChatSendButton disabled={!canSend} onClick={() => { void send(); textarea.current?.focus(); }} />
+          </div>
         </ChatInputCard>
       </div>
     </main>

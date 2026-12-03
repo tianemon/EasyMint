@@ -11,7 +11,7 @@ export function registerVoiceInput(store: Store, session: Session, rendererEntry
   const isDesktopPage = (raw: string | undefined) => {
     if (!raw) return false;
     const url = URL.parse(raw);
-    if (!url || url.hash === "#/mintbot") return false;
+    if (!url) return false;
     url.hash = "";
     return url.href === allowed;
   };
