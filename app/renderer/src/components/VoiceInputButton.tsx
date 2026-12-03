@@ -16,17 +16,29 @@ const waveSpan = waveWidth - flatEndWidth * 2;
 const flatWave = `M0 ${waveCenter}H${waveWidth}`;
 
 function wavePath(level: number, phase: number): string {
-  let path = `M0 ${waveCenter}H${flatEndWidth}`;
-  for (let x = 1; x < waveSpan; x++) {
-    const fraction = x / waveSpan;
-    const carrier = Math.sin(fraction * Math.PI * 5 - phase);
-    // The narrow peaks rise sharply, while the taper gives both flat ends a smooth join.
-    const peak = carrier * Math.abs(carrier) ** 4;
-    const taper = Math.sin(fraction * Math.PI) ** 2;
-    const offset = peak * taper * level * (waveCenter - 2);
-    path += `L${flatEndWidth + x} ${(waveCenter + offset).toFixed(2)}`;
+  const bendCount = 3;
+  const path = [`M0 ${waveCenter}`];
+  for (let index = 0; index < bendCount; index++) {
+    const up = index % 2 === 0;
+    const direction = up ? -1 : 1;
+    const center = flatEndWidth + (index + 0.5) * waveSpan / bendCount;
+    const height = level * (waveCenter - 2) * (0.78 + 0.22 * Math.sin(phase + index * Math.PI * 2 / bendCount));
+    const radius = Math.min(2.25, height / 2);
+    const join = Math.min(1.5, height / 4);
+    const left = (center - radius).toFixed(2);
+    const right = (center + radius).toFixed(2);
+    const stem = (waveCenter + direction * join).toFixed(2);
+    const turn = (waveCenter + direction * (height - radius)).toFixed(2);
+    const arc = radius.toFixed(2);
+    path.push(
+      `H${(center - radius - join).toFixed(2)}`,
+      `Q${left} ${waveCenter} ${left} ${stem}V${turn}`,
+      `A${arc} ${arc} 0 0 ${up ? 1 : 0} ${right} ${turn}V${stem}`,
+      `Q${right} ${waveCenter} ${(center + radius + join).toFixed(2)} ${waveCenter}`,
+    );
   }
-  return `${path}L${waveWidth - flatEndWidth} ${waveCenter}H${waveWidth}`;
+  path.push(`H${waveWidth}`);
+  return path.join("");
 }
 
 interface Recording {
