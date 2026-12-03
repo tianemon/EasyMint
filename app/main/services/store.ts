@@ -276,6 +276,22 @@ export class Store {
     return data;
   }
 
+  getVoiceInputKey(): string | undefined {
+    const key = getPath(this.readEmSettings(), EM_PATH.capabilityVoiceApiKey);
+    return typeof key === "string" && key.trim() ? key.trim() : undefined;
+  }
+
+  saveVoiceInputKey(key: string): void {
+    // Speech credentials stay out of settings:get and out of the MCP environment pool.
+    const release = lockConfigDirectory(this.dataDir);
+    try {
+      const data: Record<string, unknown> = JSON.parse(fs.readFileSync(this.emSettingsPath, "utf-8"));
+      if (key) setPath(data, EM_PATH.capabilityVoiceApiKey, key);
+      else deletePath(data, EM_PATH.capabilityVoiceApiKey);
+      atomicWrite(this.emSettingsPath, JSON.stringify(data, null, 2));
+    } finally { release(); }
+  }
+
   getSettings(): Settings {
     // 磁盘是分组结构：先按 SETTINGS_FIELDS 展平成内存键（含旧扁平结构兜底），再叠加原生配置投影。
     const emData: Record<string, unknown> = { ...flattenEmSettings(this.readEmSettings()), ...nativeViews.get(this.dataDir)?.() };

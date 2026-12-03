@@ -75,6 +75,7 @@ import { cleanupOrphanCaches, cleanupTempCaches } from "./services/session-cache
 import { listOpenProjectIds, waitForProjectWindow, watchProjectWindow } from "./services/window-manager";
 import { setDesktopSessions, removeDesktopSessions } from "./services/session-visibility";
 import { registerMintBot } from "./services/mintbot-service";
+import { registerVoiceInput } from "./services/voice-input-ipc";
 import { SessionCoordinator } from "./services/session-coordinator";
 import { RemoteCommandRouter } from "./services/remote-command-router";
 import { RemoteTerminalService } from "./services/remote-terminal-service";
@@ -93,19 +94,17 @@ import { snapshotProcessPids, stopAllProcesses } from "./services/process-servic
 import { signalTrackedChildren, snapshotTrackedChildren } from "./services/process-registry";
 
 const isDev = !app.isPackaged;
+const rendererEntry = isDev ? "http://localhost:5173"
+  : pathToFileURL(path.join(__dirname, "..", "..", "renderer", "dist", "index.html")).href;
 let desktopTray:DesktopTray|undefined;
 app.on("second-instance",()=>{void desktopTray?.showWindows().catch(error=>console.error("[tray] Restore failed:",error));});
 electronAutoUpdater.on("before-quit-for-update",()=>desktopTray?.beginQuit());
 app.on("will-quit",()=>desktopTray?.dispose());
 
 function loadApp(window: BrowserWindow, hash = ""): void {
-  const baseUrl = isDev
-    ? "http://localhost:5173"
-    : `file://${path.join(__dirname, "..", "..", "renderer", "dist", "index.html")}`;
-
   // 将 hash 直接拼入 URL，确保 React 初始化时就拿到完整路由
   const hashPart = hash ? `#${hash}` : "";
-  window.loadURL(baseUrl + hashPart);
+  window.loadURL(rendererEntry + hashPart);
   if (isDev) window.webContents.openDevTools({ mode: "detach" });
 }
 
@@ -249,8 +248,8 @@ export async function createWindow(hash?: string, isMain = false): Promise<Brows
     const { autoClean } = require("./services/upload-cache");
     autoClean();
     registerIpcHandlers({ mainWindow: window, ...sharedServices });
-    const mintBotUrl = isDev ? "http://localhost:5173/#/mintbot"
-      : pathToFileURL(path.join(__dirname, "..", "..", "renderer", "dist", "index.html")).href + "#/mintbot";
+    registerVoiceInput(store, window.webContents.session, rendererEntry);
+    const mintBotUrl = rendererEntry + "#/mintbot";
     registerMintBot(store, coordinator, projectService, agentService, mintBotUrl, path.join(__dirname, "..", "..", "preload", "dist", "preload.cjs"));
     // 手机浏览器访问：装配静态服务控制器并按磁盘开关启停（默认关闭）。
     // 放在 registerIpcHandlers 之后，确保 firewall-hint 等事件监听已就位再启动服务。

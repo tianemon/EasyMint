@@ -184,6 +184,9 @@
       ],
       "category": "public.app-category.developer-tools",
       "hardenedRuntime": true,
+      "extendInfo": {
+        "NSMicrophoneUsageDescription": "EasyMint uses the microphone to turn your speech into a chat draft."
+      },
       "entitlements": "build/entitlements.mac.plist",
       "entitlementsInherit": "build/entitlements.mac.plist",
       "artifactName": "${productName}-macOS-${arch}.${ext}",

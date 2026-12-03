@@ -1,5 +1,6 @@
 import { ChatAttachmentChip } from "./ChatAttachmentChip";
 import { ChatInputCard, ChatSendButton, ChatTextarea } from "./ChatInputCard";
+import { VoiceInputButton } from "./VoiceInputButton";
 import { uiText, useUiLocale } from "../lib/i18n";
 import { memo, useRef, useState, useCallback, useMemo, useEffect, useId } from "react";
 import { createPortal } from "react-dom";
@@ -347,6 +348,9 @@ export const ChatInput = memo(function ChatInput({
   const handleInputChange = useCallback((value: string) => {
     setInput(value);
   }, []);
+  const appendDictation = useCallback((text: string) => {
+    setInput(draft => draft && !/\s$/u.test(draft) ? draft + "\n" + text : draft + text);
+  }, []);
 
   const handleKeyDown = useCallback((e: React.KeyboardEvent) => {
     // ↑↓ 历史导航
@@ -474,6 +478,7 @@ export const ChatInput = memo(function ChatInput({
               onChoose={kind => (kind === "image" ? imgInputRef : docInputRef).current?.click()} />
           )}
         </div>
+        <VoiceInputButton active={active && !inputDisabled} owner={sessionId} onText={appendDictation} />
         {/* 用户待办：想法与计划清单（.easymint/todos.json）——与 Mint 执行追踪(session-todos)是两套 */}
         <TodoButton projectPath={projectPath} active={active} />
         {/* 后台指示器胶囊:agent/shell 按出现顺序排列,谁先出现谁靠左;按会话过滤(委派是主会话发起的) */}

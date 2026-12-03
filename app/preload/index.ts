@@ -229,6 +229,17 @@ const desktopApi = {
     testProvider: (input: { baseUrl: string; apiKey: string; model?: string; apiType?: string; verifyKey?: boolean }) => ipcRenderer.invoke("settings:testProvider", input),
     fetchBalance: () => ipcRenderer.invoke("settings:fetchBalance") as Promise<{ balance_infos?: { currency: string; total_balance: string; granted_balance: string }[] } | null>,
   },
+  voiceInput: {
+    configured: () => ipcRenderer.invoke("settings:voice-input-configured"),
+    saveKey: (key: string) => ipcRenderer.invoke("settings:voice-input-save-key", key),
+    onConfigured: (callback: (configured: boolean) => void) => {
+      const handler = (_event: Electron.IpcRendererEvent, configured: boolean) => callback(configured);
+      ipcRenderer.on("settings:voice-input-changed", handler);
+      return () => ipcRenderer.removeListener("settings:voice-input-changed", handler);
+    },
+    transcribe: (requestId: string, audio: ArrayBuffer) => ipcRenderer.invoke("voice-input:transcribe", requestId, audio),
+    cancel: (requestId: string) => ipcRenderer.invoke("voice-input:cancel", requestId),
+  } satisfies import("../shared/voice-input").VoiceInputApi,
   // 供应商账号登录（OAuth）：凭据落盘与刷新在 SDK，这里只驱动流程与查状态
   provider: {
     authStatus: (providerIds?: string[]) =>

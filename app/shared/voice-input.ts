@@ -1,0 +1,14 @@
+export const voiceSampleRate = 16_000;
+export const voiceMaxSeconds = 120;
+export const voiceWavHeaderBytes = 44;
+
+export type VoiceInputError = "unconfigured" | "invalidAudio" | "auth" | "balance" | "busy" | "timeout" | "unavailable" | "cancelled";
+export type VoiceInputResult = { ok: true; text: string } | { ok: false; reason: VoiceInputError };
+
+export interface VoiceInputApi {
+  configured(): Promise<boolean>;
+  saveKey(key: string): Promise<boolean>;
+  onConfigured(listener: (configured: boolean) => void): () => void;
+  transcribe(requestId: string, audio: ArrayBuffer): Promise<VoiceInputResult>;
+  cancel(requestId: string): Promise<void>;
+}

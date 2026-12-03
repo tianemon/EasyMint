@@ -4,6 +4,7 @@ import { useEffect, useState } from "react";
 import { useSettingsStore } from "../../stores/settings-store";
 import { EnvPanel } from "../env/EnvPanel";
 import { PiImportSection } from "./PiImport";
+import { VoiceInputSettingsSection } from "./VoiceInputSettings";
 
 // ── Cache Management ──────────────────────────────────────────────────────────
 
@@ -139,6 +140,8 @@ export function GeneralTab({ environmentTarget }: { environmentTarget?: string }
           <p className="text-[length:var(--text-11)] text-text-secondary mt-1">{t("settings.contextThresholdHint")}</p>
         </div>
       </section>
+
+      <VoiceInputSettingsSection />
 
       {/* 更新缓存 */}
       <CacheManagementSection />

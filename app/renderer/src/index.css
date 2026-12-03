@@ -1087,6 +1087,17 @@ html[data-platform="win32"] .tabbar-v3 { padding-right: 120px; }
 }
 .inp-icon-btn:hover { color: var(--color-text-secondary); background: var(--color-sidebar-hover); }
 .inp-icon-btn[aria-expanded="true"] { color: var(--color-text-primary); background: var(--color-surface-hover); }
+.voice-input-trigger { color: var(--color-text-secondary); }
+.voice-input-trigger[data-unconfigured="true"] { color: var(--color-text-muted); opacity: 0.55; }
+.voice-input-trigger[data-recording="true"] { color: var(--color-danger); }
+.voice-input-popover {
+  display: flex; align-items: center; gap: var(--s3); padding: var(--s2) var(--s3);
+  white-space: nowrap; color: var(--color-text-secondary); font-size: var(--text-xs);
+}
+.voice-input-popover kbd {
+  padding: 1px var(--s1); border-radius: var(--radius-sm);
+  background: var(--color-surface-hover); font: inherit;
+}
 .composer-popover {
   position: fixed;
   max-width: calc(100vw - 16px);

@@ -219,6 +219,7 @@ interface MobileWebStatus {
 }
 
 interface ElectronAPI {
+  voiceInput?: import("../shared/voice-input").VoiceInputApi;
   mintBot: import("../shared/mintbot").MintBotApi;
   assets: import("../shared/chat-assets").ChatAssetAPI;
   memory: import("../shared/memory").MemoryApi;
