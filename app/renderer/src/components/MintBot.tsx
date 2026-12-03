@@ -119,7 +119,23 @@ async function requestKey(text: string, project?: string, session?: string, fing
 
 const ChatLine = memo(function ChatLine({ role, text, attachments, issue, files, noticeId, profile, onChooseStyle, onReply }: MintBotMessage & {profile?: MintBotProfile; onChooseStyle: () => void; onReply:(id:string,text:string)=>void}) {
   const [error,setError] = useState("");
+  const [copyVisible, setCopyVisible] = useState(false);
   const replyBody = useRef<HTMLDivElement>(null);
+  const copyTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+
+  useEffect(() => () => clearTimeout(copyTimer.current), []);
+
+  function revealCopy() {
+    clearTimeout(copyTimer.current);
+    setCopyVisible(true);
+    copyTimer.current = setTimeout(() => setCopyVisible(false), 2000);
+  }
+
+  function hideCopy() {
+    clearTimeout(copyTimer.current);
+    setCopyVisible(false);
+  }
+
   function copyText() {
     const body = replyBody.current;
     if (!body) return "";
@@ -148,16 +164,18 @@ const ChatLine = memo(function ChatLine({ role, text, attachments, issue, files,
       </button>
       <span>{profile?.name ?? DEFAULT_MINTBOT_NAME}</span>
     </div>
-    <div className="mintbot-reply-row">
-      <div className="mintbot-reply-bubble msg-bubble-agent">
+    <div className="mintbot-reply-row" onPointerLeave={hideCopy}>
+      <div className="mintbot-reply-bubble msg-bubble-agent" onPointerEnter={revealCopy} tabIndex={text ? 0 : undefined}>
         <div className="mintbot-reply-body msg-conclusion" ref={replyBody}>
           <TextBlockView block={{ kind: "text", text }} />
         </div>
         {deliveries}
         {error && <p role="alert">{error}</p>}
       </div>
-      {text && <div className="mintbot-reply-actions"><CopyBubbleBtn text={copyText} />
-        {noticeId && <button type="button" className="settings-action" onClick={()=>onReply(noticeId,text)}>{uiText("ui.MintBot.replyToReport")}</button>}</div>}
+      {text && <div className="mintbot-reply-actions">
+        <div className="mintbot-copy-action" data-visible={copyVisible}><CopyBubbleBtn text={copyText} /></div>
+        {noticeId && <button type="button" className="settings-action" onClick={()=>onReply(noticeId,text)}>{uiText("ui.MintBot.replyToReport")}</button>}
+      </div>}
     </div>
   </div>;
 });
