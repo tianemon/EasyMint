@@ -22,8 +22,11 @@ function wavePath(samples: readonly number[], offset: number): string {
   let path = `M0 ${waveCenter}H${flatEndWidth}`;
   let previousX = flatEndWidth, previousY = waveCenter;
   function curveTo(x: number, y: number) {
-    const middle = ((x + previousX) / 2).toFixed(2);
-    path += `C${middle} ${previousY.toFixed(2)} ${middle} ${y.toFixed(2)} ${x.toFixed(2)} ${y.toFixed(2)}`;
+    // Longer horizontal tangents steepen the middle of each transition while rounding its ends.
+    const tangent = (x - previousX) * 0.8;
+    const startControl = (previousX + tangent).toFixed(2);
+    const endControl = (x - tangent).toFixed(2);
+    path += `C${startControl} ${previousY.toFixed(2)} ${endControl} ${y.toFixed(2)} ${x.toFixed(2)} ${y.toFixed(2)}`;
     previousX = x;
     previousY = y;
   }
