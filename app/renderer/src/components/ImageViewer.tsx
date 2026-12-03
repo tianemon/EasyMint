@@ -3,7 +3,7 @@ import { toast } from "./ui/Toast";
 import { uiText, useUiLocale } from "../lib/i18n";
 import { memo, useCallback, useEffect, useRef, useState } from "react";
 
-export interface ImageViewerState { src: string; name?: string; path?: string; diagram?: boolean; }
+export interface ImageViewerState { src: string; name?: string; path?: string; diagram?: boolean; fitToWindow?: boolean; }
 
 // 缩放界限:下限可缩小看全貌,上限够看清长图细节;双击在「适应窗口 ↔ 原始像素」间切换
 const MIN_SCALE = 0.2;
@@ -86,7 +86,7 @@ function ImageViewer_({ view, onClose, onOpenSource }: { view: ImageViewerState 
   // 滚轮缩放(朝光标):React 的 wheel 为 passive,须原生监听才能 preventDefault
   useEffect(() => {
     const root = rootRef.current;
-    if (!root) return;
+    if (!root || view?.fitToWindow) return;
     const onWheel = (e: WheelEvent) => {
       e.preventDefault();
       // 图片 flex 居中 → 基准中心=视口中心;缩放后保持光标下的内容点不动:o' = c − k·(c − o)
@@ -129,6 +129,8 @@ function ImageViewer_({ view, onClose, onOpenSource }: { view: ImageViewerState 
   }, []);
 
   if (!view) return null;
+  const imageSize = view.fitToWindow ? "max-w-[100vw] max-h-[100vh]" : "max-w-[75vw] max-h-[75vh]";
+  const cursor = dragging ? "cursor-grabbing" : scale > 1 ? "cursor-grab" : "cursor-zoom-in";
 
   return (
     <div
@@ -147,7 +149,7 @@ function ImageViewer_({ view, onClose, onOpenSource }: { view: ImageViewerState 
         src={view.src}
         alt={view.name ?? uiText("ui.ImageViewer.imagePreview")}
         draggable={false}
-        className={`max-w-[75vw] max-h-[75vh] object-contain rounded-[var(--radius-lg)] border border-border shadow-2xl select-none ${dragging ? "cursor-grabbing" : scale > 1 ? "cursor-grab" : "cursor-zoom-in"}`}
+        className={`${imageSize} object-contain rounded-[var(--radius-lg)] border border-border shadow-2xl select-none ${view.fitToWindow ? "" : cursor}`}
         style={{
           transform: `translate(${offset.x}px, ${offset.y}px) scale(${scale})`,
           transformOrigin: "center center",
@@ -159,7 +161,7 @@ function ImageViewer_({ view, onClose, onOpenSource }: { view: ImageViewerState 
           setLoaded(true);
         }}
         onClick={(e) => e.stopPropagation()}
-        onDoubleClick={handleDoubleClick}
+        onDoubleClick={view.fitToWindow ? undefined : handleDoubleClick}
         onPointerDown={onPointerDown}
         onPointerMove={onPointerMove}
         onPointerUp={onPointerUp}
@@ -191,7 +193,8 @@ function ImageViewer_({ view, onClose, onOpenSource }: { view: ImageViewerState 
         {view.name && <span className="truncate">{view.name}</span>}
         {natural && natural.w > 0 && (
           <span className="shrink-0 tabular-nums">
-            {view.name ? "· " : ""}{natural.w}×{natural.h}{scale === 1 ? uiText("ui.ImageViewer.scrollToZoomDoubleClickFor1") : ` · ${Math.round(scale * 100)}%`}
+            {view.name ? "· " : ""}{natural.w}×{natural.h}
+            {!view.fitToWindow && (scale === 1 ? uiText("ui.ImageViewer.scrollToZoomDoubleClickFor1") : ` · ${Math.round(scale * 100)}%`)}
           </span>
         )}
       </div>

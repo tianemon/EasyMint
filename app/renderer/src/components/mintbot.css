@@ -85,7 +85,50 @@ html[data-platform="win32"] .mintbot-header.tabbar-v3 {
 }
 .mintbot-thread { display: grid; gap: var(--chat-block-gap); padding-block: 22px; }
 .mintbot-thread > * { min-width: 0; }
-.mintbot-user-row { display: flex; justify-content: flex-end; }
+.mintbot-user-row { display:flex; flex-direction:column; align-items:flex-end; gap:var(--s2); }
+.mintbot-sent-attachments {
+  display:flex; flex-direction:column; align-items:flex-end; gap:var(--s1);
+  min-inline-size:1px; min-block-size:1px; max-inline-size:100%;
+}
+.mintbot-attachment-items {
+  display:flex; flex-wrap:wrap; align-items:flex-end; justify-content:flex-end; gap:var(--s2); max-inline-size:100%;
+}
+.mintbot-sent-image, .mintbot-attachment-stack {
+  display:block; min-inline-size:0; max-inline-size:min(320px,100%); padding:0; border:0;
+  border-radius:var(--radius-lg); background:transparent; cursor:zoom-in;
+}
+.mintbot-sent-photo {
+  display:block; inline-size:auto; block-size:auto; max-inline-size:100%; max-block-size:160px;
+  border:2px solid color-mix(in srgb,var(--color-border),var(--color-text-secondary) 40%);
+  border-radius:var(--radius-lg); object-fit:contain;
+}
+.mintbot-photo-placeholder {
+  display:block; inline-size:96px; block-size:60px; max-inline-size:100%;
+  border:2px solid var(--color-border); border-radius:var(--radius-lg); background:var(--color-surface-alt);
+}
+.mintbot-sent-file {
+  display:flex; align-items:center; gap:var(--s2); inline-size:176px; block-size:56px; max-inline-size:100%;
+  padding-inline:var(--s3); border:1px solid var(--color-border); border-radius:var(--radius-lg);
+  background:var(--color-surface-alt); color:var(--color-text-primary); text-align:start;
+}
+.mintbot-sent-file > span {
+  display:-webkit-box; -webkit-box-orient:vertical; -webkit-line-clamp:2; overflow:hidden;
+  overflow-wrap:anywhere; min-inline-size:0; font-size:var(--text-sm); line-height:1.35;
+}
+.mintbot-attachment-stack {
+  position:relative; isolation:isolate; margin:0 6px 6px 0; cursor:pointer;
+}
+.mintbot-attachment-stack::before, .mintbot-attachment-stack::after {
+  content:""; position:absolute; inset:0; z-index:-1; pointer-events:none;
+  border:1px solid var(--color-border); border-radius:var(--radius-lg); background:var(--color-surface-alt);
+}
+.mintbot-attachment-stack::before { transform:translate(6px,6px); }
+.mintbot-attachment-stack::after { transform:translate(3px,3px); }
+.mintbot-attachment-count {
+  position:absolute; inset-block-start:6px; inset-inline-end:6px; min-inline-size:20px; padding:1px 5px;
+  border-radius:999px; background:var(--color-surface); color:var(--color-text-secondary);
+  font-size:var(--text-xs); font-variant-numeric:tabular-nums; text-align:center;
+}
 .mintbot-user-row .msg-bubble-user { max-width: 70%; }
 .mintbot-reply { display: flex; flex-direction: column; align-items: flex-start; gap: var(--s2); }
 .msg-assistant-identity.mintbot-reply-identity { max-width: 100%; align-items: flex-end; }
@@ -204,4 +247,3 @@ html[data-platform="win32"] .mintbot-header.tabbar-v3 {
   border-radius: 50%;
   background: var(--color-surface-hover);
 }
-.mintbot-message-files { font-size: var(--text-xs); overflow-wrap: anywhere; }

@@ -50,3 +50,12 @@ it("uses the same fingerprint and image checks for pasted and picked files",asyn
     expect(()=>uploadedAttachment({name:"image.svg",type:"image/svg+xml",data:data.buffer})).toThrow("支持的图片");
   } finally { await rm(dir,{recursive:true,force:true}); }
 });
+
+it("separates old inline image names from text attachments using the saved image count", () => {
+  const png=Uint8Array.from(Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAusB9Wl6pG0AAAAASUVORK5CYII=","base64"));
+  const image=uploadedAttachment({name:"截图",type:"image/png",data:png.buffer});
+  const file=uploadedAttachment({name:"文本、备注.txt",type:"text/plain",data:new TextEncoder().encode("(image)").buffer});
+  const payload=attachmentPrompt("资料",[file,image]);
+  const older=payload.text.replace('"image":true','"text":"(image)"');
+  expect(attachmentHistory(older,1)).toMatchObject({text:"资料",attachedFileNames:[file.name]});
+});

@@ -3,8 +3,8 @@ import { open } from "node:fs/promises";
 import path from "node:path";
 import { createHash, randomUUID } from "node:crypto";
 import type { ImageContent } from "@earendil-works/pi-ai";
-import type { MintBotAttachment, MintBotAttachmentKind, MintBotUpload } from "../../shared/mintbot";
-import { attachmentCount, attachmentFormat, checkAttachmentSize } from "../../shared/mintbot-attachments";
+import type { MintBotAttachment, MintBotAttachmentKind, MintBotMessage, MintBotUpload } from "../../shared/mintbot";
+import { attachmentCount, attachmentFormat, checkAttachmentSize, textExtensions } from "../../shared/mintbot-attachments";
 
 type Selected = MintBotAttachment & { text?: string; image?: ImageContent };
 type Format = ReturnType<typeof attachmentFormat>;
@@ -70,12 +70,27 @@ export function attachmentPrompt(text: string, files: Selected[]) {
   const images = files.flatMap(file => file.image ? [file.image] : []);
   if (!files.length) return { text, images };
   const summary = files.map(({ name }) => name).join("、");
-  const content = files.map(file => ({ name: file.name, text: file.text ?? "(image)" }));
+  const content = files.map(file => file.image ? { name: file.name, image: true } : { name: file.name, text: file.text });
   const header = Buffer.from(JSON.stringify({ length: text.length, summary })).toString("base64url");
   return { text: text + attachmentMarker + header + "]\n" + attachmentIntro + JSON.stringify(content), images };
 }
 
-export function attachmentHistory(text: string) {
+function attachmentFileNames(body: string, imageCount: number) {
+  try {
+    const files: { name: string; image?: boolean; text?: string }[]=JSON.parse(body);
+    if(!Array.isArray(files) || files.some(file=>!file || typeof file.name!=="string"))return;
+    const images=files.filter(file=>file.image===true);
+    const legacy=files.filter(file=>!file.image && file.text==="(image)");
+    // Old prompts used a text placeholder for images. Their actual media count
+    // distinguishes it from a short text document with the same body.
+    const textName=(name:string)=>textExtensions.includes(name.split(".").at(-1)?.toLowerCase() ?? "");
+    legacy.sort((a,b)=>Number(textName(a.name))-Number(textName(b.name)));
+    const inlineImages=new Set([...images,...legacy.slice(0,Math.max(0,imageCount-images.length))]);
+    return files.filter(file=>!inlineImages.has(file)).map(file=>file.name);
+  } catch { return; }
+}
+
+export function attachmentHistory(text: string, imageCount?: number): Pick<MintBotMessage, "text" | "attachments" | "attachedFileNames"> {
   const offset = Math.max(text.lastIndexOf(attachmentMarker), text.lastIndexOf(legacyAttachmentMarker));
   if (offset < 0) return { text };
   const marker = text.startsWith(attachmentMarker, offset) ? attachmentMarker : legacyAttachmentMarker;
@@ -84,7 +99,10 @@ export function attachmentHistory(text: string) {
   if (!match || !headerAndBody.startsWith(attachmentIntro, match[0].length)) return { text };
   try {
     const info = JSON.parse(Buffer.from(match[1], "base64url").toString("utf8"));
-    if (info.length === offset && typeof info.summary === "string") return { text: text.slice(0, offset).trimEnd(), attachments: info.summary };
+    if (info.length === offset && typeof info.summary === "string") {
+      const names = imageCount === undefined ? undefined : attachmentFileNames(headerAndBody.slice(match[0].length+attachmentIntro.length),imageCount);
+      return { text: text.slice(0, offset).trimEnd(), attachments: info.summary, ...(names ? {attachedFileNames:names} : {}) };
+    }
   } catch { /* old or ordinary user text */ }
   return { text };
 }

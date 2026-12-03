@@ -124,6 +124,8 @@
   "ui.MintBot.placeholder": "Message {{name}}",
   "ui.MintBot.addImage": "Add images",
   "ui.MintBot.addFile": "Add files",
+  "ui.MintBot.expandAttachments": "Expand {{count}} attachments",
+  "ui.MintBot.collapseAttachments": "Collapse attachments",
   "ui.MintBot.unread": "Unread messages · {{count}}",
   "assets.copyPicture": "Copy as image",
   "assets.diagramOptions": "Diagram options",

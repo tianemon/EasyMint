@@ -300,10 +300,13 @@ export class MintBotInputs {
   }
 
   private inputRow(row: Record<string,unknown>): HistoryInput {
+    const files: { name:string; image:0|1 }[] = typeof row.attachment_names==="string" ? JSON.parse(row.attachment_names) : [];
+    const attachedFileNames = files.filter(file=>!file.image).map(file=>file.name);
+    const imageCount = files.length-attachedFileNames.length;
     return {requestId:String(row.id),role:"user",text:String(row.text),timestamp:Number(row.timestamp),
       state:String(row.state),position:Number(row.rowid),cutoff:row.cutoff==null?undefined:Number(row.cutoff),
       attachments:row.names?String(row.names):undefined,issue:row.issue?String(row.issue):undefined,
-      ...(Number(row.image_count) > 0 ? {imageCount:Number(row.image_count)} : {})};
+      ...(files.length ? {attachedFileNames} : {}), ...(imageCount ? {imageCount} : {})};
   }
 
   lastHistoryPosition(): number {
@@ -325,7 +328,8 @@ export class MintBotInputs {
     const operator=window.newer?">":"<", direction=window.newer?"ASC":"DESC";
     const anchor=window.anchor ? ` AND (timestamp,rowid) ${operator} (?,?)` : "";
     const query=`SELECT rowid,id,text,names,timestamp,issue,cutoff,state,
-      (SELECT COUNT(*) FROM json_each(inputs.files) AS file WHERE json_type(file.value,'$.image')='object') AS image_count FROM inputs
+      (SELECT json_group_array(json_object('name',json_extract(file.value,'$.name'),'image',json_type(file.value,'$.image') IS 'object'))
+        FROM json_each(inputs.files) AS file WHERE json_type(file.value,'$.name')='text') AS attachment_names FROM inputs
       WHERE generation=? AND state!='cleared' AND timestamp BETWEEN ? AND ? AND rowid<=?${anchor}
       ORDER BY timestamp ${direction},rowid ${direction} LIMIT ?`;
     return this.use(db=>db.prepare(query).all(this.generation,window.start,Math.min(bound.at,window.end),bound.throughRow,

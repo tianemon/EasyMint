@@ -124,6 +124,8 @@
   "ui.MintBot.placeholder": "给 {{name}} 发消息",
   "ui.MintBot.addImage": "添加图片",
   "ui.MintBot.addFile": "添加文件",
+  "ui.MintBot.expandAttachments": "展开 {{count}} 个附件",
+  "ui.MintBot.collapseAttachments": "收起附件",
   "ui.MintBot.unread": "{{count}} 条未读消息",
   "assets.copyPicture": "复制为图像",
   "assets.diagramOptions": "图表选项",

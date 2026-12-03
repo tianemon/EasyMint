@@ -29,6 +29,7 @@ export interface MintBotMessage {
   noticeId?: string;
   text: string;
   attachments?: string;
+  attachedFileNames?: string[];
   imageCount?: number;
   files?: {id:string;path:string}[];
 }
