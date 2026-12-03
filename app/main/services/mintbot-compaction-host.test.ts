@@ -268,7 +268,8 @@ it.each([false, true])("finishes a promised device recheck in the original MiBo 
         expect(eventBody).toMatchObject({type:"text",text:expect.stringContaining('"projectId":"project-b"')});
         expect(getSystemMessageText(getCurrentSystemMessage(context.messages)!)).not.toContain("taskProjects");
         expect(JSON.stringify(context.messages)).toContain("检查结束后再看 B 的列表。");
-        return tool("finish_task_report",{outcome:"delivered",text:"缺少事后回执的误报"},"premature");
+        expect(getCurrentTools(context.messages).find(tool=>tool.name==="finish_task_report")?.parameters).not.toHaveProperty("properties.text");
+        return tool("finish_task_report",{outcome:"delivered"},"premature");
       },
       context=>{
         const last=context.messages.at(-1);
@@ -278,8 +279,9 @@ it.each([false, true])("finishes a promised device recheck in the original MiBo 
       ...(revised ? [retryBoundRead] : []),
       context=>{
         expect(JSON.stringify(context.messages.at(-1)?.content)).toContain("28");
-        return tool("finish_task_report",{outcome:"delivered",text:"文件已读回。B 的会话列表从 27 条变成 28 条。"},"deliver");
+        return tool("finish_task_report",{outcome:"delivered"},"deliver");
       },
+      fauxAssistantMessage("文件已读回。B 的会话列表从 27 条变成 28 条。"),
     ]);
     await ipc("send",{text:"检查结束后再看 B 的列表。",requestId:ids.user});
     await vi.waitFor(async()=>{
@@ -305,12 +307,12 @@ it.each([false, true])("finishes a promised device recheck in the original MiBo 
     const view=await ipc("view") as MintBotView;
     expect(view.messages.filter(m=>m.text.includes("28 条"))).toHaveLength(1);
     expect(view.messages.map(m=>m.text)).not.toContain("仅供主会话的执行端报告");
-    expect(view.messages.map(m=>m.text)).not.toContain("缺少事后回执的误报");
     expect(view.messages.filter(m=>m.role==="user")).toHaveLength(2);
     const entries=SessionManager.open(path.join(directory,"conversation.jsonl"),directory).getBranch();
     expect(entries.some(e=>e.type==="custom_message" && e.customType==="mintbot-task-event")).toBe(true);
     expect(reads).toBe(2);
-    expect(faux.state.callCount).toBe(revised ? 8 : 7);
+    expect(entries.some(e=>e.type==="message" && e.message.role==="assistant" && JSON.stringify(e.message.content).includes("28 条"))).toBe(true);
+    expect(faux.state.callCount).toBe(revised ? 9 : 8);
   }finally{
     releaseOther.release();
     await fixture.pause?.(true);fixture.handlers.clear();vi.unstubAllEnvs();rmSync(home,{recursive:true,force:true});
@@ -473,17 +475,18 @@ it("replacing the directory cannot satisfy a promised device recheck, while a ne
       title:"检查 B 样本",instruction:"检查 B 样本",researchScope:"project",projectId:project.id,workspace});
     const tool=(name:string,args:Parameters<typeof fauxToolCall>[1],id:string)=>fauxAssistantMessage(fauxToolCall(name,args,{id}),{stopReason:"toolUse"});
     const query={action:"list_sessions",project:project.id};
-    const partial="文件工作已完成。B 工作区已替换，原列表复查待确认。", wrong="已用当前目录的列表核实原工作区。";
+    const partial="文件工作已完成。B 工作区已替换，原列表复查待确认。";
     faux.setResponses([
       tool("project_session_read",query,"original"),
       tool("wait_for_task_reports",{taskIds:[task],when:"results",instruction:"结束后核对原 B 的会话清单。",recheckRef:"original"},"wait"),
       fauxAssistantMessage("收到，结束后对照原工作区。"),
       tool("project_session_read",query,"replacement"),
-      tool("finish_task_report",{outcome:"delivered",text:wrong},"false-completion"),
+      tool("finish_task_report",{outcome:"delivered"},"false-completion"),
       context=>{
         expect(context.messages.at(-1)).toMatchObject({role:"toolResult",isError:true});
-        return tool("finish_task_report",{outcome:"partial",text:partial},"partial");
+        return tool("finish_task_report",{outcome:"partial"},"partial");
       },
+      fauxAssistantMessage(partial),
       tool("project_session_read",{action:"list_sessions",project:unrelated.id},"user-read-c"),
       context=>{
         const reply=context.messages.at(-1);
@@ -507,6 +510,63 @@ it("replacing the directory cannot satisfy a promised device recheck, while a ne
     await fixture.pause?.(true);fixture.handlers.clear();vi.unstubAllEnvs();rmSync(home,{recursive:true,force:true});
   }
 },15000);
+
+it("answers a session creation through Pi and sees that reply as assistant history on the next turn", async () => {
+  const home=mkdtempSync(path.join(os.tmpdir(),"mibo-create-conversation-"));
+  vi.stubEnv("EASYMINT_HOME",home);
+  vi.stubEnv("PI_CODING_AGENT_DIR",path.join(home,"agent"));
+  const project={id:"project-b",name:"B",path:home,exists:true};
+  const sessionId=randomUUID();
+  const reply="我在 B 创建了「天气查询」，已经提交查天气的要求。";
+  const create=vi.fn(async()=>({projectId:project.id,sessionId,title:"天气查询"}));
+  const send=vi.fn(async()=>({projectId:project.id,sessionId,title:"天气查询",taskId:randomUUID(),execution:1,state:"recorded" as const}));
+  try {
+    const {registerMintBot}=await import("./mintbot-service");
+    const runtime=await ModelRuntime.create({modelsPath:null,authPath:path.join(home,"auth.json"),allowModelNetwork:false});
+    const faux=fauxProvider({provider:"mibo-create-fixture",models:[{id:"local",contextWindow:64000,maxTokens:800}],tokensPerSecond:0});
+    runtime.registerNativeProvider(faux.provider);await runtime.refresh({allowNetwork:false});
+    fixture.models=runtime;fixture.model=faux.getModel();
+    registerMintBot({getSettings:()=>({}),getDataDir:()=>home} as unknown as Parameters<typeof registerMintBot>[0],
+      {} as Parameters<typeof registerMintBot>[1],{list:()=>[project],get:()=>project} as unknown as Parameters<typeof registerMintBot>[2],
+      {} as Parameters<typeof registerMintBot>[3],"http://localhost:5173","/preload",{
+        projectHistory:{read:vi.fn()},projectSessions:{create,send},
+      });
+    const owner=Object.assign(new EventEmitter(),{id:1,webContents:Object.assign(new EventEmitter(),{isDestroyed:()=>false})});
+    const frame={};
+    const ipc=(name:string,...args:unknown[])=>fixture.handlers.get("mintbot:"+name)!({sender:{id:2,owner,mainFrame:frame},senderFrame:frame},...args);
+    await ipc("open",undefined);
+    faux.setResponses([
+      context=>{
+        const tools=getCurrentTools(context.messages);
+        expect(tools.some(tool=>tool.name==="create_project_session")).toBe(true);
+        expect(JSON.stringify(tools)).not.toMatch(/replyOnAccept|presentFinal/u);
+        return fauxAssistantMessage(fauxToolCall("create_project_session",{
+          projectId:project.id,title:"天气查询",instruction:"查天气",
+        },{id:"create"}),{stopReason:"toolUse"});
+      },
+      context=>{
+        expect(context.messages.at(-1)).toMatchObject({role:"toolResult",toolCallId:"create",isError:false});
+        expect(JSON.stringify(context.messages.at(-1)?.content)).toContain(sessionId);
+        return fauxAssistantMessage(reply);
+      },
+      context=>{
+        expect(context.messages.filter(message=>message.role==="assistant" && JSON.stringify(message.content).includes(reply))).toHaveLength(1);
+        return fauxAssistantMessage("刚才创建的会话叫「天气查询」。");
+      },
+    ]);
+    await ipc("send",{text:"在 B 创建开发会话查天气。"});
+    await vi.waitFor(async()=>expect((await ipc("view") as MintBotView).messages.filter(row=>row.role==="assistant").map(row=>row.text)).toEqual([reply]));
+    expect(create).toHaveBeenCalledOnce();
+    expect(send).toHaveBeenCalledOnce();
+    await ipc("send",{text:"刚才的会话叫什么？"});
+    await vi.waitFor(async()=>expect((await ipc("view") as MintBotView).messages.at(-1)?.text).toContain("刚才创建"));
+    const entries=SessionManager.open(path.join(home,"mintbot","conversation.jsonl")).getBranch();
+    expect(entries.find(e=>e.type==="message" && e.message.role==="assistant" && JSON.stringify(e.message.content).includes(reply))).toBeTruthy();
+    expect(entries.some(e=>e.type==="custom_message" && e.customType==="mintbot-ack")).toBe(false);
+  } finally {
+    await fixture.pause?.(true);fixture.handlers.clear();vi.unstubAllEnvs();rmSync(home,{recursive:true,force:true});
+  }
+});
 
 it("publishes a normal task reply after the current user turn and links a later foreground delivery", async () => {
   const home=mkdtempSync(path.join(os.tmpdir(),"mibo-normal-delivery-"));
@@ -595,6 +655,19 @@ it("publishes a normal task reply after the current user turn and links a later 
     await vi.waitFor(async()=>expect((await ipc("view") as MintBotView).messages.at(-1)?.text)
       .toBe("第二项刚才已经发给你了。"),{timeout:5000});
     expect(ledger.notices()).toHaveLength(1);
+
+    const noReply=randomUUID();
+    worker(noReply,"第三项核对");
+    faux.setResponses([
+      fauxAssistantMessage(fauxToolCall("finish_task_report",{outcome:"delivered"},{id:"only-status"}),{stopReason:"toolUse"}),
+      fauxAssistantMessage([]),
+    ]);
+    ledger.transition({runId:noReply,state:"result",result:"尚无 MiBo 答复的执行端正文"},1);
+    await ipc("refresh-tasks");
+    await vi.waitFor(()=>expect(ledger.deliveryReceipts([noReply],Infinity).get(noReply)).toMatchObject({state:"interrupted"}));
+    expect(ledger.hasUnpublishedFinal(noReply)).toBe(true);
+    expect(ledger.notices()).toHaveLength(1);
+    expect((await ipc("view") as MintBotView).messages.some(row=>row.text.includes("执行端正文"))).toBe(false);
   } finally {
     release.release();
     await fixture.pause?.(true); fixture.pause=undefined;fixture.handlers.clear();

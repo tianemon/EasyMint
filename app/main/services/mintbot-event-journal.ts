@@ -93,7 +93,7 @@ export function mintBotTaskEventMessage(event: MintBotMainEvent, original?: {ref
   const request = original && excerpt(original.text, 2400);
   const response = event.kind==="final" && !event.recheck
     ? "可以用正常答复交付单项终稿。需要继续处理或请用户决定时，用本轮任务处置工具登记。"
-    : "核对要求、证据和后续安排后，用本轮任务处置工具提交。";
+    : "核对要求、证据和后续安排后，用本轮工具登记处置。要让用户知道的结论、缺口或问题，直接写在聊天答复里。";
   return {
     customType: eventType,
     display: false,

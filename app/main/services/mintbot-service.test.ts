@@ -125,14 +125,21 @@ beforeEach(async () => {
   }));
   fixture.reviewSession.mockReset().mockImplementation(async (_options,finish:ToolDefinition)=>{
     const messages:unknown[]=[];
-    return {session:{messages,sendCustomMessage:async (message:{customType:string;content:string},options:{triggerTurn?:boolean})=>{
+    const sessionManager=SessionManager.inMemory(fixture.directory);
+    return {session:{messages,sessionManager,sendCustomMessage:async (message:{customType:string;content:string},options:{triggerTurn?:boolean})=>{
       if (!options.triggerTurn || message.customType!=="mintbot-task-event") return;
       const event=JSON.parse(message.content.slice(message.content.indexOf("\n")+1));
-      const disposition=fixture.review(event);
+      const { outcome, text }=fixture.review(event);
+      const disposition={outcome};
       const id=randomUUID();
       messages.push({role:"assistant",content:[{type:"toolCall",id,name:finish.name,arguments:disposition}]});
       const receipt=await finish.execute(id,disposition,undefined,undefined,{} as never);
       messages.push({role:"toolResult",toolCallId:id,toolName:finish.name,isError:false,content:receipt.content});
+      if (outcome!=="continued" && outcome!=="noted") {
+        const reply=fauxAssistantMessage(text ?? event.evidence.map((entry: {text:string})=>entry.text).join("\n"));
+        messages.push(reply);
+        sessionManager.appendMessage(reply);
+      }
     }}};
   });
   fixture.history.mockReset();
@@ -752,33 +759,30 @@ it("recalls a delivered passage outside the recent-notice window by task and pag
   await vi.waitFor(() => expect(recovered).toBe(fullText));
 });
 
-it("accepts an unrelated single lookup with its natural reply in the first model request", async () => {
+it("returns a dispatch receipt without taking over the user's reply", async () => {
   const old = randomUUID();
   writeFileSync(taskFile(), JSON.stringify([{ id: old, agentId: old, runId: old, revision: 1, kind: "research",
     researchScope: "public", state: "result", title: "周末骑车", instruction: "核对风况", result: "风力很小" }]));
-  const say = "我看看家庭共享对设备有什么要求。";
   const delivered = vi.fn();
-  let terminated: boolean | undefined;
+  const receipts: boolean[] = [];
   fixture.create.mockImplementation(async ({ customTools }: { customTools: ToolDefinition[] }) => {
     const dispatch = customTools.find(t => t.name === "dispatch_agent");
     const messages: unknown[] = [];
     return { session: { messages, sendCustomMessage: delivered, prompt: async () => {
       if (dispatch) {
-        const args = { role: "builtin:web-research", title: "家庭共享", instruction: "查家庭共享支持哪些设备", contextScope: "public",
-          replyOnAccept: say };
+        const args = { role: "builtin:web-research", title: "家庭共享", instruction: "查家庭共享支持哪些设备", contextScope: "public" };
         messages.push({ role: "assistant", content: [{ type: "toolCall", id: "route", name: dispatch.name, arguments: args }] });
         const receipt = await dispatch.execute("route", args, undefined, undefined, {} as never);
-        terminated = receipt.terminate;
+        receipts.push(!!receipt.terminate);
         messages.push({ role: "toolResult", toolCallId: "route", isError: false, content: receipt.content });
+        messages.push(fauxAssistantMessage("我看看家庭共享对设备有什么要求。"));
       } else messages.push({ role: "assistant", stopReason: "stop", content: "支持两台设备。" });
     } } };
   });
   const id = randomUUID();
   await call("send", { requestId: id, text: "使用“家庭共享”有哪些条件？" });
-  await vi.waitFor(() => expect(delivered).toHaveBeenCalledWith(expect.objectContaining({
-    customType:"mintbot-ack", details:{requestId:id,text:say},
-  }), { triggerTurn:false }));
-  expect(terminated).toBe(true);
+  await vi.waitFor(() => expect(receipts).toEqual([false]));
+  expect(delivered.mock.calls.filter(([message]) => message.customType === "mintbot-ack")).toEqual([]);
   expect(JSON.parse(readFileSync(taskFile(),"utf8"))).toHaveLength(2);
 });
 
@@ -1185,7 +1189,8 @@ it("registers a naturally phrased comparison after both dispatches and delivers 
         const receipt = await execute(dispatch, {role:"builtin:web-research",title,instruction:title,delivery:"final"});
         taskIds.push(receipt.id);
       }
-      await execute(wait!, {taskIds, when:"results", instruction:"对比两份资料的结论", delivery:"final", replyOnAccept:""});
+      await execute(wait!, {taskIds, when:"results", instruction:"对比两份资料的结论", delivery:"final"});
+      messages.push(fauxAssistantMessage([]));
     }}};
   });
   await call("send", {text:"分别查甲资料和乙资料。两份都完成了就放一起说，给我一个结论。"});
@@ -1193,7 +1198,7 @@ it("registers a naturally phrased comparison after both dispatches and delivers 
     const view = await call("view") as {messages: {text: string}[]};
     expect(view.messages.map(message => message.text)).toContain(combined);
   });
-  expect(accepted).toEqual([false, false, true]);
+  expect(accepted).toEqual([false, false, false]);
   expect(delivered.mock.calls.filter(([message]) => message.customType === "mintbot-ack")).toEqual([]);
 });
 
@@ -1265,7 +1270,7 @@ it("delivers a local project report to the original Bot chat using the research 
       return {session:{messages,prompt:async () => {
         const dispatch=tools.get("dispatch_agent");
         if (dispatch) {
-          const args={role:"builtin:web-research",project:"bound-project",title:"核对资料",instruction:"核对文件并留档",reportPath:"report.md",replyOnAccept:""};
+          const args={role:"builtin:web-research",project:"bound-project",title:"核对资料",instruction:"核对文件并留档",reportPath:"report.md"};
           messages.push({role:"assistant",content:[{type:"toolCall",id:"job",name:dispatch.name,arguments:args}]});
           const result=await dispatch.execute("job",args,undefined,undefined,{} as never);
           messages.push({role:"toolResult",toolCallId:"job",isError:false,content:result.content});
@@ -1591,32 +1596,23 @@ it("uses the admitted notice reference on retry and rejects a report published b
     .toMatchObject([{noticeId:csv.id}]);
 });
 
-it("delivers the agent's complete rendition through the existing notice and keeps it in the conversation after restarting", async () => {
-  const {MintBotHandoff}=await import("./mintbot-handoff");
-  const ledger=new MintBotHandoff(taskFile(),()=>{});
-  const id=randomUUID(), requestId=randomUUID();
-  const result="CSV 已读回，含 3 行。", wording="我重新打开了 CSV，里头有 3 行。";
-  let delivered=false;
+it("reports a missing model reply without repeating the successful session creation", async () => {
+  const requestId=randomUUID();
   fixture.create.mockImplementation(async ({customTools}:{customTools:ToolDefinition[]})=>{
-    const read=customTools.find(tool=>tool.name==="read_mintbot_tasks")!;
+    const create=customTools.find(tool=>tool.name==="create_project_session")!;
     const messages:unknown[]=[];
-    return {session:{messages,sessionManager:{appendCustomEntry:vi.fn()},prompt:async()=>{
-      ledger.record({id,runId:id,revision:1,kind:"research",title:"CSV",instruction:"读回",state:"running"});
-      ledger.transition({runId:id,state:"result",result},1);
-      await read.execute("lookup",{taskId:id},undefined,undefined,{} as never);
-      const args={taskId:id,presentFinal:{runId:id,version:1,text:wording}};
-      messages.push({role:"assistant",content:[{type:"toolCall",id:"deliver",name:read.name,arguments:args}]});
-      const receipt=await read.execute("deliver",args,undefined,undefined,{} as never);
-      delivered=!!receipt.terminate;
-      messages.push({role:"toolResult",toolCallId:"deliver",toolName:read.name,isError:false,content:receipt.content});
+    return {session:{messages,prompt:async()=>{
+      await create.execute("new",{title:"新开发会话"},undefined,undefined,{} as never);
+      messages.push(fauxAssistantMessage([]));
     }}};
   });
-  await call("send",{text:"CSV 查到什么了？",requestId});
-  await vi.waitFor(()=>expect(ledger.notices().map(notice=>notice.text)).toEqual([wording]));
-  expect(delivered).toBe(true);
-  await startHost();
-  expect((await call("view") as {messages:{text:string}[]}).messages.map(message=>message.text)).toEqual(["CSV 查到什么了？",wording]);
-  expect(ledger.details(id)[0].result).toBe(result);
+  await call("send",{text:"开一条开发会话。",requestId});
+  await vi.waitFor(async()=>expect(await call("view")).toMatchObject({messages:[{
+    role:"user",issue:expect.stringContaining("未生成聊天答复"),
+  }]}));
+  expect(await call("send",{text:"开一条开发会话。",requestId})).toBe("accepted");
+  const sessions=await SessionManager.list(path.join(fixture.directory,"project-a"));
+  expect(sessions.filter(item=>item.name==="新开发会话")).toHaveLength(1);
 });
 
 it("keeps pasted images in the Bot draft and supplies the original image to an image-only turn", async () => {
@@ -1667,13 +1663,15 @@ it("keeps a task-triggered ordinary-session action bound to the original project
 
   fixture.reviewSession.mockImplementation(async (options:{customTools:ToolDefinition[]},finish:ToolDefinition)=>{
     const messages:unknown[]=[];
+    const sessionManager=SessionManager.inMemory(fixture.directory);
     const createTool=options.customTools.find(tool=>tool.name==="create_project_session")!;
-    return {session:{messages,sendCustomMessage:async()=>{
+    return {session:{messages,sessionManager,sendCustomMessage:async()=>{
       await expect(createTool.execute("new",{projectId:project.id,title:"新会话"},undefined,undefined,{} as never))
         .rejects.toThrow("工作目录已变化");
-      const disposition={outcome:"partial",text:"资料已核对。需要先确认 B 的工作目录。"};
+      const disposition={outcome:"partial"};
       messages.push({role:"assistant",content:[{type:"toolCall",id:"partial",name:finish.name,arguments:disposition}]});
       await finish.execute("partial",disposition,undefined,undefined,{} as never);
+      sessionManager.appendMessage(fauxAssistantMessage("资料已核对。需要先确认 B 的工作目录。"));
     }}};
   });
   ledger.transition({runId:taskId,state:"result",result:"资料已核对。"},1);
