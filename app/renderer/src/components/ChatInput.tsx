@@ -1,15 +1,14 @@
 import { ChatAttachmentChip } from "./ChatAttachmentChip";
 import { ChatInputCard, ChatSendButton, ChatTextarea } from "./ChatInputCard";
 import { VoiceInputButton } from "./VoiceInputButton";
+import { ChatModelPicker } from "./ChatModelPicker";
 import { uiText, useUiLocale } from "../lib/i18n";
 import { memo, useRef, useState, useCallback, useMemo, useEffect, useId } from "react";
 import { createPortal } from "react-dom";
 import { useSettingsStore } from "../stores/settings-store";
-import { thinkingLevelOptions } from "../lib/thinking-options";
 import { useStatusStore } from "../stores/status-store";
 import { useDelegationStore } from "../stores/delegation-store";
 import { useThemeStore } from "../stores/theme-store";
-import { Select } from "./Select";
 import { Tooltip } from "./ui/Tooltip";
 import { PlanUsageButton } from "./PlanUsageButton";
 import { TodoButton } from "./TodoButton";
@@ -20,8 +19,6 @@ import { ShellBar } from "./ShellBar";
 import { OrbitGlow } from "./OrbitGlow";
 import { SlideGlow } from "./SlideGlow";
 import { BreatheGlow } from "./BreatheGlow";
-import { ThinkingIcon } from "./ThinkingIcon";
-import { ModelGlyph } from "./ModelGlyph";
 import { formatTokenWindow } from "../lib/token-format";
 import { useAssets } from "./chat-assets/asset-context";
 import { AssetIcon } from "./chat-assets/AssetIcon";
@@ -47,13 +44,10 @@ interface ChatInputProps {
   permissionMode: PermissionMode;
   onPermissionModeChange: (v: PermissionMode) => void;
   chatModel: string;
-  onModelChange: (m: string) => void;
+  onModelChange: (model: string, thinkingLevel?: string) => Promise<void> | void;
   thinkingLevel: string;
-  /** 被模型能力裁剪后实际生效的等级（与所选不同时非空，用于向用户说明） */
-  thinkingCapped?: string | null;
-  /** 当前模型支持的思考等级（只展示这些档位；为空表示未知，展示全部） */
+  /** 当前模型支持的思考等级，其他模型在悬停时按需读取。 */
   thinkingLevels?: string[] | null;
-  onThinkingLevelChange: (v: string) => void;
 }
 
 /** 权限三档（主进程 PermissionMode 在渲染层的副本；三档定义见 permission/execution-context.ts） */
@@ -265,7 +259,7 @@ export const ChatInput = memo(function ChatInput({
   projectPath, active = true, busy, attaches, setAttaches, onSend, onStop, onPaste,
   imgInputRef, docInputRef, onImgChange, onDocChange, onPreviewImage,
   permissionMode, onPermissionModeChange, chatModel, onModelChange,
-  thinkingLevel, thinkingCapped: _thinkingCapped, thinkingLevels, onThinkingLevelChange,
+  thinkingLevel, thinkingLevels,
   sessionId, onStatsClick,
 }: ChatInputProps & { sessionId: string; onStatsClick: () => void }): JSX.Element {
   useUiLocale();
@@ -478,68 +472,43 @@ export const ChatInput = memo(function ChatInput({
               onChoose={kind => (kind === "image" ? imgInputRef : docInputRef).current?.click()} />
           )}
         </div>
-        <VoiceInputButton active={active && !inputDisabled} owner={sessionId} onText={appendDictation} />
         {/* 用户待办：想法与计划清单（.easymint/todos.json）——与 Mint 执行追踪(session-todos)是两套 */}
         <TodoButton projectPath={projectPath} active={active} />
+        <div className="shrink-0 ps-1.5"><PermissionModePicker value={permissionMode} onChange={onPermissionModeChange} /></div>
         {/* 后台指示器胶囊:agent/shell 按出现顺序排列,谁先出现谁靠左;按会话过滤(委派是主会话发起的) */}
-        {/* ml-[7px]:补偿左侧 TodoButton 角标 badge 的向右溢出(5px+ring 2px)——胶囊与角标视觉间距对齐其他按钮的 8px */}
-        {/* gap-3:胶囊之间(agent/shell 并排)间距 12px,对称生效与排列顺序无关 */}
-        <div className="flex items-center gap-3 shrink-0 ml-[7px]">
+        {indicatorOrder.length > 0 && <div className="flex items-center gap-3 shrink-0">
           {indicatorOrder.map((k) => (k === "agent" ? <AgentBar key="agent" sessionId={sessionId} /> : <ShellBar key="shell" sessionId={sessionId} />))}
-        </div>
+        </div>}
         <span className="inp-gap" />
         <div className="composer-settings">
           <PlanUsageButton />
-          <PermissionModePicker value={permissionMode} onChange={onPermissionModeChange} />
-          {/* 模型标签:神经网络节点图标(三点互联,带三点聚拢动效)——组件见 ModelGlyph;hover 悬浮名称(与缓存命中率一致向上) */}
-          <div className="composer-choice composer-model">
-            <Tooltip tip={uiText("settings.providers")} className="shrink-0">
-              <ModelGlyph label={uiText("settings.providers")} className="inp-lbl block" style={{ marginRight: -1, marginLeft: 2 }} />
+          <div className="composer-model-controls flex min-w-0 items-center gap-2">
+            <Tooltip tip={ctxTip(ctxPct, ctxWindow)} className="shrink-0">
+              <button type="button" className="ctx-ring cursor-pointer" aria-label={ctxTip(ctxPct, ctxWindow)} onClick={onStatsClick}>
+                <svg width="20" height="20" viewBox="0 0 20 20" aria-hidden="true">
+                  <circle className="ctx-ring-track" cx="10" cy="10" r="8"/>
+                  <circle className="ctx-ring-fill" cx="10" cy="10" r="8"
+                    strokeDasharray="50.27" strokeDashoffset={ctxPct === null ? 50.27 : 50.27 * (1 - ctxPct / 100)}/>
+                </svg>
+              </button>
             </Tooltip>
-            <Select
-              value={chatModel}
-              onChange={onModelChange}
-              options={availableModels.length > 0 ? availableModels.map((m) => ({ value: m, label: modelLabels[m] ?? m })) : [{ value: "", label: uiText("ui.ChatInput.noModelsAvailable") }]}
-              align="center"
-              borderless
-            />
+            <ChatModelPicker active={active} model={chatModel} models={availableModels} labels={modelLabels}
+              thinkingLevel={thinkingLevel} thinkingLevels={thinkingLevels} onSelect={onModelChange} />
           </div>
-          <div className="composer-choice">
-            {/* 思考等级标签:大脑图标(Lucide brain)——替换原「思考」文字;hover 悬浮名称(与缓存命中率一致向上) */}
-            <Tooltip tip={uiText("ui.ChatInput.thinkingLevel")} className="shrink-0">
-              <ThinkingIcon className="inp-lbl block" style={{ marginRight: -1, marginLeft: 2 }} role="img" aria-label={uiText("ui.ChatInput.thinkingLevel")}>
-                <title>{uiText("ui.ChatInput.thinkingLevel")}</title>
-              </ThinkingIcon>
-            </Tooltip>
-            <Select
-              value={thinkingLevel}
-              onChange={onThinkingLevelChange}
-              options={thinkingLevelOptions(thinkingLevels)}
-              align="center"
-              borderless
-            />
+          <div className="composer-send-controls flex shrink-0 items-center gap-2">
+            <VoiceInputButton active={active && !inputDisabled} owner={sessionId} onText={appendDictation} />
+            {inputDisabled ? (
+              <ChatSendButton disabled />
+            ) : busy && !input.trim() && attaches.length === 0 ? (
+              // 忙碌且无输入 → 打断按钮；有输入 → 发送按钮（插话打断）
+              <button onClick={onStop} className="stop-btn"><svg className="w-4 h-4" viewBox="0 0 16 16" fill="currentColor"><rect x="3" y="3" width="10" height="10" rx="1"/></svg></button>
+            ) : (
+              <ChatSendButton
+                disabled={!input.trim() && attaches.length === 0}
+                onClick={() => { onSend(input); setInput(""); textareaRef.current?.focus(); }}
+              />
+            )}
           </div>
-          {/* 上下文使用率环:点击打开统计;百分比 hover 悬浮显示(圈内不常驻数字,悬浮向上与缓存命中率一致) */}
-          <Tooltip tip={ctxTip(ctxPct, ctxWindow)} className="shrink-0">
-            <div className="ctx-ring" onClick={onStatsClick} style={{ cursor: "pointer" }}>
-              <svg width="20" height="20" viewBox="0 0 20 20">
-                <circle className="ctx-ring-track" cx="10" cy="10" r="8"/>
-                <circle className="ctx-ring-fill" cx="10" cy="10" r="8"
-                  strokeDasharray="50.27" strokeDashoffset={ctxPct === null ? 50.27 : 50.27 * (1 - ctxPct / 100)}/>
-              </svg>
-            </div>
-          </Tooltip>
-          {inputDisabled ? (
-            <ChatSendButton disabled />
-          ) : busy && !input.trim() && attaches.length === 0 ? (
-            // 忙碌且无输入 → 打断按钮；有输入 → 发送按钮（插话打断）
-            <button onClick={onStop} className="stop-btn"><svg className="w-4 h-4" viewBox="0 0 16 16" fill="currentColor"><rect x="3" y="3" width="10" height="10" rx="1"/></svg></button>
-          ) : (
-            <ChatSendButton
-              disabled={!input.trim() && attaches.length === 0}
-              onClick={() => { onSend(input); setInput(""); textareaRef.current?.focus(); }}
-            />
-          )}
         </div>
       </div>
     </ChatInputCard>

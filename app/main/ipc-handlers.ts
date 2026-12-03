@@ -4,6 +4,7 @@ import { FORM_ASSIST_KINDS } from "../shared/form-assist";
 import { FormAssistService } from "./services/form-assist-service";
 import { saveCreationProjectAssets } from "./services/project-design";
 import { parseNativeAiSettings } from "../shared/native-ai";
+import { THINKING_ORDER } from "../shared/thinking-levels";
 import { saveUiLanguage, getUiLanguageState, t } from "./services/ui-language";
 import { isUiLanguage } from "../shared/i18n/locale";
 import { BrowserWindow, ipcMain, dialog, app, shell, clipboard } from "electron";
@@ -407,8 +408,8 @@ export function registerIpcHandlers({ mainWindow, projectService, fileService, a
     if (!model) return null;
     return { name: model.name, contextWindow: model.contextWindow, maxTokens: model.maxTokens };
   });
-  ipcMain.handle("agent:setModel", (_e, { sessionId, model }) => {
-    return agentService.setModel(sessionId, model);
+  ipcMain.handle("agent:setModel", (_e, { sessionId, model, thinkingLevel }) => {
+    return agentService.setModel(sessionId, model, z.enum(THINKING_ORDER).optional().parse(thinkingLevel));
   });
   ipcMain.handle("agent:sendMessage", async (event, { projectPath, message, sessionId, permissionMode, model, isDesigner, images, thinkingLevel, systemPayload, tabId, collaborationModeIds, memoryMode }) => {
     bindPiExtensionWindow(projectPath, event.sender.id);

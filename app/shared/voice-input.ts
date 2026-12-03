@@ -7,6 +7,8 @@ export type VoiceInputResult = { ok: true; text: string } | { ok: false; reason:
 
 export interface VoiceInputApi {
   configured(): Promise<boolean>;
+  canReuseDeepSeekKey(): Promise<boolean>;
+  useDeepSeekKey(): Promise<boolean>;
   saveKey(key: string): Promise<boolean>;
   onConfigured(listener: (configured: boolean) => void): () => void;
   transcribe(requestId: string, audio: ArrayBuffer): Promise<VoiceInputResult>;

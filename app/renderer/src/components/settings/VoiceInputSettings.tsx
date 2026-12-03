@@ -28,13 +28,25 @@ export function VoiceInputSettingsDialog({ configured, onClose }: { configured: 
   const [key, setKey] = useState("");
   const [saving, setSaving] = useState(false);
   const [failed, setFailed] = useState(false);
+  const [reuseAvailable, setReuseAvailable] = useState(false);
+  useEffect(() => {
+    let current = true;
+    void window.electronAPI?.voiceInput?.canReuseDeepSeekKey?.().then((available) => {
+      if (current) setReuseAvailable(available);
+    }).catch(() => {});
+    return () => { current = false; };
+  }, []);
   const close = () => { if (!saving) onClose(); };
-  async function save(value: string) {
+  async function save(value?: string) {
     const api = window.electronAPI?.voiceInput;
     if (saving || !api) return;
     setFailed(false);
     setSaving(true);
-    try { await api.saveKey(value); onClose(); }
+    try {
+      if (value !== undefined) await api.saveKey(value);
+      else if (!await api.useDeepSeekKey()) { setReuseAvailable(false); setFailed(true); return; }
+      onClose();
+    }
     catch { setFailed(true); }
     finally { setSaving(false); }
   }
@@ -51,6 +63,10 @@ export function VoiceInputSettingsDialog({ configured, onClose }: { configured: 
           <DialogCloseButton disabled={saving} onClick={close} />
         </div>
         <div className="settings-body px-5 py-4 space-y-2">
+          {reuseAvailable && <div className="mb-3 flex items-center justify-between gap-3 rounded-[var(--radius-lg)] bg-surface-alt px-3 py-2">
+            <span className="text-xs text-text-secondary">{uiText("voiceInput.reuseDeepSeekPrompt")}</span>
+            <button type="button" className="settings-action shrink-0" disabled={saving} onClick={() => void save()}>{uiText("voiceInput.reuseDeepSeekConfirm")}</button>
+          </div>}
           <label htmlFor={id} className="block text-xs font-medium text-text-secondary">DeepSeek API Key</label>
           <input id={id} type="password" autoComplete="off" spellCheck={false} autoFocus maxLength={512} disabled={saving}
             value={key} onChange={(event) => setKey(event.target.value)} className="em-input w-full h-8 px-2.5 text-sm"

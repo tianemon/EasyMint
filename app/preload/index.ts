@@ -231,6 +231,8 @@ const desktopApi = {
   },
   voiceInput: {
     configured: () => ipcRenderer.invoke("settings:voice-input-configured"),
+    canReuseDeepSeekKey: () => ipcRenderer.invoke("settings:voice-input-can-reuse-deepseek-key"),
+    useDeepSeekKey: () => ipcRenderer.invoke("settings:voice-input-use-deepseek-key"),
     saveKey: (key: string) => ipcRenderer.invoke("settings:voice-input-save-key", key),
     onConfigured: (callback: (configured: boolean) => void) => {
       const handler = (_event: Electron.IpcRendererEvent, configured: boolean) => callback(configured);
@@ -497,7 +499,7 @@ const desktopApi = {
     contextImageStats: (sessionId: string, projectPath?: string) => ipcRenderer.invoke("agent:contextImageStats", { sessionId, projectPath }) as Promise<{ ok: boolean; error?: string; candidates?: Array<{ entryId: string; imageCount: number; encodedBytes: number; preview: string; timestamp: number }>; encodedBytes?: number; maxRequestBytes?: number }>,
     removeContextImages: (sessionId: string, selectedEntryIds: string[], projectPath?: string) => ipcRenderer.invoke("agent:removeContextImages", { sessionId, selectedEntryIds, projectPath }) as Promise<{ ok: boolean; error?: string; reloadRequired?: boolean; removedBytes?: number; removedImages?: number }>,
     prepareImageRetry: (sessionId: string, failedEntryId: string, selectedEntryIds: string[], omitCurrentImages: boolean, projectPath?: string) => ipcRenderer.invoke("agent:prepareImageRetry", { sessionId, failedEntryId, selectedEntryIds, omitCurrentImages, projectPath }) as Promise<{ ok: boolean; error?: string; reloadRequired?: boolean; removedBytes?: number; removedImages?: number }>,
-    setModel: (sessionId: string, model: string) => ipcRenderer.invoke("agent:setModel", { sessionId, model }) as Promise<void>,
+    setModel: (sessionId: string, model: string, thinkingLevel?: string) => ipcRenderer.invoke("agent:setModel", { sessionId, model, thinkingLevel }) as Promise<void>,
     chatStatus: (sessionId: string) => ipcRenderer.invoke("agent:chatStatus", { sessionId }),
     /** 忙碌态兜底：busy=主进程登记的占用态（唯一判据），sdkIdle 仅供日志排查 */
     busyState: (sessionId: string) => ipcRenderer.invoke("agent:busyState", { sessionId }) as Promise<import("../shared/agent-status").AgentBusyState>,

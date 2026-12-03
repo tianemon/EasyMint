@@ -17,8 +17,8 @@ function props(level: string): ComponentProps<typeof ChatInput> {
     attaches: [], setAttaches: vi.fn(), onSend: vi.fn(), onStop: vi.fn(), onPaste: vi.fn(),
     imgInputRef: createRef<HTMLInputElement>(), docInputRef: createRef<HTMLInputElement>(),
     onImgChange: vi.fn(), onDocChange: vi.fn(), permissionMode: "standard",
-    onPermissionModeChange: vi.fn(), chatModel: "", onModelChange: vi.fn(),
-    thinkingLevel: level, onThinkingLevelChange: vi.fn(), onStatsClick: vi.fn(),
+    onPermissionModeChange: vi.fn(), chatModel: "deepseek-flash", onModelChange: vi.fn(),
+    thinkingLevel: level, onStatsClick: vi.fn(),
   };
 }
 
@@ -44,7 +44,7 @@ describe("thinking level labels in the real chat input", () => {
         const html = renderToStaticMarkup(createElement(ChatInput, input));
         expect(html.includes(`>${language === "en" ? en : zh}</span>`), `${language}: ${value}`).toBe(true);
         expect(input.thinkingLevel).toBe(value);
-        expect(input.onThinkingLevelChange).not.toHaveBeenCalled();
+        expect(input.onModelChange).not.toHaveBeenCalled();
       }
     }
   });

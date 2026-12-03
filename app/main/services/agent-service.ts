@@ -2400,16 +2400,17 @@ export class AgentService {
   }
 
   /** 会话热切模型并广播前端（手动切换与 skill model 字段共用收口——前端 chatModel 显示与 session-cache 持久化都依赖此广播） */
-  private async applySessionModel(chat: ActiveChat, model: Model<any>, modelName: string): Promise<void> {
+  private async applySessionModel(chat: ActiveChat, model: Model<any>, modelName: string, thinkingLevel?: string): Promise<void> {
     await chat.session!.setModel(model as any);
     this.memory.frontActivity();
     chat.currentModel = modelName;
     chat.provider = model.provider;
-    writeCache(chat.sessionId, { model: modelName });
+    writeCache(chat.sessionId, { model: modelName, ...(thinkingLevel ? { thinkingLevel } : {}) });
     broadcast("agent:model-changed", { sessionId: chat.sessionId, model: modelName, provider: model.provider });
     // SDK 切模型时已按全局默认推导过等级(可能把 max 压成 off)。
     // 用本会话用户选过的等级恢复,并回传实际生效值
-    if (chat.thinkingLevel) this.applyThinkingLevel(chat, chat.thinkingLevel);
+    const requested = thinkingLevel ?? chat.thinkingLevel;
+    if (requested) this.applyThinkingLevel(chat, requested);
     else this.broadcastThinkingLevel(chat);
     // 立即重报使用率:窗口/输出是模型定义的一部分,改了模型参数后若不重报,
     // 聊天页的圆环会一直停在旧窗口算出的百分比上(要等下一条消息才刷新)。
@@ -2618,18 +2619,18 @@ export class AgentService {
    * 切换会话模型——**只影响该会话**，不动全局默认模型（用户 2026-10-29 定）。
    * 供应商恒为全局 current；模型在当前供应商下不存在时抛错，由渲染层提示并回滚显示，不再静默失败。
    */
-  async setModel(sessionId: string, modelName: string): Promise<void> {
+  async setModel(sessionId: string, modelName: string, thinkingLevel?: string): Promise<void> {
     const current = this.store.getSettings().apiProviders?.current ?? undefined;
     const model = await this.resolveModelByName(modelName, current);
     if (!model) throw new Error(`模型不可用：${modelName}，请检查供应商配置`);
     const chat = this.findActiveChat(sessionId);
     // 会话未激活（应用重启后还没建立 session）：写进缓存，下一次发送/恢复时按它解析
     if (!chat?.session) {
-      writeCache(sessionId, { model: modelName });
+      writeCache(sessionId, { model: modelName, ...(thinkingLevel ? { thinkingLevel } : {}) });
       this.memory.frontActivity();
       return;
     }
-    await this.applySessionModel(chat, model, modelName);
+    await this.applySessionModel(chat, model, modelName, thinkingLevel);
   }
 
   /** skill frontmatter `model` 字段触发的会话级切换；模型不存在降级忽略（不重建运行时，返回 false 由调用方说明） */

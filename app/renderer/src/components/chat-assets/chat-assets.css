@@ -631,7 +631,6 @@
   padding-inline: var(--s4);
 }
 
-.composer-choice,
 .composer-settings {
   display: contents;
 }
@@ -643,27 +642,17 @@
   & .input-bar > .inp-gap {
     display: none;
   }
-  & .composer-settings,
-  & .composer-choice {
+  & .composer-settings {
     display: flex;
     align-items: center;
     gap: var(--s1);
     min-width: 0;
-  }
-  & .composer-settings {
     flex-wrap: wrap;
     justify-content: flex-end;
     max-width: 100%;
     margin-inline-start: auto;
   }
-  & .composer-model {
+  & .inp-sel.composer-model-trigger {
     max-width: 12em;
-  }
-  & .composer-model > .inline-block,
-  & .composer-model .inp-sel > span {
-    min-width: 0;
-  }
-  & .composer-model .inp-sel {
-    max-width: 100%;
   }
 }

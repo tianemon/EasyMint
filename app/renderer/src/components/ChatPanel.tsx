@@ -322,9 +322,7 @@ export function ChatPanel({ projectPath, active = true, deferSandboxPrewarm = fa
   // 当前等级(订阅回调在 [] 依赖的 effect 里,闭包拿不到最新值,用 ref 读)
   const thinkingLevelRef = useRef(thinkingLevel);
   useEffect(() => { thinkingLevelRef.current = thinkingLevel; }, [thinkingLevel]);
-  // 被裁剪后实际生效的等级(与所选不同时才显示提示)
-  const [cappedThinkingLevel, setCappedThinkingLevel] = useState<string | null>(null);
-  // 当前模型支持的思考等级(聊天页下拉只展示这些档位;未收到广播前显示全部)
+  // 当前模型支持的思考等级。
   const [thinkingLevels, setThinkingLevels] = useState<string[] | null>(null);
   // 支持档位的 ref 镜像(applyLevel 在 effect 里用,闭包拿不到最新值)
   const thinkingLevelsRef = useRef<string[] | null>(null);
@@ -438,24 +436,7 @@ export function ChatPanel({ projectPath, active = true, deferSandboxPrewarm = fa
     if (!existingSid && storeModel) setChatModel(storeModel);
   }, [storeModel, existingSid]);
 
-  /**
-   * 切换本会话模型：**不动全局默认模型**（用户 2026-10-29 定：只有切供应商才影响全部会话）。
-   * 主进程解析失败时回滚显示并说明原因——此前 `.catch(() => {})` 吞掉异常，
-   * 界面显示新模型、实际请求还走旧模型（Codex 额度耗尽才被发现的那个问题）。
-   */
-  const handleModelChange = useCallback(async (m: string) => {
-    const previous = chatModelRef.current;
-    setChatModel(m);
-    const sid = sidRef.current;
-    if (!sid) { sessionModelOwnedRef.current = true; return; }
-    try {
-      await window.electronAPI.agent.setModel(sid, m);
-      sessionModelOwnedRef.current = true;
-    } catch (e) {
-      setChatModel(previous);
-      toast(uiText("ui.ChatPanel.modelSwitchFailed", { v0: m, v1: e instanceof Error ? e.message : String(e) }));
-    }
-  }, []);
+  const modelChangePendingRef = useRef<Promise<void> | null>(null);
 
   /** 标准/只读 → 完全访问时说明风险并确认；切回或切到只读直接生效。模式会持久化为全局默认。 */
   const handlePermissionModeChange = useCallback(async (mode: PermissionMode) => {
@@ -522,17 +503,14 @@ export function ChatPanel({ projectPath, active = true, deferSandboxPrewarm = fa
   const [showStats, setShowStats] = useState(false);
   // 压缩确认弹层：auto=阈值自动触发 / manual=统计弹窗按钮
   const [compactDialog, setCompactDialog] = useState<{ source: "auto" | "manual"; threshold?: number } | null>(null);
-  /** 按当前模型支持档位自适应后落到界面（避免选中值不在选项里 → 显示英文原名） */
-  /** 按模型支持档位自适应后落到界面（避免选中值不在选项里 → 显示英文原名）。
-   *  list 可显式传入本次查询到的档位——不传时用 thinkingLevelsRef（它滞后一帧：
-   *  查询刚回来时 ref 还是旧值，必须显式传，否则页面加载时自适应不生效）。 */
+  /** Use the newly queried levels when the previous model's support is still rendered. */
   const applyLevel = useCallback((level: string, list?: string[] | null) => {
     const adapted = resolveThinkingLevel(level, list !== undefined ? list : thinkingLevelsRef.current);
-    setCappedThinkingLevel(adapted === level ? null : adapted);
+    thinkingLevelRef.current = adapted;
     setThinkingLevel(adapted);
   }, []);
 
-  const handleThinkingLevelChange = useCallback((level: string) => {
+  const handleThinkingLevelChange = useCallback((level: string, levels?: string[], savedWithModel = false) => {
     sessionThinkingOwnedRef.current = true;
     userChangedThinkingRef.current = true;
     manualThinkingSidRef.current = sidRef.current;
@@ -540,14 +518,39 @@ export function ChatPanel({ projectPath, active = true, deferSandboxPrewarm = fa
     // 持久化到会话缓存——改即写（真实会话）；新会话的真实 id 还没创建（当前是 __new_ 临时 id，
     // 写进去不会迁移到真实会话），先暂存，等 chat-session 回来补写到真实会话
     if (sidRef.current && !sidRef.current.startsWith("__new_")) {
-      window.electronAPI.sessionCache.write(sidRef.current, { thinkingLevel: level }).catch(() => {});
+      if (!savedWithModel) window.electronAPI.sessionCache.write(sidRef.current, { thinkingLevel: level }).catch(() => {});
     } else {
       pendingThinkingLevelRef.current = level;
     }
-    applyLevel(level);
+    applyLevel(level, levels);
     // 等级随发送应用(sendMessage 带 thinkingLevel,主进程 resume 分支应用)——不再立即 IPC,
     // 避免"切等级 IPC 与发送 IPC 并发"的 SDK 竞态窗口
   }, [applyLevel]);
+
+  const handleModelChange = useCallback(async (model: string, level?: string) => {
+    if (modelChangePendingRef.current) return;
+    if (model === (chatModelRef.current || storeModel)) {
+      if (level) handleThinkingLevelChange(level);
+      return;
+    }
+    const sid = sidRef.current;
+    const existing = !!sid && !sid.startsWith("__new_");
+    const operation = (async () => {
+      try {
+        if (existing) await window.electronAPI.agent.setModel(sid, model, level);
+        if (sidRef.current !== sid) return;
+        sessionModelOwnedRef.current = true;
+        chatModelRef.current = model;
+        setChatModel(model);
+        if (level) handleThinkingLevelChange(level, [level], existing);
+      } catch (error) {
+        if (sidRef.current === sid) toast(uiText("ui.ChatPanel.modelSwitchFailed", { v0: model, v1: error instanceof Error ? error.message : String(error) }));
+      }
+    })();
+    modelChangePendingRef.current = operation;
+    try { await operation; }
+    finally { modelChangePendingRef.current = null; }
+  }, [handleThinkingLevelChange, storeModel]);
 
   // 加固(启动竞态):store 异步加载完成前,新会话可能拿到默认 medium。
   // 全局值变化且用户未在本会话选过时,同步本地值(并按模型能力自适应);选过则不再跟随。
@@ -1911,9 +1914,7 @@ export function ChatPanel({ projectPath, active = true, deferSandboxPrewarm = fa
       if (!sidRef.current && existingSid && lvlSid !== existingSid) return;
       if (!level) return;
       if (available && available.length > 0) setThinkingLevels(available);
-      // 与用户所选不同 = 被模型能力裁剪(或按模型设置覆盖),记录实际值供界面说明
-      const desired = desiredThinkingRef.current ?? thinkingLevelRef.current;
-      setCappedThinkingLevel(level === desired ? null : level);
+      thinkingLevelRef.current = level;
       setThinkingLevel((prev) => (prev === level ? prev : level));
     });
     const unsubPermission = window.electronAPI.agent.onPermissionModeChanged(({ sessionId: permissionSid, mode }) => {
@@ -2212,6 +2213,7 @@ export function ChatPanel({ projectPath, active = true, deferSandboxPrewarm = fa
     const previousPending = pendingSendRef.current;
     if (previousPending?.awaitingChatId) await previousPending.ready;
     while (permissionChangePendingRef.current) await permissionChangePendingRef.current;
+    if (modelChangePendingRef.current) await modelChangePendingRef.current;
     if (sidRef.current !== initialSid && sidRef.current !== previousPending?.resolvedSessionId) return;
     const sendSessionId = resolveSendSessionId(existingSid, previousPending?.resolvedSessionId, sidRef.current);
     // 错误卡片重试(sourceMsgId):原文与附件以失败消息气泡为准——此时输入框可能已清空/改写,
@@ -2380,8 +2382,8 @@ export function ChatPanel({ projectPath, active = true, deferSandboxPrewarm = fa
         existingSession: !!sendSessionId,
         modelOwned: sessionModelOwnedRef.current,
         thinkingOwned: sessionThinkingOwnedRef.current,
-        model: chatModel || undefined,
-        thinkingLevel: thinkingLevel ?? "medium",
+        model: chatModelRef.current || undefined,
+        thinkingLevel: thinkingLevelRef.current,
       });
       const mode = window.electronAPI.platform === "win32" ? permissionModeRef.current : permissionMode;
       const result = await window.electronAPI.agent.sendMessage(effectivePath, agentText, { sessionId: sendSessionId, permissionMode: mode ?? "standard", collaborationModeIds, memoryMode: memoryModeRef.current, images: images.length > 0 ? images : undefined, thinkingLevel: overrides.thinkingLevel, model: overrides.model, tabId });
@@ -2418,7 +2420,7 @@ export function ChatPanel({ projectPath, active = true, deferSandboxPrewarm = fa
       // 不说这一句的话用户只看到「发送失败」，不知道上下文已经被截断了
       if (sentMsgId != null) showFlowError("send", errText, { sourceMsgId: sentMsgId, anchorMsgId: sentMsgId, tone: "warn", ...(opts?.afterRewind ? { hint: uiText("ui.ChatPanel.thisMessageHasLeftTheContextSelect"), afterRewind: true } : {}) });
     }
-  }, [active, assets?.session, assets?.selection, busy, attaches, projectPath, permissionMode, thinkingLevel, chatModel, collaboration.getIds, collaboration.cancelCreation, tabId, applyStopRewind]);
+  }, [active, assets?.session, assets?.selection, busy, attaches, projectPath, permissionMode, collaboration.getIds, collaboration.cancelCreation, tabId, applyStopRewind]);
 
   // ── 消息流错误卡片操作(3.5) ──────────────────────────
   const handleDismissError = useCallback((card: FlowErrorCard) => {
@@ -2858,9 +2860,7 @@ export function ChatPanel({ projectPath, active = true, deferSandboxPrewarm = fa
         chatModel={chatModel || storeModel}
         onModelChange={handleModelChange}
         thinkingLevel={thinkingLevel}
-        thinkingCapped={cappedThinkingLevel}
         thinkingLevels={thinkingLevels}
-        onThinkingLevelChange={handleThinkingLevelChange}
         sessionId={sidRef.current}
         onStatsClick={() => setShowStats(true)}
       />

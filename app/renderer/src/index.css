@@ -1098,6 +1098,29 @@ html[data-platform="win32"] .tabbar-v3 { padding-right: 120px; }
   padding: 1px var(--s1); border-radius: var(--radius-sm);
   background: var(--color-surface-hover); font: inherit;
 }
+.inp-sel.composer-model-trigger {
+  display: flex; align-items: center; gap: var(--s2); min-width: 0;
+  max-width: 240px; background: transparent; color: var(--color-text-primary); white-space: nowrap;
+}
+.inp-sel.composer-model-trigger[aria-expanded="true"] { background: var(--color-surface-hover); }
+.composer-model-trigger:disabled { opacity: 0.55; }
+.composer-model-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.composer-thinking-level { flex-shrink: 0; color: var(--color-text-secondary); }
+.composer-model-popup {
+  display: grid; grid-template-columns: minmax(0, 1fr) minmax(100px, 32%);
+  width: min(328px, calc(100vw - 16px)); padding: var(--s1); gap: var(--s1);
+  font-size: var(--text-xs);
+}
+.composer-model-models, .composer-model-levels { min-width: 0; max-height: min(280px, 60vh); overflow-y: auto; }
+.composer-model-levels { padding: var(--s1); border-radius: var(--radius-lg); background: var(--color-surface-hover); }
+.composer-model-levels-title, .composer-model-levels-status { color: var(--color-text-secondary); padding: var(--s1) var(--s2); }
+.composer-model-popup .composer-option {
+  display: block; width: 100%; padding: var(--s1) var(--s2); border-radius: var(--radius-lg);
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  color: var(--color-text-primary); text-align: start;
+}
+.composer-model-popup .composer-option:is(:hover, [data-preview="true"]) { background: var(--color-sidebar-hover); }
+.composer-model-popup .composer-option[aria-selected="true"] { color: var(--color-accent); background: var(--color-accent-bg); }
 .composer-popover {
   position: fixed;
   max-width: calc(100vw - 16px);
