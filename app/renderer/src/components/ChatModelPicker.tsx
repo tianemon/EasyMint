@@ -1,7 +1,12 @@
 import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState, type KeyboardEvent } from "react";
+import { createPortal } from "react-dom";
 import { uiText, useUiLocale } from "../lib/i18n";
+import { registerOverlay } from "../lib/overlay-stack";
 import { thinkingLevelLabel, thinkingLevelOptions } from "../lib/thinking-options";
 import { ComposerPopover } from "./ui/ComposerPopover";
+
+const levelsWidth = 116;
+const levelsGap = 5;
 
 export function ChatModelPicker({ active, model, models, labels, thinkingLevel, thinkingLevels, onSelect }: {
   active: boolean;
@@ -16,20 +21,27 @@ export function ChatModelPicker({ active, model, models, labels, thinkingLevel, 
   const id = useId();
   const trigger = useRef<HTMLButtonElement>(null);
   const panel = useRef<HTMLDivElement>(null);
+  const levelPanel = useRef<HTMLDivElement>(null);
   const modelList = useRef<HTMLDivElement>(null);
   const levelList = useRef<HTMLDivElement>(null);
+  const hideTimer = useRef<number | undefined>(undefined);
+  const initialFocus = useRef(false);
+  const focusLevels = useRef(false);
   const [open, setOpen] = useState(false);
   const [applying, setApplying] = useState(false);
-  const [preview, setPreview] = useState("");
+  const [preview, setPreview] = useState<{ model: string; row: HTMLButtonElement }>();
   const [support, setSupport] = useState<{ model: string; levels: string[] | null }>();
   const fallback = models.includes(model) ? model : models[0];
-  const previewModel = models.includes(preview) ? preview : fallback;
+  const previewModel = preview && models.includes(preview.model) ? preview.model : undefined;
   const knownLevels = previewModel === model ? thinkingLevels : null;
   const levels = knownLevels?.length ? knownLevels : support?.model === previewModel ? support?.levels : undefined;
   const label = labels[model] || model || uiText("ui.ChatInput.noModelsAvailable");
   const levelLabel = thinkingLevelLabel(thinkingLevel);
 
   const close = useCallback((restoreFocus: boolean) => {
+    window.clearTimeout(hideTimer.current);
+    focusLevels.current = false;
+    setPreview(undefined);
     setOpen(false);
     if (restoreFocus) trigger.current?.focus({ preventScroll: true });
   }, []);
@@ -37,16 +49,18 @@ export function ChatModelPicker({ active, model, models, labels, thinkingLevel, 
   function toggle() {
     if (open) { close(true); return; }
     if (!fallback) return;
-    setPreview(fallback);
     setSupport(undefined);
     setOpen(true);
   }
 
-  useEffect(() => { if (!active || !fallback) setOpen(false); }, [active, fallback]);
+  useEffect(() => { if (!active || !fallback) close(false); }, [active, close, fallback]);
+  useEffect(() => () => window.clearTimeout(hideTimer.current), []);
   useLayoutEffect(() => {
     if (!open) return;
     const initial = modelList.current?.querySelector<HTMLButtonElement>('[aria-selected="true"]') ?? modelList.current?.querySelector("button");
+    initialFocus.current = true;
     initial?.focus();
+    initialFocus.current = false;
   }, [open]);
   useEffect(() => {
     if (!open || !previewModel || knownLevels?.length) return;
@@ -56,6 +70,50 @@ export function ChatModelPicker({ active, model, models, labels, thinkingLevel, 
     }).catch(() => { if (current) setSupport({ model: previewModel, levels: null }); });
     return () => { current = false; };
   }, [open, previewModel, knownLevels]);
+
+  useLayoutEffect(() => {
+    const button = trigger.current, main = panel.current, flyout = levelPanel.current, row = preview?.row;
+    if (!open || !previewModel || !button || !main || !flyout || !row) return;
+    const place = () => {
+      const inset = 8;
+      const box = main.getBoundingClientRect();
+      const aboveInput = box.bottom <= button.getBoundingClientRect().top;
+      const bottom = aboveInput ? box.bottom : window.innerHeight - inset;
+      const top = Math.min(row.getBoundingClientRect().top, bottom - flyout.offsetHeight);
+      flyout.style.left = `${box.right + levelsGap}px`;
+      flyout.style.top = `${Math.max(inset, top)}px`;
+    };
+    place();
+    const observer = typeof ResizeObserver === "undefined" ? undefined : new ResizeObserver(place);
+    observer?.observe(main);
+    observer?.observe(flyout);
+    const unregister = registerOverlay(flyout);
+    window.addEventListener("resize", place);
+    window.addEventListener("scroll", place, true);
+    return () => {
+      observer?.disconnect();
+      unregister();
+      window.removeEventListener("resize", place);
+      window.removeEventListener("scroll", place, true);
+    };
+  }, [open, preview, previewModel]);
+  useLayoutEffect(() => {
+    if (!focusLevels.current || !levels?.length) return;
+    focusLevels.current = false;
+    levelList.current?.querySelector<HTMLButtonElement>('[aria-selected="true"]')?.focus();
+    if (!levelList.current?.contains(document.activeElement)) levelList.current?.querySelector("button")?.focus();
+  }, [levels, previewModel]);
+
+  function keepPreview() { window.clearTimeout(hideTimer.current); }
+  function hidePreview() {
+    keepPreview();
+    // Keep the submenu reachable while the pointer crosses the gap between panels.
+    hideTimer.current = window.setTimeout(() => { focusLevels.current = false; setPreview(undefined); }, 165);
+  }
+  function showPreview(modelId: string, row: HTMLButtonElement) {
+    keepPreview();
+    setPreview(current => current?.model === modelId ? current : { model: modelId, row });
+  }
 
   async function choose(modelId: string, level?: string) {
     close(true);
@@ -68,6 +126,11 @@ export function ChatModelPicker({ active, model, models, labels, thinkingLevel, 
     if (event.key === "ArrowRight" && !inLevels) {
       const option = levelList.current?.querySelector<HTMLButtonElement>('[aria-selected="true"]') ?? levelList.current?.querySelector("button");
       if (option) { event.preventDefault(); option.focus(); }
+      else if (event.target instanceof HTMLButtonElement && event.target.dataset.model) {
+        event.preventDefault();
+        focusLevels.current = true;
+        showPreview(event.target.dataset.model, event.target);
+      }
       return;
     }
     if (event.key === "ArrowLeft" && inLevels) {
@@ -93,24 +156,28 @@ export function ChatModelPicker({ active, model, models, labels, thinkingLevel, 
       }}>
       <span className="composer-model-name">{label}</span>{model && <span className="composer-thinking-level">{levelLabel}</span>}
     </button>
-    {open && <ComposerPopover anchor={trigger} panel={panel} id={id} onDismiss={dismiss} onKeyDown={navigate}
-      aria-label={uiText("ui.ChatInput.modelAndThinking")} className="composer-model-popup">
+    {open && <ComposerPopover anchor={trigger} panel={panel} adjacentPanel={levelPanel} reserveEnd={levelsWidth + levelsGap}
+      id={id} onDismiss={dismiss} onKeyDown={navigate} aria-label={uiText("ui.ChatInput.modelAndThinking")} className="composer-model-popup">
       <div ref={modelList} className="composer-model-models" role="listbox" aria-label={uiText("settings.providers")}>
         {models.map((modelId) => <button key={modelId} type="button" role="option" className="composer-option"
-          aria-selected={modelId === model} data-preview={modelId === previewModel}
-          onMouseEnter={() => setPreview(modelId)} onFocus={() => setPreview(modelId)} onClick={() => void choose(modelId)}>
+          aria-selected={modelId === model} data-model={modelId} data-preview={modelId === previewModel}
+          onMouseEnter={(event) => showPreview(modelId, event.currentTarget)} onMouseLeave={hidePreview}
+          onFocus={(event) => { if (!initialFocus.current) showPreview(modelId, event.currentTarget); }} onClick={() => void choose(modelId)}>
           <span>{labels[modelId] ?? modelId}</span>
         </button>)}
       </div>
-      <div className="composer-model-levels">
+    </ComposerPopover>}
+    {open && previewModel && createPortal(
+      <div ref={levelPanel} className="composer-popover no-drag z-dropdown composer-model-levels" style={{ width: levelsWidth }}
+        onMouseEnter={keepPreview} onMouseLeave={hidePreview} onFocus={keepPreview} onKeyDown={navigate}>
         <div className="composer-model-levels-title">{uiText("ui.ChatInput.thinkingLevel")}</div>
         <div ref={levelList} role="listbox" aria-label={uiText("ui.ChatInput.thinkingLevel")}>
-          {levels?.length && previewModel ? thinkingLevelOptions(levels).map(({ value, label }) =>
+          {levels?.length ? thinkingLevelOptions(levels).map(({ value, label }) =>
             <button key={value} type="button" role="option" aria-selected={previewModel === model && value === thinkingLevel}
               className="composer-option" onClick={() => void choose(previewModel, value)}>{label}</button>) :
             <div className="composer-model-levels-status" role="status">{uiText(levels === undefined ? "assets.loading" : "ui.ChatInput.thinkingLevelsUnavailable")}</div>}
         </div>
-      </div>
-    </ComposerPopover>}
+      </div>, document.body,
+    )}
   </>;
 }

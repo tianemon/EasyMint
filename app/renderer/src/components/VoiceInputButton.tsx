@@ -8,6 +8,7 @@ import { toast } from "./ui/Toast";
 import { useVoiceInputConfigured, VoiceInputSettingsDialog } from "./settings/VoiceInputSettings";
 
 type VoicePhase = "idle" | "permission" | "recording" | "transcribing";
+const waveBars = Array.from({ length: 7 }, (_, index) => index);
 interface Recording {
   id: string;
   owner: string;
@@ -30,6 +31,7 @@ export function VoiceInputButton({ active, owner, onText }: { active: boolean; o
   const [settings, setSettings] = useState(false);
   const trigger = useRef<HTMLButtonElement>(null);
   const panel = useRef<HTMLDivElement>(null);
+  const meter = useRef<HTMLSpanElement>(null);
   const popupId = useId();
   const hideTimer = useRef<number | undefined>(undefined);
   const pending = useRef<Recording | undefined>(undefined);
@@ -129,13 +131,18 @@ export function VoiceInputButton({ active, owner, onText }: { active: boolean; o
   }, [active, api, cancel, mac]);
   useEffect(() => {
     if (phase !== "recording") return;
+    const bars = Array.from(meter.current?.querySelectorAll("span") ?? []);
+    const levels = bars.map(() => 0);
     const timer = window.setInterval(() => {
       const recording = pending.current;
       if (!recording?.startedAt) return;
+      levels.shift();
+      levels.push(recording.capture?.level() ?? 0);
+      bars.forEach((bar, index) => bar.style.setProperty("--voice-bar-scale", String(0.15 + levels[index]! * 0.85)));
       const elapsed = Math.floor((Date.now() - recording.startedAt) / 1000);
       setSeconds(Math.min(elapsed, voiceMaxSeconds));
       if (elapsed >= voiceMaxSeconds) void actions.current.finish(recording);
-    }, 200);
+    }, 80);
     return () => window.clearInterval(timer);
   }, [phase]);
 
@@ -147,24 +154,22 @@ export function VoiceInputButton({ active, owner, onText }: { active: boolean; o
   return (
     <div className="flex shrink-0 items-center gap-1" onMouseEnter={showPopover} onMouseLeave={hidePopover}
       onBlur={(event) => { if (!event.relatedTarget || !event.currentTarget.contains(event.relatedTarget) && !panel.current?.contains(event.relatedTarget)) hidePopover(); }}>
+      {phase === "recording" && <span ref={meter} className="voice-input-wave" aria-hidden="true">
+        {waveBars.map((index) => <span key={index} />)}
+      </span>}
+      {phase !== "idle" && <span className="text-xs text-text-secondary tabular-nums" role="status">{status}</span>}
       <button ref={trigger} type="button" className="inp-icon-btn voice-input-trigger" disabled={!active}
         data-unconfigured={!configured} data-recording={phase === "recording"} aria-label={label}
         aria-expanded={popover} aria-controls={popover ? popupId : undefined} aria-keyshortcuts={mac ? "Meta+Shift+M" : "Control+Shift+M"}
         onFocus={showPopover} onClick={() => void toggle()}>
         <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-          {phase === "recording" ? <rect x="7" y="7" width="10" height="10" rx="2" fill="currentColor" />
+          {phase === "recording" ? <rect x="5" y="5" width="14" height="14" rx="2.5" fill="currentColor" stroke="none" />
             : <><rect x="9" y="2" width="6" height="13" rx="3" /><path d="M5 10v2a7 7 0 0 0 14 0v-2m-7 9v3m-3 0h6" /></>}
         </svg>
       </button>
-      {phase !== "idle" && <>
-        <span className="text-xs text-text-secondary tabular-nums" role="status">{status}</span>
-        {phase === "recording" && <button type="button" className="inp-icon-btn" aria-label={uiText("common.cancel")} onClick={cancel}>
-          <svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" aria-hidden="true"><path d="m4 4 8 8m0-8-8 8" /></svg>
-        </button>}
-      </>}
-      {popover && <ComposerPopover anchor={trigger} panel={panel} id={popupId} onDismiss={() => setPopover(false)} aria-label={uiText("voiceInput.title")}>
+      {popover && <ComposerPopover anchor={trigger} panel={panel} align="center" id={popupId} onDismiss={() => setPopover(false)} aria-label={uiText("voiceInput.title")}>
         <div className="voice-input-popover" onMouseEnter={showPopover} onMouseLeave={hidePopover}>
-          <div className="flex items-center gap-2"><span>{uiText("voiceInput.title")}</span><kbd>{shortcut}</kbd></div>
+          <kbd>{shortcut}</kbd>
           <button type="button" className="settings-action settings-action--compact" onClick={() => { setPopover(false); setSettings(true); }}>{uiText("voiceInput.settings")}</button>
         </div>
       </ComposerPopover>}

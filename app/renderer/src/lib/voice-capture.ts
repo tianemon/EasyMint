@@ -34,7 +34,10 @@ export function encodeVoiceWav(chunks: readonly Float32Array[]): ArrayBuffer | u
   return buffer;
 }
 
-export interface VoiceCapture { stop(): Promise<ArrayBuffer | undefined> }
+export interface VoiceCapture {
+  level(): number;
+  stop(): Promise<ArrayBuffer | undefined>;
+}
 
 export async function startVoiceCapture(signal: AbortSignal, onLimit: () => void, onDeviceEnded: () => void): Promise<VoiceCapture> {
   signal.throwIfAborted();
@@ -70,18 +73,22 @@ export async function startVoiceCapture(signal: AbortSignal, onLimit: () => void
     const node = processor = new AudioWorkletNode(context, "voice-pcm-capture", { channelCount: 1, channelCountMode: "explicit" });
     const chunks: Float32Array[] = [];
     let count = 0;
+    let level = 0;
     node.port.onmessage = ({ data }: MessageEvent<Float32Array | null>) => {
       if (data === null) { finishFlush?.(); return; }
       if (count >= maxSamples) return;
       chunks.push(data);
       count += data.length;
+      let energy = 0;
+      for (const sample of data) energy += sample * sample;
+      level = Math.min(1, Math.sqrt(energy / data.length) * 5);
       if (count >= maxSamples) onLimit();
     };
     // Connect to keep the processor scheduled. Its output is silent.
     source.connect(node).connect(context.destination);
     await context.resume();
     signal.throwIfAborted();
-    return { async stop() {
+    return { level: () => level, async stop() {
       if (released) return;
       try {
         await new Promise<void>((resolve) => {
