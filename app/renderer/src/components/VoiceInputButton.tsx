@@ -8,17 +8,25 @@ import { toast } from "./ui/Toast";
 import { useVoiceInputConfigured, VoiceInputSettingsDialog } from "./settings/VoiceInputSettings";
 
 type VoicePhase = "idle" | "permission" | "recording" | "transcribing";
-const waveWidth = 52;
-const flatWave = `M0 8H${waveWidth}`;
+const waveWidth = 68;
+const waveHeight = 24;
+const waveCenter = waveHeight / 2;
+const flatEndWidth = 8;
+const waveSpan = waveWidth - flatEndWidth * 2;
+const flatWave = `M0 ${waveCenter}H${waveWidth}`;
 
 function wavePath(level: number, phase: number): string {
-  let path = "M0 8";
-  for (let x = 2; x < waveWidth; x += 2) {
-    const fraction = x / waveWidth;
-    const offset = Math.sin(fraction * Math.PI * 3 - phase) * Math.sin(fraction * Math.PI) * level * 6;
-    path += `L${x} ${(8 + offset).toFixed(2)}`;
+  let path = `M0 ${waveCenter}H${flatEndWidth}`;
+  for (let x = 1; x < waveSpan; x++) {
+    const fraction = x / waveSpan;
+    const carrier = Math.sin(fraction * Math.PI * 5 - phase);
+    // The narrow peaks rise sharply, while the taper gives both flat ends a smooth join.
+    const peak = carrier * Math.abs(carrier) ** 4;
+    const taper = Math.sin(fraction * Math.PI) ** 2;
+    const offset = peak * taper * level * (waveCenter - 2);
+    path += `L${flatEndWidth + x} ${(waveCenter + offset).toFixed(2)}`;
   }
-  return path + `L${waveWidth} 8`;
+  return `${path}L${waveWidth - flatEndWidth} ${waveCenter}H${waveWidth}`;
 }
 
 interface Recording {
@@ -169,7 +177,7 @@ export function VoiceInputButton({ active, owner, onText }: { active: boolean; o
   return (
     <div className="flex shrink-0 items-center gap-1" onMouseEnter={showPopover} onMouseLeave={hidePopover}
       onBlur={(event) => { if (!event.relatedTarget || !event.currentTarget.contains(event.relatedTarget) && !panel.current?.contains(event.relatedTarget)) hidePopover(); }}>
-      {(phase === "permission" || phase === "recording") && <svg className="voice-input-wave" width={waveWidth} height="16" viewBox={`0 0 ${waveWidth} 16`} aria-hidden="true">
+      {(phase === "permission" || phase === "recording") && <svg className="voice-input-wave" width={waveWidth} height={waveHeight} viewBox={`0 0 ${waveWidth} ${waveHeight}`} aria-hidden="true">
         <path ref={wave} d={flatWave} />
       </svg>}
       {phase === "transcribing" && <span className="text-xs text-text-secondary" role="status">{uiText("voiceInput.transcribing")}</span>}
