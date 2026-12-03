@@ -72,3 +72,11 @@ it.each([null, "", "  "])("uses the default name when an old profile contains %j
   expect(profile.profile().name).toBe("MiBo");
   expect(profile.replyPrompt("基础职责")).toContain(JSON.stringify("MiBo"));
 });
+
+it("defaults MiBo to low thinking and preserves an explicit off setting", () => {
+  const file=path.join(directory,"profile.json");
+  const store=mintBotProfileStore(directory);
+  expect(store.profile().chatThinking).toBe("low");
+  writeFileSync(file,JSON.stringify({chatThinking:"off"}));
+  expect(store.profile().chatThinking).toBe("off");
+});

@@ -1,6 +1,7 @@
 import type { AgentSession, SessionEntry } from "@earendil-works/pi-coding-agent";
 import { z } from "zod";
 import type { MintBotMainDisposition, MintBotMainEvent, MintBotNotice } from "./mintbot-handoff";
+import { messageText } from "./mintbot-tasks";
 
 type Manager = AgentSession["sessionManager"];
 type Message = ReturnType<Manager["buildSessionProjection"]>["messages"][number];
@@ -64,6 +65,21 @@ export function readMintBotEventDisposition(branch: readonly SessionEntry[], eve
   return last;
 }
 
+/** Read the SDK's actual final reply from the current marked turn. */
+export function storedMainReply(branch: readonly SessionEntry[], kind:"user"|"task", id:string) {
+  let last: Extract<SessionEntry,{type:"message"}> | undefined;
+  for(let index=branch.length-1;index>=0;index--){
+    const entry=branch[index]!;
+    if(entry.type==="message") last ??= entry;
+    if(entry.type!=="custom" || (entry.customType!==startType && entry.customType!=="mintbot-input")) continue;
+    if(entry.customType!==(kind==="task" ? startType : "mintbot-input") || entry.data!==id) return;
+    if(last?.message.role!=="assistant" || last.message.stopReason!=="stop") return;
+    const text=messageText(last.message.content).trim();
+    if(text) return {entryId:last.id,text};
+    return;
+  }
+}
+
 function excerpt(text: string, bytes: number) {
   const encoded = Buffer.from(text);
   return encoded.length <= bytes ? text : encoded.subarray(0, bytes).toString("utf8").replace(/�$/u, "");
@@ -75,11 +91,14 @@ export function mintBotTaskEventMessage(event: MintBotMainEvent, original?: {ref
 }) {
   const perReport = Math.floor(3600 / Math.max(1, event.evidence.length));
   const request = original && excerpt(original.text, 2400);
+  const response = event.kind==="final" && !event.recheck
+    ? "可以用正常答复交付单项终稿。需要继续处理或请用户决定时，用本轮任务处置工具登记。"
+    : "核对要求、证据和后续安排后，用本轮任务处置工具提交。";
   return {
     customType: eventType,
     display: false,
     details: {eventId: event.id, sources: event.sources},
-    content: "任务系统交回的待办和执行证据。按原委托及最新要求核对，需要时取原文或进行本机查询。完成本轮判断后用本轮任务处置工具提交；正文合适时可以采用原终稿。\n" +
+    content: "任务系统交回的待办和执行证据。按原委托及最新要求核对，需要时取原文或进行本机查询。" + response + "\n" +
       JSON.stringify({
         taskId: event.taskId, runId: event.runId, kind: event.kind, title: event.title,
         instruction: event.instruction, sources: event.sources, notify: event.notify, recheck: event.recheck,

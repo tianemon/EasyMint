@@ -10,6 +10,7 @@ export interface MintBotModelRef { provider: string; id: string }
 export interface MintBotWorkerSettings { model?: MintBotModelRef; thinking?: string }
 
 export type MintBotChatThinking = typeof MINTBOT_THINKING[number];
+export const DEFAULT_MINTBOT_THINKING: MintBotChatThinking = "low";
 
 export interface MintBotRoleSettings { personality: string; rules: string }
 export interface MintBotRoleSnapshot extends MintBotRoleSettings { revision: string }

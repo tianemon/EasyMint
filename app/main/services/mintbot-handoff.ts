@@ -86,10 +86,15 @@ type Delivery = {
   publishedSeq?: number;
   handled?: "obsolete" | "covered";
   coveredBy?: string;
-  presentation?: {requestId: string; text?: string; projects?: (string | null)[]};
+  presentation?: {requestId: string; text?: string; projects?: (string | null)[]; replyEntryId?: string};
   review?: MainReview;
 };
 type TaskRef = { id: string; runId: string; version: number };
+export type MintBotDeliveryReceipt = {
+  state: "published" | "pending" | "interrupted" | "quiet" | "none";
+  noticeId?: string;
+  replyEntryId?: string;
+};
 export type MintBotNotice = { sequence:number; timestamp: number; id: string; refs: string[]; sources: TaskRef[]; text: string; withFiles?: boolean; unscopedSynthesis?: true; mainEventId?: string; adoptedBy?: string; projects?: (string | null)[] };
 type Wait = {
   when: "results" | "decision";
@@ -284,6 +289,15 @@ function pendingDeliveries(rows: Row[]) {
     .map(item => ({row, item}))).sort((a,b) => a.item.order - b.item.order);
 }
 
+function deliveryNoticeId(row:Row, item:Delivery) {
+  return row.wait ? row.id : JSON.stringify([row.id,row.runId,item.version,item.key]);
+}
+
+function isResultDelivery(row:Row,item:Delivery) {
+  return item.kind==="final" || item.kind==="incomplete" || item.kind==="status" ||
+    item.kind==="parent" && row.wait?.when==="results";
+}
+
 function findReview(rows: Row[], id: string) {
   for (const row of rows) {
     const item = row.deliveries?.find(delivery => delivery.review?.id === id);
@@ -446,8 +460,47 @@ export class MintBotHandoff {
     return row?.state === "result" && !!row.deliveries?.some(d => d.kind === "final" && !d.handled && d.publishedAt === undefined);
   }
 
+  /** Pair execution state with what the user can actually see at this turn's cutoff. */
+  deliveryReceipts(runIds: readonly string[], cutoff: number) {
+    const rows = this.rows();
+    const wanted = new Set(runIds);
+    const current = new Map(rows.filter(row=>wanted.has(row.runId)).map(row=>[row.runId,row]));
+    const receipts = new Map<string,MintBotDeliveryReceipt>();
+    for (const row of current.values()) {
+      const applicableItems = (row.deliveries ?? []).filter(item=>isResultDelivery(row,item) && applicable(row,item)).reverse();
+      const reply = applicableItems.find(item=>item.presentation?.replyEntryId);
+      const pending = applicableItems.find(item=>!item.handled && item.publishedAt===undefined);
+      receipts.set(row.runId,reply ? {state:"published",replyEntryId:reply.presentation!.replyEntryId} : {
+        state:row.muted || row.wait && !willNotify(row.wait) ? "quiet"
+          : pending?.review?.interrupted ? "interrupted" : pending ? "pending" : "none",
+      });
+    }
+    const resultNotices = new Map<number,Row>();
+    const legacyNotices = new Map<string,Row>();
+    const legacyKey = (id:string,at:number) => JSON.stringify([id,at]);
+    for (const row of rows) {
+      if (row.publishedAt && row.result) legacyNotices.set(legacyKey(row.id,row.publishedAt),row);
+      for (const item of row.deliveries ?? []) {
+        if (item.publishedAt===undefined || !isResultDelivery(row,item)) continue;
+        if(item.publishedSeq) resultNotices.set(item.publishedSeq,row);
+        else legacyNotices.set(legacyKey(deliveryNoticeId(row,item),item.publishedAt),row);
+      }
+    }
+    for (const notice of this.noticesFrom(rows)) {
+      if (notice.sequence>cutoff) break;
+      const origin = resultNotices.get(notice.sequence) ?? legacyNotices.get(legacyKey(notice.id,notice.timestamp));
+      if(!origin) continue;
+      if(origin.wait && current.has(origin.runId)) receipts.set(origin.runId,{state:"published",noticeId:notice.id});
+      for (const source of notice.sources) {
+        const row = current.get(source.runId);
+        if (row && coversCurrentScope(row,source.version)) receipts.set(row.runId,{state:"published",noticeId:notice.id});
+      }
+    }
+    return receipts;
+  }
+
   /** Use the pending final itself for this reply. Its source, artifacts and publication key stay intact. */
-  presentFinal(runId: string, basis: number, requestId: string, wording?: string, projects?: (string | null)[]) {
+  presentFinal(runId: string, basis: number, requestId: string, wording?: string, projects?: (string | null)[], replyEntryId?: string) {
     const rows = this.rows();
     const row = rows.find(run => run.runId === runId);
     const item = row?.deliveries?.find(delivery => delivery.kind === "final" && !delivery.handled && delivery.publishedAt === undefined);
@@ -455,7 +508,10 @@ export class MintBotHandoff {
         latestTaskRuns(rows).find(run => run.id === row.id)?.runId !== runId || !applicable(row,item)) return false;
     if (item.presentation) return item.presentation.requestId === requestId;
     if (this.sourceHeld(row,item,rows)) return false;
-    item.presentation = {requestId,text:wording?.trim() || undefined, ...(projects ? {projects:[...new Set(projects)]} : {})};
+    item.presentation = {requestId,text:wording?.trim() || undefined, ...(projects ? {projects:[...new Set(projects)]} : {}),
+      ...(replyEntryId ? {replyEntryId} : {})};
+    // The SDK already saved this visible reply. Link the receipt without publishing a second message.
+    if (replyEntryId) item.handled = "covered";
     this.commit(rows);
     return true;
   }
@@ -1159,7 +1215,7 @@ export class MintBotHandoff {
         ...(legacySynthesis ? {unscopedSynthesis:true} : {}) });
       for (const item of row.deliveries ?? []) {
         if (item.publishedAt === undefined) continue;
-        const id = row.wait ? row.id : JSON.stringify([row.id, row.runId, item.version, item.key]);
+        const id = deliveryNoticeId(row,item);
         const presentation = item.review?.disposition ?? item.presentation;
         const projects = presentation?.text ? presentation.projects : undefined;
         const unscoped = (legacySynthesis && item.kind === "parent") || (presentation?.text && !projects);

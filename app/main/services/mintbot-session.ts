@@ -1,7 +1,7 @@
 import {existsSync,renameSync} from "node:fs";
 import path from "node:path";
 import {z} from "zod";
-import type {MintBotProfile} from "../../shared/mintbot";
+import {DEFAULT_MINTBOT_THINKING,type MintBotProfile} from "../../shared/mintbot";
 import {resolveThinkingLevel,type ThinkingLevelValue} from "../../shared/thinking-levels";
 import type {ResearchInbox} from "./mintbot-inbox";
 import type {BotHost} from "./mintbot-lifecycle";
@@ -88,7 +88,7 @@ export function botSessionFactory(
     // Always pass the resolved level, including off, even for resumed conversations.
     const levels = supportedThinkingLevelsOfSpec(model);
     let thinking: ThinkingLevelValue | undefined;
-    if (foreground) thinking = resolveThinkingLevel(preferences?.chatThinking ?? "off", levels) as ThinkingLevelValue;
+    if (foreground) thinking = resolveThinkingLevel(preferences?.chatThinking ?? DEFAULT_MINTBOT_THINKING, levels) as ThinkingLevelValue;
     else thinking = resolveThinkingLevel(workerSettings?.thinking ?? store.getSettings().chatThinkingLevel ?? "medium", levels) as ThinkingLevelValue;
     const settingsManager = SettingsManager.inMemory({ compaction });
     if (estimator && foregroundPolicy?.maintenance) {

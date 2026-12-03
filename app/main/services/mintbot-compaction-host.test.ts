@@ -507,3 +507,97 @@ it("replacing the directory cannot satisfy a promised device recheck, while a ne
     await fixture.pause?.(true);fixture.handlers.clear();vi.unstubAllEnvs();rmSync(home,{recursive:true,force:true});
   }
 },15000);
+
+it("publishes a normal task reply after the current user turn and links a later foreground delivery", async () => {
+  const home=mkdtempSync(path.join(os.tmpdir(),"mibo-normal-delivery-"));
+  vi.stubEnv("EASYMINT_HOME",home);
+  vi.stubEnv("PI_CODING_AGENT_DIR",path.join(home,"agent"));
+  const directory=path.join(home,"mintbot");
+  const entered=gate(), release=gate();
+  try {
+    const runtime=await ModelRuntime.create({modelsPath:null,authPath:path.join(home,"auth.json"),allowModelNetwork:false});
+    const faux=fauxProvider({provider:"mibo-delivery-fixture",models:[{id:"local",contextWindow:64000,maxTokens:800}],tokensPerSecond:0});
+    runtime.registerNativeProvider(faux.provider);
+    await runtime.refresh({allowNetwork:false});
+    fixture.models=runtime;
+    fixture.model=faux.getModel();
+    mkdirSync(directory,{recursive:true});
+    const {registerMintBot}=await import("./mintbot-service");
+    const store={getSettings:()=>({}),getDataDir:()=>home} as unknown as Parameters<typeof registerMintBot>[0];
+    registerMintBot(store,{} as Parameters<typeof registerMintBot>[1],{list:()=>[],get:()=>undefined} as unknown as Parameters<typeof registerMintBot>[2],
+      {} as Parameters<typeof registerMintBot>[3],"http://localhost:5173","/preload");
+    const owner=Object.assign(new EventEmitter(),{id:1,webContents:Object.assign(new EventEmitter(),{isDestroyed:()=>false})});
+    const frame={};
+    const ipc=(name:string,...args:unknown[])=>fixture.handlers.get("mintbot:"+name)!({sender:{id:2,owner,mainFrame:frame},senderFrame:frame},...args);
+    await ipc("open",undefined);
+    const ledger=new MintBotHandoff(path.join(directory,"tasks.json"),()=>{});
+    const worker=(id:string,title:string)=>ledger.record({id,runId:id,revision:1,state:"running",kind:"research",title,instruction:title});
+    const current=randomUUID(), pending=randomUUID();
+    worker(current,"第一项核对");
+    faux.setResponses([
+      async()=>{ entered.release();await release.ready;return fauxAssistantMessage("先回答你刚才的另一个问题。"); },
+      context=>{
+        expect(JSON.stringify(context.messages)).toContain("先回答你刚才的另一个问题。");
+        expect(JSON.stringify(context.messages)).toContain("执行端原始结论");
+        return fauxAssistantMessage("第一项查完了，样本可以读回。");
+      },
+    ]);
+    await ipc("send",{text:"先聊另一件事。"});
+    await entered.ready;
+    ledger.transition({runId:current,state:"result",result:"执行端原始结论"},1);
+    expect(ledger.notices()).toEqual([]);
+    expect(ledger.deliveryReceipts([current],Infinity).get(current)).toMatchObject({state:"pending"});
+    release.release();
+    await vi.waitFor(()=>expect(ledger.notices().map(notice=>notice.text)).toEqual(["第一项查完了，样本可以读回。"]),{timeout:5000});
+    expect(ledger.deliveryReceipts([current],Infinity).get(current)).toMatchObject({state:"published",noticeId:expect.any(String)});
+    expect((await ipc("view") as MintBotView).messages.filter(message=>message.text==="第一项查完了，样本可以读回。")).toHaveLength(1);
+
+    worker(pending,"第二项核对");
+    ledger.transition({runId:pending,state:"result",result:"另一份已取得的终稿"},1);
+    const interrupted=ledger.claimMainEvent()!;
+    expect(interrupted.taskId).toBe(pending);
+    ledger.interruptMainEvent(interrupted.id,"旧回合缺少处置");
+    faux.setResponses([
+      fauxAssistantMessage(fauxToolCall("read_mintbot_tasks",{taskId:pending,deliverInReply:true},{id:"read-result"}),{stopReason:"toolUse"}),
+      context=>{
+        const output=context.messages.at(-1);
+        if (output?.role!=="toolResult") throw new Error("Expected a task read receipt");
+        const body=output.content.find(block=>block.type==="text");
+        expect(body && JSON.parse(body.text)).toMatchObject({
+          delivery:{state:"interrupted"},result:"另一份已取得的终稿",
+        });
+        return fauxAssistantMessage("第二项结果已核对，可以照此继续。");
+      },
+    ]);
+    await ipc("send",{text:"把第二项的结果告诉我。"});
+    await vi.waitFor(()=>expect(ledger.deliveryReceipts([pending],Infinity).get(pending)).toMatchObject({
+      state:"published",replyEntryId:expect.any(String),
+    }),{timeout:5000});
+    expect(ledger.hasUnpublishedFinal(pending)).toBe(false);
+    expect(ledger.publishPending()).toBe(0);
+    expect(ledger.notices()).toHaveLength(1);
+    expect((await ipc("view") as MintBotView).messages.filter(message=>message.text==="第二项结果已核对，可以照此继续。")).toHaveLength(1);
+
+    const receipt=ledger.deliveryReceipts([pending],Infinity).get(pending)!;
+    faux.setResponses([
+      fauxAssistantMessage(fauxToolCall("read_mintbot_tasks",{taskId:pending},{id:"check-delivery"}),{stopReason:"toolUse"}),
+      context=>{
+        const output=context.messages.at(-1);
+        if(output?.role!=="toolResult") throw new Error("Expected a delivery status");
+        const body=output.content.find(block=>block.type==="text");
+        expect(body && JSON.parse(body.text)).toMatchObject({
+          delivery:{state:"published",replyRef:"initial:pi/"+receipt.replyEntryId},pendingFinal:false,
+        });
+        return fauxAssistantMessage("第二项刚才已经发给你了。");
+      },
+    ]);
+    await ipc("send",{text:"第二项已经发了吗？"});
+    await vi.waitFor(async()=>expect((await ipc("view") as MintBotView).messages.at(-1)?.text)
+      .toBe("第二项刚才已经发给你了。"),{timeout:5000});
+    expect(ledger.notices()).toHaveLength(1);
+  } finally {
+    release.release();
+    await fixture.pause?.(true); fixture.pause=undefined;fixture.handlers.clear();
+    vi.unstubAllEnvs();rmSync(home,{recursive:true,force:true});
+  }
+},15000);

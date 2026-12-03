@@ -19,13 +19,13 @@ import { createBotFileTool, explicitlyNamesFile, requestsDocument, saveDelivery 
 import { bindProjectDirectory, type ProjectDirectory } from "./project-directory";
 import { canonicalPolicyPath, isWithin } from "./permission/access-policy";
 import { workerLoadout } from "./tool-registry";
-import { MintBotHandoff, ownedTask, taskLabel, openRun, authorizedResearchControl, type MintBotMainEvent, type MintBotMainDisposition } from "./mintbot-handoff";
+import { MintBotHandoff, ownedTask, taskLabel, openRun, authorizedResearchControl, type MintBotMainEvent, type MintBotMainDisposition, type MintBotDeliveryReceipt } from "./mintbot-handoff";
 import { registerBotHost, type BotHost } from "./mintbot-lifecycle";
 import { botDirectory } from "./mintbot-generation";
 import { botSessionFactory, researchJournal } from "./mintbot-session";
 import { deliveredContext, selectReport, localReadScope, taskReadScope } from "./mintbot-delivery-context";
 import { MintBotMainQueue, observedRead, verifiesRead, type MintBotReadCheck } from "./mintbot-main-turn";
-import { beginMintBotEvent, endMintBotEvent, mintBotTaskEventMessage, recordMintBotEventDisposition, readMintBotEventDisposition } from "./mintbot-event-journal";
+import { beginMintBotEvent, endMintBotEvent, mintBotTaskEventMessage, recordMintBotEventDisposition, readMintBotEventDisposition, storedMainReply } from "./mintbot-event-journal";
 import { indexDeliveryEvidence } from "./mintbot-evidence";
 import { MintBotTimeline, acceptanceMessage } from "./mintbot-timeline";
 import { authorizesTaskAmendment } from "./mintbot-tasks";
@@ -624,6 +624,7 @@ function createBotRuntime(host:BotHost, store:Store, coordinator:SessionCoordina
     const dispatched = new Map<string, MintBotTaskRun>();
     const readScopes = new Map<string, number>();
     const readFinalThrough = new Map<string,number>();
+    const replyDeliveries = new Map<string,{version:number;length:number}>();
     const readFiles = new Map<string, {owner:string;version:number}>();
     const resultOnly = finalDeliveryOnly(text);
     let directReply: { callId: string; text: string } | undefined;
@@ -697,8 +698,8 @@ function createBotRuntime(host:BotHost, store:Store, coordinator:SessionCoordina
       return receipt;
     }
 
-    function finishReview(callId: string, disposition: MintBotMainDisposition) {
-      if (!event || eventSettled || !soleToolCall(callId)) throw new Error("请在本轮其他操作完成后单独提交任务处置。");
+    function settleReview(disposition: MintBotMainDisposition) {
+      if (!event || eventSettled) throw new Error("本次任务处置已经结束。");
       signal.throwIfAborted();
       if (disposition.outcome !== "continued" && !ledger.mainEventCurrent(event.id)) throw new Error("原任务或通知范围已经变化。");
       const recheck = event.recheck;
@@ -716,7 +717,17 @@ function createBotRuntime(host:BotHost, store:Store, coordinator:SessionCoordina
       recordMintBotEventDisposition(session.sessionManager,event.id,disposition);
       if (!ledger.settleMainEvent(event.id,disposition)) throw new Error("任务已变化，此版回复没有发布。");
       eventSettled = true;
+    }
+
+    function finishReview(callId: string, disposition: MintBotMainDisposition) {
+      if (!soleToolCall(callId)) throw new Error("请在本轮其他操作完成后单独提交任务处置。");
+      settleReview(disposition);
       return {...toolResult({recorded:true}),terminate:true};
+    }
+
+    function visibleDelivery(receipt?: MintBotDeliveryReceipt) {
+      const {state,noticeId,replyEntryId} = receipt ?? {state:"none" as const};
+      return {state,noticeId,...(replyEntryId ? {replyRef:generation+":pi/"+replyEntryId} : {})};
     }
 
     function observe(task: MintBotTaskRun) {
@@ -828,9 +839,9 @@ function createBotRuntime(host:BotHost, store:Store, coordinator:SessionCoordina
       }, device.projectHistory),
       defineTool({
         name: "read_mintbot_tasks", label: "查看本对话安排的任务",
-        description: "查任务、进度或结果。taskId 查任务，noticeId 查已发给用户的回报。省略 ID 列任务，可用 offset 或 resultOffset 翻页。reportedResult 是仍待核对的原报告。要把待发的完整终稿作为本轮答复，用 presentFinal 指定刚读到的 runId 和版本，宿主一次交付正文和文件。可选 text 仅用于完整改述。部分引用或进度只读即可。",
-        parameters: { type: "object", properties: { presentFinal: {type:"object",properties:{runId:{type:"string"},version:{type:"integer",minimum:1},text:{type:"string"}},required:["runId","version"]}, noticeId: { type: "string" }, taskId: { type: "string" }, offset: { type: "integer", minimum: 0 }, resultOffset: { type: "integer", minimum: 0 } } },
-        async execute(callId: string, input: { noticeId?: string; taskId?: string; offset?: number; resultOffset?: number; presentFinal?: {runId:string; version:number; text?:string} }) {
+        description: "查当前执行和交付状态。taskId 查任务，noticeId 查已发回报，delivery.replyRef 可回看原答复。省略 ID 列任务，可用 offset 或 resultOffset 翻页。reportedResult 是待核对的原报告。把待发终稿完整答给用户时，在读取详情时设 deliverInReply=true，宿主在自然答复结束后登记。部分引用和进度保持只读。presentFinal 可直接采用已读的待发终稿。",
+        parameters: { type: "object", properties: { deliverInReply: {type:"boolean"}, presentFinal: {type:"object",properties:{runId:{type:"string"},version:{type:"integer",minimum:1},text:{type:"string"}},required:["runId","version"]}, noticeId: { type: "string" }, taskId: { type: "string" }, offset: { type: "integer", minimum: 0 }, resultOffset: { type: "integer", minimum: 0 } } },
+        async execute(callId: string, input: { noticeId?: string; taskId?: string; offset?: number; resultOffset?: number; deliverInReply?: boolean; presentFinal?: {runId:string; version:number; text?:string} }) {
           if (input.presentFinal) {
             signal.throwIfAborted();
             const output = z.object({runId:z.string(),version:z.number().int().positive(),text:z.string().trim().min(1).optional()}).parse(input.presentFinal);
@@ -876,8 +887,9 @@ function createBotRuntime(host:BotHost, store:Store, coordinator:SessionCoordina
             const recentReports = ledger.notices().filter(notice => notice.sequence <= cutoff && notice.refs.every(authorizedTask)).slice(-5).reverse().map(notice => ({
               noticeId:notice.id, timestamp:notice.timestamp, topics:notice.refs.map(id => seen.get(id)?.title).filter(Boolean),
             }));
+            const delivery = ledger.deliveryReceipts(page.map(task=>task.runId),cutoff);
             return deliveryEvidenceResult({ total: records.length, recentReports, tasks: page.map(task => ({
-              ...taskLabel(task), project: task.projectName ?? task.projectId,
+              ...taskLabel(task), project: task.projectName ?? task.projectId, delivery:visibleDelivery(delivery.get(task.runId)),
             })) });
           }
           if (!authorizedTask(input.taskId)) throw new Error("该回报只关联原任务的资料。");
@@ -899,7 +911,12 @@ function createBotRuntime(host:BotHost, store:Store, coordinator:SessionCoordina
           if (record.result && offset >= 0 && offset <= (readFinalThrough.get(record.runId) ?? 0)) {
             readFinalThrough.set(record.runId,Math.max(readFinalThrough.get(record.runId) ?? 0, Math.min(end,record.result.length)));
           }
-          return deliveryEvidenceResult({ ...taskLabel(record), runId:record.runId, pendingFinal:ledger.hasUnpublishedFinal(record.runId), notices, nextNoticeOffset: delivered.length > noticeOffset + 20 ? noticeOffset + 20 : undefined, files, executionRole: record.executionRole, executionMode: record.executionMode, executionTools: record.executionTools,
+          const pendingFinal = ledger.hasUnpublishedFinal(record.runId);
+          if(!event && input.deliverInReply===true && pendingFinal && record.result && readScopes.has(record.runId)) {
+            replyDeliveries.set(record.runId,{version:record.scopeVersion ?? 1,length:record.result.length});
+          }
+          const delivery = visibleDelivery(ledger.deliveryReceipts([record.runId],cutoff).get(record.runId));
+          return deliveryEvidenceResult({ ...taskLabel(record), runId:record.runId, delivery, pendingFinal, notices, nextNoticeOffset: delivered.length > noticeOffset + 20 ? noticeOffset + 20 : undefined, files, executionRole: record.executionRole, executionMode: record.executionMode, executionTools: record.executionTools,
             instruction: record.effectiveInstruction ?? record.instruction, receivedDay: record.effectiveDay ?? record.receivedDay, condition: record.condition, muted: !!record.muted, error: record.error, scopeVersion: record.scopeVersion, inbox: record.inbox, mainReview: record.mainReview, pendingDecisions:ledger.openDecisions(task.runId),
             reports: record.reports?.filter(r => (r.kind !== "final" && r.kind !== "incomplete") || r.text !== fullText)
               .slice(-12).map(r => ({ ...r, text: r.text.slice(0, 2000) })),
@@ -1341,6 +1358,10 @@ function createBotRuntime(host:BotHost, store:Store, coordinator:SessionCoordina
           const taskProjects = sourceRuns.map(task => ({taskId:task.id,projectId:task.projectId,sessionId:task.sessionId}));
           await session.sendCustomMessage(mintBotTaskEventMessage(event,original,{userLocalDate:userDay,taskProjects}),{triggerTurn:true});
           signal.throwIfAborted();
+          if (!eventSettled && event.kind==="final" && !event.recheck && !ledger.requestRecorded(event.id)) {
+            const reply=storedMainReply(session.sessionManager.getBranch(),"task",event.id);
+            if(reply) settleReview({outcome:"delivered",text:reply.text});
+          }
           if (!eventSettled) throw new Error("主会话尚未提交对这项结果的处置，保留记录待核对。");
         } finally {
           signal.removeEventListener("abort",abort);
@@ -1365,6 +1386,13 @@ function createBotRuntime(host:BotHost, store:Store, coordinator:SessionCoordina
       if (last?.role === "assistant" && last.stopReason === "length") throw new Error("回复达到输出上限，请缩小范围后再试。");
       if (last?.role === "assistant" && last.stopReason === "error") {
         throw new Error(last.errorMessage ?? "模型请求失败。");
+      }
+      if (!signal.aborted && last?.role === "assistant" && last.stopReason === "stop" && replyDeliveries.size===1) {
+        const [[runId, planned]]=replyDeliveries;
+        if((readFinalThrough.get(runId) ?? 0)>=planned.length) {
+          const reply=storedMainReply(session.sessionManager.getBranch(),"user",requestId);
+          if(reply) ledger.presentFinal(runId,planned.version,requestId,undefined,undefined,reply.entryId);
+        }
       }
       if (!signal.aborted && last?.role === "assistant" && last.stopReason === "stop" && readFiles.size) {
         session.sessionManager.appendCustomEntry("mintbot-file-refs",{requestId,refs:Array.from(readFiles.values())});

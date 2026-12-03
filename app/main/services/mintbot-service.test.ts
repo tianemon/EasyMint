@@ -233,7 +233,7 @@ it("isolates background research and delivers explicitly addressed project work"
   await call("send", { text: question, requestId });
   await expect(call("send", { text: question, requestId })).resolves.toBe("accepted");
   await vi.waitFor(() => expect(toolsSeen.filter(names=>names.includes("report_to_parent"))).toHaveLength(1));
-  expect(fixture.create.mock.calls[0][0].thinkingLevel).toBe("off");
+  expect(fixture.create.mock.calls[0][0].thinkingLevel).toBe("low");
   expect(fixture.create.mock.calls[1][0].thinkingLevel).toBe(fixture.globalThinking);
   expect(toolsSeen[0]).toEqual(expect.arrayContaining(["dispatch_agent", "project_session_read"]));
   expect(toolsSeen[0]).toEqual(expect.arrayContaining(["send_to_project_session","create_project_session"]));
@@ -981,7 +981,7 @@ it("ignores retired profile settings without writing during a read, and preserve
   const file = path.join(path.dirname(taskFile()), "profile.json");
   const original = JSON.stringify({ name: "Mint", thinking: "high", web: false, avatar: "existing-avatar" });
   writeFileSync(file, original);
-  expect(await call("profile")).toEqual({ name: "Mint", style: "maid", chatThinking: "off" });
+  expect(await call("profile")).toEqual({ name: "Mint", style: "maid", chatThinking: "low" });
   expect(readFileSync(file, "utf8")).toBe(original);
   await call("save-profile", { name: "Mint", preferences: { model: null, chatThinking: "medium" } });
   // An older renderer may still send the retired fields.

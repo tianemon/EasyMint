@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { DEFAULT_MINTBOT_STYLE, MINTBOT_STYLES, MINTBOT_THINKING, type MintBotChatThinking, type MintBotModel, type MintBotModelRef, type MintBotProfile, type MintBotStyle } from "@shared/mintbot";
+import { DEFAULT_MINTBOT_STYLE, DEFAULT_MINTBOT_THINKING, MINTBOT_STYLES, MINTBOT_THINKING, type MintBotChatThinking, type MintBotModel, type MintBotModelRef, type MintBotProfile, type MintBotStyle } from "@shared/mintbot";
 import { resolveThinkingLevel } from "@shared/thinking-levels";
 import { appText, uiText, useUiLocale } from "../../lib/i18n";
 import { thinkingLevelLabel } from "../../lib/thinking-options";
@@ -38,7 +38,7 @@ export function MintBotSettings({ profile, chooseStyle = false, onClose }: {
     if (!providers.has(selected.provider)) providers.set(selected.provider, selected.provider);
     options.push({value:selected.id,label:models ? uiText("mintbot.missingModel", {name:selected.id}) : selected.id});
   }
-  const level = thinking ?? profile.chatThinking ?? "off";
+  const level = thinking ?? profile.chatThinking ?? DEFAULT_MINTBOT_THINKING;
   const levels = (selected ? model : globalModel)?.thinking;
   const effective = resolveThinkingLevel(level, levels);
   useEffect(() => {

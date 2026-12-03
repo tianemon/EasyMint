@@ -1,13 +1,13 @@
 import { readFileSync } from "node:fs";
 import path from "node:path";
-import { DEFAULT_MINTBOT_NAME, DEFAULT_MINTBOT_STYLE, type MintBotProfile, type MintBotRoleSettings } from "../../shared/mintbot";
+import { DEFAULT_MINTBOT_NAME, DEFAULT_MINTBOT_STYLE, DEFAULT_MINTBOT_THINKING, type MintBotProfile, type MintBotRoleSettings } from "../../shared/mintbot";
 import { getResourcesDir } from "../utils/paths";
 
 let workPrompt: string | undefined;
 
 export const mintbot = {
   id: "mintbot",
-  defaults: { name: DEFAULT_MINTBOT_NAME, style: DEFAULT_MINTBOT_STYLE, chatThinking: "off" } satisfies MintBotProfile,
+  defaults: { name: DEFAULT_MINTBOT_NAME, style: DEFAULT_MINTBOT_STYLE, chatThinking: DEFAULT_MINTBOT_THINKING } satisfies MintBotProfile,
   get systemPrompt(): string {
     if (workPrompt === undefined) {
       const file = path.join(getResourcesDir(), "prompts", "mibo-main.md");
