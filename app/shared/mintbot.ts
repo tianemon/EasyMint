@@ -28,6 +28,7 @@ export interface MintBotMessage {
   noticeId?: string;
   text: string;
   attachments?: string;
+  imageCount?: number;
   files?: {id:string;path:string}[];
 }
 
@@ -70,6 +71,7 @@ export interface MintBotApi {
   pickAttachments(kind: MintBotAttachmentKind): Promise<MintBotAttachment[]>;
   addAttachments(files: MintBotUpload[]): Promise<MintBotAttachment[]>;
   attachmentImage(id: string): Promise<string | undefined>;
+  sentAttachmentImages(ref: string): Promise<string[]>;
   removeAttachment(id: string): Promise<void>;
   send(text: string, requestId?: string, source?: MintBotSource, attachmentIds?: string[],boundary?:MintBotBoundary & {replyToNotice?:string}): Promise<"accepted" | "recorded">;
   stopReply(turnId: string): Promise<void>;

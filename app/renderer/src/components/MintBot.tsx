@@ -117,7 +117,46 @@ async function requestKey(text: string, project?: string, session?: string, fing
   return Array.from(new Uint8Array(hash), byte => byte.toString(16).padStart(2, "0")).join("");
 }
 
-const ChatLine = memo(function ChatLine({ role, text, attachments, issue, files, noticeId, profile, onChooseStyle, onReply }: MintBotMessage & {profile?: MintBotProfile; onChooseStyle: () => void; onReply:(id:string,text:string)=>void}) {
+function SentImages({ messageRef, count, name, onPreview }: {
+  messageRef: string; count: number; name?: string; onPreview: (src:string,name:string) => void;
+}) {
+  const container = useRef<HTMLDivElement>(null);
+  const [images,setImages] = useState<string[]>([]);
+
+  useEffect(() => {
+    let revision = 0;
+    const load = () => {
+      const request = ++revision;
+      const api = window.electronAPI.mintBot;
+      void api.sentAttachmentImages(messageRef).then(next => {
+        if(request === revision) setImages(next);
+      }).catch(error => console.warn("[mintbot] Sent attachments unavailable:", error));
+    };
+    const element = container.current;
+    if (!element || typeof IntersectionObserver === "undefined") {
+      load();
+      return () => { revision++; };
+    }
+
+    const observer = new IntersectionObserver(([entry]) => {
+      if (entry?.isIntersecting) load();
+      else { revision++; setImages([]); }
+    });
+    observer.observe(element);
+    return () => { revision++; observer.disconnect(); };
+  },[count,messageRef]);
+
+  return <div ref={container} className="flex flex-wrap gap-1.5 mb-1.5">
+    {Array.from({length:count},(_,index) =>
+      <ChatAttachmentChip key={index} name={count===1 && name && !name.includes("、") ? name : uiText("ui.ImageViewer.imagePreview")}
+        image={images[index]} onPreview={onPreview} />
+    )}
+  </div>;
+}
+
+const ChatLine = memo(function ChatLine({ role, text, attachments, imageCount, messageRef, issue, files, noticeId, profile, onChooseStyle, onReply, onPreview }: MintBotMessage & {
+  messageRef: string; profile?: MintBotProfile; onChooseStyle: () => void; onReply:(id:string,text:string)=>void; onPreview:(src:string,name:string)=>void;
+}) {
   const [error,setError] = useState("");
   const [copyVisible, setCopyVisible] = useState(false);
   const replyBody = useRef<HTMLDivElement>(null);
@@ -150,6 +189,7 @@ const ChatLine = memo(function ChatLine({ role, text, attachments, issue, files,
   if (role === "user") return (
     <div className="mintbot-user-row">
       <div className="msg-bubble-user rounded-[var(--radius-lg)] rounded-br-[4px] px-[14px] py-1.5 leading-[1.55] min-w-0">
+        {!!imageCount && <SentImages messageRef={messageRef} count={imageCount} name={attachments} onPreview={onPreview} />}
         {attachments && <p className="mintbot-message-files">{attachments}</p>}
         {text && <UserMessageText text={text} />}
         {deliveries}
@@ -230,6 +270,7 @@ export function MintBotWindow(): JSX.Element {
   const pendingAttachments = useRef(0);
   const [preview,setPreview] = useState<ImageViewerState | null>(null);
   const closePreview = useCallback(() => setPreview(null),[]);
+  const openPreview = useCallback((src:string,name:string) => setPreview({src,name}),[]);
   const [attachmentsOpen, setAttachmentsOpen] = useState(false);
   const attachmentsTrigger = useRef<HTMLButtonElement>(null);
   const attachmentsMenuId = useId();
@@ -395,7 +436,8 @@ export function MintBotWindow(): JSX.Element {
           {view?.hasOlder && <button className="settings-action" onClick={() => {
             followLatest.current = false; setHistoryLimit(limit => limit + 80);
           }}>{uiText("ui.MintBot.older")}</button>}
-          {view?.messages.map(({ref, ...message}) => <ChatLine key={ref} {...message} profile={view.profile} onChooseStyle={chooseStyle} onReply={quoteReport} />)}
+          {view?.messages.map(({ref, ...message}) => <ChatLine key={ref} messageRef={ref} {...message} profile={view.profile}
+            onChooseStyle={chooseStyle} onReply={quoteReport} onPreview={openPreview} />)}
           {busy && <div className="mintbot-waiting" role="status" aria-label={uiText("ui.MintBot.waiting")}>
             <span aria-hidden="true" /><span aria-hidden="true" /><span aria-hidden="true" />
           </div>}
@@ -411,7 +453,7 @@ export function MintBotWindow(): JSX.Element {
         {(error || view?.inputError) && <p role="alert">{error || appText(view?.inputError)}</p>}
         {files.length > 0 && <div className="flex flex-wrap items-end gap-1.5 mb-2">
           {files.map(file => <DraftAttachment key={file.id} file={file} disabled={sending}
-            onRemove={() => remove(file.id)} onError={setError} onPreview={(src,name) => setPreview({src,name})} />)}
+            onRemove={() => remove(file.id)} onError={setError} onPreview={openPreview} />)}
         </div>}
         {replyTo && <div className="mintbot-quoted"><span>{replyTo.text}</span><button type="button" className="settings-action"
           aria-label={uiText("ui.MintBot.clearQuote")} onClick={()=>setQuoted(undefined)}>×</button></div>}

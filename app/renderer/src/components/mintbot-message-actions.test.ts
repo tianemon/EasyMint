@@ -56,3 +56,37 @@ it("reveals a reply's copy action for two seconds when the pointer enters its bu
     vi.unstubAllGlobals();
   }
 });
+
+it("shows a sent image in its user bubble and opens it in the existing viewer", async () => {
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT",true);
+  vi.stubGlobal("IntersectionObserver",undefined);
+  const previousApi=window.electronAPI;
+  const src="data:image/png;base64,iVBORw0KGgo=";
+  const ref="initial:input/photo";
+  const sentAttachmentImages=vi.fn(async()=>[src]);
+  Object.assign(window,{electronAPI:{
+    platform:"darwin",mintBot:{
+      view:async()=>({profile:{name:"MiBo"},generation:"initial",sequence:0,busy:false,replyCount:0,
+        draftAttachments:[],target:null,messages:[{ref,role:"user",text:"看这张图",attachments:"截图.png",imageCount:1}]}),
+      onChange:()=>()=>{},activity:async()=>{},sentAttachmentImages,
+    },
+  }});
+  const host=document.createElement("div");
+  document.body.append(host);
+  const root=createRoot(host);
+  try {
+    await act(async()=>root.render(createElement(MintBotWindow)));
+    const image=host.querySelector<HTMLImageElement>(".mintbot-user-row img");
+    expect(image?.getAttribute("src")).toBe(src);
+    expect(image?.alt).toBe("截图.png");
+    expect(sentAttachmentImages).toHaveBeenCalledWith(ref);
+    expect(host.querySelectorAll(".mintbot-user-row button")).toHaveLength(1);
+    await act(async()=>image?.closest("button")?.click());
+    expect(document.querySelector('[role="dialog"][aria-label="截图.png"] img')?.getAttribute("src")).toBe(src);
+  } finally {
+    await act(async()=>root.unmount());
+    host.remove();
+    Object.assign(window,{electronAPI:previousApi});
+    vi.unstubAllGlobals();
+  }
+});

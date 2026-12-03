@@ -1535,6 +1535,12 @@ function createBotRuntime(host:BotHost, store:Store, coordinator:SessionCoordina
     const image = attachments.get(z.uuid().parse(id))?.image;
     return image && `data:${image.mimeType};base64,${image.data}`;
   });
+  ipcMain.handle("mintbot:sent-attachment-images", async (event, value: unknown) => {
+    botOnly(event);
+    const images=await timeline.sentImages(z.string().min(1).max(512).parse(value));
+    botOnly(event);
+    return images.map(image=>`data:${image.mimeType};base64,${image.data}`);
+  });
   ipcMain.handle("mintbot:pick-attachments", async (event, value: unknown) => {
     botOnly(event);
     const kind = z.enum(["image", "file"]).parse(value);

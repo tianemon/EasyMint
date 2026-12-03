@@ -68,7 +68,13 @@
   padding: 0 var(--s4); min-height: 48px; background: transparent;
 }
 html[data-platform="darwin"] .mintbot-header { padding-left: 82px; }
-html:is([data-platform="win32"], [data-platform="linux"]) .mintbot-header { padding-right: 128px; }
+html[data-platform="linux"] .mintbot-header { padding-right: 128px; }
+html[data-platform="win32"] .mintbot-header.tabbar-v3 {
+  /* The window controls occupy the first row (h-7 in WindowControls). */
+  height: auto;
+  padding-block: calc(7 * var(--spacing)) var(--s1);
+  padding-inline: var(--s4);
+}
 .mintbot-menu-trigger.sb-menu-btn { margin-left: auto; }
 .mintbot-menu { display: grid; min-width: 120px; padding: var(--s1); }
 .mintbot-menu button { text-align: left; padding: var(--s2) var(--s3); border-radius: var(--radius-md); font-size: var(--text-sm); }

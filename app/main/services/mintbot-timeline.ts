@@ -1,5 +1,5 @@
 import {closeSync, createReadStream, openSync, readSync, statSync} from "node:fs";
-import {createInterface} from "node:readline";
+import {open as openFile} from "node:fs/promises";
 import {createHash} from "node:crypto";
 import type {FileEntry, SessionEntry} from "@earendil-works/pi-coding-agent";
 import {z} from "zod";
@@ -9,7 +9,7 @@ import type { MintBotInputs, HistoryBound, HistoryInput } from "./mintbot-inputs
 import { getDefineToolFn, getSessionManagerClass } from "./pi-sdk";
 import {messageText} from "./mintbot-tasks";
 import {sameDeliveredFile} from "./agent-materials";
-import {attachmentHistory} from "./mintbot-attachments";
+import {attachmentHistory,attachmentImages} from "./mintbot-attachments";
 import {eventOwner} from "./mintbot-event-journal";
 
 type FileRef = {owner:string; version:number};
@@ -46,14 +46,43 @@ function localDay(day?:string) {
 }
 
 interface BranchStamp { file:string; bytes:number; mtime:bigint; leaf?:string }
+type ImageLocation = {offset:number; length:number; count:number; id?:string; timestamp:string};
+interface ProjectedJournal {
+  lines:Line[];
+  covered:Map<string,FileRef[]>;
+  images:Map<string,ImageLocation>;
+  leaf?:string;
+  file?:string;
+}
 interface Snapshot {
   external:Line[]; byRef:Map<string,Line>; replies:Map<string,Line[]>;users:Line[];deliveries:Line[];
-  fileRefs:Map<string,FileRef[]>;bound:HistoryBound;sequence:number;branch?:BranchStamp;
+  fileRefs:Map<string,FileRef[]>;images:Map<string,ImageLocation>;bound:HistoryBound;sequence:number;branch?:BranchStamp;
 }
 function stamp(file:string):BranchStamp|undefined {
   const stat=statSync(file,{bigint:true,throwIfNoEntry:false});
   return stat?{file:stat.dev+"/"+stat.ino,bytes:Number(stat.size),mtime:stat.mtimeNs}:undefined;
 }
+/** Use byte offsets so previews can read just their own JSONL entry, including on CRLF journals. */
+async function* journalLines(file:string,size:number) {
+  const stream = createReadStream(file,{end:Math.max(0,size-1)});
+  let offset=0;
+  const parts:Buffer[]=[];
+  for await(const chunk of stream) {
+    let start=0;
+    while(start<chunk.length) {
+      const newline=chunk.indexOf(10,start);
+      if(newline<0) {parts.push(chunk.subarray(start));break;}
+      const tail=chunk.subarray(start,newline);
+      const bytes=parts.length?Buffer.concat([...parts,tail]):tail;
+      yield {offset,bytes};
+      offset+=bytes.length+1;
+      parts.length=0;
+      start=newline+1;
+    }
+  }
+  if(parts.length) yield {offset,bytes:Buffer.concat(parts)};
+}
+
 /** Appending regular tool turns preserves the frozen lookup. A fork changes parentId;
  * invalidate rather than serving an abandoned branch. Large/ambiguous edits are rebuilt. */
 function sameBranch(file:string,previous:BranchStamp|undefined,now:BranchStamp|undefined) {
@@ -80,7 +109,7 @@ const cursorSchema=z.object({generation:z.string(),query:z.string(),at:z.number(
   cutoff:z.number().safe(),ref:z.string()}).strict();
 
 export class MintBotTimeline {
-  private journalCache?: {signature:string; pending:Promise<ReturnType<MintBotTimeline["project"]>>};
+  private journalCache?: {signature:string; pending:Promise<ProjectedJournal>};
   constructor(private sessionFile:string, private directory:string, private generation:string, private inputs:MintBotInputs, private ledger:MintBotHandoff) {}
 
   sequence() { return this.ledger.notices().at(-1)?.sequence ?? 0; }
@@ -96,7 +125,7 @@ export class MintBotTimeline {
     return sequence;
   }
 
-  private project(branch:SessionEntry[],sessionId:string,legacy:boolean) {
+  private project(branch:SessionEntry[],sessionId:string,legacy:boolean,locations:WeakMap<FileEntry,ImageLocation>): ProjectedJournal {
     const markers=branch.flatMap(e=>{
       if(e.type==="custom" && e.customType==="mintbot-input" && typeof e.data==="string")return [e.data];
       if(e.type==="custom_message" && e.customType==="mintbot-ack"){const ack=acceptanceMessage(e.details);return ack?[ack.requestId]:[];}
@@ -104,6 +133,7 @@ export class MintBotTimeline {
     });
     const positions=this.inputs.historyPositions(markers);
     const lines:Line[]=[],covered=new Map<string,FileRef[]>(),acks=new Set<string>();
+    const images=new Map<string,ImageLocation>();
     let inputId:string|undefined, replyTo:string|undefined, markedUser=false;
     let eventId: string | undefined;
     for (const [position,entry] of branch.entries()) {
@@ -141,58 +171,93 @@ export class MintBotTimeline {
       const visible=msg.role==="user"?attachmentHistory(body):{text:body};
       const ref="pi/"+sessionId+"/"+(legacy || !entry.id ? legacyId(position,msg.role,point.timestamp,visible.text) : entry.id);
       if(msg.role==="user"){
+        const location=locations.get(entry);
         if(markedUser && inputId && positions.has(inputId)){
-          markedUser=false;replyTo="input/"+inputId;continue;
+          markedUser=false;replyTo="input/"+inputId;
+          if(location) images.set(replyTo,location);
+          continue;
         }
         markedUser=false;inputId=undefined;replyTo=ref;
+        if(location) images.set(ref,location);
       }
-      if(!visible.text && !("attachments" in visible && visible.attachments))continue;
+      if(!visible.text && !("attachments" in visible && visible.attachments) && !images.has(ref))continue;
       lines.push({...point,source:"pi",ref,role:msg.role,replyTo:msg.role==="assistant"?replyTo:undefined,
         ownerRow:inputId?positions.get(inputId):undefined, ...visible,
         fileRefs:msg.role==="assistant"&&inputId?[{owner:inputId,version:1}]:undefined});
     }
-    return {lines,covered,leaf:branch.at(-1)?.id};
+    return {lines,covered,images,leaf:branch.at(-1)?.id};
   }
 
-  private async journal() {
+  private async journal(): Promise<ProjectedJournal> {
+    const empty = (): ProjectedJournal => ({lines:[],covered:new Map(),images:new Map()});
     const stat=statSync(this.sessionFile,{bigint:true,throwIfNoEntry:false});
-    if(!stat){this.journalCache=undefined;return {lines:[] as Line[],covered:new Map<string,FileRef[]>(),leaf:undefined};}
+    if(!stat){this.journalCache=undefined;return empty();}
     const signature=[stat.dev,stat.ino,stat.size,stat.mtimeNs].join("/");
     if(this.journalCache?.signature===signature)return this.journalCache.pending;
     const pending=(async()=>{
       const SM=await getSessionManagerClass();
-      // Opening old session files with a writable manager can migrate them on disk.
-      // The production SDK can project a read-only snapshot, including its active branch.
+      // The SDK projects the active branch from a read-only snapshot.
       const entries:FileEntry[]=[];
-      const stream=createReadStream(this.sessionFile,{end:Math.max(0,Number(stat.size)-1)});
-      try {
-        for await(const line of createInterface({input:stream,crlfDelay:Infinity})) {
-          if(!line.trim()) continue;
-          try {
-            const e: FileEntry=JSON.parse(line);
-            // The chronology uses tree links and displayed text only. In particular,
-            // do not retain image bytes, tool results, thinking, or hidden deliveries
-            // while reconstructing a long active branch.
-            if(e.type==="message") {
-              const m=e.message;
-              if(m.role==="user") m.content=messageText(m.content);
-              else if(m.role==="assistant") m.content=m.stopReason==="stop"?[{type:"text",text:messageText(m.content)}]:[];
-              else if(m.role==="toolResult"){m.content=[];m.details=undefined;}
-            } else if(e.type==="custom_message") {e.content="";if(e.customType!=="mintbot-ack")e.details=undefined;}
-            else if(e.type==="custom" && !["mintbot-input","mintbot-input-end","mintbot-file-refs","mintbot-event-start","mintbot-event-end"].includes(e.customType))e.data=undefined;
-            entries.push(e);
-          } catch { /* an incomplete trailing append is invisible until the next revision */ }
-        }
-      } finally {stream.destroy();}
+      const locations=new WeakMap<FileEntry,ImageLocation>();
+      for await(const {offset,bytes} of journalLines(this.sessionFile,Number(stat.size))) {
+        const line=bytes.toString("utf8");
+        if(!line.trim()) continue;
+        try {
+          const e: FileEntry=JSON.parse(line);
+          if(e.type==="message") {
+            const m=e.message;
+            if(m.role==="user") {
+              const count=attachmentImages(m.content).length;
+              if(count)locations.set(e,{offset,length:bytes.length,count,id:e.id,timestamp:e.timestamp});
+              m.content=messageText(m.content);
+            } else if(m.role==="assistant") m.content=m.stopReason==="stop"?[{type:"text",text:messageText(m.content)}]:[];
+            else if(m.role==="toolResult"){m.content=[];m.details=undefined;}
+          } else if(e.type==="custom_message") {e.content="";if(e.customType!=="mintbot-ack")e.details=undefined;}
+          else if(e.type==="custom" && !["mintbot-input","mintbot-input-end","mintbot-file-refs","mintbot-event-start","mintbot-event-end"].includes(e.customType))e.data=undefined;
+          entries.push(e);
+        } catch { /* an incomplete trailing append is invisible until the next revision */ }
+      }
       const header=entries.find(e=>e?.type==="session");
-      if(!header)return {lines:[] as Line[],covered:new Map<string,FileRef[]>(),leaf:undefined};
+      if(!header)return empty();
       const legacy=(header.version??1)<2;
       const manager=SM.inMemory(this.directory,undefined,entries);
-      return this.project(manager.getBranch(),manager.getSessionId(),legacy);
+      return {...this.project(manager.getBranch(),manager.getSessionId(),legacy,locations),file:stat.dev+"/"+stat.ino};
     })();
     this.journalCache={signature,pending};
     try {return await pending;}
     catch(error){if(this.journalCache?.pending===pending)this.journalCache=undefined;throw error;}
+  }
+
+  async sentImages(ref:string) {
+    const prefix=this.generation+":";
+    if(!ref.startsWith(prefix))return [];
+    const key=ref.slice(prefix.length);
+    if(key.startsWith("input/")) {
+      const id=key.slice(6);
+      if(!this.inputs.current(id))return [];
+      const pending=this.inputs.pendingImages(id);
+      if(pending.length)return pending;
+    }
+    const journal=await this.journal();
+    const source=journal.images.get(key);
+    if(!source)return [];
+    const handle=await openFile(this.sessionFile,"r");
+    try {
+      const stat=await handle.stat({bigint:true});
+      if(stat.dev+"/"+stat.ino!==journal.file || BigInt(source.offset+source.length)>stat.size)return [];
+      const bytes=Buffer.alloc(source.length);
+      let loaded=0;
+      while(loaded<bytes.length) {
+        const {bytesRead}=await handle.read(bytes,loaded,bytes.length-loaded,source.offset+loaded);
+        if(!bytesRead)return [];
+        loaded+=bytesRead;
+      }
+      const entry:FileEntry=JSON.parse(bytes.toString("utf8"));
+      if(entry.type==="message" && entry.message.role==="user" && entry.timestamp===source.timestamp && entry.id===source.id) {
+        return attachmentImages(entry.message.content);
+      }
+      return [];
+    } finally {await handle.close();}
   }
 
   private boundary(request?:string,at=max,exclude=false) {
@@ -202,7 +267,7 @@ export class MintBotTimeline {
 
   private async snapshot(bound:HistoryBound,cutoff:number,onlyDeliveries=false):Promise<Snapshot> {
     const branch=onlyDeliveries?undefined:stamp(this.sessionFile);
-    const journal=onlyDeliveries?{lines:[],covered:new Map<string,FileRef[]>(),leaf:undefined}:await this.journal();
+    const journal:ProjectedJournal=onlyDeliveries?{lines:[],covered:new Map(),images:new Map()}:await this.journal();
     const notices=this.ledger.notices().filter(n=>n.sequence<=cutoff && n.timestamp<=bound.at);
     const fileRefs=onlyDeliveries?new Map<string,FileRef[]>():this.ledger.coveredFileRefs();
     for(const [id,refs] of journal.covered) fileRefs.set(id,[...(fileRefs.get(id)??[]),...refs]);
@@ -232,7 +297,7 @@ export class MintBotTimeline {
       if(line.replyTo){const group=replies.get(line.replyTo); if(group)group.push(line);else replies.set(line.replyTo,[line]);}
     }
     if(branch)branch.leaf=journal.leaf;
-    return {external,byRef,replies,users,deliveries,fileRefs,bound,branch,sequence:notices.at(-1)?.sequence??0};
+    return {external,byRef,replies,users,deliveries,fileRefs,images:journal.images,bound,branch,sequence:notices.at(-1)?.sequence??0};
   }
 
   private window(s:Snapshot,count:number,anchor?:Line,newer=false,range=localDay(),onlyDeliveries=false) {
@@ -278,10 +343,13 @@ export class MintBotTimeline {
     const bound=this.boundary(throughInput);
     const s=await this.snapshot(bound,Math.min(cutoff,bound.cutoff??max));
     const rows=this.window(s,limit+1);
-    const messages=this.withFiles(s,rows.slice(0,limit).reverse()).map(line=>({
-      ref:this.generation+":"+line.ref, ...(line.source === "delivery" ? {noticeId:line.ref.slice("delivery/".length)} : {}), role:line.role, text:line.text, timestamp:line.timestamp, requestId:line.requestId,
-      attachments:line.attachments, files:line.files, issue:line.issue,
-    }));
+    const messages=this.withFiles(s,rows.slice(0,limit).reverse()).map(line=>{
+      const imageCount=s.images.get(line.ref)?.count??line.imageCount;
+      return {
+        ref:this.generation+":"+line.ref, ...(line.source === "delivery" ? {noticeId:line.ref.slice("delivery/".length)} : {}), role:line.role, text:line.text, timestamp:line.timestamp, requestId:line.requestId,
+        attachments:line.attachments, ...(imageCount ? {imageCount} : {}), files:line.files, issue:line.issue,
+      };
+    });
     return {messages,hasOlder:rows.length>limit,sequence:s.sequence,
       replyCount:s.external.filter(line=>line.role==="assistant").length};
   }

@@ -4,7 +4,7 @@ interface Props {
   name: string;
   image?: string;
   onPreview?: (src: string, name: string) => void;
-  onRemove: () => void;
+  onRemove?: () => void;
   disabled?: boolean;
 }
 
@@ -18,8 +18,8 @@ export function ChatAttachmentChip({ name, image, onPreview, onRemove, disabled 
   }
   return <div className="group relative shrink-0 w-16 h-16 rounded-[var(--radius-lg)] bg-surface-alt overflow-hidden flex items-center justify-center">
     {content}
-    <button type="button" disabled={disabled} aria-label={uiText("ui.ChatInput.removeAttachment", { name })}
+    {onRemove && <button type="button" disabled={disabled} aria-label={uiText("ui.ChatInput.removeAttachment", { name })}
       className="absolute top-0 right-0 w-5 h-5 rounded-tr-[var(--radius-lg)] bg-surface-alt/95 text-text-secondary hover:text-danger transition-colors flex items-center justify-center text-[length:var(--text-11)] leading-none"
-      onClick={onRemove}>✕</button>
+      onClick={onRemove}>✕</button>}
   </div>;
 }

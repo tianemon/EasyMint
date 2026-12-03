@@ -6,6 +6,7 @@ import {afterEach,expect,it,vi} from "vitest";
 import {MintBotTimeline} from "./mintbot-timeline";
 import {MintBotInputs} from "./mintbot-inputs";
 import {MintBotHandoff} from "./mintbot-handoff";
+import {attachmentPrompt,uploadedAttachment} from "./mintbot-attachments";
 import {SessionManager} from "@earendil-works/pi-coding-agent";
 
 vi.mock("./pi-sdk",()=>({getSessionManagerClass:async()=>SessionManager,getDefineToolFn:async()=>(tool:unknown)=>tool}));
@@ -136,4 +137,34 @@ it("invalidates the same request's lookup when a later append branches away",asy
   const {appendFileSync}=await import("node:fs");
   appendFileSync(f.journal,JSON.stringify(message("another","u","assistant","different branch",instant-1))+"\n");
   await expect(ask({action:"read",ref:hit.ref})).rejects.toThrow("有效分支");
+});
+
+it("previews queued and saved images without putting image bytes in each history response",async()=>{
+  const f=fixture();
+  const png="iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAusB9Wl6pG0AAAAASUVORK5CYII=";
+  const selected=uploadedAttachment({name:"样本图.png",type:"image/png",data:Uint8Array.from(Buffer.from(png,"base64")).buffer});
+  const requestId="photo";
+  f.inputs.accept({id:requestId,text:"看看这张图",files:[selected]});
+  const page=await f.timeline.page();
+  expect(page.messages).toMatchObject([{ref:"initial:input/photo",attachments:"样本图.png",imageCount:1}]);
+  expect(JSON.stringify(page)).not.toContain(png);
+  expect(await f.timeline.sentImages(page.messages[0].ref)).toEqual([selected.image]);
+
+  expect(f.inputs.claimNext()?.id).toBe(requestId);
+  const prompt=attachmentPrompt("看看这张图",[selected]);
+  const raw=message("photo-entry","begin","user",prompt.text,instant+2);
+  f.writeJournal([marker("begin",null,requestId,instant),{
+    ...raw,message:{...raw.message,content:[{type:"text",text:prompt.text},...prompt.images]},
+  }]);
+  const saved=readFileSync(f.journal,"utf8").replaceAll("\n","\r\n");
+  writeFileSync(f.journal,saved);
+  f.inputs.finish(requestId,"done");
+
+  const reopened=new MintBotTimeline(f.journal,f.root,"initial",f.inputs,f.ledger);
+  expect((await reopened.page()).messages).toMatchObject([{ref:page.messages[0].ref,imageCount:1}]);
+  expect(await reopened.sentImages(page.messages[0].ref)).toEqual([selected.image]);
+  expect(await reopened.sentImages("cleared:input/photo")).toEqual([]);
+  expect(readFileSync(f.journal,"utf8")).toBe(saved);
+  f.inputs.clearHistory();
+  expect(await reopened.sentImages(page.messages[0].ref)).toEqual([]);
 });

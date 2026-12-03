@@ -3,7 +3,7 @@ import { existsSync, mkdirSync, lstatSync } from "node:fs";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import type { MintBotMessage, MintBotSource } from "../../shared/mintbot";
-import type { readMintBotAttachment } from "./mintbot-attachments";
+import { attachmentImages, type readMintBotAttachment } from "./mintbot-attachments";
 
 type Attachment = Awaited<ReturnType<typeof readMintBotAttachment>>;
 export interface AcceptedInput {
@@ -287,10 +287,23 @@ export class MintBotInputs {
     return known;
   }
 
+  pendingImages(id: string) {
+    if (!existsSync(this.file)) return [];
+    return this.use(db => {
+      const rows = db.prepare(`SELECT json_extract(file.value, '$.image') AS image
+        FROM inputs, json_each(inputs.files) AS file
+        WHERE inputs.id=? AND generation=? AND state IN ('queued','running')
+          AND json_type(file.value,'$.image')='object'
+        ORDER BY CAST(file.key AS INTEGER)`).all(id, this.generation);
+      return attachmentImages(rows.map(row=>JSON.parse(String(row.image))));
+    });
+  }
+
   private inputRow(row: Record<string,unknown>): HistoryInput {
     return {requestId:String(row.id),role:"user",text:String(row.text),timestamp:Number(row.timestamp),
       state:String(row.state),position:Number(row.rowid),cutoff:row.cutoff==null?undefined:Number(row.cutoff),
-      attachments:row.names?String(row.names):undefined,issue:row.issue?String(row.issue):undefined};
+      attachments:row.names?String(row.names):undefined,issue:row.issue?String(row.issue):undefined,
+      ...(Number(row.image_count) > 0 ? {imageCount:Number(row.image_count)} : {})};
   }
 
   lastHistoryPosition(): number {
@@ -311,7 +324,8 @@ export class MintBotInputs {
     if (limit<=0 || !existsSync(this.file)) return [];
     const operator=window.newer?">":"<", direction=window.newer?"ASC":"DESC";
     const anchor=window.anchor ? ` AND (timestamp,rowid) ${operator} (?,?)` : "";
-    const query=`SELECT rowid,id,text,names,timestamp,issue,cutoff,state FROM inputs
+    const query=`SELECT rowid,id,text,names,timestamp,issue,cutoff,state,
+      (SELECT COUNT(*) FROM json_each(inputs.files) AS file WHERE json_type(file.value,'$.image')='object') AS image_count FROM inputs
       WHERE generation=? AND state!='cleared' AND timestamp BETWEEN ? AND ? AND rowid<=?${anchor}
       ORDER BY timestamp ${direction},rowid ${direction} LIMIT ?`;
     return this.use(db=>db.prepare(query).all(this.generation,window.start,Math.min(bound.at,window.end),bound.throughRow,

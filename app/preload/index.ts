@@ -34,6 +34,7 @@ const mintBot: MintBotApi = {
   pickAttachments: kind => ipcRenderer.invoke("mintbot:pick-attachments", kind),
   addAttachments: files => ipcRenderer.invoke("mintbot:add-attachments", files),
   attachmentImage: id => ipcRenderer.invoke("mintbot:attachment-image", id),
+  sentAttachmentImages: ref => ipcRenderer.invoke("mintbot:sent-attachment-images", ref),
   removeAttachment: id => ipcRenderer.invoke("mintbot:remove-attachment", id),
   send: (text, requestId, source, attachmentIds,boundary) => ipcRenderer.invoke("mintbot:send", { text, requestId, source, attachmentIds,boundary }),
   stopReply: turnId => ipcRenderer.invoke("mintbot:stop-reply", turnId),
