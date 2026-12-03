@@ -62,6 +62,11 @@ function withinBatch(items:BatchItem[],batch:Batch) {
   return items.every(item=>item.sequence>=batch.first && item.sequence<=batch.through);
 }
 
+function batchNotice(item: BatchItem, published: ReadonlyMap<string, MintBotNotice>) {
+  const notice = typeof item.noticeId === "string" ? published.get(item.noticeId) : undefined;
+  if (notice?.sequence === item.sequence) return notice;
+}
+
 function noticeRef(value:unknown):NoticeRef|undefined {
   if(!value || typeof value!=="object")return;
   const {id,sequence}=value as Partial<NoticeRef>;
@@ -123,9 +128,9 @@ export function selectReport(ledger: MintBotHandoff, rows: readonly MintBotTaskR
 
 /** A queued input can only see the published report selected at its cutoff. */
 export function limitDeliveryProjection(messages: ContextMessage[], generation: string, cutoff: number, sequence: number | null,
-    published?: ReadonlyMap<string,MintBotNotice>): ContextMessage[] {
+    published: ReadonlyMap<string,MintBotNotice>): ContextMessage[] {
   // A promoted historical publication may have both a legacy batch and a real main-session receipt.
-  let included = !!published && sequence !== null && messages.some(message => message.role === "custom" &&
+  let included = sequence !== null && messages.some(message => message.role === "custom" &&
     publishedReply(message,generation,published)?.sequence === sequence);
   // Prefer the newest capture if an older branch captured the same notice too.
   return [...messages].reverse().flatMap((message): ContextMessage[] => {
@@ -136,13 +141,15 @@ export function limitDeliveryProjection(messages: ContextMessage[], generation: 
         return [{ ...message, details } as ContextMessage];
       }
     }
+    // Older releases wrote a raw report without a current-generation publication reference.
+    if (message.role === "custom" && message.customType === "mintbot-notice") return [];
     if (message.role !== "custom" || message.customType !== batchType) return [message];
     if (included || sequence === null || sequence > cutoff) return [];
     const batch = batchDetails(message.details);
     const items = batchItems(message.content);
     if (!batch || batch.generation !== generation || !items || !withinBatch(items, batch)) return [];
     const item = items.find(item => item.sequence === sequence);
-    if (!item) return [];
+    if (!item || !batchNotice(item, published)) return [];
     included = true;
     const projects = batch.itemScopes?.find(scope => scope.sequence === sequence)?.projects ?? [null];
     const details: Batch = { generation, first: sequence, through: sequence, itemScopes: [{ sequence, projects }], privateProjects: projects };
@@ -211,12 +218,14 @@ export async function deliveredContext(session: AgentSession, ledger: MintBotHan
       continue;
     }
     through=Math.max(through,batch.through);
+    if (items.some(item => !batchNotice(item, byId))) unproven = true;
     const item = items.find(item => item.sequence === sequence);
     if (!item || item.sequence > cutoff) continue;
+    const source = batchNotice(item, byId);
+    if (!source) continue;
     captureIndex = index;
     const saved = batch.itemScopes?.find(scope => scope.sequence === item.sequence)?.projects;
-    const source = typeof item.noticeId === "string" ? published.get(noticeKey({ id: item.noticeId, sequence: item.sequence })) : undefined;
-    for (const project of [...(saved ?? []), ...(source?.projects ?? []), ...evidence.projects(item.sources, source?.unscopedSynthesis === true || !source && !saved)]) {
+    for (const project of [...(saved ?? []), ...(source.projects ?? []), ...evidence.projects(item.sources, source.unscopedSynthesis === true)]) {
       privateProjects.add(project);
     }
   }

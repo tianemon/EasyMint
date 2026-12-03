@@ -3,7 +3,7 @@ import {existsSync,mkdtempSync,rmSync} from "node:fs";
 import {tmpdir} from "node:os";
 import path from "node:path";
 import {randomUUID} from "node:crypto";
-import {describe,expect,it} from "vitest";
+import {describe,expect,it,vi} from "vitest";
 import {createAgentSession,DefaultResourceLoader,defineTool,ModelRuntime,SessionManager,SettingsManager} from "@earendil-works/pi-coding-agent";
 import {fauxAssistantMessage,fauxProvider,fauxToolCall} from "@earendil-works/pi-ai/providers/faux";
 import {seedLegacyPublication} from "./__fixtures__/mintbot-published-history";
@@ -68,13 +68,14 @@ describe("MintBot publication boundary",()=>{
         expect(calls).toHaveLength(1);
         expect(selectReport(ledger,ledger.all(),2,"中午好").sequence).toBeNull();
         expect(selectReport(ledger,ledger.all(),2,"FIRST_EVIDENCE 请再看一下").sequence).toBe(1);
-        const latest = limitDeliveryProjection(session.sessionManager.buildSessionProjection().messages,"initial",2,2);
+        const notices = new Map(ledger.notices().map(notice => [notice.id, notice]));
+        const latest = limitDeliveryProjection(session.sessionManager.buildSessionProjection().messages,"initial",2,2,notices);
         expect(JSON.stringify(latest)).toContain("LATER_EVIDENCE");
         expect(JSON.stringify(latest)).not.toContain("FIRST_EVIDENCE");
         expect(ledger.notices().map(notice=>notice.text)).toEqual(["FIRST_EVIDENCE","LATER_EVIDENCE"]);
         const branch=session.sessionManager.getBranch();
         expect(branch.filter(e=>e.type==="custom_message"&&e.customType==="mintbot-reports")).toHaveLength(2);
-        const stale=limitDeliveryProjection(session.sessionManager.buildSessionProjection().messages,"initial",1,1);
+        const stale=limitDeliveryProjection(session.sessionManager.buildSessionProjection().messages,"initial",1,1,notices);
         expect(JSON.stringify(stale)).not.toContain("LATER_EVIDENCE");
       } finally {await session.dispose();}
     } finally {rmSync(root,{recursive:true,force:true});}
@@ -116,7 +117,8 @@ describe("MintBot publication boundary",()=>{
       try {
         expect([...await deliveredContext(reopened,restored,inputs,"initial",1,1,signal)]).toEqual([]);
         expect([...await deliveredContext(reopened,restored,inputs,"initial",3,3,signal)]).toEqual(["original-project"]);
-        const projection=limitDeliveryProjection(reopened.sessionManager.buildSessionProjection().messages,"initial",1,1);
+        const notices = new Map(restored.notices().map(notice => [notice.id, notice]));
+        const projection=limitDeliveryProjection(reopened.sessionManager.buildSessionProjection().messages,"initial",1,1,notices);
         const batch=projection.find(message=>message.role==="custom"&&message.customType==="mintbot-reports");
         expect(batch).toMatchObject({details:{itemScopes:[{sequence:1,projects:[]}],privateProjects:[]}});
         expect(JSON.stringify(batch)).not.toMatch(/PRIVATE_ORIGINAL_BODY|COMBINED_ORIGINAL_BODY/u);
@@ -148,7 +150,24 @@ describe("MintBot publication boundary",()=>{
     const session={sessionManager:{getBranch:()=>[branchEntry]}} as unknown as AgentSession;
     const signal=new AbortController().signal;
     expect([...await deliveredContext(session,ledger,{} as MintBotInputs,"initial",1,1,signal)]).toEqual(["original"]);
-    expect([...await deliveredContext(session,ledger,{} as MintBotInputs,"initial",2,2,signal)]).toEqual([null]);
+    expect([...await deliveredContext(session,ledger,{} as MintBotInputs,"initial",2,2,signal)]).toEqual([]);
+  });
+
+  it("recovers from the ledger when a cached report has the same sequence but a different notice", async () => {
+    const notice: MintBotNotice = { id:"actual-a", sequence:1, timestamp:10, refs:[], sources:[], text:"RIGHT_REPORT" };
+    const branch = [{
+      type:"custom_message", id:"cached", customType:"mintbot-reports",
+      details:{generation:"initial",first:1,through:1,privateProjects:[]},
+      content:prefix+JSON.stringify({items:[{sequence:1,noticeId:"old-b",text:"WRONG_REPORT"}]}),
+    }];
+    const sent = vi.fn();
+    const ledger = { all:() => [], notices:() => [notice] } as unknown as MintBotHandoff;
+    const session = {sessionManager:{getBranch:() => branch},sendCustomMessage:sent} as unknown as AgentSession;
+    await deliveredContext(session,ledger,{} as MintBotInputs,"initial",1,1,new AbortController().signal);
+    expect(sent).toHaveBeenCalledOnce();
+    expect(JSON.stringify(sent.mock.calls[0]?.[0])).toContain("RIGHT_REPORT");
+    const cached = { ...branch[0], role:"custom", timestamp:10, display:false } as const;
+    expect(limitDeliveryProjection([cached],"initial",1,1,new Map([[notice.id,notice]]))).toEqual([]);
   });
 
   it("treats a legacy synthesis as untracked even if its published leaf tasks were public",async()=>{
@@ -235,7 +254,7 @@ describe("MintBot publication boundary",()=>{
       content:[{type:"text",text:"可见的查询正文"}],details,timestamp:Date.now()});
     manager.appendCustomMessageEntry("easymint_memory","可见的历史记忆",false,details);
     const projection=manager.buildSessionProjection().messages;
-    const visible=JSON.stringify(limitDeliveryProjection(projection,generation,0,null));
+    const visible=JSON.stringify(limitDeliveryProjection(projection,generation,0,null,new Map()));
     expect(visible).not.toContain("HOST_ONLY_PROJECT");
     expect(visible).toContain("可见的查询正文");
     expect(visible).toContain("可见的历史记忆");
@@ -255,8 +274,8 @@ describe("MintBot publication boundary",()=>{
       content:prefix+JSON.stringify({items:[{sequence:bodySequence,noticeId:id,sources,text}]})});
     const bad=entry("first",1,2,"OUT_OF_RANGE_BODY"),valid=entry("second",2,2,"SECOND_VALID");
     const badMessage={...bad,role:"custom",display:false,timestamp:100} as const;
-    expect(limitDeliveryProjection([badMessage],"initial",1,1)).toEqual([]);
-    expect(limitDeliveryProjection([badMessage],"initial",2,2)).toEqual([]);
+    expect(limitDeliveryProjection([badMessage],"initial",1,1,new Map())).toEqual([]);
+    expect(limitDeliveryProjection([badMessage],"initial",2,2,new Map())).toEqual([]);
     const branch:unknown[]=reversed?[valid,bad]:[bad,valid],written:string[]=[];
     const session={sessionManager:{getBranch:()=>branch},async sendCustomMessage(message:{content:string;details:unknown}) {
       written.push(message.content);branch.push({id:"repair",type:"custom_message",customType:"mintbot-reports",...message});

@@ -64,9 +64,19 @@ export function botSessionFactory(
     const notices = foreground && foregroundPolicy ? publishedNotices() : [];
     const published = new Map(notices.map(notice => [notice.id, notice]));
     const cutoff = foregroundPolicy?.cutoff ?? Number.MAX_SAFE_INTEGER;
-    const projectHistory = (messages: ReturnType<typeof sessionManager.buildSessionProjection>["messages"]) =>
-      projectMintBotEventMessages(limitDeliveryProjection(messages,generation,cutoff,foregroundPolicy?.reportSequence ?? null,published),
-        generation,cutoff,published,foregroundPolicy?.eventId,foregroundPolicy?.reportSequence);
+    type ContextMessages = ReturnType<typeof sessionManager.buildSessionProjection>["messages"];
+    const currentMemory = (messages: ContextMessages) => {
+      const useRecentMemory = !foregroundPolicy?.eventId && !foregroundPolicy?.maintenance && memoryReference && canUseMemory?.();
+      const currentUser = useRecentMemory ? messages.map(message => message.role).lastIndexOf("user") : -1;
+      return messages.filter((message,index) => message.role !== "custom" ||
+        message.customType !== "easymint_memory" || (currentUser >= 0 && index > currentUser));
+    };
+    const projectHistory = (messages: ContextMessages) => {
+      const selected = foregroundPolicy?.reportSequence ?? null;
+      const visible = projectMintBotEventMessages(limitDeliveryProjection(messages,generation,cutoff,selected,published),
+        generation,cutoff,published,foregroundPolicy?.eventId,selected);
+      return currentMemory(visible);
+    };
     if (foreground && foregroundPolicy) {
       foregroundPolicy.signal.throwIfAborted();
       checkForeground();
@@ -98,17 +108,13 @@ export function botSessionFactory(
             if (!estimator || !foregroundPolicy.maintenance || foregroundPolicy.signal.aborted || !canCompactNow() ||
                 !acceptMintBotCut(event, sessionManager.buildSessionProjection())) return {cancel:true};
             const prep = event.preparation;
-            prep.messagesToSummarize = projectMintBotEventMessages(prep.messagesToSummarize, generation, cutoff, published);
-            prep.turnPrefixMessages = projectMintBotEventMessages(prep.turnPrefixMessages, generation, cutoff, published);
+            prep.messagesToSummarize = projectHistory(prep.messagesToSummarize);
+            prep.turnPrefixMessages = projectHistory(prep.turnPrefixMessages);
           });
         }}] : []),
         ...(inbox ? [{ name: "mintbot-handoff", factory: inbox.extension }] : []),
         ...(memoryReference ? [{ name: "mintbot-memory", factory: (pi: import("@earendil-works/pi-coding-agent").ExtensionAPI) => {
-          pi.on("context", event => {
-            const currentUser = canUseMemory?.() ? event.messages.map(message => message.role).lastIndexOf("user") : -1;
-            return { messages: event.messages.filter((message, index) => message.role !== "custom" ||
-              message.customType !== "easymint_memory" || (currentUser >= 0 && index > currentUser)) };
-          });
+          if (!foreground || !foregroundPolicy) pi.on("context", event => ({messages:currentMemory(event.messages)}));
           pi.on("before_agent_start", async event => {
             if (event.messageType !== "user") return;
             const message = await memoryReference();

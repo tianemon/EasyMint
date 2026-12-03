@@ -43,16 +43,17 @@ export class MintBotMainQueue {
 /** These are observations made by the bound device tool, never by parsing report prose. */
 export function observedRead(callId: string, tool: string, raw: unknown, projects: readonly (string | null)[]): MintBotReadCheck | undefined {
   if (tool !== "project_session_read" || !raw || typeof raw !== "object") return;
-  const {action,sessionId,baseline,criteria,evidence} = raw as Partial<MintBotReadCheck>;
+  const {action,sessionId,workspaceId,baseline,criteria,evidence} = raw as Partial<MintBotReadCheck>;
   if (typeof action !== "string") return;
   const projectId = projects.length === 1 ? projects[0] ?? undefined : undefined;
   if (!projectId && action !== "list_projects") return;
   return { tool, action, projectId, ...(typeof sessionId === "string" ? {sessionId} : {}), baselineCallId: callId,
-    ...(typeof criteria === "string" ? {criteria} : {}), ...(evidence ? {evidence} : {}), ...(baseline ? {baseline} : {}) };
+    ...(typeof workspaceId === "string" ? {workspaceId} : {}), ...(typeof criteria === "string" ? {criteria} : {}), ...(evidence ? {evidence} : {}), ...(baseline ? {baseline} : {}) };
 }
 
 export function verifiesRead(baseline: MintBotReadCheck, later?: MintBotReadCheck) {
   return !!later && later.tool === baseline.tool && later.action === baseline.action &&
     later.projectId === baseline.projectId && later.sessionId === baseline.sessionId &&
+    (baseline.workspaceId === undefined || baseline.workspaceId === later.workspaceId) &&
     (baseline.criteria === undefined || baseline.criteria === later.criteria) && (!baseline.evidence || !!later.evidence);
 }

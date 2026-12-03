@@ -54,7 +54,7 @@ import { localMintBotProjectSessions, localSessionOperationId, localSessionTarge
 import type { MintBotProjectSessions } from "../../shared/mintbot-project-sessions";
 import { getWindowProjectId } from "./window-manager";
 import { getSessionInfo, getSessionMessages } from "./session-service";
-import { readProjectSessionBranch } from "./project-session-read";
+import { historyTool, projectSessionReadCondition, readProjectSessionBranch } from "./project-session-read";
 import type { SessionCoordinator } from "./session-coordinator";
 import type { ProjectService } from "./project-service";
 import type { Store } from "./store";
@@ -336,9 +336,13 @@ function createBotRuntime(host:BotHost, store:Store, coordinator:SessionCoordina
   const researchFile=(runId:string)=>researchJournal(directory,runId);
 
   function cancelParent(task: MintBotTaskRun) {
-    if (task.kind !== "parent" || !["waiting", "running"].includes(task.state)) throw new Error("后续安排已经结束。");
-    ledger.transition({ runId: task.runId, state: "stopped" });
-    if (turn?.event?.runId === task.runId) turn.controller.abort();
+    if (["waiting", "running"].includes(task.state)) {
+      ledger.transition({runId:task.runId,state:"stopped"});
+      if (turn?.event?.runId === task.runId) turn.controller.abort();
+      return false;
+    }
+    if (ledger.withdrawUndelivered(task.runId)) return true;
+    throw new Error("后续安排已经结束。");
   }
 
   function parentFile(runId: string) {
@@ -699,6 +703,9 @@ function createBotRuntime(host:BotHost, store:Store, coordinator:SessionCoordina
       if (disposition.outcome !== "continued" && !ledger.mainEventCurrent(event.id)) throw new Error("原任务或通知范围已经变化。");
       const recheck = event.recheck;
       if (disposition.outcome === "delivered" && recheck) {
+        if (recheck.projectId && sourceRuns.some(run => run.projectId === recheck.projectId)) {
+          assertEventTarget(recheck.projectId);
+        }
         const observed = [...readReceipts.values()].find(item => verifiesRead(recheck,item));
         if (!observed) throw new Error("约定的事后核对尚未取得本轮对应工具和对象的回执。请先查询，或说明仍缺的部分。");
         disposition = {...disposition,observation:observed};
@@ -901,16 +908,22 @@ function createBotRuntime(host:BotHost, store:Store, coordinator:SessionCoordina
         },
       }),
     ];
+    const deliverySchema = z.enum(["final", "quiet"]).optional();
+    const deliveryParameter = {type:"string",enum:deliverySchema.unwrap().options,
+      description:"final 只在完成时汇报，quiet 仅保留记录供用户查询。"};
     const projectParameter = {type:"string",description:"本机登记的目标项目 ID。省略时使用本轮来源项目。"};
     function projectForSession(projectId?:string) {
       const id=projectId ?? sourceId;
       if (!id) throw new Error("请通过 project_session_read 选择目标项目。");
       return id;
     }
-    async function postToOrdinary(projectId:string, sessionId:string, instruction:string, callId:string, title?:string) {
+    async function postToOrdinary(projectId:string, sessionId:string, instruction:string, callId:string,
+      options: {title?:string; delivery?:z.infer<typeof deliverySchema>} = {}) {
       const workspaceId=assertEventTarget(projectId,sessionId);
       const receipt = await projectSessions.send({
-        projectId,...(workspaceId ? {workspaceId} : {}),sessionId,instruction,title,requestId,operationId:localSessionOperationId(requestId,callId,"send"),finalOnly:resultOnly,
+        projectId,...(workspaceId ? {workspaceId} : {}),sessionId,instruction,title:options.title,requestId,
+        operationId:localSessionOperationId(requestId,callId,"send"),
+        finalOnly:resultOnly || options.delivery==="final",...(options.delivery==="quiet" ? {muted:true} : {}),
       },signal);
       const recorded=latest(receipt.taskId);
       if (recorded) observe(recorded);
@@ -920,10 +933,11 @@ function createBotRuntime(host:BotHost, store:Store, coordinator:SessionCoordina
       name:"create_project_session",label:"创建普通项目会话",
       description:"在用户选定的本机 EM 项目创建可在历史列表打开的普通开发会话。可只创建，也可用 instruction 代发首条消息。本机后台子 Agent 使用 dispatch_agent。",
       parameters:{type:"object",additionalProperties:false,properties:{projectId:projectParameter,title:{type:"string"},
-        instruction:{type:"string",description:"仅在还要启动工作时填写首条消息"},replyOnAccept:{type:"string"}}},
+        instruction:{type:"string",description:"仅在还要启动工作时填写首条消息"},delivery:deliveryParameter,replyOnAccept:{type:"string"}}},
       async execute(callId,raw) {
         const args = z.object({projectId:z.string().trim().min(1).optional(),title:z.string().trim().max(120).optional(),
-          instruction:z.string().min(1).max(12000).refine(value=>!!value.trim()).optional(),replyOnAccept:z.string().trim().max(300).optional()}).strict().parse(raw);
+          instruction:z.string().min(1).max(12000).refine(value=>!!value.trim()).optional(),
+          delivery:deliverySchema,replyOnAccept:z.string().trim().max(300).optional()}).strict().parse(raw);
         const projectId = projectForSession(args.projectId);
         const workspaceId=assertEventTarget(projectId);
         const title = args.title || args.instruction?.slice(0,60) || "新会话";
@@ -935,8 +949,8 @@ function createBotRuntime(host:BotHost, store:Store, coordinator:SessionCoordina
         const receipt={...created,created:true};
         if (args.instruction) {
           try {
-            const task=await postToOrdinary(created.projectId,created.sessionId,args.instruction,callId,args.title);
-            return finishOnAcceptance(toolResult({...receipt,...task}),callId,args.replyOnAccept);
+            const task=await postToOrdinary(created.projectId,created.sessionId,args.instruction,callId,args);
+            return finishOnAcceptance(toolResult({...receipt,...task}),callId,args.replyOnAccept,resultOnly || args.delivery==="final");
           } catch (error) {
             signal.throwIfAborted();
             return toolResult({...receipt,submitted:false,error:error instanceof Error ? error.message : String(error)});
@@ -948,18 +962,18 @@ function createBotRuntime(host:BotHost, store:Store, coordinator:SessionCoordina
       name:"send_to_project_session",label:"向普通项目会话发消息",
       description:"代用户向指定本机普通 EM 会话发送消息。用 project_session_read 定位项目和 sessionId，或使用已知的真实会话引用。保留用户指定的原文。会话忙时排队，返回接单回执。",
       parameters:{type:"object",additionalProperties:false,properties:{projectId:projectParameter,sessionId:{type:"string"},
-        instruction:{type:"string"},replyOnAccept:{type:"string"}},required:["sessionId","instruction"]},
+        instruction:{type:"string"},delivery:deliveryParameter,replyOnAccept:{type:"string"}},required:["sessionId","instruction"]},
       async execute(callId,raw) {
         const args=z.object({projectId:z.string().trim().min(1).optional(),sessionId:z.string().trim().min(1).max(256),
-          instruction:z.string().min(1).max(12000).refine(text=>!!text.trim()),replyOnAccept:z.string().trim().max(300).optional()}).strict().parse(raw);
-        const receipt=await postToOrdinary(projectForSession(args.projectId),args.sessionId,args.instruction,callId);
-        return finishOnAcceptance(toolResult(receipt),callId,args.replyOnAccept);
+          instruction:z.string().min(1).max(12000).refine(text=>!!text.trim()),
+          delivery:deliverySchema,replyOnAccept:z.string().trim().max(300).optional()}).strict().parse(raw);
+        const receipt=await postToOrdinary(projectForSession(args.projectId),args.sessionId,args.instruction,callId,args);
+        return finishOnAcceptance(toolResult(receipt),callId,args.replyOnAccept,resultOnly || args.delivery==="final");
       },
     }));
     const materialRefsSchema = z.array(z.string().min(1).max(256)).max(8).optional();
     const materialRefsParameter = { type: "array", items: { type: "string" },
       description: "仅在要随工作交接原始查询资料时，填写那些查询返回的资料引用。" };
-    const deliverySchema = z.enum(["final", "quiet"]).optional();
     const verificationChecks = z.array(z.object({
       label:z.string().trim().min(1).max(80), command:z.string().trim().min(1).max(2000), expectedExitCode:z.number().int().min(0).optional(),
     }).strict()).max(20);
@@ -1179,14 +1193,14 @@ function createBotRuntime(host:BotHost, store:Store, coordinator:SessionCoordina
         }
         if (!ownedTask(task) && !authorizedResearchControl(text, input.action)) throw new Error("普通会话需要明确的任务控制要求。");
         if (task.kind === "parent" && input.action === "stop") {
-          cancelParent(task);
-          return toolResult(taskLabel(latest(task.id)!));
+          const deliveryWithdrawn = cancelParent(task);
+          return toolResult({...taskLabel(latest(task.id)!),deliveryWithdrawn});
         }
         if (task.kind === "session" && input.action === "stop") {
           await stopSessionTask(task);
           return toolResult(taskLabel(latest(task.id)!));
         }
-        if (!ownedTask(task) && !task.trackedSession) throw new Error("找不到可控制的任务。");
+        if (!ownedTask(task) && !task.trackedSession && task.kind !== "parent") throw new Error("找不到可控制的任务。");
         if (input.action === "mute" || input.action === "unmute") {
           return toolResult(ledger.setMuted(task.id, task.runId, input.action === "mute"));
         }
@@ -1264,11 +1278,25 @@ function createBotRuntime(host:BotHost, store:Store, coordinator:SessionCoordina
         outcome:z.enum(["delivered","partial","needs_user","continued","noted"]),text:z.string().trim().min(1).optional(),
       }).parse(raw)); },
     }));
+    // A recheck recorded with its own device receipt survives revisions by different user turns.
+    const boundRead = event && !user ? event.recheck : undefined;
     for (const tool of customTools) {
       const execute = tool.execute;
       tool.execute = async (...args: Parameters<ToolDefinition["execute"]>) => {
         signal.throwIfAborted();
         if (event && tool.name !== "finish_task_report" && !ledger.mainEventCurrent(event.id)) throw new Error("任务所属的执行或范围已变化。");
+        if (boundRead && tool.name === historyTool.name) {
+          const raw = args[1] as Record<string, unknown>;
+          const scope = { ...raw, project: raw.project ?? boundRead.projectId, sessionId: raw.sessionId ?? boundRead.sessionId };
+          const selection = projectSessionReadCondition(scope, receivedAt);
+          if (raw.action !== boundRead.action || scope.project !== boundRead.projectId ||
+              scope.sessionId !== boundRead.sessionId ||
+              (boundRead.criteria !== undefined && boundRead.criteria !== selection.criteria) ||
+              (boundRead.evidence && !selection.evidence)) {
+            throw new Error("当前回合只可重查已登记的项目、会话和查询条件。");
+          }
+          args[1] = scope;
+        }
         const result = await execute(...args);
         const read = (result.details as {mintbotTaskRead?: ReturnType<typeof taskReadScope>} | undefined)?.mintbotTaskRead;
         if (read?.generation !== generation) return result;
@@ -1282,8 +1310,10 @@ function createBotRuntime(host:BotHost, store:Store, coordinator:SessionCoordina
         return { ...result, content: [...result.content, { type: "text" as const, text: "资料引用 " + args[0] }] };
       };
     }
-    // Old orphan events have no genuine user input to authorize a new write or dispatch.
-    const availableTools = event && !user ? customTools.filter(tool => tool.name === "read_mintbot_tasks" || tool.name === "finish_task_report") : customTools;
+    // Events without a single user request cannot authorize a new write or dispatch.
+    const availableTools = event && !user ? customTools.filter(tool =>
+      tool.name === "read_mintbot_tasks" || tool.name === "finish_task_report" || !!boundRead && tool.name === historyTool.name
+    ) : customTools;
     const releaseMemory = memory?.holdForeground();
     try {
       const systemPrompt = profiles.replyPrompt() + (event ? "" : "\n本轮来源窗口（数据） " + context);
@@ -1622,7 +1652,7 @@ function createBotRuntime(host:BotHost, store:Store, coordinator:SessionCoordina
     const { taskId, runId } = runKey.parse(value);
     const task = latest(taskId);
     if (!task || task.runId !== runId) throw new Error("任务版本已变化，请查看当前版本。");
-    if (task.kind === "parent") return cancelParent(task);
+    if (task.kind === "parent") { cancelParent(task); return; }
     if (task.kind === "session") return stopSessionTask(task);
     if (!ownedTask(task)) throw new Error("无法停止此类任务。");
     return stopResearch(task);
@@ -1732,26 +1762,42 @@ function createBotRuntime(host:BotHost, store:Store, coordinator:SessionCoordina
     notify();
   }
 
+  let reviewedSinceUser = false;
+  function claimUserJob() {
+    const input = inputs.claimNext();
+    if (!input) return;
+    reviewedSinceUser = false;
+    inputError = undefined;
+    return () => processMain({kind:"user",input});
+  }
+
   const mainQueue = new MintBotMainQueue(
     () => host.active() && !idle.busy && !quitting && !turn && !recovering && !restoringInputs,
     () => {
       publishReadyReports();
-      const event = ledger.claimMainEvent(inputs.frontier());
-      if (event) return async () => {
-        let authority: ReturnType<MintBotInputs["originalRequest"]>;
-        try {
-          authority = inputs.originalRequest(event.requestId);
-        } catch (error) {
-          ledger.interruptMainEvent(event.id,"暂时无法核对原用户委托。");
-          throw error;
-        }
-        await processMain({kind:"task",event,authority});
-      };
-      const input = inputs.claimNext();
-      if (input) {
-        inputError = undefined;
-        return () => processMain({kind:"user",input});
+      const frontier = inputs.frontier();
+      // Give a queued user a turn after one review. Frozen cutoffs protect available reviews
+      // from indefinite delay when a user keeps sending new messages.
+      if (reviewedSinceUser && frontier.finished < frontier.accepted) {
+        const userJob = claimUserJob();
+        if (userJob) return userJob;
       }
+      const event = ledger.claimMainEvent(frontier);
+      if (event) {
+        reviewedSinceUser = true;
+        return async () => {
+          let authority: ReturnType<MintBotInputs["originalRequest"]>;
+          try {
+            authority = inputs.originalRequest(event.requestId);
+          } catch (error) {
+            ledger.interruptMainEvent(event.id,"暂时无法核对原用户委托。");
+            throw error;
+          }
+          await processMain({kind:"task",event,authority});
+        };
+      }
+      const userJob = claimUserJob();
+      if (userJob) return userJob;
       const next = ledger.claimContinuation();
       if (!next) return;
       return async () => {

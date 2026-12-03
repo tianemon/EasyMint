@@ -26,6 +26,6 @@ export interface ProjectSessionSendReceipt {
 
 export interface MintBotProjectSessions {
   create(input: ProjectSessionOperation & { title: string }, signal: AbortSignal): Promise<ProjectSessionCreated>;
-  send(input: ProjectSessionOperation & { sessionId: string; instruction: string; title?: string; finalOnly?: boolean },
+  send(input: ProjectSessionOperation & { sessionId: string; instruction: string; title?: string; finalOnly?: boolean; muted?: boolean },
     signal: AbortSignal): Promise<ProjectSessionSendReceipt>;
 }

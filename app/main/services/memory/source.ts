@@ -1,5 +1,6 @@
 import type { SessionEntry } from "@earendil-works/pi-coding-agent";
 import { getSessionDataHelpers } from "../pi-sdk";
+import { eventOwner } from "../mintbot-event-journal";
 import { hashText } from "./codec";
 import { selectionConsent } from "./intent-clauses";
 
@@ -69,11 +70,23 @@ export interface MemoryRound {
 }
 
 /** Only successful turns beginning with real user input can be collected. */
-export async function completedMemoryRounds(entries: SessionEntry[]): Promise<MemoryRound[]> {
+export async function completedMemoryRounds(entries: SessionEntry[], mintBot = false): Promise<MemoryRound[]> {
   const rounds: MemoryRound[] = [];
   let user: Array<{ id: string; text: string; time: number }> = [];
   let sourceTurn: MemoryRound["sourceTurn"];
+  let review: string | undefined;
   for (const { sourceEntry, messages } of await messagesOnBranch(entries)) {
+    if (mintBot) {
+      const next = eventOwner(sourceEntry, review);
+      const boundary = sourceEntry.type === "custom" &&
+        (sourceEntry.customType === "mintbot-input" || sourceEntry.customType === "mintbot-input-end");
+      if (boundary || next !== review) {
+        user = [];
+        sourceTurn = undefined;
+      }
+      review = next;
+      if (review) continue;
+    }
     if (sourceEntry.type !== "message") continue;
     for (const message of messages) {
       const input = asUserInput(message);

@@ -110,6 +110,7 @@ export interface MintBotReadCheck {
   projectId?: string;
   sessionId?: string;
   baselineCallId: string;
+  workspaceId?: string;
   criteria?: string;
   evidence?: boolean;
   baseline?: { total?: number; returned?: number; offset?: number; nextOffset?: number | null };

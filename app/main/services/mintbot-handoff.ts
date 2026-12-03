@@ -467,7 +467,8 @@ export class MintBotHandoff {
   withdrawUndelivered(runId: string) {
     const rows = this.rows();
     const run = rows.find(r => r.runId === runId);
-    if (!run || (!ownedTask(run) && !run.trackedSession) || !run.deliveries?.some(d => !d.handled && d.publishedAt === undefined)) return false;
+    if (!run || (!ownedTask(run) && !run.trackedSession && !run.wait) ||
+        !run.deliveries?.some(d => !d.handled && d.publishedAt === undefined)) return false;
     // Keep completed work in history. Cancel only outstanding publications and
     // arrangements which still depend on this withdrawn delivery.
     for (const row of rows) {
@@ -486,11 +487,15 @@ export class MintBotHandoff {
   setMuted(id: string, runId: string, muted: boolean) {
     const rows = this.rows();
     const run = latestTaskRuns(rows).find(r => r.id === id);
-    if (!run || (!ownedTask(run) && !run.trackedSession) || run.runId !== runId) throw new Error("本次执行已变化，请重新定位。");
+    if (!run || (!ownedTask(run) && !run.trackedSession && !run.wait) || run.runId !== runId) throw new Error("本次执行已变化，请重新定位。");
     run.muted = muted;
+    if (run.wait) {
+      run.wait.notify = !muted;
+      run.wait.quietSources = muted;
+    }
     for (const row of rows) {
       if (row !== run) {
-        if (!row.wait?.notify || !row.wait.refs.some(ref => ref.id === id)) continue;
+        if (!row.wait || !row.wait.refs.some(ref => ref.id === id)) continue;
         const mutedTasks = new Set(row.wait.mutedTaskIds);
         if (muted) mutedTasks.add(id);
         else mutedTasks.delete(id);
@@ -769,12 +774,11 @@ export class MintBotHandoff {
     const previous = rows.find(row => row.requestId === requestId && row.wait?.when === when && row.wait.quote === quote
       && JSON.stringify(row.wait.refs) === JSON.stringify(refs) && JSON.stringify(row.wait.recheck) === JSON.stringify(recheck));
     if (previous) return this.waitReceipt(previous);
-    const hasOwned = refs.some(ref => { const run = rows.find(r => r.runId === ref.runId); return ownedTask(run) || run?.trackedSession; });
     const mutedTaskIds = refs.filter(ref => rows.find(run => run.runId === ref.runId)?.muted).map(ref => ref.id);
     const id = randomUUID();
     const row: Row = { id, runId: id, revision: 1, kind: "parent", title: quote.slice(0,80), instruction: quote,
       state: "waiting", requestId, originRequestId:userOrigin(rows,requestId), deliveries: [], wait: { refs, quote, when, recheck, ...(mutedTaskIds.length ? {mutedTaskIds} : {}), notify: !!notifyQuote || publishOnReady, notifyQuote, quietSources,
-        requiresTestRuns: when === "results" && (requireRuns || requirePasses) && hasOwned, requiresPassingTests: when === "results" && requirePasses && hasOwned } };
+        requiresTestRuns: when === "results" && (requireRuns || requirePasses), requiresPassingTests: when === "results" && requirePasses } };
     rows.push(row);
     this.commit(rows);
     return this.waitReceipt(row);
@@ -831,7 +835,7 @@ export class MintBotHandoff {
     return changed;
   }
 
-  private prepareWaits(rows: Row[]) {
+  private prepareWaits(rows: Row[], frontier?: InputFrontier) {
     let changed = this.rebindWaits(rows);
     for (const row of rows) {
       const wait = row.wait;
@@ -845,10 +849,13 @@ export class MintBotHandoff {
       const inputs = wait.refs.map(ref => rows.find(run => run.runId === ref.runId)!);
       const evidence = evidenceForWait(row, inputs);
       const ready = wait.when === "results" ? evidence.length === inputs.length : evidence.length > 0;
-      const exhausted = wait.when === "results" && !wait.requiresTestRuns
-        ? inputs.some(run => !openRun(run.state) && run.state !== "result")
-        : inputs.every(run => !openRun(run.state));
+      const exhausted = inputs.every(run => !openRun(run.state));
       if (!ready && !exhausted) continue;
+      const previousCutoff = wait.afterInput;
+      if (awaitingInput(wait,frontier)) {
+        changed ||= wait.afterInput !== previousCutoff;
+        continue;
+      }
       changed = true;
       if (!ready && wait.when === "decision") {
         row.state = "result";
@@ -869,7 +876,8 @@ export class MintBotHandoff {
           : wait.requiresTestRuns ? "还缺实际运行记录，尚不能按实测结果比较。" : "依赖执行已结束，等待条件未满足。";
       }
       // A condition can require private follow-up work even when the user muted publication.
-      (row.deliveries ??= []).push({key:"main-wait",kind:"parent",version:version(row),order:nextDeliveryOrder(rows),text:""});
+      (row.deliveries ??= []).push({key:"main-wait",kind:"parent",version:version(row),
+        order:nextDeliveryOrder(rows),text:"",afterInput:wait.afterInput});
     }
     return changed;
   }
@@ -908,7 +916,9 @@ export class MintBotHandoff {
     if (wait.when === "decision") return item.kind === "decision" &&
       (parent.state === "waiting" || !!parent.triggerReports?.some(ref => ref.runId === source.runId && ref.key === item.key));
     return ["final","incomplete","status"].includes(item.kind) &&
-      (parent.state === "waiting" || parent.state === "running" || parent.deliveries?.some(delivery => delivery.key === "main-wait"));
+      (parent.state === "waiting" || parent.state === "running" ||
+        parent.deliveries?.some(delivery => delivery.key === "main-wait" && !delivery.handled &&
+          delivery.publishedAt === undefined));
   }
 
   private sourceHeld(row: Row, item: Delivery, rows: Row[]) {
@@ -940,7 +950,7 @@ export class MintBotHandoff {
 
   claimMainEvent(frontier?: InputFrontier): MintBotMainEvent | undefined {
     const rows = this.rows();
-    let changed = this.prepareWaits(rows);
+    let changed = this.prepareWaits(rows,frontier);
     const pending = pendingDeliveries(rows);
     let activeClaim = false;
     for (const {row,item} of pending) {
@@ -957,7 +967,15 @@ export class MintBotHandoff {
     const available = pending.filter(({item}) => !item.handled && !item.presentation && !item.review);
     available.sort((a,b) => Number(!!b.row.wait) - Number(!!a.row.wait));
     for (const {row,item} of available) {
-      if (!this.eventApplicable(row,item,rows)) { item.handled = "obsolete"; changed = true; continue; }
+      if (!this.eventApplicable(row,item,rows)) {
+        item.handled = "obsolete";
+        if (row.wait && row.state === "running") {
+          row.state = "attention";
+          row.error = "等待中的问题或依赖已经变化。";
+        }
+        changed = true;
+        continue;
+      }
       if (this.sourceHeld(row,item,rows)) continue;
       const previous = item.afterInput;
       if (awaitingInput(item,frontier)) {

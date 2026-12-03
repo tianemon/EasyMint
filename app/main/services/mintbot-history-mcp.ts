@@ -2,19 +2,31 @@ import type { ProjectService } from "./project-service";
 import type { getDefineToolFn } from "./pi-sdk";
 import { historyTool, projectSessionReadCondition, readProjectSession } from "./project-session-read";
 import { emHome } from "../utils/paths";
+import { bindProjectDirectory, sameProjectDirectory, type ProjectDirectory } from "./project-directory";
 
 type ReadProjects = Pick<ProjectService, "list">;
 const clientInfo = { name: "easymint-mintbot", version: "1" };
 
-type HistoryResult = Awaited<ReturnType<typeof readProjectSession>>;
+type HistoryResult = Awaited<ReturnType<typeof readProjectSession>> & { workspaceId?: string };
 /** Device-facing contract. The caller sends project/session references; this implementation resolves local paths. */
 export interface MintBotProjectReader {
   read(args: Parameters<typeof readProjectSession>[1], signal?: AbortSignal, requestedAt?: Date): Promise<HistoryResult>;
 }
 export function localMintBotProjectReader(projects: ReadProjects, dataDir = emHome()): MintBotProjectReader {
-  return { read: (args,signal,requestedAt) => readProjectSession(projects,args,signal,dataDir,requestedAt) };
+  return { async read(args, signal, requestedAt) {
+    let bound: { projectId: string; directory: ProjectDirectory } | undefined;
+    const page = await readProjectSession(projects, args, signal, dataDir, requestedAt, project => {
+      if (project.exists) bound = { projectId: project.id, directory: bindProjectDirectory(project.path) };
+    });
+    if (!bound) return page;
+    const project = projects.list().find(row => row.id === bound?.projectId);
+    if (!project?.exists || !sameProjectDirectory(bound.directory, bindProjectDirectory(project.path))) {
+      throw new Error("查询期间项目目录已变化，请重新核对。");
+    }
+    return { ...page, workspaceId: bound.directory.directoryId };
+  } };
 }
-type ReadOrigin = (source: "catalog" | "em", projectId?: string) => void;
+type ReadOrigin = (source: "catalog" | "em", projectId?: string, workspaceId?: string) => void;
 
 /** A built-in MCP server, privately connected to the Bot. No listener or session mutation API. */
 export async function historyServer(projects: ReadProjects, onRead: ReadOrigin, dataDir = emHome(), requestedAt?: Date, reader = localMintBotProjectReader(projects,dataDir)) {
@@ -26,8 +38,8 @@ export async function historyServer(projects: ReadProjects, onRead: ReadOrigin, 
   server.setRequestHandler(ListToolsRequestSchema, async () => ({ tools: [historyTool] }));
   server.setRequestHandler(CallToolRequestSchema, async (req, context) => {
     if (req.params.name !== historyTool.name) throw new Error("未知的 EM 历史读取操作。");
-    const result = await reader.read(req.params.arguments, context.signal, requestedAt);
-    if ("projectId" in result && result.projectId) onRead("em", result.projectId);
+    const { workspaceId, ...result } = await reader.read(req.params.arguments, context.signal, requestedAt);
+    if ("projectId" in result && result.projectId) onRead("em", result.projectId, workspaceId);
     else onRead("catalog");
     return { content: [{ type: "text", text: JSON.stringify(result) }] };
   });
@@ -77,9 +89,12 @@ export function createMintBotHistoryTools(
           args.project ??= source.projectId;
           if (args.action === "read_turns" && args.project === source.projectId && !args.sessionId) args.sessionId = source.sessionId;
         }
-        let origin:"catalog"|"em"="catalog",projectId:string|undefined;
+        let origin: "catalog" | "em" = "catalog";
+        let projectId: string | undefined, workspaceId: string | undefined;
         const [server, { Client }, { InMemoryTransport }] = await Promise.all([
-          historyServer(projects,(source,id)=>{origin=source;projectId=id;},emHome(),requestedAt,reader),
+          historyServer(projects, (source, id, directoryId) => {
+            origin = source; projectId = id; workspaceId = directoryId;
+          }, emHome(), requestedAt, reader),
           import("@modelcontextprotocol/sdk/client/index.js"),
           import("@modelcontextprotocol/sdk/inMemory.js"),
         ]);
@@ -113,6 +128,7 @@ export function createMintBotHistoryTools(
           const observed = successful ? projectSessionReadCondition(args,requestedAt) : undefined;
           return {...result,details:{...scope,...(observed ? {mintbotDeviceRead:{
             action:args.action, ...observed,
+            ...(workspaceId ? {workspaceId} : {}),
             ...(typeof page.sessionId === "string" ? {sessionId:page.sessionId} : {}),
             ...(baseline ? {baseline} : {}),
           }} : {})}};

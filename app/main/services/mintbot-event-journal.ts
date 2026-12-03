@@ -14,7 +14,7 @@ const replyType = "mintbot-published-reply";
 const readCheck = z.object({
   tool: z.string().min(1), action: z.string().min(1).optional(), projectId: z.string().min(1).optional(),
   sessionId: z.string().min(1).optional(), baselineCallId: z.string().min(1),
-  criteria: z.string().optional(), evidence: z.boolean().optional(),
+  workspaceId: z.string().min(1).optional(), criteria: z.string().optional(), evidence: z.boolean().optional(),
   baseline: z.object({
     total: z.number().int().nonnegative().optional(), returned: z.number().int().nonnegative().optional(),
     offset: z.number().int().nonnegative().optional(), nextOffset: z.number().int().nonnegative().nullable().optional(),

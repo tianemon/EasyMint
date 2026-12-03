@@ -321,6 +321,7 @@ export async function readProjectSession(
   signal?: AbortSignal,
   home = emHome(),
   requestedAt?: Date,
+  onProject?: (project: Pick<Project, "id" | "path" | "exists">) => void,
 ) {
   const args = argsSchema.parse(raw);
   const all = projects.list().map(({ id, name, path, exists }) => ({ id, name, path, exists }));
@@ -341,6 +342,7 @@ export async function readProjectSession(
     return { status: matches.length ? "ambiguous_project" : "project_not_found", projects: matches };
   const project = matches[0],
     meta = { projectId: project.id, projectName: project.name };
+  onProject?.(project);
   const rows = await catalog(project, home, signal);
   if (args.action === "list_sessions") {
     const sessions = [];

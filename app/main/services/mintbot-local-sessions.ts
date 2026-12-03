@@ -96,7 +96,7 @@ function targetSessionWindow(projectId: string, projectPath:string) {
 }
 
 export interface LocalSessionHost {
-  projects: ProjectService;
+  projects: Pick<ProjectService, "get" | "list">;
   agents: AgentService;
   store: Store;
   ledger: MintBotHandoff;
@@ -157,7 +157,7 @@ async function submitLocalSessionMessage(host: LocalSessionHost, request: SendIn
     projectId:target.project.id,projectName:target.project.name,sessionId,requestId:request.requestId,
     title:request.title || journal.title || request.instruction.slice(0,80),instruction:request.instruction,
     workspace:{cwd:target.cwd,directoryId:target.directoryId,permissionMode:granted,permissionSessionId:sessionId},
-    finalOnly:request.finalOnly,state:host.pool.busy(slot)||host.agents.getBusyState(sessionId).busy?"queued":"recorded"};
+    finalOnly:request.finalOnly,muted:request.muted || undefined,state:host.pool.busy(slot)||host.agents.getBusyState(sessionId).busy?"queued":"recorded"};
   host.ledger.record(task);
   const submission = new AbortController();
   host.submissions.set(task.runId,submission);
@@ -189,7 +189,7 @@ async function submitLocalSessionMessage(host: LocalSessionHost, request: SendIn
           if (host.agents.getBusyState(sessionId).busy) throw new Error("目标会话已开始另一项工作。");
           releaseCreationOwnership(host.store,target.project.path);
           handedOff=true;
-        },undefined,undefined,attachProjectTurn(task,host.ledger,host.turns,host.changed));
+        },undefined,undefined,attachProjectTurn(task,host.ledger,host.turns,host.changed),check);
       if (result.sessionId !== sessionId) throw new Error("目标会话已变化。");
       const latest=host.ledger.all().find(row=>row.runId===task.runId);
       if (latest?.state === "recorded") host.ledger.transition({runId:task.runId,state:"submitted"});

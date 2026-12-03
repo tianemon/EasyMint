@@ -915,7 +915,7 @@ it("keeps ordinary project session steering tied to a direct user amendment", as
   const worker = new Promise<void>(resolve => { releaseWorker = resolve; });
   let releaseSession: ReturnType<SessionTurnAttachment> | undefined;
   sendMessage.mockImplementationOnce(async (...args) => {
-    const attach = args.at(-1) as unknown as SessionTurnAttachment;
+    const attach = (args as unknown[])[16] as SessionTurnAttachment;
     const session = { sessionId: "old-tab", agent: {},
       sessionManager: { appendCustomEntry: vi.fn(), getBranch: () => [] }, subscribe: () => () => {},
     };
@@ -1681,4 +1681,61 @@ it("keeps a task-triggered ordinary-session action bound to the original project
   await vi.waitFor(()=>expect(ledger.details(taskId)[0]?.mainReview?.outcome).toBe("partial"));
   expect(create).not.toHaveBeenCalled();
   expect(send).not.toHaveBeenCalled();
+});
+
+it.each(["send_to_project_session","create_project_session"] as const)("honors per-task quiet delivery through %s", async name => {
+  const {MintBotHandoff}=await import("./mintbot-handoff");
+  const ledger=new MintBotHandoff(taskFile(),()=>{});
+  let outcome:PromiseSettledResult<unknown> | undefined;
+  fixture.create.mockImplementation(async ({customTools}:{customTools:ToolDefinition[]})=>({
+    session:{messages:[],prompt:async()=>{
+      const tool=customTools.find(candidate=>candidate.name===name)!;
+      const target=name==="send_to_project_session" ? {sessionId:"old-tab"} : {title:"Quiet project session"};
+      [outcome]=await Promise.allSettled([tool.execute("quiet",
+        {...target,instruction:"核对这份资料。",delivery:"quiet"},undefined,undefined,{} as never)]);
+    }},
+  }));
+  await call("send",{text:"请用普通会话核对这份资料，先别汇报。"});
+  await vi.waitFor(()=>expect(outcome).toBeDefined());
+  expect(outcome).toMatchObject({status:"fulfilled"});
+  await vi.waitFor(()=>expect(sendMessage).toHaveBeenCalledOnce());
+  const task=ledger.all()[0]!;
+  expect(ledger.details(task.id)[0]).toMatchObject({muted:true});
+  ledger.transition({runId:task.runId,state:"result",result:"核对结果"},1);
+  expect(ledger.details(task.id)[0]?.result).toBe("核对结果");
+  expect(ledger.claimMainEvent()).toBeUndefined();
+  expect(ledger.publishPending()).toBe(0);
+});
+
+it("gives an accepted user message a turn after one ready review instead of draining every event first", async () => {
+  const {MintBotHandoff}=await import("./mintbot-handoff");
+  const inputs=new MintBotInputs(path.dirname(taskFile()));
+  const ledger=new MintBotHandoff(taskFile(),()=>{});
+  let release!:()=>void;
+  const active=new Promise<void>(resolve=>{release=resolve;});
+  const user1="第一条普通聊天", user2="第二条普通聊天";
+  const order:string[]=[];
+  fixture.review.mockImplementation(event=>{
+    order.push(event.title);
+    return {outcome:"delivered"};
+  });
+  fixture.create.mockResolvedValue({session:{messages:[],prompt:async(text:string)=>{
+    order.push(text);
+    if(text===user1) await active;
+  }}});
+  try{
+    await call("send",{text:user1});
+    await vi.waitFor(()=>expect(order).toEqual([user1]));
+    const titles=["已完成的任务 A","已完成的任务 B","已完成的任务 C"];
+    for(const title of titles){
+      const id=randomUUID();
+      ledger.record({id,runId:id,revision:1,kind:"research",state:"running",title,instruction:title});
+      ledger.transition({runId:id,state:"result",result:title},1);
+    }
+    expect(ledger.claimMainEvent(inputs.frontier())).toBeUndefined();
+    await call("send",{text:user2});
+    release();
+    await vi.waitFor(()=>expect(ledger.notices()).toHaveLength(3));
+    expect(order).toEqual([user1,titles[0],user2,titles[1],titles[2]]);
+  }finally{release();}
 });

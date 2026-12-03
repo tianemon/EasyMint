@@ -1936,9 +1936,12 @@ export class AgentService {
     sandboxDraftKey?: string,
     sandboxStatusToOrigin?: (data: { sessionId: string; tabId?: string; state: import("./sandbox/windows-session-prewarm").WindowsPreparationStatus; error?: string; preparationId: string }) => void,
     attachTurn?: SessionTurnAttachment,
+    /** Host preflight for a device-bound session after asynchronous admission. */
+    validateBoundTarget?: () => void,
   ): Promise<{ chatId: string; sessionId: string }> {
     if (resumeSessionId) await waitForSessionPermissionTransition(resumeSessionId);
     this.assertAcceptingWork();
+    validateBoundTarget?.();
     const resolvedPath = path.resolve(resolveHome(projectPath));
     if (resumeSessionId) {
       const active = attachTurn && this.findActiveChat(resumeSessionId);
@@ -1965,7 +1968,10 @@ export class AgentService {
       if(resumeSessionId && readCache(resumeSessionId)?.collaborationModeIds===undefined)writeCache(resumeSessionId,{collaborationModeIds:fixedModes,collaborationModesLocked:true});
       const requestedModes = resumeSessionId ? undefined : collaborationModeIds?.filter(id => availableModes.some(mode => mode.id === id));
       // 无项目时 cwd 是 workspace 兜底目录——确保存在(不存在则 Pi 会话创建失败)
-      if (!fs.existsSync(resolvedPath)) fs.mkdirSync(resolvedPath, { recursive: true });
+      if (!fs.existsSync(resolvedPath)) {
+        if (validateBoundTarget) throw new Error("目标会话的项目目录已不可用。");
+        fs.mkdirSync(resolvedPath, { recursive: true });
+      }
 
       // 已有活跃会话 → 直接用
       if (resumeSessionId) {
@@ -1978,6 +1984,7 @@ export class AgentService {
           const settled = await waitForAbortSettlement(Promise.resolve(), inFlight.promptDone, ABORT_SETTLEMENT_TIMEOUT_MS);
           if (!settled) throw new Error("上一轮仍未结束，请稍后重试");
         }
+        validateBoundTarget?.();
         // Windows mode changes are committed separately. A queued message may
         // still carry a snapshot from a renderer that hasn't received the change.
         if (process.platform === "win32") permissionMode = readCache(resumeSessionId)?.permissionMode ?? permissionMode;
@@ -2026,6 +2033,7 @@ export class AgentService {
             }
           }
           this.assertAcceptingWork();
+          validateBoundTarget?.();
           if (fixedModes?.includes(UI_DESIGN_MODE_ID) && normalizePermissionMode(readCache(resumeSessionId)?.permissionMode ?? permissionMode) !== "readonly") ensureDesignerTemplates(resolvedPath);
           handoff();
           this.launchPrompt(existing.session, resumeSessionId, existing.chatId, message, existing, images, systemPayload, attachTurn);
@@ -2123,6 +2131,7 @@ export class AgentService {
           if (resumeSessionId) {
             const sessions = await listPiSessions(resolvedPath);
             this.assertAcceptingWork();
+            validateBoundTarget?.();
             const found = sessions.filter(s => s.id === resumeSessionId);
             const info = found[0];
             if (attachTurn && (found.length !== 1 || !info || path.resolve(info.cwd) !== resolvedPath)) {
@@ -2198,6 +2207,12 @@ export class AgentService {
           onStale: () => console.warn(`[agent] 会话创建期间权限从完全访问收紧，弃用已建会话重建 ${resumeSessionId ?? newSessionId}`),
         });
         if(this.shuttingDown){await session.abort();await disposePiSession(session);this.assertAcceptingWork();}
+        try {
+          validateBoundTarget?.();
+        } catch (error) {
+          await disposePiSession(session);
+          throw error;
+        }
 
         // 注册临时 ID → 真实 ID 映射：task 委派创建时解析,按真实 ID 建子会话目录
         if (!resumeSessionId) {

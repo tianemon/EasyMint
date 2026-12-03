@@ -10,7 +10,7 @@ import { botDirectory, botConfiguration } from "../mintbot-generation";
 import { MemoryCollector, type MemoryBackend } from "./background";
 import { hashText } from "./codec";
 import { estimateMemoryTokens, memoryAllowance } from "./context";
-import { DOCUMENT_SEED, documentTransaction, readDocument } from "./document-store";
+import { DOCUMENT_SEED, documentTransaction } from "./document-store";
 import { forgetConsent, memoryEditConsent, projectConsent } from "./intent-clauses";
 import { editMemory, memoryDocumentFile, memoryFile, readMemory, readMemoryExcerpts, validateMarkdown, type MemoryEdit } from "./markdown";
 import { machineSnapshot, readDevelopLog, type MachineCache } from "./memory-source";
@@ -239,7 +239,7 @@ export class MemoryService {
 
   async capture(context: MemorySessionContext, sessionFile: string, mintBot = false): Promise<void> {
     if (!this.backgroundEnabled() || !this.canRecord(context.sessionId)) return;
-    const round = (await completedMemoryRounds(context.entries)).at(-1);
+    const round = (await completedMemoryRounds(context.entries, mintBot)).at(-1);
     const cutoff = Math.max(this.startedAt, this.settings().enabledAt ?? 0);
     if (!round || !(round.startedAt >= cutoff)) return;
     if (mintBot && (sessionFile !== this.botSessionFile() || round.messageEntryIds.length !== 2)) return;
