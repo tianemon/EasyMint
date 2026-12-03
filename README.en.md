@@ -207,7 +207,9 @@ Task progress is visible in the panel. Role-specific tasks use their assigned te
 
 ### Agent templates
 
-Project chats and MintBot use the built-in Builder, Evaluator, and Web research roles. EasyMint assigns tools according to the role, target project, and task permissions. Edit the main chat profile in Settings → Agent → Main chat. MintBot handles quick lookups, new notes, and explicit document appends directly. The research role can check public sources and material in a bound project and deliver a report into the conversation. Project edits and command verification run in project workers.
+You can edit the development chat personality and rules in Settings → Agent → Conversations → Development chat. Development chats and MiBo can use the built-in Builder, Evaluator, and research roles as needed.
+
+Open MiBo from the bottom-right corner of a project window to look up records from local projects, assign tasks, and receive results in the same conversation. Change its appearance, model, thinking level, personality, and rules from MiBo settings.
 
 ### Project management
 
