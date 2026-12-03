@@ -5,7 +5,7 @@ import { DOCUMENT_SEED, documentTransaction, readDocument, writeDocument } from 
 import { applyMemoryEdits, legacyMemoryHistoryFile, memoryFile, MEMORY_HISTORY_FILE, memoryPath,
   migrateMemoryHistoryName, validateMarkdown, type MemoryEdit } from "./markdown";
 import { readLegacySnapshot, type LegacyRecord } from "./legacy-snapshot";
-import { readExperienceCatalogs } from "./legacy-experiences";
+import { hasLegacyExperienceDirectory, readExperienceCatalogs } from "./legacy-experiences";
 import { cleanMigratedFiles, migrationBackups, textFingerprint, verifyMigrationOutputs, type MigrationCleanup, type MigrationFile } from "./migration-cleanup";
 
 const ENTRY = /^([ \t]*)(\\?[-*])([ \t]+)(.+?)[ \t]+\\?<!--[ \t]*(?:memory|m):([0-9a-zA-Z:!./_-]+)(?:[ \t]+r:(\d+))?[ \t]*-->(?:\\)?[ \t]*$/u;
@@ -133,6 +133,7 @@ function filesIn(directory: string): fs.Dirent[] {
 }
 
 function experienceDocuments(directory: string): string[] {
+  if (!hasLegacyExperienceDirectory(directory)) return [];
   const files = (folder: string) => filesIn(folder)
     .filter(entry => entry.isFile() && entry.name.endsWith(".md"))
     .map(entry => path.join(folder, entry.name));

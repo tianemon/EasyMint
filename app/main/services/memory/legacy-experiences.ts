@@ -36,18 +36,29 @@ function experienceNote(value: unknown, indexed: boolean): string {
 
 type LegacyCatalog = { file: string; content: string; notes: string[] };
 
+export function hasLegacyExperienceDirectory(directory: string): boolean {
+  const stat = fs.lstatSync(directory, { throwIfNoEntry: false });
+  // An empty placeholder has no entries to import. Leave the file in place.
+  if (!stat || (stat.isFile() && stat.size === 0)) return false;
+  if (!stat.isDirectory()) throw new Error("旧记忆目录须为普通目录，原文件已保留");
+  return true;
+}
+
 /** The first format kept bodies in JSON. The subsequent format added separate Markdown files. */
 export function readExperienceCatalogs(directory: string): LegacyCatalog[] {
   const parent = path.dirname(directory);
   const locations = [
-    { file: path.join(directory, "index.json"), format: "index" },
-    { file: path.join(directory, "archive", "index.json"), format: "archive" },
     { file: path.join(parent, "experiences.json"), format: "records" },
     { file: path.join(parent, "experiences-archive.json"), format: "records" },
   ];
-  for (const folder of [directory, path.join(directory, "archive")]) {
-    const stat = fs.lstatSync(folder, { throwIfNoEntry: false });
+  if (hasLegacyExperienceDirectory(directory)) {
+    const archive = path.join(directory, "archive");
+    const stat = fs.lstatSync(archive, { throwIfNoEntry: false });
     if (stat && !stat.isDirectory()) throw new Error("旧经验目录须为普通目录，原文件已保留");
+    locations.unshift(
+      { file: path.join(directory, "index.json"), format: "index" },
+      { file: path.join(archive, "index.json"), format: "archive" },
+    );
   }
   return locations.flatMap(({ file, format }) => {
     const content = readDocument(file);

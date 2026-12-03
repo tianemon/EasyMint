@@ -909,3 +909,39 @@ it("keeps already-converted Markdown readable if the former converter left an un
   expect(readDocument(memoryFile(root))).toBe(current);
   expect(readDocument(memoryPath(root, "memory.sqlite"))).toContain("无法识别");
 });
+
+it("migrates memory alongside an empty legacy experiences placeholder", () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "em-memory-experiences-placeholder-"));
+  roots.push(root);
+  const placeholder = path.join(root, "experiences");
+  const catalog = placeholder + ".json";
+  const database = memoryPath(root, "memory.sqlite");
+  const source = memoryFile(root);
+  fs.writeFileSync(placeholder, "");
+  writeDocument(catalog, JSON.stringify([{ id: "old", memory: "旧经验单文件内容。" }]));
+  writeDocument(source, "# MEMORY\n\n- 用户保留的正文。 <!-- memory:global/note r:1 -->\n");
+  const legacy = new DatabaseSync(database);
+  legacy.exec("PRAGMA application_id=1162693937; CREATE TABLE memory(key TEXT, json TEXT)");
+  legacy.close();
+
+  expect(migrateLegacyMemory(root)).toBeUndefined();
+  expect(readDocument(source)).toContain("- 用户保留的正文。\n");
+  expect(readDocument(memoryFile(root, undefined, true))).toContain("旧经验单文件内容。");
+  expect(fs.readFileSync(placeholder, "utf8")).toBe("");
+  expect(fs.existsSync(database)).toBe(false);
+  expect(fs.existsSync(catalog)).toBe(false);
+  expect(migrateLegacyMemory(root)).toBeUndefined();
+});
+
+it("preserves memory when a nonempty file occupies the legacy experiences directory", () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "em-memory-experiences-conflict-"));
+  roots.push(root);
+  const conflict = path.join(root, "experiences");
+  const original = "# MEMORY\n\n- 用户保留的正文。 <!-- memory:global/note r:1 -->\n";
+  writeDocument(conflict, "未知的用户文件。");
+  writeDocument(memoryFile(root), original);
+
+  expect(() => migrateLegacyMemory(root)).toThrow("旧记忆目录须为普通目录");
+  expect(readDocument(conflict)).toBe("未知的用户文件。");
+  expect(readDocument(memoryFile(root))).toBe(original);
+});
