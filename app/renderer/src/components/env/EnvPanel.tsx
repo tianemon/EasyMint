@@ -1,6 +1,5 @@
 import { useEffect, useRef, useState } from "react";
 import type { EnvItem, EnvReport, EnvironmentState } from "@shared/environment";
-import { WINDOWS_SANDBOX_ENABLED } from "@shared/windows-sandbox";
 import { appText, uiText, useUiLocale } from "../../lib/i18n";
 import { useSettingsStore } from "../../stores/settings-store";
 import { confirmDialog } from "../ui/ConfirmDialog";
@@ -41,7 +40,7 @@ function useDevelopmentTools(report: EnvReport | null) {
     let active = true;
     const specs = [
       ...(api.platform === "win32" ? [] : [{ id: "git" as const, label: "Git", url: "https://git-scm.com/downloads" }]),
-      { id: "nodeRuntime" as const, label: "Node.js", url: "https://nodejs.org/" },
+      ...(api.platform === "win32" ? [] : [{ id: "nodeRuntime" as const, label: "Node.js", url: "https://nodejs.org/" }]),
       { id: "codegraph" as const, label: "CodeGraph" },
     ];
     void Promise.all(specs.map(async ({ id, label, url }): Promise<Row> => {
@@ -59,6 +58,7 @@ function rowForItem(item: EnvItem): Row {
   switch (item.id) {
     case "windowsRuntime": return { ...item, label: uiText("environment.runtime"), description: uiText("environment.runtimeDescription") };
     case "winSandbox": return { ...item, label: uiText("environment.protection"), description: uiText("environment.protectionDescription") };
+    case "windowsToolchain": return { ...item, description: uiText("environment.windowsToolchainDescription") };
     case "bwrap": return { ...item, label: "bubblewrap", description: uiText("environment.bwrapDescription") };
     case "socat": return { ...item, label: "socat", description: uiText("environment.socatDescription") };
     case "rg": return { ...item, label: "ripgrep", description: uiText("environment.rgDescription") };
@@ -105,20 +105,22 @@ export function EnvPanel({ variant = "settings", autoFix = false, onReady, waitF
   const setSandboxDisabled = useSettingsStore(s => s.setSandboxDisabled);
   const [expanded, setExpanded] = useState<string>();
   const [authorizedSelection, setAuthorizedSelection] = useState<string[]>();
-  const [minElapsed, setMinElapsed] = useState(!autoFix);
+  const waitForAutoFix = autoFix && window.electronAPI?.platform !== "win32";
+  const [minElapsed, setMinElapsed] = useState(!waitForAutoFix);
   const started = useRef(false);
   const readySent = useRef(false);
   const focusRow = useRef<HTMLLIElement>(null);
   const focused = useRef<string | undefined>(undefined);
+  const mxcReport = report?.items.some(item => item.id === "windowsToolchain");
   const items = report?.items.filter(item =>
-    item.id !== "winSandbox" || (!isOnboarding && WINDOWS_SANDBOX_ENABLED),
+    item.id !== "winSandbox" || !isOnboarding || mxcReport,
   ) ?? [];
   const authorization = !operation && authorizedSelection?.every(id => items.some(item => {
     const strategy = item.fix.auto?.strategy;
     return item.id === id && strategy && installable(item, strategy);
   })) ? authorizedSelection : undefined;
   const packages = items.filter(item => installable(item, "pkg"));
-  const portable = items.find(item => installable(item, "windowsRuntime"));
+  const portable = items.find(item => item.required && installable(item, "windowsRuntime"));
   const userns = items.find(item => installable(item, "usernsProfile"));
   const problems = requiredEnvironmentProblems(report, sandboxDisabled);
   const autoAction = nextAutoAction({
@@ -150,10 +152,10 @@ export function EnvPanel({ variant = "settings", autoFix = false, onReady, waitF
   });
 
   useEffect(() => {
-    if (!autoFix) return;
+    if (!waitForAutoFix) return;
     const timer = setTimeout(() => setMinElapsed(true), 5000);
     return () => clearTimeout(timer);
-  }, [autoFix]);
+  }, [waitForAutoFix]);
 
   const ready = Boolean(report && !checking && !probeFailed && !operation && !autoAction && problems.length === 0);
   useEffect(() => {

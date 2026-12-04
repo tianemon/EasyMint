@@ -5,7 +5,7 @@
  * - `pkg`（Linux）：包管理器 + pkexec 单命令（系统弹授权框）
  * - `usernsProfile`（Linux）：加载 AppArmor profile 给 bwrap 放行 userns（pkexec；见 fixUserns）
  * - `winInstall`（Windows）：srt 自带的一次性装配（隔离账户 + WFP 网络过滤，自提权 → 一次 UAC）
- * - `windowsRuntime`（Windows）：随包 Git/Bash 的用户级准备与修复，不提权
+ * - `windowsRuntime`（Windows）：按需下载并准备用户级 Git Bash 兼容组件
  *
  * 为什么用阶段而非解析包管理器输出：apt/dnf/pacman/zypper 的输出格式、进度条、语言各不相同，
  * 解析必然脆弱且随时被上游改坏；阶段化在两家策略上都成立，进度条用"不确定态"更诚实。

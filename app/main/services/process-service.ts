@@ -4,13 +4,22 @@
  * 检测入口：只读 <project>/.easymint/run.json（Mint 开发完生成）。
  */
 
-import { spawn, execSync, type ChildProcess } from "child_process";
+import { spawn, execSync } from "child_process";
+import { randomUUID } from "node:crypto";
 import { existsSync, readFileSync, writeFileSync, watch } from "node:fs";
-import { join } from "node:path";
+import { realpath } from "node:fs/promises";
+import { join, resolve } from "node:path";
 import http from "node:http";
+import https from "node:https";
 import { BrowserWindow } from "electron";
 import { resolveHome } from "../utils/paths";
 import { createCodingAwareDecoder } from "./background-shell/encoding";
+import { createExecutionContext } from "./permission/execution-context";
+import { isWithin } from "./permission/access-policy";
+import { isSystemMutationCommand } from "./permission/agent-permission-service";
+import { startWindowsMxc } from "./sandbox/windows-mxc";
+import { powerShellArgs, stopWindowsCommand, systemPowerShell, type CommandChild } from "./sandbox/windows-command";
+import { prepareWindowsProjectDependencies } from "./windows-project-dependencies";
 
 /** 已知 platform 值（前端配色用），未列出的用默认色 */
 export type RunPlatform =
@@ -27,6 +36,7 @@ export interface Runnable {
   run_command: string;
   cwd?: string;          // 工作目录（相对项目根），默认 "."
   install_command?: string;  // 依赖安装命令
+  shell?: "powershell" | "cmd";
   url?: string;          // 启动后访问地址
 }
 
@@ -37,11 +47,14 @@ export interface ProcessStatus {
   output: string[];
   /** 服务就绪（有 url 配置时：HTTP 探测 2xx/3xx；无 url 的进程不参与 ready 语义） */
   ready?: boolean;
+  starting?: boolean;
+  previewUrl?: string;
 }
 
 interface ProcessInfo {
-  proc: ChildProcess;
+  proc: CommandChild;
   projectPath: string;
+  port?: number;
   pid: number;
   run_command: string;
   output: string[];
@@ -52,29 +65,54 @@ interface ProcessInfo {
   ready?: boolean;
   readyTimer?: NodeJS.Timeout;
   readyNotified?: boolean;
+  exited: Promise<void>;
 }
 
-const processes = new Map<string, ProcessInfo>(); // key = run_command
+const processes = new Map<string, ProcessInfo>();
+const preparing = new Map<string, { projectPath: string; controller: AbortController; task: Promise<void>; output: string[] }>();
+
+function windowsProjectKey(projectPath: string): string {
+  return resolve(resolveHome(projectPath)).toLowerCase();
+}
+
+function processKey(commandId: string, projectPath?: string): string {
+  if (process.platform !== "win32") return commandId;
+  return JSON.stringify([projectPath ? windowsProjectKey(projectPath) : null, commandId]);
+}
 const MAX_LOG = 500;
 
 /** 补全 PATH - 打包 app 的 process.env.PATH 不含 node/npm 所在目录 */
 function buildEnv(): NodeJS.ProcessEnv {
-  const extra = process.platform === "win32"
-    ? [`${process.env.ProgramFiles}\\nodejs`, `${process.env.APPDATA}\\npm`]
-    : ["/opt/homebrew/bin", "/usr/local/bin"];
-  const sep = process.platform === "win32" ? ";" : ":";
-  return { ...process.env, PATH: `${extra.join(sep)}${sep}${process.env.PATH}` };
+  return process.platform === "win32" ? { ...process.env }
+    : { ...process.env, PATH: `/opt/homebrew/bin:/usr/local/bin:${process.env.PATH}` };
 }
 
-function broadcast(commandId: string, line: string, stream: "stdout" | "stderr"): void {
+function broadcast(commandId: string, line: string, stream: "stdout" | "stderr", projectPath: string): void {
+  const scope = process.platform === "win32" ? { projectPath } : {};
   for (const win of BrowserWindow.getAllWindows()) {
-    if (!win.isDestroyed()) win.webContents.send("process:output", { commandId, line, stream });
+    if (!win.isDestroyed()) win.webContents.send("process:output", { commandId, line, stream, ...scope });
   }
 }
 
-function broadcastStatus(commandId: string, running: boolean, ready?: boolean): void {
+function broadcastStatus(commandId: string, running: boolean, projectPath?: string, ready?: boolean, previewUrl?: string, starting = false): void {
+  const scope = process.platform === "win32" ? { projectPath, starting, previewUrl } : {};
   for (const win of BrowserWindow.getAllWindows()) {
-    if (!win.isDestroyed()) win.webContents.send("process:status-changed", { commandId, running, ready });
+    if (!win.isDestroyed()) win.webContents.send("process:status-changed", { commandId, running, ready, ...scope });
+  }
+}
+
+function windowsPreviewUrl(configured: string | undefined, port: number | undefined): string | undefined {
+  if (!configured) return undefined;
+  try {
+    const url = new URL(configured);
+    if (url.protocol !== "http:" && url.protocol !== "https:") return undefined;
+    if (url.hostname === "0.0.0.0") url.hostname = "127.0.0.1";
+    if (url.hostname === "[::]") url.hostname = "[::1]";
+    if (!["localhost", "127.0.0.1", "[::1]"].includes(url.hostname) || url.username || url.password) return undefined;
+    if (port) url.port = String(port);
+    return url.href;
+  } catch {
+    return undefined;
   }
 }
 
@@ -107,6 +145,7 @@ function readRunJson(projectPath: string): Runnable[] {
         run_command: c.run_command as string,
         cwd: c.cwd as string | undefined,
         install_command: c.install_command as string | undefined,
+        ...(c.shell === "powershell" || c.shell === "cmd" ? { shell: c.shell } : {}),
         url: c.url as string | undefined,
       });
     }
@@ -150,6 +189,7 @@ export function saveRunJson(projectPath: string, runnables: Runnable[]): void {
         run_command: r.run_command,
         url: r.url || "",
         ...(r.install_command ? { install_command: r.install_command } : {}),
+        ...(r.shell ? { shell: r.shell } : {}),
       };
     }),
   };
@@ -190,67 +230,106 @@ export function ensureRunJsonWatch(projectPath: string): void {
 }
 
 /** 启动进程 */
-export function startProcess(projectPath: string, commandId: string, port?: number): void {
+export function startProcess(projectPath: string, commandId: string, port?: number): Promise<void> {
+  const key = processKey(commandId, projectPath);
+  if (processes.has(key)) return Promise.resolve();
+  const current = preparing.get(key);
+  if (current) return current.task;
+  const controller = new AbortController();
+  const output: string[] = [];
+  const task = launchProcess(projectPath, commandId, key, port, controller.signal, output)
+    .catch(error => { if (process.platform !== "win32" || !controller.signal.aborted) throw error; })
+    .finally(() => {
+      if (preparing.get(key)?.controller !== controller) return;
+      preparing.delete(key);
+      if (process.platform === "win32" && !processes.has(key)) broadcastStatus(commandId, false, projectPath);
+    });
+  preparing.set(key, { projectPath, controller, task, output });
+  if (process.platform === "win32") broadcastStatus(commandId, false, projectPath, undefined, undefined, true);
+  return task;
+}
+
+async function launchProcess(
+  projectPath: string, commandId: string, key: string, port: number | undefined, signal: AbortSignal, output: string[],
+): Promise<void> {
   const resolved = resolveHome(projectPath);
-  if (processes.has(commandId)) return;
 
   const config = getCommandConfig(projectPath, commandId);
   const run_command = commandId;
   const cwd = config?.cwd ? join(resolved, config.cwd) : resolved;
 
   const isWin = process.platform === "win32";
-  const shell = isWin ? "cmd.exe" : "bash";
-  const shellArgs = isWin ? ["/c", run_command] : ["-c", run_command];
+  if (isWin && (!config || isSystemMutationCommand(run_command))) throw new Error("运行配置无效或包含系统控制命令。");
+  const pwsh = isWin && config?.shell === "powershell";
+  const shell = pwsh ? systemPowerShell() : isWin ? "cmd.exe" : "bash";
+  const shellArgs = pwsh ? powerShellArgs(run_command) : isWin ? ["/c", run_command] : ["-c", run_command];
 
   const env = buildEnv();
   if (port) env.PORT = String(port);
+  const pushLog = (line: string, stream: "stdout" | "stderr") => {
+    output.push(line);
+    if (output.length > MAX_LOG) output.shift();
+    broadcast(commandId, line, stream, projectPath);
+  };
 
-  const proc = spawn(shell, shellArgs, {
+  let proc: CommandChild;
+  if (isWin) {
+    const context = createExecutionContext(resolved, "standard", env);
+    if (context.windowsToolchainRoot) {
+      const actualCwd = await realpath(cwd);
+      if (!isWithin(context.workspaceRealPath, actualCwd)) throw new Error("Windows 命令的工作目录必须在当前项目内。");
+      await prepareWindowsProjectDependencies(context, actualCwd, signal, pushLog);
+      signal.throwIfAborted();
+    }
+    proc = await startWindowsMxc(context, { shell: pwsh ? "powershell" : "cmd", command: run_command },
+      context.environment, cwd, randomUUID(), signal);
+  } else proc = spawn(shell, shellArgs, {
     cwd,
     env,
     detached: !isWin,
     shell: false,
   });
 
-  const info: ProcessInfo = { proc, projectPath: resolved, pid: proc.pid ?? -1, run_command, output: [] };
-  processes.set(commandId, info);
-  // 启动成功即广播真实状态（此前只广播 false，前端 true 全靠自行 set + 拉取，事件错序时无自愈）
-  broadcastStatus(commandId, true);
-
-  const pushLog = (line: string, stream: "stdout" | "stderr") => {
-    info.output.push(line);
-    if (info.output.length > MAX_LOG) info.output.shift();
-    broadcast(commandId, line, stream);
-  };
+  const configuredUrl = config?.url?.trim();
+  const url = isWin ? windowsPreviewUrl(configuredUrl, port) : configuredUrl;
+  const exited = new Promise<void>(resolve => proc.once("close", () => resolve()));
+  const info: ProcessInfo = { proc, projectPath: resolved, port, pid: proc.pid ?? -1, run_command, output, url, exited };
+  processes.set(key, info);
+  broadcastStatus(commandId, true, projectPath, undefined, url);
 
   // 服务就绪探测：进程在跑 ≠ 服务已起——配置了 url 则轮询 HTTP 2xx/3xx（就绪停；
   // 未就绪每 5s 探测直到退出——dev server 启动慢/端口冲突都靠它显性化，「成功可见」）
-  const url = config?.url?.trim();
   if (url) {
-    info.url = url;
     info.ready = false;
-    info.readyTimer = setInterval(() => {
-      const current = processes.get(commandId);
+    let checking = false;
+    const probe = () => {
+      if (checking) return;
+      const current = processes.get(key);
       if (!current || current !== info) {
         if (info.readyTimer) clearInterval(info.readyTimer);
         return;
       }
-      const req = http.get(url, { timeout: 3000 }, (res) => {
+      const client = isWin && url.startsWith("https:") ? https : http;
+      checking = isWin;
+      const req = client.get(url, { timeout: 3000 }, (res) => {
         res.resume();
         const ok = res.statusCode !== undefined && res.statusCode >= 200 && res.statusCode < 400;
-        if (ok) {
+        if (ok && (!isWin || processes.get(key) === info)) {
           if (info.readyTimer) clearInterval(info.readyTimer);
           info.ready = true;
           if (!info.readyNotified) {
             info.readyNotified = true;
             pushLog(`[服务已就绪: ${url}]`, "stdout");
           }
-          broadcastStatus(commandId, true, true);
+          broadcastStatus(commandId, true, projectPath, true, url);
         }
       });
       req.on("timeout", () => req.destroy());
       req.on("error", () => { /* 服务未起，继续探测 */ });
-    }, 5000);
+      req.on("close", () => { checking = false; });
+    };
+    info.readyTimer = setInterval(probe, isWin ? 300 : 5000);
+    if (isWin) probe();
   }
 
   // 流式解码（chunk 截断多字节字符不再 U+FFFD）；ANSI 保留原文——
@@ -264,56 +343,66 @@ export function startProcess(projectPath: string, commandId: string, port?: numb
     errDec.feed(chunk).split("\n").filter(Boolean).forEach((l) => pushLog(l, "stderr"));
   });
   proc.on("close", (_code, _signal) => {
-    if (processes.get(commandId) !== info) return;
+    if (processes.get(key) !== info) return;
     // bash 退出 ≠ 进程组死亡：detached 组内子进程（如 vite）可能仍在运行——
     // 探测组存活，存活则保留状态（停止按钮仍可 kill 整组），挂轮询直到真正死亡
     if (isGroupAlive(info.pid)) {
-      broadcast(commandId, "[shell 已退出，进程仍在运行，持续监控]", "stdout");
+      broadcast(commandId, "[shell 已退出，进程仍在运行，持续监控]", "stdout", projectPath);
       info.monitorTimer = setInterval(() => {
         if (isGroupAlive(info.pid)) return;
         clearInterval(info.monitorTimer);
-        if (processes.get(commandId) === info) {
-          processes.delete(commandId);
+        if (processes.get(key) === info) {
+          processes.delete(key);
           if (info.readyTimer) clearInterval(info.readyTimer);
-          broadcast(commandId, "[进程已退出]", "stdout");
-          broadcastStatus(commandId, false);
+          broadcast(commandId, "[进程已退出]", "stdout", projectPath);
+          broadcastStatus(commandId, false, projectPath);
         }
       }, 3000);
       return;
     }
-    processes.delete(commandId);
+    processes.delete(key);
     if (info.readyTimer) clearInterval(info.readyTimer);
-    broadcast(commandId, "[进程已退出]", "stdout");
-    broadcastStatus(commandId, false);
+    broadcast(commandId, "[进程已退出]", "stdout", projectPath);
+    broadcastStatus(commandId, false, projectPath);
   });
   proc.on("error", (err) => {
     pushLog(`[启动失败] ${err.message}`, "stderr");
     // spawn 失败：清理 Map + 广播 false（此前只写日志，Map 残留导致状态永远显示运行中）
-    if (processes.get(commandId) === info) {
-      processes.delete(commandId);
+    if (processes.get(key) === info) {
+      processes.delete(key);
       if (info.readyTimer) clearInterval(info.readyTimer);
-      broadcastStatus(commandId, false);
+      broadcastStatus(commandId, false, projectPath);
     }
   });
 }
 
-/** 安装依赖（一次性命令，输出广播到同一 commandId 日志） */
 /** 停止进程（杀整树 + 销毁日志） */
-export function stopProcess(commandId: string): void {
-  const info = processes.get(commandId);
-  if (!info) return;
+export async function stopProcess(commandId: string, projectPath?: string): Promise<void> {
+  const key = processKey(commandId, projectPath);
+  const pending = preparing.get(key);
+  const active = processes.get(key);
+  if (pending) {
+    pending.controller.abort();
+    await pending.task.catch(() => {});
+  }
+  const info = process.platform === "win32" && pending ? active : processes.get(key);
+  if (!info || processes.get(key) !== info) return;
   if (info.monitorTimer) clearInterval(info.monitorTimer);
   if (info.readyTimer) clearInterval(info.readyTimer);
-  try {
-    if (process.platform === "win32") {
-      spawn("taskkill", ["/pid", String(info.pid), "/T", "/F"]);
-    } else {
-      process.kill(-info.pid, "SIGTERM");
-    }
-  } catch { /* ignore */ }
-  processes.delete(commandId);
+  if (process.platform === "win32") {
+    stopWindowsCommand(info.proc);
+    let timeout: NodeJS.Timeout | undefined;
+    try {
+      await Promise.race([info.exited, new Promise<never>((_, reject) => {
+        timeout = setTimeout(() => reject(new Error("Windows 运行进程还在停止。")), 5000);
+      })]);
+    } finally { if (timeout) clearTimeout(timeout); }
+    return;
+  }
+  try { process.kill(-info.pid, "SIGTERM"); } catch { /* 已退出 */ }
+  processes.delete(key);
   // 停止即广播真实状态（前端 stop 自身 set false 与之幂等）
-  broadcastStatus(commandId, false);
+  broadcastStatus(commandId, false, projectPath);
 }
 
 /**
@@ -329,11 +418,14 @@ export function snapshotProcessPids(): number[] {
 }
 
 export function stopAllProcesses(signal: NodeJS.Signals = "SIGTERM", pids: readonly number[] = snapshotProcessPids()): number {
+  for (const pending of preparing.values()) pending.controller.abort();
   let sent = 0;
   for (const pid of pids) {
     try {
       if (process.platform === "win32") {
-        spawn("taskkill", ["/pid", String(pid), "/T", "/F"]).on("error", () => {});
+        const info = [...processes.values()].find(process => process.pid === pid);
+        if (!info) continue;
+        stopWindowsCommand(info.proc);
       } else {
         process.kill(-pid, signal);
       }
@@ -347,31 +439,38 @@ export function stopAllProcesses(signal: NodeJS.Signals = "SIGTERM", pids: reado
  *  async 保证 IPC resolve 时新进程已就位——此前 setTimeout 500ms 窗口内
  *  前端 loadStatus 拉到空 Map 返回 false，覆盖 true 导致重启后状态丢失 */
 export async function restartProcess(projectPath: string, commandId: string): Promise<void> {
-  const old = processes.get(commandId);
-  stopProcess(commandId);
+  const old = processes.get(processKey(commandId, projectPath));
+  await stopProcess(commandId, projectPath);
   if (old && process.platform !== "win32") {
     const deadline = Date.now() + 5000;
     while (Date.now() < deadline && isGroupAlive(old.pid)) {
       await new Promise((r) => setTimeout(r, 200));
     }
   }
-  startProcess(projectPath, commandId);
+  await startProcess(projectPath, commandId, process.platform === "win32" ? old?.port : undefined);
 }
 
 /** 获取单条命令状态 */
-export function getStatus(commandId: string): ProcessStatus {
-  const info = processes.get(commandId);
-  if (!info) return { running: false, output: [] };
-  return { running: true, pid: info.pid, run_command: info.run_command, output: [...info.output], ready: info.ready };
+export function getStatus(commandId: string, projectPath?: string): ProcessStatus {
+  const key = processKey(commandId, projectPath);
+  const info = processes.get(key);
+  if (!info) {
+    const pending = process.platform === "win32" ? preparing.get(key) : undefined;
+    return { running: false, output: pending ? [...pending.output] : [], ...(process.platform === "win32" ? { starting: Boolean(pending) } : {}) };
+  }
+  return { running: true, pid: info.pid, run_command: info.run_command, output: [...info.output], ready: info.ready,
+    ...(process.platform === "win32" ? { previewUrl: info.url } : {}) };
 }
 
 /** 获取所有运行中命令的 commandId */
-export function getRunningIds(): string[] {
-  return Array.from(processes.keys());
+export function getRunningIds(projectPath?: string): string[] {
+  const scope = process.platform === "win32" && projectPath ? windowsProjectKey(projectPath) : undefined;
+  return [...processes.values()].filter(info => !scope || windowsProjectKey(info.projectPath) === scope).map(info => info.run_command);
 }
 
 export function hasRunningProjectProcess(matches: (directory: string) => boolean): boolean {
-  return [...processes.values()].some(process => matches(process.projectPath));
+  return [...processes.values()].some(process => matches(process.projectPath))
+    || (process.platform === "win32" && [...preparing.values()].some(pending => matches(resolveHome(pending.projectPath))));
 }
 
 /** 检测端口占用状态 */

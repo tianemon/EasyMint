@@ -1,5 +1,6 @@
 import { spawnSync } from "child_process";
 import fs from "fs";
+import { bundledWindowsToolchain } from "../services/windows-toolchain";
 
 export interface DetectResult {
   found: boolean;
@@ -21,7 +22,8 @@ const NODE_PATHS = process.platform === "win32"
     ];
 
 export function detectNode(): DetectResult {
-  for (const p of NODE_PATHS) {
+  const tools = bundledWindowsToolchain();
+  for (const p of tools ? [tools.node] : NODE_PATHS) {
     try {
       if (fs.existsSync(p) || p === "node") {
         // spawnSync 不走 cmd shell——win 上找不到命令时 cmd 输出 GBK 报错会透传控制台成乱码

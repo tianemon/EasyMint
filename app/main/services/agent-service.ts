@@ -57,6 +57,7 @@ import { rollbackImageContextBranch } from "./image-context-rollback";
 import { createProductTools } from "./builtin-mcp";
 import { closeMcpContexts } from "./mcp-runtime";
 import { revokeWindowsExecutionOwners } from "./sandbox/windows-execution-manager";
+import { stopOwnedWindowsCommands } from "./sandbox/windows-command";
 import { getWindowsSessionPrewarm, hasWindowsSessionPrewarm, stopWindowsSessionPrewarm } from "./sandbox/windows-session-prewarm";
 import { permissionService } from "./permission/agent-permission-service";
 import type { CanUseToolOptions, PermissionResult } from "./permission/agent-permission-service";
@@ -1337,7 +1338,7 @@ export class AgentService {
     }
     for (const id of ownedIds) backgroundShellRegistry.stopBySession(id);
     abortDelegations(parentId, "revoke");
-    await closeMcpContexts([...ownedIds]);
+    await Promise.all([closeMcpContexts([...ownedIds]), stopOwnedWindowsCommands([...ownedIds])]);
     // 切档不中止主会话正在跑的回合——用户 2026-09-18 明确要求「切换权限不打断回答」。
     // 这里曾按「降级后继续跑等于绕过刚做的收紧」在中止一行（原判据 chat.status !== "idle" 因字段恒 idle 从未生效），
     // 已按用户口径移除；不要加回来。旧权限执行上下文的撤销仍由下面 revokeWindowsExecutionOwners 与停后台任务承担。

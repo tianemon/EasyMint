@@ -21,7 +21,7 @@ import { getNativeConfig, setNativeRuntimeReadyNotifier } from "./services/nativ
 import { setSandboxDisabledProvider, resetSandboxState } from "./services/sandbox/manager";
 import { probeEnvironment } from "./services/provisioning/probe";
 import { createEnvironmentController } from "./services/provisioning/controller";
-import { ensureWindowsRuntime, resetWindowsRuntimeProbe } from "./services/windows-runtime";
+import { resetWindowsRuntimeProbe } from "./services/windows-runtime";
 import { windowsDraftKey } from "./services/sandbox/windows-draft-prewarm";
 import { WINDOWS_SANDBOX_ENABLED } from "../shared/windows-sandbox";
 import { createWindowsDraftHandlers } from "./services/sandbox/windows-draft-ipc";
@@ -676,10 +676,10 @@ export function registerIpcHandlers({ mainWindow, projectService, fileService, a
   ipcMain.handle("process:save-run-json", (_e, { projectPath, runnables }) => { saveRunJson(projectPath, runnables); });
   ipcMain.handle("process:ask-repair", (_e, { projectPath, summary }) => agentService.steerProjectRepair(projectPath, summary));
   ipcMain.handle("process:start", (_e, { projectPath, commandId, port }) => startProcess(projectPath, commandId, port));
-  ipcMain.handle("process:stop", (_e, { commandId }) => stopProcess(commandId));
+  ipcMain.handle("process:stop", (_e, { commandId, projectPath }) => stopProcess(commandId, projectPath));
   ipcMain.handle("process:restart", (_e, { projectPath, commandId }) => restartProcess(projectPath, commandId));
-  ipcMain.handle("process:status", (_e, { commandId }) => getStatus(commandId));
-  ipcMain.handle("process:running-ids", () => getRunningIds());
+  ipcMain.handle("process:status", (_e, { commandId, projectPath }) => getStatus(commandId, projectPath));
+  ipcMain.handle("process:running-ids", (_e, { projectPath } = {}) => getRunningIds(projectPath));
   ipcMain.handle("process:checkPort", (_e, { port }) => checkPort(port));
   ipcMain.handle("process:killPort", (_e, { port }) => killPort(port));
   ipcMain.handle("conv:list", (_e, { projectPath }) => listSessions(projectPath));
@@ -772,7 +772,7 @@ export function registerIpcHandlers({ mainWindow, projectService, fileService, a
   ipcMain.handle("env:install", (_event, payload: unknown) => {
     const { ids } = expectPayload(z.object({ ids: z.array(z.string()).min(1).max(3) }), payload);
     if (process.platform === "win32" && !WINDOWS_SANDBOX_ENABLED && ids.includes("winSandbox")) {
-      throw new Error("Windows 系统沙盒已暂停，暂不安装或重新配置。");
+      throw new Error("Windows MXC 隔离随 EasyMint 提供，由 Windows 系统能力决定是否可用。");
     }
     return environment.repair(ids, !ids.includes("winSandbox"), (progress, signal) =>
       installDependencies(ids, progress, {}, signal));
@@ -781,18 +781,8 @@ export function registerIpcHandlers({ mainWindow, projectService, fileService, a
     fixUserns(progress, {}, signal)));
   ipcMain.handle("env:cancel", () => environment.cancel());
 
-  // Portable Git is prepared silently. Elevated system protection remains opt-in.
-  const prepareRuntime = async (attempt: number): Promise<void> => {
-    if (process.platform === "win32" && !environment.state().operation) {
-      try { await ensureWindowsRuntime(); }
-      catch (error) {
-        console.warn(`[provisioning] 命令运行环境准备失败（第 ${attempt + 1} 次）:`, error);
-        if (attempt === 0) setTimeout(() => { void prepareRuntime(1); }, 120_000);
-      }
-    }
-    await environment.probe();
-  };
-  setTimeout(() => { void prepareRuntime(0); }, 1500);
+  // Windows verifies isolation by launching a real command when Environment is opened.
+  if (process.platform !== "win32" || WINDOWS_SANDBOX_ENABLED) setTimeout(() => { void environment.probe(); }, 1500);
 
   // appearance:* — 渲染层上报「当前生效主题」（单一真相源：theme-store 设置 data-theme 的同一处）
   // 主进程据此切换 macOS Dock 图标；其它平台在 applyDockIcon 内安全跳过

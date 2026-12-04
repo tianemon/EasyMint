@@ -43,6 +43,7 @@
     "@earendil-works/pi-mcp": "1.7.0",
     "archiver": "^8.0.0",
     "bonjour-service": "^1.4.4",
+    "cross-spawn": "7.0.6",
     "electron-updater": "^6.8.9",
     "exceljs": "^4.4.0",
     "html2canvas": "1.4.1",
@@ -67,6 +68,7 @@
     "@tailwindcss/vite": "^4.3.3",
     "@tanstack/react-virtual": "^3.14.13",
     "@types/archiver": "^8.0.0",
+    "@types/cross-spawn": "6.0.6",
     "@types/node": "^26.6.2",
     "@types/qrcode": "^1.5.6",
     "@types/react": "^19.3.0",
@@ -134,6 +136,7 @@
     ],
     "asarUnpack": [
       "app/main/dist/windows-sandbox-worker.cjs",
+      "app/main/dist/windows-mxc-worker.cjs",
       "app/main/dist/chat-diagram-worker.cjs",
       "node_modules/@anthropic-ai/sandbox-runtime/vendor/**",
       "node_modules/@earendil-works/pi-tui/native/**",
@@ -178,6 +181,10 @@
       }
     ],
     "mac": {
+      "files": [
+        "!app/main/dist/windows-{sandbox,mxc}-worker.cjs",
+        "!node_modules/@anthropic-ai/sandbox-runtime/vendor/{seccomp,srt-win}/**"
+      ],
       "target": [
         "dmg",
         "zip"
@@ -196,19 +203,9 @@
       "icon": "assets/icon-volume.icns"
     },
     "win": {
-      "extraResources": [
-        {
-          "from": "temp/runtime-resources/windows/${arch}",
-          "to": "windows-runtime",
-          "filter": [
-            "manifest.json",
-            "portable-git.7z.exe",
-            "7za.exe",
-            "NOTICE.txt",
-            "7zip-LICENSE.txt",
-            "7zip-README.txt"
-          ]
-        }
+      "files": [
+        "!node_modules/@anthropic-ai/sandbox-runtime/vendor/seccomp/**",
+        "!node_modules/@anthropic-ai/sandbox-runtime/vendor/srt-win/!(${arch})/srt-win.exe"
       ],
       "target": [
         "nsis",
@@ -220,12 +217,18 @@
     },
     "nsis": {
       "oneClick": false,
+      "buildUniversalInstaller": false,
       "allowToChangeInstallationDirectory": true,
       "include": "scripts/installer.nsh"
     },
     "beforePack": "scripts/prepare-windows-runtime.cjs",
     "afterPack": "scripts/after-pack.cjs",
     "linux": {
+      "files": [
+        "!app/main/dist/windows-{sandbox,mxc}-worker.cjs",
+        "!node_modules/@anthropic-ai/sandbox-runtime/vendor/srt-win/**",
+        "!node_modules/@anthropic-ai/sandbox-runtime/vendor/seccomp/!(${arch})/apply-seccomp"
+      ],
       "target": [
         "AppImage",
         "deb",

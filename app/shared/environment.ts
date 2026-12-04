@@ -8,7 +8,7 @@
  */
 
 /** 环境条目标识。新增项必须同时更新安装计划的白名单（否则自动安装会拒绝） */
-export type EnvItemId = "bwrap" | "socat" | "rg" | "userns" | "winSandbox" | "gitBash" | "windowsRuntime";
+export type EnvItemId = "bwrap" | "socat" | "rg" | "userns" | "winSandbox" | "gitBash" | "windowsRuntime" | "windowsToolchain";
 
 export type EnvItemStatus = "ok" | "missing" | "blocked" | "unknown";
 

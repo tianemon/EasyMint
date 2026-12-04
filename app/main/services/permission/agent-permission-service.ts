@@ -22,8 +22,9 @@ import {
   type PermissionMode,
 } from "./access-policy";
 import runtimeManifest from "../../../shared/windows-runtime.json";
+import { usesWindowsMxc } from "../sandbox/windows-mxc-mode";
 import { emHome } from "../../utils/paths";
-import { bindExecutionOwner, createExecutionContext, effectiveWindowsExecutionMode, isPermissionModeTightening, normalizePermissionMode, type ExecutionContext } from "./execution-context";
+import { bindExecutionOwner, createExecutionContext, isPermissionModeTightening, normalizePermissionMode, type ExecutionContext } from "./execution-context";
 
 type PermissionBehavior = "allow" | "deny";
 type PermissionUpdateDestination = "userSettings" | "projectSettings" | "localSettings" | "session" | "cliArg";
@@ -83,14 +84,14 @@ export class AgentPermissionService {
   ): (toolName: string, input: Record<string, unknown>, options: CanUseToolOptions) => Promise<PermissionResult> {
     return async (toolName, input) => {
       const sid = resolveSessionId ? resolveSessionId(sessionId) : sessionId;
-      const mode = effectiveWindowsExecutionMode(normalizeMode(readCache(sid)?.permissionMode || "auto"));
+      const mode = normalizeMode(readCache(sid)?.permissionMode || "auto");
       const allow = (executionPolicy?: ExecutionContext): PermissionResult => ({
         behavior: "allow",
         updatedInput: input,
         executionPolicy,
         assertExecutionCanStart: executionPolicy && (() => {
           const currentSid = resolveSessionId?.(sessionId) ?? sessionId;
-          const currentMode = effectiveWindowsExecutionMode(normalizeMode(readCache(currentSid)?.permissionMode || "auto"));
+          const currentMode = normalizeMode(readCache(currentSid)?.permissionMode || "auto");
           if (isPermissionModeTightening(mode, currentMode)) throw new Error("命令准备期间会话权限已收紧，未启动命令");
         }),
       });
@@ -152,7 +153,7 @@ export class AgentPermissionService {
       }
 
       if (name === "install_dependency") {
-        if (!isSandboxBypassedForMode(mode)) {
+        if (!usesWindowsMxc(process.platform, mode) && !isSandboxBypassedForMode(mode)) {
           const sandbox = await ensureSandbox(cwd, mode);
           if (!sandbox.ok) {
             return deny("backend.sandbox_unavailable", "execute", "install_dependency", `安全执行后端不可用：${sandbox.reason}`);
@@ -188,7 +189,7 @@ export class AgentPermissionService {
         if (secretRead) {
           return deny("core.credential_read", "read", secretRead, "读取高度敏感凭据（标准模式限制，切完全访问可放开）");
         }
-        if (!isSandboxBypassedForMode(mode)) {
+        if (!usesWindowsMxc(process.platform, mode) && !isSandboxBypassedForMode(mode)) {
           const sandbox = await ensureSandbox(cwd, mode);
           if (!sandbox.ok) {
             return deny("backend.sandbox_unavailable", "execute", firstCommand(command), `安全执行后端不可用：${sandbox.reason}`);

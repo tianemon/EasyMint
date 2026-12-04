@@ -1,10 +1,12 @@
 import { spawn } from "child_process";
+import { usesWindowsMxc } from "./sandbox/windows-mxc-mode";
 import { resolveHome } from "../utils/paths";
 import { trackChild, untrackChild } from "./process-registry";
 import { createCodingAwareDecoder } from "./background-shell/encoding";
 import { isSystemMutationCommand } from "./permission/agent-permission-service";
 import { ensureSandbox, wrapForSandbox, annotateSandboxFailures } from "./sandbox/manager";
 import { createExecutionContext } from "./permission/execution-context";
+import { stopWindowsCommand, type CommandChild, type WindowsSandboxChild } from "./sandbox/windows-command";
 
 /** 看门狗阈值：10 分钟没有任何输出、或总时长超过 60 分钟，就停掉并说明原因。
  *  两者都刻意给得宽——宁可晚一点收，也不要误杀正常的长时间构建。 */
@@ -44,15 +46,26 @@ export async function execShell(
   const denied = checkForbiddenCommand(command);
   if (denied) return { code: -1, stdout: "", stderr: denied };
   const cwd = resolveHome(projectPath);
-  const sandbox = await ensureSandbox(cwd);
-  if (!sandbox.ok) return { code: -1, stdout: "", stderr: `安全执行后端不可用：${sandbox.reason}` };
+  if (!usesWindowsMxc(process.platform)) {
+    const sandbox = await ensureSandbox(cwd);
+    if (!sandbox.ok) {
+      const stderr = "安全执行后端不可用：" + sandbox.reason;
+      onStderr(stderr);
+      return { code: -1, stdout: "", stderr };
+    }
+  }
   let spec;
+  let managed: WindowsSandboxChild | undefined;
   try {
     spec = await wrapForSandbox(command, {
       context: createExecutionContext(cwd, "standard"),
+      windowsShell: process.platform === "win32" ? "powershell" : undefined,
     });
+    if (spec.kind === "managed") managed = await spec.start(spec.env, cwd);
   } catch (e) {
-    return { code: -1, stdout: "", stderr: `命令执行准备失败：${(e as Error).message}` };
+    const stderr = "命令执行准备失败：" + (e as Error).message;
+    onStderr(stderr);
+    return { code: -1, stdout: "", stderr };
   }
   return new Promise((resolve) => {
     // Unix 下 detached：与前台 bash / 后台 shell 同策略，让命令自成进程组，
@@ -63,9 +76,10 @@ export async function execShell(
       env: spec.env,
       detached: process.platform !== "win32",
     };
-    const proc = spec.kind === "argv"
+    const proc: CommandChild | undefined = managed ?? (spec.kind === "argv"
       ? spawn(spec.argv[0]!, spec.argv.slice(1), { ...spawnOpts, shell: false })
-      : spawn(spec.command, { ...spawnOpts, shell: true });
+      : spec.kind === "shell" ? spawn(spec.command, { ...spawnOpts, shell: true }) : undefined);
+    if (!proc) { resolve({ code: -1, stdout: "", stderr: "命令进程未启动。" }); return; }
     // 登记进退出清场（EM 退出时统一杀，见 services/process-registry.ts）
     trackChild(proc, { detached: spawnOpts.detached });
 
@@ -84,9 +98,8 @@ export async function execShell(
 
     const killTree = (): void => {
       try {
-        if (process.platform === "win32" && proc.pid) {
-          spawn("taskkill", ["/pid", String(proc.pid), "/T", "/F"], { windowsHide: true, stdio: "ignore" })
-            .once("error", () => { try { proc.kill(); } catch { /* 已退出 */ } });
+        if (process.platform === "win32") {
+          stopWindowsCommand(proc);
         } else if (proc.pid) {
           process.kill(-proc.pid, "SIGKILL");   // detached = 独立进程组，整组收
         }
@@ -137,7 +150,7 @@ export async function execShell(
       + "需要长期运行的服务（dev server 之类）请用后台运行。",
     ), TOTAL_LIMIT_MS);
 
-    proc.stdout.on("data", (chunk: Buffer) => {
+    proc.stdout?.on("data", (chunk: Buffer) => {
       const text = outDec.feed(chunk);
       stdout += text;
       armIdle();
@@ -145,7 +158,7 @@ export async function execShell(
       for (const line of lines) onStdout(line);
     });
 
-    proc.stderr.on("data", (chunk: Buffer) => {
+    proc.stderr?.on("data", (chunk: Buffer) => {
       const text = errDec.feed(chunk);
       note(text);
       armIdle();

@@ -146,7 +146,10 @@ async function buildSession(
     createFindToolDefinition,
     createLsToolDefinition,
   } = await getCreateExtraBuiltinTools();
-  const enhancedPowerShell = process.platform === "win32" ? await createEnhancedPowerShellTool(opts.cwd) : undefined;
+  const enhancedPowerShell = process.platform === "win32" ? await createEnhancedPowerShellTool(opts.cwd, {
+    onExit: opts.onShellExit,
+    onHumanAction: opts.onShellHumanAction,
+  }) : undefined;
   // 统一权限包装：extraTools 与基础 coding 工具、额外内置工具全部生效
   const wrapAll = (tools: ToolDefinition[]): ToolDefinition[] =>
     opts.canUseTool ? tools.map((t) => wrapToolWithPermission(t, { canUseTool: opts.canUseTool })) : tools;
@@ -154,6 +157,7 @@ async function buildSession(
     ...wrapAll(opts.extraTools ?? []),
     ...wrapAll(codingToolsReplaced),
     ...wrapAll([
+      ...(enhancedPowerShell ? [enhancedPowerShell] : []),
       enhancedBash,
       enhancedEdit,
       enhancedRead,
@@ -161,7 +165,6 @@ async function buildSession(
       createGrepToolDefinition(opts.cwd),
       createFindToolDefinition(opts.cwd),
       createLsToolDefinition(opts.cwd),
-      ...(enhancedPowerShell ? [enhancedPowerShell] : []),
     ]),
   ];
 

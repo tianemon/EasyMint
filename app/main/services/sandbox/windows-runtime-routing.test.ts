@@ -70,12 +70,19 @@ it("does not mark a pending execution check ready after sandbox reset", async ()
   expect(mocks.status).toHaveBeenCalledTimes(2);
 });
 it("prepares the same Windows worker configuration that a later command uses", async () => {
+  mocks.prepared.mockReturnValue(paths);
   await prepareWindowsSessionSandbox(context("standard"));
   await wrapForSandbox("echo hi", { context: context("standard") });
   const prepared = mocks.prepare.mock.calls[0]![0] as ExecutionContext;
   const wrapped = mocks.wrap.mock.calls[0]![1] as ExecutionContext;
   expect(prepared).toEqual(wrapped);
   expect(mocks.ensure).not.toHaveBeenCalled();
+});
+it("can prewarm PowerShell protection without waiting for Git Bash", async () => {
+  await prepareWindowsSessionSandbox(context("standard"));
+  await wrapForSandbox("Get-Location", { context: context("standard"), windowsShell: "powershell" });
+  expect(mocks.join).not.toHaveBeenCalled();
+  expect(mocks.prepare.mock.calls[0]![0]).toEqual(mocks.wrap.mock.calls[0]![1]);
 });
 it("does not initialize a worker for full access or a cancelled preparation", async () => {
   await prepareWindowsSessionSandbox(context("full"));
@@ -105,25 +112,25 @@ it("keeps background preparation pending until a timed-out worker has finished c
   let settled = false; void preparing.catch(() => { settled = true; }); await Promise.resolve(); expect(settled).toBe(false);
   finish(); await rejected;
 });
-it("does not initialize a replacement project directory after a delayed runtime check", async () => {
+it("does not initialize a replacement project directory after a delayed system check", async () => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), "em-sandbox-project-"));
   const project = path.join(root, "project"); fs.mkdirSync(project);
   try {
-    let resume!: (value: typeof paths) => void;
-    mocks.join.mockImplementation(() => new Promise(resolve => { resume = resolve; }));
+    let resume!: (value: unknown) => void;
+    mocks.status.mockImplementation(() => new Promise(resolve => { resume = resolve; }));
     const preparing = prepareWindowsSessionSandbox({ ...context("standard"), workspaceRealPath: project });
-    await vi.waitFor(() => expect(mocks.join).toHaveBeenCalledOnce());
-    fs.renameSync(project, path.join(root, "old")); fs.mkdirSync(project); resume(paths);
+    await vi.waitFor(() => expect(mocks.status).toHaveBeenCalledOnce());
+    fs.renameSync(project, path.join(root, "old")); fs.mkdirSync(project);
+    resume({ user: { provisioned: true, credPresent: true } });
     await expect(preparing).rejects.toThrow("项目目录已变化");
     expect(mocks.prepare).not.toHaveBeenCalled();
   } finally { fs.rmSync(root, { recursive: true, force: true }); }
 });
-it("uses the verified bundled Bash and child PATH without initializing full-mode protection", async () => {
+it("prepares Git Bash on an explicit full-mode request and uses its child PATH", async () => {
   const signal = new AbortController().signal;
   const spec = await wrapForSandbox("echo hi", { context: context("full"), signal });
-  // 命令链路只**加入**准备，绝不新建（新建会把 400MB 解压挂在每条消息上）
-  expect(mocks.join).toHaveBeenCalledWith({ signal });
-  expect(mocks.ensure).not.toHaveBeenCalled();
+  expect(mocks.ensure).toHaveBeenCalledWith({ signal, onProgress: undefined });
+  expect(mocks.join).not.toHaveBeenCalled();
   expect(spec.kind).toBe("argv"); if (spec.kind !== "argv") throw Error("wrong spawn form");
   expect(spec.argv).toEqual([paths.bash, "-c", "echo hi"]);
   expect(spec.env.PATH).toBe("verified-tools;original");
@@ -140,17 +147,16 @@ it("preserves a native PowerShell fallback without forcing Bash preparation or s
   const spec = await wrapForSandbox("Get-Location", { context: context("full"), windowsShell: "powershell" });
   expect(mocks.ensure).not.toHaveBeenCalled(); expect(mocks.join).not.toHaveBeenCalled(); expect(mocks.init).not.toHaveBeenCalled();
   expect(spec.kind).toBe("argv"); if (spec.kind !== "argv") throw Error("wrong spawn form");
-  expect(spec.argv[0]).toBe("powershell.exe");
+  expect(spec.argv[0]).toMatch(/\\WindowsPowerShell\\v1\.0\\powershell\.exe$/i);
 });
-it("reports the missing Bash runtime even with full access and never starts a repair from a command", async () => {
-  mocks.join.mockResolvedValue(undefined);
-  await expect(wrapForSandbox("echo hi", { context: context("full") })).rejects.toThrow("环境检测");
-  expect(mocks.ensure).not.toHaveBeenCalled();
+it("reports a failed on-demand Bash download without spawning the requested command", async () => {
+  mocks.ensure.mockRejectedValue(new Error("Git Bash 下载失败"));
+  await expect(wrapForSandbox("echo hi", { context: context("full") })).rejects.toThrow("Git Bash 下载失败");
   expect(mocks.wrap).not.toHaveBeenCalled();
 });
 it("does not proceed to a spawn target after preparation is cancelled", async () => {
   const controller = new AbortController();
-  mocks.join.mockImplementation(async () => {
+  mocks.ensure.mockImplementation(async () => {
     controller.abort();
     throw Object.assign(new Error("Cancelled"), { name: "AbortError" });
   });

@@ -7,6 +7,7 @@ import { ProvidersManager } from "./ProviderSettings";
 import { Select } from "../Select";
 import { confirmFullAccess } from "../permission-confirmation";
 import { WebCapabilityConfig } from "./WebCapabilityConfig";
+import { useEnvironment } from "../env/useEnvironment";
 
 // ── Chat Thinking Level Section ───────────────────────────────────────────────
 
@@ -38,6 +39,14 @@ function ChatPermissionModeSection(): JSX.Element {
   useUiLocale();
   const chatPermissionMode = useSettingsStore((s) => s.chatPermissionMode);
   const setChatPermissionMode = useSettingsStore((s) => s.setChatPermissionMode);
+  const isWindows = window.electronAPI?.platform === "win32";
+  const { report, checking, probeFailed } = useEnvironment({ enabled: isWindows });
+  const sandbox = report?.items.find(item => item.id === "winSandbox");
+  const sandboxAvailable = sandbox?.status === "ok";
+  const standardLabel = isWindows && !sandboxAvailable
+    ? uiText(checking ? "permission.windowsStandardChecking"
+      : !report && !probeFailed ? "permission.windowsStandardUnchecked" : "permission.windowsStandardUnavailable")
+    : uiText("ui.ProvidersTab.standardOsSandboxWorkspaceWritesAllowed");
   const handleChange = async (value: string): Promise<void> => {
     const mode = value as "readonly" | "standard" | "full";
     if (mode === "full" && chatPermissionMode !== "full" && !(await confirmFullAccess())) return;
@@ -54,11 +63,13 @@ function ChatPermissionModeSection(): JSX.Element {
           onChange={(v) => { void handleChange(v); }}
           options={[
             { value: "readonly", label: uiText("ui.ProvidersTab.readOnlyOrdinaryProjectContentExcludingCredentials") },
-            { value: "standard", label: uiText("ui.ProvidersTab.standardOsSandboxWorkspaceWritesAllowed") },
+            { value: "standard", label: standardLabel },
             { value: "full", label: uiText("ui.ProvidersTab.fullAccessUnrestrictedOrdinaryFiles") },
           ]}
         />
-        <p className="text-[length:var(--text-2xs)] text-text-secondary mt-1.5">{uiText("ui.ProvidersTab.readOnlyAllowsOrdinaryProjectReadsExcluding")}</p>
+        <p className="text-[length:var(--text-2xs)] text-text-secondary mt-1.5">{isWindows && !sandboxAvailable && chatPermissionMode === "standard"
+          ? sandbox?.detail ?? uiText("permission.windowsStandardNeedsMxc")
+          : uiText("ui.ProvidersTab.readOnlyAllowsOrdinaryProjectReadsExcluding")}</p>
       </div>
     </section>
   );

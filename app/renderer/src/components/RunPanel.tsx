@@ -1,7 +1,7 @@
 import { uiText, useUiLocale } from "../lib/i18n";
 import { useEffect, useState, useCallback, useRef } from "react";
 import type { CSSProperties } from "react";
-import { useProcessStore, type RunPlatform, type Runnable } from "../stores/process-store";
+import { sameWindowsRunProject, useProcessStore, type RunPlatform, type Runnable } from "../stores/process-store";
 import { LogOverlay } from "./LogOverlay";
 import { ScriptEditDialog } from "./ScriptEditDialog";
 import { toast } from "./ui/Toast";
@@ -171,6 +171,8 @@ export function RunPanel({ projectPath }: RunPanelProps): JSX.Element {
   const setRunning = useProcessStore((s) => s.setRunning);
   const loadStatus = useProcessStore((s) => s.loadStatus);
   const [detectSpinning, setDetectSpinning] = useState(false);
+  const [launching, setLaunching] = useState<string>();
+  const isWindows = window.electronAPI?.platform === "win32";
   const [portStatuses, setPortStatuses] = useState<Record<string, PortStatus>>({});
   const portChecks = useRef(new Map<string, symbol>());
   const [customPorts, setCustomPorts] = useState<Record<string, string>>({});
@@ -249,19 +251,28 @@ export function RunPanel({ projectPath }: RunPanelProps): JSX.Element {
   // 监听进程输出
   useEffect(() => {
     const off = window.electronAPI?.process?.onOutput?.((data) => {
-      appendLog(data.commandId, data.line);
+      if (!isWindows || sameWindowsRunProject(data.projectPath, projectPath)) appendLog(data.commandId, data.line);
     });
     return () => { off?.(); };
-  }, [appendLog]);
+  }, [appendLog, isWindows, projectPath]);
 
   // 监听状态变更
   useEffect(() => {
     const off = window.electronAPI?.process?.onStatusChanged?.((data) => {
-      setRunning(data.commandId, data.running, data.ready);
-      if (!data.running) loadStatus(data.commandId);
+      if (isWindows && !sameWindowsRunProject(data.projectPath, projectPath)) return;
+      setRunning(data.commandId, data.running, data.ready, data.starting, data.previewUrl);
+      if (!data.running && !data.starting) loadStatus(data.commandId, projectPath);
     });
     return () => { off?.(); };
-  }, [setRunning, loadStatus]);
+  }, [setRunning, loadStatus, isWindows, projectPath]);
+
+  const showProcessError = (error: unknown) => toast(error instanceof Error ? error.message : String(error));
+  const run = async (runnable: Runnable, port: number | undefined) => {
+    setLaunching(runnable.id);
+    try { await start(projectPath, runnable.id, port); }
+    catch (error) { showProcessError(error); }
+    finally { setLaunching(current => current === runnable.id ? undefined : current); }
+  };
 
   return (
     <div className="h-full flex flex-col">
@@ -296,13 +307,15 @@ export function RunPanel({ projectPath }: RunPanelProps): JSX.Element {
               const status = portStatuses[r.id];
               const ps = status?.port === effectivePort ? status : undefined;
               const portBusy = ps && !ps.free;
-              const canStart = !st.running && !portBusy;
+              const preparing = isWindows && st.starting;
+              const previewUrl = isWindows ? st.previewUrl : r.url;
+              const canStart = !st.running && !preparing && launching !== r.id && !portBusy;
               return (
                 <div key={r.id} className={`rounded-[var(--radius-lg)] px-2.5 py-2 transition-colors ${st.running ? (r.url && !st.ready ? "bg-warning-soft" : "bg-success-soft") : "bg-[var(--color-drawer-card)]"}`}>
                   {/* 第一行：标题（hover 滚动完整显示，点击编辑脚本）+ 运行状态（url 配置的服务就绪前显示「启动中」） */}
                   <div className="flex items-center gap-1.5">
                     <TitleMarquee text={r.label} onClick={() => setEditing({ r, runnables })} />
-                    {st.running && (r.url && !st.ready ? (
+                    {st.running && (previewUrl && !st.ready ? (
                       <span className="text-[length:var(--text-3xs)] text-warning flex items-center gap-1 shrink-0">
                         <span className="w-1.5 h-1.5 rounded-full bg-warning animate-pulse" />
                         {uiText("ui.RunPanel.starting")}</span>
@@ -316,8 +329,8 @@ export function RunPanel({ projectPath }: RunPanelProps): JSX.Element {
                   {/* 第二行：平台标签（按命令首词推断）+ URL（命令不再显示，编辑弹窗中查看） */}
                   <div className="flex items-center gap-1.5 mt-0.5">
                     <span className={`text-[length:var(--text-3xs)] px-1.5 py-0.5 rounded-[var(--radius-lg)] font-mono shrink-0 ${platformColor(inferPlatform(r.run_command, r.platform))}`}>[{platformLabel(inferPlatform(r.run_command, r.platform))}]</span>
-                    {st.running && r.url ? (
-                      <span className="text-[length:var(--text-3xs)] text-accent font-mono truncate">{r.url}</span>
+                    {st.running && previewUrl ? (
+                      <span className="text-[length:var(--text-3xs)] text-accent font-mono truncate">{previewUrl}</span>
                     ) : (
                       <span className="text-[length:var(--text-2xs)] text-text-muted font-mono truncate">{r.run_command}</span>
                     )}
@@ -380,11 +393,11 @@ export function RunPanel({ projectPath }: RunPanelProps): JSX.Element {
                       <>
                         <button
                           className="flex-1 px-2 py-1 rounded-[var(--radius-lg)] bg-danger-soft text-danger text-[length:var(--text-2xs)] font-medium hover:bg-danger-bg transition-colors"
-                          onClick={() => stop(r.id)}
+                          onClick={() => { void stop(r.id, projectPath).catch(showProcessError); }}
                         >{uiText("ui.AgentBar.stop")}</button>
                         <button
                           className="em-hover-control w-6 h-6 flex items-center justify-center rounded-[var(--radius-lg)] text-text-secondary hover:text-accent transition-colors shrink-0"
-                          onClick={() => restart(projectPath, r.id)}
+                          onClick={() => { void restart(projectPath, r.id).catch(showProcessError); }}
                          
                         >
                           <svg className="w-3.5 h-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round"><polyline points="23 4 23 10 17 10"/><path d="M20.49 15a9 9 0 1 1-2.12-9.36L23 10"/></svg>
@@ -396,16 +409,22 @@ export function RunPanel({ projectPath }: RunPanelProps): JSX.Element {
                         >
                           <svg className="w-3.5 h-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round"><path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"/><circle cx="12" cy="12" r="3"/></svg>
                         </button>
-                        {r.url && (
+                        {previewUrl && (
                           <button
                             className="em-hover-control w-6 h-6 flex items-center justify-center rounded-[var(--radius-lg)] text-text-secondary hover:text-accent transition-colors shrink-0"
-                            onClick={() => window.open(r.url, "_blank")}
+                            aria-label={isWindows ? uiText("ui.RunPanel.openPreview") : undefined}
+                            onClick={() => window.open(previewUrl, "_blank")}
                             
                           >
                             <svg className="w-3.5 h-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round"><path d="M18 13v6a2 2 0 01-2 2H5a2 2 0 01-2-2V8a2 2 0 012-2h6"/><polyline points="15 3 21 3 21 9"/><line x1="10" y1="14" x2="21" y2="3"/></svg>
                           </button>
                         )}
                       </>
+                    ) : preparing ? (
+                      <button
+                        className="flex-1 px-2 py-1 rounded-[var(--radius-lg)] bg-danger-soft text-danger text-[length:var(--text-2xs)] font-medium hover:bg-danger-bg transition-colors"
+                        onClick={() => { void stop(r.id, projectPath).catch(showProcessError); }}
+                      >{uiText("ui.RunPanel.cancelStart")}</button>
                     ) : confirmDeleteId === r.id ? (
                       <div className="flex-1 flex items-center gap-1">
                         <span className="flex-1 text-center text-[length:var(--text-2xs)] text-danger">{uiText("ui.RunPanel.deleteScript")}</span>
@@ -427,11 +446,11 @@ export function RunPanel({ projectPath }: RunPanelProps): JSX.Element {
                           onClick={() => {
                             const cp = customPorts[r.id];
                             const p = cp ? parseInt(cp) : undefined;
-                            canStart && start(projectPath, r.id, p);
+                            if (canStart) void run(r, p);
                           }}
                           disabled={!canStart}
                           
-                        >{uiText("nav.runs")}</button>
+                        >{launching === r.id ? uiText("ui.RunPanel.starting") : uiText("nav.runs")}</button>
                         <button
                           className="em-hover-control w-9 py-1 rounded-[var(--radius-lg)] text-text-secondary hover:text-danger transition-colors shrink-0 flex items-center justify-center"
                           onClick={() => setConfirmDeleteId(r.id)}

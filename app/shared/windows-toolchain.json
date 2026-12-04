@@ -1,0 +1,29 @@
+{
+  "node": {
+    "version": "24.22.1",
+    "archives": {
+      "x64": {
+        "fileName": "node-v24.22.1-win-x64.zip",
+        "url": "https://nodejs.org/dist/v24.22.1/node-v24.22.1-win-x64.zip",
+        "sha256": "d2046d28c2c3dcd211ac5145c0bf30e2047ef9dfb306693c8c6e2eccd8b95fa5"
+      },
+      "arm64": {
+        "fileName": "node-v24.22.1-win-arm64.zip",
+        "url": "https://nodejs.org/dist/v24.22.1/node-v24.22.1-win-arm64.zip",
+        "sha256": "a0c807319fede24c4a0d8f84564c82a619bd313b16b10c007c383c2609e99171"
+      }
+    }
+  },
+  "git": {
+    "archives": {
+      "x64": {
+        "fileName": "MinGit-2.56.1-64-bit.zip",
+        "sha256": "4a92850b6e917da4fd010669b614b55dccf5b0ec333a534cc4be4700dfefdafd"
+      },
+      "arm64": {
+        "fileName": "MinGit-2.56.1-arm64.zip",
+        "sha256": "96571e442e90523a90e5fd8661b4c4e43bc192910f3c6db938816e6955b4cc8c"
+      }
+    }
+  }
+}

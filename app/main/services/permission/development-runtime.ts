@@ -1,7 +1,7 @@
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { createHash } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { spawnSync } from "node:child_process";
 import { emHome } from "../../utils/paths";
 import { preparedWindowsRuntime, windowsRuntimeEnvironment } from "../windows-runtime";
@@ -60,7 +60,7 @@ function assertPrivateDirectory(directory: string): void {
   if (process.platform !== "win32") fs.chmodSync(directory, 0o700);
 }
 
-export function ensureDevelopmentRuntime(workspace: string, baseRoot = developmentRuntimesRoot()): DevelopmentRuntime {
+export function ensureDevelopmentRuntime(workspace: string, baseRoot = developmentRuntimesRoot(), windowsGit?: string): DevelopmentRuntime {
   const parent = path.dirname(baseRoot);
   if (fs.existsSync(parent)) assertPrivateDirectory(parent);
   fs.mkdirSync(baseRoot, { recursive: true, mode: 0o700 });
@@ -79,7 +79,7 @@ export function ensureDevelopmentRuntime(workspace: string, baseRoot = developme
     fs.mkdirSync(directory, { recursive: true, mode: 0o700 });
     assertPrivateDirectory(directory);
   }
-  seedSafeGitConfig(runtime);
+  seedSafeGitConfig(runtime, windowsGit);
   seedSshKnownHosts(runtime);
   return runtime;
 }
@@ -89,13 +89,50 @@ const SAFE_GIT_CONFIG_KEYS = [
   "pull.rebase", "merge.conflictStyle", "push.default", "fetch.prune",
 ] as const;
 
+function seedWindowsGitConfig(target: string, git: string, env: NodeJS.ProcessEnv): void {
+  const keys = new Set<string>(SAFE_GIT_CONFIG_KEYS.map(key => key.toLowerCase()));
+  const allowed = "^(" + [...keys].map(key => key.replaceAll(".", "[.]")).join("|") + ")$";
+  const read = spawnSync(git, ["config", "--global", "--null", "--get-regexp", allowed], {
+    encoding: "utf8", windowsHide: true, timeout: 3000, env,
+  });
+  if (read.status !== 0 || !read.stdout) return;
+  const values = new Map<string, string>();
+  for (const entry of read.stdout.split("\0")) {
+    const separator = entry.indexOf("\n");
+    if (separator === -1) continue;
+    const key = entry.slice(0, separator).toLowerCase();
+    const value = entry.slice(separator + 1).trim();
+    if (keys.has(key) && value) values.set(key, value);
+  }
+  if (values.size === 0) return;
+  const lines = [...values].map(([name, value]) => {
+    const [section, key] = name.split(".");
+    const quoted = value.replaceAll("\\", "\\\\").replaceAll('"', '\\"')
+      .replaceAll("\n", "\\n").replaceAll("\t", "\\t").replaceAll("\b", "\\b");
+    return "[" + section + "]\n\t" + key + ' = "' + quoted + '"\n';
+  });
+  const staged = path.join(path.dirname(target), ".gitconfig-" + randomUUID());
+  try {
+    fs.writeFileSync(staged, lines.join(""), { flag: "wx", mode: 0o600 });
+    // Concurrent launchers publish a complete file. The first writer wins.
+    fs.linkSync(staged, target);
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== "EEXIST" && fs.existsSync(staged)) {
+      try { fs.copyFileSync(staged, target, fs.constants.COPYFILE_EXCL); } catch { /* Git config is best-effort. */ }
+    }
+  } finally {
+    try { fs.rmSync(staged, { force: true }); } catch { /* Nonessential temporary file. */ }
+  }
+}
+
 /** HOME 隔离后仍保留提交身份和纯行为设置；不复制凭据、签名密钥、URL 或 include。 */
-function seedSafeGitConfig(runtime: DevelopmentRuntime): void {
+function seedSafeGitConfig(runtime: DevelopmentRuntime, windowsGit?: string): void {
   const target = path.join(runtime.home, ".gitconfig");
   if (fs.existsSync(target)) return;
   const prepared = process.platform === "win32" ? preparedWindowsRuntime() : undefined;
-  const git = prepared?.git ?? "git";
+  const git = windowsGit ?? prepared?.git ?? "git";
   const env = prepared ? windowsRuntimeEnvironment(process.env, prepared) : process.env;
+  if (process.platform === "win32") return seedWindowsGitConfig(target, git, env);
   for (const key of SAFE_GIT_CONFIG_KEYS) {
     const read = spawnSync(git, ["config", "--global", "--get", key], {
       encoding: "utf8",
@@ -115,7 +152,7 @@ function seedSafeGitConfig(runtime: DevelopmentRuntime): void {
       return;
     }
   }
-  if (fs.existsSync(target) && process.platform !== "win32") fs.chmodSync(target, 0o600);
+  if (fs.existsSync(target)) fs.chmodSync(target, 0o600);
 }
 
 /**

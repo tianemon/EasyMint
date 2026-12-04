@@ -1,12 +1,15 @@
 import path from "node:path";
+import { usesWindowsMxc } from "./sandbox/windows-mxc-mode";
 import fs from "node:fs";
 import os from "node:os";
+import crossSpawn from "cross-spawn";
 import type { AuthProvider, JsonRpcMessage, McpTransport } from "@earendil-works/pi-mcp";
 import type { McpServerEntry } from "@earendil-works/pi-coding-agent";
 import { ensureSandbox, isSandboxBypassedForMode, wrapForSandbox } from "./sandbox/manager";
 import { bindExecutionOwner, createExecutionContext, type PermissionMode } from "./permission/execution-context";
 import { codegraphEnvironment, codegraphInvocation } from "../utils/codegraph-command";
 import { isPlaywrightMcpInvocation, playwrightMcpArgs } from "../utils/playwright-mcp";
+import { ownWindowsCommand, stopWindowsCommand, type CommandChild } from "./sandbox/windows-command";
 
 const shellQuote = (value: string) => `'${value.replace(/'/g, `'"'"'`)}'`;
 
@@ -88,12 +91,12 @@ export class ProtectedMcpTransport implements McpTransport {
     const mode = this.executionMode = this.options.mode();
     try {
       this.check(mode);
-      const { StdioTransport, StreamableHttpTransport } = await import("@earendil-works/pi-mcp");
+      const sdk = await import("@earendil-works/pi-mcp");
       this.check(mode);
       const { config } = this.options.entry;
       if ("url" in config) {
         // Config values were expanded by EM. Never invoke Pi's !cmd/header resolver here.
-        this.inner = new StreamableHttpTransport({ url: config.url, headers: config.headers, authProvider: this.options.authProvider });
+        this.inner = new sdk.StreamableHttpTransport({ url: config.url, headers: config.headers, authProvider: this.options.authProvider });
       } else {
         const context = bindExecutionOwner(createExecutionContext(this.options.cwd, mode, config.env), this.options.owner);
         // Playwright 0.0.83 的 socket 默认再套一层 pw-<user>；标准运行区路径较长，
@@ -117,21 +120,52 @@ export class ProtectedMcpTransport implements McpTransport {
           args: playwrightMcpArgs(config.command, config.args, { ...process.env, ...config.env }, createBrowserProfile),
           shellCommand: undefined,
         };
-        if (!isSandboxBypassedForMode(mode)) {
+        if (!usesWindowsMxc(process.platform, mode) && !isSandboxBypassedForMode(mode)) {
           const initialized = await ensureSandbox(this.options.cwd, mode);
           if (!initialized.ok) throw new Error(`MCP 安全执行后端不可用：${initialized.reason}`);
         }
         this.check(mode);
-        const spec = await wrapForSandbox([invocation.shellCommand ?? invocation.command, ...(invocation.args ?? [])].map(shellQuote).join(" "), { context, signal: this.preparation.signal,
+        const argv: [string, ...string[]] = [invocation.command, ...(invocation.args ?? [])];
+        const spec = await wrapForSandbox([invocation.shellCommand ?? invocation.command, ...argv.slice(1)].map(shellQuote).join(" "), { context, signal: this.preparation.signal,
+          ...(process.platform === "win32" ? { windowsArgv: argv } : {}),
           approvedBrowserMcp: !!this.options.validate && isPlaywrightMcpInvocation(config.command, config.args),
         });
         this.release = spec.release;
         this.check(mode);
-        this.inner = new StdioTransport({
+        const cwd = path.resolve(this.options.cwd, config.cwd ?? ".");
+        if (spec.kind === "managed" || (spec.kind === "argv" && spec.windowsCommand)) {
+          this.inner = new sdk.PipeTransport({
+            open: async ({ onStdout, onStderr }) => {
+              const check = () => this.check(mode);
+              check();
+              const managed = spec.kind === "managed" ? await spec.start(spec.env, cwd, this.preparation.signal, check) : undefined;
+              const child: CommandChild | undefined = managed ?? (spec.kind === "argv"
+                ? crossSpawn(spec.argv[0]!, spec.argv.slice(1), { cwd, env: spec.env, windowsHide: true })
+                : undefined);
+              if (!child) throw new Error("无法启动本地 Windows MCP。");
+              ownWindowsCommand(this.options.owner, child);
+              const exited = managed?.exited ?? new Promise<number | null>((resolve, reject) => {
+                child.once("close", resolve);
+                child.once("error", reject);
+              });
+              child.stdout?.on("data", onStdout);
+              child.stderr?.on("data", onStderr);
+              child.stdin?.on("error", () => {});
+              const close = () => stopWindowsCommand(child);
+              try { check(); } catch (error) { close(); await exited.catch(() => {}); throw error; }
+              return {
+                write: data => { child.stdin?.write(data); },
+                closeStdin: () => { child.stdin?.end(); },
+                close,
+                exited,
+              };
+            },
+          });
+        } else this.inner = new sdk.StdioTransport({
           command: spec.kind === "argv" ? spec.argv[0]! : "/bin/sh",
           args: spec.kind === "argv" ? spec.argv.slice(1) : ["-c", spec.command],
           env: spec.env as Record<string, string>, inheritEnv: false,
-          cwd: path.resolve(this.options.cwd, config.cwd ?? "."), stderr: "pipe",
+          cwd, stderr: "pipe",
         });
       }
       this.inner.onMessage(message => { for (const listener of this.messages) listener(message); });

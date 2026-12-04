@@ -335,19 +335,19 @@ contextBridge.exposeInMainWorld("electronAPI", {
     saveRunJson: (projectPath: string, runnables: unknown[]) => ipcRenderer.invoke("process:save-run-json", { projectPath, runnables }),
     askRepair: (projectPath: string, summary: string) => ipcRenderer.invoke("process:ask-repair", { projectPath, summary }) as Promise<boolean>,
     start: (projectPath: string, commandId: string, port?: number) => ipcRenderer.invoke("process:start", { projectPath, commandId, port }),
-    stop: (commandId: string) => ipcRenderer.invoke("process:stop", { commandId }),
+    stop: (commandId: string, projectPath?: string) => ipcRenderer.invoke("process:stop", { commandId, projectPath }),
     restart: (projectPath: string, commandId: string) => ipcRenderer.invoke("process:restart", { projectPath, commandId }),
-    status: (commandId: string) => ipcRenderer.invoke("process:status", { commandId }),
-    runningIds: () => ipcRenderer.invoke("process:running-ids"),
+    status: (commandId: string, projectPath?: string) => ipcRenderer.invoke("process:status", { commandId, projectPath }),
+    runningIds: (projectPath?: string) => ipcRenderer.invoke("process:running-ids", { projectPath }),
     checkPort: (port: number) => ipcRenderer.invoke("process:checkPort", { port }),
     killPort: (port: number) => ipcRenderer.invoke("process:killPort", { port }),
-    onOutput: (callback: (data: { commandId: string; line: string; stream: string }) => void) => {
-      const handler = (_e: Electron.IpcRendererEvent, data: { commandId: string; line: string; stream: string }) => callback(data);
+    onOutput: (callback: (data: { commandId: string; line: string; stream: string; projectPath?: string }) => void) => {
+      const handler = (_e: Electron.IpcRendererEvent, data: { commandId: string; line: string; stream: string; projectPath?: string }) => callback(data);
       ipcRenderer.on("process:output", handler);
       return () => ipcRenderer.removeListener("process:output", handler);
     },
-    onStatusChanged: (callback: (data: { commandId: string; running: boolean; ready?: boolean }) => void) => {
-      const handler = (_e: Electron.IpcRendererEvent, data: { commandId: string; running: boolean }) => callback(data);
+    onStatusChanged: (callback: (data: { commandId: string; running: boolean; ready?: boolean; projectPath?: string; starting?: boolean; previewUrl?: string }) => void) => {
+      const handler = (_e: Electron.IpcRendererEvent, data: { commandId: string; running: boolean; ready?: boolean; projectPath?: string; starting?: boolean; previewUrl?: string }) => callback(data);
       ipcRenderer.on("process:status-changed", handler);
       return () => ipcRenderer.removeListener("process:status-changed", handler);
     },

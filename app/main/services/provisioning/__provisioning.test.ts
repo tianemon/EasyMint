@@ -18,6 +18,9 @@ import { prependPathDirs, probeBinary, probeEnvironment, type ProbeDeps, type Pr
 // Platform-injected Windows cases must not inspect or execute the real user's prepared runtime.
 vi.mock("../windows-runtime", () => ({ probeWindowsRuntime: async () => ({ status: "missing" }) }));
 const srtHarness = vi.hoisted(() => ({ calls: [] as unknown[], exe: "C:\\none\\vendor\\srt-win\\x64\\srt-win.exe" }));
+const windowsHarness = vi.hoisted(() => ({ legacy: false }));
+vi.mock("../../../shared/windows-sandbox", () => ({ get WINDOWS_SANDBOX_ENABLED() { return windowsHarness.legacy; } }));
+vi.mock("../sandbox/windows-mxc", () => ({ checkWindowsMxc: async () => ({ ok: false, reason: "MXC unavailable" }) }));
 vi.mock("@anthropic-ai/sandbox-runtime", () => ({
   get VENDORED_SRT_WIN_EXE() { return srtHarness.exe; },
   resolveSrtWin: (cfg: { path: string }) => ({ exe: cfg.path, prependArgs: ["--srt-win"] }),
@@ -315,6 +318,7 @@ describe("Windows 环境探测（平台注入 + srt 打桩）", () => {
     for (const d of dirs) rmSync(d, { recursive: true, force: true });
     dirs.length = 0;
     srtHarness.calls.length = 0;
+    windowsHarness.legacy = false;
   });
 
   /** 造出"包内 srt"的目录形状：`<root>/vendor/srt-win/x64/srt-win.exe` + 包根 package.json */
@@ -327,6 +331,7 @@ describe("Windows 环境探测（平台注入 + srt 打桩）", () => {
   }
 
   it("状态探测带上 srtWin；手动命令是单行、钉住包内版本", async () => {
+    windowsHarness.legacy = true;
     srtHarness.exe = packagedSrtFixture("9.9.9");
 
     const report = await probeEnvironment({ platform: "win32" });
@@ -340,16 +345,24 @@ describe("Windows 环境探测（平台注入 + srt 打桩）", () => {
     expect(item?.fix.auto).toEqual({ strategy: "winInstall" });
     expect(item?.fix.manual?.command).toBe("npx --yes @anthropic-ai/sandbox-runtime@9.9.9 windows-install --skip-profile-grant --force");
   });
+
+  it("reports unavailable MXC without offering to install the legacy sandbox", async () => {
+    const report = await probeEnvironment({ platform: "win32" });
+    expect(report.items.find(item => item.id === "winSandbox")).toMatchObject({
+      status: "blocked", detail: "MXC unavailable", fix: {},
+    });
+    expect(srtHarness.calls).toHaveLength(0);
+  });
 });
 
 
 describe("Windows portable command runtime", () => {
-  it.each(["ready", "missing", "broken"] as const)("reports actual runtime state %s with an offline repair action", async status => {
+  it.each(["ready", "missing", "broken"] as const)("reports optional Bash state %s with an on-demand repair action", async status => {
     const runtimeProbe = vi.fn(async () => ({ status, detail: "runtime check", version: "git version fixture" }));
     const report = await probeEnvironment({ platform: "win32", runtimeProbe });
     const runtime = report.items.find(item => item.id === "windowsRuntime");
     expect(runtimeProbe).toHaveBeenCalledOnce();
-    expect(runtime?.required).toBe(true);
+    expect(runtime?.required).toBe(false);
     expect(runtime?.status).toBe(status === "ready" ? "ok" : status === "missing" ? "missing" : "unknown");
     expect(runtime?.fix.auto).toEqual(status === "ready" ? undefined : { strategy: "windowsRuntime" });
     expect(report.items.some(item => item.id === "gitBash")).toBe(false);

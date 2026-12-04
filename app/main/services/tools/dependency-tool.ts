@@ -1,8 +1,9 @@
 import path from "node:path";
+import { usesWindowsMxc } from "../sandbox/windows-mxc-mode";
 import type { ToolDefinition } from "../pi-sdk";
 import { getDefineToolFn } from "../pi-sdk";
-import { ensureSandbox, wrapForSandbox, isSandboxBypassedForMode, type SandboxSpawnSpec } from "../sandbox/manager";
-import { executeForeground, type ExecutionTarget } from "../background-shell/tool";
+import { ensureSandbox, wrapForSandbox, isSandboxBypassedForMode } from "../sandbox/manager";
+import { executeForeground, executionTargetForSpec, type ExecutionTarget } from "../background-shell/tool";
 import { EXECUTION_POLICY, EXECUTION_START_CHECK } from "../permission/wrap-tool";
 import { createExecutionContext, type ExecutionContext } from "../permission/execution-context";
 
@@ -21,10 +22,15 @@ function packageArgs(value: unknown): string[] {
   });
 }
 
+function npmArguments(packages: string[], scope: "project" | "user", dev: boolean): string[] {
+  const options = scope === "user" ? ["--global"] : dev ? ["--save-dev"] : [];
+  return ["install", ...options, ...packages];
+}
+
 function installCommand(manager: Manager, packages: string[], scope: "project" | "user", dev: boolean, cwd: string): string {
   const args = packages.map(quote).join(" ");
   switch (manager) {
-    case "npm": return `npm install ${scope === "user" ? "--global " : dev ? "--save-dev " : ""}${args}`;
+    case "npm": return `npm ${npmArguments([], scope, dev).join(" ")} ${args}`;
     case "pnpm": return `pnpm add ${scope === "user" ? "--global " : dev ? "--save-dev " : ""}${args}`;
     case "yarn": return `yarn ${scope === "user" ? "global add" : "add"}${dev && scope === "project" ? " --dev" : ""} ${args}`;
     case "bun": return `bun add ${scope === "user" ? "--global " : dev ? "--dev " : ""}${args}`;
@@ -42,12 +48,6 @@ function installCommand(manager: Manager, packages: string[], scope: "project" |
     case "flutter": return scope === "project" ? `flutter pub add ${args}` : `dart pub global activate ${args}`;
     case "mise": return `mise use ${scope === "user" ? "--global " : ""}${args}`;
   }
-}
-
-function executionTarget(wrapped: SandboxSpawnSpec): ExecutionTarget {
-  return wrapped.kind === "argv"
-    ? { argv: wrapped.argv, env: wrapped.env, release: wrapped.release, violationKey: wrapped.violationKey, exemptReason: wrapped.exemptReason }
-    : { command: wrapped.command, env: wrapped.env, release: wrapped.release, violationKey: wrapped.violationKey, exemptReason: wrapped.exemptReason };
 }
 
 export async function createDependencyTool(cwd: string): Promise<ToolDefinition> {
@@ -75,23 +75,23 @@ export async function createDependencyTool(cwd: string): Promise<ToolDefinition>
       const packages = packageArgs(params.packages);
       const context = (params as Record<PropertyKey, unknown>)[EXECUTION_POLICY] as ExecutionContext | undefined
         ?? createExecutionContext(cwd, "standard");
-      const command = installCommand(manager, packages, scope, params.dev === true, context.workspaceRealPath);
-      // 关沙盒**只换执行后端，不跳过环境处理**：wrapForSandbox 两条分支都返回「命令 + 编译后环境」，
-      // 所以执行目标一律由它产出。（此前"关沙盒"分支直接传裸命令字符串 ⇒ resolveSpawn 落回宿主
-      // process.env ⇒ 标准/只读档的运行区隔离在安装依赖这条路径上整体失效。）
+      const dev = params.dev === true;
       const sandboxed = !isSandboxBypassedForMode(context.mode);
-      if (sandboxed) {
+      if (sandboxed && !usesWindowsMxc(process.platform, context.mode)) {
         const initialized = await ensureSandbox(context.workspaceRealPath, context.mode);
         if (!initialized.ok) throw new Error(`系统保护初始化失败：${initialized.reason}`);
       }
-      const wrapped = await wrapForSandbox(command, {
-        context, signal,
-      });
-      const target = executionTarget(wrapped);
+      const windowsArgv: [string, ...string[]] | undefined = process.platform === "win32" && manager === "npm"
+        ? ["npm", ...npmArguments(packages, scope, dev)] : undefined;
+      const command = installCommand(manager, packages, scope, dev, context.workspaceRealPath);
+      const target = executionTargetForSpec(await wrapForSandbox(command, {
+        context, signal, windowsArgv,
+        onPreparation: onUpdate ? message => onUpdate({ content: [{ type: "text", text: message }], details: undefined }) : undefined,
+      }));
       target.assertCanStart = Reflect.get(params, EXECUTION_START_CHECK) as ExecutionTarget["assertCanStart"];
       return executeForeground(target, context.workspaceRealPath, signal, undefined, undefined, onUpdate);
     },
   });
 }
 
-export const dependencyToolInternals = { installCommand, packageArgs, executionTarget };
+export const dependencyToolInternals = { installCommand, packageArgs, executionTarget: executionTargetForSpec };

@@ -98,7 +98,23 @@ function windowsSandboxWorkerOptions(overrides = {}) {
   };
 }
 
-module.exports = { diagramWorkerOptions, EXTERNALS, mainOptions, preloadOptions, windowsSandboxWorkerOptions, reportBundle };
+function windowsMxcWorkerOptions(overrides = {}) {
+  return windowsSandboxWorkerOptions({
+    entryPoints: [path.join(ROOT, "app/main/services/sandbox/windows-mxc-worker.ts")],
+    outfile: path.join(ROOT, "app/main/dist/windows-mxc-worker.cjs"),
+    // The Node launcher only uses pure policy helpers. Drop their unused Electron imports.
+    external: EXTERNALS.filter(name => name !== "electron"),
+    plugins: [{
+      name: "node-launcher-electron",
+      setup(build) {
+        build.onResolve({ filter: /^electron$/ }, () => ({ path: "electron", external: true, sideEffects: false }));
+      },
+    }],
+    ...overrides,
+  });
+}
+
+module.exports = { diagramWorkerOptions, EXTERNALS, mainOptions, preloadOptions, windowsSandboxWorkerOptions, windowsMxcWorkerOptions, reportBundle };
 
 /**
  * esbuild 会给 **≥ 1 MiB** 的产物加 ⚠️。出处：esbuild `internal/logger/logger.go`
@@ -185,6 +201,7 @@ if (require.main === module) {
     Promise.all([
       esbuild.build(mainOptions({ logLevel: "info", metafile: true })),
       esbuild.build(windowsSandboxWorkerOptions({ logLevel: "info", metafile: true })),
+      esbuild.build(windowsMxcWorkerOptions({ logLevel: "info", metafile: true })),
       esbuild.build(diagramWorkerOptions({ logLevel: "info", metafile: true })),
     ]).then(reportBundle).catch((e) => {
       console.error("[build] 构建失败:", e.message);

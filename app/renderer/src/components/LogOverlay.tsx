@@ -23,6 +23,7 @@ export function LogOverlay({ commandId, projectPath }: LogOverlayProps): JSX.Ele
   const logs = lines || [];
 
   if (!runnable) return null;
+  const running = Boolean(state?.running || state?.starting);
 
   // 失败不是终点，是一个按钮：进程结束后把最近日志尾部交给 Mint 归因修复（steer 注入当前会话）
   const handleAskRepair = async () => {
@@ -44,12 +45,12 @@ export function LogOverlay({ commandId, projectPath }: LogOverlayProps): JSX.Ele
     <OutputWindow
       label={runnable.label}
       command={runnable.run_command}
-      running={!!state?.running}
+      running={running}
       logs={logs}
-      onStop={() => stop(commandId)}
+      onStop={() => { void stop(commandId, projectPath).catch(error => toast(String(error))); }}
       onClose={closeLog}
       footer={
-        !state?.running ? (
+        !running ? (
           <div className="flex items-center justify-between gap-3">
             <button
               type="button"
