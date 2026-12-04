@@ -286,9 +286,9 @@ export class MintBotTimeline {
     const journal=onlyDeliveries?emptyJournal():await this.journal();
     const notices=this.ledger.notices().filter(n=>n.sequence<=cutoff && n.timestamp<=bound.at);
     const fileRefs=onlyDeliveries?new Map<string,FileRef[]>():this.ledger.coveredFileRefs();
+    const noticeFiles=this.ledger.indexedFileRefs(notices.flatMap(n=>n.withFiles?n.sources:[]));
     for(const [id,refs] of journal.covered) fileRefs.set(id,[...(fileRefs.get(id)??[]),...refs]);
     const external:Line[]=journal.lines.filter(l=>l.timestamp<=bound.at && (l.ownerRow??0)<=bound.throughRow);
-    const noticeFiles=this.ledger.indexedFileRefs(notices.flatMap(n=>n.withFiles?n.sources:[]));
     const noticeIds=new Set<string>();
     const owners=this.inputs.historyPositions(notices.flatMap(n => n.adoptedBy ? [n.adoptedBy] : []));
     for(const n of notices){
