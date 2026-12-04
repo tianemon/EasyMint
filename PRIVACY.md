@@ -49,13 +49,12 @@ prompt and any reference images supplied to that tool.
 
 #### 2.2 Web search & page fetching (optional)
 
-If you configure a Tavily API key, web search queries and the URLs to be fetched are sent to
-`api.tavily.com`, and fetched page contents are returned to the model context. Without a key, both
-abilities are simply unavailable.
+When you configure a key for the selected web service, EasyMint sends search queries and target URLs
+to that service's API at `api.deepseek.com` or `api.tavily.com`. Search results and page contents enter
+the model context. The selected service needs a key to enable both tools.
 
-If Tavily is reachable it does the fetching; when that request fails, the app fetches the page
-**directly from your machine** instead — in that case the target site sees your IP address rather
-than Tavily.
+If Tavily extraction fails in a development chat, the app may fetch the page directly from your computer.
+The target site can then see your IP address.
 
 #### 2.3 MCP servers (optional — configured by you)
 
@@ -178,11 +177,10 @@ OpenRouter，或你自己填的 OpenAI / Anthropic 兼容接口）。项目方�
 
 #### 2.2 联网搜索与网页抓取（可选）
 
-若你配置了 Tavily API Key，搜索词与待抓取的 URL 会发送到 `api.tavily.com`，抓回的正文进入模型
-上下文。不填 Key 则两项能力都不可用。
+给所选联网服务配置 Key 后，搜索词和待抓取的 URL 会发送到该服务的 API，也就是 `api.deepseek.com` 或
+`api.tavily.com`。搜索结果与网页正文会进入模型上下文。选中的服务需要配置 Key 才能启用这两项工具。
 
-Tavily 可达时由它抓取；该请求失败时改为**由本机直接抓取目标网页**——此时看到你的是目标站点（含你的
-IP），而不是 Tavily。
+普通开发会话中，Tavily 抓取失败时 EasyMint 可能从本机直接访问目标网页，此时目标站点可以看到你的 IP 地址。
 
 #### 2.3 MCP 服务器（可选，由你配置）
 

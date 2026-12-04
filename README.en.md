@@ -254,11 +254,11 @@ Authentication depends on the provider:
 
 ## Web search
 
-Mint uses [Tavily](https://tavily.com) for built-in web search and page extraction. Create an API key at [app.tavily.com/home](https://app.tavily.com/home) and enter it under **Settings → Models → Model capabilities → Web access**. Search and extraction share the same key; onboarding configures that same setting.
+In **Settings → Models → Model capabilities → Web access** or during onboarding, you can save keys for both DeepSeek and Tavily and select one service for search and page extraction. DeepSeek can use the same API key as your model. [Create a Tavily key](https://app.tavily.com/home)
 
-These tools use basic search and extraction. Free allowances and charges are set by Tavily; see its [credits and pricing](https://docs.tavily.com/documentation/api-credits). If extraction fails, EasyMint may fetch the URL directly from your computer, as described in [PRIVACY.md](PRIVACY.md).
+Search and extraction use the selected service's key. DeepSeek uses its standalone Search and Fetch APIs, and Tavily uses basic search and extraction. Development chats using Tavily may fetch a page directly from your computer if extraction fails. [DeepSeek API docs](https://api-docs.deepseek.com/guides/search/) · [Tavily credits](https://docs.tavily.com/documentation/api-credits) · [Privacy notice](PRIVACY.md)
 
-Clearing the key disables EasyMint's built-in search and extraction tools; there is no separate toggle. Configured MCP tools or agent-run commands can have their own network capabilities and permission requirements.
+Clearing the selected service's key disables EasyMint's built-in search and extraction tools. Configured MCP tools or commands run by an agent can have their own networking permissions and capabilities.
 
 ## Vision
 

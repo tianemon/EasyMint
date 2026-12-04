@@ -83,13 +83,10 @@ function BuiltinToolsSection(): JSX.Element {
     <section>
       <h3 className="text-sm font-medium text-text-secondary mb-2">{uiText("ui.ProvidersTab.modelCapabilities")}</h3>
       <div className="space-y-2">
-        {/* 联网能力：搜索与抓取**共用同一个 Tavily Key**，因此收成一处填写。
-            此前拆成「网页抓取 / 联网搜索」两行、各带一个同 keyId 的输入框——写的是同一处存储，
-            用户既不知道该填哪个，也看不出两者共用一份凭据。字段与引导页同源（WebCapabilityConfig）。 */}
         <div className="bg-surface-alt rounded-[var(--radius-lg)] px-4 py-3">
           <div className="text-xs font-medium text-text-secondary">{uiText("ui.ProvidersTab.webAccess")}</div>
           <div className="text-[length:var(--text-2xs)] text-text-muted mt-0.5">
-            {uiText("ui.ProvidersTab.searchTheWebAndReadPagesWith")}</div>
+            {uiText("ui.ProvidersTab.chooseOneWebService")}</div>
           <div className="mt-2">
             <WebCapabilityConfig />
           </div>

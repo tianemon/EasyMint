@@ -594,6 +594,7 @@ interface ElectronAPI {
     delete: (sessionId: string) => Promise<void>;
   };
   settings: {
+    webAccess: import("../shared/web-access").WebAccessApi;
     getUiLanguage: () => Promise<import("../shared/i18n/locale").UiLanguageState>;
     onUiLanguageChanged: (callback: (state: import("../shared/i18n/locale").UiLanguageState) => void) => () => void;
     /** 原生设置首次投影完整（模型运行时已就绪）后触发一次：首屏 settings:get 拿到的是降级视图。 */

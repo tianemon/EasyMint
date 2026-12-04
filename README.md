@@ -253,11 +253,11 @@ EasyMint 与主流 AI 编程工具的 skill 生态互通，已有的技能资产
 
 ## 联网搜索
 
-Mint 内置的联网搜索与网页正文提取由 [Tavily](https://tavily.com) 提供。在 [app.tavily.com/home](https://app.tavily.com/home) 创建 API Key，填入「设置 → 模型 → 模型能力增强 → 联网能力」；搜索与抓取共用一个 Key，首次设置配置的也是同一处。
+在「设置 → 模型 → 模型能力增强 → 联网能力」或首次引导中，可以分别保存 DeepSeek 和 Tavily 的 API Key，并选择其中一个服务用于联网搜索与网页正文提取。DeepSeek 可填写与模型一致的 Key。[创建 Tavily Key](https://app.tavily.com/home)
 
-内置工具使用 basic 搜索与提取。免费额度和计费由 Tavily 决定，参见[官方积分与价格说明](https://docs.tavily.com/documentation/api-credits)。提取失败时，EasyMint 可能改为从本机直接访问目标网址，详见 [PRIVACY.md](PRIVACY.md)。
+搜索与抓取共用所选服务的 Key。DeepSeek 使用独立的搜索与抓取接口，Tavily 使用 basic 搜索与提取。普通开发会话使用 Tavily 抓取失败时，可能改为从本机直接访问目标网址。[DeepSeek 接口文档](https://api-docs.deepseek.com/zh-cn/guides/search/) · [Tavily 额度说明](https://docs.tavily.com/documentation/api-credits) · [隐私说明](PRIVACY.md)
 
-清空 Key 会停用 EasyMint 内置的搜索与抓取工具，没有独立开关。已配置的 MCP 工具或 Agent 执行的命令可能具有各自的联网能力与权限要求。
+清空当前服务的 Key 会停用 EasyMint 内置的搜索与抓取工具。已配置的 MCP 工具或 Agent 执行的命令可能具有各自的联网能力与权限要求。
 
 ## 视觉识别
 

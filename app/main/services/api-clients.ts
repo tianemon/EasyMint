@@ -1,14 +1,13 @@
 import { isLocalNetworkHost } from "./system-proxy";
 /**
- * 外部 API 客户端 — Web Fetch / Web Search（Tavily）
+ * 内置网页搜索与抓取客户端。
  *
  * 从 builtin-mcp.ts 拆出，与工具定义解耦。
  */
 
 import { existsSync, readFileSync } from "node:fs";
 import { emHome } from "../utils/paths";
-import { dropLegacyEncryptedApiKeys } from "./settings-legacy";
-import { apiKeysFromDisk } from "./em-settings-schema";
+import { readWebAccessSettings } from "./em-settings-schema";
 
 // ── Settings helpers ────────────────────────────────
 
@@ -20,27 +19,36 @@ function readEmSettings(): Record<string, unknown> {
   } catch { return {}; }
 }
 
-function readApiKeys(): Record<string, string> {
-  const raw = readEmSettings();
-  // 磁盘上是分组结构（capabilities.* + env 池），这里组装回「环境变量名 → 值」的 Record——键名即
-  // 注入给 MCP server 的环境变量名，不能改成嵌套对象。apiKeysFromDisk 内含旧扁平结构兜底。
-  // 1.4 回退后明文落盘；磁盘残留的旧 safeStorage 密文（em-v1: 前缀）不可解密 → 丢弃视为未配置
-  return dropLegacyEncryptedApiKeys(apiKeysFromDisk(raw) ?? (raw.apiKeys as Record<string, string> | undefined)) || {};
+function activeWebAccess() {
+  const { provider, keys } = readWebAccessSettings(readEmSettings());
+  return { provider, key: keys[provider] };
 }
 
-/**
- * 能力是否可用 —— **只看 key 有没有填**（用户 2026-09-15 拍板：不再设开关，填写即启用）。
- *
- * 此前是「开关 on + key 非空」两个条件，于是存在"填了 key 却没打开开关"的静默失效：
- * 界面上看不出差别，模型那边工具就是不出现。收成单一判据后不可能再出现这种状态；
- * 想关掉某项能力就清空对应的 key。
- */
 export function isToolEnabled(_name: "webFetch" | "webSearch"): boolean {
-  const keys = readApiKeys();
-  // 判据是 **key 本身**：填了即启用、清空即停用。trim 后判空——只写了空白的 key 不算已配置
-  // （否则工具会注册出来，调用时才因为 key 无效失败）。
-  // 搜索与抓取共用同一个 Tavily Key：填了即两项都可用
-  return !!keys.TAVILY_API_KEY?.trim();
+  return Boolean(activeWebAccess().key);
+}
+
+function requestSignal(signal?: AbortSignal): AbortSignal {
+  const deadline = AbortSignal.timeout(15000);
+  return signal ? AbortSignal.any([signal, deadline]) : deadline;
+}
+
+// Standalone tool APIs use the provider's Bearer key and do not require a model request.
+async function requestDeepSeek<T>(
+  tool: "search" | "fetch", key: string, body: Record<string, unknown>, signal?: AbortSignal,
+): Promise<T> {
+  const response = await fetch(`https://api.deepseek.com/v1/tools/${tool}`, {
+    method: "POST",
+    redirect: "error",
+    headers: { Authorization: `Bearer ${key}`, "Content-Type": "application/json" },
+    body: JSON.stringify(body),
+    signal: requestSignal(signal),
+  });
+  if (response.status === 401) throw new Error("DeepSeek API Key 无效，请在联网能力设置中检查。");
+  if (response.status === 402) throw new Error("DeepSeek 账号余额不足。");
+  if (response.status === 429) throw new Error("DeepSeek 请求过于频繁，请稍后重试。");
+  if (!response.ok) throw new Error(`DeepSeek 请求失败（HTTP ${response.status}）。`);
+  return await response.json() as T;
 }
 
 // ── Web Fetch ───────────────────────────────────────
@@ -52,32 +60,39 @@ export async function webFetch(args: { url: string; prompt?: string }, signal?: 
     if (!["http:", "https:"].includes(url.protocol) || !!url.username || !!url.password || isLocalNetworkHost(host) ||
         /^(?:127|0)\./.test(host) || host.endsWith(".localhost") || host === "::" || host === "::1" || host.startsWith("::ffff:")) throw new Error("资料调查仅抓取公开网页。");
   }
-  const keys = readApiKeys();
-  const tavilyKey = keys.TAVILY_API_KEY?.trim();
-  if (publicSourcesOnly && !tavilyKey) throw new Error("网页抓取服务未配置。");
+  const { provider, key } = activeWebAccess();
+  if (!key) throw new Error("网页抓取服务未配置。");
 
-  if (tavilyKey) {
-    try {
-      const resp = await fetch("https://api.tavily.com/extract", {
-        method: "POST", ...(publicSourcesOnly && { redirect: "error" }),
-        headers: { "Content-Type": "application/json" },
-        ...(signal && { signal: AbortSignal.any([signal, AbortSignal.timeout(15000)]) }),
-        body: JSON.stringify({ api_key: tavilyKey, urls: [args.url], extract_depth: "basic", format: "markdown" }),
-      });
-      if (resp.ok) {
-        const data = await resp.json() as { results?: Array<{ raw_content?: string; url?: string }> };
-        const content = data.results?.[0]?.raw_content;
-        if (content) return `[Web Fetch: ${args.url}]\n${content.slice(0, 50000)}`;
-      }
-    } catch { signal?.throwIfAborted(); }
+  if (provider === "deepseek") {
+    const url = URL.parse(args.url);
+    if (!url?.hostname || !["http:", "https:"].includes(url.protocol) || url.username || url.password || args.url.length > 8192) {
+      throw new Error("请提供不含用户名或密码、长度不超过 8192 的 HTTP 或 HTTPS 地址。");
+    }
+    const page = await requestDeepSeek<{ title?: string; content?: string }>("fetch", key, { url: args.url }, signal);
+    if (!page.content?.trim()) throw new Error("DeepSeek 未取得网页正文。");
+    return `[Web Fetch: ${args.url}]\n${page.title ? page.title + "\n" : ""}${page.content.slice(0, 50000)}`;
   }
+
+  try {
+    const resp = await fetch("https://api.tavily.com/extract", {
+      method: "POST", ...(publicSourcesOnly && { redirect: "error" }),
+      headers: { "Content-Type": "application/json" },
+      signal: requestSignal(signal),
+      body: JSON.stringify({ api_key: key, urls: [args.url], extract_depth: "basic", format: "markdown" }),
+    });
+    if (resp.ok) {
+      const data = await resp.json() as { results?: Array<{ raw_content?: string; url?: string }> };
+      const content = data.results?.[0]?.raw_content;
+      if (content) return `[Web Fetch: ${args.url}]\n${content.slice(0, 50000)}`;
+    }
+  } catch { signal?.throwIfAborted(); }
 
   if (publicSourcesOnly) throw new Error("已配置的网页服务未取得公开来源。");
   try {
     if (!/^https?:\/\//i.test(args.url)) return "只支持 http/https URL";
     const resp = await fetch(args.url, {
       headers: { "User-Agent": "EasyMint/1.0" },
-      signal: signal ? AbortSignal.any([signal, AbortSignal.timeout(15000)]) : AbortSignal.timeout(15000),
+      signal: requestSignal(signal),
     });
     if (!resp.ok) return `抓取失败 (${resp.status})`;
     const ct = resp.headers.get("content-type") || "";
@@ -95,37 +110,47 @@ export async function webFetch(args: { url: string; prompt?: string }, signal?: 
 // ── Web Search ──────────────────────────────────────
 
 export async function webSearch(args: { query: string; max_results?: number }, signal?: AbortSignal, publicSourcesOnly = false): Promise<string> {
-  const keys = readApiKeys();
-  const tavilyKey = keys.TAVILY_API_KEY?.trim();
-  if (!tavilyKey && publicSourcesOnly) throw new Error("网页搜索服务未配置。");
-  if (!tavilyKey) return "TAVILY_API_KEY 未配置，请在设置→模型能力增强→联网能力中填写 API Key。";
-  if (!args.query) return "搜索查询不能为空。";
+  const { provider, key } = activeWebAccess();
+  if (!key && publicSourcesOnly) throw new Error("网页搜索服务未配置。");
+  if (!key) return "当前联网服务的 API Key 未配置，请在设置 → 模型 → 联网能力中填写。";
+  const query = typeof args.query === "string" ? args.query.trim() : "";
+  if (!query) return "搜索查询不能为空。";
+  if (provider === "deepseek" && Array.from(query).length > 128) return "DeepSeek 搜索词最多 128 个字符，请缩短查询。";
   // 上限 20 取自 Tavily 官方 Search 文档的 max_results 取值范围（0–20，默认值文档标 10、
   // 最佳实践页标 5，我们一律显式传值故不受其影响）。此前写 50 会让超范围的请求被拒
   // （表现成「搜索失败 (400)」而不是自动截断）。下限 1 与默认 5 保持原语义。
   const maxResults = Math.min(Math.max(Math.floor(Number(args.max_results) || 5), 1), 20);
+  type SearchResponse = { results?: Array<{ title?: string; url?: string; content?: string; summary?: string; snippet?: string }> };
   try {
-    const resp = await fetch("https://api.tavily.com/search", {
-      method: "POST", ...(publicSourcesOnly && { redirect: "error" }),
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        api_key: tavilyKey,
-        query: args.query,
-        max_results: maxResults,
-        search_depth: "basic",
-        include_raw_content: false,
-        topic: "general",
-      }),
-      // 超时对齐 webFetch 的直连分支：Tavily 无响应时不能让工具调用挂住整个回合
-      signal: signal ? AbortSignal.any([signal, AbortSignal.timeout(15000)]) : AbortSignal.timeout(15000),
-    });
-    if (!resp.ok) return `搜索失败 (${resp.status})`;
-    const data = await resp.json() as { results?: Array<{ title?: string; url?: string; content?: string; snippet?: string }> };
+    let data: SearchResponse;
+    if (provider === "deepseek") {
+      data = await requestDeepSeek<SearchResponse>("search", key, { query, count: maxResults }, signal);
+    } else {
+      const resp = await fetch("https://api.tavily.com/search", {
+        method: "POST", ...(publicSourcesOnly && { redirect: "error" }),
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          api_key: key,
+          query,
+          max_results: maxResults,
+          search_depth: "basic",
+          include_raw_content: false,
+          topic: "general",
+        }),
+        signal: requestSignal(signal),
+      });
+      if (!resp.ok) return `搜索失败 (${resp.status})`;
+      data = await resp.json() as SearchResponse;
+    }
     const results = data.results || [];
-    if (results.length === 0) return `[Web Search: ${args.query}]\n没有匹配结果。换个关键词试试。`;
+    if (results.length === 0) return `[Web Search: ${query}]\n没有匹配结果。换个关键词试试。`;
     const lines = results.map((r, i) =>
-      `${i + 1}. ${r.title || "(无标题)"} — ${r.url}\n   ${r.content || r.snippet || ""}`.trim()
+      `${i + 1}. ${r.title || "(无标题)"} — ${r.url}\n   ${r.content || r.summary || r.snippet || ""}`.trim()
     );
-    return `[Web Search: ${args.query}]（${results.length} 条）\n${lines.join("\n\n")}`;
-  } catch (e) { return `搜索请求失败：${(e as Error).message}。请稍后重试。`; }
+    return `[Web Search: ${query}]（${results.length} 条）\n${lines.join("\n\n")}`;
+  } catch (e) {
+    signal?.throwIfAborted();
+    if (provider === "deepseek" && publicSourcesOnly) throw e;
+    return `搜索请求失败：${(e as Error).message}`;
+  }
 }

@@ -141,7 +141,7 @@ interface ActiveChat {
   eventBuffer: PiChatEvent[];
   /** 按需激活的历史操作会话（压缩/撤回/移出上下文；无工具/系统提示）——发消息时需重建 */
   minimal?: boolean;
-  /** 从只读放宽后需要重建工具集，才能安全地按需加载此前未连接的 MCP。 */
+  /** The next user turn rebuilds a session when its available tools change. */
   rebuildToolsOnNextMessage?: boolean;
   /** 本会话压缩次数（用于日志统计） */
   compactCount: number;
@@ -2024,7 +2024,7 @@ export class AgentService {
         if (existing?.rebuildToolsOnNextMessage && existing.session && !existing.session.isStreaming) {
           await disposePiSession(existing.session);
           this.activeChats.delete(existing.chatId);
-          console.log(`[agent] 权限从只读放宽，重建会话工具集 ${resumeSessionId}`);
+          console.log(`[agent] 重建会话工具集 ${resumeSessionId}`);
         }
         // 按需激活的历史操作会话（minimal，无工具/系统提示）不能用于对话——丢弃后用完整配置重建
         else if (existing?.minimal) {
@@ -3279,6 +3279,10 @@ export class AgentService {
   setActiveTools(sessionId: string, toolNames: string[]): void {
     const chat = this.findActiveChat(sessionId);
     chat?.session?.setActiveToolsByName(toolNames);
+  }
+
+  scheduleWebToolRebuild(): void {
+    for (const chat of this.activeChats.values()) chat.rebuildToolsOnNextMessage = true;
   }
 
   /** 只读会话创建时不会连接 MCP；放宽后在下一条消息前重建会话工具集。 */

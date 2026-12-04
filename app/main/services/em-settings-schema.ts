@@ -35,6 +35,8 @@
 
 // 仅类型导入（编译期擦除）——`store.ts` 值导入本模块，方向是单向的，运行时无循环依赖。
 import type { Settings } from "./store";
+import type { WebAccessSettings } from "../../shared/web-access";
+import { dropLegacyEncryptedApiKeys } from "./settings-legacy";
 
 /** 当前支持的结构版本。文件里的值高于此值时拒绝加载——否则老程序会把新结构的字段读成"没有"。 */
 export const EM_SCHEMA_VERSION = 1;
@@ -60,6 +62,8 @@ export const EM_PATH = {
   capabilityVisionModel: "capabilities.vision.model",
   capabilityVisionApiKey: "capabilities.vision.apiKey",
   capabilityWebApiKey: "capabilities.web.apiKey",
+  capabilityWebProvider: "capabilities.web.provider",
+  capabilityWebDeepSeekKey: "capabilities.web.deepseekApiKey",
   capabilityVoiceApiKey: "capabilities.voice.apiKey",
   /** 额外环境变量池：键名即注入给 MCP server 的环境变量名 */
   env: "env",
@@ -266,6 +270,15 @@ export function apiKeysFromDisk(data: Record<string, unknown>): Record<string, s
   const webKey = getPath(data, EM_PATH.capabilityWebApiKey);
   if (typeof webKey === "string" && webKey) out[WEB_ENV_KEY] = webKey;
   return Object.keys(out).length > 0 ? out : undefined;
+}
+
+export function readWebAccessSettings(data: Record<string, unknown>): WebAccessSettings {
+  const tavilyKey = dropLegacyEncryptedApiKeys(apiKeysFromDisk(data) ?? data.apiKeys as Record<string, string> | undefined)?.TAVILY_API_KEY;
+  const deepseekKey = getPath(data, EM_PATH.capabilityWebDeepSeekKey);
+  return {
+    provider: getPath(data, EM_PATH.capabilityWebProvider) === "deepseek" ? "deepseek" : "tavily",
+    keys: { tavily: tavilyKey?.trim() ?? "", deepseek: typeof deepseekKey === "string" ? deepseekKey.trim() : "" },
+  };
 }
 
 /** 内存 → 磁盘：按当前 Record 重建三处位置。先删后写——用户删掉某个 key 时要能反映到盘上。 */

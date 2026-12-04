@@ -22,7 +22,7 @@ vi.mock("../ui/ConfirmDialog", () => ({ confirmDialog: async (): Promise<boolean
 
 const { GeneralTab } = await import("./GeneralTab");
 const { EnvPanel, nextAutoAction } = await import("../env/EnvPanel");
-const { shouldPersistTavilyKey } = await import("./WebCapabilityConfig");
+const { shouldPersistWebKey } = await import("./WebCapabilityConfig");
 
 const countOf = (html: string, needle: string): number => html.split(needle).length - 1;
 
@@ -82,10 +82,10 @@ describe("进入环境检测页即自动安装（决策纯函数）", () => {
   });
 });
 
-describe("Tavily Key 持久化判定", () => {
+describe("联网 Key 持久化判定", () => {
   it("比较最后一次落盘值，而不是输入框实时值", () => {
-    expect(shouldPersistTavilyKey("tvly-new", true, "")).toBe(true);
-    expect(shouldPersistTavilyKey(" tvly-saved ", true, "tvly-saved")).toBe(false);
-    expect(shouldPersistTavilyKey("tvly-new", false, "")).toBe(false);
+    expect(shouldPersistWebKey("tvly-new", true, "")).toBe(true);
+    expect(shouldPersistWebKey(" tvly-saved ", true, "tvly-saved")).toBe(false);
+    expect(shouldPersistWebKey("tvly-new", false, "")).toBe(false);
   });
 });

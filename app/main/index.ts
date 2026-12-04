@@ -76,6 +76,7 @@ import { listOpenProjectIds, waitForProjectWindow, watchProjectWindow } from "./
 import { setDesktopSessions, removeDesktopSessions } from "./services/session-visibility";
 import { registerMintBot } from "./services/mintbot-service";
 import { registerVoiceInput } from "./services/voice-input-ipc";
+import { registerWebAccessSettings } from "./services/web-access-ipc";
 import { SessionCoordinator } from "./services/session-coordinator";
 import { RemoteCommandRouter } from "./services/remote-command-router";
 import { RemoteTerminalService } from "./services/remote-terminal-service";
@@ -249,6 +250,7 @@ export async function createWindow(hash?: string, isMain = false): Promise<Brows
     autoClean();
     registerIpcHandlers({ mainWindow: window, ...sharedServices });
     registerVoiceInput(store, window.webContents.session, rendererEntry);
+    registerWebAccessSettings(store, rendererEntry, () => agentService.scheduleWebToolRebuild());
     const mintBotUrl = rendererEntry + "#/mintbot";
     registerMintBot(store, coordinator, projectService, agentService, mintBotUrl, path.join(__dirname, "..", "..", "preload", "dist", "preload.cjs"));
     // 手机浏览器访问：装配静态服务控制器并按磁盘开关启停（默认关闭）。

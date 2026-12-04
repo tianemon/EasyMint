@@ -8,7 +8,7 @@ import { PiImportCard, envAutoAdvanceAllowed, manualSkipDropsAutoAdvance } from 
 import { ProviderForm } from "../components/settings/ProviderSettings";
 import { EnvPanel } from "../components/env/EnvPanel";
 import { requiredEnvironmentProblems, useEnvironment } from "../components/env/useEnvironment";
-import { TavilyKeySection } from "../components/settings/TavilyKeySection";
+import { WebAccessSection } from "../components/settings/WebAccessSection";
 import { WindowControls } from "../components/WindowControls";
 import type { ProviderConfig, ApiProvidersData } from "@shared/platform-presets";
 
@@ -261,9 +261,7 @@ export function OnboardingPage(): JSX.Element {
                   <ProviderForm onSave={handleProviderSave} />
                 </div>
               )}
-              {/* 联网能力（可选）：与供应商独立存储（settings.apiKeys）、失焦即生效，
-                  所以放在表单之外——不随「保存供应商配置」提交，也不需要第二个保存按钮 */}
-              <TavilyKeySection />
+              <WebAccessSection />
             </div>
           )}
         </div>

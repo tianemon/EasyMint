@@ -5,8 +5,7 @@
  * 不展开也能看出这次调用在做什么（见 mcp-adapter.ts）。内置的两个联网工具同样需要——
  * 它们的动作词（"搜索网页"/"抓取网页"）也是零信息量，用户想知道的是**搜了什么/抓了哪个站**。
  *
- * 另一半是**去重说明**：实测模型会同时调 web_search 与 mcp__tavily__search 查同一个问题
- * （底层都是 Tavily），描述里必须写明二者等价、只用一个。这里把那句话钉成断言。
+ * 设置可切换联网服务，工具描述仍需提醒模型避免重复请求。
  */
 import { describe, expect, it, vi } from "vitest";
 
@@ -65,7 +64,7 @@ describe("web_search / web_fetch 的意图字段", () => {
     expect(search.promptSnippet).toBe("联网搜索并返回结果摘要");
   });
 
-  it("转发给 Tavily 前剥掉 _intent（那是 EM 自己加的展示字段）", async () => {
+  it("调用联网服务前剥掉 _intent（那是 EM 自己加的展示字段）", async () => {
     h.calls.length = 0;
     const all = await tools();
     const search = all.find((x) => x.name === "web_search")!;
@@ -78,20 +77,14 @@ describe("web_search / web_fetch 的意图字段", () => {
   });
 });
 
-describe("与 Tavily MCP 等价：描述里必须写明「只用一个」", () => {
-  it("点名 tavily 服务器并说明要先查找——不再指向已不存在的工具名", async () => {
+describe("联网能力切换后工具描述仍适用", () => {
+  it("提示避免重复请求，并保持描述与所选服务无关", async () => {
     const all = await tools();
     const search = all.find((x) => x.name === "web_search")!;
     const fetch = all.find((x) => x.name === "web_fetch")!;
-    // 实测：模型不知道二者同源，会为同一个问题各调一次（重复消耗额度、结果重复）
-    expect(search.description).toContain("同一个东西");
-    expect(fetch.description).toContain("同一个东西");
-    // 「MCP 按需加载」后 mcp__tavily__* 不再出现在工具列表里，描述必须按"先查找"指路。
-    // 旧断言锚定的正是「工具列表里的 mcp__tavily__search」那套已失效的写法，这里连反例一起钉住。
     for (const d of [search.description, fetch.description]) {
-      expect(d).toContain("MCP 服务器 tavily");
-      expect(d).toContain("search_mcp_tools");
-      expect(d).not.toContain("工具列表里的");
+      expect(d).toContain("避免重复请求");
+      expect(d).not.toMatch(/tavily|deepseek/i);
     }
   });
 });
