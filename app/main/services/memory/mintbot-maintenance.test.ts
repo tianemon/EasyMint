@@ -87,7 +87,7 @@ it("saves a natural request through the real Pi tool and projects only the curre
   await runtime.refresh({ allowNetwork: false });
   models.runtime = runtime;
   models.active = runtime.getModel("mintbot-memory-fixture", "local");
-  const open = botSessionFactory({ generation: "initial", active: () => true, cycle: () => 0 }, f.store,
+  const open = botSessionFactory({ base: f.directory, generation: "initial", active: () => true, cycle: () => 0 }, f.store,
     f.directory, f.file, () => ({ name: "MintBot", style: "maid", chatThinking: "off" }), () => false);
   f.memory.saveDocument("# MEMORY\n\n- 所有会话共用的约定。\n", f.memory.readDocument().hash);
   f.memory.saveDocument("# MEMORY\n\n- 上次的测试称呼。\n", f.memory.readDocument("bot").hash, "bot");

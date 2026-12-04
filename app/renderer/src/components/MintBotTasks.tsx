@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import type { MintBotTaskRun, MintBotTaskSummary } from "@shared/mintbot";
+import type { MintBotSessionGroup, MintBotTaskRun, MintBotTaskSummary } from "@shared/mintbot";
 import { appText, uiText } from "../lib/i18n";
 import { MARKDOWN_PROSE_CLASS, renderMarkdownToHtml } from "../lib/markdown";
 import { DialogCloseButton } from "./ui/DialogCloseButton";
@@ -17,6 +17,9 @@ export function MintBotTasks({ onClose }: { onClose: () => void }) {
   const [working, setWorking] = useState(false);
   const [refreshCount, setRefreshCount] = useState(0);
   const [conversation,setConversation]=useState<string>();
+  const [directoryOpen,setDirectoryOpen]=useState(false);
+  const [groups,setGroups]=useState<MintBotSessionGroup[]>([]);
+  const [directoryLoading,setDirectoryLoading]=useState(false);
   const current = runs[0]?.id === selected ? runs[0] : undefined;
 
   useEffect(() => {
@@ -38,6 +41,16 @@ export function MintBotTasks({ onClose }: { onClose: () => void }) {
     return () => { revision++; off(); };
   }, [api, selected, refreshCount]);
 
+  useEffect(() => {
+    if (!directoryOpen) return;
+    let active = true;
+    setDirectoryLoading(true);
+    void api.sessionDirectory().then(list => { if (active) setGroups(list); })
+      .catch(error => { if (active) setError(appText(String(error))); })
+      .finally(() => { if (active) setDirectoryLoading(false); });
+    return () => { active = false; };
+  }, [api,directoryOpen,refreshCount]);
+
   async function stopTask() {
     if (!current || working) return;
     setWorking(true);
@@ -49,6 +62,27 @@ export function MintBotTasks({ onClose }: { onClose: () => void }) {
     } finally {
       setWorking(false);
     }
+  }
+
+  async function toggleTaskPause() {
+    if (!current || working) return;
+    setWorking(true);
+    setError("");
+    try { await api.setTaskPaused(current.id,current.runId,!current.paused); }
+    catch (error) { setError(appText(String(error))); }
+    finally { setWorking(false); }
+  }
+
+  async function followSession(projectId:string,sessionId:string) {
+    setWorking(true);
+    setError("");
+    try {
+      const id=await api.followSession(projectId,sessionId);
+      setDirectoryOpen(false);
+      setSelected(id);
+      setRuns([]);
+    } catch (error) { setError(appText(String(error))); }
+    finally { setWorking(false); }
   }
 
   return <Modal onClose={onClose} overlayClassName="bg-black/40">
@@ -68,16 +102,45 @@ export function MintBotTasks({ onClose }: { onClose: () => void }) {
       </header>
       <div className="mintbot-panel-body selectable">
         {error && <p role="alert">{error}</p>}
-        {!selected && !tasks.length && !loading && <p>{uiText("ui.MintBot.noTasks")}</p>}
-        {!selected && tasks.map(task => <button className="mintbot-task-row" type="button" key={task.id}
+        {!selected && <div className="flex items-center gap-2 pb-2">
+          <button type="button" className="settings-action settings-action--compact" aria-pressed={!directoryOpen}
+            onClick={() => { setDirectoryOpen(false); setError(""); }}>{uiText("ui.MintBot.tasks")}</button>
+          <button type="button" className="settings-action settings-action--compact" aria-pressed={directoryOpen}
+            onClick={() => { setDirectoryOpen(true); setError(""); }}>{uiText("ui.MintBot.sessionDirectory")}</button>
+        </div>}
+        {!selected && directoryOpen && !directoryLoading && groups.map(group => <section key={group.id} className="space-y-1 py-1">
+          <h3 className="text-xs text-text-secondary">{group.name}</h3>
+          {(["main","development","temporary"] as const).map(kind => {
+            const sessions = group.sessions.filter(session => session.kind === kind);
+            if (!sessions.length) return null;
+            return <div key={kind}>
+              <h4 className="text-[length:var(--text-2xs)] text-text-muted px-1">{uiText("ui.MintBot.sessionKind." + kind)}</h4>
+              {sessions.map(session => <div key={session.id} className="mintbot-task-row">
+                <strong>{session.title}</strong>
+                {session.state && <span>{uiText("ui.MintBot.state." + session.state)}</span>}
+                {session.taskId ? <button type="button" className="settings-action settings-action--compact"
+                  onClick={() => { setSelected(session.taskId); setRuns([]); }}>{uiText("ui.MintBot.tasks")}</button>
+                  : group.projectId && session.state === "running" && <button type="button" disabled={working} className="settings-action settings-action--compact"
+                    onClick={() => void followSession(group.projectId!,session.id)}>{uiText("ui.MintBot.followTurn")}</button>}
+              </div>)}
+            </div>;
+          })}
+        </section>)}
+        {!selected && !directoryOpen && !tasks.length && !loading && <p>{uiText("ui.MintBot.noTasks")}</p>}
+        {!selected && !directoryOpen && tasks.map(task => <button className="mintbot-task-row" type="button" key={task.id}
           onClick={() => { setSelected(task.id); setRuns([]); }}>
           <strong>{task.title}</strong>
-          <span>{uiText("ui.MintBot." + task.kind)} · {uiText("ui.MintBot.state." + task.state)}</span>
+          <span>{task.roleName ?? uiText("ui.MintBot." + task.kind)} · {uiText("ui.MintBot.state." + task.state)}
+            {task.projectName && <> · {task.projectName}</>}{task.paused && <> · {uiText("ui.MintBot.dispatchPaused")}</>}</span>
           <small>{task.instruction}</small>
         </button>)}
         {current && <>
           {(current.kind === "session" || current.kind === "work") && <p>{current.projectName ?? current.projectId} / {current.title}</p>}
           <p>{uiText("ui.MintBot." + current.kind)} · {uiText("ui.MintBot.state." + current.state)}</p>
+          {current.kind !== "parent" && (current.paused || ["queued","recorded","running"].includes(current.state)) &&
+            <button type="button" className="settings-action" disabled={working} onClick={() => void toggleTaskPause()}>
+              {uiText(current.paused ? "ui.MintBot.resumeDispatch" : "ui.MintBot.holdDispatch")}
+            </button>}
           {current.condition && <p>{uiText("ui.MintBot.dependencies")} · {current.condition.sources.join(" / ")} · {uiText("ui.MintBot.evidence." + (current.condition.evidenceRequired ?? "reports"))} · {uiText(current.condition.notify ? "ui.MintBot.announce" : "ui.MintBot.archiveResult")}</p>}
           {conversation && runs.some(r=>r.runId===conversation) && <MintBotTaskConversation key={conversation}
             run={runs.find(r=>r.runId===conversation)!} latest={current.runId===conversation} onContinued={setConversation}/>}

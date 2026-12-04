@@ -22,6 +22,25 @@ function finish(runId: string, version: number, result: string, request?: string
   open().transition({runId, state: "result", result}, version);
 }
 
+it("holds subsequent task admission until resume and preserves the current outcome", async () => {
+  const task = record("paused-work",{state:"queued"});
+  const ledger = open();
+  ledger.setPaused(task.runId,true);
+  let admitted = false;
+  const wait = ledger.waitUntilResumed(task.runId,new AbortController().signal).then(() => { admitted = true; });
+  await Promise.resolve();
+  expect(admitted).toBe(false);
+  expect(open().details(task.id)[0]).toMatchObject({ state:"queued", paused:true });
+  ledger.setPaused(task.runId,false);
+  await wait;
+  expect(admitted).toBe(true);
+  ledger.setPaused(task.runId,true);
+  const abort = new AbortController();
+  const cancelled = ledger.waitUntilResumed(task.runId,abort.signal);
+  abort.abort();
+  await expect(cancelled).rejects.toHaveProperty("name","AbortError");
+});
+
 it("continues the latest unused scope on its own journal, with its materials, exactly once", () => {
   const task = record("source");
   open().append(task.id, 1, "amend1", "先查 PDF", "scope", false);

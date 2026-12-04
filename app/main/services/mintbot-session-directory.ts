@@ -1,0 +1,61 @@
+import path from "node:path";
+import type { MintBotSessionGroup, MintBotTaskRun, MintBotTaskState } from "../../shared/mintbot";
+import type { ProjectService } from "./project-service";
+import { getSessionManagerClass } from "./pi-sdk";
+import { resolveHome } from "../utils/paths";
+import { listProjectSessionDrafts } from "./project-session-drafts";
+
+export async function mintBotSessionDirectory(options: {
+  directory: string;
+  sessionFile: string;
+  botName: string;
+  projects: Pick<ProjectService,"list">;
+  tasks: MintBotTaskRun[];
+  running(sessionId:string): boolean;
+  followed?(runId:string): boolean;
+}): Promise<MintBotSessionGroup[]> {
+  const SM = await getSessionManagerClass();
+  const [ordinary, owned] = await Promise.all([SM.listAll(), SM.listAll(options.directory)]);
+  const tasks = new Map<string,MintBotTaskRun>();
+  for (const task of options.tasks) {
+    if ((task.kind === "work" || task.kind === "research") && task.agentId) {
+      tasks.set(`${task.kind}-${task.agentId}.jsonl`,task);
+    }
+  }
+  const bot:MintBotSessionGroup = {id:"mintbot",name:options.botName,sessions:[]};
+  for (const session of owned) {
+    const task = tasks.get(path.basename(session.path));
+    if (session.path === options.sessionFile) {
+      bot.sessions.push({id:session.id,kind:"main",title:options.botName});
+    } else if (task || /^(?:research|work)-.+\.jsonl$/u.test(path.basename(session.path))) {
+      bot.sessions.push({id:session.id,kind:"temporary",title:task?.title ?? session.name ?? session.firstMessage.slice(0,80),
+        taskId:task?.id,state:task?.state});
+      tasks.delete(path.basename(session.path));
+    }
+  }
+  if (!bot.sessions.some(session => session.kind === "main")) bot.sessions.unshift({id:"mintbot",kind:"main",title:options.botName});
+  for (const task of tasks.values()) {
+    bot.sessions.push({id:task.agentId!,kind:"temporary",title:task.title,state:task.state,taskId:task.id});
+  }
+  const groups = new Map<string,MintBotSessionGroup>();
+  for (const project of options.projects.list()) {
+    if (!project.exists) continue;
+    groups.set(path.resolve(resolveHome(project.path)),{id:project.id,name:project.name,projectId:project.id,sessions:[]});
+  }
+  for (const session of ordinary) {
+    if (!session.cwd) continue;
+    const group = groups.get(path.resolve(session.cwd));
+    if (!group) continue;
+    const task = options.tasks.find(item => item.trackedSession && item.projectId === group.projectId && item.sessionId === session.id &&
+      options.followed?.(item.runId));
+    const state:MintBotTaskState | undefined = options.running(session.id) ? "running" : undefined;
+    group.sessions.push({id:session.id,kind:"development",title:session.name || session.firstMessage.slice(0,80),state,taskId:task?.id});
+  }
+  for (const [cwd,group] of groups) {
+    const listed = new Set(group.sessions.map(session => session.id));
+    for (const draft of listProjectSessionDrafts(cwd)) {
+      if (!listed.has(draft.id)) group.sessions.push({id:draft.id,kind:"development",title:draft.title,state:"recorded"});
+    }
+  }
+  return [bot,...groups.values()];
+}

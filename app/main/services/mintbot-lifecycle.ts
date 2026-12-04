@@ -1,6 +1,6 @@
 import {app,BrowserWindow, ipcMain} from "electron";
 import {randomUUID} from "node:crypto";
-import {lstatSync,rmSync} from "node:fs";
+import {existsSync,lstatSync,rmSync} from "node:fs";
 import path from "node:path";
 import {fileURLToPath} from "node:url";
 import {z} from "zod";
@@ -37,7 +37,14 @@ function settingsWindow(event:Electron.IpcMainInvokeEvent,botWindows:WeakSet<Ele
 /** Each generation captures its own journals and callbacks; a retired worker cannot target a new chat. */
 export function registerBotHost(base:string,create:(host:BotHost)=>Runtime) {
   let state: BotConfiguration;
-  try { state = botConfiguration(base); }
+  try {
+    state = botConfiguration(base);
+    const control = path.join(base,"control.json");
+    if (!existsSync(control) && !["conversation.jsonl","tasks.json","inputs.sqlite"].some(file => existsSync(path.join(base,file)))) {
+      state = {enabled:true,generation:randomUUID()};
+      atomicWrite(control,JSON.stringify(state));
+    }
+  }
   catch (error) {
     // A damaged optional Bot configuration must never activate a retired chat or abort EM startup.
     console.error("[mintbot] 无法读取 control.json，保留原始记录",error);

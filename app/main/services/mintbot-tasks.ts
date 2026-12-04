@@ -13,8 +13,15 @@ export function latestTaskRuns<T extends MintBotTaskRun>(runs: readonly T[]): T[
 }
 
 export function taskSummary(run: MintBotTaskRun): MintBotTaskSummary {
-  const { id, runId, revision, kind, title, instruction, state, projectId, projectName, sessionId, agentId, researchScope } = run;
-  return { id, runId, revision, kind, title, instruction, state, projectId, projectName, sessionId, agentId, researchScope };
+  const { id, runId, revision, kind, title, instruction, state, projectId, projectName, sessionId, agentId, researchScope, paused } = run;
+  return { id, runId, revision, kind, title, instruction, state, projectId, projectName, sessionId, agentId, researchScope, ...(paused && {paused}) };
+}
+
+/** A completed assistant message published while the SDK run continues with tools. */
+export function assistantStageText(message: {role:string;content?:unknown;stopReason?:string}): string {
+  if (message.role !== "assistant" || message.stopReason !== "toolUse" ||
+      Array.isArray(message.content) && message.content.some(block => block?.type === "toolCall" && block.name === "report_to_parent")) return "";
+  return messageText(message.content).trim();
 }
 
 // Preserve character offsets so an exact quote can be checked at each of its
@@ -61,6 +68,15 @@ function hasDirectInstruction(clause: string, pattern: RegExp) {
   return !taskConstraint.test(prefix) &&
     !/(?:举例|例如|示例|假设|先讨论|是否|要不要|怎么|如何|为什么|不想|\b(?:how|what|whether|why)\b)/iu.test(prefix) &&
     !/(?:吗|么|可不可以|行不行|能不能)\s*$/u.test(clause);
+}
+
+export function authorizesOrdinarySessionRequest(user: string, action: "create" | "send" | "follow") {
+  const patterns = {
+    create: /(?:新(?:建|开)?|另(?:建|开)|创建|建立|开(?:一|个)|建(?:一|个)).{0,22}(?:会话|对话)|\b(?:create|open|start|new)\b.{0,32}\b(?:session|conversation|chat)\b/iu,
+    send: /代发|代我(?:转|发)|转达|(?:先|再|接着|帮我)?发(?:给|到|过去|一|第)|发送|给.{0,24}(?:会话|对话).{0,12}发|(?:让|继续用|用).{0,24}(?:会话|对话)|\b(?:send|forward|relay)\b/iu,
+    follow: /跟进|跟踪|盯(?:着|一下|住)?|看着.{0,10}(?:回合|任务|会话)|\b(?:follow|watch|track)\b/iu,
+  };
+  return Array.from(directTaskText(user).matchAll(taskClause)).some(clause => hasDirectInstruction(clause[0], patterns[action]));
 }
 
 export function authorizesTaskAmendment(user: string, quote: string, kind: "note" | "scope", disableWeb = false) {

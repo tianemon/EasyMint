@@ -35,7 +35,7 @@ export function researchJournal(directory:string,runId:string) {
 
 /** Session assembly owns the Pi model, SDK extensions and context policy for a single Bot generation. */
 export function botSessionFactory(
-  host: Pick<BotHost, "generation" | "active" | "cycle">,
+  host: Pick<BotHost, "base" | "generation" | "active" | "cycle">,
   store: Store,
   directory: string,
   sessionFile: string,
@@ -59,7 +59,7 @@ export function botSessionFactory(
     ]);
     if (!model) throw new Error("请先在 EasyMint 设置中选择可用模型。");
     const resuming = existsSync(file);
-    let sessionManager = resuming ? SessionManager.open(file, directory) : SessionManager.create(directory, directory);
+    let sessionManager = resuming ? SessionManager.open(file, directory, host.base) : SessionManager.create(host.base, directory);
     if (!resuming) sessionManager.setSessionFile(file);
     const notices = foreground && foregroundPolicy ? publishedNotices() : [];
     const published = new Map(notices.map(notice => [notice.id, notice]));
@@ -97,7 +97,7 @@ export function botSessionFactory(
     }
     const agentDir = path.join(directory, "resources");
     const resourceLoader = new ResourceLoader({
-      cwd: directory, agentDir, settingsManager,
+      cwd: host.base, agentDir, settingsManager,
       noExtensions: true, noSkills: true, noContextFiles: true, noPromptTemplates: true, noThemes: true,
       disabledBuiltinExtensions: ["mcp"], appendSystemPrompt: [], systemPrompt,
       extensionFactories: [
@@ -125,13 +125,13 @@ export function botSessionFactory(
     });
     await resourceLoader.reload();
     if (fork && !existsSync(file)) {
-      const branch = SessionManager.forkFrom(researchJournal(directory,fork.parent), directory, directory, { id: fork.runId });
+      const branch = SessionManager.forkFrom(researchJournal(directory,fork.parent), host.base, directory, { id: fork.runId });
       branch.appendCustomEntry("mintbot-run", fork.runId);
       renameSync(branch.getSessionFile()!, file);
-      sessionManager = SessionManager.open(file, directory);
+      sessionManager = SessionManager.open(file, directory, host.base);
     }
     const { session } = await createAgentSession({
-      cwd: directory, agentDir, model, modelRuntime, settingsManager, sessionManager, resourceLoader,
+      cwd: host.base, agentDir, model, modelRuntime, settingsManager, sessionManager, resourceLoader,
       ...(thinking ? { thinkingLevel: thinking } : {}),
       customTools, tools: customTools.map(tool => tool.name),
     });

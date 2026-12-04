@@ -496,7 +496,7 @@ it("excludes transient memories and unselected reports from real Pi task request
       context=>{observed.push(JSON.stringify(context.messages));return fauxAssistantMessage("ordinary reply");},
     ]);
     const id=randomUUID();
-    const open=botSessionFactory({generation:"initial",active:()=>true,cycle:()=>0},store,directory,file,
+    const open=botSessionFactory({base:home,generation:"initial",active:()=>true,cycle:()=>0},store,directory,file,
       ()=>({name:"MiBo",style:"maid"}),()=>true);
     const task=await open({systemPrompt:"Local context fixture",file,customTools:[],
       memoryReference:async()=>undefined,canUseMemory:()=>true,foregroundPolicy:{signal,cutoff:1,eventId:id}});
@@ -648,7 +648,11 @@ it("answers a session creation through Pi and sees that reply as assistant histo
     expect(send).toHaveBeenCalledOnce();
     await ipc("send",{text:"刚才的会话叫什么？"});
     await vi.waitFor(async()=>expect((await ipc("view") as MintBotView).messages.at(-1)?.text).toContain("刚才创建"));
-    const entries=SessionManager.open(path.join(home,"mintbot","conversation.jsonl")).getBranch();
+    const {currentBotDirectory}=await import("./mintbot-generation");
+    const journal = path.join(currentBotDirectory(path.join(home,"mintbot")),"conversation.jsonl");
+    const manager = SessionManager.open(journal);
+    expect(manager.getCwd()).toBe(path.join(home,"mintbot"));
+    const entries=manager.getBranch();
     expect(entries.find(e=>e.type==="message" && e.message.role==="assistant" && JSON.stringify(e.message.content).includes(reply))).toBeTruthy();
     expect(entries.some(e=>e.type==="custom_message" && e.customType==="mintbot-ack")).toBe(false);
   } finally {

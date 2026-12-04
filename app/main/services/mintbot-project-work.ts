@@ -167,10 +167,11 @@ export function planProjectVerification(
 
 export async function openProjectWorker(opts: {
   store: Store; projects: ProjectService; task: MintBotTaskRun; file: string;
+  workCwd: string;
   inbox: ResearchInbox; ledger: MintBotHandoff; tools: ToolDefinition[]; control: AbortController;
   checkActive?: () => void;
 }) {
-  const { task, store, projects, file, inbox, ledger, control } = opts;
+  const { task, store, projects, file, workCwd, inbox, ledger, control } = opts;
   const role = task.preparedRole ?? prepareTemplate(callableTemplates("mintbot", "project"));
   const target = task.workspace!;
   const signal = control.signal;
@@ -192,9 +193,11 @@ export async function openProjectWorker(opts: {
   checkTarget();
   const [SM, model] = await Promise.all([getSessionManagerClass(), resolveMintBotModel(store, task.workerSettings?.model)]);
   if (!model) throw new Error("请先在 EasyMint 设置中选择可用模型。");
-  const manager = existsSync(file) ? SM.open(file, path.dirname(file)) : SM.create(target.cwd, path.dirname(file));
-  if (manager.getCwd() !== target.cwd) throw new Error("保存的执行会话属于其他工作目录。");
-  if (!existsSync(file)) manager.setSessionFile(file);
+  const resuming = existsSync(file);
+  const manager = resuming ? SM.open(file, path.dirname(file), workCwd) : SM.create(workCwd, path.dirname(file));
+  const savedCwd = manager.getHeader()?.cwd;
+  if (savedCwd !== workCwd && savedCwd !== target.cwd) throw new Error("保存的执行会话属于其他工作目录。");
+  if (!resuming) manager.setSessionFile(file);
   const owner = manager.getSessionId();
   const authorize = permissionService.createCanUseTool(owner, target.cwd, undefined, mode);
   const release = appEventBus.subscribe(event => {
@@ -234,7 +237,7 @@ export async function openProjectWorker(opts: {
       thinkingLevel: resolveThinkingLevel(task.workerSettings?.thinking ?? store.getSettings().chatThinkingLevel ?? "medium", supportedThinkingLevelsOfSpec(model)) as ThinkingLevelValue,
       workerRole: { caller: "mintbot", role, signal, checkTarget },
       mintBotWorker: { manager, inbox: { name: "mintbot-handoff", factory: inbox.extension } },
-      systemPrompt: [role.prompt, "在当前绑定的 EasyMint 项目执行用户交办的工作，遵守项目规则和最新要求。用已配置的工具检查现状、动手并核对实际结果。需要测试就运行并注明结果。有明确的验收项时逐项核对对应回执。交付物、运行回执、权限阻塞和未完成项要说准确；禁止把启动或历史结果当成本次验证。把最终答复作为执行报告交给 MiBo。有待决定事项或只能部分完成时用 report_to_parent。",
+      systemPrompt: [role.prompt, `你的会话属于 MiBo。项目工具的工作目录为 ${JSON.stringify(target.cwd)}。`, "在当前绑定的 EasyMint 项目执行用户交办的工作，遵守项目规则和最新要求。用已配置的工具检查现状、动手并核对实际结果。需要测试就运行并注明结果。有明确的验收项时逐项核对对应回执。交付物、运行回执、权限阻塞和未完成项要说准确；禁止把启动或历史结果当成本次验证。把最终答复作为执行报告交给 MiBo。有待决定事项或只能部分完成时用 report_to_parent。",
         task.verificationTargets?.length ? "本次验证项：" + JSON.stringify(task.verificationTargets) : undefined].filter(Boolean).join("\n\n"),
       extraTools: opts.tools, deliveryMode: "task", getPermissionMode: mode, executionOwner: owner,
       async canUseTool(name, input, options) {

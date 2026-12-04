@@ -22,13 +22,14 @@ import { workerLoadout } from "./tool-registry";
 import { MintBotHandoff, ownedTask, taskLabel, openRun, authorizedResearchControl, type MintBotMainEvent, type MintBotMainDisposition, type MintBotDeliveryReceipt } from "./mintbot-handoff";
 import { registerBotHost, type BotHost } from "./mintbot-lifecycle";
 import { botDirectory } from "./mintbot-generation";
+import { mintBotSessionDirectory } from "./mintbot-session-directory";
 import { botSessionFactory, researchJournal } from "./mintbot-session";
 import { deliveredContext, selectReport, localReadScope, taskReadScope } from "./mintbot-delivery-context";
 import { MintBotMainQueue, observedRead, verifiesRead, type MintBotReadCheck } from "./mintbot-main-turn";
 import { beginMintBotEvent, endMintBotEvent, mintBotReactionEmoji, mintBotReactionType, mintBotTaskEventMessage, readMintBotReaction, recordMintBotEventDisposition, readMintBotEventDisposition, storedMainReply, taskReplyOutcome } from "./mintbot-event-journal";
 import { indexDeliveryEvidence } from "./mintbot-evidence";
 import { MintBotTimeline, acceptanceMessage } from "./mintbot-timeline";
-import { authorizesTaskAmendment } from "./mintbot-tasks";
+import { authorizesOrdinarySessionRequest, authorizesTaskAmendment } from "./mintbot-tasks";
 import { MintBotInputs, type AcceptedInput } from "./mintbot-inputs";
 import { bindRegisteredWorkProject, bindWorkProject, effectiveWorkMode, openProjectWorker, planProjectVerification, refersToProjectWrite, refersToPreviousWork, sameWorkDirectory, workMode } from "./mintbot-project-work";
 import { ownedConversation, trackedConversation, projectOutcome, type ProjectTurnControl } from "./mintbot-task-chat";
@@ -463,6 +464,7 @@ function createBotRuntime(host:BotHost, store:Store, coordinator:SessionCoordina
     async function execute() {
       try {
         await host.waitEnabled(controller.signal);
+        await ledger.waitUntilResumed(task.runId,controller.signal);
         const cycle = host.cycle();
         const checkActive=()=>{if (!host.active() || host.cycle()!==cycle) throw new Error("本次执行的启用周期已结束。");};
         controller.signal.throwIfAborted();
@@ -508,7 +510,7 @@ function createBotRuntime(host:BotHost, store:Store, coordinator:SessionCoordina
         };
         const memoryTools = await workerMemoryTools(store, role.memory, task.workspace, () => checkMaterials(false));
         const worker = task.kind === "work" ? await openProjectWorker({
-          store, projects, task, file: path.join(directory, "work-" + z.uuid().parse(task.agentId) + ".jsonl"),
+          store, projects, task, workCwd: host.base, file: path.join(directory, "work-" + z.uuid().parse(task.agentId) + ".jsonl"),
           inbox, ledger, tools: [report, ...webTools, ...memoryTools], control: controller,checkActive,
         }) : undefined;
         const local = !worker && !legacyWebRole(role) ? await materialTools({
@@ -538,6 +540,8 @@ function createBotRuntime(host:BotHost, store:Store, coordinator:SessionCoordina
             ? `当前任务要求：${dateBoundInstruction(task.instruction, task.receivedDay)}\n用户追问：${dateBoundInstruction(task.followUp, task.followUpDay)}`
             : dateBoundInstruction(task.instruction, task.receivedDay);
           const prompt = handoff ? `${input}\n\n任务交接资料（仅供核对）\n${handoff}` : input;
+          await ledger.waitUntilResumed(task.runId,controller.signal);
+          checkActive();
           await promptWithStop(session, prompt, controller.signal, () => ledger.transition({ ...task, state: "running" }));
           await worker?.waitForShells();
           const last = session.messages.at(-1);
@@ -847,8 +851,8 @@ function createBotRuntime(host:BotHost, store:Store, coordinator:SessionCoordina
       defineTool({
         name: "read_mintbot_tasks", label: "查看本对话安排的任务",
         description: "查当前执行和交付状态。taskId 查任务，noticeId 查已发回报，delivery.replyRef 可回看原答复。省略 ID 列任务，可用 offset 或 resultOffset 翻页。reportedResult 是待核对的原报告。打算在聊天答复中完整交付待发终稿时，在读取详情时设 deliverInReply=true，宿主在答复结束后登记。部分引用和进度保持只读。",
-        parameters: { type: "object", properties: { deliverInReply: {type:"boolean"}, noticeId: { type: "string" }, taskId: { type: "string" }, offset: { type: "integer", minimum: 0 }, resultOffset: { type: "integer", minimum: 0 } } },
-        async execute(_callId: string, input: { noticeId?: string; taskId?: string; offset?: number; resultOffset?: number; deliverInReply?: boolean }) {
+        parameters: { type: "object", properties: { deliverInReply: {type:"boolean"}, noticeId: { type: "string" }, taskId: { type: "string" }, projectId:{type:"string"}, offset: { type: "integer", minimum: 0 }, resultOffset: { type: "integer", minimum: 0 } } },
+        async execute(_callId: string, input: { noticeId?: string; taskId?: string; projectId?:string; offset?: number; resultOffset?: number; deliverInReply?: boolean }) {
           const authorizedTask = (id:string) => !event || !!user || event.taskId === id || event.sources.some(ref=>ref.id===id);
           if (input.noticeId) {
             const notice = ledger.notices().find(item => item.id === input.noticeId && item.sequence <= cutoff);
@@ -867,7 +871,7 @@ function createBotRuntime(host:BotHost, store:Store, coordinator:SessionCoordina
           }
           if (!input.taskId) {
             const offset = input.offset ?? 0;
-            const records = currentTasks().filter(task => authorizedTask(task.id));
+            const records = currentTasks().filter(task => authorizedTask(task.id) && (!input.projectId || task.projectId === input.projectId));
             const page = records.slice(offset, offset + 20);
             page.forEach(observe);
             const recentReports = ledger.notices().filter(notice => notice.sequence <= cutoff && notice.refs.every(authorizedTask)).slice(-5).reverse().map(notice => ({
@@ -875,7 +879,7 @@ function createBotRuntime(host:BotHost, store:Store, coordinator:SessionCoordina
             }));
             const delivery = ledger.deliveryReceipts(page.map(task=>task.runId),cutoff);
             return deliveryEvidenceResult({ total: records.length, recentReports, tasks: page.map(task => ({
-              ...taskLabel(task), project: task.projectName ?? task.projectId, delivery:visibleDelivery(delivery.get(task.runId)),
+              ...taskLabel(task), paused:task.paused, project: task.projectName ?? task.projectId, delivery:visibleDelivery(delivery.get(task.runId)),
             })) });
           }
           if (!authorizedTask(input.taskId)) throw new Error("该回报只关联原任务的资料。");
@@ -918,17 +922,23 @@ function createBotRuntime(host:BotHost, store:Store, coordinator:SessionCoordina
     const deliveryParameter = {type:"string",enum:deliverySchema.unwrap().options,
       description:"final 只在完成时汇报，quiet 仅保留记录供用户查询。"};
     const projectParameter = {type:"string",description:"本机登记的目标项目 ID。省略时使用本轮来源项目。"};
+    function requireOrdinaryRequest(action:"create"|"send"|"follow") {
+      if (!user || !authorizesOrdinarySessionRequest(text,action)) {
+        throw new Error("只有用户主动指定普通开发会话及操作时才能管理。独立委托请使用临时 Agent。");
+      }
+    }
     function projectForSession(projectId?:string) {
       const id=projectId ?? sourceId;
       if (!id) throw new Error("请通过 project_session_read 选择目标项目。");
       return id;
     }
     async function postToOrdinary(projectId:string, sessionId:string, instruction:string, callId:string,
-      options: {title?:string; delivery?:z.infer<typeof deliverySchema>} = {}) {
+      options: {title?:string; delivery?:z.infer<typeof deliverySchema>; continuation?:{taskId:string;runId:string}} = {}) {
       const workspaceId=assertEventTarget(projectId,sessionId);
       const receipt = await projectSessions.send({
         projectId,...(workspaceId ? {workspaceId} : {}),sessionId,instruction,title:options.title,requestId,
         operationId:localSessionOperationId(requestId,callId,"send"),
+        ...(options.continuation ? {continuation:options.continuation} : {}),
         finalOnly:options.delivery==="final",...(options.delivery==="quiet" ? {muted:true} : {}),
       },signal);
       taskChanged = true;
@@ -945,6 +955,7 @@ function createBotRuntime(host:BotHost, store:Store, coordinator:SessionCoordina
         const args = z.object({projectId:z.string().trim().min(1).optional(),title:z.string().trim().max(120).optional(),
           instruction:z.string().min(1).max(12000).refine(value=>!!value.trim()).optional(),
           delivery:deliverySchema}).strict().parse(raw);
+        requireOrdinaryRequest("create");
         const projectId = projectForSession(args.projectId);
         const workspaceId=assertEventTarget(projectId);
         const title = args.title || args.instruction?.slice(0,60) || "新会话";
@@ -975,7 +986,26 @@ function createBotRuntime(host:BotHost, store:Store, coordinator:SessionCoordina
         const args=z.object({projectId:z.string().trim().min(1).optional(),sessionId:z.string().trim().min(1).max(256),
           instruction:z.string().min(1).max(12000).refine(text=>!!text.trim()),
           delivery:deliverySchema}).strict().parse(raw);
+        requireOrdinaryRequest("send");
         const receipt=await postToOrdinary(projectForSession(args.projectId),args.sessionId,args.instruction,callId,args);
+        return toolResult(receipt);
+      },
+    }));
+    customTools.push(defineTool({
+      name:"follow_project_session",label:"跟进开发会话当前执行",
+      description:"用户明确指定跟进某个正在运行的普通开发会话时，登记这一轮的进展和结果。会话继续原来的工作。",
+      parameters:{type:"object",additionalProperties:false,properties:{projectId:projectParameter,sessionId:{type:"string"}},required:["sessionId"]},
+      async execute(callId,raw) {
+        requireOrdinaryRequest("follow");
+        const args = z.object({projectId:z.string().min(1).optional(),sessionId:z.string().min(1)}).strict().parse(raw);
+        if (!projectSessions.follow) throw new Error("该设备暂未提供开发会话跟进。");
+        const projectId = projectForSession(args.projectId);
+        const workspaceId=assertEventTarget(projectId,args.sessionId);
+        const receipt = await projectSessions.follow({
+          projectId,...(workspaceId ? {workspaceId} : {}),sessionId:args.sessionId,requestId,instruction:text,
+          operationId:localSessionOperationId(requestId,callId,"follow"),
+        },signal);
+        taskChanged = true;
         return toolResult(receipt);
       },
     }));
@@ -1062,7 +1092,7 @@ function createBotRuntime(host:BotHost, store:Store, coordinator:SessionCoordina
       const [onlySource] = materials.projects.size === 1 ? materials.projects : [];
       // A declared local brief can inherit the current project. Reused journals keep their original binding.
       const [historicalProject] = retainedProjects.size === 1 ? retainedProjects : [];
-      projectId ??= onlySource ?? sourceId ?? (input.contextScope === "project" ? historicalProject ?? undefined : undefined);
+      projectId ??= onlySource ?? (input.contextScope === "project" ? historicalProject ?? sourceId : undefined);
       const outsideProject = [...materials.projects].some(id => id === null || id !== projectId);
       const role = dispatchMemory(botRole("research", input.role, prior, input.readOnly || (workspace?.permissionMode ?? workMode(store, sourceSession)) === "readonly"),
         input, workspace ? projectId : undefined, prior);
@@ -1128,14 +1158,14 @@ function createBotRuntime(host:BotHost, store:Store, coordinator:SessionCoordina
     }));
 
     const updateSchema = z.object({
-      taskId: z.uuid(), action: z.enum(["note", "scope", "continue", "stop", "mute", "unmute"]),
+      taskId: z.uuid(), action: z.enum(["note", "scope", "continue", "pause", "resume", "stop", "mute", "unmute"]),
       answerTo:z.string().min(1).optional(), verificationChecks:verificationChecks.optional(),
       text: z.string().trim().min(1).max(12000).optional(), quote: z.string().trim().min(1).max(12000).optional(),
       materialRefs: materialRefsSchema, requiresReport:z.boolean().optional(),
     }).strict();
     customTools.push(defineTool({
       name: "update_task", label: "更新后台任务",
-      description: "note 补资料，scope 改范围，continue 继续工作。前三项用 text 交代新要求。stop 停止，mute 暂缓通知，unmute 恢复通知。",
+      description: "note 补资料，scope 改范围，continue 继续工作。前三项用 text 交代新要求。pause 暂停后续调度，resume 恢复调度，stop 停止，mute 暂缓通知，unmute 恢复通知。",
       parameters: { type: "object", additionalProperties: false, properties: {
         taskId: { type: "string" }, action: { type: "string", enum: updateSchema.shape.action.options },
         text: { type: "string" }, materialRefs: materialRefsParameter,
@@ -1162,6 +1192,13 @@ function createBotRuntime(host:BotHost, store:Store, coordinator:SessionCoordina
           const kind = input.action === "scope" ? "scope" : "note";
           const accepting = ["recorded", "queued", "running"].includes(task.state) && !ledger.finalReport(task.runId);
           if (accepting && input.action === "continue" && input.requiresReport !== undefined) throw new Error("本轮仍在执行，请用 scope 修改报告要求。");
+          if (task.kind === "session" && input.action === "continue") {
+            if (trigger.kind !== "user" || materials.text || !task.trackedSession || !task.projectId || !task.sessionId) {
+              throw new Error("开发会话续做需要用户指定原工作和新要求。");
+            }
+            return toolResult(await postToOrdinary(task.projectId,task.sessionId,instruction,_id,
+              {title:task.title,continuation:{taskId:task.id,runId:task.runId}}));
+          }
           if (task.kind === "session" && input.action !== "continue") {
             if (materials.text) throw new Error("普通会话只接收用户提出的文本引导。");
             const control = await projectControl(task);
@@ -1203,6 +1240,11 @@ function createBotRuntime(host:BotHost, store:Store, coordinator:SessionCoordina
           });
           observe(latest(task.id)!);
           return toolResult(receipt);
+        }
+        if (input.action === "pause" || input.action === "resume") {
+          if (trigger.kind !== "user") throw new Error("暂停和恢复须由用户提出。");
+          taskChanged = true;
+          return toolResult(ledger.setPaused(task.runId,input.action === "pause"));
         }
         if (!ownedTask(task) && !authorizedResearchControl(text, input.action)) throw new Error("普通会话需要明确的任务控制要求。");
         taskChanged = true;
@@ -1620,7 +1662,29 @@ function createBotRuntime(host:BotHost, store:Store, coordinator:SessionCoordina
   ipcMain.handle("mintbot:refresh-tasks", async event => { botOnly(event); await recover(); });
   ipcMain.handle("mintbot:tasks", async event => {
     botOnly(event);
-    return currentTasks().map(task => ({ id: task.id, runId: task.runId, revision: task.revision, kind: task.kind, title: task.title, state: task.state, instruction: task.instruction.slice(0, 120) }));
+    const roleNames = new Map(callableTemplates("mintbot").list().items.map(role => [role.id,role.name]));
+    return currentTasks().map(task => ({ id:task.id,runId:task.runId,revision:task.revision,kind:task.kind,title:task.title,
+      state:task.state,paused:task.paused,projectId:task.projectId,projectName:task.projectName ?? (task.projectId && projects.get(task.projectId)?.name),
+      roleName:roleNames.get(task.preparedRole?.template?.id ?? ""),
+      sessionId:task.sessionId,instruction:(task.effectiveInstruction ?? task.instruction).slice(0,120) }));
+  });
+  ipcMain.handle("mintbot:session-directory", async event => {
+    botOnly(event);
+    const groups = await mintBotSessionDirectory({directory,sessionFile,botName:profile().name,projects,tasks:currentTasks(),
+      running:id=>agents.isSessionRunning(id),followed:id=>sessionTurns.get(id)?.live() ?? false});
+    botOnly(event);
+    return groups;
+  });
+  ipcMain.handle("mintbot:follow-session", async (event, raw:unknown) => {
+    botOnly(event);
+    const {projectId,sessionId}=z.object({projectId:z.string().min(1),sessionId:z.string().min(1)}).strict().parse(raw);
+    if (!projectSessions.follow) throw new Error("该设备暂未提供开发会话跟进。");
+    const requestId=randomUUID();
+    const operationId=localSessionOperationId(requestId,sessionId,"follow");
+    const instruction="跟进用户选定的开发会话的当前执行。";
+    inputs.rememberTaskRequest({id:requestId,taskId:operationId,runId:operationId,text:instruction,source:{projectId,sessionId}});
+    const result=await projectSessions.follow({projectId,sessionId,requestId,operationId,instruction},new AbortController().signal);
+    return result.taskId;
   });
   ipcMain.handle("mintbot:open-delivery", async (event,id:unknown) => {
     botOnly(event);
@@ -1670,6 +1734,15 @@ function createBotRuntime(host:BotHost, store:Store, coordinator:SessionCoordina
     }
     if (input.action === "continue") {
       rememberRequest();
+      if (task.kind === "session" && task.trackedSession && task.projectId && task.sessionId) {
+        if (ledger.scope(task.runId).version !== input.version) throw new Error("任务范围已变化，请重新核对。");
+        const operationId=localSessionOperationId(input.requestId,"task-dialog","send");
+        const receipt = await projectSessions.send({
+          projectId:task.projectId,sessionId:task.sessionId,workspaceId:task.workspace?.directoryId,instruction:input.text,title:task.title,
+          requestId:input.requestId,operationId,continuation:{taskId:task.id,runId:task.runId},
+        },new AbortController().signal);
+        return {runId:operationId,version:receipt.execution,status:receipt.state};
+      }
       return continueOwned(task,input.text,input.requestId,input.version,{answerTo:input.answerTo,
         requiresReport:task.kind === "research" ? reportRequirement(input.text) : undefined,sender:"user"});
     }
@@ -1703,6 +1776,13 @@ function createBotRuntime(host:BotHost, store:Store, coordinator:SessionCoordina
       canGuide: run.kind === "session" && run.runId === runs[0]?.runId && !!sessionTurns.get(run.runId)?.live(),
       files: (refs.get(run.runId + "/" + (run.scopeVersion ?? 1)) ?? []).flatMap(ref => files.get(ref.owner + "/" + ref.version) ?? []),
     }));
+  });
+  ipcMain.handle("mintbot:task-hold", (event, value: unknown) => {
+    botOnly(event);
+    const {taskId,runId,paused} = runKey.extend({paused:z.boolean()}).parse(value);
+    const task = latest(taskId);
+    if (!task || task.runId !== runId) throw new Error("任务版本已变化，请查看当前版本。");
+    ledger.setPaused(runId,paused);
   });
   ipcMain.handle("mintbot:stop-task", (event, value: unknown) => {
     botOnly(event);

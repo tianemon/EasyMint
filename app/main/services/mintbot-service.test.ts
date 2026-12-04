@@ -2,7 +2,7 @@ import { SessionManager } from "@earendil-works/pi-coding-agent";
 import { fauxAssistantMessage } from "@earendil-works/pi-ai/providers/faux";
 import { randomUUID } from "node:crypto";
 import { EventEmitter } from "node:events";
-import { mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
@@ -156,6 +156,9 @@ beforeEach(async () => {
 async function startHost(device?: Parameters<Register>[6]) {
   const { registerMintBot } = await import("./mintbot-service");
   const project = { id: "project-a", path: path.join(fixture.directory,"project-a"), name: "Project A" };
+  // These fixtures exercise the original root-level history layout.
+  const control = path.join(fixture.directory,"mintbot","control.json");
+  if (!existsSync(control)) writeFileSync(control,JSON.stringify({enabled:true,generation:"initial"}));
   const requireSession = async () => ({
     project: { id: "project-a", path: path.join(fixture.directory,"project-a"), name: "Project A" }, session: { title: "Test chat" },
   });
@@ -476,7 +479,8 @@ it("restores a public research journal after a window change and isolates an ind
   await vi.waitFor(() => {
     const recorded = JSON.parse(readFileSync(taskFile(), "utf8"));
     expect(recorded).toHaveLength(4);
-    expect(recorded[2]).toMatchObject({ agentId: oldPublic, projectId: "project-a", state: "result" });
+    expect(recorded[2]).toMatchObject({ agentId: oldPublic, state: "result" });
+    expect(recorded[2].projectId).toBeUndefined();
     expect(recorded[3]).toMatchObject({ agentId: recorded[3].id, state: "result" });
     expect(recorded[3].agentId).not.toEqual(oldPublic);
   });
@@ -527,11 +531,9 @@ it("creates an empty ordinary session in a closed registered project and sends e
   await call("send",{text:"在 B 开一条普通会话"});
   await vi.waitFor(()=>expect(duplicate).toBeTruthy());
   expect(duplicate).toBe(sessionId);
-  const list=await SessionManager.list(target);
-  expect(list).toMatchObject([{id:sessionId,name:"验收记录",messageCount:0}]);
-  const m=SessionManager.open(list[0]!.path);
-  expect(m.getEntries().filter(e=>e.type==="message")).toEqual([]);
-  expect(m.getBranch().some(e=>e.type==="custom"&&e.customType==="mintbot-session-created")).toBe(true);
+  expect(await SessionManager.list(target)).toEqual([]);
+  const { findProjectSessionDraft } = await import("./project-session-drafts");
+  expect(findProjectSessionDraft(sessionId,target,fixture.directory)).toMatchObject({id:sessionId,title:"验收记录"});
   expect(sendMessage).not.toHaveBeenCalled();
   await call("send",{text:"代我转过去"});
   await vi.waitFor(()=>expect(sendMessage).toHaveBeenCalledOnce());
@@ -588,9 +590,24 @@ it("creates a new ordinary session and can deliver its first instruction without
     }},
   }));
   await call("send",{text:"新开一条普通会话核对样本"});await vi.waitFor(()=>expect(sendMessage).toHaveBeenCalledOnce());
-  const list=await SessionManager.list(path.join(fixture.directory,"project-a"));
-  const created=list.find(item=>item.name==="新项目会话")!;
+  const { listProjectSessionDrafts } = await import("./project-session-drafts");
+  const created=listProjectSessionDrafts(path.join(fixture.directory,"project-a"),fixture.directory).find(item=>item.title==="新项目会话")!;
   expect(created.id).not.toBe("old-tab");expect(sendMessage.mock.calls[0]?.[2]).toBe(created.id);
+});
+
+it("requires a user's development-session request before creating a formal session", async () => {
+  let denied: string | undefined;
+  fixture.create.mockImplementation(async ({customTools}:{customTools:ToolDefinition[]}) => ({
+    session:{messages:[],prompt:async()=>{
+      const create = customTools.find(tool=>tool.name==="create_project_session")!;
+      try { await create.execute("ordinary",{title:"不应创建的正式会话"},undefined,undefined,{} as never); }
+      catch (error) { denied = (error as Error).message; }
+    }},
+  }));
+  await call("send",{text:"帮我排查这个导出问题。"});
+  await vi.waitFor(() => expect(denied).toContain("用户主动指定"));
+  expect(sendMessage).not.toHaveBeenCalled();
+  expect(await SessionManager.list(path.join(fixture.directory,"project-a"))).toHaveLength(1);
 });
 
 it("keeps task panel reads pure and returns minimal views rather than host execution records", async () => {
@@ -1676,8 +1693,8 @@ it("reports a missing model reply without repeating the successful session creat
     role:"user",issue:expect.stringContaining("未生成聊天答复"),
   }]}));
   expect(await call("send",{text:"开一条开发会话。",requestId})).toBe("accepted");
-  const sessions=await SessionManager.list(path.join(fixture.directory,"project-a"));
-  expect(sessions.filter(item=>item.name==="新开发会话")).toHaveLength(1);
+  const { listProjectSessionDrafts } = await import("./project-session-drafts");
+  expect(listProjectSessionDrafts(path.join(fixture.directory,"project-a"),fixture.directory).filter(item=>item.title==="新开发会话")).toHaveLength(1);
 });
 
 it("keeps pasted images in the Bot draft and supplies the original image to an image-only turn", async () => {
@@ -1758,7 +1775,7 @@ it.each(["send_to_project_session","create_project_session"] as const)("honors p
         {...target,instruction:"核对这份资料。",delivery:"quiet"},undefined,undefined,{} as never)]);
     }},
   }));
-  await call("send",{text:"请用普通会话核对这份资料，先别汇报。"});
+  await call("send",{text:name==="create_project_session"?"请新建普通会话核对这份资料，先别汇报。":"请用普通会话核对这份资料，先别汇报。"});
   await vi.waitFor(()=>expect(outcome).toBeDefined());
   expect(outcome).toMatchObject({status:"fulfilled"});
   await vi.waitFor(()=>expect(sendMessage).toHaveBeenCalledOnce());

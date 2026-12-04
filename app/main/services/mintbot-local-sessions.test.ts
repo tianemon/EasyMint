@@ -13,7 +13,7 @@ afterEach(() => {
   for (const dir of directories.splice(0)) rmSync(dir,{recursive:true,force:true});
 });
 
-it("creates one ordinary zero-message Pi journal on the target device and recovers the same receipt after reopening", async () => {
+it("registers one empty project session before Pi writes the first message", async () => {
   const home=mkdtempSync(path.join(tmpdir(),"mibo-device-session-"));
   directories.push(home);
   vi.stubEnv("EASYMINT_HOME",home);
@@ -21,14 +21,14 @@ it("creates one ordinary zero-message Pi journal on the target device and recove
   const a=path.join(home,"A"), b=path.join(home,"B");
   mkdirSync(a);mkdirSync(b);
   const projects = [{id:"registered-a",name:"A",path:a,exists:true},{id:"registered-b",name:"B",path:b,exists:true}].map(p => ({...p,createdAt:new Date().toISOString(),lastOpenedAt:new Date().toISOString(),status:"development" as const,description:""}));
-  const [{localMintBotProjectSessions,localSessionOperationId},{MintBotInputs},{listSessions},{readProjectSession},
+  const [{localMintBotProjectSessions,localSessionOperationId},{MintBotInputs},{listSessions},{readProjectSession},{removeProjectSessionDraft},
     {SessionManager}] = await Promise.all([import("./mintbot-local-sessions"),import("./mintbot-inputs"),import("./session-service"),
-      import("./project-session-read"),import("@earendil-works/pi-coding-agent")]);
+      import("./project-session-read"),import("./project-session-drafts"),import("@earendil-works/pi-coding-agent")]);
   const projectService={list:()=>projects,get:(id:string)=>projects.find(p=>p.id===id)};
   const { MintBotHandoff }=await import("./mintbot-handoff");
   const make=()=>localMintBotProjectSessions({
     ledger:new MintBotHandoff(path.join(home,"tasks.json"),()=>{}),
-    projects:projectService,active:()=>true,inputs:new MintBotInputs(path.join(home,"mintbot")),
+    projects:projectService,active:()=>true,inputs:new MintBotInputs(path.join(home,"mintbot")),store:{getDataDir:()=>home},
   } as unknown as Parameters<typeof localMintBotProjectSessions>[0]);
   const requestId=randomUUID(), operationId=localSessionOperationId(requestId,"create","create");
   const input={projectId:"registered-b",title:"普通会话样本",requestId,operationId};
@@ -42,19 +42,19 @@ it("creates one ordinary zero-message Pi journal on the target device and recove
   expect(await listSessions(b)).toMatchObject([{sessionId:first.sessionId,title:input.title,messageCount:0}]);
   expect(await readProjectSession(projectService,
     {action:"list_sessions",project:"registered-b"},undefined,home)).toMatchObject({total:1,sessions:[{sessionId:first.sessionId,title:input.title,turns:0}]});
-  const [file]=await SessionManager.list(b);
-  const disk=SessionManager.open(file!.path);
-  expect(disk.getBranch().filter(entry=>entry.type==="message")).toEqual([]);
-  expect(disk.getBranch().some(entry=>entry.type==="custom" && entry.customType==="mintbot-session-created")).toBe(true);
+  expect(await SessionManager.list(b)).toEqual([]);
   await expect(make().create({...input,projectId:"registered-a"},signal)).rejects.toThrow("已绑定");
   await expect(make().create({...input,title:"另一项操作"},signal)).rejects.toThrow("已绑定");
   expect(await listSessions(a)).toEqual([]);
   const msg={role:"user" as const,content:"直接续聊",timestamp:Date.now()};
+  const disk=SessionManager.create(b,undefined,{id:first.sessionId});
+  disk.appendSessionInfo(input.title);
   disk.appendMessage(msg);
-  const reopened=SessionManager.open(file!.path);
+  const reopened=SessionManager.open(disk.getSessionFile()!);
   expect(reopened.getSessionId()).toBe(first.sessionId);
   expect(reopened.getBranch().at(-1)).toMatchObject({type:"message",message:msg});
-  rmSync(file!.path);
+  expect(removeProjectSessionDraft(first.sessionId,b,home)).toBe(true);
+  rmSync(disk.getSessionFile()!);
   await expect(make().create(input,signal)).rejects.toThrow("移动或删除");
   expect(await listSessions(b)).toEqual([]);
 });

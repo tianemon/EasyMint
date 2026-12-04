@@ -73,7 +73,8 @@ import { readCache, writeCache, deleteCache } from "./session-cache";
 import { readSessionImageStats, type SessionImageStatsCache } from "./session-image-stats";
 import type { Model } from "@earendil-works/pi-ai";
 import { randomUUID } from "node:crypto";
-import { renameSession, hasCustomTitle } from "./session-service";
+import { renameSession, hasCustomTitle, readTitles } from "./session-service";
+import { findProjectSessionDraft, removeProjectSessionDraft } from "./project-session-drafts";
 import { buildProjectEnvSection, PERMISSION_RULES_PROMPT } from "./prompt-sections";
 import { resolveThinkingLevel, type ThinkingLevelValue } from "../../shared/thinking-levels";
 import { completePromptOptimization } from "./prompt-optimization";
@@ -1146,6 +1147,11 @@ export class AgentService {
     } finally {
       unsub();
       fileRun?.release();
+      const journal = session.sessionManager?.getSessionFile?.();
+      if (chat && journal && fs.existsSync(journal)) {
+        try { removeProjectSessionDraft(sessionId,chat.projectPath); }
+        catch (error) { console.warn("[agent] 无法结清空会话登记:", error); }
+      }
       if (chat) chat.waitingForUser = false;
       this.activePromptSessions.delete(sessionId);this.memory.frontIdle();
       // 输出中跳过了模型重绑(避免打断回合)的会话:回合结束(空闲)补一次刷新——
@@ -2153,13 +2159,15 @@ export class AgentService {
         this.assertAcceptingWork();
         const createSessionWithMode = async (modeForCreation: string | undefined): Promise<AgentSession> => {
           this.assertAcceptingWork();
+          let registeredEmpty: {id:string;title:string} | undefined;
           if (resumeSessionId) {
             const sessions = await listPiSessions(resolvedPath);
             this.assertAcceptingWork();
             validateBoundTarget?.();
             const found = sessions.filter(s => s.id === resumeSessionId);
             const info = found[0];
-            if (attachTurn && (found.length !== 1 || !info || path.resolve(info.cwd) !== resolvedPath)) {
+            const draft = !info ? findProjectSessionDraft(resumeSessionId,resolvedPath) : undefined;
+            if (attachTurn && !draft && (found.length !== 1 || !info || path.resolve(info.cwd) !== resolvedPath)) {
               throw new Error("目标会话已变化，无法恢复这次代发。");
             }
             if (info) {
@@ -2193,16 +2201,18 @@ export class AgentService {
                 onShellHumanAction: shellHumanActionInject,
               });
             }
-            console.warn(`[agent] resume NOT found: ${resumeSessionId} (共 ${sessions.length} 个会话)——将新建会话`);
+            if (draft) registeredEmpty = { id:draft.id, title:readTitles()[draft.id] ?? draft.title };
+            else console.warn(`[agent] resume NOT found: ${resumeSessionId} (共 ${sessions.length} 个会话)——将新建会话`);
           }
           return createPiSession({
             cwd: resolvedPath,
             agentDir: this.getAgentDir(),
             model: piModel ?? undefined,
             store: this.store,
+            registeredEmpty,
             systemPrompt: this.buildSystemPrompt(resolvedPath),
             getConversationSettings,
-            getMemoryReference: prompt => this.memory.reference(this.memoryContext(newSessionId, resolvedPath), prompt),
+            getMemoryReference: prompt => this.memory.reference(this.memoryContext(registeredEmpty?.id ?? newSessionId, resolvedPath), prompt),
             deliveryMode: "conversation",
             inlineChatPages,
             extraTools,
@@ -2214,9 +2224,9 @@ export class AgentService {
               broadcast("agent:sandbox-preparation", data);
               sandboxStatusToOrigin?.({ ...data, tabId });
             },
-            executionOwner: newSessionId,
-            onUiPrompt: (waiting, manager) => this.onExtensionPrompt(newSessionId, waiting, manager),
-            getPermissionMode: () => readCache(resolveParentSessionId(newSessionId))?.permissionMode,
+            executionOwner: registeredEmpty?.id ?? newSessionId,
+            onUiPrompt: (waiting, manager) => this.onExtensionPrompt(registeredEmpty?.id ?? newSessionId, waiting, manager),
+            getPermissionMode: () => readCache(resolveParentSessionId(registeredEmpty?.id ?? newSessionId))?.permissionMode,
             onExtensionError: (error) => broadcast("pi-extension:error", error),
             onShellExit: shellExitInject,
             onShellHumanAction: shellHumanActionInject,
@@ -2339,6 +2349,22 @@ export class AgentService {
       if (chat.sessionId === sessionId || chat.tempSessionId === sessionId) return chat;
     }
     return undefined;
+  }
+
+  /** Attach a user-selected observer to the active turn without sending a new prompt. */
+  observeCurrentTurn(projectPath: string, sessionId: string, attach: SessionTurnAttachment): void {
+    const chat = this.findActiveChat(sessionId);
+    const session = chat?.session, done = chat?.promptDone, controller = chat?.abortController;
+    if (!chat || !session || !done || !controller || chat.projectPath !== path.resolve(projectPath)) throw new Error("目标会话当前没有可跟进的回合。");
+    const owns = () => this.findActiveChat(sessionId) === chat && chat.session === session && chat.abortController === controller;
+    const live = () => owns() && !controller.signal.aborted && this.isSessionRunning(sessionId) && !this.closingChats.has(chat.chatId);
+    if (!live()) throw new Error("目标会话当前没有可跟进的回合。");
+    const detach = attach(session,{owns,live,stop:() => {
+      if (!live()) throw new Error("原执行已经结束。");
+      return this.abort(chat.chatId);
+    }});
+    void done.then(() => detach(controller.signal.aborted), () => detach(true))
+      .catch(error => console.error("[agent] observed turn receipt failed", error));
   }
 
   /** 会话是否有进行中的回合。

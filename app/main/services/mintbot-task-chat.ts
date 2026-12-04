@@ -3,7 +3,7 @@ import type { SessionEntry } from "@earendil-works/pi-coding-agent";
 import type { MintBotMessage, MintBotTaskRun } from "../../shared/mintbot";
 import type { SessionTurnAttachment } from "./agent-service";
 import type { MintBotHandoff, RequestScope } from "./mintbot-handoff";
-import { messageText, terminalReply } from "./mintbot-tasks";
+import { assistantStageText, messageText, terminalReply } from "./mintbot-tasks";
 
 const begin = "mintbot-project-turn";
 const end = "mintbot-project-turn-end";
@@ -63,7 +63,7 @@ export function projectOutcome(entries: SessionEntry[], runId: string): {outcome
 /** Attach only to the specific launch that received this task. Guidance enters its next
  * provider request. It never enters Pi's cross-turn user queue or starts an idle prompt. */
 export function attachProjectTurn(task: MintBotTaskRun, ledger: MintBotHandoff,
-  controls: Map<string,ProjectTurnControl>, changed: () => void): SessionTurnAttachment {
+  controls: Map<string,ProjectTurnControl>, changed: () => void, alreadyRunning = false): SessionTurnAttachment {
   return (session, control) => {
     if (task.sessionId && task.sessionId !== session.sessionId) throw new Error("目标会话未能恢复。");
     const agent = session.agent;
@@ -117,7 +117,7 @@ export function attachProjectTurn(task: MintBotTaskRun, ledger: MintBotHandoff,
       ledger.transition({runId:task.runId,sessionId:session.sessionId,...outcome},basis);
       changed();
     };
-    let startedUser = false;
+    let startedUser = alreadyRunning, stageCount = 0;
     const off = session.subscribe(event => {
       if (settled || !control.owns()) return;
       if (event.type === "message_start" && event.message.role === "user") {
@@ -125,6 +125,9 @@ export function attachProjectTurn(task: MintBotTaskRun, ledger: MintBotHandoff,
         // boundary before that question is written into the ordinary session's history.
         if (startedUser) finish(false,true);
         startedUser = true;
+      } else if (event.type === "message_end") {
+        const stage = assistantStageText(event.message);
+        if (stage) ledger.report(task.runId,basis,`assistant-text:${++stageCount}`,"finding",stage,attempt,undefined,"worker");
       } else if (event.type === "agent_settled") finish(event.aborted,true);
     });
     return aborted => {

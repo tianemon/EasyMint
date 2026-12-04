@@ -12,6 +12,7 @@ import type { ProjectService } from "./project-service";
 import { decodeHistorySnapshot, readTitles } from "./session-service";
 import { messageText } from "./mintbot-tasks";
 import { getSessionManagerClass } from "./pi-sdk";
+import { listProjectSessionDrafts } from "./project-session-drafts";
 
 const actions = ["list_projects", "list_sessions", "search_turns", "read_turns"] as const;
 export const historyTool = {
@@ -236,7 +237,7 @@ async function readJournalEntries(project: Pick<Project,"path">, journal: Journa
 }
 
 /** An action may only address a unique, regular journal whose stored cwd matches this registered project. */
-export async function findProjectSessionJournal(sessionId:string, projectPath:string, home=emHome()) {
+export async function findProjectSessionJournal(sessionId:string, projectPath:string, home=emHome()): Promise<Journal | undefined> {
   const matches = (await catalog({path:projectPath},home)).filter(journal => journal.id === sessionId);
   if (matches.length > 1) throw new Error("此项目存在重复的会话标识。");
   return matches[0];
@@ -345,8 +346,17 @@ export async function readProjectSession(
   onProject?.(project);
   const rows = await catalog(project, home, signal);
   if (args.action === "list_sessions") {
+    const known = new Set(rows.map(row => row.id));
+    const titles = readTitles(home);
+    const draftRows = listProjectSessionDrafts(project.path,home).filter(draft => !known.has(draft.id) && draft.projectId === project.id)
+      .map(draft => ({id:draft.id,title:titles[draft.id] ?? draft.title,modified:draft.createdAt,created:draft.createdAt,file:""}));
+    const listed = [...rows,...draftRows].sort((a,b) => b.modified - a.modified);
     const sessions = [];
-    for (const row of rows.slice(args.offset, args.offset + args.limit)) {
+    for (const row of listed.slice(args.offset, args.offset + args.limit)) {
+      if (!row.file) {
+        sessions.push({sessionId:row.id,title:row.title,updatedAt:new Date(row.modified).toISOString(),turns:0});
+        continue;
+      }
       let s;
       try {
         s = await snapshot(project, row, false, signal);
@@ -370,12 +380,19 @@ export async function readProjectSession(
     return {
       ...meta,
       sessions,
-      total: rows.length,
-      nextOffset: args.offset + args.limit < rows.length ? args.offset + args.limit : null,
+      total: listed.length,
+      nextOffset: args.offset + args.limit < listed.length ? args.offset + args.limit : null,
     };
   }
   const candidates = args.sessionId ? rows.filter((r) => r.id === args.sessionId) : rows;
-  if (args.sessionId && candidates.length !== 1) throw new Error("该项目中无法唯一定位此会话。");
+  if (args.sessionId && candidates.length !== 1) {
+    const draft = !candidates.length && listProjectSessionDrafts(project.path,home)
+      .find(row => row.id === args.sessionId && row.projectId === project.id);
+    if (!draft || args.turnRef) throw new Error("该项目中无法唯一定位此会话。");
+    if (args.action === "read_turns") {
+      return { ...meta,sessionId:draft.id,title:readTitles(home)[draft.id] ?? draft.title,totalTurns:0,turns:[] };
+    }
+  }
   if (args.action === "read_turns") {
     if (!args.sessionId) throw new Error("读取轮次需要 sessionId。");
     if (args.day || args.query || args.cursor)

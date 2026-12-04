@@ -89,6 +89,9 @@ export interface MintBotApi {
   refreshTasks(): Promise<void>;
   openDelivery(id: string): Promise<void>;
   listTasks(): Promise<MintBotTaskSummary[]>;
+  sessionDirectory(): Promise<MintBotSessionGroup[]>;
+  followSession(projectId:string, sessionId:string): Promise<string>;
+  setTaskPaused(taskId:string, runId:string, paused:boolean): Promise<void>;
   taskConversation(taskId: string, runId: string): Promise<MintBotMessage[]>;
   taskInput(taskId: string, runId: string, version: number, action: "note" | "scope" | "continue", text: string, requestId: string, answerTo?: string): Promise<{version:number;status:string;runId?:string}>;
   taskRuns(taskId: string): Promise<MintBotTaskRun[]>;
@@ -102,6 +105,19 @@ export type MintBotAttachmentKind = "image" | "file";
 export type MintBotTaskState = "recorded" | "submitted" | "received" | "running" | "queued" | "stopping"
   | "stopped" | "uncertain" | "result" | "failed" | "interrupted" | "waiting" | "attention";
 
+export interface MintBotSessionGroup {
+  id: string;
+  name: string;
+  projectId?: string;
+  sessions: Array<{
+    id: string;
+    kind: "main" | "temporary" | "development";
+    title: string;
+    state?: MintBotTaskState;
+    taskId?: string;
+  }>;
+}
+
 export interface MintBotTaskSummary {
   id: string;
   runId: string;
@@ -112,9 +128,11 @@ export interface MintBotTaskSummary {
   state: MintBotTaskState;
   projectId?: string;
   projectName?: string;
+  roleName?: string;
   agentId?: string;
   researchScope?: "public" | "project" | "isolated";
   sessionId?: string;
+  paused?: boolean;
 }
 
 export interface MintBotReadCheck {

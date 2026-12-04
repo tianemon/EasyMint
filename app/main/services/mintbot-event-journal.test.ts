@@ -69,6 +69,14 @@ it("records the true user source as optional bounded evidence; recovery accepts 
   expect(readMintBotEventDisposition(manager.getBranch(),event.id)).toEqual(latest);
 });
 
+it("gives MiBo the complete terminal text when starting a result reply", () => {
+  const event = claim();
+  const text = "核对报告正文。".repeat(800) + "终稿末尾的验证证据。";
+  const message = mintBotTaskEventMessage({...event,kind:"final",evidence:[{title:"验证",text}]});
+  const payload = JSON.parse(message.content.slice(message.content.indexOf("\n")+1));
+  expect(payload.evidence).toEqual([{title:"验证",text,truncated:false}]);
+});
+
 it("hides event work and unfinished drafts from the chat and Pi replay; one committed answer, its evidence and direct files survive reopening",async()=>{
   const event=claim(),manager=SessionManager.create(dir,dir);
   manager.setSessionFile(file);

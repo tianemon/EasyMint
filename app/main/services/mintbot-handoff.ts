@@ -256,7 +256,7 @@ function queueMissedRequirements(row: Row, rows: Row[], basis?: number) {
       const notes = (row.entries ?? []).filter(entry => entry.kind === "note");
       const rule = verificationRule(row);
       const material = [scope?.materials, ...notes.map(entry => entry.materials)].filter(Boolean).join("\n");
-      rows.push({ id:row.id, runId:randomUUID(), kind:row.kind, revision:row.revision+1, state:"queued", pendingContinuation:true, deliveries:[],
+      rows.push({ id:row.id, runId:randomUUID(), kind:row.kind, revision:row.revision+1, state:"queued", paused:row.paused, pendingContinuation:true, deliveries:[],
         assignment:{sender:"host",recordedAt:Date.now()},
         title:row.title, projectId:row.projectId, projectName:row.projectName, researchScope:row.researchScope, agentId:row.agentId ?? row.runId,
         preparedRole:row.preparedRole, workerSettings:row.workerSettings, workspace:row.workspace, reportPath:row.reportPath,
@@ -360,6 +360,11 @@ function reviewSummary(row: Row): MintBotTaskRun["mainReview"] {
 
 function enqueueDelivery(row: Row, rows: Row[], key: string, kind: Delivery["kind"], text: string, basis: number) {
   if (row.muted || (row.finalOnly && kind === "finding") || !row.deliveries || row.deliveries.some(item => item.key === key && item.version === basis)) return;
+  if (kind === "final") {
+    for (const item of row.deliveries) {
+      if (item.kind === "finding" && item.key.startsWith("assistant-text:") && !item.review && item.publishedAt === undefined) item.handled = "covered";
+    }
+  }
   row.deliveries.push({ key, kind, text, version: basis, order: nextDeliveryOrder(rows) });
 }
 
@@ -394,7 +399,7 @@ function visible(run: Row): MintBotTaskRun {
   const scope = run.entries?.filter(entry => entry.kind === "scope").at(-1);
   return {
     id, kind, title, state, runId: run.runId, revision: run.revision, instruction: run.instruction,
-    muted: run.muted, receivedDay: run.receivedDay, followUpDay: run.followUpDay,
+    muted: run.muted, paused: run.paused, receivedDay: run.receivedDay, followUpDay: run.followUpDay,
     effectiveInstruction: scope?.text, effectiveDay: scope?.day,
     projectId: run.projectId, projectName: run.projectName, followUp: run.followUp, result: run.result, error: run.error,
     ...(run.preparedRole ? { executionRole: { id: run.preparedRole.template?.id ?? null, revision: run.preparedRole.template?.revision,
@@ -416,6 +421,7 @@ export function taskLabel(run: MintBotTaskRun) {
 
 /** Single process owner. Every mutation commits before publishing or starting work. */
 export class MintBotHandoff {
+  private readonly admissionListeners = new Set<() => void>();
   constructor(private file: string, private changed: () => void) {}
 
   private rows(): Row[] {
@@ -427,7 +433,35 @@ export class MintBotHandoff {
   private commit(rows: Row[]) {
     writeFileSync(this.file + ".tmp", JSON.stringify(rows), { mode: 0o600 });
     renameSync(this.file + ".tmp", this.file);
+    for (const wake of this.admissionListeners) wake();
     this.changed();
+  }
+
+  paused(runId: string): boolean {
+    return this.rows().some(row => row.runId === runId && row.paused);
+  }
+
+  setPaused(runId: string, paused: boolean) {
+    return this.mutate(runId, row => {
+      if (!(ownedTask(row) || row.trackedSession)) throw new Error("只可暂停本对话管理的任务。");
+      if (paused) row.paused = true;
+      else delete row.paused;
+      return { ...taskLabel(row), paused };
+    });
+  }
+
+  async waitUntilResumed(runId: string, signal: AbortSignal): Promise<void> {
+    while (this.paused(runId)) {
+      signal.throwIfAborted();
+      await new Promise<void>((resolve, reject) => {
+        const detach = () => { this.admissionListeners.delete(wake); signal.removeEventListener("abort", abort); };
+        const wake = () => { detach(); resolve(); };
+        const abort = () => { detach(); reject(signal.reason); };
+        this.admissionListeners.add(wake);
+        signal.addEventListener("abort", abort, {once:true});
+      });
+    }
+    signal.throwIfAborted();
   }
 
   private mutate<T>(runId: string, operation: (row: Row, rows: Row[]) => T): T {
@@ -715,7 +749,7 @@ export class MintBotHandoff {
 
   claimContinuation() {
     const rows = this.rows();
-    const row = rows.find(r => r.pendingContinuation && r.state === "queued");
+    const row = rows.find(r => r.pendingContinuation && r.state === "queued" && !r.paused);
     if (!row) return;
     row.pendingContinuation = false;
     row.continuationClaimed = true;

@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { spawnSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, realpathSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
@@ -98,7 +98,7 @@ async function worker(sessionId?: string, overrides: Partial<MintBotTaskRun> = {
   const ledger = new MintBotHandoff(path.join(dir, "tasks.json"), () => {});
   ledger.record(task);
   const control = new AbortController();
-  const channel = await openProjectWorker({ store, projects, task, ledger, file: path.join(dir, id + ".jsonl"),
+  const channel = await openProjectWorker({ store, projects, task, ledger, workCwd: dir, file: path.join(dir, id + ".jsonl"),
     inbox: new ResearchInbox(ledger,id,undefined,true), tools: [], control });
   const options = vi.mocked(createPiSession).mock.calls.at(-1)![0];
   const use = (name: string, args: Record<string, unknown>) => options.canUseTool!(name, args, {toolUseID: randomUUID(), signal: control.signal});
@@ -110,6 +110,8 @@ it("applies the source chat model to a worker targeting a different project", as
   try {
     expect(options.model).toMatchObject({provider:"source",id:"from-developer"});
     expect(options.thinkingLevel).toBe("high");
+    expect(options.mintBotWorker?.manager.getCwd()).toBe(dir);
+    expect(options.cwd).toBe(realpathSync(b));
   } finally { await channel.close(); }
 });
 

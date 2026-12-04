@@ -12,23 +12,39 @@ import type { MintBotTaskRun } from "../../shared/mintbot";
 
 const dirs:string[] = [];
 afterEach(()=>{for(const d of dirs.splice(0))rmSync(d,{recursive:true,force:true});});
-function fixture() {
+function fixture(alreadyRunning = false) {
   const dir=mkdtempSync(path.join(tmpdir(),"mintbot-bound-turn-")); dirs.push(dir);
   const id=randomUUID(), task:MintBotTaskRun={id,runId:id,kind:"session",trackedSession:true,revision:1,
     projectId:"project",sessionId:"session",title:"Scoped task",instruction:"original",state:"recorded"};
   const ledger=new MintBotHandoff(path.join(dir,"tasks.json"),()=>{}); ledger.record(task);
   const entries:unknown[]=[], controls=new Map<string,ProjectTurnControl>();
-  type Event = {type:"agent_settled";aborted:boolean} | {type:"message_start";message:{role:"user"}};
+  type Event = {type:"agent_settled";aborted:boolean} | {type:"message_start";message:{role:"user"}} |
+    {type:"message_end";message:{role:"assistant";stopReason:"toolUse";content:unknown}};
   let listener:((e:Event)=>void)|undefined;
   const session={sessionId:"session", agent:{transformContext:vi.fn(async(messages:unknown[])=>messages),onResponse:vi.fn(),onPayload:vi.fn()},sessionManager:{
     getBranch:()=>entries,appendCustomEntry:(customType:string,data:unknown)=>entries.push({id:randomUUID(),type:"custom",customType,data}),
   },subscribe:(fn:typeof listener)=>{listener=fn;return ()=>{listener=undefined;};}};
   const control={owns:vi.fn(()=>true),live:vi.fn(()=>true),stop:vi.fn()};
-  const release=attachProjectTurn(task,ledger,controls,()=>{})(session as unknown as AgentSession,control);
+  const release=attachProjectTurn(task,ledger,controls,()=>{},alreadyRunning)(session as unknown as AgentSession,control);
   return {id,ledger,entries,controls,control,session,release,settle:(aborted=false)=>listener!({type:"agent_settled",aborted}),
+    stage:(content:unknown)=>listener!({type:"message_end",message:{role:"assistant",stopReason:"toolUse",content}}),
     user:(text:string)=>{listener!({type:"message_start",message:{role:"user"}});entries.push({type:"message",id:randomUUID(),message:{role:"user",content:text}});},
     addReply:(text:string)=>entries.push({type:"message",id:randomUUID(),message:{role:"assistant",content:[{type:"text",text}],stopReason:"stop"}})};
 }
+
+it("collects a followed turn's visible intermediate text and settles before a later user turn", () => {
+  const f = fixture(true);
+  f.stage([{type:"thinking",thinking:"private"},{type:"text",text:"已经复现导出问题，接着验证编码。"}]);
+  const stage=f.ledger.claimMainEvent()!;
+  expect(stage).toMatchObject({kind:"finding",evidence:[{text:"已经复现导出问题，接着验证编码。"}]});
+  f.ledger.settleMainEvent(stage.id,{outcome:"noted"});
+  f.addReply("验证结束，导出正常。");
+  f.user("不相关的新要求");
+  f.addReply("不相关的新结果");
+  f.settle();
+  f.release(false);
+  expect(f.ledger.details(f.id)[0]).toMatchObject({state:"result",result:"验证结束，导出正常。"});
+});
 
 it("returns just the selected owned run and excludes tool data, private thinking and handed-in background",()=>{
   const marker=(data:string)=>({type:"custom",customType:"mintbot-run",data});

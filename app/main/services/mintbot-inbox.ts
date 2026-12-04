@@ -2,13 +2,14 @@ import { randomUUID } from "node:crypto";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import type { AgentSession, ToolDefinition } from "./pi-sdk";
 import { type MintBotHandoff, type RequestScope } from "./mintbot-handoff";
-import { dateBoundInstruction, messageText } from "./mintbot-tasks";
+import { assistantStageText, dateBoundInstruction, messageText } from "./mintbot-tasks";
 
 /** One capability per execution. No child-supplied task, recipient, version or filesystem path. */
 export class ResearchInbox {
   private prepared?: { scope: RequestScope; marker: string };
   private attempt?: { id: string; scope: RequestScope };
   private basis = 1;
+  private stage = 0;
   private incomplete?: { callId: string; text: string; basis: number; request?: string };
   private finalCandidate?: { text: string; basis: number; request?: string };
   private session?: AgentSession;
@@ -62,6 +63,8 @@ export class ResearchInbox {
     pi.on("message_end", event => {
       const message = event.message;
       if (message.role !== "assistant") return;
+      const stage = assistantStageText(message);
+      if (stage) this.handoff.report(this.runId,this.basis,`assistant-text:${++this.stage}`,"finding",stage,this.attempt?.id,undefined,"worker");
       const text = message.stopReason === "stop" ? messageText(message.content).trim() : "";
       this.finalCandidate = text ? { text, basis: this.basis, request: this.attempt?.id } : undefined;
     });

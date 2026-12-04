@@ -33,6 +33,7 @@ import { broadcast } from "./ipc-broadcast";
 import { compactionSummaryNotice } from "../../shared/prompts";
 import { deleteSessionTodos } from "./session-todos";
 import { readSessionPreview, readSessionPreviews } from "./session-preview";
+import { findProjectSessionDraft, listProjectSessionDrafts, removeProjectSessionDraft, type ProjectSessionDraft } from "./project-session-drafts";
 
 const DATA_DIR = emHome();
 const PINNED_PATH = path.join(DATA_DIR, "pinned-sessions.json");
@@ -165,6 +166,13 @@ function sortSessions(list: SessionListItem[]): SessionListItem[] {
   });
 }
 
+function draftListItem(draft: ProjectSessionDraft, pinned: Record<string, number>, archived: Record<string, number>, titles: Record<string,string>): SessionListItem {
+  return {
+    sessionId:draft.id,title:titles[draft.id] ?? draft.title,createdAt:draft.createdAt,updatedAt:draft.createdAt,
+    messageCount:0,pinnedAt:pinned[draft.id],archivedAt:archived[draft.id],
+  };
+}
+
 // ── 公开 API ─────────────────────────────────────────
 
 export async function listSessions(projectPath: string): Promise<SessionListItem[]> {
@@ -174,10 +182,11 @@ export async function listSessions(projectPath: string): Promise<SessionListItem
   const pinned = readPinned();
   const archived = readArchived();
   const titles = readTitles();
-  return sortSessions(
-    sessions
-      .map((s) => toListItem(s, pinned, archived, titles, previews.get(s.path)))
-  );
+  const ids = new Set(sessions.map(session => session.id));
+  return sortSessions([
+    ...sessions.map(s => toListItem(s, pinned, archived, titles, previews.get(s.path))),
+    ...listProjectSessionDrafts(resolved).filter(draft => !ids.has(draft.id)).map(draft => draftListItem(draft,pinned,archived,titles)),
+  ]);
 }
 
 export async function listDesignSessions(projectPath: string): Promise<SessionListItem[]> {
@@ -395,11 +404,13 @@ export async function getSessionInfo(
   const resolved = path.resolve(resolveHome(projectPath));
   const sessions = await listPiSessions(resolved);
   const info = sessions.find((s) => s.id === sessionId);
-  if (!info) return null;
-
   const pinned = readPinned();
   const archived = readArchived();
   const titles = readTitles();
+  if (!info) {
+    const draft = findProjectSessionDraft(sessionId,resolved);
+    return draft ? draftListItem(draft,pinned,archived,titles) : null;
+  }
   return toListItem(info, pinned, archived, titles, await readSessionPreview(info.path));
 }
 
@@ -485,6 +496,9 @@ export async function deleteSession(
     if (childStat?.isDirectory() || childStat?.isSymbolicLink()) {
       rmSync(childDir, { recursive: true, force: true });
     }
+  }
+  const removedDraft = removeProjectSessionDraft(sessionId,resolved);
+  if (info || removedDraft) {
     // 清理 pin/archive/title 记录
     const pinned = readPinned();
     delete pinned[sessionId];

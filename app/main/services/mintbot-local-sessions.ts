@@ -7,7 +7,7 @@ import { ensureSessionManagerClass, getPiSessionDir } from "./pi-session-dir";
 import { getWindowProjectId } from "./window-manager";
 import { bindPiExtensionWindow } from "./pi-extension-ui";
 import { findProjectSessionJournal } from "./project-session-read";
-import { atomicWrite } from "./native-config-storage";
+import { findProjectSessionDraft, registerProjectSessionDraft } from "./project-session-drafts";
 import { broadcast } from "./ipc-broadcast";
 import type { AgentService } from "./agent-service";
 import type { MintBotProjectSessions } from "../../shared/mintbot-project-sessions";
@@ -25,7 +25,7 @@ import { isPermissionModeTightening, normalizePermissionMode } from "./permissio
 export type LocalSessionTarget = ReturnType<typeof bindRegisteredWorkProject>;
 
 /** An invocation keeps the same identity on receipt retries. Two tool calls may intentionally have identical content. */
-export function localSessionOperationId(requestId: string, callId: string, purpose: "create" | "send") {
+export function localSessionOperationId(requestId: string, callId: string, purpose: "create" | "send" | "follow") {
   const bytes = createHash("sha256").update(JSON.stringify(["mintbot", requestId, callId, purpose])).digest().subarray(0, 16);
   bytes[6] = (bytes[6]! & 0x0f) | 0x80;
   bytes[8] = (bytes[8]! & 0x3f) | 0x80;
@@ -49,16 +49,17 @@ export function checkLocalSessionTarget(projects: Pick<ProjectService, "get">, t
   }
 }
 
-export async function requireLocalProjectSession(target: LocalSessionTarget, sessionId: string) {
+export async function requireLocalProjectSession(target: LocalSessionTarget, sessionId: string, home?: string) {
   if (!isSafeSessionId(sessionId)) throw new Error("目标会话标识无效。");
-  const journal = await findProjectSessionJournal(sessionId, target.project.path);
-  if (!journal) throw new Error("普通会话不存在或不属于指定项目。请先核对项目和会话。");
-  return journal;
+  const journal = await findProjectSessionJournal(sessionId, target.project.path, home);
+  const draft = !journal && findProjectSessionDraft(sessionId, target.project.path, home);
+  if (journal) return journal;
+  if (draft && draft.projectId === target.project.id) return { title: draft.title, file: undefined };
+  throw new Error("普通会话不存在或不属于指定项目。请先核对项目和会话。");
 }
 
-/** Pi defers its initial file until a message exists. Explicit empty creation persists only SDK-generated entries. */
 async function createLocalProjectSession(target: LocalSessionTarget, sessionId: string, title: string, requestId: string, inputs: MintBotInputs,
-  assertCurrent: () => void) {
+  home: string, assertCurrent: () => void) {
   const SM = await ensureSessionManagerClass();
   assertCurrent();
   const cwd = path.resolve(target.project.path);
@@ -66,7 +67,7 @@ async function createLocalProjectSession(target: LocalSessionTarget, sessionId: 
   const creation = inputs.sessionCreation(requestId,sessionId,target.project.id,JSON.stringify([target.cwd,target.directoryId,title]));
   const existing = SM.findById(cwd,sessionId,dir);
   if (existing) {
-    const journal = await requireLocalProjectSession(target,sessionId);
+    const journal = await requireLocalProjectSession(target,sessionId,home);
     assertCurrent();
     if (journal.file !== existing) throw new Error("会话标识有冲突，请重新定位。");
     if (creation === "pending") {
@@ -76,13 +77,13 @@ async function createLocalProjectSession(target: LocalSessionTarget, sessionId: 
     }
     return sessionId;
   }
+  if (findProjectSessionDraft(sessionId, cwd, home)) {
+    inputs.confirmSessionCreation(sessionId);
+    return sessionId;
+  }
   if (creation === "created") throw new Error("此前创建的会话已经移动或删除，请重新核对。");
-  const manager = SM.create(cwd, dir, {id:sessionId});
-  manager.appendSessionInfo(title || "新会话");
-  manager.appendCustomEntry("mintbot-session-created", {requestId});
-  const journal = manager.getSessionFile();
-  if (!journal || !manager.getHeader()) throw new Error("无法建立普通项目会话。");
-  atomicWrite(journal,[manager.getHeader(),...manager.getEntries()].map(entry=>JSON.stringify(entry)).join("\n")+"\n");
+  registerProjectSessionDraft({id:sessionId,projectId:target.project.id,projectPath:cwd,
+    directoryId:target.directoryId,title,createdAt:Date.now()},home);
   inputs.confirmSessionCreation(sessionId);
   broadcast("conv:session-created", { projectPath: target.project.path, sessionId });
   return sessionId;
@@ -143,7 +144,7 @@ async function submitLocalSessionMessage(host: LocalSessionHost, request: SendIn
   if (previous) return previous;
   const target = localSessionTarget(host.projects, request.projectId, request.workspaceId);
   const { sessionId } = request;
-  const journal = await requireLocalProjectSession(target, sessionId);
+  const journal = await requireLocalProjectSession(target, sessionId, host.store.getDataDir());
   signal.throwIfAborted();
   if (!host.active()) throw new Error("原对话已停用。");
   checkLocalSessionTarget(host.projects, target);
@@ -151,13 +152,21 @@ async function submitLocalSessionMessage(host: LocalSessionHost, request: SendIn
   // A concurrent call may already have recorded the same operation during the membership lookup.
   const admitted = existingSubmission(host.ledger, request);
   if (admitted) return admitted;
+  const prior = request.continuation && host.ledger.all().filter(row => row.id === request.continuation?.taskId)
+    .sort((a,b) => b.revision-a.revision)[0];
+  if (request.continuation && (!prior?.trackedSession || prior.runId !== request.continuation.runId ||
+    prior.projectId !== request.projectId || prior.sessionId !== sessionId ||
+    ["recorded","queued","submitted","received","running","stopping"].includes(prior.state))) {
+    throw new Error("请在原执行结束后续做同一条开发会话。");
+  }
   const mode = () => normalizePermissionMode(readCache(sessionId)?.permissionMode ?? host.store.getSettings().chatPermissionMode);
   const granted = mode();
-  const task:MintBotTaskRun = {id:request.operationId,runId:request.operationId,revision:1,kind:"session",trackedSession:true,
+  const task:MintBotTaskRun = {id:prior?.id ?? request.operationId,runId:request.operationId,revision:(prior?.revision ?? 0)+1,kind:"session",trackedSession:true,
     projectId:target.project.id,projectName:target.project.name,sessionId,requestId:request.requestId,
     title:request.title || journal.title || request.instruction.slice(0,80),instruction:request.instruction,
     workspace:{cwd:target.cwd,directoryId:target.directoryId,permissionMode:granted,permissionSessionId:sessionId},
-    finalOnly:request.finalOnly,muted:request.muted || undefined,state:host.pool.busy(slot)||host.agents.getBusyState(sessionId).busy?"queued":"recorded"};
+    parentRunId:prior?.runId,finalOnly:request.finalOnly ?? prior?.finalOnly,muted:request.muted ?? prior?.muted,
+    state:host.pool.busy(slot)||host.agents.getBusyState(sessionId).busy?"queued":"recorded"};
   host.ledger.record(task);
   const submission = new AbortController();
   host.submissions.set(task.runId,submission);
@@ -172,12 +181,15 @@ async function submitLocalSessionMessage(host: LocalSessionHost, request: SendIn
     try {
       await host.waitEnabled(submission.signal);
       check();
-      if (host.agents.getBusyState(sessionId).busy) {
-        host.ledger.transition({runId:task.runId,state:"queued"});
-        await waitForTargetIdle(host.agents,sessionId,submission.signal);
-      }
-      await requireLocalProjectSession(target,sessionId);
-      check();
+      do {
+        await host.ledger.waitUntilResumed(task.runId,submission.signal);
+        if (host.agents.getBusyState(sessionId).busy) {
+          host.ledger.transition({runId:task.runId,state:"queued"});
+          await waitForTargetIdle(host.agents,sessionId,submission.signal);
+        }
+        await requireLocalProjectSession(target,sessionId,host.store.getDataDir());
+        check();
+      } while (host.ledger.paused(task.runId) || host.agents.getBusyState(sessionId).busy);
       const win = targetSessionWindow(target.project.id,target.project.path);
       host.ledger.transition({runId:task.runId,state:"recorded"});
       const result=await host.agents.sendMessage(target.project.path,request.instruction,sessionId,
@@ -212,13 +224,37 @@ export function localMintBotProjectSessions(host: LocalSessionHost): MintBotProj
         if (!host.active()) throw new Error("原对话已停用。");
         checkLocalSessionTarget(host.projects,target);
       };
-      const sessionId=await createLocalProjectSession(target,input.operationId,input.title,input.requestId,host.inputs,check);
+      const sessionId=await createLocalProjectSession(target,input.operationId,input.title,input.requestId,host.inputs,host.store.getDataDir(),check);
       return {projectId:target.project.id,sessionId,title:input.title};
     },
     async send(input,signal) {
       const task = await submitLocalSessionMessage(host,input,signal);
       return {projectId:input.projectId, sessionId:input.sessionId, taskId:task.id, state:task.state,
         execution:task.revision, title:task.title};
+    },
+    async follow(input,signal) {
+      const target = localSessionTarget(host.projects,input.projectId,input.workspaceId);
+      const journal = await requireLocalProjectSession(target,input.sessionId,host.store.getDataDir());
+      signal.throwIfAborted();
+      if (!host.active()) throw new Error("原对话已停用。");
+      checkLocalSessionTarget(host.projects,target);
+      const existing = host.ledger.all().find(row => row.projectId === input.projectId && row.sessionId === input.sessionId &&
+        row.trackedSession && host.turns.get(row.runId)?.live());
+      if (existing) return {projectId:input.projectId,sessionId:input.sessionId,taskId:existing.id,execution:existing.revision,state:existing.state,title:existing.title};
+      if (!host.agents.getBusyState(input.sessionId).running) throw new Error("目标会话当前没有可跟进的回合。");
+      const task: MintBotTaskRun = {id:input.operationId,runId:input.operationId,revision:1,kind:"session",trackedSession:true,
+        title:journal.title || "跟进开发会话",instruction:input.instruction,projectId:target.project.id,
+        projectName:target.project.name,sessionId:input.sessionId,requestId:input.requestId,state:"recorded",
+        workspace:{cwd:target.cwd,directoryId:target.directoryId,permissionSessionId:input.sessionId,
+          permissionMode:normalizePermissionMode(readCache(input.sessionId)?.permissionMode ?? host.store.getSettings().chatPermissionMode)}};
+      host.ledger.record(task);
+      try {
+        host.agents.observeCurrentTurn(target.project.path,input.sessionId,attachProjectTurn(task,host.ledger,host.turns,host.changed,true));
+      } catch (error) {
+        host.ledger.transition({runId:task.runId,state:"failed",error:error instanceof Error ? error.message : String(error)});
+        throw error;
+      }
+      return {projectId:input.projectId,sessionId:input.sessionId,taskId:task.id,execution:task.revision,state:"running",title:task.title};
     },
   };
 }

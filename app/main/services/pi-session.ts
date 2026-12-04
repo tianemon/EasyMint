@@ -68,6 +68,7 @@ export interface PiSessionOptions {
   thinkingLevel?: ThinkingLevel;
   store: Store;
   resumeSessionFile?: string;
+  registeredEmpty?: { id: string; title: string };
   /** A Bot-owned project worker keeps its private journal and host inbox, with only EM's built-in tools. */
   mintBotWorker?: { manager: SessionManager; inbox: InlineExtension };
   workerRole?: { caller: TemplateCaller; role: PreparedRole; signal?: AbortSignal; checkTarget?: () => void; registerOwner?: (id: string) => void; createPermission?: (owner: string) => NonNullable<PiSessionOptions["canUseTool"]> };
@@ -391,7 +392,8 @@ async function buildSession(
   }
 
   const sessionOpts: CreateAgentSessionOptions = {
-    cwd: opts.cwd,
+    // A MiBo worker's journal and SDK runtime follow MiBo, while its tools and rules follow the bound project.
+    cwd: opts.mintBotWorker ? sessionManager.getCwd() : opts.cwd,
     agentDir: opts.agentDir,
     modelRuntime: modelRuntime as any,
     model: opts.model as any,
@@ -448,7 +450,9 @@ export async function createPiSession(opts: PiSessionOptions): Promise<AgentSess
   if (opts.mintBotWorker && !opts.canUseTool) throw new Error("项目执行需要宿主权限检查。");
   const SM = await ensureSessionManagerClass();
   const sessionDir = opts.sessionDir ?? getPiSessionDir(opts.cwd);
-  const sessionManager = opts.mintBotWorker?.manager ?? SM.create(opts.workerRole?.role.profile === "web-research" ? sessionDir : opts.cwd, sessionDir);
+  const sessionManager = opts.mintBotWorker?.manager ?? SM.create(opts.workerRole?.role.profile === "web-research" ? sessionDir : opts.cwd,
+    sessionDir, opts.registeredEmpty ? {id:opts.registeredEmpty.id} : undefined);
+  if (opts.registeredEmpty) sessionManager.appendSessionInfo(opts.registeredEmpty.title);
   if (opts.workerRole) {
     const worker = opts.workerRole;
     const create = async () => {

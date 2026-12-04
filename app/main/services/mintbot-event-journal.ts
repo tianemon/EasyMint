@@ -120,7 +120,7 @@ export function mintBotTaskEventMessage(event: MintBotMainEvent, original?: {ref
         ...context,
         userRequest: original && { ref: original.ref, text: request, truncated: request !== original.text },
         evidence: event.evidence.map(item => {
-          const text = excerpt(item.text, perReport);
+          const text = event.kind === "final" && event.evidence.length === 1 ? item.text : excerpt(item.text, perReport);
           return {title: item.title, text, truncated: text.length < item.text.length};
         }),
       }),
