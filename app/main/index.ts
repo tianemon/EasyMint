@@ -80,6 +80,8 @@ import { registerWebAccessSettings } from "./services/web-access-ipc";
 import { SessionCoordinator } from "./services/session-coordinator";
 import { RemoteCommandRouter } from "./services/remote-command-router";
 import { RemoteTerminalService } from "./services/remote-terminal-service";
+import { desktopScheduledTasks } from "./services/schedule/desktop";
+import type { ScheduledTasks } from "./services/schedule/service";
 import { mobileWebController, stopMobileWebService } from "./services/mobile-web-service";
 import { readPolicy, syncBridge } from "./services/bridge-channel";
 import { broadcast } from "./services/ipc-broadcast";
@@ -137,6 +139,7 @@ let sharedServices: {
   fileService: FileService;
   agentService: AgentService;
   remoteTerminalService: RemoteTerminalService;
+  scheduledTasks: ScheduledTasks;
 } | null = null;
 
 /**
@@ -205,10 +208,20 @@ export async function createWindow(hash?: string, isMain = false): Promise<Brows
     const { initializePromptConfigurationForStartup } = require("./services/system-prompt-manager");
     const promptWarning = initializePromptConfigurationForStartup();
     if (promptWarning) console.warn("[prompts]", promptWarning);
-    const agentService = new AgentService(store);
+    const scheduledTasks = desktopScheduledTasks(store, rendererEntry);
+    const agentService = new AgentService(store, scheduledTasks);
     const resumeMemory=()=>{void agentService.memory.resume().catch(error=>console.warn("[memory] 恢复后调度未完成：",(error as Error).message));};
     powerMonitor.on("resume",resumeMemory);
     app.once("will-quit",()=>powerMonitor.removeListener("resume",resumeMemory));
+    const wakeSchedules = () => scheduledTasks.wake();
+    const sleepSchedules = () => scheduledTasks.sleep();
+    powerMonitor.on("resume", wakeSchedules);
+    powerMonitor.on("suspend", sleepSchedules);
+    app.once("will-quit", () => {
+      powerMonitor.removeListener("resume", wakeSchedules);
+      powerMonitor.removeListener("suspend", sleepSchedules);
+    });
+    runAfterFirstPaint(window, () => scheduledTasks.start());
     const coordinator = new SessionCoordinator(projectService, agentService);
     const commandRouter = new RemoteCommandRouter(coordinator, agentService, store, window, openProjectRemotely);
     const remoteTerminalService = new RemoteTerminalService(
@@ -222,6 +235,7 @@ export async function createWindow(hash?: string, isMain = false): Promise<Brows
       fileService,
       agentService,
       remoteTerminalService,
+      scheduledTasks,
     };
     // 已配对手机应能在应用重启后直接重连；首次使用前不监听额外端口。
     // 端口是两条通道共享的：任一开关开着且已有配对设备时才监听，
@@ -518,6 +532,7 @@ async function runQuitCleanup(): Promise<void> {
   // 远端、会话与 worker 关闭可并行等待；本地 TERM/KILL 不被它们阻塞。
   const mcpCleanup = step("MCP 客户端", () => closeAllMcpClients());
   const windowsCleanup = step("Windows 沙盒 worker", async () => { await Promise.all([cancelAllWindowsDrafts(), shutdownWindowsExecutionWorkers({ permanent: true })]); });
+  const scheduleCleanup = step("定时任务", async () => sharedServices?.scheduledTasks.close());
   const sessionCleanup = step("会话与后台命令", async () => {
     if (!sharedServices) return;
     const shutdown = sharedServices.agentService.shutdown();   // 先发全体取消与 shell TERM，再异步排空会话。
@@ -539,7 +554,7 @@ async function runQuitCleanup(): Promise<void> {
   // 子进程还活着时清不安全），又必须排在 MCP 关闭之前（MCP 关闭可能等远端超时，排它后面会被
   // 3s 的清场总预算截断，那就等于没修）。
   await step("沙盒监控", () => releaseSandbox());
-  await Promise.all([mcpCleanup, windowsCleanup, sessionCleanup, assetCleanup, mobileCleanup]);
+  await Promise.all([mcpCleanup, windowsCleanup, scheduleCleanup, sessionCleanup, assetCleanup, mobileCleanup]);
 }
 
 app.on("before-quit", (event) => {

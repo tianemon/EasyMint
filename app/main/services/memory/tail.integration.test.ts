@@ -217,6 +217,61 @@ it("resumes queued work from the actual chat log, collects on the idle timer and
   expect(JSON.parse(fs.readFileSync(memoryPath(f.root, "collection.json"), "utf8")).pending).toEqual([]);
 }, 25_000);
 
+it("keeps a failed source queued across restarts while other sessions update Markdown and history", async () => {
+  const f = await setup(true);
+  const existing = "- 当前交付用旧脚本。";
+  const manual = "- 人工维护的备注继续保留。";
+  const current = "- 当前交付改用验收脚本。";
+  const history = "旧交付脚本已被验收脚本替代。";
+  const file = memoryFile(f.root, "fixture-project");
+  const progressFile = memoryPath(f.root, "collection.json");
+  writeDocument(file, `# MEMORY\n\n${existing}\n\n${manual}\n`);
+  let host = f.startHost();
+  f.faux.setResponses([fauxAssistantMessage("暂时搁置。"), fauxAssistantMessage("已确认采用验收脚本。")]);
+  const failed = await f.send(host, "等有证据再决定实验配置。");
+  const healthy = await f.send(host, "交付统一改用验收脚本，已发布。");
+  await host.shutdown();
+  hosts.pop();
+  vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] });
+  const requests: string[] = [];
+  const pending = () => JSON.parse(fs.readFileSync(progressFile, "utf8")).pending as Array<{ sessionId: string; retryAt?: number }>;
+  f.faux.setResponses([
+    context => {
+      requests.push(JSON.stringify(context.messages));
+      return fauxAssistantMessage("", { stopReason: "error", errorMessage: "该会话的提供商暂时不可用" });
+    },
+    context => {
+      requests.push(JSON.stringify(context.messages));
+      return fauxAssistantMessage([
+        fauxToolCall("edit_memory", { replace: existing, markdown: current }),
+        fauxToolCall("edit_memory", { markdown: history, historyRound: 1 }),
+      ], { stopReason: "toolUse" });
+    },
+    context => { requests.push(JSON.stringify(context.messages)); return fauxAssistantMessage("本轮没有长期内容可记。"); },
+  ]);
+  host = f.startHost();
+  await vi.advanceTimersByTimeAsync(COLLECTION_INTERVAL_MS + 100);
+  await vi.waitFor(() => expect(pending()).toMatchObject([{ sessionId: failed.sessionId, retryAt: expect.any(Number) }]));
+  expect(requests).toHaveLength(2);
+  expect(requests[0]).toContain("实验配置");
+  expect(requests[1]).not.toContain("实验配置");
+  expect(fs.readFileSync(file, "utf8")).toBe(`# MEMORY\n\n${current}\n\n${manual}\n`);
+  const saved = fs.readFileSync(memoryFile(f.root, "fixture-project", true), "utf8");
+  expect(saved).toContain(history);
+  expect(saved).toContain(healthy.sessionId);
+  const retryAt = pending()[0].retryAt!;
+  await host.shutdown();
+  hosts.pop();
+  f.startHost();
+  await vi.advanceTimersByTimeAsync(retryAt - Date.now() - 1);
+  expect(requests).toHaveLength(2);
+  await vi.advanceTimersByTimeAsync(2);
+  await vi.waitFor(() => expect(pending()).toEqual([]));
+  expect(requests).toHaveLength(3);
+  expect(requests[2]).toContain("实验配置");
+  expect(fs.readFileSync(memoryFile(f.root, "fixture-project", true), "utf8")).toBe(saved);
+}, 25_000);
+
 it("exposes migrated facts and history as readable Markdown through the real chat entry", async () => {
   const f = await setup(false);
   const original = [

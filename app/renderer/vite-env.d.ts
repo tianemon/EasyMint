@@ -209,6 +209,7 @@ interface ElectronAPI {
   mintBot: import("../shared/mintbot").MintBotApi;
   assets: import("../shared/chat-assets").ChatAssetAPI;
   memory: import("../shared/memory").MemoryApi;
+  scheduledTasks?: import("../shared/scheduled-tasks").ScheduledTaskApi;
   platform: string;
   piExtension: {
     list: (projectPath?: string) => Promise<Array<{ id: string; name: string; path: string; scope: "user" | "project"; source: string; origin: "pi" | "em"; enabledInPi: boolean; approved: boolean; fingerprint: string; status: "ready" | "pending" | "disabled" | "missing" | "error"; error?: string; tools?: number; commands?: number }>>;

@@ -80,6 +80,7 @@ export function protectedCredentialPaths(platform: NodeJS.Platform = process.pla
     path.join(emHome(), "config-backups"),
     path.join(emHome(), "mintbot"),
     path.join(emHome(), "memory"),
+    path.join(emHome(), "scheduled-tasks"),
     path.join(emHome(), "experiences"),
     path.join(emHome(), "experiences.json"),
     path.join(emHome(), "experiences-archive.json"),
@@ -128,6 +129,7 @@ export function protectedPersistencePaths(cwd: string, platform: NodeJS.Platform
     path.join(emHome(), "config-backups"),
     path.join(emHome(), "mintbot"),
     path.join(emHome(), "memory"),
+    path.join(emHome(), "scheduled-tasks"),
     // 内置运行时、经验与 Agent 模板保留写保护；技能目录按普通路径处理。
     path.join(emHome(), "runtime-tools"),
     path.join(emHome(), "experiences"),

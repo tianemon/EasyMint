@@ -1442,6 +1442,9 @@ html[data-platform="win32"] .tabbar-v3 { padding-right: 120px; }
 :is(.settings-body, .em-flat-fields) .em-select-trigger:focus { border-color: transparent; background: var(--field-focus); outline: none; box-shadow: none; }
 :is(.settings-body, .em-flat-fields) .em-select-trigger:disabled { cursor: not-allowed; }
 
+.settings-schedule input:is([type="date"], [type="time"]) { color-scheme: light; }
+[data-theme="dark"] .settings-schedule input:is([type="date"], [type="time"]) { color-scheme: dark; }
+
 /* ── Chat Empty ─────────────────────────────── */
 .chat-empty {
   flex: 1; display: flex; flex-direction: column;

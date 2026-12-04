@@ -28,6 +28,7 @@ export function App(): JSX.Element {
     toast(uiText("ui.App.piExtensionError", { v0: error.event, v1: appMessage(error.error) }));
   }), []);
   useEffect(() => window.electronAPI.piExtension.onNotice((notice) => toast(notice.message)), []);
+  useEffect(() => window.electronAPI.scheduledTasks?.onNotice(({ title, body }) => toast(`${title} · ${body}`)), []);
   const [setupComplete, setSetupComplete] = useState(
     localStorage.getItem("easymint_setup_complete") === "true"
   );

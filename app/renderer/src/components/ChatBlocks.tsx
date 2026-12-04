@@ -35,6 +35,7 @@ function baseName(p: string): string {
 // 自定义工具按类别配图标:agent=bot, 知识技能=wrench, MCP=plug, 项目=folder-kanban,
 // issue=bug, 网络=globe, 待办=list-clock, ask=message-question, 图片=scan-search
 const TOOL_LABELS: Record<string, string> = {
+  get create_scheduled_task() { return uiText("scheduledTasks.toolLabel"); },
   get memory() { return uiText("memory.title"); },
   get experience() { return uiText("experience.title"); },
   get search_experiences() { return uiText("experience.search"); },
@@ -63,6 +64,7 @@ function toolIconPaths(name: string): JSX.Element | null {
   let n = name.toLowerCase();
   if (n.startsWith("mcp__") || n === "search_mcp_tools" || n === "call_mcp_tool") n = "mcp"; // MCP 工具统一扳手
   switch (n) {
+    case "create_scheduled_task": return (<><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></>);
     // 光标那笔带 icon-cursor 类：供终端类胶囊做光标闪烁，样式按祖先作用域限定（如 .shell-pill-icon），
     // 其他地方用到同一图标不受影响
     case "bash": case "powershell": return (<><path d="m7 11 2-2-2-2"/><path className="icon-cursor" d="M11 13h4"/><rect width="18" height="18" x="3" y="3" rx="2" ry="2"/></>);
@@ -915,6 +917,7 @@ export function ToolIcon({ name }: { name: string }): JSX.Element | null {
 function toolDetailLabel(item: ToolItem): string | null {
   const n = item.name.toLowerCase();
   const inp = (item.input ?? {}) as Record<string, unknown>;
+  if (n === "create_scheduled_task" && typeof inp.title === "string") return inp.title;
   if (n.startsWith("mcp__")) {
     return item.name.replace(/^mcp__/, "").split("__").filter(Boolean).join(" / ");
   }

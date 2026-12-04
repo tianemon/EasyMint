@@ -189,6 +189,21 @@ const desktopApi = {
     configure: (patch: Parameters<import("../shared/memory").MemoryApi["configure"]>[0]) => ipcRenderer.invoke("memory:configure", patch),
     sessionMode: (sessionId: string, mode?: import("../shared/memory").MemoryMode) => ipcRenderer.invoke("memory:session-mode", { sessionId, mode }),
   } satisfies import("../shared/memory").MemoryApi,
+  scheduledTasks: {
+    list: () => ipcRenderer.invoke("schedule:list"),
+    options: () => ipcRenderer.invoke("schedule:options"),
+    update: change => ipcRenderer.invoke("schedule:update", change),
+    onChanged: listener => {
+      const handler = () => listener();
+      ipcRenderer.on("schedule:changed", handler);
+      return () => ipcRenderer.removeListener("schedule:changed", handler);
+    },
+    onNotice: listener => {
+      const handler = (_event: Electron.IpcRendererEvent, notice: { title: string; body: string }) => listener(notice);
+      ipcRenderer.on("schedule:notice", handler);
+      return () => ipcRenderer.removeListener("schedule:notice", handler);
+    },
+  } satisfies import("../shared/scheduled-tasks").ScheduledTaskApi,
   conv: {
     onCreated: (callback: (data: {projectPath:string;sessionId:string}) => void) => {
       const handler = (_event: Electron.IpcRendererEvent, data: {projectPath:string;sessionId:string}) => callback(data);

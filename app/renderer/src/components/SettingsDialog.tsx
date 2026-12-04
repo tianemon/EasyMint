@@ -1,5 +1,6 @@
 import { DialogCloseButton } from "./ui/DialogCloseButton";
 import { MemoryTab } from "./settings/MemoryTab";
+import { ScheduledTasksTab } from "./settings/ScheduledTasksTab";
 import { useTranslation } from "react-i18next";
 import "../lib/i18n";
 import { useEffect, useState, useCallback } from "react";
@@ -13,7 +14,7 @@ import { AgentTab } from "./settings/AgentTab";
 import { ProvidersTab } from "./settings/ProvidersTab";
 import { AboutTab } from "./settings/AboutTab";
 
-export type SettingsTab = "general" | "appearance" | "chat" | "plugins" | "providers" | "agent" | "memory" | "about";
+export type SettingsTab = "general" | "appearance" | "chat" | "plugins" | "providers" | "agent" | "memory" | "scheduled" | "about";
 
 interface SettingsDialogProps {
   open: boolean;
@@ -35,6 +36,7 @@ const TABS: Array<{ id: SettingsTab; label: string }> = [
   { id: "plugins", label: "settings.plugins" },
   { id: "agent", label: "settings.agent" },
   { id: "memory", label: "memory.title" },
+  { id: "scheduled", label: "scheduledTasks.title" },
   { id: "about", label: "settings.about" },
 ];
 
@@ -127,6 +129,8 @@ export function SettingsDialog({
             <AgentTab onSavingChange={setRoleSaving} roleFooter={{ restore: roleRestore, save: roleSave }} />
           ) : activeTab === "memory" ? (
             <MemoryTab />
+          ) : activeTab === "scheduled" ? (
+            <ScheduledTasksTab projectPath={projectPath} />
           ) : activeTab === "providers" ? (
             <ProvidersTab />
           ) : activeTab === "about" ? (

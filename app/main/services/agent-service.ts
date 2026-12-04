@@ -41,6 +41,8 @@ import type { MemoryUserAnswer } from "./memory/source";
 import {discoverSessions} from "./memory/tool-sessions";
 import { createOtherSessionsTool } from "./tools/other-sessions-tool";
 import { MemoryService, type MemorySessionContext } from "./memory/service";
+import type { ScheduledTasks } from "./schedule/service";
+import { createScheduleTool } from "./schedule/tool";
 import { estimateMemoryTokens } from "./memory/context";
 import { createEnvironmentTool } from "./tools/environment-tool";
 import { createDependencyTool } from "./tools/dependency-tool";
@@ -658,7 +660,7 @@ export async function createAskUserTool(sessionId: string): Promise<ToolDefiniti
 
 export class AgentService {
   readonly memory: MemoryService;
-  constructor(private store: Store) {
+  constructor(private store: Store, private scheduledTasks?: ScheduledTasks) {
     this.memory = new MemoryService(store, {
       changed: settings => broadcast("memory:changed", { settings }),
       discoverSessions:projectPath=>discoverSessions(os.homedir(),projectPath),
@@ -842,6 +844,7 @@ export class AgentService {
         // 用户待办（todo_user）：输入卡片「待办」面板同源清单，worker 无 UI 不装
         const { createUserTodoTool } = await import("./tools/user-todo-tool");
         allTools.push(await createUserTodoTool(projectPath));
+        if (this.scheduledTasks) allTools.push(await createScheduleTool(this.scheduledTasks, () => this.chatAssetProject(projectPath)?.id));
       }
       // manage_skill 受开关控制（D8：AI 写入能力默认关闭，设置→插件→Skills 一键开启；
       // 活跃会话工具集固定于创建时——开关对新建/重启恢复的会话生效）
