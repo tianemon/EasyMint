@@ -15,6 +15,8 @@ interface SelectProps {
   onChange: (value: string) => void;
   options: SelectOption[];
   className?: string;
+  /** Optional scope for the menu, which is portaled outside the form. */
+  menuClassName?: string;
   /** block 模式:触发器撑满 + input 样式(表单字段用),否则紧凑 inp-sel */
   block?: boolean;
   placeholder?: string;
@@ -22,14 +24,14 @@ interface SelectProps {
   disabled?: boolean;
   /** 菜单与触发器左缘或中心对齐（输入栏的紧凑选择器使用中心对齐） */
   align?: "left" | "center";
-  /** 用于输入栏浮层：保留阴影层级，去掉边框 */
+  /** 去掉菜单描边，表单 (block) 菜单与字段等宽。 */
   borderless?: boolean;
 }
 
 const MAX_PANEL_H = 280;
 
 /** 自绘下拉选择：触发器 + fixed 面板（与 ContextMenu 同风格），点击外部/Escape/失焦关闭 */
-export function Select({ id, "aria-describedby": describedBy, value, onChange, options, className, block, placeholder, disabled, align = "left", borderless = false }: SelectProps): JSX.Element {
+export function Select({ id, "aria-describedby": describedBy, value, onChange, options, className, menuClassName, block, placeholder, disabled, align = "left", borderless = false }: SelectProps): JSX.Element {
   const [open, setOpen] = useState(false);
   const ref = useRef<HTMLDivElement>(null);
   const panelRef = useRef<HTMLDivElement>(null);
@@ -146,8 +148,8 @@ export function Select({ id, "aria-describedby": describedBy, value, onChange, o
               : event.key === "Home" ? 0 : event.key === "End" ? buttons.length - 1 : -1;
             if (next >= 0) { event.preventDefault(); buttons[next]?.focus(); }
           }}
-          className={`em-menu-enter fixed z-dropdown w-max py-0 overflow-hidden rounded-[var(--radius-lg)] bg-surface-elevated shadow-xl ${borderless ? "" : "border border-border"}`}
-          style={{ left: pos.left, top: pos.top, minWidth: pos.minWidth, maxHeight: MAX_PANEL_H, transform: align === "center" ? "translateX(-50%)" : undefined }}
+          className={`em-menu-enter fixed z-dropdown w-max py-0 overflow-hidden rounded-[var(--radius-lg)] bg-surface-elevated shadow-xl ${borderless ? "" : "border border-border"} ${menuClassName ?? ""}`}
+          style={{ left: pos.left, top: pos.top, minWidth: pos.minWidth, width: block && borderless ? pos.minWidth : undefined, maxHeight: MAX_PANEL_H, transform: align === "center" ? "translateX(-50%)" : undefined }}
         >
           <div className="overflow-y-auto" style={{ maxHeight: MAX_PANEL_H }}>
             {options.map((o) => (

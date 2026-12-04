@@ -575,7 +575,16 @@ function McpServerForm({
       if (i > 0) headers[t.slice(0, i).trim()] = t.slice(i + 1).trim();
     }
     // 用途说明与传输类型无关，两个分支都要带上
-    const base = { description: desc.trim() || undefined, timeout: initial?.cfg.timeout, callbackPort: initial?.cfg.callbackPort, cwd: initial?.cfg.cwd, requestTimeoutSeconds: initial?.cfg.requestTimeoutSeconds, exposure: initial?.cfg.exposure, toolExposure: initial?.cfg.toolExposure };
+    const base = {
+      description: desc.trim() || undefined,
+      timeout: initial?.cfg.timeout,
+      callbackPort: initial?.cfg.callbackPort,
+      cwd: initial?.cfg.cwd,
+      requestTimeoutSeconds: initial?.cfg.requestTimeoutSeconds,
+      exposure: initial?.cfg.exposure,
+      toolExposure: initial?.cfg.toolExposure,
+      protocol: initial?.cfg.protocol,
+    };
     return type === "stdio"
       ? { ...base, type, command: command.trim() || undefined, args: argsText.trim() ? argsText.trim().split(/\s+/) : undefined, env: Object.keys(env).length ? env : undefined }
       : { ...base, type, url: url.trim() || undefined, headers: Object.keys(headers).length ? headers : undefined, env: Object.keys(env).length ? env : undefined, oauth: oauth || undefined };

@@ -5,35 +5,15 @@ import {getFileMutationQueueFn} from "./pi-sdk";
 import path from "path";
 import { resolveHome, emHome } from "../utils/paths";
 import type { FileReadResult, FileWriteResult } from "../../shared/file-read";
+import type { ProjectDirectoryPage, ProjectDirectoryRequest } from "../../shared/project-files";
+import { ProjectFileTree } from "./project-file-tree";
 import { CONVERSATION_CONFIG_FILE } from "../../shared/collaboration";
 import { canonicalPolicyPath, isWithin, pathHitsAny, protectedCredentialPaths, protectedWriteRoots } from "./permission/access-policy";
 
-interface FileNode {
-  name: string;
-  path: string;
-  isDirectory: boolean;
-  children?: FileNode[];
-}
-
-/** 树遍历的排除项。模块级常量：原先每次递归都重建一个 Set（本项目 697 个目录就是 697 个）。 */
-const TREE_EXCLUDE = new Set([".git", "node_modules", ".DS_Store", "dist", "temp"]);
-
-/**
- * 单次遍历的节点上限。
- *
- * 没有上限时，monorepo 十万级文件会生成几十 MB JSON 走 IPC + 结构化克隆——
- * 那不是"卡一下"而是界面直接卡死。超限即停止递归并回报 truncated，由前端提示。
- */
-const TREE_NODE_LIMIT = 5000;
 const contentHash = (content: string | Buffer): string => createHash("sha256").update(content).digest("hex");
 
-/** 遍历预算：递归各层共用一个，超限即停并标记截断。 */
-interface TreeBudget {
-  remaining: number;
-  truncated: boolean;
-}
-
 export class FileService {
+  readonly tree = new ProjectFileTree();
   private expand(p: string): string {
     return resolveHome(p);
   }
@@ -53,70 +33,20 @@ export class FileService {
     return isWithin(base, target);
   }
 
-  /**
-   * 读取文件树（`file:readTree` 通道）。
-   *
-   * 两个性能点都踩过（2026-10-30 实测本项目 697 个目录 / 3071 节点）：
-   * ① 原先 `fs.readdirSync` 逐层同步递归，主进程被整段占住；
-   * ② 更贵的是**每层都做一次路径安全校验**：`isPathSafe` 里两次 `canonicalPolicyPath`
-   *    （`existsSync` 循环 + `realpathSync.native`）加两次保护清单构造，697 层实测 239ms，
-   *    把一次读树从 ~20ms 拖到 ~222ms。现在只在入口校验一次（见下方论证）。
-   */
-  async readTree(
-    baseDir: string,
-    dirPath: string,
-    maxDepth = 10,
-    /** 节点上限（缺省 TREE_NODE_LIMIT）；参数化的目的是让截断行为可被小规模夹具验证 */
-    nodeLimit = TREE_NODE_LIMIT,
-  ): Promise<{ nodes: FileNode[]; truncated: boolean }> {
-    const expanded = this.expand(dirPath);
-    if (!this.isPathSafe(expanded, baseDir)) return { nodes: [], truncated: false };
-    // 安全根内仍可能有独立受保护的后代；一次解析保护根并映射回遍历别名，
-    // 后续只做轻量路径比较，不恢复逐目录 realpath 的开销。
-    const realRoot = canonicalPolicyPath(expanded, this.expand(baseDir));
+  /** 读取一层项目文件，展开子目录时再发起下一次读取。 */
+  async readTree(baseDir: string, dirPath: string, request: ProjectDirectoryRequest = {}, owner = 0): Promise<ProjectDirectoryPage> {
+    if (!dirPath) return { nodes: [] };
+    const expanded = path.resolve(this.expand(dirPath));
+    if (!this.isPathSafe(expanded, baseDir)) {
+      if (request.cursor) await this.tree.release(owner, request.cursor);
+      return request.cursor ? { nodes: [], restart: true } : { nodes: [] };
+    }
+    const realBase = canonicalPolicyPath(this.expand(baseDir), process.cwd());
+    const realDirectory = canonicalPolicyPath(expanded, realBase);
     const protectedPaths = [...protectedWriteRoots(), ...protectedCredentialPaths()]
-      .map(root => canonicalPolicyPath(root, realRoot))
-      .filter(root => {
-        const relative = path.relative(realRoot, root);
-        return relative !== ".." && !relative.startsWith(`..${path.sep}`) && !path.isAbsolute(relative);
-      })
-      .map(root => path.join(expanded, path.relative(realRoot, root)));
-    const budget: TreeBudget = { remaining: nodeLimit, truncated: false };
-    const nodes = await this.readTreeDir(expanded, maxDepth, budget, protectedPaths);
-    return { nodes, truncated: budget.truncated };
-  }
-
-  private async readTreeDir(expanded: string, depth: number, budget: TreeBudget, protectedPaths: readonly string[]): Promise<FileNode[]> {
-    if (depth <= 0 || budget.remaining <= 0) return [];
-    let entries: fs.Dirent[];
-    try {
-      entries = await fs.promises.readdir(expanded, { withFileTypes: true });
-    } catch {
-      // 不存在 / 无权限 / 遍历中被删：单目录失败不拖垮整棵树（原 existsSync+readdirSync 同样会返回空）
-      return [];
-    }
-    const nodes: FileNode[] = [];
-    for (const entry of entries) {
-      if (TREE_EXCLUDE.has(entry.name)) continue;
-      const fullPath = path.join(expanded, entry.name);
-      if (protectedPaths.some(root => isWithin(root, fullPath))) continue;
-      if (budget.remaining <= 0) {
-        budget.truncated = true;
-        break;
-      }
-      budget.remaining -= 1;
-      if (entry.isDirectory()) {
-        nodes.push({
-          name: entry.name,
-          path: fullPath,
-          isDirectory: true,
-          children: await this.readTreeDir(fullPath, depth - 1, budget, protectedPaths),
-        });
-      } else {
-        nodes.push({ name: entry.name, path: fullPath, isDirectory: false });
-      }
-    }
-    return nodes;
+      .map(root => canonicalPolicyPath(root, realDirectory))
+      .filter(root => isWithin(realDirectory, root));
+    return this.tree.page(owner, expanded, realDirectory, protectedPaths, request);
   }
 
   /**

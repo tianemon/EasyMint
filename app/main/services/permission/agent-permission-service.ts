@@ -80,17 +80,18 @@ export class AgentPermissionService {
     sessionId: string,
     cwd: string,
     resolveSessionId?: (sid: string) => string,
+    getPermissionMode?: () => string,
   ): (toolName: string, input: Record<string, unknown>, options: CanUseToolOptions) => Promise<PermissionResult> {
     return async (toolName, input) => {
       const sid = resolveSessionId ? resolveSessionId(sessionId) : sessionId;
-      const mode = effectiveWindowsExecutionMode(normalizeMode(readCache(sid)?.permissionMode || "auto"));
+      const mode = effectiveWindowsExecutionMode(normalizeMode(getPermissionMode?.() ?? readCache(sid)?.permissionMode));
       const allow = (executionPolicy?: ExecutionContext): PermissionResult => ({
         behavior: "allow",
         updatedInput: input,
         executionPolicy,
         assertExecutionCanStart: executionPolicy && (() => {
           const currentSid = resolveSessionId?.(sessionId) ?? sessionId;
-          const currentMode = effectiveWindowsExecutionMode(normalizeMode(readCache(currentSid)?.permissionMode || "auto"));
+          const currentMode = effectiveWindowsExecutionMode(normalizeMode(getPermissionMode?.() ?? readCache(currentSid)?.permissionMode));
           if (isPermissionModeTightening(mode, currentMode)) throw new Error("命令准备期间会话权限已收紧，未启动命令");
         }),
       });
@@ -252,7 +253,7 @@ const READONLY_ALLOWED_TOOLS = new Set([
   // 不属于只读档可承诺的无写入、无联网路径。
   "read", "ls", "other_sessions",
   // EasyMint 自身的纯查询工具；它们不启动进程、不写持久状态、不访问网络。
-  "list_issues", "list_agents", "read_agent_log", "ask_user",
+  "list_issues", "list_agents", "list_agent_templates", "read_agent_log", "ask_user",
   // 子 Agent 结构化返回工具；只在已存在的只读 worker 中出现。
   "yield",
 ]);

@@ -159,6 +159,14 @@ export function AssetReader({ root, item }: { root: string; item: Selection }) {
   if (!preview && !error) return <p>{t("assets.loading")}</p>;
   const filename = preview?.name ?? item.name;
   const filePath = preview?.path ?? ("path" in item.target ? item.target.path : filename);
+  const mode = item.projectFileKind;
+  const systemFallback = (actionError || error) && (mode === "audio" || mode === "video" || mode === "image");
+  const browserFallback = mode === "html" && preview?.standalone === false;
+
+  function tryAlternative() {
+    const open = browserFallback ? window.electronAPI.file.openProjectPage : window.electronAPI.file.openProjectMedia;
+    void open(filePath).catch((reason: unknown) => setActionError(assetErrorMessage(reason)));
+  }
   return (
     <>
       <div className="em-asset-details">
@@ -192,7 +200,8 @@ export function AssetReader({ root, item }: { root: string; item: Selection }) {
         <DiagramFile url={preview.url} />
       ) : preview.kind === "image" ? (
         <ZoomReadingSurface>
-          <img className="em-asset-image" src={preview.url} alt={preview.name} />
+          <img className="em-asset-image" src={preview.url} alt={preview.name}
+            onError={mode === "image" ? () => setActionError(t("assets.unavailable")) : undefined} />
         </ZoomReadingSurface>
       ) : preview.kind === "video" ? (
         <video
@@ -218,6 +227,11 @@ export function AssetReader({ root, item }: { root: string; item: Selection }) {
         <iframe className="em-doc-frame" sandbox="allow-scripts" src={preview.url} title={preview.name} />
       ) : (
         <DocumentView preview={preview} />
+      )}
+      {(systemFallback || browserFallback) && (
+        <button type="button" className="settings-action" onClick={tryAlternative}>
+          {t(browserFallback ? "ui.FileTreePanel.openInBrowser" : "ui.FileTreePanel.openInSystem")}
+        </button>
       )}
     </>
   );

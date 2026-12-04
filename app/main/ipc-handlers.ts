@@ -1,9 +1,12 @@
 import { registerChatAssetIpc } from "./services/chat-asset-ipc";
 import { registerMemoryIpc } from "./services/memory/ipc";
 import { FORM_ASSIST_KINDS } from "../shared/form-assist";
-import { FormAssistService } from "./services/form-assist-service";
+import { cancellable, FormAssistService } from "./services/form-assist-service";
+import { createComposerDraftStore } from "./services/composer-drafts";
+import type { ChatQueueReference } from "../shared/chat-message-queue";
 import { saveCreationProjectAssets } from "./services/project-design";
 import { parseNativeAiSettings } from "../shared/native-ai";
+import { THINKING_ORDER } from "../shared/thinking-levels";
 import { saveUiLanguage, getUiLanguageState, t } from "./services/ui-language";
 import { isUiLanguage } from "../shared/i18n/locale";
 import { BrowserWindow, ipcMain, dialog, app, shell, clipboard } from "electron";
@@ -14,6 +17,9 @@ import os from "os";
 import { randomUUID } from "node:crypto";
 import { ProjectService,creationSessionReady } from "./services/project-service";
 import { FileService } from "./services/file-service";
+import { inspectProjectFile, readProjectTextFile } from "./services/project-file-open";
+import { createAssetPreview } from "./services/asset-preview-service";
+import { FILE_READ_HINTS } from "../shared/file-read";
 import { AgentService, getDesignSessionIds, respondAsk } from "./services/agent-service";
 import { Store } from "./services/store";
 import { broadcast } from "./services/ipc-broadcast";
@@ -43,13 +49,6 @@ import { getWindowProjectId, isProjectOpenInAnotherWindow, listOpenProjectIds } 
 import { detectGit } from "./utils/git-detector";
 import { detectNode } from "./utils/node-detector";
 import { detectCodegraph } from "./utils/codegraph-detector";
-import {
-  listTemplates,
-  createTemplate,
-  updateTemplate,
-  deleteTemplate,
-  restoreTemplate,
-} from "./services/agent-templates";
 import { getConversationConfig, saveMainChat, restoreMainChat, saveCollaborationMode, deleteCollaborationMode, restoreCollaborationMode } from "./services/system-prompt-manager";
 import { UI_DESIGN_MODE_ID } from "../shared/collaboration";
 import {
@@ -185,6 +184,50 @@ export function registerIpcHandlers({ mainWindow, projectService, fileService, a
     formAssist.cancel(event.sender.id, requestId);
   });
   app.once("before-quit", () => formAssist.dispose());
+  const drafts = createComposerDraftStore(p.join(app.getPath("userData"), "composer-drafts"));
+  const draftKey = z.string().regex(/^(?:mibo|workspace|(?:project|session):.+)$/u);
+  ipcMain.handle("composer-draft:read", (_event, key: unknown) => drafts.read(draftKey.parse(key)));
+  ipcMain.handle("composer-draft:save", (_event, payload: unknown) => {
+    const { key, text } = z.object({ key: draftKey, text: z.string() }).parse(payload);
+    drafts.save(key, text);
+  });
+  ipcMain.handle("composer-draft:move", (_event, payload: unknown) => {
+    const { from, to } = z.object({ from: draftKey, to: draftKey }).parse(payload);
+    return drafts.move(from, to);
+  });
+  const promptOptimizationRequest = z.object({
+    requestId: z.string().uuid(),
+    prompt: z.string().refine(value => value.trim().length > 0),
+    model: z.string().min(1).optional(),
+    thinkingLevel: z.enum(THINKING_ORDER),
+  });
+  const pendingOptimizations = new Map<string, AbortController>();
+  ipcMain.handle("agent:optimize-prompt", async ({ sender }, payload: unknown) => {
+    const request = promptOptimizationRequest.parse(payload);
+    if (sender.isDestroyed()) return "";
+    const key = `${sender.id}:${request.requestId}`;
+    if (pendingOptimizations.has(key)) throw new Error("Prompt optimization already in progress.");
+    const controller = new AbortController();
+    const stop = () => controller.abort();
+    pendingOptimizations.set(key, controller);
+    sender.once("destroyed", stop);
+    try {
+      return await cancellable(agentService.optimizePrompt(request.prompt, request.model, request.thinkingLevel, controller.signal), controller.signal);
+    } catch (error) {
+      if (controller.signal.aborted) return "";
+      throw error;
+    } finally {
+      sender.removeListener("destroyed", stop);
+      pendingOptimizations.delete(key);
+    }
+  });
+  ipcMain.handle("agent:cancel-prompt-optimization", ({ sender }, payload: unknown) => {
+    const requestId = z.string().uuid().parse(payload);
+    pendingOptimizations.get(`${sender.id}:${requestId}`)?.abort();
+  });
+  app.once("before-quit", () => {
+    for (const controller of pendingOptimizations.values()) controller.abort();
+  });
   /**
    * file:* / shell 日志通道的可信根解析：目标路径必须落在某个已登记项目根之内
    * （`~/.ssh/id_rsa`、`/etc/passwd`、`~/Documents/../.ssh/id_rsa` 均无项目根包含 → 拒绝）。
@@ -320,12 +363,70 @@ export function registerIpcHandlers({ mainWindow, projectService, fileService, a
 
   // file:*（目标路径必须在项目根内——见 projectRootContaining；FileService 内部再做一次 baseDir 包含校验）
   // 1.7：参数经 zod 运行时校验——畸形 payload（非字符串路径/缺字段）返回明确错误而非静默失败
-  ipcMain.handle("file:readTree", guard(z.object({ dirPath: pathString }).loose(), async (data) =>
-    fileService.readTree(projectRootContaining(data.dirPath) ?? "", data.dirPath)));
-  ipcMain.handle("file:readContent", guard(z.object({ filePath: pathString }).loose(), (data) =>
+  const directoryOwners = new WeakSet<Electron.WebContents>();
+  const directoryCursor = z.string().uuid();
+  const treeRequestSchema = z.object({
+    dirPath: pathString,
+    request: z.object({ cursor: directoryCursor.optional(), revision: z.string().max(200).optional() }).optional(),
+  }).loose();
+  ipcMain.handle("file:readTree", async (event, raw) => {
+    const data = expectPayload(treeRequestSchema, raw);
+    const contents = event.sender;
+    const id = contents.id;
+    if (!directoryOwners.has(contents)) {
+      directoryOwners.add(contents);
+      contents.once("destroyed", () => { void fileService.tree.releaseOwner(id); });
+    }
+    const page = await fileService.readTree(projectRootContaining(data.dirPath) ?? "", data.dirPath, data.request, id);
+    if (page.cursor && contents.isDestroyed()) await fileService.tree.release(id, page.cursor);
+    return page;
+  });
+  ipcMain.handle("file:releaseTreeCursor", (event, raw) => {
+    const { cursor } = expectPayload(z.object({ cursor: directoryCursor }), raw);
+    return fileService.tree.release(event.sender.id, cursor);
+  });
+
+  const projectFilePayload = z.object({ filePath: pathString }).loose();
+  const openedProjectRoot = (event: Electron.IpcMainInvokeEvent): string => {
+    const win = BrowserWindow.fromWebContents(event.sender);
+    if (!win || win.isDestroyed() || !event.senderFrame || event.senderFrame !== event.sender.mainFrame) return "";
+    const id = getWindowProjectId(win.id);
+    return store.getProjects().find((project) => project.id === id)?.path ?? "";
+  };
+  const inspectLocalFile = (root: string, filePath: string) =>
+    inspectProjectFile(resolveHome(filePath), (candidate) => fileService.isPathSafe(candidate, root));
+  ipcMain.handle("file:inspectProjectFile", (event, raw) => {
+    const { filePath } = expectPayload(projectFilePayload, raw);
+    return inspectLocalFile(openedProjectRoot(event), filePath);
+  });
+  ipcMain.handle("file:openProjectMedia", async (event, raw) => {
+    const { filePath } = expectPayload(projectFilePayload, raw);
+    const root = openedProjectRoot(event);
+    const file = await inspectLocalFile(root, filePath);
+    if (!file.ok) throw new Error(FILE_READ_HINTS[file.reason]);
+    if (!["image", "audio", "video"].includes(file.kind)) throw new Error(FILE_READ_HINTS.unsupported);
+    if (openedProjectRoot(event) !== root) throw new Error(FILE_READ_HINTS["outside-project"]);
+    const error = await shell.openPath(file.path);
+    if (error) throw new Error(error);
+  });
+  ipcMain.handle("file:openProjectPage", async (event, raw) => {
+    const { filePath } = expectPayload(projectFilePayload, raw);
+    const root = openedProjectRoot(event);
+    const file = await inspectLocalFile(root, filePath);
+    if (!file.ok) throw new Error(FILE_READ_HINTS[file.reason]);
+    if (file.kind !== "html" && file.kind !== "html-project") throw new Error(FILE_READ_HINTS.unsupported);
+    if (openedProjectRoot(event) !== root) throw new Error(FILE_READ_HINTS["outside-project"]);
+    const { url } = await createAssetPreview(root, resolveHome(filePath));
+    if (openedProjectRoot(event) !== root) throw new Error(FILE_READ_HINTS["outside-project"]);
+    await shell.openExternal(url);
+  });
+  ipcMain.handle("file:readContent", guard(z.object({ filePath: pathString, textOnly: z.boolean().optional() }).loose(), (data) =>
     // 项目根可能为 null（路径不属于任何已登记项目）：不抛错也不返回空串，交给 FileService 出原因码，
     // 渲染层据此提示（原先把「越界」与「不存在」都压成 ""，界面是一片空白）
-    fileService.readContent(projectRootContaining(data.filePath), data.filePath)));
+    data.textOnly
+      ? readProjectTextFile(resolveHome(data.filePath), (candidate) =>
+          fileService.isPathSafe(candidate, projectRootContaining(data.filePath) ?? ""))
+      : fileService.readContent(projectRootContaining(data.filePath), data.filePath)));
   ipcMain.handle("file:writeContent", guard(z.object({ filePath: pathString, content: z.string(), expectedHash: z.string().regex(/^[a-f0-9]{64}$/) }).loose(), (data) => {
     const baseDir = projectRootContaining(data.filePath) ?? "";
     return fileService.writeContent(baseDir, data.filePath, data.content, data.expectedHash, () => {
@@ -415,8 +516,8 @@ export function registerIpcHandlers({ mainWindow, projectService, fileService, a
     if (!model) return null;
     return { name: model.name, contextWindow: model.contextWindow, maxTokens: model.maxTokens };
   });
-  ipcMain.handle("agent:setModel", (_e, { sessionId, model }) => {
-    return agentService.setModel(sessionId, model);
+  ipcMain.handle("agent:setModel", (_e, { sessionId, model, thinkingLevel }) => {
+    return agentService.setModel(sessionId, model, z.enum(THINKING_ORDER).optional().parse(thinkingLevel));
   });
   ipcMain.handle("agent:sendMessage", async (event, { projectPath, message, sessionId, permissionMode, model, isDesigner, images, thinkingLevel, systemPayload, tabId, collaborationModeIds, memoryMode }) => {
     bindPiExtensionWindow(projectPath, event.sender.id);
@@ -480,11 +581,26 @@ export function registerIpcHandlers({ mainWindow, projectService, fileService, a
     });
   });
   ipcMain.handle("agent:followUp", (_e, { sessionId, text }) => {
-    void agentService.followUp(sessionId, text).catch((err: unknown) => {
-      const raw = err instanceof Error ? err.message : String(err);
-      console.error(`[ipc] agent:followUp 失败 sessionId=${sessionId}:`, raw);
-      broadcast("agent:stream", { type: "error", sessionId, message: "消息发送失败，请重试", canRetry: true });
-    });
+    return agentService.enqueueChatMessage(sessionId, { text, prompt: text, attaches: [] });
+  });
+  const queuedDraft = z.object({
+    text: z.string(),
+    prompt: z.string(),
+    attaches: z.array(z.object({ name: z.string(), path: z.string(), dataUrl: z.string().optional(), kind: z.enum(["image", "doc"]) })),
+    images: z.array(z.object({ type: z.literal("image"), data: z.string(), mimeType: z.string() })).optional(),
+    assetContext: z.string().optional(),
+    reference: z.custom<ChatQueueReference>(value => !!value && typeof value === "object"
+      && "name" in value && typeof value.name === "string"
+      && "target" in value && !!value.target && typeof value.target === "object").optional(),
+  });
+  ipcMain.handle("agent:queue-message", (_event, payload: unknown) => {
+    const { sessionId, draft } = z.object({ sessionId: z.string(), draft: queuedDraft }).parse(payload);
+    return agentService.enqueueChatMessage(sessionId, draft);
+  });
+  ipcMain.handle("agent:read-chat-queue", (_event, sessionId: unknown) => agentService.getChatQueue(z.string().parse(sessionId)));
+  ipcMain.handle("agent:chat-queue-action", (_event, payload: unknown) => {
+    const { sessionId, id, action } = z.object({ sessionId: z.string(), id: z.uuid(), action: z.enum(["guide", "edit", "delete"]) }).parse(payload);
+    return agentService.actOnQueuedMessage(sessionId, id, action);
   });
   ipcMain.handle("agent:compact", async (_e, { sessionId, instructions }) => {
     await agentService.compact(sessionId, instructions);
@@ -534,12 +650,6 @@ export function registerIpcHandlers({ mainWindow, projectService, fileService, a
     return agentService.killSession(sessionId);
   });
 
-  // agent-template:*
-  ipcMain.handle("agent-template:list", () => listTemplates());
-  ipcMain.handle("agent-template:create", (_e, { input }) => createTemplate(input));
-  ipcMain.handle("agent-template:update", (_e, { id, input, revision }) => updateTemplate(id, input, revision));
-  ipcMain.handle("agent-template:delete", (_e, { id, revision }) => { deleteTemplate(id, revision); });
-  ipcMain.handle("agent-template:restore", (_e, { id, revision }) => restoreTemplate(id, revision));
   ipcMain.handle("conversation:config", () => getConversationConfig());
   ipcMain.handle("conversation:modes", (_e, { sessionId, legacyDesigner, created }) => {
     const saved = readCache(sessionId)?.collaborationModeIds;

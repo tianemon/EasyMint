@@ -50,6 +50,7 @@ const KLASS_FN = {
 const DECLARED = [
   // ── credential：高敏凭据（只读档与标准档都不可读；完全访问免读、但仍禁写）──
   { entry: "em-settings.json", klass: "credential", why: "含API 密钥与供应商设置" },
+  { entry: "mintbot", klass: "credential", also: "persistence", why: "宿主私有的 Agent 交接记录与会话历史" },
   { entry: "chat-assets", klass: "persistence", why: "聊天交付的来源、版本和快照仅由宿主提交" },
   { entry: "memory", klass: "credential", also: "persistence", why: "全局／项目 Markdown 记忆及迁移备份，仅经受控入口读写" },
   { entry: "config-backups", klass: "credential", also: "persistence", why: "配置迁移备份可能同时含凭据、提示词和模板，不得经普通工具改写" },

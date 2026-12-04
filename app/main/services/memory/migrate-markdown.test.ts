@@ -5,12 +5,65 @@ import { afterEach, expect, it, vi } from "vitest";
 import { DatabaseSync } from "node:sqlite";
 import { hashText } from "./codec";
 import { readDocument, writeDocument } from "./document-store";
-import { memoryFile, memoryPath } from "./markdown";
+import { legacyMemoryHistoryFile, memoryFile, memoryPath, readMemoryHistory } from "./markdown";
+import { textFingerprint } from "./migration-cleanup";
 import { migrateLegacyMemory, migrateLegacyProject } from "./migrate-markdown";
 
 const roots: string[] = [];
 afterEach(() => {
   for (const root of roots.splice(0)) fs.rmSync(root, { recursive: true, force: true });
+});
+
+it("renames global and closed-project archives and preserves both contents on a retry", () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "em-memory-history-name-"));
+  roots.push(root);
+  const history = memoryFile(root, undefined, true);
+  const projectHistory = memoryFile(root, "closed-project", true);
+  const legacy = legacyMemoryHistoryFile(history);
+  const legacyProject = legacyMemoryHistoryFile(projectHistory);
+  const shared = "# MEMORY\r\n\r\n- 之前的共用经验。\r\n";
+  const project = "# MEMORY\n\n- 关闭项目的经验。\n";
+  const current = "# MEMORY\r\n\r\n- 用户手工写进新文件的说明。\r\n\r\n";
+  writeDocument(history, current);
+  writeDocument(legacy, shared);
+  writeDocument(legacyProject, project);
+  expect(readMemoryHistory(history)).toBe(current + "- 之前的共用经验。\r\n");
+
+  expect(migrateLegacyMemory(root)).toBeUndefined();
+  expect(path.basename(history)).toBe("MEMORY_HISTORY.md");
+  expect(path.basename(projectHistory)).toBe("MEMORY_HISTORY.md");
+  expect(readDocument(history)).toBe(current + "- 之前的共用经验。\r\n");
+  expect(readDocument(projectHistory)).toBe(project);
+  expect(readDocument(legacy)).toBeNull();
+  expect(readDocument(legacyProject)).toBeNull();
+  // Recreate the source left by an interruption after the target was committed.
+  writeDocument(legacy, shared);
+  expect(migrateLegacyMemory(root)).toBeUndefined();
+  expect(readDocument(history)).toBe(current + "- 之前的共用经验。\r\n");
+  expect(readDocument(legacy)).toBeNull();
+});
+
+it("finishes a project checkpoint that points to the old archive before moving it", () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "em-memory-old-history-checkpoint-"));
+  roots.push(root);
+  const project = { id: "project", path: path.join(root, "project") };
+  const history = memoryFile(root, project.id, true);
+  const legacy = legacyMemoryHistoryFile(history);
+  const pending = path.join(path.dirname(history), "legacy-experience-cleanup");
+  const content = "# MEMORY\n\n- 项目历史已经落盘。\n";
+  writeDocument(legacy, content);
+  writeDocument(pending, JSON.stringify({
+    before: null, after: hashText(content),
+    cleanup: { projectRoot: project.path, outputs: [textFingerprint(root, legacy, content)], sources: [] },
+  }));
+  migrateLegacyMemory(root);
+  expect(readDocument(legacy)).toBe(content);
+  expect(readDocument(history)).toBeNull();
+  fs.mkdirSync(project.path);
+  expect(migrateLegacyProject(root, project)).toBeUndefined();
+  expect(readDocument(history)).toBe(content);
+  expect(readDocument(legacy)).toBeNull();
+  expect(readDocument(pending)).toBeNull();
 });
 
 it("migrates scoped facts and historical notes without reactivating expired content or clobbering user prose", () => {
@@ -64,6 +117,8 @@ it("imports older database-only Markdown content without promoting unconfirmed o
   insert.run("global/current", JSON.stringify({ state: "confirmed", lifecycle: "active", scope: "global", text: "记录当前事实", details: "仅在本机适用" }));
   insert.run("project:p/active", JSON.stringify({ state: "confirmed", lifecycle: "active", scope: "project", projectId: "p", text: "项目事实" }));
   insert.run("global/candidate", JSON.stringify({ state: "candidate", lifecycle: "active", scope: "global", text: "待确认的旧内容" }));
+  insert.run("global/revoked", JSON.stringify({ confidence: "confirmed", lifecycle: "archived", scope: "global",
+    kind: "preference", revokedAt: 10, text: "MintBot 已撤销的偏好" }));
   database.prepare("INSERT INTO revisions VALUES (?, ?, ?)").run("global/current", 1, JSON.stringify({ scope: "global", text: "已被更正的旧内容" }));
   database.close();
 
@@ -72,10 +127,12 @@ it("imports older database-only Markdown content without promoting unconfirmed o
   expect(readDocument(memoryFile(root))).toContain("记录当前事实");
   expect(readDocument(memoryFile(root))).toContain("仅在本机适用");
   expect(readDocument(memoryFile(root))).not.toContain("待确认的旧内容");
+  expect(readDocument(memoryFile(root))).not.toContain("MintBot 已撤销的偏好");
   expect(readDocument(memoryFile(root, "p"))).toContain("项目事实");
   expect(readDocument(memoryFile(root, undefined, true))).toContain("待确认的旧内容");
   expect(readDocument(memoryFile(root, undefined, true))).toContain("待核实的旧记忆");
   expect(readDocument(memoryFile(root, undefined, true))).toContain("已被更正的旧内容");
+  expect(readDocument(memoryFile(root, undefined, true))).toContain("用户已撤销的旧记忆。\n\n- MintBot 已撤销的偏好");
   expect(fs.existsSync(file)).toBe(false);
 });
 
@@ -851,4 +908,40 @@ it("keeps already-converted Markdown readable if the former converter left an un
   expect(migrateLegacyMemory(root)).toContain("旧文件尚未清理");
   expect(readDocument(memoryFile(root))).toBe(current);
   expect(readDocument(memoryPath(root, "memory.sqlite"))).toContain("无法识别");
+});
+
+it("migrates memory alongside an empty legacy experiences placeholder", () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "em-memory-experiences-placeholder-"));
+  roots.push(root);
+  const placeholder = path.join(root, "experiences");
+  const catalog = placeholder + ".json";
+  const database = memoryPath(root, "memory.sqlite");
+  const source = memoryFile(root);
+  fs.writeFileSync(placeholder, "");
+  writeDocument(catalog, JSON.stringify([{ id: "old", memory: "旧经验单文件内容。" }]));
+  writeDocument(source, "# MEMORY\n\n- 用户保留的正文。 <!-- memory:global/note r:1 -->\n");
+  const legacy = new DatabaseSync(database);
+  legacy.exec("PRAGMA application_id=1162693937; CREATE TABLE memory(key TEXT, json TEXT)");
+  legacy.close();
+
+  expect(migrateLegacyMemory(root)).toBeUndefined();
+  expect(readDocument(source)).toContain("- 用户保留的正文。\n");
+  expect(readDocument(memoryFile(root, undefined, true))).toContain("旧经验单文件内容。");
+  expect(fs.readFileSync(placeholder, "utf8")).toBe("");
+  expect(fs.existsSync(database)).toBe(false);
+  expect(fs.existsSync(catalog)).toBe(false);
+  expect(migrateLegacyMemory(root)).toBeUndefined();
+});
+
+it("preserves memory when a nonempty file occupies the legacy experiences directory", () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "em-memory-experiences-conflict-"));
+  roots.push(root);
+  const conflict = path.join(root, "experiences");
+  const original = "# MEMORY\n\n- 用户保留的正文。 <!-- memory:global/note r:1 -->\n";
+  writeDocument(conflict, "未知的用户文件。");
+  writeDocument(memoryFile(root), original);
+
+  expect(() => migrateLegacyMemory(root)).toThrow("旧记忆目录须为普通目录");
+  expect(readDocument(conflict)).toBe("未知的用户文件。");
+  expect(readDocument(memoryFile(root))).toBe(original);
 });

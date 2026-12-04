@@ -1,25 +1,31 @@
+import { ChatAttachmentChip } from "./ChatAttachmentChip";
+import { ChatInputCard, ChatSendButton, ChatTextarea } from "./ChatInputCard";
+import { VoiceInputButton } from "./VoiceInputButton";
+import { ChatModelPicker } from "./ChatModelPicker";
 import { uiText, useUiLocale } from "../lib/i18n";
 import { memo, useRef, useState, useCallback, useMemo, useEffect, useId } from "react";
 import { createPortal } from "react-dom";
 import { useSettingsStore } from "../stores/settings-store";
-import { thinkingLevelOptions } from "../lib/thinking-options";
 import { useStatusStore } from "../stores/status-store";
 import { useDelegationStore } from "../stores/delegation-store";
 import { useThemeStore } from "../stores/theme-store";
-import { Select } from "./Select";
 import { Tooltip } from "./ui/Tooltip";
 import { PlanUsageButton } from "./PlanUsageButton";
+import { PromptOptimizationButton } from "./PromptOptimizationButton";
+import { QueuedChatMessages } from "./QueuedChatMessages";
+import type { ChatQueueAction, ChatQueueDraft, ChatQueueItem } from "@shared/chat-message-queue";
+import { toast } from "./ui/Toast";
 import { TodoButton } from "./TodoButton";
-import { ComposerPopover } from "./ui/ComposerPopover";
+import { ChatAttachmentMenu } from "./ui/ChatAttachmentMenu";
 import { ProjectMenuIcon } from "./ui/ProjectMenuIcon";
 import { AgentBar } from "./AgentBar";
 import { ShellBar } from "./ShellBar";
 import { OrbitGlow } from "./OrbitGlow";
 import { SlideGlow } from "./SlideGlow";
 import { BreatheGlow } from "./BreatheGlow";
-import { ThinkingIcon } from "./ThinkingIcon";
-import { ModelGlyph } from "./ModelGlyph";
 import { formatTokenWindow } from "../lib/token-format";
+import { appendVoiceTranscript } from "../lib/voice-capture";
+import { useComposerDraft } from "../lib/use-composer-draft";
 import { useAssets } from "./chat-assets/asset-context";
 import { AssetIcon } from "./chat-assets/AssetIcon";
 import { assetGlyph } from "../lib/asset-glyph";
@@ -29,11 +35,16 @@ interface AttachItem { name: string; path: string; dataUrl?: string; kind: "imag
 
 interface ChatInputProps {
   projectPath: string;
+  draftKey: string;
+  newConversationDraftKey?: string;
   active?: boolean;
   busy: boolean;
   attaches: AttachItem[];
   setAttaches: (a: AttachItem[] | ((prev: AttachItem[]) => AttachItem[])) => void;
-  onSend: (text: string) => void;
+  onSend: (text: string, options?: { queueWhenBusy?: boolean }) => void | Promise<boolean | void>;
+  queueItems?: ChatQueueItem[];
+  onQueueAction?: (id: string, action: ChatQueueAction) => Promise<ChatQueueDraft | boolean>;
+  onOptimizePrompt: (draft: string, signal: AbortSignal) => Promise<string>;
   onStop: () => void;
   onPaste: (e: React.ClipboardEvent) => void;
   imgInputRef: React.RefObject<HTMLInputElement | null>;
@@ -45,13 +56,10 @@ interface ChatInputProps {
   permissionMode: PermissionMode;
   onPermissionModeChange: (v: PermissionMode) => void;
   chatModel: string;
-  onModelChange: (m: string) => void;
+  onModelChange: (model: string, thinkingLevel?: string) => Promise<void> | void;
   thinkingLevel: string;
-  /** 被模型能力裁剪后实际生效的等级（与所选不同时非空，用于向用户说明） */
-  thinkingCapped?: string | null;
-  /** 当前模型支持的思考等级（只展示这些档位；为空表示未知，展示全部） */
+  /** 当前模型支持的思考等级，其他模型在悬停时按需读取。 */
   thinkingLevels?: string[] | null;
-  onThinkingLevelChange: (v: string) => void;
 }
 
 /** 权限三档（主进程 PermissionMode 在渲染层的副本；三档定义见 permission/execution-context.ts） */
@@ -247,41 +255,11 @@ interface AttachPreviewProps {
 }
 
 function AttachPreview_({ attaches, setAttaches, onPreview }: AttachPreviewProps): JSX.Element {
-  const removeAttach = useCallback((idx: number, e: React.MouseEvent) => {
-    e.stopPropagation(); // ✕ 在缩略图点击层之上,阻止冒泡误触查看原图
-    setAttaches((prev) => prev.filter((_, i) => i !== idx));
-  }, [setAttaches]);
-  return (
-    <div className="flex flex-wrap items-end gap-1.5">
-      {attaches.map((a, i) => a.kind === "image" && a.dataUrl ? (
-        // 图片附件:固定 64×64 容器,图片 object-contain 按最长边 64 居中显示(横图限宽/竖图限高,
-        // 纵横比保持),删除按钮贴容器右上角;点击缩略图(✕ 除外)查看原图
-        <div
-          key={i}
-          className={`group relative shrink-0 w-16 h-16 rounded-[var(--radius-lg)] bg-surface-alt overflow-hidden ${onPreview ? "cursor-zoom-in" : ""}`}
-          
-          onClick={() => { if (onPreview && a.dataUrl) onPreview(a.dataUrl, a.name); }}
-        >
-          <img src={a.dataUrl} className="w-full h-full object-contain transition-opacity group-hover:opacity-85" alt={a.name} />
-          <button
-            type="button"
-            className="absolute top-0 right-0 w-5 h-5 rounded-tr-[var(--radius-lg)] bg-surface-alt/95 text-text-secondary hover:text-danger transition-colors flex items-center justify-center text-[length:var(--text-11)] leading-none"
-            onClick={(e) => removeAttach(i, e)}
-          >✕</button>
-        </div>
-      ) : (
-        // 文档附件:与图片同款 64×64 容器,仅显示文档名(单行截断居中,无图标)
-        <div key={i} className="relative shrink-0 w-16 h-16 rounded-[var(--radius-lg)] bg-surface-alt overflow-hidden flex items-center justify-center px-1">
-          <span className="truncate w-full text-center text-[length:var(--text-11)] text-text-primary leading-tight">{a.name}</span>
-          <button
-            type="button"
-            className="absolute top-0 right-0 w-5 h-5 rounded-tr-[var(--radius-lg)] bg-surface-alt/95 text-text-secondary hover:text-danger transition-colors flex items-center justify-center text-[length:var(--text-11)] leading-none"
-            onClick={(e) => removeAttach(i, e)}
-          >✕</button>
-        </div>
-      ))}
-    </div>
-  );
+  return <div className="flex flex-wrap items-end gap-1.5">
+    {attaches.map((item,index) => <ChatAttachmentChip key={index} name={item.name}
+      image={item.kind === "image" ? item.dataUrl : undefined} onPreview={onPreview}
+      onRemove={() => setAttaches(previous => previous.filter((_,i) => i !== index))} />)}
+  </div>;
 }
 export const AttachPreview = memo(AttachPreview_);
 
@@ -294,15 +272,17 @@ function ctxTip(pct: number | null, windowTokens: number | null): string {
 }
 
 export const ChatInput = memo(function ChatInput({
-  projectPath, active = true, busy, attaches, setAttaches, onSend, onStop, onPaste,
+  projectPath, active = true, busy, attaches, setAttaches, onSend, onOptimizePrompt, onStop, onPaste,
+  queueItems, onQueueAction,
   imgInputRef, docInputRef, onImgChange, onDocChange, onPreviewImage,
   permissionMode, onPermissionModeChange, chatModel, onModelChange,
-  thinkingLevel, thinkingCapped: _thinkingCapped, thinkingLevels, onThinkingLevelChange,
-  sessionId, onStatsClick,
+  thinkingLevel, thinkingLevels,
+  sessionId, onStatsClick, draftKey, newConversationDraftKey,
 }: ChatInputProps & { sessionId: string; onStatsClick: () => void }): JSX.Element {
   useUiLocale();
-  const [input, setInput] = useState("");
+  const [input, setInput] = useComposerDraft(draftKey, newConversationDraftKey);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
+  const pendingQueueSend = useRef(false);
   const assets = useAssets();
   const reference = active ? assets?.selection : null;
   const referenceId = useId();
@@ -332,10 +312,6 @@ export const ChatInput = memo(function ChatInput({
   useEffect(() => { if (!active) setAttachMenuOpen(false); }, [active]);
   const attachMenuId = useId();
   const attachTrigger = useRef<HTMLButtonElement>(null);
-  const attachMenuRef = useRef<HTMLDivElement>(null);
-  useEffect(() => {
-    if (attachMenuOpen) attachMenuRef.current?.querySelector("button")?.focus();
-  }, [attachMenuOpen]);
   const availableModels = useSettingsStore((s) => s.availableModels);
   // 自添加模型用名称展示(值 = 请求标识),官方模型显示目录 name
   const modelLabels = useSettingsStore((s) => s.modelLabels);
@@ -383,7 +359,48 @@ export const ChatInput = memo(function ChatInput({
 
   const handleInputChange = useCallback((value: string) => {
     setInput(value);
+  }, [setInput]);
+  const appendDictation = useCallback((text: string) => {
+    setInput(draft => appendVoiceTranscript(draft, text));
+  }, [setInput]);
+  const applyOptimizedPrompt = useCallback((original: string, result: string) => {
+    setInput(current => current === original ? result : current);
+    textareaRef.current?.focus({ preventScroll: true });
+  }, [setInput]);
+
+  function actOnQueue(id: string, action: ChatQueueAction) {
+    void onQueueAction?.(id, action).then(result => {
+      if (action !== "edit" || !result || typeof result !== "object") return;
+      setInput(current => [current, result.text].filter(Boolean).join("\n\n"));
+      setAttaches(current => [...current, ...result.attaches.filter(file => !current.some(item => item.path === file.path))]);
+      if (result.reference) assets?.select(result.reference, { focusComposer: true });
+      textareaRef.current?.focus({ preventScroll: true });
+    }).catch(() => toast(uiText("ui.ChatInput.queueActionFailed")));
+  }
+
+  const rememberInput = useCallback((text: string) => {
+    const message = text.trim();
+    if (!message) return;
+    const history = inputHistoryRef.current;
+    if (message !== history[0]) { history.unshift(message); if (history.length > 100) history.pop(); }
+    try { localStorage.setItem(HISTORY_KEY, JSON.stringify(history)); } catch { /* Storage can be disabled. */ }
+    historyPosRef.current = -1;
   }, []);
+
+  const enqueueInput = useCallback(async () => {
+    if (pendingQueueSend.current) return;
+    pendingQueueSend.current = true;
+    try {
+      if (await onSend(input, { queueWhenBusy: true })) {
+        rememberInput(input);
+        setInput(current => current === input ? "" : current);
+      }
+    } catch {
+      toast(uiText("ui.ChatInput.queueSendFailed"));
+    } finally {
+      pendingQueueSend.current = false;
+    }
+  }, [input, onSend, rememberInput, setInput]);
 
   const handleKeyDown = useCallback((e: React.KeyboardEvent) => {
     // ↑↓ 历史导航
@@ -410,23 +427,25 @@ export const ChatInput = memo(function ChatInput({
     } else if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) {
       e.preventDefault();
       // busy 时允许发送 = 插话打断（走 steer,对齐 cc interrupt 语义）；仅 inputDisabled 拦截
-      if (inputDisabled) return;
+      if (inputDisabled || pendingQueueSend.current) return;
       if (input.trim() || attaches.length > 0) {
-        // 存历史
-        const msg = input.trim();
-        if (msg) {
-          const hist = inputHistoryRef.current;
-          if (msg !== hist[0]) { hist.unshift(msg); if (hist.length > 100) hist.pop(); }
-          try { localStorage.setItem(HISTORY_KEY, JSON.stringify(hist)); } catch { /* */ }
-          historyPosRef.current = -1;
+        const queueShortcut = window.electronAPI.platform === "darwin" ? e.metaKey : e.ctrlKey;
+        if (queueShortcut && !e.altKey) {
+          void enqueueInput();
+        } else {
+          rememberInput(input);
+          void onSend(input);
+          setInput("");
         }
-        onSend(input); setInput(""); textareaRef.current?.focus();
+        textareaRef.current?.focus();
       }
     }
-  }, [input, attaches, onSend, busy, inputDisabled]);
+  }, [input, attaches, onSend, inputDisabled, setInput, enqueueInput, rememberInput]);
 
-  return (
-    <div className="input-card">
+  const queueModifier = window.electronAPI?.platform === "darwin" ? "⌘" : "Ctrl";
+  return <>
+    {!!queueItems?.length && <QueuedChatMessages items={queueItems} onAction={actOnQueue} />}
+    <ChatInputCard>
       {/* 状态指示光效(活跃=bussy||agentActive||shellActive):三预设全 canvas 绘制,组件挂载即动画;
           参数固定(粗细/速度/拖尾为组件内部常量,仅颜色可改) */}
       {glowActive && glowEffect !== "off" && (glowEffect === "orbit" ? (
@@ -465,7 +484,7 @@ export const ChatInput = memo(function ChatInput({
           </div>
         )}
         <div className="chat-input-field">
-          <textarea
+          <ChatTextarea
             ref={textareaRef}
             value={input}
             onChange={(e) => handleInputChange(e.target.value)}
@@ -475,7 +494,6 @@ export const ChatInput = memo(function ChatInput({
             aria-describedby={reference ? referenceId : undefined}
             rows={4}
             disabled={inputDisabled}
-            className="chat-input"
           />
           {!input && !compacting && (
             <div className="chat-input-placeholder" aria-hidden="true">
@@ -506,102 +524,65 @@ export const ChatInput = memo(function ChatInput({
             <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round"><path d="M21.44 11.05l-9.19 9.19a6 6 0 01-8.49-8.49l9.19-9.19a4 4 0 015.66 5.66l-9.2 9.19a2 2 0 01-2.83-2.83l8.49-8.48"/></svg>
           </button>
           {attachMenuOpen && (
-            <ComposerPopover anchor={attachTrigger} panel={attachMenuRef} id={attachMenuId} aria-label={uiText("ui.ChatInput.attachments")}
-              onDismiss={reason => { setAttachMenuOpen(false); if (reason === "escape") attachTrigger.current?.focus(); }} className="w-max min-w-28 p-1.5"
-              onKeyDown={event => {
-                if (event.key === "Tab") {
-                  attachTrigger.current?.focus();
-                  setAttachMenuOpen(false);
-                  return;
-                }
-                if (event.key !== "ArrowUp" && event.key !== "ArrowDown") return;
-                event.preventDefault();
-                const buttons = Array.from(event.currentTarget.querySelectorAll("button"));
-                buttons.find(button => button !== document.activeElement)?.focus();
-              }}>
-              <button
-                type="button"
-                className="composer-option flex w-full items-center gap-2.5 rounded-[var(--radius-md)] px-2.5 py-2 text-xs whitespace-nowrap text-text-primary hover:bg-surface-hover transition-colors"
-                onClick={() => { setAttachMenuOpen(false); attachTrigger.current?.focus(); imgInputRef.current?.click(); }}
-              >
-                <svg width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.4"><rect x="1.5" y="2.5" width="13" height="11" rx="2"/><circle cx="5" cy="6" r="1.2"/><path d="M1.5 11l3.5-3.5 2.5 2.5 3-4 4 5"/></svg>
-                <span>{uiText("ui.ChatInput.image")}</span>
-              </button>
-              <button
-                type="button"
-                className="composer-option flex w-full items-center gap-2.5 rounded-[var(--radius-md)] px-2.5 py-2 text-xs whitespace-nowrap text-text-primary hover:bg-surface-hover transition-colors"
-                onClick={() => { setAttachMenuOpen(false); attachTrigger.current?.focus(); docInputRef.current?.click(); }}
-              >
-                <svg width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.4"><path d="M3 2h7l4 4v9a1 1 0 01-1 1H3a1 1 0 01-1-1V3a1 1 0 011-1z"/><path d="M10 2v4h4M6 9h4M6 12h4"/></svg>
-                <span>{uiText("ui.ChatInput.document")}</span>
-              </button>
-            </ComposerPopover>
+            <ChatAttachmentMenu anchor={attachTrigger} id={attachMenuId}
+              imageLabel={uiText("ui.ChatInput.image")} fileLabel={uiText("ui.ChatInput.document")}
+              onClose={() => setAttachMenuOpen(false)}
+              onChoose={kind => (kind === "image" ? imgInputRef : docInputRef).current?.click()} />
           )}
         </div>
         {/* 用户待办：想法与计划清单（.easymint/todos.json）——与 Mint 执行追踪(session-todos)是两套 */}
         <TodoButton projectPath={projectPath} active={active} />
+        <div className="shrink-0 ps-1.5"><PermissionModePicker value={permissionMode} onChange={onPermissionModeChange} /></div>
         {/* 后台指示器胶囊:agent/shell 按出现顺序排列,谁先出现谁靠左;按会话过滤(委派是主会话发起的) */}
-        {/* ml-[7px]:补偿左侧 TodoButton 角标 badge 的向右溢出(5px+ring 2px)——胶囊与角标视觉间距对齐其他按钮的 8px */}
-        {/* gap-3:胶囊之间(agent/shell 并排)间距 12px,对称生效与排列顺序无关 */}
-        <div className="flex items-center gap-3 shrink-0 ml-[7px]">
+        {indicatorOrder.length > 0 && <div className="flex items-center gap-3 shrink-0">
           {indicatorOrder.map((k) => (k === "agent" ? <AgentBar key="agent" sessionId={sessionId} /> : <ShellBar key="shell" sessionId={sessionId} />))}
-        </div>
+        </div>}
         <span className="inp-gap" />
         <div className="composer-settings">
-          <PlanUsageButton />
-          <PermissionModePicker value={permissionMode} onChange={onPermissionModeChange} />
-          {/* 模型标签:神经网络节点图标(三点互联,带三点聚拢动效)——组件见 ModelGlyph;hover 悬浮名称(与缓存命中率一致向上) */}
-          <div className="composer-choice composer-model">
-            <Tooltip tip={uiText("settings.providers")} className="shrink-0">
-              <ModelGlyph label={uiText("settings.providers")} className="inp-lbl block" style={{ marginRight: -1, marginLeft: 2 }} />
-            </Tooltip>
-            <Select
-              value={chatModel}
-              onChange={onModelChange}
-              options={availableModels.length > 0 ? availableModels.map((m) => ({ value: m, label: modelLabels[m] ?? m })) : [{ value: "", label: uiText("ui.ChatInput.noModelsAvailable") }]}
-              align="center"
-              borderless
-            />
+          <div className="flex shrink-0 items-center gap-2">
+            <PromptOptimizationButton owner={sessionId} active={active && !inputDisabled} draft={input}
+              onOptimize={onOptimizePrompt} onOptimized={applyOptimizedPrompt} />
+            <PlanUsageButton />
           </div>
-          <div className="composer-choice">
-            {/* 思考等级标签:大脑图标(Lucide brain)——替换原「思考」文字;hover 悬浮名称(与缓存命中率一致向上) */}
-            <Tooltip tip={uiText("ui.ChatInput.thinkingLevel")} className="shrink-0">
-              <ThinkingIcon className="inp-lbl block" style={{ marginRight: -1, marginLeft: 2 }} role="img" aria-label={uiText("ui.ChatInput.thinkingLevel")}>
-                <title>{uiText("ui.ChatInput.thinkingLevel")}</title>
-              </ThinkingIcon>
+          <div className="composer-model-controls flex min-w-0 items-center gap-2">
+            <Tooltip tip={ctxTip(ctxPct, ctxWindow)} className="shrink-0">
+              <button type="button" className="ctx-ring cursor-pointer" aria-label={ctxTip(ctxPct, ctxWindow)} onClick={onStatsClick}>
+                <svg width="20" height="20" viewBox="0 0 20 20" aria-hidden="true">
+                  <circle className="ctx-ring-track" cx="10" cy="10" r="8"/>
+                  <circle className="ctx-ring-fill" cx="10" cy="10" r="8"
+                    strokeDasharray="50.27" strokeDashoffset={ctxPct === null ? 50.27 : 50.27 * (1 - ctxPct / 100)}/>
+                </svg>
+              </button>
             </Tooltip>
-            <Select
-              value={thinkingLevel}
-              onChange={onThinkingLevelChange}
-              options={thinkingLevelOptions(thinkingLevels)}
-              align="center"
-              borderless
-            />
+            <ChatModelPicker active={active} model={chatModel} models={availableModels} labels={modelLabels}
+              thinkingLevel={thinkingLevel} thinkingLevels={thinkingLevels} onSelect={onModelChange} />
           </div>
-          {/* 上下文使用率环:点击打开统计;百分比 hover 悬浮显示(圈内不常驻数字,悬浮向上与缓存命中率一致) */}
-          <Tooltip tip={ctxTip(ctxPct, ctxWindow)} className="shrink-0">
-            <div className="ctx-ring" onClick={onStatsClick} style={{ cursor: "pointer" }}>
-              <svg width="20" height="20" viewBox="0 0 20 20">
-                <circle className="ctx-ring-track" cx="10" cy="10" r="8"/>
-                <circle className="ctx-ring-fill" cx="10" cy="10" r="8"
-                  strokeDasharray="50.27" strokeDashoffset={ctxPct === null ? 50.27 : 50.27 * (1 - ctxPct / 100)}/>
-              </svg>
-            </div>
-          </Tooltip>
-          {inputDisabled ? (
-            <button className="send-btn" disabled><svg width="14" height="14" viewBox="0 0 16 16" fill="currentColor"><path d="M1 1l14 7-14 7 4-7-4-7z"/></svg></button>
-          ) : busy && !input.trim() && attaches.length === 0 ? (
-            // 忙碌且无输入 → 打断按钮；有输入 → 发送按钮（插话打断）
-            <button onClick={onStop} className="stop-btn"><svg className="w-4 h-4" viewBox="0 0 16 16" fill="currentColor"><rect x="3" y="3" width="10" height="10" rx="1"/></svg></button>
-          ) : (
-            <button
-              className="send-btn"
-              disabled={!input.trim() && attaches.length === 0}
-              onClick={() => { onSend(input); setInput(""); textareaRef.current?.focus(); }}
-            ><svg width="14" height="14" viewBox="0 0 16 16" fill="currentColor"><path d="M1 1l14 7-14 7 4-7-4-7z"/></svg></button>
-          )}
+          <div className="composer-send-controls flex shrink-0 items-center gap-2">
+            <VoiceInputButton active={active && !inputDisabled} owner={sessionId} onText={appendDictation} />
+            {inputDisabled ? (
+              <ChatSendButton disabled />
+            ) : busy && !input.trim() && attaches.length === 0 ? (
+              // 忙碌且无输入 → 打断按钮；有输入 → 发送按钮（插话打断）
+              <button onClick={onStop} className="stop-btn"><svg className="w-4 h-4" viewBox="0 0 16 16" fill="currentColor"><rect x="3" y="3" width="10" height="10" rx="1"/></svg></button>
+            ) : (
+              <Tooltip tip={<span className="queue-shortcut-tip">
+                {uiText("ui.ChatInput.queueShortcut")}
+                <span className="queue-shortcut-keys"><kbd>{queueModifier}</kbd><kbd>Enter</kbd></span>
+              </span>}>
+                <ChatSendButton
+                  disabled={!input.trim() && attaches.length === 0}
+                  onClick={() => {
+                    if (pendingQueueSend.current) return;
+                    void onSend(input);
+                    setInput("");
+                    textareaRef.current?.focus();
+                  }}
+                />
+              </Tooltip>
+            )}
+          </div>
         </div>
       </div>
-    </div>
-  );
+    </ChatInputCard>
+  </>;
 });

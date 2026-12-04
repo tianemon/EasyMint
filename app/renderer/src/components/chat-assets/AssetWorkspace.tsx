@@ -10,6 +10,16 @@ import { uiText as t, useUiLocale } from "../../lib/i18n";
 import "./chat-assets.css";
 import { AssetContext, useAssets, showAssetError, type Selection } from "./asset-context";
 
+function isProjectFilePath(root: string, file: string): boolean {
+  if (!root) return false;
+  const windows = /^[a-z]:[\\/]|^\\\\/i.test(root);
+  const normalize = (value: string) => windows ? value.replaceAll("\\", "/").toLowerCase() : value;
+  const prefix = normalize(root).replace(/\/+$/, "") + "/";
+  const target = normalize(file);
+  return target.startsWith(prefix) &&
+    target.slice(prefix.length).split("/").every((part) => part && part !== "." && part !== "..");
+}
+
 export function AssetWorkspace({
   root,
   session,
@@ -51,7 +61,9 @@ export function AssetWorkspace({
         const value = JSON.parse(localStorage.getItem(pendingKey) || "null");
         const ref = assetRef(value?.target?.assetId + "/" + value?.target?.version);
         const path = value?.target?.path;
-        const target = ref ?? (typeof path === "string" && localAssetPath(path) ? { path } : null);
+        const target = ref ?? (
+          typeof path === "string" && (localAssetPath(path) || isProjectFilePath(root, path)) ? { path } : null
+        );
         const at = value?.at;
         const validPlacement =
           !at ||
@@ -74,7 +86,7 @@ export function AssetWorkspace({
     selectionRevision.current++;
     setFocus(saved ? { scope, item: saved } : null);
     setPopup(null);
-  }, [scope, pendingKey, session]);
+  }, [scope, pendingKey, root, session]);
   const select: NonNullable<ReturnType<typeof useAssets>>["select"] = (item, options) => {
     if (options?.expectedRevision !== undefined && options.expectedRevision !== selectionRevision.current)
       return;

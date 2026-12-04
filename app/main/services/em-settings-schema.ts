@@ -60,6 +60,7 @@ export const EM_PATH = {
   capabilityVisionModel: "capabilities.vision.model",
   capabilityVisionApiKey: "capabilities.vision.apiKey",
   capabilityWebApiKey: "capabilities.web.apiKey",
+  capabilityVoiceApiKey: "capabilities.voice.apiKey",
   /** 额外环境变量池：键名即注入给 MCP server 的环境变量名 */
   env: "env",
   // ── appearance.font ──

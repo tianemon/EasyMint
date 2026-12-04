@@ -1,3 +1,4 @@
+import type { FileEntry } from "@earendil-works/pi-coding-agent";
 import { toolMessageForUi } from "../../shared/tool-presentation";
 /**
  * Session Service — 基于 Pi SessionManager 的会话管理
@@ -59,6 +60,8 @@ interface SessionMessage {
   message: unknown;
   parent_tool_use_id: string | null;
   created_at?: number;
+  /** Session entry write time; for assistant messages this is when the segment finished. */
+  persisted_at?: number;
   /** 本条被「移出上下文」（轻档，appendContextEdit）摘掉——它的条目仍在当前分支上、历史上照旧可见，
    *  只是不在模型视野里。前端据此在气泡上标「已退出上下文」并给「恢复进上下文」入口
    *  （不标的话重开会话后这条看起来与在上下文里无异，而模型其实看不到它）。 */
@@ -100,8 +103,8 @@ function writeArchived(data: Record<string, number>): void {
   writeJson(ARCHIVED_PATH, data);
 }
 
-function readTitles(): Record<string, string> {
-  return readJson(TITLES_PATH, {});
+export function readTitles(dataDir = DATA_DIR): Record<string, string> {
+  return readJson(path.join(dataDir, "session-titles.json"), {});
 }
 
 function writeTitles(data: Record<string, string>): void {
@@ -248,6 +251,7 @@ export function currentBranchEntries(mgr: { getEntries(): unknown[]; getLeafId()
   let cur = byId.get(tail.id);
   const onPath = new Set<string>();
   while (cur) {
+    if (onPath.has(cur.id)) throw new Error("会话分支记录存在循环。");
     onPath.add(cur.id);
     cur = cur.parentId ? byId.get(cur.parentId) : undefined;
   }
@@ -281,6 +285,7 @@ async function parseEntriesToMessages(mgr: { getEntries(): unknown[]; getLeafId(
       const outMsg = role === "assistant" && Array.isArray(msg.content)
         ? { ...msg, content: normalizeToolCallBlocks(msg.content) }
         : role === "toolResult" ? toolMessageForUi(msg) : msg;
+      const persistedAt = new Date(entry.timestamp).getTime();
 
       messages.push({
         type: role,
@@ -288,7 +293,8 @@ async function parseEntriesToMessages(mgr: { getEntries(): unknown[]; getLeafId(
         session_id: sessionId,
         message: outMsg,
         parent_tool_use_id: null,
-        created_at: (msg.created_at as number) ?? new Date(entry.timestamp).getTime(),
+        created_at: (msg.created_at as number) ?? persistedAt,
+        ...(Number.isFinite(persistedAt) ? { persisted_at: persistedAt } : {}),
         ...(dropped.has(entry.id) ? { out_of_context: true } : {}),
         ...(imageStripped.has(entry.id) ? { image_stripped: true } : {}),
       });
@@ -345,6 +351,14 @@ async function parseEntriesToMessages(mgr: { getEntries(): unknown[]; getLeafId(
     }
   }
   return messages;
+}
+
+/** Decode and migrate only the in-memory copy. Opening a legacy journal for
+ * writing here could migrate the user's file during a read-only Bot lookup. */
+export async function decodeHistorySnapshot(entries: FileEntry[], cwd: string, id: string, evidence: boolean) {
+  const SM = await getSessionManagerClass();
+  const manager = SM.inMemory(cwd, undefined, entries);
+  return { title: manager.getSessionName(), messages: await parseEntriesToMessages(manager, id, evidence) };
 }
 
 /** 读取子 Agent 会话消息(前端查看 Agent 过程用)。

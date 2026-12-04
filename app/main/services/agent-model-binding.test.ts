@@ -25,4 +25,20 @@ describe("selected model identity binding", () => {
     expect(mocks.writeCache).toHaveBeenCalledWith("session", { model: "new-model" });
     expect(mocks.broadcast).toHaveBeenCalledWith("agent:model-changed", { sessionId: "session", provider: "new-provider", model: "new-model" });
   });
+
+  it("persists and applies the selected level together with a different model", async () => {
+    const store = { getSettings: () => ({ apiProviders: { current: "new-provider", configs: { "new-provider": { id: "new-provider" } } } }) } as unknown as Store;
+    const service = new AgentService(store);
+    const session = {
+      setModel: vi.fn(async () => {}), thinkingLevel: "off", getAvailableThinkingLevels: () => ["off", "high"],
+      setThinkingLevel: vi.fn((level: string) => { session.thinkingLevel = level; }),
+    };
+    const chat = { chatId: "chat", sessionId: "session", provider: "old-provider", currentModel: "old-model", thinkingLevel: "off", session };
+    (service as unknown as { activeChats: Map<string, typeof chat> }).activeChats.set("chat", chat);
+    await service.setModel("session", "new-model", "high");
+    expect(session.setThinkingLevel).toHaveBeenCalledWith("high");
+    expect(chat.thinkingLevel).toBe("high");
+    expect(mocks.writeCache).toHaveBeenCalledWith("session", { model: "new-model", thinkingLevel: "high" });
+    expect(mocks.broadcast).toHaveBeenCalledWith("agent:thinking-level-changed", { sessionId: "session", level: "high", available: ["off", "high"] });
+  });
 });

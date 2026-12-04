@@ -42,6 +42,7 @@ export class ProtectedMcpTransport implements McpTransport {
   onError(listener: (error: Error) => void) { this.errors.add(listener); return () => { this.errors.delete(listener); }; }
   onClose(listener: () => void) { this.closes.add(listener); return () => { this.closes.delete(listener); }; }
   get stderr(): string { return (this.inner as { stderr?: string })?.stderr ?? ""; }
+  get sendsHeaders(): boolean { return this.inner?.sendsHeaders ?? false; }
   setProtocolVersion(version: string) { this.protocol = version; this.inner?.setProtocolVersion?.(version); }
   private emitClose() {
     if (this.closeEmitted) return;

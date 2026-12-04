@@ -101,25 +101,13 @@ it("does not seed design resources for a readonly active session", async () => {
   vi.restoreAllMocks();
 });
 
-it("preserves edited execution templates across startup and keeps the main profile out of task prompts", async () => {
-  const templates = await import("./agent-templates");
-  templates.seedDefaults();
-  templates.updateTemplate("default-builder", { prompt: "BUILDER_OVERRIDE" });
-  templates.seedDefaults();
-  expect(templates.getTemplate("default-builder")?.prompt).toBe("BUILDER_OVERRIDE");
-  expect(templates.listTemplates().some(template => template.id === "mint-designer")).toBe(false);
-  expect(() => templates.updateTemplate("default-evaluator", { name: "Another name" })).toThrow();
-  const templatePath = path.join(root, "system-prompts-v2.json");
-  const savedConfig = JSON.parse(fs.readFileSync(templatePath, "utf8"));
-  const storedTemplates = savedConfig.templates as Array<{ id: string; name: string; description: string }>;
-  storedTemplates.find(template => template.id === "default-builder")!.name = "Historical builder name";
-  storedTemplates.find(template => template.id === "default-builder")!.description = "Historical description";
-  fs.writeFileSync(templatePath, JSON.stringify(savedConfig));
-  templates.restoreTemplate("default-builder");
-  expect(templates.getTemplate("default-builder")?.prompt).not.toBe("BUILDER_OVERRIDE");
-  expect(templates.getTemplate("default-builder")?.name).toBe("Historical builder name");
-  expect(templates.getTemplate("default-builder")?.description).toBe("Historical description");
+it("keeps the main profile and archived execution overrides out of worker prompts", async () => {
   const manager = await import("./system-prompt-manager");
+  const { callableTemplates, prepareTemplate } = await import("./agent-templates");
+  const archived = [{id:"default-builder", prompt:"BUILDER_OVERRIDE"}];
+  fs.writeFileSync(path.join(root,"system-prompts-v2.json"), JSON.stringify({version:2,main:{},modes:[],templates:archived}));
+  for (const caller of ["em","mintbot"] as const)
+    expect(prepareTemplate(callableTemplates(caller),"builder").prompt).not.toContain("BUILDER_OVERRIDE");
   manager.saveMainChat({ ...DEFAULT_MAIN_CHAT, personality: "MAIN_ONLY_PERSONALITY" });
   const { AgentService } = await import("./agent-service");
   const { Store } = await import("./store");

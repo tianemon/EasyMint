@@ -207,7 +207,9 @@ Task progress is visible in the panel. Role-specific tasks use their assigned te
 
 ### Agent templates
 
-Mint, Mint-D, Builder, and Evaluator are built-in **read-only** templates. To customize a role, create a template with its name, responsibility description, and prompt. Subagents inherit the main session's provider, model, and thinking level; those settings are not configured per template.
+You can edit the development chat personality and rules in Settings → Agent → Conversations → Development chat. Development chats and MiBo can use the built-in Builder, Evaluator, and research roles as needed.
+
+Open MiBo from the bottom-right corner of a project window to look up records from local projects, assign tasks, and receive results in the same conversation. Change its appearance, model, thinking level, personality, and rules from MiBo settings.
 
 ### Project management
 

@@ -9,6 +9,9 @@
  * 用法：node scripts/build.cjs <main|preload>；main 同时生成 Windows 沙盒 worker。
  */
 const path = require("node:path");
+const fs = require("node:fs");
+const { execFile } = require("node:child_process");
+const { promisify } = require("node:util");
 const esbuild = require("esbuild");
 
 const ROOT = path.join(__dirname, "..");
@@ -27,6 +30,7 @@ const EXTERNALS = [
   "@earendil-works/pi-ai",
   "@earendil-works/pi-ai/compat",
   "@earendil-works/pi-mcp",
+  "@modelcontextprotocol/sdk",
   "@earendil-works/pi-codemode",
   "electron-updater",
   "@aws-sdk/*",
@@ -98,7 +102,20 @@ function windowsSandboxWorkerOptions(overrides = {}) {
   };
 }
 
-module.exports = { diagramWorkerOptions, EXTERNALS, mainOptions, preloadOptions, windowsSandboxWorkerOptions, reportBundle };
+async function buildMacVoiceHoldShortcut() {
+  if (process.platform !== "darwin") return;
+  const output = path.join(ROOT, "app/main/dist/voice-hold-shortcut.node");
+  const nodeHeaders = path.resolve(fs.realpathSync(process.execPath), "../../include/node");
+  await fs.promises.mkdir(path.dirname(output), { recursive: true });
+  await promisify(execFile)("clang++", [
+    "-arch", "arm64", "-arch", "x86_64", "-mmacosx-version-min=12.0",
+    "-std=c++17", "-fobjc-arc", "-bundle", "-undefined", "dynamic_lookup",
+    "-framework", "AppKit", "-I", nodeHeaders,
+    path.join(ROOT, "app/main/native/voice-hold-shortcut.mm"), "-o", output,
+  ]);
+}
+
+module.exports = { buildMacVoiceHoldShortcut, diagramWorkerOptions, EXTERNALS, mainOptions, preloadOptions, windowsSandboxWorkerOptions, reportBundle };
 
 /**
  * esbuild 会给 **≥ 1 MiB** 的产物加 ⚠️。出处：esbuild `internal/logger/logger.go`
@@ -183,6 +200,7 @@ if (require.main === module) {
   let options = null;
   if (target === "main") {
     Promise.all([
+      buildMacVoiceHoldShortcut(),
       esbuild.build(mainOptions({ logLevel: "info", metafile: true })),
       esbuild.build(windowsSandboxWorkerOptions({ logLevel: "info", metafile: true })),
       esbuild.build(diagramWorkerOptions({ logLevel: "info", metafile: true })),

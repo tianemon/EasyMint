@@ -2,7 +2,8 @@ import fs from "node:fs";
 import path from "node:path";
 import { createHash } from "node:crypto";
 import { hashText } from "./codec";
-import { memoryPath, validateMarkdown } from "./markdown";
+import { LEGACY_MEMORY_HISTORY_FILE, MEMORY_HISTORY_FILE, memoryPath, validateMarkdown } from "./markdown";
+import { MEMORY_DOCUMENT_FILES } from "../../../shared/memory";
 import { readDocument } from "./document-store";
 
 export interface MigrationFile {
@@ -18,7 +19,8 @@ export interface MigrationCleanup {
   projectRoot?: string;
 }
 
-const OUTPUT = /^memory\/(?:MEMORY\.md|历史\.md|projects\/[a-f0-9]{64}\/(?:MEMORY\.md|历史\.md))$/u;
+const OUTPUT = /^memory\/(?:projects\/[a-f0-9]{64}\/)?([^/]+)$/u;
+const OUTPUT_NAMES = new Set<string>([MEMORY_DOCUMENT_FILES.global, MEMORY_HISTORY_FILE, LEGACY_MEMORY_HISTORY_FILE]);
 const EXPERIENCE = /^(?:(?:archive|history)\/)?[^/\\:\0]+\.md$|^(?:archive\/)?index\.json$/u;
 const JSON_EXPERIENCE = /^experiences(?:-archive)?\.json$/u;
 const OLD_DB = /^memory\/memory\.sqlite(?:-wal|-shm)?$/u;
@@ -192,7 +194,8 @@ function removeEmptyAncestors(start: string, root: string, project: boolean): vo
 export function verifyMigrationOutputs(home: string, outputs: MigrationFile[], committed = false): void {
   if (!Array.isArray(outputs) || !outputs.every(validEntry)) throw new Error("记忆迁移目标记录无效");
   for (const output of outputs) {
-    if (!OUTPUT.test(output.path)) throw new Error("记忆迁移目标路径无效");
+    const name = OUTPUT.exec(output.path)?.[1];
+    if (!name || !OUTPUT_NAMES.has(name)) throw new Error("记忆迁移目标路径无效");
     const file = resolveFile(home, output.path);
     if (migrationFileHash(file) === output.hash) continue;
     // After a verified commit the user or the collector can legitimately edit the new Markdown.

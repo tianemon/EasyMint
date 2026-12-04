@@ -175,7 +175,7 @@ export class RemoteCommandRouter {
       type: "user_message",
       sessionId: result.sessionId,
       chatId: result.chatId,
-      text: text || attached.details.map((item) => item.name).join("、"),
+      text,
       timestamp: Date.now(),
       details: { source: "mobile", sourceDeviceId: deviceId, messageId: randomUUID(), attachments: attached.details },
       ...(inputImages.length ? { imageCount: inputImages.length } : {}),
@@ -199,7 +199,7 @@ export class RemoteCommandRouter {
     const userEvent = {
       type: "user_message",
       sessionId,
-      text: text || attached.details.map((item) => item.name).join("、"),
+      text,
       timestamp: Date.now(),
       details: { source: "mobile", sourceDeviceId: deviceId, messageId: randomUUID(), attachments: attached.details },
       ...(inputImages.length ? { imageCount: inputImages.length } : {}),

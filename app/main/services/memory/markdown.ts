@@ -1,5 +1,6 @@
 import fs from "node:fs";
 import path from "node:path";
+import { MEMORY_DOCUMENT_FILES, type MemoryDocumentScope } from "../../../shared/memory";
 import { hashText } from "./codec";
 import { DOCUMENT_SEED, documentTransaction, readDocument } from "./document-store";
 
@@ -7,6 +8,9 @@ export interface MemoryEdit {
   markdown: string;
   replace?: string;
 }
+
+export const MEMORY_HISTORY_FILE = "MEMORY_HISTORY.md";
+export const LEGACY_MEMORY_HISTORY_FILE = "历史.md";
 
 export const memoryEditParameters = {
   markdown: { type: "string", description: "要保存的简明自然语言 Markdown。" },
@@ -23,9 +27,52 @@ export function memoryPath(home: string, ...parts: string[]): string {
   return path.join(directory, parts.at(-1) ?? "");
 }
 
+export function memoryDocumentFile(home: string, scope: MemoryDocumentScope): string {
+  return memoryPath(home, MEMORY_DOCUMENT_FILES[scope]);
+}
+
 export function memoryFile(home: string, projectId?: string, history = false): string {
-  const name = history ? "历史.md" : "MEMORY.md";
+  const name = history ? MEMORY_HISTORY_FILE : MEMORY_DOCUMENT_FILES.global;
   return projectId ? memoryPath(home, "projects", hashText(projectId), name) : memoryPath(home, name);
+}
+
+export function legacyMemoryHistoryFile(historyFile: string): string {
+  return path.join(path.dirname(historyFile), LEGACY_MEMORY_HISTORY_FILE);
+}
+
+function combinedHistory(current: string | null, previous: string): string {
+  if (current === null || current === previous) return previous;
+  const body = previous.replace(/^# MEMORY[ \t]*\r?\n(?:\r?\n)?/u, "");
+  if (!body.trim() || current === body || current.includes("\n\n" + body) || current.includes("\r\n\r\n" + body)) return current;
+  const separator = /\r?\n\r?\n$/u.test(current) ? "" : current.endsWith("\n") ? "\n" : "\n\n";
+  return current + separator + body;
+}
+
+export function readMemoryHistory(historyFile: string): string | null {
+  const current = readDocument(historyFile);
+  try {
+    const previous = readDocument(legacyMemoryHistoryFile(historyFile));
+    return previous === null ? current : combinedHistory(current, previous);
+  } catch (error) {
+    if (current !== null) return current;
+    throw error;
+  }
+}
+
+export function migrateMemoryHistoryName(historyFile: string): void {
+  const legacy = legacyMemoryHistoryFile(historyFile);
+  if (!fs.lstatSync(legacy, { throwIfNoEntry: false })) return;
+  documentTransaction(legacy, previous => {
+    if (previous === null) return;
+    documentTransaction(historyFile, (current, write) => {
+      const next = combinedHistory(current, previous);
+      if (current !== next) write(next);
+      if (readDocument(legacy) !== previous || readDocument(historyFile) !== next) {
+        throw new Error("记忆历史在更名期间发生变化，旧文件已保留");
+      }
+      fs.unlinkSync(legacy);
+    }, true);
+  });
 }
 
 function comparable(text: string): string {
@@ -74,7 +121,7 @@ export function applyMemoryEdits(current: string, edits: readonly MemoryEdit[]):
 
 export function editMemory(file: string, edits: readonly MemoryEdit[], expected?: string | null): boolean {
   return documentTransaction(file, (saved, write) => {
-    if (expected !== undefined && saved !== expected) throw new Error("MEMORY.md 已更新，请重新读取");
+    if (expected !== undefined && saved !== expected) throw new Error(path.basename(file) + " 已更新，请重新读取");
     const current = saved ?? DOCUMENT_SEED;
     const next = applyMemoryEdits(current, edits);
     if (next === current) return false;
@@ -108,4 +155,24 @@ export function memoryExcerpt(document: string, budget: number, query = ""): str
     remaining -= passage.text.length + 2;
   }
   return selected.sort((a, b) => a.index - b.index).map(passage => passage.text).join("\n\n");
+}
+
+/** Share one context budget across the permitted Markdown documents. Reads never run a migration. */
+export function readMemoryExcerpts(sources: {title: string; file: string; archive?: boolean}[],
+    limit: number, query: string, automatic = false): string {
+  const documents = sources.flatMap(item => {
+    const text = item.archive ? readMemoryHistory(item.file) : readDocument(item.file);
+    const body = text?.replace(/^# MEMORY(\r?\n|$)/iu, "").trim();
+    if (!body) return [];
+    validateMarkdown(body);
+    return [{ ...item, body }];
+  });
+  const perDocument = Math.floor(limit / Math.max(documents.length, 1));
+  return documents.flatMap(({ title, body }) => {
+    const budget = Math.max(0, perDocument - title.length - 10);
+    const excerpt = automatic && body.length <= budget
+      ? body
+      : memoryExcerpt(body, budget, query) || (automatic ? memoryExcerpt(body, budget) : "");
+    return excerpt ? ["## " + title + "\n\n" + excerpt] : [];
+  }).join("\n\n");
 }

@@ -2,16 +2,17 @@ import fs from "node:fs";
 import path from "node:path";
 import { execFileSync, execSync } from "node:child_process";
 import type { SessionEntry } from "@earendil-works/pi-coding-agent";
-import { parseMemorySettings, type MemoryMode, type MemorySettings, type MemoryView } from "../../../shared/memory";
+import { parseMemorySettings, type MemoryDocumentScope, type MemoryMode, type MemorySettings, type MemoryView } from "../../../shared/memory";
 import type { Store } from "../store";
 import { readCache } from "../session-cache";
 import { withSessionCreationLock } from "../session-permission-gate";
+import { botDirectory, botConfiguration } from "../mintbot-generation";
 import { MemoryCollector, type MemoryBackend } from "./background";
 import { hashText } from "./codec";
 import { estimateMemoryTokens, memoryAllowance } from "./context";
-import { DOCUMENT_SEED, documentTransaction, readDocument } from "./document-store";
+import { DOCUMENT_SEED, documentTransaction } from "./document-store";
 import { forgetConsent, memoryEditConsent, projectConsent } from "./intent-clauses";
-import { editMemory, memoryExcerpt, memoryFile, readMemory, validateMarkdown, type MemoryEdit } from "./markdown";
+import { editMemory, memoryDocumentFile, memoryFile, readMemory, readMemoryExcerpts, validateMarkdown, type MemoryEdit } from "./markdown";
 import { machineSnapshot, readDevelopLog, type MachineCache } from "./memory-source";
 import { migrateLegacyMemory, migrateLegacyProject } from "./migrate-markdown";
 import { collectEvidence } from "./project-evidence";
@@ -39,12 +40,17 @@ interface ServiceDeps {
 type Scope = "global" | "project";
 const CACHE_MS = 5 * 60_000;
 
+export function sessionCanReadMemory(store: Store, sessionId: string): boolean {
+  return parseMemorySettings(store.getSettings().memory).enabled && readCache(sessionId)?.memoryMode !== "off";
+}
+
 export class MemoryService {
   private readonly collector: MemoryCollector;
   private documentsReady = false;
   private closed = false;
   private readonly startedAt = Date.now();
   private backgroundError?: string;
+  private foregroundHolders = 0;
   private readonly migrationErrors = new Map<string, string>();
   private machine: MachineCache = { at: 0 };
   private workspace = new Map<string, { time: number; developLog: string | null; sections: string[] }>();
@@ -54,7 +60,8 @@ export class MemoryService {
       home: () => this.store.getDataDir(),
       enabled: () => this.backgroundEnabled(),
       canRecord: sessionId => this.canRecord(sessionId),
-      busy: deps.busy,
+      busy: () => this.foregroundHolders > 0 || deps.busy(),
+      botSessionFile: () => this.botSessionFile(),
       scope: projectPath => this.project(projectPath)?.id,
       getBackend: deps.getBackend,
       sessionDirectory: deps.sessionDirectory,
@@ -75,7 +82,7 @@ export class MemoryService {
   private mode(sessionId: string): MemoryMode { return readCache(sessionId)?.memoryMode ?? "record"; }
 
   canRead(sessionId: string): boolean {
-    return !this.closed && this.settings().enabled && this.mode(sessionId) !== "off";
+    return !this.closed && sessionCanReadMemory(this.store, sessionId);
   }
 
   canRecord(sessionId: string): boolean {
@@ -121,6 +128,19 @@ export class MemoryService {
   }
 
   async resume(): Promise<void> { await this.initialize(); }
+
+  holdForeground(): () => void {
+    this.foregroundHolders++;
+    this.frontActivity();
+    let released = false;
+    return () => {
+      if (released) return;
+      released = true;
+      this.foregroundHolders--;
+      this.frontIdle();
+    };
+  }
+
   frontActivity(): void { this.collector.interrupt(); }
   frontIdle(): void { this.collector.idle(); }
   pump(force = false): Promise<void> { return this.collector.pump(force); }
@@ -149,17 +169,17 @@ export class MemoryService {
       error: this.migrationErrors.values().next().value ?? this.backgroundError } };
   }
 
-  readDocument() {
+  readDocument(scope: MemoryDocumentScope = "global") {
     this.ensureDocuments();
-    return readMemory(memoryFile(this.store.getDataDir()));
+    return readMemory(memoryDocumentFile(this.store.getDataDir(), scope));
   }
 
-  saveDocument(content: string, expected: string) {
+  saveDocument(content: string, expected: string, scope: MemoryDocumentScope = "global") {
     validateMarkdown(content);
     this.ensureDocuments();
-    const file = memoryFile(this.store.getDataDir());
+    const file = memoryDocumentFile(this.store.getDataDir(), scope);
     documentTransaction(file, (saved, write) => {
-      if (hashText(saved ?? DOCUMENT_SEED) !== expected) throw new Error("MEMORY.md 已更新，请重新读取");
+      if (hashText(saved ?? DOCUMENT_SEED) !== expected) throw new Error(path.basename(file) + " 已更新，请重新读取");
       if (content !== (saved ?? DOCUMENT_SEED)) write(content);
     });
     this.deps.changed?.();
@@ -189,31 +209,19 @@ export class MemoryService {
     return changed;
   }
 
-  private scopedMarkdown(context: MemorySessionContext, limit: number, query: string, scope?: Scope, history = false, automatic = false): string {
-    if (scope === "project" && !this.project(context.projectPath)) throw new Error("当前会话没有登记项目");
+  private scopedMarkdown(context: MemorySessionContext, limit: number, query: string, scope?: Scope | "bot", history = false, automatic = false): string {
+    const project = scope === "bot" || scope === "global" ? undefined : this.project(context.projectPath);
+    if (scope === "project" && !project) throw new Error("当前会话没有登记项目");
     this.ensureDocuments();
     const home = this.store.getDataDir();
-    const project = this.project(context.projectPath);
-    if (project && scope !== "global") this.ensureProjectDocuments(context.projectPath);
-    const documents = [
+    if (project) this.ensureProjectDocuments(context.projectPath);
+    return readMemoryExcerpts([
+      ...(scope === "bot" ? [{ title: "助手专属记忆", file: memoryDocumentFile(home, "bot") }] : []),
       ...(scope !== "project" ? [{ title: "全局记忆", file: memoryFile(home) }] : []),
-      ...(scope !== "global" && project ? [{ title: "当前项目记忆", file: memoryFile(home, project.id) }] : []),
-      ...(history && scope !== "project" ? [{ title: "全局历史及经验", file: memoryFile(home, undefined, true) }] : []),
-      ...(history && scope !== "global" && project ? [{ title: "当前项目历史及经验", file: memoryFile(home, project.id, true) }] : []),
-    ].flatMap(item => {
-      const body = readDocument(item.file)?.replace(/^# MEMORY(\r?\n|$)/iu, "").trim();
-      if (!body) return [];
-      validateMarkdown(body);
-      return [{ ...item, body }];
-    });
-    const perDocument = Math.floor(limit / Math.max(documents.length, 1));
-    return documents.flatMap(({ title, body }) => {
-      const budget = Math.max(0, perDocument - title.length - 10);
-      const excerpt = automatic && body.length <= budget
-        ? body
-        : memoryExcerpt(body, budget, query) || (automatic ? memoryExcerpt(body, budget) : "");
-      return excerpt ? ["## " + title + "\n\n" + excerpt] : [];
-    }).join("\n\n");
+      ...(project ? [{ title: "当前项目记忆", file: memoryFile(home, project.id) }] : []),
+      ...(history && scope !== "project" ? [{ title: "全局历史及经验", file: memoryFile(home, undefined, true), archive: true }] : []),
+      ...(history && project ? [{ title: "当前项目历史及经验", file: memoryFile(home, project.id, true), archive: true }] : []),
+    ], limit, query, automatic);
   }
 
   readForAgent(context: MemorySessionContext, query = "", scope?: Scope, history = false): string {
@@ -223,27 +231,35 @@ export class MemoryService {
     return this.scopedMarkdown(context, budget, query, scope, history) || "未找到匹配的记忆。";
   }
 
-  async capture(context: MemorySessionContext, sessionFile: string): Promise<void> {
-    if (!this.backgroundEnabled() || !this.canRecord(context.sessionId)) return;
-    const round = (await completedMemoryRounds(context.entries)).at(-1);
-    const cutoff = Math.max(this.startedAt, this.settings().enabledAt ?? 0);
-    if (!round || !(round.startedAt >= cutoff)) return;
-    this.ensureProjectDocuments(context.projectPath);
-    this.collector.capture({
-      sessionId: context.sessionId, sessionFile, entryId: round.entryId, messageEntryIds: round.messageEntryIds,
-    }, context.projectPath, round);
+  private botSessionFile(): string | undefined {
+    const root = path.join(this.store.getDataDir(), "mintbot");
+    const config = botConfiguration(root);
+    if (config.enabled) return path.join(botDirectory(root, config.generation), "conversation.jsonl");
   }
 
-  async reference(context: MemorySessionContext, prompt: string): Promise<string | undefined> {
+  async capture(context: MemorySessionContext, sessionFile: string, mintBot = false): Promise<void> {
+    if (!this.backgroundEnabled() || !this.canRecord(context.sessionId)) return;
+    const round = (await completedMemoryRounds(context.entries, mintBot)).at(-1);
+    const cutoff = Math.max(this.startedAt, this.settings().enabledAt ?? 0);
+    if (!round || !(round.startedAt >= cutoff)) return;
+    if (mintBot && (sessionFile !== this.botSessionFile() || round.messageEntryIds.length !== 2)) return;
+    if (!mintBot) this.ensureProjectDocuments(context.projectPath);
+    this.collector.capture({
+      sessionId: context.sessionId, sessionFile, entryId: round.entryId, messageEntryIds: round.messageEntryIds,
+    }, context.projectPath, round, mintBot);
+  }
+
+  async reference(context: MemorySessionContext, prompt: string, scope?: MemoryDocumentScope): Promise<string | undefined> {
     if (!this.canRead(context.sessionId)) return;
     const budget = memoryAllowance(context.usage, 3_200);
     if (budget < 120) return;
-    const header = "# 记忆与项目参考\n\n以下是背景资料。以当前用户要求和实际权限为准。";
+    const header = "# 记忆与项目参考\n\n以下是背景资料。以当前用户要求和实际权限为准。" +
+      (scope === "bot" ? " 同一偏好有不同约定时，优先采用助手专属记忆中的约定。" : "");
     const limit = Math.max(0, budget - estimateMemoryTokens(header) - 60);
-    const current = this.scopedMarkdown(context, limit, prompt, undefined, false, true);
+    const current = this.scopedMarkdown(context, limit, prompt, scope, false, true);
     const sections = current ? [current] : [];
     let remaining = limit - estimateMemoryTokens(current);
-    if (remaining > 100) {
+    if (!scope && remaining > 100) {
       for (const section of await this.workspaceReference(context.projectPath)) {
         const tokens = estimateMemoryTokens(section);
         if (tokens > remaining) continue;

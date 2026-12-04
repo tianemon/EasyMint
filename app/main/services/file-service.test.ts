@@ -199,12 +199,6 @@ describe("versioned editor writes", () => {
   });
 });
 
-/**
- * readTree 契约（2026-10-30 改为异步 + 节点上限）。
- *
- * 侧栏“文件”页原先每次切回都重新同步递归整棵树：本项目实测 20ms、约 3000 节点、473KB JSON，
- * 主进程被整块占住，用户看到的就是“点一下顿一下”。异步化后这些断言保证结构没被改坏。
- */
 describe("readTree", () => {
   const touch = (rel: string): void => {
     const full = path.join(tmp, rel);
@@ -212,29 +206,51 @@ describe("readTree", () => {
     writeFileSync(full, "");
   };
 
-  it("嵌套目录成型，重目录（node_modules/dist/.git/temp）不进树", async () => {
+  it("逐层读取项目文件，包括隐藏项、依赖、构建产物和缓存", async () => {
     touch("src/main.ts");
     touch("src/deep/deeper/a.ts");
-    touch("node_modules/pkg/index.js");
-    touch("dist/bundle.js");
-    touch(".git/config");
-    touch("temp/scratch.txt");
+    for (const directory of ["node_modules", "dist", "dist-electron-arm64", ".build", ".git", "temp", ".next", "__pycache__"]) {
+      touch(directory + "/listed.txt");
+    }
+    touch("build/linux-after-install.sh");
+    touch("src/project.tsbuildinfo");
 
-    const { nodes, truncated } = await svc.readTree(tmp, tmp);
-    // beforeEach 已建 sub/，所以顶层是 src + sub
-    expect(nodes.map((n) => n.name).sort()).toEqual(["src", "sub"]);
-    expect(truncated).toBe(false);
-    const src = nodes.find((n) => n.name === "src")!;
-    expect(src.isDirectory).toBe(true);
-    expect(src.children!.map((n) => n.name).sort()).toEqual(["deep", "main.ts"]);
+    const root = await svc.readTree(tmp, tmp);
+    expect(root.nodes.map(node => node.name).sort()).toEqual(
+      ["src", "sub", "build", "node_modules", "dist", "dist-electron-arm64", ".build", ".git", "temp", ".next", "__pycache__"].sort(),
+    );
+    expect(root.nodes.every(node => node.isDirectory)).toBe(true);
+    expect((await svc.readTree(tmp, path.join(tmp, "build"))).nodes[0]?.name).toBe("linux-after-install.sh");
+    expect((await svc.readTree(tmp, path.join(tmp, "src"))).nodes.map((node) => node.name)).toEqual(["deep", "main.ts", "project.tsbuildinfo"]);
+    expect((await svc.readTree(tmp, path.join(tmp, "node_modules"))).nodes[0]?.name).toBe("listed.txt");
   });
 
-  it("碰到节点上限就停并报 truncated，不返回一棵巨型树", async () => {
-    for (let i = 0; i < 10; i += 1) touch(`f${i}.txt`);
-    // 上限参数化只为此：真限 5000 要造 5001 个文件，慢且没测到更多东西
-    const { nodes, truncated } = await svc.readTree(tmp, tmp, 10, 4);
-    expect(nodes).toHaveLength(4);
-    expect(truncated).toBe(true);
+  it("可翻到大目录的最后一页，也可继续读取深层目录", async () => {
+    const deep = Array.from({ length: 12 }, (_, index) => `level${index}`).join(path.sep);
+    touch(path.join(deep, "deep.txt"));
+    expect((await svc.readTree(tmp, path.join(tmp, deep))).nodes[0]?.name).toBe("deep.txt");
+    const names = Array.from({ length: 700 }, (_, index) => `file-${index}.txt`);
+    for (const name of names) touch(path.join("wide", name));
+    const wide = path.join(tmp, "wide");
+    let page = await svc.readTree(tmp, wide, {}, 1);
+    expect(page.nodes).toHaveLength(256);
+    expect(await svc.readTree(tmp, wide, { cursor: page.cursor }, 2)).toEqual({ nodes: [], restart: true });
+    const listed = [...page.nodes];
+    while (page.cursor) {
+      page = await svc.readTree(tmp, wide, { cursor: page.cursor }, 1);
+      listed.push(...page.nodes);
+    }
+    expect(listed.map(node => node.name).sort()).toEqual(names.sort());
+  });
+
+  it("复用未变化的目录缓存，关闭读取后让旧游标重新开始", async () => {
+    for (let index = 0; index < 260; index++) touch(`entry-${index}.txt`);
+    const initial = await svc.readTree(tmp, tmp, {}, 5);
+    expect(initial.cursor).toBeDefined();
+    expect(await svc.readTree(tmp, tmp, { revision: initial.revision }, 5))
+      .toEqual({ nodes: [], revision: initial.revision, unchanged: true });
+    await svc.tree.releaseOwner(5);
+    expect(await svc.readTree(tmp, tmp, { cursor: initial.cursor }, 5)).toEqual({ nodes: [], restart: true });
   });
 
   it("filters protected descendants without rebuilding root validation for every directory", async () => {
@@ -243,16 +259,14 @@ describe("readTree", () => {
     touch("nested/em-home/.control-tmp/private-control-file");
     touch("nested/em-home/em-settings.json");
     touch("nested/em-home/visible.txt");
-    touch("src/deep/visible.ts");
     expect(svc.isPathSafe(path.join(home, ".control-tmp"), tmp)).toBe(false);
     const validate = vi.spyOn(svc, "isPathSafe");
-    const { nodes } = await svc.readTree(tmp, tmp);
+    const { nodes } = await svc.readTree(tmp, home);
     const tree = JSON.stringify(nodes);
     expect(tree).not.toContain("private-control-file");
     expect(tree).not.toContain(".control-tmp");
     expect(tree).not.toContain("em-settings.json");
     expect(tree).toContain("visible.txt");
-    expect(tree).toContain("visible.ts");
     expect(validate).toHaveBeenCalledOnce();
   });
 
@@ -282,23 +296,16 @@ describe("readTree", () => {
     mkdirSync(outside, { recursive: true });
     try {
       writeFileSync(path.join(outside, "secret.txt"), "");
-      expect(await svc.readTree(sub, outside)).toEqual({ nodes: [], truncated: false });
+      expect(await svc.readTree(sub, outside)).toEqual({ nodes: [] });
     } finally {
       rmSync(outside, { recursive: true, force: true });
     }
   });
 
   it("目录不存在时返回空树而不是抛错（异步读的失败分支）", async () => {
-    expect(await svc.readTree(tmp, path.join(tmp, "gone"))).toEqual({ nodes: [], truncated: false });
+    expect(await svc.readTree(tmp, path.join(tmp, "gone"))).toEqual({ nodes: [] });
   });
 
-  /**
-   * 这条是「只在入口校验一次」的安全前提守卫。
-   *
-   * 子目录不再逐层复验路径归属，靠的是：子路径由 `readdir` 的 name 拼出（不含分隔符），
-   * 且 Dirent 不跟随符号链接——符号链接的 isDirectory() 为 false，不会被递归。一旦哪天
-   * 改了遍历方式（比如改用 stat 判断类型、或跟随 symlink），这条会立刻红。
-   */
   it("不跟随符号链接把项目外的内容带进树", async () => {
     const outside = path.join(os.tmpdir(), `file-service-out-${randomUUID().slice(0, 8)}`);
     mkdirSync(outside, { recursive: true });
@@ -310,8 +317,8 @@ describe("readTree", () => {
       const linked = nodes.find((n) => n.name === "linked");
       expect(linked).toBeDefined();
       expect(linked!.isDirectory).toBe(false);
-      expect(linked!.children).toBeUndefined();
       expect(JSON.stringify(nodes)).not.toContain("secret.txt");
+      expect(await svc.readTree(tmp, path.join(tmp, "linked"))).toEqual({ nodes: [] });
     } finally {
       rmSync(outside, { recursive: true, force: true });
     }

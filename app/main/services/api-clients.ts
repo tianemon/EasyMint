@@ -1,3 +1,4 @@
+import { isLocalNetworkHost } from "./system-proxy";
 /**
  * 外部 API 客户端 — Web Fetch / Web Search（Tavily）
  *
@@ -44,15 +45,23 @@ export function isToolEnabled(_name: "webFetch" | "webSearch"): boolean {
 
 // ── Web Fetch ───────────────────────────────────────
 
-export async function webFetch(args: { url: string; prompt?: string }): Promise<string> {
+export async function webFetch(args: { url: string; prompt?: string }, signal?: AbortSignal, publicSourcesOnly = false): Promise<string> {
+  if (publicSourcesOnly) {
+    const url = new URL(args.url);
+    const host = url.hostname.replace(/^\[|\]$/g, "").replace(/\.$/, "");
+    if (!["http:", "https:"].includes(url.protocol) || !!url.username || !!url.password || isLocalNetworkHost(host) ||
+        /^(?:127|0)\./.test(host) || host.endsWith(".localhost") || host === "::" || host === "::1" || host.startsWith("::ffff:")) throw new Error("资料调查仅抓取公开网页。");
+  }
   const keys = readApiKeys();
-  const tavilyKey = keys.TAVILY_API_KEY;
+  const tavilyKey = keys.TAVILY_API_KEY?.trim();
+  if (publicSourcesOnly && !tavilyKey) throw new Error("网页抓取服务未配置。");
 
   if (tavilyKey) {
     try {
       const resp = await fetch("https://api.tavily.com/extract", {
-        method: "POST",
+        method: "POST", ...(publicSourcesOnly && { redirect: "error" }),
         headers: { "Content-Type": "application/json" },
+        ...(signal && { signal: AbortSignal.any([signal, AbortSignal.timeout(15000)]) }),
         body: JSON.stringify({ api_key: tavilyKey, urls: [args.url], extract_depth: "basic", format: "markdown" }),
       });
       if (resp.ok) {
@@ -60,14 +69,15 @@ export async function webFetch(args: { url: string; prompt?: string }): Promise<
         const content = data.results?.[0]?.raw_content;
         if (content) return `[Web Fetch: ${args.url}]\n${content.slice(0, 50000)}`;
       }
-    } catch { /* fall through */ }
+    } catch { signal?.throwIfAborted(); }
   }
 
+  if (publicSourcesOnly) throw new Error("已配置的网页服务未取得公开来源。");
   try {
     if (!/^https?:\/\//i.test(args.url)) return "只支持 http/https URL";
     const resp = await fetch(args.url, {
       headers: { "User-Agent": "EasyMint/1.0" },
-      signal: AbortSignal.timeout(15000),
+      signal: signal ? AbortSignal.any([signal, AbortSignal.timeout(15000)]) : AbortSignal.timeout(15000),
     });
     if (!resp.ok) return `抓取失败 (${resp.status})`;
     const ct = resp.headers.get("content-type") || "";
@@ -84,9 +94,10 @@ export async function webFetch(args: { url: string; prompt?: string }): Promise<
 
 // ── Web Search ──────────────────────────────────────
 
-export async function webSearch(args: { query: string; max_results?: number }): Promise<string> {
+export async function webSearch(args: { query: string; max_results?: number }, signal?: AbortSignal, publicSourcesOnly = false): Promise<string> {
   const keys = readApiKeys();
-  const tavilyKey = keys.TAVILY_API_KEY;
+  const tavilyKey = keys.TAVILY_API_KEY?.trim();
+  if (!tavilyKey && publicSourcesOnly) throw new Error("网页搜索服务未配置。");
   if (!tavilyKey) return "TAVILY_API_KEY 未配置，请在设置→模型能力增强→联网能力中填写 API Key。";
   if (!args.query) return "搜索查询不能为空。";
   // 上限 20 取自 Tavily 官方 Search 文档的 max_results 取值范围（0–20，默认值文档标 10、
@@ -95,7 +106,7 @@ export async function webSearch(args: { query: string; max_results?: number }): 
   const maxResults = Math.min(Math.max(Math.floor(Number(args.max_results) || 5), 1), 20);
   try {
     const resp = await fetch("https://api.tavily.com/search", {
-      method: "POST",
+      method: "POST", ...(publicSourcesOnly && { redirect: "error" }),
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({
         api_key: tavilyKey,
@@ -106,14 +117,14 @@ export async function webSearch(args: { query: string; max_results?: number }): 
         topic: "general",
       }),
       // 超时对齐 webFetch 的直连分支：Tavily 无响应时不能让工具调用挂住整个回合
-      signal: AbortSignal.timeout(15000),
+      signal: signal ? AbortSignal.any([signal, AbortSignal.timeout(15000)]) : AbortSignal.timeout(15000),
     });
     if (!resp.ok) return `搜索失败 (${resp.status})`;
-    const data = await resp.json() as { results?: Array<{ title?: string; url?: string; snippet?: string }> };
+    const data = await resp.json() as { results?: Array<{ title?: string; url?: string; content?: string; snippet?: string }> };
     const results = data.results || [];
     if (results.length === 0) return `[Web Search: ${args.query}]\n没有匹配结果。换个关键词试试。`;
     const lines = results.map((r, i) =>
-      `${i + 1}. ${r.title || "(无标题)"} — ${r.url}\n   ${r.snippet || ""}`.trim()
+      `${i + 1}. ${r.title || "(无标题)"} — ${r.url}\n   ${r.content || r.snippet || ""}`.trim()
     );
     return `[Web Search: ${args.query}]（${results.length} 条）\n${lines.join("\n\n")}`;
   } catch (e) { return `搜索请求失败：${(e as Error).message}。请稍后重试。`; }

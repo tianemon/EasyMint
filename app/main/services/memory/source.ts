@@ -1,5 +1,6 @@
 import type { SessionEntry } from "@earendil-works/pi-coding-agent";
 import { getSessionDataHelpers } from "../pi-sdk";
+import { eventOwner } from "../mintbot-event-journal";
 import { hashText } from "./codec";
 import { selectionConsent } from "./intent-clauses";
 
@@ -62,21 +63,37 @@ export interface MemoryRound {
   entryId: string;
   messageEntryIds: string[];
   startedAt: number;
+  sourceTurn?: { ref: string; at: number };
   user: string;
   assistant: string;
   hash: string;
 }
 
 /** Only successful turns beginning with real user input can be collected. */
-export async function completedMemoryRounds(entries: SessionEntry[]): Promise<MemoryRound[]> {
+export async function completedMemoryRounds(entries: SessionEntry[], mintBot = false): Promise<MemoryRound[]> {
   const rounds: MemoryRound[] = [];
   let user: Array<{ id: string; text: string; time: number }> = [];
+  let sourceTurn: MemoryRound["sourceTurn"];
+  let review: string | undefined;
   for (const { sourceEntry, messages } of await messagesOnBranch(entries)) {
+    if (mintBot) {
+      const next = eventOwner(sourceEntry, review);
+      const boundary = sourceEntry.type === "custom" &&
+        (sourceEntry.customType === "mintbot-input" || sourceEntry.customType === "mintbot-input-end");
+      if (boundary || next !== review) {
+        user = [];
+        sourceTurn = undefined;
+      }
+      review = next;
+      if (review) continue;
+    }
     if (sourceEntry.type !== "message") continue;
     for (const message of messages) {
       const input = asUserInput(message);
       if (input) {
-        user.push({ id: sourceEntry.id, text: input.text, time: Date.parse(sourceEntry.timestamp) });
+        const time = Date.parse(sourceEntry.timestamp);
+        user.push({ id: sourceEntry.id, text: input.text, time });
+        if (message.role === "user") sourceTurn = { ref: sourceEntry.id, at: time };
         continue;
       }
       if (message.role !== "assistant" || message.stopReason === "toolUse") continue;
@@ -87,12 +104,14 @@ export async function completedMemoryRounds(entries: SessionEntry[]): Promise<Me
           entryId: sourceEntry.id,
           messageEntryIds: [...new Set([...user.map(item => item.id), sourceEntry.id])],
           startedAt: user[0]!.time,
+          sourceTurn,
           user: request,
           assistant,
           hash: hashText(JSON.stringify([request, assistant])),
         });
       }
       user = [];
+      sourceTurn = undefined;
     }
   }
   return rounds;

@@ -235,7 +235,7 @@ export function QuestionHistory({ sessionId, messages, onJump }: QuestionHistory
                         className="em-chat-drawer-item"
                       >
                         <div className="text-[length:var(--text-2xs)] text-text-secondary mb-0.5 tabular-nums">
-                          {formatTime(q.timestamp)}
+                          {!q.timestampUnavailable && formatTime(q.timestamp)}
                         </div>
                         <div className="text-xs text-text-primary leading-snug line-clamp-2 break-words">
                           {q.text}

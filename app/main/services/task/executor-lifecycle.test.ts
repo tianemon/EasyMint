@@ -5,7 +5,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import * as agentTemplates from "../agent-templates";
+
 
 import { saveProjectDesign } from "../project-design";
 import { runSubagents } from "./executor";
@@ -15,10 +15,9 @@ import type { Store } from "../store";
 const mocks = vi.hoisted(() => ({ create: vi.fn(), dispose: vi.fn(async () => {}) }));
 vi.mock("../pi-session", () => ({ createPiSession: mocks.create, disposePiSession: mocks.dispose, getPiSessionDir: () => "/fixture/sessions" }));
 vi.mock("../pi-init", () => ({ getActiveModel: async () => ({ id: "fixture", provider: "fixture", reasoning: false }), getModelRuntime: async () => ({ getModel: () => null }) }));
-vi.mock("../tool-registry", () => ({ getReadOnlyTools: async () => [], getBaseTools: async () => [] }));
 vi.mock("../enhanced-edit", () => ({ createEnhancedEditTool: async () => ({ name: "edit" }) }));
 vi.mock("../ipc-broadcast", () => ({ broadcast: vi.fn() }));
-afterEach(() => { resetRegistry(); vi.clearAllMocks(); vi.restoreAllMocks(); });
+afterEach(() => { vi.unstubAllEnvs(); resetRegistry(); vi.clearAllMocks(); vi.restoreAllMocks(); });
 
 describe("subagent lifecycle integration", () => {
   it("keeps task inputs separate from role prompts in regular and structured children", async () => {
@@ -26,8 +25,9 @@ describe("subagent lifecycle integration", () => {
     try {
       saveProjectDesign(root, { styleId: "glass" }, "technical", path.resolve("resources"));
       const task = "UNIQUE_CHILD_TASK_CONTEXT_20261029";
-      vi.spyOn(agentTemplates, "getTemplate").mockReturnValue({ id:"role", name:"Role", description:"fixture", agentType:"builder", prompt:"ROLE_INSTRUCTIONS" });
-      for (const agent of [undefined, "role"]) for (const outputSchema of [undefined, {}]) {
+      vi.stubEnv("EASYMINT_HOME", root);
+      fs.writeFileSync(path.join(root,"system-prompts-v2.json"),JSON.stringify({version:2,main:{},modes:[],templates:[{id:"role",name:"Role",description:"fixture",agentType:"builder",prompt:"ROLE_INSTRUCTIONS"}]}));
+      for (const agent of [undefined, "builder"]) for (const outputSchema of [undefined, {}]) {
         const session = { sessionId: "child", model: { id: "fixture" }, subscribe: () => () => {}, abort: vi.fn(async () => {}), prompt: vi.fn(async (_task: string, _options?: unknown) => {}) };
         mocks.create.mockResolvedValueOnce(session);
         const record = createDelegation("parent", [{ task, agent, outputSchema, readOnly: true }]);
@@ -36,7 +36,8 @@ describe("subagent lifecycle integration", () => {
 
         expect(mocks.create.mock.lastCall?.[0].systemPrompt).not.toContain(task);
         expect(mocks.create.mock.lastCall?.[0].deliveryMode).toBe("task");
-        if (agent) expect(mocks.create.mock.lastCall?.[0].systemPrompt).toContain("ROLE_INSTRUCTIONS");
+        if (agent) expect(mocks.create.mock.lastCall?.[0].systemPrompt).toContain("Builder");
+        expect(mocks.create.mock.lastCall?.[0].systemPrompt).not.toContain("ROLE_INSTRUCTIONS");
         expect(session.prompt).toHaveBeenCalledTimes(1);
         expect(session.prompt.mock.calls[0]?.[0]).toBe(task);
       }
@@ -47,7 +48,7 @@ describe("subagent lifecycle integration", () => {
     const root = fs.mkdtempSync(path.join(os.tmpdir(), "em-child-ui-craft-"));
     try {
       saveProjectDesign(root, { styleId: "flat" }, "technical", path.resolve("resources"));
-      vi.spyOn(agentTemplates,"getTemplate").mockReturnValue({id:"mint-designer",name:"Mint-D",description:"fixture",agentType:"designer",prompt:DESIGNER_AGENT_PROMPT});
+      vi.stubEnv("EASYMINT_HOME", root);
       for (const outputSchema of [undefined, {}]) {
         const session = {sessionId:"child",model:{id:"fixture"},subscribe:()=>()=>{},abort:vi.fn(async()=>{}),prompt:vi.fn(async()=>{})};
         mocks.create.mockResolvedValueOnce(session);
@@ -96,4 +97,107 @@ describe("subagent lifecycle integration", () => {
     expect(record.status).toBe("failed");
     expect(mocks.dispose).toHaveBeenCalledTimes(1);
   });
+});
+
+it("reports a queued user stop as aborted and keeps an unrelated subtask's completion", async () => {
+  const {abortTask}=await import("./registry");
+  const record=createDelegation("parent",[{task:"first",readOnly:true},{task:"cancel me",readOnly:true}]);
+  let release!:()=>void;
+  const prompt=vi.fn(()=>new Promise<void>(r=>{release=r;}));
+  mocks.create.mockResolvedValueOnce({sessionId:"one",subscribe:()=>()=>{},abort:async()=>{},prompt});
+  const onProgress=vi.fn();
+  const work=runSubagents(record,{cwd:"/fixture",agentDir:"/fixture",store:{} as Store,concurrency:1,onProgress});
+  await vi.waitFor(()=>expect(prompt).toHaveBeenCalledOnce());
+  abortTask(record.delegationId,1);release();await work;
+  expect(record.result?.results[1]).toMatchObject({aborted:true});
+  expect(onProgress.mock.calls.filter(([ev])=>ev.index===1).at(-1)?.[0].status).toBe("aborted");
+  expect(mocks.create).toHaveBeenCalledOnce();
+});
+
+it("pins the execution permission ceiling while allowing later tightening", async () => {
+  let live="full";
+  const prompt=vi.fn(async()=>{});
+  mocks.create.mockResolvedValueOnce({sessionId:"bounded",subscribe:()=>()=>{},abort:async()=>{},prompt});
+  const policy=vi.fn(()=>async()=>({behavior:"allow" as const}));
+  const record=createDelegation("parent",[{task:"verify"}]);
+  await runSubagents(record,{cwd:"/fixture",agentDir:"/fixture",store:{} as Store,parentPermissionMode:"standard",getPermissionMode:()=>live,createWorkerPermission:policy});
+  const options=mocks.create.mock.lastCall?.[0];
+  expect(options.getPermissionMode()).toBe("standard");
+  options.workerRole.createPermission("bounded");
+  expect(policy.mock.lastCall).toEqual(["bounded",expect.any(Function),"/fixture"]);
+  live="readonly";expect(options.getPermissionMode()).toBe("readonly");
+});
+
+it("stopping one active task notifies once and cannot overwrite its next run", async () => {
+  const { createTaskTool } = await import("./tool");
+  const { abortTask } = await import("./registry");
+  const cwd = fs.mkdtempSync(path.join(os.tmpdir(), "em-role-notice-"));
+  vi.stubEnv("EASYMINT_HOME", cwd);
+  try {
+    const taskFile = path.join(cwd, "task.json");
+    const setBuilding = () => fs.writeFileSync(taskFile, JSON.stringify({ tasks: [{ id: "T1", status: "building" }] }));
+    const taskStatus = () => JSON.parse(fs.readFileSync(taskFile, "utf8")).tasks[0].status;
+    setBuilding();
+    let release!: () => void;
+    let onEvent!: (event: unknown) => void;
+    const prompt = vi.fn(() => new Promise<void>(resolve => {
+      release = resolve;
+      onEvent({ type: "tool_execution_start", toolName: "read" });
+    }));
+    mocks.create.mockResolvedValueOnce({
+      sessionId: "child", prompt, abort: async () => release(),
+      subscribe: (listener: typeof onEvent) => { onEvent = listener; return () => {}; },
+    });
+    const onTaskAborted = vi.fn(), onComplete = vi.fn();
+    const tool = await createTaskTool({ cwd, agentDir: cwd, store: {} as Store, parentSessionId: "parent", onTaskAborted, onComplete });
+    const ack = await tool.execute("fixture", { agent: "default-evaluator", description: "核对", taskId: "T1", readOnly: true }, undefined, undefined, {} as never);
+    await vi.waitFor(() => expect(prompt).toHaveBeenCalledOnce());
+    abortTask((ack.details as {delegationId:string}).delegationId, 0);
+    await vi.waitFor(() => expect(onTaskAborted).toHaveBeenCalledWith("parent", expect.stringContaining("中止"), true));
+    expect(taskStatus()).toBe("failed");
+    setBuilding();
+    await new Promise(resolve => setTimeout(resolve, 250));
+    expect(taskStatus()).toBe("building");
+    expect(onTaskAborted).toHaveBeenCalledOnce();
+    expect(onComplete).not.toHaveBeenCalled();
+  } finally { fs.rmSync(cwd, { recursive: true, force: true }); }
+});
+
+it("merges a late shell failure into one final state and retains the worker's structured evidence", async () => {
+  const cwd=fs.mkdtempSync(path.join(os.tmpdir(),"em-shell-evidence-"));
+  try {
+    let listener:(event:unknown)=>void;
+    mocks.create.mockImplementationOnce(async options=>({sessionId:"local-shell",subscribe:(cb:typeof listener)=>{listener=cb;return ()=>{};},abort:async()=>{},
+      prompt:async()=>{
+        const yieldTool=options.extraTools.find((tool:{name:string})=>tool.name==="yield");
+        await yieldTool.execute("y",{data:{observed:"fixture evidence"}});
+        listener({type:"message_end",message:{role:"assistant",stopReason:"stop",content:[{type:"text",text:"evidence returned"}]}});
+        options.onShellExit({id:"fixture",exitCode:7,stopped:false});
+      }}));
+    const record=createDelegation("parent",[{task:"inspect",outputSchema:{observed:"string"}}]);
+    const states:string[]=[];
+    await runSubagents(record,{cwd,agentDir:cwd,store:{} as Store,onProgress:update=>states.push(update.status)});
+    expect(states.filter(state=>["completed","failed","aborted"].includes(state))).toEqual(["failed"]);
+    expect(record.result?.results[0]).toMatchObject({exitCode:1,error:expect.stringContaining("7"),structuredOutput:{status:"valid",data:{observed:"fixture evidence"}}});
+  } finally { fs.rmSync(cwd,{recursive:true,force:true}); }
+});
+
+it("discards throttled progress when a worker prompt throws", async () => {
+  const cwd = fs.mkdtempSync(path.join(os.tmpdir(), "em-prompt-error-"));
+  try {
+    let onEvent!: (event: unknown) => void;
+    mocks.create.mockResolvedValueOnce({
+      sessionId: "throwing", abort: async () => {},
+      subscribe: (listener: typeof onEvent) => { onEvent = listener; return () => {}; },
+      prompt: async () => {
+        onEvent({ type: "tool_execution_start", toolName: "read" });
+        throw new Error("fixture failure");
+      },
+    });
+    const record = createDelegation("parent", [{ task: "inspect", readOnly: true }]);
+    const states: string[] = [];
+    await runSubagents(record, { cwd, agentDir: cwd, store: {} as Store, onProgress: update => states.push(update.status) });
+    await new Promise(resolve => setTimeout(resolve, 250));
+    expect(states).toEqual(["running", "failed"]);
+  } finally { fs.rmSync(cwd, { recursive: true, force: true }); }
 });

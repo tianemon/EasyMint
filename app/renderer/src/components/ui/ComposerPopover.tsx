@@ -5,10 +5,13 @@ import { hasOpenModal } from "./Modal";
 
 const openedEvent = "easymint-composer-popover-opened";
 
-/** Position the three input-card popovers against the trigger's actual viewport bounds. */
-export function ComposerPopover({ anchor, panel, onDismiss, children, className = "", ...props }: {
+/** Position input-card popovers against the trigger's actual viewport bounds. */
+export function ComposerPopover({ anchor, panel, adjacentPanel, align = "start", reserveEnd = 0, onDismiss, children, className = "", ...props }: {
   anchor: RefObject<HTMLButtonElement | null>;
   panel: RefObject<HTMLDivElement | null>;
+  adjacentPanel?: RefObject<HTMLDivElement | null>;
+  align?: "start" | "center";
+  reserveEnd?: number;
   onDismiss: (reason: "escape" | "outside") => void;
   children: ReactNode;
   className?: string;
@@ -23,10 +26,13 @@ export function ComposerPopover({ anchor, panel, onDismiss, children, className 
     const place = () => {
       const rect = button.getBoundingClientRect();
       const inset = 8, gap = 6;
+      popup.style.maxWidth = reserveEnd ? `${Math.max(0, window.innerWidth - 2 * inset - reserveEnd)}px` : "";
+      const width = popup.offsetWidth;
+      const left = align === "center" ? rect.left + (rect.width - width) / 2 : rect.left;
       const above = rect.top - gap - inset;
       const below = window.innerHeight - rect.bottom - gap - inset;
       const up = popup.scrollHeight <= above || above >= below;
-      popup.style.left = `${Math.max(inset, Math.min(rect.left, window.innerWidth - popup.offsetWidth - inset))}px`;
+      popup.style.left = `${Math.max(inset, Math.min(left, window.innerWidth - width - inset - reserveEnd))}px`;
       popup.style.top = up ? "auto" : `${rect.bottom + gap}px`;
       popup.style.bottom = up ? `${window.innerHeight - rect.top + gap}px` : "auto";
       popup.style.maxHeight = `${Math.max(0, up ? above : below)}px`;
@@ -47,11 +53,12 @@ export function ComposerPopover({ anchor, panel, onDismiss, children, className 
       window.removeEventListener("resize", place);
       window.removeEventListener("scroll", place, true);
     };
-  }, [anchor, panel]);
+  }, [anchor, align, panel, reserveEnd]);
 
   useEffect(() => {
     const outside = (event: Event) => {
-      if (!(event.target instanceof Node) || panel.current?.contains(event.target) || anchor.current?.contains(event.target)) return;
+      if (!(event.target instanceof Node) || panel.current?.contains(event.target) ||
+          adjacentPanel?.current?.contains(event.target) || anchor.current?.contains(event.target)) return;
       onDismiss("outside");
     };
     const focusOutside = (event: FocusEvent) => { if (event.target !== document.body) outside(event); };
@@ -73,7 +80,7 @@ export function ComposerPopover({ anchor, panel, onDismiss, children, className 
       document.removeEventListener("keydown", keyDown);
       window.removeEventListener("blur", blur);
     };
-  }, [anchor, onDismiss, panel]);
+  }, [adjacentPanel, anchor, onDismiss, panel]);
 
   return createPortal(<div ref={panel} role="dialog" className={`composer-popover no-drag z-dropdown ${className}`} {...props}>{children}</div>, document.body);
 }

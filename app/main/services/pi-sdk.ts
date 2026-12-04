@@ -51,6 +51,16 @@ export async function clearPiExtensionCache(): Promise<void> {
   loader.clearExtensionCache();
 }
 
+/** Use the installed read/ls tool's own path semantics before applying project scope. */
+export async function resolvePiReadTarget(tool: "read" | "ls", file: string, cwd: string): Promise<string> {
+  const require = createRequire(path.join(__dirname, "pi-sdk.cjs"));
+  const entry = (require.resolve.paths("@earendil-works/pi-coding-agent") ?? []).map(root =>
+    path.join(root, "@earendil-works/pi-coding-agent/dist/core/tools/path-utils.js")).find(candidate => fs.existsSync(candidate));
+  if (!entry) throw new Error("无法验证项目读取路径。");
+  const paths = await import(/* @vite-ignore */ pathToFileURL(entry).href);
+  return tool === "read" ? paths.resolveReadPathAsync(file, cwd) : paths.resolveToCwd(file, cwd);
+}
+
 async function getSdk() {
   if (!_sdk) _sdk = await import("@earendil-works/pi-coding-agent");
   return _sdk;
@@ -197,4 +207,8 @@ export async function getDefineToolFn(deliverGuidelines = false) {
 export async function getSessionDataHelpers() {
   const sdk = await getSdk();
   return { currentVersion: sdk.CURRENT_SESSION_VERSION, parseSessionEntries: sdk.parseSessionEntries, migrateSessionEntries: sdk.migrateSessionEntries, buildSessionContext: sdk.buildSessionContext, buildSessionProjection: sdk.buildSessionProjection };
+}
+
+export async function getPiTokenEstimator() {
+  return (await getSdk()).estimateTokens;
 }

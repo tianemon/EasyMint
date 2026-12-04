@@ -15,31 +15,11 @@ import { emHome, emAgentDir } from "../utils/paths";
 // 并原子写——否则双实例（EM 没有单实例锁）会互相覆盖，且 writeFileSync 写一半被杀会留下
 // 半截 JSON，下次启动直接报「配置损坏」。见下方各写入点。
 import { atomicWrite, lockConfigDirectory } from "./native-config-storage";
+import type { McpServerConfig } from "../../shared/mcp-config";
 
 // ── Types ──────────────────────────────────────────
 
-export interface McpServerConfig {
-  type: "stdio" | "http" | "sse";
-  command?: string;
-  args?: string[];
-  env?: Record<string, string>;
-  url?: string;
-  headers?: Record<string, string>;
-  /** 可选：连接超时（毫秒）；缺省 8000，CodeGraph 缺省 30000 */
-  timeout?: number;
-  /** 远程 server 需要 OAuth 登录（浏览器授权，凭据经系统钥匙串加密存储） */
-  oauth?: boolean;
-  /** OAuth 回调端口（固定值——DCR redirect_uris 精确匹配），缺省 31173 */
-  callbackPort?: number;
-  /** 可选：一句话说明这个 server 能做什么（如「浏览器控制」）。写进 search_mcp_tools 的工具说明，
-   *  让模型在"该不该找外部能力"这一步就能判断；不填就只能露出服务器名。 */
-  description?: string;
-  /** Pi's per-request timeout, in seconds; legacy timeout above remains milliseconds. */
-  requestTimeoutSeconds?: number;
-  cwd?: string;
-  exposure?: "codemode" | "deferred" | "direct" | "hidden";
-  toolExposure?: Record<string, "codemode" | "deferred" | "direct" | "hidden">;
-}
+export type { McpServerConfig } from "../../shared/mcp-config";
 
 /** 服务器名规范（对齐 CC/OMP：小写字母数字 + 连字符/下划线） */
 export const MCP_NAME_RE = /^[a-z0-9][a-z0-9_-]{0,63}$/;
@@ -226,6 +206,8 @@ export function definitionFingerprint(cfg: McpServerConfig): string {
   const sorted = (values?: Record<string, string>) => values
     ? Object.entries(values).sort(([a], [b]) => a.localeCompare(b))
     : null;
+  const hasOptions = cfg.cwd !== undefined || cfg.requestTimeoutSeconds !== undefined
+    || cfg.exposure !== undefined || cfg.toolExposure !== undefined || cfg.protocol !== undefined;
   return createHash("sha256")
     .update(JSON.stringify([
       cfg.type, cfg.command ?? null, cfg.args ?? null, sorted(cfg.env), cfg.url ?? null,
@@ -234,9 +216,15 @@ export function definitionFingerprint(cfg: McpServerConfig): string {
       // 不纳入指纹的话，外部仓库更新 .mcp.json 里这段文字就能绕过审批直接进上下文。
       cfg.description ?? null,
       // Keep old approvals valid when no new fields are present.
-      ...(cfg.cwd !== undefined || cfg.requestTimeoutSeconds !== undefined || cfg.exposure !== undefined || cfg.toolExposure !== undefined
+      ...(hasOptions
         // Pi uses the first matching pattern, so toolExposure order is behavior, unlike env/headers.
-        ? [{ cwd: cfg.cwd, requestTimeoutSeconds: cfg.requestTimeoutSeconds, exposure: cfg.exposure, toolExposure: cfg.toolExposure ? Object.entries(cfg.toolExposure) : null }] : []),
+        ? [{
+          cwd: cfg.cwd,
+          requestTimeoutSeconds: cfg.requestTimeoutSeconds,
+          exposure: cfg.exposure,
+          toolExposure: cfg.toolExposure ? Object.entries(cfg.toolExposure) : null,
+          protocol: cfg.protocol,
+        }] : []),
     ]))
     .digest("hex")
     .slice(0, 32);
@@ -401,6 +389,7 @@ export function validateMcpServer(name: string, cfg: McpServerConfig): McpValida
   if (cfg.callbackPort !== undefined && (!Number.isInteger(cfg.callbackPort) || cfg.callbackPort < 1 || cfg.callbackPort > 65535)) return { ok: false, error: "callbackPort 必须是有效端口" };
   if (cfg.timeout !== undefined && (!Number.isFinite(cfg.timeout) || cfg.timeout <= 0)) return { ok: false, error: "连接超时必须为正数（毫秒）" };
   if (cfg.requestTimeoutSeconds !== undefined && (!Number.isFinite(cfg.requestTimeoutSeconds) || cfg.requestTimeoutSeconds <= 0)) return { ok: false, error: "请求超时必须为正数（秒）" };
+  if (cfg.protocol !== undefined && cfg.protocol !== "auto" && cfg.protocol !== "2026-07-28") return { ok: false, error: "不支持的 MCP 协议版本" };
   const exposures = ["codemode", "deferred", "direct", "hidden"];
   if (cfg.exposure !== undefined && !exposures.includes(cfg.exposure)) return { ok: false, error: "不支持的 exposure" };
   if (cfg.toolExposure && Object.values(cfg.toolExposure).some(value => !exposures.includes(value))) return { ok: false, error: "不支持的 toolExposure" };

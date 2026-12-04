@@ -84,7 +84,6 @@ export interface AttachItem {
   name: string;
   path: string;
   dataUrl?: string;
-  fallbackImage?: InlineImage;
   kind: "image" | "doc";
 }
 
@@ -113,6 +112,10 @@ export interface ChatMessage {
   inputImages?: InlineImage[];
   entries?: StreamEntry[];
   timestamp: number;
+  /** The internal ordering fallback is not a real message time and must not be displayed. */
+  timestampUnavailable?: boolean;
+  /** Assistant segment completion, from the persisted session entry. */
+  completedAt?: number;
   /** 系统消息类型(customType: system_message)——按 details.kind 分支渲染 */
   customType?: string;
   details?: Record<string, unknown>;
@@ -198,11 +201,37 @@ function parseAttachMarkers(text: string): { attaches: AttachItem[]; cleanText: 
   let m: RegExpExecArray | null;
   while ((m = re.exec(text)) !== null) {
     const kind = m[1] === "Image" ? "image" : "doc";
-    const p = m[3]!;
-    attaches.push({ kind, name: p.split("/").pop() || p, path: p, dataUrl: kind === "image" ? "" : undefined });
+    const path = m[3]!;
+    attaches.push({ kind, name: path.split(/[/\\]/u).pop() || path, path });
     clean = clean.replace(m[0], "");
   }
   return { attaches, cleanText: clean.trim() };
+}
+
+export function projectUserChatText(source: string) {
+  const visible = stripSelectionContext(source);
+  const { attaches, cleanText } = parseAttachMarkers(visible);
+  return {
+    attaches,
+    text: cleanText.replace(IMAGE_PATH_ONLY_NOTE, "").replace(IMAGE_PARTIAL_PATH_NOTE, "").trim(),
+    imagesPathOnly: cleanText.includes(IMAGE_PATH_ONLY_NOTE),
+    assetContext: visible === source ? undefined : source.slice(visible.length + 1),
+  };
+}
+
+export async function readChatAttachmentImage(path: string): Promise<string | null> {
+  return path ? window.electronAPI.file.readUpload(path).catch(() => null) : null;
+}
+
+export async function mapChatHistory(rows: Parameters<typeof mapSessionMessages>[0]): Promise<ChatMessage[]> {
+  const messages = mapSessionMessages(rows);
+  const images = messages.flatMap(message => message.attaches ?? []).filter(item => item.kind === "image" && item.path);
+  await Promise.all(images.map(async image => {
+    const original = await readChatAttachmentImage(image.path);
+    // Prefer the original upload. Pi's image block can have been resized before reaching the model.
+    if (original) image.dataUrl = original;
+  }));
+  return messages;
 }
 
 /** 历史会话消息（conv.messages）→ ChatMessage[] */
@@ -211,37 +240,46 @@ function responseMetadata(value: unknown): { durationMs?: number; provider?: str
   return { durationMs: m.durationMs, provider: m.provider, model: m.model, stopReason: m.stopReason };
 }
 
-export function mapSessionMessages(msgs: Array<{ type: string; uuid?: string; message: unknown; out_of_context?: boolean; image_stripped?: boolean }>): ChatMessage[] {
+export function validMessageTimestamp(value: unknown): number | undefined {
+  return typeof value === "number" && Number.isFinite(value) && Number.isFinite(new Date(value).getTime()) ? value : undefined;
+}
+
+export function mapSessionMessages(msgs: Array<{ type: string; uuid?: string; message: unknown; created_at?: number; persisted_at?: number; out_of_context?: boolean; image_stripped?: boolean }>): ChatMessage[] {
   let nextId = 0;
   const mapped: ChatMessage[] = [];
   for (const m of msgs) {
-    // 磁盘消息对象时间字段是 timestamp(毫秒),无 created_at(磁盘实证)
-    const ts = (m.message as { timestamp?: number })?.timestamp ?? Date.now();
+    const persistedAt = validMessageTimestamp(m.persisted_at);
+    const knownTs = validMessageTimestamp((m.message as { timestamp?: number })?.timestamp)
+      ?? validMessageTimestamp(m.created_at) ?? persistedAt;
+    // Ordering still needs a number, but an invented fallback must never be shown as a message time.
+    const ts = knownTs ?? Date.now();
     // Pi entry id 是 uuidv7 后 8 位(仅实例内查重,跨实例可能碰撞)→ keyId 在 push 时用 ++nextId 序号,
     // 与 id 完全同步,保证 keyId 唯一(即使 uuid 碰撞,序号也区分)
     const uuid = m.uuid;
     if (m.type === "user") {
       const content = (m.message as { content?: string | unknown[] })?.content;
       const images = inlineImages(content);
-      const text = typeof content === "string" ? content : Array.isArray(content)
-        ? content.map((b: unknown) => (b as { text?: string })?.text ?? "").join("")
+      const source = typeof content === "string" ? content : Array.isArray(content)
+        ? content.map((block: unknown) => (block as { text?: string })?.text ?? "").join("")
         : "";
-      if (text || images.length) {
-        const visibleText = stripSelectionContext(text);
-        const { attaches, cleanText } = parseAttachMarkers(visibleText);
-        const imageAttachments = attaches.filter(attachment => attachment.kind === "image");
-        if (images.length && imageAttachments.length === images.length) {
-          imageAttachments.forEach((attachment, index) => { attachment.fallbackImage = images[index]!; });
-        } else if (images.length && !imageAttachments.length) {
-          images.forEach((image, index) => attaches.push({ kind: "image", name: uiText("ui.ChatBlocks.imageNumber", { v0: index + 1 }), path: "", dataUrl: inlineImageSrc(image) }));
+      if (source || images.length) {
+        const { attaches, text, assetContext, imagesPathOnly } = projectUserChatText(source);
+        const markedImages = attaches.filter(item => item.kind === "image");
+        if (!markedImages.length) {
+          images.forEach((image, index) => attaches.push({
+            kind: "image", name: uiText("ui.ChatBlocks.imageNumber", { v0: index + 1 }), path: "", dataUrl: inlineImageSrc(image),
+          }));
+        } else if (markedImages.length === images.length) {
+          // A path-only attachment can interrupt the sequence. Only pair when all markers have a block.
+          markedImages.forEach((item, index) => { item.dataUrl = inlineImageSrc(images[index]!); });
         }
-        const imagesPathOnly = cleanText.includes(IMAGE_PATH_ONLY_NOTE);
         const msgObj = m.message as { customType?: string; details?: Record<string, unknown> };
         const id = ++nextId;
         mapped.push({
-          id, role: "user", ...(visibleText === text ? {} : {assetContext:text.slice(visibleText.length+1)}), text: cleanText.replace(IMAGE_PATH_ONLY_NOTE, "").replace(IMAGE_PARTIAL_PATH_NOTE, "").trim(), keyId: uuid ? `d-${uuid}-${id}` : undefined, entryId: uuid,
+          id, role: "user", ...(assetContext === undefined ? {} : { assetContext }), text, keyId: uuid ? `d-${uuid}-${id}` : undefined, entryId: uuid,
           attaches: attaches.length > 0 ? attaches : undefined, timestamp: ts,
           ...(!msgObj.customType && images.length ? { inputImages: images } : {}),
+          ...(knownTs === undefined ? { timestampUnavailable: true } : {}),
           // 系统消息结构身份(custom_message 条目):前端按 customType/kind 渲染
           customType: msgObj.customType, details: msgObj.details,
           // 被「单条移出上下文」摘掉的历史消息：条目还在分支上，标出来并给恢复入口（见 contextEditAction）。
@@ -282,6 +320,7 @@ export function mapSessionMessages(msgs: Array<{ type: string; uuid?: string; me
         const u = (m.message as { usage?: { input?: number; output?: number; cacheRead?: number; cacheWrite?: number } }).usage;
         mapped.push({
           id, role: "ai", entries, timestamp: ts, keyId: uuid ? `d-${uuid}-${id}` : undefined, entryId: uuid,
+          ...(persistedAt === undefined ? {} : { completedAt: persistedAt }),
           ...responseMetadata(m.message),
           usage: u ? { inputTokens: u.input ?? 0, outputTokens: u.output ?? 0, cacheReadTokens: u.cacheRead ?? 0, cacheWriteTokens: u.cacheWrite ?? 0 } : undefined,
           // 被「单条移出上下文」摘掉的历史回答：标记 + 恢复入口（同 user 分支）

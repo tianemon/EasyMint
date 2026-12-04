@@ -16,7 +16,7 @@ describe("pi import", () => {
     const repo = await NativeConfig.create(new Store(path.join(root, "em")));
     const mcp = { mcpServers: {
       echo: { command: "node", args: ["echo.js"], cwd: "/tmp", env: { TOKEN: "${TEST_TOKEN}" }, enabled: false, timeout: 120, exposure: "codemode-deferred", toolExposure: { "read*": "direct" } },
-      remote: { type: "streamable-http", url: "https://example.com/mcp", oauth: { callbackPort: 12345 }, timeout: 90 },
+      remote: { type: "streamable-http", url: "https://example.com/mcp", oauth: { callbackPort: 12345 }, timeout: 90, protocol: "2026-07-28" },
       bearer: { url: "https://example.com/bearer", headers: { Authorization: "Bearer test" } },
     } };
     const original = encode(mcp);
@@ -29,7 +29,7 @@ describe("pi import", () => {
     expect(imported.backup).toBeTruthy();
     expect(read(target).mcpServers.echo).toMatchObject({ type: "stdio", command: "node", requestTimeoutSeconds: 120, exposure: "codemode", cwd: "/tmp", toolExposure: { "read*": "direct" } });
     expect(read(target).mcpServers.echo.timeout).toBeUndefined();
-    expect(read(target).mcpServers.remote).toMatchObject({ type: "http", oauth: true, callbackPort: 12345, requestTimeoutSeconds: 90 });
+    expect(read(target).mcpServers.remote).toMatchObject({ type: "http", oauth: true, callbackPort: 12345, requestTimeoutSeconds: 90, protocol: "2026-07-28" });
     expect(read(target).mcpServers.bearer.oauth).toBe(false);
     expect(read(repo.files.em).mcp.hidden).toContain("echo");
     expect(fs.readFileSync(path.join(source, "mcp.json"), "utf8")).toBe(original);

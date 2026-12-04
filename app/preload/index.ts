@@ -1,5 +1,7 @@
+import type { MintBotApi, MintBotCompanionState } from "../shared/mintbot";
 import type { UiLanguageState } from "../shared/i18n/locale";
 import type { ConversationConfig, MainChatProfile, CollaborationMode } from "../shared/collaboration";
+import type { McpServerConfig } from "../shared/mcp-config";
 import { contextBridge, ipcRenderer } from "electron";
 
 /** 与 main/services/mobile-web-service.ts 的 MobileWebStatus 对齐。 */
@@ -13,7 +15,61 @@ interface MobileWebStatusShape {
   bridgeReady: boolean;
 }
 
-contextBridge.exposeInMainWorld("electronAPI", {
+const mintBot: MintBotApi = {
+  availability:()=>ipcRenderer.invoke("mintbot:availability"),
+  configure:change=>ipcRenderer.invoke("mintbot:configure",change),
+  activity:()=>ipcRenderer.invoke("mintbot:activity"),
+  profile: () => ipcRenderer.invoke("mintbot:profile"),
+  roleSettings: () => ipcRenderer.invoke("mintbot:role-settings"),
+  saveRoleSettings: (role, revision) => ipcRenderer.invoke("mintbot:save-role-settings", { role, revision }),
+  unread: () => ipcRenderer.invoke("mintbot:unread"),
+  companionState: () => ipcRenderer.invoke("mintbot:companion-state"),
+  onCompanionChanged: listener => {
+    const handler = (_event: Electron.IpcRendererEvent, state:MintBotCompanionState) => listener(state);
+    ipcRenderer.on("mintbot:companion-changed", handler);
+    return () => ipcRenderer.removeListener("mintbot:companion-changed", handler);
+  },
+  markRead: (generation, replyCount) => ipcRenderer.invoke("mintbot:mark-read", { generation, replyCount }),
+  saveProfile: (name, preferences) => ipcRenderer.invoke("mintbot:save-profile", { name, preferences }),
+  clearHistory: expected => ipcRenderer.invoke("mintbot:configure", { ...expected, enabled: true, clear: true }),
+  readMemory: () => desktopApi.memory.readDocument("bot"),
+  saveMemory: (content, hash) => desktopApi.memory.saveDocument(content, hash, "bot"),
+  onMemoryChanged: listener => desktopApi.memory.onChanged(listener),
+  open: sessionId => ipcRenderer.invoke("mintbot:open", sessionId),
+  view: historyLimit => ipcRenderer.invoke("mintbot:view", historyLimit),
+  models: () => ipcRenderer.invoke("mintbot:models"),
+  pickAttachments: kind => ipcRenderer.invoke("mintbot:pick-attachments", kind),
+  addAttachments: files => ipcRenderer.invoke("mintbot:add-attachments", files),
+  attachmentImage: id => ipcRenderer.invoke("mintbot:attachment-image", id),
+  sentAttachmentImages: ref => ipcRenderer.invoke("mintbot:sent-attachment-images", ref),
+  removeAttachment: id => ipcRenderer.invoke("mintbot:remove-attachment", id),
+  send: (text, requestId, source, attachmentIds,boundary) => ipcRenderer.invoke("mintbot:send", { text, requestId, source, attachmentIds,boundary }),
+  stopReply: turnId => ipcRenderer.invoke("mintbot:stop-reply", turnId),
+  openDelivery: id => ipcRenderer.invoke("mintbot:open-delivery",id),
+  refreshTasks: () => ipcRenderer.invoke("mintbot:refresh-tasks"),
+  listTasks: () => ipcRenderer.invoke("mintbot:tasks"),
+  taskConversation: (taskId,runId) => ipcRenderer.invoke("mintbot:task-conversation", {taskId,runId}),
+  taskInput: (taskId,runId,version,action,text,requestId,answerTo) => ipcRenderer.invoke("mintbot:task-input",{taskId,runId,version,action,text,requestId,answerTo}),
+  taskRuns: taskId => ipcRenderer.invoke("mintbot:task-runs", taskId),
+  stopResearch: (taskId, runId) => ipcRenderer.invoke("mintbot:stop-task", { taskId, runId }),
+  onTasksChanged: listener => {
+    ipcRenderer.on("mintbot:tasks-changed", listener);
+    return () => ipcRenderer.removeListener("mintbot:tasks-changed", listener);
+  },
+  onChange: listener => {
+    ipcRenderer.on("mintbot:changed", listener);
+    return () => ipcRenderer.removeListener("mintbot:changed", listener);
+  },
+};
+
+const composerDrafts = {
+  read: (key: string) => ipcRenderer.invoke("composer-draft:read", key) as Promise<string>,
+  save: (key: string, text: string) => ipcRenderer.invoke("composer-draft:save", { key, text }) as Promise<void>,
+  move: (from: string, to: string) => ipcRenderer.invoke("composer-draft:move", { from, to }) as Promise<string>,
+};
+
+const desktopApi = {
+  composerDrafts,
   assets: {
     preview: (project, target, interactive, at) => ipcRenderer.invoke("assets:preview", project, target, interactive, at),
     savePageState: (project,url,raw) => ipcRenderer.invoke("assets:save-page-state",project,url,raw),
@@ -67,8 +123,13 @@ contextBridge.exposeInMainWorld("electronAPI", {
     saveProfile: (projectPath: string, platformSpec: string, visualSelection?: import("../shared/visual-design/spec").VisualSelection) => ipcRenderer.invoke("project:saveProfile", { projectPath, platformSpec, visualSelection }),
   },
   file: {
-    readTree: (dirPath: string) => ipcRenderer.invoke("file:readTree", { dirPath }),
-    readContent: (filePath: string) => ipcRenderer.invoke("file:readContent", { filePath }),
+    readTree: (dirPath: string, request?: import("../shared/project-files").ProjectDirectoryRequest) =>
+      ipcRenderer.invoke("file:readTree", { dirPath, request }),
+    releaseTreeCursor: (cursor: string) => ipcRenderer.invoke("file:releaseTreeCursor", { cursor }),
+    inspectProjectFile: (filePath: string) => ipcRenderer.invoke("file:inspectProjectFile", { filePath }),
+    openProjectMedia: (filePath: string) => ipcRenderer.invoke("file:openProjectMedia", { filePath }),
+    openProjectPage: (filePath: string) => ipcRenderer.invoke("file:openProjectPage", { filePath }),
+    readContent: (filePath: string, textOnly?: boolean) => ipcRenderer.invoke("file:readContent", { filePath, textOnly }),
     writeContent: (filePath: string, content: string, expectedHash: string) =>
       ipcRenderer.invoke("file:writeContent", { filePath, content, expectedHash }),
     createFile: (filePath: string, content?: string) =>
@@ -115,14 +176,20 @@ contextBridge.exposeInMainWorld("electronAPI", {
     },
   },
   memory: {
-    readDocument:()=>ipcRenderer.invoke("memory:read-document"),
-    saveDocument: (content: string, hash: string) => ipcRenderer.invoke("memory:save-document", { content, hash }),
+    readDocument: (scope?: import("../shared/memory").MemoryDocumentScope) => ipcRenderer.invoke("memory:read-document", scope),
+    saveDocument: (content: string, hash: string, scope?: import("../shared/memory").MemoryDocumentScope) =>
+      ipcRenderer.invoke("memory:save-document", { content, hash, ...(scope ? { scope } : {}) }),
     onChanged: (callback: (settings?: import("../shared/memory").MemorySettings, session?: { sessionId: string; mode: import("../shared/memory").MemoryMode }) => void) => { const handler = (_event: Electron.IpcRendererEvent, payload: { settings?: import("../shared/memory").MemorySettings; session?: { sessionId: string; mode: import("../shared/memory").MemoryMode } }) => callback(payload?.settings,payload?.session); ipcRenderer.on("memory:changed", handler); return () => ipcRenderer.removeListener("memory:changed", handler); },
     state: () => ipcRenderer.invoke("memory:state"),
     configure: (patch: Parameters<import("../shared/memory").MemoryApi["configure"]>[0]) => ipcRenderer.invoke("memory:configure", patch),
     sessionMode: (sessionId: string, mode?: import("../shared/memory").MemoryMode) => ipcRenderer.invoke("memory:session-mode", { sessionId, mode }),
   } satisfies import("../shared/memory").MemoryApi,
   conv: {
+    onCreated: (callback: (data: {projectPath:string;sessionId:string}) => void) => {
+      const handler = (_event: Electron.IpcRendererEvent, data: {projectPath:string;sessionId:string}) => callback(data);
+      ipcRenderer.on("conv:session-created",handler);
+      return () => ipcRenderer.removeListener("conv:session-created",handler);
+    },
     list: (projectPath: string) => ipcRenderer.invoke("conv:list", { projectPath }),
     listDesign: (projectPath: string) => ipcRenderer.invoke("conv:listDesign", { projectPath }) as Promise<Array<{ sessionId: string; title: string; createdAt: number; updatedAt: number; pinnedAt?: number; archivedAt?: number }>>,
     get: (id: string, projectPath: string) => ipcRenderer.invoke("conv:get", { id, projectPath }),
@@ -181,6 +248,25 @@ contextBridge.exposeInMainWorld("electronAPI", {
     testProvider: (input: { baseUrl: string; apiKey: string; model?: string; apiType?: string; verifyKey?: boolean }) => ipcRenderer.invoke("settings:testProvider", input),
     fetchBalance: () => ipcRenderer.invoke("settings:fetchBalance") as Promise<{ balance_infos?: { currency: string; total_balance: string; granted_balance: string }[] } | null>,
   },
+  voiceInput: {
+    configured: () => ipcRenderer.invoke("settings:voice-input-configured"),
+    canReuseDeepSeekKey: () => ipcRenderer.invoke("settings:voice-input-can-reuse-deepseek-key"),
+    useDeepSeekKey: () => ipcRenderer.invoke("settings:voice-input-use-deepseek-key"),
+    saveKey: (key: string) => ipcRenderer.invoke("settings:voice-input-save-key", key),
+    onConfigured: (callback: (configured: boolean) => void) => {
+      const handler = (_event: Electron.IpcRendererEvent, configured: boolean) => callback(configured);
+      ipcRenderer.on("settings:voice-input-changed", handler);
+      return () => ipcRenderer.removeListener("settings:voice-input-changed", handler);
+    },
+    setHoldShortcutActive: (enabled: boolean) => ipcRenderer.invoke("voice-input:hold-shortcut-active", enabled) as Promise<void>,
+    onHoldShortcut: (callback: (event: import("../shared/voice-input").VoiceHoldShortcut) => void) => {
+      const handler = (_event: Electron.IpcRendererEvent, action: import("../shared/voice-input").VoiceHoldShortcut) => callback(action);
+      ipcRenderer.on("voice-input:hold-shortcut", handler);
+      return () => ipcRenderer.removeListener("voice-input:hold-shortcut", handler);
+    },
+    transcribe: (requestId: string, audio: ArrayBuffer) => ipcRenderer.invoke("voice-input:transcribe", requestId, audio),
+    cancel: (requestId: string) => ipcRenderer.invoke("voice-input:cancel", requestId),
+  } satisfies import("../shared/voice-input").VoiceInputApi,
   // 供应商账号登录（OAuth）：凭据落盘与刷新在 SDK，这里只驱动流程与查状态
   provider: {
     authStatus: (providerIds?: string[]) =>
@@ -213,14 +299,6 @@ contextBridge.exposeInMainWorld("electronAPI", {
       ipcRenderer.on("provider:authEvent", handler);
       return () => ipcRenderer.removeListener("provider:authEvent", handler);
     },
-  },
-  agentTemplates: {
-    list: () => ipcRenderer.invoke("agent-template:list"),
-    // 模板只有人设字段——子 Agent 的模型/思考等级一律跟随主会话（2026-09-16 拍板收敛到一处）
-    create: (input: { name: string; description: string; prompt: string; agentType?: string }) => ipcRenderer.invoke("agent-template:create", { input }),
-    update: (id: string, input: { name?: string; description?: string; prompt?: string; agentType?: string }, revision?: string) => ipcRenderer.invoke("agent-template:update", { id, input, revision }),
-    delete: (id: string, revision?: string) => ipcRenderer.invoke("agent-template:delete", { id, revision }),
-    restore: (id: string, revision?: string) => ipcRenderer.invoke("agent-template:restore", { id, revision }),
   },
   conversation: {
     get: (): Promise<ConversationConfig> => ipcRenderer.invoke("conversation:config"),
@@ -302,15 +380,15 @@ contextBridge.exposeInMainWorld("electronAPI", {
     toggle: (name: string, enabled: boolean) => ipcRenderer.invoke("mcp:toggle", { name, enabled }),
     requiredKeys: () => ipcRenderer.invoke("mcp:requiredKeys") as Promise<Record<string, Record<string, string>>>,
     // 配置管理：增删改 + 测试 + 状态 + 重试 + 项目级审批
-    save: (name: string, cfg: { type: "stdio" | "http" | "sse"; command?: string; args?: string[]; env?: Record<string, string>; url?: string; headers?: Record<string, string>; timeout?: number; oauth?: boolean; callbackPort?: number; description?: string; cwd?: string; requestTimeoutSeconds?: number; exposure?: "codemode" | "deferred" | "direct" | "hidden"; toolExposure?: Record<string, "codemode" | "deferred" | "direct" | "hidden"> }, scope?: "user" | "project" | "project-compat", projectPath?: string) =>
+    save: (name: string, cfg: McpServerConfig, scope?: "user" | "project" | "project-compat", projectPath?: string) =>
       ipcRenderer.invoke("mcp:save", { name, cfg, scope, projectPath }) as Promise<{ ok: boolean; error?: string; overwritten?: boolean }>,
     delete: (name: string, scope?: "user" | "project" | "project-compat", projectPath?: string) =>
       ipcRenderer.invoke("mcp:delete", { name, scope, projectPath }) as Promise<{ ok: boolean; error?: string }>,
     get: (name: string, scope?: "user" | "project" | "project-compat", projectPath?: string) =>
-      ipcRenderer.invoke("mcp:get", { name, scope, projectPath }) as Promise<{ type: "stdio" | "http" | "sse"; command?: string; args?: string[]; env?: Record<string, string>; url?: string; headers?: Record<string, string>; timeout?: number; oauth?: boolean; callbackPort?: number; description?: string; cwd?: string; requestTimeoutSeconds?: number; exposure?: "codemode" | "deferred" | "direct" | "hidden"; toolExposure?: Record<string, "codemode" | "deferred" | "direct" | "hidden"> } | null>,
+      ipcRenderer.invoke("mcp:get", { name, scope, projectPath }) as Promise<McpServerConfig | null>,
     configPath: () => ipcRenderer.invoke("mcp:configPath") as Promise<string>,
     status: (projectPath?: string) => ipcRenderer.invoke("mcp:status", { projectPath }) as Promise<Array<{ name: string; state: "connected" | "connecting" | "failed" | "disabled" | "pending" | "idle" | "disconnected" | "needs-auth" | "closed"; toolCount?: number; error?: string }>>,
-    test: (cfg: { type: "stdio" | "http" | "sse"; command?: string; args?: string[]; env?: Record<string, string>; url?: string; headers?: Record<string, string>; timeout?: number; oauth?: boolean; callbackPort?: number; description?: string; cwd?: string; requestTimeoutSeconds?: number; exposure?: "codemode" | "deferred" | "direct" | "hidden"; toolExposure?: Record<string, "codemode" | "deferred" | "direct" | "hidden"> }, projectPath?: string) => ipcRenderer.invoke("mcp:test", { cfg, projectPath }) as Promise<{ ok: boolean; error?: string; toolCount?: number }>,
+    test: (cfg: McpServerConfig, projectPath?: string) => ipcRenderer.invoke("mcp:test", { cfg, projectPath }) as Promise<{ ok: boolean; error?: string; toolCount?: number }>,
     login: (name: string, projectPath?: string) => ipcRenderer.invoke("mcp:login", { name, projectPath }) as Promise<{ ok: boolean; error?: string }>,
     logout: (name: string, projectPath?: string) => ipcRenderer.invoke("mcp:logout", { name, projectPath }) as Promise<{ ok: boolean; error?: string }>,
     retry: (name: string, projectPath?: string) => ipcRenderer.invoke("mcp:retry", { name, projectPath }) as Promise<{ ok: boolean; error?: string }>,
@@ -394,6 +472,9 @@ contextBridge.exposeInMainWorld("electronAPI", {
       return () => ipcRenderer.removeListener("sandbox:draft-progress", handler);
     },
     formAssist: (request: import("../shared/form-assist").FormAssistRequest) => ipcRenderer.invoke("agent:form-assist", request) as Promise<string>,
+    optimizePrompt: (request: import("../shared/prompt-optimization").PromptOptimizationRequest) =>
+      ipcRenderer.invoke("agent:optimize-prompt", request) as Promise<string>,
+    cancelPromptOptimization: (requestId: string) => ipcRenderer.invoke("agent:cancel-prompt-optimization", requestId) as Promise<void>,
     cancelFormAssist: (requestId: string) => ipcRenderer.invoke("agent:cancel-form-assist", { requestId }) as Promise<void>,
     nativeAiModels: () => ipcRenderer.invoke("agent:nativeAiModels"),
     runWorker: (projectPath: string, prompt: string) =>
@@ -412,6 +493,17 @@ contextBridge.exposeInMainWorld("electronAPI", {
       ipcRenderer.invoke("agent:stop-shell", { shellId }),
     followUp: (sessionId: string, text: string) =>
       ipcRenderer.invoke("agent:followUp", { sessionId, text }),
+    queueMessage: (sessionId: string, draft: import("../shared/chat-message-queue").ChatQueueSubmission) =>
+      ipcRenderer.invoke("agent:queue-message", { sessionId, draft }) as Promise<boolean>,
+    readChatQueue: (sessionId: string) =>
+      ipcRenderer.invoke("agent:read-chat-queue", sessionId) as Promise<import("../shared/chat-message-queue").ChatQueueItem[]>,
+    actOnChatQueue: (sessionId: string, id: string, action: import("../shared/chat-message-queue").ChatQueueAction) =>
+      ipcRenderer.invoke("agent:chat-queue-action", { sessionId, id, action }) as Promise<import("../shared/chat-message-queue").ChatQueueDraft | boolean>,
+    onChatQueue: (callback: (event: { sessionId: string; items: import("../shared/chat-message-queue").ChatQueueItem[] }) => void) => {
+      const listener = (_event: Electron.IpcRendererEvent, payload: Parameters<typeof callback>[0]) => callback(payload);
+      ipcRenderer.on("agent:chat-queue", listener);
+      return () => ipcRenderer.removeListener("agent:chat-queue", listener);
+    },
     compact: (sessionId: string, instructions?: string) =>
       ipcRenderer.invoke("agent:compact", { sessionId, instructions }),
     activate: (sessionId: string, projectPath: string) =>
@@ -446,7 +538,7 @@ contextBridge.exposeInMainWorld("electronAPI", {
     contextImageStats: (sessionId: string, projectPath?: string) => ipcRenderer.invoke("agent:contextImageStats", { sessionId, projectPath }) as Promise<{ ok: boolean; error?: string; candidates?: Array<{ entryId: string; imageCount: number; encodedBytes: number; preview: string; timestamp: number }>; encodedBytes?: number; maxRequestBytes?: number }>,
     removeContextImages: (sessionId: string, selectedEntryIds: string[], projectPath?: string) => ipcRenderer.invoke("agent:removeContextImages", { sessionId, selectedEntryIds, projectPath }) as Promise<{ ok: boolean; error?: string; reloadRequired?: boolean; removedBytes?: number; removedImages?: number }>,
     prepareImageRetry: (sessionId: string, failedEntryId: string, selectedEntryIds: string[], omitCurrentImages: boolean, projectPath?: string) => ipcRenderer.invoke("agent:prepareImageRetry", { sessionId, failedEntryId, selectedEntryIds, omitCurrentImages, projectPath }) as Promise<{ ok: boolean; error?: string; reloadRequired?: boolean; removedBytes?: number; removedImages?: number }>,
-    setModel: (sessionId: string, model: string) => ipcRenderer.invoke("agent:setModel", { sessionId, model }) as Promise<void>,
+    setModel: (sessionId: string, model: string, thinkingLevel?: string) => ipcRenderer.invoke("agent:setModel", { sessionId, model, thinkingLevel }) as Promise<void>,
     chatStatus: (sessionId: string) => ipcRenderer.invoke("agent:chatStatus", { sessionId }),
     /** 忙碌态兜底：busy=主进程登记的占用态（唯一判据），sdkIdle 仅供日志排查 */
     busyState: (sessionId: string) => ipcRenderer.invoke("agent:busyState", { sessionId }) as Promise<import("../shared/agent-status").AgentBusyState>,
@@ -710,4 +802,21 @@ contextBridge.exposeInMainWorld("electronAPI", {
     ipcRenderer.on("device:firewall-hint", h);
     return () => ipcRenderer.removeListener("device:firewall-hint", h);
   },
-});
+};
+const launcher = { availability:mintBot.availability,configure:mintBot.configure,profile: mintBot.profile, unread:mintBot.unread, open: mintBot.open, saveProfile: mintBot.saveProfile,
+  companionState:mintBot.companionState,onCompanionChanged:mintBot.onCompanionChanged,
+  roleSettings: mintBot.roleSettings, saveRoleSettings: mintBot.saveRoleSettings,
+  clearHistory: mintBot.clearHistory, models: mintBot.models, readMemory: mintBot.readMemory,
+  saveMemory: mintBot.saveMemory, onMemoryChanged: mintBot.onMemoryChanged, onChange: mintBot.onChange };
+const inBotWindow = process.argv.includes("--em-mintbot-window");
+contextBridge.exposeInMainWorld("electronAPI", inBotWindow ? {
+  mintBot: {...mintBot,configure:undefined}, platform: process.platform,
+  composerDrafts: {
+    read: () => composerDrafts.read("mibo"),
+    save: (_key: string, text: string) => composerDrafts.save("mibo", text),
+  },
+  voiceInput: desktopApi.voiceInput,
+  win: { minimize: desktopApi.win.minimize, maximize: desktopApi.win.maximize, close: desktopApi.win.close,
+    isMaximized: desktopApi.win.isMaximized, onMaximizedChanged: desktopApi.win.onMaximizedChanged },
+  settings: { getUiLanguage: desktopApi.settings.getUiLanguage, onUiLanguageChanged: desktopApi.settings.onUiLanguageChanged },
+} : { ...desktopApi, mintBot: launcher });

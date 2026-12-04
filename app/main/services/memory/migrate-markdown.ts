@@ -2,9 +2,10 @@ import fs from "node:fs";
 import path from "node:path";
 import { hashText } from "./codec";
 import { DOCUMENT_SEED, documentTransaction, readDocument, writeDocument } from "./document-store";
-import { applyMemoryEdits, memoryFile, memoryPath, validateMarkdown, type MemoryEdit } from "./markdown";
+import { applyMemoryEdits, legacyMemoryHistoryFile, memoryFile, MEMORY_HISTORY_FILE, memoryPath,
+  migrateMemoryHistoryName, validateMarkdown, type MemoryEdit } from "./markdown";
 import { readLegacySnapshot, type LegacyRecord } from "./legacy-snapshot";
-import { readExperienceCatalogs } from "./legacy-experiences";
+import { hasLegacyExperienceDirectory, readExperienceCatalogs } from "./legacy-experiences";
 import { cleanMigratedFiles, migrationBackups, textFingerprint, verifyMigrationOutputs, type MigrationCleanup, type MigrationFile } from "./migration-cleanup";
 
 const ENTRY = /^([ \t]*)(\\?[-*])([ \t]+)(.+?)[ \t]+\\?<!--[ \t]*(?:memory|m):([0-9a-zA-Z:!./_-]+)(?:[ \t]+r:(\d+))?[ \t]*-->(?:\\)?[ \t]*$/u;
@@ -132,6 +133,7 @@ function filesIn(directory: string): fs.Dirent[] {
 }
 
 function experienceDocuments(directory: string): string[] {
+  if (!hasLegacyExperienceDirectory(directory)) return [];
   const files = (folder: string) => filesIn(folder)
     .filter(entry => entry.isFile() && entry.name.endsWith(".md"))
     .map(entry => path.join(folder, entry.name));
@@ -151,9 +153,10 @@ function visibleDocuments(home: string): string[] {
   const projectRoot = memoryPath(home, "projects");
   const projects = filesIn(projectRoot).filter(entry => entry.isDirectory() && /^[a-f0-9]{64}$/u.test(entry.name)).flatMap(entry => [
     memoryPath(home, "projects", entry.name, "MEMORY.md"),
-    memoryPath(home, "projects", entry.name, "历史.md"),
+    memoryPath(home, "projects", entry.name, MEMORY_HISTORY_FILE),
   ]);
-  return [memoryFile(home), memoryFile(home, undefined, true), ...projects];
+  return [memoryFile(home), memoryFile(home, undefined, true), ...projects].flatMap(file =>
+    path.basename(file) === MEMORY_HISTORY_FILE ? [file, legacyMemoryHistoryFile(file)] : [file]);
 }
 
 function projectFor(key: string, record?: LegacyRecord): string | undefined {
@@ -170,7 +173,7 @@ function eligible(record: LegacyRecord | undefined, now: number): boolean {
   const confidence = record.confidence ?? record.state;
   return (confidence === undefined || confidence === "confirmed")
     && (record.lifecycle === undefined || record.lifecycle === "active")
-    && record.invalidatedAt == null && !record.mergedInto
+    && record.invalidatedAt == null && record.revokedAt == null && !record.mergedInto
     && !(typeof record.effectiveAt === "number" && record.effectiveAt > now)
     && !(typeof record.expiresAt === "number" && record.expiresAt <= now);
 }
@@ -190,7 +193,8 @@ function cleanMarkdown(markdown: string): string {
 function historicalMarkdown(markdown: string, record: LegacyRecord | undefined, now: number, pending = false): string {
   const status = record?.confidence ?? record?.state;
   let reason = "";
-  if (pending || typeof record?.effectiveAt === "number" && record.effectiveAt > now) reason = "尚未生效";
+  if (record?.revokedAt != null) reason = "用户已撤销";
+  else if (pending || typeof record?.effectiveAt === "number" && record.effectiveAt > now) reason = "尚未生效";
   else if (typeof record?.expiresAt === "number" && record.expiresAt <= now) reason = "已过期";
   else if (record?.invalidatedAt != null) reason = "原依据已失效";
   else if (status && status !== "confirmed") reason = status === "rejected" ? "已否决" : "待核实";
@@ -352,11 +356,23 @@ function containsExperience(document: string, markdown: string): boolean {
   return offsets.some(start => boundaries.has(start + target.length) && combined.startsWith(target, start));
 }
 
-/** Earlier releases kept project experiences inside the registered project. */
 export function migrateLegacyProject(home: string, project: { id: string; path: string }): string | undefined {
+  const history = memoryFile(home, project.id, true);
+  const legacy = legacyMemoryHistoryFile(history);
+  const pending = path.join(path.dirname(history), "legacy-experience-cleanup");
+  const globalPending = fs.existsSync(memoryPath(home, "markdown-migration-pending"));
+  // Old checkpoints verify the original output path before the archive can move.
+  const legacyTarget = (fs.existsSync(pending) || globalPending) && readDocument(legacy) !== null;
+  if (!legacyTarget && !globalPending) migrateMemoryHistoryName(history);
+  const warning = convertLegacyProject(home, project, legacyTarget ? legacy : history);
+  if (!warning && legacyTarget && !fs.existsSync(pending) && !globalPending) migrateMemoryHistoryName(history);
+  return warning;
+}
+
+/** Earlier releases kept project experiences inside the registered project. */
+function convertLegacyProject(home: string, project: { id: string; path: string }, target: string): string | undefined {
   const scope = "project-" + hashText(project.id);
   const projectRoot = path.resolve(project.path);
-  const target = memoryFile(home, project.id, true);
   const files = { home, target, projectRoot, marker: path.join(path.dirname(target), "legacy-experience-migrated"),
     pending: path.join(path.dirname(target), "legacy-experience-cleanup") };
   const resumed = resumeMigration(files);
@@ -451,8 +467,21 @@ function readGlobalSources(home: string, previouslyMigrated: boolean) {
   return { snapshot, indexes, originals, physicalMain, effectiveMain, sources };
 }
 
-/** Convert legacy data and remove originals only after the new documents have been verified. */
 export function migrateLegacyMemory(home: string): string | undefined {
+  const warning = convertLegacyMemory(home);
+  if (warning || fs.existsSync(memoryPath(home, "markdown-migration-pending"))) return warning;
+  try {
+    for (const file of visibleDocuments(home)) {
+      if (path.basename(file) === MEMORY_HISTORY_FILE &&
+          !fs.existsSync(path.join(path.dirname(file), "legacy-experience-cleanup"))) migrateMemoryHistoryName(file);
+    }
+  } catch (error) {
+    return "记忆历史更名未完成，已保留旧文件：" + (error as Error).message;
+  }
+}
+
+/** Convert legacy data and remove originals only after the new documents have been verified. */
+function convertLegacyMemory(home: string): string | undefined {
   const main = memoryFile(home);
   const files = { home, target: main, marker: memoryPath(home, "markdown-migrated-v2"), pending: memoryPath(home, "markdown-migration-pending") };
   const resumed = resumeMigration(files);

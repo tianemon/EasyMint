@@ -56,19 +56,35 @@ export function SessionHistory({
   const [menu, setMenu] = useState<ContextMenuState>({ visible: false, x: 0, y: 0, sessionId: "", title: "", pinned: false });
 
   const initialLoadDone = useRef(false);
+  const loadVersion = useRef(0);
   const renamingRef = useRef(false);
 
   const load = useCallback(() => {
+    const request = ++loadVersion.current;
     const path = projectPath || getWorkspaceDir();
     if (!initialLoadDone.current) setLoading(true);
     setError(null);
     window.electronAPI.conv.list(path)
-      .then((data) => { setSessions(data); initialLoadDone.current = true; })
-      .catch((e: unknown) => setError(e instanceof Error ? e.message : uiText("ui.SessionHistory.couldNotLoad")))
-      .finally(() => setLoading(false));
+      .then((data) => {
+        if (request !== loadVersion.current) return;
+        setSessions(data);
+        initialLoadDone.current = true;
+      })
+      .catch((e: unknown) => {
+        if (request === loadVersion.current) setError(e instanceof Error ? e.message : uiText("ui.SessionHistory.couldNotLoad"));
+      })
+      .finally(() => {
+        if (request === loadVersion.current) setLoading(false);
+      });
   }, [projectPath]);
 
-  useEffect(() => { load(); }, [load]);
+  useEffect(() => {
+    load();
+    return () => { loadVersion.current++; };
+  }, [load]);
+  useEffect(() => window.electronAPI.conv.onCreated?.(({projectPath: target}) => {
+    if (target === (projectPath || getWorkspaceDir())) load();
+  }), [load,projectPath]);
   useEffect(() => { if (refreshKey) load(); }, [refreshKey, load]);
   // 允许其他组件（如 askWorkspace 后台删会话）触发本列表刷新；改名广播就地改标题
   useEffect(() => {

@@ -10,7 +10,6 @@ import { createTodoWriteTool } from "./tools/todo-tool";
 import type { Store } from "./store";
 
 vi.mock("electron",()=>({app:{isPackaged:false,getPath:()=>"/tmp"},BrowserWindow:{getAllWindows:()=>[]}}));
-vi.mock("./agent-templates",()=>({listTemplates:()=>[]}));
 vi.mock("./pi-sdk",async importOriginal=>({...await importOriginal<typeof import("./pi-sdk")>(),getDefineToolFn:async()=>(definition:unknown)=>definition}));
 const read=(file:string)=>fs.readFileSync(path.resolve(process.cwd(),file),"utf8");
 

@@ -37,7 +37,7 @@ function noArgTool(name: string, label: string, desc: string, fn: () => void | s
 
 // ── 产品工具列表 ────────────────────────────────────
 
-export async function createProductTools(projectPath?: string): Promise<ToolDefinition[]> {
+export async function createProductTools(projectPath?: string, options?: { cancellableWeb?: boolean }): Promise<ToolDefinition[]> {
   const defineTool = await getDefineToolFn();
   const tools: ToolDefinition[] = [];
 
@@ -145,6 +145,14 @@ export async function createProductTools(projectPath?: string): Promise<ToolDefi
     },
   } as any) as any);
 
+  tools.push(...await createWebTools(options));
+  return tools.filter(Boolean) as ToolDefinition[];
+}
+
+/** Shared by project sessions, materials workers and the MintBot foreground. */
+export async function createWebTools(options?: { cancellableWeb?: boolean; publicSourcesOnly?: boolean }): Promise<ToolDefinition[]> {
+  const defineTool = await getDefineToolFn();
+  const tools: ToolDefinition[] = [];
   // web_fetch（按开关）
   if (isToolEnabled("webFetch")) {
     tools.push(defineTool({
@@ -173,10 +181,10 @@ export async function createProductTools(projectPath?: string): Promise<ToolDefi
         },
         required: ["url"],
       }),
-      async execute(_tid: any, params: any) {
+      async execute(_tid: any, params: any, signal?: AbortSignal) {
         const args = stripIntentParams(params) as { url: string; prompt?: string };
-        try { const t = await webFetch(args); return { content: [{ type: "text" as const, text: t }] }; }
-        catch (e) { return { content: [{ type: "text" as const, text: `web_fetch 失败: ${(e as Error).message}` }] }; }
+        try { const t = await webFetch(args, options?.cancellableWeb ? signal : undefined, options?.publicSourcesOnly); return { content: [{ type: "text" as const, text: t }] }; }
+        catch (e) { return { ...(options?.publicSourcesOnly && { isError: true }), content: [{ type: "text" as const, text: `web_fetch 失败: ${(e as Error).message}` }] }; }
       },
     } as any) as any);
   }
@@ -201,13 +209,17 @@ export async function createProductTools(projectPath?: string): Promise<ToolDefi
         },
         required: ["query"],
       }),
-      async execute(_tid: any, params: any) {
+      async execute(_tid: any, params: any, signal?: AbortSignal) {
         const args = stripIntentParams(params) as { query: string; max_results?: number };
-        try { const t = await webSearch(args); return { content: [{ type: "text" as const, text: t }] }; }
-        catch (e) { return { content: [{ type: "text" as const, text: `web_search 失败: ${(e as Error).message}` }] }; }
+        try { const t = await webSearch(args, options?.cancellableWeb ? signal : undefined, options?.publicSourcesOnly); return { content: [{ type: "text" as const, text: t }] }; }
+        catch (e) { return { ...(options?.publicSourcesOnly && { isError: true }), content: [{ type: "text" as const, text: `web_search 失败: ${(e as Error).message}` }] }; }
       },
     } as any) as any);
   }
 
+  if (options?.publicSourcesOnly) for (const tool of tools) {
+    // These workers have no generic MCP or machine-local fallback.
+    tool.description = tool.description.split("**与 Tavily MCP")[0].trim() + "\n" + INTENT_REQUIREMENT;
+  }
   return tools.filter(Boolean) as ToolDefinition[];
 }

@@ -332,7 +332,7 @@ const CodeBlock = memo(function CodeBlock({ language, children }: { language?: s
   };
   return (
     <div className="not-prose mt-1.5 mb-1 rounded-[var(--radius-lg)] border border-border overflow-hidden">
-      <div className="flex items-center justify-between px-3 py-1 border-b border-border" style={{ background: 'var(--color-code-block-header)' }}>
+      <div className="flex items-center justify-between px-3 py-1 border-b border-border" data-copy-control style={{ background: 'var(--color-code-block-header)' }}>
         <span className="text-text-muted tracking-wider" style={{ fontSize: "var(--text-caption)" }}>{language || "TEXT"}</span>
         <button onClick={handleCopy} className="text-text-secondary hover:text-text-primary transition-colors" style={{ fontSize: "var(--text-caption)" }}>
           {copied ? uiText("common.copied") : uiText("common.copy")}

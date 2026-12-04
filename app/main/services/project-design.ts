@@ -78,8 +78,9 @@ export function loadVisualAssets(resources = getResourcesDir()): VisualAssets {
     const dir = path.join(resources, 'visual-design');
     return { css: VISUAL_STYLE_FILES.map(name => fs.readFileSync(path.join(dir, name), 'utf8')).join('\n'), runtime: fs.readFileSync(path.join(dir, 'runtime.js'), 'utf8') + '\n' + showcaseRuntimeSource() };
 }
-export function readProjectDesign(root: string): VisualSpec | null {
-    recoverProjectDesign(root);
+export function readProjectDesign(root: string, readOnly = false): VisualSpec | null {
+    if (!readOnly) recoverProjectDesign(root);
+    else if (fs.existsSync(journalPath(root))) throw new Error('Project design recovery pending in read-only mode');
     const readProfile = () => {
         const profileText = read(target(root, '.easymint/project-profile.json'));
         return profileText === null ? undefined : JSON.parse(profileText);
@@ -95,19 +96,19 @@ export function readProjectDesign(root: string): VisualSpec | null {
     }
     return parseVisualSpec(JSON.parse(text));
 }
-export function projectDesignSection(root: string): string {
-    const spec = readProjectDesign(root);
-    if (spec)
+export function projectDesignSection(root: string, readOnly = false): string {
+    const spec = readProjectDesign(root, readOnly);
+    if (spec && !readOnly)
         ensureProjectDesign(root);
     return spec ? `\n<easymint_project_visual>\n## Project visual system\n${visualSpecPrompt(spec)}\nThe code and files in this project are authoritative. Preserve user-edited files. Never switch to the legacy blue seed templates when this contract exists.\n</easymint_project_visual>\n` : '';
 }
 /** 视觉资源不可用时保留对话，并向模型明确说明约束缺失；不把文件内容或异常原文注入提示词。 */
-export function safeProjectDesignSection(root: string): string {
-    try { return projectDesignSection(root); }
+export function safeProjectDesignSection(root: string, readOnly = false): string {
+    try { return projectDesignSection(root, readOnly); }
     catch (error) {
         console.warn('[project-design] 视觉资源不可用：', error instanceof Error ? error.message : String(error));
         const conflict = error instanceof Error && error.message === 'Design recovery conflicts with a changed file; original files and transaction retained';
-        const reason = conflict ? '视觉资源恢复与现有文件发生冲突，原文件和事务记录已保留。' : '视觉配置或资源缺失、损坏或无法读取。';
+        const reason = conflict ? '视觉资源恢复与现有文件发生冲突，原文件和事务记录已保留。' : readOnly && error instanceof Error && error.message === 'Project design recovery pending in read-only mode' ? '项目有待恢复的视觉资源事务，当前只读执行保留原文件。' : '视觉配置或资源缺失、损坏或无法读取。';
         return `\n<easymint_project_visual>\n项目视觉约束暂不可用：${reason} 对普通对话继续处理；如果任务涉及设计或界面，先告知用户视觉约束未生效，检查现有项目文件并保留用户改动，不要假定默认视觉方案或擅自覆盖、删除设计资源。\n</easymint_project_visual>\n`;
     }
 }

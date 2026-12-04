@@ -45,8 +45,10 @@ export interface PiChatEvent {
   /** tool_result 是否错误 */
   isError?: boolean;
   presentation?: ToolPresentation;
-  /** user 消息落盘时间戳(毫秒,磁盘字段实证为 timestamp 而非 created_at) */
+  /** 消息对象创建时间，用于与实时气泡匹配。 */
   timestamp?: number;
+  /** 条目实际写入时间；助手消息可用作该段回复的完成时间。 */
+  persistedAt?: number;
   /** custom 消息类型(custom_event 事件:system_message 等) */
   customType?: string;
   /** custom 消息元数据(custom_event 事件:kind 细分等,不进 LLM) */
@@ -174,12 +176,14 @@ function extractPartialText(partialResult: unknown): string {
 export function entryAppendedEvent(entry: SessionEntry): PiChatEvent | null {
   if (entry.type !== "message") return null;
   if (entry.message.role !== "user" && entry.message.role !== "assistant") return null;
+  const persistedAt = Date.parse(entry.timestamp);
   return {
     type: "entry_appended",
     sessionId: "",
     entryId: entry.id,
     entryRole: entry.message.role,
     timestamp: (entry.message as { timestamp?: number }).timestamp,
+    ...(Number.isFinite(persistedAt) ? { persistedAt } : {}),
   };
 }
 

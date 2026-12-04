@@ -15,7 +15,6 @@ vi.mock("electron", () => ({ app: { isPackaged: false, getPath: () => "/tmp" }, 
 vi.mock("./ipc-broadcast", () => ({ broadcast: vi.fn(), broadcastEvent: vi.fn() }));
 vi.mock("./pi-session", () => ({ createPiSession: fixture.create, disposePiSession: fixture.dispose, getPiSessionDir: () => fixture.root, resumePiSession: vi.fn(), listPiSessions: vi.fn() }));
 vi.mock("./pi-init", () => ({ getActiveModel: async () => ({ id: "fixture", provider: "fixture", reasoning: false }), getModelRuntime: async () => ({ getModel: () => null }) }));
-vi.mock("./tool-registry", () => ({ getReadOnlyTools: async () => [], getBaseTools: async () => [] }));
 vi.mock("./enhanced-edit", () => ({ createEnhancedEditTool: async () => ({ name: "edit" }) }));
 
 afterEach(() => { resetRegistry(); vi.clearAllMocks(); });

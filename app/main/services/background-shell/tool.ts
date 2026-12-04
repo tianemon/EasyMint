@@ -108,6 +108,7 @@ export async function executeForeground(
   onUpdate?: (partial: ToolResult) => void,
   /** 输出里出现「需要人操作」信号时的回调(前台阻塞时同样要能交接,否则 npm login 只能挂到超时) */
   onHumanAction?: (action: HumanAction) => void,
+  includeExitReceipt = false,
 ): Promise<ToolResult> {
   return new Promise((resolve, reject) => {
     const spawnPlan = "argv" in command
@@ -215,7 +216,8 @@ export async function executeForeground(
         : code === null ? `命令已终止${exitSignal ? `（${exitSignal}）` : ""}` : "";
       const exitCode = typeof code === "number" && code !== 0 ? `退出码: ${code}` : "";
       const failure = [status, exitCode].filter(Boolean).join("；");
-      resolve(failure ? { ...ok(`${outputText}\n\n(${failure})`), isError: true } : ok(outputText));
+      const details = includeExitReceipt ? { phase: "exited", exitCode: code, interrupted: timedOut || !!signal?.aborted || !!exitSignal } : undefined;
+      resolve(failure ? { ...ok(`${outputText}\n\n(${failure})`, details), isError: true } : ok(outputText, details));
     });
     if (signal) {
       if (signal.aborted) killTree();
@@ -225,6 +227,7 @@ export async function executeForeground(
 }
 
 export interface EnhancedBashOptions {
+  includeExitReceipt?: boolean;
   /** 进程退出回调(agent-service 注入结果到主会话;缺省仅后台跑不通知) */
   onExit?: (shell: BackgroundShell) => void;
   /**
@@ -382,9 +385,9 @@ export async function createEnhancedBashTool(
           ctx,
           onUpdate,
           options?.onHumanAction ? (action) => options.onHumanAction!(command, action) : undefined,
+          options?.includeExitReceipt,
         );
-        const wrapped: ToolResult = { ...result, details: undefined };
-        return execTarget.exemptReason ? appendExemptNote(wrapped, execTarget.exemptReason) : wrapped;
+        return execTarget.exemptReason ? appendExemptNote(result, execTarget.exemptReason) : result;
       }
 
       // 后台:spawn + 注册,立即返回

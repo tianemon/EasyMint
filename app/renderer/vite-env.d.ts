@@ -15,24 +15,7 @@ declare namespace JSX {
   type Element = import("react").ReactElement;
 }
 
-/** MCP 服务器配置（与 main/services/mcp-service.ts 的 McpServerConfig 对齐） */
-interface McpServerCfg {
-  type: "stdio" | "http" | "sse";
-  command?: string;
-  args?: string[];
-  env?: Record<string, string>;
-  url?: string;
-  headers?: Record<string, string>;
-  timeout?: number;
-  oauth?: boolean;
-  callbackPort?: number;
-  /** 一句话用途（如「浏览器控制」）——写进按需搜索入口的说明，供模型判断何时该用它 */
-  description?: string;
-  cwd?: string;
-  requestTimeoutSeconds?: number;
-  exposure?: "codemode" | "deferred" | "direct" | "hidden";
-  toolExposure?: Record<string, "codemode" | "deferred" | "direct" | "hidden">;
-}
+type McpServerCfg = import("../shared/mcp-config").McpServerConfig;
 
 interface Project {
   id: string;
@@ -47,13 +30,7 @@ interface Project {
   canResumeCreation?: boolean;
 }
 
-interface FileNode {
-  name: string;
-  path: string;
-  isDirectory: boolean;
-  children?: FileNode[];
-  modified?: boolean;
-}
+type FileNode = import("../shared/project-files").ProjectFileEntry;
 
 interface Session {
   id: string;
@@ -169,6 +146,8 @@ interface StreamEvent {
   text?: string;
   /** user 消息落盘时间(委派完成通知等,前端按时间戳有序插入) */
   timestamp?: number;
+  /** 消息条目写入时间；助手消息用作完成时间。 */
+  persistedAt?: number;
   /** custom 消息类型(custom_event:system_message) */
   customType?: string;
   /** custom 消息元数据(custom_event:kind 细分) */
@@ -221,6 +200,13 @@ interface MobileWebStatus {
 }
 
 interface ElectronAPI {
+  voiceInput?: import("../shared/voice-input").VoiceInputApi;
+  composerDrafts?: {
+    read: (key: string) => Promise<string>;
+    save: (key: string, text: string) => Promise<void>;
+    move?: (from: string, to: string) => Promise<string>;
+  };
+  mintBot: import("../shared/mintbot").MintBotApi;
   assets: import("../shared/chat-assets").ChatAssetAPI;
   memory: import("../shared/memory").MemoryApi;
   platform: string;
@@ -261,8 +247,13 @@ interface ElectronAPI {
     saveProfile: (projectPath: string, platformSpec: string, visualSelection?: import("../shared/visual-design/spec").VisualSelection) => Promise<{ ok: boolean; error?: string;creationRulesHash?:string;creationRevision?:string }>;
   };
   file: {
-    readTree: (dirPath: string) => Promise<{ nodes: FileNode[]; truncated: boolean }>;
-    readContent: (filePath: string) => Promise<import("../shared/file-read").FileReadResult>;
+    readTree: (dirPath: string, request?: import("../shared/project-files").ProjectDirectoryRequest) =>
+      Promise<import("../shared/project-files").ProjectDirectoryPage>;
+    releaseTreeCursor: (cursor: string) => Promise<void>;
+    inspectProjectFile: (filePath: string) => Promise<import("../shared/project-files").ProjectFileInspection>;
+    openProjectMedia: (filePath: string) => Promise<void>;
+    openProjectPage: (filePath: string) => Promise<void>;
+    readContent: (filePath: string, textOnly?: boolean) => Promise<import("../shared/file-read").FileReadResult>;
     writeContent: (filePath: string, content: string, expectedHash: string) => Promise<import("../shared/file-read").FileWriteResult>;
     createFile: (filePath: string, content?: string) => Promise<void>;
     createFolder: (dirPath: string) => Promise<void>;
@@ -284,6 +275,8 @@ interface ElectronAPI {
     getSandboxPreparation: (sessionId: string) => Promise<{ preparationId: string; state: "preparing" | "ready" | "failed" | "stopping" | "stopped"; error?: string } | undefined>;
     onSandboxDraftProgress: (callback: (data: { tabId: string; token: string; state: "stopping" }) => void) => () => void;
     formAssist: (request: import("@shared/form-assist").FormAssistRequest) => Promise<string>;
+    optimizePrompt: (request: import("@shared/prompt-optimization").PromptOptimizationRequest) => Promise<string>;
+    cancelPromptOptimization: (requestId: string) => Promise<void>;
     cancelFormAssist: (requestId: string) => Promise<void>;
     nativeAiModels: () => Promise<{ chat: Array<import("@shared/native-ai").ModelReference & { name: string }>; image: Array<import("@shared/native-ai").ModelReference & { name: string }> }>;
     runWorker: (projectPath: string, prompt: string) => Promise<{ runId: string }>;
@@ -297,7 +290,11 @@ interface ElectronAPI {
       shells: Array<{ id: string; command: string; startedAt: number; status: "running" | "stopping"; logPath: string; sessionId?: string }>;
     }>;
     stopShell: (shellId: string) => Promise<void>;
-    followUp: (sessionId: string, text: string) => Promise<void>;
+    followUp: (sessionId: string, text: string) => Promise<boolean>;
+    queueMessage: (sessionId: string, draft: import("@shared/chat-message-queue").ChatQueueSubmission) => Promise<boolean>;
+    readChatQueue: (sessionId: string) => Promise<import("@shared/chat-message-queue").ChatQueueItem[]>;
+    actOnChatQueue: (sessionId: string, id: string, action: import("@shared/chat-message-queue").ChatQueueAction) => Promise<import("@shared/chat-message-queue").ChatQueueDraft | boolean>;
+    onChatQueue: (callback: (event: { sessionId: string; items: import("@shared/chat-message-queue").ChatQueueItem[] }) => void) => () => void;
     compact: (sessionId: string, instructions?: string) => Promise<void>;
     activate: (sessionId: string, projectPath: string) => Promise<string | null>;
     setThinkingLevel: (sessionId: string, level: string) => Promise<void>;
@@ -319,7 +316,7 @@ interface ElectronAPI {
     contextImageStats: (sessionId: string, projectPath?: string) => Promise<{ ok: boolean; error?: string; candidates?: Array<{ entryId: string; imageCount: number; encodedBytes: number; preview: string; timestamp: number }>; encodedBytes?: number; maxRequestBytes?: number }>;
     removeContextImages: (sessionId: string, selectedEntryIds: string[], projectPath?: string) => Promise<{ ok: boolean; error?: string; reloadRequired?: boolean; removedBytes?: number; removedImages?: number }>;
     prepareImageRetry: (sessionId: string, failedEntryId: string, selectedEntryIds: string[], omitCurrentImages: boolean, projectPath?: string) => Promise<{ ok: boolean; error?: string; reloadRequired?: boolean; removedBytes?: number; removedImages?: number }>;
-    setModel: (sessionId: string, model: string) => Promise<void>;
+    setModel: (sessionId: string, model: string, thinkingLevel?: string) => Promise<void>;
     chatStatus: (sessionId: string) => Promise<string | null>;
     /** 忙碌态兜底：busy=主进程登记的占用态（唯一判据），sdkIdle 仅供日志排查 */
     busyState: (sessionId: string) => Promise<import("../shared/agent-status").AgentBusyState>;
@@ -559,10 +556,11 @@ interface ElectronAPI {
     onChanged: (callback: (state: import("../shared/environment").EnvironmentState) => void) => () => void;
   };
   conv: {
-    list: (projectPath: string) => Promise<{ sessionId: string; title: string; createdAt: number; updatedAt: number; pinnedAt?: number }[]>;
+    onCreated: (callback: (data: {projectPath:string;sessionId:string}) => void) => () => void;
+    list: (projectPath: string) => Promise<{ sessionId: string; title: string; createdAt: number; updatedAt: number; pinnedAt?: number; archivedAt?: number }[]>;
 	    listDesign: (projectPath: string) => Promise<{ sessionId: string; title: string; createdAt: number; updatedAt: number; pinnedAt?: number }[]>;
     get: (id: string, projectPath: string) => Promise<{ sessionId: string; title: string; createdAt: number; updatedAt: number; pinnedAt?: number } | null>;
-    messages: (id: string, projectPath: string) => Promise<{ type: string; uuid: string; session_id: string; message: unknown; parent_tool_use_id: string | null; out_of_context?: boolean; image_stripped?: boolean }[]>;
+    messages: (id: string, projectPath: string) => Promise<{ type: string; uuid: string; session_id: string; message: unknown; parent_tool_use_id: string | null; created_at?: number; persisted_at?: number; out_of_context?: boolean; image_stripped?: boolean }[]>;
     rename: (id: string, title: string, projectPath: string) => Promise<void>;
     designSessions: () => Promise<string[]>;
     delete: (id: string, projectPath: string) => Promise<void>;
@@ -661,13 +659,6 @@ interface ElectronAPI {
     /** 消耗一次手动重置（不可逆；调用前界面必须先二次确认） */
     codexConsumeReset: (creditId?: string) => Promise<import("@shared/codex-quota").ConsumeResetResult>;
     onAuthEvent: (callback: (data: import("@shared/provider-auth").ProviderAuthEventMessage) => void) => () => void;
-  };
-  agentTemplates: {
-    list: () => Promise<{ id: string; name: string; description: string; prompt: string; agentType: string; revision?: string }[]>;
-    create: (input: { name: string; description: string; prompt: string; agentType?: string }) => Promise<{ id: string; name: string; description: string; prompt: string; agentType: string; revision?: string }>;
-    update: (id: string, input: { name?: string; description?: string; prompt?: string; agentType?: string }, revision?: string) => Promise<{ id: string; name: string; description: string; prompt: string; agentType: string; revision?: string }>;
-    delete: (id: string, revision?: string) => Promise<void>;
-    restore: (id: string, revision?: string) => Promise<{ id: string; name: string; description: string; prompt: string; agentType: string; revision?: string }>;
   };
   conversation: {
     get: () => Promise<import("@shared/collaboration").ConversationConfig>;

@@ -17,6 +17,7 @@ export interface LegacyRecord {
   lifecycle?: string;
   kind?: string;
   invalidatedAt?: number;
+  revokedAt?: number;
   effectiveAt?: number;
   expiresAt?: number;
   revision?: number;

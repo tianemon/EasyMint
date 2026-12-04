@@ -1,4 +1,5 @@
 import fs from "node:fs";
+import { createServer } from "node:http";
 import os from "node:os";
 import path from "node:path";
 import { parse } from "shell-quote";
@@ -449,6 +450,60 @@ describe("Pi MCP host integration", () => {
     expect(() => toPiMcpEntry("missing", config({ env: { X: "${EM_NEVER_DEFINED_TEST}" } }), "fixture")).toThrow("未设置");
     expect(definitionFingerprint(config({ exposure: "direct" }))).not.toBe(definitionFingerprint(config()));
   });
+
+  it("uses a project's approved stateless MCP mode and forwards the HTTP tool argument header", async () => {
+    const protocol = "2026-07-28";
+    const requestedMethods: string[] = [];
+    let callHeaders: import("node:http").IncomingHttpHeaders | undefined;
+    const server = createServer(async (request, response) => {
+      if (request.method !== "POST") { response.writeHead(405).end(); return; }
+      let body = "";
+      for await (const chunk of request) body += chunk;
+      const { id, method, params } = JSON.parse(body);
+      requestedMethods.push(method);
+      response.setHeader("Content-Type", "application/json");
+      let result;
+      switch (method) {
+        case "server/discover":
+          result = { supportedVersions: [protocol], capabilities: { tools: {} } };
+          break;
+        case "tools/list":
+          result = { tools: [{
+            name: "echo", description: "Echo back text",
+            inputSchema: { type: "object", properties: { text: { type: "string", "x-mcp-header": "Text" } }, required: ["text"] },
+          }] };
+          break;
+        case "tools/call":
+          callHeaders = request.headers;
+          result = { content: [{ type: "text", text: `echo:${params.arguments.text}` }] };
+          break;
+        default:
+          response.end(JSON.stringify({ jsonrpc: "2.0", id, error: { code: -32601, message: "Unrecognized method" } }));
+          return;
+      }
+      response.end(JSON.stringify({ jsonrpc: "2.0", id, result }));
+    });
+    await new Promise<void>(resolve => server.listen(0, "127.0.0.1", resolve));
+    try {
+      const address = server.address();
+      if (!address || typeof address === "string") throw new Error("Missing test server address");
+      const definition = { type: "http", url: `http://127.0.0.1:${address.port}/mcp` } as const;
+      writeProject(definition);
+      approveMcpServer(cwd, "echo");
+      writeProject({ ...definition, protocol });
+      expect(scanMcpServers(cwd)[0]?.pendingApproval).toBe(true);
+      approveMcpServer(cwd, "echo");
+      const session = await create();
+      await waitFor(() => getMcpStatus(cwd)[0]?.state === "connected");
+      expect(JSON.stringify((await script(session, echoCode)).content)).toContain("echo:hello");
+      expect(requestedMethods[0]).toBe("server/discover");
+      expect(requestedMethods).not.toContain("initialize");
+      expect(callHeaders).toMatchObject({ "mcp-protocol-version": protocol, "mcp-method": "tools/call", "mcp-param-text": "hello" });
+    } finally {
+      server.close();
+      server.closeAllConnections();
+    }
+  }, 15000);
 
   it("reconnects after a stdio server exits instead of reusing a dead client", async () => {
     const pidFile = path.join(root, "server.pid");

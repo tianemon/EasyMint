@@ -3,6 +3,8 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { Store } from "./store";
+import { callableTemplates, prepareTemplate } from "./agent-templates";
+import { getSessionManagerClass } from "./pi-sdk";
 import { createPiSession, resumePiSession, listPiSessions, disposePiSession } from "./pi-session";
 import { discoverAvailableExtensions, setPiExtensionApproved } from "./pi-extension-service";
 import { withSessionCreationLock } from "./session-permission-gate";
@@ -118,6 +120,63 @@ describe("Pi session 创建期间切档的扩展门禁", () => {
     expect(session.agent.state.tools.some((tool) => tool.name === "native_tool")).toBe(true);
     await disposePiSession(session);
   }, 30000);
+
+  it("gives a full-access Bot worker the EM coding tools while keeping an approved external extension out of its journal", async () => {
+    const { emDir, agentDir, cwd, topMarker, factoryMarker } = await setupApprovedExtension();
+    const SM = await getSessionManagerClass();
+    const directory = path.join(emDir, "mintbot");
+    const manager = SM.create(cwd, directory);
+    const session = await createPiSession({
+      cwd, agentDir, store: new Store(emDir), permissionMode: "full", deliveryMode: "task", sessionDir: directory,
+      canUseTool: async () => ({behavior: "allow"}),
+      mintBotWorker: { manager, inbox: {name: "mintbot-handoff", factory: () => {}} },
+    });
+    try {
+      const tools = session.getActiveToolNames();
+      expect(tools).toEqual(expect.arrayContaining(["read", "write", "edit", "bash"]));
+      expect(tools).not.toContain("native_tool");
+      expect(tools).not.toContain("aab");
+      expect(fs.existsSync(topMarker)).toBe(false);
+      expect(fs.existsSync(factoryMarker)).toBe(false);
+      expect(session.sessionManager.getSessionId()).toBe(manager.getSessionId());
+    } finally { await disposePiSession(session); }
+  }, 30000);
+
+  it.each(["project-read", "web-research"] as const)("restricts the actual full-parent Pi request to the %s worker loadout", async profile => {
+    const { emDir, agentDir, cwd, topMarker, factoryMarker } = await setupApprovedExtension();
+    const dir = path.join(emDir,"children");
+    const role = profile === "project-read" ? prepareTemplate(callableTemplates("em"),"evaluator",{readOnly:true})
+      : prepareTemplate(callableTemplates("em"),"builtin:web-research");
+    const web = {name:"web_search",label:"web",description:"fixture",parameters:{type:"object" as const,properties:{}},
+      execute:async()=>({content:[{type:"text" as const,text:"ok"}],details:{}})};
+    fs.mkdirSync(agentDir,{recursive:true});
+    fs.writeFileSync(path.join(agentDir,"APPEND_SYSTEM.md"),"GLOBAL_APPEND_SENTINEL");
+    fs.writeFileSync(path.join(cwd,"AGENTS.md"),"PROJECT_RULE_SENTINEL");
+    const externalDoc=path.join(path.dirname(cwd),"other-document.txt");
+    fs.writeFileSync(externalDoc,"private sibling document");
+    fs.writeFileSync(path.join(cwd,"inside.txt"),"bound project");
+    const session = await createPiSession({cwd,agentDir,store:new Store(emDir),permissionMode:"full",deliveryMode:"task",sessionDir:dir,
+      systemPrompt:role.prompt,workerRole:{caller:"em",role},extraTools:[web,{...web,name:"yield"},{...web,name:"create_agent_template"}],
+      canUseTool:async()=>({behavior:"allow"})});
+    try {
+      expect(session.systemPrompt).not.toContain("GLOBAL_APPEND_SENTINEL");
+      if (profile==="web-research") expect(session.systemPrompt).not.toContain("PROJECT_RULE_SENTINEL");
+      else {
+        expect(session.systemPrompt).toContain("PROJECT_RULE_SENTINEL");
+        const reader=session.agent.state.tools.find(t=>t.name==="read")!;
+        const result=await reader.execute("ok",{path:"inside.txt"},undefined);
+        expect(JSON.stringify(result.content)).toContain("bound project");
+        await expect(reader.execute("outside",{path:externalDoc},undefined)).rejects.toThrow("绑定的项目");
+        if(process.platform!=="win32") {
+          fs.symlinkSync(externalDoc,path.join(cwd,"linked.txt"));
+          await expect(reader.execute("link",{path:"linked.txt"},undefined)).rejects.toThrow("绑定的项目");
+        }
+      }
+      expect(session.getActiveToolNames().sort()).toEqual((profile==="project-read"?["read","ls","yield"]:["web_search","yield"]).sort());
+      expect(fs.existsSync(topMarker)).toBe(false);
+      expect(fs.existsSync(factoryMarker)).toBe(false);
+    } finally {await disposePiSession(session);}
+  },30000);
 
   it("新会话：暂停期写入 standard → 模块不加载、工厂不执行、扩展工具不注册", async () => {
     const { emDir, agentDir, cwd, topMarker, factoryMarker } = await setupApprovedExtension();

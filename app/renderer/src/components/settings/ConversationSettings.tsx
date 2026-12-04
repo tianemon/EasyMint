@@ -9,8 +9,7 @@ import { modeDisplay } from "../../lib/collaboration";
 import { PromptEditorDialog } from "../PromptEditorDialog";
 import { Checkbox } from "../ui/Checkbox";
 
-const inputClass = "em-input w-full px-2.5 py-1.5 text-xs text-text-primary disabled:opacity-60";
-const labelClass = "block text-[length:var(--text-11)] text-text-secondary mb-1";
+import { ConversationRoleFields, roleInputClass as inputClass, roleLabelClass as labelClass } from "./ConversationRoleFields";
 export interface RoleFooterSlots { restore: HTMLElement | null; save: HTMLElement | null }
 function reloadAfterConflict(): void {
   void useConversationStore.getState().load().catch(error => console.error("[conversation] reload", error));
@@ -73,7 +72,7 @@ function MainChatForm({ initial, initialRevision, warning, onSaved, onSavingChan
   };
   const restoreAction = <button type="button" disabled={saving} onClick={() => void save(true)} className="settings-action mr-auto" data-tone="quiet">{uiText("collaboration.restore")}</button>;
   const saveAction = <button type="submit" form={formId} disabled={saving || !profile.nickname.trim()} className="btn-accent rounded-[var(--radius-lg)] px-5 py-1.5 text-sm font-medium disabled:opacity-50">{uiText("ui.AgentTemplateSettings.save")}</button>;
-  return <form id={formId} noValidate aria-label={uiText("collaboration.mainChat")} className="flex flex-col gap-3" onSubmit={event => { event.preventDefault(); event.stopPropagation(); void save(); }}>
+  return <form id={formId} noValidate aria-label={uiText("collaboration.developmentChat")} className="flex flex-col gap-3" onSubmit={event => { event.preventDefault(); event.stopPropagation(); void save(); }}>
     <div className="settings-body flex flex-col gap-3">
     {warning && <p role="alert" className="text-sm text-warning break-words">{appText(warning)}</p>}
     <div className="flex items-center gap-4 shrink-0 pb-1">
@@ -91,10 +90,7 @@ function MainChatForm({ initial, initialRevision, warning, onSaved, onSavingChan
         <input id={`${formId}-user-address`} className={`${inputClass} h-9 min-w-0`} disabled={saving} maxLength={40} placeholder={uiText("collaboration.userAddressPlaceholder")} value={profile.userAddress} onChange={event => edit({ userAddress: event.target.value })} />
       </div>
     </div>
-    <label className="block shrink-0"><span className={labelClass}>{uiText("collaboration.personality")}</span>
-      <textarea className={`${inputClass} em-content-input h-28 resize-none`} disabled={saving} placeholder={uiText("collaboration.personalityPlaceholder")} value={profile.personality} onChange={event => edit({ personality: event.target.value })} /></label>
-    <label className="block"><span className={labelClass}>{uiText("collaboration.mainRules")}</span>
-      <textarea className={`${inputClass} em-content-input h-40 resize-none`} disabled={saving} placeholder={uiText("collaboration.instructionsPlaceholder")} value={profile.rules} onChange={event => edit({ rules: event.target.value })} /></label>
+    <ConversationRoleFields value={profile} disabled={saving} onChange={edit} />
     </div>
     {roleFooter?.restore && roleFooter.save
       ? <>{createPortal(restoreAction, roleFooter.restore)}{createPortal(saveAction, roleFooter.save)}</>

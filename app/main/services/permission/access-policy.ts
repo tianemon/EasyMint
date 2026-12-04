@@ -77,6 +77,7 @@ export function protectedCredentialPaths(platform: NodeJS.Platform = process.pla
     path.join(emHome(), "mcp-oauth.json"),
     // 与原生配置共用的迁移备份可能含auth和旧提示词，不能当作普通项目资料。
     path.join(emHome(), "config-backups"),
+    path.join(emHome(), "mintbot"),
     path.join(emHome(), "memory"),
     path.join(emHome(), "experiences"),
     path.join(emHome(), "experiences.json"),
@@ -124,6 +125,7 @@ export function protectedPersistencePaths(cwd: string, platform: NodeJS.Platform
     path.join(emHome(), "system-prompts.json"),
     path.join(emHome(), "system-prompts-v2.json"),
     path.join(emHome(), "config-backups"),
+    path.join(emHome(), "mintbot"),
     path.join(emHome(), "memory"),
     // 内置运行时、经验与 Agent 模板保留写保护；技能目录按普通路径处理。
     path.join(emHome(), "runtime-tools"),
