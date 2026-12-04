@@ -9,6 +9,7 @@ import type { Store } from "../store";
 import { MemoryService } from "./service";
 import { memoryFile } from "./markdown";
 import { readDocument, writeDocument } from "./document-store";
+import { COLLECTION_INTERVAL_MS } from "./background";
 
 vi.mock("electron", () => ({ app: { isPackaged: false }, BrowserWindow: { getAllWindows: () => [] } }));
 
@@ -35,10 +36,11 @@ async function fixture(background = true) {
   } as unknown as Store;
   const complete = vi.fn<() => Promise<AssistantMessage>>();
   const model = { contextWindow: 100_000 } as Model<Api>;
+  const getBackend = vi.fn(async () => ({ model, runtime: { completeSimple: complete } }));
   const service = new MemoryService(store, {
     busy: () => false,
     getSession: () => ({ entries: log.getEntries() }),
-    getBackend: async () => ({ model, runtime: { completeSimple: complete } }),
+    getBackend,
   });
   services.push(service);
   await service.initialize();
@@ -49,8 +51,35 @@ async function fixture(background = true) {
     log.appendMessage({ role: "assistant", content: [{ type: "text", text: "确认使用测试环境。" }], stopReason: "stop", timestamp: Date.now() } as never);
     await service.capture(context(), path.join(root, "fixture.jsonl"));
   };
-  return { service, root, context, user, capture, complete, file: memoryFile(root, "project-a") };
+  return { service, root, context, user, capture, complete, getBackend, file: memoryFile(root, "project-a") };
 }
+
+it("can organize in the same idle window when the foreground interrupts before the first model request", async () => {
+  vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] });
+  vi.setSystemTime(new Date(2026, 11, 7, 7));
+  try {
+    const f = await fixture();
+    let preparing!: () => void;
+    const entered = new Promise<void>(resolve => { preparing = resolve; });
+    f.getBackend.mockImplementationOnce(() => {
+      preparing();
+      return new Promise(() => {});
+    });
+    f.complete.mockResolvedValue({ stopReason: "stop", content: [] } as unknown as AssistantMessage);
+    await f.capture();
+    vi.setSystemTime(Date.now() + COLLECTION_INTERVAL_MS);
+    const first = f.service.pump();
+    await entered;
+    const release = f.service.holdForeground();
+    await first;
+    expect(f.complete).not.toHaveBeenCalled();
+    expect(f.service.state().status.pending).toBe(1);
+    release();
+    await vi.advanceTimersByTimeAsync(10);
+    await vi.waitFor(() => expect(f.service.state().status.pending).toBe(0));
+    expect(f.complete).toHaveBeenCalledOnce();
+  } finally { vi.useRealTimers(); }
+});
 
 it("keeps project memory in that project and rejects a save driven by quoted or negative instructions", async () => {
   const f = await fixture(false);

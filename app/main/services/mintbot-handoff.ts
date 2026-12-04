@@ -113,6 +113,7 @@ type Wait = {
 };
 type Row = Omit<MintBotTaskRun, "inbox" | "reports"> & {
   originRequestId?: string | null;
+  scheduleRunId?: string;
   entries?: Entry[];
   attempts?: { id: string; version: number; entries: number[]; accepted: boolean }[];
   events?: Event[];
@@ -359,7 +360,7 @@ function reviewSummary(row: Row): MintBotTaskRun["mainReview"] {
 }
 
 function enqueueDelivery(row: Row, rows: Row[], key: string, kind: Delivery["kind"], text: string, basis: number) {
-  if (row.muted || (row.finalOnly && kind === "finding") || !row.deliveries || row.deliveries.some(item => item.key === key && item.version === basis)) return;
+  if (row.scheduleRunId || row.muted || (row.finalOnly && kind === "finding") || !row.deliveries || row.deliveries.some(item => item.key === key && item.version === basis)) return;
   if (kind === "final") {
     for (const item of row.deliveries) {
       if (item.kind === "finding" && item.key.startsWith("assistant-text:") && !item.review && item.publishedAt === undefined) item.handled = "covered";
@@ -422,7 +423,16 @@ export function taskLabel(run: MintBotTaskRun) {
 /** Single process owner. Every mutation commits before publishing or starting work. */
 export class MintBotHandoff {
   private readonly admissionListeners = new Set<() => void>();
-  constructor(private file: string, private changed: () => void) {}
+  constructor(private file: string, private changed: () => void, private isScheduleRun: (requestId: string) => boolean = () => false) {}
+
+  private scheduleOwner(rows: Row[], requestId?: string): string | undefined {
+    if (!requestId) return undefined;
+    return this.isScheduleRun(requestId) ? requestId : findReview(rows, requestId)?.row.scheduleRunId;
+  }
+
+  scheduledRuns(runId: string): MintBotTaskRun[] {
+    return latestTaskRuns(this.rows().filter(row => row.scheduleRunId === runId)).map(visible);
+  }
 
   private rows(): Row[] {
     if (!existsSync(this.file)) return [];
@@ -595,7 +605,7 @@ export class MintBotHandoff {
     if (!run || (!ownedTask(run) && !run.trackedSession && !run.wait) || run.runId !== runId) throw new Error("本次执行已变化，请重新定位。");
     run.muted = muted;
     if (run.wait) {
-      run.wait.notify = !muted;
+      run.wait.notify = !muted && !run.scheduleRunId;
       run.wait.quietSources = muted;
     }
     for (const row of rows) {
@@ -639,6 +649,7 @@ export class MintBotHandoff {
     const decisions = run.carryDecisions && previous ? carryDecisionState(previous,run.decisionAnswer,assignedBy,originRequestId ?? undefined) : {};
     this.persistRun({ ...taskSummary(run),
       ...decisions, trackedSession:run.trackedSession, requestId: run.requestId, originRequestId, parentRunId: run.parentRunId,
+      scheduleRunId: this.scheduleOwner(rows, run.requestId),
       ...(assignedBy ? { assignment: { sender: assignedBy, recordedAt: Date.now() } } : {}),
       followUp: run.followUp, receivedDay: run.receivedDay, followUpDay: run.followUpDay, noWeb: run.noWeb, reportPath:run.reportPath, requiresReport:run.requiresReport, finalOnly:run.finalOnly ?? previous?.finalOnly, muted: run.muted ?? previous?.muted, workspace: run.workspace, preparedRole: run.preparedRole, workerSettings: run.workerSettings,
       requiresCommand: run.requiresCommand, verificationTargets: run.verificationTargets, expectedVerificationExit: run.expectedVerificationExit, deliveries: ownedTask(run) || run.trackedSession ? [] : undefined }, undefined, rows);
@@ -883,8 +894,9 @@ export class MintBotHandoff {
     if (previous) return this.waitReceipt(previous);
     const mutedTaskIds = refs.filter(ref => rows.find(run => run.runId === ref.runId)?.muted).map(ref => ref.id);
     const id = randomUUID();
+    const scheduleRunId = this.scheduleOwner(rows, requestId);
     const row: Row = { id, runId: id, revision: 1, kind: "parent", title: quote.slice(0,80), instruction: quote,
-      state: "waiting", requestId, originRequestId:userOrigin(rows,requestId), deliveries: [], wait: { refs, quote, when, recheck, ...(mutedTaskIds.length ? {mutedTaskIds} : {}), notify: !!notifyQuote || publishOnReady, notifyQuote, quietSources,
+      state: "waiting", requestId, originRequestId:userOrigin(rows,requestId), scheduleRunId, deliveries: [], wait: { refs, quote, when, recheck, ...(mutedTaskIds.length ? {mutedTaskIds} : {}), notify: !scheduleRunId && (!!notifyQuote || publishOnReady), notifyQuote, quietSources,
         requiresTestRuns: when === "results" && (requireRuns || requirePasses), requiresPassingTests: when === "results" && requirePasses } };
     rows.push(row);
     this.commit(rows);
@@ -935,7 +947,7 @@ export class MintBotHandoff {
       }));
       const mutedTaskIds = targets.filter(run => run?.muted).map(run => run!.id);
       rows.push({id:row.id,runId:randomUUID(),revision:row.revision+1,title:row.title,instruction:row.instruction,kind:"parent",state:"waiting",
-        requestId:row.requestId,originRequestId:origins.size === 1 ? [...origins][0] ?? null : null,deliveries:[],
+        requestId:row.requestId,originRequestId:origins.size === 1 ? [...origins][0] ?? null : null,scheduleRunId:row.scheduleRunId,deliveries:[],
         wait:{...wait,refs,afterInput:undefined,mutedTaskIds:mutedTaskIds.length ? mutedTaskIds : undefined}});
       changed = true;
     }
@@ -1180,7 +1192,7 @@ export class MintBotHandoff {
     if (!successors.length) throw new Error("尚未找到承接原事项的后续执行。");
     const refs = successors.map(run => ({id:run.id,runId:run.runId,version:requiredVersion(run)}));
     rows.push({id:row.id,runId:randomUUID(),revision:row.revision+1,kind:"parent",state:"waiting",title:row.title,
-      instruction:row.instruction,originRequestId:currentOrigin(row,rows),requestId:eventId,deliveries:[],
+      instruction:row.instruction,originRequestId:currentOrigin(row,rows),requestId:eventId,scheduleRunId:row.scheduleRunId,deliveries:[],
       wait:{...wait,refs,afterInput:undefined,when:"results"}});
   }
 

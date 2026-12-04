@@ -226,22 +226,23 @@ export class MemoryCollector {
     let failure: string | undefined;
     const developmentAt = nextDevelopmentWindow(this.state().developmentBatchAt);
     let developmentStarted = false;
+    const startDevelopmentBatch = () => {
+      if (force || developmentStarted) return;
+      // Count the window once the model request is ready, so an interrupted preparation can be retried.
+      this.commit({ ...this.state(), developmentBatchAt: Date.now() });
+      developmentStarted = true;
+    };
     for (let i = 0; i < MAX_BATCHES; i++) {
       this.checkActive(signal);
       const pending = this.state().pending;
       const now = Date.now();
       const first = pending.find(turn => now >= (force ? turn.retryAt ?? 0 : collectionTime(turn, developmentAt)));
       if (!first) return failure;
-      if (!force && !developmentStarted && first.memoryScope !== "bot") {
-        // The two local half-day windows survive a restart. A pass can process several sources.
-        this.commit({ ...this.state(), developmentBatchAt: now });
-        developmentStarted = true;
-      }
       const sameSource = (turn: QueuedRound) => turn.sessionId === first.sessionId && turn.projectId === first.projectId &&
         turn.memoryScope === first.memoryScope;
       const group = pending.filter(turn => sameSource(turn) && now >= (turn.retryAt ?? 0)).slice(0, MAX_ROUNDS);
       try {
-        await this.collectBatch(group, signal);
+        await this.collectBatch(group, signal, first.memoryScope === "bot" ? undefined : startDevelopmentBatch);
       } catch (error) {
         this.checkActive(signal);
         failure = (error as Error).message;
@@ -254,7 +255,7 @@ export class MemoryCollector {
     return failure;
   }
 
-  private async collectBatch(group: QueuedRound[], signal: AbortSignal): Promise<void> {
+  private async collectBatch(group: QueuedRound[], signal: AbortSignal, beforeRequest?: () => void): Promise<void> {
     const rows: Array<{ turn: QueuedRound; text: string; date: string; turnRef?: string }> = [];
     const skipped: QueuedRound[] = [];
     let size = 0;
@@ -319,6 +320,7 @@ export class MemoryCollector {
 
     const timeout = AbortSignal.timeout(90_000);
     const requestSignal = AbortSignal.any([signal, timeout]);
+    beforeRequest?.();
     const reply = await cancellable(backend.runtime.completeSimple(backend.model, {
       systemPrompt: prompt,
       messages: [{ role: "user", content: input, timestamp: Date.now() }],

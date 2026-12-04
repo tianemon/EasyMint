@@ -500,7 +500,7 @@ export class MintBotTimeline {
           const rows=user?[user,...replies.slice(-7)]:[];
           hasEvidence=rows.length>0;
           output={messages:this.withFiles(s,rows).map(l=>brief(l)),
-            answered:!!user && (!!replies.length || !!coveredReaction(s,user)) && (!user.state || user.state==="done")};
+            answered:!!user && (replies.some(reply=>!reply.replyPart) || !!coveredReaction(s,user)) && (!user.state || user.state==="done")};
         }else{
           const anchor=start?this.resolve(s,start):undefined;
           if(start&&!anchor)throw new Error("分页位置已离开有效分支，请重新查询。");

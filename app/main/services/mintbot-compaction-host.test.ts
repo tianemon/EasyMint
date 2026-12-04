@@ -17,6 +17,40 @@ import type { MintBotRoleSnapshot, MintBotTopicSummary, MintBotTopicView, MintBo
 import { MintBotTopics } from "./mintbot-topics";
 import { MemoryService } from "./memory/service";
 
+it("does not count a queued turn's visible acknowledgement as a final answer", async () => {
+  const root = mkdtempSync(path.join(os.tmpdir(), "mibo-history-reply-boundary-"));
+  vi.useFakeTimers({ toFake: ["Date"] });
+  const start = Date.parse("2026-12-06T01:00:00Z"), firstId = randomUUID(), followupId = randomUUID();
+  const file = path.join(root, "conversation.jsonl");
+  const inputs = new MintBotInputs(root);
+  const ledger = new MintBotHandoff(path.join(root, "tasks.json"), () => {});
+  const journal = SessionManager.create(root, root);
+  journal.setSessionFile(file);
+  try {
+    vi.setSystemTime(start);
+    inputs.accept({ id: firstId, text: "核对报告。", files: [] });
+    inputs.claimNext();
+    journal.appendCustomEntry("mintbot-input", firstId);
+    journal.appendMessage({ role: "user", content: "核对报告。", timestamp: Date.now() });
+    vi.setSystemTime(start + 100);
+    journal.appendMessage(fauxAssistantMessage([{ type: "text", text: "我先核对。" }, fauxToolCall("read", { path: "fixture" })], { stopReason: "toolUse" }));
+    vi.setSystemTime(start + 200);
+    inputs.accept({ id: followupId, text: "结论出来了吗？", files: [] });
+    vi.setSystemTime(start + 300);
+    journal.appendMessage(fauxAssistantMessage("报告符合要求。"));
+    journal.appendCustomEntry("mintbot-input-end", firstId);
+    inputs.finish(firstId, "done");
+    const tool = await new MintBotTimeline(file, root, "initial", inputs, ledger).tool(followupId, start + 200, 0, () => {});
+    const result = await tool.execute("probe-latest", { action: "latest" }, undefined, undefined, {} as never);
+    const latest = JSON.parse((result.content[0] as { text: string }).text);
+    expect(latest.messages.map((message: { text: string }) => message.text)).toEqual(["核对报告。", "我先核对。"]);
+    expect(latest.answered).toBe(false);
+  } finally {
+    vi.useRealTimers();
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
 const fixture = vi.hoisted(() => ({
   model: undefined as ReturnType<ReturnType<typeof fauxProvider>["getModel"]>,
   models: undefined as ModelRuntime | undefined,

@@ -180,7 +180,7 @@ afterEach(() => {
   rmSync(fixture.directory, { recursive: true, force: true });
 });
 
-it("wakes MiBo's original chat once after its current reply, publishes real updates and keeps unchanged checks quiet", async () => {
+async function scheduledFixture(device?: Parameters<Register>[6]) {
   const dir = path.dirname(taskFile());
   const generation = randomUUID();
   writeFileSync(path.join(dir, "control.json"), JSON.stringify({ enabled: true, generation }));
@@ -197,8 +197,13 @@ it("wakes MiBo's original chat once after its current reply, publishes real upda
     file: path.join(dir, "schedule-fixture.sqlite"), workspace: () => ({ cwd: dir, directoryId: "fixture" }),
     execute: (task, run) => runInChat(task, run), notify, changed: () => {},
   });
-  const runInChat: RunScheduledChat = await startHost(undefined, schedules);
+  const runInChat: RunScheduledChat = await startHost(device, schedules);
   const inputs = new MintBotInputs(dir, generation);
+  return { journal, schedules, generation, notify, inputs };
+}
+
+it("wakes MiBo's original chat once after its current reply, publishes real updates and keeps unchanged checks quiet", async () => {
+  const { journal, schedules, generation, notify, inputs } = await scheduledFixture();
   let busyStarted!: () => void;
   let releaseBusy!: () => void;
   const entered = new Promise<void>(resolve => { busyStarted = resolve; });
@@ -312,6 +317,107 @@ it("wakes MiBo's original chat once after its current reply, publishes real upda
     await schedules.close();
     vi.useRealTimers();
   }
+});
+
+it("checks scheduled ordinary-session operations against the user's original request", async () => {
+  const send = vi.fn();
+  const { journal, schedules, generation, inputs } = await scheduledFixture({ projectHistory: { read: vi.fn() }, projectSessions: { create: vi.fn(), send } });
+  fixture.create.mockImplementation(async ({ customTools }: { customTools: ToolDefinition[] }) => {
+    const messages: unknown[] = [];
+    const assistant = (text: string) => { const reply = fauxAssistantMessage(text); messages.push(reply); journal.appendMessage(reply); };
+    return { session: { messages, sessionManager: journal,
+      async prompt(input: string) {
+        journal.appendMessage({ role: "user", content: input, timestamp: Date.now() });
+        await customTools.find(tool => tool.name === "create_scheduled_task")!.execute("create", {
+          title: "查报告", instructions: "向普通开发会话发送消息，请它重新检查报告。", kind: "agent",
+          repeat: "daily", time: "09:00", notification: "none",
+        }, undefined, undefined, {} as never);
+        assistant("已登记。");
+      },
+      async sendCustomMessage(message: { customType: string; content: string; display: boolean; details: object }) {
+        journal.appendCustomMessageEntry(message.customType, message.content, message.display, message.details);
+        expect(message.content).toContain("请它重新检查报告");
+        await expect(customTools.find(tool => tool.name === "send_to_project_session")!.execute("send", {
+          projectId: "project-a", sessionId: "old-tab", instruction: "重新检查报告。",
+        }, undefined, undefined, {} as never)).rejects.toThrow("只有用户主动指定普通开发会话及操作时才能管理");
+        assistant("已按原要求核对报告。");
+      },
+    } };
+  });
+  try {
+    schedules.start();
+    await call("send", { text: "每天九点只查看测试报告是否更新。", boundary: { generation, sequence: 0 } });
+    await vi.waitFor(() => expect(inputs.pending()).toBe(false));
+    const { task } = schedules.list()[0];
+    schedules.runNow(task.id, task.revision);
+    await vi.waitFor(() => expect(schedules.list()[0].runs[0]).toMatchObject({ state: "completed", result: "已按原要求核对报告。" }));
+    expect(send).not.toHaveBeenCalled();
+  } finally { await schedules.close(); }
+});
+
+it.each(["none", "important"] as const)("waits for a scheduled delegate without blocking the chat and honors %s delivery", async notification => {
+  const { journal, schedules, generation, inputs, notify } = await scheduledFixture();
+  let startWorker!: () => void;
+  let releaseWorker!: () => void;
+  const started = new Promise<void>(resolve => { startWorker = resolve; });
+  const finishing = new Promise<void>(resolve => { releaseWorker = resolve; });
+  const rawReport = "后台核实结果：2.0 已发布。";
+  const delivered = "你让我跟踪的版本有进展了，2.0 已发布。";
+  const reportTurn = vi.fn();
+  fixture.create.mockImplementation(async ({ customTools }: { customTools: ToolDefinition[] }) => {
+    const messages: unknown[] = [];
+    const dispatch = customTools.find(tool => tool.name === "dispatch_agent");
+    if (!dispatch) return { session: { messages, async prompt() {
+      startWorker();
+      await finishing;
+      messages.push(fauxAssistantMessage(rawReport));
+    } } };
+    const assistant = (text: string) => { const reply = fauxAssistantMessage(text); messages.push(reply); journal.appendMessage(reply); };
+    return { session: { messages, sessionManager: journal,
+      async prompt(input: string) {
+        journal.appendMessage({ role: "user", content: input, timestamp: Date.now() });
+        if (input.includes("聊另一件事")) { assistant("可以继续聊。"); return; }
+        await customTools.find(tool => tool.name === "create_scheduled_task")!.execute("create", {
+          title: "跟踪版本", instructions: "查发布进展。", kind: "agent", repeat: "daily", time: "09:00", notification,
+        }, undefined, undefined, {} as never);
+        assistant("已安排。");
+      },
+      async sendCustomMessage(message: { customType: string; content: string; display: boolean; details: object }) {
+        journal.appendCustomMessageEntry(message.customType, message.content, message.display, message.details);
+        if (message.content.includes(rawReport)) {
+          reportTurn();
+          await customTools.find(tool => tool.name === "mark_important_update")!.execute("mark", {}, undefined, undefined, {} as never);
+          assistant(delivered);
+        } else {
+          await dispatch.execute("schedule-delegate", {
+            role: "builtin:web-research", title: "查发布", instruction: "查发布进展。", delivery: "final",
+          }, undefined, undefined, {} as never);
+          assistant("已经安排查询，等待返回。");
+        }
+      },
+    } };
+  });
+  try {
+    schedules.start();
+    await call("send", { text: "每天查版本发布进展。", boundary: { generation, sequence: 0 } });
+    await vi.waitFor(() => expect(inputs.pending()).toBe(false));
+    const { task } = schedules.list()[0];
+    schedules.runNow(task.id, task.revision);
+    await started;
+    await call("send", { text: "现在聊另一件事。", boundary: { generation, sequence: 0 } });
+    await vi.waitFor(async () => expect(JSON.stringify(await call("view"))).toContain("可以继续聊。"));
+    expect(schedules.list()[0].runs[0]).toMatchObject({ state: "running", result: null });
+    releaseWorker();
+    const quiet = notification === "none";
+    await vi.waitFor(() => expect(schedules.list()[0].runs[0]).toMatchObject({ state: "completed", result: expect.stringContaining(quiet ? rawReport : delivered) }));
+    expect(reportTurn).toHaveBeenCalledTimes(quiet ? 0 : 1);
+    const view = JSON.stringify(await call("view"));
+    expect(view).not.toContain(rawReport);
+    expect(view).not.toContain("已经安排查询，等待返回。");
+    if (quiet) expect(view).not.toContain(delivered);
+    else expect(view).toContain(delivered);
+    expect(notify).not.toHaveBeenCalled();
+  } finally { releaseWorker(); await schedules.close(); }
 });
 
 it("binds a research worker's memory to the named project and retains that grant on continuation", async () => {
