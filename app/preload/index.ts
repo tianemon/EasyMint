@@ -240,6 +240,8 @@ const desktopApi = {
     webAccess: {
       get: () => ipcRenderer.invoke("settings:web-access"),
       update: (change) => ipcRenderer.invoke("settings:web-access-update", change),
+      canReuseDeepSeekKey: () => ipcRenderer.invoke("settings:web-access-can-reuse-deepseek-key"),
+      useDeepSeekKey: () => ipcRenderer.invoke("settings:web-access-use-deepseek-key"),
     } satisfies import("../shared/web-access").WebAccessApi,
     /** 原生设置（供应商/模型/思考等级）首次投影完整后触发一次：首屏那次 settings:get 是降级视图。 */
     onNativeReady: (callback: () => void) => {

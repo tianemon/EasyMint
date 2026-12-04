@@ -1,7 +1,7 @@
 import { BrowserWindow, ipcMain, type IpcMainInvokeEvent, type Session, type WebContents } from "electron";
 import { z } from "zod";
 import { broadcast } from "./ipc-broadcast";
-import { getNativeConfig } from "./native-config";
+import { canReuseOfficialDeepSeekKey, getOfficialDeepSeekKey } from "./deepseek-key";
 import type { Store } from "./store";
 import { transcribeVoiceInput } from "./voice-input";
 import type { VoiceInputResult } from "../../shared/voice-input";
@@ -55,16 +55,6 @@ export function registerVoiceInput(store: Store, session: Session, rendererEntry
     broadcast("settings:voice-input-changed", !!key);
     return !!key;
   };
-  async function officialDeepSeek() {
-    const config = await getNativeConfig(store);
-    const runtime = await config.getRuntime();
-    const provider = config.view().apiProviders.configs.deepseek;
-    if (!provider || provider.authType === "oauth" || !runtime.hasConfiguredAuth("deepseek")) return;
-    // A chat proxy credential must never be sent to the official ASR endpoint.
-    const bases = [provider.baseUrl, runtime.getModel("deepseek", provider.model)?.baseUrl];
-    if (bases.some(base => base && URL.parse(base)?.origin !== "https://api.deepseek.com")) return;
-    return runtime;
-  }
   ipcMain.handle("settings:voice-input-configured", (event) => {
     requireDesktop(event);
     return !!store.getVoiceInputKey();
@@ -75,15 +65,12 @@ export function registerVoiceInput(store: Store, session: Session, rendererEntry
   });
   ipcMain.handle("settings:voice-input-can-reuse-deepseek-key", async (event) => {
     requireDesktop(event);
-    return !!(await officialDeepSeek());
+    return canReuseOfficialDeepSeekKey(store);
   });
   ipcMain.handle("settings:voice-input-use-deepseek-key", async (event) => {
     requireDesktop(event);
-    const runtime = await officialDeepSeek();
-    const credential = await runtime?.getAuth("deepseek");
-    const key = validateKey.safeParse(credential?.auth.apiKey);
-    if (!key.success || !key.data) return false;
-    return saveKey(key.data);
+    const key = await getOfficialDeepSeekKey(store);
+    return key ? saveKey(key) : false;
   });
   ipcMain.handle("voice-input:transcribe", async (event, requestId: unknown, audio: unknown): Promise<VoiceInputResult> => {
     requireDesktop(event);

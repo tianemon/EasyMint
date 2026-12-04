@@ -13,4 +13,6 @@ export type WebAccessChange =
 export interface WebAccessApi {
   get(): Promise<WebAccessSettings>;
   update(change: WebAccessChange): Promise<WebAccessSettings>;
+  canReuseDeepSeekKey(): Promise<boolean>;
+  useDeepSeekKey(): Promise<WebAccessSettings | null>;
 }

@@ -1,6 +1,7 @@
 import { useEffect, useId, useRef, useState } from "react";
 import { WEB_ACCESS_PROVIDERS, type WebAccessChange, type WebAccessProvider, type WebAccessSettings } from "@shared/web-access";
 import { uiText, useUiLocale } from "../../lib/i18n";
+import { useSettingsStore } from "../../stores/settings-store";
 
 const PROVIDER_LABEL: Record<WebAccessProvider, string> = { deepseek: "DeepSeek", tavily: "Tavily" };
 const EMPTY_KEYS = { deepseek: "", tavily: "" };
@@ -45,10 +46,13 @@ export function WebCapabilityConfig({ showQuotaHints = false }: { showQuotaHints
   useUiLocale();
   const group = useId();
   const api = window.electronAPI.settings.webAccess;
+  const deepSeekProvider = useSettingsStore(state => state.apiProviders?.configs.deepseek);
   const [settings, setSettings] = useState<WebAccessSettings>();
   const [drafts, setDrafts] = useState(EMPTY_KEYS);
   const [visibleKey, setVisibleKey] = useState<WebAccessProvider>();
   const [error, setError] = useState<"load" | "save">();
+  const [reuseAvailable, setReuseAvailable] = useState(false);
+  const [importingKey, setImportingKey] = useState(false);
   const persisted = useRef<WebAccessSettings | undefined>(undefined);
   const pending = useRef(Promise.resolve());
 
@@ -64,6 +68,24 @@ export function WebCapabilityConfig({ showQuotaHints = false }: { showQuotaHints
     return () => { cancelled = true; };
   }, [api]);
 
+  const settingsLoaded = Boolean(settings);
+  const deepSeekKey = settings?.keys.deepseek;
+  useEffect(() => {
+    setReuseAvailable(false);
+    if (!settingsLoaded || deepSeekKey || !api?.canReuseDeepSeekKey) return;
+    let cancelled = false;
+    void api.canReuseDeepSeekKey().then(available => {
+      if (!cancelled) setReuseAvailable(available);
+    }).catch(() => { if (!cancelled) setReuseAvailable(false); });
+    return () => { cancelled = true; };
+  }, [api, deepSeekKey, deepSeekProvider, settingsLoaded]);
+
+  function applySettings(next: WebAccessSettings) {
+    persisted.current = next;
+    setSettings(next);
+    setError(undefined);
+  }
+
   function save(change: WebAccessChange) {
     if (!api) return;
     // A key can blur when the same click selects a service. Apply both edits in order.
@@ -74,14 +96,30 @@ export function WebCapabilityConfig({ showQuotaHints = false }: { showQuotaHints
         : !shouldPersistWebKey(change.key, true, saved.keys[change.provider])) return;
 
       const next = await api.update(change);
-      persisted.current = next;
-      setSettings(next);
+      applySettings(next);
       if (change.action === "saveKey") {
         setDrafts(previous => previous[change.provider] !== change.key
           ? previous : { ...previous, [change.provider]: next.keys[change.provider] });
       }
-      setError(undefined);
     }).catch(() => setError("save"));
+  }
+
+  function importDeepSeekKey() {
+    if (!api?.useDeepSeekKey || importingKey) return;
+    setImportingKey(true);
+    setError(undefined);
+    pending.current = pending.current.then(async () => {
+      if (persisted.current?.keys.deepseek) return;
+      const next = await api.useDeepSeekKey();
+      if (!next) {
+        setReuseAvailable(false);
+        setError("save");
+        return;
+      }
+      applySettings(next);
+      setVisibleKey(previous => previous === "deepseek" ? undefined : previous);
+      setDrafts(previous => ({ ...previous, deepseek: next.keys.deepseek }));
+    }).catch(() => setError("save")).finally(() => setImportingKey(false));
   }
 
   const selected = settings?.provider ?? "tavily";
@@ -90,6 +128,7 @@ export function WebCapabilityConfig({ showQuotaHints = false }: { showQuotaHints
       {WEB_ACCESS_PROVIDERS.map(provider => {
         const label = PROVIDER_LABEL[provider];
         const show = visibleKey === provider;
+        const keyDisabled = !settings || (provider === "deepseek" && importingKey);
         return (
           <div key={provider} className="space-y-1.5">
             <label className="flex w-fit cursor-pointer items-center gap-2 text-xs font-medium text-text-primary">
@@ -107,7 +146,7 @@ export function WebCapabilityConfig({ showQuotaHints = false }: { showQuotaHints
                 aria-label={`${label} API Key`}
                 placeholder={provider === "deepseek" ? "sk-..." : "tvly-..."}
                 autoComplete="off"
-                disabled={!settings}
+                disabled={keyDisabled}
                 value={drafts[provider]}
                 onChange={event => {
                   const key = event.currentTarget.value;
@@ -117,7 +156,7 @@ export function WebCapabilityConfig({ showQuotaHints = false }: { showQuotaHints
                 onKeyDown={event => { if (event.key === "Enter") event.currentTarget.blur(); }}
               />
               <button
-                type="button" disabled={!settings}
+                type="button" disabled={keyDisabled}
                 className="absolute right-1.5 top-1/2 -translate-y-1/2 text-text-secondary hover:text-text-primary transition-colors"
                 onClick={() => setVisibleKey(show ? undefined : provider)}
                 aria-label={`${label} ${uiText(show ? "ui.WebCapabilityConfig.hideKey" : "ui.WebCapabilityConfig.showKey")}`}
@@ -130,7 +169,14 @@ export function WebCapabilityConfig({ showQuotaHints = false }: { showQuotaHints
               </button>
             </div>
             {provider === "deepseek" ? (
-              <p className="text-[length:var(--text-2xs)] text-text-muted">{uiText("ui.WebCapabilityConfig.deepseekKeyHint")}</p>
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <p className="text-[length:var(--text-2xs)] text-text-muted">{uiText("ui.WebCapabilityConfig.deepseekKeyHint")}</p>
+                {reuseAvailable && !deepSeekKey && !drafts.deepseek.trim() && (
+                  <button type="button" className="settings-action settings-action--compact" disabled={importingKey} onClick={importDeepSeekKey}>
+                    {uiText("voiceInput.reuseDeepSeekConfirm")}
+                  </button>
+                )}
+              </div>
             ) : !settings?.keys.tavily && <TavilyHint showQuotaHints={showQuotaHints} />}
           </div>
         );
