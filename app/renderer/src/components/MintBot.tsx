@@ -565,13 +565,16 @@ export function MintBotWindow(): JSX.Element {
               setInput(draft => appendVoiceTranscript(draft, text));
               noteActivity();
             }} />
-            {view?.turnId && <button type="button" className="stop-btn" onClick={stopReply}
-              title={uiText("ui.MintBot.stopReply")} aria-label={uiText("ui.MintBot.stopReply")}>
-              <svg aria-hidden="true" className="w-4 h-4" viewBox="0 0 16 16" fill="currentColor">
-                <rect x="3" y="3" width="10" height="10" rx="1" />
-              </svg>
-            </button>}
-            <ChatSendButton disabled={!canSend} onClick={() => { void send(); textarea.current?.focus(); }} />
+            {view?.turnId ? (
+              <button type="button" className="stop-btn" onClick={stopReply}
+                title={uiText("ui.MintBot.stopReply")} aria-label={uiText("ui.MintBot.stopReply")}>
+                <svg aria-hidden="true" className="w-4 h-4" viewBox="0 0 16 16" fill="currentColor">
+                  <rect x="3" y="3" width="10" height="10" rx="1" />
+                </svg>
+              </button>
+            ) : (
+              <ChatSendButton disabled={!canSend} onClick={() => { void send(); textarea.current?.focus(); }} />
+            )}
           </div>
         </ChatInputCard>
       </div>

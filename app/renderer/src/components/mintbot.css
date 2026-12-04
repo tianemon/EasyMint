@@ -136,7 +136,7 @@ html[data-platform="win32"] .mintbot-header.tabbar-v3 {
 .mintbot-thread pre { overflow-x: auto; }
 .mintbot-compose { flex: none; padding-bottom: clamp(12px, 3vh, 26px); }
 .mintbot-card.input-card { display: flex; align-items: center; gap: var(--s2); margin: 0; padding: 6px var(--s2); border-radius: 22px; }
-.mintbot-card .send-btn { align-self: flex-end; border-radius: 50%; }
+.mintbot-card :is(.send-btn, .stop-btn) { align-self: flex-end; border-radius: 50%; }
 .mintbot-card .chat-input { field-sizing: content; min-width: 0; min-height: 1lh; max-height: 5lh; overflow-y: auto; overscroll-behavior: contain; }
 .mintbot-compose p[role="alert"] { color: var(--color-danger); font-size: var(--text-sm); overflow-wrap: anywhere; }
 .mintbot-settings {
