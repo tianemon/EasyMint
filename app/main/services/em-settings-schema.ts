@@ -54,7 +54,7 @@ export const EM_PATH = {
   permissionChatMode: "permissions.chatMode",
   permissionSandboxDisabled: "permissions.sandboxDisabled",
   sandboxExtraDomains: "sandbox.extraDomains",
-  // ── capabilities（模型能力增强：视觉识图 / 联网搜索抓取）──
+  // ── capabilities（旧视觉配置兼容 / 联网搜索抓取）──
   capabilityVisionMode: "capabilities.vision.mode",
   capabilityVisionBaseUrl: "capabilities.vision.baseUrl",
   capabilityVisionModel: "capabilities.vision.model",
@@ -236,7 +236,7 @@ export function deletePath(data: Record<string, unknown>, path: string): void {
 // （`mcp-service.ts` 的 `{ ...apiKeys, ...cfgEnv }`），且 `api-clients.ts` 的启用判据与渲染层
 // 三处整对象读改写都按 Record 工作。保持 Record 形态 = 这些调用点零改动，注入行为也完全不变。
 
-/** 结构化字段 ↔ 环境变量名。**键名是 MCP 注入契约，不是显示名，不要改**。 */
+/** 旧识图配置只保留读写兼容：这些变量仍可能被用户的 MCP server 使用。 */
 const VISION_ENV_TO_PATH: Record<string, string> = {
   VISION_MODE: EM_PATH.capabilityVisionMode,
   VISION_BASE_URL: EM_PATH.capabilityVisionBaseUrl,

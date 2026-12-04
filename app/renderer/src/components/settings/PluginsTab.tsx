@@ -892,13 +892,13 @@ function McpTab({ projectPath: projectPathProp }: { projectPath?: string }): JSX
     <div className="px-6 py-4 overflow-y-auto space-y-5">
       {loadError && <p className="text-danger text-xs">{appText(loadError)}</p>}
 
-      {Array.from(allKeys.entries()).filter(([k]) => k !== "VISION_API_KEY" && k !== "TAVILY_API_KEY").length > 0 && (
+      {Array.from(allKeys.entries()).filter(([k]) => k !== "TAVILY_API_KEY").length > 0 && (
         <section>
           <h3 className="text-sm font-medium text-text-secondary mb-2">API Keys</h3>
           <p className="text-[length:var(--text-11)] text-text-secondary mb-3">
             {uiText("ui.PluginsTab.thirdPartyServiceKeysSuppliedAsEnvironment")}</p>
           <div className="bg-surface-alt rounded-[var(--radius-lg)] px-4 py-3 space-y-2">
-            {Array.from(allKeys.entries()).filter(([k]) => k !== "VISION_API_KEY" && k !== "TAVILY_API_KEY").map(([key, val]) => (
+            {Array.from(allKeys.entries()).filter(([k]) => k !== "TAVILY_API_KEY").map(([key, val]) => (
               <div key={key}>
                 <label className="text-xs text-text-secondary block mb-1">{key}</label>
                 <div className="relative">

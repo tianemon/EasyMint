@@ -12,6 +12,7 @@ import type { ToolDefinition } from "../pi-sdk";
 import { getCreateBashToolDefinition } from "../pi-sdk";
 import { backgroundShellRegistry, type BackgroundShell, resolveSpawn } from "./registry";
 import { spawn } from "node:child_process";
+import crossSpawn from "cross-spawn";
 import { createCodingAwareDecoder, createAnsiStripper, stripAnsi } from "./encoding";
 import { HumanActionDetector, type HumanAction } from "./human-action";
 import { ensureSandbox, wrapForSandbox, annotateSandboxFailures, isSandboxBypassedForMode } from "../sandbox/manager";
@@ -27,9 +28,9 @@ import { trackChild, untrackChild } from "../process-registry";
  * ⚠️ 这里**故意不接受裸命令字符串**（类型层面堵死一类真实回归）：
  * 裸字符串会让 `resolveSpawn` 回退到宿主 `process.env`，于是标准/只读档的运行区隔离
  * （HOME / TMPDIR / 包缓存重定向）在该路径上整体失效——而**关沙盒只换执行后端，不该跳过环境处理**。
- * 所以所有执行入口一律用 `wrapForSandbox` 产出的规格（它两条分支都带 env）。
+ * 沙盒执行使用 `wrapForSandbox` 产出的规格，原生执行也必须传入编译后的环境。
  */
-export type ExecutionTarget = ({ argv: string[] } | { command: string }) & {
+export type ExecutionTarget = ({ argv: string[]; windowsCommand?: boolean } | { command: string }) & {
   env: NodeJS.ProcessEnv;
   release?: () => Promise<void>;
   violationKey?: string;
@@ -124,7 +125,9 @@ export async function executeForeground(
       (opts as { env?: Record<string, string> }).env = composeExecutionEnvironment(opts.env, ctx);
     }
     assertExecutionCanStart(command, signal);
-    const child = spawn(file, args, opts);
+    const child = "argv" in command && command.windowsCommand
+      ? crossSpawn(file, args, opts)
+      : spawn(file, args, opts);
     // 登记进退出清场：退出瞬间这条命令若还在跑（长命令/dev server），随 EM 一起收掉。
     // detached 取自 spawn 规格（Unix 下 resolveSpawn 给 shell:true + detached → 可整组杀）
     trackChild(child, { detached: (opts as { detached?: boolean } | undefined)?.detached === true });
@@ -294,6 +297,7 @@ export async function createEnhancedBashTool(
     promptSnippet: "执行 bash 命令(默认前台同步;仅长驻服务/监听器用后台)",
     promptGuidelines: [
       ...(Array.isArray(native.promptGuidelines) ? native.promptGuidelines : []),
+      ...(process.platform === "win32" ? ["在 Windows 优先使用 powershell 执行原生命令、npm 安装和构建。只有脚本或语法需要 Bash 时才使用 bash。"] : []),
       "默认前台执行：查询、安装、测试、构建、登录、发布直接跑，等结果即可，不要成习惯地转后台",
       "只有「必须持续运行、期间还要推进别的事」才用 background: true(开发服务器、监听器、长轮询等待)；不要因为可能慢就转后台，也不要按时长自动决定",
       "登录/发布等可能出现授权链接、验证码提示的命令必须前台执行；即使系统会把输出里的授权提示直接弹给用户，也不要自己把链接抄进正文或要求用户去翻日志面板",
@@ -350,6 +354,7 @@ export async function createEnhancedBashTool(
         // Windows工具准备与路径选择统一由执行管理器完成。
         const spec = await wrapForSandbox(command, {
           context, signal,
+          onPreparation: onUpdate ? message => onUpdate(ok(message)) : undefined,
         });
         execTarget = spec.kind === "argv"
           ? { argv: spec.argv, env: spec.env, release: spec.release, violationKey: spec.violationKey, exemptReason: spec.exemptReason }

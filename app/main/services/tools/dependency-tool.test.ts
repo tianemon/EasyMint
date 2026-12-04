@@ -1,9 +1,10 @@
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createDependencyTool, dependencyToolInternals } from "./dependency-tool";
 import { wrapToolWithPermission } from "../permission/wrap-tool";
 
-const mocks = vi.hoisted(() => ({ spawn: vi.fn(), wrap: vi.fn() }));
+const mocks = vi.hoisted(() => ({ spawn: vi.fn(), windowsSpawn: vi.fn(), wrap: vi.fn() }));
 vi.mock("node:child_process", () => ({ spawn: mocks.spawn }));
+vi.mock("cross-spawn", () => ({ default: mocks.windowsSpawn }));
 vi.mock("electron", () => ({ app: { getPath: () => "/tmp", isPackaged: false } }));
 vi.mock("../pi-sdk", () => ({ getDefineToolFn: async () => (tool: unknown) => tool }));
 vi.mock("../project-rule-files", () => ({ markProjectRuleChanged: vi.fn() }));
@@ -12,6 +13,9 @@ vi.mock("../sandbox/manager", () => ({
   isSandboxBypassedForMode: () => true,
   wrapForSandbox: mocks.wrap,
 }));
+
+beforeEach(() => vi.clearAllMocks());
+afterEach(() => vi.unstubAllGlobals());
 
 describe("受管理依赖安装", () => {
   it("包名始终作为单个 shell 参数，不能注入命令", () => {
@@ -58,7 +62,7 @@ describe("受管理依赖安装", () => {
         assertExecutionCanStart: startCheck,
       }),
     });
-    const result = tool.execute("fixture", { manager: "npm", scope: "user", packages: ["fixture-test"] }, undefined, undefined, {} as never);
+    const result = tool.execute("fixture", { manager: "cargo", scope: "user", packages: ["fixture-test"] }, undefined, undefined, {} as never);
     const rejected = expect(result).rejects.toThrow("mock permission revoked");
     await vi.waitFor(() => expect(mocks.wrap).toHaveBeenCalledOnce());
     revoked = true;
@@ -67,5 +71,27 @@ describe("受管理依赖安装", () => {
     expect(startCheck).toHaveBeenCalledOnce();
     expect(mocks.spawn).not.toHaveBeenCalled();
     expect(release).toHaveBeenCalledOnce();
+  });
+
+  it("passes npm arguments and the compiled environment to the Windows launcher without preparing Bash", async () => {
+    const windows = Object.create(process);
+    Object.defineProperty(windows, "platform", { value: "win32" });
+    vi.stubGlobal("process", windows);
+    mocks.windowsSpawn.mockImplementationOnce(() => { throw new Error("stop before spawn"); });
+    const environment = { Path: "C:\\Program Files\\nodejs", NPM_CONFIG_CACHE: "F:\\project-cache" };
+    const tool = wrapToolWithPermission(await createDependencyTool("F:\\project"), {
+      canUseTool: async (_name, input) => ({
+        behavior: "allow",
+        updatedInput: input,
+        executionPolicy: { workspaceRealPath: "F:\\project", mode: "full", environment } as never,
+      }),
+    });
+    await expect(tool.execute("fixture", {
+      manager: "npm", scope: "project", dev: true, packages: ["file:../Local dependency"],
+    }, undefined, undefined, {} as never)).rejects.toThrow("stop before spawn");
+    expect(mocks.wrap).not.toHaveBeenCalled();
+    expect(mocks.windowsSpawn).toHaveBeenCalledWith("npm", ["install", "--save-dev", "file:../Local dependency"], expect.objectContaining({
+      cwd: "F:\\project", env: environment,
+    }));
   });
 });

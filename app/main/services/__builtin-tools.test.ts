@@ -42,21 +42,12 @@ describe("内置能力只看 key", () => {
     settings = { builtinTools: { webSearch: true, webFetch: true, vision: true } };
     expect(isToolEnabled("webSearch")).toBe(false);
     expect(isToolEnabled("webFetch")).toBe(false);
-    expect(isToolEnabled("vision")).toBe(false);
   });
 
-  it("图片识别同理：有 key 即启用；只写空白不算（否则工具会注册出来、调用时才失败）", () => {
-    settings = { apiKeys: { VISION_API_KEY: "sk-x" } };
-    expect(isToolEnabled("vision")).toBe(true);
-
-    settings = { apiKeys: { VISION_API_KEY: "   " } };
-    expect(isToolEnabled("vision")).toBe(false);
-    settings = { apiKeys: {} };
-    expect(isToolEnabled("vision")).toBe(false);
+  it("旧识图密钥不会启用联网工具", () => {
+    settings = { apiKeys: { VISION_API_KEY: "legacy-key" } };
+    expect(isToolEnabled("webSearch")).toBe(false);
+    expect(isToolEnabled("webFetch")).toBe(false);
   });
 
-  it("搜网与识图互不牵连：只有 Tavily key 时识图仍不可用", () => {
-    settings = { apiKeys: { TAVILY_API_KEY: "tvly-xxx" } };
-    expect(isToolEnabled("vision")).toBe(false);
-  });
 });

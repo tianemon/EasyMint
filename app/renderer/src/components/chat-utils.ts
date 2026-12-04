@@ -8,6 +8,7 @@ import { toolPresentation } from "@shared/tool-presentation";
 import { uiText, appMessage } from "../lib/i18n";
 import type { StreamEntry, TextEntry } from "./StreamPanel";
 import { IMAGE_PARTIAL_PATH_NOTE, IMAGE_PATH_ONLY_NOTE } from "@shared/image-context";
+import { inlineImages, inlineImageSrc, type InlineImage } from "@shared/inline-images";
 import { updateNestedCalls, type NestedToolCalls, type NestedToolEvent } from "@shared/nested-calls";
 
 export function applyNestedToolEvent(entries: StreamEntry[], event: NestedToolEvent): StreamEntry[] {
@@ -31,6 +32,7 @@ export function toolResultEntry(
     nestedCalls?: NestedToolCalls;
     presentation?: Extract<StreamEntry, { kind: "tool_result" }>["presentation"];
     durationMs?: number; imagePath?: string; timestamp?: number;
+    images?: InlineImage[]; imageCount?: number;
   },
   source?: string,
 ): Extract<StreamEntry, { kind: "tool_result" }> {
@@ -44,9 +46,37 @@ export function toolResultEntry(
     presentation: event.presentation,
     durationMs: event.durationMs,
     imagePath: event.imagePath,
+    ...(event.images?.length ? { images: event.images } : {}),
+    ...(event.imageCount ? { imageCount: event.imageCount } : {}),
     timestamp: event.timestamp ?? Date.now(),
     ...(source ? { source } : {}),
   };
+}
+
+/** Replayed metadata must not replace images already received from the live desktop event. */
+export function mergeToolResultImages(
+  previous: Extract<StreamEntry, { kind: "tool_result" }> | undefined,
+  next: Extract<StreamEntry, { kind: "tool_result" }>,
+): Extract<StreamEntry, { kind: "tool_result" }> {
+  return !next.images?.length && previous?.images?.length
+    ? { ...next, images: previous.images, imageCount: next.imageCount ?? previous.imageCount }
+    : next;
+}
+
+/** Cumulative assistant snapshots do not contain the separate tool-result messages. */
+export function mergeAssistantSnapshot(previous: readonly StreamEntry[], next: StreamEntry[]): StreamEntry[] {
+  const merged = next.map(entry => entry.kind === "tool_result"
+    ? mergeToolResultImages(previous.find((item): item is Extract<StreamEntry, { kind: "tool_result" }> => item.kind === "tool_result" && item.toolUseId === entry.toolUseId), entry)
+    : entry);
+  const retained = previous.filter(entry => (entry.kind === "tool_result" || entry.kind === "tool_output")
+    && !merged.some(item => item.kind === entry.kind && item.toolUseId === entry.toolUseId));
+  return [...merged, ...retained];
+}
+
+function toolContentText(content: unknown): string {
+  return Array.isArray(content)
+    ? content.map((block: unknown) => (block as { type?: string; text?: string })?.type === "text" ? (block as { text?: string }).text ?? "" : "").join("")
+    : String(content ?? "");
 }
 
 /** 附件项（图片或文档） */
@@ -54,6 +84,7 @@ export interface AttachItem {
   name: string;
   path: string;
   dataUrl?: string;
+  fallbackImage?: InlineImage;
   kind: "image" | "doc";
 }
 
@@ -78,6 +109,8 @@ export interface ChatMessage {
   text?: string;
   assetContext?: string;
   attaches?: AttachItem[];
+  /** Actual encoded image blocks in the user message; never reconstructed from a path. */
+  inputImages?: InlineImage[];
   entries?: StreamEntry[];
   timestamp: number;
   /** 系统消息类型(customType: system_message)——按 details.kind 分支渲染 */
@@ -121,7 +154,9 @@ export function piBlocksToEntries(blocks: Array<{ type: string; text?: string; p
     } else if (b.type === "tool_use") {
       result.push({ kind: "tool_use", id: b.id || "", name: b.name || "?", input: b.input || {}, timestamp: ts, collapsed: false, source: "chat" });
     } else if (b.type === "tool_result") {
-      result.push({ kind: "tool_result", toolUseId: b.id || "", name: (b as { name?: string }).name, content: String(b.content ?? ""), isError: false, timestamp: ts, source: "chat" });
+      const images = inlineImages(b.content);
+      result.push({ kind: "tool_result", toolUseId: b.id || "", name: (b as { name?: string }).name, content: toolContentText(b.content), isError: false, timestamp: ts, source: "chat",
+        ...(images.length ? { images, imageCount: images.length } : {}) });
     }
   }
   return result;
@@ -187,18 +222,26 @@ export function mapSessionMessages(msgs: Array<{ type: string; uuid?: string; me
     const uuid = m.uuid;
     if (m.type === "user") {
       const content = (m.message as { content?: string | unknown[] })?.content;
+      const images = inlineImages(content);
       const text = typeof content === "string" ? content : Array.isArray(content)
         ? content.map((b: unknown) => (b as { text?: string })?.text ?? "").join("")
         : "";
-      if (text) {
+      if (text || images.length) {
         const visibleText = stripSelectionContext(text);
         const { attaches, cleanText } = parseAttachMarkers(visibleText);
+        const imageAttachments = attaches.filter(attachment => attachment.kind === "image");
+        if (images.length && imageAttachments.length === images.length) {
+          imageAttachments.forEach((attachment, index) => { attachment.fallbackImage = images[index]!; });
+        } else if (images.length && !imageAttachments.length) {
+          images.forEach((image, index) => attaches.push({ kind: "image", name: uiText("ui.ChatBlocks.imageNumber", { v0: index + 1 }), path: "", dataUrl: inlineImageSrc(image) }));
+        }
         const imagesPathOnly = cleanText.includes(IMAGE_PATH_ONLY_NOTE);
         const msgObj = m.message as { customType?: string; details?: Record<string, unknown> };
         const id = ++nextId;
         mapped.push({
           id, role: "user", ...(visibleText === text ? {} : {assetContext:text.slice(visibleText.length+1)}), text: cleanText.replace(IMAGE_PATH_ONLY_NOTE, "").replace(IMAGE_PARTIAL_PATH_NOTE, "").trim(), keyId: uuid ? `d-${uuid}-${id}` : undefined, entryId: uuid,
           attaches: attaches.length > 0 ? attaches : undefined, timestamp: ts,
+          ...(!msgObj.customType && images.length ? { inputImages: images } : {}),
           // 系统消息结构身份(custom_message 条目):前端按 customType/kind 渲染
           customType: msgObj.customType, details: msgObj.details,
           // 被「单条移出上下文」摘掉的历史消息：条目还在分支上，标出来并给恢复入口（见 contextEditAction）。
@@ -222,7 +265,9 @@ export function mapSessionMessages(msgs: Array<{ type: string; uuid?: string; me
             // 主进程出口已统一归一化(toolCall→tool_use、arguments→input),这里只认一种格式
             entries.push({ kind: "tool_use", id: (b as { id?: string }).id || "", name: b.name || "?", input: b.input || {}, timestamp: ts, collapsed: false, source: "chat" });
           } else if (b.type === "tool_result") {
-            entries.push({ kind: "tool_result", toolUseId: b.tool_use_id || "", name: (b as { name?: string }).name, content: String(b.content ?? ""), isError: !!b.is_error, timestamp: ts, source: "chat" });
+            const images = inlineImages(b.content);
+            entries.push({ kind: "tool_result", toolUseId: b.tool_use_id || "", name: (b as { name?: string }).name, content: toolContentText(b.content), isError: !!b.is_error, timestamp: ts, source: "chat",
+              ...(images.length ? { images, imageCount: images.length } : {}) });
           }
         }
         if (entries.length === 0) {
@@ -247,14 +292,14 @@ export function mapSessionMessages(msgs: Array<{ type: string; uuid?: string; me
     } else if (m.type === "toolResult") {
       // 独立 toolResult 消息(磁盘):按 toolCallId 关联到 AI 消息的 tool_use;无匹配则追加到最近 AI 消息(独立结果)
       const tm = m.message as { toolCallId?: string; toolName?: string; content?: unknown; isError?: boolean; nestedCalls?: NestedToolCalls; details?: unknown; durationMs?: number };
-      const content = Array.isArray(tm.content)
-        ? tm.content.map((b: unknown) => (b as { text?: string })?.text ?? "").join("")
-        : String(tm.content ?? "");
+      const content = toolContentText(tm.content);
+      const images = inlineImages(tm.content);
       const resultEntry: StreamEntry = {
         kind: "tool_result", toolUseId: tm.toolCallId || "", name: tm.toolName, content, isError: !!tm.isError, timestamp: ts, source: "chat",
         nestedCalls: tm.nestedCalls, durationMs: tm.durationMs,
         presentation: toolPresentation(content, tm.details, !!tm.isError),
         imagePath: (tm.details as { generatedImagePath?: string } | undefined)?.generatedImagePath,
+        ...(images.length ? { images, imageCount: images.length } : {}),
       };
       // 先找含匹配 tool_use 的 AI 消息;无匹配则追加到最近 AI 消息
       let matched = false;

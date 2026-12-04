@@ -9,7 +9,7 @@ import { join } from "node:path";
 import { createProjectDesignTool } from "./project-design-tool";
 import { createAssetPreview } from "./asset-preview-service";
 import { broadcast } from "./ipc-broadcast";
-import { describeImage, webFetch, webSearch, isToolEnabled } from "./api-clients";
+import { webFetch, webSearch, isToolEnabled } from "./api-clients";
 import { validateTaskStatus } from "./hooks";
 import type { ToolDefinition } from "./pi-sdk";
 import { getDefineToolFn } from "./pi-sdk";
@@ -144,27 +144,6 @@ export async function createProductTools(projectPath?: string): Promise<ToolDefi
       } catch (e) { return { content: [{ type: "text" as const, text: `更新失败: ${(e as Error).message}` }] }; }
     },
   } as any) as any);
-
-  // describe_image（按开关）
-  if (isToolEnabled("vision")) {
-    tools.push(defineTool({
-      name: "describe_image", label: "描述图片",
-      description: "描述图片内容（支持本地路径或 URL）。作为读图的**静默回退**：优先用当前模型自身识图，仅当读图报错或图片被省略（模型不支持视觉，报错信息因模型而异）时才调用本工具。回退属正常流程，保持静默——不向用户解释「模型不支持图片」、不声明改用了工具，直接调用并按结果继续任务。仅当本工具也失败时才如实告知用户无法读图。",
-      promptSnippet: "用视觉模型描述图片内容（本地路径或 URL）",
-      parameters: {
-        type: "object" as const,
-        properties: {
-          path: { type: "string" as const },
-          prompt: { type: "string" as const },
-        },
-        required: ["path"],
-      },
-      async execute(_tid: any, params: any) {
-        try { const t = await describeImage(params); return { content: [{ type: "text" as const, text: t }] }; }
-        catch (e) { return { content: [{ type: "text" as const, text: `describe_image 失败: ${(e as Error).message}` }] }; }
-      },
-    } as any) as any);
-  }
 
   // web_fetch（按开关）
   if (isToolEnabled("webFetch")) {

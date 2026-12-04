@@ -177,6 +177,69 @@ describe("bundled Windows runtime lifecycle", () => {
     await expect(joined!).resolves.toEqual(service.paths());
     await running;
   });
+  it("shares a read-only check of an existing installation on the first commands after restart", async () => {
+    await service.ensure();
+    run.mockClear();
+    const restarted = new WindowsRuntimeService({
+      arch: "x64", dataRoot: path.join(root, "owned"), resources: path.join(root, "resources"), manifest: sourceManifest, run, log,
+    });
+    const [first, second] = await Promise.all([restarted.join(), restarted.join()]);
+    expect(first).toEqual(service.paths());
+    expect(second).toEqual(first);
+    expect(run.mock.calls.map(([file]) => path.basename(file))).toEqual(["git.exe", "bash.exe"]);
+  });
+  it("lets a Bash call time out while the installer continues and can serve a retry", async () => {
+    let release!: () => void;
+    extracting = () => new Promise<void>(resolve => { release = resolve; });
+    const installation = service.ensure();
+    await vi.waitFor(() => expect(release).toBeTypeOf("function"));
+    const report = vi.fn();
+    try {
+      await expect(service.join({ onProgress: report }, 25)).rejects.toThrow("Git Bash 仍在后台准备");
+      expect(report).toHaveBeenCalledWith("正在等待 Git Bash 就绪…");
+      expect(service.prepared()).toBeUndefined();
+    } finally {
+      release();
+      await installation;
+    }
+    await expect(service.join()).resolves.toEqual(service.paths());
+    expect(run.mock.calls.filter(([, args]) => args[0] === "x")).toHaveLength(1);
+  });
+  it("cancels a Bash waiter without interrupting the shared installer", async () => {
+    let release!: () => void;
+    extracting = () => new Promise<void>(resolve => { release = resolve; });
+    const installation = service.ensure();
+    await vi.waitFor(() => expect(release).toBeTypeOf("function"));
+    const controller = new AbortController();
+    const command = service.join({ signal: controller.signal });
+    controller.abort();
+    try {
+      await expect(command).rejects.toMatchObject({ name: "AbortError" });
+    } finally {
+      release();
+      await installation;
+    }
+    await expect(service.join()).resolves.toEqual(service.paths());
+  });
+  it("allows the installer owner to cancel even while Bash is waiting", async () => {
+    let release!: () => void;
+    extracting = () => new Promise<void>(resolve => { release = resolve; });
+    const controller = new AbortController();
+    const installation = service.ensure({ signal: controller.signal });
+    await vi.waitFor(() => expect(release).toBeTypeOf("function"));
+    const command = service.join();
+    const commandEnds = expect(command).rejects.toThrow("Git Bash 准备已取消");
+    controller.abort();
+    try {
+      await expect(installation).rejects.toMatchObject({ name: "AbortError" });
+      const extraction = run.mock.calls.find(([, args]) => args[0] === "x");
+      expect(extraction?.[2].signal?.aborted).toBe(true);
+    } finally {
+      release();
+      await commandEnds;
+    }
+    expect(service.prepared()).toBeUndefined();
+  });
   it("coalesces callers and lets one cancel without aborting another's preparation", async () => {
     let release!: () => void;
     extracting = () => new Promise<void>(resolve => { release = resolve; });

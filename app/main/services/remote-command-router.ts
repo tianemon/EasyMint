@@ -10,6 +10,7 @@ import { getPendingAskSnapshots, respondAsk } from "./agent-service";
 import { backgroundShellRegistry } from "./background-shell/registry";
 import { getOwnedSessionIds, getRunningSummary } from "./task/registry";
 import { broadcast } from "./ipc-broadcast";
+import { inlineImages } from "../../shared/inline-images";
 import { normalizePermissionMode } from "./permission/execution-context";
 import { applySessionPermissionTransition } from "./session-permission-transition";
 import {
@@ -169,14 +170,18 @@ export class RemoteCommandRouter {
       undefined,
       undefined,
     );
-    broadcast("agent:stream", {
+    const inputImages = inlineImages(attached.images);
+    const userEvent = {
       type: "user_message",
       sessionId: result.sessionId,
       chatId: result.chatId,
       text: text || attached.details.map((item) => item.name).join("、"),
       timestamp: Date.now(),
       details: { source: "mobile", sourceDeviceId: deviceId, messageId: randomUUID(), attachments: attached.details },
-    });
+      ...(inputImages.length ? { imageCount: inputImages.length } : {}),
+    };
+    if (inputImages.length) broadcast("agent:stream", userEvent, { ...userEvent, images: inputImages });
+    else broadcast("agent:stream", userEvent);
     return result;
   }
 
@@ -190,13 +195,17 @@ export class RemoteCommandRouter {
     if (!text && attached.markers.length === 0) throw Object.assign(new Error("消息或附件不能为空"), { code: "INVALID_COMMAND" });
     const agentText = [...attached.markers, ...(text ? [text] : [])].join("\n");
     await this.agentService.steer(sessionId, agentText, attached.images.length ? attached.images : undefined);
-    broadcast("agent:stream", {
+    const inputImages = inlineImages(attached.images);
+    const userEvent = {
       type: "user_message",
       sessionId,
       text: text || attached.details.map((item) => item.name).join("、"),
       timestamp: Date.now(),
       details: { source: "mobile", sourceDeviceId: deviceId, messageId: randomUUID(), attachments: attached.details },
-    });
+      ...(inputImages.length ? { imageCount: inputImages.length } : {}),
+    };
+    if (inputImages.length) broadcast("agent:stream", userEvent, { ...userEvent, images: inputImages });
+    else broadcast("agent:stream", userEvent);
     return { ok: true };
   }
 

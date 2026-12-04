@@ -57,6 +57,28 @@ async function loadService() {
 
 describe("MCP 配置：唯一位置与首次落点", () => {
 
+  it("preserves legacy vision settings for custom MCP servers without reviving the removed built-in", async () => {
+    const vision = { mode: "anthropic", baseUrl: "https://example.test", model: "legacy", apiKey: "legacy-key" };
+    const savedVision = { ...vision };
+    const settings = { capabilities: { vision, web: { apiKey: "web-key" } }, env: { CUSTOM_TOKEN: "token" } };
+    writeAt(home, "em-settings.json", JSON.stringify(settings));
+    writeAt(path.join(home, "agent"), "mcp.json", JSON.stringify({
+      mcpServers: { custom: { type: "stdio", command: "test", env: { VISION_API_KEY: "" } } },
+    }));
+    const mcp = await loadService();
+    const required = mcp.getMcpRequiredKeys();
+    expect(required["easymint-vision"]).toBeUndefined();
+    expect(required.custom).toMatchObject({ VISION_API_KEY: "已配置" });
+    expect(required["easymint-web-fetch"]).toEqual({ TAVILY_API_KEY: "已配置" });
+
+    const { apiKeysFromDisk, applyApiKeysToDisk } = await import("./em-settings-schema");
+    const keys = apiKeysFromDisk(settings);
+    expect(keys).toMatchObject({ VISION_API_KEY: "legacy-key", TAVILY_API_KEY: "web-key", CUSTOM_TOKEN: "token" });
+    applyApiKeysToDisk(settings, { ...keys, TAVILY_API_KEY: "updated-web-key" });
+    expect(settings.capabilities.vision).toEqual(savedVision);
+    expect(settings.capabilities.web.apiKey).toBe("updated-web-key");
+  });
+
   it("新位置已有配置时完全接管旧位置", async () => {
     writeAt(path.join(home, "agent"), "mcp.json", JSON.stringify({
       mcpServers: { current: { type: "stdio", command: "c", args: [] } },

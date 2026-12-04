@@ -3,7 +3,7 @@ import { buildRunningProcessSlices } from "./chat-running-process";
 import { buildTurnPresentations } from "./chat-turn-presentation";
 import { buildProcessRecords, completedProcessChunks } from "./execution-process-model";
 import { toolActivity } from "./tool-activity";
-import type { ChatMessage } from "./chat-utils";
+import { mapSessionMessages, mergeAssistantSnapshot, mergeToolResultImages, toolResultEntry, type ChatMessage } from "./chat-utils";
 import type { StreamEntry } from "./StreamPanel";
 const ai = (id: number, entries: StreamEntry[], patch: Partial<ChatMessage> = {}): ChatMessage => ({ id, role: "ai", timestamp: id, entries, ...patch });
 const call: StreamEntry = { kind: "tool_use", id: "read", name: "read", input: {path:"/project/ChatBlocks.tsx"}, timestamp: 0, collapsed: true };
@@ -11,6 +11,61 @@ const text: StreamEntry = { kind: "text", text: "intermediate", timestamp: 1 };
 const result: StreamEntry = { kind: "tool_result", toolUseId: "read", content: "file content", isError: false, timestamp: 2 };
 
 describe("process records and original message ownership", () => {
+  it("restores encoded user input as a folded process item without needing an upload path", () => {
+    const image = { type: "image" as const, mimeType: "image/png", data: "YWJj" };
+    const messages = mapSessionMessages([
+      { type: "user", uuid: "u", message: { timestamp: 1, content: [image] } },
+      { type: "assistant", uuid: "a", message: { timestamp: 2, stopReason: "stop", content: [{ type: "text", text: "Done" }] } },
+    ]);
+    const before = structuredClone(messages);
+    const turns = buildTurnPresentations(messages, false);
+    const chunks = completedProcessChunks(messages, turns).get(1)!;
+    const records = buildProcessRecords(chunks, false);
+    expect(records).toHaveLength(1);
+    expect(records[0]).toMatchObject({ icon: "inline_image", imageResult: { images: [image], count: 1 } });
+    expect(turns.get(1)?.finalEntries.get(1)).toEqual(messages[1]!.entries);
+    expect(messages).toEqual(before);
+  });
+
+  it("associates separate user images with their following assistant segments during a steer", () => {
+    const first = { type: "image" as const, mimeType: "image/png", data: "YQ==" };
+    const second = { type: "image" as const, mimeType: "image/jpeg", data: "Yg==" };
+    const messages: ChatMessage[] = [
+      { id: 1, role: "user", timestamp: 1, inputImages: [first] },
+      ai(2, [call, result], { stopReason: "toolUse" }),
+      { id: 3, role: "user", timestamp: 3, inputImages: [second] },
+      ai(4, [text], { stopReason: "stop", turnOutcome: "completed" }),
+    ];
+    const turns = buildTurnPresentations(messages, false);
+    expect(turns.get(1)?.inputImages?.get(1)?.[0]?.images).toEqual([first]);
+    expect(turns.get(1)?.inputImages?.get(3)?.[0]?.images).toEqual([second]);
+    const chunks = completedProcessChunks(messages, turns).get(1)!;
+    expect(chunks.flatMap(chunk => chunk.entries).filter(entry => entry.kind === "image_input")).toHaveLength(2);
+  });
+  it("reconstructs encoded images from historical tool results and keeps them inside the completed process", () => {
+    const image = { type: "image" as const, mimeType: "image/png", data: "YWJj" };
+    const messages = mapSessionMessages([
+      { type: "assistant", uuid: "a", message: { timestamp: 1, stopReason: "toolUse", content: [{ type: "tool_use", id: "read", name: "read", input: { path: "/missing.png" } }] } },
+      { type: "toolResult", uuid: "b", message: { timestamp: 2, toolCallId: "read", toolName: "read", isError: false, content: [{ type: "text", text: "Read image" }, image] } },
+      { type: "assistant", uuid: "c", message: { timestamp: 3, stopReason: "stop", content: [{ type: "text", text: "Done" }] } },
+    ]);
+    const result = messages[0]!.entries!.find(entry => entry.kind === "tool_result")!;
+    expect(result).toMatchObject({ images: [image], imageCount: 1 });
+    const turns = buildTurnPresentations(messages, false);
+    const chunks = completedProcessChunks(messages, turns).get(0)!;
+    const records = buildProcessRecords(chunks, false);
+    expect(records).toHaveLength(2);
+    expect(records[1]).toMatchObject({ icon: "inline_image", imageResult: { images: [image], count: 1 } });
+    expect(turns.get(0)?.finalEntries.get(1)).toEqual(messages[1]!.entries);
+  });
+
+  it("does not let metadata-only replay erase already-received encoded images", () => {
+    const image = { type: "image" as const, mimeType: "image/png", data: "YWJj" };
+    const live = toolResultEntry({ toolCallId: "read", images: [image], imageCount: 1 });
+    const replay = toolResultEntry({ toolCallId: "read", imageCount: 1 });
+    expect(mergeToolResultImages(live, replay)).toMatchObject({ images: [image], imageCount: 1 });
+    expect(mergeAssistantSnapshot([call, live], [call, text])).toContainEqual(live);
+  });
   it("attaches late results to the original call even after an intermediate conclusion", () => {
     const messages = [ai(1, [call, text], { stopReason: "toolUse" }), ai(2, [result, { ...text, text: "continued" }], { streaming: true })];
     const rows = buildRunningProcessSlices(messages, buildTurnPresentations(messages, true));

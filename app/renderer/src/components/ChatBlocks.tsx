@@ -21,6 +21,8 @@ import { isImagePath } from "@shared/image-files";
 import { intentFromInput } from "@shared/tool-intent";
 import { followDecision } from "./chat-utils";
 import type { NestedToolCalls } from "@shared/nested-calls";
+import type { InlineImage } from "@shared/inline-images";
+import { InlineImageCard } from "./InlineImagePreview";
 
 /** 从文件路径取文件名(tab 标题/标题行显示用) */
 function baseName(p: string): string {
@@ -103,7 +105,7 @@ function toolIconPaths(name: string): JSX.Element | null {
     case "ask_user": case "offer_domain_guidance":
       return (<><path d="M2.992 16.342a2 2 0 0 1 .094 1.167l-1.065 3.29a1 1 0 0 0 1.236 1.168l3.413-.998a2 2 0 0 1 1.099.092 10 10 0 1 0-4.777-4.719"/><path d="M9.09 9a3 3 0 0 1 5.83 1c0 2-3 3-3 3"/><path d="M12 17h.01"/></>);
     // 图片(photo-ai)
-    case "describe_image":
+    case "describe_image": case "inline_image":
       return (<><path d="M15 8h.01"/><path d="M10 21h-4a3 3 0 0 1-3-3V6a3 3 0 0 1 3-3h12a3 3 0 0 1 3 3v5"/><path d="M3 16l5-5c.928-.893 2.072-.893 3 0l1 1"/><path d="M14 21v-4a2 2 0 1 1 4 0v4"/><path d="M14 19h4"/><path d="M21 15v6"/></>);
     default: return null;
   }
@@ -167,7 +169,9 @@ interface ToolResultOnlyBlock {
   input?: Record<string, unknown>;
 }
 
-type Block = TextBlock | ThinkingBlock | ToolGroupBlock | SystemBlock | ToolResultOnlyBlock;
+interface ImageBlock { kind: "images"; images?: InlineImage[]; count: number }
+
+type Block = TextBlock | ThinkingBlock | ToolGroupBlock | SystemBlock | ToolResultOnlyBlock | ImageBlock;
 
 // ── buildBlocks: merge consecutive events of the same type ──
 
@@ -229,6 +233,15 @@ export function buildBlocks(
           input: inp,
         });
       }
+      const imageCount = e.imageCount ?? e.images?.length ?? 0;
+      if (imageCount > 0) {
+        flushText(); flushThink(); flushTool(); flushSys();
+        blocks.push({ kind: "images", images: e.images, count: imageCount });
+      }
+    }
+    else if (e.kind === "image_input") {
+      flushAll();
+      blocks.push({ kind: "images", images: e.images, count: e.images.length });
     }
     else if (e.kind === "tool_output") {
       // 命令执行中的累积输出:关联到同组工具项。不 flush——输出到达不应打断工具分组
@@ -1157,6 +1170,7 @@ export function ChatBlockView({ block, streaming, isStreamingTail, initiallyExpa
     case "tool-group": return <ToolGroupView block={block} streaming={streaming} initiallyExpanded={initiallyExpanded} />;
     case "system": return null;
     case "tool-result-only": return <ToolResultOnlyView block={block} />;
+    case "images": return <InlineImageCard images={block.images} count={block.count} />;
   }
 }
 

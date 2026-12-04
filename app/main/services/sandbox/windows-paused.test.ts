@@ -21,7 +21,11 @@ it("routes Windows standard commands to the native backend and preserves read-on
   await expect(ensureSandbox(standard.workspaceRealPath, "standard")).resolves.toMatchObject({ ok: true });
   await expect(wrapForSandbox("Write-Output test", { context: standard, windowsShell: "powershell" }))
     .resolves.toMatchObject({ kind: "argv", argv: expect.arrayContaining(["powershell.exe"]) });
-  await expect(ensureSandbox(standard.workspaceRealPath, "readonly")).resolves.toMatchObject({ ok: false });
+  await expect(ensureSandbox(standard.workspaceRealPath, "readonly")).resolves.toMatchObject({
+    ok: false, reason: "只读模式禁止执行命令。",
+  });
+  await expect(wrapForSandbox("Write-Output test", { context: { ...standard, mode: "readonly" }, windowsShell: "powershell" }))
+    .rejects.toThrow("只读模式禁止执行命令。");
   await expect(wrapForSandbox("Write-Output test", { context: { ...standard, mode: "full" }, windowsShell: "powershell" }))
     .resolves.toMatchObject({ kind: "argv", argv: expect.arrayContaining(["powershell.exe"]) });
 });

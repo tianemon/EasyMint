@@ -143,6 +143,8 @@ interface StreamEvent {
   partial?: boolean;
   activity?: "thinking" | "text" | "tool";
   imagePath?: string;
+  images?: import("../shared/inline-images").InlineImage[];
+  imageCount?: number;
   durationMs?: number;
   provider?: string;
   model?: string;

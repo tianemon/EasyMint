@@ -16,7 +16,7 @@ import { formatTokenCount } from "../lib/token-format";
 import { uiText, useUiLocale, appText, appMessage } from "../lib/i18n";
 import { useState, useEffect, useLayoutEffect, useRef, useCallback, useMemo, memo } from "react";
 import { useVirtualizer } from "@tanstack/react-virtual";
-import { AttachItem, ChatMessage, PendingUserBubble, displayCompactionSummary, piBlocksToEntries, mergeConsecutiveText, piEventToEntries, displayToolAction, applyNestedToolEvent, toolResultEntry, mapSessionMessages, getMsgCopyText, acceptStreamEvent, claimEntryBubble, needsEditConfirm, rewindUnavailableReason, contextEditAction, retryStatusText, BUSY_PROBE_INTERVAL_MS, BUSY_PROBE_CLEAR_STREAK, stepBusyProbe, stopTarget, needsDeferredStop, shouldSteerSend, resolveSendSessionId } from "./chat-utils";
+import { AttachItem, ChatMessage, PendingUserBubble, displayCompactionSummary, piBlocksToEntries, mergeConsecutiveText, mergeAssistantSnapshot, piEventToEntries, displayToolAction, applyNestedToolEvent, toolResultEntry, mergeToolResultImages, mapSessionMessages, getMsgCopyText, acceptStreamEvent, claimEntryBubble, needsEditConfirm, rewindUnavailableReason, contextEditAction, retryStatusText, BUSY_PROBE_INTERVAL_MS, BUSY_PROBE_CLEAR_STREAK, stepBusyProbe, stopTarget, needsDeferredStop, shouldSteerSend, resolveSendSessionId } from "./chat-utils";
 import { confirmDialog } from "./ui/ConfirmDialog";
 import { toast } from "./ui/Toast";
 import { confirmFullAccess } from "./permission-confirmation";
@@ -62,6 +62,7 @@ import { startsMessageIdentity } from "./chat-message-presentation";
 import { UserMessageText } from "./UserMessageText";
 import { ImageRecoveryDialog } from "./ImageRecoveryDialog";
 import { IMAGE_PARTIAL_PATH_NOTE, IMAGE_PATH_ONLY_NOTE, encodeAttachedImages, pendingImageBase64Bytes, type ContextImageEntry } from "@shared/image-context";
+import { inlineImageSrc } from "@shared/inline-images";
 
 
 interface ChatPanelProps {
@@ -1419,7 +1420,7 @@ export function ChatPanel({ projectPath, active = true, deferSandboxPrewarm = fa
               for (const a of m.attaches) {
                 if (a.kind === "image" && !a.dataUrl && a.path) {
                   loads.push(
-                    window.electronAPI.file.readUpload(a.path).then((url) => { a.dataUrl = url || ""; }).catch(() => {})
+                    window.electronAPI.file.readUpload(a.path).then((url) => { a.dataUrl = url || (a.fallbackImage ? inlineImageSrc(a.fallbackImage) : ""); }).catch(() => { a.dataUrl = a.fallbackImage ? inlineImageSrc(a.fallbackImage) : ""; })
                   );
                 }
               }
@@ -1493,6 +1494,7 @@ export function ChatPanel({ projectPath, active = true, deferSandboxPrewarm = fa
           timestamp: event.timestamp ?? Date.now(),
           streaming: true,
           sourceMessageId: messageId,
+          ...(event.images?.length ? { inputImages: event.images } : {}),
         }, event.timestamp ?? Date.now());
         latestAiIdRef.current = 0;
         busyRef.current = true;
@@ -1565,7 +1567,8 @@ export function ChatPanel({ projectPath, active = true, deferSandboxPrewarm = fa
         }
         const entries = mergeConsecutiveText(rawEntries);
         if (latestAiIdRef.current) {
-          useChatStore.getState().replaceAiEntriesById(sidRef.current, latestAiIdRef.current, entries);
+          const previous = (useChatStore.getState().messagesBySession[sidRef.current] || []).find(m => m.id === latestAiIdRef.current);
+          useChatStore.getState().replaceAiEntriesById(sidRef.current, latestAiIdRef.current, mergeAssistantSnapshot(previous?.entries ?? [], entries));
         } else {
           latestAiIdRef.current = useChatStore.getState().insertUserMsgAt(sidRef.current, {
             role: "ai" as const, entries, timestamp: Date.now(), streaming: true, piTs: frameTs,
@@ -1674,7 +1677,7 @@ export function ChatPanel({ projectPath, active = true, deferSandboxPrewarm = fa
           // 幂等:同 toolUseId 已存在则替换(防重复到达导致重复追加)
           const existingIdx = target.entries.findIndex((e: { kind: string; toolUseId?: string }) => e.kind === "tool_result" && e.toolUseId === event.toolCallId);
           const merged = existingIdx >= 0
-            ? target.entries.map((e: { kind: string; toolUseId?: string }, i: number) => i === existingIdx ? resultEntry : e)
+            ? target.entries.map((e: StreamEntry, i: number) => i === existingIdx && e.kind === "tool_result" ? mergeToolResultImages(e, resultEntry) : e)
             : [...target.entries, resultEntry];
           useChatStore.getState().replaceAiEntriesById(sidRef.current, target.id, merged);
         }
@@ -2346,6 +2349,7 @@ export function ChatPanel({ projectPath, active = true, deferSandboxPrewarm = fa
     if (sentMsgId != null && imageCount > 0) {
       useChatStore.getState().setImagesPathOnly(sidRef.current, sentMsgId, images.length === 0);
     }
+    if (sentMsgId != null) useChatStore.getState().setInputImages(sidRef.current, sentMsgId, images);
 
     // Mint 输出期间发送消息 → steer 插话，不需新建会话
     if (sendSessionId && shouldSteerSend({ forceNewTurn: opts?.afterRewind || opts?.forceNewTurn, busy: busyRef.current, chatId: currentChatRef.current, existingSession: true })) {

@@ -22,7 +22,6 @@ vi.mock("./api-clients", () => ({
   isToolEnabled: () => true,
   webSearch: async (a: Record<string, unknown>) => { h.calls.push(a); return "搜索结果"; },
   webFetch: async (a: Record<string, unknown>) => { h.calls.push(a); return "抓取结果"; },
-  describeImage: async () => "图片描述",
 }));
 
 import { createProductTools } from "./builtin-mcp";
@@ -38,6 +37,10 @@ type RawTool = {
 async function tools(): Promise<RawTool[]> {
   return (await createProductTools("/tmp/fake-project")) as unknown as RawTool[];
 }
+
+it("does not register the retired image-description tool even when capabilities are enabled", async () => {
+  expect((await tools()).some(tool => tool.name === "describe_image")).toBe(false);
+});
 
 it("does not register the removed development-confirmation gate", async () => {
   expect((await tools()).some(tool => tool.name === "show_confirm_dev")).toBe(false);

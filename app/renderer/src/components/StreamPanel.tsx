@@ -1,4 +1,5 @@
 import type { ToolPresentation } from "@shared/tool-presentation";
+import type { InlineImage } from "@shared/inline-images";
 /** 流式条目类型 — 仅类型导出。
  *  StreamPanel 组件 / normalizeEvent / StreamEntryView 等 v2 展示层已废弃删除
  *  （Pi 迁移后无渲染处，ChatPanel 仅使用 StreamEntry 类型）。 */
@@ -38,8 +39,17 @@ interface ToolResultEntry {
   nestedCalls?: NestedToolCalls;
   durationMs?: number;
   imagePath?: string;
+  images?: InlineImage[];
+  imageCount?: number;
   timestamp: number;
   source?: string;
+}
+
+/** Presentation-only copy of encoded images attached to the triggering user message. */
+interface ImageInputEntry {
+  kind: "image_input";
+  images: InlineImage[];
+  timestamp: number;
 }
 
 interface SystemEntry {
@@ -91,6 +101,7 @@ export type StreamEntry =
   | ThinkingEntry
   | ToolUseEntry
   | ToolResultEntry
+  | ImageInputEntry
   | ToolOutputEntry
   | SystemEntry
   | ErrorEntry

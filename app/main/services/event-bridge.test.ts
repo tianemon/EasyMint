@@ -1,8 +1,20 @@
 import { describe, expect, it, vi } from "vitest";
 import type { AgentSessionEvent } from "./pi-sdk";
-import { bridgeSessionEvents, createMessageEntryTracker } from "./event-bridge";
+import { bridgeSessionEvents, createMessageEntryTracker, eventWithoutImageData } from "./event-bridge";
 
 describe("Pi settled and response metadata", () => {
+  it("forwards encoded tool images to the desktop while keeping replay metadata small", () => {
+    const onEvent = vi.fn();
+    const image = { type: "image", mimeType: "image/png", data: "YWJj" };
+    bridgeSessionEvents({ type: "message_start", message: { role: "toolResult", toolCallId: "read-1", toolName: "read",
+      content: [{ type: "text", text: "Read image" }, image, { type: "image", mimeType: "text/html", data: "bad" }], isError: false } } as AgentSessionEvent,
+    { onEvent, setPendingResult: vi.fn(), getSession: () => null });
+    const event = onEvent.mock.calls[0]![0];
+    expect(event).toMatchObject({ type: "tool_result", toolCallId: "read-1", content: "Read image", images: [image], imageCount: 1 });
+    expect(eventWithoutImageData(event)).toMatchObject({ type: "tool_result", toolCallId: "read-1", imageCount: 1 });
+    expect(eventWithoutImageData(event)).not.toHaveProperty("images");
+    expect(event.images).toEqual([image]);
+  });
   it("does not end on a retried low-level run and distinguishes final cancellation", () => {
     const setPendingResult = vi.fn(), onEvent = vi.fn();
     const callbacks = { onEvent, setPendingResult, getSession: () => ({ getLastAssistantText: () => "", messages: [{ role: "assistant", stopReason: "error" }] }) };

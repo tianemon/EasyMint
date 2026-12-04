@@ -34,6 +34,15 @@ describe("subagent transcript reconciliation", () => {
     expect(merged[0]!.entries).toEqual(live[0]!.entries);
     expect(merged[0]!.stopReason).toBe("stop");
   });
+  it("keeps encoded images whichever of the live or disk snapshots has the newer message body", () => {
+    const image={type:"image" as const,mimeType:"image/png",data:"YWJj"};
+    const draft=applySubagentEvent([],event({blocks:[call],partial:true}),nextId);
+    const live=applySubagentEvent(draft,event({type:"tool_result",toolCallId:"read-1",imageCount:1}),nextId);
+    const disk:ChatMessage[]=[{...live[0]!,id:1,keyId:"disk-uuid",entries:live[0]!.entries!.map(entry=>entry.kind==="tool_result"?{...entry,images:[image]}:entry)}];
+    live[0]!.entries!.push({kind:"text",text:"newer output",timestamp:1000});
+    const merged=mergeSubagentHistory(disk,live);
+    expect(merged[0]!.entries!.find(entry=>entry.kind==="tool_result")).toMatchObject({images:[image],imageCount:1});
+  });
   it("keeps ordered system notifications and cancellation identity", () => {
     let messages=applySubagentEvent([],event({blocks:[{type:"text",text:"progress",phase:"commentary"}]}),nextId);
     messages=applySubagentEvent(messages,event({type:"custom_event",timestamp:2000,customType:"system_message",details:{kind:"shell"},text:"notice"}),()=>-2);

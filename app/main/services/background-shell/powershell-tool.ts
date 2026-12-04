@@ -25,7 +25,10 @@ export async function createEnhancedPowerShellTool(cwd: string): Promise<ToolDef
         if (!initialized.ok) return { content: [{ type: "text" as const, text: `系统保护初始化失败：${initialized.reason}` }], details: {}, isError: true };
       }
       try {
-        const wrapped = await wrapForSandbox(command, { context, windowsShell: "powershell", signal });
+        const wrapped = await wrapForSandbox(command, {
+          context, windowsShell: "powershell", signal,
+          onPreparation: onUpdate ? message => onUpdate({ content: [{ type: "text", text: message }], details: {} }) : undefined,
+        });
         if (wrapped.kind !== "argv") throw new Error("PowerShell 只在 Windows 受保护执行环境中可用");
         const result = await executeForeground(
           { argv: wrapped.argv, env: wrapped.env, release: wrapped.release, violationKey: wrapped.violationKey, exemptReason: wrapped.exemptReason, assertCanStart: Reflect.get(params, EXECUTION_START_CHECK) as (() => void) | undefined },

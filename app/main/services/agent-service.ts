@@ -61,7 +61,7 @@ import { getWindowsSessionPrewarm, hasWindowsSessionPrewarm, stopWindowsSessionP
 import { permissionService } from "./permission/agent-permission-service";
 import type { CanUseToolOptions, PermissionResult } from "./permission/agent-permission-service";
 import {
-  bridgeSessionEvents,
+  bridgeSessionEvents, eventWithoutImageData,
   createMessageEntryTracker,
   type PiChatEvent,
 } from "./event-bridge";
@@ -926,8 +926,9 @@ export class AgentService {
           modelMaxRequestBytes: session.model?.inputLimits?.maxRequestBytes ?? null,
         });
       }
-      const sent = broadcastEvent("agent:stream", ev);
-      this.bufferEvent(sessionId, ev, sent.sequence);
+      const sharedEvent = eventWithoutImageData(ev);
+      const sent = broadcastEvent("agent:stream", sharedEvent, ev);
+      this.bufferEvent(sessionId, sharedEvent, sent.sequence);
       reportCtxThrottled();
     };
     // 条目 id 回填:SDK 不对普通 message 条目 emit entry_appended(见 createMessageEntryTracker),
@@ -2929,8 +2930,9 @@ export class AgentService {
             if (!opts?.triggerTurn && (ev.type === "turn_start" || ev.type === "turn_end")) return;
             ev.sessionId = sessionId;
             ev.chatId = chat.chatId;
-            const sent = broadcastEvent("agent:stream", ev);
-            this.bufferEvent(sessionId, ev, sent.sequence);
+            const sharedEvent = eventWithoutImageData(ev);
+            const sent = broadcastEvent("agent:stream", sharedEvent, ev);
+            this.bufferEvent(sessionId, sharedEvent, sent.sequence);
           },
           getSession: () => chat.session,
           setPendingResult: () => {},

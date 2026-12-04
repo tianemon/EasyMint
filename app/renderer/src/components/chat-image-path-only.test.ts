@@ -17,6 +17,7 @@ describe("只发送图片路径的历史气泡", () => {
       message: { role: "user", timestamp: 1, content: [{ type: "text", text: `[Image #1: /tmp/diagram.png]\n${IMAGE_PATH_ONLY_NOTE}\n检查布局` }] },
     }]);
     expect(messages[0]).toMatchObject({ text: "检查布局", imagesPathOnly: true, attaches: [{ kind: "image", path: "/tmp/diagram.png" }] });
+    expect(messages[0]?.inputImages).toBeUndefined();
   });
   it("混合发送时隐藏路径提示文案，不误标全部图片只传路径", () => {
     const messages = mapSessionMessages([{

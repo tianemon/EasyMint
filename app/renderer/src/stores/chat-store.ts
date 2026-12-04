@@ -1,5 +1,6 @@
 import { create } from "zustand";
 import type { ErrorTone } from "../../../shared/api-errors";
+import type { InlineImage } from "../../../shared/inline-images";
 
 export type StoredMessage = Record<string, any> & { id: number; role: "user" | "ai" };
 
@@ -75,6 +76,7 @@ interface ChatState {
   setMessageEntryId: (sessionId: string, msgId: number, entryId: string | undefined) => void;
   markImagesStripped: (sessionId: string, entryIds: string[]) => void;
   setImagesPathOnly: (sessionId: string, msgId: number, value: boolean) => void;
+  setInputImages: (sessionId: string, msgId: number, images: InlineImage[]) => void;
   nextMsgId: (sessionId: string) => number;
 }
 
@@ -242,6 +244,17 @@ export const useChatStore = create<ChatState>((set, get) => ({
         }),
       },
     }));
+  },
+
+  setInputImages: (sessionId, msgId, images) => {
+    set(state => ({ messagesBySession: { ...state.messagesBySession,
+      [sessionId]: (state.messagesBySession[sessionId] || []).map(message => {
+        if (message.id !== msgId) return message;
+        if (images.length) return { ...message, inputImages: images };
+        const { inputImages: _removed, ...rest } = message;
+        return rest;
+      }),
+    } }));
   },
 
   insertUserMsgAt: (sessionId, msg, piTs) => {

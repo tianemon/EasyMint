@@ -9,6 +9,7 @@ import { buildTurnPresentations } from "./chat-turn-presentation";
 import * as processModel from "./execution-process-model";
 import * as processSlices from "./chat-running-process";
 import { useProcessDisclosure } from "./chat-process-disclosure";
+import { useViewerStore } from "../stores/viewer-store";
 import type { ChatMessage } from "./chat-utils";
 import type { StreamEntry } from "./StreamPanel";
 vi.mock("../lib/diff-highlight", () => ({ inferLang: () => "TEXT", tokenizeLines: () => [] }));
@@ -28,6 +29,47 @@ const fixture=(interrupted:boolean):ChatMessage[]=>[
   {id:2,role:"ai",timestamp:1000,stopReason:interrupted?"aborted":"stop",turnOutcome:interrupted?"cancelled":"completed",turnDurationMs:62000,
     entries:[text("Second conclusion"),call("b"),...(interrupted?[]:[result("b"),text("Final answer","final_answer")])]}
 ];
+it("shows encoded image previews inside the live process and folds them with the completed execution",async()=>{
+  const image={type:"image" as const,mimeType:"image/png",data:"YWJj"};
+  const imageResult:StreamEntry={kind:"tool_result",toolUseId:"a",content:"content",isError:false,timestamp:0,images:[image],imageCount:1};
+  const live:ChatMessage[]=[{id:1,role:"ai",timestamp:0,streaming:true,entries:[call("a"),imageResult]}];
+  const liveTurns=buildTurnPresentations(live,true),rows=buildRunningProcessSlices(live,liveTurns);
+  await act(async()=>root.render(createElement(RunningAssistantContent,{sessionId:"images",messageId:"1",slices:rows.get(0)!,toolInputs:new Map(),streaming:true})));
+  expect(container.querySelector<HTMLButtonElement>(".execution-process-toggle")!.textContent).toContain("查看图片");
+  await act(async()=>container.querySelector<HTMLButtonElement>(".execution-process-toggle")!.click());
+  let imageRow=container.querySelector<HTMLDetailsElement>('[data-image-result="true"]')!;
+  expect(imageRow.textContent).toContain("查看图片 · 1 张");
+  expect(imageRow.querySelector("img")).toBeNull();
+  await act(async()=>{imageRow.open=true;imageRow.dispatchEvent(new Event("toggle"));});
+  expect(imageRow.querySelector("img")?.getAttribute("src")).toBe("data:image/png;base64,YWJj");
+  await act(async()=>imageRow.querySelector<HTMLButtonElement>("button")!.click());
+  expect(useViewerStore.getState().image?.src).toBe("data:image/png;base64,YWJj");
+
+  const completed:ChatMessage[]=[{...live[0]!,streaming:false,stopReason:"toolUse"},
+    {id:2,role:"ai",timestamp:1,stopReason:"stop",turnOutcome:"completed",entries:[text("Done","final_answer")]}];
+  const turn=buildTurnPresentations(completed,false).get(0)!;
+  await act(async()=>root.render(createElement(CompletedExecution,{id:"images:complete",sessionId:"images",messages:completed,turn,renderSystemMessage:()=>null})));
+  expect(container.querySelector('[data-image-result="true"]')).toBeNull();
+  await act(async()=>container.querySelector<HTMLButtonElement>(".execution-turn-time")!.click());
+  await act(async()=>container.querySelector<HTMLButtonElement>(".execution-process-toggle")!.click());
+  imageRow=container.querySelector<HTMLDetailsElement>('[data-image-result="true"]')!;
+  expect(imageRow.textContent).toContain("查看图片 · 1 张");
+  await act(async()=>{imageRow.open=true;imageRow.dispatchEvent(new Event("toggle"));});
+  expect(imageRow.querySelector("img")?.getAttribute("src")).toBe("data:image/png;base64,YWJj");
+});
+it("keeps an encoded user image in the completed process even when no tool was called",async()=>{
+  const image={type:"image" as const,mimeType:"image/png",data:"YWJj"};
+  const messages:ChatMessage[]=[{id:1,role:"user",timestamp:0,inputImages:[image]},
+    {id:2,role:"ai",timestamp:1,stopReason:"stop",turnOutcome:"completed",entries:[text("Done","final_answer")]}];
+  const turn=buildTurnPresentations(messages,false).get(1)!;
+  await act(async()=>root.render(createElement(CompletedExecution,{id:"input:complete",sessionId:"input",messages,turn,renderSystemMessage:()=>null})));
+  expect(container.querySelector("img")).toBeNull();
+  await act(async()=>container.querySelector<HTMLButtonElement>(".execution-turn-time")!.click());
+  const imageToggle=container.querySelector<HTMLButtonElement>(".execution-process-toggle")!;
+  expect(imageToggle.textContent).toContain("查看图片 · 1 张");
+  await act(async()=>imageToggle.click());
+  expect(container.querySelector("img")?.getAttribute("src")).toBe("data:image/png;base64,YWJj");
+});
 it("uses only the elapsed heading after completion and restores the interleaved transcript on expansion",async()=>{
   const messages=fixture(false),turns=buildTurnPresentations(messages,false),turn=turns.get(0)!;
   await act(async()=>root.render(createElement(CompletedExecution,{id:"s:1",sessionId:"s",durationMs:turn.durationMs,messages,turn,renderSystemMessage:()=>null})));

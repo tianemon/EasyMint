@@ -40,8 +40,8 @@ describe("联网能力：一个 Key、没有开关", () => {
     const html = renderToStaticMarkup(createElement(ProvidersTab));
     expect(countOf(html, "Tavily API Key"), "同一个 Tavily Key 出现了多个输入框——搜索与抓取应共用一个字段").toBe(1);
     expect(countOf(html, 'role="switch"'), "不该再有能力开关：填写 key 即启用").toBe(0);
-    // 图片识别同样是「填 key 即启用」，它的 key 字段照常在
-    expect(countOf(html, "VISION_API_KEY")).toBe(1);
+    // 旧独立识图工具已移除，设置页不再提供失效的视觉 Key 字段。
+    expect(countOf(html, "VISION_API_KEY")).toBe(0);
   });
 
   it("引导页：同一份字段（一个 Key、无开关）", () => {

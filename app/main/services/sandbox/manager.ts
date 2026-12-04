@@ -120,6 +120,8 @@ export interface SandboxInitResult {
   reason?: string;
 }
 
+const WINDOWS_READONLY_EXECUTION_ERROR = "只读模式禁止执行命令。";
+
 /** Prepare the same session-specific worker that commands and local MCPs will use. */
 export async function prepareWindowsSessionSandbox(context: ExecutionContext, signal?: AbortSignal, stillAllowed: () => boolean = () => true, currentOwner: () => string = () => context.ownerId ?? "", onTimeout?: () => void): Promise<void> {
   if (process.platform !== "win32" || !WINDOWS_SANDBOX_ENABLED || context.mode !== "standard" || isSandboxBypassedForMode(context.mode)) return;
@@ -131,15 +133,17 @@ export async function prepareWindowsSessionSandbox(context: ExecutionContext, si
   const checked = await ensureSandbox(context.workspaceRealPath, context.mode);
   if (!checked.ok) throw new Error(checked.reason ?? "Windows 系统保护不可用");
   check();
-  const tools = await joinWindowsRuntime({ signal });
-  check();
-  if (!tools) throw new Error("运行环境尚未准备好，请到设置 → 环境检测查看");
+  const tools = preparedWindowsRuntime();
   const current = fs.statSync(context.workspaceRealPath, { throwIfNoEntry: false });
   if (!current?.isDirectory() || current.dev !== original.dev || current.ino !== original.ino) throw new Error("项目目录已变化，请重新打开项目");
   const owner = currentOwner();
   if (!owner) throw new Error("后台准备需要会话所有者");
   try {
-    await prepareWindowsWorker({ ...context, ownerId: owner, bundledRuntimeRoot: tools.root, environment: windowsRuntimeEnvironment(context.environment, tools) }, signal);
+    await prepareWindowsWorker({
+      ...context,
+      ownerId: owner,
+      ...(tools ? { bundledRuntimeRoot: tools.root, environment: windowsRuntimeEnvironment(context.environment, tools) } : {}),
+    }, signal);
   } catch (error) {
     if (error instanceof WindowsSandboxInitializationTimeout) {
       try { onTimeout?.(); } catch (cause) { console.warn("[sandbox] 超时状态通知失败:", cause); }
@@ -229,8 +233,11 @@ async function applyPlatformConfig(cfg: SandboxRuntimeConfig): Promise<SandboxRu
 
 /** 懒加载初始化（幂等）。失败原因保留供权限层 fail-closed 拒绝时展示。
  *  该模式跳过沙盒时（完全访问 / Linux 全局降级）直接返回 ok——那条路径根本不进沙盒，
- *  见 isSandboxBypassedForMode。标准与只读档**默认就会走到真正的初始化**。 */
+ *  Windows 只读模式直接拒绝命令。其余需要系统保护的请求才进入初始化。 */
 export async function ensureSandbox(cwd: string, mode?: PermissionMode): Promise<SandboxInitResult> {
+  if (process.platform === "win32" && mode === "readonly") {
+    return { ok: false, reason: WINDOWS_READONLY_EXECUTION_ERROR };
+  }
   if (isSandboxBypassedForMode(mode)) return { ok: true };
   if (_state === "ok") return { ok: true };
   if (_state === "failed") return { ok: false, reason: _failReason };
@@ -334,17 +341,16 @@ export const sandboxLeaseInternals = { createOnceLease };
  */
 export async function wrapForSandbox(
   command: string,
-  opts: { context: ExecutionContext; windowsShell?: "bash" | "powershell"; approvedBrowserMcp?: boolean; signal?: AbortSignal },
+  opts: { context: ExecutionContext; windowsShell?: "bash" | "powershell"; approvedBrowserMcp?: boolean; signal?: AbortSignal; onPreparation?: (message: string) => void },
 ): Promise<SandboxSpawnSpec> {
   opts.signal?.throwIfAborted();
   let gitBashPath: string | undefined;
   if (process.platform === "win32") {
-    // 命令链路**只加入、不新建**准备：缺运行时立刻报错并指路，绝不在一条普通消息背后静默解压
-    // 400MB（1–3 分钟）。那正是"发消息即未响应"的成因——用户取消/重发还会 abort 解压，
-    // 下一条再从零开始（2026-11-15 现场：自带 Git 被搬走后完全无法使用）。
+    if (opts.context.mode === "readonly") throw new Error(WINDOWS_READONLY_EXECUTION_ERROR);
+    // PowerShell uses the runtime if already verified. Only Bash waits for it, within its command deadline.
     const tools = opts.windowsShell === "powershell"
       ? preparedWindowsRuntime()
-      : await joinWindowsRuntime({ signal: opts.signal });
+      : await joinWindowsRuntime({ signal: opts.signal, ...(opts.onPreparation ? { onProgress: opts.onPreparation } : {}) });
     opts.signal?.throwIfAborted();
     if (opts.windowsShell !== "powershell" && !tools) {
       throw new Error("运行环境还没准备好：自带的 Git / Bash 缺失或被移走了。到 设置 → 环境检测 点「准备运行环境」就好（通常 1–3 分钟），修好之后命令就能继续跑。");
@@ -369,6 +375,7 @@ export async function wrapForSandbox(
   const srt = await getSrt();
   const context = opts.context;
   if (process.platform === "win32") {
+    opts.onPreparation?.("正在准备 Windows 沙箱…");
     const wrapped = await wrapWithWindowsWorker(command, context, gitBashPath, opts.windowsShell, opts.signal);
     // Windows 的 commandId 由 worker 侧的 leaseId 决定，必须用它（不能用本地另生成的 key，
     // 否则违规注解匹配不上——见 annotateSandboxFailures）。

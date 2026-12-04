@@ -70,12 +70,19 @@ it("does not mark a pending execution check ready after sandbox reset", async ()
   expect(mocks.status).toHaveBeenCalledTimes(2);
 });
 it("prepares the same Windows worker configuration that a later command uses", async () => {
+  mocks.prepared.mockReturnValue(paths);
   await prepareWindowsSessionSandbox(context("standard"));
   await wrapForSandbox("echo hi", { context: context("standard") });
   const prepared = mocks.prepare.mock.calls[0]![0] as ExecutionContext;
   const wrapped = mocks.wrap.mock.calls[0]![1] as ExecutionContext;
   expect(prepared).toEqual(wrapped);
   expect(mocks.ensure).not.toHaveBeenCalled();
+});
+it("can prewarm PowerShell protection without waiting for Git Bash", async () => {
+  await prepareWindowsSessionSandbox(context("standard"));
+  await wrapForSandbox("Get-Location", { context: context("standard"), windowsShell: "powershell" });
+  expect(mocks.join).not.toHaveBeenCalled();
+  expect(mocks.prepare.mock.calls[0]![0]).toEqual(mocks.wrap.mock.calls[0]![1]);
 });
 it("does not initialize a worker for full access or a cancelled preparation", async () => {
   await prepareWindowsSessionSandbox(context("full"));
@@ -105,15 +112,16 @@ it("keeps background preparation pending until a timed-out worker has finished c
   let settled = false; void preparing.catch(() => { settled = true; }); await Promise.resolve(); expect(settled).toBe(false);
   finish(); await rejected;
 });
-it("does not initialize a replacement project directory after a delayed runtime check", async () => {
+it("does not initialize a replacement project directory after a delayed system check", async () => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), "em-sandbox-project-"));
   const project = path.join(root, "project"); fs.mkdirSync(project);
   try {
-    let resume!: (value: typeof paths) => void;
-    mocks.join.mockImplementation(() => new Promise(resolve => { resume = resolve; }));
+    let resume!: (value: unknown) => void;
+    mocks.status.mockImplementation(() => new Promise(resolve => { resume = resolve; }));
     const preparing = prepareWindowsSessionSandbox({ ...context("standard"), workspaceRealPath: project });
-    await vi.waitFor(() => expect(mocks.join).toHaveBeenCalledOnce());
-    fs.renameSync(project, path.join(root, "old")); fs.mkdirSync(project); resume(paths);
+    await vi.waitFor(() => expect(mocks.status).toHaveBeenCalledOnce());
+    fs.renameSync(project, path.join(root, "old")); fs.mkdirSync(project);
+    resume({ user: { provisioned: true, credPresent: true } });
     await expect(preparing).rejects.toThrow("项目目录已变化");
     expect(mocks.prepare).not.toHaveBeenCalled();
   } finally { fs.rmSync(root, { recursive: true, force: true }); }

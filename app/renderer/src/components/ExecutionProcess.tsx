@@ -9,6 +9,7 @@ import { splitTailText, TAIL_FADE_CHARS } from "../lib/tail-fade";
 import { buildProcessRecords, type ProcessChunk, type ProcessRecord } from "./execution-process-model";
 import { toolArguments } from "./tool-activity";
 import type { ChatMessage } from "./chat-utils";
+import { InlineImagePreview } from "./InlineImagePreview";
 
 const scrollPositions = new Map<string, number>();
 
@@ -92,7 +93,7 @@ export function ExecutionProcess({ id, chunks, active, interrupted, onInspect, o
     <div ref={viewport} className="execution-process-viewport" data-faded={faded} hidden={!open} onScroll={() => { rememberScroll(); updateFade(); }} tabIndex={open ? 0 : -1} role="region" aria-label={uiText("ui.ChatPanel.executionProcess")}>
       <div ref={body}>
         {single ? <div className="execution-process-detail" data-state={single.state} onContextMenu={event => { if (onContextMenu) { event.stopPropagation(); onContextMenu(single.message, event); } }}>
-          {open && <ProcessDetails chunk={{ message: single.message, entries: single.entries }} nested={single.nested} state={single.state} active={single.state === "running"} />}
+          {open && <ProcessDetails chunk={{ message: single.message, entries: single.entries }} nested={single.nested} imageResult={single.imageResult} state={single.state} active={single.state === "running"} />}
         </div> : records.map(record => <ProcessRecordView key={record.key} record={record} disclosureId={`${id}:record:${record.key}`} updateFade={updateFade} initiallyExpanded={record.key === openedSingleKey.current} onContextMenu={onContextMenu} />)}
       </div>
     </div>
@@ -111,24 +112,26 @@ function ProcessRecordView({ record, disclosureId, updateFade, onContextMenu, in
     const disclosure = useProcessDisclosure.getState();
     if (!!disclosure.expanded[disclosureId] !== expanded) disclosure.toggle(disclosureId);
   }, [disclosureId, expanded]);
-  return <details open={expanded} className="execution-process-record" data-state={record.state} data-depth={record.depth ?? 0}
+  return <details open={expanded} className="execution-process-record" data-state={record.state} data-depth={record.depth ?? 0} data-image-result={record.imageResult ? "true" : undefined}
     onToggle={event => { setExpanded(event.currentTarget.open); updateFade(); }}
     onContextMenu={event => { if (onContextMenu) { event.stopPropagation(); onContextMenu(record.message, event); } }}>
     <summary title={record.fullText}>
       {record.icon === "thinking" ? <ThinkingIcon className="shrink-0" /> : <ToolIcon name={record.icon} />}
       <span className="min-w-0 truncate">{record.text}</span>
+      {record.imageResult && <svg viewBox="0 0 16 16" fill="none" aria-hidden="true" style={{ transform: expanded ? "rotate(90deg)" : undefined }}><path d="m6 3 5 5-5 5" stroke="currentColor" strokeWidth="1.5" /></svg>}
       {record.state === "running" && <span className="process-record-running" aria-label={uiText("ui.ChatPanel.processing")} />}
     </summary>
-    {expanded && <div className="execution-process-detail"><ProcessDetails chunk={{ message: record.message, entries: record.entries }} nested={record.nested} state={record.state} active={record.state === "running"} /></div>}
+    {expanded && <div className="execution-process-detail"><ProcessDetails chunk={{ message: record.message, entries: record.entries }} nested={record.nested} imageResult={record.imageResult} state={record.state} active={record.state === "running"} /></div>}
   </details>;
 }
 
-function ProcessDetails({ chunk, nested, state, active = false }: { chunk: ProcessChunk; nested?: ProcessRecord["nested"]; state?: ProcessRecord["state"]; active?: boolean }): JSX.Element {
+function ProcessDetails({ chunk, nested, imageResult, state, active = false }: { chunk: ProcessChunk; nested?: ProcessRecord["nested"]; imageResult?: ProcessRecord["imageResult"]; state?: ProcessRecord["state"]; active?: boolean }): JSX.Element {
   const inputs = useMemo(() => {
     const values = new Map<string, Record<string, unknown>>();
     for (const entry of chunk.entries) if (entry.kind === "tool_use" && entry.id && entry.input && typeof entry.input === "object") values.set(entry.id, toolArguments(entry.input));
     return values;
   }, [chunk.entries]);
+  if (imageResult) return <InlineImagePreview images={imageResult.images} />;
   if (nested) {
     const status = state === "running" ? uiText("ui.ChatBlocks.running") : state === "failed" ? uiText("ui.ChatBlocks.failed")
       : state === "cancelled" ? uiText("pi.cancelled") : state === "unfinished" ? uiText("ui.ChatBlocks.incomplete") : uiText("common.done");

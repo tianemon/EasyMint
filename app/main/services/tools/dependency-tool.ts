@@ -5,6 +5,7 @@ import { ensureSandbox, wrapForSandbox, isSandboxBypassedForMode, type SandboxSp
 import { executeForeground, type ExecutionTarget } from "../background-shell/tool";
 import { EXECUTION_POLICY, EXECUTION_START_CHECK } from "../permission/wrap-tool";
 import { createExecutionContext, type ExecutionContext } from "../permission/execution-context";
+import { preparedWindowsRuntime, windowsRuntimeEnvironment } from "../windows-runtime";
 
 type Manager = "npm" | "pnpm" | "yarn" | "bun" | "pip" | "uv" | "cargo" | "go" | "dart" | "flutter" | "mise";
 
@@ -21,10 +22,15 @@ function packageArgs(value: unknown): string[] {
   });
 }
 
+function npmArguments(packages: string[], scope: "project" | "user", dev: boolean): string[] {
+  const options = scope === "user" ? ["--global"] : dev ? ["--save-dev"] : [];
+  return ["install", ...options, ...packages];
+}
+
 function installCommand(manager: Manager, packages: string[], scope: "project" | "user", dev: boolean, cwd: string): string {
   const args = packages.map(quote).join(" ");
   switch (manager) {
-    case "npm": return `npm install ${scope === "user" ? "--global " : dev ? "--save-dev " : ""}${args}`;
+    case "npm": return `npm ${npmArguments([], scope, dev).join(" ")} ${args}`;
     case "pnpm": return `pnpm add ${scope === "user" ? "--global " : dev ? "--save-dev " : ""}${args}`;
     case "yarn": return `yarn ${scope === "user" ? "global add" : "add"}${dev && scope === "project" ? " --dev" : ""} ${args}`;
     case "bun": return `bun add ${scope === "user" ? "--global " : dev ? "--dev " : ""}${args}`;
@@ -75,19 +81,26 @@ export async function createDependencyTool(cwd: string): Promise<ToolDefinition>
       const packages = packageArgs(params.packages);
       const context = (params as Record<PropertyKey, unknown>)[EXECUTION_POLICY] as ExecutionContext | undefined
         ?? createExecutionContext(cwd, "standard");
-      const command = installCommand(manager, packages, scope, params.dev === true, context.workspaceRealPath);
-      // 关沙盒**只换执行后端，不跳过环境处理**：wrapForSandbox 两条分支都返回「命令 + 编译后环境」，
-      // 所以执行目标一律由它产出。（此前"关沙盒"分支直接传裸命令字符串 ⇒ resolveSpawn 落回宿主
-      // process.env ⇒ 标准/只读档的运行区隔离在安装依赖这条路径上整体失效。）
+      const dev = params.dev === true;
       const sandboxed = !isSandboxBypassedForMode(context.mode);
       if (sandboxed) {
         const initialized = await ensureSandbox(context.workspaceRealPath, context.mode);
         if (!initialized.ok) throw new Error(`系统保护初始化失败：${initialized.reason}`);
       }
-      const wrapped = await wrapForSandbox(command, {
-        context, signal,
-      });
-      const target = executionTarget(wrapped);
+      let target: ExecutionTarget;
+      if (process.platform === "win32" && !sandboxed && manager === "npm") {
+        // Keep Windows' configured npm launcher (which can choose a newer npm
+        // from the user's prefix). Pass each package as a separate argument.
+        const tools = preparedWindowsRuntime();
+        const env = tools ? windowsRuntimeEnvironment(context.environment, tools) : context.environment;
+        target = { argv: ["npm", ...npmArguments(packages, scope, dev)], env, windowsCommand: true };
+      } else {
+        const command = installCommand(manager, packages, scope, dev, context.workspaceRealPath);
+        target = executionTarget(await wrapForSandbox(command, {
+          context, signal,
+          onPreparation: onUpdate ? message => onUpdate({ content: [{ type: "text", text: message }], details: undefined }) : undefined,
+        }));
+      }
       target.assertCanStart = Reflect.get(params, EXECUTION_START_CHECK) as ExecutionTarget["assertCanStart"];
       return executeForeground(target, context.workspaceRealPath, signal, undefined, undefined, onUpdate);
     },

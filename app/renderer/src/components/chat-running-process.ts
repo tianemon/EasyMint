@@ -41,7 +41,8 @@ export function buildRunningProcessSlices(messages: readonly ChatMessage[], turn
       if (message.role !== "ai") { processKey = undefined; processSlice = undefined; continue; }
       const slices: RunningProcessSlice[] = [];
       const finalEntries = !turn.active && !turn.preserveSegments ? new Set(turn.finalEntries.get(i)) : undefined;
-      for (const [entryIndex, entry] of (message.entries ?? []).entries()) {
+      const inputs: StreamEntry[] = (turn.inputImages?.get(i) ?? []).map(input => ({ kind: "image_input", ...input }));
+      for (const [entryIndex, entry] of [...inputs, ...(message.entries ?? [])].entries()) {
         if (finalEntries?.has(entry)) continue;
         // Pending questions already have an interactive AskUserCard at the live tail.
         // After answering, the original call/result becomes the in-order question history.

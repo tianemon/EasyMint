@@ -60,6 +60,15 @@ const run: Runner = (file, args, opts) => new Promise((resolve, reject) => {
 const lockfile = createRequire(path.join(__dirname, "windows-runtime.cjs"))("proper-lockfile") as {
   lock(file: string, options: { realpath: boolean; stale: number; update: number }): Promise<() => Promise<void>>;
 };
+function waitForResult<T>(promise: Promise<T>, signal?: AbortSignal): Promise<T> {
+  if (!signal) return promise;
+  if (signal.aborted) return Promise.reject(signal.reason);
+  return new Promise((resolve, reject) => {
+    const abort = () => reject(signal.reason);
+    signal.addEventListener("abort", abort, { once: true });
+    void promise.then(resolve, reject).finally(() => signal.removeEventListener("abort", abort));
+  });
+}
 async function acquirePreparationLock(root: string, signal: AbortSignal): Promise<() => Promise<void>> {
   await fsp.mkdir(root, { recursive: true });
   for (;;) {
@@ -98,6 +107,7 @@ const REQUIRED_RUNTIME_FILES = [
   "cmd/git.exe", "bin/bash.exe", "usr/bin/sed.exe", "usr/bin/awk.exe", "usr/bin/find.exe",
 ] as const;
 const READY_MARKER = ".em-ready.json";
+const BASH_PREPARATION_WAIT_MS = 2_000;
 
 /** 仅改变子进程环境；Windows PATH 名称大小写统一，避免两个键竞争。
  *
@@ -124,6 +134,7 @@ function probeEnvironment(paths: WindowsRuntimePaths): NodeJS.ProcessEnv {
 /** 准备和实测在此集中，避免设置页、启动检查与执行入口使用不同的就绪标准。 */
 export class WindowsRuntimeService {
   private checked?: WindowsRuntimeProbe;
+  private probing?: Promise<WindowsRuntimeProbe>;
   /** 本次运行里是否真的尝试过准备（命令链路据此决定要不要等启动那 1.5 秒的窗口） */
   private attempted = false;
   private preparing?: { controller: AbortController; promise: Promise<WindowsRuntimePaths>; waiters: number; progress: Set<(message: string) => void> };
@@ -172,7 +183,11 @@ export class WindowsRuntimeService {
         .catch(error => console.warn("[windows-runtime] Stale copy retained:", error));
     }
   }
-  async probe(): Promise<WindowsRuntimeProbe> {
+  probe(): Promise<WindowsRuntimeProbe> {
+    this.probing ??= this.probeDisk().finally(() => { this.probing = undefined; });
+    return this.probing;
+  }
+  private async probeDisk(): Promise<WindowsRuntimeProbe> {
     try {
       const paths = this.paths();
       if (!fs.existsSync(paths.root)) {
@@ -286,13 +301,7 @@ export class WindowsRuntimeService {
     if (this.preparing?.controller.signal.aborted) {
       const previous = this.preparing.promise;
       // 上一次取消必须先完成进程收尾与stage清理；新请求不继承它的取消结果。
-      await new Promise<void>((resolve, reject) => {
-        const abort = () => { options.signal?.removeEventListener("abort", abort); reject(options.signal?.reason ?? new DOMException("Cancelled", "AbortError")); };
-        const settled = () => { options.signal?.removeEventListener("abort", abort); resolve(); };
-        previous.then(settled, settled);
-        options.signal?.addEventListener("abort", abort, { once: true });
-        if (options.signal?.aborted) abort();
-      });
+      await waitForResult(previous.catch(() => undefined), options.signal);
       options.signal?.throwIfAborted();
       return this.ensure(options);
     }
@@ -323,49 +332,64 @@ export class WindowsRuntimeService {
     return this.waitOn(task, options);
   }
 
-  /**
-   * 只**加入**正在进行的准备，绝不在这里启动新的准备（消息链路专用）。
-   *
-   * 为什么要分开：`ensure()` 缺运行时会当场解压 400MB（1–3 分钟）。放在"每条消息的每个命令"上，
-   * 用户看到的就是**发消息即未响应**——而且取消/重发还会 abort 掉解压、下一条再从头来
-   * （2026-11-15 用户现场：把自带 Git 搬走之后完全没法用）。命令链路改为"就绪就用、正在装就等、
-   * 都没就绪就立刻报错并指路（设置 → 环境检测）"，把重装限制在明确的入口上。
-   *
-   * `waitForAppearMs` 只补**启动那 1.5 秒的窗口**：启动时的静默准备是延迟触发的，命令赶在它前面
-   * 就会白报一次"未就绪"。这段等待**只发生一次**（`attempted` 记过就跳过），不会让每条命令都白等。
-   */
-  async join(options: PrepareOptions = {}, waitForAppearMs = 3000): Promise<WindowsRuntimePaths | undefined> {
-    if (options.signal?.aborted) return undefined;
+  /** Commands share one deadline for the startup window and an ongoing installation.
+   * The app or Environment panel owns the installation and can finish after a command stops waiting. */
+  async join(options: PrepareOptions = {}, waitMs = BASH_PREPARATION_WAIT_MS): Promise<WindowsRuntimePaths | undefined> {
+    options.signal?.throwIfAborted();
     const ready = this.prepared();
     if (ready) return ready;
-    if (this.preparing) return this.waitOn(this.preparing, options);
-    if (this.attempted) return undefined;
-    const deadline = Date.now() + waitForAppearMs;
-    while (Date.now() < deadline) {
-      await delay(150, undefined, { signal: options.signal });
-      const now = this.prepared();
-      if (now) return now;
-      if (this.preparing) return this.waitOn(this.preparing, options);
+    if (waitMs <= 0 || (this.attempted && !this.preparing)) return undefined;
+
+    const deadline = AbortSignal.timeout(waitMs);
+    const signal = options.signal ? AbortSignal.any([options.signal, deadline]) : deadline;
+    try {
+      if (!this.preparing && !this.checked && fs.existsSync(path.join(this.paths().root, READY_MARKER))) {
+        // On restart, verify the existing installation before the delayed
+        // background setup begins. A command can only start a read-only probe.
+        options.onProgress?.("正在验证已安装的 Git Bash…");
+        await waitForResult(this.probe(), signal);
+        signal.throwIfAborted();
+        return this.prepared();
+      }
+      if (!this.preparing) {
+        options.onProgress?.("正在检查 Git Bash 运行环境…");
+        while (!this.preparing && !this.attempted) {
+          await delay(100, undefined, { signal });
+          const readyDuringStartup = this.prepared();
+          if (readyDuringStartup) return readyDuringStartup;
+        }
+      }
+      signal.throwIfAborted();
+      if (this.preparing) {
+        options.onProgress?.("正在等待 Git Bash 就绪…");
+        return await waitForResult(this.preparing.promise, signal);
+      }
+      return this.prepared();
+    } catch (error) {
+      options.signal?.throwIfAborted();
+      if (!deadline.aborted) {
+        if (error instanceof Error && error.name === "AbortError") {
+          throw new Error("Git Bash 准备已取消。可先使用 PowerShell，或在设置 → 环境检测重新准备。", { cause: error });
+        }
+        throw error;
+      }
+      if (this.preparing || this.probing) {
+        throw new Error("Git Bash 仍在后台准备，本次命令未启动。可先使用 PowerShell，或在设置 → 环境检测查看进度，准备完成后重试。");
+      }
+      return this.prepared();
     }
-    return undefined;
   }
 
-  /** 加入一份共享任务：返回一个随任务结束（或调用方撤销）而结算的 promise。 */
-  private waitOn(task: NonNullable<WindowsRuntimeService["preparing"]>, options: PrepareOptions): Promise<WindowsRuntimePaths> {
+  /** Only callers of ensure own the installation and can keep it running. */
+  private async waitOn(task: NonNullable<WindowsRuntimeService["preparing"]>, options: PrepareOptions): Promise<WindowsRuntimePaths> {
     task.waiters++;
     if (options.onProgress) task.progress.add(options.onProgress);
-    return new Promise((resolve, reject) => {
-      let done = false;
-      const release = () => {
-        if (done) return; done = true;
-        options.signal?.removeEventListener("abort", abort);
-        if (options.onProgress) task.progress.delete(options.onProgress);
-        if (--task.waiters === 0) task.controller.abort();
-      };
-      const abort = () => { release(); reject(options.signal?.reason ?? new DOMException("Cancelled", "AbortError")); };
-      options.signal?.addEventListener("abort", abort, { once: true });
-      task.promise.then(paths => { if (!done) { release(); resolve(paths); } }, error => { if (!done) { release(); reject(error); } });
-    });
+    try {
+      return await waitForResult(task.promise, options.signal);
+    } finally {
+      if (options.onProgress) task.progress.delete(options.onProgress);
+      if (--task.waiters === 0 && this.preparing === task) task.controller.abort();
+    }
   }
 }
 let service: WindowsRuntimeService | undefined;
@@ -379,7 +403,7 @@ function runtime(): WindowsRuntimeService {
 }
 export function probeWindowsRuntime(): Promise<WindowsRuntimeProbe> { return runtime().probe(); }
 export function ensureWindowsRuntime(options?: PrepareOptions): Promise<WindowsRuntimePaths> { return runtime().ensure(options); }
-/** 命令链路用：只加入正在进行的准备，不新建（见 WindowsRuntimeService.join 的说明） */
+/** Wait for a verified Bash within the command's deadline. */
 export function joinWindowsRuntime(options?: PrepareOptions): Promise<WindowsRuntimePaths | undefined> {
   return runtime().join(options);
 }

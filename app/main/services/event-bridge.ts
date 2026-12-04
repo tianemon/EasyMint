@@ -1,5 +1,6 @@
 import { responsePhase, type ResponsePhase } from "../../shared/response-phase";
 import { toolResultForUi, type ToolPresentation } from "../../shared/tool-presentation";
+import { inlineImages, type InlineImage } from "../../shared/inline-images";
 /**
  * Pi 事件 → 前端 PiChatEvent 格式转换
  *
@@ -38,6 +39,9 @@ export interface PiChatEvent {
   text?: string;
   /** tool_result 内容(toolResult 消息转发) */
   content?: string;
+  /** Desktop previews use the encoded tool result; shared event buffers retain only the count. */
+  images?: InlineImage[];
+  imageCount?: number;
   /** tool_result 是否错误 */
   isError?: boolean;
   presentation?: ToolPresentation;
@@ -70,6 +74,13 @@ export interface PiChatEvent {
   retrySuccess?: boolean;
   /** 打断时丢弃的未投递插话原文(queue_dropped 事件) */
   queueDropped?: string[];
+}
+
+/** Keep image bytes out of shared replay buffers and the remote event stream. */
+export function eventWithoutImageData(event: PiChatEvent): PiChatEvent {
+  if (!event.images?.length) return event;
+  const { images: _images, ...metadata } = event;
+  return metadata;
 }
 
 /** 条目的消息角色(AgentMessage.role 全集)——不对应气泡的角色由前端忽略 */
@@ -290,6 +301,7 @@ export function bridgeSessionEvents(
         // 工具结果(toolResult)转发为 tool_result 事件(前端按 toolCallId 关联到工具块显示)
         const role = (msg as { role?: string }).role;
         if (role === "toolResult") {
+          const images = inlineImages((msg as { content?: unknown }).content);
           const result = toolResultForUi(extractUserText(msg), (msg as { details?: unknown }).details, !!(msg as { isError?: boolean }).isError);
           callbacks.onEvent({
             type: "tool_result",
@@ -297,6 +309,7 @@ export function bridgeSessionEvents(
             toolCallId: (msg as { toolCallId?: string }).toolCallId,
             toolName: (msg as { toolName?: string }).toolName,
             content: result.content,
+            ...(images.length ? { images, imageCount: images.length } : {}),
             presentation: result.presentation,
             isError: !!(msg as { isError?: boolean }).isError,
             nestedCalls: (msg as { nestedCalls?: NestedToolCalls }).nestedCalls,

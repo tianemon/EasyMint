@@ -1,6 +1,7 @@
 import { uiI18n } from "../lib/i18n";
 import type { ChatMessage } from "./chat-utils";
 import type { StreamEntry } from "./StreamPanel";
+import type { InlineImage } from "@shared/inline-images";
 
 export interface TurnPresentation {
   key: string;
@@ -13,6 +14,29 @@ export interface TurnPresentation {
   interrupted?: boolean;
   /** Interrupted/no-final executions retain their original interleaved presentation. */
   preserveSegments?: boolean;
+  inputImages?: ReadonlyMap<number, Array<{ images: InlineImage[]; timestamp: number }>>;
+}
+
+/** A user image is shown in the following assistant process, without mutating either message. */
+function inputImagesForTurn(messages: readonly ChatMessage[], indices: readonly number[], start?: ChatMessage): Map<number, Array<{ images: InlineImage[]; timestamp: number }>> {
+  const result = new Map<number, Array<{ images: InlineImage[]; timestamp: number }>>();
+  const first = indices[0];
+  const last = indices.at(-1);
+  if (!start || first === undefined || last === undefined) return result;
+  const startIndex = messages.lastIndexOf(start, first);
+  if (startIndex < 0) return result;
+  let next = 0;
+  for (let i = startIndex; i < last; i++) {
+    const message = messages[i]!;
+    if (message.role !== "user" || message.customType || !message.inputImages?.length) continue;
+    while (next < indices.length && (indices[next]! <= i || messages[indices[next]!]!.role !== "ai")) next++;
+    const target = indices[next];
+    if (target === undefined) continue;
+    const images = result.get(target) ?? [];
+    images.push({ images: message.inputImages, timestamp: message.timestamp });
+    result.set(target, images);
+  }
+  return result;
 }
 
 /** Explicit markers survive reloads. Legacy notifications split only after a terminal reply. */
@@ -151,9 +175,10 @@ export function buildTurnPresentations(messages: readonly ChatMessage[], busy: b
     indices = indices.filter(i => i <= lastAi);
     const group = indices.map(i => messages[i]!);
     const last = messages[lastAi]!;
+    const inputImages = inputImagesForTurn(messages, indices, userStart);
     if (active) {
       const first = indices[0]!;
-      const turn = { key: String(messages[first]!.id), first, last: indices.at(-1)!, indices, finalEntries: new Map<number, StreamEntry[]>(), active: true };
+      const turn = { key: String(messages[first]!.id), first, last: indices.at(-1)!, indices, finalEntries: new Map<number, StreamEntry[]>(), active: true, ...(inputImages.size ? { inputImages } : {}) };
       for (const i of indices) result.set(i, turn);
       return;
     }
@@ -162,12 +187,12 @@ export function buildTurnPresentations(messages: readonly ChatMessage[], busy: b
     if (!interrupted && ((last.turnOutcome && last.turnOutcome !== "completed") || !terminal)) return;
     if (group.some(m => m.agentRole || m.forwarded || m.outOfContext || m.imageStripped)) return;
     const finalEntries = selectFinalEntries(messages, indices, active);
-    const hasProcess = indices.some(i => messages[i]!.customType || (messages[i]!.entries ?? []).some(e => !finalEntries.get(i)?.includes(e)));
+    const hasProcess = inputImages.size > 0 || indices.some(i => messages[i]!.customType || (messages[i]!.entries ?? []).some(e => !finalEntries.get(i)?.includes(e)));
     if (!hasProcess) return;
     // Missing tool results stay explicit as unfinished records inside the replay.
     const first = indices[0]!;
     const durationMs = turnDuration(messages, first, lastAi, userStart);
-    const turn = { key: String(messages[first]!.id), first, last: indices.at(-1)!, indices, finalEntries, durationMs, interrupted, preserveSegments: finalEntries.size === 0 };
+    const turn = { key: String(messages[first]!.id), first, last: indices.at(-1)!, indices, finalEntries, durationMs, interrupted, preserveSegments: finalEntries.size === 0, ...(inputImages.size ? { inputImages } : {}) };
     for (const i of indices) result.set(i, turn);
   };
   for (const group of presentationGroups(messages, busy)) finish(group.indices, group.start, group.active);

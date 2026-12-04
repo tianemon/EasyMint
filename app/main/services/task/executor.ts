@@ -29,7 +29,7 @@ import { judgeSubagentTerminal } from "./terminal";
 import { subagentModelChoice, subagentThinkingLevel } from "./model-resolution";
 import { finishDelegation, getDelegation } from "./registry";
 import { wrapToolWithPermission } from "../permission/wrap-tool";
-import { bridgeSessionEvents } from "../event-bridge";
+import { bridgeSessionEvents, eventWithoutImageData } from "../event-bridge";
 import { broadcast } from "../ipc-broadcast";
 import type {
   SingleResult,
@@ -371,12 +371,12 @@ async function executeAndCollect(
     try {
       bridgeSessionEvents(event, {
         onEvent: (ev) => {
-          broadcast("agent:subagent-stream", {
+          const data = {
             delegationId: opts.delegationId,
             index: progress.index,
             sessionFile: opts.childSessionFiles[progress.index] ?? "",
-            ev,
-          });
+          };
+          broadcast("agent:subagent-stream", { ...data, ev: eventWithoutImageData(ev) }, { ...data, ev });
         },
         getSession: () => null,
         setPendingResult: () => {},

@@ -10,13 +10,13 @@ import { appEventBus, type AppEvent } from "./app-event-bus";
 /** 已经报过「渲染帧不可用」的 webContents id，避免每个事件都刷一遍同样的日志 */
 const reportedDeadFrames = new Set<number>();
 
-export function broadcast(channel: string, data: unknown): void {
-  broadcastEvent(channel, data);
+export function broadcast(channel: string, data: unknown, desktopData: unknown = data): void {
+  broadcastEvent(channel, data, desktopData);
 }
 
 /** 需要将广播事件序号写入快照缓冲的调用点使用此入口。 */
-export function broadcastEvent(channel: string, data: unknown): AppEvent {
-  // 主进程事件先进入统一总线。Electron 窗口和后续手机终端都消费同一份权威事件。
+export function broadcastEvent(channel: string, data: unknown, desktopData: unknown = data): AppEvent {
+  // 默认共用同一事件；图片预览只向桌面窗口发送编码，公共总线保留轻量元数据。
   const event = appEventBus.publish(channel, data);
   BrowserWindow.getAllWindows().forEach((win) => {
     // ⚠ isDestroyed() 只判断**窗口对象**，判断不了**渲染帧**：页面重载或渲染进程退出后，
@@ -26,7 +26,7 @@ export function broadcastEvent(channel: string, data: unknown): AppEvent {
     // 不兜的话异常会打断 forEach，排在后面的窗口也一起收不到事件。
     if (win.isDestroyed() || win.webContents.isDestroyed()) return;
     try {
-      win.webContents.send(channel, data);
+      win.webContents.send(channel, desktopData);
     } catch (error) {
       reportDeadFrame(win.webContents.id, channel, error);
     }

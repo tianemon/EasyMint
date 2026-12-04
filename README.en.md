@@ -93,7 +93,7 @@ Static prototype links are **local to your computer and remain available while E
 - **Multi-agent work**: Mint coordinates requirements and tasks; Builder, Evaluator, Mint-D, and custom agents can take on suitable implementation, review, design, and research work. Progress and results stay visible.
 - **A conversation workspace**: multiple tabs and windows, archived sessions, searchable input history, floating pinned notes, and execution records that keep conclusions visible while thinking and tools stay folded. Monitor context usage and compact long conversations when needed.
 - **Tasks, to-dos, and run scripts**: track development tasks and issues, collect follow-up ideas, and run configured project commands with port status and colored logs. The run panel reads the project's `.easymint/run.json` configuration.
-- **Models and image tools**: choose providers or compatible custom endpoints, configure a separate vision model, generate image assets, or use planning and execution models through automatic routing.
+- **Models and image tools**: choose providers or compatible custom endpoints, use image-capable models, generate image assets, or use planning and execution models through automatic routing.
 - **Skills and integrations**: reuse skills from Claude Code, Codex, and GitHub Agent Skills, connect MCP tools, and explicitly approve native Pi extensions for Full access sessions.
 - **Local data and controlled access**: keep project files and sessions on your machine, select Read-only, Standard, or Full access, and transfer projects and sessions between paired devices over the local network.
 
@@ -260,7 +260,7 @@ Clearing the key disables EasyMint's built-in search and extraction tools; there
 
 ## Vision
 
-For text-only models, configure a separate vision model through an OpenAI- or Anthropic-compatible endpoint to read images and check screenshots. Providing a key enables the capability; clearing it disables the capability. There is no separate toggle.
+Choose a model that supports image input in the chat to inspect images or screenshots. For custom models, configure image input in the model settings.
 
 ## Native images and automatic models
 

@@ -1,4 +1,5 @@
-import { applyNestedToolEvent, mergeConsecutiveText, piBlocksToEntries, toolResultEntry, type ChatMessage } from "./chat-utils";
+import { applyNestedToolEvent, mergeConsecutiveText, mergeAssistantSnapshot, piBlocksToEntries, toolResultEntry, mergeToolResultImages, type ChatMessage } from "./chat-utils";
+import type { StreamEntry } from "./StreamPanel";
 
 /** Child events use the same entry conversion and tool identities as the main conversation. */
 export function applySubagentEvent(messages: ChatMessage[], event: StreamEvent, nextId: () => number): ChatMessage[] {
@@ -7,8 +8,9 @@ export function applySubagentEvent(messages: ChatMessage[], event: StreamEvent, 
     ? { ...message, entries: applyNestedToolEvent(message.entries, event) } : message);
   if (event.type === "tool_result" && event.toolCallId) return messages.map(message => {
     if (!message.entries?.some(entry => entry.kind === "tool_use" && entry.id === event.toolCallId)) return message;
+    const prior = message.entries.find((entry): entry is Extract<StreamEntry, { kind: "tool_result" }> => entry.kind === "tool_result" && entry.toolUseId === event.toolCallId);
     const entries = message.entries.filter(entry => entry.kind !== "tool_result" || entry.toolUseId !== event.toolCallId);
-    return { ...message, entries: [...entries, toolResultEntry(event)] };
+    return { ...message, entries: [...entries, mergeToolResultImages(prior, toolResultEntry(event))] };
   });
   if (event.type === "custom_event") return [...messages, { id: nextId(), role: "user", text: event.text,
     timestamp: now, piTs: event.timestamp, customType: event.customType, details: event.details }];
@@ -30,8 +32,7 @@ export function applySubagentEvent(messages: ChatMessage[], event: StreamEvent, 
   if (index < 0) return [...previous, { id: nextId(), role: "ai", entries, timestamp: now, piTs: event.timestamp, ...metadata }];
   const existing = previous[index]!;
   // Tool results may arrive while a cumulative assistant snapshot is still in flight.
-  const results = existing.entries?.filter(e => e.kind === "tool_result" || e.kind === "tool_output") ?? [];
-  return previous.map((m, i) => i === index ? { ...existing, ...metadata, entries: [...entries, ...results] } : m);
+  return previous.map((m, i) => i === index ? { ...existing, ...metadata, entries: mergeAssistantSnapshot(existing.entries ?? [], entries) } : m);
 }
 
 /** Disk is authoritative for persisted entries; only genuinely newer live content survives a reload. */
@@ -48,10 +49,14 @@ export function mergeSubagentHistory(disk: ChatMessage[], live: ChatMessage[]): 
     const body = (m: ChatMessage) => JSON.stringify((m.entries ?? []).filter(e => e.kind !== "tool_result" && e.kind !== "tool_output"));
     // Preserve the viewer's identity: a disk refresh must not close a disclosure keyed to a live row.
     const selected = body(message).length > body(persisted).length ? message : persisted;
+    const otherMessage = selected === message ? persisted : message;
+    const selectedEntries = (selected.entries ?? []).map(entry => entry.kind === "tool_result"
+      ? mergeToolResultImages((otherMessage.entries ?? []).find((other): other is Extract<StreamEntry, { kind: "tool_result" }> => other.kind === "tool_result" && other.toolUseId === entry.toolUseId), entry)
+      : entry);
     const results = (message.entries ?? []).filter(e => (e.kind === "tool_result" || e.kind === "tool_output")
-      && !(selected.entries ?? []).some(other => (other.kind === "tool_result" || other.kind === "tool_output") && other.toolUseId === e.toolUseId));
+      && !selectedEntries.some(other => (other.kind === "tool_result" || other.kind === "tool_output") && other.toolUseId === e.toolUseId));
     merged[index] = { ...selected, id: message.id, keyId: message.keyId, entryId: persisted.entryId ?? message.entryId,
-      entries: [...(selected.entries ?? []), ...results], turnOutcome: selected.turnOutcome ?? message.turnOutcome };
+      entries: [...selectedEntries, ...results], turnOutcome: selected.turnOutcome ?? message.turnOutcome };
   }
   // Existing viewer IDs remain stable; newly discovered disk rows retain their positive IDs.
   return merged.sort((a, b) => (a.piTs ?? a.timestamp) - (b.piTs ?? b.timestamp));

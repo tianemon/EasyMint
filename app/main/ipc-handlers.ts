@@ -17,6 +17,7 @@ import { FileService } from "./services/file-service";
 import { AgentService, getDesignSessionIds, respondAsk } from "./services/agent-service";
 import { Store } from "./services/store";
 import { broadcast } from "./services/ipc-broadcast";
+import { inlineImages } from "../shared/inline-images";
 import { getNativeConfig, setNativeRuntimeReadyNotifier } from "./services/native-config";
 import { setSandboxDisabledProvider, resetSandboxState } from "./services/sandbox/manager";
 import { probeEnvironment } from "./services/provisioning/probe";
@@ -422,14 +423,18 @@ export function registerIpcHandlers({ mainWindow, projectService, fileService, a
     try {
       const draftKey = typeof tabId === "string" && /^[A-Za-z0-9_-]{1,200}$/.test(tabId) ? windowsDraftKey(event.sender.id, tabId) : undefined;
       const result = await agentService.sendMessage(projectPath, message, sessionId ?? null, permissionMode, mainWindow, model, isDesigner, images, thinkingLevel, systemPayload, tabId, collaborationModeIds === undefined ? undefined : z.array(z.string()).parse(collaborationModeIds), memoryMode === undefined ? undefined : z.enum(["record", "use", "off"]).parse(memoryMode),creationSessionReady(projectService,projectPath,sessionId,systemPayload),draftKey, data => { if (!event.sender.isDestroyed()) event.sender.send("agent:sandbox-preparation", data); });
-      broadcast("agent:stream", {
+      const inputImages = inlineImages(images);
+      const userEvent = {
         type: "user_message",
         sessionId: result.sessionId,
         chatId: result.chatId,
         text: message,
         timestamp: Date.now(),
         details: { sourceTabId: tabId, messageId: randomUUID() },
-      });
+        ...(inputImages.length ? { imageCount: inputImages.length } : {}),
+      };
+      if (inputImages.length) broadcast("agent:stream", userEvent, { ...userEvent, images: inputImages });
+      else broadcast("agent:stream", userEvent);
       return result;
     } catch (e) {
       console.error("[ipc] sendMessage 失败:", (e as Error).message);
@@ -456,13 +461,17 @@ export function registerIpcHandlers({ mainWindow, projectService, fileService, a
   }));
   ipcMain.handle("agent:steer", (_e, { sessionId, text, images, tabId }) => {
     void agentService.steer(sessionId, text, images).then(() => {
-      broadcast("agent:stream", {
+      const inputImages = inlineImages(images);
+      const userEvent = {
         type: "user_message",
         sessionId,
         text,
         timestamp: Date.now(),
         details: { sourceTabId: tabId, messageId: randomUUID() },
-      });
+        ...(inputImages.length ? { imageCount: inputImages.length } : {}),
+      };
+      if (inputImages.length) broadcast("agent:stream", userEvent, { ...userEvent, images: inputImages });
+      else broadcast("agent:stream", userEvent);
     }).catch((err: unknown) => {
       const raw = err instanceof Error ? err.message : String(err);
       console.error(`[ipc] agent:steer 失败 sessionId=${sessionId}:`, raw);

@@ -36,7 +36,7 @@ A request may include:
 - your messages and the system prompts / agent templates in effect;
 - **tool results** — this includes files the agent read, command output, search results and web pages it fetched;
 - project context injected into the conversation, such as rule files, accumulated experience notes and skill text;
-- **images** you attach or that are read through the image channel, encoded as base64;
+- **images** you attach or that tools return as model input, encoded as base64;
 - ordinary request metadata (model name, token limits, etc.).
 
 In other words: **whatever the agent reads in order to work may be transmitted to the provider.**
@@ -44,10 +44,8 @@ Which files and commands it may touch is governed by the permission mode (§4). 
 an "account login" (browser OAuth) flow; in that case the authorization happens in your browser with
 that provider directly.
 
-Images may also go to a second destination: if you enable the image-description channel by filling
-in a vision API key, the images it reads are sent to the **image endpoint you configure — Alibaba
-Cloud DashScope (`https://dashscope.aliyuncs.com`) by default** — not to the provider above.
-Clearing that key disables the channel.
+If you configure an image model for image generation or editing, its provider receives the image
+prompt and any reference images supplied to that tool.
 
 #### 2.2 Web search & page fetching (optional)
 
@@ -169,16 +167,14 @@ OpenRouter，或你自己填的 OpenAI / Anthropic 兼容接口）。项目方�
 - 你发的消息，以及生效中的系统提示词 / Agent 模板；
 - **工具的执行结果**——包括 Agent 读到的文件内容、命令输出、检索到的资料与抓回的网页正文；
 - 注入会话的项目上下文，如规则文件、经验沉淀与 skill 文本；
-- 你附加的图片、或经图片通道读取的图片（以 base64 编码）；
+- 你附加的图片、或工具返回给模型的图片（以 base64 编码）；
 - 常规请求元数据（模型名、token 上限等）。
 
 换言之：**Agent 为了干活而读到的内容，都可能被发送给供应商。** 它能碰哪些文件、能不能执行命令，
 由权限模式约束（见 §4）。部分供应商提供「账号登录」（浏览器 OAuth），授权过程在你的浏览器与该
 供应商之间直接完成。
 
-图片还可能有第二个去处：若你填入视觉 API Key 启用「图片识别」通道，它读取的图片会发往**你配置的图片
-识别端点——默认是阿里云 DashScope（`https://dashscope.aliyuncs.com`）**，而不是上面这家模型供应商；
-清空该 Key 即停用这条通道。
+如果你配置了图像模型并用于生成或编辑图片，图像提示词和提供给工具的参考图片会发送给该图像模型的供应商。
 
 #### 2.2 联网搜索与网页抓取（可选）
 

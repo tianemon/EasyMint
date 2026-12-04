@@ -366,9 +366,6 @@ export function getMcpRequiredKeys(): Record<string, Record<string, string>> {
   }
 
   // Built-in MCP servers
-  if (apiKeys.VISION_API_KEY) {
-    result["easymint-vision"] = { VISION_API_KEY: "已配置" };
-  }
   if (apiKeys.TAVILY_API_KEY) {
     result["easymint-web-fetch"] = { TAVILY_API_KEY: "已配置" };
   }
