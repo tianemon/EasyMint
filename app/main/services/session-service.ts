@@ -60,6 +60,8 @@ interface SessionMessage {
   message: unknown;
   parent_tool_use_id: string | null;
   created_at?: number;
+  /** Session entry write time; for assistant messages this is when the segment finished. */
+  persisted_at?: number;
   /** 本条被「移出上下文」（轻档，appendContextEdit）摘掉——它的条目仍在当前分支上、历史上照旧可见，
    *  只是不在模型视野里。前端据此在气泡上标「已退出上下文」并给「恢复进上下文」入口
    *  （不标的话重开会话后这条看起来与在上下文里无异，而模型其实看不到它）。 */
@@ -283,6 +285,7 @@ async function parseEntriesToMessages(mgr: { getEntries(): unknown[]; getLeafId(
       const outMsg = role === "assistant" && Array.isArray(msg.content)
         ? { ...msg, content: normalizeToolCallBlocks(msg.content) }
         : role === "toolResult" ? toolMessageForUi(msg) : msg;
+      const persistedAt = new Date(entry.timestamp).getTime();
 
       messages.push({
         type: role,
@@ -290,7 +293,8 @@ async function parseEntriesToMessages(mgr: { getEntries(): unknown[]; getLeafId(
         session_id: sessionId,
         message: outMsg,
         parent_tool_use_id: null,
-        created_at: (msg.created_at as number) ?? new Date(entry.timestamp).getTime(),
+        created_at: (msg.created_at as number) ?? persistedAt,
+        ...(Number.isFinite(persistedAt) ? { persisted_at: persistedAt } : {}),
         ...(dropped.has(entry.id) ? { out_of_context: true } : {}),
         ...(imageStripped.has(entry.id) ? { image_stripped: true } : {}),
       });

@@ -80,6 +80,10 @@ export interface ChatMessage {
   attaches?: AttachItem[];
   entries?: StreamEntry[];
   timestamp: number;
+  /** The internal ordering fallback is not a real message time and must not be displayed. */
+  timestampUnavailable?: boolean;
+  /** Assistant segment completion, from the persisted session entry. */
+  completedAt?: number;
   /** 系统消息类型(customType: system_message)——按 details.kind 分支渲染 */
   customType?: string;
   details?: Record<string, unknown>;
@@ -176,12 +180,19 @@ function responseMetadata(value: unknown): { durationMs?: number; provider?: str
   return { durationMs: m.durationMs, provider: m.provider, model: m.model, stopReason: m.stopReason };
 }
 
-export function mapSessionMessages(msgs: Array<{ type: string; uuid?: string; message: unknown; out_of_context?: boolean; image_stripped?: boolean }>): ChatMessage[] {
+export function validMessageTimestamp(value: unknown): number | undefined {
+  return typeof value === "number" && Number.isFinite(value) && Number.isFinite(new Date(value).getTime()) ? value : undefined;
+}
+
+export function mapSessionMessages(msgs: Array<{ type: string; uuid?: string; message: unknown; created_at?: number; persisted_at?: number; out_of_context?: boolean; image_stripped?: boolean }>): ChatMessage[] {
   let nextId = 0;
   const mapped: ChatMessage[] = [];
   for (const m of msgs) {
-    // 磁盘消息对象时间字段是 timestamp(毫秒),无 created_at(磁盘实证)
-    const ts = (m.message as { timestamp?: number })?.timestamp ?? Date.now();
+    const persistedAt = validMessageTimestamp(m.persisted_at);
+    const knownTs = validMessageTimestamp((m.message as { timestamp?: number })?.timestamp)
+      ?? validMessageTimestamp(m.created_at) ?? persistedAt;
+    // Ordering still needs a number, but an invented fallback must never be shown as a message time.
+    const ts = knownTs ?? Date.now();
     // Pi entry id 是 uuidv7 后 8 位(仅实例内查重,跨实例可能碰撞)→ keyId 在 push 时用 ++nextId 序号,
     // 与 id 完全同步,保证 keyId 唯一(即使 uuid 碰撞,序号也区分)
     const uuid = m.uuid;
@@ -199,6 +210,7 @@ export function mapSessionMessages(msgs: Array<{ type: string; uuid?: string; me
         mapped.push({
           id, role: "user", ...(visibleText === text ? {} : {assetContext:text.slice(visibleText.length+1)}), text: cleanText.replace(IMAGE_PATH_ONLY_NOTE, "").replace(IMAGE_PARTIAL_PATH_NOTE, "").trim(), keyId: uuid ? `d-${uuid}-${id}` : undefined, entryId: uuid,
           attaches: attaches.length > 0 ? attaches : undefined, timestamp: ts,
+          ...(knownTs === undefined ? { timestampUnavailable: true } : {}),
           // 系统消息结构身份(custom_message 条目):前端按 customType/kind 渲染
           customType: msgObj.customType, details: msgObj.details,
           // 被「单条移出上下文」摘掉的历史消息：条目还在分支上，标出来并给恢复入口（见 contextEditAction）。
@@ -237,6 +249,7 @@ export function mapSessionMessages(msgs: Array<{ type: string; uuid?: string; me
         const u = (m.message as { usage?: { input?: number; output?: number; cacheRead?: number; cacheWrite?: number } }).usage;
         mapped.push({
           id, role: "ai", entries, timestamp: ts, keyId: uuid ? `d-${uuid}-${id}` : undefined, entryId: uuid,
+          ...(persistedAt === undefined ? {} : { completedAt: persistedAt }),
           ...responseMetadata(m.message),
           usage: u ? { inputTokens: u.input ?? 0, outputTokens: u.output ?? 0, cacheReadTokens: u.cacheRead ?? 0, cacheWriteTokens: u.cacheWrite ?? 0 } : undefined,
           // 被「单条移出上下文」摘掉的历史回答：标记 + 恢复入口（同 user 分支）

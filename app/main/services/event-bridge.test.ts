@@ -59,13 +59,14 @@ describe("message entry tracking", () => {
     const assistant = { role: "assistant", content: [], timestamp: 1 };
     const tracker = trackerFor(entries, emit);
     tracker.observe({ type: "message_end", message: user } as AgentSessionEvent);
-    entries.push({ type: "message", id: "user-id", message: user });
+    entries.push({ type: "message", id: "user-id", timestamp: "2026-12-04T06:26:00.000Z", message: user });
     await Promise.resolve();
     tracker.observe({ type: "message_end", message: assistant } as AgentSessionEvent);
-    entries.push({ type: "message", id: "assistant-id", message: assistant });
+    entries.push({ type: "message", id: "assistant-id", timestamp: "2026-12-04T06:27:00.000Z", message: assistant });
     await Promise.resolve();
     tracker.flush();
     expect(emit.mock.calls.map(([event]) => [event.entryId, event.entryRole])).toEqual([["user-id", "user"], ["assistant-id", "assistant"]]);
+    expect(emit.mock.calls[1]?.[0]).toMatchObject({ timestamp: 1, persistedAt: Date.parse("2026-12-04T06:27:00.000Z") });
   });
 
   it("keeps the warning for a genuinely missing user message", () => {

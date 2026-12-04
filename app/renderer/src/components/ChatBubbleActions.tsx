@@ -2,6 +2,18 @@ import { uiText, useUiLocale } from "../lib/i18n";
 import { useState, type ReactNode } from "react";
 import { PinIcon } from "./PinLayer";
 import { usePinStore } from "../stores/pin-store";
+import { formatDate } from "../lib/locale-format";
+import { validMessageTimestamp } from "./chat-utils";
+
+export function MessageTime({ timestamp }: { timestamp?: number }): JSX.Element | null {
+  useUiLocale();
+  const value = validMessageTimestamp(timestamp);
+  if (value === undefined) return null;
+  return <time className="message-time" dateTime={new Date(value).toISOString()}
+    title={formatDate(value, { dateStyle: "medium", timeStyle: "short", hourCycle: "h23" })}>
+    {formatDate(value, { hour: "2-digit", minute: "2-digit", hourCycle: "h23" })}
+  </time>;
+}
 
 /** 气泡复制按钮：复制整条文本 */
 export function CopyBubbleBtn({ text }: { text: string | (() => string) }): JSX.Element {
@@ -82,29 +94,32 @@ function EditBubbleBtn({ disabledReason, onClick }: { disabledReason?: string; o
   </button>;
 }
 
-/** 气泡操作容器：复制 + 钉住 + （仅 assistant 气泡）重新生成按钮以无边框图标按钮统一展示；
-    默认隐藏，由消息 hover 状态驱动显隐（visible），隐藏时不可交互 */
-export function BubbleActions({ text, onPin, sid, visible, regenerate, edit, metadata, inline = false }: {
+/** Time stays visible; action buttons and optional usage metadata follow hover/focus. */
+export function BubbleActions({ text, onPin, sid, visible, regenerate, edit, metadata, timestamp, inline = false }: {
   text: string;
   onPin: (text: string) => void;
   sid: string;
   visible: boolean;
   metadata?: ReactNode;
+  timestamp?: number;
   /** 重新生成入口：只有 assistant 气泡传（undefined = 不渲染该按钮）；不可用时置灰 + title 说明原因 */
   regenerate?: { disabledReason?: string; onClick: () => void };
   edit?: { disabledReason?: string; onClick: () => void };
-  /** 用户气泡的复制、钉住、编辑共用一行；其它气泡在正文下方独占操作行。 */
+  /** 用户气泡的时间和操作与状态标签共用一行。 */
   inline?: boolean;
 }): JSX.Element {
   return (
-    <div inert={!visible} className={`${inline ? "shrink-0" : "mt-1"} flex items-center ${metadata ? "bubble-actions-with-meta" : ""} transition-opacity duration-150 ${visible ? "opacity-100" : "opacity-0 pointer-events-none"}`}>
-      <div className="flex items-center shrink-0">
-        <CopyBubbleBtn text={text} />
-        <PinBubbleBtn text={text} onPin={onPin} sid={sid} />
-        {edit && <EditBubbleBtn disabledReason={edit.disabledReason} onClick={edit.onClick} />}
-        {regenerate && <RegenerateBubbleBtn disabledReason={regenerate.disabledReason} onClick={regenerate.onClick} />}
+    <div className={`bubble-actions ${inline ? "shrink-0" : "mt-1 w-full"} ${metadata ? "bubble-actions-with-meta" : ""}`}>
+      {metadata && <div aria-hidden={!visible} className={`bubble-actions-metadata transition-opacity duration-150 ${visible ? "opacity-100" : "opacity-0"}`}>{metadata}</div>}
+      <div className="bubble-actions-trailing">
+        <MessageTime timestamp={timestamp} />
+        <div inert={!visible} className={`flex items-center shrink-0 transition-opacity duration-150 ${visible ? "opacity-100" : "opacity-0 pointer-events-none"}`}>
+          <CopyBubbleBtn text={text} />
+          <PinBubbleBtn text={text} onPin={onPin} sid={sid} />
+          {edit && <EditBubbleBtn disabledReason={edit.disabledReason} onClick={edit.onClick} />}
+          {regenerate && <RegenerateBubbleBtn disabledReason={regenerate.disabledReason} onClick={regenerate.onClick} />}
+        </div>
       </div>
-      {metadata}
     </div>
   );
 }

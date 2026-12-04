@@ -167,6 +167,8 @@ interface StreamEvent {
   text?: string;
   /** user 消息落盘时间(委派完成通知等,前端按时间戳有序插入) */
   timestamp?: number;
+  /** 消息条目写入时间；助手消息用作完成时间。 */
+  persistedAt?: number;
   /** custom 消息类型(custom_event:system_message) */
   customType?: string;
   /** custom 消息元数据(custom_event:kind 细分) */
@@ -563,7 +565,7 @@ interface ElectronAPI {
     list: (projectPath: string) => Promise<{ sessionId: string; title: string; createdAt: number; updatedAt: number; pinnedAt?: number }[]>;
 	    listDesign: (projectPath: string) => Promise<{ sessionId: string; title: string; createdAt: number; updatedAt: number; pinnedAt?: number }[]>;
     get: (id: string, projectPath: string) => Promise<{ sessionId: string; title: string; createdAt: number; updatedAt: number; pinnedAt?: number } | null>;
-    messages: (id: string, projectPath: string) => Promise<{ type: string; uuid: string; session_id: string; message: unknown; parent_tool_use_id: string | null; out_of_context?: boolean; image_stripped?: boolean }[]>;
+    messages: (id: string, projectPath: string) => Promise<{ type: string; uuid: string; session_id: string; message: unknown; parent_tool_use_id: string | null; created_at?: number; persisted_at?: number; out_of_context?: boolean; image_stripped?: boolean }[]>;
     rename: (id: string, title: string, projectPath: string) => Promise<void>;
     designSessions: () => Promise<string[]>;
     delete: (id: string, projectPath: string) => Promise<void>;
