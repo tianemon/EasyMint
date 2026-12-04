@@ -1,5 +1,6 @@
 import { responsePhase, type ResponsePhase } from "../../shared/response-phase";
 import { toolResultForUi, type ToolPresentation } from "../../shared/tool-presentation";
+import { parseSessionEntryTime } from "../../shared/session-time";
 import { inlineImages, type InlineImage } from "../../shared/inline-images";
 /**
  * Pi 事件 → 前端 PiChatEvent 格式转换
@@ -176,14 +177,14 @@ function extractPartialText(partialResult: unknown): string {
 export function entryAppendedEvent(entry: SessionEntry): PiChatEvent | null {
   if (entry.type !== "message") return null;
   if (entry.message.role !== "user" && entry.message.role !== "assistant") return null;
-  const persistedAt = Date.parse(entry.timestamp);
+  const persistedAt = parseSessionEntryTime(entry.timestamp);
   return {
     type: "entry_appended",
     sessionId: "",
     entryId: entry.id,
     entryRole: entry.message.role,
     timestamp: (entry.message as { timestamp?: number }).timestamp,
-    ...(Number.isFinite(persistedAt) ? { persistedAt } : {}),
+    ...(persistedAt === undefined ? {} : { persistedAt }),
   };
 }
 

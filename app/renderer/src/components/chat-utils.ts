@@ -399,13 +399,13 @@ export const CLAIM_WINDOW_MS = 15_000;
  *
  * 两条路径：
  * - assistant：气泡的 `piTs` 与落盘消息时间戳同源（message_end 帧携带的就是该消息对象的时间戳）
- *   → 按时间戳精确匹配；同一毫秒可能有多条条目（时间戳相同），取最近一条并记日志。
+ *   → 按时间戳精确匹配；同一毫秒有多个候选时无法确认身份，不猜测。
  * - user：本地气泡的时间戳是点击时刻，与 SDK 生成、落盘的时间戳不等 → 无法按时间戳精确匹配，
  *   改按本窗口的发送队列认领（本窗口每次发送必然先建/复用一个气泡，发送顺序 = 落盘顺序）。
  *   候选集 =「队列里的气泡」∩「未认领的 user 气泡」——**只有本窗口发出去的气泡才有资格**：
  *   系统通知（custom_event）与其它终端（手机/另一窗口）的 user_message 插入的气泡不在队列里，
  *   抢不走 id（此前按「最近一条未认领气泡」找，会被它们顶掉，本窗口那条永远拿不到 id）。
- *   时间戳只用来排除陈旧项（见 CLAIM_WINDOW_MS），不参与精确定位。
+ *   时间戳只用来排除陈旧项（见 CLAIM_WINDOW_MS），不参与精确定位；缺少有效时间时不认领。
  *
  * 认不出就返回 undefined（旧数据 / 事件丢失 / 其它终端发的消息）：留空降级，由编辑入口置灰，
  * **不猜**——认错气泡会让编辑/重新生成撤回到错误的节点。**未命中不消费队列**（否则那条真事件
@@ -419,15 +419,21 @@ export function claimEntryBubble(
 ): ChatMessage | undefined {
   if (!ev.entryId) return undefined;
   if (ev.entryRole === "assistant") {
-    if (ev.timestamp == null) return undefined;
-    const hits = msgs.filter((m) => m.role === "ai" && m.piTs === ev.timestamp && !m.entryId);
-    if (hits.length > 1) console.warn(`[chat] entry_appended 同一时间戳 ${ev.timestamp} 匹配到 ${hits.length} 条 ai 气泡，取最近一条`);
-    return hits[hits.length - 1];
+    const timestamp = validMessageTimestamp(ev.timestamp);
+    if (timestamp === undefined) return undefined;
+    const hits = msgs.filter((m) => m.role === "ai" && m.piTs === timestamp && !m.entryId);
+    if (hits.length > 1) {
+      console.warn(`[chat] entry_appended 同一时间戳 ${ev.timestamp} 匹配到 ${hits.length} 条 ai 气泡，无法唯一认领`);
+      return undefined;
+    }
+    return hits[0];
   }
   if (ev.entryRole !== "user") return undefined;
   for (let i = pending.length - 1; i >= 0; i--) {
     if (now - pending[i]!.ts > PENDING_BUBBLE_TTL_MS) pending.splice(i, 1);
   }
+  const timestamp = validMessageTimestamp(ev.timestamp);
+  if (timestamp === undefined) return undefined;
   // 取「最早那次发送」且还活着的气泡（落盘顺序 = 发送顺序，最早的那条最可能是本条事件的主人）
   for (let i = 0; i < pending.length; i++) {
     const p = pending[i]!;
@@ -436,8 +442,8 @@ export function claimEntryBubble(
     if (!bubble || bubble.role !== "user" || bubble.entryId) { pending.splice(i, 1); i--; continue; }
     // 时间戳差出窗口 = 这条事件不是它的（早得多的陈旧项，或时钟异常的异常项）→ 跳过它看下一条，
     // 不认领也不消费：它自己那条事件若还会来，仍能配对
-    if (ev.timestamp != null && Math.abs(ev.timestamp - p.ts) > CLAIM_WINDOW_MS) {
-      console.warn(`[chat] entry_appended: 气泡 #${p.id} 入队时刻与条目时间戳差 ${Math.abs(ev.timestamp - p.ts)}ms（> ${CLAIM_WINDOW_MS}ms），不是它的条目 → 跳过（该气泡若一直等不到自己的事件则永久留空）`);
+    if (Math.abs(timestamp - p.ts) > CLAIM_WINDOW_MS) {
+      console.warn(`[chat] entry_appended: 气泡 #${p.id} 入队时刻与条目时间戳差 ${Math.abs(timestamp - p.ts)}ms（> ${CLAIM_WINDOW_MS}ms），不是它的条目 → 跳过（该气泡若一直等不到自己的事件则永久留空）`);
       continue;
     }
     pending.splice(i, 1);

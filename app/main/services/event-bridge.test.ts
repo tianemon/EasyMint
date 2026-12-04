@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import type { AgentSessionEvent } from "./pi-sdk";
-import { bridgeSessionEvents, createMessageEntryTracker, eventWithoutImageData } from "./event-bridge";
+import { bridgeSessionEvents, createMessageEntryTracker, entryAppendedEvent, eventWithoutImageData } from "./event-bridge";
 
 describe("Pi settled and response metadata", () => {
   it("forwards encoded tool images to the desktop while keeping replay metadata small", () => {
@@ -50,6 +50,30 @@ describe("Pi settled and response metadata", () => {
 });
 
 describe("message entry tracking", () => {
+  it.each([null, 0, "", "0", "2026-12-04", "2026-02-30T06:00:00Z", "invalid"])("does not invent a persisted time from %s", timestamp => {
+    const event = entryAppendedEvent({ type: "message", id: "assistant", parentId: null, timestamp,
+      message: { role: "assistant", content: [], timestamp: 1 } } as never);
+    expect(event).not.toHaveProperty("persistedAt");
+  });
+
+  it("preserves an explicit epoch timestamp", () => {
+    const event = entryAppendedEvent({ type: "message", id: "assistant", parentId: null, timestamp: "1970-01-01T00:00:00.000Z",
+      message: { role: "assistant", content: [], timestamp: 1 } } as never);
+    expect(event?.persistedAt).toBe(0);
+  });
+
+  it.each(["2026-12-04T14:26:00+08:00", "2026-12-04T14:26:00+0800"])("accepts an explicit timezone offset: %s", timestamp => {
+    const event = entryAppendedEvent({ type: "message", id: "assistant", parentId: null, timestamp,
+      message: { role: "assistant", content: [], timestamp: 1 } } as never);
+    expect(event?.persistedAt).toBe(Date.parse("2026-12-04T06:26:00Z"));
+  });
+
+  it("accepts a valid leap-day timestamp", () => {
+    const event = entryAppendedEvent({ type: "message", id: "assistant", parentId: null, timestamp: "2024-02-29T00:00:00.000Z",
+      message: { role: "assistant", content: [], timestamp: 1 } } as never);
+    expect(event?.persistedAt).toBe(Date.parse("2024-02-29T00:00:00Z"));
+  });
+
   it("ignores already-persisted custom messages and non-bubble roles", async () => {
     const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
     try {

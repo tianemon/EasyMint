@@ -1,5 +1,6 @@
 import type { FileEntry } from "@earendil-works/pi-coding-agent";
 import { toolMessageForUi } from "../../shared/tool-presentation";
+import { parseSessionEntryTime } from "../../shared/session-time";
 /**
  * Session Service — 基于 Pi SessionManager 的会话管理
  *
@@ -285,7 +286,7 @@ async function parseEntriesToMessages(mgr: { getEntries(): unknown[]; getLeafId(
       const outMsg = role === "assistant" && Array.isArray(msg.content)
         ? { ...msg, content: normalizeToolCallBlocks(msg.content) }
         : role === "toolResult" ? toolMessageForUi(msg) : msg;
-      const persistedAt = new Date(entry.timestamp).getTime();
+      const persistedAt = parseSessionEntryTime(entry.timestamp);
 
       messages.push({
         type: role,
@@ -294,7 +295,7 @@ async function parseEntriesToMessages(mgr: { getEntries(): unknown[]; getLeafId(
         message: outMsg,
         parent_tool_use_id: null,
         created_at: (msg.created_at as number) ?? persistedAt,
-        ...(Number.isFinite(persistedAt) ? { persisted_at: persistedAt } : {}),
+        ...(persistedAt === undefined ? {} : { persisted_at: persistedAt }),
         ...(dropped.has(entry.id) ? { out_of_context: true } : {}),
         ...(imageStripped.has(entry.id) ? { image_stripped: true } : {}),
       });

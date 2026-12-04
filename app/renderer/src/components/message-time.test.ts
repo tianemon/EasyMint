@@ -5,7 +5,9 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { MemoChatMessage, UserBubble } from "./ChatPanel";
 import { MessageTime } from "./ChatBubbleActions";
-import { mapSessionMessages, type ChatMessage } from "./chat-utils";
+import { claimEntryBubble, mapSessionMessages, type ChatMessage } from "./chat-utils";
+import { buildTurnTimings } from "./chat-turn-presentation";
+import { uiI18n } from "../lib/i18n";
 import { useChatStore } from "../stores/chat-store";
 
 vi.mock("../lib/diff-highlight", () => ({ inferLang: () => "TEXT", tokenizeLines: () => [] }));
@@ -15,20 +17,27 @@ const started = Date.parse("2026-12-04T06:26:20Z");
 const finished = Date.parse("2026-12-04T06:28:05Z");
 
 describe("message times", () => {
+  it("uses the runtime's local time zone when displaying a message", () => {
+    const expected = new Intl.DateTimeFormat(uiI18n.resolvedLanguage, { hour: "2-digit", minute: "2-digit", hourCycle: "h23" }).format(sent);
+    expect(renderToStaticMarkup(createElement(MessageTime, { timestamp: sent }))).toContain(`>${expected}</time>`);
+  });
+
   it("formats the same instant in the local time zone, including daylight saving", () => {
-    const previous = process.env.TZ;
     const summer = Date.parse("2026-07-04T06:26:00Z");
     const render = (timestamp: number) => renderToStaticMarkup(createElement(MessageTime, { timestamp }));
+    const NativeDateTimeFormat = Intl.DateTimeFormat;
+    let localZone = "Asia/Shanghai";
+    // Simulate the runtime's local zone only when the component has not explicitly selected one.
+    // Unlike changing process.env.TZ, this also works in Vitest worker threads.
+    const format = vi.spyOn(Intl, "DateTimeFormat").mockImplementation(function (locales, options) {
+      return new NativeDateTimeFormat(locales, { ...options, timeZone: options?.timeZone ?? localZone });
+    });
     try {
-      process.env.TZ = "Asia/Shanghai";
       expect(render(summer)).toContain(">14:26</time>");
-      process.env.TZ = "America/New_York";
+      localZone = "America/New_York";
       expect(render(summer)).toContain(">02:26</time>");
       expect(render(Date.parse("2026-12-04T06:26:00Z"))).toContain(">01:26</time>");
-    } finally {
-      if (previous === undefined) delete process.env.TZ;
-      else process.env.TZ = previous;
-    }
+    } finally { format.mockRestore(); }
   });
 
   it("keeps the sent time and persisted completion time when history is reopened", () => {
@@ -44,19 +53,93 @@ describe("message times", () => {
     expect(missing?.timestampUnavailable).toBe(true);
   });
 
-  it("uses persisted acknowledgement times without changing assistant ordering time", () => {
+  it("keeps the local send and execution start times when a later entry is acknowledged", () => {
     const sid = "message-time-test";
+    const localSend = sent - 2000;
     useChatStore.getState().loadSession(sid, [
-      { id: 1, role: "user", timestamp: sent - 2000 },
-      { id: 2, role: "ai", timestamp: started, piTs: started },
+      { id: 1, role: "user", timestamp: localSend },
+      { id: 2, role: "ai", timestamp: started, piTs: started, streaming: true,
+        entries: [{ kind: "text", text: "answer", timestamp: started }] },
     ]);
-    useChatStore.getState().setMessageEntryId(sid, 1, "user", { messageTimestamp: sent, persistedAt: started });
-    useChatStore.getState().setMessageEntryId(sid, 2, "assistant", { messageTimestamp: started, persistedAt: finished });
+    const pending = [{ id: 1, ts: localSend }];
+    const target = claimEntryBubble(useChatStore.getState().messagesBySession[sid] ?? [], { entryRole: "user", entryId: "user", timestamp: sent }, pending, sent);
+    expect(target?.id).toBe(1);
+    useChatStore.getState().setMessageEntryId(sid, 1, "user", { persistedAt: started });
+    useChatStore.getState().setMessageEntryId(sid, 2, "assistant", { persistedAt: finished });
     expect(useChatStore.getState().messagesBySession[sid]).toMatchObject([
-      { timestamp: sent, entryId: "user" },
+      { timestamp: localSend, entryId: "user" },
       { timestamp: started, piTs: started, completedAt: finished, entryId: "assistant" },
     ]);
+    expect(buildTurnTimings(useChatStore.getState().messagesBySession[sid] ?? [], true).get(1)?.startedAt).toBe(localSend);
+    useChatStore.getState().setMessageEntryId(sid, 1, undefined, { resendAt: finished });
+    expect(useChatStore.getState().messagesBySession[sid]?.[0]?.timestamp).toBe(finished);
     useChatStore.getState().evictSession(sid);
+  });
+
+  it("recovers a streaming reply after history replaces its old bubble without guessing its time", () => {
+    const sid = "message-time-recovery";
+    const store = useChatStore.getState();
+    const question = { id: 1, role: "user" as const, text: "question", timestamp: sent };
+    const oldEntries = [{ kind: "text", text: "older answer", timestamp: sent }];
+    const finalEntries = [{ kind: "text", text: "new answer", timestamp: started }];
+    store.loadSession(sid, [question]);
+    const oldLiveId = store.insertUserMsgAt(sid, { role: "ai", entries: finalEntries, timestamp: started, streaming: true }, started);
+    // The disk snapshot reuses the old live id for a completed historical answer.
+    store.loadSession(sid, [question, { id: oldLiveId, role: "ai", entries: oldEntries, timestamp: sent }]);
+    const recoveredId = store.replaceAiEntriesById(sid, oldLiveId, finalEntries, { piTs: started });
+    expect(recoveredId).not.toBe(oldLiveId);
+    expect(useChatStore.getState().messagesBySession[sid]?.find(m => m.id === oldLiveId)?.entries).toEqual(oldEntries);
+    expect(claimEntryBubble(useChatStore.getState().messagesBySession[sid] ?? [], { entryRole: "assistant", entryId: "new" }, [])).toBeUndefined();
+    const target = claimEntryBubble(useChatStore.getState().messagesBySession[sid] ?? [], { entryRole: "assistant", entryId: "new", timestamp: started }, []);
+    expect(target?.id).toBe(recoveredId);
+    expect(target?.completedAt).toBeUndefined();
+    store.setMessageEntryId(sid, recoveredId, "new", { persistedAt: finished });
+    expect(useChatStore.getState().messagesBySession[sid]?.find(m => m.id === recoveredId)).toMatchObject({ piTs: started, completedAt: finished });
+    useChatStore.getState().evictSession(sid);
+  });
+
+  it("uses the new send time when resending a message that had an earlier ordering time", () => {
+    const sid = "message-time-resend";
+    const store = useChatStore.getState();
+    store.loadSession(sid, [
+      { id: 1, role: "user", timestamp: sent, piTs: sent, entryId: "old" },
+      { id: 2, role: "ai", timestamp: finished, streaming: true,
+        entries: [{ kind: "text", text: "answer", timestamp: finished }] },
+    ]);
+    store.setMessageEntryId(sid, 1, undefined, { resendAt: started });
+    const messages = useChatStore.getState().messagesBySession[sid] ?? [];
+    expect(messages[0]).toMatchObject({ timestamp: started });
+    expect(messages[0]?.piTs).toBeUndefined();
+    expect(buildTurnTimings(messages, true).get(1)?.startedAt).toBe(started);
+    store.evictSession(sid);
+  });
+
+  it("does not assign a completion time when the assistant identity is ambiguous", () => {
+    const warning = vi.spyOn(console, "warn").mockImplementation(() => {});
+    try {
+      const messages: ChatMessage[] = [
+        { id: 1, role: "ai", timestamp: started, piTs: started },
+        { id: 2, role: "ai", timestamp: started, piTs: started },
+      ];
+      const event = { entryRole: "assistant", entryId: "entry", timestamp: started };
+      expect(claimEntryBubble(messages, event, [])).toBeUndefined();
+      expect(messages.every(message => message.entryId === undefined && message.completedAt === undefined)).toBe(true);
+      messages[0]!.entryId = "already-claimed";
+      expect(claimEntryBubble(messages, event, [])?.id).toBe(2);
+    } finally { warning.mockRestore(); }
+  });
+
+  it.each([undefined, NaN, Infinity, -Infinity, 9e15])("does not match an invalid assistant timestamp: %s", timestamp => {
+    const messages: ChatMessage[] = [{ id: 1, role: "ai", timestamp: started, piTs: timestamp }];
+    expect(claimEntryBubble(messages, { entryRole: "assistant", entryId: "entry", timestamp }, [])).toBeUndefined();
+  });
+
+  it.each([undefined, NaN, Infinity])("keeps the user pending when its timestamp is invalid: %s", timestamp => {
+    const messages: ChatMessage[] = [{ id: 1, role: "user", timestamp: sent, text: "question" }];
+    const pending = [{ id: 1, ts: sent }];
+    expect(claimEntryBubble(messages, { entryRole: "user", entryId: "entry", timestamp }, pending, sent)).toBeUndefined();
+    expect(pending).toHaveLength(1);
+    expect(claimEntryBubble(messages, { entryRole: "user", entryId: "entry", timestamp: sent }, pending, sent)?.id).toBe(1);
   });
 });
 

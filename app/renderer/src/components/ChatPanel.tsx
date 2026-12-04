@@ -1586,7 +1586,11 @@ export function ChatPanel({ projectPath, projectId, active = true, deferSandboxP
         const entries = mergeConsecutiveText(rawEntries);
         if (latestAiIdRef.current) {
           const previous = (useChatStore.getState().messagesBySession[sidRef.current] || []).find(m => m.id === latestAiIdRef.current);
-          useChatStore.getState().replaceAiEntriesById(sidRef.current, latestAiIdRef.current, mergeAssistantSnapshot(previous?.entries ?? [], entries));
+          const previousEntries = previous?.role === "ai" && previous.streaming ? previous.entries ?? [] : [];
+          latestAiIdRef.current = useChatStore.getState().replaceAiEntriesById(sidRef.current, latestAiIdRef.current,
+            mergeAssistantSnapshot(previousEntries, entries), {
+              piTs: frameTs, agentRole: event.agentRole, forwarded: event.forwarded, forwardedFrom: event.forwardedFrom,
+            });
         } else {
           latestAiIdRef.current = useChatStore.getState().insertUserMsgAt(sidRef.current, {
             role: "ai" as const, entries, timestamp: Date.now(), streaming: true, piTs: frameTs,
@@ -1616,13 +1620,13 @@ export function ChatPanel({ projectPath, projectId, active = true, deferSandboxP
       if (event.type === "message_start") {
         latestAiIdRef.current = 0;
         if (Array.isArray(event.blocks) && event.blocks.length > 0) {
-          handleBlocks(event.blocks, event.timestamp ?? Date.now());
+          handleBlocks(event.blocks, validMessageTimestamp(event.timestamp) ?? Date.now());
         }
       }
       // Pi SDK message_update/end:帧 = 当前输出段消息的累计全文快照(替换不拼接)。
       // 块 piTs = 消息对象创建时间戳 → 通知按 ts 插到块之间,UI 顺序 = jsonl 顺序
       if (event.type === "message" && Array.isArray(event.blocks)) {
-        handleBlocks(event.blocks, event.timestamp ?? Date.now());
+        handleBlocks(event.blocks, validMessageTimestamp(event.timestamp) ?? Date.now());
         // 回合完整消息（message_end，partial=false）携带 usage → 挂到本回合 AI 消息
         if (!event.partial && latestAiIdRef.current) {
           useChatStore.getState().setMessageUsage(sidRef.current, latestAiIdRef.current, event.usage, { durationMs: event.durationMs, provider: event.provider, model: event.model, stopReason: event.stopReason });
@@ -1638,9 +1642,7 @@ export function ChatPanel({ projectPath, projectId, active = true, deferSandboxP
         const store = useChatStore.getState();
         const msgs: ChatMessage[] = store.messagesBySession[sidRef.current] || [];
         const target = claimEntryBubble(msgs, event, pendingUserBubbleRef.current);
-        if (target) store.setMessageEntryId(sidRef.current, target.id, event.entryId, {
-          messageTimestamp: validMessageTimestamp(event.timestamp), persistedAt: validMessageTimestamp(event.persistedAt),
-        });
+        if (target) store.setMessageEntryId(sidRef.current, target.id, event.entryId, { persistedAt: validMessageTimestamp(event.persistedAt) });
         else console.warn(`[chat] entry_appended 未认领到气泡(entry=${event.entryId} role=${event.entryRole} ts=${event.timestamp})——本窗口没发过这条消息(远端终端/旧数据)时属正常降级,该气泡入口置灰`);
       }
       // tool progress — 状态栏工具信号;shell 计数由后台命令事件驱动(agent:shell-count),
@@ -2394,7 +2396,7 @@ export function ChatPanel({ projectPath, projectId, active = true, deferSandboxP
     // 「目标消息不在当前对话分支上」。清空后气泡回到「未认领」,本次新条目落盘后重新认领它
     // (见 chat-utils.claimEntryBubble)。
     if (sentMsgId != null) {
-      if (opts?.skipAppend) useChatStore.getState().setMessageEntryId(sidRef.current, sentMsgId, undefined, { messageTimestamp: ts });
+      if (opts?.skipAppend) useChatStore.getState().setMessageEntryId(sidRef.current, sentMsgId, undefined, { resendAt: ts });
       pendingUserBubbleRef.current.push({ id: sentMsgId, ts });
     }
     // 首条消息:输入卡片从居中平滑下移到底部(FLIP)

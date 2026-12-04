@@ -66,14 +66,16 @@ interface ChatState {
    *  实时渲染顺序 = jsonl 落盘顺序(广播到达顺序 ≠ 落盘顺序,不能按到达顺序追加) */
   insertUserMsgAt: (sessionId: string, msg: Record<string, any> & { role: "user" | "ai"; piTs?: number }, piTs: number) => number;
   replaceAiEntries: (sessionId: string, entries: Record<string, any>[]) => number;
-  /** 按消息 id 全量替换 entries（Pi 帧是累计全文快照，替换而非拼接——见 Proma uuid 方案） */
-  replaceAiEntriesById: (sessionId: string, msgId: number, entries: Record<string, any>[]) => number;
+  /** 按消息 id 全量替换 entries；流式气泡被历史加载替换后，用原帧身份新建气泡。 */
+  replaceAiEntriesById: (sessionId: string, msgId: number, entries: Record<string, any>[], streamFallback?: {
+    piTs: number; agentRole?: string; forwarded?: boolean; forwardedFrom?: string;
+  }) => number;
   /** 回合完成后挂 usage（message_end 事件携带的 token/缓存统计） */
   setMessageUsage: (sessionId: string, msgId: number, usage: { inputTokens: number; outputTokens: number; cacheReadTokens?: number; cacheWriteTokens?: number } | undefined, metadata?: { durationMs?: number; turnDurationMs?: number; provider?: string; model?: string; stopReason?: string; turnOutcome?: "completed" | "cancelled" | "failed" }) => void;
   /** 回填气泡的会话条目 id（entry_appended 事件——编辑/重新生成按它定位节点）。
    *  传 `undefined` = 清除：气泡被重发复用（编辑重发/错误重试）时，旧 id 指向的条目已失效
    *  （被撤回或不在分支上），必须清掉等新条目重新认领（见 ChatPanel.sendText / claimEntryBubble） */
-  setMessageEntryId: (sessionId: string, msgId: number, entryId: string | undefined, times?: { messageTimestamp?: number; persistedAt?: number }) => void;
+  setMessageEntryId: (sessionId: string, msgId: number, entryId: string | undefined, times?: { resendAt?: number; persistedAt?: number }) => void;
   markImagesStripped: (sessionId: string, entryIds: string[]) => void;
   setImagesPathOnly: (sessionId: string, msgId: number, value: boolean) => void;
   setInputImages: (sessionId: string, msgId: number, images: InlineImage[]) => void;
@@ -295,10 +297,10 @@ export const useChatStore = create<ChatState>((set, get) => ({
     return msgId;
   },
 
-  replaceAiEntriesById: (sessionId: string, msgId: number, entries: Record<string, any>[]) => {
+  replaceAiEntriesById: (sessionId, msgId, entries, streamFallback) => {
     const msgs = get().messagesBySession[sessionId] || [];
     const target = msgs.find((m) => m.id === msgId);
-    if (target && target.role === "ai") {
+    if (target && target.role === "ai" && (!streamFallback || target.streaming)) {
       set((s) => ({
         messagesBySession: {
           ...s.messagesBySession,
@@ -311,7 +313,14 @@ export const useChatStore = create<ChatState>((set, get) => ({
       }));
       return msgId;
     }
-    // 消息不存在（会话重载等竞态）→ 回退：替换最后一条 AI 或新建
+    // 历史加载可能移除流式气泡，或让旧 id 指向历史消息；不覆盖历史，按当前帧身份重建。
+    if (streamFallback) {
+      return get().insertUserMsgAt(sessionId, {
+        role: "ai", entries, timestamp: Date.now(), streaming: true,
+        agentRole: streamFallback.agentRole, forwarded: streamFallback.forwarded, forwardedFrom: streamFallback.forwardedFrom,
+      }, streamFallback.piTs);
+    }
+    // 非流式调用沿用原有回退。
     return get().replaceAiEntries(sessionId, entries);
   },
 
@@ -336,13 +345,16 @@ export const useChatStore = create<ChatState>((set, get) => ({
             // 删掉字段而不是置 undefined——认领规则用 `!m.entryId` 判未认领，两种写法等价，
             // 但删字段让「这个气泡没有 id」在调试/序列化里都是同一件事
             const { entryId: _cleared, ...rest } = m;
-            return m.role === "user" && times?.messageTimestamp !== undefined
-              ? { ...rest, timestamp: times.messageTimestamp, timestampUnavailable: false } : rest;
+            if (m.role === "user" && times?.resendAt !== undefined) {
+              // 复用远端/排队气泡时，旧 piTs 不能继续盖过新的发送时刻和回合计时。
+              const { piTs: _previousTime, ...resent } = rest;
+              return { ...resent, timestamp: times.resendAt, timestampUnavailable: false };
+            }
+            return rest;
           }
           // 认领到新条目 = 这条又重新在上下文里了 → 抹掉「已退出上下文」（复用气泡重发、重试都走这里）
+          // 用户气泡的时间是本窗口发送时刻；SDK 的消息时间可能在异步预处理后才生成。
           return { ...asLive(m), entryId,
-            ...(m.role === "user" && times?.messageTimestamp !== undefined
-              ? { timestamp: times.messageTimestamp, timestampUnavailable: false } : {}),
             ...(m.role === "ai" && times?.persistedAt !== undefined ? { completedAt: times.persistedAt } : {}),
           };
         }),

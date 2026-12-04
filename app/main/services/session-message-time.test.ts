@@ -1,4 +1,4 @@
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, expect, it, vi } from "vitest";
@@ -30,4 +30,23 @@ it("reads the original entry write time from an isolated session file", async ()
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
+});
+
+it.each([null, 0, "", "0", "2026-12-04", "2026-02-30T06:00:00Z", "invalid"])("leaves a malformed entry time unknown: %s", async timestamp => {
+  const dir = mkdtempSync(path.join(os.tmpdir(), "em-message-time-invalid-"));
+  try {
+    const file = path.join(dir, "history.jsonl");
+    const entries = [
+      { type: "session", version: 3, id: "fixture", cwd: dir, timestamp: "2026-12-04T06:00:00.000Z" },
+      { type: "message", id: "user", parentId: null, timestamp, message: { role: "user", content: "question" } },
+      { type: "message", id: "assistant", parentId: "user", timestamp, message: { role: "assistant", content: [{ type: "text", text: "answer" }], timestamp: 1 } },
+    ];
+    writeFileSync(file, entries.map(entry => JSON.stringify(entry)).join("\n") + "\n");
+    const messages = await getSubagentMessages(file);
+    expect(messages).toHaveLength(2);
+    for (const message of messages) {
+      expect(message.persisted_at).toBeUndefined();
+      expect(message.created_at).toBeUndefined();
+    }
+  } finally { rmSync(dir, { recursive: true, force: true }); }
 });
