@@ -40,6 +40,9 @@ it("offers model-key reuse after saving a DeepSeek provider in onboarding", asyn
       } });
     });
     expect(reuseButton()).toBeDefined();
+    expect(host.textContent).toContain("是否使用 DeepSeek 模型的 API Key？");
+    expect(useDeepSeekKey).not.toHaveBeenCalled();
+    expect(deepSeekKey().value).toBe("");
     await act(async () => reuseButton()?.click());
 
     expect(useDeepSeekKey).toHaveBeenCalledOnce();
@@ -50,6 +53,35 @@ it("offers model-key reuse after saving a DeepSeek provider in onboarding", asyn
   } finally {
     await act(async () => root.unmount());
     useSettingsStore.setState({ apiProviders: oldProviders });
+    host.remove();
+    Object.assign(window, { electronAPI: oldApi });
+    vi.unstubAllGlobals();
+  }
+});
+
+it("shows a restart message when the dev renderer has an older settings backend", async () => {
+  const oldApi = window.electronAPI;
+  const host = document.createElement("div");
+  document.body.append(host);
+  const root = createRoot(host);
+  const update = vi.fn();
+  const canReuseDeepSeekKey = vi.fn();
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  Object.assign(window, { electronAPI: { settings: { webAccess: {
+    get: async () => ({ provider: "deepseek", keys: { deepseek: "", tavily: "" } }),
+    update, canReuseDeepSeekKey,
+  } } } });
+  try {
+    await uiI18n.changeLanguage("zh-CN");
+    await act(async () => root.render(createElement(WebAccessSection)));
+    expect(host.querySelector('[role="alert"]')?.textContent).toContain("请重启 EasyMint");
+    const baidu = host.querySelector<HTMLInputElement>('input[name$="-search"][value="baidu"]')!;
+    expect(baidu.disabled).toBe(true);
+    await act(async () => baidu.click());
+    expect(update).not.toHaveBeenCalled();
+    expect(canReuseDeepSeekKey).not.toHaveBeenCalled();
+  } finally {
+    await act(async () => root.unmount());
     host.remove();
     Object.assign(window, { electronAPI: oldApi });
     vi.unstubAllGlobals();

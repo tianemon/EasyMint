@@ -40,17 +40,19 @@ it("routes the settings controls through IPC to one search tool and displays the
   vi.stubGlobal("fetch", request);
   try {
     const store = new Store(dir);
-    for (const provider of ["baidu", "doubao", "tavily"] as const) {
-      store.updateWebAccessSettings({ action: "saveKey", provider, key: `${provider}-fixture` });
-    }
+    store.updateWebAccessSettings({ action: "saveKey", provider: "tavily", key: "tavily-fixture" });
     const entry = "file:///test/index.html";
     const frame = { url: `${entry}#/settings` };
     const desktop = { sender: { mainFrame: frame }, senderFrame: frame };
     registerWebAccessSettings(store, entry, vi.fn());
-    Object.assign(window, { electronAPI: { settings: { webAccess: {
-      get: async () => ipcHandlers.get("settings:web-access")!(desktop),
-      update: async (change: unknown) => ipcHandlers.get("settings:web-access-update")!(desktop, change),
-    } } } });
+    const update = vi.fn(async (change: unknown) => ipcHandlers.get("settings:web-access-update")!(desktop, change));
+    Object.assign(window, { electronAPI: {
+      agent: { nativeAiModels: async () => ({ chat: [], image: [] }) },
+      settings: {
+        get: async () => ({}),
+        webAccess: { get: async () => ipcHandlers.get("settings:web-access")!(desktop), update },
+      },
+    } });
     await uiI18n.changeLanguage("zh-CN");
     await act(async () => root.render(createElement(ProvidersTab)));
 
@@ -60,10 +62,34 @@ it("routes the settings controls through IPC to one search tool and displays the
     const fetchPage = tools.find(tool => tool.name === "web_fetch")!;
     const context = {} as Parameters<typeof search.execute>[4];
     for (const provider of ["baidu", "doubao"] as const) {
-      const radio = host.querySelector<HTMLInputElement>(`input[type="radio"][value="${provider}"]`)!;
+      const label = provider === "baidu" ? "百度千帆" : "火山豆包";
+      const radio = host.querySelector<HTMLInputElement>(`input[name$="-search"][value="${provider}"]`)!;
+      const keyInput = host.querySelector<HTMLInputElement>(`input[aria-label="${label} API Key"]`)!;
+      update.mockClear();
       await act(async () => radio.click());
+      expect(radio.checked).toBe(false);
+      expect(update).not.toHaveBeenCalled();
+      expect(host.textContent).toContain(`请先配置 ${label} 的 API Key。`);
+      expect(host.querySelector('[role="alert"]')).toBeNull();
+      expect(document.activeElement).toBe(keyInput);
+      const key = `${provider}-fixture`;
+      await act(async () => {
+        Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(keyInput, key);
+        keyInput.dispatchEvent(new Event("input", { bubbles: true }));
+      });
+      expect(update).not.toHaveBeenCalled();
+      const save = host.querySelector<HTMLButtonElement>(`button[aria-label="保存 ${label} API Key"]`)!;
+      expect(save).toBeTruthy();
+      if (provider === "baidu") {
+        await act(async () => save.click());
+        expect(new Store(dir).getWebAccessSettings().keys.baidu).toBe(key);
+        expect(store.getWebAccessSettings().provider).toBe("tavily");
+      }
+      await act(async () => radio.click());
+      expect(update.mock.calls).toEqual([[{ action: "saveKey", provider, key }], [{ action: "select", provider }]]);
       expect(radio.checked).toBe(true);
       expect(store.getWebAccessSettings()).toMatchObject({ provider, fetchProvider: "tavily" });
+      expect(new Store(dir).getWebAccessSettings().keys[provider]).toBe(key);
       const result = await search.execute("fixture-search", { query: "杭州西湖开放时间" }, undefined, undefined, context);
       const block = result.content[0];
       expect(block?.type).toBe("text");
@@ -76,7 +102,7 @@ it("routes the settings controls through IPC to one search tool and displays the
         await act(async () => resultRoot.render(createElement(ChatBlockView, {
           block: { kind: "tool-group", items: [{ name: "web_search", input: { query: "西湖" }, result: uiResult.content, presentation: uiResult.presentation }] },
         })));
-        expect(resultHost.textContent).toContain(provider === "baidu" ? "百度千帆" : "火山豆包");
+        expect(resultHost.textContent).toContain(label);
       } finally {
         await act(async () => resultRoot.unmount());
       }
