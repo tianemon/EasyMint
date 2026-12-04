@@ -34,7 +34,7 @@ import { MintBotInputs, type AcceptedInput } from "./mintbot-inputs";
 import { bindRegisteredWorkProject, bindWorkProject, effectiveWorkMode, openProjectWorker, planProjectVerification, refersToProjectWrite, refersToPreviousWork, sameWorkDirectory, workMode } from "./mintbot-project-work";
 import { ownedConversation, trackedConversation, projectOutcome, type ProjectTurnControl } from "./mintbot-task-chat";
 import { ResearchInbox } from "./mintbot-inbox";
-import { dateBoundInstruction, latestTaskRuns, messageText, unquotedUserText, promptWithStop, terminalReply } from "./mintbot-tasks";
+import { assistantStageText, dateBoundInstruction, latestTaskRuns, messageText, unquotedUserText, promptWithStop, terminalReply } from "./mintbot-tasks";
 import type { AgentSession } from "./pi-sdk";
 import { botMemoryIntent, createMintBotMemoryTools, type MintBotMemoryContext } from "./mintbot-memory";
 import { createProjectMemoryReadTool } from "./mintbot-project-memory";
@@ -1441,7 +1441,16 @@ function createBotRuntime(host:BotHost, store:Store, coordinator:SessionCoordina
       if (payload.images.length && !session.model?.input.includes("image")) throw new Error("当前助手模型不支持图片，请在设置中更换模型。");
       signal.throwIfAborted();
       session.sessionManager.appendCustomEntry("mintbot-input", requestId);
-      await promptWithStop(session, payload.text, signal, undefined, payload.images);
+      let hasReplyPart = false;
+      const stopWatchingReplies = session.subscribe(event => {
+        if (event.type !== "message_end" || signal.aborted || !assistantStageText(event.message)) return;
+        hasReplyPart = true;
+        // Pi appends the message after calling message_end listeners.
+        queueMicrotask(() => notify());
+      });
+      try {
+        await promptWithStop(session, payload.text, signal, undefined, payload.images);
+      } finally { stopWatchingReplies(); }
       const last = session.messages.at(-1);
       if (!signal.aborted && reaction && last?.role === "toolResult" && !last.isError && last.toolCallId === reaction.callId && !needsTextReply()) {
         session.sessionManager.appendCustomEntry(mintBotReactionType,{requestId,emoji:reaction.emoji});
@@ -1455,7 +1464,7 @@ function createBotRuntime(host:BotHost, store:Store, coordinator:SessionCoordina
         const deferred = tasks.length > 0 && tasks.every(task => task.finalOnly || task.muted);
         if (!deferred) {
           if (inputs.sessionCreationRefs(requestId).length) throw new Error("本轮未生成聊天答复。请在项目会话列表查看本次创建的会话。");
-          if (ledger.requestRecorded(requestId)) throw new Error("任务已登记，本轮未生成聊天答复。可以继续询问这项工作。");
+          if (!hasReplyPart && ledger.requestRecorded(requestId)) throw new Error("任务已登记，本轮未生成聊天答复。可以继续询问这项工作。");
         }
       }
       if (!signal.aborted && last?.role === "assistant" && last.stopReason === "stop" && replyDeliveries.size===1) {

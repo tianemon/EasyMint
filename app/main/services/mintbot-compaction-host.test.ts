@@ -6,7 +6,7 @@ import path from "node:path";
 import { expect, it, vi } from "vitest";
 import { ModelRuntime, SessionManager } from "@earendil-works/pi-coding-agent";
 import { getCurrentSystemMessage, getCurrentTools, getSystemMessageText } from "@earendil-works/pi-ai";
-import { fauxAssistantMessage, fauxProvider, fauxToolCall, type FauxResponseFactory } from "@earendil-works/pi-ai/providers/faux";
+import { fauxAssistantMessage, fauxProvider, fauxThinking, fauxToolCall, type FauxResponseFactory } from "@earendil-works/pi-ai/providers/faux";
 import type { BotHost } from "./mintbot-lifecycle";
 import {seedLegacyPublication} from "./__fixtures__/mintbot-published-history";
 import { MintBotHandoff } from "./mintbot-handoff";
@@ -21,6 +21,7 @@ const fixture = vi.hoisted(() => ({
   models: undefined as ModelRuntime | undefined,
   handlers: new Map<string, (event: { sender: unknown; senderFrame: unknown }, ...args: unknown[]) => unknown>(),
   pause: undefined as undefined | ((retire: boolean) => Promise<void>),
+  onChange: undefined as (() => void) | undefined,
 }));
 
 vi.mock("electron", async () => {
@@ -28,7 +29,8 @@ vi.mock("electron", async () => {
   class TestWindow extends Emitter {
     id = 2;
     webContents = Object.assign(new Emitter(), {
-      id: 2, isDestroyed: () => false, send: () => {}, setWindowOpenHandler: () => {},
+      id: 2, isDestroyed: () => false, setWindowOpenHandler: () => {},
+      send(channel: string) { if (channel === "mintbot:changed") fixture.onChange?.(); },
     });
     isDestroyed = () => false;
     loadURL = async () => {};
@@ -595,14 +597,22 @@ it("replacing the directory cannot satisfy a promised device recheck, while a ne
   }
 },15000);
 
-it("answers a session creation through Pi and sees that reply as assistant history on the next turn", async () => {
+it("shows actual assistant text during work and keeps the final reply in Pi history", async () => {
   const home=mkdtempSync(path.join(os.tmpdir(),"mibo-create-conversation-"));
   vi.stubEnv("EASYMINT_HOME",home);
   vi.stubEnv("PI_CODING_AGENT_DIR",path.join(home,"agent"));
   const project={id:"project-b",name:"B",path:home,exists:true};
   const sessionId=randomUUID();
+  const opening="我先在 B 开一个会话查天气。";
+  const progress="会话已经建好，我再核对提交状态。";
+  const hidden="这是工具之间的处理过程。";
   const reply="我在 B 创建了「天气查询」，已经提交查天气的要求。";
-  const create=vi.fn(async()=>({projectId:project.id,sessionId,title:"天气查询"}));
+  const release=gate();
+  const releaseReply=gate();
+  const create=vi.fn(async()=>{
+    await release.ready;
+    return {projectId:project.id,sessionId,title:"天气查询"};
+  });
   const send=vi.fn(async()=>({projectId:project.id,sessionId,title:"天气查询",taskId:randomUUID(),execution:1,state:"recorded" as const}));
   try {
     const {registerMintBot}=await import("./mintbot-service");
@@ -619,22 +629,26 @@ it("answers a session creation through Pi and sees that reply as assistant histo
     const frame={};
     const ipc=(name:string,...args:unknown[])=>fixture.handlers.get("mintbot:"+name)!({sender:{id:2,owner,mainFrame:frame},senderFrame:frame},...args);
     await ipc("open",undefined);
+    const liveViews:MintBotView[]=[];
+    fixture.onChange=()=>{void Promise.resolve(ipc("view") as Promise<MintBotView>).then(view=>liveViews.push(view));};
     faux.setResponses([
       context=>{
         const tools=getCurrentTools(context.messages);
         expect(tools.some(tool=>tool.name==="create_project_session")).toBe(true);
         expect(JSON.stringify(tools)).not.toMatch(/replyOnAccept|presentFinal/u);
-        return fauxAssistantMessage(fauxToolCall("create_project_session",{
+        return fauxAssistantMessage([{type:"text",text:opening},fauxToolCall("create_project_session",{
           projectId:project.id,title:"天气查询",instruction:"查天气",
-        },{id:"create"}),{stopReason:"toolUse"});
+        },{id:"create"})],{stopReason:"toolUse"});
       },
       context=>{
         expect(context.messages.at(-1)).toMatchObject({role:"toolResult",toolCallId:"create",isError:false});
         expect(JSON.stringify(context.messages.at(-1)?.content)).toContain(sessionId);
-        return fauxAssistantMessage(fauxToolCall("react_to_message",{emoji:"✅"},{id:"reaction-after-create"}),{stopReason:"toolUse"});
+        return fauxAssistantMessage([fauxThinking(hidden),{type:"text",text:progress},
+          fauxToolCall("react_to_message",{emoji:"✅"},{id:"reaction-after-create"})],{stopReason:"toolUse"});
       },
-      context=>{
+      async context=>{
         expect(context.messages.at(-1)).toMatchObject({role:"toolResult",toolCallId:"reaction-after-create",isError:true});
+        await releaseReply.ready;
         return fauxAssistantMessage(reply);
       },
       context=>{
@@ -643,7 +657,13 @@ it("answers a session creation through Pi and sees that reply as assistant histo
       },
     ]);
     await ipc("send",{text:"在 B 创建开发会话查天气。"});
-    await vi.waitFor(async()=>expect((await ipc("view") as MintBotView).messages.filter(row=>row.role==="assistant").map(row=>row.text)).toEqual([reply]));
+    await vi.waitFor(()=>expect(create).toHaveBeenCalledOnce());
+    await vi.waitFor(()=>expect(liveViews.some(view=>view.busy && view.messages.filter(row=>row.role==="assistant").map(row=>row.text).join("\n")===opening)).toBe(true));
+    expect(send).not.toHaveBeenCalled();
+    release.release();
+    await vi.waitFor(()=>expect(liveViews.some(view=>view.busy && view.messages.filter(row=>row.role==="assistant").map(row=>row.text).join("\n")===opening+"\n"+progress)).toBe(true));
+    releaseReply.release();
+    await vi.waitFor(async()=>expect((await ipc("view") as MintBotView).messages.filter(row=>row.role==="assistant").map(row=>row.text)).toEqual([opening,progress,reply]));
     expect(create).toHaveBeenCalledOnce();
     expect(send).toHaveBeenCalledOnce();
     await ipc("send",{text:"刚才的会话叫什么？"});
@@ -655,7 +675,13 @@ it("answers a session creation through Pi and sees that reply as assistant histo
     const entries=manager.getBranch();
     expect(entries.find(e=>e.type==="message" && e.message.role==="assistant" && JSON.stringify(e.message.content).includes(reply))).toBeTruthy();
     expect(entries.some(e=>e.type==="custom_message" && e.customType==="mintbot-ack")).toBe(false);
+    const directory=path.dirname(journal);
+    const reopened=new MintBotTimeline(journal,directory,"initial",new MintBotInputs(path.join(home,"mintbot")),new MintBotHandoff(path.join(directory,"tasks.json"),()=>{}));
+    expect((await reopened.page()).messages.filter(row=>row.role==="assistant").map(row=>row.text)).toEqual([opening,progress,reply,"刚才创建的会话叫「天气查询」。"]);
   } finally {
+    fixture.onChange=undefined;
+    release.release();
+    releaseReply.release();
     await fixture.pause?.(true);fixture.handlers.clear();vi.unstubAllEnvs();rmSync(home,{recursive:true,force:true});
   }
 });

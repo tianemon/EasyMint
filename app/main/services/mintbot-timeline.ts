@@ -7,14 +7,14 @@ import type { MintBotMessage } from "../../shared/mintbot";
 import type { MintBotHandoff, MintBotNotice } from "./mintbot-handoff";
 import type { MintBotInputs, HistoryBound, HistoryInput } from "./mintbot-inputs";
 import { getDefineToolFn, getSessionManagerClass } from "./pi-sdk";
-import {messageText} from "./mintbot-tasks";
+import {assistantStageText,messageText} from "./mintbot-tasks";
 import {sameDeliveredFile} from "./agent-materials";
 import {attachmentHistory,attachmentImages} from "./mintbot-attachments";
 import {eventOwner, mintBotReactionType, readMintBotReaction} from "./mintbot-event-journal";
 
 type FileRef = {owner:string; version:number};
 type Source = "input" | "pi" | "ack" | "delivery";
-type Line = MintBotMessage & {ref:string;timestamp:number;position:number;source:Source;replyTo?:string;ownerRow?:number;sequence?:number;publication?:Pick<MintBotNotice,"sources"|"mainEventId"|"adoptedBy">;fileRefs?:FileRef[];state?:string};
+type Line = MintBotMessage & {ref:string;timestamp:number;position:number;source:Source;replyTo?:string;ownerRow?:number;sequence?:number;publication?:Pick<MintBotNotice,"sources"|"mainEventId"|"adoptedBy">;fileRefs?:FileRef[];state?:string;replyPart?:true};
 const max = Number.MAX_SAFE_INTEGER;
 const scanLimit = 500, resultLimit = 8;
 const fileDetails=z.object({requestId:z.string(),refs:z.array(z.object({owner:z.uuid(),version:z.number().int().positive()}))});
@@ -140,7 +140,7 @@ export class MintBotTimeline {
       if(e.type==="custom_message" && e.customType==="mintbot-ack"){const ack=acceptanceMessage(e.details);return ack?[ack.requestId]:[];}
       return [];
     });
-    const positions=this.inputs.historyPositions(markers);
+    const turns=this.inputs.historyTurns(markers);
     const lines:Line[]=[],covered=new Map<string,FileRef[]>(),acks=new Set<string>();
     const images=new Map<string,ImageLocation>();
     const attachedFileNames=new Map<string,string[]>();
@@ -170,25 +170,27 @@ export class MintBotTimeline {
         }
         continue;
       }
-      if(inputId && positions.get(inputId)===0) continue;
+      const turn=inputId ? turns.get(inputId) : undefined;
+      if(turn?.position===0) continue;
       const timestamp=Date.parse(entry.timestamp);
       const point={timestamp:Number.isFinite(timestamp)?timestamp:-max,position};
       if(entry.type==="custom_message" && entry.customType==="mintbot-ack"){
         const ack=acceptanceMessage(entry.details);
-        if(ack && positions.get(ack.requestId)!==0 && !acks.has(ack.requestId)) lines.push({...point,source:"ack",ref:"ack/"+ack.requestId,role:"assistant",replyTo:"input/"+ack.requestId,
-          ownerRow:positions.get(ack.requestId),text:ack.text});
+        if(ack && turns.get(ack.requestId)?.position!==0 && !acks.has(ack.requestId)) lines.push({...point,source:"ack",ref:"ack/"+ack.requestId,role:"assistant",replyTo:"input/"+ack.requestId,
+          ownerRow:turns.get(ack.requestId)?.position,text:ack.text});
         if(ack)acks.add(ack.requestId);
         continue;
       }
       if(entry.type!=="message") continue;
       const msg=entry.message;
-      if(msg.role!=="user" && (msg.role!=="assistant" || msg.stopReason!=="stop"))continue;
+      const replyPart=msg.role==="assistant" && msg.stopReason==="toolUse" && turn?.visibleReplyParts;
+      if(msg.role!=="user" && (msg.role!=="assistant" || (msg.stopReason!=="stop" && !replyPart)))continue;
       const body=messageText(msg.content);
       const location=locations.get(entry);
       const visible=msg.role==="user"?attachmentHistory(body,location?.count ?? 0):{text:body};
       const ref="pi/"+sessionId+"/"+(legacy || !entry.id ? legacyId(position,msg.role,point.timestamp,visible.text) : entry.id);
       if(msg.role==="user"){
-        if(markedUser && inputId && positions.has(inputId)){
+        if(markedUser && inputId && turn){
           markedUser=false;replyTo="input/"+inputId;
           if(location) images.set(replyTo,location);
           if("attachedFileNames" in visible && visible.attachedFileNames) attachedFileNames.set(replyTo,visible.attachedFileNames);
@@ -199,8 +201,9 @@ export class MintBotTimeline {
       }
       if(!visible.text && !("attachments" in visible && visible.attachments) && !images.has(ref))continue;
       lines.push({...point,source:"pi",ref,role:msg.role,replyTo:msg.role==="assistant"?replyTo:undefined,
-        ownerRow:inputId?positions.get(inputId):undefined, ...visible,
-        fileRefs:msg.role==="assistant"&&inputId?[{owner:inputId,version:1}]:undefined});
+        ownerRow:inputId?turn?.position:undefined, ...visible,
+        ...(replyPart ? {replyPart:true} : {}),
+        fileRefs:msg.role==="assistant"&&inputId&&!replyPart?[{owner:inputId,version:1}]:undefined});
     }
     return {lines,covered,images,attachedFileNames,reactions,leaf:branch.at(-1)?.id};
   }
@@ -226,7 +229,10 @@ export class MintBotTimeline {
               const count=attachmentImages(m.content).length;
               if(count)locations.set(e,{offset,length:bytes.length,count,id:e.id,timestamp:e.timestamp});
               m.content=messageText(m.content);
-            } else if(m.role==="assistant") m.content=m.stopReason==="stop"?[{type:"text",text:messageText(m.content)}]:[];
+            } else if(m.role==="assistant") {
+              const text=m.stopReason==="stop" ? messageText(m.content) : assistantStageText(m);
+              m.content=text ? [{type:"text",text}] : [];
+            }
             else if(m.role==="toolResult"){m.content=[];m.details=undefined;}
           } else if(e.type==="custom_message") {e.content="";if(e.customType!=="mintbot-ack")e.details=undefined;}
           else if(e.type==="custom" && !["mintbot-input","mintbot-input-end","mintbot-file-refs","mintbot-event-start","mintbot-event-end",mintBotReactionType].includes(e.customType))e.data=undefined;
@@ -290,9 +296,9 @@ export class MintBotTimeline {
     for(const [id,refs] of journal.covered) fileRefs.set(id,[...(fileRefs.get(id)??[]),...refs]);
     const external:Line[]=journal.lines.filter(l=>l.timestamp<=bound.at && (l.ownerRow??0)<=bound.throughRow);
     const noticeIds=new Set<string>();
-    const owners=this.inputs.historyPositions(notices.flatMap(n => n.adoptedBy ? [n.adoptedBy] : []));
+    const owners=this.inputs.historyTurns(notices.flatMap(n => n.adoptedBy ? [n.adoptedBy] : []));
     for(const n of notices){
-      const ownerRow = n.adoptedBy ? owners.get(n.adoptedBy) : undefined;
+      const ownerRow = n.adoptedBy ? owners.get(n.adoptedBy)?.position : undefined;
       if (noticeIds.has(n.id) || ownerRow === 0 || (ownerRow ?? 0) > bound.throughRow) continue;
       noticeIds.add(n.id);
       external.push({source:"delivery",role:"assistant",ref:"delivery/"+n.id,text:n.text,timestamp:n.timestamp,
@@ -344,7 +350,8 @@ export class MintBotTimeline {
 
   private withFiles(s:Snapshot,rows:Line[]) {
     const refs=rows.map(l=>{
-      if(l.source==="input" && !s.replies.get(l.ref)?.some(r=>r.source==="pi")) return [{owner:l.requestId!,version:1}];
+      if(l.replyPart) return [];
+      if(l.source==="input" && !s.replies.get(l.ref)?.some(r=>r.source==="pi" && !r.replyPart)) return [{owner:l.requestId!,version:1}];
       const input=l.replyTo?.startsWith("input/")?l.replyTo.slice(6):undefined;
       return [...(l.fileRefs??[]),...(l.source==="pi" && input?s.fileRefs.get(input)??[]:[])];
     });

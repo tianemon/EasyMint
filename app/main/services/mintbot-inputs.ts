@@ -52,7 +52,8 @@ export class MintBotInputs {
     try {
       db.exec(`CREATE TABLE IF NOT EXISTS inputs (
         id TEXT PRIMARY KEY, text TEXT NOT NULL, source TEXT, files TEXT, names TEXT,
-        timestamp INTEGER NOT NULL, state TEXT NOT NULL, issue TEXT, generation TEXT NOT NULL DEFAULT 'initial', cutoff INTEGER
+        timestamp INTEGER NOT NULL, state TEXT NOT NULL, issue TEXT, generation TEXT NOT NULL DEFAULT 'initial', cutoff INTEGER,
+        visible_reply_parts INTEGER NOT NULL DEFAULT 0
       );
       CREATE INDEX IF NOT EXISTS inputs_state ON inputs(state);
       CREATE TABLE IF NOT EXISTS reply_read_state (
@@ -74,6 +75,7 @@ export class MintBotInputs {
       if (!columns.some(c => c.name === "generation")) db.exec("ALTER TABLE inputs ADD COLUMN generation TEXT NOT NULL DEFAULT 'initial'");
       if (!columns.some(c => c.name === "cutoff")) db.exec("ALTER TABLE inputs ADD COLUMN cutoff INTEGER");
       if (!columns.some(c => c.name === "reply_to_notice")) db.exec("ALTER TABLE inputs ADD COLUMN reply_to_notice TEXT");
+      if (!columns.some(c => c.name === "visible_reply_parts")) db.exec("ALTER TABLE inputs ADD COLUMN visible_reply_parts INTEGER NOT NULL DEFAULT 0");
       db.exec("CREATE INDEX IF NOT EXISTS inputs_history_time ON inputs(generation,timestamp)");
       return action(db);
     } finally { db.close(); }
@@ -198,7 +200,7 @@ export class MintBotInputs {
     this.use(db => {
       if (db.prepare("SELECT 1 FROM task_authorities WHERE id=?").get(input.id)) throw new Error("该请求标识已用于任务操作。");
       db.prepare(
-        "INSERT INTO inputs (id, text, source, files, names, timestamp, generation, cutoff, reply_to_notice, state) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'queued')"
+        "INSERT INTO inputs (id, text, source, files, names, timestamp, generation, cutoff, reply_to_notice, state, visible_reply_parts) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'queued', 1)"
       ).run(input.id, input.text, JSON.stringify(input.source ?? null), JSON.stringify(input.files),
         input.files.map(f => f.name).join("、") || null, Date.now(), this.generation, input.cutoff ?? null,input.replyToNotice ?? null);
     });
@@ -274,14 +276,17 @@ export class MintBotInputs {
     });
   }
 
-  historyPositions(ids:string[]): Map<string,number> {
-    const known=new Map<string,number>();
+  historyTurns(ids:string[]): Map<string,{position:number; visibleReplyParts:boolean}> {
+    const known=new Map<string,{position:number; visibleReplyParts:boolean}>();
     if(!ids.length || !existsSync(this.file)) return known;
     this.use(db=>{
       for(let i=0;i<ids.length;i+=400) {
         const part=ids.slice(i,i+400);
-        const sql="SELECT id,rowid,generation,state FROM inputs WHERE id IN (" + part.map(()=>"?").join(",") + ")";
-        for(const row of db.prepare(sql).all(...part)) known.set(String(row.id),row.generation===this.generation && row.state!=="cleared" ? Number(row.rowid):0);
+        const sql="SELECT id,rowid,generation,state,visible_reply_parts FROM inputs WHERE id IN (" + part.map(()=>"?").join(",") + ")";
+        for(const row of db.prepare(sql).all(...part)) {
+          const active=row.generation===this.generation && row.state!=="cleared";
+          known.set(String(row.id),{position:active ? Number(row.rowid) : 0,visibleReplyParts:active && row.visible_reply_parts===1});
+        }
       }
     });
     return known;

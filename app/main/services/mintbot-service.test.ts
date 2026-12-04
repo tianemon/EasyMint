@@ -70,6 +70,7 @@ vi.mock("./pi-sdk", () => ({
     result.session.sessionManager.getBranch ??= () => [];
     result.session.sessionManager.appendContextEdit ??= vi.fn();
     result.session.sessionManager.appendCustomMessageEntry ??= vi.fn();
+    result.session.subscribe ??= () => () => {};
     result.session.sendCustomMessage ??= vi.fn();
     result.session.bindExtensions ??= async () => {};
     return result;
