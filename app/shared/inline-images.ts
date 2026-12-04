@@ -16,6 +16,11 @@ export function inlineImages(content: unknown): InlineImage[] {
   });
 }
 
+/** The encoded blocks remain available as attachments even when a text-only model omitted them. */
+export function viewedInlineImages(message: { content?: unknown; emImageInputOmitted?: boolean }): InlineImage[] {
+  return message.emImageInputOmitted ? [] : inlineImages(message.content);
+}
+
 export function inlineImageSrc(image: InlineImage): string {
   return `data:${image.mimeType};base64,${image.data}`;
 }

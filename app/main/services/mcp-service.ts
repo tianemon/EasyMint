@@ -15,7 +15,7 @@ import { emHome, emAgentDir } from "../utils/paths";
 // 并原子写——否则双实例（EM 没有单实例锁）会互相覆盖，且 writeFileSync 写一半被杀会留下
 // 半截 JSON，下次启动直接报「配置损坏」。见下方各写入点。
 import { atomicWrite, lockConfigDirectory } from "./native-config-storage";
-import type { McpServerConfig } from "../../shared/mcp-config";
+import { MCP_KEY_CONFIGURED, MCP_KEY_UNCONFIGURED, type McpServerConfig } from "../../shared/mcp-config";
 
 // ── Types ──────────────────────────────────────────
 
@@ -338,7 +338,7 @@ export function getMcpRequiredKeys(): Record<string, Record<string, string>> {
     // Keys from MCP config env vars
     if (cfg.env) {
       for (const [k, v] of Object.entries(cfg.env)) {
-        keys[k] = (v || apiKeys[k]) ? "已配置" : "未配置";
+        keys[k] = (v || apiKeys[k]) ? MCP_KEY_CONFIGURED : MCP_KEY_UNCONFIGURED;
       }
     }
 
@@ -346,7 +346,7 @@ export function getMcpRequiredKeys(): Record<string, Record<string, string>> {
     const upper = name.toUpperCase().replace(/-/g, "_");
     for (const [k, v] of Object.entries(apiKeys)) {
       if (k.includes(upper) || upper.includes(k.replace(/_API_KEY$/, ""))) {
-        if (!(k in keys)) keys[k] = v ? "已配置" : "未配置";
+        if (!(k in keys)) keys[k] = v ? MCP_KEY_CONFIGURED : MCP_KEY_UNCONFIGURED;
       }
     }
 
@@ -355,7 +355,7 @@ export function getMcpRequiredKeys(): Record<string, Record<string, string>> {
 
   // Built-in MCP servers
   if (apiKeys.TAVILY_API_KEY) {
-    result["easymint-web-fetch"] = { TAVILY_API_KEY: "已配置" };
+    result["easymint-web-fetch"] = { TAVILY_API_KEY: MCP_KEY_CONFIGURED };
   }
 
   return result;

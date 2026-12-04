@@ -184,6 +184,8 @@ export function buildBlocks(
   let textBuf = "";
   let thinkBuf = "";
   let toolBuf: ToolItem[] = [];
+  // Items remain addressable after their group is flushed to insert an image card.
+  const toolItems = new Map<string, ToolItem>();
   let sysBuf = "";
   // 预扫描:本批 entries 中已到达的 tool_result id 集合——tool_use 的 result 可能因文本分隔
   // 被拆到独立 tool-result-only 块(组内关联不到),但执行已完成,不得显示转圈
@@ -209,10 +211,15 @@ export function buildBlocks(
       else textBuf += (textBuf ? "\n" : "") + e.text; }
     else if (e.kind === "thinking") { flushText(); flushTool(); flushSys(); thinkBuf += (thinkBuf ? "\n" : "") + e.text; }
     else if (e.kind === "system") { flushText(); flushThink(); flushTool(); sysBuf += (sysBuf ? "\n" : "") + e.message; }
-    else if (e.kind === "tool_use") { flushText(); flushThink(); flushSys(); toolBuf.push({ name: e.name, input: e.input, id: e.id, pending: !(e.id && resultIds.has(e.id)), durationMs: e.id ? durations.get(e.id) : undefined, imagePath: e.id ? imagePaths.get(e.id) : undefined, nestedCalls: (e.id && nestedResults.get(e.id)) || e.nestedCalls }); }
+    else if (e.kind === "tool_use") {
+      flushText(); flushThink(); flushSys();
+      const item = { name: e.name, input: e.input, id: e.id, pending: !(e.id && resultIds.has(e.id)), durationMs: e.id ? durations.get(e.id) : undefined, imagePath: e.id ? imagePaths.get(e.id) : undefined, nestedCalls: (e.id && nestedResults.get(e.id)) || e.nestedCalls };
+      toolBuf.push(item);
+      if (e.id) toolItems.set(e.id, item);
+    }
     else if (e.kind === "tool_result") {
       // 按 toolUseId 关联结果到对应工具调用块;无匹配(工具调用被过滤/未显示)时单独渲染
-      const target = [...toolBuf].reverse().find((t) => t.id === e.toolUseId);
+      const target = toolItems.get(e.toolUseId);
       if (target) {
         target.result = e.content;
         target.presentation = e.presentation ?? toolPresentation(e.content, undefined, e.isError);
@@ -245,7 +252,7 @@ export function buildBlocks(
     }
     else if (e.kind === "tool_output") {
       // 命令执行中的累积输出:关联到同组工具项。不 flush——输出到达不应打断工具分组
-      const target = [...toolBuf].reverse().find((t) => t.id === e.toolUseId);
+      const target = e.toolUseId ? toolItems.get(e.toolUseId) : undefined;
       if (target) target.liveOutput = e.text;
     }
     else if (e.kind === "error") { flushText(); flushThink(); flushTool(); blocks.push({ kind: "system", message: e.data }); }

@@ -8,7 +8,7 @@ import { toolPresentation } from "@shared/tool-presentation";
 import { uiText, appMessage } from "../lib/i18n";
 import type { StreamEntry, TextEntry } from "./StreamPanel";
 import { IMAGE_PARTIAL_PATH_NOTE, IMAGE_PATH_ONLY_NOTE } from "@shared/image-context";
-import { inlineImages, inlineImageSrc, type InlineImage } from "@shared/inline-images";
+import { inlineImages, inlineImageSrc, viewedInlineImages, type InlineImage } from "@shared/inline-images";
 import { updateNestedCalls, type NestedToolCalls, type NestedToolEvent } from "@shared/nested-calls";
 
 export function applyNestedToolEvent(entries: StreamEntry[], event: NestedToolEvent): StreamEntry[] {
@@ -145,6 +145,14 @@ export interface ChatMessage {
   forwardedFrom?: string;
 }
 
+/** Results may arrive after a steer or after history reload reset the active bubble. */
+export function toolResultTarget(messages: readonly ChatMessage[], toolCallId: string, latestAiId: number): ChatMessage | undefined {
+  return [...messages].reverse().find(message => message.role === "ai" && message.entries?.some(entry =>
+    (entry.kind === "tool_use" && entry.id === toolCallId)
+    || (entry.kind === "tool_result" && entry.toolUseId === toolCallId)))
+    ?? messages.find(message => message.id === latestAiId && message.role === "ai");
+}
+
 /** Pi 事件中的 blocks → StreamEntry 格式（兼容现有渲染） */
 export function piBlocksToEntries(blocks: Array<{ type: string; text?: string; phase?: ResponsePhase; name?: string; id?: string; input?: Record<string, unknown>; content?: unknown; thinking?: string }>): StreamEntry[] {
   const ts = Date.now();
@@ -273,12 +281,13 @@ export function mapSessionMessages(msgs: Array<{ type: string; uuid?: string; me
           // A path-only attachment can interrupt the sequence. Only pair when all markers have a block.
           markedImages.forEach((item, index) => { item.dataUrl = inlineImageSrc(images[index]!); });
         }
-        const msgObj = m.message as { customType?: string; details?: Record<string, unknown> };
+        const msgObj = m.message as { customType?: string; details?: Record<string, unknown>; content?: unknown; emImageInputOmitted?: boolean };
+        const viewedImages = viewedInlineImages(msgObj);
         const id = ++nextId;
         mapped.push({
           id, role: "user", ...(assetContext === undefined ? {} : { assetContext }), text, keyId: uuid ? `d-${uuid}-${id}` : undefined, entryId: uuid,
           attaches: attaches.length > 0 ? attaches : undefined, timestamp: ts,
-          ...(!msgObj.customType && images.length ? { inputImages: images } : {}),
+          ...(!msgObj.customType && viewedImages.length ? { inputImages: viewedImages } : {}),
           ...(knownTs === undefined ? { timestampUnavailable: true } : {}),
           // 系统消息结构身份(custom_message 条目):前端按 customType/kind 渲染
           customType: msgObj.customType, details: msgObj.details,
@@ -330,9 +339,9 @@ export function mapSessionMessages(msgs: Array<{ type: string; uuid?: string; me
       }
     } else if (m.type === "toolResult") {
       // 独立 toolResult 消息(磁盘):按 toolCallId 关联到 AI 消息的 tool_use;无匹配则追加到最近 AI 消息(独立结果)
-      const tm = m.message as { toolCallId?: string; toolName?: string; content?: unknown; isError?: boolean; nestedCalls?: NestedToolCalls; details?: unknown; durationMs?: number };
+      const tm = m.message as { toolCallId?: string; toolName?: string; content?: unknown; isError?: boolean; nestedCalls?: NestedToolCalls; details?: unknown; durationMs?: number; emImageInputOmitted?: boolean };
       const content = toolContentText(tm.content);
-      const images = inlineImages(tm.content);
+      const images = viewedInlineImages(tm);
       const resultEntry: StreamEntry = {
         kind: "tool_result", toolUseId: tm.toolCallId || "", name: tm.toolName, content, isError: !!tm.isError, timestamp: ts, source: "chat",
         nestedCalls: tm.nestedCalls, durationMs: tm.durationMs,

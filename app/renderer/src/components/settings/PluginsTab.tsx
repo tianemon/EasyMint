@@ -5,6 +5,7 @@ import { appText } from "../../lib/i18n";
 import { uiText, useUiLocale, uiI18n } from "../../lib/i18n";
 import { useEffect, useState } from "react";
 import { confirmDialog } from "../ui/ConfirmDialog";
+import { MCP_KEY_CONFIGURED } from "@shared/mcp-config";
 
 // ── Skills Tab ───────────────────────────────────────────────────────────────
 
@@ -888,12 +889,13 @@ function McpTab({ projectPath: projectPathProp }: { projectPath?: string }): JSX
 
   const typeLabel = (t: string) => t === "stdio" ? uiText("ui.PluginsTab.localProcess") : t === "http" ? "HTTP" : "SSE";
 
-  // Collect all required keys across MCP servers, with their current values.
-  // MCP config env (mcp.json) takes priority, then apiKeys from em-settings.json.
-  const allKeys = new Map<string, string>(); // key → value
+  // requiredKeys contains status labels, never secret values. Only the settings
+  // key pool is editable here; env values from mcp.json remain in that config.
+  const allKeys = new Map<string, { value: string; configured: boolean }>();
   for (const keyMap of Object.values(requiredKeys)) {
-    for (const [k, v] of Object.entries(keyMap)) {
-      if (!allKeys.has(k)) allKeys.set(k, v || apiKeys[k] || "");
+    for (const [k, status] of Object.entries(keyMap)) {
+      const current = allKeys.get(k);
+      allKeys.set(k, { value: apiKeys[k] ?? "", configured: current?.configured === true || status === MCP_KEY_CONFIGURED });
     }
   }
 
@@ -907,16 +909,16 @@ function McpTab({ projectPath: projectPathProp }: { projectPath?: string }): JSX
           <p className="text-[length:var(--text-11)] text-text-secondary mb-3">
             {uiText("ui.PluginsTab.thirdPartyServiceKeysSuppliedAsEnvironment")}</p>
           <div className="bg-surface-alt rounded-[var(--radius-lg)] px-4 py-3 space-y-2">
-            {Array.from(allKeys.entries()).filter(([k]) => k !== "TAVILY_API_KEY").map(([key, val]) => (
+            {Array.from(allKeys.entries()).filter(([k]) => k !== "TAVILY_API_KEY").map(([key, { value, configured }]) => (
               <div key={key}>
                 <label className="text-xs text-text-secondary block mb-1">{key}</label>
                 <div className="relative">
                   <input
                     type={showKey ? "text" : "password"}
                     className="em-input w-full px-2 py-1.5 pr-7 text-text-primary text-xs"
-                    defaultValue={val}
-                    placeholder={uiText("ui.PluginsTab.notSet")}
-                    onBlur={(e) => { const v = e.target.value.trim(); if (v !== val) saveKey(key, v); }}
+                    defaultValue={value}
+                    placeholder={uiText(configured ? "voiceInput.configured" : "ui.PluginsTab.notSet")}
+                    onBlur={(e) => { const v = e.target.value.trim(); if (v !== value) saveKey(key, v); }}
                     onKeyDown={(e) => { if (e.key === "Enter") (e.target as HTMLInputElement).blur(); }}
                   />
                   <button type="button" className="absolute right-1.5 top-1/2 -translate-y-1/2 text-text-secondary hover:text-text-primary transition-colors"

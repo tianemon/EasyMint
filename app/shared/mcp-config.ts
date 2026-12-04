@@ -1,5 +1,9 @@
 import type { McpProtocolMode } from "@earendil-works/pi-mcp";
 
+/** IPC statuses are metadata, not the configured credential itself. */
+export const MCP_KEY_CONFIGURED = "已配置";
+export const MCP_KEY_UNCONFIGURED = "未配置";
+
 /** 配置文件、IPC 和设置表单共用的 MCP 服务器定义。 */
 export interface McpServerConfig {
   type: "stdio" | "http" | "sse";

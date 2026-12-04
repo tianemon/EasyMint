@@ -1,7 +1,7 @@
 import { responsePhase, type ResponsePhase } from "../../shared/response-phase";
 import { toolResultForUi, type ToolPresentation } from "../../shared/tool-presentation";
 import { parseSessionEntryTime } from "../../shared/session-time";
-import { inlineImages, type InlineImage } from "../../shared/inline-images";
+import { viewedInlineImages, type InlineImage } from "../../shared/inline-images";
 /**
  * Pi 事件 → 前端 PiChatEvent 格式转换
  *
@@ -178,12 +178,16 @@ export function entryAppendedEvent(entry: SessionEntry): PiChatEvent | null {
   if (entry.type !== "message") return null;
   if (entry.message.role !== "user" && entry.message.role !== "assistant") return null;
   const persistedAt = parseSessionEntryTime(entry.timestamp);
+  // User images have already been normalized by the SDK when the message is
+  // persisted. The desktop preview must use these blocks, not the upload draft.
+  const images = entry.message.role === "user" ? viewedInlineImages(entry.message) : undefined;
   return {
     type: "entry_appended",
     sessionId: "",
     entryId: entry.id,
     entryRole: entry.message.role,
     timestamp: (entry.message as { timestamp?: number }).timestamp,
+    ...(images ? { images, imageCount: images.length } : {}),
     ...(persistedAt === undefined ? {} : { persistedAt }),
   };
 }
@@ -306,7 +310,7 @@ export function bridgeSessionEvents(
         // 工具结果(toolResult)转发为 tool_result 事件(前端按 toolCallId 关联到工具块显示)
         const role = (msg as { role?: string }).role;
         if (role === "toolResult") {
-          const images = inlineImages((msg as { content?: unknown }).content);
+          const images = viewedInlineImages(msg as { content?: unknown; emImageInputOmitted?: boolean });
           const result = toolResultForUi(extractUserText(msg), (msg as { details?: unknown }).details, !!(msg as { isError?: boolean }).isError);
           callbacks.onEvent({
             type: "tool_result",

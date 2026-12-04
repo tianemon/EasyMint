@@ -16,7 +16,7 @@ import { formatTokenCount } from "../lib/token-format";
 import { uiText, useUiLocale, appText, appMessage } from "../lib/i18n";
 import { useState, useEffect, useLayoutEffect, useRef, useCallback, useMemo, memo } from "react";
 import { useVirtualizer } from "@tanstack/react-virtual";
-import { AttachItem, ChatMessage, PendingUserBubble, displayCompactionSummary, piBlocksToEntries, mergeConsecutiveText, mergeAssistantSnapshot, piEventToEntries, displayToolAction, applyNestedToolEvent, toolResultEntry, mergeToolResultImages, mapChatHistory, projectUserChatText, readChatAttachmentImage, validMessageTimestamp, getMsgCopyText, acceptStreamEvent, claimEntryBubble, needsEditConfirm, rewindUnavailableReason, contextEditAction, retryStatusText, BUSY_PROBE_INTERVAL_MS, BUSY_PROBE_CLEAR_STREAK, stepBusyProbe, stopTarget, needsDeferredStop, shouldSteerSend, resolveSendSessionId } from "./chat-utils";
+import { AttachItem, ChatMessage, PendingUserBubble, displayCompactionSummary, piBlocksToEntries, mergeConsecutiveText, mergeAssistantSnapshot, piEventToEntries, displayToolAction, applyNestedToolEvent, toolResultEntry, toolResultTarget, mergeToolResultImages, mapChatHistory, projectUserChatText, readChatAttachmentImage, validMessageTimestamp, getMsgCopyText, acceptStreamEvent, claimEntryBubble, CLAIM_WINDOW_MS, needsEditConfirm, rewindUnavailableReason, contextEditAction, retryStatusText, BUSY_PROBE_INTERVAL_MS, BUSY_PROBE_CLEAR_STREAK, stepBusyProbe, stopTarget, needsDeferredStop, shouldSteerSend, resolveSendSessionId } from "./chat-utils";
 import { confirmDialog } from "./ui/ConfirmDialog";
 import { toast } from "./ui/Toast";
 import { confirmFullAccess } from "./permission-confirmation";
@@ -1487,6 +1487,22 @@ export function ChatPanel({ projectPath, projectId, active = true, deferSandboxP
   }, [existingSid]);
 
   useEffect(() => {
+    // Another window may announce its user bubble just after the SDK entry
+    // arrives. Keep a small, short-lived buffer only for image reconciliation.
+    const pendingImageEntries: Array<{ event: StreamEvent; receivedAt: number }> = [];
+    let imageReceiptTimer: ReturnType<typeof setTimeout> | undefined;
+    const applyUnclaimedImages = (event: StreamEvent): boolean => {
+      if (!event.images?.length || event.sessionId !== sidRef.current) return false;
+      const messages: ChatMessage[] = useChatStore.getState().messagesBySession[sidRef.current] || [];
+      const exact = messages.find(message => message.role === "user" && message.entryId === event.entryId);
+      const candidates = messages.filter(message => message.role === "user" && !message.entryId && !message.customType
+        && !message.inputImages?.length && message.attaches?.some(attachment => attachment.kind === "image")
+        && (event.timestamp === undefined || Math.abs(message.timestamp - event.timestamp) <= CLAIM_WINDOW_MS));
+      const target = exact ?? (candidates.length === 1 ? candidates[0] : undefined);
+      if (!target) return false;
+      useChatStore.getState().setInputImages(sidRef.current, target.id, event.images);
+      return true;
+    };
     const unsub = window.electronAPI.agent.onStream((event: StreamEvent) => {
       if (event.source === "worker") return;
       // 用户消息由主进程确认后广播给其它终端。发送它的 tab 已做乐观追加，按 sourceTabId 跳过；
@@ -1511,9 +1527,12 @@ export function ChatPanel({ projectPath, projectId, active = true, deferSandboxP
           timestamp,
           streaming: true,
           sourceMessageId: messageId,
-          ...(event.images?.length ? { inputImages: event.images } : {}),
         }, timestamp);
         if (queued) pendingUserBubbleRef.current.push({ id, ts: timestamp });
+        for (let i = pendingImageEntries.length - 1; i >= 0; i--) {
+          const item = pendingImageEntries[i]!;
+          if (Date.now() - item.receivedAt > CLAIM_WINDOW_MS || applyUnclaimedImages(item.event)) pendingImageEntries.splice(i, 1);
+        }
         latestAiIdRef.current = 0;
         busyRef.current = true;
         setBusy(true);
@@ -1642,8 +1661,19 @@ export function ChatPanel({ projectPath, projectId, active = true, deferSandboxP
         const store = useChatStore.getState();
         const msgs: ChatMessage[] = store.messagesBySession[sidRef.current] || [];
         const target = claimEntryBubble(msgs, event, pendingUserBubbleRef.current);
-        if (target) store.setMessageEntryId(sidRef.current, target.id, event.entryId, { persistedAt: validMessageTimestamp(event.persistedAt) });
-        else console.warn(`[chat] entry_appended 未认领到气泡(entry=${event.entryId} role=${event.entryRole} ts=${event.timestamp})——本窗口没发过这条消息(远端终端/旧数据)时属正常降级,该气泡入口置灰`);
+        if (target) {
+          store.setMessageEntryId(sidRef.current, target.id, event.entryId, { persistedAt: validMessageTimestamp(event.persistedAt) });
+          if (event.entryRole === "user") store.setInputImages(sidRef.current, target.id, event.images ?? []);
+        }
+        else {
+          if (event.entryRole === "user" && event.images?.length && !applyUnclaimedImages(event)) {
+            pendingImageEntries.push({ event, receivedAt: Date.now() });
+            if (pendingImageEntries.length > 8) pendingImageEntries.shift();
+            if (imageReceiptTimer) clearTimeout(imageReceiptTimer);
+            imageReceiptTimer = setTimeout(() => { pendingImageEntries.length = 0; imageReceiptTimer = undefined; }, CLAIM_WINDOW_MS);
+          }
+          console.warn(`[chat] entry_appended 未认领到气泡(entry=${event.entryId} role=${event.entryRole} ts=${event.timestamp})——本窗口没发过这条消息(远端终端/旧数据)时属正常降级,该气泡入口置灰`);
+        }
       }
       // tool progress — 状态栏工具信号;shell 计数由后台命令事件驱动(agent:shell-count),
       // 不再按工具事件累加(前台瞬时工具不计入 shell•N)
@@ -1694,13 +1724,16 @@ export function ChatPanel({ projectPath, projectId, active = true, deferSandboxP
       if (event.type === "tool_result" && event.toolCallId) {
         const resultEntry = toolResultEntry(event, "chat");
         const msgs = useChatStore.getState().messagesBySession[sidRef.current] || [];
-        const target = msgs.find((m) => m.id === latestAiIdRef.current);
+        // A tool may finish after a steer or a session reload has reset latestAiIdRef.
+        // Its call ID remains attached to the original assistant message in either case.
+        const target = toolResultTarget(msgs, event.toolCallId, latestAiIdRef.current);
         if (target && target.role === "ai") {
           // 幂等:同 toolUseId 已存在则替换(防重复到达导致重复追加)
-          const existingIdx = target.entries.findIndex((e: { kind: string; toolUseId?: string }) => e.kind === "tool_result" && e.toolUseId === event.toolCallId);
+          const entries = target.entries ?? [];
+          const existingIdx = entries.findIndex((e: { kind: string; toolUseId?: string }) => e.kind === "tool_result" && e.toolUseId === event.toolCallId);
           const merged = existingIdx >= 0
-            ? target.entries.map((e: StreamEntry, i: number) => i === existingIdx && e.kind === "tool_result" ? mergeToolResultImages(e, resultEntry) : e)
-            : [...target.entries, resultEntry];
+            ? entries.map((e: StreamEntry, i: number) => i === existingIdx && e.kind === "tool_result" ? mergeToolResultImages(e, resultEntry) : e)
+            : [...entries, resultEntry];
           useChatStore.getState().replaceAiEntriesById(sidRef.current, target.id, merged);
         }
       }
@@ -2015,7 +2048,7 @@ export function ChatPanel({ projectPath, projectId, active = true, deferSandboxP
       // 使用率显著回落（压缩完成）后允许再次触发
       if (pct != null && pct < threshold - 20) ctxThresholdFiredRef.current = 0;
     });
-    return () => { sandboxSubscribed = false; unsub(); unsubExit(); unsubSid(); unsubSandbox(); unsubModel(); unsubLevel(); unsubPermission(); unsubCtxSum(); unsubCtxUsage(); if (sidRef.current) useTabStore.getState().setSessionRunning(sidRef.current, false); useStatusStore.getState().reset(sidRef.current); };
+    return () => { if (imageReceiptTimer) clearTimeout(imageReceiptTimer); sandboxSubscribed = false; unsub(); unsubExit(); unsubSid(); unsubSandbox(); unsubModel(); unsubLevel(); unsubPermission(); unsubCtxSum(); unsubCtxUsage(); if (sidRef.current) useTabStore.getState().setSessionRunning(sidRef.current, false); useStatusStore.getState().reset(sidRef.current); };
   }, []);
 
   // Compacting timeout — 120s safety net:压缩状态异常(summarization 调用挂起)时恢复界面。
@@ -2416,7 +2449,8 @@ export function ChatPanel({ projectPath, projectId, active = true, deferSandboxP
     if (sentMsgId != null && imageCount > 0) {
       useChatStore.getState().setImagesPathOnly(sidRef.current, sentMsgId, hasPathOnlyImage && images.length === 0);
     }
-    if (sentMsgId != null) useChatStore.getState().setInputImages(sidRef.current, sentMsgId, images);
+    // Clear a reused bubble until the persisted, SDK-normalized image blocks arrive.
+    if (sentMsgId != null) useChatStore.getState().setInputImages(sidRef.current, sentMsgId, []);
 
     // Mint 输出期间发送消息 → steer 插话，不需新建会话
     if (sendSessionId && shouldSteerSend({ forceNewTurn: opts?.afterRewind || opts?.forceNewTurn || opts?.queueWhenBusy, busy: busyRef.current, chatId: currentChatRef.current, existingSession: true })) {

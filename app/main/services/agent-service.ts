@@ -53,6 +53,7 @@ import { backgroundShellRegistry, type BackgroundShell } from "./background-shel
 import { systemMessage, SYSTEM_MESSAGE_LABELS, compactionCardFields, type SystemMessageKind, type SystemMessagePayload } from "../../shared/prompts";
 import { classifyApiError, normalizeApiError } from "../../shared/api-errors";
 import { contentWithoutImages, contextImageEntries, type ContextImageEntry } from "../../shared/image-context";
+import { inlineImages } from "../../shared/inline-images";
 import { rollbackImageContextBranch } from "./image-context-rollback";
 import { createProductTools } from "./builtin-mcp";
 import { closeMcpContexts } from "./mcp-runtime";
@@ -971,6 +972,13 @@ export class AgentService {
 
     const unsub = session.subscribe((event: AgentSessionEvent) => {
       try {
+        // Pi replaces images with placeholders for a text-only model. Record
+        // this alongside the original blocks so reopening cannot claim they
+        // were viewed; the attachment itself stays available in the transcript.
+        if (event.type === "message_start" && (event.message.role === "user" || event.message.role === "toolResult")
+          && session.model?.input && !session.model.input.includes("image") && inlineImages(event.message.content).length) {
+          (event.message as typeof event.message & { emImageInputOmitted?: boolean }).emImageInputOmitted = true;
+        }
         entryTracker.observe(event);
         bridgeSessionEvents(event, {
           onEvent: emitEvent,
@@ -3060,10 +3068,13 @@ export class AgentService {
     const markDelivered = (chatId: string) => {
       if (!this.chatQueue.settle(sessionId, item, true)) return;
       const { text, attaches, assetContext } = item;
-      broadcast("agent:stream", {
+      const event = {
         type: "user_message", sessionId, chatId, text: text.trim(), timestamp: Date.now(),
-        details: { messageId: item.id, queuedDraft: { attaches, assetContext } },
-      });
+        details: { messageId: item.id, queuedDraft: { attaches: attaches.map(({ dataUrl: _image, ...file }) => file), assetContext } },
+      };
+      // Desktop retains attachment previews; shared replay and remote clients
+      // receive metadata only, just like the other image-bearing events.
+      broadcast("agent:stream", event, { ...event, details: { messageId: item.id, queuedDraft: { attaches, assetContext } } });
       this.publishChatQueue(sessionId);
     };
     try {
