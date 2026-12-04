@@ -1,4 +1,5 @@
 import { TOOL_DISPLAY_DESCRIPTION } from "../../../shared/tool-intent";
+import { usesWindowsMxc } from "../sandbox/windows-mxc-mode";
 /**
  * 增强 bash 工具 — 前台 EM 自 spawn(Windows 下 GBK 解码容错),新增 background: true 后台执行
  *
@@ -9,13 +10,14 @@ import { TOOL_DISPLAY_DESCRIPTION } from "../../../shared/tool-intent";
  */
 
 import type { ToolDefinition } from "../pi-sdk";
-import { getCreateBashToolDefinition } from "../pi-sdk";
+import { getCreateBashToolDefinition, getCreateExtraBuiltinTools } from "../pi-sdk";
 import { backgroundShellRegistry, type BackgroundShell, resolveSpawn } from "./registry";
 import { spawn } from "node:child_process";
 import crossSpawn from "cross-spawn";
 import { createCodingAwareDecoder, createAnsiStripper, stripAnsi } from "./encoding";
 import { HumanActionDetector, type HumanAction } from "./human-action";
-import { ensureSandbox, wrapForSandbox, annotateSandboxFailures, isSandboxBypassedForMode } from "../sandbox/manager";
+import { ensureSandbox, wrapForSandbox, annotateSandboxFailures, isSandboxBypassedForMode, type SandboxSpawnSpec, type StartSandboxProcess } from "../sandbox/manager";
+import { ownWindowsCommand, stopWindowsCommand, type CommandChild } from "../sandbox/windows-command";
 import { EXECUTION_POLICY, EXECUTION_START_CHECK } from "../permission/wrap-tool";
 import { createExecutionContext, type ExecutionContext } from "../permission/execution-context";
 import { maskSecrets } from "../../utils/secret-mask";
@@ -30,13 +32,19 @@ import { trackChild, untrackChild } from "../process-registry";
  * （HOME / TMPDIR / 包缓存重定向）在该路径上整体失效——而**关沙盒只换执行后端，不该跳过环境处理**。
  * 沙盒执行使用 `wrapForSandbox` 产出的规格，原生执行也必须传入编译后的环境。
  */
-export type ExecutionTarget = ({ argv: string[]; windowsCommand?: boolean } | { command: string }) & {
+export type ExecutionTarget = ({ argv: string[]; windowsCommand?: boolean } | { command: string } | { start: StartSandboxProcess }) & {
   env: NodeJS.ProcessEnv;
   release?: () => Promise<void>;
   violationKey?: string;
   exemptReason?: string;
   assertCanStart?: () => void;
+  ownerId?: string;
 };
+
+export function executionTargetForSpec(spec: SandboxSpawnSpec): ExecutionTarget {
+  const { kind: _kind, ...target } = spec;
+  return target;
+}
 
 function assertExecutionCanStart(target: ExecutionTarget, signal?: AbortSignal): void {
   try {
@@ -110,10 +118,15 @@ export async function executeForeground(
   onHumanAction?: (action: HumanAction) => void,
   includeExitReceipt = false,
 ): Promise<ToolResult> {
+  const managed = "start" in command
+    ? await command.start(composeExecutionEnvironment(command.env, ctx), cwd, signal, command.assertCanStart)
+    : undefined;
   return new Promise((resolve, reject) => {
     const spawnPlan = "argv" in command
       ? { file: command.argv[0] ?? "", args: command.argv.slice(1), opts: { cwd, env: command.env, windowsHide: true }, error: undefined }
-      : resolveSpawn(command.command, cwd, command.env);
+      : "command" in command
+        ? resolveSpawn(command.command, cwd, command.env)
+        : { file: "Windows MXC", args: [], opts: { cwd, env: command.env }, error: undefined };
     const { file, args, opts, error } = spawnPlan;
     if (error) {
       void command.release?.();
@@ -125,10 +138,11 @@ export async function executeForeground(
     if (ctx) {
       (opts as { env?: Record<string, string> }).env = composeExecutionEnvironment(opts.env, ctx);
     }
-    assertExecutionCanStart(command, signal);
-    const child = "argv" in command && command.windowsCommand
+    if (!managed) assertExecutionCanStart(command, signal);
+    const child: CommandChild = managed ?? ("argv" in command && command.windowsCommand
       ? crossSpawn(file, args, opts)
-      : spawn(file, args, opts);
+      : spawn(file, args, opts));
+    ownWindowsCommand(command.ownerId, child);
     // 登记进退出清场：退出瞬间这条命令若还在跑（长命令/dev server），随 EM 一起收掉。
     // detached 取自 spawn 规格（Unix 下 resolveSpawn 给 shell:true + detached → 可整组杀）
     trackChild(child, { detached: (opts as { detached?: boolean } | undefined)?.detached === true });
@@ -147,9 +161,8 @@ export async function executeForeground(
     const killTree = () => {
       if (finished) return;
       try {
-        if (process.platform === "win32" && child.pid) {
-          spawn("taskkill", ["/pid", String(child.pid), "/T", "/F"], { windowsHide: true, stdio: "ignore" })
-            .once("error", () => { if (!finished) child.kill(); });
+        if (process.platform === "win32") {
+          stopWindowsCommand(child);
         } else if (child.pid) {
           process.kill(-child.pid, "SIGKILL");
         }
@@ -280,14 +293,23 @@ export async function createEnhancedBashTool(
   cwd: string,
   options?: EnhancedBashOptions,
 ): Promise<ToolDefinition> {
-  const createBashToolDefinition = await getCreateBashToolDefinition();
-  const native = createBashToolDefinition(cwd);
+  return createEnhancedShellTool(cwd, "bash", options);
+}
+
+export async function createEnhancedShellTool(
+  cwd: string,
+  shell: "bash" | "powershell",
+  options?: EnhancedBashOptions,
+): Promise<ToolDefinition> {
+  const native = shell === "bash"
+    ? (await getCreateBashToolDefinition())(cwd)
+    : (await getCreateExtraBuiltinTools()).createPowerShellToolDefinition(cwd);
 
   return {
-    name: "bash",
-    label: "bash",
+    name: shell,
+    label: shell,
     description:
-      "Execute a bash command in the current working directory. Returns stdout and stderr. "
+      ("Execute a " + shell + " command in the current working directory. Returns stdout and stderr. ")
       + "默认前台同步执行：命令跑完直接返回结果，输出实时可见。"
       + "只有「必须持续运行、且期间还要推进别的事」才传 background: true（开发服务器、文件监听器、长轮询等待）；"
       + "登录、发布、安装、测试、构建、查询这类需要看结果、或可能中途要求用户操作的命令，一律前台执行——"
@@ -297,10 +319,11 @@ export async function createEnhancedBashTool(
       + "禁止在命令中手动重定向输出(如 `> file 2>&1`、`| tee`、`nohup ... &`)——重定向会绕过自动收集,"
       + "输出面板和退出通知将无内容;需要读完整输出时,用 read 工具读系统返回的日志文件路径。"
       + `每次调用都要填 description：${TOOL_DISPLAY_DESCRIPTION}。`,
-    promptSnippet: "执行 bash 命令(默认前台同步;仅长驻服务/监听器用后台)",
+    promptSnippet: "执行 " + shell + " 命令(默认前台同步;仅长驻服务/监听器用后台)",
     promptGuidelines: [
       ...(Array.isArray(native.promptGuidelines) ? native.promptGuidelines : []),
-      ...(process.platform === "win32" ? ["在 Windows 优先使用 powershell 执行原生命令、npm 安装和构建。只有脚本或语法需要 Bash 时才使用 bash。"] : []),
+      ...(process.platform === "win32" ? ["Windows 普通命令默认用 powershell。powershell 使用系统自带 Windows PowerShell 5.1。bash 只执行明确需要 Bash 的脚本。"] : []),
+      ...(process.platform === "win32" ? ["Windows 标准模式使用 MXC，本地开发服务可以绑定 localhost 并从宿主浏览器预览。"] : []),
       "默认前台执行：查询、安装、测试、构建、登录、发布直接跑，等结果即可，不要成习惯地转后台",
       "只有「必须持续运行、期间还要推进别的事」才用 background: true(开发服务器、监听器、长轮询等待)；不要因为可能慢就转后台，也不要按时长自动决定",
       "登录/发布等可能出现授权链接、验证码提示的命令必须前台执行；即使系统会把输出里的授权提示直接弹给用户，也不要自己把链接抄进正文或要求用户去翻日志面板",
@@ -346,7 +369,8 @@ export async function createEnhancedBashTool(
       //    一律由它产出，**类型上也不再允许裸命令字符串**——裸字符串会让 resolveSpawn 落回
       //    宿主 process.env，运行区隔离（HOME/TMPDIR/包缓存重定向）整体失效。
       const sandboxed = !isSandboxBypassedForMode(context.mode);
-      if (sandboxed) {
+      if (sandboxed && !usesWindowsMxc(process.platform, context.mode)) {
+        if (process.platform === "win32" && shell === "powershell") onUpdate?.(ok("正在检查 Windows 系统隔离…"));
         const init = await ensureSandbox(cwd, context.mode);
         if (!init.ok) {
           return { ...ok(`系统保护初始化失败：${init.reason}`), isError: true };
@@ -356,12 +380,10 @@ export async function createEnhancedBashTool(
       try {
         // Windows工具准备与路径选择统一由执行管理器完成。
         const spec = await wrapForSandbox(command, {
-          context, signal,
+          context, signal, ...(process.platform === "win32" ? { windowsShell: shell } : {}),
           onPreparation: onUpdate ? message => onUpdate(ok(message)) : undefined,
         });
-        execTarget = spec.kind === "argv"
-          ? { argv: spec.argv, env: spec.env, release: spec.release, violationKey: spec.violationKey, exemptReason: spec.exemptReason }
-          : { command: spec.command, env: spec.env, release: spec.release, violationKey: spec.violationKey, exemptReason: spec.exemptReason };
+        execTarget = executionTargetForSpec(spec);
         execTarget.assertCanStart = Reflect.get(params, EXECUTION_START_CHECK) as ExecutionTarget["assertCanStart"];
       } catch (e) {
         return {
@@ -398,15 +420,19 @@ export async function createEnhancedBashTool(
       // displayCommand 只在"命令被沙盒包装过"时才需要覆盖（否则面板会显示包装串）；
       // violationKey 是"确实走过沙盒路径"的可靠标志（豁免与原生执行都没有）。
       assertExecutionCanStart(execTarget, signal);
+      const managedProcess = "start" in execTarget
+        ? await execTarget.start(execTarget.env, context.workspaceRealPath, signal, execTarget.assertCanStart)
+        : undefined;
       const { id, logPath } = backgroundShellRegistry.start(
         execTarget,
         context.workspaceRealPath,
         options?.onExit,
-        shellSessionId,
-        execTarget.violationKey ? command : undefined,
+        shellSessionId ?? context.ownerId,
+        command,
         options?.onHumanAction
           ? (shell, action) => options.onHumanAction!(shell.command, action)
           : undefined,
+        managedProcess,
       );
       const exemptNote = execTarget.exemptReason ? `\n[沙盒豁免] ${execTarget.exemptReason}` : "";
       return {

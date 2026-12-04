@@ -29,7 +29,7 @@ import { useComposerDraft } from "../lib/use-composer-draft";
 import { useAssets } from "./chat-assets/asset-context";
 import { AssetIcon } from "./chat-assets/AssetIcon";
 import { assetGlyph } from "../lib/asset-glyph";
-import { WINDOWS_SANDBOX_ENABLED } from "@shared/windows-sandbox";
+import { useEnvironment } from "./env/useEnvironment";
 
 interface AttachItem { name: string; path: string; dataUrl?: string; kind: "image" | "doc"; }
 
@@ -65,7 +65,6 @@ interface ChatInputProps {
 /** 权限三档（主进程 PermissionMode 在渲染层的副本；三档定义见 permission/execution-context.ts） */
 export type PermissionMode = "readonly" | "standard" | "full";
 
-const windowsSandboxPaused = () => window.electronAPI?.platform === "win32" && !WINDOWS_SANDBOX_ENABLED;
 
 /** 档位文案：下拉菜单展示每档边界，避免用户把“标准”与“完全访问”混为一谈。 */
 const PERMISSION_LABEL: Record<PermissionMode, { text: string; tip: string; description: string }> = {
@@ -75,9 +74,9 @@ const PERMISSION_LABEL: Record<PermissionMode, { text: string; tip: string; desc
     get description() { return uiText("ui.ChatInput.readProjectContentWithoutCommandsChangesOr"); },
   },
   standard: {
-    get text() { return uiText(windowsSandboxPaused() ? "permission.windowsStandardPaused" : "ui.ChatInput.standard"); },
-    get tip() { return uiText(windowsSandboxPaused() ? "permission.windowsStandardExecution" : "ui.ChatInput.standardRunInTheOsSandboxWrites"); },
-    get description() { return uiText(windowsSandboxPaused() ? "permission.windowsStandardExecution" : "ui.ChatInput.recommendedDevelopInsideTheOsSandbox"); },
+    get text() { return uiText("ui.ChatInput.standard"); },
+    get tip() { return uiText("ui.ChatInput.standardRunInTheOsSandboxWrites"); },
+    get description() { return uiText("ui.ChatInput.recommendedDevelopInsideTheOsSandbox"); },
   },
   full: {
     get text() { return uiText("ui.ChatInput.fullAccess"); },
@@ -106,6 +105,16 @@ function PermissionShieldIcon({ mode, className }: { mode: PermissionMode; class
 /** 输入栏权限选择器：用清晰的三项菜单替代循环开关，且固定定位避免被聊天容器裁切。 */
 function PermissionModePicker({ value, onChange }: { value: PermissionMode; onChange: (mode: PermissionMode) => void }): JSX.Element {
   useUiLocale();
+  const isWindows = window.electronAPI?.platform === "win32";
+  const { report, checking, probeFailed } = useEnvironment({ enabled: isWindows });
+  const sandbox = report?.items.find(item => item.id === "winSandbox");
+  const label = (mode: PermissionMode) => {
+    if (mode !== "standard" || !isWindows || sandbox?.status === "ok") return PERMISSION_LABEL[mode];
+    const text = uiText(checking ? "permission.windowsStandardChecking"
+      : !report && !probeFailed ? "permission.windowsStandardUnchecked" : "permission.windowsStandardUnavailable");
+    const description = sandbox?.detail ?? uiText("permission.windowsStandardNeedsMxc");
+    return { text, tip: description, description };
+  };
   const triggerRef = useRef<HTMLButtonElement>(null);
   const panelRef = useRef<HTMLDivElement>(null);
   const optionRefs = useRef<Array<HTMLButtonElement | null>>([]);
@@ -180,8 +189,9 @@ function PermissionModePicker({ value, onChange }: { value: PermissionMode; onCh
     optionRefs.current[next]?.focus();
   };
 
-  const current = PERMISSION_LABEL[value];
-  const unisolated = (mode: PermissionMode) => mode === "full" || (mode === "standard" && windowsSandboxPaused());
+  const current = label(value);
+  const unisolated = (mode: PermissionMode) => mode === "full";
+  const iconMode = (mode: PermissionMode) => mode === "standard" && isWindows && sandbox?.status !== "ok" ? "readonly" : mode;
   const color = unisolated(value) ? "text-[var(--color-permission-on)]" : "text-text-secondary";
 
   return (
@@ -198,11 +208,11 @@ function PermissionModePicker({ value, onChange }: { value: PermissionMode; onCh
         }}
         className={`permission-mode-trigger ${color}`}
         aria-label={uiText("ui.ChatInput.permissionMode", { v0: current.text })}
-        title={value === "standard" && windowsSandboxPaused() ? current.tip : undefined}
+        title={value === "standard" && isWindows ? current.tip : undefined}
         aria-haspopup="menu"
         aria-expanded={open}
       >
-        <PermissionShieldIcon mode={unisolated(value) ? "full" : value} />
+        <PermissionShieldIcon mode={iconMode(value)} />
         <span className="permission-mode-trigger-label">{current.text}</span>
         <svg className={`permission-mode-chevron ${open ? "rotate-180" : ""}`} width="12" height="12" viewBox="0 0 12 12" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="m3 4.5 3 3 3-3" /></svg>
       </button>
@@ -215,7 +225,7 @@ function PermissionModePicker({ value, onChange }: { value: PermissionMode; onCh
           style={{ left: position.left, top: position.top, transform: position.above ? "translate(-50%, -100%)" : "translateX(-50%)" }}
         >
           {PERMISSION_MODES.map((mode, index) => {
-            const item = PERMISSION_LABEL[mode];
+            const item = label(mode);
             const selected = mode === value;
             return (
               <button
@@ -228,7 +238,7 @@ function PermissionModePicker({ value, onChange }: { value: PermissionMode; onCh
                 onClick={() => { onChange(mode); close(); }}
                 onKeyDown={(event) => moveFocus(event, index)}
               >
-                <span className={`permission-mode-option-icon ${unisolated(mode) ? "text-[var(--color-permission-on)]" : "text-text-secondary"}`}><PermissionShieldIcon mode={unisolated(mode) ? "full" : mode} /></span>
+                <span className={`permission-mode-option-icon ${unisolated(mode) ? "text-[var(--color-permission-on)]" : "text-text-secondary"}`}><PermissionShieldIcon mode={iconMode(mode)} /></span>
                 <span className="min-w-0 flex-1 text-left">
                   <span className="permission-mode-option-title">{item.text}</span>
                   <span className="permission-mode-option-description">{item.description}</span>

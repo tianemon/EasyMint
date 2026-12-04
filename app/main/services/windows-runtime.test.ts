@@ -15,6 +15,7 @@ let leavePostInstall: boolean;
 let postInstallError: Error | undefined;
 let log: Mock<(line: string) => void>;
 let extracting: (() => Promise<void>) | undefined;
+let download: Mock<(url: string, file: string, signal: AbortSignal) => Promise<void>>;
 const digest = (bytes: string) => createHash("sha256").update(bytes).digest("hex");
 beforeEach(() => {
   root = path.join(process.cwd(), "temp/tests", `windows-runtime-${randomUUID()}`);
@@ -22,9 +23,8 @@ beforeEach(() => {
   sourceManifest = structuredClone(source);
   sourceManifest.archives.x64.sha256 = digest("verified archive");
   sourceManifest.extractor.archives.x64.sha256 = digest("verified extractor");
-  fs.writeFileSync(path.join(resources, "portable-git.7z.exe"), "verified archive");
-  fs.writeFileSync(path.join(resources, "manifest.json"), JSON.stringify({ version: sourceManifest.version, arch: "x64", fileName: "portable-git.7z.exe", sha256: sourceManifest.archives.x64.sha256, extractor: { fileName: "7za.exe", sha256: digest("verified extractor") } }));
   fs.writeFileSync(path.join(resources, "7za.exe"), "verified extractor");
+  download = vi.fn(async (_url, file) => { fs.writeFileSync(file, "verified archive"); });
   log = vi.fn<(line: string) => void>();
   failBash = false; leavePostInstall = false; postInstallError = undefined; extracting = undefined;
   run = vi.fn(async (file: string, args: string[], options: { cwd: string; signal?: AbortSignal }) => {
@@ -47,7 +47,7 @@ beforeEach(() => {
     if (file.endsWith("git.exe")) return `git version ${sourceManifest.releaseTag.slice(1)}\n`;
     return failBash ? "not a valid runtime" : "git version fixture.windows.1\n__EM_RUNTIME_OK__";
   });
-  service = new WindowsRuntimeService({ arch: "x64", dataRoot: path.join(root, "owned"), resources, manifest: sourceManifest, run, log });
+  service = new WindowsRuntimeService({ arch: "x64", dataRoot: path.join(root, "owned"), resources, manifest: sourceManifest, run, log, download });
 });
 afterEach(() => fs.rmSync(root, { recursive: true, force: true }));
 
@@ -74,6 +74,7 @@ describe("bundled Windows runtime lifecycle", () => {
   });
   it("prepares, runs official initialization, verifies actual execution and reuses a ready version", async () => {
     expect((await service.probe()).status).toBe("missing");
+    expect(download).not.toHaveBeenCalled();
     const paths = await service.ensure();
     expect((await service.probe()).status).toBe("ready");
     expect(fs.existsSync(paths.git)).toBe(true);
@@ -83,11 +84,12 @@ describe("bundled Windows runtime lifecycle", () => {
     expect(run.mock.calls.some(call => call[1].includes("--command=post-install.bat"))).toBe(true);
     const count = run.mock.calls.length;
     await service.ensure(); expect(run).toHaveBeenCalledTimes(count);
+    expect(download).toHaveBeenCalledExactlyOnceWith(sourceManifest.archives.x64.url, expect.any(String), expect.any(AbortSignal));
     assertNoStage();
   });
-  it("rejects altered bundled bytes before launching anything and preserves the prior copy", async () => {
+  it("rejects an altered download before launching anything and preserves the prior copy", async () => {
     const old = oldRuntime();
-    fs.writeFileSync(path.join(root, "resources/portable-git.7z.exe"), "tampered");
+    download.mockImplementationOnce(async (_url, file) => { fs.writeFileSync(file, "tampered"); });
     await expect(service.ensure()).rejects.toThrow(/checksum/);
     expect(run).not.toHaveBeenCalled();
     expect(fs.readFileSync(path.join(old.root, "old-copy"), "utf8")).toBe("preserve");
@@ -262,7 +264,7 @@ describe("bundled Windows runtime lifecycle", () => {
     expect(fs.readFileSync(path.join(service.paths().root, "old-copy"), "utf8")).toBe("preserve");
   });
   it("serializes preparation across instances sharing a runtime directory", async () => {
-    const other = new WindowsRuntimeService({ arch: "x64", dataRoot: path.join(root, "owned"), resources: path.join(root, "resources"), manifest: sourceManifest, run, log });
+    const other = new WindowsRuntimeService({ arch: "x64", dataRoot: path.join(root, "owned"), resources: path.join(root, "resources"), manifest: sourceManifest, run, log, download });
     const [first, second] = await Promise.all([service.ensure(), other.ensure()]);
     expect(first).toEqual(second);
     expect(run.mock.calls.filter(call => call[0].endsWith(".7z.exe") || call[1][0] === "x")).toHaveLength(1);

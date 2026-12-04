@@ -23,6 +23,7 @@ import { preparedWindowsRuntime, windowsRuntimeEnvironment } from "../windows-ru
 import { annotateSandboxFailures } from "../sandbox/manager";
 import { trackChild, untrackChild } from "../process-registry";
 import { HumanActionDetector, type HumanAction } from "./human-action";
+import { ownWindowsCommand, stopWindowsCommand, type CommandChild, type WindowsSandboxChild } from "../sandbox/windows-command";
 // 纯类型导入（编译后擦除，不产生运行时循环：tool.ts 运行时依赖本文件）
 import type { ExecutionTarget } from "./tool";
 
@@ -45,7 +46,7 @@ export interface BackgroundShell {
   command: string;
   startedAt: number;
   /** spawn 失败时没有子进程：类型必须允许 null，否则只能靠断言糊过去。 */
-  child: ChildProcess | null;
+  child: CommandChild | null;
   /** 发起会话(前端按会话过滤:后台命令状态只显示在发起会话的 tab) */
   sessionId?: string;
   /** 累积输出(内存尾部截断,通知预览) */
@@ -190,6 +191,7 @@ class BackgroundShellRegistry {
     sessionId?: string,
     displayCommand?: string,
     onHumanAction?: (shell: BackgroundShell, action: HumanAction) => void,
+    managedProcess?: WindowsSandboxChild,
   ): { id: string; logPath: string } {
     const display = displayCommand ?? (typeof command === "string" ? command : "command" in command ? command.command : "(沙盒命令)");
     const id = `shell-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
@@ -217,7 +219,8 @@ class BackgroundShellRegistry {
       ? resolveSpawn(command, cwd)
       : "argv" in command
         ? { file: command.argv[0] ?? "", args: command.argv.slice(1), opts: { cwd, env: command.env, windowsHide: true }, error: undefined }
-        : resolveSpawn(command.command, cwd, command.env);
+        : "command" in command ? resolveSpawn(command.command, cwd, command.env)
+          : { file: "", args: [], opts: undefined, error: managedProcess ? undefined : "Windows 沙箱进程尚未启动。" };
     const { file, args, opts, error } = spawnPlan;
     if (error) {
       // 构造已失败 shell:输出=错误信息,立即走退出注销路径(结果注入主会话,Mint 读到后自行调整)
@@ -242,7 +245,8 @@ class BackgroundShellRegistry {
       }, 0);
       return { id, logPath };
     }
-    const child = spawn(file, args, opts);
+    const child: CommandChild = managedProcess ?? spawn(file, args, opts ?? {});
+    ownWindowsCommand(typeof command === "string" ? sessionId : command.ownerId ?? sessionId, child);
     // shell 父进程退出后可能仍有组内子进程；登记表按进程组存活期保留它，退出清场才能找到。
     if ((opts as { detached?: boolean } | undefined)?.detached) trackChild(child, { detached: true });
     const shell: BackgroundShell = {
@@ -359,8 +363,7 @@ class BackgroundShellRegistry {
       if (!child) return;   // spawn 失败：没有进程可杀，退出走 onExit
       try {
         if (process.platform === "win32") {
-          const tk = spawn("taskkill", ["/pid", String(child.pid), "/T", "/F"]);
-          tk.on("error", () => child.kill());
+          stopWindowsCommand(child);
         } else if (child.pid) {
           process.kill(-child.pid, signal);
         }

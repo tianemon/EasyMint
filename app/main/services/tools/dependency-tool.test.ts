@@ -79,6 +79,8 @@ describe("受管理依赖安装", () => {
     vi.stubGlobal("process", windows);
     mocks.windowsSpawn.mockImplementationOnce(() => { throw new Error("stop before spawn"); });
     const environment = { Path: "C:\\Program Files\\nodejs", NPM_CONFIG_CACHE: "F:\\project-cache" };
+    const argv = ["npm", "install", "--save-dev", "file:../Local dependency"];
+    mocks.wrap.mockResolvedValueOnce({ kind: "argv", argv, env: environment, windowsCommand: true });
     const tool = wrapToolWithPermission(await createDependencyTool("F:\\project"), {
       canUseTool: async (_name, input) => ({
         behavior: "allow",
@@ -89,7 +91,7 @@ describe("受管理依赖安装", () => {
     await expect(tool.execute("fixture", {
       manager: "npm", scope: "project", dev: true, packages: ["file:../Local dependency"],
     }, undefined, undefined, {} as never)).rejects.toThrow("stop before spawn");
-    expect(mocks.wrap).not.toHaveBeenCalled();
+    expect(mocks.wrap).toHaveBeenCalledWith(expect.any(String), expect.objectContaining({ windowsArgv: argv }));
     expect(mocks.windowsSpawn).toHaveBeenCalledWith("npm", ["install", "--save-dev", "file:../Local dependency"], expect.objectContaining({
       cwd: "F:\\project", env: environment,
     }));

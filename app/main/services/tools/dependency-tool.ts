@@ -1,11 +1,11 @@
 import path from "node:path";
+import { usesWindowsMxc } from "../sandbox/windows-mxc-mode";
 import type { ToolDefinition } from "../pi-sdk";
 import { getDefineToolFn } from "../pi-sdk";
-import { ensureSandbox, wrapForSandbox, isSandboxBypassedForMode, type SandboxSpawnSpec } from "../sandbox/manager";
-import { executeForeground, type ExecutionTarget } from "../background-shell/tool";
+import { ensureSandbox, wrapForSandbox, isSandboxBypassedForMode } from "../sandbox/manager";
+import { executeForeground, executionTargetForSpec, type ExecutionTarget } from "../background-shell/tool";
 import { EXECUTION_POLICY, EXECUTION_START_CHECK } from "../permission/wrap-tool";
 import { createExecutionContext, type ExecutionContext } from "../permission/execution-context";
-import { preparedWindowsRuntime, windowsRuntimeEnvironment } from "../windows-runtime";
 
 type Manager = "npm" | "pnpm" | "yarn" | "bun" | "pip" | "uv" | "cargo" | "go" | "dart" | "flutter" | "mise";
 
@@ -50,12 +50,6 @@ function installCommand(manager: Manager, packages: string[], scope: "project" |
   }
 }
 
-function executionTarget(wrapped: SandboxSpawnSpec): ExecutionTarget {
-  return wrapped.kind === "argv"
-    ? { argv: wrapped.argv, env: wrapped.env, release: wrapped.release, violationKey: wrapped.violationKey, exemptReason: wrapped.exemptReason }
-    : { command: wrapped.command, env: wrapped.env, release: wrapped.release, violationKey: wrapped.violationKey, exemptReason: wrapped.exemptReason };
-}
-
 export async function createDependencyTool(cwd: string): Promise<ToolDefinition> {
   const defineTool = await getDefineToolFn();
   return defineTool({
@@ -83,28 +77,21 @@ export async function createDependencyTool(cwd: string): Promise<ToolDefinition>
         ?? createExecutionContext(cwd, "standard");
       const dev = params.dev === true;
       const sandboxed = !isSandboxBypassedForMode(context.mode);
-      if (sandboxed) {
+      if (sandboxed && !usesWindowsMxc(process.platform, context.mode)) {
         const initialized = await ensureSandbox(context.workspaceRealPath, context.mode);
         if (!initialized.ok) throw new Error(`系统保护初始化失败：${initialized.reason}`);
       }
-      let target: ExecutionTarget;
-      if (process.platform === "win32" && !sandboxed && manager === "npm") {
-        // Keep Windows' configured npm launcher (which can choose a newer npm
-        // from the user's prefix). Pass each package as a separate argument.
-        const tools = preparedWindowsRuntime();
-        const env = tools ? windowsRuntimeEnvironment(context.environment, tools) : context.environment;
-        target = { argv: ["npm", ...npmArguments(packages, scope, dev)], env, windowsCommand: true };
-      } else {
-        const command = installCommand(manager, packages, scope, dev, context.workspaceRealPath);
-        target = executionTarget(await wrapForSandbox(command, {
-          context, signal,
-          onPreparation: onUpdate ? message => onUpdate({ content: [{ type: "text", text: message }], details: undefined }) : undefined,
-        }));
-      }
+      const windowsArgv: [string, ...string[]] | undefined = process.platform === "win32" && manager === "npm"
+        ? ["npm", ...npmArguments(packages, scope, dev)] : undefined;
+      const command = installCommand(manager, packages, scope, dev, context.workspaceRealPath);
+      const target = executionTargetForSpec(await wrapForSandbox(command, {
+        context, signal, windowsArgv,
+        onPreparation: onUpdate ? message => onUpdate({ content: [{ type: "text", text: message }], details: undefined }) : undefined,
+      }));
       target.assertCanStart = Reflect.get(params, EXECUTION_START_CHECK) as ExecutionTarget["assertCanStart"];
       return executeForeground(target, context.workspaceRealPath, signal, undefined, undefined, onUpdate);
     },
   });
 }
 
-export const dependencyToolInternals = { installCommand, packageArgs, executionTarget };
+export const dependencyToolInternals = { installCommand, packageArgs, executionTarget: executionTargetForSpec };

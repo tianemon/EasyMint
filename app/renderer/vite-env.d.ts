@@ -522,15 +522,15 @@ interface ElectronAPI {
     detect: (projectPath: string) => Promise<Array<{ id: string; platform: string; label: string; run_command: string; cwd?: string; install_command?: string; url?: string }>>;
     saveRunJson: (projectPath: string, runnables: Array<{ id?: string; platform: string; label: string; run_command: string; cwd?: string; install_command?: string; url?: string }>) => Promise<void>;
     start: (projectPath: string, commandId: string, port?: number) => Promise<void>;
-    stop: (commandId: string) => Promise<void>;
+    stop: (commandId: string, projectPath?: string) => Promise<void>;
     restart: (projectPath: string, commandId: string) => Promise<void>;
-    status: (commandId: string) => Promise<{ running: boolean; pid?: number; run_command?: string; output: string[]; ready?: boolean }>;
+    status: (commandId: string, projectPath?: string) => Promise<{ running: boolean; pid?: number; run_command?: string; output: string[]; ready?: boolean; starting?: boolean; previewUrl?: string }>;
     askRepair: (projectPath: string, summary: string) => Promise<boolean>;
-    runningIds: () => Promise<string[]>;
+    runningIds: (projectPath?: string) => Promise<string[]>;
     checkPort: (port: number) => Promise<{ free: boolean; pid?: number; name?: string }>;
     killPort: (port: number) => Promise<boolean>;
-    onOutput: (callback: (data: { commandId: string; line: string; stream: string }) => void) => () => void;
-    onStatusChanged: (callback: (data: { commandId: string; running: boolean; ready?: boolean }) => void) => () => void;
+    onOutput: (callback: (data: { commandId: string; line: string; stream: string; projectPath?: string }) => void) => () => void;
+    onStatusChanged: (callback: (data: { commandId: string; running: boolean; ready?: boolean; projectPath?: string; starting?: boolean; previewUrl?: string }) => void) => () => void;
     onRunJsonChanged: (callback: () => void) => () => void;
   };
   evaluator: {

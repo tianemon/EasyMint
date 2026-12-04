@@ -25,15 +25,53 @@ function verifyPackagedLinuxSandbox(resources, arch) {
 }
 exports.verifyPackagedLinuxSandbox = verifyPackagedLinuxSandbox;
 
+function verifyPlatformSandboxFiles(resources, platform, arch) {
+  if (platform !== "win32" && ["windows-runtime", "windows-mxc"].some(dir => fs.existsSync(path.join(resources, dir)))) {
+    throw new Error(`Unexpected Windows toolchain resources for ${platform}/${arch}`);
+  }
+  const archive = path.join(resources, "app.asar");
+  if (!fs.existsSync(archive)) return;
+  const asar = require("@electron/asar");
+  const files = asar.listPackage(archive);
+  for (const raw of files) {
+    const file = raw.replaceAll("\\", "/");
+    const windowsWorker = /\/app\/main\/dist\/windows-(?:sandbox|mxc)-worker\.cjs$/.test(file);
+    const windowsArch = file.match(/\/vendor\/srt-win\/([^/]+)\/srt-win\.exe$/)?.[1];
+    const linuxArch = file.match(/\/vendor\/seccomp\/([^/]+)\/apply-seccomp$/)?.[1];
+    if ((windowsWorker && platform !== "win32")
+      || (windowsArch && (platform !== "win32" || arch !== windowsArch))
+      || (linuxArch && (platform !== "linux" || arch !== linuxArch))) {
+      throw new Error(`Unexpected sandbox payload for ${platform}/${arch}: ${file}`);
+    }
+  }
+  if (platform === "win32") {
+    const entry = file => path.join("node_modules", "@anthropic-ai", "sandbox-runtime", "dist", "sandbox", file);
+    const adapter = asar.extractFile(archive, entry("mxc-sandbox-utils.js")).toString("utf8");
+    const manager = asar.extractFile(archive, entry("sandbox-manager.js")).toString("utf8");
+    if (!adapter.includes("await sdk.probe(request)") || !manager.includes("await verifyMxcBackend(mxcSdk, probeRequest)")) {
+      throw new Error("Packaged Windows MXC adapter lacks the asynchronous probe patch. Run npm run postinstall before packaging.");
+    }
+  }
+}
+
 exports.default = async function (context) {
   const { appOutDir } = context;
+  const arch = typeof context.arch === "string" ? context.arch : require("electron-builder").Arch[context.arch];
   if (context.electronPlatformName === "linux") {
-    const arch = typeof context.arch === "string" ? context.arch : require("electron-builder").Arch[context.arch];
     verifyPackagedLinuxSandbox(path.join(appOutDir, "resources"), arch);
   }
   if (context.electronPlatformName === "win32") {
-    const { verifyPackagedWindowsRuntime, contextArchitecture } = require("./prepare-windows-runtime.cjs");
-    await verifyPackagedWindowsRuntime(path.join(appOutDir, "resources"), contextArchitecture(context));
+    const { verifyWindowsToolchain, contextArchitecture } = require("./prepare-windows-runtime.cjs");
+    const arch = contextArchitecture(context);
+    const resources = path.join(appOutDir, "resources");
+    // Both trees contain runtime node_modules that extraResources would omit.
+    const staging = path.join(context.packager.projectDir, "temp", "runtime-resources", "windows", arch);
+    const toolchain = path.join(resources, "windows-runtime");
+    fs.cpSync(path.join(staging, "toolchain"), toolchain, { recursive: true });
+    await verifyWindowsToolchain(toolchain, arch);
+    const sdk = path.join(resources, "windows-mxc");
+    fs.cpSync(path.join(staging, "mxc-sdk"), sdk, { recursive: true });
+    require("./prepare-windows-mxc.cjs").verifyWindowsMxc(sdk, arch);
   }
   const resourcesDirs = [
     path.join(appOutDir, "resources"),
@@ -47,7 +85,7 @@ exports.default = async function (context) {
       // 按需加载：缺包时不要连带把整个打包打挂，降级成「校验跳过」
       const asar = require("@electron/asar");
       return JSON.parse(
-        asar.extractFile(archive, "node_modules/@earendil-works/pi-coding-agent/package.json").toString("utf-8"),
+        asar.extractFile(archive, path.join("node_modules", "@earendil-works", "pi-coding-agent", "package.json")).toString("utf-8"),
       );
     } catch {
       return null;
@@ -56,6 +94,7 @@ exports.default = async function (context) {
 
   for (const resources of resourcesDirs) {
     if (!fs.existsSync(resources)) continue;
+    verifyPlatformSandboxFiles(resources, context.electronPlatformName, arch);
 
     // ① 解包形态：直接改写（保留原有行为——只读文件系统上运行时改不了）
     let patched = false;

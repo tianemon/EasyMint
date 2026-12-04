@@ -18,11 +18,11 @@ export function requiredEnvironmentProblems(report: EnvReport | null, sandboxDis
     && (!sandboxDisabled || !SANDBOX_COMPONENTS.has(item.id)) && !waitingForBubblewrap(item, report)) ?? [];
 }
 
-export function useEnvironment({ checkOnMount = false } = {}): EnvironmentState {
+export function useEnvironment({ checkOnMount = false, enabled = true } = {}): EnvironmentState {
   const [state, setState] = useState(DEFAULT_ENVIRONMENT_STATE);
   useEffect(() => {
     const api = window.electronAPI?.env;
-    if (!api) return;
+    if (!api || !enabled) return;
     let active = true;
     const receive = (snapshot: EnvironmentState) => {
       if (active) setState(current => snapshot.revision >= current.revision ? snapshot : current);
@@ -33,6 +33,6 @@ export function useEnvironment({ checkOnMount = false } = {}): EnvironmentState 
       if (active && checkOnMount) setState(current => current.revision === 0 ? { ...current, probeFailed: true } : current);
     });
     return () => { active = false; off(); };
-  }, [checkOnMount]);
+  }, [checkOnMount, enabled]);
   return state;
 }

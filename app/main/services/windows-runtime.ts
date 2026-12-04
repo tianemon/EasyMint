@@ -1,10 +1,11 @@
-import { app } from "electron";
+import { app, net } from "electron";
 import fs from "node:fs";
 import fsp from "node:fs/promises";
 import path from "node:path";
 import { createHash, randomUUID } from "node:crypto";
 import { spawn } from "node:child_process";
 import { createRequire } from "node:module";
+import { pipeline } from "node:stream/promises";
 import { setTimeout as delay } from "node:timers/promises";
 import { trackChild, untrackChild } from "./process-registry";
 import runtimeManifest from "../../shared/windows-runtime.json";
@@ -28,9 +29,18 @@ interface RuntimeOptions {
   resources: string;
   manifest: Manifest;
   run: Runner;
+  download?: typeof downloadGitBash;
   /** 审计日志落点（单测注入用；生产默认写 provisioning.log，见 provisioning/log.ts） */
   log?: (line: string) => void;
 }
+
+async function downloadGitBash(url: string, file: string, signal: AbortSignal): Promise<void> {
+  const downloadSignal = AbortSignal.any([signal, AbortSignal.timeout(300_000)]);
+  const response = await net.fetch(url, { signal: downloadSignal });
+  if (!response.ok || !response.body) throw new Error(`Git Bash 下载失败（HTTP ${response.status}）。`);
+  await pipeline(response.body, fs.createWriteStream(file, { flags: "wx" }), { signal: downloadSignal });
+}
+
 const run: Runner = (file, args, opts) => new Promise((resolve, reject) => {
   opts.signal?.throwIfAborted();
   const child = spawn(file, args, { cwd: opts.cwd, env: opts.env, windowsHide: true, stdio: ["ignore", "pipe", "pipe"] });
@@ -217,20 +227,21 @@ export class WindowsRuntimeService {
       const current = await this.probe();
       if (current.status === "ready") return current.paths!;
       const paths = this.paths(), arch = this.arch();
-      const archive = path.join(this.options.resources, "portable-git.7z.exe");
-      const manifest = JSON.parse(await fsp.readFile(path.join(this.options.resources, "manifest.json"), "utf8")) as { version?: string; arch?: string; fileName?: string; sha256?: string; extractor?: { fileName?: string; sha256?: string } };
-      const expected = this.options.manifest.archives[arch].sha256;
+      const asset = this.options.manifest.archives[arch];
+      const expected = asset.sha256;
       const extractorHash = this.options.manifest.extractor.archives[arch].sha256;
-      if (manifest.version !== this.options.manifest.version || manifest.arch !== arch || manifest.fileName !== "portable-git.7z.exe" || manifest.sha256 !== expected) throw new Error("Bundled Windows runtime manifest mismatch");
-      if (manifest.extractor?.fileName !== "7za.exe" || manifest.extractor.sha256 !== extractorHash) throw new Error("Bundled extractor manifest mismatch");
       const extractor = path.join(this.options.resources, "7za.exe");
-      progress("正在校验内置运行环境…");
-      if (await digestFile(archive, signal) !== expected || await digestFile(extractor, signal) !== extractorHash) throw new Error("Bundled Windows runtime checksum mismatch");
       const stage = `${paths.root}.staging-${randomUUID()}`, backup = `${paths.root}.previous-${randomUUID()}`;
+      const archive = stage + ".7z.exe";
       await fsp.mkdir(path.dirname(stage), { recursive: true });
       let moved = false, installed = false;
       try {
-        progress("正在准备命令运行环境…");
+        if (await digestFile(extractor, signal) !== extractorHash) throw new Error("Bundled extractor checksum mismatch");
+        progress("正在下载 Git Bash 兼容环境…");
+        await (this.options.download ?? downloadGitBash)(asset.url, archive, signal);
+        progress("正在校验 Git Bash 下载…");
+        if (await digestFile(archive, signal) !== expected) throw new Error("Git Bash download checksum mismatch");
+        progress("正在解压和初始化 Git Bash…");
         // 官方SFX有GUI进度；使用随包CLI解压并隐藏控制台，随后按官方要求执行post-install。
         // 解压量是 ~400MB / 9600 个文件，带实时扫描的机器上 3 分钟不够——超时被当成失败会留下半截
         // stage，用户看到的是"未安装"（2026-11-15 的真实现场），故留 5 分钟余量。
@@ -284,6 +295,7 @@ export class WindowsRuntimeService {
         }
         return paths;
       } finally {
+        await fsp.rm(archive, { force: true }).catch(error => this.logLine(`[runtime] 下载暂留: ${error.message}`));
         if (!installed) {
           // 清理失败不能盖掉真正的错误：杀软/7za 句柄可能还占着文件（EBUSY），
           // 那样用户看到的会是 rm 的异常，跟"为什么没装上"毫无关系。残留由下次准备清扫。
@@ -396,7 +408,7 @@ let service: WindowsRuntimeService | undefined;
 function runtime(): WindowsRuntimeService {
   if (!service) {
     const resources = app.isPackaged ? path.join(getResourcesDir(), "windows-runtime")
-      : path.resolve(getResourcesDir(), "..", "temp", "runtime-resources", "windows", process.arch);
+      : path.resolve(getResourcesDir(), "..", "temp", "runtime-resources", "windows", process.arch, "toolchain");
     service = new WindowsRuntimeService({ arch: process.arch, dataRoot: path.join(emHome(), "runtime-tools"), resources, manifest: runtimeManifest, run });
   }
   return service;

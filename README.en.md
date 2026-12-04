@@ -75,7 +75,7 @@ Enter your login password (it stays invisible while typing), then double-click t
 
 On Windows, if SmartScreen appears, click "More info" → "Run anyway". On Linux, the AppImage needs `chmod +x` first.
 
-Windows builds include Git and Bash and prepare them on first launch. Recheck or repair them under Settings → Environment. System protection for Standard mode is installed with explicit authorization in Settings; Full Access does not require that component.
+Windows uses the system PowerShell by default and includes Node.js, npm and Git. Standard mode uses MXC isolation. Settings → Environment verifies the toolchain by running commands inside it. For projects with an npm lockfile and missing local dependencies, clicking Run installs the dependencies first, with logs and cancellation in the same window. The host browser opens local previews directly. Standard mode also lets sandboxed commands reach host loopback services. The optional Git Bash component downloads on demand. Git Bash commands and scripts that depend on `sh` require a compatible execution environment.
 
 See [CHANGELOG.md](CHANGELOG.md) for release and compatibility notes (Chinese).
 
@@ -183,7 +183,7 @@ Pi extensions are explicitly approved main-process code and load only in **Full 
 The modes differ as follows:
 
 - **Read-only**: allows approved read tools for ordinary project content. Unknown tools, commands, file and application-state changes, MCP, network access, and sensitive credentials are blocked. Builds, tests, dependency installation, and Git operations are unavailable.
-- **Standard (default)**: redirects `HOME`, `TMPDIR`, and npm/pip/cargo caches into `~/.easymint/runtimes/<project-id>/`. Commands run inside the OS sandbox. A compatibility list, single-command exemptions, and network allowlist support development tools. The `open` exemption accepts one HTTP(S) URL; compound commands, pipes, redirections, and command substitution do not qualify. `git push` and `fetch` can use SSH-agent signing when the key is already loaded. Tools needing host login directories may require Full access.
+- **Standard (default)** redirects `HOME`, `TMPDIR`, and npm/pip/cargo caches into `~/.easymint/runtimes/<project-id>/`. macOS uses Seatbelt, Linux uses bubblewrap, and supported Windows systems use MXC. The OS blocks writes outside permitted directories and restricts access to credentials. Network access follows the allowlist. On macOS and Linux, the `open` exemption accepts one HTTP(S) URL. Compound commands, pipes, redirects, and command substitution are subject to the sandbox. `git push` and `fetch` can use SSH-agent signing when the key is already loaded.
 - **Full access**: uses the real host environment without an OS sandbox. Tools such as `gh`, Git, system commands, browsers, and Playwright can use the host environment. Switching requires a risk confirmation. Protection for system-core writes, privilege escalation, and persistent configuration is best effort before execution, not strong isolation against dynamic scripts.
 - **Conservative preflight checks**: checks target identifiable paths and privilege escalation. Message text, regular expressions, and script content are not treated as file paths. Kernel enforcement provides the additional boundary in sandboxed modes.
 - **Visible mode indicators**: the input card shows a lock shield for Read-only, a checked shield for Standard, and a warning shield with a danger color for Full access.

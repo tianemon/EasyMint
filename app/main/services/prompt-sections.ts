@@ -35,6 +35,7 @@ export function buildProjectEnvSection(projectPath: string): string {
     `- 工作目录: ${projectPath}`,
     `- 是否 Git 仓库: ${isGitRepo(projectPath) ? "是" : "否"}`,
     `- 平台: ${platformLabel()}`,
+    ...(process.platform === "win32" ? ["- 默认 Shell: Windows PowerShell 5.1 (powershell)。使用该语法；只有明确的 Bash 脚本才选 bash。"] : []),
   ].join("\n");
 }
 

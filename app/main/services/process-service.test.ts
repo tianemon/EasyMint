@@ -8,13 +8,20 @@
  * 只覆盖文件读写与字段合并，不起进程、不碰真实 home。
  */
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { EventEmitter } from "node:events";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 vi.mock("electron", () => ({ BrowserWindow: { getAllWindows: () => [] } }));
+const mxc = vi.hoisted(() => ({ start: vi.fn() }));
+vi.mock("./sandbox/windows-mxc", () => ({ startWindowsMxc: mxc.start }));
+vi.mock("./permission/execution-context", async importOriginal => ({
+  ...await importOriginal<typeof import("./permission/execution-context")>(),
+  createExecutionContext: (cwd: string, mode: string, environment: NodeJS.ProcessEnv) => ({ workspaceRealPath: cwd, mode, environment }),
+}));
 
-import { detectRunnable, saveRunJson } from "./process-service";
+import { detectRunnable, getStatus, saveRunJson, startProcess, stopProcess } from "./process-service";
 
 let project: string;
 let runJson: string;
@@ -26,7 +33,79 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  vi.unstubAllGlobals();
+  mxc.start.mockReset();
   rmSync(project, { recursive: true, force: true });
+});
+
+describe("Windows project execution", () => {
+  function windowsCommand() {
+    const win = Object.create(process);
+    Object.defineProperty(win, "platform", { value: "win32" });
+    vi.stubGlobal("process", win);
+    const command = "node preview.cjs";
+    writeFileSync(runJson, JSON.stringify({ commands: [{ run_command: command, url: "http://localhost:5173" }] }));
+    return command;
+  }
+
+  it("starts an existing Windows script under MXC and uses its selected localhost port", async () => {
+    const command = windowsCommand();
+    const child = new EventEmitter();
+    const kill = vi.fn(() => { child.emit("close", 0, null); return true; });
+    mxc.start.mockResolvedValue(Object.assign(child, { kill }));
+    await startProcess(project, command, 5174);
+    expect(mxc.start).toHaveBeenCalledWith(expect.objectContaining({ mode: "standard" }),
+      { shell: "cmd", command }, expect.objectContaining({ PORT: "5174" }), project, expect.any(String), expect.any(AbortSignal));
+    expect(getStatus(command, project)).toMatchObject({ running: true, previewUrl: "http://localhost:5174/" });
+    await stopProcess(command, project);
+    expect(kill).toHaveBeenCalledOnce();
+    expect(getStatus(command, project).running).toBe(false);
+  });
+
+
+  it("cancels during preparation and clears the starting state", async () => {
+    const command = windowsCommand();
+    const killed = vi.fn();
+    mxc.start.mockImplementation((_context, _target, _env, _cwd, _id, signal: AbortSignal) => new Promise((_, reject) => {
+      signal.addEventListener("abort", () => { killed(); reject(signal.reason); }, { once: true });
+    }));
+    const pending = startProcess(project, command);
+    expect(getStatus(command, project)).toMatchObject({ starting: true, running: false });
+    await stopProcess(command, project);
+    await pending;
+    expect(killed).toHaveBeenCalledOnce();
+    expect(getStatus(command, project)).toMatchObject({ starting: false, running: false });
+  });
+
+  it("keeps concurrent projects with the same script independent", async () => {
+    const command = windowsCommand();
+    const other = join(project, "another");
+    mkdirSync(join(other, ".easymint"), { recursive: true });
+    writeFileSync(join(other, ".easymint", "run.json"), JSON.stringify({ commands: [{ run_command: command }] }));
+    const [first, second] = [1, 2].map(pid => {
+      const child = new EventEmitter();
+      return Object.assign(child, { pid, kill: vi.fn(() => { child.emit("close", 0, null); return true; }) });
+    });
+    mxc.start.mockResolvedValueOnce(first).mockResolvedValueOnce(second);
+    await Promise.all([startProcess(project, command), startProcess(other, command)]);
+    try {
+      expect(getStatus(command, project).pid).toBe(1);
+      expect(getStatus(command, other).pid).toBe(2);
+      await stopProcess(command, other);
+      expect(second.kill).toHaveBeenCalledOnce();
+      expect(first.kill).not.toHaveBeenCalled();
+      expect(getStatus(command, project).running).toBe(true);
+    } finally {
+      await stopProcess(command, project);
+    }
+  });
+
+  it("propagates an unavailable backend without marking the Windows command as running", async () => {
+    const command = windowsCommand();
+    mxc.start.mockRejectedValue(new Error("MXC unavailable"));
+    await expect(startProcess(project, command)).rejects.toThrow("MXC unavailable");
+    expect(getStatus(command, project).running).toBe(false);
+  });
 });
 
 describe("saveRunJson", () => {

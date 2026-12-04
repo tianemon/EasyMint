@@ -3,6 +3,7 @@ import os from "node:os";
 import path from "node:path";
 import { spawnSync } from "node:child_process";
 import type { SandboxRuntimeConfig } from "@anthropic-ai/sandbox-runtime";
+import { usesWindowsMxc } from "../sandbox/windows-mxc-mode";
 import { developmentRuntimeFor, developmentRuntimesRoot } from "./development-runtime";
 import { allowedDomainsFor, sandboxProfileOptions, sshAgentSockets } from "../sandbox/compat-policy";
 import type { ExecutionContext, PermissionMode } from "./execution-context";
@@ -155,6 +156,7 @@ export function protectedPersistencePaths(cwd: string, platform: NodeJS.Platform
   ];
   if (platform === "win32") {
     const appData = process.env.APPDATA || path.win32.join(home, "AppData", "Roaming");
+    paths.push(path.join(emHome(), "run-dependencies"));
     paths.push(path.win32.join(appData, "Microsoft", "Windows", "Start Menu", "Programs", "Startup"));
   }
   return paths;
@@ -213,8 +215,7 @@ export function standardWriteRoots(
   platform: NodeJS.Platform = process.platform,
 ): string[] {
   if (platform === "win32") {
-    const temp = process.env.TEMP || process.env.TMP || path.win32.join(os.homedir(), "AppData", "Local", "Temp");
-    return [...new Set([workspaceRealPath, runtimeRoot, temp])];
+    return [...new Set([workspaceRealPath, runtimeRoot])];
   }
   return [...new Set([workspaceRealPath, runtimeRoot, "/tmp", "/var/tmp", "/private/tmp", "/private/var/tmp"])];
 }
@@ -246,8 +247,8 @@ export function buildExecutionPolicy(context: Pick<ExecutionContext, "mode" | "w
       strictAllowlist: true,
       // 开发服务器必须能监听本机端口；同时 srt 会额外放行"回环出站"，
       // 所以 `curl localhost:3000` 这类本机互访不受白名单影响。
-      // SRT 0.0.81+ also applies this to Windows WFP. Preserve the existing Windows loopback policy.
-      allowLocalBinding: process.platform !== "win32",
+      // The native MXC launcher implements the same bidirectional localhost permission.
+      allowLocalBinding: process.platform !== "win32" || usesWindowsMxc(process.platform, mode),
       // **唯一放行的 unix socket 是 ssh-agent**（取舍与发现逻辑见 compat-policy）：
       // 让 `git push` / `fetch` 借用 agent 签名，而私钥不进会话环境。
       // ⚠️ 空数组意味着 srt 禁掉**全部** unix socket（docker.sock、gradle daemon 等一并不可用）——

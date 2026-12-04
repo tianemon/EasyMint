@@ -8,7 +8,7 @@
  * 2. 三态：`ok` / `missing` / `unknown`(探测失败) / `blocked`(装了但被系统策略挡)——
  *    绝不把探测失败或"被挡"压成"未安装"，那样用户会反复装、还是不行。
  * 3. 探测环境要干净：剔除会污染子进程的变量；**不用 EM 托管的环境**（用户自己设的变量不应影响判定）；
- *    也**不在沙盒里探测**（沙盒会 deny 掉读路径，把"存在"探成"不存在"）。
+ *    系统工具按宿主安装状态检测。Windows 标准模式和内置工具链由实际沙盒命令验证。
  */
 import fs from "node:fs";
 import os from "node:os";
@@ -22,6 +22,8 @@ import {
 import { probeWindowsRuntime, type WindowsRuntimeProbe } from "../windows-runtime";
 import { linuxSandboxProbeArgs } from "../sandbox/srt-linux";
 import { packagedSrtVersion, srtWinSpawn, windowsSandboxIssue } from "../sandbox/srt-win";
+import { checkWindowsMxc } from "../sandbox/windows-mxc";
+import { WINDOWS_SANDBOX_ENABLED } from "../../../shared/windows-sandbox";
 import type { EnvItem, EnvItemId, EnvItemStatus, EnvReport } from "./types";
 
 /** 传下去会让被测程序行为异常的变量（本项目实际见过外部注入 NODE_OPTIONS） */
@@ -288,6 +290,21 @@ export async function probeEnvironment(
   }
 
   if (platform === "win32") {
+    if (!WINDOWS_SANDBOX_ENABLED) {
+      const mxc = await checkWindowsMxc();
+      items.push({
+        id: "winSandbox", label: "Windows 系统隔离（MXC）", required: false,
+        status: mxc.ok ? "ok" : "blocked", version: mxc.ok ? `MXC · PowerShell ${mxc.shellVersion}` : undefined,
+        detail: mxc.reason, fix: {},
+      });
+      items.push({
+        id: "windowsToolchain", label: "Node.js、npm 和 Git", required: false,
+        status: mxc.toolsVersion ? "ok" : mxc.ok ? "blocked" : "unknown",
+        version: mxc.toolsVersion, detail: mxc.toolsReason,
+        impact: mxc.ok ? "用于在标准模式安装项目依赖、构建和运行。内置工具缺失时，重新安装 EasyMint。" : "Windows 系统隔离可用后才能验证内置工具链。",
+        fix: {},
+      });
+    } else {
     // Windows 的一次性装配（sandbox 账户 + WFP 网络过滤）由 srt 自己的接口负责，装配时弹一次 UAC。
     // 探测也走 srt 的状态接口——不自己拼命令行判断，口径才不会漂。
     // 注意：这类接口**必须显式传 srtWin**（srt 的 spawn 规格），不传会抛
@@ -331,21 +348,22 @@ export async function probeEnvironment(
       });
     }
 
+    }
     // One capability check covers Git, Bash and their required utilities; presence alone is insufficient.
     try {
       const runtime = await (deps.runtimeProbe ?? probeWindowsRuntime)();
       items.push({
-        id: "windowsRuntime", label: "命令运行环境（Git + Bash）", required: true,
+        id: "windowsRuntime", label: "Git Bash 兼容环境", required: false,
         status: runtime.status === "ready" ? "ok" : runtime.status === "missing" ? "missing" : "unknown",
         ...(runtime.version ? { version: runtime.version } : {}),
         ...(runtime.status === "broken" ? { repairNeeded: true } : {}),
-        impact: "缺少或损坏时无法执行 Git 和 Bash 命令；修复会从安装包内置组件解压约 400MB，通常 1–3 分钟",
+        impact: "适用于显式 Bash 调用。PowerShell 不等待这个组件。",
         ...(runtime.detail ? { detail: runtime.detail } : {}),
         fix: runtime.status === "ready" ? {} : { auto: { strategy: "windowsRuntime" } },
       });
     } catch (error) {
       items.push({
-        id: "windowsRuntime", label: "命令运行环境（Git + Bash）", required: true, status: "unknown",
+        id: "windowsRuntime", label: "Git Bash 兼容环境", required: false, status: "unknown",
         detail: error instanceof Error ? error.message : "运行环境检测失败，请重新检测",
         fix: { auto: { strategy: "windowsRuntime" } },
       });

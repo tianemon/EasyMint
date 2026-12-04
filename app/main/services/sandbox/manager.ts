@@ -9,16 +9,19 @@
 
 import type { SandboxRuntimeConfig } from "@anthropic-ai/sandbox-runtime";
 import { WINDOWS_SANDBOX_ENABLED } from "../../../shared/windows-sandbox";
+import { usesWindowsMxc } from "./windows-mxc-mode";
 import fs from "node:fs";
 import { spawnSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { buildExecutionPolicy, type PermissionMode } from "../permission/access-policy";
-import { createExecutionContext, effectiveWindowsExecutionMode, type ExecutionContext } from "../permission/execution-context";
+import { createExecutionContext, type ExecutionContext } from "../permission/execution-context";
+import { checkWindowsMxc, resetWindowsMxc, startWindowsMxc } from "./windows-mxc";
+import { launchOwnedWindowsSandbox, powerShellArgs, stopOwnedWindowsCommands, systemPowerShell, type WindowsSandboxChild } from "./windows-command";
 import { prepareWindowsWorker, revokeWindowsExecutionOwners, waitWindowsOwnerCleanup, WindowsSandboxInitializationTimeout, wrapWithWindowsWorker } from "./windows-execution-manager";
 import { linuxSandboxConfig } from "./srt-linux";
 import { srtWinPath, srtWinSpawn, windowsSandboxIssue } from "./srt-win";
 import { isSandboxExcludedCommand } from "./compat-policy";
-import { joinWindowsRuntime, preparedWindowsRuntime, windowsRuntimeEnvironment } from "../windows-runtime";
+import { ensureWindowsRuntime, joinWindowsRuntime, preparedWindowsRuntime, windowsRuntimeEnvironment } from "../windows-runtime";
 
 /** Linux 沙盒系统依赖（EM 不代做系统安装——缺失时给安装指引，装好前自动降级） */
 const LINUX_SANDBOX_DEPS = ["bwrap", "socat", "rg"] as const;
@@ -97,7 +100,7 @@ export function isSandboxEnabledForMode(mode: PermissionMode = "standard"): bool
  * （由判定层保证），沙盒只是纵深。让一个环境降级开关去覆盖另一档的产品承诺，属于名实不符。
  */
 export function isSandboxBypassedForMode(mode?: PermissionMode): boolean {
-  const effective = effectiveWindowsExecutionMode(mode ?? "standard");
+  const effective = mode ?? "standard";
   if (effective === "readonly") return !isSandboxEnabledForMode("readonly");
   return isSandboxBypassed() || !isSandboxEnabledForMode(effective);
 }
@@ -239,6 +242,7 @@ export async function ensureSandbox(cwd: string, mode?: PermissionMode): Promise
     return { ok: false, reason: WINDOWS_READONLY_EXECUTION_ERROR };
   }
   if (isSandboxBypassedForMode(mode)) return { ok: true };
+  if (usesWindowsMxc(process.platform, mode)) return checkWindowsMxc();
   if (_state === "ok") return { ok: true };
   if (_state === "failed") return { ok: false, reason: _failReason };
   const epoch = _sandboxEpoch;
@@ -284,11 +288,18 @@ export async function ensureSandbox(cwd: string, mode?: PermissionMode): Promise
 }
 
 /** 沙盒执行规格——执行层按 kind 选择 spawn 方式 */
-export type SandboxSpawnSpec =
-  /** darwin/linux：wrapWithSandbox 返回 shell 字符串，走 resolveSpawn 原路径（shell:true / Git Bash -c） */
-  | { kind: "shell"; command: string; env: NodeJS.ProcessEnv; release?: () => Promise<void>; violationKey?: string; exemptReason?: string }
-  /** win32：srt 不支持 shell 字符串包装（srt-win 两跳），必须 argv + shell:false + 注入 env */
-  | { kind: "argv"; argv: string[]; env: NodeJS.ProcessEnv; release?: () => Promise<void>; violationKey?: string; exemptReason?: string };
+export type StartSandboxProcess = (env: NodeJS.ProcessEnv, cwd: string, signal?: AbortSignal, guard?: () => void) => Promise<WindowsSandboxChild>;
+export type SandboxSpawnSpec = {
+  env: NodeJS.ProcessEnv;
+  release?: () => Promise<void>;
+  violationKey?: string;
+  exemptReason?: string;
+  ownerId?: string;
+} & (
+  { kind: "shell"; command: string }
+  | { kind: "argv"; argv: string[]; windowsCommand?: boolean }
+  | { kind: "managed"; start: StartSandboxProcess }
+);
 
 /**
  * 沙盒命令的收尾租约：**每条沙盒命令结束后必须恰好调一次**（执行层在 exit/error 处调 spec.release()）。
@@ -341,19 +352,40 @@ export const sandboxLeaseInternals = { createOnceLease };
  */
 export async function wrapForSandbox(
   command: string,
-  opts: { context: ExecutionContext; windowsShell?: "bash" | "powershell"; approvedBrowserMcp?: boolean; signal?: AbortSignal; onPreparation?: (message: string) => void },
+  opts: { context: ExecutionContext; windowsShell?: "bash" | "powershell"; windowsArgv?: [string, ...string[]]; approvedBrowserMcp?: boolean; signal?: AbortSignal; onPreparation?: (message: string) => void },
 ): Promise<SandboxSpawnSpec> {
   opts.signal?.throwIfAborted();
   let gitBashPath: string | undefined;
   if (process.platform === "win32") {
     if (opts.context.mode === "readonly") throw new Error(WINDOWS_READONLY_EXECUTION_ERROR);
-    // PowerShell uses the runtime if already verified. Only Bash waits for it, within its command deadline.
+    if (usesWindowsMxc(process.platform, opts.context.mode)) {
+      if (!opts.windowsArgv && opts.windowsShell !== "powershell") {
+        throw new Error("Windows 标准模式的 MXC 沙箱不支持 Git Bash。请使用 PowerShell，或由用户明确切换权限。");
+      }
+      const context = opts.context;
+      const target = opts.windowsArgv ? { argv: opts.windowsArgv } : { shell: "powershell" as const, command };
+      const violationKey = newViolationKey();
+      return {
+        kind: "managed", env: context.environment, ownerId: context.ownerId, violationKey,
+        start: (env, cwd, signal, guard) => {
+          opts.onPreparation?.("正在准备 Windows 系统隔离…");
+          return launchOwnedWindowsSandbox(context.ownerId, signal,
+            combined => startWindowsMxc(context, target, env, cwd, violationKey, combined, guard));
+        },
+      };
+    }
+    if (opts.windowsArgv && opts.context.mode === "full") {
+      return { kind: "argv", argv: opts.windowsArgv, env: opts.context.environment, windowsCommand: true, ownerId: opts.context.ownerId };
+    }
+    const preparation = { signal: opts.signal, onProgress: opts.onPreparation };
     const tools = opts.windowsShell === "powershell"
-      ? preparedWindowsRuntime()
-      : await joinWindowsRuntime({ signal: opts.signal, ...(opts.onPreparation ? { onProgress: opts.onPreparation } : {}) });
+      ? (WINDOWS_SANDBOX_ENABLED && opts.context.mode === "standard" ? preparedWindowsRuntime() : undefined)
+      : opts.context.mode === "full"
+        ? await ensureWindowsRuntime(preparation)
+        : await joinWindowsRuntime(preparation);
     opts.signal?.throwIfAborted();
     if (opts.windowsShell !== "powershell" && !tools) {
-      throw new Error("运行环境还没准备好：自带的 Git / Bash 缺失或被移走了。到 设置 → 环境检测 点「准备运行环境」就好（通常 1–3 分钟），修好之后命令就能继续跑。");
+      throw new Error("Git Bash 兼容环境尚未就绪，可在设置 → 环境检测中准备。");
     }
     if (tools) {
       gitBashPath = tools.bash;
@@ -434,9 +466,9 @@ function nativeSpawnSpec(
   if (process.platform === "win32") {
     const powershell = opts.windowsShell === "powershell";
     if (!powershell && !opts.gitBashPath) throw new Error("Windows Bash runtime is not ready; repair it in Settings → Environment");
-    const exe = powershell ? "powershell.exe" : opts.gitBashPath!;
-    const args = powershell ? ["-NoProfile", "-NonInteractive", "-Command", command] : ["-c", command];
-    return { kind: "argv", argv: [exe, ...args], env };
+    const exe = powershell ? systemPowerShell() : opts.gitBashPath!;
+    const args = powershell ? powerShellArgs(command) : ["-c", command];
+    return { kind: "argv", argv: [exe, ...args], env, ownerId: opts.context.ownerId };
   }
   return { kind: "shell", command, env };
 }
@@ -528,6 +560,11 @@ export function filterBenignViolations(stderr: string): string {
 export async function releaseSandbox(): Promise<void> {
   _sandboxEpoch++;
   _windowsProbe = undefined;
+  if (process.platform === "win32" && !WINDOWS_SANDBOX_ENABLED) {
+    await stopOwnedWindowsCommands();
+    await resetWindowsMxc();
+    return;
+  }
   // _srt 在 getSrt() 之后即非 null（哪怕 initialize 失败），此时仍要 reset——
   // 半初始化的会话同样可能已经把监控进程起起来了。
   if (_srt) await _srt.SandboxManager.reset();
@@ -540,5 +577,6 @@ export async function releaseSandbox(): Promise<void> {
  * 让「装完即生效」不必重启 EasyMint——否则失败状态会一直被缓存住继续 fail-closed。
  */
 export async function resetSandboxState(): Promise<void> {
+  if (process.platform === "win32" && !WINDOWS_SANDBOX_ENABLED) return;
   await releaseSandbox();
 }

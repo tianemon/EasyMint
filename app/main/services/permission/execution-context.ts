@@ -3,7 +3,8 @@ import fs from "node:fs";
 import { developmentRuntimeFor, developmentRuntimesRoot, ensureDevelopmentRuntime, type DevelopmentRuntime } from "./development-runtime";
 import { readManagedEnvironment } from "../tools/environment-tool";
 import { sshAgentSockets } from "../sandbox/compat-policy";
-import { WINDOWS_SANDBOX_ENABLED } from "../../../shared/windows-sandbox";
+import { usesWindowsMxc } from "../sandbox/windows-mxc-mode";
+import { bundledWindowsToolchain, windowsToolchainEnvironment } from "../windows-toolchain";
 
 /**
  * 权限三档（2026-09-17 定案：**只读 / 标准 / 完全访问**）：
@@ -30,11 +31,6 @@ export function normalizePermissionMode(raw?: string): PermissionMode {
   return LEGACY_PERMISSION_MODE_ALIASES[raw ?? ""] ?? (raw === "readonly" ? "readonly" : "standard");
 }
 
-/** Windows standard execution temporarily uses the full-access backend. */
-export function effectiveWindowsExecutionMode(mode: PermissionMode): PermissionMode {
-  return process.platform === "win32" && !WINDOWS_SANDBOX_ENABLED && mode === "standard" ? "full" : mode;
-}
-
 const PERMISSION_MODE_RANK: Record<PermissionMode, number> = {
   readonly: 0,
   standard: 1,
@@ -57,6 +53,8 @@ export interface ExecutionContext {
   ownerId?: string;
   /** 宿主验证过的内置工具目录，供Windows隔离账户获得只读执行权限。 */
   bundledRuntimeRoot?: string;
+  /** The installation's Node/npm/MinGit tree. Only the MXC policy can grant access to it. */
+  windowsToolchainRoot?: string;
 }
 
 /** 给已经编译好的策略绑定执行所有者；所有者不是模型参数，不能从工具输入伪造。 */
@@ -106,23 +104,32 @@ export function createExecutionContext(
 ): ExecutionContext {
   const workspaceRealPath = realWorkspace(workspace);
   const managed = readManagedEnvironment();
+  const isWindows = process.platform === "win32";
+  const windowsTools = isWindows ? bundledWindowsToolchain() : undefined;
   // ⚠️ 判据是「非完全访问」而非「等于标准」：只读档也走运行区（它虽不执行，但环境仍要编译出来，
   //    且此前 restricted 档因为只判 standard 而拿到**未创建的** HOME/TMPDIR——已一并修正）。
-  const runtime = mode !== "full"
-    ? ensureDevelopmentRuntime(workspaceRealPath, runtimeBaseRoot)
-    : developmentRuntimeFor(workspaceRealPath, runtimeBaseRoot);
+  // The Windows launcher prepares the directories and Git config after it can be cancelled.
+  const runtime = mode === "full" || usesWindowsMxc(process.platform, mode)
+    ? developmentRuntimeFor(workspaceRealPath, runtimeBaseRoot)
+    : ensureDevelopmentRuntime(workspaceRealPath, runtimeBaseRoot);
   if (mode === "full") {
+    const environment = { ...process.env, ...managed, ...additions };
     return {
       mode,
       workspaceRealPath,
       runtimeRoot: runtime.root,
-      environment: { ...process.env, ...managed, ...additions },
+      environment: isWindows ? windowsToolchainEnvironment(environment, windowsTools) : environment,
       policyVersion: "2",
     };
   }
 
   const base = cleanEnvironment({ ...process.env, ...managed, ...additions });
-  const pathValue = [...toolPathEntries(runtime), base.PATH ?? ""].filter(Boolean).join(path.delimiter);
+  const pathKey = process.platform === "win32" ? Object.keys(base).find(key => key.toUpperCase() === "PATH") : "PATH";
+  const inheritedPath = base.PATH ?? (pathKey ? base[pathKey] : undefined);
+  if (process.platform === "win32") {
+    for (const key of Object.keys(base)) if (key.toUpperCase() === "PATH") delete base[key];
+  }
+  const pathValue = [...toolPathEntries(runtime), inheritedPath ?? ""].filter(Boolean).join(path.delimiter);
   const environment: NodeJS.ProcessEnv = {
     ...base,
     HOME: runtime.home,
@@ -181,7 +188,12 @@ export function createExecutionContext(
     const agent = sshAgentSockets().find((socket) => fs.existsSync(socket));
     if (agent) environment.SSH_AUTH_SOCK = agent;
   }
-  return { mode, workspaceRealPath, runtimeRoot: runtime.root, environment, policyVersion: "2" };
+  return {
+    mode, workspaceRealPath, runtimeRoot: runtime.root,
+    environment: isWindows ? windowsToolchainEnvironment(environment, windowsTools) : environment,
+    ...(windowsTools ? { windowsToolchainRoot: windowsTools.root } : {}),
+    policyVersion: "2",
+  };
 }
 
 export const executionContextInternals = {
