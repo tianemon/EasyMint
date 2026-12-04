@@ -169,6 +169,18 @@ it.each([
   expect(f.memory.readDocument("bot").content).toBe("# MEMORY\n\n");
 });
 
+it("honors a reference to the preceding sentence and still saves a separate explicit request", async () => {
+  const f = await fixture();
+  const temporary = "我这次想试用英文";
+  const durable = "请记住：后续默认中文";
+  const { execute } = await f.openTool(temporary + "。这条别记。" + durable + "。");
+
+  await expect(execute("temporary", { action: "save", text: "试用英文", quote: temporary })).rejects.toThrow("明确原话");
+  await expect(execute("durable", { action: "save", text: "默认用中文", quote: durable })).resolves.toBeDefined();
+  expect(f.memory.readDocument("bot").content).toContain("默认用中文");
+  expect(f.memory.readDocument("bot").content).not.toContain("试用英文");
+});
+
 it("corrects or revokes only a current passage and preserves intervening manual edits", async () => {
   const f = await fixture();
   const old = "- 用户偏好先看长篇说明。";
