@@ -72,7 +72,7 @@ interface ChatState {
   /** 回填气泡的会话条目 id（entry_appended 事件——编辑/重新生成按它定位节点）。
    *  传 `undefined` = 清除：气泡被重发复用（编辑重发/错误重试）时，旧 id 指向的条目已失效
    *  （被撤回或不在分支上），必须清掉等新条目重新认领（见 ChatPanel.sendText / claimEntryBubble） */
-  setMessageEntryId: (sessionId: string, msgId: number, entryId: string | undefined) => void;
+  setMessageEntryId: (sessionId: string, msgId: number, entryId: string | undefined, times?: { messageTimestamp?: number; persistedAt?: number }) => void;
   markImagesStripped: (sessionId: string, entryIds: string[]) => void;
   setImagesPathOnly: (sessionId: string, msgId: number, value: boolean) => void;
   nextMsgId: (sessionId: string) => number;
@@ -313,7 +313,7 @@ export const useChatStore = create<ChatState>((set, get) => ({
     }));
   },
 
-  setMessageEntryId: (sessionId, msgId, entryId) => {
+  setMessageEntryId: (sessionId, msgId, entryId, times) => {
     set((s) => ({
       messagesBySession: {
         ...s.messagesBySession,
@@ -323,10 +323,15 @@ export const useChatStore = create<ChatState>((set, get) => ({
             // 删掉字段而不是置 undefined——认领规则用 `!m.entryId` 判未认领，两种写法等价，
             // 但删字段让「这个气泡没有 id」在调试/序列化里都是同一件事
             const { entryId: _cleared, ...rest } = m;
-            return rest;
+            return m.role === "user" && times?.messageTimestamp !== undefined
+              ? { ...rest, timestamp: times.messageTimestamp, timestampUnavailable: false } : rest;
           }
           // 认领到新条目 = 这条又重新在上下文里了 → 抹掉「已退出上下文」（复用气泡重发、重试都走这里）
-          return { ...asLive(m), entryId };
+          return { ...asLive(m), entryId,
+            ...(m.role === "user" && times?.messageTimestamp !== undefined
+              ? { timestamp: times.messageTimestamp, timestampUnavailable: false } : {}),
+            ...(m.role === "ai" && times?.persistedAt !== undefined ? { completedAt: times.persistedAt } : {}),
+          };
         }),
       },
     }));

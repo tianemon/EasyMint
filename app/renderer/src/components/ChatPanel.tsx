@@ -16,7 +16,7 @@ import { formatTokenCount } from "../lib/token-format";
 import { uiText, useUiLocale, appText, appMessage } from "../lib/i18n";
 import { useState, useEffect, useLayoutEffect, useRef, useCallback, useMemo, memo } from "react";
 import { useVirtualizer } from "@tanstack/react-virtual";
-import { AttachItem, ChatMessage, PendingUserBubble, displayCompactionSummary, piBlocksToEntries, mergeConsecutiveText, piEventToEntries, displayToolAction, applyNestedToolEvent, toolResultEntry, mapSessionMessages, getMsgCopyText, acceptStreamEvent, claimEntryBubble, needsEditConfirm, rewindUnavailableReason, contextEditAction, retryStatusText, BUSY_PROBE_INTERVAL_MS, BUSY_PROBE_CLEAR_STREAK, stepBusyProbe, stopTarget, needsDeferredStop, shouldSteerSend, resolveSendSessionId } from "./chat-utils";
+import { AttachItem, ChatMessage, PendingUserBubble, displayCompactionSummary, piBlocksToEntries, mergeConsecutiveText, piEventToEntries, displayToolAction, applyNestedToolEvent, toolResultEntry, mapSessionMessages, validMessageTimestamp, getMsgCopyText, acceptStreamEvent, claimEntryBubble, needsEditConfirm, rewindUnavailableReason, contextEditAction, retryStatusText, BUSY_PROBE_INTERVAL_MS, BUSY_PROBE_CLEAR_STREAK, stepBusyProbe, stopTarget, needsDeferredStop, shouldSteerSend, resolveSendSessionId } from "./chat-utils";
 import { confirmDialog } from "./ui/ConfirmDialog";
 import { toast } from "./ui/Toast";
 import { confirmFullAccess } from "./permission-confirmation";
@@ -1607,7 +1607,9 @@ export function ChatPanel({ projectPath, active = true, deferSandboxPrewarm = fa
         const store = useChatStore.getState();
         const msgs: ChatMessage[] = store.messagesBySession[sidRef.current] || [];
         const target = claimEntryBubble(msgs, event, pendingUserBubbleRef.current);
-        if (target) store.setMessageEntryId(sidRef.current, target.id, event.entryId);
+        if (target) store.setMessageEntryId(sidRef.current, target.id, event.entryId, {
+          messageTimestamp: validMessageTimestamp(event.timestamp), persistedAt: validMessageTimestamp(event.persistedAt),
+        });
         else console.warn(`[chat] entry_appended 未认领到气泡(entry=${event.entryId} role=${event.entryRole} ts=${event.timestamp})——本窗口没发过这条消息(远端终端/旧数据)时属正常降级,该气泡入口置灰`);
       }
       // tool progress — 状态栏工具信号;shell 计数由后台命令事件驱动(agent:shell-count),
@@ -2316,7 +2318,7 @@ export function ChatPanel({ projectPath, active = true, deferSandboxPrewarm = fa
     // 「目标消息不在当前对话分支上」。清空后气泡回到「未认领」,本次新条目落盘后重新认领它
     // (见 chat-utils.claimEntryBubble)。
     if (sentMsgId != null) {
-      if (opts?.skipAppend) useChatStore.getState().setMessageEntryId(sidRef.current, sentMsgId, undefined);
+      if (opts?.skipAppend) useChatStore.getState().setMessageEntryId(sidRef.current, sentMsgId, undefined, { messageTimestamp: ts });
       pendingUserBubbleRef.current.push({ id: sentMsgId, ts });
     }
     // 首条消息:输入卡片从居中平滑下移到底部(FLIP)
@@ -3399,9 +3401,8 @@ export const MemoChatMessage = memo(function MemoChatMessage({ msg, located, run
     return (
       <div className="msg-in msg-in-user" onContextMenu={(e) => onContextMenu(msg, e)}>
         <div className="flex justify-end">
-          {/* shrink-0：flex 子项不被压缩（中文 min-content 是单字，压缩会逐字换行）；
-             max-w-[60%]：超长文本钳制宽度后由内部 overflow-wrap 换行 */}
-          <div className="relative shrink-0 max-w-[60%] min-w-0" data-location-edge="end" data-chat-located={located || undefined} {...actionFocusProps} onMouseEnter={showActions} onMouseLeave={scheduleHideActions}>
+          {/* The footer participates in the intrinsic width; long messages remain capped. */}
+          <div className="user-message-shell relative shrink-0 min-w-0" data-location-edge="end" data-chat-located={located || undefined} {...actionFocusProps} onMouseEnter={showActions} onMouseLeave={scheduleHideActions}>
             {userBubble(msg, { text: copyText, onPin, sid, visible: actionsVisible || actionsFocused })}
           </div>
         </div>
@@ -3428,6 +3429,7 @@ export const MemoChatMessage = memo(function MemoChatMessage({ msg, located, run
             onPin={onPin}
             sid={sid}
             visible={actionsVisible || actionsFocused}
+            timestamp={msg.completedAt}
             metadata={(msg.durationMs !== undefined || msg.usage) && (
               <div className="msg-output-meta flex flex-wrap items-center gap-x-2 text-[length:var(--text-2xs)] text-text-muted tabular-nums">
                 {msg.durationMs !== undefined && <span>{(msg.durationMs / 1000).toFixed(1)}s</span>}
@@ -3462,7 +3464,7 @@ interface UserBubbleActionProps {
   visible: boolean;
 }
 
-function UserBubble({ msg, editing, draft, editDisabledReason, onStartEdit, onDraftChange, onCommit, onCancel, onViewImage, actions }: {
+export function UserBubble({ msg, editing, draft, editDisabledReason, onStartEdit, onDraftChange, onCommit, onCancel, onViewImage, actions }: {
   msg: ChatMessage;
   /** 有值 = 编辑入口置灰（原因为 title，如回合进行中 / 气泡未认领到条目 id） */
   editDisabledReason?: string;
@@ -3479,10 +3481,7 @@ function UserBubble({ msg, editing, draft, editDisabledReason, onStartEdit, onDr
   const isEditing = !!editing;
   const curDraft = draft ?? "";
   return (
-    /* 宽度钳制由外层 relative（shrink-0 max-w-[60%]）负责；
-       此处不再设 max-w/w-fit，避免相对 fit-content 层的循环依赖导致短文本被压窄 */
-    <div className="flex gap-4 items-start">
-      <div className="min-w-0">
+    <div className="min-w-0">
         <div className="msg-bubble-user rounded-[var(--radius-lg)] rounded-br-[4px] px-[14px] py-1.5 leading-[1.55] overflow-hidden min-w-0 [overflow-wrap:anywhere]">
         {msg.attaches && msg.attaches.length > 0 && (
           /* 编辑态也显示附件：编辑只改文本，重发会带上它们（sendText 以气泡为准） */
@@ -3531,13 +3530,14 @@ function UserBubble({ msg, editing, draft, editDisabledReason, onStartEdit, onDr
           msg.text ? <UserMessageText text={msg.text} /> : null
         )}
         </div>
-        {/* 用户操作按钮统一随 hover 显隐；编辑态的发送入口保持可见。 */}
-        <div className="flex items-center justify-between gap-1 mt-0.5 min-h-6">
-          <BubbleActions text={actions.text} onPin={actions.onPin} sid={actions.sid} visible={actions.visible && !isEditing} edit={{ disabledReason: editDisabledReason, onClick: () => onStartEdit?.() }} inline />
+        {/* Status labels may wrap, but the time and buttons stay together at the right edge. */}
+        <div className="user-message-footer">
+          <div className="user-message-tags">
           {/* 单条移出上下文后仍显示气泡，编辑态不显示标记（即将重发它）。 */}
           {!isEditing && msg.outOfContext ? <OutOfContextTag /> : null}
           {!isEditing && msg.imageStripped && !msg.outOfContext ? <ImageStrippedTag /> : null}
           {!isEditing && msg.imagesPathOnly ? <ImagePathOnlyTag /> : null}
+          </div>
           {isEditing ? (
             /* 发送按钮占编辑按钮原位（气泡下方右侧）。提交放 onMouseDown 而非 onClick：
                click 前 textarea 先 blur → onBlur 取消编辑 → 节点卸载 → click 丢失(点击无效)。
@@ -3551,9 +3551,10 @@ function UserBubble({ msg, editing, draft, editDisabledReason, onStartEdit, onDr
             >
               <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d="M14.536 21.686a.5.5 0 0 0 .937-.024l6.5-19a.496.496 0 0 0-.635-.635l-19 6.5a.5.5 0 0 0-.024.937l7.93 3.18a2 2 0 0 1 1.112 1.11z"/><path d="m21.854 2.147-10.94 10.939"/></svg>
             </button>
-          ) : null}
+          ) : <BubbleActions text={actions.text} onPin={actions.onPin} sid={actions.sid} visible={actions.visible}
+            timestamp={msg.timestampUnavailable ? undefined : msg.timestamp}
+            edit={{ disabledReason: editDisabledReason, onClick: () => onStartEdit?.() }} inline />}
         </div>
-      </div>
     </div>
   );
 }

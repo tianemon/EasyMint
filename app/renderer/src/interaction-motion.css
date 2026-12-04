@@ -100,19 +100,24 @@
   [data-location-edge]::before { transition: none; }
 }
 
-/* Actions keep their layout space while hidden, so following status/process rows cannot overlap. */
+/* Footers retain button space while hidden, and short bubbles fit their full footer. */
+.user-message-shell { width: max-content; max-width: min(100%, max(60%, 78px + var(--text-xs) + var(--text-xs) + var(--text-xs))); }
+.user-message-footer { display: flex; align-items: center; justify-content: flex-end; flex-wrap: wrap; gap: 4px; min-height: 24px; margin-top: 2px; }
+.user-message-tags { display: flex; flex-wrap: wrap; align-items: center; gap: 4px; min-width: 0; }
+.user-message-tags:empty { display: none; }
+.bubble-actions { display: flex; align-items: center; justify-content: flex-end; min-width: 0; }
+.bubble-actions-trailing { display: flex; align-items: center; flex-shrink: 0; gap: 6px; margin-left: auto; }
+.message-time { color: var(--color-text-muted); font-size: var(--text-xs); font-variant-numeric: tabular-nums; white-space: nowrap; }
 .bubble-actions-with-meta {
   width: 100%;
   justify-content: space-between;
   flex-wrap: wrap;
   column-gap: 12px;
 }
-.bubble-actions-with-meta .msg-output-meta {
+.bubble-actions-metadata {
   min-width: 0;
   max-width: 100%;
-  margin-left: auto;
-  justify-content: flex-end;
-  text-align: right;
+  flex: 1 1 auto;
 }
 /* Measured footer budget: 380px for long English usage + 3 actions at default scale.
    Keep a 400px floor without per-message width measurement.
