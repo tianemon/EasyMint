@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
-import type { ScheduleTime, ScheduledTaskChange, ScheduledTaskEntry, ScheduledTaskInput, ScheduledTaskOptions } from "@shared/scheduled-tasks";
+import type { ScheduleTime, ScheduledSessionTarget, ScheduledTaskChange, ScheduledTaskEntry, ScheduledTaskInput, ScheduledTaskOptions } from "@shared/scheduled-tasks";
 import { THINKING_LABEL_KEYS, THINKING_ORDER, resolveThinkingLevel, type ThinkingLevelValue } from "@shared/thinking-levels";
 import { appText, uiText, useUiLocale } from "../../lib/i18n";
 import { Select } from "../Select";
@@ -31,7 +31,7 @@ export function ScheduledTasksTab({ projectPath }: { projectPath?: string }): JS
   const api = window.electronAPI.scheduledTasks;
   const [list, setList] = useState<ScheduledTaskEntry[] | null>(null);
   const [options, setOptions] = useState(emptyOptions);
-  const [draft, setDraft] = useState<{ input: ScheduledTaskInput; previous?: { id: string; revision: number } }>();
+  const [draft, setDraft] = useState<{ input: ScheduledTaskInput; target?: ScheduledSessionTarget; previous?: { id: string; revision: number } }>();
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
   const requests = useRef(0);
@@ -66,9 +66,9 @@ export function ScheduledTasksTab({ projectPath }: { projectPath?: string }): JS
     finally { setBusy(false); }
   };
   const edit = ({ task }: ScheduledTaskEntry) => {
-    const { id, revision, nextAt: _nextAt, state: _state, ...input } = task;
+    const { id, revision, sessionTarget, nextAt: _nextAt, state: _state, ...input } = task;
     setError("");
-    setDraft({ input, previous: { id, revision } });
+    setDraft({ input, target: sessionTarget, previous: { id, revision } });
   };
 
   if (!api) return <p className="text-sm text-text-secondary">{copy("unavailable")}</p>;
@@ -83,24 +83,30 @@ export function ScheduledTasksTab({ projectPath }: { projectPath?: string }): JS
         setDraft({ input: blank(options.projects.find(project => project.path === projectPath)?.id) });
       }}>{copy("newPlan")}</button>}
     </div>
-    {draft ? <ScheduleForm input={draft.input} options={options} busy={busy} editing={!!draft.previous}
+    {draft ? <ScheduleForm input={draft.input} target={draft.target} options={options} busy={busy} editing={!!draft.previous}
       change={input => setDraft({ ...draft, input })} cancel={() => { setError(""); setDraft(undefined); }}
       submit={input => void update(draft.previous ? { action: "edit", ...draft.previous, input } : { action: "create", input })} />
       : list?.length ? <div className="space-y-2">{list.map(entry => {
         const { task, runs } = entry;
-        const running = runs[0]?.state === "running";
+        const running = runs.some(run => run.state === "running");
+        const queued = runs.some(run => run.state === "queued");
+        const inProgress = running || queued;
+        const target = task.newSession ? undefined : task.sessionTarget;
         const project = task.projectId && options.projects.find(project => project.id === task.projectId);
-        const state = task.state === "active" && running ? "running" : task.state;
+        const state = running ? "running" : queued ? "queued" : task.state;
         return <article key={task.id} className="rounded-[var(--radius-lg)] bg-surface-alt p-3">
           <div className="flex items-start justify-between gap-3">
             <div className="min-w-0 flex-1">
               <h3 className="break-words font-medium text-text-primary">{task.title}</h3>
               <p className="mt-1 text-xs text-text-secondary">{[
                 copy(`planState.${state}`), copy(`kind.${task.kind}`), project && project.name,
+                target && copy(`target.${target.kind}`),
                 task.nextAt !== null && task.state === "active" && copy("nextRun", { time: `${dateTime(task.nextAt, task.schedule.timeZone)} (${task.schedule.timeZone})` }),
               ].filter(Boolean).join(" · ")}</p>
             </div>
-            <div className="flex shrink-0 flex-wrap justify-end gap-1">
+            <div className="flex max-w-[55%] flex-wrap justify-end gap-1">
+              {task.kind === "agent" && <button type="button" className={actionClass} disabled={busy || inProgress}
+                onClick={() => void update({ action: "run", id: task.id, revision: task.revision })}>{copy(runs.length ? "runAgain" : "runNow")}</button>}
               <button type="button" className={actionClass} disabled={busy} onClick={() => edit(entry)}>{uiText("menu.edit")}</button>
               {task.state !== "ended" && <>
                 <button type="button" className={actionClass} disabled={busy} onClick={() => void update({
@@ -109,6 +115,8 @@ export function ScheduledTasksTab({ projectPath }: { projectPath?: string }): JS
                 <button type="button" className={actionClass} disabled={busy}
                   onClick={() => void update({ action: "end", id: task.id, revision: task.revision })}>{copy("end")}</button>
               </>}
+              {task.state === "ended" && inProgress && <button type="button" className={actionClass} disabled={busy}
+                onClick={() => void update({ action: "end", id: task.id, revision: task.revision })}>{copy("stopRun")}</button>}
             </div>
           </div>
           {runs.length > 0 && <details className="mt-2 text-xs text-text-secondary">
@@ -130,8 +138,9 @@ function Field({ text, htmlFor, children }: { text: string; htmlFor: string; chi
   return <div className="min-w-0 space-y-1"><label htmlFor={htmlFor} className="block text-xs text-text-secondary">{text}</label>{children}</div>;
 }
 
-function ScheduleForm({ input, options, busy, editing, change, cancel, submit }: {
+function ScheduleForm({ input, target, options, busy, editing, change, cancel, submit }: {
   input: ScheduledTaskInput;
+  target?: ScheduledSessionTarget;
   options: ScheduledTaskOptions;
   busy: boolean;
   editing: boolean;
@@ -147,6 +156,7 @@ function ScheduleForm({ input, options, busy, editing, change, cancel, submit }:
   const levels = model?.thinking.length ? model.thinking : THINKING_ORDER;
   const thinking = input.thinking ? resolveThinkingLevel(input.thinking, [...levels]) : "";
   const select = { block: true, borderless: true, disabled: busy };
+  const bound = target && !input.newSession;
   return <form onSubmit={event => {
     event.preventDefault();
     const timing = { ...schedule, timeZone: schedule.timeZone.trim(),
@@ -181,7 +191,7 @@ function ScheduleForm({ input, options, busy, editing, change, cancel, submit }:
         value={schedule.timeZone} onChange={event => setTime({ timeZone: event.target.value })} disabled={busy} />
         <datalist id="scheduled-zones">{zones.map(zone => <option key={zone} value={zone} />)}</datalist>
       </Field>
-      {input.kind === "agent" && <Field text={copy("project")} htmlFor="schedule-project"><Select {...select} id="schedule-project"
+      {input.kind === "agent" && !bound && <Field text={copy("project")} htmlFor="schedule-project"><Select {...select} id="schedule-project"
         value={input.projectId ?? ""} onChange={projectId => change({ ...input, projectId: projectId || undefined })}
         options={[{ value: "", label: copy("isolatedWorkspace") }, ...options.projects.map(({ id, name }) => ({ value: id, label: name }))]} /></Field>}
     </div>
@@ -194,6 +204,7 @@ function ScheduleForm({ input, options, busy, editing, change, cancel, submit }:
         <div className="flex items-center justify-between gap-3 self-end pb-2 text-xs text-text-secondary">
           <span>{copy("newSession")}</span><Toggle ariaLabel={copy("newSession")} checked={!!input.newSession} onChange={newSession => change({ ...input, newSession })} disabled={busy} />
         </div>
+        {bound ? <p className="col-span-2 text-xs text-text-secondary">{copy("boundSettings", { name: copy(`target.${target.kind}`) })}</p> : <>
         <Field text={copy("model")} htmlFor="schedule-model"><Select {...select} id="schedule-model" options={models} value={input.model ? modelKey(input.model) : ""}
           onChange={value => {
             const model = options.models.find(model => modelKey(model) === value);
@@ -202,6 +213,7 @@ function ScheduleForm({ input, options, busy, editing, change, cancel, submit }:
         <Field text={copy("thinking")} htmlFor="schedule-thinking"><Select {...select} id="schedule-thinking" value={thinking}
           options={[{ value: "", label: copy("inherit") }, ...levels.map(value => ({ value, label: uiText(THINKING_LABEL_KEYS[value]) }))]}
           onChange={value => change({ ...input, thinking: value ? value as ThinkingLevelValue : undefined })} /></Field>
+        </>}
       </div>
     </details>}
     <div className="flex justify-end gap-2">

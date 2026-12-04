@@ -3,7 +3,7 @@ import { mkdirSync } from "node:fs";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { z } from "zod";
-import type { ScheduledRun, ScheduledTask, ScheduledTaskEntry } from "../../../shared/scheduled-tasks";
+import type { ScheduledRun, ScheduledSessionTarget, ScheduledTask, ScheduledTaskEntry } from "../../../shared/scheduled-tasks";
 import { THINKING_ORDER } from "../../../shared/thinking-levels";
 import { maskSecrets } from "../../utils/secret-mask";
 import { sameProjectDirectory, type ProjectDirectory } from "../project-directory";
@@ -27,13 +27,31 @@ const scheduleInput = z.object({
   thinking: z.enum(THINKING_ORDER).optional(),
 }).strict();
 
-type RunResult = { text: string; important?: boolean; sessionFile?: string; failed?: boolean };
+export interface ScheduledExecutionResult {
+  text: string;
+  important?: boolean;
+  sessionFile?: string;
+  failed?: boolean;
+  interrupted?: boolean;
+  presentedInChat?: boolean;
+}
+
+export interface ScheduledExecution {
+  id: string;
+  at: number;
+  signal: AbortSignal;
+  previous?: { at: number; text: string };
+  started(): void;
+}
+
+export type RunScheduledChat = (task: ScheduledTask, run: ScheduledExecution) => Promise<ScheduledExecutionResult>;
+
 type StoredTask = ScheduledTask & { workspace?: ProjectDirectory; sessionFile?: string };
 
 interface SchedulerOptions {
   file: string;
-  workspace: (projectId?: string) => ProjectDirectory;
-  execute: (task: ScheduledTask, scheduledAt: number, target: () => ProjectDirectory, signal: AbortSignal, previousSession?: string) => Promise<RunResult>;
+  workspace: (projectId?: string, sessionTarget?: ScheduledSessionTarget) => ProjectDirectory;
+  execute: (task: ScheduledTask, run: ScheduledExecution, target: () => ProjectDirectory, previousSession?: string) => Promise<ScheduledExecutionResult>;
   notify: (notice: { title: string; body: string; scheduledAt: number; timeZone: string; late: boolean }) => void;
   changed: () => void;
 }
@@ -106,19 +124,22 @@ export class ScheduledTasks {
     return this.all().map(task => ({ task: this.view(task), runs: runs.all(task.id) as unknown as ScheduledRun[] }));
   }
 
-  save(input: unknown, previous?: { id: string; revision: number }): ScheduledTask {
+  save(input: unknown, previous?: { id: string; revision: number }, origin?: ScheduledSessionTarget): ScheduledTask {
     const parsed = scheduleInput.parse(input);
     const nextAt = calendar(parsed.schedule).next(Date.now());
     if (nextAt === null) throw new Error("请选择未来的有效触发时间。");
     const old = previous && this.requireCurrent(previous.id, previous.revision);
-    const workspace = parsed.kind === "agent" ? this.options.workspace(parsed.projectId) : undefined;
+    const sessionTarget = parsed.kind === "agent" ? old?.sessionTarget ?? origin : undefined;
+    const target = parsed.newSession ? undefined : sessionTarget;
+    if (target?.kind === "development") parsed.projectId = target.projectId;
+    const workspace = parsed.kind === "agent" && target?.kind !== "mintbot" ? this.options.workspace(parsed.projectId, target) : undefined;
     const keepSession = old?.workspace && workspace && old.projectId === parsed.projectId &&
       sameProjectDirectory(old.workspace, workspace) && !parsed.newSession && !old.newSession &&
       old.model?.provider === parsed.model?.provider && old.model?.id === parsed.model?.id;
     const id = old?.id ?? randomUUID();
     const revision = old ? old.revision + 1 : 1;
     const state = old?.state === "paused" ? "paused" : "active";
-    const definition = JSON.stringify({ ...parsed, workspace });
+    const definition = JSON.stringify({ ...parsed, workspace, sessionTarget });
     if (old) {
       this.database.prepare("UPDATE schedules SET revision = ?, state = ?, next_at = ?, definition = ?, session_file = ? WHERE id = ?")
         .run(revision, state, nextAt, definition, keepSession ? old.sessionFile ?? null : null, id);
@@ -128,13 +149,16 @@ export class ScheduledTasks {
     }
     this.options.changed();
     this.arm();
-    return { ...parsed, id, revision, state, nextAt };
+    return { ...parsed, sessionTarget, id, revision, state, nextAt };
   }
 
   setState(id: string, revision: number, action: "pause" | "resume" | "end"): ScheduledTask {
     const task = this.requireCurrent(id, revision);
     const state = action === "pause" ? "paused" : action === "resume" ? "active" : "ended";
-    if (task.state === state) return this.view(task);
+    if (task.state === state) {
+      if (action === "end") this.running.get(id)?.controller.abort();
+      return this.view(task);
+    }
     const nextAt = state === "active" ? calendar(task.schedule).next(Date.now()) : null;
     if (state === "active" && nextAt === null) throw new Error("这项计划的时间已过，请编辑触发时间。");
     this.database.prepare("UPDATE schedules SET revision = ?, state = ?, next_at = ? WHERE id = ?").run(revision + 1, state, nextAt, id);
@@ -142,6 +166,19 @@ export class ScheduledTasks {
     this.options.changed();
     this.arm();
     return { ...this.view(task), revision: revision + 1, state, nextAt };
+  }
+
+  runNow(id: string, revision: number): ScheduledTask {
+    if (!this.started || this.closed || this.sleeping) throw new Error("定时任务当前不可执行。");
+    const task = this.requireCurrent(id, revision);
+    if (task.kind !== "agent") throw new Error("只有执行计划可以再次运行。");
+    if (this.running.has(id)) return this.view(task);
+    const run = { id: randomUUID(), at: Date.now() };
+    const insert = this.database.prepare("INSERT OR IGNORE INTO schedule_runs (id,task_id,scheduled_at,state) VALUES (?,?,?,'queued')");
+    // Two requests in the same clock millisecond still have distinct execution receipts.
+    while (insert.run(run.id, id, run.at).changes === 0) run.at++;
+    this.launch(task, run);
+    return this.view(task);
   }
 
   private requireCurrent(id: string, revision: number) {
@@ -153,7 +190,7 @@ export class ScheduledTasks {
   start(): void {
     if (this.started || this.closed) return;
     this.transaction(() => {
-      this.database.prepare("UPDATE schedule_runs SET state = 'interrupted' WHERE state = 'running'").run();
+      this.database.prepare("UPDATE schedule_runs SET state = 'interrupted' WHERE state IN ('queued', 'running')").run();
       this.database.prepare("UPDATE schedules SET state = 'ended', revision = revision + 1 WHERE state = 'active' AND next_at IS NULL").run();
     });
     this.started = true;
@@ -192,7 +229,7 @@ export class ScheduledTasks {
         const late = at < now && (recovering || now - task.nextAt >= DUE_GRACE);
         const run = { id: randomUUID(), at, nextAt: recurrence.next(now) };
         const claimed = this.transaction(() => {
-          const added = this.database.prepare("INSERT OR IGNORE INTO schedule_runs (id,task_id,scheduled_at,state) VALUES (?,?,?,'running')")
+          const added = this.database.prepare("INSERT OR IGNORE INTO schedule_runs (id,task_id,scheduled_at,state) VALUES (?,?,?,'queued')")
             .run(run.id, task.id, at);
           this.database.prepare("UPDATE schedules SET next_at = ? WHERE id = ?").run(run.nextAt, task.id);
           if (added.changes === 0 && run.nextAt === null) this.endOneOff(task);
@@ -205,9 +242,7 @@ export class ScheduledTasks {
         } else if (late) {
           this.finish(task, run.id, "missed");
         } else {
-          const controller = new AbortController();
-          const settled = this.run(task, run, controller.signal).catch(error => console.warn("[schedule]", (error as Error).message));
-          this.running.set(task.id, { controller, settled });
+          this.launch(task, run);
         }
       }
       this.arm();
@@ -219,23 +254,41 @@ export class ScheduledTasks {
     }
   }
 
+  private launch(task: StoredTask, run: { id: string; at: number }): void {
+    const controller = new AbortController();
+    const settled = this.run(task, run, controller.signal).catch(error => console.warn("[schedule]", (error as Error).message));
+    this.running.set(task.id, { controller, settled });
+  }
+
   private async run(task: StoredTask, run: { id: string; at: number }, signal: AbortSignal): Promise<void> {
     let state: ScheduledRun["state"] = "completed";
-    let result: RunResult | undefined;
+    let result: ScheduledExecutionResult | undefined;
     try {
       // Register the run first, including when target resolution fails synchronously.
       await Promise.resolve();
       signal.throwIfAborted();
       this.options.changed();
-      const target = () => {
+      const workspace = () => {
         signal.throwIfAborted();
-        const current = this.options.workspace(task.projectId);
+        const current = this.options.workspace(task.projectId, task.newSession ? undefined : task.sessionTarget);
         if (!task.workspace || !sameProjectDirectory(task.workspace, current)) throw new Error("目标项目目录已变化，请重新保存定时计划。");
         return current;
       };
-      result = await this.options.execute(this.view(task), run.at, target, signal, task.newSession ? undefined : task.sessionFile);
+      const previous = task.sessionTarget?.kind === "mintbot" && !task.newSession
+        ? this.database.prepare("SELECT scheduled_at AS at, result AS text FROM schedule_runs WHERE task_id = ? AND state = 'completed' AND result IS NOT NULL ORDER BY scheduled_at DESC LIMIT 1").get(task.id)
+        : undefined;
+      result = await this.options.execute(this.view(task), {
+        ...run, signal,
+        previous: previous ? { at: Number(previous.at), text: String(previous.text) } : undefined,
+        started: () => {
+          signal.throwIfAborted();
+          this.database.prepare("UPDATE schedule_runs SET state = 'running' WHERE id = ? AND state = 'queued'").run(run.id);
+          this.options.changed();
+        },
+      }, workspace, task.newSession ? undefined : task.sessionFile);
       signal.throwIfAborted();
-      if (result.failed) state = "failed";
+      if (result.interrupted) state = "interrupted";
+      else if (result.failed) state = "failed";
     } catch (error) {
       state = signal.aborted ? "interrupted" : "failed";
       result = signal.aborted ? undefined : { text: maskSecrets((error as Error).message) };
@@ -244,18 +297,18 @@ export class ScheduledTasks {
       this.finish(task, run.id, state, result);
       this.arm();
     }
-    if (state === "interrupted" || task.notification === "none") return;
+    if (state === "interrupted" || task.notification === "none" || result?.presentedInChat) return;
     if (result && (state === "failed" || task.notification === "all" || result.important)) {
       this.notify(task, result.text, run.at, false);
     }
   }
 
   private endOneOff(task: StoredTask): void {
-    this.database.prepare("UPDATE schedules SET state = 'ended', revision = revision + 1 WHERE id = ? AND revision = ? AND next_at IS NULL")
+    this.database.prepare("UPDATE schedules SET state = 'ended', revision = revision + 1 WHERE id = ? AND revision = ? AND state = 'active' AND next_at IS NULL")
       .run(task.id, task.revision);
   }
 
-  private finish(task: StoredTask, runId: string, state: ScheduledRun["state"], result?: RunResult): void {
+  private finish(task: StoredTask, runId: string, state: ScheduledRun["state"], result?: ScheduledExecutionResult): void {
     this.transaction(() => {
       this.database.prepare("UPDATE schedule_runs SET state = ?, result = ? WHERE id = ?").run(state, result?.text ?? null, runId);
       if (result?.sessionFile && !task.newSession) {

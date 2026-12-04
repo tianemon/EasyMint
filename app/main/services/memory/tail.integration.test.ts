@@ -226,13 +226,14 @@ it("keeps a failed source queued across restarts while other sessions update Mar
   const file = memoryFile(f.root, "fixture-project");
   const progressFile = memoryPath(f.root, "collection.json");
   writeDocument(file, `# MEMORY\n\n${existing}\n\n${manual}\n`);
+  vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] });
+  vi.setSystemTime(new Date(2026, 11, 7, 7));
   let host = f.startHost();
   f.faux.setResponses([fauxAssistantMessage("暂时搁置。"), fauxAssistantMessage("已确认采用验收脚本。")]);
   const failed = await f.send(host, "等有证据再决定实验配置。");
   const healthy = await f.send(host, "交付统一改用验收脚本，已发布。");
   await host.shutdown();
   hosts.pop();
-  vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] });
   const requests: string[] = [];
   const pending = () => JSON.parse(fs.readFileSync(progressFile, "utf8")).pending as Array<{ sessionId: string; retryAt?: number }>;
   f.faux.setResponses([
@@ -260,16 +261,31 @@ it("keeps a failed source queued across restarts while other sessions update Mar
   expect(saved).toContain(history);
   expect(saved).toContain(healthy.sessionId);
   const retryAt = pending()[0].retryAt!;
+  const afternoon = new Date(2026, 11, 7, 12).valueOf();
+  expect(retryAt).toBeLessThan(afternoon);
   await host.shutdown();
   hosts.pop();
-  f.startHost();
-  await vi.advanceTimersByTimeAsync(retryAt - Date.now() - 1);
+  host = f.startHost();
+  await vi.advanceTimersByTimeAsync(afternoon - Date.now() - 1);
   expect(requests).toHaveLength(2);
   await vi.advanceTimersByTimeAsync(2);
   await vi.waitFor(() => expect(pending()).toEqual([]));
   expect(requests).toHaveLength(3);
   expect(requests[2]).toContain("实验配置");
   expect(fs.readFileSync(memoryFile(f.root, "fixture-project", true), "utf8")).toBe(saved);
+
+  f.faux.setResponses([fauxAssistantMessage("已验证交付文件。"), context => {
+    requests.push(JSON.stringify(context.messages));
+    return fauxAssistantMessage("本轮没有新的长期内容。");
+  }]);
+  const lastReply = await f.send(host, "交付补了一项已验证的改动。");
+  expect(pending()).toMatchObject([{ sessionId: lastReply.sessionId }]);
+  await vi.advanceTimersByTimeAsync(COLLECTION_INTERVAL_MS * 2);
+  expect(requests).toHaveLength(3);
+  const tomorrow = new Date(2026, 11, 8).valueOf();
+  await vi.advanceTimersByTimeAsync(tomorrow - Date.now() + 1);
+  await vi.waitFor(() => expect(pending()).toEqual([]));
+  expect(requests).toHaveLength(4);
 }, 25_000);
 
 it("exposes migrated facts and history as readable Markdown through the real chat entry", async () => {

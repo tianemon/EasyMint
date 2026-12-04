@@ -276,6 +276,7 @@ export type SystemMessageKind =
   | "human-action" // 命令输出里出现需要用户操作的内容(授权链接/输入提示)
   | "project-created" // 项目已创建完毕(初始化触发)
   | "direct-create" // 历史直接创建会话的系统消息标识
+  | "scheduled"  // 定时计划触发的当前会话回合
   | "flow"         // 流程指令(翻译/功能清单/技术方案等)
   | "summary";     // 上下文摘要指令
 
@@ -296,6 +297,7 @@ export const SYSTEM_MESSAGE_LABELS: Record<SystemMessageKind, string> = {
   "human-action": "命令交互",
   "project-created": "项目初始化",
   "direct-create": "直接创建",
+  scheduled: "定时任务",
   flow: "流程指令",
   summary: "上下文摘要",
 };

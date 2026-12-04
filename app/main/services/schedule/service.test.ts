@@ -31,8 +31,9 @@ function setup() {
   const notify = vi.fn();
   const changed = vi.fn();
   const workspace = vi.fn(() => ({ cwd: root, directoryId: "fixture-id" }));
-  const execute = vi.fn<ConstructorParameters<typeof ScheduledTasks>[0]["execute"]>(async (_task, _at, target) => {
+  const execute = vi.fn<ConstructorParameters<typeof ScheduledTasks>[0]["execute"]>(async (_task, run, target) => {
     target();
+    run.started();
     return { text: "Agent 的完整回复", sessionFile: "session.jsonl" };
   });
   const open = () => {
@@ -90,7 +91,7 @@ it("reuses the plan's own session, keeps separate sessions on request, and appli
   const reused = service.save(agent({ notification: "all" }));
   const isolated = service.save(agent({ newSession: true }));
   await vi.advanceTimersByTimeAsync(1_000 + DAY);
-  const previous = (id: string) => f.execute.mock.calls.filter(([task]) => task.id === id).map(([, , , , old]) => old);
+  const previous = (id: string) => f.execute.mock.calls.filter(([task]) => task.id === id).map(([, , , old]) => old);
   expect(previous(reused.id)).toEqual([undefined, "session.jsonl"]);
   expect(previous(isolated.id)).toEqual([undefined, undefined]);
   expect(f.notify).toHaveBeenCalledTimes(2);
@@ -99,8 +100,9 @@ it("reuses the plan's own session, keeps separate sessions on request, and appli
 
 it("aborts the matching run on pause and records its actual outcome before resuming", async () => {
   const f = setup();
-  f.execute.mockImplementation(async (_task, _at, _target, signal) => new Promise(resolve => {
-    signal.addEventListener("abort", () => resolve({ text: "旧结果", important: true }), { once: true });
+  f.execute.mockImplementation(async (_task, run) => new Promise(resolve => {
+    run.started();
+    run.signal.addEventListener("abort", () => resolve({ text: "旧结果", important: true }), { once: true });
   }));
   const service = f.open();
   const task = service.save(agent({ notification: "all" }));
@@ -112,6 +114,19 @@ it("aborts the matching run on pause and records its actual outcome before resum
   expect(service.list()[0]).toMatchObject({ task: { state: "paused", nextAt: null }, runs: [{ state: "interrupted", result: null }] });
   expect(() => service.setState(task.id, task.revision, "resume")).toThrow("别处更新");
   expect(service.setState(task.id, paused.revision, "resume").nextAt).toBe(at + 3 * DAY);
+});
+
+it("runs an ended one-off again without changing its schedule, including within the same clock tick", async () => {
+  const f = setup();
+  const service = f.open();
+  const input = agent({ schedule: { ...reminder.schedule, repeat: "once", date: "2026-12-06" } });
+  service.save(input);
+  await vi.advanceTimersByTimeAsync(1_000);
+  const { task, runs: [first] } = service.list()[0];
+  service.runNow(task.id, task.revision);
+  await vi.advanceTimersByTimeAsync(0);
+  expect(service.list()[0]).toMatchObject({ task: { state: "ended", nextAt: null }, runs: [{ state: "completed" }, { id: first.id }] });
+  expect(f.execute.mock.calls.map(([, , , session]) => session)).toEqual([undefined, "session.jsonl"]);
 });
 
 it("flags a changed project directory before work and does not replay an interrupted run", async () => {

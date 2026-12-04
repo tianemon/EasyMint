@@ -9,6 +9,26 @@ type Message = ReturnType<Manager["buildSessionProjection"]>["messages"][number]
 const startType = "mintbot-event-start";
 const endType = "mintbot-event-end";
 const dispositionType = "mintbot-event-disposition";
+export const mintBotScheduleStart = "mintbot-schedule-start";
+export const mintBotScheduleEnd = "mintbot-schedule-end";
+const scheduledPublication = z.object({ runId: z.string(), replyId: z.string().optional() });
+
+export function scheduledPublications(branch: readonly SessionEntry[]) {
+  return new Map(branch.flatMap(entry => {
+    if (entry.type !== "custom" || entry.customType !== mintBotScheduleEnd) return [];
+    const parsed = scheduledPublication.safeParse(entry.data);
+    return parsed.success ? [[parsed.data.runId, parsed.data.replyId] as const] : [];
+  }));
+}
+
+export function scheduledOwner(entry: SessionEntry, active?: string) {
+  if (entry.type === "custom") {
+    if (entry.customType === mintBotScheduleStart && typeof entry.data === "string") return entry.data;
+    if (["mintbot-input", mintBotScheduleEnd, startType].includes(entry.customType)) return;
+  }
+  if (entry.type === "message" && entry.message.role === "user") return;
+  return active;
+}
 const eventType = "mintbot-task-event";
 const replyType = "mintbot-published-reply";
 
@@ -55,7 +75,7 @@ export function recordMintBotEventDisposition(manager: Manager, eventId: string,
 export function eventOwner(entry: SessionEntry, active?: string): string | undefined {
   if (entry.type === "custom") {
     if (entry.customType === startType && typeof entry.data === "string") return entry.data;
-    if (entry.customType === "mintbot-input" || entry.customType === endType && entry.data === active) return;
+    if (entry.customType === "mintbot-input" || entry.customType === mintBotScheduleStart || entry.customType === endType && entry.data === active) return;
   }
   // An event run is triggered by a custom message. A genuine Pi user message cannot belong to it.
   if (entry.type === "message" && entry.message.role === "user") return;
@@ -153,10 +173,14 @@ export function prepareMintBotEventHistory(manager: Manager, generation: string,
   const branch = manager.getBranch();
   const internal = new Set<string>();
   const indexed = new Set<string>();
+  const schedules = scheduledPublications(branch);
   let active: string | undefined;
+  let scheduled: string | undefined;
   const byId = new Map(notices.map(notice => [notice.id, notice]));
   for (const entry of branch) {
     active = eventOwner(entry, active);
+    scheduled = scheduledOwner(entry, scheduled);
+    if (scheduled && entry.id !== schedules.get(scheduled) && (entry.type === "custom_message" || entry.type === "message")) internal.add(entry.id);
     if (entry.type === "custom_message") {
       const published = publishedReply(entry, generation, byId);
       if (published && !active) indexed.add(published.id);

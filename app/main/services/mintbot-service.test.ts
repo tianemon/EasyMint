@@ -13,6 +13,8 @@ import { adoptPendingReports } from "./__fixtures__/mintbot-main-event";
 import type { MintBotMainEvent, MintBotMainDisposition } from "./mintbot-handoff";
 import { memoryFile } from "./memory/markdown";
 import { writeDocument } from "./memory/document-store";
+import { ScheduledTasks, type RunScheduledChat } from "./schedule/service";
+import { botDirectory } from "./mintbot-generation";
 type Register = typeof import("./mintbot-service").registerMintBot;
 
 const fixture = {
@@ -154,7 +156,7 @@ beforeEach(async () => {
   sendMessage.mockClear();
   await startHost();
 });
-async function startHost(device?: Parameters<Register>[6]) {
+async function startHost(device?: Parameters<Register>[6], schedules?: ScheduledTasks) {
   const { registerMintBot } = await import("./mintbot-service");
   const project = { id: "project-a", path: path.join(fixture.directory,"project-a"), name: "Project A" };
   // These fixtures exercise the original root-level history layout.
@@ -163,11 +165,12 @@ async function startHost(device?: Parameters<Register>[6]) {
   const requireSession = async () => ({
     project: { id: "project-a", path: path.join(fixture.directory,"project-a"), name: "Project A" }, session: { title: "Test chat" },
   });
-  registerMintBot({ getSettings: () => ({ chatThinkingLevel: fixture.globalThinking }), getDataDir: () => fixture.directory,
+  const runSchedule = registerMintBot({ getSettings: () => ({ chatThinkingLevel: fixture.globalThinking }), getDataDir: () => fixture.directory,
     getProjects: () => [project,...fixture.extraProjects] } as unknown as Parameters<Register>[0], { requireSession, getOpenProject: () => project, listProjectSessions: async () => [] } as unknown as Parameters<Register>[1],
     { list: () => [{...project,exists:true},...fixture.extraProjects], get: (id:string) => fixture.extraProjects.find(p=>p.id===id) ?? (id===project.id ? {...project,exists:true} : undefined) } as unknown as Parameters<Register>[2],
-    { sendMessage, getBusyState: busy, getChatStatus: () => "idle", findActiveChat: (id:string) => ({ projectPath:project.path, session: { sessionId:"another-sdk-session", waitForIdle:()=>new Promise(()=>{}), ...fixture.development.get(id) } }) } as unknown as Parameters<Register>[3], "http://test", "/preload", device);
+    { sendMessage, getBusyState: busy, getChatStatus: () => "idle", findActiveChat: (id:string) => ({ projectPath:project.path, session: { sessionId:"another-sdk-session", waitForIdle:()=>new Promise(()=>{}), ...fixture.development.get(id) } }) } as unknown as Parameters<Register>[3], "http://test", "/preload", device, schedules);
   await call("open", "old-tab", { id: 1, owner });
+  return runSchedule;
 }
 afterEach(() => {
   fixture.events.removeAllListeners();
@@ -175,6 +178,110 @@ afterEach(() => {
   owner.webContents.removeAllListeners();
   vi.unstubAllEnvs();
   rmSync(fixture.directory, { recursive: true, force: true });
+});
+
+it("wakes MiBo's original chat once after its current reply, publishes real updates and keeps unchanged checks quiet", async () => {
+  const dir = path.dirname(taskFile());
+  const generation = randomUUID();
+  writeFileSync(path.join(dir, "control.json"), JSON.stringify({ enabled: true, generation }));
+  const journalDir = botDirectory(dir, generation);
+  mkdirSync(journalDir, { recursive: true });
+  const journal = SessionManager.create(dir, journalDir);
+  journal.setSessionFile(path.join(journalDir, "conversation.jsonl"));
+  fixture.open.mockImplementation(() => ({
+    getBranch: journal.getBranch.bind(journal), buildSessionProjection: journal.buildSessionProjection.bind(journal),
+    appendContextEdit: journal.appendContextEdit.bind(journal),
+  }));
+  const notify = vi.fn();
+  const schedules = new ScheduledTasks({
+    file: path.join(dir, "schedule-fixture.sqlite"), workspace: () => ({ cwd: dir, directoryId: "fixture" }),
+    execute: (task, run) => runInChat(task, run), notify, changed: () => {},
+  });
+  const runInChat: RunScheduledChat = await startHost(undefined, schedules);
+  const inputs = new MintBotInputs(dir, generation);
+  let busyStarted!: () => void;
+  let releaseBusy!: () => void;
+  const entered = new Promise<void>(resolve => { busyStarted = resolve; });
+  const busyReply = new Promise<void>(resolve => { releaseBusy = resolve; });
+  const unchanged = "这次检查无更新，当前版本仍为 1.0。";
+  const updated = "你让我关注的发布有进展了，2.0 已发布。";
+  const scheduleInputs: string[] = [];
+  fixture.create.mockImplementation(async ({ customTools }: { customTools: ToolDefinition[] }) => {
+    const messages: unknown[] = [];
+    const assistant = (text: string) => {
+      const reply = fauxAssistantMessage(text);
+      messages.push(reply);
+      journal.appendMessage(reply);
+    };
+    return { session: { messages, sessionManager: journal,
+      async prompt(text: string) {
+        journal.appendMessage({ role: "user", content: text, timestamp: Date.now() });
+        if (text.includes("另一件事")) {
+          busyStarted();
+          await busyReply;
+          assistant("另一件事说完了。");
+        } else if (text.includes("上次检查")) {
+          const read = customTools.find(tool => tool.name === "read_scheduled_tasks")!;
+          const receipt = await read.execute("read-schedule", { id: schedules.list()[0].task.id }, undefined, undefined, {} as never);
+          expect(JSON.stringify(receipt.content)).toContain(unchanged);
+          assistant("上次没有发现新版本。");
+        } else {
+          const create = customTools.find(tool => tool.name === "create_scheduled_task")!;
+          await create.execute("schedule-create", {
+            title: "关注发布", instructions: "检查新版本是否发布，有进展时告诉我。", kind: "agent",
+            repeat: "daily", timeZone: "Asia/Shanghai", time: "09:00",
+          }, undefined, undefined, {} as never);
+          assistant("我会留意发布进展。");
+        }
+      },
+      async sendCustomMessage(message: { customType: string; content: string; display: boolean; details: object }, options: { triggerTurn?: boolean }) {
+        expect(options.triggerTurn).toBe(true);
+        expect(message.customType).toBe("mintbot-scheduled");
+        journal.appendCustomMessageEntry(message.customType, message.content, message.display, message.details);
+        scheduleInputs.push(message.content);
+        expect(customTools.find(tool => tool.name === "create_scheduled_task")).toBeUndefined();
+        if (scheduleInputs.length === 1) {
+          assistant(unchanged);
+        } else {
+          const important = customTools.find(tool => tool.name === "mark_important_update")!;
+          await important.execute("mark-important", {}, undefined, undefined, {} as never);
+          assistant(updated);
+        }
+      },
+    } };
+  });
+  try {
+    schedules.start();
+    const requestId = randomUUID();
+    await call("send", { text: "每天看看新版本发了没有，有变化告诉我。", requestId, boundary: { generation, sequence: 0 } });
+    await vi.waitFor(() => expect(inputs.pending()).toBe(false));
+    expect(schedules.list(), JSON.stringify(await call("view"))).toHaveLength(1);
+    const { task } = schedules.list()[0];
+    expect(task.sessionTarget).toEqual({ kind: "mintbot", generation, requestId });
+    schedules.runNow(task.id, task.revision);
+    await vi.waitFor(() => expect(schedules.list()[0].runs[0]).toMatchObject({ state: "completed", result: unchanged }));
+    expect(JSON.stringify(await call("view"))).not.toContain(unchanged);
+    await call("send", { text: "上次检查结果怎样？", boundary: { generation, sequence: 0 } });
+    await vi.waitFor(async () => expect(JSON.stringify(await call("view"))).toContain("上次没有发现新版本。"));
+
+    await call("send", { text: "先谈一下另一件事。", boundary: { generation, sequence: 0 } });
+    await entered;
+    schedules.runNow(task.id, task.revision);
+    schedules.runNow(task.id, task.revision);
+    expect(schedules.list()[0].runs.map(run => run.state)).toEqual(["queued", "completed"]);
+    expect(scheduleInputs).toHaveLength(1);
+    releaseBusy();
+    await vi.waitFor(() => expect(schedules.list()[0].runs[0]).toMatchObject({ state: "completed", result: updated }));
+    expect(scheduleInputs).toHaveLength(2);
+    expect(scheduleInputs[1]).toContain(unchanged);
+    const { messages } = await call("view") as { messages: { role: string; text: string }[] };
+    expect(messages.filter(message => message.text === updated)).toMatchObject([{ role: "assistant" }]);
+    expect(messages.map(message => message.text)).not.toContain(unchanged);
+    expect(notify).not.toHaveBeenCalled();
+  } finally {
+    releaseBusy();
+    await schedules.close();
+  }
 });
 
 it("binds a research worker's memory to the named project and retains that grant on continuation", async () => {

@@ -26,7 +26,7 @@ vi.mock("../pi-init", async original => ({ ...await original<object>(), getActiv
 vi.mock("../native-config", async original => ({ ...await original<object>(), getNativeConfig: vi.fn() }));
 vi.mock("../mcp-runtime", () => ({ createMcpSessionExtensions: async () => [], disposeMcpSession: async () => {} }));
 
-it("registers from a development turn and runs a separate Pi conversation on each due slot", async () => {
+it("restores the originating Pi conversation, then queues a single repeat behind a live user turn", async () => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), "em-schedule-desktop-"));
   const cwd = path.join(root, "project");
   const agentDir = path.join(root, "agent");
@@ -42,8 +42,10 @@ it("registers from a development turn and runs a separate Pi conversation on eac
   const store = new Store(root);
   store.saveSettings({ ...store.getSettings(), memory: { enabled: false, background: false } });
   store.saveProjects([{ id: "fixture-project", path: cwd, name: "夹具", createdAt: "2026-12-01", lastOpenedAt: "2026-12-01", status: "development", description: "" }]);
-  const service = desktopScheduledTasks(store, "https://example.invalid/");
+  const service = desktopScheduledTasks(store, "https://example.invalid/", (): AgentService => host);
   const host = new AgentService(store, service);
+  let releaseBusy!: () => void;
+  const userReply = new Promise<void>(resolve => { releaseBusy = resolve; });
   try {
     const runtime = await ModelRuntime.create({ modelsPath: null, authPath: path.join(root, "auth.json"), allowModelNetwork: false });
     const faux = fauxProvider({ provider: "schedule-fixture", models: [{ id: "fixture" }], tokensPerSecond: 0 });
@@ -58,19 +60,18 @@ it("registers from a development turn and runs a separate Pi conversation on eac
       context => {
         expect(getCurrentTools(context.messages).map(tool => tool.name)).toContain("create_scheduled_task");
         return fauxAssistantMessage(fauxToolCall("create_scheduled_task", {
-          kind: "agent", title: "检查发布", instructions: requirements, repeat: "daily", timeZone: "Asia/Shanghai", time: "09:00",
+          kind: "agent", title: "检查发布", instructions: requirements, repeat: "once", date: "2026-12-06", timeZone: "Asia/Shanghai", time: "09:00",
         }), { stopReason: "toolUse" });
       },
       context => {
         expect(JSON.stringify(context.messages)).toContain("fixture-project");
-        return fauxAssistantMessage("已安排每天九点检查。");
+        return fauxAssistantMessage("已安排九点检查。");
       },
       context => {
         const tools = getCurrentTools(context.messages).map(tool => tool.name);
-        expect(tools).toContain("mark_important_update");
-        expect(tools).not.toContain("create_scheduled_task");
+        expect(tools).toContain("create_scheduled_task");
         expect(JSON.stringify(context.messages)).toContain(requirements);
-        expect(JSON.stringify(context.messages)).not.toContain("已安排每天九点检查");
+        expect(JSON.stringify(context.messages)).toContain("已安排九点检查");
         return fauxAssistantMessage(fauxToolCall("read", { path: "release.txt" }), { stopReason: "toolUse" });
       },
       context => {
@@ -78,27 +79,45 @@ it("registers from a development turn and runs a separate Pi conversation on eac
         return fauxAssistantMessage(fauxToolCall("mark_important_update", {}), { stopReason: "toolUse" });
       },
       fauxAssistantMessage("已经核对发布文件。版本为 3.0.0。"),
+      async context => {
+        expect(JSON.stringify(context.messages)).toContain("先回答我的另一件事");
+        await userReply;
+        return fauxAssistantMessage("已正常回答另一件事。");
+      },
       context => {
         expect(JSON.stringify(context.messages)).toContain("版本为 3.0.0");
+        expect(JSON.stringify(context.messages)).toContain("已正常回答另一件事");
         return fauxAssistantMessage("版本仍为 3.0.0，本次无变化。");
       },
     ]);
     service.start();
-    const chat = await host.sendMessage(cwd, "请每天九点检查发布。", null, "standard", {} as never);
+    const chat = await host.sendMessage(cwd, "请九点在这条会话检查发布。", null, "standard", {} as never);
     await host.findActiveChat(chat.sessionId)?.promptDone;
     const plan = service.list()[0].task;
-    expect(plan).toMatchObject({ projectId: "fixture-project", nextAt: time, notification: "important" });
+    expect(plan).toMatchObject({ projectId: "fixture-project", nextAt: time, notification: "important", sessionTarget: { kind: "development", sessionId: chat.sessionId } });
+    await host.killChat(chat.chatId);
+    expect(host.findActiveChat(chat.sessionId)).toBeUndefined();
     expect(notice).not.toHaveBeenCalled();
     vi.setSystemTime(time);
     service.wake();
     await vi.waitFor(() => expect(service.list()[0].runs[0]).toMatchObject({ state: "completed", result: "已经核对发布文件。版本为 3.0.0。" }));
     expect(notice).toHaveBeenCalledExactlyOnceWith({ title: "检查发布", body: "已经核对发布文件。版本为 3.0.0。" });
-    vi.setSystemTime(time + 86_400_000);
-    service.wake();
+    expect(host.findActiveChat(chat.sessionId)?.sessionId).toBe(chat.sessionId);
+    const ended = service.list()[0].task;
+    expect(ended.state).toBe("ended");
+    await host.sendMessage(cwd, "先回答我的另一件事。", chat.sessionId, "standard", undefined);
+    service.runNow(ended.id, ended.revision);
+    service.runNow(ended.id, ended.revision);
+    expect(service.list()[0].runs.map(run => run.state)).toEqual(["queued", "completed"]);
+    releaseBusy();
     await vi.waitFor(() => expect(service.list()[0].runs[0]).toMatchObject({ state: "completed", result: "版本仍为 3.0.0，本次无变化。" }));
     expect(notice).toHaveBeenCalledTimes(1);
-    expect(fs.readdirSync(path.join(root, "scheduled-tasks", "sessions", plan.id)).filter(file => file.endsWith(".jsonl"))).toHaveLength(1);
+    const manager = host.findActiveChat(chat.sessionId)?.session?.sessionManager;
+    expect(manager?.getSessionId()).toBe(chat.sessionId);
+    expect(manager?.getBranch().filter(entry => entry.type === "custom_message" && (entry.details as { kind?: string } | undefined)?.kind === "scheduled")).toHaveLength(2);
+    expect(fs.existsSync(path.join(root, "scheduled-tasks", "sessions", plan.id))).toBe(false);
   } finally {
+    releaseBusy();
     await Promise.all([host.shutdown(), service.close()]);
     vi.useRealTimers();
     vi.unstubAllEnvs();

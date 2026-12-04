@@ -256,7 +256,7 @@ const READONLY_ALLOWED_TOOLS = new Set([
   // EasyMint 自身的纯查询工具；它们不启动进程、不写持久状态、不访问网络。
   "list_issues", "list_agents", "list_agent_templates", "read_agent_log", "ask_user",
   // 子 Agent 结构化返回工具；只在已存在的只读 worker 中出现。
-  "yield",
+  "yield", "mark_important_update",
 ]);
 
 /**

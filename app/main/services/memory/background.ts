@@ -51,12 +51,19 @@ const queuedRound = z.object({
   mintBotMemoryHash: z.string().length(64).optional(),
 });
 type QueuedRound = z.infer<typeof queuedRound>;
-function collectionTime(turn: QueuedRound) {
-  return Math.max(turn.queuedAt + COLLECTION_INTERVAL_MS, turn.retryAt ?? 0);
+function nextDevelopmentWindow(last?: number): number {
+  if (last === undefined) return 0;
+  const local = new Date(last);
+  return local.setHours(local.getHours() < 12 ? 12 : 24, 0, 0, 0);
+}
+
+function collectionTime(turn: QueuedRound, developmentAt: number) {
+  return Math.max(turn.queuedAt + COLLECTION_INTERVAL_MS, turn.retryAt ?? 0, turn.memoryScope === "bot" ? 0 : developmentAt);
 }
 const progressSchema = z.object({
   pending: z.array(queuedRound),
   cursors: z.record(z.string(), z.string()),
+  developmentBatchAt: z.number().finite().optional(),
 });
 
 interface CollectorOptions {
@@ -105,7 +112,7 @@ export class MemoryCollector {
     const state = this.state();
     if (state.cursors[pointer.sessionId] === round.entryId || state.pending.some(turn =>
       turn.sessionId === pointer.sessionId && turn.entryId === round.entryId)) return;
-    this.commit({
+    this.commit({ ...state,
       cursors: { ...state.cursors, [pointer.sessionId]: round.entryId },
       pending: [...state.pending, { ...pointer, projectPath, hash: round.hash, queuedAt: Date.now(),
         ...(mintBot
@@ -128,7 +135,9 @@ export class MemoryCollector {
   idle(): void {
     try {
       if (!this.available() || this.work || this.timer) return;
-      const earliest = this.state().pending.reduce((due, turn) => Math.min(due, collectionTime(turn)), Infinity);
+      const state = this.state();
+      const developmentAt = nextDevelopmentWindow(state.developmentBatchAt);
+      const earliest = state.pending.reduce((due, turn) => Math.min(due, collectionTime(turn, developmentAt)), Infinity);
       if (!Number.isFinite(earliest)) return;
       const due = Math.max(earliest, this.nextPumpAt);
       this.timer = setTimeout(() => {
@@ -215,12 +224,19 @@ export class MemoryCollector {
 
   private async collect(signal: AbortSignal, force: boolean): Promise<string | undefined> {
     let failure: string | undefined;
+    const developmentAt = nextDevelopmentWindow(this.state().developmentBatchAt);
+    let developmentStarted = false;
     for (let i = 0; i < MAX_BATCHES; i++) {
       this.checkActive(signal);
       const pending = this.state().pending;
       const now = Date.now();
-      const first = pending.find(turn => now >= (force ? turn.retryAt ?? 0 : collectionTime(turn)));
+      const first = pending.find(turn => now >= (force ? turn.retryAt ?? 0 : collectionTime(turn, developmentAt)));
       if (!first) return failure;
+      if (!force && !developmentStarted && first.memoryScope !== "bot") {
+        // The two local half-day windows survive a restart. A pass can process several sources.
+        this.commit({ ...this.state(), developmentBatchAt: now });
+        developmentStarted = true;
+      }
       const sameSource = (turn: QueuedRound) => turn.sessionId === first.sessionId && turn.projectId === first.projectId &&
         turn.memoryScope === first.memoryScope;
       const group = pending.filter(turn => sameSource(turn) && now >= (turn.retryAt ?? 0)).slice(0, MAX_ROUNDS);

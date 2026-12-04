@@ -12,14 +12,16 @@ import { permissionService } from "../permission/agent-permission-service";
 import { getActiveModel, getModelRuntime } from "../pi-init";
 import { supportedThinkingLevelsOfSpec } from "../pi-init-static";
 import { createPiSession, disposePiSession, resumePiSession } from "../pi-session";
-import { getDefineToolFn } from "../pi-sdk";
-import { bindProjectDirectory } from "../project-directory";
+import { bindProjectDirectory, sameProjectDirectory } from "../project-directory";
 import { revokeWindowsExecutionOwners } from "../sandbox/windows-execution-manager";
 import type { Store } from "../store";
 import { t } from "../ui-language";
-import { ScheduledTasks } from "./service";
+import type { AgentService } from "../agent-service";
+import { runScheduledDevelopment, scheduledInstruction, scheduledReply } from "./conversation";
+import { ScheduledTasks, type RunScheduledChat } from "./service";
+import { createImportantUpdateTool } from "./tool";
 
-export function desktopScheduledTasks(store: Store, rendererEntry: string): ScheduledTasks {
+export function desktopScheduledTasks(store: Store, rendererEntry: string, agents: () => AgentService, runMintBot?: RunScheduledChat): ScheduledTasks {
   const EM_HOME = emHome();
   const root = path.join(EM_HOME, "scheduled-tasks");
   const workspace = path.join(EM_HOME, "scheduled-workspace");
@@ -35,18 +37,31 @@ export function desktopScheduledTasks(store: Store, rendererEntry: string): Sche
     !window.isDestroyed() && !window.webContents.isDestroyed() && desktopPage(window.webContents.getURL()));
   const service = new ScheduledTasks({
     file: path.join(root, "schedules.sqlite"),
-    workspace(projectId) {
+    workspace(projectId, sessionTarget) {
       if (projectId) {
         const project = store.getProjects().find(item => item.id === projectId);
         if (!project) throw new Error("定时计划的项目已移除，请重新选择项目。");
-        return bindProjectDirectory(project.path);
+        const directory = bindProjectDirectory(project.path);
+        if (sessionTarget?.kind === "development" && !sameProjectDirectory(directory, bindProjectDirectory(sessionTarget.cwd))) {
+          throw new Error("定时计划的目标会话属于其他工作目录。");
+        }
+        return directory;
       }
+      if (sessionTarget?.kind === "development") return bindProjectDirectory(sessionTarget.cwd);
       mkdirSync(workspace, { recursive: true });
       const target = bindProjectDirectory(workspace);
       if (target.cwd !== path.join(realpathSync.native(EM_HOME), "scheduled-workspace")) throw new Error("定时工作区位置已变化。");
       return target;
     },
-    async execute(task, scheduledAt, target, signal, previousSession) {
+    async execute(task, run, target, previousSession) {
+      if (!task.newSession && task.sessionTarget?.kind === "development") {
+        return runScheduledDevelopment(agents(), task.sessionTarget, task, run, target);
+      }
+      if (!task.newSession && task.sessionTarget?.kind === "mintbot") {
+        if (!runMintBot) throw new Error("未接通 MiBo 的定时执行入口。");
+        return runMintBot(task, run);
+      }
+      const { signal } = run;
       const { cwd } = target();
       const runtime = await getModelRuntime(store);
       const model = task.model ? (await runtime.getAvailable(task.model.provider, { signal }))
@@ -63,21 +78,13 @@ export function desktopScheduledTasks(store: Store, rendererEntry: string): Sche
       const owner = `scheduled-${task.id}`;
       const authorize = permissionService.createCanUseTool(owner, cwd, undefined, mode);
       let important = false;
-      const define = await getDefineToolFn();
-      const classify = define({
-        name: "mark_important_update",
-        label: "标记重要更新",
-        description: "本次执行发现值得打扰用户的新变化、需要他处理的阻塞或关键结果时调用。只有上次已经报告的内容时直接给出结论。实际报告始终写在最终回复中。",
-        parameters: { type: "object", properties: {}, additionalProperties: false },
-        execute: async () => {
-          signal.throwIfAborted();
-          important = true;
-          return { content: [{ type: "text" as const, text: "已标记为重要更新。" }], details: undefined };
-        },
-      });
+      const classify = task.notification === "important" ? await createImportantUpdateTool(() => {
+        signal.throwIfAborted();
+        important = true;
+      }) : undefined;
       const extraTools = [
         ...(mode() === "readonly" ? [] : await createWebTools({ cancellableWeb: true })),
-        ...(task.notification === "important" ? [classify] : []),
+        ...(classify ? [classify] : []),
       ];
       target();
       const options = {
@@ -87,7 +94,7 @@ export function desktopScheduledTasks(store: Store, rendererEntry: string): Sche
         systemPrompt: "你在 EasyMint 的本机定时会话中执行用户登记的本次计划。按本次说明与工作区规则推进，核对结果并写明结论、证据及阻塞。旧会话供本次比较与参考，以最新说明为准。后台没有等待用户输入的界面，需要用户决定的事在报告中说明。",
         canUseTool: (async (name, input, options) => {
           target();
-          if (name === classify.name) return { behavior: "allow" };
+          if (name === classify?.name) return { behavior: "allow" };
           const decision = await authorize(name, input, options);
           target();
           if (decision.behavior === "allow" && decision.executionPolicy) {
@@ -107,15 +114,11 @@ export function desktopScheduledTasks(store: Store, rendererEntry: string): Sche
       try {
         target();
         const previous = session.sessionManager.getLeafId();
-        await session.prompt(`本次触发时间：${new Date(scheduledAt).toISOString()}（计划时区 ${task.schedule.timeZone}）\n\n${task.instructions}`);
+        run.started();
+        await session.prompt(scheduledInstruction(task, run.at));
         await backgroundShellRegistry.waitForSession(shellOwner);
         signal.throwIfAborted();
-        const last = session.sessionManager.getLeafId() !== previous ? session.messages.at(-1) : undefined;
-        if (last?.role !== "assistant" || !("stopReason" in last)) throw new Error("本次定时执行没有返回结论。");
-        if (last.stopReason !== "stop") throw new Error(maskSecrets(last.errorMessage || "本次定时执行未正常完成。"));
-        const text = maskSecrets(last.content.flatMap(block => block.type === "text" ? [block.text] : []).join("\n").trim());
-        if (!text) throw new Error("本次定时执行没有返回结论。");
-        return { text, important, sessionFile: session.sessionManager.getSessionFile() };
+        return { ...scheduledReply(session, previous), important, sessionFile: session.sessionManager.getSessionFile() };
       } catch (error) {
         signal.throwIfAborted();
         return { text: maskSecrets((error as Error).message), failed: true, sessionFile: session.sessionManager.getSessionFile() };
@@ -145,7 +148,7 @@ export function desktopScheduledTasks(store: Store, rendererEntry: string): Sche
   const change = z.discriminatedUnion("action", [
     z.object({ action: z.literal("create"), input: z.unknown() }).strict(),
     z.object({ action: z.literal("edit"), ...key, input: z.unknown() }).strict(),
-    z.object({ action: z.enum(["pause", "resume", "end"]), ...key }).strict(),
+    z.object({ action: z.enum(["pause", "resume", "end", "run"]), ...key }).strict(),
   ]);
   ipcMain.handle("schedule:list", event => { check(event); return service.list(); });
   ipcMain.handle("schedule:options", async (event): Promise<ScheduledTaskOptions> => {
@@ -165,6 +168,7 @@ export function desktopScheduledTasks(store: Store, rendererEntry: string): Sche
     const input = change.parse(raw);
     if (input.action === "create") return service.save(input.input);
     if (input.action === "edit") return service.save(input.input, input);
+    if (input.action === "run") return service.runNow(input.id, input.revision);
     return service.setState(input.id, input.revision, input.action);
   });
   return service;

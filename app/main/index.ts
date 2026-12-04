@@ -81,7 +81,7 @@ import { SessionCoordinator } from "./services/session-coordinator";
 import { RemoteCommandRouter } from "./services/remote-command-router";
 import { RemoteTerminalService } from "./services/remote-terminal-service";
 import { desktopScheduledTasks } from "./services/schedule/desktop";
-import type { ScheduledTasks } from "./services/schedule/service";
+import type { RunScheduledChat, ScheduledTasks } from "./services/schedule/service";
 import { mobileWebController, stopMobileWebService } from "./services/mobile-web-service";
 import { readPolicy, syncBridge } from "./services/bridge-channel";
 import { broadcast } from "./services/ipc-broadcast";
@@ -208,7 +208,8 @@ export async function createWindow(hash?: string, isMain = false): Promise<Brows
     const { initializePromptConfigurationForStartup } = require("./services/system-prompt-manager");
     const promptWarning = initializePromptConfigurationForStartup();
     if (promptWarning) console.warn("[prompts]", promptWarning);
-    const scheduledTasks = desktopScheduledTasks(store, rendererEntry);
+    const scheduledTasks = desktopScheduledTasks(store, rendererEntry, (): AgentService => agentService,
+      (task, run) => runMintBotSchedule(task, run));
     const agentService = new AgentService(store, scheduledTasks);
     const resumeMemory=()=>{void agentService.memory.resume().catch(error=>console.warn("[memory] 恢复后调度未完成：",(error as Error).message));};
     powerMonitor.on("resume",resumeMemory);
@@ -266,7 +267,8 @@ export async function createWindow(hash?: string, isMain = false): Promise<Brows
     registerVoiceInput(store, window.webContents.session, rendererEntry);
     registerWebAccessSettings(store, rendererEntry, () => agentService.scheduleWebToolRebuild());
     const mintBotUrl = rendererEntry + "#/mintbot";
-    registerMintBot(store, coordinator, projectService, agentService, mintBotUrl, path.join(__dirname, "..", "..", "preload", "dist", "preload.cjs"));
+    const runMintBotSchedule: RunScheduledChat = registerMintBot(store, coordinator, projectService, agentService, mintBotUrl,
+      path.join(__dirname, "..", "..", "preload", "dist", "preload.cjs"), undefined, scheduledTasks);
     // 手机浏览器访问：装配静态服务控制器并按磁盘开关启停（默认关闭）。
     // 放在 registerIpcHandlers 之后，确保 firewall-hint 等事件监听已就位再启动服务。
     mobileWebController.configure({

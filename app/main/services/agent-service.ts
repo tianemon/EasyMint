@@ -42,7 +42,9 @@ import {discoverSessions} from "./memory/tool-sessions";
 import { createOtherSessionsTool } from "./tools/other-sessions-tool";
 import { MemoryService, type MemorySessionContext } from "./memory/service";
 import type { ScheduledTasks } from "./schedule/service";
-import { createScheduleTool } from "./schedule/tool";
+import { createImportantUpdateTool, createScheduleTool } from "./schedule/tool";
+import { ConversationBusyError } from "./schedule/conversation";
+import { cancellable } from "./form-assist-service";
 import { estimateMemoryTokens } from "./memory/context";
 import { createEnvironmentTool } from "./tools/environment-tool";
 import { createDependencyTool } from "./tools/dependency-tool";
@@ -660,6 +662,7 @@ export async function createAskUserTool(sessionId: string): Promise<ToolDefiniti
 
 export class AgentService {
   readonly memory: MemoryService;
+  private scheduledUpdates = new Map<string, () => void>();
   constructor(private store: Store, private scheduledTasks?: ScheduledTasks) {
     this.memory = new MemoryService(store, {
       changed: settings => broadcast("memory:changed", { settings }),
@@ -844,7 +847,16 @@ export class AgentService {
         // 用户待办（todo_user）：输入卡片「待办」面板同源清单，worker 无 UI 不装
         const { createUserTodoTool } = await import("./tools/user-todo-tool");
         allTools.push(await createUserTodoTool(projectPath));
-        if (this.scheduledTasks) allTools.push(await createScheduleTool(this.scheduledTasks, () => this.chatAssetProject(projectPath)?.id));
+        if (this.scheduledTasks) {
+          allTools.push(await createScheduleTool(this.scheduledTasks, () => ({
+            kind: "development", sessionId: resolveParentSessionId(sessionId), cwd: projectPath,
+            projectId: this.chatAssetProject(projectPath)?.id,
+          })), await createImportantUpdateTool(() => {
+            const mark = this.scheduledUpdates.get(resolveParentSessionId(sessionId));
+            if (!mark) throw new Error("当前回合没有需要标记的定时任务。");
+            mark();
+          }));
+        }
       }
       // manage_skill 受开关控制（D8：AI 写入能力默认关闭，设置→插件→Skills 一键开启；
       // 活跃会话工具集固定于创建时——开关对新建/重启恢复的会话生效）
@@ -1982,7 +1994,9 @@ export class AgentService {
       if (active && (active.projectPath !== resolvedPath || (active.session && active.session.sessionId !== resumeSessionId))) {
         throw new Error("目标会话不属于本次项目。");
       }
-      if (this.startingSessions.has(resumeSessionId) || this.mutatingSessions.has(resumeSessionId)) {
+      if (active && this.closingChats.has(active.chatId)) throw new ConversationBusyError();
+      if (this.startingSessions.has(resumeSessionId)) throw new ConversationBusyError();
+      if (this.mutatingSessions.has(resumeSessionId)) {
         throw new Error("会话正在处理另一项操作，请稍后重试");
       }
       this.startingSessions.add(resumeSessionId);
@@ -2068,6 +2082,7 @@ export class AgentService {
           }
           this.assertAcceptingWork();
           validateBoundTarget?.();
+          if (attachTurn && this.closingChats.has(existing.chatId)) throw new ConversationBusyError();
           if (fixedModes?.includes(UI_DESIGN_MODE_ID) && normalizePermissionMode(readCache(resumeSessionId)?.permissionMode ?? permissionMode) !== "readonly") ensureDesignerTemplates(resolvedPath);
           handoff();
           this.launchPrompt(existing.session, resumeSessionId, existing.chatId, message, existing, images, systemPayload, attachTurn);
@@ -2407,6 +2422,33 @@ export class AgentService {
       compacting: chat?.session?.isCompacting === true,
       waiting: chat?.waitingForUser === true,
       pendingAsks: getPendingAskSnapshots(chat?.sessionId ?? sessionId),
+    };
+  }
+
+  async waitForConversationIdle(sessionId: string, signal: AbortSignal): Promise<void> {
+    while (true) {
+      signal.throwIfAborted();
+      const chat = this.findActiveChat(sessionId);
+      const closing = chat && this.closingChats.get(chat.chatId);
+      if (closing) {
+        await cancellable(closing, signal);
+        continue;
+      }
+      if (this.startingSessions.has(sessionId) && this.pendingSends.size) {
+        await cancellable(Promise.race(this.pendingSends.keys()), signal);
+        continue;
+      }
+      if (!this.getBusyState(sessionId).busy) return;
+      const completion = chat?.promptDone ?? chat?.session?.waitForIdle();
+      if (!completion) throw new Error("无法核对目标会话的当前回合。");
+      await cancellable(completion, signal);
+    }
+  }
+
+  trackScheduledUpdate(sessionId: string, mark: () => void): () => void {
+    this.scheduledUpdates.set(sessionId, mark);
+    return () => {
+      if (this.scheduledUpdates.get(sessionId) === mark) this.scheduledUpdates.delete(sessionId);
     };
   }
 

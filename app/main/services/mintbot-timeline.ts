@@ -11,7 +11,7 @@ import { getDefineToolFn, getSessionManagerClass } from "./pi-sdk";
 import {assistantStageText,messageText} from "./mintbot-tasks";
 import {sameDeliveredFile} from "./agent-materials";
 import {attachmentHistory,attachmentImages} from "./mintbot-attachments";
-import {eventOwner, mintBotReactionType, readMintBotReaction} from "./mintbot-event-journal";
+import {eventOwner, mintBotReactionType, mintBotScheduleEnd, mintBotScheduleStart, readMintBotReaction, scheduledOwner, scheduledPublications} from "./mintbot-event-journal";
 
 type FileRef = {owner:string; version:number};
 type Source = "input" | "pi" | "ack" | "delivery";
@@ -142,19 +142,28 @@ export class MintBotTimeline {
       return [];
     });
     const turns=this.inputs.historyTurns(markers);
+    const publishedSchedules = scheduledPublications(branch);
     const lines:Line[]=[],covered=new Map<string,FileRef[]>(),acks=new Set<string>();
     const images=new Map<string,ImageLocation>();
     const attachedFileNames=new Map<string,string[]>();
     const reactions=new Map<string,Reaction>();
     let inputId:string|undefined, replyTo:string|undefined, markedUser=false;
     let eventId: string | undefined;
+    let scheduledRun: string | undefined;
     for (const [position,entry] of branch.entries()) {
       eventId = eventOwner(entry, eventId);
+      scheduledRun = scheduledOwner(entry, scheduledRun);
+      if (entry.type === "custom" && entry.customType === mintBotScheduleStart && typeof entry.data === "string") {
+        inputId = replyTo = undefined;
+        markedUser = false;
+        continue;
+      }
       if (eventId) {
         // The ledger owns publication for this work turn, including an explicitly adopted verbatim result.
         inputId=replyTo=undefined; markedUser=false;
         continue;
       }
+      if (scheduledRun && (entry.type !== "message" || entry.id !== publishedSchedules.get(scheduledRun))) continue;
       if(entry.type==="custom"){
         if(entry.customType==="mintbot-input") {
           inputId=typeof entry.data==="string"?entry.data:undefined; markedUser=true;replyTo=undefined;
@@ -236,7 +245,7 @@ export class MintBotTimeline {
             }
             else if(m.role==="toolResult"){m.content=[];m.details=undefined;}
           } else if(e.type==="custom_message") {e.content="";if(e.customType!=="mintbot-ack")e.details=undefined;}
-          else if(e.type==="custom" && !["mintbot-input","mintbot-input-end","mintbot-file-refs","mintbot-event-start","mintbot-event-end",mintBotReactionType].includes(e.customType))e.data=undefined;
+          else if(e.type==="custom" && !["mintbot-input","mintbot-input-end","mintbot-file-refs","mintbot-event-start","mintbot-event-end",mintBotReactionType,mintBotScheduleStart,mintBotScheduleEnd].includes(e.customType))e.data=undefined;
           entries.push(e);
         } catch { /* an incomplete trailing append is invisible until the next revision */ }
       }

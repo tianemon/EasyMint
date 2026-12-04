@@ -10,6 +10,10 @@ export interface ScheduleTime {
 
 export interface ScheduleModel { provider: string; id: string }
 
+export type ScheduledSessionTarget =
+  | { kind: "development"; sessionId: string; projectId?: string; cwd: string }
+  | { kind: "mintbot"; generation: string; requestId: string };
+
 export interface ScheduledTaskInput {
   title: string;
   instructions: string;
@@ -24,6 +28,7 @@ export interface ScheduledTaskInput {
 
 export interface ScheduledTask extends ScheduledTaskInput {
   id: string;
+  sessionTarget?: ScheduledSessionTarget;
   revision: number;
   state: "active" | "paused" | "ended";
   nextAt: number | null;
@@ -32,7 +37,7 @@ export interface ScheduledTask extends ScheduledTaskInput {
 export interface ScheduledRun {
   id: string;
   scheduledAt: number;
-  state: "running" | "completed" | "failed" | "missed" | "interrupted";
+  state: "queued" | "running" | "completed" | "failed" | "missed" | "interrupted";
   result: string | null;
 }
 
@@ -45,7 +50,7 @@ export interface ScheduledTaskOptions {
 export type ScheduledTaskChange =
   | { action: "create"; input: ScheduledTaskInput }
   | { action: "edit"; id: string; revision: number; input: ScheduledTaskInput }
-  | { action: "pause" | "resume" | "end"; id: string; revision: number };
+  | { action: "pause" | "resume" | "end" | "run"; id: string; revision: number };
 
 export interface ScheduledTaskApi {
   list(): Promise<ScheduledTaskEntry[]>;
