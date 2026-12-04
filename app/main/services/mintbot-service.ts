@@ -583,7 +583,9 @@ function createBotRuntime(host:BotHost, store:Store, coordinator:SessionCoordina
       controller.abort();
       return;
     }
-    return ledger.withdrawUndelivered(task.runId);
+    if (ledger.withdrawUndelivered(task.runId)) return true;
+    if (task.state === "stopping" && controller?.signal.aborted) return;
+    throw new Error("当前没有可停止的执行或待撤回的回报。");
   }
 
   function reportRequirement(user: string): boolean | undefined {
@@ -1173,7 +1175,7 @@ function createBotRuntime(host:BotHost, store:Store, coordinator:SessionCoordina
     }).strict();
     customTools.push(defineTool({
       name: "update_task", label: "更新已登记任务",
-      description: "更新自己派出的任务，或用户已委托跟进的开发会话任务。note 补资料，scope 改范围，continue 继续工作。前三项用 text 交代新要求。pause 暂停任务的后续调度，resume 恢复调度，stop 停止对应执行，mute 暂缓通知，unmute 恢复通知。",
+      description: "更新自己派出的任务，或用户已委托跟进的开发会话任务。note 补资料，scope 改范围，continue 继续工作。前三项用 text 交代新要求。pause 暂停任务的后续调度，resume 恢复调度，stop 停止对应执行或撤回待发回报，mute 暂缓通知，unmute 恢复通知。",
       parameters: { type: "object", additionalProperties: false, properties: {
         taskId: { type: "string" }, action: { type: "string", enum: updateSchema.shape.action.options },
         text: { type: "string" }, materialRefs: materialRefsParameter,
@@ -1270,8 +1272,7 @@ function createBotRuntime(host:BotHost, store:Store, coordinator:SessionCoordina
         }
         await reconcile(task);
         signal.throwIfAborted();
-        currentTask(task.id, task);
-        const withdrawn = stopResearch(task);
+        const withdrawn = stopResearch(currentTask(task.id, task));
         return toolResult({ ...taskLabel(latest(task.id)!), deliveryWithdrawn: !!withdrawn });
       },
     }));

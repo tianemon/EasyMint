@@ -355,6 +355,19 @@ it("keeps late completions in their own revision and rejects a stale stop or rev
   ]));
 });
 
+it("reports that a published partial result has no execution left to stop", async () => {
+  const id = randomUUID();
+  const published = JSON.stringify([{
+    id, runId:id, revision:1, kind:"work", title:"盘点项目", instruction:"只读查看工作区",
+    state:"attention", intakeClosed:true, result:"已确认分支，工作区状态未知。",
+    error:"已取得部分结果，仍有要求缺少证据。",
+    deliveries:[{key:"terminal",kind:"incomplete",version:1,text:"已确认分支，工作区状态未知。",order:1,publishedAt:Date.now()}],
+  }]);
+  writeFileSync(taskFile(),published);
+  await expect(call("stop-task",{taskId:id,runId:id})).rejects.toThrow("当前没有可停止的执行或待撤回的回报");
+  expect(readFileSync(taskFile(),"utf8")).toBe(published);
+});
+
 it("honours a persisted stop after process exit and ignores inherited results without a new answer", async () => {
   const id = randomUUID();
   const child = randomUUID();
