@@ -256,11 +256,11 @@ Authentication depends on the provider:
 
 In **Settings → Models → Model capabilities → Web access** or during onboarding, save separate keys for Tavily, DeepSeek, Baidu Qianfan, and Doubao and choose one web search provider. Search settings are independent of your model, and the chat tool row shows the provider used. DeepSeek's standalone search and extraction APIs are billed separately and can use an existing official DeepSeek model key. [Create a Tavily key](https://app.tavily.com/home) · [DeepSeek API docs](https://api-docs.deepseek.com/guides/search/)
 
-Set page extraction independently to Tavily, DeepSeek, or Off. Upgrades retain the previous service selection. Development chats using Tavily may fetch a page directly from your computer if extraction fails. [Privacy notice](PRIVACY.md)
+Set page extraction independently to Tavily, DeepSeek, Doubao, or Off. Doubao extraction uses the pay-as-you-go search key saved above. Upgrades retain the previous service selection. Development chats using Tavily may fetch a page directly from your computer if extraction fails. [Doubao Fetch API](https://docs.volcengine.com/docs/networked-search/doubao-search-web-analysis-fetch?lang=en) · [Privacy notice](PRIVACY.md)
 
-Baidu Qianfan provides 1,500 free standard web searches per month, allocated daily. Doubao Custom and Global share 500 free monthly requests. Your provider account determines what happens when those allowances run out. EasyMint leaves the service enabled and does not estimate your remaining quota. [Baidu search allowance](https://cloud.baidu.com/doc/qianfan-api/s/Jmwbl4qxs) · [Doubao search allowance](https://docs.volcengine.com/docs/networked-search/networked-search?lang=zh) · [Tavily credits](https://docs.tavily.com/documentation/api-credits)
+Baidu Qianfan provides 1,500 free standard web searches per month, allocated daily. Doubao Custom, Global, and Fetch share 500 free monthly requests. Your provider account determines what happens when those allowances run out. EasyMint leaves the service enabled and does not estimate your remaining quota. [Baidu search allowance](https://cloud.baidu.com/doc/qianfan-api/s/Jmwbl4qxs) · [Doubao search allowance](https://docs.volcengine.com/docs/networked-search/networked-search?lang=zh) · [Doubao Fetch billing](https://docs.volcengine.com/docs/networked-search/web-parsing-product-billing?lang=en) · [Tavily credits](https://docs.tavily.com/documentation/api-credits)
 
-Clearing the selected service's key disables EasyMint's built-in search and extraction tools. Configured MCP tools or commands run by an agent can have their own networking permissions and capabilities.
+Clearing a service's key disables the built-in tools that use that key. Configured MCP tools or commands run by an agent can have their own networking permissions and capabilities.
 
 ## Vision
 

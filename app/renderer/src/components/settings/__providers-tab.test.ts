@@ -37,7 +37,7 @@ describe("联网设置和首次引导共用搜索与抓取配置", () => {
     const search = radios.filter(input => /name="[^"]*-search"/u.test(input));
     const fetch = radios.filter(input => /name="[^"]*-fetch"/u.test(input));
     expect(search.map(input => input.match(/value="([^"]+)"/u)?.[1])).toEqual(["deepseek", "tavily", "baidu", "doubao"]);
-    expect(fetch.map(input => input.match(/value="([^"]+)"/u)?.[1])).toEqual(["deepseek", "tavily", "off"]);
+    expect(fetch.map(input => input.match(/value="([^"]+)"/u)?.[1])).toEqual(["deepseek", "tavily", "doubao", "off"]);
     expect(search.filter(input => input.includes('checked=""'))).toHaveLength(1);
     expect(fetch.filter(input => input.includes('checked=""'))).toHaveLength(1);
     // 旧独立识图工具已移除，设置页不再提供失效的视觉 Key 字段。

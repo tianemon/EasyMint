@@ -255,11 +255,11 @@ EasyMint 与主流 AI 编程工具的 skill 生态互通，已有的技能资产
 
 在「设置 → 模型 → 模型能力增强 → 联网能力」或首次引导中，可以分别保存 Tavily、DeepSeek、百度千帆和火山豆包的 API Key，再选择一个网页搜索源。搜索配置独立于当前模型，聊天工具行会显示实际使用的搜索源。DeepSeek 可导入已有的官方模型 Key，按独立搜索与抓取接口计费。 [创建 Tavily Key](https://app.tavily.com/home) · [DeepSeek 接口文档](https://api-docs.deepseek.com/zh-cn/guides/search/)
 
-网页正文抓取可单独选 Tavily、DeepSeek 或关闭。首次升级时沿用旧版的服务选择。普通开发会话使用 Tavily 抓取失败时，可能从本机直接访问目标网址。 [隐私说明](PRIVACY.md)
+网页正文抓取可单独选 Tavily、DeepSeek、火山豆包或关闭。豆包抓取复用上方保存的豆包搜索按量后付费 Key。首次升级时沿用旧版的服务选择。普通开发会话使用 Tavily 抓取失败时，可能从本机直接访问目标网址。 [豆包抓取接口](https://docs.volcengine.com/docs/networked-search/doubao-search-web-analysis-fetch?lang=zh) · [隐私说明](PRIVACY.md)
 
-百度千帆标准网页搜索每月提供 1,500 次免费额度，按天发放。火山豆包 Custom 与 Global 共用每月 500 次免费额度。超额后的调用按厂商账号设置处理，EasyMint 不会因超额自动停用，也不估算实时余额。 [百度搜索额度](https://cloud.baidu.com/doc/qianfan-api/s/Jmwbl4qxs) · [火山豆包搜索额度](https://docs.volcengine.com/docs/networked-search/networked-search?lang=zh) · [Tavily 额度说明](https://docs.tavily.com/documentation/api-credits)
+百度千帆标准网页搜索每月提供 1,500 次免费额度，按天发放。火山豆包 Custom、Global 和 Fetch 共用每月 500 次免费额度。超额后的调用按厂商账号设置处理，EasyMint 不会因超额自动停用，也不估算实时余额。 [百度搜索额度](https://cloud.baidu.com/doc/qianfan-api/s/Jmwbl4qxs) · [火山豆包搜索额度](https://docs.volcengine.com/docs/networked-search/networked-search?lang=zh) · [豆包抓取计费](https://docs.volcengine.com/docs/networked-search/web-parsing-product-billing?lang=zh) · [Tavily 额度说明](https://docs.tavily.com/documentation/api-credits)
 
-清空当前服务的 Key 会停用 EasyMint 内置的搜索与抓取工具。已配置的 MCP 工具或 Agent 执行的命令可能具有各自的联网能力与权限要求。
+清空某个服务的 Key 会停用依赖该 Key 的内置联网工具。已配置的 MCP 工具或 Agent 执行的命令可能具有各自的联网能力与权限要求。
 
 ## 视觉识别
 

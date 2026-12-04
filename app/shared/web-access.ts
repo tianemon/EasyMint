@@ -1,7 +1,7 @@
 export const WEB_ACCESS_PROVIDERS = ["deepseek", "tavily", "baidu", "doubao"] as const;
 export type WebAccessProvider = typeof WEB_ACCESS_PROVIDERS[number];
 
-export const WEB_FETCH_PROVIDERS = ["deepseek", "tavily", "off"] as const;
+export const WEB_FETCH_PROVIDERS = ["deepseek", "tavily", "doubao", "off"] as const;
 export type WebFetchProvider = typeof WEB_FETCH_PROVIDERS[number];
 
 export const WEB_ACCESS_PROVIDER_NAMES: Record<WebAccessProvider, string> = {

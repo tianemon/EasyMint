@@ -32,6 +32,9 @@ it("routes the settings controls through IPC to one search tool and displays the
     if (endpoint === "https://qianfan.baidubce.com/v2/ai_search/web_search") return Response.json({ references: [] });
     if (endpoint === "https://open.feedcoopapi.com/search_api/web_search") return Response.json({ Result: { WebResults: [] } });
     if (endpoint === "https://api.tavily.com/extract") return Response.json({ results: [{ raw_content: "Tavily fixture page" }] });
+    if (endpoint === "https://open.feedcoopapi.com/search_api/fetch") return Response.json({
+      Result: { Data: { StatusCode: 200, Title: "Guide", ContentText: "Doubao fixture page" } },
+    });
     throw new Error("Unexpected fixture request");
   });
   vi.stubGlobal("fetch", request);
@@ -80,8 +83,24 @@ it("routes the settings controls through IPC to one search tool and displays the
     }
     const page = await fetchPage.execute("fixture-fetch", { url: "https://example.org" }, undefined, undefined, context);
     expect(page.content[0]).toMatchObject({ text: expect.stringContaining("Tavily fixture page") });
+
+    const doubaoFetch = host.querySelector<HTMLInputElement>('input[name$="-fetch"][value="doubao"]')!;
+    await act(async () => doubaoFetch.click());
+    expect(doubaoFetch.checked).toBe(true);
+    expect(host.textContent).toContain("抓取复用上方的豆包按量后付费 API Key。");
+    const baiduSearch = host.querySelector<HTMLInputElement>('input[name$="-search"][value="baidu"]')!;
+    await act(async () => baiduSearch.click());
+    expect(store.getWebAccessSettings()).toMatchObject({ provider: "baidu", fetchProvider: "doubao" });
+    const doubaoPage = await fetchPage.execute("fixture-doubao-fetch", { url: "https://example.org/guide" }, undefined, undefined, context);
+    expect(doubaoPage.content[0]).toMatchObject({ text: "[Web Fetch: https://example.org/guide]\nGuide\nDoubao fixture page" });
+    expect(request).toHaveBeenLastCalledWith("https://open.feedcoopapi.com/search_api/fetch", expect.objectContaining({
+      method: "POST", redirect: "error",
+      headers: { Authorization: "Bearer doubao-fixture", "Content-Type": "application/json" },
+      body: JSON.stringify({ Url: "https://example.org/guide" }),
+    }));
     expect(request.mock.calls.map(([endpoint]) => endpoint)).toEqual([
       "https://qianfan.baidubce.com/v2/ai_search/web_search", "https://open.feedcoopapi.com/search_api/web_search", "https://api.tavily.com/extract",
+      "https://open.feedcoopapi.com/search_api/fetch",
     ]);
   } finally {
     await act(async () => root.unmount());

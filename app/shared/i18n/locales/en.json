@@ -1366,6 +1366,7 @@
   "ui.WebCapabilityConfig.searchProvider": "Web search",
   "ui.WebCapabilityConfig.fetchProvider": "Page extraction",
   "ui.WebCapabilityConfig.fetchOff": "Off",
+  "ui.WebCapabilityConfig.doubaoFetchKeyHint": "Extraction uses the Doubao pay-as-you-go API key saved above.",
   "ui.WebCapabilityConfig.keyRequired": "No API key configured for {{provider}}.",
   "ui.WebCapabilityConfig.provider.tavily": "Tavily",
   "ui.WebCapabilityConfig.provider.deepseek": "DeepSeek",

@@ -1,7 +1,7 @@
 import { mkdtempSync, writeFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { isToolEnabled, webFetch, webSearch } from "./api-clients";
 import { Store } from "./store";
 vi.mock("electron",()=>({app:{isPackaged:false}}));
@@ -104,4 +104,71 @@ it("keeps DeepSeek failures on the selected service and blocks local sources for
     vi.unstubAllGlobals();
     rmSync(dir, { recursive: true, force: true });
   }
+});
+
+describe("Doubao page extraction", () => {
+  const url = "https://example.org/guide";
+  const key = "doubao-fixture";
+  let dir: string;
+
+  beforeEach(() => {
+    dir = mkdtempSync(path.join(tmpdir(), "em-doubao-fetch-"));
+    vi.stubEnv("EASYMINT_HOME", dir);
+    writeFileSync(path.join(dir, "em-settings.json"), JSON.stringify({
+      capabilities: { web: { provider: "tavily", fetchProvider: "doubao", apiKey: "tavily-fixture", doubaoApiKey: key } },
+    }));
+  });
+
+  afterEach(() => {
+    vi.unstubAllEnvs();
+    vi.unstubAllGlobals();
+    vi.restoreAllMocks();
+    rmSync(dir, { recursive: true, force: true });
+  });
+
+  it.each([
+    { body: { ResponseMetadata: { Error: { CodeN: 10409, Message: key } }, Result: null }, reason: /火山豆包.*按量后付费 API Key/u },
+    { body: { ResponseMetadata: { Error: { Code: "10406" } }, Result: null }, reason: /火山豆包.*额度已用尽/u },
+    { body: { Result: { Data: { StatusCode: 404, ContentText: "Not found" } } }, reason: /火山豆包访问目标网页失败.*HTTP 404/u },
+    { body: { Result: { Data: { StatusCode: 200, ContentText: null } } }, reason: /火山豆包.*未取得网页正文/u },
+  ])("reports the provider or target page failure without a second request ($reason)", async ({ body, reason }) => {
+    const request = vi.fn(async () => Response.json(body));
+    vi.stubGlobal("fetch", request);
+    const result = webFetch({ url });
+    await expect(result).rejects.toThrow(reason);
+    await expect(result).rejects.not.toThrow(key);
+    expect(request).toHaveBeenCalledExactlyOnceWith("https://open.feedcoopapi.com/search_api/fetch", expect.anything());
+  });
+
+  it("requires a Doubao key and preserves the public-source URL checks", async () => {
+    const request = vi.fn();
+    vi.stubGlobal("fetch", request);
+    await expect(webFetch({ url: "http://localhost/guide" }, undefined, true)).rejects.toThrow("仅抓取公开网页");
+    await expect(webFetch({ url: "file:///guide" })).rejects.toThrow("HTTP 或 HTTPS");
+    new Store(dir).updateWebAccessSettings({ action: "saveKey", provider: "doubao", key: "" });
+    expect(isToolEnabled("webSearch")).toBe(true);
+    expect(isToolEnabled("webFetch")).toBe(false);
+    await expect(webFetch({ url })).rejects.toThrow("火山豆包 网页抓取服务未配置");
+    expect(request).not.toHaveBeenCalled();
+  });
+
+  it.each(["caller", "deadline"] as const)("ends an in-flight request on %s cancellation", async origin => {
+    const caller = new AbortController();
+    const deadline = new AbortController();
+    vi.spyOn(AbortSignal, "timeout").mockReturnValue(deadline.signal);
+    const request = vi.fn<typeof fetch>((_, init) => new Promise<Response>((_, reject) => {
+      const signal = init?.signal;
+      signal?.addEventListener("abort", () => reject(signal.reason), { once: true });
+    }));
+    vi.stubGlobal("fetch", request);
+    const result = webFetch({ url }, caller.signal, true);
+    if (origin === "caller") {
+      caller.abort();
+      await expect(result).rejects.toHaveProperty("name", "AbortError");
+    } else {
+      deadline.abort();
+      await expect(result).rejects.toThrow("火山豆包网页抓取请求超时");
+    }
+    expect(request).toHaveBeenCalledTimes(1);
+  });
 });

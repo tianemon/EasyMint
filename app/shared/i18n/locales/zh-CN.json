@@ -1366,6 +1366,7 @@
   "ui.WebCapabilityConfig.searchProvider": "网页搜索",
   "ui.WebCapabilityConfig.fetchProvider": "网页正文抓取",
   "ui.WebCapabilityConfig.fetchOff": "关闭",
+  "ui.WebCapabilityConfig.doubaoFetchKeyHint": "抓取复用上方的豆包按量后付费 API Key。",
   "ui.WebCapabilityConfig.keyRequired": "尚未配置 {{provider}} 的 API Key。",
   "ui.WebCapabilityConfig.provider.tavily": "Tavily",
   "ui.WebCapabilityConfig.provider.deepseek": "DeepSeek",

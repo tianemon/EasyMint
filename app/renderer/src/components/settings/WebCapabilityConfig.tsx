@@ -210,6 +210,11 @@ export function WebCapabilityConfig({ showQuotaHints = false }: { showQuotaHints
             </label>
           ))}
         </div>
+        {settings?.fetchProvider === "doubao" && (
+          <p className="text-[length:var(--text-2xs)] text-text-muted">
+            {uiText("ui.WebCapabilityConfig.doubaoFetchKeyHint")}
+          </p>
+        )}
         {settings && settings.fetchProvider !== "off" && settings.fetchProvider !== selected && !settings.keys[settings.fetchProvider] && (
           <p role="status" className="text-[length:var(--text-2xs)] text-text-muted">
             {uiText("ui.WebCapabilityConfig.keyRequired", { provider: uiText(`ui.WebCapabilityConfig.provider.${settings.fetchProvider}`) })}

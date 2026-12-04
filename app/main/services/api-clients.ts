@@ -6,7 +6,7 @@ import { isLocalNetworkHost } from "./system-proxy";
  */
 
 import { existsSync, readFileSync } from "node:fs";
-import { hasWebFetchKey } from "../../shared/web-access";
+import { hasWebFetchKey, WEB_ACCESS_PROVIDER_NAMES } from "../../shared/web-access";
 import { emHome } from "../utils/paths";
 import { readWebAccessSettings } from "./em-settings-schema";
 import { searchProvider, type WebSearchOutcome } from "./web-search-providers";
@@ -46,6 +46,65 @@ async function fetchDeepSeekPage(key: string, url: string, signal?: AbortSignal)
   return await response.json() as { title?: string; content?: string };
 }
 
+interface DoubaoFetchResponse {
+  ResponseMetadata?: { Error?: { CodeN?: number; Code?: string } };
+  Result?: { Data?: { StatusCode: number; Title?: string | null; ContentText?: string | null } } | null;
+}
+
+const DOUBAO_FETCH_ERRORS: Partial<Record<number, string>> = {
+  10400: "请检查网页地址。",
+  10403: "请检查 API Key 和网页抓取的开通状态。",
+  10406: "免费额度已用尽，请检查网页抓取的按量后付费开通状态。",
+  10407: "当前没有可用的免费额度，请检查账号设置。",
+  10408: "网页抓取服务不可用，请检查开通状态。",
+  10409: "网页抓取需使用豆包搜索的按量后付费 API Key。",
+  10410: "网页抓取的付费服务不可用，请检查开通状态。",
+  10412: "调用额度不足，请检查账号状态。",
+  10413: "服务拒绝抓取该网页。",
+  700429: "请求过于频繁，请稍后重试。",
+  700901: "API Key 无效，请在联网能力设置中检查。",
+};
+
+async function fetchDoubaoPage(key: string, url: string, signal?: AbortSignal): Promise<{ title?: string; content?: string }> {
+  // https://docs.volcengine.com/docs/networked-search/doubao-search-web-analysis-fetch?lang=zh
+  const request = requestSignal(signal);
+  let response: Response;
+  let data: DoubaoFetchResponse | undefined;
+  try {
+    request.throwIfAborted();
+    response = await fetch("https://open.feedcoopapi.com/search_api/fetch", {
+      method: "POST",
+      redirect: "error",
+      headers: { Authorization: `Bearer ${key}`, "Content-Type": "application/json" },
+      body: JSON.stringify({ Url: url }),
+      signal: request,
+    });
+    data = await response.json().catch(() => undefined) as DoubaoFetchResponse | undefined;
+    request.throwIfAborted();
+  } catch {
+    signal?.throwIfAborted();
+    if (request.aborted) throw new Error("火山豆包网页抓取请求超时，请稍后重试。");
+    throw new Error("火山豆包网页抓取请求失败，请检查网络连接。");
+  }
+
+  const error = data?.ResponseMetadata?.Error;
+  const reason = DOUBAO_FETCH_ERRORS[Number(error?.CodeN ?? error?.Code)];
+  if (reason) throw new Error(`火山豆包：${reason}`);
+  if (response.status === 401 || response.status === 403) throw new Error("火山豆包：请检查 API Key 和网页抓取的开通状态。");
+  if (response.status === 429) throw new Error("火山豆包：请求过于频繁，请稍后重试。");
+  if (response.status === 408 || response.status === 504) throw new Error("火山豆包网页抓取请求超时，请稍后重试。");
+  if (!response.ok) throw new Error(`火山豆包网页抓取请求失败（HTTP ${response.status}）。`);
+  if (error) throw new Error("火山豆包网页抓取失败，请稍后重试。");
+
+  const page = data?.Result?.Data;
+  if (!page || !Number.isInteger(page.StatusCode)) throw new Error("火山豆包未返回有效的网页抓取结果。");
+  if (page.StatusCode < 200 || page.StatusCode >= 300) throw new Error(`火山豆包访问目标网页失败（HTTP ${page.StatusCode}）。`);
+  return {
+    title: typeof page.Title === "string" ? page.Title : undefined,
+    content: typeof page.ContentText === "string" ? page.ContentText : undefined,
+  };
+}
+
 // ── Web Fetch ───────────────────────────────────────
 
 export async function webFetch(args: { url: string; prompt?: string }, signal?: AbortSignal, publicSourcesOnly = false): Promise<string> {
@@ -58,15 +117,19 @@ export async function webFetch(args: { url: string; prompt?: string }, signal?: 
   const { fetchProvider, keys } = readWebAccessSettings(readEmSettings());
   if (fetchProvider === "off") throw new Error("网页抓取已关闭。");
   const key = keys[fetchProvider];
-  if (!key) throw new Error("网页抓取服务未配置。");
+  const providerName = WEB_ACCESS_PROVIDER_NAMES[fetchProvider];
+  if (!key) throw new Error(`${providerName} 网页抓取服务未配置。`);
 
-  if (fetchProvider === "deepseek") {
+  if (fetchProvider === "deepseek" || fetchProvider === "doubao") {
     const url = URL.parse(args.url);
-    if (!url?.hostname || !["http:", "https:"].includes(url.protocol) || url.username || url.password || args.url.length > 8192) {
-      throw new Error("请提供不含用户名或密码、长度不超过 8192 的 HTTP 或 HTTPS 地址。");
+    if (!url?.hostname || !["http:", "https:"].includes(url.protocol) || url.username || url.password) {
+      throw new Error("请提供不含用户名或密码的 HTTP 或 HTTPS 地址。");
     }
-    const page = await fetchDeepSeekPage(key, args.url, signal);
-    if (!page.content?.trim()) throw new Error("DeepSeek 未取得网页正文。");
+    if (fetchProvider === "deepseek" && args.url.length > 8192) throw new Error("DeepSeek 网页地址不能超过 8192 个字符。");
+    const page = fetchProvider === "doubao"
+      ? await fetchDoubaoPage(key, args.url, signal)
+      : await fetchDeepSeekPage(key, args.url, signal);
+    if (!page.content?.trim()) throw new Error(`${providerName} 未取得网页正文。`);
     return `[Web Fetch: ${args.url}]\n${page.title ? page.title + "\n" : ""}${page.content.slice(0, 50000)}`;
   }
 
