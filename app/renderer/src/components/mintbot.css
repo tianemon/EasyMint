@@ -98,12 +98,17 @@ html:is([data-platform="win32"], [data-platform="linux"]) .mintbot-header { padd
 }
 .mintbot-quoted { display:flex; align-items:center; gap:var(--s2); color:var(--color-text-secondary); font-size:var(--text-sm); }
 .mintbot-quoted span { overflow:hidden; white-space:nowrap; text-overflow:ellipsis; }
-.mintbot-reply-actions { display:flex; align-items:center; gap:var(--s1); flex: none; }
+.mintbot-reply-actions { display:flex; align-items:center; gap:var(--s1); flex: none; opacity: 0; visibility: hidden; transition: opacity 120ms ease; }
+.mintbot-reply-actions[data-visible="true"],
+.mintbot-reply-row:has(:focus-visible) .mintbot-reply-actions {
+  opacity: 1;
+  visibility: visible;
+}
 .mintbot-reply-body[data-copying] :is(button, [data-copy-control]) { display: none !important; }
 .mintbot-thread pre { overflow-x: auto; }
 .mintbot-compose { flex: none; padding-bottom: clamp(12px, 3vh, 26px); }
 .mintbot-card.input-card { display: flex; align-items: center; gap: var(--s2); margin: 0; padding: 6px var(--s2); border-radius: 22px; }
-.mintbot-card .send-btn { align-self: flex-end; }
+.mintbot-card .send-btn { align-self: flex-end; border-radius: 50%; }
 .mintbot-card .chat-input { field-sizing: content; min-height: 1lh; max-height: 5lh; overflow-y: auto; overscroll-behavior: contain; }
 .mintbot-compose p[role="alert"] { color: var(--color-danger); font-size: var(--text-sm); overflow-wrap: anywhere; }
 .mintbot-settings {

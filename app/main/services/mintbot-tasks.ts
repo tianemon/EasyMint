@@ -49,10 +49,6 @@ function directQuoteOffsets(user: string, quote: string, direct: string) {
   return offsets;
 }
 
-export function isDirectTaskQuote(user: string, quote: string) {
-  return directQuoteOffsets(user, quote, directTaskText(user)).length > 0;
-}
-
 const taskNote = /补充|补(?:一下|份|个)?资料|追加|加上|加(?:个|一个)(?:条件|要求|约束)|另(?:外)?(?:还有|补充)|还有(?:一个|一条|一点|个|条|点)|another condition|one more|also add|additional requirement/iu;
 const taskScope = /改(?:查|看|测|为|成|用|口|范围)|换(?:成|查|看)|更改|调整范围|缩小范围|扩大范围|变更范围|(?:只|仅)(?:看|查|检查|核对|测|验证|用|保留|处理|对比|分析|关注|跑|做)|instead|change.{0,12}(?:scope|to)|only (?:check|read|test|use|review)/iu;
 const noWeb = /(?:不要|禁止|不能|不允许|不用|无需|别|不)(?:再)?(?:联网|上网|用网|用网页)|(?:只|仅)(?:用|使用)(?:已有|给定|交接|本地|本机)(?:材料|资料|文件)|(?:改成|改为|请|只|仅)\s*离线|\b(?:run offline|go offline|do not use the web|do not go online)\b/iu;
@@ -81,28 +77,6 @@ export function authorizesTaskAmendment(user: string, amendment: string, kind: "
     const previous = clauses[index - 1];
     return kind === "note" && !!previous && noteIntroduction.test(previous[0]) &&
       /^[，,\s]*$/u.test(direct.slice(previous.index + previous[0].length,clause.index));
-  });
-}
-
-/** Only direct instructions in this input can expand a lookup into mutating project work. */
-export function permitsProjectExecution(text:string) {
-  const direct = directTaskText(text);
-  if (/仅供参考|仅作参考|仅讨论|先讨论|只讨论|不要执行|不要动手|do not execute|for reference only/iu.test(direct))return false;
-  const action=/实现|修复|修改|改成|改为|改一下|新增|添加|创建|新建|优化|部署|提交|发布|删除|写入|保存|追加|写.{0,6}(?:文件|脚本|代码)|运行|重跑|跑.{0,5}(?:验证|测试|构建)|构建|编译|安装|执行|实施|落地|照做|动手|开发|做完|处理|验证|测试|调试|implement|fix|change|add|create|write|deploy|commit|delete|run|build|install|test|verify/iu;
-  return direct.split(/[，,。；;！？!?\n]/u).some(clause=>{
-    if (/(?:过|了|成功|通过|完成|失败)(?:了)?(?:吗|么)|进度|做到哪|什么结果|什么意思|what (?:was|is) the result|did .+ (?:pass|succeed|fail)/iu.test(clause))return false;
-    const match=action.exec(clause);
-    return !!match && !/(?:怎么|如何|为什么|能否考虑|是否需要|要不要|不要|不用|无需|别|没有让你|how to|why|don.t|do not)/iu.test(clause.slice(0,match.index));
-  });
-}
-
-export function requestsContinuation(text:string) {
-  const direct=directTaskText(text);
-  if (/仅供参考|举例|先讨论|是否|要不要|继续了吗|继续了[吗么]|吗[？?]?\s*$|[？?]\s*$/iu.test(direct))return false;
-  return direct.split(/[，,；;。!?！？\n]/u).some(clause=>{
-    if (/(?:接着|继续)(?:给我|跟我|再)?(?:说|讲|聊|解释|回答|展开)/u.test(clause)) return false;
-    const move=/(?:继续|接着|再(?:做|查|跑|核对|验证)|续做|重跑|rerun|continue|retry)/iu.exec(clause);
-    return !!move && !/(?:不|别|停|无需|不用|勿|don.t|do not)/iu.test(clause.slice(0,move.index));
   });
 }
 
