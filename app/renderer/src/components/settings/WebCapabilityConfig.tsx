@@ -12,6 +12,10 @@ const KEY_PLACEHOLDERS: Record<WebAccessProvider, string> = {
   deepseek: "sk-...", tavily: "tvly-...", baidu: "API Key", doubao: "API Key",
 };
 const TAVILY_KEY_URL = "https://app.tavily.com/home";
+const KEY_CONSOLE_URLS: Partial<Record<WebAccessProvider, string>> = {
+  baidu: "https://console.bce.baidu.com/qianfan/ais/console/apiKey",
+  doubao: "https://console.volcengine.com/search-infinity/api-key",
+};
 
 // Pricing follows https://docs.tavily.com/documentation/api-credits and the basic endpoints in api-clients.ts.
 const tavilyQuota = [
@@ -158,6 +162,7 @@ export function WebCapabilityConfig({ showQuotaHints = false }: { showQuotaHints
         <legend className="pb-2 text-xs font-medium text-text-secondary">{uiText("ui.WebCapabilityConfig.searchProvider")}</legend>
         {WEB_ACCESS_PROVIDERS.map(provider => {
           const label = uiText(`ui.WebCapabilityConfig.provider.${provider}`);
+          const keyConsoleUrl = KEY_CONSOLE_URLS[provider];
           const show = visibleKey === provider;
           const keyDisabled = !settings || (provider === "deepseek" && importingKey);
           const edited = shouldPersistWebKey(drafts[provider], Boolean(settings), settings?.keys[provider] ?? "");
@@ -222,6 +227,13 @@ export function WebCapabilityConfig({ showQuotaHints = false }: { showQuotaHints
                 )}
               </div>
               {needsKey && <p role="status" className="text-[length:var(--text-2xs)] text-text-muted">{uiText("ui.WebCapabilityConfig.keyRequired", { provider: label })}</p>}
+              {keyConsoleUrl && (
+                <p className="text-[length:var(--text-2xs)]">
+                  <a href={keyConsoleUrl} target="_blank" rel="noreferrer" className="text-accent hover:underline">
+                    {uiText("ui.WebCapabilityConfig.manageProviderKey", { provider: label })}
+                  </a>
+                </p>
+              )}
               {provider === "deepseek" ? (
                 reuseAvailable && !deepSeekKey
                   ? <DeepSeekKeyReusePrompt disabled={importingKey} onConfirm={importDeepSeekKey} />

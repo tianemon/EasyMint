@@ -128,6 +128,16 @@ it("routes the settings controls through IPC to one search tool and displays the
       "https://qianfan.baidubce.com/v2/ai_search/web_search", "https://open.feedcoopapi.com/search_api/web_search", "https://api.tavily.com/extract",
       "https://open.feedcoopapi.com/search_api/fetch",
     ]);
+    request.mockResolvedValueOnce(Response.json({ code: "QUOTA_USER_DAILY_FREE" }, { status: 429 }));
+    const exhausted = await search.execute("fixture-quota", { query: "杭州西湖开放时间" }, undefined, undefined, context);
+    expect(exhausted).toMatchObject({
+      isError: true,
+      details: { presentation: { kind: "web_search", provider: "baidu" } },
+      content: [{ type: "text", text: expect.stringMatching(/百度千帆.*今日免费搜索额度已用尽.*切换搜索服务/u) }],
+    });
+    expect(request).toHaveBeenCalledTimes(5);
+    expect(request).toHaveBeenLastCalledWith("https://qianfan.baidubce.com/v2/ai_search/web_search", expect.anything());
+    expect(store.getWebAccessSettings().provider).toBe("baidu");
   } finally {
     await act(async () => root.unmount());
     ipcHandlers.clear();

@@ -188,6 +188,7 @@ export async function createWebTools(options?: { cancellableWeb?: boolean; publi
       name: "web_search", label: "联网搜索",
       description: "联网搜索并返回结果摘要（标题 + URL + 摘要片段）。适用：需要查实时/最新/在线信息、查某个话题有哪些来源时调用。"
         + "需要全文且当前有 web_fetch 时，可以用命中的 URL 抓取。没有匹配时返回空列表。"
+        + "搜索失败时，向用户说明工具返回的服务、原因及可采取的操作。"
         + "同一个问题只用一个搜索工具，避免重复请求。"
         + `\n${INTENT_REQUIREMENT}`,
       promptSnippet: "联网搜索并返回结果摘要",

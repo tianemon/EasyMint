@@ -94,14 +94,19 @@ it("reports a missing key without a request", async () => {
 });
 
 it.each([
-  { provider: "baidu", status: 429, body: { code: "QUOTA_USER_DAILY_FREE" }, reason: /百度千帆.*额度/u },
+  { provider: "baidu", status: 429, body: { code: "QUOTA_USER_DAILY_FREE" }, reason: /百度千帆.*今日免费搜索额度已用尽.*切换搜索服务/u },
   { provider: "baidu", status: 429, body: { code: "BILLING_INSUFFICIENT_BALANCE" }, reason: /百度千帆.*余额/u },
   { provider: "baidu", status: 200, body: { code: "InvalidArgument" }, reason: /百度千帆.*参数/u },
-  { provider: "doubao", status: 200, body: { ResponseMetadata: { Error: { Code: "10406" } } }, reason: /火山豆包.*额度/u },
+  { provider: "doubao", status: 200, body: { ResponseMetadata: { Error: { Code: "10406" } } }, reason: /火山豆包.*免费搜索额度已用尽.*切换搜索服务/u },
+  { provider: "doubao", status: 200, body: { ResponseMetadata: { Error: { CodeN: 10412 } } }, reason: /火山豆包.*搜索套餐额度不足.*切换搜索服务/u },
   { provider: "doubao", status: 429, body: { ResponseMetadata: { Error: { Code: "rate_limit_exceeded" } } }, reason: /火山豆包.*频繁/u },
   { provider: "deepseek", status: 401, body: {}, reason: /DeepSeek.*API Key 无效/u },
   { provider: "tavily", status: 432, body: {}, reason: /Tavily.*额度/u },
   { provider: "tavily", status: 504, body: {}, reason: /Tavily.*超时/u },
+  { provider: "baidu", status: 200, body: { code: "UnexpectedCode" }, reason: /百度千帆.*检查 API Key，或切换搜索服务/u },
+  { provider: "doubao", status: 429, body: { ResponseMetadata: { Error: { CodeN: 99999 } } }, reason: /火山豆包.*检查 API Key，或切换搜索服务/u },
+  { provider: "doubao", status: 200, body: { Result: null }, reason: /火山豆包.*检查 API Key，或切换搜索服务/u },
+  { provider: "tavily", status: 502, body: {}, reason: /Tavily.*HTTP 502.*检查 API Key，或切换搜索服务/u },
 ] satisfies { provider: WebAccessProvider; status: number; body: object; reason: RegExp }[])(
   "reports $provider HTTP $status without forwarding raw errors or retrying",
   async ({ provider, status, body, reason }) => {
@@ -114,11 +119,11 @@ it.each([
   },
 );
 
-it("redacts transport failures", async () => {
+it("returns configuration and switch guidance for transport failures without exposing credentials", async () => {
   const request = vi.fn(async () => { throw new Error(`Transport failure: ${fixtureKey}`); });
   vi.stubGlobal("fetch", request);
   const result = await searchProvider("doubao", fixtureKey, query, 3);
-  expect(result).toMatchObject({ provider: "doubao", error: expect.stringContaining("火山豆包") });
+  expect(result).toMatchObject({ provider: "doubao", error: expect.stringMatching(/火山豆包.*检查 API Key，或切换搜索服务/u) });
   expect(JSON.stringify(result)).not.toContain(fixtureKey);
   expect(request).toHaveBeenCalledOnce();
 });

@@ -1369,6 +1369,7 @@
   "ui.WebCapabilityConfig.doubaoFetchKeyHint": "Extraction uses the Doubao pay-as-you-go API key saved above.",
   "ui.WebCapabilityConfig.keyRequired": "Add a {{provider}} API key to use this service.",
   "ui.WebCapabilityConfig.saveKeyLabel": "Save {{provider}} API key",
+  "ui.WebCapabilityConfig.manageProviderKey": "Manage {{provider}} API keys",
   "ui.WebCapabilityConfig.provider.tavily": "Tavily",
   "ui.WebCapabilityConfig.provider.deepseek": "DeepSeek",
   "ui.WebCapabilityConfig.provider.baidu": "Baidu Qianfan",

@@ -32,6 +32,8 @@ describe("联网设置和首次引导共用搜索与抓取配置", () => {
     expect(countOf(html, 'aria-label="Tavily API Key"')).toBe(1);
     expect(countOf(html, `aria-label="${uiText("ui.WebCapabilityConfig.provider.baidu")} API Key"`)).toBe(1);
     expect(countOf(html, `aria-label="${uiText("ui.WebCapabilityConfig.provider.doubao")} API Key"`)).toBe(1);
+    expect(countOf(html, 'href="https://console.bce.baidu.com/qianfan/ais/console/apiKey"')).toBe(1);
+    expect(countOf(html, 'href="https://console.volcengine.com/search-infinity/api-key"')).toBe(1);
     expect(html).toContain(uiText("ui.WebCapabilityConfig.deepseekKeyHint"));
     const radios = html.match(/<input\b[^>]*type="radio"[^>]*>/gu) ?? [];
     const search = radios.filter(input => /name="[^"]*-search"/u.test(input));
