@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { EventEmitter } from "node:events";
-import { existsSync, mkdirSync, mkdtempSync, renameSync, rmSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { expect, it, vi } from "vitest";
@@ -13,7 +13,8 @@ import { MintBotHandoff } from "./mintbot-handoff";
 import { MintBotInputs } from "./mintbot-inputs";
 import { MintBotTimeline } from "./mintbot-timeline";
 import { beginMintBotEvent, mintBotReactionType, mintBotTaskEventMessage, readMintBotReaction, recordMintBotEventDisposition } from "./mintbot-event-journal";
-import type { MintBotRoleSnapshot, MintBotView } from "../../shared/mintbot";
+import type { MintBotRoleSnapshot, MintBotTopicSummary, MintBotTopicView, MintBotView } from "../../shared/mintbot";
+import { MintBotTopics } from "./mintbot-topics";
 import { MemoryService } from "./memory/service";
 
 const fixture = vi.hoisted(() => ({
@@ -64,6 +65,152 @@ function gate() {
   const ready = new Promise<void>(resolve => { release = resolve; });
   return { ready, release };
 }
+
+async function openTopicFixture(home:string) {
+  vi.stubEnv("EASYMINT_HOME",home);
+  vi.stubEnv("PI_CODING_AGENT_DIR",path.join(home,"agent"));
+  const runtime=await ModelRuntime.create({modelsPath:null,authPath:path.join(home,"auth.json"),allowModelNetwork:false});
+  const faux=fauxProvider({provider:"mibo-topic-fixture",models:[{id:"local",contextWindow:64000,maxTokens:800}],tokensPerSecond:0});
+  runtime.registerNativeProvider(faux.provider);await runtime.refresh({allowNetwork:false});
+  fixture.models=runtime;fixture.model=faux.getModel();
+  const {registerMintBot}=await import("./mintbot-service");
+  registerMintBot({getSettings:()=>({}),getDataDir:()=>home} as unknown as Parameters<typeof registerMintBot>[0],
+    {} as Parameters<typeof registerMintBot>[1],{list:()=>[],get:()=>undefined} as unknown as Parameters<typeof registerMintBot>[2],
+    {} as Parameters<typeof registerMintBot>[3],"http://localhost:5173","/preload");
+  const owner=Object.assign(new EventEmitter(),{id:1,webContents:Object.assign(new EventEmitter(),{isDestroyed:()=>false})});
+  const frame={};
+  const ipc=(name:string,...args:unknown[])=>fixture.handlers.get("mintbot:"+name)!({sender:{id:2,owner,mainFrame:frame},senderFrame:frame},...args);
+  await ipc("open",undefined);
+  const base=path.join(home,"mintbot");
+  return {ipc,faux,base,inputs:new MintBotInputs(base),ledger:new MintBotHandoff(path.join(base,"tasks.json"),()=>{})};
+}
+
+const topicCall = (id:string,args:Parameters<typeof fauxToolCall>[1]) =>
+  fauxAssistantMessage(fauxToolCall("mintbot_topic",args,{id}),{stopReason:"toolUse"});
+
+it("links topic replies to the real main chat, deduplicates retries and recovers a read after compaction", async () => {
+  const home=mkdtempSync(path.join(os.tmpdir(),"mibo-topic-roundtrip-"));
+  try {
+    const {ipc,faux,base,inputs}=await openTopicFixture(home);
+    const waitForReply=(text:string)=>vi.waitFor(async()=>{
+      const view=await ipc("view") as MintBotView;
+      expect(view.busy).toBe(false);
+      expect(view.messages.at(-1)?.text).toBe(text);
+    });
+    const oldAnswer="我们采用蓝杉协议，因为离线设备只接受 8197 端口。";
+    const first="我查到了原决定，离线设备只接受 8197 端口。";
+    faux.setResponses([topicCall("new",{action:"record",title:"接口选型",state:"completed",summary:"已确定接口方案"}),fauxAssistantMessage(oldAnswer)]);
+    await ipc("send",{text:"把接口选型这件事整理一下。"});
+    await waitForReply(oldAnswer);
+    const [topic]=await ipc("topics") as MintBotTopicSummary[];
+    expect(topic).toMatchObject({title:"接口选型",state:"completed"});
+    const another=randomUUID();
+    inputs.topics.record(another,{id:"fixture",title:"另一件事"},[]);
+    faux.setResponses([fauxAssistantMessage("这只是无关聊天。")]);
+    await ipc("send",{text:"中午好。"});
+    await waitForReply("这只是无关聊天。");
+    const file=path.join(base,"conversation.jsonl");
+    const old=SessionManager.open(file,base);
+    old.appendCompaction("选型工作已经记录。",old.getBranch().at(-1)!.id,1200);
+    const priorView=await ipc("topic",{topicId:topic.id,historyLimit:80}) as MintBotTopicView;
+    expect(priorView.messages.map(row=>row.text)).toEqual(["把接口选型这件事整理一下。",oldAnswer]);
+
+    faux.setResponses([
+      context=>{
+        const system=getCurrentSystemMessage(context.messages);
+        expect(system && getSystemMessageText(system)).toContain(topic.id);
+        expect(JSON.stringify(context.messages)).not.toContain("8197");
+        return topicCall("lookup",{action:"read",query:"端口"});
+      },
+      context=>{
+        expect(JSON.stringify(context.messages.at(-1)?.content)).toContain("8197");
+        return fauxAssistantMessage(first);
+      },
+    ]);
+    const requestId=randomUUID();
+    const send=(id:string,topicId:string)=>ipc("send",{requestId:id,text:"继续",boundary:{generation:"initial",sequence:0,topicId}});
+    await expect(send(requestId,topic.id)).resolves.toBe("accepted");
+    await expect(send(requestId,topic.id)).resolves.toBe("accepted");
+    await expect(send(requestId,another)).rejects.toThrow("绑定另一个回复入口");
+    await waitForReply(first);
+
+    const writeFailure=vi.spyOn(MintBotTopics.prototype,"record").mockImplementationOnce(()=>{throw new Error("主题记录暂时写失败");});
+    try {
+      faux.setResponses([
+        topicCall("record-again",{action:"record",topicId:topic.id}),
+        context=>{
+          expect(context.messages.at(-1)).toMatchObject({role:"toolResult",isError:true});
+          return fauxAssistantMessage("这是你再问一次的回复。");
+        },
+      ]);
+      await send(randomUUID(),topic.id);
+      await waitForReply("这是你再问一次的回复。");
+    } finally { writeFailure.mockRestore(); }
+    faux.setResponses([fauxAssistantMessage("这是另一个主题的回复。")]);
+    await send(randomUUID(),another);
+    await waitForReply("这是另一个主题的回复。");
+
+    const before=readFileSync(file,"utf8");
+    const failure=vi.spyOn(MintBotTopics.prototype,"references").mockImplementationOnce(()=>{throw new Error("主题视图暂时读失败");});
+    try { await expect(ipc("topic",{topicId:topic.id,historyLimit:80})).rejects.toThrow("主题视图暂时读失败"); }
+    finally { failure.mockRestore(); }
+    const main=await ipc("view") as MintBotView;
+    expect(main.messages.filter(row=>row.text==="继续").map(row=>row.replyTopic?.id)).toEqual([topic.id,topic.id,another]);
+    const result=await ipc("topic",{topicId:topic.id,historyLimit:80}) as MintBotTopicView;
+    expect(result.topic).toMatchObject({state:"completed",updatedAt:topic.updatedAt});
+    expect(result.messages.map(row=>row.text)).toEqual(["把接口选型这件事整理一下。",oldAnswer,"继续",first,"继续","这是你再问一次的回复。"]);
+    expect((await ipc("topic",{topicId:another,historyLimit:80}) as MintBotTopicView).messages.map(row=>row.text))
+      .toEqual(["继续","这是另一个主题的回复。"]);
+    expect(readFileSync(file,"utf8")).toBe(before);
+  } finally {
+    await fixture.pause?.(true);fixture.pause=undefined;fixture.handlers.clear();vi.unstubAllEnvs();rmSync(home,{recursive:true,force:true});
+  }
+});
+
+it("keeps obsolete report updates out of a topic after the requirement changes", async () => {
+  const home=mkdtempSync(path.join(os.tmpdir(),"mibo-topic-report-version-"));
+  const release=gate();
+  let claimed=false;
+  try {
+    const {ipc,faux,inputs,ledger}=await openTopicFixture(home);
+    const topicId=randomUUID(), requestId=randomUUID(), taskId=randomUUID();
+    inputs.topics.record(topicId,{id:"initial",title:"核对导出格式",summary:"等待核对"},[{kind:"request",ref:requestId}]);
+    inputs.accept({id:requestId,text:"帮我核对导出格式。",topicId,files:[]});
+    inputs.claimNext();inputs.finish(requestId,"done");
+    // Resolve the topic from the original request even without a separate task link.
+    const run={id:taskId,runId:taskId,revision:1,kind:"research" as const,title:"导出格式",instruction:"核对两种格式",requestId,state:"running" as const};
+    ledger.record(run);
+    faux.setResponses([
+      topicCall("old-progress",{action:"record",topicId,state:"completed",summary:"旧版核对已经完成"}),
+      async ()=>{claimed=true;await release.ready;return fauxAssistantMessage("旧版核对答复。");},
+    ]);
+    ledger.transition({runId:taskId,state:"result",result:"旧版工作已结束"},1);
+    await ipc("refresh-tasks");
+    await vi.waitFor(()=>expect(claimed).toBe(true),{timeout:2500});
+    expect((await ipc("topics") as MintBotTopicSummary[])[0]).toMatchObject({state:"running",summary:"等待核对"});
+    const revised={...run,runId:randomUUID(),revision:2,instruction:"现在只核对 CSV"};
+    ledger.record(revised);
+    inputs.topics.record(topicId,{id:"revise",state:"running",summary:"已改为核对 CSV"},[]);
+    release.release();
+    await vi.waitFor(async()=>expect((await ipc("view") as MintBotView).busy).toBe(false));
+    expect((await ipc("topics") as MintBotTopicSummary[])[0]).toMatchObject({state:"running",summary:"已改为核对 CSV"});
+    expect((await ipc("topic",{topicId,historyLimit:80}) as MintBotTopicView).messages.some(row=>row.text==="旧版核对答复。")).toBe(false);
+
+    faux.setResponses([
+      topicCall("new-progress",{action:"record",topicId,state:"completed",summary:"已核对 CSV"}),
+      fauxAssistantMessage("CSV 的实际导出已经核对。"),
+    ]);
+    ledger.transition({runId:revised.runId,state:"result",result:"新版 CSV 验证结果"},1);
+    await ipc("refresh-tasks");
+    await vi.waitFor(async()=>{
+      const detail=await ipc("topic",{topicId,historyLimit:80}) as MintBotTopicView;
+      expect(detail.topic).toMatchObject({state:"completed",summary:"已核对 CSV"});
+      expect(detail.messages.filter(row=>row.role==="assistant").map(row=>row.text)).toEqual(["CSV 的实际导出已经核对。"]);
+    });
+  } finally {
+    release.release();await fixture.pause?.(true);fixture.pause=undefined;fixture.handlers.clear();vi.unstubAllEnvs();rmSync(home,{recursive:true,force:true});
+  }
+});
 
 it("settles an explicit emoji action without a chat bubble and reopens it on the original message after compaction", async () => {
   const home=mkdtempSync(path.join(os.tmpdir(),"mibo-reaction-"));

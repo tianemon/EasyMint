@@ -1,167 +1,128 @@
-import { useEffect, useState } from "react";
-import type { MintBotSessionGroup, MintBotTaskRun, MintBotTaskSummary } from "@shared/mintbot";
-import { appText, uiText } from "../lib/i18n";
-import { MARKDOWN_PROSE_CLASS, renderMarkdownToHtml } from "../lib/markdown";
+import { useEffect, useState, type ReactNode } from "react";
+import type { MintBotChatMessage, MintBotTopicDetails, MintBotTopicSummary, MintBotTopicView } from "@shared/mintbot";
+import { appText, uiText, useUiLocale } from "../lib/i18n";
+import { useComposerDraft } from "../lib/use-composer-draft";
+import { ChatInputCard, ChatSendButton, ChatTextarea } from "./ChatInputCard";
 import { DialogCloseButton } from "./ui/DialogCloseButton";
-import { MintBotTaskConversation } from "./MintBotTaskConversation";
-import { MintBotTaskAssignment, MintBotTaskExchange } from "./MintBotTaskExchange";
 import { Modal } from "./ui/Modal";
 
-export function MintBotTasks({ onClose }: { onClose: () => void }) {
-  const api = window.electronAPI.mintBot;
-  const [tasks, setTasks] = useState<MintBotTaskSummary[]>([]);
-  const [selected, setSelected] = useState<string>();
-  const [runs, setRuns] = useState<MintBotTaskRun[]>([]);
-  const [error, setError] = useState("");
-  const [loading, setLoading] = useState(true);
-  const [working, setWorking] = useState(false);
-  const [refreshCount, setRefreshCount] = useState(0);
-  const [conversation,setConversation]=useState<string>();
-  const [directoryOpen,setDirectoryOpen]=useState(false);
-  const [groups,setGroups]=useState<MintBotSessionGroup[]>([]);
-  const [directoryLoading,setDirectoryLoading]=useState(false);
-  const current = runs[0]?.id === selected ? runs[0] : undefined;
+function TopicReply({topic,onSend}: {topic:MintBotTopicDetails;onSend:(topicId:string,text:string)=>Promise<void>}) {
+  const [text,setText]=useComposerDraft("mibo-topic:"+topic.id);
+  const [sending,setSending]=useState(false);
+  const [error,setError]=useState("");
+  const label=uiText("ui.MintBot.topicReply",{title:topic.title});
+  async function submit() {
+    if (sending || !text.trim()) return;
+    setSending(true);setError("");
+    try { await onSend(topic.id,text.trim());setText(""); }
+    catch (err) { setError(appText(String(err))); }
+    finally { setSending(false); }
+  }
+  return <div className="mintbot-topic-composer">
+    <div className="mintbot-quoted"><span aria-hidden="true">↪</span><span>{label}</span></div>
+    {error && <p role="alert">{error}</p>}
+    <ChatInputCard className="mintbot-card">
+      <ChatTextarea rows={1} maxLength={24000} value={text} disabled={sending} aria-label={label}
+        placeholder={uiText("ui.MintBot.topicPlaceholder")} onChange={event=>setText(event.target.value)}
+        onKeyDown={event=>{
+          if (event.key!=="Enter" || event.shiftKey || event.nativeEvent.isComposing || event.keyCode===229) return;
+          event.preventDefault();void submit();
+        }}/>
+      <ChatSendButton disabled={sending || !text.trim()} onClick={()=>void submit()}/>
+    </ChatInputCard>
+  </div>;
+}
 
-  useEffect(() => {
-    let revision = 0;
+export function MintBotTasks({initialTopicId,onClose,onSend,renderMessage}: {
+  initialTopicId?:string;
+  onClose:()=>void;
+  onSend:(topicId:string,text:string)=>Promise<void>;
+  renderMessage:(message:MintBotChatMessage)=>ReactNode;
+}) {
+  const locale=useUiLocale();
+  const api=window.electronAPI.mintBot;
+  const [topics,setTopics]=useState<MintBotTopicSummary[]>([]);
+  const [selected,setSelected]=useState(initialTopicId);
+  const [conversation,setConversation]=useState(!!initialTopicId);
+  const [detail,setDetail]=useState<MintBotTopicView>();
+  const [historyLimit,setHistoryLimit]=useState(80);
+  const [loading,setLoading]=useState(true);
+  const [error,setError]=useState("");
+  const [retry,setRetry]=useState(0);
+  const current=detail?.topic.id===selected ? detail : undefined;
+
+  useEffect(()=>{
+    let revision=0;
     async function refresh() {
-      const request = ++revision;
+      const id=++revision;
       try {
-        const [list, versions] = await Promise.all([api.listTasks(), selected ? api.taskRuns(selected) : []]);
-        if (revision !== request) return;
-        setTasks(list);
-        setRuns(versions);
-        setLoading(false);
-      } catch (error) {
-        if (revision === request) { setError(appText(String(error))); setLoading(false); }
+        if (selected) {
+          const next=await api.topic(selected,conversation ? historyLimit : undefined);
+          if (id===revision) setDetail(next);
+        } else {
+          const next=await api.topics();
+          if (id===revision) setTopics(next);
+        }
+        if (id===revision) setError("");
+      } catch (err) {
+        if (id===revision) setError(appText(String(err)));
+      } finally {
+        if (id===revision) setLoading(false);
       }
     }
-    const off = api.onTasksChanged(() => void refresh());
+    const unsubscribe=api.onChange(()=>void refresh());
     void refresh();
-    return () => { revision++; off(); };
-  }, [api, selected, refreshCount]);
+    return ()=>{revision++;unsubscribe();};
+  },[api,selected,conversation,historyLimit,retry]);
 
-  useEffect(() => {
-    if (!directoryOpen) return;
-    let active = true;
-    setDirectoryLoading(true);
-    void api.sessionDirectory().then(list => { if (active) setGroups(list); })
-      .catch(error => { if (active) setError(appText(String(error))); })
-      .finally(() => { if (active) setDirectoryLoading(false); });
-    return () => { active = false; };
-  }, [api,directoryOpen,refreshCount]);
-
-  async function stopTask() {
-    if (!current || working) return;
-    setWorking(true);
-    setError("");
-    try {
-      await api.stopResearch(current.id,current.runId);
-    } catch (e) {
-      setError(appText(String(e)));
-    } finally {
-      setWorking(false);
-    }
+  function select(id?:string,showConversation=false) {
+    setSelected(id);setConversation(showConversation);setError("");setLoading(true);setHistoryLimit(80);
   }
-
-  async function toggleTaskPause() {
-    if (!current || working) return;
-    setWorking(true);
-    setError("");
-    try { await api.setTaskPaused(current.id,current.runId,!current.paused); }
-    catch (error) { setError(appText(String(error))); }
-    finally { setWorking(false); }
-  }
-
-  async function followSession(projectId:string,sessionId:string) {
-    setWorking(true);
-    setError("");
-    try {
-      const id=await api.followSession(projectId,sessionId);
-      setDirectoryOpen(false);
-      setSelected(id);
-      setRuns([]);
-    } catch (error) { setError(appText(String(error))); }
-    finally { setWorking(false); }
-  }
+  const date=new Intl.DateTimeFormat(locale,{dateStyle:"medium"});
+  const time=new Intl.DateTimeFormat(locale,{dateStyle:"medium",timeStyle:"short"});
 
   return <Modal onClose={onClose} overlayClassName="bg-black/40">
-    <section className="mintbot-panel" role="dialog" aria-label={uiText("ui.MintBot.tasks")}>
+    <section className="mintbot-panel mintbot-topics" data-conversation={conversation}
+      role="dialog" aria-label={uiText("ui.MintBot.tasks")}>
       <header>
-        {selected && <button type="button" className="settings-action" onClick={() => {
-          if(conversation)setConversation(undefined); else setSelected(undefined); setError("");
-        }}>{uiText("ui.MintBot.back")}</button>}
-        <h2>{current?.title ?? uiText("ui.MintBot.tasks")}</h2>
-        <button type="button" className="settings-action" disabled={working} onClick={async () => {
-          setWorking(true);
-          try { await api.refreshTasks(); setRefreshCount(value => value + 1); }
-          catch (error) { setError(appText(String(error))); }
-          finally { setWorking(false); }
-        }}>{uiText("ui.MintBot.refreshRecords")}</button>
-        <DialogCloseButton onClick={onClose} />
+        {selected && <button type="button" className="settings-action" onClick={()=>select(conversation ? selected : undefined)}>{uiText("ui.MintBot.back")}</button>}
+        <h2>{current?.topic.title ?? uiText("ui.MintBot.tasks")}</h2>
+        <DialogCloseButton onClick={onClose}/>
       </header>
       <div className="mintbot-panel-body selectable">
-        {error && <p role="alert">{error}</p>}
-        {!selected && <div className="flex items-center gap-2 pb-2">
-          <button type="button" className="settings-action settings-action--compact" aria-pressed={!directoryOpen}
-            onClick={() => { setDirectoryOpen(false); setError(""); }}>{uiText("ui.MintBot.tasks")}</button>
-          <button type="button" className="settings-action settings-action--compact" aria-pressed={directoryOpen}
-            onClick={() => { setDirectoryOpen(true); setError(""); }}>{uiText("ui.MintBot.sessionDirectory")}</button>
+        {error && <div className="mintbot-topic-error"><p role="alert">{error}</p>
+          <button type="button" className="settings-action" onClick={()=>setRetry(value=>value+1)}>{uiText("ui.MintBot.topicRetry")}</button>
         </div>}
-        {!selected && directoryOpen && !directoryLoading && groups.map(group => <section key={group.id} className="space-y-1 py-1">
-          <h3 className="text-xs text-text-secondary">{group.name}</h3>
-          {(["main","development","temporary"] as const).map(kind => {
-            const sessions = group.sessions.filter(session => session.kind === kind);
-            if (!sessions.length) return null;
-            return <div key={kind}>
-              <h4 className="text-[length:var(--text-2xs)] text-text-muted px-1">{uiText("ui.MintBot.sessionKind." + kind)}</h4>
-              {sessions.map(session => <div key={session.id} className="mintbot-task-row">
-                <strong>{session.title}</strong>
-                {session.state && <span>{uiText(session.state === "idle" ? "ui.RunPanel.idle" : "ui.MintBot.state." + session.state)}</span>}
-                {session.taskId ? <button type="button" className="settings-action settings-action--compact"
-                  onClick={() => { setSelected(session.taskId); setRuns([]); }}>{uiText("ui.MintBot.tasks")}</button>
-                  : group.projectId && session.state === "running" && <button type="button" disabled={working} className="settings-action settings-action--compact"
-                    onClick={() => void followSession(group.projectId!,session.id)}>{uiText("ui.MintBot.followTurn")}</button>}
-              </div>)}
-            </div>;
-          })}
-        </section>)}
-        {!selected && !directoryOpen && !tasks.length && !loading && <p>{uiText("ui.MintBot.noTasks")}</p>}
-        {!selected && !directoryOpen && tasks.map(task => <button className="mintbot-task-row" type="button" key={task.id}
-          onClick={() => { setSelected(task.id); setRuns([]); }}>
-          <strong>{task.title}</strong>
-          <span>{task.roleName ?? uiText("ui.MintBot." + task.kind)} · {uiText("ui.MintBot.state." + task.state)}
-            {task.projectName && <> · {task.projectName}</>}{task.paused && <> · {uiText("ui.MintBot.dispatchPaused")}</>}</span>
-          <small>{task.instruction}</small>
-        </button>)}
-        {current && <>
-          {(current.kind === "session" || current.kind === "work") && <p>{current.projectName ?? current.projectId} / {current.title}</p>}
-          <p>{uiText("ui.MintBot." + current.kind)} · {uiText("ui.MintBot.state." + current.state)}</p>
-          {current.kind !== "parent" && (current.paused || ["queued","recorded","running"].includes(current.state)) &&
-            <button type="button" className="settings-action" disabled={working} onClick={() => void toggleTaskPause()}>
-              {uiText(current.paused ? "ui.MintBot.resumeDispatch" : "ui.MintBot.holdDispatch")}
-            </button>}
-          {current.condition && <p>{uiText("ui.MintBot.dependencies")} · {current.condition.sources.join(" / ")} · {uiText("ui.MintBot.evidence." + (current.condition.evidenceRequired ?? "reports"))} · {uiText(current.condition.notify ? "ui.MintBot.announce" : "ui.MintBot.archiveResult")}</p>}
-          {conversation && runs.some(r=>r.runId===conversation) && <MintBotTaskConversation key={conversation}
-            run={runs.find(r=>r.runId===conversation)!} latest={current.runId===conversation} onContinued={setConversation}/>}
-          {!conversation && runs.map((run, index) => <details key={run.runId} open={index === 0 || undefined}>
-            <summary>{uiText("ui.MintBot.version", { n: run.revision })} · {uiText("ui.MintBot.state." + run.state)}</summary>
-            <MintBotTaskAssignment run={run}/>
-            {run.kind!=="parent" && <button className="settings-action" onClick={()=>setConversation(run.runId)}>{uiText("ui.MintBot.enterTaskChat")}</button>}
-            <MintBotTaskExchange run={run}/>
-            {run.mainReview && <p>{uiText("ui.MintBot.review." + run.mainReview.outcome)}
-              {run.mainReview.text && run.mainReview.text !== run.result && run.mainReview.text !== run.error && <> · {appText(run.mainReview.text)}</>}
-            </p>}
-            {run.error && <p>{appText(run.error)}</p>}
-            {run.result && !run.reports?.some(report => report.text === run.result && (report.kind === "final" || report.kind === "incomplete")) &&
-              <div className={MARKDOWN_PROSE_CLASS} dangerouslySetInnerHTML={{ __html: renderMarkdownToHtml(run.result) }} />}
-          </details>)}
-          {((current.kind === "session" && current.state === "queued") || (current.kind === "parent" && ["waiting","running"].includes(current.state))) && <button className="settings-action" disabled={working}
-            onClick={() => void stopTask()}>{uiText("ui.MintBot.cancelQueued")}</button>}
-          {((current.kind === "research" || current.kind === "work") && ["queued","recorded","running"].includes(current.state) || current.canGuide) &&
-            <button className="settings-action" disabled={working} onClick={()=>void stopTask()}>{uiText("ui.MintBot.stopTask")}</button>}
-        </>}
+        {!selected && !loading && !error && topics.length===0 && <p className="text-text-secondary">{uiText("ui.MintBot.noTopics")}</p>}
+        {!selected && topics.map((topic,index)=>{
+          const day=date.format(topic.updatedAt);
+          return <div key={topic.id}>
+            {(index===0 || date.format(topics[index-1]!.updatedAt)!==day) && <h3 className="mintbot-topic-day">{day}</h3>}
+            <button type="button" className="mintbot-task-row" onClick={()=>select(topic.id)}>
+              <strong>{topic.title}</strong>
+              <span>{uiText("ui.MintBot.topicState."+topic.state)}{topic.summary && <> · {topic.summary}</>}</span>
+            </button>
+          </div>;
+        })}
+        {current && !conversation && <div className="mintbot-topic-detail">
+          <div>
+            <span className="mintbot-topic-status">{uiText("ui.MintBot.topicState."+current.topic.state)}</span>
+            {current.topic.summary && <p>{current.topic.summary}</p>}
+          </div>
+          {current.topic.progress.length>0 && <section>
+            <h3>{uiText("ui.MintBot.topicProgress")}</h3>
+            <ol className="mintbot-topic-progress">{current.topic.progress.map(node=><li key={node.id}>
+              <p>{node.text}</p><time dateTime={new Date(node.timestamp).toISOString()}>{time.format(node.timestamp)}</time>
+            </li>)}</ol>
+          </section>}
+          <button type="button" className="settings-action" onClick={()=>select(current.topic.id,true)}>{uiText("ui.MintBot.topicConversation")}</button>
+        </div>}
+        {current && conversation && <div className="mintbot-topic-thread" role="log" aria-label={uiText("ui.MintBot.topicConversation")}>
+          {current.hasOlder && <button type="button" className="settings-action" onClick={()=>setHistoryLimit(value=>value+80)}>{uiText("ui.MintBot.older")}</button>}
+          {current.messages.map(renderMessage)}
+        </div>}
       </div>
+      {current && conversation && <TopicReply key={current.topic.id} topic={current.topic} onSend={onSend}/>}
     </section>
   </Modal>;
 }

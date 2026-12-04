@@ -92,6 +92,9 @@ html[data-platform="win32"] .mintbot-header.tabbar-v3 {
 .mintbot-thread > * { min-width: 0; }
 .mintbot-user-row { display:flex; flex-direction:column; align-items:flex-end; gap:var(--s2); }
 .mintbot-user-row .msg-bubble-user { max-width: 70%; position: relative; }
+.mintbot-topic-caption { display:flex; align-items:center; gap:var(--s2); max-width:70%; color:var(--color-text-secondary); font-size:var(--text-xs); cursor:pointer; }
+.mintbot-topic-caption span:last-child { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+.mintbot-topic-caption:hover { color:var(--color-text-primary); }
 .mintbot-reaction {
   position: absolute;
   inset-block-start: -12px;
@@ -174,20 +177,22 @@ html[data-platform="win32"] .mintbot-header.tabbar-v3 {
 .mintbot-panel header { padding: 14px 16px; border-bottom: 1px solid var(--color-border); }
 .mintbot-panel h2, .mintbot-settings h2 { flex: 1; overflow-wrap: anywhere; font-weight: 600; }
 .mintbot-panel-body { padding: 12px 16px; overflow: auto; min-height: 0; }
-.mintbot-panel details { padding: 8px 0; border-bottom: 1px solid var(--color-border); }
-.mintbot-panel summary { cursor: pointer; }
 .mintbot-panel-body p, .mintbot-panel-body .prose { overflow-wrap: anywhere; }
-.mintbot-task-row { width: 100%; display: grid; gap: 4px; text-align: left; padding: 9px 0; border-bottom: 1px solid var(--color-border); }
-.mintbot-task-row small { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.mintbot-task-row span, .mintbot-task-row small { font-size: 12px; color: var(--color-text-secondary); }
-.mintbot-instruction { margin: 8px 0; white-space: pre-wrap; }
-.mintbot-task-exchange { display: grid; gap: var(--s3); margin: var(--s3) 0; padding: 0; list-style: none; }
-.mintbot-task-exchange-meta { display: flex; flex-wrap: wrap; align-items: baseline; gap: var(--s2); font-size: var(--text-xs); color: var(--color-text-secondary); }
-.mintbot-task-exchange-meta time { margin-inline-start: auto; }
-.mintbot-task-exchange-text { white-space: pre-wrap; }
-.mintbot-task-actions { display: flex; flex-wrap: wrap; gap: 8px; padding: 10px 0; }
-.mintbot-task-actions form, .mintbot-task-actions textarea { width: 100%; }
-.mintbot-task-actions textarea { padding: 6px 8px; }
+.mintbot-task-row { width:100%; display:grid; gap:var(--s1); text-align:left; padding:var(--s3); border-radius:var(--radius-md); }
+.mintbot-task-row:hover { background:var(--color-surface-hover); }
+.mintbot-task-row strong { font-weight:600; overflow-wrap:anywhere; }
+.mintbot-task-row span { font-size:var(--text-sm); color:var(--color-text-secondary); display:-webkit-box; -webkit-box-orient:vertical; -webkit-line-clamp:2; overflow:hidden; }
+.mintbot-topic-day { padding:var(--s3) var(--s3) var(--s1); font-size:var(--text-xs); color:var(--color-text-secondary); }
+.mintbot-topic-detail { display:grid; gap:var(--s4); padding:var(--s2); }
+.mintbot-topic-detail > button { justify-self:start; }
+.mintbot-topic-status, .mintbot-topic-progress time { font-size:var(--text-xs); color:var(--color-text-secondary); }
+.mintbot-topic-detail h3 { font-weight:600; }
+.mintbot-topic-progress { display:grid; gap:var(--s3); padding-inline-start:var(--s4); margin-block-start:var(--s2); border-inline-start:1px solid var(--color-border); }
+.mintbot-topics[data-conversation="true"] { width:min(760px,94vw); }
+.mintbot-topic-thread { display:grid; gap:var(--chat-block-gap); }
+.mintbot-topic-thread > * { min-width:0; }
+.mintbot-topic-composer { display:grid; gap:var(--s2); padding:var(--s3) var(--s4) var(--s4); }
+.mintbot-topic-composer p[role="alert"], .mintbot-topic-error p { font-size:var(--text-sm); color:var(--color-danger); }
 
 .mintbot-waiting {
   display: inline-flex;

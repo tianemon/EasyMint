@@ -5,7 +5,7 @@ import { existsSync, mkdirSync } from "node:fs";
 import path from "node:path";
 import { app, BrowserWindow, dialog, shell } from "electron";
 import { z } from "zod";
-import { MINTBOT_NAP_STYLE, MINTBOT_STYLES, MINTBOT_THINKING } from "../../shared/mintbot";
+import { MINTBOT_NAP_STYLE, MINTBOT_STYLES, MINTBOT_THINKING, MINTBOT_TOPIC_STATES } from "../../shared/mintbot";
 import type { MintBotCompanionState, MintBotProfile, MintBotSource, MintBotTaskRun } from "../../shared/mintbot";
 import { emHome } from "../utils/paths";
 import type { AgentService } from "./agent-service";
@@ -31,6 +31,7 @@ import { indexDeliveryEvidence } from "./mintbot-evidence";
 import { MintBotTimeline, acceptanceMessage } from "./mintbot-timeline";
 import { authorizesOrdinarySessionRequest, authorizesTaskAmendment } from "./mintbot-tasks";
 import { MintBotInputs, type AcceptedInput } from "./mintbot-inputs";
+import type { MintBotTopicReference } from "./mintbot-topics";
 import { bindRegisteredWorkProject, bindWorkProject, effectiveWorkMode, openProjectWorker, planProjectVerification, refersToProjectWrite, refersToPreviousWork, sameWorkDirectory, workMode } from "./mintbot-project-work";
 import { ownedConversation, trackedConversation, projectOutcome, type ProjectTurnControl } from "./mintbot-task-chat";
 import { ResearchInbox } from "./mintbot-inbox";
@@ -145,6 +146,15 @@ function createBotRuntime(host:BotHost, store:Store, coordinator:SessionCoordina
     active:host.active,waitEnabled:host.waitEnabled,changed:notify,
   });
   const timeline = new MintBotTimeline(sessionFile, directory, generation, inputs, ledger);
+  const publishedTopicEvents = () => new Set(ledger.notices().flatMap(notice=>notice.mainEventId ? [notice.mainEventId] : []));
+
+  function topicReferences(topicId:string): MintBotTopicReference[] {
+    const refs=inputs.topics.references(topicId);
+    // The accepted request also identifies work if a separate task link was unavailable during dispatch.
+    const requests=new Set(refs.filter(ref=>ref.kind==="request").map(ref=>ref.ref));
+    return [...refs,...ledger.all().flatMap(task=>task.requestId && requests.has(task.requestId)
+      ? [{kind:"task" as const,ref:task.id}] : [])];
+  }
   let repliesRead = 0;
   let displayedReplyCount = 0;
   const unreadReady = (async () => {
@@ -680,6 +690,22 @@ function createBotRuntime(host:BotHost, store:Store, coordinator:SessionCoordina
       const run = history.find(item => item.runId === reference.runId && item.id === reference.id);
       return run ? [run] : [];
     }) : [];
+    let activeTopicId=trigger.kind==="user" ? trigger.input.topicId : undefined;
+    let topicContext: {id:string; title:string} | undefined;
+    try {
+      if (event) {
+        const reportTopics=inputs.topics.forTasks([event.taskId,...sourceRuns.map(run=>run.id)]);
+        if (reportTopics.length===1) activeTopicId=reportTopics[0];
+        if (!reportTopics.length && event.requestId) activeTopicId=inputs.topics.forRequest(event.requestId);
+      } else activeTopicId ??= inputs.topics.forRequest(requestId);
+      const activeTopic=activeTopicId ? inputs.topics.get(activeTopicId,publishedTopicEvents()) : undefined;
+      if (activeTopic) topicContext={id:activeTopic.id,title:activeTopic.title};
+    } catch (error) { console.warn("[mintbot] Could not load topic context",error); }
+    function linkTopicTask(taskId:string) {
+      if (!activeTopicId) return;
+      try { inputs.topics.record(activeTopicId,{id:requestId},[{kind:"task",ref:taskId}]); }
+      catch (error) { console.warn("[mintbot] Could not associate task with its topic",error); }
+    }
     const createdSessions = new Map<string, string>();
     function assertEventTarget(projectId: string, sessionId?: string) {
       if (!event) return;
@@ -720,7 +746,7 @@ function createBotRuntime(host:BotHost, store:Store, coordinator:SessionCoordina
       reportChoices,
       userLocalDate: userDay,
       projectId: capturedSource?.projectId, sessionId: capturedSource?.sessionId, sourceWindowAvailable: !!current, sessionTitle: selectedTitle,
-      roles: templateCatalogHint("mintbot"), relatedTasks: shortlist,
+      roles: templateCatalogHint("mintbot"), relatedTasks: shortlist, topic:topicContext,
     });
     const fresh = requestsFreshSession(text);
 
@@ -761,6 +787,7 @@ function createBotRuntime(host:BotHost, store:Store, coordinator:SessionCoordina
 
     function acceptTask(task: MintBotTaskRun) {
       observe(latest(task.id)!);
+      linkTopicTask(task.id);
       return toolResult(taskLabel(task));
     }
 
@@ -927,6 +954,48 @@ function createBotRuntime(host:BotHost, store:Store, coordinator:SessionCoordina
         },
       }),
     ];
+    const topicTool = defineTool({
+      name:"mintbot_topic", label:"查找与记录聊天主题",
+      description:"find 按标题或结论查主题。read 读取某主题的主聊天问答，query 可缩小范围。record 记录同一主题的关联或有实质变化的进度。首次创建填写 title，续接已知主题填 topicId。refs 只填本轮查到的主聊天原文引用。普通追问可只关联问答。让用户知道的内容写在真实聊天回复里。",
+      parameters:{type:"object",additionalProperties:false,properties:{
+        action:{type:"string",enum:["find","read","record"]},topicId:{type:"string"},query:{type:"string"},
+        title:{type:"string"},state:{type:"string",enum:[...MINTBOT_TOPIC_STATES]},summary:{type:"string"},
+        refs:{type:"array",items:{type:"string"}},
+      },required:["action"]},
+      async execute(callId,raw) {
+        const input=z.object({action:z.enum(["find","read","record"]),topicId:z.uuid().optional(),query:z.string().trim().max(300).optional(),
+          title:z.string().trim().min(1).max(100).optional(),state:z.enum(MINTBOT_TOPIC_STATES).optional(),
+          summary:z.string().trim().min(1).max(500).optional(),refs:z.array(z.string().min(1).max(2048)).max(16).optional()}).strict().parse(raw);
+        const published=publishedTopicEvents();
+        if (input.action==="find") {
+          const query=input.query?.toLowerCase() ?? "";
+          const matching=inputs.topics.list(published).filter(topic=>(!event || topic.id===activeTopicId)
+            && (topic.title.toLowerCase().includes(query) || topic.summary.toLowerCase().includes(query)));
+          return toolResult(matching.slice(0,12).map(({progress:_progress,...topic})=>topic));
+        }
+        const id=input.topicId ?? activeTopicId;
+        if (event && (!id || id!==activeTopicId)) throw new Error("本轮回报只能访问其关联的主题。");
+        const topic=id ? inputs.topics.get(id,published) : undefined;
+        if (!topic && (id || input.action==="read")) throw new Error("找不到当前对话中的主题。");
+        if (input.action==="read" && topic) {
+          const page=await timeline.topicPage(topicReferences(topic.id),{limit:8,query:input.query,cutoff,
+            ...(event ? {} : {requestId,at:receivedAt.getTime()})});
+          return toolResult({...page,messages:page.messages.map(({ref,role,text})=>({ref,role,text:text.slice(0,2000),truncated:text.length>2000}))});
+        }
+        const refs=event ? [] : await timeline.topicReferences(input.refs ?? [],cutoff,requestId,receivedAt.getTime());
+        signal.throwIfAborted();
+        const targetId=id ?? randomUUID();
+        if (!event && (!activeTopicId || activeTopicId===targetId)) {
+          refs.push({kind:"request",ref:requestId});
+          for (const task of ledger.all()) if (task.requestId===requestId) refs.push({kind:"task",ref:task.id});
+        }
+        inputs.topics.record(targetId,{id:requestId+"/"+callId,title:input.title,state:input.state,summary:input.summary,eventId:event?.id},refs);
+        if (!event && !activeTopicId) activeTopicId=targetId;
+        notify();
+        return toolResult({topicId:targetId});
+      },
+    });
+    if (!event || activeTopicId) customTools.push(topicTool);
     const deliverySchema = z.enum(["final", "quiet"]).optional();
     const deliveryParameter = {type:"string",enum:deliverySchema.unwrap().options,
       description:"final 只在完成时汇报，quiet 仅保留记录供用户查询。"};
@@ -953,6 +1022,7 @@ function createBotRuntime(host:BotHost, store:Store, coordinator:SessionCoordina
       taskChanged = true;
       const recorded=latest(receipt.taskId);
       if (recorded) observe(recorded);
+      linkTopicTask(receipt.taskId);
       return receipt;
     }
     customTools.push(defineTool({
@@ -1015,6 +1085,7 @@ function createBotRuntime(host:BotHost, store:Store, coordinator:SessionCoordina
           operationId:localSessionOperationId(requestId,callId,"follow"),
         },signal);
         taskChanged = true;
+        linkTopicTask(receipt.taskId);
         return toolResult(receipt);
       },
     }));
@@ -1391,11 +1462,12 @@ function createBotRuntime(host:BotHost, store:Store, coordinator:SessionCoordina
     }
     // Events without a single user request cannot authorize a new write or dispatch.
     const availableTools = event && !user ? customTools.filter(tool =>
-      tool.name === "read_mintbot_tasks" || tool.name === "finish_task_report" || !!boundRead && tool.name === historyTool.name
+      tool.name === "read_mintbot_tasks" || tool.name === "finish_task_report" || tool.name===topicTool.name || !!boundRead && tool.name === historyTool.name
     ) : customTools;
     const releaseMemory = memory?.holdForeground();
     try {
-      const systemPrompt = profiles.replyPrompt(event ? undefined : mintbotReactionPreference) + (event ? "" : "\n本轮来源窗口（数据） " + context);
+      const sourceContext=event ? (topicContext ? "\n本轮回报关联的主题（数据） "+JSON.stringify(topicContext) : "") : "\n本轮来源窗口（数据） " + context;
+      const systemPrompt = profiles.replyPrompt(event ? undefined : mintbotReactionPreference) + sourceContext;
       session = await openAgent({systemPrompt, file:sessionFile, customTools:availableTools,
         memoryReference: readMemory, canUseMemory: () => !signal.aborted && (memory?.canRead(session.sessionId) ?? false),
         foregroundPolicy:{signal,cutoff,reportSequence,eventId:event?.id}});
@@ -1678,6 +1750,19 @@ function createBotRuntime(host:BotHost, store:Store, coordinator:SessionCoordina
     attachments.delete(z.uuid().parse(id));
   });
   ipcMain.handle("mintbot:refresh-tasks", async event => { botOnly(event); await recover(); });
+  ipcMain.handle("mintbot:topics", event => {
+    botOnly(event);
+    return inputs.topics.list(publishedTopicEvents()).map(({progress:_progress,...topic})=>topic);
+  });
+  ipcMain.handle("mintbot:topic", async (event, raw:unknown) => {
+    botOnly(event);
+    const {topicId, historyLimit}=z.object({topicId:z.uuid(),historyLimit:z.number().int().positive().optional()}).strict().parse(raw);
+    const topic=inputs.topics.get(topicId,publishedTopicEvents());
+    if (!topic) throw new Error("找不到当前对话中的主题。");
+    const page=historyLimit ? await timeline.topicPage(topicReferences(topicId),{limit:historyLimit}) : {messages:[],hasOlder:false};
+    botOnly(event);
+    return {topic,...page};
+  });
   ipcMain.handle("mintbot:tasks", async event => {
     botOnly(event);
     const roleNames = new Map(callableTemplates("mintbot").list().items.map(role => [role.id,role.name]));
@@ -1837,12 +1922,13 @@ function createBotRuntime(host:BotHost, store:Store, coordinator:SessionCoordina
       requestId: z.uuid().optional(),
       text: z.string().trim().max(24_000),
       attachmentIds: z.array(z.uuid()).max(attachmentCount).optional(),
-      boundary:z.object({generation:z.string(),sequence:z.number().int().nonnegative(),replyToNotice:z.string().min(1).max(1024).optional()}).optional(),
+      boundary:z.object({generation:z.string(),sequence:z.number().int().nonnegative(),replyToNotice:z.string().min(1).max(1024).optional(),topicId:z.uuid().optional()}).optional(),
       destination: z.never().optional(),
     }).parse(value);
     if ((boundary && boundary.generation !== generation) || (!boundary && generation !== "initial")) throw new Error("对话已更新，请在当前窗口重新发送。");
     if (inputs.has(requestId)) {
       if(!inputs.current(requestId))throw new Error("该消息属于已清空的对话。");
+      if(inputs.replyTopic(requestId)!==boundary?.topicId)throw new Error("该发送请求已绑定另一个回复入口。");
       for (const id of attachmentIds) attachments.delete(id);
       return "accepted";
     }
@@ -1861,9 +1947,11 @@ function createBotRuntime(host:BotHost, store:Store, coordinator:SessionCoordina
       return file;
     });
     if (!text && !files.length) throw new Error("请输入消息或添加附件。");
+    if (boundary?.topicId && !inputs.topics.get(boundary.topicId,publishedTopicEvents())) throw new Error("找不到当前对话中的主题。");
     const cutoff = Math.min(boundary?.sequence ?? Infinity,timeline.sequence());
     if (boundary?.replyToNotice && !ledger.notices().some(notice => notice.id === boundary.replyToNotice && notice.sequence <= cutoff)) throw new Error("引用的回报不在本条消息可见的对话中。");
-    inputs.accept({ id: requestId, text, files, cutoff, replyToNotice:boundary?.replyToNotice, source: origin ? { projectId: origin.projectId, sessionId: origin.sessionId } : undefined });
+    inputs.accept({ id: requestId, text, files, cutoff, replyToNotice:boundary?.replyToNotice, topicId:boundary?.topicId,
+      source: origin ? { projectId: origin.projectId, sessionId: origin.sessionId } : undefined });
     idle.cancel();
     if (origin) acceptedSources.set(requestId, origin);
     for (const file of files) attachments.delete(file.id);

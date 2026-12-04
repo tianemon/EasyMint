@@ -26,6 +26,7 @@ export interface MintBotProfile {
 export interface MintBotMessage {
   role: "user" | "assistant";
   requestId?: string;
+  replyTopic?: { id: string; title: string };
   issue?: string;
   noticeId?: string;
   text: string;
@@ -48,10 +49,36 @@ export interface MintBotCompanionState {
   notice?: { sequence:number; outcome:"completed"|"failed" };
 }
 export interface MintBotBoundary {generation:string;sequence:number}
+export interface MintBotChatMessage extends MintBotMessage {
+  ref: string;
+  timestamp: number;
+}
+
+export const MINTBOT_TOPIC_STATES = ["running", "waiting", "completed", "ended"] as const;
+export type MintBotTopicState = typeof MINTBOT_TOPIC_STATES[number];
+
+export interface MintBotTopicSummary {
+  id: string;
+  title: string;
+  state: MintBotTopicState;
+  summary: string;
+  updatedAt: number;
+}
+
+export interface MintBotTopicDetails extends MintBotTopicSummary {
+  progress: Array<{ id: string; text: string; timestamp: number }>;
+}
+
+export interface MintBotTopicView {
+  topic: MintBotTopicDetails;
+  messages: MintBotChatMessage[];
+  hasOlder: boolean;
+}
+
 export interface MintBotView extends MintBotBoundary {
   profile: MintBotProfile;
   target: MintBotSource | null;
-  messages: (MintBotMessage & { ref: string })[];
+  messages: MintBotChatMessage[];
   inputError?: string;
   busy: boolean;
   turnId?: string;
@@ -84,8 +111,10 @@ export interface MintBotApi {
   attachmentImage(id: string): Promise<string | undefined>;
   sentAttachmentImages(ref: string): Promise<string[]>;
   removeAttachment(id: string): Promise<void>;
-  send(text: string, requestId?: string, source?: MintBotSource, attachmentIds?: string[],boundary?:MintBotBoundary & {replyToNotice?:string}): Promise<"accepted" | "recorded">;
+  send(text: string, requestId?: string, source?: MintBotSource, attachmentIds?: string[],boundary?:MintBotBoundary & {replyToNotice?:string; topicId?:string}): Promise<"accepted" | "recorded">;
   stopReply(turnId: string): Promise<void>;
+  topics(): Promise<MintBotTopicSummary[]>;
+  topic(topicId: string, historyLimit?: number): Promise<MintBotTopicView>;
   refreshTasks(): Promise<void>;
   openDelivery(id: string): Promise<void>;
   listTasks(): Promise<MintBotTaskSummary[]>;

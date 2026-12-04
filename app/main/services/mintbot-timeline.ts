@@ -6,6 +6,7 @@ import {z} from "zod";
 import type { MintBotMessage } from "../../shared/mintbot";
 import type { MintBotHandoff, MintBotNotice } from "./mintbot-handoff";
 import type { MintBotInputs, HistoryBound, HistoryInput } from "./mintbot-inputs";
+import type { MintBotTopicReference } from "./mintbot-topics";
 import { getDefineToolFn, getSessionManagerClass } from "./pi-sdk";
 import {assistantStageText,messageText} from "./mintbot-tasks";
 import {sameDeliveredFile} from "./agent-materials";
@@ -362,21 +363,72 @@ export class MintBotTimeline {
     });
   }
 
+  private chatMessages(s:Snapshot,rows:Line[]) {
+    const topicByRequest=new Map<string,{id:string;title:string}>();
+    const requests=rows.filter(line=>line.role==="user" && line.requestId).map(line=>line.requestId!);
+    // Topic metadata decorates the conversation. A failed read must not hide the chat.
+    try {
+      const bindings=this.inputs.historyTurns(requests);
+      if ([...bindings.values()].some(row=>row.topicId)) {
+        const published=new Set(s.deliveries.flatMap(line=>line.publication?.mainEventId ? [line.publication.mainEventId] : []));
+        const titles=new Map(this.inputs.topics.list(published).map(({id,title})=>[id,title]));
+        for (const [request,{topicId}] of bindings) {
+          const title=topicId ? titles.get(topicId) : undefined;
+          if (topicId && title) topicByRequest.set(request,{id:topicId,title});
+        }
+      }
+    } catch (error) { console.warn("[mintbot] Could not read topic labels",error); }
+    return this.withFiles(s,rows).map(line=>{
+      const imageCount=s.images.get(line.ref)?.count??line.imageCount;
+      const reaction=coveredReaction(s,line);
+      const replyTopic=line.requestId ? topicByRequest.get(line.requestId) : undefined;
+      return {
+        ref:this.generation+":"+line.ref, ...(line.source === "delivery" ? {noticeId:line.ref.slice("delivery/".length)} : {}), role:line.role, text:line.text, timestamp:line.timestamp, requestId:line.requestId,
+        attachments:line.attachments, attachedFileNames:s.attachedFileNames.get(line.ref)??line.attachedFileNames,
+        ...(imageCount ? {imageCount} : {}), ...(reaction ? {reaction} : {}), ...(replyTopic ? {replyTopic} : {}), files:line.files, issue:line.issue,
+      };
+    });
+  }
+
   async page(limit=80,cutoff=Infinity,throughInput?:string) {
     const bound=this.boundary(throughInput);
     const s=await this.snapshot(bound,Math.min(cutoff,bound.cutoff??max));
     const rows=this.window(s,limit+1);
-    const messages=this.withFiles(s,rows.slice(0,limit).reverse()).map(line=>{
-      const imageCount=s.images.get(line.ref)?.count??line.imageCount;
-      const reaction=coveredReaction(s,line);
-      return {
-        ref:this.generation+":"+line.ref, ...(line.source === "delivery" ? {noticeId:line.ref.slice("delivery/".length)} : {}), role:line.role, text:line.text, timestamp:line.timestamp, requestId:line.requestId,
-        attachments:line.attachments, attachedFileNames:s.attachedFileNames.get(line.ref)??line.attachedFileNames,
-        ...(imageCount ? {imageCount} : {}), ...(reaction ? {reaction} : {}), files:line.files, issue:line.issue,
-      };
-    });
-    return {messages,hasOlder:rows.length>limit,sequence:s.sequence,
+    return {messages:this.chatMessages(s,rows.slice(0,limit).reverse()),hasOlder:rows.length>limit,sequence:s.sequence,
       replyCount:s.external.filter(line=>line.role==="assistant").length};
+  }
+
+  async topicReferences(refs:string[],cutoff:number,requestId:string,at:number): Promise<MintBotTopicReference[]> {
+    if (!refs.length) return [];
+    const snapshot=await this.snapshot(this.boundary(requestId,at,true),cutoff);
+    const prefix=this.generation+":";
+    return refs.map(ref=>{
+      const line=ref.startsWith(prefix) && this.resolve(snapshot,ref.slice(prefix.length));
+      if (!line) throw new Error("请引用当前主聊天中可读的原文。");
+      return line.source==="input" && line.requestId ? {kind:"request",ref:line.requestId} : {kind:"message",ref:line.ref};
+    });
+  }
+
+  async topicPage(references:readonly MintBotTopicReference[],options:{limit:number;requestId?:string;at?:number;cutoff?:number;query?:string}) {
+    if (!references.length) return {messages:[],hasOlder:false};
+    const bound=this.boundary(options.requestId,options.at,!!options.requestId);
+    const snapshot=await this.snapshot(bound,Math.min(options.cutoff??max,bound.cutoff??max));
+    const selected=new Map<string,Line>();
+    const taskIds=new Set<string>();
+    for (const {kind,ref} of references) {
+      if (kind==="task") { taskIds.add(ref);continue; }
+      const line=this.resolve(snapshot,kind==="request" ? "input/"+ref : ref);
+      if (!line) continue;
+      selected.set(line.ref,line);
+      if (line.role==="user") for (const reply of snapshot.replies.get(line.ref) ?? []) selected.set(reply.ref,reply);
+    }
+    for (const line of snapshot.deliveries) {
+      const sources=line.publication?.sources;
+      if (sources?.length && sources.every(source=>taskIds.has(source.id))) selected.set(line.ref,line);
+    }
+    const query=options.query?.toLowerCase();
+    const rows=[...selected.values()].filter(line=>!query || line.text.toLowerCase().includes(query)).sort(order);
+    return {messages:this.chatMessages(snapshot,rows.slice(-options.limit)),hasOlder:rows.length>options.limit};
   }
 
   async tool(request:string,at:number,cutoff:number,onRead:(hasEvidence:boolean)=>Record<string,unknown>|void) {

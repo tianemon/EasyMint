@@ -202,8 +202,9 @@ function SentAttachments({ messageRef, imageCount, fileNames, reaction, onPrevie
   </SentChatAttachments>;
 }
 
-const ChatLine = memo(function ChatLine({ role, text, reaction, attachments, attachedFileNames, imageCount=0, messageRef, issue, files, noticeId, profile, onChooseStyle, onReply, onPreview }: MintBotMessage & {
-  messageRef: string; profile?: MintBotProfile; onChooseStyle: () => void; onReply:(id:string,text:string)=>void; onPreview:(src:string)=>void;
+const ChatLine = memo(function ChatLine({ role, text, reaction, attachments, attachedFileNames, imageCount=0, messageRef, issue, files, noticeId, replyTopic, profile, onChooseStyle, onReply, onOpenTopic, onPreview }: MintBotMessage & {
+  messageRef: string; profile?: MintBotProfile; onChooseStyle: () => void; onReply?:(id:string,text:string)=>void;
+  onOpenTopic?:(id:string)=>void; onPreview:(src:string)=>void;
 }) {
   const [error,setError] = useState("");
   const [copyVisible, setCopyVisible] = useState(false);
@@ -238,6 +239,8 @@ const ChatLine = memo(function ChatLine({ role, text, reaction, attachments, att
     const fileNames=attachedFileNames ?? (!imageCount && attachments ? [attachments] : []);
     const showBubble=!!(text || deliveries?.length || issue || error);
     return <div className="mintbot-user-row">
+      {replyTopic && onOpenTopic && <button type="button" className="mintbot-topic-caption" title={replyTopic.title}
+        onClick={()=>onOpenTopic(replyTopic.id)}><span aria-hidden="true">↪</span><span>{replyTopic.title}</span></button>}
       {(imageCount>0 || fileNames.length>0) && <SentAttachments messageRef={messageRef}
         imageCount={imageCount} fileNames={fileNames} reaction={showBubble ? undefined : reaction} onPreview={onPreview} />}
       {showBubble && (
@@ -267,7 +270,7 @@ const ChatLine = memo(function ChatLine({ role, text, reaction, attachments, att
       </div>
       {text && <div className="mintbot-reply-actions">
         <div className="mintbot-copy-action" data-visible={copyVisible}><CopyBubbleBtn text={copyText} /></div>
-        {noticeId && <button type="button" className="settings-action" onClick={()=>onReply(noticeId,text)}>{uiText("ui.MintBot.replyToReport")}</button>}
+        {noticeId && onReply && <button type="button" className="settings-action" onClick={()=>onReply(noticeId,text)}>{uiText("ui.MintBot.replyToReport")}</button>}
       </div>}
     </div>
   </div>;
@@ -310,9 +313,11 @@ export function MintBotWindow(): JSX.Element {
   }
   const [sending, setSending] = useState(false);
   const [panel, setPanel] = useState<"settings" | "styles" | "tasks">();
+  const [topicJump,setTopicJump]=useState<string>();
+  const openTopic=useCallback((id:string)=>{setTopicJump(id);setPanel("tasks");},[]);
   const chooseStyle = useCallback(() => setPanel("styles"), []);
   const [historyLimit, setHistoryLimit] = useState(80);
-  const retry = useRef<{ key: string; id: string } | undefined>(undefined);
+  const pendingRetries = useRef(new Map<string,{key:string;id:string}>());
   const sendLock = useRef(false);
   const [files, setFiles] = useState<MintBotAttachment[]>([]);
   const [changingAttachments, setChangingAttachments] = useState(false);
@@ -395,31 +400,46 @@ export function MintBotWindow(): JSX.Element {
     };
   }, [markVisibleReplies]);
 
-  async function send(): Promise<void> {
-    if (!canSend || sendLock.current || pendingAttachments.current) return;
+  async function send(topicMessage?:{topicId:string;text:string}): Promise<void> {
+    if (!view || sendLock.current || (topicMessage ? !topicMessage.text.trim() : !canSend || pendingAttachments.current)) {
+      if (topicMessage) throw new Error(uiText("ui.MintBot.topicSendBusy"));
+      return;
+    }
     sendLock.current = true;
-    const text = input.trim();
+    const text = (topicMessage?.text ?? input).trim();
+    const sentFiles=topicMessage ? [] : files;
+    const replyToNotice=topicMessage ? undefined : replyTo?.id;
+    const storageKey=topicMessage ? retryStorage+":"+topicMessage.topicId : retryStorage;
     followLatest.current = true;
     setSending(true);
-    const attachmentIds = files.map(file => file.id);
+    const attachmentIds = sentFiles.map(file => file.id);
     setError("");
     try {
-      const key = await requestKey(text, JSON.stringify([view.generation,target?.projectId,replyTo?.id]), target?.sessionId, files.map(file => file.fingerprint));
-      if (!retry.current) {
-        try { retry.current = JSON.parse(localStorage.getItem(retryStorage) ?? "null") ?? undefined; }
+      const key = await requestKey(text, JSON.stringify([view.generation,target?.projectId,replyToNotice,topicMessage?.topicId]), target?.sessionId, sentFiles.map(file => file.fingerprint));
+      let retry=pendingRetries.current.get(storageKey);
+      if (!retry) {
+        try { retry = JSON.parse(localStorage.getItem(storageKey) ?? "null") ?? undefined; }
         catch { /* Storage may be unavailable. The live window still retains its request ID. */ }
       }
-      if (retry.current?.key !== key) retry.current = { key, id: crypto.randomUUID() };
-      try { localStorage.setItem(retryStorage, JSON.stringify(retry.current)); } catch { /* use live retry identity */ }
-      const receipt = await api.send(text, retry.current.id, { projectId: target?.projectId ?? null, sessionId: target?.sessionId }, attachmentIds, {generation:view.generation,sequence:view.sequence,replyToNotice:replyTo?.id});
-      if (receipt === "recorded") { setError(uiText("ui.MintBot.partialReceipt")); setPanel("tasks"); }
+      if (retry?.key !== key) retry = { key, id: crypto.randomUUID() };
+      pendingRetries.current.set(storageKey,retry);
+      try { localStorage.setItem(storageKey, JSON.stringify(retry)); } catch { /* use live retry identity */ }
+      const receipt = await api.send(text, retry.id, { projectId: target?.projectId ?? null, sessionId: target?.sessionId }, attachmentIds,
+        {generation:view.generation,sequence:view.sequence,replyToNotice,topicId:topicMessage?.topicId});
+      if (receipt === "recorded" && topicMessage) throw new Error(uiText("ui.MintBot.partialReceipt"));
+      pendingRetries.current.delete(storageKey);
+      try { localStorage.removeItem(storageKey); } catch { /* storage disabled */ }
+      if (topicMessage) {
+        setPanel(current=>current==="tasks" ? undefined : current);
+        return;
+      }
+      if (receipt === "recorded") { setError(uiText("ui.MintBot.partialReceipt")); setTopicJump(undefined);setPanel("tasks"); }
       setInput(current => current === input ? "" : current);
       setQuoted(current => current === quoted ? undefined : current);
       attachmentRevision.current++;
       setFiles(current => current.filter(file => !attachmentIds.includes(file.id)));
-      retry.current = undefined;
-      try { localStorage.removeItem(retryStorage); } catch { /* storage disabled */ }
     } catch (error) {
+      if (topicMessage) throw error;
       setError(appText(error instanceof Error ? error.message : String(error)));
     } finally {
       sendLock.current = false;
@@ -477,7 +497,7 @@ export function MintBotWindow(): JSX.Element {
         <div className="mintbot-header-actions no-drag">
           <button type="button" className="sb-menu-btn"
             title={uiText("ui.MintBot.tasks")} aria-label={uiText("ui.MintBot.tasks")}
-            aria-haspopup="dialog" onClick={() => setPanel("tasks")}>
+            aria-haspopup="dialog" onClick={() => {setTopicJump(undefined);setPanel("tasks");}}>
             <svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24" fill="none"
               stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
               <path d="M13 5h8" /><path d="M13 12h8" /><path d="M13 19h8" />
@@ -496,7 +516,10 @@ export function MintBotWindow(): JSX.Element {
         </div>
         <WindowControls includeLinux />
       </header>
-      {panel === "tasks" && <MintBotTasks onClose={() => setPanel(undefined)} />}
+      {panel === "tasks" && <MintBotTasks key={topicJump ?? "topics"} initialTopicId={topicJump} onClose={() => setPanel(undefined)}
+        onSend={(topicId,text)=>send({topicId,text})}
+        renderMessage={({ref,...message})=><ChatLine key={ref} messageRef={ref} {...message} profile={view?.profile}
+          onChooseStyle={chooseStyle} onPreview={openSentImage}/>}/>}
       {(panel === "settings" || panel === "styles") && view && <MintBotSettings profile={view.profile} chooseStyle={panel === "styles"} onClose={() => setPanel(undefined)} />}
       <div className="chat-messages mintbot-messages selectable" ref={messages} role="log" onScroll={event => {
         const list = event.currentTarget;
@@ -509,7 +532,7 @@ export function MintBotWindow(): JSX.Element {
             followLatest.current = false; setHistoryLimit(limit => limit + 80);
           }}>{uiText("ui.MintBot.older")}</button>}
           {view?.messages.map(({ref, ...message}) => <ChatLine key={ref} messageRef={ref} {...message} profile={view.profile}
-            onChooseStyle={chooseStyle} onReply={quoteReport} onPreview={openSentImage} />)}
+            onChooseStyle={chooseStyle} onReply={quoteReport} onOpenTopic={openTopic} onPreview={openSentImage} />)}
           {busy && <div className="mintbot-waiting" role="status" aria-label={uiText("ui.MintBot.waiting")}>
             <span aria-hidden="true" /><span aria-hidden="true" /><span aria-hidden="true" />
           </div>}
