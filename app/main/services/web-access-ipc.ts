@@ -1,12 +1,13 @@
 import { ipcMain, type IpcMainInvokeEvent } from "electron";
 import { z } from "zod";
-import { WEB_ACCESS_PROVIDERS, type WebAccessChange } from "../../shared/web-access";
+import { WEB_ACCESS_PROVIDERS, WEB_FETCH_PROVIDERS, type WebAccessChange } from "../../shared/web-access";
 import { canReuseOfficialDeepSeekKey, getOfficialDeepSeekKey } from "./deepseek-key";
 import type { Store } from "./store";
 
 const provider = z.enum(WEB_ACCESS_PROVIDERS);
 const changeSchema = z.discriminatedUnion("action", [
   z.object({ action: z.literal("select"), provider }).strict(),
+  z.object({ action: z.literal("selectFetch"), provider: z.enum(WEB_FETCH_PROVIDERS) }).strict(),
   z.object({
     action: z.literal("saveKey"), provider,
     key: z.string().trim().max(512).regex(/^[\x21-\x7e]*$/u),

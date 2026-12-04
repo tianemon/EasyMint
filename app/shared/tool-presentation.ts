@@ -1,3 +1,5 @@
+import { WEB_ACCESS_PROVIDERS, type WebAccessProvider } from "./web-access";
+
 export interface PermissionBlock {
   kind: "permission_denied";
   rule: string;
@@ -7,7 +9,9 @@ export interface PermissionBlock {
   detail: string;
 }
 
-export type ToolPresentation = PermissionBlock | { kind: "edit_diff"; diff: string };
+export type ToolPresentation = PermissionBlock
+  | { kind: "edit_diff"; diff: string }
+  | { kind: "web_search"; provider: WebAccessProvider };
 const PERMISSION_MARKER = "[EASYMINT_PERMISSION]";
 
 function permissionBlock(value: unknown): PermissionBlock | undefined {
@@ -28,6 +32,11 @@ export function toolPresentation(content: string | undefined, details?: unknown,
     const data = details as Record<string, unknown>;
     const block = permissionBlock(data.presentation);
     if (block) return block;
+    const presentation = data.presentation as { kind?: unknown; provider?: unknown } | undefined;
+    if (presentation?.kind === "web_search") {
+      const provider = WEB_ACCESS_PROVIDERS.find(candidate => candidate === presentation.provider);
+      if (provider) return { kind: "web_search", provider };
+    }
     if (typeof data.diff === "string") return { kind: "edit_diff", diff: data.diff };
   }
   if (!content) return undefined;

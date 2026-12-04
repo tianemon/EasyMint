@@ -49,9 +49,11 @@ prompt and any reference images supplied to that tool.
 
 #### 2.2 Web search & page fetching (optional)
 
-When you configure a key for the selected web service, EasyMint sends search queries and target URLs
-to that service's API at `api.deepseek.com` or `api.tavily.com`. Search results and page contents enter
-the model context. The selected service needs a key to enable both tools.
+When you configure a search key, EasyMint sends search queries to the selected service at
+`api.tavily.com`, `api.deepseek.com`, `qianfan.baidubce.com` (Baidu Qianfan), or
+`open.feedcoopapi.com` (Doubao). Page extraction is configured independently and sends target URLs
+to the selected extraction service (Tavily or DeepSeek). Search results and extracted page contents
+enter the model context.
 
 If Tavily extraction fails in a development chat, the app may fetch the page directly from your computer.
 The target site can then see your IP address.
@@ -177,8 +179,9 @@ OpenRouter，或你自己填的 OpenAI / Anthropic 兼容接口）。项目方�
 
 #### 2.2 联网搜索与网页抓取（可选）
 
-给所选联网服务配置 Key 后，搜索词和待抓取的 URL 会发送到该服务的 API，也就是 `api.deepseek.com` 或
-`api.tavily.com`。搜索结果与网页正文会进入模型上下文。选中的服务需要配置 Key 才能启用这两项工具。
+配置搜索 Key 后，搜索词会发送给选定的服务，即 `api.tavily.com`、`api.deepseek.com`、
+`qianfan.baidubce.com`（百度千帆）或 `open.feedcoopapi.com`（火山豆包）。网页正文抓取独立配置，
+目标 URL 发给所选的抓取服务（Tavily 或 DeepSeek）。搜索结果与网页正文会进入模型上下文。
 
 普通开发会话中，Tavily 抓取失败时 EasyMint 可能从本机直接访问目标网页，此时目标站点可以看到你的 IP 地址。
 

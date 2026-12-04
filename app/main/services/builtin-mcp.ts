@@ -183,12 +183,11 @@ export async function createWebTools(options?: { cancellableWeb?: boolean; publi
     } as any) as any);
   }
 
-  // web_search 与 web_fetch 都使用当前所选服务的 Key。
   if (isToolEnabled("webSearch")) {
     tools.push(defineTool({
       name: "web_search", label: "联网搜索",
       description: "联网搜索并返回结果摘要（标题 + URL + 摘要片段）。适用：需要查实时/最新/在线信息、查某个话题有哪些来源时调用。"
-        + "拿到 URL 后配合 web_fetch 抓取整页读全文。动态渲染、需登录的查询可能无结果；没有匹配结果会明确告知。"
+        + "需要全文且当前有 web_fetch 时，可以用命中的 URL 抓取。没有匹配时返回空列表。"
         + "同一个问题只用一个搜索工具，避免重复请求。"
         + `\n${INTENT_REQUIREMENT}`,
       promptSnippet: "联网搜索并返回结果摘要",
@@ -202,8 +201,12 @@ export async function createWebTools(options?: { cancellableWeb?: boolean; publi
       }),
       async execute(_tid: any, params: any, signal?: AbortSignal) {
         const args = stripIntentParams(params) as { query: string; max_results?: number };
-        try { const t = await webSearch(args, options?.cancellableWeb ? signal : undefined, options?.publicSourcesOnly); return { content: [{ type: "text" as const, text: t }] }; }
-        catch (e) { return { ...(options?.publicSourcesOnly && { isError: true }), content: [{ type: "text" as const, text: `web_search 失败: ${(e as Error).message}` }] }; }
+        const outcome = await webSearch(args, signal);
+        return {
+          content: [{ type: "text" as const, text: "error" in outcome ? outcome.error : JSON.stringify(outcome) }],
+          details: { presentation: { kind: "web_search", provider: outcome.provider } },
+          isError: "error" in outcome,
+        };
       },
     } as any) as any);
   }

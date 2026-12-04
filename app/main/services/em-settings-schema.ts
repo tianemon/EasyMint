@@ -35,7 +35,7 @@
 
 // 仅类型导入（编译期擦除）——`store.ts` 值导入本模块，方向是单向的，运行时无循环依赖。
 import type { Settings } from "./store";
-import type { WebAccessSettings } from "../../shared/web-access";
+import { WEB_ACCESS_PROVIDERS, WEB_FETCH_PROVIDERS, type WebAccessProvider, type WebAccessSettings } from "../../shared/web-access";
 import { dropLegacyEncryptedApiKeys } from "./settings-legacy";
 
 /** 当前支持的结构版本。文件里的值高于此值时拒绝加载——否则老程序会把新结构的字段读成"没有"。 */
@@ -63,7 +63,10 @@ export const EM_PATH = {
   capabilityVisionApiKey: "capabilities.vision.apiKey",
   capabilityWebApiKey: "capabilities.web.apiKey",
   capabilityWebProvider: "capabilities.web.provider",
+  capabilityWebFetchProvider: "capabilities.web.fetchProvider",
   capabilityWebDeepSeekKey: "capabilities.web.deepseekApiKey",
+  capabilityWebBaiduKey: "capabilities.web.baiduApiKey",
+  capabilityWebDoubaoKey: "capabilities.web.doubaoApiKey",
   capabilityVoiceApiKey: "capabilities.voice.apiKey",
   /** 额外环境变量池：键名即注入给 MCP server 的环境变量名 */
   env: "env",
@@ -272,12 +275,33 @@ export function apiKeysFromDisk(data: Record<string, unknown>): Record<string, s
   return Object.keys(out).length > 0 ? out : undefined;
 }
 
+export const WEB_ACCESS_KEY_PATHS = {
+  deepseek: EM_PATH.capabilityWebDeepSeekKey,
+  baidu: EM_PATH.capabilityWebBaiduKey,
+  doubao: EM_PATH.capabilityWebDoubaoKey,
+} satisfies Record<Exclude<WebAccessProvider, "tavily">, string>;
+
 export function readWebAccessSettings(data: Record<string, unknown>): WebAccessSettings {
+  const storedProvider = getPath(data, EM_PATH.capabilityWebProvider);
+  const provider = WEB_ACCESS_PROVIDERS.find(candidate => candidate === storedProvider) ?? "tavily";
+  const storedFetchProvider = getPath(data, EM_PATH.capabilityWebFetchProvider);
+  // Older settings selected one provider for both tools.
+  const fetchProvider = WEB_FETCH_PROVIDERS.find(candidate => candidate === storedFetchProvider)
+    ?? (provider === "deepseek" ? "deepseek" : "tavily");
   const tavilyKey = dropLegacyEncryptedApiKeys(apiKeysFromDisk(data) ?? data.apiKeys as Record<string, string> | undefined)?.TAVILY_API_KEY;
-  const deepseekKey = getPath(data, EM_PATH.capabilityWebDeepSeekKey);
+  const readKey = (path: string): string => {
+    const value = getPath(data, path);
+    return typeof value === "string" ? value.trim() : "";
+  };
   return {
-    provider: getPath(data, EM_PATH.capabilityWebProvider) === "deepseek" ? "deepseek" : "tavily",
-    keys: { tavily: tavilyKey?.trim() ?? "", deepseek: typeof deepseekKey === "string" ? deepseekKey.trim() : "" },
+    provider,
+    fetchProvider,
+    keys: {
+      tavily: tavilyKey?.trim() ?? "",
+      deepseek: readKey(WEB_ACCESS_KEY_PATHS.deepseek),
+      baidu: readKey(WEB_ACCESS_KEY_PATHS.baidu),
+      doubao: readKey(WEB_ACCESS_KEY_PATHS.doubao),
+    },
   };
 }
 

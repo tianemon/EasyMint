@@ -16,9 +16,12 @@ it("offers model-key reuse after saving a DeepSeek provider in onboarding", asyn
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
 
   let configured = false;
-  const get = vi.fn(async () => ({ provider: "tavily", keys: { deepseek: "", tavily: "tavily-fixture" } }));
+  const initial = {
+    provider: "tavily", fetchProvider: "tavily", keys: { deepseek: "", tavily: "tavily-fixture", baidu: "", doubao: "" },
+  };
+  const get = vi.fn(async () => initial);
   const useDeepSeekKey = vi.fn(async () => ({
-    provider: "tavily", keys: { deepseek: "model-fixture", tavily: "tavily-fixture" },
+    ...initial, keys: { ...initial.keys, deepseek: "model-fixture" },
   }));
   Object.assign(window, { electronAPI: { settings: { webAccess: {
     get, useDeepSeekKey, canReuseDeepSeekKey: async () => configured,

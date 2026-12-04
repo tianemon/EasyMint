@@ -1,7 +1,7 @@
 import { parseMemorySettings, type MemorySettings } from "../../shared/memory";
 import type {ProjectRuleOwnership} from "./project-rule-files";
 import { parseNativeAiSettings, type NativeAiSettings } from "../../shared/native-ai";
-import type { WebAccessChange, WebAccessSettings } from "../../shared/web-access";
+import { hasWebFetchKey, type WebAccessChange, type WebAccessSettings } from "../../shared/web-access";
 import fs from "fs";
 import { normalizeUiLanguage, type UiLanguage } from "../../shared/i18n/locale";
 import path from "path";
@@ -10,7 +10,7 @@ import { resolveHome, emHome } from "../utils/paths";
 import { dropLegacyEncryptedApiKeys, dropLegacyEncryptedProviderKeys } from "./settings-legacy";
 import { LEGACY_PERMISSION_MODE_ALIASES, type PermissionMode } from "./permission/execution-context";
 import { atomicWrite, lockConfigDirectory } from "./native-config-storage";
-import { EM_PATH, SETTINGS_FIELDS, PROJECTED_FIELDS, apiKeysFromDisk, applyApiKeysToDisk, deletePath, flattenEmSettings, getPath, readWebAccessSettings, setPath } from "./em-settings-schema";
+import { EM_PATH, SETTINGS_FIELDS, PROJECTED_FIELDS, WEB_ACCESS_KEY_PATHS, apiKeysFromDisk, applyApiKeysToDisk, deletePath, flattenEmSettings, getPath, readWebAccessSettings, setPath } from "./em-settings-schema";
 
 /** 磁盘上的旧权限模式值归一到新三档（`restricted` / `sandbox` → `readonly`）。 */
 function normalizeStoredPermissionMode(raw: unknown): PermissionMode {
@@ -292,20 +292,24 @@ export class Store {
       const data: Record<string, unknown> = JSON.parse(fs.readFileSync(this.emSettingsPath, "utf-8"));
       const previous = readWebAccessSettings(data);
       if (change.action === "select") {
+        setPath(data, EM_PATH.capabilityWebFetchProvider, previous.fetchProvider);
         setPath(data, EM_PATH.capabilityWebProvider, change.provider);
+      } else if (change.action === "selectFetch") {
+        setPath(data, EM_PATH.capabilityWebFetchProvider, change.provider);
       } else if (change.provider === "tavily") {
         const keys = { ...data.apiKeys as Record<string, string> | undefined, ...apiKeysFromDisk(data) };
         applyApiKeysToDisk(data, { ...keys, TAVILY_API_KEY: change.key.trim() });
         deletePath(data, "apiKeys");
       } else if (change.key.trim()) {
-        // DeepSeek web credentials can be model keys and must stay out of the MCP environment pool.
-        setPath(data, EM_PATH.capabilityWebDeepSeekKey, change.key.trim());
+        setPath(data, WEB_ACCESS_KEY_PATHS[change.provider], change.key.trim());
       } else {
-        deletePath(data, EM_PATH.capabilityWebDeepSeekKey);
+        deletePath(data, WEB_ACCESS_KEY_PATHS[change.provider]);
       }
       atomicWrite(this.emSettingsPath, JSON.stringify(data, null, 2));
       const settings = readWebAccessSettings(data);
-      return { settings, availabilityChanged: Boolean(previous.keys[previous.provider]) !== Boolean(settings.keys[settings.provider]) };
+      const availabilityChanged = Boolean(previous.keys[previous.provider]) !== Boolean(settings.keys[settings.provider])
+        || hasWebFetchKey(previous) !== hasWebFetchKey(settings);
+      return { settings, availabilityChanged };
     } finally { release(); }
   }
 

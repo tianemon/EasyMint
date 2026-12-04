@@ -254,9 +254,11 @@ Authentication depends on the provider:
 
 ## Web search
 
-In **Settings → Models → Model capabilities → Web access** or during onboarding, you can save keys for both DeepSeek and Tavily and select one service for search and page extraction. DeepSeek can use the same API key as your model. [Create a Tavily key](https://app.tavily.com/home)
+In **Settings → Models → Model capabilities → Web access** or during onboarding, save separate keys for Tavily, DeepSeek, Baidu Qianfan, and Doubao and choose one web search provider. Search settings are independent of your model, and the chat tool row shows the provider used. DeepSeek's standalone search and extraction APIs are billed separately and can use an existing official DeepSeek model key. [Create a Tavily key](https://app.tavily.com/home) · [DeepSeek API docs](https://api-docs.deepseek.com/guides/search/)
 
-Search and extraction use the selected service's key. DeepSeek uses its standalone Search and Fetch APIs, and Tavily uses basic search and extraction. Development chats using Tavily may fetch a page directly from your computer if extraction fails. [DeepSeek API docs](https://api-docs.deepseek.com/guides/search/) · [Tavily credits](https://docs.tavily.com/documentation/api-credits) · [Privacy notice](PRIVACY.md)
+Set page extraction independently to Tavily, DeepSeek, or Off. Upgrades retain the previous service selection. Development chats using Tavily may fetch a page directly from your computer if extraction fails. [Privacy notice](PRIVACY.md)
+
+Baidu Qianfan provides 1,500 free standard web searches per month, allocated daily. Doubao Custom and Global share 500 free monthly requests. Your provider account determines what happens when those allowances run out. EasyMint leaves the service enabled and does not estimate your remaining quota. [Baidu search allowance](https://cloud.baidu.com/doc/qianfan-api/s/Jmwbl4qxs) · [Doubao search allowance](https://docs.volcengine.com/docs/networked-search/networked-search?lang=zh) · [Tavily credits](https://docs.tavily.com/documentation/api-credits)
 
 Clearing the selected service's key disables EasyMint's built-in search and extraction tools. Configured MCP tools or commands run by an agent can have their own networking permissions and capabilities.
 

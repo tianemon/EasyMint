@@ -19,7 +19,7 @@ vi.mock("./hooks", () => ({ validateTaskStatus: () => undefined }));
 vi.mock("./pi-sdk", () => ({ getDefineToolFn: async () => (t: unknown) => t }));
 vi.mock("./api-clients", () => ({
   isToolEnabled: () => true,
-  webSearch: async (a: Record<string, unknown>) => { h.calls.push(a); return "搜索结果"; },
+  webSearch: async (a: Record<string, unknown>) => { h.calls.push(a); return { provider: "baidu", results: [] }; },
   webFetch: async (a: Record<string, unknown>) => { h.calls.push(a); return "抓取结果"; },
 }));
 
@@ -72,7 +72,8 @@ describe("web_search / web_fetch 的意图字段", () => {
     const sr = await search.execute("id", { query: "某关键词", _intent: "查竞品资料" });
     const fr = await fetch.execute("id", { url: "https://a.com", _intent: "读官方文档" });
     expect(h.calls).toEqual([{ query: "某关键词" }, { url: "https://a.com" }]);
-    expect(sr.content[0]!.text).toBe("搜索结果");
+    expect(JSON.parse(sr.content[0]!.text)).toEqual({ provider: "baidu", results: [] });
+    expect(sr).toMatchObject({ details: { presentation: { kind: "web_search", provider: "baidu" } }, isError: false });
     expect(fr.content[0]!.text).toBe("抓取结果");
   });
 });

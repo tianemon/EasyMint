@@ -991,6 +991,8 @@ function SingleToolCard({ item, streaming, initiallyExpanded = false }: { item: 
   };
 
   const contentErr = item.resultError;
+  const searchSource = item.presentation?.kind === "web_search"
+    ? uiText(`ui.WebCapabilityConfig.provider.${item.presentation.provider}`) : undefined;
   const quietProtectionBlock = isQuietSystemProtectionBlock(item.result, contentErr, item.presentation);
   const fullAccessRequired = isFullAccessRequiredBlock(item.result, contentErr, item.presentation);
   const visualError = contentErr && !quietProtectionBlock && !fullAccessRequired;
@@ -998,7 +1000,7 @@ function SingleToolCard({ item, streaming, initiallyExpanded = false }: { item: 
   // (命令是输入,失败更需看到它排查;输出本来就不展示);其他工具(diff/write 内容等)内容来自 result,仍等结果到达
   const hasExpandable = item.name === "bash"
     ? (!!bashCmd || !!bashOutput)
-    : !!item.result && !contentErr;
+    : !!item.result && (!contentErr || !!searchSource);
 
   // read(查看)特例:文件内容已在链接中(点击文件名在 tab 打开即可看),结果不再展示、无需展开——
   // 只渲染「查看 + 文件链接」标题行(无折叠箭头/无展开区)
@@ -1053,6 +1055,9 @@ function SingleToolCard({ item, streaming, initiallyExpanded = false }: { item: 
         <span className="shrink-0 flex items-center gap-1.5 min-w-0 text-[var(--color-tool-title)] group-hover:text-text-primary transition-colors">
           <ToolIcon name={item.name} />
           <span className="whitespace-nowrap" style={{ fontSize: "var(--text-caption)" }}>{label}</span>
+          {searchSource && (
+            <span className="whitespace-nowrap text-text-muted" style={{ fontSize: "var(--text-caption)" }}>· {searchSource}</span>
+          )}
           {bashTitle && (
             <span className="truncate max-w-[200px] text-text-muted" style={{ fontSize: "var(--text-caption)" }}>· {bashTitle}</span>
           )}
@@ -1112,7 +1117,7 @@ function SingleToolCard({ item, streaming, initiallyExpanded = false }: { item: 
         <div className="overflow-hidden min-w-0">
           {hasExpandable && (
             // 展开区:纯色块,底色比气泡深一档;内容随工具类型
-            // 失败(contentErr)时不渲染任何正文——标题已标红即失败提示(报错/状态文案都不展示)
+            // Search failures carry a safe reason to display when choosing another provider.
             isDiffResult ? (
               <div className="msg-process-detail mt-[2px] rounded-[var(--radius-lg)]" style={{ background: "var(--thinking-body)" }}>
                 <div className="px-3 py-2"><DiffView text={item.result!} filePath={filePath} presentation={item.presentation} /></div>
@@ -1193,6 +1198,8 @@ function ToolResultOnlyView({ block }: { block: ToolResultOnlyBlock }): JSX.Elem
   const isDiff = (block.presentation ?? toolPresentation(block.content))?.kind === "edit_diff";
   // 标签:工具原名(与工具卡片一致);缺省"工具结果"
   const label = block.name || uiText("ui.ChatBlocks.toolResult");
+  const searchSource = block.presentation?.kind === "web_search"
+    ? uiText(`ui.WebCapabilityConfig.provider.${block.presentation.provider}`) : undefined;
   const stats = isDiff ? diffCount(block.content, block.presentation) : null;
   // 精简显示:read/write → 路径;bash → 命令(显示在标题行,不占内容区)
   const inp = block.input;
@@ -1208,7 +1215,7 @@ function ToolResultOnlyView({ block }: { block: ToolResultOnlyBlock }): JSX.Elem
   return (
     <div className={`mt-1.5 mb-1 rounded-[var(--radius-lg)] border overflow-hidden ${block.isError ? "border-danger-border" : "border-border"}`}>
       <div className="flex items-center justify-between gap-2 px-3 py-1.5 bg-surface-alt text-text-muted uppercase tracking-wider font-semibold border-b border-border" style={{ fontSize: "var(--text-caption)" }}>
-        <span className="shrink-0">{label}</span>
+        <span className="shrink-0">{label}{searchSource && <span className="normal-case"> · {searchSource}</span>}</span>
         {block.imagePath && <button type="button" className="normal-case font-mono text-[var(--color-link)] hover:underline" title={block.imagePath} onClick={() => { void useViewerStore.getState().openImageFile(block.imagePath!); }}>{baseName(block.imagePath)}</button>}
         {block.durationMs !== undefined && <span className="normal-case font-normal tabular-nums" title={uiText("pi.toolDuration")}>{(block.durationMs / 1000).toFixed(1)}s</span>}
         {summary && (

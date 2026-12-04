@@ -25,18 +25,21 @@ const { isDuplicateProvider, saveProviderConfig } = await import("./ProviderSett
 
 const countOf = (html: string, needle: string): number => html.split(needle).length - 1;
 
-describe("联网设置和首次引导共用两组 Key 和同一组单选项", () => {
-  for (const Component of [ProvidersTab, WebAccessSection]) it(`${Component.name} renders both services and the model key hint`, () => {
+describe("联网设置和首次引导共用搜索与抓取配置", () => {
+  for (const Component of [ProvidersTab, WebAccessSection]) it(`${Component.name} renders four search keys and independent extraction controls`, () => {
     const html = renderToStaticMarkup(createElement(Component));
     expect(countOf(html, 'aria-label="DeepSeek API Key"')).toBe(1);
     expect(countOf(html, 'aria-label="Tavily API Key"')).toBe(1);
+    expect(countOf(html, `aria-label="${uiText("ui.WebCapabilityConfig.provider.baidu")} API Key"`)).toBe(1);
+    expect(countOf(html, `aria-label="${uiText("ui.WebCapabilityConfig.provider.doubao")} API Key"`)).toBe(1);
     expect(html).toContain(uiText("ui.WebCapabilityConfig.deepseekKeyHint"));
-    const radios = html.match(/<input\b[^>]*type="radio"[^>]*>/gu)?.filter(input => /value="(?:deepseek|tavily)"/u.test(input)) ?? [];
-    expect(radios).toHaveLength(2);
-    expect(radios[0]).toContain('value="deepseek"');
-    expect(radios[1]).toContain('value="tavily"');
-    expect(radios[0]?.match(/name="[^"]+"/u)?.[0]).toBe(radios[1]?.match(/name="[^"]+"/u)?.[0]);
-    expect(radios.filter(input => input.includes('checked=""'))).toHaveLength(1);
+    const radios = html.match(/<input\b[^>]*type="radio"[^>]*>/gu) ?? [];
+    const search = radios.filter(input => /name="[^"]*-search"/u.test(input));
+    const fetch = radios.filter(input => /name="[^"]*-fetch"/u.test(input));
+    expect(search.map(input => input.match(/value="([^"]+)"/u)?.[1])).toEqual(["deepseek", "tavily", "baidu", "doubao"]);
+    expect(fetch.map(input => input.match(/value="([^"]+)"/u)?.[1])).toEqual(["deepseek", "tavily", "off"]);
+    expect(search.filter(input => input.includes('checked=""'))).toHaveLength(1);
+    expect(fetch.filter(input => input.includes('checked=""'))).toHaveLength(1);
     // 旧独立识图工具已移除，设置页不再提供失效的视觉 Key 字段。
     expect(countOf(html, "VISION_API_KEY")).toBe(0);
   });

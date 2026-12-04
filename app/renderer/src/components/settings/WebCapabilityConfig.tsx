@@ -1,10 +1,15 @@
 import { useEffect, useId, useRef, useState } from "react";
-import { WEB_ACCESS_PROVIDERS, type WebAccessChange, type WebAccessProvider, type WebAccessSettings } from "@shared/web-access";
+import {
+  WEB_ACCESS_PROVIDERS, WEB_FETCH_PROVIDERS,
+  type WebAccessChange, type WebAccessProvider, type WebAccessSettings,
+} from "@shared/web-access";
 import { uiText, useUiLocale } from "../../lib/i18n";
 import { useSettingsStore } from "../../stores/settings-store";
 
-const PROVIDER_LABEL: Record<WebAccessProvider, string> = { deepseek: "DeepSeek", tavily: "Tavily" };
-const EMPTY_KEYS = { deepseek: "", tavily: "" };
+const EMPTY_KEYS: WebAccessSettings["keys"] = { deepseek: "", tavily: "", baidu: "", doubao: "" };
+const KEY_PLACEHOLDERS: Record<WebAccessProvider, string> = {
+  deepseek: "sk-...", tavily: "tvly-...", baidu: "API Key", doubao: "API Key",
+};
 const TAVILY_KEY_URL = "https://app.tavily.com/home";
 
 // Pricing follows https://docs.tavily.com/documentation/api-credits and the basic endpoints in api-clients.ts.
@@ -92,8 +97,9 @@ export function WebCapabilityConfig({ showQuotaHints = false }: { showQuotaHints
     pending.current = pending.current.then(async () => {
       const saved = persisted.current;
       if (!saved) return;
-      if (change.action === "select" ? change.provider === saved.provider
-        : !shouldPersistWebKey(change.key, true, saved.keys[change.provider])) return;
+      if (change.action === "select" && change.provider === saved.provider) return;
+      if (change.action === "selectFetch" && change.provider === saved.fetchProvider) return;
+      if (change.action === "saveKey" && !shouldPersistWebKey(change.key, true, saved.keys[change.provider])) return;
 
       const next = await api.update(change);
       applySettings(next);
@@ -124,71 +130,95 @@ export function WebCapabilityConfig({ showQuotaHints = false }: { showQuotaHints
 
   const selected = settings?.provider ?? "tavily";
   return (
-    <fieldset className="min-w-0 space-y-3" aria-label={uiText("ui.ProvidersTab.webAccess")}>
-      {WEB_ACCESS_PROVIDERS.map(provider => {
-        const label = PROVIDER_LABEL[provider];
-        const show = visibleKey === provider;
-        const keyDisabled = !settings || (provider === "deepseek" && importingKey);
-        return (
-          <div key={provider} className="space-y-1.5">
-            <label className="flex w-fit cursor-pointer items-center gap-2 text-xs font-medium text-text-primary">
-              <input
-                type="radio" name={group} value={provider} checked={selected === provider} disabled={!settings}
-                className="accent-[var(--color-accent)]"
-                onChange={() => save({ action: "select", provider })}
-              />
-              {label}
-            </label>
-            <div className="relative">
-              <input
-                type={show ? "text" : "password"}
-                className="em-input w-full px-2 py-1.5 pr-7 text-text-primary text-xs"
-                aria-label={`${label} API Key`}
-                placeholder={provider === "deepseek" ? "sk-..." : "tvly-..."}
-                autoComplete="off"
-                disabled={keyDisabled}
-                value={drafts[provider]}
-                onChange={event => {
-                  const key = event.currentTarget.value;
-                  setDrafts(previous => ({ ...previous, [provider]: key }));
-                }}
-                onBlur={event => save({ action: "saveKey", provider, key: event.currentTarget.value })}
-                onKeyDown={event => { if (event.key === "Enter") event.currentTarget.blur(); }}
-              />
-              <button
-                type="button" disabled={keyDisabled}
-                className="absolute right-1.5 top-1/2 -translate-y-1/2 text-text-secondary hover:text-text-primary transition-colors"
-                onClick={() => setVisibleKey(show ? undefined : provider)}
-                aria-label={`${label} ${uiText(show ? "ui.WebCapabilityConfig.hideKey" : "ui.WebCapabilityConfig.showKey")}`}
-              >
-                {show ? (
-                  <svg className="w-3.5 h-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d="M17.94 17.94A10.07 10.07 0 0112 20c-7 0-11-8-11-8a18.45 18.45 0 015.06-5.94M9.9 4.24A9.12 9.12 0 0112 4c7 0 11 8 11 8a18.5 18.5 0 01-2.16 3.19m-6.72-1.07a3 3 0 11-4.24-4.24"/><line x1="1" y1="1" x2="23" y2="23"/></svg>
-                ) : (
-                  <svg className="w-3.5 h-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"/><circle cx="12" cy="12" r="3"/></svg>
-                )}
-              </button>
-            </div>
-            {provider === "deepseek" ? (
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <p className="text-[length:var(--text-2xs)] text-text-muted">{uiText("ui.WebCapabilityConfig.deepseekKeyHint")}</p>
-                {reuseAvailable && !deepSeekKey && !drafts.deepseek.trim() && (
-                  <button type="button" className="settings-action settings-action--compact" disabled={importingKey} onClick={importDeepSeekKey}>
-                    {uiText("voiceInput.reuseDeepSeekConfirm")}
-                  </button>
-                )}
+    <div className="min-w-0 space-y-4">
+      <fieldset className="min-w-0 space-y-3">
+        <legend className="pb-2 text-xs font-medium text-text-secondary">{uiText("ui.WebCapabilityConfig.searchProvider")}</legend>
+        {WEB_ACCESS_PROVIDERS.map(provider => {
+          const label = uiText(`ui.WebCapabilityConfig.provider.${provider}`);
+          const show = visibleKey === provider;
+          const keyDisabled = !settings || (provider === "deepseek" && importingKey);
+          return (
+            <div key={provider} className="space-y-1.5">
+              <label className="flex w-fit cursor-pointer items-center gap-2 text-xs font-medium text-text-primary">
+                <input
+                  type="radio" name={`${group}-search`} value={provider} checked={selected === provider} disabled={!settings}
+                  className="accent-[var(--color-accent)]"
+                  onChange={() => save({ action: "select", provider })}
+                />
+                {label}
+              </label>
+              <div className="relative">
+                <input
+                  type={show ? "text" : "password"}
+                  className="em-input w-full px-2 py-1.5 pr-7 text-text-primary text-xs"
+                  aria-label={`${label} API Key`}
+                  placeholder={KEY_PLACEHOLDERS[provider]}
+                  autoComplete="off"
+                  disabled={keyDisabled}
+                  value={drafts[provider]}
+                  onChange={event => {
+                    const key = event.currentTarget.value;
+                    setDrafts(previous => ({ ...previous, [provider]: key }));
+                  }}
+                  onBlur={event => save({ action: "saveKey", provider, key: event.currentTarget.value })}
+                  onKeyDown={event => { if (event.key === "Enter") event.currentTarget.blur(); }}
+                />
+                <button
+                  type="button" disabled={keyDisabled}
+                  className="absolute right-1.5 top-1/2 -translate-y-1/2 text-text-secondary hover:text-text-primary transition-colors"
+                  onClick={() => setVisibleKey(show ? undefined : provider)}
+                  aria-label={`${label} ${uiText(show ? "ui.WebCapabilityConfig.hideKey" : "ui.WebCapabilityConfig.showKey")}`}
+                >
+                  {show ? (
+                    <svg className="w-3.5 h-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d="M17.94 17.94A10.07 10.07 0 0112 20c-7 0-11-8-11-8a18.45 18.45 0 015.06-5.94M9.9 4.24A9.12 9.12 0 0112 4c7 0 11 8 11 8a18.5 18.5 0 01-2.16 3.19m-6.72-1.07a3 3 0 11-4.24-4.24"/><line x1="1" y1="1" x2="23" y2="23"/></svg>
+                  ) : (
+                    <svg className="w-3.5 h-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"/><circle cx="12" cy="12" r="3"/></svg>
+                  )}
+                </button>
               </div>
-            ) : !settings?.keys.tavily && <TavilyHint showQuotaHints={showQuotaHints} />}
-          </div>
-        );
-      })}
-      {settings?.keys[selected] && (
-        <p role="status" className="text-[length:var(--text-2xs)] text-text-muted">
-          {uiText("ui.WebCapabilityConfig.activeService", { provider: PROVIDER_LABEL[selected] })}
-        </p>
-      )}
+              {provider === "deepseek" ? (
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <p className="text-[length:var(--text-2xs)] text-text-muted">{uiText("ui.WebCapabilityConfig.deepseekKeyHint")}</p>
+                  {reuseAvailable && !deepSeekKey && !drafts.deepseek.trim() && (
+                    <button type="button" className="settings-action settings-action--compact" disabled={importingKey} onClick={importDeepSeekKey}>
+                      {uiText("voiceInput.reuseDeepSeekConfirm")}
+                    </button>
+                  )}
+                </div>
+              ) : provider === "tavily" && !settings?.keys.tavily && <TavilyHint showQuotaHints={showQuotaHints} />}
+            </div>
+          );
+        })}
+        {settings && !settings.keys[selected] && (
+          <p role="status" className="text-[length:var(--text-2xs)] text-text-muted">
+            {uiText("ui.WebCapabilityConfig.keyRequired", { provider: uiText(`ui.WebCapabilityConfig.provider.${selected}`) })}
+          </p>
+        )}
+      </fieldset>
+      <fieldset className="min-w-0 space-y-1.5">
+        <legend className="pb-1 text-xs font-medium text-text-secondary">{uiText("ui.WebCapabilityConfig.fetchProvider")}</legend>
+        <div className="flex flex-wrap items-center gap-x-4 gap-y-2">
+          {WEB_FETCH_PROVIDERS.map(provider => (
+            <label key={provider} className="flex w-fit cursor-pointer items-center gap-2 text-xs font-medium text-text-primary">
+              <input
+                type="radio" name={`${group}-fetch`} value={provider}
+                checked={(settings?.fetchProvider ?? "tavily") === provider} disabled={!settings}
+                className="accent-[var(--color-accent)]"
+                onChange={() => save({ action: "selectFetch", provider })}
+              />
+              {provider === "off" ? uiText("ui.WebCapabilityConfig.fetchOff") : uiText(`ui.WebCapabilityConfig.provider.${provider}`)}
+            </label>
+          ))}
+        </div>
+        {settings && settings.fetchProvider !== "off" && settings.fetchProvider !== selected && !settings.keys[settings.fetchProvider] && (
+          <p role="status" className="text-[length:var(--text-2xs)] text-text-muted">
+            {uiText("ui.WebCapabilityConfig.keyRequired", { provider: uiText(`ui.WebCapabilityConfig.provider.${settings.fetchProvider}`) })}
+          </p>
+        )}
+      </fieldset>
       {error && (
         <p role="alert" className="text-xs text-danger">{uiText(error === "load" ? "ui.WebCapabilityConfig.loadFailed" : "ui.WebCapabilityConfig.saveFailed")}</p>
       )}
-    </fieldset>
+    </div>
   );
 }
