@@ -1,3 +1,5 @@
+import { z } from "zod";
+import type { MintBotSessionGroup } from "../../shared/mintbot";
 import type { ProjectService } from "./project-service";
 import type { getDefineToolFn } from "./pi-sdk";
 import { historyTool, projectSessionReadCondition, readProjectSession } from "./project-session-read";
@@ -6,6 +8,13 @@ import { bindProjectDirectory, sameProjectDirectory, type ProjectDirectory } fro
 
 type ReadProjects = Pick<ProjectService, "list">;
 const clientInfo = { name: "easymint-mintbot", version: "1" };
+const directoryQuery = z.object({
+  action: z.literal("list_directory"),
+  project: z.string().trim().min(1).optional(),
+  query: z.string().trim().max(500).optional(),
+  limit: z.number().int().min(1).max(50).default(20),
+  offset: z.number().int().nonnegative().default(0),
+}).strict();
 
 type HistoryResult = Awaited<ReturnType<typeof readProjectSession>> & { workspaceId?: string };
 /** Device-facing contract. The caller sends project/session references; this implementation resolves local paths. */
@@ -62,8 +71,9 @@ export function createMintBotHistoryTools(
   requestedAt?: Date,
   live?: {
     source(): {projectId: string; sessionId?: string} | undefined;
-    status(id: string): string;
+    status(id: string, projectId: string): "running" | "idle" | undefined;
     recent(sessionId?: string): Promise<unknown>;
+    directory?(signal?: AbortSignal): Promise<MintBotSessionGroup[]>;
   },
   reader = localMintBotProjectReader(projects),
 ) {
@@ -71,13 +81,34 @@ export function createMintBotHistoryTools(
     defineTool({
       name: historyTool.name,
       label: "EasyMint 项目与会话记录",
-      description: historyTool.description + (live ? " 省略项目可使用来源项目。read_recent 读取当前窗口所选或点名会话的最近消息和实时状态。" : ""),
+      description: historyTool.description + (live ? " 省略项目可使用来源项目。read_recent 读取来源项目的最近消息和实时状态。" : "") +
+        (live?.directory ? " list_directory 查看各工作空间的会话类型、状态和跟进任务。project 可填工作空间 ID 或名称，省略则查全部。query 筛选标题。" : ""),
       parameters: live ? { ...historyTool.inputSchema, properties: { ...historyTool.inputSchema.properties,
-        action: {type:"string", enum:[...historyTool.inputSchema.properties.action.enum, "read_recent"]},
+        action: {type:"string", enum:[...historyTool.inputSchema.properties.action.enum, "read_recent", ...(live.directory ? ["list_directory"] : [])]},
       } } : historyTool.inputSchema,
       async execute(_id: string, raw: Record<string, unknown>, signal?: AbortSignal) {
         signal?.throwIfAborted();
         const source = live?.source();
+        if (raw.action === "list_directory" && live?.directory) {
+          const {project,query,limit,offset} = directoryQuery.parse(raw);
+          const groups = await live.directory(signal);
+          signal?.throwIfAborted();
+          const exact = project && groups.find(group => group.id === project);
+          const selected = exact ? [exact] : project
+            ? groups.filter(group => group.name.toLowerCase() === project.toLowerCase()) : groups;
+          if (project && selected.length !== 1) {
+            const matches = selected.map(({id,name}) => ({id,name}));
+            const status = matches.length ? "ambiguous_workspace" : "workspace_not_found";
+            return {content:[{type:"text" as const,text:JSON.stringify({status,matches})}],details:{}};
+          }
+          const needle = query?.toLowerCase();
+          const rows = selected.flatMap(({id,name,projectId,sessions}) => sessions
+            .filter(session => !needle || session.title.toLowerCase().includes(needle))
+            .map(({id:sessionId,...session}) => ({workspace:{id,name},projectId,sessionId,...session})));
+          return {content:[{type:"text" as const,text:JSON.stringify({
+            sessions:rows.slice(offset,offset+limit),total:rows.length,nextOffset:offset+limit<rows.length ? offset+limit : null,
+          })}],details:{}};
+        }
         if (raw.action === "read_recent" && live) {
           if (!source || (raw.project && raw.project !== source.projectId && raw.project !== projects.list().find(p => p.id === source.projectId)?.name)) throw new Error("请在来源项目读取实时状态，其他项目请读取历史轮次。");
           const snapshot = await live.recent(typeof raw.sessionId === "string" ? raw.sessionId : undefined);
@@ -109,12 +140,10 @@ export function createMintBotHistoryTools(
           });
           const result = toolResponse(response);
           const page=result.content[0] ? JSON.parse(result.content[0].text) : undefined;
-          if (source && live && live.source()?.projectId === source.projectId && args.action === "list_sessions" && page && result.content[0]) {
-            if (page.projectId === source.projectId && Array.isArray(page.sessions)) {
-              page.selectedSessionId = source.sessionId;
-              for (const session of page.sessions) session.status = live.status(session.sessionId);
-              result.content[0].text = JSON.stringify(page);
-            }
+          if (live && args.action === "list_sessions" && typeof page?.projectId === "string" && Array.isArray(page.sessions) && result.content[0]) {
+            if (source && source.projectId === page.projectId && live.source()?.projectId === source.projectId) page.selectedSessionId = source.sessionId;
+            for (const session of page.sessions) session.status = live.status(session.sessionId,page.projectId);
+            result.content[0].text = JSON.stringify(page);
           }
           signal?.throwIfAborted();
           // A known-empty catalog has no paths or names. Ranked pages with local identifiers remain evidence.

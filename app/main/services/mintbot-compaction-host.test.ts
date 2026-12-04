@@ -775,6 +775,23 @@ it("publishes a normal task reply after the current user turn and links a later 
       expect(ledger.details(failed)[0]).toMatchObject({state:"failed",mainReview:{outcome:"partial",text:failureReply}});
       expect((await ipc("view") as MintBotView).messages.filter(message=>message.text===failureReply)).toHaveLength(1);
     });
+
+    const incomplete=randomUUID();
+    worker(incomplete,"第五项核对");
+    const workerReport="已核对目录。".repeat(350)+"仍缺实际运行回执。";
+    const partialReply="第五项已核对目录，实际运行还待补验。";
+    faux.setResponses([context=>{
+      expect(JSON.stringify(context.messages)).toContain("仍缺实际运行回执。");
+      return fauxAssistantMessage(partialReply);
+    }]);
+    ledger.report(incomplete,1,"terminal","incomplete",workerReport);
+    ledger.transition({runId:incomplete,state:"result",result:workerReport},1);
+    await ipc("refresh-tasks");
+    await vi.waitFor(async()=>{
+      expect(ledger.details(incomplete)[0]).toMatchObject({state:"attention",mainReview:{outcome:"partial",text:partialReply}});
+      expect(ledger.deliveryReceipts([incomplete],Infinity).get(incomplete)).toMatchObject({state:"published"});
+      expect((await ipc("view") as MintBotView).messages.filter(message=>message.text===partialReply)).toHaveLength(1);
+    });
   } finally {
     release.release();
     await fixture.pause?.(true); fixture.pause=undefined;fixture.handlers.clear();

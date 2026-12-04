@@ -1,5 +1,5 @@
 import path from "node:path";
-import type { MintBotSessionGroup, MintBotTaskRun, MintBotTaskState } from "../../shared/mintbot";
+import type { MintBotSessionGroup, MintBotTaskRun } from "../../shared/mintbot";
 import type { ProjectService } from "./project-service";
 import { getSessionManagerClass } from "./pi-sdk";
 import { resolveHome } from "../utils/paths";
@@ -13,9 +13,10 @@ export async function mintBotSessionDirectory(options: {
   tasks: MintBotTaskRun[];
   running(sessionId:string): boolean;
   followed?(runId:string): boolean;
+  signal?: AbortSignal;
 }): Promise<MintBotSessionGroup[]> {
   const SM = await getSessionManagerClass();
-  const [ordinary, owned] = await Promise.all([SM.listAll(), SM.listAll(options.directory)]);
+  const [ordinary, owned] = await Promise.all([SM.listAll(undefined,options.signal), SM.listAll(options.directory,undefined,options.signal)]);
   const tasks = new Map<string,MintBotTaskRun>();
   for (const task of options.tasks) {
     if ((task.kind === "work" || task.kind === "research") && task.agentId) {
@@ -48,7 +49,7 @@ export async function mintBotSessionDirectory(options: {
     if (!group) continue;
     const task = options.tasks.find(item => item.trackedSession && item.projectId === group.projectId && item.sessionId === session.id &&
       options.followed?.(item.runId));
-    const state:MintBotTaskState | undefined = options.running(session.id) ? "running" : undefined;
+    const state = options.running(session.id) ? "running" : "idle";
     group.sessions.push({id:session.id,kind:"development",title:session.name || session.firstMessage.slice(0,80),state,taskId:task?.id});
   }
   for (const [cwd,group] of groups) {

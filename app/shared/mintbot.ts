@@ -113,7 +113,7 @@ export interface MintBotSessionGroup {
     id: string;
     kind: "main" | "temporary" | "development";
     title: string;
-    state?: MintBotTaskState;
+    state?: MintBotTaskState | "idle";
     taskId?: string;
   }>;
 }

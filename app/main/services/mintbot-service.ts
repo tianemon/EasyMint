@@ -159,6 +159,10 @@ function createBotRuntime(host:BotHost, store:Store, coordinator:SessionCoordina
   })().catch(error => console.warn("[mintbot] Unread state could not be initialized", error));
   const currentTasks = () => latestTaskRuns(ledger.all());
   const latest = (taskId: string) => currentTasks().find(task => task.id === taskId);
+  const sessionDirectory = (signal?: AbortSignal) => mintBotSessionDirectory({
+    directory,sessionFile,botName:profile().name,projects,tasks:currentTasks(),signal,
+    running:id=>agents.isSessionRunning(id),followed:id=>sessionTurns.get(id)?.live() ?? false,
+  });
 
   function companionState(): MintBotCompanionState {
     const {waiting,working,notice} = companionActivity ??= ledger.companionActivity();
@@ -834,7 +838,8 @@ function createBotRuntime(host:BotHost, store:Store, coordinator:SessionCoordina
       }),
       ...createMintBotHistoryTools(defineTool, projects, (_source,id,hasEvidence) => localReadDetails(id,hasEvidence), receivedAt, {
         source: () => activeSource(origin),
-        status: id => agents.getChatStatus(id),
+        status: (id,projectId) => projects.get(projectId)?.exists ? agents.getChatStatus(id) : undefined,
+        directory: event ? undefined : sessionDirectory,
         async recent(sessionId) {
           const target = await targetSession(origin, sessionId);
           const messages = await getSessionMessages(target.sessionId, target.project.path);
@@ -879,7 +884,8 @@ function createBotRuntime(host:BotHost, store:Store, coordinator:SessionCoordina
             }));
             const delivery = ledger.deliveryReceipts(page.map(task=>task.runId),cutoff);
             return deliveryEvidenceResult({ total: records.length, recentReports, tasks: page.map(task => ({
-              ...taskLabel(task), paused:task.paused, project: task.projectName ?? task.projectId, delivery:visibleDelivery(delivery.get(task.runId)),
+              ...taskLabel(task), paused:task.paused, project: task.projectName ?? task.projectId,
+              projectId:task.projectId, sessionId:task.sessionId, delivery:visibleDelivery(delivery.get(task.runId)),
             })) });
           }
           if (!authorizedTask(input.taskId)) throw new Error("该回报只关联原任务的资料。");
@@ -907,6 +913,7 @@ function createBotRuntime(host:BotHost, store:Store, coordinator:SessionCoordina
           }
           const delivery = visibleDelivery(ledger.deliveryReceipts([record.runId],cutoff).get(record.runId));
           return deliveryEvidenceResult({ ...taskLabel(record), runId:record.runId, delivery, pendingFinal, notices, nextNoticeOffset: delivered.length > noticeOffset + 20 ? noticeOffset + 20 : undefined, files, executionRole: record.executionRole, executionMode: record.executionMode, executionTools: record.executionTools,
+            projectId:record.projectId, sessionId:record.sessionId, paused:record.paused,
             instruction: record.effectiveInstruction ?? record.instruction, receivedDay: record.effectiveDay ?? record.receivedDay, condition: record.condition, muted: !!record.muted, error: record.error,
             scopeVersion: record.scopeVersion, requiredScopeVersion: record.requiredScopeVersion,
             inbox: record.inbox?.map(({text,status,version,kind,sender,answerTo})=>({text,status,version,kind,sender,answerTo})),
@@ -1129,13 +1136,14 @@ function createBotRuntime(host:BotHost, store:Store, coordinator:SessionCoordina
       name: "dispatch_agent", label: "安排后台任务",
       description: "交代目标、相关材料、约束和验收要求。沿用同一工作线时传 reuseTaskId。当前任务追加或续做用 update_task。",
       parameters: { type: "object", additionalProperties: false, properties: {
-        role: { type: "string", enum: callableTemplates("mintbot").list().items.map(item => item.id) },
+        role: { type: "string", enum: callableTemplates("mintbot").list().items.map(item => item.id), description:"本次任务采用的执行模板 ID。" },
         memoryScopes: workerMemoryParameter,
         title: { type: "string" }, instruction: { type: "string" },
         project: { type: "string", description: "项目执行时填写选定的登记项目 ID。续做沿用原目标" },
         reuseTaskId: { type: "string" }, materialRefs: materialRefsParameter,
         contextScope: { type: "string", enum: ["public", "project"], description: "说明涉及已有项目资料时选 project，原始查询资料可按引用交接" },
-        readOnly: { type: "boolean" }, reportPath: { type: "string", description: "调查报告的指定项目内路径" },
+        readOnly: { type: "boolean", description:"选择 EasyMint 只读工具集。只使用读取能力，无法执行任何命令，包括 Git 状态查询。需要在现有权限下运行命令来调查时，把保持项目原样的要求写进 instruction。" },
+        reportPath: { type: "string", description: "调查报告的指定项目内路径" },
         requiresReport: reportParameter,
         verificationChecks: {...verificationParameter, description:"需要逐项核对退出回执且命令已知时使用"},
         delivery: { type: "string", enum: ["final", "quiet"], description: "final 只发结果，quiet 等用户问再说" },
@@ -1164,8 +1172,8 @@ function createBotRuntime(host:BotHost, store:Store, coordinator:SessionCoordina
       materialRefs: materialRefsSchema, requiresReport:z.boolean().optional(),
     }).strict();
     customTools.push(defineTool({
-      name: "update_task", label: "更新后台任务",
-      description: "note 补资料，scope 改范围，continue 继续工作。前三项用 text 交代新要求。pause 暂停后续调度，resume 恢复调度，stop 停止，mute 暂缓通知，unmute 恢复通知。",
+      name: "update_task", label: "更新已登记任务",
+      description: "更新自己派出的任务，或用户已委托跟进的开发会话任务。note 补资料，scope 改范围，continue 继续工作。前三项用 text 交代新要求。pause 暂停任务的后续调度，resume 恢复调度，stop 停止对应执行，mute 暂缓通知，unmute 恢复通知。",
       parameters: { type: "object", additionalProperties: false, properties: {
         taskId: { type: "string" }, action: { type: "string", enum: updateSchema.shape.action.options },
         text: { type: "string" }, materialRefs: materialRefsParameter,
@@ -1670,8 +1678,7 @@ function createBotRuntime(host:BotHost, store:Store, coordinator:SessionCoordina
   });
   ipcMain.handle("mintbot:session-directory", async event => {
     botOnly(event);
-    const groups = await mintBotSessionDirectory({directory,sessionFile,botName:profile().name,projects,tasks:currentTasks(),
-      running:id=>agents.isSessionRunning(id),followed:id=>sessionTurns.get(id)?.live() ?? false});
+    const groups = await sessionDirectory();
     botOnly(event);
     return groups;
   });

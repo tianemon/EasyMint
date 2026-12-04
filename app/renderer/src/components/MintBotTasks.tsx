@@ -117,7 +117,7 @@ export function MintBotTasks({ onClose }: { onClose: () => void }) {
               <h4 className="text-[length:var(--text-2xs)] text-text-muted px-1">{uiText("ui.MintBot.sessionKind." + kind)}</h4>
               {sessions.map(session => <div key={session.id} className="mintbot-task-row">
                 <strong>{session.title}</strong>
-                {session.state && <span>{uiText("ui.MintBot.state." + session.state)}</span>}
+                {session.state && <span>{uiText(session.state === "idle" ? "ui.RunPanel.idle" : "ui.MintBot.state." + session.state)}</span>}
                 {session.taskId ? <button type="button" className="settings-action settings-action--compact"
                   onClick={() => { setSelected(session.taskId); setRuns([]); }}>{uiText("ui.MintBot.tasks")}</button>
                   : group.projectId && session.state === "running" && <button type="button" disabled={working} className="settings-action settings-action--compact"

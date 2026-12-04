@@ -97,7 +97,7 @@ function excerpt(text: string, bytes: number) {
 export function taskReplyOutcome(event: Pick<MintBotMainEvent, "kind" | "recheck">) {
   if (event.recheck) return;
   if (event.kind === "final") return "delivered" as const;
-  if (event.kind === "status") return "partial" as const;
+  if (event.kind === "incomplete" || event.kind === "status") return "partial" as const;
 }
 
 export function mintBotTaskEventMessage(event: MintBotMainEvent, original?: {ref: string; text: string}, context?: {
@@ -107,8 +107,9 @@ export function mintBotTaskEventMessage(event: MintBotMainEvent, original?: {ref
   const perReport = Math.floor(3600 / Math.max(1, event.evidence.length));
   const request = original && excerpt(original.text, 2400);
   const response = taskReplyOutcome(event)
-    ? "直接答复用户，交付单项终稿或说明已知的执行状态。需要继续处理或请用户决定时，用本轮任务处置工具登记。"
+    ? "直接答复用户，交代本次结果。已有部分成果时，说明可用的内容及缺项。需要继续处理或请用户决定时，用本轮任务处置工具登记。"
     : "核对要求、证据和后续安排后，用本轮工具登记处置。要让用户知道的结论、缺口或问题，直接写在聊天答复里。";
+  const singleReport = event.evidence.length === 1 && (event.kind === "final" || event.kind === "incomplete");
   return {
     customType: eventType,
     display: false,
@@ -120,7 +121,7 @@ export function mintBotTaskEventMessage(event: MintBotMainEvent, original?: {ref
         ...context,
         userRequest: original && { ref: original.ref, text: request, truncated: request !== original.text },
         evidence: event.evidence.map(item => {
-          const text = event.kind === "final" && event.evidence.length === 1 ? item.text : excerpt(item.text, perReport);
+          const text = singleReport ? item.text : excerpt(item.text, perReport);
           return {title: item.title, text, truncated: text.length < item.text.length};
         }),
       }),

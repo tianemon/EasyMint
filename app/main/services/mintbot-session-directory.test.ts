@@ -4,8 +4,10 @@ import path from "node:path";
 import { randomUUID } from "node:crypto";
 import { expect, it, vi } from "vitest";
 import { bindProjectDirectory } from "./project-directory";
+import { createMintBotHistoryTools } from "./mintbot-history-mcp";
 import { registerProjectSessionDraft } from "./project-session-drafts";
 import { mintBotSessionDirectory } from "./mintbot-session-directory";
+import { getDefineToolFn } from "./pi-sdk";
 
 vi.mock("electron", () => ({app:{isPackaged:false}}));
 
@@ -21,6 +23,9 @@ it("groups journals by their owning workspace and relates tasks without reclassi
     const development=SessionManager.create(b);
     development.appendSessionInfo("B 导出");
     development.appendMessage(message);
+    const idle=SessionManager.create(b);
+    idle.appendSessionInfo("B 旧会话");
+    idle.appendMessage(message);
     const worker=SessionManager.create(bot,directory), agentId=randomUUID(), taskId=randomUUID();
     worker.setSessionFile(path.join(directory,`work-${agentId}.jsonl`));
     worker.appendMessage(message);
@@ -34,17 +39,47 @@ it("groups journals by their owning workspace and relates tasks without reclassi
     const projects=[{id:"A",name:"A",path:a},{id:"B",name:"B",path:b}].map(project=>({
       ...project,exists:true,createdAt:"",lastOpenedAt:"",description:"",status:"development" as const,
     }));
-    const groups=await mintBotSessionDirectory({
-      directory,sessionFile:path.join(directory,"conversation.jsonl"),botName:"MiBo",projects:{list:()=>projects},
-      running:id=>id===development.getSessionId(),tasks:[
+    const catalog={list:()=>projects};
+    const running=(id:string)=>id===development.getSessionId();
+    const readDirectory=(signal?:AbortSignal)=>mintBotSessionDirectory({
+      directory,sessionFile:path.join(directory,"conversation.jsonl"),botName:"MiBo",projects:catalog,
+      running,signal,tasks:[
         {id:taskId,runId:taskId,revision:1,kind:"work",agentId,projectId:"B",title:"核验 B 的结果",instruction:"核验",state:"running"},
+        {id:"follow",runId:"follow",revision:1,kind:"session",trackedSession:true,projectId:"B",sessionId:development.getSessionId(),title:"跟进导出",instruction:"跟进",state:"running"},
       ],
+      followed:id=>id==="follow",
     });
+    const groups=await readDirectory();
     expect(groups).toMatchObject([
       {id:"mintbot",sessions:[{kind:"main"},{kind:"temporary",id:worker.getSessionId(),taskId,title:"核验 B 的结果"}]},
       {id:"A",sessions:[{kind:"development",id:empty,state:"recorded"}]},
-      {id:"B",sessions:[{kind:"development",id:development.getSessionId(),state:"running"}]},
+      {id:"B",sessions:expect.arrayContaining([
+        expect.objectContaining({kind:"development",id:development.getSessionId(),state:"running",taskId:"follow"}),
+        expect.objectContaining({kind:"development",id:idle.getSessionId(),state:"idle"}),
+      ])},
     ]);
+    const [tool]=createMintBotHistoryTools(await getDefineToolFn(),catalog,()=>{},undefined,{
+      source:()=>({projectId:"A",sessionId:empty}), status:id=>running(id)?"running":"idle",
+      recent:async()=>({messages:[]}), directory:readDirectory,
+    });
+    async function read(input:Record<string,unknown>) {
+      const result=await tool!.execute("directory",input,undefined,undefined,{} as never);
+      const part=result.content[0];
+      if (part?.type !== "text") throw new Error("Expected a directory result");
+      return JSON.parse(part.text);
+    }
+    expect(await read({action:"list_directory",project:"B",limit:1,query:"导出"})).toMatchObject({
+      total:1,nextOffset:null,sessions:[{workspace:{id:"B"},projectId:"B",sessionId:development.getSessionId(),kind:"development",state:"running",taskId:"follow"}],
+    });
+    expect(await read({action:"list_directory",project:"mintbot",limit:1,offset:1})).toMatchObject({
+      total:2,nextOffset:null,sessions:[{sessionId:worker.getSessionId(),kind:"temporary",taskId}],
+    });
+    expect(await read({action:"list_sessions",project:"B"})).toMatchObject({
+      sessions:expect.arrayContaining([
+        expect.objectContaining({sessionId:development.getSessionId(),status:"running"}),
+        expect.objectContaining({sessionId:idle.getSessionId(),status:"idle"}),
+      ]),
+    });
   } finally {
     vi.unstubAllEnvs();
     rmSync(home,{recursive:true,force:true});
