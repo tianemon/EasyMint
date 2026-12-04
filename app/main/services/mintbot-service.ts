@@ -694,6 +694,7 @@ function createBotRuntime(host:BotHost, store:Store, coordinator:SessionCoordina
     let eventOutcome: MintBotMainDisposition["outcome"] | undefined;
     let reaction: { callId: string; emoji: string } | undefined;
     let importantScheduleUpdate = false;
+    let scheduleRecorded = false;
     let taskChanged = false;
     const needsTextReply = () => taskChanged || ledger.requestRecorded(requestId) ||
       !!(inputs.sessionCreationRefs(requestId).length || inputs.deliveredFiles(requestId,1).length || inputs.pendingFiles(requestId).length);
@@ -1431,7 +1432,7 @@ function createBotRuntime(host:BotHost, store:Store, coordinator:SessionCoordina
         () => !signal.aborted && memory.canRead(session.sessionId), ids => localReadDetails(ids)));
     }
     if (trigger.kind === "user" && schedules) customTools.push(
-      await createScheduleTool(schedules, () => ({ kind: "mintbot", generation, requestId })),
+      await createScheduleTool(schedules, () => ({ kind: "mintbot", generation, requestId }), () => { scheduleRecorded = true; }),
       await createAssistantScheduleReadTool(schedules, generation),
     );
     if (scheduled?.task.notification === "important") customTools.push(await createImportantUpdateTool(() => {
@@ -1592,6 +1593,7 @@ function createBotRuntime(host:BotHost, store:Store, coordinator:SessionCoordina
         throw new Error(last.errorMessage ?? "模型请求失败。");
       }
       if (!signal.aborted && last?.role === "assistant" && last.stopReason === "stop" && !messageText(last.content).trim()) {
+        if (scheduleRecorded && !hasReplyPart) throw new Error("定时计划已登记，可在设置中查看。本轮没有生成聊天回复。");
         const tasks = ledger.all().filter(task => task.requestId === requestId && task.kind !== "parent");
         const deferred = tasks.length > 0 && tasks.every(task => task.finalOnly || task.muted);
         if (!deferred) {

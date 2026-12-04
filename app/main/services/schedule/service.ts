@@ -129,8 +129,8 @@ export class ScheduledTasks {
     const nextAt = calendar(parsed.schedule).next(Date.now());
     if (nextAt === null) throw new Error("请选择未来的有效触发时间。");
     const old = previous && this.requireCurrent(previous.id, previous.revision);
-    const sessionTarget = parsed.kind === "agent" ? old?.sessionTarget ?? origin : undefined;
-    const target = parsed.newSession ? undefined : sessionTarget;
+    const sessionTarget = old?.sessionTarget ?? origin;
+    const target = parsed.kind === "agent" && !parsed.newSession ? sessionTarget : undefined;
     if (target?.kind === "development") parsed.projectId = target.projectId;
     const workspace = parsed.kind === "agent" && target?.kind !== "mintbot" ? this.options.workspace(parsed.projectId, target) : undefined;
     const keepSession = old?.workspace && workspace && old.projectId === parsed.projectId &&

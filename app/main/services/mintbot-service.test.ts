@@ -225,6 +225,18 @@ it("wakes MiBo's original chat once after its current reply, publishes real upda
           const receipt = await read.execute("read-schedule", { id: schedules.list()[0].task.id }, undefined, undefined, {} as never);
           expect(JSON.stringify(receipt.content)).toContain(unchanged);
           assistant("上次没有发现新版本。");
+        } else if (text.includes("整理材料")) {
+          const create = customTools.find(tool => tool.name === "create_scheduled_task")!;
+          await create.execute("schedule-reminder", {
+            title: "整理材料", instructions: "准备发布材料。", kind: "reminder", repeat: "once",
+            date: "2026-12-06", timeZone: "Asia/Shanghai", time: "09:10",
+          }, undefined, undefined, {} as never);
+          assistant("");
+        } else if (text.includes("有哪些提醒")) {
+          const read = customTools.find(tool => tool.name === "read_scheduled_tasks")!;
+          const receipt = await read.execute("read-reminders", {}, undefined, undefined, {} as never);
+          expect(JSON.stringify(receipt.content)).toContain("整理材料");
+          assistant("九点十分提醒你整理材料。");
         } else {
           const create = customTools.find(tool => tool.name === "create_scheduled_task")!;
           await create.execute("schedule-create", {
@@ -251,6 +263,8 @@ it("wakes MiBo's original chat once after its current reply, publishes real upda
     } };
   });
   try {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(new Date("2026-12-06T00:59:00Z"));
     schedules.start();
     const requestId = randomUUID();
     await call("send", { text: "每天看看新版本发了没有，有变化告诉我。", requestId, boundary: { generation, sequence: 0 } });
@@ -258,7 +272,8 @@ it("wakes MiBo's original chat once after its current reply, publishes real upda
     expect(schedules.list(), JSON.stringify(await call("view"))).toHaveLength(1);
     const { task } = schedules.list()[0];
     expect(task.sessionTarget).toEqual({ kind: "mintbot", generation, requestId });
-    schedules.runNow(task.id, task.revision);
+    vi.setSystemTime(task.nextAt!);
+    schedules.wake();
     await vi.waitFor(() => expect(schedules.list()[0].runs[0]).toMatchObject({ state: "completed", result: unchanged }));
     expect(JSON.stringify(await call("view"))).not.toContain(unchanged);
     await call("send", { text: "上次检查结果怎样？", boundary: { generation, sequence: 0 } });
@@ -278,9 +293,24 @@ it("wakes MiBo's original chat once after its current reply, publishes real upda
     expect(messages.filter(message => message.text === updated)).toMatchObject([{ role: "assistant" }]);
     expect(messages.map(message => message.text)).not.toContain(unchanged);
     expect(notify).not.toHaveBeenCalled();
+
+    const reminderRequest = randomUUID();
+    await call("send", { text: "九点十分提醒我整理材料。", requestId: reminderRequest, boundary: { generation, sequence: 0 } });
+    await vi.waitFor(() => expect(inputs.pending()).toBe(false));
+    const reminder = schedules.list().find(({ task }) => task.kind === "reminder")!.task;
+    expect(reminder.sessionTarget).toEqual({ kind: "mintbot", generation, requestId: reminderRequest });
+    expect(JSON.stringify(await call("view"))).toContain("定时计划已登记，可在设置中查看。本轮没有生成聊天回复。");
+    await call("send", { text: "有哪些提醒？", boundary: { generation, sequence: 0 } });
+    await vi.waitFor(async () => expect(JSON.stringify(await call("view"))).toContain("九点十分提醒你整理材料。"));
+    vi.setSystemTime(reminder.nextAt!);
+    schedules.wake();
+    expect(schedules.list().find(({ task }) => task.id === reminder.id)?.runs[0].state).toBe("completed");
+    expect(notify).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ title: "整理材料", body: "准备发布材料。", late: false }));
+    expect(scheduleInputs).toHaveLength(2);
   } finally {
     releaseBusy();
     await schedules.close();
+    vi.useRealTimers();
   }
 });
 

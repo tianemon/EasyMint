@@ -2,7 +2,7 @@ import { getDefineToolFn } from "../pi-sdk";
 import type { ScheduledTasks } from "./service";
 import type { ScheduledSessionTarget } from "../../../shared/scheduled-tasks";
 
-export async function createScheduleTool(service: ScheduledTasks, getTarget: () => ScheduledSessionTarget) {
+export async function createScheduleTool(service: ScheduledTasks, getTarget: () => ScheduledSessionTarget, onSaved?: () => void) {
   const define = await getDefineToolFn();
   return define({
     name: "create_scheduled_task",
@@ -28,12 +28,13 @@ export async function createScheduleTool(service: ScheduledTasks, getTarget: () 
     execute: async (_id: string, params: Record<string, unknown>, signal?: AbortSignal) => {
       signal?.throwIfAborted();
       const { title, instructions, kind, repeat, time, timeZone, date, weekday, notification, newSession } = params;
-      const target = kind === "agent" ? getTarget() : undefined;
+      const origin = getTarget();
       const task = service.save({
         title, instructions, kind, notification, newSession,
-        projectId: target?.kind === "development" ? target.projectId : undefined,
+        projectId: kind === "agent" && origin.kind === "development" ? origin.projectId : undefined,
         schedule: { repeat, time, timeZone: timeZone ?? Intl.DateTimeFormat().resolvedOptions().timeZone, date, weekday },
-      }, undefined, target);
+      }, undefined, origin);
+      onSaved?.();
       return {
         content: [{ type: "text" as const, text: JSON.stringify({
           id: task.id, title: task.title, kind: task.kind, schedule: task.schedule,
