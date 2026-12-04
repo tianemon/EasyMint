@@ -8,7 +8,8 @@ function external(value: string): boolean {
 }
 
 /** Read candidate URLs before descriptors. A comma inside a data URL is part of the URL. */
-function linkedImageSet(value: string): boolean {
+export function imageSetUrls(value: string): string[] {
+  const urls: string[] = [];
   const space = /[\t\n\f\r ]/;
   let position = 0;
   while (position < value.length) {
@@ -16,7 +17,7 @@ function linkedImageSet(value: string): boolean {
     const start = position;
     while (position < value.length && !space.test(value[position]!)) position++;
     const url = value.slice(start, position);
-    if (external(url.replace(/,+$/, ""))) return true;
+    if (url) urls.push(url.replace(/,+$/, ""));
     if (url.endsWith(",")) continue;
     let parentheses = 0;
     while (position < value.length) {
@@ -26,8 +27,10 @@ function linkedImageSet(value: string): boolean {
       if (char === ")" && parentheses > 0) parentheses--;
     }
   }
-  return false;
+  return urls;
 }
+
+const linkedImageSet = (value: string) => imageSetUrls(value).some(external);
 /** Validate static dependencies at publication. The preview's own CSP also applies to script-created requests. */
 export async function htmlDelivery(file: string, inline: boolean): Promise<{ currentFile?: boolean }> {
   if ((await stat(file)).size > MAX_INLINE_HTML_BYTES) {

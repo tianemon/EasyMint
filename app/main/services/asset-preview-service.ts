@@ -14,6 +14,10 @@ const MIME: Record<string, string> = {
   ".mp4": "video/mp4", ".webm": "video/webm", ".mp3": "audio/mpeg", ".wav": "audio/wav", ".pdf": "application/pdf",
 };
 
+export function previewMime(file: string): string | undefined {
+  return MIME[path.extname(file).toLowerCase()];
+}
+
 interface PreviewServer { server: Server; origin: string }
 const previews = new Map<string, Promise<PreviewServer>>();
 
@@ -34,7 +38,7 @@ async function previewFile(root: string, file: string): Promise<string> {
   if (!publicPath(root, file)) throw new Error("预览路径必须位于项目内，且不能指向隐藏配置");
   const resolved = await realpath(file);
   if (!publicPath(root, resolved) || !(await stat(resolved)).isFile()) throw new Error("预览文件不可访问");
-  if (!MIME[path.extname(resolved).toLowerCase()]) throw new Error("不支持预览此文件类型");
+  if (!previewMime(resolved)) throw new Error("不支持预览此文件类型");
   return resolved;
 }
 
@@ -54,7 +58,7 @@ async function startServer(root: string): Promise<PreviewServer> {
       const target = path.resolve(root, `.${pathname}`);
       const file = await previewFile(root, pathname.endsWith("/") ? path.join(target, "index.html") : target);
       response.writeHead(200, {
-        "Content-Type": MIME[path.extname(file).toLowerCase()]!,
+        "Content-Type": previewMime(file)!,
         "Cache-Control": "no-store",
         "X-Content-Type-Options": "nosniff",
         "Cross-Origin-Resource-Policy": "same-origin",

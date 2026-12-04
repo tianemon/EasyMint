@@ -3,7 +3,7 @@ import {createHash} from "node:crypto";
 import {markProjectRuleChanged} from "./project-rule-files";
 import {getFileMutationQueueFn} from "./pi-sdk";
 import path from "path";
-import { resolveHome, emHome } from "../utils/paths";
+import { resolveHome, emHome, isPathWithinDirectory } from "../utils/paths";
 import type { FileReadResult, FileWriteResult } from "../../shared/file-read";
 import type { ProjectDirectoryPage, ProjectDirectoryRequest } from "../../shared/project-files";
 import { ProjectFileTree } from "./project-file-tree";
@@ -35,18 +35,31 @@ export class FileService {
 
   /** 读取一层项目文件，展开子目录时再发起下一次读取。 */
   async readTree(baseDir: string, dirPath: string, request: ProjectDirectoryRequest = {}, owner = 0): Promise<ProjectDirectoryPage> {
-    if (!dirPath) return { nodes: [] };
-    const expanded = path.resolve(this.expand(dirPath));
-    if (!this.isPathSafe(expanded, baseDir)) {
+    const unavailable = async (): Promise<ProjectDirectoryPage> => {
       if (request.cursor) await this.tree.release(owner, request.cursor);
       return request.cursor ? { nodes: [], restart: true } : { nodes: [] };
+    };
+    if (!baseDir || !dirPath) return unavailable();
+    const expanded = path.resolve(this.expand(dirPath));
+    let realBase: string;
+    let realDirectory: string;
+    try {
+      [realBase, realDirectory] = await Promise.all([
+        fs.promises.realpath(this.expand(baseDir)),
+        fs.promises.realpath(expanded),
+      ]);
+    } catch (error) {
+      const code = (error as NodeJS.ErrnoException).code;
+      if (code === "ENOENT" || code === "ENOTDIR") return unavailable();
+      if (request.cursor) await this.tree.release(owner, request.cursor);
+      throw error;
     }
-    const realBase = canonicalPolicyPath(this.expand(baseDir), process.cwd());
-    const realDirectory = canonicalPolicyPath(expanded, realBase);
+    if (!isPathWithinDirectory(realBase, realDirectory)) return unavailable();
     const protectedPaths = [...protectedWriteRoots(), ...protectedCredentialPaths()]
-      .map(root => canonicalPolicyPath(root, realDirectory))
-      .filter(root => isWithin(realDirectory, root));
-    return this.tree.page(owner, expanded, realDirectory, protectedPaths, request);
+      .map(root => canonicalPolicyPath(root, realDirectory));
+    if (protectedPaths.some(root => isPathWithinDirectory(root, realDirectory))) return unavailable();
+    return this.tree.page(owner, expanded, realDirectory,
+      protectedPaths.filter(root => isPathWithinDirectory(realDirectory, root)), request);
   }
 
   /**

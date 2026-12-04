@@ -7,12 +7,20 @@ export interface ProjectFileEntry {
 export interface ProjectDirectoryRequest {
   cursor?: string;
   revision?: string;
+  bookmark?: ProjectDirectoryBookmark;
+}
+
+export interface ProjectDirectoryBookmark {
+  revision: string;
+  count: number;
+  digest: string;
 }
 
 export interface ProjectDirectoryPage {
   nodes: ProjectFileEntry[];
   cursor?: string;
   revision?: string;
+  bookmark?: ProjectDirectoryBookmark;
   unchanged?: boolean;
   restart?: boolean;
 }

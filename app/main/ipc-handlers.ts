@@ -367,7 +367,15 @@ export function registerIpcHandlers({ mainWindow, projectService, fileService, a
   const directoryCursor = z.string().uuid();
   const treeRequestSchema = z.object({
     dirPath: pathString,
-    request: z.object({ cursor: directoryCursor.optional(), revision: z.string().max(200).optional() }).optional(),
+    request: z.object({
+      cursor: directoryCursor.optional(),
+      revision: z.string().max(200).optional(),
+      bookmark: z.object({
+        revision: z.string().max(200),
+        count: z.number().int().positive(),
+        digest: z.string().regex(/^[a-f0-9]{64}$/),
+      }).optional(),
+    }).optional(),
   }).loose();
   ipcMain.handle("file:readTree", async (event, raw) => {
     const data = expectPayload(treeRequestSchema, raw);

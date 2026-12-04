@@ -116,15 +116,20 @@ it("opens a clicked file and keeps path copying and references in the context me
 });
 
 it("appends pages and keeps the loaded rows and cursor when the directory revision is unchanged", async () => {
+  const bookmark = { revision: "unchanged", count: 2, digest: "1".repeat(64) };
   await render();
   await act(async () => pending[0]!.resolve({ ...reply("first.txt"), revision: "unchanged", cursor: "first-page" }));
   await act(async () => button("加载更多文件").click());
   expect(pending[1]?.request).toEqual({ cursor: "first-page" });
-  await act(async () => pending[1]!.resolve({ ...reply("second.txt"), revision: "unchanged", cursor: "second-page" }));
+  await act(async () => pending[1]!.resolve({ ...reply("second.txt"), revision: "unchanged", cursor: "second-page", bookmark }));
   await reopen();
   expect(pending[2]?.request).toEqual({ revision: "unchanged" });
   await act(async () => pending[2]!.resolve({ nodes: [], unchanged: true }));
   expect(container.textContent).toContain("first.txtsecond.txt");
+  await act(async () => button("加载更多文件").click());
+  expect(pending[3]?.request).toEqual({ cursor: "second-page", bookmark });
+  await act(async () => pending[3]!.resolve({ ...reply("third.txt"), revision: "unchanged", cursor: "third-page" }));
+  expect(container.textContent).toContain("first.txtsecond.txtthird.txt");
   await render(true, "/other-project");
-  expect(releaseTreeCursor).toHaveBeenCalledExactlyOnceWith("second-page");
+  expect(releaseTreeCursor).toHaveBeenCalledExactlyOnceWith("third-page");
 });

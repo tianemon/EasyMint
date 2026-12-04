@@ -210,15 +210,14 @@ export function Sidebar({
         toast(appText(FILE_READ_HINTS[result.reason]));
       } else if (result.kind === "text") {
         useTabStore.getState().openTab({ id: "", type: "file", title: file.name, filePath: file.path });
-      } else if (result.kind === "html-project") {
-        await api.openProjectPage(file.path);
       } else {
-        assets?.show({ target: { path: file.path }, name: file.name, projectFileKind: result.kind });
+        const projectPage = result.kind === "html" || result.kind === "html-project";
+        assets?.show({ target: { path: projectPage ? file.path : result.path }, name: file.name, projectFileKind: result.kind });
       }
     } catch (error) {
       if (request === openFileRequest.current) {
         const message = error instanceof Error ? error.message.replace(/^Error invoking remote method '[^']+': (Error: )?/, "") : String(error);
-        toast(/^No handler registered for 'file:(inspectProjectFile|openProjectPage)'$/.test(message)
+        toast(message === "No handler registered for 'file:inspectProjectFile'"
           ? t("ui.FileTreePanel.restartToOpen")
           : appText(message));
       }

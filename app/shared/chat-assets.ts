@@ -48,6 +48,7 @@ export interface ChatAssetAPI {
     target: AssetTarget,
     userInitiated: boolean,
     at?: PagePlacement,
+    projectPage?: boolean,
   ): Promise<AssetPreview | null>;
   savePageState(project: string, url: string, raw: string): Promise<void>;
   pageContext(project: string, target: AssetTarget, at: PagePlacement): Promise<JsonValue>;

@@ -12,6 +12,12 @@ export function resolveHome(dir: string): string {
   return path.join(os.homedir(), dir.slice(1));
 }
 
+/** Containment for literal filesystem paths, including names beginning with two dots. */
+export function isPathWithinDirectory(root: string, target: string): boolean {
+  const relative = path.relative(root, target);
+  return relative !== ".." && !relative.startsWith(`..${path.sep}`) && !path.isAbsolute(relative);
+}
+
 /**
  * EM 全局数据目录（默认 `~/.easymint`）。
  *

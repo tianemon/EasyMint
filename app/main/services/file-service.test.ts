@@ -243,31 +243,47 @@ describe("readTree", () => {
     expect(listed.map(node => node.name).sort()).toEqual(names.sort());
   });
 
-  it("复用未变化的目录缓存，关闭读取后让旧游标重新开始", async () => {
-    for (let index = 0; index < 260; index++) touch(`entry-${index}.txt`);
+  it.skipIf(process.platform === "win32")("逐字保留目录名结尾的空格", async () => {
+    touch("reports/plain.txt");
+    touch("reports /spaced.txt");
+    const directory = path.join(tmp, "reports ");
+    expect((await svc.readTree(tmp, directory)).nodes).toEqual([
+      { name: "spaced.txt", path: path.join(directory, "spaced.txt"), isDirectory: false },
+    ]);
+  });
+
+  it("复用未变化的目录缓存，关闭读取后从原位置续读", async () => {
+    const names = Array.from({ length: 260 }, (_, index) => `entry-${index}.txt`);
+    for (const name of names) touch(name);
     const initial = await svc.readTree(tmp, tmp, {}, 5);
     expect(initial.cursor).toBeDefined();
+    expect(initial.bookmark?.count).toBe(initial.nodes.length);
     expect(await svc.readTree(tmp, tmp, { revision: initial.revision }, 5))
       .toEqual({ nodes: [], revision: initial.revision, unchanged: true });
     await svc.tree.releaseOwner(5);
     expect(await svc.readTree(tmp, tmp, { cursor: initial.cursor }, 5)).toEqual({ nodes: [], restart: true });
+    const continuation = { cursor: initial.cursor, bookmark: initial.bookmark };
+    const tail = await svc.readTree(tmp, tmp, continuation, 5);
+    expect(tail.restart).toBeUndefined();
+    expect(tail.nodes).toHaveLength(5);
+    expect([...initial.nodes, ...tail.nodes].map(node => node.name).sort()).toEqual([...names, "sub"].sort());
+    touch("added-during-reopen.txt");
+    expect(await svc.readTree(tmp, tmp, continuation, 5)).toEqual({ nodes: [], restart: true });
   });
 
-  it("filters protected descendants without rebuilding root validation for every directory", async () => {
+  it("filters protected descendants and refuses direct traversal into them", async () => {
     const home = path.join(tmp, "nested", "em-home");
     vi.stubEnv("EASYMINT_HOME", home);
     touch("nested/em-home/.control-tmp/private-control-file");
     touch("nested/em-home/em-settings.json");
     touch("nested/em-home/visible.txt");
-    expect(svc.isPathSafe(path.join(home, ".control-tmp"), tmp)).toBe(false);
-    const validate = vi.spyOn(svc, "isPathSafe");
+    expect(await svc.readTree(tmp, path.join(home, ".control-tmp"))).toEqual({ nodes: [] });
     const { nodes } = await svc.readTree(tmp, home);
     const tree = JSON.stringify(nodes);
     expect(tree).not.toContain("private-control-file");
     expect(tree).not.toContain(".control-tmp");
     expect(tree).not.toContain("em-settings.json");
     expect(tree).toContain("visible.txt");
-    expect(validate).toHaveBeenCalledOnce();
   });
 
   it("retains protection for descendant names beginning with two dots", async () => {

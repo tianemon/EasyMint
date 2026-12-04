@@ -14,13 +14,16 @@ export function useAssetPreview(root: string, item: Selection, interactive: bool
   const [error, setError] = useState("");
   const target = item.target;
   const key = JSON.stringify([target, item.at]);
+  const projectPage = item.projectFileKind === "html" || item.projectFileKind === "html-project";
   useEffect(() => {
     let active = true,
       url = "";
     setPreview(null);
     setError("");
-    window.electronAPI.assets
-      .preview(root, target, interactive, item.at)
+    const pending = projectPage
+      ? window.electronAPI.assets.preview(root, target, false, item.at, true)
+      : window.electronAPI.assets.preview(root, target, interactive, item.at);
+    pending
       .then((value) => {
         if (!active) {
           if (value) void window.electronAPI.assets.release(value.url);
@@ -38,7 +41,7 @@ export function useAssetPreview(root: string, item: Selection, interactive: bool
       active = false;
       if (url) void window.electronAPI.assets.release(url);
     };
-  }, [root, key, interactive]);
+  }, [root, key, interactive, projectPage]);
   return { preview, error };
 }
 
@@ -157,15 +160,17 @@ export function AssetReader({ root, item }: { root: string; item: Selection }) {
   const { preview, error } = useAssetPreview(root, item, true);
   const [actionError, setActionError] = useState("");
   if (!preview && !error) return <p>{t("assets.loading")}</p>;
-  const filename = preview?.name ?? item.name;
-  const filePath = preview?.path ?? ("path" in item.target ? item.target.path : filename);
   const mode = item.projectFileKind;
+  const filename = mode ? item.name : preview?.name ?? item.name;
+  const sourcePath = "path" in item.target ? item.target.path : undefined;
+  const filePath = preview?.path ?? sourcePath ?? filename;
+  const projectPage = mode === "html" || mode === "html-project";
   const systemFallback = (actionError || error) && (mode === "audio" || mode === "video" || mode === "image");
-  const browserFallback = mode === "html" && preview?.standalone === false;
 
   function tryAlternative() {
-    const open = browserFallback ? window.electronAPI.file.openProjectPage : window.electronAPI.file.openProjectMedia;
-    void open(filePath).catch((reason: unknown) => setActionError(assetErrorMessage(reason)));
+    setActionError("");
+    const open = projectPage ? window.electronAPI.file.openProjectPage : window.electronAPI.file.openProjectMedia;
+    void open(projectPage ? sourcePath ?? filePath : filePath).catch((reason: unknown) => setActionError(assetErrorMessage(reason)));
   }
   return (
     <>
@@ -200,7 +205,7 @@ export function AssetReader({ root, item }: { root: string; item: Selection }) {
         <DiagramFile url={preview.url} />
       ) : preview.kind === "image" ? (
         <ZoomReadingSurface>
-          <img className="em-asset-image" src={preview.url} alt={preview.name}
+          <img className="em-asset-image" src={preview.url} alt={filename}
             onError={mode === "image" ? () => setActionError(t("assets.unavailable")) : undefined} />
         </ZoomReadingSurface>
       ) : preview.kind === "video" ? (
@@ -224,13 +229,13 @@ export function AssetReader({ root, item }: { root: string; item: Selection }) {
           <PdfReader url={preview.url} name={preview.name} />
         </Suspense>
       ) : preview.kind === "page" ? (
-        <iframe className="em-doc-frame" sandbox="allow-scripts" src={preview.url} title={preview.name} />
+        <iframe className="em-doc-frame" sandbox={projectPage ? "" : "allow-scripts"} src={preview.url} title={filename} />
       ) : (
         <DocumentView preview={preview} />
       )}
-      {(systemFallback || browserFallback) && (
+      {(systemFallback || projectPage) && (
         <button type="button" className="settings-action" onClick={tryAlternative}>
-          {t(browserFallback ? "ui.FileTreePanel.openInBrowser" : "ui.FileTreePanel.openInSystem")}
+          {t(projectPage ? "ui.FileTreePanel.openInBrowser" : "ui.FileTreePanel.openInSystem")}
         </button>
       )}
     </>

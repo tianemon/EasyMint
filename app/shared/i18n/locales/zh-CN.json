@@ -615,7 +615,7 @@
   "ui.FileTreePanel.unsupported": "不支持打开该类型",
   "ui.FileTreePanel.tooLarge": "文件过大，无法在内置界面打开",
   "ui.FileTreePanel.unavailable": "文件无法读取，请检查权限或重试",
-  "ui.FileTreePanel.openInBrowser": "用浏览器打开",
+  "ui.FileTreePanel.openInBrowser": "用浏览器打开完整页面",
   "ui.FileTreePanel.openInSystem": "用系统应用打开",
   "ui.FileTreePanel.copyFullPath": "复制完整路径",
   "ui.FileTreePanel.referenceInChat": "引用到聊天",

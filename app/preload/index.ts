@@ -71,7 +71,7 @@ const composerDrafts = {
 const desktopApi = {
   composerDrafts,
   assets: {
-    preview: (project, target, interactive, at) => ipcRenderer.invoke("assets:preview", project, target, interactive, at),
+    preview: (project, target, interactive, at, projectPage) => ipcRenderer.invoke("assets:preview", project, target, interactive, at, projectPage),
     savePageState: (project,url,raw) => ipcRenderer.invoke("assets:save-page-state",project,url,raw),
     pageContext: (project,target,at) => ipcRenderer.invoke("assets:page-context",project,target,at),
     copyInlineImage: (project,url) => ipcRenderer.invoke("assets:copy-inline-image",project,url),

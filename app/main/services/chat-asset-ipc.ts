@@ -31,7 +31,8 @@ import {
 } from "./permission/access-policy";
 import { getWindowProjectId } from "./window-manager";
 import { resolveAssetFile } from "./chat-asset-files";
-import { leaseAsset, releaseAsset } from "./chat-asset-stream";
+import { leaseAsset, leaseProjectPage, releaseAsset } from "./chat-asset-stream";
+import { projectPagePreview } from "./project-page-preview";
 import { t } from "./ui-language";
 import { resolveHome } from "../utils/paths";
 import type { Store } from "./store";
@@ -212,7 +213,18 @@ export function registerChatAssetIpc(store: Store): void {
   });
   ipcMain.handle(
     "assets:preview",
-    async (event, root, target, interactive, placement): Promise<AssetPreview | null> => {
+    async (event, root, target, interactive, placement, projectPage): Promise<AssetPreview | null> => {
+      if (projectPage === true) {
+        const ctx = owner(event, root, store);
+        const item = targetSchema.parse(target);
+        if (!("path" in item)) throw new Error("Select a project page");
+        const page = await projectPagePreview(ctx.project.path, item.path);
+        if (!ctx.valid()) throw new Error("Project changed");
+        return {
+          kind: "page", mime: "text/html", name: path.basename(item.path), path: item.path, standalone: true,
+          url: leaseProjectPage(page, { owner: event.sender.id, valid: ctx.valid }),
+        };
+      }
       const item = await resolve(event, root, target, interactive === true);
       if (!item) return null;
       const [kind, originalMime] = item.format;

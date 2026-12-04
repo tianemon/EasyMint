@@ -3,6 +3,7 @@ import { useEffect, useEffectEvent, useMemo, useRef, useState, type CSSPropertie
 import { appText, uiText, useUiLocale } from "../lib/i18n";
 import { ContextMenu, type ContextMenuData } from "./ContextMenu";
 import { toast } from "./ui/Toast";
+import type { ProjectDirectoryBookmark } from "@shared/project-files";
 
 interface FileTreePanelProps {
   projectPath: string;
@@ -16,6 +17,7 @@ interface DirectoryListing {
   error?: string;
   revision?: string;
   cursor?: string;
+  bookmark?: ProjectDirectoryBookmark;
   loading?: boolean;
 }
 
@@ -90,7 +92,9 @@ function ProjectFileTree({ projectPath, active = true, onReferenceFile, onOpenFi
       listings.current = next;
       setDirectories(next);
     }
-    const options = requestCursor ? { cursor: requestCursor } : { revision: force ? undefined : cached?.revision };
+    const options = requestCursor
+      ? { cursor: requestCursor, ...(cached?.bookmark && { bookmark: cached.bookmark }) }
+      : { revision: force ? undefined : cached?.revision };
     void window.electronAPI.file.readTree(directory, options).then(
       (page) => {
         if (requestCursor) cursors.current.delete(requestCursor);
@@ -113,6 +117,7 @@ function ProjectFileTree({ projectPath, active = true, onReferenceFile, onOpenFi
           nodes: append ? [...(cached?.nodes ?? []), ...page.nodes] : page.nodes,
           revision: page.revision,
           cursor: page.cursor,
+          bookmark: page.bookmark,
           error: undefined,
           loading: false,
         });
