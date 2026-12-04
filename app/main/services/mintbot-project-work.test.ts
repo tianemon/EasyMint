@@ -225,15 +225,15 @@ it.each(["verify.js", "local-process.js"])("joins a fast background exit from %s
   } finally { await channel.close(); }
 });
 
-it.each([false, true])("treats a read receipt as sufficient only for a read-only project role (readOnly=%s)", async readOnly => {
+it.each([false, true])("can finish a conditional update with a read receipt alone (readOnly=%s)", async readOnly => {
   const emit=observeWorker();
   const role=prepareTemplate(callableTemplates("mintbot","project"),"default-builder",{readOnly});
-  const {channel, task, ledger}=await worker(undefined,{preparedRole:role,instruction:readOnly?"查阅说明":"修改说明"});
+  const {channel, task, ledger}=await worker(undefined,{preparedRole:role,instruction:"核对启动说明。已经写明启动命令就保留原样。"});
   try {
     const tool={toolName:"read",toolCallId:"file",args:{path:"README.md"}};
     emit({type:"tool_execution_start",...tool});
-    emit({type:"tool_execution_end",...tool,result:{content:[{type:"text",text:"文件现状"}]}});
-    ledger.transition({runId:task.runId,state:"result",result:"已完成"},1);
-    expect(ledger.details(task.id)[0].state).toBe(readOnly?"result":"attention");
+    emit({type:"tool_execution_end",...tool,result:{content:[{type:"text",text:"运行 npm start 启动。"}]}});
+    ledger.transition({runId:task.runId,state:"result",result:"已核对启动说明，无需修改。"},1);
+    expect(ledger.details(task.id)[0]).toMatchObject({state:"result",result:"已核对启动说明，无需修改。"});
   } finally {await channel.close();}
 });

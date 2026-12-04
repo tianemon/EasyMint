@@ -41,7 +41,7 @@ export function DiagramImage({
     if (!trigger.current?.isConnected) return;
     useViewerStore
       .getState()
-      .openImage("data:image/svg+xml;charset=utf-8," + encodeURIComponent(data), title, true);
+      .openImage("data:image/svg+xml;charset=utf-8," + encodeURIComponent(data), title, { diagram: true });
   };
   const download = async () => {
     const objectUrl = URL.createObjectURL(await svg());

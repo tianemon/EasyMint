@@ -10,7 +10,7 @@ const { spawn } = require("node:child_process");
 const path = require("node:path");
 const http = require("node:http");
 const esbuild = require("esbuild");
-const { diagramWorkerOptions, mainOptions, preloadOptions, windowsSandboxWorkerOptions, reportBundle } = require("./build.cjs");
+const { buildMacVoiceHoldShortcut, diagramWorkerOptions, mainOptions, preloadOptions, windowsSandboxWorkerOptions, reportBundle } = require("./build.cjs");
 
 const root = path.join(__dirname, "..");
 const node = process.execPath;
@@ -36,6 +36,7 @@ async function waitForRenderer() {
 async function main() {
   // ── 1+2. build main + preload（构建配置见 build.cjs，与生产构建共用同一份）──
   const results = await Promise.all([
+    buildMacVoiceHoldShortcut(),
     esbuild.build(mainOptions({ logLevel: "info", metafile: true })),
     esbuild.build(preloadOptions({ logLevel: "info", metafile: true })),
     esbuild.build(windowsSandboxWorkerOptions({ logLevel: "info", metafile: true })),

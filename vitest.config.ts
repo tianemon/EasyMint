@@ -2,7 +2,7 @@ import path from "node:path";
 import { defineConfig } from "vitest/config";
 
 /**
- * 测试跑在 node 环境（不启 jsdom）。
+ * 默认在 node 环境运行，界面用例可以指定自己的测试环境。
  *
  * `@shared` / `@` 别名与 `app/renderer/vite.config.ts` 保持一致——渲染层组件里有**运行时**
  * 引用 `@shared/*` 的（如 `ProviderSettings` 的 `getPreset`）。此前没配别名，于是只能测那些
@@ -19,6 +19,6 @@ export default defineConfig({
   test: {
     globals: true,
     environment: "node",
-    include: ["app/**/*.test.ts"],
+    include: ["app/**/*.test.{ts,tsx}"],
   },
 });

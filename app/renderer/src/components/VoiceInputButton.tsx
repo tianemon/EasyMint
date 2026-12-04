@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useId, useRef, useState } from "react";
-import { voiceMaxSeconds } from "@shared/voice-input";
+import { voiceMaxSeconds, type VoiceHoldShortcut } from "@shared/voice-input";
 import { uiText, useUiLocale } from "../lib/i18n";
 import { startVoiceCapture, type VoiceCapture } from "../lib/voice-capture";
 import { ComposerPopover } from "./ui/ComposerPopover";
@@ -44,6 +44,7 @@ function wavePath(samples: readonly number[], offset: number): string {
 interface Recording {
   id: string;
   owner: string;
+  mode: "toggle" | "hold";
   controller: AbortController;
   capture?: VoiceCapture;
   stopping?: boolean;
@@ -109,18 +110,17 @@ export function VoiceInputButton({ active, owner, onText }: { active: boolean; o
     }
   }
 
-  async function toggle() {
-    if (!api || !active) return;
+  function prepareRecording(): boolean {
+    if (!api || !active) return false;
     setPopover(false);
-    if (!configured) { setSettings(true); return; }
-    const existing = pending.current;
-    if (existing) {
-      if (existing.capture && !existing.stopping) await finish(existing);
-      else cancel();
-      return;
-    }
+    if (configured) return true;
+    setSettings(true);
+    return false;
+  }
+
+  async function startRecording(mode: Recording["mode"]) {
     if (!navigator.mediaDevices?.getUserMedia) { toast(uiText("voiceInput.error.noDevice")); return; }
-    const recording: Recording = { id: crypto.randomUUID(), owner, controller: new AbortController() };
+    const recording: Recording = { id: crypto.randomUUID(), owner, mode, controller: new AbortController() };
     pending.current = recording;
     setPhase("permission");
     try {
@@ -139,8 +139,38 @@ export function VoiceInputButton({ active, owner, onText }: { active: boolean; o
     }
   }
 
-  const actions = useRef({ toggle, finish });
-  actions.current = { toggle, finish };
+  async function toggle() {
+    if (!prepareRecording()) return;
+    const existing = pending.current;
+    if (!existing) await startRecording("toggle");
+    else if (existing.capture && !existing.stopping) await finish(existing);
+    else cancel();
+  }
+
+  function holdShortcut(action: VoiceHoldShortcut) {
+    const recording = pending.current;
+    if (action === "press") {
+      if (!recording && !hasOpenModal() && !document.querySelector(".settings-overlay-v3.open") && prepareRecording()) {
+        void startRecording("hold");
+      }
+    } else if (recording?.mode === "hold") {
+      if (action === "release" && recording.capture) void finish(recording);
+      else if (!recording.stopping) cancel();
+    }
+  }
+
+  const actions = useRef({ toggle, finish, holdShortcut });
+  actions.current = { toggle, finish, holdShortcut };
+  useEffect(() => {
+    if (!mac || !active || !api?.onHoldShortcut || !api.setHoldShortcutActive) return;
+    const unsubscribe = api.onHoldShortcut(action => actions.current.holdShortcut(action));
+    void api.setHoldShortcutActive(true).catch(console.error);
+    return () => {
+      unsubscribe();
+      if (pending.current?.mode === "hold") cancel();
+      void api.setHoldShortcutActive(false).catch(() => {});
+    };
+  }, [active, api, cancel, mac, owner]);
   useEffect(() => {
     if (!api || !active) return;
     const keyDown = (event: KeyboardEvent) => {
@@ -211,7 +241,7 @@ export function VoiceInputButton({ active, owner, onText }: { active: boolean; o
         data-unconfigured={!configured} data-recording={phase === "recording"} aria-label={label}
         aria-description={phase === "transcribing" ? uiText("voiceInput.transcribing") : undefined}
         aria-busy={phase === "permission" || phase === "transcribing"}
-        aria-expanded={popover} aria-controls={popover ? popupId : undefined} aria-keyshortcuts={mac ? "Meta+Shift+M" : "Control+Shift+M"}
+        aria-expanded={popover} aria-controls={popover ? popupId : undefined} aria-keyshortcuts={mac ? "Meta+M Meta+Shift+M" : "Control+Shift+M"}
         onFocus={showPopover} onClick={() => void toggle()}>
         <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
           {phase === "recording" ? <rect x="5" y="5" width="14" height="14" rx="2.5" fill="currentColor" stroke="none" />
@@ -220,7 +250,14 @@ export function VoiceInputButton({ active, owner, onText }: { active: boolean; o
       </button>
       {popover && <ComposerPopover anchor={trigger} panel={panel} align="center" id={popupId} onDismiss={() => setPopover(false)} aria-label={uiText("voiceInput.title")}>
         <div className="voice-input-popover" onMouseEnter={showPopover} onMouseLeave={hidePopover}>
-          <kbd>{shortcut}</kbd>
+          <span className="voice-input-shortcuts">
+            {mac && <>
+              <kbd>⌘M</kbd>
+              <span>{uiText("voiceInput.holdToRecord")}</span>
+            </>}
+            <kbd>{shortcut}</kbd>
+            <span>{uiText("voiceInput.toggleRecording")}</span>
+          </span>
           <button type="button" className="settings-action settings-action--compact" onClick={() => { setPopover(false); setSettings(true); }}>{uiText("voiceInput.settings")}</button>
         </div>
       </ComposerPopover>}

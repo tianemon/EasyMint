@@ -3,7 +3,8 @@ import type { ThinkingLevelValue } from "./thinking-levels";
 
 export const MINTBOT_THINKING = ["off", "low", "medium", "high"] as const;
 export const DEFAULT_MINTBOT_NAME = "MiBo";
-export const MINTBOT_STYLES = ["maid", "energy", "overtime", "builder", "teacher", "catgirl"] as const;
+export const MINTBOT_NAP_STYLE = "catgirl-nap";
+export const MINTBOT_STYLES = ["maid", "energy", "overtime", "builder", "teacher", "catgirl", MINTBOT_NAP_STYLE] as const;
 export type MintBotStyle = typeof MINTBOT_STYLES[number];
 export const DEFAULT_MINTBOT_STYLE: MintBotStyle = "maid";
 export interface MintBotModelRef { provider: string; id: string }
@@ -28,6 +29,7 @@ export interface MintBotMessage {
   issue?: string;
   noticeId?: string;
   text: string;
+  reaction?: string;
   attachments?: string;
   attachedFileNames?: string[];
   imageCount?: number;
@@ -40,6 +42,11 @@ export interface MintBotSource {
 }
 
 export interface MintBotAvailability {enabled:boolean;generation:string;revision:number}
+export interface MintBotCompanionState {
+  generation:string;
+  phase:"idle"|"working"|"reviewing"|"waiting";
+  notice?: { sequence:number; outcome:"completed"|"failed" };
+}
 export interface MintBotBoundary {generation:string;sequence:number}
 export interface MintBotView extends MintBotBoundary {
   profile: MintBotProfile;
@@ -61,6 +68,8 @@ export interface MintBotApi {
   roleSettings(): Promise<MintBotRoleSnapshot>;
   saveRoleSettings(role: MintBotRoleSettings | null, revision: string): Promise<MintBotRoleSnapshot>;
   unread(): Promise<number>;
+  companionState(): Promise<MintBotCompanionState>;
+  onCompanionChanged(listener: (state:MintBotCompanionState) => void): () => void;
   markRead(generation: string, replyCount: number): Promise<boolean>;
   saveProfile(name?: string, preferences?: { style?: MintBotStyle; chatThinking?: MintBotChatThinking; model?: MintBotModelRef | null }): Promise<MintBotProfile>;
   clearHistory(expected: MintBotAvailability): Promise<void>;
@@ -137,6 +146,14 @@ export interface MintBotCommandReceipt {
   interrupted?: string;
 }
 
+export type MintBotTaskSender = "mibo" | "user" | "worker" | "host";
+
+interface MintBotTaskMessageOrigin {
+  sender?: MintBotTaskSender;
+  recordedAt?: number;
+  order?: number;
+}
+
 export interface MintBotTaskRun extends MintBotTaskSummary {
   /** Host snapshot; public task APIs return only the template reference and observed loadout. */
   trackedSession?: boolean;
@@ -172,9 +189,26 @@ export interface MintBotTaskRun extends MintBotTaskSummary {
   condition?: { when: "results" | "decision"; evidenceRequired?: "reports" | "test_runs" | "passing_tests"; recheck?: MintBotReadCheck; notify: boolean; sources: string[] };
   effectiveInstruction?: string;
   effectiveDay?: string;
+  assignment?: { sender: Exclude<MintBotTaskSender, "worker">; recordedAt: number };
+  /** Latest intake sequence, used for optimistic updates. */
   scopeVersion?: number;
-  inbox?: { text: string; answerTo?: string; status: "pending" | "attempted" | "included" | "unused" | "unknown" | "superseded"; version: number }[];
-  reports?: { text: string; kind: "finding" | "decision" | "incomplete" | "final" | "operation" | "command_exit"; version: number; decision?: { id: string; state: "open" | "answered" | "resolved" | "superseded" }; command?: MintBotCommandReceipt }[];
+  requiredScopeVersion?: number;
+  inbox?: (MintBotTaskMessageOrigin & {
+    text: string;
+    kind?: "note" | "scope";
+    answerTo?: string;
+    status: "pending" | "attempted" | "included" | "unused" | "unknown" | "superseded";
+    version: number;
+    includedAt?: number;
+  })[];
+  reports?: (MintBotTaskMessageOrigin & {
+    id?: string;
+    text: string;
+    kind: "progress" | "finding" | "decision" | "incomplete" | "final" | "operation" | "command_exit";
+    version: number;
+    decision?: { id: string; state: "open" | "answered" | "resolved" | "superseded" };
+    command?: MintBotCommandReceipt;
+  })[];
 }
 
 export interface MintBotAttachment { id: string; name: string; fingerprint: string; isImage?: true }

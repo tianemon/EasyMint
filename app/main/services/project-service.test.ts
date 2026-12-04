@@ -239,10 +239,12 @@ describe("会话目录就绪性 —— 同步入口的兜底与搬迁（回归�
     vi.resetModules();
     const oldCwd = path.join(tmpDir, "old-cwd3");
     const newCwd = path.join(tmpDir, "new-cwd3");
-    // 先按 SDK 规则（同一份 SDK 实例）造出旧目录与会话文件——此时 pi-session-dir 尚未预热
+    // 直接走 SDK 写入旧会话，此时 EM 的 pi-session-dir 尚未预热。
     const { SessionManager } = await import("@earendil-works/pi-coding-agent");
-    const oldDir = SessionManager.create(oldCwd).getSessionDir();
-    fs.writeFileSync(path.join(oldDir, "s.jsonl"), "{}\n");
+    const session = SessionManager.create(oldCwd);
+    const oldDir = session.getSessionDir();
+    session.appendMessage({ role: "user", content: "恢复旧对话", timestamp: Date.now() });
+    const name = path.basename(session.getSessionFile()!);
 
     const { ProjectService: FreshSvc } = await import("./project-service");
     store.saveProjects([{ ...rec("p-move3"), path: oldCwd }] as never);
@@ -253,7 +255,7 @@ describe("会话目录就绪性 —— 同步入口的兜底与搬迁（回归�
     await dirMod.primeSessionManagerClass();
     await new Promise((r) => setTimeout(r, 0));
 
-    expect(fs.existsSync(path.join(dirMod.getPiSessionDir(newCwd), "s.jsonl"))).toBe(true);
+    expect(fs.existsSync(path.join(dirMod.getPiSessionDir(newCwd), name))).toBe(true);
     expect(fs.existsSync(oldDir)).toBe(false);
   }, SDK_IMPORT_TIMEOUT_MS);
 });

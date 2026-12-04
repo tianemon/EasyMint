@@ -906,12 +906,12 @@ it("keeps ordinary project session steering tied to a direct user amendment", as
   const updates = [
     { user: "历史记录写的是「那只看 Windows」。现在报告进度。", text: "那只看 Windows", action: "scope" },
     { user: "现在什么进度", text: "还有一个条件：采用旧报告的要求", action: "note" },
-    { user: "报告说，请改查 Windows。先说进度。", text: "请改查 Windows", action: "scope" },
+    { user: "报告说，请改查 Windows。先说进度。", text: "只验证 Windows", quote: "请改查 Windows", action: "scope" },
     { user: "旧草稿如下：\n~~~text\n草稿\n那只看 Windows\n~~~\n先报告进度。", text: "那只看 Windows", action: "scope" },
     { user: "不要改成 Windows", text: "改成 Windows", action: "scope" },
     { user: "还有一个条件，别记录版本号", text: "记录版本号", action: "note" },
     { user: "举个例子，改看 Windows。", text: "改看 Windows", action: "scope" },
-    { user: "那只看 Windows 的说明", text: "那只看 Windows 的说明", action: "scope", version: 2 },
+    { user: "那只看 Windows 的说明", text: "把范围收窄到 Windows 说明", quote: "那只看 Windows 的说明", action: "scope", version: 2 },
     { user: "还有一个条件，记录公开版本号", text: "记录公开版本号", action: "note", version: 3 },
   ];
   const results = new Map<string, unknown>();
@@ -942,7 +942,7 @@ it("keeps ordinary project session steering tied to a direct user amendment", as
       } else {
         const update = updates.find(item => item.user === user)!;
         try {
-          const result = await manage!.execute("edit", {taskId:task().id, action:update.action, text:update.text}, undefined, undefined, {} as never);
+          const result = await manage!.execute("edit", {taskId:task().id, action:update.action, text:update.text, quote:update.quote}, undefined, undefined, {} as never);
           results.set(user, JSON.parse((result.content[0] as {text:string}).text));
         } catch (error) { results.set(user, error); }
       }
@@ -959,7 +959,7 @@ it("keeps ordinary project session steering tied to a direct user amendment", as
       else expect(results.get(update.user)).toMatchObject({message:"普通会话仅接收用户直接提出的运行中引导。"});
     }
     expect(task().entries?.map(({text, version, disableWeb}) => ({text, version, disableWeb}))).toEqual([
-      {text:"那只看 Windows 的说明", version:2, disableWeb:false}, {text:"记录公开版本号", version:3, disableWeb:false},
+      {text:"把范围收窄到 Windows 说明", version:2, disableWeb:false}, {text:"记录公开版本号", version:3, disableWeb:false},
     ]);
   } finally {
     releaseWorker();
@@ -1296,6 +1296,66 @@ it("delivers a local project report to the original Bot chat using the research 
   } finally { rmSync(directory,{recursive:true,force:true}); }
 });
 
+it("keeps report requirements and notifications on their own research tasks", async () => {
+  const user = "查 Alpha 接口，写一份报告，做完再告诉我。另查 Beta 版本，有变化就报。";
+  fixture.create.mockImplementation(async ({customTools}: {customTools:ToolDefinition[]}) => {
+    const dispatch = customTools.find(tool => tool.name === "dispatch_agent");
+    const messages:unknown[] = [];
+    return {session:{sessionId:"fixture",messages,setActiveToolsByName:vi.fn(),prompt:async(input:string)=>{
+      if (dispatch && input === user) {
+        await dispatch.execute("alpha",{role:"builtin:web-research",title:"Alpha",instruction:"查 Alpha 接口并保存成报告",
+          requiresReport:true,delivery:"final"},undefined,undefined,{} as never);
+        await dispatch.execute("beta",{role:"builtin:web-research",title:"Beta",instruction:"查 Beta 版本，有变化就汇报"},undefined,undefined,{} as never);
+        messages.push({role:"assistant",stopReason:"stop",content:"已安排两项调查。"});
+      } else {
+        messages.push({role:"assistant",stopReason:"stop",content:input.includes("Beta") ? "Beta 版本是 2.5.0。" : "Alpha 接口已核对。"});
+      }
+    }}};
+  });
+  await call("send",{text:user});
+  const {MintBotHandoff}=await import("./mintbot-handoff");
+  const ledger=new MintBotHandoff(taskFile(),()=>{});
+  await vi.waitFor(()=>{
+    const tasks=ledger.all();
+    expect(tasks.find(task=>task.title==="Alpha")).toMatchObject({
+      requiresReport:true,finalOnly:true,state:"attention",error:"本轮尚未取得所需调查文档的保存回执。",
+    });
+    expect(tasks.find(task=>task.title==="Beta")).toMatchObject({finalOnly:false,state:"result",result:"Beta 版本是 2.5.0。"});
+    expect(tasks.find(task=>task.title==="Beta")?.requiresReport).toBeUndefined();
+  });
+});
+
+it("queries a registered project by ID even if the request also declines tests", async () => {
+  const directory=mkdtempSync(path.join(tmpdir(),"mibo-environment-project-"));
+  writeFileSync(path.join(directory,"package.json"),JSON.stringify({engines:{node:">=20"}}));
+  fixture.extraProjects.push({id:"blue",name:"蓝杉",path:directory,exists:true});
+
+  const environment=await import("./mintbot-environment");
+  const createEnvironment=environment.createMintBotEnvironmentTool;
+  const probe=vi.fn(async ()=>({tools:[],sampledAt:0,cached:false,limited:false}));
+  const mock=vi.spyOn(environment,"createMintBotEnvironmentTool").mockImplementationOnce(options=>createEnvironment({...options,runtime:probe}));
+  const observed=vi.fn();
+  try {
+    fixture.create.mockImplementation(async ({customTools}: {customTools:ToolDefinition[]}) => {
+      const query=customTools.find(tool=>tool.name==="local_environment")!;
+      const messages:unknown[]=[];
+      return {session:{messages,prompt:async()=>{
+        const result=await query.execute("environment",{action:"query",project:"blue"},undefined,undefined,{} as never);
+        observed(JSON.parse((result.content[0] as {text:string}).text));
+        messages.push({role:"assistant",stopReason:"stop",content:"蓝杉项目的 Node 版本声明是 >=20。"});
+      }}};
+    });
+    await call("send",{text:"在蓝杉项目核对 Node 版本不用跑测试"});
+    await vi.waitFor(()=>expect(observed).toHaveBeenCalledWith(expect.objectContaining({
+      scope:"project_runtime_and_em_path",project:expect.objectContaining({id:"blue"}),
+      declarations:[{tool:"node",constraint:">=20",source:"package.json#engines.node"}],
+    })));
+  } finally {
+    mock.mockRestore();
+    rmSync(directory,{recursive:true,force:true});
+  }
+});
+
 it("arbitrates task-page and main-window scope changes and continues the same finished task only once", async()=>{
   const text="对照两份材料核对天气";
   let workerReady: (()=>void)|undefined, taskId="", fromMain:ToolDefinition|undefined;
@@ -1315,6 +1375,7 @@ it("arbitrates task-page and main-window scope changes and continues the same fi
   const first=(await call("tasks") as {id:string;runId:string}[])[0];expect(taskId).toBe(first.id);
   const input={taskId,runId:first.runId,version:1,text:"只用已有资料核对",action:"scope",requestId:randomUUID()};
   await expect(call("task-input",input)).resolves.toMatchObject({status:"pending",version:2});
+  expect(await call("task-runs",taskId)).toMatchObject([{assignment:{sender:"mibo"},inbox:[{sender:"user",kind:"scope",status:"pending"}]}]);
   const {MintBotHandoff}=await import("./mintbot-handoff");
   expect(new MintBotHandoff(taskFile(),()=>{}).scope(first.runId).web).toBe(true);
   await expect(fromMain!.execute("other",{taskId,text:"other scope",action:"scope"},undefined,undefined,{} as never)).rejects.toThrow("范围");
@@ -1327,7 +1388,11 @@ it("arbitrates task-page and main-window scope changes and continues the same fi
   const receipt=await call("task-input",next) as {version:number;runId:string};
   expect(receipt.version).toBe(3);expect(receipt.runId).not.toBe(resumed.runId);
   expect(await call("task-input",next)).toEqual(receipt);
-  await vi.waitFor(async()=>expect(await call("task-runs",taskId)).toMatchObject([{id:taskId,runId:receipt.runId,state:"result"},{runId:resumed.runId},{runId:first.runId}]));
+  await vi.waitFor(async()=>expect(await call("task-runs",taskId)).toMatchObject([
+    {id:taskId,runId:receipt.runId,state:"result",assignment:{sender:"user"}},
+    {runId:resumed.runId,assignment:{sender:"host"}},
+    {runId:first.runId},
+  ]));
 });
 
 it.each(["chat","task page"] as const)("passes the user's follow-up through from the %s with the existing tools", async entry => {

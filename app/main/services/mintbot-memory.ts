@@ -13,12 +13,13 @@ const durable = /记忆|长期|全局|偏好|约定|记住|以后|今后|从现�
 const reportedLead = /^(?:举例|例如|假设|如果我说|只是转述)|^(?:他|她|他们|同事|客户|别人|有人|对方|文档|记录|对话).{0,24}(?:说|写|告诉|要求|提到)|(?:说|写|告诉|要求|提到|原话|(?:said|wrote|asked|told)(?:\s+me)?)\s*[:：]?$/iu;
 const clausePattern = /[^，,]+/gu;
 const localScope = /本项目|这个项目|当前项目|本仓库|这个仓库|当前仓库|this project|this task|只针对.{0,10}(?:项目|任务)|这次任务/iu;
-// Apply an explicit opt-out to the whole turn, including a citation that omits the opt-out.
+// Explicit writes check the opt-out in the same sentence as the cited request.
 const memoryVeto = /(?:不要|(?<![特区分辨识差])别|先不|不用|无需|无须|不必|不需要|不希望|不想|请勿|禁止)[^，,。；;！？!?\n]{0,8}(?:记录|记住|记下|记(?=$|[这那它入进到在，,。；;！？!?\s])|(?:存入|存进|写入|写进)(?:长期|全局)?记忆|(?:保存|更新|更正|撤销|删除|忘掉|忘记)[^，,。；;！？!?\n]{0,8}(?:偏好|记忆|约定))|\b(?:do not|don['’]t|never)\s+(?:remember|record|save (?:this|my preferences?|in memory)|(?:forget|revoke) (?:this|that|my preference))\b/iu;
 const readActions = ["search", "read_history"] as const;
 const writeActions = ["save", "update", "revoke"] as const;
 const transcriptRemoval = /(?:忘掉|忘记|清空|删除|撤销).{0,12}(?:原始对话|原始聊天|聊天记录|聊天历史|对话历史)|\b(?:forget|delete|clear)\b.{0,25}\b(?:chat|transcript|conversation)\b/iu;
 const sentenceBoundary = /[。；;！？!?\n]|\.(?:\s|$)/u;
+const sentenceContent = /(?:(?![。；;！？!?\n]|\.(?:\s|$)).)+/gu;
 
 function memoryInstruction(text: string): string {
   const hide = (value: string) => " ".repeat(value.length);
@@ -27,7 +28,7 @@ function memoryInstruction(text: string): string {
   const direct = unquotedUserText(withoutReferences).replace(/`[^`\n]*`/gu, hide)
     .split(/(?:仅供参考|仅作参考|只供参考|for reference only)\s*[:：\n]/iu)[0];
   // Preserve source offsets so a write cannot cite a reported request elsewhere in the same turn.
-  return direct.replace(/(?:(?![。；;！？!?\n]|\.(?:\s|$)).)+/gu, sentence => {
+  return direct.replace(sentenceContent, sentence => {
     const attribution = [...sentence.matchAll(clausePattern)].find(clause => reportedLead.test(clause[0].trim()));
     return attribution ? sentence.slice(0, attribution.index) + hide(sentence.slice(attribution.index)) : sentence;
   });
@@ -55,9 +56,12 @@ export function botMemoryIntent(text: string): "remember" | "correct" | "revoke"
 function hasDirectMemoryQuote(text: string, quote: string) {
   const direct = memoryInstruction(text);
   const quoted = memoryInstruction(quote);
-  if (/^(?:可以|好的|同意|没问题|是的|yes|ok|sure)[!。.\s]*$/iu.test(quote) || !/[\p{L}\p{N}]/u.test(quoted) || localScope.test(quoted) || transcriptRemoval.test(quoted) || memoryVeto.test(direct)) return false;
+  if (/^(?:可以|好的|同意|没问题|是的|yes|ok|sure)[!。.\s]*$/iu.test(quote) || !/[\p{L}\p{N}]/u.test(quoted) || localScope.test(quoted) || transcriptRemoval.test(quoted)) return false;
+  const optOuts = [...direct.matchAll(sentenceContent)].filter(sentence => memoryVeto.test(sentence[0]));
   for (let offset = text.indexOf(quote); offset >= 0; offset = text.indexOf(quote, offset + quote.length)) {
-    if (direct.slice(offset, offset + quote.length) === quoted) return true;
+    const end = offset + quote.length;
+    if (direct.slice(offset, end) !== quoted) continue;
+    if (!optOuts.some(sentence => sentence.index < end && offset < sentence.index + sentence[0].length)) return true;
   }
   return false;
 }

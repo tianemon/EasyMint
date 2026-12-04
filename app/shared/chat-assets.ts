@@ -86,6 +86,7 @@ const formats: Record<string, [AssetKind, string]> = {
   svg: ["image", "image/svg+xml"],
   bmp: ["image", "image/bmp"],
   avif: ["image", "image/avif"],
+  ico: ["image", "image/x-icon"],
   mp4: ["video", "video/mp4"],
   m4v: ["video", "video/mp4"],
   mov: ["video", "video/quicktime"],

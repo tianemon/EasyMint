@@ -36,6 +36,38 @@ it("continues the latest unused scope on its own journal, with its materials, ex
   expect(open().publishPending()).toBe(0);
 });
 
+it("attributes each exchange, records ordinary progress silently, and keeps undelivered notes and the final report distinct", () => {
+  const task:MintBotTaskRun = {id:"installer",runId:"installer-run",revision:1,kind:"research",state:"running",title:"验证",instruction:"查完整构建"};
+  open().record(task,"mibo");
+  open().report(task.runId,1,"progress","progress","打开了构建记录",undefined,undefined,"worker");
+  expect(open().claimMainEvent()).toBeUndefined();
+  const scope = open().append(task.id,1,"main/scope","只验证安装包","scope",false,undefined,1,{publicOnly:true,sender:"mibo",originRequestId:"main"});
+  expect(scope).toEqual({version:2,status:"pending"});
+  const snapshot = open().scope(task.runId);
+  open().receipt(task.runId,"provider",snapshot,false);
+  expect(open().details(task.id)[0].inbox?.[0]).toMatchObject({status:"attempted",sender:"mibo",order:2});
+  expect(open().details(task.id)[0].inbox?.[0].includedAt).toBeUndefined();
+  open().receipt(task.runId,"provider",snapshot,true);
+  open().append(task.id,1,"dialog/extra","这里还有截图","note",false,undefined,2,{publicOnly:true,sender:"user"});
+  open().report(task.runId,2,"terminal","final","已按新范围检查安装包","provider",undefined,"worker");
+  open().transition({runId:task.runId,state:"result",result:"已按新范围检查安装包"},2);
+  expect(open().details(task.id)[0]).toMatchObject({
+    scopeVersion:3,requiredScopeVersion:2,
+    assignment:{sender:"mibo",recordedAt:expect.any(Number)},
+    inbox:[
+      {sender:"mibo",version:2,order:2,status:"included",includedAt:expect.any(Number)},
+      {sender:"user",version:3,order:3,status:"unused"},
+    ],
+    reports:[
+      {id:"progress",sender:"worker",kind:"progress",version:1,order:1},
+      {id:"terminal",sender:"worker",kind:"final",version:2,order:4},
+    ],
+  });
+  expect(open().claimContinuation()).toBeUndefined();
+  expect(open().claimMainEvent()).toMatchObject({kind:"final",runId:task.runId,sources:[{version:2}]});
+  expect(open().claimMainEvent()).toBeUndefined();
+});
+
 it("keeps a decision separate from its answer and the executor confirmation", () => {
   const task = record("two-decisions");
   open().report(task.runId, 1, "qa", "decision", "选哪个环境？");
@@ -66,6 +98,22 @@ it("never counts an unbound directory listing as a test run", () => {
   finish(t.runId,1,"读到了工作目录");
   expect(open().claimMainEvent()?.kind).toBe("wait-results");
   expect(open().details(wait.id)[0].state).toBe("attention");
+});
+
+it("derives the character activity from live tasks and published delivery receipts", () => {
+  const task = record("character",{finalOnly:true});
+  open().report(task.runId,1,"question","decision","请选择地区");
+  expect(open().companionActivity()).toEqual({working:true,waiting:true,notice:undefined});
+  open().setMuted(task.id,task.runId,true);
+  expect(open().companionActivity()).toEqual({working:false,waiting:false,notice:undefined});
+
+  const quiet = record("quiet",{muted:true,finalOnly:true});
+  finish(quiet.runId,1,"仅存入任务记录");
+  const visible = record("visible");
+  finish(visible.runId,1,"用户需要的结论");
+  expect(open().companionActivity().notice).toBeUndefined();
+  expect(adoptPendingReports(open())).toBe(1);
+  expect(open().companionActivity().notice).toEqual({sequence:1,outcome:"completed"});
 });
 
 it("retains a declared check across an amendment and requires evidence from the new scope", () => {

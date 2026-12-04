@@ -10,7 +10,7 @@ import { getDefineToolFn, getSessionManagerClass } from "./pi-sdk";
 import {messageText} from "./mintbot-tasks";
 import {sameDeliveredFile} from "./agent-materials";
 import {attachmentHistory,attachmentImages} from "./mintbot-attachments";
-import {eventOwner} from "./mintbot-event-journal";
+import {eventOwner, mintBotReactionType, readMintBotReaction} from "./mintbot-event-journal";
 
 type FileRef = {owner:string; version:number};
 type Source = "input" | "pi" | "ack" | "delivery";
@@ -47,17 +47,25 @@ function localDay(day?:string) {
 
 interface BranchStamp { file:string; bytes:number; mtime:bigint; leaf?:string }
 type ImageLocation = {offset:number; length:number; count:number; id?:string; timestamp:string};
+type Reaction = {emoji:string; at:number};
 interface ProjectedJournal {
   lines:Line[];
   covered:Map<string,FileRef[]>;
   images:Map<string,ImageLocation>;
   attachedFileNames:Map<string,string[]>;
+  reactions:Map<string,Reaction>;
   leaf?:string;
   file?:string;
 }
 interface Snapshot {
   external:Line[]; byRef:Map<string,Line>; replies:Map<string,Line[]>;users:Line[];deliveries:Line[];
-  fileRefs:Map<string,FileRef[]>;images:Map<string,ImageLocation>;attachedFileNames:Map<string,string[]>;bound:HistoryBound;sequence:number;branch?:BranchStamp;
+  fileRefs:Map<string,FileRef[]>;images:Map<string,ImageLocation>;attachedFileNames:Map<string,string[]>;reactions:Map<string,Reaction>;bound:HistoryBound;sequence:number;branch?:BranchStamp;
+}
+const emptyJournal = (): ProjectedJournal =>
+  ({lines:[],covered:new Map(),images:new Map(),attachedFileNames:new Map(),reactions:new Map()});
+function coveredReaction(snapshot:Snapshot, line:Line) {
+  const reaction=line.source==="input" && line.requestId ? snapshot.reactions.get(line.requestId) : undefined;
+  return reaction && reaction.at<=snapshot.bound.at ? reaction.emoji : undefined;
 }
 function stamp(file:string):BranchStamp|undefined {
   const stat=statSync(file,{bigint:true,throwIfNoEntry:false});
@@ -136,6 +144,7 @@ export class MintBotTimeline {
     const lines:Line[]=[],covered=new Map<string,FileRef[]>(),acks=new Set<string>();
     const images=new Map<string,ImageLocation>();
     const attachedFileNames=new Map<string,string[]>();
+    const reactions=new Map<string,Reaction>();
     let inputId:string|undefined, replyTo:string|undefined, markedUser=false;
     let eventId: string | undefined;
     for (const [position,entry] of branch.entries()) {
@@ -153,6 +162,11 @@ export class MintBotTimeline {
         } else if(entry.customType==="mintbot-file-refs"){
           const data=fileDetails.safeParse(entry.data);
           if(data.success)covered.set(data.data.requestId,[...(covered.get(data.data.requestId)??[]),...data.data.refs]);
+        } else if(entry.customType===mintBotReactionType){
+          const reaction=readMintBotReaction(entry);
+          if(reaction && reaction.requestId===inputId && !markedUser) {
+            reactions.set(reaction.requestId,{emoji:reaction.emoji,at:Date.parse(entry.timestamp)});
+          }
         }
         continue;
       }
@@ -188,13 +202,12 @@ export class MintBotTimeline {
         ownerRow:inputId?positions.get(inputId):undefined, ...visible,
         fileRefs:msg.role==="assistant"&&inputId?[{owner:inputId,version:1}]:undefined});
     }
-    return {lines,covered,images,attachedFileNames,leaf:branch.at(-1)?.id};
+    return {lines,covered,images,attachedFileNames,reactions,leaf:branch.at(-1)?.id};
   }
 
   private async journal(): Promise<ProjectedJournal> {
-    const empty = (): ProjectedJournal => ({lines:[],covered:new Map(),images:new Map(),attachedFileNames:new Map()});
     const stat=statSync(this.sessionFile,{bigint:true,throwIfNoEntry:false});
-    if(!stat){this.journalCache=undefined;return empty();}
+    if(!stat){this.journalCache=undefined;return emptyJournal();}
     const signature=[stat.dev,stat.ino,stat.size,stat.mtimeNs].join("/");
     if(this.journalCache?.signature===signature)return this.journalCache.pending;
     const pending=(async()=>{
@@ -216,12 +229,12 @@ export class MintBotTimeline {
             } else if(m.role==="assistant") m.content=m.stopReason==="stop"?[{type:"text",text:messageText(m.content)}]:[];
             else if(m.role==="toolResult"){m.content=[];m.details=undefined;}
           } else if(e.type==="custom_message") {e.content="";if(e.customType!=="mintbot-ack")e.details=undefined;}
-          else if(e.type==="custom" && !["mintbot-input","mintbot-input-end","mintbot-file-refs","mintbot-event-start","mintbot-event-end"].includes(e.customType))e.data=undefined;
+          else if(e.type==="custom" && !["mintbot-input","mintbot-input-end","mintbot-file-refs","mintbot-event-start","mintbot-event-end",mintBotReactionType].includes(e.customType))e.data=undefined;
           entries.push(e);
         } catch { /* an incomplete trailing append is invisible until the next revision */ }
       }
       const header=entries.find(e=>e?.type==="session");
-      if(!header)return empty();
+      if(!header)return emptyJournal();
       const legacy=(header.version??1)<2;
       const manager=SM.inMemory(this.directory,undefined,entries);
       return {...this.project(manager.getBranch(),manager.getSessionId(),legacy,locations),file:stat.dev+"/"+stat.ino};
@@ -270,7 +283,7 @@ export class MintBotTimeline {
 
   private async snapshot(bound:HistoryBound,cutoff:number,onlyDeliveries=false):Promise<Snapshot> {
     const branch=onlyDeliveries?undefined:stamp(this.sessionFile);
-    const journal:ProjectedJournal=onlyDeliveries?{lines:[],covered:new Map(),images:new Map(),attachedFileNames:new Map()}:await this.journal();
+    const journal=onlyDeliveries?emptyJournal():await this.journal();
     const notices=this.ledger.notices().filter(n=>n.sequence<=cutoff && n.timestamp<=bound.at);
     const fileRefs=onlyDeliveries?new Map<string,FileRef[]>():this.ledger.coveredFileRefs();
     for(const [id,refs] of journal.covered) fileRefs.set(id,[...(fileRefs.get(id)??[]),...refs]);
@@ -300,7 +313,7 @@ export class MintBotTimeline {
       if(line.replyTo){const group=replies.get(line.replyTo); if(group)group.push(line);else replies.set(line.replyTo,[line]);}
     }
     if(branch)branch.leaf=journal.leaf;
-    return {external,byRef,replies,users,deliveries,fileRefs,images:journal.images,attachedFileNames:journal.attachedFileNames,bound,branch,sequence:notices.at(-1)?.sequence??0};
+    return {external,byRef,replies,users,deliveries,fileRefs,images:journal.images,attachedFileNames:journal.attachedFileNames,reactions:journal.reactions,bound,branch,sequence:notices.at(-1)?.sequence??0};
   }
 
   private window(s:Snapshot,count:number,anchor?:Line,newer=false,range=localDay(),onlyDeliveries=false) {
@@ -348,10 +361,11 @@ export class MintBotTimeline {
     const rows=this.window(s,limit+1);
     const messages=this.withFiles(s,rows.slice(0,limit).reverse()).map(line=>{
       const imageCount=s.images.get(line.ref)?.count??line.imageCount;
+      const reaction=coveredReaction(s,line);
       return {
         ref:this.generation+":"+line.ref, ...(line.source === "delivery" ? {noticeId:line.ref.slice("delivery/".length)} : {}), role:line.role, text:line.text, timestamp:line.timestamp, requestId:line.requestId,
         attachments:line.attachments, attachedFileNames:s.attachedFileNames.get(line.ref)??line.attachedFileNames,
-        ...(imageCount ? {imageCount} : {}), files:line.files, issue:line.issue,
+        ...(imageCount ? {imageCount} : {}), ...(reaction ? {reaction} : {}), files:line.files, issue:line.issue,
       };
     });
     return {messages,hasOlder:rows.length>limit,sequence:s.sequence,
@@ -396,7 +410,7 @@ export class MintBotTimeline {
         const fullRef=(l:Line)=>this.generation+":"+l.ref;
         const brief=(l:Line,offset=0,length=800)=>({ref:fullRef(l),role:l.role,source:l.source,time:l.timestamp===-max?null:l.timestamp,sequence:l.sequence,publication:l.publication,
           text:l.text.slice(offset,offset+length),length:l.text.length,charOffset:offset,truncated:offset>0 || offset+length<l.text.length,
-          nextCharOffset:offset+length<l.text.length?offset+length:undefined,attachments:l.attachments,files:l.files});
+          nextCharOffset:offset+length<l.text.length?offset+length:undefined,attachments:l.attachments,files:l.files,reaction:coveredReaction(s,l)});
         let output:unknown,hasEvidence:boolean;
         if(a.action==="read"){
           if(!a.ref?.startsWith(this.generation+":"))throw new Error("该引用不属于当前 Bot 对话代次。");
@@ -417,7 +431,8 @@ export class MintBotTimeline {
           const replies=user?s.replies.get(user.ref)??[]:[];
           const rows=user?[user,...replies.slice(-7)]:[];
           hasEvidence=rows.length>0;
-          output={messages:this.withFiles(s,rows).map(l=>brief(l)),answered:!!replies.length&&(!user?.state||user.state==="done")};
+          output={messages:this.withFiles(s,rows).map(l=>brief(l)),
+            answered:!!user && (!!replies.length || !!coveredReaction(s,user)) && (!user.state || user.state==="done")};
         }else{
           const anchor=start?this.resolve(s,start):undefined;
           if(start&&!anchor)throw new Error("分页位置已离开有效分支，请重新查询。");

@@ -10,6 +10,8 @@ import type { SessionCoordinator } from "./session-coordinator";
 import type { Store } from "./store";
 import type { RemoteCommandEnvelope, RemoteCommandName, RemoteProject } from "../../shared/remote-protocol";
 import { isSessionOpenElsewhere, removeMobileConnection } from "./session-visibility";
+import { appEventBus } from "./app-event-bus";
+import * as uploadCache from "./upload-cache";
 
 /**
  * 远程停止命令（shell.stop / delegation.stop）的归属校验。
@@ -69,6 +71,34 @@ it("returns bounded system resource diagnostics without project or session data"
   }
   expect(result.memoryPercent).toBeGreaterThanOrEqual(0);
   expect(result.memoryPercent).toBeLessThanOrEqual(100);
+});
+
+it("keeps a remote image-only message's filename in the attachment payload", async () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "em-remote-image-"));
+  vi.stubEnv("EASYMINT_HOME", root);
+  vi.spyOn(uploadCache, "trackUpload").mockImplementation(() => {});
+  const sendMessage = vi.fn(async () => ({ sessionId: "session-1", chatId: "chat-1" }));
+  const router = new RemoteCommandRouter({
+    getOpenProject: () => ({ path: root }), requireSession: async () => ({}),
+  } as unknown as SessionCoordinator, { sendMessage } as unknown as AgentService, {} as Store, {} as Electron.BrowserWindow);
+  const observe = vi.fn();
+  const unsubscribe = appEventBus.subscribe(observe);
+  const image = { name: "screenshot.png", kind: "image", mimeType: "image/png", data: "iVBORw0KGgo=" };
+  try {
+    await router.handle("device-1", envelope("session.send", { attachments: [image] }));
+    expect(sendMessage).toHaveBeenCalledOnce();
+    expect(observe).toHaveBeenCalledWith(expect.objectContaining({
+      channel: "agent:stream",
+      data: expect.objectContaining({
+        type: "user_message", text: "",
+        details: expect.objectContaining({ attachments: [expect.objectContaining({ name: image.name, kind: "image" })] }),
+      }),
+    }));
+  } finally {
+    unsubscribe();
+    vi.unstubAllEnvs();
+    fs.rmSync(root, { recursive: true });
+  }
 });
 
 function stubShells(shells: Array<{ id: string; sessionId?: string; logPath?: string }>): void {

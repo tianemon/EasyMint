@@ -3,9 +3,9 @@ import { MiBoAvatar } from "./MiBoAvatar";
 import { MintBotSettings } from "./settings/MintBotSettings";
 import { ContextMenu, type ContextMenuData } from "./ContextMenu";
 import { setCharacterHidden, useMintBotLauncherLayout } from "../stores/mintbot-launcher-layout";
-import { useMintBotLauncherDrag } from "./useMintBotLauncherDrag";
-import { memo, useCallback, useEffect, useId, useLayoutEffect, useRef, useState } from "react";
-import { DEFAULT_MINTBOT_NAME, type MintBotAttachment, type MintBotProfile, type MintBotView } from "@shared/mintbot";
+import { memo, useCallback, useEffect, useId, useLayoutEffect, useRef, useState, type KeyboardEvent, type MouseEvent } from "react";
+import { createPortal } from "react-dom";
+import { DEFAULT_MINTBOT_NAME, MINTBOT_NAP_STYLE, type MintBotAttachment, type MintBotProfile, type MintBotView } from "@shared/mintbot";
 import { appText, uiText, useUiLocale } from "../lib/i18n";
 import { attachmentFormat, checkAttachmentCount, checkAttachmentSize } from "@shared/mintbot-attachments";
 import { clipboardFiles } from "../lib/clipboard-files";
@@ -14,12 +14,13 @@ import { ImageViewer, type ImageViewerState } from "./ImageViewer";
 import { ChatInputCard, ChatSendButton, ChatTextarea } from "./ChatInputCard";
 import { VoiceInputButton } from "./VoiceInputButton";
 import { appendVoiceTranscript } from "../lib/voice-capture";
+import { useComposerDraft } from "../lib/use-composer-draft";
 import { TextBlockView } from "./ChatBlocks";
-import { CopyBubbleBtn, DocIcon } from "./ChatBubbleActions";
+import { CopyBubbleBtn } from "./ChatBubbleActions";
+import { SentChatAttachments } from "./SentChatAttachments";
 import { UserMessageText } from "./UserMessageText";
 import { ChatAttachmentMenu } from "./ui/ChatAttachmentMenu";
-import { ComposerPopover } from "./ui/ComposerPopover";
-import { ProjectMenuIcon } from "./ui/ProjectMenuIcon";
+import { useMintBotLauncherDrag } from "./useMintBotLauncherDrag";
 import { WindowControls } from "./WindowControls";
 import { MintBotTasks } from "./MintBotTasks";
 import { toast } from "./ui/Toast";
@@ -30,10 +31,12 @@ export function MintBotLauncher({ sessionId }: { sessionId?: string }): JSX.Elem
   const api = window.electronAPI.mintBot;
   const [profile, setProfile] = useState<MintBotProfile>();
   const [unread, setUnread] = useState(0);
+  const [activation, setActivation] = useState(0);
   const [enabled,setEnabled]=useState(false);
   const layout = useMintBotLauncherLayout();
   const drag = useMintBotLauncherDrag(layout.position, enabled && !layout.hidden, () => toast(uiText("mintbot.layoutSaveFailed")));
   const launcher = useRef<HTMLButtonElement>(null);
+  const floating = useRef<HTMLButtonElement>(null);
   const [contextMenu, setContextMenu] = useState<ContextMenuData | null>(null);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const report = (error: unknown) => toast(appText(error instanceof Error ? error.message : String(error)));
@@ -49,8 +52,8 @@ export function MintBotLauncher({ sessionId }: { sessionId?: string }): JSX.Elem
           : [undefined,0] as const;
         if (token !== revision) return;
         if (!state.enabled) {
-          if (launcher.current && document.activeElement === launcher.current) {
-            launcher.current.closest("main")?.focus({preventScroll:true});
+          if (document.activeElement === launcher.current || document.activeElement === floating.current) {
+            launcher.current?.closest(".shell-v3")?.querySelector("main")?.focus({preventScroll:true});
           }
           setContextMenu(null);
           setSettingsOpen(false);
@@ -67,44 +70,77 @@ export function MintBotLauncher({ sessionId }: { sessionId?: string }): JSX.Elem
 
   if (!enabled)return null;
   const name = profile?.name ?? DEFAULT_MINTBOT_NAME;
-  const badge = unread > 0 ? <svg className="mintbot-unread" viewBox="0 0 32 32" aria-hidden="true">
+  const label = unread ? name + " · " + uiText("ui.MintBot.unread", { count: unread }) : name;
+  const unreadLabel = unread > 99 ? "99+" : unread;
+  const floatingTitle = uiText("mintbot.floatingHint", {name});
+  const floatingBadge = unread > 0 ? <svg className="mintbot-floating-unread" viewBox="0 0 32 32" aria-hidden="true">
     <circle cx="16" cy="14" r="13" />
     <path d="M11 23h10l-4.3 6a.85.85 0 0 1-1.4 0z" />
-    <text x="16" y="14" textAnchor="middle" dominantBaseline="central">{unread > 99 ? "99+" : unread}</text>
+    <text x="16" y="14" textAnchor="middle" dominantBaseline="central">{unreadLabel}</text>
   </svg> : null;
-  const label = unread ? name + " · " + uiText("ui.MintBot.unread", { count: unread }) : name;
-  function showMenu(x: number, y: number, anchor?: HTMLElement) {
-    setContextMenu({ x, y, anchor, items: [
+
+  function openChat() {
+    if (profile?.style === MINTBOT_NAP_STYLE) setActivation(value => value + 1);
+    void api.open(sessionId).catch(report);
+  }
+
+  function showMenu(button: HTMLButtonElement, x: number, y: number, anchor?: HTMLElement) {
+    const items: ContextMenuData["items"] = [
       { id: "settings", label: uiText("environment.settings"), onClick: () => setSettingsOpen(true) },
-      { id: "visibility", label: uiText(layout.hidden ? "mintbot.showCharacter" : "mintbot.hide"), onClick: () => {
-        try { setCharacterHidden(!layout.hidden); } catch { toast(uiText("mintbot.layoutSaveFailed")); }
-      } },
-    ] });
+    ];
+    if (button === floating.current) {
+      items.unshift({ id: "hide", label: uiText("mintbot.hide"), onClick: () => {
+        try {
+          setCharacterHidden(true);
+          launcher.current?.focus({ preventScroll: true });
+        } catch { toast(uiText("mintbot.layoutSaveFailed")); }
+      } });
+    }
+    setContextMenu({ x, y, anchor, items });
+  }
+
+  function onContextMenu(event: MouseEvent<HTMLButtonElement>) {
+    event.preventDefault();
+    showMenu(event.currentTarget, event.clientX, event.clientY);
+  }
+
+  function onContextKey(event: KeyboardEvent<HTMLButtonElement>) {
+    if (event.key === "ContextMenu" || (event.shiftKey && event.key === "F10")) {
+      event.preventDefault();
+      showMenu(event.currentTarget, 0, 0, event.currentTarget);
+    }
   }
 
   return (
     <>
-      <div className="mintbot-dock" ref={drag.area}>
-        <button
-          type="button"
-          className="mintbot-launcher"
-          ref={launcher}
-          style={layout.hidden ? undefined : drag.style} data-compact={layout.hidden || undefined}
-          data-dragging={!layout.hidden && drag.dragging || undefined} {...(layout.hidden ? {} : drag.handlers)}
-          aria-label={label} title={uiText(layout.hidden ? "mintbot.compactHint" : "mintbot.launcherHint", {name})} aria-haspopup="menu"
-          onClick={() => void api.open(sessionId).catch(report)}
-          onContextMenu={event => { event.preventDefault(); showMenu(event.clientX, event.clientY); }}
-          onKeyDown={event => {
-            if (event.key === "ContextMenu" || (event.shiftKey && event.key === "F10")) {
-              event.preventDefault();
-              showMenu(0, 0, event.currentTarget);
-            }
-          }}
-        >
-          {layout.hidden ? <><span aria-hidden="true" className="mintbot-monogram">MiBo</span>{badge}</>
-            : <MiBoAvatar style={profile?.style} size={layout.size} companion badge={badge} />}
-        </button>
-      </div>
+      <button
+        type="button"
+        className="sb-action mintbot-launcher"
+        ref={launcher}
+        aria-label={label}
+        title={uiText("mintbot.launcherHint", {name})}
+        aria-haspopup="menu"
+        onClick={openChat}
+        onContextMenu={onContextMenu}
+        onKeyDown={onContextKey}
+      >
+        <span className="sb-action-icon" aria-hidden="true">
+          <MiBoAvatar style={profile?.style} size={24} />
+        </span>
+        <span className="sb-action-label">{name}</span>
+        {unread > 0 && <span className="mintbot-unread" aria-hidden="true">{unreadLabel}</span>}
+      </button>
+      {!layout.hidden && createPortal(
+        <div className="mintbot-dock" ref={drag.area}>
+          <button type="button" className="mintbot-floating-companion" ref={floating}
+            style={drag.style} data-dragging={drag.dragging || undefined} {...drag.handlers}
+            aria-label={uiText("mintbot.floatingHint", {name: label})} title={floatingTitle} aria-haspopup="menu"
+            onClick={openChat} onContextMenu={onContextMenu} onKeyDown={onContextKey}>
+            <MiBoAvatar style={profile?.style} size={layout.size} companion badge={floatingBadge} activation={activation} />
+          </button>
+        </div>,
+        document.body,
+      )}
       {contextMenu && <ContextMenu keyboard borderless menu={contextMenu} onClose={() => setContextMenu(null)} />}
       {settingsOpen && profile && <MintBotSettings profile={profile} onClose={() => setSettingsOpen(false)} />}
     </>
@@ -119,19 +155,16 @@ async function requestKey(text: string, project?: string, session?: string, fing
   return Array.from(new Uint8Array(hash), byte => byte.toString(16).padStart(2, "0")).join("");
 }
 
-function SentFileCard({ name }: { name: string }) {
-  return <span className="mintbot-sent-file"><DocIcon name={name} /><span>{name}</span></span>;
+function MessageReaction({emoji}: {emoji:string}) {
+  return <span className="mintbot-reaction" role="img" aria-label={uiText("ui.MintBot.reaction",{emoji})}>{emoji}</span>;
 }
 
-function SentAttachments({ messageRef, imageCount, fileNames, onPreview }: {
-  messageRef: string; imageCount: number; fileNames: string[]; onPreview: (src:string)=>void;
+function SentAttachments({ messageRef, imageCount, fileNames, reaction, onPreview }: {
+  messageRef: string; imageCount: number; fileNames: string[]; reaction?: string; onPreview: (src:string)=>void;
 }) {
   const container=useRef<HTMLDivElement>(null);
   const [images,setImages]=useState<string[]>([]);
   const [reservedHeight,setReservedHeight]=useState(0);
-  const [expanded,setExpanded]=useState(false);
-  const attachmentCount=imageCount+fileNames.length;
-  const imageLabel=uiText("ui.ImageViewer.imagePreview");
 
   useEffect(() => {
     if(!imageCount)return;
@@ -162,37 +195,14 @@ function SentAttachments({ messageRef, imageCount, fileNames, onPreview }: {
     return ()=>{revision++;observer.disconnect();};
   },[imageCount,messageRef]);
 
-  const thumbnail=(src?:string)=>src
-    ? <img className="mintbot-sent-photo" src={src} alt="" draggable={false} />
-    : <span className="mintbot-photo-placeholder" aria-hidden="true" />;
-  const collapsed=attachmentCount>1 && !expanded;
-
-  return <div ref={container} className="mintbot-sent-attachments" style={reservedHeight ? {minBlockSize:reservedHeight} : undefined}>
-    {collapsed ? (
-      <button type="button" className="mintbot-attachment-stack" aria-expanded={false}
-        aria-label={uiText("ui.MintBot.expandAttachments",{count:attachmentCount})} onClick={()=>setExpanded(true)}>
-        {imageCount ? thumbnail(images[0]) : <SentFileCard name={fileNames[0]!} />}
-        <span className="mintbot-attachment-count" aria-hidden="true">{attachmentCount}</span>
-      </button>
-    ) : (
-      <>
-        <div className="mintbot-attachment-items">
-          {Array.from({length:imageCount},(_,index)=>{
-            const src=images[index];
-            return src ? <button key={index} type="button" className="mintbot-sent-image" aria-label={imageLabel}
-              onClick={()=>onPreview(src)}>{thumbnail(src)}</button>
-              : <span key={index} className="mintbot-photo-placeholder" aria-hidden="true" />;
-          })}
-          {fileNames.map((name,index)=><SentFileCard key={index} name={name} />)}
-        </div>
-        {attachmentCount>1 && <button type="button" className="settings-action" aria-expanded={true}
-          onClick={()=>setExpanded(false)}>{uiText("ui.MintBot.collapseAttachments")}</button>}
-      </>
-    )}
-  </div>;
+  return <SentChatAttachments anchor={container} reservedHeight={reservedHeight}
+    images={Array.from({length:imageCount}, (_, index) => ({src:images[index]}))}
+    fileNames={fileNames} onPreview={onPreview}>
+    {reaction && <MessageReaction emoji={reaction}/>}
+  </SentChatAttachments>;
 }
 
-const ChatLine = memo(function ChatLine({ role, text, attachments, attachedFileNames, imageCount=0, messageRef, issue, files, noticeId, profile, onChooseStyle, onReply, onPreview }: MintBotMessage & {
+const ChatLine = memo(function ChatLine({ role, text, reaction, attachments, attachedFileNames, imageCount=0, messageRef, issue, files, noticeId, profile, onChooseStyle, onReply, onPreview }: MintBotMessage & {
   messageRef: string; profile?: MintBotProfile; onChooseStyle: () => void; onReply:(id:string,text:string)=>void; onPreview:(src:string)=>void;
 }) {
   const [error,setError] = useState("");
@@ -226,11 +236,13 @@ const ChatLine = memo(function ChatLine({ role, text, attachments, attachedFileN
     {file.path.split(/[/\\]/u).at(-1)}</button>);
   if (role === "user") {
     const fileNames=attachedFileNames ?? (!imageCount && attachments ? [attachments] : []);
+    const showBubble=!!(text || deliveries?.length || issue || error);
     return <div className="mintbot-user-row">
       {(imageCount>0 || fileNames.length>0) && <SentAttachments messageRef={messageRef}
-        imageCount={imageCount} fileNames={fileNames} onPreview={onPreview} />}
-      {(text || deliveries?.length || issue || error) && (
+        imageCount={imageCount} fileNames={fileNames} reaction={showBubble ? undefined : reaction} onPreview={onPreview} />}
+      {showBubble && (
         <div className="msg-bubble-user rounded-[var(--radius-lg)] rounded-br-[4px] px-[14px] py-1.5 leading-[1.55] min-w-0">
+          {reaction && <MessageReaction emoji={reaction}/>}
           {text && <UserMessageText text={text} />}
           {deliveries}
           {(issue || error) && <p role="alert">{appText(issue || error)}</p>}
@@ -281,7 +293,7 @@ export function MintBotWindow(): JSX.Element {
   useUiLocale();
   const api = window.electronAPI.mintBot;
   const [view, setView] = useState<MintBotView>();
-  const [input, setInput] = useState("");
+  const [input, setInput] = useComposerDraft("mibo");
   const [quoted,setQuoted] = useState<{id:string;text:string;generation:string}>();
   const replyTo = quoted?.generation === view?.generation ? quoted : undefined;
   function quoteReport(id:string,text:string) {
@@ -299,9 +311,6 @@ export function MintBotWindow(): JSX.Element {
   const [sending, setSending] = useState(false);
   const [panel, setPanel] = useState<"settings" | "styles" | "tasks">();
   const chooseStyle = useCallback(() => setPanel("styles"), []);
-  const [menu, setMenu] = useState(false);
-  const menuTrigger = useRef<HTMLButtonElement>(null);
-  const menuPanel = useRef<HTMLDivElement>(null);
   const [historyLimit, setHistoryLimit] = useState(80);
   const retry = useRef<{ key: string; id: string } | undefined>(undefined);
   const sendLock = useRef(false);
@@ -459,24 +468,32 @@ export function MintBotWindow(): JSX.Element {
 
   const name = view?.profile.name ?? DEFAULT_MINTBOT_NAME;
   const inputLabel = uiText("ui.MintBot.placeholder", { name });
+  function stopReply() {
+    if (view?.turnId) void api.stopReply(view.turnId).catch(error => setError(appText(String(error))));
+  }
   return (
     <main className="mintbot-window" aria-label={name} onFocus={noteActivity} onPointerDown={noteActivity} onWheel={noteActivity}>
       <header className="tabbar-v3 mintbot-header">
-        <button type="button" className="mintbot-menu-trigger sb-menu-btn no-drag" ref={menuTrigger}
-          title={uiText("ui.MintBot.menu")} aria-label={uiText("ui.MintBot.menu")} aria-expanded={menu}
-          onClick={() => setMenu(open => !open)}><ProjectMenuIcon /></button>
-        {menu && <ComposerPopover anchor={menuTrigger} panel={menuPanel} aria-label={uiText("ui.MintBot.menu")}
-          className="mintbot-menu" onDismiss={reason => {
-            setMenu(false);
-            if (reason === "escape") menuTrigger.current?.focus();
-          }}>
-          <button onClick={() => { setMenu(false); setPanel("tasks"); }}>{uiText("ui.MintBot.tasks")}</button>
-          <button disabled={!view} onClick={() => { setMenu(false); setPanel("settings"); }}>{uiText("ui.MintBot.settings")}</button>
-          {view?.turnId && <button onClick={() => {
-            setMenu(false);
-            void api.stopReply(view.turnId!).catch(error => setError(appText(String(error))));
-          }}>{uiText("ui.MintBot.stopReply")}</button>}
-        </ComposerPopover>}
+        <div className="mintbot-header-actions no-drag">
+          <button type="button" className="sb-menu-btn"
+            title={uiText("ui.MintBot.tasks")} aria-label={uiText("ui.MintBot.tasks")}
+            aria-haspopup="dialog" onClick={() => setPanel("tasks")}>
+            <svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24" fill="none"
+              stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+              <path d="M13 5h8" /><path d="M13 12h8" /><path d="M13 19h8" />
+              <path d="m3 17 2 2 4-4" /><path d="m3 7 2 2 4-4" />
+            </svg>
+          </button>
+          <button type="button" className="sb-menu-btn"
+            title={uiText("ui.MintBot.settings")} aria-label={uiText("ui.MintBot.settings")}
+            aria-haspopup="dialog" disabled={!view} onClick={() => setPanel("settings")}>
+            <svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24" fill="none"
+              stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+              <path d="M9.671 4.136a2.34 2.34 0 0 1 4.659 0 2.34 2.34 0 0 0 3.319 1.915 2.34 2.34 0 0 1 2.33 4.033 2.34 2.34 0 0 0 0 3.831 2.34 2.34 0 0 1-2.33 4.033 2.34 2.34 0 0 0-3.319 1.915 2.34 2.34 0 0 1-4.659 0 2.34 2.34 0 0 0-3.319-1.915 2.34 2.34 0 0 1-2.33-4.033 2.34 2.34 0 0 0 0-3.831A2.34 2.34 0 0 1 6.35 6.051a2.34 2.34 0 0 0 3.319-1.915" />
+              <circle cx="12" cy="12" r="3" />
+            </svg>
+          </button>
+        </div>
         <WindowControls includeLinux />
       </header>
       {panel === "tasks" && <MintBotTasks onClose={() => setPanel(undefined)} />}
@@ -537,7 +554,7 @@ export function MintBotWindow(): JSX.Element {
             onKeyDown={event => {
               if (event.nativeEvent.isComposing || event.keyCode === 229) return;
               if (event.key === "Escape" && view?.turnId) {
-                void api.stopReply(view.turnId).catch(error => setError(appText(String(error))));
+                stopReply();
               } else if (event.key === "Enter" && !event.shiftKey) {
                 event.preventDefault(); void send();
               }
@@ -548,6 +565,12 @@ export function MintBotWindow(): JSX.Element {
               setInput(draft => appendVoiceTranscript(draft, text));
               noteActivity();
             }} />
+            {view?.turnId && <button type="button" className="stop-btn" onClick={stopReply}
+              title={uiText("ui.MintBot.stopReply")} aria-label={uiText("ui.MintBot.stopReply")}>
+              <svg aria-hidden="true" className="w-4 h-4" viewBox="0 0 16 16" fill="currentColor">
+                <rect x="3" y="3" width="10" height="10" rx="1" />
+              </svg>
+            </button>}
             <ChatSendButton disabled={!canSend} onClick={() => { void send(); textarea.current?.focus(); }} />
           </div>
         </ChatInputCard>

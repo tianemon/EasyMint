@@ -11,6 +11,10 @@ import { useDelegationStore } from "../stores/delegation-store";
 import { useThemeStore } from "../stores/theme-store";
 import { Tooltip } from "./ui/Tooltip";
 import { PlanUsageButton } from "./PlanUsageButton";
+import { PromptOptimizationButton } from "./PromptOptimizationButton";
+import { QueuedChatMessages } from "./QueuedChatMessages";
+import type { ChatQueueAction, ChatQueueDraft, ChatQueueItem } from "@shared/chat-message-queue";
+import { toast } from "./ui/Toast";
 import { TodoButton } from "./TodoButton";
 import { ChatAttachmentMenu } from "./ui/ChatAttachmentMenu";
 import { ProjectMenuIcon } from "./ui/ProjectMenuIcon";
@@ -21,6 +25,7 @@ import { SlideGlow } from "./SlideGlow";
 import { BreatheGlow } from "./BreatheGlow";
 import { formatTokenWindow } from "../lib/token-format";
 import { appendVoiceTranscript } from "../lib/voice-capture";
+import { useComposerDraft } from "../lib/use-composer-draft";
 import { useAssets } from "./chat-assets/asset-context";
 import { AssetIcon } from "./chat-assets/AssetIcon";
 import { assetGlyph } from "../lib/asset-glyph";
@@ -29,11 +34,16 @@ interface AttachItem { name: string; path: string; dataUrl?: string; kind: "imag
 
 interface ChatInputProps {
   projectPath: string;
+  draftKey: string;
+  newConversationDraftKey?: string;
   active?: boolean;
   busy: boolean;
   attaches: AttachItem[];
   setAttaches: (a: AttachItem[] | ((prev: AttachItem[]) => AttachItem[])) => void;
-  onSend: (text: string) => void;
+  onSend: (text: string, options?: { queueWhenBusy?: boolean }) => void | Promise<boolean | void>;
+  queueItems?: ChatQueueItem[];
+  onQueueAction?: (id: string, action: ChatQueueAction) => Promise<ChatQueueDraft | boolean>;
+  onOptimizePrompt: (draft: string, signal: AbortSignal) => Promise<string>;
   onStop: () => void;
   onPaste: (e: React.ClipboardEvent) => void;
   imgInputRef: React.RefObject<HTMLInputElement | null>;
@@ -257,15 +267,17 @@ function ctxTip(pct: number | null, windowTokens: number | null): string {
 }
 
 export const ChatInput = memo(function ChatInput({
-  projectPath, active = true, busy, attaches, setAttaches, onSend, onStop, onPaste,
+  projectPath, active = true, busy, attaches, setAttaches, onSend, onOptimizePrompt, onStop, onPaste,
+  queueItems, onQueueAction,
   imgInputRef, docInputRef, onImgChange, onDocChange, onPreviewImage,
   permissionMode, onPermissionModeChange, chatModel, onModelChange,
   thinkingLevel, thinkingLevels,
-  sessionId, onStatsClick,
+  sessionId, onStatsClick, draftKey, newConversationDraftKey,
 }: ChatInputProps & { sessionId: string; onStatsClick: () => void }): JSX.Element {
   useUiLocale();
-  const [input, setInput] = useState("");
+  const [input, setInput] = useComposerDraft(draftKey, newConversationDraftKey);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
+  const pendingQueueSend = useRef(false);
   const assets = useAssets();
   const reference = active ? assets?.selection : null;
   const referenceId = useId();
@@ -342,10 +354,48 @@ export const ChatInput = memo(function ChatInput({
 
   const handleInputChange = useCallback((value: string) => {
     setInput(value);
-  }, []);
+  }, [setInput]);
   const appendDictation = useCallback((text: string) => {
     setInput(draft => appendVoiceTranscript(draft, text));
+  }, [setInput]);
+  const applyOptimizedPrompt = useCallback((original: string, result: string) => {
+    setInput(current => current === original ? result : current);
+    textareaRef.current?.focus({ preventScroll: true });
+  }, [setInput]);
+
+  function actOnQueue(id: string, action: ChatQueueAction) {
+    void onQueueAction?.(id, action).then(result => {
+      if (action !== "edit" || !result || typeof result !== "object") return;
+      setInput(current => [current, result.text].filter(Boolean).join("\n\n"));
+      setAttaches(current => [...current, ...result.attaches.filter(file => !current.some(item => item.path === file.path))]);
+      if (result.reference) assets?.select(result.reference, { focusComposer: true });
+      textareaRef.current?.focus({ preventScroll: true });
+    }).catch(() => toast(uiText("ui.ChatInput.queueActionFailed")));
+  }
+
+  const rememberInput = useCallback((text: string) => {
+    const message = text.trim();
+    if (!message) return;
+    const history = inputHistoryRef.current;
+    if (message !== history[0]) { history.unshift(message); if (history.length > 100) history.pop(); }
+    try { localStorage.setItem(HISTORY_KEY, JSON.stringify(history)); } catch { /* Storage can be disabled. */ }
+    historyPosRef.current = -1;
   }, []);
+
+  const enqueueInput = useCallback(async () => {
+    if (pendingQueueSend.current) return;
+    pendingQueueSend.current = true;
+    try {
+      if (await onSend(input, { queueWhenBusy: true })) {
+        rememberInput(input);
+        setInput(current => current === input ? "" : current);
+      }
+    } catch {
+      toast(uiText("ui.ChatInput.queueSendFailed"));
+    } finally {
+      pendingQueueSend.current = false;
+    }
+  }, [input, onSend, rememberInput, setInput]);
 
   const handleKeyDown = useCallback((e: React.KeyboardEvent) => {
     // ↑↓ 历史导航
@@ -372,22 +422,24 @@ export const ChatInput = memo(function ChatInput({
     } else if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) {
       e.preventDefault();
       // busy 时允许发送 = 插话打断（走 steer,对齐 cc interrupt 语义）；仅 inputDisabled 拦截
-      if (inputDisabled) return;
+      if (inputDisabled || pendingQueueSend.current) return;
       if (input.trim() || attaches.length > 0) {
-        // 存历史
-        const msg = input.trim();
-        if (msg) {
-          const hist = inputHistoryRef.current;
-          if (msg !== hist[0]) { hist.unshift(msg); if (hist.length > 100) hist.pop(); }
-          try { localStorage.setItem(HISTORY_KEY, JSON.stringify(hist)); } catch { /* */ }
-          historyPosRef.current = -1;
+        const queueShortcut = window.electronAPI.platform === "darwin" ? e.metaKey : e.ctrlKey;
+        if (queueShortcut && !e.altKey) {
+          void enqueueInput();
+        } else {
+          rememberInput(input);
+          void onSend(input);
+          setInput("");
         }
-        onSend(input); setInput(""); textareaRef.current?.focus();
+        textareaRef.current?.focus();
       }
     }
-  }, [input, attaches, onSend, busy, inputDisabled]);
+  }, [input, attaches, onSend, inputDisabled, setInput, enqueueInput, rememberInput]);
 
-  return (
+  const queueModifier = window.electronAPI?.platform === "darwin" ? "⌘" : "Ctrl";
+  return <>
+    {!!queueItems?.length && <QueuedChatMessages items={queueItems} onAction={actOnQueue} />}
     <ChatInputCard>
       {/* 状态指示光效(活跃=bussy||agentActive||shellActive):三预设全 canvas 绘制,组件挂载即动画;
           参数固定(粗细/速度/拖尾为组件内部常量,仅颜色可改) */}
@@ -482,7 +534,11 @@ export const ChatInput = memo(function ChatInput({
         </div>}
         <span className="inp-gap" />
         <div className="composer-settings">
-          <PlanUsageButton />
+          <div className="flex shrink-0 items-center gap-2">
+            <PromptOptimizationButton owner={sessionId} active={active && !inputDisabled} draft={input}
+              onOptimize={onOptimizePrompt} onOptimized={applyOptimizedPrompt} />
+            <PlanUsageButton />
+          </div>
           <div className="composer-model-controls flex min-w-0 items-center gap-2">
             <Tooltip tip={ctxTip(ctxPct, ctxWindow)} className="shrink-0">
               <button type="button" className="ctx-ring cursor-pointer" aria-label={ctxTip(ctxPct, ctxWindow)} onClick={onStatsClick}>
@@ -504,14 +560,24 @@ export const ChatInput = memo(function ChatInput({
               // 忙碌且无输入 → 打断按钮；有输入 → 发送按钮（插话打断）
               <button onClick={onStop} className="stop-btn"><svg className="w-4 h-4" viewBox="0 0 16 16" fill="currentColor"><rect x="3" y="3" width="10" height="10" rx="1"/></svg></button>
             ) : (
-              <ChatSendButton
-                disabled={!input.trim() && attaches.length === 0}
-                onClick={() => { onSend(input); setInput(""); textareaRef.current?.focus(); }}
-              />
+              <Tooltip tip={<span className="queue-shortcut-tip">
+                {uiText("ui.ChatInput.queueShortcut")}
+                <span className="queue-shortcut-keys"><kbd>{queueModifier}</kbd><kbd>Enter</kbd></span>
+              </span>}>
+                <ChatSendButton
+                  disabled={!input.trim() && attaches.length === 0}
+                  onClick={() => {
+                    if (pendingQueueSend.current) return;
+                    void onSend(input);
+                    setInput("");
+                    textareaRef.current?.focus();
+                  }}
+                />
+              </Tooltip>
             )}
           </div>
         </div>
       </div>
     </ChatInputCard>
-  );
+  </>;
 });

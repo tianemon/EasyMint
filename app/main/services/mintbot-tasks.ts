@@ -67,12 +67,12 @@ function hasDirectInstruction(clause: string, pattern: RegExp) {
     !/(?:吗|么|可不可以|行不行|能不能)\s*$/u.test(clause);
 }
 
-export function authorizesTaskAmendment(user: string, amendment: string, kind: "note" | "scope", disableWeb = false) {
+export function authorizesTaskAmendment(user: string, quote: string, kind: "note" | "scope", disableWeb = false) {
   const direct = directTaskText(user);
   const clauses = [...direct.matchAll(taskClause)];
   const cue = kind === "note" ? taskNote : taskScope;
   if (disableWeb && !clauses.some(clause => hasDirectInstruction(clause[0], noWeb))) return false;
-  return directQuoteOffsets(user, amendment, direct).some(offset => {
+  return directQuoteOffsets(user, quote, direct).some(offset => {
     const index = clauses.findIndex(clause => clause.index <= offset && offset < clause.index + clause[0].length);
     if (index < 0) return false;
     const clause = clauses[index];
@@ -103,16 +103,6 @@ export function requestsContinuation(text:string) {
     if (/(?:接着|继续)(?:给我|跟我|再)?(?:说|讲|聊|解释|回答|展开)/u.test(clause)) return false;
     const move=/(?:继续|接着|再(?:做|查|跑|核对|验证)|续做|重跑|rerun|continue|retry)/iu.exec(clause);
     return !!move && !/(?:不|别|停|无需|不用|勿|don.t|do not)/iu.test(clause.slice(0,move.index));
-  });
-}
-
-export function finalDeliveryOnly(user: string) {
-  const direct = unquotedUserText(user.replace(/```[\s\S]*?(?:```|$)/gu, ""));
-  if (/仅供参考|仅作参考|举例|例如|假设我说|for example/iu.test(direct)) return false;
-  const cue = /(?:做完|完成|查完|跑完)(?:(?:以|之)?后)?再(?:说|报|告诉我)|(?:只|仅)(?:要|看|告诉我|发)?(?:最终|最后)?结果|只在.{0,8}(?:完成|做完).{0,8}(?:回复|通知)|only (?:send|tell me|reply with) (?:the )?(?:final )?result/iu;
-  return direct.split(/[，,；;。!?！？\n]/u).some(clause => {
-    const match = cue.exec(clause);
-    return !!match && !/(?:不要|不必|不希望|不是|不用|别|don.t|do not)\s*(?:等)?\s*$/iu.test(clause.slice(0,match.index));
   });
 }
 

@@ -167,11 +167,37 @@ function parseAttachMarkers(text: string): { attaches: AttachItem[]; cleanText: 
   let m: RegExpExecArray | null;
   while ((m = re.exec(text)) !== null) {
     const kind = m[1] === "Image" ? "image" : "doc";
-    const p = m[3]!;
-    attaches.push({ kind, name: p.split("/").pop() || p, path: p, dataUrl: kind === "image" ? "" : undefined });
+    const path = m[3]!;
+    attaches.push({ kind, name: path.split(/[/\\]/u).pop() || path, path });
     clean = clean.replace(m[0], "");
   }
   return { attaches, cleanText: clean.trim() };
+}
+
+export function projectUserChatText(source: string) {
+  const visible = stripSelectionContext(source);
+  const { attaches, cleanText } = parseAttachMarkers(visible);
+  return {
+    attaches,
+    text: cleanText.replace(IMAGE_PATH_ONLY_NOTE, "").replace(IMAGE_PARTIAL_PATH_NOTE, "").trim(),
+    imagesPathOnly: cleanText.includes(IMAGE_PATH_ONLY_NOTE),
+    assetContext: visible === source ? undefined : source.slice(visible.length + 1),
+  };
+}
+
+export async function readChatAttachmentImage(path: string): Promise<string | null> {
+  return path ? window.electronAPI.file.readUpload(path).catch(() => null) : null;
+}
+
+export async function mapChatHistory(rows: Parameters<typeof mapSessionMessages>[0]): Promise<ChatMessage[]> {
+  const messages = mapSessionMessages(rows);
+  const images = messages.flatMap(message => message.attaches ?? []).filter(item => item.kind === "image" && item.path);
+  await Promise.all(images.map(async image => {
+    const original = await readChatAttachmentImage(image.path);
+    // Prefer the original upload. Pi's image block can have been resized before reaching the model.
+    if (original) image.dataUrl = original;
+  }));
+  return messages;
 }
 
 /** 历史会话消息（conv.messages）→ ChatMessage[] */
@@ -197,18 +223,24 @@ export function mapSessionMessages(msgs: Array<{ type: string; uuid?: string; me
     // 与 id 完全同步,保证 keyId 唯一(即使 uuid 碰撞,序号也区分)
     const uuid = m.uuid;
     if (m.type === "user") {
-      const content = (m.message as { content?: string | unknown[] })?.content;
-      const text = typeof content === "string" ? content : Array.isArray(content)
-        ? content.map((b: unknown) => (b as { text?: string })?.text ?? "").join("")
-        : "";
-      if (text) {
-        const visibleText = stripSelectionContext(text);
-        const { attaches, cleanText } = parseAttachMarkers(visibleText);
-        const imagesPathOnly = cleanText.includes(IMAGE_PATH_ONLY_NOTE);
+      const content = (m.message as { content?: string | Array<{ type?: string; text?: string; data?: string; mimeType?: string }> })?.content;
+      const blocks = Array.isArray(content) ? content : [];
+      const source = typeof content === "string" ? content : blocks.map(block => block?.text ?? "").join("");
+      const images = blocks.flatMap(block => block?.type === "image" && block.data && block.mimeType && /^image\/[\w.+-]+$/u.test(block.mimeType)
+        ? [`data:${block.mimeType};base64,${block.data}`] : []);
+      if (source || images.length) {
+        const { attaches, text, assetContext, imagesPathOnly } = projectUserChatText(source);
+        const markedImages = attaches.filter(item => item.kind === "image");
+        if (!markedImages.length) {
+          for (const dataUrl of images) attaches.push({ kind: "image", name: uiText("ui.ImageViewer.imagePreview"), path: "", dataUrl });
+        } else if (markedImages.length === images.length) {
+          // A path-only attachment can interrupt the image block sequence. Only pair when all markers have a block.
+          markedImages.forEach((item, index) => { item.dataUrl = images[index]; });
+        }
         const msgObj = m.message as { customType?: string; details?: Record<string, unknown> };
         const id = ++nextId;
         mapped.push({
-          id, role: "user", ...(visibleText === text ? {} : {assetContext:text.slice(visibleText.length+1)}), text: cleanText.replace(IMAGE_PATH_ONLY_NOTE, "").replace(IMAGE_PARTIAL_PATH_NOTE, "").trim(), keyId: uuid ? `d-${uuid}-${id}` : undefined, entryId: uuid,
+          id, role: "user", ...(assetContext === undefined ? {} : { assetContext }), text, keyId: uuid ? `d-${uuid}-${id}` : undefined, entryId: uuid,
           attaches: attaches.length > 0 ? attaches : undefined, timestamp: ts,
           ...(knownTs === undefined ? { timestampUnavailable: true } : {}),
           // 系统消息结构身份(custom_message 条目):前端按 customType/kind 渲染

@@ -2,12 +2,23 @@
 import { act, createElement, Fragment } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import type { MintBotProfile } from "@shared/mintbot";
 import { MintBotLauncher } from "./MintBot";
 import { MintBotLayoutControls } from "./settings/MintBotLayoutControls";
 
 const open = vi.fn(async () => {});
 let host: HTMLElement, root: Root, button: HTMLButtonElement;
+let notifyProfileChange: () => void;
+let profile: Pick<MintBotProfile, "name" | "style">;
+let unread: number;
+const sizeKey = "em.mintbot.launcher.size";
 const positionKey = "em.mintbot.launcher.position";
+const companion = () => document.querySelector<HTMLButtonElement>(".mintbot-floating-companion");
+const updateStorage = (key: string, value: string) => act(async () => {
+  localStorage.setItem(key, value);
+  window.dispatchEvent(new StorageEvent("storage", {key}));
+});
+
 beforeEach(async () => {
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
   vi.stubGlobal("Image", class { decode = async () => {}; });
@@ -18,98 +29,78 @@ beforeEach(async () => {
     removeItem: (key: string) => persisted.delete(key),
   });
   open.mockClear();
+  profile = { name: "MiBo", style: "maid" };
+  unread = 0;
   vi.stubGlobal("electronAPI", { mintBot: {
-    availability: async () => ({enabled:true}), profile: async () => ({name:"MiBo",style:"maid"}),
-    unread: async () => 0, onChange: () => () => {}, open,
+    availability: async () => ({enabled:true}), profile: async () => profile,
+    unread: async () => unread, onChange: (listener: () => void) => { notifyProfileChange = listener; return () => {}; }, open,
   } });
-  host = document.createElement("main"); document.body.append(host); root = createRoot(host);
-  await act(async () => root.render(createElement(Fragment, null, createElement(MintBotLauncher, {}), createElement(MintBotLayoutControls, {}))));
+  host = document.createElement("aside"); document.body.append(host); root = createRoot(host);
+  await act(async () => root.render(createElement(Fragment, null,
+    createElement(MintBotLauncher, { sessionId: "current-session" }), createElement(MintBotLayoutControls, {}))));
   button = host.querySelector<HTMLButtonElement>(".mintbot-launcher")!;
-  vi.spyOn(button, "getBoundingClientRect").mockReturnValue(new DOMRect(400, 300, 120, 120));
-  vi.spyOn(button.parentElement!, "getBoundingClientRect").mockReturnValue(new DOMRect(2, 32, 960, 640));
-  let captured: number | null = null;
-  Object.assign(button, {setPointerCapture: (id: number) => {captured = id;},
-    hasPointerCapture: (id: number) => captured === id, releasePointerCapture: () => {captured = null;}});
 });
 afterEach(async () => {
   await act(async () => root.unmount()); host.remove(); vi.restoreAllMocks(); vi.unstubAllGlobals();
 });
 
-function pointer(type: string, x: number, y: number, target: HTMLElement = button) {
-  return act(async () => { target.dispatchEvent(new PointerEvent(type, {
-    bubbles: true, isPrimary: true, pointerId: 1, pointerType: "mouse", button: 0,
-    buttons: type === "pointerup" || type === "pointercancel" ? 0 : 1, clientX: x, clientY: y,
-  })); });
-}
-const click = (detail = 1) => act(async () => { button.dispatchEvent(new MouseEvent("click", { bubbles: true, detail })); });
-
-it("opens on a tap, saves a single bounded placement on drop, and discards a cancelled drag", async () => {
-  await pointer("pointerdown", 420, 320); await pointer("pointerup", 422, 320); await click();
-  expect(open).toHaveBeenCalledTimes(1);
-  expect(localStorage.getItem(positionKey)).toBeNull();
-  await pointer("pointerdown", 420, 320); await pointer("pointermove", -150, -100);
-  expect(button.dataset.dragging).toBe("true");
-  expect(localStorage.getItem(positionKey)).toBeNull();
-  await pointer("pointerup", -150, -100, document.body); await click();
-  expect(JSON.parse(localStorage.getItem(positionKey)!)).toEqual({x:0,y:0});
-  expect(open).toHaveBeenCalledTimes(1);
-  await pointer("pointerdown", 420, 320); await pointer("pointermove", 900, 700); await pointer("pointercancel", 900, 700);
-  expect(button.style.left).toBe("0%"); expect(button.dataset.dragging).toBeUndefined();
-  await click(0);
-  expect(open).toHaveBeenCalledTimes(2);
+it("opens MiBo for the current session when the sidebar label is clicked", async () => {
+  const label = button.querySelector<HTMLElement>(".sb-action-label")!;
+  expect(label.textContent).toBe("MiBo");
+  expect(button.querySelector<HTMLElement>(".mintbot-avatar")?.style.backgroundImage).toMatch(/mibo-idle\.png/);
+  await act(async () => label.click());
+  expect(open).toHaveBeenCalledExactlyOnceWith("current-session");
+  await act(async () => companion()!.click());
+  expect(open).toHaveBeenNthCalledWith(2, "current-session");
 });
 
-it("applies size and placement independently across mounted controls and external storage updates", async () => {
+it("restores the floating size from a saved sidebar size and keeps the sidebar portrait fixed", async () => {
   const slider = host.querySelector<HTMLInputElement>('input[type="range"]')!;
-  const reset = [...host.querySelectorAll("button")].find(el => el.textContent === "回到右下角")!;
-  const avatar = button.querySelector<HTMLElement>(".mibo-sprite")!;
+  const avatar = companion()!.querySelector<HTMLElement>(".mibo-sprite")!;
   const resize = (value: string) => act(async () => {
     Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(slider, value);
     slider.dispatchEvent(new Event("input", {bubbles:true}));
   });
-  expect(host.textContent).not.toContain("px");
-  localStorage.setItem(positionKey, JSON.stringify({x:.25, y:.75}));
-  await act(async () => { window.dispatchEvent(new StorageEvent("storage", {key:positionKey})); });
-  expect(button.style.left).toBe("25%"); expect(button.style.top).toBe("75%");
-  await resize("104");
-  expect(avatar.style.height).toBe("104px");
-  expect(button.style.top).toBe("75%");
-  await resize(slider.max);
-  expect(avatar.style.height).toBe("160px");
-  await act(async () => reset.click());
-  expect(button.style.left).toBe("");
-  expect(localStorage.getItem(positionKey)).toBeNull(); expect(avatar.style.height).toBe("160px");
+  await updateStorage(sizeKey, "30");
+  expect(slider.value).toBe("144");
+  expect(avatar.style.height).toBe("144px");
   await resize(slider.min);
   expect(avatar.style.height).toBe("64px");
+  expect(button.querySelector<HTMLElement>(".mintbot-avatar")?.style.height).toBe("24px");
+  expect(localStorage.getItem(sizeKey)).toBe("64");
 });
 
-it("keeps the last dragged position if a release outside the window is first observed as a hover", async () => {
-  await pointer("pointerdown", 420, 320);
-  await pointer("pointermove", -40, -40, document.body);
-  expect(localStorage.getItem(positionKey)).toBeNull();
-  await act(async () => { document.body.dispatchEvent(new PointerEvent("pointermove", {
-    bubbles: true, pointerId: 1, pointerType: "mouse", buttons: 0, clientX: 800, clientY: 700,
-  })); });
-  expect(JSON.parse(localStorage.getItem(positionKey)!)).toEqual({x:0,y:0});
-  expect(button.style.left).toBe("0%"); expect(button.dataset.dragging).toBeUndefined();
+it("refreshes the configured nickname and artwork alongside unread updates", async () => {
+  profile = { name: "小薄荷", style: "energy" };
+  unread = 105;
+  await act(async () => notifyProfileChange());
+  expect(button.querySelector(".sb-action-label")?.textContent).toBe("小薄荷");
+  expect(button.querySelector<HTMLElement>(".mintbot-avatar")?.style.backgroundImage).toMatch(/energy-idle\.png/);
+  expect(companion()!.querySelector<HTMLElement>(".mibo-sprite")?.style.backgroundImage).toMatch(/energy-(idle|atlas)\.png/);
+  expect(button.querySelector(".mintbot-unread")?.textContent).toBe("99+");
+  expect(button.getAttribute("aria-label")).toContain("105");
+  unread = 0;
+  await act(async () => notifyProfileChange());
+  expect(button.querySelector(".mintbot-unread")).toBeNull();
+  expect(button.getAttribute("aria-label")).toBe("小薄荷");
 });
 
-
-it("hides only the artwork, keeps the monogram clickable and restores the saved position", async () => {
-  localStorage.setItem(positionKey, JSON.stringify({x:.25,y:.75}));
-  await act(async () => { window.dispatchEvent(new StorageEvent("storage", {key:positionKey})); });
-  const menu = () => act(async () => { button.dispatchEvent(new MouseEvent("contextmenu",{bubbles:true,clientX:30,clientY:40})); });
+it("hides the whole floating entry and restores it from settings with its previous position", async () => {
   const items = () => [...host.querySelectorAll<HTMLButtonElement>('[role="menuitem"]')];
-  await menu();
-  expect(items().map(el=>el.textContent)).toEqual(["设置","隐藏"]);
-  await act(async () => items()[1]!.click());
-  expect(button.querySelector(".mintbot-monogram")?.textContent).toBe("MiBo");
-  expect(button.querySelector(".mibo-sprite")).toBeNull();
-  expect(button.style.left).toBe("");
-  await click(); expect(open).toHaveBeenCalledOnce();
+  await updateStorage(positionKey, '{"x":0.25,"y":0.75}');
+  expect(companion()?.style.left).toBe("25%");
+  await act(async () => companion()!.dispatchEvent(new MouseEvent("contextmenu",{bubbles:true,clientX:30,clientY:40})));
+  expect(items().map(el=>el.textContent)).toEqual(["隐藏","设置"]);
+  await act(async () => items()[0]!.click());
+  expect(companion()).toBeNull();
+  expect(document.querySelector(".mintbot-dock")).toBeNull();
+  expect(button.querySelector(".sb-action-label")?.textContent).toBe("MiBo");
+  expect(button.querySelector(".mintbot-avatar")).not.toBeNull();
+  await act(async () => button.click());
+  expect(open).toHaveBeenCalledOnce();
   await act(async () => { button.dispatchEvent(new KeyboardEvent("keydown",{bubbles:true,key:"F10",shiftKey:true})); });
-  expect(items().map(el=>el.textContent)).toEqual(["设置","显示形象"]);
-  await act(async () => items()[1]!.click());
-  expect(button.querySelector(".mibo-sprite")).not.toBeNull();
-  expect(button.style.left).toBe("25%"); expect(button.style.top).toBe("75%");
+  expect(items().map(el=>el.textContent)).toEqual(["设置"]);
+  await act(async () => host.querySelector<HTMLButtonElement>('[role="switch"]')!.click());
+  expect(companion()?.style.left).toBe("25%");
+  expect(companion()?.style.top).toBe("75%");
 });

@@ -16,6 +16,8 @@
  * 复核记录：
  *  - 1.6.0 → 1.6.1（2026-11-26）：六个文件与 1.6.0 逐字节相同，哈希与锚点均未变。
  *  - 1.6.1 → 1.7.0（2026-11-28）：六个文件与 1.6.1 逐字节相同，哈希与锚点均未变。
+ *  - 1.7.0 → 1.8.0（2026-12-04）：runtime 新增无状态握手与工具订阅，index 新增 Shell 导出。
+ *    复核这些上游差异后保留现有连接生命周期和取消锚点。
  */
 const fs = require("node:fs");
 const path = require("node:path");
@@ -35,10 +37,10 @@ if (pkg.version !== PI_VERSION) {
 const expected = {
   "dist/extensions/mcp/index.js": "c6a894092332186687a19a4699bcf9d333307531b0c670ee19823f9787c44ef3",
   "dist/extensions/mcp/index.d.ts": "2326ac2f37daa7bbf258629846b4ff6d4d8d2c570331777b2da0852525de843e",
-  "dist/extensions/mcp/runtime.js": "1ed03790749c1c494f6ff3891652a4ad895cb25bf2ad4ed61202837c5e3055fb",
-  "dist/extensions/mcp/runtime.d.ts": "536a8e6eb7c4e2c6308734a9f5c262b4adaa854bde45f3e40a610e8e793cde84",
-  "dist/index.js": "4569157e6038be9840fa514db4b00a27fd0be9e3622cc7b49a281de6c027d7ff",
-  "dist/index.d.ts": "b896b72effa2ee729087181a294cf93c45abc323daad2aadbda5f449acafa54a",
+  "dist/extensions/mcp/runtime.js": "78e9fc441c5a349a88340a0a5c3ec6c0dcfa95d96c5e1fa367261fea607ebb5d",
+  "dist/extensions/mcp/runtime.d.ts": "bb52791e8f772c7e644cd737a8e6e88e4b710d809b39ee61fa2217d468ffd647",
+  "dist/index.js": "f3613e52d6c59b3dab0cce11218b30c2a798596bb118f223e50aa7525d857d32",
+  "dist/index.d.ts": "ebef43c124cfd873a2b8b085eb77d257fec61098835e55cebc5f9d65f2f5cc49",
 };
 const hash = source => createHash("sha256").update(source).digest("hex");
 // Generate from pristine source, not from the previously patched result. Layered patches otherwise

@@ -1,10 +1,12 @@
 import { createContext, useContext, type MouseEvent } from "react";
 import type { AssetTarget, AssetVersion, FileAction } from "@shared/chat-assets";
 import type { JsonValue } from "@shared/page-state";
+import type { ProjectFileKind } from "@shared/project-files";
 import { toast } from "../ui/Toast";
 import { uiText as t } from "../../lib/i18n";
 
 export interface Selection {
+  projectFileKind?: ProjectFileKind;
   messageOnly?: boolean;
   at?: import("@shared/reply-parts").PagePlacement;
   target: AssetTarget;

@@ -9,7 +9,7 @@ import { memo, useRef, useState, type ReactNode } from "react";
  * 注意：wrapper 为 inline-flex——外包时原元素的 flex 布局类（shrink-0 等）需移到 className。
  */
 interface TooltipProps {
-  tip: string;
+  tip: ReactNode;
   children: ReactNode;
   /** 浮层方向（相对被包元素） */
   side?: "top" | "bottom";

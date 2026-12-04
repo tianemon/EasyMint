@@ -3,8 +3,7 @@ import { useEffect, useState } from "react";
 export const launcherSize = { min: 64, max: 160, step: 4, default: 96 } as const;
 export interface LauncherPosition { x: number; y: number }
 
-// Like the asset panel width, these are local Electron layout preferences. Separate keys
-// let a size edit in the Bot window coexist with a drop in a project window.
+// The floating companion shares its layout across local Electron windows.
 const sizeKey = "em.mintbot.launcher.size";
 const positionKey = "em.mintbot.launcher.position";
 const hiddenKey = "em.mintbot.launcher.hide-character";
@@ -16,10 +15,14 @@ function readLayout(): { size: number; hidden: boolean; position: LauncherPositi
   try {
     hidden = localStorage.getItem(hiddenKey) === "true";
     const storedSize = Number(localStorage.getItem(sizeKey));
-    if (Number.isInteger(storedSize) && storedSize >= launcherSize.min && storedSize <= launcherSize.max) size = storedSize;
+    if (Number.isInteger(storedSize)) {
+      if (storedSize >= launcherSize.min && storedSize <= launcherSize.max) size = storedSize;
+      // Convert sizes saved when the slider controlled the sidebar avatar.
+      else if (storedSize >= 20 && storedSize <= 32) size = (storedSize - 12) * 8;
+    }
     const position = JSON.parse(localStorage.getItem(positionKey) ?? "null") as LauncherPosition | null;
     if (position && [position.x, position.y].every(n => Number.isFinite(n) && n >= 0 && n <= 1)) return { size, hidden, position };
-  } catch { /* A missing or damaged preference uses the built-in placement. */ }
+  } catch { /* Use the default position if storage is unavailable or invalid. */ }
   return { size, hidden, position: null };
 }
 
@@ -52,7 +55,6 @@ export function saveLauncherPosition(position: LauncherPosition | null) {
   else localStorage.removeItem(positionKey);
   window.dispatchEvent(new Event(changed));
 }
-
 
 export function setCharacterHidden(hidden: boolean) {
   if (hidden) localStorage.setItem(hiddenKey, "true");

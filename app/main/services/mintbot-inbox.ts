@@ -12,7 +12,6 @@ export class ResearchInbox {
   private incomplete?: { callId: string; text: string; basis: number; request?: string };
   private finalCandidate?: { text: string; basis: number; request?: string };
   private session?: AgentSession;
-  private network = new AbortController();
   constructor(private handoff: MintBotHandoff, private runId: string,
     private returnTopic?: () => string | undefined, private projectWork = false) {}
 
@@ -23,12 +22,6 @@ export class ResearchInbox {
   attach(session: AgentSession) {
     this.session = session;
     if (!this.projectWork && !this.handoff.scope(this.runId).web) session.setActiveToolsByName(this.offlineTools);
-  }
-
-  restrict() {
-    this.network.abort();
-    this.network = new AbortController();
-    if (!this.projectWork && !this.handoff.scope(this.runId).web) this.session?.setActiveToolsByName(this.offlineTools);
   }
 
   extension = (pi: ExtensionAPI) => {
@@ -80,9 +73,9 @@ export class ResearchInbox {
       const acceptedPartial = partial && last?.role === "toolResult" && !last.isError && last.toolCallId === partial.callId;
       this.incomplete = undefined;
       if (!event.aborted && acceptedPartial) {
-        this.handoff.report(this.runId, partial.basis, "terminal", "incomplete", partial.text, partial.request);
+        this.handoff.report(this.runId, partial.basis, "terminal", "incomplete", partial.text, partial.request, undefined, "worker");
       } else if (!event.aborted && final) {
-        this.handoff.report(this.runId, final.basis, "terminal", "final", final.text, final.request);
+        this.handoff.report(this.runId, final.basis, "terminal", "final", final.text, final.request, undefined, "worker");
       } else this.handoff.closeIntake(this.runId);
     });
   };
@@ -92,11 +85,7 @@ export class ResearchInbox {
     return [...web.map(tool => ({ ...tool, execute: async (...args: Parameters<typeof tool.execute>) => {
       const scope = this.handoff.scope(this.runId);
       if (!scope.web || scope.entries.some(e => e.kind === "scope" && e.version > this.basis)) throw new Error("范围已更新，请按当前范围重新判断。");
-      const signal = this.network.signal;
-      args[2] = args[2] ? AbortSignal.any([args[2], signal]) : signal;
-      const result = await tool.execute(...args);
-      signal.throwIfAborted();
-      return result;
+      return tool.execute(...args);
     } })), ...local, reportTool];
   }
 
@@ -104,11 +93,11 @@ export class ResearchInbox {
     this.handoff.resolveDecisions(this.runId,this.basis,ids,this.attempt?.id);
   }
 
-  report(key: string, kind: "finding" | "decision" | "incomplete", text: string) {
+  report(key: string, kind: "progress" | "finding" | "decision" | "incomplete", text: string) {
     if (kind === "incomplete") {
       this.incomplete = { callId: key, text, basis: this.basis, request: this.attempt?.id };
       return;
     }
-    this.handoff.report(this.runId, this.basis, "tool:" + key, kind, text, this.attempt?.id);
+    this.handoff.report(this.runId, this.basis, "tool:" + key, kind, text, this.attempt?.id, undefined, "worker");
   }
 }

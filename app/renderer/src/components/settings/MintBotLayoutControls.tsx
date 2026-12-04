@@ -4,7 +4,7 @@ import { uiText } from "../../lib/i18n";
 import { launcherSize, saveLauncherPosition, setLauncherSize, setCharacterHidden, useMintBotLauncherLayout } from "../../stores/mintbot-launcher-layout";
 
 export function MintBotLayoutControls({ disabled = false }: { disabled?: boolean }) {
-  const { size, position, hidden } = useMintBotLauncherLayout();
+  const { size, hidden, position } = useMintBotLauncherLayout();
   const [error, setError] = useState(false);
   function change(action: () => void) {
     try { action(); setError(false); }

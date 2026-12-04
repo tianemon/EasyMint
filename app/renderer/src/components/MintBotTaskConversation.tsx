@@ -2,6 +2,7 @@ import { useEffect, useState } from "react";
 import type { MintBotMessage, MintBotTaskRun } from "@shared/mintbot";
 import { appText, uiText } from "../lib/i18n";
 import { MARKDOWN_PROSE_CLASS, renderMarkdownToHtml } from "../lib/markdown";
+import { MintBotTaskAssignment, MintBotTaskExchange } from "./MintBotTaskExchange";
 
 export function MintBotTaskConversation({run, latest,onContinued}: {run:MintBotTaskRun; latest:boolean; onContinued:(id:string)=>void}) {
   const api = window.electronAPI.mintBot;
@@ -38,18 +39,17 @@ export function MintBotTaskConversation({run, latest,onContinued}: {run:MintBotT
     } finally {setWorking(false);}
   }
   return <div className="mintbot-task-chat">
-    {!messages.length && <><p className="mintbot-instruction">{run.followUp ?? run.instruction}</p><p>{uiText("ui.MintBot.taskReceiptsOnly")}</p></>}
+    {!messages.length && <><MintBotTaskAssignment run={run}/><p>{uiText("ui.MintBot.taskReceiptsOnly")}</p></>}
     {messages.map((m,i)=><div key={i} className={m.role==="user"?"mintbot-instruction":MARKDOWN_PROSE_CLASS}>
       {m.role==="user" ? m.text : <div dangerouslySetInnerHTML={{__html:renderMarkdownToHtml(m.text)}}/>}
     </div>)}
-    {run.inbox?.map(item=><p key={item.version}>{uiText("ui.MintBot.receipt."+item.status)} · {item.text}</p>)}
-    {run.reports?.filter(r=>r.kind!=="final"&&r.kind!=="incomplete" || (r.text!==run.result && !messages.some(m=>m.role==="assistant" && m.text===r.text))).map((r,i)=><p key={i}>{uiText("ui.MintBot.report."+r.kind)} · {r.text}
-      {r.decision && <> · {uiText("ui.MintBot.decision."+r.decision.state)}
-        {writable && (r.decision.state === "open" || r.decision.state === "answered") &&
-          <button type="button" className="settings-action" aria-pressed={answerTo===r.decision.id} onClick={()=>{
-            setAnswerTo(answerTo===r.decision!.id ? undefined : r.decision!.id); setScope(false);
-            setBase({version:scopeVersion,requestId:crypto.randomUUID(),ended});
-          }}>{uiText(answerTo===r.decision.id ? "ui.MintBot.clearQuote" : "ui.MintBot.answerQuestion")}</button>}</>}</p>)}
+    <MintBotTaskExchange run={run} answerTo={answerTo}
+      includeReport={r=>r.kind!=="final"&&r.kind!=="incomplete" || (r.text!==run.result && !messages.some(m=>m.role==="assistant" && m.text===r.text))}
+      onAnswer={writable ? id=>{
+        setAnswerTo(answerTo===id ? undefined : id);
+        setScope(false);
+        setBase({version:scopeVersion,requestId:crypto.randomUUID(),ended});
+      } : undefined}/>
     {run.result && !messages.some(m=>m.role==="assistant" && m.text===run.result) &&
       <div className={MARKDOWN_PROSE_CLASS} dangerouslySetInnerHTML={{__html:renderMarkdownToHtml(run.result)}}/>}
     {run.files?.map(f=><button key={f.id} className="settings-action" onClick={()=>void api.openDelivery(f.id).catch(e=>setError(appText(String(e))))}>{f.path}</button>)}

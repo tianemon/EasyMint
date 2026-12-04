@@ -1,10 +1,11 @@
-import { ipcMain, type IpcMainInvokeEvent, type Session } from "electron";
+import { BrowserWindow, ipcMain, type IpcMainInvokeEvent, type Session, type WebContents } from "electron";
 import { z } from "zod";
 import { broadcast } from "./ipc-broadcast";
 import { getNativeConfig } from "./native-config";
 import type { Store } from "./store";
 import { transcribeVoiceInput } from "./voice-input";
 import type { VoiceInputResult } from "../../shared/voice-input";
+import { bindVoiceHoldShortcut } from "./voice-hold-shortcut";
 
 export function registerVoiceInput(store: Store, session: Session, rendererEntry: string): void {
   const allowed = new URL(rendererEntry).href;
@@ -35,6 +36,18 @@ export function registerVoiceInput(store: Store, session: Session, rendererEntry
   });
 
   const running = new Map<number, { id: string; controller: AbortController }>();
+  const holdShortcuts = new WeakMap<WebContents, () => void>();
+  ipcMain.handle("voice-input:hold-shortcut-active", (event, enabled: unknown) => {
+    requireDesktop(event);
+    const active = z.boolean().parse(enabled);
+    const contents = event.sender;
+    if (process.platform !== "darwin" || contents.isDestroyed()) return;
+    if (!active) holdShortcuts.get(contents)?.();
+    else if (!holdShortcuts.has(contents)) {
+      const window = BrowserWindow.fromWebContents(contents);
+      if (window) holdShortcuts.set(contents, bindVoiceHoldShortcut(window, () => holdShortcuts.delete(contents)));
+    }
+  });
   const validateKey = z.string().trim().max(512).regex(/^[\x21-\x7e]*$/u);
   const saveKey = (key: string) => {
     store.saveVoiceInputKey(key);
@@ -79,15 +92,26 @@ export function registerVoiceInput(store: Store, session: Session, rendererEntry
     const senderId = sender.id;
     if (running.has(senderId)) return { ok: false, reason: "busy" };
     const controller = new AbortController();
-    const abort = () => controller.abort();
+    const operation = { id, controller };
+    const releaseSlot = () => {
+      if (running.get(senderId) === operation) running.delete(senderId);
+    };
+    const abort = () => {
+      releaseSlot();
+      controller.abort();
+    };
     const key = store.getVoiceInputKey();
-    running.set(senderId, { id, controller });
+    running.set(senderId, operation);
     sender.once("destroyed", abort);
+    sender.once("did-navigate", abort);
+    sender.once("render-process-gone", abort);
     try {
       return await transcribeVoiceInput(key, audio, controller.signal);
     } finally {
       sender.removeListener("destroyed", abort);
-      running.delete(senderId);
+      sender.removeListener("did-navigate", abort);
+      sender.removeListener("render-process-gone", abort);
+      releaseSlot();
     }
   });
   ipcMain.handle("voice-input:cancel", (event, requestId: unknown) => {

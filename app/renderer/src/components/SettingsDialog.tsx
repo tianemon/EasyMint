@@ -7,25 +7,30 @@ import { useSettingsStore } from "../stores/settings-store";
 import { readVersion, markRead } from "../lib/update-notice";
 import { GeneralTab } from "./settings/GeneralTab";
 import { AppearanceTab } from "./settings/AppearanceTab";
+import { ChatTab } from "./settings/ChatTab";
 import { PluginsTab } from "./settings/PluginsTab";
 import { AgentTab } from "./settings/AgentTab";
 import { ProvidersTab } from "./settings/ProvidersTab";
 import { AboutTab } from "./settings/AboutTab";
 
-export type SettingsTab = "general" | "appearance" | "plugins" | "providers" | "agent" | "memory" | "about";
+export type SettingsTab = "general" | "appearance" | "chat" | "plugins" | "providers" | "agent" | "memory" | "about";
 
 interface SettingsDialogProps {
   open: boolean;
   onClose: () => void;
   initialTab?: SettingsTab;
   environmentTarget?: string;
-  /** 窗口内当前打开的项目路径（由 ProjectPage 传入，MCP 插件页用它查询项目级配置与状态） */
+  /** 窗口内当前打开的项目路径，用于查询当前项目的插件与归档聊天。 */
   projectPath?: string;
+  sessionRefreshKey?: number;
+  onOpenArchivedChat?: (sessionId: string) => void;
+  onArchivedChatRestored?: () => void;
 }
 
 const TABS: Array<{ id: SettingsTab; label: string }> = [
   { id: "general", label: "settings.general" },
   { id: "appearance", label: "settings.appearance" },
+  { id: "chat", label: "settings.chat" },
   { id: "providers", label: "settings.providers" },
   { id: "plugins", label: "settings.plugins" },
   { id: "agent", label: "settings.agent" },
@@ -33,7 +38,10 @@ const TABS: Array<{ id: SettingsTab; label: string }> = [
   { id: "about", label: "settings.about" },
 ];
 
-export function SettingsDialog({ open, onClose, initialTab, projectPath, environmentTarget }: SettingsDialogProps): JSX.Element | null {
+export function SettingsDialog({
+  open, onClose, initialTab, projectPath, environmentTarget,
+  sessionRefreshKey, onOpenArchivedChat, onArchivedChatRestored,
+}: SettingsDialogProps): JSX.Element | null {
   const { t } = useTranslation();
   const { loadFromElectron } = useSettingsStore();
   const [activeTab, setActiveTab] = useState<SettingsTab>(initialTab || "general");
@@ -106,6 +114,13 @@ export function SettingsDialog({ open, onClose, initialTab, projectPath, environ
             <GeneralTab environmentTarget={environmentTarget} />
           ) : activeTab === "appearance" ? (
             <AppearanceTab />
+          ) : activeTab === "chat" ? (
+            <ChatTab
+              projectPath={projectPath}
+              refreshKey={sessionRefreshKey}
+              onOpenChat={onOpenArchivedChat}
+              onRestored={onArchivedChatRestored}
+            />
           ) : activeTab === "plugins" ? (
             <PluginsTab projectPath={projectPath} />
           ) : activeTab === "agent" ? (

@@ -13,8 +13,8 @@ const { ProvidersTab } = await import("./settings/ProvidersTab");
 
 function props(level: string): ComponentProps<typeof ChatInput> {
   return {
-    projectPath: "/project", sessionId: "test-session", busy: false,
-    attaches: [], setAttaches: vi.fn(), onSend: vi.fn(), onStop: vi.fn(), onPaste: vi.fn(),
+    projectPath: "/project", sessionId: "test-session", draftKey: "session:test-session", busy: false,
+    attaches: [], setAttaches: vi.fn(), onSend: vi.fn(), onOptimizePrompt: vi.fn(), onStop: vi.fn(), onPaste: vi.fn(),
     imgInputRef: createRef<HTMLInputElement>(), docInputRef: createRef<HTMLInputElement>(),
     onImgChange: vi.fn(), onDocChange: vi.fn(), permissionMode: "standard",
     onPermissionModeChange: vi.fn(), chatModel: "deepseek-flash", onModelChange: vi.fn(),

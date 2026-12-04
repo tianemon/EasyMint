@@ -10,7 +10,9 @@ import { fauxAssistantMessage, fauxProvider, fauxToolCall, type FauxResponseFact
 import type { BotHost } from "./mintbot-lifecycle";
 import {seedLegacyPublication} from "./__fixtures__/mintbot-published-history";
 import { MintBotHandoff } from "./mintbot-handoff";
-import { beginMintBotEvent, mintBotTaskEventMessage, recordMintBotEventDisposition } from "./mintbot-event-journal";
+import { MintBotInputs } from "./mintbot-inputs";
+import { MintBotTimeline } from "./mintbot-timeline";
+import { beginMintBotEvent, mintBotReactionType, mintBotTaskEventMessage, readMintBotReaction, recordMintBotEventDisposition } from "./mintbot-event-journal";
 import type { MintBotRoleSnapshot, MintBotView } from "../../shared/mintbot";
 import { MemoryService } from "./memory/service";
 
@@ -61,6 +63,76 @@ function gate() {
   return { ready, release };
 }
 
+it("settles an explicit emoji action without a chat bubble and reopens it on the original message after compaction", async () => {
+  const home=mkdtempSync(path.join(os.tmpdir(),"mibo-reaction-"));
+  vi.stubEnv("EASYMINT_HOME",home);
+  vi.stubEnv("PI_CODING_AGENT_DIR",path.join(home,"agent"));
+  try {
+    const {registerMintBot}=await import("./mintbot-service");
+    const runtime=await ModelRuntime.create({modelsPath:null,authPath:path.join(home,"auth.json"),allowModelNetwork:false});
+    const faux=fauxProvider({provider:"mibo-emoji-fixture",models:[{id:"local",contextWindow:64000,maxTokens:800}],tokensPerSecond:0});
+    runtime.registerNativeProvider(faux.provider);
+    await runtime.refresh({allowNetwork:false});
+    fixture.models=runtime;
+    fixture.model=faux.getModel();
+    registerMintBot({getSettings:()=>({}),getDataDir:()=>home} as unknown as Parameters<typeof registerMintBot>[0],
+      {} as Parameters<typeof registerMintBot>[1],{list:()=>[],get:()=>undefined} as unknown as Parameters<typeof registerMintBot>[2],
+      {} as Parameters<typeof registerMintBot>[3],"http://localhost:5173","/preload");
+    const owner=Object.assign(new EventEmitter(),{id:1,webContents:Object.assign(new EventEmitter(),{isDestroyed:()=>false})});
+    const frame={};
+    const ipc=(name:string,...args:unknown[])=>fixture.handlers.get("mintbot:"+name)!({sender:{id:2,owner,mainFrame:frame},senderFrame:frame},...args);
+    const text="给这条只回一个表情";
+    const first=randomUUID(), second=randomUUID();
+    let requests = 0;
+    faux.setResponses([
+      context=>{
+        requests++;
+        expect(getCurrentTools(context.messages).some(tool=>tool.name==="react_to_message")).toBe(true);
+        expect(getSystemMessageText(getCurrentSystemMessage(context.messages)!)).toContain("当一个表情就能接住这句话时");
+        return fauxAssistantMessage(fauxToolCall("react_to_message",{emoji:"👩‍💻"},{id:"emoji"}),{stopReason:"toolUse"});
+      },
+      context=>{
+        requests++;
+        expect(JSON.stringify(context.messages)).not.toContain(mintBotReactionType);
+        return fauxAssistantMessage("😄");
+      },
+    ]);
+    await ipc("open",undefined);
+    await ipc("send",{text,requestId:first});
+    await vi.waitFor(async()=>{
+      const view=await ipc("view") as MintBotView;
+      expect(view.busy).toBe(false);
+      expect(view.replyCount).toBe(0);
+      expect(view.messages).toEqual([expect.objectContaining({ref:"initial:input/"+first,reaction:"👩‍💻",role:"user"})]);
+    });
+    expect(requests).toBe(1);
+    await ipc("send",{text,requestId:second});
+    await vi.waitFor(async()=>{
+      const view=await ipc("view") as MintBotView;
+      expect(view.busy).toBe(false);
+      expect(view.messages.map(row=>[row.role,row.reaction])).toEqual([["user","👩‍💻"],["user",undefined],["assistant",undefined]]);
+      expect(view.messages.at(-1)?.text).toBe("😄");
+    });
+    expect(requests).toBe(2);
+    const directory=path.join(home,"mintbot");
+    const file=path.join(directory,"conversation.jsonl");
+    const manager=SessionManager.open(file,directory);
+    expect(manager.getBranch().flatMap(entry=>readMintBotReaction(entry) ?? [])).toEqual([{requestId:first,emoji:"👩‍💻"}]);
+    const retained=manager.getBranch().filter(e=>e.type==="message" && e.message.role==="user").at(-1)!;
+    manager.appendCompaction("早期对话摘要",retained.id,1000);
+    const inputs=new MintBotInputs(directory), ledger=new MintBotHandoff(path.join(directory,"tasks.json"),()=>{});
+    const reopened=new MintBotTimeline(file,directory,"initial",inputs,ledger);
+    expect((await reopened.page()).messages).toMatchObject([{requestId:first,reaction:"👩‍💻"},{requestId:second},{text:"😄"}]);
+    const cleared=new MintBotTimeline(file,directory,"next",new MintBotInputs(directory,"next"),ledger);
+    expect((await cleared.page()).messages.every(message=>message.reaction===undefined)).toBe(true);
+  } finally {
+    await fixture.pause?.(true);
+    fixture.handlers.clear();
+    vi.unstubAllEnvs();
+    rmSync(home,{recursive:true,force:true});
+  }
+});
+
 it("uses saved role edits on the next turn of the same chat and exposes the direct private memory writer", async () => {
   const home = mkdtempSync(path.join(os.tmpdir(), "mibo-role-host-"));
   vi.stubEnv("EASYMINT_HOME", home);
@@ -105,8 +177,9 @@ it("uses saved role edits on the next turn of the same chat and exposes the dire
     }]);
     await ipc("open", undefined);
     await save("ROLE_FIRST", "RULE_FIRST");
-    await send(quote, "第一轮已写入");
+    await send("临时调试目录不用记住。" + quote, "第一轮已写入");
     expect(memory.readDocument("bot").content).toContain("图注带日期。");
+    expect(memory.readDocument("bot").content).not.toContain("临时调试目录");
     expect(memory.readDocument("global").content).not.toContain("图注带日期。");
     await save("ROLE_SECOND", "");
     await send("我们继续。", "第二轮完成");
@@ -114,6 +187,17 @@ it("uses saved role edits on the next turn of the same chat and exposes the dire
     expect(prompts[0]).toContain("RULE_FIRST");
     expect(prompts[1]).toContain("ROLE_SECOND");
     expect(prompts[1]).not.toMatch(/ROLE_FIRST|RULE_FIRST/u);
+
+    const withheld = "请记住：图注用斜体";
+    faux.setResponses([
+      fauxAssistantMessage(fauxToolCall("write_memory",{text:"图注用斜体。",quote:withheld},{id:"withheld-memory"}),{stopReason:"toolUse"}),
+      context=>{
+        expect(context.messages.at(-1)).toMatchObject({role:"toolResult",toolCallId:"withheld-memory",isError:true});
+        return fauxAssistantMessage("这条先不记。");
+      },
+    ]);
+    await send("这条先不要记住，" + withheld + "。", "这条先不记。");
+    expect(memory.readDocument("bot").content).not.toContain("图注用斜体");
   } finally {
     await fixture.pause?.(true);
     fixture.handlers.clear();
@@ -547,6 +631,10 @@ it("answers a session creation through Pi and sees that reply as assistant histo
       context=>{
         expect(context.messages.at(-1)).toMatchObject({role:"toolResult",toolCallId:"create",isError:false});
         expect(JSON.stringify(context.messages.at(-1)?.content)).toContain(sessionId);
+        return fauxAssistantMessage(fauxToolCall("react_to_message",{emoji:"✅"},{id:"reaction-after-create"}),{stopReason:"toolUse"});
+      },
+      context=>{
+        expect(context.messages.at(-1)).toMatchObject({role:"toolResult",toolCallId:"reaction-after-create",isError:true});
         return fauxAssistantMessage(reply);
       },
       context=>{
@@ -599,6 +687,7 @@ it("publishes a normal task reply after the current user turn and links a later 
       context=>{
         expect(JSON.stringify(context.messages)).toContain("先回答你刚才的另一个问题。");
         expect(JSON.stringify(context.messages)).toContain("执行端原始结论");
+        expect(getCurrentTools(context.messages).some(tool=>tool.name==="react_to_message")).toBe(false);
         return fauxAssistantMessage("第一项查完了，样本可以读回。");
       },
     ]);
@@ -668,6 +757,20 @@ it("publishes a normal task reply after the current user turn and links a later 
     expect(ledger.hasUnpublishedFinal(noReply)).toBe(true);
     expect(ledger.notices()).toHaveLength(1);
     expect((await ipc("view") as MintBotView).messages.some(row=>row.text.includes("执行端正文"))).toBe(false);
+
+    const failed=randomUUID();
+    worker(failed,"第四项核对");
+    const failureReply="第四项没有完成，原始资料无法访问。";
+    faux.setResponses([context=>{
+      expect(JSON.stringify(context.messages)).toContain("原始资料无法访问");
+      return fauxAssistantMessage(failureReply);
+    }]);
+    ledger.transition({runId:failed,state:"failed",error:"原始资料无法访问"},1);
+    await ipc("refresh-tasks");
+    await vi.waitFor(async()=>{
+      expect(ledger.details(failed)[0]).toMatchObject({state:"failed",mainReview:{outcome:"partial",text:failureReply}});
+      expect((await ipc("view") as MintBotView).messages.filter(message=>message.text===failureReply)).toHaveLength(1);
+    });
   } finally {
     release.release();
     await fixture.pause?.(true); fixture.pause=undefined;fixture.handlers.clear();

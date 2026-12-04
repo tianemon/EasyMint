@@ -94,7 +94,7 @@ function EditBubbleBtn({ disabledReason, onClick }: { disabledReason?: string; o
   </button>;
 }
 
-/** Time stays visible; action buttons and optional usage metadata follow hover/focus. */
+/** Time, action buttons and optional usage metadata follow hover/focus together. */
 export function BubbleActions({ text, onPin, sid, visible, regenerate, edit, metadata, timestamp, inline = false }: {
   text: string;
   onPin: (text: string) => void;
@@ -109,17 +109,18 @@ export function BubbleActions({ text, onPin, sid, visible, regenerate, edit, met
   inline?: boolean;
 }): JSX.Element {
   return (
-    <div className={`bubble-actions ${inline ? "shrink-0" : "mt-1 w-full"} ${metadata ? "bubble-actions-with-meta" : ""}`}>
-      {metadata && <div aria-hidden={!visible} className={`bubble-actions-metadata transition-opacity duration-150 ${visible ? "opacity-100" : "opacity-0"}`}>{metadata}</div>}
-      <div className="bubble-actions-trailing">
-        <MessageTime timestamp={timestamp} />
-        <div inert={!visible} className={`flex items-center shrink-0 transition-opacity duration-150 ${visible ? "opacity-100" : "opacity-0 pointer-events-none"}`}>
+    <div className={`bubble-actions ${inline ? "bubble-actions-user shrink-0" : "mt-1 w-full"} ${metadata ? "bubble-actions-with-meta" : ""}`}>
+      <div inert={!visible} className={`bubble-actions-controls transition-opacity duration-150 ${visible ? "opacity-100" : "opacity-0 pointer-events-none"}`}>
+        {inline && <MessageTime timestamp={timestamp} />}
+        <div className="flex items-center shrink-0">
           <CopyBubbleBtn text={text} />
           <PinBubbleBtn text={text} onPin={onPin} sid={sid} />
           {edit && <EditBubbleBtn disabledReason={edit.disabledReason} onClick={edit.onClick} />}
           {regenerate && <RegenerateBubbleBtn disabledReason={regenerate.disabledReason} onClick={regenerate.onClick} />}
         </div>
+        {!inline && <MessageTime timestamp={timestamp} />}
       </div>
+      {metadata && <div aria-hidden={!visible} className={`bubble-actions-metadata transition-opacity duration-150 ${visible ? "opacity-100" : "opacity-0"}`}>{metadata}</div>}
     </div>
   );
 }

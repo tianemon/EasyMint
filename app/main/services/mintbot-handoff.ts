@@ -1,6 +1,6 @@
 import { existsSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { randomUUID } from "node:crypto";
-import type { MintBotReadCheck, MintBotCommandReceipt, MintBotTaskRun } from "../../shared/mintbot";
+import type { MintBotReadCheck, MintBotCommandReceipt, MintBotCompanionState, MintBotTaskRun, MintBotTaskSender } from "../../shared/mintbot";
 import { verifiesRead } from "./mintbot-main-turn";
 import { dateBoundInstruction, latestTaskRuns, taskSummary, unquotedUserText } from "./mintbot-tasks";
 
@@ -18,18 +18,20 @@ function pendingDecisions(row: Row) {
   return (row.events ?? []).filter(event => event.kind === "decision" && !event.resolved && coversCurrentScope(row,event.version));
 }
 /** Carry the question and its latest answer. Provider receipts belong only to the execution that obtained them. */
-function carryDecisionState(previous: Row, answer?: MintBotTaskRun["decisionAnswer"]) {
+function carryDecisionState(previous: Row, answer?: MintBotTaskRun["decisionAnswer"], sender?: NonNullable<MintBotTaskRun["assignment"]>["sender"], requestId?: string) {
   const questions = pendingDecisions(previous);
   if (answer && !questions.some(question => question.key === answer.id)) throw new Error("这个问题已经解决或执行范围已变化。");
   if (!questions.length) return {};
   const entries: Entry[] = [];
   for (const question of questions) {
     const latest = previous.entries?.filter(entry => entry.answerTo === question.key).at(-1);
-    const text = answer?.id === question.key ? answer.text : latest?.text;
+    const newAnswer = answer?.id === question.key;
+    const text = newAnswer ? answer.text : latest?.text;
     if (text) entries.push({key:"answer/" + question.key, kind:"note", answerTo:question.key, text, day:latest?.day,
-      materials:latest?.materials, version:entries.length+2, status:"pending", disableWeb:false});
+      materials:latest?.materials, sender:newAnswer ? sender : latest?.sender, originRequestId:newAnswer ? requestId : latest?.originRequestId,
+      version:entries.length+2, status:"pending", disableWeb:false});
   }
-  return {events:questions.map(({key,kind,text}) => ({key,kind,text,version:1})), entries};
+  return {events:questions.map(({key,kind,text,sender}) => ({key,kind,text,sender,version:1})), entries};
 }
 
 function decisionDetails(row: Row) {
@@ -79,7 +81,7 @@ type Delivery = {
   afterInput?: number;
   key: string;
   version: number;
-  kind: Report["kind"] | "status" | "parent";
+  kind: "finding" | "decision" | "incomplete" | "final" | "status" | "parent";
   text: string;
   order: number;
   publishedAt?: number;
@@ -142,6 +144,15 @@ function requiredVersion(row: Row, through = version(row)) {
 
 function coversCurrentScope(row: Row, basis: number) {
   return basis >= requiredVersion(row) && basis <= version(row);
+}
+
+function messageOrigin(row: Row, sender?: MintBotTaskSender) {
+  return { sender, recordedAt: Date.now(), order: (row.entries?.length ?? 0) + (row.events?.length ?? 0) + 1 };
+}
+
+function recordReport(row: Row, event: Event) {
+  const origin = messageOrigin(row, event.sender);
+  (row.events ??= []).push({ ...event, ...origin });
 }
 
 function reportFileRefs(run: Row | undefined, runId: string, basis: number) {
@@ -246,6 +257,7 @@ function queueMissedRequirements(row: Row, rows: Row[], basis?: number) {
       const rule = verificationRule(row);
       const material = [scope?.materials, ...notes.map(entry => entry.materials)].filter(Boolean).join("\n");
       rows.push({ id:row.id, runId:randomUUID(), kind:row.kind, revision:row.revision+1, state:"queued", pendingContinuation:true, deliveries:[],
+        assignment:{sender:"host",recordedAt:Date.now()},
         title:row.title, projectId:row.projectId, projectName:row.projectName, researchScope:row.researchScope, agentId:row.agentId ?? row.runId,
         preparedRole:row.preparedRole, workerSettings:row.workerSettings, workspace:row.workspace, reportPath:row.reportPath,
         finalOnly:row.finalOnly, requiresReport:row.requiresReport, muted:row.muted, receivedDay:scope?.day ?? row.receivedDay,
@@ -387,9 +399,12 @@ function visible(run: Row): MintBotTaskRun {
     projectId: run.projectId, projectName: run.projectName, followUp: run.followUp, result: run.result, error: run.error,
     ...(run.preparedRole ? { executionRole: { id: run.preparedRole.template?.id ?? null, revision: run.preparedRole.template?.revision,
       profile: run.preparedRole.profile }, executionTools: run.executionTools, executionMode: run.executionMode } : {}),
-    scopeVersion: version(run), mainReview:reviewSummary(run),
-    inbox: run.entries?.map(({ text, status, version, answerTo }) => ({ text, status, version, ...(answerTo ? { answerTo } : {}) })),
-    reports: run.events?.map(event => ({ text: event.text, kind: event.kind, version: event.version,
+    assignment: run.assignment, scopeVersion: version(run), requiredScopeVersion: requiredVersion(run), mainReview:reviewSummary(run),
+    inbox: run.entries?.map(({ text, kind, status, version, answerTo, sender, recordedAt, order, includedAt }) => ({
+      text, kind, status, version, sender, recordedAt, order, includedAt, ...(answerTo ? { answerTo } : {}),
+    })),
+    reports: run.events?.map(event => ({ id: event.key, text: event.text, kind: event.kind, version: event.version,
+      sender: event.sender, recordedAt: event.recordedAt, order: event.order,
       ...(event.kind === "decision" ? {decision: {id: event.key, state: decisionState(run,event)}} : {}),
       ...(event.command ? {command: event.command} : {}) })),
   };
@@ -426,7 +441,7 @@ export class MintBotHandoff {
   }
 
   all(): MintBotTaskRun[] {
-    return this.rows().map(row => ({ ...taskSummary(row), trackedSession:row.trackedSession, requiresCommand:row.requiresCommand, verificationTargets:row.verificationTargets, expectedVerificationExit:row.expectedVerificationExit, preparedRole: row.preparedRole, workerSettings: row.workerSettings, reportPath:row.reportPath, finalOnly:row.finalOnly, requiresReport:row.requiresReport, workspace: row.workspace, requestId: row.requestId, parentRunId: row.parentRunId,
+    return this.rows().map(row => ({ ...taskSummary(row), trackedSession:row.trackedSession, requiresCommand:row.requiresCommand, verificationTargets:row.verificationTargets, expectedVerificationExit:row.expectedVerificationExit, preparedRole: row.preparedRole, workerSettings: row.workerSettings, reportPath:row.reportPath, finalOnly:row.finalOnly, muted:row.muted, requiresReport:row.requiresReport, workspace: row.workspace, requestId: row.requestId, parentRunId: row.parentRunId,
       scopeVersion:version(row), followUp: row.followUp, receivedDay: row.receivedDay, followUpDay: row.followUpDay, error: row.error, result: row.result,
       effectiveInstruction: row.entries?.filter(entry => entry.kind === "scope").at(-1)?.text }));
   }
@@ -574,7 +589,7 @@ export class MintBotHandoff {
     return this.rows().find(row => row.runId === runId)?.events?.find(e => e.key === "terminal");
   }
 
-  record(run: MintBotTaskRun & { noWeb?: boolean }) {
+  record(run: MintBotTaskRun & { noWeb?: boolean }, assignedBy?: NonNullable<MintBotTaskRun["assignment"]>["sender"]) {
     const rows = this.rows();
     const existing = rows.find(r => r.runId === run.runId);
     if (existing) {
@@ -586,9 +601,11 @@ export class MintBotHandoff {
       return;
     }
     const previous = run.revision > 1 ? rows.find(r => r.id === run.id && r.revision === run.revision - 1) : undefined;
-    const decisions = run.carryDecisions && previous ? carryDecisionState(previous,run.decisionAnswer) : {};
+    const originRequestId=run.requestId ? userOrigin(rows,run.requestId) : previous && currentOrigin(previous,rows);
+    const decisions = run.carryDecisions && previous ? carryDecisionState(previous,run.decisionAnswer,assignedBy,originRequestId ?? undefined) : {};
     this.persistRun({ ...taskSummary(run),
-      ...decisions, trackedSession:run.trackedSession, requestId: run.requestId, originRequestId:run.requestId ? userOrigin(rows,run.requestId) : previous && currentOrigin(previous,rows), parentRunId: run.parentRunId,
+      ...decisions, trackedSession:run.trackedSession, requestId: run.requestId, originRequestId, parentRunId: run.parentRunId,
+      ...(assignedBy ? { assignment: { sender: assignedBy, recordedAt: Date.now() } } : {}),
       followUp: run.followUp, receivedDay: run.receivedDay, followUpDay: run.followUpDay, noWeb: run.noWeb, reportPath:run.reportPath, requiresReport:run.requiresReport, finalOnly:run.finalOnly ?? previous?.finalOnly, muted: run.muted ?? previous?.muted, workspace: run.workspace, preparedRole: run.preparedRole, workerSettings: run.workerSettings,
       requiresCommand: run.requiresCommand, verificationTargets: run.verificationTargets, expectedVerificationExit: run.expectedVerificationExit, deliveries: ownedTask(run) || run.trackedSession ? [] : undefined }, undefined, rows);
   }
@@ -621,7 +638,7 @@ export class MintBotHandoff {
     if (run.state === "result" && (minimum > 1 || basis !== undefined && basis > version(row)) &&
         (basis === undefined || !coversCurrentScope(row, basis))) {
       // Recovery can retain the reply without certifying the latest requirements.
-      if (!terminal) (row.events ??= []).push({ key: basis === undefined ? "unconfirmed-final" : "terminal",
+      if (!terminal) recordReport(row, { key: basis === undefined ? "unconfirmed-final" : "terminal",
         kind: "final", version: basis ?? 0, text: run.result ?? "" });
       row.state = "attention";
       row.error = "已有回复，最新要求尚待核对。";
@@ -635,7 +652,7 @@ export class MintBotHandoff {
     }
     if (row.state === "result" && pendingDecisions(row).length) {
       row.state = "attention";
-      if (!terminal && row.result) (row.events ??= []).push({key:"terminal",kind:"final",version:deliveryBasis,text:row.result});
+      if (!terminal && row.result) recordReport(row, {key:"terminal",kind:"final",version:deliveryBasis,text:row.result});
       delete row.result;
       row.error = questionsForUser(row).length ? "本轮还有待决定事项。" : "已收到答复，执行端尚未确认问题已解决。";
     }
@@ -653,9 +670,7 @@ export class MintBotHandoff {
       const commands = currentCommandAttempts(row);
       const commandPassed = commands.some(event => event.kind === "command_exit" && event.command.exitCode === 0 && !event.command.interrupted);
       const verification = verificationState(row, commands);
-      const writableRole = row.preparedRole?.profile === "project-work" && !row.preparedRole.readOnly;
-      const toolPerformed = receipts.some(event => event.key.startsWith("performed:") &&
-        (!writableRole || /^performed:(?:write|edit)(?::|$)/u.test(event.key) || /^(?:write|edit) /u.test(event.text)));
+      const toolPerformed = receipts.some(event => event.key.startsWith("performed:"));
       const operated = toolPerformed || commandPassed || verification.passed;
       if (pendingShell || oldFailure || verification.failed.length || verification.outstanding.length || verification.missing.length || !operated) {
         row.state = "attention";
@@ -668,7 +683,7 @@ export class MintBotHandoff {
           ...verification.evidence,
         ].filter(Boolean);
         row.error = problems.join("\n\n") || refused?.text || "本次项目操作还没有可核对的执行回执。";
-        if (!terminal && row.result) (row.events ??= []).push({ key: "terminal", kind: "final", version: deliveryBasis, text: row.result });
+        if (!terminal && row.result) recordReport(row, { key: "terminal", kind: "final", version: deliveryBasis, text: row.result });
         delete row.result;
       }
     }
@@ -727,7 +742,7 @@ export class MintBotHandoff {
   }
 
   append(id: string, execution: number, key: string, text: string, kind: Entry["kind"], disableWeb: boolean, requiredQuote?: string, expected?: number,
-    source?: { projectId?: string; publicOnly: boolean; isolated?: boolean; day?: string; requiresReport?:boolean;reportPath?:string;materials?:string; answerTo?:string; originRequestId?:string; verificationTargets?:MintBotTaskRun["verificationTargets"] }) {
+    source?: { projectId?: string; publicOnly: boolean; isolated?: boolean; day?: string; requiresReport?:boolean;reportPath?:string;materials?:string; answerTo?:string; originRequestId?:string; verificationTargets?:MintBotTaskRun["verificationTargets"]; sender?: "mibo" | "user" }) {
     const rows = this.rows();
     const run = latestTaskRuns(rows).find(r => r.id === id);
     if (!run || (!ownedTask(run) && !run.trackedSession) || run.revision !== execution) throw new Error("目标执行已经变化，请重新查看任务。");
@@ -751,7 +766,8 @@ export class MintBotHandoff {
       if (!source.requiresReport) delete row.reportPath;
       else if (source.reportPath) row.reportPath = source.reportPath;
     }
-    (row.entries ??= []).push({ key, text, kind, disableWeb, requiredQuote, originRequestId:userOrigin(rows,source?.originRequestId), answerTo:source?.answerTo, verificationTargets:source?.verificationTargets, day: source?.day, materials: source?.materials, version: v, status: "pending" });
+    const origin = messageOrigin(row, source?.sender);
+    (row.entries ??= []).push({ key, text, kind, disableWeb, requiredQuote, originRequestId:userOrigin(rows,source?.originRequestId), answerTo:source?.answerTo, verificationTargets:source?.verificationTargets, day: source?.day, materials: source?.materials, version: v, status: "pending", ...origin });
     this.commit(rows);
     return { version: v, status: "pending" as const };
   }
@@ -781,6 +797,7 @@ export class MintBotHandoff {
       const keys = new Set(scope.entries.map(e => e.key));
       for (const e of row.entries ?? []) if (keys.has(e.key) && ["pending", "attempted", "superseded"].includes(e.status)) {
         e.status = confirmed ? "included" : "attempted";
+        if (confirmed) e.includedAt = Date.now();
       }
     });
   }
@@ -809,11 +826,11 @@ export class MintBotHandoff {
     return verificationRule(row, basis);
   }
 
-  report(runId: string, basis: number, key: string, kind: Event["kind"], text: string, request?: string, command?: MintBotCommandReceipt) {
+  report(runId: string, basis: number, key: string, kind: Event["kind"], text: string, request?: string, command?: MintBotCommandReceipt, sender: "host" | "worker" = "host") {
     this.mutate(runId, (row, rows) => {
       if (key === "terminal") this.close(row);
       if (row.events?.some(e => e.key === key && e.version === basis)) return;
-      (row.events ??= []).push({ key, kind, text, version: basis, request, ...(command ? { command } : {}) });
+      recordReport(row, { key, kind, text, version: basis, request, sender, ...(command ? { command } : {}) });
       if ((ownedTask(row) || row.trackedSession) && (kind === "finding" || kind === "decision") && !row.intakeClosed && accepting(row.state)) {
         enqueueDelivery(row, rows, key, kind, text, basis);
       }
@@ -1202,6 +1219,24 @@ export class MintBotHandoff {
 
   notices(options?: { taskIds?: ReadonlySet<string>; limit?: number }): MintBotNotice[] {
     return this.noticesFrom(this.rows(),options);
+  }
+
+  companionActivity() {
+    const rows = this.rows();
+    const visible = latestTaskRuns(rows).filter(row => !row.muted);
+    const waiting = visible.some(row => decisionEligible(row.state) && questionsForUser(row).length > 0);
+    const working = visible.some(row => row.state === "running" && (ownedTask(row) || row.trackedSession));
+    let notice: MintBotCompanionState["notice"];
+    for (const row of rows) for (const delivery of row.deliveries ?? []) {
+      if (delivery.publishedSeq === undefined || delivery.publishedSeq <= (notice?.sequence ?? 0)) continue;
+      if (delivery.key === "status:failed" || delivery.key === "status:interrupted") {
+        notice = {sequence:delivery.publishedSeq,outcome:"failed"};
+      } else if ((delivery.kind === "final" || delivery.kind === "parent" && row.wait?.when === "results")
+        && (delivery.review?.disposition?.outcome === "delivered" || delivery.presentation)) {
+        notice = {sequence:delivery.publishedSeq,outcome:"completed"};
+      }
+    }
+    return {waiting,working,notice};
   }
 
   private noticesFrom(rows:Row[], options?: { taskIds?: ReadonlySet<string>; limit?: number }): MintBotNotice[] {

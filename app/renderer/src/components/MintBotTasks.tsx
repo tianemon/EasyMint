@@ -4,6 +4,7 @@ import { appText, uiText } from "../lib/i18n";
 import { MARKDOWN_PROSE_CLASS, renderMarkdownToHtml } from "../lib/markdown";
 import { DialogCloseButton } from "./ui/DialogCloseButton";
 import { MintBotTaskConversation } from "./MintBotTaskConversation";
+import { MintBotTaskAssignment, MintBotTaskExchange } from "./MintBotTaskExchange";
 import { Modal } from "./ui/Modal";
 
 export function MintBotTasks({ onClose }: { onClose: () => void }) {
@@ -82,16 +83,15 @@ export function MintBotTasks({ onClose }: { onClose: () => void }) {
             run={runs.find(r=>r.runId===conversation)!} latest={current.runId===conversation} onContinued={setConversation}/>}
           {!conversation && runs.map((run, index) => <details key={run.runId} open={index === 0 || undefined}>
             <summary>{uiText("ui.MintBot.version", { n: run.revision })} · {uiText("ui.MintBot.state." + run.state)}</summary>
-            <p className="mintbot-instruction">{run.followUp ?? run.instruction}</p>
+            <MintBotTaskAssignment run={run}/>
             {run.kind!=="parent" && <button className="settings-action" onClick={()=>setConversation(run.runId)}>{uiText("ui.MintBot.enterTaskChat")}</button>}
-            {run.inbox?.map(item => <p key={item.version}>{uiText("ui.MintBot.receipt." + item.status)} · {item.text}</p>)}
-            {run.reports?.filter(report => report.version !== run.scopeVersion || report.text !== run.result || (report.kind !== "final" && report.kind !== "incomplete")).map((report, index) =>
-              <p key={index}>{uiText("ui.MintBot.report." + report.kind)} · {report.version ? uiText("ui.MintBot.scopeVersion", { n: report.version }) : uiText("ui.MintBot.unknownBasis")} · {report.text}{report.decision && <> · {uiText("ui.MintBot.decision." + report.decision.state)}</>}</p>)}
+            <MintBotTaskExchange run={run}/>
             {run.mainReview && <p>{uiText("ui.MintBot.review." + run.mainReview.outcome)}
               {run.mainReview.text && run.mainReview.text !== run.result && run.mainReview.text !== run.error && <> · {appText(run.mainReview.text)}</>}
             </p>}
             {run.error && <p>{appText(run.error)}</p>}
-            {run.result && <div className={MARKDOWN_PROSE_CLASS} dangerouslySetInnerHTML={{ __html: renderMarkdownToHtml(run.result) }} />}
+            {run.result && !run.reports?.some(report => report.text === run.result && (report.kind === "final" || report.kind === "incomplete")) &&
+              <div className={MARKDOWN_PROSE_CLASS} dangerouslySetInnerHTML={{ __html: renderMarkdownToHtml(run.result) }} />}
           </details>)}
           {((current.kind === "session" && current.state === "queued") || (current.kind === "parent" && ["waiting","running"].includes(current.state))) && <button className="settings-action" disabled={working}
             onClick={() => void stopTask()}>{uiText("ui.MintBot.cancelQueued")}</button>}

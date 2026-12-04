@@ -124,13 +124,20 @@ export function ChatModelPicker({ active, model, models, labels, thinkingLevel, 
   function navigate(event: KeyboardEvent<HTMLDivElement>) {
     const inLevels = event.target instanceof Node && levelList.current?.contains(event.target);
     if (event.key === "ArrowRight" && !inLevels) {
-      const option = levelList.current?.querySelector<HTMLButtonElement>('[aria-selected="true"]') ?? levelList.current?.querySelector("button");
-      if (option) { event.preventDefault(); option.focus(); }
-      else if (event.target instanceof HTMLButtonElement && event.target.dataset.model) {
-        event.preventDefault();
-        focusLevels.current = true;
-        showPreview(event.target.dataset.model, event.target);
+      const row = event.target;
+      if (!(row instanceof HTMLButtonElement) || !row.dataset.model) return;
+      event.preventDefault();
+      if (previewModel === row.dataset.model) {
+        const option = levelList.current?.querySelector<HTMLButtonElement>('[aria-selected="true"]')
+          ?? levelList.current?.querySelector("button");
+        if (option) {
+          focusLevels.current = false;
+          option.focus();
+          return;
+        }
       }
+      focusLevels.current = true;
+      showPreview(row.dataset.model, row);
       return;
     }
     if (event.key === "ArrowLeft" && inLevels) {

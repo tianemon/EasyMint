@@ -12,6 +12,15 @@ const dispositionType = "mintbot-event-disposition";
 const eventType = "mintbot-task-event";
 const replyType = "mintbot-published-reply";
 
+export const mintBotReactionType = "mintbot-reaction";
+export const mintBotReactionEmoji = z.string().max(32).regex(new RegExp("^\\p{RGI_Emoji}$", "v"), "请选择一个完整的表情。");
+const reactionEntry = z.object({ requestId: z.uuid(), emoji: mintBotReactionEmoji });
+
+export function readMintBotReaction(entry: SessionEntry) {
+  if (entry.type !== "custom" || entry.customType !== mintBotReactionType) return;
+  return reactionEntry.safeParse(entry.data).data;
+}
+
 const readCheck = z.object({
   tool: z.string().min(1), action: z.string().min(1).optional(), projectId: z.string().min(1).optional(),
   sessionId: z.string().min(1).optional(), baselineCallId: z.string().min(1),
@@ -85,14 +94,20 @@ function excerpt(text: string, bytes: number) {
   return encoded.length <= bytes ? text : encoded.subarray(0, bytes).toString("utf8").replace(/�$/u, "");
 }
 
+export function taskReplyOutcome(event: Pick<MintBotMainEvent, "kind" | "recheck">) {
+  if (event.recheck) return;
+  if (event.kind === "final") return "delivered" as const;
+  if (event.kind === "status") return "partial" as const;
+}
+
 export function mintBotTaskEventMessage(event: MintBotMainEvent, original?: {ref: string; text: string}, context?: {
   userLocalDate: string;
   taskProjects: {taskId: string; projectId?: string; sessionId?: string}[];
 }) {
   const perReport = Math.floor(3600 / Math.max(1, event.evidence.length));
   const request = original && excerpt(original.text, 2400);
-  const response = event.kind==="final" && !event.recheck
-    ? "可以用正常答复交付单项终稿。需要继续处理或请用户决定时，用本轮任务处置工具登记。"
+  const response = taskReplyOutcome(event)
+    ? "直接答复用户，交付单项终稿或说明已知的执行状态。需要继续处理或请用户决定时，用本轮任务处置工具登记。"
     : "核对要求、证据和后续安排后，用本轮工具登记处置。要让用户知道的结论、缺口或问题，直接写在聊天答复里。";
   return {
     customType: eventType,

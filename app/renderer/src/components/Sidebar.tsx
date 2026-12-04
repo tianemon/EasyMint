@@ -1,9 +1,10 @@
 import { useTranslation } from "react-i18next";
-import "../lib/i18n";
+import { appText } from "../lib/i18n";
+import { FILE_READ_HINTS } from "@shared/file-read";
 import { useState, useCallback, useEffect, useRef } from "react";
 import { isInsideOverlay } from "../lib/overlay-stack";
 import { SessionHistory } from "./SessionHistory";
-import { SessionBar } from "./SessionBar";
+import { MintBotLauncher } from "./MintBot";
 import { FileTreePanel } from "./FileTreePanel";
 import { TaskPanel } from "./TaskPanel";
 import { IssuePanel } from "./IssuePanel";
@@ -15,12 +16,13 @@ import { MobileConnectionGuide, useMobileConnectionGuide } from "./device/Mobile
 import { ProjectCreationGuide, useProjectCreationGuide } from "./new-project/ProjectCreationGuide";
 import { useThemeStore } from "../stores/theme-store";
 import { readVersion, markRead } from "../lib/update-notice";
-import { SelectionIndicator } from "./ui/SelectionIndicator";
 import { ProjectMenuIcon } from "./ui/ProjectMenuIcon";
 import { EnvironmentNotice, useEnvironmentNotice } from "./env/EnvironmentNotice";
+import { useTabStore } from "../stores/tab-store";
+import { toast } from "./ui/Toast";
 
 import { AssetList } from "./chat-assets/AssetList";
-export type SidebarTab = "sessions" | "files";
+import { useAssets } from "./chat-assets/asset-context";
 type DrawerTab = "tasks" | "issues" | "runs";
 
 interface SidebarProps {
@@ -29,11 +31,11 @@ interface SidebarProps {
   projectName: string;
   projectExists: boolean;
   activeSessionId?: string;
+  mintBotSessionId?: string;
   sessionRefreshKey?: number;
   onNewSession?: () => void;
   onSessionClick?: (sessionId: string) => void;
   onSessionDelete?: (sessionId: string) => void;
-  onFileClick?: (filePath: string, fileName: string) => void;
   onNewProject?: () => void;
   onOpenProject?: () => void;
   onRenameProject?: () => void;
@@ -45,29 +47,31 @@ interface SidebarProps {
 
 export function Sidebar({
   projectPath, projectId, projectName, projectExists,
-  activeSessionId, sessionRefreshKey,
+  activeSessionId, mintBotSessionId, sessionRefreshKey,
   onNewSession, onSessionClick, onSessionDelete,
-  onFileClick, onNewProject, onOpenProject, onRenameProject,
+  onNewProject, onOpenProject, onRenameProject,
   onSettings, settingsOpen, onEnvironmentRepair,
 }: SidebarProps): JSX.Element {
-  const [showAssets,setShowAssets]=useState(false);
+  const [showFiles, setShowFiles] = useState(false);
+  const [showAssets, setShowAssets] = useState(false);
+  const [fileReference, setFileReference] = useState<{ tabId: string; file: FileNode } | null>(null);
+  const assets = useAssets();
+  const activeTabId = useTabStore((state) => state.activeTabId);
+  const openFileRequest = useRef(0);
   const { t, i18n } = useTranslation();
-  const [activeTab, setActiveTab] = useState<SidebarTab>("sessions");
   const [drawerTab, setDrawerTab] = useState<DrawerTab>("tasks");
   const [drawerOpen, setDrawerOpen] = useState(false);
   const [menuOpen, setMenuOpen] = useState(false);
   const [toolboxOpen, setToolboxOpen] = useState(false);
   const [devicePanelOpen, setDevicePanelOpen] = useState(false);
   const [mobilePanelOpen, setMobilePanelOpen] = useState(false);
-  // 归档恢复后自增,触发 SessionHistory 主列表刷新(受控 sessionRefreshKey 无法直接改)
-  const [archivedRefresh, setArchivedRefresh] = useState(0);
-  /** 切 tab 时的静默刷新令牌：只刷**切过去**的那一个面板（另一个在隐藏，没必要读） */
+  // 导航后静默刷新当前列表，已有内容保留到新数据返回。
   const [sessionRefresh, setSessionRefresh] = useState(0);
-  const [fileRefresh, setFileRefresh] = useState(0);
   const menuWrapRef = useRef<HTMLDivElement>(null);
   const menuButtonRef = useRef<HTMLButtonElement>(null);
   const settingsButtonRef = useRef<HTMLButtonElement>(null);
   const newProjectRef = useRef<HTMLButtonElement>(null);
+  const filesButtonRef = useRef<HTMLButtonElement>(null);
   const creationGuide = useProjectCreationGuide(projectId);
   const mobileGuide = useMobileConnectionGuide(creationGuide.active || toolboxOpen || devicePanelOpen || mobilePanelOpen || menuOpen || drawerOpen);
   const drawerRef = useRef<HTMLDivElement>(null);
@@ -161,15 +165,65 @@ export function Sidebar({
   }, []);
 
 
-  const switchTab = useCallback((tab: SidebarTab) => {
-    // 点已经激活的 tab 不重载：原先无条件自增令牌，连点两下"文件"就会读两遍树
-    if (activeTab === tab) return;
-    setActiveTab(tab);
-    // 两个面板都常驻（切走只是隐藏），所以"切回即刷新"要由令牌补：只刷切过去的那个，
-    // 另一个在隐藏状态下读一遍纯属浪费。刷新是静默的——保留现有内容，数据回来再替换。
-    if (tab === "sessions") setSessionRefresh((v) => v + 1);
-    else setFileRefresh((v) => v + 1);
-  }, [activeTab]);
+  const openFiles = () => {
+    if (showFiles) return;
+    setMenuOpen(false);
+    setShowAssets(false);
+    setShowFiles(true);
+  };
+
+  const backToSessions = () => {
+    setShowFiles(false);
+    setSessionRefresh((v) => v + 1);
+    requestAnimationFrame(() => filesButtonRef.current?.focus({ preventScroll: true }));
+  };
+
+  const referenceFile = (file: FileNode) => {
+    const { tabs, activeTabId: current } = useTabStore.getState();
+    if (!tabs.some((tab) => tab.id === current && tab.type === "chat")) onNewSession?.();
+    const { tabs: nextTabs, activeTabId: next } = useTabStore.getState();
+    if (next && nextTabs.some((tab) => tab.id === next && tab.type === "chat")) {
+      setFileReference({ tabId: next, file });
+    }
+  };
+
+  useEffect(() => {
+    if (!assets || !fileReference || fileReference.tabId !== activeTabId) return;
+    const { path, name } = fileReference.file;
+    assets.select({ target: { path }, name }, { focusComposer: true });
+    setFileReference(null);
+  }, [assets, fileReference, activeTabId]);
+
+  useEffect(() => () => { openFileRequest.current++; }, [projectPath, activeTabId]);
+
+  const openProjectFile = async (file: FileNode) => {
+    const api = window.electronAPI?.file;
+    if (typeof api?.inspectProjectFile !== "function") {
+      toast(t("ui.FileTreePanel.restartToOpen"));
+      return;
+    }
+    const request = ++openFileRequest.current;
+    try {
+      const result = await api.inspectProjectFile(file.path);
+      if (request !== openFileRequest.current) return;
+      if (!result.ok) {
+        toast(appText(FILE_READ_HINTS[result.reason]));
+      } else if (result.kind === "text") {
+        useTabStore.getState().openTab({ id: "", type: "file", title: file.name, filePath: file.path });
+      } else if (result.kind === "html-project") {
+        await api.openProjectPage(file.path);
+      } else {
+        assets?.show({ target: { path: file.path }, name: file.name, projectFileKind: result.kind });
+      }
+    } catch (error) {
+      if (request === openFileRequest.current) {
+        const message = error instanceof Error ? error.message.replace(/^Error invoking remote method '[^']+': (Error: )?/, "") : String(error);
+        toast(/^No handler registered for 'file:(inspectProjectFile|openProjectPage)'$/.test(message)
+          ? t("ui.FileTreePanel.restartToOpen")
+          : appText(message));
+      }
+    }
+  };
 
   const toggleDrawer = useCallback((tab: DrawerTab) => {
     if (drawerTab === tab && drawerOpen) {
@@ -196,6 +250,9 @@ export function Sidebar({
           title={t("nav.openProject")}
           onClick={() => onOpenProject?.()}
         >
+          <span className="sb-project-name-clip">
+            <span className="sb-project-name-inner">{!projectId ? t("nav.noWorkspace") : (projectDeleted ? t("nav.deletedProject", { name: projectName }) : projectName)}</span>
+          </span>
           <svg
             className="sb-project-switch-icon"
             width="14" height="14" viewBox="0 0 24 24" fill="none"
@@ -204,9 +261,6 @@ export function Sidebar({
           >
             <path d="m6 9 6 6 6-6" />
           </svg>
-          <span className="sb-project-name-clip">
-            <span className="sb-project-name-inner">{!projectId ? t("nav.noWorkspace") : (projectDeleted ? t("nav.deletedProject", { name: projectName }) : projectName)}</span>
-          </span>
         </button>
         <div className="sb-menu-wrap" ref={menuWrapRef}>
           <button ref={menuButtonRef} type="button" className="sb-menu-btn" aria-label={t("creation.guide.menuLabel")} aria-expanded={menuOpen} onClick={() => setMenuOpen(!menuOpen)}>
@@ -238,48 +292,63 @@ export function Sidebar({
 
       {creationGuide.active && <ProjectCreationGuide target={menuOpen ? newProjectRef : menuButtonRef} menuOpen={menuOpen} onClose={creationGuide.dismiss} />}
 
-      {/* Tabs: 会话 | 文件 */}
-      <div className="sb-tabs">
-        <SelectionIndicator value={activeTab} />
-        <button className={`sb-tab ${activeTab === "sessions" ? "active" : ""}`} aria-pressed={activeTab === "sessions"} onClick={() => switchTab("sessions")}>{t("nav.sessions")}</button>
-        <button className={`sb-tab ${activeTab === "files" ? "active" : ""}`} aria-pressed={activeTab === "files"} onClick={() => switchTab("files")}>{t("nav.files")}</button>
+      <div className="sb-actions">
+        <button type="button" className="sb-action" onClick={onNewSession}>
+          <span className="sb-action-icon" aria-hidden="true">
+            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round">
+              <path d="M2.992 16.342a2 2 0 0 1 .094 1.167l-1.065 3.29a1 1 0 0 0 1.236 1.168l3.413-.998a2 2 0 0 1 1.099.092 10 10 0 1 0-4.777-4.719" />
+              <path d="M8 12h8M12 8v8" />
+            </svg>
+          </span>
+          <span className="sb-action-label">{t("nav.newChat")}</span>
+        </button>
+        <MintBotLauncher sessionId={mintBotSessionId} />
+        <button ref={filesButtonRef} type="button" className="sb-action" aria-current={showFiles ? "page" : undefined} onClick={openFiles}>
+          <span className="sb-action-icon" aria-hidden="true">
+            <svg xmlns="http://www.w3.org/2000/svg" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+              <path d="M20 20a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.9a2 2 0 0 1-1.69-.9L9.6 3.9A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2Z" />
+            </svg>
+          </span>
+          <span className="sb-action-label">{t("nav.files")}</span>
+        </button>
       </div>
 
-      {/* Content —— 两个面板都常驻，切 tab 只切显示（hidden），不再卸载重挂。
-          卸载重挂会让文件树每次重新扫描、会话列表每次重新请求，用户看到的就是"点一下顿一下"。 */}
-      <div className="sb-content">
-        <div className={activeTab === "sessions" ? "sb-session-lists flex flex-col min-h-0 flex-1" : "hidden"}>
-          <SessionBar
-            projectPath={projectPath}
-            onSessionClick={onSessionClick}
-            onNewSession={onNewSession}
-            refreshKey={(sessionRefreshKey ?? 0) + archivedRefresh + sessionRefresh}
-            onRestored={() => setArchivedRefresh((v) => v + 1)}
-          />
+      {/* 两页分别滚动，隐藏后保留列表状态。 */}
+      <section className="sb-content" aria-label={t("nav.sessions")} hidden={showFiles}>
+        <div className="sb-session-lists flex flex-col min-h-0 flex-1">
           <SessionHistory
             projectPath={projectPath}
             onSessionClick={onSessionClick}
             onSessionDelete={onSessionDelete}
             activeSessionId={activeSessionId}
-            refreshKey={(sessionRefreshKey ?? 0) + archivedRefresh + sessionRefresh}
-            onArchived={() => setArchivedRefresh((v) => v + 1)}
+            refreshKey={(sessionRefreshKey ?? 0) + sessionRefresh}
+            onArchived={() => setSessionRefresh((v) => v + 1)}
           />
         </div>
-        {/* files 容器不加 h-full：让内容撑开、由 .sb-content 统一滚动，
-            滚动条才会和会话列表落在同一条竖线上（内层自滚会右移 6px 落在 padding 内） */}
-        <div className={activeTab === "files" ? undefined : "hidden"}>
-          <div className="em-asset-scope" role="group" aria-label={t("nav.files")}>
-            <button aria-pressed={!showAssets} onClick={()=>setShowAssets(false)}>{t("assets.files")}</button>
-            <button aria-pressed={showAssets} onClick={()=>setShowAssets(true)}>{t("assets.project")}</button>
+      </section>
+      <section className="flex min-h-0 flex-1 flex-col" aria-label={t("nav.files")} hidden={!showFiles}>
+        {showFiles && (
+          <div className="shrink-0 px-3 pb-1 no-drag">
+            <button type="button" className="sb-action sb-back-action" aria-label={t("nav.backToSessions")} onClick={backToSessions} autoFocus>
+              <svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                <path d="m15 18-6-6 6-6" />
+              </svg>
+              <span>{t("common.back")}</span>
+            </button>
           </div>
-          {showAssets && activeTab==="files" && <AssetList scope="project"/>}
-          <div hidden={showAssets}><FileTreePanel
-            projectPath={projectPath}
-            onFileClick={onFileClick}
-            refreshToken={fileRefresh}
-          /></div>
+        )}
+        <div className="em-asset-scope shrink-0 px-3 no-drag" role="group" aria-label={t("nav.files")}>
+          <button type="button" aria-pressed={!showAssets} onClick={() => setShowAssets(false)}>{t("assets.files")}</button>
+          <button type="button" aria-pressed={showAssets} onClick={() => setShowAssets(true)}>{t("assets.session")}</button>
         </div>
-      </div>
+        {showFiles && showAssets && <div className="sb-content"><AssetList scope="project" /></div>}
+        <FileTreePanel
+          projectPath={projectPath}
+          active={showFiles && !showAssets}
+          onReferenceFile={referenceFile}
+          onOpenFile={(file) => void openProjectFile(file)}
+        />
+      </section>
 
       {/* Drawer — Task / Issue / Run panels */}
       <div ref={drawerRef} className={`sb-drawer ${drawerOpen ? "open" : ""} ${drawerTab === "tasks" ? "ptr-left" : drawerTab === "runs" ? "ptr-mid" : "ptr-right"}`}>

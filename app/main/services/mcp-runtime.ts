@@ -41,7 +41,13 @@ export function toPiMcpEntry(name: string, raw: McpServerConfig, source: string)
   if (!valid.ok) throw new Error(valid.error);
   const { cfg, missing } = expandServerConfig(raw);
   if (missing.length) throw new Error(`未设置环境变量：${missing.join(", ")}`);
-  const common = { description: cfg.description, exposure: cfg.exposure, toolExposure: cfg.toolExposure, timeout: cfg.requestTimeoutSeconds };
+  const common = {
+    description: cfg.description,
+    exposure: cfg.exposure,
+    toolExposure: cfg.toolExposure,
+    timeout: cfg.requestTimeoutSeconds,
+    protocol: cfg.protocol,
+  };
   return {
     name, source, scope: "global",
     config: cfg.type === "stdio"

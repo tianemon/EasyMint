@@ -49,6 +49,18 @@ it("previews only supported thinking levels and applies a model and level togeth
     await act(async () => grades()[2]!.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true })));
     expect(document.querySelector(".composer-model-levels")).toBeNull();
     expect(document.activeElement).toBe(trigger);
+
+    await act(async () => trigger.click());
+    const focused = document.querySelector<HTMLButtonElement>('[data-model="flash"]')!;
+    const hovered = document.querySelector<HTMLButtonElement>('[data-model="pro"]')!;
+    await act(async () => hovered.dispatchEvent(new MouseEvent("mouseover", { bubbles: true })));
+    expect(document.activeElement).toBe(focused);
+    expect(grades().map(button => button.textContent)).toEqual(["Off", "High", "Maximum"]);
+    await act(async () => focused.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowRight", bubbles: true })));
+    expect(grades().map(button => button.textContent)).toEqual(["Off", "Low", "High"]);
+    expect(document.activeElement).toBe(grades()[2]);
+    await act(async () => grades()[2]!.click());
+    expect(select).toHaveBeenLastCalledWith("flash", "high");
   } finally {
     await act(async () => root.unmount());
     fixture.remove();

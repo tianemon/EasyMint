@@ -1,6 +1,6 @@
 {
   "name": "easymint",
-  "version": "1.7.1",
+  "version": "1.8.0",
   "description": "AI 项目工作台 — 基于 Pi Agent Core 的智能编程助手，让不懂技术的人也能构建软件",
   "private": true,
   "license": "MIT",
@@ -36,11 +36,11 @@
   },
   "dependencies": {
     "@anthropic-ai/sandbox-runtime": "0.0.83",
-    "@earendil-works/pi-agent-core": "1.7.0",
-    "@earendil-works/pi-ai": "1.7.0",
-    "@earendil-works/pi-codemode": "1.7.0",
-    "@earendil-works/pi-coding-agent": "1.7.0",
-    "@earendil-works/pi-mcp": "1.7.0",
+    "@earendil-works/pi-agent-core": "1.8.0",
+    "@earendil-works/pi-ai": "1.8.0",
+    "@earendil-works/pi-codemode": "1.8.0",
+    "@earendil-works/pi-coding-agent": "1.8.0",
+    "@earendil-works/pi-mcp": "1.8.0",
     "archiver": "^8.0.0",
     "bonjour-service": "^1.4.4",
     "electron-updater": "^6.8.9",
@@ -133,6 +133,7 @@
       "!node_modules/@earendil-works/pi-coding-agent/{docs,examples}/**"
     ],
     "asarUnpack": [
+      "app/main/dist/voice-hold-shortcut.node",
       "app/main/dist/windows-sandbox-worker.cjs",
       "app/main/dist/chat-diagram-worker.cjs",
       "node_modules/@anthropic-ai/sandbox-runtime/vendor/**",

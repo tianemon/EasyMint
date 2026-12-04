@@ -35,6 +35,10 @@ export async function htmlDelivery(file: string, inline: boolean): Promise<{ cur
     return { currentFile: true };
   }
   const source = new TextDecoder("utf-8", { fatal: true }).decode(await readFile(file));
+  return htmlDeliverySource(source, inline);
+}
+
+export function htmlDeliverySource(source: string, inline: boolean): { currentFile?: boolean } {
   if (!source.trim()) throw new Error("The HTML file is empty");
   const tree = parse(source);
   function needsResource(node: DefaultTreeAdapterMap["node"]): boolean {

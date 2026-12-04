@@ -175,7 +175,7 @@ export function EditorPanel({ filePath, fileName }: EditorPanelProps): JSX.Eleme
     setError(null);
     dirtyRef.current = false;
     try {
-      const res = await window.electronAPI.file.readContent(filePath);
+      const res = await window.electronAPI.file.readContent(filePath, true);
       if (request !== loadRequest.current) return;
       if (res.ok) { setContent(res.content); fileVersion.current = { path: filePath, hash: res.hash }; }
       else { setContent(""); setError(FILE_READ_HINTS[res.reason]); }

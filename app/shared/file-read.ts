@@ -7,7 +7,7 @@
  */
 
 /** 读取失败的原因码 */
-export type FileReadFailReason = "missing" | "outside-project";
+export type FileReadFailReason = "missing" | "outside-project" | "unsupported" | "too-large" | "unavailable";
 
 export type FileReadResult =
   | { ok: true; content: string; hash: string }
@@ -19,4 +19,7 @@ export interface FileWriteResult { hash: string }
 export const FILE_READ_HINTS: Record<FileReadFailReason, string> = {
   missing: "文件已变更或删除",
   "outside-project": "该文件不在当前项目内，无法打开",
+  unsupported: "不支持打开该类型",
+  "too-large": "文件过大，无法在内置界面打开",
+  unavailable: "文件无法读取，请检查权限或重试",
 };

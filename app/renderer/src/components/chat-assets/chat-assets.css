@@ -292,6 +292,9 @@
   color: var(--color-text-primary);
   font-weight: 600;
 }
+.sidebar .em-asset-list-content > p {
+  font-size: var(--text-sm);
+}
 .em-asset-list ul {
   padding: 0;
   margin: 0;

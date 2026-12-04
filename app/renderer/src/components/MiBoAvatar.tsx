@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
-import { DEFAULT_MINTBOT_STYLE, type MintBotStyle } from "@shared/mintbot";
-import { miboArt } from "./mibo-art";
+import { DEFAULT_MINTBOT_STYLE, MINTBOT_NAP_STYLE, type MintBotStyle } from "@shared/mintbot";
+import { loadMiboAtlas, miboArt, miboLookDirection } from "./mibo-art";
+import { MiBoNapCompanion, MiBoNapPortrait } from "./MiBoNapCompanion";
 import layout from "../assets/mibo/frames.json";
 
 type Frame = typeof layout.cells[number];
@@ -12,20 +13,12 @@ const blinkMs = [3000, 42, 38, 45, 55, 65];
 const waveMs = [140, 180, 260, 180];
 const settleMs = 160;
 const followAfterLeaveMs = 6_000;
-const decoded = new Map<string, Promise<void>>();
-function loadAtlas(url: string) {
-  let pending = decoded.get(url);
-  if (!pending) {
-    const image = new Image();
-    image.src = url;
-    pending = image.decode().catch(error => { decoded.delete(url); throw error; });
-    decoded.set(url, pending);
+export function MiBoAvatar({ size, style = DEFAULT_MINTBOT_STYLE, companion = false, badge, activation = 0 }: {
+  size:number; style?:MintBotStyle; companion?:boolean; badge?:ReactNode; activation?:number;
+}) {
+  if (style === MINTBOT_NAP_STYLE) {
+    return companion ? <MiBoNapCompanion size={size} badge={badge} activation={activation} /> : <MiBoNapPortrait size={size} />;
   }
-  return pending;
-}
-
-/** Only the selected launcher loads its full atlas. History and the picker use small posters. */
-export function MiBoAvatar({ size, style = DEFAULT_MINTBOT_STYLE, companion = false, badge }: { size: number; style?: MintBotStyle; companion?: boolean; badge?: ReactNode }) {
   if (companion) return <Companion key={style} size={size} style={style} badge={badge} />;
   const art = miboArt(style), scale = size / art.crop;
   return <span aria-hidden="true" className="mintbot-avatar" style={{ width: size, height: size,
@@ -35,7 +28,7 @@ export function MiBoAvatar({ size, style = DEFAULT_MINTBOT_STYLE, companion = fa
   }} />;
 }
 
-function Companion({ size, style, badge }: { size: number; style: MintBotStyle; badge?: ReactNode }) {
+function Companion({ size, style, badge }: { size:number; style:Exclude<MintBotStyle, typeof MINTBOT_NAP_STYLE>; badge?:ReactNode }) {
   const { atlas, poster, eyeX, eyeY, crownY } = miboArt(style);
   const ref = useRef<HTMLSpanElement>(null);
   const sprite = useRef<HTMLSpanElement>(null);
@@ -71,11 +64,8 @@ function Companion({ size, style, badge }: { size: number; style: MintBotStyle; 
     }
     function move(event: PointerEvent) {
       if (event.pointerType === "touch") return;
-      const bounds = artwork.getBoundingClientRect();
-      const dx = event.clientX - bounds.left - bounds.width * eyeX / layout.cellWidth, dy = event.clientY - bounds.top - bounds.height * eyeY / layout.cellHeight;
-      const deg = (Math.atan2(dx, -dy) * 180 / Math.PI + 360) % 360;
-      const next = Math.hypot(dx, dy) < bounds.height * .075 ? undefined : Math.round(deg / 22.5) % 16 * 22.5;
-      if (next === direction || (next !== undefined && direction !== undefined && Math.abs((deg - direction + 540) % 360 - 180) < 14)) return;
+      const next = miboLookDirection(artwork.getBoundingClientRect(), eyeX, eyeY, event, direction);
+      if (next === direction) return;
       direction = next;
       if (ready && !waving) rest();
     }
@@ -106,7 +96,7 @@ function Companion({ size, style, badge }: { size: number; style: MintBotStyle; 
     const sync = () => {
       stopFollowing();
       if (!ready && !document.hidden && !motion.matches) {
-        void loadAtlas(atlas).then(() => {
+        void loadMiboAtlas(atlas).then(() => {
           if (!active || ready) return;
           ready = true;
           if (following) greet(); else rest();

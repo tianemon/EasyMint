@@ -1,14 +1,19 @@
+import { randomUUID } from "node:crypto";
+import { EventEmitter } from "node:events";
 import { expect, it, vi } from "vitest";
+import type { VoiceInputResult } from "../../shared/voice-input";
 import { registerVoiceInput } from "./voice-input-ipc";
 import type { Store } from "./store";
 
 const mocks = vi.hoisted(() => ({
-  handlers: new Map<string, (event: unknown) => unknown>(),
+  handlers: new Map<string, (event: unknown, ...args: unknown[]) => unknown>(),
   config: vi.fn(),
+  transcribe: vi.fn(),
 }));
-vi.mock("electron", () => ({ ipcMain: { handle: (name: string, handler: (event: unknown) => unknown) => mocks.handlers.set(name, handler) } }));
+vi.mock("electron", () => ({ ipcMain: { handle: (name: string, handler: (event: unknown, ...args: unknown[]) => unknown) => mocks.handlers.set(name, handler) } }));
 vi.mock("./ipc-broadcast", () => ({ broadcast: vi.fn() }));
 vi.mock("./native-config", () => ({ getNativeConfig: mocks.config }));
+vi.mock("./voice-input", () => ({ transcribeVoiceInput: mocks.transcribe }));
 
 it("offers an existing official DeepSeek key and saves it only after confirmation", async () => {
   const entry = "file:///test/index.html";
@@ -65,4 +70,38 @@ it("enables voice input for the trusted MiBo window without opening audio access
   request(null, "media", done, details);
   request(null, "media", done, { ...details, mediaTypes: ["audio", "video"] });
   expect(done.mock.calls).toEqual([[true], [false]]);
+});
+
+it.each(["did-navigate", "render-process-gone"])("releases the transcription slot on %s before the old request settles", async (eventName) => {
+  const entry = "file:///test/index.html";
+  const sender = Object.assign(new EventEmitter(), { id: 1, mainFrame: { url: entry + "#/mintbot" } });
+  const signals: AbortSignal[] = [];
+  const finish: ((result: VoiceInputResult) => void)[] = [];
+  mocks.transcribe.mockReset().mockImplementation((_key: string, _audio: unknown, signal: AbortSignal) => {
+    signals.push(signal);
+    return new Promise<VoiceInputResult>(resolve => finish.push(resolve));
+  });
+  registerVoiceInput({ getVoiceInputKey: () => "fixture-voice-key" } as unknown as Store, {
+    setPermissionCheckHandler: vi.fn(), setPermissionRequestHandler: vi.fn(),
+  } as unknown as Electron.Session, entry);
+  const transcribe = () => mocks.handlers.get("voice-input:transcribe")!(
+    { sender, senderFrame: sender.mainFrame }, randomUUID(), new ArrayBuffer(46),
+  );
+
+  const oldRequest = transcribe();
+  sender.emit("did-navigate-in-page");
+  expect(signals[0]?.aborted).toBe(false);
+  sender.emit(eventName);
+  expect(signals[0]?.aborted).toBe(true);
+
+  sender.mainFrame = { url: entry + "#/mintbot" };
+  const newRequest = transcribe();
+  expect(mocks.transcribe).toHaveBeenCalledTimes(2);
+  finish[0]!({ ok: false, reason: "cancelled" });
+  await expect(oldRequest).resolves.toEqual({ ok: false, reason: "cancelled" });
+  await expect(transcribe()).resolves.toEqual({ ok: false, reason: "busy" });
+  expect(signals[1]?.aborted).toBe(false);
+  finish[1]!({ ok: true, text: "新版页面的转写" });
+  await expect(newRequest).resolves.toEqual({ ok: true, text: "新版页面的转写" });
+  expect(sender.eventNames()).toEqual([]);
 });

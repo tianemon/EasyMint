@@ -1,6 +1,6 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { IMAGE_PARTIAL_PATH_NOTE, IMAGE_PATH_ONLY_NOTE, encodeAttachedImages } from "@shared/image-context";
-import { mapSessionMessages } from "./chat-utils";
+import { mapChatHistory, mapSessionMessages, projectUserChatText } from "./chat-utils";
 
 describe("只发送图片路径的历史气泡", () => {
   it("SVG 无法编码为当前内联图片时保留路径提示，普通图片仍能编码", () => {
@@ -27,4 +27,40 @@ describe("只发送图片路径的历史气泡", () => {
     expect(messages[0]).toMatchObject({ text: "检查布局", attaches: [{ kind: "image", path: "/tmp/diagram.svg" }] });
     expect(messages[0]?.imagesPathOnly).toBeUndefined();
   });
+});
+
+it("prefers original uploads, retains the matching stored image when the cache is gone, and handles Windows paths", async () => {
+  const current = String.raw`C:\uploads\screenshot.png`;
+  const missing = String.raw`C:\uploads\old-screenshot.png`;
+  const readUpload = vi.fn(async (path: string) => path === current ? "data:image/png;base64,b3JpZ2luYWw=" : null);
+  vi.stubGlobal("window", { electronAPI: { file: { readUpload } } });
+  try {
+    const source = `[Image #1: ${current}]\n[Image #2: ${missing}]\n查看截图`;
+    const images = [
+      { type: "image", data: "YQ==", mimeType: "image/png" },
+      { type: "image", data: "Yg==", mimeType: "image/png" },
+    ];
+    expect(projectUserChatText(source)).toMatchObject({ text: "查看截图", attaches: [{ path: current }, { path: missing }] });
+    const [message] = await mapChatHistory([{ type: "user", message: { content: [{ type: "text", text: source }, ...images] } }]);
+    expect(message?.attaches).toEqual([
+      { kind: "image", path: current, name: "screenshot.png", dataUrl: "data:image/png;base64,b3JpZ2luYWw=" },
+      { kind: "image", path: missing, name: "old-screenshot.png", dataUrl: "data:image/png;base64,Yg==" },
+    ]);
+    expect(readUpload.mock.calls).toEqual([[current], [missing]]);
+  } finally {
+    vi.unstubAllGlobals();
+  }
+});
+
+it("renders stored image-only messages and does not assign a partial image block to the wrong path", () => {
+  const image = { type: "image", data: "YQ==", mimeType: "image/png" };
+  const [inline, partial] = mapSessionMessages([
+    { type: "user", message: { content: [image] } },
+    { type: "user", message: { content: [
+      { type: "text", text: "[Image #1: /tmp/a.svg]\n[Image #2: /tmp/b.png]" },
+      image,
+    ] } },
+  ]);
+  expect(inline?.attaches).toMatchObject([{ kind: "image", dataUrl: "data:image/png;base64,YQ==" }]);
+  expect(partial?.attaches?.map(item => item.dataUrl)).toEqual([undefined, undefined]);
 });

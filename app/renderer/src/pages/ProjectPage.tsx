@@ -1,4 +1,3 @@
-import { MintBotLauncher } from "../components/MintBot";
 import { AssetPanelContent } from "../components/chat-assets/AssetPanel";
 import { AssetWorkspace } from "../components/chat-assets/AssetWorkspace";
 import { DialogCloseButton } from "../components/ui/DialogCloseButton";
@@ -9,7 +8,6 @@ import { Sidebar } from "../components/Sidebar";
 import { TabBar } from "../components/TabBar";
 import { ChatPanel } from "../components/ChatPanel";
 import { ImageViewer } from "../components/ImageViewer";
-import { isImagePath } from "@shared/image-files";
 import { shouldRememberProject } from "@shared/project-window";
 import { SettingsDialog, type SettingsTab } from "../components/SettingsDialog";
 import { NewProjectDialog } from "../components/NewProjectDialog";
@@ -224,18 +222,6 @@ export function ProjectPage(): JSX.Element {
     return () => unsub();
   }, [projectPath]);
 
-  const handleFileClick = useCallback(
-    (filePath: string, fileName: string) => {
-      // 图片交给内置查看器（编辑器打开二进制只会显示乱码），其余仍开编辑器 tab
-      if (isImagePath(filePath)) {
-        void useViewerStore.getState().openImageFile(filePath);
-        return;
-      }
-      openTab({ id: "", type: "file", title: fileName, filePath });
-    },
-    [openTab]
-  );
-
   // 会话点击序号:conv.get 异步期间点击了其他会话/新建 → 解析结果作废(防乱序激活)
   const clickSeqRef = useRef(0);
   const handleSessionClick = useCallback(
@@ -275,6 +261,12 @@ export function ProjectPage(): JSX.Element {
     const tab = tabs.find((t) => t.type === "chat" && t.sessionId === sessionId);
     if (tab) closeTab(tab.id);
   }, [activeSessionId, closeTab, tabs]);
+
+  const closeSettings = useCallback(() => {
+    setShowSettings(false);
+    setEnvironmentTarget(undefined);
+    setSettingsTab(undefined);
+  }, []);
 
   // Sync tasks from task.json → taskStore, then refresh button states
   const refreshAll = useCallback((path?: string) => {
@@ -418,6 +410,7 @@ export function ProjectPage(): JSX.Element {
                 <ChatPanel
                   active={isActive}
                   projectPath={projectPath}
+                  projectId={projectId}
                   deferSandboxPrewarm={deferSandboxPrewarm}
                   sessionId={tab.sessionId}
                   tabId={tab.id}
@@ -457,11 +450,11 @@ export function ProjectPage(): JSX.Element {
         projectName={projectName}
         projectExists={projectExists}
         activeSessionId={activeSessionId}
+        mintBotSessionId={tabs.find(tab => tab.id === activeTabId && tab.type === "chat")?.sessionId}
         sessionRefreshKey={sessionRefreshKey}
         onNewSession={handleNewSession}
         onSessionClick={handleSessionClick}
         onSessionDelete={handleSessionDelete}
-        onFileClick={handleFileClick}
         onNewProject={() => setShowNewProject(true)}
         onOpenProject={handleOpenProject}
         onRenameProject={projectId && projectExists ? handleRenameProject : undefined}
@@ -509,11 +502,19 @@ export function ProjectPage(): JSX.Element {
           )}
         </div>
         </>}
-        <MintBotLauncher sessionId={tabs.find(tab => tab.id === activeTabId && tab.type === "chat")?.sessionId} />
       </main>
       <AssetPanelContent />
 
-      <SettingsDialog open={showSettings} onClose={() => { setShowSettings(false); setEnvironmentTarget(undefined); setSettingsTab(undefined); }} initialTab={settingsTab} environmentTarget={environmentTarget} projectPath={projectPath} />
+      <SettingsDialog
+        open={showSettings}
+        onClose={closeSettings}
+        initialTab={settingsTab}
+        environmentTarget={environmentTarget}
+        projectPath={projectPath}
+        sessionRefreshKey={sessionRefreshKey}
+        onOpenArchivedChat={(sessionId) => { handleSessionClick(sessionId); closeSettings(); }}
+        onArchivedChatRestored={() => setSessionRefreshKey((key) => key + 1)}
+      />
 
       {/* 图片查看器：聊天文件链接 / 文件树图片 / 附件缩略图共用（状态在 viewer-store） */}
       <ImageViewer

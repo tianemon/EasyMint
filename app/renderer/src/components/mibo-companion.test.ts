@@ -3,7 +3,7 @@ import { act, createElement } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import layout from "../assets/mibo/frames.json";
-import type { MintBotStyle } from "@shared/mintbot";
+import { MINTBOT_NAP_STYLE, type MintBotCompanionState, type MintBotStyle } from "@shared/mintbot";
 import { MiBoAvatar } from "./MiBoAvatar";
 
 const size = 96;
@@ -103,4 +103,105 @@ it.each([["maid",6,96],["catgirl",30,94]] as const)("anchors the unread badge to
     expect(parseFloat(anchor.style.top)).toBeCloseTo(top*height/layout.cellHeight);
     expect(parseFloat(anchor.style.left)).toBeCloseTo(x*height/layout.cellHeight);
   }
+});
+
+function expectNapFrame(state:string,position=0) {
+  const node=host.querySelector<HTMLElement>(".mibo-sprite")!;
+  const frame=layout.cells.find(cell=>cell.state===state &&
+    (state === "look" ? cell.angleDegrees === position : cell.column === position))!;
+  const [x,y]=node.style.backgroundPosition.split(/\s+/).map(parseFloat);
+  expect(node.style.backgroundImage).toContain("catgirl-nap-atlas");
+  expect(x).toBeCloseTo(-frame.x * size / layout.cellHeight);
+  expect(y).toBeCloseTo(-frame.y * size / layout.cellHeight);
+}
+
+it("keeps the original catgirl and plays the nap variant's wave on activation",async()=>{
+  await act(async()=>root.render(createElement(MiBoAvatar,{style:"catgirl",size,companion:true})));
+  expect(host.querySelector<HTMLElement>(".mibo-sprite")?.style.backgroundImage).toContain("/catgirl-atlas");
+
+  await act(async()=>root.render(createElement(MiBoAvatar,{style:MINTBOT_NAP_STYLE,size,companion:true})));
+  expectNapFrame("idle");
+  await elapse(1679);
+  expectNapFrame("idle");
+  await elapse(1);
+  expectNapFrame("idle",1);
+
+  await act(async()=>root.render(createElement(MiBoAvatar,{style:MINTBOT_NAP_STYLE,size,companion:true,activation:1})));
+  expectNapFrame("waving");
+  await elapse(700);
+  expectNapFrame("idle");
+});
+
+it("wakes on hover, tracks all sixteen directions after greeting, and naps six seconds after the mouse leaves",async()=>{
+  await act(async()=>root.render(createElement(MiBoAvatar,{style:MINTBOT_NAP_STYLE,size,companion:true})));
+  const nap = host.querySelector<HTMLElement>(".mibo-companion")!;
+  const art = nap.querySelector<HTMLElement>(".mibo-sprite")!;
+  vi.spyOn(art,"getBoundingClientRect").mockReturnValue(new DOMRect(176,172,88,96));
+  const centerX=220, centerY=172 + 67 * 96 / layout.cellHeight;
+
+  await pointer(nap,"pointerenter",centerX,centerY);
+  await elapse(200);
+  await pointer(nap,"pointerleave",centerX-55,centerY);
+  await elapse(250);
+  expectNapFrame("idle");
+
+  await pointer(nap,"pointerenter",centerX,centerY);
+  await elapse(449);
+  expectNapFrame("idle");
+  await elapse(1);
+  expectNapFrame("waving");
+  await pointer(document.body,"pointermove",centerX+150,centerY);
+  await elapse(699);
+  expectNapFrame("waving",3);
+  await elapse(1);
+  expectNapFrame("look",90);
+
+  await pointer(nap,"pointerleave",centerX+55,centerY);
+  for (let angle=0; angle<360; angle+=22.5) {
+    const radians=angle*Math.PI/180;
+    await pointer(document.body,"pointermove",centerX+150*Math.sin(radians),centerY-150*Math.cos(radians));
+    expectNapFrame("look",angle);
+  }
+  await elapse(5999);
+  expectNapFrame("look",337.5);
+  await pointer(nap,"pointerenter",centerX+20,centerY);
+  await elapse(6000);
+  expectNapFrame("look",90);
+  await pointer(nap,"pointerleave",centerX+55,centerY);
+  await elapse(6000);
+  await pointer(document.body,"pointermove",centerX-150,centerY);
+  expectNapFrame("idle");
+});
+
+it("shows current work and a new result once without replaying the initial snapshot",async()=>{
+  const baseline:MintBotCompanionState = {
+    generation:"initial",phase:"idle",notice:{sequence:4,outcome:"completed"},
+  };
+  let receive: ((state:MintBotCompanionState)=>void) | undefined;
+  vi.stubGlobal("electronAPI",{mintBot:{
+    companionState:async()=>baseline,
+    onCompanionChanged:(listener:typeof receive)=>{
+      receive=listener;
+      return ()=>{ receive=undefined; };
+    },
+  }});
+  await act(async()=>root.render(createElement(MiBoAvatar,{style:MINTBOT_NAP_STYLE,size,companion:true})));
+  expectNapFrame("idle");
+  await act(async()=>{receive?.({...baseline,phase:"working"});});
+  expectNapFrame("running");
+  await act(async()=>{receive?.({...baseline,phase:"reviewing"});});
+  expectNapFrame("review");
+  await act(async()=>{receive?.({...baseline,phase:"waiting"});});
+  expectNapFrame("waiting");
+  const failure:MintBotCompanionState = {...baseline,notice:{sequence:5,outcome:"failed"}};
+  await act(async()=>{receive?.(failure);});
+  expectNapFrame("failed");
+  await elapse(1220);
+  expectNapFrame("idle");
+  await act(async()=>{receive?.(failure);});
+  expectNapFrame("idle");
+  await act(async()=>{receive?.({...baseline,notice:{sequence:6,outcome:"completed"}});});
+  expectNapFrame("jumping");
+  await elapse(840);
+  expectNapFrame("idle");
 });

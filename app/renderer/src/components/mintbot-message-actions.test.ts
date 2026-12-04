@@ -112,15 +112,15 @@ it("expands a combined stack before opening a single image", async () => {
   const root=createRoot(host);
   try{
     await act(async()=>root.render(createElement(MintBotWindow)));
-    const stack=host.querySelector<HTMLButtonElement>(".mintbot-attachment-stack");
+    const stack=host.querySelector<HTMLButtonElement>(".chat-attachment-stack");
     expect(stack?.getAttribute("aria-expanded")).toBe("false");
     expect(host.querySelector(".msg-bubble-user")).toBeNull();
     expect(host.querySelectorAll(".mintbot-user-row img")).toHaveLength(1);
     await act(async()=>stack?.click());
     expect(host.querySelector('[role="dialog"]')).toBeNull();
     expect(host.textContent).not.toContain("截图.png");
-    expect(host.querySelector(".mintbot-sent-file")?.textContent).toContain(name);
-    const photos=host.querySelectorAll<HTMLButtonElement>(".mintbot-sent-image");
+    expect(host.querySelector(".chat-sent-file")?.textContent).toContain(name);
+    const photos=host.querySelectorAll<HTMLButtonElement>(".chat-sent-image");
     expect(photos).toHaveLength(2);
     await act(async()=>photos[0]?.click());
     expect(host.querySelector('[role="dialog"] img')?.getAttribute("src")).toBe(src);
