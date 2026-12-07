@@ -4,7 +4,7 @@ import os from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { Store } from "./store";
-import { NativeConfig } from "./native-config";
+import { getNativeConfig, NativeConfig } from "./native-config";
 import { NativeConfigStorage, atomicWrite, encode } from "./native-config-storage";
 import { trackRoutingSession } from "./auto-model-routing";
 
@@ -35,6 +35,25 @@ const custom = {
 afterEach(() => { vi.restoreAllMocks(); for (const dir of dirs.splice(0)) fs.rmSync(dir, { recursive: true, force: true }); });
 
 describe("pi-native configuration", () => {
+  it("copies a chosen supplier into MiBo without sharing the development credentials or models", async () => {
+    const { dir, store, file } = await seeded({ apiProviders: { current: custom.id, configs: { [custom.id]: custom } } });
+    const source = await getNativeConfig(store);
+    const bot = await getNativeConfig(new Store(dir, path.join(dir, "mintbot")));
+    expect(bot.providersForCopy().providers).toEqual([]);
+    expect(source.providersForCopy()).toEqual({
+      defaultProvider: custom.id, providers: [{ id: custom.id, name: custom.name, model: custom.model }],
+    });
+
+    expect(await bot.applyProviderCopy(source.providerCopy())).toEqual({ provider: custom.id, copiedApiKey: true });
+    expect(bot.files.auth).toBe(path.join(dir, "mintbot", "agent", "auth.json"));
+    expect(read(bot.files.auth)).toEqual(read(file("auth")));
+    expect(read(bot.files.models)).toEqual(read(file("models")));
+
+    atomicWrite(file("auth"), encode({ [custom.id]: { type: "api_key", key: "updated-development-key" } }));
+    expect(read(bot.files.auth)[custom.id].key).toBe("test-key");
+    expect(bot.getDefaultModel()?.id).toBe(custom.model);
+  },60000);
+
   it("keeps the model route fingerprint stable across OAuth token refreshes", async () => {
     const { store, file } = fixture();
     const config = await NativeConfig.create(store);

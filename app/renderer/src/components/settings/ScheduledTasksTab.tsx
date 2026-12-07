@@ -91,15 +91,16 @@ export function ScheduledTasksTab({ projectPath }: { projectPath?: string }): JS
         const running = runs.some(run => run.state === "running");
         const queued = runs.some(run => run.state === "queued");
         const inProgress = running || queued;
+        const currentRun = runs.find(run => run.state === "running" || run.state === "queued");
         const target = task.newSession ? undefined : task.sessionTarget;
         const project = task.projectId && options.projects.find(project => project.id === task.projectId);
-        const state = running ? "running" : queued ? "queued" : task.state;
+        const runState = running ? "running" : queued ? "queued" : undefined;
         return <article key={task.id} className="rounded-[var(--radius-lg)] bg-surface-alt p-3">
           <div className="flex items-start justify-between gap-3">
             <div className="min-w-0 flex-1">
               <h3 className="break-words font-medium text-text-primary">{task.title}</h3>
               <p className="mt-1 text-xs text-text-secondary">{[
-                copy(`planState.${state}`), copy(`kind.${task.kind}`), project && project.name,
+                copy(`planState.${task.state}`), runState && copy(`planState.${runState}`), copy(`kind.${task.kind}`), project && project.name,
                 target && copy(`target.${target.kind}`),
                 task.nextAt !== null && task.state === "active" && copy("nextRun", { time: `${dateTime(task.nextAt, task.schedule.timeZone)} (${task.schedule.timeZone})` }),
               ].filter(Boolean).join(" · ")}</p>
@@ -111,12 +112,12 @@ export function ScheduledTasksTab({ projectPath }: { projectPath?: string }): JS
               {task.state !== "ended" && <>
                 <button type="button" className={actionClass} disabled={busy} onClick={() => void update({
                   action: task.state === "active" ? "pause" : "resume", id: task.id, revision: task.revision,
-                })}>{copy(task.state === "active" ? running ? "pauseRunning" : "pause" : "resume")}</button>
+                })}>{copy(task.state === "active" ? "pause" : "resume")}</button>
                 <button type="button" className={actionClass} disabled={busy}
                   onClick={() => void update({ action: "end", id: task.id, revision: task.revision })}>{copy("end")}</button>
               </>}
-              {task.state === "ended" && inProgress && <button type="button" className={actionClass} disabled={busy}
-                onClick={() => void update({ action: "end", id: task.id, revision: task.revision })}>{copy("stopRun")}</button>}
+              {currentRun && <button type="button" className={actionClass} disabled={busy}
+                onClick={() => void update({ action: "stop_run", runId: currentRun.id })}>{copy("stopRun")}</button>}
             </div>
           </div>
           {runs.length > 0 && <details className="mt-2 text-xs text-text-secondary">

@@ -4,7 +4,7 @@ import path from "node:path";
 import { randomUUID } from "node:crypto";
 import { afterEach,beforeEach,expect,it,vi } from "vitest";
 import { registerBotHost, type BotHost } from "./mintbot-lifecycle";
-import { botConfiguration,botDirectory } from "./mintbot-generation";
+import { botConfiguration,botSessionFile,botTaskFile } from "./mintbot-generation";
 import { MintBotInputs } from "./mintbot-inputs";
 
 type Handler=(event:Electron.IpcMainInvokeEvent,...args:unknown[])=>unknown;
@@ -29,6 +29,11 @@ function configure(state:{generation:string;revision:number},enabled:boolean,cle
   return call("configure",{generation:state.generation,revision:state.revision,enabled,clear},event);
 }
 function gate(){let release!:()=>void;const promise=new Promise<void>(resolve=>{release=resolve;});return {promise,release};}
+function seedGeneration() {
+  const generation = randomUUID();
+  fs.writeFileSync(path.join(base, "control.json"), JSON.stringify({ enabled: true, generation }));
+  return generation;
+}
 function mount(pause=vi.fn(async(_retire:boolean)=>{}),read?:()=>Promise<string>){
   const hosts:BotHost[]=[],resume=vi.fn();
   registerBotHost(base,host=>{
@@ -49,11 +54,34 @@ it("keeps ordinary EM startup available when the stored Bot generation cannot be
   expect(fs.readFileSync(file,"utf8")).toBe('{"enabled":false,');
 });
 
+it("starts with a stable UUID without attaching an obsolete journal or input generation", () => {
+  const oldJournal = path.join(base, "conversation.jsonl");
+  fs.writeFileSync(oldJournal, "old test history");
+  const inputs = new MintBotInputs(base, "initial");
+  const requestId = randomUUID();
+  inputs.accept({ id: requestId, text: "first request", files: [] });
+
+  const { hosts } = mount();
+  const generation = hosts[0]!.generation;
+  const file = botSessionFile(base, generation);
+  expect(file).toBe(path.join(base, `mintbot_${generation}.jsonl`));
+  expect(botConfiguration(base)).toEqual({ enabled: true, generation });
+  expect(new MintBotInputs(base, generation).claimNext()).toBeUndefined();
+  expect(fs.readFileSync(oldJournal, "utf8")).toBe("old test history");
+
+  fixtures.handlers.clear();
+  const restarted = mount();
+  expect(botSessionFile(base, restarted.hosts[0]!.generation)).toBe(file);
+});
+
 it("freezes the old generation before clearing, then re-enables the new generation and preserves preferences",async()=>{
   const cleared=gate(),started=gate();
-  const oldFile=path.join(base,"conversation.jsonl"),profile=path.join(base,"profile.json");
+  const original = seedGeneration();
+  const oldFile=botSessionFile(base,original),profile=path.join(base,"profile.json");
+  const soul=path.join(base,"SOUL.md");
   fs.writeFileSync(oldFile,"old dialogue");fs.writeFileSync(profile,"stored profile fixture");
-  const previous=new MintBotInputs(base),id=randomUUID();
+  fs.writeFileSync(soul,"stored personality fixture");
+  const previous=new MintBotInputs(base,original),id=randomUUID();
   previous.accept({id,text:"older request",files:[]});
   const {hosts,pause}=mount(vi.fn(async(retire:boolean)=>{expect(retire).toBe(true);started.release();await cleared.promise;}));
   const first=await availability(),pending=configure(first,true,true);
@@ -61,46 +89,49 @@ it("freezes the old generation before clearing, then re-enables the new generati
   const hold=await availability();
   expect(hold).toMatchObject({enabled:false,revision:first.revision+1});
   expect(hold.generation).not.toBe(first.generation);
-  expect(botConfiguration(base)).toMatchObject({generation:hold.generation,purge:"initial",enabled:true});
+  expect(botConfiguration(base)).toMatchObject({generation:hold.generation,purge:original,enabled:true});
   expect(fs.existsSync(oldFile)).toBe(true);
   await expect(call("view")).rejects.toThrow("停用或正在切换");
-  const nextFile=path.join(botDirectory(base,hold.generation),"conversation.jsonl");
+  const nextFile=botSessionFile(base,hold.generation);
+  expect(path.basename(nextFile)).toBe("mintbot_" + hold.generation + ".jsonl");
   fs.mkdirSync(path.dirname(nextFile),{recursive:true});fs.writeFileSync(nextFile,"new dialogue fixture");
   cleared.release();await pending;
   expect(await availability()).toEqual({...hold,enabled:true});
   expect(fs.existsSync(oldFile)).toBe(false);
   expect(fs.readFileSync(nextFile,"utf8")).toBe("new dialogue fixture");
   expect(fs.readFileSync(profile,"utf8")).toBe("stored profile fixture");
+  expect(fs.readFileSync(soul,"utf8")).toBe("stored personality fixture");
   expect(previous.has(id)).toBe(true);
   expect(previous.current(id)).toBe(false);
   expect(new MintBotInputs(base,hold.generation).lastHistoryPosition()).toBe(0);
-  expect(hosts.map(host=>host.generation)).toEqual(["initial",hold.generation]);
+  expect(hosts.map(host=>host.generation)).toEqual([original,hold.generation]);
   expect(pause).toHaveBeenCalledOnce();
   await expect(call("view")).resolves.toBe(hold.generation);
 });
 
 it("does not purge a file until the old owner has released it and installs current routes on retry",async()=>{
-  const old=path.join(base,"conversation.jsonl");fs.writeFileSync(old,"old dialogue");
+  const original=seedGeneration();
+  const old=botSessionFile(base,original);fs.writeFileSync(old,"old dialogue");
   const pause=vi.fn(async(_retire:boolean)=>{}).mockRejectedValueOnce(new Error("fixture old writer still closing"));
   const {hosts}=mount(pause);
   await expect(configure(await availability(),true,true)).rejects.toThrow("old writer still closing");
   const next=await availability();
-  expect(botConfiguration(base)).toMatchObject({generation:next.generation,purge:"initial"});
+  expect(botConfiguration(base)).toMatchObject({generation:next.generation,purge:original});
   expect(next.enabled).toBe(false);
   expect(fs.existsSync(old)).toBe(true);
   expect(hosts).toHaveLength(1);
   await configure(next,true,false);
   expect(await availability()).toEqual({...next,enabled:true});
   expect(pause).toHaveBeenCalledTimes(2);
-  expect(hosts.map(host=>host.generation)).toEqual(["initial",next.generation]);
+  expect(hosts.map(host=>host.generation)).toEqual([original,next.generation]);
   expect(fs.existsSync(old)).toBe(false);
   await expect(call("view")).resolves.toBe(next.generation);
 });
 
 it("resumes persisted purge on startup and keeps the confirmed enabled state",async()=>{
   const generation=randomUUID(),previous=randomUUID();
-  const old=path.join(botDirectory(base,previous),"conversation.jsonl");fs.mkdirSync(path.dirname(old),{recursive:true});fs.writeFileSync(old,"old");
-  const current=path.join(botDirectory(base,generation),"conversation.jsonl");fs.mkdirSync(path.dirname(current),{recursive:true});fs.writeFileSync(current,"new");
+  const old=botSessionFile(base,previous);fs.mkdirSync(path.dirname(old),{recursive:true});fs.writeFileSync(old,"old");
+  const current=botSessionFile(base,generation);fs.writeFileSync(current,"new");
   fs.writeFileSync(path.join(base,"control.json"),JSON.stringify({enabled:true,generation,purge:previous}));
   const {hosts,pause}=mount();
   expect(await availability()).toEqual({enabled:true,generation,revision:0});
@@ -111,17 +142,49 @@ it("resumes persisted purge on startup and keeps the confirmed enabled state",as
   expect(fs.readFileSync(current,"utf8")).toBe("new");
 });
 
-it.skipIf(process.platform==="win32")("holds recovery pending if an old directory was redirected into the new generation",async()=>{
+it("clears the UUID journal while preserving its task records and files outside that journal", async () => {
+  const generation = seedGeneration();
+  const legacy = path.join(base, "conversation.jsonl");
+  const journal = botSessionFile(base, generation);
+  fs.writeFileSync(legacy, "obsolete journal");
+  fs.writeFileSync(journal, "current dialogue");
+  const ledger = botTaskFile(base, generation);
+  fs.mkdirSync(path.dirname(ledger));
+  fs.writeFileSync(ledger, "[]");
+  mount();
+  const previous = await availability();
+  expect(previous.generation).toBe(generation);
+  await configure(previous, true, true);
+  const current = await availability();
+  expect(current.generation).not.toBe(generation);
+  expect(botConfiguration(base)).toEqual({ enabled: true, generation: current.generation });
+  expect(fs.existsSync(journal)).toBe(false);
+  expect(fs.readFileSync(legacy, "utf8")).toBe("obsolete journal");
+  expect(fs.readFileSync(ledger, "utf8")).toBe("[]");
+});
+
+it("keeps an obsolete control file intact without activating its conversation", async () => {
+  const control = path.join(base, "control.json");
+  const contents = JSON.stringify({ enabled: true, generation: "initial", initialJournalId: randomUUID() });
+  fs.writeFileSync(control, contents);
+  vi.spyOn(console, "error").mockImplementation(() => {});
+  expect(mount().hosts).toHaveLength(0);
+  await expect(availability()).rejects.toThrow("control.json");
+  expect(fs.readFileSync(control, "utf8")).toBe(contents);
+});
+
+it.skipIf(process.platform==="win32")("holds recovery pending if the input database was redirected into the new journal",async()=>{
   const generation=randomUUID(),previous=randomUUID();
-  const current=path.join(botDirectory(base,generation),"conversation.jsonl");fs.mkdirSync(path.dirname(current),{recursive:true});fs.writeFileSync(current,"new dialogue");
-  fs.symlinkSync(path.dirname(current),botDirectory(base,previous));
+  const current=botSessionFile(base,generation);fs.writeFileSync(current,"new dialogue");
+  const database = path.join(base, "inputs.sqlite");
+  fs.symlinkSync(current, database);
   fs.writeFileSync(path.join(base,"control.json"),JSON.stringify({enabled:true,generation,purge:previous}));
   vi.spyOn(console,"error").mockImplementation(()=>{});
   mount();
   expect(await availability()).toEqual({enabled:false,generation,revision:0});
   await expect(configure(await availability(),true,false)).rejects.toThrow("重定向");
   expect(fs.readFileSync(current,"utf8")).toBe("new dialogue");
-  fs.unlinkSync(botDirectory(base,previous));
+  fs.unlinkSync(database);
   await configure(await availability(),true,false);
   expect(await availability()).toEqual({enabled:true,generation,revision:0});
   expect(fs.readFileSync(current,"utf8")).toBe("new dialogue");

@@ -9,6 +9,21 @@ it("renders the Chinese architecture with a readable text equivalent and offline
   expect(graph.svg).not.toContain("@import");
   expect(graph.summary).toBe("一份资产 — 按会话查 → 会话产出\n一份资产 — 按项目查 → 项目产出");
 });
+it("renders line breaks in node and edge labels as SVG text spans", () => {
+  const { svg, summary } = renderArchitecture(
+    'flowchart LR\n A["前端界面<br>页面渲染"] -->|"HTTP 请求<br/>携带 Token"| B[("MySQL<br />订单")]',
+  );
+  expect(svg).toMatch(/<tspan[^>]*>前端界面<\/tspan><tspan[^>]*>页面渲染<\/tspan>/);
+  expect(svg).toMatch(/<tspan[^>]*>HTTP 请求<\/tspan><tspan[^>]*>携带 Token<\/tspan>/);
+  expect(svg).toMatch(/<tspan[^>]*>MySQL<\/tspan><tspan[^>]*>订单<\/tspan>/);
+  expect(summary).toBe("前端界面 页面渲染 — HTTP 请求 携带 Token → MySQL 订单");
+});
+it("rejects markup other than plain line breaks in labels", () => {
+  const markedLabels = ['A["<small>前端</small>"]', 'A["前端<br id=\'break\'>页面"]', 'A<br/>'];
+  for (const label of markedLabels) {
+    expect(() => renderArchitecture("flowchart TD\n" + label)).toThrow("Use plain node labels and connections");
+  }
+});
 it("rejects dangling connections and incomplete groups before a revision can commit", () => {
   expect(() => renderArchitecture("flowchart TD\nA[新版本] -->")).toThrow("Incomplete");
   expect(() => renderArchitecture("flowchart TD\nsubgraph modules\nA-->B")).toThrow("subgraph");

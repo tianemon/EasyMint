@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
-import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 
@@ -20,6 +20,35 @@ function m(name: string, level: SkillManifest["level"]): SkillManifest {
 }
 
 const live = (list: SkillManifest[]): SkillManifest[] => list.filter((s) => !s.shadowed);
+
+it("scans Ponytail only when it is installed in the user's skill directory", async () => {
+  const home = mkdtempSync(path.join(os.tmpdir(), "em-skills-no-ponytail-preset-"));
+  vi.stubEnv("EASYMINT_HOME", home);
+  vi.resetModules();
+  try {
+    writeFileSync(path.join(home, "em-settings.json"), JSON.stringify({ importExternalSkills: false }));
+    const { scanSkills, mergeIntoPiSkills } = await import("./skill-service");
+    const ponytailNames = ["ponytail", "ponytail-review", "ponytail-audit"];
+    const names = scanSkills().map((skill) => skill.name);
+    expect(names).toContain("brand-tokens");
+    expect(names.filter((name) => ponytailNames.includes(name))).toEqual([]);
+
+    const directory = path.join(home, "skills", "ponytail");
+    mkdirSync(directory, { recursive: true });
+    const filePath = path.join(directory, "SKILL.md");
+    writeFileSync(filePath, "---\nname: ponytail\ndescription: User-installed skill\n---\n\nCustom instructions\n");
+
+    expect(scanSkills().find((skill) => skill.name === "ponytail")).toMatchObject({
+      source: "authored",
+      path: directory,
+    });
+    expect(mergeIntoPiSkills(undefined, []).find((skill) => skill.name === "ponytail")?.filePath).toBe(filePath);
+  } finally {
+    vi.unstubAllEnvs();
+    vi.resetModules();
+    rmSync(home, { recursive: true, force: true });
+  }
+});
 
 describe("dedupeSelfSkills", () => {
   it("全局与项目级同名 → 项目级胜出，全局标 shadowed（不静默丢弃）", () => {

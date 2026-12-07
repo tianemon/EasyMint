@@ -208,10 +208,46 @@ describe("persistent account snapshots", () => {
   const state:ApiProvidersData={current:"deepseek",configs:{codex:config("openai-codex","codex")}};
   const codex=vi.fn(async()=>({ok:true as const,quota:{primary:{usedPercent:25,windowSeconds:18000,reached:false},credits:{available:2,items:[]},fetchedAt:500}}));
   const service=createProviderUsageService({providers:()=>state,auth:async()=>key,codex});
-  expect(await service.query("codex")).toMatchObject({ok:true,providerId:"codex",rows:[{value:"25"},{}],updatedAt:500,codex:{credits:{available:2}}});
+  expect(await service.query("codex")).toMatchObject({ok:true,providerId:"codex",rows:[{label:"fiveHour",value:"25"}],updatedAt:500,codex:{credits:{available:2}}});
   expect(await service.query("codex",false,true)).toMatchObject({ok:true,updatedAt:500});
   expect(codex).toHaveBeenCalledTimes(1);
  });
+});
+
+it.each([
+ {name:"only a weekly primary window",primary:[604800,46],secondary:undefined,expected:[["weekly","46",604800]]},
+ {name:"5-hour and weekly windows",primary:[18000,25],secondary:[604800,60],expected:[["fiveHour","25",18000],["weekly","60",604800]]},
+ {name:"only a 5-hour primary window",primary:[18000,25],secondary:undefined,expected:[["fiveHour","25",18000]]},
+ {name:"windows returned in the opposite order",primary:[604800,46],secondary:[18000,25],expected:[["fiveHour","25",18000],["weekly","46",604800]]},
+ {name:"a different reported duration",primary:[86400,12],secondary:undefined,expected:[["quota","12",86400]]},
+] as const)("classifies Codex $name by duration",async({primary,secondary,expected})=>{
+ const window=([windowSeconds,usedPercent]:readonly [number,number])=>({windowSeconds,usedPercent,reached:false});
+ const state:ApiProvidersData={current:"codex",configs:{codex:config("openai-codex","codex")}};
+ const service=createProviderUsageService({providers:()=>state,auth:async()=>key,codex:async()=>({
+  ok:true,quota:{primary:window(primary),secondary:secondary ? window(secondary) : undefined,credits:{available:0,items:[]},fetchedAt:500},
+ })});
+ const result=await service.query("codex");
+ expect(result.ok && result.rows.map(row=>[row.label,row.value,row.windowSeconds])).toEqual(expected);
+});
+
+it("reclassifies old Codex snapshot rows before serving them offline",async()=>{
+ const dir=fs.mkdtempSync(path.join(os.tmpdir(),"em-codex-snapshot-"));
+ try {
+  const snapshotFile=path.join(dir,"usage.json");
+  const state:ApiProvidersData={current:"codex",configs:{codex:config("openai-codex","codex")}};
+  const codex=vi.fn().mockResolvedValueOnce({ok:true,quota:{primary:{usedPercent:46,windowSeconds:604800,resetAt:1796889118,reached:false},credits:{available:0,items:[]},fetchedAt:500}})
+   .mockResolvedValue({ok:false,reason:"network"});
+  const deps={providers:()=>state,auth:async()=>key,snapshotFile,codex};
+  await createProviderUsageService(deps).query("codex");
+  const stored=JSON.parse(fs.readFileSync(snapshotFile,"utf8"));
+  stored[0][1].result.rows=[{id:"primary",label:"fiveHour",unit:"usedPercent",value:"46"},{id:"secondary",label:"weekly",unit:"usedPercent"}];
+  fs.writeFileSync(snapshotFile,JSON.stringify(stored));
+  const restored=createProviderUsageService(deps);
+  expect(await restored.query("codex",false,true)).toMatchObject({ok:true,rows:[{id:"primary",label:"weekly",value:"46",windowSeconds:604800}]});
+  expect(codex).toHaveBeenCalledTimes(1);
+  expect(await restored.query("codex",true)).toEqual({ok:false,reason:"unavailable"});
+  expect(await restored.query("codex",false,true)).toMatchObject({ok:true,rows:[{label:"weekly",value:"46"}]});
+ } finally {fs.rmSync(dir,{recursive:true,force:true});}
 });
 it("retains the same Codex account's snapshot across access-token rotation and restart",async()=>{
  const dir=fs.mkdtempSync(path.join(os.tmpdir(),"em-usage-"));

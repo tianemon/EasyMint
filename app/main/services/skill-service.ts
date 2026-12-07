@@ -275,45 +275,18 @@ export function scanManagedSkills(): SkillManifest[] {
   return results;
 }
 
-/** Scan all skill directories and return manifests.
- *
- *  Tier rules:
- *  - EM_SKILLS:      always shown as builtin (CC cannot see them).
- *                    Global copy with the same name is hidden (old seed artifact).
- *  - BUNDLED_SKILLS: global copy wins (user can customize). If no global copy,
- *                    fall back to the builtin version.
- *  - Everything else: shown as-is (user-installed). */
+/** Scan built-in and installed skills. EM-owned skills take precedence over same-name global copies. */
 export function scanSkills(projectPath?: string): SkillManifest[] {
   const disabled = getHiddenSkills();
-  const result: SkillManifest[] = [];
   // realpath 去重：跨目录（含外部生态目录）软链同一实体只算一次
   const seen = new Set<string>();
 
   // Builtin skills (resources/skills/)
-  const builtinDir = getBuiltinSkillsDir();
-  const builtin = scanDir(builtinDir, "builtin", disabled, "builtin", seen);
+  const result = scanDir(getBuiltinSkillsDir(), "builtin", disabled, "builtin", seen);
   const emBuiltinNames = new Set(EM_SKILLS);
-  const bundledNames = new Set(BUNDLED_SKILLS);
 
   // Global skills
   const globalSkills = scanDir(GLOBAL_SKILLS_DIR, "global", disabled, "authored", seen);
-  const globalNames = new Set(globalSkills.map((s) => s.name));
-
-  /** 外部生态目录（imported）扫描——结果按名称去重，保留首个（扫描顺序即优先级） */
-
-  // Builtin 归并（一次遍历按名称分类）：
-  //  - EM skills: 恒为 builtin（不随全局副本隐藏）
-  //  - Bundled skills: 全局副本优先；未装全局则 builtin 兜底
-  //  - 其他 builtin: 直接展示
-  for (const s of builtin) {
-    if (emBuiltinNames.has(s.name)) {
-      result.push(s);
-    } else if (bundledNames.has(s.name)) {
-      if (!globalNames.has(s.name)) result.push(s);
-    } else {
-      result.push(s);
-    }
-  }
   // Global skills — skip EM-owned names (those already shown as builtin above)
   for (const s of globalSkills) {
     if (!emBuiltinNames.has(s.name)) result.push(s);
@@ -617,33 +590,9 @@ function getBuiltinSkillsDir(): string {
   return path.join(getResourcesDir(), "skills");
 }
 
-/** Seed bundled skills to ~/.easymint/skills/ on first launch if missing.
- *  Unlike the old seedDefaultSkills, this only installs BUNDLED_SKILLS
- *  (third-party, EM 独立目录), not EM_SKILLS. Skips if already installed. */
-export function seedBundledSkills(): void {
-  const srcDir = getBuiltinSkillsDir();
-  if (!existsSync(srcDir)) return;
-
-  if (!existsSync(GLOBAL_SKILLS_DIR)) mkdirSync(GLOBAL_SKILLS_DIR, { recursive: true });
-
-  for (const name of BUNDLED_SKILLS) {
-    const targetPath = path.join(GLOBAL_SKILLS_DIR, name);
-    if (existsSync(targetPath)) continue; // already installed
-    const srcPath = path.join(srcDir, name);
-    if (!existsSync(srcPath)) continue;
-    cpSync(srcPath, targetPath, { recursive: true });
-  }
-}
-
-// migrateBuiltinSkills removed — no longer auto-clean global skill/MCP dirs.
-
 /** Skills owned by EM — only injected as builtin, never installed to global. CC cannot see them.
  *  导出供测试断言（含各名字必须有对应资源目录）。 */
-export const EM_SKILLS = ["easymint-guide", "ui-sync", "creation-guide", "creation-flow-intent", "creation-flow-features", "creation-flow-cost", "creation-flow-prototype", "creation-flow-techspec", "project-run", "dev-docs", "ui-aesthetic", "ui-ux-pro-max", "untrusted-source-check", "brand-tokens"];
-
-/** Skills bundled with EM for convenience — auto-seeded to global on first launch if missing.
- *  Global copy takes priority (user can customize), builtin acts as fallback. CC can use them. */
-export const BUNDLED_SKILLS = ["ponytail", "ponytail-review", "ponytail-audit"];
+export const EM_SKILLS = ["easymint-guide", "mibo-setup", "ui-sync", "creation-guide", "creation-flow-intent", "creation-flow-features", "creation-flow-cost", "creation-flow-prototype", "creation-flow-techspec", "project-run", "dev-docs", "ui-aesthetic", "ui-ux-pro-max", "untrusted-source-check", "brand-tokens"];
 
 // buildSkillsPrompt 已退役（期 1b）：skill 注入收敛到 Pi 原生 <available_skills>，
 // 四来源经 pi-session 的 skillsOverride 并入（authored/managed 不在 Pi 扫描路径）。

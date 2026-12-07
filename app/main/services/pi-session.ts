@@ -37,6 +37,7 @@ import type { Model } from "@earendil-works/pi-ai";
 import { getSettingsManager, getModelRuntime } from "./pi-init";
 import { Store } from "./store";
 import { wrapToolWithPermission } from "./permission/wrap-tool";
+import { createGuardedFileTool } from "./permission/structured-file-tools";
 import type { CanUseToolOptions, PermissionResult } from "./permission/agent-permission-service";
 import { mergeIntoPiSkills } from "./skill-service";
 import { discoverAvailableExtensions, recordPiExtensionError, recordPiExtensionStats } from "./pi-extension-service";
@@ -97,6 +98,8 @@ export interface PiSessionOptions {
   permissionMode?: string;
   getPermissionMode?: () => string | undefined;
   executionOwner?: string;
+  /** File changes from asynchronous delegations use their own stable owner. */
+  changeOwner?: string;
   sandboxDraftKey?: string;
   onSandboxPreparation?: (sessionId: string, state: import("./sandbox/windows-session-prewarm").WindowsPreparationStatus, error: string | undefined, preparationId: string) => void;
 }
@@ -170,11 +173,12 @@ async function buildSession(
     onHumanAction: opts.onShellHumanAction,
   });
   // edit 用增强版替换(原生 + diff 注入返回文本):Mint 可见变更内容
-  const enhancedEdit = await createEnhancedEditTool(opts.cwd);
+  const enhancedEdit = await createEnhancedEditTool(opts.cwd, opts.canUseTool, opts.changeOwner ?? opts.executionOwner);
+  const checkedWrite = sdk.defineTool(createGuardedFileTool(sdk.createWriteToolDefinition, opts.cwd, opts.canUseTool, opts.changeOwner ?? opts.executionOwner));
   // read 用增强版替换(原生 + 二进制文档 pdf/docx/xlsx/pptx 抽取文本):非文档完全委托原生
   const enhancedRead = await createEnhancedReadTool(opts.cwd, codingTools);
   const codingToolsReplaced = codingTools.filter((t) => t.name !== "bash" && t.name !== "edit" && t.name !== "read").map(tool=>tool.name==="write"?{
-    ...tool,description:`${tool.description}\n写入前掌握目标文件现状；内容可能超过单次输出能力时分块写入，后续用实际编辑工具补齐，并核对最终文件，不能截断后声称完成。`,
+    ...checkedWrite,description:`${checkedWrite.description}\n写入前掌握目标文件现状；内容可能超过单次输出能力时分块写入，后续用实际编辑工具补齐，并核对最终文件，不能截断后声称完成。`,
   }:tool);
   // grep/find/ls/powershell：SDK 内置但默认不激活（getCreateCodingTools 只含 read/bash/edit/write）。
   // 补齐后均可用——ls/find 纯 JS 立即可用；grep 依赖 rg（SDK 首次调用自动下载）；
@@ -192,7 +196,7 @@ async function buildSession(
   }) : undefined;
   // 统一权限包装：extraTools 与基础 coding 工具、额外内置工具全部生效
   const wrapAll = (tools: ToolDefinition[]): ToolDefinition[] =>
-    opts.canUseTool ? tools.map((t) => wrapToolWithPermission(t, { canUseTool: opts.canUseTool })) : tools;
+    opts.canUseTool ? tools.map((t) => wrapToolWithPermission(t, { canUseTool: opts.canUseTool, changeOwner: opts.changeOwner ?? opts.executionOwner })) : tools;
   const tools = [
     ...wrapAll(opts.extraTools ?? []),
     ...wrapAll(codingToolsReplaced),

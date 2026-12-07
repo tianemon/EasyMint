@@ -1,6 +1,4 @@
-import { getPromptDefaults } from "../system-prompt-manager";
 vi.mock("electron", () => ({ app: { isPackaged: false, getPath: () => "/tmp" } }));
-const DESIGNER_AGENT_PROMPT = getPromptDefaults().legacyDesigner;
 import { afterEach, describe, expect, it, vi } from "vitest";
 import fs from "node:fs";
 import os from "node:os";
@@ -12,14 +10,31 @@ import { runSubagents } from "./executor";
 import { createDelegation, resetRegistry } from "./registry";
 import type { Store } from "../store";
 
-const mocks = vi.hoisted(() => ({ create: vi.fn(), dispose: vi.fn(async () => {}) }));
-vi.mock("../pi-session", () => ({ createPiSession: mocks.create, disposePiSession: mocks.dispose, getPiSessionDir: () => "/fixture/sessions" }));
+const mocks = vi.hoisted(() => ({ create: vi.fn(), dispose: vi.fn(async () => {}), sessionDir: "/fixture/sessions" }));
+vi.mock("../pi-session", () => ({ createPiSession: mocks.create, disposePiSession: mocks.dispose, getPiSessionDir: () => mocks.sessionDir }));
 vi.mock("../pi-init", () => ({ getActiveModel: async () => ({ id: "fixture", provider: "fixture", reasoning: false }), getModelRuntime: async () => ({ getModel: () => null }) }));
 vi.mock("../enhanced-edit", () => ({ createEnhancedEditTool: async () => ({ name: "edit" }) }));
 vi.mock("../ipc-broadcast", () => ({ broadcast: vi.fn() }));
-afterEach(() => { vi.unstubAllEnvs(); resetRegistry(); vi.clearAllMocks(); vi.restoreAllMocks(); });
+afterEach(() => { mocks.sessionDir = "/fixture/sessions"; vi.unstubAllEnvs(); resetRegistry(); vi.clearAllMocks(); vi.restoreAllMocks(); });
 
 describe("subagent lifecycle integration", () => {
+  it("uses the parent journal's sibling directory for a new parent and retains a legacy child's directory", async () => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), "em-child-layout-"));
+    try {
+      mocks.sessionDir = path.join(root, "sessions");
+      const session = { sessionId: "child", subscribe: () => () => {}, abort: async () => {}, prompt: async () => {} };
+      const legacy = path.join(mocks.sessionDir, "older", "subagents");
+      fs.mkdirSync(legacy, { recursive: true });
+      for (const [id, expected] of [["newer", path.join(mocks.sessionDir, "time_newer", "subagents")], ["older", legacy]]) {
+        mocks.create.mockResolvedValueOnce(session);
+        const record = createDelegation(id, [{ task: "确认目录归属", readOnly: true }]);
+        await runSubagents(record, { cwd: root, agentDir: root, store: {} as Store,
+          parentSessionFile: path.join(mocks.sessionDir, "time_" + id + ".jsonl") });
+        expect(mocks.create.mock.lastCall?.[0].sessionDir).toBe(expected);
+      }
+    } finally { fs.rmSync(root, { recursive: true, force: true }); }
+  });
+
   it("keeps task inputs separate from role prompts in regular and structured children", async () => {
     const root = fs.mkdtempSync(path.join(os.tmpdir(), "em-child-visual-"));
     try {
@@ -44,21 +59,14 @@ describe("subagent lifecycle integration", () => {
     } finally { fs.rmSync(root, { recursive: true, force: true }); }
   });
 
-  it("keeps designer personality and skill routing in both regular and structured output sessions", async () => {
-    const root = fs.mkdtempSync(path.join(os.tmpdir(), "em-child-ui-craft-"));
-    try {
-      saveProjectDesign(root, { styleId: "flat" }, "technical", path.resolve("resources"));
-      vi.stubEnv("EASYMINT_HOME", root);
-      for (const outputSchema of [undefined, {}]) {
-        const session = {sessionId:"child",model:{id:"fixture"},subscribe:()=>()=>{},abort:vi.fn(async()=>{}),prompt:vi.fn(async()=>{})};
-        mocks.create.mockResolvedValueOnce(session);
-        const record = createDelegation("parent",[{agent:"mint-designer",task:"design the actual project",outputSchema,readOnly:true}]);
-        await runSubagents(record,{cwd:root,agentDir:root,store:{} as Store});
-        expect(mocks.create.mock.lastCall?.[0].systemPrompt).toContain(DESIGNER_AGENT_PROMPT);
-        expect(mocks.create.mock.lastCall?.[0].deliveryMode).toBe("task");
-        expect(mocks.create.mock.lastCall?.[0].cwd).toBe(root); // 视觉规范由Pi适配层统一按cwd加载。
-      }
-    } finally { fs.rmSync(root,{recursive:true,force:true}); }
+  it("reports the retired Designer ID before opening a child session", async () => {
+    const record = createDelegation("parent", [{ agent: "mint-designer", task: "design the project", readOnly: true }]);
+    await runSubagents(record, { cwd: "/fixture", agentDir: "/fixture/agent", store: {} as Store });
+    expect(mocks.create).not.toHaveBeenCalled();
+    expect((await record.completion).results[0]).toMatchObject({
+      exitCode: 1,
+      error: "指定角色不在本入口的内置目录中。",
+    });
   });
 
   it("never prompts a child cancelled during session preparation", async () => {

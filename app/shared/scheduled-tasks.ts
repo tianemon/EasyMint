@@ -1,4 +1,5 @@
 import type { ThinkingLevelValue } from "./thinking-levels";
+import type { BackgroundPlanReview } from "./background-plan-review";
 
 export interface ScheduleTime {
   repeat: "once" | "daily" | "weekly";
@@ -21,6 +22,7 @@ export interface ScheduledTaskInput {
   schedule: ScheduleTime;
   projectId?: string;
   notification?: "important" | "all" | "none";
+  reminderDelivery?: "notification" | "conversation";
   newSession?: boolean;
   model?: ScheduleModel;
   thinking?: ThinkingLevelValue;
@@ -50,12 +52,16 @@ export interface ScheduledTaskOptions {
 export type ScheduledTaskChange =
   | { action: "create"; input: ScheduledTaskInput }
   | { action: "edit"; id: string; revision: number; input: ScheduledTaskInput }
+  | { action: "stop_run"; runId: string }
   | { action: "pause" | "resume" | "end" | "run"; id: string; revision: number };
 
 export interface ScheduledTaskApi {
   list(): Promise<ScheduledTaskEntry[]>;
   options(): Promise<ScheduledTaskOptions>;
-  update(change: ScheduledTaskChange): Promise<ScheduledTask>;
+  update(change: ScheduledTaskChange): Promise<ScheduledTask | { id: string; runId: string; stopRequested: boolean }>;
+  reviews(sessionId: string): Promise<BackgroundPlanReview[]>;
+  decideReview(sessionId: string, id: string, approved: boolean): Promise<void>;
+  onReviewsChanged(listener: (sessionId: string) => void): () => void;
   onChanged(listener: () => void): () => void;
   onNotice(listener: (notice: { title: string; body: string }) => void): () => void;
 }

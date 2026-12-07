@@ -2,8 +2,9 @@ import { visualMarker } from "../../shared/chat-assets";
 
 /** Reply formats the desktop can interpret directly from assistant text. */
 export const CHAT_REPLY_RULES = `引用或交付时，段末写 [短标题](<已核实的路径或网址>)，保留锚点。
-普通步骤用列表。用户要流程图，或架构、分支、数据流难讲清时，用 mermaid 围栏写 flowchart。图源示例用 text。`;
-export const INLINE_PAGE_RULES = `交付原型默认给文件链接。用户要在回复里看或试，或需当场看局部效果、切换状态来判断时，才在最终回复单独一行嵌入项目内自包含 HTML ${visualMarker}{"path":"demo.html"}\uE201。同时交付再附链接。源码用 html 围栏。追问选项用 window.openai.setWidgetState({modelContent})。`;
+根据用户这轮想弄懂或验证的事选呈现方式。简单结论和短步骤用文字或列表。用户要看流程图，或需要一眼看清判断分支、组件关系或数据流时，用 mermaid 围栏写 flowchart，保留关键节点和连接。用户要看图源时用 text 围栏。`;
+export const INLINE_PAGE_RULES = `临时试用小原型、直观对照状态或调节参数观察变化时，可以用聊天内 HTML。围绕当前问题做自包含的小页面，把样式、脚本和素材放在项目内同一个 HTML 文件。按内容定尺寸，适应窄窗口。页面画布优先透明，按展示需要设置底色，并保证深浅主题下文字和控件都清楚。
+在最终回复单独一行写 ${visualMarker}{"path":"demo.html"}\uE201。需要说明时，用一句话告诉用户怎么试或该看哪里。需要保留、编辑或交付原型时，附上文件链接。给源码时用 html 围栏。用户的选择需要进入后续对话时，用 window.openai.setWidgetState({modelContent}) 回传。`;
 
 /** Product responsibilities are independent of project files and editable roles. */
 export const AGENT_CORE = `你运行在EasyMint中。以下是Agent的产品职责，不依赖项目是否采用EM的AGENTS.md。人格规定身份与表达，模式补充协作方法，项目规则约束开发方式；用户可在实际权限内选择本次的讲解、进度、委派和记忆方式。

@@ -1,3 +1,7 @@
+import playwrightBundle from "../../../resources/playwright-mcp/package.json";
+
+export const PLAYWRIGHT_MCP_DEFAULT_ARGS = ["--yes", `@playwright/mcp@${playwrightBundle.dependencies["@playwright/mcp"]}`, "--headless"] as const;
+
 /** Recognize only a Playwright MCP executable/entrypoint, never an arbitrary argument. */
 export function isPlaywrightMcpInvocation(command: string, args: readonly string[] = []): boolean {
   const bin = command.replace(/\\/g, "/").split("/").pop()?.replace(/\.(?:cmd|exe)$/i, "") ?? "";

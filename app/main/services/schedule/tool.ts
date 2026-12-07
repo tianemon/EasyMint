@@ -1,47 +1,148 @@
 import { getDefineToolFn } from "../pi-sdk";
+import { z } from "zod";
+import { backgroundPlanReviews } from "../background-plan-review";
+import { broadcast } from "../ipc-broadcast";
+import { scheduledDefinition } from "./service";
 import type { ScheduledTasks } from "./service";
-import type { ScheduledSessionTarget } from "../../../shared/scheduled-tasks";
+import type { ScheduledSessionTarget, ScheduledTask, ScheduledTaskEntry } from "../../../shared/scheduled-tasks";
 
-export async function createScheduleTool(service: ScheduledTasks, getTarget: () => ScheduledSessionTarget, onSaved?: () => void) {
+const timing = {
+  repeat: { type: "string", enum: ["once", "daily", "weekly"] },
+  time: { type: "string", description: "当地时间 HH:mm，例如 17:00。" },
+  timeZone: { type: "string", description: "IANA 时区，例如 Asia/Shanghai。" },
+  date: { type: "string", description: "单次计划日期 YYYY-MM-DD。" },
+  weekday: { type: "integer", minimum: 0, maximum: 6, description: "每周计划星期。0 是周日，1 是周一。" },
+};
+const notificationPolicy = { type: "string", enum: ["important", "all", "none"],
+  description: "执行结果的通知方式。important 只报重要变化，all 每次交付，none 仅保留记录。用户要求每次回复时用 all，默认 important。" };
+const targetInput = z.object({
+  projectId: z.string().trim().min(1),
+  sessionId: z.string().trim().min(1).max(256),
+}).strict();
+const receipt = (value: unknown) => ({ content: [{ type: "text" as const, text: JSON.stringify(value) }], details: undefined });
+function modelPlan(task: ScheduledTask) {
+  const { id, revision, kind, title, state, schedule, nextAt, notification, newSession, sessionTarget } = task;
+  const nextLocal = nextAt === null ? null : new Date(nextAt).toLocaleString("sv-SE", {
+    timeZone: schedule.timeZone, dateStyle: "short", timeStyle: "short",
+  });
+  const target = kind === "agent" && (newSession || !sessionTarget) ? { kind: "independent" }
+    : sessionTarget?.kind === "development" ? { kind: "development", projectId: sessionTarget.projectId, sessionId: sessionTarget.sessionId }
+    : { kind: sessionTarget?.kind ?? "desktop" };
+  return { id, revision, kind, title, state, schedule, nextAt, nextLocal, notification, newSession, target };
+}
+
+export async function createScheduleTool(service: ScheduledTasks, getOrigin: () => ScheduledSessionTarget, bot?: {
+  saved: (id: string) => void;
+  runId?: string;
+  resolveTarget(input: z.infer<typeof targetInput>): Promise<Extract<ScheduledSessionTarget, { kind: "development" }>>;
+}) {
   const define = await getDefineToolFn();
   return define({
     name: "create_scheduled_task",
     label: "创建定时任务",
     executionMode: "sequential",
-    description: "在用户明确要求以后提醒或定时执行时登记本机计划。到时提醒直接显示保存的正文。定时执行默认在发起计划的会话里接着做。任务可在应用设置的定时任务里查看、再执行或停止。工具返回登记回执，请在对话里告诉用户登记了什么。",
+    description: bot
+      ? "保存用户交代的定时提醒或执行计划。默认到点唤醒当前对话；用户指定已有开发会话时用 target，指定独立新会话时用 newSession。按回执在聊天中说明安排。已有计划 ID 时用 update_scheduled_task。"
+      : "用户明确要求以后提醒或定时执行时，准备本机计划以供用户确认。收到 awaiting_confirmation 时，告诉用户已拟好计划，确认后才开始生效。定时执行默认在发起计划的会话里接着做。",
     parameters: {
       type: "object",
       properties: {
         title: { type: "string", description: "用户能识别的简短标题。" },
         instructions: { type: "string", description: "提醒正文，或 Agent 到时需要执行的完整说明。" },
         kind: { type: "string", enum: ["reminder", "agent"] },
-        repeat: { type: "string", enum: ["once", "daily", "weekly"] },
-        time: { type: "string", description: "本地时钟的 24 小时格式 HH:mm。" },
-        timeZone: { type: "string", description: "IANA 时区，例如 Asia/Shanghai，省略则用当前系统时区。" },
-        date: { type: "string", description: "单次提醒或执行所用日期 YYYY-MM-DD。" },
-        weekday: { type: "integer", minimum: 0, maximum: 6, description: "每周计划所用星期。0 是周日，1 是周一。" },
-        notification: { type: "string", enum: ["important", "all", "none"], description: "执行结果通知方式，默认重要更新。" },
-        newSession: { type: "boolean", description: "明确要每次开独立会话时设为 true，默认唤醒当前会话。" },
+        ...timing,
+        notification: notificationPolicy,
+        ...(bot ? { reminderDelivery: { type: "string", enum: ["notification", "conversation"],
+          description: "固定文字提醒用 notification，由程序发送，无需模型。需要 MiBo 回话、发表情或操作时用 conversation。" } } : {}),
+        newSession: { type: "boolean", description: "执行计划默认唤醒当前会话，明确要每次开独立会话时设为 true。" },
+        ...(bot ? { target: {
+          type: "object",
+          description: "用户指定的已有开发会话。用已知的项目和会话 ID，或通过 project_session_read 定位。到点直接唤醒该会话，与 newSession 互斥。",
+          properties: { projectId: { type: "string" }, sessionId: { type: "string" } },
+          required: ["projectId", "sessionId"], additionalProperties: false,
+        } } : {}),
       },
       required: ["title", "instructions", "kind", "repeat", "time"], additionalProperties: false,
     },
-    execute: async (_id: string, params: Record<string, unknown>, signal?: AbortSignal) => {
+    execute: async (callId: string, params: Record<string, unknown>, signal?: AbortSignal) => {
       signal?.throwIfAborted();
-      const { title, instructions, kind, repeat, time, timeZone, date, weekday, notification, newSession } = params;
-      const origin = getTarget();
-      const task = service.save({
-        title, instructions, kind, notification, newSession,
+      const { title, instructions, kind, repeat, time, timeZone, date, weekday, notification, newSession, reminderDelivery } = params;
+      const origin = getOrigin();
+      const input = {
+        title, instructions, kind, notification, newSession, reminderDelivery,
         projectId: kind === "agent" && origin.kind === "development" ? origin.projectId : undefined,
         schedule: { repeat, time, timeZone: timeZone ?? Intl.DateTimeFormat().resolvedOptions().timeZone, date, weekday },
-      }, undefined, origin);
-      onSaved?.();
-      return {
-        content: [{ type: "text" as const, text: JSON.stringify({
-          id: task.id, title: task.title, kind: task.kind, schedule: task.schedule,
-          nextAt: task.nextAt === null ? null : new Date(task.nextAt).toISOString(), state: task.state, projectId: task.projectId,
-        }) }],
-        details: undefined,
       };
+      if (origin.kind === "mintbot") {
+        if (params.target !== undefined && (!bot || newSession === true)) throw new Error("请选择已有会话或每次新建会话。");
+        if (reminderDelivery === "notification" && (kind !== "reminder" || params.target !== undefined))
+          throw new Error("固定通知用于文字提醒，指定会话执行时请选择会话提醒。");
+        const target = bot && params.target !== undefined ? await bot.resolveTarget(targetInput.parse(params.target)) : undefined;
+        signal?.throwIfAborted();
+        const operation = bot?.runId ? JSON.stringify([bot.runId, callId]) : callId;
+        const task = service.createForBot(input, origin, operation, target);
+        bot?.saved(task.id);
+        return receipt(modelPlan(task));
+      }
+      const { parsed: task } = scheduledDefinition(input);
+      const owner = { kind: "development", id: origin.sessionId } as const;
+      const reviewId = backgroundPlanReviews.propose(owner, {
+        kind: task.kind === "agent" ? "scheduledAgent" : "reminder", title: task.title, description: task.instructions,
+        schedule: task.schedule, target: origin.kind === "development" ? origin.cwd : undefined,
+        newSession: task.newSession, notification: task.notification,
+      }, () => { service.save(task, undefined, origin); });
+      broadcast("schedule:reviews-changed", { sessionId: origin.sessionId });
+      return receipt({ reviewId, status: "awaiting_confirmation", title: task.title, kind: task.kind, schedule: task.schedule });
+    },
+  });
+}
+
+export async function createAssistantScheduleUpdateTool(service: ScheduledTasks, generation: string, requestId: string, changed: (id: string) => void) {
+  const define = await getDefineToolFn();
+  const actions = ["edit", "pause", "resume", "cancel", "run_now", "stop_run"] as const;
+  const input = z.object({ action: z.enum(actions), id: z.uuid().optional(), runId: z.uuid().optional(),
+    expectedRevision: z.number().int().positive().optional(), changes: z.record(z.string(), z.unknown()).optional(),
+    rearm: z.boolean().optional() }).strict();
+  return define({
+    name: "update_scheduled_task", label: "修改定时计划或停止执行",
+    description: "已有 ID 直接调用。edit 只改 changes 里的字段；重新安排已结束的计划时可用 rearm。pause、cancel 撤下未开始的执行和后续触发，已经开跑的轮次继续。stop_run 只停止 runId 所指的一轮。两者都要停止时分别操作。expectedRevision 可选，用于必须基于指定版本的修改。",
+    executionMode: "sequential",
+    parameters: { type: "object", properties: {
+      action: { type: "string", enum: [...actions] },
+      id: { type: "string", description: "计划 ID，stop_run 使用 runId。" },
+      runId: { type: "string", description: "要停止的单次执行 ID。" },
+      expectedRevision: { type: "integer", minimum: 1 },
+      changes: { type: "object", properties: {
+        title: { type: "string" }, instructions: { type: "string" }, notification: notificationPolicy,
+        schedule: { type: "object", properties: timing, additionalProperties: false },
+      }, additionalProperties: false },
+      rearm: { type: "boolean" },
+    }, required: ["action"], additionalProperties: false },
+    async execute(callId, raw, signal) {
+      signal?.throwIfAborted();
+      const args = input.parse(raw);
+      if (args.action === "stop_run") {
+        const result = service.stopRun(z.uuid().parse(args.runId), generation);
+        if (result.stopRequested) changed(result.id);
+        return receipt(result);
+      }
+      const id = z.uuid().parse(args.id);
+      if (args.expectedRevision !== undefined) {
+        const current = service.read(id, generation);
+        if (!current) throw new Error("当前对话找不到这项定时计划。");
+        if (current.task.revision !== args.expectedRevision) return receipt({ status: "conflict", current: modelPlan(current.task) });
+      }
+      if (args.action === "run_now") {
+        const result = service.runNow(id, args.expectedRevision, generation, JSON.stringify([requestId, callId]));
+        changed(id);
+        return receipt({ ...modelPlan(result), runId: result.runId, alreadyRunning: result.alreadyRunning });
+      }
+      const task = args.action === "edit"
+        ? service.patch(id, args.changes ?? {}, generation, args.expectedRevision, args.rearm).task
+        : service.setState(id, args.expectedRevision, args.action === "cancel" ? "end" : args.action, generation);
+      const run = service.read(id, generation)?.runs.find(run => run.state === "running" || run.state === "queued");
+      changed(id);
+      return receipt({ ...modelPlan(task), currentRun: run && { id: run.id, state: run.state, scheduledAt: run.scheduledAt } });
     },
   });
 }
@@ -66,19 +167,18 @@ export async function createAssistantScheduleReadTool(service: ScheduledTasks, g
     name: "read_scheduled_tasks",
     label: "查看本对话的定时任务",
     description: "用户问本对话有哪些定时计划、上次何时跑或查到了什么时调用。给出计划 ID 时读取该计划最近的运行结果。",
-    parameters: { type: "object", properties: { id: { type: "string" } }, additionalProperties: false },
-    execute: async (_id: string, params: { id?: string }, signal?: AbortSignal) => {
+    parameters: { type: "object", properties: { id: { type: "string" }, query: { type: "string", description: "按计划标题查找。" } }, additionalProperties: false },
+    execute: async (_id: string, params: { id?: string; query?: string }, signal?: AbortSignal) => {
       signal?.throwIfAborted();
-      const entries = service.list().filter(({ task }) => task.sessionTarget?.kind === "mintbot" && task.sessionTarget.generation === generation);
-      const entry = params.id && entries.find(({ task }) => task.id === params.id);
+      const entry = params.id && service.read(params.id, generation, 3);
       if (params.id && !entry) throw new Error("当前对话找不到这项定时计划。");
-      const summarize = ({ task, runs }: typeof entries[number]) => ({
-        id: task.id, title: task.title, state: task.state, schedule: task.schedule,
-        nextAt: task.nextAt, latest: runs[0] && { state: runs[0].state, at: runs[0].scheduledAt },
+      const summarize = ({ task, runs }: ScheduledTaskEntry) => ({
+        ...modelPlan(task), latest: runs[0] && { id: runs[0].id, state: runs[0].state, at: runs[0].scheduledAt },
       });
-      const result = entry ? { ...summarize(entry), runs: entry.runs.slice(0, 3).map(run => ({ ...run, result: run.result?.slice(0, 3_000) })) }
-        : entries.slice(0, 15).map(summarize);
-      return { content: [{ type: "text" as const, text: JSON.stringify(result) }], details: undefined };
+      const result = entry ? { ...summarize(entry), instructions: entry.task.instructions,
+        runs: entry.runs.map(run => ({ ...run, result: run.result?.slice(0, 3_000) })) }
+        : service.list(generation, "status").filter(({ task }) => !params.query || task.title.toLowerCase().includes(params.query.trim().toLowerCase())).slice(0, 15).map(summarize);
+      return receipt(result);
     },
   });
 }

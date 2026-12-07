@@ -84,13 +84,13 @@ function styleFlowchart(svg: string): string {
 }
 
 export function renderArchitecture(input: string) {
-  // Bare node names may contain hyphens. Separate a following edge before layout,
-  // while preserving the contents of labels (including quoted arrows).
+  // Separate edges from bare node names that contain hyphens. Within labels,
+  // normalize Mermaid break tags to the literal \n understood by beautiful-mermaid.
   const source = input
     .trim()
     .replace(
       /"[^"\n]*"|\|[^|\n]*\||\[[^\]\n]*\]|\([^()\n]*\)|\{[^{}\n]*\}|(<-->|-->|---|==>|-\.->)/g,
-      (text, edge: string | undefined) => (edge ? " " + edge : text),
+      (text, edge: string | undefined) => (edge ? " " + edge : text.replace(/<br[ \t]*\/?>/gi, "\\n")),
     );
   if (!/^(?:flowchart|graph)\s+(TD|TB|LR|RL|BT)\s*(?:\n|$)/i.test(source))
     throw new Error("Use a Mermaid flowchart direction such as flowchart TD");
@@ -131,11 +131,12 @@ export function renderArchitecture(input: string) {
     else if (!quoted && /[\])}]/.test(ch) && stack.pop() !== ch) throw new Error("Unbalanced node label");
   }
   if (quoted || stack.length) throw new Error("Unfinished node label");
-  const label = (id: string) => graph.nodes.get(id)?.label || id;
+  const oneLine = (label: string) => label.replace(/\s*\n\s*/g, " ");
+  const label = (id: string) => oneLine(graph.nodes.get(id)?.label || id);
   const summary =
     graph.edges
-      .map((e) => label(e.source) + (e.label ? " — " + e.label + " → " : " → ") + label(e.target))
-      .join("\n") || [...graph.nodes.values()].map((n) => n.label).join(", ");
+      .map((e) => label(e.source) + (e.label ? " — " + oneLine(e.label) + " → " : " → ") + label(e.target))
+      .join("\n") || [...graph.nodes.values()].map((n) => oneLine(n.label)).join(", ");
   const rendered = renderMermaidSVG(source, {
     font: "system-ui",
     bg: "#f4f4f2",

@@ -17,13 +17,17 @@ describe("packaged execution templates", () => {
     expect(prepareTemplate(callableTemplates("em"), "builder").template?.id).toBe("default-builder");
     expect(fs.readFileSync(file, "utf8")).toBe("{broken");
   });
-  it("resolves the historical designer from the build without reading loose runtime resources", async () => {
+  it("resolves current execution roles from the build without reading loose runtime resources", async () => {
     const paths = await import("../utils/paths");
     const externalResources = vi.spyOn(paths, "getResourcesDir").mockImplementation(() => { throw new Error("unexpected file read"); });
     try {
       const {callableTemplates, prepareTemplate} = await import("./agent-templates");
-      const role = prepareTemplate(callableTemplates("em"), "mint-designer");
-      expect(role.prompt).toContain("Mint-D");
+      const catalog = callableTemplates("em");
+      for (const id of ["default-builder", "default-evaluator"]) {
+        const role = prepareTemplate(catalog, id);
+        expect(role.template?.id).toBe(id);
+        expect(role.prompt.trim()).not.toBe("");
+      }
       expect(externalResources).not.toHaveBeenCalled();
     } finally { externalResources.mockRestore(); }
   });

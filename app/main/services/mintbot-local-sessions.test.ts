@@ -26,9 +26,10 @@ it("registers one empty project session before Pi writes the first message", asy
       import("./project-session-read"),import("./project-session-drafts"),import("@earendil-works/pi-coding-agent")]);
   const projectService={list:()=>projects,get:(id:string)=>projects.find(p=>p.id===id)};
   const { MintBotHandoff }=await import("./mintbot-handoff");
+  const generation = randomUUID();
   const make=()=>localMintBotProjectSessions({
     ledger:new MintBotHandoff(path.join(home,"tasks.json"),()=>{}),
-    projects:projectService,active:()=>true,inputs:new MintBotInputs(path.join(home,"mintbot")),store:{getDataDir:()=>home},
+    projects:projectService,active:()=>true,inputs:new MintBotInputs(path.join(home,"mintbot"), generation),store:{getDataDir:()=>home},
   } as unknown as Parameters<typeof localMintBotProjectSessions>[0]);
   const requestId=randomUUID(), operationId=localSessionOperationId(requestId,"create","create");
   const input={projectId:"registered-b",title:"普通会话样本",requestId,operationId};

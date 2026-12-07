@@ -1,36 +1,33 @@
 import {existsSync,renameSync} from "node:fs";
 import path from "node:path";
-import {z} from "zod";
 import {DEFAULT_MINTBOT_THINKING,type MintBotProfile} from "../../shared/mintbot";
 import {resolveThinkingLevel,type ThinkingLevelValue} from "../../shared/thinking-levels";
 import type {ResearchInbox} from "./mintbot-inbox";
 import type {BotHost} from "./mintbot-lifecycle";
-import {acceptMintBotCut,compactionTailTokens,foregroundCompaction,installMintBotRequestPolicy,mintBotCompaction} from "./mintbot-compaction";
+import {botChildSessionFile} from "./mintbot-generation";
+import {acceptMintBotCut,compactionTailTokens,foregroundCompaction,installMintBotRequestPolicy,mintBotCompaction,mintBotSummaryInstructions,type MintBotCompactionDraft} from "./mintbot-compaction";
 import {limitDeliveryProjection} from "./mintbot-delivery-context";
 import type {MintBotNotice} from "./mintbot-handoff";
-import {prepareMintBotEventHistory, projectMintBotEventMessages} from "./mintbot-event-journal";
+import {mintBotWakeText, prepareMintBotEventHistory, projectMintBotEventMessages, type MintBotWakeContext} from "./mintbot-event-journal";
 import { resolveMintBotModel } from "./mintbot-model";
 import type { MintBotWorkerSettings } from "../../shared/mintbot";
 import {getModelRuntime} from "./pi-init";
 import {supportedThinkingLevelsOfSpec} from "./pi-init-static";
 import {disposePiSession} from "./pi-session";
-import {createAgentSession,getDefaultResourceLoaderClass,getSessionManagerClass,getSettingsManagerClass,getPiTokenEstimator,type ToolDefinition} from "./pi-sdk";
+import {createAgentSession,getDefaultResourceLoaderClass,getSessionManagerClass,getSettingsManagerClass,getPiTokenEstimator,type SessionManager,type ToolDefinition} from "./pi-sdk";
 import type {Store} from "./store";
 
 interface SessionOptions {
   systemPrompt: string;
-  file: string;
+  file?: string;
   customTools: ToolDefinition[];
   workerSettings?: MintBotWorkerSettings;
   fork?: {parent:string;runId:string};
   inbox?: ResearchInbox;
   memoryReference?: () => Promise<{ customType: string; content: string; display: boolean; details?: unknown } | undefined>;
   canUseMemory?: () => boolean;
-  foregroundPolicy?: {signal:AbortSignal;maintenance?:boolean;cutoff?:number;reportSequence?:number|null;eventId?:string};
-}
-
-export function researchJournal(directory:string,runId:string) {
-  return path.join(directory,`research-${z.uuid().parse(runId)}.jsonl`);
+  foregroundPolicy?: {signal:AbortSignal;cutoff?:number;reportSequence?:number|null;eventId?:string;
+    followUpContext?: {text:string; required?:boolean}; wake?: MintBotWakeContext};
 }
 
 /** Session assembly owns the Pi model, SDK extensions and context policy for a single Bot generation. */
@@ -44,10 +41,11 @@ export function botSessionFactory(
   publishedNotices: () => readonly MintBotNotice[] = () => [],
 ) {
   const generation=host.generation;
-  return async function openAgent({systemPrompt,file,customTools,fork,inbox,memoryReference,canUseMemory,foregroundPolicy,workerSettings}:SessionOptions) {
+  async function openAgent({systemPrompt,file,customTools,fork,inbox,memoryReference,canUseMemory,foregroundPolicy,workerSettings}:SessionOptions,
+    maintenance?: { manager: SessionManager; notices: readonly MintBotNotice[] }) {
     const cycle = host.cycle();
     const checkForeground = () => {
-      if (!host.active() || host.cycle() !== cycle || foregroundPolicy?.maintenance && !canCompactNow()) {
+      if (!host.active() || host.cycle() !== cycle || maintenance && !canCompactNow()) {
         throw new Error("MintBot 的会话写入资格已变化。");
       }
     };
@@ -58,24 +56,44 @@ export function botSessionFactory(
       getSessionManagerClass(), getDefaultResourceLoaderClass(), getSettingsManagerClass(),
     ]);
     if (!model) throw new Error("请先在 EasyMint 设置中选择可用模型。");
-    const resuming = existsSync(file);
-    let sessionManager = resuming ? SessionManager.open(file, directory, host.base) : SessionManager.create(host.base, directory);
-    if (!resuming) sessionManager.setSessionFile(file);
-    const notices = foreground && foregroundPolicy ? publishedNotices() : [];
+    const resuming = !!file && existsSync(file);
+    const journalDir = file ? path.dirname(file) : directory;
+    let sessionManager = maintenance?.manager ?? (file
+      ? resuming ? SessionManager.open(file, journalDir, host.base) : SessionManager.create(host.base, journalDir)
+      : SessionManager.inMemory(host.base));
+    if (!maintenance && file && !resuming) sessionManager.setSessionFile(file);
+    const notices = maintenance?.notices ?? (foreground && foregroundPolicy ? publishedNotices() : []);
     const published = new Map(notices.map(notice => [notice.id, notice]));
     const cutoff = foregroundPolicy?.cutoff ?? Number.MAX_SAFE_INTEGER;
     type ContextMessages = ReturnType<typeof sessionManager.buildSessionProjection>["messages"];
     const currentMemory = (messages: ContextMessages) => {
-      const useRecentMemory = !foregroundPolicy?.eventId && !foregroundPolicy?.maintenance && memoryReference && canUseMemory?.();
+      const useRecentMemory = !foregroundPolicy?.eventId && !maintenance && memoryReference && canUseMemory?.();
       const currentUser = useRecentMemory ? messages.map(message => message.role).lastIndexOf("user") : -1;
       return messages.filter((message,index) => message.role !== "custom" ||
         message.customType !== "easymint_memory" || (currentUser >= 0 && index > currentUser));
     };
-    const projectHistory = (messages: ContextMessages) => {
+    const followUpContext = foregroundPolicy?.followUpContext;
+    const followUpTimestamp = Date.now();
+    const projectHistory = (messages: ContextMessages): ContextMessages => {
       const selected = foregroundPolicy?.reportSequence ?? null;
       const visible = projectMintBotEventMessages(limitDeliveryProjection(messages,generation,cutoff,selected,published),
         generation,cutoff,published,foregroundPolicy?.eventId,selected);
-      return currentMemory(visible);
+      const history = currentMemory(visible);
+      const wake = foregroundPolicy?.wake?.evidence;
+      if (wake) {
+        for (let index = history.length - 1; index >= 0; index--) {
+          const input = history[index];
+          if (input?.role === "custom" && mintBotWakeText(input, wake) !== undefined) {
+            history[index] = { ...input, content: wake.content };
+            break;
+          }
+        }
+      }
+      if (!followUpContext) return history;
+      const anchor = history.map(message => message.role === "user" || (message.role === "custom" && message.customType === "mintbot-follow-up")).lastIndexOf(true);
+      const index = anchor < 0 ? history.length : anchor;
+      return [...history.slice(0, index), { role: "custom", display: false, timestamp: followUpTimestamp, content: followUpContext.text,
+        customType: followUpContext.required ? "mintbot-follow-up-evidence" : "mintbot-follow-up-context" }, ...history.slice(index)];
     };
     if (foreground && foregroundPolicy) {
       foregroundPolicy.signal.throwIfAborted();
@@ -91,7 +109,7 @@ export function botSessionFactory(
     if (foreground) thinking = resolveThinkingLevel(preferences?.chatThinking ?? DEFAULT_MINTBOT_THINKING, levels) as ThinkingLevelValue;
     else thinking = resolveThinkingLevel(workerSettings?.thinking ?? store.getSettings().chatThinkingLevel ?? "medium", levels) as ThinkingLevelValue;
     const settingsManager = SettingsManager.inMemory({ compaction });
-    if (estimator && foregroundPolicy?.maintenance) {
+    if (estimator && maintenance) {
       settingsManager.getCompactionKeepRecentTokens = () => mintBotCompaction(model.contextWindow, model.maxTokens,
         compactionTailTokens(sessionManager.getBranch(), sessionManager.buildSessionProjection(), estimator)).keepRecentTokens;
     }
@@ -105,7 +123,7 @@ export function botSessionFactory(
           // Known windows use the final budget policy after all context extensions.
           if (!estimator) pi.on("context", event => ({messages:projectHistory(event.messages)}));
           pi.on("session_before_compact",event=>{
-            if (!estimator || !foregroundPolicy.maintenance || foregroundPolicy.signal.aborted || !canCompactNow() ||
+            if (!estimator || !maintenance || foregroundPolicy.signal.aborted || !canCompactNow() ||
                 !acceptMintBotCut(event, sessionManager.buildSessionProjection())) return {cancel:true};
             const prep = event.preparation;
             prep.messagesToSummarize = projectHistory(prep.messagesToSummarize);
@@ -124,11 +142,11 @@ export function botSessionFactory(
       ],
     });
     await resourceLoader.reload();
-    if (fork && !existsSync(file)) {
-      const branch = SessionManager.forkFrom(researchJournal(directory,fork.parent), host.base, directory, { id: fork.runId });
+    if (fork && file && !existsSync(file)) {
+      const branch = SessionManager.forkFrom(botChildSessionFile(host.base, generation, "research", fork.parent), host.base, journalDir, { id: fork.runId });
       branch.appendCustomEntry("mintbot-run", fork.runId);
       renameSync(branch.getSessionFile()!, file);
-      sessionManager = SessionManager.open(file, directory, host.base);
+      sessionManager = SessionManager.open(file, journalDir, host.base);
     }
     const { session } = await createAgentSession({
       cwd: host.base, agentDir, model, modelRuntime, settingsManager, sessionManager, resourceLoader,
@@ -141,12 +159,37 @@ export function botSessionFactory(
         if (foreground && foregroundPolicy && estimator) {
           foregroundPolicy.signal.throwIfAborted();
           checkForeground();
-          const { signal, maintenance } = foregroundPolicy;
-          await installMintBotRequestPolicy(session, estimator, { signal, maintenance, check: checkForeground, projection: projectHistory });
+          await installMintBotRequestPolicy(session, estimator, { signal: foregroundPolicy.signal,
+            maintenance: !!maintenance, check: checkForeground, projection: projectHistory });
         }
       }
       catch (error) { await disposePiSession(session); throw error; }
     }
     return session;
-  };
+  }
+
+  async function openCompaction(signal: AbortSignal): Promise<MintBotCompactionDraft | undefined> {
+    const cycle = host.cycle();
+    const SessionManager = await getSessionManagerClass();
+    const canUseJournal = () => !signal.aborted && host.active() && host.cycle() === cycle && canCompactNow() && existsSync(sessionFile);
+    if (!canUseJournal()) return;
+    const source = SessionManager.open(sessionFile, directory, host.base);
+    const header = source.getHeader();
+    const leaf = source.getLeafId();
+    if (!header || !leaf) return;
+    const manager = SessionManager.inMemory(host.base, undefined, [header, ...source.getBranch()]);
+    const notices = publishedNotices();
+    const session = await openAgent({ systemPrompt: mintBotSummaryInstructions, file: sessionFile, customTools: [],
+      foregroundPolicy: { signal } }, { manager, notices });
+    return { session, commit(result) {
+      // Check the live branch and append synchronously so only one main-journal writer can proceed.
+      if (!canUseJournal()) return;
+      const current = SessionManager.open(sessionFile, directory, host.base);
+      if (current.getSessionId() !== header.id || current.getLeafId() !== leaf || !current.getEntry(result.firstKeptEntryId)) return;
+      prepareMintBotEventHistory(current, generation, notices, Number.MAX_SAFE_INTEGER);
+      current.appendCompaction(result.summary, result.firstKeptEntryId, result.tokensBefore, result.details, false, result.usage);
+    } };
+  }
+
+  return { openAgent, openCompaction };
 }

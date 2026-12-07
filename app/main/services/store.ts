@@ -219,7 +219,7 @@ export class Store {
   private dataDir: string;
   private projectsPath: string;
   private emSettingsPath: string;
-  constructor(baseDir?: string) {
+  constructor(baseDir?: string, private readonly modelDataDir?: string) {
     this.dataDir = baseDir ?? DATA_DIR;
     fs.mkdirSync(this.dataDir, { recursive: true });
     this.projectsPath = path.join(this.dataDir, "projects.json");
@@ -228,6 +228,7 @@ export class Store {
   }
 
   getDataDir(): string { return this.dataDir; }
+  getModelDataDir(): string { return this.modelDataDir ?? this.dataDir; }
 
   private ensureFiles(): void {
     // 快路径：文件都在时不加锁——Store 会被多处构造（pi-init 的默认参数、IPC 默认值），
@@ -326,7 +327,7 @@ export class Store {
 
   getSettings(): Settings {
     // 磁盘是分组结构：先按 SETTINGS_FIELDS 展平成内存键（含旧扁平结构兜底），再叠加原生配置投影。
-    const emData: Record<string, unknown> = { ...flattenEmSettings(this.readEmSettings()), ...nativeViews.get(this.dataDir)?.() };
+    const emData: Record<string, unknown> = { ...flattenEmSettings(this.readEmSettings()), ...nativeViews.get(this.getModelDataDir())?.() };
     return {
       uiLanguage: normalizeUiLanguage(emData.uiLanguage),
       closeToTrayNoticeDismissed: emData.closeToTrayNoticeDismissed === true,

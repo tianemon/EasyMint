@@ -38,7 +38,7 @@ it("does not recreate a bound project removed during ordinary session admission"
     const ledger = new MintBotHandoff(path.join(root, "tasks.json"), () => {});
     const sessions = localMintBotProjectSessions({
       projects: { get: () => ({ ...project, canResumeCreation:false }), list: () => [project] }, agents, ledger,
-      inputs: new MintBotInputs(path.join(root, "bot")), pool: new MintBotAgentPool(), store,
+      inputs: new MintBotInputs(path.join(root, "bot"), randomUUID()), pool: new MintBotAgentPool(), store,
       submissions: new Map(), turns: new Map(), active: () => true, waitEnabled: async () => {}, changed: () => {},
     });
     const signal = new AbortController().signal;

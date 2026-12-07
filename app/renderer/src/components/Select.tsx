@@ -10,6 +10,7 @@ export interface SelectOption {
 
 interface SelectProps {
   id?: string;
+  "aria-label"?: string;
   "aria-describedby"?: string;
   value: string;
   onChange: (value: string) => void;
@@ -31,7 +32,7 @@ interface SelectProps {
 const MAX_PANEL_H = 280;
 
 /** 自绘下拉选择：触发器 + fixed 面板（与 ContextMenu 同风格），点击外部/Escape/失焦关闭 */
-export function Select({ id, "aria-describedby": describedBy, value, onChange, options, className, menuClassName, block, placeholder, disabled, align = "left", borderless = false }: SelectProps): JSX.Element {
+export function Select({ id, "aria-label": label, "aria-describedby": describedBy, value, onChange, options, className, menuClassName, block, placeholder, disabled, align = "left", borderless = false }: SelectProps): JSX.Element {
   const [open, setOpen] = useState(false);
   const ref = useRef<HTMLDivElement>(null);
   const panelRef = useRef<HTMLDivElement>(null);
@@ -114,6 +115,7 @@ export function Select({ id, "aria-describedby": describedBy, value, onChange, o
       <button
         id={id}
         type="button"
+        aria-label={label}
         aria-describedby={describedBy}
         aria-haspopup="listbox"
         aria-expanded={open}

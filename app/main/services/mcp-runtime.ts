@@ -15,7 +15,7 @@ interface SessionMcp {
   owners: Set<string>;
   mode: () => PermissionMode;
   controller?: McpHostController;
-  statuses: McpHostStatus[];
+  statuses: (McpHostStatus & Pick<McpServerStatus, "browserCompatibility">)[];
   disposed: boolean;
 }
 const sessions = new Set<SessionMcp>();
@@ -70,7 +70,8 @@ export async function createMcpSessionExtensions(options: {
   ]);
   const record: SessionMcp = { manager: options.manager, project: path.resolve(options.cwd), owners: new Set([options.owner, options.sessionId]),
     mode: () => record.disposed ? "readonly" : normalizePermissionMode(options.getMode()), statuses: [], disposed: false };
-  const rawDefinitions = new Map<string, { fingerprint: string; timeout: number }>();
+  const rawDefinitions = new Map<string, { fingerprint: string; source: string; timeout: number }>();
+  const transports = new Map<string, ProtectedMcpTransport>();
   const configSignature = () => JSON.stringify([record.mode(), scanMcpServers(record.project).map(server => {
     const raw = getMcpServerConfig(server.name, { projectPath: record.project, scope: server.scope });
     return [server.name, server.scope, server.enabled, server.pendingApproval, raw && definitionFingerprint(raw)];
@@ -91,11 +92,12 @@ export async function createMcpSessionExtensions(options: {
       const raw = getMcpServerConfig(manifest.name, { projectPath: record.project, scope: manifest.scope });
       if (!raw) continue;
       try {
-        const entry = toPiMcpEntry(manifest.name, raw, configSource(manifest.scope, record.project));
+        const source = configSource(manifest.scope, record.project);
+        const entry = toPiMcpEntry(manifest.name, raw, source);
         const namespace = manifest.name.replace(/-/g, "_");
         if (namespaces.has(namespace)) throw new Error("服务器名称规范化后冲突，请重命名其中一个服务器");
         namespaces.add(namespace);
-        rawDefinitions.set(manifest.name, { fingerprint: definitionFingerprint(raw), timeout: mcpConnectTimeout(manifest.name, raw) });
+        rawDefinitions.set(manifest.name, { fingerprint: definitionFingerprint(raw), source, timeout: mcpConnectTimeout(manifest.name, raw) });
         loaded.servers.push(entry);
       } catch (error) { loaded.errors.push(`${manifest.name}: ${redact((error as Error).message)}`); }
     }
@@ -104,7 +106,9 @@ export async function createMcpSessionExtensions(options: {
   const validateCurrent = (name: string) => {
     const manifest = scanMcpServers(record.project).find(server => server.name === name);
     const raw = manifest && getMcpServerConfig(name, { projectPath: record.project, scope: manifest.scope });
-    if (!manifest?.enabled || manifest.pendingApproval || !raw || definitionFingerprint(raw) !== rawDefinitions.get(name)?.fingerprint) {
+    const loaded = rawDefinitions.get(name);
+    if (!manifest?.enabled || manifest.pendingApproval || !raw || !loaded
+      || configSource(manifest.scope, record.project) !== loaded.source || definitionFingerprint(raw) !== loaded.fingerprint) {
       throw new Error(`MCP 服务器「${name}」的配置或审批已变化`);
     }
   };
@@ -166,17 +170,25 @@ export async function createMcpSessionExtensions(options: {
     startupWaitMs: 0,
     logPath: path.join(options.agentDir, "mcp.log"),
     connectTimeoutMs: entry => rawDefinitions.get(entry.name)?.timeout ?? 8000,
-    createTransport: (entry, cwd, authProvider) => new ProtectedMcpTransport({
-      entry, cwd, authProvider, owner: options.sessionId, mode: record.mode,
-      validate: () => {
-        if (entry.scope === "extension") {
-          if (record.mode() !== "full") throw new Error("扩展注册的 MCP 仅在完全访问模式可用");
-        } else validateCurrent(entry.name);
-      },
-    }),
+    createTransport: (entry, cwd, authProvider) => {
+      const transport = new ProtectedMcpTransport({
+        entry, cwd, authProvider, owner: options.sessionId, mode: record.mode,
+        validate: () => {
+          if (entry.scope === "extension") {
+            if (record.mode() !== "full") throw new Error("扩展注册的 MCP 仅在完全访问模式可用");
+          } else validateCurrent(entry.name);
+        },
+      });
+      transports.set(entry.name, transport);
+      return transport;
+    },
     openUrl: url => { void import("electron").then(({ shell }) => shell.openExternal(url)); },
     onStatus: statuses => {
-      const next = statuses.map(status => ({ ...status, error: status.error && redact(status.error) }));
+      const next = statuses.map(status => ({
+        ...status,
+        ...(status.state === "connected" && transports.get(status.name)?.browserCompatibility ? { browserCompatibility: true } : {}),
+        error: status.error && redact(status.error),
+      }));
       for (const status of next) {
         const prior = record.statuses.find(item => item.name === status.name);
         if (status.state === "failed" && (prior?.state !== status.state || prior.error !== status.error)) {
@@ -275,7 +287,7 @@ export async function createMcpSessionExtensions(options: {
 }
 
 export function getMcpStatus(projectPath?: string): McpServerStatus[] {
-  const records = [...sessions].filter(record => !projectPath || record.project === path.resolve(projectPath));
+  const records = [...sessions].filter(record => !record.disposed && (!projectPath || record.project === path.resolve(projectPath)));
   return scanMcpServers(projectPath).map(manifest => {
     if (!manifest.enabled) return { name: manifest.name, state: "disabled" };
     if (manifest.pendingApproval) return { name: manifest.name, state: "pending", error: "待确认后启用" };
@@ -285,8 +297,12 @@ export function getMcpStatus(projectPath?: string): McpServerStatus[] {
       try { toPiMcpEntry(manifest.name, raw, "status"); }
       catch (error) { return { name: manifest.name, state: "failed", error: redact((error as Error).message) }; }
     }
-    const status = records.flatMap(record => record.statuses).find(status => status.name === manifest.name);
-    if (status) return status;
+    const statuses = records.flatMap(record => record.statuses).filter(status => status.name === manifest.name);
+    const status = statuses.find(status => status.state === "connected") ?? statuses[0];
+    if (status) return {
+      ...status,
+      ...(statuses.some(status => status.state === "connected" && status.browserCompatibility) ? { browserCompatibility: true } : {}),
+    };
     return probeStatuses.get(scopeKey(projectPath, manifest.name)) ?? { name: manifest.name, state: "idle", error: records.length ? "当前会话未启用 MCP" : undefined };
   });
 }
@@ -354,12 +370,15 @@ async function serverAction(name: string, projectPath: string | undefined, actio
       return { ok: true };
     }
     const sdk = await import("@earendil-works/pi-coding-agent");
+    const cwd = projectPath ?? process.cwd();
+    const source = configSource(manifest.scope, cwd);
     const result = await probeConnection(name, cfg, projectPath ?? process.cwd(), new sdk.McpOAuthCredentialStore(
       new EncryptedMcpAuthBackend(path.join(emAgentDir(), "mcp-auth-v2.json")), path.join(emAgentDir(), "mcp-auth-refresh-locks")), () => {
         const current = scanMcpServers(projectPath).find(server => server.name === name);
         const definition = current && getMcpServerConfig(name, { projectPath, scope: current.scope });
-        if (!current?.enabled || current.pendingApproval || !definition || definitionFingerprint(definition) !== definitionFingerprint(cfg)) throw new Error("MCP 定义或审批已变化");
-      });
+        if (!current?.enabled || current.pendingApproval || !definition || configSource(current.scope, cwd) !== source
+          || definitionFingerprint(definition) !== definitionFingerprint(cfg)) throw new Error("MCP 定义或审批已变化");
+      }, source);
     // A closed diagnostic connection is a passed test, not a live session connection.
     probeStatuses.set(scopeKey(projectPath, name), { name, state: result.ok ? "idle" : result.state === "needs-auth" ? "needs-auth" : "failed", toolCount: result.toolCount, error: result.error });
     return result;
@@ -389,16 +408,31 @@ export async function logoutMcpServer(name: string, projectPath?: string): Promi
 export async function testMcpServer(cfg: McpServerConfig, projectPath = process.cwd()): Promise<{ ok: boolean; error?: string; toolCount?: number }> {
   const sdk = await import("@earendil-works/pi-coding-agent");
   const { InMemoryAuthStorageBackend } = await import("./mcp-test-store");
-  return probeConnection("connection-test", cfg, projectPath, new sdk.McpOAuthCredentialStore(new InMemoryAuthStorageBackend()));
+  const credentials = new sdk.McpOAuthCredentialStore(new InMemoryAuthStorageBackend());
+  if ((process.platform === "win32" || process.platform === "darwin") && cfg?.type === "stdio") {
+    const fingerprint = definitionFingerprint(cfg);
+    const matchesSavedPlaywright = () => {
+      const manifest = scanMcpServers(projectPath).find(server => server.name === "playwright");
+      const saved = manifest?.scope === "user" && manifest.enabled
+        && getMcpServerConfig(manifest.name, { projectPath, scope: "user" });
+      return !!saved && definitionFingerprint(saved) === fingerprint;
+    };
+    if (matchesSavedPlaywright()) {
+      return probeConnection("playwright", cfg, projectPath, credentials, () => {
+        if (!matchesSavedPlaywright()) throw new Error("MCP 定义或审批已变化");
+      }, getMcpConfigPath());
+    }
+  }
+  return probeConnection("connection-test", cfg, projectPath, credentials);
 }
 
 async function probeConnection(name: string, cfg: McpServerConfig, projectPath: string,
-  credentials: import("@earendil-works/pi-coding-agent").McpOAuthCredentialStore, validate?: () => void,
+  credentials: import("@earendil-works/pi-coding-agent").McpOAuthCredentialStore, validate?: () => void, source = "test",
 ): Promise<{ ok: boolean; error?: string; toolCount?: number; state?: string }> {
   const sdk = await import("@earendil-works/pi-coding-agent");
   let connection: InstanceType<typeof sdk.McpServerConnection> | undefined;
   try {
-    const entry = toPiMcpEntry(name, cfg, "test");
+    const entry = toPiMcpEntry(name, cfg, source);
     const mode = (): PermissionMode => {
       const records = [...sessions].filter(record => record.project === path.resolve(projectPath) && !record.disposed);
       return records.length && records.every(record => record.mode() === "readonly") ? "readonly" : "standard";

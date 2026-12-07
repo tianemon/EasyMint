@@ -1,26 +1,31 @@
 import { SessionManager } from "@earendil-works/pi-coding-agent";
 import { fauxAssistantMessage } from "@earendil-works/pi-ai/providers/faux";
+import type { AssistantMessage } from "@earendil-works/pi-ai";
 import { randomUUID } from "node:crypto";
 import { EventEmitter } from "node:events";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import type { MintBotView } from "../../shared/mintbot";
 import type { SessionTurnAttachment } from "./agent-service";
 import type { ToolDefinition } from "./pi-sdk";
 import { MintBotInputs } from "./mintbot-inputs";
+import { decodeMintBotLedger } from "./mintbot-ledger-format";
 import { adoptPendingReports } from "./__fixtures__/mintbot-main-event";
 import type { MintBotMainEvent, MintBotMainDisposition } from "./mintbot-handoff";
+import { mintBotWakeText } from "./mintbot-event-journal";
 import { memoryFile } from "./memory/markdown";
 import { writeDocument } from "./memory/document-store";
 import { ScheduledTasks, type RunScheduledChat } from "./schedule/service";
-import { botDirectory } from "./mintbot-generation";
-type Register = typeof import("./mintbot-service").registerMintBot;
+import { botConfiguration, botSessionFile, botTaskFile } from "./mintbot-generation";
+type Register = typeof import("./__fixtures__/mintbot-test-host").registerMintBot;
 
 const fixture = {
   directory: "",
+  documents: "",
   extraProjects: [] as {id:string;name:string;path:string;exists:boolean}[],
-  handlers: new Map<string, (event: { sender: { id: number }; senderFrame?: unknown }, input?: unknown) => Promise<unknown>>(),
+  handlers: new Map<string, (event: { sender: { id: number }; senderFrame?: unknown; miboClientId?: string }, input?: unknown) => Promise<unknown>>(),
   create: vi.fn(),
   reviewSession: vi.fn(),
   review: vi.fn<(event:MintBotMainEvent)=>MintBotMainDisposition>(),
@@ -51,7 +56,7 @@ vi.mock("electron", async () => {
     static getAllWindows = () => [];
     static fromWebContents = (sender: { owner: unknown }) => sender.owner;
   }
-  return { app: { once: vi.fn() }, BrowserWindow: Window, dialog: { showOpenDialog: (...args: unknown[]) => fixture.pick(...args) }, ipcMain: { handle: (name: string, handler: never) => fixture.handlers.set(name, handler) } };
+  return { app: { once: vi.fn(), getPath: () => fixture.documents }, BrowserWindow: Window, dialog: { showOpenDialog: (...args: unknown[]) => fixture.pick(...args) }, ipcMain: { handle: (name: string, handler: never) => fixture.handlers.set(name, handler) } };
 });
 vi.mock("../utils/paths", async (original) => ({ ...await original<typeof import("../utils/paths")>(), emHome: () => fixture.directory }));
 vi.mock("./api-clients", () => ({ isToolEnabled: () => true }));
@@ -61,6 +66,25 @@ vi.mock("./ipc-broadcast", () => ({ broadcast: vi.fn() }));
 vi.mock("./pi-init", () => ({ getActiveModel: vi.fn(async () => ({})), getModelRuntime: async () => ({ getAvailable: fixture.available, getProvider: (id: string) => ({name:id}) }) }));
 vi.mock("./pi-session", () => ({ disposePiSession: async () => {} }));
 vi.mock("./pi-extension-ui", () => ({ bindPiExtensionWindow: vi.fn() }));
+vi.mock("./mintbot-session", async original => {
+  const sdk = await original<typeof import("./mintbot-session")>();
+  return { ...sdk, botSessionFactory(...args: Parameters<typeof sdk.botSessionFactory>) {
+    const factory = sdk.botSessionFactory(...args);
+    return { ...factory, async openAgent(...options: Parameters<typeof factory.openAgent>) {
+      const session = await factory.openAgent(...options);
+      const wake = options[0].foregroundPolicy?.wake;
+      if (wake) {
+        // The fake SDK receives the provider-facing message, without running a provider request.
+        const send = session.sendCustomMessage.bind(session);
+        session.sendCustomMessage = (message, options) => {
+          const content = mintBotWakeText(message, wake.evidence);
+          return send(content === undefined ? message : { ...message, content }, options);
+        };
+      }
+      return session;
+    } };
+  } };
+});
 vi.mock("./window-manager", () => ({ getWindowProjectId: () => "project-a" }));
 vi.mock("./session-service", () => ({ readTitles: () => ({}), getSessionInfo: async () => ({}), getSessionMessages: (...args: unknown[]) => fixture.history(...args) }));
 vi.mock("./pi-sdk", () => ({
@@ -75,6 +99,7 @@ vi.mock("./pi-sdk", () => ({
     result.session.subscribe ??= () => () => {};
     result.session.sendCustomMessage ??= vi.fn();
     result.session.bindExtensions ??= async () => {};
+    result.session.getContextUsage ??= () => undefined;
     return result;
   },
   getDefineToolFn: async () => (tool: ToolDefinition) => tool,
@@ -86,35 +111,48 @@ vi.mock("./pi-sdk", () => ({
   }),
   getPiTokenEstimator: async () => () => 1,
   getSettingsManagerClass: async () => ({ inMemory: vi.fn() }),
-  getDefaultResourceLoaderClass: async () => class { reload = vi.fn(); },
+  getDefaultResourceLoaderClass: async () => class {
+    readonly systemPrompt: string;
+    constructor(options: { systemPrompt: string }) { this.systemPrompt = options.systemPrompt; }
+    reload = vi.fn();
+  },
 }));
 
 const owner = Object.assign(new EventEmitter(), {
   id: 1, isDestroyed: () => false,
   webContents: Object.assign(new EventEmitter(), { id: 1, isDestroyed: () => false }),
 });
-const call = async (name: string, input?: unknown, sender = { id: 2, owner }) => {
+const call = async (name: string, input?: unknown, sender = { id: 2, owner }, miboClientId?: string) => {
   const frame = {url:"http://localhost:5173/#/project/project-a"};
-  return fixture.handlers.get("mintbot:" + name)!({sender:Object.assign({mainFrame:frame},sender),senderFrame:frame}, input);
+  const event = { sender: { ...sender, mainFrame: frame }, senderFrame: frame, miboClientId };
+  if (name === "send" && input && typeof input === "object" && !("boundary" in input)) {
+    const { generation, sequence } = await fixture.handlers.get("mintbot:view")!(event) as MintBotView;
+    input = { ...input, boundary: { generation, sequence } };
+  }
+  return fixture.handlers.get("mintbot:" + name)!(event, input);
 };
 const sendMessage = vi.fn(async (_project: string, _message: string, sessionId: string) => ({
   sessionId, chatId: "chat",
 }));
 const busy = vi.fn(() => ({ busy: false }));
-const taskFile = () => path.join(fixture.directory, "mintbot", "tasks.json");
+const botRoot = () => path.join(fixture.directory, "mintbot");
+const botGeneration = () => botConfiguration(botRoot())!.generation;
+const taskFile = () => botTaskFile(botRoot(), botGeneration());
+const botInputs = () => new MintBotInputs(botRoot(), botGeneration());
+const readTaskRows = (file = taskFile()) => decodeMintBotLedger<any>(readFileSync(file, "utf8"));
 
-function writeTestConversation(directory:string,entries:object[]) {
-  const timestamp=new Date().toISOString();
-  const header={type:"session",version:3,id:"conversation",cwd:directory,timestamp};
-  const rows=entries.map((entry,i)=>({id:"entry-"+i,parentId:i?"entry-"+(i-1):null,timestamp,...entry}));
-  writeFileSync(path.join(directory,"conversation.jsonl"),[header,...rows].map(row=>JSON.stringify(row)).join("\n")+"\n");
+function createTestJournal() {
+  const directory = botRoot();
+  const journal = SessionManager.create(directory, directory);
+  journal.setSessionFile(botSessionFile(directory, botGeneration()));
+  return journal;
 }
 
 beforeEach(async () => {
   fixture.extraProjects = [];
   fixture.focused = true;
   fixture.directory = mkdtempSync(path.join(tmpdir(), "mintbot-test-"));
-  mkdirSync(path.dirname(taskFile()));
+  mkdirSync(botRoot());
   vi.stubEnv("PI_CODING_AGENT_DIR",path.join(fixture.directory,"agent"));
   const cwd=path.join(fixture.directory,"project-a");
   mkdirSync(cwd);
@@ -156,19 +194,17 @@ beforeEach(async () => {
   sendMessage.mockClear();
   await startHost();
 });
-async function startHost(device?: Parameters<Register>[6], schedules?: ScheduledTasks) {
-  const { registerMintBot } = await import("./mintbot-service");
+async function startHost(device?: Parameters<Register>[6], schedules?: ScheduledTasks, headless?: Parameters<Register>[8]) {
+  const { registerMintBot } = await import("./__fixtures__/mintbot-test-host");
   const project = { id: "project-a", path: path.join(fixture.directory,"project-a"), name: "Project A" };
-  // These fixtures exercise the original root-level history layout.
-  const control = path.join(fixture.directory,"mintbot","control.json");
-  if (!existsSync(control)) writeFileSync(control,JSON.stringify({enabled:true,generation:"initial"}));
   const requireSession = async () => ({
     project: { id: "project-a", path: path.join(fixture.directory,"project-a"), name: "Project A" }, session: { title: "Test chat" },
   });
   const runSchedule = registerMintBot({ getSettings: () => ({ chatThinkingLevel: fixture.globalThinking }), getDataDir: () => fixture.directory,
     getProjects: () => [project,...fixture.extraProjects] } as unknown as Parameters<Register>[0], { requireSession, getOpenProject: () => project, listProjectSessions: async () => [] } as unknown as Parameters<Register>[1],
     { list: () => [{...project,exists:true},...fixture.extraProjects], get: (id:string) => fixture.extraProjects.find(p=>p.id===id) ?? (id===project.id ? {...project,exists:true} : undefined) } as unknown as Parameters<Register>[2],
-    { sendMessage, getBusyState: busy, getChatStatus: () => "idle", findActiveChat: (id:string) => ({ projectPath:project.path, session: { sessionId:"another-sdk-session", waitForIdle:()=>new Promise(()=>{}), ...fixture.development.get(id) } }) } as unknown as Parameters<Register>[3], "http://test", "/preload", device, schedules);
+    { sendMessage, getBusyState: busy, getChatStatus: () => "idle", findActiveChat: (id:string) => ({ projectPath:project.path, session: { sessionId:"another-sdk-session", waitForIdle:()=>new Promise(()=>{}), ...fixture.development.get(id) } }) } as unknown as Parameters<Register>[3], "http://test", "/preload", device, schedules, headless);
+  mkdirSync(path.dirname(taskFile()), { recursive: true });
   await call("open", "old-tab", { id: 1, owner });
   return runSchedule;
 }
@@ -180,14 +216,118 @@ afterEach(() => {
   rmSync(fixture.directory, { recursive: true, force: true });
 });
 
+it("accepts messages only for the UUID conversation in the client snapshot", async () => {
+  const text = "属于当前会话的消息";
+  const requestId = randomUUID();
+  await expect(call("send", { text, requestId, boundary: undefined })).rejects.toThrow("对话已更新");
+  await expect(call("send", { text, requestId, boundary: { generation: randomUUID(), sequence: 0 } })).rejects.toThrow("对话已更新");
+  expect(botInputs().has(requestId)).toBe(false);
+  await expect(call("send", { text, requestId })).resolves.toBe("accepted");
+  expect(botInputs().originalRequest(requestId)?.text).toBe(text);
+});
+
+it("uses each queued message's authenticated client and exposes the paired devices independently of project access", async () => {
+  const hostRuntime = { hosting: "standalone", listenScope: "network", platform: "linux" } as const;
+  const mac = { id: randomUUID(), label: "Fixture Mac mini", platform: "darwin" as const, online: true };
+  const win = { id: randomUUID(), label: "Fixture Windows PC", platform: "win32" as const, online: false };
+  const devices = [mac, win];
+  const requestProjectAccess = vi.fn(async () => ({ status: "declined" }));
+  let finishFirst!: () => void;
+  const firstTurn = new Promise<void>(resolve => { finishFirst = resolve; });
+  const observations: Array<{ text: string; hostRuntime: unknown; client: unknown; directory: unknown }> = [];
+  fixture.create.mockImplementation(async ({ customTools, resourceLoader }: { customTools: ToolDefinition[]; resourceLoader: { systemPrompt: string } }) => ({
+    session: { messages: [], async prompt(text: string) {
+      const marker = "\n本轮工作上下文（数据） ";
+      const context = JSON.parse(resourceLoader.systemPrompt.slice(resourceLoader.systemPrompt.lastIndexOf(marker) + marker.length));
+      const hostMarker = "MiBo 主机状态（数据） ";
+      const hostLine = resourceLoader.systemPrompt.split("\n").find(line => line.startsWith(hostMarker));
+      const infoTool = customTools.find(item => item.name === "mibo_host_info");
+      if (!hostLine || !infoTool) throw new Error("本轮缺少主机运行信息。");
+      const info = await infoTool.execute("host-fixture", {}, undefined, undefined, {} as never);
+      expect(JSON.parse((info.content[0] as { text: string }).text)).toMatchObject(hostRuntime);
+      const tool = customTools.find(item => item.name === "list_mibo_devices");
+      if (!tool) throw new Error("本轮缺少设备目录工具。");
+      const result = await tool.execute("devices-fixture", {}, undefined, undefined, {} as never);
+      const directory = JSON.parse((result.content[0] as { text: string }).text);
+      const approval = customTools.find(item => item.name === "request_project_access");
+      if (!approval) throw new Error("本轮缺少项目授权申请工具。");
+      await approval.execute("approval-fixture", {}, undefined, undefined, {} as never);
+      observations.push({ text, hostRuntime: JSON.parse(hostLine.slice(hostMarker.length)), client: context.clientDevice, directory });
+      if (text === "第一台设备的原文") await firstTurn;
+    } },
+  }));
+  const originalHome = fixture.directory;
+  fixture.directory = path.join(originalHome, "cloud-host");
+  mkdirSync(path.join(fixture.directory, "mintbot"), { recursive: true });
+  try {
+    await startHost(undefined, undefined, { hostRuntime, enabled: name => name === "host-info" || name === "project-read", emit: () => {}, devices: {
+      list: () => devices, get: id => devices.find(device => device.id === id), requestProjectAccess,
+    } });
+    await expect(call("send", { text: "第一台设备的原文", clientId: win.id }, undefined, mac.id)).resolves.toBe("accepted");
+    await vi.waitFor(async () => {
+      const view = await call("view", undefined, undefined, mac.id) as MintBotView;
+      const issue = view.inputError ?? view.messages.find(message => message.issue)?.issue;
+      if (issue) throw new Error(issue);
+      expect(observations).toHaveLength(1);
+    });
+    await expect(call("send", { text: "第二台设备的原文", clientId: mac.id }, undefined, win.id)).resolves.toBe("accepted");
+    expect(observations).toEqual([{ text: "第一台设备的原文", hostRuntime, client: mac, directory: { currentClientId: mac.id, devices } }]);
+    finishFirst();
+    await vi.waitFor(() => expect(observations[1]).toEqual({
+      text: "第二台设备的原文", hostRuntime, client: win, directory: { currentClientId: win.id, devices },
+    }));
+    expect(requestProjectAccess.mock.calls).toEqual([mac, win].map(device => [device.id, undefined]));
+    await vi.waitFor(async () => expect((await call("view", undefined, undefined, win.id) as MintBotView).busy).toBe(false));
+  } finally {
+    finishFirst();
+    fixture.directory = originalHome;
+  }
+});
+
+it("reads the current device scope when a queued chat starts", async () => {
+  const first = { id: randomUUID(), label: "Manager", online: true, access: { manage: true, projects: true } };
+  const second = { id: randomUUID(), label: "Other desktop", online: true, access: { manage: false, projects: true } };
+  let unblock!: () => void;
+  const firstTurn = new Promise<void>(resolve => { unblock = resolve; });
+  const toolsByTurn = new Map<string, string[]>();
+  fixture.create.mockImplementation(async ({ customTools }: { customTools: ToolDefinition[] }) => ({
+    session: { messages: [], async prompt(value: string) {
+      toolsByTurn.set(value, customTools.map(tool => tool.name));
+      if (value === "first") await firstTurn;
+    } },
+  }));
+  const originalHome = fixture.directory;
+  fixture.directory = path.join(originalHome, "device-scope-host");
+  mkdirSync(path.join(fixture.directory, "mintbot"), { recursive: true });
+  try {
+    await startHost(undefined, undefined, { hostRuntime: { hosting: "standalone", listenScope: "network", platform: "linux" },
+      enabled: () => true, emit: () => {}, devices: { list: () => [first, second],
+        get: id => [first, second].find(row => row.id === id), requestProjectAccess: async () => ({ status: "declined" }) } });
+    await call("send", { text: "first" }, undefined, first.id);
+    await vi.waitFor(() => expect(toolsByTurn.get("first")).toContain("project_session_read"));
+    await call("send", { text: "queued" }, undefined, second.id);
+    second.access.projects = false;
+    unblock();
+    await vi.waitFor(() => expect(toolsByTurn.get("queued")).toContain("list_mibo_devices"));
+    for (const tool of ["project_session_read", "dispatch_agent", "create_scheduled_task", "request_project_access"]) {
+      expect(toolsByTurn.get("queued")).not.toContain(tool);
+    }
+    await vi.waitFor(async () => expect((await call("view", undefined, undefined, second.id) as MintBotView).busy).toBe(false));
+  } finally {
+    unblock();
+    fixture.directory = originalHome;
+  }
+});
+
 async function scheduledFixture(device?: Parameters<Register>[6]) {
-  const dir = path.dirname(taskFile());
+  const dir = botRoot();
   const generation = randomUUID();
   writeFileSync(path.join(dir, "control.json"), JSON.stringify({ enabled: true, generation }));
-  const journalDir = botDirectory(dir, generation);
+  const file = botSessionFile(dir, generation);
+  const journalDir = path.dirname(file);
   mkdirSync(journalDir, { recursive: true });
   const journal = SessionManager.create(dir, journalDir);
-  journal.setSessionFile(path.join(journalDir, "conversation.jsonl"));
+  journal.setSessionFile(file);
   fixture.open.mockImplementation(() => ({
     getBranch: journal.getBranch.bind(journal), buildSessionProjection: journal.buildSessionProjection.bind(journal),
     appendContextEdit: journal.appendContextEdit.bind(journal),
@@ -204,12 +344,16 @@ async function scheduledFixture(device?: Parameters<Register>[6]) {
 
 it("wakes MiBo's original chat once after its current reply, publishes real updates and keeps unchanged checks quiet", async () => {
   const { journal, schedules, generation, notify, inputs } = await scheduledFixture();
+  fixture.documents = mkdtempSync(path.join(tmpdir(), "em-scheduled-documents-"));
   let busyStarted!: () => void;
   let releaseBusy!: () => void;
   const entered = new Promise<void>(resolve => { busyStarted = resolve; });
   const busyReply = new Promise<void>(resolve => { releaseBusy = resolve; });
   const unchanged = "这次检查无更新，当前版本仍为 1.0。";
   const updated = "你让我关注的发布有进展了，2.0 已发布。";
+  const reportName = "release-note.md";
+  const reminded = "九点二十分了，记得准备发布材料。";
+  let reminderId: string;
   const scheduleInputs: string[] = [];
   fixture.create.mockImplementation(async ({ customTools }: { customTools: ToolDefinition[] }) => {
     const messages: unknown[] = [];
@@ -230,12 +374,19 @@ it("wakes MiBo's original chat once after its current reply, publishes real upda
           const receipt = await read.execute("read-schedule", { id: schedules.list()[0].task.id }, undefined, undefined, {} as never);
           expect(JSON.stringify(receipt.content)).toContain(unchanged);
           assistant("上次没有发现新版本。");
+        } else if (text.includes("改到九点二十")) {
+          const update = customTools.find(tool => tool.name === "update_scheduled_task")!;
+          const result = await update.execute("edit-reminder", { id: reminderId, action: "edit", changes: { schedule: { time: "09:20" } } }, undefined, undefined, {} as never);
+          expect(result.content[0]).toMatchObject({ type: "text", text: expect.stringContaining('"time":"09:20"') });
+          assistant("改成九点二十提醒你。");
         } else if (text.includes("整理材料")) {
           const create = customTools.find(tool => tool.name === "create_scheduled_task")!;
-          await create.execute("schedule-reminder", {
+          const result = await create.execute("schedule-reminder", {
             title: "整理材料", instructions: "准备发布材料。", kind: "reminder", repeat: "once",
             date: "2026-12-06", timeZone: "Asia/Shanghai", time: "09:10",
           }, undefined, undefined, {} as never);
+          const content = result.content[0];
+          reminderId = JSON.parse(content?.type === "text" ? content.text : "{}").id;
           assistant("");
         } else if (text.includes("有哪些提醒")) {
           const read = customTools.find(tool => tool.name === "read_scheduled_tasks")!;
@@ -256,10 +407,18 @@ it("wakes MiBo's original chat once after its current reply, publishes real upda
         expect(message.customType).toBe("mintbot-scheduled");
         journal.appendCustomMessageEntry(message.customType, message.content, message.display, message.details);
         scheduleInputs.push(message.content);
-        expect(customTools.find(tool => tool.name === "create_scheduled_task")).toBeUndefined();
+        for (const name of ["create_scheduled_task", "read_scheduled_tasks", "update_scheduled_task", "mintbot_follow_up", "react_to_message"]) {
+          expect(customTools.some(tool => tool.name === name)).toBe(true);
+        }
+        if (message.content.includes("准备发布材料。")) {
+          assistant(reminded);
+          return;
+        }
         if (scheduleInputs.length === 1) {
           assistant(unchanged);
         } else {
+          const save = customTools.find(tool => tool.name === "save_file")!;
+          await save.execute("save-scheduled-note", { action: "create", path: reportName, content: updated }, undefined, undefined, {} as never);
           const important = customTools.find(tool => tool.name === "mark_important_update")!;
           await important.execute("mark-important", {}, undefined, undefined, {} as never);
           assistant(updated);
@@ -272,9 +431,8 @@ it("wakes MiBo's original chat once after its current reply, publishes real upda
     vi.setSystemTime(new Date("2026-12-06T00:59:00Z"));
     schedules.start();
     const requestId = randomUUID();
-    await call("send", { text: "每天看看新版本发了没有，有变化告诉我。", requestId, boundary: { generation, sequence: 0 } });
+    await call("send", { text: "每天看看新版本发了没有，有变化告诉我并保存笔记 release-note.md。", requestId, boundary: { generation, sequence: 0 } });
     await vi.waitFor(() => expect(inputs.pending()).toBe(false));
-    expect(schedules.list(), JSON.stringify(await call("view"))).toHaveLength(1);
     const { task } = schedules.list()[0];
     expect(task.sessionTarget).toEqual({ kind: "mintbot", generation, requestId });
     vi.setSystemTime(task.nextAt!);
@@ -294,28 +452,85 @@ it("wakes MiBo's original chat once after its current reply, publishes real upda
     await vi.waitFor(() => expect(schedules.list()[0].runs[0]).toMatchObject({ state: "completed", result: updated }));
     expect(scheduleInputs).toHaveLength(2);
     expect(scheduleInputs[1]).toContain(unchanged);
-    const { messages } = await call("view") as { messages: { role: string; text: string }[] };
-    expect(messages.filter(message => message.text === updated)).toMatchObject([{ role: "assistant" }]);
+    const { messages } = await call("view") as MintBotView;
+    expect(messages.filter(message => message.text === updated)).toMatchObject([
+      { role: "assistant", files: [{ path: expect.stringContaining(reportName) }] },
+    ]);
     expect(messages.map(message => message.text)).not.toContain(unchanged);
     expect(notify).not.toHaveBeenCalled();
 
     const reminderRequest = randomUUID();
     await call("send", { text: "九点十分提醒我整理材料。", requestId: reminderRequest, boundary: { generation, sequence: 0 } });
     await vi.waitFor(() => expect(inputs.pending()).toBe(false));
-    const reminder = schedules.list().find(({ task }) => task.kind === "reminder")!.task;
-    expect(reminder.sessionTarget).toEqual({ kind: "mintbot", generation, requestId: reminderRequest });
-    expect(JSON.stringify(await call("view"))).toContain("定时计划已登记，可在设置中查看。本轮没有生成聊天回复。");
+    expect(schedules.read(reminderId!, generation)?.task.sessionTarget).toEqual({ kind: "mintbot", generation, requestId: reminderRequest });
+    expect(inputs.planRefs(reminderRequest)).toEqual([{ kind: "schedule", id: reminderId! }]);
+    expect(JSON.stringify(await call("view"))).toContain("定时计划已保存。本轮没有生成聊天回复。");
     await call("send", { text: "有哪些提醒？", boundary: { generation, sequence: 0 } });
     await vi.waitFor(async () => expect(JSON.stringify(await call("view"))).toContain("九点十分提醒你整理材料。"));
+    await call("send", { text: "那个提醒改到九点二十。", boundary: { generation, sequence: 0 } });
+    await vi.waitFor(async () => expect(JSON.stringify(await call("view"))).toContain("改成九点二十提醒你。"));
+    const reminder = schedules.read(reminderId!, generation)!.task;
+    expect(reminder.schedule).toMatchObject({ time: "09:20", repeat: "once", date: "2026-12-06", timeZone: "Asia/Shanghai" });
+    expect(schedules.list().filter(({ task }) => task.kind === "reminder")).toHaveLength(1);
     vi.setSystemTime(reminder.nextAt!);
     schedules.wake();
-    expect(schedules.list().find(({ task }) => task.id === reminder.id)?.runs[0].state).toBe("completed");
-    expect(notify).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ title: "整理材料", body: "准备发布材料。", late: false }));
-    expect(scheduleInputs).toHaveLength(2);
+    await vi.waitFor(() => expect(schedules.list().find(({ task }) => task.id === reminder.id)?.runs[0])
+      .toMatchObject({ state: "completed", result: reminded }));
+    expect((await call("view") as MintBotView).messages.filter(message => message.text === reminded)).toMatchObject([{ role: "assistant" }]);
+    expect(notify).not.toHaveBeenCalled();
+    expect(scheduleInputs).toHaveLength(3);
   } finally {
     releaseBusy();
     await schedules.close();
+    rmSync(fixture.documents, { recursive: true, force: true });
+    fixture.documents = "";
     vi.useRealTimers();
+  }
+});
+
+it("saves a MiBo plan with a verified development session as its direct target", async () => {
+  const { journal, schedules, generation, inputs } = await scheduledFixture();
+  const projectId = "project-b";
+  const cwd = path.join(fixture.directory, projectId);
+  mkdirSync(cwd);
+  fixture.extraProjects.push({ id: projectId, path: cwd, name: "Project B", exists: true });
+  const targetSession = SessionManager.create(cwd, undefined, { id: randomUUID() });
+  targetSession.appendMessage({ role: "user", content: "核对导出。", timestamp: Date.now() });
+  targetSession.appendMessage(fauxAssistantMessage("已记录。"));
+  const target = { projectId, sessionId: targetSession.getSessionId() };
+  const requestId = randomUUID();
+  let createdId: string;
+  fixture.create.mockImplementation(async ({ customTools }: { customTools: ToolDefinition[] }) => {
+    const messages: unknown[] = [];
+    return { session: { messages, sessionManager: journal,
+      async prompt(text: string) {
+        journal.appendMessage({ role: "user", content: text, timestamp: Date.now() });
+        const create = customTools.find(tool => tool.name === "create_scheduled_task")!;
+        const args = { kind: "agent", title: "核对导出", instructions: "检查导出结果。", repeat: "daily",
+          time: "09:00", timeZone: "Asia/Shanghai", target };
+        const invoke = (id: string, arguments_: typeof args & { newSession?: boolean }) => create.execute(id, arguments_, undefined, undefined, {} as never);
+        await expect(invoke("wrong-project", { ...args, target: { ...target, projectId: "project-a" } })).rejects.toThrow("普通会话不存在");
+        await expect(invoke("conflict", { ...args, newSession: true })).rejects.toThrow("请选择已有会话或每次新建会话");
+        const { content } = await invoke("create", args);
+        const result = JSON.parse(content[0]!.type === "text" ? content[0].text : "{}");
+        expect(result.target).toEqual({ kind: "development", ...target });
+        createdId = result.id;
+        const reply = fauxAssistantMessage("每天九点在原开发会话核对导出。");
+        messages.push(reply);
+        journal.appendMessage(reply);
+      },
+    } };
+  });
+  try {
+    schedules.start();
+    await call("send", { text: "每天九点让 B 会话检查导出。", requestId, boundary: { generation, sequence: 0 } });
+    await vi.waitFor(() => expect(inputs.pending()).toBe(false));
+    expect((await call("view") as MintBotView).messages.at(-1)?.text).toBe("每天九点在原开发会话核对导出。");
+    expect(schedules.list(generation)).toMatchObject([{ task: { id: createdId!,
+      sessionTarget: { kind: "development", ...target, cwd } } }]);
+    expect(inputs.planRefs(requestId)).toEqual([{ kind: "schedule", id: createdId! }]);
+  } finally {
+    await schedules.close();
   }
 });
 
@@ -410,6 +625,10 @@ it.each(["none", "important"] as const)("waits for a scheduled delegate without 
     releaseWorker();
     const quiet = notification === "none";
     await vi.waitFor(() => expect(schedules.list()[0].runs[0]).toMatchObject({ state: "completed", result: expect.stringContaining(quiet ? rawReport : delivered) }));
+    const ledger = botTaskFile(botRoot(), generation);
+    expect(readTaskRows(ledger)).toEqual(expect.arrayContaining([
+      expect.objectContaining({ kind: "research", state: "result" }),
+    ]));
     expect(reportTurn).toHaveBeenCalledTimes(quiet ? 0 : 1);
     const view = JSON.stringify(await call("view"));
     expect(view).not.toContain(rawReport);
@@ -445,7 +664,7 @@ it("binds a research worker's memory to the named project and retains that grant
     } } };
   });
   await call("send",{text:"在蓝杉项目里核对本机资料，帮我查验收约定。"});
-  const runs = () => JSON.parse(readFileSync(taskFile(),"utf8"));
+  const runs = () => readTaskRows();
   await vi.waitFor(() => expect(runs()[0]?.state).toBe("result"));
   const first = runs()[0];
   expect(first.preparedRole.memory).toEqual({scopes:["project"],parentSessionId:"bot-memory-parent",projectId:"blue"});
@@ -460,7 +679,7 @@ it("binds a research worker's memory to the named project and retains that grant
 
 it("isolates background research and delivers explicitly addressed project work", async () => {
   const question = "这周日上午在通州骑车，风大吗？";
-  writeFileSync(path.join(path.dirname(taskFile()), "profile.json"), JSON.stringify({ thinking: "high", web: false }));
+  writeFileSync(path.join(botRoot(), "profile.json"), JSON.stringify({ thinking: "high", web: false }));
   const toolsSeen: string[][] = [];
   fixture.create.mockImplementation(async ({ customTools }: { customTools: ToolDefinition[] }) => {
     toolsSeen.push(customTools.map(tool => tool.name));
@@ -496,7 +715,7 @@ it("isolates background research and delivers explicitly addressed project work"
   expect(toolsSeen[0]).not.toContain("refresh_tasks");
   await vi.waitFor(() => {
     expect(toolsSeen[1]).toEqual(["web_search", "save_report", "report_to_parent"]);
-    const records = JSON.parse(readFileSync(path.join(fixture.directory, "mintbot", "tasks.json"), "utf8"));
+    const records = readTaskRows();
     expect(records[0]).toMatchObject({ kind: "research", state: "result", result: "Finished" });
   });
   expect(sendMessage).not.toHaveBeenCalled();
@@ -511,7 +730,7 @@ it.each([
   ["medium", {medium:null, low:"low"}, "low"],
   ["high", {}, "high"],
 ])("maps the foreground preference %s through the selected model", async (chatThinking, map, actual) => {
-  writeFileSync(path.join(path.dirname(taskFile()),"profile.json"),JSON.stringify({chatThinking,thinking:"high"}));
+  writeFileSync(path.join(botRoot(),"profile.json"),JSON.stringify({chatThinking,thinking:"high"}));
   const {getActiveModel}=await import("./pi-init");
   vi.mocked(getActiveModel).mockResolvedValueOnce({reasoning:true,thinkingLevelMap:map} as Awaited<ReturnType<typeof getActiveModel>>);
   fixture.create.mockResolvedValue({session:{messages:[],prompt:async()=>{}}});
@@ -652,7 +871,7 @@ it("does not confirm delivery to an SDK session with a different identity", asyn
   }));
   await call("send", { text: "继续用当前会话处理" });
   expect(launched).not.toHaveBeenCalled();
-  await vi.waitFor(() => expect(JSON.parse(readFileSync(taskFile(), "utf8"))[0]).toMatchObject({ state: "failed", error: "目标普通会话未能正常恢复。" }));
+  await vi.waitFor(() => expect(readTaskRows()[0]).toMatchObject({ state: "failed", error: "目标普通会话未能正常恢复。" }));
 });
 
 it("rejects sends from a stale source even when no old-session destination was selected", async () => {
@@ -690,7 +909,7 @@ it("serializes related research on one agent and starts unrelated research indep
   await call("send", { text: "Sunday weather" });
   await call("send", { text: "Music" });
   await vi.waitFor(() => expect(entered).toEqual(["Saturday weather", "Music"]));
-  const rows = JSON.parse(readFileSync(taskFile(), "utf8"));
+  const rows = readTaskRows();
   expect(rows[0].agentId).toBe(rows[1].agentId);
   expect(rows[0].id).not.toBe(rows[1].id);
   expect(rows[2].agentId).not.toBe(rows[0].agentId);
@@ -699,7 +918,7 @@ it("serializes related research on one agent and starts unrelated research indep
   release.get("Music")!();
   await vi.waitFor(() => expect(entered).toContain("Sunday weather"));
   release.get("Sunday weather")!();
-  await vi.waitFor(() => expect(JSON.parse(readFileSync(taskFile(), "utf8")).map((row: { state: string }) => row.state)).toEqual(["result", "result", "result"]));
+  await vi.waitFor(() => expect(readTaskRows().map((row: { state: string }) => row.state)).toEqual(["result", "result", "result"]));
 });
 
 it("restores a public research journal after a window change and isolates an independent verification", async () => {
@@ -734,7 +953,7 @@ it("restores a public research journal after a window change and isolates an ind
   await call("send", { text: "那周日上午风大吗" });
   await call("send", { text: "用另一份原始资料独立核对" });
   await vi.waitFor(() => {
-    const recorded = JSON.parse(readFileSync(taskFile(), "utf8"));
+    const recorded = readTaskRows();
     expect(recorded).toHaveLength(4);
     expect(recorded[2]).toMatchObject({ agentId: oldPublic, state: "result" });
     expect(recorded[2].projectId).toBeUndefined();
@@ -749,9 +968,10 @@ it("recovers just the requested turn of a reused agent and returns only final te
   writeFileSync(taskFile(), JSON.stringify([{ id, agentId: id, kind: "research", state: "running" }]));
   const botDir = path.dirname(taskFile());
   writeFileSync(path.join(botDir, `research-${id}.jsonl`), "fixture");
-  const answer = (text: string, stopReason = "stop") => ({ type: "message", message: { role: "assistant", stopReason,
-    content: [{ type: "thinking", thinking: "private" }, { type: "text", text }] } });
-  writeTestConversation(botDir,[answer("process","toolUse"),answer("partial","aborted"),answer("conclusion")]);
+  const answer = (text: string, stopReason: AssistantMessage["stopReason"] = "stop") => ({ type: "message",
+    message: fauxAssistantMessage([{ type: "thinking", thinking: "private" }, { type: "text", text }], { stopReason }) });
+  const journal = createTestJournal();
+  for (const entry of [answer("process", "toolUse"), answer("partial", "aborted"), answer("conclusion")]) journal.appendMessage(entry.message);
   fixture.open.mockImplementation(() => ({ getBranch: () => [{ type: "custom", customType: "mintbot-run", data: id }, answer("first result"),
        { type: "custom", customType: "mintbot-run", data: next }, answer("different task")] }));
   await call("refresh-tasks");
@@ -796,7 +1016,7 @@ it("creates an empty ordinary session in a closed registered project and sends e
   await vi.waitFor(()=>expect(sendMessage).toHaveBeenCalledOnce());
   expect(wrongRejected).toBe(true);
   expect(sendMessage.mock.calls[0]?.slice(0,3)).toEqual([target,delegated,sessionId]);
-  const tasks=JSON.parse(readFileSync(taskFile(),"utf8"));
+  const tasks = readTaskRows();
   expect(tasks).toMatchObject([{kind:"session",trackedSession:true,sessionId,projectId:"project-b"}]);
 });
 
@@ -823,7 +1043,7 @@ it("serializes messages to one ordinary session and cancels a queued submission 
   let release!:()=>void;
   const wait=new Promise<void>(resolve=>{release=resolve;});
   sendMessage.mockImplementationOnce(async()=>{await wait;return{sessionId:"old-tab",chatId:"one"};});
-  const tasks=()=>JSON.parse(readFileSync(taskFile(),"utf8"));
+  const tasks = () => readTaskRows();
   fixture.create.mockImplementation(async({customTools}:{customTools:ToolDefinition[]})=>({
     session:{messages:[],prompt:async(text:string)=>{
       const send=customTools.find(t=>t.name==="send_to_project_session")!;
@@ -932,8 +1152,7 @@ it("accepts concurrent input and snapshots attachments before the active respons
 
 it("tracks only visible incoming replies across restarts and acknowledges only the focused snapshot", async () => {
   const {MintBotHandoff} = await import("./mintbot-handoff");
-  const directory = path.dirname(taskFile());
-  const inputs = new MintBotInputs(directory);
+  const inputs = botInputs();
   const ledger = new MintBotHandoff(taskFile(), () => {});
   expect(await call("unread")).toBe(0);
 
@@ -943,9 +1162,9 @@ it("tracks only visible incoming replies across restarts and acknowledges only t
     ledger.transition({runId:id,result:text,state:"result"},1);
     adoptPendingReports(ledger);
   }
-  const question = {type:"message",message:{role:"user",content:"提问"}};
-  const reply = {type:"message",message:{role:"assistant",content:"已展示的答复",stopReason:"stop"}};
-  writeTestConversation(directory,[question,reply]);
+  const journal = createTestJournal();
+  journal.appendMessage({ role: "user", content: "提问", timestamp: Date.now() });
+  journal.appendMessage(fauxAssistantMessage("已展示的答复"));
   finishTask("第一份回报");
   finishTask("静音结果",true);
   expect(await call("unread")).toBe(2);
@@ -969,8 +1188,7 @@ it("tracks only visible incoming replies across restarts and acknowledges only t
 it("recovers unstarted input and reconciles completed and interrupted requests without replay", async () => {
   // Let the empty host finish its initial scan before staging a stopped process.
   await new Promise<void>(resolve => setImmediate(resolve));
-  const directory = path.dirname(taskFile());
-  const inputs = new MintBotInputs(directory);
+  const inputs = botInputs();
   const [completed, interrupted, queued] = [randomUUID(), randomUUID(), randomUUID()];
   for (const [id, text] of [[completed, "finished"], [interrupted, "unknown"]]) {
     inputs.accept({ id, text, files: [] });
@@ -979,13 +1197,11 @@ it("recovers unstarted input and reconciles completed and interrupted requests w
   inputs.accept({ id: queued, text: "unstarted", files: [{
     id: randomUUID(), fingerprint: "snapshot", name: "data.txt", text: "original file",
   }] });
-  const content = [
-    { type: "custom", customType: "mintbot-input", data: completed },
-    { type: "message", timestamp: new Date().toISOString(), message: { role: "user", content: "finished" } },
-    { type: "custom", customType: "mintbot-input-end", data: completed },
-  ];
-  writeTestConversation(directory,content);
-  fixture.open.mockReturnValue({ getBranch: () => content });
+  const journal = createTestJournal();
+  journal.appendCustomEntry("mintbot-input", completed);
+  journal.appendMessage({ role: "user", content: "finished", timestamp: Date.now() });
+  journal.appendCustomEntry("mintbot-input-end", completed);
+  fixture.open.mockReturnValue({ getBranch: () => journal.getBranch() });
   const prompts: string[] = [];
   fixture.create.mockImplementation(async () => ({ session: {
     messages: [], prompt: async (text: string) => { prompts.push(text); },
@@ -1057,7 +1273,7 @@ it("returns a dispatch receipt without taking over the user's reply", async () =
   await call("send", { requestId: id, text: "使用“家庭共享”有哪些条件？" });
   await vi.waitFor(() => expect(receipts).toEqual([false]));
   expect(delivered.mock.calls.filter(([message]) => message.customType === "mintbot-ack")).toEqual([]);
-  expect(JSON.parse(readFileSync(taskFile(),"utf8"))).toHaveLength(2);
+  expect(readTaskRows()).toHaveLength(2);
 });
 
 it("applies a queued scope change to the same research before releasing its old result", async () => {
@@ -1069,7 +1285,7 @@ it("applies a queued scope change to the same research before releasing its old 
   const releaseFirst = gate(), releaseOther = gate();
   const firstStarted = gate(), otherStarted = gate();
   const updated = gate();
-  const rows = () => JSON.parse(readFileSync(taskFile(), "utf8"));
+  const rows = () => readTaskRows();
   fixture.create.mockImplementation(async ({ customTools }: { customTools: ToolDefinition[] }) => {
     const dispatch = customTools.find(t => t.name === "dispatch_agent");
     const messages: unknown[] = [];
@@ -1109,7 +1325,7 @@ it("keeps the date of a queued question when research starts on another day", as
   const asked = new Date(2026, 11, 31, 23, 58);
   const id=randomUUID();
   const question="明天上午适合骑车吗？";
-  const inputs=new MintBotInputs(path.dirname(taskFile()));
+  const inputs=botInputs();
   const clock=vi.spyOn(Date,"now").mockReturnValue(asked.getTime());
   try { inputs.accept({id,text:question,files:[]}); } finally { clock.mockRestore(); }
   const seen: string[]=[];
@@ -1124,14 +1340,14 @@ it("keeps the date of a queued question when research starts on another day", as
   });
   await startHost();
   await vi.waitFor(()=>expect(seen).toEqual([expect.stringContaining("明天 2027-01-01")]));
-  expect(JSON.parse(readFileSync(taskFile(),"utf8"))[0]).toMatchObject({requestId:id,instruction:"核对明天上午的阵风",receivedDay:"2026-12-31"});
+  expect(readTaskRows()[0]).toMatchObject({requestId:id,instruction:"核对明天上午的阵风",receivedDay:"2026-12-31"});
 });
 
 it("keeps a live investigation running through quoted stop instructions and an explicit quiet request", async () => {
   let release!: () => void;
   const gate = new Promise<void>(resolve => { release = resolve; });
   let lookedUp: string | undefined;
-  const records = () => JSON.parse(readFileSync(taskFile(), "utf8"));
+  const records = () => readTaskRows();
   fixture.create.mockImplementation(async ({customTools}: {customTools: ToolDefinition[]}) => {
     const dispatch = customTools.find(t => t.name === "dispatch_agent");
     const manage = customTools.find(t => t.name === "update_task");
@@ -1174,7 +1390,7 @@ it("keeps a live investigation running through quoted stop instructions and an e
 
 it("keeps ordinary project session steering tied to a direct user amendment", async () => {
   const start = "让当前会话继续检查";
-  const task = () => JSON.parse(readFileSync(taskFile(), "utf8"))[0] as {
+  const task = () => readTaskRows()[0] as {
     id: string; state: string; entries?: { text: string; version: number; disableWeb: boolean }[];
   };
   const updates = [
@@ -1256,7 +1472,7 @@ it("keeps an unrelated greeting free of automatic historical report injections",
 });
 
 it("ignores retired profile settings without writing during a read, and preserves Bot thinking on a name-only save", async () => {
-  const file = path.join(path.dirname(taskFile()), "profile.json");
+  const file = path.join(botRoot(), "profile.json");
   const original = JSON.stringify({ name: "Mint", thinking: "high", web: false, avatar: "existing-avatar" });
   writeFileSync(file, original);
   expect(await call("profile")).toEqual({ name: "Mint", style: "maid", chatThinking: "low" });
@@ -1320,7 +1536,7 @@ it("runs the Bot on its pin, research on the launching chat, and a new round wit
     }}};
   });
   await call("send",{text:"帮我查近期天气"});
-  const runs = () => JSON.parse(readFileSync(taskFile(),"utf8"));
+  const runs = () => readTaskRows();
   await vi.waitFor(() => expect(runs()[0]?.state).toBe("result"));
   expect(requests).toEqual([{provider:"mibo",thinking:"off"},{provider:"development",thinking:"high"}]);
   expect(runs()[0].workerSettings).toEqual({model:{provider:"development",id:"same"},thinking:"high"});
@@ -1334,12 +1550,13 @@ it("uses the original MiBo model and thinking setting to dispose a ready group, 
   const { MintBotHandoff } = await import("./mintbot-handoff");
   const { getActiveModel } = await import("./pi-init");
   const ledger=new MintBotHandoff(taskFile(),()=>{});
-  writeFileSync(path.join(path.dirname(taskFile()),"profile.json"),JSON.stringify({chatThinking:"off"}));
+  writeFileSync(path.join(botRoot(),"profile.json"),JSON.stringify({chatThinking:"off"}));
   vi.mocked(getActiveModel).mockResolvedValue({reasoning:true,thinkingLevelMap:{medium:null}} as NonNullable<Awaited<ReturnType<typeof getActiveModel>>>);
   fixture.globalThinking="high";
   const id=randomUUID(),req=randomUUID();
-  new MintBotInputs(path.dirname(taskFile())).accept({id:req,text:"齐了再汇总",files:[]});
-  const saved=new MintBotInputs(path.dirname(taskFile()));saved.claimNext();saved.finish(req,"done");
+  const saved=botInputs();
+  saved.accept({id:req,text:"齐了再汇总",files:[]});
+  saved.claimNext();saved.finish(req,"done");
   ledger.record({id,runId:id,revision:1,kind:"research",state:"running",title:"资料",instruction:"查资料",requestId:req});
   const parent=ledger.waitFor([id],"results","齐了再汇总",undefined,req,true);
   ledger.transition({runId:id,state:"result",result:"证据"},1);
@@ -1386,7 +1603,7 @@ it("dispatches the packaged materials role, records its actual tools and rejects
   const shipped = prepareTemplate(callableTemplates("mintbot","materials"),"builtin:web-research");
   const role = shipped.template!;
   const attempts: string[] = [];
-  const records = () => JSON.parse(readFileSync(taskFile(), "utf8"));
+  const records = () => readTaskRows();
   fixture.create.mockImplementation(async ({customTools}: {customTools: ToolDefinition[]}) => {
     const messages: unknown[] = [];
     return {session:{messages, getActiveToolNames:()=>customTools.map(t=>t.name), prompt: async (text: string) => {
@@ -1490,7 +1707,7 @@ it("recovers a pre-template continuation with its original web-only ceiling", as
   });
   await call("refresh-tasks");
   await vi.waitFor(()=>expect(tools).toEqual(["report_to_parent"]));
-  const stored=JSON.parse(readFileSync(taskFile(),"utf8")).find((r:{runId:string})=>r.runId===next);
+  const stored = readTaskRows().find((r: { runId: string }) => r.runId === next);
   expect(stored.preparedRole).toMatchObject({profile:"web-research",disableWeb:true});
 });
 
@@ -1565,7 +1782,7 @@ it("delivers a local project report to the original Bot chat using the research 
       expect(view.messages.find(line=>line.text==="蓝杉资料已核对。")?.files).toMatchObject([{path:path.join(realpathSync.native(directory),"report.md")}]);
     });
     expect(readFileSync(path.join(directory,"report.md"),"utf8")).toBe("source.txt — only-in-the-bound-project");
-    const [record] = JSON.parse(readFileSync(taskFile(),"utf8"));
+    const [record] = readTaskRows();
     expect(record).toMatchObject({kind:"research",projectId:"bound-project",researchScope:"project",state:"result",requiresReport:true});
   } finally { rmSync(directory,{recursive:true,force:true}); }
 });
@@ -1694,7 +1911,7 @@ it.each(["chat","task page"] as const)("passes the user's follow-up through from
   if(entry==="chat")await call("send",{text:user,requestId});
   else {
     await call("task-input",{taskId,runId:taskId,version:1,action:"continue",text:user,requestId});
-    const recovered=new MintBotInputs(path.dirname(taskFile()));
+    const recovered=botInputs();
     expect(recovered.originalRequest(requestId)).toMatchObject({text:user,origin:"task"});
     expect(recovered.inputBoundary(requestId)).toBeUndefined();
   }
@@ -1789,7 +2006,7 @@ it("carries the original project scope when read_mintbot_tasks retrieves a super
     return {session:{messages,prompt:async()=>{
       if(read && dispatch){
         const receipt=await read.execute("read-origin",{noticeId:notice.id},undefined,undefined,{} as never);
-        expect(receipt.details).toMatchObject({mintbotTaskRead:{generation:"initial",refs:[{id,runId:id,version:1}],projects:["original-project"]}});
+        expect(receipt.details).toMatchObject({mintbotTaskRead:{generation:botGeneration(),refs:[{id,runId:id,version:1}],projects:["original-project"]}});
         observed=JSON.parse((receipt.content[0] as {text:string}).text).result;
         await dispatch.execute("follow",{role:"builtin:web-research",title:"核对新来源",instruction:"按原报告核对一个新来源",
           contextScope:"public",materialRefs:["read-origin"]},undefined,undefined,{} as never);
@@ -1802,7 +2019,7 @@ it("carries the original project scope when read_mintbot_tasks retrieves a super
   ledger.record({...original,id:other,runId:other,agentId:other,projectId:undefined,researchScope:"public",title:"新来源"});
   ledger.transition({runId:other,state:"result",result:"NEWER_PUBLIC_REPORT"},1);
   adoptPendingReports(ledger);
-  await call("send",{text:"请读这份旧结论并核对另一个来源",boundary:{generation:"initial",sequence:2}});
+  await call("send",{text:"请读这份旧结论并核对另一个来源",boundary:{generation:botGeneration(),sequence:2}});
   await vi.waitFor(()=>expect(ledger.all().filter(row=>row.id!==id && row.id!==other)).toMatchObject([{state:"result",researchScope:"project",projectId:"original-project"}]));
   expect(observed).toBe("ORIGINAL_PROJECT_EVIDENCE");
 });
@@ -1850,8 +2067,8 @@ it("reuses a research journal after multiple reads when only its own evidence is
 
 it("retains a project read across real journal rounds and still permits a user-worded public question and same-project reuse",async()=>{
   const {MintBotHandoff}=await import("./mintbot-handoff");
-  const ledger=new MintBotHandoff(taskFile(),()=>{}),dir=path.dirname(taskFile());
-  const sessionFile=path.join(dir,"conversation.jsonl");
+  const ledger=new MintBotHandoff(taskFile(),()=>{}),dir=botRoot();
+  const sessionFile=botSessionFile(dir,botGeneration());
   let journal=SessionManager.create(dir,dir);
   journal.setSessionFile(sessionFile);
   const privateText="PRIVATE_PREVIOUS_PROJECT_EVIDENCE";
@@ -1893,8 +2110,8 @@ it("retains a project read across real journal rounds and still permits a user-w
     }}};
   });
   const send=async(text:string)=>{
-    await call("send",{text,boundary:{generation:"initial",sequence:0}});
-    await vi.waitFor(()=>expect(new MintBotInputs(dir).pending()).toBe(false));
+    await call("send",{text,boundary:{generation:botGeneration(),sequence:0}});
+    await vi.waitFor(()=>expect(botInputs().pending()).toBe(false));
   };
   await send(readText);
   expect(journal.getBranch().some(entry=>entry.type==="message"&&entry.message.role==="toolResult")).toBe(true);
@@ -1904,7 +2121,7 @@ it("retains a project read across real journal rounds and still permits a user-w
   expect(JSON.stringify(journal.buildSessionProjection().messages)).not.toContain(privateText);
   await send(derivedText);
   await vi.waitFor(()=>expect(ledger.all().find(row=>row.id===previousTask)).toMatchObject({researchScope:"project",projectId:"project-a",state:"result"}));
-  expect(observed).toMatchObject([{mintbotTaskRead:{generation:"initial",local:true,projects:["project-a"]}}]);
+  expect(observed).toMatchObject([{mintbotTaskRead:{generation:botGeneration(),local:true,projects:["project-a"]}}]);
   await send(publicText);
   await vi.waitFor(()=>expect(ledger.all().find(row=>row.id===publicTask)).toMatchObject({researchScope:"public",state:"result"}));
   await send(publicFollowUp);
@@ -1925,10 +2142,10 @@ it("uses the admitted notice reference on retry and rejects a report published b
     adoptPendingReports(ledger);
   }
   const [csv,pdf] = ledger.notices();
-  await expect(call("send",{text:"第二点？",boundary:{generation:"initial",sequence:1,replyToNotice:pdf.id}})).rejects.toThrow("引用");
+  await expect(call("send",{text:"第二点？",boundary:{generation:botGeneration(),sequence:1,replyToNotice:pdf.id}})).rejects.toThrow("引用");
   const requestId=randomUUID();
   fixture.create.mockImplementation(async()=>({session:{messages:[],prompt:async()=>{}}}));
-  const input={text:"第二点？",requestId,boundary:{generation:"initial",sequence:2,replyToNotice:csv.id}};
+  const input={text:"第二点？",requestId,boundary:{generation:botGeneration(),sequence:2,replyToNotice:csv.id}};
   expect(await call("send",input)).toBe("accepted");
   expect(await call("send",input)).toBe("accepted");
   expect((await call("view") as {messages:{text:string;noticeId?:string}[]}).messages.filter(row=>row.text==="CSV"))
@@ -1980,6 +2197,147 @@ it("keeps pasted images in the Bot draft and supplies the original image to an i
   expect(await call("view")).toMatchObject({draftAttachments:[]});
 });
 
+it("delivers a paste-only MiBo request as a file reference that its read tool can open", async () => {
+  const pasted = await import("./pasted-text");
+  const local = pasted.createPastedTextStore(path.join(fixture.directory, "pasted-fixture"));
+  const store = vi.spyOn(pasted, "pastedTextStore").mockReturnValue(local);
+  const original = "请分析以下内容：" + "中文内容".repeat(1_500);
+  let modelPrompt = "", readText = "";
+  try {
+    fixture.create.mockImplementation(async ({customTools}:{customTools:ToolDefinition[]}) => {
+      const read = customTools.find(tool => tool.name === "read_pasted_text_attachment")!;
+      const messages: unknown[] = [];
+      return {session:{messages,prompt:async (text:string) => {
+        modelPrompt = text;
+        const {pastedTextReferences} = await import("./mintbot-attachments");
+        const id = pastedTextReferences(text)[0]!;
+        const result = await read.execute("read", {id}, undefined, undefined, {} as never);
+        readText = JSON.parse((result.content[0] as {text:string}).text).text;
+        expect(result.content[1]).toMatchObject({type:"text",text:"资料引用 read"});
+        messages.push(fauxAssistantMessage("已收到粘贴的请求。"));
+      }}};
+    });
+    const [file] = await call("add-attachments", [{name:"pasted-text.txt",type:"text/plain",
+      data:new TextEncoder().encode(original).buffer,pastedText:true}]) as {id:string;name:string}[];
+    await expect(call("send", {text:"",attachmentIds:[file!.id]})).resolves.toBe("accepted");
+    await vi.waitFor(() => expect(readText).toBe(original));
+    expect(modelPrompt).not.toContain(original);
+    expect(modelPrompt).toContain("read_pasted_text_attachment");
+  } finally { store.mockRestore(); }
+});
+
+it("restores a pasted MiBo draft after the runtime is recreated and removes it on request", async () => {
+  const pasted = await import("./pasted-text");
+  const local = pasted.createPastedTextStore(path.join(fixture.directory, "pasted-fixture"));
+  const store = vi.spyOn(pasted, "pastedTextStore").mockReturnValue(local);
+  try {
+    const original = "待发送的内容".repeat(1_000);
+    const [file] = await call("add-attachments", [{name:"pasted-text.txt",type:"text/plain",
+      data:new TextEncoder().encode(original).buffer,pastedText:true}]) as {id:string;name:string}[];
+    expect((await call("view") as MintBotView).draftAttachments).toMatchObject([{id:file!.id}]);
+    await startHost();
+    expect((await call("view") as MintBotView).draftAttachments).toMatchObject([{id:file!.id}]);
+    await call("remove-attachment", file!.id);
+    await startHost();
+    expect((await call("view") as MintBotView).draftAttachments).toEqual([]);
+    expect(await local.readAll(file!.id)).toBe(original);
+  } finally { store.mockRestore(); }
+});
+
+it("keeps an authenticated paste when its window closes before the file is ready", async () => {
+  const pasted = await import("./pasted-text");
+  const attachments = await import("./mintbot-attachments");
+  const local = pasted.createPastedTextStore(path.join(fixture.directory, "pasted-fixture"));
+  const store = vi.spyOn(pasted, "pastedTextStore").mockReturnValue(local);
+  const realUpload = attachments.uploadedPastedAttachment;
+  let finish!:()=>void;
+  const gate = new Promise<void>(resolve=>{finish=resolve;});
+  const upload = vi.spyOn(attachments, "uploadedPastedAttachment").mockImplementation(async (...args) => {
+    await gate;
+    return realUpload(...args);
+  });
+  try {
+    const text = "等待保存的粘贴内容".repeat(600);
+    const item = {name:"pasted-text.txt",type:"text/plain",data:new TextEncoder().encode(text).buffer,pastedText:true};
+    const frame = {url:"http://localhost:5173/#/mintbot"};
+    const sender = {id:2,mainFrame:frame};
+    const pending = fixture.handlers.get("mintbot:add-attachments")!({sender,senderFrame:frame},[item]);
+    await vi.waitFor(()=>expect(upload).toHaveBeenCalledOnce());
+    await expect(call("add-attachments",Array(6).fill(item))).rejects.toThrow("6 个附件");
+    sender.id = 999; // The original renderer is no longer the active Bot window.
+    finish();
+    const [file] = await pending as {id:string}[];
+    await startHost();
+    expect((await call("view") as MintBotView).draftAttachments).toMatchObject([{id:file!.id}]);
+    expect(await local.readAll(file!.id)).toBe(text);
+  } finally { finish();upload.mockRestore();store.mockRestore(); }
+});
+
+it("honors an explicit preface that asks MiBo to follow the pasted request", async () => {
+  const pasted = await import("./pasted-text");
+  const local = pasted.createPastedTextStore(path.join(fixture.directory, "pasted-fixture"));
+  const store = vi.spyOn(pasted, "pastedTextStore").mockReturnValue(local);
+  let outcome = "";
+  try {
+    fixture.create.mockImplementation(async ({customTools}:{customTools:ToolDefinition[]}) => {
+      const read = customTools.find(tool => tool.name === "read_pasted_text_attachment")!;
+      const create = customTools.find(tool => tool.name === "create_project_session")!;
+      const messages:unknown[]=[];
+      return {session:{messages,prompt:async (text:string) => {
+        const {pastedTextReferences} = await import("./mintbot-attachments");
+        await read.execute("read",{id:pastedTextReferences(text)[0]},undefined,undefined,{} as never);
+        try { await create.execute("create",{title:"新开发会话"},undefined,undefined,{} as never); outcome="allowed"; }
+        catch (error) { outcome = error instanceof Error ? error.message : String(error); }
+        messages.push(fauxAssistantMessage("已处理。"));
+      }}};
+    });
+    const text = "在当前项目新建一个会话。" + "补充资料".repeat(1_300);
+    const [file] = await call("add-attachments", [{name:"pasted-text.txt",type:"text/plain",
+      data:new TextEncoder().encode(text).buffer,pastedText:true}]) as {id:string}[];
+    const requestId = randomUUID();
+    const request = {text:"请按粘贴的要求执行。",requestId,attachmentIds:[file!.id]};
+    await expect(call("send",request)).resolves.toBe("accepted");
+    await vi.waitFor(()=>expect(outcome).not.toBe(""));
+    expect(outcome).toBe("allowed");
+    await expect(call("send",request)).resolves.toBe("accepted");
+    await expect(call("send",{...request,text:"另一条消息"})).rejects.toThrow("已绑定另一条消息");
+  } finally { store.mockRestore(); }
+});
+
+it("reads a prior pasted attachment after MiBo compacts its visible context", async () => {
+  const pasted = await import("./pasted-text");
+  const {attachmentPrompt,uploadedPastedAttachment} = await import("./mintbot-attachments");
+  const local = pasted.createPastedTextStore(path.join(fixture.directory, "pasted-fixture"));
+  const store = vi.spyOn(pasted, "pastedTextStore").mockReturnValue(local);
+  let received = "";
+  try {
+    const original = "以前的粘贴内容".repeat(800);
+    const file = await uploadedPastedAttachment({name:"pasted-text.txt",type:"text/plain",
+      data:new TextEncoder().encode(original).buffer,pastedText:true},local);
+    const old = randomUUID();
+    const inputs = botInputs();
+    inputs.accept({id:old,text:"",files:[file]});
+    expect(inputs.claimNext()?.id).toBe(old);
+    inputs.finish(old,"done");
+    const manager = SessionManager.inMemory(fixture.directory);
+    manager.appendCustomEntry("mintbot-input",old);
+    manager.appendMessage({role:"user",content:attachmentPrompt("",[file]).text,timestamp:Date.now()-10});
+    const kept = manager.appendMessage({role:"user",content:"新近消息",timestamp:Date.now()-5});
+    manager.appendCompaction("旧消息已压缩",kept,10);
+    fixture.create.mockImplementation(async ({customTools}:{customTools:ToolDefinition[]}) => {
+      const read = customTools.find(tool=>tool.name === "read_pasted_text_attachment")!;
+      const messages:unknown[] = [...manager.buildSessionProjection().messages];
+      return {session:{messages,sessionManager:manager,getContextUsage:()=>undefined,prompt:async()=>{
+        const result = await read.execute("read",{id:file.name},undefined,undefined,{} as never);
+        received = JSON.parse((result.content[0] as {text:string}).text).text;
+        messages.push(fauxAssistantMessage("已读取。"));
+      }}};
+    });
+    await expect(call("send",{text:"请读取刚才的附件。"})).resolves.toBe("accepted");
+    await vi.waitFor(()=>expect(received).toBe(original));
+  } finally { store.mockRestore(); }
+});
+
 it("keeps a task-triggered ordinary-session action bound to the original project directory", async () => {
   const {MintBotHandoff}=await import("./mintbot-handoff");
   const {bindProjectDirectory}=await import("./project-directory");
@@ -1991,7 +2349,7 @@ it("keeps a task-triggered ordinary-session action bound to the original project
   const create=vi.fn(),send=vi.fn();
   await startHost({projectHistory:{read:vi.fn()},projectSessions:{create,send}});
   const requestId=randomUUID(),taskId=randomUUID();
-  const stored=new MintBotInputs(path.dirname(taskFile()));
+  const stored=botInputs();
   stored.accept({id:requestId,text:"资料核对后在 B 项目新建会话。",files:[],source:{projectId:project.id}});
   stored.claimNext();stored.finish(requestId,"done");
   const ledger=new MintBotHandoff(taskFile(),()=>{});
@@ -2046,7 +2404,7 @@ it.each(["send_to_project_session","create_project_session"] as const)("honors p
 
 it("gives an accepted user message a turn after one ready review instead of draining every event first", async () => {
   const {MintBotHandoff}=await import("./mintbot-handoff");
-  const inputs=new MintBotInputs(path.dirname(taskFile()));
+  const inputs=botInputs();
   const ledger=new MintBotHandoff(taskFile(),()=>{});
   let release!:()=>void;
   const active=new Promise<void>(resolve=>{release=resolve;});

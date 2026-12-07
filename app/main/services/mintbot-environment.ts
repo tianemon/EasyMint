@@ -246,7 +246,7 @@ export async function createMintBotEnvironmentTool(options: {
   ]);
   return define({
     name:"local_environment",label:"查看本机环境",
-    description:"按需只读查询本机工具与版本，或浅层查找未登记工程。query 可指定登记项目以查看其运行区和版本声明，明确问现状时设 refresh；find_projects 默认使用设置中的项目路径，其他路径需要用户本轮明确给出。返回采样时间和可见范围。",
+    description:"按需只读查询 MiBo 运行主机的工具与版本，或浅层查找该主机上未登记的工程。query 可指定主机的登记项目以查看运行区和版本声明，明确问现状时设 refresh；find_projects 默认使用设置中的项目路径，其他路径需要用户本轮明确给出。返回采样时间和可见范围。",
     parameters:{type:"object",properties:{action:{type:"string",enum:["query","find_projects"]},project:{type:"string"},refresh:{type:"boolean"},root:{type:"string"},query:{type:"string"},offset:{type:"integer",minimum:0}},required:["action"]},
     async execute(_id,raw,signal) {
       const stop = signal ? AbortSignal.any([signal,options.signal]) : options.signal;

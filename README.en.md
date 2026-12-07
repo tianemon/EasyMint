@@ -15,7 +15,7 @@
 
 <p align="center">
   <a href="https://github.com/tianemon/EasyMint/releases"><img src="https://img.shields.io/github/v/release/tianemon/EasyMint?style=flat-square&color=16a34a" alt="Version" /></a>
-  <img src="https://img.shields.io/badge/Pi%20Coding%20Agent-1.5.0-blue?style=flat-square" alt="Pi Coding Agent" />
+  <img src="https://img.shields.io/badge/Pi%20Coding%20Agent-1.8.0-blue?style=flat-square" alt="Pi Coding Agent" />
   <img src="https://img.shields.io/badge/license-MIT-green?style=flat-square" alt="License" />
 </p>
 
@@ -95,9 +95,15 @@ Static prototype links are **local to your computer and remain available while E
 - **Tasks, to-dos, and run scripts**: track development tasks and issues, collect follow-up ideas, and run configured project commands with port status and colored logs. The run panel reads the project's `.easymint/run.json` configuration.
 - **Models and image tools**: choose providers or compatible custom endpoints, use image-capable models, generate image assets, or use planning and execution models through automatic routing.
 - **Skills and integrations**: reuse skills from Claude Code, Codex, and GitHub Agent Skills, connect MCP tools, and explicitly approve native Pi extensions for Full access sessions.
-- **Local data and controlled access**: keep project files and sessions on your machine, select Read-only, Standard, or Full access, and transfer projects and sessions between paired devices over the local network.
+- **Local data and controlled access**: development chats and project files stay local by default. Select Read-only, Standard, or Full access, and transfer projects and sessions between paired devices over the local network.
 
-> EasyMint may be a poor fit if you only need inline code completion or want a CLI without project guidance. It does not provide shared cloud-hosted sessions or documents.
+## What's new in 1.8.0
+
+- **MiBo** can run in EasyMint on your computer, on a LAN server, or on a cloud server you manage. Paired devices share the MiBo chat, with a brief read receipt when the host receives a message. Delegate work, revisit progress by topic, or grant MiBo access to projects on a paired device.
+- **Scheduled tasks** support one-time or recurring reminders and can wake an existing chat to run a task. Create them from a development chat or MiBo and manage them in the app.
+- **Chat input** supports DeepSeek voice transcription, prompt refinement, automatic draft saving, and message queues. Open sent images and files from chat.
+- **Deliverables and memory** include in-chat diagrams, interactive HTML, and file changes by turn. Memory is stored in readable Markdown. MiBo has its own memory and follow-up settings.
+- **Web tools** add Baidu Qianfan and Doubao for search. Choose separate services for search and page fetching.
 
 ## How a project begins: four steps, then collaboration
 
@@ -151,7 +157,7 @@ Choose agent responsibilities and reuse skills and MCP integrations in settings.
 
 ## Local data and permissions
 
-EasyMint itself has **no account system, telemetry, or project cloud storage**. AI requests go directly to the provider you configure; messages, files the agent reads, command output, and images may enter those requests. The provider's privacy and retention policies apply. See the bilingual [Privacy & Data Handling](PRIVACY.md) document.
+EasyMint has **no account system, telemetry, or cloud storage operated by the project**. Development chats make model requests from your computer. When enabled, MiBo runs on the host you choose, which stores its chats and provider settings and sends its model requests. Messages, files the agent reads, command output, and images may enter those requests. The provider's privacy and retention policies apply. See [Privacy & Data Handling](PRIVACY.md).
 
 Default local storage is split across:
 
@@ -209,7 +215,7 @@ Task progress is visible in the panel. Role-specific tasks use their assigned te
 
 You can edit the development chat personality and rules in Settings → Agent → Conversations → Development chat. Development chats and MiBo can use the built-in Builder, Evaluator, and research roles as needed.
 
-Open MiBo from the bottom-right corner of a project window to look up records from local projects, assign tasks, and receive results in the same conversation. Change its appearance, model, thinking level, personality, and rules from MiBo settings.
+Enable the global assistant, open MiBo, and choose **Set up MiBo with Mint** to start a local host, deploy to a server, or connect to an existing host. Change its appearance, model, thinking level, personality, and rules from MiBo settings.
 
 ### Project management
 
@@ -223,14 +229,9 @@ Open MiBo from the bottom-right corner of a project window to look up records fr
 
 Pin important AI output as floating notes in the chat area. Notes can be resized, attached as colored sticky notes, and persisted with the session.
 
-### Experience retention
+### Memory
 
-When enabled in settings (off by default), Mint can retain useful lessons from completed tasks:
-
-- **Two scopes**: global knowledge for the local environment and working practices; project knowledge that travels with the project.
-- **Index-only context**: titles, tags, and counts are injected; full entries are read on demand.
-- **Technology-aware selection**: entries tagged for a stack or platform appear only in matching projects.
-- **Editable Markdown**: entries are saved directly without a separate confirmation and can be edited or deleted at any time.
+Ask Mint to remember, correct, or forget important details in chat. View and edit global `MEMORY.md` in Settings, and control memory and background organization separately. Each project has its own memory, and MiBo's memory is available in MiBo settings.
 
 ### Skills
 
@@ -309,7 +310,7 @@ Switching language does not rewrite chat history, user-defined names, project fi
 | State | Zustand 5 |
 | Editor / terminal | Monaco Editor / xterm.js |
 | Plugins | Pi Extensions / Model Context Protocol SDK |
-| AI engine | Pi Coding Agent 1.5.0 |
+| AI engine | Pi Coding Agent 1.8.0 |
 
 ## Local development
 

@@ -17,6 +17,7 @@ it("pastes screenshots into the draft, previews and removes them, and sends an i
   const dataUrl = "data:image/png;base64,AQID";
   const attachmentImage = vi.fn(async () => dataUrl);
   Object.assign(window,{electronAPI:{platform:"darwin",mintBot:{
+    availability:async()=>({enabled:true,generation:"initial",revision:0,link:{state:"connected",mode:"local"}}),
     view:async()=>({profile:{name:"MiBo",style:"maid"},generation:"initial",sequence:0,messages:[],target:null,
       busy:false,hasOlder:false,replyCount:0,draftAttachments:[]}),
     onChange:()=>()=>{},activity:async()=>{},addAttachments,attachmentImage,removeAttachment,send,

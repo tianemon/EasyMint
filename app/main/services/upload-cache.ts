@@ -8,6 +8,7 @@
 import { existsSync, readFileSync, writeFileSync, mkdirSync, readdirSync, statSync, unlinkSync } from "node:fs";
 import path from "node:path";
 import { emHome } from "../utils/paths";
+import { isPastedTextPath } from "../../shared/pasted-text";
 
 // ── Types ──────────────────────────────────────────
 
@@ -71,7 +72,7 @@ export function getUploadStats(sortBy: "time" | "size" = "time"): UploadStats {
   let totalSize = 0;
 
   for (const entry of readdirSync(UPLOAD_DIR)) {
-    if (entry === ".meta.json") continue;
+    if (entry === ".meta.json" || isPastedTextPath(entry)) continue;
     const filePath = path.join(UPLOAD_DIR, entry);
     if (!statSync(filePath).isFile()) continue;
     const m = meta[entry];
@@ -111,6 +112,8 @@ export function cleanFiles(filenames: string[]): number {
       console.warn(`[upload-cache] 跳过不安全的清理目标: ${name}`);
       continue;
     }
+    // Legacy pasted-text files are conversation originals, not disposable cache.
+    if (isPastedTextPath(name)) continue;
     const filePath = path.join(UPLOAD_DIR, name);
     if (existsSync(filePath)) {
       unlinkSync(filePath);
@@ -125,32 +128,36 @@ export function cleanFiles(filenames: string[]): number {
 /** Delete all uploads */
 export function cleanAll(): number {
   const meta = readMeta();
+  const retained: Record<string, FileMeta> = {};
   let deleted = 0;
   for (const name of Object.keys(meta)) {
+    if (isPastedTextPath(name)) { retained[name] = meta[name]!; continue; }
     if (isSafeUploadName(name) && existsSync(path.join(UPLOAD_DIR, name))) {
       unlinkSync(path.join(UPLOAD_DIR, name));
       deleted++;
     }
     delete meta[name];
   }
-  writeMeta({});
+  writeMeta(retained);
   return deleted;
 }
 
 /** Delete files older than `maxAgeDays` days, or reduce total to `maxSizeBytes` */
 export function autoClean(maxAgeDays = 60, maxSizeBytes = 10 * 1024 * 1024 * 1024): number {
-  const stats = getUploadStats("time");
+  // Early development builds stored conversation text here. Keep those files
+  // until their history can be migrated; they are not disposable uploads.
+  const stats = getUploadStats("time").files.filter(file => !isPastedTextPath(file.name));
   const cutoff = Date.now() - maxAgeDays * 24 * 60 * 60 * 1000;
   const toDelete = new Set<string>();
-  let totalAfter = stats.totalSize;
+  let totalAfter = stats.reduce((total, file) => total + file.size, 0);
 
-  for (const f of stats.files) {
+  for (const f of stats) {
     if (f.created < cutoff) { toDelete.add(f.name); totalAfter -= f.size; }
   }
 
   // If still over max, delete oldest first until under 80% of max
   if (totalAfter > maxSizeBytes) {
-    for (const f of stats.files) {
+    for (const f of stats) {
       if (toDelete.has(f.name)) continue;
       toDelete.add(f.name);
       totalAfter -= f.size;

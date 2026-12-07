@@ -11,26 +11,41 @@ const endType = "mintbot-event-end";
 const dispositionType = "mintbot-event-disposition";
 export const mintBotScheduleStart = "mintbot-schedule-start";
 export const mintBotScheduleEnd = "mintbot-schedule-end";
-const scheduledPublication = z.object({ runId: z.string(), replyId: z.string().optional() });
+export const mintBotFollowUpStart = "mintbot-follow-up-start";
+export const mintBotFollowUpEnd = "mintbot-follow-up-end";
+const backgroundPublication = z.object({ runId: z.string(), replyId: z.string().optional(), publishedAt: z.number().optional() });
 
-export function scheduledPublications(branch: readonly SessionEntry[]) {
+export function backgroundPublications(branch: readonly SessionEntry[]) {
   return new Map(branch.flatMap(entry => {
-    if (entry.type !== "custom" || entry.customType !== mintBotScheduleEnd) return [];
-    const parsed = scheduledPublication.safeParse(entry.data);
-    return parsed.success ? [[parsed.data.runId, parsed.data.replyId] as const] : [];
+    if (entry.type !== "custom" || (entry.customType !== mintBotScheduleEnd && entry.customType !== mintBotFollowUpEnd)) return [];
+    const parsed = backgroundPublication.safeParse(entry.data);
+    return parsed.success ? [[parsed.data.runId, parsed.data] as const] : [];
   }));
 }
 
-export function scheduledOwner(entry: SessionEntry, active?: string) {
+export function backgroundOwner(entry: SessionEntry, active?: string) {
   if (entry.type === "custom") {
-    if (entry.customType === mintBotScheduleStart && typeof entry.data === "string") return entry.data;
-    if (["mintbot-input", mintBotScheduleEnd, startType].includes(entry.customType)) return;
+    if ((entry.customType === mintBotScheduleStart || entry.customType === mintBotFollowUpStart) && typeof entry.data === "string") return entry.data;
+    if (["mintbot-input", mintBotScheduleEnd, mintBotFollowUpEnd, startType].includes(entry.customType)) return;
   }
   if (entry.type === "message" && entry.message.role === "user") return;
   return active;
 }
 const eventType = "mintbot-task-event";
 const replyType = "mintbot-published-reply";
+
+export type MintBotWakeEvidence = { kind: "task" | "schedule"; id: string; content: string };
+export type MintBotWakeContext = { evidence?: MintBotWakeEvidence };
+
+/** The files keep the wake receipt. Its evidence belongs to the current SDK request. */
+export function mintBotWakeText(message: { customType: string; details?: unknown }, wake?: MintBotWakeEvidence): string | undefined {
+  if (!wake || !message.details || typeof message.details !== "object") return;
+  const details = message.details as { eventId?: string; runId?: string };
+  const matches = wake.kind === "task"
+    ? message.customType === eventType && details.eventId === wake.id
+    : message.customType === "mintbot-scheduled" && details.runId === wake.id;
+  return matches ? wake.content : undefined;
+}
 
 export const mintBotReactionType = "mintbot-reaction";
 export const mintBotReactionEmoji = z.string().max(32).regex(new RegExp("^\\p{RGI_Emoji}$", "v"), "请选择一个完整的表情。");
@@ -67,15 +82,18 @@ export function endMintBotEvent(manager: Manager, eventId: string) {
   manager.appendCustomEntry(endType, eventId);
 }
 
-export function recordMintBotEventDisposition(manager: Manager, eventId: string, disposition: MintBotMainDisposition) {
-  manager.appendCustomEntry(dispositionType, { eventId, disposition });
+export function recordMintBotEventDisposition(manager: Manager, eventId: string, disposition: MintBotMainDisposition, replyId?: string) {
+  const { text, ...fields } = disposition;
+  manager.appendCustomEntry(dispositionType, replyId && text !== undefined
+    ? { eventId, disposition: fields, replyId }
+    : { eventId, disposition });
 }
 
 /** A host marker scopes a work turn. A subsequent genuine user input also closes a crashed turn. */
 export function eventOwner(entry: SessionEntry, active?: string): string | undefined {
   if (entry.type === "custom") {
     if (entry.customType === startType && typeof entry.data === "string") return entry.data;
-    if (entry.customType === "mintbot-input" || entry.customType === mintBotScheduleStart || entry.customType === endType && entry.data === active) return;
+    if (entry.customType === "mintbot-input" || entry.customType === mintBotScheduleStart || entry.customType === mintBotFollowUpStart || entry.customType === endType && entry.data === active) return;
   }
   // An event run is triggered by a custom message. A genuine Pi user message cannot belong to it.
   if (entry.type === "message" && entry.message.role === "user") return;
@@ -85,11 +103,22 @@ export function eventOwner(entry: SessionEntry, active?: string): string | undef
 export function readMintBotEventDisposition(branch: readonly SessionEntry[], eventId: string): MintBotMainDisposition | undefined {
   let active: string | undefined;
   let last: MintBotMainDisposition | undefined;
+  let reply: { id: string; text: string } | undefined;
+  const schema = z.object({ eventId: z.literal(eventId), disposition: decision, replyId: z.string().optional() });
   for (const entry of branch) {
     active = eventOwner(entry, active);
-    if (active !== eventId || entry.type !== "custom" || entry.customType !== dispositionType) continue;
-    const marker = z.object({eventId: z.literal(eventId), disposition: decision}).safeParse(entry.data);
-    if (marker.success) last = marker.data.disposition;
+    if (active !== eventId || entry.type === "custom" && entry.customType === startType) {
+      reply = undefined;
+      continue;
+    }
+    if (entry.type === "message" && entry.message.role === "assistant" && entry.message.stopReason === "stop") {
+      reply = { id: entry.id, text: messageText(entry.message.content).trim() };
+    }
+    if (entry.type !== "custom" || entry.customType !== dispositionType) continue;
+    const marker = schema.safeParse(entry.data);
+    if (!marker.success) continue;
+    if (!marker.data.replyId) last = marker.data.disposition;
+    else if (reply?.id === marker.data.replyId && reply.text) last = { ...marker.data.disposition, text: reply.text };
   }
   return last;
 }
@@ -173,19 +202,22 @@ export function prepareMintBotEventHistory(manager: Manager, generation: string,
   const branch = manager.getBranch();
   const internal = new Set<string>();
   const indexed = new Set<string>();
-  const schedules = scheduledPublications(branch);
+  const background = backgroundPublications(branch);
   let active: string | undefined;
-  let scheduled: string | undefined;
+  let backgroundRun: string | undefined;
   const byId = new Map(notices.map(notice => [notice.id, notice]));
   for (const entry of branch) {
     active = eventOwner(entry, active);
-    scheduled = scheduledOwner(entry, scheduled);
-    if (scheduled && entry.id !== schedules.get(scheduled) && (entry.type === "custom_message" || entry.type === "message")) internal.add(entry.id);
+    backgroundRun = backgroundOwner(entry, backgroundRun);
+    // Pi owns the system entries that carry its prompt and tool declarations.
+    const editableMessage = entry.type === "message" &&
+      (entry.message.role === "user" || entry.message.role === "assistant" || entry.message.role === "toolResult");
+    if (backgroundRun && entry.id !== background.get(backgroundRun)?.replyId && (entry.type === "custom_message" || editableMessage)) internal.add(entry.id);
     if (entry.type === "custom_message") {
       const published = publishedReply(entry, generation, byId);
       if (published && !active) indexed.add(published.id);
       if (active || entry.customType === eventType) internal.add(entry.id);
-    } else if (active && entry.type === "message" && entry.message.role !== "system") {
+    } else if (active && editableMessage) {
       internal.add(entry.id);
     }
   }

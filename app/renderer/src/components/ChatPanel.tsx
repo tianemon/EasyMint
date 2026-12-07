@@ -1,4 +1,5 @@
 import { deliveryRows, useDeliveryTimeline } from "./chat-assets/delivery-timeline";
+import { TurnFileChangesCard, turnFileChangeRows, useTurnFileChanges } from "./TurnFileChanges";
 import { createPageOriginMapper } from "./chat-assets/reply-page-origins";
 import { InspectInlinePage, ReplyAssetLinks } from "./chat-assets/asset-context";
 import { selectionContext, stripSelectionContext } from "@shared/page-state";
@@ -49,6 +50,7 @@ import { BubbleActions, roleColor } from "./ChatBubbleActions";
 import { SentChatAttachments } from "./SentChatAttachments";
 import { isImagePath } from "@shared/image-files";
 import { AskUserCard } from "./AskUserCard";
+import { DevelopmentPlanReviews } from "./BackgroundPlanReviews";
 import { useAskStore } from "../stores/ask-store";
 import { MintAvatar } from "./MintAvatar";
 import { CollaborationModePicker } from "./CollaborationModePicker";
@@ -65,6 +67,7 @@ import { startsMessageIdentity } from "./chat-message-presentation";
 import { UserMessageText } from "./UserMessageText";
 import { ImageRecoveryDialog } from "./ImageRecoveryDialog";
 import { IMAGE_PARTIAL_PATH_NOTE, IMAGE_PATH_ONLY_NOTE, encodeAttachedImages, pendingImageBase64Bytes, type ContextImageEntry } from "@shared/image-context";
+import { isPastedTextPath, pastedTextIdFromPath, PASTED_TEXT_NOTE } from "@shared/pasted-text";
 import type { ChatQueueAction, ChatQueueDraft, ChatQueueItem } from "@shared/chat-message-queue";
 import type { Selection } from "./chat-assets/asset-context";
 
@@ -77,6 +80,8 @@ interface ChatPanelProps {
   sessionId?: string;
   /** 设计会话标记(tab 直传,避免多新 tab 反查错配导致用错 Mint-D/Mint 模板) */
   isDesigner?: boolean;
+  initialPrompt?: string;
+  onInitialPromptConsumed?: () => void;
   /** 所在 tab id(sendMessage 透传,onChatSession 回绑时精确锚定,防发送中切 tab/关 tab 错配) */
   tabId?: string;
   onSessionCreated?: (sessionId: string) => void;
@@ -210,7 +215,7 @@ function FlowErrorCardView({ card, onRetry, onRecoverImages, onDismiss }: {
 /** 压缩弹窗「写交接提示词」:让 Mint 总结当前会话,输出可复制的交接内容(不压缩) */
 const HANDOFF_PROMPT = "请总结当前会话的全部内容，并写一份交接提示词（包含项目状态、已完成的工作、当前进度、遇到的问题、下一步计划），以便在新会话中继续工作。请直接输出交接提示词内容，使用用户所用的语言。";
 
-export function ChatPanel({ projectPath, projectId, active = true, deferSandboxPrewarm = false, sessionId: existingSid, tabId, isDesigner, onSessionCreated, onActivity }: ChatPanelProps): JSX.Element {
+export function ChatPanel({ projectPath, projectId, active = true, deferSandboxPrewarm = false, sessionId: existingSid, tabId, isDesigner, initialPrompt, onInitialPromptConsumed, onSessionCreated, onActivity }: ChatPanelProps): JSX.Element {
   const locale = useUiLocale();
   const newConversationDraftKey = projectId ? `project:${projectId}` : "workspace";
   const tempSidRef = useRef<string | null>(null);
@@ -317,7 +322,44 @@ export function ChatPanel({ projectPath, projectId, active = true, deferSandboxP
 
   const imgInputRef = useRef<HTMLInputElement>(null);
   const docInputRef = useRef<HTMLInputElement>(null);
-  const [attaches, setAttaches] = useState<AttachItem[]>([]);
+  const [attaches, setAttachesState] = useState<AttachItem[]>([]);
+  const attachesRef = useRef<AttachItem[]>([]);
+  const setAttaches = useCallback((value: AttachItem[] | ((current: AttachItem[]) => AttachItem[])) => {
+    const next = typeof value === "function" ? value(attachesRef.current) : value;
+    attachesRef.current = next;
+    setAttachesState(next);
+  }, []);
+  const composerOwnerKey = existingSid ? `session:${existingSid}` : newConversationDraftKey;
+  const [pastedRestore, setPastedRestore] = useState<{key:string;status:"loading"|"ready"|"failed"}>(() => ({
+    key: composerOwnerKey, status: window.electronAPI.composerDrafts?.readPasted ? "loading" : "ready",
+  }));
+  const [pastedRestoreAttempt, setPastedRestoreAttempt] = useState(0);
+  const pastedDraftStatus = pastedRestore.key !== composerOwnerKey ? "loading" : pastedRestore.status === "ready" ? undefined : pastedRestore.status;
+  useEffect(() => {
+    const read = window.electronAPI.composerDrafts?.readPasted;
+    if (!read) { setPastedRestore({key:composerOwnerKey,status:"ready"}); return; }
+    let active = true;
+    setPastedRestore({key:composerOwnerKey,status:"loading"});
+    void read(composerOwnerKey).then(files => {
+      if (!active) return;
+      setAttaches(current => [...current, ...files.filter(file => !current.some(item => item.path === file.path))
+        .map(file => ({ name: file.name, path: file.path, kind: "doc" as const }))]);
+      setPastedRestore({key:composerOwnerKey,status:"ready"});
+    }).catch(() => { if (active) setPastedRestore({key:composerOwnerKey,status:"failed"}); });
+    return () => { active = false; };
+  }, [composerOwnerKey, pastedRestoreAttempt]);
+  const removeDraftAttachment = useCallback(async (attachment: AttachItem) => {
+    const id = pastedTextIdFromPath(attachment.path);
+    if (id) await window.electronAPI.composerDrafts?.removePasted?.(composerOwnerKey, [id]);
+  }, [composerOwnerKey]);
+  const clearSentPasteDrafts = useCallback(async (items: readonly AttachItem[], sessionId?: string) => {
+    const ids = items.flatMap(item => { const id = pastedTextIdFromPath(item.path); return id ? [id] : []; });
+    const remove = window.electronAPI.composerDrafts?.removePasted;
+    if (!ids.length || !remove) return;
+    const keys = new Set([composerOwnerKey, ...(sessionId ? [`session:${sessionId}`] : []), ...(sidRef.current ? [`session:${sidRef.current}`] : [])]);
+    try { await Promise.all([...keys].map(key => remove(key, ids))); }
+    catch { toast(uiText("ui.ChatInput.draftSaveFailed")); }
+  }, [composerOwnerKey]);
   const pendingImageBytes = useMemo(() => attaches.reduce((total, attachment) => total + pendingImageBase64Bytes(attachment.dataUrl), 0), [attaches]);
   // 点附件缩略图看原图：与聊天文件链接、文件树图片共用同一个查看器（状态在 viewer-store，查看器挂在 ProjectPage）
   const openViewer = useCallback((src: string, name: string) => useViewerStore.getState().openImage(src, name), []);
@@ -331,6 +373,7 @@ export function ChatPanel({ projectPath, projectId, active = true, deferSandboxP
   // 未就绪的值覆盖到磁盘（磁盘上的 full 被抹掉，重启后永远回 standard）
   const permissionHydratedRef = useRef(false);
   const permissionChangePendingRef = useRef<Promise<void> | null>(null);
+  const pendingDefaultPermissionRef = useRef<{ sessionId: string; mode: PermissionMode } | null>(null);
   const sandboxDraftTokenRef = useRef<string | null>(null);
   const sessionHydrationRef = useRef<Promise<void>>(Promise.resolve());
   // 本会话是否有独立的持久化权限值（来自缓存恢复）——有则不跟随全局默认：
@@ -472,21 +515,24 @@ export function ChatPanel({ projectPath, projectId, active = true, deferSandboxP
 
   /** 标准/只读 → 完全访问时说明风险并确认；切回或切到只读直接生效。模式会持久化为全局默认。 */
   const handlePermissionModeChange = useCallback(async (mode: PermissionMode) => {
-    if (mode === permissionMode || permissionChangePendingRef.current) return;
+    const windows = window.electronAPI.platform === "win32";
+    if ((!windows && mode === permissionMode) || permissionChangePendingRef.current) return;
     if (mode === "full" && permissionMode !== "full") {
       const ok = await confirmFullAccess();
       if (!ok) return;
     }
-    if (window.electronAPI.platform !== "win32") {
+    if (!windows) {
       setPermissionMode(mode);
       useSettingsStore.getState().setChatPermissionMode(mode);
       return;
     }
-    if (permissionChangePendingRef.current || mode === permissionModeRef.current) return;
+    if (permissionChangePendingRef.current) return;
+    let saveDefault = mode !== permissionModeRef.current;
     let finish!: () => void;
     permissionChangePendingRef.current = new Promise<void>(resolve => { finish = resolve; });
     const statusSid = sidRef.current;
     let currentStatusSid = statusSid;
+    let sessionWriteStarted = false;
     let sessionChanged = false;
     let targetSid = statusSid;
     useStatusStore.getState().pushSignal(statusSid, "sandbox-mode-change", uiText("ui.ChatPanel.switchingPermission"));
@@ -499,23 +545,32 @@ export function ChatPanel({ projectPath, projectId, active = true, deferSandboxP
         currentStatusSid = targetSid;
         useStatusStore.getState().pushSignal(currentStatusSid, "sandbox-mode-change", uiText("ui.ChatPanel.switchingPermission"));
       }
-      if (mode !== "standard" && tabId && sandboxDraftTokenRef.current) {
+      const savedSession = targetSid && !targetSid.startsWith("__new_");
+      const retry = pendingDefaultPermissionRef.current;
+      saveDefault ||= retry?.sessionId === targetSid && retry.mode === mode;
+      // For an existing session, commit read-only before waiting on sandbox teardown.
+      // The draft preparation effect cancels its separate token when the mode changes.
+      if (mode !== "standard" && (!savedSession || mode === "full") && tabId && sandboxDraftTokenRef.current) {
         await window.electronAPI.agent.cancelSandboxDraft(tabId, sandboxDraftTokenRef.current);
       }
       if (sidRef.current !== statusSid && sidRef.current !== targetSid) return;
-      if (targetSid && !targetSid.startsWith("__new_")) {
+      if (savedSession) {
+        sessionWriteStarted = true;
         await window.electronAPI.sessionCache.write(targetSid, { permissionMode: mode });
         sessionChanged = true;
         if (sidRef.current === statusSid || sidRef.current === targetSid) sessionPermissionOwnedRef.current = true;
       }
+      if (!saveDefault) return;
       await window.electronAPI.settings.set("chatPermissionMode", mode);
       useSettingsStore.setState({ chatPermissionMode: mode });
+      if (pendingDefaultPermissionRef.current?.sessionId === targetSid) pendingDefaultPermissionRef.current = null;
       if (sidRef.current !== statusSid && sidRef.current !== targetSid) return;
       permissionModeRef.current = mode;
       setPermissionMode(mode);
     } catch (error) {
-      const committed = !sessionChanged && targetSid && !targetSid.startsWith("__new_") &&
+      const committed = sessionWriteStarted && !sessionChanged &&
         (await window.electronAPI.sessionCache.read(targetSid).catch(() => null))?.permissionMode === mode;
+      if (saveDefault && (committed || sessionChanged)) pendingDefaultPermissionRef.current = { sessionId: targetSid, mode };
       if (committed && (sidRef.current === statusSid || sidRef.current === targetSid)) {
         sessionPermissionOwnedRef.current = true;
         permissionModeRef.current = mode;
@@ -525,7 +580,7 @@ export function ChatPanel({ projectPath, projectId, active = true, deferSandboxP
         permissionModeRef.current = mode;
         setPermissionMode(mode);
       }
-      toast(uiText(committed ? "ui.ChatPanel.sandboxPreparationFailed" : sessionChanged ? "ui.ChatPanel.defaultPermissionSaveFailed" : "ui.ChatPanel.permissionSwitchFailed", { v0: error instanceof Error ? error.message : String(error) }));
+      toast(uiText(committed ? "ui.ChatPanel.permissionChangeIncomplete" : sessionChanged ? "ui.ChatPanel.defaultPermissionSaveFailed" : "ui.ChatPanel.permissionSwitchFailed", { v0: error instanceof Error ? error.message : String(error) }));
     } finally {
       useStatusStore.getState().popSignal(currentStatusSid, "sandbox-mode-change");
       permissionChangePendingRef.current = null;
@@ -754,8 +809,10 @@ export function ChatPanel({ projectPath, projectId, active = true, deferSandboxP
   const activeTurnFirst = busy ? Array.from(turnTimings.values()).find(timing => timing.active)?.first : undefined;
   const turnPresentations = useMemo(() => buildTurnPresentations(messages, executionBusy), [messages, executionBusy]);
   const deliveries=useDeliveryTimeline(projectPath || "",sid,active);
+  const fileChanges = useTurnFileChanges(projectPath || "", sid, active);
   const replyTimeline = useMemo(() => ({versions: deliveries ?? [], pending: !deliveries || busy}), [deliveries,busy]);
   const deliveryCards=useMemo(()=>deliveryRows(messages,turnPresentations,deliveries ?? []),[messages,turnPresentations,deliveries]);
+  const fileChangeCards = useMemo(() => turnFileChangeRows(messages, turnPresentations, fileChanges), [messages, turnPresentations, fileChanges]);
   const linksByEntry = useMemo(() => {
     const entries = new Map<string, Map<string, string>>();
     for (const asset of deliveries ?? []) {
@@ -2302,7 +2359,11 @@ export function ChatPanel({ projectPath, projectId, active = true, deferSandboxP
     if (referencePreparation.current) await referencePreparation.current;
     const previousPending = pendingSendRef.current;
     if (previousPending?.awaitingChatId) await previousPending.ready;
-    while (permissionChangePendingRef.current) await permissionChangePendingRef.current;
+    // The host orders existing-session sends against the permission commit. Only a
+    // draft needs the renderer's choice saved before sending its first message.
+    if (!resolveSendSessionId(existingSid, previousPending?.resolvedSessionId, sidRef.current)) {
+      while (permissionChangePendingRef.current) await permissionChangePendingRef.current;
+    }
     if (modelChangePendingRef.current) await modelChangePendingRef.current;
     if (sidRef.current !== initialSid && sidRef.current !== previousPending?.resolvedSessionId) return;
     const sendSessionId = resolveSendSessionId(existingSid, previousPending?.resolvedSessionId, sidRef.current);
@@ -2319,7 +2380,7 @@ export function ChatPanel({ projectPath, projectId, active = true, deferSandboxP
       }
     }
     const msg = (retryMsg ? (retryMsg.text ?? "") : text).trim();
-    const activeAttaches = retryMsg ? (retryMsg.attaches ?? []) : attaches;
+    const activeAttaches = retryMsg ? (retryMsg.attaches ?? []) : attachesRef.current;
     if (!msg && activeAttaches.length === 0) return;
     // 用户发新消息 → 关闭压缩询问(继续对话 = 弹窗作废;选项 1/4 会 abort 新回合,不能误打断)。
     // 关闭动作放发送入口而非 turn_start——turn_start 回合内每工具批次都发,会误关 Mint 输出中
@@ -2345,6 +2406,7 @@ export function ChatPanel({ projectPath, projectId, active = true, deferSandboxP
       const tag = a.kind === "image" ? "Image" : "File";
       parts.push(`[${tag} #${i + 1}: ${a.path}]`);
     });
+    if (activeAttaches.some(attachment => isPastedTextPath(attachment.path))) parts.push(PASTED_TEXT_NOTE);
     if (hasPathOnlyImage) {
       parts.push(images.length === 0 ? IMAGE_PATH_ONLY_NOTE : IMAGE_PARTIAL_PATH_NOTE);
     }
@@ -2403,6 +2465,7 @@ export function ChatPanel({ projectPath, projectId, active = true, deferSandboxP
             images: images.length ? images : undefined, assetContext: selectedContext, reference: queuedReference,
           });
           if (accepted) {
+            await clearSentPasteDrafts(activeAttaches, sendSessionId);
             setAttaches(current => current.filter(file => !activeAttaches.includes(file)));
             return true;
           }
@@ -2457,6 +2520,7 @@ export function ChatPanel({ projectPath, projectId, active = true, deferSandboxP
       steeringRef.current = true;
       try {
         await window.electronAPI.agent.steer(sendSessionId, agentText, images.length > 0 ? images : undefined, tabId);
+        await clearSentPasteDrafts(activeAttaches, sendSessionId);
       } catch { /* steer 失败不影响 UI */ }
       return;
     }
@@ -2500,6 +2564,7 @@ export function ChatPanel({ projectPath, projectId, active = true, deferSandboxP
       });
       const mode = window.electronAPI.platform === "win32" ? permissionModeRef.current : permissionMode;
       const result = await window.electronAPI.agent.sendMessage(effectivePath, agentText, { sessionId: sendSessionId, permissionMode: mode ?? "standard", collaborationModeIds, memoryMode: memoryModeRef.current, images: images.length > 0 ? images : undefined, thinkingLevel: overrides.thinkingLevel, model: overrides.model, tabId });
+      await clearSentPasteDrafts(activeAttaches, result.sessionId);
       pendingSend.resolvedSessionId = result.sessionId;
       setCurrentRunId(result.chatId); currentChatRef.current = result.chatId;
       if (needsDeferredStop(pendingSend)) {
@@ -2534,7 +2599,15 @@ export function ChatPanel({ projectPath, projectId, active = true, deferSandboxP
       // 不说这一句的话用户只看到「发送失败」，不知道上下文已经被截断了
       if (sentMsgId != null) showFlowError("send", errText, { sourceMsgId: sentMsgId, anchorMsgId: sentMsgId, tone: "warn", ...(opts?.afterRewind ? { hint: uiText("ui.ChatPanel.thisMessageHasLeftTheContextSelect"), afterRewind: true } : {}) });
     }
-  }, [active, assets?.session, assets?.selection, busy, attaches, projectPath, permissionMode, collaboration.getIds, collaboration.cancelCreation, tabId, applyStopRewind]);
+  }, [active, assets?.session, assets?.selection, busy, attaches, projectPath, permissionMode, collaboration.getIds, collaboration.cancelCreation, tabId, applyStopRewind, clearSentPasteDrafts]);
+
+  const initialPromptSent = useRef(false);
+  useEffect(() => {
+    if (!active || !initialPrompt || existingSid || initialPromptSent.current || (projectId && !projectPath)) return;
+    initialPromptSent.current = true;
+    onInitialPromptConsumed?.();
+    void sendText(initialPrompt);
+  }, [active, initialPrompt, existingSid, onInitialPromptConsumed, projectId, projectPath, sendText]);
 
   const handleQueuedMessage = useCallback(async (id: string, action: ChatQueueAction) => {
     const sessionId = sidRef.current;
@@ -2925,11 +2998,15 @@ export function ChatPanel({ projectPath, projectId, active = true, deferSandboxP
       <ChatInput
         active={active}
         projectPath={projectPath}
-        draftKey={existingSid ? `session:${existingSid}` : newConversationDraftKey}
+        projectId={projectId}
+        draftKey={composerOwnerKey}
         newConversationDraftKey={newConversationDraftKey}
         busy={busy}
         attaches={attaches}
         setAttaches={setAttaches}
+        onRemoveAttachment={removeDraftAttachment}
+        pastedDraftStatus={pastedDraftStatus}
+        onRetryPastedDraft={() => setPastedRestoreAttempt(value => value + 1)}
         onSend={sendText}
         queueItems={chatQueue?.sessionId === sid ? chatQueue.items : undefined}
         onQueueAction={handleQueuedMessage}
@@ -3116,6 +3193,7 @@ export function ChatPanel({ projectPath, projectId, active = true, deferSandboxP
                       {v.inlineOnly || v.display==="inline" ? <InlineAsset content={v.assetId+"/"+v.version+"\n"+v.title} at={{sessionId:v.sessionId,entryId:v.entryId,slot:-1}}/> :
                         <AssetCard item={{target:{assetId:v.assetId,version:v.version},name:v.filename}}/>}
                     </div>)}
+                    {fileChangeCards.get(vi.index)?.map(record => <TurnFileChangesCard key={record.id} root={projectPath} sessionId={sid} record={record} busy={executionBusy} />)}
                     {/* 委派进度卡片：任意时刻最多一张(跨批次合并,含所有委派的任务行),
                         固定在「最新 triggerMsgId」对应消息下方(左对齐气泡)；全部委派缺
                         triggerMsgId(委派由 Mint 主动发起,消息未落盘时捕获不到)时
@@ -3123,7 +3201,7 @@ export function ChatPanel({ projectPath, projectId, active = true, deferSandboxP
                     {delegationList.length > 0
                       && (anchorMsgId === msg.id
                         || (anchorMsgId === undefined && vi.index === messages.length - 1 && msg.role === "ai")) ? (
-                      <div className="flex gap-4 items-start" style={{ padding: "0 calc(var(--s8) + var(--s4))" }}>
+                      <div className="flex gap-4 items-start px-[var(--chat-assistant-padding)]">
                         <DelegationProgress delegations={delegationList} />
                       </div>
                     ) : null}
@@ -3133,7 +3211,7 @@ export function ChatPanel({ projectPath, projectId, active = true, deferSandboxP
                       const cards = errorsByAnchor.get(msg.id);
                       if (!cards || cards.length === 0) return null;
                       return (
-                        <div className="flex gap-4 items-start mt-1" style={{ padding: "0 calc(var(--s8) + var(--s4))" }}>
+                        <div className="flex gap-4 items-start mt-1 px-[var(--chat-assistant-padding)]">
                             <div className="min-w-0 space-y-1">
                             {cards.map((card) => (
                               <FlowErrorCardView key={`flow-err-${card.id}`} card={card} onRetry={handleRetryError} onRecoverImages={(item) => { void handleRecoverImages(item); }} onDismiss={handleDismissError} />
@@ -3158,6 +3236,7 @@ export function ChatPanel({ projectPath, projectId, active = true, deferSandboxP
             <AskUserCard key={pendingAsk.requestId} request={pendingAsk} />
           </div>
         )}
+        <div className="mx-[var(--chat-content-inset)]"><DevelopmentPlanReviews sessionId={sid} /></div>
         {liveProcess ? <div className="execution-live-process">
           <ExecutionProcess key={liveProcess.key} id={`${sid}:${liveProcess.key}`} chunks={liveProcess.chunks!} active liveStatusSessionId={sidRef.current} onInspect={inspectProcess} onContextMenu={handleMsgContextMenu} />
         </div> : <StatusBar sessionId={sidRef.current} showCompletedOutcome={false} />}
@@ -3166,7 +3245,7 @@ export function ChatPanel({ projectPath, projectId, active = true, deferSandboxP
       {/* Attach preview — above thinking when busy;左右边距与输入卡片(--chat-content-inset)一致,条与卡片同宽,内部 px-4 对齐 input-top 的 --s4 内边距;
           复用 ChatInput 胶囊式组件(busy/非 busy 视觉一致,不再有 64px 放大缩略图) */}
       {busy && attaches.length > 0 && (
-        <div className="mx-[var(--chat-content-inset)] px-4 py-2 bg-surface-alt/30 border-t border-border/50 shrink-0"><AttachPreview attaches={attaches} setAttaches={setAttaches} onPreview={openViewer} /></div>
+        <div className="mx-[var(--chat-content-inset)] px-4 py-2 bg-surface-alt/30 border-t border-border/50 shrink-0"><AttachPreview attaches={attaches} setAttaches={setAttaches} onPreview={openViewer} onRemoveAttachment={removeDraftAttachment} /></div>
       )}
 
       {/* 气泡锚点容器:仅用于气泡悬浮定位(独立于输入卡片 DOM,悬浮在卡片上方)。

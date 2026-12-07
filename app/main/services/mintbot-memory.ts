@@ -8,8 +8,6 @@ import { applyMemoryEdits, memoryExcerpt } from "./memory/markdown";
 import { messageText } from "./memory/source";
 import type { MemoryDocumentScope } from "../../shared/memory";
 
-const polite = /^(?:(?:请你|请|麻烦你|麻烦|帮我|please|could you)\s*)+/iu;
-const durable = /记忆|长期|全局|偏好|约定|记住|以后|今后|从现在起|memory|preference|from now on/iu;
 const reportedLead = /^(?:举例|例如|假设|如果我说|只是转述)|^(?:他|她|他们|同事|客户|别人|有人|对方|文档|记录|对话).{0,24}(?:说|写|告诉|要求|提到)|(?:说|写|告诉|要求|提到|原话|(?:said|wrote|asked|told)(?:\s+me)?)\s*[:：]?$/iu;
 const clausePattern = /[^，,]+/gu;
 const localScope = /本项目|这个项目|当前项目|本仓库|这个仓库|当前仓库|this project|this task|只针对.{0,10}(?:项目|任务)|这次任务/iu;
@@ -19,7 +17,6 @@ const previousMemoryReference = /^\s*[这那]一?(?:条|句|段|件事)|\b(?:rem
 const readActions = ["search", "read_history"] as const;
 const writeActions = ["save", "update", "revoke"] as const;
 const transcriptRemoval = /(?:忘掉|忘记|清空|删除|撤销).{0,12}(?:原始对话|原始聊天|聊天记录|聊天历史|对话历史)|\b(?:forget|delete|clear)\b.{0,25}\b(?:chat|transcript|conversation)\b/iu;
-const sentenceBoundary = /[。；;！？!?\n]|\.(?:\s|$)/u;
 const sentenceContent = /(?:(?![。；;！？!?\n]|\.(?:\s|$)).)+/gu;
 
 function memoryInstruction(text: string): string {
@@ -33,25 +30,6 @@ function memoryInstruction(text: string): string {
     const attribution = [...sentence.matchAll(clausePattern)].find(clause => reportedLead.test(clause[0].trim()));
     return attribution ? sentence.slice(0, attribution.index) + hide(sentence.slice(attribution.index)) : sentence;
   });
-}
-
-export function botMemoryIntent(text: string): "remember" | "correct" | "revoke" | "decision" | undefined {
-  const direct = memoryInstruction(text).trim();
-  if (memoryVeto.test(direct) || transcriptRemoval.test(direct) || localScope.test(direct) || /仅讨论|先讨论|例如|假设|如果我说|只是转述|暂时|本轮/iu.test(direct)) return;
-  // Preserve suffix requests like "这条帮我记住", without promoting narrated or quoted requests.
-  for (const sentence of direct.split(sentenceBoundary)) {
-    for (const raw of sentence.split(/[，,]/u)) {
-      const command = raw.trim().replace(polite, "");
-      if (/^(?:(?:忘掉|忘记|撤销)\s*(?:这条|那条|这项|那项|这个|那个|以前|之前|先前|已保存|全局|长期|记忆|偏好|约定)|(?:forget|revoke)\b\s+(?:this|that|my|the)\b)/iu.test(command)) return "revoke";
-      if (/^(?:(?:把|将)(?:这条|这个|先前的|之前的)?(?:全局|长期)?(?:记忆|偏好|约定).{0,15}(?:更新|纠正|更正|改一下|改成|改为)|(?:更新|更正)(?:这条|这个)?(?:记忆|长期偏好))/u.test(command)) return "correct";
-      if (/^(?:更正(?:一下)?|纠正(?:一下)?|改口|我改口|我改主意了|把.+(?:记忆|约定).{0,12}(?:改|更新)|(?:之前|原来)(?:那条|说的|记的).{0,60}(?:改成|改为|更正)|correct|update my memory|i changed my mind)/iu.test(command) && durable.test(sentence)) return "correct";
-      const remember = command.replace(/^这(?:一条|条|个偏好|个约定|件事)\s*/u, "").replace(polite, "");
-      if (/^(?:(?:长期|永久)\s*)?(?:记住|记一下|记下来|保存(?:这条|为记忆)|remember\b|save this\b)/iu.test(remember)) return "remember";
-    }
-  }
-  const start = direct.replace(polite, "");
-  if (/^(?:今后|以后|从现在起|我的偏好是|going forward|from now on)/iu.test(start) ||
-      /^(?:我决定|我确定|最终决定|定下来)/u.test(start) && durable.test(start)) return "decision";
 }
 
 function hasDirectMemoryQuote(text: string, quote: string) {

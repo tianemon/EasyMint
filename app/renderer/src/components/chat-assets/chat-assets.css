@@ -163,6 +163,10 @@
   border-radius: var(--radius-lg);
   background: var(--color-surface-alt);
 }
+.chat-message-content .em-delivery-footer .em-asset-card {
+  margin-inline: calc(var(--chat-content-inset) - var(--chat-message-padding-start))
+    calc(var(--chat-content-inset) - var(--chat-message-padding-end) - var(--chat-scrollbar-width, 0px));
+}
 .em-asset-card-name {
   display: flex;
   align-items: center;
@@ -375,6 +379,14 @@
 }
 .em-asset-inline > .em-diagram {
   margin: 0;
+}
+.project-chat-area .chat-message-content .em-asset-inline > :is(.em-diagram, .em-inline-page) {
+  max-inline-size: var(--chat-preview-width);
+}
+/* Center wide previews in the chat area even inside an indented message. */
+.project-chat-area .chat-message-content .em-asset-inline > :is(.em-diagram, .em-inline-page):not(.execution-process-viewport *) {
+  inline-size: var(--chat-preview-width);
+  margin-inline-start: calc((100% - var(--chat-preview-width) + var(--chat-message-padding-end) - var(--chat-message-padding-start) + var(--chat-scrollbar-width, 0px)) / 2);
 }
 .em-visual {
   position: relative;
@@ -600,10 +612,10 @@
   position: relative;
 }
 .shell-v3:has(> .em-asset-panel) .main-area {
-  --chat-content-inset: var(--s6);
+  --chat-base-inset: var(--s6);
 }
 .shell-v3:has(> .em-asset-panel[data-compact-chat]) .main-area {
-  --chat-content-inset: var(--s3);
+  --chat-base-inset: var(--s3);
 }
 .shell-v3:has(> .em-asset-panel) [data-chat-active] .input-card {
   anchor-name: --asset-composer;
@@ -627,10 +639,11 @@
   right: 6px;
 }
 .shell-v3:has(> .em-asset-panel) .chat-message-content {
-  padding-inline: max(0px, calc(var(--chat-content-inset) - var(--s4)))
-    max(28px, calc(var(--chat-content-inset) - var(--s4)));
+  --chat-message-padding-start: max(0px, calc(var(--chat-content-inset) - var(--s4)));
+  --chat-message-padding-end: max(28px, calc(var(--chat-content-inset) - var(--s4)));
+  --chat-assistant-padding: var(--s4);
 }
-.shell-v3:has(> .em-asset-panel) .chat-message-content :is(.msg-in, .msg-system-row) {
+.shell-v3:has(> .em-asset-panel) .chat-message-content .msg-in-user {
   padding-inline: var(--s4);
 }
 
@@ -648,7 +661,7 @@
   & .composer-settings {
     display: flex;
     align-items: center;
-    gap: var(--s1);
+    gap: var(--s1) var(--s2);
     min-width: 0;
     flex-wrap: wrap;
     justify-content: flex-end;

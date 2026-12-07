@@ -1,0 +1,91 @@
+import { mkdirSync, readFileSync } from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { setTimeout as delay } from "node:timers/promises";
+import { z } from "zod";
+
+const [command, ...args] = process.argv.slice(2);
+const options = z.object({
+  root: z.string().optional(), host: z.string().default(process.env.EASYMINT_MIBO_BIND ?? "127.0.0.1"), port: z.coerce.number().int().min(0).max(65535).default(Number(process.env.EASYMINT_MIBO_PORT ?? "47779")),
+  cert: z.string().optional(), key: z.string().optional(), resources: z.string().optional(),
+  version: z.string().optional(), bootstrap: z.enum(["true", "false"]).default("false"),
+  source: z.string().optional(), output: z.string().optional(),
+}).strict();
+
+async function main() {
+  if (!command || command === "--help" || command === "help") {
+    console.log("mibo-host serve|invite|health|transfer-out|transfer-in [--root PATH] [--host ADDRESS] [--port PORT] [--cert PATH --key PATH]");
+    console.log("mibo-host client-pair|client-grant [--root EM_DATA_DIR] < input.json");
+    console.log("mibo-host claim-owner [--root PATH] < input.json");
+    return;
+  }
+  const entries: Record<string, string> = {};
+  if (process.env.EASYMINT_MIBO_TLS_CERT) entries.cert = process.env.EASYMINT_MIBO_TLS_CERT;
+  if (process.env.EASYMINT_MIBO_TLS_KEY) entries.key = process.env.EASYMINT_MIBO_TLS_KEY;
+  for (let i = 0; i < args.length; i += 2) {
+    if (!args[i]?.startsWith("--") || !args[i + 1] || args[i + 1].startsWith("--")) throw new Error("无效的 MiBo 启动参数。");
+    entries[args[i].slice(2)] = args[i + 1];
+  }
+  const config = options.parse(entries);
+  if (command === "client-pair" || command === "client-grant") {
+    const home = path.resolve(config.root ?? (process.env.EASYMINT_HOME?.trim() || path.join(os.homedir(), ".easymint")));
+    const input: unknown = JSON.parse(readFileSync(0, "utf8").replace(/^\uFEFF/u, ""));
+    const { pairMiBoDesktopClient, grantMiBoDesktopProject } = await import("./services/mibo-client-setup");
+    const result = command === "client-pair" ? await pairMiBoDesktopClient(home, input) : await grantMiBoDesktopProject(home, input);
+    console.log(JSON.stringify(result));
+    return;
+  }
+  const root = path.resolve(config.root ?? path.join(os.homedir(), ".mibo-host"));
+  mkdirSync(root, { recursive: true, mode: 0o700 });
+  process.env.EASYMINT_HOME = root;
+  process.env.PI_CODING_AGENT_DIR = path.join(root, "agent");
+  if (config.resources) process.env.EASYMINT_MIBO_RESOURCES = path.resolve(config.resources);
+  if (config.version) process.env.EASYMINT_MIBO_VERSION = config.version;
+  if (command === "transfer-out" || command === "transfer-in") {
+    const { transferMiBoOut, transferMiBoIn } = await import("./services/mibo-transfer");
+    const folder = command === "transfer-out" ? config.output : config.source;
+    if (!folder) throw new Error("请指定交接目录，导出使用 --output，接管使用 --source。");
+    console.log(JSON.stringify(command === "transfer-out" ? transferMiBoOut(root,path.resolve(folder)) : transferMiBoIn(root,path.resolve(folder))));
+    return;
+  }
+  if (command === "invite") {
+    const { makeMiBoInvitation } = await import("./services/mibo-link");
+    console.log(makeMiBoInvitation(root));
+    return;
+  }
+  if (command === "claim-owner") {
+    const { claimMiBoManagement } = await import("./services/mibo-link");
+    console.log(JSON.stringify(claimMiBoManagement(root, JSON.parse(readFileSync(0, "utf8").replace(/^\uFEFF/u, "")))));
+    return;
+  }
+  if (command === "health") {
+    const { loopback, rpcRequest } = await import("./services/mibo-link");
+    const host = loopback(config.host) ? config.host : config.cert ? config.host : "127.0.0.1";
+    const address = process.env.EASYMINT_MIBO_HEALTH_URL ??
+      (config.cert ? "https://" : "http://") + (host === "::1" ? "[::1]" : host) + ":" + config.port;
+    const cert = config.cert && readFileSync(config.cert, "utf8");
+    for (let attempt = 0; ; attempt++) {
+      try { await rpcRequest(address, "/health", undefined, undefined, cert, 2000); break; }
+      catch (error) { if (attempt >= 9) throw error; await delay(500); }
+    }
+    return;
+  }
+  if (command !== "serve") throw new Error("未知的 MiBo 命令。请使用 --help。");
+  const { startMiBoHost } = await import("./services/mibo-host");
+  const host = await startMiBoHost(root, config);
+  console.log(JSON.stringify({ miboReady: true, ...host.address }));
+  let stopping = false;
+  const close = () => {
+    if (stopping) return;
+    stopping = true;
+    void host.close().then(() => process.exit(0), error => { console.error(error); process.exit(1); });
+  };
+  process.on("SIGINT", close);
+  process.on("SIGTERM", close);
+  if (config.bootstrap === "true") process.stdin.on("end", close).resume();
+}
+
+void main().catch(error => {
+  console.error(error instanceof Error ? error.message : String(error));
+  process.exit(1);
+});

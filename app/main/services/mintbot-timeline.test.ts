@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import {mkdtempSync,readFileSync,writeFileSync,rmSync,realpathSync,statSync,renameSync} from "node:fs";
 import {tmpdir} from "node:os";
 import path from "node:path";
@@ -11,13 +12,14 @@ import {SessionManager} from "@earendil-works/pi-coding-agent";
 
 vi.mock("./pi-sdk",()=>({getSessionManagerClass:async()=>SessionManager,getDefineToolFn:async()=>(tool:unknown)=>tool}));
 const roots:string[]=[];
+const generation = randomUUID();
 afterEach(()=>{vi.restoreAllMocks();for(const dir of roots.splice(0))rmSync(dir,{recursive:true,force:true});});
 const instant=new Date(2026,11,1,10).getTime(),iso=(t:number)=>new Date(t).toISOString();
 function fixture(){
   const root=mkdtempSync(path.join(tmpdir(),"bot-history-test-"));roots.push(root);
-  const journal=path.join(root,"conversation.jsonl"),taskFile=path.join(root,"tasks.json");
-  const inputs=new MintBotInputs(root),ledger=new MintBotHandoff(taskFile,()=>{});
-  const timeline=new MintBotTimeline(journal,root,"initial",inputs,ledger);
+  const journal=path.join(root,"journal.jsonl"),taskFile=path.join(root,"tasks.json");
+  const inputs=new MintBotInputs(root, generation),ledger=new MintBotHandoff(taskFile,()=>{});
+  const timeline=new MintBotTimeline(journal,root,generation,inputs,ledger);
   const add=(id:string,text:string,timestamp:number,state="done",names?:string,cutoff?:number)=>{
     inputs.accept({id,text,files:[],cutoff});
     const db=new DatabaseSync(path.join(root,"inputs.sqlite"));
@@ -41,8 +43,8 @@ it("pages through a search budget without reading the full inputs table and free
   const f=fixture();
   f.add("seed","needle",instant-1000);
   const db=new DatabaseSync(path.join(f.root,"inputs.sqlite"));
-  try{db.exec("BEGIN");const insert=db.prepare("INSERT INTO inputs(id,text,state,timestamp,generation) VALUES(?,?,'done',?,'initial')");
-    for(let i=0;i<510;i++)insert.run("row-"+i,"noise",instant-600+i);db.exec("COMMIT");}finally{db.close();}
+  try{db.exec("BEGIN");const insert=db.prepare("INSERT INTO inputs(id,text,state,timestamp,generation) VALUES(?,?,'done',?,?)");
+    for(let i=0;i<510;i++)insert.run("row-"+i,"noise",instant-600+i,generation);db.exec("COMMIT");}finally{db.close();}
   f.add("now","search",instant);
   const windows=vi.spyOn(f.inputs,"historyWindow");
   const ask=await f.tool(), first=await ask({action:"search",query:"needle"});
@@ -68,6 +70,25 @@ it("clips the current input and later same-millisecond messages and marks an una
   expect((await ask({action:"search",query:"old"})).matches).toHaveLength(2);
 });
 
+it("pages backwards through the same visible order, including same-time inputs and replies", async () => {
+  const f = fixture();
+  f.add("b", "first accepted", instant);
+  f.add("a", "second accepted", instant);
+  f.writeJournal([
+    message("q", null, "user", "old question", instant - 1),
+    message("r", "q", "assistant", "answer", instant),
+  ]);
+  const newest = await f.timeline.page(1);
+  expect(newest.messages.map(message => message.text)).toEqual(["answer"]);
+  expect(newest.hasOlder).toBe(true);
+  const beforeReply = await f.timeline.pageBefore(newest.messages[0]!.ref, 1);
+  expect(beforeReply).toMatchObject({ messages: [{ text: "second accepted" }], hasOlder: true });
+  const older = await f.timeline.pageBefore(beforeReply!.messages[0]!.ref, 2);
+  expect(older).toMatchObject({ messages: [{ text: "old question" }, { text: "first accepted" }], hasOlder: false });
+  expect(await f.timeline.pageBefore("retired:input/a", 2)).toBeNull();
+  expect(await f.timeline.pageBefore(generation + ":input/missing", 2)).toBeNull();
+});
+
 it("reads legacy turns without writing their journal; supports local calendar days, adjacent text and raw pagination",async()=>{
   const f=fixture(),before=instant-86400000;
   f.writeJournal([message("old",null,"user","legacy question",before),message("r","old","assistant","answer legacy "+ "长".repeat(6500),before+1)],1);
@@ -88,9 +109,9 @@ it("uses receipt names and keeps unindexed legacy Pi messages on the active bran
     message("off","u","assistant","off-branch",instant-2),message("on","u","assistant","valid branch",instant-1)]);
   f.add("now","recent",instant);const ask=await f.tool();
   expect((await ask({action:"search",query:"样本图"})).matches[0]).toMatchObject({source:"input",attachments:"样本图.png"});
-  expect((await ask({action:"search",query:"journal only"})).matches[0].ref).toBe("initial:pi/journal/u");
-  await expect(ask({action:"read",ref:"initial:pi/journal/off"})).rejects.toThrow("有效分支");
-  expect((await ask({action:"read",ref:"initial:pi/journal/on"})).match.text).toBe("valid branch");
+  expect((await ask({action:"search",query:"journal only"})).matches[0].ref).toBe(generation + ":pi/journal/u");
+  await expect(ask({action:"read",ref:generation + ":pi/journal/off"})).rejects.toThrow("有效分支");
+  expect((await ask({action:"read",ref:generation + ":pi/journal/on"})).match.text).toBe("valid branch");
 });
 
 it("enumerates more than one delivery page and enforces the original persisted cutoff",async()=>{
@@ -114,9 +135,9 @@ it("reports missing originals and keeps a legacy reference usable after native j
   },()=>false);
   f.add("after","question",instant+1);
   const ask=await f.tool("after",instant+1);
-  expect((await ask({action:"read",ref:"initial:input/now"})).match.files).toEqual([{id:receipt.id,path:file,available:true}]);
+  expect((await ask({action:"read",ref:generation + ":input/now"})).match.files).toEqual([{id:receipt.id,path:file,available:true}]);
   renameSync(file,file+".moved");
-  expect((await ask({action:"read",ref:"initial:input/now"})).match.files[0].available).toBe(false);
+  expect((await ask({action:"read",ref:generation + ":input/now"})).match.files[0].available).toBe(false);
 });
 
 it("does not reuse a cached tool projection after clear, and uses a conservative legacy cutoff on a clock rollback",async()=>{
@@ -124,7 +145,7 @@ it("does not reuse a cached tool projection after clear, and uses a conservative
   f.add("prior","private",instant-1);f.add("now","request",instant);
   const ask=await f.tool();expect((await ask({action:"latest"})).messages[0].text).toBe("private");
   f.inputs.clearHistory();
-  await expect(ask({action:"read",ref:"initial:input/prior"})).rejects.toThrow("清空");
+  await expect(ask({action:"read",ref:generation + ":input/prior"})).rejects.toThrow("清空");
   vi.spyOn(f.ledger,"notices").mockReturnValue([{timestamp:instant-1,sequence:1},{timestamp:instant,sequence:2},{timestamp:instant-1,sequence:3}] as ReturnType<MintBotHandoff["notices"]>);
   expect(f.timeline.legacyCutoff(instant)).toBe(1);
 });
@@ -147,7 +168,7 @@ it("previews queued and saved images without putting image bytes in each history
   const requestId="photo";
   f.inputs.accept({id:requestId,text:"看看这张图",files:[selected,notes]});
   const page=await f.timeline.page();
-  expect(page.messages).toMatchObject([{ref:"initial:input/photo",attachedFileNames:[notes.name],imageCount:1}]);
+  expect(page.messages).toMatchObject([{ref:generation + ":input/photo",attachedFileNames:[notes.name],imageCount:1}]);
   expect(JSON.stringify(page)).not.toContain(png);
   expect(await f.timeline.sentImages(page.messages[0].ref)).toEqual([selected.image]);
 
@@ -161,7 +182,7 @@ it("previews queued and saved images without putting image bytes in each history
   writeFileSync(f.journal,saved);
   f.inputs.finish(requestId,"done");
 
-  const reopened=new MintBotTimeline(f.journal,f.root,"initial",f.inputs,f.ledger);
+  const reopened=new MintBotTimeline(f.journal,f.root,generation,f.inputs,f.ledger);
   expect((await reopened.page()).messages).toMatchObject([{ref:page.messages[0].ref,attachedFileNames:[notes.name],imageCount:1}]);
   expect(await reopened.sentImages(page.messages[0].ref)).toEqual([selected.image]);
   expect(await reopened.sentImages("cleared:input/photo")).toEqual([]);

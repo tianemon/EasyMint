@@ -54,6 +54,45 @@ it("uses local scheduled time through daylight-saving gaps and repeated hours", 
   expect(() => calendar({ repeat: "once", date: "2026-03-08", time: "02:30", timeZone: "America/New_York" }).next(0)).toThrow("没有这个时刻");
 });
 
+it("shares identical results across old and new runs while preserving the comparison history", async () => {
+  const f = setup();
+  const db = new DatabaseSync(f.file);
+  db.exec(`CREATE TABLE schedules (
+    id TEXT PRIMARY KEY, revision INTEGER NOT NULL, state TEXT NOT NULL, next_at INTEGER,
+    definition TEXT NOT NULL, session_file TEXT
+  );
+  CREATE TABLE schedule_runs (
+    id TEXT PRIMARY KEY, task_id TEXT NOT NULL REFERENCES schedules(id),
+    scheduled_at INTEGER NOT NULL, state TEXT NOT NULL, result TEXT,
+    UNIQUE(task_id, scheduled_at)
+  )`);
+  const definition = { ...agent(), sessionTarget: { kind: "mintbot", generation: "fixture", requestId: "original" } };
+  const body = "核对了已知来源，当前版本仍保持原样。".repeat(24);
+  db.prepare("INSERT INTO schedules VALUES (?, ?, ?, NULL, ?, NULL)").run("legacy", 1, "ended", JSON.stringify(definition));
+  const insert = db.prepare("INSERT INTO schedule_runs VALUES (?, 'legacy', ?, 'completed', ?)");
+  insert.run("first", at - 2 * DAY, body);
+  insert.run("second", at - DAY, body);
+  db.close();
+
+  const service = f.open();
+  expect(service.read("legacy", "fixture")?.runs.map(run => run.result)).toEqual([body, body]);
+  f.execute.mockImplementation(async (_task, run) => {
+    expect(run.previous).toEqual({ at: at - DAY, text: body });
+    run.started();
+    return { text: body };
+  });
+  service.runNow("legacy", undefined, "fixture");
+  await vi.advanceTimersByTimeAsync(0);
+  await service.close();
+  const restarted = f.open();
+  expect(restarted.read("legacy", "fixture")?.runs.map(run => run.result)).toEqual([body, body, body]);
+  const stored = new DatabaseSync(f.file);
+  expect(stored.prepare("SELECT body FROM schedule_result_bodies").all()).toEqual([{ body }]);
+  expect(stored.prepare("SELECT count(*) AS copies FROM schedule_runs WHERE result IS NULL AND result_body_id IS NOT NULL").get())
+    .toEqual({ copies: 3 });
+  stored.close();
+});
+
 it("claims a due reminder once across wake and restart, without invoking a model", async () => {
   const f = setup();
   const first = f.open();
@@ -66,6 +105,24 @@ it("claims a due reminder once across wake and restart, without invoking a model
   expect(f.execute).not.toHaveBeenCalled();
   expect(f.notify).toHaveBeenCalledExactlyOnceWith({ title: "发布检查", body: "检查发版状态", late: false, scheduledAt: at, timeZone: "Asia/Shanghai" });
   expect(rest.list()[0]).toMatchObject({ task: { id: task.id, state: "ended", nextAt: null }, runs: [{ scheduledAt: at, state: "completed" }] });
+});
+
+it("checks the saved origin again before an agent run or a direct reminder", async () => {
+  const f = setup();
+  let allowed = true;
+  const origin = { kind: "mintbot", generation: "fixture", requestId: "device-request" } as const;
+  const service = new ScheduledTasks({ ...f, owner: "mibo", interruption: source =>
+    allowed || source?.requestId !== origin.requestId ? undefined : "设备权限已撤销。" });
+  services.push(service);
+  const plan = service.createForBot(agent(), origin, "agent-operation");
+  const notice = service.createForBot(reminder, origin, "notification-operation");
+  service.start();
+  allowed = false;
+  await vi.advanceTimersByTimeAsync(1000);
+  expect(service.read(plan.id, origin.generation)?.runs).toMatchObject([{ state: "interrupted", result: "设备权限已撤销。" }]);
+  expect(service.read(notice.id, origin.generation)?.runs).toMatchObject([{ state: "interrupted", result: "设备权限已撤销。" }]);
+  expect(f.execute).not.toHaveBeenCalled();
+  expect(f.notify).not.toHaveBeenCalled();
 });
 
 it("recovers only the latest missed reminder, records missed executions and advances the schedule", async () => {
@@ -85,6 +142,31 @@ it("recovers only the latest missed reminder, records missed executions and adva
   ]);
 });
 
+it("hands a late MiBo reminder to its conversation and falls back to a desktop reminder if it was not delivered", async () => {
+  const f = setup();
+  const before = f.open();
+  const origin = { kind: "mintbot", generation: "fixture", requestId: "reminder-request" } as const;
+  const reminderTask = before.save(reminder, undefined, origin);
+  await before.close();
+  f.execute.mockImplementation(async (task, run) => {
+    expect(task.sessionTarget).toEqual(origin);
+    expect(run.late).toBe(true);
+    run.started();
+    return { text: "本轮未发布提醒。" };
+  });
+  vi.setSystemTime(at + 2 * DAY + 500);
+  const after = f.open();
+  await vi.advanceTimersByTimeAsync(0);
+  after.wake();
+  expect(f.execute).toHaveBeenCalledOnce();
+  expect(f.workspace).not.toHaveBeenCalled();
+  expect(f.notify).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ body: reminder.instructions, late: true, scheduledAt: at + 2 * DAY }));
+  expect(after.list()[0]).toMatchObject({
+    task: { id: reminderTask.id, nextAt: at + 3 * DAY },
+    runs: [{ scheduledAt: at + 2 * DAY, state: "failed", result: "本次提醒没有送入 MiBo 对话。" }],
+  });
+});
+
 it("reuses the plan's own session, keeps separate sessions on request, and applies notification settings", async () => {
   const f = setup();
   const service = f.open();
@@ -98,7 +180,25 @@ it("reuses the plan's own session, keeps separate sessions on request, and appli
   expect(service.list().flatMap(entry => entry.runs.map(run => run.result))).toEqual(Array(4).fill("Agent 的完整回复"));
 });
 
-it("aborts the matching run on pause and records its actual outcome before resuming", async () => {
+it("keeps the session received from a running execution when its next time is edited", async () => {
+  const f = setup();
+  const service = f.open();
+  let finish!: () => void;
+  f.execute.mockImplementationOnce(async (_task, run) => new Promise(resolve => {
+    run.started();
+    finish = () => resolve({ text: "已经完成", sessionFile: "first-execution.jsonl" });
+  }));
+  const plan = service.save(agent());
+  await vi.advanceTimersByTimeAsync(1_000);
+  const updated = service.save(agent({ schedule: { ...reminder.schedule, time: "10:00" } }), plan);
+  expect(service.list()[0].runs[0].state).toBe("running");
+  finish();
+  await vi.advanceTimersByTimeAsync(0);
+  await vi.advanceTimersByTimeAsync(updated.nextAt! - Date.now());
+  expect(f.execute.mock.calls.map(([, , , file]) => file)).toEqual([undefined, "first-execution.jsonl"]);
+});
+
+it("pauses future triggers while preserving the active run, which can be stopped by run ID", async () => {
   const f = setup();
   f.execute.mockImplementation(async (_task, run) => new Promise(resolve => {
     run.started();
@@ -111,9 +211,83 @@ it("aborts the matching run on pause and records its actual outcome before resum
   await vi.advanceTimersByTimeAsync(2 * DAY);
   expect(f.execute).toHaveBeenCalledTimes(1);
   expect(f.notify).not.toHaveBeenCalled();
-  expect(service.list()[0]).toMatchObject({ task: { state: "paused", nextAt: null }, runs: [{ state: "interrupted", result: null }] });
-  expect(() => service.setState(task.id, task.revision, "resume")).toThrow("别处更新");
+  expect(service.list()[0]).toMatchObject({ task: { state: "paused", nextAt: null }, runs: [{ state: "running", result: null }] });
+  const runId = service.list()[0].runs[0].id;
+  expect(service.stopRun(runId)).toMatchObject({ stopRequested: true });
+  await vi.advanceTimersByTimeAsync(0);
+  expect(service.list()[0].runs[0]).toMatchObject({ state: "interrupted", result: null });
+  expect(() => service.setState(task.id, task.revision, "resume")).toThrow("当前版本");
   expect(service.setState(task.id, paused.revision, "resume").nextAt).toBe(at + 3 * DAY);
+});
+
+it("withdraws a queued run on plan cancellation without cancelling a different plan", async () => {
+  const f = setup();
+  f.execute.mockImplementation(async (_task, run) => new Promise(resolve => {
+    run.signal.addEventListener("abort", () => resolve({ text: "未执行" }), { once: true });
+  }));
+  const service = f.open();
+  const queued = service.save(agent());
+  const other = service.save(agent());
+  await vi.advanceTimersByTimeAsync(1_000);
+  expect(service.list().find(entry => entry.task.id === queued.id)?.runs[0].state).toBe("queued");
+  service.setState(queued.id, undefined, "end");
+  await vi.advanceTimersByTimeAsync(0);
+  expect(service.list().find(entry => entry.task.id === queued.id)).toMatchObject({ task: { state: "ended" }, runs: [{ state: "interrupted" }] });
+  expect(service.list().find(entry => entry.task.id === other.id)?.runs[0].state).toBe("queued");
+});
+
+it.each([false, true])("refreshes a queued one-off in the same slot unless the plan is cancelled while it drains (%s)", async cancel => {
+  const f = setup();
+  const service = f.open();
+  const origin = { kind: "mintbot", generation: "fixture", requestId: "reminder-request" } as const;
+  const plan = service.createForBot({ ...reminder, schedule: { ...reminder.schedule, repeat: "once", date: "2026-12-06" } }, origin, "create");
+  f.execute.mockImplementation(async (task, run) => {
+    run.started();
+    return { text: task.instructions, presentedInChat: true };
+  });
+  f.execute.mockImplementationOnce(async (_task, run) => new Promise(resolve => {
+    run.signal.addEventListener("abort", () => resolve({ text: "尚未开始", interrupted: true }), { once: true });
+  }));
+  await vi.advanceTimersByTimeAsync(1_000);
+  const runId = service.list()[0].runs[0].id;
+  expect(service.list()[0].runs[0].state).toBe("queued");
+  service.patch(plan.id, { instructions: "只检查正式版" }, origin.generation);
+  if (cancel) service.setState(plan.id, undefined, "end", origin.generation);
+  await vi.advanceTimersByTimeAsync(0);
+  expect(service.list()[0].runs).toMatchObject([cancel
+    ? { id: runId, scheduledAt: at, state: "interrupted" }
+    : { id: runId, scheduledAt: at, state: "completed", result: "只检查正式版" }]);
+  expect(f.execute).toHaveBeenCalledTimes(cancel ? 1 : 2);
+});
+
+it("stops one execution without ending or moving its recurring plan", async () => {
+  const f = setup();
+  f.execute.mockImplementationOnce(async (_task, run) => new Promise(resolve => {
+    run.started();
+    run.signal.addEventListener("abort", () => resolve({ text: "已中断" }), { once: true });
+  }));
+  const service = f.open();
+  service.save(agent());
+  await vi.advanceTimersByTimeAsync(1_000);
+  service.stopRun(service.list()[0].runs[0].id);
+  await vi.advanceTimersByTimeAsync(0);
+  expect(service.list()[0]).toMatchObject({ task: { state: "active", nextAt: at + DAY }, runs: [{ state: "interrupted" }] });
+  await vi.advanceTimersByTimeAsync(DAY);
+  expect(f.execute).toHaveBeenCalledTimes(2);
+});
+
+it("reuses a retried creation call and patches a known plan without claiming a past time or another owner's plan", () => {
+  const f = setup();
+  const service = f.open();
+  const origin = { kind: "mintbot", generation: "current", requestId: "request" } as const;
+  const original = service.createForBot(reminder, origin, "tool-call");
+  expect(service.createForBot(reminder, origin, "tool-call").id).toBe(original.id);
+  expect(service.list()).toHaveLength(1);
+  expect(() => service.patch(original.id, { schedule: { time: "16:00" } }, "different")).toThrow("找不到此定时计划");
+  const { task } = service.patch(original.id, { schedule: { time: "16:00" } }, origin.generation);
+  expect(task).toMatchObject({ id: original.id, revision: 2, schedule: { time: "16:00", repeat: "daily", timeZone: "Asia/Shanghai" } });
+  const ended = service.setState(task.id, task.revision, "end");
+  expect(service.patch(task.id, { title: "改个标题" }, origin.generation, ended.revision).task).toMatchObject({ state: "ended", nextAt: null });
 });
 
 it("runs an ended one-off again without changing its schedule, including within the same clock tick", async () => {
@@ -127,6 +301,37 @@ it("runs an ended one-off again without changing its schedule, including within 
   await vi.advanceTimersByTimeAsync(0);
   expect(service.list()[0]).toMatchObject({ task: { state: "ended", nextAt: null }, runs: [{ state: "completed" }, { id: first.id }] });
   expect(f.execute.mock.calls.map(([, , , session]) => session)).toEqual([undefined, "session.jsonl"]);
+});
+
+it("retains the MiBo owner and development target across edits and restart", async () => {
+  const f = setup();
+  const service = f.open();
+  const origin = { kind: "mintbot", generation: "current", requestId: "origin" } as const;
+  const target = { kind: "development", projectId: "project-b", sessionId: "session-b", cwd: "/fixture/b" } as const;
+  const plan = service.createForBot(agent(), origin, "create", target);
+  const updated = service.patch(plan.id, { instructions: "只核对本次导出。" }, origin.generation).task;
+  const { id, revision, state: _state, nextAt: _nextAt, sessionTarget: _target, ...input } = updated;
+  service.save({ ...input, title: "核对导出" }, { id, revision });
+  await service.close();
+  const reopened = f.open();
+  expect(reopened.list("different")).toEqual([]);
+  expect(() => reopened.runNow(plan.id, undefined, "different")).toThrow("找不到此定时计划");
+  expect(reopened.read(plan.id, origin.generation)?.task).toMatchObject({ title: "核对导出", sessionTarget: target });
+  await vi.advanceTimersByTimeAsync(1_000);
+  expect(f.execute).toHaveBeenCalledOnce();
+  expect(f.execute.mock.calls[0]?.[0]).toMatchObject({ sessionTarget: target, instructions: "只核对本次导出。" });
+  expect(reopened.read(plan.id, origin.generation)?.runs[0]).toMatchObject({ state: "completed" });
+});
+
+it("returns the same run for a retried tool invocation after that run completed", async () => {
+  const f = setup();
+  const service = f.open();
+  const origin = { kind: "mintbot", generation: "current", requestId: "origin" } as const;
+  const plan = service.createForBot(agent(), origin, "create");
+  const run = service.runNow(plan.id, undefined, origin.generation, "run-invocation");
+  await vi.advanceTimersByTimeAsync(0);
+  expect(service.runNow(plan.id, undefined, origin.generation, "run-invocation").runId).toBe(run.runId);
+  expect(f.execute).toHaveBeenCalledOnce();
 });
 
 it("flags a changed project directory before work and does not replay an interrupted run", async () => {

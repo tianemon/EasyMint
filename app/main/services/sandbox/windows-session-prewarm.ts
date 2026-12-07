@@ -82,5 +82,6 @@ export function stopWindowsSessionPrewarm(session: object): Promise<void> {
     if (entry.state !== "failed") emitStatus(entry, "failed", error instanceof Error ? error.message : String(error));
   });
   entry.stopping = stopping;
+  void stopping.catch(() => { if (entry.stopping === stopping) entry.stopping = undefined; });
   return stopping;
 }

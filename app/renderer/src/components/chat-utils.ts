@@ -8,6 +8,7 @@ import { toolPresentation } from "@shared/tool-presentation";
 import { uiText, appMessage } from "../lib/i18n";
 import type { StreamEntry, TextEntry } from "./StreamPanel";
 import { IMAGE_PARTIAL_PATH_NOTE, IMAGE_PATH_ONLY_NOTE } from "@shared/image-context";
+import { isPastedTextPath, LEGACY_PASTED_TEXT_NOTE, PASTED_TEXT_NOTE } from "@shared/pasted-text";
 import { inlineImages, inlineImageSrc, viewedInlineImages, type InlineImage } from "@shared/inline-images";
 import { updateNestedCalls, type NestedToolCalls, type NestedToolEvent } from "@shared/nested-calls";
 
@@ -219,9 +220,12 @@ function parseAttachMarkers(text: string): { attaches: AttachItem[]; cleanText: 
 export function projectUserChatText(source: string) {
   const visible = stripSelectionContext(source);
   const { attaches, cleanText } = parseAttachMarkers(visible);
+  const withoutImageNotes = cleanText.replace(IMAGE_PATH_ONLY_NOTE, "").replace(IMAGE_PARTIAL_PATH_NOTE, "");
+  const text = attaches.some(file => isPastedTextPath(file.path))
+    ? withoutImageNotes.replace(PASTED_TEXT_NOTE, "").replace(LEGACY_PASTED_TEXT_NOTE, "") : withoutImageNotes;
   return {
     attaches,
-    text: cleanText.replace(IMAGE_PATH_ONLY_NOTE, "").replace(IMAGE_PARTIAL_PATH_NOTE, "").trim(),
+    text: text.trim(),
     imagesPathOnly: cleanText.includes(IMAGE_PATH_ONLY_NOTE),
     assetContext: visible === source ? undefined : source.slice(visible.length + 1),
   };

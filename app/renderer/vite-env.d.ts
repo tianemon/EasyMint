@@ -205,9 +205,13 @@ interface ElectronAPI {
     read: (key: string) => Promise<string>;
     save: (key: string, text: string) => Promise<void>;
     move?: (from: string, to: string) => Promise<string>;
+    readPasted?: (key: string) => Promise<import("../shared/pasted-text").PastedTextFile[]>;
+    removePasted?: (key: string, ids: string[]) => Promise<void>;
+    recoverPasted?: (key: string, original: string, pasted: string, start: number, end: number) => Promise<void>;
   };
   mintBot: import("../shared/mintbot").MintBotApi;
   assets: import("../shared/chat-assets").ChatAssetAPI;
+  turnFileChanges: import("../shared/turn-file-changes").TurnFileChangesApi;
   memory: import("../shared/memory").MemoryApi;
   scheduledTasks?: import("../shared/scheduled-tasks").ScheduledTaskApi;
   platform: string;
@@ -259,6 +263,7 @@ interface ElectronAPI {
     createFile: (filePath: string, content?: string) => Promise<void>;
     createFolder: (dirPath: string) => Promise<void>;
     saveUpload: (name: string, data: Uint8Array) => Promise<{ path: string; dataUrl: string }>;
+    savePastedText: (text: string, key?: string) => Promise<import("../shared/pasted-text").PastedTextFile>;
     readUpload: (filePath: string) => Promise<string | null>;
     readImage: (filePath: string) => Promise<string | null>;
   };
@@ -494,7 +499,7 @@ interface ElectronAPI {
     delete: (name: string, scope?: "user" | "project" | "project-compat", projectPath?: string) => Promise<{ ok: boolean; error?: string }>;
     get: (name: string, scope?: "user" | "project" | "project-compat", projectPath?: string) => Promise<McpServerCfg | null>;
     configPath: () => Promise<string>;
-    status: (projectPath?: string) => Promise<{ name: string; state: "connected" | "connecting" | "failed" | "disabled" | "pending" | "idle" | "disconnected" | "needs-auth" | "closed"; toolCount?: number; error?: string }[]>;
+    status: (projectPath?: string) => Promise<{ name: string; state: "connected" | "connecting" | "failed" | "disabled" | "pending" | "idle" | "disconnected" | "needs-auth" | "closed"; toolCount?: number; browserCompatibility?: boolean; error?: string }[]>;
     test: (cfg: McpServerCfg, projectPath?: string) => Promise<{ ok: boolean; error?: string; toolCount?: number }>;
     login: (name: string, projectPath?: string) => Promise<{ ok: boolean; error?: string }>;
     logout: (name: string, projectPath?: string) => Promise<{ ok: boolean; error?: string }>;
@@ -543,9 +548,6 @@ interface ElectronAPI {
   };
   nodeRuntime: {
     detect: () => Promise<{ found: boolean; version?: string }>;
-  };
-  codegraph: {
-    detect: () => Promise<{ found: boolean; version?: string; reason?: "not-found" | "probe-error" }>;
   };
   env: {
     state: () => Promise<import("../shared/environment").EnvironmentState>;

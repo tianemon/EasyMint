@@ -11,14 +11,14 @@ let home: string;
 beforeEach(() => { home = fs.mkdtempSync(path.join(os.tmpdir(), "em-role-catalog-")); vi.stubEnv("EASYMINT_HOME", home); });
 afterEach(() => { vi.unstubAllEnvs(); fs.rmSync(home, { recursive: true, force: true }); });
 
-it("offers the same packaged role to both callers and confines legacy designer to ordinary tasks", () => {
+it("shares the packaged roles and rejects the retired Designer ID", () => {
   const em = callableTemplates("em"), bot = callableTemplates("mintbot", "materials");
   const research = prepareTemplate(bot, RESEARCH_TEMPLATE_ID);
   expect(bot.list().items.map(item => item.id)).toEqual([RESEARCH_TEMPLATE_ID]);
   expect(prepareTemplate(em, RESEARCH_TEMPLATE_ID)).toEqual(research);
   expect(JSON.stringify(em.list())).not.toContain(research.prompt);
   expect(bot.resolve({kind:"template",id:"builder"})).toMatchObject({ok:false,code:"wrong_route"});
-  expect(prepareTemplate(em, "mint-designer").designer).toBe(true);
+  expect(em.resolve({kind:"template",id:"mint-designer"})).toMatchObject({ok:false,code:"unavailable"});
   expect(callableTemplates("mintbot").resolve({kind:"template",id:"mint-designer"})).toMatchObject({ok:false,code:"unavailable"});
   expect(fs.readdirSync(home)).toEqual([]);
 });

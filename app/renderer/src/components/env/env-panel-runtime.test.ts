@@ -61,7 +61,6 @@ beforeEach(async () => {
     platform: "win32",
     git: { detect: vi.fn(async () => ({ found: true, version: "fixture" })) },
     nodeRuntime: { detect: async () => ({ found: true, version: "22.14.0" }) },
-    codegraph: { detect: async () => ({ found: false, reason: "not-found" }) },
     env: {
       probe, retest: probe, install, cancel,
       onChanged: (cb: (value: EnvironmentState) => void) => { listener = cb; return () => { listener = undefined; }; },
@@ -84,6 +83,7 @@ it("shows a single Windows runtime row and keeps optional protection behind expl
   await act(async () => root.render(createElement(EnvPanel)));
   expect(row("windowsRuntime").textContent).toContain("需修复");
   expect(container.querySelector('[data-environment-id="git"]')).toBeNull();
+  expect(container.querySelector('[data-environment-id="codegraph"]')).toBeNull();
   expect(window.electronAPI.git.detect).not.toHaveBeenCalled();
   expect(container.querySelector("svg")).toBeNull();
   expect(install).not.toHaveBeenCalled();

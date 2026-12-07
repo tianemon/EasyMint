@@ -1,6 +1,7 @@
 import { appText } from "../lib/i18n";
 import { uiText, useUiLocale } from "../lib/i18n";
 import { useState, useEffect, useRef, useCallback } from "react";
+import { flushSync } from "react-dom";
 import Editor, { loader, type OnMount } from "@monaco-editor/react";
 import * as monaco from "monaco-editor";
 import type { editor } from "monaco-editor";
@@ -188,6 +189,37 @@ export function EditorPanel({ filePath, fileName }: EditorPanelProps): JSX.Eleme
 
   useEffect(() => { void load(); return () => { loadRequest.current++; fileVersion.current = null; }; }, [load]);
 
+  // Reload only clean buffers when a recorded turn changes their on-disk file.
+  // A user edit or save that starts while the read is pending always wins.
+  useEffect(() => {
+    if (!filePath || !window.electronAPI?.turnFileChanges) return;
+    const normalize = (value: string) => window.electronAPI.platform === "win32" ? value.replaceAll("/", "\\").toLowerCase() : value;
+    return window.electronAPI.turnFileChanges.onChange((_project, _session, paths) => {
+      if (!paths?.some(candidate => normalize(candidate) === normalize(filePath)) || dirtyRef.current || savePending.current) return;
+      const request = ++loadRequest.current;
+      const version = fileVersion.current;
+      void window.electronAPI.file.readContent(filePath, true).then(result => {
+        if (request !== loadRequest.current) return;
+        if (dirtyRef.current || savePending.current || fileVersion.current !== version) { setLoading(false); return; }
+        flushSync(() => {
+          if (result.ok) {
+            setContent(result.content); setError(null);
+            fileVersion.current = { path: filePath, hash: result.hash };
+          } else {
+            setContent(""); setError(FILE_READ_HINTS[result.reason]); fileVersion.current = null;
+          }
+          setLoading(false);
+        });
+      }).catch(error => {
+        if (request === loadRequest.current) {
+          setLoading(false);
+          if (!version && !dirtyRef.current) setError(error instanceof Error ? error.message : uiText("ui.EditorPanel.couldNotLoadFile"));
+        }
+        console.warn("[editor] 无法刷新文件:", error);
+      });
+    });
+  }, [filePath]);
+
   const handleMount: OnMount = (editor) => {
     editorRef.current = editor;
     editor.addCommand(2097 /* KeyMod.CtrlCmd | KeyCode.KeyS */, () => {
@@ -309,6 +341,7 @@ export function EditorPanel({ filePath, fileName }: EditorPanelProps): JSX.Eleme
                 // 收紧：装饰区 0（折叠箭头保留，间距 16px）
                 lineDecorationsWidth: 10,
                 minimap: { enabled: false },
+                scrollbar: { vertical: "hidden", horizontal: "hidden", verticalScrollbarSize: 0, horizontalScrollbarSize: 0 },
                 scrollBeyondLastLine: false,
                 wordWrap: "on",
                 tabSize: 2,

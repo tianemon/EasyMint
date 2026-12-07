@@ -36,12 +36,11 @@ function useDevelopmentTools(report: EnvReport | null) {
   const probedAt = report?.probedAt;
   useEffect(() => {
     const api = window.electronAPI;
-    if (!api || probedAt === undefined) return;
+    if (!api || probedAt === undefined || api.platform === "win32") return;
     let active = true;
     const specs = [
-      ...(api.platform === "win32" ? [] : [{ id: "git" as const, label: "Git", url: "https://git-scm.com/downloads" }]),
-      ...(api.platform === "win32" ? [] : [{ id: "nodeRuntime" as const, label: "Node.js", url: "https://nodejs.org/" }]),
-      { id: "codegraph" as const, label: "CodeGraph" },
+      { id: "git" as const, label: "Git", url: "https://git-scm.com/downloads" },
+      { id: "nodeRuntime" as const, label: "Node.js", url: "https://nodejs.org/" },
     ];
     void Promise.all(specs.map(async ({ id, label, url }): Promise<Row> => {
       const info = await api[id]?.detect().catch(() => ({ found: false, reason: "probe-error" as const }));
@@ -70,7 +69,6 @@ function rowForItem(item: EnvItem): Row {
 const developerDescriptions = {
   git: "environment.gitDescription",
   nodeRuntime: "environment.nodeDescription",
-  codegraph: "environment.codegraphDescription",
 } as const;
 
 const actionStyle = "settings-action settings-action--compact";
@@ -208,7 +206,6 @@ export function EnvPanel({ variant = "settings", autoFix = false, onReady, waitF
   const requiredRows = items.filter(item => item.required).map(rowForItem);
   const optionalRows = [...items.filter(item => !item.required).map(rowForItem), ...tools.map(row => ({
     ...row, description: uiText(developerDescriptions[row.id as keyof typeof developerDescriptions]),
-    detail: row.id === "codegraph" && row.status !== "ok" ? uiText("environment.codegraphLocation") : undefined,
   }))];
   const confirmIds = (ids: string[]) => setAuthorizedSelection(ids);
 

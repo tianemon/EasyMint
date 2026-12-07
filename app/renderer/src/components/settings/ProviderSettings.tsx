@@ -6,6 +6,7 @@ import { createPortal } from "react-dom";
 import { useSettingsStore } from "../../stores/settings-store";
 import { getPreset, normalizeExtraModels } from "@shared/platform-presets";
 import type { ApiProvidersData, ProviderConfig, ExtraModelCapability } from "@shared/platform-presets";
+import type { MiBoProviderCatalog } from "@shared/mibo-runtime";
 import type { ProviderAuthType } from "@shared/provider-auth";
 import { Select } from "../Select";
 import { hasOpenModal } from "../ui/Modal";
@@ -27,6 +28,7 @@ export interface ProviderFormProps {
   initial?: ProviderConfig | null;
   /** 隐藏表单自带的底部保存条(宿主自带操作栏时用,如独立弹窗) */
   bare?: boolean;
+  loadCatalog?: (provider: string) => Promise<MiBoProviderCatalog>;
 }
 
 /** 认证方式分段（只对支持账号登录的供应商渲染） */
@@ -50,7 +52,7 @@ function apiTypeLabel(api: string): string {
 }
 
 export const ProviderForm = forwardRef<ProviderFormHandle, ProviderFormProps>(
-  function ProviderForm({ onSave, onCancel, initial, bare }: ProviderFormProps, ref) {
+  function ProviderForm({ onSave, onCancel, initial, bare, loadCatalog }: ProviderFormProps, ref) {
   useUiLocale();
   const [presetId, setPresetId] = useState<string>(initial?.presetId || "custom");
   const preset = getPreset(presetId);
@@ -67,7 +69,7 @@ export const ProviderForm = forwardRef<ProviderFormHandle, ProviderFormProps>(
   // 切换预设不会重置，从支持账号登录的供应商切到不支持的（如 OpenAI Codex → OpenAI）时
   // 账号登录界面会残留，点登录被后端拒，保存还会把 authType: "oauth" 写进不支持的配置里。
   const { supported: oauthSupported, status: oauthStatus, refresh: refreshOAuthStatus } =
-    useProviderAuthStatus(isCustom ? null : presetId);
+    useProviderAuthStatus(isCustom || loadCatalog ? null : presetId);
   const [authType, setAuthType] = useState<ProviderAuthType>(
     !isCustom && initial?.authType === "oauth" ? "oauth" : "api_key",
   );
@@ -122,7 +124,7 @@ export const ProviderForm = forwardRef<ProviderFormHandle, ProviderFormProps>(
   const [modelSupports, setModelSupports] = useState<Record<string, string[] | null>>({});
   const modelListKey = availableModels.join("\n");
   useEffect(() => {
-    if (!modelListKey) return;
+    if (!modelListKey || loadCatalog) return;
     let cancelled = false;
     Promise.all(
       modelListKey.split("\n").filter(Boolean).map(async (id) =>
@@ -137,7 +139,7 @@ export const ProviderForm = forwardRef<ProviderFormHandle, ProviderFormProps>(
       });
     });
     return () => { cancelled = true; };
-  }, [modelListKey]);
+  }, [modelListKey, loadCatalog]);
 
   // 初始化：编辑已有供应商时自动加载官方模型列表
   useEffect(() => {
@@ -158,14 +160,19 @@ export const ProviderForm = forwardRef<ProviderFormHandle, ProviderFormProps>(
 
   const loadModels = async (providerId: string) => {
     try {
-      const piModels: OfficialModelInfo[] = [...await window.electronAPI.agent.getPiModels(providerId)];
+      const catalog = loadCatalog ? await loadCatalog(providerId) : undefined;
+      if (catalog) {
+        setProviderInfo(catalog.info);
+        setModelSupports(Object.fromEntries(catalog.models.map(model => [model.id, model.thinking])));
+      }
+      const piModels: OfficialModelInfo[] = catalog?.models ?? [...await window.electronAPI.agent.getPiModels(providerId)];
       const declared = new Set(normalizeExtraModels(initial?.extraModels).map(m => m.id));
       setOfficialModels(piModels.filter(m => !declared.has(m.id)));
       const first = piModels[0]?.id;
       if (!model && first) setModel(first);
     } catch (e) { console.error("[ProviderForm] loadModels failed:", e); }
     // 连接信息(SDK 预设)与模型目录并行拉取
-    window.electronAPI.agent.getPiProviderInfo(providerId).then(setProviderInfo).catch(() => {});
+    if (!loadCatalog) window.electronAPI.agent.getPiProviderInfo(providerId).then(setProviderInfo).catch(() => {});
   };
 
   /** 测试接口:只做连通(GET base,0 token,无需 Key/模型)——任何 HTTP 状态都算连通 */
@@ -231,7 +238,7 @@ export const ProviderForm = forwardRef<ProviderFormHandle, ProviderFormProps>(
   useImperativeHandle(ref, () => ({ save: handleSave }));
 
   const SELF_PROVIDER = { value: "custom", label: uiText("ui.ProviderSettings.customProvider"), icon: "" };
-  const SELF_PROVIDER_OPTIONS = [SELF_PROVIDER, ...providerSelectOptions()];
+  const SELF_PROVIDER_OPTIONS = [SELF_PROVIDER, ...providerSelectOptions().filter(option => !loadCatalog || option.value !== "openai-codex")];
 
   return (
     <div className="space-y-4">
@@ -282,12 +289,12 @@ export const ProviderForm = forwardRef<ProviderFormHandle, ProviderFormProps>(
               value={providerInfo?.baseUrl ?? (providerInfo ? "—" : uiText("ui.EditorPanel.loading"))}
             />
           )}
-          <button
+          {!loadCatalog && <button
             type="button"
             onClick={() => void runTest()}
             disabled={testing || (isCustom ? !baseUrl.trim() : !providerInfo?.baseUrl)}
             className="settings-action"
-          >{testing ? uiText("ui.ProviderSettings.testing") : uiText("ui.PluginsTab.testConnection")}</button>
+          >{testing ? uiText("ui.ProviderSettings.testing") : uiText("ui.PluginsTab.testConnection")}</button>}
         </div>
         {probe?.detail && (
           <p className={`text-[length:var(--text-2xs)] mt-1.5 ${probe.ok ? "text-success" : "text-danger"}`}>
@@ -355,7 +362,7 @@ export const ProviderForm = forwardRef<ProviderFormHandle, ProviderFormProps>(
           <div className="relative">
             <input type={showKey ? "text" : "password"}
               className="em-input em-input-compact w-full h-8 px-2.5 pr-9 text-text-primary text-xs transition-colors"
-              placeholder={preset?.keyPlaceholder || "sk-..."} value={apiKey}
+              placeholder={loadCatalog && initial ? uiText("mintbot.providerKeyReplacement") : preset?.keyPlaceholder || "sk-..."} value={apiKey}
               onChange={(e) => setApiKey(e.target.value)} />
             <button type="button" className="absolute right-2.5 top-1/2 -translate-y-1/2 text-text-secondary hover:text-text-primary transition-colors"
               onClick={() => setShowKey(!showKey)}>
@@ -423,10 +430,11 @@ export const ProviderForm = forwardRef<ProviderFormHandle, ProviderFormProps>(
  *  Portal 到 body:设置弹窗面板带 transform(scale)会劫持 fixed 包含块;
  *  Esc 用捕获阶段 + stopImmediatePropagation——下层设置弹窗的 Esc( bubble 监听)
  *  不会同时触发,避免一次按键关两层。 */
-export function ProviderFormDialog({ initial, onSave, onClose }: {
+export function ProviderFormDialog({ initial, onSave, onClose, loadCatalog }: {
   initial?: ProviderConfig | null;
   onSave: (cfg: ProviderConfig) => void | Promise<void>;
   onClose: () => void;
+  loadCatalog?: ProviderFormProps["loadCatalog"];
 }): JSX.Element {
   useUiLocale();
   const saveRef = useRef<ProviderFormHandle>(null);
@@ -453,7 +461,7 @@ export function ProviderFormDialog({ initial, onSave, onClose }: {
     >
       <div
         className="relative bg-[var(--modal-fill)] rounded-[var(--radius-lg)] shadow-2xl flex flex-col overflow-hidden"
-        style={{ width: 580, height: "min(640px, calc(100vh - 96px))" }}
+        style={{ width: "min(580px, calc(100vw - 32px))", height: "min(640px, calc(100vh - 96px))" }}
         onClick={(e) => e.stopPropagation()}
       >
         {/* 头部:与内容/底部同为面板面(不设色块分区),仅比文字高一点 */}
@@ -466,7 +474,7 @@ export function ProviderFormDialog({ initial, onSave, onClose }: {
         {/* 内容区:唯一滚动区——滚动条只存在于此,不会侵入底部操作栏。
             pb-4 与上方 pt-4 对称:滚到底时最后一块内容不贴底栏(间距靠内容区内边距,不靠底栏外边距) */}
         <div className="settings-body flex-1 min-h-0 overflow-y-auto px-6 pt-4 pb-4">
-          <ProviderForm ref={saveRef} bare initial={initial} onSave={onSave} onCancel={onClose} />
+          <ProviderForm ref={saveRef} bare initial={initial} onSave={onSave} onCancel={onClose} loadCatalog={loadCatalog} />
         </div>
         {/* 底部操作栏:滚动区外(flex 列结构),与头部一致不用色块分区,无分隔线 */}
         <div className="flex items-center justify-end gap-2 px-4 py-1 shrink-0">
@@ -535,8 +543,17 @@ export async function saveProviderConfig(
 }
 
 export function ProvidersManager() {
-  useUiLocale();
   const { apiProviders, setApiProviders, loadFromElectron } = useSettingsStore();
+  return <ProviderList apiProviders={apiProviders ?? undefined} persist={setApiProviders}
+    readSaved={async () => (await window.electronAPI.settings.get()).apiProviders} reload={loadFromElectron} />;
+}
+
+export function ProviderList({ apiProviders, persist, readSaved, reload, loadCatalog }: ProviderSaveDeps & {
+  apiProviders?: ApiProvidersData;
+  reload: () => Promise<void>;
+  loadCatalog?: ProviderFormProps["loadCatalog"];
+}) {
+  useUiLocale();
   // null = 未打开;{ mode: "add" } = 新增;{ mode: "edit", cfg } = 编辑
   const [dialog, setDialog] = useState<{ mode: "add" } | { mode: "edit"; cfg: ProviderConfig } | null>(null);
   const configs = Object.values(apiProviders?.configs ?? {});
@@ -546,15 +563,12 @@ export function ProvidersManager() {
   // 打开设置才看得见（用户实测的「保存完不刷新，得重开设置」）。
   const closeDialog = () => {
     setDialog(null);
-    void loadFromElectron();
+    void reload();
   };
 
   const handleSave = async (cfg: ProviderConfig) => {
     // setApiProviders 成功时内部已经重取过配置，这里不必再经 closeDialog 拉一遍
-    const ok = await saveProviderConfig(dialog?.mode ?? "edit", cfg, {
-      readSaved: async () => (await window.electronAPI.settings.get()).apiProviders,
-      persist: setApiProviders,
-    });
+    const ok = await saveProviderConfig(dialog?.mode ?? "edit", cfg, { readSaved, persist });
     if (ok) setDialog(null);
   };
 
@@ -569,7 +583,7 @@ export function ProvidersManager() {
     const next = { ...(apiProviders?.configs ?? {}) };
     delete next[id];
     const current: string | null = apiProviders?.current === id ? (Object.keys(next)[0] ?? null) : (apiProviders?.current ?? null);
-    await setApiProviders({ ...apiProviders!, current, configs: next });
+    await persist({ ...apiProviders!, current, configs: next });
   };
 
   return (
@@ -587,7 +601,7 @@ export function ProvidersManager() {
           const isActive = apiProviders?.current === cfg.id;
           const brand = BRAND_BY_PI_ID.get(cfg.presetId);
           return (
-            <div key={cfg.id} className={`group flex items-center gap-3 p-3 rounded-[var(--radius-lg)] transition-all ${isActive ? "bg-accent-soft" : "bg-surface-alt em-hover-control"}`}>
+            <div key={cfg.id} className={`group flex flex-wrap items-center gap-3 p-3 rounded-[var(--radius-lg)] transition-all ${isActive ? "bg-accent-soft" : "bg-surface-alt em-hover-control"}`}>
               {/* 品牌图标 */}
               {brand?.icon && <img src={brand.icon} className="w-5 h-5 rounded-[var(--radius-lg)] shrink-0 object-contain" alt="" />}
               <div className="flex-1 min-w-0">
@@ -598,11 +612,11 @@ export function ProvidersManager() {
                 <div className="text-[length:var(--text-11)] text-text-secondary mt-0.5 truncate">
                   <span className="font-mono">{cfg.model}</span>
                 </div>
-                <ProviderUsagePreview config={cfg} />
+                {!loadCatalog && <ProviderUsagePreview config={cfg} />}
               </div>
               <div className="flex items-center gap-1.5 shrink-0">
                 {!isActive && (
-                  <button onClick={() => setApiProviders({ ...apiProviders!, current: cfg.id, configs: apiProviders!.configs })}
+                  <button onClick={() => void persist({ ...apiProviders!, current: cfg.id, configs: apiProviders!.configs })}
                     className="settings-action settings-action--compact" data-tone="accent">{uiText("ui.ProviderSettings.enable")}</button>
                 )}
                 <button onClick={() => setDialog({ mode: "edit", cfg })}
@@ -618,6 +632,7 @@ export function ProvidersManager() {
       {dialog && (
         <ProviderFormDialog
           initial={dialog.mode === "edit" ? dialog.cfg : null}
+          loadCatalog={loadCatalog}
           onSave={handleSave}
           onClose={closeDialog}
         />

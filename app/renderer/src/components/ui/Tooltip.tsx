@@ -57,7 +57,7 @@ export const Tooltip = memo(function Tooltip({ tip, children, side = "top", dela
       onBlur={leave}
     >
       {children}
-      {rendered && (
+      {rendered && tip != null && (
         <span
           role="tooltip"
           style={{

@@ -8,6 +8,7 @@ import type { PermissionBlock } from "../../../shared/tool-presentation";
 
 import { ensureSandbox, isSandboxBypassedForMode } from "../sandbox/manager";
 import { readCache } from "../session-cache";
+import { pendingProcessRevocationError } from "../session-permission-transition";
 import { parse as parseShell } from "shell-quote";
 import fs from "node:fs";
 import os from "node:os";
@@ -94,6 +95,8 @@ export class AgentPermissionService {
           const currentSid = resolveSessionId?.(sessionId) ?? sessionId;
           const currentMode = normalizeMode(getPermissionMode?.() ?? readCache(currentSid)?.permissionMode);
           if (isPermissionModeTightening(mode, currentMode)) throw new Error("命令准备期间会话权限已收紧，未启动命令");
+          const pending = pendingProcessRevocationError(currentSid);
+          if (pending) throw new Error(pending);
         }),
       });
       const deny = (rule: string, operation: string, target: string, detail: string): PermissionResult => ({
@@ -154,6 +157,8 @@ export class AgentPermissionService {
       }
 
       if (name === "install_dependency") {
+        const pending = pendingProcessRevocationError(sid);
+        if (pending) return deny("backend.revocation_pending", "execute", name, pending);
         if (!usesWindowsMxc(process.platform, mode) && !isSandboxBypassedForMode(mode)) {
           const sandbox = await ensureSandbox(cwd, mode);
           if (!sandbox.ok) {
@@ -166,6 +171,8 @@ export class AgentPermissionService {
       if (isShellTool(name)) {
         const command = String(input.command || "");
         if (!command.trim()) return allow();
+        const pending = pendingProcessRevocationError(sid);
+        if (pending) return deny("backend.revocation_pending", "execute", name, pending);
         if (isSystemMutationCommand(command)) {
           return deny("core.privileged_operation", "execute", firstCommand(command), "执行提权或系统控制命令（完全访问也不允许）");
         }

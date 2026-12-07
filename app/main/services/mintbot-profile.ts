@@ -10,12 +10,15 @@ type Stored = Partial<MintBotProfile> & { role?: Partial<MintBotRoleSettings> };
 const styleSchema = z.enum(MINTBOT_STYLES);
 const roleSchema = z.object({ personality: z.string(), rules: z.string() }).strict();
 const roleChange = z.object({ role: roleSchema.nullable(), revision: z.string().regex(/^[0-9a-f]{64}$/u) }).strict();
+const soulHeading = "# 人格\n\n";
+const rulesHeading = "\n\n<!-- mibo:custom-rules -->\n# 自定义规则\n\n";
 
 function appearance(stored: Stored): MintBotProfile {
   const { model, chatThinking } = { ...mintbot.defaults, ...stored };
   const name = typeof stored.name === "string" ? stored.name.trim() : "";
   const style = styleSchema.safeParse(stored.style).data ?? DEFAULT_MINTBOT_STYLE;
-  return { name: name || mintbot.defaults.name, style, model, chatThinking };
+  return { name: name || mintbot.defaults.name, style, model, chatThinking,
+    ...(stored.automaticFollowUps === true && { automaticFollowUps: true }) };
 }
 
 function resolvedRole(stored: Stored): MintBotRoleSettings {
@@ -23,42 +26,75 @@ function resolvedRole(stored: Stored): MintBotRoleSettings {
   return { personality, rules };
 }
 
-function snapshot(stored: Stored): MintBotRoleSnapshot {
-  const { personality, rules } = resolvedRole(stored);
+function snapshot({ personality, rules }: MintBotRoleSettings): MintBotRoleSnapshot {
   return { personality, rules, revision: createHash("sha256").update(JSON.stringify([personality, rules])).digest("hex") };
 }
 
+function formatSoul({ personality, rules }: MintBotRoleSettings): string {
+  return personality || rules ? soulHeading + personality + rulesHeading + rules : "";
+}
+
+function parseSoul(text: string): MintBotRoleSettings {
+  const start = /^# 人格\r?\n\r?\n/u.exec(text)?.[0];
+  const heading = /\r?\n\r?\n<!-- mibo:custom-rules -->\r?\n# 自定义规则\r?\n\r?\n/u.exec(text);
+  if (!start || !heading || heading.index < start.length) return { personality: text, rules: "" };
+  // Preserve the user's text verbatim, including headings within either section.
+  return { personality: text.slice(start.length, heading.index), rules: text.slice(heading.index + heading[0].length) };
+}
+
 export function mintBotProfileStore(base: string) {
-  const file = path.join(base, "profile.json");
-  const read = (): Stored => JSON.parse(readText(file) ?? "{}");
-  const change = (edit: (current: Stored) => Stored) => {
-    const release = lockConfigDirectory(base);
-    try {
-      const current = read(), next = edit(current);
-      if (JSON.stringify(current) !== JSON.stringify(next)) atomicWrite(file, JSON.stringify(next));
-      return next;
-    } finally { release(); }
+  const profileFile = path.join(base, "profile.json");
+  const soulFile = path.join(base, "SOUL.md");
+  const read = (): Stored => JSON.parse(readText(profileFile) ?? "{}");
+  const roleFrom = (stored: Stored): MintBotRoleSettings => {
+    const soul = readText(soulFile);
+    return soul === null ? resolvedRole(stored) : parseSoul(soul);
   };
+  const locked = <T>(write: () => T): T => {
+    const release = lockConfigDirectory(base);
+    try { return write(); }
+    finally { release(); }
+  };
+  const changeProfile = (edit: (current: Omit<Stored, "role">) => Omit<Stored, "role">) => locked(() => {
+    const current = read();
+    const { role, ...settings } = current;
+    // Write the new source before dropping the legacy fields. A retry preserves an existing SOUL.md.
+    if (role !== undefined && readText(soulFile) === null) atomicWrite(soulFile, formatSoul(resolvedRole(current)));
+    const next = edit(settings);
+    if (JSON.stringify(current) !== JSON.stringify(next)) atomicWrite(profileFile, JSON.stringify(next));
+    return next;
+  });
+  try {
+    if (read().role !== undefined) changeProfile(settings => settings);
+  } catch {
+    // Keep reading the available source when an upgrade cannot save yet.
+    console.warn("[mintbot] 目前无法迁移个性化设置。保留已有配置。");
+  }
   return {
     profile: () => appearance(read()),
-    updateProfile: (patch: Partial<MintBotProfile>) => appearance(change(current => ({
-      ...appearance(current), ...patch, role: current.role,
+    updateProfile: (patch: Partial<MintBotProfile>) => appearance(changeProfile(current => ({
+      ...appearance(current), ...patch,
     }))),
-    role: () => snapshot(read()),
+    role: () => snapshot(roleFrom(read())),
     saveRole(input: unknown) {
       const { role, revision } = roleChange.parse(input);
-      const stored = change(current => {
-        if (snapshot(current).revision !== revision) throw new Error("提示词配置已更新，请重新加载后保存");
-        const overrides: Partial<MintBotRoleSettings> = {};
-        if (role?.personality.trim()) overrides.personality = role.personality;
-        if (role?.rules.trim()) overrides.rules = role.rules;
-        return { ...current, role: Object.keys(overrides).length ? overrides : undefined };
+      return locked(() => {
+        const stored = read();
+        const current = snapshot(roleFrom(stored));
+        if (current.revision !== revision) throw new Error("提示词配置已更新，请重新加载后保存");
+        const next = snapshot({
+          personality: role?.personality.trim() ? role.personality : "",
+          rules: role?.rules.trim() ? role.rules : "",
+        });
+        const { role: legacy, ...settings } = stored;
+        if (legacy !== undefined || current.revision !== next.revision) atomicWrite(soulFile, formatSoul(next));
+        if (legacy !== undefined) atomicWrite(profileFile, JSON.stringify(settings));
+        return next;
       });
-      return snapshot(stored);
     },
     replyPrompt(turnInstructions?: string) {
       const current = read();
-      return mintBotReplyPrompt(appearance(current).name, resolvedRole(current), turnInstructions);
+      return mintBotReplyPrompt(appearance(current).name, roleFrom(current), turnInstructions);
     },
   };
 }

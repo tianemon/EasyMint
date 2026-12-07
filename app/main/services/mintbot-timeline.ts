@@ -11,7 +11,7 @@ import { getDefineToolFn, getSessionManagerClass } from "./pi-sdk";
 import {assistantStageText,messageText} from "./mintbot-tasks";
 import {sameDeliveredFile} from "./agent-materials";
 import {attachmentHistory,attachmentImages} from "./mintbot-attachments";
-import {eventOwner, mintBotReactionType, mintBotScheduleEnd, mintBotScheduleStart, readMintBotReaction, scheduledOwner, scheduledPublications} from "./mintbot-event-journal";
+import {backgroundOwner, backgroundPublications, eventOwner, mintBotFollowUpEnd, mintBotFollowUpStart, mintBotReactionType, mintBotScheduleEnd, mintBotScheduleStart, readMintBotReaction} from "./mintbot-event-journal";
 
 type FileRef = {owner:string; version:number};
 type Source = "input" | "pi" | "ack" | "delivery";
@@ -55,15 +55,16 @@ interface ProjectedJournal {
   images:Map<string,ImageLocation>;
   attachedFileNames:Map<string,string[]>;
   reactions:Map<string,Reaction>;
+  scheduledReactionTimes:number[];
   leaf?:string;
   file?:string;
 }
 interface Snapshot {
   external:Line[]; byRef:Map<string,Line>; replies:Map<string,Line[]>;users:Line[];deliveries:Line[];
-  fileRefs:Map<string,FileRef[]>;images:Map<string,ImageLocation>;attachedFileNames:Map<string,string[]>;reactions:Map<string,Reaction>;bound:HistoryBound;sequence:number;branch?:BranchStamp;
+  fileRefs:Map<string,FileRef[]>;images:Map<string,ImageLocation>;attachedFileNames:Map<string,string[]>;reactions:Map<string,Reaction>;bound:HistoryBound;sequence:number;replyCount:number;branch?:BranchStamp;
 }
 const emptyJournal = (): ProjectedJournal =>
-  ({lines:[],covered:new Map(),images:new Map(),attachedFileNames:new Map(),reactions:new Map()});
+  ({lines:[],covered:new Map(),images:new Map(),attachedFileNames:new Map(),reactions:new Map(),scheduledReactionTimes:[]});
 function coveredReaction(snapshot:Snapshot, line:Line) {
   const reaction=line.source==="input" && line.requestId ? snapshot.reactions.get(line.requestId) : undefined;
   return reaction && reaction.at<=snapshot.bound.at ? reaction.emoji : undefined;
@@ -126,8 +127,8 @@ export class MintBotTimeline {
   /** A generation appends replies and deliveries to the same visible history, including after compaction. */
   async replyCount() {
     const notices = new Set(this.ledger.notices().map(notice => notice.id));
-    const { lines } = await this.journal();
-    return notices.size + lines.filter(line => line.role === "assistant").length;
+    const { lines, scheduledReactionTimes } = await this.journal();
+    return notices.size + lines.filter(line => line.role === "assistant").length + scheduledReactionTimes.length;
   }
   legacyCutoff(at:number) {
     let sequence=0;
@@ -142,18 +143,19 @@ export class MintBotTimeline {
       return [];
     });
     const turns=this.inputs.historyTurns(markers);
-    const publishedSchedules = scheduledPublications(branch);
+    const publishedBackground = backgroundPublications(branch);
     const lines:Line[]=[],covered=new Map<string,FileRef[]>(),acks=new Set<string>();
     const images=new Map<string,ImageLocation>();
     const attachedFileNames=new Map<string,string[]>();
     const reactions=new Map<string,Reaction>();
+    const scheduledReactionTimes: number[] = [];
     let inputId:string|undefined, replyTo:string|undefined, markedUser=false;
     let eventId: string | undefined;
-    let scheduledRun: string | undefined;
+    let backgroundRun: string | undefined;
     for (const [position,entry] of branch.entries()) {
       eventId = eventOwner(entry, eventId);
-      scheduledRun = scheduledOwner(entry, scheduledRun);
-      if (entry.type === "custom" && entry.customType === mintBotScheduleStart && typeof entry.data === "string") {
+      backgroundRun = backgroundOwner(entry, backgroundRun);
+      if (entry.type === "custom" && (entry.customType === mintBotScheduleStart || entry.customType === mintBotFollowUpStart) && typeof entry.data === "string") {
         inputId = replyTo = undefined;
         markedUser = false;
         continue;
@@ -163,7 +165,8 @@ export class MintBotTimeline {
         inputId=replyTo=undefined; markedUser=false;
         continue;
       }
-      if (scheduledRun && (entry.type !== "message" || entry.id !== publishedSchedules.get(scheduledRun))) continue;
+      const published = backgroundRun ? publishedBackground.get(backgroundRun) : undefined;
+      if (backgroundRun && entry.id !== published?.replyId) continue;
       if(entry.type==="custom"){
         if(entry.customType==="mintbot-input") {
           inputId=typeof entry.data==="string"?entry.data:undefined; markedUser=true;replyTo=undefined;
@@ -174,15 +177,18 @@ export class MintBotTimeline {
           if(data.success)covered.set(data.data.requestId,[...(covered.get(data.data.requestId)??[]),...data.data.refs]);
         } else if(entry.customType===mintBotReactionType){
           const reaction=readMintBotReaction(entry);
-          if(reaction && reaction.requestId===inputId && !markedUser) {
-            reactions.set(reaction.requestId,{emoji:reaction.emoji,at:Date.parse(entry.timestamp)});
+          const scheduled = backgroundRun && reaction && turns.get(reaction.requestId)?.position;
+          if (reaction && (scheduled || reaction.requestId === inputId && !markedUser)) {
+            const at = published?.publishedAt ?? Date.parse(entry.timestamp);
+            reactions.set(reaction.requestId, { emoji: reaction.emoji, at });
+            if (scheduled) scheduledReactionTimes.push(at);
           }
         }
         continue;
       }
       const turn=inputId ? turns.get(inputId) : undefined;
       if(turn?.position===0) continue;
-      const timestamp=Date.parse(entry.timestamp);
+      const timestamp=published?.publishedAt ?? Date.parse(entry.timestamp);
       const point={timestamp:Number.isFinite(timestamp)?timestamp:-max,position};
       if(entry.type==="custom_message" && entry.customType==="mintbot-ack"){
         const ack=acceptanceMessage(entry.details);
@@ -210,12 +216,13 @@ export class MintBotTimeline {
         if(location) images.set(ref,location);
       }
       if(!visible.text && !("attachments" in visible && visible.attachments) && !images.has(ref))continue;
+      const replyOwner = inputId ?? backgroundRun;
       lines.push({...point,source:"pi",ref,role:msg.role,replyTo:msg.role==="assistant"?replyTo:undefined,
         ownerRow:inputId?turn?.position:undefined, ...visible,
         ...(replyPart ? {replyPart:true} : {}),
-        fileRefs:msg.role==="assistant"&&inputId&&!replyPart?[{owner:inputId,version:1}]:undefined});
+        fileRefs:msg.role==="assistant"&&replyOwner&&!replyPart?[{owner:replyOwner,version:1}]:undefined});
     }
-    return {lines,covered,images,attachedFileNames,reactions,leaf:branch.at(-1)?.id};
+    return {lines,covered,images,attachedFileNames,reactions,scheduledReactionTimes,leaf:branch.at(-1)?.id};
   }
 
   private async journal(): Promise<ProjectedJournal> {
@@ -245,7 +252,7 @@ export class MintBotTimeline {
             }
             else if(m.role==="toolResult"){m.content=[];m.details=undefined;}
           } else if(e.type==="custom_message") {e.content="";if(e.customType!=="mintbot-ack")e.details=undefined;}
-          else if(e.type==="custom" && !["mintbot-input","mintbot-input-end","mintbot-file-refs","mintbot-event-start","mintbot-event-end",mintBotReactionType,mintBotScheduleStart,mintBotScheduleEnd].includes(e.customType))e.data=undefined;
+          else if(e.type==="custom" && !["mintbot-input","mintbot-input-end","mintbot-file-refs","mintbot-event-start","mintbot-event-end",mintBotReactionType,mintBotScheduleStart,mintBotScheduleEnd,mintBotFollowUpStart,mintBotFollowUpEnd].includes(e.customType))e.data=undefined;
           entries.push(e);
         } catch { /* an incomplete trailing append is invisible until the next revision */ }
       }
@@ -329,7 +336,8 @@ export class MintBotTimeline {
       if(line.replyTo){const group=replies.get(line.replyTo); if(group)group.push(line);else replies.set(line.replyTo,[line]);}
     }
     if(branch)branch.leaf=journal.leaf;
-    return {external,byRef,replies,users,deliveries,fileRefs,images:journal.images,attachedFileNames:journal.attachedFileNames,reactions:journal.reactions,bound,branch,sequence:notices.at(-1)?.sequence??0};
+    const replyCount = external.filter(line => line.role === "assistant").length + journal.scheduledReactionTimes.filter(at => at <= bound.at).length;
+    return {external,byRef,replies,users,deliveries,fileRefs,images:journal.images,attachedFileNames:journal.attachedFileNames,reactions:journal.reactions,bound,branch,replyCount,sequence:notices.at(-1)?.sequence??0};
   }
 
   private window(s:Snapshot,count:number,anchor?:Line,newer=false,range=localDay(),onlyDeliveries=false) {
@@ -362,8 +370,8 @@ export class MintBotTimeline {
     const refs=rows.map(l=>{
       if(l.replyPart) return [];
       if(l.source==="input" && !s.replies.get(l.ref)?.some(r=>r.source==="pi" && !r.replyPart)) return [{owner:l.requestId!,version:1}];
-      const input=l.replyTo?.startsWith("input/")?l.replyTo.slice(6):undefined;
-      return [...(l.fileRefs??[]),...(l.source==="pi" && input?s.fileRefs.get(input)??[]:[])];
+      const owner = l.source === "pi" ? l.fileRefs?.[0]?.owner : undefined;
+      return [...(l.fileRefs??[]),...(owner ? s.fileRefs.get(owner) ?? [] : [])];
     });
     const files=this.inputs.deliveryIndex(refs.flat());
     return rows.map((l,i)=>{
@@ -404,7 +412,21 @@ export class MintBotTimeline {
     const s=await this.snapshot(bound,Math.min(cutoff,bound.cutoff??max));
     const rows=this.window(s,limit+1);
     return {messages:this.chatMessages(s,rows.slice(0,limit).reverse()),hasOlder:rows.length>limit,sequence:s.sequence,
-      replyCount:s.external.filter(line=>line.role==="assistant").length};
+      replyCount:s.replyCount};
+  }
+
+  async pageBefore(before: string, limit: number) {
+    const prefix = this.generation + ":";
+    if (!before.startsWith(prefix)) return null;
+    const snapshot = await this.snapshot(this.boundary(), max);
+    const anchor = this.resolve(snapshot, before.slice(prefix.length));
+    if (!anchor) return null;
+    const rows = this.window(snapshot, limit + 1, anchor);
+    return {
+      generation: this.generation,
+      messages: this.chatMessages(snapshot, rows.slice(0, limit).reverse()),
+      hasOlder: rows.length > limit,
+    };
   }
 
   async topicReferences(refs:string[],cutoff:number,requestId:string,at:number): Promise<MintBotTopicReference[]> {
@@ -476,9 +498,16 @@ export class MintBotTimeline {
         if(cached?.key!==cacheKey)cached={key:cacheKey,snapshot:this.snapshot(bound,visibleCutoff,onlyDeliveries)};
         const s=await cached.snapshot;signal?.throwIfAborted();
         const fullRef=(l:Line)=>this.generation+":"+l.ref;
+        const planningRefs=new Map<string, ReturnType<MintBotInputs["planRefs"]>>();
+        const plans=(requestId?:string)=>{
+          if(!requestId)return;
+          let refs=planningRefs.get(requestId);
+          if(!refs){refs=this.inputs.planRefs(requestId,bound.at);planningRefs.set(requestId,refs);}
+          return refs.length?refs:undefined;
+        };
         const brief=(l:Line,offset=0,length=800)=>({ref:fullRef(l),role:l.role,source:l.source,time:l.timestamp===-max?null:l.timestamp,sequence:l.sequence,publication:l.publication,
           text:l.text.slice(offset,offset+length),length:l.text.length,charOffset:offset,truncated:offset>0 || offset+length<l.text.length,
-          nextCharOffset:offset+length<l.text.length?offset+length:undefined,attachments:l.attachments,files:l.files,reaction:coveredReaction(s,l)});
+          nextCharOffset:offset+length<l.text.length?offset+length:undefined,attachments:l.attachments,files:l.files,reaction:coveredReaction(s,l),plans:plans(l.requestId)});
         let output:unknown,hasEvidence:boolean;
         if(a.action==="read"){
           if(!a.ref?.startsWith(this.generation+":"))throw new Error("该引用不属于当前 Bot 对话代次。");

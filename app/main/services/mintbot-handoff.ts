@@ -1,7 +1,9 @@
-import { existsSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { randomUUID } from "node:crypto";
+import path from "node:path";
 import type { MintBotReadCheck, MintBotCommandReceipt, MintBotCompanionState, MintBotTaskRun, MintBotTaskSender } from "../../shared/mintbot";
 import { verifiesRead } from "./mintbot-main-turn";
+import { compactLegacyMintBotLedger, decodeMintBotLedger, encodeMintBotLedger } from "./mintbot-ledger-format";
 import { dateBoundInstruction, latestTaskRuns, taskSummary, unquotedUserText } from "./mintbot-tasks";
 
 type Receipt = NonNullable<MintBotTaskRun["inbox"]>[number];
@@ -436,13 +438,31 @@ export class MintBotHandoff {
 
   private rows(): Row[] {
     if (!existsSync(this.file)) return [];
-    const rows: Row[] = JSON.parse(readFileSync(this.file, "utf8"));
+    const rows = decodeMintBotLedger<Row>(readFileSync(this.file, "utf8"));
     return rows.map(row => ({ ...row, kind: row.kind ?? "session", runId: row.runId ?? row.id, revision: row.revision ?? 1 }));
   }
 
+  private writeSnapshot(content: string) {
+    mkdirSync(path.dirname(this.file), { recursive: true, mode: 0o700 });
+    const temporary = this.file + ".tmp";
+    try {
+      writeFileSync(temporary, content, { mode: 0o600 });
+      renameSync(temporary, this.file);
+    } catch (error) {
+      try { rmSync(temporary, { force: true }); }
+      catch { /* Preserve the original write failure. */ }
+      throw error;
+    }
+  }
+
+  compactLegacyStorage(): void {
+    if (!existsSync(this.file)) return;
+    const packed = compactLegacyMintBotLedger(readFileSync(this.file, "utf8"));
+    if (packed) this.writeSnapshot(packed);
+  }
+
   private commit(rows: Row[]) {
-    writeFileSync(this.file + ".tmp", JSON.stringify(rows), { mode: 0o600 });
-    renameSync(this.file + ".tmp", this.file);
+    this.writeSnapshot(encodeMintBotLedger(rows));
     for (const wake of this.admissionListeners) wake();
     this.changed();
   }
@@ -781,8 +801,9 @@ export class MintBotHandoff {
 
   pendingContinuation(runId: string) { return !!this.rows().find(r => r.runId === runId)?.pendingContinuation; }
 
-  inputReceipt(id:string, runId:string, key:string) {
+  inputReceipt(id:string, runId:string, key:string, match?: {text:string; kind:Entry["kind"]}) {
     const entry = this.rows().find(run => run.id === id && run.runId === runId)?.entries?.find(entry => entry.key === key);
+    if (entry && match && (entry.text !== match.text || entry.kind !== match.kind)) throw new Error("此追加请求已绑定其他内容。");
     return entry && {version:entry.version, status:entry.status};
   }
 

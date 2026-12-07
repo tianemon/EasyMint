@@ -8,6 +8,7 @@ import { diffBody, protectionRule, toolPresentation, type ToolPresentation } fro
 import { appText } from "../lib/i18n";
 import { uiText, useUiLocale } from "../lib/i18n";
 import { useState, useMemo, useEffect, useRef, useContext, memo } from "react";
+import { useVirtualizer } from "@tanstack/react-virtual";
 import { ThinkingIcon } from "./ThinkingIcon";
 import { knowledgeToolLabel } from "./tool-activity";
 import { useFoldBody } from "./ui/useFoldBody";
@@ -663,18 +664,13 @@ function ToolGroupView({ block, streaming, initiallyExpanded = false }: { block:
 }
 
 /** diff 行渲染:以 - 开头的行红、+ 开头绿、@@/上下文中性;红绿只做背景+加减号,文字保持语法高亮色(对齐 cc) */
-function DiffLine({ line, lang, segments, lineNoWidth }: { line: string; lang?: string; segments?: Array<{ text: string; color?: string }> | null; lineNoWidth?: number }): JSX.Element {
-  if (line.startsWith("+")) {
+function DiffLine({ line, lang, segments, lineNoWidth, numbered }: { line: string; lang?: string; segments?: Array<{ text: string; color?: string }> | null; lineNoWidth: number; numbered: boolean }): JSX.Element {
+  if (line.startsWith("+") || line.startsWith("-")) {
+    const added = line.startsWith("+");
     return (
-      <div className="bg-[var(--color-diff-add)] px-2 -mx-2">
-        <HighlightedCode code={line.slice(1)} lang={lang} segments={segments} prefix="+" prefixClass="text-success" lineNoWidth={lineNoWidth} />
-      </div>
-    );
-  }
-  if (line.startsWith("-")) {
-    return (
-      <div className="bg-[var(--color-diff-del)] px-2 -mx-2">
-        <HighlightedCode code={line.slice(1)} lang={lang} segments={segments} prefix="-" prefixClass="text-danger" lineNoWidth={lineNoWidth} />
+      <div className={added ? "bg-[var(--color-diff-add)] px-2 -mx-2" : "bg-[var(--color-diff-del)] px-2 -mx-2"}>
+        <HighlightedCode code={line.slice(1)} lang={lang} segments={segments} prefix={added ? "+" : "-"}
+          prefixClass={added ? "text-success" : "text-danger"} lineNoWidth={lineNoWidth} numbered={numbered} />
       </div>
     );
   }
@@ -682,7 +678,7 @@ function DiffLine({ line, lang, segments, lineNoWidth }: { line: string; lang?: 
     return <div className="text-text-muted px-2 -mx-2">{line}</div>;
   }
   // 上下文行:行号右对齐 + 中性色(不做语言高亮,对齐 cc)
-  const ctxM = /^(\s*)(\d+)\s+(.*)$/.exec(line);
+  const ctxM = numbered ? /^(\s*)(\d+)\s+(.*)$/.exec(line) : null;
   if (ctxM && lineNoWidth) {
     const lineNo = ctxM[2]!.padStart(lineNoWidth);
     return <div className="px-2 -mx-2">{lineNo} <span className="text-text-muted">{ctxM[3]}</span></div>;
@@ -696,18 +692,17 @@ function DiffLine({ line, lang, segments, lineNoWidth }: { line: string; lang?: 
  * Pi 格式行首带行号(可含前导空格,"25 code" 或 " 6 code"),高亮时剥离;行号右对齐显示在加减号前。
  * 显示格式对齐 cc:"行号 + code"(行号灰色,加减号后跟空格)。
  */
-function HighlightedCode({ code, lang, segments, prefix, prefixClass, lineNoWidth }: { code: string; lang?: string; segments?: Array<{ text: string; color?: string }> | null; prefix: string; prefixClass?: string; lineNoWidth?: number }): JSX.Element {
+function HighlightedCode({ code, lang, segments, prefix, prefixClass, lineNoWidth, numbered }: { code: string; lang?: string; segments?: Array<{ text: string; color?: string }> | null; prefix: string; prefixClass?: string; lineNoWidth: number; numbered: boolean }): JSX.Element {
   // Pi 行号剥离:形如 "25 code" / " 6 code"(可含前导空格)
-  const m = /^\s*(\d+)\s+(.*)$/.exec(code);
+  const m = numbered ? /^\s*(\d+)\s+(.*)$/.exec(code) : null;
   const lineNo = m?.[1] ?? "";
   const bodyCode = m?.[2] ?? code;
   const lineNoPad = lineNoWidth && lineNo ? lineNo.padStart(lineNoWidth) : lineNo;
   const prefixEl = <span className={prefixClass}>{prefix}</span>;
-  if (!lang || !segments) return <>{lineNoPad && <span className="text-text-muted">{lineNoPad}</span>} {prefixEl} {bodyCode}</>;
   return (
     <>
-      {lineNoPad && <span className="text-text-muted">{lineNoPad}</span>} {prefixEl}{" "}
-      {segments.map((s, i) => s.color
+      {lineNoPad && <><span className="text-text-muted">{lineNoPad}</span>{" "}</>}{prefixEl}{" "}
+      {!lang || !segments ? bodyCode : segments.map((s, i) => s.color
         ? <span key={i} style={{ color: s.color }}>{s.text}</span>
         : <span key={i}>{s.text}</span>)}
     </>
@@ -766,10 +761,30 @@ function visibleDiffRange(lines: string[]): { from: number; to: number } | null 
   };
 }
 
+const diffScrollClass = "font-mono leading-relaxed overflow-y-auto overscroll-contain px-2";
+const diffScrollStyle = { fontSize: "var(--text-code)", maxHeight: "calc(var(--text-code) * 19.5)" };
+
+function LongUnifiedDiff({ lines }: { lines: string[] }): JSX.Element {
+  const scroll = useRef<HTMLDivElement>(null);
+  const rows = useVirtualizer({
+    count: lines.length, getScrollElement: () => scroll.current, estimateSize: () => 20,
+    overscan: 8, useFlushSync: false,
+  });
+  return <div ref={scroll} className={diffScrollClass} style={diffScrollStyle} tabIndex={0}>
+    <div style={{ position: "relative", height: rows.getTotalSize() }}>
+      {rows.getVirtualItems().map(row => <div key={row.key} data-index={row.index} ref={rows.measureElement}
+        style={{ position: "absolute", top: 0, left: 0, right: 0, transform: `translateY(${row.start}px)` }}>
+        <DiffLine line={lines[row.index]!} lineNoWidth={0} numbered={false} />
+      </div>)}
+    </div>
+  </div>;
+}
+
 /** diff 视图(SubagentProcessView 弹层复用):统计可导出,hunk 直接渲染 */
-export function DiffView({ text, filePath: fp, presentation }: { text: string; filePath?: string; presentation?: ToolPresentation }): JSX.Element {
+export function DiffView({ text, filePath: fp, presentation, format = "pi" }: { text: string; filePath?: string; presentation?: ToolPresentation; format?: "pi" | "unified" }): JSX.Element {
   // 提取 "变更内容:" 后的 diff 体
-  const body = diffBody(text, presentation);
+  const numbered = format === "pi";
+  const body = numbered ? diffBody(text, presentation) : text.replace(/\r\n/g, "\n");
   const hunks = parseDiff(body);
   // 语言推断:优先用工具 input 的 file_path(可靠),其次从 diff 文本的 ---/+++ 行
   let filePath = fp || "";
@@ -789,9 +804,19 @@ export function DiffView({ text, filePath: fp, presentation }: { text: string; f
   const visibleLines = range ? allLines.slice(range.from, range.to + 1) : allLines;
   const headOmitted = !!range && range.from > 0;
   const tailOmitted = !!range && range.to < allLines.length - 1;
+  if (!numbered && visibleLines.length > 300) {
+    const lines = [...(headOmitted ? ["..."] : []), ...visibleLines, ...(tailOmitted ? ["..."] : [])];
+    return <LongUnifiedDiff lines={lines} />;
+  }
+  return <HighlightedDiff lines={visibleLines} lang={lang} numbered={numbered} headOmitted={headOmitted} tailOmitted={tailOmitted} />;
+}
+
+function HighlightedDiff({ lines, lang, numbered, headOmitted, tailOmitted }: {
+  lines: string[]; lang?: string; numbered: boolean; headOmitted: boolean; tailOmitted: boolean;
+}): JSX.Element {
 
   // 行号列宽:所有行行号的最大位数,右对齐(对齐 cc gutter)
-  const lineNoWidth = visibleLines.reduce((w, l) => {
+  const lineNoWidth = numbered ? lines.reduce((w, l) => {
     if (l.startsWith("+") || l.startsWith("-")) {
       const m = /^[+-]\s*(\d+)/.exec(l);
       if (m?.[1]) w = Math.max(w, m[1].length);
@@ -800,11 +825,15 @@ export function DiffView({ text, filePath: fp, presentation }: { text: string; f
       if (m?.[1]) w = Math.max(w, m[1].length);
     }
     return w;
-  }, 0);
+  }, 0) : 0;
 
   // 批量 tokenize 全部变更行(一次 warmup,消除逐行闪烁);剥离行号(Pi 格式可含前导空格)
   const [segmentsByLine, setSegmentsByLine] = useState<Array<Array<{ text: string; color?: string }> | null> | null>(null);
-  const allCodes = visibleLines.map((l) => (l.startsWith("+") || l.startsWith("-") ? l.slice(1).replace(/^\s*\d+\s+/, "") : ""));
+  const allCodes = lines.map(line => {
+    if (!line.startsWith("+") && !line.startsWith("-")) return "";
+    const code = line.slice(1);
+    return numbered ? code.replace(/^\s*\d+\s+/, "") : code;
+  });
   const hasHighlight = !!lang && allCodes.some((c) => c);
   const codesKey = allCodes.join("|");
   useEffect(() => {
@@ -818,18 +847,16 @@ export function DiffView({ text, filePath: fp, presentation }: { text: string; f
 
   return (
     // 封顶 12 行(行高 1.625)超出滚动;px-2 与 DiffLine 的 -mx-2 抵消,保持原缩进
-    <div
-      className="font-mono leading-relaxed overflow-y-auto overscroll-contain px-2"
-      style={{ fontSize: "var(--text-code)", maxHeight: "calc(var(--text-code) * 19.5)" }}
-    >
+    <div className={diffScrollClass} style={diffScrollStyle}>
       {headOmitted && <div className="text-text-muted">...</div>}
-      {visibleLines.map((l, idx) => (
+      {lines.map((line, idx) => (
         <DiffLine
           key={idx}
-          line={l}
+          line={line}
           lang={lang}
           segments={segmentsByLine?.[idx]}
           lineNoWidth={lineNoWidth}
+          numbered={numbered}
         />
       ))}
       {tailOmitted && <div className="text-text-muted">...</div>}

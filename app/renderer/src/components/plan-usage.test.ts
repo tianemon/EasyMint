@@ -45,6 +45,9 @@ it("loads subscription windows from its own entry without a session and dismisse
   expect(document.querySelector('[role="dialog"]')?.textContent).toContain("Plus");
   expect(document.querySelector('[role="dialog"]')?.textContent).toContain("75%");
   expect(document.querySelector('[role="dialog"]')?.textContent).toContain("40%");
+  const windows = [...document.querySelectorAll('[data-quota-window]')];
+  expect(windows[0]?.textContent).toContain("5 小时额度");
+  expect(windows[1]?.textContent).toContain("每周额度");
   expect(codexQuota).toHaveBeenCalledTimes(1);
   const popup = document.querySelector('[role="dialog"]')!;
   expect(popup.parentElement).toBe(container.firstElementChild);
@@ -63,13 +66,12 @@ it("shows a loading state, then allows retry after an unavailable quota response
   await act(async () => root.render(createElement(PlanUsageButton)));
   await act(async () => container.querySelector("button")!.click());
   const rows = [...document.querySelectorAll('[data-quota-window]')];
-  expect(rows).toHaveLength(2);
-  expect(rows[0]?.textContent).toContain("5 小时额度");
-  expect(rows[1]?.textContent).toContain("每周额度");
+  expect(rows).toHaveLength(1);
+  expect(rows[0]?.textContent).toContain("套餐额度");
   expect(rows.every(row => row.textContent?.includes("剩余 —"))).toBe(true);
   // 每组是「额度名 → 剩余值 → 重置时间」的顺序（时间在数值下方）
   const rowText = rows[0]?.textContent ?? "";
-  expect(rowText.indexOf("5 小时额度")).toBeLessThan(rowText.indexOf("剩余"));
+  expect(rowText.indexOf("套餐额度")).toBeLessThan(rowText.indexOf("剩余"));
   expect(rowText.indexOf("剩余")).toBeLessThan(rowText.indexOf("重置"));
   expect(document.querySelector('[data-quota-section]')?.getAttribute("aria-busy")).toBe("true");
   await act(async () => resolveQuota({ ok: false, reason: "network" }));
@@ -87,6 +89,34 @@ it("shows a loading state, then allows retry after an unavailable quota response
   await act(async () => container.querySelector("button")!.click());
   await act(async () => document.body.dispatchEvent(new MouseEvent("mousedown", { bubbles: true })));
   expect(document.querySelector('[role="dialog"]')).toBeNull();
+});
+
+it("shows a weekly primary window and names it correctly in the reset confirmation",async()=>{
+  codexQuota.mockResolvedValue({ok:true,quota:{plan:"prolite",primary:{usedPercent:46,windowSeconds:604800,reached:false},credits:{available:1,items:[]},fetchedAt:0}});
+  const confirm=vi.spyOn(confirmation,"confirmDialog").mockResolvedValue(false);
+  await act(async()=>root.render(createElement(PlanUsageButton)));
+  await act(async()=>container.querySelector("button")!.click());
+  const rows=[...document.querySelectorAll('[data-quota-window]')];
+  expect(rows).toHaveLength(1);
+  expect(rows[0]?.textContent).toContain("每周额度");
+  expect(rows[0]?.textContent).toContain("剩余 54%");
+  expect(rows[0]?.textContent).not.toContain("5 小时额度");
+  const reset=[...document.querySelectorAll<HTMLButtonElement>('[role="dialog"] button')].find(button=>button.textContent==="使用一次重置")!;
+  await act(async()=>reset.click());
+  const message=confirm.mock.calls[0]?.[0].message;
+  expect(message).toContain("每周额度");
+  expect(message).not.toContain("5 小时");
+});
+
+it("shows a single 5-hour window without inventing a weekly window",async()=>{
+  codexQuota.mockResolvedValue({ok:true,quota:{primary:{usedPercent:25,windowSeconds:18000,reached:false},credits:{available:0,items:[]},fetchedAt:0}});
+  await act(async()=>root.render(createElement(PlanUsageButton)));
+  await act(async()=>container.querySelector("button")!.click());
+  const rows=[...document.querySelectorAll('[data-quota-window]')];
+  expect(rows).toHaveLength(1);
+  expect(rows[0]?.textContent).toContain("5 小时额度");
+  expect(rows[0]?.textContent).toContain("剩余 75%");
+  expect(rows[0]?.textContent).not.toContain("每周额度");
 });
 
 const quotaResponse = (usedPercent: number) => ({ ok: true, quota: { primary: {usedPercent,windowSeconds:18000,reached:false},secondary:{usedPercent:61,windowSeconds:604800,reached:false},credits:{available:0,items:[]},fetchedAt:0} });
@@ -157,7 +187,7 @@ it("uses the same account entry for DeepSeek balances and keeps all reported cur
   useSettingsStore.setState({apiProviders:{...providers,current:"deepseek"}});
   fetchBalance.mockResolvedValue({balance_infos:[{currency:"CNY",total_balance:"0.00"},{currency:"USD",total_balance:"12.34"}]});
   await act(async()=>root.render(createElement(PlanUsageButton)));
-  expect(container.querySelector("button")?.textContent).toBe("额度用量");
+  expect(container.querySelector("button")?.getAttribute("aria-label")).toBe("余额与额度");
   expect(fetchBalance).not.toHaveBeenCalled();
   await act(async()=>container.querySelector("button")!.click());
   expect(document.querySelector('[role="dialog"]')?.textContent).toContain("DeepSeek 账户余额");
@@ -167,7 +197,7 @@ it("uses the same account entry for DeepSeek balances and keeps all reported cur
   await act(async()=>useSettingsStore.setState({apiProviders:providers}));
   expect(document.querySelector('[role="dialog"]')).toBeNull();
   expect(codexQuota).not.toHaveBeenCalled();
-  expect(container.querySelector("button")?.textContent).toBe("额度用量");
+  expect(container.querySelector("button")?.getAttribute("aria-label")).toBe("余额与额度");
 });
 it("does not let a delayed previous-account balance leak into the Codex popup",async()=>{
   let resolveOld!:(value:unknown)=>void;

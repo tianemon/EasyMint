@@ -50,8 +50,10 @@ const KLASS_FN = {
 const DECLARED = [
   // ── credential：高敏凭据（只读档与标准档都不可读；完全访问免读、但仍禁写）──
   { entry: "em-settings.json", klass: "credential", why: "含API 密钥与供应商设置" },
-  { entry: "mintbot", klass: "credential", also: "persistence", why: "宿主私有的 Agent 交接记录与会话历史" },
+  { entry: "mintbot", klass: "credential", also: "persistence", why: "宿主管理的 SOUL.md、Agent 交接记录与会话历史" },
   { entry: "chat-assets", klass: "persistence", why: "聊天交付的来源、版本和快照仅由宿主提交" },
+  { entry: "pasted-text", klass: "persistence", why: "对话中用户粘贴文本的持久原件，只允许宿主写入" },
+  { entry: "browser-artifacts", klass: "persistence", why: "浏览器文件交接的暂存目录，由宿主受控读写" },
   { entry: "run-dependencies", klass: "persistence", why: "Windows 项目依赖安装的中断回执决定宿主是否重跑安装" },
   { entry: "memory", klass: "credential", also: "persistence", why: "全局／项目 Markdown 记忆及迁移备份，仅经受控入口读写" },
   { entry: "scheduled-tasks", klass: "credential", also: "persistence", why: "定时任务授权、运行回执和独立会话仅由宿主管理" },
@@ -186,10 +188,12 @@ function policyIndex(content) {
     if (decl) fn = Object.values(KLASS_FN).includes(decl[1]) ? decl[1] : null;
     else if (/^\}/.test(line)) fn = null;
     if (!fn) continue;
-    entriesIn(line, (entry) => {
+    const add = (entry) => {
       if (!index.has(entry)) index.set(entry, new Set());
       index.get(entry).add(fn);
-    });
+    };
+    entriesIn(line, add);
+    if (/^\s*browserArtifactDirectory\(\),?\s*$/.test(line)) add("browser-artifacts");
   }
   return index;
 }

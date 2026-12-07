@@ -42,3 +42,38 @@ it("moves the still-unsent text into a newly created conversation and preserves 
     rmSync(root, { recursive: true, force: true });
   }
 });
+
+it("persists pasted attachments and moves an in-flight save to the newly bound session", async () => {
+  const root = mkdtempSync(path.join(tmpdir(), "em-composer-pasted-"));
+  try {
+    const drafts = createComposerDraftStore(root);
+    let finish!: (file: {id:string;path:string;name:string;size:number}) => void;
+    const pending = drafts.savePasted("project:one", () => new Promise(resolve => { finish = resolve; }));
+    drafts.move("project:one", "session:one");
+    let readFinished = false;
+    const loaded = drafts.readPasted("session:one").then(files => { readFinished = true; return files; });
+    await Promise.resolve();
+    expect(readFinished).toBe(false);
+    const first = {id:"one",path:"/paste-one.txt",name:"one.txt",size:5};
+    finish(first);
+    await pending;
+    expect(await loaded).toEqual([first]);
+    const reopened = createComposerDraftStore(root);
+    expect(await reopened.readPasted("project:one")).toEqual([]);
+    expect(await reopened.readPasted("session:one")).toEqual([first]);
+    const second = {id:"two",path:"/paste-two.txt",name:"two.txt",size:7};
+    await reopened.savePasted("session:one", async () => second);
+    reopened.removePasted("session:one", [first.id]);
+    expect(await createComposerDraftStore(root).readPasted("session:one")).toEqual([second]);
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
+it("recovers a failed paste without overwriting other draft edits", () => {
+  const root = mkdtempSync(path.join(tmpdir(), "em-composer-recover-"));
+  try {
+    const drafts = createComposerDraftStore(root);
+    drafts.save("session:one", "new edit");
+    drafts.recoverPasted("session:one", "old", "pasted", 1, 2);
+    expect(drafts.read("session:one")).toBe("new edit\npasted");
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});

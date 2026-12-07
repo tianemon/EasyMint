@@ -1,4 +1,5 @@
 import fs from "node:fs";
+import { randomUUID } from "node:crypto";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
@@ -24,7 +25,7 @@ beforeEach(() => {
   const cwd = path.join(directory,"project");
   fs.mkdirSync(cwd);
   project = bindProjectDirectory(cwd);
-  inputs = new MintBotInputs(path.join(directory,"inputs"));
+  inputs = new MintBotInputs(path.join(directory,"inputs"), randomUUID());
 });
 afterEach(() => { vi.unstubAllEnvs(); fs.rmSync(directory,{recursive:true,force:true}); });
 

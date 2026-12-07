@@ -6,8 +6,8 @@ import { Modal } from "../ui/Modal";
 
 interface Confirmation {
   action: "disable" | "clear";
-  /** Bind the user's confirmation to the chat and enabled state displayed when the dialog opened. */
   expected: MintBotAvailability;
+  history?: MintBotAvailability;
 }
 
 export function MintBotControls({ clearOnly = false }: { clearOnly?: boolean } = {}) {
@@ -52,15 +52,24 @@ export function MintBotControls({ clearOnly = false }: { clearOnly?: boolean } =
     } finally { setBusy(false); }
   }
   if (!state) return error ? <p role="alert">{error}</p> : null;
+  function confirm(action: Confirmation["action"], expected: MintBotAvailability) {
+    const next: Confirmation = {action,expected};
+    setConfirmation(next);
+    if (expected.link?.state === "offline" || expected.link?.state === "unconfigured") return;
+    void api.availability("history").then(history => {
+      if (!history.generation || history.link?.instanceId !== expected.link?.instanceId) return;
+      setConfirmation(current => current === next ? {...next,history} : current);
+    }).catch(() => {});
+  }
   const disabling = confirmation?.action === "disable";
   return <div className="space-y-2">
     <div className="flex flex-wrap items-center gap-2">
       {clearOnly ? <button ref={clearButton} type="button" disabled={busy} className="settings-action"
-        onClick={() => setConfirmation({action:"clear",expected:state})}>{uiText("mintbot.clearHistory")}</button> : <>
+        onClick={() => confirm("clear",state)}>{uiText("mintbot.clearHistory")}</button> : <>
       <span className="text-sm font-medium">{DEFAULT_MINTBOT_NAME}</span>
       <Toggle checked={state.enabled} ariaLabel={DEFAULT_MINTBOT_NAME} disabled={busy} onChange={enabled => {
         if (enabled) void change(state, true, false);
-        else setConfirmation({action:"disable",expected:state});
+        else confirm("disable",state);
       }}/>
       </>}
     </div>
@@ -74,8 +83,8 @@ export function MintBotControls({ clearOnly = false }: { clearOnly?: boolean } =
           <button type="button" disabled={busy} data-tone="quiet" className="settings-action" onClick={() => setConfirmation(undefined)}>{uiText("common.cancel")}</button>
           {disabling && <button type="button" disabled={busy} autoFocus data-tone="accent" className="settings-action"
             onClick={() => void change(confirmation.expected, false, false)}>{uiText("mintbot.keepHistory")}</button>}
-          <button type="button" disabled={busy} data-tone="danger" className="settings-action"
-            onClick={() => void change(confirmation.expected, !disabling && confirmation.expected.enabled, true)}>
+          <button type="button" disabled={busy || !confirmation.history} data-tone="danger" className="settings-action"
+            onClick={() => { if (confirmation.history) void change(confirmation.history, !disabling && confirmation.expected.enabled, true); }}>
             {uiText(disabling ? "mintbot.disableClear" : "mintbot.clearHistory")}
           </button>
         </div>

@@ -1,16 +1,15 @@
 import { getPromptDefaults } from "./system-prompt-manager";
 import { requestsFreshSession, researchCandidates, researchJournalAllowed, rankTaskCandidates, MintBotAgentPool } from "./mintbot-agent-pool";
 import { createHash, randomUUID } from "node:crypto";
-import { existsSync, mkdirSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, statSync } from "node:fs";
 import path from "node:path";
-import { app, BrowserWindow, dialog, shell } from "electron";
+import { app, BrowserWindow, dialog, powerMonitor, shell } from "electron";
 import { z } from "zod";
 import { MINTBOT_NAP_STYLE, MINTBOT_STYLES, MINTBOT_THINKING, MINTBOT_TOPIC_STATES } from "../../shared/mintbot";
 import type { MintBotCompanionState, MintBotProfile, MintBotSource, MintBotTaskRun } from "../../shared/mintbot";
-import { emHome } from "../utils/paths";
 import type { AgentService } from "./agent-service";
 import { appEventBus } from "./app-event-bus";
-import { createMintBotHistoryTools, localMintBotProjectReader, projectResearchHistory, type MintBotProjectReader } from "./mintbot-history-mcp";
+import { createMintBotHistoryTools, projectResearchHistory, type MintBotProjectReader } from "./mintbot-history-mcp";
 import { createWebTools } from "./builtin-mcp";
 import { RESEARCH_TEMPLATE_ID, type PreparedRole } from "../../shared/agent-templates";
 import { assertBundledRole, legacyResearchRole, legacyWebRole, callableTemplates, prepareTemplate, sameTemplateHistory, templateCatalogHint } from "./agent-templates";
@@ -20,39 +19,44 @@ import { bindProjectDirectory, type ProjectDirectory } from "./project-directory
 import { canonicalPolicyPath, isWithin } from "./permission/access-policy";
 import { workerLoadout } from "./tool-registry";
 import { MintBotHandoff, ownedTask, taskLabel, openRun, authorizedResearchControl, type MintBotMainEvent, type MintBotMainDisposition, type MintBotDeliveryReceipt } from "./mintbot-handoff";
-import { registerBotHost, type BotHost } from "./mintbot-lifecycle";
-import { botDirectory } from "./mintbot-generation";
+import type { BotHost } from "./mintbot-lifecycle";
+import { botDirectory, botChildSessionFile, botSessionFile, botTaskFile } from "./mintbot-generation";
 import { mintBotSessionDirectory } from "./mintbot-session-directory";
-import { botSessionFactory, researchJournal } from "./mintbot-session";
+import { botSessionFactory } from "./mintbot-session";
 import { deliveredContext, selectReport, localReadScope, taskReadScope } from "./mintbot-delivery-context";
 import { MintBotMainQueue, observedRead, verifiesRead, type MintBotReadCheck } from "./mintbot-main-turn";
-import { beginMintBotEvent, endMintBotEvent, mintBotReactionEmoji, mintBotReactionType, mintBotScheduleEnd, mintBotScheduleStart, mintBotTaskEventMessage, readMintBotReaction, recordMintBotEventDisposition, readMintBotEventDisposition, storedMainReply, taskReplyOutcome } from "./mintbot-event-journal";
+import { backgroundPublications, beginMintBotEvent, endMintBotEvent, mintBotFollowUpEnd, mintBotFollowUpStart, mintBotReactionEmoji, mintBotReactionType, mintBotScheduleEnd, mintBotScheduleStart, mintBotTaskEventMessage, readMintBotReaction, recordMintBotEventDisposition, readMintBotEventDisposition, storedMainReply, taskReplyOutcome, type MintBotWakeContext } from "./mintbot-event-journal";
 import { indexDeliveryEvidence } from "./mintbot-evidence";
 import { MintBotTimeline, acceptanceMessage } from "./mintbot-timeline";
 import { authorizesOrdinarySessionRequest, authorizesTaskAmendment } from "./mintbot-tasks";
 import { MintBotInputs, type AcceptedInput } from "./mintbot-inputs";
+import { createFollowUpTool, type FollowUpNotice } from "./mintbot-follow-ups";
+import { checkMintBotFollowUp, MintBotFollowUpClock } from "./mintbot-follow-up-worker";
 import type { MintBotTopicReference } from "./mintbot-topics";
 import { bindRegisteredWorkProject, bindWorkProject, effectiveWorkMode, openProjectWorker, planProjectVerification, refersToProjectWrite, refersToPreviousWork, sameWorkDirectory, workMode } from "./mintbot-project-work";
 import { ownedConversation, trackedConversation, projectOutcome, type ProjectTurnControl } from "./mintbot-task-chat";
 import { ResearchInbox } from "./mintbot-inbox";
 import { assistantStageText, dateBoundInstruction, latestTaskRuns, messageText, unquotedUserText, promptWithStop, terminalReply } from "./mintbot-tasks";
 import type { AgentSession } from "./pi-sdk";
-import { botMemoryIntent, createMintBotMemoryTools, type MintBotMemoryContext } from "./mintbot-memory";
+import { createMintBotMemoryTools, type MintBotMemoryContext } from "./mintbot-memory";
 import { createProjectMemoryReadTool } from "./mintbot-project-memory";
 import { sourceWorkerSettings } from "./mintbot-model";
 import { mintBotProfileStore } from "./mintbot-profile";
 import { bindWorkerMemory, workerMemoryParameter, workerMemoryScopes, workerMemoryTools } from "./memory/worker-read";
 import { createMintBotEnvironmentTool } from "./mintbot-environment";
 import { mintbotReactionPreference, mintbotResearchDelivery } from "./mintbot";
-import { attachmentInfo, attachmentPrompt, readMintBotAttachment, uploadedAttachment } from "./mintbot-attachments";
+import { attachmentInfo, attachmentPrompt, pastedTextIsRequest, readMintBotAttachment, uploadedAttachment, uploadedPastedAttachment } from "./mintbot-attachments";
+import { createMintBotPastedTextTool, pastedHistoryMessages } from "./mintbot-pasted-text";
+import { createMintBotPastedDraftStore } from "./mintbot-pasted-drafts";
+import { pastedTextStore } from "./pasted-text";
 import { attachmentCount, checkAttachmentCount, imageExtensions, textExtensions } from "../../shared/mintbot-attachments";
-import { mintBotSummaryInstructions, mintBotBudgetSample, MintBotIdle } from "./mintbot-compaction";
+import { mintBotBudgetSample, MintBotIdle } from "./mintbot-compaction";
 import type { ThinkingLevelValue } from "../../shared/thinking-levels";
 import { supportedThinkingLevelsOfSpec } from "./pi-init-static";
 import { getActiveModel, getModelRuntime } from "./pi-init";
 import { disposePiSession } from "./pi-session";
 import { getDefineToolFn, getSessionManagerClass, type ToolDefinition } from "./pi-sdk";
-import { localMintBotProjectSessions, localSessionOperationId, localSessionTarget, requireLocalProjectSession } from "./mintbot-local-sessions";
+import { checkLocalSessionTarget, localMintBotProjectSessions, localSessionOperationId, localSessionTarget, requireLocalProjectSession } from "./mintbot-local-sessions";
 import type { MintBotProjectSessions } from "../../shared/mintbot-project-sessions";
 import { getWindowProjectId } from "./window-manager";
 import { getSessionInfo, getSessionMessages } from "./session-service";
@@ -60,9 +64,12 @@ import { historyTool, projectSessionReadCondition, readProjectSessionBranch } fr
 import type { SessionCoordinator } from "./session-coordinator";
 import type { ProjectService } from "./project-service";
 import type { Store } from "./store";
-import type { ScheduledTask } from "../../shared/scheduled-tasks";
-import type { RunScheduledChat, ScheduledExecution, ScheduledExecutionResult, ScheduledTasks } from "./schedule/service";
-import { createAssistantScheduleReadTool, createImportantUpdateTool, createScheduleTool } from "./schedule/tool";
+import type { ScheduledSessionTarget, ScheduledTask } from "../../shared/scheduled-tasks";
+import { splitMiBoProject, type MiBoHostRuntime } from "../../shared/mibo-runtime";
+import { activateMiBoTools, miBoModuleTools, type MiBoDeviceDirectory } from "./mibo-modules";
+import { watchMiBoUsage, type MiBoUsageSink } from "./mibo-token-usage";
+import type { ScheduledExecution, ScheduledExecutionResult, ScheduledTasks } from "./schedule/service";
+import { createAssistantScheduleReadTool, createAssistantScheduleUpdateTool, createImportantUpdateTool, createScheduleTool } from "./schedule/tool";
 import { scheduledInstruction, scheduledReply } from "./schedule/conversation";
 import { maskSecrets } from "../utils/secret-mask";
 
@@ -84,9 +91,17 @@ function localDay(date = new Date()): string {
 
 const taskMessage = (task: MintBotTaskRun) => `[助手任务 · ${task.id}]\n${task.instruction}`;
 
-interface MintBotDevice {
+type DeviceReceipt = Partial<MintBotTaskRun> & {basis?:number};
+
+export interface MintBotDevice {
   projectHistory: MintBotProjectReader;
   projectSessions?: MintBotProjectSessions;
+  receipt?(run: MintBotTaskRun): Promise<DeviceReceipt | undefined>;
+  stop?(run: MintBotTaskRun): Promise<void>;
+  guide?(run: MintBotTaskRun, text: string, kind: "note" | "scope", key: string, version: number, signal?: AbortSignal): Promise<void>;
+  hold?(run: MintBotTaskRun, paused: boolean): Promise<void>;
+  conversation?(run: MintBotTaskRun): Promise<import("../../shared/mintbot").MintBotMessage[]>;
+  scheduleTarget?(projectId: string, sessionId: string, signal: AbortSignal): Promise<Extract<ScheduledSessionTarget, {kind: "development"}>>;
 }
 
 interface ScheduledChatJob {
@@ -98,43 +113,74 @@ interface ScheduledChatJob {
   waitingForReports?: boolean;
 }
 
-export function registerMintBot(
-  store: Store,
-  coordinator: SessionCoordinator,
-  projects: ProjectService,
-  agents: AgentService,
-  rendererUrl: string,
-  preload: string,
-  device: MintBotDevice = {projectHistory:localMintBotProjectReader(projects)},
-  schedules?: ScheduledTasks,
-): RunScheduledChat {
-  let current: RunScheduledChat | undefined;
-  registerBotHost(path.join(emHome(),"mintbot"), host => {
-    const runtime = createBotRuntime(host,store,coordinator,projects,agents,rendererUrl,preload,device,schedules);
-    current = runtime.schedule;
-    return runtime;
-  });
-  return async (task, run) => {
-    if (!current) throw new Error("MiBo 的会话入口不可用。");
-    return current(task, run);
-  };
+export interface HeadlessMintBotPort {
+  emit(channel: string, value?: unknown): void;
+  enabled(capability: string): boolean;
+  hostRuntime: MiBoHostRuntime;
+  usage?: MiBoUsageSink;
+  devices?: MiBoDeviceDirectory;
 }
 
-function createBotRuntime(host:BotHost, store:Store, coordinator:SessionCoordinator, projects:ProjectService, agents:AgentService, rendererUrl:string, preload:string, device:MintBotDevice, schedules?: ScheduledTasks) {
+export function createBotRuntime(host:BotHost, store:Store, coordinator:SessionCoordinator, projects:ProjectService, agents:AgentService, rendererUrl:string, preload:string, device:MintBotDevice, schedules?: ScheduledTasks, headless?: HeadlessMintBotPort) {
   const ipcMain = host;
   const {generation}=host;
-  const directory=botDirectory(host.base,generation);
-  const sessionFile = path.join(directory, "conversation.jsonl");
+  const sessionFile = botSessionFile(host.base, generation);
+  const directory = path.dirname(sessionFile);
+  const workerFile = (task: Pick<MintBotTaskRun, "kind" | "agentId" | "runId">) =>
+    botChildSessionFile(host.base, generation, task.kind === "work" ? "work" : "research", task.agentId ?? task.runId);
   const profiles = mintBotProfileStore(host.base);
   const profile = profiles.profile;
-  const taskFile = path.join(directory, "tasks.json");
+  const runtimeContext = headless ? "\nMiBo 主机状态（数据） " + JSON.stringify(headless.hostRuntime) : "";
+  const enabled = (capability: string) => headless?.enabled(capability) ?? true;
+  const automaticFollowUpsEnabled = () => enabled("automatic-discovery") && (headless !== undefined || profile().automaticFollowUps === true);
+  const taskFile = botTaskFile(host.base, generation);
   const inputs = new MintBotInputs(host.base,generation);
+  const canUseProjects = (clientId?: string) => {
+    if (!clientId || !headless?.devices) return true;
+    const device = headless.devices.get(clientId);
+    return !!device && device.access?.projects !== false;
+  };
+  const noticeStoppedByUser = Symbol("notice-stopped-by-user");
   const acceptedSources = new Map<string, Source>();
   let source: Source | undefined;
   let botWindow: BrowserWindow | undefined;
-  let turn: { id: string; controller: AbortController; source?: MintBotSource; event?: MintBotMainEvent } | undefined;
+  let turn: { id: string; controller: AbortController; source?: MintBotSource; event?: MintBotMainEvent; followUp?: FollowUpNotice } | undefined;
   let restoringInputs = true;
-  const attachments = new Map<string, Awaited<ReturnType<typeof readMintBotAttachment>>>();
+  type DraftAttachments = Map<string, Awaited<ReturnType<typeof readMintBotAttachment>>>;
+  const desktopAttachments: DraftAttachments = new Map();
+  const clientAttachments = new Map<string, DraftAttachments>();
+  const pendingDraftCounts = new Map<string, number>();
+  let desktopDraftLoaded = false;
+  function draftOwner(event: Electron.IpcMainInvokeEvent): string {
+    if (!headless) return "desktop";
+    const scope = (event as Electron.IpcMainInvokeEvent & { miboClientId?: string }).miboClientId;
+    if (!scope) throw new Error("MiBo 客户端身份不可用。");
+    return scope;
+  }
+  function persistedDraft(event: Electron.IpcMainInvokeEvent) {
+    return createMintBotPastedDraftStore(host.base, generation, draftOwner(event));
+  }
+  function drafts(event: Electron.IpcMainInvokeEvent, create = false): DraftAttachments {
+    if (!headless) {
+      if (!desktopDraftLoaded) {
+        for (const file of persistedDraft(event).read()) desktopAttachments.set(file.id, file);
+        desktopDraftLoaded = true;
+      }
+      return desktopAttachments;
+    }
+    const scope = draftOwner(event);
+    const saved = clientAttachments.get(scope);
+    if (saved) return saved;
+    const fresh: DraftAttachments = new Map(persistedDraft(event).read().map(file => [file.id, file]));
+    if (create || fresh.size) clientAttachments.set(scope, fresh);
+    return fresh;
+  }
+  function removeDraftFiles(event: Electron.IpcMainInvokeEvent, ids: readonly string[]) {
+    const attachments = drafts(event);
+    const removed = new Set(ids);
+    persistedDraft(event).save([...attachments.values()].filter(file => !removed.has(file.id)));
+    for (const id of ids) attachments.delete(id);
+  }
   let picking = false;
   let latestStartedInputId: string | undefined;
   let companionEnabled = false;
@@ -160,11 +206,14 @@ function createBotRuntime(host:BotHost, store:Store, coordinator:SessionCoordina
   const onQuit = () => {
     quitting = true;
     stopQueuedSchedules();
+    stopFollowUpPower();
+    disconnectResearch?.();
+    void followUpClock.sleep();
     idle.cancel();
     turn?.controller.abort();
     for (const control of runningWorkers.values()) control.abort(new Error("EasyMint 已退出，请先核对本次执行的回执。"));
   };
-  app.once("before-quit",onQuit);
+  if (!headless) app.once("before-quit",onQuit);
 
   const inboxes = new Map<string, ResearchInbox>();
   const launchingContinuations = new Set<string>();
@@ -173,6 +222,7 @@ function createBotRuntime(host:BotHost, store:Store, coordinator:SessionCoordina
     companionActivity = undefined;
     if(!host.active())return;
     mainQueue.wake();
+    headless?.emit("mintbot:tasks-changed");
     if (botWindow && !botWindow.isDestroyed()) botWindow.webContents.send("mintbot:tasks-changed");
     notifyCompanion();
   }, requestId => scheduledRequests.has(requestId));
@@ -205,7 +255,7 @@ function createBotRuntime(host:BotHost, store:Store, coordinator:SessionCoordina
   const currentTasks = () => latestTaskRuns(ledger.all());
   const latest = (taskId: string) => currentTasks().find(task => task.id === taskId);
   const sessionDirectory = (signal?: AbortSignal) => mintBotSessionDirectory({
-    directory,sessionFile,botName:profile().name,projects,tasks:currentTasks(),signal,
+    sessionFile, childDirectory: botDirectory(host.base, generation), botName:profile().name,projects,tasks:currentTasks(),signal,
     running:id=>agents.isSessionRunning(id),followed:id=>sessionTurns.get(id)?.live() ?? false,
   });
 
@@ -224,12 +274,14 @@ function createBotRuntime(host:BotHost, store:Store, coordinator:SessionCoordina
     const next = companionState();
     if (next.phase === previousCompanionState?.phase && next.notice?.sequence === previousCompanionState?.notice?.sequence) return;
     previousCompanionState = next;
+    if (headless) { headless.emit("mintbot:companion-changed",next); return; }
     for (const window of BrowserWindow.getAllWindows()) {
       if (!window.isDestroyed() && !window.webContents.isDestroyed()) window.webContents.send("mintbot:companion-changed",next);
     }
   }
 
   function notify(allWindows = false): void {
+    if (headless) { headless.emit("mintbot:changed"); notifyCompanion(); return; }
     const windows = allWindows ? BrowserWindow.getAllWindows() : botWindow ? [botWindow] : [];
     for (const window of windows) {
       if (!window.isDestroyed() && !window.webContents.isDestroyed()) window.webContents.send("mintbot:changed");
@@ -261,13 +313,18 @@ function createBotRuntime(host:BotHost, store:Store, coordinator:SessionCoordina
 
   async function inspectRun(task: MintBotTaskRun): Promise<MintBotTaskRun> {
     if (!["queued", "recorded", "submitted", "received", "running", "stopping", "uncertain"].includes(task.state)) return task;
+    if (task.kind === "session" && task.projectId && splitMiBoProject(task.projectId) && device.receipt) {
+      const receipt = await device.receipt(task).catch(() => undefined);
+      if (receipt) applyDeviceReceipt(task, receipt);
+      return latest(task.id) ?? task;
+    }
     let update: Partial<MintBotTaskRun> | undefined;
     if (task.kind === "parent") {
       if (!ledger.isLegacyParentRunning(task.runId) || turn?.event?.runId === task.runId) return task;
-      const file = parentFile(task.runId);
+      const file = botChildSessionFile(host.base, generation, "parent", task.runId);
       if (existsSync(file)) {
         const SM = await getSessionManagerClass();
-        const last = SM.open(file, directory).getBranch().filter(e => e.type === "message").at(-1);
+        const last = SM.open(file, path.dirname(file)).getBranch().filter(e => e.type === "message").at(-1);
         if (last?.type === "message" && last.message.role === "assistant" && last.message.stopReason === "stop") {
           ledger.finishParent(task.runId, messageText(last.message.content));
           return latest(task.id)!;
@@ -293,10 +350,10 @@ function createBotRuntime(host:BotHost, store:Store, coordinator:SessionCoordina
         ledger.transition({ ...task, state: "interrupted", error: task.kind === "work" ? "项目执行中断，已有操作请按回执核对。" : undefined });
         return latest(task.id)!;
       }
-      const file = researchFile(task.agentId ?? task.runId);
+      const file = workerFile(task);
       if (existsSync(file)) {
         const SM = await getSessionManagerClass();
-        const branch = SM.open(file, directory).getBranch();
+        const branch = SM.open(file, path.dirname(file)).getBranch();
         const boundary = branch.findIndex(entry => entry.type === "custom" && entry.customType === "mintbot-run" && entry.data === task.runId);
         const afterMarker = branch.slice(boundary + 1);
         const next = afterMarker.findIndex(entry => entry.type === "custom" && entry.customType === "mintbot-run");
@@ -409,9 +466,30 @@ function createBotRuntime(host:BotHost, store:Store, coordinator:SessionCoordina
     return { runtime, defaultModel, models };
   }
 
-  const openAgent=botSessionFactory(host,store,directory,sessionFile,profile,canCompactNow,() => ledger.notices());
-  const researchFile=(runId:string)=>researchJournal(directory,runId);
-
+  const { openAgent, openCompaction } = botSessionFactory(host,store,directory,sessionFile,profile,canCompactNow,() => ledger.notices());
+  const followUpClock = new MintBotFollowUpClock(inputs.followUps, () => enabled("follow-up") && host.active() && !quitting && !restoringInputs,
+    () => !turn && !inputs.pending(), automaticFollowUpsEnabled,
+    (item, signal) => checkMintBotFollowUp(item, signal, async (...args) => {
+      const session = await openAgent(...args);
+      watchMiBoUsage(session,headless?.usage,"follow-up-check",item.id);
+      return session;
+    }), () => mainQueue.wake());
+  const disconnectResearch = agents.memory?.connectBotResearch(sessionFile, {
+    notes: () => inputs.followUps.researchNotes(),
+    apply(edits) {
+      for (const id of inputs.followUps.applyResearch(edits)) followUpClock.change(id);
+      followUpClock.wake();
+    },
+  }, () => host.active() && !quitting && automaticFollowUpsEnabled());
+  const suspendFollowUps = () => { void followUpClock.sleep(); };
+  const resumeFollowUps = () => { followUpClock.resume(); mainQueue.wake(); };
+  const power = !headless && app.isReady?.() ? powerMonitor : undefined;
+  power?.on("suspend", suspendFollowUps);
+  power?.on("resume", resumeFollowUps);
+  const stopFollowUpPower = () => {
+    power?.removeListener("suspend", suspendFollowUps);
+    power?.removeListener("resume", resumeFollowUps);
+  };
   function cancelParent(task: MintBotTaskRun) {
     if (["waiting", "running"].includes(task.state)) {
       ledger.transition({runId:task.runId,state:"stopped"});
@@ -422,19 +500,19 @@ function createBotRuntime(host:BotHost, store:Store, coordinator:SessionCoordina
     throw new Error("后续安排已经结束。");
   }
 
-  function parentFile(runId: string) {
-    return path.join(directory, `parent-${z.uuid().parse(runId)}.jsonl`);
-  }
-
   function canCompactNow() {
     return host.active() && !quitting && !turn && !recovering && !restoringInputs && !mainQueue.busy && !inputs.pending();
   }
 
-  const idle = new MintBotIdle(
-    canCompactNow,
-    signal => existsSync(sessionFile) ? openAgent({systemPrompt:mintBotSummaryInstructions,file:sessionFile,customTools:[],foregroundPolicy:{signal,maintenance:true}}) : Promise.resolve(undefined),
-    disposePiSession, () => mainQueue.wake(),
-  );
+  const idle = new MintBotIdle(() => enabled("idle-compaction") && canCompactNow(), async signal => {
+    const draft = await openCompaction(signal);
+    if (!draft) return;
+    return {session:draft.session, commit(result) {
+      const model = draft.session.model;
+      if (model && result.usage) headless?.usage?.({feature:"idle-compaction",reference:randomUUID(),provider:model.provider,model:model.id,usage:result.usage});
+      draft.commit(result);
+    }};
+  }, disposePiSession);
 
   function publishReadyReports() {
     if (!host.active() || turn || recovering) return;
@@ -498,6 +576,7 @@ function createBotRuntime(host:BotHost, store:Store, coordinator:SessionCoordina
     if (role.disableWeb && task.kind === "research") Object.assign(task, { noWeb: true });
     if (task.agentId && pool.busy(task.agentId)) task.state = "queued";
     const originInput = task.requestId ?? latestStartedInputId;
+    const originClient = inputs.requestClient(originInput);
     const inbox = new ResearchInbox(ledger, task.runId, () =>
       originInput && latestStartedInputId && latestStartedInputId !== originInput ? task.title : undefined, task.kind === "work");
     ledger.record(task,sender);
@@ -515,7 +594,11 @@ function createBotRuntime(host:BotHost, store:Store, coordinator:SessionCoordina
         await host.waitEnabled(controller.signal);
         await ledger.waitUntilResumed(task.runId,controller.signal);
         const cycle = host.cycle();
-        const checkActive=()=>{if (!host.active() || host.cycle()!==cycle) throw new Error("本次执行的启用周期已结束。");};
+        const checkActive=()=>{
+          if (!host.active() || host.cycle()!==cycle) throw new Error("本次执行的启用周期已结束。");
+          if (!canUseProjects(originClient)) throw new Error("发起设备已解除配对或失去项目操作权限。");
+        };
+        checkActive();
         controller.signal.throwIfAborted();
         const defineTool = await getDefineToolFn();
         const reportKinds = z.enum(["progress", "finding", "decision", "incomplete"]);
@@ -542,7 +625,7 @@ function createBotRuntime(host:BotHost, store:Store, coordinator:SessionCoordina
         if (task.kind === "research" && !researchJournalAllowed(task,ledger.all())) {
           throw new Error("资料会话的可用范围已变化，请重新选择执行会话。");
         }
-        const webTools = role.disableWeb ? [] : await createWebTools({ cancellableWeb: true, publicSourcesOnly: task.kind === "research" });
+        const webTools = role.disableWeb || !enabled("web") ? [] : await createWebTools({ cancellableWeb: true, publicSourcesOnly: task.kind === "research" });
         controller.signal.throwIfAborted();
         const { names } = workerLoadout("mintbot", role);
         const researchTools = webTools.filter(tool => names.has(tool.name));
@@ -559,7 +642,7 @@ function createBotRuntime(host:BotHost, store:Store, coordinator:SessionCoordina
         };
         const memoryTools = await workerMemoryTools(store, role.memory, task.workspace, () => checkMaterials(false));
         const worker = task.kind === "work" ? await openProjectWorker({
-          store, projects, task, workCwd: host.base, file: path.join(directory, "work-" + z.uuid().parse(task.agentId) + ".jsonl"),
+          store, projects, task, workCwd: host.base, file: workerFile(task),
           inbox, ledger, tools: [report, ...webTools, ...memoryTools], control: controller,checkActive,
         }) : undefined;
         const local = !worker && !legacyWebRole(role) ? await materialTools({
@@ -577,9 +660,10 @@ function createBotRuntime(host:BotHost, store:Store, coordinator:SessionCoordina
           checkMaterials(false);
           local.push(await projectResearchHistory(projects.get(task.projectId!)!, () => checkMaterials(false)));
         }
-        const session = worker?.session ?? await openAgent({systemPrompt:[role.prompt, mintbotResearchDelivery].join("\n\n"), file:researchFile(task.agentId ?? task.runId), workerSettings:task.workerSettings,
+        const session = worker?.session ?? await openAgent({systemPrompt:[role.prompt, mintbotResearchDelivery].join("\n\n"), file:workerFile(task), workerSettings:task.workerSettings,
           customTools:inbox.tools(researchTools.map(tool=>({...tool,execute:(...args:Parameters<typeof tool.execute>)=>{checkActive();return tool.execute(...args);}})), report,[...local, ...memoryTools]),
           fork:task.parentRunId ? {parent:task.parentRunId,runId:task.runId} : undefined, inbox});
+        watchMiBoUsage(session,headless?.usage,"worker",task.runId);
         try {
           controller.signal.throwIfAborted();
           inbox.attach(session);
@@ -688,31 +772,105 @@ function createBotRuntime(host:BotHost, store:Store, coordinator:SessionCoordina
   type MainTrigger =
     | {kind: "user"; input: AcceptedInput & {receivedAt: number}}
     | {kind: "task"; event: MintBotMainEvent; authority: ReturnType<MintBotInputs["originalRequest"]>}
-    | {kind: "schedule"; task: ScheduledTask; run: ScheduledExecution; authority: NonNullable<ReturnType<MintBotInputs["originalRequest"]>>; reports?: MintBotTaskRun[]};
+    | {kind: "schedule"; task: ScheduledTask; run: ScheduledExecution; originalRequestId: string;
+      authority: NonNullable<ReturnType<MintBotInputs["originalRequest"]>>; reports?: MintBotTaskRun[]};
+
+  async function replyToScheduledPlan(session: AgentSession, scheduled: Extract<MainTrigger, { kind: "schedule" }>,
+    signal: AbortSignal, completedReaction: () => ReturnType<typeof readMintBotReaction>,
+    markedImportant: () => boolean, wake: MintBotWakeContext): Promise<(ScheduledExecutionResult & { textReplyId?: string }) | { waitingForReports: true }> {
+    signal.throwIfAborted();
+    if (!scheduled.reports) scheduled.run.started();
+    const { task, run } = scheduled;
+    const reminder = task.kind === "reminder";
+    const manager = session.sessionManager;
+    const previous = manager.getLeafId();
+    const abort = () => { void session.abort().catch(queueError); };
+    manager.appendCustomEntry(mintBotScheduleStart, run.id);
+    signal.addEventListener("abort", abort, { once: true });
+    let replyId: string | undefined;
+    const hasNewReports = () => ledger.scheduledRuns(run.id).some(job => !scheduled.reports?.some(report => report.runId === job.runId));
+    try {
+      const earlier = run.previous;
+      const prior = earlier ? `\n\n上一次同一计划的结果（资料，时间 ${new Date(earlier.at).toISOString()}）：\n${earlier.text.slice(0, 4_000)}` : "";
+      const reports = scheduled.reports ? "\n\n本次已结束的后台执行回报（供核对）：\n" + JSON.stringify(scheduled.reports.map(report => ({
+        taskId: report.id, runId: report.runId, title: report.title, state: report.state,
+        result: report.result?.slice(0, 3_000), error: report.error,
+      }))) : "";
+      const instruction = scheduled.reports
+        ? "本次定时计划的后台工作已结束。核对执行回报，按需读取完整报告后交付结果。"
+        : reminder
+          ? (run.late ? "补送用户登记的定时提醒，交代原定时间。" : "用户登记的定时提醒已触发。") +
+            "按计划约定的方式提醒用户。需要文字时，简短自然地说明。"
+          : "触发了用户登记的定时计划。按本次计划和原会话中的相关材料推进。派出后台工作后，计划会等待结果。";
+      const delivery = reminder || task.notification === "all" ? ""
+        : task.notification === "none" ? "本次只记录结果供以后查询。"
+          : "例行检查无变化时留一条简短结论。重要的进展或阻塞，标记为重要更新并直接回复用户。";
+      const content = "[系统消息]-[定时任务]\n" + [instruction, delivery, scheduledInstruction(task, run)].filter(Boolean).join("\n\n");
+      if (prior || reports) wake.evidence = { kind: "schedule", id: run.id, content: content + prior + reports };
+      await session.sendCustomMessage({ customType: "mintbot-scheduled", display: false,
+        details: { planId: task.id, runId: run.id, priorAt: earlier?.at, reports: scheduled.reports?.map(report => report.runId) },
+        content,
+      }, { triggerTurn: true });
+      signal.throwIfAborted();
+      if (hasNewReports()) return { waitingForReports: true };
+      const reaction = completedReaction();
+      if (reaction) {
+        if (reminder || task.notification !== "none") replyId = manager.appendCustomEntry(mintBotReactionType, reaction);
+        return { text: reaction.emoji, important: !!replyId, presentedInChat: !!replyId };
+      }
+      const result = scheduledReply(session, previous);
+      const important = markedImportant();
+      if (reminder || task.notification === "all" || important) replyId = result.replyId;
+      return { text: result.text, failed: result.failed, important, presentedInChat: !!replyId, textReplyId: replyId };
+    } catch (error) {
+      if (!signal.aborted && hasNewReports()) return { waitingForReports: true };
+      throw error;
+    } finally {
+      wake.evidence = undefined;
+      signal.removeEventListener("abort", abort);
+      manager.appendCustomEntry(mintBotScheduleEnd, { runId: run.id, replyId });
+    }
+  }
 
   async function runMainTurn(trigger: MainTrigger, origin: Source | undefined, signal: AbortSignal, cutoff: number): Promise<void | ScheduledExecutionResult | { waitingForReports: true }> {
     const event = trigger.kind === "task" ? trigger.event : undefined;
     const scheduled = trigger.kind === "schedule" ? trigger : undefined;
     const user = trigger.kind === "user" ? trigger.input : trigger.authority;
     // Only an actual accepted user message supplies the authority for tools. The event body stays evidence.
-    const text = user?.text ?? "";
+    const userText = user?.text ?? "";
     const capturedSource = user?.source;
+    const clientId = trigger.kind === "user" ? trigger.input.clientId : undefined;
+    const acceptedClient = user?.clientId;
+    const connected = () => !acceptedClient || !headless?.devices || !!headless.devices.get(acceptedClient);
+    if (!connected()) throw new Error("发起设备已解除配对。");
+    const clientDevice = clientId ? headless?.devices?.get(clientId) ?? { id: clientId } : undefined;
     const receivedAt = new Date(user?.receivedAt ?? Date.now());
     const requestId = trigger.kind === "user" ? trigger.input.id : trigger.kind === "task" ? trigger.event.id : trigger.run.id;
+    const conversationRequestId = trigger.kind === "user" ? requestId : scheduled?.originalRequestId;
+    const reactionTarget = scheduled && scheduled.authority.origin !== "chat" ? undefined : conversationRequestId;
     const files = trigger.kind === "user" ? trigger.input.files : [];
+    // Preserve user authority for a direct paste or an explicit request to follow it;
+    // ordinary reference attachments do not acquire instruction authority.
+    const pastedRequests = pastedTextIsRequest(userText) ? files.flatMap(file => file.pastedTextId ? [file.pastedTextId] : []) : [];
+    const text = [userText, ...await Promise.all(pastedRequests.map(id => pastedTextStore().readAll(id)))].filter(Boolean).join("\n\n");
     const replyToNotice = trigger.kind === "user" ? trigger.input.replyToNotice : undefined;
     const readReceipts = new Map<string, MintBotReadCheck>();
     let eventOutcome: MintBotMainDisposition["outcome"] | undefined;
     let reaction: { callId: string; emoji: string } | undefined;
     let importantScheduleUpdate = false;
-    let scheduleRecorded = false;
+    let scheduleChanged = false;
     let taskChanged = false;
-    const needsTextReply = () => taskChanged || ledger.requestRecorded(requestId) ||
+    let followUpChanged = false;
+    const needsTextReply = () => taskChanged || scheduleChanged || followUpChanged || ledger.requestRecorded(requestId) ||
       !!(inputs.sessionCreationRefs(requestId).length || inputs.deliveredFiles(requestId,1).length || inputs.pendingFiles(requestId).length);
+    function rememberPlan(kind: "schedule" | "follow_up", id: string) {
+      try { inputs.linkPlan(conversationRequestId ?? requestId, kind, id); }
+      catch (error) { console.warn("[mintbot] 无法关联计划与原对话", error); }
+    }
     mkdirSync(directory, { recursive: true, mode: 0o700 });
     const [defineTool, webTools] = await Promise.all([
       getDefineToolFn(),
-      createWebTools({ cancellableWeb: true, publicSourcesOnly: true }),
+      enabled("web") ? createWebTools({ cancellableWeb: true, publicSourcesOnly: true }) : Promise.resolve([]),
     ]);
     const dispatched = new Map<string, MintBotTaskRun>();
     const readScopes = new Map<string, number>();
@@ -736,7 +894,7 @@ function createBotRuntime(host:BotHost, store:Store, coordinator:SessionCoordina
         const reportTopics=inputs.topics.forTasks([event.taskId,...sourceRuns.map(run=>run.id)]);
         if (reportTopics.length===1) activeTopicId=reportTopics[0];
         if (!reportTopics.length && event.requestId) activeTopicId=inputs.topics.forRequest(event.requestId);
-      } else activeTopicId ??= inputs.topics.forRequest(requestId);
+      } else activeTopicId ??= inputs.topics.forRequest(conversationRequestId ?? requestId);
       const activeTopic=activeTopicId ? inputs.topics.get(activeTopicId,publishedTopicEvents()) : undefined;
       if (activeTopic) topicContext={id:activeTopic.id,title:activeTopic.title};
     } catch (error) { console.warn("[mintbot] Could not load topic context",error); }
@@ -784,6 +942,7 @@ function createBotRuntime(host:BotHost, store:Store, coordinator:SessionCoordina
     const context = JSON.stringify({
       reportChoices,
       userLocalDate: userDay,
+      clientDevice,
       projectId: capturedSource?.projectId, sessionId: capturedSource?.sessionId, sourceWindowAvailable: !!current, sessionTitle: selectedTitle,
       roles: templateCatalogHint("mintbot"), relatedTasks: shortlist, topic:topicContext,
     });
@@ -1019,13 +1178,14 @@ function createBotRuntime(host:BotHost, store:Store, coordinator:SessionCoordina
         if (input.action==="read" && topic) {
           const page=await timeline.topicPage(topicReferences(topic.id),{limit:8,query:input.query,cutoff,
             ...(event ? {} : {requestId,at:receivedAt.getTime()})});
-          return toolResult({...page,messages:page.messages.map(({ref,role,text})=>({ref,role,text:text.slice(0,2000),truncated:text.length>2000}))});
+          return toolResult({...page,messages:page.messages.map(({ref,role,text,requestId})=>({ref,role,text:text.slice(0,2000),truncated:text.length>2000,
+            plans:requestId ? inputs.planRefs(requestId, receivedAt.getTime()) : undefined}))});
         }
         const refs=event ? [] : await timeline.topicReferences(input.refs ?? [],cutoff,requestId,receivedAt.getTime());
         signal.throwIfAborted();
         const targetId=id ?? randomUUID();
         if (!event && (!activeTopicId || activeTopicId===targetId)) {
-          refs.push({kind:"request",ref:requestId});
+          refs.push({kind:"request",ref:conversationRequestId ?? requestId});
           for (const task of ledger.all()) if (task.requestId===requestId) refs.push({kind:"task",ref:task.id});
         }
         inputs.topics.record(targetId,{id:requestId+"/"+callId,title:input.title,state:input.state,summary:input.summary,eventId:event?.id},refs);
@@ -1038,7 +1198,7 @@ function createBotRuntime(host:BotHost, store:Store, coordinator:SessionCoordina
     const deliverySchema = z.enum(["final", "quiet"]).optional();
     const deliveryParameter = {type:"string",enum:deliverySchema.unwrap().options,
       description:"final 只在完成时汇报，quiet 仅保留记录供用户查询。"};
-    const projectParameter = {type:"string",description:"本机登记的目标项目 ID。省略时使用本轮来源项目。"};
+    const projectParameter = {type:"string",description:"目标设备项目目录中的完整项目 ID。省略时使用本轮已知的来源项目。"};
     function requireOrdinaryRequest(action:"create"|"send"|"follow") {
       if (!user || !authorizesOrdinarySessionRequest(text,action)) {
         throw new Error("只有用户主动指定普通开发会话及操作时才能管理。独立委托请使用临时 Agent。");
@@ -1066,7 +1226,7 @@ function createBotRuntime(host:BotHost, store:Store, coordinator:SessionCoordina
     }
     customTools.push(defineTool({
       name:"create_project_session",label:"创建普通项目会话",
-      description:"在用户选定的本机 EM 项目创建可在历史列表打开的普通开发会话。可只创建，也可用 instruction 代发首条消息。本机后台子 Agent 使用 dispatch_agent。",
+      description:"在用户选定且已授权的 EasyMint 项目创建可从其历史列表打开的普通开发会话。可只创建，也可用 instruction 代发首条消息。用完整项目 ID 指明设备和项目。",
       parameters:{type:"object",additionalProperties:false,properties:{projectId:projectParameter,title:{type:"string"},
         instruction:{type:"string",description:"仅在还要启动工作时填写首条消息"},delivery:deliveryParameter}},
       async execute(callId,raw) {
@@ -1097,7 +1257,7 @@ function createBotRuntime(host:BotHost, store:Store, coordinator:SessionCoordina
       },
     }),defineTool({
       name:"send_to_project_session",label:"向普通项目会话发消息",
-      description:"代用户向指定本机普通 EM 会话发送消息。用 project_session_read 定位项目和 sessionId，或使用已知的真实会话引用。保留用户指定的原文。会话忙时排队，返回接单回执。",
+      description:"代用户向指定设备上已授权的普通 EasyMint 会话发送消息。用会话目录定位完整项目 ID 和 sessionId，或使用已知的真实会话引用。保留用户指定的原文。会话忙时排队，返回接单回执。",
       parameters:{type:"object",additionalProperties:false,properties:{projectId:projectParameter,sessionId:{type:"string"},
         instruction:{type:"string"},delivery:deliveryParameter},required:["sessionId","instruction"]},
       async execute(callId,raw) {
@@ -1313,18 +1473,22 @@ function createBotRuntime(host:BotHost, store:Store, coordinator:SessionCoordina
           const accepting = ["recorded", "queued", "running"].includes(task.state) && !ledger.finalReport(task.runId);
           if (accepting && input.action === "continue" && input.requiresReport !== undefined) throw new Error("本轮仍在执行，请用 scope 修改报告要求。");
           if (task.kind === "session" && input.action === "continue") {
-            if (trigger.kind !== "user" || materials.text || !task.trackedSession || !task.projectId || !task.sessionId) {
+            if (event || materials.text || !task.trackedSession || !task.projectId || !task.sessionId) {
               throw new Error("开发会话续做需要用户指定原工作和新要求。");
             }
+            if (scheduled) requireOrdinaryRequest("send");
             return toolResult(await postToOrdinary(task.projectId,task.sessionId,instruction,_id,
               {title:task.title,continuation:{taskId:task.id,runId:task.runId}}));
           }
           if (task.kind === "session" && input.action !== "continue") {
             if (materials.text) throw new Error("普通会话只接收用户提出的文本引导。");
-            const control = await projectControl(task);
-            signal.throwIfAborted();
-            currentTask(task.id, task);
-            if (!control.live() || !authorizesTaskAmendment(text, input.quote ?? instruction, kind)) throw new Error("普通会话仅接收用户直接提出的运行中引导。");
+            if (!authorizesTaskAmendment(text,input.quote ?? instruction,kind)) throw new Error("普通会话仅接收用户直接提出的运行中引导。");
+            if (!task.projectId || !splitMiBoProject(task.projectId) || !device.guide) {
+              const control = await projectControl(task);
+              signal.throwIfAborted();
+              currentTask(task.id,task);
+              if (!control.live()) throw new Error("原执行已经结束。");
+            }
           } else if (!ownedTask(task)) {
             throw new Error("请选择本对话安排的任务。");
           } else if (task.kind === "research") {
@@ -1354,16 +1518,21 @@ function createBotRuntime(host:BotHost, store:Store, coordinator:SessionCoordina
             return toolResult(revise ? { ...receipt, status: "revised" } : receipt);
           }
           const key = requestId + "/" + createHash("sha256").update(JSON.stringify(input)).digest("hex");
+          if (task.kind === "session" && task.projectId && splitMiBoProject(task.projectId) && device.guide) {
+            await device.guide(task,instruction,kind,key,basis,signal);
+          }
           const receipt = ledger.append(task.id, task.revision, key, instruction, kind, false, undefined, basis, {
             projectId: task.projectId, publicOnly: !materials.projects.size && task.researchScope === "public",
-            day: userDay, requiresReport:input.requiresReport, materials: materials.text, answerTo:input.answerTo, verificationTargets, originRequestId:trigger.kind === "user" ? requestId : event?.requestId, sender:"mibo",
+            day: userDay, requiresReport:input.requiresReport, materials: materials.text, answerTo:input.answerTo, verificationTargets,
+            originRequestId:conversationRequestId ?? event?.requestId, sender:"mibo",
           });
           observe(latest(task.id)!);
           return toolResult(receipt);
         }
         if (input.action === "pause" || input.action === "resume") {
-          if (trigger.kind !== "user") throw new Error("暂停和恢复须由用户提出。");
+          if (event) throw new Error("暂停和恢复须由用户提出。");
           taskChanged = true;
+          if (task.projectId && splitMiBoProject(task.projectId)) await device.hold?.(task,input.action === "pause");
           return toolResult(ledger.setPaused(task.runId,input.action === "pause"));
         }
         if (!ownedTask(task) && !authorizedResearchControl(text, input.action)) throw new Error("普通会话需要明确的任务控制要求。");
@@ -1417,15 +1586,22 @@ function createBotRuntime(host:BotHost, store:Store, coordinator:SessionCoordina
     }));
     customTools.push(...webTools);
     const memory = agents.memory;
-    const intent = botMemoryIntent(text);
     let session: AgentSession;
+    customTools.push(createMintBotPastedTextTool(defineTool,
+      () => files.flatMap(file => file.pastedTextId ? [file.pastedTextId] : []),
+      () => {
+        const branch = session.sessionManager.getBranch();
+        const owners = branch.flatMap(entry => entry.type === "custom" && entry.customType === "mintbot-input" && typeof entry.data === "string" ? [entry.data] : []);
+        const bound = inputs.inputBoundary(conversationRequestId ?? requestId);
+        return bound ? pastedHistoryMessages(branch, inputs.historyTurns(owners), bound.position) : [];
+      }, undefined, () => localReadDetails(sourceId)));
     const memoryContext = (): MintBotMemoryContext => {
       const usage = session.getContextUsage();
       return { sessionId: session.sessionId, projectPath: directory, entries: session.sessionManager.getBranch(),
         signal, readOnly: initialWriteMode === "readonly" || workMode(store, sourceSession) === "readonly",
         ...(usage ? { usage: { tokens: usage.tokens, contextWindow: usage.contextWindow } } : {}) };
     };
-    const readMemory = memory ? async () => {
+    const readMemory = enabled("memory") && memory ? async () => {
       try {
         const reference = await memory.reference(memoryContext(), text, "bot");
         if (!reference) return;
@@ -1435,32 +1611,51 @@ function createBotRuntime(host:BotHost, store:Store, coordinator:SessionCoordina
       }
       catch (error) { console.warn("[mintbot] Global memory unavailable:", (error as Error).message); return undefined; }
     } : undefined;
-    if (memory?.settings().enabled) {
+    if (enabled("memory") && memory?.settings().enabled) {
       customTools.push(...await createMintBotMemoryTools(memory, memoryContext, text, {
         readOnly: !!event || initialWriteMode === "readonly",
         readEvidence: hasEvidence => localReadDetails(undefined, hasEvidence),
       }), createProjectMemoryReadTool(defineTool, projects, () => store.getDataDir(),
         () => !signal.aborted && memory.canRead(session.sessionId), ids => localReadDetails(ids)));
     }
-    if (trigger.kind === "user" && schedules) customTools.push(
-      await createScheduleTool(schedules, () => ({ kind: "mintbot", generation, requestId }), () => { scheduleRecorded = true; }),
-      await createAssistantScheduleReadTool(schedules, generation),
-    );
-    if (scheduled?.task.notification === "important") customTools.push(await createImportantUpdateTool(() => {
-      signal.throwIfAborted();
-      importantScheduleUpdate = true;
-    }));
-    if (trigger.kind === "user") customTools.push(defineTool({
+    // A scheduled wake opens the same conversation loadout with the original request as authority.
+    if (enabled("schedule") && conversationRequestId && schedules) {
+      const changed = (id: string) => { scheduleChanged = true; rememberPlan("schedule", id); };
+      customTools.push(await createScheduleTool(schedules, () => ({ kind: "mintbot", generation, requestId: conversationRequestId }), {
+        saved: changed,
+        runId: scheduled?.run.id,
+        async resolveTarget({ projectId, sessionId }) {
+          if (splitMiBoProject(projectId) && device.scheduleTarget) return device.scheduleTarget(projectId, sessionId, signal);
+          const target = localSessionTarget(projects, projectId);
+          await requireLocalProjectSession(target, sessionId, store.getDataDir());
+          signal.throwIfAborted();
+          checkLocalSessionTarget(projects, target);
+          return { kind: "development", projectId, sessionId, cwd: path.resolve(target.project.path) };
+        },
+      }),
+        await createAssistantScheduleReadTool(schedules, generation), await createAssistantScheduleUpdateTool(schedules, generation, requestId, changed));
+    }
+    if (enabled("follow-up") && conversationRequestId) customTools.push(await createFollowUpTool(inputs.followUps, requestId, () => activeTopicId, id => {
+      followUpChanged = true;
+      rememberPlan("follow_up", id);
+      followUpClock.change(id);
+    }, signal, automaticFollowUpsEnabled));
+    if (conversationRequestId) customTools.push(defineTool({
       name: "react_to_message", label: "表情回应",
-      description: "用一个表情完整回应发起本轮的用户消息。表情直接显示在原消息上。需要给文字答复或说明任务安排和结果时，请正常回复。",
+      description: "用一个表情完整回应用户。普通对话贴到本轮用户消息，定时回合贴到登记计划的原消息。需要给文字答复或说明任务安排和结果时，请正常回复。",
       parameters: {type:"object", additionalProperties:false, properties:{emoji:{type:"string"}}, required:["emoji"]},
       async execute(callId, raw) {
         signal.throwIfAborted();
         const {emoji} = z.object({emoji:mintBotReactionEmoji}).parse(raw);
+        if (!reactionTarget) throw new Error("找不到可贴表情的原消息，请直接回复。");
         if (needsTextReply()) throw new Error("本轮有工作需要向用户交代，请直接回复。");
         reaction = {callId,emoji};
         return {...toolResult({accepted:true}),terminate:true};
       },
+    }));
+    if (scheduled?.task.kind === "agent" && scheduled.task.notification === "important") customTools.push(await createImportantUpdateTool(() => {
+      signal.throwIfAborted();
+      importantScheduleUpdate = true;
     }));
     if (event) customTools.push(defineTool({
       name:"finish_task_report", label:"提交本次任务处置",
@@ -1481,6 +1676,7 @@ function createBotRuntime(host:BotHost, store:Store, coordinator:SessionCoordina
       const execute = tool.execute;
       tool.execute = async (...args: Parameters<ToolDefinition["execute"]>) => {
         signal.throwIfAborted();
+        if (!connected()) throw new Error("发起设备已解除配对。");
         if (event && tool.name !== "finish_task_report" && !ledger.mainEventCurrent(event.id)) throw new Error("任务所属的执行或范围已变化。");
         if (boundRead && tool.name === historyTool.name) {
           const raw = args[1] as Record<string, unknown>;
@@ -1508,57 +1704,51 @@ function createBotRuntime(host:BotHost, store:Store, coordinator:SessionCoordina
       };
     }
     // Events without a single user request cannot authorize a new write or dispatch.
-    const availableTools = event && !user ? customTools.filter(tool =>
+    const candidateTools = event && !user ? customTools.filter(tool =>
       tool.name === "read_mintbot_tasks" || tool.name === "finish_task_report" || tool.name===topicTool.name || !!boundRead && tool.name === historyTool.name
     ) : customTools;
+    const availableTools = headless
+      ? activateMiBoTools(event ? candidateTools : [...candidateTools,...miBoModuleTools(headless.hostRuntime, headless.devices, clientId)],
+        enabled, () => canUseProjects(acceptedClient)) : candidateTools;
+    const relatedFollowUp = trigger.kind === "user" && activeTopicId ? inputs.followUps.relatedContext(activeTopicId, receivedAt.getTime()) : undefined;
+    const wake: MintBotWakeContext = {};
     const releaseMemory = memory?.holdForeground();
     try {
-      const sourceContext=event ? (topicContext ? "\n本轮回报关联的主题（数据） "+JSON.stringify(topicContext) : "") : "\n本轮来源窗口（数据） " + context;
-      const systemPrompt = profiles.replyPrompt(trigger.kind === "user" ? mintbotReactionPreference : undefined) + sourceContext;
+      const sourceContext=event ? (topicContext ? "\n本轮回报关联的主题（数据） "+JSON.stringify(topicContext) : "") : "\n本轮工作上下文（数据） " + context;
+      const systemPrompt = profiles.replyPrompt(conversationRequestId ? mintbotReactionPreference : undefined) + runtimeContext + sourceContext;
       session = await openAgent({systemPrompt, file:sessionFile, customTools:availableTools,
-        memoryReference: scheduled ? undefined : readMemory, canUseMemory: () => !signal.aborted && (memory?.canRead(session.sessionId) ?? false),
-        foregroundPolicy:{signal,cutoff,reportSequence,eventId:event?.id}});
+        memoryReference: readMemory, canUseMemory: () => !signal.aborted && (memory?.canRead(session.sessionId) ?? false),
+        foregroundPolicy:{signal,cutoff,reportSequence,eventId:event?.id,wake, followUpContext: relatedFollowUp ? {text: relatedFollowUp} : undefined}});
+      watchMiBoUsage(session,headless?.usage,scheduled ? "schedule" : event ? "task-report" : "chat",requestId);
     } catch (error) {
       releaseMemory?.();
       throw error;
     }
+
+    function completedReaction() {
+      const last = session.messages.at(-1);
+      if (!reactionTarget || !reaction || signal.aborted || last?.role !== "toolResult" ||
+          last.isError || last.toolCallId !== reaction.callId || needsTextReply()) return;
+      return { requestId: reactionTarget, emoji: reaction.emoji };
+    }
+
+    function recordReplyDelivery(replyId?: string) {
+      if (signal.aborted) return;
+      if (replyId && replyDeliveries.size === 1) {
+        const [[runId, planned]] = replyDeliveries;
+        if ((readFinalThrough.get(runId) ?? 0) >= planned.length) {
+          ledger.presentFinal(runId, planned.version, requestId, undefined, undefined, replyId);
+        }
+      }
+      if (readFiles.size) session.sessionManager.appendCustomEntry("mintbot-file-refs", { requestId, refs: [...readFiles.values()] });
+    }
+
     try {
       retainedProjects = await deliveredContext(session, ledger, inputs, generation, cutoff, reportSequence, signal);
       if (scheduled) {
-        signal.throwIfAborted();
-        if (!scheduled.reports) scheduled.run.started();
-        const previous = session.sessionManager.getLeafId();
-        const abort = () => { void session.abort().catch(queueError); };
-        signal.addEventListener("abort", abort, { once: true });
-        session.sessionManager.appendCustomEntry(mintBotScheduleStart, requestId);
-        let replyId: string | undefined;
-        const hasNewReports = () => ledger.scheduledRuns(requestId).some(run => !scheduled.reports?.some(report => report.runId === run.runId));
-        try {
-          const earlier = scheduled.run.previous;
-          const prior = earlier ? `\n\n上一次同一计划的结果（资料，时间 ${new Date(earlier.at).toISOString()}）：\n${earlier.text.slice(0, 4_000)}` : "";
-          const reports = scheduled.reports ? "\n\n本次已结束的后台执行回报（供核对）：\n" + JSON.stringify(scheduled.reports.map(report => ({
-            taskId: report.id, runId: report.runId, title: report.title, state: report.state,
-            result: report.result?.slice(0, 3_000), error: report.error,
-          }))) : "";
-          await session.sendCustomMessage({ customType: "mintbot-scheduled", display: false,
-            details: { planId: scheduled.task.id, runId: requestId },
-            content: (scheduled.reports ? "本次定时计划的后台工作已结束。核对执行回报，按需用任务工具读完整报告，再交付当前结果。"
-              : "触发了用户登记的定时计划。用原会话中与该计划有关的材料核对结果。派出后台工作后，计划会等到真实结果返回。") +
-              "例行检查无变化时只写供下次参考的简短结论。需要主动告知的新变化或阻塞，可用本轮的标记工具，并把实际报告写进最后的答复。\n\n" +
-              scheduledInstruction(scheduled.task, scheduled.run.at) + prior + reports,
-          }, { triggerTurn: true });
-          signal.throwIfAborted();
-          if (hasNewReports()) return { waitingForReports: true };
-          const result = scheduledReply(session, previous);
-          if (scheduled.task.notification === "all" || importantScheduleUpdate) replyId = result.replyId;
-          return { ...result, important: importantScheduleUpdate, presentedInChat: !!replyId };
-        } catch (error) {
-          if (!signal.aborted && hasNewReports()) return { waitingForReports: true };
-          throw error;
-        } finally {
-          signal.removeEventListener("abort", abort);
-          session.sessionManager.appendCustomEntry(mintBotScheduleEnd, { runId: requestId, replyId });
-        }
+        const result = await replyToScheduledPlan(session, scheduled, signal, completedReaction, () => importantScheduleUpdate, wake);
+        if ("textReplyId" in result && result.textReplyId) recordReplyDelivery(result.textReplyId);
+        return result;
       }
       if (event) {
         for (const id of indexDeliveryEvidence(history).projects(event.sources)) retainedProjects.add(id);
@@ -1573,7 +1763,12 @@ function createBotRuntime(host:BotHost, store:Store, coordinator:SessionCoordina
             text:trigger.authority.text,
           } : undefined;
           const taskProjects = sourceRuns.map(task => ({taskId:task.id,projectId:task.projectId,sessionId:task.sessionId}));
-          await session.sendCustomMessage(mintBotTaskEventMessage(event,original,{userLocalDate:userDay,taskProjects}),{triggerTurn:true});
+          const message = mintBotTaskEventMessage(event, original, { userLocalDate: userDay, taskProjects });
+          wake.evidence = { kind: "task", id: event.id, content: message.content };
+          await session.sendCustomMessage({
+            ...message,
+            content: "任务系统交回回报。" + JSON.stringify({ taskId: event.taskId, kind: event.kind }),
+          }, { triggerTurn: true });
           signal.throwIfAborted();
           const reply=storedMainReply(session.sessionManager.getBranch(),"task",event.id);
           const outcome=eventOutcome ?? (reply && !ledger.requestRecorded(event.id) ? taskReplyOutcome(event) : undefined);
@@ -1584,15 +1779,16 @@ function createBotRuntime(host:BotHost, store:Store, coordinator:SessionCoordina
             disposition.text=reply.text;
             disposition.projects=readProjectsForReply();
           }
-          recordMintBotEventDisposition(session.sessionManager,event.id,disposition);
+          recordMintBotEventDisposition(session.sessionManager,event.id,disposition,reply?.entryId);
           if (!ledger.settleMainEvent(event.id,disposition)) throw new Error("任务已变化，此版回复没有发布。");
         } finally {
+          wake.evidence = undefined;
           signal.removeEventListener("abort",abort);
           endMintBotEvent(session.sessionManager,event.id);
         }
         return;
       }
-      const payload = attachmentPrompt(text, files);
+      const payload = attachmentPrompt(userText, files);
       if (payload.images.length && !session.model?.input.includes("image")) throw new Error("当前助手模型不支持图片，请在设置中更换模型。");
       signal.throwIfAborted();
       session.sessionManager.appendCustomEntry("mintbot-input", requestId);
@@ -1607,15 +1803,14 @@ function createBotRuntime(host:BotHost, store:Store, coordinator:SessionCoordina
         await promptWithStop(session, payload.text, signal, undefined, payload.images);
       } finally { stopWatchingReplies(); }
       const last = session.messages.at(-1);
-      if (!signal.aborted && reaction && last?.role === "toolResult" && !last.isError && last.toolCallId === reaction.callId && !needsTextReply()) {
-        session.sessionManager.appendCustomEntry(mintBotReactionType,{requestId,emoji:reaction.emoji});
-      }
+      const postedReaction = completedReaction();
+      if (postedReaction) session.sessionManager.appendCustomEntry(mintBotReactionType, postedReaction);
       if (last?.role === "assistant" && last.stopReason === "length") throw new Error("回复达到输出上限，请缩小范围后再试。");
       if (last?.role === "assistant" && last.stopReason === "error") {
         throw new Error(last.errorMessage ?? "模型请求失败。");
       }
       if (!signal.aborted && last?.role === "assistant" && last.stopReason === "stop" && !messageText(last.content).trim()) {
-        if (scheduleRecorded && !hasReplyPart) throw new Error("定时计划已登记，可在设置中查看。本轮没有生成聊天回复。");
+        if (scheduleChanged && !hasReplyPart) throw new Error("定时计划已保存。本轮没有生成聊天回复。");
         const tasks = ledger.all().filter(task => task.requestId === requestId && task.kind !== "parent");
         const deferred = tasks.length > 0 && tasks.every(task => task.finalOnly || task.muted);
         if (!deferred) {
@@ -1623,25 +1818,19 @@ function createBotRuntime(host:BotHost, store:Store, coordinator:SessionCoordina
           if (!hasReplyPart && ledger.requestRecorded(requestId)) throw new Error("任务已登记，本轮未生成聊天答复。可以继续询问这项工作。");
         }
       }
-      if (!signal.aborted && last?.role === "assistant" && last.stopReason === "stop" && replyDeliveries.size===1) {
-        const [[runId, planned]]=replyDeliveries;
-        if((readFinalThrough.get(runId) ?? 0)>=planned.length) {
-          const reply=storedMainReply(session.sessionManager.getBranch(),"user",requestId);
-          if(reply) ledger.presentFinal(runId,planned.version,requestId,undefined,undefined,reply.entryId);
-        }
-      }
-      if (!signal.aborted && last?.role === "assistant" && last.stopReason === "stop" && readFiles.size) {
-        session.sessionManager.appendCustomEntry("mintbot-file-refs",{requestId,refs:Array.from(readFiles.values())});
+      if (!signal.aborted && last?.role === "assistant" && last.stopReason === "stop") {
+        const replyId = replyDeliveries.size === 1 ? storedMainReply(session.sessionManager.getBranch(), "user", requestId)?.entryId : undefined;
+        recordReplyDelivery(replyId);
       }
       if (!signal.aborted && session.model?.contextWindow) {
         const sample = mintBotBudgetSample(session);
         if (sample) session.sessionManager.appendCustomEntry("mintbot-budget",sample);
       }
       if (!signal.aborted && last?.role === "assistant" && last.stopReason === "stop") session.sessionManager.appendCustomEntry("mintbot-input-end", requestId);
-      if (intent === "decision" && last?.role === "assistant" && last.stopReason === "stop" && !files.length && !signal.aborted) {
+      if (last?.role === "assistant" && last.stopReason === "stop" && !files.length && !signal.aborted) {
         try {
           const context = memoryContext();
-          if (!context.readOnly) await memory?.capture(context, sessionFile, true);
+          if (enabled("memory") && !context.readOnly) await memory?.capture(context, sessionFile, true);
         }
         catch (error) { console.warn("[mintbot] Memory capture failed:", (error as Error).message); }
       }
@@ -1665,9 +1854,10 @@ function createBotRuntime(host:BotHost, store:Store, coordinator:SessionCoordina
   ipcMain.handle("mintbot:save-profile", async (_event, input: unknown) => {
     const { name, preferences } = z.object({
       name: z.string().trim().min(1).max(60).optional(),
-      preferences: z.object({ style: z.enum(MINTBOT_STYLES).optional(), model: selectedModelSchema.nullable().optional(), chatThinking: z.enum(MINTBOT_THINKING).optional() }).optional(),
+      preferences: z.object({ style: z.enum(MINTBOT_STYLES).optional(), model: selectedModelSchema.nullable().optional(),
+        chatThinking: z.enum(MINTBOT_THINKING).optional(), automaticFollowUps: z.boolean().optional() }).optional(),
     }).parse(input);
-    const { style, model, chatThinking } = preferences ?? {};
+    const { style, model, chatThinking, automaticFollowUps } = preferences ?? {};
     const cycle = host.cycle();
     if (model) {
       const { models } = await currentBotModels();
@@ -1681,12 +1871,17 @@ function createBotRuntime(host:BotHost, store:Store, coordinator:SessionCoordina
     if (style !== undefined) next.style = style;
     if (model !== undefined) next.model = model ?? undefined;
     if (chatThinking !== undefined) next.chatThinking = chatThinking;
+    if (automaticFollowUps !== undefined) next.automaticFollowUps = automaticFollowUps;
     if (!Object.keys(next).length) return profile();
     const saved = saveProfile(next);
     idle.activity();
+    if (automaticFollowUps !== undefined) {
+      followUpClock.wake();
+      mainQueue.wake();
+    }
     return saved;
   });
-  ipcMain.handle("mintbot:open", async (event, value: unknown) => {
+  if (!headless) ipcMain.handle("mintbot:open", async (event, value: unknown) => {
     const owner = BrowserWindow.fromWebContents(event.sender);
     if (!owner || owner === botWindow) return;
     idle.activity();
@@ -1737,7 +1932,8 @@ function createBotRuntime(host:BotHost, store:Store, coordinator:SessionCoordina
       if (botWindow !== window) return;
       botWindow = undefined;
       displayedReplyCount = 0;
-      attachments.clear();
+      desktopAttachments.clear();
+      desktopDraftLoaded = false;
       releaseSourceListeners?.();
       releaseSourceListeners = undefined;
       source = undefined;
@@ -1752,6 +1948,7 @@ function createBotRuntime(host:BotHost, store:Store, coordinator:SessionCoordina
   });
 
   const botOnly = (event: Electron.IpcMainInvokeEvent) => {
+    if (headless && host.active() && (event as Electron.IpcMainInvokeEvent & {miboClientId?:string})?.miboClientId) return;
     if (!host.active() || !botWindow || event.sender.id !== botWindow.webContents.id || event.senderFrame !== event.sender.mainFrame) throw new Error("请在 MintBot 窗口操作。");
   };
 
@@ -1765,7 +1962,7 @@ function createBotRuntime(host:BotHost, store:Store, coordinator:SessionCoordina
     await unreadReady;
     botOnly(event);
     // Only the focused Bot window can acknowledge a snapshot it has received.
-    if (requestedGeneration !== generation || replyCount > displayedReplyCount || !botWindow?.isFocused()) return false;
+    if (requestedGeneration !== generation || replyCount > displayedReplyCount || (!headless && !botWindow?.isFocused())) return false;
     if (replyCount > repliesRead) {
       inputs.markRepliesRead(replyCount);
       repliesRead = replyCount;
@@ -1784,23 +1981,36 @@ function createBotRuntime(host:BotHost, store:Store, coordinator:SessionCoordina
       isDefault: model.provider === defaultModel?.provider && model.id === defaultModel.id,
     }));
   });
-  function addDraftFiles(files: Awaited<ReturnType<typeof readMintBotAttachment>>[]) {
+  function addDraftFiles(event: Electron.IpcMainInvokeEvent, files: Awaited<ReturnType<typeof readMintBotAttachment>>[]) {
+    const attachments = drafts(event,true);
     checkAttachmentCount(attachments.size + files.length);
+    persistedDraft(event).save([...attachments.values(), ...files]);
     for (const file of files) attachments.set(file.id, file);
     return files.map(attachmentInfo);
   }
 
-  ipcMain.handle("mintbot:add-attachments", (event, raw:unknown) => {
+  ipcMain.handle("mintbot:add-attachments", async (event, raw:unknown) => {
     botOnly(event);
-    if (Array.isArray(raw)) checkAttachmentCount(attachments.size + raw.length);
     const files = z.array(z.object({
-      name: z.string().max(1024), type: z.string().max(128), data: z.instanceof(ArrayBuffer),
+      name: z.string().max(1024), type: z.string().max(128), data: z.instanceof(ArrayBuffer), pastedText: z.literal(true).optional(),
     })).parse(raw);
-    return addDraftFiles(files.map(uploadedAttachment));
+    const owner = draftOwner(event);
+    checkAttachmentCount(drafts(event).size + (pendingDraftCounts.get(owner) ?? 0) + files.length);
+    pendingDraftCounts.set(owner, (pendingDraftCounts.get(owner) ?? 0) + files.length);
+    try {
+      const selected = await Promise.all(files.map(file => file.pastedText ? uploadedPastedAttachment(file) : uploadedAttachment(file)));
+      // The authenticated owner may close its window while a paste is saving.
+      // Keep the draft for that owner as long as this Bot generation is still active.
+      if (!host.active()) throw new Error("原对话已停用或已切换。");
+      return addDraftFiles(event, selected);
+    } finally {
+      const left = (pendingDraftCounts.get(owner) ?? 0) - files.length;
+      if (left > 0) pendingDraftCounts.set(owner, left); else pendingDraftCounts.delete(owner);
+    }
   });
   ipcMain.handle("mintbot:attachment-image", (event, id:unknown) => {
     botOnly(event);
-    const image = attachments.get(z.uuid().parse(id))?.image;
+    const image = drafts(event).get(z.uuid().parse(id))?.image;
     return image && `data:${image.mimeType};base64,${image.data}`;
   });
   ipcMain.handle("mintbot:sent-attachment-images", async (event, value: unknown) => {
@@ -1809,13 +2019,13 @@ function createBotRuntime(host:BotHost, store:Store, coordinator:SessionCoordina
     botOnly(event);
     return images.map(image=>`data:${image.mimeType};base64,${image.data}`);
   });
-  ipcMain.handle("mintbot:pick-attachments", async (event, value: unknown) => {
+  if (!headless) ipcMain.handle("mintbot:pick-attachments", async (event, value: unknown) => {
     botOnly(event);
     const kind = z.enum(["image", "file"]).parse(value);
     if (picking) return [];
     picking = true;
     try {
-      checkAttachmentCount(attachments.size + 1);
+      checkAttachmentCount(drafts(event).size + (pendingDraftCounts.get(draftOwner(event)) ?? 0) + 1);
       const filter = kind === "image" ? { name: "Images", extensions: imageExtensions }
         : { name: "Text files", extensions: textExtensions };
       const selected = await dialog.showOpenDialog(botWindow!, {
@@ -1823,15 +2033,15 @@ function createBotRuntime(host:BotHost, store:Store, coordinator:SessionCoordina
         filters: [filter],
       });
       if (selected.canceled) return [];
-      checkAttachmentCount(attachments.size + selected.filePaths.length);
+      checkAttachmentCount(drafts(event).size + (pendingDraftCounts.get(draftOwner(event)) ?? 0) + selected.filePaths.length);
       const files = await Promise.all(selected.filePaths.map(file => readMintBotAttachment(file, kind)));
       botOnly(event);
-      return addDraftFiles(files);
+      return addDraftFiles(event, files);
     } finally { picking = false; }
   });
   ipcMain.handle("mintbot:remove-attachment", (event, id: unknown) => {
     botOnly(event);
-    attachments.delete(z.uuid().parse(id));
+    removeDraftFiles(event, [z.uuid().parse(id)]);
   });
   ipcMain.handle("mintbot:refresh-tasks", async event => { botOnly(event); await recover(); });
   ipcMain.handle("mintbot:topics", event => {
@@ -1868,7 +2078,8 @@ function createBotRuntime(host:BotHost, store:Store, coordinator:SessionCoordina
     const requestId=randomUUID();
     const operationId=localSessionOperationId(requestId,sessionId,"follow");
     const instruction="跟进用户选定的开发会话的当前执行。";
-    inputs.rememberTaskRequest({id:requestId,taskId:operationId,runId:operationId,text:instruction,source:{projectId,sessionId}});
+    inputs.rememberTaskRequest({id:requestId,taskId:operationId,runId:operationId,text:instruction,source:{projectId,sessionId},
+      clientId: headless ? draftOwner(event) : undefined});
     const result=await projectSessions.follow({projectId,sessionId,requestId,operationId,instruction},new AbortController().signal);
     return result.taskId;
   });
@@ -1876,6 +2087,10 @@ function createBotRuntime(host:BotHost, store:Store, coordinator:SessionCoordina
     botOnly(event);
     const file = inputs.deliveredFile(z.uuid().parse(id));
     if (!file || (!inputs.current(file.owner) && !ledger.hasPublishedMainEvent(file.owner) && !ledger.all().some(row=>row.runId===file.owner)) || !sameDeliveredFile(file.path,file.identity)) throw new Error("交付文件已经移动或替换。");
+    if (headless) {
+      if (statSync(file.path).size > 20 * 1024 * 1024) throw new Error("交付文件超过 20 MB。");
+      return { name: path.basename(file.path), base64: readFileSync(file.path).toString("base64") };
+    }
     if (noteExtensions.slice(0,2).includes(path.extname(file.path).toLowerCase())) {
       const error = await shell.openPath(file.path);
       if (error) throw new Error(error);
@@ -1885,6 +2100,9 @@ function createBotRuntime(host:BotHost, store:Store, coordinator:SessionCoordina
     botOnly(event);
     const {taskId,runId} = runKey.parse(raw);
     const run = ledger.all().find(r => r.id === taskId && r.runId === runId);
+    if (run?.trackedSession && run.projectId && run.sessionId && splitMiBoProject(run.projectId) && device.conversation) {
+      return device.conversation(run);
+    }
     if (run?.trackedSession && run.projectId && run.sessionId) {
       const project=projects.get(run.projectId);
       if(!project?.exists)return [];
@@ -1893,11 +2111,11 @@ function createBotRuntime(host:BotHost, store:Store, coordinator:SessionCoordina
       return trackedConversation(entries,run.runId,run.instruction,sessionTurns.get(run.runId)?.live() ?? false);
     }
     if (!run || !ownedTask(run)) return [];
-    const file = run.kind === "work" ? path.join(directory,"work-"+z.uuid().parse(run.agentId ?? runId)+".jsonl") : researchFile(run.agentId ?? runId);
+    const file = workerFile(run);
     if (!existsSync(file)) return [];
     const SM = await getSessionManagerClass();
     botOnly(event);
-    return ownedConversation(SM.open(file,directory).getBranch(),runId,run.followUp ?? run.instruction);
+    return ownedConversation(SM.open(file,path.dirname(file)).getBranch(),runId,run.followUp ?? run.instruction);
   });
   ipcMain.handle("mintbot:task-input",async (event,raw:unknown) => {
     botOnly(event);
@@ -1916,7 +2134,8 @@ function createBotRuntime(host:BotHost, store:Store, coordinator:SessionCoordina
       sessionId:task.sessionId ?? task.workspace?.permissionSessionId,
     } : undefined;
     function rememberRequest() {
-      inputs.rememberTaskRequest({id:input.requestId,taskId:input.taskId,runId:input.runId,text:input.text,source:taskSource});
+      inputs.rememberTaskRequest({id:input.requestId,taskId:input.taskId,runId:input.runId,text:input.text,source:taskSource,
+        clientId: headless ? draftOwner(event) : undefined});
     }
     if (input.action === "continue") {
       rememberRequest();
@@ -1932,7 +2151,16 @@ function createBotRuntime(host:BotHost, store:Store, coordinator:SessionCoordina
       return continueOwned(task,input.text,input.requestId,input.version,{answerTo:input.answerTo,
         requiresReport:task.kind === "research" ? reportRequirement(input.text) : undefined,sender:"user"});
     }
-    if (task.kind === "session") { const control = await projectControl(task); botOnly(event); if (!control.live()) throw new Error("原执行已经结束。"); }
+    if (task.kind === "session") {
+      if (task.projectId && splitMiBoProject(task.projectId) && device.guide) {
+        if (ledger.scope(task.runId).version !== input.version) throw new Error("任务范围已变化，请重新核对。");
+        await device.guide(task,input.text,input.action,input.requestId+"/task-dialog",input.version);
+        botOnly(event);
+      } else {
+        const control = await projectControl(task); botOnly(event);
+        if (!control.live()) throw new Error("原执行已经结束。");
+      }
+    }
     else if (!ownedTask(task) || !inboxes.has(task.runId)) throw new Error("本轮已关闭收件。");
     if (ledger.scope(task.runId).version !== input.version) throw new Error("任务范围已变化，请重新核对。");
     rememberRequest();
@@ -1941,6 +2169,10 @@ function createBotRuntime(host:BotHost, store:Store, coordinator:SessionCoordina
   });
   async function stopSessionTask(task: MintBotTaskRun) {
     if (!host.active()) throw new Error("原对话已停用。");
+    if (task.projectId && splitMiBoProject(task.projectId) && device.stop) {
+      await device.stop(task);
+      return;
+    }
     if (["queued","recorded"].includes(task.state) && sendingSessions.has(task.runId) && !sessionTurns.has(task.runId)) {
       sendingSessions.get(task.runId)!.abort();
       ledger.transition({...task,state:"stopped"});
@@ -1963,11 +2195,12 @@ function createBotRuntime(host:BotHost, store:Store, coordinator:SessionCoordina
       files: (refs.get(run.runId + "/" + (run.scopeVersion ?? 1)) ?? []).flatMap(ref => files.get(ref.owner + "/" + ref.version) ?? []),
     }));
   });
-  ipcMain.handle("mintbot:task-hold", (event, value: unknown) => {
+  ipcMain.handle("mintbot:task-hold", async (event, value: unknown) => {
     botOnly(event);
     const {taskId,runId,paused} = runKey.extend({paused:z.boolean()}).parse(value);
     const task = latest(taskId);
     if (!task || task.runId !== runId) throw new Error("任务版本已变化，请查看当前版本。");
+    if (task.projectId && splitMiBoProject(task.projectId)) await device.hold?.(task,paused);
     ledger.setPaused(runId,paused);
   });
   ipcMain.handle("mintbot:stop-task", (event, value: unknown) => {
@@ -1982,7 +2215,10 @@ function createBotRuntime(host:BotHost, store:Store, coordinator:SessionCoordina
   });
   ipcMain.handle("mintbot:stop-reply", (event, id: unknown) => {
     botOnly(event);
-    if (turn && turn.id === z.uuid().parse(id)) turn.controller.abort();
+    if (turn && turn.id === z.uuid().parse(id)) {
+      try { if (turn.followUp) inputs.followUps.finishNotice(turn.followUp, "noted"); }
+      finally { turn.controller.abort(noticeStoppedByUser); }
+    }
   });
   ipcMain.handle("mintbot:view", async (event, limit: unknown) => {
     const historyLimit = z.number().int().positive().optional().parse(limit) ?? 80;
@@ -1993,11 +2229,19 @@ function createBotRuntime(host:BotHost, store:Store, coordinator:SessionCoordina
     const current = activeSource(source);
     return {
       profile:profile(), messages, hasOlder, sequence, generation, replyCount,
-      inputError, busy: !!turn || inputs.pending(), turnId: turn?.id, draftAttachments: [...attachments.values()].map(attachmentInfo),
+      inputError, busy: !!turn || inputs.pending(), turnId: turn?.id, draftAttachments: [...drafts(event).values()].map(attachmentInfo),
       target: current && projects.get(current.projectId) ? {
         projectId: current.projectId, sessionId: current.sessionId,
       } : null,
     };
+  });
+  ipcMain.handle("mintbot:history-page", async (event, raw: unknown) => {
+    botOnly(event);
+    const { before, limit } = z.object({ before: z.string().min(1).max(1024).optional(), limit: z.number().int().min(1).max(200) }).strict().parse(raw);
+    const page = before ? await timeline.pageBefore(before, limit) : await timeline.page(limit);
+    botOnly(event);
+    if (!page) return null;
+    return {generation, messages:page.messages, hasOlder:page.hasOlder, ...(before ? {} : {profile:profile()})};
   });
   ipcMain.handle("mintbot:send", async (event, value: unknown) => {
     botOnly(event);
@@ -2009,11 +2253,13 @@ function createBotRuntime(host:BotHost, store:Store, coordinator:SessionCoordina
       boundary:z.object({generation:z.string(),sequence:z.number().int().nonnegative(),replyToNotice:z.string().min(1).max(1024).optional(),topicId:z.uuid().optional()}).optional(),
       destination: z.never().optional(),
     }).parse(value);
-    if ((boundary && boundary.generation !== generation) || (!boundary && generation !== "initial")) throw new Error("对话已更新，请在当前窗口重新发送。");
+    if (boundary?.generation !== generation) throw new Error("对话已更新，请在当前窗口重新发送。");
+    const attachments = drafts(event);
     if (inputs.has(requestId)) {
       if(!inputs.current(requestId))throw new Error("该消息属于已清空的对话。");
-      if(inputs.replyTopic(requestId)!==boundary?.topicId)throw new Error("该发送请求已绑定另一个回复入口。");
-      for (const id of attachmentIds) attachments.delete(id);
+      if (text && inputs.inputText(requestId) !== text) throw new Error("此发送请求已绑定另一条消息。");
+      if(inputs.replyTopic(requestId)!==boundary.topicId)throw new Error("该发送请求已绑定另一个回复入口。");
+      removeDraftFiles(event, attachmentIds);
       return "accepted";
     }
     if (restoringInputs && inputError) throw new Error(inputError);
@@ -2022,7 +2268,7 @@ function createBotRuntime(host:BotHost, store:Store, coordinator:SessionCoordina
       throw new Error("来源窗口已切换，请核对当前会话后发送。");
     }
     if (ledger.requestRecorded(requestId)) {
-      for (const id of attachmentIds) attachments.delete(id);
+      removeDraftFiles(event, attachmentIds);
       return "recorded";
     }
     const files = [...new Set(attachmentIds)].map(id => {
@@ -2031,16 +2277,19 @@ function createBotRuntime(host:BotHost, store:Store, coordinator:SessionCoordina
       return file;
     });
     if (!text && !files.length) throw new Error("请输入消息或添加附件。");
-    if (boundary?.topicId && !inputs.topics.get(boundary.topicId,publishedTopicEvents())) throw new Error("找不到当前对话中的主题。");
-    const cutoff = Math.min(boundary?.sequence ?? Infinity,timeline.sequence());
-    if (boundary?.replyToNotice && !ledger.notices().some(notice => notice.id === boundary.replyToNotice && notice.sequence <= cutoff)) throw new Error("引用的回报不在本条消息可见的对话中。");
-    inputs.accept({ id: requestId, text, files, cutoff, replyToNotice:boundary?.replyToNotice, topicId:boundary?.topicId,
-      source: origin ? { projectId: origin.projectId, sessionId: origin.sessionId } : undefined });
+    if (boundary.topicId && !inputs.topics.get(boundary.topicId,publishedTopicEvents())) throw new Error("找不到当前对话中的主题。");
+    const cutoff = Math.min(boundary.sequence,timeline.sequence());
+    if (boundary.replyToNotice && !ledger.notices().some(notice => notice.id === boundary.replyToNotice && notice.sequence <= cutoff)) throw new Error("引用的回报不在本条消息可见的对话中。");
+    inputs.accept({ id: requestId, text, files, cutoff, replyToNotice:boundary.replyToNotice, topicId:boundary.topicId,
+      source: origin ? { projectId: origin.projectId, sessionId: origin.sessionId } : undefined,
+      clientId: headless ? draftOwner(event) : undefined });
     idle.cancel();
     if (origin) acceptedSources.set(requestId, origin);
-    for (const file of files) attachments.delete(file.id);
     notify();
     mainQueue.wake();
+    // The input receipt is already durable. Wake it even if draft cleanup later fails;
+    // retry uses the same request ID and only retries the cleanup.
+    removeDraftFiles(event, files.map(file => file.id));
     return "accepted";
   });
 
@@ -2049,28 +2298,99 @@ function createBotRuntime(host:BotHost, store:Store, coordinator:SessionCoordina
     acceptedSources.delete(input.id);
     if (remembered) return activeSource(remembered);
     const original = input.source;
-    if (!original?.projectId) return undefined;
+    if (headless || !original?.projectId) return undefined;
     const window = BrowserWindow.getAllWindows().find(win => !win.isDestroyed() && getWindowProjectId(win.id) === original.projectId);
     return window ? { window, projectId: original.projectId, sessionId: original.sessionId } : undefined;
   }
 
-  async function processMain(trigger: MainTrigger) {
+  async function reviewFollowUp(item: FollowUpNotice, signal: AbortSignal, cutoff: number) {
+    const current = () => inputs.followUps.currentNotice(item, automaticFollowUpsEnabled());
+    if (!current()) { inputs.followUps.releaseNotice(item); return; }
+    const runId = item.notice.id;
+    if (item.notice.failures && existsSync(sessionFile)) {
+      const SM = await getSessionManagerClass();
+      signal.throwIfAborted();
+      const receipt = backgroundPublications(SM.open(sessionFile, directory).getBranch()).get(runId);
+      if (receipt) {
+        inputs.followUps.finishNotice(item, receipt.replyId ? "reported" : "noted", receipt.publishedAt);
+        return;
+      }
+    }
+    const define = await getDefineToolFn();
+    let quiet = false;
+    const note = define({
+      name: "note_follow_up", label: "记下这条关注结果", executionMode: "sequential",
+      description: "用户已知道这项进展，或这条进展对当前关注已无意义时，只记下结果。需要告诉用户时直接回复。",
+      parameters: { type: "object", additionalProperties: false, properties: {} },
+      async execute() {
+        signal.throwIfAborted();
+        quiet = true;
+        return { ...toolResult({ noted: true }), terminate: true };
+      },
+    });
+    const text = "后台关注核查资料\n" + JSON.stringify({ title: item.title, condition: item.condition,
+      previous: item.baseline, checkedAt: item.verified.at, result: item.verified.summary, evidence: item.verified.evidence });
+    const releaseMemory = agents.memory?.holdForeground();
+    let session: AgentSession | undefined;
+    const abort = () => { void session?.abort().catch(queueError); };
+    try {
+      session = await openAgent({ file: sessionFile, customTools: [note],
+        systemPrompt: profiles.replyPrompt() + runtimeContext + "\n当前是后台关注取得新证据后的回报。回看用户最近是否已知道或改变要求。仍有价值时，用正常答复说清哪件事、核实了什么、哪些还待确认，引用证据。无需告知时调用 note_follow_up。",
+        foregroundPolicy: { signal, cutoff, followUpContext: { text, required: true } } });
+      watchMiBoUsage(session,headless?.usage,"follow-up-report",runId);
+      signal.throwIfAborted();
+      if (!current()) { inputs.followUps.releaseNotice(item); return; }
+      signal.addEventListener("abort", abort, { once: true });
+      const previous = session.sessionManager.getLeafId();
+      session.sessionManager.appendCustomEntry(mintBotFollowUpStart, runId);
+      await session.sendCustomMessage({ customType: "mintbot-follow-up", display: false,
+        details: { eventId: runId, watchId: item.id, version: item.version }, content: "处理本轮后台关注核查资料。" }, { triggerTurn: true });
+      signal.throwIfAborted();
+      if (!host.active() || !current()) { inputs.followUps.releaseNotice(item); return; }
+      if (inputs.pending()) {
+        inputs.followUps.releaseNotice(item);
+        return;
+      }
+      const replyId = quiet ? undefined : scheduledReply(session, previous).replyId;
+      if (!replyId && !quiet) throw new Error("本次关注回报没有生成完整答复。");
+      const publishedAt = Date.now();
+      session.sessionManager.appendCustomEntry(mintBotFollowUpEnd, { runId, replyId, publishedAt });
+      inputs.followUps.finishNotice(item, replyId ? "reported" : "noted", publishedAt);
+      if (replyId && item.topicId) {
+        try { inputs.topics.record(item.topicId, { id: runId }, [{ kind: "message", ref: "pi/" + session.sessionId + "/" + replyId }]); }
+        catch (error) { console.warn("[mintbot] 关注回报未能关联主题", error); }
+      }
+      followUpClock.wake();
+    } finally {
+      signal.removeEventListener("abort", abort);
+      try { if (session) await disposePiSession(session); }
+      finally { releaseMemory?.(); }
+    }
+  }
+
+  async function processMain(trigger: MainTrigger | { kind: "follow-up"; item: FollowUpNotice }) {
+    idle.cancel();
     const controller = new AbortController();
     const event = trigger.kind === "task" ? trigger.event : undefined;
     const input = trigger.kind === "user" ? trigger.input : undefined;
     const scheduled = trigger.kind === "schedule" ? trigger : undefined;
-    const original = trigger.kind === "user" ? trigger.input : trigger.authority;
-    const id = trigger.kind === "user" ? trigger.input.id : trigger.kind === "task" ? trigger.event.id : trigger.run.id;
+    const original = trigger.kind === "user" ? trigger.input : trigger.kind === "follow-up" ? undefined : trigger.authority;
+    const id = trigger.kind === "user" ? trigger.input.id : trigger.kind === "task" ? trigger.event.id
+      : trigger.kind === "schedule" ? trigger.run.id : trigger.item.notice.id;
     const origin = resolveInputSource({id,source:original?.source});
     const cutoff = input ? input.cutoff ?? timeline.legacyCutoff(input.receivedAt) : timeline.sequence();
     if (input) latestStartedInputId = input.id;
-    turn = {id,controller,source:original?.source,event};
+    turn = {id,controller,source:original?.source,event,followUp:trigger.kind === "follow-up" ? trigger.item : undefined};
     const cancel = () => controller.abort(scheduled?.run.signal.reason);
     scheduled?.run.signal.addEventListener("abort", cancel, { once: true });
     notify();
     try {
       scheduled?.run.signal.throwIfAborted();
       if (!host.active() || quitting) throw new Error("本次主会话处理已停止。");
+      if (trigger.kind === "follow-up") {
+        await reviewFollowUp(trigger.item, controller.signal, cutoff);
+        return;
+      }
       const result = await runMainTurn(trigger,origin,controller.signal,cutoff);
       if (input) inputs.finish(id,controller.signal.aborted ? "stopped" : "done");
       return result;
@@ -2081,12 +2401,21 @@ function createBotRuntime(host:BotHost, store:Store, coordinator:SessionCoordina
       else if (scheduled) {
         if (controller.signal.aborted) return { text: "MiBo 的本次定时执行已中断。", interrupted: true };
         throw error;
+      } else if (trigger.kind === "follow-up") {
+        if (controller.signal.aborted) {
+          if (controller.signal.reason !== noticeStoppedByUser) inputs.followUps.releaseNotice(trigger.item);
+        }
+        else {
+          inputs.followUps.retryNotice(trigger.item);
+          console.warn("[mintbot] 关注回报中断", maskSecrets(reason));
+        }
       }
     } finally {
       scheduled?.run.signal.removeEventListener("abort", cancel);
       turn = undefined;
       idle.activity();
       publishReadyReports();
+      followUpClock.wake();
       notify(true);
     }
   }
@@ -2141,16 +2470,15 @@ function createBotRuntime(host:BotHost, store:Store, coordinator:SessionCoordina
         job.resolve({ text: "原 MiBo 对话已停用或已切换。", interrupted: true });
         return;
       }
-      if (reports && task.notification === "none") {
+      if (reports && task.kind === "agent" && task.notification === "none") {
         const text = reports.map(report => `${report.title}\n${report.result ?? report.error ?? "本次没有返回结论。"}`).join("\n\n");
         job.resolve({ text: maskSecrets(text) || "本次没有返回结论。", failed: reports.every(report => report.state !== "result") });
         return;
       }
-      const original = inputs.originalRequest(target.requestId);
+      const original = inputs.rememberTaskRequest({ id: run.id, taskId: task.id, runId: run.id, originRequestId: target.requestId });
       if (!original) throw new Error("无法找到这项定时计划的原始委托。");
       const authority = { ...original, receivedAt: run.at };
-      inputs.rememberTaskRequest({ id: run.id, taskId: task.id, runId: run.id, text: authority.text, source: original.source });
-      const result = await processMain({ kind: "schedule", task, run, authority, reports });
+      const result = await processMain({ kind: "schedule", task, run, originalRequestId: target.requestId, authority, reports });
       if (!result) throw new Error("MiBo 的本次定时执行没有回执。");
       if ("waitingForReports" in result) queueScheduledJob({ ...job, waitingForReports: true });
       else job.resolve(result);
@@ -2158,7 +2486,7 @@ function createBotRuntime(host:BotHost, store:Store, coordinator:SessionCoordina
   }
 
   const mainQueue = new MintBotMainQueue(
-    () => host.active() && !idle.busy && !quitting && !turn && !recovering && !restoringInputs,
+    () => host.active() && !quitting && !turn && !recovering && !restoringInputs,
     () => {
       publishReadyReports();
       const frontier = inputs.frontier();
@@ -2186,6 +2514,8 @@ function createBotRuntime(host:BotHost, store:Store, coordinator:SessionCoordina
       if (scheduled) return scheduled;
       const userJob = claimUserJob();
       if (userJob) return userJob;
+      const followUp = inputs.followUps.claimNotice(automaticFollowUpsEnabled());
+      if (followUp) return async () => { await processMain({ kind: "follow-up", item: followUp }); };
       const next = ledger.claimContinuation();
       if (!next) return;
       return async () => {
@@ -2200,6 +2530,10 @@ function createBotRuntime(host:BotHost, store:Store, coordinator:SessionCoordina
   );
 
   async function restoreInputs() {
+    if (host.active()) {
+      try { ledger.compactLegacyStorage(); }
+      catch (error) { console.warn("[mintbot] 暂未精简任务账本", maskSecrets((error as Error).message)); }
+    }
     const running = inputs.running();
     if (running.length) {
       const completed = new Set<unknown>();
@@ -2245,13 +2579,53 @@ function createBotRuntime(host:BotHost, store:Store, coordinator:SessionCoordina
         ledger.interruptMainEvent(event.id,"主会话中断，处置或交付尚待核对。");
       }
     }
+    let followUpReceipts: ReturnType<typeof backgroundPublications> | undefined = new Map();
+    if (inputs.followUps.list().some(item => item.notice) && existsSync(sessionFile)) {
+      try {
+        const SM = await getSessionManagerClass();
+        followUpReceipts = backgroundPublications(SM.open(sessionFile, directory).getBranch());
+      } catch (error) {
+        followUpReceipts = undefined;
+        console.warn("[mintbot] 无法核对关注回报的投递记录", error);
+      }
+    }
+    inputs.followUps.recover(followUpReceipts);
     if (host.active() && existsSync(taskFile)) await recover();
     restoringInputs = false;
     idle.activity();
+    followUpClock.wake();
     mainQueue.wake();
   }
   const restored = restoreInputs().catch(queueError);
+  function applyDeviceReceipt(task: MintBotTaskRun, receipt: DeviceReceipt) {
+    if (!receipt.state || !host.active() || receipt.sessionId && receipt.sessionId !== task.sessionId) return;
+    if (["result", "failed", "stopped", "interrupted"].includes(task.state)) return;
+    for (const report of receipt.reports ?? []) {
+      if (report.kind !== "progress" && report.kind !== "finding") continue;
+      const key = report.id || createHash("sha256").update(report.text).digest("hex");
+      if (report.version <= ledger.scope(task.runId).version) ledger.report(task.runId,report.version,"device:" + key,report.kind,report.text,undefined,undefined,"worker");
+    }
+    if (task.state !== receipt.state) ledger.transition({runId:task.runId,state:receipt.state,result:receipt.result,error:receipt.error},receipt.basis);
+  }
   return {
+    remoteTasks: () => ledger.all().filter(row => row.kind === "session" && row.projectId && splitMiBoProject(row.projectId)),
+    rememberDeviceTask(task: MintBotTaskRun) {
+      const row = ledger.all().find(current => current.runId === task.runId);
+      if (!row) { ledger.record(task,"mibo"); return; }
+      if (row.projectId !== task.projectId || row.sessionId !== task.sessionId || row.requestId !== task.requestId ||
+          row.instruction !== task.instruction) throw new Error("操作号已绑定其他任务内容。");
+    },
+    receiveDeviceReceipt(projectId: string, runId: string, receipt: DeviceReceipt) {
+      const row = ledger.all().find(current => current.runId === runId && current.projectId === projectId && current.kind === "session");
+      if (row) applyDeviceReceipt(row, receipt);
+    },
+    requestClient: (requestId: string | undefined) => inputs.requestClient(requestId),
+    capabilityChanged() {
+      if (!enabled("idle-compaction")) idle.cancel(); else idle.activity();
+      if (!enabled("follow-up")) void followUpClock.sleep(); else followUpClock.resume();
+      notify(true);
+      mainQueue.wake();
+    },
     async schedule(task: ScheduledTask, run: ScheduledExecution): Promise<ScheduledExecutionResult> {
       run.signal.throwIfAborted();
       if (!host.active() || quitting || task.sessionTarget?.kind !== "mintbot" || task.sessionTarget.generation !== generation) {
@@ -2270,28 +2644,32 @@ function createBotRuntime(host:BotHost, store:Store, coordinator:SessionCoordina
       }
     },
     async pause(retire:boolean) {
-      const maintenance=idle.cancel();
+      // A cancelled snapshot cannot publish, even if the provider is still draining.
+      idle.cancel();
+      const checkingFollowUp = followUpClock.sleep();
       const window=botWindow;
       if(window && !window.isDestroyed())window.destroy();
       botWindow=undefined; source=undefined;
-      attachments.clear(); acceptedSources.clear();
+      desktopAttachments.clear(); desktopDraftLoaded = false; clientAttachments.clear(); acceptedSources.clear();
       releaseSourceListeners?.(); releaseSourceListeners=undefined;
       stopQueuedSchedules();
       turn?.controller.abort();
       if(retire){
         quitting=true;
+        disconnectResearch?.();
+        stopFollowUpPower();
         unsubscribe();
-        app.removeListener("before-quit",onQuit);
+        if (!headless) app.removeListener("before-quit",onQuit);
         for(const controller of sendingSessions.values())controller.abort();
         for(const controller of runningWorkers.values())controller.abort();
       }
       await Promise.all([restored,unreadReady]);
-      await Promise.all([maintenance,mainQueue.settled()]);
+      await Promise.all([mainQueue.settled(),checkingFollowUp]);
     },
     resume(){
       if(quitting)return;
       const ready=existsSync(taskFile)?recover():Promise.resolve();
-      void ready.then(()=>{idle.activity();mainQueue.wake();}).catch(queueError);
+      void ready.then(()=>{idle.activity();followUpClock.resume();mainQueue.wake();}).catch(queueError);
     },
   };
 }

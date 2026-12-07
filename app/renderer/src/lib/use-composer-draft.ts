@@ -48,5 +48,7 @@ export function useComposerDraft(key: string, newConversationKey?: string) {
     });
   }, [key]);
 
-  return [draft.key === key ? draft.text : "", setText] as const;
+  const getText = useCallback(() => current.current.key === key ? current.current.text : "", [key]);
+
+  return [draft.key === key ? draft.text : "", setText, getText] as const;
 }

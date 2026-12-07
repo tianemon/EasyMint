@@ -9,8 +9,10 @@ export class ConversationBusyError extends Error {
   constructor() { super("会话正在处理另一项操作，请稍后重试"); }
 }
 
-export function scheduledInstruction(task: ScheduledTask, at: number): string {
-  return `计划：${task.title}\n本次触发时间：${new Date(at).toISOString()}（${task.schedule.timeZone}）\n\n${task.instructions}`;
+export function scheduledInstruction(task: ScheduledTask, run: Pick<ScheduledExecution, "id" | "at">): string {
+  const { timeZone } = task.schedule;
+  const localTime = new Date(run.at).toLocaleString("sv-SE", { timeZone, dateStyle: "short", timeStyle: "short" });
+  return `计划：${task.title}\n计划 ID：${task.id}\n本次执行 ID：${run.id}\n本次触发时间：${localTime}（${timeZone}）\n\n${task.instructions}`;
 }
 
 export function scheduledReply(session: AgentSession, previous: string | null): ScheduledExecutionResult & { replyId?: string } {
@@ -30,7 +32,10 @@ export async function runScheduledDevelopment(
   run: ScheduledExecution, validateWorkspace: () => void,
 ): Promise<ScheduledExecutionResult> {
   const { sessionId, cwd } = target;
-  const payload = systemMessage("scheduled", `[系统消息]-[定时任务]\n执行用户登记的计划。\n${scheduledInstruction(task, run.at)}`,
+  const instruction = task.kind === "reminder"
+    ? run.late ? "补送用户登记的提醒，并说明原定时间。" : "按计划内容提醒用户。"
+    : "执行用户登记的计划。";
+  const payload = systemMessage("scheduled", `[系统消息]-[定时任务]\n${instruction}\n${scheduledInstruction(task, run)}`,
     { planId: task.id, runId: run.id });
   while (true) {
     await agents.waitForConversationIdle(sessionId, run.signal);

@@ -1,16 +1,17 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { uiText, useUiLocale } from "../lib/i18n";
-import type { CodexQuotaView, CodexResetCredit } from "@shared/codex-quota";
+import { codexQuotaWindows, type CodexQuotaView, type CodexResetCredit } from "@shared/codex-quota";
+import { codexQuotaLabel } from "../lib/codex-quota-label";
 import { toast } from "./ui/Toast";
 import { confirmDialog } from "./ui/ConfirmDialog";
 
 /**
- * Codex（ChatGPT 订阅）额度块：5 小时 / 7 天两个窗口 + 可用的「手动重置」次数。
+ * Codex（ChatGPT 订阅）额度块：显示实际返回的窗口和可用的「手动重置」次数。
  *
  * 数据来自 ChatGPT 后端给官方客户端用的内部端点（无公开文档，见 `services/codex-usage.ts`），
  * 查询失败在独立套餐弹窗里显示重试入口。
  *
- * 「使用一次重置」是**不可逆**操作（会立即清空当前两个窗口的已用额度），因此：
+ * 「使用一次重置」是**不可逆**操作（会立即清空适用窗口的已用额度），因此：
  * 必须经 confirmDialog 二次确认（danger 样式、默认取消），并把将被清空的窗口与剩余次数
  * 写在确认文案里，而不是一句"确定吗"。
  */
@@ -98,10 +99,9 @@ export function CodexQuotaSection({ active, onPlan }: { active: boolean; onPlan?
 
   const consume = useCallback(async () => {
     if (!quota) return;
-    const windows = [
-      quota.primary ? uiText("ui.CodexQuota.window5h") : null,
-      quota.secondary ? uiText("ui.CodexQuota.windowWeekly") : null,
-    ].filter(Boolean).join(" / ");
+    const windows = codexQuotaWindows(quota)
+      .map(({label, window}) => codexQuotaLabel(label, window.windowSeconds)).join(" / ")
+      || uiText("ui.AccountUsage.quota");
     const ok = await confirmDialog({
       title: uiText("ui.CodexQuota.confirmTitle"),
       message: uiText("ui.CodexQuota.confirmMessage", {
@@ -139,20 +139,18 @@ export function CodexQuotaSection({ active, onPlan }: { active: boolean; onPlan?
 
   if (!active) return null;
   const soonest = quota ? soonestExpiry(quota.credits.items) : undefined;
-  const rows = [
-    { key: "primary", label: uiText("ui.CodexQuota.usage5h"), window: quota?.primary },
-    { key: "secondary", label: uiText("ui.CodexQuota.usageWeekly"), window: quota?.secondary },
-  ];
+  const windows = quota ? codexQuotaWindows(quota) : [];
+  const rows = windows.length ? windows : [{id:"unknown",label:"quota" as const,window:undefined}];
   const errorText = reason === "reauth" ? uiText("ui.CodexQuota.reauth")
     : reason ? uiText(quota ? "ui.CodexQuota.refreshFailed" : "ui.PlanUsage.unavailable") : "";
 
   return (
     <div className="space-y-4" aria-busy={refreshing} data-quota-section="true">
       {/* 每组两行：上行「额度名 + 剩余百分比」，下行小一号的重置时间——数值便于快速扫读，时间退到次要层级 */}
-      {rows.map(({ key, label, window: usage }) => (
-        <div key={key} data-quota-window={key} className="space-y-1">
+      {rows.map(({ id, label, window: usage }) => (
+        <div key={id} data-quota-window={id} className="space-y-1">
           <div className="flex items-baseline justify-between gap-3">
-            <span className="text-sm text-text-primary">{label}</span>
+            <span className="text-sm text-text-primary">{codexQuotaLabel(label, usage?.windowSeconds)}</span>
             <span className="shrink-0 text-sm font-medium text-text-primary tabular-nums" data-quota-value="true">
               {uiText("ui.CodexQuota.remainingAmount", { value: remainingPercent(usage?.usedPercent) })}
             </span>
@@ -173,7 +171,7 @@ export function CodexQuotaSection({ active, onPlan }: { active: boolean; onPlan?
           </span>
         </span>
         <button type="button" disabled={busy || refreshing || !!reason || !quota?.credits.available} onClick={() => void consume()}
-          className="shrink-0 h-7 px-3 rounded-[var(--radius-lg)] bg-surface-alt text-text-primary text-xs em-hover-control transition-colors disabled:opacity-40">
+          className="shrink-0 h-7 px-3 rounded-[var(--radius-lg)] bg-surface-elevated text-text-primary text-xs em-hover-control transition-colors disabled:opacity-40">
           {busy ? uiText("ui.CodexQuota.resetting") : uiText("ui.CodexQuota.usageButton")}
         </button>
       </div>

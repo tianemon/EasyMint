@@ -15,7 +15,7 @@
 
 <p align="center">
   <a href="https://github.com/tianemon/EasyMint/releases"><img src="https://img.shields.io/github/v/release/tianemon/EasyMint?style=flat-square&color=16a34a" alt="Version" /></a>
-  <img src="https://img.shields.io/badge/Pi%20Coding%20Agent-1.5.0-blue?style=flat-square" alt="Pi Coding Agent" />
+  <img src="https://img.shields.io/badge/Pi%20Coding%20Agent-1.8.0-blue?style=flat-square" alt="Pi Coding Agent" />
   <img src="https://img.shields.io/badge/license-MIT-green?style=flat-square" alt="License" />
 </p>
 
@@ -103,9 +103,15 @@ Windows 默认使用系统 PowerShell，安装包自带 Node.js、npm 和 Git。
 - **任务、待办与运行脚本**——跟进开发任务和 Issue，收集后续想法；运行已配置的项目命令，查看端口状态与彩色日志。运行面板读取项目的 `.easymint/run.json`
 - **模型与图像能力**——切换供应商或自定义兼容接口，使用支持识图的模型、生成图片素材，也可通过自动路由搭配规划与执行模型
 - **Skills 与工具集成**——复用 Claude Code、Codex、GitHub Agent Skills 生态，连接 MCP 工具；原生 Pi 扩展需明确授权，并用于完全访问会话
-- **本地数据与权限控制**——项目文件和会话留在本机，可选只读、标准或完全访问；已配对设备间可通过局域网迁移项目与会话
+- **本地数据与权限控制**——开发会话和项目文件默认留在本机，可选只读、标准或完全访问，也可通过局域网迁移项目与会话
 
-> 只需要编辑器内代码补全，或偏好不带项目引导的命令行工具时，其他形态可能更轻便。EasyMint 不提供多人共享的云端会话与文档。
+## 1.8.0 主要更新
+
+- **MiBo 助手**可以运行在本机 EasyMint、局域网服务器或云服务器上。已配对设备共享 MiBo 对话，消息送达主机后短暂显示「已读」。可以在 MiBo 中安排后台任务、按主题回看进展，也可授权它管理指定设备上的项目。
+- **定时任务**支持一次或重复提醒，也能在指定时间唤醒原会话执行任务。可以由开发会话或 MiBo 创建，并在界面中查看和管理。
+- **聊天输入**支持 DeepSeek 语音转写、提示词优化、草稿自动保存和消息排队。发送的图片和文件可展开预览。
+- **交付与记忆**支持在聊天中查看流程图、交互式 HTML 和回合文件变更。记忆使用可查看的 Markdown，MiBo 有独立的记忆与后台关注设置。
+- **联网工具**新增百度千帆和火山豆包搜索。搜索与正文抓取可以分别选择服务。
 
 ## 界面一览
 
@@ -154,7 +160,7 @@ Windows 默认使用系统 PowerShell，安装包自带 Node.js、npm 和 Git。
 
 ## 本地数据与权限
 
-EasyMint 自身**没有账号系统、遥测或项目云存储**。AI 请求由本机直连你配置的供应商，消息、Agent 读取的文件、命令输出与图片可能进入请求，供应商的隐私和数据保留政策随之适用。完整说明见中英双语的 [隐私与数据处理](PRIVACY.md)。
+EasyMint 自身**没有账号系统、遥测或项目方运营的云存储**。开发会话由本机请求模型。启用 MiBo 后，你选择的主机保存 MiBo 对话和供应商配置，并向该供应商发送请求。消息、Agent 读取的文件、命令输出与图片可能进入模型请求，供应商的隐私和数据保留政策随之适用。完整说明见中英双语的 [隐私与数据处理](PRIVACY.md)。
 
 默认本地存储分为：
 
@@ -211,7 +217,7 @@ Pi 扩展是用户明确授权的主进程代码，仅在**完全访问模式**�
 
 在「设置 → Agent → 聊天对话 → 开发对话」可调整开发对话的人格和规则。开发对话与 MiBo 可按任务使用内置的 Builder、Evaluator 和资料调查角色。
 
-从项目窗口右下角打开 MiBo，可以在同一条对话中查询本机项目记录、安排任务并接收结果。MiBo 的形象、模型、思考等级、人格和规则可在它自己的设置中调整。
+启用全局助手后，打开 MiBo 并点击「让 Mint 帮我配置 MiBo」，即可选择本机启动、部署到服务器或连接已有主机。MiBo 的形象、模型、思考等级、人格和规则可在它自己的设置中调整。
 
 ### 项目管理
 
@@ -227,7 +233,7 @@ AI 输出的重要内容可钉成悬浮便签固定在聊天区：一键钉住�
 
 ### 记忆
 
-在对话中可以让 Mint 记住、更正或忘记重要内容。设置中可查看 `MEMORY.md`，并分别开启或关闭记忆与后台整理。自动整理跟随主会话模型。升级到 1.5.6 后从新回合开始记录，旧经验不会迁入。
+在对话中可以让 Mint 记住、更正或忘记重要内容。设置中可查看和编辑全局 `MEMORY.md`，并分别开启或关闭记忆与后台整理。项目记忆按项目保存，MiBo 的专属记忆可在 MiBo 设置中查看。
 
 ### Skill 生态
 
@@ -308,7 +314,7 @@ EasyMint 在**同一局域网内**提供手机与桌面端的连接。扫码配�
 | 状态管理 | Zustand 5 |
 | 代码编辑器 / 终端 | Monaco Editor / xterm.js |
 | 插件生态 | Pi Extensions / Model Context Protocol SDK |
-| AI 引擎 | Pi Coding Agent 1.5.0 |
+| AI 引擎 | Pi Coding Agent 1.8.0 |
 
 ## 本地开发
 

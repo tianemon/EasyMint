@@ -5,6 +5,9 @@ import { expect, it, vi } from "vitest";
 import { MintBotWindow } from "./MintBot";
 import { uiI18n } from "../lib/i18n";
 
+const generation = "11111111-1111-4111-8111-111111111111";
+const availability = async () => ({ link: { state: "connected", instanceId: "22222222-2222-4222-8222-222222222222" } });
+
 it("reveals a reply's copy action for two seconds when the pointer enters its bubble", async () => {
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
   await uiI18n.changeLanguage("zh-CN");
@@ -12,8 +15,9 @@ it("reveals a reply's copy action for two seconds when the pointer enters its bu
   Object.assign(window, { electronAPI: {
     platform: "darwin",
     mintBot: {
+      availability,
       view: async () => ({
-        profile: { name: "MintBot", avatar: null }, generation: "initial", sequence: 0,
+        profile: { name: "MiBo", style: "maid" }, generation, sequence: 0,
         messages: [{ ref: "reply", noticeId: "report", role: "assistant", text: "测试答复" }],
         busy: false, hasOlder: false, replyCount: 0, draftAttachments: [], target: null,
       }),
@@ -62,11 +66,12 @@ it("shows a sent image outside its text bubble and opens it in the existing view
   vi.stubGlobal("IntersectionObserver",undefined);
   const previousApi=window.electronAPI;
   const src="data:image/png;base64,iVBORw0KGgo=";
-  const ref="initial:input/photo";
+  const ref=generation + ":input/photo";
   const sentAttachmentImages=vi.fn(async()=>[src]);
   Object.assign(window,{electronAPI:{
     platform:"darwin",mintBot:{
-      view:async()=>({profile:{name:"MiBo"},generation:"initial",sequence:0,busy:false,replyCount:0,
+      availability,
+      view:async()=>({profile:{name:"MiBo",style:"maid"},generation,sequence:0,busy:false,replyCount:0,
         draftAttachments:[],target:null,messages:[{ref,role:"user",text:"看这张图",attachments:"截图.png",imageCount:1}]}),
       onChange:()=>()=>{},activity:async()=>{},sentAttachmentImages,
     },
@@ -101,8 +106,9 @@ it("expands a combined stack before opening a single image", async () => {
   const src="data:image/png;base64,iVBORw0KGgo=";
   Object.assign(window,{electronAPI:{
     platform:"darwin",mintBot:{
-      view:async()=>({profile:{name:"MiBo"},generation:"initial",sequence:0,busy:false,replyCount:0,
-        draftAttachments:[],target:null,messages:[{ref:"initial:input/stack",role:"user",text:"",
+      availability,
+      view:async()=>({profile:{name:"MiBo",style:"maid"},generation,sequence:0,busy:false,replyCount:0,
+        draftAttachments:[],target:null,messages:[{ref:generation + ":input/stack",role:"user",text:"",
           attachments:"截图.png、"+name,attachedFileNames:[name],imageCount:2}]}),
       onChange:()=>()=>{},activity:async()=>{},sentAttachmentImages:async()=>[src,src],
     },

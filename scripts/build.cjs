@@ -131,7 +131,31 @@ function windowsMxcWorkerOptions(overrides = {}) {
   });
 }
 
-module.exports = { buildMacVoiceHoldShortcut, diagramWorkerOptions, EXTERNALS, mainOptions, preloadOptions, windowsSandboxWorkerOptions, windowsMxcWorkerOptions, reportBundle };
+function miboHostOptions(overrides = {}) {
+  return mainOptions({
+    entryPoints: [path.join(ROOT, "app/main/mibo-host-entry.ts")],
+    outfile: path.join(ROOT, "app/main/dist/mibo-host.cjs"),
+    external: EXTERNALS.filter(name => name !== "electron"),
+    plugins: [{
+      name: "mibo-node-platform",
+      setup(build) {
+        build.onResolve({ filter: /^electron$/ }, () => ({
+          path: path.join(ROOT, "app/main/services/mibo-node-platform.ts"),
+        }));
+      },
+    }],
+    ...overrides,
+  });
+}
+
+async function buildMiBoHost(overrides = {}) {
+  const options = miboHostOptions(overrides);
+  const result = await esbuild.build(options);
+  await require("./package-mibo.cjs").packageMiBo(options.outfile);
+  return result;
+}
+
+module.exports = { buildMacVoiceHoldShortcut, buildMiBoHost, diagramWorkerOptions, EXTERNALS, mainOptions, miboHostOptions, preloadOptions, windowsSandboxWorkerOptions, windowsMxcWorkerOptions, reportBundle };
 
 /**
  * esbuild 会给 **≥ 1 MiB** 的产物加 ⚠️。出处：esbuild `internal/logger/logger.go`
@@ -221,16 +245,24 @@ if (require.main === module) {
       esbuild.build(windowsSandboxWorkerOptions({ logLevel: "info", metafile: true })),
       esbuild.build(windowsMxcWorkerOptions({ logLevel: "info", metafile: true })),
       esbuild.build(diagramWorkerOptions({ logLevel: "info", metafile: true })),
+      buildMiBoHost({ logLevel: "info", metafile: true }),
     ]).then(reportBundle).catch((e) => {
       console.error("[build] 构建失败:", e.message);
       process.exit(1);
     });
     return;
   }
+  else if (target === "mibo") {
+    buildMiBoHost({ logLevel: "info" }).catch(error => {
+      console.error("[build] 构建失败:", error.message);
+      process.exitCode = 1;
+    });
+    return;
+  }
   else if (target === "preload") options = preloadOptions({ logLevel: "info" });
 
   if (!options) {
-    console.error("[build] 用法: node scripts/build.cjs <main|preload>");
+    console.error("[build] 用法: node scripts/build.cjs <main|preload|mibo>");
     process.exit(1);
   }
   esbuild.build(options).catch((e) => {

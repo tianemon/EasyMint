@@ -16,8 +16,8 @@ interface MobileWebStatusShape {
 }
 
 const mintBot: MintBotApi = {
-  availability:()=>ipcRenderer.invoke("mintbot:availability"),
-  configure:change=>ipcRenderer.invoke("mintbot:configure",change),
+  availability:mode=>ipcRenderer.invoke("mintbot:availability",mode),
+  configure:({enabled,generation,revision,clear,link})=>ipcRenderer.invoke("mintbot:configure",{enabled,generation,revision,clear,instanceId:link?.instanceId}),
   activity:()=>ipcRenderer.invoke("mintbot:activity"),
   profile: () => ipcRenderer.invoke("mintbot:profile"),
   roleSettings: () => ipcRenderer.invoke("mintbot:role-settings"),
@@ -31,13 +31,37 @@ const mintBot: MintBotApi = {
   },
   markRead: (generation, replyCount) => ipcRenderer.invoke("mintbot:mark-read", { generation, replyCount }),
   saveProfile: (name, preferences) => ipcRenderer.invoke("mintbot:save-profile", { name, preferences }),
-  clearHistory: expected => ipcRenderer.invoke("mintbot:configure", { ...expected, enabled: true, clear: true }),
-  readMemory: () => desktopApi.memory.readDocument("bot"),
-  saveMemory: (content, hash) => desktopApi.memory.saveDocument(content, hash, "bot"),
+  clearHistory: ({generation,revision,link}) => ipcRenderer.invoke("mintbot:configure", { generation, revision, enabled: true, clear: true, instanceId:link?.instanceId }),
+  readMemory: () => ipcRenderer.invoke("mintbot:read-memory"),
+  saveMemory: (content, hash) => ipcRenderer.invoke("mintbot:save-memory", { content, hash }),
   onMemoryChanged: listener => desktopApi.memory.onChanged(listener),
-  open: sessionId => ipcRenderer.invoke("mintbot:open", sessionId),
+  open: (sessionId, settings) => ipcRenderer.invoke("mintbot:open", sessionId, settings),
+  openSetupChat: prompt => ipcRenderer.invoke("mintbot:open-setup-chat", prompt),
+  onOpenSettings: listener => {
+    ipcRenderer.on("mintbot:open-settings", listener);
+    return () => ipcRenderer.removeListener("mintbot:open-settings", listener);
+  },
+  onSetupPrompt: callback => {
+    const listener = (_event: Electron.IpcRendererEvent, prompt: string) => callback(prompt);
+    ipcRenderer.on("mintbot:setup-prompt", listener);
+    return () => ipcRenderer.removeListener("mintbot:setup-prompt", listener);
+  },
   view: historyLimit => ipcRenderer.invoke("mintbot:view", historyLimit),
+  cachedHistory: (instanceId, historyLimit) => ipcRenderer.invoke("mintbot:cached-history", instanceId, historyLimit),
   models: () => ipcRenderer.invoke("mintbot:models"),
+  providers: () => ipcRenderer.invoke("mintbot:providers"),
+  saveProviders: data => ipcRenderer.invoke("mintbot:save-providers", data),
+  onProviderSettingsChanged: listener => {
+    ipcRenderer.on("mintbot:settings-changed", listener);
+    return () => ipcRenderer.removeListener("mintbot:settings-changed", listener);
+  },
+  providerCatalog: provider => ipcRenderer.invoke("mintbot:provider-catalog", provider),
+  devices: () => ipcRenderer.invoke("mintbot:devices"),
+  deviceSettings: action => ipcRenderer.invoke("mintbot:device-settings", action),
+  onDevicesChanged: listener => {
+    ipcRenderer.on("mintbot:devices-changed", listener);
+    return () => ipcRenderer.removeListener("mintbot:devices-changed", listener);
+  },
   pickAttachments: kind => ipcRenderer.invoke("mintbot:pick-attachments", kind),
   addAttachments: files => ipcRenderer.invoke("mintbot:add-attachments", files),
   attachmentImage: id => ipcRenderer.invoke("mintbot:attachment-image", id),
@@ -71,10 +95,29 @@ const composerDrafts = {
   read: (key: string) => ipcRenderer.invoke("composer-draft:read", key) as Promise<string>,
   save: (key: string, text: string) => ipcRenderer.invoke("composer-draft:save", { key, text }) as Promise<void>,
   move: (from: string, to: string) => ipcRenderer.invoke("composer-draft:move", { from, to }) as Promise<string>,
+  readPasted: (key: string) => ipcRenderer.invoke("composer-draft:pasted-read", key) as Promise<import("../shared/pasted-text").PastedTextFile[]>,
+  removePasted: (key: string, ids: string[]) => ipcRenderer.invoke("composer-draft:pasted-remove", { key, ids }) as Promise<void>,
+  recoverPasted: (key: string, original: string, pasted: string, start: number, end: number) =>
+    ipcRenderer.invoke("composer-draft:pasted-recover", { key, original, pasted, start, end }) as Promise<void>,
 };
 
 const desktopApi = {
   composerDrafts,
+  turnFileChanges: {
+    list: (project, sessionId) => ipcRenderer.invoke("turn-file-changes:list", { project, sessionId }),
+    details: (project, sessionId, id) => ipcRenderer.invoke("turn-file-changes:details", { project, sessionId, id }),
+    apply: (project, sessionId, id, action) => ipcRenderer.invoke("turn-file-changes:apply", { project, sessionId, id, action }),
+    onChange: listener => {
+      const handler = (_event: Electron.IpcRendererEvent, value: { projectPath: string; sessionId: string; filePaths?: string[] }) => listener(value.projectPath, value.sessionId, value.filePaths);
+      ipcRenderer.on("turn-file-changes:changed", handler);
+      return () => ipcRenderer.removeListener("turn-file-changes:changed", handler);
+    },
+    onError: listener => {
+      const handler = (_event: Electron.IpcRendererEvent, value: { projectPath: string; sessionId: string }) => listener(value.projectPath, value.sessionId);
+      ipcRenderer.on("turn-file-changes:error", handler);
+      return () => ipcRenderer.removeListener("turn-file-changes:error", handler);
+    },
+  } satisfies import("../shared/turn-file-changes").TurnFileChangesApi,
   assets: {
     preview: (project, target, interactive, at, projectPage) => ipcRenderer.invoke("assets:preview", project, target, interactive, at, projectPage),
     savePageState: (project,url,raw) => ipcRenderer.invoke("assets:save-page-state",project,url,raw),
@@ -142,6 +185,7 @@ const desktopApi = {
     createFolder: (dirPath: string) =>
       ipcRenderer.invoke("file:createFolder", { dirPath }),
     saveUpload: (name: string, data: Uint8Array) => ipcRenderer.invoke("file:saveUpload", { name, data: Array.from(data) }) as Promise<{ path: string; dataUrl: string }>,
+    savePastedText: (text: string, key?: string) => ipcRenderer.invoke("file:savePastedText", key ? { text, key } : text) as Promise<import("../shared/pasted-text").PastedTextFile>,
     readUpload: (filePath: string) => ipcRenderer.invoke("file:readUpload", { filePath }) as Promise<string | null>,
     readImage: (filePath: string) => ipcRenderer.invoke("file:readImage", { filePath }) as Promise<string | null>,
   },
@@ -163,9 +207,6 @@ const desktopApi = {
   },
   nodeRuntime: {
     detect: () => ipcRenderer.invoke("node:detect"),
-  },
-  codegraph: {
-    detect: () => ipcRenderer.invoke("codegraph:detect"),
   },
   env: {
     state: () => ipcRenderer.invoke("env:state"),
@@ -193,6 +234,13 @@ const desktopApi = {
     list: () => ipcRenderer.invoke("schedule:list"),
     options: () => ipcRenderer.invoke("schedule:options"),
     update: change => ipcRenderer.invoke("schedule:update", change),
+    reviews: sessionId => ipcRenderer.invoke("schedule:reviews", sessionId),
+    decideReview: (sessionId, id, approved) => ipcRenderer.invoke("schedule:decide-review", { sessionId, id, approved }),
+    onReviewsChanged: listener => {
+      const handler = (_event: Electron.IpcRendererEvent, data: { sessionId: string }) => listener(data.sessionId);
+      ipcRenderer.on("schedule:reviews-changed", handler);
+      return () => ipcRenderer.removeListener("schedule:reviews-changed", handler);
+    },
     onChanged: listener => {
       const handler = () => listener();
       ipcRenderer.on("schedule:changed", handler);
@@ -413,7 +461,7 @@ const desktopApi = {
     get: (name: string, scope?: "user" | "project" | "project-compat", projectPath?: string) =>
       ipcRenderer.invoke("mcp:get", { name, scope, projectPath }) as Promise<McpServerConfig | null>,
     configPath: () => ipcRenderer.invoke("mcp:configPath") as Promise<string>,
-    status: (projectPath?: string) => ipcRenderer.invoke("mcp:status", { projectPath }) as Promise<Array<{ name: string; state: "connected" | "connecting" | "failed" | "disabled" | "pending" | "idle" | "disconnected" | "needs-auth" | "closed"; toolCount?: number; error?: string }>>,
+    status: (projectPath?: string) => ipcRenderer.invoke("mcp:status", { projectPath }) as Promise<Array<{ name: string; state: "connected" | "connecting" | "failed" | "disabled" | "pending" | "idle" | "disconnected" | "needs-auth" | "closed"; toolCount?: number; browserCompatibility?: boolean; error?: string }>>,
     test: (cfg: McpServerConfig, projectPath?: string) => ipcRenderer.invoke("mcp:test", { cfg, projectPath }) as Promise<{ ok: boolean; error?: string; toolCount?: number }>,
     login: (name: string, projectPath?: string) => ipcRenderer.invoke("mcp:login", { name, projectPath }) as Promise<{ ok: boolean; error?: string }>,
     logout: (name: string, projectPath?: string) => ipcRenderer.invoke("mcp:logout", { name, projectPath }) as Promise<{ ok: boolean; error?: string }>,
@@ -830,16 +878,21 @@ const desktopApi = {
   },
 };
 const launcher = { availability:mintBot.availability,configure:mintBot.configure,profile: mintBot.profile, unread:mintBot.unread, open: mintBot.open, saveProfile: mintBot.saveProfile,
+  onSetupPrompt: mintBot.onSetupPrompt,
   companionState:mintBot.companionState,onCompanionChanged:mintBot.onCompanionChanged,
   roleSettings: mintBot.roleSettings, saveRoleSettings: mintBot.saveRoleSettings,
   clearHistory: mintBot.clearHistory, models: mintBot.models, readMemory: mintBot.readMemory,
   saveMemory: mintBot.saveMemory, onMemoryChanged: mintBot.onMemoryChanged, onChange: mintBot.onChange };
 const inBotWindow = process.argv.includes("--em-mintbot-window");
+const botDraftKey = (key: string) => /^mibo(?::[0-9a-f-]{36})?$/u.test(key) ? key : "mibo";
 contextBridge.exposeInMainWorld("electronAPI", inBotWindow ? {
   mintBot: {...mintBot,configure:undefined}, platform: process.platform,
   composerDrafts: {
-    read: () => composerDrafts.read("mibo"),
-    save: (_key: string, text: string) => composerDrafts.save("mibo", text),
+    read: (key: string) => composerDrafts.read(botDraftKey(key)),
+    save: (key: string, text: string) => composerDrafts.save(botDraftKey(key), text),
+    move: (from: string, to: string) => composerDrafts.move(botDraftKey(from), botDraftKey(to)),
+    recoverPasted: (key: string, original: string, pasted: string, start: number, end: number) =>
+      composerDrafts.recoverPasted(botDraftKey(key), original, pasted, start, end),
   },
   voiceInput: desktopApi.voiceInput,
   win: { minimize: desktopApi.win.minimize, maximize: desktopApi.win.maximize, close: desktopApi.win.close,

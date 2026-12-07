@@ -6,9 +6,7 @@ import path from "node:path";
 vi.mock("electron", () => ({ app: { isPackaged: false, getPath: () => os.tmpdir() } }));
 
 /**
- * 播种是「委派 mint-designer 也能拿到种子模板」的关键一环（2026-09-16 补的洞）：
- * 此前只在主会话以 designer 类型启动时播种，委派路径永不播种，
- * 子 Agent 于是开局去翻一个不存在的 .easymint/templates/。
+ * UI 设计模式准备项目资源时，种子模板会在项目的 `.easymint/templates/` 中可用。
  *
  * 品牌库已改为内置 skill（resources/skills/brand-tokens/），**不再播种**——见
  * __brand-skill.test.ts。本文件的反向断言就是防它被加回来。

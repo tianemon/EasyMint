@@ -32,6 +32,7 @@ import { droppedContextIds, imageStrippedContextIds } from "./context-edit";
 import { broadcast } from "./ipc-broadcast";
 import { compactionSummaryNotice } from "../../shared/prompts";
 import { deleteSessionTodos } from "./session-todos";
+import { removeSessionTurnChanges } from "./turn-file-change-store";
 import { readSessionPreview, readSessionPreviews } from "./session-preview";
 import { findProjectSessionDraft, listProjectSessionDrafts, removeProjectSessionDraft, type ProjectSessionDraft } from "./project-session-drafts";
 
@@ -374,24 +375,22 @@ export async function decodeHistorySnapshot(entries: FileEntry[], cwd: string, i
 /** 读取子 Agent 会话消息(前端查看 Agent 过程用)。
  *  sessionFile: 子会话 jsonl 绝对路径(executor 记录,委派进度透传)。
  *  SM.open 只传文件路径——SDK 从文件 header 的 session 条目自动读 cwd/sessionDir,
- *  无需外部传 projectPath(子会话不在 listPiSessions 可见范围)。
- *  会话 ID 从文件名尾段提取(<时间戳>_<sessionId>.jsonl)。 */
+ *  projectPath 用于项目搬迁后的路径重定位。 */
 export async function getSubagentMessages(sessionFile: string, projectPath?: string): Promise<SessionMessage[]> {
   if (!sessionFile) return [];
-  const sid = path.basename(sessionFile).replace(/\.[^.]+$/, "").split("_").pop() || sessionFile;
   try {
     const SM = await getSessionManagerClass();
     if (projectPath && !existsSync(sessionFile) && path.basename(path.dirname(sessionFile)) === "subagents") {
-      const parentId = path.basename(path.dirname(path.dirname(sessionFile)));
-      if (isSafeSessionId(parentId) && path.extname(sessionFile) === ".jsonl") {
+      const parentFolder = path.basename(path.dirname(path.dirname(sessionFile)));
+      if (isSafeSessionId(parentFolder) && path.extname(sessionFile) === ".jsonl") {
         await ensureSessionManagerClass();
-        const relocated = path.join(getPiSessionDir(projectPath), parentId, "subagents", path.basename(sessionFile));
+        const relocated = path.join(getPiSessionDir(projectPath), parentFolder, "subagents", path.basename(sessionFile));
         if (existsSync(relocated)) sessionFile = relocated;
       }
     }
     const mgr = SM.open(sessionFile);
     // 子 Agent 和主会话一样按 toolCallId 还原工具输出。
-    return parseEntriesToMessages(mgr, sid, true);
+    return parseEntriesToMessages(mgr, mgr.getSessionId(), true);
   } catch {
     return [];
   }
@@ -492,6 +491,7 @@ export async function deleteSession(
     if (path.dirname(childDir) !== parent) throw new Error("Invalid session directory");
     // 自定义 ID 可能与另一条 JSONL 文件同名；普通文件不是子会话容器，不能递归删除。
     const childStat = lstatSync(childDir, { throwIfNoEntry: false });
+    removeSessionTurnChanges(info.path);
     if (existsSync(info.path)) rmSync(info.path, { force: true });
     if (childStat?.isDirectory() || childStat?.isSymbolicLink()) {
       rmSync(childDir, { recursive: true, force: true });

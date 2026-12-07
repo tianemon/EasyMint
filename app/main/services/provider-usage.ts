@@ -1,7 +1,7 @@
 import { z } from "zod";
 import fs from "node:fs";
 import path from "node:path";
-import type { CodexQuotaResult } from "../../shared/codex-quota";
+import { codexQuotaWindows, type CodexQuotaResult, type CodexQuotaView } from "../../shared/codex-quota";
 import { createHash } from "node:crypto";
 import type { ApiProvidersData, ProviderConfig } from "../../shared/platform-presets";
 import { accountUsageLabels, accountUsagePlatform, type AccountUsageLabel, type AccountUsageResult, type AccountUsageRow } from "../../shared/provider-usage";
@@ -163,13 +163,20 @@ export function parseProviderUsage(preset: string, raw: unknown): AccountUsageRo
   return rows;
 }
 
+function codexUsageRows(quota: CodexQuotaView): AccountUsageRow[] {
+  return codexQuotaWindows(quota).map(({id, label, window}) => ({
+    id, label, unit:"usedPercent", value:String(window.usedPercent),
+    windowSeconds:window.windowSeconds, resetAt:reset(window.resetAt),
+  }));
+}
+
 // Snapshots are optional UI data; reject corrupt rows before they reach date/number formatters.
 const quotaWindowSchema = z.object({usedPercent:z.number(),windowSeconds:z.number(),resetAt:z.number().optional(),reached:z.boolean()});
 const snapshotSchema = z.object({
   ok:z.literal(true), providerId:z.string(), updatedAt:z.number(),
   rows:z.array(z.object({id:z.string(),label:z.string(),value:z.string().optional(),
     unit:z.enum(["money","usedPercent","remainingPercent","remainingCount","unlimited"]),
-    currency:z.string().optional(),scope:z.string().optional(),
+    currency:z.string().optional(),scope:z.string().optional(),windowSeconds:z.number().positive().optional(),
     resetAt:z.string().refine(value => Number.isFinite(Date.parse(value))).optional()})),
   codex:z.object({plan:z.string().optional(),primary:quotaWindowSchema.optional(),secondary:quotaWindowSchema.optional(),fetchedAt:z.number(),
     credits:z.object({available:z.number(),items:z.array(z.object({id:z.string(),title:z.string().optional(),grantedAt:z.string().optional(),expiresAt:z.string().optional()}))})}).optional(),
@@ -195,7 +202,9 @@ export function createProviderUsageService(deps: {
       if (Array.isArray(entries)) for (const [id, value] of entries.slice(0, 64)) {
         const parsed = snapshotSchema.safeParse(value?.result);
         if (typeof id === "string" && typeof value?.key === "string" && parsed.success && parsed.data.providerId === id) {
-          snapshots.set(id, {key:value.key,result:parsed.data as Success});
+          const result = parsed.data as Success;
+          // Older Codex snapshots may have saved the weekly window under the 5-hour label.
+          snapshots.set(id, {key:value.key,result:result.codex ? {...result,rows:codexUsageRows(result.codex)} : result});
         }
       }
     } catch { /* Missing or corrupt optional snapshots do not affect account queries. */ }
@@ -251,10 +260,7 @@ export function createProviderUsageService(deps: {
           if (codex) {
             const result = await codex(force);
             if (!result.ok) return {ok:false,reason:result.reason === "no-credential" || result.reason === "reauth" ? "auth" : "unavailable"};
-            const rows: AccountUsageRow[] = [];
-            for (const [id, label, window] of [["primary", "fiveHour", result.quota.primary], ["secondary", "weekly", result.quota.secondary]] as const) {
-              rows.push({id,label,unit:"usedPercent",value:window ? String(window.usedPercent) : undefined,resetAt:window?.resetAt ? new Date(window.resetAt * 1000).toISOString() : undefined});
-            }
+            const rows = codexUsageRows(result.quota);
             return {ok:true,providerId,rows,updatedAt:result.quota.fetchedAt,codex:result.quota};
           }
           const response = await (deps.fetch ?? fetch)(request!.url, {headers:request!.headers,redirect:"error",signal:AbortSignal.timeout(10_000)});

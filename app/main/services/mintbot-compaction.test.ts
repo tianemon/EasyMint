@@ -71,7 +71,8 @@ async function fixture(window = 12000) {
     await installMintBotRequestPolicy(session, estimateTokens, { signal, maintenance, check: () => {}, projection: options.projection });
     return session;
   }
-  return { dir, faux, manager, fill, sample, create };
+  const openDraft = async (signal: AbortSignal) => ({ session: await create(signal, true), commit: () => {} });
+  return { dir, faux, manager, fill, sample, create, openDraft };
 }
 
 function release(session: AgentSession) {
@@ -86,31 +87,30 @@ it("checks the idle delay, exact 75% threshold and complete-round threshold befo
   f.fill(2, true);
   f.sample(9000);
   f.faux.setResponses([fauxAssistantMessage("bounded summary")]);
-  const free = vi.fn();
-  const idle = new MintBotIdle(() => true, signal => f.create(signal, true), release, free);
+  const idle = new MintBotIdle(() => true, f.openDraft, release);
   vi.useFakeTimers();
   idle.activity();
   await vi.advanceTimersByTimeAsync(179_999);
   expect(idle.busy).toBe(false);
   await vi.advanceTimersByTimeAsync(1);
-  await vi.waitFor(() => expect(free).toHaveBeenCalledTimes(1));
+  await vi.waitFor(() => expect(idle.busy).toBe(false));
   expect(finishedRounds(f.manager.getBranch(), f.manager.buildSessionProjection())).toBe(49);
   expect(f.faux.state.callCount).toBe(0);
   f.fill(1);
   f.sample(8999);
   idle.activity();
   await vi.advanceTimersByTimeAsync(180_000);
-  await vi.waitFor(() => expect(free).toHaveBeenCalledTimes(2));
+  await vi.waitFor(() => expect(idle.busy).toBe(false));
   expect(f.faux.state.callCount).toBe(0);
   f.sample(9000, true);
   idle.activity();
   await vi.advanceTimersByTimeAsync(180_000);
-  await vi.waitFor(() => expect(free).toHaveBeenCalledTimes(3));
+  await vi.waitFor(() => expect(idle.busy).toBe(false));
   expect(f.faux.state.callCount).toBe(0);
   f.sample(9000);
   idle.activity();
   await vi.advanceTimersByTimeAsync(180_000);
-  await vi.waitFor(() => expect(free).toHaveBeenCalledTimes(4));
+  await vi.waitFor(() => expect(idle.busy).toBe(false));
   expect(f.faux.state.callCount).toBe(1);
   expect(f.manager.getBranch().some(entry => entry.type === "compaction")).toBe(true);
   expect(finishedRounds(f.manager.getBranch(),f.manager.buildSessionProjection())).toBe(0);
@@ -127,12 +127,11 @@ it("measures a 128k conversation without a stored usage sample and preserves the
   expect(before).toBeGreaterThanOrEqual(capacity * 0.75);
   expect(before).toBeLessThan(capacity);
   f.faux.setResponses([fauxAssistantMessage("只压早期已收口的事实")]);
-  const free = gate();
-  const idle = new MintBotIdle(() => true, signal => f.create(signal,true), release, free.open);
+  const idle = new MintBotIdle(() => true, f.openDraft, release);
   vi.useFakeTimers();
   idle.activity();
   await vi.advanceTimersByTimeAsync(180_000);
-  await free.ready;
+  await vi.waitFor(() => expect(idle.busy).toBe(false));
   const projection = f.manager.buildSessionProjection().messages;
   expect(f.faux.state.callCount).toBe(1);
   expect(measure(projection)).toBeLessThan(capacity * 0.75);
@@ -148,28 +147,28 @@ it("skips the summary request if the latest full rounds cannot fit the SDK cut b
   f.fill(30);
   f.fill(20,false,120);
   f.sample(3900);
-  const available = gate();
-  const idle = new MintBotIdle(() => true, signal => f.create(signal,true), release, available.open);
+  const idle = new MintBotIdle(() => true, f.openDraft, release);
   vi.useFakeTimers();
   idle.activity();
   await vi.advanceTimersByTimeAsync(180_000);
-  await available.ready;
+  await vi.waitFor(() => expect(idle.busy).toBe(false));
   expect(f.faux.state.callCount).toBe(0);
   expect(f.manager.getBranch().some(entry => entry.type === "compaction")).toBe(false);
 });
 
-it("cancels during actual Pi preflight before its own controller exists, then releases the writer", async () => {
+it("cancels during Pi preflight before its own controller exists and disposes the draft", async () => {
   const f = await fixture();
   f.fill(50);
   f.sample(9200);
   const preflight = gate(), resume = gate();
   const cleaning = gate(), clean = gate();
   const idle = new MintBotIdle(() => true, async signal => {
-    const session = await f.create(signal,true);
+    const draft = await f.openDraft(signal);
+    const { session } = draft;
     const abort = session.abort.bind(session);
     session.abort = async () => { preflight.open(); await resume.ready; await abort(); };
-    return session;
-  }, async session => { cleaning.open(); await clean.ready; await release(session); }, () => {});
+    return draft;
+  }, async session => { cleaning.open(); await clean.ready; await release(session); });
   vi.useFakeTimers();
   idle.activity();
   await vi.advanceTimersByTimeAsync(180_000);
@@ -189,7 +188,7 @@ it("cancels during actual Pi preflight before its own controller exists, then re
   } finally { resume.open(); clean.open(); await idle.cancel(); }
 });
 
-it("does not release the writer while a real provider waits after cancellation", async () => {
+it("keeps at most one idle draft in flight after a slow provider cancels", async () => {
   const f = await fixture();
   f.fill(50);
   f.sample(9200);
@@ -201,9 +200,9 @@ it("does not release the writer while a real provider waits after cancellation",
     await late.ready;
     return fauxAssistantMessage("late summary");
   }]);
-  const available = vi.fn();
+  const dispose = vi.fn(release);
   const warning = vi.spyOn(console,"warn").mockImplementation(() => {});
-  const idle = new MintBotIdle(() => true, signal => f.create(signal, true), release, available);
+  const idle = new MintBotIdle(() => true, f.openDraft, dispose);
   vi.useFakeTimers();
   idle.activity();
   await vi.advanceTimersByTimeAsync(180_000);
@@ -212,17 +211,21 @@ it("does not release the writer while a real provider waits after cancellation",
     const stopping = idle.cancel();
     expect(providerSignal?.aborted).toBe(true);
     expect(idle.busy).toBe(true);
-    expect(available).not.toHaveBeenCalled();
+    expect(dispose).not.toHaveBeenCalled();
     await vi.advanceTimersByTimeAsync(8_000);
     expect(idle.busy).toBe(true);
     expect(warning).toHaveBeenCalledWith(expect.stringContaining("已暂停"));
+    idle.activity();
+    await vi.advanceTimersByTimeAsync(180_000);
+    expect(f.faux.state.callCount).toBe(1);
+    expect(dispose).not.toHaveBeenCalled();
     late.open();
     await stopping;
     expect(f.manager.getBranch().some(entry => entry.type === "compaction")).toBe(false);
-    expect(available).toHaveBeenCalledOnce();
+    expect(dispose).toHaveBeenCalledOnce();
     idle.activity();
     await vi.advanceTimersByTimeAsync(180_000);
-    await vi.waitFor(() => expect(available).toHaveBeenCalledTimes(2));
+    await vi.waitFor(() => expect(dispose).toHaveBeenCalledTimes(2));
     expect(f.faux.state.callCount).toBe(1);
   } finally { late.open(); await idle.cancel(); warning.mockRestore(); }
 });
@@ -233,18 +236,17 @@ it("can retry a failed summary only after a new idle opportunity", async () => {
   f.sample(9100);
   f.faux.setResponses([fauxAssistantMessage("", {stopReason:"error",errorMessage:"invalid test response"}),
     fauxAssistantMessage("summary at the next idle opportunity")]);
-  const available = vi.fn();
-  const idle = new MintBotIdle(() => true, signal => f.create(signal, true), release, available);
+  const idle = new MintBotIdle(() => true, f.openDraft, release);
   vi.useFakeTimers();
   idle.activity();
   await vi.advanceTimersByTimeAsync(180_000);
-  await vi.waitFor(() => expect(available).toHaveBeenCalledOnce());
+  await vi.waitFor(() => expect(idle.busy).toBe(false));
   expect(f.manager.getBranch().some(entry => entry.type === "compaction")).toBe(false);
   await vi.advanceTimersByTimeAsync(180_000);
   expect(f.faux.state.callCount).toBe(1);
   idle.activity();
   await vi.advanceTimersByTimeAsync(180_000);
-  await vi.waitFor(() => expect(available).toHaveBeenCalledTimes(2));
+  await vi.waitFor(() => expect(idle.busy).toBe(false));
   expect(f.faux.state.callCount).toBe(2);
   expect(f.manager.getBranch().some(entry => entry.type === "compaction")).toBe(true);
 });

@@ -3,7 +3,8 @@ import os from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
-vi.mock("electron", () => ({ app: { isPackaged: false, getPath: () => os.tmpdir(), getLocale: vi.fn(() => "en-US") } }));
+vi.mock("electron", () => ({ app: { isPackaged: false, getPath: () => os.tmpdir(), getLocale: vi.fn(() => "en-US"),
+  getPreferredSystemLanguages: vi.fn(() => ["en-US"]) } }));
 
 vi.mock("./native-config", () => ({ getNativeConfig: vi.fn(async () => ({})) }));
 import { getNativeConfig } from "./native-config";
@@ -14,6 +15,7 @@ import { applyUiLanguage, saveUiLanguage, getUiLanguageState, mainUiI18n, t } fr
 const dirs: string[] = [];
 afterEach(async () => {
   vi.mocked(app.getLocale).mockReturnValue("en-US");
+  vi.mocked(app.getPreferredSystemLanguages).mockReturnValue(["en-US"]);
   await mainUiI18n.changeLanguage("zh-CN");
   for (const dir of dirs.splice(0)) fs.rmSync(dir, { recursive: true, force: true });
 });
@@ -28,18 +30,34 @@ describe("persisted UI language", () => {
   it("uses Chinese for both system scripts and English for other system languages before a choice is saved", async () => {
     const store = makeStore();
     for (const systemLocale of ["zh-CN", "zh-TW", "zh-HK", "zh-Hant", "zh-Hans", "en-US", "ja-JP", "de-DE"]) {
-      vi.mocked(app.getLocale).mockReturnValue(systemLocale);
+      vi.mocked(app.getPreferredSystemLanguages).mockReturnValue([systemLocale]);
       const locale = systemLocale.startsWith("zh") ? "zh-CN" : "en";
       expect(await applyUiLanguage(store)).toEqual({ preference: "system", locale });
       expect(t("menu.newWindow")).toBe(locale === "zh-CN" ? "新建窗口" : "New Window");
     }
   });
 
+  it("honors the first system language even when the packaged app locale differs", async () => {
+    const store = makeStore();
+    vi.mocked(app.getLocale).mockReturnValue("en-US");
+    vi.mocked(app.getPreferredSystemLanguages).mockReturnValue(["zh-Hans-CN", "en-US"]);
+    expect(await applyUiLanguage(store)).toEqual({ preference: "system", locale: "zh-CN" });
+    expect(t("menu.newWindow")).toBe("新建窗口");
+    vi.mocked(app.getPreferredSystemLanguages).mockReturnValue(["en-US", "zh-Hans-CN"]);
+    expect(getUiLanguageState(store)).toEqual({ preference: "system", locale: "en" });
+  });
+
+  it("falls back to the app locale when the system supplies no preferred languages", () => {
+    vi.mocked(app.getPreferredSystemLanguages).mockReturnValue([]);
+    vi.mocked(app.getLocale).mockReturnValue("zh-Hant");
+    expect(getUiLanguageState(makeStore())).toEqual({ preference: "system", locale: "zh-CN" });
+  });
+
   it("keeps saved explicit choices when reopening on a different system language", () => {
     const store = makeStore();
     for (const preference of ["zh-CN", "en"] as const) {
       store.saveSettings({ ...store.getSettings(), uiLanguage: preference });
-      vi.mocked(app.getLocale).mockReturnValue(preference === "en" ? "zh-TW" : "en-US");
+      vi.mocked(app.getPreferredSystemLanguages).mockReturnValue([preference === "en" ? "zh-TW" : "en-US"]);
       expect(getUiLanguageState(new Store(store.getDataDir()))).toEqual({ preference, locale: preference });
     }
   });

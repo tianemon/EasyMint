@@ -3,7 +3,7 @@ import { ChatInputCard, ChatSendButton, ChatTextarea } from "./ChatInputCard";
 import { VoiceInputButton } from "./VoiceInputButton";
 import { ChatModelPicker } from "./ChatModelPicker";
 import { uiText, useUiLocale } from "../lib/i18n";
-import { memo, useRef, useState, useCallback, useMemo, useEffect, useId } from "react";
+import { memo, useRef, useState, useCallback, useMemo, useEffect, useId, useLayoutEffect } from "react";
 import { createPortal } from "react-dom";
 import { useSettingsStore } from "../stores/settings-store";
 import { useStatusStore } from "../stores/status-store";
@@ -26,6 +26,8 @@ import { BreatheGlow } from "./BreatheGlow";
 import { formatTokenWindow } from "../lib/token-format";
 import { appendVoiceTranscript } from "../lib/voice-capture";
 import { useComposerDraft } from "../lib/use-composer-draft";
+import { clipboardFiles } from "../lib/clipboard-files";
+import { isLargePastedText, restorePastedText } from "@shared/pasted-text";
 import { useAssets } from "./chat-assets/asset-context";
 import { AssetIcon } from "./chat-assets/AssetIcon";
 import { assetGlyph } from "../lib/asset-glyph";
@@ -35,12 +37,16 @@ interface AttachItem { name: string; path: string; dataUrl?: string; kind: "imag
 
 interface ChatInputProps {
   projectPath: string;
+  projectId?: string;
   draftKey: string;
   newConversationDraftKey?: string;
   active?: boolean;
   busy: boolean;
   attaches: AttachItem[];
   setAttaches: (a: AttachItem[] | ((prev: AttachItem[]) => AttachItem[])) => void;
+  onRemoveAttachment?: (attachment: AttachItem) => Promise<void>;
+  pastedDraftStatus?: "loading" | "failed";
+  onRetryPastedDraft?: () => void;
   onSend: (text: string, options?: { queueWhenBusy?: boolean }) => void | Promise<boolean | void>;
   queueItems?: ChatQueueItem[];
   onQueueAction?: (id: string, action: ChatQueueAction) => Promise<ChatQueueDraft | boolean>;
@@ -262,13 +268,16 @@ interface AttachPreviewProps {
   setAttaches: (a: AttachItem[] | ((prev: AttachItem[]) => AttachItem[])) => void;
   /** 点击图片缩略图查看原图(自实现 ImageViewer,非系统预览);不传则缩略图不可点 */
   onPreview?: (src: string, name: string) => void;
+  onRemoveAttachment?: (attachment: AttachItem) => Promise<void>;
 }
 
-function AttachPreview_({ attaches, setAttaches, onPreview }: AttachPreviewProps): JSX.Element {
+function AttachPreview_({ attaches, setAttaches, onPreview, onRemoveAttachment }: AttachPreviewProps): JSX.Element {
   return <div className="flex flex-wrap items-end gap-1.5">
     {attaches.map((item,index) => <ChatAttachmentChip key={index} name={item.name}
       image={item.kind === "image" ? item.dataUrl : undefined} onPreview={onPreview}
-      onRemove={() => setAttaches(previous => previous.filter((_,i) => i !== index))} />)}
+      onRemove={() => { void Promise.resolve().then(() => onRemoveAttachment?.(item)).then(() => {
+        setAttaches(previous => previous.filter(file => file !== item));
+      }).catch(() => toast(uiText("ui.ChatInput.draftSaveFailed"))); }} />)}
   </div>;
 }
 export const AttachPreview = memo(AttachPreview_);
@@ -282,7 +291,7 @@ function ctxTip(pct: number | null, windowTokens: number | null): string {
 }
 
 export const ChatInput = memo(function ChatInput({
-  projectPath, active = true, busy, attaches, setAttaches, onSend, onOptimizePrompt, onStop, onPaste,
+  projectPath, projectId, active = true, busy, attaches, setAttaches, onRemoveAttachment, pastedDraftStatus, onRetryPastedDraft, onSend, onOptimizePrompt, onStop, onPaste,
   queueItems, onQueueAction,
   imgInputRef, docInputRef, onImgChange, onDocChange, onPreviewImage,
   permissionMode, onPermissionModeChange, chatModel, onModelChange,
@@ -290,9 +299,17 @@ export const ChatInput = memo(function ChatInput({
   sessionId, onStatsClick, draftKey, newConversationDraftKey,
 }: ChatInputProps & { sessionId: string; onStatsClick: () => void }): JSX.Element {
   useUiLocale();
-  const [input, setInput] = useComposerDraft(draftKey, newConversationDraftKey);
+  const [input, setInput, getInput] = useComposerDraft(draftKey, newConversationDraftKey);
+  const currentDraft = useRef({ key: draftKey, setInput });
+  currentDraft.current = { key: draftKey, setInput };
+  const mounted = useRef(true);
+  useEffect(() => { mounted.current = true; return () => { mounted.current = false; }; }, []);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
   const pendingQueueSend = useRef(false);
+  const pendingPastes = useRef(0);
+  const pendingRestores = useRef<string[]>([]);
+  const [preparingPaste, setPreparingPaste] = useState(false);
+  useLayoutEffect(() => { pendingRestores.current = pendingRestores.current.filter(text => !input.includes(text)); }, [input]);
   const assets = useAssets();
   const reference = active ? assets?.selection : null;
   const referenceId = useId();
@@ -330,7 +347,7 @@ export const ChatInput = memo(function ChatInput({
   const ctxWindow = useStatusStore((s) => s.bySession[sessionId]?.ctxWindow ?? null);
   const compacting = useStatusStore((s) => s.bySession[sessionId]?.compacting ?? false);
   const inputDisabled = compacting;
-  const instructionPlaceholder = uiText("ui.ChatInput.instructionPlaceholder");
+  const instructionPlaceholder = uiText(projectId ? "ui.ChatInput.projectPlaceholder" : "ui.ChatInput.instructionPlaceholder");
   // 状态指示光效配置
   const glowEffect = useSettingsStore((s) => s.glowEffect);
   const glowColorMode = useSettingsStore((s) => s.glowColorMode);
@@ -370,6 +387,36 @@ export const ChatInput = memo(function ChatInput({
   const handleInputChange = useCallback((value: string) => {
     setInput(value);
   }, [setInput]);
+  const handleComposerPaste = useCallback((event: React.ClipboardEvent<HTMLTextAreaElement>) => {
+    if (clipboardFiles(event.clipboardData).length) { onPaste(event); return; }
+    const text = event.clipboardData.getData?.("text/plain") ?? "";
+    if (!isLargePastedText(text)) { onPaste(event); return; }
+    event.preventDefault();
+    const original = getInput();
+    const start = event.currentTarget.selectionStart;
+    const end = event.currentTarget.selectionEnd;
+    pendingPastes.current++;
+    setPreparingPaste(true);
+    void Promise.resolve().then(() => window.electronAPI.file.savePastedText(text, draftKey)).then(file => {
+      const latest = currentDraft.current.key;
+      const moved = draftKey === newConversationDraftKey && latest.startsWith("session:");
+      if (mounted.current && (latest === draftKey || moved)) {
+        setAttaches(current => current.some(item => item.path === file.path) ? current : [...current, { name: file.name, path: file.path, kind: "doc" }]);
+      }
+    }).catch(() => {
+      const latest = currentDraft.current;
+      const moved = draftKey === newConversationDraftKey && latest.key.startsWith("session:");
+      const owner = latest.key === draftKey || moved ? latest.key : draftKey;
+      if (mounted.current && (latest.key === draftKey || moved)) {
+        pendingRestores.current.push(text);
+        latest.setInput(current => restorePastedText(current, original, text, start, end));
+      }
+      else void window.electronAPI.composerDrafts?.recoverPasted?.(owner, original, text, start, end).catch(() => toast(uiText("ui.ChatInput.draftSaveFailed")));
+      toast(uiText("ui.ChatInput.pastedTextSaveFailed"));
+    }).finally(() => {
+      if (--pendingPastes.current === 0) setPreparingPaste(false);
+    });
+  }, [draftKey, getInput, newConversationDraftKey, onPaste, setAttaches]);
   const appendDictation = useCallback((text: string) => {
     setInput(draft => appendVoiceTranscript(draft, text));
   }, [setInput]);
@@ -400,17 +447,18 @@ export const ChatInput = memo(function ChatInput({
   const enqueueInput = useCallback(async () => {
     if (pendingQueueSend.current) return;
     pendingQueueSend.current = true;
+    const text = getInput();
     try {
-      if (await onSend(input, { queueWhenBusy: true })) {
-        rememberInput(input);
-        setInput(current => current === input ? "" : current);
+      if (await onSend(text, { queueWhenBusy: true })) {
+        rememberInput(text);
+        setInput(current => current === text ? "" : current);
       }
     } catch {
       toast(uiText("ui.ChatInput.queueSendFailed"));
     } finally {
       pendingQueueSend.current = false;
     }
-  }, [input, onSend, rememberInput, setInput]);
+  }, [getInput, onSend, rememberInput, setInput]);
 
   const handleKeyDown = useCallback((e: React.KeyboardEvent) => {
     // ↑↓ 历史导航
@@ -437,20 +485,21 @@ export const ChatInput = memo(function ChatInput({
     } else if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) {
       e.preventDefault();
       // busy 时允许发送 = 插话打断（走 steer,对齐 cc interrupt 语义）；仅 inputDisabled 拦截
-      if (inputDisabled || pendingQueueSend.current) return;
-      if (input.trim() || attaches.length > 0) {
+      if (inputDisabled || pendingQueueSend.current || pendingPastes.current || pendingRestores.current.length || pastedDraftStatus) return;
+      const text = getInput();
+      if (text.trim() || attaches.length > 0) {
         const queueShortcut = window.electronAPI.platform === "darwin" ? e.metaKey : e.ctrlKey;
         if (queueShortcut && !e.altKey) {
           void enqueueInput();
         } else {
-          rememberInput(input);
-          void onSend(input);
+          rememberInput(text);
+          void onSend(text);
           setInput("");
         }
         textareaRef.current?.focus();
       }
     }
-  }, [input, attaches, onSend, inputDisabled, setInput, enqueueInput, rememberInput]);
+  }, [input, attaches, onSend, inputDisabled, pastedDraftStatus, getInput, setInput, enqueueInput, rememberInput]);
 
   const queueModifier = window.electronAPI?.platform === "darwin" ? "⌘" : "Ctrl";
   return <>
@@ -476,7 +525,12 @@ export const ChatInput = memo(function ChatInput({
       )}
       {/* 上半：输入框 */}
       <div className="input-top">
-        {!busy && attaches.length > 0 && <AttachPreview attaches={attaches} setAttaches={setAttaches} onPreview={onPreviewImage} />}
+        {!busy && attaches.length > 0 && <AttachPreview attaches={attaches} setAttaches={setAttaches} onPreview={onPreviewImage} onRemoveAttachment={onRemoveAttachment} />}
+        {preparingPaste && <div role="status" className="text-xs text-text-muted">{uiText("ui.ChatInput.preparingPastedText")}</div>}
+        {pastedDraftStatus === "loading" && <div role="status" className="text-xs text-text-muted">{uiText("ui.ChatInput.restoringPastedText")}</div>}
+        {pastedDraftStatus === "failed" && <div role="alert" className="text-xs text-text-muted">
+          {uiText("ui.ChatInput.pastedDraftReadFailed")} <button type="button" className="underline" onClick={onRetryPastedDraft}>{uiText("ui.ChatPanel.retry")}</button>
+        </div>}
         {reference && (
           <div className="em-composer-reference" title={referenceTitle}>
             <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.3"
@@ -499,7 +553,7 @@ export const ChatInput = memo(function ChatInput({
             value={input}
             onChange={(e) => handleInputChange(e.target.value)}
             onKeyDown={handleKeyDown}
-            onPaste={onPaste}
+            onPaste={handleComposerPaste}
             placeholder={compacting ? undefined : instructionPlaceholder}
             aria-describedby={reference ? referenceId : undefined}
             rows={4}
@@ -549,15 +603,13 @@ export const ChatInput = memo(function ChatInput({
         </div>}
         <span className="inp-gap" />
         <div className="composer-settings">
-          <div className="flex shrink-0 items-center gap-2">
+          <div className="flex min-w-0 items-center gap-2">
             <PromptOptimizationButton owner={sessionId} active={active && !inputDisabled} draft={input}
               onOptimize={onOptimizePrompt} onOptimized={applyOptimizedPrompt} />
             <PlanUsageButton />
-          </div>
-          <div className="composer-model-controls flex min-w-0 items-center gap-2">
             <Tooltip tip={ctxTip(ctxPct, ctxWindow)} className="shrink-0">
               <button type="button" className="ctx-ring cursor-pointer" aria-label={ctxTip(ctxPct, ctxWindow)} onClick={onStatsClick}>
-                <svg width="20" height="20" viewBox="0 0 20 20" aria-hidden="true">
+                <svg width="14" height="14" viewBox="0 0 20 20" aria-hidden="true">
                   <circle className="ctx-ring-track" cx="10" cy="10" r="8"/>
                   <circle className="ctx-ring-fill" cx="10" cy="10" r="8"
                     strokeDasharray="50.27" strokeDashoffset={ctxPct === null ? 50.27 : 50.27 * (1 - ctxPct / 100)}/>
@@ -580,10 +632,10 @@ export const ChatInput = memo(function ChatInput({
                 <span className="queue-shortcut-keys"><kbd>{queueModifier}</kbd><kbd>Enter</kbd></span>
               </span>}>
                 <ChatSendButton
-                  disabled={!input.trim() && attaches.length === 0}
+                  disabled={preparingPaste || !!pastedDraftStatus || (!input.trim() && attaches.length === 0)}
                   onClick={() => {
-                    if (pendingQueueSend.current) return;
-                    void onSend(input);
+                    if (pendingQueueSend.current || pendingPastes.current || pendingRestores.current.length || pastedDraftStatus) return;
+                    void onSend(getInput());
                     setInput("");
                     textareaRef.current?.focus();
                   }}

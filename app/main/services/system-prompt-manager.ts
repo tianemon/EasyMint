@@ -13,9 +13,9 @@ import { sectionText, sectionRange, writeSection } from "../../shared/memory-doc
 import {documentTransaction,readDocument} from "./memory/document-store";
 import { atomicWrite, encode, lockConfigDirectory, readText } from "./native-config-storage";
 
-import { assertPromptStoreEntries, matchesBundledTemplates, bundledDesignerPrompt, bundledTemplateSchema, mainSchema, modeFields, modeOverride, storeSchema, type PromptStore } from "./prompt-config-schema";
+import { assertPromptStoreEntries, matchesBundledTemplates, bundledTemplateSchema, mainSchema, modeFields, modeOverride, storeSchema, type PromptStore } from "./prompt-config-schema";
 
-interface Defaults { main: MainChatProfile; templates: Array<Omit<AgentTemplate, "revision">>; modes: CollaborationMode[]; legacyDesigner: string; legacyHashes: Record<string, string> }
+interface Defaults { main: MainChatProfile; templates: Array<Omit<AgentTemplate, "revision">>; modes: CollaborationMode[]; legacyHashes: Record<string, string> }
 /** Explicit legacy choices survive hash matching until the one-time upgrade is committed. */
 interface LegacyIntent { rules?: string }
 interface Snapshot { config: PromptStore; raw: string | null; legacy?: { prompts: string | null; templates: string | null }; legacyIntent?: LegacyIntent; warning?: string }
@@ -46,7 +46,7 @@ export function getPromptDefaults(): Defaults {
   const parsed = z.object({ version: z.literal(1), main: mainSchema.extend({ personality: nonempty }),
     templates: z.array(bundledTemplateSchema),
     modes: z.array(modeFields.omit({ prompt: true }).extend({ id: z.string().min(1) })),
-    design: z.object({ guidelines: nonempty, mainPrefix: nonempty, mainSuffix: nonempty, legacyPrefix: nonempty, legacySuffix: nonempty }),
+    design: z.object({ guidelines: nonempty, mainPrefix: nonempty, mainSuffix: nonempty }),
     legacyHashes: z.record(z.string(), z.string()),
   }).safeParse(raw);
   if (!parsed.success) throw new Error(`应用默认提示词格式无效：${file}`);
@@ -60,7 +60,7 @@ export function getPromptDefaults(): Defaults {
   if (!guidance) throw new Error(`应用领域引导提示词为空：${guidancePath}`);
   const value: Defaults = { main: data.main, templates: data.templates,
     modes: data.modes.map(mode => ({ ...mode, builtin: true, prompt: mode.id === UI_DESIGN_MODE_ID ? ui : guidance })),
-    legacyDesigner: bundledDesignerPrompt, legacyHashes: data.legacyHashes };
+    legacyHashes: data.legacyHashes };
   unique(value.templates, "内置模板"); unique(value.modes, "内置模式");
   if (!value.modes.some(mode => mode.id === UI_DESIGN_MODE_ID) || !value.modes.some(mode => mode.id === DOMAIN_GUIDANCE_MODE_ID)) throw new Error("应用默认模式不完整");
   defaultsCache = { file, value };

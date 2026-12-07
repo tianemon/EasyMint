@@ -12,6 +12,7 @@ import { containsMemory, editMemory, memoryDocumentFile, memoryEditParameters, m
 import { completedMemoryRounds, type MemoryRound, type RoundPointer } from "./source";
 import { readPendingRound } from "./source-reader";
 import { appendProjectHistory, type ProjectHistoryNote } from "./project-history";
+import { botResearchSubject, type BotResearchEdit, type BotResearchNotebook } from "./bot-research";
 
 export const COLLECTION_INTERVAL_MS = 60 * 60 * 1000;
 const MAX_INPUT_TOKENS = 8_000;
@@ -57,16 +58,20 @@ function nextDevelopmentWindow(last?: number): number {
   return local.setHours(local.getHours() < 12 ? 12 : 24, 0, 0, 0);
 }
 
-function collectionTime(turn: QueuedRound, developmentAt: number) {
-  return Math.max(turn.queuedAt + COLLECTION_INTERVAL_MS, turn.retryAt ?? 0, turn.memoryScope === "bot" ? 0 : developmentAt);
+function collectionTime(turn: QueuedRound, developmentAt: number, botBatchAt?: number) {
+  return Math.max(turn.queuedAt + COLLECTION_INTERVAL_MS, turn.retryAt ?? 0,
+    turn.memoryScope === "bot" ? botBatchAt === undefined ? 0 : botBatchAt + COLLECTION_INTERVAL_MS : developmentAt);
 }
 const progressSchema = z.object({
   pending: z.array(queuedRound),
   cursors: z.record(z.string(), z.string()),
   developmentBatchAt: z.number().finite().optional(),
+  botBatchAt: z.number().finite().optional(),
 });
 
 interface CollectorOptions {
+  owner?: "desktop" | "mibo";
+  onUsage?: (reference: string, message: AssistantMessage) => void;
   home: () => string;
   enabled: () => boolean;
   canRecord: (sessionId: string) => boolean;
@@ -76,6 +81,7 @@ interface CollectorOptions {
   getEntries?: (sessionId: string) => SessionEntry[] | undefined;
   sessionDirectory?: (projectPath: string) => Promise<string>;
   botSessionFile?: () => string | undefined;
+  botResearch?: (sessionFile: string) => BotResearchNotebook | undefined;
   changed: (error?: string) => void;
 }
 
@@ -90,16 +96,27 @@ export class MemoryCollector {
 
   constructor(private options: CollectorOptions) {}
 
+  private file() {
+    return memoryPath(this.options.home(),this.options.owner ? "collection." + this.options.owner + ".json" : "collection.json");
+  }
+
   private state() {
     if (!this.progress) {
-      const raw = readDocument(memoryPath(this.options.home(), "collection.json"));
-      this.progress = raw ? progressSchema.parse(JSON.parse(raw)) : { pending: [], cursors: {} };
+      const raw = readDocument(this.file());
+      if (raw) this.progress = progressSchema.parse(JSON.parse(raw));
+      else {
+        const legacy = this.options.owner && readDocument(memoryPath(this.options.home(),"collection.json"));
+        const previous = legacy ? progressSchema.parse(JSON.parse(legacy)) : {pending: [],cursors: {}};
+        this.progress = { ...previous, pending: previous.pending.filter(turn =>
+          !this.options.owner || (turn.memoryScope === "bot") === (this.options.owner === "mibo")) };
+        if (legacy) this.commit(this.progress);
+      }
     }
     return this.progress;
   }
 
   private commit(next: z.infer<typeof progressSchema>): void {
-    writeDocument(memoryPath(this.options.home(), "collection.json"), JSON.stringify(next) + "\n");
+    writeDocument(this.file(), JSON.stringify(next) + "\n");
     this.progress = next;
   }
 
@@ -108,7 +125,8 @@ export class MemoryCollector {
   }
 
   capture(pointer: RoundPointer, projectPath: string, round: MemoryRound, mintBot = false): void {
-    if (this.closed || !this.options.enabled() || !this.options.canRecord(pointer.sessionId)) return;
+    if (this.closed || !this.options.enabled() || !this.options.canRecord(pointer.sessionId) ||
+      this.options.owner && mintBot !== (this.options.owner === "mibo")) return;
     const state = this.state();
     if (state.cursors[pointer.sessionId] === round.entryId || state.pending.some(turn =>
       turn.sessionId === pointer.sessionId && turn.entryId === round.entryId)) return;
@@ -137,7 +155,7 @@ export class MemoryCollector {
       if (!this.available() || this.work || this.timer) return;
       const state = this.state();
       const developmentAt = nextDevelopmentWindow(state.developmentBatchAt);
-      const earliest = state.pending.reduce((due, turn) => Math.min(due, collectionTime(turn, developmentAt)), Infinity);
+      const earliest = state.pending.reduce((due, turn) => Math.min(due, collectionTime(turn, developmentAt, state.botBatchAt)), Infinity);
       if (!Number.isFinite(earliest)) return;
       const due = Math.max(earliest, this.nextPumpAt);
       this.timer = setTimeout(() => {
@@ -211,10 +229,13 @@ export class MemoryCollector {
     return round?.hash === turn.hash ? round : undefined;
   }
 
-  private finish(turns: readonly QueuedRound[]): void {
+  private finish(turns: readonly QueuedRound[], rebased?: { file: string; before: string; after: string }): void {
     const state = this.state();
     const finished = new Set(turns);
-    this.commit({ ...state, pending: state.pending.filter(turn => !finished.has(turn)) });
+    const pending = state.pending.filter(turn => !finished.has(turn)).map(turn =>
+      rebased && turn.memoryScope === "bot" && turn.sessionFile === rebased.file && turn.mintBotMemoryHash === rebased.before
+        ? { ...turn, mintBotMemoryHash: rebased.after } : turn);
+    this.commit({ ...state, pending });
   }
 
   private checkActive(signal: AbortSignal): void {
@@ -234,15 +255,18 @@ export class MemoryCollector {
     };
     for (let i = 0; i < MAX_BATCHES; i++) {
       this.checkActive(signal);
-      const pending = this.state().pending;
+      const state = this.state();
+      const pending = state.pending;
       const now = Date.now();
-      const first = pending.find(turn => now >= (force ? turn.retryAt ?? 0 : collectionTime(turn, developmentAt)));
+      const first = pending.find(turn => now >= (force ? turn.retryAt ?? 0 : collectionTime(turn, developmentAt, state.botBatchAt)));
       if (!first) return failure;
       const sameSource = (turn: QueuedRound) => turn.sessionId === first.sessionId && turn.projectId === first.projectId &&
         turn.memoryScope === first.memoryScope;
       const group = pending.filter(turn => sameSource(turn) && now >= (turn.retryAt ?? 0)).slice(0, MAX_ROUNDS);
       try {
-        await this.collectBatch(group, signal, first.memoryScope === "bot" ? undefined : startDevelopmentBatch);
+        await this.collectBatch(group, signal, first.memoryScope === "bot" ? () => {
+          if (!force) this.commit({ ...this.state(), botBatchAt: Date.now() });
+        } : startDevelopmentBatch);
       } catch (error) {
         this.checkActive(signal);
         failure = (error as Error).message;
@@ -286,8 +310,13 @@ export class MemoryCollector {
     const home = this.options.home();
     const mintBot = first.memoryScope === "bot";
     const historyFile = first.projectId ? memoryFile(home, first.projectId, true) : undefined;
+    const notebook = mintBot ? this.options.botResearch?.(first.sessionFile) : undefined;
+    const activeNotes = notebook?.notes() ?? [];
+    const automaticNotes = activeNotes.filter(note => note.automatic).slice(0, 6);
+    const userWatches = activeNotes.filter(note => !note.automatic).slice(0, 4);
     const prompt = historyFile ? ANALYSIS_PROMPT +
       "\n项目里值得下次回找的具体事项，用 historyRound 指定片段编号，把对象、当时的结论和仍待确认的事写成一两句历史摘要。同一片段合成一条。一次性咨询留在历史，稳定约定留在当前记忆。项目规则或做法已有明确的新结论时，精确更新当前记忆，旧做法仍有追溯价值则在该片段的历史摘要里说明何时被什么替代。来源和日期由系统补上。" : ANALYSIS_PROMPT;
+    const instructions = notebook ? prompt + "\n也可用 note_for_research 更新短期调研线索。挑用户确实在意、公开证据会改变下一步的未决问题。说明当前缺口、要核实的变化和它影响的决定，并引用有依据的片段编号。条件已变化或已解决时，可用已知 ID 更新或关闭那条自动线索。用户已委托的关注另有执行安排，同一问题沿用已有安排。没合适的线索时直接略过。" : prompt;
     const file = mintBot ? memoryDocumentFile(home, "bot") : memoryFile(home, first.projectId);
     const before = readDocument(file);
     const inherited = mintBot || first.projectId ? readDocument(memoryFile(home)) : null;
@@ -299,6 +328,8 @@ export class MemoryCollector {
       "# 目标记忆的现有 Markdown",
       excerpt(before, 2_200) || "暂无。",
       ...(inherited ? ["# 已有全局记忆，仅供避免重复", excerpt(inherited, 850) || "暂无相关内容。"] : []),
+      ...(automaticNotes.length ? ["# 自动调研线索（按 ID 更新）", JSON.stringify(automaticNotes.map(({ id, title, condition }) => ({ id, title, condition })))] : []),
+      ...(userWatches.length ? ["# 用户已委托的关注", JSON.stringify(userWatches.map(({ title, condition }) => ({ title, condition })))] : []),
       "# 新会话材料",
       body,
     ].join("\n\n");
@@ -309,11 +340,11 @@ export class MemoryCollector {
     if (backend.isCurrent?.(true) === false) throw new Error("后台整理的模型已变化");
     let input = render(evidence);
     const available = Math.min(MAX_INPUT_TOKENS, backend.model.contextWindow - MAX_OUTPUT_TOKENS - 512);
-    while (rows.length > 1 && estimateMemoryTokens(input + prompt) > available) {
+    while (rows.length > 1 && estimateMemoryTokens(input + instructions) > available) {
       rows.pop();
       input = render(rows.map(row => row.text).join("\n\n"));
     }
-    if (estimateMemoryTokens(input + prompt) > available) {
+    if (estimateMemoryTokens(input + instructions) > available) {
       this.finish([rows[0]!.turn]);
       return;
     }
@@ -322,7 +353,7 @@ export class MemoryCollector {
     const requestSignal = AbortSignal.any([signal, timeout]);
     beforeRequest?.();
     const reply = await cancellable(backend.runtime.completeSimple(backend.model, {
-      systemPrompt: prompt,
+      systemPrompt: instructions,
       messages: [{ role: "user", content: input, timestamp: Date.now() }],
       tools: [{
         name: "edit_memory",
@@ -330,16 +361,41 @@ export class MemoryCollector {
         parameters: { type: "object", properties: historyFile ? { ...memoryEditParameters,
           historyRound: { type: "integer", minimum: 1, maximum: rows.length, description: "记录该片段的项目历史摘要时填写，省略时编辑当前记忆。" },
         } : memoryEditParameters, required: ["markdown"], additionalProperties: false },
-      }],
+      }, ...(notebook ? [{
+        name: "note_for_research",
+        description: "为后台调研记下一项或更新已有 ID。close 关闭已有线索。",
+        parameters: { type: "object", properties: {
+          action: { type: "string", enum: ["track", "close"] }, id: { type: "string" },
+          round: { type: "integer", minimum: 1, maximum: rows.length, description: "支持判断的会话片段编号。" },
+          title: { type: "string" }, condition: { type: "string" }, baseline: { type: "string" },
+          decision: { type: "string" }, sources: { type: "array", items: { type: "string" } },
+        }, required: ["action", "round"], additionalProperties: false },
+      }] : [])],
     }, { maxTokens: MAX_OUTPUT_TOKENS, reasoning: "minimal", signal: requestSignal }), requestSignal);
+    if (mintBot) this.options.onUsage?.(first.entryId,reply);
     this.checkActive(signal);
     if (reply.stopReason !== "stop" && reply.stopReason !== "toolUse") {
       throw new Error(reply.errorMessage || "后台整理未完成");
     }
     const edits: MemoryEdit[] = [];
     const notes: ProjectHistoryNote[] = [];
+    const research: BotResearchEdit[] = [];
     for (const block of reply.content) {
       if (block.type !== "toolCall") continue;
+      if (notebook && block.name === "note_for_research") {
+        const { action, id, round, ...question } = block.arguments;
+        const row = Number.isInteger(round) ? rows[Number(round) - 1] : undefined;
+        if (!row) continue;
+        const existing = automaticNotes.find(item => item.id === id);
+        if (id !== undefined && !existing) continue;
+        if (action === "close" && existing) research.push({ action, existing });
+        if (action === "track") {
+          const subject = botResearchSubject.safeParse(question);
+          if (subject.success) research.push({ action, subject: subject.data, existing,
+            sourceRef: `pi/${row.turn.sessionId}/${row.turnRef ?? row.turn.messageEntryIds[0]}` });
+        }
+        continue;
+      }
       const { markdown, replace, historyRound } = block.arguments;
       if (block.name !== "edit_memory" || typeof markdown !== "string" || !markdown.trim()
           || replace !== undefined && (typeof replace !== "string" || !replace.trim())) {
@@ -364,9 +420,11 @@ export class MemoryCollector {
     }
     this.checkActive(signal);
     if (backend.isCurrent?.(false) === false) throw new Error("后台整理的模型已变化");
-    if (edits.length) editMemory(file, edits, before);
+    if (notebook && research.length && this.options.botResearch?.(first.sessionFile) === notebook) notebook.apply(research);
+    const edited = edits.length > 0 && editMemory(file, edits, before);
     if (historyFile && notes.length) appendProjectHistory(historyFile, notes);
-    this.finish(selected);
+    // Carry queued rounds across this collector's own edit. External edits still invalidate older snapshots.
+    this.finish(selected, mintBot && edited ? { file: first.sessionFile, before: hashText(before ?? DOCUMENT_SEED), after: this.botMemoryHash() } : undefined);
   }
 
   async close(): Promise<void> {

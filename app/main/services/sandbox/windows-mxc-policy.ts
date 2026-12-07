@@ -68,7 +68,8 @@ export function prepareWindowsMxcPolicy({ context, target, env, cwd }: WindowsMx
   if (runtime.root !== context.runtimeRoot) throw new Error("项目目录已变化，请重新打开项目。");
   const config = buildExecutionPolicy(context);
   const environment = environmentFor(context, env);
-  const writeRoots = [context.workspaceRealPath, context.runtimeRoot].map(root => fs.realpathSync.native(root));
+  const writeRoots = (context.workspaceFileOperation ? [context.workspaceRealPath] : [context.workspaceRealPath, context.runtimeRoot])
+    .map(root => fs.realpathSync.native(root));
   if (writeRoots.some(root => root === path.win32.parse(root).root)) throw new Error("标准模式不能把整个磁盘设为可写。");
   const denied = [...(config.filesystem.denyRead ?? []), ...(config.filesystem.denyWrite ?? [])]
     .map(file => windowsDenyPath(typeof file === "string" ? file : file.path, actualCwd));
@@ -77,8 +78,11 @@ export function prepareWindowsMxcPolicy({ context, target, env, cwd }: WindowsMx
   const hostProfileRoots = [os.homedir(), process.env.APPDATA, process.env.LOCALAPPDATA].map(file => file && canonicalPolicyPath(file, actualCwd));
   const systemRoot = process.env.SystemRoot ?? "C:\\Windows";
   const toolsRoot = dirIfPresent(context.windowsToolchainRoot, actualCwd);
-  if (toolsRoot && writeRoots.some(root => isWithin(root, toolsRoot) || isWithin(toolsRoot, root))) {
-    throw new Error("项目或开发运行区与 EasyMint 内置工具链目录重叠。");
+  const installation = context.packagedInstallRoot && canonicalPolicyPath(context.packagedInstallRoot, actualCwd);
+  for (const protectedRoot of [installation, toolsRoot]) {
+    if (protectedRoot && writeRoots.some(root => isWithin(root, protectedRoot) || isWithin(protectedRoot, root))) {
+      throw new Error("项目或开发运行区与 EasyMint 安装资源目录重叠。");
+    }
   }
   const pathReads = [systemRoot, ...(environment.PATH ?? "").split(";")]
     .map(value => dirIfPresent(value.replace(/^"|"$/g, ""), actualCwd))

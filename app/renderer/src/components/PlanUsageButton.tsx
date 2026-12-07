@@ -5,6 +5,7 @@ import { DeepSeekBalanceSection } from "./DeepSeekBalanceSection";
 import { CodexQuotaSection } from "./CodexQuotaSection";
 import { formatPlanLabel } from "@shared/codex-quota";
 import { hasOpenModal } from "./ui/Modal";
+import { Tooltip } from "./ui/Tooltip";
 import { registerOverlay } from "../lib/overlay-stack";
 import { accountUsageLabels } from "@shared/provider-usage";
 import { ProviderUsageSection } from "./ProviderUsageSection";
@@ -42,6 +43,7 @@ export function PlanUsageButton(): JSX.Element | null {
     const observer = typeof ResizeObserver === "undefined" ? undefined : new ResizeObserver(place);
     const composer = triggerRef.current?.closest(".input-card") ?? wrapRef.current?.parentElement;
     if (composer) observer?.observe(composer);
+    if (panelRef.current) observer?.observe(panelRef.current);
     return () => { observer?.disconnect(); window.removeEventListener("resize", place); window.removeEventListener("scroll", place, true); };
   }, [open, place]);
   useEffect(() => {
@@ -69,21 +71,32 @@ export function PlanUsageButton(): JSX.Element | null {
   const planLabel = codex ? formatPlanLabel(plan) : "";
   const title = codex ? uiText("ui.CodexQuota.title") : current?.presetId === "deepseek" ? uiText("ui.ProviderAccount.deepseekTitle") : uiText("ui.AccountUsage.title",{provider:current!.name});
   const titleLabel = planLabel ? `${title} ${planLabel}` : title;
+  const triggerLabel = uiText("ui.PlanUsage.title");
 
   return (
     <div ref={wrapRef} className="relative inline-flex shrink-0">
-      <button ref={triggerRef} type="button" aria-haspopup="dialog" aria-expanded={open} aria-controls={open ? panelId : undefined} className="permission-mode-trigger text-text-secondary whitespace-nowrap" onClick={() => setOpenedFor(value => value === current!.id ? null : current!.id)}>
-        {uiText("ui.PlanUsage.title")}
-      </button>
+      <Tooltip tip={open ? null : triggerLabel}>
+        <button ref={triggerRef} type="button" className="inp-icon-btn plan-usage-trigger" aria-label={triggerLabel}
+          aria-haspopup="dialog" aria-expanded={open} aria-controls={open ? panelId : undefined}
+          onClick={() => setOpenedFor(value => value === current!.id ? null : current!.id)}>
+          <svg xmlns="http://www.w3.org/2000/svg" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor"
+            strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+            <path d="m12 14 4-4" />
+            <path d="M3.34 19a10 10 0 1 1 17.32 0" />
+          </svg>
+        </button>
+      </Tooltip>
       {open && (
-        <div ref={panelRef} id={panelId} role="dialog" aria-label={titleLabel} className="no-drag absolute bottom-full left-1/2 mb-2 z-dropdown bg-[var(--modal-fill)] rounded-[var(--radius-lg)] shadow-2xl w-[360px] max-w-[calc(100vw-16px)] overflow-y-auto p-5 text-xs" style={{ transform: `translateX(calc(-50% + ${placement.shift}px))`, maxHeight: placement.maxHeight }}>
-          <div className="flex items-center justify-between mb-4">
+        <div ref={panelRef} id={panelId} role="dialog" aria-label={titleLabel}
+          className={`no-drag absolute bottom-full left-1/2 mb-2 z-dropdown bg-surface-alt rounded-[var(--radius-lg)] shadow-2xl overflow-y-auto p-5 text-xs ${codex ? "w-[360px] max-w-[calc(100vw-16px)]" : "w-max min-w-[min(240px,calc(100vw-16px))] max-w-[min(360px,calc(100vw-16px))]"}`}
+          style={{ transform: `translateX(calc(-50% + ${placement.shift}px))`, maxHeight: placement.maxHeight }}>
+          <div className="flex items-center justify-between gap-3 mb-4">
             <span className="min-w-0 flex-1 flex items-baseline gap-1.5 text-sm font-medium text-text-primary">
               <span className="truncate">{title}</span>
               {/* 套餐档位（Plus / Pro …）比标题轻一档，不用括号也不抢视线 */}
               {planLabel && <span className="shrink-0 text-xs font-normal text-text-muted">{planLabel}</span>}
             </span>
-            <button type="button" onClick={() => { close(); triggerRef.current?.focus(); }} aria-label={uiText("common.close")} className="text-text-muted hover:text-text-primary">
+            <button type="button" onClick={() => { close(); triggerRef.current?.focus(); }} aria-label={uiText("common.close")} className="shrink-0 text-text-muted hover:text-text-primary">
               <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5"><path d="m4 4 8 8m0-8-8 8" /></svg>
             </button>
           </div>

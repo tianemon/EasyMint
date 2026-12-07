@@ -30,7 +30,7 @@
 .creation-wizard-step-title { margin: 0; font-size: 22px; line-height: 32px; font-weight: 600; white-space: nowrap; color: var(--color-text-primary); outline: none; }
 .creation-wizard-heading p { margin: 0; color: var(--color-text-muted); font-size: 11px; line-height: 18px; }
 .creation-step-viewport { position: relative; flex: 1; min-height: 0; min-width: 0; margin: 0 20px; overflow: hidden; isolation: isolate; }
-.creation-wizard-pane { position: absolute; inset: 0; overflow-y: auto; overflow-x: hidden; padding: 0 3px 20px 0; scrollbar-width: thin; scrollbar-gutter: stable; overscroll-behavior: contain; scroll-padding-block: 12px; }
+.creation-wizard-pane { position: absolute; inset: 0; overflow-y: auto; overflow-x: hidden; padding: 0 3px 20px 0; scrollbar-gutter: stable; overscroll-behavior: contain; scroll-padding-block: 12px; }
 .creation-wizard-pane[hidden] { display: none; }
 .creation-wizard .creation-step-content { animation: none; min-height: 100%; }
 .creation-wizard-notice { margin: 0 0 14px; font-size: 12px; line-height: 1.65; color: var(--color-text-secondary); }
@@ -50,7 +50,7 @@
 .creation-target-options button:hover:not([aria-pressed="true"]) { box-shadow: inset 0 0 0 999px var(--preset-hover); }
 /* The preview keeps its view/device/appearance controls; only the enclosing shell changes. */
 .creation-wizard .creation-style-layout { grid-template-columns: 144px minmax(0,1fr); gap: 12px; }
-.creation-wizard .creation-style-options { max-height: min(490px, calc(100dvh - 240px)); overflow-y: auto; scrollbar-width: thin; padding: 4px; gap: 4px; border-radius: 10px; background: color-mix(in srgb, var(--field-idle) 55%, transparent); }
+.creation-wizard .creation-style-options { max-height: min(490px, calc(100dvh - 240px)); overflow-y: auto; padding: 4px; gap: 4px; border-radius: 10px; background: color-mix(in srgb, var(--field-idle) 55%, transparent); }
 .creation-wizard .creation-style-option { min-height: 50px; flex-shrink: 0; padding: 7px 8px; }
 .creation-wizard .creation-style-option.is-selected { background: var(--color-surface-alt); }
 .creation-wizard .creation-style-option small { font-size: 10px; color: var(--color-text-muted); }
@@ -107,27 +107,7 @@
 .creation-inline-layout-viewport { display: flex; flex: 1; min-width: 0; min-height: 260px; height: 400px; }
 
 .creation-target-options button:focus-visible { outline: 2px solid var(--color-text-secondary); outline-offset: 2px; }
-/* Use the app's Chromium scrollbar skin rather than the OS light track.
-   A non-auto scrollbar-width takes precedence over ::-webkit-scrollbar styling. */
-.creation-wizard-pane {
-  scrollbar-width: auto;
-  scrollbar-color: auto;
-  padding-right: 12px;
-}
-.creation-wizard-pane::-webkit-scrollbar { width: 8px; height: 8px; }
-.creation-wizard-pane::-webkit-scrollbar-track,
-.creation-wizard-pane::-webkit-scrollbar-corner { background: transparent; }
-.creation-wizard-pane::-webkit-scrollbar-thumb {
-  min-height: 32px;
-  border: 2px solid transparent;
-  border-radius: 999px;
-  background: var(--color-border-strong);
-  background-clip: padding-box;
-}
-.creation-wizard-pane::-webkit-scrollbar-thumb:hover {
-  border-width: 1px;
-  background-color: var(--color-text-secondary);
-}
+.creation-wizard-pane { padding-right: 12px; }
 
 /* UI元素库设计.md: dark selected options are recessed surfaces, never inverse light fills. */
 [data-theme="dark"] .creation-wizard-nav-step[aria-current] .creation-wizard-number {

@@ -7,7 +7,7 @@ import { usesWindowsMxc } from "../sandbox/windows-mxc-mode";
 import { developmentRuntimeFor, developmentRuntimesRoot } from "./development-runtime";
 import { allowedDomainsFor, sandboxProfileOptions, sshAgentSockets } from "../sandbox/compat-policy";
 import type { ExecutionContext, PermissionMode } from "./execution-context";
-import { emHome, emAgentDir } from "../../utils/paths";
+import { browserArtifactDirectory, emHome, emAgentDir, getPackagedInstallRoot } from "../../utils/paths";
 
 export type { PermissionMode } from "./execution-context";
 
@@ -110,6 +110,10 @@ export function protectedPersistencePaths(cwd: string, platform: NodeJS.Platform
     // MCP 配置：决定"下次会话能启动哪些本地进程 / 连哪些远端"，属后续执行能力的载体。
     // 新位置（agent/ 下，与 Pi 同层）；旧位置一并列出——迁移未完成时 readUserMcpServers 仍回落读它。
     path.join(emHome(), "chat-assets"),
+    // Pasted text can be the original user instruction; tools may read it but
+    // cannot silently rewrite the authority retained by a conversation.
+    path.join(emHome(), "pasted-text"),
+    browserArtifactDirectory(),
     path.join(emAgentDir(), "mcp.json"),
     path.join(emHome(), "mcp.json"),
     // 历史服务器自述已停用，仍保护旧文件，兼容旧版应用回退。
@@ -193,7 +197,9 @@ export function protectedTargetsForMode(
   cwd: string,
   platform: NodeJS.Platform = process.platform,
 ): string[] {
+  const installRoot = getPackagedInstallRoot();
   const always = [
+    ...(installRoot ? [installRoot] : []),
     ...protectedWriteRoots(platform),
     ...protectedDevicePaths(platform),
     ...protectedPersistencePaths(cwd, platform),
@@ -222,13 +228,13 @@ export function standardWriteRoots(
   return [...new Set([workspaceRealPath, runtimeRoot, "/tmp", "/var/tmp", "/private/tmp", "/private/var/tmp"])];
 }
 
-export function buildExecutionPolicy(context: Pick<ExecutionContext, "mode" | "workspaceRealPath" | "runtimeRoot" | "bundledRuntimeRoot">): SandboxRuntimeConfig {
+export function buildExecutionPolicy(context: Pick<ExecutionContext, "mode" | "workspaceRealPath" | "runtimeRoot" | "bundledRuntimeRoot" | "packagedInstallRoot" | "workspaceFileOperation">): SandboxRuntimeConfig {
   const { mode, workspaceRealPath, runtimeRoot } = context;
   const credentials = protectedCredentialPaths();
   const runtimesRoot = developmentRuntimesRoot();
   const allowWrite = mode === "full"
     ? filesystemRoots(workspaceRealPath)
-    : standardWriteRoots(workspaceRealPath, runtimeRoot);
+    : context.workspaceFileOperation ? [workspaceRealPath] : standardWriteRoots(workspaceRealPath, runtimeRoot);
   return {
     // 网络面（2026-09-17 补齐）。过去三平台的配置分别是：
     //   macOS  → `allowedDomains: undefined`：srt 视作"未配置网络限制" ⇒ seatbelt `allow network*` 全放；
@@ -265,6 +271,8 @@ export function buildExecutionPolicy(context: Pick<ExecutionContext, "mode" | "w
       allowWrite,
       denyWrite: [
         ...(process.platform === "win32" ? windowsSandboxSystemWriteDenies(allowWrite) : protectedWriteRoots()),
+        // MXC checks write-root overlap separately so the packaged binaries remain readable.
+        ...(process.platform !== "win32" && context.packagedInstallRoot ? [{ path: context.packagedInstallRoot, literal: true as const }] : []),
         ...protectedDevicePaths(),
         ...credentials,
         ...protectedControlPaths(workspaceRealPath),

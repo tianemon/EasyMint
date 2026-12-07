@@ -17,6 +17,7 @@ import { runSubagents } from "./executor";
 import { createDelegation, resolveParentSessionId, getRunningSummary, setTaskStatus } from "./registry";
 import { writeTaskStatus } from "./task-file";
 import { broadcast } from "../ipc-broadcast";
+import { beginDelegatedFileChanges, finishDelegatedFileChanges, type TurnFileChangeRun } from "../turn-file-changes";
 import type { TaskItem, BatchResult, AgentProgress, TaskStopSource } from "./types";
 
 export interface TaskToolContext {
@@ -25,6 +26,7 @@ export interface TaskToolContext {
   store: Store;
   /** 发起委派的主会话 ID（buildExtraTools 创建工具时绑定；steer 打断时按它 abort） */
   parentSessionId: string;
+  getParentSessionFile?: () => string | undefined;
   /** 会话 chatId（进度广播按它过滤,前端只显示当前窗口的委派） */
   chatId?: string;
   /** 懒取主会话当前生效的思考等级——子 Agent 等级的**唯一来源** */
@@ -37,6 +39,7 @@ export interface TaskToolContext {
   canUseTool?: import("../pi-session").PiSessionOptions["canUseTool"];
   /** 委派完成回调：结果注入主会话（agent-service 提供） */
   onComplete?: (parentSessionId: string, text: string) => void;
+  onFileChanges?: (parentSessionId: string, changes: TurnFileChangeRun, anchorEntryId?: string) => Promise<void>;
   /** 单任务被用户停止回调：立即注入中止通知（不等整个委派完成）。
       triggerTurn: 单任务委派被停止时 true(无后续,开回合让 Mint 回应);批量中停止单个 false */
   onTaskAborted?: (parentSessionId: string, text: string, triggerTurn?: boolean) => void;
@@ -230,7 +233,7 @@ export async function createTaskTool(ctx: TaskToolContext): Promise<ToolDefiniti
 
       // 异步委派（对齐 cc 实测行为）：execute 立即返回,子 Agent 后台执行,
       // 完成结果经 onComplete 回调注入主会话(agent-service → injectSystemMessage)
-      // 新会话工具绑定的可能是临时 UUID——解析为 Pi 真实 ID,子会话目录按真实 ID 分级;
+      // 新会话工具绑定的可能是临时 UUID——解析为 Pi 真实 ID，供委派/取消定位。
       // rawParentSessionId 保留原始 ID(steer/abort 双匹配)
       const record = createDelegation(
         resolveParentSessionId(ctx.parentSessionId),
@@ -238,6 +241,17 @@ export async function createTaskTool(ctx: TaskToolContext): Promise<ToolDefiniti
         ctx.parentSessionId,
         ctx.cwd,
       );
+      const captureChanges = !!ctx.onFileChanges && beginDelegatedFileChanges(record.parentSessionId, record.delegationId);
+      let captureFinished = false;
+      const finishCapture = () => {
+        if (!captureChanges || captureFinished) return;
+        captureFinished = true;
+        try {
+          const late = finishDelegatedFileChanges(record.delegationId);
+          if (late) void ctx.onFileChanges?.(record.parentSessionId, late.run, late.anchorEntryId)
+            .catch(error => console.error("[task] 无法保存子 Agent 文件变更:", error));
+        } catch (error) { console.error("[task] 无法整理子 Agent 文件变更:", error); }
+      };
 
       // 委派创建即广播任务清单(全部任务,含并发排队中未启动的):
       // 前端进度卡片按此初始化全部行(pending),后续 progress 按 index 更新状态——
@@ -322,6 +336,7 @@ export async function createTaskTool(ctx: TaskToolContext): Promise<ToolDefiniti
         cwd: ctx.cwd,
         agentDir: ctx.agentDir,
         store: ctx.store,
+        parentSessionFile: ctx.getParentSessionFile?.(),
         concurrency: (params.concurrency as number) || undefined,
         parentThinkingLevel: ctx.getParentThinkingLevel?.(),
         parentModel: parentModel?.model,
@@ -329,10 +344,11 @@ export async function createTaskTool(ctx: TaskToolContext): Promise<ToolDefiniti
         parentPermissionMode: ctx.getParentPermissionMode?.(), createWorkerPermission: ctx.createWorkerPermission, getPermissionMode: ctx.getParentPermissionMode,
         canUseTool: ctx.canUseTool,
         onProgress: broadcastProgress,
-      }).catch(() => {});
+      }).catch(() => { finishCapture(); });
 
       // 完成回调：结果注入主会话(不阻塞本工具)
       record.completion.then((result) => {
+        finishCapture();
         // 单任务委派被用户停止:即时中止通知已发,汇总无增量信息,跳过(避免重复)
         const singleTaskAborted = record.tasks.length === 1
           && result.results[0]?.aborted

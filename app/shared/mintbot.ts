@@ -21,6 +21,7 @@ export interface MintBotProfile {
   style: MintBotStyle;
   model?: MintBotModelRef;
   chatThinking?: MintBotChatThinking;
+  automaticFollowUps?: boolean;
 }
 
 export interface MintBotMessage {
@@ -42,7 +43,7 @@ export interface MintBotSource {
   sessionId?: string;
 }
 
-export interface MintBotAvailability {enabled:boolean;generation:string;revision:number}
+export interface MintBotAvailability {enabled:boolean;generation:string;revision:number;link?:import("./mibo-runtime").MiBoLinkStatus}
 export interface MintBotCompanionState {
   generation:string;
   phase:"idle"|"working"|"reviewing"|"waiting";
@@ -52,6 +53,16 @@ export interface MintBotBoundary {generation:string;sequence:number}
 export interface MintBotChatMessage extends MintBotMessage {
   ref: string;
   timestamp: number;
+}
+
+export interface MintBotHistoryPage {
+  generation: string;
+  messages: MintBotChatMessage[];
+  hasOlder: boolean;
+}
+
+export interface MintBotCachedHistory extends MintBotHistoryPage {
+  profile: MintBotProfile;
 }
 
 export const MINTBOT_TOPIC_STATES = ["running", "waiting", "completed", "ended"] as const;
@@ -75,20 +86,18 @@ export interface MintBotTopicView {
   hasOlder: boolean;
 }
 
-export interface MintBotView extends MintBotBoundary {
+export interface MintBotView extends MintBotBoundary, MintBotHistoryPage {
   profile: MintBotProfile;
   target: MintBotSource | null;
-  messages: MintBotChatMessage[];
   inputError?: string;
   busy: boolean;
   turnId?: string;
-  hasOlder: boolean;
   replyCount: number;
   draftAttachments: MintBotAttachment[];
 }
 
 export interface MintBotApi {
-  availability():Promise<MintBotAvailability>;
+  availability(mode?: "history"):Promise<MintBotAvailability>;
   configure(change:MintBotAvailability & {clear:boolean}):Promise<void>;
   activity():Promise<void>;
   profile(): Promise<MintBotProfile>;
@@ -98,20 +107,33 @@ export interface MintBotApi {
   companionState(): Promise<MintBotCompanionState>;
   onCompanionChanged(listener: (state:MintBotCompanionState) => void): () => void;
   markRead(generation: string, replyCount: number): Promise<boolean>;
-  saveProfile(name?: string, preferences?: { style?: MintBotStyle; chatThinking?: MintBotChatThinking; model?: MintBotModelRef | null }): Promise<MintBotProfile>;
+  saveProfile(name?: string, preferences?: { style?: MintBotStyle; chatThinking?: MintBotChatThinking; model?: MintBotModelRef | null; automaticFollowUps?: boolean }): Promise<MintBotProfile>;
   clearHistory(expected: MintBotAvailability): Promise<void>;
   readMemory(): Promise<import("./memory").MemoryDocument>;
   saveMemory(content: string, hash: string): Promise<import("./memory").MemoryDocument>;
   onMemoryChanged(listener: () => void): () => void;
-  open(sessionId?: string): Promise<void>;
+  open(sessionId?: string, settings?: boolean): Promise<void>;
+  onOpenSettings(listener: () => void): () => void;
+  openSetupChat(prompt: string): Promise<void>;
+  onSetupPrompt(listener: (prompt: string) => void): () => void;
   view(historyLimit?: number): Promise<MintBotView>;
+  cachedHistory(instanceId: string, historyLimit?: number): Promise<MintBotCachedHistory | undefined>;
   models(): Promise<MintBotModel[]>;
+  providers(): Promise<import("./platform-presets").ApiProvidersData>;
+  saveProviders(data: import("./platform-presets").ApiProvidersData): Promise<import("./platform-presets").ApiProvidersData>;
+  onProviderSettingsChanged(listener: () => void): () => void;
+  providerCatalog(provider: string): Promise<import("./mibo-runtime").MiBoProviderCatalog>;
+  devices(): Promise<import("./mibo-runtime").MiBoDeviceInfo[]>;
+  deviceSettings(action: import("./mibo-runtime").MiBoDeviceSettingsAction): Promise<import("./mibo-runtime").MiBoDeviceSettingsResult>;
+  onDevicesChanged(listener: () => void): () => void;
   pickAttachments(kind: MintBotAttachmentKind): Promise<MintBotAttachment[]>;
   addAttachments(files: MintBotUpload[]): Promise<MintBotAttachment[]>;
   attachmentImage(id: string): Promise<string | undefined>;
   sentAttachmentImages(ref: string): Promise<string[]>;
   removeAttachment(id: string): Promise<void>;
-  send(text: string, requestId?: string, source?: MintBotSource, attachmentIds?: string[],boundary?:MintBotBoundary & {replyToNotice?:string; topicId?:string}): Promise<"accepted" | "recorded">;
+  send(text: string, requestId: string | undefined, source: MintBotSource | undefined, attachmentIds: string[] | undefined, boundary: MintBotBoundary & {
+    instanceId?:string; replyToNotice?:string; topicId?:string;
+  }): Promise<"accepted" | "recorded">;
   stopReply(turnId: string): Promise<void>;
   topics(): Promise<MintBotTopicSummary[]>;
   topic(topicId: string, historyLimit?: number): Promise<MintBotTopicView>;
@@ -259,5 +281,5 @@ export interface MintBotTaskRun extends MintBotTaskSummary {
 }
 
 export interface MintBotAttachment { id: string; name: string; fingerprint: string; isImage?: true }
-export interface MintBotUpload { name: string; type: string; data: ArrayBuffer }
+export interface MintBotUpload { name: string; type: string; data: ArrayBuffer; pastedText?: true }
 export interface MintBotModel extends MintBotModelRef { providerLabel: string; label: string; thinking: ThinkingLevelValue[]; isDefault: boolean }

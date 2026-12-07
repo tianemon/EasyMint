@@ -1,8 +1,13 @@
 import { registerChatAssetIpc } from "./services/chat-asset-ipc";
+import { getTurnFileChangeDetails, listTurnFileChanges } from "./services/turn-file-changes";
+import { getPiSessionDir, listPiSessions } from "./services/pi-session";
+import { getSessionManagerClass } from "./services/pi-sdk";
+import { isSafeSessionId } from "../shared/session-id";
 import { registerMemoryIpc } from "./services/memory/ipc";
 import { FORM_ASSIST_KINDS } from "../shared/form-assist";
 import { cancellable, FormAssistService } from "./services/form-assist-service";
 import { createComposerDraftStore } from "./services/composer-drafts";
+import { pastedTextStore } from "./services/pasted-text";
 import type { ChatQueueReference } from "../shared/chat-message-queue";
 import { saveCreationProjectAssets } from "./services/project-design";
 import { parseNativeAiSettings } from "../shared/native-ai";
@@ -33,7 +38,6 @@ import { windowsDraftKey } from "./services/sandbox/windows-draft-prewarm";
 import { WINDOWS_SANDBOX_ENABLED } from "../shared/windows-sandbox";
 import { createWindowsDraftHandlers } from "./services/sandbox/windows-draft-ipc";
 import { applySessionPermissionTransition } from "./services/session-permission-transition";
-import { normalizePermissionMode } from "./services/permission/execution-context";
 import { installDependencies, fixUserns } from "./services/provisioning/run";
 import { IMAGE_MIME, resolveHome, nearestExistingDir, emHome } from "./utils/paths";
 import { applyDockIcon } from "./utils/dock-icon";
@@ -48,7 +52,6 @@ import { readShellLogTail } from "./services/shell-log";
 import { getWindowProjectId, isProjectOpenInAnotherWindow, listOpenProjectIds } from "./services/window-manager";
 import { detectGit } from "./utils/git-detector";
 import { detectNode } from "./utils/node-detector";
-import { detectCodegraph } from "./utils/codegraph-detector";
 import { getConversationConfig, saveMainChat, restoreMainChat, saveCollaborationMode, deleteCollaborationMode, restoreCollaborationMode } from "./services/system-prompt-manager";
 import { UI_DESIGN_MODE_ID } from "../shared/collaboration";
 import {
@@ -185,7 +188,7 @@ export function registerIpcHandlers({ mainWindow, projectService, fileService, a
   });
   app.once("before-quit", () => formAssist.dispose());
   const drafts = createComposerDraftStore(p.join(app.getPath("userData"), "composer-drafts"));
-  const draftKey = z.string().regex(/^(?:mibo|workspace|(?:project|session):.+)$/u);
+  const draftKey = z.string().regex(/^(?:mibo(?::[0-9a-f-]{36})?|workspace|(?:project|session):.+)$/u);
   ipcMain.handle("composer-draft:read", (_event, key: unknown) => drafts.read(draftKey.parse(key)));
   ipcMain.handle("composer-draft:save", (_event, payload: unknown) => {
     const { key, text } = z.object({ key: draftKey, text: z.string() }).parse(payload);
@@ -194,6 +197,15 @@ export function registerIpcHandlers({ mainWindow, projectService, fileService, a
   ipcMain.handle("composer-draft:move", (_event, payload: unknown) => {
     const { from, to } = z.object({ from: draftKey, to: draftKey }).parse(payload);
     return drafts.move(from, to);
+  });
+  ipcMain.handle("composer-draft:pasted-read", (_event, key: unknown) => drafts.readPasted(draftKey.parse(key)));
+  ipcMain.handle("composer-draft:pasted-remove", (_event, payload: unknown) => {
+    const { key, ids } = z.object({ key: draftKey, ids: z.array(z.uuid()) }).parse(payload);
+    drafts.removePasted(key, ids);
+  });
+  ipcMain.handle("composer-draft:pasted-recover", (_event, payload: unknown) => {
+    const { key, original, pasted, start, end } = z.object({ key: draftKey, original: z.string(), pasted: z.string(), start: z.number().int().nonnegative(), end: z.number().int().nonnegative() }).parse(payload);
+    drafts.recoverPasted(key, original, pasted, start, end);
   });
   const promptOptimizationRequest = z.object({
     requestId: z.string().uuid(),
@@ -401,6 +413,36 @@ export function registerIpcHandlers({ mainWindow, projectService, fileService, a
     const id = getWindowProjectId(win.id);
     return store.getProjects().find((project) => project.id === id)?.path ?? "";
   };
+  const changeSession = async (event: Electron.IpcMainInvokeEvent, project: string, sessionId: string) => {
+    if (!project || openedProjectRoot(event) !== project || !isSafeSessionId(sessionId)) throw new Error("项目或会话已变化");
+    const root = p.resolve(resolveHome(project));
+    const info = (await listPiSessions(root)).find(item => item.id === sessionId);
+    if (!info || openedProjectRoot(event) !== project) throw new Error("找不到会话");
+    const live = agentService.findActiveChat(sessionId);
+    if (live?.session && p.resolve(live.projectPath) === root) return live.session.sessionManager;
+    const Manager = await getSessionManagerClass();
+    if (openedProjectRoot(event) !== project) throw new Error("项目已变化");
+    return Manager.open(info.path, getPiSessionDir(root), root);
+  };
+  ipcMain.handle("turn-file-changes:list", async (event, raw: unknown) => {
+    const { project, sessionId } = expectPayload(z.object({ project: pathString, sessionId: nonEmptyString }), raw);
+    return listTurnFileChanges(await changeSession(event, project, sessionId), p.resolve(resolveHome(project)));
+  });
+  ipcMain.handle("turn-file-changes:details", async (event, raw: unknown) => {
+    const { project, sessionId, id } = expectPayload(z.object({ project: pathString, sessionId: nonEmptyString, id: z.string().uuid() }), raw);
+    return getTurnFileChangeDetails(await changeSession(event, project, sessionId), id);
+  });
+  ipcMain.handle("turn-file-changes:apply", async (event, raw: unknown) => {
+    const { project, sessionId, id, action } = expectPayload(z.object({
+      project: pathString, sessionId: nonEmptyString, id: z.string().uuid(), action: z.enum(["undo", "redo"]),
+    }), raw);
+    const check = () => {
+      if (openedProjectRoot(event) !== project) throw new Error("项目已变化，请稍后重试");
+    };
+    check();
+    if (!isSafeSessionId(sessionId)) throw new Error("会话标识无效");
+    await agentService.applyRecordedFileChanges(sessionId, project, id, action, check);
+  });
   const inspectLocalFile = (root: string, filePath: string) =>
     inspectProjectFile(resolveHome(filePath), (candidate) => fileService.isPathSafe(candidate, root));
   ipcMain.handle("file:inspectProjectFile", (event, raw) => {
@@ -860,13 +902,9 @@ export function registerIpcHandlers({ mainWindow, projectService, fileService, a
     // 串行化——创建期间到达的切档提交排队到会话登记之后，schedulePermissionToolRebuild
     // 不再因「会话尚未登记」落空；reload 内已开始的扩展加载按提交前的模式完成，随后关闭。
     if (data && typeof data === "object" && !Array.isArray(data) && (data as { permissionMode?: unknown }).permissionMode !== undefined) {
-      const previous = readCache(sessionId)?.permissionMode;
-      try {
-        await applySessionPermissionTransition(sessionId, data, agentService);
-      } finally {
-        const current = readCache(sessionId)?.permissionMode;
-        if (current !== previous) broadcast("agent:permission-mode-changed", { sessionId, mode: normalizePermissionMode(current) });
-      }
+      await applySessionPermissionTransition(sessionId, data, agentService, mode => {
+        broadcast("agent:permission-mode-changed", { sessionId, mode });
+      });
       return;
     }
     writeClientCache(sessionId, data);
@@ -875,7 +913,6 @@ export function registerIpcHandlers({ mainWindow, projectService, fileService, a
 
   ipcMain.handle("git:detect", () => detectGit());
   ipcMain.handle("node:detect", () => detectNode());
-  ipcMain.handle("codegraph:detect", () => detectCodegraph());
 
   // env:* — 环境自检与依赖安装（引导流程 / 启动自检共用同一引擎）
   // 不走权限系统：这些是**产品自身的前置依赖**，不是 AI 提出的操作；命令由 provisioning/plan 白名单生成，
@@ -1109,6 +1146,12 @@ const filePath = p.join(projectPath, "task.json");
         status: t.status || "pending",
         attempts: t.attempts ?? 0,
       })) };
+  });
+
+  ipcMain.handle("file:savePastedText", (_event, value: unknown) => {
+    if (typeof value === "string") return pastedTextStore().save(value);
+    const { text, key } = z.object({ text: z.string(), key: draftKey }).parse(value);
+    return drafts.savePasted(key, () => pastedTextStore().save(text));
   });
 
   // file:saveUpload — save uploaded image to ~/.easymint/uploads/

@@ -1,11 +1,13 @@
 /** Append the native edit diff without dropping images or other SDK result fields. */
 import type { ToolDefinition } from "./pi-sdk";
 import { getCreateEditToolDefinition, getDefineToolFn } from "./pi-sdk";
+import { createGuardedFileTool } from "./permission/structured-file-tools";
+import type { ToolWrapOptions } from "./permission/wrap-tool";
 
-export async function createEnhancedEditTool(cwd: string): Promise<ToolDefinition> {
+export async function createEnhancedEditTool(cwd: string, canUseTool?: ToolWrapOptions["canUseTool"], changeOwner?: string): Promise<ToolDefinition> {
   const createEditToolDefinition = await getCreateEditToolDefinition();
   const defineTool = await getDefineToolFn();
-  const native = createEditToolDefinition(cwd);
+  const native = createGuardedFileTool(createEditToolDefinition, cwd, canUseTool, changeOwner);
   return defineTool({
     ...native,
     name: "edit",

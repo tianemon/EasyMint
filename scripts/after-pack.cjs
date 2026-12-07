@@ -57,25 +57,35 @@ function verifyPlatformSandboxFiles(resources, platform, arch) {
 exports.default = async function (context) {
   const { appOutDir } = context;
   const arch = typeof context.arch === "string" ? context.arch : require("electron-builder").Arch[context.arch];
+  const macResources = path.join(appOutDir, `${context.packager.appInfo.productFilename}.app`, "Contents", "Resources");
+  const resources = context.electronPlatformName === "darwin" ? macResources : path.join(appOutDir, "resources");
+  const deployment = fs.statSync(path.join(resources, "mibo-deploy", "mibo-deploy.tar.gz"), { throwIfNoEntry: false });
+  if (!deployment?.isFile() || !deployment.size) throw new Error("The EasyMint installer is missing the portable MiBo deployment bundle.");
+  if (context.electronPlatformName === "darwin") {
+    const { macosPlaywrightStage, verifyPlaywrightMcp } = require("./prepare-windows-runtime.cjs");
+    const target = path.join(resources, "playwright-mcp");
+    fs.cpSync(macosPlaywrightStage(context), target, { recursive: true });
+    verifyPlaywrightMcp(target);
+  }
   if (context.electronPlatformName === "linux") {
-    verifyPackagedLinuxSandbox(path.join(appOutDir, "resources"), arch);
+    verifyPackagedLinuxSandbox(resources, arch);
   }
   if (context.electronPlatformName === "win32") {
-    const { verifyWindowsToolchain, contextArchitecture } = require("./prepare-windows-runtime.cjs");
+    const { verifyWindowsToolchain, verifyPlaywrightMcp, contextArchitecture } = require("./prepare-windows-runtime.cjs");
     const arch = contextArchitecture(context);
-    const resources = path.join(appOutDir, "resources");
     // Both trees contain runtime node_modules that extraResources would omit.
     const staging = path.join(context.packager.projectDir, "temp", "runtime-resources", "windows", arch);
     const toolchain = path.join(resources, "windows-runtime");
     fs.cpSync(path.join(staging, "toolchain"), toolchain, { recursive: true });
     await verifyWindowsToolchain(toolchain, arch);
+    verifyPlaywrightMcp(path.join(toolchain, "playwright-mcp"));
     const sdk = path.join(resources, "windows-mxc");
     fs.cpSync(path.join(staging, "mxc-sdk"), sdk, { recursive: true });
     require("./prepare-windows-mxc.cjs").verifyWindowsMxc(sdk, arch);
   }
   const resourcesDirs = [
     path.join(appOutDir, "resources"),
-    path.join(appOutDir, "EasyMint.app", "Contents", "Resources"),
+    macResources,
   ];
 
   const readPackedPackageJson = (resources) => {

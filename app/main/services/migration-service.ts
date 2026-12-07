@@ -21,6 +21,7 @@
  */
 
 import { EventEmitter } from "node:events";
+import type { Readable } from "node:stream";
 import * as fs from "node:fs";
 import * as path from "node:path";
 import * as crypto from "node:crypto";
@@ -28,9 +29,10 @@ import * as crypto from "node:crypto";
 const { ZipArchive } = require("archiver") as {
   ZipArchive: new (opts?: Record<string, unknown>) => {
     pipe: (w: NodeJS.WritableStream) => void;
-    file: (p: string, opts: { name: string }) => void;
+    file: (p: string, opts: { name: string; store?: boolean }) => void;
     on: (e: string, cb: (err?: Error) => void) => void;
     finalize: () => Promise<void>;
+    abort: () => void;
   };
 };
 /** unzipper 的 zip 条目(类型局部定义,@types/unzipper 命名空间与 require 运行时不一致) */
@@ -41,6 +43,13 @@ interface ZipEntry {
   pipe: (w: NodeJS.WritableStream) => void;
   on: (e: string, cb: (d: Buffer) => void) => void;
 }
+interface PackedEntry {
+  path: string;
+  type: "Directory" | "File";
+  uncompressedSize: number;
+  buffer(): Promise<Buffer>;
+  stream(): Readable;
+}
 const unzipper = require("unzipper") as {
   Parse: () => NodeJS.ReadWriteStream & {
     on(e: "entry", cb: (entry: ZipEntry) => void): NodeJS.ReadWriteStream;
@@ -48,15 +57,23 @@ const unzipper = require("unzipper") as {
     on(e: "close", cb: () => void): NodeJS.ReadWriteStream;
     on(e: string, cb: (...args: unknown[]) => void): NodeJS.ReadWriteStream;
   };
+  Open: { file: (zip: string) => Promise<{ files: PackedEntry[] }> };
 };
 import { networkService } from "./network-service";
 import { broadcast } from "./ipc-broadcast";
 import { tryGetPiSessionDir } from "./pi-session";
 import { emHome } from "../utils/paths";
+import {
+  listTurnChangeLocations, MAX_TURN_JOURNAL_BYTES, MAX_TURN_RECORD_BYTES,
+  restoreTransferredTurnChange, turnChangeDirectory, turnChangeFileIdentity,
+} from "./turn-file-change-store";
 
 // ── 常量 ──
 const CHUNK_SIZE = 256 * 1024; // 256KB/块
 const MAX_TRANSFER_SIZE = 500 * 1024 * 1024; // 单次传输上限 500MB
+const SESSION_PREFIX = ".easymint-session/";
+const TURN_CHANGE_PREFIX = `${SESSION_PREFIX}.turn-changes/`;
+const TURN_CHANGE_TRANSFER_VERSION = 2; // includes the source path dialect
 /** 迁移缓存目录(接收端 zip 落位,恢复成功才删) */
 const MIGRATION_CACHE_DIR = path.join(emHome(), "migration-cache");
 
@@ -247,6 +264,60 @@ function extractSessionName(filePath: string): string {
 }
 
 // ── 类型 ──
+interface MigrationTurnChange {
+  sessionFile: string;
+  record: string;
+  hasJournal: boolean;
+  sourceWindows: boolean;
+}
+
+type TransferAcceptance = "accepted" | "rejected" | "unsupported" | "timeout";
+
+function isSessionFileName(value: unknown): value is string {
+  return typeof value === "string" && value.length > 6 && value.length <= 255
+    && value.endsWith(".jsonl") && !/[\\/:*?"<>|\x00-\x1f]/.test(value);
+}
+
+function changeArchivePath({ sessionFile, record }: MigrationTurnChange): string {
+  return `${TURN_CHANGE_PREFIX}${sessionFile}/${record}`;
+}
+
+function validateMigrationSessions(sessionFiles: unknown, turnChanges: unknown): asserts sessionFiles is string[] {
+  if (!Array.isArray(sessionFiles) || !sessionFiles.every(isSessionFileName)
+    || new Set(sessionFiles.map(name => name.toLowerCase())).size !== sessionFiles.length) throw new Error("迁移会话清单无效");
+  if (turnChanges === undefined) return;
+  if (!Array.isArray(turnChanges)) throw new Error("迁移文件变更清单无效");
+  const sessions = new Set(sessionFiles);
+  const records = new Set<string>();
+  for (const change of turnChanges) {
+    if (!change || !sessions.has(change.sessionFile) || typeof change.record !== "string"
+      || !turnChangeFileIdentity(change.record) || typeof change.hasJournal !== "boolean" || typeof change.sourceWindows !== "boolean") {
+      throw new Error("迁移文件变更清单无效");
+    }
+    const key = changeArchivePath(change).toLowerCase();
+    if (records.has(key)) throw new Error("迁移文件变更清单存在重复记录");
+    records.add(key);
+  }
+}
+
+function validateChangeEntry(entry: PackedEntry | undefined, limit: number): asserts entry is PackedEntry {
+  if (!entry || entry.type !== "File" || !Number.isSafeInteger(entry.uncompressedSize) || entry.uncompressedSize < 1
+    || entry.uncompressedSize > limit) throw new Error("迁移包内的文件变更记录缺失或无效");
+}
+
+async function readChangeEntry(entry: PackedEntry, limit: number): Promise<Buffer> {
+  const chunks: Buffer[] = [];
+  let size = 0;
+  for await (const chunk of entry.stream()) {
+    const bytes = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+    size += bytes.length;
+    if (size > limit || size > entry.uncompressedSize) throw new Error("迁移包内的文件变更记录大小不符");
+    chunks.push(bytes);
+  }
+  if (size !== entry.uncompressedSize) throw new Error("迁移包内的文件变更记录不完整");
+  return Buffer.concat(chunks, size);
+}
+
 export interface MigrationManifest {
   fromName: string;          // 发送端设备名
   projectName: string;       // 项目名
@@ -259,6 +330,8 @@ export interface MigrationManifest {
   fileCount: number;
   /** 会话 jsonl 文件名列表(接收端必须全部恢复成功) */
   sessionFiles: string[];
+  /** Only unexpired records attached to selected sessions; the archive retains their original names. */
+  turnChanges?: MigrationTurnChange[];
   createdAt: number;
 }
 
@@ -282,7 +355,7 @@ class MigrationService extends EventEmitter {
   /** 发送端记录绑定目标设备；终态回执后移除，避免重复回执与记录堆积。 */
   private sentTransfers = new Map<string, { peerId: string; manifest: MigrationManifest; projectPath: string }>();
   /** 发送端两阶段握手:transferId → 等待 accept/reject 的 resolver */
-  private acceptWaiters = new Map<string, { peerId: string; resolve: (v: "accepted" | "rejected" | "timeout") => void; timer: NodeJS.Timeout }>();
+  private acceptWaiters = new Map<string, { peerId: string; resolve: (v: TransferAcceptance) => void; timer: NodeJS.Timeout }>();
   private nextId = 0;
 
   constructor() {
@@ -419,10 +492,13 @@ class MigrationService extends EventEmitter {
       return { ok: false, error: `会话文件缺失: ${missingSessions.map((s) => s.file).join(", ")}——打包失败` };
     }
     this.emit("send-progress", { transferId, sent: 0, total: 0, phase: "packing" });
+    const sessionFiles = selectedSessions.map((s) => s.file);
+    let turnChanges: MigrationTurnChange[];
     try {
       fs.mkdirSync(MIGRATION_CACHE_DIR, { recursive: true });
-      await this.buildZip(selectedFiles, selectedSessions.map((s) => s.file), zipPath, sessionDir);
+      turnChanges = await this.buildZip(selectedFiles, sessionFiles, zipPath, sessionDir);
     } catch (e) {
+      fs.rmSync(zipPath, { force: true });
       return { ok: false, error: `打包失败: ${(e as Error).message}` };
     }
     const zipSize = fs.statSync(zipPath).size;
@@ -440,7 +516,8 @@ class MigrationService extends EventEmitter {
       zipSize,
       zipSha256,
       fileCount: selectedFiles.length,
-      sessionFiles: selectedSessions.map((s) => s.file),
+      sessionFiles,
+      ...(turnChanges.length ? { turnChanges } : {}),
       createdAt: Date.now(),
     };
 
@@ -454,6 +531,11 @@ class MigrationService extends EventEmitter {
     }
     this.emit("send-progress", { transferId, sent: 0, total: zipSize, phase: "waiting" });
     const accepted = await this.waitAccept(transferId, deviceId);
+    if (accepted === "unsupported") {
+      this.sentTransfers.delete(transferId);
+      fs.rmSync(zipPath, { force: true });
+      return { ok: false, error: "接收端版本不支持迁移文件变更记录，请升级后重试" };
+    }
     if (accepted === "rejected") {
       this.sentTransfers.delete(transferId);
       fs.rmSync(zipPath, { force: true });
@@ -497,12 +579,33 @@ class MigrationService extends EventEmitter {
   }
 
   /** 打包 zip:选中的项目文件(相对项目根) + 选中的会话文件(前缀 .easymint-session/) */
-  private buildZip(files: ScanFileItem[], sessionFiles: string[], zipPath: string, sessionDir: string): Promise<void> {
-    return new Promise((resolve, reject) => {
+  private async buildZip(files: ScanFileItem[], sessionFiles: string[], zipPath: string, sessionDir: string): Promise<MigrationTurnChange[]> {
+    validateMigrationSessions(sessionFiles, undefined);
+    const now = Date.now();
+    const turnChanges: MigrationTurnChange[] = [];
+    for (const sessionFile of sessionFiles) {
+      for (const location of listTurnChangeLocations(path.join(sessionDir, sessionFile), now)) {
+        const recordStat = fs.lstatSync(location.file);
+        const stateStat = fs.lstatSync(location.file + ".state", { throwIfNoEntry: false });
+        if (!recordStat.isFile() || recordStat.nlink !== 1 || recordStat.size < 1 || recordStat.size > MAX_TURN_RECORD_BYTES
+          || (stateStat && (!stateStat.isFile() || stateStat.nlink !== 1 || stateStat.size < 1 || stateStat.size > MAX_TURN_JOURNAL_BYTES))) {
+          throw new Error("会话文件变更记录不可读取");
+        }
+        turnChanges.push({ sessionFile, record: path.basename(location.file), hasJournal: !!stateStat, sourceWindows: process.platform === "win32" });
+      }
+    }
+    await new Promise<void>((resolve, reject) => {
       const output = fs.createWriteStream(zipPath);
       const archive = new ZipArchive({ zlib: { level: 6 } });
+      const fail = (error?: Error) => {
+        archive.abort();
+        output.destroy();
+        reject(error ?? new Error("zip 打包失败"));
+      };
       output.on("close", () => resolve());
-      archive.on("error", (e?: Error) => reject(e ?? new Error("zip 打包失败")));
+      output.on("error", fail);
+      archive.on("error", fail);
+      archive.on("warning", fail); // missing archived files must fail the transfer, not disappear from it
       archive.pipe(output);
       // 项目文件:相对项目根
       for (const f of files) {
@@ -514,12 +617,17 @@ class MigrationService extends EventEmitter {
       // 用 projectName 会解析成当前工作目录、文件找不到（实测踩坑）
       for (const name of sessionFiles) {
         const sessionAbs = path.join(sessionDir, name);
-        if (fs.existsSync(sessionAbs)) {
-          archive.file(sessionAbs, { name: `.easymint-session/${name}` });
-        }
+        archive.file(sessionAbs, { name: SESSION_PREFIX + name });
       }
-      void archive.finalize();
+      for (const change of turnChanges) {
+        const file = path.join(turnChangeDirectory(path.join(sessionDir, change.sessionFile)), change.record);
+        const archived = changeArchivePath(change);
+        archive.file(file, { name: archived, store: true }); // the patch is already gzip-compressed
+        if (change.hasJournal) archive.file(file + ".state", { name: archived + ".state" });
+      }
+      void archive.finalize().catch(fail);
     });
+    return turnChanges;
   }
 
   // ── 接收端 ──
@@ -537,7 +645,7 @@ class MigrationService extends EventEmitter {
         await this.completeTransfer(peerId, msg);
         break;
       case "transfer-accept":
-        this.resolveAccept(peerId, msg.transferId as string, "accepted");
+        this.resolveAccept(peerId, msg.transferId as string, "accepted", msg.turnChangesVersion);
         break;
       case "transfer-reject":
         this.resolveAccept(peerId, msg.transferId as string, "rejected");
@@ -553,9 +661,15 @@ class MigrationService extends EventEmitter {
         const sessionRestoredCount = Number(msg.sessionRestoredCount ?? -1);
         const countOk = restoredCount === m.fileCount;
         const sessionOk = m.sessionFiles.length === 0 || sessionRestoredCount === m.sessionFiles.length;
-        if (!(countOk && sessionOk)) {
+        const turnCount = m.turnChanges?.length ?? 0;
+        const changesRestored = Number(msg.turnChangesRestored ?? -1);
+        const changesExpired = Number(msg.turnChangesExpired ?? -1);
+        const turnChangesOk = turnCount === 0 || (Number.isSafeInteger(changesRestored) && changesRestored >= 0
+          && Number.isSafeInteger(changesExpired) && changesExpired >= 0 && changesRestored + changesExpired === turnCount);
+        if (!(countOk && sessionOk && turnChangesOk)) {
           // 完整性不一致 → 按失败处理
-          const why = !countOk ? `文件数不匹配(回执 ${restoredCount}/${m.fileCount})` : `会话未全部恢复(${sessionRestoredCount}/${m.sessionFiles.length})`;
+          const why = !countOk ? `文件数不匹配(回执 ${restoredCount}/${m.fileCount})`
+            : !sessionOk ? `会话未全部恢复(${sessionRestoredCount}/${m.sessionFiles.length})` : "会话文件变更记录未全部恢复";
           this.emit("failed", { peerId, projectPath: rec.projectPath, failures: [`接收端完整性校验未通过: ${why}`] });
           break;
         }
@@ -575,15 +689,16 @@ class MigrationService extends EventEmitter {
     }
   }
 
-  private resolveAccept(peerId: string, transferId: string, result: "accepted" | "rejected"): void {
+  private resolveAccept(peerId: string, transferId: string, result: "accepted" | "rejected", changeVersion?: unknown): void {
     const w = this.acceptWaiters.get(transferId);
     if (!w || w.peerId !== peerId) return;
     clearTimeout(w.timer);
     this.acceptWaiters.delete(transferId);
-    w.resolve(result);
+    const needsChanges = !!this.sentTransfers.get(transferId)?.manifest.turnChanges?.length;
+    w.resolve(result === "accepted" && needsChanges && changeVersion !== TURN_CHANGE_TRANSFER_VERSION ? "unsupported" : result);
   }
 
-  private waitAccept(transferId: string, peerId: string): Promise<"accepted" | "rejected" | "timeout"> {
+  private waitAccept(transferId: string, peerId: string): Promise<TransferAcceptance> {
     return new Promise((resolve) => {
       const timer = setTimeout(() => {
         this.acceptWaiters.delete(transferId);
@@ -595,6 +710,7 @@ class MigrationService extends EventEmitter {
 
   private async handleTransferRequest(req: { fromId: string; fromName?: string; transferId?: string; manifest?: MigrationManifest }): Promise<void> {
     if (!req.transferId || !req.manifest || this.pending.has(req.transferId)) return;
+    validateMigrationSessions(req.manifest.sessionFiles, req.manifest.turnChanges);
     this.pending.set(req.transferId, {
       transferId: req.transferId,
       fromName: req.manifest.fromName ?? req.fromName ?? "未知设备",
@@ -626,7 +742,7 @@ class MigrationService extends EventEmitter {
       return { ok: false, error: `无法创建项目目录: ${(e as Error).message}` };
     }
     t.targetPath = targetPath;
-    networkService.sendToDevice(t.peerId, { type: "transfer-accept", transferId });
+    networkService.sendToDevice(t.peerId, { type: "transfer-accept", transferId, turnChangesVersion: TURN_CHANGE_TRANSFER_VERSION });
     if (t.completeArrived) {
       await this.restoreTransfer(t);
     }
@@ -700,15 +816,11 @@ class MigrationService extends EventEmitter {
 
     // 4. 会话恢复:从 zip 的 .easymint-session/ 里恢复(若 zip 内有)
     broadcast("migration:stage", { transferId, stage: "session" });
-    let sessionRestoredCount = 0;
+    let sessionResult = { sessionRestoredCount: 0, turnChangesRestored: 0, turnChangesExpired: 0 };
     try {
-      sessionRestoredCount = await this.restoreSessionsFromZip(cacheZip, t.targetPath);
+      sessionResult = await this.restoreSessionsFromZip(cacheZip, t.targetPath, t.manifest);
     } catch (e) {
-      console.error("[migration] 会话恢复失败:", (e as Error).message);
-    }
-    // 完整性:zip 里声明了会话但恢复数量不符 → 解包失败
-    if (t.manifest.sessionFiles.length > 0 && sessionRestoredCount !== t.manifest.sessionFiles.length) {
-      extractFailures.push(`会话恢复不完整: 预期 ${t.manifest.sessionFiles.length} 个,实际恢复 ${sessionRestoredCount} 个`);
+      extractFailures.push(`会话恢复失败: ${(e as Error).message}`);
     }
 
     if (extractFailures.length > 0) {
@@ -720,7 +832,7 @@ class MigrationService extends EventEmitter {
 
     // 5. 全部成功 → 删除缓存 zip
     fs.rmSync(cacheZip, { force: true });
-    broadcast("migration:stage", { transferId, stage: "done", sessionRestoredCount });
+    broadcast("migration:stage", { transferId, stage: "done", ...sessionResult });
 
     // 6. 通知前端(展示迁移完成卡片 + 复制模板文案) + 回执
     this.emit("completed", {
@@ -729,7 +841,7 @@ class MigrationService extends EventEmitter {
       projectPath: t.targetPath,
       originPath: t.manifest.originPath,
       fromName: t.fromName,
-      sessionRestoredCount,
+      ...sessionResult,
     });
     // 回执带完整性数据:发送端据此确认恢复成功(文件数 + 会话恢复数量)
     networkService.sendToDevice(t.peerId, {
@@ -738,7 +850,7 @@ class MigrationService extends EventEmitter {
       projectPath: t.targetPath,
       projectName: t.manifest.projectName,
       restoredCount: extractedCount,
-      sessionRestoredCount,
+      ...sessionResult,
     });
   }
 
@@ -751,7 +863,7 @@ class MigrationService extends EventEmitter {
         .on("entry", (entry: ZipEntry) => {
           const rel = entry.path.replace(/\\/g, "/");
           // 跳过 .easymint-session/(会话单独恢复)与非法路径
-          if (rel.startsWith(".easymint-session/")) {
+          if (rel.startsWith(SESSION_PREFIX)) {
             entry.autodrain();
             return;
           }
@@ -776,43 +888,53 @@ class MigrationService extends EventEmitter {
     return fileCount;
   }
 
-  /** 从 zip 恢复全部会话:读取 .easymint-session/*.jsonl → 改写 cwd → 放入全局 sessions 目录。返回恢复成功数量 */
-  private async restoreSessionsFromZip(zipPath: string, projectPath: string): Promise<number> {
-    let restoredCount = 0;
-    // 会话目录：本方法 async，先 await 就绪门再取（消息回调是同步上下文，取不了目录）。
-    // 取不到则返回 0：回执里的 sessionRestoredCount 会体现出来，用户可重发；
-    // 不把异常抛出去中断整个接收流程（项目文件已解压完成）。
-    let targetSessionDir: string;
-    try {
-      const { getPiSessionDir, ensureSessionManagerClass } = await import("./pi-session-dir");
-      await ensureSessionManagerClass();
-      targetSessionDir = getPiSessionDir(path.resolve(projectPath));
-    } catch (e) {
-      console.warn("[migration] 会话目录未就绪，本次未恢复会话:", (e as Error).message);
-      return 0;
+  /** Restore exactly the declared sessions and attached records, preserving each record's creation time. */
+  private async restoreSessionsFromZip(zipPath: string, projectPath: string,
+    { sessionFiles, turnChanges = [] }: Pick<MigrationManifest, "sessionFiles" | "turnChanges">,
+  ): Promise<{ sessionRestoredCount: number; turnChangesRestored: number; turnChangesExpired: number }> {
+    validateMigrationSessions(sessionFiles, turnChanges);
+    const result = { sessionRestoredCount: 0, turnChangesRestored: 0, turnChangesExpired: 0 };
+    if (!sessionFiles.length) return result;
+    const { getPiSessionDir, ensureSessionManagerClass } = await import("./pi-session-dir");
+    await ensureSessionManagerClass();
+    const targetSessionDir = getPiSessionDir(path.resolve(projectPath));
+    const { files } = await unzipper.Open.file(zipPath);
+    const entries = new Map<string, PackedEntry>();
+    for (const entry of files) {
+      const name = entry.path.replace(/\\/g, "/");
+      if (!name.startsWith(SESSION_PREFIX)) continue;
+      if (entries.has(name)) throw new Error("迁移包内的会话记录重复");
+      entries.set(name, entry);
     }
-    await new Promise<void>((resolve) => {
-      fs.createReadStream(zipPath)
-        .pipe(unzipper.Parse())
-        .on("entry", (entry: ZipEntry) => {
-          const rel = entry.path.replace(/\\/g, "/");
-          if (rel.startsWith(".easymint-session/") && rel.endsWith(".jsonl")) {
-            const chunks: Buffer[] = [];
-            entry.on("data", (d: Buffer) => chunks.push(d));
-            entry.on("end", () => {
-              try {
-                const buf = Buffer.concat(chunks);
-                // 恢复成功 = 落盘 + 验证(文件存在且首行 cwd 为项目路径)——不满足不算成功
-                if (this.restoreSession(buf, rel.split("/").pop()!, projectPath, targetSessionDir)) restoredCount++;
-              } catch { /* 恢复失败 */ }
-            });
-          } else {
-            entry.autodrain();
-          }
-        })
-        .on("close", () => resolve());
+    for (const sessionFile of sessionFiles) {
+      if (entries.get(SESSION_PREFIX + sessionFile)?.type !== "File") throw new Error(`迁移包缺少会话：${sessionFile}`);
+    }
+    const changes = turnChanges.map(change => {
+      const name = changeArchivePath(change);
+      const record = entries.get(name);
+      validateChangeEntry(record, MAX_TURN_RECORD_BYTES);
+      const journal = entries.get(name + ".state");
+      if (change.hasJournal) validateChangeEntry(journal, MAX_TURN_JOURNAL_BYTES);
+      else if (journal) throw new Error("迁移包内有未声明的文件变更状态");
+      return { change, record, journal };
     });
-    return restoredCount;
+    for (const sessionFile of sessionFiles) {
+      const content = await entries.get(SESSION_PREFIX + sessionFile)!.buffer();
+      if (!this.restoreSession(content, sessionFile, projectPath, targetSessionDir)) throw new Error(`会话恢复不完整：${sessionFile}`);
+      result.sessionRestoredCount++;
+    }
+    for (const { change, record, journal } of changes) {
+      if (turnChangeFileIdentity(change.record)!.expiresAt <= Date.now()) {
+        result.turnChangesExpired++;
+        continue;
+      }
+      const outcome = restoreTransferredTurnChange(path.join(targetSessionDir, change.sessionFile), change.record,
+        await readChangeEntry(record, MAX_TURN_RECORD_BYTES), journal ? await readChangeEntry(journal, MAX_TURN_JOURNAL_BYTES) : undefined,
+        change.sourceWindows);
+      if (outcome === "expired") result.turnChangesExpired++;
+      else result.turnChangesRestored++;
+    }
+    return result;
   }
 
   /** 会话恢复:改写首行 cwd 为项目路径 → 写入全局 sessions 编码目录（目录由调用方取好传入——

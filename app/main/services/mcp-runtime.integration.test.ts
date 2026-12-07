@@ -9,6 +9,7 @@ import { Store } from "./store";
 import { createPiSession, disposePiSession } from "./pi-session";
 import { approveMcpServer, definitionFingerprint, saveMcpServer, scanMcpServers, type McpServerConfig } from "./mcp-service";
 import { closeMcpContexts, getMcpStatus, mcpConnectTimeout, reloadMcpTools, retryMcpServer, toPiMcpEntry } from "./mcp-runtime";
+import { ProtectedMcpTransport } from "./mcp-transport";
 
 vi.mock("electron", () => ({
   app: { isPackaged: false, getPath: () => os.tmpdir() },
@@ -75,6 +76,23 @@ async function script(session: AgentSession, code: string, id = "outer", signal 
 const echoCode = 'const r = await tools.mcp__echo__echo({text:"hello"}); text(r.content[0].text);';
 
 describe("Pi MCP host integration", () => {
+  it("shows the browser exception for any connected session in the project", async () => {
+    writeProject(); approveMcpServer(cwd, "echo");
+    const route = vi.spyOn(ProtectedMcpTransport.prototype, "browserCompatibility", "get").mockReturnValue(false);
+    try {
+      await create(() => "full");
+      await waitFor(() => getMcpStatus(cwd)[0]?.state === "connected");
+      expect(getMcpStatus(cwd)[0]?.browserCompatibility).toBeUndefined();
+      route.mockReturnValue(true);
+      const second = await create();
+      await waitFor(() => getMcpStatus(cwd)[0]?.browserCompatibility === true);
+      await disposePiSession(second);
+      await waitFor(() => getMcpStatus(cwd)[0]?.browserCompatibility === undefined);
+    } finally {
+      route.mockRestore();
+    }
+  });
+
   it("gives CodeGraph time to catch up while preserving explicit millisecond timeouts", () => {
     expect(mcpConnectTimeout("codegraph", { type: "stdio", command: "codegraph" })).toBe(30000);
     expect(mcpConnectTimeout("connection-test", { type: "stdio", command: "codegraph" })).toBe(30000);

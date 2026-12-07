@@ -1,4 +1,5 @@
 import { observeReplyFileTool } from "../reply-file-writes";
+import { observeTurnPatchCommand } from "../turn-file-changes";
 import path from "node:path";
 import {markProjectRuleChanged} from "../project-rule-files";
 import { permissionErrorText } from "../../../shared/tool-presentation";
@@ -16,6 +17,7 @@ export const EXECUTION_POLICY = Symbol("easymint.executionPolicy");
 export const EXECUTION_START_CHECK = Symbol("easymint.executionStartCheck");
 
 export interface ToolWrapOptions {
+  changeOwner?: string;
   canUseTool?: (
     toolName: string,
     input: Record<string, unknown>,
@@ -77,6 +79,10 @@ export function wrapToolWithPermission<T extends { name: string; label?: string;
       }
       const finished = await observeReplyFileTool(ctx?.sessionManager, definition.name, finalParams,
         permission.executionPolicy?.workspaceRealPath ?? ctx?.cwd);
+      const changeCwd = permission.executionPolicy?.workspaceRealPath ?? ctx?.cwd;
+      const changes = (definition.name === "bash" || definition.name === "powershell") && typeof changeCwd === "string" && finalParams.background !== true
+        ? observeTurnPatchCommand(ctx?.sessionManager?.getSessionId?.(), options.changeOwner, changeCwd, finalParams.command)
+        : undefined;
       let result;
       let succeeded = false;
       try {
@@ -84,6 +90,7 @@ export function wrapToolWithPermission<T extends { name: string; label?: string;
         succeeded = !result?.isError && !signal?.aborted;
       } finally {
         if (finished) await finished(succeeded);
+        try { changes?.(succeeded); } catch (error) { console.warn("[turn-changes] 无法记录补丁:", error); }
       }
       if(["write","edit","read"].includes(definition.name.toLowerCase())&&!result?.isError){
         const file=finalParams.path ?? finalParams.file_path,cwd=permission.executionPolicy?.workspaceRealPath ?? ctx?.cwd;

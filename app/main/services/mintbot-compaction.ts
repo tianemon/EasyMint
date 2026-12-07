@@ -1,4 +1,4 @@
-import type { SessionBeforeCompactEvent, SessionEntry, estimateTokens } from "@earendil-works/pi-coding-agent";
+import type { CompactionResult, SessionBeforeCompactEvent, SessionEntry, estimateTokens } from "@earendil-works/pi-coding-agent";
 import type { AgentSession } from "./pi-sdk";
 import { getPiTokenEstimator } from "./pi-sdk";
 
@@ -8,6 +8,7 @@ type Measure = (messages: Message[]) => number;
 type Projection = ReturnType<AgentSession["sessionManager"]["buildSessionProjection"]>;
 type BudgetSample = { model: string; window: number; projectedLeaf: string; tokens: number };
 type RequestPolicy = { signal: AbortSignal; maintenance?: boolean; check: () => void; projection?: (messages: Message[]) => Message[] };
+export type MintBotCompactionDraft = { session: AgentSession; commit: (result: CompactionResult) => void };
 
 const idleDelayMs = 180_000;
 const cancellationNoticeMs = 8_000;
@@ -126,6 +127,12 @@ export async function projectionMeasure(estimate: Estimate): Promise<Measure> {
 export function fitBotContext(messages: Message[], estimate: Estimate, available: number, measure: Measure = rows => rows.reduce((sum, row) => sum + estimate(row), 0)) {
   let tokens = measure(messages);
   if (tokens <= available) return messages;
+  const essential = messages.filter(message => message.role !== "custom" || message.customType !== "mintbot-follow-up-context");
+  if (essential.length !== messages.length) {
+    messages = essential;
+    tokens = measure(messages);
+    if (tokens <= available) return messages;
+  }
   const fitted = [...messages];
   for (const [index, message] of messages.entries()) {
     const before = estimate(message);
@@ -196,15 +203,15 @@ export function mintBotBudgetSample(session: AgentSession): BudgetSample | undef
   if (tokens && Number.isFinite(tokens)) return { model: sampleKey(model), window: model.contextWindow, projectedLeaf: leaf, tokens };
 }
 
-/** The timer never runs a model on its own unless the caller can reserve the main session. */
+/** Run at most one background summary against an isolated Pi session. */
 export class MintBotIdle {
   private timer?: ReturnType<typeof setTimeout>;
   private job?: { control: AbortController; done: Promise<void> };
   private lastAttempt?: string;
   private unresponsive = new Set<string>();
 
-  constructor(private eligible: () => boolean, private open: (signal: AbortSignal) => Promise<AgentSession | undefined>,
-    private release: (session: AgentSession) => Promise<void>, private onAvailable: () => void) {}
+  constructor(private eligible: () => boolean, private open: (signal: AbortSignal) => Promise<MintBotCompactionDraft | undefined>,
+    private release: (session: AgentSession) => Promise<void>) {}
 
   get busy() { return !!this.job; }
 
@@ -227,8 +234,9 @@ export class MintBotIdle {
     const control = new AbortController();
     const done = Promise.resolve().then(async () => {
       if (control.signal.aborted) return;
-      const session = await this.open(control.signal);
-      if (!session) return;
+      const draft = await this.open(control.signal);
+      if (!draft) return;
+      const { session, commit } = draft;
       let noSettlement: ReturnType<typeof setTimeout> | undefined;
       const model = session.model;
       const modelKey = model && sampleKey(model);
@@ -265,7 +273,7 @@ export class MintBotIdle {
             session.abortCompaction();
           }
         });
-        await session.compact(mintBotSummaryInstructions);
+        commit(await session.compact(mintBotSummaryInstructions));
       } finally {
         control.signal.removeEventListener("abort", abort);
         unsubscribe?.();
@@ -273,7 +281,7 @@ export class MintBotIdle {
       }
     }).catch(error => {
       if (!control.signal.aborted) console.warn("[mintbot] 闲时压缩未完成：", error instanceof Error ? error.name : "error");
-    }).finally(() => { this.job = undefined; this.onAvailable(); });
+    }).finally(() => { this.job = undefined; });
     this.job = { control, done };
   }
 }

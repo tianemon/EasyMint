@@ -1,4 +1,5 @@
 import { adoptPendingReports } from "./__fixtures__/mintbot-main-event";
+import { randomUUID } from "node:crypto";
 import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
@@ -246,8 +247,9 @@ it("keeps ambiguous report bodies out of the projection and offers their project
 });
 
 it("keeps the visible notice and cutoff on a queued SQLite input after reopening", () => {
-  new MintBotInputs(directory).accept({id:"queued",text:"其中的第二条？",files:[],cutoff:7,replyToNotice:"older-notice"});
-  expect(new MintBotInputs(directory).claimNext()).toMatchObject({id:"queued",cutoff:7,replyToNotice:"older-notice"});
+  const generation = randomUUID();
+  new MintBotInputs(directory, generation).accept({id:"queued",text:"其中的第二条？",files:[],cutoff:7,replyToNotice:"older-notice"});
+  expect(new MintBotInputs(directory, generation).claimNext()).toMatchObject({id:"queued",cutoff:7,replyToNotice:"older-notice"});
 });
 
 it("keeps the ledger unchanged across requests with no new intake while retaining the first confirmed receipt", () => {

@@ -120,6 +120,12 @@ export function ProjectPage(): JSX.Element {
   const activeTabId = useTabStore((s) => s.activeTabId);
   const openTab = useTabStore((s) => s.openTab);
   const closeTab = useTabStore((s) => s.closeTab);
+  const [setupPrompts, setSetupPrompts] = useState<Record<string, string>>({});
+  useEffect(() => window.electronAPI.mintBot?.onSetupPrompt?.(prompt => {
+    const tabId = "mibo-setup-" + crypto.randomUUID();
+    setSetupPrompts(current => ({ ...current, [tabId]: prompt }));
+    openTab({ id: tabId, type: "chat", title: uiText("mintbot.setupTitle") });
+  }), [openTab]);
   // 图片查看器挂在这一层（全局唯一）：文件树与聊天里的图片入口都要能打开它，
   // 挂进 ChatPanel 时「没有聊天 tab / 多个聊天 tab」两种情况下会分别失效与重复挂载
   const viewerImage = useViewerStore((s) => s.image);
@@ -415,6 +421,11 @@ export function ProjectPage(): JSX.Element {
                   sessionId={tab.sessionId}
                   tabId={tab.id}
                   isDesigner={tab.isDesigner}
+                  initialPrompt={setupPrompts[tab.id]}
+                  onInitialPromptConsumed={() => setSetupPrompts(current => {
+                    const { [tab.id]: _sent, ...remaining } = current;
+                    return remaining;
+                  })}
                   onSessionCreated={(sid) => {
                     useTabStore.getState().updateTab(tab.id, { sessionId: sid, title: uiText("ui.App.newSession"), titleKey: "ui.App.newSession" });
                     setActiveSessionId(sid);
@@ -476,7 +487,7 @@ export function ProjectPage(): JSX.Element {
         <TabBar />
 
         {/* tab 内容全部保持挂载、按 activeTabId 切显隐(不卸载)：卸载会丢会话/编辑器的组件内状态(输入框草稿、滚动位置) */}
-        <div className="flex-1 min-h-0 relative">
+        <div className="project-chat-area flex-1 min-h-0 relative">
           {renderTabContent()}
           {/* 空项目引导：三行文案分三级（见 index.css .creation-welcome），按钮独立成第四行。
               不放进 ChatPanel 的居中空态组：那组的居中位移是围绕「角色选择 + 输入卡片」调的，

@@ -5,6 +5,7 @@ import { readManagedEnvironment } from "../tools/environment-tool";
 import { sshAgentSockets } from "../sandbox/compat-policy";
 import { usesWindowsMxc } from "../sandbox/windows-mxc-mode";
 import { bundledWindowsToolchain, windowsToolchainEnvironment } from "../windows-toolchain";
+import { getPackagedInstallRoot } from "../../utils/paths";
 
 /**
  * 权限三档（2026-09-17 定案：**只读 / 标准 / 完全访问**）：
@@ -55,6 +56,9 @@ export interface ExecutionContext {
   bundledRuntimeRoot?: string;
   /** The installation's Node/npm/MinGit tree. Only the MXC policy can grant access to it. */
   windowsToolchainRoot?: string;
+  packagedInstallRoot?: string;
+  /** The browser file broker may write the workspace only. */
+  workspaceFileOperation?: boolean;
 }
 
 /** 给已经编译好的策略绑定执行所有者；所有者不是模型参数，不能从工具输入伪造。 */
@@ -106,6 +110,7 @@ export function createExecutionContext(
   const managed = readManagedEnvironment();
   const isWindows = process.platform === "win32";
   const windowsTools = isWindows ? bundledWindowsToolchain() : undefined;
+  const packagedInstallRoot = getPackagedInstallRoot();
   // ⚠️ 判据是「非完全访问」而非「等于标准」：只读档也走运行区（它虽不执行，但环境仍要编译出来，
   //    且此前 restricted 档因为只判 standard 而拿到**未创建的** HOME/TMPDIR——已一并修正）。
   // The Windows launcher prepares the directories and Git config after it can be cancelled.
@@ -118,6 +123,7 @@ export function createExecutionContext(
       mode,
       workspaceRealPath,
       runtimeRoot: runtime.root,
+      ...(packagedInstallRoot ? { packagedInstallRoot } : {}),
       environment: isWindows ? windowsToolchainEnvironment(environment, windowsTools) : environment,
       policyVersion: "2",
     };
@@ -192,6 +198,7 @@ export function createExecutionContext(
     mode, workspaceRealPath, runtimeRoot: runtime.root,
     environment: isWindows ? windowsToolchainEnvironment(environment, windowsTools) : environment,
     ...(windowsTools ? { windowsToolchainRoot: windowsTools.root } : {}),
+    ...(packagedInstallRoot ? { packagedInstallRoot } : {}),
     policyVersion: "2",
   };
 }

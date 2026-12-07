@@ -7,6 +7,7 @@ import { uiText, useUiLocale } from "../../lib/i18n";
 import { formatDate, formatNumber } from "../../lib/locale-format";
 import { registerOverlay } from "../../lib/overlay-stack";
 import { formatUsageValue } from "../ProviderUsageSection";
+import { codexQuotaLabel } from "../../lib/codex-quota-label";
 
 type Snapshot = Extract<AccountUsageResult, {ok:true}>;
 type Failure = Extract<AccountUsageResult, {ok:false}>["reason"];
@@ -26,6 +27,12 @@ function remaining(row: AccountUsageRow): number | undefined {
 function valueText(row: AccountUsageRow): string {
   const value = remaining(row);
   return value === undefined ? formatUsageValue(row) : uiText("ui.AccountUsage.remainingPercent", {value:formatNumber(value, {maximumFractionDigits:1})});
+}
+
+function labelText(row: AccountUsageRow): string {
+  return row.label === "quota" && row.windowSeconds !== undefined
+    ? codexQuotaLabel("quota", row.windowSeconds)
+    : uiText(`ui.AccountUsage.${row.label}`);
 }
 
 function UsagePreview({ config }: { config: ProviderConfig }): JSX.Element {
@@ -125,7 +132,8 @@ function UsagePreview({ config }: { config: ProviderConfig }): JSX.Element {
     return () => { observer?.disconnect(); unregister(); window.removeEventListener("resize", place); window.removeEventListener("scroll", onScroll, true); window.removeEventListener("keydown", onKey, true); document.removeEventListener("mousedown", onDown); };
   }, [open, close, dismiss]);
 
-  const rows: AccountUsageRow[] = snapshot?.rows ?? accountUsageLabels(config)!.map(label => ({id:label, label, unit:"usedPercent" as const}));
+  const labels = config.presetId === "openai-codex" ? ["quota" as const] : accountUsageLabels(config)!;
+  const rows: AccountUsageRow[] = snapshot?.rows.length ? snapshot.rows : labels.map(label => ({id:label, label, unit:"usedPercent" as const}));
   const stale = rows.some(row => row.resetAt && Date.parse(row.resetAt) <= Date.now());
   const compact = rows.slice(0, 2);
   const plan = formatPlanLabel(snapshot?.codex?.plan);
@@ -135,7 +143,7 @@ function UsagePreview({ config }: { config: ProviderConfig }): JSX.Element {
       aria-label={uiText("ui.AccountUsage.title", {provider:config.name})} aria-haspopup="dialog" aria-expanded={open} aria-controls={open ? id : undefined}
       onMouseEnter={show} onMouseLeave={leave} onFocus={() => { if (suppressFocus.current) suppressFocus.current = false; else show(); }} onBlur={event => { if (!panel.current?.contains(event.relatedTarget as Node)) leave(); }} onClick={show}>
       {compact.map(row => <span key={row.id} className="inline-flex items-center gap-1.5 min-w-0">
-        <span>{uiText(`ui.AccountUsage.${row.label}`)}</span>
+        <span>{labelText(row)}</span>
         {remaining(row) !== undefined && <span className="w-12 h-1 rounded-full bg-surface-hover overflow-hidden" aria-hidden="true"><span className={`block h-full rounded-full ${stale ? "bg-text-muted" : "bg-accent"}`} style={{width:`${Math.min(100, remaining(row)!)}%`}} /></span>}
         <span className="tabular-nums truncate max-w-28">{valueText(row)}</span>
       </span>)}
@@ -146,7 +154,7 @@ function UsagePreview({ config }: { config: ProviderConfig }): JSX.Element {
       style={position} onMouseEnter={show} onMouseLeave={leave} onFocus={show} onBlur={event => { if (!panel.current?.contains(event.relatedTarget as Node) && event.relatedTarget !== trigger.current) leave(); }}>
       <div className="flex justify-between items-center gap-2"><span className="font-medium text-sm text-text-primary truncate">{config.name} {plan}</span><button type="button" aria-label={uiText("common.close")} className="text-text-muted" onClick={dismiss}>×</button></div>
       {rows.map(row => <div key={row.id} className="space-y-1">
-        <div className="flex items-baseline justify-between gap-3 text-text-primary"><span>{uiText(`ui.AccountUsage.${row.label}`)} {row.scope}</span><span className="tabular-nums">{valueText(row)}</span></div>
+        <div className="flex items-baseline justify-between gap-3 text-text-primary"><span>{labelText(row)} {row.scope}</span><span className="tabular-nums">{valueText(row)}</span></div>
         {row.resetAt && <div className="text-text-muted">{uiText("ui.AccountUsage.resetAt", {time:formatDate(new Date(row.resetAt), {month:"numeric",day:"numeric",hour:"2-digit",minute:"2-digit"})})}</div>}
       </div>)}
       {snapshot?.codex && <div className="text-text-secondary">{uiText("ui.CodexQuota.creditsAvailable", {v0:String(snapshot.codex.credits.available)})}</div>}

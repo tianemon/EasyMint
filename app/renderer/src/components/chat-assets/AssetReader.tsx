@@ -50,6 +50,8 @@ const documentShell = `<!doctype html>
   <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; img-src data: blob:; font-src data: blob:; base-uri 'none'; form-action 'none'">
   <style>
     :root { color-scheme: light; }
+    *, *::before, *::after { scrollbar-width: none !important; }
+    *::-webkit-scrollbar { display: none !important; width: 0 !important; height: 0 !important; }
     body {
       margin: 0; color: #252525; font: 16px/1.55 system-ui;
       zoom: calc(var(--em-document-fit, 1) * var(--em-preview-zoom, 1));

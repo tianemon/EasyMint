@@ -5,6 +5,7 @@ import path from "node:path";
 import { beforeEach, afterEach, expect, it } from "vitest";
 import type { MintBotReadCheck, MintBotTaskRun } from "../../shared/mintbot";
 import { MintBotHandoff } from "./mintbot-handoff";
+import { decodeMintBotLedger } from "./mintbot-ledger-format";
 
 let directory: string;
 function open() { return new MintBotHandoff(path.join(directory,"tasks.json"),()=>{}); }
@@ -147,7 +148,7 @@ it("opens existing legacy parent files only for recovery and does not blindly pu
   const run=task("legacy"), wait=open().waitFor([run.id],"results","旧承诺",undefined,"user",true);
   finish(run,"raw");
   const file=path.join(directory,"tasks.json");
-  const rows: Record<string,any>[] = JSON.parse(readFileSync(file,"utf8"));
+  const rows = decodeMintBotLedger<Record<string, any>>(readFileSync(file, "utf8"));
   rows.find(row=>row.id===wait.id)!.state="running";
   writeFileSync(file,JSON.stringify(rows));
   expect(open().isLegacyParentRunning(wait.id)).toBe(true);

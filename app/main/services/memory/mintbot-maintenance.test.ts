@@ -8,6 +8,7 @@ import { fauxAssistantMessage, fauxProvider, fauxToolCall } from "@earendil-work
 import type { Api, AssistantMessage, Model } from "@earendil-works/pi-ai";
 import { createMintBotMemoryTools } from "../mintbot-memory";
 import { botSessionFactory } from "../mintbot-session";
+import { botSessionFile } from "../mintbot-generation";
 import type { Store } from "../store";
 import { readDocument, writeDocument } from "./document-store";
 import { memoryFile } from "./markdown";
@@ -30,14 +31,15 @@ afterEach(async () => {
   vi.unstubAllEnvs();
 });
 
-async function fixture(background = false) {
+async function fixture(background = false, generation = randomUUID()) {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), "mintbot-markdown-memory-"));
   vi.stubEnv("EASYMINT_HOME", root);
   vi.stubEnv("PI_CODING_AGENT_DIR", path.join(root, "runtime"));
   const directory = path.join(root, "mintbot");
   fs.mkdirSync(directory);
-  const file = path.join(directory, "conversation.jsonl");
-  const journal = SessionManager.create(directory, directory);
+  fs.writeFileSync(path.join(directory, "control.json"), JSON.stringify({ enabled: true, generation }));
+  const file = botSessionFile(directory, generation);
+  const journal = SessionManager.create(directory, path.dirname(file));
   journal.setSessionFile(file);
   let settings = { memory: { enabled: true, background } };
   const store = {
@@ -75,7 +77,7 @@ async function fixture(background = false) {
     };
     return { reader, writer, execute };
   };
-  return { root, directory, file, memory, context, capture, complete, store, openTool, finish,
+  return { root, directory, file, generation, memory, context, capture, complete, store, openTool, finish,
     setReadOnly: (value: boolean) => { readOnly = value; } };
 }
 
@@ -87,7 +89,7 @@ it("saves a natural request through the real Pi tool and projects only the curre
   await runtime.refresh({ allowNetwork: false });
   models.runtime = runtime;
   models.active = runtime.getModel("mintbot-memory-fixture", "local");
-  const open = botSessionFactory({ base: f.directory, generation: "initial", active: () => true, cycle: () => 0 }, f.store,
+  const { openAgent: open } = botSessionFactory({ base: f.directory, generation: f.generation, active: () => true, cycle: () => 0 }, f.store,
     f.directory, f.file, () => ({ name: "MintBot", style: "maid", chatThinking: "off" }), () => false);
   f.memory.saveDocument("# MEMORY\n\n- 所有会话共用的约定。\n", f.memory.readDocument().hash);
   f.memory.saveDocument("# MEMORY\n\n- 上次的测试称呼。\n", f.memory.readDocument("bot").hash, "bot");
@@ -244,7 +246,7 @@ it("saves an explicitly shared request to global memory and labels both search s
 });
 
 it("collects into Bot Markdown, consults shared memory and yields to foreground chat", async () => {
-  const f = await fixture(true);
+  const f = await fixture(true, randomUUID());
   await f.capture("旧的普通问题。", false);
   await f.capture("从现在起我偏好先看简短结论。");
   f.memory.saveDocument("# MEMORY\n\n- 全体会话共用的规定。\n", f.memory.readDocument().hash);
@@ -293,4 +295,14 @@ it("drops queued Bot collection after a memory edit or conversation clear while 
   expect(f.complete).not.toHaveBeenCalled();
   expect(f.memory.state().status.pending).toBe(0);
   expect(f.memory.readDocument("bot").content).toContain("清空聊天后保留的专属约定");
+});
+
+it("skips Bot collection when an obsolete control file is encountered", async () => {
+  const f = await fixture(true);
+  await f.capture("以后请先给我结论。");
+  expect(f.memory.state().status.pending).toBe(1);
+  fs.writeFileSync(path.join(f.directory, "control.json"), JSON.stringify({ enabled: true, generation: "initial" }));
+  await f.memory.pump(true);
+  expect(f.complete).not.toHaveBeenCalled();
+  expect(f.memory.state().status.pending).toBe(0);
 });

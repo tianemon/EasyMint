@@ -14,9 +14,7 @@ vi.mock("electron", () => ({ app: { isPackaged: false, getPath: () => os.tmpdir(
  *   指错 → 子 Agent 拼不出绝对路径 / 被 EM_SKILLS 之外的同名项顶替 / 忘了重新生成 brands.md /
  *   有人把 extraResources 那条加回来（等于又拷一份进包）。
  *
- * 为什么子 Agent 侧特别要盯 `<location>`：委派出来的 mint-designer **没有 use_skill 工具**
- * （task/executor 只给 read/write/edit/bash/grep/glob），它定位技能目录的唯一依据就是
- * system prompt 里 `<available_skills>` 的 `<location>`（Pi 会把 skill 内相对路径按该目录解析）。
+ * Pi 在 `<available_skills>` 的 `<location>` 提供技能位置，供会话解析技能内的相对路径。
  */
 const RESOURCES = getResourcesDir();
 const REPO_ROOT = path.resolve(RESOURCES, "..");
@@ -85,12 +83,6 @@ describe("EM_SKILLS 注册", () => {
     for (const name of EM_SKILLS) {
       expect(existsSync(path.join(RESOURCES, "skills", name, "SKILL.md")), `EM_SKILLS 里的 ${name} 没有资源`).toBe(true);
     }
-  });
-
-  it("EM_SKILLS 与 BUNDLED_SKILLS 不相交（BUNDLED 会被拷到 ~/.easymint/skills，品牌库不能走那条）", async () => {
-    const { EM_SKILLS, BUNDLED_SKILLS } = await import("./skill-service");
-    const bundled = new Set<string>(BUNDLED_SKILLS);
-    expect(EM_SKILLS.filter((n: string) => bundled.has(n))).toEqual([]);
   });
 });
 

@@ -75,6 +75,14 @@ describe("parseCodexQuota", () => {
     expect(quota.primary).toMatchObject({ usedPercent: 12, windowSeconds: 18000, reached: false });
   });
 
+  it("保留只有周额度的 primary 窗口和其实际时长", () => {
+    const quota = parseCodexQuota({plan_type:"prolite",rate_limit:{
+      primary_window:{used_percent:46,limit_window_seconds:604800,reset_at:1796889118},secondary_window:null,
+    }}, null);
+    expect(quota.primary).toMatchObject({usedPercent:46,windowSeconds:604800,resetAt:1796889118});
+    expect(quota.secondary).toBeUndefined();
+  });
+
   it("字段缺失 / 非对象一律降级，不抛", () => {
     expect(parseCodexQuota(null, null)).toMatchObject({ credits: { available: 0, items: [] } });
     expect(parseCodexQuota(null, null).primary).toBeUndefined();

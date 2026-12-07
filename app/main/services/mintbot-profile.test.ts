@@ -37,6 +37,40 @@ it("merges appearance changes with independently edited role fields and restores
   expect(JSON.parse(readFileSync(path.join(directory, "profile.json"), "utf8"))).not.toHaveProperty("role");
 });
 
+it("moves a legacy role into SOUL.md byte for byte and reads subsequent edits", () => {
+  const profileFile = path.join(directory, "profile.json");
+  const soulFile = path.join(directory, "SOUL.md");
+  const settings = { name: "阿米", chatThinking: "off", style: "teacher", automaticFollowUps: true };
+  const persona = "友好自然。\r\n\r\n# 自定义规则\r\n标题属于原文。\r\n";
+  const rules = "优先说结论。\n\n保留来源。";
+  writeFileSync(profileFile, JSON.stringify({ ...settings, role: { personality: persona, rules } }));
+  const store = mintBotProfileStore(directory);
+  const original = store.role();
+  expect(original).toMatchObject({ personality: persona, rules });
+  expect(JSON.parse(readFileSync(profileFile, "utf8"))).toEqual(settings);
+  const soul = readFileSync(soulFile, "utf8");
+  expect(soul).toContain(persona);
+  expect(store.replyPrompt()).toContain("## 用户自定义规则\n" + rules);
+  expect(store.replyPrompt()).not.toContain("mibo:custom-rules");
+
+  writeFileSync(soulFile, soul.replace("友好自然。", "语气亲切。"));
+  expect(store.replyPrompt()).toContain("语气亲切。");
+  expect(() => store.saveRole({ role: null, revision: original.revision })).toThrow("已更新");
+  expect(mintBotProfileStore(directory).role().personality).toBe(persona.replace("友好自然。", "语气亲切。"));
+});
+
+it("preserves an existing SOUL.md when a legacy profile still has role fields", () => {
+  const profileFile = path.join(directory, "profile.json");
+  const soulFile = path.join(directory, "SOUL.md");
+  const authored = "# MiBo\n\n请用简洁、自然的语气。\n";
+  writeFileSync(profileFile, JSON.stringify({ name: "阿米", role: { personality: "旧内容" } }));
+  writeFileSync(soulFile, authored);
+  const store = mintBotProfileStore(directory);
+  expect(readFileSync(soulFile, "utf8")).toBe(authored);
+  expect(store.role()).toMatchObject({ personality: authored, rules: "" });
+  expect(JSON.parse(readFileSync(profileFile, "utf8"))).toEqual({ name: "阿米" });
+});
+
 it("reads the current nickname for each reply and adds only user-authored sections", () => {
   const chat = mintBotProfileStore(directory), settings = mintBotProfileStore(directory);
   const prompt = () => chat.replyPrompt();
@@ -79,4 +113,13 @@ it("defaults MiBo to low thinking and preserves an explicit off setting", () => 
   expect(store.profile().chatThinking).toBe("low");
   writeFileSync(file,JSON.stringify({chatThinking:"off"}));
   expect(store.profile().chatThinking).toBe("off");
+});
+
+it("requires an opt-in for automatic follow-ups and retains it across unrelated profile edits", () => {
+  const store = mintBotProfileStore(directory);
+  expect(store.profile().automaticFollowUps).toBeUndefined();
+  store.updateProfile({ automaticFollowUps: true });
+  expect(mintBotProfileStore(directory).updateProfile({ chatThinking: "high" }).automaticFollowUps).toBe(true);
+  store.updateProfile({ automaticFollowUps: false });
+  expect(mintBotProfileStore(directory).profile().automaticFollowUps).toBeUndefined();
 });

@@ -1,20 +1,67 @@
 import fs from "node:fs";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import os from "node:os";
+import path from "node:path";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { ProtectedMcpTransport } from "./mcp-transport";
+import { windowsToolchainAt } from "./windows-toolchain";
+import { PLAYWRIGHT_MCP_DEFAULT_ARGS } from "../utils/playwright-mcp";
+import { getMcpConfigPath } from "./mcp-service";
+import * as paths from "../utils/paths";
 
-const mocks = vi.hoisted(() => ({ wrap: vi.fn(), release: vi.fn(async () => {}), start: vi.fn(async () => {}), close: vi.fn(async () => {}), initialize: vi.fn(async () => ({ ok: true })), send: vi.fn(async (_message: unknown, _options?: { signal?: AbortSignal }) => {}) }));
-vi.mock("electron", () => ({ app: { isPackaged: false, getPath: () => "/tmp" } }));
-vi.mock("./permission/execution-context", () => ({ bindExecutionOwner: (value: unknown) => value, createExecutionContext: (_cwd: string, _mode: string, env: Record<string, string> = {}) => ({ environment: { TMPDIR: "/tmp/em-runtime", ...env, SAFE: "yes", PATH: "D:\\managed\\bin;C:\\Windows\\System32", LOCALAPPDATA: "D:\\sandbox\\Local" } }) }));
+const mocks = vi.hoisted(() => ({
+  wrap: vi.fn(), release: vi.fn(async () => {}), start: vi.fn(async () => {}), close: vi.fn(async () => {}),
+  initialize: vi.fn(async () => ({ ok: true })), send: vi.fn(async (_message: unknown, _options?: { signal?: AbortSignal }) => {}),
+  spawn: vi.fn(), pipeMessage: vi.fn(),
+  attachJob: vi.fn(), closeJob: vi.fn(), stdio: vi.fn(), fileTransfer: vi.fn(),
+  packaged: false, toolchainRoot: "C:\\EasyMint\\resources\\windows-runtime",
+}));
+vi.mock("electron", () => ({ app: { get isPackaged() { return mocks.packaged; }, getPath: () => "/tmp" } }));
+vi.mock("cross-spawn", () => ({ default: mocks.spawn }));
+vi.mock("./mcp-service", () => ({ getMcpConfigPath: () => "C:\\Fixture\\agent\\mcp.json" }));
+vi.mock("./sandbox/windows-browser-job", () => ({ attachWindowsBrowserJob: mocks.attachJob }));
+vi.mock("./playwright-file-broker", () => ({ transferPlaywrightFile: mocks.fileTransfer }));
+vi.mock("./permission/execution-context", () => ({ bindExecutionOwner: (value: unknown) => value, createExecutionContext: (_cwd: string, _mode: string, env: Record<string, string> = {}) => ({
+  windowsToolchainRoot: mocks.toolchainRoot,
+  workspaceRealPath: _cwd,
+  runtimeRoot: "F:\\profile\\runtimes\\fixture",
+  environment: { TMPDIR: "/tmp/em-runtime", ...env, SAFE: "yes", PATH: "D:\\managed\\bin;C:\\Windows\\System32", LOCALAPPDATA: "D:\\sandbox\\Local" },
+}) }));
 vi.mock("./sandbox/manager", () => ({ ensureSandbox: mocks.initialize, isSandboxBypassedForMode: (mode: string) => mode === "full", wrapForSandbox: mocks.wrap }));
 vi.mock("@earendil-works/pi-mcp", () => ({
   StreamableHttpTransport: class {
     onMessage() {} onError() {} onClose() {} start = mocks.start; close = mocks.close; send = mocks.send;
   },
   StdioTransport: class {
-    onMessage() {} onError() {} onClose() {} start = mocks.start; close = mocks.close;
+    constructor(options: unknown) { mocks.stdio(options); }
+    onMessage(listener: (message: unknown) => void) { mocks.pipeMessage.mockImplementation(listener); }
+    onError() {} onClose() {} start = mocks.start; close = mocks.close; send = mocks.send;
+  },
+  PipeTransport: class {
+    constructor(private hooks: { open: (io: { onStdout: () => void; onStderr: () => void }) => Promise<unknown> }) {}
+    onMessage(listener: (message: unknown) => void) { mocks.pipeMessage.mockImplementation(listener); }
+    private pipe?: { close(): void };
+    onError() {} onClose() {} send = mocks.send;
+    async close() { this.pipe?.close(); await mocks.close(); }
+    async start() { this.pipe = await this.hooks.open({ onStdout: () => {}, onStderr: () => {} }) as { close(): void }; }
   },
 }));
-afterEach(() => { vi.clearAllMocks(); vi.restoreAllMocks(); vi.unstubAllEnvs(); });
+let fixtureHome: string;
+let fixtureProject: string;
+beforeEach(() => {
+  fixtureHome = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), "em-mcp-test-")));
+  fixtureProject = path.join(fixtureHome, "project");
+  fs.mkdirSync(fixtureProject);
+  vi.stubEnv("EASYMINT_HOME", fixtureHome);
+  mocks.fileTransfer.mockImplementation(async (_ctx, _dir, _node, _operation, projectFile, privateFile) => {
+    await fs.promises.copyFile(projectFile, privateFile);
+  });
+});
+afterEach(() => {
+  mocks.packaged = false;
+  mocks.toolchainRoot = "C:\\EasyMint\\resources\\windows-runtime";
+  vi.clearAllMocks(); vi.restoreAllMocks(); vi.unstubAllEnvs();
+  fs.rmSync(fixtureHome, { recursive: true, force: true });
+});
 const entry = { name: "fixture", source: "test", config: { command: "node" } };
 
 describe("MCP async transport boundary", () => {
@@ -44,13 +91,154 @@ describe("MCP async transport boundary", () => {
     if (mode === "standard") expect(mocks.wrap.mock.calls[0][1].context.environment.PWTEST_SOCKETS_DIR).toBe("/tmp/em-runtime");
     await transport.close();
   });
-  it("creates a unique explicit Windows profile and removes it on close", async () => {
+  it("starts only the verified bundled MCP and system Edge through the Windows compatibility path", async () => {
+    const platform = process.platform;
+    Object.defineProperty(process, "platform", { value: "win32" });
+    mocks.packaged = true;
+    const tools = windowsToolchainAt(mocks.toolchainRoot = path.join(fixtureHome, "windows-runtime"));
+    const edge = "C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe";
+    const existsSync = fs.existsSync;
+    vi.spyOn(fs, "existsSync").mockImplementation(file => file === tools.playwrightMcp || file === tools.node || existsSync(file));
+    const statSync = fs.statSync;
+    vi.spyOn(fs, "statSync").mockImplementation(file => file === edge ? ({ isFile: () => true } as fs.Stats) : statSync(file));
+    const realpath = fs.realpathSync.native;
+    vi.spyOn(fs.realpathSync, "native").mockImplementation(file => file === edge ? edge : realpath(file));
+    vi.stubEnv("ProgramFiles(x86)", "C:\\Program Files (x86)");
+    vi.stubEnv("NODE_PATH", "F:\\project\\node_modules");
+    const once = vi.fn();
+    mocks.spawn.mockReturnValue({ pid: 123, stdin: { on: vi.fn() }, stdout: { on: vi.fn() }, stderr: { on: vi.fn() }, once });
+    mocks.attachJob.mockReturnValue({ close: mocks.closeJob, stop: async () => { mocks.closeJob(); }, closed: Promise.resolve(), released: true });
+    const transport = new ProtectedMcpTransport({
+      entry: { name: "playwright", source: getMcpConfigPath(), config: { command: "npx", args: [...PLAYWRIGHT_MCP_DEFAULT_ARGS] } },
+      cwd: fixtureProject, owner: "session", mode: () => "standard", validate: vi.fn(),
+    });
+    try {
+      const received = vi.fn();
+      transport.onMessage(received);
+      await transport.start();
+      expect(transport.browserCompatibility).toBe(true);
+      expect(mocks.wrap).not.toHaveBeenCalled();
+      expect(mocks.spawn).toHaveBeenCalledWith(tools.node, [tools.playwrightMcp, "--headless", "--isolated", "--sandbox",
+        "--ignore-roots", "--no-webmcp", "--output-dir", expect.stringContaining("easymint-playwright-"),
+        "--browser", "msedge", "--executable-path", edge], expect.objectContaining({
+        cwd: fixtureProject, env: expect.objectContaining({ TEMP: expect.stringContaining("easymint-playwright-") }),
+      }));
+      expect(mocks.spawn.mock.lastCall![2].env).not.toHaveProperty("NODE_PATH");
+      expect(mocks.attachJob).toHaveBeenCalledWith(123);
+      const onExit = once.mock.calls.find(([event]) => event === "exit")?.[1];
+      expect(onExit).toBeTypeOf("function");
+      onExit();
+      expect(mocks.closeJob).toHaveBeenCalledOnce();
+      const seen = [{ name: "browser_navigate" }, { name: "browser_run_code_unsafe" }];
+      mocks.pipeMessage({ jsonrpc: "2.0", id: 1, result: { tools: seen } });
+      expect(received).toHaveBeenCalledWith({ jsonrpc: "2.0", id: 1, result: { tools: [seen[0]] } });
+      await expect(transport.send({ jsonrpc: "2.0", id: 2, method: "tools/call",
+        params: { name: "browser_run_code_unsafe" } })).rejects.toThrow("仅允许页面操作工具");
+      expect(mocks.send).not.toHaveBeenCalled();
+      await transport.send({ jsonrpc: "2.0", id: 3, method: "tools/call", params: { name: "browser_navigate" } });
+      expect(mocks.send).toHaveBeenCalledOnce();
+    } finally {
+      await transport.close();
+      Object.defineProperty(process, "platform", { value: platform });
+    }
+  });
+
+  it("runs the packaged Mac preset with the same browser-tool boundary", async () => {
+    const platform = process.platform;
+    Object.defineProperty(process, "platform", { value: "darwin" });
+    mocks.packaged = true;
+    vi.spyOn(paths, "getResourcesDir").mockReturnValue("/fixture/EasyMint.app/Contents/Resources");
+    const cli = path.join(paths.getResourcesDir(), "playwright-mcp", "node_modules", "@playwright", "mcp", "cli.js");
+    const existsSync = fs.existsSync;
+    vi.spyOn(fs, "existsSync").mockImplementation(file => file === cli || existsSync(file));
+    const transport = new ProtectedMcpTransport({
+      entry: { name: "playwright", source: getMcpConfigPath(), config: { command: "npx", args: [...PLAYWRIGHT_MCP_DEFAULT_ARGS] } },
+      cwd: fixtureProject, owner: "session", mode: () => "standard", validate: vi.fn(),
+    });
+    try {
+      await transport.start();
+      expect(transport.browserCompatibility).toBe(true);
+      expect(mocks.wrap).not.toHaveBeenCalled();
+      expect(mocks.stdio).toHaveBeenCalledWith(expect.objectContaining({
+        command: process.execPath, args: expect.arrayContaining([cli, "--sandbox", "--no-webmcp"]),
+        env: expect.objectContaining({ ELECTRON_RUN_AS_NODE: "1" }),
+      }));
+      await expect(transport.send({ jsonrpc: "2.0", id: 1, method: "tools/call",
+        params: { name: "browser_run_code_unsafe" } })).rejects.toThrow("仅允许页面操作工具");
+      expect(mocks.send).not.toHaveBeenCalled();
+    } finally {
+      await transport.close();
+      Object.defineProperty(process, "platform", { value: platform });
+    }
+  });
+
+  it("removes a cancelled upload's private copy while the MCP connection stays open", async () => {
+    const platform = process.platform;
+    Object.defineProperty(process, "platform", { value: "darwin" });
+    mocks.packaged = true;
+    vi.spyOn(paths, "getResourcesDir").mockReturnValue("/fixture/EasyMint.app/Contents/Resources");
+    const cli = path.join(paths.getResourcesDir(), "playwright-mcp", "node_modules", "@playwright", "mcp", "cli.js");
+    const existsSync = fs.existsSync;
+    vi.spyOn(fs, "existsSync").mockImplementation(file => file === cli || existsSync(file));
+    fs.writeFileSync(path.join(fixtureProject, "upload.txt"), "upload fixture");
+    const transport = new ProtectedMcpTransport({
+      entry: { name: "playwright", source: getMcpConfigPath(), config: { command: "npx", args: [...PLAYWRIGHT_MCP_DEFAULT_ARGS] } },
+      cwd: fixtureProject, owner: "session", mode: () => "standard", validate: vi.fn(),
+    });
+    const received = vi.fn();
+    transport.onMessage(received);
+    try {
+      await transport.start();
+      const controller = new AbortController();
+      await transport.send({ jsonrpc: "2.0", id: 8, method: "tools/call", params: {
+        name: "browser_file_upload", arguments: { paths: ["upload.txt"] },
+      } }, { signal: controller.signal });
+      const privateFile = mocks.fileTransfer.mock.calls[0]![5];
+      expect(fs.existsSync(privateFile)).toBe(true);
+      controller.abort();
+      await vi.waitFor(() => expect(fs.existsSync(privateFile)).toBe(false));
+      mocks.pipeMessage({ jsonrpc: "2.0", id: 8, result: {} });
+      expect(received).not.toHaveBeenCalled();
+      expect(transport.browserCompatibility).toBe(true);
+    } finally {
+      await transport.close();
+      Object.defineProperty(process, "platform", { value: platform });
+    }
+  });
+
+  it.each([
+    { source: "F:\\project\\.easymint\\mcp.json", args: [...PLAYWRIGHT_MCP_DEFAULT_ARGS], env: undefined },
+    { source: getMcpConfigPath(), args: ["@playwright/mcp", "--headless"], env: undefined },
+    { source: getMcpConfigPath(), args: [...PLAYWRIGHT_MCP_DEFAULT_ARGS], env: { PLAYWRIGHT_MCP_BROWSER: "chrome" } },
+  ])("keeps other Windows Playwright configurations on the sandbox path", async config => {
+    const platform = process.platform;
+    Object.defineProperty(process, "platform", { value: "win32" });
+    mocks.packaged = true;
+    mocks.wrap.mockResolvedValue({ kind: "argv", argv: ["node"], env: {}, release: mocks.release });
+    const transport = new ProtectedMcpTransport({
+      entry: { name: "playwright", source: config.source, config: { command: "npx", args: config.args, env: config.env } },
+      cwd: "F:\\project", owner: "session", mode: () => "standard", validate: vi.fn(),
+    });
+    try {
+      await transport.start();
+      expect(transport.browserCompatibility).toBe(false);
+      expect(mocks.wrap).toHaveBeenCalledWith(expect.any(String), expect.objectContaining({
+        windowsArgv: expect.arrayContaining(["npx", ...config.args]),
+      }));
+      expect(mocks.spawn).not.toHaveBeenCalled();
+    } finally {
+      await transport.close();
+      Object.defineProperty(process, "platform", { value: platform });
+    }
+  });
+
+  it("creates a unique explicit Windows full-access profile and removes it on close", async () => {
     const platform = process.platform;
     Object.defineProperty(process, "platform", { value: "win32" });
     mocks.wrap.mockResolvedValue({ kind: "argv", argv: ["node"], env: {}, release: mocks.release });
     const transports = ["a", "b"].map(owner => new ProtectedMcpTransport({
       entry: { name: "browser", source: "test", config: { command: "npx", args: ["@playwright/mcp"] } },
-      cwd: "/tmp/project", owner, validate: vi.fn(), mode: () => "standard",
+      cwd: "/tmp/project", owner, validate: vi.fn(), mode: () => "full",
     }));
     try {
       for (const transport of transports) await transport.start();
@@ -74,7 +262,8 @@ describe("MCP async transport boundary", () => {
         ...(validated ? { validate: vi.fn() } : {}),
       });
       await transport.start();
-      expect(mocks.wrap.mock.lastCall![1].approvedBrowserMcp).toBe(validated);
+      expect(mocks.wrap.mock.lastCall![1].approvedBrowserMcp).toBe(process.platform !== "darwin" && validated);
+      if (process.platform === "darwin") expect(mocks.wrap.mock.lastCall![1].allowCommandExemptions).toBe(false);
       await transport.close();
     }
     mocks.wrap.mockClear();

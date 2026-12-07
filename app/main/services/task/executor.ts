@@ -9,6 +9,7 @@
 import { materialTools, reportLocation, writeTextFile } from "../agent-materials";
 import { workerMemoryTools } from "../memory/worker-read";
 import * as path from "node:path";
+import { existsSync } from "node:fs";
 import { randomUUID } from "node:crypto";
 import type { ThinkingLevel } from "@earendil-works/pi-agent-core";
 import type { AgentSession, AgentSessionEvent, ToolDefinition } from "../pi-sdk";
@@ -21,13 +22,13 @@ import { createWebTools } from "../builtin-mcp";
 import { getActiveModel, getModelRuntime } from "../pi-init";
 import { supportedThinkingLevelsOfSpec } from "../pi-init-static";
 import { callableTemplates, prepareTemplate } from "../agent-templates";
-import { ensureDesignerTemplates } from "../designer-seed";
 import { isPermissionModeTightening, normalizePermissionMode } from "../permission/execution-context";
 import { createProjectDesignTool } from "../project-design-tool";
 import { resolveThinkingLevel } from "../../../shared/thinking-levels";
 import { PERMISSION_RULES_PROMPT } from "../prompt-sections";
 import { Store } from "../store";
 import { resolveHome } from "../../utils/paths";
+import { projectSubagentDirectories } from "../session-log-paths";
 import { mapWithConcurrencyLimit, type ParallelResult } from "./parallel";
 import { ResultCollector, extractAssistantText } from "./collector";
 import { judgeSubagentTerminal } from "./terminal";
@@ -195,17 +196,6 @@ async function runSingleSubagent(opts: SubagentOptions): Promise<SingleResult> {
   const ceiling = normalizePermissionMode(opts.permissionMode);
   const readOnly = role.readOnly || role.profile === "project-read" || normalizePermissionMode(opts.permissionMode) === "readonly";
   opts = { ...opts, readOnly };
-  if (!readOnly && role.designer) {
-    const allowed = await opts.canUseTool?.("set_project_design", {}, { signal: opts.signal ?? new AbortController().signal, toolUseID: id });
-    if (allowed?.behavior !== "allow") return ended("当前权限无法准备设计资源。");
-    if (opts.signal?.aborted) return ended("本项执行已中止。", true);
-    try {
-      ensureDesignerTemplates(resolvedPath, () => {
-        opts.signal?.throwIfAborted(); checkDirectory();
-        if (normalizePermissionMode(opts.getPermissionMode?.() ?? ceiling) === "readonly") throw new Error("当前权限无法准备设计资源。");
-      });
-    } catch (error) { return ended((error as Error).message, !!opts.signal?.aborted); }
-  }
 
   const model = await resolveSubagentModel(opts);
   if (!model) return ended("未配置 AI 模型");
@@ -297,6 +287,7 @@ async function runSingleSubagent(opts: SubagentOptions): Promise<SingleResult> {
       permissionMode: readOnly ? "readonly" : opts.permissionMode,
       getPermissionMode: getMode,
       executionOwner: getDelegation(opts.delegationId)?.parentSessionId,
+      changeOwner: opts.delegationId,
     });
     activeSession = session;
     session.sessionManager?.appendCustomEntry?.("em-execution-role", { template: role.template, profile: role.profile, profileRevision: role.profileRevision,
@@ -545,6 +536,7 @@ export interface DelegationRuntime {
   cwd: string;
   agentDir: string;
   store: Store;
+  parentSessionFile?: string;
   concurrency?: number;
   /** 主会话当前生效的思考等级（子 Agent 兜底：模板未配时才跟随） */
   parentThinkingLevel?: string;
@@ -570,12 +562,13 @@ export async function runSubagents(
 ): Promise<void> {
   const startMs = Date.now();
   const concurrency = runtime.concurrency ?? DEFAULT_CONCURRENCY;
-  // 目录分级（对齐 cc/omp）：<项目会话目录>/<主会话ID>/subagents/ —— 子会话归属清晰
-  const sessionDir = path.join(
+  // A parent with existing logs keeps using its original directory.
+  const directories = projectSubagentDirectories(
     getPiSessionDir(path.resolve(runtime.cwd)),
     record.parentSessionId,
-    "subagents",
+    runtime.parentSessionFile,
   );
+  const sessionDir = directories.find(directory => existsSync(directory)) ?? directories[0];
 
   const runOpts = record.tasks.map((task: TaskItem, index) => ({
     subagentOpts: {

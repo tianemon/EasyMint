@@ -333,7 +333,8 @@ html[data-platform="win32"] {
 
   /* ── Spacing (4px grid) ──────────── */
   --s1: 4px; --s2: 8px; --s3: 12px; --s4: 16px; --s6: 24px; --s8: 32px; --s12: 48px; --s16: 64px;
-  --chat-content-inset: calc(var(--s16) + 75px);
+  --chat-base-inset: calc(var(--s16) + 75px);
+  --chat-content-inset: var(--chat-base-inset);
 
   /* ── Animation ───────────────────── */
   --ease-smooth: cubic-bezier(0.4, 0, 0.2, 1);
@@ -644,7 +645,7 @@ html[data-platform="win32"] .sb-drag-strip { height: 35px; }
   position: absolute; z-index: 1; top: 64px;
   left: var(--chat-content-inset);
   display: flex; flex-direction: column; align-items: flex-start; gap: var(--s4);
-  width: min(620px, calc(100% - 2 * var(--chat-content-inset)));
+  width: min(620px, var(--chat-content-width));
 }
 .creation-welcome-copy { width: 100%; min-width: 0; }
 .creation-eyebrow { display: block; font-size: var(--text-2xs); color: var(--color-accent); font-weight: 600; letter-spacing: .08em; }
@@ -685,8 +686,7 @@ html[data-platform="win32"] .sb-drag-strip { height: 35px; }
 [data-theme="dark"] .creation-welcome .creation-welcome-action { background: var(--msg-user-bg); color: var(--msg-user-text); }
 [data-theme="dark"] .creation-welcome .creation-welcome-action:hover { background: #1d4a8a; }
 @media (max-width: 1200px) {
-  /* 窄窗口收窄行宽（calc 兜底仍保证不越出输入卡片的安全边距） */
-  .creation-welcome { width: min(520px, calc(100% - 2 * var(--chat-content-inset))); }
+  .creation-welcome { width: min(520px, var(--chat-content-width)); }
 }
 @media (max-height: 700px) {
   .main-area .creation-welcome { top: auto; bottom: 24px; }
@@ -807,7 +807,7 @@ html[data-platform="win32"] .sb-drag-strip { height: 35px; }
 @keyframes creation-step-in { from { opacity: 0; transform: translateY(5px); } to { opacity: 1; transform: translateY(0); } }
 @media (max-width: 600px) {
   .creation-progress-label { gap: var(--s1); font-size: var(--text-11); }
-  .creation-welcome { top: 52px; left: var(--s4); width: calc(100% - 2 * var(--s4)); }
+  .creation-welcome { top: 52px; left: var(--s4); width: calc(var(--chat-area-width) - 2 * var(--s4)); }
   .creation-dialog-footer { padding-inline: var(--s3); }
   .creation-preview-footer { align-items: flex-start; flex-direction: column; }
 }
@@ -964,6 +964,22 @@ html[data-platform="win32"] .sb-drag-strip { height: 35px; }
 
 /* ── Main Area ────────────────────────────────── */
 .main-area { flex: 1; display: flex; flex-direction: column; min-width: 0; background: var(--color-content); }
+@property --chat-area-width {
+  syntax: "<length>";
+  inherits: true;
+  initial-value: 0px;
+}
+.project-chat-area { container-type: inline-size; }
+/* --chat-area-width 是整个聊天区及其百分比计算的统一基准。在聊天区的直接子元素
+   上解析容器单位，后代即使再建立自己的尺寸容器也能继承同一个宽度。
+   新增常规组件用 --chat-content-width，靠边距对齐时用 --chat-content-inset。 */
+.project-chat-area > * {
+  --chat-area-width: 100cqw;
+  /* 常规内容列使用原列宽的 90%。 */
+  --chat-content-width: max(0px, calc(0.9 * (var(--chat-area-width) - 2 * var(--chat-base-inset))));
+  --chat-content-inset: calc((var(--chat-area-width) - var(--chat-content-width)) / 2);
+  --chat-preview-width: calc(0.85 * var(--chat-area-width));
+}
 
 /* ── TabBar v3 ────────────────────────────────── */
 .tabbar-v3 {
@@ -1135,7 +1151,7 @@ html[data-platform="win32"] .tabbar-v3 { padding-right: 120px; }
 .prompt-optimization-trigger:disabled:not([aria-busy="true"]) {
   color: var(--color-text-muted); background: transparent; opacity: 0.4;
 }
-.inp-icon-btn.voice-input-trigger { color: var(--color-text-primary); }
+.inp-icon-btn:is(.voice-input-trigger, .plan-usage-trigger) { color: var(--color-text-primary); }
 .inp-icon-btn.voice-input-trigger[data-unconfigured="true"] { color: var(--color-text-muted); opacity: 0.55; }
 .inp-icon-btn.voice-input-trigger[data-recording="true"] { color: white; background: #3d3d3d; }
 .voice-input-wave { display: block; flex-shrink: 0; color: var(--color-text-secondary); }
@@ -1157,6 +1173,8 @@ html[data-platform="win32"] .tabbar-v3 { padding-right: 120px; }
 .inp-sel.composer-model-trigger {
   display: flex; align-items: center; gap: var(--s2); min-width: 0;
   max-width: 240px; background: transparent; color: var(--color-text-primary); white-space: nowrap;
+  /* Balance the visible gap to the narrower microphone glyph. */
+  padding-inline-end: var(--s1);
 }
 .inp-sel.composer-model-trigger[aria-expanded="true"] { background: var(--color-surface-hover); }
 .composer-model-trigger:disabled { opacity: 0.55; }
@@ -1260,6 +1278,20 @@ html[data-platform="win32"] .tabbar-v3 { padding-right: 120px; }
   background: var(--color-danger-soft);
 }
 .settings-action:disabled { opacity: .45; cursor: not-allowed; }
+.settings-help-button {
+  display: inline-grid; place-items: center; flex: none;
+  width: 24px; height: 24px; border-radius: var(--radius-full);
+  color: var(--color-text-muted); cursor: pointer;
+}
+.settings-help-button:is(:hover, :focus-visible, [aria-expanded="true"]) {
+  background: var(--color-surface-hover); color: var(--color-text-primary);
+}
+.settings-help-panel {
+  flex: 0 0 100%; min-width: 0; padding: var(--s2) var(--s3);
+  border-radius: var(--radius-lg); background: var(--color-surface-hover);
+  color: var(--color-text-secondary); font-size: var(--text-11); line-height: 1.5;
+}
+.settings-help-panel > a { display: inline-block; margin-block-start: var(--s1); }
 
 /* 模型图标动效（ModelGlyph 组件，输入卡片与状态栏共用）：三个节点聚拢（缩到 45%）再散开，循环往复。
    节点用位移、连线用 scale——整体 scale 会把圆点一起缩小，所以拆开做；
@@ -1347,8 +1379,11 @@ html[data-platform="win32"] .tabbar-v3 { padding-right: 120px; }
   .permission-mode-option-description { white-space: normal; }
 }
 .inp-gap { flex: 1; }
-.ctx-ring { position: relative; width: 20px; height: 20px; flex-shrink: 0; }
-.ctx-ring svg { transform: rotate(-90deg); }
+.ctx-ring { position: relative; display: grid; place-items: center; width: 26px; height: 26px; flex-shrink: 0; }
+.ctx-ring svg {
+  /* Align the visible ring with the bottom edge of the adjacent gauge. */
+  align-self: end; margin-block-end: 6.5px; transform: rotate(-90deg);
+}
 .ctx-ring-track { fill: none; stroke: var(--color-sidebar-hover); stroke-width: 2.5; }
 .ctx-ring-fill { fill: none; stroke: var(--color-accent); stroke-width: 2.5; stroke-linecap: round; transition: stroke-dashoffset 200ms var(--ease-smooth); }
 .send-btn {
@@ -1585,19 +1620,12 @@ button, a, select {
               transform var(--anim-fast) var(--ease-smooth);
 }
 
-/* ── Scrollbar ────────────────────────────────────── */
-
-::-webkit-scrollbar { width: 8px; }
-::-webkit-scrollbar-track { background: transparent; }
-::-webkit-scrollbar-thumb { background: var(--color-border); border-radius: var(--radius-lg); }
-::-webkit-scrollbar-thumb:hover { background: var(--color-text-secondary); }
-
-/* 聊天气泡内代码/结果块的横向滚动条细化:横条高度压到 4px(全局 8px 太粗,盖住代码内容);
-   只覆 height 不动 width——垂直条保持 8px 可点,仅横条变细 */
-.x-thin-scroll::-webkit-scrollbar { height: 4px; }
-.x-thin-scroll::-webkit-scrollbar-track { background: transparent; }
-.x-thin-scroll::-webkit-scrollbar-thumb { background: var(--color-border); border-radius: var(--radius-lg); }
-.x-thin-scroll::-webkit-scrollbar-thumb:hover { background: var(--color-text-secondary); }
+/* Hide scrollbar chrome throughout the app without disabling scrolling.
+   Some components have more specific scrollbar styles, so this policy wins over them. */
+*, *::before, *::after { scrollbar-width: none !important; }
+*::-webkit-scrollbar { display: none !important; width: 0 !important; height: 0 !important; }
+/* Monaco draws its own scrollbar elements instead of native scrollbar chrome. */
+.monaco-scrollable-element > .scrollbar { visibility: hidden !important; pointer-events: none !important; }
 
 /* 工具状态图标:成功对勾——亮色绿 / 暗色灰白(与文字一致,不亮绿;diff 的 +N 仍用 text-success) */
 .state-ok { color: var(--color-success); }
@@ -1749,7 +1777,6 @@ select.input {
 /* ── Message entry ────────────────────────────────── */
 
 .msg-in {
-  animation: msgIn var(--anim-normal) var(--ease-smooth);
   /* 对齐原型 .msg padding: 0 var(--s8)——外层 32px + 此处 32px = 64px，与输入卡片 margin 对齐 */
   padding: 0 var(--s8);
 }
@@ -1887,11 +1914,6 @@ select.input {
   font-size: var(--text-2xs); font-weight: 600; color: var(--color-text-muted);
   margin-bottom: var(--s1); text-transform: uppercase; letter-spacing: 0.06em;
 }
-@keyframes msgIn {
-  from { opacity: 0; transform: translateY(8px); }
-  to   { opacity: 1; transform: translateY(0); }
-}
-
 /* ── Session list item ─────────────────────────────── */
 
 .session-item { animation: sessionIn var(--anim-normal) var(--ease-smooth); }
@@ -2247,7 +2269,7 @@ body:has(:is([class*="z-dialog"], [class*="z-modal"]):not([class*="pointer-event
 
 /* Assistant flow: identity above content, aligned with the composer's text inset. */
 .msg-in.msg-ai-flow, .msg-in.msg-assistant-identity, .msg-system-row {
-  padding-inline: calc(var(--s8) + var(--s4));
+  padding-inline: var(--chat-assistant-padding);
 }
 .msg-assistant-identity {
   display: flex; align-items: center; gap: var(--s2); margin-bottom: 0;

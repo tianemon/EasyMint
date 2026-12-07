@@ -15,7 +15,7 @@ export function WebAccessSection(): JSX.Element {
       <p className="text-[length:var(--text-11)] text-text-secondary mt-0.5 mb-3">
         {uiText("ui.WebAccessSection.description")}
       </p>
-      <WebCapabilityConfig showQuotaHints />
+      <WebCapabilityConfig />
     </div>
   );
 }

@@ -80,6 +80,19 @@ export function getResourcesDir(): string {
     : path.join(__dirname, "..", "..", "..", "resources");
 }
 
+/** Only the installed distribution is a trusted application tree. */
+export function getPackagedInstallRoot(): string | undefined {
+  const resources = process.resourcesPath;
+  if (!app?.isPackaged || !resources || !path.isAbsolute(resources)) return undefined;
+  const contents = path.dirname(resources);
+  if (process.platform === "darwin" && path.basename(contents) === "Contents") return path.dirname(contents);
+  return path.basename(resources).toLowerCase() === "resources" ? contents : resources;
+}
+
+export function browserArtifactDirectory(): string {
+  return path.join(emHome(), "browser-artifacts");
+}
+
 // ── 常量 ──────────────────────────────────────────────
 
 /** 图片扩展名 → MIME 类型（须覆盖 shared/image-files.ts 的全部图片扩展名，

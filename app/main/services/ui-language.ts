@@ -9,7 +9,8 @@ export const t = mainUiI18n.t.bind(mainUiI18n);
 
 export function getUiLanguageState(store: Store): UiLanguageState {
   const preference = normalizeUiLanguage(store.getSettings().uiLanguage);
-  return { preference, locale: resolveUiLocale(preference, app.getLocale()) };
+  const systemLanguage = app.getPreferredSystemLanguages()[0] ?? app.getLocale();
+  return { preference, locale: resolveUiLocale(preference, systemLanguage) };
 }
 
 export async function applyUiLanguage(store: Store): Promise<UiLanguageState> {

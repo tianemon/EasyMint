@@ -1,5 +1,7 @@
 /* EasyMint Mobile Web —— 1:1 参考手机 App。亮/深配色由 tokens.css 的 CSS 变量提供。 */
 * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
+*, *::before, *::after { scrollbar-width: none !important; }
+*::-webkit-scrollbar { display: none !important; width: 0 !important; height: 0 !important; }
 html, body, #root { height: 100%; margin: 0; }
 html { background: var(--content); }
 body {

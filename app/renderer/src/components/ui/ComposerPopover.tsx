@@ -5,12 +5,13 @@ import { hasOpenModal } from "./Modal";
 
 const openedEvent = "easymint-composer-popover-opened";
 
-/** Position input-card popovers against the trigger's actual viewport bounds. */
-export function ComposerPopover({ anchor, panel, adjacentPanel, align = "start", reserveEnd = 0, onDismiss, children, className = "", ...props }: {
+/** Position a popover against the trigger's actual viewport bounds. */
+export function ComposerPopover({ anchor, panel, adjacentPanel, align = "start", side = "auto", reserveEnd = 0, onDismiss, children, className = "", ...props }: {
   anchor: RefObject<HTMLButtonElement | null>;
   panel: RefObject<HTMLDivElement | null>;
   adjacentPanel?: RefObject<HTMLDivElement | null>;
-  align?: "start" | "center";
+  align?: "start" | "center" | "end";
+  side?: "auto" | "bottom";
   reserveEnd?: number;
   onDismiss: (reason: "escape" | "outside") => void;
   children: ReactNode;
@@ -28,10 +29,10 @@ export function ComposerPopover({ anchor, panel, adjacentPanel, align = "start",
       const inset = 8, gap = 6;
       popup.style.maxWidth = reserveEnd ? `${Math.max(0, window.innerWidth - 2 * inset - reserveEnd)}px` : "";
       const width = popup.offsetWidth;
-      const left = align === "center" ? rect.left + (rect.width - width) / 2 : rect.left;
+      const left = align === "end" ? rect.right - width : align === "center" ? rect.left + (rect.width - width) / 2 : rect.left;
       const above = rect.top - gap - inset;
       const below = window.innerHeight - rect.bottom - gap - inset;
-      const up = popup.scrollHeight <= above || above >= below;
+      const up = side === "auto" && (popup.scrollHeight <= above || above >= below);
       popup.style.left = `${Math.max(inset, Math.min(left, window.innerWidth - width - inset - reserveEnd))}px`;
       popup.style.top = up ? "auto" : `${rect.bottom + gap}px`;
       popup.style.bottom = up ? `${window.innerHeight - rect.top + gap}px` : "auto";
@@ -53,7 +54,7 @@ export function ComposerPopover({ anchor, panel, adjacentPanel, align = "start",
       window.removeEventListener("resize", place);
       window.removeEventListener("scroll", place, true);
     };
-  }, [anchor, align, panel, reserveEnd]);
+  }, [anchor, align, side, panel, reserveEnd]);
 
   useEffect(() => {
     const outside = (event: Event) => {

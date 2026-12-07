@@ -11,6 +11,7 @@ import path from "node:path";
 import { dropLegacyEncryptedApiKeys } from "./settings-legacy";
 import { apiKeysFromDisk, readExternalField, writeExternalField } from "./em-settings-schema";
 import { emHome, emAgentDir } from "../utils/paths";
+import { PLAYWRIGHT_MCP_DEFAULT_ARGS } from "../utils/playwright-mcp";
 // em-settings.json 是 store / native-config / 本模块**共用**的文件：写入必须走同一把目录锁
 // 并原子写——否则双实例（EM 没有单实例锁）会互相覆盖，且 writeFileSync 写一半被杀会留下
 // 半截 JSON，下次启动直接报「配置损坏」。见下方各写入点。
@@ -29,6 +30,7 @@ export interface McpServerStatus {
   name: string;
   state: "connected" | "connecting" | "failed" | "disabled" | "pending" | "idle" | "disconnected" | "needs-auth" | "closed";
   toolCount?: number;
+  browserCompatibility?: boolean;
   /** 脱敏后的失败原因（仅 failed 时有） */
   error?: string;
 }
@@ -479,8 +481,7 @@ export function deleteMcpServer(
         ? JSON.parse(readFileSync(emSettingsPath(), "utf-8"))
         : {};
       const hidden = (readExternalField(settings, "hiddenMcpServers") as string[]) || [];
-      // codegraph 是默认停用项：删掉配置也不该让下次启动的播种把它重新启用
-      if (hidden.includes(name) && name !== "codegraph") {
+      if (hidden.includes(name)) {
         writeExternalField(settings, "hiddenMcpServers", hidden.filter((n) => n !== name));
         atomicWrite(emSettingsPath(), JSON.stringify(settings, null, 2));
       }
@@ -537,21 +538,13 @@ export function toggleMcpServer(name: string, enabled: boolean): void {
 
 // ── Seed built-in MCP configs ─────────────────────
 
-const DEFAULT_MCP_SERVERS: Record<string, McpServerConfig> = {
-  playwright: {
-    type: "stdio",
-    command: "npx",
-    args: ["--yes", "@playwright/mcp@0.0.85", "--headless"],
-  },
-  codegraph: {
-    type: "stdio",
-    command: "codegraph",
-    args: ["serve", "--mcp"],
-  },
+const DEFAULT_PLAYWRIGHT_MCP: McpServerConfig = {
+  type: "stdio",
+  command: "npx",
+  args: [...PLAYWRIGHT_MCP_DEFAULT_ARGS],
 };
 
-/** Write default MCP server configs on first launch. Merges into existing
- *  config and updates the exact legacy Playwright preset.
+/** Seed Playwright in the existing MCP config and update the exact legacy preset.
  *  与 Claude Code 解耦:EM 配置独立存 ~/.easymint/agent/mcp.json（与 Pi 的 agentDir 同层）。
  *  首次启动时若旧共享配置(~/.claude/.claude.json)存在 → 一次性迁移导入,此后不再读写 CC 配置。 */
 export function seedDefaultMcp(): void {
@@ -561,8 +554,6 @@ export function seedDefaultMcp(): void {
   if (!existsSync(configDir)) mkdirSync(configDir, { recursive: true });
 
   let data: Record<string, unknown> = {};
-  // 迁移导入也算"需要写"——否则迁移的服务器覆盖全部默认服务器时 changed 恒 false,文件不落盘
-  let changed = false;
   if (existsSync(configPath)) {
     // 损坏的配置不在这里"修复"：宁可本次不播种，也不能用默认值覆盖用户文件
     try { data = JSON.parse(readFileSync(configPath, "utf-8")); }
@@ -571,58 +562,18 @@ export function seedDefaultMcp(): void {
 
   const existing: Record<string, McpServerConfig> =
     (data.mcpServers as Record<string, McpServerConfig>) || {};
-  // 既有条目的启用状态无法区分用户选择与旧默认，升级时必须保留。
-  const hadCodegraph = Object.prototype.hasOwnProperty.call(existing, "codegraph");
 
   const playwright = existing.playwright;
   const legacyPlaywright = playwright && Object.keys(playwright).length === 3
     && playwright.type === "stdio" && playwright.command === "npx"
     && Array.isArray(playwright.args) && playwright.args.length === 2
     && playwright.args[0] === "@playwright/mcp@latest" && playwright.args[1] === "--headless";
-  if (legacyPlaywright) {
-    existing.playwright = DEFAULT_MCP_SERVERS.playwright!;
-    changed = true;
-  }
-
-  // Standard servers — just write config entries
-  for (const [name, cfg] of Object.entries(DEFAULT_MCP_SERVERS)) {
-    if (!existing[name]) {
-      existing[name] = cfg;
-      changed = true;
-    }
-  }
-
-  // CodeGraph 默认停用（2026-11-10）：工具是可选能力，没装不该拖慢或打扰对话。
-  // 仅首次播种该条目时默认停用；已存在的条目保留原有状态。
-  const settingsPath = emSettingsPath();
-  const release = lockConfigDirectory(emHome());
-  try {
-    const settings: Record<string, unknown> = existsSync(settingsPath)
-      ? JSON.parse(readFileSync(settingsPath, "utf-8"))
-      : {};
-    const migration = (settings.migration ?? {}) as Record<string, unknown>;
-    if (migration.codegraphDefaultOff !== true) {
-      const hidden = (readExternalField(settings, "hiddenMcpServers") as string[]) || [];
-      if (!hadCodegraph && !hidden.includes("codegraph")) {
-        writeExternalField(settings, "hiddenMcpServers", [...hidden, "codegraph"]);
-      }
-      settings.migration = { ...migration, codegraphDefaultOff: true };
-      atomicWrite(settingsPath, JSON.stringify(settings, null, 2));
-    }
-  } catch (e) {
-    console.warn("[mcp] 初始化默认停用列表失败:", (e as Error).message);
-    // Do not publish a new CodeGraph entry before its default-off state is durable.
-    return;
-  } finally { release(); }
-  if (changed) {
+  if (!playwright || legacyPlaywright) {
+    existing.playwright = DEFAULT_PLAYWRIGHT_MCP;
     data.mcpServers = existing;
     atomicWrite(configPath, JSON.stringify(data, null, 2));
   }
 }
-
-// ── Plugin marketplace seed ────────────────────────
-// Removed seedDefaultPlugins — plugin marketplace mechanism was redundant.
-// Skills are seeded by seedBundledSkills to ~/.easymint/skills/.
 
 // ── 粘贴导入解析（对齐 claude mcp add-json / 用户粘贴 README 片段的习惯） ────
 

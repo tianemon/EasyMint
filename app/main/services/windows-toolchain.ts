@@ -11,6 +11,7 @@ export function windowsToolchainAt(root: string) {
     node: path.join(nodeDir, "node.exe"),
     npm: path.join(nodeDir, "npm.cmd"),
     npmCli: path.join(nodeDir, "node_modules", "npm", "bin", "npm-cli.js"),
+    playwrightMcp: path.join(root, "playwright-mcp", "node_modules", "@playwright", "mcp", "cli.js"),
     git: path.join(gitDir, "git.exe"),
     pathEntries: [nodeDir, gitDir],
   };

@@ -6,8 +6,8 @@ import { resolveHome } from "../utils/paths";
 import { listProjectSessionDrafts } from "./project-session-drafts";
 
 export async function mintBotSessionDirectory(options: {
-  directory: string;
   sessionFile: string;
+  childDirectory: string;
   botName: string;
   projects: Pick<ProjectService,"list">;
   tasks: MintBotTaskRun[];
@@ -16,25 +16,29 @@ export async function mintBotSessionDirectory(options: {
   signal?: AbortSignal;
 }): Promise<MintBotSessionGroup[]> {
   const SM = await getSessionManagerClass();
-  const [ordinary, owned] = await Promise.all([SM.listAll(undefined,options.signal), SM.listAll(options.directory,undefined,options.signal)]);
+  const mainDirectory = path.dirname(options.sessionFile);
+  const [ordinary, mainSessions, children] = await Promise.all([
+    SM.listAll(undefined, options.signal),
+    SM.listAll(mainDirectory, undefined, options.signal),
+    SM.listAll(options.childDirectory, undefined, options.signal),
+  ]);
+  const main = mainSessions.find(session => session.path === options.sessionFile);
   const tasks = new Map<string,MintBotTaskRun>();
   for (const task of options.tasks) {
     if ((task.kind === "work" || task.kind === "research") && task.agentId) {
       tasks.set(`${task.kind}-${task.agentId}.jsonl`,task);
     }
   }
-  const bot:MintBotSessionGroup = {id:"mintbot",name:options.botName,sessions:[]};
-  for (const session of owned) {
-    const task = tasks.get(path.basename(session.path));
-    if (session.path === options.sessionFile) {
-      bot.sessions.push({id:session.id,kind:"main",title:options.botName});
-    } else if (task || /^(?:research|work)-.+\.jsonl$/u.test(path.basename(session.path))) {
-      bot.sessions.push({id:session.id,kind:"temporary",title:task?.title ?? session.name ?? session.firstMessage.slice(0,80),
-        taskId:task?.id,state:task?.state});
-      tasks.delete(path.basename(session.path));
-    }
+  const bot: MintBotSessionGroup = { id: "mintbot", name: options.botName,
+    sessions: [{ id: main?.id ?? "mintbot", kind: "main", title: options.botName }] };
+  for (const session of children) {
+    const name = path.basename(session.path);
+    const task = tasks.get(name);
+    if (!task && !/^(?:research|work)-.+\.jsonl$/u.test(name)) continue;
+    bot.sessions.push({id:session.id,kind:"temporary",title:task?.title ?? session.name ?? session.firstMessage.slice(0,80),
+      taskId:task?.id,state:task?.state});
+    tasks.delete(name);
   }
-  if (!bot.sessions.some(session => session.kind === "main")) bot.sessions.unshift({id:"mintbot",kind:"main",title:options.botName});
   for (const task of tasks.values()) {
     bot.sessions.push({id:task.agentId!,kind:"temporary",title:task.title,state:task.state,taskId:task.id});
   }

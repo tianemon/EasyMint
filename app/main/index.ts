@@ -9,7 +9,7 @@ import { app, BrowserWindow, shell, ipcMain, Menu, nativeTheme, dialog, autoUpda
 import path from "path";
 import { loadUserEnv } from "./utils/user-path";
 import { installSystemProxyFetch, redactProxyUrl } from "./services/system-proxy";
-import { getResourcesDir, emHome } from "./utils/paths";
+import { getResourcesDir, emAgentDir, emHome } from "./utils/paths";
 import { prototypeBaseUrl } from "./utils/prototype-html";
 import { closeAssetPreviews } from "./services/asset-preview-service";
 import { EditorFileAccess } from "./services/editor-file-access";
@@ -72,16 +72,17 @@ import { getNativeConfig } from "./services/native-config";
 import { armSessionDirReady, primeSessionManagerClass } from "./services/pi-session-dir";
 
 import { cleanupOrphanCaches, cleanupTempCaches } from "./services/session-cache";
+import { startTurnFileChangeMaintenance } from "./services/turn-file-change-maintenance";
 import { listOpenProjectIds, waitForProjectWindow, watchProjectWindow } from "./services/window-manager";
 import { setDesktopSessions, removeDesktopSessions } from "./services/session-visibility";
-import { registerMintBot } from "./services/mintbot-service";
+import { registerUnavailableMiBo } from "./services/mibo-desktop-settings";
 import { registerVoiceInput } from "./services/voice-input-ipc";
 import { registerWebAccessSettings } from "./services/web-access-ipc";
 import { SessionCoordinator } from "./services/session-coordinator";
 import { RemoteCommandRouter } from "./services/remote-command-router";
 import { RemoteTerminalService } from "./services/remote-terminal-service";
 import { desktopScheduledTasks } from "./services/schedule/desktop";
-import type { RunScheduledChat, ScheduledTasks } from "./services/schedule/service";
+import type { ScheduledTasks } from "./services/schedule/service";
 import { mobileWebController, stopMobileWebService } from "./services/mobile-web-service";
 import { readPolicy, syncBridge } from "./services/bridge-channel";
 import { broadcast } from "./services/ipc-broadcast";
@@ -208,9 +209,8 @@ export async function createWindow(hash?: string, isMain = false): Promise<Brows
     const { initializePromptConfigurationForStartup } = require("./services/system-prompt-manager");
     const promptWarning = initializePromptConfigurationForStartup();
     if (promptWarning) console.warn("[prompts]", promptWarning);
-    const scheduledTasks = desktopScheduledTasks(store, rendererEntry, (): AgentService => agentService,
-      (task, run) => runMintBotSchedule(task, run));
-    const agentService = new AgentService(store, scheduledTasks);
+    const scheduledTasks = desktopScheduledTasks(store, rendererEntry, (): AgentService => agentService, undefined, "desktop");
+    const agentService = new AgentService(store, scheduledTasks, "desktop");
     const resumeMemory=()=>{void agentService.memory.resume().catch(error=>console.warn("[memory] 恢复后调度未完成：",(error as Error).message));};
     powerMonitor.on("resume",resumeMemory);
     app.once("will-quit",()=>powerMonitor.removeListener("resume",resumeMemory));
@@ -223,6 +223,10 @@ export async function createWindow(hash?: string, isMain = false): Promise<Brows
       powerMonitor.removeListener("suspend", sleepSchedules);
     });
     runAfterFirstPaint(window, () => scheduledTasks.start());
+    runAfterFirstPaint(window, () => {
+      const stop = startTurnFileChangeMaintenance(path.join(emAgentDir(), "sessions"), id => agentService.canPruneTurnChangeHistory(id));
+      app.once("will-quit", stop);
+    });
     const coordinator = new SessionCoordinator(projectService, agentService);
     const commandRouter = new RemoteCommandRouter(coordinator, agentService, store, window, openProjectRemotely);
     const remoteTerminalService = new RemoteTerminalService(
@@ -248,10 +252,7 @@ export async function createWindow(hash?: string, isMain = false): Promise<Brows
     } else {
       remoteTerminalService.setAccessPolicy(readPolicy(store.getSettings()));
     }
-    // Seed bundled skills (~/.easymint/skills/) — only if not already installed
-    const { seedBundledSkills } = require("./services/skill-service");
-    seedBundledSkills();
-    // Seed default MCP configs (~/.easymint/mcp.json, EM 独立配置)
+    // 确保 EM 独立 MCP 配置包含 Playwright。
     const { seedDefaultMcp } = require("./services/mcp-service");
     seedDefaultMcp();
     // 冷启动预热(后台,首屏之后):预加载 Pi SDK/model runtime,让首条消息发送不现场初始化
@@ -267,8 +268,14 @@ export async function createWindow(hash?: string, isMain = false): Promise<Brows
     registerVoiceInput(store, window.webContents.session, rendererEntry);
     registerWebAccessSettings(store, rendererEntry, () => agentService.scheduleWebToolRebuild());
     const mintBotUrl = rendererEntry + "#/mintbot";
-    const runMintBotSchedule: RunScheduledChat = registerMintBot(store, coordinator, projectService, agentService, mintBotUrl,
-      path.join(__dirname, "..", "..", "preload", "dist", "preload.cjs"), undefined, scheduledTasks);
+    try {
+      const { registerMiBoDesktop } = require("./services/mibo-desktop") as typeof import("./services/mibo-desktop");
+      registerMiBoDesktop(store, projectService, agentService, mintBotUrl,
+        path.join(__dirname, "..", "..", "preload", "dist", "preload.cjs"));
+    } catch (error) {
+      console.warn("[mibo] 桌面控制器未启动", error);
+      registerUnavailableMiBo(store.getDataDir(),mintBotUrl);
+    }
     // 手机浏览器访问：装配静态服务控制器并按磁盘开关启停（默认关闭）。
     // 放在 registerIpcHandlers 之后，确保 firewall-hint 等事件监听已就位再启动服务。
     mobileWebController.configure({
@@ -500,7 +507,7 @@ app.on("window-all-closed", () => { app.quit(); });
 // ── 退出清场 ──
 // Electron 主进程退出**不会**带走自己 spawn 的子进程。EM 的常驻子进程有五类：
 // ① 后台 shell 注册表（Mint 的 background:true）② 运行面板进程组（run.json 里的 dev server）
-// ③ 前台命令通道（bash / install_dependency / shell:exec）④ stdio MCP server（codegraph 等）
+// ③ 前台命令通道（bash / install_dependency / shell:exec）④ stdio MCP server
 // ⑤ **沙盒的 macOS 日志监控**——srt 内部 spawn 的常驻 log stream。前四类由本函数直接杀；
 //    第五类只能经 srt 的 reset 释放（见 sandbox/manager 的 releaseSandbox）。漏掉它时主进程照样
 //    干净退出，但监控进程会变孤儿（PPID=1）→ LaunchServices 把 EasyMint 记为

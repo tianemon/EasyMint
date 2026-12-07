@@ -6,8 +6,9 @@ import { parseMemorySettings, type MemoryDocumentScope, type MemoryMode, type Me
 import type { Store } from "../store";
 import { readCache } from "../session-cache";
 import { withSessionCreationLock } from "../session-permission-gate";
-import { botDirectory, botConfiguration } from "../mintbot-generation";
+import { botSessionFile, botConfiguration } from "../mintbot-generation";
 import { MemoryCollector, type MemoryBackend } from "./background";
+import type { BotResearchNotebook } from "./bot-research";
 import { hashText } from "./codec";
 import { estimateMemoryTokens, memoryAllowance } from "./context";
 import { DOCUMENT_SEED, documentTransaction } from "./document-store";
@@ -29,6 +30,8 @@ export interface MemorySessionContext {
 }
 
 interface ServiceDeps {
+  owner?: "desktop" | "mibo";
+  onUsage?: (reference: string, message: import("@earendil-works/pi-ai").AssistantMessage) => void;
   getBackend: (sessionId: string) => Promise<MemoryBackend>;
   busy: () => boolean;
   getSession?: (id: string) => { entries: SessionEntry[] } | undefined;
@@ -46,6 +49,7 @@ export function sessionCanReadMemory(store: Store, sessionId: string): boolean {
 
 export class MemoryService {
   private readonly collector: MemoryCollector;
+  private botResearch?: { file: string; enabled: () => boolean; notebook: BotResearchNotebook };
   private documentsReady = false;
   private closed = false;
   private readonly startedAt = Date.now();
@@ -57,11 +61,14 @@ export class MemoryService {
 
   constructor(private store: Store, private deps: ServiceDeps) {
     this.collector = new MemoryCollector({
+      owner:deps.owner,
+      onUsage:deps.onUsage,
       home: () => this.store.getDataDir(),
       enabled: () => this.backgroundEnabled(),
       canRecord: sessionId => this.canRecord(sessionId),
       busy: () => this.foregroundHolders > 0 || deps.busy(),
       botSessionFile: () => this.botSessionFile(),
+      botResearch: file => this.botResearch?.file === file && this.botResearch.enabled() ? this.botResearch.notebook : undefined,
       scope: projectPath => this.project(projectPath)?.id,
       getBackend: deps.getBackend,
       sessionDirectory: deps.sessionDirectory,
@@ -74,6 +81,12 @@ export class MemoryService {
   }
 
   settings(): MemorySettings { return parseMemorySettings(this.store.getSettings().memory); }
+
+  connectBotResearch(file: string, notebook: BotResearchNotebook, enabled: () => boolean) {
+    const connection = { file, enabled, notebook };
+    this.botResearch = connection;
+    return () => { if (this.botResearch === connection) this.botResearch = undefined; };
+  }
 
   project(projectPath: string) {
     return this.store.getProjects().find(project => path.resolve(project.path) === path.resolve(projectPath));
@@ -233,13 +246,28 @@ export class MemoryService {
 
   private botSessionFile(): string | undefined {
     const root = path.join(this.store.getDataDir(), "mintbot");
-    const config = botConfiguration(root);
-    if (config.enabled) return path.join(botDirectory(root, config.generation), "conversation.jsonl");
+    try {
+      const config = botConfiguration(root);
+      if (config?.enabled && !config.purge) return botSessionFile(root, config.generation);
+    } catch {
+      // An unusable MiBo configuration must not interrupt project memory maintenance.
+    }
   }
 
   async capture(context: MemorySessionContext, sessionFile: string, mintBot = false): Promise<void> {
     if (!this.backgroundEnabled() || !this.canRecord(context.sessionId)) return;
-    const round = (await completedMemoryRounds(context.entries, mintBot)).at(-1);
+    // A MiBo input ends here. The rest of a long journal is already owned by the collector.
+    let entries = context.entries;
+    if (mintBot) {
+      for (let i = entries.length - 1; i >= 0; i--) {
+        const entry = entries[i];
+        if (entry.type === "custom" && entry.customType === "mintbot-input") {
+          entries = entries.slice(i);
+          break;
+        }
+      }
+    }
+    const round = (await completedMemoryRounds(entries, mintBot)).at(-1);
     const cutoff = Math.max(this.startedAt, this.settings().enabledAt ?? 0);
     if (!round || !(round.startedAt >= cutoff)) return;
     if (mintBot && (sessionFile !== this.botSessionFile() || round.messageEntryIds.length !== 2)) return;

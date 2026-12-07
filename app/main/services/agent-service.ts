@@ -1,4 +1,5 @@
 import { beginReplyFileWrites, rememberReplyPublication, toolAssetSource } from "./reply-file-writes";
+import { applyTurnFileChanges, beginTurnFileChanges, listTurnFileChanges, type TurnFileChangeRun } from "./turn-file-changes";
 import { captureReplyPages } from "./reply-pages";
 import { visualMarker } from "../../shared/reply-parts";
 import { publishAsset } from "./chat-asset-store";
@@ -27,7 +28,7 @@ import { getConversationConfig, conversationPromptBlocks } from "./system-prompt
 import { UI_DESIGN_MODE_ID } from "../../shared/collaboration";
 import { getActiveModel } from "./pi-init";
 import { getNativeConfig } from "./native-config";
-import { createPiSession, resumePiSession, listPiSessions, disposePiSession } from "./pi-session";
+import { createPiSession, resumePiSession, listPiSessions, getPiSessionDir, disposePiSession } from "./pi-session";
 import { createWithPermissionGate, withSessionCreationLock } from "./session-permission-gate";
 import { waitForSessionPermissionTransition } from "./session-permission-transition";
 import { templateCatalogHint, createTemplateListTool } from "./agent-templates";
@@ -71,7 +72,7 @@ import {
   createMessageEntryTracker,
   type PiChatEvent,
 } from "./event-bridge";
-import type { AgentSession, AgentSessionEvent, ToolDefinition } from "./pi-sdk";
+import type { AgentSession, AgentSessionEvent, SessionManager, ToolDefinition } from "./pi-sdk";
 import { getDefineToolFn, getSessionManagerClass } from "./pi-sdk";
 import { readCache, writeCache, deleteCache } from "./session-cache";
 import { readSessionImageStats, type SessionImageStatsCache } from "./session-image-stats";
@@ -85,6 +86,7 @@ import { completePromptOptimization } from "./prompt-optimization";
 import { ChatMessageQueue, type QueuedChatMessage } from "./chat-message-queue";
 import type { ChatQueueAction, ChatQueueDraft, ChatQueueSubmission } from "../../shared/chat-message-queue";
 import { isPermissionModeTightening, normalizePermissionMode } from "./permission/execution-context";
+import { projectSubagentDirectories } from "./session-log-paths";
 
 // ── 类型 ────────────────────────────────────────────
 
@@ -149,6 +151,8 @@ interface ActiveChat {
   minimal?: boolean;
   /** The next user turn rebuilds a session when its available tools change. */
   rebuildToolsOnNextMessage?: boolean;
+  /** Disposes an idle runtime with stale extensions without stopping or clearing its chat. */
+  permissionRetirement?: Promise<void>;
   /** 本会话压缩次数（用于日志统计） */
   compactCount: number;
   /** 本次激活后的首个 API usage 已记录（只记数量，不记录提示词和参数内容）。 */
@@ -450,8 +454,9 @@ async function createReadAgentLogTool(sessionId: string): Promise<ToolDefinition
 // ── ask_user 结构化提问（Mint → 用户点选） ──────────────
 
 /** 挂起的 ask_user 请求：工具 execute 等待用户回答（回合暂停） */
+type AskSelections = Array<{ questionId: string; values: string[] }>;
 interface PendingAsk {
-  resolve: (text: string, answers?: MemoryUserAnswer[]) => void;
+  resolve: (text: string, answers?: MemoryUserAnswer[], selections?: AskSelections) => void;
   sessionId: string;
   questions: Array<{ id: string; question: string; options?: Array<{ value: string; label: string }> }>;
   allowCustom: boolean;
@@ -480,7 +485,7 @@ export function getPendingAskSnapshots(sessionId?: string): Array<{
 
 /** 响应 ask_user（IPC handler 调用）。answers 为 null/空 = 用户取消。
  *  返回 requestId 对应 sessionId（前端按此过滤），未找到返回 null */
-export function respondAsk(requestId: string, answers: Array<{ questionId: string; values: string[] }> | null): string | null {
+export function respondAsk(requestId: string, answers: AskSelections | null): string | null {
   const pending = pendingAsks.get(requestId);
   if (!pending) return null;
   pendingAsks.delete(requestId);
@@ -501,7 +506,7 @@ export function respondAsk(requestId: string, answers: Array<{ questionId: strin
       userAnswers.push({question:qText,answer:chosen});
       return `${qText}\n${chosen}`;
     });
-    pending.resolve(blocks.join("\n\n"),userAnswers);
+    pending.resolve(blocks.join("\n\n"),userAnswers,answers);
   }
   broadcast("agent:ask-closed", { requestId });
   return pending.sessionId;
@@ -520,7 +525,7 @@ function clearPendingAsks(sessionId: string): void {
 /** Mint 向用户结构化提问工具：问题 + 选项点选 + 自定义输入（支持多选与级联联动）。
  *  execute 挂起等待用户回答（run 级 signal 仅显式 abort 触发，正常回合等待安全），
  *  用户答后结果以文本返回，Mint 据此继续推进 */
-export async function createAskUserTool(sessionId: string): Promise<ToolDefinition> {
+export async function createAskUserTool(sessionId: string, onAnswer?: (selections: AskSelections) => void): Promise<ToolDefinition> {
   const defineTool = await getDefineToolFn();
   return defineTool({
     name: "ask_user",
@@ -623,8 +628,9 @@ export async function createAskUserTool(sessionId: string): Promise<ToolDefiniti
           broadcast("agent:ask-closed", { requestId });
         };
         // 正常响应路径解除 abort 监听——长会话多次提问不累积监听器
-        const wrappedResolve = (text: string, answers?:MemoryUserAnswer[]) => {
+        const wrappedResolve = (text: string, answers?:MemoryUserAnswer[], selections?: AskSelections) => {
           signal?.removeEventListener("abort", onAbort);
+          if (selections) onAnswer?.(selections);
           userAnswers=answers;resolve(text);
         };
         pendingAsks.set(requestId, {
@@ -663,8 +669,11 @@ export async function createAskUserTool(sessionId: string): Promise<ToolDefiniti
 export class AgentService {
   readonly memory: MemoryService;
   private scheduledUpdates = new Map<string, () => void>();
-  constructor(private store: Store, private scheduledTasks?: ScheduledTasks) {
+  constructor(private store: Store, private scheduledTasks?: ScheduledTasks, memoryOwner?: "desktop" | "mibo",
+    memoryUsage?: (reference: string, message: import("@earendil-works/pi-ai").AssistantMessage) => void) {
     this.memory = new MemoryService(store, {
+      owner:memoryOwner,
+      onUsage:memoryUsage,
       changed: settings => broadcast("memory:changed", { settings }),
       discoverSessions:projectPath=>discoverSessions(os.homedir(),projectPath),
       getBackend: async sessionId => {
@@ -708,6 +717,7 @@ export class AgentService {
   private mutatingSessions = new Set<string>();
   private startingSessions = new Set<string>();
   private pendingSends = new Map<Promise<void>, string>();
+  private pendingDelegatedChanges = new Map<string, Set<Promise<void>>>();
   private shuttingDown = false;
   private shutdownPromise: Promise<void> | undefined;
   /** EM 侧正在进行的回合（promptAndBridge 进行中）——steer 区分真运行 vs isStreaming 残留 */
@@ -777,6 +787,7 @@ export class AgentService {
         agentDir: this.getAgentDir(),
         store: this.store,
         parentSessionId: sessionId,
+        getParentSessionFile: () => this.findActiveChat(sessionId)?.session?.sessionFile,
         chatId,
         // 思考等级懒取：委派发生时读主会话当前生效值——这是子 Agent 等级的**唯一来源**
         // （模板与委派参数都不再能配等级，见 task/model-resolution.ts）。
@@ -803,6 +814,7 @@ export class AgentService {
         // 委派收尾汇总 → 开回合让 Mint 自动响应总结(最后一条通知,无后续排队;
         // 委派过程的即时通知走 triggerTurn: false 路径不打断)
         onComplete: (sid, text) => this.injectSystemMessage(sid, text, "delegation", { triggerTurn: true }),
+        onFileChanges: (sid, changes, anchor) => this.trackDelegatedFileChanges(sid, projectPath, changes, anchor),
         // 单任务被用户停止 → 立即注入中止通知(kind: delegation,绿色气泡 ● 行);
         // 单任务委派被停止时 triggerTurn: true——无后续通知,开回合让 Mint 回应
         onTaskAborted: (sid, text, triggerTurn) => this.injectSystemMessage(sid, text, "delegation", triggerTurn ? { triggerTurn: true } : undefined),
@@ -865,6 +877,27 @@ export class AgentService {
       }
       // Live memory settings gate the main conversation tool on execution.
       if (!opts?.worker) {
+        try {
+          const { createMiBoSetupTool } = await import("./mibo-desktop");
+          const setupTool = await createMiBoSetupTool(async (providerName, destination, signal) => {
+            let choice: "copy_provider" | "new_provider" | undefined;
+            const question = await createAskUserTool(sessionId, selections => {
+              const value = selections.find(answer => answer.questionId === "mibo_provider")?.values[0];
+              if (value === "copy_provider" || value === "new_provider") choice = value;
+            });
+            await question.execute(randomUUID(), { allow_custom: false, questions: [{
+              id: "mibo_provider", question: "你想怎样配置 MiBo 的模型供应商？",
+              options: [
+                { value: "copy_provider", label: "复用本机配置", description: `将 ${providerName} 的参数和 API Key 复制到 ${destination ?? "本机 MiBo"}` },
+                { value: "new_provider", label: "新配置", description: "在 MiBo 的模型设置中配置供应商" },
+              ],
+            }] }, signal, undefined, undefined as never);
+            return choice;
+          });
+          if (setupTool) allTools.push(setupTool);
+        } catch (error) {
+          console.warn("[mibo] 配置工具未加载", error);
+        }
         allTools.push(await createMemoryTool(this.memory, () => this.memoryContext(sessionId, projectPath)));
         allTools.push(await createOtherSessionsTool(projectPath,async target=>{const project=this.memory.project(target);if(!project)throw new Error("项目未登记");await this.memory.selectedProject(this.memoryContext(sessionId,projectPath),project.id);}));
       }
@@ -962,11 +995,22 @@ export class AgentService {
     // 在落盘后回查 sessionManager 补发——前端据此给气泡回填 entryId(编辑/重新生成入口的锚点)
     const project = chat?.projectPath ? this.chatAssetProject(chat.projectPath) : undefined;
     const fileRun = project ? beginReplyFileWrites(session.sessionManager, project) : undefined;
+    let changeRun: ReturnType<typeof beginTurnFileChanges> | undefined;
+    try { if (project) changeRun = beginTurnFileChanges(session.sessionManager, project.path, sessionId); }
+    catch (error) {
+      console.warn("[turn-changes] 无法启动本轮记录:", error);
+      if (project) broadcast("turn-file-changes:error", { projectPath: project.path, sessionId });
+    }
+    let lastAssistantEntryId: string | undefined;
     const captures: Promise<void>[] = [];
     const entryTracker = createMessageEntryTracker({
       getSession: () => session, emit: emitEvent,
       onPersisted: entry => {
         const message = entry.message;
+        if (message.role === "assistant" && message.content.some(block =>
+          (block.type === "text" && !!block.text) || (block.type === "thinking" && !!block.thinking) || block.type === "toolCall")) {
+          lastAssistantEntryId = entry.id;
+        }
         if (!project || !fileRun || !chat || message.role !== "assistant" || message.stopReason !== "stop") return;
         const needsCapture = message.content.some(b => b.type === "text" &&
           (b.text.includes(visualMarker[0]!) || (fileRun.writes.produced && b.text.includes("["))));
@@ -985,6 +1029,21 @@ export class AgentService {
         }).catch(error => console.warn("[chat-assets] Reply capture failed", error)));
       },
     });
+    const finishChangeRun = async () => {
+      const current = changeRun;
+      changeRun = undefined;
+      if (!current) return;
+      try {
+        entryTracker.flush();
+        if (session.sessionManager.getSessionFile() && await current.run.commit(session.sessionManager, lastAssistantEntryId)) {
+          broadcast("turn-file-changes:changed", { projectPath: project!.path, sessionId,
+            filePaths: current.run.changedPaths().map(file => path.join(project!.path, file)) });
+        }
+      } catch (error) {
+        console.warn("[turn-changes] 无法保存本轮文件变更:", error);
+        broadcast("turn-file-changes:error", { projectPath: project!.path, sessionId });
+      } finally { current.release(); }
+    };
 
     const unsub = session.subscribe((event: AgentSessionEvent) => {
       try {
@@ -1072,6 +1131,7 @@ export class AgentService {
       await send;
       entryTracker.flush();
       await Promise.all(captures);
+      await finishChangeRun();
       if (chat && !systemPayload && !promptAbortSignal?.aborted) {
         const file = session.sessionManager.getSessionFile();
         if (file) await this.memory.capture({
@@ -1082,6 +1142,7 @@ export class AgentService {
       // (系统消息通知走 injectSystemMessage 的 triggerTurn: false 路径,不经此回合)
       const pr = pendingResult as PiChatEvent | null;
       if (pr) {
+        outcome = pr.outcome;
         pr.sessionId = sessionId;
         pr.chatId = chatId;
         const sent = broadcastEvent("agent:stream", pr);
@@ -1122,6 +1183,7 @@ export class AgentService {
       }
       return !promptAbortSignal?.aborted && outcome !== "cancelled" && outcome !== "failed";
     } catch (err: unknown) {
+      await finishChangeRun();
       const msg = normalizeApiError(err);
       const raw = err instanceof Error ? err.message : String(err);
       console.error(`[agent] prompt error: chatId=${chatId}`, raw);
@@ -1160,6 +1222,7 @@ export class AgentService {
       }, 500);
       return false;
     } finally {
+      await finishChangeRun();
       unsub();
       fileRun?.release();
       const journal = session.sessionManager?.getSessionFile?.();
@@ -1398,11 +1461,17 @@ export class AgentService {
     }
     for (const id of ownedIds) backgroundShellRegistry.stopBySession(id);
     abortDelegations(parentId, "revoke");
-    await Promise.all([closeMcpContexts([...ownedIds]), stopOwnedWindowsCommands([...ownedIds])]);
+    const closed = await Promise.allSettled([
+      this.stopSandboxPrewarm(parentId),
+      closeMcpContexts([...ownedIds]),
+      stopOwnedWindowsCommands([...ownedIds]),
+    ]);
     // 切档不中止主会话正在跑的回合——用户 2026-09-18 明确要求「切换权限不打断回答」。
     // 这里曾按「降级后继续跑等于绕过刚做的收紧」在中止一行（原判据 chat.status !== "idle" 因字段恒 idle 从未生效），
     // 已按用户口径移除；不要加回来。旧权限执行上下文的撤销仍由下面 revokeWindowsExecutionOwners 与停后台任务承担。
     await revokeWindowsExecutionOwners([...ownedIds]);
+    const failures = closed.flatMap(result => result.status === "rejected" ? [result.reason] : []);
+    if (failures.length) throw new AggregateError(failures, "部分进程权限未完成撤销，请重试。");
   }
 
   /** 打断撤回：仅当本轮没有产出可见内容时，把会话分支退回本轮起点（那条消息退出上下文）。
@@ -1551,6 +1620,127 @@ export class AgentService {
     const pinId = mgr.appendCustomEntry("em_rewind_pin", { leaf: targetId });
     console.log(`[agent] 撤回：leaf ${leafBefore ?? "null"} → ${leafAfter ?? "null"}（钉住 ${pinId}，目标 ${targetId}）`);
     return { ok: true };
+  }
+
+  private trackDelegatedFileChanges(sessionId: string, projectPath: string, changes: TurnFileChangeRun, anchorEntryId?: string): Promise<void> {
+    const work = this.persistDelegatedFileChanges(sessionId, projectPath, changes, anchorEntryId);
+    const pending = this.pendingDelegatedChanges.get(sessionId) ?? new Set<Promise<void>>();
+    pending.add(work);
+    this.pendingDelegatedChanges.set(sessionId, pending);
+    void work.finally(() => {
+      pending.delete(work);
+      if (!pending.size && this.pendingDelegatedChanges.get(sessionId) === pending) this.pendingDelegatedChanges.delete(sessionId);
+    }).catch(() => {});
+    return work;
+  }
+
+  private async waitDelegatedFileChanges(sessionId?: string): Promise<void> {
+    for (;;) {
+      const pending = sessionId ? [...(this.pendingDelegatedChanges.get(sessionId) ?? [])]
+        : [...this.pendingDelegatedChanges.values()].flatMap(items => [...items]);
+      if (!pending.length) return;
+      await Promise.allSettled(pending);
+    }
+  }
+
+  private async persistDelegatedFileChanges(sessionId: string, projectPath: string, changes: TurnFileChangeRun, anchorEntryId?: string): Promise<void> {
+    const root = path.resolve(resolveHome(projectPath));
+    try {
+      if (!anchorEntryId) throw new Error("子 Agent 的原始回合不可用");
+      for (;;) {
+        const current = this.findActiveChat(sessionId);
+        if (this.isSessionRunning(sessionId)) {
+          if (current?.promptDone) await current.promptDone.catch(() => {});
+          else await new Promise<void>(resolve => setTimeout(resolve, 100));
+          continue;
+        }
+        const closing = current && this.closingChats.get(current.chatId);
+        if (closing) { await closing.catch(() => {}); continue; }
+        if (this.mutatingSessions.has(sessionId) || this.startingSessions.has(sessionId) || current?.session?.isCompacting) {
+          await new Promise<void>(resolve => setTimeout(resolve, 100));
+          continue;
+        }
+        this.mutatingSessions.add(sessionId);
+        let retry = false;
+        try {
+          let chat = this.findActiveChat(sessionId);
+          if (!chat?.session && !this.shuttingDown) {
+            await this.activateSession(sessionId, root);
+            chat = this.findActiveChat(sessionId);
+          }
+          const session = chat?.session;
+          let manager: SessionManager;
+          if (chat && session && path.resolve(chat.projectPath) === root) manager = session.sessionManager;
+          else if (this.shuttingDown && !session) {
+            await Promise.allSettled([...this.pendingSends.keys(), ...this.activationPromises.values()]);
+            if (this.findActiveChat(sessionId)?.session) { retry = true; continue; }
+            const info = (await listPiSessions(root)).find(item => item.id === sessionId);
+            if (!info) throw new Error("找不到会话");
+            const Manager = await getSessionManagerClass();
+            manager = Manager.open(info.path, getPiSessionDir(root), root);
+          } else throw new Error("会话未加载或不属于当前项目");
+          const detached = !manager.getBranch().some(entry => entry.id === anchorEntryId);
+          const check = () => {
+            if (!this.store.getProjects().some(project => path.resolve(resolveHome(project.path)) === root)) throw new Error("项目已变化");
+            if ((chat && session && (this.findActiveChat(sessionId) !== chat || chat.session !== session || this.closingChats.has(chat.chatId) || session.isCompacting))
+              || (!session && (!this.shuttingDown || !!this.findActiveChat(sessionId)?.session))
+              || this.startingSessions.has(sessionId) || this.isSessionRunning(sessionId)) throw new Error("会话正在运行或已变化");
+            if (manager.getBranch().some(entry => entry.id === anchorEntryId) === detached) throw new Error("会话分支已变化");
+          };
+          check();
+          if (await changes.commit(manager, anchorEntryId, "delegated", check, detached)) {
+            broadcast("turn-file-changes:changed", { projectPath, sessionId,
+              filePaths: changes.changedPaths().map(file => path.join(projectPath, file)) });
+          }
+          return;
+        } catch (error) {
+          if (this.isSessionRunning(sessionId) || this.startingSessions.has(sessionId)
+            || !!this.findActiveChat(sessionId)?.session?.isCompacting) retry = true;
+          else throw error;
+        } finally { this.mutatingSessions.delete(sessionId); }
+        if (!retry) return;
+      }
+    } catch (error) {
+      broadcast("turn-file-changes:error", { projectPath, sessionId });
+      throw error;
+    }
+  }
+
+  /** Apply recorded file changes on the session's one live manager. */
+  async applyRecordedFileChanges(
+    sessionId: string, projectPath: string, id: string, action: "undo" | "redo", validateProject: () => void,
+  ): Promise<void> {
+    if (this.mutatingSessions.has(sessionId) || this.startingSessions.has(sessionId)) {
+      throw new Error("会话正在处理另一项操作，请稍后重试");
+    }
+    this.mutatingSessions.add(sessionId);
+    try {
+      this.assertAcceptingWork();
+      validateProject();
+      const root = path.resolve(resolveHome(projectPath));
+      let chat = this.findActiveChat(sessionId);
+      if (!chat?.session) {
+        await this.activateSession(sessionId, root);
+        chat = this.findActiveChat(sessionId);
+      }
+      const session = chat?.session;
+      if (!chat || !session || path.resolve(chat.projectPath) !== root) throw new Error("会话未加载或不属于当前项目");
+      const check = () => {
+        this.assertAcceptingWork();
+        validateProject();
+        if (this.findActiveChat(sessionId) !== chat || chat.session !== session || this.closingChats.has(chat.chatId)
+          || this.startingSessions.has(sessionId) || this.isSessionRunning(sessionId) || session.isCompacting) {
+          throw new Error("会话正在运行或已变化，请稍后重试");
+        }
+      };
+      check();
+      const files = listTurnFileChanges(session.sessionManager, root).find(turn => turn.id === id)?.files ?? [];
+      const filePaths = files.map(file => path.join(projectPath, file.path));
+      try { await applyTurnFileChanges(session.sessionManager, root, id, action, check); }
+      finally { broadcast("turn-file-changes:changed", { projectPath, sessionId, filePaths }); }
+    } finally {
+      this.mutatingSessions.delete(sessionId);
+    }
   }
 
   /** 按节点撤回（编辑消息 / 重新生成用）：不依赖运行中的回合，把分支退到指定条目。
@@ -1985,7 +2175,10 @@ export class AgentService {
     /** Host preflight for a device-bound session after asynchronous admission. */
     validateBoundTarget?: () => void,
   ): Promise<{ chatId: string; sessionId: string }> {
-    if (resumeSessionId) await waitForSessionPermissionTransition(resumeSessionId);
+    if (resumeSessionId) {
+      await waitForSessionPermissionTransition(resumeSessionId);
+      await this.findActiveChat(resumeSessionId)?.permissionRetirement;
+    }
     this.assertAcceptingWork();
     validateBoundTarget?.();
     const resolvedPath = path.resolve(resolveHome(projectPath));
@@ -2383,6 +2576,12 @@ export class AgentService {
     }});
     void done.then(() => detach(controller.signal.aborted), () => detach(true))
       .catch(error => console.error("[agent] observed turn receipt failed", error));
+  }
+
+  /** The startup sweep can rewrite an old JSONL only when nobody owns its session manager. */
+  canPruneTurnChangeHistory(sessionId: string): boolean {
+    return !this.shuttingDown && !this.findActiveChat(sessionId)
+      && !this.startingSessions.has(sessionId) && !this.activationPromises.has(sessionId) && !this.mutatingSessions.has(sessionId);
   }
 
   /** 会话是否有进行中的回合。
@@ -2911,7 +3110,7 @@ export class AgentService {
     }
   }
 
-  /** 读会话的**子 Agent** transcript（`<会话目录>/<会话ID>/subagents/*.jsonl`）
+  /** 读取主会话同名目录及旧会话 ID 目录中的子 Agent 日志。
    *
    *  委派出去的子会话是独立 transcript（task/executor.ts 的 runSubagents），其 token 消耗
    *  不在主会话里——不汇总它们，弹窗数字会系统性偏低（2026-09-26 用户对比账单时发现）。 */
@@ -2922,13 +3121,20 @@ export class AgentService {
       const { getPiSessionDir } = await import("./pi-session");
       const resolved = path.resolve(resolveHome(projectPath));
       const sessionDir = getPiSessionDir(resolved);
-      const subagentDir = path.join(sessionDir, sessionId, "subagents");
-      if (!fs.existsSync(subagentDir)) return [];
       const SM = await getSessionManagerClass();
-      const entries: UsageEntry[] = [];
-      for (const name of fs.readdirSync(subagentDir)) {
-        if (!name.endsWith(".jsonl")) continue;
-        entries.push(...(SM.open(path.join(subagentDir, name), sessionDir, resolved).getEntries() as UsageEntry[]));
+      const parentFile = SM.findById(resolved, sessionId, sessionDir) ?? undefined;
+      const directories = projectSubagentDirectories(sessionDir, sessionId, parentFile);
+      const entries: UsageEntry[] = [], seen = new Set<string>();
+      for (const directory of directories) {
+        if (!fs.existsSync(directory)) continue;
+        for (const name of fs.readdirSync(directory)) {
+          if (!name.endsWith(".jsonl")) continue;
+          const child = SM.open(path.join(directory, name), directory, resolved);
+          const id = child.getSessionId();
+          if (seen.has(id)) continue;
+          seen.add(id);
+          entries.push(...(child.getEntries() as UsageEntry[]));
+        }
       }
       return entries;
     } catch (error) {
@@ -3374,10 +3580,23 @@ export class AgentService {
     chat.rebuildToolsOnNextMessage = true;
     if (closeWhenIdle && chat.session) {
       const session = chat.session;
-      void session.waitForIdle().then(async () => {
-        if (this.findActiveChat(sessionId)?.session === session && normalizePermissionMode(readCache(sessionId)?.permissionMode) !== "full") {
+      const idle = process.platform === "win32" && chat.promptDone ? chat.promptDone : session.waitForIdle();
+      void idle.then(async () => {
+        if (this.findActiveChat(sessionId)?.session !== session || normalizePermissionMode(readCache(sessionId)?.permissionMode) === "full") return;
+        if (process.platform !== "win32") {
           await this.killChat(chat.chatId);
+          return;
         }
+        // Keep queued messages and let a send already in flight own the rebuild.
+        if (!session.isIdle || this.startingSessions.has(chat.sessionId) || this.activePromptSessions.has(chat.sessionId)
+          || this.mutatingSessions.has(chat.sessionId) || this.closingChats.has(chat.chatId)) return;
+        const closing = disposePiSession(session).finally(() => {
+          this.activeChats.delete(chat.chatId);
+          this.closingChats.delete(chat.chatId);
+        });
+        chat.permissionRetirement = closing;
+        this.closingChats.set(chat.chatId, closing);
+        await closing;
       }).catch((error) => console.error("[agent] 扩展权限切换后关闭会话失败:", error));
     }
   }
@@ -3407,24 +3626,29 @@ export class AgentService {
 
   private async finishShutdown(): Promise<void> {
     const closing: Promise<void>[] = [];
+    const delegationDone = new Map<string, Promise<void>>();
     const parents = new Set([...this.activeChats.values()].map(chat => chat.sessionId));
     // 父会话可能已离开activeChats，但它委派的任务仍在运行。
     for (const task of getRunningSummary().tasks) if (task.sessionId) parents.add(task.sessionId);
     for (const parent of parents) {
       const records = getRunningDelegations(parent);
       abortDelegations(parent);
-      for (const record of records) closing.push(record.completion.then(() => undefined));
+      const done = Promise.all(records.map(record => record.completion)).then(() => undefined);
+      delegationDone.set(parent, done);
+      closing.push(done);
     }
     for (const [id, chat] of this.activeChats) {
       chat.abortController.abort();
       if (chat.session) {
         const session = chat.session, aborted = session.abort();
-        closing.push(Promise.all([aborted, chat.promptDone]).then(() => disposePiSession(session)));
+        closing.push(Promise.all([aborted, chat.promptDone, delegationDone.get(chat.sessionId)]).then(async () => {
+          await this.waitDelegatedFileChanges(chat.sessionId);
+          await disposePiSession(session);
+        }));
       }
       clearPendingAsks(chat.sessionId);
       broadcast("agent:exit", { runId: id, sessionId: chat.sessionId, code: -1 });
     }
-    this.activeChats.clear();
     for (const [id, run] of this.activeRuns) {
       run.abortController.abort();
       if (run.session) {
@@ -3443,6 +3667,11 @@ export class AgentService {
     // 激活请求自行向调用方报告失败；退出只等待其停止创建和释放迟到实例。
     closing.push(Promise.allSettled(this.activationPromises.values()).then(() => undefined));
     if (this.memory) closing.push(this.memory.close());
-    await Promise.all(closing);
+    try {
+      const results = await Promise.allSettled(closing);
+      await this.waitDelegatedFileChanges();
+      const failure = results.find(result => result.status === "rejected");
+      if (failure?.status === "rejected") throw failure.reason;
+    } finally { this.activeChats.clear(); }
   }
 }

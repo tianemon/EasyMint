@@ -87,7 +87,7 @@ function parseWindow(raw: unknown): CodexQuotaWindow | undefined {
   const usedPercent = num(w.used_percent);
   const minutes = num(w.window_minutes);
   const windowSeconds = num(w.limit_window_seconds) ?? (minutes === undefined ? undefined : minutes * 60);
-  if (usedPercent === undefined || !windowSeconds) return undefined;
+  if (usedPercent === undefined || windowSeconds === undefined || windowSeconds <= 0) return undefined;
   return {
     usedPercent: Math.min(100, Math.max(0, usedPercent)),
     windowSeconds,

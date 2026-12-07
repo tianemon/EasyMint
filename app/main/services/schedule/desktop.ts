@@ -1,27 +1,23 @@
-import { existsSync, mkdirSync, realpathSync } from "node:fs";
+import { mkdirSync, realpathSync } from "node:fs";
 import path from "node:path";
 import { BrowserWindow, ipcMain, Notification, type IpcMainInvokeEvent } from "electron";
 import { z } from "zod";
 import type { ScheduledTaskOptions } from "../../../shared/scheduled-tasks";
-import { resolveThinkingLevel, type ThinkingLevelValue } from "../../../shared/thinking-levels";
-import { emAgentDir, emHome } from "../../utils/paths";
-import { maskSecrets } from "../../utils/secret-mask";
-import { backgroundShellRegistry } from "../background-shell/registry";
-import { createWebTools } from "../builtin-mcp";
-import { permissionService } from "../permission/agent-permission-service";
-import { getActiveModel, getModelRuntime } from "../pi-init";
+import type { ThinkingLevelValue } from "../../../shared/thinking-levels";
+import { emHome } from "../../utils/paths";
+import { getModelRuntime } from "../pi-init";
 import { supportedThinkingLevelsOfSpec } from "../pi-init-static";
-import { createPiSession, disposePiSession, resumePiSession } from "../pi-session";
 import { bindProjectDirectory, sameProjectDirectory } from "../project-directory";
-import { revokeWindowsExecutionOwners } from "../sandbox/windows-execution-manager";
 import type { Store } from "../store";
 import { t } from "../ui-language";
 import type { AgentService } from "../agent-service";
-import { runScheduledDevelopment, scheduledInstruction, scheduledReply } from "./conversation";
+import { runScheduledDevelopment } from "./conversation";
 import { ScheduledTasks, type RunScheduledChat } from "./service";
-import { createImportantUpdateTool } from "./tool";
+import { backgroundPlanDecision, backgroundPlanReviews } from "../background-plan-review";
+import { broadcast } from "../ipc-broadcast";
+import { runIndependentScheduledSession } from "./agent";
 
-export function desktopScheduledTasks(store: Store, rendererEntry: string, agents: () => AgentService, runMintBot?: RunScheduledChat): ScheduledTasks {
+export function desktopScheduledTasks(store: Store, rendererEntry: string, agents: () => AgentService, runMintBot?: RunScheduledChat, owner?: "desktop"): ScheduledTasks {
   const EM_HOME = emHome();
   const root = path.join(EM_HOME, "scheduled-tasks");
   const workspace = path.join(EM_HOME, "scheduled-workspace");
@@ -37,6 +33,7 @@ export function desktopScheduledTasks(store: Store, rendererEntry: string, agent
     !window.isDestroyed() && !window.webContents.isDestroyed() && desktopPage(window.webContents.getURL()));
   const service = new ScheduledTasks({
     file: path.join(root, "schedules.sqlite"),
+    owner,
     workspace(projectId, sessionTarget) {
       if (projectId) {
         const project = store.getProjects().find(item => item.id === projectId);
@@ -54,79 +51,14 @@ export function desktopScheduledTasks(store: Store, rendererEntry: string, agent
       return target;
     },
     async execute(task, run, target, previousSession) {
-      if (!task.newSession && task.sessionTarget?.kind === "development") {
+      if (task.sessionTarget?.kind === "development") {
         return runScheduledDevelopment(agents(), task.sessionTarget, task, run, target);
       }
-      if (!task.newSession && task.sessionTarget?.kind === "mintbot") {
+      if (task.sessionTarget?.kind === "mintbot") {
         if (!runMintBot) throw new Error("未接通 MiBo 的定时执行入口。");
         return runMintBot(task, run);
       }
-      const { signal } = run;
-      const { cwd } = target();
-      const runtime = await getModelRuntime(store);
-      const model = task.model ? (await runtime.getAvailable(task.model.provider, { signal }))
-        .find(model => model.id === task.model?.id) : await getActiveModel(store);
-      if (!model) throw new Error("定时计划的模型不可用，请检查模型配置。");
-      const sessionDir = path.join(root, "sessions", task.id);
-      mkdirSync(sessionDir, { recursive: true, mode: 0o700 });
-      const resumeSessionFile = previousSession && existsSync(previousSession) ? previousSession : undefined;
-      if (resumeSessionFile && path.dirname(realpathSync.native(resumeSessionFile)) !== realpathSync.native(sessionDir)) {
-        throw new Error("定时计划的历史会话位置已变化。");
-      }
-      // Unattended execution uses the existing workspace sandbox, also respecting a global read-only mode.
-      const mode = () => store.getSettings().chatPermissionMode === "readonly" ? "readonly" : "standard";
-      const owner = `scheduled-${task.id}`;
-      const authorize = permissionService.createCanUseTool(owner, cwd, undefined, mode);
-      let important = false;
-      const classify = task.notification === "important" ? await createImportantUpdateTool(() => {
-        signal.throwIfAborted();
-        important = true;
-      }) : undefined;
-      const extraTools = [
-        ...(mode() === "readonly" ? [] : await createWebTools({ cancellableWeb: true })),
-        ...(classify ? [classify] : []),
-      ];
-      target();
-      const options = {
-        cwd, sessionDir, resumeSessionFile, agentDir: emAgentDir(), store, model, deliveryMode: "task" as const,
-        thinkingLevel: resolveThinkingLevel(task.thinking ?? store.getSettings().chatThinkingLevel ?? "medium", supportedThinkingLevelsOfSpec(model)) as ThinkingLevelValue,
-        getPermissionMode: mode, extraTools, executionOwner: owner,
-        systemPrompt: "你在 EasyMint 的本机定时会话中执行用户登记的本次计划。按本次说明与工作区规则推进，核对结果并写明结论、证据及阻塞。旧会话供本次比较与参考，以最新说明为准。后台没有等待用户输入的界面，需要用户决定的事在报告中说明。",
-        canUseTool: (async (name, input, options) => {
-          target();
-          if (name === classify?.name) return { behavior: "allow" };
-          const decision = await authorize(name, input, options);
-          target();
-          if (decision.behavior === "allow" && decision.executionPolicy) {
-            const before = decision.assertExecutionCanStart;
-            decision.assertExecutionCanStart = () => { target(); before?.(); };
-          }
-          return decision;
-        }) satisfies NonNullable<Parameters<typeof createPiSession>[0]["canUseTool"]>,
-      };
-      const session = await (resumeSessionFile ? resumePiSession(options) : createPiSession(options));
-      const shellOwner = session.sessionManager.getSessionId();
-      const abort = () => {
-        backgroundShellRegistry.stopBySession(shellOwner);
-        void session.abort().catch(error => console.warn("[schedule]", maskSecrets((error as Error).message)));
-      };
-      signal.addEventListener("abort", abort, { once: true });
-      try {
-        target();
-        const previous = session.sessionManager.getLeafId();
-        run.started();
-        await session.prompt(scheduledInstruction(task, run.at));
-        await backgroundShellRegistry.waitForSession(shellOwner);
-        signal.throwIfAborted();
-        return { ...scheduledReply(session, previous), important, sessionFile: session.sessionManager.getSessionFile() };
-      } catch (error) {
-        signal.throwIfAborted();
-        return { text: maskSecrets((error as Error).message), failed: true, sessionFile: session.sessionManager.getSessionFile() };
-      } finally {
-        signal.removeEventListener("abort", abort);
-        backgroundShellRegistry.stopBySession(shellOwner);
-        await Promise.all([disposePiSession(session), revokeWindowsExecutionOwners([owner, shellOwner])]);
-      }
+      return runIndependentScheduledSession(store,root,task,run,target,previousSession);
     },
     changed() { for (const window of windows()) window.webContents.send("schedule:changed"); },
     notify({ title, body, scheduledAt, timeZone, late }) {
@@ -148,9 +80,21 @@ export function desktopScheduledTasks(store: Store, rendererEntry: string, agent
   const change = z.discriminatedUnion("action", [
     z.object({ action: z.literal("create"), input: z.unknown() }).strict(),
     z.object({ action: z.literal("edit"), ...key, input: z.unknown() }).strict(),
+    z.object({ action: z.literal("stop_run"), runId: z.uuid() }).strict(),
     z.object({ action: z.enum(["pause", "resume", "end", "run"]), ...key }).strict(),
   ]);
   ipcMain.handle("schedule:list", event => { check(event); return service.list(); });
+  const sessionKey = z.string().min(1).max(200);
+  ipcMain.handle("schedule:reviews", (event, raw: unknown) => {
+    check(event);
+    return backgroundPlanReviews.list({ kind: "development", id: sessionKey.parse(raw) });
+  });
+  ipcMain.handle("schedule:decide-review", (event, raw: unknown) => {
+    check(event);
+    const { sessionId, ...decision } = backgroundPlanDecision.extend({ sessionId: sessionKey }).parse(raw);
+    try { backgroundPlanReviews.decide({ kind: "development", id: sessionId }, decision); }
+    finally { broadcast("schedule:reviews-changed", { sessionId }); }
+  });
   ipcMain.handle("schedule:options", async (event): Promise<ScheduledTaskOptions> => {
     check(event);
     const projects = store.getProjects().map(({ id, name, path }) => ({ id, name, path }));
@@ -168,6 +112,7 @@ export function desktopScheduledTasks(store: Store, rendererEntry: string, agent
     const input = change.parse(raw);
     if (input.action === "create") return service.save(input.input);
     if (input.action === "edit") return service.save(input.input, input);
+    if (input.action === "stop_run") return service.stopRun(input.runId);
     if (input.action === "run") return service.runNow(input.id, input.revision);
     return service.setState(input.id, input.revision, input.action);
   });

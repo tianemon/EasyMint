@@ -4,7 +4,12 @@ vi.mock("node:path",async()=>{const actual=await vi.importActual<typeof import("
 vi.mock("node:os",()=>({default:{homedir:()=>host.home,tmpdir:()=>"C:\\Temp"}}));
 vi.mock("node:fs",()=>({default:{existsSync:()=>false,realpathSync:{native:(value:string)=>value},readdirSync:()=>[]}}));
 vi.mock("node:child_process",()=>({spawnSync:()=>({status:1})}));
-vi.mock("../utils/paths",()=>({emHome:()=>host.home+"\\.easymint",emAgentDir:()=>host.home+"\\.easymint\\agent"}));
+vi.mock("../utils/paths", () => ({
+  emHome: () => host.home + "\\.easymint",
+  emAgentDir: () => host.home + "\\.easymint\\agent",
+  browserArtifactDirectory: () => host.home + "\\.easymint\\browser-artifacts",
+  getPackagedInstallRoot: () => undefined,
+}));
 vi.mock("./permission/development-runtime",()=>({developmentRuntimeFor:()=>({root:"C:\\runtime"}),developmentRuntimesRoot:()=>"C:\\runtimes"}));
 vi.mock("./sandbox/manager",()=>({}));
 vi.mock("./sandbox/compat-policy",()=>({}));

@@ -149,7 +149,7 @@ server=http.createServer(async(req,res)=>{
 server.on('connection',s=>{sockets.add(s);s.on('close',()=>sockets.delete(s));});
 server.listen(0,'127.0.0.1',()=>{
   fs.mkdirSync(project,{recursive:true});fs.writeFileSync(path.join(project,'fixture.txt'),'HEALTH_FILE_CONTENT');
-  write('em-settings.json',{migration:{schemaVersion:1,nativeConfigVersion:1},project:{setupComplete:true,lastId:'health-project'},mcp:{hidden:['codegraph','playwright']}});
+  write('em-settings.json',{migration:{schemaVersion:1,nativeConfigVersion:1},project:{setupComplete:true,lastId:'health-project'},mcp:{hidden:['playwright']}});
   write('projects.json',{projects:[{id:'health-project',name:'Health Fixture',path:project,status:'development',createdAt:new Date().toISOString(),lastOpenedAt:new Date().toISOString()}]});
   write('agent/models.json',{providers:{'health-fixture':{api:'openai-completions',baseUrl:'http://127.0.0.1:'+server.address().port+'/v1',models:[{id:'health-model',name:'Health Model',reasoning:false,input:['text'],contextWindow:128000,maxTokens:4096}]}}});
   write('agent/auth.json',{'health-fixture':{type:'api_key',key:'fixture-only'}});

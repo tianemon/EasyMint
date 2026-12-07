@@ -255,9 +255,10 @@ export class RemoteCommandRouter {
     const sessionId = requireSessionId(command);
     await this.coordinator.requireSession(projectId, sessionId);
     const mode = permissionSchema.parse(dataObject(command).mode);
-    await applySessionPermissionTransition(sessionId, { permissionMode: mode }, this.agentService);
-    broadcast("agent:permission-mode-changed", { sessionId, mode });
-    broadcast("agent:remote-settings-changed", { sessionId, permissionMode: mode, revision: readCache(sessionId)?.updatedAt });
+    await applySessionPermissionTransition(sessionId, { permissionMode: mode }, this.agentService, appliedMode => {
+      broadcast("agent:permission-mode-changed", { sessionId, mode: appliedMode });
+      broadcast("agent:remote-settings-changed", { sessionId, permissionMode: appliedMode, revision: readCache(sessionId)?.updatedAt });
+    });
     return { ok: true };
   }
 

@@ -20,6 +20,7 @@ it("shows the persisted snapshot while loading, retains it after failure and ope
   await act(async()=>root.render(createElement(ProviderUsagePreview,{config})));
   expect(usage).toHaveBeenNthCalledWith(1,"codex",false,true);
   expect(host.textContent).toContain("75%");expect(host.textContent).toContain("40%");
+  expect(host.textContent).toContain("5 小时额度");expect(host.textContent).toContain("每周额度");
   await act(async()=>resolve({ok:false,reason:"unavailable"}));
   expect(host.textContent).toContain("75%"); expect(host.textContent).toContain("待刷新");
   await act(async()=>host.querySelector("button")!.focus());
@@ -27,6 +28,26 @@ it("shows the persisted snapshot while loading, retains it after failure and ope
   expect(document.querySelector('[role="dialog"]')?.textContent).toContain("75%");
   await act(async()=>window.dispatchEvent(new KeyboardEvent("keydown",{key:"Escape",bubbles:true})));
   expect(document.querySelector('[role="dialog"]')).toBeNull();
+});
+it("shows only the returned weekly window in the card and details",async()=>{
+  usage.mockResolvedValue({ok:true,providerId:"codex",updatedAt:1000,rows:[{id:"primary",label:"weekly",unit:"usedPercent",value:"46",windowSeconds:604800}]});
+  await act(async()=>root.render(createElement(ProviderUsagePreview,{config})));
+  expect(host.textContent).toContain("每周额度");
+  expect(host.textContent).toContain("剩余 54%");
+  expect(host.textContent).not.toContain("5 小时额度");
+  await act(async()=>host.querySelector("button")!.click());
+  expect(document.querySelector('[role="dialog"]')?.textContent).toContain("每周额度");
+  expect(document.querySelector('[role="dialog"]')?.textContent).not.toContain("5 小时额度");
+});
+it("does not guess missing windows while loading and labels other durations",async()=>{
+  let resolve!:(value:unknown)=>void;
+  usage.mockImplementationOnce(()=>new Promise(done=>{resolve=done;})).mockResolvedValue({ok:true,providerId:"codex",updatedAt:1000,rows:[{id:"primary",label:"quota",unit:"usedPercent",value:"12",windowSeconds:86400}]});
+  await act(async()=>root.render(createElement(ProviderUsagePreview,{config})));
+  expect(host.textContent).toContain("套餐额度");
+  expect(host.textContent).not.toContain("5 小时额度");
+  await act(async()=>resolve({ok:false,reason:"unavailable"}));
+  expect(host.textContent).toContain("1 天额度");
+  expect(host.textContent).toContain("剩余 88%");
 });
 it("uses monetary amounts without percentage bars and supports pointer and click details",async()=>{
   const deepseek={...config,id:"deepseek",presetId:"deepseek",name:"DeepSeek"};

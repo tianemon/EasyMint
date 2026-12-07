@@ -1,22 +1,31 @@
-import { useEffect, useState, type ReactNode } from "react";
+import { useEffect, useRef, useState, type ReactNode, type RefObject } from "react";
 import type { MintBotChatMessage, MintBotTopicDetails, MintBotTopicSummary, MintBotTopicView } from "@shared/mintbot";
 import { appText, uiText, useUiLocale } from "../lib/i18n";
 import { useComposerDraft } from "../lib/use-composer-draft";
 import { ChatInputCard, ChatSendButton, ChatTextarea } from "./ChatInputCard";
 import { DialogCloseButton } from "./ui/DialogCloseButton";
-import { Modal } from "./ui/Modal";
+import { ComposerPopover } from "./ui/ComposerPopover";
 
-function TopicReply({topic,onSend}: {topic:MintBotTopicDetails;onSend:(topicId:string,text:string)=>Promise<void>}) {
-  const [text,setText]=useComposerDraft("mibo-topic:"+topic.id);
+type SendTopicReply = (topicId: string, text: string, clearDraft: () => boolean) => Promise<void>;
+
+function TopicReply({topic,onSend,error}: {topic:MintBotTopicDetails;onSend:SendTopicReply;error?:string}) {
+  const [text,setText,getText]=useComposerDraft("mibo-topic:"+topic.id);
   const [sending,setSending]=useState(false);
-  const [error,setError]=useState("");
+  const mounted=useRef(true);
+  useEffect(() => { mounted.current = true; return () => { mounted.current = false; }; }, []);
   const label=uiText("ui.MintBot.topicReply",{title:topic.title});
   async function submit() {
     if (sending || !text.trim()) return;
-    setSending(true);setError("");
-    try { await onSend(topic.id,text.trim());setText(""); }
-    catch (err) { setError(appText(String(err))); }
-    finally { setSending(false); }
+    setSending(true);
+    try {
+      await onSend(topic.id, text.trim(), () => {
+        if (!mounted.current || getText() !== text) return false;
+        setText("");
+        return true;
+      });
+    } finally {
+      if (mounted.current) setSending(false);
+    }
   }
   return <div className="mintbot-topic-composer">
     <div className="mintbot-quoted"><span aria-hidden="true">↪</span><span>{label}</span></div>
@@ -33,14 +42,17 @@ function TopicReply({topic,onSend}: {topic:MintBotTopicDetails;onSend:(topicId:s
   </div>;
 }
 
-export function MintBotTasks({initialTopicId,onClose,onSend,renderMessage}: {
+export function MintBotTasks({anchor, initialTopicId,onClose,onSend,sendError,renderMessage}: {
+  anchor: RefObject<HTMLButtonElement | null>;
   initialTopicId?:string;
   onClose:()=>void;
-  onSend:(topicId:string,text:string)=>Promise<void>;
+  onSend: SendTopicReply;
+  sendError?: { topicId: string; message: string };
   renderMessage:(message:MintBotChatMessage)=>ReactNode;
 }) {
   const locale=useUiLocale();
   const api=window.electronAPI.mintBot;
+  const popup = useRef<HTMLDivElement>(null);
   const [topics,setTopics]=useState<MintBotTopicSummary[]>([]);
   const [selected,setSelected]=useState(initialTopicId);
   const [conversation,setConversation]=useState(!!initialTopicId);
@@ -81,13 +93,13 @@ export function MintBotTasks({initialTopicId,onClose,onSend,renderMessage}: {
   const date=new Intl.DateTimeFormat(locale,{dateStyle:"medium"});
   const time=new Intl.DateTimeFormat(locale,{dateStyle:"medium",timeStyle:"short"});
 
-  return <Modal onClose={onClose} overlayClassName="bg-black/40">
-    <section className="mintbot-panel mintbot-topics" data-conversation={conversation}
-      role="dialog" aria-label={uiText("ui.MintBot.tasks")}>
+  return <ComposerPopover id="mintbot-tasks" anchor={anchor} panel={popup} align="end" side="bottom"
+    className="mintbot-panel mintbot-topics" aria-label={uiText("ui.MintBot.tasks")}
+    onDismiss={reason => { onClose(); if (reason === "escape") anchor.current?.focus(); }}>
       <header>
         {selected && <button type="button" className="settings-action" onClick={()=>select(conversation ? selected : undefined)}>{uiText("ui.MintBot.back")}</button>}
         <h2>{current?.topic.title ?? uiText("ui.MintBot.tasks")}</h2>
-        <DialogCloseButton onClick={onClose}/>
+        <DialogCloseButton onClick={() => { onClose(); anchor.current?.focus(); }} />
       </header>
       <div className="mintbot-panel-body selectable">
         {error && <div className="mintbot-topic-error"><p role="alert">{error}</p>
@@ -122,7 +134,7 @@ export function MintBotTasks({initialTopicId,onClose,onSend,renderMessage}: {
           {current.messages.map(renderMessage)}
         </div>}
       </div>
-      {current && conversation && <TopicReply key={current.topic.id} topic={current.topic} onSend={onSend}/>}
-    </section>
-  </Modal>;
+      {current && conversation && <TopicReply key={current.topic.id} topic={current.topic} onSend={onSend}
+        error={sendError?.topicId === current.topic.id ? sendError.message : undefined}/>}
+  </ComposerPopover>;
 }

@@ -25,7 +25,12 @@ const open=()=>act(async()=>container.querySelector<HTMLButtonElement>("button")
 
 it("queries only when opened and distinguishes key usage from account balance",async()=>{
  usage.mockResolvedValue({ok:true,providerId:"openrouter",rows:[{id:"usage",label:"usage",unit:"money",currency:"USD",value:"0"},{id:"keyRemaining",label:"keyRemaining",unit:"unlimited"}],updatedAt:1});
- await mount();expect(container.textContent).toBe("额度用量");expect(usage).not.toHaveBeenCalled();
+ await mount();
+ const trigger = container.querySelector("button");
+ expect(trigger?.getAttribute("aria-label")).toBe("余额与额度");
+ expect(trigger?.textContent).toBe("");
+ expect(trigger?.querySelector("svg[aria-hidden='true']")).not.toBeNull();
+ expect(usage).not.toHaveBeenCalled();
  await open();expect(usage).toHaveBeenCalledWith("openrouter",false);
  expect(container.textContent).toContain("密钥累计用量");expect(container.textContent).toContain("USD 0");
  expect(container.textContent).toContain("未设上限");expect(container.querySelector('[data-usage-row="balance"]')).toBeNull();
@@ -89,7 +94,7 @@ it("only offers Claude usage with account login and keeps known unsupported plat
  const claude=provider("anthropic");useSettingsStore.setState({apiProviders:{current:claude.id,configs:{[claude.id]:claude}}});
  await mount();expect(container.textContent).toBe("");
  await act(async()=>useSettingsStore.setState({apiProviders:{current:claude.id,configs:{[claude.id]:{...claude,authType:"oauth"}}}}));
- expect(container.textContent).toBe("额度用量");
+ expect(container.querySelector("button")?.getAttribute("aria-label")).toBe("余额与额度");
  expect(accountUsageLabels(provider("qwen-token-plan"))).toBeUndefined();
  expect(accountUsageLabels(provider("custom"))).toBeUndefined();
  // All advertised platform IDs exist in the application's actual preset catalog.

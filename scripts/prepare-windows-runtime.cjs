@@ -4,6 +4,7 @@ const { createHash, randomUUID } = require("node:crypto");
 const { Readable } = require("node:stream");
 const { pipeline } = require("node:stream/promises");
 const { execFileSync } = require("node:child_process");
+const { prepareRuntimeDependencies } = require("./prepare-windows-dependencies.cjs");
 const GIT = require("../app/shared/windows-runtime.json");
 const TOOLS = require("../app/shared/windows-toolchain.json");
 const ROOT = path.join(__dirname, "..");
@@ -150,16 +151,43 @@ function applyPlatformFileFilters(config) {
     typeof file === "object" && file.from == null && file.to == null && Array.isArray(file.filter) ? file.filter : [file]);
 }
 
+function verifyPlaywrightMcp(root) {
+  for (const file of ["node_modules/@playwright/mcp/cli.js", "node_modules/playwright/index.js", "node_modules/playwright-core/lib/entry/mcp.js"]) {
+    if (!fs.statSync(path.join(root, file), { throwIfNoEntry: false })?.isFile()) {
+      throw new Error("Packaged Playwright MCP component missing: " + file);
+    }
+  }
+}
+
+function preparePlaywrightMcp(projectDir, target) {
+  // All three locked Playwright packages are JavaScript. Install no browsers
+  // or lifecycle scripts into this bundle.
+  prepareRuntimeDependencies(path.join(projectDir, "resources", "playwright-mcp"), target);
+  fs.rmSync(path.join(target, "node_modules", ".bin"), { recursive: true, force: true });
+  verifyPlaywrightMcp(target);
+}
+
+function macosPlaywrightStage(context) {
+  return path.join(context.packager.projectDir, "temp", "runtime-resources", "macos", String(context.arch), "playwright-mcp");
+}
+
 exports.default = async function (context) {
   if (context.packager) applyPlatformFileFilters(context.packager.config);
+  if (context.electronPlatformName === "darwin") {
+    preparePlaywrightMcp(context.packager.projectDir, macosPlaywrightStage(context));
+    return;
+  }
   if (context.electronPlatformName !== "win32") return;
   const arch = contextArchitecture(context);
   const projectDir = context.packager.projectDir;
-  await prepareWindowsRuntime(arch, { projectDir });
+  const toolchain = await prepareWindowsRuntime(arch, { projectDir });
+  preparePlaywrightMcp(projectDir, path.join(toolchain, "playwright-mcp"));
   require("./prepare-windows-mxc.cjs").prepareWindowsMxc(projectDir, arch);
 };
 exports.prepareWindowsRuntime = prepareWindowsRuntime;
 exports.verifyWindowsToolchain = verifyWindowsToolchain;
+exports.verifyPlaywrightMcp = verifyPlaywrightMcp;
+exports.macosPlaywrightStage = macosPlaywrightStage;
 exports.contextArchitecture = contextArchitecture;
 exports.applyPlatformFileFilters = applyPlatformFileFilters;
 

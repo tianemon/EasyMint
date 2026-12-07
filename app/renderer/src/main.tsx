@@ -4,6 +4,8 @@ import React from "react";
 import ReactDOM from "react-dom/client";
 import { App } from "./App";
 import { MintBotWindow } from "./components/MintBot";
+import { ConfirmHost } from "./components/ui/ConfirmDialog";
+import { ToastHost } from "./components/ui/Toast";
 import { initTheme } from "./stores/theme-store";
 import "./index.css";
 
@@ -34,10 +36,10 @@ async function mount(): Promise<void> {
   } catch (error) {
     console.error("[i18n] Failed to load UI language; using Chinese", error);
   }
-  const Screen = window.location.hash === "#/mintbot" ? MintBotWindow : App;
+  const isMiBo = window.location.hash.split("?")[0] === "#/mintbot";
   ReactDOM.createRoot(document.getElementById("root")!).render(
     <React.StrictMode>
-      <Screen />
+      {isMiBo ? <><MintBotWindow /><ConfirmHost /><ToastHost /></> : <App />}
     </React.StrictMode>
   );
 }

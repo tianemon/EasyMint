@@ -10,7 +10,7 @@ export type CommandChild = Pick<ChildProcess, "pid" | "stdin" | "stdout" | "stde
   on<E extends keyof CommandEvents>(event: E, listener: (...args: CommandEvents[E]) => void): unknown;
   once<E extends keyof CommandEvents>(event: E, listener: (...args: CommandEvents[E]) => void): unknown;
 };
-type OwnedCommand = { stop: () => void; done: Promise<void> };
+type OwnedCommand = { stop: () => void | Promise<void>; done: Promise<void> };
 const commandsByOwner = new Map<string, Set<OwnedCommand>>();
 
 export function systemPowerShell(): string {
@@ -129,6 +129,7 @@ export function stopWindowsCommand(child: CommandChild): void {
   try {
     const proc = spawn("taskkill.exe", ["/pid", String(child.pid), "/T", "/F"], { windowsHide: true, stdio: "ignore" });
     proc.once("error", () => child.kill());
+    proc.once("exit", code => { if (code !== 0) child.kill(); });
   } catch { child.kill(); }
 }
 
@@ -142,12 +143,19 @@ function register(owner: string, command: OwnedCommand): () => void {
   };
 }
 
-export function ownWindowsCommand(owner: string | undefined, child: CommandChild): void {
+export function ownWindowsCommand(
+  owner: string | undefined,
+  child: CommandChild,
+  stop: OwnedCommand["stop"] = () => stopWindowsCommand(child),
+  cleanup?: Promise<void>,
+): void {
   if (process.platform !== "win32" || !owner || child instanceof WindowsSandboxChild) return;
   let finish!: () => void;
-  const done = new Promise<void>(resolve => { finish = resolve; });
-  const remove = register(owner, { stop: () => stopWindowsCommand(child), done });
-  child.once("close", () => { remove(); finish(); });
+  const exited = new Promise<void>(resolve => { finish = resolve; });
+  const done = cleanup ? Promise.all([exited, cleanup]).then(() => {}) : exited;
+  const remove = register(owner, { stop, done });
+  void done.then(remove);
+  child.once("close", finish);
 }
 
 export async function launchOwnedWindowsSandbox(
@@ -176,11 +184,18 @@ export async function launchOwnedWindowsSandbox(
 
 export async function stopOwnedWindowsCommands(owners = [...commandsByOwner.keys()]): Promise<void> {
   const commands = owners.flatMap(owner => [...(commandsByOwner.get(owner) ?? [])]);
-  for (const command of commands) command.stop();
-  if (commands.length === 0) return;
-  const timeout = AbortSignal.timeout(5_000);
-  const deadline = new Promise<void>((_, reject) => {
-    timeout.addEventListener("abort", () => reject(new Error("Windows 进程还在停止，请稍后重试。")), { once: true });
+  const failures: unknown[] = [];
+  const pending = commands.map(async command => {
+    try { await command.stop(); await command.done; }
+    catch (error) { failures.push(error); }
   });
-  await Promise.race([Promise.all(commands.map(command => command.done)), deadline]);
+  if (pending.length) {
+    const timeout = AbortSignal.timeout(5_000);
+    const deadline = new Promise<void>((_, reject) => {
+      timeout.addEventListener("abort", () => reject(new Error("Windows 进程还在停止，请稍后重试。")), { once: true });
+    });
+    try { await Promise.race([Promise.all(pending), deadline]); }
+    catch (error) { failures.push(error); }
+  }
+  if (failures.length) throw new AggregateError(failures, "部分 Windows 进程未完成回收，请重试。");
 }

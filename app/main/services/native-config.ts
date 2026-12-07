@@ -52,7 +52,7 @@ function notifyRuntimeReady(): void {
 }
 
 export function getNativeConfig(store: Store): Promise<NativeConfig> {
-  const dir = store.getDataDir();
+  const dir = store.getModelDataDir();
   let pending = repositories.get(dir);
   if (!pending) {
     pending = NativeConfig.create(store).catch(error => { repositories.delete(dir); throw error; });
@@ -70,12 +70,12 @@ export class NativeConfig {
   private initialModel: Model<Api> | undefined;
   private queue: Promise<unknown> = Promise.resolve();
   private constructor(readonly store: Store) {
-    this.storage = new NativeConfigStorage(store.getDataDir());
+    this.storage = new NativeConfigStorage(store.getModelDataDir());
     this.files = {
       models: path.join(this.storage.agentDir, "models.json"),
       auth: path.join(this.storage.agentDir, "auth.json"),
       settings: path.join(this.storage.agentDir, "settings.json"),
-      em: path.join(store.getDataDir(), "em-settings.json"),
+      em: path.join(this.storage.dataDir, "em-settings.json"),
     };
   }
   static async create(store: Store): Promise<NativeConfig> {
@@ -87,7 +87,7 @@ export class NativeConfig {
     // settings:get 就等在这条链上，用户看到的是「界面出来了但没用」。
     // 现在 create 只做「读文件 + 一次性迁移」（毫秒级），模型运行时由 prewarm / 首条消息 /
     // 设置页按需触发（见 getRuntime）。视图在 runtime 未就绪时按文件降级，见 view()。
-    registerNativeSettingsView(store.getDataDir(), () => repo.view());
+    registerNativeSettingsView(repo.storage.dataDir, () => repo.view());
     return repo;
   }
   private serial<T>(fn: () => Promise<T>): Promise<T> {
@@ -287,7 +287,7 @@ export class NativeConfig {
     const changes = new Map<string, JsonObject>();
     const known = new Set([...Object.keys(models.providers ?? {}), ...Object.keys(auth), ...Object.keys(preferences)]);
     if (!known.size) return changes;
-    const dir = path.join(this.store.getDataDir(), "session-cache");
+    const dir = path.join(this.storage.dataDir, "session-cache");
     if (!fs.existsSync(dir)) return changes;
     for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
       if (!entry.isFile() || !entry.name.endsWith(".json")) continue;
@@ -321,6 +321,49 @@ export class NativeConfig {
   resolveProviderId(id: string): string {
     const legacy = getPath(this.storage.read(this.files.em), EM_PATH.providerLegacyIds) as Record<string, string> | undefined;
     return legacy?.[id] ?? id;
+  }
+
+  providersForCopy() {
+    const { current, configs } = this.view().apiProviders;
+    const providers = this.storage.read(this.files.models).providers ?? {};
+    const auth = this.storage.read(this.files.auth);
+    return {
+      defaultProvider: current,
+      providers: Object.values(configs).filter(({ id }) => Object.hasOwn(providers, id) || auth[id]?.type === "api_key")
+        .map(({ id, name, model }) => ({ id, name, model })),
+    };
+  }
+
+  providerCopy(providerId?: string) {
+    this.storage.assertReady();
+    const available = this.providersForCopy();
+    const id = providerId ?? available.defaultProvider;
+    const selected = available.providers.find(provider => provider.id === id);
+    if (!id || !selected) throw new Error("请选择要复用的本机供应商。");
+    const sourceProviders = this.storage.read(this.files.models).providers ?? {};
+    const sourceAuth = this.storage.read(this.files.auth);
+    const provider = Object.hasOwn(sourceProviders, id) ? sourceProviders[id] as JsonObject : undefined;
+    const credential = Object.hasOwn(sourceAuth, id) ? sourceAuth[id] : undefined;
+    const apiKey = credential?.type === "api_key" && typeof credential.key === "string" ? credential.key : undefined;
+    return { id, provider, apiKey, model: selected.model };
+  }
+
+  async applyProviderCopy({ id, provider, apiKey, model }: ReturnType<NativeConfig["providerCopy"]>) {
+    return this.serial(async () => {
+      const before = this.originals();
+      const models = this.storage.read(this.files.models);
+      if (provider) models.providers = { ...models.providers, [id]: provider };
+      let auth = this.storage.read(this.files.auth);
+      if (apiKey !== undefined) auth = { ...auth, [id]: { type: "api_key", key: apiKey } };
+      const settings = this.storage.read(this.files.settings);
+      settings.defaultProvider = id;
+      if (model) settings.defaultModel = model;
+      else delete settings.defaultModel;
+      await this.storage.validateModels(models);
+      await this.storage.commit(new Map([[this.files.models, models], [this.files.auth, auth], [this.files.settings, settings]]), "provider-copy", before);
+      await this.refresh();
+      return { provider: id, copiedApiKey: apiKey !== undefined };
+    });
   }
   async importPi(sourceDir: string, apply = false, probe = false) {
     // probe 是零 IO 的目录存在性检查（不碰本实例状态、不读文件内容），

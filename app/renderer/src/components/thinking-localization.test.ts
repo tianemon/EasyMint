@@ -7,7 +7,7 @@ vi.mock("../stores/theme-store", () => ({ useThemeStore: (select: (state: { effe
 // Activity panels import Monaco; the actual input and Select remain real in this Node render.
 vi.mock("./AgentBar", () => ({ AgentBar: () => null }));
 vi.mock("./ShellBar", () => ({ ShellBar: () => null }));
-vi.stubGlobal("window", { electronAPI: { platform: "darwin" } });
+vi.stubGlobal("window", { electronAPI: { platform: "darwin", settings: { webAccess: {} } } });
 const { ChatInput } = await import("./ChatInput");
 const { ProvidersTab } = await import("./settings/ProvidersTab");
 
@@ -23,6 +23,18 @@ function props(level: string): ComponentProps<typeof ChatInput> {
 }
 
 afterEach(async () => { await uiI18n.changeLanguage("zh-CN"); });
+
+it("shows the work prompt only in a project window", async () => {
+  await uiI18n.changeLanguage("zh-CN");
+  const project = renderToStaticMarkup(createElement(ChatInput, { ...props("high"), projectId: "fixture", projectPath: "" }));
+  expect(project).toContain('placeholder="与 EasyMint 一起工作"');
+  expect(project).toContain('>与 EasyMint 一起工作</div>');
+  expect(project).not.toContain("chat-input-menu-symbol");
+
+  const empty = renderToStaticMarkup(createElement(ChatInput, props("high")));
+  expect(empty).toContain('placeholder="输入指令或点击 ☰ 创建新的项目"');
+  expect(empty).toContain("chat-input-menu-symbol");
+});
 
 describe("thinking level labels in the real chat input", () => {
   it("renders the selected level in English instead of the shared Chinese label", async () => {

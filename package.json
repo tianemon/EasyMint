@@ -44,6 +44,7 @@
     "archiver": "^8.0.0",
     "bonjour-service": "^1.4.4",
     "cross-spawn": "7.0.6",
+    "diff": "8.0.4",
     "electron-updater": "^6.8.9",
     "exceljs": "^4.4.0",
     "html2canvas": "1.4.1",
@@ -115,6 +116,7 @@
     },
     "files": [
       "app/main/dist/**/*",
+      "!app/main/dist/mibo-deploy.tar.gz",
       "app/preload/dist/**/*",
       "app/renderer/dist/**/*",
       "assets/icon.icns",
@@ -159,6 +161,11 @@
       {
         "from": "resources/prompts",
         "to": "prompts"
+      },
+      {
+        "from": "app/main/dist",
+        "to": "mibo-deploy",
+        "filter": ["mibo-deploy.tar.gz"]
       },
       {
         "from": "resources/em-html-editor",

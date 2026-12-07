@@ -41,13 +41,16 @@ describe("Windows session prewarm", () => {
     finish(); await stopping; expect(done).toBe(true);
     expect(mocks.revoke).toHaveBeenCalledOnce();
   });
-  it("reports a failed shutdown instead of declaring preparation stopped", async () => {
+  it("reports a failed shutdown and attempts cleanup again on retry", async () => {
     const session = {}, status = vi.fn();
     startWindowsSessionPrewarm(session, "work", "session-c", () => "standard", status);
     mocks.revoke.mockRejectedValueOnce(new Error("cleanup failed"));
     await expect(stopWindowsSessionPrewarm(session)).rejects.toThrow("cleanup failed");
     expect(status.mock.calls.some(([state]) => state === "stopped")).toBe(false);
     expect(status).toHaveBeenCalledWith("failed", "cleanup failed", expect.any(String));
+    await stopWindowsSessionPrewarm(session);
+    await vi.waitFor(() => expect(status).toHaveBeenLastCalledWith("stopped", undefined, expect.any(String)));
+    expect(mocks.revoke).toHaveBeenCalledTimes(2);
   });
   it("reports a late cleanup failure after the old worker's leases drain", async () => {
     let rejectCleanup!: (error: Error) => void;

@@ -112,20 +112,14 @@ describe("MCP 配置：唯一位置与首次落点", () => {
     expect(mcp.scanMcpServers()).toEqual([]);
   });
 
-  it("seedDefaultMcp 默认停用 codegraph，且用户手动启用后不再自动关", async () => {
+  it("seeds only Playwright in a fresh profile", async () => {
     const mcp = await loadService();
     mcp.seedDefaultMcp();
+    mcp.seedDefaultMcp();
     const config = JSON.parse(fs.readFileSync(mcp.getMcpConfigPath(), "utf8"));
-    // 条目保留在配置里，设置页仍可一键开启
-    expect(Object.keys(config.mcpServers)).toContain("codegraph");
-    expect(mcp.scanMcpServers().find((s) => s.name === "codegraph")?.enabled).toBe(false);
-    // 只关 codegraph，不影响另一个默认项
+    expect(Object.keys(config.mcpServers)).toEqual(["playwright"]);
     expect(mcp.scanMcpServers().find((s) => s.name === "playwright")?.enabled).toBe(true);
-
-    mcp.toggleMcpServer("codegraph", true);
-    expect(mcp.scanMcpServers().find((s) => s.name === "codegraph")?.enabled).toBe(true);
-    (await loadService()).seedDefaultMcp();
-    expect(mcp.scanMcpServers().find((s) => s.name === "codegraph")?.enabled).toBe(true);
+    expect(fs.existsSync(path.join(home, "em-settings.json"))).toBe(false);
   });
 
   it.each([false, true])("pins the legacy Playwright preset and preserves customized presets (%s)", async customized => {
@@ -141,38 +135,30 @@ describe("MCP 配置：唯一位置与首次落点", () => {
     });
   });
 
-  it("does not publish CodeGraph when the default-off settings cannot be saved, and retries safely", async () => {
-    fs.mkdirSync(path.join(home, "em-settings.json"), { recursive: true });
-    const mcp = await loadService();
-    mcp.seedDefaultMcp();
-    expect(fs.existsSync(path.join(home, "agent", "mcp.json"))).toBe(false);
-    fs.rmSync(path.join(home, "em-settings.json"), { recursive: true });
-    mcp.seedDefaultMcp();
-    expect(mcp.scanMcpServers().find(s => s.name === "codegraph")?.enabled).toBe(false);
-  });
-
-  it("删除 codegraph 后下次播种仍保持停用", async () => {
-    const mcp = await loadService();
-    mcp.seedDefaultMcp();
-    expect(mcp.deleteMcpServer("codegraph").ok).toBe(true);
-    (await loadService()).seedDefaultMcp();
-    expect(mcp.scanMcpServers().find((s) => s.name === "codegraph")?.enabled).toBe(false);
-  });
-
-  it("首次播种 codegraph 时，即使用户点过其它 MCP 开关也默认停用", async () => {
-    writeAt(home, "em-settings.json", JSON.stringify({ mcp: { hidden: ["playwright"] } }));
-    const mcp = await loadService();
-    mcp.seedDefaultMcp();
-    expect(mcp.scanMcpServers().find((s) => s.name === "codegraph")?.enabled).toBe(false);
-  });
-
-  it.each([true, false])("保留旧版默认 CodeGraph 的启用状态：%s", async (enabled) => {
+  it("does not restore a deleted CodeGraph entry", async () => {
     writeAt(path.join(home, "agent"), "mcp.json", JSON.stringify({ mcpServers: {
       codegraph: { type: "stdio", command: "codegraph", args: ["serve", "--mcp"] },
     } }));
-    writeAt(home, "em-settings.json", JSON.stringify({ mcp: { hidden: enabled ? [] : ["codegraph"] } }));
+    const settingsPath = path.join(home, "em-settings.json");
+    writeAt(home, "em-settings.json", JSON.stringify({ mcp: { hidden: ["codegraph", "playwright"] } }));
+    const mcp = await loadService();
+    expect(mcp.deleteMcpServer("codegraph").ok).toBe(true);
+    (await loadService()).seedDefaultMcp();
+    expect(mcp.scanMcpServers().map(({ name, enabled }) => ({ name, enabled }))).toEqual([
+      { name: "playwright", enabled: false },
+    ]);
+    expect(JSON.parse(fs.readFileSync(settingsPath, "utf8")).mcp.hidden).toEqual(["playwright"]);
+  });
+
+  it.each([true, false])("preserves an existing CodeGraph configuration and its enabled state (%s)", async (enabled) => {
+    const codegraph = { type: "stdio", command: "codegraph", args: ["serve", "--mcp"] };
+    const settings = JSON.stringify({ mcp: { hidden: enabled ? [] : ["codegraph"] } });
+    writeAt(path.join(home, "agent"), "mcp.json", JSON.stringify({ mcpServers: { codegraph } }));
+    writeAt(home, "em-settings.json", settings);
     const mcp = await loadService();
     mcp.seedDefaultMcp();
+    expect(JSON.parse(fs.readFileSync(mcp.getMcpConfigPath(), "utf8")).mcpServers.codegraph).toEqual(codegraph);
     expect(mcp.scanMcpServers().find((s) => s.name === "codegraph")?.enabled).toBe(enabled);
+    expect(fs.readFileSync(path.join(home, "em-settings.json"), "utf8")).toBe(settings);
   });
 });

@@ -7,6 +7,45 @@ import { uiI18n } from "../../lib/i18n";
 import { useSettingsStore } from "../../stores/settings-store";
 import { WebAccessSection } from "./WebAccessSection";
 
+it("shows each provider's quota and Key console even with saved keys", async () => {
+  const oldApi = window.electronAPI;
+  const host = document.body.appendChild(document.createElement("div"));
+  const root = createRoot(host);
+  const update = vi.fn();
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  Object.assign(window, { electronAPI: { settings: { webAccess: {
+    get: async () => ({ provider: "tavily", fetchProvider: "doubao", keys: { deepseek: "d", tavily: "t", baidu: "b", doubao: "v" } }), update,
+  } } } });
+  const providers = [
+    { label: "Tavily", amount: "1,000", url: "https://app.tavily.com/home" },
+    { label: "百度千帆", amount: "1,500", url: "https://console.bce.baidu.com/qianfan/ais/console/apiKey" },
+    { label: "火山豆包", amount: "共用额度", url: "https://console.volcengine.com/search-infinity/api-key" },
+  ];
+  try {
+    await uiI18n.changeLanguage("zh-CN");
+    await act(async () => root.render(createElement(WebAccessSection)));
+    for (const { label, amount, url } of providers) {
+      const help = host.querySelector<HTMLButtonElement>(`[aria-label="${label} 的 Key 和免费额度"]`)!;
+      const explanation = document.getElementById(help.getAttribute("aria-controls")!)!;
+      expect(explanation.hidden).toBe(true);
+      await act(async () => help.click());
+      expect(help.getAttribute("aria-expanded")).toBe("true");
+      expect(explanation.hidden).toBe(false);
+      expect(explanation.textContent).toContain(amount);
+      expect(explanation.querySelector("a")?.href).toBe(url);
+      await act(async () => help.click());
+      expect(explanation.hidden).toBe(true);
+    }
+    expect(host.querySelector<HTMLInputElement>('input[name$="-search"][value="tavily"]')?.checked).toBe(true);
+    expect(update).not.toHaveBeenCalled();
+  } finally {
+    await act(async () => root.unmount());
+    host.remove();
+    Object.assign(window, { electronAPI: oldApi });
+    vi.unstubAllGlobals();
+  }
+});
+
 it("offers model-key reuse after saving a DeepSeek provider in onboarding", async () => {
   const oldApi = window.electronAPI;
   const oldProviders = useSettingsStore.getState().apiProviders;

@@ -1,0 +1,7 @@
+#!/bin/sh
+set -eu
+here=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
+version=$(cat "$here/version")
+node=node
+if [ -f "$here/node-path" ]; then node=$(cat "$here/node-path"); fi
+exec "$node" "$here/mibo-host.cjs" "$@" --resources "$here/resources" --version "$version"

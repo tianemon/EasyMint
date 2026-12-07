@@ -1,6 +1,6 @@
 import os from "node:os";
 import path from "node:path";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import {
   buildExecutionPolicy,
   accessPolicyInternals,
@@ -10,11 +10,13 @@ import {
   protectedControlPaths,
   protectedCredentialPaths,
   protectedPersistencePaths,
+  protectedTargetsForMode,
   protectedWriteRoots,
   standardWriteRoots,
 } from "./access-policy";
 import { developmentRuntimeFor, developmentRuntimesRoot } from "./development-runtime";
 import { emHome } from "../../utils/paths";
+import * as paths from "../../utils/paths";
 import type { ExecutionContext } from "./execution-context";
 
 describe("统一资源策略", () => {
@@ -26,6 +28,15 @@ describe("统一资源策略", () => {
     runtimeRoot: path.join(os.homedir(), ".easymint", "runtimes", "test-runtime"),
     environment: {},
     policyVersion: "2",
+  });
+
+  it("protects the packaged install tree from direct file writes", () => {
+    const installation = path.join(cwd, "installed-app");
+    const getRoot = vi.spyOn(paths, "getPackagedInstallRoot").mockReturnValue(installation);
+    try {
+      expect(protectedTargetsForMode("standard", cwd)).toContain(installation);
+      expect(protectedTargetsForMode("full", cwd)).toContain(installation);
+    } finally { getRoot.mockRestore(); }
   });
 
   it("标准模式允许写入工作区、运行区与系统临时目录", () => {
@@ -54,6 +65,11 @@ describe("统一资源策略", () => {
     expect(filesystem.allowWrite).not.toContain(path.join(os.homedir(), ".npm"));
     expect(filesystem.denyRead).toContain(developmentRuntimesRoot());
     expect(filesystem.allowRead).toContain(context("standard").runtimeRoot);
+  });
+
+  it("limits browser file writes to the workspace", () => {
+    const { filesystem } = buildExecutionPolicy({ ...context("standard"), workspaceFileOperation: true });
+    expect(filesystem.allowWrite).toEqual([path.resolve(cwd)]);
   });
 
   // 甲-3：判定层的「区外写」与沙盒的 allowWrite 必须同源，否则同一个 /tmp 会出现两种拒绝口径。

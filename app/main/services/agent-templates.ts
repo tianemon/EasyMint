@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import type { AgentTemplate, CallableTemplates, PreparedRole, TemplateCaller, TemplateCard, TemplateLimits, TemplateRoute } from "../../shared/agent-templates";
-import { bundledDesignerPrompt, bundledRoleDefinitions } from "./prompt-config-schema";
+import { bundledRoleDefinitions } from "./prompt-config-schema";
 import { profileFamily, profileRevision } from "./tool-registry";
 import { getDefineToolFn } from "./pi-sdk";
 
@@ -11,15 +11,6 @@ const roles: AgentTemplate[] = bundledRoleDefinitions.map(role => ({ ...role, re
 
 export function callableTemplates(caller: TemplateCaller, route: TemplateRoute = "any"): CallableTemplates {
   const matches = (role: AgentTemplate) => route === "any" || profileFamily(role.profile) === route;
-  function lookup(id: string): AgentTemplate | undefined {
-    if (id === "mint-designer" && caller === "em") {
-      // Historical tasks can still request this packaged role by its exact ID.
-      const prompt = bundledDesignerPrompt;
-      return { id, name: "UI 设计", description: "旧设计任务兼容", prompt,
-        agentType: "designer", profile: "project-work", callers: ["em"], revision: hash([id, prompt]) };
-    }
-    return roles.find(role => role.id === id) ?? roles.find(role => role.id === aliases.get(id));
-  }
   return {
     list() {
       const items: TemplateCard[] = roles.filter(role => role.callers.includes(caller) && matches(role))
@@ -29,7 +20,8 @@ export function callableTemplates(caller: TemplateCaller, route: TemplateRoute =
     resolve(choice, limits = {}) {
       let role: AgentTemplate | undefined;
       if (choice.kind === "template") {
-        role = lookup(choice.id);
+        const id = choice.id;
+        role = roles.find(item => item.id === id) ?? roles.find(item => item.id === aliases.get(id));
         if (!role || !role.callers.includes(caller)) return { ok: false, code: "unavailable", message: "指定角色不在本入口的内置目录中。" };
         if (choice.expectedRevision && choice.expectedRevision !== role.revision) return { ok: false, code: "revision_conflict", message: "内置角色已更新，请重新派单。" };
       }
@@ -39,7 +31,7 @@ export function callableTemplates(caller: TemplateCaller, route: TemplateRoute =
         return { ok: false, code: "capability_unavailable", message: "项目命令无法保证严格离线，请选择只读检查或说明缺口。" };
       return { ok: true, value: { template: role ? { id: role.id, revision: role.revision } : null, prompt: role?.prompt ?? "",
         profile, profileRevision: profileRevision(profile), readOnly: !!limits.readOnly, disableWeb: !!limits.disableWeb,
-        designer: role?.agentType === "designer" && profile === "project-work" } };
+        designer: false } };
     },
   };
 }

@@ -6,7 +6,7 @@
  * 不出现任何 token 或账号标识。
  */
 
-/** 一个额度窗口（5 小时 / 7 天） */
+/** 一个额度窗口 */
 export interface CodexQuotaWindow {
   /** 已用百分比（0–100） */
   usedPercent: number;
@@ -29,12 +29,30 @@ export interface CodexResetCredit {
 
 export interface CodexQuotaView {
   plan?: string;
-  /** 5 小时滚动窗口 */
+  /** 接口返回的主窗口，不保证是 5 小时 */
   primary?: CodexQuotaWindow;
-  /** 7 天窗口 */
+  /** 接口返回的次窗口，可能不存在 */
   secondary?: CodexQuotaWindow;
   credits: { available: number; items: CodexResetCredit[] };
   fetchedAt: number;
+}
+
+export type CodexQuotaWindowLabel = "fiveHour" | "weekly" | "quota";
+
+/** 窗口位置因套餐而异；按实际时长识别，未知时长保留为普通额度窗口。 */
+export function codexQuotaWindows(quota: Pick<CodexQuotaView, "primary" | "secondary">): Array<{
+  id: "primary" | "secondary";
+  label: CodexQuotaWindowLabel;
+  window: CodexQuotaWindow;
+}> {
+  const windows: Array<{id: "primary" | "secondary"; label: CodexQuotaWindowLabel; window: CodexQuotaWindow}> = [];
+  for (const id of ["primary", "secondary"] as const) {
+    const window = quota[id];
+    if (!window || !Number.isFinite(window.windowSeconds) || window.windowSeconds <= 0) continue;
+    const label = window.windowSeconds === 18_000 ? "fiveHour" : window.windowSeconds === 604_800 ? "weekly" : "quota";
+    windows.push({id, label, window});
+  }
+  return windows.sort((a, b) => a.window.windowSeconds - b.window.windowSeconds);
 }
 
 /** 拿不到额度的原因：无凭据 / 需重新登录 / 网络 / 接口形态变了 */

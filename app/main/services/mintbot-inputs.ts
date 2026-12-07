@@ -3,8 +3,10 @@ import { existsSync, mkdirSync, lstatSync } from "node:fs";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import type { MintBotMessage, MintBotSource } from "../../shared/mintbot";
-import { attachmentImages, type readMintBotAttachment } from "./mintbot-attachments";
+import { attachmentImages, pastedTextIsRequest, type readMintBotAttachment } from "./mintbot-attachments";
+import { pastedTextStore } from "./pasted-text";
 import { MintBotTopics, mintBotTopicsSchema } from "./mintbot-topics";
+import { MintBotFollowUps, mintBotFollowUpsSchema } from "./mintbot-follow-ups";
 
 type Attachment = Awaited<ReturnType<typeof readMintBotAttachment>>;
 export interface AcceptedInput {
@@ -14,11 +16,14 @@ export interface AcceptedInput {
   replyToNotice?: string;
   topicId?: string;
   source?: MintBotSource;
+  clientId?: string;
   files: Attachment[];
 }
 
-type TaskAuthority = Pick<AcceptedInput,"id"|"text"|"source"> & {taskId:string; runId:string};
-type OriginalRequest = {text:string; source?:MintBotSource; receivedAt:number; origin:"chat"|"task"};
+type TaskAuthority = { id: string; taskId: string; runId: string } & (
+  Pick<AcceptedInput, "text" | "source" | "clientId"> | { originRequestId: string }
+);
+type OriginalRequest = {text:string; source?:MintBotSource; receivedAt:number; origin:"chat"|"task"; clientId?:string};
 
 type InputState = "queued" | "running" | "done" | "failed" | "interrupted" | "stopped";
 
@@ -40,28 +45,45 @@ export interface InputWindow {
   newer?: boolean;
 }
 
-/** This queue is written only by the Electron main process. The insert is the IPC receipt. */
+/** The runtime persists each input before handing it to the conversation queue. */
 export class MintBotInputs {
   private readonly file: string;
+  private initialized = false;
   readonly topics: MintBotTopics;
+  readonly followUps: MintBotFollowUps;
 
-  constructor(private directory: string, readonly generation = "initial") {
+  constructor(private directory: string, readonly generation: string, private readPastedText = (id: string) => pastedTextStore().readAllSync(id)) {
     this.file = path.join(directory, "inputs.sqlite");
     this.topics = new MintBotTopics(action=>this.use(action),generation);
+    this.followUps = new MintBotFollowUps(action => this.use(action), generation);
   }
 
   private use<T>(action: (db: DatabaseSync) => T): T {
+    const needsSchema = !this.initialized || !existsSync(this.file);
     mkdirSync(this.directory, { recursive: true, mode: 0o700 });
     const db = new DatabaseSync(this.file);
     try {
-      db.exec(`CREATE TABLE IF NOT EXISTS inputs (
-        id TEXT PRIMARY KEY, text TEXT NOT NULL, source TEXT, files TEXT, names TEXT,
-        timestamp INTEGER NOT NULL, state TEXT NOT NULL, issue TEXT, generation TEXT NOT NULL DEFAULT 'initial', cutoff INTEGER,
-        visible_reply_parts INTEGER NOT NULL DEFAULT 0, reply_topic_id TEXT
+      if (needsSchema) {
+        this.initializeSchema(db);
+        this.initialized = true;
+      }
+      return action(db);
+    } finally { db.close(); }
+  }
+
+  private initializeSchema(db: DatabaseSync): void {
+    db.exec(`CREATE TABLE IF NOT EXISTS inputs (
+        id TEXT PRIMARY KEY, text TEXT NOT NULL, source TEXT, files TEXT, names TEXT, pasted_text_refs TEXT,
+        timestamp INTEGER NOT NULL, state TEXT NOT NULL, issue TEXT, generation TEXT NOT NULL, cutoff INTEGER,
+        visible_reply_parts INTEGER NOT NULL DEFAULT 0, reply_to_notice TEXT, reply_topic_id TEXT, client_id TEXT
       );
       CREATE INDEX IF NOT EXISTS inputs_state ON inputs(state);
       CREATE TABLE IF NOT EXISTS reply_read_state (
         generation TEXT PRIMARY KEY, reply_count INTEGER NOT NULL
+      );
+      CREATE TABLE IF NOT EXISTS mintbot_plan_refs (
+        generation TEXT NOT NULL, request_id TEXT NOT NULL, kind TEXT NOT NULL, plan_id TEXT NOT NULL, linked_at INTEGER NOT NULL,
+        PRIMARY KEY(generation, request_id, kind, plan_id)
       );
       CREATE TABLE IF NOT EXISTS session_creations (
         generation TEXT NOT NULL, operation_id TEXT NOT NULL, owner TEXT NOT NULL, project_id TEXT NOT NULL,
@@ -69,22 +91,26 @@ export class MintBotInputs {
       );
       CREATE TABLE IF NOT EXISTS task_authorities (
         id TEXT PRIMARY KEY, generation TEXT NOT NULL, task_id TEXT NOT NULL, run_id TEXT NOT NULL,
-        text TEXT NOT NULL, source TEXT, timestamp INTEGER NOT NULL
+        text TEXT NOT NULL, source TEXT, timestamp INTEGER NOT NULL, origin_request_id TEXT, client_id TEXT
       );
       CREATE TABLE IF NOT EXISTS file_receipts (
         id TEXT PRIMARY KEY, owner TEXT NOT NULL, version INTEGER NOT NULL, path TEXT NOT NULL, digest TEXT NOT NULL,
         identity TEXT, UNIQUE(owner, version, path, digest)
       );
-      ${mintBotTopicsSchema}`);
-      const columns = db.prepare("PRAGMA table_info(inputs)").all();
-      if (!columns.some(c => c.name === "generation")) db.exec("ALTER TABLE inputs ADD COLUMN generation TEXT NOT NULL DEFAULT 'initial'");
-      if (!columns.some(c => c.name === "cutoff")) db.exec("ALTER TABLE inputs ADD COLUMN cutoff INTEGER");
-      if (!columns.some(c => c.name === "reply_to_notice")) db.exec("ALTER TABLE inputs ADD COLUMN reply_to_notice TEXT");
-      if (!columns.some(c => c.name === "visible_reply_parts")) db.exec("ALTER TABLE inputs ADD COLUMN visible_reply_parts INTEGER NOT NULL DEFAULT 0");
-      if (!columns.some(c => c.name === "reply_topic_id")) db.exec("ALTER TABLE inputs ADD COLUMN reply_topic_id TEXT");
-      db.exec("CREATE INDEX IF NOT EXISTS inputs_history_time ON inputs(generation,timestamp)");
-      return action(db);
-    } finally { db.close(); }
+      ${mintBotTopicsSchema}
+      ${mintBotFollowUpsSchema}`);
+    const columns = db.prepare("PRAGMA table_info(inputs)").all();
+    if (!columns.some(c => c.name === "generation")) db.exec("ALTER TABLE inputs ADD COLUMN generation TEXT");
+    if (!columns.some(c => c.name === "cutoff")) db.exec("ALTER TABLE inputs ADD COLUMN cutoff INTEGER");
+    if (!columns.some(c => c.name === "reply_to_notice")) db.exec("ALTER TABLE inputs ADD COLUMN reply_to_notice TEXT");
+    if (!columns.some(c => c.name === "visible_reply_parts")) db.exec("ALTER TABLE inputs ADD COLUMN visible_reply_parts INTEGER NOT NULL DEFAULT 0");
+    if (!columns.some(c => c.name === "reply_topic_id")) db.exec("ALTER TABLE inputs ADD COLUMN reply_topic_id TEXT");
+    if (!columns.some(c => c.name === "pasted_text_refs")) db.exec("ALTER TABLE inputs ADD COLUMN pasted_text_refs TEXT");
+    if (!columns.some(c => c.name === "client_id")) db.exec("ALTER TABLE inputs ADD COLUMN client_id TEXT");
+    db.exec("CREATE INDEX IF NOT EXISTS inputs_history_time ON inputs(generation,timestamp)");
+    const authorities = db.prepare("PRAGMA table_info(task_authorities)").all();
+    if (!authorities.some(c => c.name === "origin_request_id")) db.exec("ALTER TABLE task_authorities ADD COLUMN origin_request_id TEXT");
+    if (!authorities.some(c => c.name === "client_id")) db.exec("ALTER TABLE task_authorities ADD COLUMN client_id TEXT");
   }
 
   /** Bind the device action before creating a journal; the SDK ID is the stable operation ID. */
@@ -178,28 +204,96 @@ export class MintBotInputs {
       .get(id,this.generation)?.reply_topic_id as string | null | undefined) ?? undefined;
   }
 
-  /** A task-dialog command is a user input, but is outside the chat queue and timeline. */
+  /** Task commands hold their own input or reference an accepted request in this generation. */
   rememberTaskRequest(request: TaskAuthority) {
     return this.use(db => {
       if (db.prepare("SELECT 1 FROM inputs WHERE id=?").get(request.id)) throw new Error("该请求标识已用于聊天。");
-      const source = JSON.stringify(request.source ?? null);
-      db.prepare("INSERT OR IGNORE INTO task_authorities(id,generation,task_id,run_id,text,source,timestamp) VALUES (?,?,?,?,?,?,?)")
-        .run(request.id,this.generation,request.taskId,request.runId,request.text,source,Date.now());
+      const original = "originRequestId" in request ? this.resolveRequest(db, request.originRequestId) : undefined;
+      if ("originRequestId" in request && (!original || original.sourceId === request.id)) throw new Error("找不到原始委托。");
+      const originId = original?.sourceId ?? null;
+      const text = "text" in request ? request.text : "";
+      const source = "text" in request ? JSON.stringify(request.source ?? null) : null;
+      const clientId = "text" in request ? request.clientId ?? null : null;
+      db.prepare(`INSERT OR IGNORE INTO task_authorities
+        (id,generation,task_id,run_id,text,source,timestamp,origin_request_id,client_id) VALUES (?,?,?,?,?,?,?,?,?)`)
+        .run(request.id, this.generation, request.taskId, request.runId, text, source, Date.now(), originId, clientId);
       const row = db.prepare("SELECT * FROM task_authorities WHERE id=?").get(request.id);
-      if (row?.generation !== this.generation || row.task_id !== request.taskId || row.run_id !== request.runId ||
-          row.text !== request.text || row.source !== source) throw new Error("该请求标识已用于另一项任务操作。");
+      if (row?.generation !== this.generation || row.task_id !== request.taskId || row.run_id !== request.runId) {
+        throw new Error("该请求标识已用于另一项任务操作。");
+      }
+      if (row.origin_request_id === originId && row.text === text && row.source === source && (row.client_id === clientId || row.client_id === null)) {
+        if (clientId && row.client_id === null) db.prepare("UPDATE task_authorities SET client_id=? WHERE id=?").run(clientId, request.id);
+        return original?.request;
+      }
+      // A saved copy can be replaced on retry when this exact execution identifies its original input.
+      if (original && row.origin_request_id === null && row.text === original.request.text &&
+          row.source === JSON.stringify(original.request.source ?? null)) {
+        db.prepare("UPDATE task_authorities SET text='',source=NULL,origin_request_id=? WHERE id=?")
+          .run(originId, request.id);
+        return original.request;
+      }
+      throw new Error("该请求标识已用于另一项任务操作。");
     });
+  }
+
+  private requestRow(db: DatabaseSync, id: string) {
+    return db.prepare(`SELECT id,text,source,timestamp,pasted_text_refs,client_id,NULL AS origin_request_id,'chat' AS origin
+      FROM inputs WHERE id=? AND generation=? AND state!='cleared'`).get(id, this.generation)
+      ?? db.prepare(`SELECT id,text,source,timestamp,NULL AS pasted_text_refs,client_id,origin_request_id,'task' AS origin
+        FROM task_authorities WHERE id=? AND generation=?`).get(id, this.generation);
+  }
+
+  private resolveRequest(db: DatabaseSync, id: string): { sourceId: string; request: OriginalRequest } | undefined {
+    const row = this.requestRow(db, id);
+    if (!row) return;
+    const source = row.origin_request_id ? this.requestRow(db, String(row.origin_request_id)) : row;
+    if (!source || source.origin_request_id) return; // Aliases are flattened when recorded.
+    let text = String(source.text);
+    if (source.pasted_text_refs) {
+      const refs: unknown = JSON.parse(String(source.pasted_text_refs));
+      if (!Array.isArray(refs) || refs.some(ref => typeof ref !== "string")) throw new Error("粘贴文本附件记录无效。");
+      try { text = [text, ...refs.map(ref => this.readPastedText(ref))].filter(Boolean).join("\n\n"); }
+      catch { throw new Error("粘贴文本附件已失效，无法恢复原始请求。"); }
+    }
+    return { sourceId: String(source.id), request: { text,
+      source: JSON.parse(String(source.source ?? "null")) ?? undefined,
+      receivedAt: Number(row.timestamp), origin: row.origin === "chat" ? "chat" : "task",
+      ...(typeof source.client_id === "string" ? { clientId: source.client_id } : {}) } };
   }
 
   /** Look up an authenticated user instruction, never an Agent's report or task-event prose. */
   originalRequest(id: string | undefined): OriginalRequest | undefined {
     if (!id || !existsSync(this.file)) return;
+    return this.use(db => this.resolveRequest(db, id)?.request);
+  }
+
+  requestClient(id: string | undefined): string | undefined {
+    if (!id || !existsSync(this.file)) return;
     return this.use(db => {
-      const chat = db.prepare("SELECT text,source,timestamp FROM inputs WHERE id=? AND generation=? AND state!='cleared'").get(id,this.generation);
-      const row = chat ?? db.prepare("SELECT text,source,timestamp FROM task_authorities WHERE id=? AND generation=?").get(id,this.generation);
-      if (row) return {text:String(row.text),source:JSON.parse(String(row.source ?? "null")) ?? undefined,
-        receivedAt:Number(row.timestamp),origin:chat ? "chat" : "task"};
+      const row = this.requestRow(db, id);
+      const origin = row?.origin_request_id ? this.requestRow(db, String(row.origin_request_id)) : row;
+      return typeof origin?.client_id === "string" ? origin.client_id : undefined;
     });
+  }
+
+  /** Idempotency compares what the user typed, before resolving pasted request files. */
+  inputText(id: string): string | undefined {
+    if (!existsSync(this.file)) return;
+    return this.use(db => {
+      const row = db.prepare("SELECT text FROM inputs WHERE id=? AND generation=? AND state!='cleared'").get(id, this.generation);
+      return row ? String(row.text) : undefined;
+    });
+  }
+
+  linkPlan(requestId: string, kind: "schedule" | "follow_up", id: string) {
+    this.use(db => db.prepare("INSERT OR IGNORE INTO mintbot_plan_refs VALUES (?,?,?,?,?)")
+      .run(this.generation, requestId, kind, id, Date.now()));
+  }
+
+  planRefs(requestId: string, through = Number.MAX_SAFE_INTEGER) {
+    return this.use(db => db.prepare(`SELECT kind, plan_id AS id FROM mintbot_plan_refs
+      WHERE generation=? AND request_id=? AND linked_at<=? ORDER BY linked_at DESC LIMIT 6`)
+      .all(this.generation, requestId, through));
   }
 
   pending() {
@@ -210,10 +304,12 @@ export class MintBotInputs {
   accept(input: AcceptedInput): void {
     this.use(db => {
       if (db.prepare("SELECT 1 FROM task_authorities WHERE id=?").get(input.id)) throw new Error("该请求标识已用于任务操作。");
+      const refs = pastedTextIsRequest(input.text) ? input.files.flatMap(file => file.pastedTextId ? [file.pastedTextId] : []) : [];
       db.prepare(
-        "INSERT INTO inputs (id, text, source, files, names, timestamp, generation, cutoff, reply_to_notice, reply_topic_id, state, visible_reply_parts) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'queued', 1)"
+        "INSERT INTO inputs (id, text, source, files, names, pasted_text_refs, timestamp, generation, cutoff, reply_to_notice, reply_topic_id, client_id, state, visible_reply_parts) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'queued', 1)"
       ).run(input.id, input.text, JSON.stringify(input.source ?? null), JSON.stringify(input.files),
-        input.files.map(f => f.name).join("、") || null, Date.now(), this.generation, input.cutoff ?? null,input.replyToNotice ?? null,input.topicId ?? null);
+        input.files.map(f => f.name).join("、") || null, refs.length ? JSON.stringify(refs) : null, Date.now(), this.generation,
+        input.cutoff ?? null, input.replyToNotice ?? null, input.topicId ?? null, input.clientId ?? null);
     });
   }
 
@@ -222,10 +318,11 @@ export class MintBotInputs {
     return this.use(db => {
       const row = db.prepare(`UPDATE inputs SET state = 'running' WHERE rowid = (
         SELECT rowid FROM inputs WHERE generation=? AND state = 'queued' ORDER BY rowid LIMIT 1
-      ) RETURNING id, text, source, files, timestamp, cutoff, reply_to_notice, reply_topic_id`).get(this.generation);
+      ) RETURNING id, text, source, files, timestamp, cutoff, reply_to_notice, reply_topic_id, client_id`).get(this.generation);
       if (row) return {
         id: String(row.id), text: String(row.text), cutoff:row.cutoff == null ? undefined : Number(row.cutoff), receivedAt: Number(row.timestamp), ...(row.reply_to_notice ? {replyToNotice:String(row.reply_to_notice)} : {}),
         source: JSON.parse(String(row.source)) ?? undefined, files: JSON.parse(String(row.files)),
+        ...(typeof row.client_id === "string" ? {clientId: row.client_id} : {}),
         topicId: typeof row.reply_topic_id==="string" ? row.reply_topic_id : undefined,
       };
     });
@@ -253,12 +350,23 @@ export class MintBotInputs {
     if (!existsSync(this.file)) return;
     this.use(db => {
       db.exec("PRAGMA secure_delete=ON");
-      db.prepare("DELETE FROM task_authorities WHERE generation=?").run(this.generation);
-      db.prepare("UPDATE inputs SET text='',files=NULL,names=NULL,source=NULL,issue=NULL,reply_topic_id=NULL,state='cleared' WHERE generation=?").run(this.generation);
-      db.prepare("DELETE FROM reply_read_state WHERE generation=?").run(this.generation);
-      db.prepare("DELETE FROM session_creations WHERE generation=?").run(this.generation);
-      db.prepare("DELETE FROM mintbot_topic_refs WHERE generation=?").run(this.generation);
-      db.prepare("DELETE FROM mintbot_topics WHERE generation=?").run(this.generation);
+      db.exec("BEGIN IMMEDIATE");
+      try {
+        db.prepare("DELETE FROM task_authorities WHERE generation=?").run(this.generation);
+        db.prepare(`UPDATE inputs SET text='',files=NULL,names=NULL,pasted_text_refs=NULL,source=NULL,client_id=NULL,issue=NULL,
+          cutoff=NULL,reply_to_notice=NULL,reply_topic_id=NULL,state='cleared' WHERE generation=?`).run(this.generation);
+        db.prepare("DELETE FROM reply_read_state WHERE generation=?").run(this.generation);
+        db.prepare("DELETE FROM session_creations WHERE generation=?").run(this.generation);
+        db.prepare("DELETE FROM mintbot_topic_refs WHERE generation=?").run(this.generation);
+        db.prepare("DELETE FROM mintbot_topics WHERE generation=?").run(this.generation);
+        db.prepare("DELETE FROM mintbot_follow_ups WHERE generation=?").run(this.generation);
+        db.prepare("DELETE FROM mintbot_research_window WHERE generation=?").run(this.generation);
+        db.prepare("DELETE FROM mintbot_plan_refs WHERE generation=?").run(this.generation);
+        db.exec("COMMIT");
+      } catch (error) {
+        db.exec("ROLLBACK");
+        throw error;
+      }
     });
   }
 

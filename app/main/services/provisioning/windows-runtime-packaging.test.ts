@@ -13,6 +13,7 @@ type BuildFixture = ReturnType<typeof inputs>;
 const pack = requireAtRoot("./scripts/prepare-windows-runtime.cjs") as {
   prepareWindowsRuntime(arch: string, options: BuildFixture): Promise<string>;
   verifyWindowsToolchain(dir: string, arch: Arch, toolVersions: typeof tools, git: typeof source): Promise<void>;
+  verifyPlaywrightMcp(dir: string): void;
   contextArchitecture(context: { arch: string | number }): string;
   default(context: { electronPlatformName: string }): Promise<void>;
   applyPlatformFileFilters(config: object): void;
@@ -86,8 +87,19 @@ it("rejects changed download contents before staging any executable", async () =
   expect(fs.readdirSync(path.join(root, "temp/runtime-resources/windows/arm64"))).toEqual([]);
 });
 
+it("checks the packaged Playwright server and its dependencies", () => {
+  const bundle = path.join(root, "playwright-mcp");
+  expect(() => pack.verifyPlaywrightMcp(bundle)).toThrow("@playwright/mcp/cli.js");
+  for (const file of ["node_modules/@playwright/mcp/cli.js", "node_modules/playwright/index.js", "node_modules/playwright-core/lib/entry/mcp.js"]) {
+    const target = path.join(bundle, file);
+    fs.mkdirSync(path.dirname(target), { recursive: true });
+    fs.writeFileSync(target, "fixture");
+  }
+  expect(() => pack.verifyPlaywrightMcp(bundle)).not.toThrow();
+});
+
 it("does not prepare Windows payloads for other platforms", async () => {
-  await expect(pack.default({ electronPlatformName: "darwin" })).resolves.toBeUndefined();
+  await expect(pack.default({ electronPlatformName: "linux" })).resolves.toBeUndefined();
   expect(pack.contextArchitecture({ arch: 1 })).toBe("x64");
   expect(pack.contextArchitecture({ arch: 3 })).toBe("arm64");
   expect(() => pack.contextArchitecture({ arch: 0 })).toThrow("Unsupported");

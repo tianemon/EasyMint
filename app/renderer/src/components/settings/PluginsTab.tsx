@@ -769,7 +769,8 @@ function McpTab({ projectPath: projectPathProp }: { projectPath?: string }): JSX
   const [loadError, setLoadError] = useState("");
   const [showKey, setShowKey] = useState(false);
   // 阶段A：连接状态 + 新增/编辑表单
-  const [statuses, setStatuses] = useState<Record<string, { state: string; toolCount?: number; error?: string }>>({});
+  type McpStatus = Awaited<ReturnType<typeof window.electronAPI.mcp.status>>[number];
+  const [statuses, setStatuses] = useState<Record<string, McpStatus>>({});
   const [editing, setEditing] = useState<{ name: string; cfg: McpServerCfg; scope: "user" | "project" } | null>(null);
   const [adding, setAdding] = useState(false);
   const [actionErr, setActionErr] = useState("");
@@ -801,7 +802,7 @@ function McpTab({ projectPath: projectPathProp }: { projectPath?: string }): JSX
       setServers(s);
       setRequiredKeys(keys);
       setApiKeys(settings.apiKeys ?? {});
-      const map: Record<string, { state: string; toolCount?: number; error?: string }> = {};
+      const map: Record<string, McpStatus> = {};
       for (const x of st) map[x.name] = x;
       setStatuses(map);
     } catch (e: unknown) {
@@ -1014,6 +1015,12 @@ function McpTab({ projectPath: projectPathProp }: { projectPath?: string }): JSX
                     <div className="flex flex-wrap items-center gap-1.5 min-w-0 flex-1">
                       <span className="max-w-full min-w-0 text-xs text-text-primary truncate">{s.name}</span>
                       <span className={`text-[length:var(--text-3xs)] px-1 py-0.5 rounded-[var(--radius-lg)] shrink-0 ${badge.cls}`}>{badge.text}</span>
+                      {statuses[s.name]?.browserCompatibility && (
+                        <span className="text-[length:var(--text-3xs)] px-1 py-0.5 rounded-[var(--radius-lg)] bg-warning-soft text-warning shrink-0"
+                          title={uiText("ui.PluginsTab.browserCompatibilityDetail")}>
+                          {uiText("ui.PluginsTab.browserCompatibility")}
+                        </span>
+                      )}
                       <span className="text-[length:var(--text-3xs)] px-1 py-0.5 rounded-[var(--radius-lg)] bg-surface text-text-muted shrink-0">{typeLabel(s.type)}</span>
                       <span
                         className={`text-[length:var(--text-3xs)] px-1 py-0.5 rounded-[var(--radius-lg)] shrink-0 ${s.scope === "user" ? "bg-surface text-text-muted" : "bg-info-soft text-info"}`}

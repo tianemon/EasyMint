@@ -6,53 +6,23 @@ import {
 import { uiText, useUiLocale } from "../../lib/i18n";
 import { useSettingsStore } from "../../stores/settings-store";
 import { DeepSeekKeyReusePrompt } from "./DeepSeekKeyReusePrompt";
+import { SettingsHelp } from "./SettingsHelp";
 
 const EMPTY_KEYS: WebAccessSettings["keys"] = { deepseek: "", tavily: "", baidu: "", doubao: "" };
 const KEY_PLACEHOLDERS: Record<WebAccessProvider, string> = {
   deepseek: "sk-...", tavily: "tvly-...", baidu: "API Key", doubao: "API Key",
 };
-const TAVILY_KEY_URL = "https://app.tavily.com/home";
-const KEY_CONSOLE_URLS: Partial<Record<WebAccessProvider, string>> = {
-  baidu: "https://console.bce.baidu.com/qianfan/ais/console/apiKey",
-  doubao: "https://console.volcengine.com/search-infinity/api-key",
+const SEARCH_HELP: Partial<Record<WebAccessProvider, { url: string; quota: string }>> = {
+  tavily: { url: "https://app.tavily.com/home", quota: "ui.WebCapabilityConfig.tavilyQuota" },
+  baidu: { url: "https://console.bce.baidu.com/qianfan/ais/console/apiKey", quota: "ui.WebCapabilityConfig.baiduQuota" },
+  doubao: { url: "https://console.volcengine.com/search-infinity/api-key", quota: "ui.WebCapabilityConfig.doubaoQuota" },
 };
-
-// Pricing follows https://docs.tavily.com/documentation/api-credits and the basic endpoints in api-clients.ts.
-const tavilyQuota = [
-  { get label() { return uiText("ui.WebCapabilityConfig.freeEachMonth"); }, get value() { return uiText("ui.extra.credits"); } },
-  { get label() { return uiText("ui.ChatBlocks.search"); }, get value() { return uiText("ui.extra.searchCredits"); } },
-  { get label() { return uiText("ui.WebCapabilityConfig.extract"); }, get value() { return uiText("ui.extra.extractCredits"); } },
-  { get label() { return uiText("ui.WebCapabilityConfig.allowance"); }, get value() { return uiText("ui.extra.searchAllowance"); }, highlight: true },
-];
 
 export function shouldPersistWebKey(raw: string, loaded: boolean, persisted: string): boolean {
   return loaded && raw.trim() !== persisted;
 }
 
-function TavilyHint({ showQuotaHints }: { showQuotaHints: boolean }) {
-  const hint = (
-    <p className="text-[length:var(--text-2xs)] text-text-muted">
-      {uiText("ui.WebCapabilityConfig.createAKeyAt")}{" "}
-      <a href={TAVILY_KEY_URL} target="_blank" rel="noreferrer" className="text-accent hover:underline">app.tavily.com</a>{" "}
-      {uiText("ui.WebCapabilityConfig.underApiKeysThenPasteItAbove")}
-    </p>
-  );
-  return showQuotaHints ? (
-    <div className="rounded-[var(--radius-lg)] bg-surface-hover px-2.5 py-1.5 space-y-1.5">
-      {hint}
-      <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
-        {tavilyQuota.map(entry => (
-          <span key={entry.label} className={`inline-flex items-baseline gap-1 whitespace-nowrap text-[length:var(--text-2xs)] ${entry.highlight ? "text-accent" : "text-text-muted"}`}>
-            {entry.label}
-            <span className={`font-medium ${entry.highlight ? "text-accent" : "text-text-primary"}`}>{entry.value}</span>
-          </span>
-        ))}
-      </div>
-    </div>
-  ) : hint;
-}
-
-export function WebCapabilityConfig({ showQuotaHints = false }: { showQuotaHints?: boolean }): JSX.Element {
+export function WebCapabilityConfig(): JSX.Element {
   useUiLocale();
   const group = useId();
   const api = window.electronAPI.settings.webAccess;
@@ -162,7 +132,7 @@ export function WebCapabilityConfig({ showQuotaHints = false }: { showQuotaHints
         <legend className="pb-2 text-xs font-medium text-text-secondary">{uiText("ui.WebCapabilityConfig.searchProvider")}</legend>
         {WEB_ACCESS_PROVIDERS.map(provider => {
           const label = uiText(`ui.WebCapabilityConfig.provider.${provider}`);
-          const keyConsoleUrl = KEY_CONSOLE_URLS[provider];
+          const help = SEARCH_HELP[provider];
           const show = visibleKey === provider;
           const keyDisabled = !settings || (provider === "deepseek" && importingKey);
           const edited = shouldPersistWebKey(drafts[provider], Boolean(settings), settings?.keys[provider] ?? "");
@@ -170,14 +140,22 @@ export function WebCapabilityConfig({ showQuotaHints = false }: { showQuotaHints
             && (keyRequested === provider || selected === provider || settings.fetchProvider === provider);
           return (
             <div key={provider} className="space-y-1.5">
-              <label className="flex w-fit cursor-pointer items-center gap-2 text-xs font-medium text-text-primary">
-                <input
-                  type="radio" name={`${group}-search`} value={provider} checked={selected === provider} disabled={!settings}
-                  className="accent-[var(--color-accent)]"
-                  onChange={() => selectProvider({ action: "select", provider })}
-                />
-                {label}
-              </label>
+              <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
+                <label className="flex w-fit cursor-pointer items-center gap-2 text-xs font-medium text-text-primary">
+                  <input
+                    type="radio" name={`${group}-search`} value={provider} checked={selected === provider} disabled={!settings}
+                    className="accent-[var(--color-accent)]"
+                    onChange={() => selectProvider({ action: "select", provider })}
+                  />
+                  {label}
+                </label>
+                {help && <SettingsHelp label={uiText("ui.WebCapabilityConfig.providerHelp", { provider: label })}>
+                  <p>{uiText(help.quota)}</p>
+                  <a href={help.url} target="_blank" rel="noreferrer" className="text-accent hover:underline">
+                    {uiText("ui.WebCapabilityConfig.manageProviderKey", { provider: label })}
+                  </a>
+                </SettingsHelp>}
+              </div>
               <div className="flex items-center gap-2">
                 <div className="relative min-w-0 flex-1">
                   <input
@@ -227,18 +205,11 @@ export function WebCapabilityConfig({ showQuotaHints = false }: { showQuotaHints
                 )}
               </div>
               {needsKey && <p role="status" className="text-[length:var(--text-2xs)] text-text-muted">{uiText("ui.WebCapabilityConfig.keyRequired", { provider: label })}</p>}
-              {keyConsoleUrl && (
-                <p className="text-[length:var(--text-2xs)]">
-                  <a href={keyConsoleUrl} target="_blank" rel="noreferrer" className="text-accent hover:underline">
-                    {uiText("ui.WebCapabilityConfig.manageProviderKey", { provider: label })}
-                  </a>
-                </p>
-              )}
-              {provider === "deepseek" ? (
+              {provider === "deepseek" && (
                 reuseAvailable && !deepSeekKey
                   ? <DeepSeekKeyReusePrompt disabled={importingKey} onConfirm={importDeepSeekKey} />
                   : <p className="text-[length:var(--text-2xs)] text-text-muted">{uiText("ui.WebCapabilityConfig.deepseekKeyHint")}</p>
-              ) : provider === "tavily" && !settings?.keys.tavily && <TavilyHint showQuotaHints={showQuotaHints} />}
+              )}
             </div>
           );
         })}

@@ -6,6 +6,8 @@ export interface AccountUsageRow {
   unit: "money" | "usedPercent" | "remainingPercent" | "remainingCount" | "unlimited";
   currency?: string;
   scope?: string;
+  /** 对应额度窗口的实际时长；用于显示未知周期。 */
+  windowSeconds?: number;
   resetAt?: string;
 }
 export type AccountUsageResult = { ok: true; providerId: string; rows: AccountUsageRow[]; updatedAt: number; codex?: import("./codex-quota").CodexQuotaView }

@@ -4,7 +4,6 @@ import { getPromptDefaults } from "./system-prompt-manager";
 const MINT_SYSTEM_PROMPT = getPromptDefaults().main.rules;
 const BUILDER_AGENT_PROMPT = getPromptDefaults().templates.find(item => item.id === "default-builder")!.prompt;
 const EVALUATOR_AGENT_PROMPT = getPromptDefaults().templates.find(item => item.id === "default-evaluator")!.prompt;
-const DESIGNER_AGENT_PROMPT = getPromptDefaults().legacyDesigner;
 const THINKING_LANGUAGE_PROMPT = "<thinking_language>USER_CUSTOM_LANGUAGE_HINT</thinking_language>";
 import fs from "node:fs";
 import os from "node:os";
@@ -55,7 +54,7 @@ async function setup(files: Record<string, string> = {}) {
 describe("delivery rules in production sessions", () => {
   it.each([
     ["mint", MINT_SYSTEM_PROMPT, "conversation"], ["builder", BUILDER_AGENT_PROMPT, "task"], ["evaluator", EVALUATOR_AGENT_PROMPT, "task"],
-    ["designer", DESIGNER_AGENT_PROMPT, "task"], ["custom-main", "CUSTOM_ROLE", "conversation"], ["custom-task", "CUSTOM_ROLE", "task"],
+    ["custom-main", "CUSTOM_ROLE", "conversation"], ["custom-task", "CUSTOM_ROLE", "task"],
     ["no-template-main", undefined, "conversation"], ["no-template-task", undefined, "task"],
   ] as const)("%s receives one responsibility block without project files or skills", async (_role, base, mode) => {
     const env = await setup();

@@ -282,7 +282,7 @@ async function main() {
     uiLanguage: "zh-CN",
     migration: { schemaVersion: 1, nativeConfigVersion: 1 },
     project: { setupComplete: true, lastId: projectId },
-    mcp: { hidden: ["codegraph", "playwright"] },
+    mcp: { hidden: ["playwright"] },
   });
   config("projects.json", {
     projects: [

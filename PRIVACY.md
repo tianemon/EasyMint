@@ -20,8 +20,9 @@ stored.
 | `<project>/.easymint/` | Project configuration, rule files, accumulated experience notes, task list |
 | `<project>/` (your own files) | All project source code and assets |
 
-There is no server-side storage, no cloud sync, and no account. Sessions and project data are never
-uploaded to the project's own infrastructure — the project operates none.
+Development chats and project files stay on your computer by default. With the optional MiBo assistant,
+the host you choose stores its chats, memory, tasks, and provider configuration. Paired clients sync
+MiBo chat history from that host and keep a local copy.
 
 ### 2. What leaves your machine
 
@@ -86,10 +87,17 @@ Commands run in the sandbox use your real toolchain (npm, pip, cargo, git, …) 
 whatever package registries your project needs. Outbound network access is restricted by a
 domain allow-list in the standard permission mode.
 
+#### 2.7 MiBo host and paired devices (optional)
+
+When MiBo runs on another computer or server, messages and attachments you send go to that host.
+MiBo's model requests are made from the host to its configured provider. If you choose to reuse a
+local provider, its settings and API key are copied to the host. Paired devices can grant MiBo access
+to their registered projects and manage that access in MiBo's device settings.
+
 ### 3. What EasyMint does NOT do
 
 - No telemetry, analytics or crash reporting is sent anywhere.
-- No account, no sign-in to the project, no cloud sync of projects or sessions.
+- No account, sign-in, or storage hosted by the EasyMint project.
 - No advertising or data sale — the project has no server that could do so.
 
 ### 4. Agent capabilities and permission modes
@@ -154,7 +162,7 @@ EasyMint 是**本地优先**的桌面应用：没有账号体系、没有遥测�
 | `<项目>/.easymint/` | 项目配置、规则文件、经验沉淀、任务清单 |
 | `<项目>/`（你自己的文件） | 全部项目源码与资源 |
 
-没有服务端存储、没有云同步、没有账号；会话与项目数据不会上传到项目方的任何设施——项目方没有这类设施。
+开发会话和项目文件默认留在本机。启用 MiBo 后，你选定的主机保存它的聊天、记忆、任务和供应商配置。已配对的客户端从主机同步 MiBo 聊天历史，并保留本地副本。
 
 ### 2. 会离开本机的数据
 
@@ -207,10 +215,14 @@ AES-256-GCM 加密，电脑不会把项目绝对路径或 API 密钥发给手机
 沙盒里的命令用的是你真实的工具链（npm、pip、cargo、git……），因而会访问项目所需的软件源；
 标准模式下的出网按**域名白名单**放行。
 
+#### 2.7 MiBo 主机与配对设备（可选）
+
+MiBo 运行在另一台电脑或服务器上时，你发送的消息与附件会到达该主机。MiBo 由主机向配置的供应商发起模型请求。选择复用本机供应商时，其配置和 API Key 会复制到主机。已配对的设备可以授权 MiBo 访问本机登记的项目，并在 MiBo 的设备设置中管理授权。
+
 ### 3. EasyMint 不做的事
 
 - 不上报遥测、统计或崩溃信息；
-- 没有账号、不需要登录项目方、不做项目与会话的云同步；
+- 项目方不提供账号、登录或托管存储；
 - 不做广告、不卖数据——项目方没有能这么做的服务器。
 
 ### 4. Agent 能力与权限模式

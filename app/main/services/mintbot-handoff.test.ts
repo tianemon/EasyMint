@@ -1,10 +1,11 @@
 import { adoptPendingReports } from "./__fixtures__/mintbot-main-event";
 import { randomUUID } from "node:crypto";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, expect, it } from "vitest";
 import { MintBotHandoff, authorizedResearchControl, requiresPassingTests, requiresTestRuns } from "./mintbot-handoff";
+import { decodeMintBotLedger } from "./mintbot-ledger-format";
 import type { MintBotCommandReceipt, MintBotTaskRun } from "../../shared/mintbot";
 
 let dir: string, store: MintBotHandoff;
@@ -17,6 +18,34 @@ const research = (): MintBotTaskRun => {
 };
 beforeEach(() => { dir = mkdtempSync(path.join(os.tmpdir(), "em-handoff-")); store = reopen(); });
 afterEach(() => rmSync(dir, { recursive: true, force: true }));
+
+it("shares a final report on disk, upgrades old rows, and preserves a distinct reply after reopening", () => {
+  const run = research(), file = path.join(dir, "tasks.json");
+  const report = ('验证结果与“原始证据”完全一致。\n').repeat(240);
+  store.report(run.runId, 1, "terminal", "final", report);
+  store.transition({ runId: run.runId, state: "result", result: report }, 1);
+  const encoded = readFileSync(file, "utf8");
+  expect(JSON.parse(encoded).texts).toEqual([report]);
+  const original = decodeMintBotLedger(encoded);
+  const legacy = JSON.stringify(original);
+  expect(Buffer.byteLength(encoded)).toBeLessThan(Buffer.byteLength(legacy) / 2);
+
+  writeFileSync(file, legacy);
+  expect(reopen().details(run.id)[0]?.result).toBe(report);
+  expect(readFileSync(file, "utf8")).toBe(legacy);
+  reopen().compactLegacyStorage();
+  expect(readFileSync(file, "utf8")).toBe(encoded);
+  expect(decodeMintBotLedger(readFileSync(file, "utf8"))).toEqual(original);
+
+  const next = reopen(), job = next.claimMainEvent()!;
+  expect(job.evidence).toMatchObject([{ text: report }]);
+  const reply = "验证已经通过，详细证据可以回看。";
+  expect(next.settleMainEvent(job.id, { outcome: "delivered", text: reply })).toBe(true);
+  expect(reopen().publishPending()).toBe(1);
+  expect(reopen().notices()).toMatchObject([{ text: reply, mainEventId: job.id }]);
+  expect(reopen().details(run.id)[0]?.result).toBe(report);
+  expect(reopen().publishPending()).toBe(0);
+});
 
 it("closes intake atomically, archives a late v1 report and schedules required unused work only once", () => {
   const run = research(), key = randomUUID();
