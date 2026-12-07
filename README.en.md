@@ -27,9 +27,7 @@ Describe what you want to build, refine the features with Mint, and continue thr
 
 EasyMint is powered by the built-in [Pi Coding Agent](https://github.com/earendil-works/pi). It supports macOS, Windows, and Linux, with guided project creation for beginners and a multi-agent coding workspace for developers.
 
-![Mint presents a project delivery summary, with execution details folded above it](assets/screenshots/main.png)
-
-*A project conversation in EasyMint. Read the delivery summary first and expand thinking and tool activity when needed. Screenshots currently show the Chinese interface; the application also supports English.*
+![EasyMint's project sidebar and welcome workspace](assets/screenshots/site-00-hero.webp)
 
 ## Design philosophy: turn an idea into a project that can be discussed
 
@@ -71,7 +69,7 @@ Enter your login password (it stays invisible while typing), then double-click t
 4. Click "Open Anyway" and confirm with your password or Touch ID
 5. Double-click EasyMint again; the dialog now has an "Open" button
 
-**Every manual installer download needs this once**: a newly downloaded dmg carries the quarantine flag again. In-app auto-updates are unaffected (they bypass the browser, so no quarantine flag is set). Uninstalling the old version deletes no projects, sessions, or settings — they live in `~/.easymint/`.
+**Repeat this for each installer you download manually**. A new DMG download carries the quarantine flag. In-app updates are unaffected. App settings and development chats are stored under `~/.easymint/` by default, and project files live in their project directories.
 
 On Windows, if SmartScreen appears, click "More info" → "Run anyway". On Linux, the AppImage needs `chmod +x` first.
 
@@ -90,7 +88,7 @@ Static prototype links are **local to your computer and remain available while E
 
 - **Project guidance and visual direction**: start from conversation or a four-step form, preview complete page styles for web and mobile, and add your own design brief.
 - **Prototypes and deliverables** let you try HTML prototypes before implementation and review interactive pages, diagrams, and file changes by turn in chat.
-- **Multi-agent work**: Mint coordinates requirements and tasks; Builder, Evaluator, Mint-D, and custom agents can take on suitable implementation, review, design, and research work. Progress and results stay visible.
+- **Multi-agent work** lets Mint delegate implementation, review, and research. Enable UI design, domain guidance, and custom collaboration modes when starting a chat.
 - **MiBo** runs locally or on a self-hosted server and syncs chat across paired devices. Delegate tasks, track progress by topic, and work with projects on devices you've granted MiBo access to.
 - **A conversation workspace**: multiple tabs and windows, archived sessions, searchable input history, floating pinned notes, and execution records that keep conclusions visible while thinking and tools stay folded. Monitor context usage and compact long conversations when needed.
 - **Chat input** supports DeepSeek voice transcription, prompt refinement, automatic draft saving, message queues, and in-chat previews of sent images and files.
@@ -101,6 +99,12 @@ Static prototype links are **local to your computer and remain available while E
 - **Web tools** support Tavily, DeepSeek, Baidu Qianfan, and Doubao. Choose separate services for web search and page fetching.
 - **Skills and integrations**: reuse skills from Claude Code, Codex, and GitHub Agent Skills, connect MCP tools, and explicitly approve native Pi extensions for Full access sessions.
 - **Local data and controlled access**: development chats and project files stay local by default. Select Read-only, Standard, or Full access, and transfer projects and sessions between paired devices over the local network.
+
+## Interface preview
+
+| Project setup | Prototype preview |
+|---|---|
+| ![New project form with name, purpose, and target platforms](assets/screenshots/site-01-guide.webp) | ![Interactive prototype open in a browser](assets/screenshots/site-03-prototype.webp) |
 
 ## How a project begins: four steps, then collaboration
 
@@ -117,13 +121,9 @@ The four-step flow is not a questionnaire that must be completed in one pass. It
 
 Start with a name, purpose, and target platforms, then separate “the thing I want to build” into concrete capabilities. It is acceptable not to know the full requirements yet: choose the closest use case, ask Mint for feature suggestions, and add or remove items from there.
 
-![Project wizard with name, location, use case, and target platforms](assets/screenshots/project-create.png)
-
 ### Step 3: express visual preference through pages, not terminology
 
 Visual styles are not presented as abstract labels. Each direction is rendered as a complete page, with web and mobile previews and support for a custom description. The user does not need design vocabulary to judge whether the result feels right.
-
-![Cyberpunk style shown as a complete interactive page in the project wizard](assets/screenshots/style-select.png)
 
 ### Step 4: define completeness and delivery boundaries
 
@@ -133,22 +133,10 @@ The final step grounds the project in more concrete constraints: whether this ve
 
 Once the four steps are confirmed, Mint turns the project scope into subsequent tasks. UI projects can be tried through a local prototype link before implementation is approved. During development, task progress and run scripts remain beside the conversation. Repeatable commands live in the run panel, so starting, stopping, and inspecting logs do not require leaving the workspace.
 
-| Task progress | Run scripts |
-|---|---|
-| ![Task list alongside a project conversation](assets/screenshots/task-panel.png) | ![Run panel with local preview and project scripts](assets/screenshots/run-panel.png) |
-
 <details>
 <summary>More workspace tools: agent templates, skills, input history, and pinned notes</summary>
 
-Choose agent responsibilities and reuse skills and MCP integrations in settings. During a conversation, revisit earlier prompts or keep useful output visible as a floating note.
-
-| Agent templates | Skills and integrations |
-|---|---|
-| ![Built-in Mint, Mint-D, Builder, and Evaluator agent templates](assets/screenshots/agent-templates.png) | ![Skill settings showing discovered skills and enable controls](assets/screenshots/skills-mcp.png) |
-
-| Input history | Pinned notes |
-|---|---|
-| ![Searchable prompt history in a side drawer](assets/screenshots/history-drawer.png) | ![Important output pinned beside the conversation](assets/screenshots/pin-notes.png) |
+Adjust collaboration modes, reuse skills, and connect MCP tools in Settings. During a conversation, revisit earlier prompts or pin useful output as a floating note.
 
 </details>
 
@@ -164,7 +152,7 @@ Default local storage is split across:
 | `<project>/.easymint/` | Project configuration, to-dos, and project-specific knowledge |
 | `~/.easymint/` | App settings, provider credentials, sessions, skills, and project runtimes |
 
-Provider credentials are stored locally in plaintext. MCP OAuth credentials use the operating system's secure storage when available, with a plaintext fallback on Linux systems without a keyring. Keep the global data directory private.
+Development chat provider credentials are stored locally in plaintext. MCP OAuth credentials use the operating system's secure storage when available, with a plaintext fallback on Linux systems without a keyring. MiBo uses separate provider settings on its host.
 
 | Permission mode | Typical use | Boundary |
 |---|---|---|
@@ -203,7 +191,6 @@ The modes differ as follows:
 - **Mint (project manager)**: understands requirements, plans tasks when needed, coordinates agents, and tracks progress.
 - **Builder (coding)**: implements tasks, runs tests, and fixes problems; supports TDD.
 - **Evaluator (acceptance)**: checks the result against requirements and returns incomplete work for revision.
-- **Mint-D (UI design)**: produces HTML prototypes using the brand library and design guidelines.
 - **General subagents**: handle typed exploration, review, and implementation tasks, returning summaries to the main session.
 
 Task progress is visible in the panel. Role-specific tasks use their assigned templates; general tasks use standard subagents. Delegation depth and task types are controlled.
@@ -243,12 +230,7 @@ Ask Mint to remember, correct, or forget important details in chat. View and edi
 
 Presets include **Anthropic, OpenAI, OpenAI Codex, GitHub Copilot, OpenRouter, DeepSeek, Zhipu GLM (Z.AI), Kimi, MiniMax, Qwen, Xiaomi MiMo, xAI, Google Gemini, and OpenCode**. Custom OpenAI- and Anthropic-compatible providers are also supported. Configure multiple providers and switch between them. A separate vision model can handle image understanding and interface checks.
 
-Authentication depends on the provider:
-
-- **Account login (browser authorization)**: available presets include Anthropic (token-based charges rather than plan allowance), OpenAI Codex (ChatGPT Plus / Pro account), GitHub Copilot (subscription account), OpenRouter, Kimi Coding, and xAI.
-- **API key**: used by the other built-in presets—including OpenAI, DeepSeek, Zhipu GLM / Z.AI, MiniMax, Qwen, Google Gemini, Xiaomi MiMo, and OpenCode—and custom providers. Keys and account credentials are stored locally **in plaintext under `~/.easymint/`**, comparable to `.npmrc`, `git-credentials`, or `~/.aws/credentials`. MCP OAuth credentials use OS-protected storage when available; see the privacy document for fallback behavior. See [PRIVACY.md](PRIVACY.md).
-
-> Supported authentication methods come from the built-in engine's provider declarations. The settings selector appears only when both methods are supported. **OpenAI and OpenAI Codex are separate presets**: OpenAI uses the official API (`api.openai.com`) with an API key; OpenAI Codex uses the subscription endpoint (`chatgpt.com/backend-api`) with account login.
+Use an API key or browser sign-in, depending on the provider. The OpenAI preset uses an API key, and the OpenAI Codex preset uses account sign-in. Usage limits and fees follow your provider's rules. If you choose to reuse a local provider for MiBo, its API key is copied to the MiBo host's separate configuration. See [Privacy & Data Handling](PRIVACY.md).
 
 ## Web search
 
@@ -322,13 +304,7 @@ npm run lint         # ESLint + TypeScript checks
 
 For Windows source development, first run `node scripts/prepare-windows-runtime.cjs --arch x64` (`--arch arm64` for ARM64) to prepare the bundled runtime resources. Windows packaging prepares the matching architecture automatically.
 
-Requires a Node.js environment. The installer configures Electron downloads through `ELECTRON_MIRROR`, preserving an existing value. For lockfile installation, use `node scripts/install-deps.cjs ci`.
-
-## Development story
-
-EasyMint's development is itself an experiment in AI coding: approximately 99% of the project was produced using DeepSeek models (the lowest-cost flash tier since July), growing from a 14-file shell template into a desktop product.
-
-[**Building a desktop coding agent with a low-cost model**](PROJECT_STORY.md) (Chinese).
+Requires Node.js 22.19.0 or newer. The installer preserves an existing `ELECTRON_MIRROR` value. For lockfile installation, use `node scripts/install-deps.cjs ci`.
 
 ## Contact
 

@@ -32,9 +32,7 @@
 
 EasyMint 内置 [Pi Coding Agent](https://github.com/earendil-works/pi) 编程引擎，支持 macOS、Windows 和 Linux：新手可以通过项目引导逐步推进，开发者可以把它作为日常的多 Agent 编程工作台。
 
-![EasyMint 启动后的首页：左侧项目与会话，中间是「开始创造」和输入框](assets/screenshots/site-00-hero.webp)
-
-*在项目会话中先阅读交付结论，需要时展开思考与工具过程。截图暂用中文界面，应用同时支持英文。*
+![EasyMint 的项目侧栏和「开始创造」工作区](assets/screenshots/site-00-hero.webp)
 
 ## 设计理念：先让想法成为可以讨论的项目
 
@@ -76,7 +74,7 @@ sudo xattr -rd com.apple.quarantine /Applications/EasyMint.app
 4. 点「仍要打开」，输入密码或用 Touch ID 确认
 5. 再双击一次 EasyMint，这次弹窗里会出现「打开」按钮，点它
 
-**每次手动下载新安装包都要再放行一次**：新下载的 dmg 会重新带上隔离标记。应用内自动更新不受影响（不经过浏览器，不会带隔离标记）。卸载旧版不会删除项目、会话或设置——它们都在 `~/.easymint/`。
+**每次手动下载新安装包都要再放行一次**：新下载的 dmg 会重新带上隔离标记。应用内自动更新不受影响（不经过浏览器，不会带隔离标记）。应用设置和开发会话默认保存在 `~/.easymint/`，项目文件保存在各自的项目目录。
 
 Windows 若出现 SmartScreen 提示，点「更多信息」→「仍要运行」；Linux 的 AppImage 需要先 `chmod +x`。
 
@@ -97,7 +95,7 @@ Windows 默认使用系统 PowerShell，安装包自带 Node.js、npm 和 Git。
 
 - **项目引导与视觉方向**——从对话或四步表单开始，在完整页面中预览网页与移动端风格，也可补充自己的设计描述
 - **原型与交付**——先试用 HTML 原型，再确认实现。可在聊天中查看交互页面、流程图和每轮文件变更
-- **多 Agent 分工**——Mint 协调需求与任务，Builder、Evaluator 和自定义角色按需执行或审查。新建会话时可组合 UI 设计、领域引导和自定义模式
+- **多 Agent 分工**——Mint 按需安排实现、验收和资料调查。新建会话时可组合 UI 设计、领域引导和自定义模式
 - **MiBo 助手**——在同一条对话里安排后台任务、按主题查看进度，也可让 MiBo 处理已授权设备上的项目。MiBo 可在本机或自托管服务器上运行，已配对设备可同步对话
 - **会话工作台**——多 Tab、多窗口、归档恢复、历史输入检索与悬浮便签。关闭到托盘后，可选择恢复单个窗口
 - **聊天输入**——支持 DeepSeek 语音转写、提示词优化、草稿自动保存和消息排队，可在聊天中展开预览图片和文件
@@ -109,16 +107,11 @@ Windows 默认使用系统 PowerShell，安装包自带 Node.js、npm 和 Git。
 - **Skills 与工具集成**——复用 Claude Code、Codex、GitHub Agent Skills 生态，连接 MCP 工具；原生 Pi 扩展需明确授权，并用于完全访问会话
 - **本地数据与权限控制**——开发会话和项目文件默认留在本机，可选只读、标准或完全访问，也可通过局域网迁移项目与会话
 
-## 界面一览
+## 界面预览
 
-八张实拍，按一次真实项目的推进顺序排下来：先理清要做什么，再挑风格、看原型，最后是任务、运行与留存。绿色框标出的，是这一步真正要看的位置。
-
-|  |  |
+| 项目引导 | 原型预览 |
 |---|---|
-| <img src="assets/screenshots/site-01-guide.webp" width="400" alt="新建项目第一步：项目名称、项目目录、用途与目标平台"><br>**01 · 想法还模糊？从几个选择开始**<br>用途、功能、风格、交付按顺序理清 | <img src="assets/screenshots/site-02-style.webp" width="400" alt="UI 风格选择：左侧风格列表，右侧完整页面预览"><br>**02 · 喜欢什么风格，看过再决定**<br>15 套风格都以完整页面呈现 |
-| <img src="assets/screenshots/site-03-prototype.webp" width="400" alt="照片墙项目在浏览器中打开的可交互原型"><br>**03 · 先点开试试，再让想法落地**<br>先出可交互原型，本机就能试 | <img src="assets/screenshots/site-04-tasks.webp" width="400" alt="会话旁的任务面板，五条任务标记完成（绿色框标出）"><br>**04 · 做到哪了，不用一直追问**<br>任务逐项确认，进度摆在旁边 |
-| <img src="assets/screenshots/site-05-run.webp" width="400" alt="运行面板中的本地预览、打开页面与更新素材脚本（绿色框标出）"><br>**05 · 写完之后，亲手运行看看**<br>启动、日志、打开页面都在这里 | <img src="assets/screenshots/site-06-agents.webp" width="400" alt="Mint、Mint-D、Builder 与 Evaluator 四个内置 Agent 模板"><br>**06 · 有人动手，也有人检查**<br>实现与验收分开，各司其职 |
-| <img src="assets/screenshots/site-07-history.webp" width="400" alt="右侧历史输入抽屉，列出这个项目过去的指令与时间（绿色框标出）"><br>**07 · 之前怎么说的，随时找回来**<br>按时间排着历次指令与提问 | <img src="assets/screenshots/site-08-notes.webp" width="400" alt="把重要结论钉成悬浮便签，固定在会话旁边"><br>**08 · 重要的结论，留在手边**<br>重要内容钉成便签固定在旁边 |
+| ![新建项目时填写名称、用途和目标平台](assets/screenshots/site-01-guide.webp) | ![浏览器中的交互式原型](assets/screenshots/site-03-prototype.webp) |
 
 ## 项目如何开始：四步定义，然后进入协作
 
@@ -150,7 +143,7 @@ Windows 默认使用系统 PowerShell，安装包自带 Node.js、npm 和 Git。
 <details>
 <summary>更多工作台工具：Agent 模板、Skills、历史输入与内容便签</summary>
 
-在设置中选择 Agent 职责，复用已有 Skills 与 MCP 集成；对话过程中，可以查找之前的输入，也可以把重要输出钉成悬浮便签。对应的界面见上面的「界面一览」。
+可以在设置中调整协作模式、复用 Skills 和连接 MCP 工具。对话中可查找历史输入，也可把重要输出钉成悬浮便签。
 
 </details>
 
@@ -166,7 +159,7 @@ EasyMint 自身**没有账号系统、遥测或项目方运营的云存储**。�
 | `<project>/.easymint/` | 项目配置与待办 |
 | `~/.easymint/` | 应用设置、供应商凭据、会话、技能与项目运行区 |
 
-供应商凭据以明文保存在本机；MCP OAuth 凭据优先使用系统安全存储，Linux 缺少可用钥匙串时会回退为明文。请妥善保管全局数据目录。
+开发会话的供应商凭据以明文保存在本机。MCP OAuth 凭据优先使用系统安全存储，Linux 缺少可用钥匙串时会回退为明文。MiBo 使用主机上的独立供应商配置。
 
 | 权限档位 | 适用操作 | 边界 |
 |---|---|---|
@@ -244,14 +237,9 @@ EasyMint 与主流 AI 编程工具的 skill 生态互通，已有的技能资产
 
 ## AI 供应商
 
-内置 **Anthropic、OpenAI、OpenAI Codex、GitHub Copilot、OpenRouter、DeepSeek、智谱 GLM（Z.AI）、Kimi、MiniMax、Qwen、小米 MiMo、xAI、Google Gemini、OpenCode** 等主流平台预设，选中即可用；也支持自定义供应商（OpenAI / Anthropic 兼容协议）；可同时配置多个供应商并随时切换；**视觉模型独立配置**（图片理解、界面验证等场景可选专用模型）。
+内置 **Anthropic、OpenAI、OpenAI Codex、GitHub Copilot、OpenRouter、DeepSeek、智谱 GLM（Z.AI）、Kimi、MiniMax、Qwen、小米 MiMo、xAI、Google Gemini、OpenCode** 等供应商预设，也支持 OpenAI 或 Anthropic 兼容的自定义接口。可在已配置的供应商之间切换，并为图片理解配置独立的视觉模型。
 
-两种接入方式，按供应商二选一（部分供应商两种都支持，可在设置里切换）：
-
-- **账号登录（浏览器授权）**——不用自备 API Key，在应用内点登录、浏览器里完成授权即可：**Anthropic**（订阅用量按 token 计费，不占套餐额度）、**OpenAI Codex**（用 ChatGPT Plus / Pro 订阅账号登录）、**GitHub Copilot**（订阅账号）、**OpenRouter**、**Kimi Coding**、**xAI**
-- **API Key**——其余内置供应商（**OpenAI**、DeepSeek、智谱 GLM / Z.AI、MiniMax、Qwen、Google Gemini、小米 MiMo、OpenCode 等）与自定义供应商；密钥与账号凭据一样只存在本机，**以明文存放于 `~/.easymint/`**（与 `.npmrc`、`git-credentials`、`~/.aws/credentials` 同类做法；MCP OAuth 凭据优先使用系统安全存储，回退行为见隐私说明）——详见 [PRIVACY.md](PRIVACY.md)
-
-> 某家供应商支持哪种接入方式，由内置引擎的能力声明决定——设置页的「认证方式」分段只在**两种都支持**的供应商上出现，只支持一种的不会给你一个填了也没用的输入框。**注意「OpenAI」与「OpenAI Codex」是两个独立预设**：前者是 OpenAI 官方 API（`api.openai.com`），只能填密钥；后者的接口对应 Codex 订阅（`chatgpt.com/backend-api`），只能账号登录。选哪个预设，决定你能用哪种方式接入。
+根据供应商预设选择 API Key 或浏览器账号授权。OpenAI 预设使用 API Key，OpenAI Codex 预设使用账号授权。套餐额度与费用以供应商规则为准。为 MiBo 选择复用本机供应商时，API Key 会复制到 MiBo 主机的独立配置中。详见 [隐私与数据处理](PRIVACY.md)。
 
 ## 联网搜索
 
@@ -326,13 +314,7 @@ npm run lint         # ESLint + TypeScript 类型检查
 
 Windows 源码开发时，先运行 `node scripts/prepare-windows-runtime.cjs --arch x64` 准备内置运行环境资源（ARM64 使用 `--arch arm64`）；Windows 打包会自动准备对应架构资源。
 
-需要 Node.js 环境。安装脚本通过 `ELECTRON_MIRROR` 配置 Electron 下载镜像；已有环境变量会保留。锁文件安装可使用 `node scripts/install-deps.cjs ci`。
-
-## 开发纪事
-
-EasyMint 的开发本身就是一次「AI 编程」实践：项目约 99% 由 DeepSeek 模型完成（7 月起为最便宜的 flash 档），从 14 个文件的 shell 模板长成如今的桌面产品。
-
-[**用最便宜的模型，做出专业级的桌面编程 Agent**](PROJECT_STORY.md)
+需要 Node.js 22.19.0 或更新版本。安装脚本保留已有的 `ELECTRON_MIRROR` 设置。按锁文件安装可使用 `node scripts/install-deps.cjs ci`。
 
 ## 合作与交流
 
