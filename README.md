@@ -15,7 +15,7 @@
 
 <p align="center">
   <a href="https://github.com/tianemon/EasyMint/releases"><img src="https://img.shields.io/github/v/release/tianemon/EasyMint?style=flat-square&color=16a34a" alt="Version" /></a>
-  <img src="https://img.shields.io/badge/Pi%20Coding%20Agent-1.8.0-blue?style=flat-square" alt="Pi Coding Agent" />
+  <img src="https://img.shields.io/badge/Engine-Pi%20Coding%20Agent-blue?style=flat-square" alt="Pi Coding Agent" />
   <img src="https://img.shields.io/badge/license-MIT-green?style=flat-square" alt="License" />
 </p>
 
@@ -96,22 +96,18 @@ Windows 默认使用系统 PowerShell，安装包自带 Node.js、npm 和 Git。
 ## 核心特性
 
 - **项目引导与视觉方向**——从对话或四步表单开始，在完整页面中预览网页与移动端风格，也可补充自己的设计描述
-- **可交互原型**——先试用页面，再确认实现；静态 HTML 提供可点击的本地预览链接，无需单独配置服务器
+- **原型与交付**——先试用 HTML 原型，再确认实现。可在聊天中查看交互页面、流程图和每轮文件变更
 - **多 Agent 分工**——Mint 协调需求与任务，Builder、Evaluator 和自定义角色按需执行或审查。新建会话时可组合 UI 设计、领域引导和自定义模式
+- **MiBo 助手**——在同一条对话里安排后台任务、按主题查看进度，也可让 MiBo 处理已授权设备上的项目。MiBo 可在本机或自托管服务器上运行，已配对设备可同步对话
 - **会话工作台**——多 Tab、多窗口、归档恢复、历史输入检索与悬浮便签。关闭到托盘后，可选择恢复单个窗口
-- **记忆**——用对话记住、更正或忘记重要内容，设置中查看 `MEMORY.md`，控制记忆和后台整理
+- **聊天输入**——支持 DeepSeek 语音转写、提示词优化、草稿自动保存和消息排队，可在聊天中展开预览图片和文件
+- **记忆**——通过对话记住、更正或忘记重要内容，可查看 Markdown 记忆并管理后台整理。MiBo 有独立记忆，可跟进用户关心的事项
+- **定时任务**——在开发会话或 MiBo 中安排一次性或重复提醒，也可到点唤醒原会话执行任务
 - **任务、待办与运行脚本**——跟进开发任务和 Issue，收集后续想法；运行已配置的项目命令，查看端口状态与彩色日志。运行面板读取项目的 `.easymint/run.json`
 - **模型与图像能力**——切换供应商或自定义兼容接口，使用支持识图的模型、生成图片素材，也可通过自动路由搭配规划与执行模型
+- **联网工具**——支持 Tavily、DeepSeek、百度千帆和火山豆包，可分别配置网页搜索与正文抓取服务
 - **Skills 与工具集成**——复用 Claude Code、Codex、GitHub Agent Skills 生态，连接 MCP 工具；原生 Pi 扩展需明确授权，并用于完全访问会话
 - **本地数据与权限控制**——开发会话和项目文件默认留在本机，可选只读、标准或完全访问，也可通过局域网迁移项目与会话
-
-## 1.8.0 主要更新
-
-- **MiBo 助手**可以运行在本机 EasyMint、局域网服务器或云服务器上。已配对设备共享 MiBo 对话，消息送达主机后短暂显示「已读」。可以在 MiBo 中安排后台任务、按主题回看进展，也可授权它管理指定设备上的项目。
-- **定时任务**支持一次或重复提醒，也能在指定时间唤醒原会话执行任务。可以由开发会话或 MiBo 创建，并在界面中查看和管理。
-- **聊天输入**支持 DeepSeek 语音转写、提示词优化、草稿自动保存和消息排队。发送的图片和文件可展开预览。
-- **交付与记忆**支持在聊天中查看流程图、交互式 HTML 和回合文件变更。记忆使用可查看的 Markdown，MiBo 有独立的记忆与后台关注设置。
-- **联网工具**新增百度千帆和火山豆包搜索。搜索与正文抓取可以分别选择服务。
 
 ## 界面一览
 
@@ -314,7 +310,7 @@ EasyMint 在**同一局域网内**提供手机与桌面端的连接。扫码配�
 | 状态管理 | Zustand 5 |
 | 代码编辑器 / 终端 | Monaco Editor / xterm.js |
 | 插件生态 | Pi Extensions / Model Context Protocol SDK |
-| AI 引擎 | Pi Coding Agent 1.8.0 |
+| AI 引擎 | Pi Coding Agent |
 
 ## 本地开发
 

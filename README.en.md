@@ -15,7 +15,7 @@
 
 <p align="center">
   <a href="https://github.com/tianemon/EasyMint/releases"><img src="https://img.shields.io/github/v/release/tianemon/EasyMint?style=flat-square&color=16a34a" alt="Version" /></a>
-  <img src="https://img.shields.io/badge/Pi%20Coding%20Agent-1.8.0-blue?style=flat-square" alt="Pi Coding Agent" />
+  <img src="https://img.shields.io/badge/Engine-Pi%20Coding%20Agent-blue?style=flat-square" alt="Pi Coding Agent" />
   <img src="https://img.shields.io/badge/license-MIT-green?style=flat-square" alt="License" />
 </p>
 
@@ -89,21 +89,18 @@ Static prototype links are **local to your computer and remain available while E
 ## Features
 
 - **Project guidance and visual direction**: start from conversation or a four-step form, preview complete page styles for web and mobile, and add your own design brief.
-- **Interactive prototypes**: try a page before implementation. Static HTML previews come with a clickable local link without requiring a separate server setup.
+- **Prototypes and deliverables** let you try HTML prototypes before implementation and review interactive pages, diagrams, and file changes by turn in chat.
 - **Multi-agent work**: Mint coordinates requirements and tasks; Builder, Evaluator, Mint-D, and custom agents can take on suitable implementation, review, design, and research work. Progress and results stay visible.
+- **MiBo** runs locally or on a self-hosted server and syncs chat across paired devices. Delegate tasks, track progress by topic, and work with projects on devices you've granted MiBo access to.
 - **A conversation workspace**: multiple tabs and windows, archived sessions, searchable input history, floating pinned notes, and execution records that keep conclusions visible while thinking and tools stay folded. Monitor context usage and compact long conversations when needed.
+- **Chat input** supports DeepSeek voice transcription, prompt refinement, automatic draft saving, message queues, and in-chat previews of sent images and files.
+- **Memory** lets you ask Mint to remember, correct, or forget details in chat. Read memory files in Markdown and control background organization. MiBo keeps its own memory and can follow up on topics you care about.
+- **Scheduled tasks** let you set one-time or recurring reminders from a development chat or MiBo, and wake an existing chat to run a task at the scheduled time.
 - **Tasks, to-dos, and run scripts**: track development tasks and issues, collect follow-up ideas, and run configured project commands with port status and colored logs. The run panel reads the project's `.easymint/run.json` configuration.
 - **Models and image tools**: choose providers or compatible custom endpoints, use image-capable models, generate image assets, or use planning and execution models through automatic routing.
+- **Web tools** support Tavily, DeepSeek, Baidu Qianfan, and Doubao. Choose separate services for web search and page fetching.
 - **Skills and integrations**: reuse skills from Claude Code, Codex, and GitHub Agent Skills, connect MCP tools, and explicitly approve native Pi extensions for Full access sessions.
 - **Local data and controlled access**: development chats and project files stay local by default. Select Read-only, Standard, or Full access, and transfer projects and sessions between paired devices over the local network.
-
-## What's new in 1.8.0
-
-- **MiBo** can run in EasyMint on your computer, on a LAN server, or on a cloud server you manage. Paired devices share the MiBo chat, with a brief read receipt when the host receives a message. Delegate work, revisit progress by topic, or grant MiBo access to projects on a paired device.
-- **Scheduled tasks** support one-time or recurring reminders and can wake an existing chat to run a task. Create them from a development chat or MiBo and manage them in the app.
-- **Chat input** supports DeepSeek voice transcription, prompt refinement, automatic draft saving, and message queues. Open sent images and files from chat.
-- **Deliverables and memory** include in-chat diagrams, interactive HTML, and file changes by turn. Memory is stored in readable Markdown. MiBo has its own memory and follow-up settings.
-- **Web tools** add Baidu Qianfan and Doubao for search. Choose separate services for search and page fetching.
 
 ## How a project begins: four steps, then collaboration
 
@@ -310,7 +307,7 @@ Switching language does not rewrite chat history, user-defined names, project fi
 | State | Zustand 5 |
 | Editor / terminal | Monaco Editor / xterm.js |
 | Plugins | Pi Extensions / Model Context Protocol SDK |
-| AI engine | Pi Coding Agent 1.8.0 |
+| AI engine | Pi Coding Agent |
 
 ## Local development
 
