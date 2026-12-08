@@ -1,0 +1,66 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="robots" content="noindex,nofollow">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; style-src 'self' 'unsafe-inline'; frame-src 'self'; object-src 'none'; base-uri 'none'">
+<title>EasyMint · 界面样板</title>
+<link rel="icon" href="../assets/icon.png">
+<link rel="stylesheet" href="../assets/frame-fit.css?v=1">
+<script defer src="../assets/frame-fit.js?v=1"></script>
+
+<style>
+:root{color-scheme:dark;font:15px system-ui,sans-serif;color:#f2eefb;background:#17161c}
+*{box-sizing:border-box}body{max-width:1160px;margin:auto;padding:48px clamp(12px,4vw,42px)}
+header{padding-bottom:22px}p{color:#bbb4c8;line-height:1.65}h1{font-size:clamp(32px,5vw,58px);letter-spacing:-.045em;margin:12px 0}
+small{color:#d0b8ff;font-weight:650}nav{display:flex;gap:6px 8px;flex-wrap:wrap;margin:20px 0 0}
+a{color:#e6d9fa;text-decoration:none;border:1px solid #514a60;padding:7px 10px;border-radius:8px;background:#26232f;font-size:13px}
+a:hover{background:#383048}a:focus-visible{outline:2px solid #d4b5ff}
+section{margin:26px 0 38px;scroll-margin-top:20px}h2{font-size:18px}.reference-frame{border-radius:14px;outline:1px solid #514a60;pointer-events:none}
+</style>
+</head>
+<body>
+<header><small>EasyMint · 只读界面样板</small><h1>界面样板</h1>
+<p>直接对照正式版界面。与官网互动工作台共用组件和示例，不执行连接、不调用模型。</p>
+<nav aria-label="样板目录">
+<a href="#window">新窗口</a>
+<a href="#create">创建项目</a>
+<a href="#mibo">MiBo 助手</a>
+<a href="#pin">钉住消息</a>
+<a href="#assets">项目资产</a>
+<a href="#changes">查看本轮改动</a>
+<a href="#queue">消息队列</a>
+<a href="#composer">对话与模型</a>
+<a href="#html">内嵌 HTML</a>
+<a href="#links">文件引用</a>
+<a href="#features">流程图</a>
+<a href="#schedule">定时任务与关注</a>
+<a href="#quota">额度用量</a>
+<a href="#input">语音与提示词</a>
+<a href="#search">联网搜索</a>
+<a href="#mibo-setup">Mint 配置 MiBo · 云部署确认</a>
+<a href="#mibo-devices">MiBo · 设备授权</a>
+<a href="#mibo-task">MiBo · 后台任务回报</a>
+</nav></header>
+<main>
+<section id="window"><h2>新窗口</h2><div class="reference-frame em-frame-fit"><iframe title="新窗口" src="./index.html?scene=window&amp;reference=static" sandbox="allow-scripts allow-same-origin" loading="lazy" inert tabindex="-1"></iframe></div></section>
+<section id="create"><h2>创建项目</h2><div class="reference-frame em-frame-fit"><iframe title="创建项目" src="./index.html?scene=create&amp;reference=static" sandbox="allow-scripts allow-same-origin" loading="lazy" inert tabindex="-1"></iframe></div></section>
+<section id="mibo"><h2>MiBo 助手</h2><div class="reference-frame em-frame-fit"><iframe title="MiBo 助手" src="./index.html?scene=mibo&amp;reference=static" sandbox="allow-scripts allow-same-origin" loading="lazy" inert tabindex="-1"></iframe></div></section>
+<section id="pin"><h2>钉住消息</h2><div class="reference-frame em-frame-fit"><iframe title="钉住消息" src="./index.html?scene=pin&amp;reference=note" sandbox="allow-scripts allow-same-origin" loading="lazy" inert tabindex="-1"></iframe></div></section>
+<section id="assets"><h2>项目资产</h2><div class="reference-frame em-frame-fit"><iframe title="项目资产" src="./index.html?scene=assets&amp;reference=files" sandbox="allow-scripts allow-same-origin" loading="lazy" inert tabindex="-1"></iframe></div></section>
+<section id="changes"><h2>查看本轮改动</h2><div class="reference-frame em-frame-fit"><iframe title="查看本轮改动" src="./index.html?scene=changes&amp;reference=static" sandbox="allow-scripts allow-same-origin" loading="lazy" inert tabindex="-1"></iframe></div></section>
+<section id="queue"><h2>消息队列</h2><div class="reference-frame em-frame-fit"><iframe title="消息队列" src="./index.html?scene=queue&amp;reference=static" sandbox="allow-scripts allow-same-origin" loading="lazy" inert tabindex="-1"></iframe></div></section>
+<section id="composer"><h2>对话与模型</h2><div class="reference-frame em-frame-fit"><iframe title="对话与模型" src="./index.html?scene=composer&amp;reference=static" sandbox="allow-scripts allow-same-origin" loading="lazy" inert tabindex="-1"></iframe></div></section>
+<section id="html"><h2>内嵌 HTML</h2><div class="reference-frame em-frame-fit"><iframe title="内嵌 HTML" src="./index.html?scene=html&amp;reference=static" sandbox="allow-scripts allow-same-origin" loading="lazy" inert tabindex="-1"></iframe></div></section>
+<section id="links"><h2>文件引用</h2><div class="reference-frame em-frame-fit"><iframe title="文件引用" src="./index.html?scene=links&amp;reference=static" sandbox="allow-scripts allow-same-origin" loading="lazy" inert tabindex="-1"></iframe></div></section>
+<section id="features"><h2>流程图</h2><div class="reference-frame em-frame-fit"><iframe title="流程图" src="./index.html?scene=features&amp;reference=static" sandbox="allow-scripts allow-same-origin" loading="lazy" inert tabindex="-1"></iframe></div></section>
+<section id="schedule"><h2>定时任务与关注</h2><div class="reference-frame em-frame-fit"><iframe title="定时任务与关注" src="./index.html?scene=schedule&amp;reference=static" sandbox="allow-scripts allow-same-origin" loading="lazy" inert tabindex="-1"></iframe></div></section>
+<section id="quota"><h2>额度用量</h2><div class="reference-frame em-frame-fit"><iframe title="额度用量" src="./index.html?scene=quota&amp;reference=static" sandbox="allow-scripts allow-same-origin" loading="lazy" inert tabindex="-1"></iframe></div></section>
+<section id="input"><h2>语音与提示词</h2><div class="reference-frame em-frame-fit"><iframe title="语音与提示词" src="./index.html?scene=input&amp;reference=static" sandbox="allow-scripts allow-same-origin" loading="lazy" inert tabindex="-1"></iframe></div></section>
+<section id="search"><h2>联网搜索</h2><div class="reference-frame em-frame-fit"><iframe title="联网搜索" src="./index.html?scene=search&amp;reference=static" sandbox="allow-scripts allow-same-origin" loading="lazy" inert tabindex="-1"></iframe></div></section>
+<section id="mibo-setup"><h2>Mint 配置 MiBo · 云部署确认</h2><div class="reference-frame em-frame-fit"><iframe title="Mint 配置 MiBo · 云部署确认" src="./index.html?scene=mibo&amp;reference=setup" sandbox="allow-scripts allow-same-origin" loading="lazy" inert tabindex="-1"></iframe></div></section>
+<section id="mibo-devices"><h2>MiBo · 设备授权</h2><div class="reference-frame em-frame-fit"><iframe title="MiBo · 设备授权" src="./index.html?scene=mibo&amp;reference=devices" sandbox="allow-scripts allow-same-origin" loading="lazy" inert tabindex="-1"></iframe></div></section>
+<section id="mibo-task"><h2>MiBo · 后台任务回报</h2><div class="reference-frame em-frame-fit"><iframe title="MiBo · 后台任务回报" src="./index.html?scene=mibo&amp;reference=task" sandbox="allow-scripts allow-same-origin" loading="lazy" inert tabindex="-1"></iframe></div></section>
+</main>
+</body></html>

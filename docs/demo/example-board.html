@@ -1,0 +1,17 @@
+<!doctype html><html lang="zh-CN"><meta charset="utf-8"><style>
+html,body{margin:0;background:#fbfaff;color:#27243b;font:14px system-ui}
+.prototype{box-sizing:border-box;width:100%;height:204px;padding:18px 23px;border:1px solid #e7e2f4;border-radius:11px;background:linear-gradient(110deg,#faf6ff,#f7f9ff);font:15px/1.4 system-ui;color:#28243d}
+.prototype *{box-sizing:border-box}.prototype h3{font-size:22px!important;line-height:1.25;margin:4px 0 14px!important;color:inherit}.prototype small{font-size:12px;color:#655d89;letter-spacing:.07em}
+.prototype nav{display:flex;gap:7px;margin:0 0 12px}.prototype button{border:1px solid #e3dcf2;background:white;padding:5px 12px;border-radius:7px;color:#453b66;font:13px system-ui}
+.prototype button[aria-pressed=true]{background:#633fc0;border-color:#633fc0;color:white}
+.prototype article{display:flex;align-items:center;justify-content:space-between;background:#fff;padding:10px 12px;border:1px solid #e7e3f4;border-radius:8px;font-size:14px}
+.prototype article span{font-size:12px;color:#6546ad;background:#f0ebfc;padding:3px 7px;border-radius:4px}
+.prototype [hidden]{display:none!important}
+</style><div class="prototype"><small>星舟项目 · 发布看板</small><h3>发布准备</h3>
+<nav><button type="button" data-tab="todo" aria-pressed="true">待处理</button><button type="button" data-tab="done" aria-pressed="false">已完成</button></nav>
+<article data-view="todo"><b>整理更新说明</b><span>待处理</span></article><article data-view="done" hidden><b>Windows 端验收</b><span>已通过</span></article></div>
+<script>
+const root=document.querySelector('.prototype');
+root.addEventListener('click',e=>{const tab=e.target.dataset.tab;if(!tab)return;root.querySelectorAll('button').forEach(b=>b.setAttribute('aria-pressed',String(b.dataset.tab===tab)));root.querySelectorAll('article').forEach(a=>a.hidden=a.dataset.view!==tab);});
+const size=()=>parent.postMessage({channel:'easymint.inline-page.v1',type:'size',height:204},'*');addEventListener('load',size);
+</script></html>

@@ -1,0 +1,1 @@
+async function e(){throw Error(`演示不打开 Word 文件。`)}export{e as renderAsync};

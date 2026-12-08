@@ -71,205 +71,133 @@
     });
   }
 
-  function initTour() {
-    var section = document.getElementById('tour');
-    if (!section) return;
-    var stage = section.querySelector('.tour-stage');
-    var cards = Array.from(section.querySelectorAll('.stack-card'));
-    var panels = Array.from(section.querySelectorAll('[data-tour-panel]'));
-    var dots = section.querySelector('.tour-dots');
-    var buttons = Array.from(dots.querySelectorAll('.dot'));
-    var counter = section.querySelector('[data-tour-index]');
-    var announcement = section.querySelector('[data-tour-announcement]');
-    var dialog = document.querySelector('.image-dialog');
-    var current = 0;
-    var renderRequest = 0;
-    var timer = null;
-    var FIRST_MS = 1800;
-    var AUTO_MS = 4200;
-    var remainingMs = FIRST_MS;
-    var deadline = 0;
-    var hasActivated = false;
-    var keyboardInteraction = false;
-    var reduce = window.matchMedia('(prefers-reduced-motion: reduce)');
-    // Pauses have independent causes. Mouse hover and mouse-selected controls
-    // do not stop playback; keyboard navigation and media dialogs still do.
-    var state = { focus: false, hidden: document.hidden, outside: 'IntersectionObserver' in window, reduced: reduce.matches, dialog: false, loading: false };
-    buttons.forEach(function (button) { button.querySelector('span').appendChild(document.createElement('i')); });
-
-    function resetClock(delay) {
-      clearTimeout(timer);
-      timer = null;
-      remainingMs = delay;
-      dots.style.setProperty('--auto-ms', delay + 'ms');
-      var bar = buttons[current].querySelector('i');
-      bar.style.animation = 'none';
-      void bar.offsetWidth;
-      bar.style.animation = '';
+  function initDemo() {
+    var station=document.querySelector('[data-reel]');
+    if(!station)return;
+    var stage=document.getElementById('reel-stage');
+    var frame=document.getElementById('demo-player');
+    var play=document.getElementById('reel-play');
+    var announce=document.getElementById('reel-announce');
+    var nav=station.querySelector('.reel-list');
+    var markers=Array.from(station.querySelectorAll('[data-demo]'));
+    var reduced=matchMedia('(prefers-reduced-motion:reduce)');
+    var scenedata={
+      window:['直接点「新建项目」或打开 MiBo。',9500],
+      create:['填写名称，选好功能、界面风格和交付方式。',13000],
+      mibo:['试一次后台派单，聊天不用等；也可以体验部署、配对与设备授权。',14500],
+      pin:['拖动或收起展开的便签，点边缘的贴纸重新展开。',10500],
+      assets:['浏览项目文件与聊天产物，或点回复中的引用打开同一份文档。',11000],
+      changes:['展开本轮改动，逐行查看两个文件的前后差异。',10500],
+      queue:['任务在跑时，试着加入一条消息，再引导、撤回编辑或删除。',12000],
+      composer:['发送一条消息，或打开输入框下方的模型和思考等级菜单。',12500],
+      html:['在聊天窗口里直接筛选发布看板。',9500],
+      links:['点回复里的蓝色链接，打开项目文档的预览。',9500],
+      features:['流程图直接显示在对话中。',9500],
+      schedule:['看定时任务怎样回到原会话执行，以及 MiBo 怎样回报关注结果。',10500],
+      quota:['并排对照 DeepSeek 的 API 余额和 Codex 套餐的剩余额度。',10500],
+      input:['看录音、转写和优化前后的草稿。',10500],
+      search:['看一条带来源的搜索回答，结果和出处在同一条消息里。',10000]
+    };
+    var scenes=markers.map(function(button){
+      var id=button.dataset.demo;
+      return [id,button.querySelector('span').textContent].concat(scenedata[id]);
+    });
+    var index=0,elapsed=0,last=0,raf=0,ready=false;
+    var running=!reduced.matches,visible=!('IntersectionObserver' in window),hover=false,controlsFocused=false;
+    var bridge='easymint.website.v1';
+    var retry=0, failed=false;
+    function reload(reset){
+      ready=false;failed=false;
+      var url=new URL(frame.src);url.searchParams.set('scene',scenes[index][0]);
+      url.searchParams.set('retry',String(++retry));
+      if(reset)url.searchParams.set('reset','1');else url.searchParams.delete('reset');
+      frame.src=url.href;
     }
-
-    function syncPlayback() {
-      var stopped = Object.keys(state).some(function (key) { return state[key]; });
-      if (stopped && timer !== null) {
-        remainingMs = Math.max(0, deadline - performance.now());
-        clearTimeout(timer);
-        timer = null;
+    function send(type){
+      if(ready)frame.contentWindow.postMessage({channel:bridge,type:type,scene:scenes[index][0]},location.origin);
+    }
+    function progress(){markers[index].style.setProperty('--reel-progress',Math.min(1,elapsed/scenes[index][3]));}
+    function paint(){
+      var s=scenes[index];
+      document.getElementById('reel-title').textContent=s[1];
+      document.getElementById('demo-caption').textContent=s[2];
+      markers.forEach(function(btn,i){
+        btn.style.setProperty('--reel-progress','0');
+        if(i===index)btn.setAttribute('aria-current','true');else btn.removeAttribute('aria-current');
+      });
+      progress();
+      if(!nav.contains(document.activeElement)){
+        var item=markers[index], rail=matchMedia('(max-width:1000px)').matches?item.parentElement:nav;
+        var active=item.getBoundingClientRect(), bounds=rail.getBoundingClientRect();
+        if(active.left<bounds.left)rail.scrollLeft+=active.left-bounds.left-8;
+        else if(active.right>bounds.right)rail.scrollLeft+=active.right-bounds.right+8;
+        if(active.top<bounds.top)rail.scrollTop+=active.top-bounds.top-6;
+        else if(active.bottom>bounds.bottom)rail.scrollTop+=active.bottom-bounds.bottom+6;
       }
-      dots.classList.toggle('is-paused', stopped);
-      if (!stopped && timer === null) {
-        deadline = performance.now() + remainingMs;
-        timer = setTimeout(function () {
-          timer = null;
-          remainingMs = AUTO_MS;
-          render(current + 1, false);
-        }, remainingMs);
+    }
+    function sync(){
+      var label=running?'暂停自动切换':'播放自动切换';
+      play.dataset.running=String(running);play.title=label;play.setAttribute('aria-label',label);
+      station.dataset.reelState=running?'playing':'paused';
+      last=0;
+      if(running&&ready&&visible&&!document.hidden&&!hover&&!controlsFocused){
+        if(!raf)raf=requestAnimationFrame(tick);
+      } else if(raf){cancelAnimationFrame(raf);raf=0;}
+    }
+    function select(next,user){
+      if(user)running=false;
+      index=(next+scenes.length)%scenes.length;elapsed=0;paint();if(failed)reload(false);else send('show');
+      if(user){
+        announce.textContent=scenes[index][1];sync();
+        if(matchMedia('(max-width:800px)').matches){
+          var bounds=station.getBoundingClientRect();if(bounds.top<65||bounds.top>innerHeight/2)station.scrollIntoView({block:'start',behavior:'instant'});
+        }
       }
     }
-
-    function warmNextImages() {
-      if (state.outside) return;
-      [1, 2].forEach(function (offset) { cards[(current + offset) % cards.length].querySelector('img').loading = 'eager'; });
+    function tick(now){
+      raf=0;
+      if(!running||!ready||document.hidden||!visible||hover||controlsFocused)return;
+      if(last)elapsed+=Math.min(now-last,180);
+      last=now;
+      if(elapsed>=scenes[index][3])select(index+1,false);
+      else progress();
+      raf=requestAnimationFrame(tick);
     }
-
-    function render(next, manual) {
-      var target = (next + cards.length) % cards.length;
-      var request = ++renderRequest;
-      var img = cards[target].querySelector('img');
-      img.loading = 'eager';
-      if (img.complete && img.naturalWidth) { activate(target, manual); return; }
-      // Keep the current complete screenshot visible while a full-resolution image loads.
-      state.loading = true;
-      stage.setAttribute('aria-busy', 'true');
-      syncPlayback();
-      img.decode().then(function () {
-        if (request === renderRequest) activate(target, manual);
-      }).catch(function () {
-        if (request !== renderRequest) return;
-        state.loading = false;
-        stage.setAttribute('aria-busy', 'false');
-        announcement.textContent = '截图暂时未能加载，请稍后重试。';
-        syncPlayback();
-      });
-    }
-
-    function activate(target, manual) {
-      state.loading = false;
-      stage.setAttribute('aria-busy', 'false');
-      current = target;
-      cards.forEach(function (card, i) {
-        var offset = (i - current + cards.length) % cards.length;
-        card.dataset.pos = offset === 0 ? '0' : offset === 1 ? '1' : offset === 2 ? '2' : offset === cards.length - 1 ? '-1' : 'x';
-        card.setAttribute('aria-hidden', String(i !== current));
-      });
-      panels.forEach(function (panel, i) {
-        panel.classList.toggle('is-active', i === current);
-        panel.setAttribute('aria-hidden', String(i !== current));
-        panel.inert = i !== current;
-      });
-      buttons.forEach(function (button, i) {
-        button.classList.toggle('is-active', i === current);
-        if (i === current) button.setAttribute('aria-current', 'true');
-        else button.removeAttribute('aria-current');
-      });
-      resetClock(hasActivated ? AUTO_MS : FIRST_MS);
-      hasActivated = true;
-      warmNextImages();
-      counter.textContent = String(current + 1).padStart(2, '0');
-      if (manual) announcement.textContent = '第 ' + (current + 1) + ' 张，共 ' + cards.length + ' 张：' + cards[current].querySelector('img').alt;
-      syncPlayback();
-    }
-
-    buttons.forEach(function (button, i) {
-      button.addEventListener('click', function () { render(i, true); });
+    frame.addEventListener('load',function(){frame.contentWindow.postMessage({channel:bridge,type:'hello'},location.origin);});
+    window.addEventListener('message',function(e){
+      var d=e.data;
+      if(e.origin!==location.origin||e.source!==frame.contentWindow||d?.channel!==bridge)return;
+      if(d.type==='ready'){ready=true;failed=false;send('show');sync();}
+      else if(d.type==='fault'){ready=false;failed=true;running=false;sync();}
+      else if(d.type==='recover'){running=false;reload(true);sync();}
+      else if(d.type==='interact'&&running){running=false;sync();}
+      else if(d.type==='scene'){
+        var next=scenes.findIndex(function(s){return s[0]===d.scene;});
+        if(next>=0&&next!==index){index=next;elapsed=0;paint();}
+      }
     });
-    dots.addEventListener('keydown', function (event) {
-      var next;
-      if (event.key === 'ArrowRight') next = current + 1;
-      else if (event.key === 'ArrowLeft') next = current - 1;
-      else if (event.key === 'Home') next = 0;
-      else if (event.key === 'End') next = cards.length - 1;
-      else return;
-      event.preventDefault();
-      render(next, true);
-      buttons[(next + cards.length) % cards.length].focus();
+    play.addEventListener('click',function(){running=!running;controlsFocused=false;sync();});
+    document.getElementById('demo-reset').addEventListener('click',function(){
+      running=false;elapsed=0;if(!ready||failed)reload(true);else send('reset');paint();sync();announce.textContent='已重置'+scenes[index][1];
     });
-    section.querySelector('[data-tour-prev]').addEventListener('click', function () { render(current - 1, true); });
-    section.querySelector('[data-tour-next]').addEventListener('click', function () { render(current + 1, true); });
-    document.addEventListener('keydown', function () { keyboardInteraction = true; }, true);
-    document.addEventListener('pointerdown', function () {
-      keyboardInteraction = false;
-      if (state.focus) { state.focus = false; syncPlayback(); }
-    }, true);
-    section.addEventListener('focusin', function (event) {
-      state.focus = keyboardInteraction;
-      syncPlayback();
+    markers.forEach(function(btn,i){btn.addEventListener('click',function(){select(i,true);});});
+    nav.addEventListener('keydown',function(e){
+      if(!['ArrowLeft','ArrowRight','ArrowUp','ArrowDown'].includes(e.key))return;
+      e.preventDefault();select(index+(['ArrowRight','ArrowDown'].includes(e.key)?1:-1),true);markers[index].focus();
     });
-    section.addEventListener('focusout', function (event) {
-      state.focus = keyboardInteraction && section.contains(event.relatedTarget);
-      syncPlayback();
-    });
-    document.addEventListener('visibilitychange', function () { state.hidden = document.hidden; syncPlayback(); });
-    reduce.addEventListener('change', function () { state.reduced = reduce.matches; syncPlayback(); });
-    if ('IntersectionObserver' in window) {
-      new IntersectionObserver(function (entries) {
-        var outside = !entries[0].isIntersecting;
-        warmNextImages();
-        if (outside === state.outside) return;
-        state.outside = outside;
-        warmNextImages();
-        syncPlayback();
-      }, { threshold: 0.15 }).observe(stage);
-    }
-    var pointerStart = null;
-    var swiped = false;
-    stage.addEventListener('pointerdown', function (event) { pointerStart = { x: event.clientX, y: event.clientY }; swiped = false; });
-    stage.addEventListener('pointerup', function (event) {
-      if (!pointerStart) return;
-      var dx = event.clientX - pointerStart.x;
-      var dy = event.clientY - pointerStart.y;
-      pointerStart = null;
-      if (Math.abs(dx) > 48 && Math.abs(dx) > Math.abs(dy) * 1.3) { swiped = true; render(current + (dx < 0 ? 1 : -1), true); }
-    });
-    stage.addEventListener('pointercancel', function () { pointerStart = null; swiped = false; });
-    var zoom = section.querySelector('[data-zoom]');
-    zoom.addEventListener('click', function () {
-      if (swiped) { swiped = false; return; }
-      var img = cards[current].querySelector('img');
-      showImage(cards[current].querySelector('.focus-shot') || img, String(current + 1).padStart(2, '0') + ' / ' + cards.length + ' · ' + img.alt);
-    });
-    function showImage(source, caption) {
-      dialog.querySelector('.dialog-stage').replaceChildren(source.cloneNode(true));
-      dialog.querySelector('p').textContent = caption;
-      state.dialog = true;
-      syncPlayback();
-      dialog.showModal();
-    }
-    var heroZoom = document.querySelector('[data-hero-zoom]');
-    heroZoom.addEventListener('click', function () { showImage(heroZoom.querySelector('img'), 'EasyMint · 完整工作界面实拍'); });
-    var videoDialog = document.querySelector('.video-dialog');
-    var video = videoDialog.querySelector('video');
-    section.querySelector('[data-video]').addEventListener('click', function () {
-      state.dialog = true;
-      syncPlayback();
-      if (!video.getAttribute('src')) video.src = video.dataset.source;
-      video.muted = true;
-      videoDialog.showModal();
-      video.play().catch(function () { /* The native controls remain available. */ });
-    });
-    videoDialog.querySelector('.dialog-close').addEventListener('click', function () { videoDialog.close(); });
-    videoDialog.addEventListener('close', function () { video.pause(); state.dialog = false; syncPlayback(); });
-    videoDialog.addEventListener('click', function (event) {
-      if (event.target !== videoDialog) return;
-      var r = videoDialog.getBoundingClientRect();
-      if (event.clientX < r.left || event.clientX > r.right || event.clientY < r.top || event.clientY > r.bottom) videoDialog.close();
-    });
-    dialog.querySelector('.dialog-close').addEventListener('click', function () { dialog.close(); });
-    dialog.addEventListener('click', function (event) { if (event.target === dialog) { var r = dialog.getBoundingClientRect(); if (event.clientX < r.left || event.clientX > r.right || event.clientY < r.top || event.clientY > r.bottom) dialog.close(); } });
-    dialog.addEventListener('close', function () { state.dialog = false; syncPlayback(); });
-    render(0, false);
+    stage.addEventListener('pointerenter',function(e){if(e.pointerType==='mouse'){hover=true;sync();}});
+    stage.addEventListener('pointerleave',function(){hover=false;sync();});
+    nav.addEventListener('focusin',function(){controlsFocused=true;sync();});
+    nav.addEventListener('focusout',function(e){if(!nav.contains(e.relatedTarget)){controlsFocused=false;sync();}});
+    document.addEventListener('visibilitychange',sync);
+    reduced.addEventListener('change',function(e){if(e.matches)running=false;sync();});
+    paint();sync();
+    if('IntersectionObserver' in window)new IntersectionObserver(function(entries){
+      visible=entries[0].isIntersecting&&entries[0].intersectionRatio>=.24;sync();
+    },{threshold:[0,.24,.55]}).observe(stage);
   }
 
   loadRelease();
   initCopy();
-  initTour();
+  initDemo();
 })();

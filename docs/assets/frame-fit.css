@@ -1,0 +1,21 @@
+/* Keep the EasyMint v1.8.0 default desktop viewport, not a narrow iframe layout. */
+.em-frame-fit {
+  --em-desktop-width: 1400;
+  --em-desktop-height: 900;
+  position: relative;
+  overflow: hidden;
+  aspect-ratio: var(--em-desktop-width) / var(--em-desktop-height);
+  background: #f2f2f0;
+}
+.em-frame-fit > iframe {
+  position: absolute;
+  top: 0;
+  left: 0;
+  display: block;
+  border: 0;
+  width: calc(var(--em-desktop-width) * 1px);
+  height: calc(var(--em-desktop-height) * 1px);
+  transform: scale(var(--em-frame-scale, 1));
+  transform-origin: top left;
+  background: #f2f2f0;
+}

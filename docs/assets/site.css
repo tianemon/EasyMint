@@ -1725,3 +1725,70 @@ main {
   width: 15px;
   height: 15px;
 }
+
+/* The website is dark; the embedded v1.8.0 app uses its released light theme. */
+.hero-result .hero-zoom { display:block }
+.demo-section { padding-block: clamp(68px,9vw,128px) }
+.demo-head { display:grid; grid-template-columns: minmax(0,1.45fr) minmax(16rem,.7fr); gap:32px; align-items:end; margin-bottom:30px }
+.demo-head h2 { font-size:clamp(33px,4.3vw,62px); line-height:1.08; letter-spacing:-.05em; margin-block:8px 0 }
+.demo-head > p { color:#b6b4c2; max-width:31ch; line-height:1.65; margin:0 }
+.demo-station { scroll-margin-top:66px; border:1px solid #41404a; border-radius:22px; overflow:hidden; background:#242328; box-shadow:0 24px 56px #0a0a0a60 }
+/* The functional rail and one live desktop share the same frame. */
+.reel-layout{display:grid;grid-template-columns:156px minmax(0,1fr);align-items:start}
+.reel-list{display:flex;flex-direction:column;align-self:stretch;gap:3px;padding:16px 10px;min-width:0;background:#272630;border-right:1px solid #45424f}
+.reel-list p{margin:0 0 9px;padding-inline:9px;font-size:11px;font-weight:650;color:#aaa4b8;letter-spacing:.09em}
+.reel-list button,.reel-actions button{border:0;background:transparent;color:#d8d4e1;font:inherit;cursor:pointer}
+.reel-list button{position:relative;isolation:isolate;overflow:hidden;display:flex;align-items:center;gap:9px;flex:none;text-align:left;min-height:38px;padding:6px 9px;border-radius:8px;font-size:12px;white-space:nowrap}
+.reel-list button svg{width:15px;height:15px;flex:none;fill:none;stroke:currentColor;stroke-width:1.55;stroke-linecap:round;stroke-linejoin:round}
+.reel-list button:hover,.reel-actions button:hover{background:#ffffff12;color:white}
+.reel-list button[aria-current=true]{background:#49405e;color:#f3ebff;font-weight:650}
+.reel-list button[aria-current=true]::after{content:"";position:absolute;z-index:-1;left:0;right:0;bottom:0;height:2px;background:#c2a8ff;transform:scaleX(var(--reel-progress,0));transform-origin:left}
+.reel-list button:focus-visible,.reel-actions button:focus-visible{outline:2px solid #dacfef;outline-offset:-2px}
+.reel-stage{isolation:isolate;scroll-margin-top:60px}
+.reel-footer{display:flex;justify-content:space-between;align-items:center;padding:12px 16px;gap:10px 16px;background:#25242b;border-top:1px solid #45434e}
+.reel-title h3{margin:0;color:#f0eef3;font-size:15px;font-weight:700;line-height:1.35}
+.reel-description p{font-size:12px;line-height:1.5;color:#bebbc9;margin:4px 0 0}
+.reel-actions{display:flex;align-items:center;gap:4px}
+.reel-actions button{min-height:38px;border-radius:9px;padding:7px 10px;font-size:12px;white-space:nowrap}
+.reel-actions .reel-icon{display:grid;place-items:center;width:38px;padding:0}
+.reel-icon svg{width:16px;height:16px;fill:none;stroke:currentColor;stroke-width:1.45;stroke-linecap:round;stroke-linejoin:round}
+#reel-play[data-running=true] .reel-play-icon,#reel-play:not([data-running=true]) .reel-pause-icon{display:none}
+.demo-mibo-note{display:grid;grid-template-columns:max-content 1fr;gap:16px 24px;margin-top:20px;padding:0 2px;align-items:baseline;color:#b6b4c2;font-size:14px}
+.demo-mibo-note span{font-weight:650;color:#e8e3ff}
+.demo-mibo-note p{margin:0}
+@media(max-width:1000px){
+  .reel-layout{grid-template-columns:minmax(0,1fr)}
+  .reel-list{flex-direction:row;align-items:center;overflow-x:auto;border-right:0;border-bottom:1px solid #45424f;padding:6px 8px;scrollbar-width:thin}
+  .reel-list p{display:none}
+  .reel-list button{min-height:42px}
+}
+@media(max-width:720px){
+  .demo-head{grid-template-columns:1fr;gap:14px}
+  .demo-station{border-radius:14px}
+  .demo-mibo-note{grid-template-columns:1fr;gap:4px}
+  .reel-footer{gap:6px;padding:10px}
+}
+
+/* The catalog can grow without changing the 1400 × 900 desktop canvas. */
+.reel-list{contain:size;overflow:auto;scrollbar-width:thin;scrollbar-color:#665d79 transparent}
+.reel-group{display:flex;flex-direction:column;gap:2px}
+.reel-group+.reel-group{border-top:1px solid #45424f;margin-top:7px;padding-top:10px}
+.reel-list .reel-group p{margin:0 0 4px}
+.reel-list .reel-group button{min-height:31px}
+@media(max-width:1000px){
+ .reel-list{contain:none;min-width:0;align-items:stretch;flex-direction:column;gap:1px;overflow:hidden}
+ .reel-group{flex-direction:row;align-items:center;overflow:auto;scrollbar-width:thin;scrollbar-color:#665d79 transparent}
+ .reel-group+.reel-group{margin-top:1px;padding-top:3px}
+ .reel-list .reel-group p{display:block;flex:none;margin:0 3px 0 0;padding-inline:7px}
+ .reel-list .reel-group button{min-height:36px}
+}
+
+/* Keep the two positioning lines distinct on desktop and narrow screens. */
+.hero-main-line { font-size: clamp(16px, 5.65vw, 66px); }
+.hero h1 .ink-accent { font-size: clamp(15px, 4.4vw, 46px); }
+
+.hero .hero-deploy-link { display: inline-block; margin-top: 16px; }
+.deploy-note { margin-block: 18px; padding: 16px 18px; border: 1px solid #ffffff1c; border-radius: 10px; background: #ffffff05; scroll-margin-top: 84px; }
+.deploy-note h3 { margin: 0 0 6px; color: var(--text); font-size: 16px; }
+.deploy-note p { margin: 0 0 10px; color: var(--muted); font-size: 13px; line-height: 1.7; }
+.deploy-note .text-link { font-size: 13px; }

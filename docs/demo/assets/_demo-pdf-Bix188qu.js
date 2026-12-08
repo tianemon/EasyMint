@@ -1,0 +1,1 @@
+function e(){return`演示不打开 PDF 文件。`}export{e as default};
