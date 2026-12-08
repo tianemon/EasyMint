@@ -19,9 +19,16 @@
 
 ## What you can do
 
+### Personal use
+
 - **Build a project of your own.** Describe your idea in EasyMint, try a clickable prototype, and have Mint implement it. You can also open an existing project, run tests, and review the changes from each turn.
 - **Give MiBo work to do in the background.** Ask it to pick up a task at a scheduled time or check a project on an authorized Windows device. Keep chatting while it works, then read the result in the conversation or revisit the task thread.
 - **Use your own server and model.** If hosted assistants such as Dots or Muse are unavailable to you, or you prefer not to pay for another assistant subscription, run MiBo on a small cloud server and use a pay-as-you-go API such as DeepSeek. Hosting is billed separately.
+
+### Enterprise use
+
+- **Deploy in your own environment.** Run MiBo on your network or server, connect the models your team uses, and grant project access per device.
+- **Adapt it to your workflow.** Use MiBo as an open-source Super Agent foundation and connect internal tools and workflows. For example, schedule regular project checks and have MiBo report the results in chat. For custom work, [contact the developer](#contact).
 
 ## Interactive demo
 
