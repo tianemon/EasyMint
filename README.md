@@ -27,7 +27,11 @@
 
 [打开官网互动工作台](https://tianemon.github.io/EasyMint/#tour)，无需安装、登录或填 API Key。可以实际点一遍创建项目、MiBo 配对与后台派单，也能查看代码差异、试用消息队列。演示使用示例数据，不会访问本机文件或真实设备。
 
-[观看产品演示视频（1:41）](https://tianemon.github.io/EasyMint/#demo-video) · 看 MiBo 部署、后台任务和 EasyMint 工作台。
+### 产品演示视频
+
+https://github.com/user-attachments/assets/6f5104ec-d870-46e1-942b-42a9b10dbe99
+
+1 分 41 秒 · MiBo 部署、后台任务和 EasyMint 工作台。[在官网观看](https://tianemon.github.io/EasyMint/#demo-video)
 
 ## 快速开始
 

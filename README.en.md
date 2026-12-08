@@ -27,7 +27,11 @@
 
 [Open the interactive workspace](https://tianemon.github.io/EasyMint/#tour). No install, sign-in or API key is needed. Try creating a project, pairing and assigning a task in MiBo, reviewing a file diff, or queuing a message. The demo uses sample data and does not access your files or devices.
 
-[Watch the product demo (1:41)](https://tianemon.github.io/EasyMint/#demo-video) for MiBo deployment, background tasks, and the EasyMint workspace.
+### Product demo
+
+https://github.com/user-attachments/assets/6f5104ec-d870-46e1-942b-42a9b10dbe99
+
+1:41 · MiBo deployment, background tasks, and the EasyMint workspace. [Watch on the website](https://tianemon.github.io/EasyMint/#demo-video)
 
 ## Quick start
 
