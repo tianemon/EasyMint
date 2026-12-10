@@ -32,3 +32,16 @@ export interface WebAccessApi {
   canReuseDeepSeekKey(): Promise<boolean>;
   useDeepSeekKey(): Promise<WebAccessSettings | null>;
 }
+
+/** Manager RPC: only status comes back, never the secrets. */
+export interface MiBoWebStatus {
+  instanceId: string;
+  revision: string;
+  provider: WebAccessProvider;
+  fetchProvider: WebFetchProvider;
+  configured: Record<WebAccessProvider, boolean>;
+}
+export type MiBoWebUpdate = { instanceId: string; revision: string } & (
+  | { action: "saveKey"; provider: WebAccessProvider; key: string }
+  | { provider: WebAccessProvider; fetchProvider: WebFetchProvider; keys: Partial<Record<WebAccessProvider, string>> }
+);

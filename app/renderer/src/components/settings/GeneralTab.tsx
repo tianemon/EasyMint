@@ -3,6 +3,7 @@ import "../../lib/i18n";
 import { useEffect, useState } from "react";
 import { useSettingsStore } from "../../stores/settings-store";
 import { EnvPanel } from "../env/EnvPanel";
+import { WindowCloseNoticeSetting } from "./WindowCloseNoticeSetting";
 import { PiImportSection } from "./PiImport";
 import { VoiceInputSettingsSection } from "./VoiceInputSettings";
 
@@ -120,6 +121,8 @@ export function GeneralTab({ environmentTarget }: { environmentTarget?: string }
           <p className="text-[length:var(--text-2xs)] text-text-secondary mt-0.5">{t("settings.defaultProjectDirHint")}</p>
         </div>
       </section>
+
+      <WindowCloseNoticeSetting />
 
       {/* Context threshold */}
       <section>

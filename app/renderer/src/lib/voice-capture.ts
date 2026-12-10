@@ -78,10 +78,13 @@ export async function startVoiceCapture(signal: AbortSignal, onLimit: () => void
     const chunks: Float32Array[] = [];
     let count = 0;
     let level = 0;
+    let firstSamples: (()=>void)|undefined;
+    const captured = new Promise<void>(resolve=>{firstSamples=resolve;});
     node.port.onmessage = ({ data }: MessageEvent<Float32Array | null>) => {
       if (data === null) { finishFlush?.(); return; }
-      if (count >= maxSamples) return;
+      if (!data.length || count >= maxSamples) return;
       chunks.push(data);
+      firstSamples?.();firstSamples=undefined;
       count += data.length;
       let energy = 0;
       for (const sample of data) energy += sample * sample;
@@ -90,7 +93,20 @@ export async function startVoiceCapture(signal: AbortSignal, onLimit: () => void
     };
     // Connect to keep the processor scheduled. Its output is silent.
     source.connect(node).connect(context.destination);
-    await context.resume();
+    // resume() confirms the graph is running, not that microphone PCM has arrived.
+    // A silent PCM block counts; do not wait for the user to say their first word.
+    let failStart:(()=>void)|undefined, timeout:number|undefined;
+    try {
+      await Promise.race([Promise.all([context.resume(),captured]),new Promise<never>((_,reject)=>{
+        failStart=()=>reject(new DOMException("Capture was cancelled","AbortError"));
+        signal.addEventListener("abort",failStart,{once:true});
+        if(signal.aborted)failStart();
+        timeout=window.setTimeout(()=>reject(new Error("No microphone samples received")),5000);
+      })]);
+    } finally {
+      if(failStart)signal.removeEventListener("abort",failStart);
+      window.clearTimeout(timeout);
+    }
     signal.throwIfAborted();
     return { level: () => level, async stop() {
       if (released) return;

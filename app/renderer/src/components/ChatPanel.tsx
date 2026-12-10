@@ -2351,7 +2351,7 @@ export function ChatPanel({ projectPath, projectId, active = true, deferSandboxP
     }
   }, [projectPath]);
 
-  const sendText = useCallback(async (text: string, opts?: { skipAppend?: boolean; sourceMsgId?: number; afterRewind?: boolean; forceNewTurn?: boolean; omitImages?: boolean; queueWhenBusy?: boolean }) => {
+  const sendText = useCallback(async (text: string, opts?: { skipAppend?: boolean; sourceMsgId?: number; afterRewind?: boolean; forceNewTurn?: boolean; omitImages?: boolean; queueWhenBusy?: boolean; standalone?:boolean; onSubmitting?:()=>void }) => {
     // 上一次发送尚未拿到 chatId（或正补发停止）时先排队；回包后按实时 busyRef 决定插话/新回合。
     // 直接 return 会吞掉用户刚发的消息。
     const initialSid = sidRef.current;
@@ -2380,7 +2380,7 @@ export function ChatPanel({ projectPath, projectId, active = true, deferSandboxP
       }
     }
     const msg = (retryMsg ? (retryMsg.text ?? "") : text).trim();
-    const activeAttaches = retryMsg ? (retryMsg.attaches ?? []) : attachesRef.current;
+    const activeAttaches = opts?.standalone ? [] : retryMsg ? (retryMsg.attaches ?? []) : attachesRef.current;
     if (!msg && activeAttaches.length === 0) return;
     // 用户发新消息 → 关闭压缩询问(继续对话 = 弹窗作废;选项 1/4 会 abort 新回合,不能误打断)。
     // 关闭动作放发送入口而非 turn_start——turn_start 回合内每工具批次都发,会误关 Mint 输出中
@@ -2417,7 +2417,7 @@ export function ChatPanel({ projectPath, projectId, active = true, deferSandboxP
     let selectedContext = retryMsg?.assetContext;
     let queuedReference: Selection | undefined;
     let referenceRevision: number | undefined;
-    if (!retryMsg && active && assets && selection && assets.session === sendSessionId && selected && assets.takeSelection(selection)) {
+    if (!opts?.standalone && !retryMsg && active && assets && selection && assets.session === sendSessionId && selected && assets.takeSelection(selection)) {
       queuedReference = selection;
       referenceRevision = assets.selectionRevision();
       function trackReference(lookup: Promise<unknown>) {
@@ -2460,6 +2460,7 @@ export function ChatPanel({ projectPath, projectId, active = true, deferSandboxP
     if (opts?.queueWhenBusy) {
       if (sendSessionId && busyRef.current) {
         try {
+          opts.onSubmitting?.();
           const accepted = await window.electronAPI.agent.queueMessage(sendSessionId, {
             text, prompt: agentText, attaches: activeAttaches,
             images: images.length ? images : undefined, assetContext: selectedContext, reference: queuedReference,
@@ -2501,7 +2502,7 @@ export function ChatPanel({ projectPath, projectId, active = true, deferSandboxP
     }
     // 新用户消息 → 重置输出段块状态(steer 插话不触发 turn_start 时兜底)
     latestAiIdRef.current = 0;
-    if (!opts?.skipAppend) {
+    if (!opts?.skipAppend && !opts?.standalone) {
       setAttaches([]);
     }
     // 复用旧提问气泡（编辑、重新生成、错误重试）也是真实的新发送：解除上轮停止门卫、
@@ -2563,6 +2564,7 @@ export function ChatPanel({ projectPath, projectId, active = true, deferSandboxP
         thinkingLevel: thinkingLevelRef.current,
       });
       const mode = window.electronAPI.platform === "win32" ? permissionModeRef.current : permissionMode;
+      opts?.onSubmitting?.();
       const result = await window.electronAPI.agent.sendMessage(effectivePath, agentText, { sessionId: sendSessionId, permissionMode: mode ?? "standard", collaborationModeIds, memoryMode: memoryModeRef.current, images: images.length > 0 ? images : undefined, thinkingLevel: overrides.thinkingLevel, model: overrides.model, tabId });
       await clearSentPasteDrafts(activeAttaches, result.sessionId);
       pendingSend.resolvedSessionId = result.sessionId;
@@ -2899,9 +2901,7 @@ export function ChatPanel({ projectPath, projectId, active = true, deferSandboxP
     );
   }, [busy, editingMsg, startEdit, cancelEdit, handleEditSubmit, openSentImage]);
 
-  const handlePin = useCallback((text: string) => {
-    usePinStore.getState().addPin(sidRef.current, text);
-  }, []);
+
 
   const [ctxMenu, setCtxMenu] = useState<ContextMenuData | null>(null);
   const closeMenu = useCallback(() => setCtxMenu(null), []);
@@ -2911,6 +2911,13 @@ export function ChatPanel({ projectPath, projectId, active = true, deferSandboxP
     setPinToast(text);
     setTimeout(() => setPinToast(null), 2000);
   }, []);
+
+  const handlePin = useCallback((text:string,entryId?:string,excerpt?:string)=>{
+    if(!entryId)return;
+    void window.electronAPI.pin.reply(sid,projectPath||getWorkspaceDir(),entryId,text,excerpt)
+      .then(({alreadyPinned})=>{if(alreadyPinned)showPinToast(uiText("ui.ChatPanel.thisContentIsAlreadyPinned"));})
+      .catch(e=>showPinToast(String(e?.message||e)));
+  },[sid,projectPath,showPinToast]);
 
   // 消息右键菜单：有选区时复制/钉住选区（markdown 还原），无选区时复制/钉住全文
   const handleMsgContextMenu = useCallback((msg: ChatMessage, e: React.MouseEvent) => {
@@ -2939,16 +2946,10 @@ export function ChatPanel({ projectPath, projectId, active = true, deferSandboxP
         s?.removeAllRanges();
         s?.addRange(range);
       } },
-      { label: uiText("ui.ChatPanel.pin"), onClick: () => {
-        let ok: boolean;
-        if (pinRange) {
-          ok = usePinStore.getState().addPin(sidRef.current, blocksToMarkdown(selectionToBlocks(pinRange)));
-          window.getSelection()?.removeAllRanges();
-        } else {
-          ok = usePinStore.getState().addPin(sidRef.current, copyText);
-        }
-        if (!ok) showPinToast(uiText("ui.ChatPanel.thisContentIsAlreadyPinned"));
-      } },
+      ...(msg.role === "ai" && msg.entryId ? [{ label: uiText("ui.ChatPanel.pin"), onClick: () => {
+        handlePin(copyText,msg.entryId,pinRange ? blocksToMarkdown(selectionToBlocks(pinRange)) : undefined);
+        if(pinRange)window.getSelection()?.removeAllRanges();
+      } }] : []),
     ] : [];
     // 轻档入口（与「修改」的级联重推同级不同档）：只把这一条从模型视野里拿掉，它之后的对话照旧——
     // 文案必须点明这条差别，否则与铅笔的「修改」看着是一件事而实际差很多（那个会把后面的对话全部重来）。
@@ -2964,7 +2965,7 @@ export function ChatPanel({ projectPath, projectId, active = true, deferSandboxP
       items.push({ label: uiText("ui.ChatPanel.restoreOriginalImageToContext"), onClick: () => { void setEntryInContext(msg, true); } });
     }
     if (items.length) setCtxMenu({ x: e.clientX, y: e.clientY, items });
-  }, [setEntryInContext]);
+  }, [setEntryInContext,handlePin]);
 
   // 输入卡片(空态与非空态共用同一实例,仅外层容器不同)——包裹层做 FLIP 位移测量
   const inputWrapRef = useRef<HTMLDivElement>(null);
@@ -3253,7 +3254,11 @@ export function ChatPanel({ projectPath, projectId, active = true, deferSandboxP
           首条消息发送时输入卡片包裹层 FLIP 动画平滑下移 */}
       <div
         className={`relative ${(!hasMessages || leavingStartCard) ? "flex-1 flex flex-col justify-center" : "shrink-0"}`}
-        style={!hasMessages && !leavingStartCard ? { transform: "translateY(-195px)" } : undefined}
+        style={!hasMessages && !leavingStartCard ? {
+          transform: window.electronAPI?.platform === "win32"
+            ? "translateY(calc(-195px - clamp(0px, 6vh - 43.2px, 24px) - var(--chat-composer-lift) / 2))"
+            : "translateY(-195px)",
+        } : undefined}
       >
         {renderChatInput}
         {/* 回底/新消息气泡:悬浮在输入卡片上方居中,不属于卡片 DOM。
@@ -3323,7 +3328,13 @@ export function ChatPanel({ projectPath, projectId, active = true, deferSandboxP
         />
       )}
       {/* 内容便签悬浮层：仅当前会话可见，随 tab 显隐 */}
-      <PinLayer sessionId={sid} />
+      <PinLayer sessionId={sid} messages={messages} sendResult={active?async(_,text)=>{
+        if(sid!==sidRef.current)return false;
+        let submitted=false;
+        const accepted=await sendText(text,{standalone:true,queueWhenBusy:true,onSubmitting:()=>{submitted=true;}});
+        // Project send IPC has no idempotency key: never submit a second turn for a missing receipt.
+        return accepted===true?true:submitted?"unknown":false;
+      }:undefined} onJump={jumpToMessage} onMissing={()=>showPinToast(uiText("pin.sourceUnavailable"))}/>
       {/* 用户历史提问：右上角按钮 + 右侧抽屉（跳转消息顶部对齐并高亮） */}
       {active && <QuestionHistory sessionId={sid} messages={messages} onJump={jumpToMessage} />}
       <ContextMenu menu={ctxMenu} onClose={closeMenu} />
@@ -3388,7 +3399,7 @@ interface MemoChatMessageProps {
   /** 本会话是否处于回合中（重新生成入口的临时不可用判据，与编辑入口同一套） */
   busy: boolean;
   userBubble: (msg: ChatMessage, actions: UserBubbleActionProps) => JSX.Element;
-  onPin: (text: string) => void;
+  onPin: (text: string,entryId?:string) => void;
   /** 重新生成这条回答（撤回它的提问后用原文重发） */
   onRegenerate: (msg: ChatMessage) => void;
   onContextMenu: (msg: ChatMessage, e: React.MouseEvent) => void;
@@ -3632,7 +3643,7 @@ export const MemoChatMessage = memo(function MemoChatMessage({ msg, located, run
             actionEvents={{ ...actionFocusProps, onMouseEnter: showActions, onMouseLeave: scheduleHideActions }}
             actions={hasConclusion && <BubbleActions
             text={copyText}
-            onPin={onPin}
+            onPin={msg.entryId ? text=>onPin(text,msg.entryId) : undefined}
             sid={sid}
             visible={actionsVisible || actionsFocused}
             timestamp={msg.completedAt}
@@ -3665,7 +3676,7 @@ export const MemoChatMessage = memo(function MemoChatMessage({ msg, located, run
 // 用户消息气泡(模块级稳定组件——嵌套定义每次渲染重建类型会致整棵 remount,输入/按钮事件丢失)
 interface UserBubbleActionProps {
   text: string;
-  onPin: (text: string) => void;
+  onPin: (text: string,entryId?:string) => void;
   sid: string;
   visible: boolean;
 }
@@ -3733,7 +3744,7 @@ export function UserBubble({ msg, editing, draft, editDisabledReason, onStartEdi
             onBlur={onCancel}
             rows={1}
             placeholder={uiText("ui.ChatPanel.editMessage")}
-            className="user-message-scroll block max-w-full min-w-[3ch] bg-transparent outline-none resize-none overflow-y-auto overscroll-contain max-h-[calc(12lh+0.5px)] [field-sizing:content]"
+            className="user-message-scroll block max-w-full min-w-[3ch] bg-transparent outline-none resize-none overflow-y-auto max-h-[calc(12lh+0.5px)] [field-sizing:content]"
           />
         ) : (
           /* 封顶规格见 UserMessageText（主聊天与子 Agent 过程视图共用，避免两份实现） */

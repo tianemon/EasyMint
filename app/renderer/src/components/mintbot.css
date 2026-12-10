@@ -1,49 +1,3 @@
-.mintbot-dock {
-  position: fixed;
-  inset: 32px 2px 15px;
-  z-index: var(--z-index-float);
-  pointer-events: none;
-}
-.mintbot-floating-companion {
-  position: absolute;
-  right: 0;
-  bottom: 0;
-  display: inline-grid;
-  place-items: center;
-  width: max-content;
-  height: max-content;
-  pointer-events: auto;
-  touch-action: none;
-  user-select: none;
-  transition-property: background-color;
-  padding: 0;
-  border: 0;
-  border-radius: 50%;
-  background: transparent;
-  cursor: pointer;
-  -webkit-app-region: no-drag;
-}
-.mintbot-floating-companion:focus-visible { background: var(--color-surface-hover); }
-.mintbot-floating-companion[data-dragging] { cursor: grabbing; }
-.mintbot-floating-companion .mibo-companion { padding: var(--s3); }
-.mibo-companion { display: block; }
-.mibo-sprite { display: block; position: relative; }
-.mibo-head-anchor { position: absolute; width: 0; height: 0; pointer-events: none; }
-.mintbot-floating-unread {
-  position: absolute;
-  inset-inline-start: 50%;
-  inset-block-end: 100%;
-  translate: -50% 0;
-  width: 29px;
-  height: 29px;
-  margin-block-end: 2px;
-  fill: var(--color-accent);
-}
-.mintbot-floating-unread text {
-  fill: var(--color-text-inverse);
-  font: 600 12px/1 var(--font-sans);
-  font-variant-numeric: tabular-nums;
-}
 .mintbot-avatar { display: inline-flex; width: 32px; height: 32px; flex: none; border-radius: 50%; object-fit: cover; }
 .mintbot-unread {
   flex: none;
@@ -57,8 +11,21 @@
   font-variant-numeric: tabular-nums;
   text-align: center;
 }
+/* MiBo-only neutral roles: do not change global EasyMint, message fills or native glass. */
+:is(.mintbot-window,.mintbot-settings,.mibo-reaction-picker,.mibo-reaction-strip,.mintbot-settings-options) {
+  --color-text-secondary:#405C67; --color-text-muted:#506B76;
+  --color-surface-alt:#E8F0F2; --color-surface-hover:#DBE8EB; --color-surface-elevated:#F4F8F9;
+  --color-input-field:#EDF4F6;
+  --color-border:#C7D8DD; --color-border-light:#D6E3E7; --color-divider:#D6E3E7;
+}
+[data-theme="dark"] :is(.mintbot-window,.mintbot-settings,.mibo-reaction-picker,.mibo-reaction-strip,.mintbot-settings-options) {
+  --color-text-secondary:#AFBEC3; --color-text-muted:#9BAFB7;
+  --color-surface-alt:#253236; --color-surface-hover:#304148; --color-surface-elevated:#26363C;
+  --color-input-field:#233338;
+  --color-border:#465A62; --color-border-light:#394C53; --color-divider:#394C53;
+}
+.mibo-reaction-search input::placeholder { color:var(--color-text-muted); opacity:1; }
 .mintbot-window {
-  --mintbot-inset: clamp(14px, 5vw, 54px);
   --mintbot-sidebar-width: calc(12 * var(--spacing));
   --mintbot-caption-offset: 0px;
   --mintbot-control-height: 24px;
@@ -106,6 +73,7 @@ html[data-platform="win32"] .mintbot-header.tabbar-v3 { padding-inline-end: var(
 }
 .mintbot-sidebar .sb-menu-btn[aria-pressed="true"] { color: var(--color-accent); background: var(--color-accent-soft); }
 .mintbot-main, .mintbot-chat { display: flex; flex-direction: column; flex: 1; min-width: 0; min-height: 0; }
+.mintbot-chat{position:relative}
 .mintbot-chat[hidden] { display: none; }
 .mintbot-setup {
   flex: 1; min-height: 0; overflow: auto; display: grid;
@@ -124,32 +92,66 @@ html[data-platform="win32"] .mintbot-header.tabbar-v3 { padding-inline-end: var(
 .mintbot-setup-features li { padding: var(--s1) var(--s2); border-radius: var(--radius-lg); background: var(--color-surface-alt); }
 .mintbot-setup-actions { display: flex; flex-wrap: wrap; justify-content: center; gap: var(--s2); margin-block-start: var(--s2); }
 .mintbot-messages { flex: 1; min-height: 0; overflow: auto; font-size: var(--text-body); }
-.mintbot-thread, .mintbot-compose {
-  width: min(100%, 880px); margin-inline: auto; padding-inline: var(--mintbot-inset);
+.mintbot-compose { width: var(--chat-content-width); margin-inline: auto; }
+.mintbot-thread {
+  display: grid; gap: var(--chat-block-gap); width: var(--chat-content-width);
+  /* Center against the full chat area, not the timeline's scrollbar-reduced width. */
+  margin-inline-start: var(--chat-content-inset);
+  padding-block: 22px var(--s4);
 }
-.mintbot-thread { display: grid; gap: var(--chat-block-gap); padding-block: 22px; }
+.mintbot-thread { --msg-user-bg: #C8DDE2; --msg-user-text: #243C47; }
+[data-theme="dark"] .mintbot-thread { --msg-user-bg: #304D5C; --msg-user-text: #f6fafe; }
 .mintbot-thread > * { min-width: 0; }
 .mintbot-user-row { display:flex; flex-direction:column; align-items:flex-end; gap:var(--s2); }
 .mintbot-user-row .msg-bubble-user { max-width: 70%; position: relative; }
+/* The badge crosses the bubble's top edge. Reserve space only when it exists. */
+.mintbot-user-row > :has(> .mintbot-reaction),
+.mintbot-reply-row:has(> .mintbot-reply-bubble > .mibo-own-reaction) {
+  margin-block-start: 16px;
+}
 .mintbot-read-receipt { color: var(--color-text-secondary); font-size: var(--text-11); line-height: 1.2; }
 .mintbot-topic-caption { display:flex; align-items:center; gap:var(--s2); max-width:70%; color:var(--color-text-secondary); font-size:var(--text-xs); cursor:pointer; }
 .mintbot-topic-caption span:last-child { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
 .mintbot-topic-caption:hover { color:var(--color-text-primary); }
-.mintbot-reaction {
+.mintbot-thread { --mibo-badge-size:25px; --mibo-badge-offset:calc(var(--mibo-badge-size) / -2); }
+.mintbot-reaction,
+.mibo-own-reaction {
   position: absolute;
-  inset-block-start: -12px;
-  inset-inline-start: -13px;
+  inset-block-start: var(--mibo-badge-offset);
   z-index: 1;
-  display: grid;
-  place-items: center;
-  inline-size: 25px;
-  block-size: 25px;
-  border-radius: 50%;
-  background: color-mix(in srgb, var(--color-surface-alt) 86%, var(--color-text-primary));
-  box-shadow: 0 0 0 2px var(--color-canvas);
-  font: 15px/1 "Apple Color Emoji", "Segoe UI Emoji", "Noto Color Emoji", sans-serif;
-  pointer-events: none;
-  user-select: none;
+}
+.mintbot-reaction,
+.mibo-own-reaction > :is(button,span) {
+  display:grid; place-items:center;
+  inline-size:var(--mibo-badge-size); block-size:var(--mibo-badge-size);
+  padding:0; border:0; border-radius:50%;
+  font:17px/1 "Apple Color Emoji","Segoe UI Emoji","Noto Color Emoji",sans-serif;
+}
+.mintbot-reaction {
+  inset-inline-start:var(--mibo-badge-offset);
+  background:var(--color-card-agent);
+  pointer-events:none; user-select:none;
+}
+.mibo-own-reaction { inset-inline-end:var(--mibo-badge-offset); }
+.mibo-own-reaction > :is(button,span) { background:var(--msg-user-bg); }
+.mibo-own-reaction > button:hover { filter:brightness(1.12); }
+.mintbot-user-row > .msg-bubble-user:has(> .mintbot-reaction),
+.mintbot-reply-bubble:has(> .mibo-own-reaction) {
+  position:relative; isolation:isolate; background:transparent; box-shadow:none;
+}
+.mintbot-user-row > .msg-bubble-user:has(> .mintbot-reaction) {
+  --bubble-fill:var(--msg-user-bg);
+  --badge-corner:top left;
+}
+.mintbot-reply-bubble:has(> .mibo-own-reaction) {
+  --bubble-fill:var(--color-card-agent);
+  --badge-corner:top right;
+}
+.mintbot-user-row > .msg-bubble-user:has(> .mintbot-reaction)::before,
+.mintbot-reply-bubble:has(> .mibo-own-reaction)::before {
+  content:""; position:absolute; inset:0; z-index:-1; border-radius:inherit;
+  pointer-events:none; background:var(--bubble-fill);
+  mask-image:radial-gradient(circle at var(--badge-corner), transparent 13px, #000 14px);
 }
 .mintbot-reply { display: flex; flex-direction: column; align-items: flex-start; gap: var(--s2); }
 .msg-assistant-identity.mintbot-reply-identity { max-width: 100%; align-items: flex-end; }
@@ -169,18 +171,31 @@ html[data-platform="win32"] .mintbot-header.tabbar-v3 { padding-inline-end: var(
 .mintbot-quoted { display:flex; align-items:center; gap:var(--s2); color:var(--color-text-secondary); font-size:var(--text-sm); }
 .mintbot-quoted span { overflow:hidden; white-space:nowrap; text-overflow:ellipsis; }
 .mintbot-reply-actions { display:flex; align-items:center; gap:var(--s1); flex: none; }
-.mintbot-copy-action { display: flex; opacity: 0; visibility: hidden; transition: opacity 120ms ease; }
-.mintbot-copy-action[data-visible="true"],
-.mintbot-reply-row:has(:focus-visible) .mintbot-copy-action {
+.mintbot-hover-actions { display: flex; align-items: center; opacity: 0; visibility: hidden; pointer-events: none; transition: opacity 120ms ease; }
+.mintbot-hover-actions[data-visible="true"],
+.mintbot-hover-actions:has(.mibo-reaction-trigger[aria-expanded="true"]),
+.mintbot-reply-row:has(:focus-visible) .mintbot-hover-actions {
   opacity: 1;
   visibility: visible;
+  pointer-events: auto;
+}
+.mintbot-hover-actions > :is(.mintbot-note-action, .mintbot-quote-action) {
+  display: grid; place-items: center; width: 24px; height: 24px; padding: 0; opacity: 1;
+  color: var(--color-text-secondary); border-radius: var(--radius-lg); transition: color 120ms ease, background 120ms ease;
+}
+.mintbot-hover-actions > :is(.mintbot-note-action, .mintbot-quote-action):is(:hover, :focus-visible) {
+  color: var(--color-text-primary); background: var(--color-surface-hover);
 }
 .mintbot-reply-body[data-copying] :is(button, [data-copy-control]) { display: none !important; }
 .mintbot-thread pre { overflow-x: auto; }
-.mintbot-compose { flex: none; padding-bottom: clamp(12px, 3vh, 26px); }
+.mintbot-compose { position: relative; flex: none; padding-bottom: calc(clamp(12px, 3vh, 26px) + var(--chat-composer-lift)); }
 .mintbot-card.input-card { display: flex; align-items: center; gap: var(--s2); margin: 0; padding: 6px var(--s2); border-radius: 22px; }
 .mintbot-card :is(.send-btn, .stop-btn) { align-self: flex-end; border-radius: 50%; }
 .mintbot-card .chat-input { field-sizing: content; min-width: 0; min-height: 1lh; max-height: 5lh; overflow-y: auto; overscroll-behavior: contain; }
+.mintbot-compose:has(.voice-input-controls[data-phase="recording"]) > .mintbot-compose-draft,
+.mintbot-card:has(.voice-input-controls[data-phase="recording"]) > :is(.mintbot-add-attachment,.chat-input) { display: none; }
+.mintbot-card:has(.voice-input-controls[data-phase="recording"]) > .composer-send-controls { align-self: center; }
+
 .mintbot-compose p[role="alert"] { color: var(--color-danger); font-size: var(--text-sm); overflow-wrap: anywhere; }
 .mintbot-settings {
   flex: 1; display: grid; grid-template-columns: clamp(70px, 15vw, 136px) minmax(0, 1fr);
@@ -275,34 +290,6 @@ html[data-platform="win32"] .mintbot-header.tabbar-v3 { padding-inline-end: var(
 .mintbot-topic-composer { display:grid; gap:var(--s2); padding:var(--s3) var(--s4) var(--s4); }
 .mintbot-topic-composer p[role="alert"], .mintbot-topic-error p { font-size:var(--text-sm); color:var(--color-danger); }
 
-.mintbot-waiting {
-  display: inline-flex;
-  justify-self: start;
-  align-items: center;
-  gap: 4px;
-  min-height: 24px;
-  margin-inline: var(--s4);
-  padding: 0 9px;
-  border-radius: 999px;
-  background: var(--color-surface-hover);
-}
-.mintbot-waiting span {
-  width: 4px;
-  height: 4px;
-  border-radius: 50%;
-  background: var(--color-text-muted);
-  animation: mintbot-dot 1.2s ease-in-out infinite;
-}
-.mintbot-waiting span:nth-child(2) { animation-delay: 0.15s; }
-.mintbot-waiting span:nth-child(3) { animation-delay: 0.3s; }
-@keyframes mintbot-dot {
-  0%, 60%, 100% { opacity: 0.45; }
-  30% { opacity: 1; }
-}
-@media (prefers-reduced-motion: reduce) {
-  .mintbot-waiting span { animation: none; opacity: 0.7; }
-}
-
 .mintbot-add-attachment.inp-icon-btn {
   display: grid;
   place-items: center;
@@ -323,3 +310,67 @@ html[data-platform="win32"] .mintbot-header.tabbar-v3 { padding-inline-end: var(
   background: color-mix(in srgb, currentColor 6%, transparent);
   font-size: 13px;
 }
+
+/* The project remains mounted underneath both application-level views. */
+.mibo-embedded-slot { flex:1; min-width:0; min-height:0; overflow:hidden; }
+.mibo-embedded-slot[hidden],
+.shell-v3 > .main-area[hidden],
+.shell-v3[data-mibo-open] > .em-asset-panel,
+.shell-v3[data-settings-open] > :is(.sidebar,.main-area,.em-asset-panel,.mibo-embedded-slot) { display:none; }
+.mibo-embedded-slot > div, .mibo-embedded-slot .mintbot-window { height:100%; }
+.mibo-passive-call {display:inline-flex;align-items:center;gap:var(--s2);color:var(--color-text-secondary);font-size:var(--text-xs);white-space:nowrap;}
+.mibo-passive-call time {font-variant-numeric:tabular-nums;}
+
+/* The embedded toolbar sits alongside the app sidebar, not below another caption bar. */
+.mibo-embedded-slot .mintbot-header.tabbar-v3 { height:40px;min-height:40px;padding:var(--s1) var(--s4); }
+/* The Windows caption buttons retain their own draggable title row. The action row
+   participates in layout: widening the live timer does not collide with system controls. */
+html[data-platform="win32"] .mibo-embedded-slot .mintbot-header.tabbar-v3 {
+  display:grid; grid-template-columns:minmax(0,1fr); grid-template-rows:minmax(28px,auto);
+  grid-auto-rows:minmax(36px,auto); align-content:start; align-items:center;
+  min-height:32px; height:auto; gap:0; padding:0;
+}
+html[data-platform="win32"] .mibo-embedded-slot .mintbot-header > .window-controls {
+  position:static; grid-area:1/1; justify-self:end; align-self:start;
+}
+html[data-platform="win32"] .mibo-embedded-slot .mintbot-header-actions {
+  grid-area:2/1; justify-self:end; margin-inline:var(--s4); max-width:calc(100% - 2 * var(--s4));
+}
+.mibo-embedded-slot .mintbot-header-actions {align-items:center;gap:var(--s1);}
+
+/* Chat-local notes: same raised surface, coloured spine and compact header as Mint notes. */
+.mintbot-user-row{position:relative}
+.mintbot-quote-action{color:var(--color-text-secondary);padding:.2rem;border-radius:var(--radius-sm);opacity:0}
+.msg-bubble-user>.mintbot-quote-action{position:absolute;inset-inline-end:100%;bottom:.2rem}
+.mintbot-user-row>.mintbot-quote-action{align-self:flex-end}
+.mintbot-user-row .mintbot-quote-action{visibility:hidden;pointer-events:none}
+.mintbot-user-row:hover .mintbot-quote-action,.mintbot-user-row:has(:focus-visible) .mintbot-quote-action{opacity:1;visibility:visible;pointer-events:auto}
+.mintbot-quote-source{display:block;max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;text-align:start;font-size:.78rem;color:var(--color-text-secondary);border-inline-start:2px solid var(--color-border-light);padding-inline:.5rem}
+
+.mibo-agent-trigger{position:relative}.mibo-agent-trigger>svg{width:18px;height:18px}
+.mibo-agent-count{position:absolute;right:-2px;top:0;line-height:1;min-width:12px;padding:1px 2px;border-radius:6px;background:var(--color-accent);color:var(--color-text-inverse);font-size:9px}
+.mibo-agent-panel.composer-popover{width:min(620px,calc(100dvw - 16px));display:flex;flex-direction:column;color:var(--color-text-primary);overflow:auto}
+.mibo-agent-panel header{flex:none}.mibo-agent-panel h2{min-width:0;font-size:var(--text-sm)}
+.mibo-agent-meta{display:flex;flex-wrap:wrap;justify-content:flex-end;gap:2px 10px;color:var(--color-text-secondary);font-size:11px;max-width:64%;overflow-wrap:anywhere}
+.mibo-agent-body{min-height:0;flex:1;height:min(390px,65dvh);display:grid;grid-template-columns:minmax(min(108px,40%),32%) minmax(0,1fr)}
+.mibo-agent-body nav,.mibo-agent-detail .subagent-output{overflow:auto;min-height:0}
+.mibo-agent-body nav{padding:8px;border-right:1px solid var(--color-border)}.mibo-agent-body nav button{display:flex;gap:8px;width:100%;text-align:start;padding:9px;border-radius:var(--radius-lg)}
+.mibo-agent-body nav button:hover,.mibo-agent-body nav button[aria-pressed=true]{background:var(--color-surface-hover)}
+.mibo-agent-body nav i{width:8px;height:8px;border-radius:50%;margin-top:6px;flex:none}.mibo-agent-body nav button>span{min-width:0}
+.mibo-agent-body nav strong,.mibo-agent-body nav span>span,.mibo-agent-body nav small{display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.mibo-agent-body nav strong{font-size:13px}.mibo-agent-body nav span>span,.mibo-agent-detail p{font-size:12px;color:var(--color-text-secondary)}.mibo-agent-body nav small{font-size:11px;color:var(--color-text-muted)}
+.mibo-agent-detail{min-width:0;display:flex;flex-direction:column;padding:14px 16px;min-height:0}.mibo-agent-detail h3{font-size:14px;font-weight:600}.mibo-agent-detail p{margin-top:4px}.mibo-agent-detail .subagent-output{display:flex;flex-direction:column;gap:12px;padding-top:14px;font-size:var(--text-body);overflow-wrap:anywhere}
+.mibo-agent-placeholder{align-self:center;margin:auto;padding:20px;color:var(--color-text-secondary);font-size:13px}.mibo-agent-panel [role=alert] button{color:var(--color-accent);margin-inline-start:8px}
+
+/* Reaction picker follows the reply action, not the input bar. */
+.mibo-reaction-strip.composer-popover{display:flex;gap:3px;padding:5px;border-radius:999px;flex-wrap:wrap}
+.mibo-reaction-option,.mibo-reaction-more{width:34px;height:34px;display:grid;place-items:center;border-radius:var(--radius-md);font-size:20px}
+.mibo-reaction-option:hover,.mibo-reaction-option[aria-pressed=true],.mibo-reaction-more:hover{background:var(--color-surface-hover)}
+.mibo-reaction-more,.mibo-reaction-search button{color:var(--color-text-secondary)}
+.mibo-reaction-picker.composer-popover{width:min(326px,calc(100vw - 16px));padding:8px}
+.mibo-reaction-search{display:flex;gap:6px;align-items:center;padding-bottom:7px}
+.mibo-reaction-search button{display:grid;place-items:center;width:28px;height:28px;flex:none}
+.mibo-reaction-search input{width:100%;min-width:0;padding:5px 8px;border:1px solid var(--color-border);border-radius:var(--radius-md);font-size:var(--text-xs)}
+.mibo-reaction-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(34px,1fr));justify-items:center;gap:2px;padding-bottom:4px}
+.mibo-reaction-grid p{grid-column:1/-1;font-size:var(--text-xs);padding:8px;color:var(--color-text-secondary)}
+/* Match the opposite-direction badge pinned to the user's bubble. */

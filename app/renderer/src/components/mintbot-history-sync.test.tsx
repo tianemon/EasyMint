@@ -4,8 +4,11 @@ import { createRoot } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import type { MiBoLinkState } from "@shared/mibo-runtime";
 import type { MintBotApi, MintBotCachedHistory, MintBotChatMessage, MintBotView } from "@shared/mintbot";
+import type { MintBotVoiceAlpha, VoiceCallState } from "@shared/mibo-voice";
 import { uiText } from "../lib/i18n";
 import { MintBotWindow } from "./MintBot";
+import {useSettingsStore} from "../stores/settings-store";
+import {DEFAULT_MIBO_COMPOSER_GLOW,MIBO_DEFAULT_GLOW_GROUP,MIBO_PROJECT_GRAY_GLOW_GROUP} from "@shared/mibo-composer-appearance";
 import { MiBoDeviceSettings, MiBoPairingForm } from "./settings/MintBotDevices";
 
 const instanceId = "11111111-1111-4111-8111-111111111111";
@@ -36,14 +39,15 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
-function client(state: MiBoLinkState = "connected", manage = true) {
+function client(state: MiBoLinkState = "connected", manage = true, voiceAlpha?: MintBotVoiceAlpha, mode: "local"|"remote" = voiceAlpha?"local":"remote") {
   let resolveView!: (value: MintBotView) => void;
-  let changed = () => {};
+  const changeListeners = new Set<() => void>();
   const firstView = new Promise<MintBotView>(resolve => { resolveView = resolve; });
   const view = vi.fn(() => firstView);
   const send = vi.fn<MintBotApi["send"]>().mockResolvedValue("accepted");
+  const stopReply = vi.fn<MintBotApi["stopReply"]>().mockResolvedValue(undefined);
   const cachedHistory = vi.fn(async () => history("initial", "本机已同步的记录"));
-  const link = { state, mode: "remote", instanceId, access: { manage, projects: manage } };
+  const link = { state, mode, instanceId, access: { manage, projects: manage } };
   const deviceSettings = vi.fn(async ({ action }: { action: string }) => action === "connection"
     ? { connection: link, canInvite: manage, localProjects: { instanceId, deviceId, enabled: true } } : { status: "done" });
   Object.assign(window, { electronAPI: {
@@ -51,14 +55,14 @@ function client(state: MiBoLinkState = "connected", manage = true) {
     composerDrafts: { read: async (key: string) => key === `mibo:${instanceId}` ? draft : "", save: async () => {} },
     mintBot: {
       availability: async () => ({ enabled: true, revision: 0, generation: "", link }),
-      cachedHistory, view, send, activity: async () => {}, deviceSettings,
-      onChange: (listener: () => void) => { changed = listener; return () => {}; },
+      cachedHistory, view, send, stopReply, voiceAlpha, activity: async () => {}, deviceSettings,
+      onChange: (listener: () => void) => { changeListeners.add(listener); return () => { changeListeners.delete(listener); }; },
     },
   } });
   const host = document.body.appendChild(document.createElement("div"));
   const root = createRoot(host);
-  return { host, view, send, cachedHistory, resolveView, deviceSettings, refresh: () => changed(),
-    async open() { await act(async () => root.render(createElement(MintBotWindow))); },
+  return { host, view, send, stopReply, cachedHistory, resolveView, deviceSettings, refresh: () => { for (const listener of changeListeners) listener(); },
+    async open(embedded=false) { await act(async () => root.render(<MintBotWindow embedded={embedded}/>)); },
     async close() { await act(async () => root.unmount()); host.remove(); },
   };
 }
@@ -258,7 +262,7 @@ it("keeps a clicked draft when the authoritative conversation has been cleared",
   } finally { await ui.close(); }
 });
 
-it("shows the receipt for one second after the matching message appears", async () => {
+it("shows the local receipt for one second only after that input reaches the model", async () => {
   vi.useFakeTimers();
   const ui = client();
   ui.resolveView(liveView("initial"));
@@ -272,6 +276,15 @@ it("shows the receipt for one second after the matching message appears", async 
     expect(ui.host.querySelector(".mintbot-read-receipt")).toBeNull();
     await act(async () => { await vi.advanceTimersByTimeAsync(2_000); });
     ui.view.mockResolvedValue({ ...liveView("initial"), messages: [sentMessage("other-device"), sentMessage(requestId)] });
+    await act(async () => ui.refresh());
+    expect(ui.host.querySelector(".mintbot-read-receipt")).toBeNull();
+    // The preceding request has already had a response. The new row is present, but still queued.
+    const previous = { ...sentMessage("other-device"), read: true };
+    const answered = { ref: "answer", role: "assistant" as const, text: "已回复上一条", timestamp: 2 };
+    ui.view.mockResolvedValue({ ...liveView("initial"), messages: [previous, answered, { ...sentMessage(requestId), read: false }] });
+    await act(async () => ui.refresh());
+    expect(ui.host.querySelector(".mintbot-read-receipt")).toBeNull();
+    ui.view.mockResolvedValue({ ...liveView("initial"), messages: [previous, answered, { ...sentMessage(requestId), read: true }] });
     await act(async () => ui.refresh());
     const rows = ui.host.querySelectorAll(".mintbot-user-row");
     expect(rows[0]?.querySelector(".mintbot-read-receipt")).toBeNull();
@@ -316,12 +329,12 @@ it("reuses the request ID on timeout and accepts the synced message before eithe
     const requestId = ui.send.mock.calls[0]![1]!;
     await act(async () => { await vi.advanceTimersByTimeAsync(10_000); });
     expect(ui.host.querySelector('[role="alert"]')?.textContent).toBe(uiText("mintbot.sendTimedOut"));
-    expect(ui.host.querySelector("textarea")?.value).toBe(draft);
+    expect(ui.host.querySelector("textarea")?.value).toBe("");
     expect(ui.host.querySelector(".mintbot-read-receipt")).toBeNull();
-    expect(button.disabled).toBe(false);
-    await act(async () => { button.click(); await vi.waitFor(() => expect(ui.send).toHaveBeenCalledTimes(2)); });
+    expect(button.disabled).toBe(true);
+    await act(async () => { ui.host.querySelector<HTMLButtonElement>(".mintbot-user-row button")!.click(); await vi.waitFor(() => expect(ui.send).toHaveBeenCalledTimes(2)); });
     expect(ui.send.mock.calls[1]![1]).toBe(requestId);
-    ui.view.mockResolvedValue({ ...liveView("initial"), messages: [sentMessage(requestId)] });
+    ui.view.mockResolvedValue({ ...liveView("initial"), messages: [{...sentMessage(requestId), read:true}] });
     await act(async () => ui.refresh());
     expect(ui.host.querySelector('[role="alert"]')).toBeNull();
     expect(ui.host.querySelector("textarea")?.value).toBe("");
@@ -345,19 +358,54 @@ it("shows a send error immediately and reconciles a later matching history row w
       await vi.waitFor(() => expect(ui.send).toHaveBeenCalledOnce());
     });
     expect(ui.host.querySelector('[role="alert"]')?.textContent).toBe("Fixtured connection loss");
-    expect(button.disabled).toBe(false);
+    expect(button.disabled).toBe(true);
     expect(ui.host.querySelector(".mintbot-read-receipt")).toBeNull();
     const input = ui.host.querySelector("textarea")!;
-    expect(input.value).toBe(draft);
+    expect(input.value).toBe("");
+    expect(ui.host.querySelector('[role="log"]')?.textContent).toContain(draft);
     await act(async () => {
       Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")!.set!.call(input, "我还在编辑这条草稿");
       input.dispatchEvent(new Event("input", { bubbles: true }));
     });
-    ui.view.mockResolvedValue({ ...liveView("initial"), messages: [sentMessage(ui.send.mock.calls[0]![1]!)] });
+    ui.view.mockResolvedValue({ ...liveView("initial"), messages: [{...sentMessage(ui.send.mock.calls[0]![1]!), read:true}] });
     await act(async () => ui.refresh());
     expect(ui.host.querySelector('[role="alert"]')).toBeNull();
     expect(input.value).toBe("我还在编辑这条草稿");
     expect(ui.host.querySelector(".mintbot-read-receipt")?.textContent).toBe(uiText("mintbot.messageRead"));
+  } finally { await ui.close(); }
+});
+
+it("echoes the exact file and clears the composer before acknowledgment, with no duplicate on history", async () => {
+  const ui = client();
+  const f = {id:"file-a",name:"note.txt",fingerprint:"fixture"};
+  const base = {...liveView("initial"),draftAttachments:[f]};
+  ui.resolveView(base);
+  ui.send.mockImplementationOnce(() => new Promise(() => {}));
+  try {
+    await ui.open();
+    await act(async () => ui.host.querySelector<HTMLButtonElement>(".send-btn")!.click());
+    expect(ui.host.querySelector("textarea")?.value).toBe("");
+    expect(ui.host.querySelector('[role="log"]')?.textContent).toContain("note.txt");
+    await vi.waitFor(() => expect(ui.send).toHaveBeenCalledOnce());
+    expect(ui.send.mock.calls[0]![3]).toEqual(["file-a"]);
+    ui.view.mockResolvedValue({...base,draftAttachments:[],messages:[{...sentMessage(ui.send.mock.calls[0]![1]!),attachedFileNames:["note.txt"]}]});
+    await act(async () => ui.refresh());
+    expect(ui.host.querySelectorAll(".mintbot-user-row")).toHaveLength(1);
+  } finally { await ui.close(); }
+});
+
+it("does not show or retry an old failed bubble in a replacement generation", async () => {
+  const ui=client();
+  ui.resolveView(liveView("initial"));
+  ui.send.mockRejectedValueOnce(new Error("disconnected"));
+  try {
+    await ui.open();
+    await act(async () => {ui.host.querySelector<HTMLButtonElement>(".send-btn")!.click(); await vi.waitFor(()=>expect(ui.send).toHaveBeenCalledOnce());});
+    expect(ui.host.querySelector(".mintbot-user-row button")?.textContent).toBe(uiText("ui.ChatPanel.retry"));
+    ui.view.mockResolvedValue(liveView("replacement"));
+    await act(async () => ui.refresh());
+    expect(ui.host.querySelector(".mintbot-user-row")).toBeNull();
+    expect(ui.send).toHaveBeenCalledTimes(1);
   } finally { await ui.close(); }
 });
 
@@ -395,4 +443,359 @@ it("keeps local appearance available and explains host settings on a chat-only d
     await act(async () => models!.click());
     expect(ui.host.textContent).toContain(uiText("mintbot.settingsNeedsManager"));
   } finally { await ui.close(); }
+});
+
+it("offers a jump back to the latest MiBo message only while reading older history", async () => {
+  const fixture = client();
+  try {
+    await fixture.open();
+    await act(async () => fixture.resolveView(liveView("initial", "旧消息", "最新消息")));
+    const list = fixture.host.querySelector<HTMLDivElement>(".mintbot-messages")!;
+    Object.defineProperties(list, { scrollHeight: { value: 1_000 }, clientHeight: { value: 300 } });
+    let position = 700;
+    Object.defineProperty(list, "scrollTop", {
+      get: () => position,
+      set: (value: number) => { position = Math.min(value, 700); },
+    });
+    const jump = () => fixture.host.querySelector<HTMLButtonElement>(`[aria-label="${uiText("ui.MintBot.jumpToLatest")}"]`);
+    await act(async () => { list.dispatchEvent(new Event("scroll")); });
+    expect(jump()).toBeNull();
+
+    await act(async () => {
+      position = 320;
+      list.dispatchEvent(new Event("scroll"));
+    });
+    expect(jump()).not.toBeNull();
+    expect(position).toBe(320);
+    await act(async () => jump()!.click());
+    expect(position).toBe(700);
+    expect(jump()).toBeNull();
+  } finally {
+    await fixture.close();
+  }
+});
+
+it("keeps the same normal composer and all written results visible during a call",async()=>{
+  const listeners=new Set<(state:VoiceCallState)=>void>();
+  const callId="33333333-3333-4333-8333-333333333333";
+  const audio:MintBotVoiceAlpha={available:async()=>true,start:()=>new Promise(()=>{}),stop:async()=>{},
+    subscribe:fn=>{listeners.add(fn);return ()=>{listeners.delete(fn);};},rtc:{offer:async()=>"", signal:()=>{}, commands:()=>()=>{}},
+    settings:async()=>({provider:"openai",scope:"local",configured:true,voice:"default"}),
+    saveSettings:async()=>({provider:"openai",scope:"local",configured:true,voice:"default"}),
+    calls:async()=>[],details:async()=>undefined,
+  };
+  const page=client("connected",true,audio);
+  const voiceButton=()=>[...page.host.querySelectorAll("button")].find(b=>/发给通话|Send to call/.test(b.textContent??""));
+  const event=(phase:VoiceCallState["phase"])=>act(async()=>{
+    for(const listener of listeners)listener({id:callId,phase,heard:"unknown",fragments:[]});
+  });
+  try{
+    await page.open();
+    await act(async()=>page.resolveView(liveView("initial")));
+    expect(voiceButton()).toBeUndefined();
+    await act(async()=>page.host.querySelector<HTMLButtonElement>(".mintbot-voice-toolbar-button")!.click());
+    await event("connected");
+    expect(voiceButton()).toBeUndefined();
+    await act(async()=>page.host.querySelector<HTMLButtonElement>(".send-btn")!.click());
+    const requestId=page.send.mock.calls[0]![1]!;
+    expect(page.send).toHaveBeenCalledWith(draft,requestId,expect.anything(),[],expect.objectContaining({generation:"initial"}));
+
+    const withReplies=liveView("initial");
+    withReplies.messages=[sentMessage(requestId),{ref:"voice",role:"assistant",text:"Call answer",replyToRequestId:requestId,timestamp:3},
+      {ref:"normal",role:"assistant",text:"Normal chat",replyToRequestId:"normal-request",timestamp:4},
+      {ref:"file",role:"assistant",text:"File delivery",replyToRequestId:requestId,timestamp:5,files:[{id:"file",path:"report.md"}]}];
+    await act(async()=>{page.view.mockResolvedValue(withReplies);page.refresh();});
+    expect(page.send.mock.calls[0]![4]).not.toHaveProperty("voiceCallId");
+    expect(page.host.querySelector("details.mintbot-voice-reply-folded")).toBeNull();
+    expect(page.host.textContent).toContain("Call answer");
+    expect(page.host.textContent).toContain("Normal chat");
+    expect(page.host.textContent).toContain("report.md");
+    await event("finishing");
+    expect(voiceButton()).toBeUndefined();
+    expect(page.host.querySelector("details.mintbot-voice-reply-folded")).toBeNull();
+    expect(page.host.querySelector(".mintbot-reply-bubble")?.textContent).toContain("Call answer");
+  }finally{await page.close();}
+});
+
+it.each(["local","remote"] as const)("places the saved %s host call card after in-call messages and updates it in place", async mode => {
+  let listener: (state: VoiceCallState) => void = () => {};
+  let card: Awaited<ReturnType<MintBotVoiceAlpha["calls"]>>[number] | undefined;
+  const voice: MintBotVoiceAlpha = {
+    settings: async () => ({ provider: "openai", scope: "local", configured: true, voice: "default" }),
+    saveSettings: async () => ({ provider: "openai", scope: "local", configured: true, voice: "default" }),
+    available: async () => true,
+    calls: async () => card ? [card] : [],
+    details: async () => undefined,
+    start: async () => ({id:"call",provider:"openai"}),
+    stop: async () => {},
+    subscribe: cb => { listener = cb; return () => {}; },
+    rtc:{offer:async()=>"", signal:()=>{}, commands:()=>()=>{}},
+  };
+  const page = client("connected", mode==="local", voice, mode);
+  const between = "MiBo 在通话中写的消息";
+  try {
+    await page.open();
+    const view = liveView("initial");
+    view.messages = [{ ref: "during", role: "assistant", text: between, timestamp: 2000 }];
+    await act(async () => page.resolveView(view));
+    expect(page.host.querySelector(".mintbot-voice-card")).toBeNull();
+    card = { id: "call", started: 1000, endedAt: 3000, completed: true, complete: false, summary: "通话摘录", count: 1 };
+    await act(async () => {
+      // The renderer refreshes immediately when the host announces the saved transcript.
+      listener({ id: "call", phase: "ended", fragments: [], heard: "unknown" });
+      page.refresh();
+    });
+    const thread = page.host.querySelector(".mintbot-thread")!;
+    expect(thread.textContent).toContain("通话摘录");
+    expect(thread.textContent!.indexOf(between)).toBeLessThan(thread.textContent!.indexOf("通话摘录"));
+    card = { ...card, summary: "生成的摘要", generated: true };
+    await act(async () => page.refresh());
+    expect(thread.querySelectorAll(".mintbot-voice-card")).toHaveLength(1);
+    expect(thread.textContent!.indexOf(between)).toBeLessThan(thread.textContent!.indexOf("生成的摘要"));
+  } finally { await page.close(); }
+});
+
+it("uses the shell sidebar for navigation without a second Back control in the embedded chat",async()=>{
+  const ui=client();
+  try{
+    ui.resolveView(liveView("initial"));
+    await ui.open(true);
+    const header=ui.host.querySelector(".mintbot-header")!;
+    expect(header).not.toBeNull();
+    expect(header.textContent).not.toMatch(/返回工作区|Back to workspace/i);
+    expect(header.querySelector('[aria-label="'+uiText("ui.MintBot.settings")+'"]')).toBeNull();
+    expect(header.querySelector('[aria-label="'+uiText("ui.MintBot.tasks")+'"]')).not.toBeNull();
+  }finally{await ui.close();}
+});
+
+it("keeps send available while the same capable host turn is working, without an implicit stop", async () => {
+  const ui = client();
+  ui.resolveView({ ...liveView("initial"), busy: true, turnId: "old-work", supportsContinuousChat: true });
+  try {
+    await ui.open();
+    const input = ui.host.querySelector<HTMLTextAreaElement>("textarea")!;
+    const send = () => ui.host.querySelector<HTMLButtonElement>(".send-btn")!;
+    expect(ui.host.querySelector(".stop-btn")).toBeNull();
+    expect(ui.host.querySelector(".mintbot-card .glow-canvas")).not.toBeNull();
+    expect(ui.host.querySelector(".mintbot-foreground-status")).not.toBeNull();
+    await act(async () => input.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true })));
+    expect(ui.stopReply).not.toHaveBeenCalled();
+    expect(send().disabled).toBe(false);
+    await act(async () => send().click());
+    await vi.waitFor(() => expect(ui.send).toHaveBeenCalledOnce());
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")!.set!.call(input, "结果改成一句话");
+      input.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    expect(send().disabled).toBe(false);
+    await act(async () => send().click());
+    await vi.waitFor(() => expect(ui.send).toHaveBeenCalledTimes(2));
+    expect(ui.send.mock.calls.map(([text]) => text)).toEqual([draft, "结果改成一句话"]);
+    expect(ui.send.mock.calls[0]?.[1]).not.toBe(ui.send.mock.calls[1]?.[1]);
+    expect(ui.stopReply).not.toHaveBeenCalled();
+    expect(ui.host.querySelector(".mintbot-foreground-status")).not.toBeNull();
+  } finally { await ui.close(); }
+});
+
+it("does not present durable queued input as actively generating on a capable host", async () => {
+  const ui = client();
+  ui.resolveView({ ...liveView("initial"), busy: true, supportsContinuousChat: true });
+  try {
+    await ui.open();
+    const statuses = () => [...ui.host.querySelectorAll('[role="status"]')].map(el => el.textContent);
+    expect(statuses()).toContain(uiText("ui.MintBot.state.queued"));
+    expect(ui.host.querySelector(".mintbot-foreground-status")).toBeNull();
+    ui.view.mockResolvedValue({ ...liveView("initial"), busy: true, turnId: "running", supportsContinuousChat: true });
+    await act(async () => ui.refresh());
+    expect(statuses()).not.toContain(uiText("ui.MintBot.state.queued"));
+    expect(ui.host.querySelector(".mintbot-foreground-status")).not.toBeNull();
+  } finally { await ui.close(); }
+});
+
+it("shows queue admission on the later message while an earlier reply continues", async () => {
+  const ui = client();
+  const first = sentMessage("first", "核对原来的文件");
+  const next = sentMessage("next", "然后给我一个摘要");
+  const base: MintBotView = { ...liveView("initial"), messages: [first, next],
+    busy: true, turnId: "first", supportsContinuousChat: true, queuedRequestIds: ["next"] };
+  ui.resolveView(base);
+  try {
+    await ui.open();
+    const row = (message: MintBotChatMessage) => ui.host.querySelector(`[data-message-ref="${message.ref}"]`)!;
+    const statuses = (message: MintBotChatMessage) => [...row(message).querySelectorAll('[role="status"]')].map(s => s.textContent);
+    expect(statuses(first)).not.toContain(uiText("ui.MintBot.state.queued"));
+    expect(statuses(next)).toContain(uiText("ui.MintBot.state.queued"));
+    expect(ui.host.querySelector(".mintbot-foreground-status")).not.toBeNull();
+    expect(ui.stopReply).not.toHaveBeenCalled();
+    ui.view.mockResolvedValue({ ...base, turnId: "next", queuedRequestIds: [] });
+    await act(async () => ui.refresh());
+    expect(statuses(next)).not.toContain(uiText("ui.MintBot.state.queued"));
+    expect(ui.host.querySelector(".mintbot-foreground-status")).not.toBeNull();
+  } finally { await ui.close(); }
+});
+
+it("retains the previous stop control until the connected host advertises support", async () => {
+  const ui = client();
+  ui.resolveView({ ...liveView("initial"), busy: true, turnId: "legacy-turn" });
+  try {
+    await ui.open();
+    const legacyStop = ui.host.querySelector<HTMLButtonElement>(".stop-btn")!;
+    expect(legacyStop).not.toBeNull();
+    expect(ui.host.querySelector(".send-btn")).toBeNull();
+    await act(async () => legacyStop.click());
+    expect(ui.stopReply).toHaveBeenCalledWith("legacy-turn");
+  } finally { await ui.close(); }
+});
+
+it("distinguishes delivery from the host actually working, including simultaneous states",async()=>{
+  const ui=client();ui.resolveView(liveView("initial"));let accept!:()=>void;
+  ui.send.mockImplementationOnce(()=>new Promise(resolve=>{accept=()=>resolve("accepted");}));
+  try {
+    await ui.open();
+    await act(async()=>{ui.host.querySelector<HTMLButtonElement>(".send-btn")!.click();await vi.waitFor(()=>expect(ui.send).toHaveBeenCalledOnce());});
+    const sending=()=>Array.from(ui.host.querySelectorAll('.mintbot-user-row [role="status"]')).find(el=>el.textContent===uiText("ui.LogOverlay.sending"));
+    expect(sending()).toBeDefined();expect(ui.host.querySelector(".mintbot-foreground-status")).toBeNull();
+    ui.view.mockResolvedValue({...liveView("initial"),busy:true,turnId:"foreground"});await act(async()=>ui.refresh());
+    expect(sending()).toBeDefined();expect(ui.host.querySelector(".mintbot-foreground-status")).not.toBeNull();
+    await act(async()=>accept());expect(ui.host.querySelector(".mintbot-foreground-status")).not.toBeNull();
+    ui.view.mockResolvedValue(liveView("initial"));await act(async()=>ui.refresh());
+    expect(ui.host.querySelector(".mintbot-foreground-status")).toBeNull();
+  }finally{await ui.close();}
+});
+
+it("keeps a history refresh failure in the connection area outside the composer, and clears it on recovery",async()=>{
+  const ui=client();ui.resolveView(liveView("initial"));
+  try {
+    await ui.open();
+    ui.view.mockRejectedValueOnce(new Error("fixture sync failed"));await act(async()=>ui.refresh());
+    expect(ui.host.querySelector('.mintbot-link-hint[role="alert"]')?.textContent).toBe("fixture sync failed");
+    expect(ui.host.querySelectorAll('[role="alert"]')).toHaveLength(1);
+    await act(async()=>ui.refresh());
+    expect(ui.host.querySelector('.mintbot-link-hint[role="alert"]')).toBeNull();
+  }finally{await ui.close();}
+});
+
+it("adds, replaces and removes a reply reaction through the same capability-gated toolbar", async()=>{
+  const c=client();
+  const item:MintBotChatMessage={ref:"initial:reply-a",role:"assistant",text:"核对好了",timestamp:2};
+  const result:MintBotView={...liveView("initial","原问题"),supportsMessageReply:true,supportsUserReactions:true,
+    messages:[...liveView("initial","原问题").messages,item]};
+  const save=vi.fn<MintBotApi["setUserReaction"]>().mockImplementation(async({emoji})=>{
+    item.userReaction=emoji??undefined;return true;
+  });
+  window.electronAPI.mintBot.setUserReaction=save;
+  try{
+    await c.open();await act(async()=>c.resolveView(result));
+    const trigger=c.host.querySelector<HTMLButtonElement>('.mibo-reaction-trigger')!;
+    expect(trigger.previousElementSibling?.classList.contains("mintbot-quote-action")).toBe(true);
+    expect(c.host.querySelectorAll(".mibo-reaction-trigger")).toHaveLength(1);
+    const picker=()=>document.querySelector('[role="dialog"][aria-label="'+uiText("mibo.reaction.add")+'"]')!;
+    await act(async()=>trigger.click());
+    expect(picker().querySelectorAll(".mibo-reaction-option")).toHaveLength(6);
+    await act(async()=>picker().querySelector<HTMLButtonElement>(".mibo-reaction-option")!.click());
+    expect(save).toHaveBeenLastCalledWith({generation:"initial",ref:item.ref,emoji:"❤️"});
+    expect(c.host.querySelector(".mintbot-reply-bubble > .mibo-own-reaction")?.textContent).toBe("❤️");
+    await act(async()=>trigger.click());
+    await act(async()=>picker().querySelector<HTMLButtonElement>(".mibo-reaction-more")!.click());
+    const search=picker().querySelector<HTMLInputElement>("input")!;
+    await act(async()=>{
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,"value")!.set!.call(search,"猫");
+      search.dispatchEvent(new Event("input",{bubbles:true}));
+    });
+    expect([...picker().querySelectorAll(".mibo-reaction-option")].map(x=>x.textContent)).toEqual(["🐱"]);
+    await act(async()=>picker().querySelector<HTMLButtonElement>(".mibo-reaction-option")!.click());
+    expect(save).toHaveBeenLastCalledWith({generation:"initial",ref:item.ref,emoji:"🐱"});
+    await act(async()=>c.host.querySelector<HTMLButtonElement>(".mibo-own-reaction button")!.click());
+    expect(save).toHaveBeenLastCalledWith({generation:"initial",ref:item.ref,emoji:null});
+    expect(c.host.querySelector(".mibo-own-reaction")).toBeNull();
+  }finally{await c.close();}
+});
+
+it("keeps the shared composer glow after a visible intermediate reply and removes it at the end of the main turn",async()=>{
+  const ui=client();
+  const partial:MintBotView={...liveView("initial","查询时间"),busy:true,turnId:"self",supportsContinuousChat:true,messages:[
+    ...liveView("initial","查询时间").messages,{ref:"initial:stage",role:"assistant",text:"已经找到一条线索。",timestamp:2},
+  ]};
+  ui.resolveView(partial);
+  try{
+    await ui.open();
+    expect(ui.host.textContent).toContain("已经找到一条线索。");
+    expect(ui.host.querySelector(".mintbot-card .glow-canvas")).not.toBeNull();
+    expect(ui.host.querySelector(".mintbot-waiting")).toBeNull();
+    ui.view.mockResolvedValue({...partial,turnId:undefined,queuedRequestIds:["other"]});
+    await act(async()=>ui.refresh());
+    expect(ui.host.textContent).toContain("已经找到一条线索。");
+    expect(ui.host.querySelector(".mintbot-card .glow-canvas")).toBeNull();
+  }finally{await ui.close();}
+});
+
+it("offers independent MiBo glow settings in MiBo and leaves the project effect unchanged",async()=>{
+  const ui=client(),before=useSettingsStore.getState();
+  let persisted:unknown,acceptWrites=false;
+  const save=vi.fn(async(_key:string,value:unknown)=>{if(acceptWrites)persisted=structuredClone(value);});
+  Object.assign(window.electronAPI,{settings:{set:save,get:async()=>({
+    miboComposerGlow:persisted,glowEffect:"off",glowColorMode:"solid",glowColorLight:"#111111",
+  })}});
+  useSettingsStore.setState({miboComposerGlow:DEFAULT_MIBO_COMPOSER_GLOW,glowEffect:"off",glowColorMode:"solid",glowColorLight:"#111111"});
+  ui.resolveView({...liveView("initial"),busy:true,turnId:"foreground",supportsContinuousChat:true});
+  try{
+    await ui.open();
+    expect(ui.host.querySelector(".mintbot-card .glow-canvas")).not.toBeNull();
+    await act(async()=>ui.host.querySelector<HTMLButtonElement>('[aria-label="'+uiText("ui.MintBot.settings")+'"]')!.click());
+    const toggleSelector='[role="switch"][aria-label="'+uiText("mibo.glow.title")+'"]';
+    expect(ui.host.querySelector(toggleSelector)).toBeNull();
+    const glowTab=[...ui.host.querySelectorAll<HTMLButtonElement>(".mintbot-settings-nav button")]
+      .find(button=>button.textContent===uiText("mintbot.settingsSection.glow"))!;
+    await act(async()=>glowTab.click());
+    const saveButton=[...ui.host.querySelectorAll<HTMLButtonElement>("button")]
+      .find(button=>button.textContent===uiText("ui.MintBot.save"))!;
+    expect(saveButton.disabled).toBe(true);
+    const commit=async()=>act(async()=>saveButton.click());
+    const toggle=ui.host.querySelector<HTMLButtonElement>(toggleSelector)!;
+    expect(toggle.getAttribute("aria-checked")).toBe("true");
+    const defaultGroup=ui.host.querySelector<HTMLElement>(`[data-glow-group="${MIBO_DEFAULT_GLOW_GROUP}"]`)!;
+    expect(defaultGroup.textContent).toBe(uiText("ui.AgentTemplateSettings.default"));
+    expect(defaultGroup.querySelector("button")).toBeNull();
+    const single=[...ui.host.querySelectorAll("button")].find(node=>node.textContent===uiText("ui.AppearanceTab.singleColor"))!;
+    await act(async()=>single.click());
+    expect(saveButton.disabled).toBe(false);
+    expect(save).not.toHaveBeenCalled();
+    expect(ui.host.querySelector('[aria-label="'+uiText("ui.ColorPicker.chooseColor")+'"]')).not.toBeNull();
+    const multi=[...ui.host.querySelectorAll("button")].find(node=>node.textContent===uiText("ui.AppearanceTab.multipleColors"))!;
+    await act(async()=>multi.click());
+    const gray=ui.host.querySelector<HTMLElement>(`[data-glow-group="${MIBO_PROJECT_GRAY_GLOW_GROUP.id}"]`)!;
+    expect(gray.textContent).toContain(uiText("mibo.glow.presetOne"));
+    await act(async()=>gray.click());
+    expect(ui.host.querySelectorAll("[data-cidx]")).toHaveLength(3);
+    await commit(); // Older main process acknowledges, but does not persist.
+    expect(ui.host.querySelector('[role="alert"]')?.textContent).toContain(uiText("mibo.glow.saveNotPersisted"));
+    expect(ui.host.querySelectorAll("[data-cidx]")).toHaveLength(3);
+    expect(useSettingsStore.getState().miboComposerGlow).toEqual(DEFAULT_MIBO_COMPOSER_GLOW);
+    acceptWrites=true;
+    await commit();
+    expect(save).toHaveBeenLastCalledWith("miboComposerGlow",{enabled:true,effect:"orbit",colorMode:"multi",activeId:MIBO_PROJECT_GRAY_GLOW_GROUP.id});
+    expect(saveButton.disabled).toBe(true);
+    await act(async()=>useSettingsStore.getState().loadFromElectron());
+    await act(async()=>[...ui.host.querySelectorAll<HTMLButtonElement>(".mintbot-settings-nav button")][0]!.click());
+    await act(async()=>glowTab.click());
+    expect(ui.host.querySelectorAll("[data-cidx]")).toHaveLength(3);
+    await act(async()=>ui.host.querySelector<HTMLButtonElement>(`[data-glow-group="${MIBO_PROJECT_GRAY_GLOW_GROUP.id}"] button`)!.click());
+    expect(save).toHaveBeenCalledTimes(2);
+    expect(ui.host.querySelector(`[data-glow-group="${MIBO_PROJECT_GRAY_GLOW_GROUP.id}"]`)).toBeNull();
+    const addGroup=[...ui.host.querySelectorAll("button")].find(node=>node.textContent===uiText("ui.StepComponents.add"))!;
+    await act(async()=>addGroup.click());
+    const addColor=[...ui.host.querySelectorAll("button")].find(node=>node.textContent==="+")!;
+    await act(async()=>addColor.click());await act(async()=>addColor.click());
+    await act(async()=>ui.host.querySelector<HTMLButtonElement>(toggleSelector)!.click());
+    await act(async()=>[...ui.host.querySelectorAll<HTMLButtonElement>("button")]
+      .find(button=>button.textContent===uiText("ui.MintBot.save"))!.click());
+    const custom=useSettingsStore.getState().miboComposerGlow;
+    expect(custom.groups?.find(group=>group.id===custom.activeId)?.colors).toHaveLength(2);
+    expect(custom.enabled).toBe(false);
+    expect(save).toHaveBeenLastCalledWith("miboComposerGlow",custom);
+    expect(useSettingsStore.getState()).toMatchObject({glowEffect:"off",glowColorMode:"solid",glowColorLight:"#111111"});
+    await act(async()=>ui.host.querySelector<HTMLButtonElement>(".mintbot-settings-back")!.click());
+    expect(ui.host.querySelector(".mintbot-card .glow-canvas")).toBeNull();
+  }finally{await ui.close();useSettingsStore.setState({miboComposerGlow:before.miboComposerGlow,glowEffect:before.glowEffect,
+      glowColorMode:before.glowColorMode,glowColorLight:before.glowColorLight});}
 });

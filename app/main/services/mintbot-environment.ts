@@ -163,10 +163,10 @@ const skippedFolders = new Set(["node_modules","vendor","dist","build","out","ta
 const projectMarkers = new Set([".git","package.json","pyproject.toml","requirements.txt","cargo.toml","go.mod","pom.xml","build.gradle","build.gradle.kts","cmakelists.txt","package.swift","pubspec.yaml","composer.json"]);
 type RegisteredProject = {id:string;name:string;path:string;exists:boolean};
 
-async function discoverProjects(inputRoot: string, registered: RegisteredProject[], query: string|undefined, signal?:AbortSignal) {
+async function discoverProjects(inputRoot: string, registered: RegisteredProject[], query: string|undefined, signal?:AbortSignal, authorizedRoot?:string) {
   const requested = path.resolve(resolveHome(inputRoot));
   if (requested===path.parse(requested).root) throw new Error("请选择项目父目录或明确的子目录，查找不扫描整块磁盘。");
-  const boundary = await realpath(requested);
+  const boundary = authorizedRoot ?? await realpath(requested);
   const blocked = await protectedDirectories(boundary);
   const root = await probeDirectory(requested,boundary,blocked);
   const known = new Set(await Promise.all(registered.map(p=>realpath(p.path).catch(()=>path.resolve(p.path)))));
@@ -232,7 +232,7 @@ function rootPermission(user: string, root: string) {
 
 const readRuntime = createRuntimeReader();
 export async function createMintBotEnvironmentTool(options: {
-  user:string;signal:AbortSignal;
+  user:string;signal:AbortSignal; background?:boolean;
   defaultProjectDir:()=>string;projects:()=>RegisteredProject[];
   project:(name:string)=>Promise<ProjectDirectory & {project:{id:string;name:string}}>;
   noteLocalEvidence?:(projectId?:string)=>Record<string,unknown>|void;
@@ -246,7 +246,7 @@ export async function createMintBotEnvironmentTool(options: {
   ]);
   return define({
     name:"local_environment",label:"查看本机环境",
-    description:"按需只读查询 MiBo 运行主机的工具与版本，或浅层查找该主机上未登记的工程。query 可指定主机的登记项目以查看运行区和版本声明，明确问现状时设 refresh；find_projects 默认使用设置中的项目路径，其他路径需要用户本轮明确给出。返回采样时间和可见范围。",
+    description:"按需只读查询 MiBo 运行主机的工具与版本，或浅层查找该主机上未登记的工程。query 可指定主机的登记项目以查看运行区和版本声明，明确问现状时设 refresh；find_projects 默认使用设置中的项目路径，可选择范围内的子目录；扩大范围需要用户指定目录。返回采样时间和可见范围。",
     parameters:{type:"object",properties:{action:{type:"string",enum:["query","find_projects"]},project:{type:"string"},refresh:{type:"boolean"},root:{type:"string"},query:{type:"string"},offset:{type:"integer",minimum:0}},required:["action"]},
     async execute(_id,raw,signal) {
       const stop = signal ? AbortSignal.any([signal,options.signal]) : options.signal;
@@ -257,26 +257,37 @@ export async function createMintBotEnvironmentTool(options: {
       if (input.action==="query") {
         const project = input.project ? await options.project(input.project) : undefined;
         projectEvidence=project?.project.id;
-        const refresh = !!input.refresh && /现在|当前|最新|刷新|重新(?:检查|检测|查询)|\b(?:now|refresh|current|latest)\b/iu.test(userWords(options.user));
+        const refresh = !!input.refresh && (!options.background || /现在|当前|最新|刷新|重新(?:检查|检测|查询)|\b(?:now|refresh|current|latest)\b/iu.test(userWords(options.user)));
         const declarations = project ? await projectDeclarations(project,stop) : undefined;
         const snapshot = await (options.runtime ?? readRuntime)(project,refresh,stop);
         result = {scope:project?"project_runtime_and_em_path":"em_process_path",platform:process.platform,arch:process.arch,...snapshot,
           ...(project ? {project:{id:project.project.id,name:project.project.name,path:project.cwd},declarations} : {})};
       } else {
-        const root = input.root ?? options.defaultProjectDir();
+        const configuredRoot = options.defaultProjectDir();
+        const root = input.root ?? configuredRoot;
         if (!root) throw new Error("未设置默认项目路径，请给出明确的查找目录。");
-        if (input.root && ((!path.isAbsolute(input.root) && !/^~[/\\]/u.test(input.root)) || !rootPermission(options.user,input.root)))
-          throw new Error("只在本轮用户明确指定的绝对目录查找未登记工程。");
-        if (!input.root && !discoveryClauses(userWords(options.user)).length) {
-          result = {scope:"configured_project_root",root,limits:{depth:scanDepth,directories:folderLimit,entries:scanLimit},status:"scope_only"};
-        } else {
-          const key = JSON.stringify([root,input.query]);
-          const scan = (input.offset>0 ? scanCache.get(key) : undefined) ?? await discoverProjects(root,options.projects(),input.query?.toLowerCase(),stop);
-          scanCache.set(key,scan);
-          const {candidates,...info} = scan;
-          const end = input.offset+pageSize;
-          result = {scope:input.root?"user_selected_directory":"configured_project_root",...info,candidates:candidates.slice(input.offset,end),nextOffset:end<candidates.length?end:undefined};
+        let withinConfigured = !input.root;
+        let authorizedRoot: string | undefined;
+        if (input.root) {
+          if (!path.isAbsolute(input.root) && !/^~[/\\]/u.test(input.root)) throw new Error("请使用绝对查找目录。");
+          if (configuredRoot) {
+            const configured = await realpath(path.resolve(resolveHome(configuredRoot))).catch(()=>undefined);
+            const requested = await realpath(path.resolve(resolveHome(input.root))).catch(()=>undefined);
+            withinConfigured = !!configured && !!requested && isWithin(configured,requested);
+            if (withinConfigured) authorizedRoot = configured;
+          }
+          if (!withinConfigured && !rootPermission(options.user,input.root))
+            throw new Error("查找范围超出默认项目目录，请在本轮用户明确指定另一个绝对目录。");
         }
+        if (options.background && withinConfigured && !discoveryClauses(userWords(options.user)).length) {
+          return {content:[{type:"text" as const,text:JSON.stringify({scope:"configured_project_root",status:"scope_only"})}],details:{}};
+        }
+        const key = JSON.stringify([root,input.query,authorizedRoot]);
+        const scan = (input.offset>0 ? scanCache.get(key) : undefined) ?? await discoverProjects(root,options.projects(),input.query?.toLowerCase(),stop,authorizedRoot);
+        scanCache.set(key,scan);
+        const {candidates,...info} = scan;
+        const end = input.offset+pageSize;
+        result = {scope:input.root?"user_selected_directory":"configured_project_root",...info,candidates:candidates.slice(input.offset,end),nextOffset:end<candidates.length?end:undefined};
       }
       stop.throwIfAborted();
       return {content:[{type:"text" as const,text:JSON.stringify(result)}],details:options.noteLocalEvidence?.(projectEvidence) ?? {}};

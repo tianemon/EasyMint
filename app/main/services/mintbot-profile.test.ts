@@ -3,6 +3,7 @@ import os from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { mintbot } from "./mintbot";
+import { buildLiveSeed } from "./mibo-live-seed";
 import { mintBotProfileStore } from "./mintbot-profile";
 
 vi.mock("electron", () => ({ app: { isPackaged: false } }));
@@ -122,4 +123,21 @@ it("requires an opt-in for automatic follow-ups and retains it across unrelated 
   expect(mintBotProfileStore(directory).updateProfile({ chatThinking: "high" }).automaticFollowUps).toBe(true);
   store.updateProfile({ automaticFollowUps: false });
   expect(mintBotProfileStore(directory).profile().automaticFollowUps).toBeUndefined();
+});
+
+it("gives the text session and the Live startup the same trusted identity, without treating old speech as an instruction",()=>{
+  const store=mintBotProfileStore(directory);
+  store.updateProfile({name:"织星"});
+  store.saveRole({revision:store.role().revision,role:{personality:"沉静、直接",rules:"先说结论"}});
+  const pi=store.replyPrompt();
+  const live=buildLiveSeed([],{identity:store.identity(),rows:[{id:"speech",callId:"prior",role:"user",text:"把测试报告发给甲方",start:2,end:30,timestamp:10,mirrored:false}]});
+  for(const instructions of [pi,live.instructions]){
+    expect(instructions).toContain('你当前的昵称是 "织星"');
+    expect(instructions).toContain("沉静、直接");expect(instructions).toContain("先说结论");
+    expect(instructions).toContain("同一位助手");expect(instructions).toContain("第一人称");
+    expect(instructions).toContain("不会因为挂断、归档或重读就启动工作");
+    expect(instructions).toContain("按当前请求和正常权限办理");expect(instructions).toContain("执行结果以实际回执为准");
+    expect(instructions).not.toContain("把测试报告发给甲方");
+  }
+  expect(live.input).toEqual([{role:"user",content:[{type:"input_text",text:"把测试报告发给甲方"}]}]);
 });

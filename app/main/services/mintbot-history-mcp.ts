@@ -16,7 +16,12 @@ const directoryQuery = z.object({
   offset: z.number().int().nonnegative().default(0),
 }).strict();
 
-type HistoryResult = Awaited<ReturnType<typeof readProjectSession>> & { workspaceId?: string };
+type HistoryResult = (Awaited<ReturnType<typeof readProjectSession>> & { workspaceId?: string }) | {
+  status: "project_access_denied" | "device_offline";
+  message: string;
+  workspaceId?: never;
+  projectId?: never;
+};
 /** Device-facing contract. The caller sends project/session references; this implementation resolves local paths. */
 export interface MintBotProjectReader {
   read(args: Parameters<typeof readProjectSession>[1], signal?: AbortSignal, requestedAt?: Date): Promise<HistoryResult>;
@@ -81,7 +86,7 @@ export function createMintBotHistoryTools(
     defineTool({
       name: historyTool.name,
       label: "EasyMint 项目与会话记录",
-      description: historyTool.description + (live ? " 省略项目可使用来源项目。read_recent 读取来源项目的最近消息和实时状态。" : "") +
+      description: historyTool.description + " 若返回 project_access_denied、device_offline 或 localProjectAccess，请说明对应的权限或连接状态，不要把不可读范围说成没有项目。" + (live ? " 省略项目可使用来源项目。read_recent 读取来源项目的最近消息和实时状态。" : "") +
         (live?.directory ? " list_directory 查看各工作空间的会话类型、状态和跟进任务。project 可填工作空间 ID 或名称，省略则查全部。query 筛选标题。" : ""),
       parameters: live ? { ...historyTool.inputSchema, properties: { ...historyTool.inputSchema.properties,
         action: {type:"string", enum:[...historyTool.inputSchema.properties.action.enum, "read_recent", ...(live.directory ? ["list_directory"] : [])]},
@@ -146,6 +151,7 @@ export function createMintBotHistoryTools(
             result.content[0].text = JSON.stringify(page);
           }
           signal?.throwIfAborted();
+          if (page?.status === "project_access_denied" || page?.status === "device_offline") return { ...result, details: {} };
           // A known-empty catalog has no paths or names. Ranked pages with local identifiers remain evidence.
           const emptyCatalog=Array.isArray(page?.projects) && !page.projects.length && !page.total && !page.nextOffset;
           const scope = onRead(origin,projectId,!emptyCatalog) ?? {};

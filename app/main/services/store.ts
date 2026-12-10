@@ -1,7 +1,8 @@
+import {readMiBoComposerGlow,type MiBoComposerGlow} from "../../shared/mibo-composer-appearance";
 import { parseMemorySettings, type MemorySettings } from "../../shared/memory";
 import type {ProjectRuleOwnership} from "./project-rule-files";
 import { parseNativeAiSettings, type NativeAiSettings } from "../../shared/native-ai";
-import { hasWebFetchKey, type WebAccessChange, type WebAccessSettings } from "../../shared/web-access";
+import { hasWebFetchKey, WEB_ACCESS_PROVIDERS, type WebAccessChange, type WebAccessSettings } from "../../shared/web-access";
 import fs from "fs";
 import { normalizeUiLanguage, type UiLanguage } from "../../shared/i18n/locale";
 import path from "path";
@@ -77,6 +78,7 @@ export interface Settings {
   uiFontScale?: number;
   /** 状态指示光效:输入卡片光效预设 */
   glowEffect?: "orbit" | "slide" | "breathe" | "off";
+  miboComposerGlow?: MiBoComposerGlow;
   /** 光效颜色模式:单色(solid)/多色(multi) */
   glowColorMode?: "solid" | "multi";
   /** 光效单色(亮色模式) */
@@ -215,6 +217,23 @@ export function registerNativeSettingsView(dataDir: string, read: () => NativeSe
   nativeViews.set(dataDir, read);
 }
 
+function applyWebAccessChange(data: Record<string, unknown>, previous: WebAccessSettings, change: WebAccessChange) {
+  if (change.action === "select") {
+    setPath(data, EM_PATH.capabilityWebFetchProvider, previous.fetchProvider);
+    setPath(data, EM_PATH.capabilityWebProvider, change.provider);
+  } else if (change.action === "selectFetch") {
+    setPath(data, EM_PATH.capabilityWebFetchProvider, change.provider);
+  } else if (change.provider === "tavily") {
+    const keys = { ...data.apiKeys as Record<string, string> | undefined, ...apiKeysFromDisk(data) };
+    applyApiKeysToDisk(data, { ...keys, TAVILY_API_KEY: change.key.trim() });
+    deletePath(data, "apiKeys");
+  } else if (change.key.trim()) {
+    setPath(data, WEB_ACCESS_KEY_PATHS[change.provider], change.key.trim());
+  } else {
+    deletePath(data, WEB_ACCESS_KEY_PATHS[change.provider]);
+  }
+}
+
 export class Store {
   private dataDir: string;
   private projectsPath: string;
@@ -273,7 +292,7 @@ export class Store {
     let data: Record<string, unknown> = {};
     if (fs.existsSync(this.emSettingsPath)) {
       try { data = JSON.parse(fs.readFileSync(this.emSettingsPath, "utf-8")); }
-      catch (e) { console.error("[store] 解析 em-settings.json 失败:", (e as Error).message); }
+      catch { console.error("[store] 解析 em-settings.json 失败。"); }
     }
     return data;
   }
@@ -292,25 +311,45 @@ export class Store {
     try {
       const data: Record<string, unknown> = JSON.parse(fs.readFileSync(this.emSettingsPath, "utf-8"));
       const previous = readWebAccessSettings(data);
-      if (change.action === "select") {
-        setPath(data, EM_PATH.capabilityWebFetchProvider, previous.fetchProvider);
-        setPath(data, EM_PATH.capabilityWebProvider, change.provider);
-      } else if (change.action === "selectFetch") {
-        setPath(data, EM_PATH.capabilityWebFetchProvider, change.provider);
-      } else if (change.provider === "tavily") {
-        const keys = { ...data.apiKeys as Record<string, string> | undefined, ...apiKeysFromDisk(data) };
-        applyApiKeysToDisk(data, { ...keys, TAVILY_API_KEY: change.key.trim() });
-        deletePath(data, "apiKeys");
-      } else if (change.key.trim()) {
-        setPath(data, WEB_ACCESS_KEY_PATHS[change.provider], change.key.trim());
-      } else {
-        deletePath(data, WEB_ACCESS_KEY_PATHS[change.provider]);
-      }
+      applyWebAccessChange(data, previous, change);
       atomicWrite(this.emSettingsPath, JSON.stringify(data, null, 2));
       const settings = readWebAccessSettings(data);
       const availabilityChanged = Boolean(previous.keys[previous.provider]) !== Boolean(settings.keys[settings.provider])
         || hasWebFetchKey(previous) !== hasWebFetchKey(settings);
       return { settings, availabilityChanged };
+    } finally { release(); }
+  }
+
+  /** Preserve the last good configuration if another client saved after the caller loaded the configuration. */
+  saveHostWebAccess(expected: WebAccessSettings, next: WebAccessSettings): boolean {
+    const release = lockConfigDirectory(this.dataDir);
+    try {
+      const data: Record<string, unknown> = JSON.parse(fs.readFileSync(this.emSettingsPath, "utf-8"));
+      const current = readWebAccessSettings(data);
+      if (current.provider !== expected.provider || current.fetchProvider !== expected.fetchProvider ||
+          WEB_ACCESS_PROVIDERS.some(provider => current.keys[provider] !== expected.keys[provider])) return false;
+      setPath(data, EM_PATH.capabilityWebProvider, next.provider);
+      setPath(data, EM_PATH.capabilityWebFetchProvider, next.fetchProvider);
+      for (const provider of WEB_ACCESS_PROVIDERS) {
+        if (current.keys[provider] !== next.keys[provider]) {
+          applyWebAccessChange(data, current, { action: "saveKey", provider, key: next.keys[provider] });
+        }
+      }
+      atomicWrite(this.emSettingsPath, JSON.stringify(data, null, 2));
+      return true;
+    } finally { release(); }
+  }
+
+  readMiBoDesktopCompanion(): unknown {
+    return getPath(this.readEmSettings(), EM_PATH.desktopCompanion);
+  }
+
+  saveMiBoDesktopCompanion(preferences: import("../../shared/mibo-desktop-companion").MiBoDesktopCompanionPreferences): void {
+    const release = lockConfigDirectory(this.dataDir);
+    try {
+      const data = this.readEmSettings();
+      setPath(data, EM_PATH.desktopCompanion, preferences);
+      atomicWrite(this.emSettingsPath, JSON.stringify(data, null, 2));
     } finally { release(); }
   }
 
@@ -352,6 +391,7 @@ export class Store {
       chatFontScale: emData.chatFontScale as number | undefined,
       uiFontScale: (emData.uiFontScale as number) ?? 1,
       glowEffect: (emData.glowEffect as "orbit" | "slide" | "breathe" | "off") ?? "orbit",
+      miboComposerGlow:emData.miboComposerGlow===undefined?undefined:readMiBoComposerGlow(emData.miboComposerGlow),
       glowColorMode: (emData.glowColorMode as "solid" | "multi") ?? "multi",
       glowColorLight: (emData.glowColorLight as string) || "#16a34a",
       glowColorDark: (emData.glowColorDark as string) || "#4ade80",
@@ -450,6 +490,11 @@ export class Store {
           // 的旧分组在下次启动复活（内置组不落盘，清空不会丢内置组）。
           if (!Array.isArray(raw)) continue;
           setPath(data, field, raw.filter((g) => !(g as { isBuiltin?: boolean } | null)?.isBuiltin));
+          continue;
+        }
+        // Clearing the directory explicitly restores the built-in default on reopen.
+        if (key === "defaultProjectDir" && raw === "") {
+          deletePath(data, field);
           continue;
         }
         if (isEmptyValue(raw)) continue;

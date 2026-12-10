@@ -27,6 +27,7 @@ export const remoteCommandNameSchema = z.enum([
   "shell.readLog",
   "delegation.stop",
   "capability.models",
+  "mibo.pairing",
 ]);
 
 export type RemoteCommandName = z.infer<typeof remoteCommandNameSchema>;

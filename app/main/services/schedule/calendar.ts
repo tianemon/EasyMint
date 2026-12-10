@@ -4,6 +4,19 @@ const DAY = 86_400_000;
 const minute = 60_000;
 
 export function calendar(schedule: ScheduleTime) {
+  if (schedule.repeat === "interval") {
+    const minutes = schedule.intervalMinutes;
+    const anchor = schedule.intervalAnchor;
+    if (!Number.isInteger(minutes) || minutes! < 1 || minutes! > 10_080 || !Number.isSafeInteger(anchor))
+      throw new Error("间隔计划需要 1–10080 分钟和有效起点。");
+    const start = anchor!;
+    const step = minutes! * minute;
+    return {
+      next: (after: number) => start + Math.max(1, Math.floor((after - start) / step) + 1) * step,
+      latest: (at: number) => at < start + step ? null : start + Math.floor((at - start) / step) * step,
+    };
+  }
+
   const formatter = new Intl.DateTimeFormat("en-GB", {
     timeZone: schedule.timeZone, year: "numeric", month: "2-digit", day: "2-digit",
     hour: "2-digit", minute: "2-digit", hourCycle: "h23",

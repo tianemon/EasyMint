@@ -2,18 +2,26 @@ import type { ThinkingLevelValue } from "./thinking-levels";
 import type { BackgroundPlanReview } from "./background-plan-review";
 
 export interface ScheduleTime {
-  repeat: "once" | "daily" | "weekly";
+  repeat: "once" | "daily" | "weekly" | "interval";
   timeZone: string;
   time: string;
   date?: string;
   weekday?: number;
+  intervalMinutes?: number;
+  /** Persisted cadence origin (set by the scheduler, not the user). */
+  intervalAnchor?: number;
 }
 
 export interface ScheduleModel { provider: string; id: string }
 
+export type ScheduledSessionOperation =
+  | { action: "create" | "create_and_send"; projectId: string; sessionId?: never }
+  | { action: "send" | "follow"; projectId: string; sessionId: string };
+export type BoundScheduledSessionOperation = ScheduledSessionOperation & { workspaceId: string };
+
 export type ScheduledSessionTarget =
   | { kind: "development"; sessionId: string; projectId?: string; cwd: string }
-  | { kind: "mintbot"; generation: string; requestId: string };
+  | { kind: "mintbot"; generation: string; requestId: string; sessionOperations?: BoundScheduledSessionOperation[] };
 
 export interface ScheduledTaskInput {
   title: string;
@@ -43,7 +51,7 @@ export interface ScheduledRun {
   result: string | null;
 }
 
-export interface ScheduledTaskEntry { task: ScheduledTask; runs: ScheduledRun[] }
+export interface ScheduledTaskEntry { task: ScheduledTask; runs: ScheduledRun[]; createdAt?: number }
 export interface ScheduledTaskOptions {
   projects: Array<{ id: string; name: string; path: string }>;
   models: Array<ScheduleModel & { name: string; providerName: string; thinking: ThinkingLevelValue[] }>;

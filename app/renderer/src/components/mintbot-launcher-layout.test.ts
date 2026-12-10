@@ -11,14 +11,7 @@ let host: HTMLElement, root: Root, button: HTMLButtonElement;
 let notifyProfileChange: () => void;
 let profile: Pick<MintBotProfile, "name" | "style">;
 let unread: number;
-const sizeKey = "em.mintbot.launcher.size";
-const positionKey = "em.mintbot.launcher.position";
 const companion = () => document.querySelector<HTMLButtonElement>(".mintbot-floating-companion");
-const updateStorage = (key: string, value: string) => act(async () => {
-  localStorage.setItem(key, value);
-  window.dispatchEvent(new StorageEvent("storage", {key}));
-});
-
 beforeEach(async () => {
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
   vi.stubGlobal("Image", class { decode = async () => {}; });
@@ -50,33 +43,17 @@ it("opens MiBo for the current session when the sidebar label is clicked", async
   expect(button.querySelector<HTMLElement>(".mintbot-avatar")?.style.backgroundImage).toMatch(/mibo-idle\.png/);
   await act(async () => label.click());
   expect(open).toHaveBeenCalledExactlyOnceWith("current-session");
-  await act(async () => companion()!.click());
-  expect(open).toHaveBeenNthCalledWith(2, "current-session");
-});
-
-it("restores the floating size from a saved sidebar size and keeps the sidebar portrait fixed", async () => {
-  const slider = host.querySelector<HTMLInputElement>('input[type="range"]')!;
-  const avatar = companion()!.querySelector<HTMLElement>(".mibo-sprite")!;
-  const resize = (value: string) => act(async () => {
-    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(slider, value);
-    slider.dispatchEvent(new Event("input", {bubbles:true}));
-  });
-  await updateStorage(sizeKey, "30");
-  expect(slider.value).toBe("144");
-  expect(avatar.style.height).toBe("144px");
-  await resize(slider.min);
-  expect(avatar.style.height).toBe("64px");
-  expect(button.querySelector<HTMLElement>(".mintbot-avatar")?.style.height).toBe("24px");
-  expect(localStorage.getItem(sizeKey)).toBe("64");
+  expect(companion()).toBeNull();
 });
 
 it("refreshes the configured nickname and artwork alongside unread updates", async () => {
+  localStorage.setItem("em.mintbot.launcher.style","catgirl"); // formerly masked the host forever
   profile = { name: "小薄荷", style: "energy" };
   unread = 105;
   await act(async () => notifyProfileChange());
   expect(button.querySelector(".sb-action-label")?.textContent).toBe("小薄荷");
   expect(button.querySelector<HTMLElement>(".mintbot-avatar")?.style.backgroundImage).toMatch(/energy-idle\.png/);
-  expect(companion()!.querySelector<HTMLElement>(".mibo-sprite")?.style.backgroundImage).toMatch(/energy-(idle|atlas)\.png/);
+  expect(companion()).toBeNull();
   expect(button.querySelector(".mintbot-unread")?.textContent).toBe("99+");
   expect(button.getAttribute("aria-label")).toContain("105");
   unread = 0;
@@ -85,22 +62,29 @@ it("refreshes the configured nickname and artwork alongside unread updates", asy
   expect(button.getAttribute("aria-label")).toBe("小薄荷");
 });
 
-it("hides the whole floating entry and restores it from settings with its previous position", async () => {
-  const items = () => [...host.querySelectorAll<HTMLButtonElement>('[role="menuitem"]')];
-  await updateStorage(positionKey, '{"x":0.25,"y":0.75}');
-  expect(companion()?.style.left).toBe("25%");
-  await act(async () => companion()!.dispatchEvent(new MouseEvent("contextmenu",{bubbles:true,clientX:30,clientY:40})));
-  expect(items().map(el=>el.textContent)).toEqual(["隐藏","设置"]);
-  await act(async () => items()[0]!.click());
-  expect(companion()).toBeNull();
+it("keeps the sidebar menu and never recreates the removed overlay from legacy coordinates", async () => {
+  localStorage.setItem("em.mintbot.launcher.position",'{"x":0.25,"y":0.75}');
+  await act(async () => button.dispatchEvent(new KeyboardEvent("keydown",{bubbles:true,key:"F10",shiftKey:true})));
+  const items=host.querySelectorAll<HTMLButtonElement>('[role="menuitem"]');
+  expect([...items].map(el=>el.textContent)).toEqual(["设置"]);
+  await act(async()=>items[0]!.click());
+  expect(open).toHaveBeenCalledWith("current-session",true);
   expect(document.querySelector(".mintbot-dock")).toBeNull();
-  expect(button.querySelector(".sb-action-label")?.textContent).toBe("MiBo");
-  expect(button.querySelector(".mintbot-avatar")).not.toBeNull();
-  await act(async () => button.click());
-  expect(open).toHaveBeenCalledOnce();
-  await act(async () => { button.dispatchEvent(new KeyboardEvent("keydown",{bubbles:true,key:"F10",shiftKey:true})); });
-  expect(items().map(el=>el.textContent)).toEqual(["设置"]);
-  await act(async () => host.querySelector<HTMLButtonElement>('[role="switch"]')!.click());
-  expect(companion()?.style.left).toBe("25%");
-  expect(companion()?.style.top).toBe("75%");
+  expect(host.querySelector("input[type=range]")).toBeNull();
+});
+
+it("coalesces changes while launcher reads are in flight and refreshes the final state", async () => {
+  let release!: () => void;
+  const pending = new Promise<void>(resolve => { release = resolve; });
+  const read = vi.spyOn(window.electronAPI.mintBot, "profile").mockImplementationOnce(async () => {
+    await pending;
+    return { ...profile, name: "obsolete" } as MintBotProfile;
+  });
+  await act(async () => { notifyProfileChange(); });
+  await act(async () => { for (let i = 0; i < 20; i++) notifyProfileChange(); });
+  expect(read).toHaveBeenCalledTimes(1);
+  profile = { name: "最新", style: "maid" };
+  await act(async () => { release(); });
+  expect(read).toHaveBeenCalledTimes(2);
+  expect(button.querySelector(".sb-action-label")?.textContent).toBe("最新");
 });

@@ -10,7 +10,7 @@ import { MintBotHandoff, openRun } from "./mintbot-handoff";
 import { atomicWrite, lockConfigDirectory } from "./native-config-storage";
 
 export const transferredMiBo = "mibo-transferred.json";
-const botFile = /^(?:mintbot_[0-9a-f-]{36}\.jsonl|control\.json|profile\.json|SOUL\.md|inputs\.sqlite(?:-wal)?)$/iu;
+const botFile = /^(?:mintbot_[0-9a-f-]{36}\.jsonl|control\.json|profile\.json|SOUL\.md|inputs\.sqlite(?:-wal)?|personal-todos\.sqlite)$/iu;
 const botGroup = /^mintbot_[0-9a-f-]{36}$/iu;
 const botChild = /^(?:(?:research|work|parent)-[0-9a-f-]{36}\.jsonl|tasks\.json)$/iu;
 const memoryName = "BOT_MEMORY.md";

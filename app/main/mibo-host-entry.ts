@@ -1,25 +1,29 @@
+import "./services/google-ai-ultra-env";
 import { mkdirSync, readFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { z } from "zod";
+import { miBoDeploymentMode } from "../shared/mibo-runtime";
 
 const [command, ...args] = process.argv.slice(2);
 const options = z.object({
   root: z.string().optional(), host: z.string().default(process.env.EASYMINT_MIBO_BIND ?? "127.0.0.1"), port: z.coerce.number().int().min(0).max(65535).default(Number(process.env.EASYMINT_MIBO_PORT ?? "47779")),
   cert: z.string().optional(), key: z.string().optional(), resources: z.string().optional(),
   version: z.string().optional(), bootstrap: z.enum(["true", "false"]).default("false"),
+  "deployment-mode": miBoDeploymentMode.optional(),
   source: z.string().optional(), output: z.string().optional(),
 }).strict();
 
 async function main() {
   if (!command || command === "--help" || command === "help") {
-    console.log("mibo-host serve|invite|health|transfer-out|transfer-in [--root PATH] [--host ADDRESS] [--port PORT] [--cert PATH --key PATH]");
+    console.log("mibo-host serve|invite|health|transfer-out|transfer-in [--root PATH] [--host ADDRESS] [--port PORT] [--cert PATH --key PATH] [--deployment-mode cloud|lan|local]");
     console.log("mibo-host client-pair|client-grant [--root EM_DATA_DIR] < input.json");
     console.log("mibo-host claim-owner [--root PATH] < input.json");
     return;
   }
   const entries: Record<string, string> = {};
+  if (process.env.EASYMINT_MIBO_DEPLOYMENT_MODE) entries["deployment-mode"] = process.env.EASYMINT_MIBO_DEPLOYMENT_MODE;
   if (process.env.EASYMINT_MIBO_TLS_CERT) entries.cert = process.env.EASYMINT_MIBO_TLS_CERT;
   if (process.env.EASYMINT_MIBO_TLS_KEY) entries.key = process.env.EASYMINT_MIBO_TLS_KEY;
   for (let i = 0; i < args.length; i += 2) {
@@ -72,7 +76,7 @@ async function main() {
   }
   if (command !== "serve") throw new Error("未知的 MiBo 命令。请使用 --help。");
   const { startMiBoHost } = await import("./services/mibo-host");
-  const host = await startMiBoHost(root, config);
+  const host = await startMiBoHost(root, { ...config, deploymentMode: config["deployment-mode"] });
   console.log(JSON.stringify({ miboReady: true, ...host.address }));
   let stopping = false;
   const close = () => {

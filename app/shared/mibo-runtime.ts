@@ -26,10 +26,11 @@ export const defaultMiBoCapabilities: Record<MiBoCapability, boolean> = {
 
 export const miboChatMethods = [
   "availability", "configure", "activity", "profile", "role-settings", "save-role-settings", "unread", "companion-state",
-  "mark-read", "save-profile", "view", "history-page", "models", "add-attachments", "attachment-image", "sent-attachment-images",
-  "remove-attachment", "send", "stop-reply", "topics", "topic", "refresh-tasks", "open-delivery", "tasks", "session-directory",
+  "list-todos", "mutate-todo", "mark-read", "set-user-reaction", "set-pin", "set-pin-checklist", "set-pin-check-item", "save-appearance", "save-profile", "view", "history-page", "models", "add-attachments", "attachment-image", "sent-attachment-images",
+  "remove-attachment", "send", "stop-reply", "topics", "topic", "follow-ups", "follow-up-settings", "refresh-tasks", "open-delivery", "delivery-info", "tasks", "session-directory",
   "follow-session", "task-hold", "task-conversation", "task-input", "task-runs", "stop-task", "read-memory", "save-memory",
-  "providers", "save-providers", "provider-catalog", "copy-provider",
+  "providers", "save-providers", "provider-catalog", "copy-provider", "host-web-settings", "save-host-web-settings",
+  "voice-alpha-history", "voice-alpha-mode", "voice-alpha-input", "voice-alpha-reply", "voice-mobile",
 ] as const;
 
 export const miboRequest = z.object({
@@ -42,14 +43,19 @@ export const miboConnectionData = z.object({
 });
 export type MiBoLinkState = "unconfigured" | "offline" | "needs-model" | "connected";
 export type MiBoLinkStatus = { state: MiBoLinkState; mode?: "local" | "remote"; instanceId?: string; address?: string; access?: MiBoDeviceAccess; paused?: boolean };
+export const miBoDeploymentMode = z.enum(["cloud", "lan", "local"]);
+export const miBoClientDeviceRuntime = z.object({ sameHost: z.boolean().nullable() });
 export const miBoHostRuntime = z.object({
+  version: z.string().max(128).optional(),
   hosting: z.enum(["easymint", "standalone"]),
   listenScope: z.enum(["loopback", "network"]),
   platform: z.string(),
+  deploymentMode: miBoDeploymentMode.optional(),
+  host: z.object({ hostname: z.string() }).optional(),
 });
 export type MiBoHostRuntime = z.infer<typeof miBoHostRuntime>;
 export const miBoDevicePlatform = z.enum(["darwin", "win32", "linux"]);
-export const miBoDeviceAccess = z.object({ manage: z.boolean(), projects: z.boolean() });
+export const miBoDeviceAccess = z.object({ manage: z.boolean(), projects: z.boolean(), editRole: z.boolean().optional() });
 export type MiBoDeviceAccess = z.infer<typeof miBoDeviceAccess>;
 export const miBoDeviceInfo = z.object({
   id: z.uuid(), label: z.string(), online: z.boolean(), platform: miBoDevicePlatform.optional(), currentClient: z.boolean().optional(),
@@ -61,6 +67,21 @@ export const miBoPairingInput = z.object({
   url: z.string(), invite: z.string().min(1).max(128), instanceId: z.uuid().optional(),
   fingerprint: z.string().optional(), certificate: z.string().optional(),
 }).strict();
+
+/** 手机端扫码配对用的载荷：与剪贴板那份同源，多带邀请寿命供二维码倒计时。 */
+export const miBoMobilePairing = z.object({
+  url: z.string(), invite: z.string().min(1).max(128), instanceId: z.uuid(),
+  fingerprint: z.string().optional(), expiresAt: z.number().int(),
+}).strict();
+export type MiBoMobilePairing = z.infer<typeof miBoMobilePairing>;
+
+/** 待桌面端确认的手机配对请求（确认前不签发邀请，连接信息不经二维码传递）。 */
+export const miBoMobilePairRequest = z.object({
+  requestId: z.uuid(), deviceId: z.string().min(1).max(128), deviceName: z.string().min(1).max(80),
+  /** 将要接入的 MiBo 主机地址，弹窗里给用户核对。 */
+  host: z.string(), expiresAt: z.number().int(),
+}).strict();
+export type MiBoMobilePairRequest = z.infer<typeof miBoMobilePairRequest>;
 export interface MiBoProviderCatalog {
   info: { name: string; baseUrl?: string; apis: string[] } | null;
   models: Array<{ id: string; name: string; contextWindow: number; thinking: string[] | null }>;
@@ -69,22 +90,24 @@ export interface MiBoProviderCatalog {
 export const miBoProjectAccessReceipt = z.object({ status: z.enum(["declined", "granted", "already_granted"]) }).strict();
 
 export const miBoDeviceSettingsAction = z.discriminatedUnion("action", [
+  z.object({ action: z.literal("update-host"), instanceId: z.uuid(), version: z.string().max(128) }).strict(),
   z.object({ action: z.literal("connection") }).strict(),
   z.object({ action: z.literal("set-paused"), paused: z.boolean() }).strict(),
   z.object({ action: z.literal("set-lan"), host: z.ipv4().nullable() }).strict(),
   z.object({ action: z.literal("pair"), information: z.string().trim().min(1).max(20000) }).strict(),
   z.object({ action: z.literal("invite") }).strict(),
   z.object({ action: z.literal("disconnect"), deviceId: z.uuid() }).strict(),
+  z.object({ action: z.enum(["manage-files","add-files-folder"]), enabled: z.boolean(), instanceId: z.uuid(), deviceId: z.uuid() }).strict(),
   z.object({ action: z.literal("manage-projects"), enabled: z.boolean(), instanceId: z.uuid(), deviceId: z.uuid() }).strict(),
 ]);
 export type MiBoDeviceSettingsAction = z.input<typeof miBoDeviceSettingsAction>;
 export type MiBoDeviceSettingsResult = { status: "done" | "declined"; expiresAt?: number }
   | {
-    connection: MiBoLinkStatus; canInvite: boolean; lan?: { host?: string; addresses: string[] };
-    localProjects?: { instanceId: string; deviceId: string; enabled: boolean };
+    connection: MiBoLinkStatus; hostUpdate?: MiBoHostUpdate; canInvite: boolean; lan?: { host?: string; addresses: string[] };
+    localProjects?: { instanceId: string; deviceId: string; enabled: boolean; filesEnabled?: boolean; fileFolders?:string[] };
   };
 
-export const deviceActions = ["projects", "history", "create", "send", "follow", "stop", "receipt", "conversation", "guide", "hold", "request-project-access"] as const;
+export const deviceActions = ["projects", "history", "create", "send", "follow", "stop", "receipt", "conversation", "guide", "hold", "request-project-access", "export-file", "ordinary-file-search", "ordinary-file-read", "ordinary-file-export"] as const;
 export type MiBoDeviceAction = typeof deviceActions[number];
 export const deviceRequest = z.object({
   id: z.uuid(), action: z.enum(deviceActions), payload: z.unknown(), expiresAt: z.number().int(),
@@ -98,3 +121,5 @@ export function splitMiBoProject(project: string) {
   const split = project.indexOf("/");
   return split > 0 ? { deviceId: project.slice(0, split), projectId: project.slice(split + 1) } : undefined;
 }
+
+export interface MiBoHostUpdate { current?: string; available?: string; instanceId?: string; actionable: boolean; detail: string }

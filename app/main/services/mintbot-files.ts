@@ -60,39 +60,34 @@ export function explicitlyNamesFile(user: string, name: string, append = false) 
 }
 
 export function saveDelivery(inputs: MintBotInputs, owner:string, version:number, root:ProjectDirectory,
-    relative:string, action:"create"|"append", content:string) {
+    relative:string, action:"create"|"append", content:string, privateCreate = false, privateBase?: {identity:string;sha256:string}) {
   const target = checkedFile(root, relative, true);
-  return inputs.saveFile(owner,version,target,action,content,() => writeTextFile(root,relative,action,content),error => error instanceof FileNotWrittenError);
+  return inputs.saveFile(owner,version,target,action,content,() => writeTextFile(root,relative,action,content,privateBase),error => error instanceof FileNotWrittenError,privateCreate);
 }
 
 export async function createBotFileTool(options: {
   user: string; owner: string; inputs: MintBotInputs;
+  /** Legacy schedules carry immutable original user text, not a generic new-file grant. */
+  historicalDestinationOnly?: boolean;
   project(name?:string): Promise<ProjectDirectory>;
-  projectRequested?: (file: string) => boolean;
-  writable(project: ProjectDirectory | undefined, target: string): void;
+  writable(project: ProjectDirectory | undefined, target: string, privateDelivery: boolean): void;
 }) {
   const define = await getDefineToolFn();
   return define({
     name:"save_file", label:"保存文件",
-    description:"按本轮用户要求新建笔记、简单脚本草稿，或向点名的文档追加正文。默认保存到个人文档；项目文件须给出项目和用户指定的相对路径。保存回执到达后再告知位置。",
+    description:options.historicalDestinationOnly ? "仅在私有交付目录新建原始定时授权中明确指定名称的文件，不可覆盖、追加或改写项目文件。保存回执到达后再告知位置。" : "根据用户意图与对话上下文新建笔记、简单脚本草稿，或向已获授权的指定文档追加正文。默认在个人交付目录创建新文件，无需用户指定文件名；项目文件请传入已注册的目标项目和相对路径；未传项目的相对路径保存在个人交付目录，可含子目录。不能覆盖已有文件。保存回执到达后再告知位置。",
     parameters:{type:"object",properties:{action:{type:"string",enum:["create","append"]},project:{type:"string"},path:{type:"string"},content:{type:"string"}},required:["action","path","content"]},
     async execute(_id,raw,signal) {
       const input=z.object({action:z.enum(["create","append"]),project:z.string().min(1).optional(),path:z.string().trim().min(1).max(1024),content:z.string().min(1)}).strict().parse(raw);
-      if (!requestsDocument(options.user)) throw new Error("当前消息没有要求保存文件。");
       const append = input.action === "append";
-      if (append && !fileInstructions(options.user).some(clause => appendAction.test(clause.words))) throw new Error("向已有文件追加需要本轮用户的追加要求。");
-      const named = explicitlyNamesFile(options.user,input.path,append);
-      if ((input.project || input.action === "append") && !named) throw new Error("请核对用户指定的目标文件。");
-      if (!named && fileMention(input.path)?.test(options.user)) throw new Error("请核对用户指定的目标文件。");
       const absolute = path.isAbsolute(input.path) || /^~[/\\]/u.test(input.path);
-      const projectRequested = options.projectRequested?.(input.path);
-      if (input.project && !absolute && projectRequested === false) throw new Error("请在本轮明确指定保存目标项目。");
-      const projectTarget = !!input.project || projectRequested;
+      if (options.historicalDestinationOnly && (append || absolute || input.project || /[/\\]/u.test(input.path) ||
+          !requestsDocument(options.user) || !explicitlyNamesFile(options.user,input.path))) throw new Error("定时文件交付仅可新建原始授权的目标文件。");
+      const projectTarget = !!input.project;
       let project: ProjectDirectory | undefined;
       let root: ProjectDirectory, relative: string;
       const absoluteTarget = absolute ? path.resolve(resolveHome(input.path)) : undefined;
       if (projectTarget || absoluteTarget) {
-        if (!named) throw new Error("请使用用户明确指定的文件位置。");
         const documents = projectTarget ? undefined : path.resolve(documentsDirectory());
         const docs = documents && absoluteTarget && (isWithin(documents,absoluteTarget) ? documents
           : canonicalPolicyPath(documents,documents));
@@ -102,12 +97,19 @@ export async function createBotFileTool(options: {
           relative = absoluteTarget ? path.relative(root.cwd,absoluteTarget) : input.path;
         }
       } else {
-        if (path.basename(input.path)!==input.path || input.path.includes("\\")) throw new Error("项目内的相对路径需要指定项目。");
-        ({root,relative}=reportLocation("Notes",input.path));
+        // Validate before path.join can normalize traversal away. checkedFile still
+        // verifies every filesystem component and the resulting exact output.
+        const parts = input.path.split(/[/\\]/u);
+        if (parts.some(part => !part || part.startsWith("."))) throw new Error("请使用交付目录内的正常相对路径。");
+        const name = parts.pop()!;
+        ({root,relative}=reportLocation(["Notes",...parts].join("/"),name));
       }
       signal?.throwIfAborted();
-      options.writable(project,checkedFile(root,relative,true));
-      const receipt = saveDelivery(options.inputs, options.owner,1,root,relative,input.action,input.content);
+      const privateCreate = !append && !projectTarget && !absolute;
+      const target=checkedFile(root,relative,true);
+      const privateBase=append && !projectTarget && !absolute ? options.inputs.privateChatSource(target) : undefined;
+      options.writable(project,target,privateCreate || !!privateBase);
+      const receipt = saveDelivery(options.inputs, options.owner,1,root,relative,input.action,input.content,privateCreate,privateBase);
       return {content:[{type:"text" as const,text:JSON.stringify(receipt)}],details:{}};
     },
   });

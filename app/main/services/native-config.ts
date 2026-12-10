@@ -1,5 +1,6 @@
-import { AUTO_MODEL_ID, parseNativeAiSettings } from "../../shared/native-ai";
+import { AUTO_MODEL_ID, CUSTOM_IMAGE_PREFIX, parseNativeAiSettings } from "../../shared/native-ai";
 import { configureAutoModelRouting, hasBusyRoutingSession } from "./auto-model-routing";
+import { syncCustomImageProviders } from "./custom-image-provider";
 /** Pi files are the configuration source. ProviderConfig is only an EM view model. */
 import path from "node:path";
 import fs from "node:fs";
@@ -10,6 +11,7 @@ import { getPiConfigSdk } from "./pi-config-sdk";
 import type { ModelRuntime } from "@earendil-works/pi-coding-agent";
 import { normalizeExtraModels, type ApiProvidersData, type ProviderConfig } from "../../shared/platform-presets";
 import { THINKING_ORDER } from "../../shared/thinking-levels";
+import { registerGoogleAiUltra } from "./google-ai-ultra";
 import { Store, registerNativeSettingsView } from "./store";
 import { getModelRuntimeClass } from "./pi-sdk";
 import { getProviderStaticModels } from "./pi-init-static";
@@ -133,11 +135,15 @@ export class NativeConfig {
     const runtime = this.runtime ?? await MR.create({
       modelsPath: this.files.models, authPath: this.files.auth,
       modelsStorePath: path.join(this.storage.agentDir, "models-store.json"), allowModelNetwork: false,
+      refreshOnCreate: false, // Host provider overrides must precede credential refresh.
     });
+    if (!this.runtime) await registerGoogleAiUltra(runtime);
     if (this.runtime) await runtime.refresh({ allowNetwork: false });
     const error = runtime.getError();
     if (error) throw new Error(`无法读取 pi 模型配置：${error}`);
-    configureAutoModelRouting(runtime, parseNativeAiSettings(getPath(this.storage.read(this.files.em), EM_PATH.capabilityNativeAi)));
+    const nativeAi = parseNativeAiSettings(getPath(this.storage.read(this.files.em), EM_PATH.capabilityNativeAi));
+    syncCustomImageProviders(runtime, nativeAi.customImages);
+    configureAutoModelRouting(runtime, nativeAi);
     const settings = this.storage.read(this.files.settings);
     validateDefaults(settings);
     const sdk = await getPiConfigSdk();
@@ -171,17 +177,20 @@ export class NativeConfig {
     // 这不是落盘数据：投影字段（apiProviders/model/availableModels）本来就不写盘，
     // writeEmSettings 在有原生视图时还会主动删掉它们，所以降级结果不会污染配置文件。
     const runtime = this.runtime;
-    const ids = new Set<string>([...Object.keys(models), ...Object.keys(auth), ...Object.keys(preferences)]);
+    // 自定义生图端点是内部 provider：不投影成供应商条目，否则会和「添加供应商」的重复判定、
+    // 编辑、删除纠缠（它们既不在 models.json 也没有 auth.json 凭据，投影出来的条目是空壳）。
+    const internal = (id: string) => id.startsWith(CUSTOM_IMAGE_PREFIX);
+    const ids = new Set<string>([...Object.keys(models), ...Object.keys(auth), ...Object.keys(preferences)].filter(id => !internal(id)));
     // 默认供应商只在**真实存在**时才纳入列表：settings.json 被外部改过（或跨版本混用）时它可能
     // 是一个早就删掉的 id，无条件 add 会让界面上多出一个点不开的空壳条目（无凭据、无模型——
     // 实测过：删掉供应商后手改 defaultProvider，列表里就多一条）。三处声明与 runtime 都不认识
     // 它就判为悬空、不纳入；模型侧另有回落（findInitialModel 会挑一个可用的），不受影响。
-    if (settings.defaultProvider
+    if (settings.defaultProvider && !internal(settings.defaultProvider)
       && (models[settings.defaultProvider] || auth[settings.defaultProvider]
         || preferences[settings.defaultProvider] || runtime?.getProvider(settings.defaultProvider))) {
       ids.add(settings.defaultProvider);
     }
-    if (runtime) for (const p of runtime.getProviders()) if (runtime.hasConfiguredAuth(p.id)) ids.add(p.id);
+    if (runtime) for (const p of runtime.getProviders()) if (!internal(p.id) && runtime.hasConfiguredAuth(p.id)) ids.add(p.id);
     const configs: Record<string, ProviderConfig> = {};
     const revision = this.revision();
     const effectiveProvider = this.initialModel?.provider ?? settings.defaultProvider;
@@ -268,15 +277,41 @@ export class NativeConfig {
   }
 
   /**
-   * 把会话缓存里指向「已不存在的供应商」的绑定清掉（`provider` 与 `model` 两个字段）。
+   * 已知供应商（三处声明里出现过的）名下所有模型 id 的并集：内置静态目录 + models.json 自添加
+   * + `models-store.json` 的动态目录。
    *
-   * 为什么需要：删供应商不会回头改会话缓存（另一条存储），被删的 id 会长期留在那些会话的缓存里。
-   * 之后打开这些会话时模型解析失败、只能回落到全局默认——会话能用，但显示的模型与它实际用过
-   * 的对不上，且没有任何提示（用户实测里就有这么一个：9/12 删掉的供应商，缓存里留到今天）。
+   * 为什么用并集而不是「当前供应商目录」：2026-10-29 起会话缓存只记模型名、供应商恒为全局
+   * current。若按当前供应商判断，用户切到 A 家启动一次就会把 B 家会话的选择清掉，切回 B 家
+   * 也恢复不了（此前是能恢复的）。并集只清「谁都不认这个名字」的条目。
+   */
+  private knownModelIds(known: ReadonlySet<string>, models: JsonObject): Set<string> {
+    const ids = new Set<string>();
+    for (const id of known) {
+      for (const modelId of getProviderStaticModels(id).keys()) ids.add(modelId);
+      const declared = models.providers?.[id]?.models;
+      if (Array.isArray(declared)) for (const model of declared as JsonObject[]) {
+        if (typeof model?.id === "string" && model.id) ids.add(model.id);
+      }
+    }
+    // 从 API 刷出来的目录只落在 models-store.json 里（opencode 网关那类供应商的模型全在这里）。
+    try {
+      const store = readText(path.join(this.storage.agentDir, "models-store.json"));
+      const parsed = store ? JSON.parse(store) as Record<string, { models?: JsonObject[] }> : {};
+      for (const [provider, entry] of Object.entries(parsed)) {
+        if (!known.has(provider) || !Array.isArray(entry?.models)) continue;
+        for (const model of entry.models) if (typeof model?.id === "string" && model.id) ids.add(model.id);
+      }
+    } catch { /* 目录缓存损坏时只按静态与声明判断：宁可少清，不可误清 */ }
+    return ids;
+  }
+
+  /**
+   * 把会话缓存里「解析不出来」的模型绑定清掉。
    *
-   * 判据用「三处声明（models / auth / preferences）都查不到」，**不用 runtime**——调用时机可能在
-   * runtime 建立之前（迁移段）。三处全空时直接跳过：那是「还没配过任何供应商」的全新配置，
-   * 不是「供应商被删了」，不能把人家所有绑定当悬空清掉。
+   * 两种判定：
+   * - 缓存里有 `provider`（旧格式）且该供应商已不存在 → 清 `provider` 与 `model`；
+   * - 缓存里只有 `model`（现格式，供应商恒为全局 current）→ 该模型名在所有已知供应商名下都
+   *   不存在时清掉。只剩一个谁都不认的名字，恢复会话时 `setModel` 必然失败。
    *
    * 返回改动（文件 → 新内容），由调用方并入自己的事务；无改动即空 Map。会顺带把 `originals`
    * 补上这些文件的原文（commit 需要它才能做外部修改检测与备份）。
@@ -287,6 +322,7 @@ export class NativeConfig {
     const changes = new Map<string, JsonObject>();
     const known = new Set([...Object.keys(models.providers ?? {}), ...Object.keys(auth), ...Object.keys(preferences)]);
     if (!known.size) return changes;
+    const knownModels = this.knownModelIds(known, models);
     const dir = path.join(this.storage.dataDir, "session-cache");
     if (!fs.existsSync(dir)) return changes;
     for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
@@ -295,10 +331,17 @@ export class NativeConfig {
       const before = readText(file);
       let cache: JsonObject;
       try { cache = this.storage.read(file); } catch { continue; }   // 已损坏的缓存不碰
-      if (typeof cache.provider !== "string" || known.has(cache.provider)) continue;
       const next: JsonObject = { ...cache };
-      delete next.provider;
-      delete next.model;   // 模型名脱离供应商就没有意义了（同名模型可能属于别的供应商）
+      if (typeof cache.provider === "string") {
+        if (known.has(cache.provider)) continue;
+        delete next.provider;
+        delete next.model;   // 模型名脱离供应商就没有意义了（同名模型可能属于别的供应商）
+      } else {
+        const model = typeof cache.model === "string" ? cache.model.trim() : "";
+        // knownModels 为空 = 所有供应商都没声明出模型，无法判断存在性，不能清
+        if (!model || !knownModels.size || knownModels.has(model)) continue;
+        delete next.model;
+      }
       originals.set(file, before);
       changes.set(file, next);
     }
@@ -383,22 +426,32 @@ export class NativeConfig {
     const config = parseNativeAiSettings(value);
     return this.serial(async () => {
       await this.refresh();
-      if (config.imageModel && !this.runtime!.getModelOfType("image", config.imageModel.provider, config.imageModel.model)) throw new Error("Image model is unavailable");
-      if (config.autoRouting) for (const ref of [config.autoRouting.planning, config.autoRouting.execution]) {
-        if (!this.runtime!.getPhysicalModel(ref.provider, ref.model)) throw new Error("Routing model is unavailable");
-      }
-      if (config.autoRouting && this.runtime!.getPhysicalModel(config.autoRouting.planning.provider, AUTO_MODEL_ID)) throw new Error("The automatic model ID conflicts with a physical model");
-      const originals = this.originals();
       const em = this.storage.read(this.files.em);
       const previous = parseNativeAiSettings(getPath(em, EM_PATH.capabilityNativeAi));
-      if (!same(previous.autoRouting, config.autoRouting)) {
-        assertIdle?.();
-        if (hasBusyRoutingSession(this.runtime!)) throw new Error("Wait until the automatic-model run finishes before changing routing");
+      // 先按**新配置**注册端点：refresh 注册的是磁盘上的旧配置，新增端点后立刻选它会被判「不可用」。
+      // 但这次同步发生在落盘之前，任何失败都必须回滚：runtime 残留的未落盘状态不会被
+      // getRuntime 的 fingerprint 短路纠正（磁盘没变就不会重跑 refresh），会一直泄漏到下次保存。
+      syncCustomImageProviders(this.runtime!, config.customImages);
+      try {
+        if (config.imageModel && !this.runtime!.getModelOfType("image", config.imageModel.provider, config.imageModel.model)) throw new Error("Image model is unavailable");
+        if (config.autoRouting) for (const ref of [config.autoRouting.planning, config.autoRouting.execution]) {
+          if (!this.runtime!.getPhysicalModel(ref.provider, ref.model)) throw new Error("Routing model is unavailable");
+        }
+        if (config.autoRouting && this.runtime!.getPhysicalModel(config.autoRouting.planning.provider, AUTO_MODEL_ID)) throw new Error("The automatic model ID conflicts with a physical model");
+        if (!same(previous.autoRouting, config.autoRouting)) {
+          assertIdle?.();
+          if (hasBusyRoutingSession(this.runtime!)) throw new Error("Wait until the automatic-model run finishes before changing routing");
+        }
+      } catch (error) {
+        syncCustomImageProviders(this.runtime!, previous.customImages);
+        throw error;
       }
+      const originals = this.originals();
       setPath(em, EM_PATH.capabilityNativeAi, config);
       try {
         await this.storage.commit(new Map([[this.files.em, em]]), "native-ai", originals, undefined, () => configureAutoModelRouting(this.runtime!, config));
       } catch (error) {
+        syncCustomImageProviders(this.runtime!, previous.customImages);
         configureAutoModelRouting(this.runtime!, previous);
         throw error;
       }

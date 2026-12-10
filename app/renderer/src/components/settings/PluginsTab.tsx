@@ -766,6 +766,7 @@ function McpTab({ projectPath: projectPathProp }: { projectPath?: string }): JSX
   const [projectPath, setProjectPath] = useState<string>("");
   const [requiredKeys, setRequiredKeys] = useState<Record<string, Record<string, string>>>({});
   const [apiKeys, setApiKeys] = useState<Record<string, string>>({});
+  const [keySaveErrors, setKeySaveErrors] = useState<Record<string, boolean>>({});
   const [loadError, setLoadError] = useState("");
   const [showKey, setShowKey] = useState(false);
   // 阶段A：连接状态 + 新增/编辑表单
@@ -882,10 +883,15 @@ function McpTab({ projectPath: projectPathProp }: { projectPath?: string }): JSX
 
   const saveKey = async (key: string, value: string) => {
     // 以主进程配置为基底：组件态在加载失败时为空，用它整体覆盖会清掉其他 key
-    const s = await window.electronAPI.settings.get();
-    const next = { ...(s.apiKeys ?? {}), [key]: value };
-    setApiKeys(next);
-    await window.electronAPI.settings.set("apiKeys", next);
+    try {
+      const s = await window.electronAPI.settings.get();
+      const next = { ...(s.apiKeys ?? {}), [key]: value };
+      await window.electronAPI.settings.set("apiKeys", next);
+      setApiKeys(next);
+      setKeySaveErrors(previous => ({ ...previous, [key]: false }));
+    } catch {
+      setKeySaveErrors(previous => ({ ...previous, [key]: true }));
+    }
   };
 
   const typeLabel = (t: string) => t === "stdio" ? uiText("ui.PluginsTab.localProcess") : t === "http" ? "HTTP" : "SSE";
@@ -919,7 +925,7 @@ function McpTab({ projectPath: projectPathProp }: { projectPath?: string }): JSX
                     className="em-input w-full px-2 py-1.5 pr-7 text-text-primary text-xs"
                     defaultValue={value}
                     placeholder={uiText(configured ? "voiceInput.configured" : "ui.PluginsTab.notSet")}
-                    onBlur={(e) => { const v = e.target.value.trim(); if (v !== value) saveKey(key, v); }}
+                    onBlur={(e) => { const v = e.target.value.trim(); if (v !== value) void saveKey(key, v); else if (keySaveErrors[key]) setKeySaveErrors(previous => ({ ...previous, [key]: false })); }}
                     onKeyDown={(e) => { if (e.key === "Enter") (e.target as HTMLInputElement).blur(); }}
                   />
                   <button type="button" className="absolute right-1.5 top-1/2 -translate-y-1/2 text-text-secondary hover:text-text-primary transition-colors"
@@ -931,6 +937,7 @@ function McpTab({ projectPath: projectPathProp }: { projectPath?: string }): JSX
                     )}
                   </button>
                 </div>
+                {keySaveErrors[key] && <p role="alert" className="text-xs text-danger">{uiText("ui.PluginsTab.couldNotSave")}</p>}
               </div>
             ))}
           </div>

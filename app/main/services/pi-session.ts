@@ -1,3 +1,4 @@
+import {createMintPinTool} from "./mint-pin-tool";
 import { stripSelectionContext } from "../../shared/page-state";
 /**
  * Pi 单会话封装 — create/resume/prompt/steer/abort/dispose
@@ -197,7 +198,9 @@ async function buildSession(
   // 统一权限包装：extraTools 与基础 coding 工具、额外内置工具全部生效
   const wrapAll = (tools: ToolDefinition[]): ToolDefinition[] =>
     opts.canUseTool ? tools.map((t) => wrapToolWithPermission(t, { canUseTool: opts.canUseTool, changeOwner: opts.changeOwner ?? opts.executionOwner })) : tools;
+  const pins = (opts.deliveryMode ?? "conversation") === "conversation" && !worker && !opts.mintBotWorker ? createMintPinTool(sessionManager,opts.cwd) : undefined;
   const tools = [
+    ...(pins ? [pins.tool] : []),
     ...wrapAll(opts.extraTools ?? []),
     ...wrapAll(codingToolsReplaced),
     ...wrapAll([
@@ -217,6 +220,7 @@ async function buildSession(
     name: "easymint-permission",
     hidden: true,
     factory(pi) {
+      if(pins){pi.on("agent_start",()=>pins.clear());pi.on("agent_end",()=>pins.finish());}
       pi.on("ui_prompt_start", () => { opts.onUiPrompt?.(true, sessionManager); });
       pi.on("ui_prompt_end", () => { opts.onUiPrompt?.(false, sessionManager); });
       pi.on("tool_call", async (event, ctx) => {

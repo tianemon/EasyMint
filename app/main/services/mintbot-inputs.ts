@@ -8,15 +8,21 @@ import { pastedTextStore } from "./pasted-text";
 import { MintBotTopics, mintBotTopicsSchema } from "./mintbot-topics";
 import { MintBotFollowUps, mintBotFollowUpsSchema } from "./mintbot-follow-ups";
 
+import { MintBotCallMode,mintBotCallModeSchema } from "./mintbot-call-mode";
+
 type Attachment = Awaited<ReturnType<typeof readMintBotAttachment>>;
 export interface AcceptedInput {
   id: string;
   text: string;
   cutoff?: number;
   replyToNotice?: string;
+  quote?:import("../../shared/mintbot").MintBotQuote;
   topicId?: string;
   source?: MintBotSource;
   clientId?: string;
+  /** Original accepted typed send in an authenticated, already connected desktop call. */
+  callId?: string;
+  relayDelivery?: "voice"|"chat";
   files: Attachment[];
 }
 
@@ -36,6 +42,7 @@ export interface HistoryInput extends MintBotMessage {
   timestamp: number;
   position: number;
   state: string;
+  read?: true;
   cutoff?: number;
 }
 export interface InputWindow {
@@ -49,11 +56,13 @@ export interface InputWindow {
 export class MintBotInputs {
   private readonly file: string;
   private initialized = false;
+  readonly callMode:MintBotCallMode;
   readonly topics: MintBotTopics;
   readonly followUps: MintBotFollowUps;
 
   constructor(private directory: string, readonly generation: string, private readPastedText = (id: string) => pastedTextStore().readAllSync(id)) {
     this.file = path.join(directory, "inputs.sqlite");
+    this.callMode=new MintBotCallMode(action=>this.use(action),generation);
     this.topics = new MintBotTopics(action=>this.use(action),generation);
     this.followUps = new MintBotFollowUps(action => this.use(action), generation);
   }
@@ -75,7 +84,7 @@ export class MintBotInputs {
     db.exec(`CREATE TABLE IF NOT EXISTS inputs (
         id TEXT PRIMARY KEY, text TEXT NOT NULL, source TEXT, files TEXT, names TEXT, pasted_text_refs TEXT,
         timestamp INTEGER NOT NULL, state TEXT NOT NULL, issue TEXT, generation TEXT NOT NULL, cutoff INTEGER,
-        visible_reply_parts INTEGER NOT NULL DEFAULT 0, reply_to_notice TEXT, reply_topic_id TEXT, client_id TEXT
+        visible_reply_parts INTEGER NOT NULL DEFAULT 0, reply_to_notice TEXT, reply_topic_id TEXT, client_id TEXT, model_read_at INTEGER, call_id TEXT, call_image_count INTEGER, relay_delivery TEXT
       );
       CREATE INDEX IF NOT EXISTS inputs_state ON inputs(state);
       CREATE TABLE IF NOT EXISTS reply_read_state (
@@ -89,28 +98,78 @@ export class MintBotInputs {
         generation TEXT NOT NULL, operation_id TEXT NOT NULL, owner TEXT NOT NULL, project_id TEXT NOT NULL,
         binding TEXT NOT NULL, completed INTEGER NOT NULL DEFAULT 0, PRIMARY KEY(generation,operation_id)
       );
+      CREATE TABLE IF NOT EXISTS remote_session_submissions (
+        generation TEXT NOT NULL, request_id TEXT NOT NULL, run_id TEXT NOT NULL, project_id TEXT NOT NULL, session_id TEXT NOT NULL,
+        PRIMARY KEY(generation,request_id,run_id)
+      );
       CREATE TABLE IF NOT EXISTS task_authorities (
         id TEXT PRIMARY KEY, generation TEXT NOT NULL, task_id TEXT NOT NULL, run_id TEXT NOT NULL,
         text TEXT NOT NULL, source TEXT, timestamp INTEGER NOT NULL, origin_request_id TEXT, client_id TEXT
+      );
+      CREATE TABLE IF NOT EXISTS chat_checklists (generation TEXT NOT NULL, id TEXT NOT NULL, ref TEXT NOT NULL, PRIMARY KEY(generation,id), UNIQUE(generation,ref));
+      CREATE TABLE IF NOT EXISTS chat_checkitems (generation TEXT NOT NULL, checklist TEXT NOT NULL, id TEXT NOT NULL, text TEXT NOT NULL, checked INTEGER NOT NULL DEFAULT 0, PRIMARY KEY(generation,checklist,id));
+      CREATE TABLE IF NOT EXISTS chat_user_reactions (generation TEXT NOT NULL, ref TEXT NOT NULL, emoji TEXT NOT NULL, updated_at INTEGER NOT NULL DEFAULT 0, PRIMARY KEY(generation,ref));
+      CREATE TABLE IF NOT EXISTS chat_pins (generation TEXT NOT NULL, ref TEXT NOT NULL, PRIMARY KEY(generation,ref));
+      CREATE TABLE IF NOT EXISTS private_chat_file_content (id TEXT PRIMARY KEY, generation TEXT NOT NULL, sha256 TEXT NOT NULL);
+      CREATE TABLE IF NOT EXISTS delivered_metadata (id TEXT PRIMARY KEY,size INTEGER NOT NULL);
+      CREATE TABLE IF NOT EXISTS file_publication_sources (source_id TEXT NOT NULL, blob_id TEXT NOT NULL, PRIMARY KEY(source_id,blob_id));
+      CREATE TABLE IF NOT EXISTS file_reply_attachments (
+        generation TEXT NOT NULL, owner TEXT NOT NULL, blob_id TEXT NOT NULL,
+        PRIMARY KEY(generation,owner,blob_id)
       );
       CREATE TABLE IF NOT EXISTS file_receipts (
         id TEXT PRIMARY KEY, owner TEXT NOT NULL, version INTEGER NOT NULL, path TEXT NOT NULL, digest TEXT NOT NULL,
         identity TEXT, UNIQUE(owner, version, path, digest)
       );
+      CREATE TABLE IF NOT EXISTS voice_publications (
+        generation TEXT NOT NULL,owner TEXT NOT NULL,call_id TEXT NOT NULL,operation TEXT NOT NULL,
+        line_id TEXT NOT NULL,text TEXT NOT NULL,at INTEGER NOT NULL,also_speak INTEGER NOT NULL DEFAULT 0,PRIMARY KEY(generation,owner,call_id,operation));
+      CREATE TABLE IF NOT EXISTS voice_relay_refs (
+        generation TEXT NOT NULL, owner TEXT NOT NULL, request_id TEXT NOT NULL, call_id TEXT NOT NULL, delivery TEXT NOT NULL,
+        PRIMARY KEY(generation,owner,request_id));
+      ${mintBotCallModeSchema}
       ${mintBotTopicsSchema}
       ${mintBotFollowUpsSchema}`);
+    if(!db.prepare("PRAGMA table_info(voice_publications)").all().some(c=>c.name==="also_speak"))
+      db.exec("ALTER TABLE voice_publications ADD COLUMN also_speak INTEGER NOT NULL DEFAULT 0");
+    if(!db.prepare("PRAGMA table_info(chat_user_reactions)").all().some(c=>c.name==="updated_at"))
+      db.exec("ALTER TABLE chat_user_reactions ADD COLUMN updated_at INTEGER NOT NULL DEFAULT 0");
     const columns = db.prepare("PRAGMA table_info(inputs)").all();
+    if (!columns.some(c=>c.name==="reply_quote"))db.exec("ALTER TABLE inputs ADD COLUMN reply_quote TEXT");
     if (!columns.some(c => c.name === "generation")) db.exec("ALTER TABLE inputs ADD COLUMN generation TEXT");
     if (!columns.some(c => c.name === "cutoff")) db.exec("ALTER TABLE inputs ADD COLUMN cutoff INTEGER");
     if (!columns.some(c => c.name === "reply_to_notice")) db.exec("ALTER TABLE inputs ADD COLUMN reply_to_notice TEXT");
     if (!columns.some(c => c.name === "visible_reply_parts")) db.exec("ALTER TABLE inputs ADD COLUMN visible_reply_parts INTEGER NOT NULL DEFAULT 0");
     if (!columns.some(c => c.name === "reply_topic_id")) db.exec("ALTER TABLE inputs ADD COLUMN reply_topic_id TEXT");
     if (!columns.some(c => c.name === "pasted_text_refs")) db.exec("ALTER TABLE inputs ADD COLUMN pasted_text_refs TEXT");
+    if (!columns.some(c => c.name === "call_id")) db.exec("ALTER TABLE inputs ADD COLUMN call_id TEXT");
+    if (!columns.some(c => c.name === "relay_delivery")) db.exec("ALTER TABLE inputs ADD COLUMN relay_delivery TEXT");
+    if (!columns.some(c => c.name === "call_image_count")) db.exec("ALTER TABLE inputs ADD COLUMN call_image_count INTEGER");
+    if (!columns.some(c => c.name === "model_read_at")) db.exec("ALTER TABLE inputs ADD COLUMN model_read_at INTEGER");
     if (!columns.some(c => c.name === "client_id")) db.exec("ALTER TABLE inputs ADD COLUMN client_id TEXT");
+    db.exec("CREATE INDEX IF NOT EXISTS inputs_voice_relay ON inputs(generation,call_id,client_id) WHERE relay_delivery IS NOT NULL");
     db.exec("CREATE INDEX IF NOT EXISTS inputs_history_time ON inputs(generation,timestamp)");
     const authorities = db.prepare("PRAGMA table_info(task_authorities)").all();
     if (!authorities.some(c => c.name === "origin_request_id")) db.exec("ALTER TABLE task_authorities ADD COLUMN origin_request_id TEXT");
     if (!authorities.some(c => c.name === "client_id")) db.exec("ALTER TABLE task_authorities ADD COLUMN client_id TEXT");
+  }
+
+  publishVoice(owner:string,callId:string,operation:string,lineId:string,text:string,alsoSpeak=false){
+    return this.use(db=>{
+      const args=[this.generation,owner,callId,operation];
+      db.prepare("INSERT OR IGNORE INTO voice_publications(generation,owner,call_id,operation,line_id,text,at,also_speak) VALUES (?,?,?,?,?,?,?,?)").run(...args,lineId,text,Date.now(),Number(alsoSpeak));
+      const row=db.prepare("SELECT text,line_id,also_speak FROM voice_publications WHERE generation=? AND owner=? AND call_id=? AND operation=?").get(...args);
+      return row?.text===text&&row.line_id===lineId&&row.also_speak===Number(alsoSpeak);
+    });
+  }
+  voicePublication(requestId:string){
+    return this.use(db=>{
+      const row=db.prepare("SELECT text,also_speak FROM voice_publications WHERE generation=? AND operation=?").get(this.generation,requestId);
+      return row?{text:String(row.text),delivery:row.also_speak?"both" as const:"chat" as const}:undefined;
+    });
+  }
+  voicePublications(until:number){
+    return this.use(db=>db.prepare("SELECT operation,call_id AS callId,line_id AS lineId,text,at AS timestamp,rowid AS position FROM voice_publications WHERE generation=? AND at<=? ORDER BY at,rowid").all(this.generation,until) as unknown as {operation:string;callId:string;lineId:string;text:string;timestamp:number;position:number}[]);
   }
 
   /** Bind the device action before creating a journal; the SDK ID is the stable operation ID. */
@@ -129,13 +188,29 @@ export class MintBotInputs {
     this.use(db => db.prepare("UPDATE session_creations SET completed=1 WHERE generation=? AND operation_id=?").run(this.generation,operationId));
   }
 
+  /** Only a successful send (not a follow or a model-supplied id) binds a follow-up to this execution. */
+  recordRemoteSubmission(request:string,run:string,project:string,session:string) {
+    this.use(db=>db.prepare("INSERT OR IGNORE INTO remote_session_submissions VALUES(?,?,?,?,?)")
+      .run(this.generation,request,run,project,session));
+  }
+
+  previousRemoteSubmission(request:string) {
+    return this.use(db=>{
+      const rows=db.prepare(`SELECT run_id,project_id,session_id FROM remote_session_submissions WHERE generation=? AND request_id=(
+        SELECT prev.id FROM inputs cur JOIN inputs prev ON prev.generation=cur.generation AND prev.client_id IS cur.client_id
+        WHERE cur.generation=? AND cur.id=? AND prev.rowid<cur.rowid AND prev.state!='cleared'
+        ORDER BY prev.rowid DESC LIMIT 1) LIMIT 2`).all(this.generation,this.generation,request);
+      if(rows.length===1) return {runId:String(rows[0].run_id),projectId:String(rows[0].project_id),sessionId:String(rows[0].session_id)};
+    });
+  }
+
   sessionCreationRefs(requestId:string):string[] {
     if (!existsSync(this.file)) return [];
     return this.use(db => db.prepare("SELECT project_id,operation_id,completed FROM session_creations WHERE generation=? AND owner=?")
       .all(this.generation,requestId).map(row => (row.completed ? "已创建 " : "待核对 ") + row.project_id + "/" + row.operation_id));
   }
 
-  saveFile(owner: string, version: number, file: string, action: string, body: string, write: () => {identity:string}, noEffect: (error:unknown) => boolean) {
+  saveFile(owner: string, version: number, file: string, action: string, body: string, write: () => {identity:string;size?:number;contentDigest?:string}, noEffect: (error:unknown) => boolean, privateCreate = false) {
     const digest = createHash("sha256").update(action).update("\0").update(body).digest("hex");
     return this.use(db => {
       const previous = db.prepare("SELECT id,identity FROM file_receipts WHERE owner=? AND version=? AND path=? AND digest=?").get(owner,version,file,digest);
@@ -149,26 +224,71 @@ export class MintBotInputs {
         throw new Error("该目标还有缺少完成回执的操作，请先核对文件。");
       const id = randomUUID();
       db.prepare("INSERT INTO file_receipts(id,owner,version,path,digest) VALUES(?,?,?,?,?)").run(id,owner,version,file,digest);
-      let result: {identity:string};
+      let result: {identity:string;size?:number;contentDigest?:string};
       try { result = write(); }
       catch (error) {
         // Release only a reservation for which the filesystem layer proved that no write took place.
         if (noEffect(error)) db.prepare("DELETE FROM file_receipts WHERE id=?").run(id);
         throw error;
       }
-      db.prepare("UPDATE file_receipts SET identity=? WHERE id=?").run(result.identity,id);
+      db.exec("BEGIN");
+      try {
+        if (result.size!==undefined) db.prepare("INSERT INTO delivered_metadata(id,size) VALUES (?,?)").run(id,result.size);
+        if (privateCreate && action==="create" || result.contentDigest) db.prepare("INSERT INTO private_chat_file_content(id,generation,sha256) VALUES(?,?,?)").run(id,this.generation,result.contentDigest ?? createHash("sha256").update(body).digest("hex"));
+        db.prepare("UPDATE file_receipts SET identity=? WHERE id=?").run(result.identity,id);
+        db.exec("COMMIT");
+      } catch(error) { db.exec("ROLLBACK"); throw error; }
       return {id,path:file};
     });
   }
 
+  /** A committed host blob, never a source-device path. Same receipt is published once. */
+  registerFile(receipt: {id:string;owner:string;name:string;size:number;sha256:string}, sourceReceiptId?:string) {
+    return this.use(db => {
+      const prior=db.prepare("SELECT owner,path,digest FROM file_receipts WHERE id=?").get(receipt.id);
+      if(prior && (prior.owner!==receipt.owner || prior.path!==receipt.name || prior.digest!==receipt.sha256)) throw new Error("文件回执冲突。");
+      const duplicate=db.prepare("SELECT id FROM file_receipts WHERE owner=? AND version=1 AND path=? AND digest=? AND identity='host-blob'")
+        .get(receipt.owner,receipt.name,receipt.sha256);
+      const id=duplicate ? String(duplicate.id) : receipt.id;
+      db.exec("BEGIN");
+      try {
+        if(!duplicate) {
+          db.prepare("INSERT OR IGNORE INTO file_receipts(id,owner,version,path,digest,identity) VALUES(?,?,1,?,?,?)")
+            .run(id,receipt.owner,receipt.name,receipt.sha256,"host-blob");
+          db.prepare("INSERT OR IGNORE INTO delivered_metadata(id,size) VALUES (?,?)").run(id,receipt.size);
+        }
+        if(sourceReceiptId) db.prepare("INSERT OR IGNORE INTO private_chat_file_content(id,generation,sha256) SELECT ?,generation,sha256 FROM private_chat_file_content WHERE id=? AND generation=? AND sha256=?").run(id,sourceReceiptId,this.generation,receipt.sha256);
+        // Only supersede the precise local receipt provided to send_file, in this very message.
+        if(sourceReceiptId) db.prepare(`INSERT OR IGNORE INTO file_publication_sources(source_id,blob_id)
+          SELECT id,? FROM file_receipts WHERE id=? AND owner=? AND version=1 AND identity IS NOT NULL AND identity!='host-blob'`)
+          .run(id,sourceReceiptId,receipt.owner);
+        db.exec("COMMIT");
+      } catch(error) { db.exec("ROLLBACK"); throw error; }
+      return id;
+    });
+  }
+
+  /** An explicit resend attaches the same immutable blob, without changing its download authority. */
+  attachArchivedFile(owner:string, receipt:{id:string;owner:string}) {
+    if (owner===receipt.owner) return;
+    this.use(db => db.prepare("INSERT OR IGNORE INTO file_reply_attachments(generation,owner,blob_id) VALUES(?,?,?)")
+      .run(this.generation,owner,receipt.id));
+  }
+
   deliveryIndex(refs: {owner:string; version:number}[]) {
-    const files = new Map<string, {id:string; path:string}[]>();
+    const files = new Map<string, {id:string; path:string; size?:number}[]>();
     if (!refs.length || !existsSync(this.file)) return files;
     this.use(db => {
-      const query = db.prepare("SELECT id,path FROM file_receipts WHERE owner=? AND version=? AND identity IS NOT NULL ORDER BY rowid");
+      const query = db.prepare("SELECT f.id,f.path,m.size FROM file_receipts f LEFT JOIN delivered_metadata m ON m.id=f.id WHERE owner=? AND version=? AND identity IS NOT NULL AND NOT EXISTS(SELECT 1 FROM file_publication_sources s WHERE s.source_id=f.id) ORDER BY f.rowid");
+      const attached = db.prepare(`SELECT f.id,f.path,m.size FROM file_reply_attachments a
+        JOIN file_receipts f ON f.id=a.blob_id AND f.identity='host-blob'
+        LEFT JOIN delivered_metadata m ON m.id=f.id WHERE a.generation=? AND a.owner=? ORDER BY a.rowid`);
       for (const {owner,version} of refs) {
         const key = owner + "/" + version;
-        if (!files.has(key)) files.set(key,query.all(owner,version).map(row => ({id:String(row.id),path:String(row.path)})));
+        if (files.has(key)) continue;
+        const rows=query.all(owner,version);
+        if (version===1) rows.push(...attached.all(this.generation,owner));
+        files.set(key,rows.map(row => ({id:String(row.id),path:String(row.path),...(typeof row.size==="number"?{size:row.size}:{})})));
       }
     });
     return files;
@@ -181,6 +301,19 @@ export class MintBotInputs {
   pendingFiles(owner: string) {
     if (!existsSync(this.file)) return [];
     return this.use(db => db.prepare("SELECT DISTINCT path FROM file_receipts WHERE owner=? AND identity IS NULL").all(owner).map(row => String(row.path)));
+  }
+
+  privateChatSource(file:string) {
+    if (!existsSync(this.file)) return;
+    return this.use(db => {
+      const row=db.prepare("SELECT f.identity,p.sha256 FROM file_receipts f JOIN private_chat_file_content p ON p.id=f.id WHERE f.path=? AND p.generation=? AND f.identity!='host-blob' ORDER BY f.rowid DESC LIMIT 1").get(file,this.generation);
+      if(row) return {identity:String(row.identity),sha256:String(row.sha256)};
+    });
+  }
+
+  privateChatDigest(id: string): string | undefined {
+    if (!existsSync(this.file)) return;
+    return this.use(db => db.prepare("SELECT sha256 FROM private_chat_file_content WHERE generation=? AND id=?").get(this.generation,id)?.sha256 as string | undefined);
   }
 
   deliveredFile(id: string) {
@@ -199,6 +332,9 @@ export class MintBotInputs {
     return existsSync(this.file) && this.use(db => !!db.prepare("SELECT 1 FROM inputs WHERE id=? AND generation=? AND state!='cleared'").get(id,this.generation));
   }
 
+  quotedRef(id:string):string|undefined {
+    return this.use(db=>db.prepare("SELECT json_extract(reply_quote,'$.ref') AS ref FROM inputs WHERE id=? AND generation=? AND state!='cleared'").get(id,this.generation)?.ref as string|undefined)??undefined;
+  }
   replyTopic(id:string): string | undefined {
     return this.use(db=>db.prepare("SELECT reply_topic_id FROM inputs WHERE id=? AND generation=? AND state!='cleared'")
       .get(id,this.generation)?.reply_topic_id as string | null | undefined) ?? undefined;
@@ -296,36 +432,94 @@ export class MintBotInputs {
       .all(this.generation, requestId, through));
   }
 
+  /** Only return the status of user rows already visible to this client. */
+  visibleQueuedIds(ids: readonly string[]): string[] {
+    if (!ids.length || !existsSync(this.file)) return [];
+    return this.use(db=>db.prepare(`SELECT id FROM inputs WHERE generation=? AND state='queued'
+      AND id IN (SELECT value FROM json_each(?)) ORDER BY rowid`)
+      .all(this.generation, JSON.stringify(ids)).map(row=>String(row.id)));
+  }
+
   pending() {
     const {accepted,finished}=this.frontier();
     return accepted>finished;
   }
 
-  accept(input: AcceptedInput): void {
+  accept(input: AcceptedInput,localCall?:{active:boolean}): void {
     this.use(db => {
       if (db.prepare("SELECT 1 FROM task_authorities WHERE id=?").get(input.id)) throw new Error("该请求标识已用于任务操作。");
       const refs = pastedTextIsRequest(input.text) ? input.files.flatMap(file => file.pastedTextId ? [file.pastedTextId] : []) : [];
-      db.prepare(
-        "INSERT INTO inputs (id, text, source, files, names, pasted_text_refs, timestamp, generation, cutoff, reply_to_notice, reply_topic_id, client_id, state, visible_reply_parts) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'queued', 1)"
+      db.exec("BEGIN IMMEDIATE");
+      try {
+        if(localCall&&input.clientId)this.callMode.bind(db,input.clientId,input.id,localCall.active);
+        db.prepare(
+        "INSERT INTO inputs (id, text, source, files, names, pasted_text_refs, timestamp, generation, cutoff, reply_to_notice, reply_topic_id, client_id, call_id, call_image_count, relay_delivery, reply_quote, state, visible_reply_parts) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'queued', 1)"
       ).run(input.id, input.text, JSON.stringify(input.source ?? null), JSON.stringify(input.files),
         input.files.map(f => f.name).join("、") || null, refs.length ? JSON.stringify(refs) : null, Date.now(), this.generation,
-        input.cutoff ?? null, input.replyToNotice ?? null, input.topicId ?? null, input.clientId ?? null);
+        input.cutoff ?? null, input.replyToNotice ?? null, input.topicId ?? null, input.clientId ?? null, input.callId ?? null,
+        input.callId ? input.files.filter(f=>f.image?.type==="image").length : null,input.relayDelivery??null,input.quote?JSON.stringify(input.quote):null);
+        db.exec("COMMIT");
+      }catch(error){db.exec("ROLLBACK");throw error;}
     });
+  }
+
+  callInput(id:string,callId:string,owner:string){
+    if(!existsSync(this.file))return null;
+    return this.use(db=>{const row=db.prepare("SELECT call_image_count FROM inputs WHERE id=? AND generation=? AND call_id=? AND client_id=? AND (relay_delivery IS NULL OR call_image_count>0) AND state!='cleared'").get(id,this.generation,callId,owner);
+      return row?{accepted:true as const,imageCount:Number(row.call_image_count)}:null;});
+  }
+
+  reserveRelay(owner:string,callId:string,id:string,delivery:"voice"|"chat"){
+    this.use(db=>db.prepare("INSERT OR IGNORE INTO voice_relay_refs(generation,owner,call_id,request_id,delivery) VALUES(?,?,?,?,?)")
+      .run(this.generation,owner,callId,id,delivery));
+  }
+  reservedRelay(owner:string,id:string){
+    if(!existsSync(this.file))return;
+    return this.use(db=>{
+      const ref=db.prepare("SELECT call_id,delivery FROM voice_relay_refs WHERE generation=? AND owner=? AND request_id=?")
+        .get(this.generation,owner,id);
+      if(ref&&(ref.delivery==="voice"||ref.delivery==="chat"))return {callId:String(ref.call_id),delivery:ref.delivery as "voice"|"chat"};
+    });
+  }
+  relayFileRows(bound:HistoryBound){
+    if(!existsSync(this.file))return [];
+    return this.use(db=>db.prepare(`SELECT i.id, i.timestamp, i.rowid AS position FROM inputs i
+      WHERE generation=? AND relay_delivery IS NOT NULL AND state!='cleared' AND timestamp<=? AND rowid<=?
+        AND EXISTS(SELECT 1 FROM file_receipts f WHERE f.owner=i.id AND f.version=1 AND f.identity IS NOT NULL)`)
+      .all(this.generation,bound.at,bound.throughRow).map(r=>({requestId:String(r.id),timestamp:Number(r.timestamp),position:Number(r.position)})));
+  }
+  inputOwner(requestId:string){
+    if(!existsSync(this.file))return;
+    return this.use(db=>db.prepare("SELECT client_id FROM inputs WHERE generation=? AND id=? AND state!='cleared'")
+      .get(this.generation,requestId)?.client_id as string|undefined);
+  }
+  callRelays(callId:string,owner:string){
+    if(!existsSync(this.file))return [];
+    return this.use(db=>db.prepare("SELECT id,state,issue,relay_delivery FROM inputs WHERE generation=? AND call_id=? AND client_id=? AND relay_delivery IS NOT NULL AND state!='cleared' ORDER BY rowid LIMIT 80")
+      .all(this.generation,callId,owner).map(r=>({requestId:String(r.id),state:String(r.state),issue:String(r.issue??""),delivery:String(r.relay_delivery)})));
   }
 
   claimNext(): (AcceptedInput & { receivedAt: number }) | undefined {
     if (!existsSync(this.file)) return;
     return this.use(db => {
       const row = db.prepare(`UPDATE inputs SET state = 'running' WHERE rowid = (
-        SELECT rowid FROM inputs WHERE generation=? AND state = 'queued' ORDER BY rowid LIMIT 1
-      ) RETURNING id, text, source, files, timestamp, cutoff, reply_to_notice, reply_topic_id, client_id`).get(this.generation);
+        SELECT rowid FROM inputs WHERE generation=? AND state='queued' ORDER BY rowid LIMIT 1
+      ) RETURNING id, text, source, files, timestamp, cutoff, reply_to_notice, reply_topic_id, client_id, call_id, relay_delivery, reply_quote`).get(this.generation);
       if (row) return {
         id: String(row.id), text: String(row.text), cutoff:row.cutoff == null ? undefined : Number(row.cutoff), receivedAt: Number(row.timestamp), ...(row.reply_to_notice ? {replyToNotice:String(row.reply_to_notice)} : {}),
+        ...(typeof row.reply_quote==="string"?{quote:JSON.parse(row.reply_quote)}:{}),
         source: JSON.parse(String(row.source)) ?? undefined, files: JSON.parse(String(row.files)),
         ...(typeof row.client_id === "string" ? {clientId: row.client_id} : {}),
+        ...(typeof row.call_id === "string" ? {callId:row.call_id} : {}),
+        ...(row.relay_delivery==="voice"||row.relay_delivery==="chat"?{relayDelivery:row.relay_delivery}:{}),
         topicId: typeof row.reply_topic_id==="string" ? row.reply_topic_id : undefined,
       };
     });
+  }
+
+  markModelRead(id:string): boolean {
+    return this.use(db=>Number(db.prepare(`UPDATE inputs SET model_read_at=? WHERE id=? AND generation=?
+      AND state='running' AND model_read_at IS NULL`).run(Date.now(),id,this.generation).changes)>0);
   }
 
   finish(id: string, state: Exclude<InputState, "queued" | "running">, issue?: string): void {
@@ -346,16 +540,110 @@ export class MintBotInputs {
     });
   }
 
+  pinChecklists():import("../../shared/mintbot").MintBotPinnedChecklist[] {
+    return this.use(db=>{
+      const rows=db.prepare("SELECT c.id,c.ref,i.id item,i.text,i.checked FROM chat_checklists c JOIN chat_checkitems i ON c.id=i.checklist AND c.generation=i.generation WHERE c.generation=? ORDER BY c.rowid DESC,i.rowid").all(this.generation);
+      const cards=new Map<string,import("../../shared/mintbot").MintBotPinnedChecklist>();
+      for(const row of rows){
+        const id=String(row.id), card:import("../../shared/mintbot").MintBotPinnedChecklist=cards.get(id)??{id,ref:String(row.ref),items:[]};
+        card.items.push({id:String(row.item),text:String(row.text),checked:!!row.checked});cards.set(id,card);
+      }
+      return [...cards.values()];
+    });
+  }
+  addPinChecklist(ref:string,texts:string[]):string {
+    return this.use(db=>{
+      db.exec("BEGIN IMMEDIATE");
+      try{
+        const prior=db.prepare("SELECT id FROM chat_checklists WHERE generation=? AND ref=?").get(this.generation,ref);
+        if(prior){db.exec("COMMIT");return String(prior.id);}
+        const id=randomUUID();
+        db.prepare("INSERT INTO chat_checklists VALUES(?,?,?)").run(this.generation,id,ref);
+        const insert=db.prepare("INSERT INTO chat_checkitems(generation,checklist,id,text) VALUES(?,?,?,?)");
+        for(const text of texts)insert.run(this.generation,id,randomUUID(),text);
+        db.exec("COMMIT");return id;
+      }catch(err){db.exec("ROLLBACK");throw err;}
+    });
+  }
+  setPinItem(id:string,item:string,checked:boolean):boolean {
+    return this.use(db=>!!db.prepare("UPDATE chat_checkitems SET checked=? WHERE generation=? AND checklist=? AND id=?")
+      .run(Number(checked),this.generation,id,item).changes);
+  }
+  setPinItemWithReceipt(id:string,item:string,checked:boolean) {
+    return this.use(db=>{
+      db.exec("BEGIN IMMEDIATE");
+      try{
+        const value=Number(checked);
+        const changed=!!db.prepare("UPDATE chat_checkitems SET checked=? WHERE generation=? AND checklist=? AND id=? AND checked<>?")
+          .run(value,this.generation,id,item,value).changes;
+        const rows=db.prepare("SELECT id,text,checked FROM chat_checkitems WHERE generation=? AND checklist=? ORDER BY rowid").all(this.generation,id);
+        const result=rows.some(row=>row.id===item)?{changed,checklist:{items:rows.map(row=>({id:String(row.id),text:String(row.text),checked:!!row.checked}))}}:null;
+        db.exec("COMMIT");return result;
+      }catch(error){db.exec("ROLLBACK");throw error;}
+    });
+  }
+  removePinChecklist(id:string):boolean {
+    return this.use(db=>{
+      db.exec("BEGIN IMMEDIATE");
+      try{
+        db.prepare("DELETE FROM chat_checkitems WHERE generation=? AND checklist=?").run(this.generation,id);
+        const changed=!!db.prepare("DELETE FROM chat_checklists WHERE generation=? AND id=?").run(this.generation,id).changes;
+        db.exec("COMMIT");return changed;
+      }catch(err){db.exec("ROLLBACK");throw err;}
+    });
+  }
+  pinRefs():string[] {
+    return this.use(db=>db.prepare("SELECT ref FROM chat_pins WHERE generation=? ORDER BY rowid DESC").all(this.generation).map(row=>String(row.ref)));
+  }
+  setPin(ref:string,pinned:boolean):void {
+    this.use(db=>db.prepare(pinned ? "INSERT OR IGNORE INTO chat_pins(generation,ref) VALUES (?,?)" :
+      "DELETE FROM chat_pins WHERE generation=? AND ref=?").run(this.generation,ref));
+  }
+
+  userReactions(refs: string[]): Map<string,string> {
+    const result=new Map<string,string>();
+    if (!refs.length) return result;
+    return this.use(db=>{
+      for (let start=0;start<refs.length;start+=200) {
+        const page=refs.slice(start,start+200);
+        const values=db.prepare(`SELECT ref,emoji FROM chat_user_reactions WHERE generation=? AND ref IN (${page.map(()=>"?").join(",")})`)
+          .all(this.generation,...page) as {ref:string;emoji:string}[];
+        for (const {ref,emoji} of values) result.set(ref,emoji);
+      }
+      return result;
+    });
+  }
+
+  recentUserReactions(before:number, limit:number): {ref:string;emoji:string}[] {
+    return this.use(db=>db.prepare("SELECT ref,emoji FROM chat_user_reactions WHERE generation=? AND updated_at<=? ORDER BY updated_at DESC,rowid DESC LIMIT ?")
+      .all(this.generation,before,limit) as {ref:string;emoji:string}[]);
+  }
+
+  setUserReaction(ref: string, emoji: string|null): boolean {
+    return this.use(db=>Number((emoji===null
+      ? db.prepare("DELETE FROM chat_user_reactions WHERE generation=? AND ref=?").run(this.generation,ref)
+      : db.prepare(`INSERT INTO chat_user_reactions(generation,ref,emoji,updated_at) VALUES (?,?,?,?)
+          ON CONFLICT(generation,ref) DO UPDATE SET emoji=excluded.emoji,updated_at=excluded.updated_at WHERE emoji<>excluded.emoji`).run(this.generation,ref,emoji,Date.now())).changes)>0);
+  }
+
   clearHistory() {
     if (!existsSync(this.file)) return;
     this.use(db => {
       db.exec("PRAGMA secure_delete=ON");
       db.exec("BEGIN IMMEDIATE");
       try {
+        db.prepare("DELETE FROM chat_checkitems WHERE generation=?").run(this.generation);
+        db.prepare("DELETE FROM chat_checklists WHERE generation=?").run(this.generation);
+        db.prepare("DELETE FROM chat_user_reactions WHERE generation=?").run(this.generation);
+        db.prepare("DELETE FROM chat_pins WHERE generation=?").run(this.generation);
+        db.prepare("DELETE FROM voice_publications WHERE generation=?").run(this.generation);
+        db.prepare("DELETE FROM voice_relay_refs WHERE generation=?").run(this.generation);
+        db.prepare("DELETE FROM voice_mode_events WHERE generation=?").run(this.generation);
         db.prepare("DELETE FROM task_authorities WHERE generation=?").run(this.generation);
         db.prepare(`UPDATE inputs SET text='',files=NULL,names=NULL,pasted_text_refs=NULL,source=NULL,client_id=NULL,issue=NULL,
-          cutoff=NULL,reply_to_notice=NULL,reply_topic_id=NULL,state='cleared' WHERE generation=?`).run(this.generation);
+          call_id=NULL,call_image_count=NULL,relay_delivery=NULL,reply_quote=NULL,cutoff=NULL,reply_to_notice=NULL,reply_topic_id=NULL,model_read_at=NULL,state='cleared' WHERE generation=?`).run(this.generation);
         db.prepare("DELETE FROM reply_read_state WHERE generation=?").run(this.generation);
+        db.prepare("DELETE FROM remote_session_submissions WHERE generation=?").run(this.generation);
         db.prepare("DELETE FROM session_creations WHERE generation=?").run(this.generation);
         db.prepare("DELETE FROM mintbot_topic_refs WHERE generation=?").run(this.generation);
         db.prepare("DELETE FROM mintbot_topics WHERE generation=?").run(this.generation);
@@ -398,16 +686,17 @@ export class MintBotInputs {
     });
   }
 
-  historyTurns(ids:string[]): Map<string,{position:number; visibleReplyParts:boolean; topicId?:string}> {
-    const known=new Map<string,{position:number; visibleReplyParts:boolean; topicId?:string}>();
+  historyTurns(ids:string[]): Map<string,{position:number; visibleReplyParts:boolean; relayDelivery?:"voice"|"chat"; topicId?:string}> {
+    const known=new Map<string,{position:number; visibleReplyParts:boolean; relayDelivery?:"voice"|"chat"; topicId?:string}>();
     if(!ids.length || !existsSync(this.file)) return known;
     this.use(db=>{
       for(let i=0;i<ids.length;i+=400) {
         const part=ids.slice(i,i+400);
-        const sql="SELECT id,rowid,generation,state,visible_reply_parts,reply_topic_id FROM inputs WHERE id IN (" + part.map(()=>"?").join(",") + ")";
+        const sql="SELECT id,rowid,generation,state,visible_reply_parts,relay_delivery,reply_topic_id FROM inputs WHERE id IN (" + part.map(()=>"?").join(",") + ")";
         for(const row of db.prepare(sql).all(...part)) {
           const active=row.generation===this.generation && row.state!=="cleared";
           known.set(String(row.id),{position:active ? Number(row.rowid) : 0,visibleReplyParts:active && row.visible_reply_parts===1,
+            ...(row.relay_delivery==="voice"||row.relay_delivery==="chat"?{relayDelivery:row.relay_delivery}:{}),
             topicId:active && typeof row.reply_topic_id==="string" ? row.reply_topic_id : undefined});
         }
       }
@@ -432,6 +721,8 @@ export class MintBotInputs {
     const attachedFileNames = files.filter(file=>!file.image).map(file=>file.name);
     const imageCount = files.length-attachedFileNames.length;
     return {requestId:String(row.id),role:"user",text:String(row.text),timestamp:Number(row.timestamp),
+      ...(typeof row.reply_quote==="string"?{quote:JSON.parse(row.reply_quote)}:{}),
+      ...(row.model_read_at!=null?{read:true as const}:{}),
       state:String(row.state),position:Number(row.rowid),cutoff:row.cutoff==null?undefined:Number(row.cutoff),
       attachments:row.names?String(row.names):undefined,issue:row.issue?String(row.issue):undefined,
       ...(files.length ? {attachedFileNames} : {}), ...(imageCount ? {imageCount} : {})};
@@ -442,11 +733,11 @@ export class MintBotInputs {
     return this.use(db=>Number(db.prepare("SELECT MAX(rowid) AS last FROM inputs WHERE generation=? AND state!='cleared'").get(this.generation)?.last??0));
   }
 
-  getHistoryInput(id:string,bound:HistoryBound): HistoryInput | undefined {
+  getHistoryInput(id:string,bound:HistoryBound,includeRelay=false): HistoryInput | undefined {
     if(!existsSync(this.file)) return;
     return this.use(db=>{
-      const row=db.prepare("SELECT rowid,id,text,names,timestamp,issue,cutoff,state FROM inputs WHERE id=? AND generation=? AND state!='cleared' AND timestamp<=? AND rowid<=?")
-        .get(id,this.generation,bound.at,bound.throughRow);
+      const row=db.prepare("SELECT rowid,id,text,names,timestamp,issue,cutoff,state,reply_quote,model_read_at FROM inputs WHERE id=? AND generation=? AND state!='cleared' AND timestamp<=? AND rowid<=? AND (relay_delivery IS NULL OR call_image_count>0 OR ?=1)")
+        .get(id,this.generation,bound.at,bound.throughRow,Number(includeRelay));
       if(row) return this.inputRow(row);
     });
   }
@@ -455,10 +746,10 @@ export class MintBotInputs {
     if (limit<=0 || !existsSync(this.file)) return [];
     const operator=window.newer?">":"<", direction=window.newer?"ASC":"DESC";
     const anchor=window.anchor ? ` AND (timestamp,rowid) ${operator} (?,?)` : "";
-    const query=`SELECT rowid,id,text,names,timestamp,issue,cutoff,state,
+    const query=`SELECT rowid,id,text,names,timestamp,issue,cutoff,state,reply_quote,model_read_at,
       (SELECT json_group_array(json_object('name',json_extract(file.value,'$.name'),'image',json_type(file.value,'$.image') IS 'object'))
         FROM json_each(inputs.files) AS file WHERE json_type(file.value,'$.name')='text') AS attachment_names FROM inputs
-      WHERE generation=? AND state!='cleared' AND timestamp BETWEEN ? AND ? AND rowid<=?${anchor}
+      WHERE generation=? AND state!='cleared' AND (relay_delivery IS NULL OR call_image_count>0) AND timestamp BETWEEN ? AND ? AND rowid<=?${anchor}
       ORDER BY timestamp ${direction},rowid ${direction} LIMIT ?`;
     return this.use(db=>db.prepare(query).all(this.generation,window.start,Math.min(bound.at,window.end),bound.throughRow,
       ...(window.anchor?[window.anchor.time,window.anchor.position]:[]),limit).map(row=>this.inputRow(row)));

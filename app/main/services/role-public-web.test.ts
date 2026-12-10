@@ -66,7 +66,8 @@ it.each(["tavily", "deepseek"] as const)("retains legacy %s search and extractio
     store.updateWebAccessSettings({ action: "selectFetch", provider: otherProvider });
     expect(await webFetch({ url })).toContain(otherProvider === "tavily" ? "Tavily page" : "Guide\nDeepSeek page");
     expect(request).toHaveBeenCalledWith("https://api.tavily.com/extract", expect.objectContaining({
-      body: JSON.stringify({ api_key: "tavily-fixture", urls: [url], extract_depth: "basic", format: "markdown" }),
+      headers: expect.objectContaining({ Authorization: "Bearer tavily-fixture" }),
+      body: JSON.stringify({ urls: [url], extract_depth: "basic", format: "markdown" }),
     }));
     expect(request).toHaveBeenCalledWith("https://api.deepseek.com/v1/tools/fetch", expect.objectContaining({
       headers: expect.objectContaining({ Authorization: "Bearer deepseek-fixture" }), body: JSON.stringify({ url }),

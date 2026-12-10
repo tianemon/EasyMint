@@ -1,3 +1,5 @@
+import { MiBoWorkspaceRoot } from "./components/MiBoWorkspace";
+import { MiBoMobilePairRequestModal } from "./components/settings/MiBoMobilePairRequestModal";
 import { DialogCloseButton } from "./components/ui/DialogCloseButton";
 import { appMessage } from "./lib/i18n";
 import { appText } from "./lib/i18n";
@@ -167,7 +169,7 @@ export function App(): JSX.Element {
   return (
     <ErrorBoundary>
       <div id="app-shell">
-        <HashRouter>
+        <MiBoWorkspaceRoot><HashRouter>
           {!settingsLoaded ? null : !setupComplete ? (
             <Routes>
               <Route path="*" element={<OnboardingPage />} />
@@ -178,7 +180,8 @@ export function App(): JSX.Element {
               <Route path="/project/:projectId" element={<ProjectPage />} />
             </Routes>
           )}
-        </HashRouter>
+        </HashRouter></MiBoWorkspaceRoot>
+        <MiBoMobilePairRequestModal />
         {/* 配对请求弹窗(全局,接收端确认) */}
         <PairRequestModal />
         {/* 手机（App / 浏览器）配对请求：窗口级弹窗，面板关着也能确认 */}

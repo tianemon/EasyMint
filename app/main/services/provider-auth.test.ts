@@ -117,6 +117,19 @@ describe("getProviderAuthStatus", () => {
 });
 
 describe("loginProvider", () => {
+  it("bridges an explicitly registered Google Ultra provider through the same OAuth flow", async () => {
+    mocks.providers.push({ id: "google-ai-ultra", name: "Google AI Ultra", auth: { oauth: {} } });
+    try {
+      mocks.login.mockImplementation(async (_p, _t, interaction) => {
+        interaction.notify({ type: "auth_url", url: "https://accounts.google.com/o/oauth2/v2/auth?test=fixture" });
+        return { type: "oauth" };
+      });
+      expect(await loginProvider(store, "google-ai-ultra", "req-1")).toEqual({ ok: true });
+      expect(mocks.login).toHaveBeenCalledWith("google-ai-ultra", "oauth", expect.any(Object));
+      expect(events()).toContainEqual({ kind: "browser", url: "https://accounts.google.com/o/oauth2/v2/auth?test=fixture" });
+    } finally { mocks.providers.pop(); }
+  });
+
   it("把授权链接事件转给界面并尝试打开浏览器", async () => {
     mocks.login.mockImplementation(async (_p: string, _t: string, interaction: AuthInteraction) => {
       interaction.notify({ type: "auth_url", url: "https://example.com/auth", instructions: "english text" });

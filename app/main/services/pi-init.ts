@@ -29,7 +29,7 @@ export async function getActiveModel(store: Store): Promise<Model<any> | null> {
 
 export async function getPiProviders(store = new Store()): Promise<Array<{ id: string; name: string; baseUrl?: string }>> {
   const rt = await getModelRuntime(store);
-  return rt.getProviders().map(p => ({ id: p.id, name: p.name, baseUrl: rt.getModels(p.id)[0]?.baseUrl }));
+  return rt.getProviders().filter(p => p.id !== "google-ai-ultra" || !!p.auth.oauth).map(p => ({ id: p.id, name: p.name, baseUrl: rt.getModels(p.id)[0]?.baseUrl }));
 }
 export async function getPiModels(providerId: string, store = new Store()) {
   const rt = await getModelRuntime(store);

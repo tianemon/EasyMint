@@ -1,3 +1,4 @@
+import {readMiBoComposerGlow} from "../shared/mibo-composer-appearance";
 import { registerChatAssetIpc } from "./services/chat-asset-ipc";
 import { getTurnFileChangeDetails, listTurnFileChanges } from "./services/turn-file-changes";
 import { getPiSessionDir, listPiSessions } from "./services/pi-session";
@@ -10,7 +11,7 @@ import { createComposerDraftStore } from "./services/composer-drafts";
 import { pastedTextStore } from "./services/pasted-text";
 import type { ChatQueueReference } from "../shared/chat-message-queue";
 import { saveCreationProjectAssets } from "./services/project-design";
-import { parseNativeAiSettings } from "../shared/native-ai";
+import { CUSTOM_IMAGE_PREFIX, parseNativeAiSettings } from "../shared/native-ai";
 import { THINKING_ORDER } from "../shared/thinking-levels";
 import { saveUiLanguage, getUiLanguageState, t } from "./services/ui-language";
 import { isUiLanguage } from "../shared/i18n/locale";
@@ -28,6 +29,7 @@ import { FILE_READ_HINTS } from "../shared/file-read";
 import { AgentService, getDesignSessionIds, respondAsk } from "./services/agent-service";
 import { Store } from "./services/store";
 import { broadcast } from "./services/ipc-broadcast";
+import { saveCloseToTrayNoticeDismissed } from "./services/close-to-tray-notice";
 import { inlineImages } from "../shared/inline-images";
 import { getNativeConfig, setNativeRuntimeReadyNotifier } from "./services/native-config";
 import { setSandboxDisabledProvider, resetSandboxState } from "./services/sandbox/manager";
@@ -90,6 +92,7 @@ import {
   listSessions,
   listDesignSessions,
   getSessionMessages,
+  getAssistantPinText,
   getSubagentMessages,
   renameSession,
   deleteSession,
@@ -101,7 +104,7 @@ import {
 } from "./services/session-service";
 import { readCache, writeCache, writeClientCache, deleteCache } from "./services/session-cache";
 import { listIssues, addIssue, setStatus, updateIssue, deleteIssue } from "./services/issue-service";
-import { getPins, setPins } from "./services/pin-service";
+import { getPins, savePinLayout, removePin, pinAssistantReply, onPinChange, checkPinItem } from "./services/pin-service";
 import type { IssueStatus } from "./services/issue-service";
 import { detectRunnable, startProcess, stopProcess, restartProcess, getStatus, getRunningIds, hasRunningProjectProcess, checkPort, killPort, ensureRunJsonWatch, saveRunJson } from "./services/process-service";
 import { networkService } from "./services/network-service";
@@ -188,7 +191,7 @@ export function registerIpcHandlers({ mainWindow, projectService, fileService, a
   });
   app.once("before-quit", () => formAssist.dispose());
   const drafts = createComposerDraftStore(p.join(app.getPath("userData"), "composer-drafts"));
-  const draftKey = z.string().regex(/^(?:mibo(?::[0-9a-f-]{36})?|workspace|(?:project|session):.+)$/u);
+  const draftKey = z.string().regex(/^(?:mibo(?::[0-9a-f-]{36})?|mibo-topic:[0-9a-f-]{36}|workspace|(?:project|session):.+)$/u);
   ipcMain.handle("composer-draft:read", (_event, key: unknown) => drafts.read(draftKey.parse(key)));
   ipcMain.handle("composer-draft:save", (_event, payload: unknown) => {
     const { key, text } = z.object({ key: draftKey, text: z.string() }).parse(payload);
@@ -894,8 +897,16 @@ export function registerIpcHandlers({ mainWindow, projectService, fileService, a
   ipcMain.handle("conv:togglePin", (_e, { id }) => togglePin(id));
   ipcMain.handle("conv:archiveSession", (_e, { sessionId }) => { archiveSession(sessionId); });
   ipcMain.handle("conv:unarchiveSession", (_e, { sessionId }) => { unarchiveSession(sessionId); });
+  onPinChange(sid => broadcast("pin:changed", sid));
+  ipcMain.handle("pin:remove", (_e,{sessionId,pinId})=>removePin(sessionId,pinId));
+  ipcMain.handle("pin:reply", async (_e,{projectPath,sessionId,entryId,excerpt,visibleText})=>{
+    const raw=await getAssistantPinText(sessionId,projectPath,entryId);
+    const visible=typeof visibleText==="string" && raw.includes(visibleText.trim()) ? visibleText.trim() : raw;
+    return pinAssistantReply(sessionId,entryId,visible,excerpt);
+  });
+  ipcMain.handle("pin:check", (_e, {sessionId,pinId,itemId,checked})=>checkPinItem(sessionId,pinId,itemId,checked));
   ipcMain.handle("pin:get", (_e, { sessionId }) => getPins(sessionId));
-  ipcMain.handle("pin:set", (_e, { sessionId, pins }) => { setPins(sessionId, pins); });
+  ipcMain.handle("pin:set", (_e, { sessionId, pins }) => { savePinLayout(sessionId, pins); });
   ipcMain.handle("session-cache:read", (_e, { sessionId }) => readCache(sessionId));
   ipcMain.handle("session-cache:write", async (_e, { sessionId, data }) => {
     // 权限模式变更走会话创建互斥锁（session-permission-gate）：与 sendMessage 的「创建+登记」
@@ -974,9 +985,12 @@ export function registerIpcHandlers({ mainWindow, projectService, fileService, a
   ipcMain.handle("agent:nativeAiModels", async () => {
     const runtime = await (await getNativeConfig(store)).getRuntime();
     const available = (provider: string) => runtime.hasConfiguredAuth(provider);
+    // `custom` 让界面把内部端点显示成「自定义」而不是内部 provider id（`em-image-xxx`）。
+    const entry = (model: { provider: string; id: string; name: string }) =>
+      ({ provider: model.provider, model: model.id, name: model.name, custom: model.provider.startsWith(CUSTOM_IMAGE_PREFIX) });
     return {
-      chat: runtime.getModels().filter(model => model.api !== "pi-virtual" && available(model.provider)).map(model => ({ provider: model.provider, model: model.id, name: model.name })),
-      image: (await runtime.getAvailableOfType("image")).map(model => ({ provider: model.provider, model: model.id, name: model.name })),
+      chat: runtime.getModels().filter(model => model.api !== "pi-virtual" && available(model.provider)).map(entry),
+      image: (await runtime.getAvailableOfType("image")).map(entry),
     };
   });
   ipcMain.handle("settings:get", async () => {
@@ -1009,6 +1023,10 @@ export function registerIpcHandlers({ mainWindow, projectService, fileService, a
     else if (key === "apiProviders") await config.saveProviders(value);
     else if (key === "chatThinkingLevel") await config.setThinkingLevel(value);
     else if (key === "model") await config.setDefaultModel(z.string().min(1).parse(value));
+    else if (key === "miboComposerGlow") {
+      store.saveSettings({...store.getSettings(),miboComposerGlow:readMiBoComposerGlow(value)});
+    }
+    else if (key === "closeToTrayNoticeDismissed") saveCloseToTrayNoticeDismissed(store, z.boolean().parse(value));
     else if (key === "mobileConnectionGuideDismissed") {
       const settings = store.getSettings();
       settings.mobileConnectionGuideDismissed = z.boolean().parse(value);

@@ -88,8 +88,8 @@ function normalizeResult(hit: WebSearchResult): WebSearchResult | undefined {
 async function searchTavily({ query, maxResults, key, signal }: SearchRequest): Promise<WebSearchResult[]> {
   const data = await postSearch<{ results?: SearchHit[] }>("https://api.tavily.com/search", {
     signal,
+    bearerKey: key,
     body: {
-      api_key: key,
       query,
       max_results: maxResults,
       search_depth: "basic",

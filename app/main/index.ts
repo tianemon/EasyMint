@@ -1,3 +1,4 @@
+import "./services/google-ai-ultra-env";
 import { pathToFileURL } from "node:url";
 import { registerAssetScheme, installAssetProtocol } from "./services/chat-asset-stream";
 import {powerMonitor} from "electron";
@@ -73,14 +74,17 @@ import { armSessionDirReady, primeSessionManagerClass } from "./services/pi-sess
 
 import { cleanupOrphanCaches, cleanupTempCaches } from "./services/session-cache";
 import { startTurnFileChangeMaintenance } from "./services/turn-file-change-maintenance";
+import { isMiBoWorkspace, registerMiBoWorkspace } from "./services/mibo-workspace";
+import { MiBoDesktopCompanion } from "./services/mibo-desktop-companion";
 import { listOpenProjectIds, waitForProjectWindow, watchProjectWindow } from "./services/window-manager";
 import { setDesktopSessions, removeDesktopSessions } from "./services/session-visibility";
-import { registerUnavailableMiBo } from "./services/mibo-desktop-settings";
+import { readMiBoDesktopSettings, registerUnavailableMiBo } from "./services/mibo-desktop-settings";
 import { registerVoiceInput } from "./services/voice-input-ipc";
 import { registerWebAccessSettings } from "./services/web-access-ipc";
 import { SessionCoordinator } from "./services/session-coordinator";
 import { RemoteCommandRouter } from "./services/remote-command-router";
 import { RemoteTerminalService } from "./services/remote-terminal-service";
+import type { SetupController } from "./services/mibo-desktop";
 import { desktopScheduledTasks } from "./services/schedule/desktop";
 import type { ScheduledTasks } from "./services/schedule/service";
 import { mobileWebController, stopMobileWebService } from "./services/mobile-web-service";
@@ -93,6 +97,7 @@ import { cancelAllWindowsDrafts } from "./services/sandbox/windows-draft-prewarm
 import { releaseSandbox } from "./services/sandbox/manager";
 import { backgroundShellRegistry } from "./services/background-shell/registry";
 import { DesktopTray } from "./services/desktop-tray";
+import { saveCloseToTrayNoticeDismissed } from "./services/close-to-tray-notice";
 import { closeAllMcpClients } from "./services/mcp-runtime";
 import { snapshotProcessPids, stopAllProcesses } from "./services/process-service";
 import { signalTrackedChildren, snapshotTrackedChildren } from "./services/process-registry";
@@ -101,9 +106,25 @@ const isDev = !app.isPackaged;
 const rendererEntry = isDev ? "http://localhost:5173"
   : pathToFileURL(path.join(__dirname, "..", "..", "renderer", "dist", "index.html")).href;
 let desktopTray:DesktopTray|undefined;
+let miBoController:SetupController|undefined;
+let desktopCompanion:MiBoDesktopCompanion|undefined;
+let lastCompanionWorkspace:BrowserWindow|undefined;
+async function openCompanionWorkspace():Promise<void> {
+  const isWorkspace=(window:BrowserWindow|undefined):window is BrowserWindow=>
+    !!window&&!window.isDestroyed()&&!window.webContents.isDestroyed()&&isMiBoWorkspace(window.webContents);
+  const window=isWorkspace(lastCompanionWorkspace)?lastCompanionWorkspace:BrowserWindow.getAllWindows().find(isWorkspace);
+  if(!window){
+    const projectId=sharedServices?.store.getLastProjectId();
+    await createWindow((projectId&&sharedServices?.projectService.get(projectId)?.exists?`/project/${projectId}`:"/")+"?miboCompanion=1",true);
+    return;
+  }
+  if(window.isMinimized())window.restore();
+  window.show();window.focus();
+  window.webContents.send("mintbot:companion-activate");
+}
 app.on("second-instance",()=>{void desktopTray?.showWindows().catch(error=>console.error("[tray] Restore failed:",error));});
-electronAutoUpdater.on("before-quit-for-update",()=>desktopTray?.beginQuit());
-app.on("will-quit",()=>desktopTray?.dispose());
+electronAutoUpdater.on("before-quit-for-update",()=>{desktopTray?.beginQuit();desktopCompanion?.beginQuit();});
+app.on("will-quit",()=>{desktopTray?.dispose();desktopCompanion?.dispose();});
 
 function loadApp(window: BrowserWindow, hash = ""): void {
   // 将 hash 直接拼入 URL，确保 React 初始化时就拿到完整路由
@@ -176,12 +197,16 @@ export async function createWindow(hash?: string, isMain = false): Promise<Brows
         process.platform === "win32" ? "icon.ico" : "icon.png"),
     }),
     webPreferences: {
+      additionalArguments: ["--em-workspace-window", ...(isMain ? [] : ["--em-secondary-workspace"])],
       preload: path.join(__dirname, "..", "..", "preload", "dist", "preload.cjs"),
       contextIsolation: true,
       nodeIntegration: false,
       sandbox: false,
     },
   });
+  registerMiBoWorkspace(window.webContents,isMain);
+  window.on("focus",()=>{lastCompanionWorkspace=window;});
+  window.once("closed",()=>{if(lastCompanionWorkspace===window)lastCompanionWorkspace=undefined;});
   watchProjectWindow(window);
   if (isMain) trackWindowState(window);
 
@@ -228,7 +253,8 @@ export async function createWindow(hash?: string, isMain = false): Promise<Brows
       app.once("will-quit", stop);
     });
     const coordinator = new SessionCoordinator(projectService, agentService);
-    const commandRouter = new RemoteCommandRouter(coordinator, agentService, store, window, openProjectRemotely);
+    // MiBo 控制器在路由之后才装配（它要 import 一大批模块），所以这里只留一个惰性访问器。
+    const commandRouter = new RemoteCommandRouter(coordinator, agentService, store, window, openProjectRemotely, () => miBoController);
     const remoteTerminalService = new RemoteTerminalService(
       (deviceId, command) => commandRouter.handle(deviceId, command),
       { port: store.getSettings().mobileAppPort ?? 47_778 },
@@ -267,11 +293,13 @@ export async function createWindow(hash?: string, isMain = false): Promise<Brows
     registerIpcHandlers({ mainWindow: window, ...sharedServices });
     registerVoiceInput(store, window.webContents.session, rendererEntry);
     registerWebAccessSettings(store, rendererEntry, () => agentService.scheduleWebToolRebuild());
-    const mintBotUrl = rendererEntry + "#/mintbot";
+    const mintBotUrl = rendererEntry;
     try {
       const { registerMiBoDesktop } = require("./services/mibo-desktop") as typeof import("./services/mibo-desktop");
-      registerMiBoDesktop(store, projectService, agentService, mintBotUrl,
-        path.join(__dirname, "..", "..", "preload", "dist", "preload.cjs"));
+      miBoController = registerMiBoDesktop(store, projectService, agentService, mintBotUrl,
+        path.join(__dirname, "..", "..", "preload", "dist", "preload.cjs"), remoteTerminalService, undefined, ()=>desktopCompanion?.refresh(),
+        {enabled:()=>desktopCompanion?.resultsEnabled??false,receive:r=>desktopCompanion?.receive(r),clear:()=>desktopCompanion?.clearResult(),
+          actorEnabled:()=>desktopCompanion?.acceptsActorState??false,actorState:s=>desktopCompanion?.receiveActorState(s)});
     } catch (error) {
       console.warn("[mibo] 桌面控制器未启动", error);
       registerUnavailableMiBo(store.getDataDir(),mintBotUrl);
@@ -352,13 +380,27 @@ export async function createWindow(hash?: string, isMain = false): Promise<Brows
     rememberNotice:async()=>{
       const store=sharedServices!.store;
       await getNativeConfig(store);
-      const settings=store.getSettings();settings.closeToTrayNoticeDismissed=true;store.saveSettings(settings);
+      saveCloseToTrayNoticeDismissed(store,true);
     },
     createWindow:()=>createWindow(undefined,true),
     projectNames:()=>new Map(sharedServices!.store.getProjects().map(project=>[project.id,project.name])),
   });
   desktopTray.attach(window);
+  if(!desktopCompanion && (process.platform==="darwin" || process.platform==="win32")){
+    const store=sharedServices.store;
+    desktopCompanion=new MiBoDesktopCompanion({
+      renderer:rendererEntry,
+      enabled:()=>readMiBoDesktopSettings(store.getDataDir()).enabled,
+      read:()=>store.readMiBoDesktopCompanion(),
+      save:value=>store.saveMiBoDesktopCompanion(value),
+      open:openCompanionWorkspace,
+      onWatchingChanged:()=>miBoController?.refreshCompanion?.(),
+      appearanceStyle:()=>miBoController?.appearanceStyle?.(),
+      actorSnapshot:()=>miBoController?.actorSnapshot?.(),
+    });
+  }
   loadApp(window, hash);
+  desktopCompanion?.refresh();
 
   watchRendererGone(window);
 
@@ -502,7 +544,11 @@ app.whenReady().then(async () => {
   mainUiI18n.on("languageChanged", updateApplicationMenu);
 });
 
-app.on("window-all-closed", () => { app.quit(); });
+app.on("window-all-closed", () => {
+  // A window can still disappear during renderer teardown. Keep the app available
+  // through the tray (or the macOS Dock) unless the user explicitly chose Quit.
+  if(!desktopTray?.canStayInBackground())app.quit();
+});
 
 // ── 退出清场 ──
 // Electron 主进程退出**不会**带走自己 spawn 的子进程。EM 的常驻子进程有五类：
@@ -568,6 +614,7 @@ async function runQuitCleanup(): Promise<void> {
 
 app.on("before-quit", (event) => {
   desktopTray?.beginQuit();
+  desktopCompanion?.beginQuit();
   if (quitCleanupState === "done") return;      // 清场已完成 → 放行，真正退出
   quitRequests++;
   if (quitRequests > 1) {

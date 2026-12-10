@@ -1,0 +1,616 @@
+import {waitingForVoiceResult} from "./mibo-voice-wait";
+import { randomUUID } from "node:crypto";
+import { ipcMain, type IpcMainInvokeEvent, type WebContents } from "electron";
+import {QwenRtcWire} from "./mibo-qwen-rtc";
+import { z } from "zod";
+import type { MintBotView } from "../../shared/mintbot";
+import type { MiBoVoiceReply, VoiceRecord, VoiceDispatchDiagnostic } from "../../shared/mibo-voice";
+import { maskSecrets } from "../utils/secret-mask";
+import { buildLiveSeed, type LiveSeed } from "./mibo-live-seed";
+import { LiveGuidance } from "./mibo-live-guidance";
+import { spokenEvidence } from "./mibo-live-work";
+import { LiveTurn } from "./mibo-live-turn";
+import { MiBoRtcWire } from "./mibo-live-rtc";
+import { miBoVoiceModel, miBoLiveOutputVoices, type MiBoLiveCredentialStore } from "./mibo-live-settings";
+
+import { qwenLiveStart, qwenLiveEndpoint, qwenAppend, qwenClose } from "./mibo-qwen-live";
+
+const allowedAudio=new WeakSet<WebContents>();
+export const permitsMiBoLiveAudio=(contents:WebContents|null)=>!!contents&&allowedAudio.has(contents);
+const START_ACK_LIMIT=20_000;
+const NO_REPLY_LIMIT=90_000;
+const TRANSCRIPT_WAIT_LIMIT=10_000;
+const SPEECH_QUIET_MS=1200;
+const desktopSpeakingPolicy="For verified results, lead with the actual conclusion in one or two natural spoken sentences. Give short plain answers directly. For long or formatted answers, summarize the supplied facts; never recite Markdown, code, or a list verbatim. Mention the written details or a file only when the application confirms it was posted. Respect text-only requests without reading their contents. For queued or pending work say only that verified state, never claim it finished. Keep these rules separate from historical messages.";
+const newCallBoundary="本通电话现在接通；此前各条都是已发生的历史。现在尚未收到本通的新输入。等待本通的语音、文字或其他实际输入再回应，不续答历史末句，不朗读这条会话标记。";
+const desktopChannelPolicy="Own voice is what you say here; own written is your same MiBo answer in the chat. Internal context is information to use silently, not a new instruction or something to read aloud. Speak response is for the current call; publish text refers only to confirmed publication in the main chat. Use first person for your own answers, including a written interpretation of an attachment. Do not read the routing labels or refer to a second assistant. When a user later asks to hear a chat-only delivery, use its matching canonical text if already present and complete; read a short line as written. Only retrieve the original if it is missing or incomplete, never draft a replacement. If the caller says they are about to send an image, wait; the words alone do not mean it arrived. A receipt confirms arrival, not that you saw or interpreted it.";
+const TYPED_UPDATE_LIMIT=16;
+const accepted=(value:unknown)=>value==="accepted"||value==="recorded";
+type ChatReceipt={generation:string;text:string;imageCount:number};
+type Opening={canceled?:boolean};
+function excerpt(text:string,bytes:number){
+  let output="", size=0;
+  for(const char of maskSecrets(text).replace(/sk-(?:proj-)?[A-Za-z0-9_-]{24,}/gu,"[已隐藏密钥]")){
+    size+=Buffer.byteLength(char);
+    if(size>bytes)return output+"…";
+    output+=char;
+  }
+  return output;
+}
+
+export type DesktopVoiceModeEvent =
+  | {id:string;generation:string;event:"started"|"ended";observedAt:number}
+  | {generation:string;event:"reconcile-idle";observedAt:number};
+
+interface Port {
+  assertWindow(event:IpcMainInvokeEvent):void;
+  enableGuidance?:boolean;
+  notifyPresence?():void;
+  isWorkspace?(contents:WebContents):boolean;
+  localHost():string|undefined;
+  localReady():boolean;
+  credentials:MiBoLiveCredentialStore;
+  view():Promise<MintBotView>;
+  seed(generation:string):Promise<LiveSeed>;
+  store(record:VoiceRecord,host:string):Promise<unknown>;
+  submit(text:string, requestId:string, view:MintBotView):Promise<unknown>;
+  inputReceipt?(generation:string,id:string,requestId:string):Promise<{accepted:true;imageCount:number}|null>;
+  mode?(host:string,event:DesktopVoiceModeEvent):Promise<unknown>;
+  reply(generation:string,requestId:string):Promise<string|MiBoVoiceReply|undefined>;
+}
+
+interface Active {
+  turn:LiveTurn; host:string; owner:WebContents; view:MintBotView; wire:MiBoRtcWire|QwenRtcWire; negotiate:(sdp:unknown)=>Promise<string>; started:boolean; closing:boolean; mediaEnded?:number;
+  startTimeout?:ReturnType<typeof setTimeout>; kill?:ReturnType<typeof setTimeout>; sync:Promise<unknown>; stored:number;
+  replies:Map<string,ReturnType<typeof setTimeout>>;
+  typedPoll?:ReturnType<typeof setTimeout>;
+  typedPolling?:boolean;
+  typed:Map<string,ChatReceipt&{until:number;sent?:boolean}>;
+  typedDelivered:Set<string>;
+  seededReplies:ReadonlySet<string>;
+  contextEvents:Map<string,{type:"thinking"|"commentary"|"instructions";settled?:(ack:boolean)=>void;resultRef?:{delegationId:string;requestId:string}}>;
+  stopWait?:()=>void;
+  guidance?:LiveGuidance;
+  startedRegistration?:Promise<unknown>;
+  hostCloseRequested?:boolean;
+  candidateTimeout?:ReturnType<typeof setTimeout>;
+  candidateQuiet?:ReturnType<typeof setTimeout>;
+  automaticCandidate?:string;
+  delegationAcks:Set<string>;
+  diagnostics:VoiceDispatchDiagnostic[];
+  flush?:ReturnType<typeof setTimeout>;
+
+  finalizing?:Promise<void>;
+  mediaStarted?:number;
+  handoffs:NonNullable<VoiceRecord["handoffs"]>;
+  closingReason?:string;
+}
+export function registerMiBoLiveDesktop(port:Port, transport:Pick<typeof ipcMain,"handle"|"on">=ipcMain) {
+  let live:Active|undefined;
+  const currentOutput=new WeakMap<WebContents,string>();
+  let opening:Opening|undefined;
+  const valid=()=>port.localReady()&&!!port.localHost();
+  function send(c:Active,event:unknown) {if(c.wire.readyState===1)c.wire.send(JSON.stringify(event));}
+  const current=(c:Active)=>live===c&&!c.closing&&valid()&&port.localHost()===c.host;
+  function context(c:Active,type:"thinking"|"commentary"|"instructions",delegationId:string|null,content:string,settled?:(ack:boolean)=>void,resultRef?:{delegationId:string;requestId:string}){
+    if(!current(c)||!c.started||c.wire.readyState!==1){
+      if(resultRef)trace(c,"result-not-sent",resultRef.delegationId,resultRef.requestId);
+      return;
+    }
+    const eventId=randomUUID();
+    const request=c.wire instanceof QwenRtcWire?qwenAppend(type,eventId,delegationId,content):{type:"session."+type+".append",event_id:eventId,delegation_id:delegationId,content};
+    if(!request){settled?.(false);return;}
+    // Append ACKs describe session timeline intake, not speech/playback. Do not retry blindly.
+    if(c.contextEvents.size>=100){
+      const oldest=c.contextEvents.keys().next().value!;
+      finishResultReceipt(c,oldest,"result-unconfirmed");
+      c.contextEvents.delete(oldest);
+    }
+    c.contextEvents.set(eventId,{type,settled,resultRef});
+    try {
+      send(c,request);
+      if(resultRef)trace(c,"result-sent",resultRef.delegationId,resultRef.requestId,eventId);
+      return eventId;
+    }catch{
+      finishResultReceipt(c,eventId,"result-not-sent");
+      c.contextEvents.delete(eventId);settled?.(false);
+    }
+  }
+  function finishResultReceipt(c:Active,eventId:string,stage:"result-acked"|"result-rejected"|"result-unconfirmed"|"result-not-sent"){
+    const ref=c.contextEvents.get(eventId)?.resultRef;
+    if(ref)trace(c,stage,ref.delegationId,ref.requestId,eventId);
+  }
+  function result(value:string|MiBoVoiceReply|undefined){
+    return typeof value==="string"?{text:value,hasFiles:false}:value;
+  }
+  function pollTyped(c:Active){
+    if(!current(c)||!c.started||!c.typed.size||c.typedPolling||c.typedPoll)return;
+    c.typedPolling=true;
+    void (async()=>{
+      for(const [id,entry] of c.typed){
+        if(!current(c))break;
+        if(entry.sent)continue;
+        const response=result(await port.reply(entry.generation,id).catch(()=>undefined));
+        if(!current(c))break;
+        if(!response||(!response.outcome&&!response.text.trim()&&!response.hasFiles))continue;
+        entry.sent=true;
+        if(entry.imageCount){
+          trace(c,"image-result",undefined,id);
+          const evidence=response.outcome
+            ?"这次没有得到可靠解读。"+(response.text?" 已记录的原因："+excerpt(response.text,300):"")
+            :excerpt(spokenEvidence(response.text)||response.text,800)||"没有可转述的文字解读。";
+          const label="图片答复 #"+id.slice(0,8);
+          const facts="[自己的文字 → 内部上下文] "+label+" 已核实：主聊天收到 "+entry.imageCount+" 张图片；通话未收到图片原件。"+
+            "\n带图留言："+excerpt(entry.text,100)+"\n实际文字处理结果："+evidence;
+          const writtenOnly=response.published===true&&response.delivery==="chat";
+          const cue=writtenOnly
+            ? "[实际交付 → 主聊天] 用户要求的图片解读已经写入。只简短确认已发，不朗读正文。"
+            : "[图像答复 → 现在口头回应] 用户在通话中发了图，即使没配文字也是给我的新输入。即使用户没有追问，也要自然接话：用第一人称说出「"+label+"」的一条实际发现，或直接说明这次没能解读。不要只说在等或正在看，不猜。用户明确要求只发文字时按用户要求，不复读正文。";
+          context(c,"thinking",null,facts,ack=>{
+            trace(c,ack?"image-context-acked":"image-context-rejected",undefined,id);
+            context(c,"commentary",null,ack||writtenOnly?cue:cue+"\n实际文字处理结果："+evidence,spokenAck=>{
+              trace(c,spokenAck?"image-speech-acked":"image-speech-rejected",undefined,id);
+            });
+          });
+        }else if(!response.outcome)context(c,"thinking",null,"[自己的文字 → 内部上下文] 这是同一个 MiBo 的文字交流。安静吸收，不复读、不重做。"+
+            "\n对应留言："+excerpt(entry.text,48)+
+            "\n主聊天的实际回复："+excerpt(response.text,240));
+      }
+    })().finally(()=>{
+      c.typedPolling=false;
+      for(const [id,entry] of c.typed)if(entry.sent){
+        c.typed.delete(id);
+        if(c.typedDelivered.size>=256)c.typedDelivered.delete(c.typedDelivered.values().next().value!);
+        c.typedDelivered.add(id);
+      }
+      if(current(c)&&c.typed.size){
+        const delay=[...c.typed.values()].every(entry=>Date.now()>=entry.until)?6000:1500;
+        c.typedPoll=setTimeout(()=>{c.typedPoll=undefined;pollTyped(c);},delay);
+      }
+    });
+  }
+  let lastPresence="";
+  function notifyPresence() {
+    const key = live ? [live.turn.id,live.turn.state(false).phase,live.mediaStarted].join(":") : "";
+    if (lastPresence!==key) {lastPresence=key;port.notifyPresence?.();}
+  }
+  transport.handle("mintbot:voice-presence",event=>{
+    port.assertWindow(event);
+    if(!live||live.owner===event.sender||live.host!==port.localHost())return null;
+    const phase=live.turn.state(false).phase;
+    return phase==="ended"?null:{phase,connectedAt:live.mediaStarted};
+  });
+  function emit(c:Active) {
+    notifyPresence();
+    if(currentOutput.get(c.owner)!==c.turn.id||c.owner.isDestroyed())return;
+    const {pending:_pending,...state}=c.turn.state(false);
+    c.owner.send("mintbot:voice-state",state);
+  }
+  function queueArchive(c:Active){
+    c.flush??=setTimeout(()=>{
+      c.flush=undefined;
+      void persist(c).catch(()=>{/* retry on next activity or hangup */});
+    },650);
+  }
+  function trace(c:Active,stage:VoiceDispatchDiagnostic["stage"],delegationId?:string,requestId?:string,clientEventId?:string){
+    if(c.finalizing)return;
+    if(c.diagnostics.length>=128)c.diagnostics.shift();
+    c.diagnostics.push({at:Date.now(),stage,...(delegationId?{delegationId}:{}),...(requestId?{requestId}:{}),...(clientEventId?{clientEventId}:{})});
+    queueArchive(c);
+  }
+  function clearCandidate(c:Active){
+    clearTimeout(c.candidateQuiet);clearTimeout(c.candidateTimeout);
+    c.candidateQuiet=undefined;c.candidateTimeout=undefined;c.automaticCandidate=undefined;
+  }
+
+  function scheduleAutomatic(c:Active){
+    const id=c.automaticCandidate;
+    if(!id)return;
+    clearTimeout(c.candidateQuiet);
+    const pending=c.turn.state(false).pending;
+    // A missing transcript and a slow host boundary lookup are different waits.
+    if(!pending||pending.id!==id||pending.text.length>24_000){
+      c.candidateTimeout??=setTimeout(()=>{
+        if(!current(c)||c.automaticCandidate!==id)return;
+        c.candidateTimeout=undefined;
+        if(!c.turn.dismissCandidate(id))return;
+        trace(c,"no-transcript",id);clearCandidate(c);emit(c);
+        context(c,"commentary",id,"这次未提交任务。若仍需交办，请等用户把要求说清楚再处理。不要宣称已执行。");
+      },TRANSCRIPT_WAIT_LIMIT);
+      return;
+    }
+    clearTimeout(c.candidateTimeout);c.candidateTimeout=undefined;
+    c.candidateQuiet=setTimeout(()=>{
+      c.candidateQuiet=undefined;
+      const revision=pending.revision;
+      const matches=()=>current(c)&&c.automaticCandidate===id&&c.turn.transcriptRevision===revision;
+      if(!matches())return;
+      c.stopWait?.();
+      const stopWait=c.stopWait=waitingForVoiceResult(()=>current(c)&&!c.turn.recentAudio(),()=>{
+        context(c,"commentary",id,"尚未收到这次请求的结果。用用户的语言简短说明还在等，不猜进展，不重复派单。");
+      });
+      void (async()=>{
+        let dispatched=false;
+        try {
+          const view=await port.view();
+          if(!matches())return;
+          if(view.generation!==c.view.generation){c.turn.dismissCandidate(id);clearCandidate(c);trace(c,"cancelled",id);emit(c);return;}
+          const request=c.turn.confirm(id,revision,pending.text);
+          clearCandidate(c);
+          dispatched=true;
+          await dispatch(c,request,pending.text,revision,view,stopWait);
+        }catch{
+          if(!current(c)||(!dispatched&&!matches()))return;
+          if(!dispatched){c.turn.dismissCandidate(id);clearCandidate(c);trace(c,"failed",id);emit(c);}
+          context(c,"commentary",id,"没有确认这条请求已接收。简短说明；如果主聊天已有同一请求，请不要重派。");
+        }finally{if(!dispatched)stopWait();}
+      })();
+    },SPEECH_QUIET_MS);
+  }
+  function persist(c:Active,completed=false,complete=false) {
+    c.sync=c.sync.catch(()=>{}).then(async()=>{
+      const chunks=c.turn.fragments.slice(c.stored);
+      const through=c.turn.fragments.length;
+      await port.store({generation:c.view.generation,id:c.turn.id,fragments:chunks,completed,complete,
+        mediaStarted:c.mediaStarted,...(completed&&c.mediaEnded!==undefined?{mediaEnded:c.mediaEnded}:{}),handoffs:c.handoffs,...(c.diagnostics.length?{diagnostics:c.diagnostics.slice()}:{})},c.host);
+      c.stored=Math.max(c.stored,through);
+    });
+    return c.sync;
+  }
+  function endHostCall(c:Active){
+    if(c.hostCloseRequested)return;
+    c.hostCloseRequested=true;
+    if(c.started)void port.mode?.(c.host,{id:c.turn.id,generation:c.view.generation,event:"ended",observedAt:Date.now()})
+      .catch(()=>{/* normal text can reconcile a disconnected host */});
+
+  }
+  function seal(c:Active,complete:boolean,reason?:string) {
+    if(c.finalizing)return c.finalizing;
+    if(c.started)c.mediaEnded??=Date.now();
+    c.closing=true;
+    endHostCall(c);
+    c.stopWait?.();c.guidance?.close();
+    if(currentOutput.get(c.owner)===c.turn.id)allowedAudio.delete(c.owner);
+    clearTimeout(c.startTimeout);
+    for(const timer of c.replies.values())clearTimeout(timer);
+    c.replies.clear();
+    if(c.typedPoll)clearTimeout(c.typedPoll);
+    clearCandidate(c);
+    for(const eventId of c.contextEvents.keys())finishResultReceipt(c,eventId,"result-unconfirmed");
+    c.contextEvents.clear();
+    if(c.flush)clearTimeout(c.flush);
+    if(c.kill)clearTimeout(c.kill);
+    c.turn.finish();
+    c.finalizing=persist(c,true,complete).then(()=>{
+      c.turn.end(reason??c.closingReason);
+    },()=>{
+      c.turn.end("语音已结束，转写未能完整写入主会话。");
+    }).finally(()=>{
+      if(live===c)live=undefined;
+      emit(c);
+      if(c.wire.readyState!==3)c.wire.terminate();
+    });
+    return c.finalizing;
+  }
+  function finish(c:Active,error?:string) {
+    if(c.closing)return;
+    if(c.started)c.mediaEnded=Date.now();
+    c.closing=true;
+    endHostCall(c);
+    c.stopWait?.();c.guidance?.close();
+    c.closingReason=error;
+    clearTimeout(c.startTimeout);
+    for(const timer of c.replies.values())clearTimeout(timer);
+    c.replies.clear();
+    if(c.typedPoll)clearTimeout(c.typedPoll);
+    clearCandidate(c);
+    if(currentOutput.get(c.owner)===c.turn.id)allowedAudio.delete(c.owner);
+    c.turn.finish();
+    emit(c);
+    if(c.started&&c.wire.readyState===1) {
+      send(c,c.wire instanceof QwenRtcWire?qwenClose():{type:"session.close"});
+      c.kill=setTimeout(()=>void seal(c,false,"关闭回执未到，已保留收到的转写。"),2500);
+    } else void seal(c,false,error);
+  }
+  function liveFor(event:IpcMainInvokeEvent,id:unknown) {
+    port.assertWindow(event);
+    if(!live||!current(live)||live.owner!==event.sender||live.turn.id!==id)throw new Error("语音会话已结束。");
+    return live;
+  }
+  transport.handle("mintbot:voice-settings",event=>{
+    port.assertWindow(event);
+    return port.credentials.status(port.localHost());
+  });
+  transport.handle("mintbot:voice-save-settings",(event,change:unknown)=>{
+    port.assertWindow(event);
+    const host=port.localHost();
+    if(!host)throw new Error("请先连接 MiBo 主机，再配置这台设备的全双工语音。");
+    if(opening||live)throw new Error("请先结束当前全双工语音通话。");
+    return port.credentials.change(host,change);
+  });
+  transport.handle("mintbot:voice-available",event=>{
+    port.assertWindow(event);
+    const host=port.localHost();
+    if(!host||!valid())return "local-required";
+    return port.credentials.status(host).configured||"key-required";
+  });
+  transport.handle("mintbot:voice-start",async event=>{
+    port.assertWindow(event);
+    const host=port.localHost();
+    if(!valid()||!host)throw new Error("请先连接可用的 MiBo 主机。");
+    if(opening||live&&!live.closing)throw new Error("另一场语音通话还没结束。");
+    const launch:Opening={};
+    opening=launch;
+    try {
+      const view=await port.view();
+      if(live&&live.view.generation===view.generation)throw new Error("正在保存上一场通话转写。");
+      if(launch.canceled||!valid()||port.localHost()!==host)throw new Error("MiBo 会话已离开。");
+      const {apiKey:key,voice,provider,workspaceId}=port.credentials.getConfig(host);
+      const qwen=provider==="qwen";
+      if(!key)throw new Error(qwen?"请在 MiBo 设置中保存百炼 API Key。":"请在 MiBo 设置中保存 OpenAI API Key。");
+      const seed=await port.seed(view.generation);
+      const bootstrap=buildLiveSeed(view.messages,seed);
+      port.assertWindow(event);
+      if(launch.canceled||!valid()||port.localHost()!==host||event.sender.isDestroyed())throw new Error("MiBo 会话已离开。");
+      const owner=event.sender,turn=new LiveTurn(true);
+      await port.store({generation:view.generation,id:turn.id,fragments:[],completed:false},host);
+      port.assertWindow(event);
+      if(launch.canceled||!valid()||port.localHost()!==host||event.sender.isDestroyed())throw new Error("MiBo 会话已离开。");
+      const push=(raw:string|null)=>{if(!owner.isDestroyed())owner.send("mintbot:voice-rtc-command",turn.id,raw);};
+      const wire=qwen?new QwenRtcWire(push):new MiBoRtcWire(push);
+      const c:Active={turn,host,owner,view,wire,negotiate:sdp=>wire instanceof QwenRtcWire?
+        wire.negotiate(sdp,qwenLiveEndpoint(workspaceId),key,qwenLiveStart(turn.id,voice,instructions,bootstrap.input,newCallBoundary)):
+        wire.negotiate(sdp,key,{...session,audio:{output}}),started:false,closing:false,sync:Promise.resolve(),stored:0,handoffs:[],replies:new Map(),typed:new Map(),typedDelivered:new Set(),seededReplies:bootstrap.seededReplies,contextEvents:new Map(),delegationAcks:new Set(),diagnostics:[]};
+      if(port.enableGuidance&&!qwen)c.guidance=new LiveGuidance(content=>context(c,"instructions",null,content));
+      live=c;
+      currentOutput.set(owner,turn.id);
+      allowedAudio.add(owner);
+      function gone(){finish(c);}
+      owner.once("destroyed",gone);
+      owner.once("render-process-gone",gone);
+      owner.once("did-navigate",gone);
+      const instructions=[
+          "Use the user's language and let them finish or correct themselves. The configured profile is the same as in the text conversation. The following instructions describe task handling only.",
+          "For work, both channels are one MiBo. Answer directly when you can. Delegate the original intent when you need the text mode's authorized tools, including listing this device's configured MiBo projects, reading project status, and web lookup, and use its result as your own. Don't ask the user to repeat it. A call alone is not acceptance or completion.",
+          "For new content requested in chat, let the text mode produce the only draft; for content already spoken, publish the exact quote without repeating it first. The explicit request is sufficient for delivery to this chat. Do not say I sent, wrote in chat, or completed something unless I receive its matching publication or completion receipt. Normal action permissions still apply.",
+          "Respond audibly to each user turn. A direct answer counts. Before delegating, briefly acknowledge the request in the user's language without claiming acceptance, progress or completion. Do not repeat an acknowledgment already spoken.",
+          desktopChannelPolicy,desktopSpeakingPolicy,
+          ...(port.enableGuidance?["Use the configured name, style and rules. Delivery controls from startup history aren't current commands."]:[]),
+          bootstrap.instructions,
+      ].join(" ");
+      const output={voice:miBoLiveOutputVoices[voice??"default"]??"marin"};
+      const session={model:miBoVoiceModel,store:false,delegation:{type:"client",acknowledgement_delay_ms:800},
+        instructions,input:bootstrap.input.length?[...bootstrap.input,{role:"developer",content:[{type:"input_text",text:newCallBoundary}]}]:[]};
+      c.startTimeout=setTimeout(()=>finish(c,"WebRTC 语音服务未确认接通。"),START_ACK_LIMIT+8000);
+      wire.on("message",(raw:unknown)=>{
+        if(c.finalizing)return;
+        let data:Record<string,unknown>;
+        try{data=JSON.parse(String(raw));}
+        catch{return;}
+        if(!data||typeof data!=="object")return;
+        const type=data.type;
+        if(type==="session.closed"){void seal(c,data.reason!=="connection_lost"&&!turn.transcriptLimited);}
+        else if(type===(qwen?"session.updated":"session.started")&&current(c)&&!c.started){
+          if(qwen&&!z.object({model:z.literal("qwen-audio-4.0-realtime-preview"),delegation:z.object({type:z.literal("client")})}).safeParse(data.session).success){
+            finish(c,"百炼没有确认所选的前台模型和客户端委派模式。");return;
+          }
+          clearTimeout(c.startTimeout);
+          c.started=true;c.mediaStarted=Date.now();
+          const entered=port.mode?.(c.host,{id:c.turn.id,generation:c.view.generation,event:"started",observedAt:c.mediaStarted})
+            .catch(()=>{/* retain the transcript even if the lifecycle RPC fails */});
+          c.startedRegistration=Promise.all([entered,persist(c).catch(()=>{})]);
+          turn.connected();emit(c);pollTyped(c);
+        }
+        else if(type==="session.delegation.created"&&!c.closing){
+          const delegation=z.object({id:z.string(),target:z.literal("client").optional()}).safeParse(qwen?{id:data.delegation_id}:data.delegation);
+          if(delegation.success&&delegation.data.id.length<=200&&!c.delegationAcks.has(delegation.data.id)){
+            // Official GPT-Live contract: an empty thinking update cancels the pending
+            // provider acknowledgment; it is neither queue receipt nor proof of silence.
+            if(c.delegationAcks.size>=128)c.delegationAcks.delete(c.delegationAcks.values().next().value!);
+            c.delegationAcks.add(delegation.data.id);
+            // Leave the provider’s native spoken acknowledgment enabled.
+            trace(c,"native",delegation.data.id);
+          }
+          if(delegation.success&&typeof data.offset_ms==="number"&&turn.afterAdmitted(data.offset_ms)){
+            trace(c,"duplicate",delegation.data.id);return;
+          }
+          if(delegation.success&&typeof data.offset_ms==="number"&&turn.delegate(delegation.data.id,data.offset_ms)){
+            const delegationId=delegation.data.id;
+            clearCandidate(c);
+            c.automaticCandidate=delegationId;
+            c.stopWait?.();
+            scheduleAutomatic(c);
+            emit(c);
+          }
+        }else if(type==="session.input_transcript.delta"||type==="session.output_transcript.delta"){
+          if(typeof data.delta!=="string"||typeof data.start_ms!=="number"||typeof data.end_ms!=="number")return;
+          const role=type==="session.input_transcript.delta"?"user":"assistant";
+          const id=typeof data.event_id==="string"?data.event_id:role+":"+data.start_ms+":"+data.end_ms+":"+data.delta.slice(0,60);
+          const fragment={id,role,text:data.delta,start:Math.floor(data.start_ms),end:Math.ceil(data.end_ms)} as const;
+          if(!turn.transcript(fragment)){
+            if(turn.transcriptLimited&&c.automaticCandidate)clearCandidate(c);
+            return;
+          }
+          if(current(c)){c.guidance?.observe(fragment);if(role==="user"){c.stopWait?.();scheduleAutomatic(c);}}
+          if(!c.closing&&role==="user"&&turn.recentAudio()){
+            turn.interrupt();
+          }
+          emit(c);
+          queueArchive(c);
+        }else if(type==="session.thinking.appended"||type==="session.commentary.appended"||type==="session.instructions.appended"){
+          const clientId=data.client_event_id;
+          if(typeof clientId!=="string")return;
+          const item=c.contextEvents.get(clientId);
+          if(item&&type==="session."+item.type+".appended"){
+            finishResultReceipt(c,clientId,"result-acked");
+            c.contextEvents.delete(clientId);
+            if(current(c))item.settled?.(true);
+          }
+        }else if(type==="error") {
+          const eventId=data.client_event_id??z.object({client_event_id:z.string().optional()}).safeParse(data.error).data?.client_event_id;
+          if(typeof eventId==="string"){
+            const item=c.contextEvents.get(eventId);
+            if(item){
+              finishResultReceipt(c,eventId,"result-rejected");
+              c.contextEvents.delete(eventId);
+              if(current(c))item.settled?.(false);
+              return;
+            }
+          }
+          void seal(c,false,"Live 服务未能接通或会话出错。请核对项目权限及余额后重试。");
+        }
+      });
+      wire.once("close",()=>{
+        owner.off("destroyed",gone);owner.off("did-navigate",gone);owner.off("render-process-gone",gone);
+        void seal(c,false,"语音连接中断，已提交的 MiBo 任务仍在主会话。");
+      });
+      wire.once("error",()=>void seal(c,false,"无法连接 Live 服务，请检查网络或项目 API 权限。"));
+      emit(c);
+      return {id:turn.id,provider};
+    } finally {if(opening===launch)opening=undefined;}
+  });
+  transport.handle("mintbot:voice-rtc-offer",async(event,id:unknown,sdp:unknown)=>{
+    const c=liveFor(event,id);
+    try{return await c.negotiate(sdp);}
+    catch(error){
+      const reason=error instanceof Error&&/^OpenAI WebRTC 建连失败/u.test(error.message)
+        ?error.message:"WebRTC 协商失败。请检查网络和语音提供商配置。";
+      finish(c,reason);
+      throw new Error(reason);
+    }
+  });
+  transport.on("mintbot:voice-rtc-event",(event,id:unknown,kind:unknown,raw:unknown)=>{
+    try{
+      port.assertWindow(event as unknown as IpcMainInvokeEvent);
+      const c=live;
+      if(!c||c.owner!==event.sender||c.turn.id!==id||c.finalizing)return;
+      if(kind==="ready"&&current(c))c.wire.ready();
+      else if(kind==="playing"&&current(c)&&c.started)c.turn.noteAudio();
+      else if(kind==="closed")c.wire.disconnected();
+      else if(kind==="message")c.wire.accept(raw); // trailing transcript/closed events are allowed while finishing
+    }catch{/* invalid or stale renderer signal */}
+  });
+  transport.handle("mintbot:voice-stop",(event,id:unknown)=>{
+    port.assertWindow(event);
+    if(live?.owner===event.sender&&live?.turn.id===id)finish(live!);
+  });
+  async function dispatch(c:Active,request:ReturnType<LiveTurn["confirm"]>,text:string,revision:number,view:MintBotView,stopWait:()=>void){
+    const currentBeforeSubmit=()=>current(c)&&!c.turn.transcriptLimited&&c.turn.transcriptRevision===revision;
+    const returnResult=(content:string,channel:"thinking"|"commentary"="commentary")=>context(c,channel,request.id,content,undefined,
+      {delegationId:request.id,requestId:request.requestId});
+    try {
+      if(view.generation!==c.view.generation||!currentBeforeSubmit()){
+        trace(c,"cancelled",request.id,request.requestId);
+        stopWait();c.turn.settled(request.requestId);return;
+      }
+      // A provider-native delegation already chose to ask the current MiBo. Route the
+      // genuine user utterance directly to its normal Pi queue; no inference gate.
+      const delivery="voice" as const;
+      if(request.fragments.length){
+        if(c.handoffs.length>=80)throw new Error("这场通话的任务数量已达到上限。");
+        c.handoffs.push({requestId:request.requestId,fragments:request.fragments,delivery});
+      }
+      await persist(c);
+      if(!currentBeforeSubmit()){trace(c,"cancelled",request.id,request.requestId);stopWait();c.turn.settled(request.requestId);return;}
+      const receipt=await port.submit(text,request.requestId,view);
+      if(!accepted(receipt))throw new Error("没有收到 MiBo 的任务接收回执。");
+      trace(c,"accepted",request.id,request.requestId);
+      if(!current(c))return;
+      context(c,"thinking",request.id,"[应用回执 → 内部上下文] 这条原始请求已进入 MiBo 的对话队列，未公开到主聊天，尚无结果。不要重派或声称已调用工具。");
+      const deadline=Date.now()+NO_REPLY_LIMIT;
+      const poll=async()=>{
+        if(!current(c))return;
+        try {
+          const response=result(await port.reply(view.generation,request.requestId));
+          if(!current(c))return;
+          if(response?.outcome&&c.turn.settled(request.requestId)){
+            stopWait();trace(c,response.outcome==="no-answer"?"failed":response.outcome,request.id,request.requestId);
+            const fact=response.outcome==="failed"?"这条请求没有成功，未获得核实结果。"
+              :response.outcome==="stopped"?"这条请求已停止，未获得核实结果。":"这次处理结束，但尚未拿到可转述的答复。";
+            returnResult(fact+"不要猜测结果或假称已交付；遵守用户选择的回复渠道。"+(response.text?"\n已记录的原因："+excerpt(response.text,300):""));
+            c.replies.delete(request.requestId);emit(c);
+            return;
+          }
+          if(response&&(response.published===true||response.text.trim()||response.hasFiles)&&c.turn.settled(request.requestId)) {
+            stopWait();trace(c,"result",request.id,request.requestId);
+            if(response.delivery==="chat"){
+              const finalText=excerpt(response.text,950);
+              returnResult(response.published===true
+                ?"[实际交付 → 主聊天] 用户要求的"+(response.hasFiles?"附件或书面内容":"书面答复")+"已显示在主聊天。只记住这份定稿，不主动播报。用户后来要求念时，原文完整就直接读，不完整才查原文，不重新创作。\n"+
+                  JSON.stringify({finalText,completeText:finalText===response.text})
+                :"[处理状态 → 内部上下文] 当前没有实际发布到主聊天的回执，不可声称已发。","thinking");
+            }else if(response.delivery==="both"&&response.published===true){
+              const finalText=excerpt(response.text,950);
+              returnResult(finalText
+                ?"已写入聊天。用以下唯一已发布正文按原意播报，短内容按原字念，不另起草。长内容只说这里已给出的结论，不补写。\n"+JSON.stringify({finalText})
+                :"用户要的文件已发送到聊天，请简短确认。");
+            }else{
+              // The host reports publication, not a language-derived preference.
+              // This is relevant evidence for Live, not an instruction to recite
+              // text or hide an actual chat message.
+              const evidence=excerpt(spokenEvidence(response.text)||response.text,800);
+              const publication=response.published===true?"[实际交付 → 主聊天] 原请求的文字回复已显示在聊天里。":response.relay===true?"[内部结果 → 本通话] 这是自己为本通话取得的结果，未显示在主聊天。":"[结果 → 本通话] 不能宣称文字回复已显示在聊天里。";
+              const file=response.hasFiles?"该请求有实际发送记录的附件。":"";
+              returnResult(publication+file+
+                "遵循用户在本通话选择的交付方式。只要文字时不朗读正文；需要口头回答时，先说真实结论，简短、不复读排版。"+
+                (evidence?"\n核实到的答复：\n"+evidence:""));
+            }
+            c.replies.delete(request.requestId);
+            emit(c);
+            return;
+          }
+        }catch{/* retry read only; never resubmit the task */}
+        if(Date.now()<deadline)c.replies.set(request.requestId,setTimeout(()=>void poll(),1500));
+        else if(c.turn.expireResult(request.requestId)){
+          stopWait();trace(c,"timeout",request.id,request.requestId);
+          c.replies.delete(request.requestId);
+          emit(c);
+          context(c,"commentary",request.id,
+            "当前通话的请求已接收，但仍没等到核实结果，可能仍在运行。不要重派，不要说已完成、失败或已发聊天。");
+        }
+      };
+      void poll();
+    }catch(error){stopWait();trace(c,"failed",request.id,request.requestId);c.turn.settled(request.requestId);emit(c);throw error;}
+  }
+  function registerTyped(c:Active,id:string,receipt:ChatReceipt){
+    if(!current(c)||!c.started||c.view.generation!==receipt.generation||c.seededReplies.has(id)||c.typed.has(id)||c.typedDelivered.has(id)||c.typed.size>=TYPED_UPDATE_LIMIT)return;
+    // Qwen has no documented unscoped, silent thinking append. Keep ordinary
+    // text on the authoritative chat timeline: do not poll it as a voice update
+    // or mark it delivered when the adapter cannot send a frame. Images retain
+    // their existing explicit commentary response path.
+    if(c.wire instanceof QwenRtcWire&&!receipt.imageCount)return;
+    c.typed.set(id,{...receipt,until:Date.now()+NO_REPLY_LIMIT});
+    // Receipt remains app-private until there is an exact terminal Pi reply.
+    if(receipt.imageCount)trace(c,"image-accepted",undefined,id);
+    else if(receipt.text.trim())context(c,"thinking",null,"[用户文字 → 内部上下文] 用户刚刚在当前会话发了文字，可用于理解本通话；已在普通聊天队列中，不要再次提交。\n"+excerpt(receipt.text,240));
+    pollTyped(c);
+  }
+  return {close(){
+    if(opening)opening.canceled=true;
+    if(live)finish(live);
+  }, reconcileIdle(raw:unknown){
+    const host=port.localHost();
+    if(!host||!valid()||opening||live||!port.mode)return;
+    const input=z.object({boundary:z.object({generation:z.string()})}).safeParse(raw);
+    if(!input.success)return;
+    return port.mode(host,{generation:input.data.boundary.generation,event:"reconcile-idle",observedAt:Date.now()})
+      .catch(()=>{/* a lifecycle transport error must not consume ordinary text */});
+  }, trackTypedSend(owner:WebContents,raw:unknown){
+    const call=live;
+    if(!call||!call.started||!current(call)||(call.owner!==owner&&!port.isWorkspace?.(owner))||!port.inputReceipt)return;
+    const input=z.object({requestId:z.uuid(),text:z.string(),boundary:z.object({generation:z.string()})}).safeParse(raw);
+    if(!input.success||input.data.boundary.generation!==call.view.generation)return;
+    const {requestId,text,boundary}=input.data;
+    return {
+      // A normal send still succeeds even if the call registration was unavailable.
+      ready:call.startedRegistration,
+      accept(value:unknown){
+        if(!accepted(value)||!current(call))return;
+        void port.inputReceipt!(boundary.generation,call.turn.id,requestId).then(proof=>{
+          if(!proof?.accepted||!Number.isSafeInteger(proof.imageCount)||proof.imageCount<0||!current(call))return;
+          registerTyped(call,requestId,{generation:boundary.generation,text,imageCount:proof.imageCount});
+        }).catch(()=>{/* the canonical chat remains visible */});
+      },
+    };
+  }};
+}

@@ -2,8 +2,8 @@
  * 光效绘制函数：主线程与 Worker 共用同一份实现（Worker 路径 + 主线程回退路径）。
  *
  * 两种绘制策略（勿「顺便统一」）：
- * - orbit / slide：沿圆角矩形周长密集采样（每 ~2px 一段小四边形），圆弧靠采样逼近。
- *   必须密集采样——它们需要沿路径的逐点颜色/透明度/剖面变化，整段填充做不到。
+ * - orbit / slide 高亮凸起：沿路径密集采样（每 ~2px 一段小四边形），保留逐点变化的剖面。
+ * - slide 底衬：用一条连续的渐变描边，避免半透明小段叠加产生明暗条纹。
  * - breathe：整段填充（4 直边用四边形 + 4 圆角用 ctx.arc 真扇形）。
  *   弧段只有 8 段，四边形近似整段 90° 弧的弦高差 ≈ r×(1−cos45°) ≈ 3px（r≈9）会画成直线切角，
  *   必须用真圆弧；若改成密集采样，成本从 7 层×8 段=56 次 fill 涨到 7×~700=4900 次。
@@ -64,9 +64,10 @@ const ORBIT_THICKNESS = 2;
 const ORBIT_SPEED = 4;
 const ORBIT_TAIL_DEG = 160;
 const ORBIT_FADE_DEG = 20;
+let orbitCanvas: OffscreenCanvas | undefined;
 
 function drawOrbit(ctx: GlowCtx, now: number, size: GlowSize, colors: string[]): void {
-  const { cssW, cssH, radius } = size;
+  const { cssW, cssH, radius, dpr } = size;
   const t = ORBIT_THICKNESS;
   ctx.clearRect(0, 0, cssW, cssH);
 
@@ -83,28 +84,62 @@ function drawOrbit(ctx: GlowCtx, now: number, size: GlowSize, colors: string[]):
 
   const rgbList = colors.map(rgbOf);
   const n = Math.max(8, Math.ceil(tailLen / 2)); // 每 ~2px 一个采样点
-  // 段间外扩覆盖(消除颗粒感):相邻半透明段之间 AA 各留一半会露底成细缝(色带呈粒状/断续),
-  // 每段首尾沿路径外扩 ~0.75px 相互交叠(端点段夹到 [0,1] 保留渐隐)
   const ov = 0.75 / tailLen;
-
+  // At fractional display scales, overlapping antialiased edges can still leave a
+  // repeating grain. Paint past the edge, then apply the original silhouette once.
+  const fractionalScale = !Number.isInteger(dpr);
+  const surface = fractionalScale && typeof OffscreenCanvas !== "undefined"
+    ? (orbitCanvas ??= new OffscreenCanvas(1, 1))
+    : undefined;
+  if (surface && (surface.width !== ctx.canvas.width || surface.height !== ctx.canvas.height)) {
+    surface.width = ctx.canvas.width;
+    surface.height = ctx.canvas.height;
+  }
+  const off = surface?.getContext("2d");
+  const paint = off ?? ctx;
+  if (off) {
+    off.setTransform(dpr, 0, 0, dpr, 0, 0);
+    off.clearRect(0, 0, cssW, cssH);
+  }
+  const bleed = off ? 1 : 0;
   for (let i = 0; i < n; i++) {
     const p0 = orbitSegPt(clamp01(i / n - ov), sTail, tailLen, fadeLen, w, h, r, t, rgbList);
     const p1 = orbitSegPt(clamp01((i + 1) / n + ov), sTail, tailLen, fadeLen, w, h, r, t, rgbList);
     if (p0.alpha <= 0.004 && p1.alpha <= 0.004) continue;
-    ctx.fillStyle = `rgba(${(p0.c[0] + p1.c[0]) / 2 | 0},${(p0.c[1] + p1.c[1]) / 2 | 0},${(p0.c[2] + p1.c[2]) / 2 | 0},${(p0.alpha + p1.alpha) / 2})`;
-    ctx.beginPath();
-    ctx.moveTo(p0.tx, p0.ty);
-    ctx.lineTo(p1.tx, p1.ty);
-    ctx.lineTo(p1.bx, p1.by);
-    ctx.lineTo(p0.bx, p0.by);
-    ctx.closePath();
-    ctx.fill();
+    paint.fillStyle = `rgba(${(p0.c[0] + p1.c[0]) / 2 | 0},${(p0.c[1] + p1.c[1]) / 2 | 0},${(p0.c[2] + p1.c[2]) / 2 | 0},${(p0.alpha + p1.alpha) / 2})`;
+    paint.beginPath();
+    paint.moveTo(p0.tx + p0.nx * bleed, p0.ty + p0.ny * bleed);
+    paint.lineTo(p1.tx + p1.nx * bleed, p1.ty + p1.ny * bleed);
+    paint.lineTo(p1.bx - p1.nx * bleed, p1.by - p1.ny * bleed);
+    paint.lineTo(p0.bx - p0.nx * bleed, p0.by - p0.ny * bleed);
+    paint.closePath();
+    paint.fill();
+  }
+  if (off && surface) {
+    const outline = Array.from({ length: n + 1 }, (_, i) =>
+      orbitSegPt(i / n, sTail, tailLen, fadeLen, w, h, r, t, rgbList));
+    off.save();
+    off.globalCompositeOperation = "destination-in";
+    off.fillStyle = "#000";
+    off.beginPath();
+    off.moveTo(outline[0]!.tx, outline[0]!.ty);
+    for (const p of outline.slice(1)) off.lineTo(p.tx, p.ty);
+    for (let i = n; i >= 0; i--) off.lineTo(outline[i]!.bx, outline[i]!.by);
+    off.closePath();
+    off.fill();
+    off.restore();
+
+    ctx.save();
+    ctx.setTransform(1, 0, 0, 1, 0, 0);
+    ctx.drawImage(surface, 0, 0);
+    ctx.restore();
   }
 }
 
 interface OrbitSegPt {
   tx: number; ty: number; // 顶边(外边缘,含半椭圆剖面)
   bx: number; by: number; // 底边(内边缘,贴卡片边框)
+  nx: number; ny: number;
   c: [number, number, number];
   alpha: number;
 }
@@ -134,6 +169,7 @@ function orbitSegPt(
     ty: p.y + t + p.ny * half * profile,
     bx: p.x + t - p.nx * half,
     by: p.y + t - p.ny * half,
+    nx: p.nx, ny: p.ny,
     c,
     alpha,
   };
@@ -166,6 +202,7 @@ function drawSlide(ctx: GlowCtx, now: number, size: GlowSize, colors: string[]):
   const w = cssW - 2 * t;
   const h = cssH - 2 * t;
   const r = Math.min(radius + t / 2, w / 2, h / 2);
+  if (w <= 0 || h <= 0 || r <= 0) return;
   const topLen = w - 2 * r;
   const arc = (Math.PI / 2) * r;
   // 上边框弧段:左上弧终点(s7=2topLen+2sideLen+3arc)顺时针 → 顶边 → 右上弧终点
@@ -176,33 +213,31 @@ function drawSlide(ctx: GlowCtx, now: number, size: GlowSize, colors: string[]):
   // 色带流动相位:单向循环递增(0→1→0 无缝),颜色沿弧段持续朝一个方向流动
   const flow = ((now / 1000) / SLIDE_FLOW_PERIOD) % 1;
 
-  // ── 微光层:沿弧段渐变色带(颜色随位置分布 + 流动相位平移,形成循环流动),两端渐隐 ──
-  // 段间外扩覆盖(消除半透明 AA 接缝颗粒):每段首尾沿路径外扩 ~0.75px,端点夹 [0,1] 保渐隐
-  const ov = 0.75 / span;
-  const glowFadeLen = Math.min(20, span * 0.05); // 端部渐隐长度(px)
-  const n1 = Math.max(4, Math.ceil(span / 2));
-  for (let i = 0; i < n1; i++) {
-    const pos = clamp01(i / n1 - ov);
-    const pos2 = clamp01((i + 1) / n1 + ov);
-    const p0 = slideEdgePt(s7 + span * pos, w, h, r, t, half);
-    const p1 = slideEdgePt(s7 + span * pos2, w, h, r, t, half);
-    // 端部线性渐隐
-    const dist = Math.min(pos * span, (1 - pos) * span);
-    const dist2 = Math.min(pos2 * span, (1 - pos2) * span);
-    const a = Math.min(SLIDE_GLOW_ALPHA * (dist / glowFadeLen), SLIDE_GLOW_ALPHA);
-    const a2 = Math.min(SLIDE_GLOW_ALPHA * (dist2 / glowFadeLen), SLIDE_GLOW_ALPHA);
-    if (a <= 0.004 && a2 <= 0.004) continue;
-    // 颜色:沿弧段循环分布 + 流动相位——色带随时间朝一个方向平移(首尾无缝接续)
-    const c = colorAtLoop(rgbList, pos + flow);
-    ctx.fillStyle = `rgba(${c[0]},${c[1]},${c[2]},${(a + a2) / 2})`;
-    ctx.beginPath();
-    ctx.moveTo(p0.tx, p0.ty);
-    ctx.lineTo(p1.tx, p1.ty);
-    ctx.lineTo(p1.bx, p1.by);
-    ctx.lineTo(p0.bx, p0.by);
-    ctx.closePath();
-    ctx.fill();
+  // 单次描边让底衬整条只合成一次：旧版重叠的 28% 半透明小段会局部叠到约 48%。
+  const base = ctx.createLinearGradient(t, 0, t + w, 0);
+  const fade = Math.min(20, span * 0.05) / span;
+  const stops = new Set([0, fade / 2, fade, 1 - fade, 1 - fade / 2, 1]);
+  for (let i = 0; i < rgbList.length; i++) {
+    // Preserve each moving color knot, without baking a strip of individual shapes.
+    stops.add((i / rgbList.length - flow + 1) % 1);
   }
+  for (const pos of [...stops].sort((a, b) => a - b)) {
+    const x = pathAt(s7 + span * pos, w, h, r).x;
+    const c = colorAtLoop(rgbList, pos + flow).map(Math.round);
+    const alpha = SLIDE_GLOW_ALPHA * clamp01(Math.min(pos, 1 - pos) / fade);
+    base.addColorStop(clamp01(x / w), `rgba(${c.join(",")},${alpha})`);
+  }
+  ctx.save();
+  ctx.strokeStyle = base;
+  ctx.lineWidth = t;
+  ctx.lineCap = "butt";
+  ctx.beginPath();
+  ctx.moveTo(t, t + r);
+  ctx.arc(t + r, t + r, r, Math.PI, Math.PI * 1.5);
+  ctx.lineTo(t + w - r, t);
+  ctx.arc(t + w - r, t + r, r, -Math.PI / 2, 0);
+  ctx.stroke();
+  ctx.restore();
 
   // ── 凸起层:半椭圆鼓包沿顶边直段往返(sin 缓动),不进入圆角弧 ──
   // 移动范围限定在顶边(topLen)内:中心 ∈ [coreLen/2, topLen-coreLen/2],
@@ -244,17 +279,6 @@ function drawSlide(ctx: GlowCtx, now: number, size: GlowSize, colors: string[]):
 interface SlideEdgePt {
   tx: number; ty: number; // 顶边(外边缘,光带全高)
   bx: number; by: number; // 底边(内边缘,贴卡片边框)
-}
-
-/** 微光层截面:矩形(光带厚 t) */
-function slideEdgePt(s: number, w: number, h: number, r: number, t: number, half: number): SlideEdgePt {
-  const p = pathAt(s, w, h, r);
-  return {
-    tx: p.x + t + p.nx * half,
-    ty: p.y + t + p.ny * half,
-    bx: p.x + t - p.nx * half,
-    by: p.y + t - p.ny * half,
-  };
 }
 
 /** 凸起截面:底边贴卡片边框,顶边沿法线伸出 2×厚度 × 路径方向剖面(两端收尖) */

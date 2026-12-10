@@ -11,18 +11,30 @@ import { calendar } from "./calendar";
 import { initializeScheduleResults, scheduleResultsFrom, scheduleResultText, storedScheduleResult } from "./result-storage";
 
 const scheduleTime = z.object({
-    repeat: z.enum(["once", "daily", "weekly"]),
+    repeat: z.enum(["once", "daily", "weekly", "interval"]),
     timeZone: z.string().min(1).max(100),
-    time: z.string().regex(/^(?:[01]\d|2[0-3]):[0-5]\d$/),
+    time: z.string().regex(/^(?:[01]\d|2[0-3]):[0-5]\d$/).optional(),
     date: z.string().regex(/^\d{4}-\d\d-\d\d$/).optional(),
     weekday: z.number().int().min(0).max(6).optional(),
+    intervalMinutes: z.number().int().min(1).max(10_080).optional(),
+    intervalAnchor: z.number().int().min(0).optional(),
 }).strict();
 
 const scheduleInput = z.object({
   title: z.string().trim().min(1).max(120),
   instructions: z.string().trim().min(1).max(20_000),
   kind: z.enum(["reminder", "agent"]),
-  schedule: scheduleTime.refine(schedule => schedule.repeat !== "weekly" || schedule.weekday !== undefined, "每周任务需要指定星期。"),
+  schedule: scheduleTime
+    .refine(rule => rule.repeat === "interval" ? rule.intervalMinutes !== undefined : rule.time !== undefined,
+      "间隔计划需要填写分钟数；其他计划需要填写时间。")
+    .refine(rule => rule.repeat !== "weekly" || rule.weekday !== undefined, "每周任务需要指定星期。")
+    .transform(({repeat, timeZone, time, date, weekday, intervalMinutes}) => ({
+      repeat, timeZone, time: repeat === "interval" ? "00:00" : time!,
+      date: repeat === "once" ? date : undefined,
+      weekday: repeat === "weekly" ? weekday : undefined,
+      intervalMinutes: repeat === "interval" ? intervalMinutes : undefined,
+      intervalAnchor: undefined as number | undefined,
+    })),
   projectId: z.string().min(1).optional(),
   notification: z.enum(["important", "all", "none"]).default("important"),
   reminderDelivery: z.enum(["notification", "conversation"]).optional(),
@@ -36,9 +48,26 @@ const schedulePatch = scheduleInput.pick({ title: true, instructions: true }).pa
   notification: z.enum(["important", "all", "none"]).optional(),
 });
 
+function setIntervalAnchor(rule: ScheduledTask["schedule"], old: ScheduledTask["schedule"] | undefined, now: number) {
+  if (rule.repeat !== "interval") return;
+  rule.intervalAnchor = old?.repeat === "interval" && old.intervalMinutes === rule.intervalMinutes
+    ? old.intervalAnchor ?? now : now;
+}
+
+function sameTiming(a: ScheduledTask["schedule"], b: ScheduledTask["schedule"]) {
+  if (a.repeat !== b.repeat || a.timeZone !== b.timeZone) return false;
+  if (a.repeat === "interval") return a.intervalMinutes === b.intervalMinutes && a.intervalAnchor === b.intervalAnchor;
+  return a.time === b.time && (a.repeat !== "once" || a.date === b.date) &&
+    (a.repeat !== "weekly" || a.weekday === b.weekday);
+}
+
 export function scheduledDefinition(input: unknown) {
   const parsed = scheduleInput.parse(input);
-  const nextAt = calendar(parsed.schedule).next(Date.now());
+  const now = Date.now();
+  setIntervalAnchor(parsed.schedule, undefined, now);
+  // Validate the display time zone even for elapsed-time schedules.
+  new Intl.DateTimeFormat(undefined, { timeZone: parsed.schedule.timeZone });
+  const nextAt = calendar(parsed.schedule).next(now);
   if (nextAt === null) throw new Error("请选择未来的有效触发时间。");
   return { parsed, nextAt };
 }
@@ -65,7 +94,7 @@ export type RunScheduledChat = (task: ScheduledTask, run: ScheduledExecution) =>
 
 type BotOrigin = Extract<ScheduledSessionTarget, { kind: "mintbot" }>;
 type DevelopmentTarget = Extract<ScheduledSessionTarget, { kind: "development" }>;
-type StoredTask = ScheduledTask & { workspace?: ProjectDirectory; sessionFile?: string; botOrigin?: BotOrigin };
+type StoredTask = ScheduledTask & { workspace?: ProjectDirectory; sessionFile?: string; botOrigin?: BotOrigin; createdAt?: number };
 
 interface SchedulerOptions {
   file: string;
@@ -175,7 +204,7 @@ export class ScheduledTasks {
   }
 
   private view(task: StoredTask): ScheduledTask {
-    const { workspace: _workspace, sessionFile: _sessionFile, botOrigin: _botOrigin, ...view } = task;
+    const { workspace: _workspace, sessionFile: _sessionFile, botOrigin: _botOrigin, createdAt: _createdAt, ...view } = task;
     return view;
   }
 
@@ -185,7 +214,7 @@ export class ScheduledTasks {
         ${scheduleResultsFrom} WHERE r.task_id = ? ORDER BY r.scheduled_at DESC LIMIT ?`)
       : this.database.prepare(`SELECT id, scheduled_at AS scheduledAt, state, NULL AS result
         FROM schedule_runs WHERE task_id = ? ORDER BY scheduled_at DESC LIMIT ?`);
-    return { task: this.view(task), runs: runs.all(task.id, limit) as unknown as ScheduledRun[] };
+    return { task: this.view(task), createdAt: task.createdAt, runs: runs.all(task.id, limit) as unknown as ScheduledRun[] };
   }
 
   list(generation?: string, kind: "history" | "status" = "history"): ScheduledTaskEntry[] {
@@ -193,9 +222,16 @@ export class ScheduledTasks {
       .map(task => this.entry(task, kind === "status" ? 1 : 15, kind));
   }
 
-  read(id: string, generation: string, limit = 15): ScheduledTaskEntry | undefined {
+  read(id: string, generation: string, limit = 15, kind: "history" | "status" = "history"): ScheduledTaskEntry | undefined {
     const task = this.get(id);
-    return task && this.belongsToBot(task, generation) ? this.entry(task, limit) : undefined;
+    return task && this.belongsToBot(task, generation) ? this.entry(task, limit, kind) : undefined;
+  }
+
+  originRequest(id: string, generation: string) {
+    const task = this.get(id);
+    if (!task || !this.belongsToBot(task, generation)) return;
+    const origin = task.botOrigin ?? task.sessionTarget;
+    return origin?.kind === "mintbot" ? origin.requestId : undefined;
   }
 
   createForBot(input: unknown, origin: BotOrigin, operation: string, target?: DevelopmentTarget) {
@@ -209,6 +245,9 @@ export class ScheduledTasks {
     creation?: { id: string; botOrigin: BotOrigin }): ScheduledTask {
     const parsed = scheduleInput.parse(input);
     const old = previous && this.requireCurrent(previous.id, previous.revision);
+    const now = Date.now();
+    setIntervalAnchor(parsed.schedule, old?.schedule, now);
+    new Intl.DateTimeFormat(undefined, { timeZone: parsed.schedule.timeZone });
     const sessionTarget = old?.sessionTarget ?? initialTarget;
     const botOrigin = old?.botOrigin ?? creation?.botOrigin;
     if (!this.owns({sessionTarget,botOrigin})) throw new Error("该计划属于另一个运行端。");
@@ -221,13 +260,14 @@ export class ScheduledTasks {
     const workspace = needsWorkspace ? this.options.workspace(parsed.projectId, target) : undefined;
     const sameTarget = old && sameExecutionTarget(old, { ...parsed, workspace });
     const keepSession = sameTarget && !parsed.newSession;
-    const timingChanged = !old || JSON.stringify(old.schedule) !== JSON.stringify(parsed.schedule);
+    const timingChanged = !old || !sameTiming(old.schedule, parsed.schedule);
     const id = old?.id ?? creation?.id ?? randomUUID();
     const revision = old ? old.revision + 1 : 1;
     const state = !old || old.state === "ended" && timingChanged ? "active" : old.state;
-    const nextAt = state !== "active" ? null : timingChanged ? calendar(parsed.schedule).next(Date.now()) : old.nextAt;
+    const nextAt = state !== "active" ? null : timingChanged ? calendar(parsed.schedule).next(now) : old.nextAt;
     if (timingChanged && state === "active" && nextAt === null) throw new Error("请选择未来的有效触发时间。");
-    const definition = JSON.stringify({ ...parsed, workspace, sessionTarget, botOrigin });
+    const createdAt = old?.createdAt ?? (!old ? now : undefined);
+    const definition = JSON.stringify({ ...parsed, workspace, sessionTarget, botOrigin, createdAt });
     if (old) {
       this.database.prepare("UPDATE schedules SET revision = ?, state = ?, next_at = ?, definition = ?, session_file = ? WHERE id = ?")
         .run(revision, state, nextAt, definition, keepSession ? old.sessionFile ?? null : null, id);
@@ -247,17 +287,19 @@ export class ScheduledTasks {
     const { schedule, ...fields } = schedulePatch.parse(changes);
     const { id: _id, revision: _revision, state: _state, nextAt: _nextAt, sessionTarget, ...original } = this.view(task);
     const parsed = scheduleInput.parse({ ...original, ...fields, schedule: { ...task.schedule, ...schedule } });
-    const timingChanged = Object.keys(schedule ?? {}).some(key =>
-      parsed.schedule[key as keyof typeof parsed.schedule] !== task.schedule[key as keyof typeof task.schedule]);
+    const now = Date.now();
+    setIntervalAnchor(parsed.schedule, task.schedule, now);
+    new Intl.DateTimeFormat(undefined, { timeZone: parsed.schedule.timeZone });
+    const timingChanged = !sameTiming(parsed.schedule, task.schedule);
     const contentChanged = parsed.instructions !== task.instructions;
     if (!rearm && !timingChanged && !contentChanged && parsed.title === task.title && parsed.notification === task.notification) return this.entry(task);
     const state = rearm ? "active" : task.state;
-    const next = timingChanged || rearm ? calendar(parsed.schedule).next(Date.now()) : task.nextAt;
+    const next = timingChanged || rearm ? calendar(parsed.schedule).next(now) : task.nextAt;
     if ((timingChanged || rearm) && state === "active" && next === null) throw new Error("请选择未来的有效触发时间。");
     const nextAt = state === "active" ? next : null;
     const revisionToSave = task.revision + 1;
     this.database.prepare("UPDATE schedules SET revision = ?, state = ?, next_at = ?, definition = ? WHERE id = ?")
-      .run(revisionToSave, state, nextAt, JSON.stringify({ ...parsed, workspace: task.workspace, sessionTarget, botOrigin: task.botOrigin }), id);
+      .run(revisionToSave, state, nextAt, JSON.stringify({ ...parsed, workspace: task.workspace, sessionTarget, botOrigin: task.botOrigin, createdAt: task.createdAt }), id);
     if (timingChanged || rearm) this.withdrawQueued(id);
     else this.refreshQueued(id);
     this.options.changed();
@@ -337,7 +379,8 @@ export class ScheduledTasks {
     const task = this.get(id);
     if (!task || generation !== undefined && !this.belongsToBot(task, generation)) throw new Error("找不到此定时计划。");
     if (revision !== undefined && task.revision !== revision) {
-      throw new Error(`计划已更新，当前版本 ${task.revision}，状态 ${task.state}，时间 ${task.schedule.time} (${task.schedule.timeZone})。`);
+      const timing = task.schedule.repeat === "interval" ? `每 ${task.schedule.intervalMinutes} 分钟` : `${task.schedule.time} (${task.schedule.timeZone})`;
+      throw new Error(`计划已更新，当前版本 ${task.revision}，状态 ${task.state}，时间 ${timing}。`);
     }
     return task;
   }

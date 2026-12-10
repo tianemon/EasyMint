@@ -17,6 +17,7 @@ const toolsByCapability = {
 export interface MiBoDeviceDirectory {
   list(): MiBoDeviceInfo[];
   get(id: string): MiBoDeviceInfo | undefined;
+  sameHost?(id?: string): boolean | null;
   requestProjectAccess?(deviceId: string, signal?: AbortSignal): Promise<unknown>;
 }
 
@@ -25,11 +26,11 @@ const projectAccessInput = z.object({ deviceId: z.uuid().optional() }).strict();
 export function miBoModuleTools(hostRuntime: MiBoHostRuntime, directory?: MiBoDeviceDirectory, clientId?: string): ToolDefinition[] {
   const tools: ToolDefinition[] = [{
     name: "mibo_host_info", label: "MiBo 主机信息",
-    description: "读取此 MiBo 的托管方式、监听范围、运行平台、时间和服务版本。",
+    description: "读取此 MiBo 的部署形态（未配置时未知）、主机名、托管方式、监听范围、运行平台、时间和服务版本。clientDevice.sameHost 只表示已知同机关系，不是权限判断。",
     parameters: { type: "object", properties: {}, additionalProperties: false },
     async execute() {
       return { content: [{ type: "text", text: JSON.stringify({
-        ...hostRuntime, arch: process.arch, version: process.env.EASYMINT_MIBO_VERSION ?? "dev", time: new Date().toISOString(),
+        ...hostRuntime, clientDevice: { sameHost: directory?.sameHost?.(clientId) ?? null }, arch: process.arch, version: process.env.EASYMINT_MIBO_VERSION ?? "dev", time: new Date().toISOString(),
       }) }], details: {} };
     },
   }];
@@ -61,7 +62,7 @@ export function miBoModuleTools(hostRuntime: MiBoHostRuntime, directory?: MiBoDe
 
 const projectTools = new Set([
   ...toolsByCapability["project-read"], ...toolsByCapability["project-work"], ...toolsByCapability.dispatch,
-  "request_project_access", "update_task", "wait_for_task_reports", "save_file",
+  "request_project_access", "update_task", "wait_for_task_reports",
   "create_scheduled_task", "update_scheduled_task", "mintbot_follow_up",
 ]);
 

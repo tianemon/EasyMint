@@ -1,0 +1,116 @@
+import { useCallback, useEffect, useRef, useState } from "react";
+import { WEB_ACCESS_PROVIDERS, WEB_FETCH_PROVIDERS,
+  type MiBoWebStatus, type MiBoWebUpdate, type WebAccessProvider, type WebFetchProvider } from "@shared/web-access";
+import { appText, uiText } from "../../lib/i18n";
+import { Select } from "../Select";
+
+const searchLabel = "ui.WebCapabilityConfig.searchProvider";
+const fetchLabel = "ui.WebCapabilityConfig.fetchProvider";
+
+export function MintBotWebSettings() {
+  const api = window.electronAPI.mintBot;
+  const [saved, setSaved] = useState<MiBoWebStatus>();
+  const [provider, setProvider] = useState<WebAccessProvider>("tavily");
+  const [fetchProvider, setFetch] = useState<WebFetchProvider>("tavily");
+  const [drafts, setDrafts] = useState<Partial<Record<WebAccessProvider, string>>>({});
+  const [error, setError] = useState("");
+  const [busy, setBusy] = useState(false);
+  const stamp = useRef(0);
+  const busyRef = useRef(false);
+
+  const load = useCallback(async () => {
+    const request = ++stamp.current;
+    setDrafts({});
+    setError("");
+    setSaved(undefined);
+    try {
+      const next = await api.hostWebSettings();
+      if (stamp.current !== request) return;
+      setSaved(next); setProvider(next.provider); setFetch(next.fetchProvider);
+    } catch {
+      if (stamp.current === request) setError(uiText("mintbot.hostWeb.failed"));
+    }
+  }, [api]);
+
+  useEffect(() => { void load(); return () => { ++stamp.current; }; }, [load]);
+
+  const routingChanged = Boolean(saved && (saved.provider !== provider || saved.fetchProvider !== fetchProvider));
+  const [operation, setOperation] = useState<WebAccessProvider | "routing">();
+  const [feedback, setFeedback] = useState<{ target: WebAccessProvider | "routing"; error?: string; text?: string }>();
+  async function save(keyProvider?: WebAccessProvider) {
+    if (!saved || busyRef.current) return;
+    const key = keyProvider ? drafts[keyProvider]?.trim() : undefined;
+    if (keyProvider ? !key : !routingChanged) return;
+    const request = ++stamp.current, target = keyProvider ?? "routing";
+    const binding = { instanceId: saved.instanceId, revision: saved.revision };
+    const change: MiBoWebUpdate = keyProvider && key
+      ? { ...binding, action: "saveKey", provider: keyProvider, key }
+      : { ...binding, provider, fetchProvider, keys: {} };
+    busyRef.current = true; setBusy(true); setOperation(target); setFeedback(undefined); setError("");
+    try {
+      const next = await api.saveHostWebSettings(change);
+      if (stamp.current !== request) return;
+      setSaved(next);
+      if (keyProvider) setDrafts(previous => ({ ...previous, [keyProvider]: "" }));
+      else { setProvider(next.provider); setFetch(next.fetchProvider); }
+      setFeedback({ target, text: keyProvider ? uiText("mintbot.hostWeb.keySaved") : uiText("mintbot.hostWeb.routingSaved") });
+    } catch (reason) {
+      if (stamp.current === request) setFeedback({ target, error: appText(reason instanceof Error ? reason.message : String(reason)) });
+    } finally {
+      busyRef.current = false;
+      if (stamp.current === request) { setBusy(false); setOperation(undefined); }
+    }
+  }
+
+  function result(target: WebAccessProvider | "routing") {
+    if (feedback?.target !== target) return null;
+    return <p role={feedback.error ? "alert" : "status"} className={feedback.error ? "text-xs text-danger" : "text-xs text-text-secondary"}>
+      {feedback.error ?? feedback.text}
+    </p>;
+  }
+
+  return <section className="space-y-3" aria-label={uiText("mintbot.hostWeb.title")}>
+    <h3 className="font-medium text-sm">{uiText("mintbot.hostWeb.title")}</h3>
+    <p className="text-xs text-text-secondary">{uiText("mintbot.hostWeb.hint")}</p>
+    {saved ? <>
+      <div className="mintbot-setting-field">
+        <label htmlFor="mintbot-host-search">{uiText(searchLabel)}</label>
+        <Select id="mintbot-host-search" block borderless menuClassName="mintbot-settings-options" value={provider} disabled={busy}
+          options={WEB_ACCESS_PROVIDERS.map(value => ({ value, label: uiText(`ui.WebCapabilityConfig.provider.${value}`) }))}
+          onChange={value => { setProvider(value as WebAccessProvider); setError(""); }} />
+      </div>
+      <div className="mintbot-setting-field">
+        <label htmlFor="mintbot-host-fetch">{uiText(fetchLabel)}</label>
+        <Select id="mintbot-host-fetch" block borderless menuClassName="mintbot-settings-options" value={fetchProvider} disabled={busy}
+          options={WEB_FETCH_PROVIDERS.map(value => ({
+            value, label: value === "off" ? uiText("ui.WebCapabilityConfig.fetchOff") : uiText(`ui.WebCapabilityConfig.provider.${value}`),
+          }))}
+          onChange={value => { setFetch(value as WebFetchProvider); setError(""); }} />
+      </div>
+      {fetchProvider === provider && <p className="text-xs text-text-secondary">{uiText("mintbot.hostWeb.shared")}</p>}
+      {routingChanged && <button className="settings-action settings-action--compact" type="button" disabled={busy} onClick={() => void save()}>
+        {uiText(operation === "routing" ? "mintbot.hostWeb.saving" : "mintbot.hostWeb.saveRouting")}
+      </button>}
+      {result("routing")}
+      {WEB_ACCESS_PROVIDERS.map(id => {
+        const label = uiText(`ui.WebCapabilityConfig.provider.${id}`);
+        return <form className="space-y-1.5" key={id} onSubmit={event => { event.preventDefault(); void save(id); }}>
+          <label className="text-xs font-medium text-text-primary" htmlFor={`mintbot-host-key-${id}`}>
+            {label} API Key · {uiText(saved.configured[id] ? "mintbot.hostWeb.configured" : "mintbot.hostWeb.unconfigured")}
+          </label>
+          <div className="flex items-center gap-2">
+            <input id={`mintbot-host-key-${id}`} className="em-input min-w-0 flex-1 px-2 py-1.5 text-xs" type="password" autoComplete="new-password"
+              maxLength={512} disabled={busy} spellCheck={false} placeholder={saved.configured[id] ? "••••••••" : uiText("mintbot.hostWeb.keyPlaceholder")}
+              value={drafts[id] ?? ""} onChange={event => { const key = event.currentTarget.value; setDrafts(previous => ({ ...previous, [id]: key })); }} />
+            <button type="submit" className="settings-action settings-action--compact shrink-0" disabled={busy || !drafts[id]?.trim()}
+              aria-label={uiText("ui.WebCapabilityConfig.saveKeyLabel", { provider: label })}>
+              {uiText(operation === id ? "mintbot.hostWeb.saving" : "voiceInput.save")}
+            </button>
+          </div>
+          {result(id)}
+        </form>;
+      })}
+    </> : error && <button className="settings-action" type="button" onClick={() => void load()}>{uiText("mintbot.hostWeb.retry")}</button>}
+    {error && <p role="alert" className="text-xs text-danger">{error}</p>}
+  </section>;
+}

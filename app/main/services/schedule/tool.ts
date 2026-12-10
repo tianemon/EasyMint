@@ -4,11 +4,12 @@ import { backgroundPlanReviews } from "../background-plan-review";
 import { broadcast } from "../ipc-broadcast";
 import { scheduledDefinition } from "./service";
 import type { ScheduledTasks } from "./service";
-import type { ScheduledSessionTarget, ScheduledTask, ScheduledTaskEntry } from "../../../shared/scheduled-tasks";
+import type { BoundScheduledSessionOperation, ScheduledSessionOperation, ScheduledSessionTarget, ScheduledTask, ScheduledTaskEntry } from "../../../shared/scheduled-tasks";
 
 const timing = {
-  repeat: { type: "string", enum: ["once", "daily", "weekly"] },
-  time: { type: "string", description: "当地时间 HH:mm，例如 17:00。" },
+  repeat: { type: "string", enum: ["once", "daily", "weekly", "interval"] },
+  time: { type: "string", description: "非 interval 必填：当地时间 HH:mm，例如 17:00。" },
+  intervalMinutes: { type: "integer", minimum: 1, maximum: 10_080, description: "仅 interval：每隔多少分钟运行，计划生效后等一个间隔触发第一次。" },
   timeZone: { type: "string", description: "IANA 时区，例如 Asia/Shanghai。" },
   date: { type: "string", description: "单次计划日期 YYYY-MM-DD。" },
   weekday: { type: "integer", minimum: 0, maximum: 6, description: "每周计划星期。0 是周日，1 是周一。" },
@@ -19,6 +20,18 @@ const targetInput = z.object({
   projectId: z.string().trim().min(1),
   sessionId: z.string().trim().min(1).max(256),
 }).strict();
+const operationProject = z.string().trim().min(1);
+const scheduledOperations = z.array(z.union([
+  z.object({action:z.enum(["create","create_and_send"]),projectId:operationProject}).strict(),
+  z.object({action:z.enum(["send","follow"]),...targetInput.shape}).strict(),
+])).min(1).max(32);
+const sessionOperationsParameter = {
+  type:"array", minItems:1, maxItems:32,
+  description:"计划唤醒 MiBo 后，若用户委托它操作普通开发会话，保存操作与实际目标。create 只建空会话；create_and_send 还可发首条消息；send 或 follow 仅针对指定已有会话。无需操作则省略。",
+  items:{type:"object",additionalProperties:false,required:["action","projectId"],properties:{
+    action:{type:"string",enum:["create","create_and_send","send","follow"]}, projectId:{type:"string"}, sessionId:{type:"string"},
+  }},
+};
 const receipt = (value: unknown) => ({ content: [{ type: "text" as const, text: JSON.stringify(value) }], details: undefined });
 function modelPlan(task: ScheduledTask) {
   const { id, revision, kind, title, state, schedule, nextAt, notification, newSession, sessionTarget } = task;
@@ -27,13 +40,14 @@ function modelPlan(task: ScheduledTask) {
   });
   const target = kind === "agent" && (newSession || !sessionTarget) ? { kind: "independent" }
     : sessionTarget?.kind === "development" ? { kind: "development", projectId: sessionTarget.projectId, sessionId: sessionTarget.sessionId }
-    : { kind: sessionTarget?.kind ?? "desktop" };
+    : { kind: sessionTarget?.kind ?? "desktop", ...(sessionTarget?.kind === "mintbot" && sessionTarget.sessionOperations ? {sessionOperations:sessionTarget.sessionOperations.map(({workspaceId: _,...scope}) => scope)} : {}) };
   return { id, revision, kind, title, state, schedule, nextAt, nextLocal, notification, newSession, target };
 }
 
 export async function createScheduleTool(service: ScheduledTasks, getOrigin: () => ScheduledSessionTarget, bot?: {
   saved: (id: string) => void;
   runId?: string;
+  bindSessionOperation?(scope:ScheduledSessionOperation): Promise<BoundScheduledSessionOperation>;
   resolveTarget(input: z.infer<typeof targetInput>): Promise<Extract<ScheduledSessionTarget, { kind: "development" }>>;
 }) {
   const define = await getDefineToolFn();
@@ -55,6 +69,7 @@ export async function createScheduleTool(service: ScheduledTasks, getOrigin: () 
         ...(bot ? { reminderDelivery: { type: "string", enum: ["notification", "conversation"],
           description: "固定文字提醒用 notification，由程序发送，无需模型。需要 MiBo 回话、发表情或操作时用 conversation。" } } : {}),
         newSession: { type: "boolean", description: "执行计划默认唤醒当前会话，明确要每次开独立会话时设为 true。" },
+        ...(bot?.bindSessionOperation ? {sessionOperations:sessionOperationsParameter} : {}),
         ...(bot ? { target: {
           type: "object",
           description: "用户指定的已有开发会话。用已知的项目和会话 ID，或通过 project_session_read 定位。到点直接唤醒该会话，与 newSession 互斥。",
@@ -62,21 +77,27 @@ export async function createScheduleTool(service: ScheduledTasks, getOrigin: () 
           required: ["projectId", "sessionId"], additionalProperties: false,
         } } : {}),
       },
-      required: ["title", "instructions", "kind", "repeat", "time"], additionalProperties: false,
+      required: ["title", "instructions", "kind", "repeat"], additionalProperties: false,
     },
     execute: async (callId: string, params: Record<string, unknown>, signal?: AbortSignal) => {
       signal?.throwIfAborted();
-      const { title, instructions, kind, repeat, time, timeZone, date, weekday, notification, newSession, reminderDelivery } = params;
-      const origin = getOrigin();
+      const { title, instructions, kind, repeat, time, timeZone, date, weekday, intervalMinutes, notification, newSession, reminderDelivery } = params;
+      let origin = getOrigin();
       const input = {
         title, instructions, kind, notification, newSession, reminderDelivery,
         projectId: kind === "agent" && origin.kind === "development" ? origin.projectId : undefined,
-        schedule: { repeat, time, timeZone: timeZone ?? Intl.DateTimeFormat().resolvedOptions().timeZone, date, weekday },
+        schedule: { repeat, time, timeZone: timeZone ?? Intl.DateTimeFormat().resolvedOptions().timeZone, date, weekday, intervalMinutes },
       };
       if (origin.kind === "mintbot") {
         if (params.target !== undefined && (!bot || newSession === true)) throw new Error("请选择已有会话或每次新建会话。");
         if (reminderDelivery === "notification" && (kind !== "reminder" || params.target !== undefined))
           throw new Error("固定通知用于文字提醒，指定会话执行时请选择会话提醒。");
+        if (params.sessionOperations !== undefined) {
+          if (!bot?.bindSessionOperation || params.target !== undefined || newSession || reminderDelivery === "notification")
+            throw new Error("普通会话操作范围只能由用户在当前 MiBo 会话创建定时执行或会话提醒时保存。");
+          const bound=await Promise.all(scheduledOperations.parse(params.sessionOperations).map(scope => bot.bindSessionOperation!(scope)));
+          origin = {...origin, sessionOperations:bound};
+        }
         const target = bot && params.target !== undefined ? await bot.resolveTarget(targetInput.parse(params.target)) : undefined;
         signal?.throwIfAborted();
         const operation = bot?.runId ? JSON.stringify([bot.runId, callId]) : callId;

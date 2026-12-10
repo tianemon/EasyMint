@@ -1,3 +1,4 @@
+import { ProjectTabSurface, useMiBoWorkspace } from "../components/MiBoWorkspace";
 import { AssetPanelContent } from "../components/chat-assets/AssetPanel";
 import { AssetWorkspace } from "../components/chat-assets/AssetWorkspace";
 import { DialogCloseButton } from "../components/ui/DialogCloseButton";
@@ -39,6 +40,9 @@ export function ProjectPage(): JSX.Element {
   const navigate = useNavigate();
   const location = useLocation();
   const [showSettings, setShowSettings] = useState(false);
+  const {active:miBoOpen,close:closeMiBo,slot:miBoSlot,obscure} = useMiBoWorkspace();
+  React.useLayoutEffect(()=>{obscure(showSettings);return ()=>obscure(false);},[showSettings,obscure]);
+  useEffect(()=>{closeMiBo();},[projectId,closeMiBo]);
   const [environmentTarget, setEnvironmentTarget] = useState<string>();
   const [settingsTab, setSettingsTab] = useState<SettingsTab | undefined>(undefined);
   const [showNewProject, setShowNewProject] = useState(false);
@@ -122,10 +126,12 @@ export function ProjectPage(): JSX.Element {
   const closeTab = useTabStore((s) => s.closeTab);
   const [setupPrompts, setSetupPrompts] = useState<Record<string, string>>({});
   useEffect(() => window.electronAPI.mintBot?.onSetupPrompt?.(prompt => {
+    closeMiBo();
+    setShowSettings(false);
     const tabId = "mibo-setup-" + crypto.randomUUID();
     setSetupPrompts(current => ({ ...current, [tabId]: prompt }));
     openTab({ id: tabId, type: "chat", title: uiText("mintbot.setupTitle") });
-  }), [openTab]);
+  }), [openTab, closeMiBo]);
   // 图片查看器挂在这一层（全局唯一）：文件树与聊天里的图片入口都要能打开它，
   // 挂进 ChatPanel 时「没有聊天 tab / 多个聊天 tab」两种情况下会分别失效与重复挂载
   const viewerImage = useViewerStore((s) => s.image);
@@ -454,7 +460,7 @@ export function ProjectPage(): JSX.Element {
 
   return (
     <AssetWorkspace key={projectId} root={projectPath} onSource={handleSessionClick} draftTab={activeTabId ?? undefined} session={tabs.find(tab => tab.id === activeTabId)?.sessionId}>
-    <div className="shell-v3">
+    <div className="shell-v3" data-mibo-open={miBoOpen||undefined} data-settings-open={showSettings||undefined}>
       <Sidebar
         projectPath={projectPath}
         projectId={projectId!}
@@ -463,8 +469,8 @@ export function ProjectPage(): JSX.Element {
         activeSessionId={activeSessionId}
         mintBotSessionId={tabs.find(tab => tab.id === activeTabId && tab.type === "chat")?.sessionId}
         sessionRefreshKey={sessionRefreshKey}
-        onNewSession={handleNewSession}
-        onSessionClick={handleSessionClick}
+        onNewSession={()=>{closeMiBo();handleNewSession();}}
+        onSessionClick={id=>{closeMiBo();handleSessionClick(id);}}
         onSessionDelete={handleSessionDelete}
         onNewProject={() => setShowNewProject(true)}
         onOpenProject={handleOpenProject}
@@ -474,7 +480,7 @@ export function ProjectPage(): JSX.Element {
         onEnvironmentRepair={id => { setEnvironmentTarget(id); setSettingsTab("general"); setShowSettings(true); }}
       />
 
-      <main className="main-area" tabIndex={-1}>
+      <ProjectTabSurface>
         {projectId && !projectExists ? (
           <div className="flex flex-1 flex-col items-center justify-center gap-3 px-4 text-sm text-text-secondary">
             <p>{uiText("ui.ProjectPage.directoryDeleted2")}</p>
@@ -513,17 +519,19 @@ export function ProjectPage(): JSX.Element {
           )}
         </div>
         </>}
-      </main>
+      </ProjectTabSurface>
       <AssetPanelContent />
+      <div className="mibo-embedded-slot" ref={miBoSlot} hidden={!miBoOpen||showSettings} />
 
       <SettingsDialog
         open={showSettings}
+        onRequestOpen={() => setShowSettings(true)}
         onClose={closeSettings}
         initialTab={settingsTab}
         environmentTarget={environmentTarget}
         projectPath={projectPath}
         sessionRefreshKey={sessionRefreshKey}
-        onOpenArchivedChat={(sessionId) => { handleSessionClick(sessionId); closeSettings(); }}
+        onOpenArchivedChat={(sessionId) => { closeMiBo(); handleSessionClick(sessionId); closeSettings(); }}
         onArchivedChatRestored={() => setSessionRefreshKey((key) => key + 1)}
       />
 

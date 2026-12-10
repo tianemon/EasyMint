@@ -51,6 +51,7 @@ export default defineConfig(({ mode }) => ({
   publicDir: path.resolve(import.meta.dirname, "..", "..", "assets"),
   build: {
     outDir: "dist",
+    rollupOptions: { input: [path.join(import.meta.dirname,"index.html"),path.join(import.meta.dirname,"mibo-companion.html"),path.join(import.meta.dirname,"mibo-result.html")] },
     emptyOutDir: true,
     chunkSizeWarningLimit: 10000,
     // 不做 manualChunks。原先按 "monaco" 子串分组，实际把 @monaco-editor/react 及其依赖

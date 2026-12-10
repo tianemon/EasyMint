@@ -64,13 +64,15 @@ it("follows movement elsewhere in the window for six seconds after leaving, with
   expectFrame("look", 90);
   await elapse(4_080);
   await pointer(pet, "pointerenter", 220, 180);
+  expectFrame("look", 67.5);
+  await elapse(28 * 3);
   expectFrame("look", 0);
   await elapse(1_100);
   expectFrame("look", 0);
   await pointer(pet, "pointerleave", 100, 220);
   await elapse(5_999);
   await pointer(document.body, "pointermove", 10, 220);
-  expectFrame("look", 270);
+  expectFrame("look", 337.5);
   await elapse(1);
   await pointer(document.body, "pointermove", 500, 220);
   expectFrame("idle");
@@ -160,9 +162,10 @@ it("wakes on hover, tracks all sixteen directions after greeting, and naps six s
   for (let angle=0; angle<360; angle+=22.5) {
     const radians=angle*Math.PI/180;
     await pointer(document.body,"pointermove",centerX+150*Math.sin(radians),centerY-150*Math.cos(radians));
+    if (angle === 0) await elapse(28 * 3);
     expectNapFrame("look",angle);
   }
-  await elapse(5999);
+  await elapse(5999 - 28 * 3);
   expectNapFrame("look",337.5);
   await pointer(nap,"pointerenter",centerX+20,centerY);
   await elapse(6000);
@@ -178,14 +181,14 @@ it("shows current work and a new result once without replaying the initial snaps
     generation:"initial",phase:"idle",notice:{sequence:4,outcome:"completed"},
   };
   let receive: ((state:MintBotCompanionState)=>void) | undefined;
-  vi.stubGlobal("electronAPI",{mintBot:{
+  const stateSource={
     companionState:async()=>baseline,
     onCompanionChanged:(listener:typeof receive)=>{
       receive=listener;
       return ()=>{ receive=undefined; };
     },
-  }});
-  await act(async()=>root.render(createElement(MiBoAvatar,{style:MINTBOT_NAP_STYLE,size,companion:true})));
+  };
+  await act(async()=>root.render(createElement(MiBoAvatar,{style:MINTBOT_NAP_STYLE,size,companion:true,stateSource})));
   expectNapFrame("idle");
   await act(async()=>{receive?.({...baseline,phase:"working"});});
   expectNapFrame("running");
@@ -204,4 +207,25 @@ it("shows current work and a new result once without replaying the initial snaps
   expectNapFrame("jumping");
   await elapse(840);
   expectNapFrame("idle");
+});
+
+it.each(["maid",MINTBOT_NAP_STYLE] as const)("suspends all animation timers when hidden and resumes %s after visibility returns",async style=>{
+  await act(async()=>root.render(createElement(MiBoAvatar,{style,size,companion:true})));
+  const hidden=vi.spyOn(document,"hidden","get").mockReturnValue(true);
+  await act(async()=>document.dispatchEvent(new Event("visibilitychange")));
+  const art=host.querySelector<HTMLElement>(".mibo-sprite")!,still=art.style.backgroundPosition;
+  expect(vi.getTimerCount()).toBe(0);
+  await elapse(20_000);expect(art.style.backgroundPosition).toBe(still);
+  hidden.mockReturnValue(false);
+  await act(async()=>document.dispatchEvent(new Event("visibilitychange")));
+  expect(vi.getTimerCount()).toBeGreaterThan(0);
+});
+
+it("turns through neighboring gaze frames by the shortest route across zero", async () => {
+  const {miboLookStep}=await import("./mibo-art");
+  expect(miboLookStep(337.5,45)).toBe(0);
+  expect(miboLookStep(0,45)).toBe(22.5);
+  expect(miboLookStep(22.5,45)).toBe(45);
+  expect(miboLookStep(0,315)).toBe(337.5);
+  expect(miboLookStep(45,undefined)).toBeUndefined();
 });

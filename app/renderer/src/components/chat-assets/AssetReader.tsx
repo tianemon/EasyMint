@@ -70,7 +70,7 @@ const documentShell = `<!doctype html>
     .word-pages > section.docx { background: white; }
   </style>`;
 
-function DocumentView({ preview }: { preview: AssetPreview }) {
+export function DocumentView({ preview }: { preview: AssetPreview }) {
   const frame = useRef<HTMLIFrameElement>(null);
   const isWord = preview.name.toLowerCase().endsWith(".docx");
   const [ready, setReady] = useState(false);

@@ -15,7 +15,7 @@ server.setRequestHandler(ListToolsRequestSchema, async () => {
     })) : [{
       name: "echo",
       description: "Echo back text",
-      inputSchema: { type: "object", properties: { text: { type: "string" } }, required: ["text"] },
+      inputSchema: { type: "object", properties: { text: { type: "string" }, ...(process.env.EM_ECHO_INVALID_PARAM ? { $vectorSearch: { type: "string" } } : {}) }, required: ["text"] },
     }],
   };
 });

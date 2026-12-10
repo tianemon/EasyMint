@@ -11,7 +11,7 @@ vi.mock("@tanstack/react-virtual", () => ({ useVirtualizer: () => ({
   getVirtualItems: () => [], getTotalSize: () => 0, scrollToIndex: () => {}, resizeItem: () => {}, measure: () => {}, measureElement: () => {},
 }) }));
 
-it("restores a pasted project draft and clears only the sent attachment after acceptance", async () => {
+it.each(["composer","checklist","unknown"])("preserves the project draft until its own send: %s", async (source) => {
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
   vi.stubGlobal("matchMedia", () => ({matches:true,addEventListener(){},removeEventListener(){}}));
   vi.stubGlobal("ResizeObserver", class { observe() {} unobserve() {} disconnect() {} });
@@ -31,12 +31,15 @@ it("restores a pasted project draft and clears only the sent attachment after ac
   const noopSubscription = () => () => {};
   const defaults = new Proxy({}, {get:(_target,key:string)=>key.startsWith("on") ? noopSubscription : async()=>undefined});
   const sendMessage = vi.fn(async (_project:string,_message:string) => ({sessionId:"paste-session",chatId:"run"}));
+  let checklistChanged:(sid:string)=>void=()=>{};
+  let checklist={items:[{id:"i",text:"build",checked:false}]};
   const agent = new Proxy({ sendMessage, onStream:noopSubscription, getBufferedStream:async()=>[], getDelegations:async()=>[],
     readChatQueue:async()=>[], busyState:async()=>({busy:false,running:false,compacting:false,pendingAsks:[]}),
     contextImageStats:async()=>({ok:true,candidates:[],encodedBytes:0}), getThinkingLevels:async()=>({levels:[]}),
     getModelThinkingSupport:async()=>false },
   {get:(target,key:string)=>key in target ? target[key as keyof typeof target] : (defaults as Record<string,unknown>)[key]});
-  Object.defineProperty(window,"electronAPI",{configurable:true,value:{platform:"darwin",agent,composerDrafts:{readPasted,removePasted},
+  Object.defineProperty(window,"electronAPI",{configurable:true,value:{platform:"darwin",agent,
+    pin:{get:async()=>source!=="composer"?[{id:"confirm",title:"Check",content:"",x:20,y:20,createdAt:1,checklist}]:[],onChanged:(cb:typeof checklistChanged)=>{checklistChanged=cb;return ()=>{};},check:async()=>{checklist={items:[{id:"i",text:"build",checked:true}]};checklistChanged("paste-session");return {changed:true,checklist};},set:async()=>{}},composerDrafts:{readPasted,removePasted},
     settings:{get:async()=>({}),set:async()=>{}},sessionCache:{read:async()=>null,write:async()=>{}},conv:{messages:async()=>[]},
     conversation:{getModes:async()=>[],get:async()=>({main:{},modes:[]}),onChanged:noopSubscription},memory:{sessionMode:async()=>"off"},
     project:defaults,file:defaults,shell:defaults,assets:defaults,voice:defaults}});
@@ -52,6 +55,18 @@ it("restores a pasted project draft and clears only the sent attachment after ac
     root = createRoot(host);
     await act(async()=>root.render(createElement(ChatPanel,{projectPath:"/project",sessionId:"paste-session",tabId:"tab"})));
     expect(inputProps.attaches).toMatchObject([{name:file.name,path:file.path,kind:"doc"}]);
+    if(source!=="composer"){
+      if(source==="unknown")sendMessage.mockRejectedValueOnce(new Error("IPC disconnected after submission"));
+      const button=host.querySelector<HTMLButtonElement>("[data-pin-checklist] button[role=checkbox]")!;
+      expect(button).toBeTruthy();
+      await act(async()=>{button.click();button.click();});
+      expect(sendMessage).toHaveBeenCalledExactlyOnceWith("/project",expect.stringMatching(/\n✓ build$/),expect.objectContaining({sessionId:"paste-session",images:undefined}));
+      expect(host.querySelector("[data-pin-checklist] button:not([role=checkbox])")).toBeNull();
+      expect(inputProps.attaches).toMatchObject([{name:file.name,path:file.path}]);
+      expect(removePasted).not.toHaveBeenCalled();
+      if(source==="unknown")expect(host.querySelector("[data-pin-checklist]")?.textContent).toMatch(/回执|receipt/i);
+      return;
+    }
     const secondId = "22222222-2222-4222-8222-222222222222";
     const second = {name:"second.txt",path:`/tmp/pasted-text-${secondId}.txt`,kind:"doc"};
     // A save callback and Enter can occur before React has rendered new props.

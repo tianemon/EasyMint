@@ -1,10 +1,15 @@
+import {MIBO_COMPOSER_GLOW_EFFECTS,MIBO_DEFAULT_GLOW_GROUP,MIBO_PROJECT_GRAY_GLOW_GROUP,readMiBoComposerGlow,type MiBoComposerGlow,type MiBoComposerGlowEffect} from "@shared/mibo-composer-appearance";
+import {BUILTIN_GLOW_GROUPS,useSettingsStore,type GlowColorGroup} from "../../stores/settings-store";
+import {ComposerGlowColorSettings} from "./ComposerGlowColorSettings";
+import {Toggle} from "../ui/Toggle";
+import { MiBoHostUpdateSettings } from "./MiBoHostUpdate";
 import { useCallback, useEffect, useRef, useState } from "react";
-import { DEFAULT_MINTBOT_STYLE, DEFAULT_MINTBOT_THINKING, MINTBOT_STYLES, MINTBOT_THINKING, type MintBotChatThinking, type MintBotModel, type MintBotProfile, type MintBotStyle } from "@shared/mintbot";
+import { DEFAULT_MINTBOT_NAME, DEFAULT_MINTBOT_STYLE, DEFAULT_MINTBOT_THINKING, MINTBOT_STYLES, MINTBOT_THINKING, type MintBotAvailability, type MintBotChatThinking, type MintBotModel, type MintBotProfile, type MintBotStyle } from "@shared/mintbot";
 import type { ApiProvidersData } from "@shared/platform-presets";
 import { resolveThinkingLevel } from "@shared/thinking-levels";
 import { appText, uiText, useUiLocale } from "../../lib/i18n";
 import { thinkingLevelLabel } from "../../lib/thinking-options";
-import { setCharacterStyle } from "../../stores/mintbot-launcher-layout";
+import type { MiBoSettingsSection } from "../../lib/settings-navigation";
 import { MiBoAvatar } from "../MiBoAvatar";
 import { Select } from "../Select";
 import { PromptEditorDialog } from "../PromptEditorDialog";
@@ -14,41 +19,110 @@ import { MintBotControls } from "./MintBotControls";
 import { MiBoDeviceSettings } from "./MintBotDevices";
 import { MintBotLayoutControls } from "./MintBotLayoutControls";
 import { MintBotRoleButton } from "./MintBotRoleButton";
+import { MintBotLiveSettings } from "./MintBotLiveSettings";
+import { MintBotWebSettings } from "./MintBotWebSettings";
 import { ProviderList } from "./ProviderSettings";
 
-type Section = "general" | "models" | "devices";
-const sections: Section[] = ["general", "models", "devices"];
+type Section = Exclude<MiBoSettingsSection, "host">;
+const sections: Section[] = ["general", "glow", "models", "voice", "devices"];
 
-function GeneralSettings({ profile, chooseStyle, reachable, editable }: {
-  profile: MintBotProfile; chooseStyle: boolean; reachable: boolean; editable: boolean;
+function MiBoComposerGlowSettings() {
+  const saved=useSettingsStore(s=>s.miboComposerGlow);
+  const save=useSettingsStore(s=>s.setMiBoComposerGlow);
+  const [draft,setDraft]=useState<MiBoComposerGlow>();
+  const [feedback,setFeedback]=useState<{phase:"saving"|"saved"|"error";message?:string}>();
+  const pending=useRef(false);
+  const pref=draft??saved;
+  const dirty=draft!==undefined && JSON.stringify(readMiBoComposerGlow(draft))!==JSON.stringify(saved);
+  const change=(patch: Partial<MiBoComposerGlow>)=>{
+    if(pending.current)return;
+    setFeedback(undefined);
+    setDraft(current=>({...current??saved,...patch}));
+  };
+  async function submit() {
+    if(!dirty || pending.current)return;
+    pending.current=true;
+    setFeedback({phase:"saving"});
+    try {
+      await save(pref);
+      setDraft(undefined);
+      setFeedback({phase:"saved"});
+    } catch (error) {
+      setFeedback({phase:"error",message:appText(error instanceof Error?error.message:String(error))});
+    } finally {pending.current=false;}
+  }
+  const title=uiText("mibo.glow.title");
+  const labels={orbit:"ui.AppearanceTab.orbit",slide:"ui.AppearanceTab.topSlide",breathe:"ui.AppearanceTab.breathe"} as const;
+  const groups:GlowColorGroup[]=[
+    {id:MIBO_DEFAULT_GLOW_GROUP,name:uiText("ui.AgentTemplateSettings.default"),colors:[...BUILTIN_GLOW_GROUPS.dark.colors],isBuiltin:true},
+    ...(pref.groups??[MIBO_PROJECT_GRAY_GLOW_GROUP]),
+  ];
+  const saveGroups=(next:GlowColorGroup[],activeId=pref.activeId)=>change({
+    activeId,groups:next.filter(group=>!group.isBuiltin).map(({id,name,colors})=>({id,name,colors})),
+  });
+  return <div className="mintbot-setting-field">
+    <div className="em-setting-status-row"><label>{title}</label><Toggle checked={pref.enabled} ariaLabel={title} onChange={enabled=>change({enabled})}/></div>
+    <small>{uiText("mibo.glow.description")}</small>
+    {pref.enabled&&<div className="space-y-2">
+      <ComposerGlowColorSettings mode={pref.colorMode??"multi"} onChangeMode={colorMode=>change({colorMode})}
+        leadingControl={<Select aria-label={uiText("mibo.glow.effect")} value={pref.effect} borderless
+          options={MIBO_COMPOSER_GLOW_EFFECTS.map(value=>({value,label:uiText(labels[value])}))}
+          onChange={effect=>change({effect:effect as MiBoComposerGlowEffect})}/>}
+        color={pref.color??BUILTIN_GLOW_GROUPS.dark.colors[1]} onChangeColor={color=>change({color})}
+        groups={groups} activeId={pref.activeId??MIBO_DEFAULT_GLOW_GROUP}
+        groupLabel={group=>group.id===MIBO_PROJECT_GRAY_GLOW_GROUP.id?uiText("mibo.glow.presetOne"):undefined}
+        onChangeGroups={next=>saveGroups(next)} onChangeActive={activeId=>change({activeId})}
+        onChangeSelection={saveGroups} />
+    </div>}
+    <div className="flex flex-wrap items-center gap-3">
+      <button type="button" className="settings-action btn-accent" disabled={!dirty || feedback?.phase==="saving"}
+        onClick={()=>void submit()}>{uiText("ui.MintBot.save")}</button>
+      {(dirty || feedback) && <small role={feedback?.phase==="error"?"alert":"status"}>
+        {feedback?.message || uiText(feedback?.phase==="saving"?"pi.saving":feedback?.phase==="saved"
+          ?"ui.EditorPanel.saved":"ui.DevicePanel.unsavedChanges")}
+      </small>}
+    </div>
+  </div>;
+}
+
+function GeneralSettings({ profile, chooseStyle, reachable, editable, canEditRole }: {
+  profile: MintBotProfile; chooseStyle: boolean; reachable: boolean; editable: boolean; canEditRole: boolean;
 }) {
   const api = window.electronAPI.mintBot;
   const [picker, setPicker] = useState(chooseStyle);
   const [memoryOpen, setMemoryOpen] = useState(false);
   const [name, setName] = useState<string>();
   const [saving, setSaving] = useState(false);
+  const [savedName,setSavedName] = useState(profile.name);
+  const observedName=useRef(profile.name);observedName.current=profile.name;
+  const [nameError,setNameError] = useState("");
+  useEffect(()=>{setSavedName(profile.name);},[profile.name]);
+  const nameDirty=editable && name !== undefined && name.trim() !== savedName;
   const style = profile.style ?? DEFAULT_MINTBOT_STYLE;
 
   async function saveName() {
-    if (!editable || saving || !name?.trim()) return;
-    setSaving(true);
+    if (!nameDirty || saving || !name?.trim()) return;
+    const baseline=observedName.current;
+    setSaving(true);setNameError("");
     try {
-      await api.saveProfile(name.trim());
+      const result=await api.saveProfile(name.trim());
+      if(observedName.current===baseline || observedName.current===result.name)setSavedName(result.name);
       setName(undefined);
     } catch (error) {
-      toast(appText(String(error)));
+      setNameError(appText(error instanceof Error ? error.message : String(error)));
     } finally {
       setSaving(false);
     }
   }
 
-  function chooseAppearance(nextStyle: MintBotStyle) {
+  async function chooseAppearance(nextStyle:MintBotStyle) {
+    if(!reachable||saving)return;
+    setSaving(true);
     try {
-      setCharacterStyle(nextStyle);
+      await api.saveAppearance(nextStyle);
       setPicker(false);
-    } catch {
-      toast(uiText("mintbot.layoutSaveFailed"));
-    }
+    } catch(reason) { toast(appText(reason instanceof Error ? reason.message : String(reason))); }
+    finally {setSaving(false);}
   }
 
   return <>
@@ -56,7 +130,7 @@ function GeneralSettings({ profile, chooseStyle, reachable, editable }: {
     <form className="mintbot-setting-field" onSubmit={event => { event.preventDefault(); void saveName(); }}>
       <label htmlFor="mintbot-settings-name">{uiText("ui.MintBot.name")}</label>
       <div className="mintbot-profile-row">
-        <button type="button" className="mintbot-avatar-picker em-hover-control" disabled={saving}
+        <button type="button" className="mintbot-avatar-picker em-hover-control" disabled={saving || !reachable}
           aria-label={uiText("mintbot.appearance")} aria-expanded={picker} onClick={() => setPicker(!picker)}>
           <MiBoAvatar style={style} size={56} />
           <span className="mintbot-avatar-edit" aria-hidden="true">
@@ -67,19 +141,24 @@ function GeneralSettings({ profile, chooseStyle, reachable, editable }: {
           </span>
         </button>
         <input id="mintbot-settings-name" className="em-input" maxLength={60}
-          readOnly={!editable} disabled={saving} value={editable ? name ?? profile.name : profile.name} onChange={event => setName(event.target.value)} />
-        {editable && <button type="submit" className="settings-action btn-accent" disabled={saving || !name?.trim() || name.trim() === profile.name}>
+          aria-describedby={nameDirty || nameError ? "mintbot-name-status" : undefined}
+          readOnly={!editable} disabled={saving} value={editable ? name ?? savedName : profile.name}
+          onChange={event => {setName(event.target.value);setNameError("");}} />
+        {editable && <button type="submit" className="settings-action btn-accent" disabled={saving || !name?.trim() || !nameDirty}>
           {uiText("ui.MintBot.save")}
         </button>}
       </div>
+      {editable && (nameDirty || nameError) && <small id="mintbot-name-status" role={nameError ? "alert" : "status"}>
+        {nameError || uiText(saving ? "pi.saving" : "ui.DevicePanel.unsavedChanges")}
+      </small>}
       {picker && <div role="group" aria-label={uiText("mintbot.appearance")} className="mintbot-style-grid">
         {MINTBOT_STYLES.map(id => <button type="button" key={id} disabled={saving} aria-pressed={style === id}
           onClick={() => chooseAppearance(id)}><MiBoAvatar style={id} size={42} /><span>{uiText("mintbot.style." + id)}</span></button>)}
       </div>}
     </form>
-    <MintBotLayoutControls disabled={saving} />
+    <MintBotLayoutControls disabled={saving} style={style} />
     {reachable && <div className="flex flex-wrap items-center gap-2">
-      {editable && <MintBotRoleButton disabled={saving} />}
+      {canEditRole && <MintBotRoleButton disabled={saving} />}
       <button type="button" className="settings-action" onClick={() => setMemoryOpen(true)}>{uiText("memory.botDocument")}</button>
     </div>}
     {editable && <MintBotControls clearOnly />}
@@ -89,12 +168,21 @@ function GeneralSettings({ profile, chooseStyle, reachable, editable }: {
   </>;
 }
 
-function ModelSettings({ profile }: { profile: MintBotProfile }) {
+function ModelSettings({ profile, instanceId }: { profile: MintBotProfile; instanceId?: string }) {
   const api = window.electronAPI.mintBot;
   const [providers, setProviders] = useState<ApiProvidersData>();
   const [models, setModels] = useState<MintBotModel[]>([]);
   const [error, setError] = useState("");
-  const [saving, setSaving] = useState(false);
+  type Field="model"|"chatThinking";
+  const [feedback,setFeedback]=useState<{field:Field;phase:"saving"|"saved"|"error";message?:string}>();
+  const [currentModel,setCurrentModel]=useState(profile.model);
+  const [currentLevel,setCurrentLevel]=useState(profile.chatThinking);
+  const incomingModelId=profile.model?.id, incomingProvider=profile.model?.provider;
+  useEffect(()=>{setCurrentModel(incomingModelId && incomingProvider ? {id:incomingModelId,provider:incomingProvider}:undefined);},[incomingModelId,incomingProvider]);
+  useEffect(()=>{setCurrentLevel(profile.chatThinking);},[profile.chatThinking]);
+  const profileRef=useRef(profile);profileRef.current=profile;
+  const saveRevision=useRef(0), pending=useRef(false);
+  const saving=feedback?.phase==="saving";
   const refreshRevision = useRef(0);
 
   const reload = useCallback(async () => {
@@ -113,12 +201,12 @@ function ModelSettings({ profile }: { profile: MintBotProfile }) {
   useEffect(() => {
     const off = api.onProviderSettingsChanged?.(() => void reload());
     void reload();
-    return () => { refreshRevision.current++; off?.(); };
+    return () => { refreshRevision.current++; saveRevision.current++; pending.current=false; off?.(); };
   }, [api, reload]);
 
   async function persist(data: ApiProvidersData) {
     try {
-      await api.saveProviders(data);
+      await api.saveProviders(data, instanceId);
       await reload();
       return true;
     } catch (reason) {
@@ -127,50 +215,73 @@ function ModelSettings({ profile }: { profile: MintBotProfile }) {
     }
   }
 
-  async function savePreferences(preferences: Parameters<typeof api.saveProfile>[1]) {
-    setSaving(true);
+  async function savePreferences(field: Field, preferences: NonNullable<Parameters<typeof api.saveProfile>[1]>) {
+    if(pending.current)return;
+    pending.current=true;
+    const revision=++saveRevision.current, baseline=profileRef.current;
+    setFeedback({field,phase:"saving"});
     try {
-      await api.saveProfile(undefined, preferences);
+      const result=await api.saveProfile(undefined,preferences);
+      if(revision !== saveRevision.current)return;
+      // Only apply this field's receipt. Never replace newer settings received from another window.
+      const latest=profileRef.current;
+      const unchanged=field==="model"
+        ? latest.model?.provider===baseline.model?.provider && latest.model?.id===baseline.model?.id
+        : latest.chatThinking===baseline.chatThinking;
+      const matches=field==="model"
+        ? latest.model?.provider===result.model?.provider && latest.model?.id===result.model?.id
+        : latest.chatThinking===result.chatThinking;
+      if(unchanged || matches) {
+        if(field==="model")setCurrentModel(result.model);else setCurrentLevel(result.chatThinking);
+        setFeedback({field,phase:"saved"});
+      } else setFeedback(undefined);
     } catch (reason) {
-      toast(appText(String(reason)));
+      if(revision===saveRevision.current)setFeedback({field,phase:"error",message:appText(reason instanceof Error?reason.message:String(reason))});
     } finally {
-      setSaving(false);
+      if(revision===saveRevision.current)pending.current=false;
     }
   }
 
-  const active = profile.model
-    ? models.find(row => row.provider === profile.model?.provider && row.id === profile.model?.id)
+  function fieldStatus(field:Field){
+    const result=feedback?.field===field?feedback:undefined;
+    return <small id={"mintbot-pref-status-"+field} role={result?.phase==="error"?"alert":"status"}>
+      {result?.message || uiText(result?.phase==="saving"?"pi.saving":result?.phase==="saved"?"ui.EditorPanel.saved":"settings.workspace.autosave")}
+    </small>;
+  }
+
+  const active = currentModel
+    ? models.find(row => row.provider === currentModel.provider && row.id === currentModel.id)
     : models.find(row => row.isDefault);
   const provider = active?.provider ?? providers?.current;
   const options = models.filter(model => model.provider === provider).map(model => ({ value: model.id, label: model.label }));
-  const level = profile.chatThinking ?? DEFAULT_MINTBOT_THINKING;
+  const level = currentLevel ?? DEFAULT_MINTBOT_THINKING;
   const effective = resolveThinkingLevel(level, active?.thinking);
 
   return <>
     {error && <p role="alert">{error}</p>}
     <ProviderList apiProviders={providers} readSaved={api.providers} persist={persist} reload={reload} loadCatalog={api.providerCatalog} />
     <div className="mintbot-setting-field">
-      <label htmlFor="mintbot-settings-model">{uiText("ui.MintBot.model")}</label>
-      <Select id="mintbot-settings-model" block borderless menuClassName="mintbot-settings-options"
+      <div className="em-setting-status-row"><label htmlFor="mintbot-settings-model">{uiText("ui.MintBot.model")}</label>{fieldStatus("model")}</div>
+      <Select id="mintbot-settings-model" aria-describedby="mintbot-pref-status-model" block borderless menuClassName="mintbot-settings-options"
         value={active?.id ?? ""} disabled={saving || !provider || !options.length} options={options}
         placeholder={uiText("mintbot.modelNotConfigured")}
-        onChange={id => { if (provider) void savePreferences({ model: { id, provider } }); }} />
+        onChange={id => { if (provider) void savePreferences("model",{ model: { id, provider } }); }} />
     </div>
     <div className="mintbot-setting-field">
-      <label htmlFor="mintbot-settings-thinking">{uiText("ui.MintBot.chatThinking")}</label>
-      <Select id="mintbot-settings-thinking" block borderless menuClassName="mintbot-settings-options" disabled={saving}
+      <div className="em-setting-status-row"><label htmlFor="mintbot-settings-thinking">{uiText("ui.MintBot.chatThinking")}</label>{fieldStatus("chatThinking")}</div>
+      <Select id="mintbot-settings-thinking" aria-describedby="mintbot-pref-status-chatThinking" block borderless menuClassName="mintbot-settings-options" disabled={saving}
         value={level} options={MINTBOT_THINKING.map(value => ({ value, label: thinkingLevelLabel(value) }))}
-        onChange={value => void savePreferences({ chatThinking: value as MintBotChatThinking })} />
+        onChange={value => void savePreferences("chatThinking",{ chatThinking: value as MintBotChatThinking })} />
       {active?.thinking && effective !== level && <small>{uiText("ui.MintBot.effectiveThinking", { level: thinkingLevelLabel(effective) })}</small>}
     </div>
   </>;
 }
 
-export function MintBotSettings({ profile, chooseStyle = false, reachable, canManage = true }: {
-  profile: MintBotProfile; chooseStyle?: boolean; reachable: boolean; canManage?: boolean;
+export function MintBotSettings({ profile, chooseStyle = false, reachable, canManage = true, canEditRole = false, openVoice = false, instanceId }: {
+  profile: MintBotProfile; chooseStyle?: boolean; reachable: boolean; canManage?: boolean; canEditRole?: boolean; openVoice?: boolean; instanceId?: string;
 }) {
   useUiLocale();
-  const [section, setSection] = useState<Section>("general");
+  const [section, setSection] = useState<Section>(openVoice?"voice":"general");
   return <section className="mintbot-settings em-flat-fields" aria-label={uiText("ui.MintBot.settings")}>
     <nav className="mintbot-settings-nav" aria-label={uiText("ui.MintBot.settings")}>
       {sections.map(item => <button type="button" key={item} className="em-hover-control"
@@ -180,10 +291,74 @@ export function MintBotSettings({ profile, chooseStyle = false, reachable, canMa
     </nav>
     <div className="mintbot-settings-body">
       <h2>{uiText("mintbot.settingsSection." + section)}</h2>
-      {section === "general" && <GeneralSettings profile={profile} chooseStyle={chooseStyle} reachable={reachable} editable={reachable && canManage} />}
-      {section === "models" && (reachable && canManage ? <ModelSettings profile={profile} />
-        : <p role="status">{uiText(reachable ? "mintbot.settingsNeedsManager" : "mintbot.linkOffline")}</p>)}
-      {section === "devices" && <MiBoDeviceSettings reachable={reachable} />}
+      {section === "general" && <MiBoHostUpdateSettings />}
+      <SectionContent section={section} profile={profile} chooseStyle={chooseStyle} reachable={reachable} canManage={canManage} canEditRole={canEditRole} instanceId={instanceId} legacy />
     </div>
   </section>;
+}
+
+
+function SectionContent({section,profile,chooseStyle=false,reachable,canManage,canEditRole,instanceId,legacy=false}: {
+  section: MiBoSettingsSection; profile: MintBotProfile; chooseStyle?: boolean; reachable: boolean; canManage: boolean; canEditRole: boolean; instanceId?: string; legacy?: boolean;
+}) {
+  const voiceApi=window.electronAPI.mintBot.voiceAlpha;
+  return <>
+    {section === "host" && <>
+      <MintBotControls />
+      <MiBoHostUpdateSettings />
+      <MiBoDeviceSettings reachable={reachable} section="host" />
+    </>}
+      {section === "general" && <>
+        <GeneralSettings profile={profile} chooseStyle={chooseStyle} reachable={reachable} editable={reachable && canManage} canEditRole={reachable && canEditRole} />
+      </>}
+      {section === "glow" && <MiBoComposerGlowSettings />}
+      {section === "models" && (reachable && canManage ? <>
+          <ModelSettings profile={profile} instanceId={instanceId} />
+          <MintBotWebSettings />
+        </>
+        : <p role="status">{uiText(reachable ? "mintbot.settingsNeedsManager" : "mintbot.linkOffline")}</p>)}
+      {section === "voice" && (voiceApi ? <MintBotLiveSettings api={voiceApi} /> : <p role="status">{uiText("miboLive.settingsLocal")}</p>)}
+      {section === "devices" && <MiBoDeviceSettings reachable={reachable} section={legacy ? "all" : "devices"} />}
+  </>;
+}
+
+const fallbackProfile = {name: DEFAULT_MINTBOT_NAME, style: DEFAULT_MINTBOT_STYLE};
+export function MiBoSettingsPageContent({section,chooseStyle}: {section:MiBoSettingsSection;chooseStyle:boolean}) {
+  const api = window.electronAPI.mintBot;
+  const [state,setState]=useState<{availability:MintBotAvailability;profile:MintBotProfile}>();
+  const [error,setError]=useState("");
+  const localOnly=section === "voice" || section === "glow";
+  const needsProfile=section === "models" || section === "general";
+  useEffect(()=>{
+    // Local presentation and voice settings are available when the host is offline.
+    if(localOnly || !api?.availability) return;
+    let live=true, revision=0;
+    const refresh=async()=>{
+      const id=++revision;
+      try {
+        const availability=await api.availability();
+        const link=availability.link;
+        const online=availability.enabled && (!link || link.state==="connected" || link.state==="needs-model");
+        let profile=fallbackProfile as MintBotProfile;
+        if(needsProfile && online)profile=await api.profile();
+        else if(needsProfile && link?.instanceId && api.cachedHistory)profile=(await api.cachedHistory(link.instanceId,1))?.profile ?? profile;
+        if(live && id===revision){setState({availability,profile});setError("");}
+      } catch(reason){if(live && id===revision){setState(undefined);setError(appText(String(reason)));}}
+    };
+    setState(undefined);setError("");
+    void refresh();
+    const off=api.onChange?.(refresh);
+    const offDevices=api.onDevicesChanged?.(refresh);
+    return ()=>{live=false;off?.();offDevices?.();};
+  },[api,localOnly,needsProfile,section]);
+  if(section==="glow") return <div className="em-flat-fields em-settings-mibo-content"><MiBoComposerGlowSettings /></div>;
+  if (!api) return <p role="status">{uiText("mintbot.linkOffline")}</p>;
+  if(section!=="voice" && !state) return <p role={error?"alert":"status"}>{error || uiText("messages.loadingSystemConfiguration")}</p>;
+  const link=state?.availability.link;
+  const reachable=!!state?.availability.enabled && (!link || link.state==="connected" || link.state==="needs-model");
+  const profile=state?.profile ?? fallbackProfile;
+  return <div className="em-flat-fields em-settings-mibo-content">
+    <SectionContent key={link?.instanceId ?? "local"} section={section} profile={profile}
+      reachable={reachable} canManage={link?.access?.manage!==false} canEditRole={link ? link.access?.editRole===true : true} instanceId={link?.instanceId} chooseStyle={chooseStyle}/>
+  </div>;
 }

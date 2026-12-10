@@ -35,7 +35,7 @@ afterEach(() => {
   rmSync(home, { recursive: true, force: true });
 });
 
-it("uploads the bundled program to Linux and installs on the SSH target", async () => {
+it.each([undefined, "cloud", "lan", "local"] as const)("uploads and installs the Linux bundle with deployment mode %s", async deploymentMode => {
   calls.exec.mockResolvedValue({ stdout: "Linux\n" });
   const chunks: Buffer[] = [];
   calls.spawn.mockImplementation(() => {
@@ -49,19 +49,19 @@ it("uploads the bundled program to Linux and installs on the SSH target", async 
     });
     return child;
   });
-  const target = sshTargetSchema.parse({ host: "fixture-linux", user: "deploy", port: 2222 });
+  const target = sshTargetSchema.parse({ host: "fixture-linux", user: "deploy", port: 2222, deploymentMode });
   await expect(deployMiBoBySsh(target, version, file)).resolves.toEqual({ platform: "linux", lingering: true });
   expect(calls.exec).toHaveBeenCalledOnce();
   expect(calls.exec.mock.calls[0]![1]).toEqual(expect.arrayContaining(["deploy@fixture-linux", "2222", "uname -s"]));
   expect(Buffer.concat(chunks)).toEqual(bundle);
   const install = calls.spawn.mock.calls[0]![1].at(-1);
   expect(install).toContain(digest);
-  expect(install).toContain(`./install.sh '${version}'`);
+  expect(install).toContain(`./install.sh '${version}'${deploymentMode ? ` '${deploymentMode}'` : ''} >&2`);
   expect(install).not.toContain(" invite");
   expect(fetch).not.toHaveBeenCalled();
 });
 
-it("uses the same archive for Windows and transfers device TLS separately", async () => {
+it.each([undefined, "cloud", "lan", "local"] as const)("uses the same Windows archive with separate TLS and deployment mode %s", async deploymentMode => {
   let setupScript = "";
   calls.exec.mockImplementation(async (tool: string, args: string[]) => {
     if (tool === "scp") return { stdout: "" };
@@ -72,12 +72,14 @@ it("uses the same archive for Windows and transfers device TLS separately", asyn
     setupScript = script;
     return { stdout: "MIBO_WINDOWS_READY=" + JSON.stringify({ url: "https://10.20.1.15:47779", certificate: "fixture tls" }) };
   });
-  const target = sshTargetSchema.parse({ host: "fixture-windows", platform: "windows" });
+  const target = sshTargetSchema.parse({ host: "fixture-windows", platform: "windows", deploymentMode });
   await expect(deployMiBoBySsh(target, version, file)).resolves.toMatchObject({ platform: "windows" });
   const copies = calls.exec.mock.calls.filter(([tool]) => tool === "scp");
   expect(copies.map(([, args]) => args.at(-2))).toEqual([file, "fixture-cert.pem", "fixture-key.pem"]);
   expect(setupScript).toContain(digest);
   expect(setupScript).toContain(`-Version '${version}'`);
+  if (deploymentMode) expect(setupScript).toContain(`-DeploymentMode '${deploymentMode}'`);
+  else expect(setupScript).not.toContain("-DeploymentMode");
   expect(calls.spawn).not.toHaveBeenCalled();
   expect(fetch).not.toHaveBeenCalled();
 });
@@ -110,4 +112,19 @@ it("reports missing local deployment resources before contacting the target", as
   await expect(deployMiBoBySsh(target, version, path.join(home, "missing.tar.gz"))).rejects.toThrow("缺少 MiBo 通用部署包");
   expect(calls.exec).not.toHaveBeenCalled();
   expect(fetch).not.toHaveBeenCalled();
+});
+
+it("rejects an unknown deployment mode without running SSH", async () => {
+  const target = sshTargetSchema.parse({ host: "fixture-linux" });
+  const invalid = { ...target, deploymentMode: "cloud; invalid" };
+  expect(sshTargetSchema.safeParse(invalid).success).toBe(false);
+  // The public launcher also validates at the runtime boundary before building the shell command.
+  await expect(deployMiBoBySsh(invalid as typeof target, version, file)).rejects.toThrow();
+  expect(calls.exec).not.toHaveBeenCalled();
+  expect(calls.spawn).not.toHaveBeenCalled();
+});
+
+it("does not upload an archive that differs from the release manifest",async()=>{
+  await expect(deployMiBoBySsh(sshTargetSchema.parse({host:"example.invalid"}),version,file,"0".repeat(64))).rejects.toThrow("校验失败");
+  expect(calls.exec).not.toHaveBeenCalled();expect(calls.spawn).not.toHaveBeenCalled();
 });

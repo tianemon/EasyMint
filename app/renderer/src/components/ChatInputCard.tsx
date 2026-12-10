@@ -1,4 +1,5 @@
 import type { ComponentProps, ReactNode } from "react";
+import { chatSendPath } from "../lib/chat-control-icons";
 import { uiText, useUiLocale } from "../lib/i18n";
 
 export function ChatInputCard({ children, className = "" }: { children: ReactNode; className?: string }) {
@@ -14,7 +15,7 @@ export function ChatSendButton({ disabled, onClick }: { disabled: boolean; onCli
   return (
     <button type="button" className="send-btn" aria-label={uiText("common.send")} disabled={disabled} onClick={onClick}>
       <svg aria-hidden="true" width="14" height="14" viewBox="0 0 16 16" fill="currentColor">
-        <path d="M1 1l14 7-14 7 4-7-4-7z" />
+        <path d={chatSendPath} />
       </svg>
     </button>
   );

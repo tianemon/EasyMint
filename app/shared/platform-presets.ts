@@ -123,6 +123,7 @@ const PLATFORM_PRESETS: PlatformPreset[] = [
   // 排在一起用户才容易看清"这是两个不同的接入点"
   { id: "openai-codex",          label: "OpenAI Codex",             brandKey: "codex",     keyPlaceholder: "sk-..." },
   { id: "deepseek",              label: "DeepSeek",                 brandKey: "deepseek",  keyPlaceholder: "sk-..." },
+  { id: "google-ai-ultra", label: "Google AI Ultra", brandKey: "google", keyPlaceholder: "" },
   { id: "google",                label: "Google Gemini",            brandKey: "google",    keyPlaceholder: "AIza..." },
   { id: "kimi-coding",           label: "Kimi Coding",              brandKey: "kimi",      keyPlaceholder: "sk-..." },
   { id: "moonshotai",            label: "Moonshot AI",              brandKey: "kimi",      keyPlaceholder: "sk-..." },

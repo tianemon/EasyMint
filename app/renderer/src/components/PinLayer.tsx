@@ -1,6 +1,9 @@
-import { useEffect, useRef, useCallback, useMemo, useState } from "react";
-import { usePinStore, getPinZ, type Pin } from "../stores/pin-store";
+import {plainMarkdownPreview} from "../lib/markdown-preview";
+import { createContext, useContext, useEffect, useRef, useCallback, useMemo, useState } from "react";
+import { usePinStore, type Pin } from "../stores/pin-store";
 import { TextBlockView } from "./ChatBlocks";
+import { PinChecklist, useChecklistDelivery, type ChecklistDeliveryResult, type ChecklistDispatch } from "./PinChecklist";
+import { uiText } from "../lib/i18n";
 
 const CARD_W = 320;
 const EMPTY_PINS: Pin[] = [];
@@ -26,7 +29,15 @@ const RESIZE_STYLES: Record<ResizeDir, string> = {
   sw: "bottom-0 left-0 w-4 h-4 cursor-sw-resize",
 };
 
+interface Viewport {
+  store:typeof usePinStore;
+  sendResult?:(id:string,text:string,dispatch:ChecklistDispatch)=>Promise<ChecklistDeliveryResult>;
+  jump?:(entryId:string)=>void;
+  check?:(sessionId:string,id:string,item:string,checked:boolean)=>unknown;
+}
+const ViewportContext=createContext<Viewport>({store:usePinStore});
 interface PinLayerProps {
+  jump?:Viewport["jump"];
   sessionId: string;
 }
 
@@ -45,6 +56,7 @@ export function PinIcon({ className }: { className?: string }): JSX.Element {
 // ── 单个便签卡片 ─────────────────────────────────────
 
 interface PinCardProps {
+  delivery?:ReturnType<typeof useChecklistDelivery>;
   pin: Pin;
   sessionId: string;
   layerRef: React.RefObject<HTMLDivElement | null>;
@@ -52,9 +64,24 @@ interface PinCardProps {
   colorIdx: number;
 }
 
-function PinCard({ pin, sessionId, layerRef, onMinimize, colorIdx }: PinCardProps): JSX.Element {
+function PinCard({ pin, sessionId, layerRef, onMinimize, colorIdx, delivery }: PinCardProps): JSX.Element {
+  const {store:viewport,jump,check}=useContext(ViewportContext);
   const cardRef = useRef<HTMLDivElement>(null);
   const contentRef = useRef<HTMLDivElement>(null);
+  const checkPending = useRef(false);
+  const [checking,setChecking] = useState(false);
+  const [checkError,setCheckError] = useState(false);
+  async function checkItem(itemId:string,checked:boolean) {
+    if(!check || checkPending.current)return;
+    checkPending.current=true;setChecking(true);setCheckError(false);
+    try {
+      const receipt=await check(sessionId,pin.id,itemId,checked);
+      if(receipt===false)throw new Error("not saved");
+      if(pin.checklist)delivery?.confirmed(pin.checklist,itemId,checked,receipt);
+    }
+    catch {setCheckError(true);}
+    finally {checkPending.current=false;setChecking(false);}
+  }
   // 渲染 clamp：窗口缩小后便签不丢失（只影响显示，不改持久化坐标）。
   // 左右放开——允许移出边缘隐藏(露出 20px 可拖回)；上锁死不出界(y≥0)；下贴底(现状)
   const layer = layerRef.current;
@@ -70,7 +97,7 @@ function PinCard({ pin, sessionId, layerRef, onMinimize, colorIdx }: PinCardProp
     (e: React.PointerEvent<HTMLDivElement>) => {
       e.preventDefault();
       // 拖动即置顶(原卡片根 onPointerDown 置顶,为拖选对齐移到拖动/resize/click 触发)
-      usePinStore.getState().bringToFront(sessionId, pin.id);
+      viewport.getState().bringToFront(sessionId, pin.id);
       const target = e.currentTarget;
       target.setPointerCapture(e.pointerId);
       const startClientX = e.clientX;
@@ -99,12 +126,12 @@ function PinCard({ pin, sessionId, layerRef, onMinimize, colorIdx }: PinCardProp
         if (pointerX <= 8 && ev.movementX < 0) {
           snapped = true;
           // 贴纸落在便签当前高度（跟手），不再用固定堆叠槽位
-          usePinStore.getState().minimizePin(sessionId, pin.id, "left", ny);
+          viewport.getState().minimizePin(sessionId, pin.id, "left", ny);
         } else if (pointerX >= layerRect.width - 8 && ev.movementX > 0) {
           snapped = true;
-          usePinStore.getState().minimizePin(sessionId, pin.id, "right", ny);
+          viewport.getState().minimizePin(sessionId, pin.id, "right", ny);
         } else {
-          usePinStore.getState().movePin(sessionId, pin.id, nx, ny);
+          viewport.getState().movePin(sessionId, pin.id, nx, ny);
         }
       };
       const onUp = () => {
@@ -114,7 +141,7 @@ function PinCard({ pin, sessionId, layerRef, onMinimize, colorIdx }: PinCardProp
         target.removeEventListener("pointerup", onUp);
         target.removeEventListener("pointercancel", onUp);
         window.removeEventListener("pointerup", onUp);
-        usePinStore.getState().persistPins(sessionId);
+        viewport.getState().persistPins(sessionId);
       };
       let released = false;
       target.addEventListener("pointermove", onMove);
@@ -130,7 +157,7 @@ function PinCard({ pin, sessionId, layerRef, onMinimize, colorIdx }: PinCardProp
     e.preventDefault();
     e.stopPropagation();
     // resize 即置顶(同 onDragStart)
-    usePinStore.getState().bringToFront(sessionId, pin.id);
+    viewport.getState().bringToFront(sessionId, pin.id);
     const target = e.currentTarget;
     target.setPointerCapture(e.pointerId);
     const startClientX = e.clientX;
@@ -186,7 +213,7 @@ function PinCard({ pin, sessionId, layerRef, onMinimize, colorIdx }: PinCardProp
         nh = Math.min(Math.max(minH, nh), maxH);
       }
 
-      const store = usePinStore.getState();
+      const store = viewport.getState();
       if (dir.includes("w") || dir.includes("n")) store.movePin(sessionId, pin.id, nx, ny);
       store.resizePin(sessionId, pin.id, nw, nh);
     };
@@ -199,7 +226,7 @@ function PinCard({ pin, sessionId, layerRef, onMinimize, colorIdx }: PinCardProp
       target.removeEventListener("pointerup", onUp);
       target.removeEventListener("pointercancel", onUp);
       window.removeEventListener("pointerup", onUp);
-      usePinStore.getState().persistPins(sessionId);
+      viewport.getState().persistPins(sessionId);
     };
     target.addEventListener("pointermove", onMove);
     target.addEventListener("pointerup", onUp);
@@ -212,26 +239,30 @@ function PinCard({ pin, sessionId, layerRef, onMinimize, colorIdx }: PinCardProp
   // 让 mousedown 阶段 DOM 静止,与消息气泡的拖选路径一致;拖动/resize 路径仍按下即置顶
   return (
     <div
-      className="absolute rounded-[var(--radius-lg)] bg-surface-elevated shadow-xl overflow-hidden animate-[card-in_200ms_ease-out]"
-      style={{ left: x, top: y, width: pin.width || CARD_W, zIndex: getPinZ(pin.id) ?? (pin.z || 0) }}
+      className="absolute rounded-[var(--radius-lg)] bg-surface-elevated shadow-xl overflow-hidden animate-[card-in_200ms_ease-out] motion-reduce:animate-none"
+      style={{ left: x, top: y, width: pin.width || CARD_W, zIndex: viewport.getState().getPinZ(pin.id) ?? (pin.z || 0) }}
       ref={cardRef}
-      data-pin-id={pin.id}
-      onClick={() => usePinStore.getState().bringToFront(sessionId, pin.id)}
+      data-pin-id={pin.id} data-pin-scope={sessionId}
+      onClick={() => viewport.getState().bringToFront(sessionId, pin.id)}
     >
       {/* 颜色标识条 */}
       <div className={`absolute left-0 top-0 bottom-0 w-[3px] ${CARD_COLORS[colorIdx]}`} />
-      {/* 标题栏（拖动把手） */}
+      {/* 只保留贴边操作与拖动区域，正文首行不再重复。 */}
       <div
-        className="flex items-center gap-1.5 px-3 py-1.5 bg-surface-alt cursor-grab active:cursor-grabbing select-none"
+        className="flex justify-end items-center gap-1 px-2.5 pt-1.5 cursor-grab active:cursor-grabbing select-none"
+        data-pin-controls=""
         onPointerDown={onDragStart}
       >
-        <PinIcon className="w-3 h-3 text-text-secondary shrink-0" />
-        <span className="flex-1 text-xs font-medium text-text-primary truncate">{pin.title}</span>
+        {pin.sourceEntryId && jump && <button type="button" aria-label={uiText("mibo.pinOriginal")} title={uiText("mibo.pinOriginal")}
+          className="w-5 h-5 grid place-items-center rounded text-text-secondary hover:bg-surface-hover hover:text-text-primary"
+          onPointerDown={e=>e.stopPropagation()} onClick={()=>jump(pin.sourceEntryId!)}>
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.6" className="w-3.5 h-3.5" aria-hidden="true"><path d="M9 18H6a3 3 0 0 1-3-3V6a3 3 0 0 1 3-3h12a3 3 0 0 1 3 3v9a3 3 0 0 1-3 3h-4l-5 4z"/></svg>
+        </button>}
         <button
           className="w-5 h-5 flex items-center justify-center rounded-[var(--radius-lg)] text-text-secondary hover:text-text-primary hover:bg-surface-hover transition-colors"
          
           onPointerDown={(e) => e.stopPropagation()}
-          onClick={onMinimize}
+          aria-label={uiText("pin.collapse")} title={uiText("pin.collapse")} onClick={onMinimize}
         >
           <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" className="w-3 h-3"><path d="M3 8h10" /></svg>
         </button>
@@ -239,14 +270,17 @@ function PinCard({ pin, sessionId, layerRef, onMinimize, colorIdx }: PinCardProp
           className="w-5 h-5 flex items-center justify-center rounded-[var(--radius-lg)] text-text-secondary hover:text-text-primary hover:bg-surface-hover transition-colors"
          
           onPointerDown={(e) => e.stopPropagation()}
-          onClick={() => usePinStore.getState().removePin(sessionId, pin.id)}
+          aria-label={uiText("ui.SessionHistory.unpin")} title={uiText("ui.SessionHistory.unpin")} onClick={() => viewport.getState().removePin(sessionId, pin.id)}
         >
           <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" className="w-3 h-3"><path d="M4 4l8 8M12 4L4 12" /></svg>
         </button>
       </div>
       {/* 内容区：Markdown 快照，超高滚动 */}
-      <div ref={contentRef} className="px-3 py-2 overflow-y-auto selectable" style={pin.height ? { height: pin.height } : { maxHeight: layer ? layer.clientHeight * 0.4 : "40vh" }}>
-        <TextBlockView block={{ kind: "text", text: pin.content }} />
+      <div ref={contentRef} className="px-3 pt-1 pb-2 overflow-y-auto selectable" style={pin.height ? { height: pin.height } : { maxHeight: layer ? layer.clientHeight * 0.4 : "40vh" }}>
+        {pin.checklist
+          ? <PinChecklist checklist={pin.checklist} delivery={delivery} onCheck={checkItem} readOnly={checking || !check}/>
+          : <TextBlockView block={{ kind: "text", text: pin.content }} />}
+        {checkError && <p className="mt-1 text-xs text-danger" role="alert">{uiText("pin.checklist.saveFailed")}</p>}
       </div>
       {/* 四周/拐角 resize 拖拽区（透明，hover 显示光标） */}
       {(Object.keys(RESIZE_STYLES) as ResizeDir[]).map((dir) => (
@@ -263,6 +297,11 @@ function PinCard({ pin, sessionId, layerRef, onMinimize, colorIdx }: PinCardProp
 
 // ── 书签贴纸 ─────────────────────────────────────────
 
+function visiblePinTitle(pin:Pin):string {
+  return (pin.content?plainMarkdownPreview(pin.content,true).slice(0,60):"")
+    || plainMarkdownPreview(pin.title,true) || uiText("ui.pin-store.note");
+}
+
 interface PinTabProps {
   pin: Pin;
   sessionId: string;
@@ -275,11 +314,17 @@ interface PinTabProps {
 /** 书签贴纸：吸附在容器左右边缘的矩形贴纸；同边默认层叠（露出 10px 下缘），
     可沿边缘拖动单独吸附；hover 向容器内侧平滑抽出横条显示标题；点击展开 */
 function PinTab({ pin, sessionId, layerRef, slotY, colorIdx }: PinTabProps): JSX.Element {
+  const {store:viewport}=useContext(ViewportContext);
   const edge = pin.edge || "right";
   const layer = layerRef.current;
   const x = edge === "right" ? (layer ? layer.clientWidth - TAB_W : 0) : 0;
   const y = slotY ?? (pin.y < 0 || !layer ? 16 : Math.min(Math.max(0, pin.y), Math.max(0, layer.clientHeight - TAB_H - 4)));
   const [hovered, setHovered] = useState(false);
+
+  const expand=useCallback(()=>{
+    const width=layerRef.current?.clientWidth??0;
+    viewport.getState().expandPin(sessionId,pin.id,edge==="right"?Math.max(16,width-(pin.width||CARD_W)-16):16,pin.y<0?16:pin.y);
+  },[viewport,sessionId,pin.id,pin.width,pin.y,edge,layerRef]);
 
   // 贴纸拖动：只改 y（沿边缘滑动），位移 > 3px 视为拖动，否则视为点击展开
   const onDragStart = useCallback((e: React.PointerEvent<HTMLDivElement>) => {
@@ -298,14 +343,14 @@ function PinTab({ pin, sessionId, layerRef, slotY, colorIdx }: PinTabProps): JSX
       if (Math.abs(dy) > 3) moved = true;
       const ny = Math.min(Math.max(0, startPinY + dy), Math.max(0, layerEl.clientHeight - TAB_H - 4));
       const nx = edge === "left" ? 0 : layerEl.clientWidth - TAB_W;
-      usePinStore.getState().movePin(sessionId, pin.id, nx, ny);
+      viewport.getState().movePin(sessionId, pin.id, nx, ny);
     };
     const onUp = () => {
       target.removeEventListener("pointermove", onMove);
       target.removeEventListener("pointerup", onUp);
       target.removeEventListener("pointercancel", onUp);
       if (moved) {
-        const store = usePinStore.getState();
+        const store = viewport.getState();
         const cur = store.pinsBySession[sessionId]?.find((p) => p.id === pin.id);
         // 手动叠放自动错开：与同边已定位贴纸重叠（<10px）时下移 10px
         let finalY = cur?.y ?? 16;
@@ -324,18 +369,13 @@ function PinTab({ pin, sessionId, layerRef, slotY, colorIdx }: PinTabProps): JSX
         }
         store.persistPins(sessionId);
       } else {
-        // 无位移 → 点击展开：卡片出现在贴纸边内侧
-        const layerEl = layerRef.current;
-        const cardW = pin.width || CARD_W;
-        const ex = edge === "right" ? (layerEl ? Math.max(16, layerEl.clientWidth - cardW - 16) : 16) : 16;
-        const ey = pin.y < 0 ? 16 : pin.y;
-        usePinStore.getState().expandPin(sessionId, pin.id, ex, ey);
+        expand();
       }
     };
     target.addEventListener("pointermove", onMove);
     target.addEventListener("pointerup", onUp);
     target.addEventListener("pointercancel", onUp);
-  }, [pin.id, y, pin.width, sessionId, edge, layerRef]);
+  }, [viewport,expand,pin.id,y,sessionId,edge,layerRef]);
 
   return (
     <div
@@ -347,17 +387,20 @@ function PinTab({ pin, sessionId, layerRef, slotY, colorIdx }: PinTabProps): JSX
         width: hovered ? EXT_W : TAB_W,
         transform: hovered && edge === "right" ? `translateX(-${EXT_W - TAB_W}px)` : "none",
         transition: "width 200ms ease-out, transform 200ms ease-out",
-        zIndex: getPinZ(pin.id) ?? (pin.z || 0), // 与卡片共用层级,贴纸/卡片层叠顺序一致
+        zIndex: viewport.getState().getPinZ(pin.id) ?? (pin.z || 0), // 与卡片共用层级,贴纸/卡片层叠顺序一致
       }}
-      data-pin-id={pin.id}
+      data-pin-id={pin.id} data-pin-scope={sessionId}
       
       onPointerDown={onDragStart}
+      role="button" aria-label={visiblePinTitle(pin)} tabIndex={0}
+      onKeyDown={e=>{if(e.key==="Enter"||e.key===" "){e.preventDefault();expand();}}}
+      onFocus={()=>setHovered(true)} onBlur={()=>setHovered(false)}
       onPointerEnter={() => setHovered(true)}
       onPointerLeave={() => setHovered(false)}
     >
       <div className="flex items-center gap-1.5 h-full px-1.5">
         <PinIcon className={`w-3 h-3 text-white shrink-0 transition-opacity duration-200 ${hovered ? "opacity-100" : "opacity-0"}`} />
-        <span className={`text-[length:var(--text-11)] text-white truncate min-w-0 transition-opacity duration-200 ${hovered ? "opacity-100" : "opacity-0"}`}>{pin.title}</span>
+        <span className={`text-[length:var(--text-11)] text-white truncate min-w-0 transition-opacity duration-200 ${hovered ? "opacity-100" : "opacity-0"}`}>{visiblePinTitle(pin)}</span>
       </div>
     </div>
   );
@@ -365,8 +408,43 @@ function PinTab({ pin, sessionId, layerRef, slotY, colorIdx }: PinTabProps): JSX
 
 // ── 悬浮层 ───────────────────────────────────────────
 
-export function PinLayer({ sessionId }: PinLayerProps): JSX.Element {
-  const pins = usePinStore((s) => s.pinsBySession[sessionId]) || EMPTY_PINS;
+export function PinLayer({sessionId,messages,onJump,onMissing,sendResult}:{
+  sessionId:string;
+  sendResult?:Viewport["sendResult"];
+  messages:readonly {id:number;entryId?:string}[];
+  onJump:(id:number)=>void;
+  onMissing:()=>void;
+}){
+  function jump(entryId:string){
+    const source=messages.find(message=>message.entryId===entryId);
+    if(source)onJump(source.id);else onMissing();
+  }
+  // 挂载 / 切会话时加载便签
+  useEffect(() => {
+    if (!window.electronAPI?.pin?.get) return;
+    const api=window.electronAPI.pin;
+    let live=true,revision=0;
+    function refresh(){
+      const current=++revision;
+      return api.get(sessionId).then(loaded=>{
+        if(live && current===revision)usePinStore.getState().loadPins(sessionId,loaded);
+      }).catch((error:unknown)=>console.error("[pin] load failed",error));
+    }
+    const off=api.onChanged?.(changed=>{if(changed===sessionId)void refresh();});
+    void refresh();
+    return ()=>{live=false;off?.();};
+  }, [sessionId]);
+
+  return <SharedPinLayer sessionId={sessionId} store={usePinStore} sendResult={sendResult} jump={jump} check={window.electronAPI?.pin?.check}/>;
+}
+
+export function SharedPinLayer({sessionId,...view}:Viewport & PinLayerProps){
+  return <ViewportContext.Provider value={view}><PinSurface sessionId={sessionId}/></ViewportContext.Provider>;
+}
+
+function PinSurface({sessionId}:PinLayerProps){
+  const {store:viewport}=useContext(ViewportContext);
+  const pins = viewport((s) => s.pinsBySession[sessionId]) || EMPTY_PINS;
   const layerRef = useRef<HTMLDivElement>(null);
 
   // 贴纸层叠偏移：同边未单独定位（y<0）的贴纸层叠在同一锚点，第 c 张露出 10px 下缘
@@ -383,20 +461,6 @@ export function PinLayer({ sessionId }: PinLayerProps): JSX.Element {
     return slots;
   }, [pins]);
 
-  // 挂载 / 切会话时加载便签
-  useEffect(() => {
-    let cancelled = false;
-    // dev server 等无 electronAPI 环境直接跳过（与 pin-store.persistPins 守卫一致）
-    if (typeof window === "undefined" || !window.electronAPI?.pin?.get) return;
-    window.electronAPI.pin.get(sessionId).then((loaded) => {
-      if (!cancelled) usePinStore.getState().loadPins(sessionId, loaded);
-    }).catch((e: unknown) => {
-      console.error("[pin] load failed", e);
-      if (!cancelled) usePinStore.getState().loadPins(sessionId, []);
-    });
-    return () => { cancelled = true; };
-  }, [sessionId]);
-
   // 新便签（x==-1 && y==-1 未定位标记）分配默认位置：右上角错开堆叠，分配后持久化。
   // 注意:不能只用 x<0 判断——便签拖出左边缘隐藏时 x 也为负,会被误当成新便签拉回右上角
   useEffect(() => {
@@ -404,7 +468,7 @@ export function PinLayer({ sessionId }: PinLayerProps): JSX.Element {
     if (!el) return;
     const unpositioned = pins.filter((p) => p.x === -1 && p.y === -1);
     if (unpositioned.length === 0) return;
-    const store = usePinStore.getState();
+    const store = viewport.getState();
     const positionedCount = pins.length - unpositioned.length;
     unpositioned.forEach((p, i) => {
       const idx = (positionedCount + i) % 5;
@@ -417,11 +481,11 @@ export function PinLayer({ sessionId }: PinLayerProps): JSX.Element {
   const handleMinimize = useCallback((pinId: string) => {
     const el = layerRef.current;
     if (!el) return;
-    const pin = usePinStore.getState().pinsBySession[sessionId]?.find((p) => p.id === pinId);
+    const pin = viewport.getState().pinsBySession[sessionId]?.find((p) => p.id === pinId);
     if (!pin) return;
     const cardW = pin.width || CARD_W;
     const edge: "left" | "right" = pin.x < el.clientWidth - pin.x - cardW ? "left" : "right";
-    usePinStore.getState().minimizePin(sessionId, pinId, edge, pin.y);
+    viewport.getState().minimizePin(sessionId, pinId, edge, pin.y);
   }, [sessionId]);
 
   return (
@@ -431,15 +495,19 @@ export function PinLayer({ sessionId }: PinLayerProps): JSX.Element {
       {pins.map((pin, i) => {
         const colorIdx = pin.colorIdx ?? (i % 8);
         return (
-          <div key={pin.id} className="pointer-events-auto contents">
-            {pin.minimized ? (
-              <PinTab pin={pin} sessionId={sessionId} layerRef={layerRef} slotY={tabSlots[pin.id]} colorIdx={colorIdx} />
-            ) : (
-              <PinCard pin={pin} sessionId={sessionId} layerRef={layerRef} onMinimize={() => handleMinimize(pin.id)} colorIdx={colorIdx} />
-            )}
-          </div>
+          <PinItem key={JSON.stringify([sessionId,pin.id])} pin={pin} sessionId={sessionId} layerRef={layerRef}
+            slotY={tabSlots[pin.id]} colorIdx={colorIdx} onMinimize={()=>handleMinimize(pin.id)}/>
         );
       })}
     </div>
   );
+}
+
+function PinItem({slotY,...props}:PinCardProps & {slotY?:number}){
+  const {pin}=props;
+  const {sendResult}=useContext(ViewportContext);
+  const delivery=useChecklistDelivery(pin.checklist,sendResult?(text,dispatch)=>sendResult(pin.id,text,dispatch):undefined);
+  return <div className="pointer-events-auto contents">
+    {pin.minimized?<PinTab {...props} slotY={slotY}/>:<PinCard {...props} delivery={delivery}/>}
+  </div>;
 }

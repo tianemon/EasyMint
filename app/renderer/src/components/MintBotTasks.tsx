@@ -1,3 +1,6 @@
+import {plainMarkdownPreview} from "../lib/markdown-preview";
+import type { WatchListRow } from "@shared/mintbot-watch";
+import { MintBotFollowUps } from "./MintBotFollowUps";
 import { useEffect, useRef, useState, type ReactNode, type RefObject } from "react";
 import type { MintBotChatMessage, MintBotTopicDetails, MintBotTopicSummary, MintBotTopicView } from "@shared/mintbot";
 import { appText, uiText, useUiLocale } from "../lib/i18n";
@@ -13,7 +16,7 @@ function TopicReply({topic,onSend,error}: {topic:MintBotTopicDetails;onSend:Send
   const [sending,setSending]=useState(false);
   const mounted=useRef(true);
   useEffect(() => { mounted.current = true; return () => { mounted.current = false; }; }, []);
-  const label=uiText("ui.MintBot.topicReply",{title:topic.title});
+  const label=uiText("ui.MintBot.topicReply",{title:plainMarkdownPreview(topic.title,true)});
   async function submit() {
     if (sending || !text.trim()) return;
     setSending(true);
@@ -54,6 +57,7 @@ export function MintBotTasks({anchor, initialTopicId,onClose,onSend,sendError,re
   const api=window.electronAPI.mintBot;
   const popup = useRef<HTMLDivElement>(null);
   const [topics,setTopics]=useState<MintBotTopicSummary[]>([]);
+  const [watchRows, setWatchRows] = useState<WatchListRow[]>([]);
   const [selected,setSelected]=useState(initialTopicId);
   const [conversation,setConversation]=useState(!!initialTopicId);
   const [detail,setDetail]=useState<MintBotTopicView>();
@@ -62,6 +66,8 @@ export function MintBotTasks({anchor, initialTopicId,onClose,onSend,sendError,re
   const [error,setError]=useState("");
   const [retry,setRetry]=useState(0);
   const current=detail?.topic.id===selected ? detail : undefined;
+  const statusText=(topic:MintBotTopicSummary)=>uiText(topic.executionStatus
+    ? "ui.MintBot.executionStatus."+topic.executionStatus : "ui.MintBot.topicState."+topic.state);
 
   useEffect(()=>{
     let revision=0;
@@ -72,8 +78,10 @@ export function MintBotTasks({anchor, initialTopicId,onClose,onSend,sendError,re
           const next=await api.topic(selected,conversation ? historyLimit : undefined);
           if (id===revision) setDetail(next);
         } else {
-          const next=await api.topics();
-          if (id===revision) setTopics(next);
+          const [next, watches] = await Promise.all([
+            api.topics(), api.followUps?.().catch(() => []),
+          ]);
+          if (id===revision) { setTopics(next); setWatchRows(watches ?? []); }
         }
         if (id===revision) setError("");
       } catch (err) {
@@ -83,8 +91,9 @@ export function MintBotTasks({anchor, initialTopicId,onClose,onSend,sendError,re
       }
     }
     const unsubscribe=api.onChange(()=>void refresh());
+    const unsubscribeTasks=api.onTasksChanged?.(()=>void refresh());
     void refresh();
-    return ()=>{revision++;unsubscribe();};
+    return ()=>{revision++;unsubscribe();unsubscribeTasks?.();};
   },[api,selected,conversation,historyLimit,retry]);
 
   function select(id?:string,showConversation=false) {
@@ -107,18 +116,25 @@ export function MintBotTasks({anchor, initialTopicId,onClose,onSend,sendError,re
         </div>}
         {!selected && !loading && !error && topics.length===0 && <p className="text-text-secondary">{uiText("ui.MintBot.noTopics")}</p>}
         {!selected && topics.map((topic,index)=>{
-          const day=date.format(topic.updatedAt);
+          const day=topic.updatedAt ? date.format(topic.updatedAt) : undefined;
           return <div key={topic.id}>
-            {(index===0 || date.format(topics[index-1]!.updatedAt)!==day) && <h3 className="mintbot-topic-day">{day}</h3>}
+            {day && (index===0 || !topics[index-1]!.updatedAt || date.format(topics[index-1]!.updatedAt)!==day) && <h3 className="mintbot-topic-day">{day}</h3>}
             <button type="button" className="mintbot-task-row" onClick={()=>select(topic.id)}>
-              <strong>{topic.title}</strong>
-              <span>{uiText("ui.MintBot.topicState."+topic.state)}{topic.summary && <> · {topic.summary}</>}</span>
+              <strong>{plainMarkdownPreview(topic.title,true)}</strong>
+              <span>{topic.scheduleId ? topic.summary : <>{statusText(topic)}{topic.summary && <> · {topic.summary}</>}</>}</span>
             </button>
           </div>;
         })}
+        {!selected && <MintBotFollowUps rows={watchRows} save={async change => {
+          try {
+            const row = await api.editFollowUp(change);
+            setWatchRows(rows => rows.map(existing => existing.id === row.id && existing.version <= row.version ? row : existing));
+            return row;
+          } catch (reason) { setRetry(value => value + 1); throw reason; }
+        }} />}
         {current && !conversation && <div className="mintbot-topic-detail">
           <div>
-            <span className="mintbot-topic-status">{uiText("ui.MintBot.topicState."+current.topic.state)}</span>
+            {!current.topic.scheduleId && <span className="mintbot-topic-status">{statusText(current.topic)}</span>}
             {current.topic.summary && <p>{current.topic.summary}</p>}
           </div>
           {current.topic.progress.length>0 && <section>

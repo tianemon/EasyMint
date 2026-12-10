@@ -1,8 +1,8 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
-import type { MintBotCompanionState } from "@shared/mintbot";
+import type { MintBotCompanionState, MintBotApi } from "@shared/mintbot";
 import atlas from "../assets/mibo/catgirl-nap-atlas.webp";
 import layout from "../assets/mibo/frames.json";
-import { loadMiboAtlas, miboLookDirection } from "./mibo-art";
+import { loadMiboAtlas, miboLookDirection, miboLookStep, miboLookStepMs } from "./mibo-art";
 
 type Frame = typeof layout.cells[number];
 const frames = (state: Frame["state"]) => layout.cells.filter(cell => cell.state === state).sort((a,b) => a.column - b.column);
@@ -34,7 +34,7 @@ export function MiBoNapPortrait({size}: {size:number}) {
   }}/>;
 }
 
-export function MiBoNapCompanion({size,badge,activation}: {size:number;badge?:ReactNode;activation:number}) {
+export function MiBoNapCompanion({size,badge,activation,stateSource:api}: {size:number;badge?:ReactNode;activation:number;stateSource?:Pick<MintBotApi,"companionState"|"onCompanionChanged">}) {
   const pet = useRef<HTMLSpanElement>(null);
   const sprite = useRef<HTMLSpanElement>(null);
   const greet = useRef<() => void>(() => {});
@@ -45,13 +45,12 @@ export function MiBoNapCompanion({size,badge,activation}: {size:number;badge?:Re
     const element = pet.current!;
     const artwork = sprite.current!;
     const motion = window.matchMedia("(prefers-reduced-motion: reduce)");
-    const api = window.electronAPI?.mintBot;
     let alive = true, ready = false, following = false;
     let phase:MintBotCompanionState["phase"] = "idle";
     let gesture:Gesture | undefined;
     let playing:Action | undefined;
     let frameTimer:number | undefined, followTimer:number | undefined, hoverTimer:number | undefined;
-    let direction:number | undefined;
+    let direction:number | undefined, shownDirection:number | undefined;
     let generation:string | undefined, noticeSequence = 0, receivedUpdate = false;
 
     function stopFrames() {
@@ -86,8 +85,12 @@ export function MiBoNapCompanion({size,badge,activation}: {size:number;badge?:Re
       const action = selectedAction();
       if (!ready || document.hidden || motion.matches || action === undefined) {
         stopFrames();
-        setFrame(action ? actions[action].frames[0]! : gaze.get(direction) ?? standing);
+        shownDirection = action ? undefined : miboLookStep(shownDirection, direction);
+        setFrame(action ? actions[action].frames[0]! : gaze.get(shownDirection) ?? standing);
+        if (ready && !document.hidden && !motion.matches && !action && shownDirection !== direction)
+          frameTimer = window.setTimeout(sync, miboLookStepMs);
       } else if (playing !== action) {
+        shownDirection = undefined;
         stopFrames();
         play(action);
       }
@@ -195,7 +198,7 @@ export function MiBoNapCompanion({size,badge,activation}: {size:number;badge?:Re
       element.removeEventListener("pointerenter",enter);
       element.removeEventListener("pointerleave",leave);
     };
-  },[]);
+  },[api]);
 
   useEffect(()=>{
     if (lastActivation.current === activation) return;

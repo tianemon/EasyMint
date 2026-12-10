@@ -6,7 +6,7 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import type { ProjectService } from "./project-service";
-import { historyServer } from "./mintbot-history-mcp";
+import { createMintBotHistoryTools, historyServer, type MintBotProjectReader } from "./mintbot-history-mcp";
 import { readProjectSession, readProjectSessionBranch, selectedRange } from "./project-session-read";
 import { getDefineToolFn } from "./pi-sdk";
 import { createProjectMemoryReadTool } from "./mintbot-project-memory";
@@ -248,4 +248,15 @@ it("uses the question's local day when a relative history search runs after midn
   const requestedAt = new Date(2026,11,2,23,58);
   const result = await readProjectSession(projects,{action:"search_turns",project:"b",query:"核对",day:"昨天"},undefined,home,requestedAt);
   expect(result).toMatchObject({hits:[{turnRef:"y"}]});
+});
+
+it.each(["project_access_denied","device_offline"] as const)("passes %s to the model without inventing an empty-catalog receipt", async status => {
+  const onRead = vi.fn();
+  const restricted = {status,message:"本机项目目录未读到。"};
+  const reader: MintBotProjectReader = {read:async()=>restricted};
+  const [tool] = createMintBotHistoryTools(await getDefineToolFn(),projects,onRead,undefined,undefined,reader);
+  const response = await tool.execute("lookup",{action:"list_projects"},undefined,undefined,{} as never);
+  expect((response.content[0] as {text:string}).text).toBe(JSON.stringify(restricted));
+  expect(response.details).toEqual({});
+  expect(onRead).not.toHaveBeenCalled();
 });

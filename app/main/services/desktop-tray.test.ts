@@ -78,6 +78,23 @@ describe("close to tray lifecycle",()=>{
   expect(mocks.quit).toHaveBeenCalledOnce();expect(remember).not.toHaveBeenCalled();expect(window.hide).not.toHaveBeenCalled();
   expect(window.close().preventDefault).not.toHaveBeenCalled();
  });
+ it("persists don't remind when the user explicitly chooses Quit in the prompt",async()=>{
+  const window=track();ready(window);window.close();
+  remember.mockRejectedValueOnce(new Error("disk readonly"));
+  await expect(answer(window,{hide:false,quit:true,dontRemind:true})).rejects.toThrow("disk readonly");
+  expect(mocks.quit).not.toHaveBeenCalled();
+  await answer(window,{hide:false,quit:true,dontRemind:true});
+  expect(remember).toHaveBeenCalledTimes(2);
+  expect(mocks.quit).toHaveBeenCalledOnce();
+ });
+ it("stays in the background only while there is a tray or macOS Dock restore route",()=>{
+  usePlatform("win32");expect(tray.canStayInBackground()).toBe(true);
+  nativeTray().destroyed=true;
+  expect(tray.canStayInBackground()).toBe(false);
+  usePlatform("darwin");nativeTray().destroyed=true;
+  expect(tray.canStayInBackground()).toBe(true);
+  tray.beginQuit();expect(tray.canStayInBackground()).toBe(false);
+ });
  it("deduplicates native closes, cancels safely and persists the notice choice only on confirmation",async()=>{
   const window=new FakeWindow();tray.attach(window.asWindow());ready(window);
   expect(window.close().preventDefault).toHaveBeenCalledOnce();window.close();expect(window.webContents.send).toHaveBeenCalledOnce();expect(window.hide).not.toHaveBeenCalled();

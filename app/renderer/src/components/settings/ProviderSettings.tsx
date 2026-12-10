@@ -44,6 +44,7 @@ function apiTypeLabel(api: string): string {
     "openai-completions": "OpenAI Completions",
     "openai-responses": "OpenAI Responses",
     "google-generative-ai": "Google Gemini",
+    "google-interactions": "Google Interactions",
     "google-vertex": "Google Vertex",
     "mistral-conversations": "Mistral",
     "openai-codex-responses": "OpenAI Codex",
@@ -54,6 +55,15 @@ function apiTypeLabel(api: string): string {
 export const ProviderForm = forwardRef<ProviderFormHandle, ProviderFormProps>(
   function ProviderForm({ onSave, onCancel, initial, bare, loadCatalog }: ProviderFormProps, ref) {
   useUiLocale();
+  const [availableProviderIds, setAvailableProviderIds] = useState<string[]>([]);
+  useEffect(() => {
+    if (loadCatalog) return;
+    let active = true;
+    void window.electronAPI.agent.getPiProviders().then(providers => {
+      if (active) setAvailableProviderIds(providers.map(provider => provider.id));
+    }).catch(() => {});
+    return () => { active = false; };
+  }, [loadCatalog]);
   const [presetId, setPresetId] = useState<string>(initial?.presetId || "custom");
   const preset = getPreset(presetId);
   const isCustom = presetId === "custom" || initial?.presetId === "custom";
@@ -238,7 +248,7 @@ export const ProviderForm = forwardRef<ProviderFormHandle, ProviderFormProps>(
   useImperativeHandle(ref, () => ({ save: handleSave }));
 
   const SELF_PROVIDER = { value: "custom", label: uiText("ui.ProviderSettings.customProvider"), icon: "" };
-  const SELF_PROVIDER_OPTIONS = [SELF_PROVIDER, ...providerSelectOptions().filter(option => !loadCatalog || option.value !== "openai-codex")];
+  const SELF_PROVIDER_OPTIONS = [SELF_PROVIDER, ...providerSelectOptions(availableProviderIds).filter(option => !loadCatalog || option.value !== "openai-codex")];
 
   return (
     <div className="space-y-4">
@@ -362,7 +372,7 @@ export const ProviderForm = forwardRef<ProviderFormHandle, ProviderFormProps>(
           <div className="relative">
             <input type={showKey ? "text" : "password"}
               className="em-input em-input-compact w-full h-8 px-2.5 pr-9 text-text-primary text-xs transition-colors"
-              placeholder={loadCatalog && initial ? uiText("mintbot.providerKeyReplacement") : preset?.keyPlaceholder || "sk-..."} value={apiKey}
+              placeholder={loadCatalog && initial ? ("keyConfigured" in initial && initial.keyConfigured ? "••••••••" : uiText("mintbot.providerKeyReplacement")) : preset?.keyPlaceholder || "sk-..."} value={apiKey}
               onChange={(e) => setApiKey(e.target.value)} />
             <button type="button" className="absolute right-2.5 top-1/2 -translate-y-1/2 text-text-secondary hover:text-text-primary transition-colors"
               onClick={() => setShowKey(!showKey)}>

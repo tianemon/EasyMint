@@ -1,12 +1,7 @@
 import { researchJournalAllowed } from "./mintbot-agent-pool";
 import type { MintBotTaskRun } from "../../shared/mintbot";
 import { expect, it } from "vitest";
-import { requestsFreshSession, researchCandidates, rankTaskCandidates } from "./mintbot-agent-pool";
-
-it("retains a user's requested fresh worker session", () => {
-  expect(requestsFreshSession("新开一个项目会话，不要沿用之前的")).toBe(true);
-  expect(requestsFreshSession("不要新建会话，交给当前会话")).toBe(false);
-});
+import { researchCandidates, rankTaskCandidates } from "./mintbot-agent-pool";
 
 it("uses the entire agent journal to validate reuse across projects, including old records and revisions", () => {
   const task = (id: string, agentId: string, projectId: string, researchScope?: MintBotTaskRun["researchScope"]): MintBotTaskRun => ({

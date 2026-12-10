@@ -203,3 +203,97 @@ it("gates automatic checks and notices without affecting explicit work, and reti
   expect(store.claimNotice(true, expiry)).toBeUndefined();
   expect(store.claimNotice(true, due)?.id).toBe(automatic.id);
 });
+
+it("queues a frequency suggestion based on verified outcomes without changing user-owned fields", () => {
+  const item = store.add(question, { requestId: "settings", operation: "test" });
+  const configured = store.editSettings({ action: "edit", id: item.id, version: item.version,
+    changes: { intervalMinutes: 12, notification: "changes" } }, false, item.nextAt!);
+  const unchanged: FollowUpResult = { kind: "unchanged", summary: "没有变化。", evidence };
+  for (let i = 0; i < 5; i++) {
+    // Start after the field's cooldown; the five checks can now support a suggestion.
+    const at = item.nextAt! + 3 * 86_400_000 + i * 12 * 60_000;
+    expect(store.finishCheck(store.claimCheck(at)!, unchanged, at)).toBe(false);
+  }
+  const reopened = new MintBotInputs(home, generation).followUps;
+  const [row] = reopened.settingsList(false);
+  expect(row).toMatchObject({ version: configured.version, settings: { intervalMinutes: 12, notification: "changes" },
+    locks: ["intervalMinutes", "notification"], suggestions: [{ field: "intervalMinutes", value: 24 }] });
+  const approved = reopened.editSettings({ action: "approve", id: item.id, version: row.version,
+    suggestionId: row.suggestions[0].id }, false);
+  expect(approved).toMatchObject({ settings: { intervalMinutes: 24 }, locks: ["intervalMinutes", "notification"], suggestions: [] });
+  expect(reopened.proposeSettings(item.id, approved.version, { intervalMinutes: 12 }, "改回来")).toEqual([]);
+  expect(() => reopened.editSettings({ action: "edit", id: item.id, version: row.version, changes: { intervalMinutes: 8 } }, false)).toThrow();
+});
+
+it("removes an unsafe slow-down proposal and escalates three failed checks without substituting old evidence", () => {
+  const item = store.add(question, { requestId: "failure", operation: "test" });
+  expect(store.proposeSettings(item.id, item.version, { intervalMinutes: 2880 }, "减少重复查看")).toHaveLength(1);
+  const at = item.nextAt!;
+  const unchanged: FollowUpResult = { kind: "unchanged", summary: "没有变化。", evidence };
+  expect(store.finishCheck(store.claimCheck(at)!, unchanged, at)).toBe(false);
+  for (let i = 1; i <= 3; i++) {
+    const next = store.nextCheckAt()!;
+    expect(store.finishCheck(store.claimCheck(next)!, { kind: "failed", summary: "来源超时。" }, next)).toBe(i === 3);
+  }
+  expect(store.settingsList(false)[0]).toMatchObject({ checked: { kind: "failed" }, consecutiveFailures: 3, suggestions: [] });
+  expect(store.read(item.id)?.verified?.summary).toBe("没有变化。");
+  const notice = store.claimNotice()!;
+  expect(notice).toMatchObject({ notice: { kind: "health" }, verified: { summary: "来源超时。", evidence: [] } });
+  store.finishNotice(notice, "reported");
+  expect(store.read(item.id)?.lastReported).toBeUndefined();
+  expect(store.read(item.id)?.closed).toBe(false);
+});
+
+it("reclaims a notice by the same id, with reconciliation, if the user dismisses a proposal during delivery", () => {
+  const item = store.add(question, { requestId: "dismiss-race", operation: "test" });
+  store.proposeSettings(item.id, item.version, { notification: "all" }, "有更多同步需求");
+  const at = item.nextAt!;
+  expect(store.finishCheck(store.claimCheck(at)!, progress, at)).toBe(true);
+  const first = store.claimNotice()!;
+  const suggestion = store.settingsList(false)[0].suggestions[0];
+  store.editSettings({ id: item.id, version: item.version, action: "dismiss", suggestionId: suggestion.id }, false);
+  // An old completion cannot erase the new claim or drop it from the queue.
+  store.finishNotice(first, "reported");
+  const retried = store.claimNotice()!;
+  expect(retried.notice).toMatchObject({ id: first.notice.id, reconcile: true, state: "claimed" });
+  expect(retried.version).toBe(item.version + 1);
+  store.finishNotice(retried, "reported");
+  expect(store.read(item.id)?.closed).toBe(true);
+});
+
+it.each(["unchanged", "progress", "failed"] as const)("all → changes rechecks the pending %s notice against the new policy", kind => {
+  const item = store.add(question, { requestId: kind, operation: "test" });
+  const configured = store.editSettings({ action: "edit", id: item.id, version: item.version, changes: { notification: "all" } }, false);
+  const result: FollowUpResult = kind === "progress" ? progress : kind === "unchanged" ?
+    { kind, summary: "无变化", evidence } : { kind, summary: "无法查询" };
+  for (let i = 0; i < (kind === "failed" ? 3 : 1); i++) {
+    const at = store.nextCheckAt()!;
+    store.finishCheck(store.claimCheck(at)!, result, at);
+  }
+  const first = store.claimNotice()!;
+  const now = Date.now();
+  store.editSettings({ action: "edit", id: item.id, version: configured.version, changes: { notification: "changes" } }, false, now);
+  expect(store.currentNotice(first)).toBe(false);
+  store.retryNotice(first, now);
+  if (kind === "unchanged") {
+    expect(store.claimNotice()).toBeUndefined();
+    expect(store.read(item.id)?.nextAt).toBe(now + 86_400_000);
+  } else {
+    expect(store.claimNotice()?.notice).toMatchObject({ id: first.notice.id, reconcile: true });
+  }
+});
+
+it("settles a terminal fact silently when the user mutes an already claimed notice, even with a frequency edit", () => {
+  const item = store.add(question, { requestId: "terminal", operation: "test" });
+  const at = item.nextAt!;
+  store.finishCheck(store.claimCheck(at)!, progress, at);
+  const first = store.claimNotice()!;
+  store.editSettings({ action: "edit", id: item.id, version: item.version, changes: { notification: "none", intervalMinutes: 15 } }, false, at);
+  expect(store.currentNotice(first)).toBe(false);
+  store.finishNotice(first, "reported", at);
+  const reopened = new MintBotInputs(home, generation).followUps;
+  expect(reopened.read(item.id)).toMatchObject({ closed: true, nextAt: null, handledFact: first.notice.fact });
+  expect(reopened.read(item.id)?.lastReported).toBeUndefined();
+  expect(reopened.claimNotice()).toBeUndefined();
+  expect(reopened.claimCheck(at + 86_400_000)).toBeUndefined();
+});

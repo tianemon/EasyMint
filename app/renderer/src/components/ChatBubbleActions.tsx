@@ -5,6 +5,10 @@ import { usePinStore } from "../stores/pin-store";
 import { formatDate } from "../lib/locale-format";
 import { validMessageTimestamp } from "./chat-utils";
 
+export function BubbleActionCheck(): JSX.Element {
+  return <svg width="11" height="11" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="M3 8.5l3.5 3.5L13 5.5"/></svg>;
+}
+
 export function MessageTime({ timestamp }: { timestamp?: number }): JSX.Element | null {
   useUiLocale();
   const value = validMessageTimestamp(timestamp);
@@ -34,7 +38,7 @@ export function CopyBubbleBtn({ text }: { text: string | (() => string) }): JSX.
       className="flex items-center justify-center w-6 h-6 rounded-[var(--radius-lg)] text-text-secondary hover:text-text-primary hover:bg-surface-hover transition-colors"
     >
       {copied ? (
-        <svg width="11" height="11" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round"><path d="M3 8.5l3.5 3.5L13 5.5"/></svg>
+        <BubbleActionCheck />
       ) : (
         <svg width="11" height="11" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.4"><rect x="5.5" y="5.5" width="8" height="8" rx="1.5"/><path d="M10.5 5.5v-2a1 1 0 00-1-1h-6a1 1 0 00-1 1v6a1 1 0 001 1h2"/></svg>
       )}
@@ -60,7 +64,7 @@ function PinBubbleBtn({ text, onPin, sid }: { text: string; onPin: (text: string
       className="flex items-center justify-center w-6 h-6 rounded-[var(--radius-lg)] text-text-secondary hover:text-text-primary hover:bg-surface-hover transition-colors"
     >
       {pinned ? (
-        <svg width="11" height="11" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round"><path d="M3 8.5l3.5 3.5L13 5.5"/></svg>
+        <BubbleActionCheck />
       ) : (
         <PinIcon className="w-[11px] h-[11px]" />
       )}
@@ -97,7 +101,7 @@ function EditBubbleBtn({ disabledReason, onClick }: { disabledReason?: string; o
 /** Time, action buttons and optional usage metadata follow hover/focus together. */
 export function BubbleActions({ text, onPin, sid, visible, regenerate, edit, metadata, timestamp, inline = false }: {
   text: string;
-  onPin: (text: string) => void;
+  onPin?: (text: string) => void;
   sid: string;
   visible: boolean;
   metadata?: ReactNode;
@@ -114,7 +118,7 @@ export function BubbleActions({ text, onPin, sid, visible, regenerate, edit, met
         {inline && <MessageTime timestamp={timestamp} />}
         <div className="flex items-center shrink-0">
           <CopyBubbleBtn text={text} />
-          <PinBubbleBtn text={text} onPin={onPin} sid={sid} />
+          {!inline && onPin && <PinBubbleBtn text={text} onPin={onPin} sid={sid} />}
           {edit && <EditBubbleBtn disabledReason={edit.disabledReason} onClick={edit.onClick} />}
           {regenerate && <RegenerateBubbleBtn disabledReason={regenerate.disabledReason} onClick={regenerate.onClick} />}
         </div>

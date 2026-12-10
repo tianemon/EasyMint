@@ -33,7 +33,7 @@ export class DesktopTray {
     ipcMain.handle("win:tray-respond",(event,value)=>{
       const window=BrowserWindow.fromWebContents(event.sender);
       const input=z.object({id:z.string().uuid(),hide:z.boolean(),dontRemind:z.boolean(),quit:z.boolean().optional()}).strict()
-        .refine(input=>!input.quit || (!input.hide && !input.dontRemind)).parse(value);
+        .refine(input=>!input.quit || !input.hide).parse(value);
       if(!window || !this.windows.has(window))throw new Error("Window is not managed by EasyMint");
       return this.respond(window,input);
     });
@@ -157,13 +157,13 @@ export class DesktopTray {
   private async respond(window:BrowserWindow,input:TrayCloseResponse):Promise<void> {
     if(this.quitting || window.isDestroyed() || this.pending.get(window)!==input.id)return;
     if(this.replying.has(window))throw new Error("Close response is already being saved");
-    if(input.quit){this.pending.delete(window);this.beginQuit();app.quit();return;}
-    if(!input.hide){this.pending.delete(window);return;}
+    if(!input.hide&&!input.quit){this.pending.delete(window);return;}
     this.replying.add(window);
     try {
       if(input.dontRemind)await this.options.rememberNotice();
       if(this.quitting || window.isDestroyed() || this.pending.get(window)!==input.id)return;
       this.pending.delete(window);
+      if(input.quit){this.beginQuit();app.quit();return;}
       if(this.ensureTray())window.hide();else window.minimize();
     } finally {this.replying.delete(window);}
   }
@@ -187,6 +187,10 @@ export class DesktopTray {
     }
     for(const window of windows)this.revealWindow(window);
     (this.lastWindow && windows.includes(this.lastWindow)?this.lastWindow:windows[0])?.focus();
+  }
+  /** Last-window cleanup is no longer a request to quit when a restore entry survives. */
+  canStayInBackground():boolean {
+    return !this.quitting && (!!this.tray && !this.tray.isDestroyed() || process.platform==="darwin");
   }
   beginQuit():void {this.quitting=true;this.pending.clear();}
   dispose():void {

@@ -14,6 +14,8 @@
  *  - 升级时仍要手工改的版本钉：app/main/services/pi-extension-service.test.ts（刻意写死，别改成派生）。
  *
  * 复核记录：
+ *  - 1.8.0 → 1.9.0（2026-12-10）：仅 MCP index 及声明更新；保留上游工具降级、发现和动态 section，
+ *    将 summary opt-out 同步应用于 Codemode namespace；runtime 与根导出未变。
  *  - 1.6.0 → 1.6.1（2026-11-26）：六个文件与 1.6.0 逐字节相同，哈希与锚点均未变。
  *  - 1.6.1 → 1.7.0（2026-11-28）：六个文件与 1.6.1 逐字节相同，哈希与锚点均未变。
  *  - 1.7.0 → 1.8.0（2026-12-04）：runtime 新增无状态握手与工具订阅，index 新增 Shell 导出。
@@ -35,8 +37,8 @@ if (pkg.version !== PI_VERSION) {
 }
 // 1.6.0 moves server summaries to pi-mcp; retain the EM opt-out at that call site.
 const expected = {
-  "dist/extensions/mcp/index.js": "c6a894092332186687a19a4699bcf9d333307531b0c670ee19823f9787c44ef3",
-  "dist/extensions/mcp/index.d.ts": "2326ac2f37daa7bbf258629846b4ff6d4d8d2c570331777b2da0852525de843e",
+  "dist/extensions/mcp/index.js": "b42d8b822aca2d67313ff554e9ceeccc3e5b9461dc07058e50e47e75a5fe60d0",
+  "dist/extensions/mcp/index.d.ts": "9391e7868d3722eab3e0a571197fbf3e9e5d8d6ba2f4ef837a23981dcefc2987",
   "dist/extensions/mcp/runtime.js": "78e9fc441c5a349a88340a0a5c3ec6c0dcfa95d96c5e1fa367261fea607ebb5d",
   "dist/extensions/mcp/runtime.d.ts": "bb52791e8f772c7e644cd737a8e6e88e4b710d809b39ee61fa2217d468ffd647",
   "dist/index.js": "f3613e52d6c59b3dab0cce11218b30c2a798596bb118f223e50aa7525d857d32",
@@ -69,7 +71,11 @@ function patch(file, before, after) {
 // upstream behavior; EM opts out of promoting server-provided instructions into the prompt.
 patch("dist/extensions/mcp/index.js", `export function renderServersSection(servers) {`, `export function renderServersSection(servers, includeServerInstructions = true) {`);
 patch("dist/extensions/mcp/index.js", `mcpServerSummary(server.entry.config.description, server.connection?.instructions)`, `mcpServerSummary(server.entry.config.description, includeServerInstructions ? server.connection?.instructions : undefined)`);
-patch("dist/extensions/mcp/index.js", `const section = renderServersSection(servers);`, `const section = renderServersSection(servers, options.includeServerInstructionsInSummary !== false);`);
+patch("dist/extensions/mcp/index.js", `const section = renderServersSection(servers.filter((server) => !listed.has(mcpNamespace(server.entry.name))));`, `const section = renderServersSection(servers.filter((server) => !listed.has(mcpNamespace(server.entry.name))), options.includeServerInstructionsInSummary !== false);`);
+// Pi 1.9 also promotes namespace summaries into the dynamic codemode prompt.
+// Only the automatic summary is suppressed. namespace.instructions remains available
+// to explicit api()/describeNamespace()/tool_search discovery, after host authorization.
+patch("dist/extensions/mcp/index.js", `mcpServerSummary(entry.config.description, connection.instructions)`, `mcpServerSummary(entry.config.description, options.includeServerInstructionsInSummary !== false ? connection.instructions : undefined)`);
 patch("dist/extensions/mcp/index.js", `            const reach = tool.reachesTools?.(event.input);
             if (reach !== undefined) {`, `            const guidanceServer = event.toolName === "tool_search" ? options.toolSearchGuidanceServer?.(event.input) : undefined;
             const reach = tool.reachesTools?.(event.input);

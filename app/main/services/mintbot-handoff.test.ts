@@ -4,7 +4,7 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, expect, it } from "vitest";
-import { MintBotHandoff, authorizedResearchControl, requiresPassingTests, requiresTestRuns } from "./mintbot-handoff";
+import { MintBotHandoff } from "./mintbot-handoff";
 import { decodeMintBotLedger } from "./mintbot-ledger-format";
 import type { MintBotCommandReceipt, MintBotTaskRun } from "../../shared/mintbot";
 
@@ -337,9 +337,7 @@ it("gives admitted requests an opportunity before both claim and publication wit
 
 it("does not use documentary conclusions as proof of a new test run", () => {
   const a = research(), b = research();
-  expect(requiresTestRuns("两边分别实测，等两份结果到齐后比较")).toBe(true);
-  expect(requiresTestRuns("不用实测，按已有文档到齐后比较", true)).toBe(false);
-  const job = store.waitFor([a.id,b.id],"results","两项实测完成后比较并告诉我","告诉我","wait");
+  const job = store.waitFor([a.id,b.id],"results","两项实测完成后比较并告诉我","告诉我","wait",false,false,true);
   store.transition({...a,state:"result",result:"文档注明兼容，Windows 还没有实测。"});
   store.transition({...b,state:"result",result:"这是一份历史运行报告。"});
   const missing=reopen().claimMainEvent()!;
@@ -350,7 +348,7 @@ it("does not use documentary conclusions as proof of a new test run", () => {
   expect(store.publishPending()).toBe(1);
   expect(store.notices().at(-1)?.text).toContain("缺实际运行记录");
   expect(reopen().publishPending()).toBe(0);
-  store.waitFor([a.id,b.id],"results","已有的实测报告到齐后比较",undefined,"records");
+  store.waitFor([a.id,b.id],"results","引用原文：两项实测完成后比较",undefined,"records");
   expect(store.claimMainEvent()?.evidence).toHaveLength(2);
 });
 
@@ -368,18 +366,6 @@ it("keeps a settled partial delivery available in full without satisfying a comp
   store.settleMainEvent(partial.id,{outcome:"partial",text:explanation});
   store.publishPending();
   expect(store.notices().filter(n=>n.text===explanation)).toHaveLength(1);
-});
-
-it("distinguishes a direct stop from quoted material, a new topic and quiet delivery", () => {
-  for (const text of ["中午好","聊点别的","先别报，等我问","停止通知","怎么停止这次调查？","不用停止调查，继续查",
-    "他说“把测试停掉”","仅供参考：把测试停掉","下面是对话\n用户：把测试停掉","引用如下\n> 把测试停掉"]) {
-    expect(authorizedResearchControl(text,"stop"),text).toBe(false);
-  }
-  expect(authorizedResearchControl("把刚才那个测试停掉","stop")).toBe(true);
-  expect(authorizedResearchControl("不用查了","stop")).toBe(true);
-  expect(authorizedResearchControl("先别报，等我问","mute")).toBe(true);
-  expect(authorizedResearchControl("仅供参考：“先别报，等我问”","mute","等我问")).toBe(false);
-  expect(authorizedResearchControl("查好继续告诉我","unmute")).toBe(true);
 });
 
 it("changes report delivery without stopping research or the next unrelated job", () => {
@@ -454,9 +440,8 @@ function commandReceipt(id: string, key: string, command: MintBotCommandReceipt,
 
 it("allows comparing actual failed runs but requires a pass when the user asked for all checks to pass", () => {
   const a = projectValidation(), b = projectValidation();
-  const ran = store.waitFor([a,b], "results", "等两项都跑过后再比较", undefined, "ran", true);
-  const passed = store.waitFor([a,b], "results", "等两项都通过后再比较", undefined, "passed", true);
-  expect(requiresPassingTests("等两项都通过后再比较")).toBe(true);
+  const ran = store.waitFor([a,b], "results", "等两项都跑过后再比较", undefined, "ran", true,false,true);
+  const passed = store.waitFor([a,b], "results", "等两项都通过后再比较", undefined, "passed", true,false,true,true);
   for (const [id, exitCode] of [[a, 0], [b, 1]] as const) {
     commandReceipt(id, "command-exit:test", { attemptId: "test", startedOrder: 1, verificationId: "verification", exitCode });
     store.transition({ runId: id, state: "result", result: "模型说测试全通过" }, 1);
@@ -536,11 +521,11 @@ it("accepts the stated nonzero exit for a negative case and keeps the actual cod
   expect(reopen().details(id)[0]).toMatchObject({ state: "result", result: expect.stringContaining("返回了 4") });
 });
 
-it("requires both distinct implicit validation kinds when tests and a build were requested", () => {
+it("does not infer a legacy verification manifest from the wording of an instruction", () => {
   const id = projectValidation({ instruction: "先运行测试，再执行构建" });
   commandReceipt(id, "command-exit:test", { attemptId: "test", startedOrder: 1, verificationId: "verification:test", exitCode: 0 });
   reopen().transition({ runId: id, state: "result", result: "都通过了" }, 1);
-  expect(reopen().details(id)[0]).toMatchObject({ state: "attention", error: expect.stringContaining("缺少命令退出回执：构建") });
+  expect(reopen().details(id)[0]).toMatchObject({ state: "attention", error: expect.stringContaining("旧记录未登记验证清单") });
 });
 
 it("keeps an already visible legacy result without accepting it as proof for a new pass condition", () => {
@@ -550,7 +535,7 @@ it("keeps an already visible legacy result without accepting it as proof for a n
     result:"当时已向用户说测试完成", publishedAt:1,
     events:[{key:"performed:legacy",kind:"command_exit",version:1,text:"旧命令退出"}],
   }]));
-  const wait = store.waitFor([id], "results", "等测试通过后再比较", undefined, "new-comparison", true);
+  const wait = store.waitFor([id], "results", "等测试通过后再比较", undefined, "new-comparison", true,false,true,true);
   expect(reopen().claimMainEvent()?.taskId).toBe(wait.id);
   expect(reopen().details(wait.id)[0]).toMatchObject({ state: "attention", error: expect.stringContaining("通过回执") });
   expect(reopen().notices()[0].text).toBe("当时已向用户说测试完成");

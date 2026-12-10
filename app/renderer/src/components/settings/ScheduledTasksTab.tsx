@@ -162,7 +162,8 @@ function ScheduleForm({ input, target, options, busy, editing, change, cancel, s
     event.preventDefault();
     const timing = { ...schedule, timeZone: schedule.timeZone.trim(),
       date: schedule.repeat === "once" ? schedule.date : undefined,
-      weekday: schedule.repeat === "weekly" ? schedule.weekday ?? 1 : undefined };
+      weekday: schedule.repeat === "weekly" ? schedule.weekday ?? 1 : undefined,
+      intervalMinutes: schedule.repeat === "interval" ? schedule.intervalMinutes : undefined };
     submit(input.kind === "agent" ? { ...input, schedule: timing }
       : { kind: "reminder", title: input.title, instructions: input.instructions, schedule: timing });
   }} className="settings-schedule space-y-4">
@@ -179,15 +180,17 @@ function ScheduleForm({ input, target, options, busy, editing, change, cancel, s
     </Field>
     <div className="grid grid-cols-2 gap-3">
       <Field text={copy("repeat")} htmlFor="schedule-repeat"><Select {...select} id="schedule-repeat" value={schedule.repeat}
-        options={["once", "daily", "weekly"].map(value => ({ value, label: copy(`repeatRule.${value}`) }))}
-        onChange={repeat => setTime({ repeat: repeat as ScheduleTime["repeat"], date: schedule.date ?? localDate(Date.now()) })} /></Field>
+        options={["once", "daily", "weekly", "interval"].map(value => ({ value, label: copy(`repeatRule.${value}`) }))}
+        onChange={repeat => setTime({ repeat: repeat as ScheduleTime["repeat"], date: schedule.date ?? localDate(Date.now()), intervalMinutes: schedule.intervalMinutes ?? 5 })} /></Field>
       {schedule.repeat === "once" && <Field text={copy("date")} htmlFor="schedule-date"><input id="schedule-date" className={fieldClass} type="date" required
         value={schedule.date ?? ""} onChange={event => setTime({ date: event.target.value })} disabled={busy} /></Field>}
       {schedule.repeat === "weekly" && <Field text={copy("weekday")} htmlFor="schedule-weekday"><Select {...select} id="schedule-weekday"
         options={Array.from({ length: 7 }, (_, index) => ({ value: String(index), label: new Intl.DateTimeFormat(undefined, { weekday: "long", timeZone: "UTC" }).format(Date.UTC(2024, 0, 7 + index)) }))}
         value={String(schedule.weekday ?? 1)} onChange={weekday => setTime({ weekday: Number(weekday) })} /></Field>}
-      <Field text={copy("time")} htmlFor="schedule-time"><input id="schedule-time" className={fieldClass} type="time" required
-        value={schedule.time} onChange={event => setTime({ time: event.target.value })} disabled={busy} /></Field>
+      {schedule.repeat === "interval" ? <Field text={copy("intervalMinutes")} htmlFor="schedule-interval"><input id="schedule-interval" className={fieldClass} type="number" min={1} max={10_080} step={1} required
+        value={schedule.intervalMinutes ?? ""} onChange={event => setTime({ intervalMinutes: event.target.value ? event.target.valueAsNumber : undefined })} disabled={busy} /></Field>
+        : <Field text={copy("time")} htmlFor="schedule-time"><input id="schedule-time" className={fieldClass} type="time" required
+        value={schedule.time} onChange={event => setTime({ time: event.target.value })} disabled={busy} /></Field>}
       <Field text={copy("timeZone")} htmlFor="schedule-zone"><input id="schedule-zone" className={fieldClass} list="scheduled-zones" required
         value={schedule.timeZone} onChange={event => setTime({ timeZone: event.target.value })} disabled={busy} />
         <datalist id="scheduled-zones">{zones.map(zone => <option key={zone} value={zone} />)}</datalist>

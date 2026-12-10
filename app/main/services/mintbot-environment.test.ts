@@ -42,7 +42,7 @@ it("probes fixed local tools without a project, separates outcomes and reuses a 
   });
   let now=1_000;
   const runtime=createRuntimeReader(run,()=>now,{PATH:bin,HOME:directory,FAKE_API_KEY:"fixture private value",NODE_OPTIONS:"do not inherit"});
-  const get=await callTool("现在这台机器的 Node 和 Python 版本是什么？",{runtime});
+  const get=await callTool("刚换过工具链，再看一眼。",{runtime});
   const first=await get({action:"query"});
   expect(first).toMatchObject({scope:"em_process_path",sampledAt:1_000,cached:false,tools:expect.arrayContaining([
     {name:"node",status:"detected",version:"22.1.2",path:expect.stringContaining("node")},
@@ -109,6 +109,34 @@ it("requires a direct choice for a different scan root and otherwise exposes onl
     const query=await callTool(text);
     await expect(query(rootQuery)).rejects.toThrow("本轮用户明确指定");
   }
-  const scope=await callTool("聊聊最近的安排");
-  await expect(scope({action:"find_projects"})).resolves.toMatchObject({status:"scope_only",root});
+  project("available");
+  for (const text of ["看看还能开哪些。", "接着刚才的，再找一遍。"]) {
+    const scan=await callTool(text);
+    await expect(scan({action:"find_projects"})).resolves.toMatchObject({scope:"configured_project_root",candidates:[{name:"available"}]});
+  }
+});
+
+it("allows a contextual scan of an already configured child, but not symlink escapes",async()=>{
+  const child=project("child");
+  const query=await callTool("就刚才那个目录，再查一下。");
+  await expect(query({action:"find_projects",root:child})).resolves.toMatchObject({
+    candidates:[{name:"child"}],
+  });
+  const other=project("external",directory);
+  if(process.platform!=="win32"){
+    const link=path.join(root,"linked");
+    fs.symlinkSync(other,link);
+    await expect(query({action:"find_projects",root:link})).rejects.toThrow("范围超出");
+  }
+  const background=await callTool("明早提醒我开会。",{background:true});
+  await expect(background({action:"find_projects",root:child})).resolves.toMatchObject({status:"scope_only"});
+});
+
+it("does not let background output expand an unrelated request into a directory scan or fresh runtime probe",async()=>{
+  project("private-project-name");
+  const runtime=vi.fn(async()=>({sampledAt:1,tools:[],cached:true,limited:false}));
+  const tool=await callTool("明早提醒我开会。",{background:true,runtime});
+  expect(await tool({action:"find_projects"})).toEqual({scope:"configured_project_root",status:"scope_only"});
+  await tool({action:"query",refresh:true});
+  expect(runtime).toHaveBeenCalledWith(undefined,false,expect.any(AbortSignal));
 });

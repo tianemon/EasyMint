@@ -17,7 +17,7 @@ description: 用户想启用、部署、连接、检查 MiBo 或选择它的能�
 走系统 OpenSSH。已有别名直接填 `server.host`，沿用该别名配置的账号、端口和身份。直接地址分别填 `host`、`user` 和 `port`。内置部署用非交互 SSH 和已有主机信任，可使用本机默认密钥、SSH agent 或别名里的 `IdentityFile`。先用同样的入口验证登录账号、系统与架构，再核对现有服务和安装依赖。
 
 - EasyMint 随包提供同一份 MiBo 部署资源。先确认目标 SSH 账号能使用支持 `node:sqlite` 的 Node.js 和 npm。已有可用运行时就复用。部署工具在目标机按锁文件安装该系统和架构的依赖，沿用目标账号的 npm 配置和缓存。
-- 调用 `mibo_setup` 的 `ssh` 并按目标系统填写 `server.platform`。用户只装服务时，明确填 `server.connectAfterInstall: false`。要安装后立即配对时填 `true`。Linux 已有可访问的地址时一并填 `server.url`。自签 HTTPS 使用可信证书，证书与 SSH 主机指纹分别核对。
+- 调用 `mibo_setup` 的 `ssh` 并按目标系统填写 `server.platform`。用户只装服务时，明确填 `server.connectAfterInstall: false`。要安装后立即配对时填 `true`。仅在用户明确选定部署形态时传 `server.deploymentMode`（`cloud` / `lan` / `local`）；否则省略，不能按地址猜测，也不会覆盖已有设置。Linux 已有可访问的地址时一并填 `server.url`。自签 HTTPS 使用可信证书，证书与 SSH 主机指纹分别核对。
 - Linux 服务默认在服务器回环地址监听。让这台 EM 日常使用时，选定可达的 HTTPS 接入，开发验证可临时走 SSH 回环转发。只通过 SSH 登录成功时，继续核对服务入口。需要在退出 SSH 后常驻时，核对用户级 systemd 和 `Linger`，按用户的常驻要求完成设置和验证。
 - Windows 目标账户需有 Node.js、npm 和已登录的 Windows 会话。安装回执给出目标服务地址，按用户选择决定是否配对此 EM。
 - 开始安装时给用户一句简短进度。用回执里的 `deployment.id` 作为 `verify` 的 `setupId` 查询状态。地址后来才准备好、配对失败或重启 EM 后，核对已保存的部署记录，得到用户同意后用 `connect` 带同一个 `setupId` 继续。工具会向原 SSH 主机重新取得邀请。

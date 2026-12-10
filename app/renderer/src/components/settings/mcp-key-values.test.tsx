@@ -6,9 +6,10 @@ import { PluginsTab } from "./PluginsTab";
 
 afterEach(() => { vi.unstubAllGlobals(); });
 
-it("edits the saved key rather than an MCP configuration status", async () => {
+it.each([false, true])("saves the actual key and preserves other entries (first write fails: %s)", async (failOnce) => {
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
   const save = vi.fn(async () => {});
+  if (failOnce) save.mockRejectedValueOnce(new Error("write failed"));
   vi.stubGlobal("electronAPI", undefined);
   Object.defineProperty(window, "electronAPI", { configurable: true, value: {
     skill: { list: async () => [], getStats: async () => ({}) },
@@ -23,6 +24,15 @@ it("edits the saved key rather than an MCP configuration status", async () => {
     const input = host.querySelector<HTMLInputElement>('input[type="password"]')!;
     expect(input.value).toBe("actual-secret");
     await act(async () => { input.value = "updated-secret"; input.dispatchEvent(new FocusEvent("focusout", { bubbles: true })); });
+    if (failOnce) {
+      expect(host.querySelector('[role="alert"]')?.textContent).toBeTruthy();
+      expect(input.value).toBe("updated-secret");
+      await act(async () => { input.dispatchEvent(new FocusEvent("focusout", { bubbles: true })); });
+    }
+    expect(host.querySelector('[role="alert"]')).toBeNull();
+    expect(save).toHaveBeenCalledTimes(failOnce ? 2 : 1);
+    await act(async () => { input.dispatchEvent(new FocusEvent("focusout", { bubbles: true })); });
+    expect(save).toHaveBeenCalledTimes(failOnce ? 2 : 1);
     expect(save).toHaveBeenCalledWith("apiKeys", { VISION_API_KEY: "updated-secret", OTHER_API_KEY: "keep" });
   } finally {
     await act(async () => root.unmount()); host.remove();

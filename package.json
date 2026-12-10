@@ -1,6 +1,6 @@
 {
   "name": "easymint",
-  "version": "1.8.0",
+  "version": "1.9.0",
   "description": "AI 项目工作台 — 基于 Pi Agent Core 的智能编程助手，让不懂技术的人也能构建软件",
   "private": true,
   "license": "MIT",
@@ -36,11 +36,11 @@
   },
   "dependencies": {
     "@anthropic-ai/sandbox-runtime": "0.0.83",
-    "@earendil-works/pi-agent-core": "1.8.0",
-    "@earendil-works/pi-ai": "1.8.0",
-    "@earendil-works/pi-codemode": "1.8.0",
-    "@earendil-works/pi-coding-agent": "1.8.0",
-    "@earendil-works/pi-mcp": "1.8.0",
+    "@earendil-works/pi-agent-core": "1.9.0",
+    "@earendil-works/pi-ai": "1.9.0",
+    "@earendil-works/pi-codemode": "1.9.0",
+    "@earendil-works/pi-coding-agent": "1.9.0",
+    "@earendil-works/pi-mcp": "1.9.0",
     "archiver": "^8.0.0",
     "bonjour-service": "^1.4.4",
     "cross-spawn": "7.0.6",
@@ -117,6 +117,7 @@
     "files": [
       "app/main/dist/**/*",
       "!app/main/dist/mibo-deploy.tar.gz",
+      "!app/main/dist/mibo-release.json",
       "app/preload/dist/**/*",
       "app/renderer/dist/**/*",
       "assets/icon.icns",
@@ -138,6 +139,7 @@
     ],
     "asarUnpack": [
       "app/main/dist/voice-hold-shortcut.node",
+      "app/main/dist/mibo-bubble-material.node",
       "app/main/dist/windows-sandbox-worker.cjs",
       "app/main/dist/windows-mxc-worker.cjs",
       "app/main/dist/chat-diagram-worker.cjs",
@@ -165,7 +167,10 @@
       {
         "from": "app/main/dist",
         "to": "mibo-deploy",
-        "filter": ["mibo-deploy.tar.gz"]
+        "filter": [
+          "mibo-deploy.tar.gz",
+          "mibo-release.json"
+        ]
       },
       {
         "from": "resources/em-html-editor",

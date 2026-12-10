@@ -43,9 +43,9 @@ it("sends every cancellation and frozen-PID TERM/KILL before a slow memory close
  expect(start).toBeGreaterThan(0);expect(end).toBeGreaterThan(start);
  const cleanup=ts.transpileModule(source.slice(start,end),{compilerOptions:{target:ts.ScriptTarget.ES2022,module:ts.ModuleKind.CommonJS}}).outputText;
  const stopProcesses=vi.fn((signal:string)=>note("process-"+signal)),stopTracked=vi.fn((signal:string)=>note("tracked-"+signal));
- const bindings={app,desktopTray:undefined,backgroundShellRegistry,snapshotProcessPids:()=>[...liveProcesses],snapshotTrackedChildren:()=>[...liveTracked],closeAllMcpClients:async()=>note("mcp-close"),shutdownWindowsExecutionWorkers:async()=>note("windows-worker-shutdown"),sharedServices:{agentService:service,remoteTerminalService:{close:()=>note("remote-close")}},closeAssetPreviews:async()=>note("asset-close"),stopMobileWebService:async()=>note("mobile-close"),stopAllProcesses:stopProcesses,signalTrackedChildren:stopTracked,releaseSandbox:async()=>note("sandbox-release")};
+ const bindings={app,desktopTray:undefined,desktopCompanion:{beginQuit:()=>note("companion-quit")},backgroundShellRegistry,snapshotProcessPids:()=>[...liveProcesses],snapshotTrackedChildren:()=>[...liveTracked],closeAllMcpClients:async()=>note("mcp-close"),shutdownWindowsExecutionWorkers:async()=>note("windows-worker-shutdown"),sharedServices:{agentService:service,remoteTerminalService:{close:()=>note("remote-close")}},closeAssetPreviews:async()=>note("asset-close"),stopMobileWebService:async()=>note("mobile-close"),stopAllProcesses:stopProcesses,signalTrackedChildren:stopTracked,releaseSandbox:async()=>note("sandbox-release")};
  new Function(...Object.keys(bindings),cleanup)(...Object.values(bindings));
- app.quit();const shutdown=service.shutdown();expect(service.shutdown()).toBe(shutdown);
+ app.quit();expect(events).toContainEqual({name:"companion-quit",at:0});const shutdown=service.shutdown();expect(service.shutdown()).toBe(shutdown);
  expect(chatController.signal.aborted).toBe(true);expect(workerController.signal.aborted).toBe(true);expect(delegation.taskAbortControllers[0]!.signal.aborted).toBe(true);expect(stopShells).toHaveBeenCalledOnce();
  let settled=false;void shutdown.then(()=>{settled=true;});
  await vi.advanceTimersByTimeAsync(300);

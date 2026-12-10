@@ -1,5 +1,5 @@
 import type { MintBotTaskRun } from "../../shared/mintbot";
-import { latestTaskRuns, unquotedUserText } from "./mintbot-tasks";
+import { latestTaskRuns } from "./mintbot-tasks";
 import { indexDeliveryEvidence } from "./mintbot-evidence";
 
 // Each agent owns one session journal. Serialize turns even while a session is opening or being disposed.
@@ -20,24 +20,6 @@ export class MintBotAgentPool {
     });
     return turn;
   }
-}
-
-// Apply negation to the requested action, including requests to avoid reuse.
-const negated = /(?:不要|不必|不需要|用不着|没必要|无需|无须|不用|(?<![分特区差识辨])别|勿|do not|don't|no need (?:for|to))\s*(?:再|另外|重新|专门)?\s*$/iu;
-const clauses = (text: string) => text.split(/[，,。！？；;!?\n]/u);
-
-const freshWording = /(?:(?:新(?:建|开|的)?|另开|另建)(?:一个|个)?(?:后台|项目|调查)?(?:会话|代理)|(?:new|fresh) (?:background |project )?(?:chat|session|agent))/iu;
-function deniesNewSession(clause: string) {
-  const fresh = freshWording.exec(clause);
-  return !!fresh && negated.test(clause.slice(0, fresh.index).replace(/(?:开|创建|create |start )?(?:一个|a )?\s*$/iu, ""));
-}
-
-export function requestsFreshSession(text: string): boolean {
-  return clauses(unquotedUserText(text)).some(clause => {
-    const reuse = /(?:复用|沿用|用上次|用之前|用当前|reuse)/iu.exec(clause);
-    if (reuse && negated.test(clause.slice(0, reuse.index))) return true;
-    return freshWording.test(clause) && !deniesNewSession(clause);
-  });
 }
 
 export type ResearchScope = "public" | "project";

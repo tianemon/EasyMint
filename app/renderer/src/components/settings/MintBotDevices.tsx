@@ -1,7 +1,9 @@
 import { useEffect, useId, useState } from "react";
+import QRCode from "qrcode";
 import type { MiBoDeviceInfo, MiBoDeviceSettingsAction, MiBoDeviceSettingsResult } from "@shared/mibo-runtime";
 import { appText, uiText } from "../../lib/i18n";
 import { toast } from "../ui/Toast";
+import { Modal } from "../ui/Modal";
 import { Select } from "../Select";
 import { Toggle } from "../ui/Toggle";
 import { SettingsHelp } from "./SettingsHelp";
@@ -79,7 +81,66 @@ function LocalNetworkAccess({ lan, busy, update }: {
   </section>;
 }
 
-export function MiBoDeviceSettings({ reachable }: { reachable: boolean }) {
+/**
+ * 手机端接入 MiBo 的入口：二维码只带**这台电脑**的地址与端口，连接信息不走二维码。
+ *
+ * 手机扫完连上来发 `mibo.pairing`，主进程挂起这条命令等用户在**窗口级确认框**里点「允许」
+ * （`MiBoMobilePairRequestModal`，挂在 App 根——面板被关掉时请求也照样能确认），
+ * 之后才向主机要一次性邀请、并把邀请与证书指纹经已加密的通道回给手机。
+ * 二维码因此保持在 29×29（与 App 配对短码同级），扫起来不费劲；授权点也明确落在人手上。
+ */
+function MiBoMobilePairing() {
+  const [link, setLink] = useState<{ qr: string; host: string; hosts: string[]; port: number }>();
+  const [error, setError] = useState("");
+  const [busy, setBusy] = useState(false);
+
+  /** 按选中的地址出码：多网卡（虚拟网卡 / VPN）机器上，第一个地址未必是手机能连到的那个。 */
+  async function show(host: string, hosts: string[], port: number) {
+    const uri = `easymint://mibo?h=${encodeURIComponent(host)}&p=${port}`;
+    setLink({ qr: await QRCode.toDataURL(uri, { width: 240, margin: 1, errorCorrectionLevel: "L" }), host, hosts, port });
+  }
+
+  async function open() {
+    if (busy) return;
+    setBusy(true);
+    setError("");
+    try {
+      const target = await window.electronAPI.mintBot.mobilePairingTarget();
+      if (!target.hosts.length) throw new Error(uiText("mintbot.mobilePairingNoLan"));
+      if (!target.enabled) throw new Error(uiText("mintbot.mobilePairingNoChannel"));
+      await show(target.hosts[0]!, target.hosts, target.port);
+    } catch (reason) { setError(appText(String(reason))); }
+    finally { setBusy(false); }
+  }
+
+  return <>
+    <button type="button" className="settings-action" disabled={busy} onClick={() => void open()}>
+      {uiText("mintbot.connectMobile")}
+    </button>
+    {error && <p role="alert">{error}</p>}
+    {link && <Modal onClose={() => setLink(undefined)} overlayClassName="bg-black/40">
+      <div className="mintbot-panel p-5 gap-3">
+        <h3>{uiText("mintbot.connectMobile")}</h3>
+        <img src={link.qr} alt={uiText("mintbot.connectMobile")} className="w-[240px] h-[240px] rounded-md self-center" />
+        <small className="text-text-muted text-center">{uiText("mintbot.mobilePairingHint")}</small>
+        <div className="text-center">
+          <small className="text-text-muted">{uiText("mintbot.mobilePairingHost")}</small>
+          <div className="font-mono text-text-primary select-text break-all">{link.host}:{link.port}</div>
+        </div>
+        {link.hosts.length > 1 && (
+          <div className="flex flex-wrap justify-center gap-1.5">
+            {link.hosts.map((host) => (
+              <button key={host} type="button" onClick={() => void show(host, link.hosts, link.port)}
+                className={`settings-action font-mono text-xs ${host === link.host ? "btn-accent" : ""}`}>{host}</button>
+            ))}
+          </div>
+        )}
+      </div>
+    </Modal>}
+  </>;
+}
+
+export function MiBoDeviceSettings({ reachable, section = "all" }: { reachable: boolean; section?: "all" | "host" | "devices" }) {
   const api = window.electronAPI.mintBot;
   const [host, setHost] = useState<DeviceConnection>();
   const [roster, setRoster] = useState<{ instanceId: string; deviceId: string; devices: MiBoDeviceInfo[] }>();
@@ -100,13 +161,13 @@ export function MiBoDeviceSettings({ reachable }: { reachable: boolean }) {
       if (!active || !("connection" in info)) return;
       setHost(info);
       const { localProjects } = info;
-      if (!reachable || info.connection.state === "offline" || !localProjects) return;
+      if (section === "host" || !reachable || info.connection.state === "offline" || !localProjects) return;
       const { instanceId, deviceId } = localProjects;
       const rows = await api.devices();
       if (active) setRoster(rows.some(row => row.currentClient && row.id === deviceId) ? { instanceId, deviceId, devices: rows } : undefined);
     }).catch(reason => { if (active) setError(appText(String(reason))); });
     return () => { active = false; };
-  }, [api, reachable, revision]);
+  }, [api, reachable, revision, section]);
 
   async function update(action: MiBoDeviceSettingsAction) {
     if (busy) return;
@@ -126,7 +187,7 @@ export function MiBoDeviceSettings({ reachable }: { reachable: boolean }) {
   }
 
   return <div className="mintbot-device-settings">
-    <section className="mintbot-device-editor">
+    {section !== "devices" && <section className="mintbot-device-editor">
       <div className="mintbot-device-actions mintbot-device-header">
         <div>
           <h3>{uiText("mintbot.currentConnection")}</h3>
@@ -141,14 +202,15 @@ export function MiBoDeviceSettings({ reachable }: { reachable: boolean }) {
       {host?.lan && !connection?.paused && connection?.access?.manage !== false &&
         <LocalNetworkAccess lan={host.lan} busy={busy} update={update} />}
       {pending === "set-lan" && <p role="status">{uiText("mintbot.updatingLan")}</p>}
-    </section>
+    </section>}
     {error && <p role="alert">{error}</p>}
-    <section className="mintbot-device-editor">
+    {section !== "host" && <><section className="mintbot-device-editor">
       <div className="mintbot-device-actions mintbot-device-header">
         <h3 className="me-auto">{uiText("mintbot.deviceList")}</h3>
         {manage && host?.canInvite && <>
           <button type="button" className="settings-action" disabled={busy}
             onClick={() => void update({ action: "invite" })}>{uiText("mintbot.addDevice")}</button>
+          <MiBoMobilePairing />
           <SettingsHelp label={uiText("mintbot.pairingHelpLabel")}>
             <p>{uiText("mintbot.pairingHelp")}</p>
           </SettingsHelp>
@@ -179,5 +241,14 @@ export function MiBoDeviceSettings({ reachable }: { reachable: boolean }) {
       <Toggle ariaLabel={uiText("mintbot.manageLocalProjects")} checked={!!local?.enabled} disabled={busy || !local}
         onChange={enabled => { if (local) void update({ action: "manage-projects", instanceId: local.instanceId, deviceId: local.deviceId, enabled }); }} />
     </div>
+    <div className="mintbot-device-actions mintbot-device-header">
+      <div><h3>{uiText("mintbot.readLocalFiles")}</h3><small>{uiText("mintbot.readLocalFilesDetail")}</small></div>
+      <Toggle ariaLabel={uiText("mintbot.readLocalFiles")} checked={!!local?.filesEnabled} disabled={busy || !local}
+        onChange={enabled=>{if(local)void update({action:"manage-files",instanceId:local.instanceId,deviceId:local.deviceId,enabled});}}/>
+    </div>
+    {local?.filesEnabled && <div className="mintbot-device-actions">
+      <button className="settings-action" disabled={busy} onClick={()=>void update({action:"add-files-folder",instanceId:local.instanceId,deviceId:local.deviceId,enabled:true})}>{uiText("mintbot.addFileFolder")}</button>
+      {local.fileFolders?.map(folder=><small key={folder}>{folder}</small>)}
+    </div>}</>}
   </div>;
 }

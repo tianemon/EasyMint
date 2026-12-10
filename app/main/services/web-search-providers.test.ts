@@ -17,7 +17,7 @@ const contracts: {
   {
     provider: "tavily",
     endpoint: "https://api.tavily.com/search",
-    requestBody: { api_key: fixtureKey, query, max_results: 3, search_depth: "basic", include_raw_content: false, topic: "general" },
+    requestBody: { query, max_results: 3, search_depth: "basic", include_raw_content: false, topic: "general" },
     response: { results: [{ title: "Guide", url, content: "Search evidence", published_date: publishedAt }] },
     empty: { results: [] },
   },
@@ -64,7 +64,7 @@ it.each(contracts)("uses the $provider search contract and normalizes results", 
   expect(actualEndpoint).toBe(endpoint);
   expect(init).toMatchObject({ method: "POST", redirect: "error", signal: expect.any(AbortSignal) });
   const headers = new Headers(init?.headers);
-  expect(headers.get("Authorization")).toBe(provider === "tavily" ? null : `Bearer ${fixtureKey}`);
+  expect(headers.get("Authorization")).toBe(`Bearer ${fixtureKey}`);
   expect(JSON.parse(String(init?.body))).toEqual(requestBody);
 });
 

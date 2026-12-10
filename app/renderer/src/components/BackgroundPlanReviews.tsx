@@ -42,7 +42,8 @@ export function BackgroundPlanReviews({ reviews, decide }: {
         {reviews.length > 1 && <span className="text-xs text-text-muted">{uiText("backgroundPlans.remaining", { count: reviews.length - 1 })}</span>}
       </div>
       <p className="mt-1 break-words font-medium">{review.title}</p>
-      {schedule && <p className="text-xs text-text-secondary">{[uiText("scheduledTasks.repeatRule." + schedule.repeat), schedule.repeat === "once" ? schedule.date : weekday, schedule.time, schedule.timeZone].filter(Boolean).join(" · ")}</p>}
+      {schedule && <p className="text-xs text-text-secondary">{[uiText("scheduledTasks.repeatRule." + schedule.repeat), schedule.repeat === "once" ? schedule.date : weekday,
+        schedule.repeat === "interval" ? uiText("scheduledTasks.intervalSummary", { count: schedule.intervalMinutes ?? 0 }) : schedule.time, schedule.timeZone].filter(Boolean).join(" · ")}</p>}
       {review.kind === "scheduledAgent" && <p className="text-xs text-text-secondary">
         {uiText(review.newSession ? "backgroundPlans.newSession" : "backgroundPlans.originalSession")}
         {review.notification && <> · {uiText("scheduledTasks.notify." + review.notification)}</>}

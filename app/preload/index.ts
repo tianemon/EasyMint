@@ -1,3 +1,5 @@
+import {MIBO_COMPANION_ACTIVATE_EVENT} from "../shared/mibo-desktop-companion";
+import {restorePastedText} from "../shared/pasted-text";
 import type { MintBotApi, MintBotCompanionState } from "../shared/mintbot";
 import type { UiLanguageState } from "../shared/i18n/locale";
 import type { ConversationConfig, MainChatProfile, CollaborationMode } from "../shared/collaboration";
@@ -16,6 +18,50 @@ interface MobileWebStatusShape {
 }
 
 const mintBot: MintBotApi = {
+  desktopCompanion: {
+    chatVisible:visible=>ipcRenderer.invoke("mintbot:desktop-companion-visible",visible),
+    get:()=>ipcRenderer.invoke("mintbot:desktop-companion-get"),
+    set:patch=>ipcRenderer.invoke("mintbot:desktop-companion-set",patch),
+    onChange:listener=>{
+      const receive=(_event:Electron.IpcRendererEvent,value:Parameters<typeof listener>[0])=>listener(value);
+      ipcRenderer.on("mintbot:desktop-companion-changed",receive);
+      return ()=>ipcRenderer.off("mintbot:desktop-companion-changed",receive);
+    },
+  },
+  voiceAlpha: {
+    otherWindowCall:()=>ipcRenderer.invoke("mintbot:voice-presence"),
+    onCallPresence:listener=>{
+      const notify=()=>listener();
+      ipcRenderer.on("mintbot:voice-presence-changed",notify);
+      return ()=>ipcRenderer.off("mintbot:voice-presence-changed",notify);
+    },
+    settings:()=>ipcRenderer.invoke("mintbot:voice-settings"),
+    saveSettings:change=>ipcRenderer.invoke("mintbot:voice-save-settings",change),
+    available:()=>ipcRenderer.invoke("mintbot:voice-available"),
+    calls:()=>ipcRenderer.invoke("mintbot:voice-alpha-history",{kind:"list"}),
+    details:id=>ipcRenderer.invoke("mintbot:voice-alpha-history",{kind:"detail",id}),
+    start:()=>ipcRenderer.invoke("mintbot:voice-start"),
+    rtc:{
+      offer:(id,sdp)=>ipcRenderer.invoke("mintbot:voice-rtc-offer",id,sdp),
+      signal:(id,kind,raw)=>ipcRenderer.send("mintbot:voice-rtc-event",id,kind,raw),
+      commands:listener=>{
+        const receive=(_event:Electron.IpcRendererEvent,id:string,json:string|null)=>listener(id,json);
+        ipcRenderer.on("mintbot:voice-rtc-command",receive);
+        return ()=>ipcRenderer.off("mintbot:voice-rtc-command",receive);
+      },
+    },
+    stop:id=>ipcRenderer.invoke("mintbot:voice-stop",id),
+    subscribe:listener=>{
+      const fn=(_event:Electron.IpcRendererEvent, state:Parameters<typeof listener>[0])=>listener(state);
+      ipcRenderer.on("mintbot:voice-state",fn);
+      return ()=>ipcRenderer.off("mintbot:voice-state",fn);
+    },
+  },
+  onHostUpdate: listener=>{
+    const receive=(_event:Electron.IpcRendererEvent,offer:Parameters<typeof listener>[0])=>listener(offer);
+    ipcRenderer.on("mibo:host-update-notice",receive);
+    return ()=>ipcRenderer.off("mibo:host-update-notice",receive);
+  },
   availability:mode=>ipcRenderer.invoke("mintbot:availability",mode),
   configure:({enabled,generation,revision,clear,link})=>ipcRenderer.invoke("mintbot:configure",{enabled,generation,revision,clear,instanceId:link?.instanceId}),
   activity:()=>ipcRenderer.invoke("mintbot:activity"),
@@ -29,7 +75,14 @@ const mintBot: MintBotApi = {
     ipcRenderer.on("mintbot:companion-changed", handler);
     return () => ipcRenderer.removeListener("mintbot:companion-changed", handler);
   },
+  listTodos:()=>ipcRenderer.invoke("mintbot:list-todos"),
+  mutateTodo:(change,instanceId)=>ipcRenderer.invoke("mintbot:mutate-todo",change,...(instanceId?[instanceId]:[])),
+  setPinChecklist:change=>ipcRenderer.invoke("mintbot:set-pin-checklist",change),
+  setPinCheckItem:change=>ipcRenderer.invoke("mintbot:set-pin-check-item",change),
+  setUserReaction: change => ipcRenderer.invoke("mintbot:set-user-reaction",change),
+  setPin: change => ipcRenderer.invoke("mintbot:set-pin",change),
   markRead: (generation, replyCount) => ipcRenderer.invoke("mintbot:mark-read", { generation, replyCount }),
+  saveAppearance: style => ipcRenderer.invoke("mintbot:save-appearance", {style}),
   saveProfile: (name, preferences) => ipcRenderer.invoke("mintbot:save-profile", { name, preferences }),
   clearHistory: ({generation,revision,link}) => ipcRenderer.invoke("mintbot:configure", { generation, revision, enabled: true, clear: true, instanceId:link?.instanceId }),
   readMemory: () => ipcRenderer.invoke("mintbot:read-memory"),
@@ -37,6 +90,15 @@ const mintBot: MintBotApi = {
   onMemoryChanged: listener => desktopApi.memory.onChanged(listener),
   open: (sessionId, settings) => ipcRenderer.invoke("mintbot:open", sessionId, settings),
   openSetupChat: prompt => ipcRenderer.invoke("mintbot:open-setup-chat", prompt),
+  onWorkspaceView: listener => {
+    const open = () => listener(true), close = () => listener(false);
+    const activate=()=>{
+      void mintBot.open().then(()=>window.dispatchEvent(new Event(MIBO_COMPANION_ACTIVATE_EVENT)))
+        .catch(error=>console.error("[mibo-companion]",error));
+    };
+    ipcRenderer.on("mintbot:open-view",open).on("mintbot:close-view",close).on("mintbot:companion-activate",activate);
+    return () => {ipcRenderer.off("mintbot:open-view",open).off("mintbot:close-view",close).off("mintbot:companion-activate",activate);};
+  },
   onOpenSettings: listener => {
     ipcRenderer.on("mintbot:open-settings", listener);
     return () => ipcRenderer.removeListener("mintbot:open-settings", listener);
@@ -50,14 +112,30 @@ const mintBot: MintBotApi = {
   cachedHistory: (instanceId, historyLimit) => ipcRenderer.invoke("mintbot:cached-history", instanceId, historyLimit),
   models: () => ipcRenderer.invoke("mintbot:models"),
   providers: () => ipcRenderer.invoke("mintbot:providers"),
-  saveProviders: data => ipcRenderer.invoke("mintbot:save-providers", data),
+  saveProviders: (data, instanceId) => ipcRenderer.invoke("mintbot:save-providers", data, instanceId),
   onProviderSettingsChanged: listener => {
     ipcRenderer.on("mintbot:settings-changed", listener);
     return () => ipcRenderer.removeListener("mintbot:settings-changed", listener);
   },
+  hostWebSettings: () => ipcRenderer.invoke("mintbot:host-web-settings"),
+  saveHostWebSettings: data => ipcRenderer.invoke("mintbot:save-host-web-settings", data),
   providerCatalog: provider => ipcRenderer.invoke("mintbot:provider-catalog", provider),
   devices: () => ipcRenderer.invoke("mintbot:devices"),
   deviceSettings: action => ipcRenderer.invoke("mintbot:device-settings", action),
+  mobilePairingTarget: () => ipcRenderer.invoke("mintbot:mobile-pairing-target"),
+  pendingMobilePairs: () => ipcRenderer.invoke("mintbot:mobile-pairing-pending"),
+  acceptMobilePair: requestId => ipcRenderer.invoke("mintbot:mobile-pairing-accept", requestId),
+  rejectMobilePair: requestId => ipcRenderer.invoke("mintbot:mobile-pairing-reject", requestId),
+  onMobilePairRequest: listener => {
+    const request = (_event: Electron.IpcRendererEvent, data: unknown) => listener(data as never);
+    const changed = () => listener(undefined);
+    ipcRenderer.on("mintbot:mobile-pairing-request", request);
+    ipcRenderer.on("mintbot:mobile-pairing-changed", changed);
+    return () => {
+      ipcRenderer.removeListener("mintbot:mobile-pairing-request", request);
+      ipcRenderer.removeListener("mintbot:mobile-pairing-changed", changed);
+    };
+  },
   onDevicesChanged: listener => {
     ipcRenderer.on("mintbot:devices-changed", listener);
     return () => ipcRenderer.removeListener("mintbot:devices-changed", listener);
@@ -70,15 +148,19 @@ const mintBot: MintBotApi = {
   send: (text, requestId, source, attachmentIds,boundary) => ipcRenderer.invoke("mintbot:send", { text, requestId, source, attachmentIds,boundary }),
   stopReply: turnId => ipcRenderer.invoke("mintbot:stop-reply", turnId),
   topics: () => ipcRenderer.invoke("mintbot:topics"),
+  followUps: () => ipcRenderer.invoke("mintbot:follow-ups"),
+  editFollowUp: change => ipcRenderer.invoke("mintbot:follow-up-settings", change),
   topic: (topicId,historyLimit) => ipcRenderer.invoke("mintbot:topic",{topicId,historyLimit}),
   openDelivery: id => ipcRenderer.invoke("mintbot:open-delivery",id),
+  previewDelivery: id => ipcRenderer.invoke("mintbot:preview-delivery",id),
+  releaseDeliveryPreview: url => ipcRenderer.invoke("mintbot:release-delivery-preview",url),
   refreshTasks: () => ipcRenderer.invoke("mintbot:refresh-tasks"),
   listTasks: () => ipcRenderer.invoke("mintbot:tasks"),
   sessionDirectory: () => ipcRenderer.invoke("mintbot:session-directory"),
   followSession: (projectId,sessionId) => ipcRenderer.invoke("mintbot:follow-session",{projectId,sessionId}),
   setTaskPaused: (taskId,runId,paused) => ipcRenderer.invoke("mintbot:task-hold",{taskId,runId,paused}),
   taskConversation: (taskId,runId) => ipcRenderer.invoke("mintbot:task-conversation", {taskId,runId}),
-  taskInput: (taskId,runId,version,action,text,requestId,answerTo) => ipcRenderer.invoke("mintbot:task-input",{taskId,runId,version,action,text,requestId,answerTo}),
+  taskInput: (taskId,runId,version,action,text,requestId,answerTo,requiresReport) => ipcRenderer.invoke("mintbot:task-input",{taskId,runId,version,action,text,requestId,answerTo,requiresReport}),
   taskRuns: taskId => ipcRenderer.invoke("mintbot:task-runs", taskId),
   stopResearch: (taskId, runId) => ipcRenderer.invoke("mintbot:stop-task", { taskId, runId }),
   onTasksChanged: listener => {
@@ -101,8 +183,30 @@ const composerDrafts = {
     ipcRenderer.invoke("composer-draft:pasted-recover", { key, original, pasted, start, end }) as Promise<void>,
 };
 
+// The primary workspace retains existing disk drafts. Secondary windows keep MiBo's
+// unsent text across reloads in their own sessionStorage, never clearing another draft.
+const localDraft = (key:string) => process.argv.includes("--em-secondary-workspace") && /^(?:mibo(?::[0-9a-f-]{36})?|mibo-topic:[0-9a-f-]{36})$/u.test(key);
+const draftSlot=(key:string)=>"em.window-draft:"+key;
+const workspaceDrafts = {...composerDrafts,
+  read:async (key:string)=>localDraft(key)?sessionStorage.getItem(draftSlot(key))??"":composerDrafts.read(key),
+  save:async (key:string,text:string)=>{
+    if(!localDraft(key))return composerDrafts.save(key,text);
+    if(text)sessionStorage.setItem(draftSlot(key),text);else sessionStorage.removeItem(draftSlot(key));
+  },
+  move:async (from:string,to:string)=>{
+    if(!localDraft(from)||!localDraft(to))return composerDrafts.move(from,to);
+    const text=sessionStorage.getItem(draftSlot(to))??sessionStorage.getItem(draftSlot(from))??"";
+    if(text)sessionStorage.setItem(draftSlot(to),text);
+    if(from!==to)sessionStorage.removeItem(draftSlot(from));
+    return text;
+  },
+  recoverPasted:async(key:string,original:string,pasted:string,start:number,end:number)=>{
+    if(!localDraft(key))return composerDrafts.recoverPasted(key,original,pasted,start,end);
+    const slot=draftSlot(key);sessionStorage.setItem(slot,restorePastedText(sessionStorage.getItem(slot)??"",original,pasted,start,end));
+  },
+};
 const desktopApi = {
-  composerDrafts,
+  composerDrafts:workspaceDrafts,
   turnFileChanges: {
     list: (project, sessionId) => ipcRenderer.invoke("turn-file-changes:list", { project, sessionId }),
     details: (project, sessionId, id) => ipcRenderer.invoke("turn-file-changes:details", { project, sessionId, id }),
@@ -270,6 +374,10 @@ const desktopApi = {
     unarchiveSession: (sessionId: string) => ipcRenderer.invoke("conv:unarchiveSession", { sessionId }),
   },
   pin: {
+    reply:(sessionId:string,projectPath:string,entryId:string,visibleText:string,excerpt?:string)=>ipcRenderer.invoke("pin:reply",{sessionId,projectPath,entryId,visibleText,excerpt}) as Promise<{id:string;alreadyPinned:boolean}>,
+    remove:(sessionId:string,pinId:string)=>ipcRenderer.invoke("pin:remove",{sessionId,pinId}) as Promise<void>,
+    check: (sessionId:string,pinId:string,itemId:string,checked:boolean)=>ipcRenderer.invoke("pin:check",{sessionId,pinId,itemId,checked}) as Promise<{changed:boolean;checklist:import("../shared/pin-checklist").PinChecklist}|void>,
+    onChanged: (fn:(sessionId:string)=>void)=>{const cb=(_e:unknown,sid:string)=>fn(sid);ipcRenderer.on("pin:changed",cb);return ()=>{ipcRenderer.removeListener("pin:changed",cb);};},
     get: (sessionId: string) => ipcRenderer.invoke("pin:get", { sessionId }) as Promise<Array<{ id: string; content: string; title: string; x: number; y: number; width?: number; height?: number; colorIdx?: number; minimized?: boolean; edge?: "left" | "right"; createdAt: number }>>,
     set: (sessionId: string, pins: Array<{ id: string; content: string; title: string; x: number; y: number; width?: number; height?: number; colorIdx?: number; minimized?: boolean; edge?: "left" | "right"; createdAt: number }>) => ipcRenderer.invoke("pin:set", { sessionId, pins }),
   },
@@ -297,6 +405,11 @@ const desktopApi = {
     delete: (sessionId: string) => ipcRenderer.invoke("session-cache:delete", { sessionId }),
   },
   settings: {
+    onCloseToTrayNoticeChanged: (callback: (dismissed: boolean) => void) => {
+      const handler = (_event: Electron.IpcRendererEvent, dismissed: boolean) => callback(dismissed);
+      ipcRenderer.on("settings:closeToTrayNoticeChanged", handler);
+      return () => ipcRenderer.removeListener("settings:closeToTrayNoticeChanged", handler);
+    },
     getUiLanguage: () => ipcRenderer.invoke("settings:getUiLanguage") as Promise<UiLanguageState>,
     onUiLanguageChanged: (callback: (state: UiLanguageState) => void) => {
       const handler = (_event: Electron.IpcRendererEvent, state: UiLanguageState) => callback(state);
@@ -877,12 +990,16 @@ const desktopApi = {
     return () => ipcRenderer.removeListener("device:firewall-hint", h);
   },
 };
-const launcher = { availability:mintBot.availability,configure:mintBot.configure,profile: mintBot.profile, unread:mintBot.unread, open: mintBot.open, saveProfile: mintBot.saveProfile,
+const launcher = { onHostUpdate:mintBot.onHostUpdate,availability:mintBot.availability,configure:mintBot.configure,profile: mintBot.profile, unread:mintBot.unread, open: mintBot.open, saveProfile: mintBot.saveProfile,
   onSetupPrompt: mintBot.onSetupPrompt,
   companionState:mintBot.companionState,onCompanionChanged:mintBot.onCompanionChanged,
   roleSettings: mintBot.roleSettings, saveRoleSettings: mintBot.saveRoleSettings,
   clearHistory: mintBot.clearHistory, models: mintBot.models, readMemory: mintBot.readMemory,
-  saveMemory: mintBot.saveMemory, onMemoryChanged: mintBot.onMemoryChanged, onChange: mintBot.onChange };
+  saveMemory: mintBot.saveMemory, onMemoryChanged: mintBot.onMemoryChanged, onChange: mintBot.onChange,
+  // 确认框现在挂在 MiBo 窗口，主窗口的 launcher 子集仍给出这几个转发（接口面一致，避免主窗口误用时报 undefined）
+  mobilePairingTarget: mintBot.mobilePairingTarget,
+  pendingMobilePairs: mintBot.pendingMobilePairs, acceptMobilePair: mintBot.acceptMobilePair,
+  rejectMobilePair: mintBot.rejectMobilePair, onMobilePairRequest: mintBot.onMobilePairRequest };
 const inBotWindow = process.argv.includes("--em-mintbot-window");
 const botDraftKey = (key: string) => /^mibo(?::[0-9a-f-]{36})?$/u.test(key) ? key : "mibo";
 contextBridge.exposeInMainWorld("electronAPI", inBotWindow ? {
@@ -898,4 +1015,4 @@ contextBridge.exposeInMainWorld("electronAPI", inBotWindow ? {
   win: { minimize: desktopApi.win.minimize, maximize: desktopApi.win.maximize, close: desktopApi.win.close,
     isMaximized: desktopApi.win.isMaximized, onMaximizedChanged: desktopApi.win.onMaximizedChanged },
   settings: { getUiLanguage: desktopApi.settings.getUiLanguage, onUiLanguageChanged: desktopApi.settings.onUiLanguageChanged },
-} : { ...desktopApi, mintBot: launcher });
+} : { ...desktopApi, mintBot: process.argv.includes("--em-workspace-window") ? mintBot : launcher });

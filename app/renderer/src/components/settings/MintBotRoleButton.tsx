@@ -25,11 +25,25 @@ function RoleEditor({ onClose }: { onClose: () => void }) {
   const [error, setError] = useState("");
   const [saving, setSaving] = useState(false);
   const pending = useRef(false);
+  const draftRef = useRef<MintBotRoleSnapshot>(undefined);
+  const edited = useRef(false);
   useEffect(() => {
-    let live = true;
-    void api.roleSettings().then(value => { if (live) setDraft(value); },
-      reason => { if (live) setError(errorText(reason)); });
-    return () => { live = false; };
+    let live = true, request = 0;
+    const refresh = () => {
+      const mine = ++request;
+      void api.roleSettings().then(value => {
+        if (!live || mine !== request || pending.current) return;
+        if (edited.current) {
+          if (value.revision !== draftRef.current?.revision) setError(uiText("mintbot.roleEditedElsewhere"));
+          return;
+        }
+        draftRef.current = value;
+        setDraft(value);
+      }, reason => { if (live && mine === request) setError(errorText(reason)); });
+    };
+    refresh();
+    const off = api.onProviderSettingsChanged?.(refresh);
+    return () => { live = false; off?.(); };
   }, [api]);
   async function save(restore = false) {
     if (!draft || pending.current) return;
@@ -38,6 +52,8 @@ function RoleEditor({ onClose }: { onClose: () => void }) {
     setError("");
     try {
       const saved = await api.saveRoleSettings(restore ? null : { personality: draft.personality, rules: draft.rules }, draft.revision);
+      edited.current = false;
+      draftRef.current = saved;
       setDraft(saved);
       if (!restore) onClose();
     } catch (reason) { setError(errorText(reason)); }
@@ -49,7 +65,7 @@ function RoleEditor({ onClose }: { onClose: () => void }) {
         {error && <p role="alert" className="text-sm text-danger">{error}</p>}
         {draft ? <ConversationRoleFields value={draft} disabled={saving}
           personalityPlaceholder={uiText("mintbot.personalityPlaceholder")} rulesPlaceholder={uiText("mintbot.rulesPlaceholder")}
-          onChange={patch => setDraft({ ...draft, ...patch })} /> : !error && <p role="status">{uiText("ui.AgentTemplateSettings.loading")}</p>}
+          onChange={patch => { edited.current = true; setDraft({ ...draft, ...patch }); }} /> : !error && <p role="status">{uiText("ui.AgentTemplateSettings.loading")}</p>}
       </div>
       <div className="flex items-center justify-end gap-3 shrink-0 px-6 py-3">
         <button type="button" disabled={saving || !draft} className="settings-action mr-auto" data-tone="quiet"

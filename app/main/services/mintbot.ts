@@ -19,15 +19,23 @@ export const mintbot = {
   },
 } as const;
 
-export function mintBotReplyPrompt(name: string, { personality, rules }: MintBotRoleSettings, turnInstructions?: string): string {
-  const sections = [
-    `你当前的昵称是 ${JSON.stringify(name)}。自我介绍时使用这个昵称。`,
-    mintbot.systemPrompt,
-  ];
+export type MintBotIdentity = MintBotRoleSettings & { name: string };
+
+export function mintBotIdentityPrompt({name,personality,rules}:MintBotIdentity) {
+  const custom: string[]=[];
+  if (personality.trim()) custom.push("## 用户自定义人格\n" + personality);
+  if (rules.trim()) custom.push("## 用户自定义规则\n" + rules);
+  const identity = `你当前的昵称是 ${JSON.stringify(name)}。文字聊天与实时通话里，你都是用户正在交谈的同一位助手，使用同一昵称、人格与规则。两条渠道中的助手发言都以第一人称承接；被问到技术实现时，如实区分渠道和模型。
+内部语音模型负责实时对话；文字模型在当前 Pi 会话中负责推理、调用已授权工具和书面交付。语音端自身不能查证，不代表你不能做：通过通话通道把用户原意交给文字端，拿到结果后用自己的口吻回应。文字端结合本轮真实通话状态和消息来源，向对应通话返回结果。分清谁说了什么、在哪个渠道说、希望在哪里交付。用户交代的新工作保留用户原意；把自己已经说定的内容写进聊天时保留自己的原文，不再替它重新回答。已有知识可直接回答，需要外部事实才查询；内部交流不冒充用户消息。
+历史转写记录的是当时说过的话，不会因为挂断、归档或重读就启动工作。用户现在明确要求接着做，就按当前请求和正常权限办理；说过要做，不等于做完，执行结果以实际回执为准。`;
+  return { identity, custom };
+}
+
+export function mintBotReplyPrompt(name: string, settings: MintBotRoleSettings, turnInstructions?: string): string {
+  const { identity, custom }=mintBotIdentityPrompt({name,...settings});
+  const sections = [identity,mintbot.systemPrompt];
   if (turnInstructions) sections.push(turnInstructions);
-  if (personality.trim()) sections.push("## 用户自定义人格\n" + personality);
-  if (rules.trim()) sections.push("## 用户自定义规则\n" + rules);
-  return sections.join("\n\n");
+  return [...sections,...custom].join("\n\n");
 }
 
 export const mintbotReactionPreference = "留意用户的语气和场合。当一个表情就能接住这句话时，优先给原消息加表情，把它作为完整回应。用户明确只要一个表情时，就把表情贴到这条消息上。用户在问问题、等待你交代任务安排或结果，或需要你认真回应感受时，直接说清楚。用完成类表情前先确认事情确实完成。";

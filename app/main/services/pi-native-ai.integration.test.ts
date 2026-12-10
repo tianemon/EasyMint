@@ -107,6 +107,58 @@ describe("native AI full SDK pipeline", () => {
     expect(requests[1].body.tools.map((tool: any) => tool.function.name)).toEqual(["lookup", "later"]);
   });
 
+  it.each(["steer", "followUp"] as const)("admits %s during a tool batch without interrupting that batch", async (mode) => {
+    const { faux, create } = await setup();
+    let resolveEntered!: () => void;
+    const entered = new Promise<void>(resolve => { resolveEntered = resolve; });
+    let resolveRelease!: () => void;
+    const release = new Promise<void>(resolve => { resolveRelease = resolve; });
+    const steps: string[] = [];
+    const providerMessages: Array<{ user: string; resultIds: string[] }> = [];
+    faux.setResponses([
+      fauxAssistantMessage([
+        fauxToolCall("fixture_read", {}, { id: "first-read" }),
+        fauxToolCall("fixture_read", {}, { id: "second-read" }),
+      ], { stopReason: "toolUse" }),
+      ...Array.from({ length: mode === "steer" ? 1 : 2 }, () =>
+        ((context: Parameters<import("@earendil-works/pi-ai/providers/faux").FauxResponseFactory>[0]) => {
+          const user = context.messages.filter(message => message.role === "user").at(-1);
+          providerMessages.push({
+            user: JSON.stringify(user?.content),
+            resultIds: context.messages.flatMap(message => message.role === "toolResult" ? [message.toolCallId] : []),
+          });
+          return fauxAssistantMessage("收到并继续。");
+        })),
+    ]);
+    const session = await create("fast", {
+      name: "fixture_read", label: "Fixture read", description: "Offline gate",
+      parameters: { type: "object", properties: {} },
+      async execute(id) {
+        steps.push(id + ":start");
+        if (id === "first-read") resolveEntered();
+        await release;
+        steps.push(id + ":done");
+        return { content: [{ type: "text", text: id }], details: {} };
+      },
+    });
+    session.agent.toolExecution = "sequential";
+    const current = session.prompt("先核对两份资料。");
+    try {
+      await Promise.race([entered, current.then(() => { throw new Error("Tool never started"); })]);
+      expect(await session[mode]("补充：按第二份的范围。")).toBe("queued");
+      expect(steps).toEqual(["first-read:start"]);
+      expect(providerMessages).toHaveLength(0);
+    } finally {
+      resolveRelease();
+      await current;
+    }
+    expect(steps).toEqual(["first-read:start", "first-read:done", "second-read:start", "second-read:done"]);
+    expect(providerMessages[0]?.resultIds).toEqual(["first-read", "second-read"]);
+    expect(providerMessages).toHaveLength(mode === "steer" ? 1 : 2);
+    expect(providerMessages[0]?.user).toContain(mode === "steer" ? "按第二份" : "核对两份");
+    expect(providerMessages.at(-1)?.user).toContain("按第二份");
+  });
+
   it("records routed physical replies and branch state, then resets for a new user turn", async () => {
     const { runtime, faux, create } = await setup();
     configureAutoModelRouting(runtime, { autoRouting: { planning: { provider: "fixture", model: "strong" }, execution: { provider: "fixture", model: "fast" } } });

@@ -73,3 +73,79 @@ it("keeps one copy of a scheduled request through upgrades, repeated execution a
     rmSync(root, { recursive: true, force: true });
   }
 });
+
+it("keeps the model-read receipt monotonic, per running input and generation, and removes it on clear",()=>{
+  const root=mkdtempSync(path.join(tmpdir(),"em-mibo-model-read-"));
+  try{
+    const generation=randomUUID(), otherGeneration=randomUUID();
+    const inputs=new MintBotInputs(root,generation),other=new MintBotInputs(root,otherGeneration);
+    inputs.accept({id:"accepted",text:"first",files:[]});
+    expect(inputs.markModelRead("accepted")).toBe(false);
+    expect(inputs.claimNext()?.id).toBe("accepted");
+    const bound={at:Date.now(),throughRow:inputs.lastHistoryPosition()};
+    expect(inputs.getHistoryInput("accepted",bound)?.read).toBeUndefined();
+    expect(other.markModelRead("accepted")).toBe(false);
+    expect(inputs.markModelRead("accepted")).toBe(true);
+    expect(inputs.markModelRead("accepted")).toBe(false);
+    inputs.finish("accepted","stopped");
+    const reopened=new MintBotInputs(root,generation);
+    expect(reopened.getHistoryInput("accepted",bound)?.read).toBe(true);
+    expect(reopened.markModelRead("accepted")).toBe(false);
+    expect(other.getHistoryInput("accepted",bound)).toBeUndefined();
+    reopened.clearHistory();
+    expect(reopened.getHistoryInput("accepted",bound)).toBeUndefined();
+    const db=new DatabaseSync(path.join(root,"inputs.sqlite"));
+    try{expect(db.prepare("SELECT model_read_at FROM inputs").get()?.model_read_at).toBeNull();}
+    finally{db.close();}
+  }finally{rmSync(root,{recursive:true,force:true});}
+});
+
+it("an unrelated device cannot consume or repair the previous desktop call; failed sends do not steal its boundary",()=>{
+  const root=mkdtempSync(path.join(tmpdir(),"em-mibo-private-mode-"));
+  try{
+    const inputs=new MintBotInputs(root,"main"),owner=randomUUID(),other=randomUUID(),id=randomUUID();
+    inputs.callMode.started(owner,id);
+    inputs.accept({id:"other",clientId:other,text:"别的设备",files:[]},{active:false});
+    expect(inputs.callMode.context("other")).toBe("");
+    expect(()=>inputs.accept({id:"other",clientId:owner,text:"冲突",files:[]},{active:false})).toThrow();
+    const same=new MintBotInputs(root,"main");
+    same.accept({id:"owner",clientId:owner,text:"我回来了",files:[]},{active:false});
+    expect(same.callMode.context("owner")).toContain("进入语音模式；通话结束");
+    expect(new MintBotInputs(root,"another").callMode.context("owner")).toBe("");
+    inputs.clearHistory();expect(same.callMode.context("owner")).toBe("");
+  }finally{rmSync(root,{recursive:true,force:true});}
+});
+
+it("publishes one host-file reference for duplicate completed deliveries and preserves metadata on reopen",()=>{
+  const root=mkdtempSync(path.join(tmpdir(),"mibo-file-index-"));
+  try {
+    const generation=randomUUID(),owner=randomUUID();
+    const inputs=new MintBotInputs(root,generation);
+    inputs.accept({id:owner,text:"把结果发来",files:[]});
+    const receipt={id:randomUUID(),owner,name:"result.pdf",size:32,sha256:"a".repeat(64)};
+    expect(inputs.registerFile(receipt)).toBe(receipt.id);
+    expect(inputs.registerFile({...receipt,id:randomUUID()})).toBe(receipt.id);
+    const reopened=new MintBotInputs(root,generation);
+    expect(reopened.deliveredFiles(owner,1)).toEqual([{id:receipt.id,path:"result.pdf",size:32}]);
+    expect(reopened.deliveredFile(receipt.id)).toMatchObject({owner,identity:"host-blob"});
+    expect(new MintBotInputs(root,randomUUID()).current(owner)).toBe(false);
+  }finally{rmSync(root,{recursive:true,force:true});}
+});
+
+it("replaces only the explicitly republished source card in the same message, retaining local receipts and legacy history",()=>{
+  const root=mkdtempSync(path.join(tmpdir(),"mibo-publication-origin-"));
+  try {
+    const generation=randomUUID(), owner=randomUUID(), other=randomUUID(), db=new MintBotInputs(root,generation);
+    const save=(who:string,dir:string)=>db.saveFile(who,1,path.join(root,dir,"note.md"),"create","body",()=>({identity:"11:22"}),()=>false);
+    const first=save(owner,"one"),sameName=save(owner,"two"),otherMessage=save(other,"three");
+    const blob={id:randomUUID(),owner,name:"note.md",size:4,sha256:"b".repeat(64)};
+    db.registerFile(blob); // legacy history: source not recorded, don't guess from basename
+    expect(db.deliveredFiles(owner,1).map(f=>f.id)).toEqual([first.id,sameName.id,blob.id]);
+    expect(db.registerFile({...blob,id:randomUUID()},first.id)).toBe(blob.id);
+    db.registerFile(blob,otherMessage.id);
+    const reopened=new MintBotInputs(root,generation);
+    expect(reopened.deliveredFiles(owner,1).map(f=>f.id)).toEqual([sameName.id,blob.id]);
+    expect(reopened.deliveredFiles(other,1).map(f=>f.id)).toEqual([otherMessage.id]);
+    expect(reopened.deliveredFile(first.id)?.path).toBe(first.path);
+  }finally{rmSync(root,{recursive:true,force:true});}
+});

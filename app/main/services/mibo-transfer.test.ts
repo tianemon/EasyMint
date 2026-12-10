@@ -9,6 +9,7 @@ import { transferMiBoIn, transferMiBoOut } from "./mibo-transfer";
 import { botChildSessionFile, botConfiguration, botSessionFile, botTaskFile } from "./mintbot-generation";
 import { MintBotHandoff } from "./mintbot-handoff";
 import { MintBotInputs } from "./mintbot-inputs";
+import { MintBotTodos } from "./mintbot-todos";
 
 it("hands off the UUID conversation and its records without importing obsolete layouts", () => {
   const home = mkdtempSync(path.join(tmpdir(), "em-mibo-transfer-"));
@@ -49,6 +50,7 @@ it("hands off the UUID conversation and its records without importing obsolete l
     ledger.transition({ runId: task, state: "result", result: response }, 1);
     addOldFiles(bot);
 
+    const savedTodo=new MintBotTodos(bot).mutate({action:"create",text:"迁移后继续核对项目"});
     const exported = transferMiBoOut(source, bundle);
     const packagedBot = path.join(bundle, "mintbot");
     expect(existsSync(path.join(packagedBot, "conversation.jsonl"))).toBe(false);
@@ -60,6 +62,7 @@ it("hands off the UUID conversation and its records without importing obsolete l
 
     const imported = path.join(destination, "mintbot");
     expect(botConfiguration(imported)).toEqual({ enabled: true, generation });
+    expect(new MintBotTodos(imported).list()).toEqual([savedTodo]);
     const branch = SessionManager.open(botSessionFile(imported, generation)).getBranch();
     expect(JSON.stringify(branch)).toContain(response);
     expect(new MintBotInputs(imported, generation).originalRequest(requestId)?.text).toBe(question);

@@ -190,3 +190,56 @@ it("previews queued and saved images without putting image bytes in each history
   f.inputs.clearHistory();
   expect(await reopened.sentImages(page.messages[0].ref)).toEqual([]);
 });
+
+it("keeps actual delivered files available without displaying the private spoken request or duplicate file lines",async()=>{
+  const f=fixture(),request=randomUUID(),call=randomUUID();
+  f.inputs.accept({id:request,clientId:"local",callId:call,relayDelivery:"chat",text:"请把文件发给我",files:[]});
+  f.inputs.claimNext();
+  const file=path.join(f.root,"result.txt");
+  f.inputs.saveFile(request,1,file,"create","synthetic report",()=>{
+    writeFileSync(file,"synthetic report");const st=statSync(file,{bigint:true});return {identity:st.dev+":"+st.ino};},()=>false);
+  f.inputs.finish(request,"done");
+  const first=await f.timeline.page();
+  expect(first.messages).toHaveLength(1);expect(first.messages[0]).toMatchObject({role:"assistant",text:"",files:[{path:file}]});
+  expect(await f.timeline.replyCount()).toBe(1);
+  expect(await f.timeline.voiceReply(request)).toMatchObject({hasFiles:true,published:true});
+  const t=Date.now();
+  f.writeJournal([marker("mark",null,request,t),message("q","mark","user","请把文件发给我",t),
+    message("r","q","assistant","文件在这里。",t+1)]);
+  const next=await f.timeline.page();expect(next.messages).toHaveLength(1);
+  expect(next.messages[0]).toMatchObject({role:"assistant",text:"文件在这里。",files:[{path:file}]});
+});
+
+it("pins only canonical visible assistant replies in this generation; reopening persists, clearing forgets", async()=>{
+  const f=fixture();
+  f.add("a","question",instant-1);
+  f.writeJournal([marker("m",null,"a",instant-1),message("u","m","user","question",instant-1),message("r","u","assistant","answer",instant)]);
+  const ref=generation+":pi/journal/r";
+  expect(await f.timeline.pinTarget(ref)).toBe(true);
+  for(const invalid of [generation+":input/a",generation+":pi/r","foreign:pi/journal/r",generation+":pi/other/r"])
+    expect(await f.timeline.pinTarget(invalid)).toBe(false);
+  f.inputs.setPin(ref,true);f.inputs.setPin(ref,true);
+  expect(await f.timeline.pinnedReplies()).toMatchObject([{ref,text:"answer"}]);
+  expect(new MintBotInputs(f.root,generation).pinRefs()).toEqual([ref]);
+  expect(new MintBotInputs(f.root,randomUUID()).pinRefs()).toEqual([]);
+  f.inputs.clearHistory();expect(f.inputs.pinRefs()).toEqual([]);
+});
+
+it("keeps typed confirmation items separate from chat pins, with stable scoped IDs",()=>{
+  const f=fixture(), other=new MintBotInputs(f.root,randomUUID());
+  const ref=generation+":pi/journal/reply";
+  const id=f.inputs.addPinChecklist(ref,["A","B"]);
+  expect(f.inputs.addPinChecklist(ref,["A","B"])).toBe(id);
+  const [card]=f.inputs.pinChecklists(),first=card!.items[0]!,second=card!.items[1]!;
+  expect(f.inputs.pinRefs()).toEqual([]);
+  expect(other.setPinItem(id,first.id,true)).toBe(false);
+  expect(f.inputs.setPinItem(id,first.id,true)).toBe(true);
+  expect(f.inputs.setPinItem(id,second.id,true)).toBe(true);
+  expect(f.inputs.setPinItem(id,first.id,false)).toBe(true);
+  expect(new MintBotInputs(f.root,generation).pinChecklists()[0]?.items.map(i=>i.checked)).toEqual([false,true]);
+  f.inputs.setPin(ref,true);
+  expect(f.inputs.removePinChecklist(id)).toBe(true);
+  expect(f.inputs.pinRefs()).toEqual([ref]);
+  expect(f.inputs.setPinItem(id,first.id,true)).toBe(false);
+  f.inputs.addPinChecklist(ref,["new"]);f.inputs.clearHistory();expect(f.inputs.pinChecklists()).toEqual([]);
+});

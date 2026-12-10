@@ -1,6 +1,6 @@
 import { z } from "zod";
 import type { MiBoProviderCatalog } from "../../shared/mibo-runtime";
-import type { ApiProvidersData } from "../../shared/platform-presets";
+import type { ApiProvidersData, ProviderConfig } from "../../shared/platform-presets";
 import type { mintBotProfileStore } from "./mintbot-profile";
 import { getNativeConfig } from "./native-config";
 import { supportedThinkingLevelsOfSpec } from "./pi-init-static";
@@ -18,10 +18,10 @@ const copiedProvider = z.object({
   apiKey: z.string().optional(), model: z.string(),
 }).strict();
 
-function redactKeys(data: ApiProvidersData): ApiProvidersData {
+function redactKeys(data: ApiProvidersData): ApiProvidersData & { configs: Record<string, ProviderConfig & { keyConfigured: boolean }> } {
   return {
     ...data,
-    configs: Object.fromEntries(Object.entries(data.configs).map(([id, config]) => [id, { ...config, apiKey: "" }])),
+    configs: Object.fromEntries(Object.entries(data.configs).map(([id, config]) => [id, { ...config, apiKey: "", keyConfigured: Boolean(config.apiKey) }])),
   };
 }
 
@@ -47,9 +47,10 @@ export function miBoProviderSettings(store: Store, profile: ReturnType<typeof mi
       const config = await getNativeConfig(store);
       await config.getRuntime();
       const before = config.view().apiProviders;
-      const configs = Object.fromEntries(Object.entries(input.configs).map(([id, row]) => [id, {
-        ...row, apiKey: row.apiKey || before.configs[id]?.apiKey || "",
-      }]));
+      const configs = Object.fromEntries(Object.entries(input.configs).map(([id, inputRow]) => {
+        const { keyConfigured: _displayOnly, ...row } = inputRow as ProviderConfig & { keyConfigured?: boolean };
+        return [id, { ...row, apiKey: row.apiKey || before.configs[id]?.apiKey || "" }];
+      }));
       await config.saveProviders({ ...input, configs });
       const selection = profile.profile().model;
       if (selection && (before.current !== input.current ||

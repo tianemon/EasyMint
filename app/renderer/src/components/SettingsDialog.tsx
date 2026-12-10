@@ -1,9 +1,13 @@
-import { DialogCloseButton } from "./ui/DialogCloseButton";
+import {MIBO_COMPANION_ACTIVATE_EVENT} from "@shared/mibo-desktop-companion";
+import { WindowControls } from "./WindowControls";
+import { MiBoSettingsPageContent } from "./settings/MintBotSettings";
+import { onOpenMiBoSettings, type MiBoSettingsSection } from "../lib/settings-navigation";
+import "./settings/settings-workspace.css";
 import { MemoryTab } from "./settings/MemoryTab";
 import { ScheduledTasksTab } from "./settings/ScheduledTasksTab";
 import { useTranslation } from "react-i18next";
 import "../lib/i18n";
-import { useEffect, useState, useCallback } from "react";
+import { useEffect, useLayoutEffect, useState, useRef } from "react";
 import { useSettingsStore } from "../stores/settings-store";
 import { readVersion, markRead } from "../lib/update-notice";
 import { GeneralTab } from "./settings/GeneralTab";
@@ -19,6 +23,7 @@ export type SettingsTab = "general" | "appearance" | "chat" | "plugins" | "provi
 interface SettingsDialogProps {
   open: boolean;
   onClose: () => void;
+  onRequestOpen?: () => void;
   initialTab?: SettingsTab;
   environmentTarget?: string;
   /** 窗口内当前打开的项目路径，用于查询当前项目的插件与归档聊天。 */
@@ -40,12 +45,21 @@ const TABS: Array<{ id: SettingsTab; label: string }> = [
   { id: "about", label: "settings.about" },
 ];
 
+const MIBO_SECTIONS: MiBoSettingsSection[] = ["general","glow","host","models","voice","devices"];
+
 export function SettingsDialog({
-  open, onClose, initialTab, projectPath, environmentTarget,
+  open, onClose, onRequestOpen, initialTab, projectPath, environmentTarget,
   sessionRefreshKey, onOpenArchivedChat, onArchivedChatRestored,
 }: SettingsDialogProps): JSX.Element | null {
   const { t } = useTranslation();
-  const { loadFromElectron } = useSettingsStore();
+  const loadFromElectron = useSettingsStore(state => state.loadFromElectron);
+  const [scope,setScope] = useState<"EasyMint"|"MiBo">("EasyMint");
+  const [miboSection,setMiBoSection] = useState<MiBoSettingsSection>("general");
+  const [chooseStyle,setChooseStyle] = useState(false);
+  const back = useRef<HTMLButtonElement>(null);
+  const scroll = useRef<HTMLDivElement>(null);
+  const origin = useRef<HTMLElement | null>(null);
+  const returnToMiBo = useRef(false);
   const [activeTab, setActiveTab] = useState<SettingsTab>(initialTab || "general");
   const [roleSaving,setRoleSaving]=useState(false);
   const [roleRestore, setRoleRestore] = useState<HTMLDivElement | null>(null);
@@ -54,7 +68,54 @@ export function SettingsDialog({
   const [updateVersion, setUpdateVersion] = useState<string | null>(null);
 
   // 外部指定 initialTab 时同步（如点「有新版本」→ 跳到关于页）
-  useEffect(() => { if (initialTab) setActiveTab(initialTab); }, [initialTab]);
+  useEffect(() => { if (open && initialTab) setActiveTab(initialTab); }, [open, initialTab]);
+  useEffect(() => onOpenMiBoSettings(({section,chooseStyle}) => {
+    if (roleSaving) return;
+    if (!open) returnToMiBo.current = true;
+    setScope("MiBo");
+    if (section) setMiBoSection(section);
+    setChooseStyle(!!chooseStyle);
+    onRequestOpen?.();
+  }),[open,onRequestOpen,roleSaving]);
+
+  useLayoutEffect(() => {
+    if (!open) {
+      // Keep the last real focus target before the application shell becomes inert.
+      const track=()=>{const el=document.activeElement;if(el instanceof HTMLElement && el!==document.body)origin.current=el;};
+      const pointer=(event:PointerEvent)=>{
+        // A mouse click does not necessarily focus its button on macOS.
+        const trigger=event.target instanceof Element ? event.target.closest<HTMLElement>("button,a,input,textarea") : null;
+        if(trigger) origin.current=trigger;
+      };
+      track(); document.addEventListener("focusin",track);document.addEventListener("pointerdown",pointer,true);
+      return ()=>{document.removeEventListener("focusin",track);document.removeEventListener("pointerdown",pointer,true);};
+    }
+    back.current?.focus({preventScroll:true});
+    return ()=>{
+      // Run after React restores the originating page and removes inert/hidden.
+      queueMicrotask(()=>{if(!document.querySelector("[data-settings-workspace]")) {
+        const target=origin.current;
+        if(target?.isConnected && !target.closest("[inert],[hidden]")) target.focus({preventScroll:true});
+        else {
+          // Context-menu actions disappear on activation. Return to the initiating workspace, not the body.
+          const shell=document.querySelector(".shell-v3");
+          const selector=returnToMiBo.current || shell?.hasAttribute("data-mibo-open")
+            ? ".sidebar .mintbot-launcher" : '[data-settings-launcher="easymint"]';
+          shell?.querySelector<HTMLButtonElement>(selector)?.focus({preventScroll:true});
+        }
+        returnToMiBo.current=false;
+      }});
+    };
+  },[open]);
+  useLayoutEffect(()=>{if(scroll.current)scroll.current.scrollTop=0;},[scope,activeTab,miboSection]);
+  useEffect(()=>{
+    if(!open)return;
+    const activate=()=>{
+      if(!roleSaving&&!document.querySelector('[aria-modal="true"],[role="listbox"],[role="menu"],[data-overlay-escape="true"]'))onClose();
+    };
+    window.addEventListener(MIBO_COMPANION_ACTIVATE_EVENT,activate);
+    return ()=>window.removeEventListener(MIBO_COMPANION_ACTIVATE_EVENT,activate);
+  },[open,roleSaving,onClose]);
 
   // 订阅更新状态:available/downloading/downloaded 记录版本(红点);no-update/error 清除
   useEffect(() => {
@@ -70,48 +131,52 @@ export function SettingsDialog({
 
   // 进入「关于」页 → 标题红点已读
   useEffect(() => {
-    if (activeTab === "about" && updateVersion) markRead("tab", updateVersion);
-  }, [activeTab, updateVersion]);
+    if (open && scope === "EasyMint" && activeTab === "about" && updateVersion) markRead("tab", updateVersion);
+  }, [open, scope, activeTab, updateVersion]);
 
-  const aboutDot = updateVersion != null && updateVersion !== readVersion("tab");
+  const aboutDot = activeTab !== "about" && updateVersion != null && updateVersion !== readVersion("tab");
 
   useEffect(() => {
-    if (!open) return;
-    loadFromElectron();
-    const onKeyDown = (e: KeyboardEvent) => { if (e.key === "Escape" && !roleSaving) onClose(); };
-    window.addEventListener("keydown", onKeyDown);
-    return () => window.removeEventListener("keydown", onKeyDown);
-  }, [open, loadFromElectron, onClose,roleSaving]);
-
-  const handleClose = useCallback(() => {
-    if(!roleSaving)onClose();
-  }, [onClose,roleSaving]);
+    if (open) void loadFromElectron();
+    else { setScope("EasyMint"); setChooseStyle(false); }
+  }, [open,loadFromElectron]);
 
   if (!open) return null;
-
-  return (
-    <div className={`settings-overlay-v3 ${open ? "open" : ""}`}>
-      <div className="settings-panel-v3 flex flex-col" style={{ width: 760, height: 600 }}>
-        {/* Header */}
-        <div className="settings-header">
-          <div className="settings-header-tabs">
-            {TABS.map((tab) => (
-              <button
-                key={tab.id}
-                className={`settings-header-tab ${activeTab === tab.id ? "active" : ""}`}
-                onClick={() => setActiveTab(tab.id)}
-                disabled={roleSaving}
-              >
-                {t(tab.label)}
-                {tab.id === "about" && aboutDot && <span className="tab-update-dot" />}
-              </button>
-            ))}
-          </div>
-          <DialogCloseButton disabled={roleSaving} onClick={handleClose} />
-        </div>
-
-        {/* Body(作用域类:无边框拼色设计语言只作用于此,见 index.css .settings-body) */}
-        <div className="settings-body px-6 py-5 flex-1 overflow-y-auto">
+  const inMiBo=scope === "MiBo";
+  const current=inMiBo?miboSection:activeTab;
+  const tabs=inMiBo?MIBO_SECTIONS.map(id=>({id,label:"settings.workspace."+id})):TABS;
+  return <div className="em-settings-workspace" data-settings-workspace="" onKeyDown={event=>{
+    if(event.key !== "Escape" || event.defaultPrevented || roleSaving) return;
+    // A picker/editor/confirmation consumes its own Escape, including portalled children.
+    if(!event.currentTarget.contains(event.target as Node) || document.querySelector('[aria-modal="true"],[role="listbox"],[role="menu"],[data-overlay-escape="true"]')) return;
+    event.preventDefault(); event.stopPropagation(); onClose();
+  }}>
+    <div className="em-settings-chrome" aria-hidden="true" />
+    <WindowControls />
+    <aside className="em-settings-sidebar" aria-label={t("settings.workspace.title")}>
+      <button type="button" className="em-settings-back" ref={back} disabled={roleSaving} onClick={onClose}>
+        <svg aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2"
+          strokeLinecap="round" strokeLinejoin="round"><path d="m15 18-6-6 6-6"/></svg>
+        {t("settings.workspace.back")}
+      </button>
+      <div className="em-settings-scopes" role="group" aria-label={t("settings.workspace.title")}>
+        {(["EasyMint","MiBo"] as const).map(name=><button type="button" key={name} disabled={roleSaving}
+          aria-pressed={scope===name} onClick={()=>{setScope(name);setChooseStyle(false);}}>{name}</button>)}
+      </div>
+      <nav aria-label={scope+" · "+t("settings.workspace.title")}>
+        {tabs.map(tab=><button key={scope+tab.id} type="button" aria-current={current===tab.id?"page":undefined} disabled={roleSaving}
+          onClick={()=>{if(inMiBo){setMiBoSection(tab.id as MiBoSettingsSection);setChooseStyle(false);}else setActiveTab(tab.id as SettingsTab);}}>
+          {t(tab.label)}{!inMiBo && tab.id === "about" && aboutDot && <span className="tab-update-dot"/>}
+        </button>)}
+      </nav>
+    </aside>
+    <main className="em-settings-main" aria-labelledby="em-settings-page-title">
+      <div className="em-settings-scroll" ref={scroll}>
+        <div className="em-settings-column settings-body">
+          <header className="em-settings-title">
+            <h1 id="em-settings-page-title">{t(tabs.find(tab=>tab.id===current)!.label)}</h1>
+          </header>
+          {inMiBo ? <MiBoSettingsPageContent key={miboSection} section={miboSection} chooseStyle={chooseStyle}/> : <>
           {activeTab === "general" ? (
             <GeneralTab environmentTarget={environmentTarget} />
           ) : activeTab === "appearance" ? (
@@ -135,23 +200,14 @@ export function SettingsDialog({
             <ProvidersTab />
           ) : activeTab === "about" ? (
             <AboutTab />
-          ) : null}
-        </div>
-
-        {/* Footer：与顶部一致——不设色块分区（不加 bg-surface-alt），整窗一个面色；
-            操作区与内容区的分隔靠内边距，底部在滚动区之外不会与内容重叠 */}
-        <div className="settings-footer flex shrink-0 items-center justify-end gap-2 px-6 py-2">
-          <div ref={setRoleRestore} className="contents" />
-          <button
-            className="settings-footer-close px-5 py-1.5 rounded-[var(--radius-lg)] btn-accent text-sm font-medium"
-            onClick={handleClose}
-            disabled={roleSaving}
-          >
-            {t("common.close")}
-          </button>
-          <div ref={setRoleSave} className="agent-role-actions contents" />
+          ) : null}</>}
         </div>
       </div>
-    </div>
-  );
+
+      <div className="em-settings-footer">
+        <div ref={setRoleRestore} className="contents" />
+        <div ref={setRoleSave} className="agent-role-actions contents" />
+      </div>
+    </main>
+  </div>;
 }

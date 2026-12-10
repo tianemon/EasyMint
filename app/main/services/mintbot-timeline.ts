@@ -14,8 +14,8 @@ import {attachmentHistory,attachmentImages} from "./mintbot-attachments";
 import {backgroundOwner, backgroundPublications, eventOwner, mintBotFollowUpEnd, mintBotFollowUpStart, mintBotReactionType, mintBotScheduleEnd, mintBotScheduleStart, readMintBotReaction} from "./mintbot-event-journal";
 
 type FileRef = {owner:string; version:number};
-type Source = "input" | "pi" | "ack" | "delivery";
-type Line = MintBotMessage & {ref:string;timestamp:number;position:number;source:Source;replyTo?:string;ownerRow?:number;sequence?:number;publication?:Pick<MintBotNotice,"sources"|"mainEventId"|"adoptedBy">;fileRefs?:FileRef[];state?:string;replyPart?:true};
+type Source = "input" | "pi" | "ack" | "delivery" | "voice";
+type Line = MintBotMessage & {ref:string;timestamp:number;position:number;source:Source;read?:true;replyTo?:string;ownerRow?:number;sequence?:number;publication?:Pick<MintBotNotice,"sources"|"mainEventId"|"adoptedBy">;fileRefs?:FileRef[];state?:string;replyPart?:true;internalRelay?:true};
 const max = Number.MAX_SAFE_INTEGER;
 const scanLimit = 500, resultLimit = 8;
 const fileDetails=z.object({requestId:z.string(),refs:z.array(z.object({owner:z.uuid(),version:z.number().int().positive()}))});
@@ -126,9 +126,11 @@ export class MintBotTimeline {
   sequence() { return this.ledger.notices().at(-1)?.sequence ?? 0; }
   /** A generation appends replies and deliveries to the same visible history, including after compaction. */
   async replyCount() {
-    const notices = new Set(this.ledger.notices().map(notice => notice.id));
-    const { lines, scheduledReactionTimes } = await this.journal();
-    return notices.size + lines.filter(line => line.role === "assistant").length + scheduledReactionTimes.length;
+    const notices=new Set(this.ledger.notices().map(n=>n.id));
+    const {lines,scheduledReactionTimes}=await this.journal();
+    const published=lines.filter(l=>!l.internalRelay);
+    return this.inputs.voicePublications(Date.now()).length+notices.size+published.filter(l=>l.role==="assistant").length+scheduledReactionTimes.length+
+      this.fileOnlyRelays(this.boundary(),published).length;
   }
   legacyCutoff(at:number) {
     let sequence=0;
@@ -192,7 +194,7 @@ export class MintBotTimeline {
       const point={timestamp:Number.isFinite(timestamp)?timestamp:-max,position};
       if(entry.type==="custom_message" && entry.customType==="mintbot-ack"){
         const ack=acceptanceMessage(entry.details);
-        if(ack && turns.get(ack.requestId)?.position!==0 && !acks.has(ack.requestId)) lines.push({...point,source:"ack",ref:"ack/"+ack.requestId,role:"assistant",replyTo:"input/"+ack.requestId,
+        if(ack && !turns.get(ack.requestId)?.relayDelivery && turns.get(ack.requestId)?.position!==0 && !acks.has(ack.requestId)) lines.push({...point,source:"ack",ref:"ack/"+ack.requestId,role:"assistant",replyTo:"input/"+ack.requestId,
           ownerRow:turns.get(ack.requestId)?.position,text:ack.text});
         if(ack)acks.add(ack.requestId);
         continue;
@@ -220,6 +222,7 @@ export class MintBotTimeline {
       lines.push({...point,source:"pi",ref,role:msg.role,replyTo:msg.role==="assistant"?replyTo:undefined,
         ownerRow:inputId?turn?.position:undefined, ...visible,
         ...(replyPart ? {replyPart:true} : {}),
+        ...(turn?.relayDelivery&&(replyPart||turn.relayDelivery==="voice")?{internalRelay:true as const}:{}),
         fileRefs:msg.role==="assistant"&&replyOwner&&!replyPart?[{owner:replyOwner,version:1}]:undefined});
     }
     return {lines,covered,images,attachedFileNames,reactions,scheduledReactionTimes,leaf:branch.at(-1)?.id};
@@ -304,6 +307,16 @@ export class MintBotTimeline {
     return {at:Math.min(at,input?.timestamp??(request && at<max?at-1:at)),throughRow:input?input.position-Number(exclude):this.inputs.lastHistoryPosition(),cutoff:input?.cutoff};
   }
 
+  private fileOnlyRelays(bound:HistoryBound,rows:Line[]):Line[]{
+    const files=this.inputs.relayFileRows(bound);
+    if(!files.length)return [];
+    // Speech has no chat bubble to carry a file. Present only the proven file, not the private draft.
+    const finals=new Set(rows.filter(l=>l.source==="pi"&&!l.replyPart).map(l=>l.replyTo));
+    return files.filter(row=>!finals.has("input/"+row.requestId)).map(row=>({source:"pi",role:"assistant",text:"",
+      ref:"voice-file/"+row.requestId,replyTo:"input/"+row.requestId,timestamp:row.timestamp,position:row.position,
+      ownerRow:row.position,fileRefs:[{owner:row.requestId,version:1}]}));
+  }
+
   private async snapshot(bound:HistoryBound,cutoff:number,onlyDeliveries=false):Promise<Snapshot> {
     const branch=onlyDeliveries?undefined:stamp(this.sessionFile);
     const journal=onlyDeliveries?emptyJournal():await this.journal();
@@ -311,7 +324,10 @@ export class MintBotTimeline {
     const fileRefs=onlyDeliveries?new Map<string,FileRef[]>():this.ledger.coveredFileRefs();
     const noticeFiles=this.ledger.indexedFileRefs(notices.flatMap(n=>n.withFiles?n.sources:[]));
     for(const [id,refs] of journal.covered) fileRefs.set(id,[...(fileRefs.get(id)??[]),...refs]);
-    const external:Line[]=journal.lines.filter(l=>l.timestamp<=bound.at && (l.ownerRow??0)<=bound.throughRow);
+    const external:Line[]=journal.lines.filter(l=>!l.internalRelay&&l.timestamp<=bound.at && (l.ownerRow??0)<=bound.throughRow);
+    if(!onlyDeliveries)external.push(...this.fileOnlyRelays(bound,external));
+    if(!onlyDeliveries)for(const p of this.inputs.voicePublications(bound.at))
+      external.push({source:"voice",role:"assistant",ref:"voice/"+p.operation,text:p.text,timestamp:p.timestamp,position:p.position});
     const noticeIds=new Set<string>();
     const owners=this.inputs.historyTurns(notices.flatMap(n => n.adoptedBy ? [n.adoptedBy] : []));
     for(const n of notices){
@@ -395,16 +411,54 @@ export class MintBotTimeline {
         }
       }
     } catch (error) { console.warn("[mintbot] Could not read topic labels",error); }
+    const userReactions=this.inputs.userReactions(rows.filter(line=>line.role==="assistant").map(line=>this.generation+":"+line.ref));
     return this.withFiles(s,rows).map(line=>{
+      const userReaction=line.role==="assistant"?userReactions.get(this.generation+":"+line.ref):undefined;
       const imageCount=s.images.get(line.ref)?.count??line.imageCount;
       const reaction=coveredReaction(s,line);
       const replyTopic=line.requestId ? topicByRequest.get(line.requestId) : undefined;
       return {
         ref:this.generation+":"+line.ref, ...(line.source === "delivery" ? {noticeId:line.ref.slice("delivery/".length)} : {}), role:line.role, text:line.text, timestamp:line.timestamp, requestId:line.requestId,
+        ...(line.source==="input"&&line.read?{read:true}:{}),
+        ...(line.source==="pi"&&!line.replyPart&&line.replyTo?.startsWith("input/") ? {replyToRequestId:line.replyTo.slice(6)} : {}),
+        ...(line.quote?{quote:line.quote}:{}),
         attachments:line.attachments, attachedFileNames:s.attachedFileNames.get(line.ref)??line.attachedFileNames,
-        ...(imageCount ? {imageCount} : {}), ...(reaction ? {reaction} : {}), ...(replyTopic ? {replyTopic} : {}), files:line.files, issue:line.issue,
+        ...(imageCount ? {imageCount} : {}), ...(reaction ? {reaction} : {}), ...(userReaction ? {userReaction} : {}), ...(replyTopic ? {replyTopic} : {}), files:line.files, issue:line.issue,
       };
     });
+  }
+
+  async voiceReply(requestId:string) {
+    const bound=this.boundary();
+    const turn=this.inputs.getHistoryInput(requestId,bound,true);
+    if(!turn)return undefined;
+    const written=this.inputs.voicePublication(requestId);
+    if(written)return {...written,hasFiles:this.inputs.deliveredFiles(requestId,1).length>0,published:true as const};
+    if(turn.state==="failed"||turn.state==="stopped"||turn.state==="interrupted")
+      return {text:turn.issue??"",hasFiles:false,outcome:turn.state==="failed"?"failed" as const:"stopped" as const};
+    if(turn.state!=="done")return undefined;
+    const journal=await this.journal();
+    const privateLine=journal.lines.filter(r=>r.internalRelay&&r.replyTo==="input/"+requestId&&r.source==="pi"&&!r.replyPart).at(-1);
+    if(privateLine)return {text:privateLine.text,hasFiles:this.inputs.deliveredFiles(requestId,1).length>0,relay:true as const};
+    const s=await this.snapshot(bound,Infinity);
+    const line=s.replies.get("input/"+requestId)?.filter(r=>r.source==="pi"&&!r.replyPart).at(-1);
+    const alreadyDelivered=this.inputs.deliveredFiles(requestId,1).length>0;
+    if(!line)return alreadyDelivered?{text:"",hasFiles:true,published:true as const}:{text:"",hasFiles:false,outcome:"no-answer" as const};
+    const [published]=this.withFiles(s,[line]);
+    return {text:line.text,hasFiles:!!published?.files?.length||alreadyDelivered,published:true as const};
+  }
+
+  async callResults(callId:string,owner:string){
+    const refs=this.inputs.callRelays(callId,owner).filter(r=>r.delivery==="voice");
+    if(!refs.length)return {};
+    const finals=new Map((await this.journal()).lines.filter(row=>row.source==="pi"&&!row.replyPart&&row.replyTo)
+      .map(row=>[row.replyTo,row.text]));
+    const queryResults=refs.flatMap(ref=>{
+      const text=this.inputs.voicePublication(ref.requestId)?.text??(ref.state==="done"?finals.get("input/"+ref.requestId):
+        ref.state==="failed"||ref.state==="interrupted"||ref.state==="stopped"?ref.issue:undefined);
+      return text?[{requestId:ref.requestId,text}]:[];
+    });
+    return {...(refs.some(r=>r.state==="running"||r.state==="queued")?{queryPending:true as const}:{}),...(queryResults.length?{queryResults}:{})};
   }
 
   async page(limit=80,cutoff=Infinity,throughInput?:string) {
@@ -413,6 +467,56 @@ export class MintBotTimeline {
     const rows=this.window(s,limit+1);
     return {messages:this.chatMessages(s,rows.slice(0,limit).reverse()),hasOlder:rows.length>limit,sequence:s.sequence,
       replyCount:s.replyCount};
+  }
+
+  async quoteTarget(ref:string,cutoff:number):Promise<import("../../shared/mintbot").MintBotQuote|undefined>{
+    if(!ref.startsWith(this.generation+":"))return;
+    const s=await this.snapshot(this.boundary(),cutoff),id=ref.slice(this.generation.length+1);
+    const line=this.resolve(s,id);
+    if(!line||line.ref!==id)return;
+    const [message]=this.chatMessages(s,[line]);
+    if(!message)return;
+    const text=message.text||message.attachments||message.attachedFileNames?.join("、")||message.files?.map(f=>f.path.split(/[/\\]/).at(-1)).join("、")||(message.imageCount?"[图片]":"[附件]");
+    return {ref,role:message.role,text:text.slice(0,2000),...(text.length>2000?{truncated:true}:{})};
+  }
+  async reactionContext(cutoff:number,receivedAt:number) {
+    const reactions=this.inputs.recentUserReactions(receivedAt,8);
+    if(!reactions.length)return [];
+    const prefix=this.generation+":";
+    const s=await this.snapshot(this.boundary(),cutoff);
+    return reactions.flatMap(({ref,emoji})=>{
+      if(!ref.startsWith(prefix))return [];
+      const id=ref.slice(prefix.length),line=s.byRef.get(id);
+      if(!line||line.ref!==id||line.role!=="assistant")return [];
+      const excerpt=Array.from(line.text.trim()).slice(0,240).join("");
+      return [{ref,emoji,assistantReplyExcerpt:excerpt, truncated:excerpt.length<line.text.trim().length}];
+    });
+  }
+
+  async userReactionTarget(ref:string) {
+    if (!ref.startsWith(this.generation+":")) return false;
+    const s=await this.snapshot(this.boundary(),max);
+    const id=ref.slice(this.generation.length+1);
+    const line=s.byRef.get(id);
+    return !!line && line.ref===id && line.role==="assistant";
+  }
+
+  async pinTarget(ref:string) {
+    if(!ref.startsWith(this.generation+":")) return false;
+    const s=await this.snapshot(this.boundary(),max);
+    const id=ref.slice(this.generation.length+1);
+    const line=s.byRef.get(id);
+    return !!line && line.ref===id && line.role==="assistant" && !!line.text.trim();
+  }
+
+  async pinnedReplies() {
+    const refs=this.inputs.pinRefs();
+    if(!refs.length)return [];
+    const s=await this.snapshot(this.boundary(),max);
+    return this.chatMessages(s,refs.flatMap(ref=>{
+      const id=ref.slice(this.generation.length+1), line=s.byRef.get(id);
+      return ref===this.generation+":"+line?.ref && line?.role==="assistant" ? [line] : [];
+    }));
   }
 
   async pageBefore(before: string, limit: number) {
@@ -506,6 +610,7 @@ export class MintBotTimeline {
           return refs.length?refs:undefined;
         };
         const brief=(l:Line,offset=0,length=800)=>({ref:fullRef(l),role:l.role,source:l.source,time:l.timestamp===-max?null:l.timestamp,sequence:l.sequence,publication:l.publication,
+          ...(l.quote?{quoted:{ref:l.quote.ref,role:l.quote.role}}:{}),
           text:l.text.slice(offset,offset+length),length:l.text.length,charOffset:offset,truncated:offset>0 || offset+length<l.text.length,
           nextCharOffset:offset+length<l.text.length?offset+length:undefined,attachments:l.attachments,files:l.files,reaction:coveredReaction(s,l),plans:plans(l.requestId)});
         let output:unknown,hasEvidence:boolean;

@@ -113,3 +113,32 @@ it("creates default delivery directories only when writing and rejects a replace
   fs.writeFileSync(receipt.path,"replacement");
   expect(sameDeliveredFile(receipt.path,receipt.identity)).toBe(false);
 });
+
+it("grants only the exact host-owned output inside standalone Documents, never the protected host tree",()=>{
+  const home=path.join(directory,"protected");fs.mkdirSync(home);
+  fixture.documents=path.join(home,"documents");
+  const location=reportLocation("Notes","mibo-file-test.txt");
+  const receipt=writeTextFile(location.root,location.relative,"create","standalone output");
+  expect(fs.readFileSync(receipt.path,"utf8")).toBe("standalone output");
+  expect(()=>checkedFile(location.root,path.relative(location.root.cwd,path.join(home,"em-settings.json")),true)).toThrow();
+  expect(()=>checkedFile(location.root,location.relative.replace("mibo-file-test","another"),true)).toThrow("私有交付范围");
+  expect(()=>checkedFile(bindProjectDirectory(home),"documents/EasyMint/MintBot/Notes/mibo-file-test.txt",true)).toThrow("不在本次");
+  expect(()=>writeTextFile(location.root,location.relative,"create","replace")).toThrow("已存在");
+  expect(()=>reportLocation("../mintbot","state.txt")).toThrow();
+});
+
+it.each(["documents","nested"])("rejects redirected standalone delivery directories: %s",mode=>{
+  const home=path.join(directory,"protected");fs.mkdirSync(home);
+  fixture.documents=path.join(home,"documents");
+  const outside=path.join(directory,"outside");fs.mkdirSync(outside);
+  if(mode==="documents")fs.symlinkSync(outside,fixture.documents);
+  else {
+    fs.mkdirSync(path.join(fixture.documents,"EasyMint"),{recursive:true});
+    fs.symlinkSync(outside,path.join(fixture.documents,"EasyMint","MintBot"));
+  }
+  expect(()=>{
+    const location=reportLocation("Notes","test.txt");
+    writeTextFile(location.root,location.relative,"create","must not escape");
+  }).toThrow();
+  expect(fs.readdirSync(outside)).toEqual([]);
+});

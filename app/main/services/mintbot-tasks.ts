@@ -46,21 +46,6 @@ function directTaskText(text: string) {
     .split(/(?:仅供参考|仅作参考|只供参考|for reference only)\s*[:：\n]/iu)[0];
 }
 
-function directQuoteOffsets(user: string, quote: string, direct: string) {
-  const projected = directTaskText(quote);
-  const offsets: number[] = [];
-  if (!projected.trim()) return offsets;
-  for (let at = user.indexOf(quote); at >= 0; at = user.indexOf(quote, at + quote.length)) {
-    if (direct.slice(at, at + quote.length) === projected) offsets.push(at);
-  }
-  return offsets;
-}
-
-const taskNote = /补充|补(?:一下|份|个)?资料|追加|加上|加(?:个|一个)(?:条件|要求|约束)|另(?:外)?(?:还有|补充)|还有(?:一个|一条|一点|个|条|点)|another condition|one more|also add|additional requirement/iu;
-const taskScope = /改(?:查|看|测|为|成|用|口|范围)|换(?:成|查|看)|更改|调整范围|缩小范围|扩大范围|变更范围|(?:只|仅)(?:看|查|检查|核对|测|验证|用|保留|处理|对比|分析|关注|跑|做)|instead|change.{0,12}(?:scope|to)|only (?:check|read|test|use|review)/iu;
-const noWeb = /(?:不要|禁止|不能|不允许|不用|无需|别|不)(?:再)?(?:联网|上网|用网|用网页)|(?:只|仅)(?:用|使用)(?:已有|给定|交接|本地|本机)(?:材料|资料|文件)|(?:改成|改为|请|只|仅)\s*离线|\b(?:run offline|go offline|do not use the web|do not go online)\b/iu;
-const noteIntroduction = /^\s*(?:(?:请|我来|我再|先|另外)\s*)?(?:还有(?:个|一个|一条|一点)(?:条件|要求|约束|补充)|(?:补充|追加)(?:一下|几点|说明)?|another condition|one more)\s*[:：]?\s*$/iu;
-
 function hasDirectInstruction(clause: string, pattern: RegExp) {
   const instruction = pattern.exec(clause);
   if (!instruction) return false;
@@ -77,23 +62,6 @@ export function authorizesOrdinarySessionRequest(user: string, action: "create" 
     follow: /跟进|跟踪|盯(?:着|一下|住)?|看着.{0,10}(?:回合|任务|会话)|\b(?:follow|watch|track)\b/iu,
   };
   return Array.from(directTaskText(user).matchAll(taskClause)).some(clause => hasDirectInstruction(clause[0], patterns[action]));
-}
-
-export function authorizesTaskAmendment(user: string, quote: string, kind: "note" | "scope", disableWeb = false) {
-  const direct = directTaskText(user);
-  const clauses = [...direct.matchAll(taskClause)];
-  const cue = kind === "note" ? taskNote : taskScope;
-  if (disableWeb && !clauses.some(clause => hasDirectInstruction(clause[0], noWeb))) return false;
-  return directQuoteOffsets(user, quote, direct).some(offset => {
-    const index = clauses.findIndex(clause => clause.index <= offset && offset < clause.index + clause[0].length);
-    if (index < 0) return false;
-    const clause = clauses[index];
-    if (taskConstraint.test(direct.slice(clause.index, offset))) return false;
-    if (hasDirectInstruction(clause[0], cue) || kind === "scope" && hasDirectInstruction(clause[0], noWeb)) return true;
-    const previous = clauses[index - 1];
-    return kind === "note" && !!previous && noteIntroduction.test(previous[0]) &&
-      /^[，,\s]*$/u.test(direct.slice(previous.index + previous[0].length,clause.index));
-  });
 }
 
 // Keep relative dates tied to the request even if this instruction is queued,

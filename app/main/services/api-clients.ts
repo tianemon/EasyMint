@@ -108,13 +108,13 @@ async function fetchDoubaoPage(key: string, url: string, signal?: AbortSignal): 
 // ── Web Fetch ───────────────────────────────────────
 
 export async function webFetch(args: { url: string; prompt?: string }, signal?: AbortSignal, publicSourcesOnly = false): Promise<string> {
+  const { fetchProvider, keys } = readWebAccessSettings(readEmSettings());
   if (publicSourcesOnly) {
     const url = new URL(args.url);
     const host = url.hostname.replace(/^\[|\]$/g, "").replace(/\.$/, "");
     if (!["http:", "https:"].includes(url.protocol) || !!url.username || !!url.password || isLocalNetworkHost(host) ||
         /^(?:127|0)\./.test(host) || host.endsWith(".localhost") || host === "::" || host === "::1" || host.startsWith("::ffff:")) throw new Error("资料调查仅抓取公开网页。");
   }
-  const { fetchProvider, keys } = readWebAccessSettings(readEmSettings());
   if (fetchProvider === "off") throw new Error("网页抓取已关闭。");
   const key = keys[fetchProvider];
   const providerName = WEB_ACCESS_PROVIDER_NAMES[fetchProvider];
@@ -136,9 +136,9 @@ export async function webFetch(args: { url: string; prompt?: string }, signal?: 
   try {
     const resp = await fetch("https://api.tavily.com/extract", {
       method: "POST", ...(publicSourcesOnly && { redirect: "error" }),
-      headers: { "Content-Type": "application/json" },
+      headers: { "Content-Type": "application/json", Authorization: `Bearer ${key}` },
       signal: requestSignal(signal),
-      body: JSON.stringify({ api_key: key, urls: [args.url], extract_depth: "basic", format: "markdown" }),
+      body: JSON.stringify({ urls: [args.url], extract_depth: "basic", format: "markdown" }),
     });
     if (resp.ok) {
       const data = await resp.json() as { results?: Array<{ raw_content?: string; url?: string }> };

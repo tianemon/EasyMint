@@ -1,10 +1,13 @@
+import type {PinChecklist} from "@shared/pin-checklist";
 import { uiText } from "../lib/i18n";
 import { create } from "zustand";
 
 export interface Pin {
   id: string;
+  sourceEntryId?: string;
   content: string;
   title: string;
+  checklist?: PinChecklist;
   x: number; // -1 = 未定位（PinLayer 测量容器后分配默认位置）
   y: number;
   width?: number;  // 缺省 320
@@ -35,6 +38,7 @@ function pickColorIdx(existing: Pin[]): number {
 }
 
 interface PinState {
+  getPinZ:(pinId:string)=>number|undefined;
   pinsBySession: Record<string, Pin[]>;
   loadPins: (sessionId: string, pins: Pin[]) => void;
   /** 钉住；返回是否成功（同会话已有相同内容则拒绝返回 false） */
@@ -56,13 +60,13 @@ interface PinState {
 // 置顶层级覆写(模块级,直写 DOM 用):便签上的交互式文本选择对 React 重渲染敏感——
 // 任何 setState 触发的 re-render 都会让 Chromium 回滚正在进行的交互选择(松手即取消);
 // 置顶改为直写 DOM z-index,渲染时读此覆写值,层叠一致且零 re-render
-const zOverrides = new Map<string, number>();
-
-export function getPinZ(pinId: string): number | undefined {
-  return zOverrides.get(pinId);
-}
-
-export const usePinStore = create<PinState>((set, get) => ({
+export function createPinViewport(io: {
+  save:(sessionId:string,pins:Pin[])=>void;
+  remove:(sessionId:string,id:string)=>void;
+}) {
+  const zOverrides=new Map<string,number>();
+  return create<PinState>((set,get)=>({
+  getPinZ:id=>zOverrides.get(id),
   pinsBySession: {},
 
   loadPins: (sessionId, pins) =>
@@ -96,7 +100,7 @@ export const usePinStore = create<PinState>((set, get) => ({
         [sessionId]: (s.pinsBySession[sessionId] || []).filter((p) => p.id !== pinId),
       },
     }));
-    get().persistPins(sessionId);
+    io.remove(sessionId,pinId);
   },
 
   movePin: (sessionId, pinId, x, y) =>
@@ -127,7 +131,8 @@ export const usePinStore = create<PinState>((set, get) => ({
     const newZ = maxZ + 1;
     zOverrides.set(pinId, newZ);
     // 直写 DOM z-index,不触发 re-render——re-render 会回滚便签上的交互式文本选择
-    document.querySelectorAll(`[data-pin-id="${pinId}"]`).forEach((el) => {
+    document.querySelectorAll<HTMLElement>("[data-pin-id]").forEach((el) => {
+      if(el.dataset.pinId!==pinId || el.dataset.pinScope!==sessionId)return;
       (el as HTMLElement).style.zIndex = String(newZ);
     });
     get().persistPins(sessionId);
@@ -171,10 +176,18 @@ export const usePinStore = create<PinState>((set, get) => ({
   },
 
   persistPins: (sessionId) => {
-    // vitest 为 node 环境（window 未声明）；浏览器中 electronAPI 可能不存在（dev server），可选链容错
-    if (typeof window !== "undefined") {
-      window.electronAPI?.pin?.set(sessionId, get().pinsBySession[sessionId] || [])
-        .catch((e: unknown) => console.error("[pin-store] 持久化失败", e));
-    }
+    io.save(sessionId,get().pinsBySession[sessionId]||[]);
   },
-}));
+  }));
+}
+
+export const usePinStore=createPinViewport({
+  save(sessionId,pins){
+    if(typeof window!=="undefined")void window.electronAPI?.pin?.set(sessionId,pins)
+      .catch((error:unknown)=>console.error("[pin-store] persist",error));
+  },
+  remove(sessionId,id){
+    if(typeof window!=="undefined")void window.electronAPI?.pin?.remove?.(sessionId,id)
+      .catch((error:unknown)=>console.error("[pin-store] remove",error));
+  },
+});

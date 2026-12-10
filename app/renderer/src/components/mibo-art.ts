@@ -24,6 +24,13 @@ export function miboLookDirection(bounds: DOMRect, eyeX: number, eyeY: number, e
   return Math.round(deg / 22.5) % 16 * 22.5;
 }
 
+export const miboLookStepMs = 28;
+export function miboLookStep(current: number | undefined, target: number | undefined) {
+  if (current === undefined || target === undefined || current === target) return target;
+  const difference = (target - current + 540) % 360 - 180;
+  return (current + Math.sign(difference) * 22.5 + 360) % 360;
+}
+
 const images = import.meta.glob<string>("../assets/mibo/*.png", { eager: true, query: "?url", import: "default" });
 // Eye center, portrait crop, and highest visible head pixel across idle, wave and look frames (192 × 208).
 const faces = {

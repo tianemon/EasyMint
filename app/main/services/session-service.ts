@@ -206,6 +206,21 @@ export async function listDesignSessions(projectPath: string): Promise<SessionLi
   );
 }
 
+/** Consult only the source assistant entry; never hydrate other message attachments for a Pin. */
+export async function getAssistantPinText(sessionId:string, projectPath:string, entryId:string):Promise<string>{
+  const cwd=path.resolve(resolveHome(projectPath));
+  const info=(await listPiSessions(cwd)).find(s=>s.id===sessionId && path.resolve(s.cwd)===cwd);
+  if(info){
+    const SM=await getSessionManagerClass(),manager=SM.open(info.path,getPiSessionDir(cwd),cwd);
+    const entry=manager.getBranch().find(e=>e.id===entryId);
+    if(entry?.type==="message" && entry.message.role==="assistant" && !["error","aborted"].includes(entry.message.stopReason)){
+      const text=entry.message.content.flatMap(c=>c.type==="text"?[c.text]:[]).join("\n").trim();
+      if(text)return text;
+    }
+  }
+  throw new Error("只能钉住当前项目、当前会话中的助手回复");
+}
+
 export async function getSessionMessages(
   sessionId: string,
   projectPath: string,

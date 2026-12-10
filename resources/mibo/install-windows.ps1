@@ -4,7 +4,8 @@ param(
   [ValidateRange(1,65535)][int]$Port = 47779,
   [string]$DataRoot = (Join-Path $env:USERPROFILE '.mibo-host'),
   [string]$InstallRoot = (Join-Path $env:LOCALAPPDATA 'EasyMint\MiBo'),
-  [string]$TaskName = 'EasyMint-MiBo'
+  [string]$TaskName = 'EasyMint-MiBo',
+  [ValidateSet('cloud','lan','local')][string]$DeploymentMode
 )
 $ErrorActionPreference = 'Stop'
 $ProgressPreference = 'SilentlyContinue'
@@ -38,15 +39,26 @@ function Quote-Argument([string]$Value) {
   return "'" + $Value.Replace("'", "''") + "'"
 }
 
-$launch = '& ' + ((@($node,$entry,'serve','--root',$DataRoot,'--resources',$resources,'--version',$Version,
-  '--host',$ListenAddress,'--port',[string]$Port,'--cert',$cert,'--key',$key) | ForEach-Object { Quote-Argument $_ }) -join ' ')
-$launch += [Environment]::NewLine + 'exit $LASTEXITCODE'
-$encoded = [Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($launch))
+function Get-LaunchArguments([string]$Mode) {
+  $launchArguments = @($node,$entry,'serve','--root',$DataRoot,'--resources',$resources,'--version',$Version,
+    '--host',$ListenAddress,'--port',[string]$Port,'--cert',$cert,'--key',$key)
+  if ($Mode) { $launchArguments += @('--deployment-mode',$Mode) }
+  $launch = '& ' + (($launchArguments | ForEach-Object { Quote-Argument $_ }) -join ' ')
+  $launch += [Environment]::NewLine + 'exit $LASTEXITCODE'
+  $encoded = [Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($launch))
+  return '-NoProfile -NonInteractive -WindowStyle Hidden -EncodedCommand ' + $encoded
+}
+
 $powershell = Join-Path $PSHOME 'powershell.exe'
-$arguments = '-NoProfile -NonInteractive -WindowStyle Hidden -EncodedCommand ' + $encoded
 $existing = Get-ScheduledTask -TaskName $TaskName -ErrorAction SilentlyContinue
+$arguments = Get-LaunchArguments $(if ($DeploymentMode) { $DeploymentMode.ToLowerInvariant() } else { '' })
+# Omitting the mode never changes an existing task, including one from an older installer.
+$accepted = @($arguments)
+if (!$DeploymentMode -and $existing) {
+  $accepted += @((Get-LaunchArguments 'lan'), (Get-LaunchArguments 'cloud'), (Get-LaunchArguments 'local'))
+}
 if ($existing -and ($existing.Actions.Count -ne 1 -or $existing.Actions[0].Execute -ne $powershell -or
-    $existing.Actions[0].Arguments -ne $arguments)) {
+    $existing.Actions[0].WorkingDirectory -ne $runtime -or $existing.Actions[0].Arguments -cnotin $accepted)) {
   throw 'A Windows MiBo task is already configured for a different runtime or address. Connect to that host or stop its existing deployment before replacing it.'
 }
 

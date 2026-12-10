@@ -27,6 +27,7 @@ import type { SessionCoordinator } from "./session-coordinator";
 import { trackUpload } from "./upload-cache";
 import { emHome } from "../utils/paths";
 import { setMobileView } from "./session-visibility";
+import type { SetupController } from "./mibo-desktop";
 
 const textSchema = z.string().trim().max(100_000).default("");
 const permissionSchema = z.enum(["readonly", "standard", "full"]);
@@ -88,6 +89,8 @@ export class RemoteCommandRouter {
     private readonly mainWindow: BrowserWindow,
     /** 手机端打开未打开的项目时，由主进程注入「打开桌面端项目窗口并等登记完成」。 */
     private readonly openProject?: (projectId: string) => Promise<void>,
+    /** MiBo 控制器在路由之后才装配，所以给惰性访问器而不是实例。 */
+    private readonly miBo?: () => SetupController | undefined,
   ) {}
 
   async handle(deviceId: string, command: RemoteCommandEnvelope): Promise<unknown> {
@@ -144,7 +147,21 @@ export class RemoteCommandRouter {
     if (name === "shell.readLog") return this.readShellLog(command);
     if (name === "delegation.stop") return this.stopDelegation(command);
     if (name === "capability.models") return this.models();
+    if (name === "mibo.pairing") return this.miboPairing(deviceId, command);
     throw Object.assign(new Error(`不支持的命令：${name}`), { code: "UNSUPPORTED_COMMAND" });
+  }
+
+  /**
+   * 手机端申请接入 MiBo：挂起到用户在桌面端点「允许」，之后才把邀请与证书指纹回给手机。
+   *
+   * 连接信息不走二维码——二维码只带桌面端地址与端口。授权点是桌面端的确认弹窗，
+   * 所以任何已配对设备都能发起，但没人点「允许」就拿不到东西。
+   */
+  private async miboPairing(deviceId: string, command: RemoteCommandEnvelope): Promise<unknown> {
+    const miBo = this.miBo?.();
+    if (!miBo) throw Object.assign(new Error("MiBo 未能启动。可以在 EasyMint 设置中关闭 MiBo。"), { code: "MIBO_UNAVAILABLE" });
+    const deviceName = z.string().trim().min(1).max(80).parse(dataObject(command).deviceName);
+    return miBo.requestMobilePairing(deviceId, deviceName);
   }
 
   private async send(command: RemoteCommandEnvelope, deviceId: string): Promise<unknown> {

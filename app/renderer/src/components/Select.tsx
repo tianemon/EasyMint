@@ -6,6 +6,7 @@ export interface SelectOption {
   label: string;
   /** 选项图标(品牌 logo 等) */
   icon?: string;
+  disabled?: boolean;
 }
 
 interface SelectProps {
@@ -43,8 +44,8 @@ export function Select({ id, "aria-label": label, "aria-describedby": describedB
 
   useEffect(() => {
     if (open) {
-      const selected = panelRef.current?.querySelector<HTMLButtonElement>('[aria-selected="true"]');
-      (selected ?? panelRef.current?.querySelector<HTMLButtonElement>("button"))?.focus();
+      const selected = panelRef.current?.querySelector<HTMLButtonElement>('[aria-selected="true"]:not(:disabled)');
+      (selected ?? panelRef.current?.querySelector<HTMLButtonElement>("button:not(:disabled)"))?.focus();
     }
   }, [open]);
 
@@ -143,7 +144,8 @@ export function Select({ id, "aria-label": label, "aria-describedby": describedB
           role="listbox"
           aria-labelledby={id}
           onKeyDown={(event) => {
-            const buttons = Array.from(panelRef.current?.querySelectorAll<HTMLButtonElement>('[role="option"]') ?? []);
+            const buttons = Array.from(panelRef.current?.querySelectorAll<HTMLButtonElement>('[role="option"]:not(:disabled)') ?? []);
+            if (!buttons.length) return;
             const index = buttons.indexOf(document.activeElement as HTMLButtonElement);
             const next = event.key === "ArrowDown" ? (index + 1) % buttons.length
               : event.key === "ArrowUp" ? (index - 1 + buttons.length) % buttons.length
@@ -160,8 +162,9 @@ export function Select({ id, "aria-label": label, "aria-describedby": describedB
                 type="button"
                 role="option"
                 aria-selected={o.value === value}
+                disabled={o.disabled}
                 className={`w-full flex items-center gap-2 px-3 py-1.5 text-xs text-left transition-colors ${
-                  o.value === value
+                  o.disabled ? "opacity-50 cursor-not-allowed" : o.value === value
                     ? "bg-accent-bg text-accent font-medium"
                     : "text-text-primary hover:bg-surface-hover"
                 }`}

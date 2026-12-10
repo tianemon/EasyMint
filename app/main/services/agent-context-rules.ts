@@ -1,4 +1,5 @@
 import { AGENT_CORE, CHAT_REPLY_RULES, INLINE_PAGE_RULES } from "./agent-core";
+import { conversationArtifactGuidance } from "./conversation-artifact-guidance";
 
 /** 按是否直接对话用户分配责任；实现／验收／设计方法留在各自角色模板。 */
 export type AgentDeliveryMode = "conversation" | "task";
@@ -9,7 +10,7 @@ const TASK_DELIVERY = `**任务职责**：你只看到本次调度提供的上�
 export function getAgentDeliveryRules(mode: AgentDeliveryMode = "conversation", inlineChatPages = false): string {
   const role = mode === "task"
     ? TASK_DELIVERY
-    : [CONVERSATION_DELIVERY, CHAT_REPLY_RULES, inlineChatPages && INLINE_PAGE_RULES].filter(Boolean).join("\n\n");
+    : [CONVERSATION_DELIVERY, CHAT_REPLY_RULES, conversationArtifactGuidance, inlineChatPages && INLINE_PAGE_RULES].filter(Boolean).join("\n\n");
   return `<easymint_delivery_rules>\n${AGENT_CORE}\n\n${role}\n</easymint_delivery_rules>`;
 }
 

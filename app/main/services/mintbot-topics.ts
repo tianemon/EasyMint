@@ -91,6 +91,16 @@ export class MintBotTopics {
       .all(this.generation,topicId,this.generation,topicId) as MintBotTopicReference[]);
   }
 
+  activityReferences() {
+    return this.use(db=>db.prepare(`SELECT r.topic_id AS topicId,r.kind,r.ref FROM mintbot_topic_refs r
+      JOIN mintbot_topics t ON t.generation=r.generation AND t.id=r.topic_id
+      WHERE r.generation=? AND r.kind IN ('task','request')
+      UNION SELECT i.reply_topic_id,'request',i.id FROM inputs i
+      JOIN mintbot_topics t ON t.generation=i.generation AND t.id=i.reply_topic_id
+      WHERE i.generation=? AND i.state!='cleared'`)
+      .all(this.generation,this.generation) as (MintBotTopicReference & {topicId:string})[]);
+  }
+
   forRequest(requestId:string) {
     return this.use(db=>{
       const explicit=db.prepare("SELECT reply_topic_id FROM inputs WHERE generation=? AND id=? AND state!='cleared'")

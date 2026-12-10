@@ -37,7 +37,7 @@ afterEach(async () => {
   vi.restoreAllMocks(); fs.rmSync(root, { recursive: true, force: true });
 });
 
-it("preserves the actual two-turn model prefix when MCP instructions arrive between requests", async () => {
+it("keeps MCP instructions out of the model prefix while Pi appends its dynamic discovery section", async () => {
   const gate = path.join(root, "release-server");
   fs.writeFileSync(path.join(cwd, ".easymint/mcp.json"), JSON.stringify({ mcpServers: { echo: {
     type: "stdio", command: process.execPath, args: [path.resolve("tests/fixtures/echo-mcp.cjs")],
@@ -61,7 +61,11 @@ it("preserves the actual two-turn model prefix when MCP instructions arrive betw
   await vi.waitFor(() => expect(getMcpStatus(cwd)[0]?.state).toBe("connected"), { timeout: 5000 });
   await session.prompt("second message");
   expect(requests).toHaveLength(2);
-  expect(getCurrentSystemPrompt(requests[1]!)).toBe(getCurrentSystemPrompt(requests[0]!));
+  // Pi 1.9 appends the codemode discovery section when a namespace connects.
+  // Its catalogue may change, but no server-supplied instructions may become system text.
+  const stripDiscovery = (prompt: string) => prompt.replace(/\n\n<codemode>[\s\S]*?<\/codemode>/g, "");
+  expect(stripDiscovery(getCurrentSystemPrompt(requests[1]!))).toBe(stripDiscovery(getCurrentSystemPrompt(requests[0]!)));
+  expect(getCurrentSystemPrompt(requests[1]!)).toContain("<codemode>");
   expect(getCurrentSystemPrompt(requests[1]!)).toContain("mcp__echo");
   expect(getCurrentSystemPrompt(requests[1]!)).not.toContain("Untrusted server instruction");
   expect(getCurrentTools(requests[1]!)).toEqual(getCurrentTools(requests[0]!));

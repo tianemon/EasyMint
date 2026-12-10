@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
-import { DEFAULT_MINTBOT_STYLE, MINTBOT_NAP_STYLE, type MintBotStyle } from "@shared/mintbot";
-import { loadMiboAtlas, miboArt, miboLookDirection } from "./mibo-art";
+import { DEFAULT_MINTBOT_STYLE, MINTBOT_NAP_STYLE, type MintBotStyle, type MintBotApi } from "@shared/mintbot";
+import { loadMiboAtlas, miboArt, miboLookDirection, miboLookStep, miboLookStepMs } from "./mibo-art";
 import { MiBoNapCompanion, MiBoNapPortrait } from "./MiBoNapCompanion";
 import layout from "../assets/mibo/frames.json";
 
@@ -13,11 +13,11 @@ const blinkMs = [3000, 42, 38, 45, 55, 65];
 const waveMs = [140, 180, 260, 180];
 const settleMs = 160;
 const followAfterLeaveMs = 6_000;
-export function MiBoAvatar({ size, style = DEFAULT_MINTBOT_STYLE, companion = false, badge, activation = 0 }: {
-  size:number; style?:MintBotStyle; companion?:boolean; badge?:ReactNode; activation?:number;
+export function MiBoAvatar({ size, style = DEFAULT_MINTBOT_STYLE, companion = false, badge, activation = 0, stateSource }: {
+  size:number; style?:MintBotStyle; companion?:boolean; badge?:ReactNode; activation?:number; stateSource?:Pick<MintBotApi,"companionState"|"onCompanionChanged">;
 }) {
   if (style === MINTBOT_NAP_STYLE) {
-    return companion ? <MiBoNapCompanion size={size} badge={badge} activation={activation} /> : <MiBoNapPortrait size={size} />;
+    return companion ? <MiBoNapCompanion size={size} badge={badge} activation={activation} stateSource={stateSource} /> : <MiBoNapPortrait size={size} />;
   }
   if (companion) return <Companion key={style} size={size} style={style} badge={badge} />;
   const art = miboArt(style), scale = size / art.crop;
@@ -38,7 +38,7 @@ function Companion({ size, style, badge }: { size:number; style:Exclude<MintBotS
     const artwork = sprite.current!;
     const motion = window.matchMedia("(prefers-reduced-motion: reduce)");
     let active = true, ready = false, waving = false, following = false;
-    let direction: number | undefined, timer: number | undefined;
+    let direction: number | undefined, shownDirection: number | undefined, timer: number | undefined;
     let followTimer: number | undefined;
     const playing = () => active && ready && !document.hidden && !motion.matches;
     const stop = () => window.clearTimeout(timer);
@@ -46,7 +46,13 @@ function Companion({ size, style, badge }: { size:number; style:Exclude<MintBotS
       stop();
       waving = false;
       if (!playing()) { setFrame(undefined); return; }
-      if (direction !== undefined) { setFrame(looks.get(direction)); return; }
+      if (direction !== undefined) {
+        shownDirection = miboLookStep(shownDirection, direction);
+        setFrame(looks.get(shownDirection!));
+        if (shownDirection !== direction) timer = window.setTimeout(rest, miboLookStepMs);
+        return;
+      }
+      shownDirection = undefined;
       setFrame(idle[index]);
       timer = window.setTimeout(() => rest((index + 1) % idle.length), blinkMs[index]);
     }

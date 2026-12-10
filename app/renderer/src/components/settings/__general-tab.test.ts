@@ -31,6 +31,8 @@ describe("环境检测入口", () => {
     const html = renderToStaticMarkup(createElement(GeneralTab, {}));
     expect(countOf(html, "重新检测")).toBe(1);
     expect(html).toContain("环境检测");
+    expect(html).toContain("窗口关闭提醒");
+    expect(html).toContain('role="radiogroup"');
   });
 
   it("首次启动只提供检查过场，无重复的重新检测入口", () => {

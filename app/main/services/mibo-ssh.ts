@@ -4,6 +4,7 @@ import { readFile } from "node:fs/promises";
 import { isIP } from "node:net";
 import { promisify } from "node:util";
 import { z } from "zod";
+import { miBoDeploymentMode } from "../../shared/mibo-runtime";
 import { parseMiBoAddress } from "./mibo-link";
 import { deployWindowsMiBo, inviteWindowsMiBo } from "./mibo-ssh-windows";
 
@@ -14,6 +15,7 @@ export const sshTargetSchema = z.object({
   port: z.number().int().min(1).max(65535).optional(),
   platform: z.enum(["windows", "linux"]).default("linux"),
   url: z.string().optional(), certificate: z.string().optional(),
+  deploymentMode: miBoDeploymentMode.optional(),
   connectAfterInstall: z.boolean().optional(),
 }).strict();
 
@@ -62,7 +64,8 @@ function requireVersion(version: string) {
   if (!/^\d+\.\d+\.\d+(?:-[a-zA-Z0-9.-]+)?$/u.test(version)) throw new Error("当前 EM 版本无法确定 MiBo 部署包。");
 }
 
-export async function deployMiBoBySsh(target: z.infer<typeof sshTargetSchema>, version: string, bundleFile: string) {
+export async function deployMiBoBySsh(target: z.infer<typeof sshTargetSchema>, version: string, bundleFile: string, expectedSha256?: string) {
+  const mode = miBoDeploymentMode.optional().parse(target.deploymentMode);
   if (target.url) parseMiBoAddress(target.url);
   requireVersion(version);
   const bytes = await readFile(bundleFile).catch(error => {
@@ -70,6 +73,7 @@ export async function deployMiBoBySsh(target: z.infer<typeof sshTargetSchema>, v
     throw new Error("当前 EM 缺少 MiBo 通用部署包，请重新构建或安装 EasyMint。");
   });
   const bundle = { file: bundleFile, sha256: createHash("sha256").update(bytes).digest("hex") };
+  if (expectedSha256 !== undefined && expectedSha256!==bundle.sha256) throw new Error("MiBo 更新包校验失败，未连接或改动目标主机。");
   const ssh = sshFor(target);
   if (target.platform === "windows") return deployWindowsMiBo(ssh, target, version, bundle);
   const platform = (await ssh.command("uname -s")).split(/\r?\n/u).at(-1)?.trim();
@@ -80,7 +84,7 @@ export async function deployMiBoBySsh(target: z.infer<typeof sshTargetSchema>, v
     "trap 'rm -rf \"" + stage + "\"' EXIT; " +
     "cd \"" + stage + "\"; cat > bundle.tar.gz; " +
     "echo '" + bundle.sha256 + "  bundle.tar.gz' | sha256sum -c - >&2; " +
-    "tar -xzf bundle.tar.gz; ./install.sh '" + version + "' >&2";
+    "tar -xzf bundle.tar.gz; " + (expectedSha256 ? "EASYMINT_MIBO_UPDATE_ONLY=1 " : "") + "./install.sh '" + version + "'" + (mode ? " '" + mode + "'" : "") + " >&2";
   const { stderr } = await ssh.upload(install, bytes, 300_000);
   return { lingering: stderr.includes("MIBO_USER_LINGER=yes"), platform: "linux" as const };
 }
@@ -97,4 +101,24 @@ export async function inviteMiBoBySsh(target: MiBoSshHost, version: string) {
   const invite = output.split(/\r?\n/u).at(-1)?.trim() ?? "";
   if (!/^[A-Za-z0-9_-]{43}$/u.test(invite)) throw new Error("目标机未返回有效的 MiBo 配对邀请。");
   return invite;
+}
+
+// Only standard Linux user-service installations are eligible. Verify the instance in
+// its existing read-only identity DB and the live process entry, not just a saved receipt.
+export async function currentLinuxMiBoVersion(target: MiBoSshHost, instanceId: string) {
+  if (target.platform !== "linux") throw new Error("不是 Linux 部署。");
+  const id=z.uuid().parse(instanceId);
+  const identity=[
+    'const fs=require("node:fs"),path=require("node:path"),{DatabaseSync}=require("node:sqlite");',
+    'const argv=fs.readFileSync("/proc/"+process.argv[1]+"/cmdline","utf8").split("\\0");',
+    'const base=fs.realpathSync(process.env.HOME+"/.local/share/easymint-mibo/current"),root=process.env.HOME+"/.mibo-host";',
+    'if(fs.realpathSync(argv[1])!==base+"/mibo-host.cjs"||argv[2]!=="serve"||argv.includes("--root")&&path.resolve(argv[argv.indexOf("--root")+1])!==root)process.exit(1);',
+    'const db=new DatabaseSync(root+"/mibo-links.sqlite",{readOnly:true});process.stdout.write(db.prepare("SELECT id FROM instance LIMIT 1").get().id);db.close()',
+  ].join("");
+  const script = 'set -eu; runtime="$HOME/.local/share/easymint-mibo/current"; systemctl --user is-active --quiet easymint-mibo.service; '+
+    'pid=$(systemctl --user show easymint-mibo.service -p MainPID --value); test "$pid" -gt 0; '+
+    'test "$("$(cat "$runtime/node-path")" --no-warnings -e \''+identity+'\' "$pid")" = "'+id+'"; cat "$runtime/version"';
+  const version=await sshFor(target).command(script);
+  requireVersion(version);
+  return version;
 }

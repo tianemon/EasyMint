@@ -1,3 +1,4 @@
+import { isMiBoWorkspace } from "./mibo-workspace";
 import { existsSync, readFileSync } from "node:fs";
 import path from "node:path";
 import { BrowserWindow, ipcMain } from "electron";
@@ -65,7 +66,7 @@ export function registerUnavailableMiBo(home: string, renderer: string) {
     const channel = "mintbot:" + name;
     ipcMain.removeHandler(channel);
     ipcMain.handle(channel,(event, value) => {
-      if (!isMiBoRenderer(event,renderer)) throw new Error("请通过 EasyMint 操作 MiBo。");
+      if (!isMiBoWorkspace(event.sender) || !isMiBoRenderer(event,renderer)) throw new Error("请通过 EasyMint 操作 MiBo。");
       return run(value);
     });
   };
@@ -74,6 +75,9 @@ export function registerUnavailableMiBo(home: string, renderer: string) {
   register("unread",() => 0);
   register("companion-state",() => ({generation:"",phase:"idle"}));
   register("open",() => { throw new Error("MiBo 未能启动。可以在 EasyMint 设置中关闭 MiBo。"); });
+  register("mobile-pairing-pending",() => []);
+  register("mobile-pairing-accept",() => ({ ok: false }));
+  register("mobile-pairing-reject",() => ({ ok: false }));
   register("configure",value => {
     const change = miboConfigureInput.parse(value);
     if (change.clear && change.enabled) throw new Error("请连接 MiBo 后清除历史。");

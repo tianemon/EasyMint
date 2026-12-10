@@ -12,6 +12,7 @@ vi.mock("./native-config-storage", async (importOriginal) => {
 
 import { lockConfigDirectory } from "./native-config-storage";
 import { Store } from "./store";
+import { resolveHome } from "../utils/paths";
 
 const dirs: string[] = [];
 afterEach(() => { vi.restoreAllMocks(); for (const dir of dirs.splice(0)) fs.rmSync(dir, { recursive: true, force: true }); });
@@ -106,4 +107,37 @@ it("连接手机指引状态落盘并在重启后保持", () => {
   expect(disk.mobileApp.connectionGuideDismissed).toBe(true);
   second.saveSettings({ ...second.getSettings(), contextThreshold: 72 });
   expect(new Store(dir).getSettings().mobileConnectionGuideDismissed).toBe(true);
+});
+
+it("persists MiBo composer glow independently of the project appearance",()=>{
+  const dir=fs.mkdtempSync(path.join(os.tmpdir(),"em-store-mibo-glow-"));dirs.push(dir);
+  const store=new Store(dir);
+  const miboComposerGlow={enabled:false,effect:"slide" as const,activeId:"custom-a",groups:[{id:"custom-a",name:"Custom",colors:["#a78bfa","#111111","#a78bfa"]}]};
+  store.saveSettings({...store.getSettings(),glowEffect:"breathe",glowColorLight:"#111111",miboComposerGlow});
+  const reopened=new Store(dir);
+  expect(reopened.getSettings()).toMatchObject({glowEffect:"breathe",glowColorLight:"#111111",miboComposerGlow});
+  reopened.saveSettings({...reopened.getSettings(),miboComposerGlow:{enabled:true,effect:"orbit"}});
+  expect(new Store(dir).getSettings()).toMatchObject({glowEffect:"breathe",glowColorLight:"#111111",miboComposerGlow:{enabled:true,effect:"orbit"}});
+  expect(new Store(dir).getSettings().miboComposerGlow?.groups).toBeUndefined();
+  const third=new Store(dir);
+  third.saveSettings({...third.getSettings(),miboComposerGlow:{enabled:true,effect:"orbit",colorMode:"multi",groups:[]}});
+  const final=new Store(dir).getSettings();
+  expect(final.miboComposerGlow).toEqual({enabled:true,effect:"orbit",colorMode:"multi",groups:[]});
+  expect(final.glowEffect).toBe("breathe");
+});
+
+it.each(["nested","legacy"])("restores the built-in project directory after clearing a %s saved path",layout=>{
+  const dir=fs.mkdtempSync(path.join(os.tmpdir(),"em-reset-project-dir-"));dirs.push(dir);
+  const store=new Store(dir);
+  const file=path.join(dir,"em-settings.json");
+  if(layout==="nested")store.saveSettings({...store.getSettings(),defaultProjectDir:"/fixture/project",contextThreshold:72});
+  else fs.writeFileSync(file,JSON.stringify({defaultProjectDir:"/fixture/project",contextThreshold:72}));
+  expect(store.getSettings().defaultProjectDir).toBe("/fixture/project");
+  store.saveSettings({...store.getSettings(),defaultProjectDir:""});
+  const reopened=new Store(dir).getSettings();
+  expect(reopened.defaultProjectDir).toBe(resolveHome("~/EasyMintProject"));
+  expect(reopened.contextThreshold).toBe(72);
+  const disk=JSON.parse(fs.readFileSync(file,"utf8"));
+  expect(disk.project?.defaultDir).toBeUndefined();
+  expect(disk.defaultProjectDir).toBeUndefined();
 });

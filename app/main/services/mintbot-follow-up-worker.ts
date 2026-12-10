@@ -87,7 +87,7 @@ export class MintBotFollowUpClock {
 
   constructor(private store: MintBotFollowUps, private active: () => boolean, private canStart: () => boolean,
     private automaticEnabled: () => boolean,
-    private check: (item: FollowUpCheck, signal: AbortSignal) => Promise<FollowUpResult>, private ready: () => void) {}
+    private check: (item: FollowUpCheck, signal: AbortSignal) => Promise<FollowUpResult>, private ready: (ready: boolean) => void) {}
 
   wake() {
     clearTimeout(this.timer);
@@ -99,12 +99,12 @@ export class MintBotFollowUpClock {
       const check = this.work || !this.canStart() ? Infinity : Math.min(this.store.nextCheckAt(false, now) ?? Infinity,
         automatic ? this.store.nextResearchAt(now, this.cycle) ?? Infinity : Infinity);
       const { due, next: retry } = this.store.noticeRetrySchedule(automatic, now);
-      if (due) this.ready();
+      if (due) this.ready(true);
       const next = Math.min(check, retry);
       if (!Number.isFinite(next)) return;
       this.timer = setTimeout(() => {
         const readyAt = Date.now();
-        if (retry <= readyAt) this.ready();
+        if (retry <= readyAt) this.ready(true);
         if (check <= readyAt) this.start();
         else this.wake();
       }, Math.max(0, Math.min(2_147_483_647, next - now)));
@@ -162,7 +162,7 @@ export class MintBotFollowUpClock {
         }
         const ready = this.store.finishCheck(item, usable(signal) ? result : undefined, Date.now());
         pending.delete(item);
-        if (ready) this.ready();
+        this.ready(ready);
       }
     } finally {
       for (const item of pending) {

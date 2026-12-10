@@ -7,11 +7,11 @@ import { MiBoDeviceSettings, MiBoPairingForm } from "./settings/MintBotDevices";
 const features = ["conversation", "tasks", "devices"] as const;
 const portrait = miboArt("maid").poster;
 
-export function MintBotSetup({ offline, paused = false }: { offline: boolean; paused?: boolean }) {
+export function MintBotSetup({ offline, paused = false, onOpenConnection }: { offline: boolean; paused?: boolean; onOpenConnection?: () => void }) {
   const api = window.electronAPI.mintBot;
   const [opening, setOpening] = useState(false);
   const [pairing, setPairing] = useState(false);
-  const [settings, setSettings] = useState(false);
+  const [settings,setSettings] = useState(false);
   const prompt = uiText("mintbot.setupPrompt");
   async function copy() {
     try {
@@ -33,10 +33,10 @@ export function MintBotSetup({ offline, paused = false }: { offline: boolean; pa
     }
   }
 
-  if (settings) return <section className="mintbot-setup mintbot-setup-devices">
+  if(settings) return <section className="mintbot-setup mintbot-setup-devices">
     <div className="mintbot-setup-content">
-      <button type="button" className="settings-action" onClick={() => setSettings(false)}>{uiText("ui.MintBot.back")}</button>
-      <MiBoDeviceSettings reachable={false} />
+      <button type="button" className="settings-action" onClick={()=>setSettings(false)}>{uiText("ui.MintBot.back")}</button>
+      <MiBoDeviceSettings reachable={false}/>
     </div>
   </section>;
   return <section className="mintbot-setup" aria-labelledby="mintbot-setup-title">
@@ -56,7 +56,7 @@ export function MintBotSetup({ offline, paused = false }: { offline: boolean; pa
         {!offline && typeof api.deviceSettings === "function" && <button type="button" className="settings-action" aria-expanded={pairing}
           onClick={() => setPairing(value => !value)}>{uiText("mintbot.connectExisting")}</button>}
         {offline && typeof api.deviceSettings === "function" && <button type="button" className="settings-action"
-          onClick={() => setSettings(true)}>{uiText("mintbot.settingsSection.devices")}</button>}
+          onClick={() => onOpenConnection ? onOpenConnection() : setSettings(true)}>{uiText(onOpenConnection?"settings.workspace.host":"mintbot.settingsSection.devices")}</button>}
       </div>
       {!offline && pairing && <MiBoPairingForm onDone={() => setPairing(false)} />}
     </div>

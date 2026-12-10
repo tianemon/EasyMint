@@ -1,0 +1,36 @@
+.mintbot-voice-toolbar-anchor{position:relative;display:flex;align-items:center}
+.mintbot-voice-toolbar-anchor:empty{display:none}
+.mintbot-voice-phone-anchor{position:relative;display:flex;align-items:center}
+.mintbot-voice-meter-controls{
+  display:grid;grid-template-columns:20px auto 20px;align-items:center;justify-content:center;gap:4px;height:20px;
+}
+.mintbot-voice-mute-button{
+  grid-column:1;grid-row:1;display:grid;place-items:center;width:20px;height:20px;padding:0;border:0;
+  border-radius:5px;background:transparent;color:#aaaab0;pointer-events:auto;cursor:pointer;-webkit-app-region:no-drag;
+}
+.mintbot-voice-mute-button:hover{background:#464649;color:#dedee0}
+.mintbot-voice-mute-button[aria-pressed="true"]{
+  color:#fff;background:#676767;
+}
+.mintbot-voice-mute-button:focus-visible{outline:1px solid #dedee0;outline-offset:1px}
+.mintbot-header-actions .mintbot-voice-toolbar-button[data-active="true"]{
+  color:#fff;background:var(--color-danger);outline-offset:2px;
+}
+.mintbot-header-actions .mintbot-voice-toolbar-button[data-active="true"]:hover:not(:disabled){
+  background:color-mix(in oklab,var(--color-danger) 86%,black);
+}
+.mintbot-voice-meter{
+  position:absolute;inset-block-start:calc(100% + 3px);left:50%;transform:translateX(-50%);
+  box-sizing:border-box;z-index:3;pointer-events:none;display:flex;flex-direction:column;align-items:center;justify-content:center;
+  width:106px;height:55px;gap:4px;padding:2px 8px 4px;border-radius:10px;color:#fff;background:#313339;
+  box-shadow:0 2px 7px rgb(0 0 0 / 14%);
+}
+.mintbot-voice-clock{grid-column:2;grid-row:1;font-size:10px;font-weight:550;line-height:12px;letter-spacing:.035em;font-variant-numeric:tabular-nums;color:#d9d9df}
+.mintbot-voice-wave{display:flex;width:86px;height:25px;align-items:center;justify-content:space-between;color:#a6a8b0}
+.mintbot-voice-wave[data-speaking="true"]{color:#f0eff2}
+.mintbot-voice-wave i{display:block;height:2px;width:2.3px;border-radius:3px;background:currentColor}
+
+.mintbot-voice-meter[data-state="connecting"]{flex-direction:row;gap:7px;padding:0 8px;font-size:12px;color:#e7e7ec}
+.mintbot-voice-connect-spinner{flex:none;animation:mintbot-voice-spin .85s linear infinite}
+@keyframes mintbot-voice-spin{to{transform:rotate(360deg)}}
+@media(prefers-reduced-motion:reduce){.mintbot-voice-connect-spinner{animation:none}}

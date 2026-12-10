@@ -1,0 +1,158 @@
+{
+  "recommended": [
+    {
+      "emoji": "❤️",
+      "aliases": "爱 喜欢 心 love heart"
+    },
+    {
+      "emoji": "👍",
+      "aliases": "赞 好 thumbs up"
+    },
+    {
+      "emoji": "👎",
+      "aliases": "不喜欢 反对 thumbs down"
+    },
+    {
+      "emoji": "‼️",
+      "aliases": "双感叹号 重要 exclamation"
+    },
+    {
+      "emoji": "😂",
+      "aliases": "笑哭 哈哈 laugh tears"
+    },
+    {
+      "emoji": "✅",
+      "aliases": "完成 确认 对勾 check done"
+    },
+    {
+      "emoji": "👀",
+      "aliases": "眼睛 看 eyes look"
+    },
+    {
+      "emoji": "🔥",
+      "aliases": "火 热门 fire"
+    }
+  ],
+  "more": [
+    {
+      "emoji": "😀",
+      "aliases": "开心 笑脸 smile"
+    },
+    {
+      "emoji": "😊",
+      "aliases": "微笑 happy"
+    },
+    {
+      "emoji": "😅",
+      "aliases": "汗 尴尬 sweat"
+    },
+    {
+      "emoji": "🤣",
+      "aliases": "大笑 rolling laugh"
+    },
+    {
+      "emoji": "🥰",
+      "aliases": "喜欢 喜爱 love"
+    },
+    {
+      "emoji": "😍",
+      "aliases": "爱心 眼睛 heart eyes"
+    },
+    {
+      "emoji": "🤪",
+      "aliases": "搞怪 调皮 silly"
+    },
+    {
+      "emoji": "😉",
+      "aliases": "眨眼 wink"
+    },
+    {
+      "emoji": "🤔",
+      "aliases": "思考 thinking"
+    },
+    {
+      "emoji": "🥹",
+      "aliases": "感动 tear"
+    },
+    {
+      "emoji": "😢",
+      "aliases": "哭 cry"
+    },
+    {
+      "emoji": "😮",
+      "aliases": "惊讶 surprise"
+    },
+    {
+      "emoji": "🙄",
+      "aliases": "白眼 roll eyes"
+    },
+    {
+      "emoji": "🙃",
+      "aliases": "倒脸 upside down"
+    },
+    {
+      "emoji": "😎",
+      "aliases": "墨镜 cool"
+    },
+    {
+      "emoji": "🥳",
+      "aliases": "庆祝 party"
+    },
+    {
+      "emoji": "🙏",
+      "aliases": "谢谢 感谢 thanks pray"
+    },
+    {
+      "emoji": "👏",
+      "aliases": "鼓掌 applause clap"
+    },
+    {
+      "emoji": "🙌",
+      "aliases": "庆祝 举手 celebrate"
+    },
+    {
+      "emoji": "🤝",
+      "aliases": "握手 handshake"
+    },
+    {
+      "emoji": "💪",
+      "aliases": "加油 手臂 strength"
+    },
+    {
+      "emoji": "🎉",
+      "aliases": "庆祝 礼花 party"
+    },
+    {
+      "emoji": "✨",
+      "aliases": "闪光 sparkles"
+    },
+    {
+      "emoji": "💯",
+      "aliases": "满分 一百 hundred"
+    },
+    {
+      "emoji": "💡",
+      "aliases": "灵感 灯泡 idea"
+    },
+    {
+      "emoji": "💖",
+      "aliases": "爱心 heart"
+    },
+    {
+      "emoji": "💙",
+      "aliases": "蓝心 blue heart"
+    },
+    {
+      "emoji": "❌",
+      "aliases": "错误 叉 no cross"
+    },
+    {
+      "emoji": "🚀",
+      "aliases": "火箭 启动 rocket"
+    },
+    {
+      "emoji": "🐱",
+      "aliases": "猫 cat"
+    }
+  ]
+}

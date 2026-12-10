@@ -44,6 +44,7 @@ export const EM_SCHEMA_VERSION = 1;
 /** 磁盘路径常量：外部写入点引用这里，避免同名字段在不同模块写成不同路径。 */
 export const EM_PATH = {
   uiLanguage: "appearance.language",
+  desktopCompanion: "appearance.miboDesktopCompanion",
   closeToTrayNoticeDismissed:"appearance.closeToTrayNoticeDismissed",
   capabilityNativeAi: "capabilities.nativeAi",
   // ── project ──
@@ -77,6 +78,7 @@ export const EM_PATH = {
   appearanceFontLegacyLevel: "appearance.font.legacyLevel",
   // ── appearance.glow（输入卡片光效）──
   appearanceGlowEffect: "appearance.glow.effect",
+  appearanceMiBoComposerGlow: "appearance.miboComposerGlow",
   appearanceGlowColorMode: "appearance.glow.colorMode",
   appearanceGlowColorLight: "appearance.glow.colorLight",
   appearanceGlowColorDark: "appearance.glow.colorDark",
@@ -136,6 +138,7 @@ export const SETTINGS_FIELDS = [
   [EM_PATH.appearanceFontChat, "chatFontScale"],
   [EM_PATH.appearanceFontLegacyLevel, "chatFontLevel"],
   [EM_PATH.appearanceGlowEffect, "glowEffect"],
+  [EM_PATH.appearanceMiBoComposerGlow, "miboComposerGlow"],
   [EM_PATH.appearanceGlowColorMode, "glowColorMode"],
   [EM_PATH.appearanceGlowColorLight, "glowColorLight"],
   [EM_PATH.appearanceGlowColorDark, "glowColorDark"],

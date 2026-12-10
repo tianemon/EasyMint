@@ -21,7 +21,7 @@ export function CloseToTrayPrompt():JSX.Element|null {
   const respond=(hide:boolean,quit=false)=>{
     if(!request || submitting.current)return;
     submitting.current=true;setBusy(true);setError("");
-    void window.electronAPI.win.respondToTray({id:request.id,hide,dontRemind:hide&&dontRemind,...(quit?{quit:true}:{})})
+    void window.electronAPI.win.respondToTray({id:request.id,hide,dontRemind:(hide||quit)&&dontRemind,...(quit?{quit:true}:{})})
       .then(()=>{if(active.current?.id===request.id){active.current=null;setRequest(null);}})
       .catch(cause=>{if(active.current?.id===request.id)setError(appText(String(cause)));})
       .finally(()=>{submitting.current=false;setBusy(false);});

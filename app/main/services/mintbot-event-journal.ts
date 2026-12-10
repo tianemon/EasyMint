@@ -66,6 +66,7 @@ const readCheck = z.object({
   }).optional(),
 });
 const decision = z.object({
+  pinReply:z.literal(true).optional(),checklist:z.array(z.string().min(1).max(480)).min(1).max(32).optional(),
   outcome: z.enum(["delivered", "partial", "needs_user", "continued", "noted"]),
   text: z.string().optional(), observation: readCheck.optional(),
   projects: z.array(z.string().min(1).nullable()).optional(),

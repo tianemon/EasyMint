@@ -10,7 +10,7 @@ const { spawn } = require("node:child_process");
 const path = require("node:path");
 const http = require("node:http");
 const esbuild = require("esbuild");
-const { buildMacVoiceHoldShortcut, buildMiBoHost, diagramWorkerOptions, mainOptions, preloadOptions, windowsSandboxWorkerOptions, windowsMxcWorkerOptions, reportBundle } = require("./build.cjs");
+const { buildMacNativeModules, buildMiBoHost, diagramWorkerOptions, mainOptions, preloadOptions, windowsSandboxWorkerOptions, windowsMxcWorkerOptions, reportBundle } = require("./build.cjs");
 
 const root = path.join(__dirname, "..");
 const node = process.execPath;
@@ -34,9 +34,10 @@ async function waitForRenderer() {
 }
 
 async function main() {
+  if (process.platform === "win32") require("./prepare-windows-mxc.cjs").ensureWindowsDevMxc(root);
   // ── 1+2. build main + preload（构建配置见 build.cjs，与生产构建共用同一份）──
   const results = await Promise.all([
-    buildMacVoiceHoldShortcut(),
+    buildMacNativeModules(),
     esbuild.build(mainOptions({ logLevel: "info", metafile: true })),
     buildMiBoHost({ logLevel: "info", metafile: true }),
     esbuild.build(preloadOptions({ logLevel: "info", metafile: true })),

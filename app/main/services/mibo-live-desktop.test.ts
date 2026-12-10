@@ -1,0 +1,960 @@
+import { afterEach, expect, it, vi } from "vitest";
+import { randomUUID } from "node:crypto";
+import { EventEmitter } from "node:events";
+import {mkdtempSync, rmSync} from "node:fs";
+import {tmpdir} from "node:os";
+import path from "node:path";
+import {clearVoiceHistory,voiceHistory} from "./mintbot-voice-history";
+import { type MintBotChatMessage, type MintBotView } from "../../shared/mintbot";
+import { type VoiceRecord } from "../../shared/mibo-voice";
+type Handler=(...args:unknown[])=>unknown;
+const control=vi.hoisted(()=>({handlers:new Map<string,Handler>(), sockets:[] as unknown[]}));
+vi.mock("electron",()=>({ipcMain:{
+  handle:(name:string,fn:Handler)=>control.handlers.set(name,fn),on:(name:string,fn:Handler)=>control.handlers.set(name,fn),
+}}));
+vi.mock("ws",async()=>{
+  const {EventEmitter}=await import("node:events");
+  return {default:class Socket extends EventEmitter{
+    static OPEN=1;
+    static CLOSED=3;
+    readyState=1;
+    sent:Array<{type:string;session?:{input:unknown[]}}>=[];
+    bufferedAmount=0;
+    constructor(readonly url:string){super();control.sockets.push(this);}
+    send(raw:string){this.sent.push(JSON.parse(raw));}
+    terminate(){this.readyState=3;this.emit("close");}
+    message(event:object){this.emit("message",JSON.stringify(event));}
+  }};
+});
+import { type DesktopVoiceModeEvent, permitsMiBoLiveAudio, registerMiBoLiveDesktop } from "./mibo-live-desktop";
+import { miBoLiveCredentials } from "./mibo-live-settings";
+import { buildLiveSeed } from "./mibo-live-seed";
+import WebSocket from "ws";
+type Socket=WebSocket&{sent:Array<{type:string;session?:{input:unknown[]}}>;message(event:object):void};
+const audioSdp="v=0\r\nm=audio 9 UDP/TLS/RTP/SAVPF 111\r\nm=application 9 UDP/DTLS/SCTP webrtc-datachannel\r\n";
+const qwenSdp=audioSdp+"m=video 9 UDP/TLS/RTP/SAVPF 96\r\na=recvonly\r\n";
+type Command={type:string;session?:{input:unknown[]}};
+type Peer={session:{input:unknown[]};ready:()=>void;closed:()=>void;message:(event:{type:string;[key:string]:unknown})=>void; readonly sent:Command[]};
+const peers:Peer[]=[];
+function fixture(options?:{generation:()=>string;localHost?:()=>string|undefined;assertWindow?:()=>void;withKey?:boolean;store:(record:VoiceRecord)=>Promise<void>;seed:(generation:string)=>Promise<import("./mibo-live-seed").LiveSeed>;reply?:(generation:string,requestId:string)=>Promise<string|import("../../shared/mibo-voice").MiBoVoiceReply|undefined>;messages?:MintBotChatMessage[];target?:()=>MintBotView["target"];beforeView?:()=>Promise<void>;mode?:(host:string,event:DesktopVoiceModeEvent)=>Promise<unknown>;inputReceipt?:(generation:string,id:string,requestId:string)=>Promise<{accepted:true;imageCount:number}|null>}){
+  vi.useFakeTimers();
+  const owner=Object.assign(new EventEmitter(),{send:vi.fn(),isDestroyed:()=>false});
+  const args={sender:owner}, store=vi.fn(options?.store??(async(_record:VoiceRecord)=>{}));
+  const submit=vi.fn(async (..._args:unknown[]):Promise<unknown>=>"accepted");
+  const data=new Map<string,string>();
+  const credentials=miBoLiveCredentials("/fixture",file=>({withLock(fn){
+    const update=fn(data.get(file));if(update.next!==undefined)data.set(file,update.next);return update.result;
+  }}));
+  const localHost=options?.localHost??(()=>"local-fixture");
+  if(options?.withKey!==false)credentials.change("local-fixture",{action:"save",provider:"openai",apiKey:"sk-FIXTURE-NOT-REAL",instanceId:"local-fixture"});
+  const transport=registerMiBoLiveDesktop({assertWindow:options?.assertWindow??(()=>{}),enableGuidance:true,localHost,localReady:()=>true,credentials,store,submit,reply:options?.reply??(async()=>undefined),
+    view:async()=>{
+      await options?.beforeView?.();
+      return {generation:options?.generation()??"gen",messages:options?.messages??[],target:options?.target?.()??null} as unknown as MintBotView;
+    },
+    seed:options?.seed??(async()=>({identity:{name:"客人设定的 MiBo",personality:"",rules:""},rows:[]})),
+    mode:options?.mode,
+    inputReceipt:options?.inputReceipt??(async()=>({accepted:true,imageCount:0})),
+  });
+  const ipc=(name:string,...params:unknown[])=>control.handlers.get("mintbot:"+name)!(args,...params);
+  let session:{input:unknown[]};
+  vi.stubGlobal("fetch",vi.fn(async(_url:unknown,init:RequestInit)=>{
+    session=JSON.parse(String(init.body)).session;
+    return new Response(JSON.stringify({session:{id:"remote-fixture"},transport:{sdp:audioSdp}}));
+  }));
+  const start=async()=>{
+    const {id,provider}=await ipc("voice-start") as {id:string;provider:string};
+    expect(provider).toBe("openai");
+    await ipc("voice-rtc-offer",id,audioSdp);
+    const signal=(kind:string,raw?:string)=>ipc("voice-rtc-event",id,kind,raw);
+    peers.push({session,ready:()=>signal("ready"),closed:()=>signal("closed"),
+      message:ev=>signal("message",JSON.stringify(ev.type==="session.started"?{session:{id:"remote-fixture"},...ev}:ev)),
+      get sent(){return owner.send.mock.calls.filter(([c,turn,raw])=>c==="mintbot:voice-rtc-command"&&turn===id&&typeof raw==="string").map(([, ,raw])=>JSON.parse(raw));}});
+    return id;
+  };
+  const invoke=(name:string,...params:unknown[])=>name==="voice-start"?start():ipc(name,...params);
+  return {owner,store,invoke,ipc,submit,transport,credentials};
+}
+afterEach(()=>{vi.unstubAllGlobals();peers.length=0;control.sockets.length=0;control.handlers.clear();vi.useRealTimers();vi.unstubAllEnvs();});
+it("keeps receiving the tail after hang-up, waits for persistence, and finalizes once on the close acknowledgement",async()=>{
+  const {invoke,store,owner,submit}=fixture();
+  const id=await invoke("voice-start");
+  const dc=peers[0]!;
+  dc.ready();
+  dc.message({type:"session.started"});
+  invoke("voice-stop",id);
+  expect(dc.sent.at(-1)?.type).toBe("session.close");
+  await expect(invoke("voice-start")).rejects.toThrow();
+  dc.message({type:"session.delegation.created",offset_ms:5,delegation:{id:"late-command",target:"client"}});
+  dc.message({type:"session.output_transcript.delta",event_id:"tail",delta:"最后一句。",start_ms:3,end_ms:200});
+  dc.message({type:"session.closed"});
+  dc.message({type:"session.closed"});
+  await vi.advanceTimersByTimeAsync(1);
+  expect(store.mock.calls.map(([r])=>r).filter(r=>r.completed)).toMatchObject([{id,complete:true,fragments:[{text:"最后一句。"}]}]);
+  expect(owner.send.mock.calls.filter(([channel])=>channel==="mintbot:voice-state").at(-1)?.[1].phase).toBe("ended");
+  expect(submit).not.toHaveBeenCalled();
+  expect(await invoke("voice-start")).not.toBe(id);
+});
+it("seals without calling it complete when the server never acknowledges",async()=>{
+  const {invoke,store}=fixture();
+  const id=await invoke("voice-start");
+  const dc=peers[0]!;
+  dc.ready();dc.message({type:"session.started"});
+  dc.message({type:"session.input_transcript.delta",event_id:"partial",delta:"已存转写",start_ms:1,end_ms:200});
+  invoke("voice-stop",id);
+  await vi.advanceTimersByTimeAsync(2500);
+  expect(store.mock.calls.map(([r])=>r).filter(r=>r.completed)).toMatchObject([{id,complete:false}]);
+});
+it("seeds redial from bounded chronological typed messages and genuine speech from both speakers",()=>{
+  const input=buildLiveSeed([{ref:"user",role:"user",text:"交付代号青柚",requestId:"request",timestamp:10}],{identity:{name:"客人设定的 MiBo",personality:"短答",rules:""},rows:[
+    {id:"a",role:"assistant",text:"我刚说你可以用蓝夹子",start:30,end:40,timestamp:20,callId:"old",mirrored:false},
+    {id:"b",role:"user",text:"你刚说的是周四",start:100,end:120,timestamp:22,callId:"old",mirrored:false},
+    {id:"x",role:"user",text:"已有文字的一段",start:60,end:80,timestamp:21,callId:"old",mirrored:true,canonicalRequestId:"request"}
+  ]});
+  expect(input.instructions).toContain("短答");
+  expect(input.input.map(m=>m.content[0]?.text)).toEqual(["交付代号青柚","我刚说你可以用蓝夹子","你刚说的是周四"]);
+});
+
+
+it("isolates immediate redial across Clear Chat from late close, transcript and summary callbacks",async()=>{
+  const directory=mkdtempSync(path.join(tmpdir(),"mibo-live-clear-"));
+  let generation="old";
+  const received:VoiceRecord[]=[];
+  const {invoke,owner,submit}=fixture({
+    generation:()=>generation,
+    store:async record=>{
+      if(record.generation!==generation)throw new Error("stale generation");
+      received.push(record);
+      voiceHistory(directory,generation).append(record);
+    },
+    seed:async requested=>({identity:{name:"客人设定的 MiBo",personality:"",rules:""},rows:voiceHistory(directory,requested).rows(Infinity)})
+  });
+  try {
+    const oldId=await invoke("voice-start") as string,old=peers[0]!;
+    old.ready();old.message({type:"session.started"});
+    old.message({type:"session.input_transcript.delta",event_id:"old-first",delta:"不要在新会话提到我",start_ms:1,end_ms:3});
+    await vi.advanceTimersByTimeAsync(700);
+    invoke("voice-stop",oldId);
+    generation="new";clearVoiceHistory(directory,"old");
+    const newId=await invoke("voice-start") as string,fresh=peers[1]!;
+    fresh.ready();fresh.message({type:"session.started"});
+    old.message({type:"session.output_transcript.delta",event_id:"old-tail",delta:"旧通话尾句",start_ms:20,end_ms:300});
+    old.message({type:"session.closed"});
+    expect(voiceHistory(directory,"old").completeSummary(oldId,"迟到摘要")).toBe(false);
+    await vi.advanceTimersByTimeAsync(3);
+    expect(voiceHistory(directory,"new").call(oldId)).toBeUndefined();
+    expect(voiceHistory(directory,"new").calls()).toEqual([]);
+    expect(voiceHistory(directory,"old").call(oldId)).toBeUndefined();
+    expect(received.filter(r=>r.id===oldId&&r.completed)).toEqual([]);
+    expect(fresh.session.input).toEqual([]);
+    expect(owner.send.mock.calls.filter(([channel])=>channel==="mintbot:voice-state").at(-1)?.[1].id).toBe(newId);
+    expect(permitsMiBoLiveAudio(owner as never)).toBe(true);
+    expect(submit).not.toHaveBeenCalled();
+  }finally{rmSync(directory,{recursive:true,force:true});}
+});
+
+
+it("renders missing key state and lets only the active local manager save an OpenAI credential",async()=>{
+  let host:string|undefined="local-fixture", trusted=true;
+  const f=fixture({generation:()=>"gen",withKey:false,localHost:()=>host,assertWindow:()=>{if(!trusted)throw new Error("Denied");},store:async()=>{},seed:async()=>({rows:[],identity:{name:"客人设定的 MiBo",personality:"",rules:""}})});
+  expect(f.invoke("voice-available")).toBe("key-required");
+  await expect(f.invoke("voice-start")).rejects.toThrow("OpenAI API Key");
+  expect(control.sockets).toHaveLength(0);
+  const change={action:"save",provider:"openai",instanceId:"local-fixture",apiKey:"sk-TEST-NOT-REAL"};
+  expect(f.invoke("voice-save-settings",change)).toMatchObject({provider:"openai",scope:"local",instanceId:"local-fixture",configured:true,voice:"default"});
+  expect(JSON.stringify(f.invoke("voice-settings"))).not.toContain(change.apiKey);
+  expect(f.invoke("voice-available")).toBe(true);
+  expect(()=>f.invoke("voice-save-settings",{...change,provider:"qwen"})).toThrow();
+  expect(()=>f.invoke("voice-save-settings",{...change,url:"https://not-openai.example"})).toThrow();
+  host="another-fixture";
+  expect(()=>f.invoke("voice-save-settings",change)).toThrow("切换");
+  host=undefined;
+  expect(()=>f.invoke("voice-save-settings",change)).toThrow("连接 MiBo 主机");
+  trusted=false;
+  expect(()=>f.invoke("voice-settings")).toThrow("Denied");
+});
+
+it("expires lost transcriptions without opening a candidate dialog and auto-enqueues the next direct task",async()=>{
+  const {invoke,owner,submit}=fixture();
+  await invoke("voice-start");
+  const dc=peers[0]!;
+  dc.ready();dc.message({type:"session.started"});
+  dc.message({type:"session.input_transcript.delta",event_id:"old",delta:"上一次普通聊天",start_ms:100,end_ms:200});
+  dc.message({type:"session.delegation.created",offset_ms:15_000,delegation:{id:"lost",target:"client"}});
+  expect(owner.send.mock.calls.filter(([channel])=>channel==="mintbot:voice-state").at(-1)?.[1].pending).toBeUndefined();
+  await vi.advanceTimersByTimeAsync(10_000);
+  expect(owner.send.mock.calls.filter(([channel])=>channel==="mintbot:voice-state").at(-1)?.[1].pending).toBeUndefined();
+  expect(submit).not.toHaveBeenCalled();
+  dc.message({type:"session.delegation.created",offset_ms:15_000,delegation:{id:"lost",target:"client"}});
+  await vi.advanceTimersByTimeAsync(10_000);
+  expect(dc.sent.filter(row=>row.type==="session.commentary.append")).toHaveLength(1);
+  dc.message({type:"session.input_transcript.delta",event_id:"next",delta:"核对安排",start_ms:44_500,end_ms:44_900});
+  dc.message({type:"session.delegation.created",offset_ms:45_000,delegation:{id:"next",target:"client"}});
+  expect(owner.send.mock.calls.filter(([channel])=>channel==="mintbot:voice-state").at(-1)?.[1].pending).toBeUndefined();
+  expect(control.handlers.has("mintbot:voice-confirm")).toBe(false);
+  expect(submit).not.toHaveBeenCalled();
+  await vi.advanceTimersByTimeAsync(1300);
+  expect(submit).toHaveBeenCalledExactlyOnceWith("核对安排",expect.any(String),expect.any(Object));
+});
+
+it("reports result wait timeout once without resubmitting or claiming an outcome",async()=>{
+  const {invoke,submit,owner}=fixture();
+  const id=await invoke("voice-start");
+  const dc=peers[0]!;
+  dc.ready();dc.message({type:"session.started"});
+  dc.message({type:"session.input_transcript.delta",event_id:"matched",delta:"核对这项任务",start_ms:900,end_ms:1100});
+  dc.message({type:"session.delegation.created",offset_ms:1000,delegation:{id:"job",target:"client"}});
+  await vi.advanceTimersByTimeAsync(1300);
+  expect(owner.send.mock.calls.filter(([channel])=>channel==="mintbot:voice-state").at(-1)?.[1].pending).toBeUndefined();
+  expect(submit).toHaveBeenCalledTimes(1);
+  const requestId=submit.mock.calls[0]?.[1];
+  await vi.advanceTimersByTimeAsync(90_100);
+  expect(owner.send.mock.calls.filter(([channel])=>channel==="mintbot:voice-state").at(-1)?.[1].notice).toMatchObject({kind:"resultWaitTimedOut",id:requestId});
+  const remarks=dc.sent.filter(row=>row.type==="session.commentary.append");
+  expect(remarks.slice(0,-1)).toHaveLength(9);
+  expect(remarks.slice(0,-1).every(x=>String((x as {content?:string}).content).includes("还在等"))).toBe(true);
+  expect(remarks.at(-1)).toMatchObject({event_id:expect.any(String),delegation_id:"job",content:expect.stringContaining("可能仍在运行")});
+  await vi.advanceTimersByTimeAsync(10_000);
+  expect(submit).toHaveBeenCalledTimes(1);
+  expect(dc.sent.filter(row=>row.type==="session.commentary.append")).toHaveLength(remarks.length);
+});
+
+
+it.each([
+  ["default","marin"],
+  ["gentle",{id:"voice_6b18f139cfc88191bcbd209337103cce"}],
+  ["cool",{id:"voice_6b18fadfbc948191aab614abfcb42add"}],
+] as const)("uses the %s voice on the real startup IPC path",async(voice,output)=>{
+  const {invoke}=fixture();
+  const choose={action:"voice",provider:"openai",voice,instanceId:"local-fixture"};
+  expect(invoke("voice-save-settings",choose)).toMatchObject({configured:true,voice});
+  const id=await invoke("voice-start");
+  const dc=peers[0]!;
+  dc.ready();
+  expect(dc.session).toMatchObject({audio:{output:{voice:output}}});
+  expect(()=>invoke("voice-save-settings",choose)).toThrow("结束当前");
+  invoke("voice-stop",id);
+  dc.message({type:"session.closed"});
+  await vi.advanceTimersByTimeAsync(1);
+});
+
+it.each([false,true])("bridges a proven screenshot only once without resubmitting it (written only = %s)",async(writtenOnly)=>{
+  const requestId=randomUUID(),replies=new Map<string,string|import("../../shared/mibo-voice").MiBoVoiceReply>(),readProof=vi.fn(async()=>({accepted:true as const,imageCount:1}));
+  const {invoke,owner,transport,submit,store}=fixture({generation:()=>"gen",store:async()=>{},seed:async()=>({identity:{name:"MiBo",personality:"",rules:""},rows:[]}),
+    reply:async(_generation,id)=>replies.get(id),inputReceipt:readProof});
+  const call=await invoke("voice-start");
+  const dc=peers[0]!;
+  dc.ready();dc.message({type:"session.started"});
+  const input={requestId,text:"",attachmentIds:[randomUUID()],boundary:{generation:"gen"}};
+  expect(transport.trackTypedSend(owner as never,{...input,boundary:{generation:"old"}})).toBeUndefined();
+  const route=transport.trackTypedSend(owner as never,input);
+  await route?.ready;
+  route?.accept("accepted");
+  transport.trackTypedSend(owner as never,input)?.accept("accepted");
+  await vi.advanceTimersByTimeAsync(10);
+  const received=dc.sent.filter(x=>x.type==="session.thinking.append");
+  expect(received).toEqual([]);
+  expect(readProof).toHaveBeenCalledWith("gen",call,requestId);
+  expect(dc.sent.filter(x=>x.type==="session.commentary.append")).toHaveLength(0);
+  replies.set(randomUUID(),"这是另一个问题");
+  replies.set(requestId,writtenOnly?{text:"截图里有一只猫。",hasFiles:false,published:true,delivery:"chat"}:
+    {text:"截图里有一只猫。",hasFiles:false,relay:true});
+  await vi.advanceTimersByTimeAsync(1600);
+  const facts=dc.sent.filter(x=>x.type==="session.thinking.append");
+  expect(facts).toHaveLength(1);
+  expect(facts[0]).toMatchObject({delegation_id:null,content:expect.stringContaining("实际文字处理结果：截图里有一只猫。")});
+  expect(JSON.stringify(facts)).toContain("主聊天收到 1 张图片");
+  expect(JSON.stringify(facts)).toContain("通话未收到图片原件");
+  expect(JSON.stringify(facts)).not.toContain(input.attachmentIds[0]);
+  expect(JSON.stringify(facts)).not.toContain("这是另一个问题");
+  const factEvent=facts[0] as unknown as {event_id:string};
+  expect(dc.sent.filter(x=>x.type==="session.commentary.append")).toHaveLength(0);
+  dc.message({type:"session.commentary.appended",client_event_id:factEvent.event_id});
+  expect(dc.sent.filter(x=>x.type==="session.commentary.append")).toHaveLength(0);
+  dc.message({type:"session.thinking.appended",client_event_id:factEvent.event_id});
+  dc.message({type:"session.thinking.appended",client_event_id:factEvent.event_id});
+  const cues=dc.sent.filter(x=>x.type==="session.commentary.append");
+  expect(cues).toMatchObject([{delegation_id:null,content:expect.stringContaining(writtenOnly?"只简短确认已发，不朗读正文":"即使用户没有追问，也要自然接话")}]);
+  if(!writtenOnly)expect(JSON.stringify(cues)).toContain("明确要求只发文字时按用户要求");
+  expect(JSON.stringify(cues)).not.toContain("截图里有一只猫。");
+  expect(submit).not.toHaveBeenCalled();
+  await vi.advanceTimersByTimeAsync(3000);
+  expect(dc.sent.filter(x=>x.type==="session.commentary.append")).toHaveLength(1);
+  const cueEvent=cues[0] as unknown as {event_id:string};
+  dc.message({type:"session.commentary.appended",client_event_id:cueEvent.event_id});
+  invoke("voice-stop",call);dc.message({type:"session.closed"});
+  await vi.advanceTimersByTimeAsync(1);
+  const diagnostics=store.mock.calls.find(([record])=>record.completed)?.[0].diagnostics;
+  expect(diagnostics?.map(x=>[x.stage,x.requestId])).toEqual([
+    ["image-accepted",requestId],["image-result",requestId],["image-context-acked",requestId],["image-speech-acked",requestId],
+  ]);
+  expect(JSON.stringify(diagnostics)).not.toContain("截图里有一只猫。");
+});
+
+it("only signals verified queue receipt; still seals durably while the exact Pi reply is pending",async()=>{
+  const {invoke,owner,store,transport,submit}=fixture();
+  let accept!:(receipt:unknown)=>void;
+  submit.mockImplementationOnce(()=>new Promise(resolve=>{accept=resolve;}));
+  const id=await invoke("voice-start");
+  const dc=peers[0]!;
+  dc.ready();dc.message({type:"session.started"});
+  dc.message({type:"session.input_transcript.delta",event_id:"wanted",delta:"挂断后整理这个文件",start_ms:200,end_ms:400});
+  dc.message({type:"session.delegation.created",offset_ms:350,delegation:{id:"wanted",target:"client"}});
+  await vi.advanceTimersByTimeAsync(1300);
+  expect(dc.sent.filter(x=>x.type==="session.thinking.append")).toMatchObject([]);
+  accept("accepted");
+  await vi.advanceTimersByTimeAsync(1);
+  expect(dc.sent.filter(x=>x.type==="session.thinking.append")).toMatchObject([
+    {delegation_id:"wanted",content:expect.stringContaining("进入 MiBo 的对话队列")},
+  ]);
+  const late=transport.trackTypedSend(owner as never,{requestId:randomUUID(),text:"继续聊天",boundary:{generation:"gen"}});
+  invoke("voice-stop",id);dc.message({type:"session.closed"});
+  await vi.advanceTimersByTimeAsync(1);
+  late?.accept("accepted");
+  expect(store.mock.calls.map(([r])=>r).filter(r=>r.completed)).toMatchObject([{id,complete:true}]);
+  expect(owner.send.mock.calls.filter(([channel])=>channel==="mintbot:voice-state").at(-1)?.[1].phase).toBe("ended");
+  expect(submit).toHaveBeenCalledTimes(1);
+  expect(dc.sent.filter(x=>x.type==="session.commentary.append")).toHaveLength(0);
+});
+
+it("shares ordinary text silently, won't infer an image from an unproved attachment, and does not invent failed vision",async()=>{
+  const plain=randomUUID(),failure=randomUUID(),untracked=randomUUID();
+  const {invoke,owner,transport}=fixture({generation:()=>"gen",store:async()=>{},
+    seed:async()=>({identity:{name:"MiBo",personality:"",rules:""},rows:[]}),
+    inputReceipt:async(_generation,_call,id)=>id===untracked?null:{accepted:true,imageCount:id===failure?1:0},
+    reply:async(_generation,id)=>id===failure?{outcome:"failed",text:"当前模型不支持图片",hasFiles:false}:"可用于口头继续的问题答案。",
+  });
+  const call=await invoke("voice-start") as string,dc=peers[0]!;
+  dc.ready();dc.message({type:"session.started"});
+  const send=(id:string,text:string)=>transport.trackTypedSend(owner as never,{requestId:id,text,attachmentIds:[randomUUID()],boundary:{generation:"gen"}})?.accept("accepted");
+  send(plain,"我发一张图");send(untracked,"不能推断为收到");send(failure,"看一下这张图");
+  await vi.advanceTimersByTimeAsync(1600);
+  const context=dc.sent.filter(row=>row.type==="session.thinking.append");
+  expect(context.filter(x=>JSON.stringify(x).includes("主聊天收到 1 张图片"))).toHaveLength(1);
+  expect(JSON.stringify(context)).toContain("用户刚刚在当前会话发了文字");
+  expect(JSON.stringify(context)).toContain("没有得到可靠解读");
+  expect(JSON.stringify(context)).toContain("当前模型不支持图片");
+  expect(JSON.stringify(context)).not.toContain("不能推断为收到");
+  expect(dc.sent.filter(row=>row.type==="session.commentary.append")).toEqual([]);
+  invoke("voice-stop",call);
+});
+
+it("provides exact published writing as contextual evidence and explicitly directs Live not to read it back",async()=>{
+  const spoken="把结论发给我", written="供你复制的完整结论";
+  const {invoke,owner,submit}=fixture({generation:()=>"gen",store:async()=>{},seed:async()=>({identity:{name:"客人设定的 MiBo",personality:"",rules:""},rows:[]}),reply:async()=>({text:written,hasFiles:false,published:true})});
+  const call=await invoke("voice-start"),dc=peers[0]!;
+  dc.ready();dc.message({type:"session.started"});
+  dc.message({type:"session.input_transcript.delta",event_id:"conclusion",start_ms:1,end_ms:400,delta:spoken});
+  dc.message({type:"session.delegation.created",offset_ms:350,delegation:{id:"conclusion",target:"client"}});
+  await vi.advanceTimersByTimeAsync(1300);
+  expect(submit).toHaveBeenCalledExactlyOnceWith(spoken,expect.any(String),expect.any(Object));
+  const commentary=dc.sent.filter(row=>row.type==="session.commentary.append");
+  expect(commentary).toMatchObject([{delegation_id:"conclusion",content:expect.stringContaining("只要文字时不朗读正文")}]);
+  expect(JSON.stringify(commentary)).toContain(written);
+});
+
+it("reinforces a clear call-local mode silently and a rejected update does not close the call",async()=>{
+  const {invoke,owner,submit}=fixture();
+  const id=await invoke("voice-start"),dc=peers[0]!;
+  dc.ready();dc.message({type:"session.started"});
+  dc.message({type:"session.input_transcript.delta",event_id:"cue",start_ms:100,end_ms:900,delta:"恢复工作模式"});
+  await vi.advanceTimersByTimeAsync(900);
+  const event=dc.sent.at(-1) as {event_id?:string}|undefined;
+  expect(event).toMatchObject({type:"session.instructions.append",delegation_id:null,content:expect.stringContaining("Apply silently")});
+  dc.message({type:"error",error:{client_event_id:event?.event_id}});
+  expect(owner.send.mock.calls.filter(([channel])=>channel==="mintbot:voice-state").at(-1)?.[1].phase).toBe("connected");
+  dc.message({type:"session.input_transcript.delta",event_id:"cue2",start_ms:3000,end_ms:3500,delta:"退出工作模式"});
+  invoke("voice-stop",id);
+  dc.message({type:"session.closed"});
+  await vi.advanceTimersByTimeAsync(900);
+  expect(dc.sent.filter(row=>row.type==="session.instructions.append")).toHaveLength(1);
+  expect(submit).not.toHaveBeenCalled();
+});
+
+it("sends the scoped nickname and both role fields with budgeted edges and source-aware chronological history on the wire",async()=>{
+  const request=randomUUID(),orphan=randomUUID();
+  const messages:MintBotChatMessage[]=[
+    {ref:"text",role:"user",text:"相同的内容",timestamp:100,requestId:request},
+    {ref:"typed-answer",role:"assistant",text:"文字回话",timestamp:110,replyToRequestId:request},
+    {ref:"report",role:"assistant",text:"任务报告：已经接单，尚未完成",timestamp:140,noticeId:"notice"},
+    {ref:"image",role:"user",text:"",timestamp:150,imageCount:1,attachedFileNames:["secret-local-path.png"]},
+  ];
+  const {invoke}=fixture({generation:()=>"gen",messages,store:async()=>{},seed:async()=>({
+    identity:{name:"VV",personality:"人格前缀，"+"性格".repeat(5000)+"；人格最终约束。",
+      rules:"规则前缀，"+"安全".repeat(20000)+"；最终限制：不得代发。"},
+    rows:[
+      {id:"mirror",callId:"old",role:"user",text:"相同的内容",start:0,end:15,timestamp:101,mirrored:true,canonicalRequestId:request},
+      {id:"similar",callId:"old",role:"assistant",text:"文字回话",start:15,end:40,timestamp:112,mirrored:false},
+      {id:"said",callId:"old",role:"user",text:"恢复工作模式",start:36,end:60,timestamp:125,mirrored:false},
+      {id:"orphan",callId:"older",role:"user",text:"保留尚无可见原消息的语音",start:22,end:52,timestamp:130,mirrored:true,canonicalRequestId:orphan},
+    ],
+  })});
+  await invoke("voice-start");
+  const dc=peers[0]!;
+  dc.ready();
+  const event={session:dc.session} as unknown as {session:{instructions:string;input:Array<{role:string;content:Array<{type:string;text:string}>}>}};
+  expect(event.session.instructions).toContain('昵称是 "VV"');
+  expect(event.session.instructions).toContain("人格前缀");
+  expect(event.session.instructions).toContain("人格最终约束");
+  expect(event.session.instructions).toContain("规则前缀");
+  expect(event.session.instructions).toContain("最终限制：不得代发");
+  expect(event.session.instructions).toContain("口吻切换不继承");
+  expect(event.session.instructions).toContain("lead with the actual conclusion");
+  expect(event.session.instructions).toContain("never recite Markdown");
+  expect(event.session.instructions).toContain("Own voice is what you say here");
+  expect(event.session.instructions).toContain("own written is your same MiBo answer");
+  expect(event.session.instructions).toContain("Use first person");
+  expect(JSON.stringify(event.session.input)).not.toContain("lead with the actual conclusion");
+  expect(Buffer.byteLength(event.session.instructions)).toBeLessThan(15_500);
+  expect(event.session.input.map(m=>[m.role,m.content[0]?.type,m.content[0]?.text])).toEqual([
+    ["user","input_text","相同的内容"],
+    ["assistant","output_text","文字回话"],
+    ["assistant","output_text","文字回话"],
+    ["user","input_text","恢复工作模式"],
+    ["user","input_text","保留尚无可见原消息的语音"],
+    ["assistant","output_text","[回报] 任务报告：已经接单，尚未完成"],
+    ["user","input_text","[附件:图1/文件1]"],
+    ["developer","input_text",expect.stringContaining("尚未收到本通的新输入")],
+  ]);
+  expect(JSON.stringify(event)).not.toContain("secret-local-path.png");
+  expect(JSON.stringify(event)).not.toContain("canonicalRequestId");
+});
+
+it("does not bridge while dialing, from a different window, or from a closed call into an immediate redial",async()=>{
+  let completeProof!:(value:{accepted:true;imageCount:number})=>void;
+  const proof=new Promise<{accepted:true;imageCount:number}>(resolve=>{completeProof=resolve;});
+  const {invoke,owner,transport}=fixture({generation:()=>"gen",store:async()=>{},inputReceipt:async()=>proof,
+    seed:async()=>({rows:[],identity:{name:"MiBo",personality:"",rules:""}}),reply:async()=>"迟到的图像结果"});
+  const input={requestId:randomUUID(),text:"图像",boundary:{generation:"gen"}};
+  const call=await invoke("voice-start");
+  const old=peers[0]!;
+  old.ready();
+  expect(transport.trackTypedSend(owner as never,input)).toBeUndefined();
+  old.message({type:"session.started"});
+  expect(transport.trackTypedSend({} as never,input)).toBeUndefined();
+  const route=transport.trackTypedSend(owner as never,input);
+  await route?.ready;route?.accept("accepted");
+  invoke("voice-stop",call);
+  old.message({type:"session.closed"});
+  await vi.advanceTimersByTimeAsync(1);
+  await invoke("voice-start");
+  const fresh=peers[1]!;
+  fresh.ready();fresh.message({type:"session.started"});
+  completeProof({accepted:true,imageCount:1});
+  await vi.advanceTimersByTimeAsync(1700);
+  expect(old.sent.filter(row=>row.type==="session.thinking.append"||row.type==="session.commentary.append")).toEqual([]);
+  expect(fresh.sent.filter(row=>row.type==="session.thinking.append"||row.type==="session.commentary.append")).toEqual([]);
+});
+
+it("keeps seed history under its UTF-8/frame budget and excludes active calls and summary copies",()=>{
+  const directory=mkdtempSync(path.join(tmpdir(),"mibo-live-seed-budget-"));
+  const generation="scope";
+  try {
+    const calls=voiceHistory(directory,generation);
+    const active= randomUUID(), closed=randomUUID();
+    calls.append({generation,id:active,completed:false,fragments:[{id:"partial",role:"user",text:"不应进入新通话",start:1,end:2}]});
+    calls.append({generation,id:closed,completed:true,complete:true,fragments:[{id:"known",role:"assistant",text:"已结束转写",start:1,end:2}]});
+    expect(calls.completeSummary(closed,"摘要原文不重复")).toBe(true);
+    const rows=calls.rows(Infinity,undefined,true);
+    expect(rows.map(r=>r.text)).toEqual(["已结束转写"]);
+    expect(voiceHistory(directory,"different").rows(Infinity,undefined,true)).toHaveLength(0);
+    const n=Date.now()-1000;
+    const messages:MintBotChatMessage[]=Array.from({length:75},(_,i)=>({ref:String(i),timestamp:n+i,role:i%2?"assistant":"user",text:"语🌙".repeat(700)}));
+    const profile={name:"VV",personality:"人格配置",rules:"规则开始\n"+("约束\n".repeat(850))+"最后规则"};
+    const seed=buildLiveSeed(messages,{rows,identity:profile});
+    expect(seed.instructions).toContain(profile.rules);
+    expect(seed.input.length).toBeLessThan(10);
+    expect(seed.input.map(x=>48+Buffer.byteLength(x.content[0]!.text)).reduce((a,b)=>a+b,0)).toBeLessThanOrEqual(5000);
+    expect(JSON.stringify(seed.input)).not.toContain("摘要原文不重复");
+  } finally { rmSync(directory,{recursive:true,force:true}); }
+});
+
+it("does not infer work from ordinary transcript and preserves corrections verbatim when the provider delegates",async()=>{
+  const {invoke,submit,owner}=fixture();
+  await invoke("voice-start");const dc=peers[0]!;
+  dc.ready();dc.message({type:"session.started"});
+  function speech(id:string,text:string,start:number,end:number){
+    dc.message({type:"session.input_transcript.delta",event_id:id,start_ms:start,end_ms:end,delta:text});
+  }
+  function delegate(id:string,offset:number){dc.message({type:"session.delegation.created",offset_ms:offset,delegation:{id,target:"client"}});}
+  speech("description","我只是想知道为什么会弹出核对语音任务的窗口",100,1800);
+  await vi.advanceTimersByTimeAsync(1900);
+  expect(submit).not.toHaveBeenCalled();
+  speech("first","帮我检查发布情况，",9000,9650);delegate("request",9650);
+  await vi.advanceTimersByTimeAsync(500);
+  speech("correction","不对，先别查了  ",9820,10300);
+  await vi.advanceTimersByTimeAsync(1300);
+  expect(submit).toHaveBeenCalledExactlyOnceWith("帮我检查发布情况，不对，先别查了  ",expect.any(String),expect.any(Object));
+  delegate("request",10300);delegate("late-alias",11_000);
+  await vi.advanceTimersByTimeAsync(11_000);
+  expect(submit).toHaveBeenCalledTimes(1);
+  expect(owner.send.mock.calls.every(x=>!x[1]?.pending)).toBe(true);
+});
+
+it("hangup while resolving a live generation prevents an uncommitted automatic request",async()=>{
+  let blocked=false, unblock!:()=>void;
+  const {invoke,submit}=fixture({generation:()=>"gen",store:async(record)=>{
+      if(blocked&&!record.completed&&record.handoffs?.length)await new Promise<void>(resolve=>{unblock=resolve;});
+    },seed:async()=>({rows:[],identity:{name:"MiBo",personality:"",rules:""}})});
+  const call=await invoke("voice-start"),dc=peers[0]!;
+  dc.ready();dc.message({type:"session.started"});blocked=true;
+  dc.message({type:"session.input_transcript.delta",event_id:"work",start_ms:10,end_ms:300,delta:"帮我查明天的天气"});
+  dc.message({type:"session.delegation.created",offset_ms:300,delegation:{id:"task",target:"client"}});
+  await vi.advanceTimersByTimeAsync(1300);
+  expect(unblock).toBeTypeOf("function");
+  invoke("voice-stop",call);dc.message({type:"session.closed"});unblock();
+  await vi.advanceTimersByTimeAsync(1);
+  expect(submit).not.toHaveBeenCalled();
+});
+
+it.each([
+  ["plain",{text:"今天只有一项例会。",hasFiles:false},true],
+  ["formatted",{text:"# 今天的安排\n1. 例会",hasFiles:false},false],
+  ["file",{text:"报告写好了。",hasFiles:true},false],
+])("gives Live evidence for %s outputs without hiding the canonical answer",async(_kind,reply)=>{
+  const {invoke,owner}=fixture({generation:()=>"gen",store:async()=>{},seed:async()=>({rows:[],identity:{name:"MiBo",personality:"",rules:""}}),reply:async()=>reply});
+  const call=await invoke("voice-start"),dc=peers[0]!;
+  dc.ready();dc.message({type:"session.started"});
+  dc.message({type:"session.input_transcript.delta",event_id:"work",start_ms:10,end_ms:300,delta:"查看今天的安排"});
+  dc.message({type:"session.delegation.created",offset_ms:300,delegation:{id:"task",target:"client"}});
+  await vi.advanceTimersByTimeAsync(1300);
+  const speech=JSON.stringify(dc.sent.filter(x=>x.type==="session.commentary.append"));
+  if(_kind==="formatted"){
+    expect(speech).toContain("例会");
+    expect(speech).not.toContain("# 今天的安排");
+  }else expect(speech).toContain(reply.text);
+  invoke("voice-stop",call);
+});
+
+it("passes the original no-reading direction and existence of the actual written answer to Live",async()=>{
+  const {invoke,submit}=fixture({generation:()=>"gen",store:async()=>{},seed:async()=>({rows:[],identity:{name:"MiBo",personality:"",rules:""}}),reply:async()=>({text:"只在聊天显示的实际结果",hasFiles:false,published:true})});
+  await invoke("voice-start");const dc=peers[0]!;
+  dc.ready();dc.message({type:"session.started"});
+  dc.message({type:"session.input_transcript.delta",event_id:"work",start_ms:10,end_ms:600,delta:"把结论发给我，不用念"});
+  dc.message({type:"session.delegation.created",offset_ms:600,delegation:{id:"task",target:"client"}});
+  await vi.advanceTimersByTimeAsync(1300);
+  expect(submit).toHaveBeenCalledTimes(1);
+  expect(dc.sent.filter(row=>row.type==="session.commentary.append")).toMatchObject([{content:expect.stringContaining("只要文字时不朗读正文")}]);
+  expect(JSON.stringify(dc.sent.filter(row=>row.type==="session.commentary.append"))).toContain("已显示在聊天");
+});
+
+it("keeps a connected call open past eight and twelve minutes and archives late turns on provider expiry",async()=>{
+  const dir=mkdtempSync(path.join(tmpdir(),"mibo-long-call-"));
+  const archive=voiceHistory(dir,"long");
+  const {invoke,owner,submit}=fixture({generation:()=>"long",store:async record=>{archive.append(record);},
+    seed:async()=>({rows:[],identity:{name:"MiBo",personality:"",rules:""}})});
+  try {
+    const id=await invoke("voice-start") as string,dc=peers[0]!;
+    dc.ready();dc.message({type:"session.started"});
+    await vi.advanceTimersByTimeAsync(8*60_000+1000);
+    expect(dc.sent.some(row=>row.type==="session.close")).toBe(false);
+    expect(owner.send.mock.calls.filter(([channel])=>channel==="mintbot:voice-state").at(-1)?.[1].phase).toBe("connected");
+    await vi.advanceTimersByTimeAsync(5*60_000);
+    dc.message({type:"session.input_transcript.delta",event_id:"late",delta:"查一下最新进展",start_ms:780_000,end_ms:780_180});
+    dc.message({type:"session.delegation.created",offset_ms:780_180,delegation:{target:"client",id:"late-job"}});
+    await vi.advanceTimersByTimeAsync(1300);
+    expect(submit).toHaveBeenCalledExactlyOnceWith("查一下最新进展",expect.any(String),expect.any(Object));
+    invoke("voice-rtc-event",id,"playing");
+    expect(control.handlers.has("mintbot:voice-audio")).toBe(false);
+    dc.message({type:"session.output_transcript.delta",event_id:"late-answer",delta:"晚到答复",start_ms:781_000,end_ms:781_100});
+    dc.message({type:"session.closed",reason:"expired"});
+    await vi.advanceTimersByTimeAsync(1);
+    expect(archive.call(id)).toMatchObject({completed:true,complete:true,fragments:[
+      {text:"查一下最新进展",start:780_000},{text:"晚到答复",start:781_000},
+    ]});
+    expect(archive.rows(Infinity).map(row=>row.text)).toEqual(["查一下最新进展","晚到答复"]);
+    expect(owner.send.mock.calls.filter(([channel])=>channel==="mintbot:voice-state").at(-1)?.[1].phase).toBe("ended");
+    expect(owner.send.mock.calls.filter(([channel])=>channel==="mintbot:voice-state").at(-1)?.[1].error).toBeUndefined();
+  } finally {rmSync(dir,{recursive:true,force:true});}
+});
+
+it("does not end a connected call at the former 1600-fragment transcript ceiling",async()=>{
+  const {invoke,owner,store}=fixture();
+  const id=await invoke("voice-start") as string,dc=peers[0]!;
+  dc.ready();dc.message({type:"session.started"});
+  for(let i=0;i<1605;i++)dc.message({type:"session.input_transcript.delta",event_id:String(i),delta:"甲",start_ms:i*500,end_ms:i*500+100});
+  expect(owner.send.mock.calls.filter(([channel])=>channel==="mintbot:voice-state").at(-1)?.[1].phase).toBe("connected");
+  expect(dc.sent.some(row=>row.type==="session.close")).toBe(false);
+  invoke("voice-stop",id);dc.message({type:"session.closed"});
+  await vi.advanceTimersByTimeAsync(1);
+  const stored=store.mock.calls.flatMap(([record])=>record.fragments);
+  expect(stored).toHaveLength(1605);
+  expect(stored.at(-1)).toMatchObject({id:"1604",start:802_000});
+});
+
+it("keeps the call open if an unusually large transcript exhausts the archive and seals it as partial",async()=>{
+  const {invoke,owner,store}=fixture();
+  const id=await invoke("voice-start") as string,dc=peers[0]!;
+  dc.ready();dc.message({type:"session.started"});
+  const text="语".repeat(4000);
+  for(let i=0;i<705;i++)dc.message({type:"session.input_transcript.delta",event_id:String(i),delta:text,start_ms:i*1000,end_ms:i*1000+100});
+  expect(owner.send.mock.calls.filter(([channel])=>channel==="mintbot:voice-state").at(-1)?.[1].phase).toBe("connected");
+  expect(dc.sent.some(row=>row.type==="session.close")).toBe(false);
+  invoke("voice-rtc-event",id,"playing");
+    expect(control.handlers.has("mintbot:voice-audio")).toBe(false);
+  invoke("voice-stop",id);dc.message({type:"session.closed"});
+  await vi.advanceTimersByTimeAsync(1);
+  const completed=store.mock.calls.map(([record])=>record).find(record=>record.completed)!;
+  expect(completed.complete).toBe(false);
+  expect(store.mock.calls.flatMap(([r])=>r.fragments).length).toBe(699);
+});
+
+it("still releases a connection when the negotiated provider never sends session.started",async()=>{
+  const {invoke,owner,store}=fixture();
+  await invoke("voice-start");
+  const dc=peers[0]!;
+  dc.ready();
+  await vi.advanceTimersByTimeAsync(30_001);
+  expect(owner.send.mock.calls.filter(([channel])=>channel==="mintbot:voice-state").at(-1)?.[1]).toMatchObject({phase:"ended",error:"WebRTC 语音服务未确认接通。"});
+  expect(store.mock.calls.some(([record])=>record.completed&&!record.complete)).toBe(true);
+});
+
+it.each(["acked","rejected","unconfirmed"] as const)("relays only the matching native delegation result and archives it as %s",async(receipt)=>{
+  const target={projectId:"current-authorized",sessionId:"active-session"};
+  const replies=new Map<string,string|import("../../shared/mibo-voice").MiBoVoiceReply>();
+  const {invoke,submit,store}=fixture({generation:()=>"gen",target:()=>target,store:async()=>{},seed:async()=>({rows:[],identity:{name:"Mip",personality:"",rules:""}}),
+    reply:async(_generation,id)=>replies.get(id)});
+  const id=await invoke("voice-start");
+  const dc=peers[0]!;
+  dc.ready();dc.message({type:"session.started"});
+  expect({session:dc.session}).toMatchObject({session:{delegation:{type:"client",acknowledgement_delay_ms:800},
+    instructions:expect.stringContaining("listing this device's configured MiBo projects")}});
+  expect(JSON.stringify(dc.session)).toContain("unless I receive its matching publication or completion receipt");
+  expect((dc.session as unknown as {instructions:string}).instructions).not.toMatch(/Delegate only|direct request for work|not quotes/u);
+  const words=["嗯，就查所有的吧，","先看看都有哪些项目，项目列表列出来"];
+  dc.message({type:"session.input_transcript.delta",event_id:"first",delta:words[0],start_ms:800,end_ms:1000});
+  dc.message({type:"session.delegation.created",offset_ms:1000,delegation:{target:"client",id:"real-id"}});
+  dc.message({type:"session.input_transcript.delta",event_id:"last",delta:words[1],start_ms:1040,end_ms:1600});
+  const statuses=()=>dc.sent.filter(row=>(row as unknown as {delegation_id:string}).delegation_id==="real-id");
+  expect(statuses()).toMatchObject([]);
+  expect(submit).not.toHaveBeenCalled();
+  await vi.advanceTimersByTimeAsync(1250);
+  expect(submit).toHaveBeenCalledExactlyOnceWith(words.join(""),expect.any(String),expect.objectContaining({target}));
+  const actual=submit.mock.calls[0]![1] as string;
+  expect(statuses()).toMatchObject([{type:"session.thinking.append",content:expect.stringContaining("原始请求已进入 MiBo 的对话队列")}]);
+  replies.set(randomUUID(),"不是本请求的结果");
+  replies.set(actual,"已授权项目：项目甲、项目乙。");
+  await vi.advanceTimersByTimeAsync(1600);
+  const returned=statuses().at(-1) as {type:string;event_id:string;content:string};
+  expect(returned).toMatchObject({type:"session.commentary.append",content:expect.stringContaining("项目甲、项目乙")});
+  expect(JSON.stringify(statuses())).not.toContain("不是本请求");
+  dc.message({type:"session.thinking.appended",client_event_id:returned.event_id});
+  dc.message({type:"session.commentary.appended",client_event_id:randomUUID()});
+  invoke("voice-stop",id);
+  if(receipt==="acked"){
+    dc.message({type:"session.commentary.appended",client_event_id:returned.event_id});
+    dc.message({type:"session.commentary.appended",client_event_id:returned.event_id});
+  }else if(receipt==="rejected"){
+    dc.message({type:"error",error:{client_event_id:returned.event_id,message:"不要存服务商返回的正文"}});
+    dc.message({type:"session.commentary.appended",client_event_id:returned.event_id});
+  }
+  dc.message({type:"session.closed"});
+  await vi.advanceTimersByTimeAsync(1);
+  const record=store.mock.calls.map(([r])=>r).find(r=>r.completed)!;
+  expect(record.handoffs).toEqual([{requestId:actual,fragments:["first","last"],delivery:"voice"}]);
+  expect(record.diagnostics?.map(d=>d.stage)).toEqual(["native","accepted","result","result-sent",`result-${receipt}`]);
+  expect(record.diagnostics?.slice(-2)).toMatchObject(Array.from({length:2},()=>({
+    delegationId:"real-id",requestId:actual,clientEventId:returned.event_id,
+  })));
+  expect(JSON.stringify(record.diagnostics)).not.toMatch(/项目甲|不要存服务商返回的正文/u);
+  expect(statuses().filter(row=>row.type==="session.commentary.append")).toHaveLength(1);
+});
+
+it("does not submit a recognized status query or a text request without a real native delegation",async()=>{
+  const {invoke,submit}=fixture();
+  await invoke("voice-start");
+  const dc=peers[0]!;
+  dc.ready();dc.message({type:"session.started"});
+  dc.message({type:"session.input_transcript.delta",event_id:"status",delta:"你帮我看一下这个项目现在什么状态",start_ms:100,end_ms:900});
+  await vi.advanceTimersByTimeAsync(3000);
+  dc.message({type:"session.input_transcript.delta",event_id:"written",delta:"把你刚才说的结论发到聊天里",start_ms:4500,end_ms:5000});
+  await vi.advanceTimersByTimeAsync(3000);
+  expect(submit).not.toHaveBeenCalled();
+  expect(dc.sent.filter(row=>row.type==="session.thinking.append"||row.type==="session.commentary.append")).toEqual([]);
+});
+
+it("distinguishes actual Pi failure from a queue receipt without inferring project scope locally",async()=>{
+  const {invoke,submit}=fixture({generation:()=>"gen",target:()=>null,store:async()=>{},seed:async()=>({rows:[],identity:{name:"MiBo",personality:"",rules:""}}),
+    reply:async()=>({text:"当前设备没有该项目的查看授权。",hasFiles:false,outcome:"failed"})});
+  await invoke("voice-start");
+  const dc=peers[0]!;dc.ready();dc.message({type:"session.started"});
+  const spoken="项目现在做到哪儿了";
+  dc.message({type:"session.input_transcript.delta",event_id:"ask",delta:spoken,start_ms:20,end_ms:780});
+  dc.message({type:"session.delegation.created",offset_ms:780,delegation:{target:"client",id:"denied"}});
+  await vi.advanceTimersByTimeAsync(1250);
+  expect(submit).toHaveBeenCalledExactlyOnceWith(spoken,expect.any(String),expect.objectContaining({target:null}));
+  expect(dc.sent.filter(row=>row.type==="session.commentary.append")).toMatchObject([{delegation_id:"denied",
+    content:expect.stringContaining("没有该项目的查看授权")}]);
+});
+
+it("rechecks the latest same native utterance if speech arrives while fetching the MiBo boundary",async()=>{
+  let views=0,release!:()=>void;
+  const viewBarrier=new Promise<void>(resolve=>{release=resolve;});
+  const {invoke,submit}=fixture({generation:()=>"gen",store:async()=>{},
+    seed:async()=>({rows:[],identity:{name:"MiBo",personality:"",rules:""}}),
+    beforeView:async()=>{if(++views>1)await viewBarrier;}
+  });
+  const call=await invoke("voice-start"),dc=peers[0]!;
+  dc.ready();dc.message({type:"session.started"});
+  dc.message({type:"session.input_transcript.delta",event_id:"first",delta:"帮我看当前项目，",start_ms:100,end_ms:500});
+  dc.message({type:"session.delegation.created",offset_ms:500,delegation:{id:"once",target:"client"}});
+  await vi.advanceTimersByTimeAsync(1205);
+  expect(views).toBe(2);
+  dc.message({type:"session.input_transcript.delta",event_id:"tail",delta:"记得用刚才约定的范围。",start_ms:760,end_ms:990});
+  await vi.advanceTimersByTimeAsync(1205);
+  expect(views).toBe(3);
+  release();await vi.advanceTimersByTimeAsync(3);
+  expect(submit).toHaveBeenCalledExactlyOnceWith("帮我看当前项目，记得用刚才约定的范围。",expect.any(String),expect.any(Object));
+  invoke("voice-stop",call);dc.message({type:"session.closed"});
+});
+
+it.each([false,true])("waits for a slow boundary without expiring a genuine transcript (hangup=%s)",async hangup=>{
+  let views=0,release!:()=>void;
+  const gate=new Promise<void>(r=>{release=r;});
+  const {invoke,submit}=fixture({generation:()=>"gen",store:async()=>{},seed:async()=>({rows:[],identity:{name:"MiBo",personality:"",rules:""}}),
+    beforeView:async()=>{if(++views>1)await gate;}});
+  const call=await invoke("voice-start"),dc=peers[0]!;
+  dc.ready();dc.message({type:"session.started"});
+  dc.message({type:"session.delegation.created",offset_ms:500,delegation:{id:"slow",target:"client"}});
+  await vi.advanceTimersByTimeAsync(9300);
+  dc.message({type:"session.input_transcript.delta",event_id:"spoken",delta:"核对安排",start_ms:120,end_ms:520});
+  await vi.advanceTimersByTimeAsync(7200);
+  expect(submit).not.toHaveBeenCalled();
+  const remarks=()=>dc.sent.filter(row=>row.type==="session.commentary.append");
+  expect(remarks()).toMatchObject([{delegation_id:"slow",content:expect.stringContaining("还在等")}]);
+  if(hangup)invoke("voice-stop",call);
+  release();await vi.advanceTimersByTimeAsync(5);
+  if(hangup){expect(submit).not.toHaveBeenCalled();await vi.advanceTimersByTimeAsync(11000);expect(remarks()).toHaveLength(1);}
+  else {expect(submit).toHaveBeenCalledExactlyOnceWith("核对安排",expect.any(String),expect.any(Object));invoke("voice-stop",call);}
+});
+
+it("keeps an accepted image linked in the same call if a real answer takes longer than 90 seconds",async()=>{
+  const reply: {answer?: string} = {};
+  const {invoke,owner,transport}=fixture({generation:()=>"gen",store:async()=>{},
+    seed:async()=>({rows:[],identity:{name:"MiBo",personality:"",rules:""}}),
+    reply:async()=>reply.answer,inputReceipt:async()=>({accepted:true,imageCount:1})});
+  const id=await invoke("voice-start"),dc=peers[0]!;
+  dc.ready();dc.message({type:"session.started"});
+  transport.trackTypedSend(owner as never,{requestId:randomUUID(),text:"这张图里是什么",boundary:{generation:"gen"}})?.accept("accepted");
+  await vi.advanceTimersByTimeAsync(94_000);
+  expect(dc.sent.filter(row=>row.type==="session.thinking.append")).toEqual([]);
+  expect(dc.sent.filter(row=>row.type==="session.commentary.append")).toHaveLength(0);
+  const answer="图里有一个只读的状态卡。"; reply.answer=answer;
+  await vi.advanceTimersByTimeAsync(6500);
+  const latest=dc.sent.at(-1) as unknown as {type:string;event_id:string;content:string};
+  expect(latest).toMatchObject({type:"session.thinking.append",content:expect.stringContaining(answer)});
+  dc.message({type:"error",error:{client_event_id:latest.event_id}});
+  expect(dc.sent.filter(row=>row.type==="session.commentary.append")).toMatchObject([{content:expect.stringContaining(answer)}]);
+  invoke("voice-stop",id);
+});
+
+it("notifies the same hidden mode once on connected and once immediately on hangup, independently of the transcript tail",async()=>{
+  const mode=vi.fn(async (_host:string,_event:DesktopVoiceModeEvent)=>true);
+  const {invoke,transport,store}=fixture({generation:()=>"gen",store:async()=>{},seed:async()=>({rows:[],identity:{name:"MiBo",personality:"",rules:""}}),mode});
+  const id=await invoke("voice-start");
+  const dc=peers[0]!;
+  dc.ready();
+  expect(mode).not.toHaveBeenCalled();
+  expect(transport.reconcileIdle({boundary:{generation:"gen"}})).toBeUndefined();
+  dc.message({type:"session.started"});dc.message({type:"session.started"});
+  invoke("voice-stop",id);
+  expect(mode.mock.calls.map(([host,e])=>[host,"id" in e?e.id:undefined,e.generation,e.event])).toEqual([
+    ["local-fixture",id,"gen","started"],["local-fixture",id,"gen","ended"],
+  ]);
+  expect(dc.sent.at(-1)?.type).toBe("session.close");
+  expect(transport.reconcileIdle({boundary:{generation:"gen"}})).toBeUndefined();
+  dc.message({type:"session.output_transcript.delta",event_id:"tail",delta:"tail",start_ms:3,end_ms:200});
+  dc.message({type:"session.closed"});
+  await vi.advanceTimersByTimeAsync(0);
+  expect(mode).toHaveBeenCalledTimes(2);
+  expect(store.mock.calls.flatMap(([record])=>record.fragments).filter(fragment=>fragment.id==="tail")).toHaveLength(1);
+  await transport.reconcileIdle({boundary:{generation:"gen"}});
+  expect(mode).toHaveBeenLastCalledWith("local-fixture",{generation:"gen",event:"reconcile-idle",observedAt:expect.any(Number)});
+});
+
+it("never enters mode when an unconnected call stops, but ends a connected call on socket disconnect",async()=>{
+  const mode=vi.fn(async (_host:string,_event:DesktopVoiceModeEvent)=>true);
+  const {invoke}=fixture({generation:()=>"gen",store:async()=>{},seed:async()=>({rows:[],identity:{name:"MiBo",personality:"",rules:""}}),mode});
+  const pending=await invoke("voice-start");
+  invoke("voice-stop",pending);
+  await vi.advanceTimersByTimeAsync(0);
+  expect(mode).not.toHaveBeenCalled();
+  const connected=await invoke("voice-start");
+  const dc=peers[1]!;
+  dc.ready();dc.message({type:"session.started"});
+  dc.closed();
+  expect(mode.mock.calls.map(([,e])=>["id" in e?e.id:undefined,e.event])).toEqual([[connected,"started"],[connected,"ended"]]);
+  await vi.advanceTimersByTimeAsync(0);
+});
+
+it.each(["voice","chat","both","unconfirmed"] as const)("routes a model-selected native delivery %s without guessing words or publication",async(destination)=>{
+  const raw="原始口述内容，含空白  ";
+  const answer="真实处理结果，正文不重复。";
+
+  const {invoke,store,submit}=fixture({generation:()=>"gen",store:async()=>{},
+    seed:async()=>({rows:[],identity:{name:"MiBo",personality:"",rules:""}}),
+    reply:async()=>({text:answer,hasFiles:false,...(destination==="voice"?{}:{delivery:destination==="both"?"both":"chat"}),...(destination==="voice"?{relay:true as const}:destination==="chat"||destination==="both"?{published:true as const}:{})}),
+  });
+  const call=await invoke("voice-start"),dc=peers[0]!;
+  dc.ready();dc.message({type:"session.started"});
+  dc.message({type:"session.input_transcript.delta",event_id:"native-turn",delta:raw,start_ms:100,end_ms:950});
+  dc.message({type:"session.delegation.created",offset_ms:950,delegation:{id:"native-destination",target:"client"}});
+  await vi.advanceTimersByTimeAsync(1300);
+  expect(submit).toHaveBeenCalledExactlyOnceWith(raw,expect.any(String),expect.any(Object));
+  const remarks=dc.sent.filter(row=>row.type==="session.commentary.append");
+  if(destination==="voice"||destination==="both"){
+    expect(remarks).toMatchObject([{content:expect.stringContaining(answer)}]);
+    expect(JSON.stringify(remarks)).toContain(destination==="both"?"唯一已发布正文":"未显示在主聊天");
+  }else{
+    expect(remarks).toHaveLength(0); // silent receipt, not another reply
+    expect(dc.sent.some(row=>row.type==="session.thinking.append"&&String("content" in row ? row.content : "").includes(destination==="chat"?"书面答复已显示在主聊天":"没有实际发布到主聊天的回执"))).toBe(true);
+    if(destination==="chat"){
+      expect(dc.sent.filter(row=>row.type==="session.thinking.append")).toEqual(expect.arrayContaining([
+        expect.objectContaining({content:expect.stringContaining(answer)}),
+      ]));
+    }else expect(JSON.stringify(dc.sent)).not.toContain(answer);
+  }
+  invoke("voice-stop",call);dc.message({type:"session.closed"});
+  await vi.advanceTimersByTimeAsync(1);
+  const final=store.mock.calls.find(([r])=>r.completed)?.[0];
+  expect(final?.handoffs).toMatchObject([{requestId:submit.mock.calls[0]?.[1],fragments:["native-turn"],delivery:"voice"}]);
+});
+
+
+const qwenUpdated={type:"session.updated",session:{model:"qwen-audio-4.0-realtime-preview",delegation:{type:"client"},transport:{type:"rtc",sdp:qwenSdp}}};
+async function openQwen(ipc:(name:string,...params:unknown[])=>unknown){
+  const {id,provider}=await ipc("voice-start") as {id:string;provider:string};
+  expect(provider).toBe("qwen");
+  const answer=ipc("voice-rtc-offer",id,qwenSdp);
+  const ws=control.sockets[0] as Socket;
+  ws.emit("open");
+  ws.message({type:"session.created"});
+  ws.message(qwenUpdated);
+  expect(await answer).toBe(qwenSdp);
+  ipc("voice-rtc-event",id,"ready");
+  return {id,ws};
+}
+
+it("runs BaiLian through the desktop entry: workspace/RTC handshake, media isolation, native delegation, scoped result and archive", async()=>{
+  const {ipc:invoke,store,submit,owner}=fixture({generation:()=>"gen",store:async()=>{},
+    seed:async()=>({identity:{name:"MiBo",personality:"",rules:""},rows:[]}),reply:async()=>"三个项目"});
+  for(const change of [{action:"save",workspaceId:"ws-fixture",apiKey:"sk-fixture-test"}, {action:"voice",voice:"qingyou"},{action:"select"}])
+    invoke("voice-save-settings",{provider:"qwen",instanceId:"local-fixture",...change});
+  const {id,ws}=await openQwen(invoke);
+  expect(ws.url).toBe("wss://ws-fixture.cn-beijing.maas.aliyuncs.com/api-ws/v1/live?model=qwen-audio-3.1-live");
+  expect(ws.sent[0]).toMatchObject({type:"session.update",session:{model:"qwen-audio-4.0-realtime-preview",voice:"qingyou",turn_detection:{type:"duplex"},delegation:{type:"client"},transport:{type:"rtc",sdp:qwenSdp}}});
+  expect(ws.sent[0]?.session).not.toHaveProperty("input");
+  expect(control.handlers.has("mintbot:voice-audio")).toBe(false);
+  ws.message({type:"session.output_audio.delta",delta:"AAAAAA=="});
+  expect(owner.send.mock.calls.some(([c])=>c==="mintbot:voice-output")).toBe(false);
+  expect(fetch).not.toHaveBeenCalled(); // The OpenAI offer endpoint must not see Qwen credentials.
+  ws.message({type:"session.input_transcript.delta",event_id:"user-1",start_ms:100,end_ms:1250,delta:"查我实际的项目。"});
+  ws.message({type:"session.delegation.created",event_id:"evt-1",delegation_id:"task-1",offset_ms:1250,summary:"查项目"});
+  await vi.advanceTimersByTimeAsync(1350);
+  expect(submit).toHaveBeenCalledTimes(1);
+  expect(ws.sent).toContainEqual(expect.objectContaining({type:"session.commentary.append",delegation_id:"task-1",content:expect.stringContaining("三个项目")}));
+  invoke("voice-stop",id);expect(ws.sent.at(-1)).toMatchObject({type:"session.close",event_id:expect.any(String)});
+  ws.message({type:"session.closed"});await vi.advanceTimersByTimeAsync(1);
+  expect(store.mock.calls.some(([r])=>r.completed)).toBe(true);
+  expect(store.mock.calls.some(([r])=>r.fragments.some(f=>f.text==="查我实际的项目。"))).toBe(true);
+});
+
+
+it("does not queue or falsely deduplicate unsupported silent Qwen typed updates",async()=>{
+  let imageCount=0;
+  const reply=vi.fn(async()=>"已核实的答复");
+  const {ipc:invoke,owner,transport}=fixture({generation:()=>"gen",store:async()=>{},
+    seed:async()=>({identity:{name:"MiBo",personality:"",rules:""},rows:[]}),
+    reply,inputReceipt:async()=>({accepted:true,imageCount})});
+  invoke("voice-save-settings",{provider:"qwen",instanceId:"local-fixture",action:"save",workspaceId:"ws-fixture",apiKey:"sk-fixture-test"});
+  invoke("voice-save-settings",{provider:"qwen",instanceId:"local-fixture",action:"select"});
+  const {id:callId,ws}=await openQwen(invoke);
+  const input={requestId:randomUUID(),text:"普通文字留言",boundary:{generation:"gen"}};
+  const accept=()=>transport.trackTypedSend(owner as never,input)?.accept("accepted");
+  accept();
+  await vi.advanceTimersByTimeAsync(10000);
+  accept();
+  await vi.advanceTimersByTimeAsync(10000);
+  expect(reply).not.toHaveBeenCalled(); // no orphan queue or repeated polling
+  expect(ws.sent.map(event=>event.type)).toEqual(["session.update"]);
+  // A corrected authoritative attachment receipt remains eligible. The skipped
+  // update must not poison typedDelivered or leave the ID in the pending map.
+  imageCount=1;
+  accept();
+  await vi.advanceTimersByTimeAsync(1);
+  expect(reply).toHaveBeenCalledTimes(1);
+  expect(ws.sent.at(-1)).toMatchObject({type:"session.commentary.append",content:expect.stringContaining("已核实的答复")});
+  invoke("voice-stop",callId);ws.message({type:"session.closed"});
+});
+
+it("mirrors only the phase and connected time to other windows; observers cannot own audio or end a call",async()=>{
+  const {owner,invoke,store}=fixture();
+  const observer=Object.assign(new EventEmitter(),{send:vi.fn(),isDestroyed:()=>false});
+  const fromOther=(method:string,...args:unknown[])=>control.handlers.get("mintbot:"+method)!({sender:observer},...args);
+  expect(fromOther("voice-presence")).toBeNull();
+  const id=await invoke("voice-start");
+  expect(fromOther("voice-presence")).toMatchObject({phase:"connecting"});
+  const dc=peers[0]!;
+  dc.ready();dc.message({type:"session.started"});
+  expect(invoke("voice-presence")).toBeNull();
+  expect(fromOther("voice-presence")).toEqual({phase:"connected",connectedAt:expect.any(Number)});
+  expect(permitsMiBoLiveAudio(observer as never)).toBe(false);
+  fromOther("voice-stop",id);observer.emit("destroyed");
+  expect(fromOther("voice-presence")).toMatchObject({phase:"connected"});
+  await expect(fromOther("voice-start")).rejects.toThrow();
+  expect(peers).toHaveLength(1);expect(control.sockets).toHaveLength(0);
+  owner.emit("destroyed");dc.message({type:"session.closed"});
+  await vi.advanceTimersByTimeAsync(1);
+  expect(fromOther("voice-presence")).toBeNull();
+  expect(store.mock.calls.filter(([record])=>record.completed)).toHaveLength(1);
+});
+
+it("uses the independent WebRTC offer and keeps the same MiBo delegation and archival lifecycle",async()=>{
+  const {ipc:invoke,owner,submit,store}=fixture();
+  const sdp="v=0\r\nm=audio 9 UDP/TLS/RTP/SAVPF 111\r\nm=application 9 UDP/DTLS/SCTP webrtc-datachannel\r\n";
+  const fetcher=vi.fn(async()=>new Response(JSON.stringify({session:{id:"livesession-remote"},transport:{sdp}})));
+  vi.stubGlobal("fetch",fetcher);
+  try{
+    const {id,provider}=await invoke("voice-start") as {id:string;provider:string};
+    expect(provider).toBe("openai");
+    expect(control.sockets).toHaveLength(0);
+    expect(fetcher).not.toHaveBeenCalled();
+    expect(await invoke("voice-rtc-offer",id,sdp)).toBe(sdp);
+    expect(fetcher).toHaveBeenCalledExactlyOnceWith("https://api.openai.com/v1/live/sessions",expect.objectContaining({method:"POST",redirect:"error"}));
+    const request=fetcher.mock.calls as unknown as Array<[string,{body:string}]>;
+    expect(JSON.parse(request[0]![1].body)).toMatchObject({session:{model:"gpt-live-1.1",store:false,delegation:{type:"client"}},transport:{sdp,type:"webrtc"}});
+    expect(JSON.parse(request[0]![1].body).session.audio.format).toBeUndefined();
+    const relay=(event:object)=>invoke("voice-rtc-event",id,"message",JSON.stringify(event));
+    invoke("voice-rtc-event",id,"ready");
+    relay({type:"session.started",session:{id:"different-session"}});
+    expect(owner.send.mock.calls.some(([channel,state])=>channel==="mintbot:voice-state"&&state.phase==="connected")).toBe(false);
+    relay({type:"session.started",session:{id:"livesession-remote"}});
+    expect(owner.send.mock.calls.some(([channel,state])=>channel==="mintbot:voice-state"&&state.phase==="connected")).toBe(true);
+    invoke("voice-rtc-event",id,"playing");
+    relay({type:"session.input_transcript.delta",event_id:"request",delta:"核对安排",start_ms:900,end_ms:1100});
+    relay({type:"session.delegation.created",offset_ms:1020,delegation:{id:"rtc-delegation",target:"client"}});
+    await vi.advanceTimersByTimeAsync(1300);
+    expect(submit).toHaveBeenCalledExactlyOnceWith("核对安排",expect.any(String),expect.any(Object));
+    const commands=()=>owner.send.mock.calls.filter(([channel,_id,raw])=>channel==="mintbot:voice-rtc-command"&&typeof raw==="string").map(row=>JSON.parse(row[2]));
+    expect(commands()).toContainEqual(expect.objectContaining({type:"session.thinking.append",delegation_id:"rtc-delegation"}));
+    invoke("voice-stop",id);
+    expect(commands().at(-1)).toEqual({type:"session.close"});
+    relay({type:"session.output_transcript.delta",event_id:"rtctail",delta:"收尾。",start_ms:1200,end_ms:1400});
+    relay({type:"session.closed"});
+    await vi.advanceTimersByTimeAsync(2);
+    expect(store.mock.calls.map(([r])=>r).filter(r=>r.completed)).toMatchObject([{id,complete:true,fragments:expect.arrayContaining([{id:"rtctail",role:"assistant",text:"收尾。",start:1200,end:1400}])}]);
+  }finally{vi.unstubAllGlobals();}
+});
+
+
+it("never falls back to a WebSocket media connection when the SDP offer fails",async()=>{
+  const {ipc,owner}=fixture();
+  const {id}=await ipc("voice-start") as {id:string};
+  const fetcher=vi.fn(async()=>new Response(null,{status:403}));
+  vi.stubGlobal("fetch",fetcher);
+  await expect(ipc("voice-rtc-offer",id,audioSdp)).rejects.toThrow("403");
+  await vi.advanceTimersByTimeAsync(30000);
+  expect(fetcher).toHaveBeenCalledTimes(1);
+  expect(control.sockets).toHaveLength(0);
+  expect(owner.send.mock.calls.filter(([channel])=>channel==="mintbot:voice-state").at(-1)?.[1]).toMatchObject({phase:"ended"});
+});

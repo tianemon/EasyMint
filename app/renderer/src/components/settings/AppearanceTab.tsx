@@ -4,6 +4,7 @@ import { useState } from "react";
 import { useSettingsStore } from "../../stores/settings-store";
 import { useThemeStore } from "../../stores/theme-store";
 import { GlowGroupManager } from "./GlowGroupManager";
+import {ComposerGlowColorSettings} from "./ComposerGlowColorSettings";
 import { ColorPickerField } from "../ColorPicker";
 
 /** 界面设置:界面语言、聊天/界面字体缩放与状态指示光效 */
@@ -180,30 +181,9 @@ export function AppearanceTab(): JSX.Element {
                 {glowEffect === "off" ? (
                   <p className="text-[length:var(--text-2xs)] text-text-muted">{uiText("ui.AppearanceTab.lightingDisabled")}</p>
                 ) : (
-                  <>
-                    <div className="inline-flex rounded-[var(--radius-lg)] overflow-hidden bg-surface">
-                      {(["solid", "multi"] as const).map((m) => (
-                        <button
-                          key={m}
-                          type="button"
-                          onClick={() => setGlowColorMode(m)}
-                          className={`px-3 py-1 text-xs transition-all ${
-                            glowColorMode === m ? "bg-accent-soft text-accent font-medium" : "text-text-secondary em-hover-control"
-                          }`}
-                        >
-                          {m === "solid" ? uiText("ui.AppearanceTab.singleColor") : uiText("ui.AppearanceTab.multipleColors")}
-                        </button>
-                      ))}
-                    </div>
-                    {/* 不用 label 包裹:label 的关联触发会让点击文字/空白区域也打开取色器(触发区域大于视觉按钮) */}
-                    {glowColorMode === "solid" ? (
-                      <div className="flex items-center">
-                        <ColorPickerField value={glowColor} onChange={setGlowColor} />
-                      </div>
-                    ) : (
-                      <GlowGroupManager groups={glowGroups} activeId={activeGlowGroup} onChangeGroups={setGlowGroups} onChangeActive={setActiveGlowGroup} />
-                    )}
-                  </>
+                  <ComposerGlowColorSettings mode={glowColorMode} onChangeMode={setGlowColorMode}
+                    color={glowColor} onChangeColor={setGlowColor}
+                    groups={glowGroups} activeId={activeGlowGroup} onChangeGroups={setGlowGroups} onChangeActive={setActiveGlowGroup} />
                 )}
               </div>
 

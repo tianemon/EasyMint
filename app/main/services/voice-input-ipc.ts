@@ -5,6 +5,7 @@ import { canReuseOfficialDeepSeekKey, getOfficialDeepSeekKey } from "./deepseek-
 import type { Store } from "./store";
 import { transcribeVoiceInput } from "./voice-input";
 import type { VoiceInputResult } from "../../shared/voice-input";
+import { permitsMiBoLiveAudio } from "./mibo-live-desktop";
 import { bindVoiceHoldShortcut } from "./voice-hold-shortcut";
 
 export function registerVoiceInput(store: Store, session: Session, rendererEntry: string): void {
@@ -26,13 +27,13 @@ export function registerVoiceInput(store: Store, session: Session, rendererEntry
   session.setPermissionCheckHandler((contents, permission, _origin, details) => {
     if (permission !== "media") return true;
     return details.mediaType === "audio" && details.isMainFrame &&
-      isDesktopPage(details.requestingUrl || contents?.getURL()) && !!store.getVoiceInputKey();
+      isDesktopPage(details.requestingUrl || contents?.getURL()) && (!!store.getVoiceInputKey() || permitsMiBoLiveAudio(contents));
   });
   session.setPermissionRequestHandler((contents, permission, done, details) => {
     if (permission !== "media") return done(true);
     const types = (details as Electron.MediaAccessPermissionRequest).mediaTypes;
     return done(details.isMainFrame && types?.length === 1 && types[0] === "audio" &&
-      isDesktopPage(details.requestingUrl || contents.getURL()) && !!store.getVoiceInputKey());
+      isDesktopPage(details.requestingUrl || contents.getURL()) && (!!store.getVoiceInputKey() || permitsMiBoLiveAudio(contents)));
   });
 
   const running = new Map<number, { id: string; controller: AbortController }>();

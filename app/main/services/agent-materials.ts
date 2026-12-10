@@ -1,4 +1,6 @@
-import { constants, closeSync, fstatSync, fsyncSync, lstatSync, mkdirSync, openSync, realpathSync, unlinkSync, writeFileSync } from "node:fs";
+import { maxMiBoFileBytes } from "./mibo-file-store";
+import { createHash } from "node:crypto";
+import { constants, closeSync, fstatSync, fsyncSync, lstatSync, mkdirSync, openSync, realpathSync, unlinkSync, readSync, writeFileSync } from "node:fs";
 import { open, opendir } from "node:fs/promises";
 import path from "node:path";
 import { app } from "electron";
@@ -15,6 +17,10 @@ const checkText = (body: string) => {
   if (!body || Buffer.byteLength(body) > textLimit || body.includes("\0")) throw new Error("请提供 256 KB 内的文本。");
 };
 
+// A runtime-only capability for one host-generated output, never a project root.
+// Standalone Documents live under emHome; generic project tools must still deny that tree.
+const privateOutputs = new WeakMap<ProjectDirectory,string>();
+
 export function documentsDirectory() { return app.getPath("documents"); }
 
 export function documentLocation(relative: string) {
@@ -26,7 +32,9 @@ export function documentLocation(relative: string) {
 
 function protectedPaths(root: ProjectDirectory, write: boolean) {
   const paths = write ? protectedTargetsForMode("standard",root.cwd) : [...protectedCredentialPaths(), ...protectedControlPaths(root.cwd)];
-  return [emHome(), ...paths].map(file => canonicalPolicyPath(file,root.cwd));
+  const output=privateOutputs.get(root);
+  return [emHome(), ...paths].map(file => canonicalPolicyPath(file,root.cwd))
+    .filter(file=>!output || !isWithin(file,output));
 }
 
 function checkRoot(root: ProjectDirectory, blocked: string[]) {
@@ -54,7 +62,10 @@ function checkedPath(root: ProjectDirectory, relative: string, blocked: string[]
 export function checkedFile(root: ProjectDirectory, relative: string, write = false) {
   const blocked = protectedPaths(root,write);
   checkRoot(root,blocked);
-  return checkedPath(root,relative,blocked);
+  const target=checkedPath(root,relative,blocked);
+  const output=privateOutputs.get(root);
+  if(output && target!==output)throw new Error("文件不属于本次私有交付范围。");
+  return target;
 }
 
 /** The requested file was not created or changed, so an intent can be retried safely. */
@@ -65,8 +76,8 @@ export class FileNotWrittenError extends Error {
   }
 }
 
-export function writeTextFile(root: ProjectDirectory, relative: string, mode: "create"|"append", body: string) {
-  const flags = constants.O_WRONLY | (constants.O_NOFOLLOW ?? 0) | (constants.O_NONBLOCK ?? 0) |
+export function writeTextFile(root: ProjectDirectory, relative: string, mode: "create"|"append", body: string, privateBase?: {identity:string;sha256:string}) {
+  const flags = (privateBase ? constants.O_RDWR : constants.O_WRONLY) | (constants.O_NOFOLLOW ?? 0) | (constants.O_NONBLOCK ?? 0) |
     (mode === "create" ? constants.O_CREAT | constants.O_EXCL : constants.O_APPEND);
   let target: string;
   let fd: number;
@@ -89,10 +100,23 @@ export function writeTextFile(root: ProjectDirectory, relative: string, mode: "c
     const actual = fstatSync(fd,{bigint:true});
     const named = lstatSync(checkedFile(root, relative, true),{bigint:true});
     if (!actual.isFile() || actual.nlink !== 1n || named.dev !== actual.dev || named.ino !== actual.ino) throw new Error("目标必须为本次指定的普通文件。");
+    let contentDigest: string | undefined;
+    if(privateBase) {
+      if(privateBase.identity!==actual.dev+":"+actual.ino || mode!=="append") throw new Error("原私人交付已被替换。");
+      if(actual.size + BigInt(Buffer.byteLength(body)) > BigInt(maxMiBoFileBytes)) throw new Error("交付文件超过 20 MB。");
+      const hash=createHash("sha256"),buffer=Buffer.alloc(64*1024);
+      for(let at=0;at<Number(actual.size);) {
+        const read=readSync(fd,buffer,0,Math.min(buffer.length,Number(actual.size)-at),at);
+        if(!read) throw new Error("原私人交付内容已变化。");
+        hash.update(buffer.subarray(0,read)); at+=read;
+      }
+      if(hash.copy().digest("hex")!==privateBase.sha256) throw new Error("原私人交付内容已变化。");
+      contentDigest=hash.update(body).digest("hex");
+    }
     started = true;
     writeFileSync(fd, body, "utf8");
     fsyncSync(fd);
-    return {path:target, identity:actual.dev + ":" + actual.ino};
+    return {path:target, identity:actual.dev + ":" + actual.ino, size:fstatSync(fd).size,...(contentDigest?{contentDigest}:{})};
   } catch (error) {
     if (!started && mode === "append") throw new FileNotWrittenError(error);
     // Only remove an empty file that is still the regular file we just created.
@@ -218,7 +242,17 @@ export async function materialTools(access: MaterialAccess): Promise<ToolDefinit
 }
 
 export function reportLocation(owner: string, name: string) {
-  return documentLocation(path.join("EasyMint","MintBot",owner,name));
+  const location=documentLocation(path.join("EasyMint","MintBot",owner,name));
+  const home=path.resolve(emHome());
+  if(path.resolve(documentsDirectory())===path.join(home,"documents")){
+    // This mapping is supplied by the standalone host, not by model tool arguments.
+    if(path.isAbsolute(owner)||owner.split(/[/\\]/u).some(part=>!part||part.startsWith("."))||
+      path.basename(name)!==name||name.includes("\\"))throw new Error("无效的私有交付位置。");
+    const output=path.join(canonicalPolicyPath(home,home),"documents","EasyMint","MintBot",owner,name);
+    if(!isWithin(location.root.cwd,output))throw new Error("私有交付目录含重定向。");
+    privateOutputs.set(location.root,output);
+  }
+  return location;
 }
 
 export function sameDeliveredFile(file: string, identity: string) {

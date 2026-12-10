@@ -54,6 +54,32 @@ it("uses local scheduled time through daylight-saving gaps and repeated hours", 
   expect(() => calendar({ repeat: "once", date: "2026-03-08", time: "02:30", timeZone: "America/New_York" }).next(0)).toThrow("没有这个时刻");
 });
 
+it("does not drift or backfill an interval reminder across pause and restart", async () => {
+  const f = setup();
+  const service = f.open();
+  const origin = { kind: "mintbot", generation: "fixture", requestId: "original" } as const;
+  const base = Date.now();
+  const plan = service.createForBot({ ...reminder, reminderDelivery: "notification",
+    schedule: { repeat: "interval", intervalMinutes: 1, timeZone: "Asia/Shanghai" } }, origin, "create-interval");
+  expect(plan.nextAt).toBe(base + 60_000);
+  await vi.advanceTimersByTimeAsync(60_000);
+  expect(f.notify).toHaveBeenCalledTimes(1);
+  const renamed = service.patch(plan.id, { title: "改标题" }, "fixture", plan.revision).task;
+  expect(renamed.nextAt).toBe(base + 120_000);
+  const paused = service.setState(plan.id, renamed.revision, "pause", "fixture");
+  await service.close();
+  vi.setSystemTime(base + 195_000);
+  const reopened = f.open();
+  expect(reopened.list("fixture")[0].task.schedule.intervalAnchor).toBe(base);
+  const resumed = reopened.setState(plan.id, paused.revision, "resume", "fixture");
+  expect(resumed.nextAt).toBe(base + 240_000);
+  await vi.advanceTimersByTimeAsync(45_000);
+  expect(f.notify).toHaveBeenCalledTimes(2);
+  const changed = reopened.patch(plan.id, { schedule: { intervalMinutes: 2 } }, "fixture", resumed.revision).task;
+  expect(changed.nextAt).toBe(base + 360_000);
+  expect(() => reopened.patch(plan.id, { schedule: { intervalMinutes: 0.5 } }, "fixture")).toThrow();
+});
+
 it("shares identical results across old and new runs while preserving the comparison history", async () => {
   const f = setup();
   const db = new DatabaseSync(f.file);

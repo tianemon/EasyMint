@@ -46,6 +46,8 @@
   --dot-gray: #c8ccd4;
   --user-bubble-bg: #16a34a;
   --user-bubble-text: #ffffff;
+  /* 桌面 --msg-user-shadow 亮色段 */
+  --user-bubble-shadow: 0 2px 8px rgba(0,0,0,.12), 0 0 0 1px rgba(0,0,0,.04);
   --system-label: #777b77;
   --log-text: #777777;
   --project-chevron: #58655c;
@@ -163,6 +165,8 @@
     --dot-gray: #444444;
     --user-bubble-bg: #183e76;
     --user-bubble-text: #f6fafe;
+  /* 桌面 --msg-user-shadow 暗色段（inset 高光用内阴影表达） */
+  --user-bubble-shadow: 0 2px 8px rgba(0,0,0,.5), inset 0 1px 0 rgba(255,255,255,.06);
     --system-label: #8d948d;
     --log-text: #8a8a8a;
     --project-chevron: #9aa59c;
@@ -279,6 +283,8 @@
   --dot-gray: #444444;
   --user-bubble-bg: #183e76;
   --user-bubble-text: #f6fafe;
+  /* 桌面 --msg-user-shadow 暗色段（inset 高光用内阴影表达） */
+  --user-bubble-shadow: 0 2px 8px rgba(0,0,0,.5), inset 0 1px 0 rgba(255,255,255,.06);
   --system-label: #8d948d;
   --log-text: #8a8a8a;
   --project-chevron: #9aa59c;
@@ -394,6 +400,8 @@
   --dot-gray: #c8ccd4;
   --user-bubble-bg: #16a34a;
   --user-bubble-text: #ffffff;
+  /* 桌面 --msg-user-shadow 亮色段 */
+  --user-bubble-shadow: 0 2px 8px rgba(0,0,0,.12), 0 0 0 1px rgba(0,0,0,.04);
   --system-label: #777b77;
   --log-text: #777777;
   --project-chevron: #58655c;

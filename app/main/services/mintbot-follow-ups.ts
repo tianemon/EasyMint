@@ -2,11 +2,15 @@ import { randomUUID } from "node:crypto";
 import type { DatabaseSync } from "node:sqlite";
 import { z } from "zod";
 import { getDefineToolFn } from "./pi-sdk";
+import type { WatchChange, WatchCheckKind, WatchField, WatchListRow, WatchSettings, WatchSuggestion } from "../../shared/mintbot-watch";
 import type { BotResearchEdit, BotResearchNote } from "./memory/bot-research";
 
 const day = 86_400_000;
 const retryDelay = 6 * 3_600_000;
 const noticeRetryDelays = [5_000, 30_000];
+const minute = 60_000;
+const consecutiveFailureThreshold = 3;
+const suggestionCooldown = 2 * day;
 const automaticLifetime = 7 * day;
 const automaticExpiry = "json_extract(data, '$.automatic.expiresAt')";
 const eligibleCheck = `(${automaticExpiry} IS NULL OR (? AND ${automaticExpiry} > MAX(due_at, ?)))`;
@@ -30,7 +34,7 @@ export type FollowUpResult =
 type PublicQuestion = { title: string; condition: string; baseline?: string; sources: string[] };
 type AutomaticQuestion = PublicQuestion & { baseline: string; decision: string };
 type Verified = { at: number; summary: string; evidence: Evidence[] };
-type Notice = { id: string; fact: string; complete: boolean; state: "ready" | "claimed" | "interrupted"; failures?: number; retryAt?: number };
+type Notice = { id: string; kind?: "health" | "routine"; check?: Verified; reconcile?: boolean; fact: string; complete: boolean; state: "ready" | "claimed" | "interrupted"; failures?: number; retryAt?: number };
 export type FollowUp = PublicQuestion & {
   id: string;
   origin: { requestId: string; operation: string };
@@ -46,12 +50,62 @@ export type FollowUp = PublicQuestion & {
   handledFact?: string;
   lastReported?: { at: number; fact: string };
   notice?: Notice;
+  settings?: Partial<WatchSettings>;
+  locks?: WatchField[];
+  checks?: Array<{at: number; kind: WatchCheckKind}>;
+  failureCount?: number;
+  suggestions?: WatchSuggestion[];
+  settingsChangedAt?: Partial<Record<WatchField, number>>;
+
 };
 export type FollowUpCheck = FollowUp & { checkId: string };
 export type FollowUpNotice = FollowUp & { notice: Notice; verified: Verified };
 
 function asNotice(item: FollowUp): FollowUpNotice | undefined {
-  return item.notice && item.verified ? { ...item, notice: item.notice, verified: item.verified } : undefined;
+  const evidence = item.notice?.check ?? item.verified;
+  return item.notice && evidence ? { ...item, notice: item.notice, verified: evidence } : undefined;
+}
+
+const watchSettingsPatch = z.object({
+  intervalMinutes: z.number().int().min(1).max(10_080).optional(),
+  notification: z.enum(["changes", "all", "none"]).optional(),
+}).strict();
+const watchVersion = { id: z.uuid(), version: z.number().int().positive() };
+export const watchChange = z.discriminatedUnion("action", [
+  z.object({ ...watchVersion, action: z.literal("edit"), changes: watchSettingsPatch }).strict(),
+  z.object({ ...watchVersion, action: z.enum(["approve", "dismiss"]), suggestionId: z.uuid() }).strict(),
+]);
+
+function watchSettings(item: FollowUp): WatchSettings {
+  return { intervalMinutes: (item.automatic ? retryDelay : day) / minute, notification: "changes", ...item.settings };
+}
+function advanceSettingsRevision(item: FollowUp, now: number) {
+  item.version++;
+  if (item.checkId) { delete item.checkId; item.nextAt = now; }
+  // The old publisher might already have journaled a delivery. Reclaim with the same id and reconcile first.
+  if (item.notice?.state === "claimed") item.notice = { ...item.notice, state: "ready", reconcile: true };
+}
+
+function nextCheck(item: FollowUp, now: number, kind?: WatchCheckKind) {
+  return now + (kind === "failed" ? Math.min(retryDelay, watchSettings(item).intervalMinutes * minute)
+    : watchSettings(item).intervalMinutes * minute);
+}
+function settleNotice(item: FollowUp, notice: Notice, outcome: "reported" | "noted", at: number) {
+  if (!notice.kind) {
+    item.handledFact = notice.fact;
+    if (outcome === "reported") item.lastReported = { at, fact: notice.fact };
+  }
+  item.closed = notice.complete;
+  item.nextAt = item.closed ? null : nextCheck(item, at, notice.kind === "health" ? "failed" : undefined);
+  delete item.notice;
+}
+
+function watchRow(item: FollowUp, now: number, automaticEnabled: boolean): WatchListRow {
+  return { id: item.id, version: item.version, title: item.title, automatic: !!item.automatic,
+    closed: item.closed || automaticExpired(item, now),
+    nextAt: item.automatic && !automaticEnabled ? null : item.nextAt,
+    settings: watchSettings(item), locks: item.locks ?? [], suggestions: item.suggestions ?? [],
+    checked: item.checked && { at: item.checked.at, kind: item.checked.kind }, consecutiveFailures: item.failureCount ?? 0 };
 }
 
 function normalized(text: string) { return text.normalize("NFKC").trim().replace(/\s+/gu, " ").toLocaleLowerCase(); }
@@ -91,6 +145,75 @@ export class MintBotFollowUps {
   }
 
   read(id: string) { return this.use(db => this.get(db, id)); }
+
+  settingsList(automaticEnabled: boolean, now = Date.now()) {
+    return this.list().map(item => watchRow(item, now, automaticEnabled));
+  }
+
+  editSettings(request: WatchChange, automaticEnabled: boolean, now = Date.now()) {
+    return this.use(db => {
+      const current = this.get(db, request.id);
+      if (!current || current.version !== request.version) throw new Error("关注事项已更新，请重开列表核对。");
+      if (current.closed || automaticExpired(current, now)) throw new Error("这项关注已经结束。");
+      let changes: Partial<WatchSettings>;
+      if (request.action === "edit") changes = watchSettingsPatch.parse(request.changes);
+      else {
+        const suggestion = current.suggestions?.find(item => item.id === request.suggestionId);
+        if (!suggestion) throw new Error("建议已失效，请重新查看。");
+        current.suggestions = current.suggestions?.filter(item => item.id !== suggestion.id);
+        if (request.action === "dismiss") {
+          current.settingsChangedAt = { ...current.settingsChangedAt, [suggestion.field]: now };
+          advanceSettingsRevision(current, now);
+          return watchRow(this.save(db, current), now, automaticEnabled);
+        }
+        changes = { [suggestion.field]: suggestion.value };
+      }
+      const fields = Object.keys(changes) as WatchField[];
+      if (!fields.length) return watchRow(current, now, automaticEnabled);
+      if (changes.intervalMinutes !== undefined && current.automatic) {
+        // Automatically discovered items remain subject to the bounded research budget.
+        if (changes.intervalMinutes < retryDelay / minute) throw new Error("自动发现的事项最短间隔为 360 分钟。");
+      }
+      const previous = watchSettings(current);
+      current.settings = { ...previous, ...changes };
+      current.locks = [...new Set([...(current.locks ?? []), ...fields])];
+      for (const field of fields) current.settingsChangedAt = { ...current.settingsChangedAt, [field]: now };
+      current.suggestions = current.suggestions?.filter(item => !fields.includes(item.field));
+      advanceSettingsRevision(current, now);
+      if (current.notice && (changes.notification === "none" ||
+        (changes.notification === "changes" && current.notice.kind === "routine"))) {
+        settleNotice(current, current.notice, "noted", now);
+      } else if (!current.notice && changes.intervalMinutes !== undefined && previous.intervalMinutes !== changes.intervalMinutes)
+        current.nextAt = nextCheck(current, now);
+      return watchRow(this.save(db, current), now, automaticEnabled);
+    });
+  }
+
+  private propose(item: FollowUp, field: WatchField, value: number | string, reason: string, now: number) {
+    if (item.closed || automaticExpired(item, now)) return;
+    if (item.suggestions?.some(candidate => candidate.field === field) ||
+      now - (item.settingsChangedAt?.[field] ?? -Infinity) < suggestionCooldown ||
+      watchSettings(item)[field] === value) return;
+    const suggestion = { id: randomUUID(), field, value, reason, at: now } as WatchSuggestion;
+    item.suggestions = [...(item.suggestions ?? []), suggestion];
+    return suggestion;
+  }
+
+  proposeSettings(id: string, version: number, changes: Partial<WatchSettings>, reason: string, now = Date.now()) {
+    return this.use(db => {
+      const item = this.get(db, id);
+      if (!item || item.version !== version) throw new Error("关注事项已更新，请重新读取。");
+      const { intervalMinutes, notification } = watchSettingsPatch.parse(changes);
+      const proposals = [
+        intervalMinutes !== undefined && (!item.automatic || intervalMinutes >= retryDelay / minute)
+          && !(intervalMinutes > watchSettings(item).intervalMinutes && (item.failureCount ?? 0) > 0)
+          ? this.propose(item, "intervalMinutes", intervalMinutes, reason, now) : undefined,
+        notification !== undefined ? this.propose(item, "notification", notification, reason, now) : undefined,
+      ].filter(Boolean);
+      if (proposals.length) this.save(db, item);
+      return proposals;
+    });
+  }
 
   add(question: PublicQuestion, origin: FollowUp["origin"], topicId?: string) {
     return this.use(db => {
@@ -220,6 +343,7 @@ export class MintBotFollowUps {
       }
       if (action === "update" && changedScope) {
         updated.checked = updated.verified = updated.handledFact = updated.lastReported = undefined;
+        updated.checks = updated.failureCount = updated.suggestions = undefined;
       }
       return this.save(db, updated);
     });
@@ -252,20 +376,48 @@ export class MintBotFollowUps {
         this.save(db, item);
         return false;
       }
-      item.nextAt = now + (result ? item.automatic || result.kind === "failed" ? retryDelay : day : 0);
+      item.nextAt = result ? nextCheck(item, now, result.kind) : now;
       if (result) {
+        item.checks = [...(item.checks ?? []).slice(-4), { at: now, kind: result.kind }];
+        item.failureCount = result.kind === "failed" ? (item.failureCount ?? 0) + 1
+          : result.kind === "deferred" ? item.failureCount : 0;
+        const policy = watchSettings(item).notification;
+        const interval = watchSettings(item).intervalMinutes;
+        if (result.kind === "unchanged" && item.checks.length === 5 &&
+          item.checks.every(check => check.kind === "unchanged" || check.kind === "progress") &&
+          item.checks.filter(check => check.kind === "unchanged").length >= 4 && interval < 10_080) {
+          this.propose(item, "intervalMinutes", Math.min(interval * 2, 10_080), "最近 5 次里有至少 4 次查实无变化。", now);
+        } else if (result.kind === "failed") {
+          // Failed fetches invalidate an outstanding suggestion to decrease polling frequency.
+          item.suggestions = item.suggestions?.filter(suggestion => suggestion.field !== "intervalMinutes" || suggestion.value <= interval);
+        }
         item.checked = { at: now, kind: result.kind, ...(!("evidence" in result) && { detail: result.summary }) };
         if ("evidence" in result) item.verified = { at: now, summary: result.summary, evidence: result.evidence };
         if (result.kind === "progress") {
           const fact = normalized(result.fact);
           if (item.handledFact !== fact && item.lastReported?.fact !== fact) {
-            item.notice = { id: check.checkId, fact, complete: result.complete, state: "ready" };
-            item.nextAt = null;
+            if (policy !== "none") {
+              item.notice = { id: check.checkId, fact, complete: result.complete, state: "ready" };
+              item.nextAt = null;
+            } else {
+              item.handledFact = fact;
+              item.closed = result.complete;
+              if (item.closed) item.nextAt = null;
+            }
           } else if (result.complete) {
             item.closed = true;
             item.nextAt = null;
           }
         }
+      }
+      if (result?.kind === "failed" && item.failureCount === consecutiveFailureThreshold && watchSettings(item).notification !== "none") {
+        item.notice = { id: check.checkId, kind: "health", fact: "watch-source-unavailable", complete: false, state: "ready",
+          check: { at: now, summary: result.summary, evidence: [] } };
+        item.nextAt = null;
+      } else if (result?.kind === "unchanged" && watchSettings(item).notification === "all") {
+        item.notice = { id: check.checkId, kind: "routine", fact: "watch-unchanged", complete: false, state: "ready",
+          check: { at: now, summary: result.summary, evidence: result.evidence } };
+        item.nextAt = null;
       }
       this.save(db, item);
       return !!item.notice;
@@ -299,8 +451,13 @@ export class MintBotFollowUps {
       if (!current || current.version !== item.version || current.notice?.id !== item.notice.id || current.notice.state !== "claimed") return;
       const failures = current.notice.failures ?? 0;
       const delay = noticeRetryDelays[failures];
-      current.notice = { ...current.notice, failures: failures + 1, state: delay === undefined ? "interrupted" : "ready",
-        retryAt: delay === undefined ? undefined : now + delay };
+      if (delay === undefined && current.notice.kind) {
+        current.nextAt = nextCheck(current, now, current.notice.kind === "health" ? "failed" : undefined);
+        delete current.notice;
+      } else {
+        current.notice = { ...current.notice, failures: failures + 1, state: delay === undefined ? "interrupted" : "ready",
+          retryAt: delay === undefined ? undefined : now + delay };
+      }
       this.save(db, current);
     });
   }
@@ -323,11 +480,7 @@ export class MintBotFollowUps {
     return this.use(db => {
       const current = this.get(db, item.id);
       if (!current || current.closed || current.version !== item.version || current.notice?.id !== item.notice.id) return;
-      current.handledFact = item.notice.fact;
-      if (outcome === "reported") current.lastReported = { at, fact: item.notice.fact };
-      current.closed = item.notice.complete;
-      current.nextAt = current.closed ? null : at + (current.automatic ? retryDelay : day);
-      delete current.notice;
+      settleNotice(current, current.notice, outcome, at);
       this.save(db, current);
     });
   }
@@ -358,13 +511,14 @@ export class MintBotFollowUps {
   }
 }
 
-const actions = ["record", "read", "update", "close", "resume", "delete"] as const;
+const actions = ["record", "read", "update", "close", "resume", "delete", "propose_settings"] as const;
 const toolsInput = z.object({
   action: z.enum(actions),
   id: z.uuid().optional(), version: z.number().int().positive().optional(),
   title: z.string().trim().min(1).max(120).optional(), condition: z.string().trim().min(1).max(1200).optional(),
   baseline: z.string().trim().max(1200).optional(), sources: z.array(z.url({ protocol: /^https?$/ })).max(3).optional(),
   query: z.string().trim().max(200).optional(),
+  settings: watchSettingsPatch.optional(), reason: z.string().trim().min(1).max(500).optional(),
 }).strict();
 
 export async function createFollowUpTool(store: MintBotFollowUps, requestId: string, topic: () => string | undefined,
@@ -372,16 +526,19 @@ export async function createFollowUpTool(store: MintBotFollowUps, requestId: str
   const define = await getDefineToolFn();
   return define({
     name: "mintbot_follow_up", label: "管理关注事项", executionMode: "sequential",
-    description: "record 保存用户交代的持续关注。read 按 id 读最近核查和证据，或按标题查找。已有 id 可直接 update、close、resume 或 delete，version 仅在必须基于指定版本时填写。固定时间的提醒用定时任务。保存后在聊天里回复已安排的内容。",
+    description: "record 保存用户交代的持续关注。read 按 id 读最近核查和证据，或按标题查找。已有 id 可直接 update、close、resume 或 delete，version 仅在必须基于指定版本时填写。调整频率或通知只能用 propose_settings，必须提供 id、version、settings 与理由；只有用户确认后才生效。不要把查不到当无变化。固定时间的提醒用定时任务。保存后在聊天里回复已安排的内容。",
     parameters: { type: "object", additionalProperties: false, required: ["action"], properties: {
       action: { type: "string", enum: [...actions] },
       id: { type: "string" }, version: { type: "integer" }, query: { type: "string" },
       title: { type: "string" }, condition: { type: "string" }, baseline: { type: "string" },
       sources: { type: "array", items: { type: "string" } },
+      settings: { type: "object", properties: { intervalMinutes: { type: "integer", minimum: 1, maximum: 10_080 },
+        notification: { type: "string", enum: ["changes", "all", "none"] } }, additionalProperties: false },
+      reason: { type: "string" },
     } },
     async execute(callId, raw) {
       signal.throwIfAborted();
-      const { action, id, version, title, condition, baseline, sources, query } = toolsInput.parse(raw);
+      const { action, id, version, title, condition, baseline, sources, query, settings, reason } = toolsInput.parse(raw);
       const reply = (value: unknown) => ({ content: [{ type: "text" as const, text: JSON.stringify(value) }], details: undefined });
       const paused = !automaticEnabled(), now = Date.now();
       const timing = (item: FollowUp) => {
@@ -406,6 +563,12 @@ export async function createFollowUpTool(store: MintBotFollowUps, requestId: str
         return reply({ id: item.id, version: item.version, title: item.title, condition: item.condition, closed: item.closed, ...timing(item) });
       }
       if (!id) throw new Error("请给出要修改的关注事项 ID。");
+      if (action === "propose_settings") {
+        if (!version || !settings || !reason) throw new Error("请先读取关注的版本，再填写建议改动和理由。");
+        const suggestions = store.proposeSettings(id, version, settings, reason);
+        if (suggestions.length) changed(id);
+        return reply({ status: suggestions.length ? "awaiting_confirmation" : "not_proposed", suggestions });
+      }
       const changes = { ...(title && { title }), ...(condition && { condition }),
         ...(baseline !== undefined && { baseline }), ...(sources && { sources }) };
       if (version !== undefined) {

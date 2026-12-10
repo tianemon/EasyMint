@@ -1,4 +1,6 @@
+import { registerMiBoWorkspace } from "./mibo-workspace";
 import { EventEmitter } from "node:events";
+import { BrowserWindow } from "electron";
 import { mkdirSync, mkdtempSync, readFileSync, writeFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
@@ -9,18 +11,25 @@ import { registerUnavailableMiBo } from "./mibo-desktop-settings";
 import { bindProjectDirectory } from "./project-directory";
 
 const f = vi.hoisted(() => ({
+  quitHooks: new Set<() => void>(),
   handlers: new Map<string, (event: unknown, ...args: unknown[]) => unknown>(),
   rpc: vi.fn(),
+  download: vi.fn(),
+  saveDialog: vi.fn(),
+  grantDialog: vi.fn(async()=>({response:0})),
+  lease: vi.fn((_entry:unknown)=> "em-asset://preview/desktop-test"),
   watch: vi.fn(),
   stopWatching: vi.fn(),
   createDevice: vi.fn(),
   closeDevice: vi.fn(),
   deploy: vi.fn(),
+  installedVersion: vi.fn(),
   invite: vi.fn(),
   exchangeInvitation: vi.fn(),
   providerOptions: vi.fn(),
   spawn: vi.fn(),
   localEntry: false,
+  windows: [] as BrowserWindow[],
   windowSender: undefined as { mainFrame: { url: string } } | undefined,
 }));
 
@@ -35,20 +44,26 @@ vi.mock("./mibo-lan", () => ({
   miBoLanTls: async () => ({ cert: "fixture.crt", key: "fixture.key", certificate: "fixture cert" }),
 }));
 
+vi.mock("./mibo-file-wire",()=>({downloadMiBoFile:f.download}));
+vi.mock("./chat-asset-stream",()=>({leaseAsset:f.lease,releaseAsset:vi.fn()}));
 vi.mock("electron", () => ({
-  app: { once: vi.fn(), getVersion: () => "1.8.0", isPackaged: false },
-  dialog: { showMessageBox: async () => ({ response: 0 }) },
+  app: { once: (event:string, handler:()=>void) => { if(event==="before-quit") f.quitHooks.add(handler); }, getVersion: () => "1.8.0", isPackaged: false },
+  dialog: { showMessageBox: f.grantDialog,showSaveDialog:f.saveDialog },
   BrowserWindow: class extends EventEmitter {
-    static getAllWindows() { return []; }
-    static fromWebContents() { return undefined; }
-    webContents = Object.assign(new EventEmitter(), { mainFrame: { url: "file:///fixture/index.html" }, setWindowOpenHandler: () => {} });
-    constructor() { super(); f.windowSender = this.webContents; }
+    static getAllWindows() { return f.windows; }
+    static getFocusedWindow(){return f.windows[0];}
+    static fromWebContents(sender:unknown) { return f.windows.find(win=>win.webContents===sender); }
+    isMinimized(){return false;} isVisible(){return true;} show(){} focus(){}
+    webContents = Object.assign(new EventEmitter(), {id:42,send:vi.fn(),isDestroyed:()=>false, mainFrame: { url: "file:///fixture/index.html" }, setWindowOpenHandler: () => {} });
+    constructor() { super(); f.windows.push(this as unknown as BrowserWindow); }
     async loadURL() {}
     removeMenu() {}
     isDestroyed() { return false; }
     destroy() { this.emit("closed"); }
   },
+  safeStorage:{isEncryptionAvailable:()=>true,encryptString:(value:string)=>Buffer.from(value),decryptString:(value:Buffer)=>value.toString()},
   ipcMain: {
+    on: (name:string,handler:(event:unknown,...args:unknown[])=>unknown)=>f.handlers.set(name,handler),
     handle: (name: string, handler: (event: unknown, ...args: unknown[]) => unknown) => f.handlers.set(name, handler),
     removeHandler: (name: string) => f.handlers.delete(name),
   },
@@ -63,7 +78,7 @@ vi.mock("./mibo-link", async original => ({
 }));
 
 vi.mock("./mibo-ssh", async original => ({
-  ...await original<typeof import("./mibo-ssh")>(), deployMiBoBySsh: f.deploy, inviteMiBoBySsh: f.invite,
+  ...await original<typeof import("./mibo-ssh")>(), currentLinuxMiBoVersion: f.installedVersion, deployMiBoBySsh: f.deploy, inviteMiBoBySsh: f.invite,
 }));
 vi.mock("./native-config", () => ({ getNativeConfig: async () => ({
   providersForCopy: f.providerOptions,
@@ -72,7 +87,8 @@ vi.mock("./native-config", () => ({ getNativeConfig: async () => ({
 vi.mock("./pi-sdk", () => ({ getDefineToolFn: async () => (tool: unknown) => tool }));
 
 vi.mock("./mibo-device", () => ({ miBoDevice: f.createDevice }));
-vi.mock("./mintbot-profile", () => ({
+vi.mock("./mintbot-profile", async(importOriginal) => ({
+  ...await importOriginal<typeof import("./mintbot-profile")>(),
   mintBotProfileStore: () => ({profile: () => ({name:"MiBo"})}),
 }));
 
@@ -88,11 +104,12 @@ const status = {
 };
 const renderer = "file:///fixture/index.html#/mintbot";
 const senderFrame = {url:"file:///fixture/index.html"};
-const event = {senderFrame, sender:{mainFrame:senderFrame}};
+const stranger = {senderFrame, sender:{mainFrame:senderFrame}};
+const workspaceEvent=()=>({senderFrame:f.windowSender!.mainFrame,sender:f.windowSender!});
 const turnOff = {enabled:false,clear:false,generation:"",revision:0};
-const call = (method: string, ...args: unknown[]) => f.handlers.get("mintbot:" + method)!(event, ...args);
+const call = (method: string, ...args: unknown[]) => f.handlers.get("mintbot:" + method)!(workspaceEvent(), ...args);
 async function callDeviceSettings(input: unknown) {
-  if (!f.windowSender) await call("open", undefined, true);
+
   const sender = f.windowSender!;
   return f.handlers.get("mintbot:device-settings")!({ sender, senderFrame: sender.mainFrame }, input);
 }
@@ -112,15 +129,18 @@ beforeEach(() => {
   home = mkdtempSync(path.join(tmpdir(),"em-mibo-disable-"));
   f.handlers.clear();
   f.rpc.mockReset();
+  f.download.mockReset();f.saveDialog.mockReset();f.lease.mockClear();
   f.watch.mockReset().mockReturnValue(f.stopWatching);
   f.createDevice.mockReset().mockReturnValue({close:f.closeDevice,online:() => true});
   f.deploy.mockReset();
+  f.installedVersion.mockReset().mockResolvedValue("1.8.0");
   f.invite.mockReset();
   f.exchangeInvitation.mockReset();
   f.providerOptions.mockReset().mockReturnValue({ providers:[], defaultProvider:null });
   f.spawn.mockReset();
   f.localEntry = false;
-  f.windowSender = undefined;
+  f.windows.length=0;
+  const workspace=new BrowserWindow();registerMiBoWorkspace(workspace.webContents,true);f.windowSender=workspace.webContents;
   f.stopWatching.mockClear();
   f.closeDevice.mockClear();
 });
@@ -295,6 +315,21 @@ it("uses one local project switch offline without expanding legacy grants", asyn
   await expect(callDeviceSettings({ action:"connection" })).resolves.toMatchObject({ localProjects:{...binding,enabled:false} });
 });
 
+it("only the local user can enable ordinary files for this pairing; older project authority does not enable it",async()=>{
+  seed(true);f.rpc.mockRejectedValue(new Error("Offline"));startController();
+  const binding={instanceId,deviceId:target.deviceId};
+  await callDeviceSettings({action:"manage-projects",...binding,enabled:true});
+  await expect(callDeviceSettings({action:"connection"})).resolves.toMatchObject({localProjects:{...binding,enabled:true,filesEnabled:false}});
+  const grant={action:"manage-files",...binding,enabled:true};
+  f.grantDialog.mockResolvedValueOnce({response:1});
+  await expect(callDeviceSettings(grant)).resolves.toEqual({status:"declined"});
+  await expect(callDeviceSettings({...grant,deviceId:"11111111-1111-4111-8111-111111111111"})).rejects.toThrow("配对");
+  await expect(callDeviceSettings(grant)).resolves.toEqual({status:"done"});
+  await expect(callDeviceSettings({action:"connection"})).resolves.toMatchObject({localProjects:{filesEnabled:true}});
+  await callDeviceSettings({...grant,enabled:false});
+  await expect(callDeviceSettings({action:"connection"})).resolves.toMatchObject({localProjects:{enabled:true,filesEnabled:false}});
+});
+
 it("keeps a remote pairing paused after restart and starts the same connection explicitly", async () => {
   const { controller } = await setupFixture();
   await callDeviceSettings({ action:"set-paused", paused:true });
@@ -305,7 +340,7 @@ it("keeps a remote pairing paused after restart and starts the same connection e
   const restarted = startController();
   expect(await restarted.verify()).toMatchObject({ connection:{ instanceId, paused:true, state:"offline" } });
   expect(f.rpc).not.toHaveBeenCalled();
-  f.windowSender = undefined;
+
   await callDeviceSettings({ action:"set-paused", paused:false });
   expect(restarted.status().connection).toMatchObject({ instanceId, state:"connected" });
   expect(settings().target).toEqual(target);
@@ -391,7 +426,11 @@ it("pairs a Windows host using its returned address when explicitly requested", 
   expect(await controller.verify(deployment.id)).toMatchObject({ deployment:{ state:"connected" }, connection:{ instanceId:installedHost.instanceId } });
   expect(f.exchangeInvitation).toHaveBeenCalledWith(installedHost.url, "fresh-invite", "fixture cert");
 });
-afterEach(() => rmSync(home,{recursive:true,force:true}));
+afterEach(() => {
+  // Exercise Electron's real shutdown lifecycle so SQLite is closed before Windows unlinks the fixture.
+  try { for (const quit of f.quitHooks) quit(); }
+  finally { f.quitHooks.clear(); rmSync(home,{recursive:true,force:true}); }
+});
 
 describe("MiBo local disable", () => {
   it("turns off an established but now unresponsive service locally and stays off on restart", async () => {
@@ -463,4 +502,263 @@ describe("MiBo local disable", () => {
     expect(await call("availability")).toMatchObject({enabled:false});
     expect(settings()).toMatchObject({enabled:false,target});
   });
+});
+
+it.each(["https://mibo.invalid","https://192.168.1.20:47401"])("starts a paired chat-only desktop call on %s without forwarding the device's provider key",async url=>{
+  writeFileSync(file(),JSON.stringify({enabled:true,target:{...target,url}}));
+  const key="sk-VOICE-ONLY-FIXTURE",generation="gen-a";
+  f.rpc.mockImplementation(async (_url,route,_credential,payload)=>{
+    if(route==="/status")return {...status,access:{manage:false,projects:false}};
+    if(payload?.method==="view")return {generation,sequence:1,messages:[],target:null};
+    if(payload?.method==="voice-alpha-history"&&payload.args[0].kind==="seed")return {identity:{name:"MiBo",rules:"",personality:""},rows:[]};
+    return true;
+  });
+  const controller=startController();
+  await vi.waitFor(()=>expect(controller.status().connection.state).toBe("connected"));
+  await call("open");
+  const sender=f.windowSender!,ctx={sender,senderFrame:sender.mainFrame};
+  const invoke=(method:string,...args:unknown[])=>f.handlers.get("mintbot:"+method)!(ctx,...args);
+  expect(invoke("voice-available")).toBe("key-required");
+  expect(invoke("voice-save-settings",{action:"save",provider:"openai",instanceId,apiKey:key})).toMatchObject({configured:true});
+  expect(invoke("voice-available")).toBe(true);
+  const sdp="v=0\r\nm=audio 9 UDP/TLS/RTP/SAVPF 111\r\nm=application 9 UDP/DTLS/SCTP webrtc-datachannel\r\n";
+  const remote="livesession-voice-fixture";
+  const provider=vi.fn(async()=>new Response(JSON.stringify({session:{id:remote},transport:{sdp}})));
+  vi.stubGlobal("fetch",provider);
+  try {
+    const start=await invoke("voice-start") as {id:string;provider:string};
+    expect(start.provider).toBe("openai");
+    const {id}=start;
+    expect(await invoke("voice-rtc-offer",id,sdp)).toBe(sdp);
+    expect(provider).toHaveBeenCalledExactlyOnceWith("https://api.openai.com/v1/live/sessions",expect.objectContaining({headers:expect.objectContaining({Authorization:`Bearer ${key}`})}));
+    const relay=(event:object)=>invoke("voice-rtc-event",id,"message",JSON.stringify(event));
+    invoke("voice-rtc-event",id,"ready");
+    relay({type:"session.started",session:{id:remote}});
+    await vi.waitFor(()=>expect(f.rpc.mock.calls.some(([host,,credential,body])=>host===url&&credential===target.credential&&body?.method==="voice-alpha-mode"&&body.args[0].event==="started")).toBe(true));
+    invoke("voice-stop",id);relay({type:"session.closed"});
+    await vi.waitFor(()=>expect(f.rpc.mock.calls.some(([, , ,body])=>body?.args?.[0]?.record?.completed===true)).toBe(true));
+    expect(JSON.stringify(f.rpc.mock.calls)).not.toContain(key);
+    expect(()=>f.handlers.get("mintbot:voice-settings")!(stranger)).toThrow("EasyMint");
+  } finally {vi.unstubAllGlobals();}
+});
+
+it("does not send provider key drafts to a newly selected host", async () => {
+  await setupFixture();
+  await call("open", undefined, true);
+  const sender = f.windowSender!;
+  const event = { sender, senderFrame: sender.mainFrame };
+  const web = f.handlers.get("mintbot:save-host-web-settings")!;
+  const model = f.handlers.get("mintbot:save-providers")!;
+  const key = "test-draft-not-for-active-host";
+  f.rpc.mockClear();
+  await expect(web(event, { instanceId: installedHost.instanceId, keys: { tavily: key } })).rejects.toThrow("实例不符");
+  await expect(model(event, { configs: { sample: { apiKey: key } } }, installedHost.instanceId)).rejects.toThrow("实例不符");
+  expect(f.rpc).not.toHaveBeenCalled();
+  const update = { instanceId, keys: { tavily: key } };
+  await web(event, update);
+  expect(f.rpc).toHaveBeenCalledWith(target.url, "/chat", target.credential, { method: "save-host-web-settings", args: [update] }, undefined, 15_000);
+});
+
+
+it("discovers an older actual SSH-managed host at startup and updates only the selected instance, without pairing",async()=>{
+  seed(true);
+  writeFileSync(path.join(home,"mibo-deployment.json"),JSON.stringify({id:"aac4116c-50f5-4718-bd3d-af3388f91782",instanceId,address:target.url,server,state:"connected",version:"1.7.0"}));
+  const version="1.9.0-rc.1";
+  writeFileSync(path.join(home,"mibo-deploy.tar.gz"),"fixture");
+  writeFileSync(path.join(home,"mibo-release.json"),JSON.stringify({schema:1,version,sha256:"a".repeat(64)}));
+  const originalSettings=readFileSync(file(),"utf8");
+  let current="1.8.0";
+  f.installedVersion.mockImplementation(async()=>current);
+  f.rpc.mockImplementation(async(_url,route)=>route==="/status"?{...status,access:{manage:true,projects:false},hostRuntime:{
+    hosting:"standalone",platform:"linux",listenScope:"network",deploymentMode:"cloud",...(current===version?{version}:{})
+  }}:{});
+  f.deploy.mockImplementation(async()=>{current=version;return {platform:"linux",lingering:true};});
+  registerMiBoDesktop({getDataDir:()=>home} as Parameters<typeof registerMiBoDesktop>[0],{} as Parameters<typeof registerMiBoDesktop>[1],
+    {} as Parameters<typeof registerMiBoDesktop>[2],renderer,"fixture",undefined,{bundleDirectory:home});
+  await vi.waitFor(async()=>expect(await call("availability")).toMatchObject({hostUpdate:{current:"1.8.0",available:version,actionable:true}}));
+  await expect(callDeviceSettings({action:"update-host",instanceId:installedHost.instanceId,version})).rejects.toThrow("状态已变化");
+  expect(f.deploy).not.toHaveBeenCalled();
+  await expect(callDeviceSettings({action:"update-host",instanceId,version})).resolves.toEqual({status:"done"});
+  expect(f.deploy).toHaveBeenCalledExactlyOnceWith(server,version,path.join(home,"mibo-deploy.tar.gz"),"a".repeat(64));
+  expect(f.invite).not.toHaveBeenCalled();expect(f.exchangeInvitation).not.toHaveBeenCalled();
+  expect(readFileSync(file(),"utf8")).toBe(originalSettings);
+  expect(await call("availability")).toMatchObject({hostUpdate:{current:version,actionable:false}});
+  await expect(callDeviceSettings({action:"update-host",instanceId,version})).rejects.toThrow("状态已变化");
+  expect(f.deploy).toHaveBeenCalledTimes(1);
+});
+
+
+it("previews an authenticated archived attachment in cache and only saves on the explicit action",async()=>{
+  await setupFixture();
+  const id="d2c3c786-cbb0-4a69-a9fb-3f6078b3eb5b";
+  const bytes=Buffer.from("exact original bytes");
+  const receipt={id,name:"long".repeat(100)+".txt",size:bytes.length,sha256:"a".repeat(64)};
+  f.rpc.mockImplementation(async (_url,route,_credential,body)=>{
+    if(route==="/status")return status;
+    if(route==="/chat"&&body.method==="delivery-info")return receipt;
+    return {};
+  });
+  f.download.mockImplementation(async (_connection,_receipt,file:string)=>{writeFileSync(file,bytes);});
+  await call("open",undefined,true);
+  const sender=f.windowSender!,ctx={sender,senderFrame:sender.mainFrame};
+  const preview=await f.handlers.get("mintbot:preview-delivery")!(ctx,id) as {url:string;name:string};
+  const cached=f.lease.mock.calls.at(-1)![0] as unknown as {file:string};
+  expect(readFileSync(cached.file)).toEqual(bytes);
+  expect(preview.name).toBe(receipt.name);
+  expect(f.saveDialog).not.toHaveBeenCalled();
+  expect(f.download.mock.calls[0][0]).toMatchObject(target);
+  await f.handlers.get("mintbot:release-delivery-preview")!(ctx,preview.url);
+  expect(()=>readFileSync(cached.file)).toThrow();
+  const output=path.join(home,"saved.txt");
+  f.saveDialog.mockResolvedValue({canceled:false,filePath:output});
+  await f.handlers.get("mintbot:open-delivery")!(ctx,id);
+  expect(readFileSync(output)).toEqual(bytes);
+  f.saveDialog.mockResolvedValue({canceled:true});
+  const count=f.download.mock.calls.length;
+  await f.handlers.get("mintbot:open-delivery")!(ctx,id);
+  expect(f.download).toHaveBeenCalledTimes(count);
+  await call("configure",turnOff);
+});
+
+it("opens the embedded view only in the invoking workspace and never trusts a preview or subframe",async()=>{
+  await setupFixture();
+  const a=f.windows[0]!, b=new BrowserWindow(), preview=new BrowserWindow();
+  registerMiBoWorkspace(b.webContents);
+  const ctx=(win:BrowserWindow)=>({sender:win.webContents,senderFrame:win.webContents.mainFrame});
+  const open=f.handlers.get("mintbot:open")!;
+  const total=f.windows.length;
+  open(ctx(a));open(ctx(b),undefined,true);
+  expect(a.webContents.send).toHaveBeenCalledWith("mintbot:open-view");
+  expect(b.webContents.send).toHaveBeenCalledWith("mintbot:open-settings");
+  expect(b.webContents.send).not.toHaveBeenCalledWith("mintbot:open-view");
+  expect(f.windows).toHaveLength(total);
+  expect(()=>open(ctx(preview))).toThrow("EasyMint");
+  expect(()=>open({...ctx(b),senderFrame:{url:b.webContents.mainFrame.url}})).toThrow("EasyMint");
+  await call("configure",turnOff);
+  expect(a.isDestroyed()).toBe(false);
+});
+
+it("shows the same submitted history in two workspaces without mirroring unsent attachments",async()=>{
+  await setupFixture();
+  const a=f.windows[0]!,b=new BrowserWindow();
+  registerMiBoWorkspace(b.webContents);
+  const invoke=(win:BrowserWindow,method:string,...args:unknown[])=>f.handlers.get("mintbot:"+method)!({sender:win.webContents,senderFrame:win.webContents.mainFrame},...args);
+  const legacy={id:"223e4567-e89b-42d3-a456-426614174001",name:"old.txt"};
+  const fresh={id:"223e4567-e89b-42d3-a456-426614174002",name:"new.txt"};
+  const messages:{id:string;text:string}[]=[];
+  let files=[legacy];
+  f.rpc.mockImplementation(async(_url,route,_cred,payload)=>{
+    if(route==="/status")return status;
+    switch(payload?.method){
+      case "view":return {generation:instanceId,sequence:messages.length,messages:[...messages],target:null,draftAttachments:[...files]};
+      case "add-attachments":files.push(fresh);return [fresh];
+      case "send":messages.push({id:payload.args[0].requestId,text:payload.args[0].text});files=files.filter(file=>!payload.args[0].attachmentIds.includes(file.id));return "accepted";
+      default:return true;
+    }
+  });
+  await invoke(b,"add-attachments",[{name:"new.txt",type:"text/plain",data:new ArrayBuffer(1)}]);
+  expect(await invoke(a,"view")).toMatchObject({draftAttachments:[legacy],messages:[]});
+  expect(await invoke(b,"view")).toMatchObject({draftAttachments:[fresh],messages:[]});
+  await invoke(b,"send",{text:"shared",requestId:"223e4567-e89b-42d3-a456-426614174003",attachmentIds:[fresh.id]});
+  expect(await invoke(a,"view")).toMatchObject({messages:[{text:"shared"}],draftAttachments:[legacy]});
+  expect(await invoke(b,"view")).toMatchObject({messages:[{text:"shared"}],draftAttachments:[]});
+  await call("configure",turnOff);
+});
+
+it("observes only new host results and posts a quick reply through the canonical send boundary",async()=>{
+  seed(true);
+  const generation="companion-fixture-generation";
+  const now=21;
+  const row=(ref:string,role:"assistant"|"user",text:string)=>({ref,role,text,timestamp:now});
+  const view={generation,sequence:7,target:null,replyCount:1,hasOlder:false,profile:{name:"fixture",style:"maid"},
+    messages:[row("1","assistant","previous")],draftAttachments:[]};
+  f.rpc.mockImplementation(async (_url,route,_credential,payload)=>{
+    if(route==="/status")return status;
+    if(payload?.method==="view")return structuredClone(view);
+    if(payload?.method==="send")return "accepted";
+    return {};
+  });
+  const companion={enabled:()=>true,clear:vi.fn(),receive:vi.fn()};
+  const store={getDataDir:()=>home} as Parameters<typeof registerMiBoDesktop>[0];
+  registerMiBoDesktop(store,{} as never,{} as never,renderer,"fixture-preload",undefined,undefined,undefined,companion);
+  await vi.waitFor(()=>expect(f.watch).toHaveBeenCalled());
+  const [,change,connection]=f.watch.mock.calls[0];
+  connection(true);
+  await vi.waitFor(()=>expect(f.rpc.mock.calls.some(c=>c[3]?.method==="view")).toBe(true));
+  expect(companion.receive).not.toHaveBeenCalled();
+  view.messages.push(row("2","user","hello"));change("mintbot:changed");await new Promise(r=>setTimeout(r,5));
+  expect(companion.receive).not.toHaveBeenCalled();
+  view.replyCount++;view.messages.push(row("3","assistant","new result"));change("mintbot:changed");
+  await vi.waitFor(()=>expect(companion.receive).toHaveBeenCalledTimes(1));
+  const delivery=companion.receive.mock.calls[0][0];
+  expect(delivery.text).toBe("new result");
+  change("mintbot:changed");await new Promise(r=>setTimeout(r,5));
+  expect(companion.receive).toHaveBeenCalledTimes(1);
+  const id="6063063d-91fe-4263-a11d-45176affee21";
+  await delivery.reply("thanks",id);
+  const sent=f.rpc.mock.calls.filter(c=>c[3]?.method==="send");
+  expect(sent).toHaveLength(1);
+  expect(sent[0][3].args[0]).toMatchObject({text:"thanks",requestId:id,attachmentIds:[],boundary:{instanceId,generation,sequence:7}});
+  connection(false);
+  await expect(delivery.reply("stale",id)).rejects.toThrow();
+  connection(true);await new Promise(r=>setTimeout(r,5));
+  expect(companion.receive).toHaveBeenCalledTimes(1);
+});
+
+it("updates the desktop nap animation from RC4 chat and task-only changes without changing the host's maid profile",async()=>{
+  seed(true);
+  let phase="idle",watching=true;
+  const actorState=vi.fn();
+  const payload=()=>({generation:"rc4",phase,privateText:"never forward"});
+  f.rpc.mockImplementation(async(_url,route,_credential,data)=>{
+    if(route==="/status")return status;
+    if(data?.method==="companion-state")return payload();
+    if(data?.method==="view")return {generation:"rc4",sequence:0,replyCount:0,messages:[],profile:{name:"fixture",style:"maid"}};
+    return {};
+  });
+  const controller=registerMiBoDesktop({getDataDir:()=>home} as never,{} as never,{} as never,renderer,"fixture",undefined,undefined,undefined,
+    {enabled:()=>false,receive:vi.fn(),clear:vi.fn(),actorEnabled:()=>watching,actorState});
+  await vi.waitFor(()=>expect(f.watch).toHaveBeenCalled());
+  const [,event]=f.watch.mock.calls[0]!;
+  await expect(controller.actorSnapshot!()).resolves.toEqual({generation:"rc4",phase:"idle"});
+  phase="working";event("mintbot:changed");await vi.waitFor(()=>expect(actorState).toHaveBeenLastCalledWith({generation:"rc4",phase:"working"}));
+  phase="waiting";for(let i=0;i<15;i++)event("mintbot:tasks-changed");
+  await vi.waitFor(()=>expect(actorState).toHaveBeenLastCalledWith({generation:"rc4",phase:"waiting"}));
+  const calls=()=>f.rpc.mock.calls.map(c=>c[3]?.method);
+  expect(calls().filter(m=>m==="companion-state")).toHaveLength(3);
+  watching=false;event("mintbot:tasks-changed");await new Promise(r=>setTimeout(r,200));
+  expect(calls().filter(m=>m==="companion-state")).toHaveLength(3);
+  expect(calls()).not.toContain("save-profile");
+});
+
+it("only sends appearance updates to a connected host advertising appearance sync, without requiring manager rights",async()=>{
+  seed(true);const appearance: {style?: string} = {};
+  f.rpc.mockImplementation(async (_url,route,_credential,req)=>{
+    if(route==="/status")return {...status,appearanceStyle:appearance.style,access:{manage:false,projects:true}};
+    if(route==="/chat"&&req.method==="save-appearance")return req.args[0].style;
+    return {};
+  });
+  const controller=startController();
+  await vi.waitFor(()=>expect(controller.status().connection.state).toBe("connected"));
+  await expect(call("save-appearance",{style:"energy"})).rejects.toThrow("不支持此设备同步修改形象");
+  appearance.style="teacher";await controller.verify();
+  expect(controller.appearanceStyle?.()).toBe("teacher");
+  await expect(call("save-appearance",{style:"energy"})).resolves.toBe("energy");
+  await callDeviceSettings({action:"set-paused",paused:true});
+  await expect(call("save-appearance",{style:"energy"})).rejects.toThrow("未连接");
+});
+
+it("on an older host a manager can save only the chosen style via the existing profile RPC",async()=>{
+  seed(true);let style="maid";
+  f.rpc.mockImplementation(async (_url,route,_credential,req)=>{
+    if(route==="/status")return {...status,access:{manage:true,projects:true}};
+    if(route==="/chat"&&req.method==="save-profile")style=req.args[0].preferences.style;
+    return {style};
+  });
+  const ctl=startController();await vi.waitFor(()=>expect(ctl.status().connection.state).toBe("connected"));
+  await call("profile");expect(ctl.appearanceStyle?.()).toBe("maid");
+  await expect(call("save-appearance",{style:"teacher",model:null})).rejects.toThrow();
+  await expect(call("save-appearance",{style:"teacher"})).resolves.toBe("teacher");
+  expect(ctl.appearanceStyle?.()).toBe("teacher");
+  expect(f.rpc.mock.calls.filter(row=>row[3]?.method==="save-profile").map(row=>row[3].args)).toEqual([[{preferences:{style:"teacher"}}]]);
 });

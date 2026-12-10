@@ -1,3 +1,4 @@
+import type {MintBotApi} from "@shared/mintbot";
 import { appText } from "../lib/i18n";
 import { uiText, useUiLocale } from "../lib/i18n";
 /**
@@ -5,11 +6,13 @@ import { uiText, useUiLocale } from "../lib/i18n";
  * 自包含：按钮 + 弹出面板（列表/勾选完成/删除/展开详情/添加）。
  * 与 Mint 执行追踪（session-todos TodoStrip）是两套清单——本组件管理用户待办。
  */
-import { memo, useCallback, useEffect, useId, useRef, useState } from "react";
+import { memo, useCallback, useEffect, useMemo, useId, useRef, useState } from "react";
 import { ComposerPopover } from "./ui/ComposerPopover";
+import { useMiBoHostUpdate } from "./settings/MiBoHostUpdate";
 
 interface UserTodo {
-  id: number;
+  id: number|string;
+  revision?:number;
   title: string;
   note?: string;
   status: "open" | "done";
@@ -17,109 +20,90 @@ interface UserTodo {
   doneAt: number | null;
 }
 
+type Store = {
+  list():Promise<{todos:UserTodo[];migrated?:boolean;migratedCount?:number}>;
+  subscribe(fn:()=>void):()=>void;
+  add(title:string):Promise<unknown>; update(item:UserTodo,title:string):Promise<unknown>;
+  toggle(item:UserTodo):Promise<unknown>; remove(item:UserTodo):Promise<unknown>;
+};
+function checked<T extends {ok:boolean;error?:string}>(r:T):T{
+  if(!r.ok)throw new Error(r.error||uiText("ui.TodoButton.saveFailed"));return r;
+}
 export const TodoButton = memo(function TodoButton({ projectPath, active = true }: { projectPath: string; active?: boolean }): JSX.Element {
-  return <ProjectTodoButton key={projectPath} projectPath={projectPath} active={active} />;
+  const store=useMemo<Store>(()=>{
+    const api=window.electronAPI.todos;
+    return {
+      list:async()=>checked(await api.list(projectPath)).data!,
+      subscribe:fn=>api.onChanged(event=>{if(event.projectPath===projectPath)fn();}),
+      add:async text=>checked(await api.add(projectPath,text)),
+      update:async(item,text)=>checked(await api.update(projectPath,Number(item.id),text)),
+      toggle:async item=>checked(await api.toggle(projectPath,Number(item.id))),
+      remove:async item=>checked(await api.remove(projectPath,Number(item.id))),
+    };
+  },[projectPath]);
+  return <TodoPanel key={projectPath} store={store} active={active}/>;
 });
 
-const ProjectTodoButton = memo(function ProjectTodoButton({ projectPath, active }: { projectPath: string; active: boolean }): JSX.Element {
+export function MiBoTodoButton({api,active,scope,availability,onOpenHostSettings}:{api:MintBotApi;active:boolean;scope?:string;availability:"offline"|"loading"|"unsupported"|"client"|"ready";onOpenHostSettings?:()=>void}){
+  const offer=useMiBoHostUpdate(active&&availability==="unsupported");
+  const canUpdate=availability==="unsupported"&&!!scope&&offer?.instanceId===scope&&!!offer.available&&offer.actionable;
+  const store=useMemo<Store>(()=>({
+    list:async()=>({todos:(await api.listTodos()).map(row=>({id:row.id,title:row.text,status:row.completed?"done":"open",createdAt:row.createdAt,doneAt:null,revision:row.revision}))}),
+    subscribe:fn=>api.onChange(fn),
+    add:text=>api.mutateTodo({action:"create",text},scope),
+    update:(row,text)=>api.mutateTodo({action:"update",id:String(row.id),revision:row.revision!,text},scope),
+    toggle:row=>api.mutateTodo({action:"update",id:String(row.id),revision:row.revision!,completed:row.status!=="done"},scope),
+    remove:row=>api.mutateTodo({action:"remove",id:String(row.id),revision:row.revision!},scope)
+  }),[api,scope]);
+  return <TodoPanel key={scope} store={store} active={active} placement="toolbar"
+    maxLength={2000} title={uiText("mibo.todos.title")}
+    unavailableReason={availability==="ready"?undefined:uiText(`mibo.todos.${availability}`)}
+    unavailableAction={canUpdate?onOpenHostSettings:undefined}/>;
+}
+const TodoPanel = memo(function TodoPanel({store,active,title=uiText("ui.ChatBlocks.userToDos"),maxLength=200,placement="composer",unavailableReason,unavailableAction}:{store:Store;active:boolean;title?:string;maxLength?:number;placement?:"composer"|"toolbar";unavailableReason?:string;unavailableAction?:()=>void}):JSX.Element {
   useUiLocale();
-  const [expanded, setOpen] = useState(false);
-  const open = active && expanded;
-  useEffect(() => { if (!active) setOpen(false); }, [active]);
-  const [todos, setTodos] = useState<UserTodo[] | null>(null);
-  const [migratedNote, setMigratedNote] = useState<string | null>(null);
-  const [expandedId, setExpandedId] = useState<number | null>(null);
-  const [draft, setDraft] = useState("");
-  const [editing, setEditing] = useState<{ id: number; title: string } | null>(null);
-  const [saving, setSaving] = useState(false);
-  const editPending = useRef(false);
-  const [err, setErr] = useState<string | null>(null);
-  const projectRef = useRef(projectPath);
-  projectRef.current = projectPath;
-  const trigger = useRef<HTMLButtonElement>(null);
-  const panel = useRef<HTMLDivElement>(null);
-  const panelId = useId();
-
-  const load = useCallback(async () => {
-    const r = await window.electronAPI.todos.list(projectPath);
-    if (projectRef.current !== projectPath) return;
-    if (r.ok && r.data) {
-      setTodos(r.data.todos);
-      if (r.data.migrated && r.data.migratedCount !== undefined) {
-        setMigratedNote(uiText("ui.TodoButton.importedToDosFromTheLegacyDocument", { v0: r.data.migratedCount }));
-      }
-    } else if (r.error) {
-      setErr(r.error);
-    }
-  }, [projectPath]);
-
-  // 挂载即加载：徽标未完成数常驻显示（不等点击面板）；面板开关时刷新保持最新
-  useEffect(() => {
-    load();
-  }, [load]);
-
-  useEffect(() => {
-    if (open) load();
-  }, [open, load]);
-
-  useEffect(() => {
-    const unsub = window.electronAPI.todos.onChanged((data) => {
-      if (data.projectPath === projectPath) load();
-    });
-    return unsub;
-  }, [projectPath, load]);
-
-  useEffect(() => {
-    if (open && trigger.current?.matches(":focus-visible")) panel.current?.querySelector<HTMLElement>("button, input")?.focus();
-  }, [open]);
-
-  const add = useCallback(async () => {
-    const title = draft.trim();
-    if (!title) return;
-    const r = await window.electronAPI.todos.add(projectPath, title);
-    if (r.ok) {
-      setDraft("");
-      setErr(null);
-      load();
-    } else if (r.error) setErr(r.error);
-  }, [draft, projectPath, load]);
-
-  const toggle = useCallback(async (id: number) => {
-    await window.electronAPI.todos.toggle(projectPath, id);
-    load();
-  }, [projectPath, load]);
-
-  const remove = useCallback(async (id: number) => {
-    await window.electronAPI.todos.remove(projectPath, id);
-    if (expandedId === id) setExpandedId(null);
-    load();
-  }, [projectPath, load, expandedId]);
-
-  useEffect(() => { setEditing(null); setErr(null); }, [projectPath]);
-
-  const saveEdit = async () => {
-    if (!editing || !editing.title.trim() || editPending.current) return;
-    editPending.current = true;
-    setSaving(true);
-    try {
-      const result = await window.electronAPI.todos.update(projectPath, editing.id, editing.title.trim());
-      if (projectRef.current !== projectPath) return;
-      if (result.ok) { setEditing(null); setErr(null); await load(); }
-      else setErr(result.error ?? uiText("ui.TodoButton.saveFailed"));
-    } catch { if (projectRef.current === projectPath) setErr(uiText("ui.TodoButton.saveFailed")); }
-    finally { editPending.current = false; setSaving(false); }
-  };
-
-  const openCount = todos?.filter((t) => t.status === "open").length ?? 0;
+  const canUse=active&&!unavailableReason;
+  const [expanded,setOpen]=useState(false),open=active&&expanded;
+  useEffect(()=>{if(!active)setOpen(false);},[active]);
+  const [todos,setTodos]=useState<UserTodo[]|null>(null),[migratedNote,setMigratedNote]=useState<string|null>(null);
+  const [expandedId,setExpandedId]=useState<UserTodo["id"]|null>(null),[draft,setDraft]=useState("");
+  const [editing,setEditing]=useState<{item:UserTodo;title:string}|null>(null);
+  const [saving,setSaving]=useState(false),editPending=useRef(false),[err,setErr]=useState<string|null>(null);
+  const [readErr,setReadErr]=useState<string|null>(null);
+  const trigger=useRef<HTMLButtonElement>(null),panel=useRef<HTMLDivElement>(null),panelId=useId();
+  const live=useRef(false),seq=useRef(0),mounted=useRef(false);
+  useEffect(()=>{mounted.current=true;return ()=>{mounted.current=false;};},[]);
+  const load=useCallback(async()=>{
+    const n=++seq.current;
+    try{const data=await store.list();if(!live.current||n!==seq.current)return;
+      setReadErr(null);setTodos(data.todos);if(data.migrated&&data.migratedCount!==undefined)setMigratedNote(uiText("ui.TodoButton.importedToDosFromTheLegacyDocument",{v0:data.migratedCount}));
+    }catch(error){if(live.current&&n===seq.current){setTodos(null);setReadErr(error instanceof Error?error.message:String(error));}}
+  },[store]);
+  useEffect(()=>{
+    if(!canUse)return;live.current=true;void load();const off=store.subscribe(()=>void load());
+    return ()=>{live.current=false;++seq.current;off();};
+  },[canUse,load,store]);
+  useEffect(()=>{if(open){if(canUse)void load();if(trigger.current?.matches(":focus-visible"))panel.current?.querySelector<HTMLElement>("button,input")?.focus();}},[open,canUse,load]);
+  async function change(write:()=>Promise<unknown>,after?:()=>void){
+    if(!canUse||!live.current||editPending.current)return;
+    editPending.current=true;setSaving(true);
+    try{await write();if(mounted.current){after?.();setErr(null);}}
+    catch(error){if(mounted.current)setErr(error instanceof Error?error.message:String(error));}
+    finally{if(live.current)await load();editPending.current=false;if(mounted.current)setSaving(false);}
+  }
+  function add(){const text=draft.trim();if(text)void change(()=>store.add(text),()=>setDraft(""));}
+  function saveEdit(){if(editing?.title.trim())void change(()=>store.update(editing.item,editing.title.trim()),()=>setEditing(null));}
+  const openCount = canUse ? (todos?.filter((t) => t.status === "open").length ?? 0) : 0;
 
   return (
     <div className="relative shrink-0">
       <button
         ref={trigger}
         type="button"
-        className="inp-icon-btn relative"
+        className={placement==="toolbar"?"sb-menu-btn relative":"inp-icon-btn relative"}
         disabled={!active}
-        aria-label={uiText("ui.ChatBlocks.userToDos")}
+        aria-label={title}
+        title={title}
         aria-haspopup="dialog"
         aria-controls={open ? panelId : undefined}
         aria-expanded={open}
@@ -135,19 +119,27 @@ const ProjectTodoButton = memo(function ProjectTodoButton({ projectPath, active 
       </button>
 
       {open && (
-        <ComposerPopover anchor={trigger} panel={panel} id={panelId} aria-label={uiText("ui.ChatBlocks.userToDos")}
+        <ComposerPopover anchor={trigger} panel={panel} id={panelId} aria-label={title}
+          side={placement==="toolbar"?"bottom":"auto"} align={placement==="toolbar"?"end":"start"}
           onDismiss={reason => { setOpen(false); if (reason === "escape") trigger.current?.focus(); }}
           className="em-flat-fields flex w-[360px] flex-col">
           {/* 头部 */}
           <div className="flex shrink-0 items-center justify-between px-3 pt-2.5 pb-2">
-            <span className="text-xs font-medium text-text-primary">{uiText("ui.ChatBlocks.userToDos")}</span>
-            <span className="text-[length:var(--text-3xs)] text-text-muted">{todos === null ? "…" : uiText("ui.TodoButton.remainingItems", { v0: todos.filter((t) => t.status === "open").length, v1: todos.length })}</span>
+            <span className="text-xs font-medium text-text-primary">{title}</span>
+            <span className="text-[length:var(--text-3xs)] text-text-muted">{unavailableReason ? null : todos === null ? "…" : uiText("ui.TodoButton.remainingItems", { v0: todos.filter((t) => t.status === "open").length, v1: todos.length })}</span>
           </div>
 
+          {unavailableReason ? (
+            <div className="flex items-start justify-between gap-2 px-3 pb-3 text-xs">
+              <span className="text-text-muted" role="status">{unavailableReason}</span>
+              {unavailableAction&&<button type="button" className="shrink-0 text-accent" onClick={()=>{setOpen(false);unavailableAction();}}>{uiText("mibo.todos.viewHostUpdate")}</button>}
+            </div>
+          ) : <>
           {migratedNote && (
             <div className="px-3 py-1.5 text-[length:var(--text-3xs)] text-info bg-info-soft border-b border-border">{migratedNote}</div>
           )}
-          {err && <div className="px-3 py-1.5 text-[length:var(--text-3xs)] text-danger">{appText(err)}</div>}
+          {readErr&&<div role="alert" className="px-3 py-1.5 text-xs text-danger">{appText(readErr)} <button type="button" className="text-accent" onClick={()=>void load()}>{uiText("ui.ChatPanel.retry")}</button></div>}
+          {err && <div role="alert" className="px-3 py-1.5 text-[length:var(--text-3xs)] text-danger">{appText(err)}</div>}
 
           <div className="max-h-64 min-h-0 overflow-y-auto px-1.5">
             {todos !== null && todos.length === 0 && (
@@ -166,15 +158,15 @@ const ProjectTodoButton = memo(function ProjectTodoButton({ projectPath, active 
                     }`}
                     
                     disabled={saving}
-                    onClick={() => toggle(t.id)}
+                    onClick={() => change(()=>store.toggle(t))}
                   >
                     <svg width="9" height="9" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="3.5" strokeLinecap="round" strokeLinejoin="round"><path d="M20 6L9 17l-5-5"/></svg>
                   </button>
-                  {editing?.id === t.id ? (
+                  {editing?.item.id === t.id ? (
                     <div className="flex-1 min-w-0 space-y-1.5">
-                      <input autoFocus aria-label={uiText("menu.edit")} maxLength={200}
+                      <input autoFocus aria-label={uiText("menu.edit")} maxLength={maxLength}
                         className="em-input w-full px-2 py-1 text-xs" value={editing.title} disabled={saving}
-                        onChange={event => setEditing({ id: t.id, title: event.target.value })}
+                        onChange={event => setEditing({ ...editing, title: event.target.value })}
                         onKeyDown={event => {
                           if (event.nativeEvent.isComposing) return;
                           if (event.key === "Enter") { event.preventDefault(); void saveEdit(); }
@@ -192,7 +184,7 @@ const ProjectTodoButton = memo(function ProjectTodoButton({ projectPath, active 
                   )}
                   <button type="button" aria-label={uiText("menu.edit")} title={uiText("menu.edit")}
                     disabled={saving} className="text-text-muted hover:text-text-primary shrink-0 mt-0.5 disabled:opacity-40"
-                    onClick={() => { setEditing({ id: t.id, title: t.title }); setErr(null); }}>
+                    onClick={() => { setEditing({ item:t, title:t.title }); setErr(null); }}>
                     {/* User supplied Lucide square-pen, scaled to match the row controls. */}
                     <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="M12 3H5a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-7"/><path d="M18.375 2.625a1 1 0 0 1 3 3l-9.013 9.014a2 2 0 0 1-.853.505l-2.873.84a.5.5 0 0 1-.62-.62l.84-2.873a2 2 0 0 1 .506-.852z"/></svg>
                   </button>
@@ -202,7 +194,7 @@ const ProjectTodoButton = memo(function ProjectTodoButton({ projectPath, active 
                     className="opacity-0 group-hover:opacity-100 focus-visible:opacity-100 text-text-muted hover:text-danger transition-opacity shrink-0 mt-0.5"
                    
                     disabled={saving}
-                    onClick={() => { if (editing?.id === t.id) setEditing(null); remove(t.id); }}
+                    onClick={() => { void change(()=>store.remove(t),()=>{if(editing?.item.id===t.id)setEditing(null);}); }}
                   >
                     <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round"><path d="M18 6L6 18M6 6l12 12"/></svg>
                   </button>
@@ -217,14 +209,15 @@ const ProjectTodoButton = memo(function ProjectTodoButton({ projectPath, active 
           {/* 添加 */}
           <div className="flex shrink-0 items-center gap-1.5 px-3 py-2.5">
             <input
-              value={draft}
+              disabled={saving||todos===null} value={draft}
               onChange={(e) => setDraft(e.target.value)}
-              onKeyDown={(e) => { if (e.key === "Enter") add(); }}
+              onKeyDown={(e) => { if (!e.nativeEvent.isComposing && e.key === "Enter") add(); }}
               placeholder={uiText("ui.TodoButton.addAToDoEnterToConfirm")}
               className="em-input flex-1 min-w-0 h-8 px-2.5 text-xs"
             />
-            <button type="button" onClick={add} disabled={!draft.trim()} className="btn-accent h-8 px-3 rounded-[var(--radius-lg)] text-xs disabled:opacity-40 disabled:cursor-not-allowed shrink-0">{uiText("ui.TodoButton.add")}</button>
+            <button type="button" onClick={add} disabled={saving||todos===null||!draft.trim()} className="btn-accent h-8 px-3 rounded-[var(--radius-lg)] text-xs disabled:opacity-40 disabled:cursor-not-allowed shrink-0">{uiText("ui.TodoButton.add")}</button>
           </div>
+          </>}
         </ComposerPopover>
       )}
     </div>

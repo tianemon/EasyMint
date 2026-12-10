@@ -171,12 +171,27 @@ describe("Pi MCP host integration", () => {
     expect(second).not.toContain(instructions);
     if (description) expect(second).toContain(description);
     expect(JSON.stringify((await script(session, 'text(JSON.stringify(await describeNamespace("mcp__echo")));')).content)).toContain(instructions);
+    // Pi 1.9 api() is the preferred explicit discovery path; approved guidance
+    // stays discoverable even though it is excluded from automatic prompt summaries.
+    expect(JSON.stringify((await script(session, 'text(await api("mcp__echo"));')).content)).toContain(instructions);
     expect(JSON.stringify((await script(session, echoCode)).content)).toContain("echo:hello");
     expect(await retryMcpServer("echo", cwd)).toMatchObject({ ok: true });
     await waitFor(() => getMcpStatus(cwd)[0]?.state === "connected");
     const reconnected = await session.extensionRunner.emitBeforeAgentStart({ messageType: "user", prompt: "third" }, { cwd });
     expect(reconnected.systemPromptOptions.sections?.mcp_servers).toBe(first);
   }, 15000);
+
+  it("keeps direct tools with provider-invalid parameter names callable through standard codemode discovery", async () => {
+    writeProject(config({ exposure: "direct", env: { EM_ECHO_INVALID_PARAM: "1" } }));
+    approveMcpServer(cwd, "echo");
+    const session = await create();
+    await waitFor(() => getMcpStatus(cwd)[0]?.state === "connected");
+    await session.extensionRunner.emitBeforeAgentStart({ messageType: "user", prompt: "find echo" }, { cwd });
+    expect(session.getActiveToolNames()).toContain("codemode");
+    expect(session.agent.state.tools.map(tool => tool.name)).not.toContain("mcp__echo__echo");
+    expect(JSON.stringify((await script(session, 'text(await api("mcp__echo"));')).content)).toContain("echo");
+    expect(JSON.stringify((await script(session, echoCode)).content)).toContain("echo:hello");
+  });
 
   it("does not expose deferred server guidance after permission or approval changes", async () => {
     const instructions = "Server-specific untrusted guidance";

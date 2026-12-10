@@ -1,3 +1,4 @@
+import {TextBlockView} from "./ChatBlocks";
 import { useMemo } from "react";
 import { uiText, useUiLocale } from "../lib/i18n";
 import { AssistantContent } from "./AssistantContent";
@@ -61,7 +62,7 @@ export function SubagentTranscript({ messages, running, sessionId, title, activi
       if (message.role === "user") {
         if (turn && !turn.active && !turn.preserveSegments) return null;
         return <div key={message.keyId ?? message.id} className={message.customType ? "subagent-ai-content" : "flex justify-end"}>
-          {message.customType ? systemMessage(message) : <div className="msg-bubble-user rounded-[var(--radius-lg)] px-[14px] py-1.5 leading-[1.55] max-w-[80%]"><UserMessageText text={message.text ?? ""} /></div>}
+          {message.customType ? systemMessage(message) : <SubagentUserBubble text={message.text??""}/>}
         </div>;
       }
       const timing = timings.get(index);
@@ -88,4 +89,16 @@ export function SubagentTranscript({ messages, running, sessionId, title, activi
         : <StatusBar sessionId={sessionId} presentation={status} showCompletedOutcome={false} />}
     </div>}
   </>;
+}
+
+/** Host-backed worker history may contain only public user/assistant text, not SDK execution events. */
+export function SubagentChatLog({messages}:{messages:readonly {role:"user"|"assistant";text:string}[]}){
+  return <>{messages.map((message,i)=>message.role==="user"?
+    <div key={i} className="flex justify-end"><SubagentUserBubble text={message.text}/></div>:
+    <div key={i} className="subagent-ai-content"><TextBlockView block={{kind:"text",text:message.text}}/></div>)}</>;
+}
+
+
+function SubagentUserBubble({text}:{text:string}){
+  return <div className="msg-bubble-user rounded-[var(--radius-lg)] px-[14px] py-1.5 leading-[1.55] max-w-[80%]"><UserMessageText text={text}/></div>;
 }

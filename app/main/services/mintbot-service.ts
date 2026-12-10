@@ -1,12 +1,16 @@
+import {MintBotTodos} from "./mintbot-todos";
+import { conversationArtifactGuidance } from "./conversation-artifact-guidance";
+import {miboTodoTool} from "./mibo-todo-tool";
+import {pinChecklistItemInputSchema} from "../../shared/pin-checklist";
 import { getPromptDefaults } from "./system-prompt-manager";
-import { requestsFreshSession, researchCandidates, researchJournalAllowed, rankTaskCandidates, MintBotAgentPool } from "./mintbot-agent-pool";
+import { researchCandidates, researchJournalAllowed, rankTaskCandidates, MintBotAgentPool } from "./mintbot-agent-pool";
 import { createHash, randomUUID } from "node:crypto";
-import { existsSync, mkdirSync, readFileSync, statSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync } from "node:fs";
 import path from "node:path";
 import { app, BrowserWindow, dialog, powerMonitor, shell } from "electron";
 import { z } from "zod";
-import { MINTBOT_NAP_STYLE, MINTBOT_STYLES, MINTBOT_THINKING, MINTBOT_TOPIC_STATES } from "../../shared/mintbot";
-import type { MintBotCompanionState, MintBotProfile, MintBotSource, MintBotTaskRun } from "../../shared/mintbot";
+import { MINTBOT_STYLES, MINTBOT_THINKING, MINTBOT_TOPIC_STATES } from "../../shared/mintbot";
+import type { MintBotCompanionState, MintBotProfile, MintBotSource, MintBotTaskRun, MintBotTopicDetails } from "../../shared/mintbot";
 import type { AgentService } from "./agent-service";
 import { appEventBus } from "./app-event-bus";
 import { createMintBotHistoryTools, projectResearchHistory, type MintBotProjectReader } from "./mintbot-history-mcp";
@@ -18,7 +22,7 @@ import { createBotFileTool, explicitlyNamesFile, requestsDocument, saveDelivery 
 import { bindProjectDirectory, type ProjectDirectory } from "./project-directory";
 import { canonicalPolicyPath, isWithin } from "./permission/access-policy";
 import { workerLoadout } from "./tool-registry";
-import { MintBotHandoff, ownedTask, taskLabel, openRun, authorizedResearchControl, type MintBotMainEvent, type MintBotMainDisposition, type MintBotDeliveryReceipt } from "./mintbot-handoff";
+import { MintBotHandoff, ownedTask, taskLabel, openRun, type MintBotMainEvent, type MintBotMainDisposition, type MintBotDeliveryReceipt } from "./mintbot-handoff";
 import type { BotHost } from "./mintbot-lifecycle";
 import { botDirectory, botChildSessionFile, botSessionFile, botTaskFile } from "./mintbot-generation";
 import { mintBotSessionDirectory } from "./mintbot-session-directory";
@@ -28,20 +32,20 @@ import { MintBotMainQueue, observedRead, verifiesRead, type MintBotReadCheck } f
 import { backgroundPublications, beginMintBotEvent, endMintBotEvent, mintBotFollowUpEnd, mintBotFollowUpStart, mintBotReactionEmoji, mintBotReactionType, mintBotScheduleEnd, mintBotScheduleStart, mintBotTaskEventMessage, readMintBotReaction, recordMintBotEventDisposition, readMintBotEventDisposition, storedMainReply, taskReplyOutcome, type MintBotWakeContext } from "./mintbot-event-journal";
 import { indexDeliveryEvidence } from "./mintbot-evidence";
 import { MintBotTimeline, acceptanceMessage } from "./mintbot-timeline";
-import { authorizesOrdinarySessionRequest, authorizesTaskAmendment } from "./mintbot-tasks";
+import { authorizesOrdinarySessionRequest } from "./mintbot-tasks";
 import { MintBotInputs, type AcceptedInput } from "./mintbot-inputs";
-import { createFollowUpTool, type FollowUpNotice } from "./mintbot-follow-ups";
+import { createFollowUpTool, watchChange, type FollowUpNotice } from "./mintbot-follow-ups";
 import { checkMintBotFollowUp, MintBotFollowUpClock } from "./mintbot-follow-up-worker";
 import type { MintBotTopicReference } from "./mintbot-topics";
-import { bindRegisteredWorkProject, bindWorkProject, effectiveWorkMode, openProjectWorker, planProjectVerification, refersToProjectWrite, refersToPreviousWork, sameWorkDirectory, workMode } from "./mintbot-project-work";
+import { bindRegisteredWorkProject, effectiveWorkMode, openProjectWorker, planProjectVerification, sameWorkDirectory, workMode } from "./mintbot-project-work";
 import { ownedConversation, trackedConversation, projectOutcome, type ProjectTurnControl } from "./mintbot-task-chat";
 import { ResearchInbox } from "./mintbot-inbox";
-import { assistantStageText, dateBoundInstruction, latestTaskRuns, messageText, unquotedUserText, promptWithStop, terminalReply } from "./mintbot-tasks";
+import { assistantStageText, dateBoundInstruction, latestTaskRuns, messageText, promptWithStop, terminalReply } from "./mintbot-tasks";
 import type { AgentSession } from "./pi-sdk";
 import { createMintBotMemoryTools, type MintBotMemoryContext } from "./mintbot-memory";
 import { createProjectMemoryReadTool } from "./mintbot-project-memory";
-import { sourceWorkerSettings } from "./mintbot-model";
-import { mintBotProfileStore } from "./mintbot-profile";
+import { resolveMintBotModel, sourceWorkerSettings } from "./mintbot-model";
+import { mintBotProfileStore,parseMiBoAppearance } from "./mintbot-profile";
 import { bindWorkerMemory, workerMemoryParameter, workerMemoryScopes, workerMemoryTools } from "./memory/worker-read";
 import { createMintBotEnvironmentTool } from "./mintbot-environment";
 import { mintbotReactionPreference, mintbotResearchDelivery } from "./mintbot";
@@ -64,14 +68,22 @@ import { historyTool, projectSessionReadCondition, readProjectSessionBranch } fr
 import type { SessionCoordinator } from "./session-coordinator";
 import type { ProjectService } from "./project-service";
 import type { Store } from "./store";
-import type { ScheduledSessionTarget, ScheduledTask } from "../../shared/scheduled-tasks";
+import type { ScheduledSessionOperation, ScheduledSessionTarget, ScheduledTask } from "../../shared/scheduled-tasks";
 import { splitMiBoProject, type MiBoHostRuntime } from "../../shared/mibo-runtime";
 import { activateMiBoTools, miBoModuleTools, type MiBoDeviceDirectory } from "./mibo-modules";
 import { watchMiBoUsage, type MiBoUsageSink } from "./mibo-token-usage";
 import type { ScheduledExecution, ScheduledExecutionResult, ScheduledTasks } from "./schedule/service";
 import { createAssistantScheduleReadTool, createAssistantScheduleUpdateTool, createImportantUpdateTool, createScheduleTool } from "./schedule/tool";
+import { scheduledTopic } from "./schedule/topics";
 import { scheduledInstruction, scheduledReply } from "./schedule/conversation";
 import { maskSecrets } from "../utils/secret-mask";
+import { cancellable } from "./form-assist-service";
+import { summarizeVoiceCall } from "./mibo-voice-summary";
+import { voiceHistory,withVoiceReceipts } from "./mintbot-voice-history";
+import { voiceRecord } from "../../shared/mibo-voice";
+import {fragmentsBeforeVoiceRequest,spokenQuote,voiceLines} from "./mibo-voice-lines";
+import {voiceCitation} from "../../shared/mibo-voice";
+import {setTimeout as delay} from "node:timers/promises";
 
 interface Source {
   window: BrowserWindow;
@@ -93,7 +105,13 @@ const taskMessage = (task: MintBotTaskRun) => `[助手任务 · ${task.id}]\n${t
 
 type DeviceReceipt = Partial<MintBotTaskRun> & {basis?:number};
 
+import { MiBoFileStore, type MiBoFileReceipt } from "./mibo-file-store";
+import { openMiBoFile, openMiBoReceiptFile, readMiBoReceiptBytes } from "./mibo-file-source";
+
+import { ordinaryFileTool,type OrdinaryFilePort } from "./mibo-ordinary-file-tool";
 export interface MintBotDevice {
+  ordinaryFiles?:OrdinaryFilePort;
+  exportFile?(task:MintBotTaskRun,relative:string,id:string,owner:string,signal?:AbortSignal):Promise<MiBoFileReceipt>;
   projectHistory: MintBotProjectReader;
   projectSessions?: MintBotProjectSessions;
   receipt?(run: MintBotTaskRun): Promise<DeviceReceipt | undefined>;
@@ -114,6 +132,7 @@ interface ScheduledChatJob {
 }
 
 export interface HeadlessMintBotPort {
+  notifyMessage?(publication: string): void;
   emit(channel: string, value?: unknown): void;
   enabled(capability: string): boolean;
   hostRuntime: MiBoHostRuntime;
@@ -130,11 +149,17 @@ export function createBotRuntime(host:BotHost, store:Store, coordinator:SessionC
     botChildSessionFile(host.base, generation, task.kind === "work" ? "work" : "research", task.agentId ?? task.runId);
   const profiles = mintBotProfileStore(host.base);
   const profile = profiles.profile;
-  const runtimeContext = headless ? "\nMiBo 主机状态（数据） " + JSON.stringify(headless.hostRuntime) : "";
+  // The hostname stays behind the explicit host-info tool and authenticated status endpoint.
+  const runtimeContext = headless ? "\nMiBo 主机状态（数据） " + JSON.stringify({
+    hosting: headless.hostRuntime.hosting, listenScope: headless.hostRuntime.listenScope,
+    platform: headless.hostRuntime.platform, deploymentMode: headless.hostRuntime.deploymentMode,
+  }) : "";
   const enabled = (capability: string) => headless?.enabled(capability) ?? true;
   const automaticFollowUpsEnabled = () => enabled("automatic-discovery") && (headless !== undefined || profile().automaticFollowUps === true);
   const taskFile = botTaskFile(host.base, generation);
   const inputs = new MintBotInputs(host.base,generation);
+  const todos=new MintBotTodos(host.base);
+  const deliveredFiles=new MiBoFileStore(path.join(host.base,"delivered-files"));
   const canUseProjects = (clientId?: string) => {
     if (!clientId || !headless?.devices) return true;
     const device = headless.devices.get(clientId);
@@ -183,7 +208,7 @@ export function createBotRuntime(host:BotHost, store:Store, coordinator:SessionC
   }
   let picking = false;
   let latestStartedInputId: string | undefined;
-  let companionEnabled = false;
+  let companionObserved = false;
   let companionActivity: ReturnType<MintBotHandoff["companionActivity"]> | undefined;
   let previousCompanionState: MintBotCompanionState | undefined;
   const pool = new MintBotAgentPool();
@@ -231,10 +256,92 @@ export function createBotRuntime(host:BotHost, store:Store, coordinator:SessionC
     active:host.active,waitEnabled:host.waitEnabled,changed:notify,
   });
   const timeline = new MintBotTimeline(sessionFile, directory, generation, inputs, ledger);
+  const voice=voiceHistory(directory,generation);
+  const readVoiceRows=(until:number)=>withVoiceReceipts(voice.rows(until,id=>!!inputs.originalRequest(id)),inputs.voicePublications(until));
   const publishedTopicEvents = () => new Set(ledger.notices().flatMap(notice=>notice.mainEventId ? [notice.mainEventId] : []));
+
+  const projectSchedule = (entry: Parameters<typeof scheduledTopic>[0]) =>
+    scheduledTopic(entry, inputs.originalRequest(schedules?.originRequest(entry.task.id, generation))?.receivedAt);
+  function executionTopic(task: MintBotTaskRun, pendingDelivery: boolean): MintBotTopicDetails {
+    const states = {
+      recorded:"running", queued:"running", submitted:"running", received:"running",
+      running:"running", stopping:"running", waiting:"waiting", attention:"waiting",
+      uncertain:"waiting", interrupted:"waiting", stopped:"ended", failed:"ended", result:"completed",
+    } as const;
+    const executionStatus = task.paused && (openRun(task.state) || task.state==="waiting") ? "paused"
+      : task.state==="result" && pendingDelivery ? "pendingDelivery" : task.state;
+    const state=executionStatus==="paused"?"waiting":executionStatus==="pendingDelivery"?"running":states[task.state];
+    return {id:task.id,title:task.title,state,summary:"",executionStatus,updatedAt:task.assignment?.recordedAt??0,progress:[]};
+  }
+
+  function activityExecutions() {
+    const links=inputs.topics.activityReferences();
+    const tasks=new Map<string,Set<string>>(), requests=new Map<string,Set<string>>();
+    for (const {kind,ref,topicId} of links) {
+      const index=kind==="task"?tasks:requests;
+      const matches=index.get(ref)??new Set<string>();
+      matches.add(topicId);index.set(ref,matches);
+    }
+    const groups=new Map<string,MintBotTaskRun[]>(), ungrouped:MintBotTaskRun[]=[];
+    for (const task of currentTasks()) {
+      const explicit=tasks.get(task.id);
+      const implicit=task.requestId?requests.get(task.requestId):undefined;
+      const choices=explicit?.size?explicit:implicit;
+      if (choices?.size!==1) {ungrouped.push(task);continue;}
+      const [id]=choices;
+      if (!id) {ungrouped.push(task);continue;}
+      const group=groups.get(id)??[];
+      group.push(task);groups.set(id,group);
+    }
+    return {groups,ungrouped};
+  }
+
+  function topicWithExecution(topic: MintBotTopicDetails, runs: MintBotTaskRun[], pending: ReadonlySet<string>): MintBotTopicDetails {
+    const projected=runs.map(run=>executionTopic(run,pending.has(run.runId)));
+    // Keep authored waiting/closed progress once all linked work has settled.
+    // An individual completed run need not settle the wider activity.
+    const current=projected.find(row=>row.state==="waiting")
+      ?? projected.find(row=>row.state==="running")
+      ?? projected.find(row=>row.executionStatus==="failed")
+      ?? projected.find(row=>row.executionStatus==="stopped")
+      ?? projected[0];
+    if (!current || current.state==="completed" && (topic.state==="waiting" || topic.state==="ended")) return topic;
+    return {...topic,state:current.state,executionStatus:current.executionStatus};
+  }
+
+  function activityTopics(includeSchedules = false): MintBotTopicDetails[] {
+    const topics = inputs.topics.list(publishedTopicEvents());
+    const ids = new Set(topics.map(topic=>topic.id));
+    const {groups,ungrouped}=activityExecutions();
+    const planned = schedules?.list(generation, "status") ?? [];
+    const plannedIds = new Set(planned.map(({task})=>task.id));
+    const pending = ledger.unpublishedFinalRuns();
+    const projected=topics.map(topic=>topicWithExecution(topic,groups.get(topic.id)??[],pending));
+    for (const task of ungrouped) {
+      if (ids.has(task.id) || plannedIds.has(task.id)) continue;
+      projected.push(executionTopic(task,pending.has(task.runId)));
+    }
+    if (includeSchedules) for (const entry of planned) if (!ids.has(entry.task.id)) projected.push(projectSchedule(entry));
+    return projected.sort((a,b)=>b.updatedAt-a.updatedAt || a.id.localeCompare(b.id));
+  }
+
+  function currentTopic(topicId: string) {
+    const topic = inputs.topics.get(topicId, publishedTopicEvents());
+    if (topic) return topicWithExecution(topic,activityExecutions().groups.get(topicId)??[],ledger.unpublishedFinalRuns());
+    const entry = schedules?.read(topicId, generation, 15, "status");
+    if (entry) return projectSchedule(entry);
+    // A previously opened task link remains valid even once it belongs to a topic.
+    const task = latest(topicId);
+    return task && executionTopic(task,ledger.hasUnpublishedFinal(task.runId));
+  }
 
   function topicReferences(topicId:string): MintBotTopicReference[] {
     const refs=inputs.topics.references(topicId);
+    const run=latest(topicId);
+    if (run && !refs.some(ref=>ref.kind==="task" && ref.ref===run.id)) refs.push({kind:"task",ref:run.id});
+    if (run?.requestId && !refs.some(ref=>ref.kind==="request" && ref.ref===run.requestId)) refs.push({kind:"request",ref:run.requestId});
+    const origin = schedules?.originRequest(topicId, generation);
+    if (origin && !refs.some(ref => ref.kind === "request" && ref.ref === origin)) refs.push({ kind: "request", ref: origin });
     // The accepted request also identifies work if a separate task link was unavailable during dispatch.
     const requests=new Set(refs.filter(ref=>ref.kind==="request").map(ref=>ref.ref));
     return [...refs,...ledger.all().flatMap(task=>task.requestId && requests.has(task.requestId)
@@ -270,9 +377,9 @@ export function createBotRuntime(host:BotHost, store:Store, coordinator:SessionC
   }
 
   function notifyCompanion(): void {
-    if (!companionEnabled || !host.active()) return;
+    if (!companionObserved || !host.active()) return;
     const next = companionState();
-    if (next.phase === previousCompanionState?.phase && next.notice?.sequence === previousCompanionState?.notice?.sequence) return;
+    if (next.generation === previousCompanionState?.generation && next.phase === previousCompanionState.phase && next.notice?.sequence === previousCompanionState?.notice?.sequence) return;
     previousCompanionState = next;
     if (headless) { headless.emit("mintbot:companion-changed",next); return; }
     for (const window of BrowserWindow.getAllWindows()) {
@@ -291,7 +398,6 @@ export function createBotRuntime(host:BotHost, store:Store, coordinator:SessionC
 
   function saveProfile(patch: Partial<MintBotProfile>): MintBotProfile {
     const next = profiles.updateProfile(patch);
-    if (patch.style !== undefined) companionEnabled = next.style === MINTBOT_NAP_STYLE;
     botWindow?.setTitle(next.name);
     notify(true);
     return next;
@@ -466,14 +572,14 @@ export function createBotRuntime(host:BotHost, store:Store, coordinator:SessionC
     return { runtime, defaultModel, models };
   }
 
-  const { openAgent, openCompaction } = botSessionFactory(host,store,directory,sessionFile,profile,canCompactNow,() => ledger.notices());
+  const { openAgent, openCompaction } = botSessionFactory(host,store,directory,sessionFile,profile,canCompactNow,() => ledger.notices(),readVoiceRows);
   const followUpClock = new MintBotFollowUpClock(inputs.followUps, () => enabled("follow-up") && host.active() && !quitting && !restoringInputs,
     () => !turn && !inputs.pending(), automaticFollowUpsEnabled,
     (item, signal) => checkMintBotFollowUp(item, signal, async (...args) => {
       const session = await openAgent(...args);
       watchMiBoUsage(session,headless?.usage,"follow-up-check",item.id);
       return session;
-    }), () => mainQueue.wake());
+    }), ready => { notify(); if (ready) mainQueue.wake(); });
   const disconnectResearch = agents.memory?.connectBotResearch(sessionFile, {
     notes: () => inputs.followUps.researchNotes(),
     apply(edits) {
@@ -516,7 +622,17 @@ export function createBotRuntime(host:BotHost, store:Store, coordinator:SessionC
 
   function publishReadyReports() {
     if (!host.active() || turn || recovering) return;
-    if (ledger.publishPending(inputs.frontier())) { idle.activity(); notify(true); }
+    const published = ledger.publishPending(inputs.frontier());
+    if (published) {
+      for (const item of ledger.notices({ limit: published })) {
+        // Foreground adoptions already notify as the user's final chat answer.
+        const ref=generation+":delivery/"+item.id;
+        if(item.pinReply)inputs.setPin(ref,true);
+        if(item.checklist)inputs.addPinChecklist(ref,item.checklist);
+        if (!item.adoptedBy && item.mainEventId) headless?.notifyMessage?.(generation + "/task/" + item.id);
+      }
+      idle.activity(); notify(true);
+    }
   }
 
   async function recentConversation(cutoff=Infinity, request?:string) {
@@ -675,7 +791,13 @@ export function createBotRuntime(host:BotHost, store:Store, coordinator:SessionC
           const prompt = handoff ? `${input}\n\n任务交接资料（仅供核对）\n${handoff}` : input;
           await ledger.waitUntilResumed(task.runId,controller.signal);
           checkActive();
-          await promptWithStop(session, prompt, controller.signal, () => ledger.transition({ ...task, state: "running" }));
+          await promptWithStop(session, prompt, controller.signal, () => {
+            const model=session.model;
+            ledger.transition({runId:task.runId,state:"running"},undefined,{
+              ...(model?.provider && model.id ? {executedModel:{provider:model.provider,id:model.id,...(model.name ? {name:model.name} : {})}} : {}),
+              ...(session.thinkingLevel ? {executedThinking:session.thinkingLevel} : {}),
+            });
+          });
           await worker?.waitForShells();
           const last = session.messages.at(-1);
           const settled = ledger.finalReport(task.runId);
@@ -715,12 +837,6 @@ export function createBotRuntime(host:BotHost, store:Store, coordinator:SessionC
     if (ledger.withdrawUndelivered(task.runId)) return true;
     if (task.state === "stopping" && controller?.signal.aborted) return;
     throw new Error("当前没有可停止的执行或待撤回的回报。");
-  }
-
-  function reportRequirement(user: string): boolean | undefined {
-    const direct = unquotedUserText(user);
-    if (/(?:不用|无需|不必|不要|别).{0,6}(?:写|保存|生成|交付).{0,8}(?:报告|文档|文件)|只(?:要|用)(?:口头|文字答复)|no (?:report|file) needed/iu.test(direct)) return false;
-    if (requestsDocument(user) && /报告|文档|文件|report|document|\.md\b|\.txt\b/iu.test(direct)) return true;
   }
 
   async function projectControl(task: MintBotTaskRun) {
@@ -805,7 +921,10 @@ export function createBotRuntime(host:BotHost, store:Store, coordinator:SessionC
       const delivery = reminder || task.notification === "all" ? ""
         : task.notification === "none" ? "本次只记录结果供以后查询。"
           : "例行检查无变化时留一条简短结论。重要的进展或阻塞，标记为重要更新并直接回复用户。";
-      const content = "[系统消息]-[定时任务]\n" + [instruction, delivery, scheduledInstruction(task, run)].filter(Boolean).join("\n\n");
+      const operations=task.sessionTarget?.kind === "mintbot" ? task.sessionTarget.sessionOperations : undefined;
+      const targets=operations?.length ? "本计划绑定的普通开发会话操作：" +
+        JSON.stringify(operations.map(({action,projectId,sessionId}) => ({action,projectId,sessionId}))) : "";
+      const content = "[系统消息]-[定时任务]\n" + [instruction, delivery, targets, scheduledInstruction(task, run)].filter(Boolean).join("\n\n");
       if (prior || reports) wake.evidence = { kind: "schedule", id: run.id, content: content + prior + reports };
       await session.sendCustomMessage({ customType: "mintbot-scheduled", display: false,
         details: { planId: task.id, runId: run.id, priorAt: earlier?.at, reports: scheduled.reports?.map(report => report.runId) },
@@ -846,6 +965,8 @@ export function createBotRuntime(host:BotHost, store:Store, coordinator:SessionC
     const clientDevice = clientId ? headless?.devices?.get(clientId) ?? { id: clientId } : undefined;
     const receivedAt = new Date(user?.receivedAt ?? Date.now());
     const requestId = trigger.kind === "user" ? trigger.input.id : trigger.kind === "task" ? trigger.event.id : trigger.run.id;
+    let pinFinal=false;
+    let finalChecklist:string[]|undefined;
     const conversationRequestId = trigger.kind === "user" ? requestId : scheduled?.originalRequestId;
     const reactionTarget = scheduled && scheduled.authority.origin !== "chat" ? undefined : conversationRequestId;
     const files = trigger.kind === "user" ? trigger.input.files : [];
@@ -876,13 +997,27 @@ export function createBotRuntime(host:BotHost, store:Store, coordinator:SessionC
     const readScopes = new Map<string, number>();
     const readFinalThrough = new Map<string,number>();
     const replyDeliveries = new Map<string,{version:number;length:number}>();
-    const readFiles = new Map<string, {owner:string;version:number}>();
     const sourceId = capturedSource?.projectId ?? origin?.projectId;
     const materialReads = new Map<string, {projects: (string | null)[]; text: string}>();
     let retainedProjects = new Set<string | null>();
     const current = activeSource(origin);
     const history = ledger.all();
     const seen = new Map(latestTaskRuns(history).map(task => [task.id, task]));
+    // Freeze user-selected targets before tools can add or change references. An old
+    // delivery can identify its recorded run, never a newer run with the same task id.
+    const lastSentRun = trigger.kind === "user" && !capturedSource && !replyToNotice && !trigger.input.topicId && !trigger.input.quote
+      ? inputs.previousRemoteSubmission(requestId) : undefined;
+    const userControlRuns = new Set(trigger.kind !== "user" ? [] : [
+      ...(replyToNotice ? ledger.notices().find(n => n.id === replyToNotice && n.sequence <= cutoff)?.sources.map(r => r.runId) ?? [] : []),
+      ...(trigger.input.topicId ? topicReferences(trigger.input.topicId)
+        .flatMap(r => r.kind === "task" && seen.has(r.ref) ? [seen.get(r.ref)!.runId] : []) : []),
+    ]);
+    function isUserSessionTarget(task: MintBotTaskRun) {
+      return trigger.kind === "user" && connected() && task.trackedSession && !!task.sessionId && !!task.projectId &&
+        ((task.projectId === capturedSource?.projectId && task.sessionId === capturedSource?.sessionId) ||
+          userControlRuns.has(task.runId) || task.requestId === requestId ||
+          (lastSentRun?.runId === task.runId && lastSentRun.projectId === task.projectId && lastSentRun.sessionId === task.sessionId));
+    }
     const sourceRuns = event ? event.sources.flatMap(reference => {
       const run = history.find(item => item.runId === reference.runId && item.id === reference.id);
       return run ? [run] : [];
@@ -895,11 +1030,11 @@ export function createBotRuntime(host:BotHost, store:Store, coordinator:SessionC
         if (reportTopics.length===1) activeTopicId=reportTopics[0];
         if (!reportTopics.length && event.requestId) activeTopicId=inputs.topics.forRequest(event.requestId);
       } else activeTopicId ??= inputs.topics.forRequest(conversationRequestId ?? requestId);
-      const activeTopic=activeTopicId ? inputs.topics.get(activeTopicId,publishedTopicEvents()) : undefined;
+      const activeTopic=activeTopicId ? currentTopic(activeTopicId) : undefined;
       if (activeTopic) topicContext={id:activeTopic.id,title:activeTopic.title};
     } catch (error) { console.warn("[mintbot] Could not load topic context",error); }
     function linkTopicTask(taskId:string) {
-      if (!activeTopicId) return;
+      if (!activeTopicId || !inputs.topics.get(activeTopicId,publishedTopicEvents())) return;
       try { inputs.topics.record(activeTopicId,{id:requestId},[{kind:"task",ref:taskId}]); }
       catch (error) { console.warn("[mintbot] Could not associate task with its topic",error); }
     }
@@ -946,7 +1081,6 @@ export function createBotRuntime(host:BotHost, store:Store, coordinator:SessionC
       projectId: capturedSource?.projectId, sessionId: capturedSource?.sessionId, sourceWindowAvailable: !!current, sessionTitle: selectedTitle,
       roles: templateCatalogHint("mintbot"), relatedTasks: shortlist, topic:topicContext,
     });
-    const fresh = requestsFreshSession(text);
 
     function reviewDisposition(outcome: MintBotMainDisposition["outcome"]): MintBotMainDisposition {
       if (!event) throw new Error("当前没有待核对的任务回报。");
@@ -1008,12 +1142,15 @@ export function createBotRuntime(host:BotHost, store:Store, coordinator:SessionC
     function readTaskFiles(sources: readonly {runId:string; version:number}[]) {
       const refs = ledger.fileRefs(sources);
       const index = inputs.deliveryIndex(refs);
-      return refs.flatMap(ref => {
-        const key = ref.owner + "/" + ref.version;
-        const files = index.get(key) ?? [];
-        if (files.length) readFiles.set(key, ref);
-        return files;
-      });
+      return refs.flatMap(ref => index.get(ref.owner + "/" + ref.version) ?? []);
+    }
+
+    function readPublishedNoticeFiles(notice: ReturnType<typeof ledger.notices>[number]) {
+      const copies = notice.withFiles ? readTaskFiles(notice.sources) : [];
+      for (const owner of new Set([notice.mainEventId, notice.adoptedBy])) {
+        if (owner) copies.push(...inputs.deliveredFiles(owner,1));
+      }
+      return [...new Map(copies.map(file=>[file.id,file])).values()];
     }
 
     function deliveryEvidenceResult(value: unknown, sources?: unknown, notice?: ReturnType<typeof ledger.notices>[number]) {
@@ -1031,13 +1168,15 @@ export function createBotRuntime(host:BotHost, store:Store, coordinator:SessionC
     }
 
     async function projectTarget(requested?: string) {
-      const preceding = refersToPreviousWork(text) || (requested && requested !== sourceId)
-        ? (await recentConversation(cutoff,requestId)).filter(message => message.role === "user" && message.text !== text).at(-1)?.text : undefined;
-      return projectAuthority(bindWorkProject(projects, requested, sourceId, text, preceding));
+      return executionTarget(requested ?? sourceId);
     }
 
     function executionTarget(requested?: string, prior?: MintBotTaskRun) {
-      return projectAuthority(bindRegisteredWorkProject(projects.list(), requested ?? prior?.projectId), prior);
+      const target = requested ?? prior?.projectId;
+      if (target && splitMiBoProject(target) && !projects.list().some(project => project.id === target)) {
+        throw new Error("临时项目 Agent 在 MiBo 主机执行，不能在远程设备打开这个目录。请用 create_project_session 向该设备的完整项目 ID 提交原任务，或用 send_to_project_session 发到已有会话。");
+      }
+      return projectAuthority(bindRegisteredWorkProject(projects.list(), target), prior);
     }
 
     function checkForegroundWrite(bound: ProjectDirectory | undefined, target: string) {
@@ -1054,15 +1193,128 @@ export function createBotRuntime(host:BotHost, store:Store, coordinator:SessionC
     }
 
     const customTools: ToolDefinition[] = [
-      await timeline.tool(requestId,event ? Date.now() : receivedAt.getTime(),cutoff, hasEvidence => localReadDetails(undefined,hasEvidence)),
-      await createMintBotEnvironmentTool({user:text,signal,defaultProjectDir:()=>store.getSettings().defaultProjectDir,projects:()=>projects.list(),
-        project:async id => bindRegisteredWorkProject(projects.list(), id),noteLocalEvidence:localReadDetails }),
-      await createBotFileTool({
-        user:text, owner:requestId, inputs,
-        project: projectTarget,
-        projectRequested: file => refersToProjectWrite(projects,text,file),
-        writable: checkForegroundWrite,
+      miboTodoTool(todos,()=>{signal.throwIfAborted();if(!host.active()||!connected())throw new Error("MiBo 待办所属主机或连接已失效。");},notify),
+      ...(device.ordinaryFiles && acceptedClient && trigger.kind==="user" ? [ordinaryFileTool(device.ordinaryFiles,()=>{
+        signal.throwIfAborted();
+        if(!host.active()||!connected()||!canUseProjects(acceptedClient))throw new Error("发起设备未获设备文件操作权限。");
+      },requestId,callId=>{
+        const hash=createHash("sha256").update(generation+"/"+requestId+"/device-files/"+callId).digest("hex");
+        return hash.slice(0,8)+"-"+hash.slice(8,12)+"-4"+hash.slice(13,16)+"-a"+hash.slice(17,20)+"-"+hash.slice(20,32);
+      },r=>{const id=inputs.registerFile(r);notify();return id;})]:[]),
+      defineTool({
+        name:"send_file",label:"发送文件",
+        description:"将已授权项目或本对话任务中的现有文件发送到当前聊天，用户可在手机或电脑下载。远程项目传普通项目会话接单回执的 taskId 和项目内相对路径；主机项目可传 project 和相对路径；已保存的文件可传 fileId；文件最多20MB。主机保存成功才返回回执，不修改源文件。配对电脑桌面、下载等普通文件可用 device_files 直接查找和发送，不需要借项目目录中转。已交付的附件优先引用原回报；用户确实需要再发时才重发。",
+        parameters:{type:"object",properties:{fileId:{type:"string"},taskId:{type:"string"},project:{type:"string"},path:{type:"string"}},additionalProperties:false},
+        async execute(callId,raw,toolSignal) {
+          const args=z.object({fileId:z.uuid().optional(),taskId:z.string().min(1).optional(),project:z.string().min(1).optional(),path:z.string().min(1).max(1024).optional()}).strict().parse(raw);
+          const privateDigest = args.fileId ? inputs.privateChatDigest(args.fileId) : undefined;
+          const authorized = () => connected() && (!!privateDigest || (canUseProjects(acceptedClient) && enabled("project-read")));
+          if(!authorized()) throw new Error("此设备未获项目文件访问权限。");
+          if(!args.fileId&&(!args.path||(!args.taskId&&!args.project))) throw new Error("请指定已授权项目/任务与相对路径，或先前保存文件的ID。");
+          const task=args.taskId?latest(args.taskId):undefined;
+          if(args.taskId&&!task) throw new Error("当前对话没有该任务。");
+          if(task) assertEventTask(task);
+          const projectId=task?.projectId??args.project;
+          if(!projectId&&!args.fileId)throw new Error("该任务没有项目文件范围，请提供先前保存文件的 fileId。");
+          if(task&&args.project&&args.project!==task.projectId) throw new Error("文件项目与任务不匹配。");
+          // A stable tool operation gives retries the same host receipt; no second card.
+          const hash=createHash("sha256").update(generation+"/"+requestId+"/"+callId).digest("hex");
+          const id=hash.slice(0,8)+"-"+hash.slice(8,12)+"-4"+hash.slice(13,16)+"-a"+hash.slice(17,20)+"-"+hash.slice(20,32);
+          let receipt:MiBoFileReceipt;
+          if(args.fileId) {
+            const prior=inputs.deliveredFile(args.fileId);
+            const priorTask=prior&&ledger.all().find(row=>row.runId===prior.owner);
+            if(!prior||(!inputs.current(prior.owner)&&!priorTask&&!ledger.hasPublishedMainEvent(prior.owner))) throw new Error("文件不属于当前对话。");
+            if(priorTask) assertEventTask(priorTask);
+            const archived=deliveredFiles.get(args.fileId);
+            if(archived){
+              if(archived.owner!==prior.owner || (privateDigest && privateDigest!==archived.sha256)) throw new Error("文件回执归属不符。");
+              toolSignal?.throwIfAborted();
+              inputs.attachArchivedFile(requestId,archived);
+              notify();
+              return toolResult({id:archived.id,name:archived.name,size:archived.size,sha256:archived.sha256,stored:true});
+            }
+            const packet={id,owner:requestId,name:path.basename(prior.path)};
+            if(privateDigest) {
+              const bytes=await readMiBoReceiptBytes(prior,privateDigest);
+              if(!authorized()) throw new Error("发起设备授权已变化。");
+              receipt=await deliveredFiles.receive(packet,(async function*(){yield bytes;})(),toolSignal);
+            } else {
+              const source=await openMiBoReceiptFile(prior);
+              try {receipt=await deliveredFiles.receive(packet,source.handle.createReadStream({autoClose:false}),toolSignal);}
+              finally {await source.handle.close();}
+            }
+          } else if(splitMiBoProject(projectId!)) {
+            if(!task) throw new Error("发送远程项目文件，请使用本对话在目标项目发起的会话接单回执中的 taskId，另附项目内相对路径。");
+            if(!device.exportFile) throw new Error("当前连接未提供远程项目文件回传。");
+            receipt=await device.exportFile(task,args.path!,id,requestId,toolSignal);
+          } else {
+            assertEventTarget(projectId!);
+            const project=projects.get(projectId!);
+            if(!project?.exists) throw new Error("项目不存在或未授权。");
+            const source=await openMiBoFile(bindProjectDirectory(project.path),args.path!);
+            try {receipt=await deliveredFiles.receive({id,owner:requestId,name:path.basename(args.path!)},source.handle.createReadStream({autoClose:false}),toolSignal);}
+            finally {await source.handle.close();}
+          }
+          toolSignal?.throwIfAborted();
+          if(!authorized() || (privateDigest && receipt.sha256!==privateDigest)) throw new Error("文件内容或发起设备授权已变化。");
+          const publishedId=inputs.registerFile(receipt,args.fileId);
+          notify();
+          return toolResult({id:publishedId,name:receipt.name,size:receipt.size,sha256:receipt.sha256,stored:true});
+        },
       }),
+      defineTool({
+        name:"chat_confirmation_checklist",label:"聊天确认清单",
+        description:"在当前 MiBo 聊天单独钉住确认清单，供用户或你逐项勾选和取消。create 指定 items 及当前助手回复的 ref，不传 ref 则随本轮最终答复发布。list 查看已钉清单和稳定条目 ID；check 显式指定 id,itemId 和 checked；remove 只取消这张清单。普通 Markdown 列表不会自动创建清单。",
+        parameters:{type:"object",properties:{action:{type:"string",enum:["list","create","check","remove"]},ref:{type:"string"},id:{type:"string"},itemId:{type:"string"},checked:{type:"boolean"},items:{type:"array",items:{type:"string"}}},required:["action"],additionalProperties:false},
+        async execute(_id,raw){
+          const args=z.discriminatedUnion("action",[
+            z.object({action:z.literal("list")}).strict(),
+            z.object({action:z.literal("create"),ref:z.string().min(1).max(1024).optional(),items:checklistTexts}).strict(),
+            z.object({action:z.literal("check"),id:z.uuid(),itemId:z.uuid(),checked:z.boolean()}).strict(),
+            z.object({action:z.literal("remove"),id:z.uuid()}).strict()
+          ]).parse(raw);
+          const guard=()=>{signal.throwIfAborted();if(!host.active()||!connected())throw new Error("对话或连接已失效。");};
+          guard();
+          if(event && !user && !(args.action==="create"&&!args.ref))throw new Error("本次任务回报只能为自己的最终回复附上确认清单。");
+          if(args.action==="list")return toolResult({checklists:inputs.pinChecklists()});
+          if(args.action==="create"&&!args.ref){finalChecklist=args.items;return toolResult({pendingFinal:true});}
+          if(args.action==="create"){
+            if(!await timeline.pinTarget(args.ref!))throw new Error("请选择本对话的助手回复。");guard();
+            const id=inputs.addPinChecklist(args.ref!,args.items);notify();return toolResult({id});
+          }
+          const ok=args.action==="remove"?inputs.removePinChecklist(args.id):inputs.setPinItem(args.id,args.itemId,args.checked);
+          if(!ok)throw new Error("清单或条目不在当前对话中。");notify();return toolResult({ok});
+        }
+      }),
+      defineTool({
+        name:"pin_chat_reply",label:"钉住聊天回复",
+        description:"只在当前 MiBo 聊天中钉住自己的回复。用户要求时使用，也可主动钉住待用户确认的事项或需持续关注的报告。钉本轮即将写出的最终回复时省略 ref；已有回复须用主聊天历史工具查得的完整 ref。不能钉用户消息或其他项目的原文。取消已有钉住设 pinned=false。",
+        parameters:{type:"object",properties:{ref:{type:"string"},pinned:{type:"boolean"}},additionalProperties:false},
+        async execute(_id,raw){
+          const {ref,pinned}=z.object({ref:z.string().min(1).max(1024).optional(),pinned:z.boolean().default(true)}).strict().parse(raw);
+          const guard=()=>{signal.throwIfAborted();if(!host.active()||!connected())throw new Error("对话或连接已失效。");};
+          guard();
+          if(event && !user && ref)throw new Error("本次任务回报只能钉住自己的最终回复。");
+          if(!ref){pinFinal=pinned;return toolResult({pendingFinal:pinFinal});}
+          await setChatPin(generation,ref,pinned,guard);
+          return toolResult({ref,pinned});
+        }
+      }),
+      await timeline.tool(requestId,event ? Date.now() : receivedAt.getTime(),cutoff, hasEvidence => localReadDetails(undefined,hasEvidence)),
+      await createMintBotEnvironmentTool({user:text,background:trigger.kind!=="user",signal,defaultProjectDir:()=>store.getSettings().defaultProjectDir,projects:()=>projects.list(),
+        project:async id => bindRegisteredWorkProject(projects.list(), id),noteLocalEvidence:localReadDetails }),
+      // Only the current accepted user turn grants generic file creation. Historical
+      // authority is not a generic write grant. Legacy schedules retain only their
+      // original explicitly named destination; task results use save_report.
+      ...(trigger.kind === "user" || scheduled && requestsDocument(userText) ? [await createBotFileTool({
+        user:userText, owner:requestId, inputs, historicalDestinationOnly: trigger.kind !== "user",
+        project: projectTarget,
+        writable:(project,target,privateDelivery)=>{
+          if(!connected() || (!privateDelivery && !canUseProjects(acceptedClient))) throw new Error("此设备没有目标文件的写入权限。");
+          checkForegroundWrite(project,target);
+        },
+      })] : []),
       ...createMintBotHistoryTools(defineTool, projects, (_source,id,hasEvidence) => localReadDetails(id,hasEvidence), receivedAt, {
         source: () => activeSource(origin),
         status: (id,projectId) => projects.get(projectId)?.exists ? agents.getChatStatus(id) : undefined,
@@ -1082,28 +1334,25 @@ export function createBotRuntime(host:BotHost, store:Store, coordinator:SessionC
       }, device.projectHistory),
       defineTool({
         name: "read_mintbot_tasks", label: "查看本对话安排的任务",
-        description: "查当前执行和交付状态。taskId 查任务，noticeId 查已发回报，delivery.replyRef 可回看原答复。省略 ID 列任务，可用 offset 或 resultOffset 翻页。reportedResult 是待核对的原报告。打算在聊天答复中完整交付待发终稿时，在读取详情时设 deliverInReply=true，宿主在答复结束后登记。部分引用和进度保持只读。",
-        parameters: { type: "object", properties: { deliverInReply: {type:"boolean"}, noticeId: { type: "string" }, taskId: { type: "string" }, projectId:{type:"string"}, offset: { type: "integer", minimum: 0 }, resultOffset: { type: "integer", minimum: 0 } } },
-        async execute(_callId: string, input: { noticeId?: string; taskId?: string; projectId?:string; offset?: number; resultOffset?: number; deliverInReply?: boolean }) {
+        description: "查当前执行和交付状态。taskId 查任务，noticeId 查已发回报，delivery.replyRef 可回看原答复；publishedFiles 是当前页回报已发的附件，读取不会重发。省略 ID 列任务，openOnly=true 只列仍在执行、等待、需核实或尚未交付的任务；可用 offset 或 resultOffset 翻页。reportedResult 是待核对的原报告。打算在聊天答复中完整交付待发终稿时，在读取详情时设 deliverInReply=true，宿主在答复结束后登记。部分引用和进度保持只读。",
+        parameters: { type: "object", properties: { deliverInReply: {type:"boolean"}, openOnly:{type:"boolean"}, noticeId: { type: "string" }, taskId: { type: "string" }, projectId:{type:"string"}, offset: { type: "integer", minimum: 0 }, resultOffset: { type: "integer", minimum: 0 } } },
+        async execute(_callId: string, input: { noticeId?: string; taskId?: string; projectId?:string; offset?: number; resultOffset?: number; deliverInReply?: boolean; openOnly?: boolean }) {
           const authorizedTask = (id:string) => !event || !!user || event.taskId === id || event.sources.some(ref=>ref.id===id);
           if (input.noticeId) {
             const notice = ledger.notices().find(item => item.id === input.noticeId && item.sequence <= cutoff);
             if (!notice || !notice.refs.every(authorizedTask)) return deliveryEvidenceResult({ error: "找不到这条回报。" });
             const offset = input.resultOffset ?? 0;
             const end = offset + 14000;
-            const files = notice.withFiles ? readTaskFiles(notice.sources) : [];
-            if (notice.mainEventId) {
-              const ref = {owner:notice.mainEventId,version:1};
-              const deliveries = inputs.deliveredFiles(ref.owner,ref.version);
-              if (deliveries.length) readFiles.set(ref.owner + "/1",ref);
-              files.push(...deliveries);
-            }
+            const files = readPublishedNoticeFiles(notice);
             return deliveryEvidenceResult({ tasks: notice.refs, files, result: notice.text.slice(offset, end),
               nextResultOffset: notice.text.length > end ? end : undefined },undefined,notice);
           }
           if (!input.taskId) {
             const offset = input.offset ?? 0;
-            const records = currentTasks().filter(task => authorizedTask(task.id) && (!input.projectId || task.projectId === input.projectId));
+            const pendingFinalRuns = input.openOnly ? ledger.unpublishedFinalRuns() : undefined;
+            const records = currentTasks().filter(task => authorizedTask(task.id) && (!input.projectId || task.projectId === input.projectId)
+              && (!input.openOnly || ["recorded", "submitted", "received", "running", "queued", "stopping", "waiting", "attention", "uncertain", "interrupted"].includes(task.state)
+                || pendingFinalRuns?.has(task.runId)));
             const page = records.slice(offset, offset + 20);
             page.forEach(observe);
             const recentReports = ledger.notices().filter(notice => notice.sequence <= cutoff && notice.refs.every(authorizedTask)).slice(-5).reverse().map(notice => ({
@@ -1122,7 +1371,8 @@ export function createBotRuntime(host:BotHost, store:Store, coordinator:SessionC
           if (!record) return deliveryEvidenceResult({error:"找不到该任务。"});
           const delivered = ledger.notices({ taskIds: new Set([task.id]) }).filter(item => item.sequence <= cutoff).reverse();
           const noticeOffset = input.offset ?? 0;
-          const notices = delivered.slice(noticeOffset, noticeOffset + 20).map(n => ({ noticeId: n.id, timestamp: n.timestamp }));
+          const notices = delivered.slice(noticeOffset, noticeOffset + 20).map(n => ({ noticeId: n.id, timestamp: n.timestamp, files:readPublishedNoticeFiles(n) }));
+          const publishedFiles = [...new Map(notices.flatMap(n=>n.files.map(file=>[file.id,file] as const))).values()];
           observe(record);
           if (ownedTask(record) || task.trackedSession) readScopes.set(record.runId, record.scopeVersion ?? 1);
           const offset = input.resultOffset ?? 0;
@@ -1139,7 +1389,7 @@ export function createBotRuntime(host:BotHost, store:Store, coordinator:SessionC
             replyDeliveries.set(record.runId,{version:record.scopeVersion ?? 1,length:record.result.length});
           }
           const delivery = visibleDelivery(ledger.deliveryReceipts([record.runId],cutoff).get(record.runId));
-          return deliveryEvidenceResult({ ...taskLabel(record), runId:record.runId, delivery, pendingFinal, notices, nextNoticeOffset: delivered.length > noticeOffset + 20 ? noticeOffset + 20 : undefined, files, executionRole: record.executionRole, executionMode: record.executionMode, executionTools: record.executionTools,
+          return deliveryEvidenceResult({ ...taskLabel(record), runId:record.runId, delivery, pendingFinal, notices, nextNoticeOffset: delivered.length > noticeOffset + 20 ? noticeOffset + 20 : undefined, files, publishedFiles, executionRole: record.executionRole, executionMode: record.executionMode, executionTools: record.executionTools,
             projectId:record.projectId, sessionId:record.sessionId, paused:record.paused,
             instruction: record.effectiveInstruction ?? record.instruction, receivedDay: record.effectiveDay ?? record.receivedDay, condition: record.condition, muted: !!record.muted, error: record.error,
             scopeVersion: record.scopeVersion, requiredScopeVersion: record.requiredScopeVersion,
@@ -1154,7 +1404,7 @@ export function createBotRuntime(host:BotHost, store:Store, coordinator:SessionC
     ];
     const topicTool = defineTool({
       name:"mintbot_topic", label:"查找与记录聊天主题",
-      description:"find 按标题或结论查主题。read 读取某主题的主聊天问答，query 可缩小范围。record 记录同一主题的关联或有实质变化的进度。首次创建填写 title，续接已知主题填 topicId。refs 只填本轮查到的主聊天原文引用。普通追问可只关联问答。让用户知道的内容写在真实聊天回复里。",
+      description:"find 按标题或结论查「任务」里的主题，可用 state 只看某种状态。read 读取某主题的主聊天问答，query 可缩小范围。record 记录同一主题的关联或有实质变化的进度。首次创建填写 title，续接已知主题填 topicId。refs 只填本轮查到的主聊天原文引用。普通追问可只关联问答。让用户知道的内容写在真实聊天回复里。",
       parameters:{type:"object",additionalProperties:false,properties:{
         action:{type:"string",enum:["find","read","record"]},topicId:{type:"string"},query:{type:"string"},
         title:{type:"string"},state:{type:"string",enum:[...MINTBOT_TOPIC_STATES]},summary:{type:"string"},
@@ -1164,16 +1414,15 @@ export function createBotRuntime(host:BotHost, store:Store, coordinator:SessionC
         const input=z.object({action:z.enum(["find","read","record"]),topicId:z.uuid().optional(),query:z.string().trim().max(300).optional(),
           title:z.string().trim().min(1).max(100).optional(),state:z.enum(MINTBOT_TOPIC_STATES).optional(),
           summary:z.string().trim().min(1).max(500).optional(),refs:z.array(z.string().min(1).max(2048)).max(16).optional()}).strict().parse(raw);
-        const published=publishedTopicEvents();
         if (input.action==="find") {
           const query=input.query?.toLowerCase() ?? "";
-          const matching=inputs.topics.list(published).filter(topic=>(!event || topic.id===activeTopicId)
+          const matching=activityTopics().filter(topic=>(!event || topic.id===activeTopicId) && (!input.state || input.state === topic.state)
             && (topic.title.toLowerCase().includes(query) || topic.summary.toLowerCase().includes(query)));
           return toolResult(matching.slice(0,12).map(({progress:_progress,...topic})=>topic));
         }
         const id=input.topicId ?? activeTopicId;
         if (event && (!id || id!==activeTopicId)) throw new Error("本轮回报只能访问其关联的主题。");
-        const topic=id ? inputs.topics.get(id,published) : undefined;
+        const topic=id ? currentTopic(id) : undefined;
         if (!topic && (id || input.action==="read")) throw new Error("找不到当前对话中的主题。");
         if (input.action==="read" && topic) {
           const page=await timeline.topicPage(topicReferences(topic.id),{limit:8,query:input.query,cutoff,
@@ -1181,6 +1430,7 @@ export function createBotRuntime(host:BotHost, store:Store, coordinator:SessionC
           return toolResult({...page,messages:page.messages.map(({ref,role,text,requestId})=>({ref,role,text:text.slice(0,2000),truncated:text.length>2000,
             plans:requestId ? inputs.planRefs(requestId, receivedAt.getTime()) : undefined}))});
         }
+        if (topic?.scheduleId) return toolResult({ topicId: topic.id, scheduleId: topic.scheduleId, readOnly: true });
         const refs=event ? [] : await timeline.topicReferences(input.refs ?? [],cutoff,requestId,receivedAt.getTime());
         signal.throwIfAborted();
         const targetId=id ?? randomUUID();
@@ -1188,7 +1438,10 @@ export function createBotRuntime(host:BotHost, store:Store, coordinator:SessionC
           refs.push({kind:"request",ref:conversationRequestId ?? requestId});
           for (const task of ledger.all()) if (task.requestId===requestId) refs.push({kind:"task",ref:task.id});
         }
-        inputs.topics.record(targetId,{id:requestId+"/"+callId,title:input.title,state:input.state,summary:input.summary,eventId:event?.id},refs);
+        if (id && latest(id) && !inputs.topics.get(id,publishedTopicEvents())) {
+          refs.push({kind:"task",ref:id});
+        }
+        inputs.topics.record(targetId,{id:requestId+"/"+callId,title:input.title ?? (id ? latest(id)?.title : undefined),state:input.state,summary:input.summary,eventId:event?.id},refs);
         if (!event && !activeTopicId) activeTopicId=targetId;
         notify();
         return toolResult({topicId:targetId});
@@ -1199,10 +1452,20 @@ export function createBotRuntime(host:BotHost, store:Store, coordinator:SessionC
     const deliveryParameter = {type:"string",enum:deliverySchema.unwrap().options,
       description:"final 只在完成时汇报，quiet 仅保留记录供用户查询。"};
     const projectParameter = {type:"string",description:"目标设备项目目录中的完整项目 ID。省略时使用本轮已知的来源项目。"};
-    function requireOrdinaryRequest(action:"create"|"send"|"follow") {
-      if (!user || !authorizesOrdinarySessionRequest(text,action)) {
-        throw new Error("只有用户主动指定普通开发会话及操作时才能管理。独立委托请使用临时 Agent。");
+    function requireOrdinaryRequest(action: ScheduledSessionOperation["action"], projectId:string, sessionId?:string) {
+      if (trigger.kind === "user" && connected()) return;
+      if (scheduled) {
+        const target=scheduled.task.sessionTarget;
+        const grant=target?.kind === "mintbot" && target.generation === generation && target.requestId === scheduled.originalRequestId
+          ? target.sessionOperations?.find(scope => scope.action === action && scope.projectId === projectId && scope.sessionId === sessionId)
+          : undefined;
+        if (!grant?.workspaceId) throw new Error("这项定时计划未绑定该普通会话操作和目标。");
+        if (!connected() || !canUseProjects(acceptedClient) || !enabled("project-work")) throw new Error("发起设备未获项目操作权限。");
+        return grant.workspaceId;
       }
+      // Report callbacks retain their separate event authority and scope checks.
+      if (!user || !authorizesOrdinarySessionRequest(text,action === "create_and_send" ? "create" : action))
+        throw new Error("只有用户主动指定普通开发会话及操作时才能管理。独立委托请使用临时 Agent。");
     }
     function projectForSession(projectId?:string) {
       const id=projectId ?? sourceId;
@@ -1210,8 +1473,8 @@ export function createBotRuntime(host:BotHost, store:Store, coordinator:SessionC
       return id;
     }
     async function postToOrdinary(projectId:string, sessionId:string, instruction:string, callId:string,
-      options: {title?:string; delivery?:z.infer<typeof deliverySchema>; continuation?:{taskId:string;runId:string}} = {}) {
-      const workspaceId=assertEventTarget(projectId,sessionId);
+      options: {workspaceId?:string;title?:string; delivery?:z.infer<typeof deliverySchema>; continuation?:{taskId:string;runId:string}} = {}) {
+      const workspaceId=options.workspaceId ?? assertEventTarget(projectId,sessionId);
       const receipt = await projectSessions.send({
         projectId,...(workspaceId ? {workspaceId} : {}),sessionId,instruction,title:options.title,requestId,
         operationId:localSessionOperationId(requestId,callId,"send"),
@@ -1220,7 +1483,12 @@ export function createBotRuntime(host:BotHost, store:Store, coordinator:SessionC
       },signal);
       taskChanged = true;
       const recorded=latest(receipt.taskId);
-      if (recorded) observe(recorded);
+      if (recorded) {
+        observe(recorded);
+        if (trigger.kind === "user" && splitMiBoProject(projectId) && recorded.projectId === projectId && recorded.sessionId === sessionId &&
+            recorded.requestId === requestId && receipt.projectId === projectId && receipt.sessionId === sessionId)
+          inputs.recordRemoteSubmission(requestId, recorded.runId, projectId, sessionId);
+      }
       linkTopicTask(receipt.taskId);
       return receipt;
     }
@@ -1233,9 +1501,8 @@ export function createBotRuntime(host:BotHost, store:Store, coordinator:SessionC
         const args = z.object({projectId:z.string().trim().min(1).optional(),title:z.string().trim().max(120).optional(),
           instruction:z.string().min(1).max(12000).refine(value=>!!value.trim()).optional(),
           delivery:deliverySchema}).strict().parse(raw);
-        requireOrdinaryRequest("create");
         const projectId = projectForSession(args.projectId);
-        const workspaceId=assertEventTarget(projectId);
+        const workspaceId=requireOrdinaryRequest(args.instruction ? "create_and_send" : "create",projectId) ?? assertEventTarget(projectId);
         const title = args.title || args.instruction?.slice(0,60) || "新会话";
         const created = await projectSessions.create({
           projectId, ...(workspaceId ? {workspaceId} : {}), title, requestId, operationId:localSessionOperationId(requestId,callId,"create"),
@@ -1246,7 +1513,8 @@ export function createBotRuntime(host:BotHost, store:Store, coordinator:SessionC
         const receipt={...created,created:true};
         if (args.instruction) {
           try {
-            const task=await postToOrdinary(created.projectId,created.sessionId,args.instruction,callId,args);
+            if (created.projectId !== projectId) throw new Error("创建回执的项目与目标不一致。");
+            const task=await postToOrdinary(projectId,created.sessionId,args.instruction,callId,{...args,workspaceId});
             return toolResult({...receipt,...task});
           } catch (error) {
             signal.throwIfAborted();
@@ -1264,8 +1532,9 @@ export function createBotRuntime(host:BotHost, store:Store, coordinator:SessionC
         const args=z.object({projectId:z.string().trim().min(1).optional(),sessionId:z.string().trim().min(1).max(256),
           instruction:z.string().min(1).max(12000).refine(text=>!!text.trim()),
           delivery:deliverySchema}).strict().parse(raw);
-        requireOrdinaryRequest("send");
-        const receipt=await postToOrdinary(projectForSession(args.projectId),args.sessionId,args.instruction,callId,args);
+        const projectId=projectForSession(args.projectId);
+        const workspaceId=requireOrdinaryRequest("send",projectId,args.sessionId);
+        const receipt=await postToOrdinary(projectId,args.sessionId,args.instruction,callId,{...args,workspaceId});
         return toolResult(receipt);
       },
     }));
@@ -1274,11 +1543,10 @@ export function createBotRuntime(host:BotHost, store:Store, coordinator:SessionC
       description:"用户明确指定跟进某个正在运行的普通开发会话时，登记这一轮的进展和结果。会话继续原来的工作。",
       parameters:{type:"object",additionalProperties:false,properties:{projectId:projectParameter,sessionId:{type:"string"}},required:["sessionId"]},
       async execute(callId,raw) {
-        requireOrdinaryRequest("follow");
         const args = z.object({projectId:z.string().min(1).optional(),sessionId:z.string().min(1)}).strict().parse(raw);
         if (!projectSessions.follow) throw new Error("该设备暂未提供开发会话跟进。");
         const projectId = projectForSession(args.projectId);
-        const workspaceId=assertEventTarget(projectId,args.sessionId);
+        const workspaceId=requireOrdinaryRequest("follow",projectId,args.sessionId) ?? assertEventTarget(projectId,args.sessionId);
         const receipt = await projectSessions.follow({
           projectId,...(workspaceId ? {workspaceId} : {}),sessionId:args.sessionId,requestId,instruction:text,
           operationId:localSessionOperationId(requestId,callId,"follow"),
@@ -1362,7 +1630,7 @@ export function createBotRuntime(host:BotHost, store:Store, coordinator:SessionC
       if (prior) currentTask(prior.id, prior);
       if (input.reportPath) {
         if (event && projectId) assertEventTarget(projectId);
-        if (!workspace || !requestsDocument(text) || !explicitlyNamesFile(text, input.reportPath) || !/\.(?:md|txt)$/iu.test(input.reportPath)) {
+        if (!workspace || (trigger.kind !== "user" && !(event && prior?.reportPath === input.reportPath && prior.projectId === projectId) && !(scheduled && requestsDocument(userText) && explicitlyNamesFile(userText, input.reportPath))) || !/\.(?:md|txt)$/iu.test(input.reportPath)) {
           throw new Error("请指定项目内的 Markdown 或文本报告位置。");
         }
         checkedFile(workspace, input.reportPath, true);
@@ -1406,12 +1674,12 @@ export function createBotRuntime(host:BotHost, store:Store, coordinator:SessionC
 
     customTools.push(defineTool({
       name: "dispatch_agent", label: "安排后台任务",
-      description: "交代目标、相关材料、约束和验收要求。沿用同一工作线时传 reuseTaskId。当前任务追加或续做用 update_task。",
+      description: "交代目标、相关材料、约束和验收要求。沿用同一工作线时传 reuseTaskId；需要独立的新会话时省略。当前任务追加或续做用 update_task。",
       parameters: { type: "object", additionalProperties: false, properties: {
         role: { type: "string", enum: callableTemplates("mintbot").list().items.map(item => item.id), description:"本次任务采用的执行模板 ID。" },
         memoryScopes: workerMemoryParameter,
         title: { type: "string" }, instruction: { type: "string" },
-        project: { type: "string", description: "项目执行时填写选定的登记项目 ID。续做沿用原目标" },
+        project: { type: "string", description: "临时 Agent 仅在 MiBo 主机的登记项目执行。远程设备项目用 create_project_session 或 send_to_project_session，保留目录列出的带设备前缀的完整 ID。续做沿用原目标" },
         reuseTaskId: { type: "string" }, materialRefs: materialRefsParameter,
         contextScope: { type: "string", enum: ["public", "project"], description: "说明涉及已有项目资料时选 project，原始查询资料可按引用交接" },
         readOnly: { type: "boolean", description:"选择 EasyMint 只读工具集。只使用读取能力，无法执行任何命令，包括 Git 状态查询。需要在现有权限下运行命令来调查时，把保持项目原样的要求写进 instruction。" },
@@ -1426,13 +1694,13 @@ export function createBotRuntime(host:BotHost, store:Store, coordinator:SessionC
         const role = prepareTemplate(callableTemplates("mintbot"), input.role);
         if ((input.reportPath || input.requiresReport !== undefined) && role.profile !== "web-research") throw new Error("报告文件要求适用于资料调查。");
         if (input.verificationChecks && role.profile === "web-research") throw new Error("验证项适用于项目执行。");
-        const existing = input.reuseTaskId && !fresh ? seen.get(input.reuseTaskId) : undefined;
-        const defaultScopes = existing ? existing.preparedRole?.memory?.scopes ?? [] : role.profile === "web-research" ? [] : ["project"];
+        const prior = input.reuseTaskId ? currentTask(input.reuseTaskId) : undefined;
+        if (prior) assertEventTask(prior);
+        const defaultScopes = prior ? prior.preparedRole?.memory?.scopes ?? [] : role.profile === "web-research" ? [] : ["project"];
         const key = JSON.stringify(["agent", input.role, input.project, input.instruction, input.reuseTaskId,
           input.contextScope, input.readOnly ?? false, input.reportPath, input.requiresReport, input.delivery, input.verificationChecks, input.materialRefs, input.memoryScopes ?? defaultScopes]);
         const duplicate = dispatched.get(key);
         if (duplicate) return toolResult(taskLabel(duplicate));
-        const prior = input.reuseTaskId && !fresh ? currentTask(input.reuseTaskId) : undefined;
         return role.profile === "web-research" ? dispatchResearch(input, key, prior) : dispatchWork(input, key, prior);
       },
     }));
@@ -1440,7 +1708,7 @@ export function createBotRuntime(host:BotHost, store:Store, coordinator:SessionC
     const updateSchema = z.object({
       taskId: z.uuid(), action: z.enum(["note", "scope", "continue", "pause", "resume", "stop", "mute", "unmute"]),
       answerTo:z.string().min(1).optional(), verificationChecks:verificationChecks.optional(),
-      text: z.string().trim().min(1).max(12000).optional(), quote: z.string().trim().min(1).max(12000).optional(),
+      text: z.string().trim().min(1).max(12000).optional(),
       materialRefs: materialRefsSchema, requiresReport:z.boolean().optional(),
     }).strict();
     customTools.push(defineTool({
@@ -1449,7 +1717,6 @@ export function createBotRuntime(host:BotHost, store:Store, coordinator:SessionC
       parameters: { type: "object", additionalProperties: false, properties: {
         taskId: { type: "string" }, action: { type: "string", enum: updateSchema.shape.action.options },
         text: { type: "string" }, materialRefs: materialRefsParameter,
-        quote: {type:"string",description:"用自己的话转达给正在运行的普通会话时，引用本轮用户授权这次追加的原话。"},
         requiresReport: {...reportParameter, description:reportParameter.description + " 用 scope 修改本轮要求，或在任务结束后用 continue 指定下一轮要求。省略沿用原要求。"},
         answerTo:{type:"string",description:"回答待决定问题时，带上该问题的 decision id"},
         verificationChecks:{...verificationParameter, description:"scope 或 continue 沿用当前验收项。改变验收时给完整新清单，空数组清除"},
@@ -1476,13 +1743,13 @@ export function createBotRuntime(host:BotHost, store:Store, coordinator:SessionC
             if (event || materials.text || !task.trackedSession || !task.projectId || !task.sessionId) {
               throw new Error("开发会话续做需要用户指定原工作和新要求。");
             }
-            if (scheduled) requireOrdinaryRequest("send");
+            const workspaceId=scheduled ? requireOrdinaryRequest("send",task.projectId,task.sessionId) : undefined;
             return toolResult(await postToOrdinary(task.projectId,task.sessionId,instruction,_id,
-              {title:task.title,continuation:{taskId:task.id,runId:task.runId}}));
+              {workspaceId,title:task.title,continuation:{taskId:task.id,runId:task.runId}}));
           }
           if (task.kind === "session" && input.action !== "continue") {
             if (materials.text) throw new Error("普通会话只接收用户提出的文本引导。");
-            if (!authorizesTaskAmendment(text,input.quote ?? instruction,kind)) throw new Error("普通会话仅接收用户直接提出的运行中引导。");
+            if (!isUserSessionTarget(task)) throw new Error("引导其他开发会话的执行，请从对应会话或任务回报发起。");
             if (!task.projectId || !splitMiBoProject(task.projectId) || !device.guide) {
               const control = await projectControl(task);
               signal.throwIfAborted();
@@ -1535,7 +1802,16 @@ export function createBotRuntime(host:BotHost, store:Store, coordinator:SessionC
           if (task.projectId && splitMiBoProject(task.projectId)) await device.hold?.(task,input.action === "pause");
           return toolResult(ledger.setPaused(task.runId,input.action === "pause"));
         }
-        if (!ownedTask(task) && !authorizedResearchControl(text, input.action)) throw new Error("普通会话需要明确的任务控制要求。");
+        if (!ownedTask(task)) {
+          if (trigger.kind !== "user" || !connected()) throw new Error("普通任务控制只接受已连接用户的当前请求。");
+          if (task.kind !== "parent" && !(task.kind === "session" && task.trackedSession && task.projectId && task.sessionId)) {
+            throw new Error("找不到可控制的任务。");
+          }
+          if (task.kind === "session" && input.action === "stop" &&
+              !isUserSessionTarget(task)) {
+            throw new Error("停止其他开发会话的执行，请从对应会话或任务回报发起。");
+          }
+        }
         taskChanged = true;
         if (task.kind === "parent" && input.action === "stop") {
           const deliveryWithdrawn = cancelParent(task);
@@ -1545,7 +1821,6 @@ export function createBotRuntime(host:BotHost, store:Store, coordinator:SessionC
           await stopSessionTask(task);
           return toolResult(taskLabel(latest(task.id)!));
         }
-        if (!ownedTask(task) && !task.trackedSession && task.kind !== "parent") throw new Error("找不到可控制的任务。");
         if (input.action === "mute" || input.action === "unmute") {
           return toolResult(ledger.setMuted(task.id, task.runId, input.action === "mute"));
         }
@@ -1624,7 +1899,28 @@ export function createBotRuntime(host:BotHost, store:Store, coordinator:SessionC
       customTools.push(await createScheduleTool(schedules, () => ({ kind: "mintbot", generation, requestId: conversationRequestId }), {
         saved: changed,
         runId: scheduled?.run.id,
+        ...(trigger.kind === "user" ? {async bindSessionOperation(scope:ScheduledSessionOperation) {
+          signal.throwIfAborted();
+          if (!connected() || !canUseProjects(acceptedClient) || !enabled("project-work")) throw new Error("发起设备未获项目操作权限。");
+          const projectId=scope.projectId;
+          if (splitMiBoProject(projectId)) {
+            const page=await device.projectHistory.read(scope.sessionId
+              ? {action:"read_turns",project:projectId,sessionId:scope.sessionId,maxChars:200}
+              : {action:"list_sessions",project:projectId,limit:1},signal);
+            if (!page.workspaceId || !("projectId" in page) || page.projectId !== projectId || (scope.sessionId
+              ? !("sessionId" in page) || page.sessionId !== scope.sessionId : !("sessions" in page))) {
+              throw new Error("未能核对目标设备的项目或会话。");
+            }
+            return {...scope, workspaceId:page.workspaceId};
+          }
+          const bound=localSessionTarget(projects,projectId);
+          if (bound.project.id !== projectId) throw new Error("请使用登记项目 ID。");
+          if (scope.sessionId) await requireLocalProjectSession(bound,scope.sessionId,store.getDataDir());
+          checkLocalSessionTarget(projects,bound);
+          return {...scope, workspaceId:bound.directoryId};
+        }} : {}),
         async resolveTarget({ projectId, sessionId }) {
+          if (trigger.kind !== "user") throw new Error("后台执行不能自行创建针对普通开发会话的新计划。");
           if (splitMiBoProject(projectId) && device.scheduleTarget) return device.scheduleTarget(projectId, sessionId, signal);
           const target = localSessionTarget(projects, projectId);
           await requireLocalProjectSession(target, sessionId, store.getDataDir());
@@ -1640,9 +1936,54 @@ export function createBotRuntime(host:BotHost, store:Store, coordinator:SessionC
       rememberPlan("follow_up", id);
       followUpClock.change(id);
     }, signal, automaticFollowUpsEnabled));
+    // Call-bound photos keep their real user bubble. Only their result defaults to the call.
+    // Ordinary typed/chat/project turns don't gain this delivery capability.
+    const callReceipt=trigger.kind==="user"&&trigger.input.relayDelivery==="voice"&&clientId&&trigger.input.callId
+      ? {owner:clientId,id:trigger.input.callId}:undefined;
+    const callImage = !!callReceipt && files.some(file=>file.image?.type==="image");
+    if(callReceipt)customTools.push(defineTool({
+      name:"call_chat",label:"通话中的文字交付",
+      description:"read_spoken 读取这次请求之前实际说过的内容，会等迟到转写；publish_quote 只按助手行 ID 和逐字引文发布，不补写。publish_draft 由文字端定稿并发出尚未创作的新内容或核实结果，自然地只写一份。用户只要发聊天就不播报，同时要说和写才设 alsoSpeak=true；用真实发布回执确认。",
+      parameters:{type:"object",additionalProperties:false,properties:{action:{type:"string",enum:["read_spoken","publish_quote","publish_draft"]},lineId:{type:"string"},text:{type:"string"},alsoSpeak:{type:"boolean"}},required:["action"]},
+      async execute(_callId,raw){
+        signal.throwIfAborted();
+        const args=z.discriminatedUnion("action",[
+          z.object({action:z.literal("read_spoken")}).strict(),
+          z.object({action:z.literal("publish_quote"),lineId:voiceCitation.shape.lineId,text:voiceCitation.shape.quote,alsoSpeak:z.boolean().optional()}).strict(),
+          z.object({action:z.literal("publish_draft"),text:z.string().min(1).max(24_000),alsoSpeak:z.boolean().optional()}).strict(),
+        ]).parse(raw);
+        const {owner,id}=callReceipt;
+        if(!host.active()||!connected()||!headless?.devices?.get(owner)||
+          (inputs.reservedRelay(owner,requestId)?.callId!==id&&!(callImage&&inputs.callInput(requestId,id,owner)?.imageCount)))
+          throw new Error("通话原请求或设备授权已失效。");
+        const source=voice.callHandoff(id,requestId);
+        const earlier=()=>fragmentsBeforeVoiceRequest(voice.call(id,owner)?.fragments??[],source?.fragments??[]);
+        if(args.action==="read_spoken"){
+          const until=Date.now()+3000;
+          const recent=()=>voiceLines(earlier()).slice(-12);
+          let rows=recent(), signature=JSON.stringify(rows), unchangedSince=Date.now();
+          // Transcript chunks can arrive after delegation. Use a bounded quiet window
+          // only when reading a quote, never to delay tasks or drafting.
+          while(activeCallId(owner)===id&&Date.now()<until){
+            if(rows.some(row=>row.role==="assistant")&&Date.now()-unchangedSince>=1000)break;
+            await delay(200,undefined,{signal});
+            rows=recent();
+            const next=JSON.stringify(rows);
+            if(signature!==next){signature=next;unchangedSince=Date.now();}
+          }
+          return toolResult({channel:"voice",call:id,lines:rows.map(({lineId,role,text})=>({lineId,speaker:role,text:text.slice(-2400)}))});
+        }
+        const text=args.action==="publish_quote"?spokenQuote(earlier(),{lineId:args.lineId,quote:args.text}):args.text;
+        if(!text?.trim())throw new Error("没有匹配的助手原文；查阅本次转写，不要猜字或声称已发。");
+        if(!inputs.publishVoice(owner,id,requestId,args.action==="publish_quote"?args.lineId:"pi/"+requestId,text,args.alsoSpeak===true))
+          throw new Error("此请求已经交付了不同内容。");
+        notify();
+        return toolResult({published:true,delivery:args.alsoSpeak?"both":"chat"});
+      },
+    }));
     if (conversationRequestId) customTools.push(defineTool({
       name: "react_to_message", label: "表情回应",
-      description: "用一个表情完整回应用户。普通对话贴到本轮用户消息，定时回合贴到登记计划的原消息。需要给文字答复或说明任务安排和结果时，请正常回复。",
+      description: "只需表达收到、感谢、赞同等情绪确认，而且没有新信息要交代时，优先用一个表情作为完整回应。用户在问结论、要步骤、要解释，或等你交代任务安排和结果时，用文字说清楚。普通对话贴到本轮用户消息，定时回合贴到登记计划的原消息。",
       parameters: {type:"object", additionalProperties:false, properties:{emoji:{type:"string"}}, required:["emoji"]},
       async execute(callId, raw) {
         signal.throwIfAborted();
@@ -1705,7 +2046,7 @@ export function createBotRuntime(host:BotHost, store:Store, coordinator:SessionC
     }
     // Events without a single user request cannot authorize a new write or dispatch.
     const candidateTools = event && !user ? customTools.filter(tool =>
-      tool.name === "read_mintbot_tasks" || tool.name === "finish_task_report" || tool.name===topicTool.name || !!boundRead && tool.name === historyTool.name
+      tool.name === "read_mintbot_tasks" || tool.name === "finish_task_report" || tool.name==="pin_chat_reply" || tool.name==="chat_confirmation_checklist" || tool.name==="mibo_todo" || tool.name===topicTool.name || !!boundRead && tool.name === historyTool.name
     ) : customTools;
     const availableTools = headless
       ? activateMiBoTools(event ? candidateTools : [...candidateTools,...miBoModuleTools(headless.hostRuntime, headless.devices, clientId)],
@@ -1715,10 +2056,24 @@ export function createBotRuntime(host:BotHost, store:Store, coordinator:SessionC
     const releaseMemory = memory?.holdForeground();
     try {
       const sourceContext=event ? (topicContext ? "\n本轮回报关联的主题（数据） "+JSON.stringify(topicContext) : "") : "\n本轮工作上下文（数据） " + context;
-      const systemPrompt = profiles.replyPrompt(conversationRequestId ? mintbotReactionPreference : undefined) + runtimeContext + sourceContext;
+      const voiceReadOwner=clientId&&headless?.devices?.get(clientId)?.access?.manage!==true?clientId:undefined;
+      const voiceContext=trigger.kind==="user"
+        ? voice.requestContext(requestId,receivedAt.getTime(),id=>!!inputs.originalRequest(id),voiceReadOwner) : undefined;
+      const reactionContext=trigger.kind==="user" ? await timeline.reactionContext(cutoff,receivedAt.getTime()) : undefined;
+      const relay=trigger.kind==="user"?trigger.input.relayDelivery:undefined;
+      const deliveryPrompt=callImage
+        ? "\n本轮是用户在同一通话期间通过文字聊天发来的输入，包含图片，不是语音转写。只有能查看实际图片时才做解读；无法读取就如实说明，不猜。用户的图片留在聊天里，我的最终答复默认只私下回到这通电话。用户明确要书面解读时用 call_chat 发布，不要把做了分析当成已发到聊天；明确要求同时说和写才设 alsoSpeak。"
+        : relay?("\n本轮是用户在通话中说的原话，不是文字框发送的消息。我用自己的文字模式处理，原话不显示为文字聊天。工具、权限与审批照常，按原意办理，不重复派单或另造回执。"+
+        (relay==="voice"?"我的最终答复私下回到本通话，不是主聊天发布。当前 Pi 回合直接处理：用户要查项目或外部事实就用已有工具；只要听，给真实结论。用户要求发聊天时，用 call_chat 交付，工具回执才代表已写入。明确要求同时说和写时指定 alsoSpeak。要发送已说定的答案就 read_spoken 读取用户开口前的原话，再 publish_quote 原样发布；取不到对应的原话不要退回 publish_draft 代写。用户要一份尚未决定的新文稿，就由我在文字端定稿一次，再 publish_draft。两边都要时，以这份发布正文作为唯一口播来源。简短回应，不复述内部协作过程。":"用户希望有文字或文件交付。只有最终答复发布在当前聊天，请写出所需正文或交付真实文件；没有回执不能声称已送达。"))
+        :voiceContext?.fromCall
+        ? "\n本轮用户原话来自当前通话。你在文字模式承接自己语音模式的对话；最终答复在当前文字聊天发布，并可回到同一通电话。结合之前实际说过的话理解指代，按原意回应，沿用普通聊天的权限和工具。若用户请把内容发到当前文字聊天，本轮最终答复就是交付位置，请写出请求的内容本身；口头说过要做不是执行回执。"
+        : trigger.kind==="user"&&trigger.input.callId
+          ? "\n本轮是用户在同一通话期间通过文字聊天发来的输入，不是语音转写。结合当时的通话理解指代；只有实际收到图片且能查看时，才根据图像回答。你的最终答复正常发布到文字聊天，通话仍在时可供你自己在语音中接续，但不等于已经播出。" : "";
+      const systemPrompt = profiles.replyPrompt(conversationRequestId ? mintbotReactionPreference : undefined) + "\n" + conversationArtifactGuidance + runtimeContext + sourceContext + deliveryPrompt +
+        (trigger.kind==="user"&&trigger.input.clientId ? inputs.callMode.context(requestId) : "");
       session = await openAgent({systemPrompt, file:sessionFile, customTools:availableTools,
         memoryReference: readMemory, canUseMemory: () => !signal.aborted && (memory?.canRead(session.sessionId) ?? false),
-        foregroundPolicy:{signal,cutoff,reportSequence,eventId:event?.id,wake, followUpContext: relatedFollowUp ? {text: relatedFollowUp} : undefined}});
+        foregroundPolicy:{signal,cutoff,reportSequence,eventId:event?.id,wake,reactionContext,quote:trigger.kind==="user"?trigger.input.quote:undefined, voiceRows: voiceContext?withVoiceReceipts(voiceContext.rows,inputs.voicePublications(receivedAt.getTime())):readVoiceRows(receivedAt.getTime()), followUpContext: relatedFollowUp ? {text: relatedFollowUp} : undefined}});
       watchMiBoUsage(session,headless?.usage,scheduled ? "schedule" : event ? "task-report" : "chat",requestId);
     } catch (error) {
       releaseMemory?.();
@@ -1736,18 +2091,30 @@ export function createBotRuntime(host:BotHost, store:Store, coordinator:SessionC
       if (signal.aborted) return;
       if (replyId && replyDeliveries.size === 1) {
         const [[runId, planned]] = replyDeliveries;
-        if ((readFinalThrough.get(runId) ?? 0) >= planned.length) {
-          ledger.presentFinal(runId, planned.version, requestId, undefined, undefined, replyId);
+        if ((readFinalThrough.get(runId) ?? 0) >= planned.length &&
+          ledger.presentFinal(runId, planned.version, requestId, undefined, undefined, replyId)) {
+          // Reading attachments is not publishing them. Attach only the artifacts of an explicitly adopted pending final.
+          const refs=ledger.fileRefs([{runId,version:planned.version}]);
+          if(refs.length)session.sessionManager.appendCustomEntry("mintbot-file-refs",{requestId,refs});
         }
       }
-      if (readFiles.size) session.sessionManager.appendCustomEntry("mintbot-file-refs", { requestId, refs: [...readFiles.values()] });
     }
 
     try {
       retainedProjects = await deliveredContext(session, ledger, inputs, generation, cutoff, reportSequence, signal);
       if (scheduled) {
         const result = await replyToScheduledPlan(session, scheduled, signal, completedReaction, () => importantScheduleUpdate, wake);
-        if ("textReplyId" in result && result.textReplyId) recordReplyDelivery(result.textReplyId);
+        if ("textReplyId" in result && result.textReplyId) {
+          recordReplyDelivery(result.textReplyId);
+          if(pinFinal||finalChecklist){
+            const ref=generation+":pi/"+session.sessionId+"/"+result.textReplyId;
+            if(await timeline.pinTarget(ref) && !signal.aborted && host.active() && connected()){
+              if(pinFinal)inputs.setPin(ref,true);
+              if(finalChecklist)inputs.addPinChecklist(ref,finalChecklist);
+            }
+          }
+          headless?.notifyMessage?.(generation + "/schedule/" + scheduled.run.id);
+        }
         return result;
       }
       if (event) {
@@ -1777,6 +2144,8 @@ export function createBotRuntime(host:BotHost, store:Store, coordinator:SessionC
           if (outcome!=="continued" && outcome!=="noted") {
             if (!reply) throw new Error("主会话尚未生成答复，保留任务结果待交付。");
             disposition.text=reply.text;
+            if(pinFinal)disposition.pinReply=true;
+            if(finalChecklist)disposition.checklist=finalChecklist;
             disposition.projects=readProjectsForReply();
           }
           recordMintBotEventDisposition(session.sessionManager,event.id,disposition,reply?.entryId);
@@ -1793,7 +2162,24 @@ export function createBotRuntime(host:BotHost, store:Store, coordinator:SessionC
       signal.throwIfAborted();
       session.sessionManager.appendCustomEntry("mintbot-input", requestId);
       let hasReplyPart = false;
+      let markedRead=false;
+      const markRead=()=>{
+        if(markedRead||signal.aborted||!host.active())return;
+        try{
+          markedRead=inputs.markModelRead(requestId);
+          if(markedRead)notify();
+        }catch{console.warn("[mintbot] 未能保存模型已读状态。");}
+      };
+      const previousResponse=session.agent.onResponse;
+      session.agent.onResponse=async(result,model)=>{
+        await previousResponse?.(result,model);
+        if(result.status>=200&&result.status<300)markRead();
+      };
       const stopWatchingReplies = session.subscribe(event => {
+        // Some Pi adapters do not surface response headers. Do not count the
+        // synthetic assistant error/aborted event emitted on a failed request.
+        if(event.type==="message_start"&&event.message.role==="assistant"&&
+          event.message.stopReason!=="error"&&event.message.stopReason!=="aborted")markRead();
         if (event.type !== "message_end" || signal.aborted || !assistantStageText(event.message)) return;
         hasReplyPart = true;
         // Pi appends the message after calling message_end listeners.
@@ -1801,7 +2187,7 @@ export function createBotRuntime(host:BotHost, store:Store, coordinator:SessionC
       });
       try {
         await promptWithStop(session, payload.text, signal, undefined, payload.images);
-      } finally { stopWatchingReplies(); }
+      } finally { stopWatchingReplies();session.agent.onResponse=previousResponse; }
       const last = session.messages.at(-1);
       const postedReaction = completedReaction();
       if (postedReaction) session.sessionManager.appendCustomEntry(mintBotReactionType, postedReaction);
@@ -1826,7 +2212,18 @@ export function createBotRuntime(host:BotHost, store:Store, coordinator:SessionC
         const sample = mintBotBudgetSample(session);
         if (sample) session.sessionManager.appendCustomEntry("mintbot-budget",sample);
       }
-      if (!signal.aborted && last?.role === "assistant" && last.stopReason === "stop") session.sessionManager.appendCustomEntry("mintbot-input-end", requestId);
+      if (!signal.aborted && last?.role === "assistant" && last.stopReason === "stop") {
+        session.sessionManager.appendCustomEntry("mintbot-input-end", requestId);
+        if((pinFinal||finalChecklist) && trigger.kind==="user" && trigger.input.relayDelivery!=="voice" && connected() && host.active()){
+          const entryId=storedMainReply(session.sessionManager.getBranch(),"user",requestId)?.entryId;
+          const ref=generation+":pi/"+session.sessionId+"/"+entryId;
+          if(entryId && await timeline.pinTarget(ref) && !signal.aborted && connected() && host.active()){
+            if(pinFinal)inputs.setPin(ref,true);
+            if(finalChecklist)inputs.addPinChecklist(ref,finalChecklist);
+          }
+        }
+        if (!(trigger.kind==="user"&&trigger.input.relayDelivery==="voice")&&messageText(last.content).trim()) headless?.notifyMessage?.(generation + "/reply/" + requestId);
+      }
       if (last?.role === "assistant" && last.stopReason === "stop" && !files.length && !signal.aborted) {
         try {
           const context = memoryContext();
@@ -1842,7 +2239,7 @@ export function createBotRuntime(host:BotHost, store:Store, coordinator:SessionC
 
   ipcMain.handle("mintbot:profile", () => profile());
   ipcMain.handle("mintbot:companion-state", () => {
-    companionEnabled = profile().style === MINTBOT_NAP_STYLE;
+    companionObserved = true;
     return companionState();
   });
   ipcMain.handle("mintbot:role-settings", () => profiles.role());
@@ -1850,6 +2247,9 @@ export function createBotRuntime(host:BotHost, store:Store, coordinator:SessionC
   ipcMain.handle("mintbot:unread", async () => {
     await unreadReady;
     return Math.max(0, await timeline.replyCount() - repliesRead);
+  });
+  ipcMain.handle("mintbot:save-appearance", (_event,input:unknown) => {
+    return saveProfile(parseMiBoAppearance(input)).style;
   });
   ipcMain.handle("mintbot:save-profile", async (_event, input: unknown) => {
     const { name, preferences } = z.object({
@@ -1953,6 +2353,57 @@ export function createBotRuntime(host:BotHost, store:Store, coordinator:SessionC
   };
 
   ipcMain.handle("mintbot:activity",event=>{botOnly(event);idle.activity();});
+  function chatClient(event:Electron.IpcMainInvokeEvent) {
+    botOnly(event);
+    const id=(event as Electron.IpcMainInvokeEvent & {miboClientId?:string}).miboClientId;
+    if(headless?.devices && (!id || !headless.devices.get(id))) throw new Error("设备配对已解除。");
+  }
+  const checklistTexts=z.array(pinChecklistItemInputSchema).min(1).max(32);
+  ipcMain.handle("mintbot:list-todos",event=>{chatClient(event);return todos.list();});
+  ipcMain.handle("mintbot:mutate-todo",(event,change:import("../../shared/mintbot-todo").MintBotTodoChange)=>{
+    chatClient(event);const result=todos.mutate(change);notify();return result;
+  });
+  ipcMain.handle("mintbot:set-pin-checklist",async(event,raw:unknown)=>{
+    chatClient(event);
+    const args=z.union([z.object({generation:z.string(),ref:z.string().min(1).max(1024),items:checklistTexts}).strict(),
+      z.object({generation:z.string(),id:z.uuid(),remove:z.literal(true)}).strict()]).parse(raw);
+    if(args.generation!==generation)throw new Error("清单不属于当前对话。");
+    if("remove" in args){if(!inputs.removePinChecklist(args.id))throw new Error("未找到该清单。");}
+    else{
+      if(!await timeline.pinTarget(args.ref))throw new Error("请选择本对话的助手回复。");
+      chatClient(event);inputs.addPinChecklist(args.ref,args.items);
+    }
+    notify();return true;
+  });
+  ipcMain.handle("mintbot:set-pin-check-item",(event,raw:unknown)=>{
+    chatClient(event);
+    const args=z.object({generation:z.string(),id:z.uuid(),itemId:z.uuid(),checked:z.boolean(),returnReceipt:z.literal(true).optional()}).strict().parse(raw);
+    const result=args.generation===generation&&(args.returnReceipt?inputs.setPinItemWithReceipt(args.id,args.itemId,args.checked):inputs.setPinItem(args.id,args.itemId,args.checked));
+    if(!result)throw new Error("清单或条目不在当前对话中。");
+    if(result===true||result.changed)notify();return result;
+  });
+  async function setChatPin(gen:string,ref:string,pinned:boolean,guard:()=>void) {
+    guard();
+    if(gen!==generation || !await timeline.pinTarget(ref)) throw new Error("只能钉住当前 MiBo 对话中的助手回复。");
+    guard();
+    inputs.setPin(ref,pinned);
+    notify();
+    return true;
+  }
+  ipcMain.handle("mintbot:set-pin",async(event,raw:unknown)=>{
+    chatClient(event);
+    const {generation:gen,ref,pinned}=z.object({generation:z.string(),ref:z.string().min(1).max(1024),pinned:z.boolean()}).strict().parse(raw);
+    return setChatPin(gen,ref,pinned,()=>chatClient(event));
+  });
+  ipcMain.handle("mintbot:set-user-reaction",async(event,raw:unknown)=>{
+    chatClient(event);
+    const args=z.object({generation:z.string(),ref:z.string().min(1).max(1024),emoji:mintBotReactionEmoji.nullable()}).strict().parse(raw);
+    if (args.generation!==generation || !await timeline.userReactionTarget(args.ref)) throw new Error("只能给当前 MiBo 对话中的助手回复加表情。");
+    chatClient(event);
+    if (!host.active()) throw new Error("原对话已停用。");
+    if (inputs.setUserReaction(args.ref,args.emoji)) notify(true);
+    return true;
+  });
   ipcMain.handle("mintbot:mark-read", async (event, value: unknown) => {
     botOnly(event);
     const { generation: requestedGeneration, replyCount } = z.object({
@@ -2044,25 +2495,39 @@ export function createBotRuntime(host:BotHost, store:Store, coordinator:SessionC
     removeDraftFiles(event, [z.uuid().parse(id)]);
   });
   ipcMain.handle("mintbot:refresh-tasks", async event => { botOnly(event); await recover(); });
+  ipcMain.handle("mintbot:follow-ups", event => {
+    botOnly(event);
+    return enabled("follow-up") ? inputs.followUps.settingsList(automaticFollowUpsEnabled()) : [];
+  });
+  ipcMain.handle("mintbot:follow-up-settings", (event, raw: unknown) => {
+    botOnly(event);
+    if (!enabled("follow-up")) throw new Error("MiBo 关注能力已停用。");
+    const change = watchChange.parse(raw);
+    const row = inputs.followUps.editSettings(change, automaticFollowUpsEnabled());
+    followUpClock.change(row.id);
+    mainQueue.wake();
+    notify();
+    return row;
+  });
   ipcMain.handle("mintbot:topics", event => {
     botOnly(event);
-    return inputs.topics.list(publishedTopicEvents()).map(({progress:_progress,...topic})=>topic);
+    return activityTopics(true).map(({progress:_progress,...topic})=>topic);
   });
   ipcMain.handle("mintbot:topic", async (event, raw:unknown) => {
     botOnly(event);
     const {topicId, historyLimit}=z.object({topicId:z.uuid(),historyLimit:z.number().int().positive().optional()}).strict().parse(raw);
-    const topic=inputs.topics.get(topicId,publishedTopicEvents());
+    const topic=currentTopic(topicId);
     if (!topic) throw new Error("找不到当前对话中的主题。");
     const page=historyLimit ? await timeline.topicPage(topicReferences(topicId),{limit:historyLimit}) : {messages:[],hasOlder:false};
     botOnly(event);
     return {topic,...page};
   });
   ipcMain.handle("mintbot:tasks", async event => {
-    botOnly(event);
+    chatClient(event);
     const roleNames = new Map(callableTemplates("mintbot").list().items.map(role => [role.id,role.name]));
     return currentTasks().map(task => ({ id:task.id,runId:task.runId,revision:task.revision,kind:task.kind,title:task.title,
       state:task.state,paused:task.paused,projectId:task.projectId,projectName:task.projectName ?? (task.projectId && projects.get(task.projectId)?.name),
-      roleName:roleNames.get(task.preparedRole?.template?.id ?? ""),
+      roleName:roleNames.get(task.preparedRole?.template?.id ?? ""),executedModel:task.executedModel,executedThinking:task.executedThinking,
       sessionId:task.sessionId,instruction:(task.effectiveInstruction ?? task.instruction).slice(0,120) }));
   });
   ipcMain.handle("mintbot:session-directory", async event => {
@@ -2083,13 +2548,40 @@ export function createBotRuntime(host:BotHost, store:Store, coordinator:SessionC
     const result=await projectSessions.follow({projectId,sessionId,requestId,operationId,instruction},new AbortController().signal);
     return result.taskId;
   });
-  ipcMain.handle("mintbot:open-delivery", async (event,id:unknown) => {
+  function assertDeliveryAccess(event:Electron.IpcMainInvokeEvent,privateContent:boolean) {
+    const client=draftOwner(event);
+    if(headless?.devices && !headless.devices.get(client) || !privateContent && !canUseProjects(client)) throw new Error("此设备没有文件访问权限。");
+  }
+  function storedDelivery(event:Electron.IpcMainInvokeEvent,id:unknown) {
     botOnly(event);
-    const file = inputs.deliveredFile(z.uuid().parse(id));
+    const key=z.uuid().parse(id), file=inputs.deliveredFile(key), stored=deliveredFiles.get(key);
+    if(!file || file.identity!=="host-blob" || !stored || stored.owner!==file.owner || (!inputs.current(file.owner)&&!ledger.hasPublishedMainEvent(file.owner)&&!ledger.all().some(row=>row.runId===file.owner))) throw new Error("文件不属于当前对话或已失效。");
+    if(headless) assertDeliveryAccess(event,inputs.privateChatDigest(key)===stored.sha256);
+    return stored;
+  }
+  ipcMain.handle("mintbot:delivery-download",(event,id:unknown)=>storedDelivery(event,id));
+  ipcMain.handle("mintbot:delivery-info",(event,id:unknown)=>{
+    const {id:key,name,size,sha256}=storedDelivery(event,id);
+    return {id:key,name,size,sha256};
+  });
+  ipcMain.handle("mintbot:open-delivery", async (event,id:unknown) => {
+    const archived=deliveredFiles.get(z.uuid().parse(id));
+    if(archived){
+      const file=storedDelivery(event,id);
+      if(headless) return {name:file.name,base64:readFileSync(file.path).toString("base64")};
+      const target=await dialog.showSaveDialog({defaultPath:path.basename(file.name)});
+      if(!target.canceled&&target.filePath) await (await import("node:fs/promises")).copyFile(file.path,target.filePath);
+      return;
+    }
+    botOnly(event);
+    const key=z.uuid().parse(id), privateDigest=inputs.privateChatDigest(key);
+    if(headless) assertDeliveryAccess(event,!!privateDigest);
+    const file = inputs.deliveredFile(key);
     if (!file || (!inputs.current(file.owner) && !ledger.hasPublishedMainEvent(file.owner) && !ledger.all().some(row=>row.runId===file.owner)) || !sameDeliveredFile(file.path,file.identity)) throw new Error("交付文件已经移动或替换。");
     if (headless) {
-      if (statSync(file.path).size > 20 * 1024 * 1024) throw new Error("交付文件超过 20 MB。");
-      return { name: path.basename(file.path), base64: readFileSync(file.path).toString("base64") };
+      const bytes=await readMiBoReceiptBytes(file,privateDigest);
+      assertDeliveryAccess(event,!!privateDigest);
+      return {name:path.basename(file.path),base64:bytes.toString("base64")};
     }
     if (noteExtensions.slice(0,2).includes(path.extname(file.path).toLowerCase())) {
       const error = await shell.openPath(file.path);
@@ -2097,30 +2589,31 @@ export function createBotRuntime(host:BotHost, store:Store, coordinator:SessionC
     } else shell.showItemInFolder(file.path);
   });
   ipcMain.handle("mintbot:task-conversation",async (event,raw:unknown) => {
-    botOnly(event);
+    chatClient(event);
     const {taskId,runId} = runKey.parse(raw);
     const run = ledger.all().find(r => r.id === taskId && r.runId === runId);
     if (run?.trackedSession && run.projectId && run.sessionId && splitMiBoProject(run.projectId) && device.conversation) {
-      return device.conversation(run);
+      const messages=await device.conversation(run);
+      chatClient(event);return messages;
     }
     if (run?.trackedSession && run.projectId && run.sessionId) {
       const project=projects.get(run.projectId);
       if(!project?.exists)return [];
       const entries=await readProjectSessionBranch(run.sessionId,project.path);
-      botOnly(event);
-      return trackedConversation(entries,run.runId,run.instruction,sessionTurns.get(run.runId)?.live() ?? false);
+      chatClient(event);
+      chatClient(event);return trackedConversation(entries,run.runId,run.instruction,sessionTurns.get(run.runId)?.live() ?? false);
     }
     if (!run || !ownedTask(run)) return [];
     const file = workerFile(run);
     if (!existsSync(file)) return [];
     const SM = await getSessionManagerClass();
-    botOnly(event);
+    chatClient(event);
     return ownedConversation(SM.open(file,path.dirname(file)).getBranch(),runId,run.followUp ?? run.instruction);
   });
   ipcMain.handle("mintbot:task-input",async (event,raw:unknown) => {
     botOnly(event);
     const input = runKey.extend({version:z.number().int().positive(),text:z.string().trim().min(1).max(12000),
-      action:z.enum(["note","scope","continue"]),answerTo:z.string().min(1).optional(),requestId:z.uuid()}).parse(raw);
+      action:z.enum(["note","scope","continue"]),requiresReport:z.boolean().optional(),answerTo:z.string().min(1).optional(),requestId:z.uuid()}).parse(raw);
     const task = latest(input.taskId);
     if (!task) throw new Error("任务不存在。");
     if (input.action !== "continue") {
@@ -2149,7 +2642,7 @@ export function createBotRuntime(host:BotHost, store:Store, coordinator:SessionC
         return {runId:operationId,version:receipt.execution,status:receipt.state};
       }
       return continueOwned(task,input.text,input.requestId,input.version,{answerTo:input.answerTo,
-        requiresReport:task.kind === "research" ? reportRequirement(input.text) : undefined,sender:"user"});
+        requiresReport:input.requiresReport,sender:"user"});
     }
     if (task.kind === "session") {
       if (task.projectId && splitMiBoProject(task.projectId) && device.guide) {
@@ -2165,7 +2658,7 @@ export function createBotRuntime(host:BotHost, store:Store, coordinator:SessionC
     if (ledger.scope(task.runId).version !== input.version) throw new Error("任务范围已变化，请重新核对。");
     rememberRequest();
     return ledger.append(task.id,task.revision,input.requestId+"/task-dialog",input.text,input.action,false,undefined,input.version,
-      {projectId:task.projectId,publicOnly:false,day:localDay(),requiresReport:reportRequirement(input.text),answerTo:input.answerTo,originRequestId:input.requestId,sender:"user"});
+      {projectId:task.projectId,publicOnly:false,day:localDay(),requiresReport:input.requiresReport,answerTo:input.answerTo,originRequestId:input.requestId,sender:"user"});
   });
   async function stopSessionTask(task: MintBotTaskRun) {
     if (!host.active()) throw new Error("原对话已停用。");
@@ -2223,17 +2716,162 @@ export function createBotRuntime(host:BotHost, store:Store, coordinator:SessionC
   ipcMain.handle("mintbot:view", async (event, limit: unknown) => {
     const historyLimit = z.number().int().positive().optional().parse(limit) ?? 80;
     botOnly(event);
-    const {messages, hasOlder, sequence, replyCount} = await timeline.page(historyLimit);
+    const [{messages, hasOlder, sequence, replyCount},pins] = await Promise.all([timeline.page(historyLimit),timeline.pinnedReplies()]);
     botOnly(event);
     displayedReplyCount = Math.max(displayedReplyCount,replyCount);
     const current = activeSource(source);
     return {
-      profile:profile(), messages, hasOlder, sequence, generation, replyCount,
+      profile:profile(), messages, supportsContinuousChat:true, supportsTodos:true, supportsMessageReply:true, supportsUserReactions:true, supportsPinCheckReceipt:true, pins, checklists:inputs.pinChecklists(), hasOlder, sequence, generation, replyCount,
+      queuedRequestIds: inputs.visibleQueuedIds(messages.flatMap(m=>m.role==="user" && m.requestId ? [m.requestId] : [])),
       inputError, busy: !!turn || inputs.pending(), turnId: turn?.id, draftAttachments: [...drafts(event).values()].map(attachmentInfo),
       target: current && projects.get(current.projectId) ? {
         projectId: current.projectId, sessionId: current.sessionId,
       } : null,
     };
+  });
+  function pairedVoiceOwner(event:Electron.IpcMainInvokeEvent) {
+    botOnly(event);
+    const owner=draftOwner(event);
+    if(!headless?.devices?.get(owner))throw new Error("请先配对 MiBo，再使用全双工语音。");
+    return owner;
+  }
+  const activeCalls=new Map<string,{id:string;since:number;started?:boolean}>();
+  const activeCallId=(owner:string)=>{const c=activeCalls.get(owner);return c?.started?c.id:undefined;};
+  function voiceMode(owner:string,id:string,event:"started"|"ended"){
+    if(event==="started"){
+      if(activeCallId(owner)===id)return true;
+      if(activeCalls.get(owner)?.id!==id)return false;
+      inputs.callMode.started(owner,id);activeCalls.get(owner)!.started=true;
+    }else{
+      if(activeCalls.get(owner)?.id!==id)return false;
+      inputs.callMode.ended(owner,id);activeCalls.delete(owner);
+    }
+    return true;
+  }
+  ipcMain.handle("mintbot:voice-alpha-mode",(event,raw:unknown)=>{
+    const owner=pairedVoiceOwner(event);
+    const mode=z.union([
+      z.object({generation:z.string(),id:z.uuid(),event:z.enum(["started","ended"]),observedAt:z.number().finite().optional()}).strict(),
+      z.object({generation:z.string(),event:z.literal("reconcile-idle"),observedAt:z.number().finite()}).strict(),
+    ]).parse(raw);
+    if(!host.active()||mode.generation!==generation)return false;
+    if(mode.event!=="reconcile-idle")return voiceMode(owner,mode.id,mode.event);
+    const active=activeCalls.get(owner);
+    // A local observation made before this call existed cannot end it. Future times are not valid observations.
+    if(active&&active.since<mode.observedAt&&mode.observedAt<=Date.now())voiceMode(owner,active.id,"ended");
+    return true;
+  });
+  const lastRelayRefs=new Map<string,{id:string;seen:Set<string>}>();
+  let voiceSummary:AbortController|undefined;
+  const pendingVoiceSummaries:string[]=[];
+  function summarizeNextVoiceCall(){
+    if(voiceSummary||!host.active())return;
+    const id=pendingVoiceSummaries.shift();
+    if(!id)return;
+    const controller=voiceSummary=new AbortController();
+    void (async()=>{
+      const snapshot=voice.call(id);
+      if(!snapshot)return;
+      const signal=AbortSignal.any([controller.signal,AbortSignal.timeout(15_000)]);
+      const {name,model:selection}=profile();
+      const [runtime,model]=await cancellable(Promise.all([getModelRuntime(store),resolveMintBotModel(store,selection)]),signal);
+      if(!model||signal.aborted||!host.active())return;
+      const summary=await summarizeVoiceCall(runtime,model,snapshot.fragments,signal,{complete:snapshot.complete,name});
+      if(summary&&host.active()&&!signal.aborted&&voice.completeSummary(id,summary))notify();
+    })().catch(()=>{/* the durable extractive card remains usable */}).finally(()=>{
+      if(voiceSummary!==controller)return;
+      voiceSummary=undefined;
+      summarizeNextVoiceCall();
+    });
+  }
+  function liveSeed(gen:string,owner?:string){
+    if(!host.active()||gen!==generation)throw new Error("MiBo 对话已切换。");
+    return { rows:voice.rowsFor(owner,Date.now(),id=>!!inputs.originalRequest(id)).slice(-240), identity:profiles.identity() };
+  }
+  ipcMain.handle("mintbot:voice-alpha-history",(event,raw:unknown)=>{
+    const owner=pairedVoiceOwner(event);
+    const readScope=headless?.devices?.get(owner)?.access?.manage===true?undefined:owner;
+    const value=z.discriminatedUnion("kind",[
+      z.object({kind:z.literal("store"),record:voiceRecord}).strict(),
+      z.object({kind:z.literal("list")}).strict(),
+      z.object({kind:z.literal("detail"),id:z.uuid()}).strict(),
+
+      z.object({kind:z.literal("seed"),generation:z.string()}).strict(),
+    ]).parse(raw);
+    if(value.kind==="list")return voice.calls(readScope);
+    if(value.kind==="detail"){
+      const saved=voice.call(value.id,readScope);if(!saved)return;
+      return timeline.callResults(value.id,owner).then(info=>{
+        pairedVoiceOwner(event);return host.active()?{...saved,...info}:undefined;
+      });
+    }
+    if(value.kind==="seed")return liveSeed(value.generation,readScope);
+    return storeBoundVoiceRecord(owner,value.record);
+  });
+  function storeBoundVoiceRecord(owner:string,record:z.infer<typeof voiceRecord>){
+    if(!host.active()||record.generation!==generation)throw new Error("MiBo 对话已切换。");
+    // The trusted transport creates one empty record before opening its dedicated voice connection.
+    // A restored/late transcript is not a live call and must not grant model access.
+    const existing=voice.call(record.id);
+    const opening=!record.completed&&!record.fragments.length&&!record.handoffs?.length&&record.mediaStarted===undefined&&!existing;
+    if(!opening&&!voice.call(record.id,owner))throw new Error("当前设备不拥有这场通话。");
+    const result=storeVoiceRecord(record,owner);
+    if(record.handoffs?.length&&activeCalls.get(owner)?.id===record.id){
+      let cache=lastRelayRefs.get(owner);
+      if(cache?.id!==record.id){cache={id:record.id,seen:new Set()};lastRelayRefs.set(owner,cache);}
+      for(const h of record.handoffs)if(h.delivery&&!cache.seen.has(h.requestId)){
+        inputs.reserveRelay(owner,record.id,h.requestId,h.delivery);cache.seen.add(h.requestId);
+      }
+    }
+    if(record.completed){voiceMode(owner,record.id,"ended");if(lastRelayRefs.get(owner)?.id===record.id)lastRelayRefs.delete(owner);}
+    else if(opening){
+      const previous=activeCalls.get(owner);
+      if(previous)voiceMode(owner,previous.id,"ended");
+      activeCalls.set(owner,{id:record.id,since:Date.now()});
+    }
+    else if(record.mediaStarted!==undefined)voiceMode(owner,record.id,"started");
+    return result;
+  }
+  function storeVoiceRecord(record:z.infer<typeof voiceRecord>,owner:string){
+    if(!host.active()||record.generation!==generation)throw new Error("MiBo 对话已切换。");
+    const summarize=voice.append(record,owner);
+    if(record.completed)notify();
+    if(summarize&&pendingVoiceSummaries.length<8){
+      pendingVoiceSummaries.push(record.id);
+      summarizeNextVoiceCall();
+    }
+    return true;
+  }
+  // 旧 APK 留只读通话记录入口；不再在主机开启语音供应商或接收音频。
+  ipcMain.handle("mintbot:voice-mobile",async(event,raw:unknown)=>{
+    const owner=pairedVoiceOwner(event);
+    if(headless?.devices?.get(owner)?.access?.manage!==true)throw new Error("请先确认手机的 MiBo 管理权限。");
+    const value=z.discriminatedUnion("kind",[
+      z.object({kind:z.literal("status")}).strict(),
+      z.object({kind:z.literal("list")}).strict(),
+      z.object({kind:z.literal("detail"),id:z.uuid()}).strict(),
+    ]).safeParse(raw);
+    if(!value.success)throw new Error("此版本已改为手机直接连接语音供应商，请更新 EasyMint 手机版。");
+    if(value.data.kind==="status")return {configured:false,clientDirectRequired:true};
+    if(value.data.kind==="list")return voice.calls();
+    const id=value.data.id,saved=voice.call(id);
+    if(!saved)return;
+    const info=await timeline.callResults(id,owner);
+    return host.active()&&headless?.devices?.get(owner)?.access?.manage===true?{...saved,...info}:undefined;
+  });
+  ipcMain.handle("mintbot:voice-alpha-input",(event,raw:unknown)=>{
+    const owner=pairedVoiceOwner(event);
+    const {id,generation:gen,requestId}=z.object({id:z.uuid(),generation:z.string(),requestId:z.uuid()}).strict().parse(raw);
+    return gen===generation&&host.active()&&activeCallId(owner)===id?inputs.callInput(requestId,id,owner):null;
+  });
+  ipcMain.handle("mintbot:voice-alpha-reply",async(event,raw:unknown)=>{
+    const owner=pairedVoiceOwner(event);
+    const value=z.object({generation:z.string(),requestId:z.uuid()}).strict().parse(raw);
+    if(value.generation!==generation||!host.active())return;
+    if(inputs.inputOwner(value.requestId)!==owner)return;
+    const reply=await timeline.voiceReply(value.requestId);
+    pairedVoiceOwner(event);
+    if(value.generation===generation&&host.active())return reply;
   });
   ipcMain.handle("mintbot:history-page", async (event, raw: unknown) => {
     botOnly(event);
@@ -2243,21 +2881,25 @@ export function createBotRuntime(host:BotHost, store:Store, coordinator:SessionC
     if (!page) return null;
     return {generation, messages:page.messages, hasOlder:page.hasOlder, ...(before ? {} : {profile:profile()})};
   });
-  ipcMain.handle("mintbot:send", async (event, value: unknown) => {
+  ipcMain.handle("mintbot:send",(event,value)=>sendUser(event,value));
+  async function sendUser(event:Electron.IpcMainInvokeEvent,value:unknown) {
     botOnly(event);
-    const { text, requestId = randomUUID(), source: expected, attachmentIds = [], boundary } = z.object({
+    const { text:rawText, requestId = randomUUID(), source: expected, attachmentIds = [], boundary } = z.object({
       source: z.object({ projectId: z.string().nullable(), sessionId: z.string().optional() }).optional(),
       requestId: z.uuid().optional(),
-      text: z.string().trim().max(24_000),
+      text: z.string().max(24_000),
       attachmentIds: z.array(z.uuid()).max(attachmentCount).optional(),
-      boundary:z.object({generation:z.string(),sequence:z.number().int().nonnegative(),replyToNotice:z.string().min(1).max(1024).optional(),topicId:z.uuid().optional()}).optional(),
+      boundary:z.object({generation:z.string(),sequence:z.number().int().nonnegative(),replyToRef:z.string().min(1).max(1024).optional(),replyToNotice:z.string().min(1).max(1024).optional(),topicId:z.uuid().optional()}).optional(),
       destination: z.never().optional(),
     }).parse(value);
     if (boundary?.generation !== generation) throw new Error("对话已更新，请在当前窗口重新发送。");
+    const trimmed=rawText.trim();
+    const text=trimmed&&trimmed!==rawText&&voice.isHandoff(requestId)?rawText:trimmed;
     const attachments = drafts(event);
     if (inputs.has(requestId)) {
       if(!inputs.current(requestId))throw new Error("该消息属于已清空的对话。");
       if (text && inputs.inputText(requestId) !== text) throw new Error("此发送请求已绑定另一条消息。");
+      if(inputs.quotedRef(requestId)!==boundary.replyToRef)throw new Error("该请求已绑定另一条引用。");
       if(inputs.replyTopic(requestId)!==boundary.topicId)throw new Error("该发送请求已绑定另一个回复入口。");
       removeDraftFiles(event, attachmentIds);
       return "accepted";
@@ -2277,12 +2919,27 @@ export function createBotRuntime(host:BotHost, store:Store, coordinator:SessionC
       return file;
     });
     if (!text && !files.length) throw new Error("请输入消息或添加附件。");
-    if (boundary.topicId && !inputs.topics.get(boundary.topicId,publishedTopicEvents())) throw new Error("找不到当前对话中的主题。");
+    if (boundary.topicId && !currentTopic(boundary.topicId)) throw new Error("找不到当前对话中的主题。");
     const cutoff = Math.min(boundary.sequence,timeline.sequence());
+    if(boundary.replyToRef&&(boundary.topicId||boundary.replyToNotice))throw new Error("请选择单一回复目标。");
+    const quote=boundary.replyToRef?await timeline.quoteTarget(boundary.replyToRef,cutoff):undefined;
+    if(boundary.replyToRef){
+      chatClient(event);
+      if(!quote)throw new Error("原消息不属于当前对话或已经清除。");
+      // A second renderer may have retried this request while resolving the reference.
+      if(inputs.has(requestId))return sendUser(event,value);
+    }
+    const noticeRef=boundary.replyToNotice??(quote?.ref.startsWith(generation+":delivery/")?quote.ref.slice((generation+":delivery/").length):undefined);
     if (boundary.replyToNotice && !ledger.notices().some(notice => notice.id === boundary.replyToNotice && notice.sequence <= cutoff)) throw new Error("引用的回报不在本条消息可见的对话中。");
-    inputs.accept({ id: requestId, text, files, cutoff, replyToNotice:boundary.replyToNotice, topicId:boundary.topicId,
+    const clientId=headless?draftOwner(event):undefined;
+    const activeCall=clientId?activeCallId(clientId):undefined;
+    // A handoff reserved during an authenticated call may finish after hangup.
+    const relay=clientId&&headless?.devices?.get(clientId)?inputs.reservedRelay(clientId,requestId):undefined;
+    const callId=relay?.callId??(activeCall&&!voice.callHandoff(activeCall,requestId)?activeCall:undefined);
+    const relayDelivery=relay?.delivery??(callId&&files.some(file=>file.image?.type==="image")?"voice":undefined);
+    inputs.accept({ id: requestId, text, files, callId, relayDelivery, cutoff, quote, replyToNotice:noticeRef, topicId:boundary.topicId,
       source: origin ? { projectId: origin.projectId, sessionId: origin.sessionId } : undefined,
-      clientId: headless ? draftOwner(event) : undefined });
+      clientId },clientId?{active:!!activeCall}:undefined);
     idle.cancel();
     if (origin) acceptedSources.set(requestId, origin);
     notify();
@@ -2291,7 +2948,7 @@ export function createBotRuntime(host:BotHost, store:Store, coordinator:SessionC
     // retry uses the same request ID and only retries the cleanup.
     removeDraftFiles(event, files.map(file => file.id));
     return "accepted";
-  });
+  }
 
   function resolveInputSource(input: Pick<AcceptedInput,"id"|"source">): Source | undefined {
     const remembered = acceptedSources.get(input.id);
@@ -2307,7 +2964,7 @@ export function createBotRuntime(host:BotHost, store:Store, coordinator:SessionC
     const current = () => inputs.followUps.currentNotice(item, automaticFollowUpsEnabled());
     if (!current()) { inputs.followUps.releaseNotice(item); return; }
     const runId = item.notice.id;
-    if (item.notice.failures && existsSync(sessionFile)) {
+    if ((item.notice.failures || item.notice.reconcile) && existsSync(sessionFile)) {
       const SM = await getSessionManagerClass();
       signal.throwIfAborted();
       const receipt = backgroundPublications(SM.open(sessionFile, directory).getBranch()).get(runId);
@@ -2328,14 +2985,19 @@ export function createBotRuntime(host:BotHost, store:Store, coordinator:SessionC
         return { ...toolResult({ noted: true }), terminate: true };
       },
     });
-    const text = "后台关注核查资料\n" + JSON.stringify({ title: item.title, condition: item.condition,
+    const text = "后台关注核查资料\n" + JSON.stringify({ kind: item.notice.kind ?? "progress", title: item.title, condition: item.condition,
       previous: item.baseline, checkedAt: item.verified.at, result: item.verified.summary, evidence: item.verified.evidence });
     const releaseMemory = agents.memory?.holdForeground();
     let session: AgentSession | undefined;
     const abort = () => { void session?.abort().catch(queueError); };
     try {
-      session = await openAgent({ file: sessionFile, customTools: [note],
-        systemPrompt: profiles.replyPrompt() + runtimeContext + "\n当前是后台关注取得新证据后的回报。回看用户最近是否已知道或改变要求。仍有价值时，用正常答复说清哪件事、核实了什么、哪些还待确认，引用证据。无需告知时调用 note_follow_up。",
+      const instruction = item.notice.kind === "health"
+        ? "这项关注连续三次未能核实。直接告知用户哪项查不到、此次原因，不得说无变化或引用上次结论作为新证据。"
+        : item.notice.kind === "routine"
+        ? "用户要求每次核查都汇报。简短说明本次核实没有变化，并引用本次证据。"
+        : "当前是后台关注取得新证据后的回报。回看用户最近是否已知道或改变要求。仍有价值时，用正常答复说清哪件事、核实了什么、哪些还待确认，引用证据。无需告知时调用 note_follow_up。";
+      session = await openAgent({ file: sessionFile, customTools: item.notice.kind ? [] : [note],
+        systemPrompt: profiles.replyPrompt() + runtimeContext + "\n" + instruction,
         foregroundPolicy: { signal, cutoff, followUpContext: { text, required: true } } });
       watchMiBoUsage(session,headless?.usage,"follow-up-report",runId);
       signal.throwIfAborted();
@@ -2355,6 +3017,7 @@ export function createBotRuntime(host:BotHost, store:Store, coordinator:SessionC
       if (!replyId && !quiet) throw new Error("本次关注回报没有生成完整答复。");
       const publishedAt = Date.now();
       session.sessionManager.appendCustomEntry(mintBotFollowUpEnd, { runId, replyId, publishedAt });
+      if (replyId) headless?.notifyMessage?.(generation + "/follow-up/" + runId);
       inputs.followUps.finishNotice(item, replyId ? "reported" : "noted", publishedAt);
       if (replyId && item.topicId) {
         try { inputs.topics.record(item.topicId, { id: runId }, [{ kind: "message", ref: "pi/" + session.sessionId + "/" + replyId }]); }
@@ -2392,11 +3055,13 @@ export function createBotRuntime(host:BotHost, store:Store, coordinator:SessionC
         return;
       }
       const result = await runMainTurn(trigger,origin,controller.signal,cutoff);
-      if (input) inputs.finish(id,controller.signal.aborted ? "stopped" : "done");
+      if(input) inputs.finish(id,controller.signal.aborted ? "stopped" : "done");
       return result;
     } catch (error) {
       const reason = error instanceof Error ? error.message : String(error);
-      if (input) inputs.finish(id,controller.signal.aborted ? "stopped" : "failed",controller.signal.aborted ? undefined : reason);
+      if (input) {
+        inputs.finish(id,controller.signal.aborted ? "stopped" : "failed",controller.signal.aborted ? undefined : reason);
+      }
       else if (event) ledger.interruptMainEvent(event.id,reason);
       else if (scheduled) {
         if (controller.signal.aborted) return { text: "MiBo 的本次定时执行已中断。", interrupted: true };
@@ -2644,6 +3309,9 @@ export function createBotRuntime(host:BotHost, store:Store, coordinator:SessionC
       }
     },
     async pause(retire:boolean) {
+      activeCalls.clear();lastRelayRefs.clear();
+      pendingVoiceSummaries.length=0;
+      voiceSummary?.abort();
       // A cancelled snapshot cannot publish, even if the provider is still draining.
       idle.cancel();
       const checkingFollowUp = followUpClock.sleep();

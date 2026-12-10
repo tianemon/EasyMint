@@ -4,7 +4,7 @@ import path from "node:path";
 import type { MintBotReadCheck, MintBotCommandReceipt, MintBotCompanionState, MintBotTaskRun, MintBotTaskSender } from "../../shared/mintbot";
 import { verifiesRead } from "./mintbot-main-turn";
 import { compactLegacyMintBotLedger, decodeMintBotLedger, encodeMintBotLedger } from "./mintbot-ledger-format";
-import { dateBoundInstruction, latestTaskRuns, taskSummary, unquotedUserText } from "./mintbot-tasks";
+import { dateBoundInstruction, latestTaskRuns, taskSummary } from "./mintbot-tasks";
 
 type Receipt = NonNullable<MintBotTaskRun["inbox"]>[number];
 type Report = NonNullable<MintBotTaskRun["reports"]>[number];
@@ -52,6 +52,7 @@ function evidenceRequirement(wait?: Wait) {
   return wait?.requiresPassingTests ? "passing_tests" as const : wait?.requiresTestRuns ? "test_runs" as const : "reports" as const;
 }
 export type MintBotMainDisposition = {
+  pinReply?:true; checklist?:string[];
   outcome: "delivered" | "partial" | "needs_user" | "continued" | "noted";
   text?: string;
   observation?: MintBotReadCheck;
@@ -99,7 +100,7 @@ export type MintBotDeliveryReceipt = {
   noticeId?: string;
   replyEntryId?: string;
 };
-export type MintBotNotice = { sequence:number; timestamp: number; id: string; refs: string[]; sources: TaskRef[]; text: string; withFiles?: boolean; unscopedSynthesis?: true; mainEventId?: string; adoptedBy?: string; projects?: (string | null)[] };
+export type MintBotNotice = { pinReply?:true;checklist?:string[];sequence:number; timestamp: number; id: string; refs: string[]; sources: TaskRef[]; text: string; withFiles?: boolean; unscopedSynthesis?: true; mainEventId?: string; adoptedBy?: string; projects?: (string | null)[] };
 type Wait = {
   when: "results" | "decision";
   refs: TaskRef[];
@@ -168,27 +169,15 @@ function reportFileRefs(run: Row | undefined, runId: string, basis: number) {
 }
 
 function verificationRule(row: Row, basis = version(row)) {
-  const scope = row.entries?.filter(entry => entry.kind === "scope" && entry.version <= basis).at(-1);
   const revised = row.entries?.filter(entry => entry.kind === "scope" && entry.version <= basis && entry.verificationTargets !== undefined).at(-1);
   const targets = revised ? revised.verificationTargets : row.verificationTargets;
-  const instruction = scope?.text ?? row.instruction;
-  const clauses = unquotedUserText(instruction).split(/[，,。；;！？!?\n]/u);
   return {
     required: revised ? !!targets?.length : !!row.requiresCommand,
     targets: targets?.length ? targets : undefined,
     expectedExit: revised ? undefined : row.expectedVerificationExit,
-    kinds: (["test", "build", "check"] as const).filter(kind => {
-      const keyword = validationKeywords[kind];
-      return clauses.some(clause => keyword.test(clause) && !forbids(clause, keyword));
-    }),
   };
 }
 
-const validationKeywords = {
-  test: /测试|用例|\btests?\b/iu,
-  build: /构建|编译|\bbuild\b/iu,
-  check: /静态检查|类型检查|\b(?:lint|typecheck)\b/iu,
-};
 const validationLabels: Record<string, string> = {
   "verification:test": "测试", "verification:build": "构建", "verification:check": "静态检查",
 };
@@ -216,14 +205,13 @@ function verificationState(row: Row, commands = currentCommandAttempts(row)) {
   });
   const bound = !!rule.targets || labeled.length > 0 || rule.expectedExit !== undefined;
   const attempts = rule.targets || labeled.length ? labeled : rule.expectedExit !== undefined ? commands.slice(-1) : commands;
-  const legacyKinds = labeled.some(event => event.command.verificationId?.startsWith("verification:")) ? rule.kinds : [];
+  // Old class-labelled receipts lack the manifest of checks originally required.
+  const unscopedLegacy = !rule.targets && labeled.some(event => event.command.verificationId?.startsWith("verification:"));
   const unconfirmed = attempts.filter(event => event.kind !== "command_exit" || !Number.isInteger(event.command.exitCode) || event.command.interrupted);
   const hasExit = attempts.length > unconfirmed.length;
   const missing = rule.targets
     ? rule.targets.filter(target => !attempts.some(event => event.command.verificationId === target.id)).map(target => target.label)
-    : !rule.required ? [] : legacyKinds.length > 1
-      ? legacyKinds.filter(kind => !attempts.some(event => event.command.verificationId === "verification:" + kind))
-        .map(kind => validationLabels["verification:" + kind])
+    : !rule.required ? [] : unscopedLegacy ? ["旧记录未登记验证清单"]
       : !(bound ? attempts.length : hasExit) ? ["本轮验证"] : [];
   const outstanding = bound ? unconfirmed : [];
   // A bound check has a known pass condition. Other commands are execution receipts for the Agent to interpret.
@@ -402,6 +390,7 @@ function visible(run: Row): MintBotTaskRun {
   const scope = run.entries?.filter(entry => entry.kind === "scope").at(-1);
   return {
     id, kind, title, state, runId: run.runId, revision: run.revision, instruction: run.instruction,
+    executedModel:run.executedModel, executedThinking:run.executedThinking,
     muted: run.muted, paused: run.paused, receivedDay: run.receivedDay, followUpDay: run.followUpDay,
     effectiveInstruction: scope?.text, effectiveDay: scope?.day,
     projectId: run.projectId, projectName: run.projectName, followUp: run.followUp, result: run.result, error: run.error,
@@ -505,7 +494,7 @@ export class MintBotHandoff {
   }
 
   all(): MintBotTaskRun[] {
-    return this.rows().map(row => ({ ...taskSummary(row), trackedSession:row.trackedSession, requiresCommand:row.requiresCommand, verificationTargets:row.verificationTargets, expectedVerificationExit:row.expectedVerificationExit, preparedRole: row.preparedRole, workerSettings: row.workerSettings, reportPath:row.reportPath, finalOnly:row.finalOnly, muted:row.muted, requiresReport:row.requiresReport, workspace: row.workspace, requestId: row.requestId, parentRunId: row.parentRunId,
+    return this.rows().map(row => ({ ...taskSummary(row), executedModel:row.executedModel, executedThinking:row.executedThinking, trackedSession:row.trackedSession, requiresCommand:row.requiresCommand, verificationTargets:row.verificationTargets, expectedVerificationExit:row.expectedVerificationExit, preparedRole: row.preparedRole, workerSettings: row.workerSettings, reportPath:row.reportPath, finalOnly:row.finalOnly, muted:row.muted, requiresReport:row.requiresReport, workspace: row.workspace, requestId: row.requestId, parentRunId: row.parentRunId, assignment:row.assignment,
       scopeVersion:version(row), followUp: row.followUp, receivedDay: row.receivedDay, followUpDay: row.followUpDay, error: row.error, result: row.result,
       effectiveInstruction: row.entries?.filter(entry => entry.kind === "scope").at(-1)?.text }));
   }
@@ -537,6 +526,11 @@ export class MintBotHandoff {
   hasUnpublishedFinal(runId: string) {
     const row = this.rows().find(r => r.runId === runId);
     return row?.state === "result" && !!row.deliveries?.some(d => d.kind === "final" && !d.handled && d.publishedAt === undefined);
+  }
+
+  unpublishedFinalRuns() {
+    return new Set(this.rows().filter(row => row.state === "result"
+      && row.deliveries?.some(d => d.kind === "final" && !d.handled && d.publishedAt === undefined)).map(row => row.runId));
   }
 
   /** Pair execution state with what the user can actually see at this turn's cutoff. */
@@ -679,12 +673,13 @@ export class MintBotHandoff {
     this.mutate(runId, row => { row.executionTools = [...tools]; row.executionMode = mode; });
   }
 
-  transition(update: Pick<MintBotTaskRun, "runId" | "state" | "error" | "result" | "sessionId">, basis?: number) {
+  transition(update: Pick<MintBotTaskRun, "runId" | "state" | "error" | "result" | "sessionId">, basis?: number,
+    execution?: Pick<MintBotTaskRun, "executedModel" | "executedThinking">) {
     const rows = this.rows();
     const current = rows.find(r => r.runId === update.runId);
     if (!current) throw new Error("执行记录不存在。");
     if (current.sessionId && update.sessionId && current.sessionId !== update.sessionId) throw new Error("执行目标已绑定。");
-    this.persistRun({ ...current, state: update.state, result: update.result, error: update.error,
+    this.persistRun({ ...current, ...execution, state: update.state, result: update.result, error: update.error,
       sessionId: current.sessionId ?? update.sessionId }, basis,rows);
   }
 
@@ -903,7 +898,7 @@ export class MintBotHandoff {
     });
   }
 
-  waitFor(ids: string[], when: Wait["when"], quote: string, notifyQuote: string | undefined, requestId: string, publishOnReady = false, quietSources = false, requireRuns = requiresTestRuns(quote), requirePasses = requiresPassingTests(quote), recheck?: MintBotReadCheck) {
+  waitFor(ids: string[], when: Wait["when"], quote: string, notifyQuote: string | undefined, requestId: string, publishOnReady = false, quietSources = false, requireRuns = false, requirePasses = false, recheck?: MintBotReadCheck) {
     const rows = this.rows();
     const refs = [...new Set(ids)].map(id => {
       const row = rows.filter(r => r.id === id).sort((a,b) => b.revision - a.revision)[0];
@@ -1171,7 +1166,7 @@ export class MintBotHandoff {
     if (row.wait?.recheck && disposition.outcome === "delivered" && !verifiesRead(row.wait.recheck,disposition.observation)) {
       throw new Error("这项委托还缺本轮对原目标的复查回执。");
     }
-    review.disposition = {outcome:disposition.outcome, ...(text ? {text} : {}),
+    review.disposition = {outcome:disposition.outcome, ...(disposition.pinReply?{pinReply:true}:{}), ...(disposition.checklist?{checklist:disposition.checklist}:{}), ...(text ? {text} : {}),
       ...(disposition.observation ? {observation:disposition.observation} : {}),
       ...(disposition.projects ? {projects:[...new Set(disposition.projects)]} : {})};
     delete item.afterInput;
@@ -1323,7 +1318,7 @@ export class MintBotHandoff {
         const unscoped = (legacySynthesis && item.kind === "parent") || (presentation?.text && !projects);
         notices.push({ sequence:item.publishedSeq ?? 0, timestamp: item.publishedAt, order: item.order, id, refs,
           sources: row.wait ? sources : [{ id: row.id, runId: row.runId, version: item.version }], text: item.review?.disposition?.text ?? item.presentation?.text ?? item.text,
-          ...(item.review?.disposition ? {mainEventId:item.review.id} : {}),
+          ...(item.review?.disposition ? {mainEventId:item.review.id,pinReply:item.review.disposition.pinReply,checklist:item.review.disposition.checklist} : {}),
           ...(item.presentation ? {adoptedBy:item.presentation.requestId} : {}),
           withFiles:["final","parent","incomplete"].includes(item.kind) || !!item.review?.disposition,
           ...(projects ? {projects} : {}),
@@ -1339,73 +1334,4 @@ export class MintBotHandoff {
     const visible = options?.taskIds ? all.filter(n => n.refs.some(id => options.taskIds!.has(id))) : all;
     return options?.limit === undefined ? visible : visible.slice(Math.max(0, visible.length - options.limit));
   }
-}
-
-// A quoted substring cannot override a prohibition in the user's full sentence.
-const hypothetical = /举例|例如|假设我说|先讨论|只讨论|考虑是否|不要执行|do not execute|for example|considering whether/i;
-const negative = /不(?:需要|想|希望|用|必|要|准|可|能|得|应|再|愿|打算|允许)|无[须需]|禁止|(?<![分特区差识辨])别|勿|do not|don't|no need|never/i;
-
-function forbids(user: string, action: RegExp) {
-  return user.split(/[，,。；;！!？?\n]/u).some(clause => {
-    const no = negative.exec(clause);
-    return !!no && action.test(clause.slice(no.index));
-  });
-}
-
-export function requiresPassingTests(text: string) {
-  const direct = unquotedUserText(text);
-  if (forbids(direct, /通过|成功|pass|succeed/iu)) return false;
-  return /(?:都|均|全部|每项|各项|测试|验证|用例|构建).{0,20}(?:通过|成功)(?:了)?(?:以后|之后|后|才|再)|(?:all.{0,20}(?:tests|checks|builds)|(?:once|after|when).{0,20}(?:tests|checks|builds)).{0,14}(?:passed?|succeed(?:ed)?)/iu.test(direct);
-}
-
-// Distinguish waiting for a new execution from comparing records already supplied.
-export function requiresTestRuns(text: string, suggested = false) {
-  const direct = unquotedUserText(text);
-  let existingRecordsOnly = false;
-  for (const clause of direct.split(/[，,。；;！？!?\n]/u)) {
-    const action = /实测|真机(?:测试|验证|上跑)|实际(?:测试|验证|运行|跑|测)|运行测试|都跑/iu.exec(clause);
-    if (!action) continue;
-    const before = clause.slice(0, action.index);
-    const after = clause.slice(action.index + action[0].length);
-    if (/(?:不用|不必|不要|无需|无须|不需要|(?<![分特区差识辨])别).{0,8}$/u.test(before)
-      || /^(?:的)?(?:报告|记录|数据|日志|材料|证据)/u.test(after)) {
-      existingRecordsOnly = true;
-      continue;
-    }
-    if (/(?:必须|务必|先|分别|各自|都要|亲自).{0,12}$/u.test(before)
-      || /^(?:都|均|全部|成功|已|各自|执行|测试|一遍|一轮|一下|了)*(?:完成|跑完|测完|完毕|结束|通过|过|完)?(?:了)?(?:以后|之后|后|才|再)/u.test(after)) return true;
-  }
-  if (/(?:once|after|when).{0,50}(?:tests? (?:have |has )?(?:run|passed|finished)|tested on)/iu.test(direct)) return true;
-  return suggested && !existingRecordsOnly;
-}
-
-/** Check a task control against the user's own instruction, not text pasted as a reference. */
-export function authorizedResearchControl(user: string, action: "stop" | "mute" | "unmute", quote = user) {
-  if (!quote.trim() || !user.includes(quote)) return false;
-  // Keep offsets for matching the cited span. Reference introductions apply to
-  // the material that follows them; a direct request before the material survives.
-  const masked = unquotedUserText(user.replace(
-    /```[\s\S]*?(?:```|(?![\s\S]))|~~~[\s\S]*?(?:~~~|(?![\s\S]))|^[ \t]*(?:>|(?:用户|助手|Bot|User|Assistant)[：:])[^\n]*/gimu,
-    match => " ".repeat(match.length),
-  ));
-  const direct = masked.split(/(?:仅供参考|仅作参考|只供参考|for reference only)\s*[:：\n]/iu)[0];
-  if (hypothetical.test(direct) || /(?:以上|上述)(?:内容)?仅(?:供|作)参考/u.test(direct)) return false;
-  const mute = /等我(?:再)?问|我问(?:了|时)?再(?:说|报|告诉)|(?:先别|别再|不要|不用|不必|无需|(?<![分特区差识辨])别|暂停|停掉|停止|取消)(?:再|主动|给我|这项任务的)?(?:主动)?(?:报|汇报|通知|提醒|打扰|告诉我)|(?:do not|don't|stop) (?:notifying|notify|reminding|remind|reporting|sending (?:me )?updates)|only (?:tell|report).*when I ask/iu;
-  const stop = /停(?:一下|一停|下|掉|了|止|手|吧)|暂停|中止|终止|取消|不用(?:再)?(?:查|做|跑|继续|测)|(?:别|不要)(?:再|继续)?(?:查|做|跑|测)|不(?:查|做)了|^\s*(?:请|先)?停\s*$|\b(?:stop|cancel|abort)\b/iu;
-  const resume = /(?:恢复|继续|照常|可以|记得).{0,10}(?:报|通知|提醒|告诉我)|(?:完成|查完|有结果|好了).{0,8}(?:报|通知|提醒|告诉我)|\b(?:resume notifications|notify me|tell me when)\b/iu;
-  const rule = action === "stop" ? stop : action === "mute" ? mute : resume;
-  for (const part of direct.matchAll(/[^，,。；;！？!?\n]+/gu)) {
-    const clause = part[0];
-    if (/如何|怎么|要不要|该不该|是否(?:应该|应当|需要)|是什么意思|how (?:do|to)|what does/iu.test(clause)) continue;
-    if (action === "stop" && (mute.test(clause) || forbids(clause, /停|取消|中止|终止|\b(?:stop|cancel|abort)\b/iu) || /没让你.{0,8}停/u.test(clause))) continue;
-    if (action === "mute" && /(?:不要|不用|别)(?:暂停|停止|取消)/u.test(clause)) continue;
-    if (action === "unmute" && (mute.test(clause) || forbids(clause, resume))) continue;
-    const cue = rule.exec(clause);
-    if (!cue) continue;
-    const start = part.index + cue.index;
-    for (let at = user.indexOf(quote); at >= 0; at = user.indexOf(quote, at + quote.length)) {
-      if (at <= start && start + cue[0].length <= at + quote.length) return true;
-    }
-  }
-  return false;
 }

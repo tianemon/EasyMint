@@ -23,4 +23,20 @@ function prepareWindowsMxc(projectDir, arch) {
   fs.rmSync(path.join(destination, "node_modules", "@microsoft", "mxc-sdk", "bin", unneededArch), { recursive: true, force: true });
 }
 
-module.exports = { prepareWindowsMxc, verifyWindowsMxc };
+// Fresh DEV checkouts lack the generated native SDK; packaged builds prepare it separately.
+function ensureWindowsDevMxc(projectDir, arch = process.arch) {
+  const dest = path.join(projectDir, "temp", "runtime-resources", "windows", arch, "mxc-sdk");
+  const source = path.join(projectDir, "resources", "windows-mxc");
+  const check = () => {
+    if (!fs.readFileSync(path.join(source, "package-lock.json")).equals(fs.readFileSync(path.join(dest, "package-lock.json")))) {
+      throw new Error("Windows MXC dependency lock changed");
+    }
+    const fromSdk = require("node:module").createRequire(path.join(dest, "package.json"));
+    fromSdk.resolve("@microsoft/mxc-sdk/v1");
+    fromSdk("koffi");
+    verifyWindowsMxc(dest, arch);
+  };
+  try { check(); } catch { prepareWindowsMxc(projectDir, arch); check(); }
+}
+
+module.exports = { prepareWindowsMxc, verifyWindowsMxc, ensureWindowsDevMxc };

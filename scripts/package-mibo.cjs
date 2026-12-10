@@ -4,10 +4,11 @@ const { createHash, randomUUID } = require("node:crypto");
 const { pipeline } = require("node:stream/promises");
 
 const project = path.join(__dirname, "..");
-const { version } = require("../package.json");
+const { version: desktopVersion } = require("../package.json");
 const fixedDate = new Date(0);
 
-async function packageMiBo(entry = path.join(project, "app/main/dist/mibo-host.cjs")) {
+async function packageMiBo(entry = path.join(project, "app/main/dist/mibo-host.cjs"), version = desktopVersion) {
+  if (!/^\d+\.\d+\.\d+(?:-(?:alpha|beta|rc)\.\d+)?$/u.test(version) || require("semver").valid(version)!==version) throw new Error("Invalid MiBo release version");
   const { TarArchive } = await import("archiver");
   const files = [];
   function add(file, name, mode = 0o644) {
@@ -42,7 +43,10 @@ async function packageMiBo(entry = path.join(project, "app/main/dist/mibo-host.c
   try {
     for (const { bytes, name, mode } of files) archive.append(bytes, { name, mode, date: fixedDate });
     await Promise.all([archive.finalize(), written]);
+    const sha256 = createHash("sha256").update(fs.readFileSync(staging)).digest("hex");
     fs.renameSync(staging, output);
+    fs.writeFileSync(staging, JSON.stringify({schema:1,version,sha256})+"\n", {mode:0o644});
+    fs.renameSync(staging,path.join(path.dirname(entry),"mibo-release.json"));
     return output;
   } catch (error) {
     archive.destroy();

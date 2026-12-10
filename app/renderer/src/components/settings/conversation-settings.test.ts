@@ -15,6 +15,8 @@ import { AgentTab } from "./AgentTab";
 import { CollaborationModePicker } from "../CollaborationModePicker";
 import { useConversationStore } from "../../stores/conversation-store";
 import { SettingsDialog } from "../SettingsDialog";
+import { openMiBoSettings } from "../../lib/settings-navigation";
+import { MintBotControls } from "./MintBotControls";
 import { useCollaborationModes } from "../../hooks/useCollaborationModes";
 
 let host: HTMLDivElement, root: Root;
@@ -72,19 +74,18 @@ it.each([false, true])("refreshes an untouched editor but preserves a dirty draf
   expect(saveMain.mock.lastCall?.[1]).toBe(dirty ? "old-revision" : "fresh-revision");
 });
 
-it("groups development chat and the global assistant under Conversations and keeps the inline profile editable",async()=>{
+it("keeps development chat editable in EasyMint without duplicating MiBo settings",async()=>{
   Object.assign(window.electronAPI,{mintBot:{
     availability:async()=>({enabled:true,generation:"initial",revision:0}),
     onChange:()=>()=>{},
   }});
   await act(async()=>root.render(createElement(AgentTab)));
   expect(host.querySelector('button[aria-pressed="true"]')?.textContent).toBe("聊天对话");
-  expect([...host.querySelectorAll("section h3")].map(heading=>heading.textContent)).toEqual(["全局助手","开发对话"]);
+  expect([...host.querySelectorAll("section h3")].map(heading=>heading.textContent)).toEqual(["开发对话"]);
   const form=host.querySelector('form[aria-label="开发对话"]')!;
   expect(form).not.toBeNull();expect(document.querySelector('[role="dialog"]')).toBeNull();
   expect(form.closest("section")?.querySelector("h3")?.textContent).toBe("开发对话");
-  expect(host.querySelector('[role="switch"][aria-label="MiBo"]')?.closest("section")?.querySelector("h3")?.textContent).toBe("全局助手");
-  expect(host.querySelector('[role="switch"][aria-label="MiBo"]')?.closest("section")?.querySelectorAll("button")).toHaveLength(1);
+  expect(host.querySelector('[role="switch"][aria-label="MiBo"]')).toBeNull();
   expect(form.querySelector('input[type="file"]')).not.toBeNull();
   await input(form.querySelector('input:not([type="file"])')!,"Mori");
   await act(async()=>form.dispatchEvent(new Event("submit",{bubbles:true,cancelable:true})));
@@ -298,14 +299,14 @@ it("keeps the inline profile mounted while saving and releases settings navigati
  const close=vi.fn();await act(async()=>root.render(createElement(SettingsDialog,{open:true,initialTab:'agent',onClose:close})));
  const form=host.querySelector('form[aria-label="开发对话"]')!;await input(form.querySelectorAll('textarea')[1]!,'Inline draft protected');
  await act(async()=>form.dispatchEvent(new Event('submit',{bubbles:true,cancelable:true})));
- expect([...host.querySelectorAll<HTMLButtonElement>('.settings-header-tab,.settings-header .dialog-close-button')].every(button=>button.disabled)).toBe(true);
+ expect([...host.querySelectorAll<HTMLButtonElement>('.em-settings-sidebar button')].every(button=>button.disabled)).toBe(true);
  expect([...host.querySelectorAll<HTMLButtonElement>('button')].find(button=>button.textContent==='协作模式')!.disabled).toBe(true);
  await act(async()=>window.dispatchEvent(new KeyboardEvent('keydown',{key:'Escape',bubbles:true})));
  expect(close).not.toHaveBeenCalled();expect(form.isConnected).toBe(true);
  await act(async()=>fail(new Error('synthetic inline save failure')));
  expect(form.querySelectorAll('textarea')[1]!.value).toBe('Inline draft protected');
- expect(host.querySelector<HTMLButtonElement>('.settings-header .dialog-close-button')!.disabled).toBe(false);
- await act(async()=>host.querySelector<HTMLButtonElement>('.settings-header .dialog-close-button')!.click());expect(close).toHaveBeenCalledOnce();
+ expect(host.querySelector<HTMLButtonElement>('.em-settings-back')!.disabled).toBe(false);
+ await act(async()=>host.querySelector<HTMLButtonElement>('.em-settings-back')!.click());expect(close).toHaveBeenCalledOnce();
 });
 
 it("binds the destructive MintBot confirmation to the chat displayed when it opened", async () => {
@@ -316,8 +317,7 @@ it("binds the destructive MintBot confirmation to the chat displayed when it ope
   });
   Object.assign(window.electronAPI,{mintBot:{availability:async () => state, configure,
     onChange:(listener:()=>void) => {refresh=listener;return () => {};}}});
-  const close = vi.fn();
-  await act(async () => root.render(createElement(SettingsDialog,{open:true,initialTab:"agent",onClose:close})));
+  await act(async () => root.render(createElement(MintBotControls)));
   await act(async () => host.querySelector<HTMLButtonElement>('button[role="switch"][aria-label="MiBo"]')!.click());
   const dialog=document.querySelector<HTMLElement>('.mintbot-confirm[role="dialog"]')!;
   expect(dialog.closest(".z-modal")).toBeTruthy();
@@ -326,7 +326,6 @@ it("binds the destructive MintBot confirmation to the chat displayed when it ope
   await act(async () => dialog.querySelector<HTMLButtonElement>('[data-tone="danger"]')!.click());
   expect(configure).toHaveBeenCalledExactlyOnceWith({...original,enabled:false,clear:true});
   expect(host.querySelector('[role="alert"]')?.textContent).toContain("状态已变化");
-  expect(close).not.toHaveBeenCalled();
 });
 it("does not confuse temporary send blocking with a created conversation",async()=>{
  const get=vi.fn(async()=>['ui-design']);window.electronAPI.conversation.getModes=get;
@@ -336,4 +335,69 @@ it("does not confuse temporary send blocking with a created conversation",async(
  expect(get).toHaveBeenCalledExactlyOnceWith('__new_waiting',undefined,false);expect(current.editable).toBe(false);
  await act(async()=>root.render(createElement(Harness,{blocked:false})));
  expect(current.editable).toBe(true);expect(get).toHaveBeenCalledOnce();
+});
+
+it("opens MiBo settings in this workspace, remembers independent categories, and returns focus without clearing the source draft", async () => {
+  const React=await import("react");
+  const availability=vi.fn(async()=>({enabled:false,generation:"1",revision:0}));
+  Object.assign(window.electronAPI,{mintBot:{availability,onChange:()=>()=>{}}});
+  function Harness(){
+    const [open,setOpen]=React.useState(false);
+    return createElement(React.Fragment,null,
+      createElement("input",{id:"source-draft",hidden:open,defaultValue:"unsent draft"}),
+      createElement(SettingsDialog,{open,initialTab:"agent",onClose:()=>setOpen(false),onRequestOpen:()=>setOpen(true)}));
+  }
+  await act(async()=>root.render(createElement(Harness)));
+  const source=host.querySelector<HTMLInputElement>("#source-draft")!;
+  source.focus();
+  await act(async()=>openMiBoSettings("voice"));
+  const title=()=>host.querySelector("h1")?.textContent;
+  expect(title()).toBe("本机语音");expect(host.querySelector('[role="dialog"]')).toBeNull();
+  expect(document.activeElement).toBe(host.querySelector(".em-settings-back"));
+  expect(availability).not.toHaveBeenCalled();
+  expect(host.querySelector(".em-settings-title > span")).toBeNull();
+  await clickText("EasyMint");
+  expect(host.querySelector(".em-settings-title > span")).toBeNull();
+  expect(host.querySelector('nav [aria-current="page"]')?.textContent).toBe(title());
+  expect(host.querySelector('form[aria-label="开发对话"]')).not.toBeNull();
+  await clickText("MiBo");
+  expect(title()).toBe("本机语音"); expect(host.querySelectorAll("nav button")).toHaveLength(6);
+  await clickText("界面");
+  expect(title()).toBe("界面");
+  expect(host.querySelector('[role="switch"][aria-label="输入框光效"]')).not.toBeNull();
+  expect(availability).not.toHaveBeenCalled();
+  await clickText("返回主界面");
+  expect(host.querySelector("[data-settings-workspace]")).toBeNull();
+  expect(source.value).toBe("unsent draft");expect(document.activeElement).toBe(source);
+});
+
+it("shows the permission reason rather than loading private provider data for a connected non-manager", async()=>{
+  const providers=vi.fn(), models=vi.fn();
+  Object.assign(window.electronAPI,{mintBot:{
+    availability:async()=>({enabled:true,link:{state:"connected",instanceId:"fixture-remote",access:{manage:false}}}),
+    profile:async()=>({name:"Fixture",style:"maid"}),onChange:()=>()=>{},providers,models,
+  }});
+  await act(async()=>root.render(createElement(SettingsDialog,{open:true,initialTab:"agent",onClose:()=>{}})));
+  await act(async()=>openMiBoSettings("models"));
+  expect(host.querySelector("h1")!.textContent).toBe("模型与工具");
+  expect(host.querySelector('[role="status"]')?.textContent).toContain("权限");
+  expect(providers).not.toHaveBeenCalled();expect(models).not.toHaveBeenCalled();
+});
+
+it.each([false,true])("returns a removed MiBo context-menu item to the sidebar launcher without using its label (MiBo open=%s)", async(active)=>{
+  const React=await import("react");Object.assign(window.electronAPI,{mintBot:{}});
+  function MenuFixture(){
+    const [open,setOpen]=React.useState(false),[menu,setMenu]=React.useState(true);
+    return createElement("div",{className:"shell-v3","data-mibo-open":active||undefined},
+      createElement("aside",{className:"sidebar",hidden:open},
+        createElement("button",{className:"mintbot-launcher","aria-label":"Personal name"},"Launch"),
+        createElement("button",{"data-settings-launcher":"easymint"},"EM")),
+      menu && createElement("button",{id:"gone",onClick:()=>{setMenu(false);openMiBoSettings("voice");}},"Option"),
+      createElement(SettingsDialog,{open,onRequestOpen:()=>setOpen(true),onClose:()=>setOpen(false)}));
+  }
+  await act(async()=>root.render(createElement(MenuFixture)));
+  const item=host.querySelector<HTMLButtonElement>("#gone")!;
+  await act(async()=>{item.focus();item.click();});
+  expect(item.isConnected).toBe(false);await clickText("返回主界面");
+  expect(document.activeElement).toBe(host.querySelector(".mintbot-launcher"));
 });

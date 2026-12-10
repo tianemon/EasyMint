@@ -1,3 +1,4 @@
+import { clearVoiceHistory } from "./mintbot-voice-history";
 import {app,BrowserWindow, ipcMain} from "electron";
 import {randomUUID} from "node:crypto";
 import {lstatSync,rmSync} from "node:fs";
@@ -68,6 +69,7 @@ export function registerBotHost(base:string,create:(host:BotHost)=>Runtime,trans
     const db=lstatSync(path.join(base,"inputs.sqlite"),{throwIfNoEntry:false});
     if(db && !db.isFile())throw new Error("聊天输入库已被重定向或替换，保留原件。");
     new MintBotInputs(base,state.purge).clearHistory();
+    clearVoiceHistory(base,state.purge);
     rmSync(botSessionFile(base, state.purge), { force: true });
     const { purge: _completed, ...configuration } = state;
     save(configuration);
@@ -96,7 +98,7 @@ export function registerBotHost(base:string,create:(host:BotHost)=>Runtime,trans
             return cb(e,...args);
           }
           if(!active())throw new Error("MintBot 已停用或正在切换对话。");
-          if(channel==="mintbot:models" || channel==="mintbot:save-profile") authorize(e,botWindows,true);
+          if(channel==="mintbot:models" || channel==="mintbot:save-profile" || channel==="mintbot:save-appearance") authorize(e,botWindows,true);
           const admitted=cycle;
           const result=cb(e,...args);
           if(result && typeof (result as {then?:unknown}).then==="function")return Promise.resolve(result).then(value=>{

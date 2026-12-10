@@ -108,6 +108,29 @@ describe("pi-native configuration", () => {
     await reopened.setNativeAi({});
     expect((await reopened.getRuntime()).getModel("local", "easymint-auto")).toBeUndefined();
   });
+  it("新增生图端点时可以同时选中它（校验必须看得见尚未落盘的端点）", async () => {
+    const { store } = fixture();
+    const repo = await NativeConfig.create(store);
+    const endpoint = { id: "em-image-t1", name: "gpt-image-2", protocol: "openai", baseUrl: "https://example.invalid/v1", model: "gpt-image-2", apiKey: "sk-test" };
+    await repo.setNativeAi({ customImages: [endpoint], imageModel: { provider: endpoint.id, model: endpoint.model } });
+    expect(store.getSettings().nativeAi?.imageModel).toEqual({ provider: endpoint.id, model: endpoint.model });
+    expect((await repo.getRuntime()).getModelOfType("image", endpoint.id, endpoint.model)).toBeDefined();
+  });
+
+  it("保存被校验拒绝时回滚按新配置注册的端点（runtime 不得残留未落盘状态）", async () => {
+    const { store } = fixture();
+    const repo = await NativeConfig.create(store);
+    const kept = { id: "em-image-t1", name: "gpt-image-2", protocol: "openai", baseUrl: "https://example.invalid/v1", model: "gpt-image-2", apiKey: "sk-test" };
+    await repo.setNativeAi({ customImages: [kept] });
+    const runtime = await repo.getRuntime();
+    const rejected = { ...kept, id: "em-image-t2", model: "wanx-v1" };
+    await expect(repo.setNativeAi({ customImages: [kept, rejected], imageModel: { provider: "openrouter", model: "ghost" } }))
+      .rejects.toThrow("Image model is unavailable");
+    expect(runtime.getModelOfType("image", rejected.id, rejected.model)).toBeUndefined();
+    expect(runtime.getModelOfType("image", kept.id, kept.model)).toBeDefined();
+    expect(store.getSettings().nativeAi?.customImages?.map(endpoint => endpoint.id)).toEqual([kept.id]);
+  });
+
   it("rolls back files and virtual-model registration when the synchronous projection fails", async () => {
     const { store, file } = fixture();
     atomicWrite(file("models"), encode({ providers: { local: { api: "openai-completions", baseUrl: "http://example.invalid", apiKey: "fixture",
@@ -178,6 +201,40 @@ describe("pi-native configuration", () => {
     expect(read(path.join(cache, "valid.json")).provider).toBe(custom.id);
     expect(read(path.join(cache, "ghost.json")).provider).toBeUndefined();
     expect(read(path.join(cache, "ghost.json")).model).toBeUndefined();
+  });
+
+  it("clears a cached model name that no configured provider lists", async () => {
+    const { dir, store } = await seeded({ apiProviders: { current: custom.id, configs: { [custom.id]: custom } } });
+    const cache = path.join(dir, "session-cache");
+    fs.mkdirSync(cache, { recursive: true });
+    atomicWrite(path.join(cache, "known.json"), encode({ model: "test-model" }));
+    atomicWrite(path.join(cache, "orphan.json"), encode({ model: "deepseek-v4-flash" }));
+    await NativeConfig.create(store);
+    expect(read(path.join(cache, "known.json")).model).toBe("test-model");
+    // 只在已删除供应商名下出现过的模型名（现格式缓存不记 provider）→ 解析必失败，清掉
+    expect(read(path.join(cache, "orphan.json")).model).toBeUndefined();
+  });
+
+  it("keeps a cached model that another configured provider still lists", async () => {
+    // 当前供应商是 custom，缓存里的模型属于 custom-two：切回来还要能恢复，不能按当前供应商判断
+    const two = { ...custom, id: "custom-two", name: "Two", model: "other-model",
+      models: ["other-model"], extraModels: [{ id: "other-model", name: "Other", contextWindow: 100000, maxTokens: 8000 }] };
+    const { dir, store } = await seeded({ apiProviders: { current: custom.id, configs: { [custom.id]: custom, [two.id]: two } } });
+    const cache = path.join(dir, "session-cache");
+    fs.mkdirSync(cache, { recursive: true });
+    atomicWrite(path.join(cache, "other.json"), encode({ model: "other-model" }));
+    await NativeConfig.create(store);
+    expect(read(path.join(cache, "other.json")).model).toBe("other-model");
+  });
+
+  it("keeps a cached model that a configured provider lists from a refreshed catalog", async () => {
+    const { dir, store } = await seeded({ apiProviders: { current: custom.id, configs: { [custom.id]: custom } } });
+    atomicWrite(path.join(dir, "agent", "models-store.json"), encode({ [custom.id]: { models: [{ id: "dynamic-model" }] } }));
+    const cache = path.join(dir, "session-cache");
+    fs.mkdirSync(cache, { recursive: true });
+    atomicWrite(path.join(cache, "dynamic.json"), encode({ model: "dynamic-model" }));
+    await NativeConfig.create(store);
+    expect(read(path.join(cache, "dynamic.json")).model).toBe("dynamic-model");
   });
 
   it("clears session-cache bindings in the same save that deletes the provider", async () => {
@@ -319,4 +376,16 @@ describe("pi-native configuration", () => {
     expect(repo.view().model).toBe(second.id);
   }, 60000);
 
+});
+
+it("does not expose Pi CLI's Google OAuth client from the EasyMint runtime", async () => {
+  vi.stubEnv("EASYMINT_GOOGLE_AI_ULTRA_APPROVED", "false");
+  try {
+    const { store } = fixture();
+    const runtime = await (await getNativeConfig(store)).getRuntime();
+    expect(runtime.getProvider("google-ai-ultra")?.auth.oauth).toBeUndefined();
+    expect(runtime.getModels("google-ai-ultra")).toEqual([]);
+    await runtime.refresh({ allowNetwork: false });
+    expect(runtime.getProvider("google-ai-ultra")?.auth.oauth).toBeUndefined();
+  } finally { vi.unstubAllEnvs(); }
 });

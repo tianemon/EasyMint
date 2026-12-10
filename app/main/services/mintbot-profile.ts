@@ -8,6 +8,9 @@ import { atomicWrite, lockConfigDirectory, readText } from "./native-config-stor
 
 type Stored = Partial<MintBotProfile> & { role?: Partial<MintBotRoleSettings> };
 const styleSchema = z.enum(MINTBOT_STYLES);
+export function parseMiBoAppearance(input:unknown):Pick<MintBotProfile,"style"> {
+  return z.object({style:styleSchema}).strict().parse(input);
+}
 const roleSchema = z.object({ personality: z.string(), rules: z.string() }).strict();
 const roleChange = z.object({ role: roleSchema.nullable(), revision: z.string().regex(/^[0-9a-f]{64}$/u) }).strict();
 const soulHeading = "# 人格\n\n";
@@ -76,6 +79,10 @@ export function mintBotProfileStore(base: string) {
       ...appearance(current), ...patch,
     }))),
     role: () => snapshot(roleFrom(read())),
+    identity() {
+      const current=read();
+      return {name:appearance(current).name,...roleFrom(current)};
+    },
     saveRole(input: unknown) {
       const { role, revision } = roleChange.parse(input);
       return locked(() => {

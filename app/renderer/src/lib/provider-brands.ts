@@ -68,8 +68,8 @@ export const BRAND_BY_PI_ID: Map<string, ProviderBrand> = new Map(
 );
 
 /** 下拉选项:value = pi id,label = 预设表显示名,icon = 品牌图标(无品牌则不显示) */
-export function providerSelectOptions(): Array<{ value: string; label: string; icon?: string }> {
-  return listPresets().map((p) => ({
+export function providerSelectOptions(availableProviderIds: readonly string[] = []): Array<{ value: string; label: string; icon?: string }> {
+  return listPresets().filter(p => p.id !== "google-ai-ultra" || availableProviderIds.includes(p.id)).map((p) => ({
     value: p.id,
     label: p.label,
     icon: BRAND_BY_KEY.get(p.brandKey)?.icon,

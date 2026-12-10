@@ -5,9 +5,9 @@ import path from "node:path";
 import { z } from "zod";
 import { miBoLanTls } from "./mibo-lan";
 import { parseMiBoAddress } from "./mibo-link";
-import type { MiBoDeploymentBundle } from "./mibo-ssh";
+import type { MiBoDeploymentBundle, sshTargetSchema } from "./mibo-ssh";
 
-type WindowsTarget = { url?: string };
+type WindowsTarget = Pick<z.infer<typeof sshTargetSchema>, "url" | "deploymentMode">;
 type Ssh = {
   command(script: string, timeout?: number): Promise<string>;
   copy(file: string, destination: string): Promise<void>;
@@ -79,7 +79,8 @@ Write-Output ('MIBO_WINDOWS_ADDRESS='+$connection[2])
       "  if ((Get-FileHash -LiteralPath $archive -Algorithm SHA256).Hash.ToLowerInvariant() -ne '" + bundle.sha256 + "') { throw 'MiBo bundle checksum mismatch.' }",
       "  & tar.exe -xzf $archive -C $stage",
       "  if ($LASTEXITCODE -ne 0) { throw 'MiBo bundle extraction failed.' }",
-      "  & (Join-Path $stage 'install-windows.ps1') -Version '" + version + "' -ListenAddress '" + address + "' -Port " + port,
+      "  & (Join-Path $stage 'install-windows.ps1') -Version '" + version + "' -ListenAddress '" + address + "' -Port " + port
+        + (target.deploymentMode ? " -DeploymentMode " + quotePowerShell(target.deploymentMode) : ""),
       "} catch { [Console]::Error.WriteLine('MIBO_WINDOWS_ERROR='+$_.Exception.Message); exit 1 }",
       "finally {",
       "  Remove-Item -LiteralPath $stage -Recurse -Force -ErrorAction SilentlyContinue",

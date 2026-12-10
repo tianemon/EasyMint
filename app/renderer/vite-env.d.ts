@@ -284,7 +284,7 @@ interface ElectronAPI {
     optimizePrompt: (request: import("@shared/prompt-optimization").PromptOptimizationRequest) => Promise<string>;
     cancelPromptOptimization: (requestId: string) => Promise<void>;
     cancelFormAssist: (requestId: string) => Promise<void>;
-    nativeAiModels: () => Promise<{ chat: Array<import("@shared/native-ai").ModelReference & { name: string }>; image: Array<import("@shared/native-ai").ModelReference & { name: string }> }>;
+    nativeAiModels: () => Promise<{ chat: Array<import("@shared/native-ai").ModelReference & { name: string; custom: boolean }>; image: Array<import("@shared/native-ai").ModelReference & { name: string; custom: boolean }> }>;
     runWorker: (projectPath: string, prompt: string) => Promise<{ runId: string }>;
     sendMessage: (projectPath: string, message: string, opts?: { sessionId?: string | null; permissionMode?: string; model?: string; isDesigner?: boolean; collaborationModeIds?: string[]; memoryMode?: import("../shared/memory").MemoryMode; images?: Array<{ type: "image"; data: string; mimeType: string }>; thinkingLevel?: string; systemPayload?: { customType: string; content: string; display: boolean; details: Record<string, unknown> }; tabId?: string }) => Promise<{ chatId: string; sessionId: string }>;
     steer: (sessionId: string, text: string, images?: Array<{ type: "image"; data: string; mimeType: string }>, tabId?: string) => Promise<void>;
@@ -572,6 +572,10 @@ interface ElectronAPI {
     unarchiveSession: (sessionId: string) => Promise<void>;
   };
   pin: {
+    reply:(sessionId:string,projectPath:string,entryId:string,visibleText:string,excerpt?:string)=>Promise<{id:string;alreadyPinned:boolean}>;
+    remove:(sessionId:string,pinId:string)=>Promise<void>;
+    check:(sessionId:string,pinId:string,itemId:string,checked:boolean)=>Promise<{changed:boolean;checklist:import("../shared/pin-checklist").PinChecklist}|void>;
+    onChanged:(fn:(sid:string)=>void)=>()=>void;
     get: (sessionId: string) => Promise<Pin[]>;
     set: (sessionId: string, pins: Pin[]) => Promise<void>;
   };
@@ -598,6 +602,7 @@ interface ElectronAPI {
   };
   settings: {
     webAccess: import("../shared/web-access").WebAccessApi;
+    onCloseToTrayNoticeChanged: (callback: (dismissed: boolean) => void) => () => void;
     getUiLanguage: () => Promise<import("../shared/i18n/locale").UiLanguageState>;
     onUiLanguageChanged: (callback: (state: import("../shared/i18n/locale").UiLanguageState) => void) => () => void;
     /** 原生设置首次投影完整（模型运行时已就绪）后触发一次：首屏 settings:get 拿到的是降级视图。 */
@@ -620,6 +625,7 @@ interface ElectronAPI {
       chatFontScale?: number;
       uiFontScale?: number;
       glowEffect?: "orbit" | "slide" | "breathe" | "off";
+      miboComposerGlow?: import("../shared/mibo-composer-appearance").MiBoComposerGlow;
       glowColorMode?: "solid" | "multi";
       glowColorLight?: string;
       glowColorDark?: string;
@@ -635,6 +641,7 @@ interface ElectronAPI {
       activeStatusGroupLight?: string;
       activeStatusGroupDark?: string;
       apiProviders?: import("@shared/platform-presets").ApiProvidersData;
+      closeToTrayNoticeDismissed?: boolean;
       mobileConnectionGuideDismissed?: boolean;
       mobileWebEnabled?: boolean;
       mobileWebPort?: number;
@@ -692,5 +699,6 @@ interface ElectronAPI {
 }
 
 interface Window {
+  miboActorState?: import("../shared/mibo-desktop-companion").CompanionActorAPI;
   electronAPI: ElectronAPI;
 }

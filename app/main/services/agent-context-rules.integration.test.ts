@@ -18,6 +18,7 @@ import { CHAT_REPLY_RULES, INLINE_PAGE_RULES } from "./agent-core";
 import { discoverAvailableExtensions, setPiExtensionApproved } from "./pi-extension-service";
 import { getAgentDeliveryRules } from "./agent-context-rules";
 import type { AgentDeliveryMode } from "./agent-context-rules";
+import { conversationArtifactGuidance } from "./conversation-artifact-guidance";
 
 
 vi.mock("electron", () => ({ app: { isPackaged: false, getPath: () => os.tmpdir() }, BrowserWindow: { getAllWindows: () => [], getFocusedWindow: () => null } }));
@@ -52,6 +53,48 @@ async function setup(files: Record<string, string> = {}) {
 
 // Production create/resume + real SDK transport; scripted provider proves delivery, not model judgment.
 describe("delivery rules in production sessions", () => {
+  it("pins only a finished Mint reply in the current SDK session, shares checklist state with the user, and preserves it across UI saves", async ()=>{
+    const {getPins,checkPinItem,savePinLayout}=await import("./pin-service");
+    const env=await setup(), mint=await env.create();
+    const call=(args:Parameters<typeof fauxToolCall>[1])=>fauxAssistantMessage(fauxToolCall("conversation_pin",args),{stopReason:"toolUse"});
+    env.faux.setResponses([call({action:"next_reply"}),fauxAssistantMessage("请确认是否发布这个版本。")]);
+    await mint.prompt("等我决定的那条，留在窗口里。");
+    const [report]=getPins(mint.sessionId);
+    expect(report?.content).toBe("请确认是否发布这个版本。");
+    const entry=mint.sessionManager.getEntry(report!.sourceEntryId!);
+    expect(entry).toMatchObject({type:"message",message:{role:"assistant"}});
+    env.faux.setResponses([call({action:"reply",entryId:entry!.id}),fauxAssistantMessage("已保留。")]);
+    await mint.prompt("把刚刚那条再钉一下");expect(getPins(mint.sessionId)).toHaveLength(1);
+    const user=mint.sessionManager.getBranch().find(e=>e.type==="message" && e.message.role==="user")!;
+    env.faux.setResponses([call({action:"reply",entryId:user.id}),fauxAssistantMessage("不能钉用户消息。")]);
+    await mint.prompt("能改成把我的原话放上去吗？"); expect(getPins(mint.sessionId)).toHaveLength(1);
+    env.faux.setResponses([call({action:"checklist",title:"发布验收",items:["核对安装包","核对版本号"]}),fauxAssistantMessage("清单已建立。")]);
+    await mint.prompt("给我做个能逐项打勾的验收单");
+    const list=getPins(mint.sessionId).find(p=>p.checklist)!;
+    const first=list.checklist!.items[0]!,second=list.checklist!.items[1]!;
+    const saved=checkPinItem(mint.sessionId,list.id,first.id,true);
+    expect(saved.changed).toBe(true);
+    expect(saved.checklist.items.map(i=>i.checked)).toEqual([true,false]);
+    expect(checkPinItem(mint.sessionId,list.id,first.id,true).changed).toBe(false);
+    savePinLayout(mint.sessionId,[{...report!,x:60,y:70},list]);
+    env.faux.setResponses([call({action:"check",pinId:list.id,itemId:second.id,checked:true}),fauxAssistantMessage("第二项也确认了。")]);
+    await mint.prompt("版本号我也核对好了");
+    expect(getPins(mint.sessionId).find(p=>p.id===list.id)!.checklist!.items.map(i=>i.checked)).toEqual([true,true]);
+    const {getAssistantPinText}=await import("./session-service");
+    expect(await getAssistantPinText(mint.sessionId,env.cwd,entry!.id)).toBe(report!.content);
+    await expect(getAssistantPinText(mint.sessionId,env.cwd,user.id)).rejects.toThrow();
+    await expect(getAssistantPinText(mint.sessionId,env.root,entry!.id)).rejects.toThrow();
+    const other=await env.create();
+    env.faux.setResponses([call({action:"reply",entryId:entry!.id}),fauxAssistantMessage("本会话没有这条回复。")]);
+    await other.prompt("把其他会话那条报告钉过来"); expect(getPins(other.sessionId)).toEqual([]);
+    expect(()=>checkPinItem(other.sessionId,list.id,first.id,false)).toThrow();
+    env.faux.setResponses([call({action:"next_reply"}),fauxAssistantMessage("部分内容", {stopReason:"length"})]);
+    await other.prompt("这版报告写好再钉");
+    expect(getPins(other.sessionId)).toEqual([]);
+    env.faux.setResponses([fauxAssistantMessage("另一个话题")]);
+    await other.prompt("换个话题"); expect(getPins(other.sessionId)).toEqual([]);
+
+  });
   it.each([
     ["mint", MINT_SYSTEM_PROMPT, "conversation"], ["builder", BUILDER_AGENT_PROMPT, "task"], ["evaluator", EVALUATOR_AGENT_PROMPT, "task"],
     ["custom-main", "CUSTOM_ROLE", "conversation"], ["custom-task", "CUSTOM_ROLE", "task"],
@@ -62,10 +105,26 @@ describe("delivery rules in production sessions", () => {
     const prompt = session.systemPrompt;
     expect(prompt.split(getAgentDeliveryRules(mode))).toHaveLength(2);
     expect(prompt.split("<easymint_delivery_rules>")).toHaveLength(2);
+    if (mode === "conversation") expect(prompt.split(conversationArtifactGuidance)).toHaveLength(2);
+    else expect(prompt).not.toContain(conversationArtifactGuidance);
     if (base) expect(prompt).toContain(base);
     else expect(prompt).toContain("You are a coding assistant running inside pi");
     expect(session.resourceLoader.getAgentsFiles().agentsFiles).toEqual([]);
     expect(fs.readdirSync(env.cwd)).toEqual([]);
+  });
+
+  it("offers the built-in pin tool and guidance even when no Mint conversation preset is selected", async () => {
+    const env = await setup();
+    const session = await createPiSession(env.opts); sessions.push(session);
+    let sentPrompt = "";
+    env.faux.setResponses([ctx => {
+      sentPrompt = getCurrentSystemPrompt(ctx.messages);
+      return fauxAssistantMessage(fauxToolCall("conversation_pin",{action:"next_reply"}),{stopReason:"toolUse"});
+    },fauxAssistantMessage("这是要反复查阅的发布报告。")]);
+    await session.prompt("把这次发布调查的结果整理给我，后续要继续核对。");
+    expect(sentPrompt.split(conversationArtifactGuidance)).toHaveLength(2);
+    const {getPins}=await import("./pin-service");
+    expect(getPins(session.sessionId)).toEqual([expect.objectContaining({content:"这是要反复查阅的发布报告。"})]);
   });
 
   it.each([

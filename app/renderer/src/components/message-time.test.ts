@@ -163,6 +163,7 @@ describe("message footer", () => {
     expect(time.getAttribute("datetime")).toBe(new Date(sent).toISOString());
     expect(time.closest(".bubble-actions-controls")?.hasAttribute("inert")).toBe(true);
     expect(time.nextElementSibling?.querySelector("button")).not.toBeNull();
+    expect(container.querySelector('button[aria-label="钉住"]')).toBeNull();
     const shell = container.querySelector<HTMLElement>(".user-message-shell")!;
     await act(async () => shell.focus());
     expect(time.closest(".bubble-actions-controls")?.hasAttribute("inert")).toBe(false);
@@ -176,10 +177,11 @@ describe("message footer", () => {
 
   it("places assistant actions before the completion time and reveals both on hover", async () => {
     const entries = [{ kind: "text" as const, text: "answer", timestamp: started }];
-    const msg: ChatMessage = { id: 2, role: "ai", timestamp: started, completedAt: finished, durationMs: 100, entries, stopReason: "stop" };
+    const pin=vi.fn();
+    const msg: ChatMessage = { id: 2, entryId:"assistant-entry", role: "ai", timestamp: started, completedAt: finished, durationMs: 100, entries, stopReason: "stop" };
     await act(async () => root.render(createElement(MemoChatMessage, {
       msg, conclusions: entries, streaming: false, busy: false, sid: "message-time-ui",
-      userBubble: () => createElement("div"), onPin: () => {}, onRegenerate: () => {}, onContextMenu: () => {},
+      userBubble: () => createElement("div"), onPin: pin, onRegenerate: () => {}, onContextMenu: () => {},
     })));
     const time = container.querySelector("time")!;
     expect(time.getAttribute("datetime")).toBe(new Date(finished).toISOString());
@@ -191,6 +193,9 @@ describe("message footer", () => {
     const conclusion = container.querySelector<HTMLElement>(".msg-conclusion")!;
     await act(async () => conclusion.dispatchEvent(new MouseEvent("mouseover", { bubbles: true })));
     expect(controls.hasAttribute("inert")).toBe(false);
+    const pinButton=controls.querySelector<HTMLButtonElement>('button[aria-label="钉住"]');
+    expect(pinButton).not.toBeNull();
+    await act(async()=>pinButton!.click()); expect(pin).toHaveBeenCalledWith("answer","assistant-entry");
     vi.useFakeTimers();
     try {
       await act(async () => conclusion.dispatchEvent(new MouseEvent("mouseout", { bubbles: true, relatedTarget: document.body })));

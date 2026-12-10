@@ -73,6 +73,7 @@ function mainOptions(overrides = {}) {
     // 保留中文原字节即可降到 1MiB 提示线内，也保留未压缩产物的可读堆栈。
     charset: "utf8",
     outfile: path.join(ROOT, "app/main/dist/main.cjs"),
+    define: { "process.env.EASYMINT_STANDALONE": '"false"' },
     external: EXTERNALS,
     ...overrides,
   };
@@ -80,9 +81,9 @@ function mainOptions(overrides = {}) {
 
 function preloadOptions(overrides = {}) {
   return {
-    entryPoints: [path.join(ROOT, "app/preload/index.ts")],
+    entryPoints: {preload:path.join(ROOT, "app/preload/index.ts"),"companion-result":path.join(ROOT,"app/preload/companion-result.ts"),"companion-actor":path.join(ROOT,"app/preload/companion-actor.ts")},
     bundle: true, platform: "node", format: "cjs",
-    outfile: path.join(ROOT, "app/preload/dist/preload.cjs"),
+    outdir: path.join(ROOT, "app/preload/dist"), outExtension:{".js":".cjs"},
     external: ["electron"],
     ...overrides,
   };
@@ -102,17 +103,17 @@ function windowsSandboxWorkerOptions(overrides = {}) {
   };
 }
 
-async function buildMacVoiceHoldShortcut() {
+async function buildMacNativeModules() {
   if (process.platform !== "darwin") return;
-  const output = path.join(ROOT, "app/main/dist/voice-hold-shortcut.node");
+  const outputDir = path.join(ROOT, "app/main/dist");
   const nodeHeaders = path.resolve(fs.realpathSync(process.execPath), "../../include/node");
-  await fs.promises.mkdir(path.dirname(output), { recursive: true });
-  await promisify(execFile)("clang++", [
+  await fs.promises.mkdir(outputDir, { recursive: true });
+  await Promise.all(["voice-hold-shortcut", "mibo-bubble-material"].map(name => promisify(execFile)("clang++", [
     "-arch", "arm64", "-arch", "x86_64", "-mmacosx-version-min=12.0",
     "-std=c++17", "-fobjc-arc", "-bundle", "-undefined", "dynamic_lookup",
-    "-framework", "AppKit", "-I", nodeHeaders,
-    path.join(ROOT, "app/main/native/voice-hold-shortcut.mm"), "-o", output,
-  ]);
+    "-framework", "AppKit", "-framework", "QuartzCore", "-I", nodeHeaders,
+    path.join(ROOT, `app/main/native/${name}.mm`), "-o", path.join(outputDir, `${name}.node`),
+  ])));
 }
 
 function windowsMxcWorkerOptions(overrides = {}) {
@@ -135,6 +136,7 @@ function miboHostOptions(overrides = {}) {
   return mainOptions({
     entryPoints: [path.join(ROOT, "app/main/mibo-host-entry.ts")],
     outfile: path.join(ROOT, "app/main/dist/mibo-host.cjs"),
+    define: { "process.env.EASYMINT_STANDALONE": '"true"' },
     external: EXTERNALS.filter(name => name !== "electron"),
     plugins: [{
       name: "mibo-node-platform",
@@ -155,7 +157,7 @@ async function buildMiBoHost(overrides = {}) {
   return result;
 }
 
-module.exports = { buildMacVoiceHoldShortcut, buildMiBoHost, diagramWorkerOptions, EXTERNALS, mainOptions, miboHostOptions, preloadOptions, windowsSandboxWorkerOptions, windowsMxcWorkerOptions, reportBundle };
+module.exports = { buildMacNativeModules, buildMiBoHost, diagramWorkerOptions, EXTERNALS, mainOptions, miboHostOptions, preloadOptions, windowsSandboxWorkerOptions, windowsMxcWorkerOptions, reportBundle };
 
 /**
  * esbuild 会给 **≥ 1 MiB** 的产物加 ⚠️。出处：esbuild `internal/logger/logger.go`
@@ -240,7 +242,7 @@ if (require.main === module) {
   let options = null;
   if (target === "main") {
     Promise.all([
-      buildMacVoiceHoldShortcut(),
+      buildMacNativeModules(),
       esbuild.build(mainOptions({ logLevel: "info", metafile: true })),
       esbuild.build(windowsSandboxWorkerOptions({ logLevel: "info", metafile: true })),
       esbuild.build(windowsMxcWorkerOptions({ logLevel: "info", metafile: true })),

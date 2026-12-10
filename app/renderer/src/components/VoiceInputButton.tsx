@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useId, useRef, useState } from "react";
+import { useCallback, useEffect, useId, useImperativeHandle, useRef, useState } from "react";
 import { voiceMaxSeconds, type VoiceHoldShortcut } from "@shared/voice-input";
 import { uiText, useUiLocale } from "../lib/i18n";
 import { startVoiceCapture, type VoiceCapture } from "../lib/voice-capture";
@@ -9,16 +9,18 @@ import { useVoiceInputConfigured, VoiceInputSettingsDialog } from "./settings/Vo
 
 type VoicePhase = "idle" | "permission" | "recording" | "transcribing";
 const waveWidth = 68;
-const waveHeight = 24;
+const waveHeight = 26;
 const waveCenter = waveHeight / 2;
 const flatEndWidth = 8;
-const waveSpan = waveWidth - flatEndWidth * 2;
-const peakSpacing = 5;
-const sampleIntervalMs = 70;
-const sampleCount = Math.ceil(waveSpan / peakSpacing) + 1;
-const flatWave = `M0 ${waveCenter}H${waveWidth}`;
+const maxPeakSpacing = 4;
+// Halving both the peak spacing and step duration preserves horizontal speed.
+const scrollStepMs = 115 / 2;
+const waveformGain = 1.12;
+const flatWavePath = (width: number) => `M0 ${waveCenter}H${width}`;
+const flatWave = flatWavePath(waveWidth);
 
-function wavePath(samples: readonly number[], offset: number): string {
+function wavePath(samples: readonly number[], offset: number, width: number, peakSpacing: number): string {
+  const waveSpan = width - flatEndWidth * 2;
   let path = `M0 ${waveCenter}H${flatEndWidth}`;
   let previousX = flatEndWidth, previousY = waveCenter;
   function curveTo(x: number, y: number) {
@@ -31,14 +33,14 @@ function wavePath(samples: readonly number[], offset: number): string {
     previousY = y;
   }
   for (const [index, sample] of samples.entries()) {
-    const x = index * peakSpacing - offset;
+    const x = waveSpan - (samples.length - index - 0.5) * peakSpacing - offset;
     if (x <= 0 || x >= waveSpan) continue;
-    // The amplitude follows the samples; the taper stays fixed to the viewport.
-    const taper = Math.sin(Math.PI * x / waveSpan) ** 2;
+    // Ease history out on the left without hiding new peaks on the right.
+    const taper = Math.min(1, x / (peakSpacing * 6));
     curveTo(flatEndWidth + x, waveCenter + sample * taper * (waveCenter - 2));
   }
-  curveTo(waveWidth - flatEndWidth, waveCenter);
-  return `${path}H${waveWidth}`;
+  curveTo(width - flatEndWidth, waveCenter);
+  return `${path}H${width}`;
 }
 
 interface Recording {
@@ -47,11 +49,13 @@ interface Recording {
   mode: "toggle" | "hold";
   controller: AbortController;
   capture?: VoiceCapture;
+  sendWhenReady?: boolean;
   stopping?: boolean;
   transcribing?: boolean;
 }
 
-export function VoiceInputButton({ active, owner, onText }: { active: boolean; owner: string; onText: (text: string) => void }): JSX.Element | null {
+export interface DictationSendControl { finishForSend():boolean }
+export function VoiceInputButton({ active, owner, onText, control, onPending, onReadyToSend }: { active: boolean; owner: string; onText: (text: string) => void; control?:React.Ref<DictationSendControl>; onPending?:(active:boolean)=>void; onReadyToSend?:()=>void }): JSX.Element | null {
   useUiLocale();
   const api = window.electronAPI?.voiceInput;
   const mac = window.electronAPI?.platform === "darwin";
@@ -85,6 +89,18 @@ export function VoiceInputButton({ active, owner, onText }: { active: boolean; o
   }, [active, configured, cancel]);
   useEffect(() => () => { abort(); window.clearTimeout(hideTimer.current); }, [abort]);
 
+  const callbacks=useRef({onText,onReadyToSend});
+  callbacks.current={onText,onReadyToSend};
+  useEffect(()=>{onPending?.(phase!=="idle");return ()=>onPending?.(false);},[phase,onPending]);
+  useImperativeHandle(control,()=>({finishForSend(){
+    const recording=pending.current;
+    if(!recording)return false;
+    if(current(recording)){
+      recording.sendWhenReady=true;
+      if(recording.capture)void finish(recording);
+    }
+    return true;
+  }}));
   function current(recording: Recording) {
     return pending.current === recording && target.current.active && target.current.owner === recording.owner;
   }
@@ -100,7 +116,7 @@ export function VoiceInputButton({ active, owner, onText }: { active: boolean; o
       recording.transcribing = true;
       const result = await api.transcribe(recording.id, wav);
       if (!current(recording)) return;
-      if (result.ok && result.text) onText(result.text);
+      if (result.ok && result.text.trim()) { callbacks.current.onText(result.text); if(recording.sendWhenReady)callbacks.current.onReadyToSend?.(); }
       else if (result.ok) toast(uiText("voiceInput.empty"));
       else if (result.reason !== "cancelled") toast(uiText(`voiceInput.error.${result.reason}`));
     } catch {
@@ -130,6 +146,7 @@ export function VoiceInputButton({ active, owner, onText }: { active: boolean; o
       if (!current(recording)) { recording.controller.abort(); return; }
       recording.capture = capture;
       setPhase("recording");
+      if(recording.sendWhenReady)void finish(recording);
     } catch (error) {
       if (!current(recording)) return;
       cancel();
@@ -150,7 +167,7 @@ export function VoiceInputButton({ active, owner, onText }: { active: boolean; o
   function holdShortcut(action: VoiceHoldShortcut) {
     const recording = pending.current;
     if (action === "press") {
-      if (!recording && !hasOpenModal() && !document.querySelector(".settings-overlay-v3.open") && prepareRecording()) {
+      if (!recording && !hasOpenModal() && !document.querySelector("[data-settings-workspace]") && prepareRecording()) {
         void startRecording("hold");
       }
     } else if (recording?.mode === "hold") {
@@ -174,7 +191,7 @@ export function VoiceInputButton({ active, owner, onText }: { active: boolean; o
   useEffect(() => {
     if (!api || !active) return;
     const keyDown = (event: KeyboardEvent) => {
-      if (event.defaultPrevented || event.repeat || event.isComposing || event.keyCode === 229 || hasOpenModal() || document.querySelector(".settings-overlay-v3.open")) return;
+      if (event.defaultPrevented || event.repeat || event.isComposing || event.keyCode === 229 || hasOpenModal() || document.querySelector("[data-settings-workspace]")) return;
       const shortcutModifier = mac ? event.metaKey && !event.ctrlKey : event.ctrlKey && !event.metaKey;
       if (pending.current && event.key === "Escape") {
         event.preventDefault();
@@ -193,50 +210,80 @@ export function VoiceInputButton({ active, owner, onText }: { active: boolean; o
     if (phase !== "recording" || !recording?.capture || !path) return;
     const capture = recording.capture;
     const reducedMotion = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
-    const samples = Array<number>(sampleCount).fill(0);
-    let amplitude = 0;
+    const svg = path.ownerSVGElement!;
+    let width = waveWidth;
+    let peakSpacing = 0;
+    const samples: number[] = [];
+    let livePeak = 0;
     let offset = 0;
     let direction = 1;
     let previousTime = 0;
     let previousPath = flatWave;
     let frame = 0;
+    // Keep the pitch in CSS pixels instead of stretching a fixed set of peaks across the composer.
+    const resize = () => {
+      const nextWidth = Math.max(waveWidth, svg.clientWidth || 0);
+      if (peakSpacing && nextWidth === width) return;
+      const nextSpacing = Math.min(maxPeakSpacing, (nextWidth - flatEndWidth * 2) / 30);
+      offset = peakSpacing ? offset * nextSpacing / peakSpacing : 0;
+      width = nextWidth;
+      peakSpacing = nextSpacing;
+      const count = Math.ceil((width - flatEndWidth * 2) / peakSpacing) + 1;
+      if (count > samples.length) samples.unshift(...Array<number>(count - samples.length).fill(0));
+      else samples.splice(0, samples.length - count);
+      svg.setAttribute("viewBox", `0 0 ${width} ${waveHeight}`);
+    };
+    resize();
+    const observer = new ResizeObserver(resize);
+    observer.observe(svg);
     const draw = (now: number) => {
       const level = capture.level();
       const elapsed = previousTime ? Math.min(50, now - previousTime) : 16;
       previousTime = now;
-      amplitude += ((level > 0.04 ? level : 0) - amplitude) * (1 - Math.exp(-elapsed / 65));
-      const sample = amplitude > 0.02 ? amplitude : 0;
+      const sample = level > 0.04 ? Math.min(1, level * waveformGain) : 0;
       if (reducedMotion) {
         for (let index = 0; index < samples.length; index++) samples[index] = index % 2 ? -sample : sample;
       } else {
-        offset += elapsed * peakSpacing / sampleIntervalMs;
-        if (offset >= peakSpacing) {
+        offset += elapsed * peakSpacing / scrollStepMs;
+        while (offset >= peakSpacing) {
           offset -= peakSpacing;
           samples.shift();
-          samples.push(direction * sample);
+          samples.push(0);
           direction = -direction;
+          livePeak = 0;
         }
+        // Update the active peak on the next frame; only history advances on the scroll clock.
+        livePeak = Math.max(livePeak, sample);
+        samples[samples.length - 1] = direction * livePeak;
       }
-      const nextPath = samples.some(Boolean) ? wavePath(samples, offset) : flatWave;
+      const nextPath = samples.some(Boolean) ? wavePath(samples, offset, width, peakSpacing) : flatWavePath(width);
       if (nextPath !== previousPath) path.setAttribute("d", nextPath);
       previousPath = nextPath;
       frame = window.requestAnimationFrame(draw);
     };
     frame = window.requestAnimationFrame(draw);
     const timer = window.setTimeout(() => void actions.current.finish(recording), voiceMaxSeconds * 1000);
-    return () => { window.cancelAnimationFrame(frame); window.clearTimeout(timer); };
+    return () => { observer.disconnect(); window.cancelAnimationFrame(frame); window.clearTimeout(timer); };
   }, [phase]);
 
   if (!api) return null;
   const showPopover = () => { window.clearTimeout(hideTimer.current); if (active && phase === "idle" && !settings) setPopover(true); };
   const hidePopover = () => { window.clearTimeout(hideTimer.current); hideTimer.current = window.setTimeout(() => setPopover(false), 240); };
-  const label = phase === "idle" ? uiText("voiceInput.title") : phase === "recording" ? uiText("voiceInput.stop") : uiText("common.cancel");
+  const label = phase === "permission" ? uiText("voiceInput.preparing") : phase === "idle" ? uiText("voiceInput.title") : phase === "recording" ? uiText("voiceInput.stop") : uiText("common.cancel");
   return (
-    <div className="flex shrink-0 items-center gap-1" onMouseEnter={showPopover} onMouseLeave={hidePopover}
+    <div className="voice-input-controls flex shrink-0 items-center gap-1" data-phase={phase} onMouseEnter={showPopover} onMouseLeave={hidePopover}
       onBlur={(event) => { if (!event.relatedTarget || !event.currentTarget.contains(event.relatedTarget) && !panel.current?.contains(event.relatedTarget)) hidePopover(); }}>
-      {(phase === "permission" || phase === "recording") && <svg className="voice-input-wave" width={waveWidth} height={waveHeight} viewBox={`0 0 ${waveWidth} ${waveHeight}`} aria-hidden="true">
-        <path ref={wave} d={flatWave} />
-      </svg>}
+      {phase === "recording" && <>
+        <button type="button" className="inp-icon-btn voice-input-cancel" aria-label={uiText("voiceInput.cancelRecording")} onClick={cancel}>
+          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" aria-hidden="true">
+            <path d="m6 6 12 12M18 6 6 18" />
+          </svg>
+        </button>
+        <svg className="voice-input-wave" width={waveWidth} height={waveHeight} viewBox={`0 0 ${waveWidth} ${waveHeight}`}
+          preserveAspectRatio="none" aria-hidden="true">
+          <path ref={wave} d={flatWave} vectorEffect="non-scaling-stroke" />
+        </svg>
+      </>}
       <button ref={trigger} type="button" className="inp-icon-btn voice-input-trigger" disabled={!active}
         data-unconfigured={!configured} data-recording={phase === "recording"} aria-label={label}
         aria-description={phase === "transcribing" ? uiText("voiceInput.transcribing") : undefined}
@@ -244,7 +291,7 @@ export function VoiceInputButton({ active, owner, onText }: { active: boolean; o
         aria-expanded={popover} aria-controls={popover ? popupId : undefined} aria-keyshortcuts={mac ? "Meta+M Meta+Shift+M" : "Control+Shift+M"}
         onFocus={showPopover} onClick={() => void toggle()}>
         <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-          {phase === "recording" ? <rect x="5" y="5" width="14" height="14" rx="2.5" fill="currentColor" stroke="none" />
+          {phase === "permission" ? <path className="animate-spin origin-center" d="M20 12a8 8 0 1 1-8-8" /> : phase === "recording" ? <rect x="5" y="5" width="14" height="14" rx="2.5" fill="currentColor" stroke="none" />
             : <><rect x="9" y="2" width="6" height="13" rx="3" /><path d="M5 10v2a7 7 0 0 0 14 0v-2m-7 9v3m-3 0h6" /></>}
         </svg>
       </button>

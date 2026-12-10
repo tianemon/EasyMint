@@ -45,6 +45,11 @@ it("transcribes on release, cancels a hold released during permission, and retai
     await hold("press");
     expect(startCapture).toHaveBeenCalledOnce();
     expect(transcribe).not.toHaveBeenCalled();
+    const recordingButton = fixture.querySelector<HTMLButtonElement>(".voice-input-trigger[data-recording='true']");
+    const stopGlyph = recordingButton?.querySelector("svg[viewBox='0 0 24 24'] > rect");
+    expect(stopGlyph).not.toBeNull();
+    expect(["x", "y", "width", "height", "rx", "fill"].map(attr => stopGlyph?.getAttribute(attr)))
+      .toEqual(["5", "5", "14", "14", "2.5", "currentColor"]);
     await hold("release");
     expect(transcribe).toHaveBeenCalledOnce();
     expect(onText).toHaveBeenCalledExactlyOnceWith("语音草稿");
@@ -62,9 +67,10 @@ it("transcribes on release, cancels a hold released during permission, and retai
     await hold("press");
     await hold("release");
     expect(transcribe).toHaveBeenCalledOnce();
-    await toggle();
+    await act(async () => fixture.querySelector<HTMLButtonElement>(".voice-input-trigger[data-recording='true']")?.click());
     expect(stop).toHaveBeenCalledTimes(2);
     expect(transcribe).toHaveBeenCalledTimes(2);
+    expect(fixture.querySelector(".voice-input-trigger[data-recording='false']")).not.toBeNull();
   } finally {
     await act(async () => root.unmount());
     fixture.remove();
@@ -72,4 +78,25 @@ it("transcribes on release, cancels a hold released during permission, and retai
   }
   expect(unsubscribe).toHaveBeenCalledOnce();
   expect(setHoldShortcutActive).toHaveBeenLastCalledWith(false);
+});
+
+it("joins an in-flight stop; repeated Send delivers once using the latest draft, never to a different owner",async()=>{
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT",true);
+  let complete!:(r:{ok:true;text:string})=>void;
+  vi.stubGlobal("electronAPI",{platform:"win32",voiceInput:{transcribe:()=>new Promise(resolve=>{complete=resolve;}),cancel:async()=>{}}});
+  vi.stubGlobal("navigator",{mediaDevices:{getUserMedia:vi.fn()}});
+  const stop=vi.fn(async()=>new ArrayBuffer(46));vi.mocked(startVoiceCapture).mockResolvedValue({stop,level:()=>0});
+  const node=document.createElement("div");document.body.append(node);const root=createRoot(node);
+  const control={current:null as import("./VoiceInputButton").DictationSendControl|null};
+  let draft="",owner="a";const sent:string[]=[];
+  const mount=()=>act(async()=>root.render(<><VoiceInputButton active owner={owner} control={control}
+    onText={text=>{draft+=text;}} onReadyToSend={()=>sent.push(draft)}/><button className="send" onClick={()=>control.current?.finishForSend()}>发送</button></>));
+  const click=(s:string)=>act(async()=>node.querySelector<HTMLButtonElement>(s)!.click());
+  try{
+    await mount();await click(".voice-input-trigger");await click(".voice-input-trigger");await click(".send");await click(".send");
+    draft="改过：";await act(async()=>complete({ok:true,text:"完整文本"}));
+    expect(sent).toEqual(["改过：完整文本"]);expect(stop).toHaveBeenCalledTimes(1);
+    await click(".voice-input-trigger");await click(".send");owner="b";await mount();
+    await act(async()=>complete({ok:true,text:"旧会话"}));expect(sent).toHaveLength(1);
+  }finally{await act(async()=>root.unmount());node.remove();vi.unstubAllGlobals();}
 });

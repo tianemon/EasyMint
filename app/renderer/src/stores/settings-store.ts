@@ -1,3 +1,4 @@
+import {DEFAULT_MIBO_COMPOSER_GLOW,readMiBoComposerGlow,type MiBoComposerGlow} from "@shared/mibo-composer-appearance";
 import { appMessage } from "../lib/i18n";
 import { uiText } from "../lib/i18n";
 import type { UiLanguage, UiLanguageState } from "@shared/i18n/locale";
@@ -112,6 +113,7 @@ interface SettingsState {
   uiFontScale: number;
   /** 状态指示光效:输入卡片光效预设 */
   glowEffect: "orbit" | "slide" | "breathe" | "off";
+  miboComposerGlow: MiBoComposerGlow;
   /** 光效颜色模式:单色(solid)/多色(multi) */
   glowColorMode: "solid" | "multi";
   /** 光效单色(亮色模式) */
@@ -149,6 +151,7 @@ interface SettingsState {
   setSandboxDisabled: (disabled: boolean) => void;
   setChatFontScale: (scale: number) => void;
   setUiFontScale: (scale: number) => void;
+  setMiBoComposerGlow: (value:MiBoComposerGlow) => Promise<void>;
   setGlowEffect: (v: "orbit" | "slide" | "breathe" | "off") => void;
   setGlowColorMode: (v: "solid" | "multi") => void;
   setGlowColorLight: (v: string) => void;
@@ -168,6 +171,8 @@ interface SettingsState {
   activateProvider: (providerId: string) => void;
   loadFromElectron: () => Promise<void>;
 }
+
+let miBoGlowSaveRevision = 0;
 
 export const useSettingsStore = create<SettingsState>((set, get) => ({
   uiLanguage: "system",
@@ -194,6 +199,7 @@ export const useSettingsStore = create<SettingsState>((set, get) => ({
   chatFontScale: 1,
   uiFontScale: 1,
   glowEffect: "orbit",
+  miboComposerGlow:DEFAULT_MIBO_COMPOSER_GLOW,
   glowColorMode: "multi",
   glowColorLight: "#16a34a",
   glowColorDark: "#4ade80",
@@ -249,6 +255,20 @@ export const useSettingsStore = create<SettingsState>((set, get) => ({
     window.electronAPI?.settings?.set?.("uiFontScale", scale);
     applyUiScale(scale);
   },
+  setMiBoComposerGlow: async value => {
+    const api = window.electronAPI?.settings;
+    const next = readMiBoComposerGlow(value);
+    if (!api?.set || !api.get) throw new Error(uiText("mibo.glow.saveNotPersisted"));
+    await api.set("miboComposerGlow", next);
+    // Older desktop main processes can resolve settings:set without writing this field.
+    const receipt = (await api.get()).miboComposerGlow;
+    const saved = readMiBoComposerGlow(receipt);
+    if (receipt === undefined || JSON.stringify(saved) !== JSON.stringify(next)) {
+      throw new Error(uiText("mibo.glow.saveNotPersisted"));
+    }
+    miBoGlowSaveRevision++;
+    set({miboComposerGlow:saved});
+  },
   setGlowEffect: (v) => { set({ glowEffect: v }); window.electronAPI?.settings?.set?.("glowEffect", v); },
   setGlowColorMode: (v) => { set({ glowColorMode: v }); window.electronAPI?.settings?.set?.("glowColorMode", v); },
   setGlowColorLight: (v) => { set({ glowColorLight: v }); window.electronAPI?.settings?.set?.("glowColorLight", v); },
@@ -285,6 +305,7 @@ export const useSettingsStore = create<SettingsState>((set, get) => ({
   loadFromElectron: async () => {
     try {
       if (window.electronAPI?.settings?.get) {
+        const glowRevision = miBoGlowSaveRevision;
         const settings = await window.electronAPI.settings.get();
         const providers = (settings.apiProviders as ApiProvidersData | undefined) ?? null;
         set({
@@ -299,6 +320,7 @@ export const useSettingsStore = create<SettingsState>((set, get) => ({
           mobileWebPort: settings.mobileWebPort ?? 47779,
           chatFontScale: settings.chatFontScale ?? LEGACY_CHAT_FONT_SCALE[settings.chatFontLevel ?? 3] ?? 1,
           uiFontScale: settings.uiFontScale ?? 1,
+          ...(glowRevision === miBoGlowSaveRevision ? {miboComposerGlow:readMiBoComposerGlow(settings.miboComposerGlow)} : {}),
           glowEffect: (settings.glowEffect as "orbit" | "slide" | "breathe" | "off") ?? "orbit",
           glowColorMode: (settings.glowColorMode as "solid" | "multi") ?? "multi",
           glowColorLight: settings.glowColorLight ?? "#16a34a",

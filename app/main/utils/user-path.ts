@@ -10,6 +10,7 @@
  * Windows GUI 继承注册表用户环境变量,无此问题。
  */
 
+import { GOOGLE_AI_ULTRA_ENV_KEYS } from "../services/google-ai-ultra-env";
 import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
@@ -18,7 +19,7 @@ import path from "node:path";
 let loaded = false;
 
 /** shell 会话相关变量:注入会误导子进程(如 PWD 指向 shell 启动目录) */
-const SKIP_VARS = new Set(["PWD", "OLDPWD", "SHLVL", "_", "ZDOTDIR"]);
+const SKIP_VARS = new Set(["PWD", "OLDPWD", "SHLVL", "_", "ZDOTDIR", ...GOOGLE_AI_ULTRA_ENV_KEYS]);
 
 export function loadUserEnv(): void {
   if (loaded || process.platform === "win32") return;
