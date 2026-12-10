@@ -14,6 +14,7 @@
 <p align="center">
   <a href="https://tianemon.github.io/EasyMint/#tour"><strong>Try the interactive demo</strong></a> ·
   <a href="https://github.com/tianemon/EasyMint/releases/latest">Download EasyMint</a> ·
+  <a href="https://github.com/tianemon/EasyMintMobile/releases/tag/v0.3.0">Download for Android</a> ·
   <a href="#deploy-mibo">Deploy MiBo</a>
 </p>
 
@@ -39,6 +40,19 @@
 https://github.com/user-attachments/assets/6f5104ec-d870-46e1-942b-42a9b10dbe99
 
 1:41 · MiBo deployment, background tasks, and the EasyMint workspace. [Watch on the website](https://tianemon.github.io/EasyMint/#demo-video)
+
+## MiBo on Android
+
+Pair your phone with a desktop or self-hosted MiBo host to chat, receive files, and manage to-dos
+
+<p align="center">
+  <a href="https://github.com/tianemon/EasyMintMobile/releases/tag/v0.3.0">
+    <img src="docs/assets/readme/mibo-android.png" width="320" alt="MiBo Android chat preview with sample data in a phone frame" />
+  </a>
+  <br />
+  <sub>Interface preview with sample data</sub><br />
+  <a href="https://github.com/tianemon/EasyMintMobile/releases/tag/v0.3.0"><strong>Download for Android · GitHub Releases</strong></a>
+</p>
 
 ## Quick start
 

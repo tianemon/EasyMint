@@ -14,6 +14,7 @@
 <p align="center">
   <a href="https://tianemon.github.io/EasyMint/#tour"><strong>在线体验</strong></a> ·
   <a href="https://github.com/tianemon/EasyMint/releases/latest">下载桌面端</a> ·
+  <a href="https://github.com/tianemon/EasyMintMobile/releases/tag/v0.3.0">下载安卓端</a> ·
   <a href="#部署-mibo">部署 MiBo</a>
 </p>
 
@@ -39,6 +40,19 @@
 https://github.com/user-attachments/assets/6f5104ec-d870-46e1-942b-42a9b10dbe99
 
 1 分 41 秒 · MiBo 部署、后台任务和 EasyMint 工作台。[在官网观看](https://tianemon.github.io/EasyMint/#demo-video)
+
+## MiBo 安卓版
+
+扫码连接桌面或自部署的 MiBo 主机，在手机上聊天、收文件和处理待办
+
+<p align="center">
+  <a href="https://github.com/tianemon/EasyMintMobile/releases/tag/v0.3.0">
+    <img src="docs/assets/readme/mibo-android.png" width="320" alt="MiBo 安卓聊天界面示意，使用演示内容与模拟手机外壳" />
+  </a>
+  <br />
+  <sub>界面示意，使用演示内容</sub><br />
+  <a href="https://github.com/tianemon/EasyMintMobile/releases/tag/v0.3.0"><strong>下载安卓端 · GitHub Releases</strong></a>
+</p>
 
 ## 快速开始
 
