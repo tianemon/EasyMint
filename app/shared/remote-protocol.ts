@@ -27,6 +27,9 @@ export const remoteCommandNameSchema = z.enum([
   "shell.readLog",
   "delegation.stop",
   "capability.models",
+  "account.usage",
+  "prompt.optimize",
+  "prompt.optimize.cancel",
   "mibo.pairing",
 ]);
 

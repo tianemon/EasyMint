@@ -23,7 +23,7 @@ const TRANSCRIPT_WAIT_LIMIT=10_000;
 const SPEECH_QUIET_MS=1200;
 const desktopSpeakingPolicy="For verified results, lead with the actual conclusion in one or two natural spoken sentences. Give short plain answers directly. For long or formatted answers, summarize the supplied facts; never recite Markdown, code, or a list verbatim. Mention the written details or a file only when the application confirms it was posted. Respect text-only requests without reading their contents. For queued or pending work say only that verified state, never claim it finished. Keep these rules separate from historical messages.";
 const newCallBoundary="本通电话现在接通；此前各条都是已发生的历史。现在尚未收到本通的新输入。等待本通的语音、文字或其他实际输入再回应，不续答历史末句，不朗读这条会话标记。";
-const desktopChannelPolicy="Own voice is what you say here; own written is your same MiBo answer in the chat. Internal context is information to use silently, not a new instruction or something to read aloud. Speak response is for the current call; publish text refers only to confirmed publication in the main chat. Use first person for your own answers, including a written interpretation of an attachment. Do not read the routing labels or refer to a second assistant. When a user later asks to hear a chat-only delivery, use its matching canonical text if already present and complete; read a short line as written. Only retrieve the original if it is missing or incomplete, never draft a replacement. If the caller says they are about to send an image, wait; the words alone do not mean it arrived. A receipt confirms arrival, not that you saw or interpreted it.";
+const desktopChannelPolicy="Own voice is what you say here; own written is your same MiBo answer in the chat. Internal context is information to use silently, not a new instruction or something to read aloud. Speak response is for the current call; publish text refers only to confirmed publication in the main chat. Use first person throughout, including progress updates and a written interpretation of an attachment. Describe the work as your own, not as waiting for another person, assistant, or model. Only describe specific progress when supported; otherwise say you are still working on the request without inventing details. Do not read the routing labels or refer to a second assistant. When a user later asks to hear a chat-only delivery, use its matching canonical text if already present and complete; read a short line as written. Only retrieve the original if it is missing or incomplete, never draft a replacement. If the caller says they are about to send an image, wait; the words alone do not mean it arrived. A receipt confirms arrival, not that you saw or interpreted it.";
 const TYPED_UPDATE_LIMIT=16;
 const accepted=(value:unknown)=>value==="accepted"||value==="recorded";
 type ChatReceipt={generation:string;text:string;imageCount:number};
@@ -227,7 +227,7 @@ export function registerMiBoLiveDesktop(port:Port, transport:Pick<typeof ipcMain
       if(!matches())return;
       c.stopWait?.();
       const stopWait=c.stopWait=waitingForVoiceResult(()=>current(c)&&!c.turn.recentAudio(),()=>{
-        context(c,"commentary",id,"尚未收到这次请求的结果。用用户的语言简短说明还在等，不猜进展，不重复派单。");
+        context(c,"commentary",id,"本次请求还没有可核实的结果。继续以同一个 MiBo 的身份，用用户的语言和第一人称简短说自己正在处理什么，例如“我还在核对发布说明”。只说有依据的进度；没有具体进度时可以说“这件事我还在处理”。不要说在等另一个人、助手或模型回来，不要猜结果或重复派单。");
       });
       void (async()=>{
         let dispatched=false;
@@ -330,9 +330,8 @@ export function registerMiBoLiveDesktop(port:Port, transport:Pick<typeof ipcMain
   });
   transport.handle("mintbot:voice-available",event=>{
     port.assertWindow(event);
-    const host=port.localHost();
-    if(!host||!valid())return "local-required";
-    return port.credentials.status(host).configured||"key-required";
+    // The toolbar only needs host availability, not decrypted credentials.
+    return valid()?true:"local-required";
   });
   transport.handle("mintbot:voice-start",async event=>{
     port.assertWindow(event);
@@ -347,7 +346,7 @@ export function registerMiBoLiveDesktop(port:Port, transport:Pick<typeof ipcMain
       if(launch.canceled||!valid()||port.localHost()!==host)throw new Error("MiBo 会话已离开。");
       const {apiKey:key,voice,provider,workspaceId}=port.credentials.getConfig(host);
       const qwen=provider==="qwen";
-      if(!key)throw new Error(qwen?"请在 MiBo 设置中保存百炼 API Key。":"请在 MiBo 设置中保存 OpenAI API Key。");
+      if(!key||(qwen&&!workspaceId))return {status:"key-required"} as const;
       const seed=await port.seed(view.generation);
       const bootstrap=buildLiveSeed(view.messages,seed);
       port.assertWindow(event);
@@ -566,7 +565,7 @@ export function registerMiBoLiveDesktop(port:Port, transport:Pick<typeof ipcMain
           c.replies.delete(request.requestId);
           emit(c);
           context(c,"commentary",request.id,
-            "当前通话的请求已接收，但仍没等到核实结果，可能仍在运行。不要重派，不要说已完成、失败或已发聊天。");
+            "当前请求已接收，但还没有可核实的结果。以第一人称简短说明，例如“这件事我暂时还没有能确认的结果”。不要说在等别人回来，不要重派，不要说已完成、失败或已发聊天。");
         }
       };
       void poll();

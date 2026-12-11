@@ -1,48 +1,48 @@
-import { mkdtempSync, readdirSync, readFileSync, rmSync } from "node:fs";
+import { createHash } from "node:crypto";
+import { mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { expect,it,vi } from "vitest";
-const encryption=vi.hoisted(()=>({available:true,fail:false}));
-vi.mock("electron",()=>({safeStorage:{
-  isEncryptionAvailable:()=>encryption.available,
-  encryptString:(value:string)=>{if(encryption.fail)throw new Error("test");return Buffer.from(Array.from(value).reverse().join(""));},
-  decryptString:(value:Buffer)=>Array.from(value.toString()).reverse().join(""),
-  getSelectedStorageBackend:()=>"keychain",
-}}));
+const osEncryption=vi.hoisted(()=>vi.fn(()=>{throw new Error("Voice must not access the OS keychain");}));
+vi.mock("electron",()=>({safeStorage:{isEncryptionAvailable:osEncryption,encryptString:osEncryption,decryptString:osEncryption}}));
 import { miBoLiveCredentials } from "./mibo-live-settings";
-it("stores scoped OpenAI credentials through OS encryption, masks IPC status and preserves the prior key on failed replacement",()=>{
+
+it("saves, reloads, and clears a host-scoped local voice key without accessing OS encryption",()=>{
   const dir=mkdtempSync(path.join(tmpdir(),"mibo-voice-credential-"));
   try{
-    const store=miBoLiveCredentials(dir),instanceId="test-host-a",previous="sk-FIRST-FIXTURE",replacement="sk-SECOND-FIXTURE";
-    const save=(apiKey:string)=>({provider:"openai",action:"save",apiKey,instanceId});
+    const instanceId="test-host-a", key="sk-FIRST-FIXTURE";
+    const suffix=createHash("sha256").update(instanceId).digest("hex")+".json";
+    const oldFile=path.join(dir,"mibo-live-auth-"+suffix);
+    const oldEnvelope=JSON.stringify({version:2,encrypted:"old-encrypted-fixture"});
+    writeFileSync(oldFile,oldEnvelope,{mode:0o600});
+    const store=miBoLiveCredentials(dir);
     expect(store.status(instanceId).configured).toBe(false);
-    expect(store.change(instanceId,save(previous))).toMatchObject({provider:"openai",scope:"local",configured:true,voice:"default",instanceId});
+    const saved=store.change(instanceId,{provider:"openai",action:"save",apiKey:key,instanceId});
+    expect(saved).toMatchObject({configured:true,voice:"default",scope:"local",instanceId});
+    expect(JSON.stringify(saved)).not.toContain(key);
+    const file=path.join(dir,"mibo-live-local-"+suffix);
+    expect(JSON.parse(readFileSync(file,"utf8")).openai.apiKey).toBe(key);
+    if(process.platform!=="win32")expect(statSync(file).mode & 0o777).toBe(0o600);
     expect(store.status("test-host-b").configured).toBe(false);
-    expect(store.getConfig(instanceId).apiKey).toBe(previous);
-    const stored=readdirSync(dir).find(f=>f.endsWith(".json"))!;
-    expect(readFileSync(path.join(dir,stored),"utf8")).not.toContain(previous);
-    expect(JSON.stringify(store.status(instanceId))).not.toContain(previous);
-    const choose=(voice:string)=>({provider:"openai",action:"voice",voice,instanceId});
-    expect(store.change(instanceId,choose("gentle"))).toMatchObject({configured:true,voice:"gentle"});
-    expect(miBoLiveCredentials(dir).getConfig(instanceId)).toEqual({provider:"openai",apiKey:previous,voice:"gentle"});
-    expect(store.status("test-host-b").voice).toBe("default");
-    expect(()=>store.change("test-host-b",choose("cool"))).toThrow("切换");
-    expect(()=>store.change(instanceId,choose("other"))).toThrow();
-    encryption.fail=true;
-    expect(()=>store.change(instanceId,save(replacement))).toThrow("未改动现有配置");
-    expect(store.getConfig(instanceId).apiKey).toBe(previous);
-    expect(()=>store.change("test-host-b",save(replacement))).toThrow("切换");
-    encryption.fail=false;encryption.available=false;
-    expect(()=>store.change(instanceId,save(replacement))).toThrow("未改动现有配置");
-    expect(()=>store.status(instanceId)).toThrow("系统加密");
-    encryption.available=true;
-    expect(store.change(instanceId,{provider:"openai",action:"clear",instanceId}).configured).toBe(false);
-    expect(store.getConfig(instanceId)).toEqual({provider:"openai",voice:"gentle"});
-    expect(store.change(instanceId,save(replacement))).toMatchObject({configured:true,voice:"gentle"});
-  }finally{encryption.available=true;encryption.fail=false;rmSync(dir,{recursive:true,force:true});}
+    const voice={provider:"openai",action:"voice",voice:"gentle",instanceId};
+    expect(store.change(instanceId,voice)).toMatchObject({configured:true,voice:"gentle"});
+    expect(()=>store.change("test-host-b",voice)).toThrow("切换");
+    const reopened=miBoLiveCredentials(dir);
+    expect(reopened.getConfig(instanceId)).toEqual({provider:"openai",apiKey:key,voice:"gentle"});
+    expect(reopened.change(instanceId,{provider:"openai",action:"clear",instanceId}).configured).toBe(false);
+    expect(readFileSync(file,"utf8")).not.toContain(key);
+    expect(readFileSync(oldFile,"utf8")).toBe(oldEnvelope);
+    expect(osEncryption).not.toHaveBeenCalled();
+
+    const invalid='{"openai":{"apiKey":"not-for-logs"';
+    writeFileSync(file,invalid);
+    expect(()=>store.getConfig(instanceId)).toThrow("无法读取本机的 MiBo 语音配置");
+    expect(()=>store.change(instanceId,{provider:"openai",action:"save",apiKey:key,instanceId})).toThrow("未改动现有配置");
+    expect(readFileSync(file,"utf8")).toBe(invalid);
+  }finally{rmSync(dir,{recursive:true,force:true});}
 });
 
-it("migrates legacy encrypted OpenAI settings and keeps model credentials independent",()=>{
+it("reads unversioned OpenAI settings and keeps model credentials independent",()=>{
   let raw:string|undefined=JSON.stringify({apiKey:"sk-LEGACY-FIXTURE",voice:"cool"});
   const store=miBoLiveCredentials("/fixture",()=>({withLock(fn){
     const update=fn(raw);

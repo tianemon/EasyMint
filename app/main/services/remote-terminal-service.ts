@@ -794,7 +794,10 @@ export class RemoteTerminalService extends EventEmitter {
     const navigation = command.payload.command === "session.snapshot" || command.payload.command === "session.send";
     const subscriptionVersion = navigation ? (this.subscriptionVersions.get(connection.deviceId) ?? 0) + 1 : undefined;
     if (subscriptionVersion !== undefined) this.subscriptionVersions.set(connection.deviceId, subscriptionVersion);
-    let cached = this.commandResults.get(cacheKey);
+    // Account usage is re-authorized on every read, especially after a provider/account switch.
+    // The provider service already caches by credential; never keep it in the command replay cache.
+    const cacheCommand = !["account.usage", "prompt.optimize", "prompt.optimize.cancel"].includes(command.payload.command);
+    let cached = cacheCommand ? this.commandResults.get(cacheKey) : undefined;
     if (!cached) {
       try {
         const handled = await this.commandHandler(connection.deviceId, command);
@@ -817,7 +820,7 @@ export class RemoteTerminalService extends EventEmitter {
           sessionId: command.sessionId,
         };
       }
-      this.commandResults.set(cacheKey, cached);
+      if (cacheCommand) this.commandResults.set(cacheKey, cached);
     }
     const result = cached.payload as { ok?: boolean; data?: unknown };
     if (result.ok && (subscriptionVersion === undefined || subscriptionVersion === this.subscriptionVersions.get(connection.deviceId))) {

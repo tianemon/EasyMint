@@ -6,3 +6,7 @@ a{height:30px;display:flex;align-items:center;justify-content:space-between;gap:
 a:hover,a:focus-visible{background:light-dark(#eaeaf0,#3b3b43)}
 a[aria-checked=false] svg{visibility:hidden}
 @media(forced-colors:active){main{background:Canvas;border-color:CanvasText}a:focus-visible,a:hover{outline:1px solid Highlight}}
+
+.tray-menu main{max-height:calc(100vh - 2px);overflow:auto;padding:3px;scrollbar-width:thin}
+.tray-menu a{height:26px;padding:0 7px}
+.tray-menu a span{overflow:hidden;text-overflow:ellipsis}

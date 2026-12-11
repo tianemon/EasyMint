@@ -21,6 +21,7 @@ import {mergeVoiceChronology, voiceHistory, voiceRowKey} from "./mintbot-voice-h
 
 interface SessionOptions {
   systemPrompt: string;
+  turnPrompt?: string;
   file?: string;
   customTools: ToolDefinition[];
   workerSettings?: MintBotWorkerSettings;
@@ -44,7 +45,7 @@ export function botSessionFactory(
   readVoiceRows: (until:number)=>ReturnType<ReturnType<typeof voiceHistory>["rows"]> = until=>voiceHistory(directory,host.generation).rows(until),
 ) {
   const generation=host.generation;
-  async function openAgent({systemPrompt,file,customTools,fork,inbox,memoryReference,canUseMemory,foregroundPolicy,workerSettings}:SessionOptions,
+  async function openAgent({systemPrompt,turnPrompt,file,customTools,fork,inbox,memoryReference,canUseMemory,foregroundPolicy,workerSettings}:SessionOptions,
     maintenance?: { manager: SessionManager; notices: readonly MintBotNotice[]; voiceCovered:string[] }) {
     const cycle = host.cycle();
     const checkForeground = () => {
@@ -141,6 +142,13 @@ export function botSessionFactory(
       disabledBuiltinExtensions: ["mcp"], appendSystemPrompt: [], systemPrompt,
       extensionFactories: [
         ...(foreground && foregroundPolicy ? [{name:"mintbot-context",factory:(pi:import("@earendil-works/pi-coding-agent").ExtensionAPI)=>{
+          // Update only the current turn's named section. Pi keeps the base prompt
+          // cached on providers with system deltas and replays the latest value
+          // into the leading system prompt on providers without them.
+          if (!maintenance) pi.on("before_agent_start", event => {
+            if (turnPrompt) event.systemPromptOptions.sections.mibo_turn = turnPrompt;
+            else delete event.systemPromptOptions.sections.mibo_turn;
+          });
           // Known windows use the final budget policy after all context extensions.
           if (!estimator) pi.on("context", event => ({messages:projectHistory(event.messages)}));
           pi.on("session_before_compact",event=>{

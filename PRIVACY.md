@@ -124,6 +124,9 @@ one-time risk confirmation. See the "Permissions & security" section of the READ
   comparable developer tools (`.npmrc`, `git-credentials`, `~/.aws/credentials`,
   VS Code `settings.json`): OS keychain encryption primarily protects a file that has *left* the
   machine, while any local process running as your user can decrypt it anyway.
+- **Desktop MiBo voice API keys** — saved in an unencrypted local settings file. They are not sent
+  to the paired MiBo host. After upgrading from a version that used OS-backed storage, enter the
+  voice key again in MiBo settings.
 - **MCP OAuth credentials** — encrypted with Electron `safeStorage` (Windows DPAPI / macOS Keychain /
   Linux libsecret) in `~/.easymint/mcp-oauth.json`. On the rare Linux setups without an available
   keyring, storage falls back to plain text and a warning is logged.
@@ -245,6 +248,8 @@ Agent 能**读写你项目里的文件**、能**执行 shell 命令**——这�
   （`em-settings.json`、`agent/auth.json`）。这是有意选择，与多数同类开发工具一致
   （`.npmrc`、`git-credentials`、`~/.aws/credentials`、VS Code `settings.json`）：系统钥匙串加密
   主要防的是「文件离开本机」，而本机同用户下的进程本来就能解密它。
+- **桌面 MiBo 语音 API Key**——保存在本机未加密的配置文件中，不同步给配对的 MiBo 主机。
+  从使用系统加密存储的旧版升级后，请在 MiBo 设置中重新填写语音 Key。
 - **MCP 的 OAuth 凭据**——用 Electron `safeStorage`（Windows DPAPI / macOS 钥匙串 / Linux libsecret）
   加密后存于 `~/.easymint/mcp-oauth.json`；极少数没有可用钥匙串的 Linux 环境会降级为明文并打印告警。
 

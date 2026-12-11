@@ -23,12 +23,28 @@ input::placeholder{color:var(--sub)}
 #send:not(:disabled):active{transform:scale(.95)}
 #send:disabled{opacity:.4;cursor:default}
 small{font-size:11px;color:var(--ink)}
+/* Native Windows blur is a rounded composition layer behind this web tint.
+   Keep the standalone translucent fallback readable when native blur is unavailable. */
+:root[data-platform="win32"] article{border-color:transparent}
+:root[data-platform="win32"]{--panel:rgba(241,245,245,.66);--sub:#424a50;--rim:#334d561f;--input:rgba(219,228,229,.94)}
+:root[data-platform="win32"][data-native-material]{--panel:rgba(241,245,245,.45)}
+@media(prefers-color-scheme:dark){
+  :root[data-platform="win32"]{--panel:rgba(35,45,50,.66);--sub:#f1f2f4;--rim:#ccdfe526;--input:rgba(21,28,32,.94)}
+  :root[data-platform="win32"][data-native-material]{--panel:rgba(35,45,50,.45)}
+  :root[data-platform="win32"][data-native-material] :is(header,#body,small){text-shadow:0 1px 2px #000d,0 0 3px #0009}
+}
+@media(prefers-contrast:more){
+  :root[data-platform="win32"],:root[data-platform="win32"][data-native-material]{--panel:#f1f5f5}
+  @media(prefers-color-scheme:dark){
+    :root[data-platform="win32"],:root[data-platform="win32"][data-native-material]{--panel:#232d32}
+  }
+}
 :root[data-platform="darwin"] article{background:transparent;border-color:transparent}
 /* AppKit owns both surfaces. Keep the form seated on its native material when an error appears. */
 :root[data-platform="darwin"] form{box-shadow:none}
-:root[data-native-material] form{background:transparent}
-:root[data-native-material] small:not([hidden]){position:absolute;inset:auto 13px 54px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-:root[data-native-material] article:has(small:not([hidden])) #body{max-block-size:2.9em}
+:root[data-platform="darwin"][data-native-material] form{background:transparent}
+:root[data-platform="darwin"][data-native-material] small:not([hidden]){position:absolute;inset:auto 13px 54px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+:root[data-platform="darwin"][data-native-material] article:has(small:not([hidden])) #body{max-block-size:2.9em}
 /* Show whole baselines at the initial scroll position rather than half a fourth line. */
 #body{max-block-size:4.35em;scrollbar-gutter:stable}
 #body::-webkit-scrollbar{width:5px;background:transparent}

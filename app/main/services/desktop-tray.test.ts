@@ -7,7 +7,7 @@ type MenuRow={label?:string;click?:()=>void};
 const mocks=vi.hoisted(()=>({
  handlers:new Map<string,(...args:unknown[])=>unknown>(),
  trays:[] as Array<{menu:MenuRow[];popUpContextMenu:ReturnType<typeof vi.fn>;emit:(name:string,...args:unknown[])=>void;destroyed:boolean}>,
- iconMissing:false,menuBroken:false,quit:vi.fn(),
+ iconMissing:false,menuBroken:false,quit:vi.fn(),showWindowsTrayMenu:vi.fn(),closeWindowsTrayMenu:vi.fn(),
 }));
 vi.mock("electron",async()=>{
  const {EventEmitter:Emitter}=await import("node:events");
@@ -20,8 +20,9 @@ vi.mock("electron",async()=>{
  const image={isEmpty:()=>mocks.iconMissing,resize:()=>image};
  return {app:{isPackaged:false,quit:mocks.quit},BrowserWindow:{fromWebContents:(sender:unknown)=>(sender as {owner:unknown}).owner},
   ipcMain:{handle:(name:string,fn:(...args:unknown[])=>unknown)=>mocks.handlers.set(name,fn),removeHandler:(name:string)=>mocks.handlers.delete(name)},
-  Menu:{buildFromTemplate:(menu:unknown)=>menu},nativeImage:{createFromPath:()=>image},nativeTheme:Object.assign(new Emitter(),{shouldUseDarkColors:false}),Tray:FakeTray};
+  Menu:{buildFromTemplate:(menu:unknown)=>menu},nativeImage:{createFromPath:()=>image},nativeTheme:Object.assign(new Emitter(),{shouldUseDarkColors:false}),Tray:FakeTray,screen:{getCursorScreenPoint:()=>({x:100,y:50})}};
 });
+vi.mock("./windows-tray-menu",()=>({showWindowsTrayMenu:mocks.showWindowsTrayMenu}));
 vi.mock("./ui-language",async()=>{
  const {EventEmitter:Emitter}=await import("node:events");
  return {mainUiI18n:new Emitter(),t:(key:string,params?:{name:string;number:number})=>
@@ -42,7 +43,7 @@ let tray:DesktopTray;const remember=vi.fn<()=>Promise<void>>(),createWindow=vi.f
 const names=new Map<string,string>();
 const watched:FakeWindow[]=[];
 const platformDescriptor=Object.getOwnPropertyDescriptor(process,"platform")!;
-const options={noticeDismissed:()=>dismissed,rememberNotice:remember,createWindow,projectNames:()=>names};
+const options={renderer:"http://localhost:5173",noticeDismissed:()=>dismissed,rememberNotice:remember,createWindow,projectNames:()=>names};
 function usePlatform(platform:NodeJS.Platform):void {
  tray.dispose();
  Object.defineProperty(process,"platform",{...platformDescriptor,value:platform});
@@ -57,11 +58,13 @@ function track(projectId?:string):FakeWindow {
 const nativeTray=()=>mocks.trays.at(-1)!;
 const labels=()=>nativeTray().menu.flatMap(item=>item.label?[item.label]:[]);
 const select=(label:string)=>nativeTray().menu.find(item=>item.label===label)!.click!();
+const windowsMenu=()=>mocks.showWindowsTrayMenu.mock.calls.at(-1)! as [string,{x:number;y:number},string[],(index:number)=>void,()=>void];
 const invoke=(name:string,window:FakeWindow,payload:unknown)=>mocks.handlers.get(name)!({sender:window.webContents},payload);
 const ready=(window:FakeWindow)=>invoke("win:tray-ready",window,true);
 function pending(window:FakeWindow){return window.webContents.send.mock.calls.at(-1)![1] as {id:string};}
 const answer=(window:FakeWindow,extra={})=>invoke("win:tray-respond",window,{...pending(window),hide:true,dontRemind:false,...extra});
-beforeEach(()=>{mocks.trays.length=0;mocks.iconMissing=false;mocks.menuBroken=false;mocks.quit.mockReset();remember.mockReset().mockResolvedValue(undefined);createWindow.mockReset().mockResolvedValue(undefined);dismissed=false;names.clear();
+beforeEach(()=>{mocks.trays.length=0;mocks.iconMissing=false;mocks.menuBroken=false;mocks.quit.mockReset();mocks.showWindowsTrayMenu.mockReset().mockReturnValue(mocks.closeWindowsTrayMenu);mocks.closeWindowsTrayMenu.mockReset();remember.mockReset().mockResolvedValue(undefined);createWindow.mockReset().mockResolvedValue(undefined);dismissed=false;names.clear();
+ Object.defineProperty(process,"platform",{...platformDescriptor,value:"darwin"});
  tray=new DesktopTray(options);});
 afterEach(()=>{
  tray.dispose();
@@ -152,14 +155,28 @@ describe("tray window selection",()=>{
   const first=track("one"),second=track("two");
   first.close();second.close();second.minimized=true;
   nativeTray().emit("click",{}, {},{x:100,y:50});
-  expect(nativeTray().popUpContextMenu).toHaveBeenCalledWith(nativeTray().menu,{x:100,y:50});
-  expect(labels()).toEqual(["研发","文档","tray.showAll","tray.quit"]);
+  expect(nativeTray().popUpContextMenu).not.toHaveBeenCalled();
+  expect(windowsMenu().slice(0,3)).toEqual([options.renderer,{x:100,y:50},["研发","文档","tray.showAll","tray.quit"]]);
   expect(first.hidden && second.hidden).toBe(true);
-  select("文档");
+  windowsMenu()[3](1);
   expect(first.hidden).toBe(true);expect(first.show).not.toHaveBeenCalled();
   expect(second.restore).toHaveBeenCalledOnce();expect(second.focus).toHaveBeenCalledOnce();
-  select("tray.showAll");
+  nativeTray().emit("right-click",{},{});
+  windowsMenu()[3](2);
   expect(first.hidden).toBe(false);expect(second.hidden).toBe(false);
+ });
+ it("uses the custom Windows menu on OS-tray right click even with no workspace window",()=>{
+  usePlatform("win32");
+  nativeTray().emit("right-click",{},{});
+  expect(windowsMenu()[2]).toEqual(["tray.show","tray.quit"]);
+  expect(nativeTray().menu).toEqual([]);
+  const [,,,_run,fallback]=windowsMenu();
+  fallback();
+  expect(nativeTray().popUpContextMenu).toHaveBeenCalledWith([
+   expect.objectContaining({label:"tray.show"}),expect.objectContaining({label:"tray.quit"}),
+  ],{x:100,y:50});
+  tray.beginQuit();
+  expect(mocks.closeWindowsTrayMenu).toHaveBeenCalledOnce();
  });
  it("refreshes the native Mac menu without automatically restoring all windows",()=>{
   usePlatform("darwin");dismissed=true;
@@ -178,12 +195,14 @@ describe("tray window selection",()=>{
   usePlatform("win32");dismissed=true;
   names.set("one","R&D");
   const first=track("one"),second=track("one"),workspace=track();
-  expect(labels()).toEqual(["R&&D (Window 1)","R&&D (Window 2)","tray.workspace","tray.showAll","tray.quit"]);
-  const stale=nativeTray().menu[1]!.click!;
+  nativeTray().emit("right-click",{},{});
+  expect(windowsMenu()[2]).toEqual(["R&D (Window 1)","R&D (Window 2)","tray.workspace","tray.showAll","tray.quit"]);
+  const stale=windowsMenu()[3];
   second.destroyed=true;second.emit("closed");
-  stale();
+  stale(1);
   expect(second.show).not.toHaveBeenCalled();
-  expect(labels()).toEqual(["R&&D","tray.workspace","tray.showAll","tray.quit"]);
+  nativeTray().emit("right-click",{},{});
+  expect(windowsMenu()[2]).toEqual(["R&D","tray.workspace","tray.showAll","tray.quit"]);
   workspace.destroyed=true;workspace.emit("closed");first.close();
   nativeTray().emit("click",{}, {},{x:100,y:50});
   expect(first.hidden).toBe(false);expect(nativeTray().popUpContextMenu).not.toHaveBeenCalled();

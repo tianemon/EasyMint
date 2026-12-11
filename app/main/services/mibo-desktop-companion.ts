@@ -63,7 +63,7 @@ export class MiBoDesktopCompanion {
   private url:string|undefined;
   private quitting=false;
   private opening=false;
-  private gripOffset?:{x:number;y:number};
+  private dragOffset?:{x:number;y:number};
   private moveTimer:ReturnType<typeof setTimeout>|undefined;
 
   constructor(private readonly options:Options) {
@@ -77,21 +77,22 @@ export class MiBoDesktopCompanion {
         if(this.reading())this.clearResult();
       }else if(value===false)this.viewing.delete(event.sender);
     });
-    ipcMain.handle("mintbot:desktop-actor-grip-drag",(event,phase:unknown)=>{
+    ipcMain.handle("mintbot:desktop-actor-drag",(event,phase:unknown)=>{
       const win=this.window;
       if(!this.watching||!win?.isVisible()||event.sender!==win.webContents||!event.senderFrame||
         event.senderFrame!==event.sender.mainFrame||event.senderFrame.url!==this.url)return false;
-      if(phase==="cancel"){this.gripOffset=undefined;return true;}
+      if(phase==="cancel"){this.dragOffset=undefined;return true;}
       const bounds=win.getBounds(),point=screen.getCursorScreenPoint();
       if(phase==="begin"){
         const x=point.x-bounds.x,y=point.y-bounds.y;
-        if(x<4||x>=bounds.width-4||y<2||y>=20)return false;
-        this.gripOffset={x,y};return true;
+        const insetX=MIBO_COMPANION_PADDING.inline/2,insetY=MIBO_COMPANION_PADDING.block/2;
+        if(x<insetX||x>=bounds.width-insetX||y<insetY||y>=bounds.height-insetY)return false;
+        this.dragOffset={x,y};return true;
       }
-      if(!this.gripOffset||(phase!=="move"&&phase!=="end"))return false;
+      if(!this.dragOffset||(phase!=="move"&&phase!=="end"))return false;
       const work=screen.getDisplayNearestPoint(point).workArea;
-      const next=companionBounds(work,this.current.size,{x:point.x-this.gripOffset.x,y:point.y-this.gripOffset.y});
-      if(phase==="end")this.gripOffset=undefined;
+      const next=companionBounds(work,this.current.size,{x:point.x-this.dragOffset.x,y:point.y-this.dragOffset.y});
+      if(phase==="end")this.dragOffset=undefined;
       if(next.x!==bounds.x||next.y!==bounds.y)win.setPosition(next.x,next.y,false);
       return true;
     });
@@ -161,7 +162,6 @@ export class MiBoDesktopCompanion {
     page.searchParams.set("style",this.options.appearanceStyle?.()??this.current.style);
     page.searchParams.set("size",String(this.current.size));
     page.searchParams.set("open",t("mintbot.companion.open"));
-    page.searchParams.set("drag",t("mintbot.companion.drag"));
     const url=page.href;
     let win=this.window;
     if(!win){
@@ -218,20 +218,20 @@ export class MiBoDesktopCompanion {
           catch(error){console.warn("[mibo-companion] Failed to save position:",error);}
         },250);
       });
-      win.on("blur",()=>{if(this.window===owned)this.gripOffset=undefined;});
+      win.on("blur",()=>{if(this.window===owned)this.dragOffset=undefined;});
       win.on("close",event=>{
         if(this.quitting)return;
         event.preventDefault();
         this.fromMenu({enabled:false});
       });
       win.on("closed",()=>{
-        if(this.window===owned){this.cancelMove();this.gripOffset=undefined;this.window=undefined;this.url=undefined;this.clearResult();this.options.onWatchingChanged?.();}
+        if(this.window===owned){this.cancelMove();this.dragOffset=undefined;this.window=undefined;this.url=undefined;this.clearResult();this.options.onWatchingChanged?.();}
       });
     }
     this.bubble.onTop();
     win.setAlwaysOnTop(this.current.alwaysOnTop,"floating");
     if(this.url!==url){
-      this.gripOffset=undefined;
+      this.dragOffset=undefined;
       this.fit();
       this.url=url;
       const loaded=win;
@@ -246,14 +246,14 @@ export class MiBoDesktopCompanion {
     }
   }
 
-  beginQuit():void {this.quitting=true;this.gripOffset=undefined;this.cancelMove();this.clearResult();}
+  beginQuit():void {this.quitting=true;this.dragOffset=undefined;this.cancelMove();this.clearResult();}
   dispose():void {
     this.beginQuit();
     screen.off("display-removed",this.fit);
     screen.off("display-metrics-changed",this.fit);
     this.bubble.dispose();ipcMain.removeHandler("mintbot:desktop-companion-visible");
     ipcMain.removeHandler("mintbot:desktop-actor-state");
-    ipcMain.removeHandler("mintbot:desktop-actor-grip-drag");
+    ipcMain.removeHandler("mintbot:desktop-actor-drag");
     ipcMain.removeHandler(getChannel);ipcMain.removeHandler(setChannel);
     this.window?.destroy();
   }

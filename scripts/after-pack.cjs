@@ -82,6 +82,9 @@ exports.default = async function (context) {
     const sdk = path.join(resources, "windows-mxc");
     fs.cpSync(path.join(staging, "mxc-sdk"), sdk, { recursive: true });
     require("./prepare-windows-mxc.cjs").verifyWindowsMxc(sdk, arch);
+    const { windowsMiBoBackdropStage, windowsMiBoBackdropDll } = require("./build-windows-mibo-backdrop.cjs");
+    const backdrop = path.join(windowsMiBoBackdropStage(context.packager.projectDir, arch), windowsMiBoBackdropDll);
+    if (fs.existsSync(backdrop)) fs.copyFileSync(backdrop, path.join(resources, windowsMiBoBackdropDll));
   }
   const resourcesDirs = [
     path.join(appOutDir, "resources"),

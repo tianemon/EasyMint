@@ -77,7 +77,12 @@ export function MintBotLiveVoice({api,statusKey,onSettings,toolbar,showingSettin
     let key:string|undefined;
     try{
       if(!active.current||boundary!==lifecycle.current||cancelStart.current)return;
-      const {id:value,provider}=await api.start();key=value;
+      const result=await api.start();
+      if("status" in result){
+        if(active.current&&boundary===lifecycle.current&&!cancelStart.current)onSettings();
+        return;
+      }
+      const {id:value,provider}=result;key=value;
       if(!active.current||boundary!==lifecycle.current||cancelStart.current){void api.stop(value).catch(()=>{});return;}
       id.current=value;
       const stale=()=>!active.current||boundary!==lifecycle.current||cancelStart.current||id.current!==value;
@@ -100,7 +105,7 @@ export function MintBotLiveVoice({api,statusKey,onSettings,toolbar,showingSettin
       await context.resume();
       if(!stale())await resources.connect();
     }catch(e){if(key)void api.stop(key).catch(()=>{});if(boundary===lifecycle.current){reset();id.current=undefined;if(active.current){setCall(undefined);setConnectedAt(undefined);setElapsed(0);if(!cancelStart.current)setError((e as Error).message);}}}
-    finally{if(boundary===lifecycle.current){inStart.current=false;if(active.current)setStarting(false);}}
+    finally{if(boundary===lifecycle.current){inStart.current=false;if(active.current){setStarting(false);}}}
   }
   const phase=call?.phase;
   useEffect(()=>{
@@ -153,6 +158,7 @@ export function MintBotLiveVoice({api,statusKey,onSettings,toolbar,showingSettin
 }
 
 
+const noVoiceCards: VoiceCard[] = [];
 export function useMintBotVoiceCards(api:MintBotVoiceAlpha|undefined,generation:string|undefined,instanceId:string|undefined,onChange?: (fn:()=>void)=>()=>void) {
   const [snapshot,setSnapshot]=useState<{generation:string;instanceId:string;cards:VoiceCard[]}>();
   useEffect(()=>{
@@ -171,6 +177,6 @@ export function useMintBotVoiceCards(api:MintBotVoiceAlpha|undefined,generation:
     const offChange=onChange?.(refresh);
     return ()=>{live=false;off();offChange?.();};
   },[api,generation,instanceId,onChange]);
-  return instanceId&&snapshot?.instanceId===instanceId&&snapshot.generation===generation?snapshot?.cards??[]:[];
+  return instanceId&&snapshot?.instanceId===instanceId&&snapshot.generation===generation?snapshot.cards:noVoiceCards;
 }
 export { MintBotVoiceCard } from "./MintBotVoiceSummaryCard";

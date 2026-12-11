@@ -74,6 +74,48 @@ it.each(["image.png","document.pdf","report.txt","page.html","video.mp4","archiv
   }finally{await act(async()=>root.unmount());fixture.remove();vi.unstubAllGlobals();}
 });
 
+it("opens a compact save-only dialog for AIFF without starting a preview or download",async()=>{
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT",true);
+  const previewDelivery=vi.fn(),openDelivery=vi.fn().mockResolvedValue(undefined);
+  vi.stubGlobal("electronAPI",{mintBot:{previewDelivery,openDelivery}});
+  const fixture=document.createElement("div");document.body.append(fixture);const root=createRoot(fixture);
+  try{
+    await act(async()=>root.render(<MiBoDeliveryCard file={{id:"aiff",path:"mibo-greeting.aiff",size:2048}} live/>));
+    const trigger=fixture.querySelector<HTMLButtonElement>(".mibo-delivery-card-body")!;
+    await act(async()=>trigger.click());
+    const panel=document.querySelector<HTMLElement>('[role="dialog"]')!;
+    expect(panel.classList.contains("mibo-delivery-preview-save-only")).toBe(true);
+    expect(panel.textContent).toContain("此文件格式不支持预览");
+    expect(panel.textContent).toContain("AIFF 文件 · 2 KB");
+    expect(panel.textContent).not.toContain("重试");
+    expect(panel.querySelector(".em-asset-reader")).toBeNull();
+    expect(previewDelivery).not.toHaveBeenCalled();
+    expect(openDelivery).not.toHaveBeenCalled();
+    await act(async()=>panel.querySelector<HTMLButtonElement>(".mibo-delivery-preview-save")!.click());
+    expect(openDelivery).toHaveBeenCalledExactlyOnceWith("aiff");
+    await act(async()=>panel.querySelector<HTMLButtonElement>("[data-preview-close]")!.click());
+    expect(document.activeElement).toBe(trigger);
+    await act(async()=>fixture.querySelector<HTMLButtonElement>(".mibo-delivery-card-menu")!.click());
+    expect(Array.from(document.querySelectorAll('[role="menuitem"]'),item=>item.textContent)).toEqual(["保存"]);
+  }finally{await act(async()=>root.unmount());fixture.remove();vi.unstubAllGlobals();}
+});
+
+it("continues to use a playable audio preview for known audio formats",async()=>{
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT",true);
+  const audio={kind:"audio",mime:"audio/wav",name:"voice.wav",path:"voice.wav",url:"em-asset://preview/wav"};
+  const previewDelivery=vi.fn().mockResolvedValue(audio);
+  vi.stubGlobal("electronAPI",{mintBot:{previewDelivery,releaseDeliveryPreview:vi.fn().mockResolvedValue(undefined)}});
+  const fixture=document.createElement("div");document.body.append(fixture);const root=createRoot(fixture);
+  try{
+    await act(async()=>root.render(<MiBoDeliveryCard file={{id:"known",path:"voice.wav"}} live/>));
+    await act(async()=>fixture.querySelector<HTMLButtonElement>(".mibo-delivery-card-body")!.click());
+    const panel=document.querySelector<HTMLElement>('[role="dialog"]')!;
+    expect(panel.classList.contains("mibo-delivery-preview-save-only")).toBe(false);
+    expect(panel.querySelector("audio[controls]")?.getAttribute("src")).toBe(audio.url);
+    expect(previewDelivery).toHaveBeenCalledExactlyOnceWith("known");
+  }finally{await act(async()=>root.unmount());fixture.remove();vi.unstubAllGlobals();}
+});
+
 it("localizes file metadata without changing caller-provided filenames",async()=>{
   await uiI18n.changeLanguage("en");
   expect(deliveryDescription("用户报告.txt",1024)).toBe("TXT file · 1 KB");

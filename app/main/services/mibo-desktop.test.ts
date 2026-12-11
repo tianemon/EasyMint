@@ -518,7 +518,7 @@ it.each(["https://mibo.invalid","https://192.168.1.20:47401"])("starts a paired 
   await call("open");
   const sender=f.windowSender!,ctx={sender,senderFrame:sender.mainFrame};
   const invoke=(method:string,...args:unknown[])=>f.handlers.get("mintbot:"+method)!(ctx,...args);
-  expect(invoke("voice-available")).toBe("key-required");
+  expect(invoke("voice-available")).toBe(true);
   expect(invoke("voice-save-settings",{action:"save",provider:"openai",instanceId,apiKey:key})).toMatchObject({configured:true});
   expect(invoke("voice-available")).toBe(true);
   const sdp="v=0\r\nm=audio 9 UDP/TLS/RTP/SAVPF 111\r\nm=application 9 UDP/DTLS/SCTP webrtc-datachannel\r\n";

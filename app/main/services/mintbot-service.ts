@@ -140,6 +140,19 @@ export interface HeadlessMintBotPort {
   devices?: MiBoDeviceDirectory;
 }
 
+function unavailable(tool:ToolDefinition):ToolDefinition {
+  return {...tool, async execute(){throw new Error("当前回合没有此工具所需的授权或任务来源。");}};
+}
+
+function followUpNoteTool(mark:()=>void):ToolDefinition {
+  return {
+    name:"note_follow_up", label:"记下这条关注结果", executionMode:"sequential",
+    description:"用户已知道这项进展，或这条进展对当前关注已无意义时，只记下结果。需要告诉用户时直接回复。",
+    parameters:{ type:"object", additionalProperties:false, properties:{} },
+    async execute(){mark();return {...toolResult({noted:true}),terminate:true};},
+  };
+}
+
 export function createBotRuntime(host:BotHost, store:Store, coordinator:SessionCoordinator, projects:ProjectService, agents:AgentService, rendererUrl:string, preload:string, device:MintBotDevice, schedules?: ScheduledTasks, headless?: HeadlessMintBotPort) {
   const ipcMain = host;
   const {generation}=host;
@@ -154,6 +167,7 @@ export function createBotRuntime(host:BotHost, store:Store, coordinator:SessionC
     hosting: headless.hostRuntime.hosting, listenScope: headless.hostRuntime.listenScope,
     platform: headless.hostRuntime.platform, deploymentMode: headless.hostRuntime.deploymentMode,
   }) : "";
+  const mainSystemPrompt = () => profiles.replyPrompt() + "\n" + conversationArtifactGuidance + runtimeContext;
   const enabled = (capability: string) => headless?.enabled(capability) ?? true;
   const automaticFollowUpsEnabled = () => enabled("automatic-discovery") && (headless !== undefined || profile().automaticFollowUps === true);
   const taskFile = botTaskFile(host.base, generation);
@@ -951,10 +965,10 @@ export function createBotRuntime(host:BotHost, store:Store, coordinator:SessionC
     }
   }
 
-  async function runMainTurn(trigger: MainTrigger, origin: Source | undefined, signal: AbortSignal, cutoff: number): Promise<void | ScheduledExecutionResult | { waitingForReports: true }> {
+  async function runMainTurn(trigger: MainTrigger | {kind:"follow-up"; item:FollowUpNotice}, origin: Source | undefined, signal: AbortSignal, cutoff: number): Promise<void | ScheduledExecutionResult | { waitingForReports: true }> {
     const event = trigger.kind === "task" ? trigger.event : undefined;
     const scheduled = trigger.kind === "schedule" ? trigger : undefined;
-    const user = trigger.kind === "user" ? trigger.input : trigger.authority;
+    const user = trigger.kind === "user" ? trigger.input : trigger.kind === "follow-up" ? undefined : trigger.authority;
     // Only an actual accepted user message supplies the authority for tools. The event body stays evidence.
     const userText = user?.text ?? "";
     const capturedSource = user?.source;
@@ -964,7 +978,7 @@ export function createBotRuntime(host:BotHost, store:Store, coordinator:SessionC
     if (!connected()) throw new Error("发起设备已解除配对。");
     const clientDevice = clientId ? headless?.devices?.get(clientId) ?? { id: clientId } : undefined;
     const receivedAt = new Date(user?.receivedAt ?? Date.now());
-    const requestId = trigger.kind === "user" ? trigger.input.id : trigger.kind === "task" ? trigger.event.id : trigger.run.id;
+    const requestId = trigger.kind === "user" ? trigger.input.id : trigger.kind === "task" ? trigger.event.id : trigger.kind === "follow-up" ? trigger.item.notice.id : trigger.run.id;
     let pinFinal=false;
     let finalChecklist:string[]|undefined;
     const conversationRequestId = trigger.kind === "user" ? requestId : scheduled?.originalRequestId;
@@ -1194,9 +1208,9 @@ export function createBotRuntime(host:BotHost, store:Store, coordinator:SessionC
 
     const customTools: ToolDefinition[] = [
       miboTodoTool(todos,()=>{signal.throwIfAborted();if(!host.active()||!connected())throw new Error("MiBo 待办所属主机或连接已失效。");},notify),
-      ...(device.ordinaryFiles && acceptedClient && trigger.kind==="user" ? [ordinaryFileTool(device.ordinaryFiles,()=>{
+      ...(device.ordinaryFiles ? [ordinaryFileTool(device.ordinaryFiles,()=>{
         signal.throwIfAborted();
-        if(!host.active()||!connected()||!canUseProjects(acceptedClient))throw new Error("发起设备未获设备文件操作权限。");
+        if(trigger.kind!=="user"||!acceptedClient||!host.active()||!connected()||!canUseProjects(acceptedClient))throw new Error("发起设备未获设备文件操作权限。");
       },requestId,callId=>{
         const hash=createHash("sha256").update(generation+"/"+requestId+"/device-files/"+callId).digest("hex");
         return hash.slice(0,8)+"-"+hash.slice(8,12)+"-4"+hash.slice(13,16)+"-a"+hash.slice(17,20)+"-"+hash.slice(20,32);
@@ -1307,18 +1321,21 @@ export function createBotRuntime(host:BotHost, store:Store, coordinator:SessionC
       // Only the current accepted user turn grants generic file creation. Historical
       // authority is not a generic write grant. Legacy schedules retain only their
       // original explicitly named destination; task results use save_report.
-      ...(trigger.kind === "user" || scheduled && requestsDocument(userText) ? [await createBotFileTool({
+      await createBotFileTool({
         user:userText, owner:requestId, inputs, historicalDestinationOnly: trigger.kind !== "user",
         project: projectTarget,
         writable:(project,target,privateDelivery)=>{
           if(!connected() || (!privateDelivery && !canUseProjects(acceptedClient))) throw new Error("此设备没有目标文件的写入权限。");
           checkForegroundWrite(project,target);
         },
-      })] : []),
+      }),
       ...createMintBotHistoryTools(defineTool, projects, (_source,id,hasEvidence) => localReadDetails(id,hasEvidence), receivedAt, {
         source: () => activeSource(origin),
         status: (id,projectId) => projects.get(projectId)?.exists ? agents.getChatStatus(id) : undefined,
-        directory: event ? undefined : sessionDirectory,
+        directory: async (...args) => {
+          if (event) throw new Error("本轮任务回报不可查询会话目录。");
+          return sessionDirectory(...args);
+        },
         async recent(sessionId) {
           const target = await targetSession(origin, sessionId);
           const messages = await getSessionMessages(target.sessionId, target.project.path);
@@ -1447,7 +1464,7 @@ export function createBotRuntime(host:BotHost, store:Store, coordinator:SessionC
         return toolResult({topicId:targetId});
       },
     });
-    if (!event || activeTopicId) customTools.push(topicTool);
+    customTools.push(topicTool);
     const deliverySchema = z.enum(["final", "quiet"]).optional();
     const deliveryParameter = {type:"string",enum:deliverySchema.unwrap().options,
       description:"final 只在完成时汇报，quiet 仅保留记录供用户查询。"};
@@ -1676,7 +1693,7 @@ export function createBotRuntime(host:BotHost, store:Store, coordinator:SessionC
       name: "dispatch_agent", label: "安排后台任务",
       description: "交代目标、相关材料、约束和验收要求。沿用同一工作线时传 reuseTaskId；需要独立的新会话时省略。当前任务追加或续做用 update_task。",
       parameters: { type: "object", additionalProperties: false, properties: {
-        role: { type: "string", enum: callableTemplates("mintbot").list().items.map(item => item.id), description:"本次任务采用的执行模板 ID。" },
+        role: { type: "string", description:"本次任务采用的执行模板 ID，见当前工作上下文的 roles。" },
         memoryScopes: workerMemoryParameter,
         title: { type: "string" }, instruction: { type: "string" },
         project: { type: "string", description: "临时 Agent 仅在 MiBo 主机的登记项目执行。远程设备项目用 create_project_session 或 send_to_project_session，保留目录列出的带设备前缀的完整 ID。续做沿用原目标" },
@@ -1894,12 +1911,13 @@ export function createBotRuntime(host:BotHost, store:Store, coordinator:SessionC
         () => !signal.aborted && memory.canRead(session.sessionId), ids => localReadDetails(ids)));
     }
     // A scheduled wake opens the same conversation loadout with the original request as authority.
-    if (enabled("schedule") && conversationRequestId && schedules) {
+    if (enabled("schedule") && schedules) {
       const changed = (id: string) => { scheduleChanged = true; rememberPlan("schedule", id); };
-      customTools.push(await createScheduleTool(schedules, () => ({ kind: "mintbot", generation, requestId: conversationRequestId }), {
+      customTools.push(await createScheduleTool(schedules, () => { if (!conversationRequestId) throw new Error("本轮没有定时计划的原始授权。"); return {kind:"mintbot", generation, requestId:conversationRequestId}; }, {
         saved: changed,
         runId: scheduled?.run.id,
-        ...(trigger.kind === "user" ? {async bindSessionOperation(scope:ScheduledSessionOperation) {
+        async bindSessionOperation(scope:ScheduledSessionOperation) {
+          if(trigger.kind!=="user") throw new Error("普通会话操作范围只能由用户在当前 MiBo 会话创建时保存。");
           signal.throwIfAborted();
           if (!connected() || !canUseProjects(acceptedClient) || !enabled("project-work")) throw new Error("发起设备未获项目操作权限。");
           const projectId=scope.projectId;
@@ -1918,7 +1936,7 @@ export function createBotRuntime(host:BotHost, store:Store, coordinator:SessionC
           if (scope.sessionId) await requireLocalProjectSession(bound,scope.sessionId,store.getDataDir());
           checkLocalSessionTarget(projects,bound);
           return {...scope, workspaceId:bound.directoryId};
-        }} : {}),
+        },
         async resolveTarget({ projectId, sessionId }) {
           if (trigger.kind !== "user") throw new Error("后台执行不能自行创建针对普通开发会话的新计划。");
           if (splitMiBoProject(projectId) && device.scheduleTarget) return device.scheduleTarget(projectId, sessionId, signal);
@@ -1931,7 +1949,7 @@ export function createBotRuntime(host:BotHost, store:Store, coordinator:SessionC
       }),
         await createAssistantScheduleReadTool(schedules, generation), await createAssistantScheduleUpdateTool(schedules, generation, requestId, changed));
     }
-    if (enabled("follow-up") && conversationRequestId) customTools.push(await createFollowUpTool(inputs.followUps, requestId, () => activeTopicId, id => {
+    if (enabled("follow-up")) customTools.push(await createFollowUpTool(inputs.followUps, requestId, () => activeTopicId, id => {
       followUpChanged = true;
       rememberPlan("follow_up", id);
       followUpClock.change(id);
@@ -1941,7 +1959,7 @@ export function createBotRuntime(host:BotHost, store:Store, coordinator:SessionC
     const callReceipt=trigger.kind==="user"&&trigger.input.relayDelivery==="voice"&&clientId&&trigger.input.callId
       ? {owner:clientId,id:trigger.input.callId}:undefined;
     const callImage = !!callReceipt && files.some(file=>file.image?.type==="image");
-    if(callReceipt)customTools.push(defineTool({
+    customTools.push(defineTool({
       name:"call_chat",label:"通话中的文字交付",
       description:"read_spoken 读取这次请求之前实际说过的内容，会等迟到转写；publish_quote 只按助手行 ID 和逐字引文发布，不补写。publish_draft 由文字端定稿并发出尚未创作的新内容或核实结果，自然地只写一份。用户只要发聊天就不播报，同时要说和写才设 alsoSpeak=true；用真实发布回执确认。",
       parameters:{type:"object",additionalProperties:false,properties:{action:{type:"string",enum:["read_spoken","publish_quote","publish_draft"]},lineId:{type:"string"},text:{type:"string"},alsoSpeak:{type:"boolean"}},required:["action"]},
@@ -1952,6 +1970,7 @@ export function createBotRuntime(host:BotHost, store:Store, coordinator:SessionC
           z.object({action:z.literal("publish_quote"),lineId:voiceCitation.shape.lineId,text:voiceCitation.shape.quote,alsoSpeak:z.boolean().optional()}).strict(),
           z.object({action:z.literal("publish_draft"),text:z.string().min(1).max(24_000),alsoSpeak:z.boolean().optional()}).strict(),
         ]).parse(raw);
+        if(!callReceipt)throw new Error("当前回合没有已绑定的语音通话。");
         const {owner,id}=callReceipt;
         if(!host.active()||!connected()||!headless?.devices?.get(owner)||
           (inputs.reservedRelay(owner,requestId)?.callId!==id&&!(callImage&&inputs.callInput(requestId,id,owner)?.imageCount)))
@@ -1981,7 +2000,7 @@ export function createBotRuntime(host:BotHost, store:Store, coordinator:SessionC
         return toolResult({published:true,delivery:args.alsoSpeak?"both":"chat"});
       },
     }));
-    if (conversationRequestId) customTools.push(defineTool({
+    customTools.push(defineTool({
       name: "react_to_message", label: "表情回应",
       description: "只需表达收到、感谢、赞同等情绪确认，而且没有新信息要交代时，优先用一个表情作为完整回应。用户在问结论、要步骤、要解释，或等你交代任务安排和结果时，用文字说清楚。普通对话贴到本轮用户消息，定时回合贴到登记计划的原消息。",
       parameters: {type:"object", additionalProperties:false, properties:{emoji:{type:"string"}}, required:["emoji"]},
@@ -1994,11 +2013,12 @@ export function createBotRuntime(host:BotHost, store:Store, coordinator:SessionC
         return {...toolResult({accepted:true}),terminate:true};
       },
     }));
-    if (scheduled?.task.kind === "agent" && scheduled.task.notification === "important") customTools.push(await createImportantUpdateTool(() => {
+    customTools.push(await createImportantUpdateTool(() => {
+      if (scheduled?.task.kind !== "agent" || scheduled.task.notification !== "important") throw new Error("当前不是需要判断重要更新的定时执行。");
       signal.throwIfAborted();
       importantScheduleUpdate = true;
     }));
-    if (event) customTools.push(defineTool({
+    customTools.push(defineTool({
       name:"finish_task_report", label:"提交本次任务处置",
       description:"登记本次任务的处置。delivered、partial、needs_user 分别表示已完成、部分完成、等用户决定；请在本轮聊天答复中给出结论或具体问题。continued 需先取得续做回执；noted 仅记录阶段发现。",
       parameters:{type:"object",additionalProperties:false,properties:{
@@ -2018,6 +2038,11 @@ export function createBotRuntime(host:BotHost, store:Store, coordinator:SessionC
       tool.execute = async (...args: Parameters<ToolDefinition["execute"]>) => {
         signal.throwIfAborted();
         if (!connected()) throw new Error("发起设备已解除配对。");
+        if (tool.name === "save_file" && trigger.kind !== "user" && !(scheduled && requestsDocument(userText))) throw new Error("本轮没有文件写入授权。");
+        if ((tool.name === topicTool.name && event && !activeTopicId) ||
+            (!conversationRequestId && ["create_scheduled_task","read_scheduled_tasks","update_scheduled_task","mintbot_follow_up","react_to_message"].includes(tool.name))) {
+          throw new Error("本轮没有此操作所需的原始请求或主题。");
+        }
         if (event && tool.name !== "finish_task_report" && !ledger.mainEventCurrent(event.id)) throw new Error("任务所属的执行或范围已变化。");
         if (boundRead && tool.name === historyTool.name) {
           const raw = args[1] as Record<string, unknown>;
@@ -2044,13 +2069,15 @@ export function createBotRuntime(host:BotHost, store:Store, coordinator:SessionC
         return { ...result, content: [...result.content, { type: "text" as const, text: "资料引用 " + args[0] }] };
       };
     }
-    // Events without a single user request cannot authorize a new write or dispatch.
-    const candidateTools = event && !user ? customTools.filter(tool =>
-      tool.name === "read_mintbot_tasks" || tool.name === "finish_task_report" || tool.name==="pin_chat_reply" || tool.name==="chat_confirmation_checklist" || tool.name==="mibo_todo" || tool.name===topicTool.name || !!boundRead && tool.name === historyTool.name
-    ) : customTools;
-    const availableTools = headless
-      ? activateMiBoTools(event ? candidateTools : [...candidateTools,...miBoModuleTools(headless.hostRuntime, headless.devices, clientId)],
-        enabled, () => canUseProjects(acceptedClient)) : candidateTools;
+    // The model sees the same catalog across turns. An event changes the implementation's
+    // authority, never its declaration, and no executable closure survives into a later turn.
+    const eventReads = new Set(["read_mintbot_tasks","finish_task_report","pin_chat_reply","chat_confirmation_checklist","mibo_todo",topicTool.name,
+      ...(boundRead ? [historyTool.name] : [])]);
+    const scoped = [...customTools.map(tool => event && !user && !eventReads.has(tool.name) ? unavailable(tool) : tool),
+      ...(headless ? miBoModuleTools(headless.hostRuntime, headless.devices, clientId).map(tool=>event ? unavailable(tool) : tool) : [])];
+    const availableTools = headless ? activateMiBoTools(scoped,enabled,() => canUseProjects(acceptedClient)) : scoped;
+    if (trigger.kind === "follow-up") return reviewFollowUp(trigger.item,signal,cutoff,availableTools.map(unavailable));
+    availableTools.push(unavailable(followUpNoteTool(()=>{})));
     const relatedFollowUp = trigger.kind === "user" && activeTopicId ? inputs.followUps.relatedContext(activeTopicId, receivedAt.getTime()) : undefined;
     const wake: MintBotWakeContext = {};
     const releaseMemory = memory?.holdForeground();
@@ -2069,9 +2096,9 @@ export function createBotRuntime(host:BotHost, store:Store, coordinator:SessionC
         ? "\n本轮用户原话来自当前通话。你在文字模式承接自己语音模式的对话；最终答复在当前文字聊天发布，并可回到同一通电话。结合之前实际说过的话理解指代，按原意回应，沿用普通聊天的权限和工具。若用户请把内容发到当前文字聊天，本轮最终答复就是交付位置，请写出请求的内容本身；口头说过要做不是执行回执。"
         : trigger.kind==="user"&&trigger.input.callId
           ? "\n本轮是用户在同一通话期间通过文字聊天发来的输入，不是语音转写。结合当时的通话理解指代；只有实际收到图片且能查看时，才根据图像回答。你的最终答复正常发布到文字聊天，通话仍在时可供你自己在语音中接续，但不等于已经播出。" : "";
-      const systemPrompt = profiles.replyPrompt(conversationRequestId ? mintbotReactionPreference : undefined) + "\n" + conversationArtifactGuidance + runtimeContext + sourceContext + deliveryPrompt +
+      const turnPrompt = (conversationRequestId ? mintbotReactionPreference + "\n" : "") + sourceContext + deliveryPrompt +
         (trigger.kind==="user"&&trigger.input.clientId ? inputs.callMode.context(requestId) : "");
-      session = await openAgent({systemPrompt, file:sessionFile, customTools:availableTools,
+      session = await openAgent({systemPrompt:mainSystemPrompt(), turnPrompt, file:sessionFile, customTools:availableTools,
         memoryReference: readMemory, canUseMemory: () => !signal.aborted && (memory?.canRead(session.sessionId) ?? false),
         foregroundPolicy:{signal,cutoff,reportSequence,eventId:event?.id,wake,reactionContext,quote:trigger.kind==="user"?trigger.input.quote:undefined, voiceRows: voiceContext?withVoiceReceipts(voiceContext.rows,inputs.voicePublications(receivedAt.getTime())):readVoiceRows(receivedAt.getTime()), followUpContext: relatedFollowUp ? {text: relatedFollowUp} : undefined}});
       watchMiBoUsage(session,headless?.usage,scheduled ? "schedule" : event ? "task-report" : "chat",requestId);
@@ -2960,7 +2987,7 @@ export function createBotRuntime(host:BotHost, store:Store, coordinator:SessionC
     return window ? { window, projectId: original.projectId, sessionId: original.sessionId } : undefined;
   }
 
-  async function reviewFollowUp(item: FollowUpNotice, signal: AbortSignal, cutoff: number) {
+  async function reviewFollowUp(item: FollowUpNotice, signal: AbortSignal, cutoff: number, catalog:ToolDefinition[]) {
     const current = () => inputs.followUps.currentNotice(item, automaticFollowUpsEnabled());
     if (!current()) { inputs.followUps.releaseNotice(item); return; }
     const runId = item.notice.id;
@@ -2973,18 +3000,8 @@ export function createBotRuntime(host:BotHost, store:Store, coordinator:SessionC
         return;
       }
     }
-    const define = await getDefineToolFn();
     let quiet = false;
-    const note = define({
-      name: "note_follow_up", label: "记下这条关注结果", executionMode: "sequential",
-      description: "用户已知道这项进展，或这条进展对当前关注已无意义时，只记下结果。需要告诉用户时直接回复。",
-      parameters: { type: "object", additionalProperties: false, properties: {} },
-      async execute() {
-        signal.throwIfAborted();
-        quiet = true;
-        return { ...toolResult({ noted: true }), terminate: true };
-      },
-    });
+    const note = followUpNoteTool(()=>{signal.throwIfAborted();quiet=true;});
     const text = "后台关注核查资料\n" + JSON.stringify({ kind: item.notice.kind ?? "progress", title: item.title, condition: item.condition,
       previous: item.baseline, checkedAt: item.verified.at, result: item.verified.summary, evidence: item.verified.evidence });
     const releaseMemory = agents.memory?.holdForeground();
@@ -2996,8 +3013,8 @@ export function createBotRuntime(host:BotHost, store:Store, coordinator:SessionC
         : item.notice.kind === "routine"
         ? "用户要求每次核查都汇报。简短说明本次核实没有变化，并引用本次证据。"
         : "当前是后台关注取得新证据后的回报。回看用户最近是否已知道或改变要求。仍有价值时，用正常答复说清哪件事、核实了什么、哪些还待确认，引用证据。无需告知时调用 note_follow_up。";
-      session = await openAgent({ file: sessionFile, customTools: item.notice.kind ? [] : [note],
-        systemPrompt: profiles.replyPrompt() + runtimeContext + "\n" + instruction,
+      session = await openAgent({ file: sessionFile, customTools: [...catalog,item.notice.kind ? unavailable(note) : note],
+        systemPrompt: mainSystemPrompt(), turnPrompt: instruction,
         foregroundPolicy: { signal, cutoff, followUpContext: { text, required: true } } });
       watchMiBoUsage(session,headless?.usage,"follow-up-report",runId);
       signal.throwIfAborted();
@@ -3050,10 +3067,6 @@ export function createBotRuntime(host:BotHost, store:Store, coordinator:SessionC
     try {
       scheduled?.run.signal.throwIfAborted();
       if (!host.active() || quitting) throw new Error("本次主会话处理已停止。");
-      if (trigger.kind === "follow-up") {
-        await reviewFollowUp(trigger.item, controller.signal, cutoff);
-        return;
-      }
       const result = await runMainTurn(trigger,origin,controller.signal,cutoff);
       if(input) inputs.finish(id,controller.signal.aborted ? "stopped" : "done");
       return result;

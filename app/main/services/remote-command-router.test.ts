@@ -276,3 +276,93 @@ describe("RemoteCommandRouter · 手机端列全部项目与开窗", () => {
       .rejects.toThrow("项目窗口未就绪");
   });
 });
+
+describe("paired mobile account usage", () => {
+  const fixture = () => {
+    const settings = {
+      apiProviders: {
+        current: "deepseek-1",
+        configs: {
+          "deepseek-1": {id:"deepseek-1", name:"DeepSeek", presetId:"deepseek", apiKey:"do-not-transfer"},
+          "deepseek-2": {id:"deepseek-2", name:"Other", presetId:"deepseek", apiKey:"another-secret"},
+        },
+      },
+    };
+    const getOpenProject = vi.fn(() => ({}));
+    const query = vi.fn(async (id: string) => ({
+      ok: true as const, providerId:id, updatedAt:123,
+      rows:[{id:"raw-id",scope:"private", label:"balance" as const,unit:"money" as const,value:"12.5",currency:"CNY"}],
+    }));
+    const router = new RemoteCommandRouter(
+      { getOpenProject } as unknown as SessionCoordinator, {} as AgentService,
+      {getSettings:()=>settings} as unknown as Store, {} as Electron.BrowserWindow, undefined, undefined, query,
+    );
+    return {router,query,settings,getOpenProject};
+  };
+
+  it("advertises only supported active providers and returns only display fields", async () => {
+    const {router,query,getOpenProject} = fixture();
+    await expect(router.handle("device", envelope("capability.models", {}))).resolves.toMatchObject({features:{accountUsage:true}});
+    await expect(router.handle("device", envelope("account.usage", {providerId:"deepseek-1"}))).resolves.toEqual({
+      ok:true,rows:[{label:"balance",unit:"money",value:"12.5",currency:"CNY"}],updatedAt:123,
+    });
+    expect(getOpenProject).toHaveBeenCalledWith("project-1");
+    expect(query).toHaveBeenCalledExactlyOnceWith("deepseek-1");
+  });
+
+  it("rejects other provider IDs and discards a result after the current provider changes", async () => {
+    const {router,query,settings} = fixture();
+    await expect(router.handle("device", envelope("account.usage", {providerId:"deepseek-2"}))).resolves.toEqual({ok:false,reason:"changed"});
+    expect(query).not.toHaveBeenCalled();
+    const oldQuery = query.getMockImplementation()!;
+    query.mockImplementationOnce(async (id: string) => {
+      settings.apiProviders.current = "deepseek-2";
+      return oldQuery(id);
+    });
+    await expect(router.handle("device", envelope("account.usage", {providerId:"deepseek-1"}))).resolves.toEqual({ok:false,reason:"changed"});
+  });
+
+  it("does not query after the requested project is unavailable", async () => {
+    const {router,query,getOpenProject} = fixture();
+    getOpenProject.mockImplementationOnce(() => { throw new Error("Project unavailable"); });
+    await expect(router.handle("device", envelope("account.usage", {providerId:"deepseek-1"}))).rejects.toThrow("Project unavailable");
+    expect(query).not.toHaveBeenCalled();
+  });
+});
+
+describe("移动端提示词优化",()=>{
+  const requestId="fb7daf09-6262-4aa5-9bd6-e712e900108e";
+  const req={requestId,prompt:"整理这段需求",model:"text-model",thinkingLevel:"low"};
+  function fixture() {
+    const getOpenProject=vi.fn(()=>({path:"/tmp/project"}));
+    const requireSession=vi.fn(async()=>({}));
+    const optimizePrompt=vi.fn((_prompt:string,_model:string,_thinking:string,_signal:AbortSignal)=>Promise.resolve("整理后的提示词"));
+    const router=new RemoteCommandRouter({getOpenProject,requireSession} as unknown as SessionCoordinator,
+      {optimizePrompt} as unknown as AgentService,{} as Store,{} as Electron.BrowserWindow);
+    return {router,getOpenProject,requireSession,optimizePrompt};
+  }
+  it("复用桌面优化器，不发送聊天，不接受跨项目会话",async()=>{
+    const f=fixture();
+    await expect(f.router.handle("device-1",envelope("prompt.optimize",req))).resolves.toEqual({text:"整理后的提示词"});
+    expect(f.requireSession).toHaveBeenCalledWith("project-1","session-1");
+    expect(f.optimizePrompt).toHaveBeenCalledWith(req.prompt,req.model,"low",expect.any(AbortSignal));
+    f.requireSession.mockRejectedValueOnce(new Error("session not in project"));
+    await expect(f.router.handle("device-1",envelope("prompt.optimize",req))).rejects.toThrow();
+    expect(f.optimizePrompt).toHaveBeenCalledOnce();
+  });
+  it("仅允许相同设备连接和会话取消",async()=>{
+    const f=fixture();
+    let signal:AbortSignal|undefined;
+    f.optimizePrompt.mockImplementation(async(_p,_m,_t,s)=>{signal=s;return new Promise(()=>{});});
+    const running=f.router.handle("device-1",envelope("prompt.optimize",req)).catch(error=>error);
+    await Promise.resolve();
+    const cancel=envelope("prompt.optimize.cancel",{requestId});
+    await f.router.handle("other-device",cancel);
+    await f.router.handle("device-1",{...cancel,sessionId:"other-session"});
+    await f.router.handle("device-1",{...cancel,connectionId:"other-connection"});
+    expect(signal?.aborted).toBe(false);
+    await f.router.handle("device-1",cancel);
+    expect(signal?.aborted).toBe(true);
+    expect(await running).toMatchObject({message:"提示词优化已停止"});
+  });
+});

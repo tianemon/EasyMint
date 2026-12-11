@@ -356,6 +356,11 @@ describe("Pi MCP host integration", () => {
     approveMcpServer(cwd, "echo");
     const readonly = await create(() => "readonly");
     expect(readonly.getActiveToolNames()).not.toContain("codemode");
+    const setActive = vi.spyOn(readonly, "setActiveToolsByName");
+    const before = JSON.stringify(readonly.agent.state.tools.map(({ name, description, parameters }) => ({ name, description, parameters })));
+    await readonly.extensionRunner.emitBeforeAgentStart({ messageType: "user", prompt: "next" }, { cwd });
+    expect(setActive).not.toHaveBeenCalled();
+    expect(JSON.stringify(readonly.agent.state.tools.map(({ name, description, parameters }) => ({ name, description, parameters })))).toBe(before);
     await new Promise(resolve => setTimeout(resolve, 30));
     expect(sandbox.wrap).not.toHaveBeenCalled();
   });
@@ -548,6 +553,29 @@ describe("Pi MCP host integration", () => {
     const result = await script(session, echoCode);
     expect(JSON.stringify(result.content)).toContain("echo:hello");
     expect(Number(fs.readFileSync(pidFile, "utf8"))).not.toBe(oldPid);
+  }, 15000);
+
+  it.each(["direct", "deferred"] as const)("retains the active %s schema across a transient MCP disconnect", async exposure => {
+    const pidFile = path.join(root, "retained.pid");
+    writeProject(config({ exposure, args: ["-e", `require('fs').writeFileSync(${JSON.stringify(pidFile)},String(process.pid));require(${JSON.stringify(path.resolve("tests/fixtures/echo-mcp.cjs"))})`] }));
+    approveMcpServer(cwd, "echo");
+    const session = await create();
+    await waitFor(() => getMcpStatus(cwd)[0]?.state === "connected");
+    const name = "mcp__echo__echo";
+    if (exposure === "deferred") {
+      const search = session.agent.state.tools.find(tool => tool.name === "tool_search")!;
+      await search.execute("load", { query: name }, new AbortController().signal);
+    }
+    const catalog = () => JSON.stringify(session.agent.state.tools.map(({name, description, parameters}) => ({name, description, parameters})));
+    expect(session.getActiveToolNames()).toContain(name);
+    const before = catalog();
+    process.kill(Number(fs.readFileSync(pidFile, "utf8")), "SIGTERM");
+    await waitFor(() => getMcpStatus(cwd)[0]?.state === "disconnected");
+    expect(catalog()).toBe(before);
+    const echo = session.agent.state.tools.find(tool => tool.name === name)!;
+    expect(JSON.stringify((await echo.execute("again", {text: "hello"}, new AbortController().signal)).content)).toContain("echo:hello");
+    expect(getMcpStatus(cwd)[0]?.state).toBe("connected");
+    expect(catalog()).toBe(before);
   }, 15000);
 
   it("passes !cmd environment values literally without executing a host command", async () => {

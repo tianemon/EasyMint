@@ -1,13 +1,9 @@
 * { box-sizing: border-box; }
-html, body { margin: 0; width: 100%; height: 100%; background: transparent; overflow: hidden; }
-body { display: grid; grid-template-rows: 18px minmax(0,1fr); padding: 2px 4px 4px; }
-#grip { -webkit-app-region: no-drag; touch-action: none; user-select: none; display: grid; place-items: center; cursor: grab; }
-body:not([data-custom-grip]) #grip { -webkit-app-region: drag; }
-#grip span { width: 22px; height: 4px; border-radius: 99px; background: #73737d88; box-shadow: 0 0 0 1px #ffffff66; opacity: 0; transition: opacity 120ms ease; }
-#grip[data-dragging] { cursor: grabbing; }
-body[data-grip-visible] #grip span { opacity: 1; }
-@media (prefers-reduced-motion: reduce) { #grip span { transition: none; } }
-#open { -webkit-app-region: no-drag; display: grid; place-items: center; border-radius: 10px; cursor: pointer; }
+html, body { width: 100%; height: 100%; margin: 0; overflow: hidden; }
+body { display: grid; padding: 4px; }
+#open { min-width: 0; min-height: 0; }
+#open { -webkit-app-region: no-drag; touch-action: none; user-select: none; display: grid; place-items: center; border-radius: 10px; cursor: grab; }
+#open[data-dragging] { cursor: grabbing; }
 #open:focus-visible { outline: 2px solid #7372d9; outline-offset: -2px; }
 #avatar { display: block; background-repeat: no-repeat; filter: drop-shadow(0 2px 2px #16162640); }
 

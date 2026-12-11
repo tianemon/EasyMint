@@ -539,19 +539,39 @@ it.each(["local","remote"] as const)("places the saved %s host call card after i
     view.messages = [{ ref: "during", role: "assistant", text: between, timestamp: 2000 }];
     await act(async () => page.resolveView(view));
     expect(page.host.querySelector(".mintbot-voice-card")).toBeNull();
+    const log = page.host.querySelector<HTMLDivElement>(".mintbot-messages")!;
+    let height = 600, top = 300;
+    Object.defineProperties(log, {
+      clientHeight: {get:()=>300},
+      scrollHeight: {get:()=>height},
+      scrollTop: {get:()=>top,set:(value:number)=>{top=Math.max(0,Math.min(value,height-300));}},
+    });
+    const scroll = () => log.dispatchEvent(new Event("scroll"));
+    await act(async () => {scroll();});
     card = { id: "call", started: 1000, endedAt: 3000, completed: true, complete: false, summary: "通话摘录", count: 1 };
     await act(async () => {
       // The renderer refreshes immediately when the host announces the saved transcript.
+      height = 825;
       listener({ id: "call", phase: "ended", fragments: [], heard: "unknown" });
       page.refresh();
     });
+    expect(top).toBe(525);
     const thread = page.host.querySelector(".mintbot-thread")!;
     expect(thread.textContent).toContain("通话摘录");
     expect(thread.textContent!.indexOf(between)).toBeLessThan(thread.textContent!.indexOf("通话摘录"));
+    // A queued layout scroll may arrive before the resize observer notification.
+    await act(async () => {height=1000;scroll();});
+    expect(top).toBe(700);
+    // A genuine upward scroll suspends following even if the card grows again.
+    await act(async () => {top=405;scroll();});
     card = { ...card, summary: "生成的摘要", generated: true };
-    await act(async () => page.refresh());
+    await act(async () => {height=1100;page.refresh();});
+    expect(top).toBe(405);
+    expect(log.dataset.followLatest).toBe("false");
     expect(thread.querySelectorAll(".mintbot-voice-card")).toHaveLength(1);
     expect(thread.textContent!.indexOf(between)).toBeLessThan(thread.textContent!.indexOf("生成的摘要"));
+    await act(async () => {top=800;scroll();});
+    expect(log.dataset.followLatest).toBe("true");
   } finally { await page.close(); }
 });
 

@@ -1,3 +1,4 @@
+import {createMiBoWindowsBackdrop} from "./mibo-windows-backdrop";
 import {BrowserWindow,ipcMain,screen,type Rectangle,type IpcMainInvokeEvent} from "electron";
 import {randomUUID} from "node:crypto";
 import path from "node:path";
@@ -17,7 +18,7 @@ type Options={
   renderer:string;anchor:()=>BrowserWindow|undefined;enabled:()=>boolean;preview:()=>boolean;
   onTop:()=>boolean;viewing:()=>boolean;
 };
-interface Active {win:BrowserWindow;nativeMaterial:boolean;result:CompanionResult;attempt?:{text:string;id:string};sending:boolean;expires?:ReturnType<typeof setTimeout>;expired?:boolean}
+interface Active {win:BrowserWindow;nativeMaterial:boolean;windowsBackdrop?:ReturnType<typeof createMiBoWindowsBackdrop>;result:CompanionResult;attempt?:{text:string;id:string};sending:boolean;expires?:ReturnType<typeof setTimeout>;expired?:boolean}
 export class CompanionBubble {
   private active?:Active;
   private next?:CompanionResult;
@@ -52,6 +53,7 @@ export class CompanionBubble {
     if(!anchor||anchor.isDestroyed()||!active||active.win.isDestroyed())return;
     const bounds=anchor.getBounds();
     active.win.setBounds(bubbleBounds(bounds,screen.getDisplayMatching(bounds).workArea,this.options.preview()));
+    active.windowsBackdrop?.fit();
   };
   onTop(){this.active?.win.setAlwaysOnTop(this.options.onTop(),"floating");}
   clear(){
@@ -60,6 +62,8 @@ export class CompanionBubble {
     this.active=undefined;
     if(current){
       clearTimeout(current.expires);
+      const backdrop=current.windowsBackdrop;current.windowsBackdrop=undefined;
+      backdrop?.release();
       if(!current.win.isDestroyed())current.win.destroy();
     }
   }
@@ -73,7 +77,8 @@ export class CompanionBubble {
     if(!anchor||anchor.isDestroyed()||!this.options.enabled()||this.options.viewing())return;
     if(this.active){this.next=result;return;} // Do not replace a draft or multiply windows.
     const bounds=anchor.getBounds();
-    const win=new BrowserWindow({...bubbleBounds(bounds,screen.getDisplayMatching(bounds).workArea,this.options.preview()),
+    const placement=bubbleBounds(bounds,screen.getDisplayMatching(bounds).workArea,this.options.preview());
+    const win=new BrowserWindow({...placement,
       show:false,frame:false,transparent:true,backgroundColor:"#00000000",hasShadow:false,skipTaskbar:true,
       resizable:false,fullscreenable:false,minimizable:false,maximizable:false,
       ...(process.platform==="darwin"?{visualEffectState:"active" as const,roundedCorners:true}:{}),
@@ -87,17 +92,22 @@ export class CompanionBubble {
       }catch(error){console.warn("[MiBo] Native result material unavailable:",error);}
       if(!nativeMaterial)win.setVibrancy("popover");
     }
-    const current:Active=this.active={win,result,nativeMaterial,sending:false};
+    // Mount before renderer IPC reads the material flag, so its translucent tint
+    // never hides the native layer, and the fallback remains legible on its own.
+    const windowsBackdrop=process.platform==="win32"?createMiBoWindowsBackdrop(win):undefined;
+    const current:Active=this.active={win,result,nativeMaterial:nativeMaterial||!!windowsBackdrop,windowsBackdrop,sending:false};
     win.webContents.setWindowOpenHandler(()=>({action:"deny"}));
     win.webContents.on("will-frame-navigate",e=>e.preventDefault());
     win.webContents.on("will-redirect",e=>e.preventDefault());
     win.webContents.on("will-attach-webview",e=>e.preventDefault());
     win.once("closed",()=>{if(this.active===current)this.finish(current);});
+    win.on("resize",()=>current.windowsBackdrop?.fit());
     this.onTop();
     let painted=false,loaded=false;
     const reveal=()=>{
       if(!painted||!loaded||this.active!==current||win.isDestroyed())return;
       if(this.options.viewing()||!this.options.enabled()){this.clear();return;}
+      current.windowsBackdrop?.fit();
       win.showInactive();
       current.expires=setTimeout(()=>{
         current.expired=true;

@@ -12,63 +12,65 @@ const open=document.getElementById("open") as HTMLAnchorElement;
 open.href=MIBO_COMPANION_OPEN;
 open.setAttribute("aria-label",params.get("open")||"MiBo");
 open.title=open.getAttribute("aria-label")!;
-const grip=document.getElementById("grip")!;
-grip.title=params.get("drag")||"MiBo";
-let hideTimer:number|undefined,frame:number|undefined,pointer:number|undefined,epoch=0;
-// DEV can hot-load this page while an older native process is still running.
-const bridge=typeof window.miboActorState?.gripDrag==="function"?window.miboActorState:undefined;
-document.body.toggleAttribute("data-custom-grip",!!bridge);
-function showGrip(){
-  window.clearTimeout(hideTimer);
-  document.body.setAttribute("data-grip-visible","");
-}
-function scheduleHide(){
-  window.clearTimeout(hideTimer);
-  if(pointer===undefined)hideTimer=window.setTimeout(()=>document.body.removeAttribute("data-grip-visible"),2000);
-}
-for(const el of [open,grip]){
-  el.addEventListener("pointerenter",event=>{if(event.pointerType!=="touch")showGrip();});
-  el.addEventListener("pointerleave",event=>{if(event.pointerType!=="touch")scheduleHide();});
-}
+const dragThreshold=4;
+const bridge=window.miboActorState;
+let frame:number|undefined,epoch=0,suppressClick=false;
+let pointer:{id:number;x:number;y:number;dragging:boolean}|undefined;
 function finishDrag(phase:"end"|"cancel"){
-  if(pointer===undefined)return;
-  const id=pointer;pointer=undefined;epoch++;
+  if(!pointer)return;
+  const {id,dragging}=pointer;
+  pointer=undefined;epoch++;
   if(frame!==undefined)window.cancelAnimationFrame(frame);
   frame=undefined;
-  grip.removeAttribute("data-dragging");
-  if(grip.hasPointerCapture(id))grip.releasePointerCapture(id);
-  void bridge?.gripDrag(phase).catch(()=>{});
-  if(grip.matches(":hover")||open.matches(":hover"))showGrip();else scheduleHide();
+  open.removeAttribute("data-dragging");
+  if(open.hasPointerCapture(id))open.releasePointerCapture(id);
+  void bridge?.avatarDrag(phase==="end"&&dragging?"end":"cancel").catch(()=>{});
 }
-grip.addEventListener("pointerdown",event=>{
-  if(!bridge||!event.isPrimary||event.button!==0||pointer!==undefined)return;
-  event.preventDefault();
-  grip.setPointerCapture(event.pointerId);pointer=event.pointerId;
+open.addEventListener("dragstart",event=>event.preventDefault());
+open.addEventListener("pointerdown",event=>{
+  if(!event.isPrimary||event.button!==0||pointer)return;
+  suppressClick=false;
+  if(typeof bridge?.avatarDrag!=="function")return;
+  pointer={id:event.pointerId,x:event.screenX,y:event.screenY,dragging:false};
+  open.setPointerCapture(event.pointerId);
+  // Save the native cursor-to-window offset before crossing the movement threshold.
   const attempt=++epoch;
-  showGrip();grip.setAttribute("data-dragging","");
-  void bridge.gripDrag("begin").catch(()=>false).then(accepted=>{
+  void bridge.avatarDrag("begin").catch(()=>false).then(accepted=>{
     if(!accepted&&epoch===attempt)finishDrag("cancel");
   });
 });
-grip.addEventListener("pointermove",event=>{
-  if(pointer!==event.pointerId)return;
+open.addEventListener("pointermove",event=>{
+  if(pointer?.id!==event.pointerId)return;
   if(!(event.buttons&1)){finishDrag("end");return;}
+  if(!pointer.dragging){
+    if(Math.hypot(event.screenX-pointer.x,event.screenY-pointer.y)<dragThreshold)return;
+    pointer.dragging=suppressClick=true;
+    open.setAttribute("data-dragging","");
+  }
   if(frame===undefined)frame=window.requestAnimationFrame(()=>{
     frame=undefined;
     const active=epoch;
-    if(pointer!==undefined)void bridge?.gripDrag("move").catch(()=>false).then(ok=>{
+    if(pointer)void bridge?.avatarDrag("move").catch(()=>false).then(ok=>{
       if(!ok&&active===epoch)finishDrag("cancel");
     });
   });
 });
-grip.addEventListener("pointerup",event=>{if(pointer===event.pointerId)finishDrag("end");});
+open.addEventListener("pointerup",event=>{
+  if(pointer?.id!==event.pointerId)return;
+  if(Math.hypot(event.screenX-pointer.x,event.screenY-pointer.y)>=dragThreshold)
+    pointer.dragging=suppressClick=true;
+  finishDrag("end");
+});
 for(const type of ["pointercancel","lostpointercapture"] as const){
-  grip.addEventListener(type,event=>{if(pointer===event.pointerId)finishDrag("cancel");});
+  open.addEventListener(type,event=>{if(pointer?.id===event.pointerId)finishDrag("cancel");});
 }
 window.addEventListener("blur",()=>finishDrag("cancel"));
-window.addEventListener("pagehide",()=>{finishDrag("cancel");window.clearTimeout(hideTimer);});
+window.addEventListener("pagehide",()=>finishDrag("cancel"));
 const root=createRoot(document.getElementById("avatar")!);
 let activation=0;
 const render=()=>root.render(createElement(MiBoAvatar,{size,style,companion:true,activation,stateSource:window.miboActorState}));
 render();
-open.addEventListener("click",()=>{activation++;render();});
+open.addEventListener("click",event=>{
+  if(event.detail!==0&&suppressClick){event.preventDefault();suppressClick=false;return;}
+  activation++;render();
+});

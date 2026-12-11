@@ -4,7 +4,7 @@ import type {MintBotCompanionState} from "../shared/mintbot";
 import type {CompanionActorAPI} from "../shared/mibo-desktop-companion";
 
 const actor:CompanionActorAPI={
-  gripDrag:phase=>ipcRenderer.invoke("mintbot:desktop-actor-grip-drag",phase),
+  avatarDrag:phase=>ipcRenderer.invoke("mintbot:desktop-actor-drag",phase),
   companionState:()=>ipcRenderer.invoke("mintbot:desktop-actor-state"),
   onCompanionChanged:listener=>{
     const receive=(_event:Electron.IpcRendererEvent,state:MintBotCompanionState)=>listener(state);

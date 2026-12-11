@@ -1,6 +1,19 @@
 const params=new URLSearchParams(location.search);
+if(document.body.classList.contains("tray-menu")){
+  const menu=document.querySelector("main");
+  for(const [index,label] of params.getAll("item").entries()){
+    const item=document.createElement("a");
+    item.href="tray-action-"+index;
+    item.setAttribute("role","menuitem");
+    const caption=document.createElement("span");
+    caption.textContent=label;
+    item.append(caption);
+    menu.append(item);
+  }
+}
 const items=Array.from(document.querySelectorAll("a"));
 for(const item of items){
+  if(document.body.classList.contains("tray-menu"))continue;
   const id=item.getAttribute("href");
   (item.querySelector("span")??item).textContent=params.get(id)??id;
   if(id==="toggle")item.setAttribute("aria-checked",String(params.get("checked")==="true"));

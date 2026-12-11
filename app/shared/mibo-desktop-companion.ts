@@ -20,11 +20,11 @@ export interface MiBoDesktopCompanionApi {
 
 export const MIBO_COMPANION_ACTIVATE_EVENT = "em:mibo-companion-activate";
 export const MIBO_COMPANION_OPEN = "https://mibo-companion.invalid/open";
-export const MIBO_COMPANION_PADDING = { inline: 8, block: 24 } as const;
+export const MIBO_COMPANION_PADDING = { inline: 8, block: 8 } as const;
 
-/** Read-only bridge for the isolated desktop character. */
+/** Narrow state and movement bridge for the isolated desktop character. */
 export interface CompanionActorAPI extends Pick<MintBotApi,"companionState"|"onCompanionChanged"> {
-  gripDrag(phase:"begin"|"move"|"end"|"cancel"):Promise<boolean>;
+  avatarDrag(phase:"begin"|"move"|"end"|"cancel"):Promise<boolean>;
 }
 
 /** Only available inside the isolated result window. No general-purpose IPC. */

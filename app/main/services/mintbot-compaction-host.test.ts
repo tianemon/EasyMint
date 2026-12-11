@@ -134,6 +134,24 @@ function gate() {
   return { ready, release };
 }
 
+async function wireToolPrefix(context: Parameters<FauxResponseFactory>[0]) {
+  const { stream } = await import("@earendil-works/pi-ai/api/openai-completions");
+  const { DEEPSEEK_MODELS } = await import("@earendil-works/pi-ai/providers/deepseek.models");
+  let encoded = "";
+  const result = await stream(DEEPSEEK_MODELS["deepseek-flash"], context, {
+    apiKey: "offline-test-key",
+    fetch: async (_url, init) => {
+      const payload = JSON.parse(String(init?.body));
+      encoded = JSON.stringify(payload.tools);
+      return new Response('data: {"choices":[{"index":0,"delta":{"role":"assistant","content":"ok"},"finish_reason":"stop"}]}\n\ndata: [DONE]\n\n',
+        { headers: { "Content-Type": "text/event-stream" } });
+    },
+  }).result();
+  expect(result.stopReason).toBe("stop");
+  expect(encoded).not.toBe("");
+  return encoded;
+}
+
 function toolNames(context: Parameters<FauxResponseFactory>[0]) {
   return getCurrentTools(context.messages).map(tool => tool.name).sort();
 }
@@ -217,9 +235,11 @@ it("publishes a timed reminder in MiBo's original Pi conversation after the curr
     const boundary = { generation, sequence: 0 };
     const reminder = "四点到了，记得联系印厂。";
     let chatTools: string[];
+    let chatPrefix: string;
     faux.setResponses([
-      context => {
+      async context => {
         chatTools = toolNames(context);
+        chatPrefix = await wireToolPrefix(context);
         return fauxAssistantMessage(fauxToolCall("create_scheduled_task", {
           title: "联系印厂", instructions: "提醒我联系印厂。", kind: "reminder", repeat: "once", time: "16:00",
           date: "2026-12-06", timeZone: "Asia/Shanghai",
@@ -231,10 +251,11 @@ it("publishes a timed reminder in MiBo's original Pi conversation after the curr
         await release.ready;
         return fauxAssistantMessage("另一件事说完了。");
       },
-      context => {
+      async context => {
         expect(JSON.stringify(context.messages)).toContain("用户登记的定时提醒已触发");
-        // Reminder carries no saved file destination: background never inherits the generic live write tool.
-        expect(toolNames(context)).toEqual(chatTools.filter(name => name !== "save_file"));
+        // The public declaration is stable; no file destination or live write authority is inherited.
+        expect(toolNames(context)).toEqual(chatTools);
+        expect(await wireToolPrefix(context)).toBe(chatPrefix);
         return fauxAssistantMessage(reminder);
       },
       context => {
@@ -306,10 +327,8 @@ it("wakes the original Pi session with the chat tools and delivers scheduled rea
       message.role === "user" && Array.isArray(message.content)
         ? message.content.flatMap(part => part.type === "text" && part.text.startsWith("[系统消息]-[定时任务]") ? [part.text] : [])
         : []);
-    const assertWake = (context: Parameters<FauxResponseFactory>[0], important = true) => {
-      const wakeTools=chatTools.filter(name => name !== "save_file");
-      const tools = important ? [...wakeTools, "mark_important_update"].sort() : wakeTools;
-      expect(toolNames(context)).toEqual(tools);
+    const assertWake = (context: Parameters<FauxResponseFactory>[0]) => {
+      expect(toolNames(context)).toEqual(chatTools);
       const event = wakeText(context);
       expect(event).toHaveLength(1);
       expect(event[0]).toContain(planId);
@@ -344,7 +363,7 @@ it("wakes the original Pi session with the chat tools and delivers scheduled rea
         expect(wake).toContain("😺");
         return react("🎉");
       },
-      context => { assertWake(context, false); return react("✅"); },
+      context => { assertWake(context); return react("✅"); },
       context => {
         expect(toolNames(context)).toEqual(chatTools);
         expect(wakeText(context)).toEqual([]);
@@ -458,9 +477,11 @@ it("keeps explicit follow-up checks quiet until there is progress, and delivers 
     fixture.fetchPage = async () => { fetching.release(); await releaseFetch.ready; return progress; };
     const unrelated = "我们继续聊别的话题。";
     const report = "之前你问的 Strata 有进展了。发布说明确认可以导入这两个分片。";
+    let chatPrefix: string;
     faux.setResponses([
       call("web_fetch", { url }),
       async context => {
+        chatPrefix = await wireToolPrefix(context);
         expect(JSON.stringify(context.messages)).not.toContain("后台关注核查（供本轮参考）");
         foreground.release();
         await finishForeground.ready;
@@ -468,9 +489,10 @@ it("keeps explicit follow-up checks quiet until there is progress, and delivers 
       },
       call("record_follow_up_check", { kind: "progress", summary: progress, fact: "两份分片可以导入", complete: true,
         evidence: [{ url, excerpt: progress }] }),
-      context => {
+      async context => {
         expect(JSON.stringify(context.messages)).toContain(progress);
-        expect(getCurrentTools(context.messages).map(tool => tool.name)).toEqual(["note_follow_up"]);
+        expect(toolNames(context)).toContain("note_follow_up");
+        expect(await wireToolPrefix(context)).toBe(chatPrefix);
         return fauxAssistantMessage(report);
       },
     ]);
@@ -501,7 +523,7 @@ it("keeps explicit follow-up checks quiet until there is progress, and delivers 
     reopened.faux.setResponses([context => {
       const tools = getCurrentTools(context.messages).map(tool => tool.name);
       expect(tools).toContain("mintbot_follow_up");
-      expect(tools).not.toContain("note_follow_up");
+      expect(tools).toContain("note_follow_up");
       expect(getSystemMessageText(getCurrentSystemMessage(context.messages)!)).not.toContain("当前是后台关注取得新证据后的回报");
       expect(JSON.stringify(context.messages)).not.toContain(progress);
       return fauxAssistantMessage(nextReply);
@@ -1134,16 +1156,21 @@ it.each([false, true])("finishes a promised device recheck in the original MiBo 
       expect(context.messages.at(-1)).toMatchObject({role:"toolResult",isError:true});
       return tool("project_session_read",query,"after-worker-bound");
     };
+    let chatPrefix: string;
     faux.setResponses([
-      tool("project_session_read",query,"baseline"),
+      async context => {
+        chatPrefix = await wireToolPrefix(context);
+        return tool("project_session_read",query,"baseline");
+      },
       tool("wait_for_task_reports",{taskIds:tasks,when:"results",instruction:"文件结束后，再查 B 的会话列表并比较。",
         evidenceRequired:"reports",recheckRef:"baseline"},"wait"),
       fauxAssistantMessage("我会在文件检查结束后再核对列表。"),
       async()=>{otherStarted.release();await releaseOther.ready;return fauxAssistantMessage("B 的另一条答复。");},
-      context=>{
+      async context=>{
+        expect(await wireToolPrefix(context)).toBe(chatPrefix);
         const names = getCurrentTools(context.messages).map(t=>t.name);
         expect(names).toContain("project_session_read");
-        if (revised) expect(names).not.toContain("send_to_project_session");
+        expect(names).toContain("send_to_project_session");
         expect(JSON.stringify(context.messages)).toContain("B 的另一条答复。");
         const eventBody=context.messages.flatMap(message=>message.role === "user" && Array.isArray(message.content) ? message.content : [])
           .find(block=>block.type === "text" && block.text.includes("任务系统交回的待办"));
@@ -1529,7 +1556,7 @@ it("publishes a normal task reply after the current user turn and links a later 
       context=>{
         expect(JSON.stringify(context.messages)).toContain("先回答你刚才的另一个问题。");
         expect(JSON.stringify(context.messages)).toContain("执行端原始结论");
-        expect(getCurrentTools(context.messages).some(tool=>tool.name==="react_to_message")).toBe(false);
+        expect(getCurrentTools(context.messages).some(tool=>tool.name==="react_to_message")).toBe(true);
         return fauxAssistantMessage("第一项查完了，样本可以读回。");
       },
     ]);
@@ -2124,7 +2151,9 @@ it("one current Pi turn owns the native request, validates exact spoken publicat
     const first=randomUUID(),second=randomUUID();
     const raw="把刚才定的名字写出来",other="写一句新的介绍，顺便念给我听";
     const step=(action:string,args:Record<string,unknown>)=>fauxAssistantMessage([fauxToolCall("call_chat",{action,...args},{id:randomUUID()})],{stopReason:"toolUse"});
-    faux.setResponses([ctx=>{
+    let voiceToolPrefix: string;
+    faux.setResponses([async ctx=>{
+      voiceToolPrefix = await wireToolPrefix(ctx);
       expect(toolNames(ctx)).toContain("call_chat");expect(toolNames(ctx)).toContain("read_mintbot_tasks");
       expect(JSON.stringify(ctx.messages.at(-1)?.content)).toContain(raw);
       return step("read_spoken",{});
@@ -2137,8 +2166,9 @@ it("one current Pi turn owns the native request, validates exact spoken publicat
     ctx=>{expect(JSON.stringify(ctx.messages.at(-1)?.content)).toContain("published");return fauxAssistantMessage("已发到聊天里。");},
     ctx=>{expect(JSON.stringify(ctx.messages.at(-1)?.content)).toContain(other);return step("publish_draft",{text:"把今天的任务交给 MiBo。",alsoSpeak:true});},
     ()=>fauxAssistantMessage("已发。"),
-    ctx=>{
-      expect(toolNames(ctx)).not.toContain("call_chat");
+    async ctx=>{
+      expect(toolNames(ctx)).toContain("call_chat");
+      expect(await wireToolPrefix(ctx)).toBe(voiceToolPrefix);
       const history=ctx.messages.flatMap(message=>{
         if(message.role!=="user")return [];
         const blocks=typeof message.content==="string"?[{type:"text",text:message.content}]:message.content;
@@ -2152,6 +2182,9 @@ it("one current Pi turn owns the native request, validates exact spoken publicat
         expect.objectContaining({role:"assistant",purpose:"publish-spoken-quote",excerpt:"星芽"}),
         expect.objectContaining({role:"assistant",purpose:"new-written-deliverable",excerpt:"把今天的任务交给 MiBo。"}),
       ]));
+      return step("publish_draft",{text:"This ordinary chat must not publish a voice draft"});
+    },ctx=>{
+      expect(ctx.messages.at(-1)).toMatchObject({role:"toolResult",toolName:"call_chat",isError:true});
       return fauxAssistantMessage("文字接得上。");
     }]);
     const handoffs=[{requestId:first,fragments:["ask"],delivery:"voice"},{requestId:second,fragments:["ask2"],delivery:"voice"}];
@@ -2172,7 +2205,7 @@ it("one current Pi turn owns the native request, validates exact spoken publicat
     expect((await timeline.page()).messages.map(m=>[m.role,m.text])).toEqual([["assistant","星芽"],["assistant","把今天的任务交给 MiBo。"]]);
     await ipc("send",{text:"接得上吗？",requestId:randomUUID()});
     await vi.waitFor(async()=>expect((await timeline.page()).messages.at(-1)?.text).toBe("文字接得上。"));
-    expect(faux.state.callCount).toBe(7);
+    expect(faux.state.callCount).toBe(8);
   }finally{await fixture.pause?.(true);fixture.handlers.clear();rmSync(home,{recursive:true,force:true});}
 });
 

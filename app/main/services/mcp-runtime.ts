@@ -259,7 +259,11 @@ export async function createMcpSessionExtensions(options: {
     { name: "easymint-tool-search", hidden: true, factory: wrapFactory(sdk.createToolSearchExtension(), true) },
     { name: "easymint-mcp-identity", hidden: true, factory: pi => {
       const restrictReadonly = () => {
-        if (record.mode() === "readonly") pi.setActiveTools(pi.getActiveTools().filter(name => !trustedTools.has(name)));
+        if (record.mode() !== "readonly") return;
+        const active = pi.getActiveTools();
+        const allowed = active.filter(name => !trustedTools.has(name));
+        // Pi rebuilds its system prompt even for an identical loadout.
+        if (allowed.length !== active.length) pi.setActiveTools(allowed);
       };
       pi.on("session_start", restrictReadonly);
       pi.on("before_agent_start", restrictReadonly);

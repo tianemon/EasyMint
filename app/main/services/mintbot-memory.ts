@@ -117,7 +117,6 @@ export async function createMintBotMemoryTools(memory: MemoryService, context: (
         details: readEvidence?.(!!text && text !== noMatch) };
     },
   });
-  if (readOnly) return [reader];
   const writer = define({
     name: "write_memory", label: "写入长期记忆",
     description: "用户明确要求记住时直接保存，默认写入助手专属记忆。用户明确要求所有会话共用时选 global。更正或撤销先用 memory 查出目标段落，再提供同一范围和 replace 原文。",
@@ -133,7 +132,7 @@ export async function createMintBotMemoryTools(memory: MemoryService, context: (
       const input = z.object({ action: z.enum(writeActions).default("save"), scope: scopeSchema,
         text: z.string().trim().min(2).max(400).optional(), quote: z.string().trim().min(2).max(4000),
         replace: z.string().trim().min(2).max(8000).optional() }).strict().parse(raw);
-      if (ctx.readOnly || !memory.canRecord(ctx.sessionId)) throw new Error("当前会话不允许写入记忆。");
+      if (readOnly || ctx.readOnly || !memory.canRecord(ctx.sessionId)) throw new Error("当前会话不允许写入记忆。");
       if (!hasDirectMemoryQuote(userText, input.quote)) {
         throw new Error("只处理本轮用户明确要求，请提供明确原话。");
       }

@@ -30,11 +30,13 @@ export function MiBoDeliveryCard({file,live}:{file:{id:string;path:string;size?:
   const active=useRef(true);
   const current=useRef<AssetPreview | undefined>(undefined);
   const name=file.path.split(/[/\\]/u).at(-1)||file.path;
+  const format=assetFormat(name);
+  const saveOnly=!format;
   function closeMenu(){setMenu(null); menuOrigin.current?.focus();}
   function showMenu(x:number,y:number,origin:HTMLElement,anchor?:HTMLElement){
     if(!live||loading)return;
     menuOrigin.current=origin;
-    setMenu({x,y,anchor,items:[{label:uiText("mintbot.delivery.preview"),onClick:()=>void open(origin)},{label:uiText("mintbot.delivery.save"),onClick:()=>void save()}]});
+    setMenu({x,y,anchor,items:[...(!saveOnly?[{label:uiText("mintbot.delivery.preview"),onClick:()=>void open(origin)}]:[]),{label:uiText("mintbot.delivery.save"),onClick:()=>void save()}]});
   }
   function release(){
     const old=current.current;current.current=undefined;
@@ -64,7 +66,9 @@ export function MiBoDeliveryCard({file,live}:{file:{id:string;path:string;size?:
   async function open(origin?:HTMLElement){
     if(!visible)returnFocus.current=origin??bodyTrigger.current;
     const revision=++request.current;
-    release();setPreview(undefined);setFailure("");setSaveError("");setVisible(true);setLoading(true);
+    release();setPreview(undefined);setFailure("");setSaveError("");setVisible(true);
+    if(saveOnly)return;
+    setLoading(true);
     try{
       const item=await window.electronAPI.mintBot.previewDelivery(file.id);
       if(!active.current||revision!==request.current){await window.electronAPI.mintBot.releaseDeliveryPreview(item.url);return;}
@@ -81,8 +85,11 @@ export function MiBoDeliveryCard({file,live}:{file:{id:string;path:string;size?:
     catch(e){if(active.current&&revision===request.current)setSaveError(appText(String(e instanceof Error?e.message:e)));}
     finally{savePending.current=false;if(active.current)setSaving(false);}
   }
-  const format=assetFormat(name);
   const compact=!!format&&(format[1].startsWith("text/")||format[0]==="document"&&format[1]!=="application/pdf"&&!name.toLowerCase().endsWith(".docx"));
+  const saveButton=<button type="button" className="mibo-delivery-preview-save" disabled={busy||!live} onClick={()=>void save()}>
+    <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="M12 3v12m-4-4 4 4 4-4M5 16v4h14v-4"/></svg>
+    {uiText("mintbot.delivery.save")}
+  </button>;
   return <>
     <div className="mibo-delivery-card" aria-busy={busy} onContextMenu={e=>{
       e.preventDefault();showMenu(e.clientX,e.clientY,menuTrigger.current!);
@@ -92,7 +99,7 @@ export function MiBoDeliveryCard({file,live}:{file:{id:string;path:string;size?:
         showMenu(rect.right,rect.bottom,origin,origin);
       }
     }}>
-      <button type="button" ref={bodyTrigger} className="mibo-delivery-card-body" disabled={!live||loading} title={name} aria-label={uiText("mintbot.delivery.previewFile",{name})} onClick={e=>void open(e.currentTarget)}>
+      <button type="button" ref={bodyTrigger} className="mibo-delivery-card-body" disabled={!live||loading} title={name} aria-label={uiText(saveOnly?"mintbot.delivery.options":"mintbot.delivery.previewFile",{name})} onClick={e=>void open(e.currentTarget)}>
         <span className="mibo-delivery-card-icon" aria-hidden="true"><svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><path d="M14 2v6h6M8 13h8M8 17h5"/></svg></span>
         <span className="mibo-delivery-card-info"><span className="mibo-delivery-card-name">{name}</span><span className="mibo-delivery-card-meta">{deliveryDescription(name,file.size)}{busy?" · "+uiText("mintbot.delivery.processing"):""}</span></span>
       </button>
@@ -103,14 +110,17 @@ export function MiBoDeliveryCard({file,live}:{file:{id:string;path:string;size?:
     {saveError&&!visible&&<div className="mibo-delivery-save-error"><p role="alert">{saveError}</p><button className="settings-action" disabled={saving||!live} onClick={()=>void save()}>{uiText("environment.retry")}</button></div>}
     {menu&&createPortal(<ContextMenu keyboard borderless menu={menu} onClose={closeMenu}/>,document.body)}
     {visible&&createPortal(<div className="fixed inset-0 z-[1000] flex items-center justify-center bg-black/40 p-6" onMouseDown={e=>{if(e.target===e.currentTarget)close();}}>
-      <section ref={dialog} tabIndex={-1} role="dialog" aria-modal="true" aria-label={name} className={`mibo-delivery-preview flex min-w-0 flex-col overflow-hidden rounded-[var(--radius-lg)] bg-surface text-text-primary shadow-xl ${compact?"mibo-delivery-preview-text":"h-[85vh] w-[min(900px,95vw)]"}`}>
+      <section ref={dialog} tabIndex={-1} role="dialog" aria-modal="true" aria-label={name} className={`mibo-delivery-preview flex min-w-0 flex-col overflow-hidden rounded-[var(--radius-lg)] bg-surface text-text-primary shadow-xl ${saveOnly?"mibo-delivery-preview-save-only":compact?"mibo-delivery-preview-text":"h-[85vh] w-[min(900px,95vw)]"}`}>
         <header className="flex shrink-0 items-center gap-3 border-b border-border px-4 py-3">
           <span className="min-w-0 flex-1 truncate" title={name}>{name}</span>
-          <button className="settings-action btn-accent mibo-delivery-preview-save" disabled={busy||!live} onClick={()=>void save()}>{uiText("mintbot.delivery.save")}</button>
+          {!saveOnly&&saveButton}
           <button data-preview-close className="mibo-delivery-card-menu" aria-label={uiText("mintbot.delivery.close")} onClick={close}><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" aria-hidden="true"><path d="m6 6 12 12M18 6 6 18"/></svg></button>
         </header>
         {saveError&&<div className="mibo-delivery-save-error" data-save-error><p role="alert">{saveError}</p><button className="settings-action" disabled={saving||!live} onClick={()=>void save()}>{uiText("environment.retry")}</button></div>}
-        <div className="em-asset-reader flex min-h-0 flex-1 flex-col overflow-auto p-4">
+        {saveOnly?<div className="mibo-delivery-save-only-body">
+          <p>{uiText("mintbot.delivery.unsupported")}</p>
+          <div className="mibo-delivery-save-only-footer"><span>{deliveryDescription(name,file.size)}</span>{saveButton}</div>
+        </div>:<div className="em-asset-reader flex min-h-0 flex-1 flex-col overflow-auto p-4">
           {loading?<p role="status" className="mibo-delivery-text">{uiText("assets.loading")}</p>
           :failure?<div className="mibo-delivery-text"><p role="alert">{failure}</p><button className="settings-action" disabled={!live} onClick={()=>void open()}>{uiText("environment.retry")}</button></div>
           :!preview?null:preview.extractedText!==undefined?<pre className="whitespace-pre-wrap">{preview.extractedText}</pre>
@@ -120,7 +130,7 @@ export function MiBoDeliveryCard({file,live}:{file:{id:string;path:string;size?:
           :preview.mime==="application/pdf"?<Suspense fallback={<p>{uiText("assets.loading")}</p>}><PdfReader url={preview.url} name={name}/></Suspense>
           :preview.kind==="page"?<iframe className="em-doc-frame" sandbox="" src={preview.url} title={name}/>
           :preview.mime.startsWith("text/")?<MiBoTextPreview preview={preview} onRetry={()=>void open()}/>:<DocumentView preview={preview}/>}
-        </div>
+        </div>}
       </section>
     </div>,document.body)}
   </>;

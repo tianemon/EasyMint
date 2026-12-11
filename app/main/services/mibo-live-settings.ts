@@ -1,7 +1,7 @@
 import path from "node:path";
 import { createHash } from "node:crypto";
 import { z } from "zod";
-import { EncryptedMcpAuthBackend } from "./mcp-auth-store";
+import { atomicWrite, lockConfigDirectory, readText } from "./native-config-storage";
 import { miBoLiveModels, miBoLiveProviders, miBoLiveVoices, type MiBoLiveProvider, type MiBoLiveProviderSettings, type MiBoLiveSettings } from "../../shared/mibo-voice";
 import { isMiBoLiveVoice, liveVoiceCatalog } from "../../shared/mibo-live-voice-catalog";
 
@@ -35,9 +35,22 @@ export const miBoLiveOutputVoices: Record<string, string | { id: string }> = {
   gentle: { id: "voice_6b18f139cfc88191bcbd209337103cce" },
   cool: { id: "voice_6b18fadfbc948191aab614abfcb42add" },
 };
-type Backend=Pick<EncryptedMcpAuthBackend,"withLock">;
-export function miBoLiveCredentials(root:string,createBackend:(file:string)=>Backend=file=>new EncryptedMcpAuthBackend(file)){
-  const backend=(hostId:string)=>createBackend(path.join(root,"mibo-live-auth-"+createHash("sha256").update(hostId).digest("hex")+".json"));
+type Backend={
+  withLock<T>(fn:(current:string|undefined)=>{result:T;next?:string}):T;
+};
+function localBackend(file:string):Backend{
+  return {withLock(fn){
+    const release=lockConfigDirectory(file+".lockdir");
+    try{
+      const update=fn(readText(file)??undefined);
+      if(update.next!==undefined)atomicWrite(file,update.next);
+      return update.result;
+    }finally{release();}
+  }};
+}
+export function miBoLiveCredentials(root:string,createBackend:(file:string)=>Backend=localBackend){
+  // Use a separate local file; opening or replacing a key never decrypts the old Keychain-backed file.
+  const backend=(hostId:string)=>createBackend(path.join(root,"mibo-live-local-"+createHash("sha256").update(hostId).digest("hex")+".json"));
   const read=(raw?:string):Config=>{
     if(raw===undefined)return {version:2,provider:"openai",openai:{},qwen:{}};
     const value:unknown=JSON.parse(raw);
@@ -47,7 +60,7 @@ export function miBoLiveCredentials(root:string,createBackend:(file:string)=>Bac
   };
   function stored(hostId:string){
     try{return backend(hostId).withLock(raw=>({result:read(raw)}));}
-    catch{throw new Error("无法访问 MiBo 的系统加密凭据存储。");}
+    catch{throw new Error("无法读取本机的 MiBo 语音配置");}
   }
   function getConfig(hostId:string):{provider:MiBoLiveProvider;apiKey?:string;voice?:string;workspaceId?:string}{
     const config=stored(hostId);
@@ -80,7 +93,7 @@ export function miBoLiveCredentials(root:string,createBackend:(file:string)=>Bac
         else profile.voice=change.voice;
         return {result:toStatus(next,hostId),next:JSON.stringify(next)};
       });
-    }catch{throw new Error("无法保存 MiBo 的系统加密凭据，未改动现有配置。");}
+    }catch{throw new Error("无法保存 MiBo 语音密钥，未改动现有配置");}
   }
   return {status,change,getConfig};
 }

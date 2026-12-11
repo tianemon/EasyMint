@@ -74,7 +74,7 @@ export interface MintBotVoiceAlpha {
   available(): Promise<boolean | "local-required" | "key-required">;
   calls(): Promise<VoiceCard[]>;
   details(id:string):Promise<{id:string;started:number;completed:boolean;complete:boolean;fragments:VoiceFragment[];queryPending?:true;queryResults?:{requestId:string;text:string}[]}|undefined>;
-  start():Promise<{id:string;provider:MiBoLiveProvider}>;
+  start():Promise<{id:string;provider:MiBoLiveProvider}|{status:"key-required"}>;
   stop(id:string): Promise<void>;
   subscribe(listener:(state:VoiceCallState)=>void):()=>void;
 }

@@ -1,17 +1,21 @@
 import { randomUUID } from "node:crypto";
 import path from "node:path";
-import { app, BrowserWindow, ipcMain, Menu, nativeImage, nativeTheme, Tray, type MenuItemConstructorOptions, type Point } from "electron";
+import { app, BrowserWindow, ipcMain, Menu, nativeImage, nativeTheme, screen, Tray, type MenuItemConstructorOptions, type Point } from "electron";
 import { z } from "zod";
 import type { TrayCloseResponse } from "../../shared/window-tray";
 import { mainUiI18n,t } from "./ui-language";
+import { showWindowsTrayMenu } from "./windows-tray-menu";
 import { getWindowProjectId } from "./window-manager";
 
 interface TrayOptions {
+  renderer:string;
   noticeDismissed:()=>boolean;
   rememberNotice:()=>Promise<void>;
   createWindow:()=>Promise<unknown>;
   projectNames:()=>ReadonlyMap<string,string>;
 }
+
+type TrayMenuItem=Omit<MenuItemConstructorOptions,"click">&{click?:()=>void};
 
 /** Only workspace windows attach here; previews and OAuth windows retain normal close behavior. */
 export class DesktopTray {
@@ -22,6 +26,7 @@ export class DesktopTray {
   private replying=new Set<BrowserWindow>();
   private quitting=false;
   private creating:Promise<unknown>|undefined;
+  private closeWindowsMenu:(()=>void)|undefined;
   private lastWindow:BrowserWindow|undefined;
   constructor(private options:TrayOptions) {
     ipcMain.handle("win:tray-ready",(event,value)=>{
@@ -55,8 +60,8 @@ export class DesktopTray {
   private liveWindows():BrowserWindow[] {
     return [...this.windows].filter(window=>!window.isDestroyed());
   }
-  private buildMenu(windows:BrowserWindow[]):Menu {
-    const items:MenuItemConstructorOptions[]=[];
+  private menuItems(windows:BrowserWindow[],native:boolean):TrayMenuItem[] {
+    const items:TrayMenuItem[]=[];
     if(windows.length>1){
       const projects=this.options.projectNames();
       const entries=windows.map(window=>{
@@ -72,35 +77,45 @@ export class DesktopTray {
         ordinals.set(name,ordinal);
         const caption=totals.get(name)===1?name:t("tray.windowInstance",{name,number:ordinal});
         // Electron uses Windows-style mnemonic markers even for Cocoa menu labels.
-        const label=caption.replaceAll("&","&&");
+        const label=native?caption.replaceAll("&","&&"):caption;
         items.push({label,click:()=>this.showWindow(window)});
       }
-      items.push({type:"separator"});
+      if(process.platform!=="win32")items.push({type:"separator"});
     }
-    return Menu.buildFromTemplate([...items,
+    return [...items,
       {label:t(windows.length>1?"tray.showAll":"tray.show"),click:this.restoreWindows},
-      {type:"separator"},
+      ...(process.platform!=="win32"?[{type:"separator" as const}]:[]),
       {label:t("tray.quit"),click:()=>{this.beginQuit();app.quit();}},
-    ]);
+    ];
   }
   private restoreWindows=():void=>{
     void this.showWindows().catch(error=>console.error("[tray] Restore failed:",error));
   };
   private refreshMenu=():void=>{
     if(this.quitting || !this.tray || this.tray.isDestroyed())return;
-    try {this.tray.setContextMenu(this.buildMenu(this.liveWindows()));}
+    if(process.platform==="win32")return;
+    try {this.tray.setContextMenu(Menu.buildFromTemplate(this.menuItems(this.liveWindows(),true)));}
     catch(error){console.warn("[tray] Window menu update failed:",error);}
   };
   private clickWindowsTray=(position:Point):void=>{
     if(this.quitting || !this.tray || this.tray.isDestroyed())return;
     const windows=this.liveWindows();
     if(windows.length<2){this.restoreWindows();return;}
+    this.openWindowsMenu(position);
+  };
+  private openWindowsMenu=(position:Point):void=>{
+    const tray=this.tray;
+    if(this.quitting || !tray || tray.isDestroyed())return;
+    this.closeWindowsMenu?.();
+    const fallback=()=>{
+      if(this.quitting || tray.isDestroyed())return;
+      try {tray.popUpContextMenu(Menu.buildFromTemplate(this.menuItems(this.liveWindows(),true)),position);}
+      catch(error){console.warn("[tray] Window menu unavailable:",error);this.restoreWindows();}
+    };
     try {
-      const menu=this.buildMenu(windows);
-      this.tray.setContextMenu(menu);
-      this.tray.popUpContextMenu(menu,position);
-    }
-    catch(error){console.warn("[tray] Window menu unavailable:",error);this.restoreWindows();}
+      const actions=this.menuItems(this.liveWindows(),false);
+      this.closeWindowsMenu=showWindowsTrayMenu(this.options.renderer,position,actions.map(item=>item.label!),index=>actions[index]?.click?.(),fallback);
+    } catch(error){console.warn("[tray] Custom menu unavailable:",error);fallback();}
   };
   private ensureTray():boolean {
     if(this.quitting)return false;
@@ -108,12 +123,13 @@ export class DesktopTray {
     try {
       this.tray=new Tray(this.icon());
       this.tray.setToolTip("EasyMint");
-      this.tray.setContextMenu(this.buildMenu(this.liveWindows()));
+      if(process.platform!=="win32")this.tray.setContextMenu(Menu.buildFromTemplate(this.menuItems(this.liveWindows(),true)));
       if(process.platform==="darwin"){
         // Cocoa opens the installed menu after the mouse-down event.
         this.tray.on("mouse-down",this.refreshMenu);
       }else if(process.platform==="win32"){
         this.tray.on("click",(_event,_bounds,position)=>this.clickWindowsTray(position));
+        this.tray.on("right-click",()=>this.openWindowsMenu(screen.getCursorScreenPoint()));
       }else{
         this.tray.on("click",this.restoreWindows);
       }
@@ -192,7 +208,7 @@ export class DesktopTray {
   canStayInBackground():boolean {
     return !this.quitting && (!!this.tray && !this.tray.isDestroyed() || process.platform==="darwin");
   }
-  beginQuit():void {this.quitting=true;this.pending.clear();}
+  beginQuit():void {this.quitting=true;this.pending.clear();this.closeWindowsMenu?.();this.closeWindowsMenu=undefined;}
   dispose():void {
     this.beginQuit();
     if(this.tray && !this.tray.isDestroyed())this.tray.destroy();

@@ -213,7 +213,7 @@ it("corrects or revokes only a current passage and preserves intervening manual 
   const parked = await f.openTool(revokeText, true);
   expect(parked.reader.parameters).toMatchObject({ properties: { action: { enum: ["search", "read_history"] } } });
   const revoke = { action: "revoke", quote: revokeText, replace: latest };
-  expect(parked.writer).toBeUndefined();
+  await expect(parked.execute("readonly-initial", revoke)).rejects.toThrow("不允许写入");
   await expect(parked.reader.execute("readonly-schema", revoke, undefined, undefined, {} as never)).rejects.toThrow();
   const active = await f.openTool(revokeText);
   await active.execute("read-active", { action: "search", query: "偏好" });

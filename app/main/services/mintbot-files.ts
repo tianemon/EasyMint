@@ -75,7 +75,7 @@ export async function createBotFileTool(options: {
   const define = await getDefineToolFn();
   return define({
     name:"save_file", label:"保存文件",
-    description:options.historicalDestinationOnly ? "仅在私有交付目录新建原始定时授权中明确指定名称的文件，不可覆盖、追加或改写项目文件。保存回执到达后再告知位置。" : "根据用户意图与对话上下文新建笔记、简单脚本草稿，或向已获授权的指定文档追加正文。默认在个人交付目录创建新文件，无需用户指定文件名；项目文件请传入已注册的目标项目和相对路径；未传项目的相对路径保存在个人交付目录，可含子目录。不能覆盖已有文件。保存回执到达后再告知位置。",
+    description:"根据用户意图与对话上下文新建笔记、简单脚本草稿，或向已获授权的指定文档追加正文。默认在个人交付目录创建新文件，无需用户指定文件名；项目文件请传入已注册的目标项目和相对路径；未传项目的相对路径保存在个人交付目录，可含子目录。不能覆盖已有文件。定时执行仅可在私有交付目录新建原始授权明确指定的文件。保存回执到达后再告知位置。",
     parameters:{type:"object",properties:{action:{type:"string",enum:["create","append"]},project:{type:"string"},path:{type:"string"},content:{type:"string"}},required:["action","path","content"]},
     async execute(_id,raw,signal) {
       const input=z.object({action:z.enum(["create","append"]),project:z.string().min(1).optional(),path:z.string().trim().min(1).max(1024),content:z.string().min(1)}).strict().parse(raw);

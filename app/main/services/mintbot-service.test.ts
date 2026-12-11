@@ -1,6 +1,7 @@
 import { SessionManager } from "@earendil-works/pi-coding-agent";
 import { fauxAssistantMessage } from "@earendil-works/pi-ai/providers/faux";
 import type { AssistantMessage } from "@earendil-works/pi-ai";
+import { AsyncLocalStorage } from "node:async_hooks";
 import { randomUUID } from "node:crypto";
 import { EventEmitter } from "node:events";
 import { mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync } from "node:fs";
@@ -22,6 +23,7 @@ import { botConfiguration, botSessionFile, botTaskFile } from "./mintbot-generat
 type Register = typeof import("./__fixtures__/mintbot-test-host").registerMintBot;
 
 const fixture = {
+  reviewTurn: new AsyncLocalStorage<boolean>(),
   directory: "",
   documents: "",
   extraProjects: [] as {id:string;name:string;path:string;exists:boolean}[],
@@ -72,7 +74,7 @@ vi.mock("./mintbot-session", async original => {
   return { ...sdk, botSessionFactory(...args: Parameters<typeof sdk.botSessionFactory>) {
     const factory = sdk.botSessionFactory(...args);
     return { ...factory, async openAgent(...options: Parameters<typeof factory.openAgent>) {
-      const session = await factory.openAgent(...options);
+      const session = await fixture.reviewTurn.run(!!options[0].foregroundPolicy?.eventId, () => factory.openAgent(...options));
       const wake = options[0].foregroundPolicy?.wake;
       if (wake) {
         // The fake SDK receives the provider-facing message, without running a provider request.
@@ -91,7 +93,7 @@ vi.mock("./session-service", () => ({ readTitles: () => ({}), getSessionInfo: as
 vi.mock("./pi-sdk", () => ({
   createAgentSession: async (options: {customTools:ToolDefinition[]}) => {
     const finish=options.customTools?.find(tool=>tool.name==="finish_task_report");
-    const result = finish ? await fixture.reviewSession(options,finish) : await fixture.create(options);
+    const result = fixture.reviewTurn.getStore() ? await fixture.reviewSession(options,finish) : await fixture.create(options);
     // Real AgentSession always owns an Agent; response hooks are optional properties on it.
     result.session.agent ??= {};
     result.session.sessionManager ??= {};
@@ -116,7 +118,17 @@ vi.mock("./pi-sdk", () => ({
   getSettingsManagerClass: async () => ({ inMemory: vi.fn() }),
   getDefaultResourceLoaderClass: async () => class {
     readonly systemPrompt: string;
-    constructor(options: { systemPrompt: string }) { this.systemPrompt = options.systemPrompt; }
+    readonly turnPrompt: string | undefined;
+    constructor(options: { systemPrompt: string; extensionFactories?: Array<{ name: string; factory: (api: unknown) => void }> }) {
+      this.systemPrompt = options.systemPrompt;
+      const sections: Record<string,string> = {};
+      options.extensionFactories?.find(extension => extension.name === "mintbot-context")?.factory({
+        on(event: string, handler: (event: unknown) => void) {
+          if (event === "before_agent_start") handler({ systemPromptOptions: { sections } });
+        },
+      });
+      this.turnPrompt = sections.mibo_turn;
+    }
     reload = vi.fn();
   },
 }));
@@ -238,10 +250,12 @@ it("uses each queued message's authenticated client and exposes the paired devic
   let finishFirst!: () => void;
   const firstTurn = new Promise<void>(resolve => { finishFirst = resolve; });
   const observations: Array<{ text: string; hostRuntime: unknown; client: unknown; directory: unknown }> = [];
-  fixture.create.mockImplementation(async ({ customTools, resourceLoader }: { customTools: ToolDefinition[]; resourceLoader: { systemPrompt: string } }) => ({
+  fixture.create.mockImplementation(async ({ customTools, resourceLoader }: { customTools: ToolDefinition[]; resourceLoader: { systemPrompt: string; turnPrompt?: string } }) => ({
     session: { messages: [], async prompt(text: string) {
       const marker = "\n本轮工作上下文（数据） ";
-      const context = JSON.parse(resourceLoader.systemPrompt.slice(resourceLoader.systemPrompt.lastIndexOf(marker) + marker.length));
+      expect(resourceLoader.systemPrompt).not.toContain(marker);
+      const turnPrompt = resourceLoader.turnPrompt ?? "";
+      const context = JSON.parse(turnPrompt.slice(turnPrompt.lastIndexOf(marker) + marker.length));
       const hostMarker = "MiBo 主机状态（数据） ";
       const hostLine = resourceLoader.systemPrompt.split("\n").find(line => line.startsWith(hostMarker));
       const infoTool = customTools.find(item => item.name === "mibo_host_info");
@@ -292,29 +306,50 @@ it("reads the current device scope when a queued chat starts", async () => {
   const second = { id: randomUUID(), label: "Other desktop", online: true, access: { manage: false, projects: true } };
   let unblock!: () => void;
   const firstTurn = new Promise<void>(resolve => { unblock = resolve; });
-  const toolsByTurn = new Map<string, string[]>();
+  const toolsByTurn = new Map<string, ToolDefinition[]>();
+  const denied = new Map<string, string>();
   fixture.create.mockImplementation(async ({ customTools }: { customTools: ToolDefinition[] }) => ({
     session: { messages: [], async prompt(value: string) {
-      toolsByTurn.set(value, customTools.map(tool => tool.name));
+      toolsByTurn.set(value, customTools);
       if (value === "first") await firstTurn;
+      if (value === "queued") {
+        for (const [name, input] of [
+          ["project_session_read", {action:"list_projects"}],
+          ["dispatch_agent", {role:"research", title:"unauthorized", instruction:"must not run"}],
+          ["create_scheduled_task", {title:"unauthorized",instructions:"must not run",kind:"agent",repeat:"daily",time:"09:00"}],
+          ["request_project_access", {deviceId:second.id}],
+        ] as const) {
+          try { await customTools.find(t => t.name === name)?.execute("denied", input, undefined, undefined, {} as never); }
+          catch (error) { denied.set(name, String(error)); }
+        }
+      }
     } },
   }));
   const originalHome = fixture.directory;
   fixture.directory = path.join(originalHome, "device-scope-host");
   mkdirSync(path.join(fixture.directory, "mintbot"), { recursive: true });
+  const approval = vi.fn(async () => ({ status: "declined" }));
+  const schedules = new ScheduledTasks({
+    file: path.join(fixture.directory, "schedule-scope-fixture.sqlite"),
+    workspace: () => ({ cwd: fixture.directory, directoryId: "fixture" }),
+    execute: async () => { throw new Error("This fixture does not start scheduled jobs"); },
+    notify: vi.fn(), changed: () => {},
+  });
   try {
-    await startHost(undefined, undefined, { hostRuntime: { hosting: "standalone", listenScope: "network", platform: "linux" },
+    await startHost(undefined, schedules, { hostRuntime: { hosting: "standalone", listenScope: "network", platform: "linux" },
       enabled: () => true, emit: () => {}, devices: { list: () => [first, second],
-        get: id => [first, second].find(row => row.id === id), requestProjectAccess: async () => ({ status: "declined" }) } });
+        get: id => [first, second].find(row => row.id === id), requestProjectAccess: approval } });
     await call("send", { text: "first" }, undefined, first.id);
-    await vi.waitFor(() => expect(toolsByTurn.get("first")).toContain("project_session_read"));
+    await vi.waitFor(() => expect(toolsByTurn.get("first")?.map(t => t.name)).toContain("project_session_read"));
     await call("send", { text: "queued" }, undefined, second.id);
     second.access.projects = false;
     unblock();
-    await vi.waitFor(() => expect(toolsByTurn.get("queued")).toContain("list_mibo_devices"));
-    for (const tool of ["project_session_read", "dispatch_agent", "create_scheduled_task", "request_project_access"]) {
-      expect(toolsByTurn.get("queued")).not.toContain(tool);
-    }
+    await vi.waitFor(() => expect(toolsByTurn.get("queued")?.map(t => t.name)).toContain("list_mibo_devices"));
+    const schemas = (value: string) => toolsByTurn.get(value)?.map(({name, description, parameters}) => ({name, description, parameters}));
+    expect(schemas("queued")).toEqual(schemas("first"));
+    await vi.waitFor(() => expect([...denied.keys()]).toEqual(["project_session_read", "dispatch_agent", "create_scheduled_task", "request_project_access"]));
+    expect(schedules.list()).toEqual([]);
+    expect(approval).not.toHaveBeenCalled();
     await vi.waitFor(async () => expect((await call("view", undefined, undefined, second.id) as MintBotView).busy).toBe(false));
   } finally {
     unblock();
@@ -657,7 +692,7 @@ it.each(["none", "important"] as const)("waits for a scheduled delegate without 
       },
       async sendCustomMessage(message: { customType: string; content: string; display: boolean; details: object }) {
         // Both scheduled wake and later task-result wake carry historical authority, not a live write grant.
-        expect(customTools.some(tool => tool.name === "save_file")).toBe(false);
+        await expect(customTools.find(tool => tool.name === "save_file")!.execute("denied", {action:"create",path:"not-authorized.txt",content:"blocked"}, undefined, undefined, {} as never)).rejects.toThrow();
         journal.appendCustomMessageEntry(message.customType, message.content, message.display, message.details);
         if (message.content.includes(rawReport)) {
           reportTurn();
@@ -2755,10 +2790,10 @@ it.each([false,true])("stages autonomous research artifacts only on the publishe
   fixture.reviewSession.mockImplementation(async(options,finish:ToolDefinition)=>{
     expect(options.resourceLoader.systemPrompt).toContain(conversationArtifactGuidance);
     const tools=new Map<string,ToolDefinition>(options.customTools.map((t:ToolDefinition)=>[t.name,t]));
-    expect(tools.has("dispatch_agent")).toBe(false);
     const pin=tools.get("pin_chat_reply")!,check=tools.get("chat_confirmation_checklist")!;
     const messages:unknown[]=[],manager=SessionManager.inMemory(fixture.directory);
     return {session:{messages,sessionManager:manager,sendCustomMessage:async()=>{
+      await expect(tools.get("dispatch_agent")!.execute("denied",{role:"research",title:"Unauthorized",instruction:"Do not run"},undefined,undefined,{} as never)).rejects.toThrow();
       await expect(pin.execute("other",{ref:"some-old-reply"},undefined,undefined,{} as never)).rejects.toThrow("自己的最终回复");
       await expect(check.execute("old",{action:"remove",id:randomUUID()},undefined,undefined,{} as never)).rejects.toThrow("自己的最终回复");
       await pin.execute("retain",{},undefined,undefined,{} as never);

@@ -66,22 +66,27 @@ const projectTools = new Set([
   "create_scheduled_task", "update_scheduled_task", "mintbot_follow_up",
 ]);
 
+/** Keep declarations independent of the caller. Only the execution binding carries authority. */
 export function activateMiBoTools(tools: ToolDefinition[], enabled: (id: string) => boolean, canUseProjects = () => true) {
-  return tools.flatMap(tool => {
+  return tools.map(tool => {
     const projectTool = projectTools.has(tool.name);
-    if (projectTool && !canUseProjects()) return [];
-    if (tool.name === "request_project_access" && !enabled("project-read") && !enabled("project-work")) return [];
     const entry = Object.entries(toolsByCapability).find(([, names]) => names.includes(tool.name));
     const capability = entry?.[0] ?? (tool.name.startsWith("schedule_") ? "schedule" : undefined);
-    if (!capability && !projectTool) return [tool];
-    if (capability && !enabled(capability)) return [];
+    if (!capability && !projectTool) return tool;
+    const denial = () => {
+      if (projectTool && !canUseProjects()) return "当前设备仅获准聊天。";
+      if (capability && !enabled(capability) ||
+          tool.name === "request_project_access" && !enabled("project-read") && !enabled("project-work")) return "此 MiBo 能力已停用。";
+    };
+    const initialDenial = denial();
     const description = tool.name === "project_session_read"
       ? tool.description + " 目录包含获准的已连接 EM 设备。读取和代发时使用目录给出的完整项目 ID。"
       : tool.description;
-    return [{ ...tool, description, execute: (...args: Parameters<typeof tool.execute>) => {
-      if (projectTool && !canUseProjects()) throw new Error("当前设备仅获准聊天。");
-      if (capability && !enabled(capability)) throw new Error("此 MiBo 能力已停用。");
+    return { ...tool, description, async execute(...args: Parameters<typeof tool.execute>) {
+      // Opening a grant cannot upgrade an already-bound turn; revocations take effect immediately.
+      const unavailable = initialDenial ?? denial();
+      if (unavailable) throw new Error(unavailable);
       return tool.execute(...args);
-    } }];
+    } };
   });
 }

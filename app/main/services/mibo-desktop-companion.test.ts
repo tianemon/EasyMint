@@ -10,6 +10,8 @@ const mocks=vi.hoisted(()=>({
   focused:undefined as FakeWindow|undefined, cursor:{x:0,y:0},
   windows:[] as FakeWindow[], work:{x:0,y:28,width:1280,height:720}, menu:[] as Array<{label:string;click:(item?:unknown)=>void}>,
 }));
+vi.mock("./mibo-bubble-windows-acrylic",()=>({clipWindowsAcrylic:()=>false}));
+vi.mock("./mibo-windows-backdrop",()=>({createMiBoWindowsBackdrop:()=>undefined}));
 vi.mock("./ui-language",()=>({t:(key:string)=>key}));
 vi.mock("./mibo-desktop-settings",()=>({isMiBoRenderer:(event:{sender:{mainFrame:unknown};senderFrame:unknown})=>event.sender.mainFrame===event.senderFrame}));
 vi.mock("electron",async()=>{
@@ -33,6 +35,7 @@ class FakeWindow extends EventEmitter {
   isDestroyed=()=>this.destroyed;
   isVisible=()=>this.visible;
   setAlwaysOnTop=vi.fn();
+  setBackgroundMaterial=vi.fn();
   setBounds=vi.fn((bounds:typeof this.bounds)=>{this.bounds=bounds;});
   setPosition=vi.fn((x:number,y:number)=>{this.bounds={...this.bounds,x,y};this.emit("move");});
   getBounds=()=>this.bounds;
@@ -92,16 +95,16 @@ describe("desktop MiBo companion",()=>{
     expect(sender.send).toHaveBeenCalledWith("mintbot:desktop-actor-changed",{generation:"g",phase:"working"});
     set(trusted(),{style:"maid"});expect(()=>read({sender,senderFrame:sender.mainFrame})).toThrow();
   });
-  it("drags only the visible actor from its real grip, clamps to screen, then persists where released",async()=>{
+  it("drags only the visible actor from its avatar body, clamps to screen, then persists where released",async()=>{
     vi.useFakeTimers();create({enabled:true});
     const win=mocks.windows[0],sender=win.webContents,own={sender,senderFrame:sender.mainFrame};
-    const drag=mocks.handlers.get("mintbot:desktop-actor-grip-drag")!;
-    win.bounds={x:100,y:100,width:104,height:120};
+    const drag=mocks.handlers.get("mintbot:desktop-actor-drag")!;
+    win.bounds={x:100,y:100,width:104,height:104};
     mocks.cursor={x:114,y:108};
     expect(drag(own,"begin")).toBe(false);
     await Promise.resolve();
     expect(drag(trusted(),"begin")).toBe(false);expect(drag({...own,senderFrame:{url:win.url}},"begin")).toBe(false);
-    mocks.cursor.y=121;expect(drag(own,"begin")).toBe(false);
+    mocks.cursor.y=102;expect(drag(own,"begin")).toBe(false);
     mocks.cursor.y=108;expect(drag(own,"begin")).toBe(true);
     mocks.cursor={x:200,y:140};expect(drag(own,"move")).toBe(true);expect(win.setPosition).toHaveBeenLastCalledWith(186,132,false);
     mocks.cursor={x:-400,y:0};expect(drag(own,"end")).toBe(true);expect(win.setPosition).toHaveBeenLastCalledWith(0,28,false);
@@ -152,7 +155,7 @@ describe("desktop MiBo companion",()=>{
   });
   it("clamps a saved position after removing a display and ignores damaged values",()=>{
     expect(companionBounds({x:-800,y:22,width:800,height:600},96,{x:3900,y:1400}))
-      .toEqual({x:-104,y:502,width:104,height:120});
+      .toEqual({x:-104,y:518,width:104,height:104});
     expect(parseDesktopCompanion({enabled:"bad",size:1000})).toMatchObject({enabled:false,size:96});
   });
 });

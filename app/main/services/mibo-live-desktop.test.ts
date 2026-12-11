@@ -154,11 +154,17 @@ it("isolates immediate redial across Clear Chat from late close, transcript and 
 });
 
 
-it("renders missing key state and lets only the active local manager save an OpenAI credential",async()=>{
+it("keeps toolbar availability independent of keys and asks for configuration only on call",async()=>{
   let host:string|undefined="local-fixture", trusted=true;
   const f=fixture({generation:()=>"gen",withKey:false,localHost:()=>host,assertWindow:()=>{if(!trusted)throw new Error("Denied");},store:async()=>{},seed:async()=>({rows:[],identity:{name:"客人设定的 MiBo",personality:"",rules:""}})});
-  expect(f.invoke("voice-available")).toBe("key-required");
-  await expect(f.invoke("voice-start")).rejects.toThrow("OpenAI API Key");
+  const status=vi.spyOn(f.credentials,"status"), getConfig=vi.spyOn(f.credentials,"getConfig");
+  expect(f.invoke("voice-available")).toBe(true);
+  expect(status).not.toHaveBeenCalled();
+  expect(getConfig).not.toHaveBeenCalled();
+  expect(f.owner.send).not.toHaveBeenCalled();
+  await expect(f.ipc("voice-start")).resolves.toEqual({status:"key-required"});
+  expect(getConfig).toHaveBeenCalledTimes(1);
+  expect(f.owner.send).not.toHaveBeenCalled();
   expect(control.sockets).toHaveLength(0);
   const change={action:"save",provider:"openai",instanceId:"local-fixture",apiKey:"sk-TEST-NOT-REAL"};
   expect(f.invoke("voice-save-settings",change)).toMatchObject({provider:"openai",scope:"local",instanceId:"local-fixture",configured:true,voice:"default"});
@@ -212,8 +218,8 @@ it("reports result wait timeout once without resubmitting or claiming an outcome
   expect(owner.send.mock.calls.filter(([channel])=>channel==="mintbot:voice-state").at(-1)?.[1].notice).toMatchObject({kind:"resultWaitTimedOut",id:requestId});
   const remarks=dc.sent.filter(row=>row.type==="session.commentary.append");
   expect(remarks.slice(0,-1)).toHaveLength(9);
-  expect(remarks.slice(0,-1).every(x=>String((x as {content?:string}).content).includes("还在等"))).toBe(true);
-  expect(remarks.at(-1)).toMatchObject({event_id:expect.any(String),delegation_id:"job",content:expect.stringContaining("可能仍在运行")});
+  expect(remarks.slice(0,-1).every(x=>String((x as {content?:string}).content).includes("同一个 MiBo 的身份"))).toBe(true);
+  expect(remarks.at(-1)).toMatchObject({event_id:expect.any(String),delegation_id:"job",content:expect.stringContaining("以第一人称简短说明")});
   await vi.advanceTimersByTimeAsync(10_000);
   expect(submit).toHaveBeenCalledTimes(1);
   expect(dc.sent.filter(row=>row.type==="session.commentary.append")).toHaveLength(remarks.length);
@@ -403,7 +409,7 @@ it("sends the scoped nickname and both role fields with budgeted edges and sourc
   expect(event.session.instructions).toContain("never recite Markdown");
   expect(event.session.instructions).toContain("Own voice is what you say here");
   expect(event.session.instructions).toContain("own written is your same MiBo answer");
-  expect(event.session.instructions).toContain("Use first person");
+  expect(event.session.instructions).toContain("Use first person throughout, including progress updates");
   expect(JSON.stringify(event.session.input)).not.toContain("lead with the actual conclusion");
   expect(Buffer.byteLength(event.session.instructions)).toBeLessThan(15_500);
   expect(event.session.input.map(m=>[m.role,m.content[0]?.type,m.content[0]?.text])).toEqual([
@@ -721,7 +727,10 @@ it.each([false,true])("waits for a slow boundary without expiring a genuine tran
   await vi.advanceTimersByTimeAsync(7200);
   expect(submit).not.toHaveBeenCalled();
   const remarks=()=>dc.sent.filter(row=>row.type==="session.commentary.append");
-  expect(remarks()).toMatchObject([{delegation_id:"slow",content:expect.stringContaining("还在等")}]);
+  expect(remarks()).toMatchObject([{delegation_id:"slow",content:expect.stringContaining("同一个 MiBo 的身份")}]);
+  const cue=(remarks()[0] as {content?:string})?.content;
+  expect(cue).toContain("只说有依据的进度");
+  expect(cue).not.toContain("说明还在等");
   if(hangup)invoke("voice-stop",call);
   release();await vi.advanceTimersByTimeAsync(5);
   if(hangup){expect(submit).not.toHaveBeenCalled();await vi.advanceTimersByTimeAsync(11000);expect(remarks()).toHaveLength(1);}

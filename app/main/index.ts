@@ -254,7 +254,8 @@ export async function createWindow(hash?: string, isMain = false): Promise<Brows
     });
     const coordinator = new SessionCoordinator(projectService, agentService);
     // MiBo 控制器在路由之后才装配（它要 import 一大批模块），所以这里只留一个惰性访问器。
-    const commandRouter = new RemoteCommandRouter(coordinator, agentService, store, window, openProjectRemotely, () => miBoController);
+    const commandRouter = new RemoteCommandRouter(coordinator, agentService, store, window, openProjectRemotely, () => miBoController,
+      async providerId => (await import("./services/desktop-account-usage")).getDesktopProviderUsage(store).query(providerId));
     const remoteTerminalService = new RemoteTerminalService(
       (deviceId, command) => commandRouter.handle(deviceId, command),
       { port: store.getSettings().mobileAppPort ?? 47_778 },
@@ -376,6 +377,7 @@ export async function createWindow(hash?: string, isMain = false): Promise<Brows
   }
 
   desktopTray ??= new DesktopTray({
+    renderer:rendererEntry,
     noticeDismissed:()=>sharedServices!.store.getSettings().closeToTrayNoticeDismissed===true,
     rememberNotice:async()=>{
       const store=sharedServices!.store;

@@ -34,7 +34,10 @@ async function waitForRenderer() {
 }
 
 async function main() {
-  if (process.platform === "win32") require("./prepare-windows-mxc.cjs").ensureWindowsDevMxc(root);
+  if (process.platform === "win32") {
+    require("./prepare-windows-mxc.cjs").ensureWindowsDevMxc(root);
+    require("./build-windows-mibo-backdrop.cjs").buildWindowsMiBoBackdrop(root);
+  }
   // ── 1+2. build main + preload（构建配置见 build.cjs，与生产构建共用同一份）──
   const results = await Promise.all([
     buildMacNativeModules(),

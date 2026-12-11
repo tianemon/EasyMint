@@ -428,6 +428,7 @@ export function MintBotWindow({visible=true,embedded=false}:{visible?:boolean;em
   const count = displayed?.messages.length ?? 0;
   const latestMessage = displayed?.messages.at(-1)?.ref;
   const followLatest = useRef(true);
+  const scrollGeometry = useRef<{ list: HTMLDivElement; top: number; height: number; viewport: number }>(undefined);
   const [awayFromLatest, setAwayFromLatest] = useState(false);
   const acknowledged = useRef<{ generation: string; count: number }>(undefined);
   const generation = view?.generation;
@@ -562,12 +563,15 @@ export function MintBotWindow({visible=true,embedded=false}:{visible?:boolean;em
 
   const scrollToLatest = useCallback(() => {
     const list = messages.current;
-    if (!list || !visible) return;
+    if (!list || !visible || showingSettings || list.clientHeight === 0) return;
     if (followLatest.current) list.scrollTop = list.scrollHeight;
+    scrollGeometry.current = { list, top: list.scrollTop, height: list.scrollHeight, viewport: list.clientHeight };
     setAwayFromLatest(list.scrollHeight - list.scrollTop - list.clientHeight >= 48);
-  }, [visible]);
+  }, [visible, showingSettings]);
 
-  useLayoutEffect(scrollToLatest, [scrollToLatest, count, latestMessage, foregroundWorking, outgoing.length]);
+  // Saved voice cards arrive independently of text history and can grow again
+  // when a summary or expanded transcript arrives. Commit card changes before paint.
+  useLayoutEffect(scrollToLatest, [scrollToLatest, count, latestMessage, foregroundWorking, outgoing.length, voiceCards]);
 
   useLayoutEffect(() => {
     const list = messages.current, content = thread.current;
@@ -925,10 +929,20 @@ export function MintBotWindow({visible=true,embedded=false}:{visible?:boolean;em
             {link?.state === "connected" && !view && !syncError && <div className="mintbot-link-hint" role="status">
               {uiText(sending ? "mintbot.historySendWaiting" : "mintbot.historySyncing")}
             </div>}
-            <div className="chat-messages mintbot-messages selectable" ref={messages} role="log" onScroll={event => {
+            <div className="chat-messages mintbot-messages selectable" ref={messages} role="log" data-follow-latest={!awayFromLatest} onScroll={event => {
               const list = event.currentTarget;
+              if (!visible || showingSettings || list.clientHeight === 0) return;
               const wasFollowing = followLatest.current;
-              followLatest.current = list.scrollHeight - list.scrollTop - list.clientHeight < 48;
+              const previous = scrollGeometry.current;
+              const {scrollTop: top, scrollHeight: height, clientHeight: viewport} = list;
+              // A layout-driven scroll event may arrive before ResizeObserver.
+              // Growth below the previous position is not the user scrolling up.
+              if (wasFollowing && previous?.list === list && (height !== previous.height || viewport !== previous.viewport) && top >= previous.top - 1) {
+                scrollToLatest();
+                return;
+              }
+              scrollGeometry.current = {list, top, height, viewport};
+              followLatest.current = height - top - viewport < 48;
               setAwayFromLatest(!followLatest.current);
               if (!wasFollowing && followLatest.current) markVisibleReplies();
             }}>

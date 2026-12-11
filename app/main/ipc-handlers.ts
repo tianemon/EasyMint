@@ -18,7 +18,7 @@ import { isUiLanguage } from "../shared/i18n/locale";
 import { BrowserWindow, ipcMain, dialog, app, shell, clipboard } from "electron";
 import p from "path";
 import fs from "fs";
-import { createProviderUsageService } from "./services/provider-usage";
+import { getDesktopProviderUsage } from "./services/desktop-account-usage";
 import os from "os";
 import { randomUUID } from "node:crypto";
 import { ProjectService,creationSessionReady } from "./services/project-service";
@@ -134,28 +134,7 @@ interface Services {
 
 export function registerIpcHandlers({ mainWindow, projectService, fileService, agentService, store, remoteTerminalService }: Services): void {
   registerChatAssetIpc(store);
-  const accountUsage = createProviderUsageService({
-    providers: () => store.getSettings().apiProviders,
-    snapshotFile: p.join(emHome(), "usage-snapshots.json"),
-    codex: async force => (await import("./services/codex-usage")).fetchCodexQuota(store, {force}),
-    auth: async config => {
-      if (config.presetId === "openai-codex") {
-        const auth = (await import("./services/codex-usage")).readCodexQuotaAuth(store, true);
-        return auth ? {token:auth.access,type:"oauth",accountId:auth.accountId,subject:auth.subject} : undefined;
-      }
-      const repository = await getNativeConfig(store);
-      if (config.presetId === "github-copilot" && config.authType === "oauth") {
-        // The user-entitlement API takes the original GitHub token, not Copilot's short-lived inference token.
-        const credentials = JSON.parse(fs.readFileSync(repository.files.auth, "utf8")) as Record<string, {type?: string; refresh?: string; enterpriseUrl?: string}>;
-        const credential = credentials[config.id];
-        return credential?.type === "oauth" && typeof credential.refresh === "string"
-          ? { token: credential.refresh, type: "oauth", enterpriseUrl: credential.enterpriseUrl } : undefined;
-      }
-      const runtime = await repository.getRuntime();
-      const resolved = await runtime.getAuth(config.id);
-      return resolved?.auth.apiKey ? {token:resolved.auth.apiKey,type:config.authType === "oauth" ? "oauth" : "api_key"} : undefined;
-    },
-  });
+  const accountUsage = getDesktopProviderUsage(store);
   const forgetAccountUsage = (providerId: string) => {
     accountUsage.forget(providerId);
     for (const config of Object.values(store.getSettings().apiProviders?.configs ?? {})) {

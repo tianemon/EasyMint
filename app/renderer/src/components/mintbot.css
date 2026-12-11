@@ -92,6 +92,7 @@ html[data-platform="win32"] .mintbot-header.tabbar-v3 { padding-inline-end: var(
 .mintbot-setup-features li { padding: var(--s1) var(--s2); border-radius: var(--radius-lg); background: var(--color-surface-alt); }
 .mintbot-setup-actions { display: flex; flex-wrap: wrap; justify-content: center; gap: var(--s2); margin-block-start: var(--s2); }
 .mintbot-messages { flex: 1; min-height: 0; overflow: auto; font-size: var(--text-body); }
+.mintbot-messages[data-follow-latest="true"] { overflow-anchor: none; }
 .mintbot-compose { width: var(--chat-content-width); margin-inline: auto; }
 .mintbot-thread {
   display: grid; gap: var(--chat-block-gap); width: var(--chat-content-width);

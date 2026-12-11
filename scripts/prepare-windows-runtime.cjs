@@ -183,6 +183,7 @@ exports.default = async function (context) {
   const toolchain = await prepareWindowsRuntime(arch, { projectDir });
   preparePlaywrightMcp(projectDir, path.join(toolchain, "playwright-mcp"));
   require("./prepare-windows-mxc.cjs").prepareWindowsMxc(projectDir, arch);
+  require("./build-windows-mibo-backdrop.cjs").buildWindowsMiBoBackdrop(projectDir, arch);
 };
 exports.prepareWindowsRuntime = prepareWindowsRuntime;
 exports.verifyWindowsToolchain = verifyWindowsToolchain;

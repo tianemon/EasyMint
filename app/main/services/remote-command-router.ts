@@ -28,6 +28,10 @@ import { trackUpload } from "./upload-cache";
 import { emHome } from "../utils/paths";
 import { setMobileView } from "./session-visibility";
 import type { SetupController } from "./mibo-desktop";
+import { accountUsageLabels, type AccountUsageResult } from "../../shared/provider-usage";
+import { mobileUsageResult } from "./mobile-account-usage";
+import { THINKING_ORDER } from "../../shared/thinking-levels";
+import { cancellable } from "./form-assist-service";
 
 const textSchema = z.string().trim().max(100_000).default("");
 const permissionSchema = z.enum(["readonly", "standard", "full"]);
@@ -82,6 +86,7 @@ function requireSessionId(command: RemoteCommandEnvelope): string {
 }
 
 export class RemoteCommandRouter {
+  private readonly promptRuns = new Map<string, {requestId:string; scope:string; controller:AbortController}>();
   constructor(
     private readonly coordinator: SessionCoordinator,
     private readonly agentService: AgentService,
@@ -91,6 +96,7 @@ export class RemoteCommandRouter {
     private readonly openProject?: (projectId: string) => Promise<void>,
     /** MiBo 控制器在路由之后才装配，所以给惰性访问器而不是实例。 */
     private readonly miBo?: () => SetupController | undefined,
+    private readonly queryAccountUsage?: (providerId: string) => Promise<AccountUsageResult>,
   ) {}
 
   async handle(deviceId: string, command: RemoteCommandEnvelope): Promise<unknown> {
@@ -147,6 +153,14 @@ export class RemoteCommandRouter {
     if (name === "shell.readLog") return this.readShellLog(command);
     if (name === "delegation.stop") return this.stopDelegation(command);
     if (name === "capability.models") return this.models();
+    if (name === "account.usage") return this.accountUsage(command);
+    if (name === "prompt.optimize") return this.optimizePrompt(deviceId, command);
+    if (name === "prompt.optimize.cancel") {
+      const {requestId} = z.object({requestId:z.uuid()}).strict().parse(command.payload.data);
+      const run = this.promptRuns.get(deviceId);
+      if (run?.requestId === requestId && run.scope === this.promptScope(command)) run.controller.abort();
+      return {ok:true};
+    }
     if (name === "mibo.pairing") return this.miboPairing(deviceId, command);
     throw Object.assign(new Error(`不支持的命令：${name}`), { code: "UNSUPPORTED_COMMAND" });
   }
@@ -384,6 +398,50 @@ export class RemoteCommandRouter {
     return { ok: true };
   }
 
+  private promptScope(command: RemoteCommandEnvelope): string {
+    return JSON.stringify([command.connectionId, command.projectId, command.sessionId]);
+  }
+
+  private async optimizePrompt(deviceId: string, command: RemoteCommandEnvelope) {
+    const projectId = requireProjectId(command);
+    this.coordinator.getOpenProject(projectId);
+    const request = z.object({
+      requestId:z.uuid(), prompt:z.string().max(100_000).refine(value=>!!value.trim()),
+      model:z.string().min(1).max(256).optional(), thinkingLevel:z.enum(THINKING_ORDER),
+    }).strict().parse(command.payload.data);
+    if (this.promptRuns.has(deviceId)) throw new Error("已有提示词正在优化");
+    const controller = new AbortController();
+    this.promptRuns.set(deviceId,{requestId:request.requestId,scope:this.promptScope(command),controller});
+    const deadline = setTimeout(()=>controller.abort(),55_000);
+    deadline.unref();
+    try {
+      if (command.sessionId) await this.coordinator.requireSession(projectId, command.sessionId);
+      controller.signal.throwIfAborted();
+      const text = await cancellable(this.agentService.optimizePrompt(request.prompt, request.model, request.thinkingLevel, controller.signal), controller.signal);
+      return {text};
+    } catch {
+      throw new Error(controller.signal.aborted ? "提示词优化已停止" : "提示词优化失败");
+    } finally {
+      clearTimeout(deadline);
+      this.promptRuns.delete(deviceId);
+    }
+  }
+
+  private async accountUsage(command: RemoteCommandEnvelope) {
+    this.coordinator.getOpenProject(requireProjectId(command));
+    const { providerId } = z.object({providerId:z.string().min(1).max(128)}).strict().parse(command.payload.data);
+    const providers = this.store.getSettings().apiProviders;
+    if (!this.queryAccountUsage || !providers?.current) return { ok:false,reason:"unsupported" };
+    if (providerId !== providers.current) return { ok:false,reason:"changed" };
+    const config = providers.configs[providerId];
+    if (!config || !accountUsageLabels(config)) return { ok:false,reason:"unsupported" };
+    let usage: AccountUsageResult;
+    try { usage = await this.queryAccountUsage(providerId); }
+    catch { return {ok:false,reason:"unavailable"}; }
+    if (this.store.getSettings().apiProviders?.current !== providerId) return { ok:false,reason:"changed" };
+    return mobileUsageResult(usage, providerId);
+  }
+
   private async models(): Promise<unknown> {
     const providers = this.store.getSettings().apiProviders;
     const currentProvider = providers?.current;
@@ -391,7 +449,9 @@ export class RemoteCommandRouter {
     return {
       // 手机端与桌面聊天输入栏一致：模型选择只暴露当前生效供应商的配置，
       // 不让远程端切到未选中的供应商或看到无关模型。
-      features: { sessionView: true, projectBrowse: true },
+      features: { sessionView: true, projectBrowse: true, promptOptimization: true,
+        ...(this.queryAccountUsage && config && accountUsageLabels(config) ? { accountUsage: true } : {}),
+      },
       currentProvider: currentProvider ?? null,
       providers: config && currentProvider ? [{
         id: currentProvider,

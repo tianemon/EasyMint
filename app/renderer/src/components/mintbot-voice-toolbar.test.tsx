@@ -74,6 +74,29 @@ it("renders only the exact toolbar phone action, routes to settings until config
   }finally{await act(async()=>voice.unmount());host.remove();vi.useRealTimers();vi.unstubAllGlobals();}
 });
 
+it("shows connecting and routes missing keys to settings",async()=>{
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT",true);
+  vi.useFakeTimers();
+  const host=document.body.appendChild(document.createElement("div"));
+  const slot=host.appendChild(document.createElement("span")),body=host.appendChild(document.createElement("div")),root=createRoot(body);
+  let resolveStart:(result:{status:"key-required"})=>void=()=>{};
+  const openSettings=vi.fn();
+  const start=vi.fn(()=>new Promise<{status:"key-required"}>(resolve=>{resolveStart=resolve;}));
+  const api={
+    available:async()=>true,start,stop:async()=>{},
+    subscribe:()=>()=>{},rtc:{offer:async()=>"", signal:()=>{}, commands:()=>()=>{}},
+  } as unknown as MintBotVoiceAlpha;
+  try{
+    await act(async()=>root.render(<MintBotLiveVoice api={api} statusKey="local" toolbar={slot} showingSettings={false} onSettings={openSettings}/>));
+    expect(start).not.toHaveBeenCalled();
+    await act(async()=>slot.querySelector("button")!.click());
+    expect(slot.querySelector('[data-state="connecting"]')?.textContent).toBe(uiText("miboLive.connecting"));
+    await act(async()=>resolveStart({status:"key-required"}));
+    expect(slot.querySelector('[data-state="connecting"]')).toBeNull();
+    expect(openSettings).toHaveBeenCalledTimes(1);
+  }finally{await act(async()=>root.unmount());host.remove();vi.useRealTimers();vi.unstubAllGlobals();}
+});
+
 it.each(["normal","timeout","failure","start-denied"] as const)("keeps %s lifecycle silent: no toast, alert, dialog or automatic settings",async(reason)=>{
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT",true);
   const host=document.body.appendChild(document.createElement("div"));
