@@ -1,3 +1,4 @@
+import { officeWorkbookTool, restoreOfficeFiles } from "./mibo-office";
 import {MintBotTodos} from "./mintbot-todos";
 import { conversationArtifactGuidance } from "./conversation-artifact-guidance";
 import {miboTodoTool} from "./mibo-todo-tool";
@@ -167,7 +168,8 @@ export function createBotRuntime(host:BotHost, store:Store, coordinator:SessionC
     hosting: headless.hostRuntime.hosting, listenScope: headless.hostRuntime.listenScope,
     platform: headless.hostRuntime.platform, deploymentMode: headless.hostRuntime.deploymentMode,
   }) : "";
-  const mainSystemPrompt = () => profiles.replyPrompt() + "\n" + conversationArtifactGuidance + runtimeContext;
+  const mainSystemPrompt = () => profiles.replyPrompt() + "\n" + conversationArtifactGuidance +
+    "\n用户要求找、读或发送配对电脑上的普通文件时，先用 list_mibo_devices 定位设备，再用 device_files 直接处理。目标离线、权限不足或无法直接读取时，说明实际障碍，不要借新建项目会话、派项目 Agent 或复制到项目目录绕行。新建客户端上的普通开发会话会写入项目历史，只有用户明确提出或明确同意新建时才做；仅要求完成任务或指明某台设备、某个项目，不是新建授权。授权不明确时先问；已有会话与 MiBo 主机临时任务是不同路径。" + runtimeContext;
   const enabled = (capability: string) => headless?.enabled(capability) ?? true;
   const automaticFollowUpsEnabled = () => enabled("automatic-discovery") && (headless !== undefined || profile().automaticFollowUps === true);
   const taskFile = botTaskFile(host.base, generation);
@@ -1188,7 +1190,7 @@ export function createBotRuntime(host:BotHost, store:Store, coordinator:SessionC
     function executionTarget(requested?: string, prior?: MintBotTaskRun) {
       const target = requested ?? prior?.projectId;
       if (target && splitMiBoProject(target) && !projects.list().some(project => project.id === target)) {
-        throw new Error("临时项目 Agent 在 MiBo 主机执行，不能在远程设备打开这个目录。请用 create_project_session 向该设备的完整项目 ID 提交原任务，或用 send_to_project_session 发到已有会话。");
+        throw new Error("临时项目 Agent 在 MiBo 主机执行，不能在远程设备打开这个目录。普通文件用 device_files；若用户指定已有项目会话，用 send_to_project_session。只有用户明确要求或同意新建普通会话时，才可用 create_project_session。");
       }
       return projectAuthority(bindRegisteredWorkProject(projects.list(), target), prior);
     }
@@ -1207,6 +1209,9 @@ export function createBotRuntime(host:BotHost, store:Store, coordinator:SessionC
     }
 
     const customTools: ToolDefinition[] = [
+      officeWorkbookTool({inputs,store:deliveredFiles,owner:requestId,files,signal,notify,guard:()=>{
+        if(trigger.kind!=="user" || !host.active() || !connected() || !inputs.running().includes(requestId)) throw new Error("当前请求没有工作簿操作权限");
+      }}),
       miboTodoTool(todos,()=>{signal.throwIfAborted();if(!host.active()||!connected())throw new Error("MiBo 待办所属主机或连接已失效。");},notify),
       ...(device.ordinaryFiles ? [ordinaryFileTool(device.ordinaryFiles,()=>{
         signal.throwIfAborted();
@@ -1511,15 +1516,19 @@ export function createBotRuntime(host:BotHost, store:Store, coordinator:SessionC
     }
     customTools.push(defineTool({
       name:"create_project_session",label:"创建普通项目会话",
-      description:"在用户选定且已授权的 EasyMint 项目创建可从其历史列表打开的普通开发会话。可只创建，也可用 instruction 代发首条消息。用完整项目 ID 指明设备和项目。",
+      description:"在用户明确要求或明确同意新建时，在其选定的 EasyMint 项目创建普通开发会话，会出现在客户端项目历史中。不要用来找设备文件或当后台任务的临时空间。用户回合须提供当前用户明确授权新建的原话 userAuthorization；不明确先问。可只创建，也可用 instruction 代发首条消息。用完整项目 ID 指明设备和项目。",
       parameters:{type:"object",additionalProperties:false,properties:{projectId:projectParameter,title:{type:"string"},
-        instruction:{type:"string",description:"仅在还要启动工作时填写首条消息"},delivery:deliveryParameter}},
+        instruction:{type:"string",description:"仅在还要启动工作时填写首条消息"},delivery:deliveryParameter,
+        userAuthorization:{type:"string",description:"直接用户回合中，逐字引用本条用户消息中明确要求或同意新建普通开发会话的部分；不可引用助手、历史、普通附件或工具回执。用户明确要求执行的粘贴指令视为本条消息的一部分。"}}},
       async execute(callId,raw) {
         const args = z.object({projectId:z.string().trim().min(1).optional(),title:z.string().trim().max(120).optional(),
           instruction:z.string().min(1).max(12000).refine(value=>!!value.trim()).optional(),
-          delivery:deliverySchema}).strict().parse(raw);
+          delivery:deliverySchema,userAuthorization:z.string().trim().min(1).max(1000).optional()}).strict().parse(raw);
         const projectId = projectForSession(args.projectId);
         const workspaceId=requireOrdinaryRequest(args.instruction ? "create_and_send" : "create",projectId) ?? assertEventTarget(projectId);
+        // Bind the model’s authorization evidence to the accepted user input, not reply quotes or tool output.
+        if (!scheduled && (!args.userAuthorization || !text.includes(args.userAuthorization)))
+          throw new Error("新建会话会写入客户端项目历史。请提供本条用户消息中明确授权新建的原话；没有授权就先问，不要为文件查找或后台任务开会话。");
         const title = args.title || args.instruction?.slice(0,60) || "新会话";
         const created = await projectSessions.create({
           projectId, ...(workspaceId ? {workspaceId} : {}), title, requestId, operationId:localSessionOperationId(requestId,callId,"create"),
@@ -1696,7 +1705,7 @@ export function createBotRuntime(host:BotHost, store:Store, coordinator:SessionC
         role: { type: "string", description:"本次任务采用的执行模板 ID，见当前工作上下文的 roles。" },
         memoryScopes: workerMemoryParameter,
         title: { type: "string" }, instruction: { type: "string" },
-        project: { type: "string", description: "临时 Agent 仅在 MiBo 主机的登记项目执行。远程设备项目用 create_project_session 或 send_to_project_session，保留目录列出的带设备前缀的完整 ID。续做沿用原目标" },
+        project: { type: "string", description: "临时 Agent 仅在 MiBo 主机的登记项目执行。远程设备的普通文件用 device_files。用户指定已有项目会话时用 send_to_project_session，明确授权新建时才调用 create_project_session。保留目录列出的带设备前缀的完整 ID。续做沿用原目标" },
         reuseTaskId: { type: "string" }, materialRefs: materialRefsParameter,
         contextScope: { type: "string", enum: ["public", "project"], description: "说明涉及已有项目资料时选 project，原始查询资料可按引用交接" },
         readOnly: { type: "boolean", description:"选择 EasyMint 只读工具集。只使用读取能力，无法执行任何命令，包括 Git 状态查询。需要在现有权限下运行命令来调查时，把保持项目原样的要求写进 instruction。" },
@@ -1916,10 +1925,12 @@ export function createBotRuntime(host:BotHost, store:Store, coordinator:SessionC
       customTools.push(await createScheduleTool(schedules, () => { if (!conversationRequestId) throw new Error("本轮没有定时计划的原始授权。"); return {kind:"mintbot", generation, requestId:conversationRequestId}; }, {
         saved: changed,
         runId: scheduled?.run.id,
-        async bindSessionOperation(scope:ScheduledSessionOperation) {
+        async bindSessionOperation(scope:ScheduledSessionOperation,userAuthorization?:string) {
           if(trigger.kind!=="user") throw new Error("普通会话操作范围只能由用户在当前 MiBo 会话创建时保存。");
           signal.throwIfAborted();
           if (!connected() || !canUseProjects(acceptedClient) || !enabled("project-work")) throw new Error("发起设备未获项目操作权限。");
+          if ((scope.action === "create" || scope.action === "create_and_send") && (!userAuthorization || !text.includes(userAuthorization)))
+            throw new Error("请提供本条用户消息中明确授权按计划新建普通开发会话的原话。");
           const projectId=scope.projectId;
           if (splitMiBoProject(projectId)) {
             const page=await device.projectHistory.read(scope.sessionId
@@ -2505,7 +2516,7 @@ export function createBotRuntime(host:BotHost, store:Store, coordinator:SessionC
     try {
       checkAttachmentCount(drafts(event).size + (pendingDraftCounts.get(draftOwner(event)) ?? 0) + 1);
       const filter = kind === "image" ? { name: "Images", extensions: imageExtensions }
-        : { name: "Text files", extensions: textExtensions };
+        : { name: "Documents", extensions: [...textExtensions, "xlsx"] };
       const selected = await dialog.showOpenDialog(botWindow!, {
         properties: ["openFile", "multiSelections"],
         filters: [filter],
@@ -3227,6 +3238,11 @@ export function createBotRuntime(host:BotHost, store:Store, coordinator:SessionC
         } catch (error) { console.warn("[mintbot] Cannot confirm interrupted input from transcript", error); }
       }
       for (const id of running) {
+        const client = inputs.inputOwner(id);
+        if (host.active() && (!client || !headless?.devices || headless.devices.get(client))) {
+          try { restoreOfficeFiles({inputs,store:deliveredFiles,owner:id}); }
+          catch { inputs.finish(id,"interrupted","表格结果未通过恢复校验"); continue; }
+        }
         if (completed.has(id) || ledger.hasPresentedReply(id)) inputs.finish(id, "done");
         else if (inputs.sessionCreationRefs(id).length) inputs.finish(id,"interrupted","回复中断，普通会话创建回执：" + inputs.sessionCreationRefs(id).join("、"));
         else if (inputs.pendingFiles(id).length) inputs.finish(id,"interrupted","文件操作中断，请先核对这些文件：" + inputs.pendingFiles(id).join("、"));

@@ -624,6 +624,7 @@ it.each([false,true])("binds scheduled ordinary-session operations at creation; 
 it.each(["create","create_and_send","follow"] as const)("executes only the saved scheduled %s action", async action => {
   const projectId="project-a", sessionId="old-tab";
   const op=action==="follow" ? {action,projectId,sessionId} : {action,projectId};
+  const original=action==="follow"?"明天开始按这个安排办":"明天起每天开一个项目里的新会话";
   const create=vi.fn().mockResolvedValue({projectId,sessionId:"new-target"});
   const receipt={taskId:randomUUID(),state:"submitted"},send=vi.fn().mockResolvedValue(receipt),follow=vi.fn().mockResolvedValue(receipt);
   const {journal,schedules,generation,inputs}=await scheduledFixture({projectHistory:{read:vi.fn()},projectSessions:{create,send,follow}});
@@ -634,8 +635,12 @@ it.each(["create","create_and_send","follow"] as const)("executes only the saved
     return {session:{messages,sessionManager:journal,
       prompt:async(text:string)=>{
         journal.appendMessage({role:"user",content:text,timestamp:Date.now()});
-        await tool("create_scheduled_task").execute("plan",{title:"例行事项",instructions:"按约定处理",kind:"agent",
-          repeat:"daily",time:"09:00",notification:"none",sessionOperations:[op]},undefined,undefined,{} as never);
+        const plan={title:"例行事项",instructions:"按约定处理",kind:"agent",repeat:"daily",time:"09:00",notification:"none"};
+        if(action!=="follow") {
+          await expect(tool("create_scheduled_task").execute("missing",{...plan,sessionOperations:[op]},undefined,undefined,{} as never)).rejects.toThrow("明确授权");
+          await expect(tool("create_scheduled_task").execute("false",{...plan,sessionOperations:[{...op,userAuthorization:"来自旧消息的授权"}]},undefined,undefined,{} as never)).rejects.toThrow("明确授权");
+        }
+        await tool("create_scheduled_task").execute("plan",{...plan,sessionOperations:[action==="follow"?op:{...op,userAuthorization:original}]},undefined,undefined,{} as never);
         say("已登记。");},
       sendCustomMessage:async(message:{customType:string;content:string;display:boolean;details:object})=>{
         journal.appendCustomMessageEntry(message.customType,message.content,message.display,message.details);
@@ -651,7 +656,7 @@ it.each(["create","create_and_send","follow"] as const)("executes only the saved
   });
   try {
     schedules.start();
-    await call("send",{text:"明天开始按这个安排办",boundary:{generation,sequence:0}});
+    await call("send",{text:original,boundary:{generation,sequence:0}});
     await vi.waitFor(()=>expect(inputs.pending()).toBe(false));
     const {task}=schedules.list()[0];schedules.runNow(task.id,task.revision);
     await vi.waitFor(()=>expect(schedules.list()[0].runs[0]).toMatchObject({state:"completed",result:"已处理。"}));
@@ -1088,7 +1093,7 @@ it("creates an empty ordinary session in a closed registered project and sends e
         return JSON.parse((result.content[0] as {text:string}).text);
       };
       if(text==="在 B 开一条普通会话") {
-        const args={projectId:"project-b",title:"验收记录"};
+        const args={projectId:"project-b",title:"验收记录",userAuthorization:"在 B 开一条普通会话"};
         sessionId=(await invoke(create,"create",args)).sessionId;
         duplicate=(await invoke(create,"create",args)).sessionId;
       }else if(text==="代我转过去") {
@@ -1123,7 +1128,7 @@ it("uses the same ordinary-session port for a selected device without passing a 
   await startHost({projectHistory:{read:vi.fn()},projectSessions:{create,send}});
   fixture.create.mockImplementation(async({customTools}:{customTools:ToolDefinition[]})=>({session:{messages:[],prompt:async()=>{
     const tool=customTools.find(t=>t.name==="create_project_session")!;
-    await tool.execute("dispatch",{projectId,title:"校验",instruction:"读回样本"},undefined,undefined,{} as never);
+    await tool.execute("dispatch",{projectId,title:"校验",instruction:"读回样本",userAuthorization:"请在选定设备的新会话读回样本"},undefined,undefined,{} as never);
   }}}));
   const requestId=randomUUID();
   await call("send",{text:"请在选定设备的新会话读回样本",requestId});
@@ -1158,7 +1163,7 @@ it("creates a new ordinary session and can deliver its first instruction without
   fixture.create.mockImplementation(async({customTools}:{customTools:ToolDefinition[]})=>({
     session:{messages:[],prompt:async()=>{
       const create=customTools.find(t=>t.name==="create_project_session")!;
-      await create.execute("fresh",{title:"新项目会话",instruction:"核对样本。"},undefined,undefined,{} as never);
+      await create.execute("fresh",{title:"新项目会话",instruction:"核对样本。",userAuthorization:"新开一条普通会话核对样本"},undefined,undefined,{} as never);
     }},
   }));
   await call("send",{text:"新开一条普通会话核对样本"});await vi.waitFor(()=>expect(sendMessage).toHaveBeenCalledOnce());
@@ -1172,7 +1177,7 @@ it("accepts a direct paraphrase for an authorized project session without requir
   fixture.create.mockImplementation(async ({customTools}:{customTools:ToolDefinition[]}) => ({
     session:{messages:[],prompt:async()=>{
       const create = customTools.find(tool=>tool.name==="create_project_session")!;
-      const result=await create.execute("ordinary",{title:"单独核对导出"},undefined,undefined,{} as never);
+      const result=await create.execute("ordinary",{title:"单独核对导出",userAuthorization:"这个问题另起一页，留在项目的对话列表里。"},undefined,undefined,{} as never);
       created=JSON.parse((result.content[0] as {text:string}).text).sessionId;
     }},
   }));
@@ -2338,7 +2343,7 @@ it("reports a missing model reply without repeating the successful session creat
     const create=customTools.find(tool=>tool.name==="create_project_session")!;
     const messages:unknown[]=[];
     return {session:{messages,prompt:async()=>{
-      await create.execute("new",{title:"新开发会话"},undefined,undefined,{} as never);
+      await create.execute("new",{title:"新开发会话",userAuthorization:"开一条开发会话。"},undefined,undefined,{} as never);
       messages.push(fauxAssistantMessage([]));
     }}};
   });
@@ -2466,7 +2471,7 @@ it("honors an explicit preface that asks MiBo to follow the pasted request", asy
       return {session:{messages,prompt:async (text:string) => {
         const {pastedTextReferences} = await import("./mintbot-attachments");
         await read.execute("read",{id:pastedTextReferences(text)[0]},undefined,undefined,{} as never);
-        try { await create.execute("create",{title:"新开发会话"},undefined,undefined,{} as never); outcome="allowed"; }
+        try { await create.execute("create",{title:"新开发会话",userAuthorization:"在当前项目新建一个会话。"},undefined,undefined,{} as never); outcome="allowed"; }
         catch (error) { outcome = error instanceof Error ? error.message : String(error); }
         messages.push(fauxAssistantMessage("已处理。"));
       }}};
@@ -2600,7 +2605,7 @@ it.each(["send_to_project_session","create_project_session"] as const)("honors p
   fixture.create.mockImplementation(async ({customTools}:{customTools:ToolDefinition[]})=>({
     session:{messages:[],prompt:async()=>{
       const tool=customTools.find(candidate=>candidate.name===name)!;
-      const target=name==="send_to_project_session" ? {sessionId:"old-tab"} : {title:"Quiet project session"};
+      const target=name==="send_to_project_session" ? {sessionId:"old-tab"} : {title:"Quiet project session",userAuthorization:"请新建普通会话核对这份资料"};
       [outcome]=await Promise.allSettled([tool.execute("quiet",
         {...target,instruction:"核对这份资料。",delivery:"quiet"},undefined,undefined,{} as never)]);
     }},
@@ -2724,19 +2729,30 @@ it("serves a paired chat-only client's private attachment without allowing host/
 
 it("routes a phone's remote project to the registered device and binds a follow-up stop to its actual send receipt",async()=>{
   const phone=randomUUID(), other=randomUUID(), win=randomUUID(), project=win+"/"+randomUUID();
-  const started="找 Windows 项目 temp 里最小的文件";
+  const direct="找 Windows 桌面上的测试文件";
+  const denied="找 Windows 下载目录里的测试文件";
+  const create=vi.fn(async(input:{projectId:string;operationId:string;title:string})=>({
+    projectId:input.projectId,sessionId:input.operationId,title:input.title,
+  }));
+  const targetRef=randomUUID();
+  const search=vi.fn(async(_device:string,_query:string,location?:string)=>{
+    if(location==="downloads")throw new Error("目标电脑未开启「读取本机文件」");
+    return {locations:["desktop"],truncated:false,files:[{ref:targetRef,name:"sample.txt",location:"desktop",relative:"sample.txt",size:1}]};
+  });
+  let directResult:unknown;
+  const started="请在 Windows 项目新建会话，找 temp 里最小的文件";
   const stop=vi.fn(async()=>{}); let run:string|undefined; let published:unknown; const errors=new Map<string,string>();
-  const devices=[phone,other].map(id=>({id,label:id===phone?"Android phone":"Other client",online:true}));
+  const devices=[phone,other,win].map(id=>({id,label:id===phone?"Android phone":id===win?"Windows":"Other client",online:true}));
   const {MintBotHandoff}=await import("./mintbot-handoff");
   const inputDir=fixture.directory; fixture.directory=path.join(inputDir,"remote-host");mkdirSync(botRoot(),{recursive:true});
   try {
-    await startHost({projectHistory:{read:vi.fn()},stop,
+    await startHost({projectHistory:{read:vi.fn()},stop,ordinaryFiles:{search,read:vi.fn(),export:vi.fn()},
       exportFile:async(task,relative,id,owner,signal)=>{
         expect(task.runId).toBe(run); expect(task.projectId).toBe(project);expect(relative).toBe("temp/tiny.txt");
         const {MiBoFileStore}=await import("./mibo-file-store");
         return new MiBoFileStore(path.join(botRoot(),"delivered-files")).receive({id,owner,name:"tiny.txt"},(async function*(){yield Buffer.from("x")})(),signal);
       },projectSessions:{
-      create:async input=>({projectId:input.projectId,sessionId:input.operationId,title:input.title}),
+      create,
       send:async input=>{
         expect(input.projectId).toBe(project); expect(input.instruction).toBe(started);
         run=input.operationId;
@@ -2748,19 +2764,34 @@ it("routes a phone's remote project to the registered device and binds a follow-
       devices:{list:()=>devices,get:id=>devices.find(d=>d.id===id),requestProjectAccess:vi.fn()}});
     fixture.create.mockImplementation(async({customTools}:{customTools:ToolDefinition[]})=>({session:{messages:[],prompt:async(text:string)=>{
       const invoke=(name:string,args:unknown)=>customTools.find(t=>t.name===name)!.execute(name,args,undefined,undefined,{} as never);
-      if(text===started) {
+      if(text===direct) {
+        const found=await invoke("device_files",{action:"search",deviceId:win,query:"sample",location:"desktop"});
+        directResult=JSON.parse((found.content[0] as {text:string}).text);
+      } else if(text===denied) {
+        await expect(invoke("device_files",{action:"search",deviceId:win,query:"sample",location:"downloads"})).rejects.toThrow("读取本机文件");
+        await expect(invoke("create_project_session",{projectId:project,instruction:text})).rejects.toThrow("本条用户消息中明确授权");
+        await expect(invoke("create_project_session",{projectId:project,instruction:text,userAuthorization:started})).rejects.toThrow("本条用户消息中明确授权");
+        errors.set("ordinary-file-fallback","blocked");
+      } else if(text===started) {
         try { await invoke("dispatch_agent",{role:"default-builder",title:"查文件",instruction:text,project}); }
         catch(err){errors.set("dispatch",String(err));}
-        const receipt=await invoke("create_project_session",{projectId:project,instruction:text});
+        const receipt=await invoke("create_project_session",{projectId:project,instruction:text,userAuthorization:started});
         const {taskId}=JSON.parse((receipt.content[0] as {text:string}).text);
         const result=await invoke("send_file",{taskId,path:"temp/tiny.txt"});
         published=JSON.parse((result.content[0] as {text:string}).text);
       } else {try {await invoke("update_task",{taskId:run,action:"stop"});}
         catch(err){errors.set(text,String(err));}}
     }}}));
+    await call("send",{text:direct},undefined,phone);
+    await vi.waitFor(()=>expect(directResult).toMatchObject({files:[{ref:targetRef,name:"sample.txt"}]}));
+    await call("send",{text:denied},undefined,phone);
+    await vi.waitFor(()=>expect(errors.get("ordinary-file-fallback")).toBe("blocked"));
+    expect(search).toHaveBeenCalledTimes(2);
+    expect(create).not.toHaveBeenCalled();
     await call("send",{text:started},undefined,phone);
     await vi.waitFor(()=>expect(published).toMatchObject({stored:true,name:"tiny.txt",size:1}));
-    expect(errors.get("dispatch")).toContain("create_project_session");
+    expect(create).toHaveBeenCalledOnce();
+    expect(errors.get("dispatch")).toContain("普通文件用 device_files");
     await call("send",{text:"停止别台设备的执行"},undefined,other);
     await vi.waitFor(()=>expect(errors.get("停止别台设备的执行")).toContain("从对应会话"));
     expect(stop).not.toHaveBeenCalled();
@@ -2842,3 +2873,71 @@ it("requires current pairing to list dispatches or open a transcript, including 
   await expect(call("task-conversation",query,undefined,paired)).rejects.toThrow("配对");
   await expect(call("tasks",undefined,undefined,paired)).rejects.toThrow("配对");
 });
+
+it("returns two different XLSX results to a paired chat-only phone over the existing attachment and download routes",async()=>{
+  const {MiBoLink,rpcRequest}=await import("./mibo-link");
+  const {decodeMiBoUploads}=await import("./mintbot-attachments");
+  const Excel=(await import("exceljs")).default;
+  const source=new Excel.Workbook();
+  source.addWorksheet("销售").addRows([["小组","状态","金额"],["乙","完成",5],["甲","待办",9],["乙","完成",2],["甲","完成",3]]);
+  const data=Buffer.from(await source.xlsx.writeBuffer()).toString("base64");
+  const gateway=new MiBoLink(fixture.directory,undefined,(method,args,id)=>
+    call(method,method==="add-attachments"?decodeMiBoUploads(args[0]):args[0],undefined,id),async()=>({}),()=>{});
+  const pairing=gateway.pair("Phone");
+  const device={id:pairing.deviceId,label:"Phone",online:true,access:{manage:false,projects:false}};
+  let active=true;
+  try {
+    const url="http://127.0.0.1:"+await gateway.listen("127.0.0.1",0);
+    await startHost(undefined,undefined,{hostRuntime:{hosting:"standalone",listenScope:"network",platform:"linux"},enabled:()=>false,emit:()=>{},devices:{
+      list:()=>active?[device]:[],get:id=>active&&id===device.id?device:undefined,
+    }});
+    const rpc=(method:string,input:unknown)=>rpcRequest(url,"/chat",pairing.credential,{method,args:[input]});
+    let lastId="";
+    for(const scenario of [
+      {text:"把完成的订单按小组汇总金额，发我 Excel",job:{filters:[{column:2,op:"eq",value:"完成"}],aggregate:{op:"sum",by:[1],column:3,label:"合计"}},expected:[["小组","合计"],["乙",7],["甲",3]]},
+      {text:"挑出大于 3 的，按金额倒排，只留金额和小组",job:{filters:[{column:3,op:"gt",value:3}],sort:{column:3,descending:true},select:[3,1]},expected:[["金额","小组"],[9,"甲"],[5,"乙"]]},
+    ]) {
+      const [file]=await rpc("add-attachments",[{name:"示例.xlsx",type:"application/octet-stream",data}]) as {id:string}[];
+      expect(file).not.toHaveProperty("workbook");
+      const requestId=randomUUID();
+      let error:unknown,id="";
+      fixture.create.mockImplementation(async ({customTools}:{customTools:ToolDefinition[]})=>({
+        session:{messages:[],async prompt(text:string){
+          try {
+            expect(text).toContain(file.id);expect(text).not.toContain(data);
+            const tool=customTools.find(t=>t.name==="office_workbook")!;
+            expect(tool.parameters).toHaveProperty("properties.aggregate");
+            const run=async (args:Record<string,unknown>)=>{
+              const reply=await tool.execute(randomUUID(),args,undefined,undefined,{} as never);
+              return JSON.parse((reply.content[0] as {text:string}).text);
+            };
+            const read=await run({action:"read",workbookId:file.id,limit:2});
+            expect(read.rows).toEqual([["小组","状态","金额"],["乙","完成",5]]);
+            if(lastId) expect((await run({action:"read",workbookId:lastId})).rows[1]).toEqual(["乙",7]);
+            await expect(run({action:"read",workbookId:randomUUID()})).rejects.toThrow("本次上传");
+            const args={action:"export",workbookId:file.id,name:"结果.xlsx",...scenario.job};
+            const receipt=await run(args);
+            expect(receipt).not.toHaveProperty("path");
+            expect(await run(args)).toMatchObject({id:receipt.id,reused:true});
+            id=receipt.id;
+          } catch(e){error=e;}
+        }},
+      }));
+      await rpc("send",{text:scenario.text,requestId,attachmentIds:[file.id]});
+      await vi.waitFor(()=>{if(error)throw error;expect(id).toBeTruthy();},{timeout:10000});
+      expect(botInputs().deliveredFiles(requestId,1)).toHaveLength(1);
+      const page=await rpc("view",50) as MintBotView;
+      expect(page.messages.flatMap(m=>m.files??[]).filter(f=>f.id===id)).toMatchObject([{path:"结果.xlsx"}]);
+      expect(JSON.stringify(page)).not.toContain(data);
+      expect(await rpc("delivery-info",id)).toMatchObject({name:"结果.xlsx",id});
+      const dl=await fetch(url+"/files/"+id,{headers:{authorization:"Bearer "+pairing.credential}});
+      expect(dl.status).toBe(200);
+      const out=new Excel.Workbook();await out.xlsx.load(await dl.arrayBuffer());
+      expect(out.worksheets[0].getSheetValues().slice(1).map(row=>(row as unknown[]).slice(1))).toEqual(scenario.expected);
+      lastId=id;
+    }
+    expect(sendMessage).not.toHaveBeenCalled();
+    active=false;
+    expect((await fetch(url+"/files/"+lastId,{headers:{authorization:"Bearer "+pairing.credential}})).status).toBeGreaterThanOrEqual(400);
+  } finally {await gateway.close();}
+},30000);

@@ -1,3 +1,4 @@
+import { z } from "zod";
 import { constants } from "node:fs";
 import { open } from "node:fs/promises";
 import path from "node:path";
@@ -8,7 +9,7 @@ import { attachmentCount, attachmentFormat, checkAttachmentSize, textExtensions 
 import { PASTED_TEXT_MAX_BYTES } from "../../shared/pasted-text";
 import { pastedTextStore } from "./pasted-text";
 
-export type SelectedMintBotAttachment = MintBotAttachment & { text?: string; image?: ImageContent; pastedTextId?: string; pastedTextLength?: number };
+export type SelectedMintBotAttachment = MintBotAttachment & { text?: string; image?: ImageContent; workbook?: string; pastedTextId?: string; pastedTextLength?: number };
 type Selected = SelectedMintBotAttachment;
 type Format = ReturnType<typeof attachmentFormat>;
 
@@ -16,6 +17,11 @@ function snapshot(name: string, content: Buffer, format: Format): Selected {
   checkAttachmentSize(content.length, format);
   const fingerprint = createHash("sha256").update(name).update("\0").update(content).digest("hex");
   const base = { id: randomUUID(), name, fingerprint };
+  if (format.workbook) {
+    if (content.length < 4 || content.readUInt32LE(0) !== 0x04034b50) throw new Error("请选择未加密的 XLSX 工作簿");
+    // Like image data, only the pending input owns the bytes. finish() releases them.
+    return { ...base, workbook: content.toString("base64") };
+  }
   const mime = format.mime;
   if (!mime) {
     if (content.includes(0)) throw new Error("该文件不是可读取的 UTF-8 文本。");
@@ -30,6 +36,20 @@ function snapshot(name: string, content: Buffer, format: Format): Selected {
 
 export function attachmentInfo({ id, name, fingerprint, image }: Selected): MintBotAttachment {
   return { id, name, fingerprint, ...(image ? { isImage: true } : {}) };
+}
+
+/** Decode authenticated chat uploads only, never a host path or a device-upload ticket. */
+export function decodeMiBoUploads(value: unknown): MintBotUpload[] {
+  const files = z.array(z.object({name:z.string().max(1024), type:z.string().max(128), data:z.string(),
+    pastedText:z.literal(true).optional()}).strict()).max(attachmentCount).parse(value);
+  return files.map(file => {
+    if (/\.xlsx$/iu.test(file.name)) {
+      const format = attachmentFormat(file.name,file.type);
+      if (file.data.length > Math.ceil(format.limit/3)*4) throw new Error("单个 XLSX 不能超过 4 MB");
+    }
+    const bytes = Buffer.from(file.data,"base64");
+    return {...file, data:Uint8Array.from(bytes).buffer};
+  });
 }
 
 export function uploadedAttachment(file: MintBotUpload): Selected {
@@ -99,6 +119,7 @@ export function attachmentPrompt(text: string, files: Selected[]) {
   if (!files.length) return { text, images };
   const summary = files.map(({ name }) => name).join("、");
   const content = files.map(file => file.image ? { name: file.name, image: true }
+    : file.workbook ? { name: file.name, workbookId: file.id, tool: "office_workbook" }
     : file.pastedTextId ? { name: file.name, pastedTextId: file.pastedTextId, length: file.pastedTextLength }
       : { name: file.name, text: file.text });
   const header = Buffer.from(JSON.stringify({ length: text.length, summary })).toString("base64url");

@@ -12,15 +12,19 @@ export function checkAttachmentCount(count: number) {
 export function attachmentFormat(name: string, type = "", kind?: MintBotAttachmentKind) {
   const dot = name.lastIndexOf(".");
   const extension = dot > 0 ? name.slice(dot + 1).toLowerCase() : "";
+  if (extension === "xlsx" && kind !== "image" && !type.toLowerCase().startsWith("image/")) {
+    return { workbook: true as const, mime: undefined, limit: 4 * 1024 * 1024 };
+  }
   const mime = Object.hasOwn(imageTypes, extension) ? imageTypes[extension]
     : Object.values(imageTypes).find(value => value === type.toLowerCase());
   if ((kind === "image" || type.startsWith("image/")) && !mime) throw new Error("请选择支持的图片文件。");
   if ((kind === "file" && mime) || (!mime && !textExtensions.includes(extension))) {
-    throw new Error(kind === "file" ? "请选择支持的文本文件。" : "请选择支持的图片或文本文件。");
+    throw new Error(kind === "file" ? "请选择支持的文档" : "请选择支持的图片或文档");
   }
   return { mime, limit: mime ? 4 * 1024 * 1024 : 16 * 1024 };
 }
 
 export function checkAttachmentSize(size: number, format: ReturnType<typeof attachmentFormat>) {
+  if (format.workbook && size > format.limit) throw new Error("单个 XLSX 不能超过 4 MB");
   if (size > format.limit) throw new Error(format.mime ? "单张图片不能超过 4 MB。" : "单个文本附件不能超过 16 KB。");
 }

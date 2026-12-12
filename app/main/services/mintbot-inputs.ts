@@ -111,6 +111,11 @@ export class MintBotInputs {
       CREATE TABLE IF NOT EXISTS chat_user_reactions (generation TEXT NOT NULL, ref TEXT NOT NULL, emoji TEXT NOT NULL, updated_at INTEGER NOT NULL DEFAULT 0, PRIMARY KEY(generation,ref));
       CREATE TABLE IF NOT EXISTS chat_pins (generation TEXT NOT NULL, ref TEXT NOT NULL, PRIMARY KEY(generation,ref));
       CREATE TABLE IF NOT EXISTS private_chat_file_content (id TEXT PRIMARY KEY, generation TEXT NOT NULL, sha256 TEXT NOT NULL);
+      CREATE TABLE IF NOT EXISTS office_publications (
+        id TEXT PRIMARY KEY, generation TEXT NOT NULL, owner TEXT NOT NULL, name TEXT NOT NULL, digest TEXT NOT NULL,
+        FOREIGN KEY (owner) REFERENCES inputs(id)
+      );
+      CREATE INDEX IF NOT EXISTS office_publications_owner ON office_publications(generation,owner);
       CREATE TABLE IF NOT EXISTS delivered_metadata (id TEXT PRIMARY KEY,size INTEGER NOT NULL);
       CREATE TABLE IF NOT EXISTS file_publication_sources (source_id TEXT NOT NULL, blob_id TEXT NOT NULL, PRIMARY KEY(source_id,blob_id));
       CREATE TABLE IF NOT EXISTS file_reply_attachments (
@@ -243,6 +248,23 @@ export class MintBotInputs {
   }
 
   /** A committed host blob, never a source-device path. Same receipt is published once. */
+  /** A result may land on disk immediately before a crash. Reserve its exact identity
+   * first; recovery is allowed to publish only that verified result to this input. */
+  reserveOfficeFile(file:{id:string;owner:string;name:string;sha256:string}) {
+    this.use(db => {
+      if (!db.prepare("SELECT 1 FROM inputs WHERE generation=? AND id=? AND state='running'").get(this.generation,file.owner)) throw new Error("请求已失效");
+      db.prepare("INSERT OR IGNORE INTO office_publications(id,generation,owner,name,digest) VALUES (?,?,?,?,?)")
+        .run(file.id,this.generation,file.owner,file.name,file.sha256);
+      if (!db.prepare("SELECT 1 FROM office_publications WHERE id=? AND generation=? AND owner=? AND name=? AND digest=?")
+        .get(file.id,this.generation,file.owner,file.name,file.sha256)) throw new Error("表格交付标识冲突");
+    });
+  }
+
+  officeFiles(owner:string) {
+    return this.use(db => db.prepare("SELECT id,name,digest FROM office_publications WHERE generation=? AND owner=?")
+      .all(this.generation,owner).map(row => ({id:String(row.id),name:String(row.name),sha256:String(row.digest),owner})));
+  }
+
   registerFile(receipt: {id:string;owner:string;name:string;size:number;sha256:string}, sourceReceiptId?:string) {
     return this.use(db => {
       const prior=db.prepare("SELECT owner,path,digest FROM file_receipts WHERE id=?").get(receipt.id);
@@ -257,6 +279,9 @@ export class MintBotInputs {
             .run(id,receipt.owner,receipt.name,receipt.sha256,"host-blob");
           db.prepare("INSERT OR IGNORE INTO delivered_metadata(id,size) VALUES (?,?)").run(id,receipt.size);
         }
+        db.prepare(`INSERT OR IGNORE INTO private_chat_file_content(id,generation,sha256)
+          SELECT ?,generation,digest FROM office_publications WHERE id=? AND generation=? AND owner=? AND name=? AND digest=?`)
+          .run(id,receipt.id,this.generation,receipt.owner,receipt.name,receipt.sha256);
         if(sourceReceiptId) db.prepare("INSERT OR IGNORE INTO private_chat_file_content(id,generation,sha256) SELECT ?,generation,sha256 FROM private_chat_file_content WHERE id=? AND generation=? AND sha256=?").run(id,sourceReceiptId,this.generation,receipt.sha256);
         // Only supersede the precise local receipt provided to send_file, in this very message.
         if(sourceReceiptId) db.prepare(`INSERT OR IGNORE INTO file_publication_sources(source_id,blob_id)
@@ -632,6 +657,7 @@ export class MintBotInputs {
       db.exec("PRAGMA secure_delete=ON");
       db.exec("BEGIN IMMEDIATE");
       try {
+        db.prepare("DELETE FROM office_publications WHERE generation=?").run(this.generation);
         db.prepare("DELETE FROM chat_checkitems WHERE generation=?").run(this.generation);
         db.prepare("DELETE FROM chat_checklists WHERE generation=?").run(this.generation);
         db.prepare("DELETE FROM chat_user_reactions WHERE generation=?").run(this.generation);

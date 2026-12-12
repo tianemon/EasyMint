@@ -181,6 +181,30 @@ describe("Pi MCP host integration", () => {
     expect(reconnected.systemPromptOptions.sections?.mcp_servers).toBe(first);
   }, 15000);
 
+  it("waits only for the requested pending namespace and still uses the host permission gate", async () => {
+    const gate = path.join(root, "echo-ready"), other = path.join(root, "other-ready");
+    const pending = (file: string) => config({ exposure: "codemode", timeout: 15000, env: { EM_ECHO_LIST_GATE: file } });
+    fs.mkdirSync(path.join(cwd, ".easymint"), { recursive: true });
+    fs.writeFileSync(path.join(cwd, ".easymint/mcp.json"), JSON.stringify({ mcpServers: { echo: pending(gate), other: pending(other) } }));
+    approveMcpServer(cwd, "echo"); approveMcpServer(cwd, "other");
+    const allow = vi.fn(async () => ({ behavior: "allow" as const }));
+    const session = await create(() => "standard", allow);
+    try {
+      await waitFor(() => getMcpStatus(cwd).filter(s => s.state === "connecting").length === 2);
+      // Discover all namespaces without waiting, then call one before its tools have registered.
+      const prompt = await session.extensionRunner.emitBeforeAgentStart({ messageType: "user", prompt: "hello" }, { cwd });
+      expect(prompt.systemPromptOptions.sections?.codemode).toContain("mcp__echo");
+      const call = script(session, echoCode, "pending");
+      await new Promise(resolve => setTimeout(resolve, 80));
+      fs.writeFileSync(gate, "ready");
+      expect(JSON.stringify((await call).content)).toContain("echo:hello");
+      expect(allow).toHaveBeenCalledWith("mcp__echo__echo", expect.anything(), expect.anything());
+      expect(getMcpStatus(cwd).find(s => s.name === "other")?.state).not.toBe("connected");
+    } finally {
+      fs.writeFileSync(other, "ready");
+    }
+  }, 15000);
+
   it("keeps direct tools with provider-invalid parameter names callable through standard codemode discovery", async () => {
     writeProject(config({ exposure: "direct", env: { EM_ECHO_INVALID_PARAM: "1" } }));
     approveMcpServer(cwd, "echo");

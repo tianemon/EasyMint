@@ -14,6 +14,8 @@
  *  - 升级时仍要手工改的版本钉：app/main/services/pi-extension-service.test.ts（刻意写死，别改成派生）。
  *
  * 复核记录：
+ *  - 1.9.0 → 1.10.0（2026-12-12）：保留延迟命名空间的注册与重连；仅在生成常驻摘要时
+ *    过滤服务器指令，仍允许显式发现；OAuth 重连保留取消信号。runtime 与根 JS 导出未变。
  *  - 1.8.0 → 1.9.0（2026-12-10）：仅 MCP index 及声明更新；保留上游工具降级、发现和动态 section，
  *    将 summary opt-out 同步应用于 Codemode namespace；runtime 与根导出未变。
  *  - 1.6.0 → 1.6.1（2026-11-26）：六个文件与 1.6.0 逐字节相同，哈希与锚点均未变。
@@ -37,12 +39,12 @@ if (pkg.version !== PI_VERSION) {
 }
 // 1.6.0 moves server summaries to pi-mcp; retain the EM opt-out at that call site.
 const expected = {
-  "dist/extensions/mcp/index.js": "b42d8b822aca2d67313ff554e9ceeccc3e5b9461dc07058e50e47e75a5fe60d0",
-  "dist/extensions/mcp/index.d.ts": "9391e7868d3722eab3e0a571197fbf3e9e5d8d6ba2f4ef837a23981dcefc2987",
+  "dist/extensions/mcp/index.js": "fb6595feaa7d5f7e11cb56293e19dd81d7584b3846832f6b516bdef17ffd0f78",
+  "dist/extensions/mcp/index.d.ts": "3a1fec4063e9afc3660693f78339cca3a69c94fd2563fbcd2bda6b532cce991d",
   "dist/extensions/mcp/runtime.js": "78e9fc441c5a349a88340a0a5c3ec6c0dcfa95d96c5e1fa367261fea607ebb5d",
   "dist/extensions/mcp/runtime.d.ts": "bb52791e8f772c7e644cd737a8e6e88e4b710d809b39ee61fa2217d468ffd647",
   "dist/index.js": "f3613e52d6c59b3dab0cce11218b30c2a798596bb118f223e50aa7525d857d32",
-  "dist/index.d.ts": "ebef43c124cfd873a2b8b085eb77d257fec61098835e55cebc5f9d65f2f5cc49",
+  "dist/index.d.ts": "c11e0b9866c25beca811d37691f5c764a98433ed179ced530f6542295bf6ff58",
 };
 const hash = source => createHash("sha256").update(source).digest("hex");
 // Generate from pristine source, not from the previously patched result. Layered patches otherwise
@@ -75,7 +77,9 @@ patch("dist/extensions/mcp/index.js", `const section = renderServersSection(serv
 // Pi 1.9 also promotes namespace summaries into the dynamic codemode prompt.
 // Only the automatic summary is suppressed. namespace.instructions remains available
 // to explicit api()/describeNamespace()/tool_search discovery, after host authorization.
-patch("dist/extensions/mcp/index.js", `mcpServerSummary(entry.config.description, connection.instructions)`, `mcpServerSummary(entry.config.description, options.includeServerInstructionsInSummary !== false ? connection.instructions : undefined)`);
+patch("dist/extensions/mcp/index.js", `function serverNamespace(entry, instructions) {`, `function serverNamespace(entry, instructions, includeServerInstructions = true) {`);
+patch("dist/extensions/mcp/index.js", `mcpServerSummary(entry.config.description, instructions)`, `mcpServerSummary(entry.config.description, includeServerInstructions ? instructions : undefined)`);
+patch("dist/extensions/mcp/index.js", `serverNamespace(entry, connection.instructions)`, `serverNamespace(entry, connection.instructions, options.includeServerInstructionsInSummary !== false)`);
 patch("dist/extensions/mcp/index.js", `            const reach = tool.reachesTools?.(event.input);
             if (reach !== undefined) {`, `            const guidanceServer = event.toolName === "tool_search" ? options.toolSearchGuidanceServer?.(event.input) : undefined;
             const reach = tool.reachesTools?.(event.input);
@@ -189,10 +193,14 @@ patch("dist/extensions/mcp/index.js", `            const runtime = await loadMcp
             const runtime = await loadMcpRuntime();`);
 patch("dist/extensions/mcp/index.js", `            // The challenge that asked for this sign-in (for example for more scope) is answered.`, `            if (signal.aborted) return "Sign-in cancelled.";
             // The challenge that asked for this sign-in (for example for more scope) is answered.`);
-patch("dist/extensions/mcp/index.js", `                await connection.reconnect();
+patch("dist/extensions/mcp/index.js", `                const attempt = connection.reconnect();
+                declarePendingReconnect(server, attempt.catch(() => undefined));
+                await attempt;
             }
             catch (error) {
-                return \`Signed in, but \${errorMessage(error)}\`;`, `                await connection.reconnect(signal);
+                return \`Signed in, but \${errorMessage(error)}\`;`, `                const attempt = connection.reconnect(signal);
+                declarePendingReconnect(server, attempt.catch(() => undefined));
+                await attempt;
             }
             catch (error) {
                 if (signal.aborted) return "Sign-in cancelled.";

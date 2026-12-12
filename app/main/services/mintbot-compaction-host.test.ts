@@ -1479,7 +1479,7 @@ it("shows actual assistant text during work and keeps the final reply in Pi hist
         expect(tools.some(tool=>tool.name==="create_project_session")).toBe(true);
         expect(JSON.stringify(tools)).not.toMatch(/replyOnAccept|presentFinal/u);
         return fauxAssistantMessage([{type:"text",text:opening},fauxToolCall("create_project_session",{
-          projectId:project.id,title:"天气查询",instruction:"查天气",
+          projectId:project.id,title:"天气查询",instruction:"查天气",userAuthorization:"在 B 创建开发会话查天气。",
         },{id:"create"})],{stopReason:"toolUse"});
       },
       context=>{

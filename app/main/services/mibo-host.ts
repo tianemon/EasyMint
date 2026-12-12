@@ -1,3 +1,4 @@
+import { decodeMiBoUploads } from "./mintbot-attachments";
 import { existsSync, mkdirSync, readFileSync } from "node:fs";
 import path from "node:path";
 import { hostname } from "node:os";
@@ -137,12 +138,7 @@ export async function startMiBoHost(root: string, options: HostOptions) {
     const handler = routes.get("mintbot:" + method);
     if (!handler) throw new Error("该操作在当前 MiBo 运行时中不可用。");
     if (method === "add-attachments") {
-      const files = z.array(z.object({ name: z.string().max(1024), type: z.string().max(128), data: z.string(),
-        pastedText: z.literal(true).optional() }).strict()).max(16).parse(args[0]);
-      args = [files.map(file => {
-        const bytes = Buffer.from(file.data, "base64");
-        return { ...file, data: Uint8Array.from(bytes).buffer };
-      })];
+      args = [decodeMiBoUploads(args[0])];
     } else if (method === "send") {
       const original = z.record(z.string(), z.unknown()).parse(args[0]);
       const { source: _localWindow, ...input } = original;

@@ -26,6 +26,11 @@ function findDataDir(): string | undefined {
 }
 
 describe("静态供应商模型表", () => {
+  it.each(["openai", "openai-codex"])("保留 %s 的 GPT-6.3 Astra 及官方思考档位映射", provider => {
+    expect(getProviderStaticModels(provider).get("gpt-6.3-astra")).toMatchObject({
+      reasoning: true, thinkingLevelMap: { off: null, minimal: provider === "openai" ? null : "low", low: "low" },
+    });
+  });
   it("读取 Qwen Token Plan Individual 国内入口的 SDK 模型表", () => {
     expect(getProviderStaticModels("qwen-token-plan-individual-cn").size).toBeGreaterThan(0);
   });

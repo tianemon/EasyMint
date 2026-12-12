@@ -951,7 +951,7 @@ export function registerMiBoDesktop(store: Store, projects: ProjectService, agen
     assertWindow(event);
     const kind = z.enum(["image", "file"]).parse(raw);
     const selected = await dialog.showOpenDialog(senderWindow(event), { properties: ["openFile", "multiSelections"],
-      filters: [{ name: kind === "image" ? "Images" : "Text files", extensions: kind === "image" ? imageExtensions : textExtensions }] });
+      filters: [{ name: kind === "image" ? "Images" : "Documents", extensions: kind === "image" ? imageExtensions : [...textExtensions, "xlsx"] }] });
     if (selected.canceled) return [];
     checkAttachmentCount(selected.filePaths.length);
     const fs = await import("node:fs");

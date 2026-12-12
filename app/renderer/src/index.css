@@ -1599,6 +1599,25 @@ button, a, select {
   border-radius: 999px;
 }
 
+/* On Windows the non-auto standard properties take precedence over Chromium's
+   scrollbar pseudos. Use the authored thumb and suppress the OS arrow chrome. */
+:root[data-platform="win32"] .chat-messages {
+  scrollbar-width: auto !important;
+  scrollbar-color: auto;
+}
+:root[data-platform="win32"] .chat-messages::-webkit-scrollbar,
+:root[data-platform="win32"] .chat-messages::-webkit-scrollbar-track,
+:root[data-platform="win32"] .chat-messages::-webkit-scrollbar-corner {
+  background: transparent;
+}
+:root[data-platform="win32"] .chat-messages::-webkit-scrollbar-button {
+  display: none !important;
+  padding: 0 !important;
+  width: 0 !important;
+  height: 0 !important;
+  background: transparent !important;
+}
+
 /* Monaco draws its own scrollbar elements instead of native scrollbar chrome. */
 .monaco-scrollable-element > .scrollbar { visibility: hidden !important; pointer-events: none !important; }
 

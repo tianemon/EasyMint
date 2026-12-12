@@ -51,4 +51,8 @@ small{font-size:11px;color:var(--ink)}
 #body::-webkit-scrollbar-track{background:transparent}
 #body::-webkit-scrollbar-button{display:none;height:0}
 #body::-webkit-scrollbar-thumb{border-radius:999px;background:var(--line)}
+/* Explicitly choose Chromium styling over the Windows native arrow buttons. */
+:root[data-platform="win32"] #body{scrollbar-width:auto;scrollbar-color:auto}
+:root[data-platform="win32"] #body::-webkit-scrollbar-button{display:none!important;width:0!important;height:0!important;padding:0!important;background:transparent!important}
+:root[data-platform="win32"] #body::-webkit-scrollbar-corner{background:transparent}
 form{margin:auto 0 0;flex-shrink:0}

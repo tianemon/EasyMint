@@ -24,6 +24,7 @@ async function packageMiBo(entry = path.join(project, "app/main/dist/mibo-host.c
   }
 
   add(entry, "mibo-host.cjs");
+  add(path.join(project, "resources/mibo/office-workbook.cjs"), "resources/mibo/office-workbook.cjs");
   for (const name of ["package.json", "package-lock.json"]) add(path.join(project, name), name);
   for (const name of ["patch-pi-config.cjs", "patch-pi-mcp.cjs", "patch-sandbox-runtime.cjs"]) {
     add(path.join(__dirname, name), `scripts/${name}`);

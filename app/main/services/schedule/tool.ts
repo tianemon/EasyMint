@@ -22,14 +22,14 @@ const targetInput = z.object({
 }).strict();
 const operationProject = z.string().trim().min(1);
 const scheduledOperations = z.array(z.union([
-  z.object({action:z.enum(["create","create_and_send"]),projectId:operationProject}).strict(),
+  z.object({action:z.enum(["create","create_and_send"]),projectId:operationProject,userAuthorization:z.string().trim().min(1).max(1000).optional()}).strict(),
   z.object({action:z.enum(["send","follow"]),...targetInput.shape}).strict(),
 ])).min(1).max(32);
 const sessionOperationsParameter = {
   type:"array", minItems:1, maxItems:32,
-  description:"计划唤醒 MiBo 后，若用户委托它操作普通开发会话，保存操作与实际目标。create 只建空会话；create_and_send 还可发首条消息；send 或 follow 仅针对指定已有会话。无需操作则省略。",
+  description:"计划唤醒 MiBo 后，若用户委托它操作普通开发会话，保存操作与实际目标。create 只建空会话；create_and_send 还可发首条消息；两者须附上当前用户明确授权新建的原话 userAuthorization；send 或 follow 仅针对指定已有会话。无需操作则省略。",
   items:{type:"object",additionalProperties:false,required:["action","projectId"],properties:{
-    action:{type:"string",enum:["create","create_and_send","send","follow"]}, projectId:{type:"string"}, sessionId:{type:"string"},
+    action:{type:"string",enum:["create","create_and_send","send","follow"]}, projectId:{type:"string"}, sessionId:{type:"string"}, userAuthorization:{type:"string",description:"本条用户消息中明确授权按计划新建普通开发会话的原话。"},
   }},
 };
 const receipt = (value: unknown) => ({ content: [{ type: "text" as const, text: JSON.stringify(value) }], details: undefined });
@@ -47,7 +47,7 @@ function modelPlan(task: ScheduledTask) {
 export async function createScheduleTool(service: ScheduledTasks, getOrigin: () => ScheduledSessionTarget, bot?: {
   saved: (id: string) => void;
   runId?: string;
-  bindSessionOperation?(scope:ScheduledSessionOperation): Promise<BoundScheduledSessionOperation>;
+  bindSessionOperation?(scope:ScheduledSessionOperation,userAuthorization?:string): Promise<BoundScheduledSessionOperation>;
   resolveTarget(input: z.infer<typeof targetInput>): Promise<Extract<ScheduledSessionTarget, { kind: "development" }>>;
 }) {
   const define = await getDefineToolFn();
@@ -95,7 +95,10 @@ export async function createScheduleTool(service: ScheduledTasks, getOrigin: () 
         if (params.sessionOperations !== undefined) {
           if (!bot?.bindSessionOperation || params.target !== undefined || newSession || reminderDelivery === "notification")
             throw new Error("普通会话操作范围只能由用户在当前 MiBo 会话创建定时执行或会话提醒时保存。");
-          const bound=await Promise.all(scheduledOperations.parse(params.sessionOperations).map(scope => bot.bindSessionOperation!(scope)));
+          const bound=await Promise.all(scheduledOperations.parse(params.sessionOperations).map(scope => {
+            if ("userAuthorization" in scope) { const {userAuthorization,...operation}=scope; return bot.bindSessionOperation!(operation,userAuthorization); }
+            return bot.bindSessionOperation!(scope);
+          }));
           origin = {...origin, sessionOperations:bound};
         }
         const target = bot && params.target !== undefined ? await bot.resolveTarget(targetInput.parse(params.target)) : undefined;
