@@ -1,5 +1,6 @@
 import DOMPurify from "dompurify";
 import { Marked, Renderer, type Tokens } from "marked";
+import { chatMath } from "./chat-math";
 import { assetGlyph } from "./asset-glyph";
 import { assetRef, localAssetPath, type AssetTarget } from "@shared/chat-assets";
 
@@ -64,9 +65,9 @@ function createChatRenderer(delivered?: ReadonlyMap<string, string>) {
   };
   return renderer;
 }
-const md = new Marked({ breaks: true, renderer: createChatRenderer() });
+const md = new Marked({ breaks: true, renderer: createChatRenderer() }, chatMath);
 export function renderChatMarkdown(text: string, delivered?: ReadonlyMap<string, string>) {
-  const parser = delivered?.size ? new Marked({ breaks: true, renderer: createChatRenderer(delivered) }) : md;
+  const parser = delivered?.size ? new Marked({ breaks: true, renderer: createChatRenderer(delivered) }, chatMath) : md;
   return DOMPurify.sanitize(parser.parse(text, { async: false }), { ADD_ATTR: ["target"] });
 }
 export function messageFileCards(text: string) {

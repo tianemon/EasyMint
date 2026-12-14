@@ -1,6 +1,6 @@
 {
   "name": "easymint",
-  "version": "1.10.0",
+  "version": "1.10.1",
   "description": "AI 项目工作台 — 基于 Pi Agent Core 的智能编程助手，让不懂技术的人也能构建软件",
   "private": true,
   "license": "MIT",
@@ -88,6 +88,7 @@
     "esbuild": "^0.28.1",
     "eslint": "^10.11.0",
     "happy-dom": "21.0.4",
+    "katex": "0.19.1",
     "marked": "^18.0.13",
     "monaco-editor": "^0.56.0",
     "pdfjs-dist": "5.4.296",

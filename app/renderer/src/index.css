@@ -1,4 +1,5 @@
 @import "tailwindcss";
+@import "katex/dist/katex.min.css";
 @import "./interaction-motion.css";
 @import "./new-project-flow.css";
 @plugin "@tailwindcss/typography";
@@ -2065,6 +2066,19 @@ select.input {
 .subagent-output .prose,
 .selectable .prose {
   font-size: var(--text-body);
+}
+
+/* 公式沿用正文配色；长公式在自己的区域滚动，左端不因居中而被裁掉。 */
+.em-math .katex-display {
+  max-width: 100%;
+  overflow-x: auto;
+  padding-block: .35em;
+  margin-block: .65em;
+  scrollbar-width: thin;
+}
+.em-math .katex-display > .katex {
+  width: max-content;
+  min-width: 100%;
 }
 
 /* 新消息气泡:悬浮在输入卡片上方居中(anchor 容器 bottom:100% = 卡片顶部上方)。
