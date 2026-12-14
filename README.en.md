@@ -66,7 +66,15 @@ Pair your phone with a desktop or self-hosted MiBo host to chat, receive files, 
 | Windows · x64 | `.exe` installer / portable `.zip` |
 | Linux · x64 | `.AppImage` / `.deb` / `.tar.gz` |
 
-The macOS package is unsigned and not notarized. If macOS blocks a copy downloaded from the official release, use **System Settings → Privacy & Security → Open Anyway**. The Windows portable build and Linux releases require manual updates. See [installation and updates](guides/workspace.en.md#installation-and-updates).
+**First-time installation on macOS:** macOS marks downloaded apps as quarantined so Gatekeeper can check them on first launch. This package is not signed with an Apple Developer ID or notarized, so macOS may block it from opening. Confirm that the DMG came from the official GitHub Releases page linked above, then drag EasyMint into Applications. If macOS blocks the first launch, run this in Terminal:
+
+```bash
+sudo xattr -rd com.apple.quarantine /Applications/EasyMint.app
+```
+
+This command recursively removes the `com.apple.quarantine` attribute from `/Applications/EasyMint.app` and the files inside it. Reopen EasyMint; it should no longer encounter the same first-launch block caused by that flag. The command does not sign or notarize the app, disable Gatekeeper, or affect other apps. If you manually download and install a newer copy and see the same warning, run the command again. You can also use **System Settings → Privacy & Security → Open Anyway**.
+
+The Windows portable build and Linux releases require manual updates. See [installation and updates](guides/workspace.en.md#installation-and-updates).
 
 <a name="agent-templates"></a>
 ## Deploy MiBo

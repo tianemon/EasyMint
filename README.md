@@ -66,7 +66,15 @@ https://github.com/user-attachments/assets/6f5104ec-d870-46e1-942b-42a9b10dbe99
 | Windows · x64 | `.exe` 安装版 / `.zip` 免安装版 |
 | Linux · x64 | `.AppImage` / `.deb` / `.tar.gz` |
 
-macOS 安装包未签名及公证，从官方发行页下载后如被拦截，可在「系统设置 → 隐私与安全性」选择「仍要打开」。Windows ZIP 免安装版和 Linux 需要手动更新；更多细节见[安装与更新](guides/workspace.md#安装与更新)。[Gitee](https://gitee.com/tianemon/easymint) 是代码镜像，安装包从 GitHub 发布。
+**macOS 首次安装：** macOS 会给从网上下载的应用加上隔离标记，首次打开时由 Gatekeeper 检查。当前安装包没有使用 Apple Developer ID 签名，也未通过 Apple 公证，因此 macOS 可能拦截启动。确认 DMG 来自上面的 GitHub 官方发行页，把 EasyMint 拖入「应用程序」。如果首次打开被拦截，在终端执行：
+
+```bash
+sudo xattr -rd com.apple.quarantine /Applications/EasyMint.app
+```
+
+这条命令会递归移除 `/Applications/EasyMint.app` 及其内部文件上的 `com.apple.quarantine` 下载隔离标记。执行后重新打开 EasyMint，通常就不会再因这个标记触发首次启动拦截。命令不会给应用补签名或补公证，也不会关闭 Gatekeeper 或影响其他应用。手动下载并替换新版后，如果再次被同样的提示拦住，需要重新执行。也可以在「系统设置 → 隐私与安全性」选择「仍要打开」。
+
+Windows ZIP 免安装版和 Linux 需要手动更新；更多细节见[安装与更新](guides/workspace.md#安装与更新)。[Gitee](https://gitee.com/tianemon/easymint) 是代码镜像，安装包从 GitHub 发布。
 
 <a name="agent-模板"></a>
 ## 部署 MiBo
