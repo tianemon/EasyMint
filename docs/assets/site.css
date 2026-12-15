@@ -1400,6 +1400,7 @@ main {
   padding-inline: 10px;
   border: 1px solid var(--line);
   border-radius: 7px;
+  background: var(--paper);
   color: var(--text);
   font-size: 12px;
   font-weight: 500;
@@ -1408,7 +1409,15 @@ main {
   transition: background .2s;
 }
 .nav-star:hover {
-  background: var(--paper);
+  background: #282828;
+}
+.nav-star-count {
+  min-width: 2ch;
+  padding: 3px 6px;
+  border-radius: 99px;
+  background: #ffffff12;
+  text-align: center;
+  font-variant-numeric: tabular-nums;
 }
 .btn-primary {
   color: #fff;

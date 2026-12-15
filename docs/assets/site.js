@@ -44,6 +44,33 @@
       .catch(function () { /* Keep the working Releases links if the API is unavailable. */ });
   }
 
+  function loadStarCount() {
+    var badge = document.querySelector('[data-star-count]');
+    if (!badge || !('fetch' in window)) return;
+    var key = 'easymint-star-count-v1';
+    function show(count) {
+      if (!Number.isSafeInteger(count) || count < 0) return false;
+      badge.textContent = count.toLocaleString('zh-CN');
+      badge.hidden = false;
+      return true;
+    }
+    try {
+      var cached = JSON.parse(sessionStorage.getItem(key));
+      if (cached && Date.now() - cached.at < 15 * 60 * 1000 && show(cached.count)) return;
+    } catch (e) { /* Storage can be disabled. */ }
+    fetch('https://api.github.com/repos/' + REPO, {
+      headers: { Accept: 'application/vnd.github+json' }
+    })
+      .then(function (res) { return res.ok ? res.json() : null; })
+      .then(function (data) {
+        if (!data || !show(data.stargazers_count)) return;
+        try {
+          sessionStorage.setItem(key, JSON.stringify({ count: data.stargazers_count, at: Date.now() }));
+        } catch (e) { /* Keep the visible count even without storage. */ }
+      })
+      .catch(function () { /* Keep the Star link if the API is unavailable. */ });
+  }
+
   function initCopy() {
     var buttons = document.querySelectorAll('[data-copy]');
     Array.prototype.forEach.call(buttons, function (btn) {
@@ -198,6 +225,7 @@
   }
 
   loadRelease();
+  loadStarCount();
   initCopy();
   initDemo();
 })();
