@@ -10,12 +10,16 @@
 <h1 align="center">EasyMint · MiBo</h1>
 
 <p align="center">
-  <a href="https://github.com/tianemon/EasyMint/releases/latest"><img src="https://img.shields.io/github/v/release/tianemon/EasyMint?label=EasyMint&amp;style=flat-square&amp;color=238636" alt="EasyMint release" /></a>
-  <a href="resources/mibo/README.md"><img src="https://img.shields.io/badge/MiBo-0.2.1-4b5563?style=flat-square" alt="MiBo 0.2.1" /></a>
-  <a href="https://github.com/earendil-works/pi/releases/tag/v1.10.0"><img src="https://img.shields.io/badge/Pi%20SDK-1.10.0-4b5563?style=flat-square" alt="Pi SDK 1.10.0" /></a>
-  <a href="https://github.com/electron/electron/releases/tag/v43.8.10"><img src="https://img.shields.io/badge/Electron-43.8.10-4b5563?style=flat-square" alt="Electron 43.8.10" /></a>
-  <a href="https://react.dev/"><img src="https://img.shields.io/badge/React-19.3.0-4b5563?style=flat-square" alt="React 19.3.0" /></a>
-  <a href="LICENSE"><img src="https://img.shields.io/badge/License-MIT-4b5563?style=flat-square" alt="MIT license" /></a>
+  <a href="https://github.com/tianemon/EasyMint/releases/latest"><img src="https://img.shields.io/github/v/release/tianemon/EasyMint?label=EasyMint%20Desktop&amp;style=for-the-badge&amp;logo=github&amp;logoColor=white&amp;color=1F6FEB" alt="EasyMint desktop release" /></a>
+  <a href="https://github.com/tianemon/EasyMintMobile/releases/latest"><img src="https://img.shields.io/github/v/release/tianemon/EasyMintMobile?label=Android&amp;style=for-the-badge&amp;logo=android&amp;logoColor=white&amp;color=237A53" alt="EasyMint Android release" /></a>
+  <a href="resources/mibo/README.md"><img src="https://img.shields.io/badge/MiBo%20Host-0.2.1-8250DF?style=for-the-badge" alt="MiBo Host 0.2.1" /></a>
+</p>
+
+<p align="center">
+  <a href="https://github.com/earendil-works/pi/releases/tag/v1.10.0"><img src="https://img.shields.io/badge/Pi%20SDK-1.10.0-AC5A27?style=flat" alt="Pi SDK 1.10.0" /></a>
+  <a href="https://github.com/electron/electron/releases/tag/v43.8.10"><img src="https://img.shields.io/badge/Electron-43.8.10-214267?style=flat&amp;logo=electron&amp;logoColor=9FEAF9" alt="Electron 43.8.10" /></a>
+  <a href="https://react.dev/"><img src="https://img.shields.io/badge/React-19.3.0-147E9A?style=flat&amp;logo=react&amp;logoColor=61DAFB" alt="React 19.3.0" /></a>
+  <a href="LICENSE"><img src="https://img.shields.io/badge/License-MIT-64748B?style=flat&amp;logo=opensourceinitiative&amp;logoColor=white" alt="MIT license" /></a>
 </p>
 
 <p align="center"><strong>基于 Pi 的开源 AI 编程工作台，内置可自部署的个人助手 MiBo。</strong></p>
@@ -23,6 +27,7 @@
 <p align="center">
   <a href="https://tianemon.github.io/EasyMint/#tour"><strong>在线体验</strong></a> ·
   <a href="https://github.com/tianemon/EasyMint/releases/latest">下载桌面端</a> ·
+  <a href="https://github.com/tianemon/EasyMintMobile/releases/latest">下载 Android</a> ·
   <a href="#部署-mibo">部署 MiBo</a>
 </p>
 
