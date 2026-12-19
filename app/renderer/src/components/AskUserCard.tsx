@@ -1,3 +1,4 @@
+import { Check, ChevronLeft, ChevronRight, X } from "lucide-react";
 import { uiText, useUiLocale } from "../lib/i18n";
 import { useMemo, useRef, useState, useEffect } from "react";
 import { useAskStore, type AskQuestion, type AskRequest } from "../stores/ask-store";
@@ -148,27 +149,29 @@ export function AskUserCard({ request }: Props): JSX.Element | null {
       <div className="flex items-center justify-start gap-0.5 px-3.5 pt-2">
         <button
           type="button"
-          title={uiText("ui.AskUserCard.previousQuestion")}
+          data-em-tooltip={uiText("ui.AskUserCard.previousQuestion")}
           onClick={() => setIdx(Math.max(0, idx - 1))}
           disabled={idx === 0}
           className="w-5 h-5 flex items-center justify-center rounded-[var(--radius-lg)] text-text-secondary hover:bg-surface-hover transition-colors disabled:opacity-30 disabled:cursor-default"
-        >‹</button>
+          aria-label={uiText("ui.AskUserCard.previousQuestion")}
+        ><ChevronLeft size={15} aria-hidden /></button>
         <span className="text-[length:var(--text-2xs)] text-text-muted font-mono px-0.5 select-none">{idx + 1}/{total}</span>
         <button
           type="button"
-          title={isLast ? undefined : uiText("ui.AskUserCard.skipQuestion")}
+          data-em-tooltip={isLast ? undefined : uiText("ui.AskUserCard.skipQuestion")}
           onClick={advance}
           disabled={isLast}
           className="w-5 h-5 flex items-center justify-center rounded-[var(--radius-lg)] text-text-secondary hover:bg-surface-hover transition-colors disabled:opacity-30 disabled:cursor-default"
-        >›</button>
+          aria-label={uiText("ui.AskUserCard.nextQuestion")}
+        ><ChevronRight size={15} aria-hidden /></button>
         <span className="w-1" />
         <button
           type="button"
-          title={uiText("ui.AskUserCard.skipAllCancelQuestions")}
+          aria-label={uiText("ui.AskUserCard.skipAllCancelQuestions")} data-em-tooltip={uiText("ui.AskUserCard.skipAllCancelQuestions")}
           onClick={skipAll}
           className="ml-auto w-5 h-5 flex items-center justify-center rounded-[var(--radius-lg)] text-text-secondary hover:text-danger hover:bg-surface-hover transition-colors"
         >
-          <svg className="w-3 h-3" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round"><path d="M18 6L6 18M6 6l12 12" /></svg>
+          <X className="w-3 h-3" aria-hidden="true" />
         </button>
       </div>
 
@@ -197,15 +200,7 @@ export function AskUserCard({ request }: Props): JSX.Element | null {
                       sel ? "bg-accent border-accent" : "border-border"
                     }`}
                   >
-                    <svg
-                      className={`w-2.5 h-2.5 ${sel ? "text-white" : "text-transparent"}`}
-                      viewBox="0 0 24 24"
-                      fill="none"
-                      stroke="currentColor"
-                      strokeWidth="3.5"
-                      strokeLinecap="round"
-                      strokeLinejoin="round"
-                    ><path d="M5 13l4 4L19 7" /></svg>
+                    <Check strokeWidth={3.5} className={`w-2.5 h-2.5 ${sel ? "text-white" : "text-transparent"}`} aria-hidden="true" />
                   </span>
                 )}
                 <span className="min-w-0">

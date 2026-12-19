@@ -1,10 +1,13 @@
 import fs from "node:fs";
 import path from "node:path";
 import { MEMORY_DOCUMENT_FILES, type MemoryDocumentScope } from "../../../shared/memory";
+import { parseMemoryMarkdown } from "../../../shared/memory-passages";
 import { hashText } from "./codec";
 import { DOCUMENT_SEED, documentTransaction, readDocument } from "./document-store";
 
 export interface MemoryEdit {
+  /** Host-selected Markdown section for new MiBo entries. */
+  section?:string;
   markdown: string;
   replace?: string;
 }
@@ -111,9 +114,19 @@ export function applyMemoryEdits(current: string, edits: readonly MemoryEdit[]):
         throw new Error("记忆原文已变更或有多处匹配，请读取后再修改");
       }
       result = result.slice(0, start) + markdown + result.slice(start + replace.length);
-    } else if (markdown && !containsMemory(result, markdown)) {
-      if (result && !result.endsWith(newline.repeat(2))) result += result.endsWith(newline) ? newline : newline.repeat(2);
-      result += markdown + newline;
+    } else if (markdown && (edit.section || !containsMemory(result, markdown))) {
+      let entry = markdown, at = result.length;
+      if (edit.section) {
+        // Keep chronological order within a section. Headings inside fenced
+        // examples are ignored by the same parser used for retrieval.
+        const { headings } = parseMemoryMarkdown(result);
+        const index = headings.map(item => item.title).lastIndexOf(edit.section);
+        if (index < 0) entry = "## " + edit.section + newline + newline + markdown;
+        else at = headings[index + 1]?.offset ?? at;
+      }
+      let prefix = result.slice(0, at);
+      if (prefix && !prefix.endsWith(newline.repeat(2))) prefix += prefix.endsWith(newline) ? newline : newline.repeat(2);
+      result = prefix + entry + newline + (at < result.length ? newline + result.slice(at) : "");
     }
   }
   return result;

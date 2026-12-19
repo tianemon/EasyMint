@@ -33,6 +33,8 @@ export interface CustomImageEndpoint {
 
 export interface NativeAiSettings {
   imageModel?: ModelReference;
+  /** SHA-256 of the selected image destination and a user-approved global note. */
+  imageMemoryKeys?: string[];
   autoRouting?: { planning: ModelReference; execution: ModelReference };
   customImages?: CustomImageEndpoint[];
 }
@@ -87,11 +89,15 @@ export function parseNativeAiSettings(value: unknown): NativeAiSettings {
     if (v.model === AUTO_MODEL_ID) throw new Error("Select a physical model");
     return { provider: v.provider, model: v.model };
   };
-  const v = value as { imageModel?: unknown; autoRouting?: { planning?: unknown; execution?: unknown }; customImages?: unknown };
+  const v = value as { imageMemoryKeys?:unknown; imageModel?: unknown; autoRouting?: { planning?: unknown; execution?: unknown }; customImages?: unknown };
   const result: NativeAiSettings = {
     ...(v.imageModel ? { imageModel: ref(v.imageModel) } : {}),
     ...(v.autoRouting ? { autoRouting: { planning: ref(v.autoRouting.planning), execution: ref(v.autoRouting.execution) } } : {}),
   };
+  if(result.imageModel&&Array.isArray(v.imageMemoryKeys)&&v.imageMemoryKeys.length<=12&&
+      v.imageMemoryKeys.every(key=>typeof key==="string"&&/^[0-9a-f]{64}$/u.test(key))){
+    result.imageMemoryKeys=[...new Set<string>(v.imageMemoryKeys)];
+  }
   if (v.customImages !== undefined) {
     if (!Array.isArray(v.customImages)) throw new Error("自定义生图端点必须是数组");
     const endpoints = v.customImages.map(parseEndpoint);
@@ -100,3 +106,9 @@ export function parseNativeAiSettings(value: unknown): NativeAiSettings {
   }
   return result;
 }
+
+export function imageMemoryScope(model:ModelReference,custom:CustomImageEndpoint[]=[]){
+  const target=custom.find(item=>item.id===model.provider);
+  return JSON.stringify([model.provider,model.model,target?.baseUrl,target?.protocol,target?.path]);
+}
+export const imageMemoryKeyInput=(scope:string,text:string)=>JSON.stringify([scope,text]);

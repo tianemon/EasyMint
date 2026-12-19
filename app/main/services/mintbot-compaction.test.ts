@@ -3,9 +3,9 @@ import os from "node:os";
 import path from "node:path";
 import { afterEach, expect, it, vi } from "vitest";
 import { createAgentSession, DefaultResourceLoader, estimateTokens, ModelRuntime, SessionManager, SettingsManager,
-  type AgentSession, type CreateAgentSessionOptions, type InlineExtension } from "@earendil-works/pi-coding-agent";
-import { fauxAssistantMessage, fauxProvider, fauxToolCall } from "@earendil-works/pi-ai/providers/faux";
-import { acceptMintBotCut, compactionTailTokens, foregroundCompaction, finishedRounds, installMintBotRequestPolicy, mintBotCompaction, projectionMeasure,
+  type AgentSession, type CompactionResult, type CreateAgentSessionOptions, type InlineExtension } from "@earendil-works/pi-coding-agent";
+import { fauxAssistantMessage, fauxProvider, fauxToolCall, type FauxResponseFactory } from "@earendil-works/pi-ai/providers/faux";
+import { effectiveMintBotThreshold, acceptMintBotCut, compactionTail, foregroundCompaction, finishedRounds, installMintBotRequestPolicy, projectionMeasure,
   MintBotIdle } from "./mintbot-compaction";
 
 const directories: string[] = [];
@@ -52,13 +52,16 @@ async function fixture(window = 12000) {
     projection?: Parameters<typeof installMintBotRequestPolicy>[2]["projection"];
   } = {}) {
     const settings = SettingsManager.inMemory({ compaction: foregroundCompaction(window, model.maxTokens) });
+    let tail: ReturnType<typeof compactionTail>;
     if (maintenance) {
-      settings.getCompactionKeepRecentTokens = () => mintBotCompaction(window, model.maxTokens,
-        compactionTailTokens(manager.getBranch(), manager.buildSessionProjection(), estimateTokens)).keepRecentTokens;
+      settings.getCompactionKeepRecentTokens = () => {
+        tail = compactionTail(manager.getBranch(), manager.buildSessionProjection(), estimateTokens, window);
+        return tail?.tokens ?? 1;
+      };
     }
     const guard: InlineExtension = { name: "fixture-cut", factory: pi => {
       pi.on("session_before_compact", event => {
-        if (!maintenance || signal.aborted || !acceptMintBotCut(event, manager.buildSessionProjection())) return { cancel: true };
+        if (!maintenance || signal.aborted || !acceptMintBotCut(event, manager.buildSessionProjection(), tail?.first)) return { cancel: true };
       });
     }};
     const loader = new DefaultResourceLoader({ cwd: dir, agentDir: dir, settingsManager: settings, noExtensions: true,
@@ -71,7 +74,9 @@ async function fixture(window = 12000) {
     await installMintBotRequestPolicy(session, estimateTokens, { signal, maintenance, check: () => {}, projection: options.projection });
     return session;
   }
-  const openDraft = async (signal: AbortSignal) => ({ session: await create(signal, true), commit: () => {} });
+  const openDraft = async (signal: AbortSignal) => ({ session: await create(signal, true), commit: (result:CompactionResult) => {
+    manager.appendCompaction(result.summary,result.firstKeptEntryId,result.tokensBefore,result.details,false,result.usage);
+  } });
   return { dir, faux, manager, fill, sample, create, openDraft };
 }
 
@@ -81,45 +86,137 @@ function release(session: AgentSession) {
   return Promise.resolve();
 }
 
-it("checks the idle delay, exact 75% threshold and complete-round threshold before the provider", async () => {
+it("uses the requested token budget or the smaller actual foreground limit", () => {
+  expect(effectiveMintBotThreshold(1_000_000,64000)).toBe(500_000);
+  expect(effectiveMintBotThreshold(1_000_000,64000,300_000)).toBe(300_000);
+  expect(effectiveMintBotThreshold(360_000,128_000)).toBe(232_000);
+  expect(effectiveMintBotThreshold(12_000,800)).toBe(9_600);
+});
+
+it("checks at the queue boundary without delay and requires enough history to make a safe cut", async () => {
   const f = await fixture();
-  f.fill(49);
+  f.fill(1);
   f.fill(2, true);
-  f.sample(9000);
+  f.sample(9600);
   f.faux.setResponses([fauxAssistantMessage("bounded summary")]);
   const idle = new MintBotIdle(() => true, f.openDraft, release);
   vi.useFakeTimers();
   idle.activity();
-  await vi.advanceTimersByTimeAsync(179_999);
-  expect(idle.busy).toBe(false);
-  await vi.advanceTimersByTimeAsync(1);
+  expect(idle.busy).toBe(true);
   await vi.waitFor(() => expect(idle.busy).toBe(false));
-  expect(finishedRounds(f.manager.getBranch(), f.manager.buildSessionProjection())).toBe(49);
+  expect(finishedRounds(f.manager.getBranch(), f.manager.buildSessionProjection())).toBe(1);
   expect(f.faux.state.callCount).toBe(0);
   f.fill(1);
-  f.sample(8999);
+  f.sample(9599);
   idle.activity();
-  await vi.advanceTimersByTimeAsync(180_000);
+  await vi.advanceTimersByTimeAsync(0);
   await vi.waitFor(() => expect(idle.busy).toBe(false));
   expect(f.faux.state.callCount).toBe(0);
-  f.sample(9000, true);
+  f.sample(9600, true);
   idle.activity();
-  await vi.advanceTimersByTimeAsync(180_000);
+  await vi.advanceTimersByTimeAsync(0);
   await vi.waitFor(() => expect(idle.busy).toBe(false));
   expect(f.faux.state.callCount).toBe(0);
-  f.sample(9000);
+  f.sample(9600);
   idle.activity();
-  await vi.advanceTimersByTimeAsync(180_000);
+  await vi.advanceTimersByTimeAsync(0);
   await vi.waitFor(() => expect(idle.busy).toBe(false));
   expect(f.faux.state.callCount).toBe(1);
   expect(f.manager.getBranch().some(entry => entry.type === "compaction")).toBe(true);
   expect(finishedRounds(f.manager.getBranch(),f.manager.buildSessionProjection())).toBe(0);
 });
 
+it("never polls and only checks at an enabled safe queue boundary", async () => {
+  const f = await fixture();
+  f.fill(3);
+  f.sample(9599);
+  const open = vi.fn(f.openDraft);
+  let enabled = true, busy = true;
+  const idle = new MintBotIdle(() => !busy, open, release, () => enabled);
+  vi.useFakeTimers();
+  idle.activity();
+  await vi.advanceTimersByTimeAsync(0);
+  expect(open).not.toHaveBeenCalled();
+  busy = false;
+  idle.activity();
+  await vi.waitFor(() => expect(idle.busy).toBe(false));
+  expect(open).toHaveBeenCalledTimes(1);
+  await vi.advanceTimersByTimeAsync(86_400_000);
+  await vi.waitFor(() => expect(idle.busy).toBe(false));
+  expect(open).toHaveBeenCalledTimes(1);
+  enabled = false;
+  idle.activity();
+  await vi.advanceTimersByTimeAsync(86_400_000);
+  expect(open).toHaveBeenCalledTimes(1);
+  expect(f.faux.state.callCount).toBe(0);
+  await idle.cancel();
+});
+
+it("uses the journal cooldown after a restart and never re-summarizes an unchanged retained tail", async () => {
+  const f = await fixture();
+  f.fill(8);
+  f.sample(9700);
+  f.faux.setResponses([fauxAssistantMessage("first summary"),fauxAssistantMessage("next summary")]);
+  vi.useFakeTimers();
+  const first = new MintBotIdle(() => true, f.openDraft, release);
+  first.activity();
+  await vi.advanceTimersByTimeAsync(0);
+  await vi.waitFor(() => expect(first.busy).toBe(false));
+  expect(f.faux.state.callCount).toBe(1);
+  await first.cancel();
+
+  f.fill(1);
+  f.sample(9800);
+  const restarted = new MintBotIdle(() => true, f.openDraft, release);
+  restarted.activity();
+  await vi.advanceTimersByTimeAsync(0);
+  await vi.waitFor(() => expect(restarted.busy).toBe(false));
+  expect(f.faux.state.callCount).toBe(1);
+  await vi.advanceTimersByTimeAsync(86_400_000);
+  restarted.activity();
+  await vi.waitFor(() => expect(restarted.busy).toBe(false));
+  expect(f.faux.state.callCount).toBe(2);
+  expect(f.manager.getBranch().filter(entry=>entry.type==="compaction")).toHaveLength(2);
+  expect(JSON.stringify(f.manager.buildSessionProjection().messages)).toContain("question r9 ");
+  // A high usage marker without a newly completed turn never triggers another summary.
+  f.sample(9900);
+  await vi.advanceTimersByTimeAsync(86_400_000 * 2);
+  restarted.activity();
+  await vi.waitFor(() => expect(restarted.busy).toBe(false));
+  expect(f.faux.state.callCount).toBe(2);
+  await restarted.cancel();
+});
+
+it("summarizes a large early exchange even in a two-turn conversation, keeping the entire newest tool pair", async () => {
+  const f = await fixture();
+  f.fill(1, false, 1800);
+  f.manager.appendCustomEntry("mintbot-input", "new");
+  f.manager.appendMessage({role:"user",content:"new request",timestamp:Date.now()});
+  f.manager.appendMessage(fauxAssistantMessage(fauxToolCall("lookup",{}, {id:"tail-call"}),{stopReason:"toolUse"}));
+  f.manager.appendMessage({role:"toolResult",toolCallId:"tail-call",toolName:"lookup",content:[{type:"text",text:"tool output ".repeat(1600)}],isError:false,timestamp:Date.now()});
+  f.manager.appendMessage(fauxAssistantMessage("latest answer"));
+  f.manager.appendCustomEntry("mintbot-input-end", "new");
+  f.sample(11500);
+  f.faux.setResponses([fauxAssistantMessage("long early exchange")]);
+  const idle = new MintBotIdle(() => true, f.openDraft, release);
+  vi.useFakeTimers();
+  idle.activity();
+  await vi.advanceTimersByTimeAsync(0);
+  await vi.waitFor(() => expect(idle.busy).toBe(false));
+  expect(f.faux.state.callCount).toBe(1);
+  const messages=f.manager.buildSessionProjection().messages;
+  expect(messages.slice(-4).map(message=>message.role)).toEqual(["user","assistant","toolResult","assistant"]);
+  expect(messages.at(-2)).toMatchObject({toolCallId:"tail-call"});
+  expect(JSON.stringify(messages)).not.toContain("question r1 ");
+  expect(f.manager.getBranch().some(entry=>entry.type==="message" && entry.message.role==="user" &&
+    String(entry.message.content).includes("question r1 "))).toBe(true);
+  await idle.cancel();
+});
+
 it("measures a 128k conversation without a stored usage sample and preserves the latest 20 complete rounds", async () => {
   const capacity = 128_000;
   const f = await fixture(capacity);
-  f.fill(50,false,520);
+  f.fill(50,false,545);
   f.fill(2,true,520);
   f.fill(5,false,520);
   const measure=await projectionMeasure(estimateTokens);
@@ -130,7 +227,7 @@ it("measures a 128k conversation without a stored usage sample and preserves the
   const idle = new MintBotIdle(() => true, f.openDraft, release);
   vi.useFakeTimers();
   idle.activity();
-  await vi.advanceTimersByTimeAsync(180_000);
+  await vi.advanceTimersByTimeAsync(0);
   await vi.waitFor(() => expect(idle.busy).toBe(false));
   const projection = f.manager.buildSessionProjection().messages;
   expect(f.faux.state.callCount).toBe(1);
@@ -142,36 +239,38 @@ it("measures a 128k conversation without a stored usage sample and preserves the
     String(entry.message.content).includes("question r1 "))).toBe(true);
 });
 
-it("skips the summary request if the latest full rounds cannot fit the SDK cut budget", async () => {
+it("shrinks an oversized 20-round tail only at complete round boundaries", async () => {
   const f = await fixture(4000);
   f.fill(30);
   f.fill(20,false,120);
   f.sample(3900);
+  f.faux.setResponses([fauxAssistantMessage("adaptive tail")]);
   const idle = new MintBotIdle(() => true, f.openDraft, release);
   vi.useFakeTimers();
   idle.activity();
-  await vi.advanceTimersByTimeAsync(180_000);
+  await vi.advanceTimersByTimeAsync(0);
   await vi.waitFor(() => expect(idle.busy).toBe(false));
-  expect(f.faux.state.callCount).toBe(0);
-  expect(f.manager.getBranch().some(entry => entry.type === "compaction")).toBe(false);
+  expect(f.faux.state.callCount).toBe(1);
+  const users=f.manager.buildSessionProjection().messages.filter(message=>message.role==="user");
+  expect(users.length).toBeGreaterThan(0);
+  expect(users.length).toBeLessThan(20);
+  expect(users.at(-1)?.content).toContain("question r50 ");
 });
 
 it("cancels during Pi preflight before its own controller exists and disposes the draft", async () => {
   const f = await fixture();
   f.fill(50);
-  f.sample(9200);
+  f.sample(9800);
   const preflight = gate(), resume = gate();
   const cleaning = gate(), clean = gate();
   const idle = new MintBotIdle(() => true, async signal => {
     const draft = await f.openDraft(signal);
-    const { session } = draft;
-    const abort = session.abort.bind(session);
-    session.abort = async () => { preflight.open(); await resume.ready; await abort(); };
+    preflight.open(); await resume.ready;
     return draft;
   }, async session => { cleaning.open(); await clean.ready; await release(session); });
   vi.useFakeTimers();
   idle.activity();
-  await vi.advanceTimersByTimeAsync(180_000);
+  await vi.advanceTimersByTimeAsync(0);
   try {
     await preflight.ready;
     const stopping = idle.cancel();
@@ -191,7 +290,7 @@ it("cancels during Pi preflight before its own controller exists and disposes th
 it("keeps at most one idle draft in flight after a slow provider cancels", async () => {
   const f = await fixture();
   f.fill(50);
-  f.sample(9200);
+  f.sample(9800);
   const entered = gate(), late = gate();
   let providerSignal: AbortSignal | undefined;
   f.faux.setResponses([async (_context, options) => {
@@ -199,13 +298,13 @@ it("keeps at most one idle draft in flight after a slow provider cancels", async
     entered.open();
     await late.ready;
     return fauxAssistantMessage("late summary");
-  }]);
+  },fauxAssistantMessage("after cancellation")]);
   const dispose = vi.fn(release);
   const warning = vi.spyOn(console,"warn").mockImplementation(() => {});
   const idle = new MintBotIdle(() => true, f.openDraft, dispose);
   vi.useFakeTimers();
   idle.activity();
-  await vi.advanceTimersByTimeAsync(180_000);
+  await vi.advanceTimersByTimeAsync(0);
   try {
     await entered.ready;
     const stopping = idle.cancel();
@@ -216,7 +315,7 @@ it("keeps at most one idle draft in flight after a slow provider cancels", async
     expect(idle.busy).toBe(true);
     expect(warning).toHaveBeenCalledWith(expect.stringContaining("已暂停"));
     idle.activity();
-    await vi.advanceTimersByTimeAsync(180_000);
+    await vi.advanceTimersByTimeAsync(0);
     expect(f.faux.state.callCount).toBe(1);
     expect(dispose).not.toHaveBeenCalled();
     late.open();
@@ -224,28 +323,29 @@ it("keeps at most one idle draft in flight after a slow provider cancels", async
     expect(f.manager.getBranch().some(entry => entry.type === "compaction")).toBe(false);
     expect(dispose).toHaveBeenCalledOnce();
     idle.activity();
-    await vi.advanceTimersByTimeAsync(180_000);
+    await vi.advanceTimersByTimeAsync(0);
     await vi.waitFor(() => expect(dispose).toHaveBeenCalledTimes(2));
-    expect(f.faux.state.callCount).toBe(1);
+    expect(f.faux.state.callCount).toBe(2);
+    expect(f.manager.getBranch().at(-1)).toMatchObject({type:"compaction",summary:"after cancellation"});
   } finally { late.open(); await idle.cancel(); warning.mockRestore(); }
 });
 
 it("can retry a failed summary only after a new idle opportunity", async () => {
   const f = await fixture();
   f.fill(50);
-  f.sample(9100);
+  f.sample(9900);
   f.faux.setResponses([fauxAssistantMessage("", {stopReason:"error",errorMessage:"invalid test response"}),
     fauxAssistantMessage("summary at the next idle opportunity")]);
   const idle = new MintBotIdle(() => true, f.openDraft, release);
   vi.useFakeTimers();
   idle.activity();
-  await vi.advanceTimersByTimeAsync(180_000);
+  await vi.advanceTimersByTimeAsync(0);
   await vi.waitFor(() => expect(idle.busy).toBe(false));
   expect(f.manager.getBranch().some(entry => entry.type === "compaction")).toBe(false);
-  await vi.advanceTimersByTimeAsync(180_000);
+  await vi.advanceTimersByTimeAsync(0);
   expect(f.faux.state.callCount).toBe(1);
   idle.activity();
-  await vi.advanceTimersByTimeAsync(180_000);
+  await vi.advanceTimersByTimeAsync(0);
   await vi.waitFor(() => expect(idle.busy).toBe(false));
   expect(f.faux.state.callCount).toBe(2);
   expect(f.manager.getBranch().some(entry => entry.type === "compaction")).toBe(true);
@@ -261,6 +361,27 @@ it("blocks an oversized context added by an extension before the provider, witho
   expect(f.faux.state.callCount).toBe(0);
   expect(session.messages.at(-1)).toMatchObject({role:"assistant",stopReason:"error",errorMessage:expect.stringContaining("上下文预算")});
   expect(f.manager.getBranch().some(entry => entry.type === "compaction")).toBe(false);
+});
+
+it("admits a short post-checkpoint request despite the retained reply's old full-window usage", async () => {
+  const f=await fixture(4000);
+  f.fill(1,false,930);
+  const recent=f.manager.appendMessage({role:"user",content:"recent question",timestamp:Date.now()});
+  const retained=fauxAssistantMessage("recent answer");
+  const model=f.faux.getModel();
+  f.manager.appendMessage({...retained,api:model.api,provider:model.provider,model:model.id,
+    usage:{...retained.usage,input:3900,output:100,totalTokens:4000}});
+  f.manager.appendCompaction("Summary of the old prefix.",recent,4000);
+  let seen:Parameters<FauxResponseFactory>[0]["messages"]|undefined;
+  f.faux.setResponses([context=>{seen=context.messages;return fauxAssistantMessage("The current input fits.");}]);
+  const session=await f.create(new AbortController().signal,false);
+  await session.prompt("A short follow-up after compression.");
+  expect(f.faux.state.callCount).toBe(1);
+  expect(seen?.find(message=>message.role==="assistant")).toMatchObject({usage:{totalTokens:4000}});
+  expect(JSON.stringify(seen)).toContain("Summary of the old prefix.");
+  expect(JSON.stringify(seen)).toContain("A short follow-up after compression.");
+  expect(JSON.stringify(seen)).not.toContain("question r1 ");
+  expect(session.messages.at(-1)).toMatchObject({role:"assistant",stopReason:"stop",content:[{type:"text",text:"The current input fits."}]});
 });
 
 it("filters the final projection first and leaves provider overflow without auto-summary or an implicit replay", async () => {
@@ -301,4 +422,53 @@ it("removes large tool output only from provider projection and preserves tool-c
   expect(f.manager.getEntries().some(entry => entry.type === "message" && entry.message.role === "toolResult" &&
     JSON.stringify(entry.message.content).includes("ORIGINAL_TOOL_OUTPUT"))).toBe(true);
   expect(f.manager.getBranch().some(entry => entry.type === "compaction")).toBe(false);
+});
+
+it("only schedules a single unref wake for a completed over-threshold turn inside cooldown",async()=>{
+  const f=await fixture();
+  vi.useFakeTimers();
+  const due=vi.fn(()=>idle.activity());
+  const idle:MintBotIdle=new MintBotIdle(()=>true,f.openDraft,release,()=>true,()=>500_000,{settled:()=>{},due});
+  f.fill(3);
+  f.sample(9800);
+  f.faux.setResponses([fauxAssistantMessage("first"),fauxAssistantMessage("second")]);
+  idle.activity();
+  await vi.waitFor(()=>expect(idle.busy).toBe(false));
+  expect(f.faux.state.callCount).toBe(1);
+  f.fill(1);f.sample(9599);idle.activity();
+  await vi.waitFor(()=>expect(idle.busy).toBe(false));
+  expect(idle.deferred).toBe(false);
+  f.fill(1);f.sample(9600);idle.activity();
+  await vi.waitFor(()=>expect(idle.busy).toBe(false));
+  expect(idle.deferred).toBe(true);
+  const checkpoint=f.manager.getBranch().find(e=>e.type==="compaction")!;
+  await vi.advanceTimersByTimeAsync(Date.parse(checkpoint.timestamp)+86_400_000-Date.now()-1);
+  expect(due).not.toHaveBeenCalled();
+  await vi.advanceTimersByTimeAsync(1);
+  await vi.waitFor(()=>expect(idle.busy).toBe(false));
+  expect(f.faux.state.callCount).toBe(2);
+  expect(due).toHaveBeenCalledTimes(1);
+  expect(idle.deferred).toBe(false);
+  await vi.advanceTimersByTimeAsync(86_400_000*2);
+  expect(due).toHaveBeenCalledTimes(1);
+  await idle.cancel();
+});
+
+it.each(["schedule","follow-up"])("counts only visible completed %s results and cuts at their enclosing start marker",async kind=>{
+  const f=await fixture();
+  const {prepareMintBotEventHistory}=await import("./mintbot-event-journal");
+  let expected="";
+  for(let i=0;i<3;i++){
+    const runId="job-"+i;
+    const start=f.manager.appendCustomEntry("mintbot-"+kind+"-start",runId);
+    f.manager.appendCustomMessageEntry("private-evidence","unpublished evidence",false);
+    const replyId=f.manager.appendMessage(fauxAssistantMessage(i===1?"unpublished draft":"published "+i));
+    f.manager.appendCustomEntry("mintbot-"+kind+"-end",{runId,replyId:i===1?undefined:replyId});
+    if (i===2) expected=start;
+  }
+  prepareMintBotEventHistory(f.manager,"owner",[],0);
+  const branch=f.manager.getBranch(),projection=f.manager.buildSessionProjection();
+  expect(finishedRounds(branch,projection)).toBe(2);
+  expect(compactionTail(branch,projection,estimateTokens,12000)?.first).toBe(expected);
+  expect(JSON.stringify(projection.messages)).not.toContain("unpublished");
 });

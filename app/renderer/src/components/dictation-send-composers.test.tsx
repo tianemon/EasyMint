@@ -14,10 +14,13 @@ it.each(["mint","mibo"])("%s real composer sends an empty draft's finished recor
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT",true);
   vi.stubGlobal("navigator",{mediaDevices:{getUserMedia:vi.fn()}});
   let finish!:(value:{ok:boolean;text:string})=>void;
+  let fail!: (error: Error) => void;
   const send=vi.fn(async(..._args:unknown[])=>"accepted");
-  const stop=vi.fn(async()=>new ArrayBuffer(46));let ready!:()=>void;vi.mocked(startVoiceCapture).mockImplementation(()=>new Promise(resolve=>{ready=()=>resolve({stop,level:()=>0});}));
+  const stop=vi.fn(async()=>new ArrayBuffer(46));let ready!:()=>void;
+  vi.mocked(startVoiceCapture).mockResolvedValue({stop,level:()=>0})
+    .mockImplementationOnce(()=>new Promise(resolve=>{ready=()=>resolve({stop,level:()=>0});}));
   const old=window.electronAPI;
-  Object.assign(window,{electronAPI:{platform:"darwin",voiceInput:{transcribe:()=>new Promise(resolve=>{finish=resolve;}),cancel:async()=>{}},
+  Object.assign(window,{electronAPI:{platform:"darwin",voiceInput:{transcribe:()=>new Promise((resolve,reject)=>{finish=resolve;fail=reject;}),cancel:async()=>{}},
     mintBot:{availability:async()=>({enabled:true,generation:"initial",revision:0,link:{state:"connected",mode:"local"}}),
       view:async()=>({profile:{name:"MiBo",style:"maid"},generation:"initial",sequence:0,messages:[],target:null,busy:false,hasOlder:false,replyCount:0,draftAttachments:[]}),onChange:()=>()=>{},activity:async()=>{},send}}});
   const host=document.createElement("div");document.body.append(host);const root=createRoot(host);
@@ -33,8 +36,26 @@ it.each(["mint","mibo"])("%s real composer sends an empty draft's finished recor
     expect(mic.getAttribute("data-recording")).toBe("false");expect(mic.getAttribute("aria-busy")).toBe("true");
     expect(mic.querySelector("svg > rect")).toBeNull();
     await click(".send-btn");expect(stop).not.toHaveBeenCalled();await act(async()=>ready());await click(".send-btn");expect(send).not.toHaveBeenCalled();
+    const expectWaiting = (waiting: boolean) => {
+      const button = host.querySelector<HTMLButtonElement>(".send-btn")!;
+      expect(button.getAttribute("aria-busy")).toBe(String(waiting));
+      expect(!!button.querySelector("svg.animate-spin")).toBe(waiting);
+    };
+    expectWaiting(true);
     await act(async()=>finish({ok:true,text:"真正的转写"}));
+    expectWaiting(false);
     expect(stop).toHaveBeenCalledTimes(1);expect(send).toHaveBeenCalledTimes(1);expect(send.mock.calls[0]?.[0]).toEqual("真正的转写");
+    await click(".voice-input-trigger"); await click(".send-btn");
+    expectWaiting(true);
+    await act(async () => fail(new Error("transcription failed")));
+    expectWaiting(false);
+    await click(".voice-input-trigger"); await click(".voice-input-trigger");
+    expectWaiting(true);
+    await click(".send-btn"); await click(".voice-input-trigger");
+    expectWaiting(false);
+    await act(async () => finish({ok:true,text:"已取消的转写"}));
+    expectWaiting(false);
+    expect(send).toHaveBeenCalledTimes(1);
   }finally{await act(async()=>root.unmount());host.remove();Object.assign(window,{electronAPI:old});vi.unstubAllGlobals();}
 });
 

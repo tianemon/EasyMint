@@ -4,6 +4,7 @@ export default tseslint.config(
   {
     ignores: [
       "**/dist/**",
+      "app/renderer/tmp/**/monacoeditorwork/*.worker.bundle.js",
       "**/node_modules/**",
       "**/scripts/**",
       "**/resources/**",
@@ -11,6 +12,7 @@ export default tseslint.config(
     ],
   },
   ...tseslint.configs.recommended,
+  { files: ["app/**/*.cjs"], rules: { "@typescript-eslint/no-require-imports": "off" } },
   {
     files: ["app/**/*.ts", "app/**/*.tsx"],
     rules: {

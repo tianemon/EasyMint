@@ -1,12 +1,11 @@
-import { getPromptDefaults } from "./system-prompt-manager";
+import { getAgentDeliveryRules } from "./agent-context-rules";
 import {AGENT_CORE} from "./agent-core";
 const MINT_SYSTEM_PROMPT = AGENT_CORE;
-const BUILDER_AGENT_PROMPT = getPromptDefaults().templates.find(item => item.id === "default-builder")!.prompt;
+const TASK_PROMPT = getAgentDeliveryRules("task");
 import { describe, expect, it, vi } from "vitest";
 import fs from "node:fs";
 import path from "node:path";
 import { createTaskTool } from "./task/tool";
-import { createTodoWriteTool } from "./tools/todo-tool";
 import type { Store } from "./store";
 
 vi.mock("electron",()=>({app:{isPackaged:false,getPath:()=>"/tmp"},BrowserWindow:{getAllWindows:()=>[]}}));
@@ -21,11 +20,17 @@ describe("delegation and progress policy consistency",()=>{
   expect(creation).toContain("尚缺正式开发授权");
   expect(creation).toContain("不重复要求同一有效批准");
  });
- it("uses context isolation as the main purpose and does not turn file counts or project tiers into automatic delegation",()=>{
-  expect(AGENT_CORE).toContain("主对话默认亲自处理有边界的工作");
-  expect(AGENT_CORE).toContain("大量中间上下文");
-  expect(AGENT_CORE).toContain("独立方向并行");
-
+ it("keeps dispatch criteria in the task tool rather than the core or skills",()=>{
+  const sources=[AGENT_CORE,...[
+   "resources/skills/creation-guide/SKILL.md",
+   "resources/skills/creation-flow-techspec/SKILL.md",
+   "resources/skills/ui-sync/SKILL.md",
+   "resources/skills/ui-sync/references/task-execution.md",
+   "resources/skills/easymint-guide/SKILL.md",
+  ].map(read)];
+  for(const source of sources) {
+   expect(source).not.toMatch(/长(?:任务的?)?(?:中间)?上下文隔离|隔离大量中间上下文|执行方式沿用内置核心的协作原则/);
+  }
  });
  it("uses meaningful tracking needs rather than a numeric stage threshold",()=>{
   expect(AGENT_CORE).toContain("需要持续跟踪或用户要求时维护进度");
@@ -34,7 +39,7 @@ describe("delegation and progress policy consistency",()=>{
   expect(AGENT_CORE).not.toContain("三个以上");
  });
  it("removes contradictory legacy obligations from all active decision surfaces",()=>{
-  const sources=[MINT_SYSTEM_PROMPT,BUILDER_AGENT_PROMPT,read("resources/skills/creation-flow-techspec/SKILL.md"),read("resources/skills/creation-guide/SKILL.md"),read("resources/skills/ui-sync/SKILL.md")];
+  const sources=[MINT_SYSTEM_PROMPT,TASK_PROMPT,read("resources/skills/creation-flow-techspec/SKILL.md"),read("resources/skills/creation-guide/SKILL.md"),read("resources/skills/ui-sync/SKILL.md")];
   for(const source of sources){
    expect(source).not.toMatch(/中等及以上(?:项目)?委派 Builder/);
    expect(source).not.toContain("必须委派（上下文保护");
@@ -50,8 +55,8 @@ describe("delegation and progress policy consistency",()=>{
   }
 
 
-  expect(BUILDER_AGENT_PROMPT).not.toContain("Evaluator 会用浏览器/截图验收渲染，你无需");
-  expect(BUILDER_AGENT_PROMPT).toContain("不能把自验责任推给可能不存在的后续Evaluator");
+  expect(TASK_PROMPT).not.toContain("Evaluator 会用浏览器/截图验收渲染，你无需");
+  expect(TASK_PROMPT).toContain("不把自验推给后续验收者");
  });
  it("does not require exhaustive rereads, line-count task creation or redundant approval",()=>{
   expect(MINT_SYSTEM_PROMPT).not.toContain("把所有相关文件完整读一遍");
@@ -69,7 +74,9 @@ describe("delegation and progress policy consistency",()=>{
  it("preserves terminal status ownership when independent review follows a finished delegation",()=>{
   expect(MINT_SYSTEM_PROMPT).not.toContain("references/task-execution.md");
   expect(read("resources/skills/ui-sync/SKILL.md")).toContain("references/task-execution.md");
-  expect(read("resources/skills/ui-sync/references/task-execution.md")).toContain("委派结果已自动进入终态时，做临时独立复核");
+  const taskFlow=read("resources/skills/ui-sync/references/task-execution.md");
+  expect(taskFlow).toMatch(/需要独立复核时，[^。]*不[^。]*回退原任务状态或新建 task\.json/u);
+  expect(taskFlow).toContain("委派的保留系统自动回写");
   const sync=read("resources/skills/ui-sync/SKILL.md");
   expect(sync).toContain("已完成任务的临时复核不回退原状态");
   expect(sync).toContain("不按「做个」「加个」「新增」等词自动触发");
@@ -78,28 +85,25 @@ describe("delegation and progress policy consistency",()=>{
  });
  it("exposes the intended purposes and asynchronous result contract in actual task metadata",async()=>{
   const task=await createTaskTool({cwd:"/fixture",agentDir:"/fixture",store:{} as Store,parentSessionId:"policy-test"});
-  expect(task.description).toContain("主要用途是**长任务的上下文隔离**");
-  expect(task.description).toContain("异步并行");
-  expect(task.description).toContain("独立复核");
-  expect(task.description).toContain("不倒退原任务终态");
-  expect(task.description).toContain("references/task-execution.md");
-  expect(task.description).toContain("立即返回启动信息");
-  expect(task.description).toContain("完成结果异步送回主会话");
+  expect(task.description).toContain("互不依赖、可以同时推进");
+  expect(task.description).toContain("主会话可以同时推进另一项");
+  expect(task.description).toContain("当前环境中已配置并获准的能力");
+  expect(task.description).toContain("结果随后异步返回主会话，不直接回复用户");
+  expect(task.description).toContain("模型和思考等级沿用主会话");
+  expect(task.description).not.toContain("上下文隔离");
   const schema=task.parameters as unknown as {properties:Record<string,unknown>;required:string[]};
   expect(schema.properties.taskId).toBeDefined();
   expect(schema.properties.tasks).toBeDefined();
+  expect(schema.properties.agent).toBeUndefined();
   expect(schema.properties.model).toBeUndefined();expect(schema.properties.provider).toBeUndefined();
  });
- it("keeps todo's real full-replacement/validation contract without per-tool-call or formal-task duplication",async()=>{
-  const todo=await createTodoWriteTool("/fixture","policy-test");
-  expect(todo.description).toContain("传完整清单（含已完成项");
-  expect(todo.description).toContain("至多 1 项 in_progress");
-  expect(todo.description).toContain("同一阶段内的工具操作不反复回填");
-  expect(todo.description).toContain("不复制 task.json 的正式任务清单");
-  expect(todo.description).toContain("恢复执行时清除 waiting");
-  expect(todo.description).not.toContain("每完成一步立即");
-  const source=read("app/main/services/tools/todo-tool.ts");
-  expect(source).not.toContain("≥3 步");
-  expect(source).not.toContain("修 bug 目标明确的不建单");
+ it("keeps user todos and formal tasks separate from Mint chat progress",()=>{
+  const service=read("app/main/services/agent-service.ts");
+  expect(service).toContain("createUserTodoTool(projectPath)");
+  expect(service).not.toMatch(/createTodoWriteTool|tools\/todo-tool/);
+  expect(read("app/renderer/src/components/ChatPanel.tsx")).not.toContain("TodoStrip");
+  for(const source of [AGENT_CORE,read("resources/skills/ui-sync/SKILL.md"),read("app/main/services/tools/user-todo-tool.ts")]){
+   expect(source).not.toMatch(/todo_write|待办条/);
+  }
  });
 });

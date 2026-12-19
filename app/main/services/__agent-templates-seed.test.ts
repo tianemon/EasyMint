@@ -7,27 +7,24 @@ let root: string;
 beforeEach(() => { root = fs.mkdtempSync(path.join(os.tmpdir(), "em-template-config-")); vi.stubEnv("EASYMINT_HOME", root); vi.resetModules(); });
 afterEach(() => { vi.unstubAllEnvs(); fs.rmSync(root, { recursive: true, force: true }); });
 describe("packaged execution templates", () => {
-  it("loads the catalog even when old user configuration cannot be parsed", async () => {
+  it("initializes the current scope even when old user configuration cannot be parsed", async () => {
     const file = path.join(root, "system-prompts.json");
     fs.writeFileSync(file, "{broken");
     const manager = await import("./system-prompt-manager");
     expect(manager.initializePromptConfigurationForStartup()).toContain("初始化未完成");
     expect(manager.getConversationConfig().main.nickname).toBe("Mint");
-    const {callableTemplates, prepareTemplate} = await import("./agent-templates");
-    expect(prepareTemplate(callableTemplates("em"), "builder").template?.id).toBe("default-builder");
+    const {prepareWorkScope} = await import("./agent-templates");
+    expect(prepareWorkScope("project-work").template).toBeNull();
     expect(fs.readFileSync(file, "utf8")).toBe("{broken");
   });
-  it("resolves current execution roles from the build without reading loose runtime resources", async () => {
+  it("builds the current execution scope from the build without reading loose runtime resources", async () => {
     const paths = await import("../utils/paths");
     const externalResources = vi.spyOn(paths, "getResourcesDir").mockImplementation(() => { throw new Error("unexpected file read"); });
     try {
-      const {callableTemplates, prepareTemplate} = await import("./agent-templates");
-      const catalog = callableTemplates("em");
-      for (const id of ["default-builder", "default-evaluator"]) {
-        const role = prepareTemplate(catalog, id);
-        expect(role.template?.id).toBe(id);
-        expect(role.prompt.trim()).not.toBe("");
-      }
+      const {prepareWorkScope} = await import("./agent-templates");
+      const role = prepareWorkScope("project-work");
+      expect(role.template).toBeNull();
+      expect(role.prompt).toBe("");
       expect(externalResources).not.toHaveBeenCalled();
     } finally { externalResources.mockRestore(); }
   });
@@ -41,17 +38,9 @@ describe("packaged execution templates", () => {
     const file = path.join(root,"system-prompts-v2.json");
     fs.writeFileSync(file, raw);
     fs.writeFileSync(path.join(root,"agent-templates.json"), JSON.stringify(rows));
-    const {callableTemplates, prepareTemplate} = await import("./agent-templates");
-    for (const caller of ["em","mintbot"] as const) {
-      const catalog = callableTemplates(caller);
-      const role = prepareTemplate(catalog, "builder");
-      expect(role.template?.id).toBe("default-builder");
-      expect(role.prompt).toContain("Builder");
-      expect(role.prompt).not.toContain("OLD_");
-      expect(prepareTemplate(catalog,"evaluator").template?.id).toBe("default-evaluator");
-      for (const id of ["custom", "mint", "constructor", "toString"])
-        expect(catalog.resolve({kind:"template",id})).toMatchObject({ok:false,code:"unavailable"});
-    }
+    const {prepareWorkScope} = await import("./agent-templates");
+    expect(prepareWorkScope("project-work").prompt).toBe("");
+    expect(prepareWorkScope("web-research").prompt).toBe("");
     expect(fs.readFileSync(file,"utf8")).toBe(raw);
   });
 });

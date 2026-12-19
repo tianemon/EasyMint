@@ -50,14 +50,14 @@ const BASE_PROFILES: Record<ProductType, ProjectProfile> = {
     id: "web", label: "Web 应用",
     initSteps: `项目为 Web 应用。\n- 需要架构文档时说明实际前端结构，沿项目文档约定，不为极简项目补建架构文档`,
     platformSpec: `## Web 开发规范\n- 优先使用语义化 HTML，SEO 友好\n- 响应式设计：移动端、平板、桌面端均需适配\n- 交互反馈：按钮 hover/active 态、加载状态、空状态、错误提示\n- 表单验证：必填校验、格式校验、提交前防重复\n- 错误隔离：按实际框架处理关键 UI 错误与恢复；框架支持时使用错误边界，不为静态页面引入组件框架\n- 可访问性：合理的 color contrast、focus 样式、aria 标签`,
-    evaluatorHint: `Web 项目：静态 HTML 直接用 Playwright 打开 index.html 验证；有构建工具的先启动 dev server 再截图验证`,
+    evaluatorHint: `Web 项目：使用内置浏览器验证项目 HTML 或已就绪的本地开发服务，按实际观察报告交互结果`,
     suggestedStack: ["React", "Vite", "Tailwind CSS"],
   },
   desktop: {
     id: "desktop", label: "桌面应用",
     initSteps: `项目为桌面应用。\n- 需要架构说明时按实际框架记录进程、通信与窗口管理，不预设文档路径`,
     platformSpec: `## 桌面应用开发规范\n- 主进程与渲染进程分离\n- IPC 通信使用结构化 channel 名\n- 窗口状态持久化\n- 自动更新机制`,
-    evaluatorHint: `桌面应用：启动应用 → Playwright 截图 → 验证窗口行为和 IPC 通信`,
+    evaluatorHint: `桌面应用：通过实际应用窗口验证界面行为和 IPC 通信，网页预览不能替代原生窗口验收`,
     suggestedStack: ["Electron", "React", "Vite"],
   },
   mobile: {
@@ -273,7 +273,7 @@ ${CREATION_COLLABORATION}
 export type SystemMessageKind =
   | "delegation"   // 子 Agent 委派完成/中止/失败
   | "shell"        // 后台 shell 退出通知
-  | "human-action" // 命令输出里出现需要用户操作的内容(授权链接/输入提示)
+  | "human-action" // 命令输出里出现需要用户操作的内容(按键/输入提示)
   | "project-created" // 项目已创建完毕(初始化触发)
   | "direct-create" // 历史直接创建会话的系统消息标识
   | "scheduled"  // 定时计划触发的当前会话回合

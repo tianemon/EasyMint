@@ -120,6 +120,7 @@ export function MemoryTab({ scope = "global" }: { scope?: MemoryDocumentScope })
       </p>}
       {stateError && <p role="alert" className="text-danger">{uiText("memory.stateFailed")} {stateError}</p>}
       </>}
+      {scope==="bot"&&<p className="text-text-secondary leading-relaxed">{uiText("mintbot.tone.recallHint")}</p>}
       <label className="flex flex-1 min-h-40 flex-col gap-2">
         <span className="text-text-primary">{MEMORY_DOCUMENT_FILES[scope]}</span>
         <textarea aria-label={MEMORY_DOCUMENT_FILES[scope]} aria-busy={!document && !documentError}

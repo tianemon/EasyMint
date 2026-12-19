@@ -1,0 +1,4 @@
+/* Only the immediate details owns this arrow; group settings nest several levels deep. */
+.settings-summary::-webkit-details-marker { display: none; }
+details:not([open]) > .settings-summary > span > .lucide-chevron-down,
+details[open] > .settings-summary > span > .lucide-chevron-right { display: none; }

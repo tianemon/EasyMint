@@ -341,7 +341,7 @@ export function NewProjectDialog({ onClose, onCreated }: NewProjectDialogProps):
           <footer className="creation-wizard-footer">
             <button type="button" className="creation-wizard-previous" disabled={currentStep === 0 || initializing} onClick={goPrev}>{uiText("ui.NewProjectDialog.previousStep")}</button>
             <div>
-              <button type="button" className="creation-wizard-direct" disabled={!canNext() || stepTransitioning || continuingCreation} onClick={handleCreateBlank} title={uiText("creation.directHint")}>{uiText("creation.blankProject")}</button>
+              <button type="button" className="creation-wizard-direct" disabled={!canNext() || stepTransitioning || continuingCreation} onClick={handleCreateBlank} data-em-tooltip={uiText("creation.directHint")}>{uiText("creation.blankProject")}</button>
               {!isLastStep ? <button type="button" className="btn-accent creation-wizard-next" disabled={!canNext()} onClick={goNext}>{uiText("common.next")}</button>
                 : <button type="button" className="btn-accent creation-wizard-next" disabled={!canNext() || stepTransitioning} onClick={handleCreate}>{uiText(initializing ? "ui.NewProjectDialog.creating" : "ui.NewProjectDialog.createProject")}</button>}
             </div>

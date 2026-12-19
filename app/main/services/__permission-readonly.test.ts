@@ -44,6 +44,10 @@ describe("只读档：读自由", () => {
 });
 
 describe("只读档：其余一律拒绝", () => {
+  it("新旧委派工具都不能绕过只读档", () => {
+    expect(readonlyDenyReason("subAgent")).toEqual(readonlyDenyReason("task"));
+    expect(readonlyDenyReason("subAgent")).toMatchObject({operation:"execute", detail:expect.stringContaining("启动子代理")});
+  });
   it("执行类全部拒绝", async () => {
     for (const [name, input] of [
       ["bash", { command: "echo hi" }],

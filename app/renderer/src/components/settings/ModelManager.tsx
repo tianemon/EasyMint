@@ -5,8 +5,7 @@ import { uiText, useUiLocale } from "../../lib/i18n";
  *
  * 数据落点：
  *   自添加模型 → ProviderConfig.extraModels（string = 仅 ID 待补参数；对象 = 显式声明，窗口/输出必填）
- *   官方目录模型不进管理区（不可编辑），只在默认/子 Agent 下拉里可选；
- *   modelOverrides 不再有 UI 写入点，存量值由 ProviderSettings 原样透传。
+ *   官方目录模型不进此管理区；ProviderSettings 仅为指定 Codex 模型提供窗口选项。
  *
  * id / name 与 SDK Model 一一对应(2026-09-09 语义反转后):id = 请求标识、name = 显示名、
  *   无别名。界面显示一律 name(官方模型显示目录 name);请求只发 id。
@@ -25,6 +24,7 @@ export interface OfficialModelInfo {
   id: string;
   name: string;
   contextWindow: number;
+  defaultContextWindow?: number;
 }
 
 /** 上下文窗口预设（自添加模型必填） */

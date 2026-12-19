@@ -7,7 +7,7 @@ import { MintBotVoiceCard, useMintBotVoiceCards } from "./MintBotLiveVoice";
 it("shows one persisted main-chat card and expands both speakers, not while still finishing",async()=>{
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT",true);
   const host=document.body.appendChild(document.createElement("div")),root=createRoot(host);
-  const entries=[{id:"call",started:1000,completed:false,complete:false,summary:"周四交付 / 蓝夹子",count:2}];
+  const entries=[{id:"call",started:1000,completed:false,complete:false,summary:"周四交付 / 蓝夹子",count:2,queryPreview:"私下查到的结果…"}];
   let listener:((value:VoiceCallState)=>void)|undefined;
   const read=vi.fn(async()=>({id:"call",started:1000,completed:true,complete:true,fragments:[
     {id:"a",role:"user" as const,start:500,end:700,text:"原话是周四交付"},
@@ -33,6 +33,7 @@ it("shows one persisted main-chat card and expands both speakers, not while stil
     expect(host.querySelector("time")?.dateTime).toBe(new Date(1000).toISOString());
     expect(host.querySelector("article > p")?.textContent).toBe("周四交付 / 蓝夹子");
     expect(host.querySelector("summary")?.nextElementSibling?.tagName).not.toBe("OL");
+    expect(host.textContent).toContain("私下查到的结果…");
     expect(read).not.toHaveBeenCalled();
     const details=host.querySelector("details")!;
     read.mockRejectedValueOnce(new Error("offline"));
@@ -48,11 +49,21 @@ it("shows one persisted main-chat card and expands both speakers, not while stil
     expect(speakers[0]).toMatch(/^(用户|User)$/);
     expect(speakers[1]).toBe("MiBo");
     expect(Array.from(details.querySelectorAll("li p"),line=>line.textContent)).toEqual(["原话是周四交付","文件原名是蓝夹子"]);
+    expect(host.textContent).not.toContain("私下查到的结果…");
     expect(details.querySelector(".mintbot-voice-results")?.textContent).toContain("私下查到的结果");
     expect(details.querySelector("ol")?.textContent).not.toContain("私下查到的结果");
-    details.querySelector("summary")!.focus();
-    expect(document.activeElement).toBe(details.querySelector("summary"));
-    await act(async()=>{details.open=false;details.dispatchEvent(new Event("toggle"));details.open=true;details.dispatchEvent(new Event("toggle"));});
+    const summary=details.querySelector("summary")!;
+    const collapse=details.querySelector<HTMLButtonElement>(".mintbot-voice-card-collapse")!;
+    expect(collapse.textContent).toMatch(/收起转写|Collapse transcript/);
+    expect(details.querySelector(".mintbot-voice-results")!.nextElementSibling).toBe(collapse);
+    collapse.focus();
+    await act(async()=>collapse.click());
+    expect(details.open).toBe(false);
+    expect(document.activeElement).toBe(summary);
+    await act(async()=>{details.open=true;details.dispatchEvent(new Event("toggle"));});
+    expect(details.open).toBe(true);
+    await act(async()=>{details.open=false;details.dispatchEvent(new Event("toggle"));});
+    expect(details.open).toBe(false);
     expect(read).toHaveBeenCalledTimes(2);
   }finally{await act(async()=>root.unmount());host.remove();vi.unstubAllGlobals();}
 });
@@ -90,8 +101,8 @@ it("shows a downward horizontal handset, connected duration, then Call ended eve
     await act(async()=>root.render(<MintBotVoiceCard api={{} as MintBotVoiceAlpha} card={card}/>));
     const children=host.querySelector("header")!.children;
     expect(Array.from(children).map(element=>element.tagName)).toEqual(["SPAN","TIME","STRONG"]);
-    expect(children[0]?.querySelector("svg")?.getAttribute("viewBox")).toBe("-6 -6 36 36");
-    expect(children[0]?.querySelector("path")?.getAttribute("transform")).toBe("rotate(135 12 12)");
+    expect(children[0]?.querySelector("svg.lucide-phone")?.getAttribute("width")).toBe("17");
+    expect(children[0]?.querySelector<SVGSVGElement>("svg")?.style.transform).toBe("rotate(135deg) scale(.67)");
     expect(children[1]?.textContent?.trim()).toBe("01:03");
     expect(children[1]?.getAttribute("datetime")).toBe("PT63S");
     expect(children[2]?.textContent).toMatch(/通话结束|Call ended/);

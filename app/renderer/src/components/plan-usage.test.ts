@@ -3,12 +3,13 @@ import { act, createElement } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import * as confirmation from "./ui/ConfirmDialog";
-import { PlanUsageButton } from "./PlanUsageButton";
+import { PlanUsageButton, usageTip } from "./PlanUsageButton";
 import { useSettingsStore } from "../stores/settings-store";
 import type { ApiProvidersData } from "@shared/platform-presets";
 
 let container: HTMLDivElement;
 let root: Root;
+const snapshot = vi.fn();
 const codexQuota = vi.fn();
 const fetchBalance = vi.fn();
 const providers: ApiProvidersData = { current: "codex", configs: {
@@ -19,7 +20,18 @@ const providers: ApiProvidersData = { current: "codex", configs: {
 
 beforeEach(() => {
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
-  Object.assign(window, { electronAPI: { provider: { codexQuota }, settings:{fetchBalance} } });
+  snapshot.mockReset().mockResolvedValue({ok:false,reason:"unavailable"});
+  const usage = async (providerId:string, force:boolean, cachedOnly?:boolean) => {
+    if (cachedOnly) return snapshot(providerId, force);
+    if (providerId === "codex") {
+      const result = await codexQuota(force);
+      return result.ok ? {ok:true, providerId, codex:result.quota, rows:[], updatedAt:0} : result;
+    }
+    const result = await fetchBalance(force);
+    return result ? {ok:true, providerId, updatedAt:0, rows:result.balance_infos.map((row:{currency:string;total_balance:string}) =>
+      ({unit:"money", currency:row.currency, value:row.total_balance}))} : {ok:false,reason:"unavailable"};
+  };
+  Object.assign(window, { electronAPI: { provider: { usage } } });
   codexQuota.mockReset();
   fetchBalance.mockReset();
   useSettingsStore.setState({ apiProviders: providers });
@@ -86,6 +98,7 @@ it("shows a loading state, then allows retry after an unavailable quota response
   await act(async () => document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true })));
   expect(document.querySelector('[role="dialog"]')).toBeNull();
   expect(document.activeElement).toBe(container.querySelector("button"));
+  codexQuota.mockResolvedValueOnce(quotaResponse(10));
   await act(async () => container.querySelector("button")!.click());
   await act(async () => document.body.dispatchEvent(new MouseEvent("mousedown", { bubbles: true })));
   expect(document.querySelector('[role="dialog"]')).toBeNull();
@@ -124,18 +137,18 @@ const quotaResponse = (usedPercent: number) => ({ ok: true, quota: { primary: {u
 it("updates only values on refresh, keeps the last usage on failure, and stops polling when closed", async () => {
   vi.useFakeTimers();
   Object.defineProperty(document,"visibilityState",{configurable:true,value:"visible"});
+  let push!:(value:unknown)=>void;
+  Object.assign(window.electronAPI.provider,{onUsageChanged:(cb:(id:string,r:unknown)=>void)=>{push=r=>cb("codex",r);return ()=>{};}});
   codexQuota.mockResolvedValue(quotaResponse(88));
   await act(async()=>root.render(createElement(PlanUsageButton)));
   await act(async()=>container.querySelector("button")!.click());
   const rows=[...document.querySelectorAll('[data-quota-window]')];
   expect(rows[0]?.textContent).toContain("剩余 12%");
   expect(rows[0]?.textContent).not.toContain("39%");
-  codexQuota.mockResolvedValueOnce(quotaResponse(90));
-  await act(async()=>{vi.advanceTimersByTime(60_000);});
+  await act(async()=>push({ok:true, providerId:"codex", rows:[], updatedAt:1, codex:quotaResponse(90).quota}));
   expect(rows[0]?.textContent).toContain("剩余 10%");
   expect([...document.querySelectorAll('[data-quota-window]')]).toEqual(rows);
-  codexQuota.mockResolvedValueOnce({ok:false,reason:"network"});
-  await act(async()=>{vi.advanceTimersByTime(60_000);});
+  await act(async()=>push({ok:false,reason:"unavailable"}));
   expect(rows[0]?.textContent).toContain("剩余 10%");
   expect(document.querySelector('[role="status"]')?.textContent).toContain("上次用量");
   await act(async()=>container.querySelector("button")!.click());
@@ -160,7 +173,7 @@ it("does not overlap periodic requests or let a closed popup overwrite a newer o
   expect(document.querySelector('[data-quota-window="primary"]')?.textContent).toContain("剩余 58%");
 });
 
-it("reloads fresh usage after reset even if an earlier poll is still running",async()=>{
+it("reloads fresh usage after reset without a second focus-triggered poll",async()=>{
   const initial=quotaResponse(90);initial.quota.credits.available=1;
   const consumed=vi.fn().mockResolvedValue({code:"reset",windowsReset:2});
   Object.assign(window.electronAPI.provider,{codexConsumeReset:consumed});
@@ -171,15 +184,12 @@ it("reloads fresh usage after reset even if an earlier poll is still running",as
   await act(async()=>container.querySelector("button")!.click());
   const reset=[...document.querySelectorAll<HTMLButtonElement>('[role="dialog"] button')].find(button=>button.textContent==="使用一次重置")!;
   await act(async()=>reset.click());
-  let finishPoll!: (value:unknown)=>void;
-  codexQuota.mockImplementationOnce(()=>new Promise(resolve=>{finishPoll=resolve;}));
   await act(async()=>window.dispatchEvent(new Event("focus")));
+  expect(codexQuota).toHaveBeenCalledTimes(1);
+  codexQuota.mockResolvedValueOnce(quotaResponse(0));
   await act(async()=>confirm(true));
   expect(consumed).toHaveBeenCalledTimes(1);
   expect(codexQuota).toHaveBeenCalledTimes(2);
-  codexQuota.mockResolvedValueOnce(quotaResponse(0));
-  await act(async()=>finishPoll(initial));
-  expect(codexQuota).toHaveBeenCalledTimes(3);
   expect(document.querySelector('[data-quota-window="primary"]')?.textContent).toContain("剩余 100%");
 });
 
@@ -240,4 +250,71 @@ it("coalesces DeepSeek refreshes and clears its timer when the account popup clo
   await act(async()=>{vi.advanceTimersByTime(120_000);finish({balance_infos:[{currency:"CNY",total_balance:"42.00"}]});});
   expect(fetchBalance).toHaveBeenCalledTimes(1);
   expect(document.querySelector('[data-account-balance]')).toBeNull();
+});
+
+it("renders a saved snapshot first on every open, refreshes even within a minute and clears it on auth loss", async()=>{
+  const saved = (used:number)=>({ok:true,providerId:"codex",updatedAt:1,rows:[],codex:{...quotaResponse(used).quota,plan:"plus"}});
+  snapshot.mockResolvedValueOnce(saved(20)).mockResolvedValueOnce(saved(44));
+  let finish!:(result:unknown)=>void;
+  codexQuota.mockImplementation(()=>new Promise(resolve=>{finish=resolve;}));
+  await act(async()=>root.render(createElement(PlanUsageButton)));
+  const toggle=()=>act(async()=>container.querySelector("button")!.click());
+  await toggle();
+  expect(snapshot).toHaveBeenCalledWith("codex",false);
+  expect(container.textContent).toContain("80%");expect(container.textContent).toContain("Plus");
+  await act(async()=>finish(quotaResponse(44)));
+  expect(container.textContent).toContain("56%");
+  await toggle();await toggle();
+  expect(codexQuota.mock.calls).toEqual([[true],[true]]);
+  expect(container.textContent).toContain("56%");
+  await act(async()=>finish({ok:false,reason:"auth"}));
+  expect(container.textContent).not.toContain("56%");expect(container.textContent).not.toContain("Plus");
+});
+
+it("ignores a delayed snapshot after closing and switching accounts",async()=>{
+  let finish!:(result:unknown)=>void;
+  snapshot.mockImplementationOnce(()=>new Promise(resolve=>{finish=resolve;}));
+  await act(async()=>root.render(createElement(PlanUsageButton)));
+  await act(async()=>container.querySelector("button")!.click());
+  await act(async()=>useSettingsStore.setState({apiProviders:{...providers,current:"deepseek"}}));
+  await act(async()=>finish({ok:true,providerId:"codex",codex:quotaResponse(44).quota}));
+  expect(codexQuota).not.toHaveBeenCalled();expect(container.textContent).not.toContain("56%");
+});
+
+it("formats remaining quota and money in the existing tooltip without issuing a hover query",async()=>{
+  vi.useFakeTimers();
+  const saved={ok:true as const,providerId:"codex",updatedAt:0,rows:[{id:"primary",label:"fiveHour" as const,unit:"usedPercent" as const,value:"25"}]};
+  snapshot.mockResolvedValue(saved);
+  Object.assign(window.electronAPI.provider,{onUsageChanged:()=>()=>{}});
+  await act(async()=>root.render(createElement(PlanUsageButton)));
+  expect(snapshot).toHaveBeenCalledTimes(1);
+  await act(async()=>container.querySelector("button")!.dispatchEvent(new MouseEvent("mouseover",{bubbles:true})));
+  await act(async()=>{vi.advanceTimersByTime(240);});
+  expect(container.querySelector('[role="tooltip"]')?.textContent).toContain("剩余 75%");
+  expect(snapshot).toHaveBeenCalledTimes(1);expect(codexQuota).not.toHaveBeenCalled();
+  expect(usageTip({...saved,rows:[{id:"c",label:"balance",unit:"money",currency:"CNY",value:"0.00"}]})).toContain("CNY 0.00");
+});
+
+it("tracks the lowest remaining percentage with a single needle, including zero, thresholds and non-quota fallback", async()=>{
+  const listeners = new Set<(id:string,result:unknown)=>void>();
+  Object.assign(window.electronAPI.provider,{onUsageChanged:(cb:(id:string,result:unknown)=>void)=>{listeners.add(cb);return ()=>listeners.delete(cb);}});
+  await act(async()=>root.render(createElement(PlanUsageButton)));
+  const gauge=()=>container.querySelector<SVGSVGElement>("svg[data-remaining]");
+  const update=(value:string,unit="remainingPercent")=>act(async()=>{
+    for(const cb of listeners)cb("codex",{ok:true,providerId:"codex",rows:[{id:"weekly",label:"weekly",unit,value},
+      ...(unit==="money" ? [] : [{id:"primary",label:"fiveHour",unit:"usedPercent",value:"25"}])]});
+  });
+  expect(gauge()).toBeNull();
+  await update("80");
+  const icon=gauge()!;
+  expect(icon.dataset.remaining).toBe("75");
+  expect(icon.querySelector("[stroke-dasharray]")?.getAttribute("stroke-dashoffset")).toBe("25");
+  expect(icon.querySelector<SVGElement>("path[style]")?.style.transform).toBe("rotate(60deg)");
+  for(const [value,token] of [["20","accent"],["19","warning"],["10","warning"],["9","danger"],["0","danger"]]){
+    await update(value!);expect(gauge()).toBe(icon);expect(icon.style.color).toBe(`var(--color-${token})`);
+  }
+  expect(icon.querySelector("[stroke-dasharray]")?.getAttribute("opacity")).toBe("0");
+  await update("12","money");expect(gauge()).toBeNull();
+  expect(container.querySelector("svg")?.getAttribute("width")).toBe("18");
+  expect(codexQuota).not.toHaveBeenCalled();
 });

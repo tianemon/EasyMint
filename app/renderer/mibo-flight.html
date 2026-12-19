@@ -1,0 +1,20 @@
+<!doctype html>
+<html>
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src %EM_CSP_SCRIPT_SRC%; style-src 'self' 'unsafe-inline'; connect-src 'self' ws://localhost:5173;">
+  <title>MiBo</title>
+</head>
+<body aria-hidden="true">
+  <div id="sample" hidden><span></span><b></b></div>
+  <main hidden>
+    <svg viewBox="0 0 40 48" fill="none" stroke="#7763cc" stroke-width="1.8" stroke-linejoin="round" stroke-linecap="round">
+      <path d="M9 1H26L39 14V39Q39 47 31 47H9Q1 47 1 39V9Q1 1 9 1Z" fill="#fffdf9"/>
+      <path d="M26 1V10Q26 14 30 14H39Z" fill="#c9bff5"/>
+      <path d="M10 22H29M10 28H25M10 34H19" stroke-width="2.6"/>
+    </svg>
+  </main>
+  <script type="module" src="/src/pet/flight.ts"></script>
+</body>
+</html>

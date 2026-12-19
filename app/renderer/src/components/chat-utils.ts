@@ -106,6 +106,7 @@ export interface ChatMessage {
   turnDurationMs?: number;
   provider?: string;
   model?: string;
+  thinkingLevel?: string;
   text?: string;
   assetContext?: string;
   attaches?: AttachItem[];
@@ -125,7 +126,7 @@ export interface ChatMessage {
   /** Pi 落盘时间戳——实时渲染按此有序插入,保证 UI 顺序 = jsonl 落盘顺序(广播顺序 ≠ 落盘顺序) */
   piTs?: number;
   /** 回合完整后的 usage（message_end 携带）——气泡下方显示 token 与缓存命中率 */
-  usage?: { inputTokens: number; outputTokens: number; cacheReadTokens?: number; cacheWriteTokens?: number };
+  usage?: { inputTokens: number; outputTokens: number; cacheReadTokens?: number; cacheWriteTokens?: number; outputTokensPerSecond?: number };
   /** 流式标记:实时渲染临时消息(重载/加载磁盘时被替代或合并) */
   streaming?: boolean;
   /** 已退出上下文：单条移出上下文后仍保留历史气泡，界面据此显式标出。 */
@@ -247,9 +248,9 @@ export async function mapChatHistory(rows: Parameters<typeof mapSessionMessages>
 }
 
 /** 历史会话消息（conv.messages）→ ChatMessage[] */
-function responseMetadata(value: unknown): { durationMs?: number; provider?: string; model?: string; stopReason?: string } {
-  const m = value as { durationMs?: number; provider?: string; model?: string; stopReason?: string };
-  return { durationMs: m.durationMs, provider: m.provider, model: m.model, stopReason: m.stopReason };
+function responseMetadata(value: unknown): { durationMs?: number; provider?: string; model?: string; thinkingLevel?: string; stopReason?: string } {
+  const m = value as { durationMs?: number; provider?: string; model?: string; thinkingLevel?: string; stopReason?: string };
+  return { durationMs: m.durationMs, provider: m.provider, model: m.model, thinkingLevel: m.thinkingLevel, stopReason: m.stopReason };
 }
 
 export function validMessageTimestamp(value: unknown): number | undefined {
@@ -274,8 +275,11 @@ export function mapSessionMessages(msgs: Array<{ type: string; uuid?: string; me
       const source = typeof content === "string" ? content : Array.isArray(content)
         ? content.map((block: unknown) => (block as { text?: string })?.text ?? "").join("")
         : "";
-      if (source || images.length) {
+      const documents = (m.message as {subagentDocuments?:unknown})?.subagentDocuments;
+      const names = Array.isArray(documents) ? documents.filter((name):name is string=>typeof name === "string") : [];
+      if (source || images.length || names.length) {
         const { attaches, text, assetContext, imagesPathOnly } = projectUserChatText(source);
+        for (const name of names) attaches.push({name,path:"",kind:"doc"});
         const markedImages = attaches.filter(item => item.kind === "image");
         if (!markedImages.length) {
           images.forEach((image, index) => attaches.push({
@@ -639,6 +643,15 @@ export function needsDeferredStop(
 }
 
 /** 级联撤回已在 main 侧确认空闲；重发必须新建回合，不能被残留的界面 busy 状态改送进插话队列。 */
+export function composerEnterMode(input: {
+  key: string; shiftKey: boolean; altKey: boolean; metaKey: boolean; ctrlKey: boolean;
+  composing: boolean; busy: boolean; platform?: string;
+}): "send" | "followUp" | null {
+  if (input.key !== "Enter" || input.shiftKey || input.composing) return null;
+  const modifier = input.platform === "darwin" ? input.metaKey : input.ctrlKey;
+  return input.busy && modifier && !input.altKey ? "followUp" : "send";
+}
+
 export function shouldSteerSend(input: { forceNewTurn?: boolean; busy: boolean; chatId: string | null; existingSession: boolean }): boolean {
   return !input.forceNewTurn && input.busy && !!input.chatId && input.existingSession;
 }

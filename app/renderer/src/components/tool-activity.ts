@@ -6,9 +6,9 @@ export type ToolAction = "read" | "edit" | "write" | "search" | "list" | "find" 
 const aliases: Record<string, ToolAction> = {
   read: "read", edit: "edit", write: "write", grep: "search", ls: "list", find: "find", glob: "find",
   bash: "command", powershell: "command", web_fetch: "fetch", webfetch: "fetch", web_search: "webSearch", websearch: "webSearch",
-  use_skill: "skill", task: "delegate", ask_user: "ask", generate_image: "image", describe_image: "image", codemode: "script",
+  use_skill: "skill", subagent: "delegate", task: "delegate", ask_user: "ask", generate_image: "image", describe_image: "image", codemode: "script",
 };
-const icons: Record<ToolAction, string> = { read: "read", edit: "edit", write: "write", search: "grep", list: "ls", find: "find", command: "bash", fetch: "web_fetch", webSearch: "web_search", skill: "use_skill", delegate: "task", ask: "ask_user", image: "generate_image", script: "bash", external: "call_mcp_tool" };
+const icons: Record<ToolAction, string> = { read: "read", edit: "edit", write: "write", search: "grep", list: "ls", find: "find", command: "bash", fetch: "web_fetch", webSearch: "web_search", skill: "use_skill", delegate: "subAgent", ask: "ask_user", image: "generate_image", script: "bash", external: "call_mcp_tool" };
 const rawText = (value: unknown): string => typeof value === "string" ? value : "";
 const oneLine = (value: unknown): string => typeof value === "string" ? value.replace(/\s+/g, " ").trim() : "";
 const basename = (path: string) => path.split(/[\\/]/).filter(Boolean).at(-1) || path;

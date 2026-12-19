@@ -1,3 +1,4 @@
+import { LoaderCircle } from "lucide-react";
 /**
  * 迁移步骤指示条:水平步骤列表,当前步骤转圈、已完成 ✓、待办灰色。
  * 发送端/接收端共用。
@@ -36,10 +37,7 @@ export function StepIndicator({ steps, current }: StepIndicatorProps): JSX.Eleme
               {done ? (
                 <svg width="9" height="9" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="3" strokeLinecap="round" strokeLinejoin="round"><polyline points="20 6 9 17 4 12"/></svg>
               ) : active ? (
-                <svg className="w-2.5 h-2.5 animate-spin" viewBox="0 0 24 24" fill="none">
-                  <circle cx="12" cy="12" r="10" stroke="currentColor" strokeWidth="3" opacity="0.3" />
-                  <path d="M12 2a10 10 0 019.95 9" stroke="currentColor" strokeWidth="3" strokeLinecap="round" />
-                </svg>
+                <LoaderCircle className="w-2.5 h-2.5 animate-spin" aria-hidden="true" />
               ) : (
                 <span className="w-1.5 h-1.5 rounded-full bg-current opacity-50" />
               )}

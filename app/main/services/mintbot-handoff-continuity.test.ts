@@ -151,8 +151,8 @@ it("grounds a short follow-up against the reports visible at admission", () => {
   for (const title of ["核验 CSV 导出与字段转义","核验 PDF 分页与嵌入字体"]) {
     const t=record(title); finish(t.runId,1,title); adoptPendingReports(open());
   }
-  expect(selectReport(open(),open().all(),2,"CSV 那条的第二点呢？").sequence).toBe(1);
-  expect(selectReport(open(),open().all(),1,"继续").sequence).toBeNull();
+  expect(selectReport(open(),2).sequence).toBeNull();
+  expect(selectReport(open(),1).sequence).toBeNull();
 });
 
 it("recovers a claimed but unstarted continuation and never replays after Pi started it", () => {
@@ -231,19 +231,18 @@ it("retains complete results after a partial reply; selected references take pri
   expect(adoptPendingReports(open())).toBe(1);
   const id=open().notices()[0].id;
   finish(b.runId,1,"PDF 已读回"); adoptPendingReports(open());
-  expect(selectReport(open(),open().all(),2,"和 PDF 对比一下",id).sequence).toBe(1);
-  expect(selectReport(open(),open().all(),0,"继续",id).sequence).toBeNull();
+  expect(selectReport(open(),2,id).sequence).toBe(1);
+  expect(selectReport(open(),0,id).sequence).toBeNull();
 });
 
-it("keeps ambiguous report bodies out of the projection and offers their project identities", () => {
+it("keeps unbound report bodies out of the projection regardless of overlapping titles", () => {
   for (const project of ["North","South"]) {
     const task=record(project,{title:"导出验证",projectName:project});
     finish(task.runId,1,"独立结论"); adoptPendingReports(open());
   }
-  const selected=selectReport(open(),open().all(),2,"导出验证的第二点？");
+  const selected=selectReport(open(),2);
   expect(selected.sequence).toBeNull();
-  expect(selected.choices?.map(item=>item.projects)).toEqual([["South"],["North"]]);
-  expect(selectReport(open(),open().all(),2,"North 的导出验证").sequence).toBe(1);
+
 });
 
 it("keeps the visible notice and cutoff on a queued SQLite input after reopening", () => {

@@ -7,7 +7,7 @@ import { readCache } from "./session-cache";
 import { backgroundShellRegistry } from "./background-shell/registry";
 import { getRunningSummary } from "./task/registry";
 import { appEventBus } from "./app-event-bus";
-import type { RemoteOpenProject, RemoteProject, RemoteThinkingInfo } from "../../shared/remote-protocol";
+import type { RemoteOpenProject, RemoteProject, RemoteSessionRunningSnapshot, RemoteThinkingInfo } from "../../shared/remote-protocol";
 
 export class RemoteAccessError extends Error {
   constructor(
@@ -62,7 +62,20 @@ export class SessionCoordinator {
 
   async listProjectSessions(projectId: string) {
     const project = this.getOpenProject(projectId);
-    return listSessions(project.path);
+    const sessions = await listSessions(project.path);
+    const background = new Set([
+      ...getRunningSummary().tasks.map(task => task.sessionId),
+      ...backgroundShellRegistry.list().map(shell => shell.sessionId),
+    ]);
+    const runningEventSequence = appEventBus.currentSequence();
+    // 不改桌面读取的会话元数据；只在远程列表回执累加瞬时状态。
+    return sessions.map(session => {
+      const status: RemoteSessionRunningSnapshot = {
+        running: this.agentService.isSessionRunning(session.sessionId) || background.has(session.sessionId),
+        runningEventSequence,
+      };
+      return { ...session, ...status };
+    });
   }
 
   async getSessionSnapshot(projectId: string, sessionId: string): Promise<RemoteSessionSnapshot> {

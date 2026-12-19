@@ -1,3 +1,4 @@
+import { SecretInput } from "./SecretInput";
 import {Toggle} from "../ui/Toggle";
 import { appMessage } from "../../lib/i18n";
 import { formatDate, formatRelativeTimestamp } from "../../lib/locale-format";
@@ -768,7 +769,6 @@ function McpTab({ projectPath: projectPathProp }: { projectPath?: string }): JSX
   const [apiKeys, setApiKeys] = useState<Record<string, string>>({});
   const [keySaveErrors, setKeySaveErrors] = useState<Record<string, boolean>>({});
   const [loadError, setLoadError] = useState("");
-  const [showKey, setShowKey] = useState(false);
   // 阶段A：连接状态 + 新增/编辑表单
   type McpStatus = Awaited<ReturnType<typeof window.electronAPI.mcp.status>>[number];
   const [statuses, setStatuses] = useState<Record<string, McpStatus>>({});
@@ -888,6 +888,8 @@ function McpTab({ projectPath: projectPathProp }: { projectPath?: string }): JSX
       const next = { ...(s.apiKeys ?? {}), [key]: value };
       await window.electronAPI.settings.set("apiKeys", next);
       setApiKeys(next);
+      // After clearing the local pool an MCP environment key may still be configured.
+      if (!value) void window.electronAPI.mcp.requiredKeys().then(setRequiredKeys).catch(() => {});
       setKeySaveErrors(previous => ({ ...previous, [key]: false }));
     } catch {
       setKeySaveErrors(previous => ({ ...previous, [key]: true }));
@@ -919,24 +921,13 @@ function McpTab({ projectPath: projectPathProp }: { projectPath?: string }): JSX
             {Array.from(allKeys.entries()).filter(([k]) => k !== "TAVILY_API_KEY").map(([key, { value, configured }]) => (
               <div key={key}>
                 <label className="text-xs text-text-secondary block mb-1">{key}</label>
-                <div className="relative">
-                  <input
-                    type={showKey ? "text" : "password"}
+                <SecretInput configured={configured} aria-label={key}
                     className="em-input w-full px-2 py-1.5 pr-7 text-text-primary text-xs"
                     defaultValue={value}
-                    placeholder={uiText(configured ? "voiceInput.configured" : "ui.PluginsTab.notSet")}
+                    placeholder={uiText("ui.PluginsTab.notSet")}
                     onBlur={(e) => { const v = e.target.value.trim(); if (v !== value) void saveKey(key, v); else if (keySaveErrors[key]) setKeySaveErrors(previous => ({ ...previous, [key]: false })); }}
                     onKeyDown={(e) => { if (e.key === "Enter") (e.target as HTMLInputElement).blur(); }}
                   />
-                  <button type="button" className="absolute right-1.5 top-1/2 -translate-y-1/2 text-text-secondary hover:text-text-primary transition-colors"
-                    onClick={() => setShowKey(!showKey)}>
-                    {showKey ? (
-                      <svg className="w-3.5 h-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d="M17.94 17.94A10.07 10.07 0 0112 20c-7 0-11-8-11-8a18.45 18.45 0 015.06-5.94M9.9 4.24A9.12 9.12 0 0112 4c7 0 11 8 11 8a18.5 18.5 0 01-2.16 3.19m-6.72-1.07a3 3 0 11-4.24-4.24"/><line x1="1" y1="1" x2="23" y2="23"/></svg>
-                    ) : (
-                      <svg className="w-3.5 h-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"/><circle cx="12" cy="12" r="3"/></svg>
-                    )}
-                  </button>
-                </div>
                 {keySaveErrors[key] && <p role="alert" className="text-xs text-danger">{uiText("ui.PluginsTab.couldNotSave")}</p>}
               </div>
             ))}
@@ -1022,12 +1013,6 @@ function McpTab({ projectPath: projectPathProp }: { projectPath?: string }): JSX
                     <div className="flex flex-wrap items-center gap-1.5 min-w-0 flex-1">
                       <span className="max-w-full min-w-0 text-xs text-text-primary truncate">{s.name}</span>
                       <span className={`text-[length:var(--text-3xs)] px-1 py-0.5 rounded-[var(--radius-lg)] shrink-0 ${badge.cls}`}>{badge.text}</span>
-                      {statuses[s.name]?.browserCompatibility && (
-                        <span className="text-[length:var(--text-3xs)] px-1 py-0.5 rounded-[var(--radius-lg)] bg-warning-soft text-warning shrink-0"
-                          title={uiText("ui.PluginsTab.browserCompatibilityDetail")}>
-                          {uiText("ui.PluginsTab.browserCompatibility")}
-                        </span>
-                      )}
                       <span className="text-[length:var(--text-3xs)] px-1 py-0.5 rounded-[var(--radius-lg)] bg-surface text-text-muted shrink-0">{typeLabel(s.type)}</span>
                       <span
                         className={`text-[length:var(--text-3xs)] px-1 py-0.5 rounded-[var(--radius-lg)] shrink-0 ${s.scope === "user" ? "bg-surface text-text-muted" : "bg-info-soft text-info"}`}
@@ -1135,7 +1120,7 @@ function ExtensionsTab({ projectPath }: { projectPath?: string }): JSX.Element {
               <span className="text-[length:var(--text-3xs)] text-text-muted">{{ ready: uiText("ui.PluginsTab.approvedRunsWithFullAccess"), pending: uiText("ui.PluginsTab.approvalRequired"), disabled: uiText("ui.PluginsTab.disabledInSourceConfiguration"), missing: uiText("ui.PluginsTab.fileMissing"), error: uiText("ui.PluginsTab.verificationFailed") }[item.status]}</span>
               {item.tools !== undefined && <span className="text-[length:var(--text-3xs)] text-text-muted">{item.tools} {uiText("ui.PluginsTab.tools")}{item.commands ?? 0} {uiText("ui.PluginsTab.commands")}</span>}
             </div>
-            <p className="text-[length:var(--text-3xs)] text-text-muted truncate mt-1" title={item.path}>{item.path}</p>
+            <p className="text-[length:var(--text-3xs)] text-text-muted truncate mt-1" data-em-tooltip={item.path}>{item.path}</p>
             {item.error && <p className="text-[length:var(--text-3xs)] text-danger mt-1">{appText(item.error)}</p>}
           </div>
           <div className="flex items-center gap-2 shrink-0">

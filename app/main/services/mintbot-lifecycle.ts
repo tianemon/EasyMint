@@ -1,3 +1,5 @@
+import { purgeMintBotHistoryArchive } from "./mintbot-history-archive";
+import { purgeMintBotVolumes } from "./mintbot-volumes";
 import { clearVoiceHistory } from "./mintbot-voice-history";
 import {app,BrowserWindow, ipcMain} from "electron";
 import {randomUUID} from "node:crypto";
@@ -70,6 +72,8 @@ export function registerBotHost(base:string,create:(host:BotHost)=>Runtime,trans
     if(db && !db.isFile())throw new Error("聊天输入库已被重定向或替换，保留原件。");
     new MintBotInputs(base,state.purge).clearHistory();
     clearVoiceHistory(base,state.purge);
+    purgeMintBotHistoryArchive(base,state.purge);
+    purgeMintBotVolumes(base,state.purge);
     rmSync(botSessionFile(base, state.purge), { force: true });
     const { purge: _completed, ...configuration } = state;
     save(configuration);
@@ -93,12 +97,12 @@ export function registerBotHost(base:string,create:(host:BotHost)=>Runtime,trans
       handle(channel,cb) {
         nextRoutes.set(channel,(e,...args)=>{
           if(channel==="mintbot:profile")return cb(e,...args);
-          if(channel==="mintbot:role-settings" || channel==="mintbot:save-role-settings"){
+          if(channel==="mintbot:persona-settings" || channel==="mintbot:save-persona-settings" || channel==="mintbot:role-settings" || channel==="mintbot:save-role-settings"){
             authorize(e,botWindows,active());
             return cb(e,...args);
           }
           if(!active())throw new Error("MintBot 已停用或正在切换对话。");
-          if(channel==="mintbot:models" || channel==="mintbot:save-profile" || channel==="mintbot:save-appearance") authorize(e,botWindows,true);
+          if(channel==="mintbot:preview-persona" || channel==="mintbot:models" || channel==="mintbot:save-profile" || channel==="mintbot:save-appearance") authorize(e,botWindows,true);
           const admitted=cycle;
           const result=cb(e,...args);
           if(result && typeof (result as {then?:unknown}).then==="function")return Promise.resolve(result).then(value=>{

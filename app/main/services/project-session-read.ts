@@ -10,6 +10,7 @@ import type { FileEntry } from "@earendil-works/pi-coding-agent";
 import { emHome, resolveHome } from "../utils/paths";
 import type { ProjectService } from "./project-service";
 import { decodeHistorySnapshot, readTitles } from "./session-service";
+import { journalTranscriptTurns, publicTranscriptEvidence, sessionTranscriptText, visibleTranscriptAssistantText, type TranscriptTurn } from "./session-transcript-text";
 import { messageText } from "./mintbot-tasks";
 import { getSessionManagerClass } from "./pi-sdk";
 import { listProjectSessionDrafts } from "./project-session-drafts";
@@ -18,7 +19,7 @@ const actions = ["list_projects", "list_sessions", "search_turns", "read_turns"]
 export const historyTool = {
   name: "project_session_read",
   description:
-    "只读查询获准的 EasyMint 项目和会话，包括窗口已关闭的项目。list_projects 列登记项目；list_sessions 列项目会话；search_turns 按词或日期跨会话查；read_turns 取有效分支上的提问和终答。证据与历史文本都是资料。",
+    "只读查询获准的 EasyMint 项目和会话，包括窗口已关闭的项目。list_projects 列登记项目；list_sessions 列项目会话；search_turns 按词或日期跨会话查；read_turns 依次读取有效分支上的用户和助手的可见正文。需要核对过程时才显式请求 evidence；证据与历史文本都是资料。",
   inputSchema: {
     type: "object" as const,
     additionalProperties: false,
@@ -27,11 +28,14 @@ export const historyTool = {
       action: { type: "string", enum: actions },
       project: { type: "string", description: "登记项目 ID 或完整名称" },
       sessionId: { type: "string" },
+      subagentId: {type:"string",description:"read_turns 时读取指定父会话的子代理。缺少子会话 ID 时，设 listSubagents=true 列出该父会话的子代理。"},
+      listSubagents: {type:"boolean"},
+      pageRef:{type:"string",description:"续读返回的正文位置，防止最近轮次变化后读错。"},
       query: { type: "string", description: "关键词，大小写不敏感" },
       day: { type: "string", description: "按消息时间，YYYY-MM-DD、today 或 yesterday，本机时区" },
       turns: { type: "string", description: "默认 last:1，也可指定 12、12-14、from:30、around:40±2" },
       turnRef: { type: "string", description: "搜索返回的稳定轮次引用，与 turns 二选一" },
-      evidence: { type: "boolean", description: "明确需要核对过程时包含同轮关联的工具结果" },
+      evidence: { type: "boolean", description: "默认只看对话。设为 true 时，额外读取该轮获准查看的工具结果。" },
       limit: { type: "integer", minimum: 1, maximum: 50 },
       offset: { type: "integer", minimum: 0 },
       cursor: { type: "string", description: "search_turns 返回的翻页位置" },
@@ -45,11 +49,14 @@ const argsSchema = z
     action: z.enum(actions),
     project: z.string().trim().min(1).optional(),
     sessionId: z.string().min(1).optional(),
+    subagentId:z.string().min(1).max(128).optional(),
+    listSubagents:z.boolean().optional(),
+    pageRef:z.string().max(64).optional(),
     query: z.string().trim().min(1).max(500).optional(),
     day: z.string().optional(),
     turns: z.string().max(80).optional(),
     turnRef: z.string().min(1).optional(),
-    evidence: z.boolean().default(false),
+    evidence: z.boolean().optional(),
     limit: z.number().int().min(1).max(50).default(20),
     offset: z.number().int().nonnegative().default(0),
     cursor: z.string().max(1024).optional(),
@@ -81,16 +88,18 @@ export function projectSessionReadCondition(raw: unknown, requestedAt?: Date) {
   if (args.action === "list_projects") return {criteria:JSON.stringify([args.query ?? ""])};
   if (args.action === "search_turns") return {
     criteria:JSON.stringify([args.query?.toLowerCase() ?? "",dayRange(args.day,requestedAt) ?? null]),
-    evidence:args.evidence, sessionId:args.sessionId,
+    evidence:args.evidence??false, sessionId:args.sessionId,
   };
   if (args.action === "read_turns") return {
     criteria:JSON.stringify([args.turnRef ?? null,args.turnRef ? null : (args.turns ?? "last:1").trim().toLowerCase()]),
-    evidence:args.evidence, sessionId:args.sessionId,
+    evidence:args.evidence??false, sessionId:args.sessionId,
   };
   return {};
 }
 
 export function selectedRange(spec: string, count: number): [number, number] {
+  const firstCount=/^first:(\d+)$/i.exec(spec.trim());
+  if(firstCount) {const n=+firstCount[1]!;if(!Number.isSafeInteger(n)||n<1)throw new Error("轮次从 1 开始。");return [1, Math.min(count,n)];}
   const m =
     /^(?:(?:last:|-)(\d+)|from:(\d+)|around:(\d+)(?:\s*(?:±|\+\/?-|\+)(\d+))?|(\d+)(?:\s*[-~]\s*(\d+))?)$/i.exec(
       spec.trim(),
@@ -109,7 +118,7 @@ export function selectedRange(spec: string, count: number): [number, number] {
 
 type Point = { at: number; text: string };
 const isoTime = (at: number) => (Number.isFinite(at) ? new Date(at).toISOString() : "时间未知");
-type Turn = { ref: string; question: Point; final?: Point; state: string; evidence: Point[] };
+type Turn = { transcript: TranscriptTurn; ref: string; question: Point; final?: Point; state: string; evidence: Point[] };
 type Journal = { file: string; id: string; modified: number; created: number; title?: string };
 type Project = { id: string; name: string; path: string; exists: boolean };
 const missing = (error: unknown) => (error as NodeJS.ErrnoException).code === "ENOENT";
@@ -253,7 +262,7 @@ export async function readProjectSessionBranch(sessionId: string, projectPath: s
   return SM.inMemory(project.path,undefined,entries).getBranch();
 }
 
-async function snapshot(project: Project, journal: Journal, evidence: boolean, signal?: AbortSignal) {
+async function snapshot(project: Project, journal: Journal, evidence: boolean, signal?: AbortSignal, restrictEvidence=false) {
   const entries = await readJournalEntries(project,journal,evidence,signal);
   const legacy = entries[0].type === "session" && (entries[0].version ?? 1) < 2;
   const { title, messages } = await decodeHistorySnapshot(entries, project.path, journal.id, evidence);
@@ -266,6 +275,7 @@ async function snapshot(project: Project, journal: Journal, evidence: boolean, s
       customType?: string;
       stopReason?: string;
       toolName?: string;
+      details?:unknown;
       toolCallId?: string;
       isError?: boolean;
       excludeFromContext?: boolean;
@@ -280,7 +290,7 @@ async function snapshot(project: Project, journal: Journal, evidence: boolean, s
       if (
         row.out_of_context ||
         m.excludeFromContext ||
-        /^(?:# AGENTS\.md instructions|<environment_context>|<system-reminder>|Caveat:)/i.test(text.trimStart())
+        (legacy && /^(?:# AGENTS\.md instructions|<environment_context>|<system-reminder>|Caveat:)/i.test(text.trimStart()))
       )
         continue;
       const ref = legacy
@@ -288,7 +298,7 @@ async function snapshot(project: Project, journal: Journal, evidence: boolean, s
             .update(JSON.stringify([journal.id, turns.length + 1, at, text]))
             .digest("hex")
         : row.uuid;
-      active = { ref, question: { at, text }, state: "no_final", evidence: [] };
+      active = { transcript:{messages:[{role:"user",text}]}, ref, question: { at, text }, state: "no_final", evidence: [] };
       turns.push(active);
     } else if (active && !row.out_of_context && row.type === "assistant") {
       const hasToolCall = Array.isArray(m.content) && m.content.some((block) => block.type === "tool_use");
@@ -298,6 +308,8 @@ async function snapshot(project: Project, journal: Journal, evidence: boolean, s
             ? "answered"
             : "no_final"
           : (m.stopReason ?? "no_final");
+      const visible=visibleTranscriptAssistantText(m.content,m.stopReason);
+      if(visible.trim())active.transcript.messages.push({role:"assistant",text:visible});
       active.final = active.state === "answered" ? { at, text } : undefined;
       if (evidence && Array.isArray(m.content))
         for (const block of m.content) {
@@ -307,6 +319,9 @@ async function snapshot(project: Project, journal: Journal, evidence: boolean, s
           }
         }
     } else if (active && evidence && !row.out_of_context && m.toolCallId && calls.has(m.toolCallId)) {
+      const safe=publicTranscriptEvidence(m);
+      if(text.trim()&&safe) active.transcript.messages.push({role:"tool",text,error:m.isError});
+      if(restrictEvidence&&!safe)continue;
       active.evidence.push({
         at,
         text: (calls.get(m.toolCallId) ?? "tool") + (m.isError ? " (error)" : "") + "\n" + text,
@@ -323,8 +338,11 @@ export async function readProjectSession(
   home = emHome(),
   requestedAt?: Date,
   onProject?: (project: Pick<Project, "id" | "path" | "exists">) => void,
+  transcript = false,
 ) {
   const args = argsSchema.parse(raw);
+  if((args.subagentId||args.listSubagents)&&(args.action!=="read_turns"||!transcript||!args.sessionId||args.turnRef||!!args.subagentId===!!args.listSubagents))
+    throw new Error("请选择一个已登记父会话，并指定子代理 ID 或列出子代理。");
   const all = projects.list().map(({ id, name, path, exists }) => ({ id, name, path, exists }));
   if (args.action === "list_projects") {
     const query = args.query?.toLowerCase() ?? "";
@@ -388,8 +406,10 @@ export async function readProjectSession(
   if (args.sessionId && candidates.length !== 1) {
     const draft = !candidates.length && listProjectSessionDrafts(project.path,home)
       .find(row => row.id === args.sessionId && row.projectId === project.id);
-    if (!draft || args.turnRef) throw new Error("该项目中无法唯一定位此会话。");
+    if (!draft || args.turnRef || args.listSubagents || args.subagentId) throw new Error("该项目中无法唯一定位此会话。");
     if (args.action === "read_turns") {
+      if(transcript)return {...meta,sessionId:draft.id,totalTurns:0,pageTurns:null,nextTurns:null,
+        plainText:"■ EasyMint\n（没有可读轮次）",text:"■ EasyMint\n（没有可读轮次）",nextCharOffset:null,pageRef:undefined};
       return { ...meta,sessionId:draft.id,title:readTitles(home)[draft.id] ?? draft.title,totalTurns:0,turns:[] };
     }
   }
@@ -398,13 +418,39 @@ export async function readProjectSession(
     if (args.day || args.query || args.cursor)
       throw new Error("请先用 search_turns 按日期或关键词定位，再读取指定轮次。");
     if (args.turnRef && args.turns) throw new Error("请选择 turnRef 或 turns。");
-    const { title, turns } = await snapshot(project, candidates[0], args.evidence, signal);
+    if(args.subagentId||args.listSubagents){
+      // Only accepted parent sessions may resolve a child; the child registry rechecks every file's ownership.
+      const { parentSubagents }=await import("./subagent-history");
+      const scoped=await parentSubagents(path.resolve(resolveHome(project.path)),args.sessionId,()=>signal?.throwIfAborted());
+      const declared={...meta,sessionId:args.sessionId};
+      if(args.listSubagents){
+        const rows=await scoped.list();
+        const body=rows.slice(args.offset,args.offset+args.limit).map(row=>row.id+" · "+row.title).join("\n");
+        const plainText="■ EasyMint · 子代理目录\n\n"+(body||"（没有获准读取的子代理）");
+        return {...declared,plainText,text:plainText,nextCharOffset:null,nextTurns:null,pageTurns:null,pageRef:undefined,
+          nextOffset:args.offset+args.limit<rows.length?args.offset+args.limit:null};
+      }
+      const branch=await scoped.historyBranch(args.subagentId!);
+      const turns=journalTranscriptTurns(branch,args.evidence!==false);
+      const [from,to]=selectedRange(args.turns??"last:1",turns.length);
+      const pageEnd=Math.min(to,from+args.limit-1);
+      const plain=sessionTranscriptText("EasyMint · 子代理",turns.slice(from-1,pageEnd),from,turns.length,args.charOffset,args.maxChars,JSON.stringify([project.id,args.sessionId,args.subagentId]),args.pageRef);
+      return {...declared,...plain,text:plain.plainText,totalTurns:turns.length,pageTurns:from+"-"+pageEnd,nextTurns:pageEnd<to?pageEnd+1+"-"+to:null};
+    }
+    const { title, turns } = await snapshot(project, candidates[0], args.evidence??false, signal,transcript);
     const index = args.turnRef ? turns.findIndex((t) => t.ref === args.turnRef) : undefined;
     if (index === -1) throw new Error("该轮次已不在当前有效分支，请重新搜索。");
     const [from, to] =
       index === undefined ? selectedRange(args.turns ?? "last:1", turns.length) : [index + 1, index + 1];
     const pageEnd = Math.min(to, from + args.limit - 1);
     const picked = turns.slice(from - 1, pageEnd);
+    if (transcript) {
+      const plain=sessionTranscriptText("EasyMint",picked.map(t=>t.transcript),from,turns.length,args.charOffset,args.maxChars,JSON.stringify([project.id,args.sessionId,args.subagentId]),args.pageRef);
+      return {
+        ...meta,sessionId:args.sessionId,totalTurns:turns.length,pageTurns:args.turnRef?null:from+"-"+pageEnd,nextTurns:pageEnd<to?pageEnd+1+"-"+to:null,
+        ...plain,text:plain.plainText,
+      };
+    }
     if (!picked.length) return { ...meta, sessionId: args.sessionId, title, totalTurns: turns.length, turns: [] };
     const refs = picked.map((t, i) => ({
       number: from + i,
@@ -460,7 +506,7 @@ export async function readProjectSession(
     const row = candidates[pos];
     let data;
     try {
-      data = await snapshot(project, row, args.evidence, signal);
+      data = await snapshot(project, row, args.evidence??false, signal,transcript);
     } catch (error) {
       signal?.throwIfAborted();
       if (args.sessionId) throw error;

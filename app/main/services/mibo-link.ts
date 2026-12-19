@@ -1,3 +1,5 @@
+import {setTimeout as delay} from "node:timers/promises";
+import {exitAt} from "../../shared/mibo-file-throw";
 import { createHash, randomBytes, randomUUID, X509Certificate } from "node:crypto";
 import { createReadStream, existsSync, readFileSync, unlinkSync } from "node:fs";
 import { createServer as httpServer, request as httpRequest, type IncomingMessage, type ServerResponse } from "node:http";
@@ -8,12 +10,18 @@ import { DatabaseSync } from "node:sqlite";
 import { connect as connectTls } from "node:tls";
 import WebSocket, { WebSocketServer } from "ws";
 import { ordinaryMatches } from "./mibo-ordinary-file-tool";
+import { ordinaryExportPathInput, type OrdinaryExportPath } from "../../shared/mibo-ordinary-file";
 import { z } from "zod";
-import { deviceRequest, miboConnectionData, miboRequest, miBoDevicePlatform,
+import { deviceRequest, miboConnectionData, miboConnectionMethods, miboRequest, miBoDevicePlatform,
   miBoPairingInput, type MiBoConnection, type MiBoDeviceAccess, type MiBoDeviceAction, type MiBoDeviceInfo } from "../../shared/mibo-runtime";
+import { deviceCommandInput, deviceCommandResult } from "../../shared/mibo-device-command";
+import { miBoDeviceStatus, miBoDeviceStatusInput } from "../../shared/mibo-device-status";
+import type { MiBoGroupTraffic } from "../../shared/mibo-connections";
 import { atomicWrite } from "./native-config-storage";
 import type { MiBoUsage } from "./mibo-token-usage";
 
+import type {PetTicket,PetPerformance} from "../../shared/mibo-pet";
+import {ThrowSubscribers,throwSignal} from "./mibo-file-throw";
 import { MiBoFileStore } from "./mibo-file-store";
 import { pipeline } from "node:stream/promises";
 
@@ -26,19 +34,31 @@ const events = ["mintbot:changed", "mintbot:tasks-changed", "mintbot:companion-c
   "mintbot:settings-changed", "mintbot:devices-changed"] as const;
 type EventName = typeof events[number];
 const notificationPath = "/notifications";
+const groupTrafficHeader = "x-easymint-mibo-group-traffic";
+const groupTrafficAlertFrame = z.object({
+  kind: z.literal("group-traffic-alert"),
+  group: z.object({
+    channel: z.literal("qq"), groupId: z.string().min(1).max(512),
+    received: z.number().int().nonnegative(), blocked: z.number().int().nonnegative(), lastAt: z.number().int().nonnegative(),
+    alert: z.object({id:z.string().min(1).max(128),at:z.number().int().nonnegative(),lastAt:z.number().int().nonnegative(),
+      kind:z.enum(["member","group"]),count:z.number().int().positive(),member:z.string().max(128).optional()}).strict(),
+  }).strict(),
+}).strict();
 const eventMessage = z.object({ id: z.number().int(), channel: z.enum(events), value: z.unknown().optional() });
 const resultMessage = z.object({ id: z.uuid(), ok: z.boolean(), value: z.unknown().optional(), error: z.string().optional() });
 const deviceEvent = z.object({ task: z.unknown() }).strict();
-const projectGrantsChanged = z.object({ projectGrantsChanged: z.literal(true) }).strict();
+const projectGrantsChanged = z.object({ projectGrantsChanged: z.literal(true), writeDocuments: z.boolean().optional() }).strict();
 const approvalCancellation = z.object({ cancel: z.uuid() }).strict();
 const platformHeader = "x-easymint-platform";
+const documentHeader = "x-easymint-mibo-document-write";
+const commandHeader = "x-easymint-mibo-command";
+const deviceStatusHeader = "x-easymint-mibo-device-status";
 const approvalHeader = "x-easymint-mibo-project-approval";
 const projectApprovalTimeout = 60_000;
-type AccessRow = { can_manage: number };
-type DeviceRow = AccessRow & { id: string; label: string; platform: MiBoDeviceInfo["platform"] | null };
+type DeviceRow = { id: string; label: string; platform: MiBoDeviceInfo["platform"] | null };
 type ClientRow = { role: "desktop" | "device"; device: string; platform: DeviceRow["platform"] };
 type Handler = (method: string, args: unknown[], clientId?: string) => unknown;
-type Peer = { id: string; socket: WebSocket; projectApproval: boolean };
+type Peer = { id: string; socket: WebSocket; projectApproval: boolean; writeDocuments?: boolean; deviceStatus: boolean; commands: boolean };
 type Pending = { peer: Peer; finish(error?: Error, value?: unknown): void };
 
 export function parseMiBoAddress(raw: string) {
@@ -84,24 +104,17 @@ export async function readPinnedMiBoCertificate(raw: string, fingerprint: string
   });
 }
 
-function managers(db: DatabaseSync) {
-  return Number(db.prepare("SELECT count(*) AS count FROM clients WHERE role='desktop' AND can_manage=1").get()?.count ?? 0);
-}
-
-function saveInvitation(root: string, manage: boolean) {
+function saveInvitation(root: string) {
   const invite = token(), expiresAt = Date.now() + 10 * 60_000;
-  atomicWrite(path.join(root, "mibo-invitation.json"), JSON.stringify({ hash: digest(invite), expiresAt, access: { manage, projects: true } }));
+  atomicWrite(path.join(root, "mibo-invitation.json"), JSON.stringify({ hash: digest(invite), expiresAt, access: { manage: true, projects: true } }));
   return { invite, expiresAt };
 }
 
-/** The local service account is the recovery authority for an independent host. */
 export function makeMiBoInvitation(root: string) {
-  const db = new DatabaseSync(path.join(root, "mibo-links.sqlite"), { readOnly: true });
-  try {
-    return saveInvitation(root, !managers(db)).invite;
-  } finally { db.close(); }
+  return saveInvitation(root).invite;
 }
 
+// Compatibility for older CLI clients and hosts reading the same database.
 export function claimMiBoManagement(root: string, raw: unknown) {
   const { instanceId, deviceId } = z.object({ instanceId: z.uuid(), deviceId: z.uuid() }).strict().parse(raw);
   const db = new DatabaseSync(path.join(root, "mibo-links.sqlite"));
@@ -114,8 +127,11 @@ export function claimMiBoManagement(root: string, raw: unknown) {
   } finally { db.close(); }
 }
 
-function deviceAccess(row: AccessRow): MiBoDeviceAccess {
-  return { manage: row.can_manage === 1, projects: true, editRole: true };
+// Only paired personal clients (historically called "desktop", including mobile).
+// The companion execution credential uses role="device" and cannot manage the host.
+// Ignore legacy can_manage for existing pairings; keep the column for rollback.
+function pairedClientAccess(): MiBoDeviceAccess {
+  return { manage: true, projects: true, editRole: true };
 }
 
 export async function exchangeMiBoInvitation(url: string, invite: string, certificate?: string) {
@@ -180,12 +196,16 @@ export function rpcRequest<T>(base: string, route: string, credential?: string, 
   });
 }
 
-export function miboSocket(connection: MiBoConnection, route: string, role: "desktop" | "device", projectApproval = false) {
+export function miboSocket(connection: MiBoConnection, route: string, role: "desktop" | "device", projectApproval = false, writeDocuments?: boolean, groupTraffic = false, deviceStatus = false, commands = false) {
   const address = new URL(route, parseMiBoAddress(connection.url));
   address.protocol = address.protocol === "https:" ? "wss:" : "ws:";
   return new WebSocket(address, {
     headers: { authorization: "Bearer " + (role === "device" ? connection.deviceCredential : connection.credential),
-      [platformHeader]: process.platform, ...(projectApproval ? { [approvalHeader]: "2" } : {}) },
+      ...(writeDocuments === undefined ? {} : { [documentHeader]: writeDocuments ? "1" : "0" }),
+      [platformHeader]: process.platform, ...(projectApproval ? { [approvalHeader]: "2" } : {}),
+      ...(groupTraffic ? { [groupTrafficHeader]: "1" } : {}),
+      ...(role === "device" && commands ? { [commandHeader]: "1" } : {}),
+      ...(role === "device" && deviceStatus ? { [deviceStatusHeader]: "1" } : {}) },
     ca: connection.certificate, maxPayload: limit, handshakeTimeout: 8_000, perMessageDeflate: false,
   });
 }
@@ -193,7 +213,9 @@ export function miboSocket(connection: MiBoConnection, route: string, role: "des
 export class MiBoLink {
   private readonly db: DatabaseSync;
   private readonly sockets = new WebSocketServer({ noServer: true, maxPayload: limit, perMessageDeflate: false });
+  private readonly throwSubscribers=new ThrowSubscribers();
   private readonly subscribers = new Map<WebSocket, string>();
+  private readonly groupTrafficSockets = new Set<WebSocket>();
   private readonly notificationSockets = new Map<WebSocket, string>();
   private readonly peers = new Map<string, Peer>();
   private readonly pending = new Map<string, Pending>();
@@ -232,6 +254,11 @@ export class MiBoLink {
     };
     this.http = tls ? httpsServer({ ...tls, minVersion: "TLSv1.3" }, listen) : httpServer(listen);
     const responding = new Set<WebSocket>();
+    // Advertise the extended grant-change frame only to peers that understand it.
+    // Older hosts strictly reject unknown keys, so devices wait for this handshake.
+    this.sockets.on("headers", (headers,req) => {
+      if (req.headers[documentHeader] !== undefined) headers.push(documentHeader + ": 1");
+    });
     this.sockets.on("connection", (socket: WebSocket) => {
       responding.add(socket);
       socket.on("pong", () => responding.add(socket));
@@ -255,14 +282,17 @@ export class MiBoLink {
       this.sockets.handleUpgrade(req, socket, head, ws => {
         ws.on("error", () => ws.close());
         this.sockets.emit("connection", ws, req);
-        if (client.role === "device") this.attachPeer(client.device, ws, req.headers[approvalHeader] === "2");
+        if (client.role === "device") this.attachPeer(client.device, ws, req.headers[approvalHeader] === "2",
+          req.headers[documentHeader] === undefined ? undefined : req.headers[documentHeader] === "1", req.headers[deviceStatusHeader] === "1", req.headers[commandHeader] === "1");
         else if (notification) {
           this.notificationSockets.set(ws, client.device);
           ws.on("close", () => this.notificationSockets.delete(ws));
           ws.on("message", () => ws.close(1008, "receive only"));
         } else {
           this.subscribers.set(ws, client.device);
-          ws.on("close", () => this.subscribers.delete(ws));
+          this.throwSubscribers.watch(ws,client.device);
+          if (req.headers[groupTrafficHeader]==="1") this.groupTrafficSockets.add(ws);
+          ws.on("close", () => { this.subscribers.delete(ws); this.groupTrafficSockets.delete(ws); });
           const after = Number(url.searchParams.get("after") ?? 0);
           for (const row of this.db.prepare("SELECT * FROM events WHERE id > ? ORDER BY id").all(Number.isSafeInteger(after) ? after : 0)) {
             ws.send(JSON.stringify({ id: row.id, channel: row.channel, value: typeof row.value === "string" ? JSON.parse(row.value) : undefined }));
@@ -284,13 +314,13 @@ export class MiBoLink {
     return client;
   }
 
-  pair(label: string, platform?: MiBoDeviceInfo["platform"], manage = false) {
+  pair(label: string, platform?: MiBoDeviceInfo["platform"]) {
     const device = randomUUID();
     const credential = token(), deviceCredential = token();
     const insert = this.db.prepare("INSERT INTO clients (hash, role, device, label, platform, can_manage) VALUES (?,?,?,?,?,?)");
     this.db.exec("BEGIN");
     try {
-      insert.run(digest(credential), "desktop", device, label, platform ?? null, Number(manage));
+      insert.run(digest(credential), "desktop", device, label, platform ?? null, 1);
       insert.run(digest(deviceCredential), "device", device, label, platform ?? null, 0);
       this.db.exec("COMMIT");
     } catch (error) {
@@ -309,11 +339,10 @@ export class MiBoLink {
       const clients = this.db.prepare("SELECT count(*) AS count FROM clients WHERE device=? AND hash IN (?,?)")
         .get(saved.deviceId, digest(saved.credential), digest(saved.deviceCredential));
       if (saved.instanceId === this.instanceId && clients?.count === 2) {
-        if (!managers(this.db)) this.db.prepare("UPDATE clients SET can_manage=1 WHERE device=? AND role='desktop'").run(saved.deviceId);
         return saved;
       }
     }
-    const owner = this.pair("本机 EasyMint", undefined, true);
+    const owner = this.pair("本机 EasyMint");
     atomicWrite(file, JSON.stringify(owner));
     return owner;
   }
@@ -334,7 +363,14 @@ export class MiBoLink {
     if(!name)throw new Error("文件引用无效，请在目标设备重新查找。");
     return this.exportFile(deviceId,{id,owner,name,ref},signal);
   }
-  async exportFile(deviceId:string, input:{id:string;owner:string;name:string}&({projectId:string;runId:string;relative:string}|{ref:string}),signal?:AbortSignal) {
+  async ordinaryExportPath(deviceId:string,file:OrdinaryExportPath,id:string,owner:string,signal?:AbortSignal){
+    const {location,relative}=ordinaryExportPathInput.parse(file);
+    // The host may be POSIX while the device sends Windows paths.
+    const name=relative.split(/[\\/]/).at(-1);
+    if(!name)throw new Error("请选择要发送的文件，不是目录。");
+    return this.exportFile(deviceId,{id,owner,name,location,relative},signal);
+  }
+  async exportFile(deviceId:string, input:{id:string;owner:string;name:string}&({projectId:string;runId:string;relative:string}|{ref:string}|OrdinaryExportPath),signal?:AbortSignal) {
     for(const [key,value] of this.fileUploads) if(value.expires<Date.now()) this.fileUploads.delete(key);
     if(this.fileUploads.size>=32) throw new Error("正在传输的文件过多，请稍后重试。");
     const ticket=token();
@@ -342,6 +378,7 @@ export class MiBoLink {
     this.fileUploads.set(ticket,{deviceId,id:input.id,owner:input.owner,name:input.name,expires:Date.now()+60_000,cancel,peer:this.peers.get(deviceId)});
     try {
       if("ref" in input)z.object({stored:z.literal(true)}).parse(await this.request(deviceId,"ordinary-file-export",{ref:input.ref,ticket},signal));
+      else if("location" in input)z.object({stored:z.literal(true)}).parse(await this.request(deviceId,"ordinary-file-export",{location:input.location,relative:input.relative,ticket},signal));
       else await this.request(deviceId,"export-file",{projectId:input.projectId,runId:input.runId,relative:input.relative,ticket},signal);
       signal?.throwIfAborted();
       const receipt=this.fileStore.get(input.id);
@@ -357,9 +394,9 @@ export class MiBoLink {
       const file = path.join(this.root, "mibo-invitation.json");
       if (!existsSync(file)) return response(res, 403, { error: "配对邀请不存在或已使用。" });
       const record = z.object({ hash: z.string(), expiresAt: z.number(), access: z.object({ manage: z.boolean() }).optional() }).parse(JSON.parse(readFileSync(file, "utf8")));
-      if (record.expiresAt < Date.now() || digest(input.invite) !== record.hash) return response(res, 403, { error: "配对邀请无效或已过期。" });
+      if (record.access?.manage !== true || record.expiresAt < Date.now() || digest(input.invite) !== record.hash) return response(res, 403, { error: "配对邀请无效或已过期。" });
       unlinkSync(file);
-      return response(res, 200, { result: this.pair(input.label, miBoDevicePlatform.safeParse(req.headers[platformHeader]).data, record.access?.manage) });
+      return response(res, 200, { result: this.pair(input.label, miBoDevicePlatform.safeParse(req.headers[platformHeader]).data) });
     }
     const client = this.client(req);
     if(req.url?.startsWith("/file-upload/") && req.method==="PUT") {
@@ -397,20 +434,51 @@ export class MiBoLink {
       const request = miboRequest.parse(await body(req));
       const access = this.access(client.device);
       if (!access) return response(res, 401, { error: "设备配对已解除。" });
+      if(request.method==="pet-throw"){
+        const [signal]=z.tuple([throwSignal]).parse(request.args);
+        const canSend=()=>!res.destroyed&&!this.closing&&signal.instanceId===this.instanceId&&!!this.access(client.device)?.manage&&
+          this.peers.get(client.device)?.socket.readyState===WebSocket.OPEN;
+        if(!canSend())return response(res,403,{error:"请从当前主机的管理桌面发起接力。"});
+        const result=await this.throwSubscribers.relay(client.device,signal,canSend,async target=>{
+          // Pin the eligible phone at click time. Never retarget to a different foreground
+          // session during the throw. The cue is timed, never a playback or file receipt.
+          await delay(exitAt+120);
+          if(!canSend()||!this.access(target))return false;
+          // Both peers must still be allowed to see this exact card, not just this filename.
+          return await this.invoke("pet-throw-check",[signal,target],client.device)===true&&canSend()&&!!this.access(target);
+        });
+        return response(res,200,{result});
+      }
+      // A chat ticket can only play on the authenticated sender's own desktop.
+      // A standalone paid touch still requires host management access.
+      const desktopOnline=this.peers.get(client.device)?.socket.readyState===WebSocket.OPEN;
+      const input=request.args[0];
+      // An unavailable animation must not block sending a legitimate text message.
+      if(request.method==="send"&&input&&typeof input==="object"&&"petTicket" in input){
+        const ticket=input.petTicket;
+        if(ticket&&typeof ticket==="object"&&"phone" in ticket){
+          if(!this.throwSubscribers.admits(client.device,input))delete input.petTicket;
+        }else if(!desktopOnline)delete input.petTicket;
+      }
+      if(request.method==="pet-packs"&&!access.manage)
+        return response(res,403,{error:"请从管理设备操作 MiBo 动作包。"});
+      if(request.method==="pet-direct"&&(!access.manage||!desktopOnline))
+        return response(res,403,{error:"请从已连接的管理桌面端使用桌宠模型互动。"});
       if((request.method==="voice-mobile"||request.method.startsWith("voice-alpha-"))&&!this.tls){
         const bound=this.http.address();
         const local=bound&&typeof bound!=="string"&&loopback(bound.address)&&loopback(req.socket.remoteAddress??"");
         const trustedProxy=local&&process.env.EASYMINT_MIBO_MOBILE_TRUST_TLS_PROXY==="1"&&req.headers["x-forwarded-proto"]==="https";
         if(!trustedProxy&&!(local&&request.method!=="voice-mobile"))return response(res,403,{error:"全双工通话需要加密的 MiBo 连接。"});
       }
-      if ((request.method === "save-host-web-settings" || request.method === "save-providers") && !this.tls) {
+      const connections = miboConnectionMethods.some(method => method === request.method);
+      if ((connections || request.method === "save-host-web-settings" || request.method === "save-providers") && !this.tls) {
         const bound = this.http.address();
         const local = bound && typeof bound !== "string" && loopback(bound.address) && loopback(req.socket.remoteAddress ?? "");
         const forwarded = req.headers["x-forwarded-for"] !== undefined || req.headers["x-forwarded-proto"] !== undefined || req.headers.forwarded !== undefined;
         const trustedProxy = process.env.EASYMINT_MIBO_MOBILE_TRUST_TLS_PROXY === "1" && req.headers["x-forwarded-proto"] === "https";
-        if (!local || (forwarded && !trustedProxy)) return response(res, 403, { error: "保存主机 API Key 需要加密的 MiBo 连接。" });
+        if (!local || (forwarded && !trustedProxy)) return response(res, 403, { error: connections ? "管理机器人需要加密的 MiBo 连接。" : "保存主机 API Key 需要加密的 MiBo 连接。" });
       }
-      const managesHost = ["configure", "save-profile", "save-providers", "copy-provider", "follow-ups", "follow-up-settings", "voice-mobile", "host-web-settings", "save-host-web-settings"].includes(request.method);
+      const managesHost = connections || ["persona-settings", "save-persona-settings", "reset-personalization", "preview-persona", "configure", "save-profile", "save-providers", "copy-provider", "follow-ups", "follow-up-settings", "voice-mobile", "host-web-settings", "save-host-web-settings"].includes(request.method);
       if (managesHost && !access.manage) return response(res, 403, { error: "请从管理设备修改 MiBo 设置。" });
       return response(res, 200, { result: await this.invoke(request.method, request.args, client.device) });
     }
@@ -424,7 +492,7 @@ export class MiBoLink {
     }
     if (req.url === "/invite" && req.method === "POST") {
       if (!this.access(client.device)?.manage) return response(res, 403, { error: "请从管理设备添加新设备。" });
-      return response(res, 200, { result: { instanceId: this.instanceId, ...saveInvitation(this.root, false) } });
+      return response(res, 200, { result: { instanceId: this.instanceId, ...saveInvitation(this.root) } });
     }
     if (req.url === "/revoke" && req.method === "POST") {
       const { deviceId } = z.object({ deviceId: z.uuid() }).strict().parse(await body(req));
@@ -465,21 +533,25 @@ export class MiBoLink {
 
   private deviceInfo(row: DeviceRow): MiBoDeviceInfo {
     const { id, label, platform } = row;
-    return { id, label, access: deviceAccess(row), online: this.isOnline(id), ...(platform ? { platform } : {}) };
+    const peer=this.peers.get(id);
+    const executionOnline=peer?.socket.readyState===WebSocket.OPEN;
+    return { id, label, access: pairedClientAccess(), online: this.isOnline(id), executionOnline,
+      ...(executionOnline && peer.writeDocuments!==undefined ? {writeDocuments:peer.writeDocuments} : {}),
+      ...(platform ? { platform } : {}) };
   }
 
   access(deviceId: string): MiBoDeviceAccess | undefined {
-    const row = this.db.prepare("SELECT can_manage FROM clients WHERE role='desktop' AND device=?").get(deviceId) as AccessRow | undefined;
-    return row && deviceAccess(row);
+    const row = this.db.prepare("SELECT 1 FROM clients WHERE role='desktop' AND device=?").get(deviceId);
+    return row ? pairedClientAccess() : undefined;
   }
 
   devices(): MiBoDeviceInfo[] {
-    const rows = this.db.prepare("SELECT device AS id,label,platform,can_manage FROM clients WHERE role='desktop' ORDER BY label,device").all() as DeviceRow[];
+    const rows = this.db.prepare("SELECT device AS id,label,platform FROM clients WHERE role='desktop' ORDER BY label,device").all() as DeviceRow[];
     return rows.map(row => this.deviceInfo(row));
   }
 
   device(id: string): MiBoDeviceInfo | undefined {
-    const row = this.db.prepare("SELECT device AS id,label,platform,can_manage FROM clients WHERE role='desktop' AND device=?").get(id) as DeviceRow | undefined;
+    const row = this.db.prepare("SELECT device AS id,label,platform FROM clients WHERE role='desktop' AND device=?").get(id) as DeviceRow | undefined;
     if (row) return this.deviceInfo(row);
   }
 
@@ -494,9 +566,9 @@ export class MiBoLink {
 
   usage() { return this.db.prepare("SELECT * FROM token_usage ORDER BY recorded_at DESC LIMIT 100").all(); }
 
-  private attachPeer(id: string, socket: WebSocket, projectApproval: boolean) {
+  private attachPeer(id: string, socket: WebSocket, projectApproval: boolean, writeDocuments: boolean | undefined, deviceStatus: boolean, commands: boolean) {
     this.peers.get(id)?.socket.close();
-    const peer = { id, socket, projectApproval };
+    const peer:Peer = { id, socket, projectApproval, writeDocuments, deviceStatus, commands };
     this.peers.set(id, peer);
     this.emit("mintbot:devices-changed");
     socket.on("close", () => {
@@ -514,9 +586,13 @@ export class MiBoLink {
         if (parsed.success) {
           const current = this.pending.get(parsed.data.id);
           if (current?.peer === peer) current.finish(parsed.data.ok ? undefined : new Error(parsed.data.error ?? "设备操作失败。"), parsed.data.value);
-        } else if (projectGrantsChanged.safeParse(payload).success) {
-          this.emit("mintbot:devices-changed");
         } else {
+          const grants=projectGrantsChanged.safeParse(payload);
+          if (grants.success) {
+            if (peer.writeDocuments !== undefined && grants.data.writeDocuments !== undefined) peer.writeDocuments=grants.data.writeDocuments;
+            this.emit("mintbot:devices-changed");
+            return;
+          }
           const event = deviceEvent.parse(payload);
           this.receiveTask(id, event.task);
         }
@@ -525,18 +601,55 @@ export class MiBoLink {
     this.connected?.(id);
   }
 
+  async performDesktopPet(deviceId:string,payload:{ticket:PetTicket;performance:PetPerformance},signal?:AbortSignal){
+    if(this.closing||payload.ticket.phone||!this.access(deviceId))return false;
+    return this.request(deviceId,"perform-pet",payload,signal);
+  }
+
+  performMobilePet(deviceId:string,payload:{ticket:PetTicket;performance:PetPerformance},signal?:AbortSignal){
+    return this.throwSubscribers.perform(deviceId,payload.ticket,payload.performance,()=>!this.closing&&!!this.access(deviceId),signal);
+  }
+
+  async deviceCommand(deviceId: string, payload: unknown, signal?: AbortSignal) {
+    const input = deviceCommandInput.parse(payload);
+    const peer = this.peers.get(deviceId);
+    if (!this.access(deviceId)) throw new Error("设备配对已解除。");
+    const result = await this.request(deviceId, "device-command", input, signal);
+    signal?.throwIfAborted();
+    if (!this.access(deviceId) || this.peers.get(deviceId) !== peer || peer?.socket.readyState !== WebSocket.OPEN)
+      throw new Error("设备连接已变化。");
+    return deviceCommandResult.parse(result);
+  }
+
+  async deviceStatus(deviceId: string, payload: unknown, signal?: AbortSignal) {
+    const input = miBoDeviceStatusInput.parse(payload);
+    const peer = this.peers.get(deviceId);
+    if (!this.access(deviceId)) throw new Error("设备配对已解除。");
+    const result = await this.request(deviceId, "device-status", input, signal);
+    signal?.throwIfAborted();
+    if (!this.access(deviceId) || this.peers.get(deviceId) !== peer || peer?.socket.readyState !== WebSocket.OPEN)
+      throw new Error("设备连接已变化。");
+    return miBoDeviceStatus.parse(result);
+  }
+
   request(deviceId: string, action: MiBoDeviceAction, payload: unknown, signal?: AbortSignal) {
     const peer = this.peers.get(deviceId);
     if (!peer || peer.socket.readyState !== WebSocket.OPEN) return Promise.reject(new Error("目标设备离线。"));
+    if (action === "device-command" && !peer.commands)
+      return Promise.reject(new Error("目标设备尚不支持命令执行，请更新 EasyMint。"));
+    if (action === "device-status" && !peer.deviceStatus)
+      return Promise.reject(new Error("目标设备的 EasyMint 尚不支持读取设备状态，请更新该设备。"));
+    if (action==="ordinary-file-write" && !peer.writeDocuments) return Promise.reject(new Error(
+      peer.writeDocuments===undefined ? "目标电脑的 EasyMint 不支持保存文档，请更新。" : "请在目标电脑上开启「操作电脑」。"));
     const approval = action === "request-project-access";
     if (approval && !peer.projectApproval) return Promise.reject(new Error("目标设备的 EM 尚不支持弹出项目授权申请，请更新该设备或用它的 Mint 办理。"));
     signal?.throwIfAborted();
     const id = randomUUID();
-    const timeoutMs = approval ? projectApprovalTimeout : (action === "export-file" || action === "ordinary-file-export") ? 60_000 : 15_000;
+    const timeoutMs = action === "device-command" ? deviceCommandInput.parse(payload).timeoutMs + 7000 : approval ? projectApprovalTimeout : (action === "export-file" || action === "ordinary-file-export") ? 60_000 : 15_000;
     const expiresAt = Date.now() + timeoutMs;
     return new Promise<unknown>((resolve, reject) => {
       const cancelApproval = () => {
-        if (approval && peer.socket.readyState === WebSocket.OPEN) peer.socket.send(JSON.stringify({ cancel: id }), () => {});
+        if ((approval || action === "device-command") && peer.socket.readyState === WebSocket.OPEN) peer.socket.send(JSON.stringify({ cancel: id }), () => {});
       };
       const abort = () => {
         cancelApproval();
@@ -580,6 +693,19 @@ export class MiBoLink {
     }
   }
 
+  /** Live owner hint; the management-only traffic store handles history and offline recovery. */
+  notifyGroupTraffic(group: MiBoGroupTraffic) {
+    if (this.closing || !this.groupTrafficSockets.size) return;
+    const packet=groupTrafficAlertFrame.safeParse({kind:"group-traffic-alert",group});
+    if (!packet.success) return;
+    const frame=JSON.stringify(packet.data);
+    for (const ws of this.groupTrafficSockets) {
+      const deviceId=this.subscribers.get(ws);
+      if (deviceId && this.access(deviceId)?.manage && ws.readyState===WebSocket.OPEN && ws.bufferedAmount<64*1024)
+        ws.send(frame,()=>{});
+    }
+  }
+
   /** Ephemeral wake-up only. The normal authenticated chat API is the source of message content. */
   notifyMessage(publication: string) {
     if (this.closing || !this.notificationSockets.size) return;
@@ -603,11 +729,24 @@ export class MiBoLink {
 
 export function watchMiBoDevice(connection: MiBoConnection,
   execute: (action: MiBoDeviceAction, payload: unknown, expiresAt: number, approvalSignal?: AbortSignal) => Promise<unknown>,
-  projectApproval = false) {
+  projectApproval = false, writeDocuments?: () => boolean, deviceStatus = false, commands = false) {
   let socket: WebSocket | undefined, closed = false;
   let retry: ReturnType<typeof setTimeout> | undefined;
+  let supportsDocumentGrant=false;
+  function currentGrant() {
+    try { return writeDocuments?.(); }
+    catch { return false; }
+  }
+  function grantsChanged() {
+    if (socket?.readyState===WebSocket.OPEN) socket.send(JSON.stringify({projectGrantsChanged:true,
+      ...(supportsDocumentGrant ? {writeDocuments:currentGrant()} : {})}));
+  }
   function connect() {
-    const peer = socket = miboSocket(connection, "/device", "device", projectApproval);
+    supportsDocumentGrant=false;
+    const initial=currentGrant();
+    const peer = socket = miboSocket(connection, "/device", "device", projectApproval,initial,false,deviceStatus,commands);
+    peer.on("upgrade",response=>{supportsDocumentGrant=response.headers[documentHeader]==="1";});
+    peer.on("open",()=>{if (supportsDocumentGrant && initial!==currentGrant()) grantsChanged();});
     const approvals = new Map<string, AbortController>();
     peer.on("message", data => {
       void (async () => {
@@ -619,12 +758,12 @@ export function watchMiBoDevice(connection: MiBoConnection,
         }
         const request = deviceRequest.parse(frame);
         const finish = (value: unknown) => { if (peer.readyState === WebSocket.OPEN) peer.send(JSON.stringify(value)); };
-        const approval = request.action === "request-project-access" ? new AbortController() : undefined;
+        const approval = request.action === "request-project-access" || request.action === "device-command" ? new AbortController() : undefined;
         if (approval) approvals.set(request.id, approval);
         try {
           const remaining = request.expiresAt - Date.now();
           if (remaining <= 0) throw new Error("设备指令已过期。");
-          const signal = approval && AbortSignal.any([approval.signal, AbortSignal.timeout(Math.min(projectApprovalTimeout, remaining))]);
+          const signal = approval && AbortSignal.any([approval.signal, AbortSignal.timeout(Math.min(request.action === "device-command" ? 307000 : projectApprovalTimeout, remaining))]);
           finish({ id: request.id, ok: true, value: await execute(request.action, request.payload, request.expiresAt, signal) });
         } catch (error) { finish({ id: request.id, ok: false, error: miboError(error) }); }
         finally { if (approval) approvals.delete(request.id); }
@@ -640,20 +779,25 @@ export function watchMiBoDevice(connection: MiBoConnection,
   return {
     online: () => socket?.readyState === WebSocket.OPEN,
     report: (task: unknown) => { if (socket?.readyState === WebSocket.OPEN) socket.send(JSON.stringify({ task })); },
-    projectGrantsChanged: () => { if (socket?.readyState === WebSocket.OPEN) socket.send(JSON.stringify({ projectGrantsChanged: true })); },
+    projectGrantsChanged: grantsChanged,
+    documentGrantsChanged: () => { if (supportsDocumentGrant) grantsChanged(); },
     close: () => { closed = true; clearTimeout(retry); socket?.close(); },
   };
 }
 
-export function watchMiBoEvents(connection: MiBoConnection, onEvent: (channel: EventName, value?: unknown) => void, onState: (open: boolean) => void) {
+export function watchMiBoEvents(connection: MiBoConnection, onEvent: (channel: EventName, value?: unknown) => void, onState: (open: boolean) => void,
+  onGroupTrafficAlert?: (group: MiBoGroupTraffic) => void) {
   let socket: WebSocket | undefined, closed = false, after = 0;
   let retry: ReturnType<typeof setTimeout> | undefined;
   function connect() {
-    const stream = socket = miboSocket(connection, "/events?after=" + after, "desktop");
+    const stream = socket = miboSocket(connection, "/events?after=" + after, "desktop",false,undefined,!!onGroupTrafficAlert);
     stream.on("open", () => { if (!closed) onState(true); });
     stream.on("message", data => {
       try {
-        const event = eventMessage.parse(JSON.parse(data.toString()));
+        const raw=JSON.parse(data.toString());
+        const alert=groupTrafficAlertFrame.safeParse(raw);
+        if (alert.success) { if (!closed) onGroupTrafficAlert?.(alert.data.group); return; }
+        const event = eventMessage.parse(raw);
         if (event.id > after) { after = event.id; onEvent(event.channel, event.value); }
       } catch { stream.close(1003, "invalid event"); }
     });

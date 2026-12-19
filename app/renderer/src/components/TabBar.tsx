@@ -1,3 +1,4 @@
+import { X } from "lucide-react";
 import { useTranslation } from "react-i18next";
 import { t } from "../lib/i18n";
 import { useTabStore } from "../stores/tab-store";
@@ -77,7 +78,7 @@ export function TabBar(): JSX.Element | null {
               )}
               <span className="tab-text-v3"><span className="tab-text-inner">{tab.titleKey ? t(tab.titleKey) : tab.title}</span></span>
               <span
-                className="tab-close-v3"
+                className="tab-close-v3" aria-label={t("common.close")}
                 onClick={async (e) => {
                   e.stopPropagation();
                   if (tab.type === "chat" && tab.sessionId && isTabRunning(tab, runningSessions, agentTasks, shellTasks)) {
@@ -91,7 +92,7 @@ export function TabBar(): JSX.Element | null {
                   closeTab(tab.id);
                 }}
               >
-                ×
+                <X size={12} aria-hidden />
               </span>
             </button>
           </div>

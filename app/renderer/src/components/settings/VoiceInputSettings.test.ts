@@ -12,8 +12,9 @@ it("shows a saved key as dots and only checks the reuse option before a key is c
   const root = createRoot(host);
   const canReuseDeepSeekKey = vi.fn(async () => true);
   const close = vi.fn();
+  const revealKey = vi.fn(async () => "fixture-local-dictation-key");
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
-  Object.assign(window, { electronAPI: { voiceInput: { canReuseDeepSeekKey } } });
+  Object.assign(window, { electronAPI: { voiceInput: { canReuseDeepSeekKey, revealKey } } });
   try {
     await uiI18n.changeLanguage("zh-CN");
     await act(async () => root.render(createElement(VoiceInputSettingsDialog, { configured: true, onClose: close })));
@@ -21,7 +22,15 @@ it("shows a saved key as dots and only checks the reuse option before a key is c
     const dialog = () => document.querySelector('[role="dialog"]')!;
     expect(key().placeholder).toMatch(/^•+$/u);
     expect(key().value).toBe("");
-    expect(key().nextElementSibling?.tagName).toBe("P");
+    const field = key();
+    const eye = field.parentElement!.querySelector("button")!;
+    expect(revealKey).not.toHaveBeenCalled();
+    await act(async () => eye.click());
+    expect([field.type, field.value, field.readOnly]).toEqual(["text", "fixture-local-dictation-key", true]);
+    expect(dialog().querySelector<HTMLButtonElement>('button[type="submit"]')!.disabled).toBe(true);
+    await act(async () => eye.click());
+    expect([field.type, field.value, field.readOnly]).toEqual(["password", "", false]);
+    expect(revealKey).toHaveBeenCalledOnce();
     expect(dialog().textContent).not.toContain("是否使用");
     expect(canReuseDeepSeekKey).not.toHaveBeenCalled();
 

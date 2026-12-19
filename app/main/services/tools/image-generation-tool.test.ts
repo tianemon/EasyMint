@@ -17,7 +17,7 @@ function setup(onSaved?: Parameters<typeof createImageGenerationTool>[3]) {
   store.saveSettings({ ...store.getSettings(), nativeAi: { imageModel: { provider: "fixture", model: "image" } } });
   const permission = vi.fn<ReturnType<AgentPermissionService["createCanUseTool"]>>(async () => ({ behavior: "allow" }));
   const tool = createImageGenerationTool(root, store, permission, onSaved);
-  return { root, tool, permission };
+  return { root, tool, permission, store };
 }
 const response = () => ({ provider: "fixture", model: "image", stopReason: "stop", output: [{ type: "image", data: png.toString("base64"), mimeType: "image/png" }], usage: { input: 1, output: 2, cacheRead: 0, cacheWrite: 0, totalTokens: 3, cost: { input: 0, output: 0.04, cacheRead: 0, cacheWrite: 0, total: 0.04 } } });
 
@@ -103,4 +103,33 @@ describe("image generation assets", () => {
     const result = await tool.execute("call", { prompt: "draw", output_path: "asset" }, undefined, undefined, {} as never);
     expect(result.isError).toBe(true); expect(fs.existsSync(path.join(root, "asset.png"))).toBe(false);
   });
+});
+
+it("composes the image request from authorized matching notes only and respects revocation, edits and a fresh-style request",async()=>{
+  const {hashText}=await import("../memory/codec");
+  const {imageMemoryKeyInput,imageMemoryScope}=await import("../../../shared/native-ai");
+  const {root,store,permission}=setup();
+  const imageModel={provider:"fixture",model:"image"};
+  const key=(text:string)=>hashText(imageMemoryKeyInput(imageMemoryScope(imageModel),text));
+  const approved="- 书店招贴偏爱米色留白。",other="- 乐谱使用蓝色。";
+  const nativeAi={imageModel,imageMemoryKeys:[key(approved),key(other)]};
+  store.saveSettings({...store.getSettings(),nativeAi});
+  let document="# MEMORY\n\n"+approved+"\n"+other+"\n- 书店内部采购预算。";
+  const use=vi.fn(()=>({document,context:"书店。仅本机的对话信息"}));
+  const tool=createImageGenerationTool(root,store,permission,undefined,use);
+  const run=async(id:string,use_style=true)=>{
+    runtime.generateImages.mockResolvedValueOnce(response());
+    await tool.execute(id,{output_path:id,prompt:"绘制暖色封面",use_style},undefined,undefined,{} as never);
+    return JSON.stringify(runtime.generateImages.mock.calls.at(-1)?.[1]);
+  };
+  const body=await run("first");
+  expect(body).toContain("米色留白");
+  expect(body).not.toMatch(/蓝色|采购预算|仅本机/u);
+  expect(await run("bypass",false)).not.toContain("米色留白");
+  document=approved+"改过";
+  expect(await run("modified")).not.toContain("米色留白");
+  document=approved;
+  store.saveSettings({...store.getSettings(),nativeAi:{imageModel}});
+  expect(await run("revoked")).not.toContain("米色留白");
+  expect(use).toHaveBeenCalledTimes(2);
 });

@@ -21,7 +21,8 @@ it("超长文本截断，避免把整段结论搬进项目背景", () => {
   expect(digest.lastAssistant!.endsWith("…")).toBe(true);
 });
 
-it("纯问候不算值得记的项目进展", () => {
+it("短确认不抹掉已有的项目进展", () => {
+  expect(worthRemembering({turns:3,lastUser:"好的",lastAssistant:"已修复。"})).toBe(true);
   expect(worthRemembering(digestMessages([{ role: "user", text: "你好" }, { role: "assistant", text: "在" }]))).toBe(false);
   expect(worthRemembering(digestMessages(messages))).toBe(true);
 });

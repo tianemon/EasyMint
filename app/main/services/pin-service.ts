@@ -9,7 +9,7 @@
  */
 
 import { readFileSync, writeFileSync, existsSync, mkdirSync } from "node:fs";
-import type {PinChecklist} from "../../shared/pin-checklist";
+import {pinEditSchema, pinChecklistItemsSchema, type PinChecklist} from "../../shared/pin-checklist";
 import {randomUUID} from "node:crypto";
 import path from "node:path";
 import { emHome } from "../utils/paths";
@@ -19,6 +19,8 @@ const pinsPath = () => path.join(emHome(), "session-pins.json");
 export interface Pin {
   id: string;
   sourceEntryId?: string;
+  revision?: number;
+  originalContent?: string;
   checklist?: PinChecklist;
   content: string;
   title: string;
@@ -72,6 +74,34 @@ export function checkPinItem(sid:string,id:string,itemId:string,checked:boolean)
   return {changed,checklist};
 }
 
+export function editPin(sid: string, pinId: string, input: unknown) {
+  const edit = pinEditSchema.parse(input);
+  const pins = getPins(sid);
+  const pin = pins.find(p => p.id === pinId);
+  if (!pin) throw new Error("找不到本会话便签");
+  if ((pin.revision ?? 0) !== edit.revision) throw new Error("PIN_CONFLICT: 便签已更新，请重新读取");
+  if (edit.title !== undefined) pin.title = edit.title;
+  if (edit.content !== undefined) {
+    if (pin.checklist) throw new Error("请使用 rows 编辑清单");
+    pin.originalContent ??= pin.content;
+    pin.content = edit.content;
+  }
+  if (edit.rows) {
+    if (!pin.checklist) throw new Error("此便签不是清单");
+    const old = new Map(pin.checklist.items.map(item => [item.id, item]));
+    pin.checklist.items = pinChecklistItemsSchema.parse(edit.rows.map(({id, text}) => {
+      if (!id) return {id:randomUUID(), text, checked:false};
+      const item = old.get(id);
+      if (!item) throw new Error("找不到本清单条目");
+      return {...item, text};
+    }));
+  }
+  pin.revision = edit.revision + 1;
+  setPins(sid, pins);
+  notifyPinChange(sid);
+  return {pinId, revision:pin.revision, items:pin.checklist?.items};
+}
+
 /** Layout saves from older UI snapshots must not overwrite freshly arrived model pins/checks. */
 export function savePinLayout(sid:string,incoming:Pin[]) {
   if (!Array.isArray(incoming)) throw new Error("无效的便签布局");
@@ -89,18 +119,36 @@ export function savePinLayout(sid:string,incoming:Pin[]) {
   });
   setPins(sid,pins);
 }
+export function dockPin(sid: string, id: string, edge?: NonNullable<Pin["edge"]>) {
+  const pins = getPins(sid);
+  const pin = pins.find(p => p.id === id);
+  if (!pin) throw new Error("找不到本会话便签");
+  const side = edge ?? pin.edge ?? "right";
+  if (!pin.minimized || pin.edge !== side) {
+    pin.minimized = true;
+    pin.edge = side;
+    setPins(sid, pins);
+    notifyPinChange(sid);
+  }
+  return { pinId: id, minimized: true, edge: side };
+}
+
 export function removePin(sid:string,id:string) {
   const pins=getPins(sid); if(!pins.some(p=>p.id===id))return;
   setPins(sid,pins.filter(p=>p.id!==id));notifyPinChange(sid);
 }
 
-export function pinAssistantReply(sid:string,entryId:string,fullText:string,excerpt?:string) {
+export function initialPinPlacement(edge?: Pin["edge"]) {
+  return {x:-1,y:-1,...(edge ? {edge,minimized:true as const} : {})};
+}
+
+export function pinAssistantReply(sid:string,entryId:string,fullText:string,excerpt?:string,edge?:Pin["edge"]) {
   const content=excerpt?.trim() || fullText.trim();
   if(!content || !fullText.includes(content))throw new Error("选区不是该回复的连续原文，可改为钉住整条回复");
   const pins=getPins(sid);
-  const prior=pins.find(p=>!p.checklist && p.content===content && (!p.sourceEntryId||p.sourceEntryId===entryId));
+  const prior=pins.find(p=>!p.checklist && (p.originalContent ?? p.content)===content && (!p.sourceEntryId||p.sourceEntryId===entryId));
   if(prior)return {id:prior.id,alreadyPinned:true};
   const id=randomUUID();
-  setPins(sid,[...pins,{id,sourceEntryId:entryId,title:content.split("\n")[0]!.replace(/^#+\s*/, "").slice(0,20),content,x:-1,y:-1,createdAt:Date.now()}]);
+  setPins(sid,[...pins,{id,sourceEntryId:entryId,title:content.split("\n")[0]!.replace(/^#+\s*/, "").slice(0,20),content,...initialPinPlacement(edge),createdAt:Date.now()}]);
   notifyPinChange(sid);return {id,alreadyPinned:false};
 }

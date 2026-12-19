@@ -136,13 +136,10 @@ export const DEVELOPMENT_ALLOWED_DOMAINS: readonly string[] = [
   "public.ecr.aws",
   "k8s.io",
 
-  // ── 运行时 / 二进制分发（Electron、Playwright、字体） ────────────
+  // ── 运行时 / 二进制分发（Electron、字体） ────────────
   "electronjs.org",
   "*.electronjs.org",
   "storage.googleapis.com",
-  "playwright.azureedge.net",
-  "playwright.download.prss.microsoft.com",
-  "cdn.playwright.dev",
   "fonts.googleapis.com",
   "fonts.gstatic.com",
 
@@ -291,7 +288,7 @@ export function sandboxProfileOptions(): { allowPty: boolean; allowAppleEvents: 
  * 沙盒外豁免的命令（**必须自建沙盒 / 依赖宿主 GUI 会话，在 seatbelt 内结构性跑不了**）。
  *
  * 每一条都有实测依据，不是"被拦了不方便"：
- * - **Chromium 系（`playwright` / `chrome-headless-shell` 等）**：Chromium 会给自己的子进程
+ * - **Chromium 系（`chromium` / `chrome-headless-shell` 等）**：Chromium 会给自己的子进程
  *   apply 沙盒，而 macOS 不允许在已沙盒的进程里再 apply →
  *   `sandbox initialization failed: Operation not permitted` 崩。三组对照实测过：
  *   裸跑崩 / `sandbox-exec -p '(allow default)'` 跑普通命令正常 / 加 `--no-sandbox` 成功。
@@ -305,7 +302,6 @@ export function sandboxProfileOptions(): { allowPty: boolean; allowAppleEvents: 
  */
 export const SANDBOX_EXCLUDED_COMMANDS: readonly string[] = [
   // 浏览器自动化（Chromium 自建沙盒，嵌套必崩）
-  "playwright",
   "chromium",
   "chrome",
   "google-chrome",
@@ -323,10 +319,10 @@ export const SANDBOX_EXCLUDED_COMMANDS: readonly string[] = [
   "xdg-open",
 ];
 
-/** 会包装别的命令的包管理执行器（`npx playwright …` 这类要看到第二段 token 才判得出）。 */
+/** 会包装别的命令的包管理执行器（`npx chromium …` 这类要看到第二段 token 才判得出）。 */
 const PACKAGE_RUNNERS = new Set(["npx", "bunx", "pnpm", "yarn", "npm", "dlx", "corepack"]);
 
-/** 执行器的子命令（跳过它们才看得到真正要跑的程序：`pnpm dlx playwright` / `npm exec playwright`）。 */
+/** 执行器的子命令（跳过它们才看得到真正要跑的程序：`pnpm dlx chromium` / `npm exec chromium`）。 */
 const RUNNER_SUBCOMMANDS = new Set(["dlx", "exec", "x"]);
 
 /** 命令首 token 的规范化（去引号、取 basename、小写）——与 agent-permission-service 同判据。 */
@@ -338,7 +334,7 @@ function commandBasename(token: string): string {
  * 该命令是否应在**沙盒外**执行（见 `SANDBOX_EXCLUDED_COMMANDS` 的逐条依据）。
  *
  * 只认不含 shell 操作符的单一命令首 token（跳过 `VAR=x` 前缀与 `env`/`command`/`nohup` 等包装器），
- * 以及包管理器执行器的**第二段**（`npx playwright`）。
+ * 以及包管理器执行器的**第二段**（`npx chromium`）。
  *
  * `open` / `xdg-open` 只接受单个 http(s) URL；打开本地文件或指定应用不属于标准档兼容能力。
  * 本函数仍只是兼容性兜底：被豁免程序及其自身参数会在沙盒外运行。
@@ -370,7 +366,7 @@ export function isSandboxExcludedCommand(command: string): boolean {
   if (SANDBOX_EXCLUDED_COMMANDS.includes(head)) return true;
   if (!PACKAGE_RUNNERS.has(head)) return false;
   // 包管理器执行器：找它后面第一个**非 flag、非子命令**的 token
-  // （`npx playwright` / `npx -y playwright` / `pnpm dlx playwright` / `npm exec playwright`）
+  // （`npx chromium` / `npx -y chromium` / `pnpm dlx chromium` / `npm exec chromium`）
   const rest = words.slice(index + 1).filter((word) => !word.startsWith("-"));
   let subIndex = 0;
   while (RUNNER_SUBCOMMANDS.has(commandBasename(rest[subIndex] ?? ""))) subIndex++;

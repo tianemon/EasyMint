@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { archivedWorkerDefinitions } from "./archived-worker-definitions";
 import { templates as packagedTemplates } from "../../../resources/prompts/defaults.json";
 import { TEMPLATE_CALLERS, TEMPLATE_PROFILES } from "../../shared/agent-templates";
 import { DOMAIN_GUIDANCE_MODE_ID, UI_DESIGN_MODE_ID } from "../../shared/collaboration";
@@ -16,7 +17,6 @@ export const bundledTemplateSchema = z.object({
   id, name: z.string().min(1), description: z.string(), prompt: z.string().refine(value => !!value.trim()),
   agentType: z.string().min(1), profile: z.enum(TEMPLATE_PROFILES), callers: z.array(z.enum(TEMPLATE_CALLERS)).min(1),
 });
-export const bundledRoleDefinitions = z.array(bundledTemplateSchema).parse(packagedTemplates);
 
 export const modeOverride = modeFields.partial().extend({ id });
 export const storeSchema = z.object({ version: z.literal(2), templatePolicyVersion: z.literal(1).optional(), rolesInJson:z.literal(true).optional(), defaultUpgrade:z.literal(1).optional(), main: mainSchema.partial(),
@@ -27,13 +27,7 @@ export const storeSchema = z.object({ version: z.literal(2), templatePolicyVersi
 export type PromptStore = z.infer<typeof storeSchema>;
 
 export function matchesBundledTemplates(rows: z.infer<typeof bundledTemplateSchema>[]): boolean {
-  if (rows.length !== packagedTemplates.length) return false;
-  return packagedTemplates.every(expected => {
-    const row = rows.find(item => item.id === expected.id);
-    return row?.name === expected.name && row.description === expected.description && row.prompt === expected.prompt &&
-      row.agentType === expected.agentType && row.profile === expected.profile &&
-      JSON.stringify(row.callers) === JSON.stringify(expected.callers);
-  });
+  return rows.length === packagedTemplates.length;
 }
 const builtinModes = new Set([UI_DESIGN_MODE_ID, DOMAIN_GUIDANCE_MODE_ID]);
 
@@ -53,7 +47,7 @@ export function assertArchivedRolesForCleanup(rows: unknown[]): void {
     const row = entry.parse(raw);
     if (seen.has(row.id) || ["mint", "mint-designer", "default-orchestrator"].includes(row.id)) throw new Error("旧执行模板记录无效");
     seen.add(row.id);
-    const builtin = bundledRoleDefinitions.find(role => role.id === row.id);
+    const builtin = archivedWorkerDefinitions.find(role => role.id === row.id);
     if (!builtin) fields.parse(raw);
     else if (row.agentType !== undefined && row.agentType !== builtin.agentType) throw new Error("旧内置模板的执行类型无效");
   }

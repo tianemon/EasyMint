@@ -4,6 +4,7 @@ import { createRoot } from "react-dom/client";
 import { expect, it, vi } from "vitest";
 import type { VoiceHoldShortcut } from "@shared/voice-input";
 import { startVoiceCapture, type VoiceCapture } from "../lib/voice-capture";
+import { Modal } from "./ui/Modal";
 import { VoiceInputButton } from "./VoiceInputButton";
 
 vi.mock("../lib/voice-capture", () => ({ startVoiceCapture: vi.fn() }));
@@ -46,10 +47,10 @@ it("transcribes on release, cancels a hold released during permission, and retai
     expect(startCapture).toHaveBeenCalledOnce();
     expect(transcribe).not.toHaveBeenCalled();
     const recordingButton = fixture.querySelector<HTMLButtonElement>(".voice-input-trigger[data-recording='true']");
-    const stopGlyph = recordingButton?.querySelector("svg[viewBox='0 0 24 24'] > rect");
-    expect(stopGlyph).not.toBeNull();
-    expect(["x", "y", "width", "height", "rx", "fill"].map(attr => stopGlyph?.getAttribute(attr)))
-      .toEqual(["5", "5", "14", "14", "2.5", "currentColor"]);
+    const stopGlyph = recordingButton?.querySelector("svg.lucide-square");
+    expect(stopGlyph?.getAttribute("width")).toBe("15");
+    expect(stopGlyph?.getAttribute("fill")).toBe("currentColor");
+    expect(stopGlyph?.querySelector("rect")).not.toBeNull();
     await hold("release");
     expect(transcribe).toHaveBeenCalledOnce();
     expect(onText).toHaveBeenCalledExactlyOnceWith("语音草稿");
@@ -99,4 +100,22 @@ it("joins an in-flight stop; repeated Send delivers once using the latest draft,
     await click(".voice-input-trigger");await click(".send");owner="b";await mount();
     await act(async()=>complete({ok:true,text:"旧会话"}));expect(sent).toHaveLength(1);
   }finally{await act(async()=>root.unmount());node.remove();vi.unstubAllGlobals();}
+});
+
+it("routes the shortcut exclusively to the top child composer and keeps the parent shortcut after closing", async()=>{
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT",true);
+  const active=vi.fn(async()=>{}),parent=vi.fn(),child=vi.fn();
+  vi.stubGlobal("electronAPI",{platform:"darwin",voiceInput:{setHoldShortcutActive:active,onHoldShortcut:()=>()=>{},transcribe:async()=>({ok:true,text:"限定输入"})}});
+  vi.stubGlobal("navigator",{mediaDevices:{getUserMedia:vi.fn()}});
+  vi.mocked(startVoiceCapture).mockResolvedValue({stop:async()=>new ArrayBuffer(46),level:()=>0});
+  const host=document.body.appendChild(document.createElement("div"));const root=createRoot(host);
+  const render=(show:boolean)=>act(async()=>root.render(<><VoiceInputButton active owner="parent" onText={parent}/>{show&&<Modal onClose={()=>{}}><div aria-modal="true"><VoiceInputButton active owner="child" onText={child}/></div></Modal>}</>));
+  const toggle=()=>act(async()=>{window.dispatchEvent(new KeyboardEvent("keydown",{code:"KeyM",metaKey:true,shiftKey:true,cancelable:true}));});
+  try {
+    await render(true);await toggle();await toggle();
+    expect(child).toHaveBeenCalledExactlyOnceWith("限定输入");expect(parent).not.toHaveBeenCalled();
+    await render(false);expect(active).toHaveBeenCalledExactlyOnceWith(true);
+    await toggle();await toggle();expect(parent).toHaveBeenCalledExactlyOnceWith("限定输入");
+  } finally {await act(async()=>root.unmount());host.remove();vi.unstubAllGlobals();}
+  expect(active).toHaveBeenLastCalledWith(false);
 });

@@ -95,11 +95,19 @@ test('fetchPairingPayload / parsePairingObject：过期、字段缺失、空地�
   });
 });
 
-test('parsePairingPayload(string) 旧长载荷兼容仍在', () => {
+test('requestPairingPayload：向 ./pair/new.json 现场申请，并校验返回对象', async () => {
   const offer = makeOffer();
-  const payload = Buffer.from(JSON.stringify(offer)).toString('base64url');
-  assert.deepEqual(web.parsePairingPayload(payload), offer);
-  assert.throws(() => web.parsePairingPayload('!!!'), /配对二维码内容不完整/);
+  const calls = [];
+  await withFetch(async (url, init) => {
+    calls.push({ url, init });
+    return okJson(offer)();
+  }, async () => {
+    assert.deepEqual(await web.requestPairingPayload(), offer);
+  });
+  assert.deepEqual(calls, [{ url: './pair/new.json', init: { cache: 'no-store' } }]);
+  await withFetch(okJson(makeOffer({ expiresAt: 1 })), async () => {
+    await assert.rejects(web.requestPairingPayload(), /配对二维码已过期/);
+  });
 });
 
 // ── App 配对入口（静态源码断言，无 DOM 环境） ─────────────────

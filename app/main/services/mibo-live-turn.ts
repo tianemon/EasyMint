@@ -110,6 +110,10 @@ export class LiveTurn {
     return true;
   }
 
+  resultDeliveryFailed(requestId:string){
+    this.notice={id:requestId,kind:"resultDeliveryFailed"};
+  }
+
   confirm(id:string,revision:number,text:string) {
     const previous=this.candidate,pending=this.state(false).pending;
     if(this.phase!=="connected"||!previous||!pending||id!==previous.id||revision!==pending.revision)

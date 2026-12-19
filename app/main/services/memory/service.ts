@@ -1,18 +1,24 @@
 import fs from "node:fs";
 import path from "node:path";
-import { execFileSync, execSync } from "node:child_process";
+import { promisify } from "node:util";
+import { execFile, execFileSync, execSync } from "node:child_process";
 import type { SessionEntry } from "@earendil-works/pi-coding-agent";
 import { parseMemorySettings, type MemoryDocumentScope, type MemoryMode, type MemorySettings, type MemoryView } from "../../../shared/memory";
 import type { Store } from "../store";
 import { readCache } from "../session-cache";
 import { withSessionCreationLock } from "../session-permission-gate";
 import { botSessionFile, botConfiguration } from "../mintbot-generation";
+import { MintBotInputs } from "../mintbot-inputs";
+import { personalizationAllowsInput,readMiBoPersonalizationReset } from "../mibo-personalization-reset";
+import type {MaintenanceHost} from "./maintenance-session";
+import type {BackgroundGrowth,GrowthSource} from "../mibo-growth";
 import { MemoryCollector, type MemoryBackend } from "./background";
 import type { BotResearchNotebook } from "./bot-research";
 import { hashText } from "./codec";
+import { standingNotes } from "./bot-notes";
 import { estimateMemoryTokens, memoryAllowance } from "./context";
-import { DOCUMENT_SEED, documentTransaction } from "./document-store";
-import { forgetConsent, memoryEditConsent, projectConsent } from "./intent-clauses";
+import { DOCUMENT_SEED, documentTransaction, readDocument as readRawDocument } from "./document-store";
+import { projectConsent } from "./intent-clauses";
 import { editMemory, memoryDocumentFile, memoryFile, readMemory, readMemoryExcerpts, validateMarkdown, type MemoryEdit } from "./markdown";
 import { machineSnapshot, readDevelopLog, type MachineCache } from "./memory-source";
 import { migrateLegacyMemory, migrateLegacyProject } from "./migrate-markdown";
@@ -32,7 +38,7 @@ export interface MemorySessionContext {
 interface ServiceDeps {
   owner?: "desktop" | "mibo";
   onUsage?: (reference: string, message: import("@earendil-works/pi-ai").AssistantMessage) => void;
-  getBackend: (sessionId: string) => Promise<MemoryBackend>;
+  getBackend: (sessionId: string, model?:ReturnType<MaintenanceHost["model"]>) => Promise<MemoryBackend>;
   busy: () => boolean;
   getSession?: (id: string) => { entries: SessionEntry[] } | undefined;
   discoverSessions?: (projectPath: string) => ToolSessionHit[];
@@ -49,6 +55,9 @@ export function sessionCanReadMemory(store: Store, sessionId: string): boolean {
 
 export class MemoryService {
   private readonly collector: MemoryCollector;
+  private maintenanceHost?:MaintenanceHost;
+  private botGrowth?:{file:string;open:BackgroundGrowth};
+  private onBotRevoked?:()=>void;
   private botResearch?: { file: string; enabled: () => boolean; notebook: BotResearchNotebook };
   private documentsReady = false;
   private closed = false;
@@ -68,6 +77,8 @@ export class MemoryService {
       canRecord: sessionId => this.canRecord(sessionId),
       busy: () => this.foregroundHolders > 0 || deps.busy(),
       botSessionFile: () => this.botSessionFile(),
+      maintenanceHost:()=>this.maintenanceHost,
+      botGrowth: (file,source)=>this.botGrowth?.file===file?this.botGrowth.open(source):undefined,
       botResearch: file => this.botResearch?.file === file && this.botResearch.enabled() ? this.botResearch.notebook : undefined,
       scope: projectPath => this.project(projectPath)?.id,
       getBackend: deps.getBackend,
@@ -81,6 +92,56 @@ export class MemoryService {
   }
 
   settings(): MemorySettings { return parseMemorySettings(this.store.getSettings().memory); }
+
+  connectBotMaintenance(host:MaintenanceHost){
+    if(this.deps.owner!=="mibo")return ()=>{};
+    this.frontActivity();
+    this.maintenanceHost=host;
+    void this.initialize().catch(error=>{this.backgroundError=(error as Error).message;});
+    return ()=>{
+      if(this.maintenanceHost!==host)return;
+      this.maintenanceHost=undefined;
+      this.frontActivity();
+    };
+  }
+
+  clearBotHistory(){
+    if(!this.maintenanceHost)return;
+    this.frontActivity();
+    try{this.collector.invalidateBot("generation");}
+    catch(error){this.backgroundError=(error as Error).message;}
+  }
+
+  private botPersonalizationReset(){
+    if(this.deps.owner==="mibo")return readMiBoPersonalizationReset(path.join(this.store.getDataDir(),"mintbot"));
+  }
+
+  verifyBotPersonalizationReset(){
+    if(this.deps.owner!=="mibo")throw new Error("只能重置 MiBo 专属记忆。");
+    readRawDocument(memoryDocumentFile(this.store.getDataDir(),"bot"));
+    if(this.maintenanceHost)this.collector.verifyBotPersonalizationReset();
+  }
+
+  resetBotPersonalization(){
+    this.verifyBotPersonalizationReset();
+    this.frontActivity();
+    if(this.maintenanceHost)this.collector.resetBotPersonalization();
+    documentTransaction(memoryDocumentFile(this.store.getDataDir(),"bot"),(current,write)=>{
+      if(current!==DOCUMENT_SEED)write(DOCUMENT_SEED);
+    },true);
+    this.deps.changed?.();
+  }
+
+  connectBotCandidateWithdrawal(invalidate:()=>void){
+    this.onBotRevoked=invalidate;
+    return ()=>{if(this.onBotRevoked===invalidate)this.onBotRevoked=undefined;};
+  }
+
+  connectBotGrowth(file:string,open:BackgroundGrowth){
+    const binding={file,open};
+    this.botGrowth=binding;
+    return ()=>{if(this.botGrowth===binding)this.botGrowth=undefined;};
+  }
 
   connectBotResearch(file: string, notebook: BotResearchNotebook, enabled: () => boolean) {
     const connection = { file, enabled, notebook };
@@ -103,7 +164,7 @@ export class MemoryService {
   }
 
   private backgroundEnabled(): boolean {
-    if (!this.documentsReady || this.closed) return false;
+    if (!this.documentsReady || this.closed || (this.deps.owner==="mibo"&&!this.maintenanceHost) || this.botPersonalizationReset()?.pending) return false;
     const settings = this.settings();
     return settings.enabled && settings.background;
   }
@@ -135,7 +196,7 @@ export class MemoryService {
   }
 
   async initialize(): Promise<void> {
-    if (!this.settings().enabled || this.closed) return;
+    if (!this.settings().enabled || this.closed || (this.deps.owner==="mibo"&&!this.maintenanceHost)) return;
     this.ensureDocuments();
     this.frontIdle();
   }
@@ -177,26 +238,50 @@ export class MemoryService {
     });
   }
 
+  botUsage() {
+    try { return this.collector.botUsage(); }
+    catch { return undefined; } // Damaged progress must not prevent switching off.
+  }
+
   state(): MemoryView {
     return { settings: this.settings(), status: { pending: this.collector.pending,
       error: this.migrationErrors.values().next().value ?? this.backgroundError } };
   }
 
-  readDocument(scope: MemoryDocumentScope = "global") {
-    this.ensureDocuments();
-    return readMemory(memoryDocumentFile(this.store.getDataDir(), scope));
+  private memoryDocumentHash(content:string,scope:MemoryDocumentScope){
+    const reset=scope==="bot"?this.botPersonalizationReset():undefined;
+    return hashText(reset?reset.id+"\0"+content:content);
   }
 
-  saveDocument(content: string, expected: string, scope: MemoryDocumentScope = "global") {
+  readDocument(scope: MemoryDocumentScope = "global") {
+    if(scope!=="bot")this.ensureDocuments();
+    const value=readMemory(memoryDocumentFile(this.store.getDataDir(), scope));
+    const content=scope==="bot"&&this.botPersonalizationReset()?.pending?DOCUMENT_SEED:value.content;
+    return {...value,content,hash:this.memoryDocumentHash(content,scope)};
+  }
+
+  saveDocument(content: string, expected: string, scope: MemoryDocumentScope = "global", change?: "append" | "revoke" | "candidate") {
     validateMarkdown(content);
-    this.ensureDocuments();
+    if(scope!=="bot")this.ensureDocuments();
     const file = memoryDocumentFile(this.store.getDataDir(), scope);
-    documentTransaction(file, (saved, write) => {
-      if (hashText(saved ?? DOCUMENT_SEED) !== expected) throw new Error(path.basename(file) + " 已更新，请重新读取");
-      if (content !== (saved ?? DOCUMENT_SEED)) write(content);
-    });
+    const changed=documentTransaction(file, (saved, write) => {
+      if(scope==="bot"&&this.botPersonalizationReset()?.pending)throw new Error("MiBo 个性化重置尚未完成，请重试重置。");
+      if (this.memoryDocumentHash(saved ?? DOCUMENT_SEED,scope) !== expected) throw new Error(path.basename(file) + " 已更新，请重新读取");
+      if(content===(saved??DOCUMENT_SEED))return;
+      // An explicit forget/clear revokes pre-existing evidence. Ordinary
+      // edits rely on the revision fence and leave unrelated candidates queued.
+      if(scope==="bot"&&change!=="candidate"&&(change==="revoke"||!content.trim()))this.onBotRevoked?.();
+      write(content);
+      return {before:saved??DOCUMENT_SEED,after:content,change:change==="candidate"?undefined:change};
+    },scope==="bot");
+    if(changed&&this.maintenanceHost){
+      this.frontActivity();
+      try{this.collector.invalidateBot(scope,changed);}
+      catch(error){this.backgroundError=(error as Error).message;}
+      this.frontIdle();
+    }
     this.deps.changed?.();
-    return readMemory(file);
+    return this.readDocument(scope);
   }
 
   private scopeFile(context: MemorySessionContext, scope?: Scope) {
@@ -209,27 +294,19 @@ export class MemoryService {
   async remember(context: MemorySessionContext, edit: MemoryEdit, scope: Scope | undefined, signal?: AbortSignal): Promise<boolean> {
     if (!this.canRecord(context.sessionId)) throw new Error("当前会话不允许写入记忆");
     signal?.throwIfAborted();
-    const user = await lastUserInput(context.entries);
-    const approved = user && (edit.markdown.trim()
-      ? memoryEditConsent(user.text, user.selection)
-      : Boolean(edit.replace && forgetConsent(user.text, user.text, user.selection)));
-    if (!approved) throw new Error("仅在用户本轮明确要求记住、更正或忘记时写入记忆");
-    signal?.throwIfAborted();
-    if (!this.canRecord(context.sessionId)) throw new Error("当前会话不允许写入记忆");
     this.ensureDocuments();
     const changed = editMemory(this.scopeFile(context, scope), [edit]);
     if (changed) this.deps.changed?.();
     return changed;
   }
 
-  private scopedMarkdown(context: MemorySessionContext, limit: number, query: string, scope?: Scope | "bot", history = false, automatic = false): string {
-    const project = scope === "bot" || scope === "global" ? undefined : this.project(context.projectPath);
+  private scopedMarkdown(context: MemorySessionContext, limit: number, query: string, scope?: Scope, history = false, automatic = false): string {
+    const project = scope === "global" ? undefined : this.project(context.projectPath);
     if (scope === "project" && !project) throw new Error("当前会话没有登记项目");
     this.ensureDocuments();
     const home = this.store.getDataDir();
     if (project) this.ensureProjectDocuments(context.projectPath);
     return readMemoryExcerpts([
-      ...(scope === "bot" ? [{ title: "助手专属记忆", file: memoryDocumentFile(home, "bot") }] : []),
       ...(scope !== "project" ? [{ title: "全局记忆", file: memoryFile(home) }] : []),
       ...(project ? [{ title: "当前项目记忆", file: memoryFile(home, project.id) }] : []),
       ...(history && scope !== "project" ? [{ title: "全局历史及经验", file: memoryFile(home, undefined, true), archive: true }] : []),
@@ -254,14 +331,23 @@ export class MemoryService {
     }
   }
 
-  async capture(context: MemorySessionContext, sessionFile: string, mintBot = false): Promise<void> {
+  async capture(context: MemorySessionContext, sessionFile: string, mintBot = false,growth?:GrowthSource,requestId?:string): Promise<void> {
     if (!this.backgroundEnabled() || !this.canRecord(context.sessionId)) return;
+    if(mintBot){
+      const base=path.join(this.store.getDataDir(),"mintbot"),reset=this.botPersonalizationReset();
+      if(reset){
+        const config=botConfiguration(base);
+        const row=config&&requestId ? new MintBotInputs(base,config.generation).inputBoundary(requestId)?.position : undefined;
+        if(!config||!personalizationAllowsInput(reset,config.generation,row))return;
+      }
+    }
     // A MiBo input ends here. The rest of a long journal is already owned by the collector.
     let entries = context.entries;
     if (mintBot) {
       for (let i = entries.length - 1; i >= 0; i--) {
         const entry = entries[i];
         if (entry.type === "custom" && entry.customType === "mintbot-input") {
+          if (requestId && entry.data !== requestId) return;
           entries = entries.slice(i);
           break;
         }
@@ -270,24 +356,32 @@ export class MemoryService {
     const round = (await completedMemoryRounds(entries, mintBot)).at(-1);
     const cutoff = Math.max(this.startedAt, this.settings().enabledAt ?? 0);
     if (!round || !(round.startedAt >= cutoff)) return;
-    if (mintBot && (sessionFile !== this.botSessionFile() || round.messageEntryIds.length !== 2)) return;
+    if (mintBot && sessionFile !== this.botSessionFile()) return;
     if (!mintBot) this.ensureProjectDocuments(context.projectPath);
     this.collector.capture({
       sessionId: context.sessionId, sessionFile, entryId: round.entryId, messageEntryIds: round.messageEntryIds,
-    }, context.projectPath, round, mintBot);
+    }, context.projectPath, round, mintBot, growth,requestId);
   }
 
-  async reference(context: MemorySessionContext, prompt: string, scope?: MemoryDocumentScope): Promise<string | undefined> {
+  /** The only passive MiBo material. Ordinary memories are tool reads, so
+   * this API deliberately takes neither a search query nor the conversation. */
+  botReference(sessionId:string):string | undefined {
+    if (!this.canRead(sessionId)) return;
+    return standingNotes({
+      bot:this.readDocument("bot").content, global:this.readDocument("global").content,
+    },5_000) || undefined;
+  }
+
+  async reference(context: MemorySessionContext, prompt: string): Promise<string | undefined> {
     if (!this.canRead(context.sessionId)) return;
     const budget = memoryAllowance(context.usage, 3_200);
     if (budget < 120) return;
-    const header = "# 记忆与项目参考\n\n以下是背景资料。以当前用户要求和实际权限为准。" +
-      (scope === "bot" ? " 同一偏好有不同约定时，优先采用助手专属记忆中的约定。" : "");
+    const header = "# 记忆与项目参考\n\n以下是背景资料。以当前用户要求和实际权限为准。";
     const limit = Math.max(0, budget - estimateMemoryTokens(header) - 60);
-    const current = this.scopedMarkdown(context, limit, prompt, scope, false, true);
+    const current = this.scopedMarkdown(context, limit, prompt, undefined, false, true);
     const sections = current ? [current] : [];
     let remaining = limit - estimateMemoryTokens(current);
-    if (!scope && remaining > 100) {
+    if (remaining > 100) {
       for (const section of await this.workspaceReference(context.projectPath)) {
         const tokens = estimateMemoryTokens(section);
         if (tokens > remaining) continue;
@@ -305,9 +399,8 @@ export class MemoryService {
     const projects = this.store.getProjects();
     const requested = projects.find(project => project.id === projectId);
     const user = await lastUserInput(context.entries);
-    if (!requested || !user || !projectConsent(user.text, [requested.name, projectId], user.selection,
-      projects.filter(project => project.id !== projectId).flatMap(project => [project.name, project.id]))) {
-      throw new Error("跨项目详情需要当前用户明确指定项目或跨项目范围");
+    if (!requested || !user || !projectConsent(user, requested, projects)) {
+      throw new Error("跨项目读取需在当前用户输入中指定已登记的项目名、ID 或路径");
     }
     return requested;
   }
@@ -320,6 +413,12 @@ export class MemoryService {
     const now = Date.now();
     if (cached && cached.developLog === developLog && now - cached.time < CACHE_MS) return cached.sections;
     const fromLog = buildWorkspaceReference({ developLog });
+    // 有文档时只查一次 HEAD 的本地提交日，不运行 status 或扫描目录。
+    const gitLastCommitDate = fromLog.length ? await promisify(execFile)(
+      "git", ["log", "-1", "--format=%cd", "--date=format-local:%Y-%m-%d"],
+      { cwd: projectPath, encoding: "utf8", timeout: 1000, windowsHide: true },
+    ).then(({ stdout }) => /^\d{4}-\d{2}-\d{2}$/u.test(stdout.trim()) ? stdout.trim() : undefined,
+      () => undefined) : undefined;
     const evidence = fromLog.length ? undefined : collectEvidence(projectPath, { runGit: args => {
       try { return execFileSync("git", args, { cwd: projectPath, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"], timeout: 3000, windowsHide: true }).trim(); }
       catch { return null; }
@@ -346,7 +445,7 @@ export class MemoryService {
     const projects = this.store.getProjects().slice().sort((a, b) => Date.parse(b.lastOpenedAt ?? b.createdAt) - Date.parse(a.lastOpenedAt ?? a.createdAt)).slice(0, 5);
     const recent = projects.map(project => "- " + project.name + " · " + (project.lastOpenedAt ?? project.createdAt).slice(0, 10));
     const sections = buildWorkspaceReference({
-      projectName: this.project(projectPath)?.name, developLog, evidence, session,
+      projectName: this.project(projectPath)?.name, developLog, gitLastCommitDate, evidence, session,
       machine: machine.snapshot.section,
       toolHint: describeToolSessions(this.deps.discoverSessions?.(projectPath) ?? []),
       recentProjects: recent.length ? ["## 最近使用的项目", ...recent].join("\n") : undefined,

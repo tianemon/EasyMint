@@ -57,10 +57,24 @@ function validDate(value:string):boolean {
 
 export function parseDevelopLog(text: string): DevelopLog {
   if (!text) return EMPTY_DEVELOP_LOG;
-  const source = text.replace(/\r\n?/gu, "\n");
+  // Markdown 示例不是项目事实；隔离围栏后再识别标题和日期。
+  let fence = "";
+  const source = text.replace(/\r\n?/gu, "\n").split("\n").map(line => {
+    const marker = /^ {0,3}(`{3,}|~{3,})/u.exec(line)?.[1];
+    if (fence) {
+      if (marker?.startsWith(fence) && line.trim() === marker) fence = "";
+      return "";
+    }
+    if (!marker) return line;
+    fence = marker;
+    return "";
+  }).join("\n");
   const snapshot: SnapshotEntry[] = [];
   const snapshotBlock=blockAt(source,SNAPSHOT_HEADING.test(source)?SNAPSHOT_HEADING:RECENT_HEADING);
-  for (const match of snapshotBlock.matchAll(SNAPSHOT_ENTRY)) {
+  // 旧导航页也会在文档标题后直接追加发布记录，不吸收其他章节的日期。
+  const intro = source.split(/^#{2,6}[ \t]/mu, 1)[0] ?? "";
+  const leading = intro.split(/\n[ \t]*\n/u).filter(p => p.trimStart().startsWith("**")).join("\n");
+  for (const match of `${snapshotBlock}\n${leading}`.matchAll(SNAPSHOT_ENTRY)) {
     if(!validDate(match[1]!))continue;
     snapshot.push({
       date: match[1]!,
@@ -79,7 +93,14 @@ export function parseDevelopLog(text: string): DevelopLog {
     const label=match[2]!,link=/\[([^\]]+)\]\(([^)]+)\)/u.exec(label);
     index.push({date:match[1]!,path:link?.[2] ?? "",summary:squeeze(label.replace(/\[([^\]]+)\]\([^)]+\)/gu,"$1"))});
   }
-  return { snapshot, index };
+  snapshot.sort((a, b) => b.date.localeCompare(a.date));
+  const seen = new Set<string>();
+  return { snapshot: snapshot.filter(item => {
+    const key = `${item.date} ${item.title}`;
+    if (seen.has(key)) return false;
+    seen.add(key);
+    return true;
+  }), index };
 }
 
 /** 记录覆盖到哪一天；调用方拿它和 git 最后提交日比，判断记录是否落后。 */
@@ -111,7 +132,7 @@ export interface RenderOptions {
   maxChars?: number;
   /** git 最后提交日；晚于记录时补一行"记录落后"。 */
   gitLastCommitDate?: string;
-  gitCommitsSince?: number;
+
 }
 
 /**
@@ -124,10 +145,14 @@ export function renderProjectSection(log: DevelopLog, options: RenderOptions = {
   const maxChars = options.maxChars ?? 700;
   const lines: string[] = [];
 
+  const latest = latestRecordDate(log);
+  const behindGit = latest && options.gitLastCommitDate && options.gitLastCommitDate > latest;
+  if (behindGit) lines.push(`记录落后：最近提交日 ${options.gitLastCommitDate} 晚于记录 ${latest}，请核对仓库现状。`);
   const current = log.snapshot[0];
   if (current) {
     const more = log.snapshot.slice(1, maxSnapshot).map((item) => `${shortDate(item.date)} ${item.title}`);
-    lines.push(`当前：${shortDate(current.date)} ${current.title}${current.body ? ` — ${clip(current.body, 110)}` : ""}`);
+    const label = behindGit || (latest && current.date < latest) ? "历史快照" : "当前";
+    lines.push(`${label}：${shortDate(current.date)} ${current.title}${current.body ? ` — ${clip(current.body, 110)}` : ""}`);
     for (const item of more) lines.push(`　　　${item}`);
   }
 
@@ -137,12 +162,6 @@ export function renderProjectSection(log: DevelopLog, options: RenderOptions = {
     for (const item of stream) {
       lines.push(` ${shortDate(item.date)} ${clip(item.summary, 60)}`);
     }
-  }
-
-  const latest = latestRecordDate(log);
-  if (options.gitLastCommitDate && latest && options.gitLastCommitDate > latest) {
-    const count = options.gitCommitsSince ?? 0;
-    lines.push(`（记录落后：${options.gitLastCommitDate} 之后还有 ${count} 次提交未记录）`);
   }
 
   if (!lines.length) return "";

@@ -45,3 +45,12 @@ it("does not turn an ordinary user message into process, or absorb a separate ex
  const trigger={...notice("flow"),details:{kind:"flow",startsExecution:true}};
  const turns=buildTurnPresentations([terminal,trigger,tail],false);expect(turns.has(1)).toBe(false);expect(turns.get(0)).not.toBe(turns.get(2));
 });
+
+it("keeps a previously saved command link clickable in history",async()=>{
+ const msg={...notice("human-action"),text:"⏺ 命令交互 - 等待你操作\n可能相关的链接: https://example.com/login/device"};
+ await act(async()=>root.render(renderSystem(msg)));
+ const button=container.querySelector<HTMLButtonElement>(".msg-system-flow > button")!;
+ expect(button.textContent).toContain("等待你操作");
+ await act(async()=>button.click());
+ expect(container.querySelector("a")?.href).toBe("https://example.com/login/device");
+});

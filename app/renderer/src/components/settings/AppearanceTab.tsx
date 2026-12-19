@@ -132,7 +132,7 @@ export function AppearanceTab(): JSX.Element {
       {/* 状态指示光效 */}
       <section>
         <h3 className="text-sm font-medium text-text-secondary mb-2">{uiText("ui.AppearanceTab.statusLighting")}</h3>
-        <div className="bg-surface-alt rounded-[var(--radius-lg)] px-4 py-3 space-y-4">
+        <div className="appearance-lighting bg-surface-alt rounded-[var(--radius-lg)] px-4 py-3 space-y-4">
           {/* 亮/暗编辑模式切换 */}
           <div className="inline-flex rounded-[var(--radius-lg)] overflow-hidden bg-surface">
             {(["light", "dark"] as const).map((m) => (
@@ -140,9 +140,8 @@ export function AppearanceTab(): JSX.Element {
                 key={m}
                 type="button"
                 onClick={() => setEditMode(m)}
-                className={`px-4 py-1.5 text-xs transition-all ${
-                  editMode === m ? "bg-accent-soft text-accent font-medium" : "text-text-secondary em-hover-control"
-                }`}
+                aria-pressed={editMode === m}
+                className="px-4 py-1.5 text-xs font-medium"
               >
                 {m === "light" ? uiText("ui.AppearanceTab.light") : uiText("ui.AppearanceTab.dark")}
               </button>
@@ -158,11 +157,8 @@ export function AppearanceTab(): JSX.Element {
                   key={p.id}
                   type="button"
                   onClick={() => setGlowEffect(p.id)}
-                  className={`text-left px-3 py-2 rounded-[var(--radius-lg)] transition-all ${
-                    glowEffect === p.id
-                      ? "bg-[var(--preset-active)] text-text-primary"
-                      : "bg-[var(--preset-idle)] hover:shadow-[inset_0_0_0_999px_var(--preset-hover)] text-text-secondary"
-                  }`}
+                  aria-pressed={glowEffect === p.id}
+                  className="text-left px-3 py-2 rounded-[var(--radius-lg)]"
                 >
                   <span className="text-xs font-medium block">{p.label}</span>
                   <span className="text-[length:var(--text-2xs)] text-text-muted">{p.desc}</span>
@@ -196,9 +192,8 @@ export function AppearanceTab(): JSX.Element {
                       key={s}
                       type="button"
                       onClick={() => setStatusTextStyle(s)}
-                      className={`px-3 py-1 text-xs transition-all ${
-                        statusTextStyle === s ? "bg-accent-soft text-accent font-medium" : "text-text-secondary em-hover-control"
-                      }`}
+                      aria-pressed={statusTextStyle === s}
+                      className={`px-3 py-1 text-xs${statusTextStyle === s ? " font-medium" : ""}`}
                     >
                       {s === "solid" ? uiText("ui.AppearanceTab.singleColor") : uiText("ui.AppearanceTab.shimmer")}
                     </button>

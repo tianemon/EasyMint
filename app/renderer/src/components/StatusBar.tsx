@@ -1,3 +1,4 @@
+import { ChevronRight } from "lucide-react";
 import { uiText, useUiLocale, appText } from "../lib/i18n";
 import { useEffect, useMemo, type CSSProperties } from "react";
 // useRef / useState 随旧符号动画一并停用，恢复旧动画时加回
@@ -161,12 +162,10 @@ export function StatusBar({ sessionId, expanded, onToggle, showCompletedOutcome 
         {icon === "thinking" ? <ThinkingIcon /> : icon ? <ToolIcon name={icon} /> : <ModelGlyph animated={busy && !waiting} />}
       </span>
       {text
-        ? <span className="min-w-0 truncate text-xs font-medium" style={textStyle} title={activity?.fullText ?? appText(text)} role="status">{activity ? text : appText(text)}</span>
+        ? <span className="min-w-0 truncate text-xs font-medium" style={textStyle} data-em-tooltip={activity?.fullText ?? appText(text)} role="status">{activity ? text : appText(text)}</span>
         : null}
       {onToggle && (
-        <svg width="12" height="12" viewBox="0 0 16 16" fill="none" aria-hidden="true" className="shrink-0" style={{ transform: expanded ? "rotate(90deg)" : undefined }}>
-          <path d="m6 3 5 5-5 5" stroke="currentColor" strokeWidth="1.5" />
-        </svg>
+        <ChevronRight size={12} className="shrink-0" style={{ transform: expanded ? "rotate(90deg)" : undefined }} aria-hidden="true" />
       )}
     </>
   );

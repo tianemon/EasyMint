@@ -4,6 +4,7 @@ import os from "node:os";
 import path from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { z } from "zod";
+import { miBoBuildVersion } from "./services/mibo-version";
 import { miBoDeploymentMode } from "../shared/mibo-runtime";
 
 const [command, ...args] = process.argv.slice(2);
@@ -39,12 +40,15 @@ async function main() {
     console.log(JSON.stringify(result));
     return;
   }
+  if (config.version !== undefined && config.version !== miBoBuildVersion) {
+    throw new Error("MiBo 启动版本与当前运行件不一致，请使用同一构建的部署包。");
+  }
   const root = path.resolve(config.root ?? path.join(os.homedir(), ".mibo-host"));
   mkdirSync(root, { recursive: true, mode: 0o700 });
   process.env.EASYMINT_HOME = root;
   process.env.PI_CODING_AGENT_DIR = path.join(root, "agent");
   if (config.resources) process.env.EASYMINT_MIBO_RESOURCES = path.resolve(config.resources);
-  if (config.version) process.env.EASYMINT_MIBO_VERSION = config.version;
+  process.env.EASYMINT_MIBO_VERSION = miBoBuildVersion;
   if (command === "transfer-out" || command === "transfer-in") {
     const { transferMiBoOut, transferMiBoIn } = await import("./services/mibo-transfer");
     const folder = command === "transfer-out" ? config.output : config.source;

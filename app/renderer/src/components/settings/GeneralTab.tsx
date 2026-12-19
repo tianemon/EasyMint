@@ -3,6 +3,7 @@ import "../../lib/i18n";
 import { useEffect, useState } from "react";
 import { useSettingsStore } from "../../stores/settings-store";
 import { EnvPanel } from "../env/EnvPanel";
+import { LinkBrowserSetting } from "./LinkBrowserSetting";
 import { WindowCloseNoticeSetting } from "./WindowCloseNoticeSetting";
 import { PiImportSection } from "./PiImport";
 import { VoiceInputSettingsSection } from "./VoiceInputSettings";
@@ -122,6 +123,7 @@ export function GeneralTab({ environmentTarget }: { environmentTarget?: string }
         </div>
       </section>
 
+      <LinkBrowserSetting />
       <WindowCloseNoticeSetting />
 
       {/* Context threshold */}
@@ -132,7 +134,7 @@ export function GeneralTab({ environmentTarget }: { environmentTarget?: string }
             <input
               type="range"
               min="60"
-              max="80"
+              max="85"
               step="5"
               value={contextThreshold}
               onChange={(e) => setContextThreshold(Number(e.target.value))}

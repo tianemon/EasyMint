@@ -154,7 +154,7 @@ it("pins and unpins only the selected assistant bubble and checks the independen
     await act(async()=>el.querySelector<HTMLButtonElement>(".mintbot-note-action")!.click());
     expect(setPin).toHaveBeenCalledWith({generation,ref,pinned:true});
     expect(el.querySelector(".mintbot-note-action")?.getAttribute("aria-pressed")).toBe("true");
-    expect(el.querySelector(".mintbot-note-action svg > path")?.getAttribute("d")).toBe("M3 8.5l3.5 3.5L13 5.5");
+    expect(el.querySelector(".mintbot-note-action svg.lucide-check > path")).not.toBeNull();
     expect(el.querySelector('[data-pin-id^="reply:"] .selectable')?.textContent).toContain("验收报告");
     const card=el.querySelector<HTMLElement>('[data-pin-id^="reply:"]')!;
     const header=card.querySelector<HTMLElement>(".cursor-grab")!;

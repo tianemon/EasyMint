@@ -260,3 +260,54 @@ it.each(["project_access_denied","device_offline"] as const)("passes %s to the m
   expect(response.details).toEqual({});
   expect(onRead).not.toHaveBeenCalled();
 });
+
+it("returns plain native MCP text without journal fields or escape noise", async () => {
+  mkdirSync(b);
+  const code='结果：\n```json\n{"answer": "正常"}\n```';
+  const {id}=journal(b,[
+    msg("one",null,"user","用户原文，不能省略"),
+    msg("step","one","assistant",[{type:"text",text:code},{type:"thinking",thinking:"PRIVATE_REASONING"},
+      {type:"toolCall",id:"TOOL_ID",name:"web_search",arguments:{command:"PRIVATE_COMMAND"}}],{stopReason:"toolUse"}),
+    msg("out","step","toolResult",[{type:"text",text:'error:\n{"result":2,"api_key":"redactme"}'}],
+      {toolCallId:"TOOL_ID",toolName:"web_search",isError:true,details:{presentation:{kind:"web_search"},internal:"PRIVATE_DETAILS"}}),
+    msg("privatecall","out","assistant",[{type:"toolCall",id:"private-call",name:"read",arguments:{path:"DO_NOT_REPLAY_PATH"}}],{stopReason:"toolUse"}),
+    msg("privateout","privatecall","toolResult",[{type:"text",text:"WITHDRAWN_PRIVATE_FILE"}],{toolCallId:"private-call",toolName:"read"}),
+    msg("final","privateout","assistant",[{type:"text",text:"最终答复"}],{stopReason:"stop"}),
+  ]);
+  const [local,remote]=InMemoryTransport.createLinkedPair();
+  const server=await historyServer(projects,()=>{},home);
+  const client=new Client({name:"test-transcript",version:"1"});
+  await server.connect(remote);await client.connect(local);
+  try {
+    const result=await client.callTool({name:"project_session_read",arguments:{action:"read_turns",project:"b",sessionId:id}});
+    const first=(result.content as {text:string}[])[0]!.text;
+    expect(first).toContain("── 第 1 轮 ──");
+    expect(first).toContain(code);
+    expect(first.indexOf("用户原文，不能省略")).toBeGreaterThan(0);
+    expect(first.indexOf("用户原文，不能省略")).toBeLessThan(first.indexOf(code));
+    expect(first.indexOf(code)).toBeLessThan(first.indexOf("最终答复"));
+    expect(first).not.toMatch(/工具错误|error:|WITHDRAWN_PRIVATE_FILE/);
+    expect(first).not.toMatch(/PRIVATE_|TOOL_ID|redactme|WITHDRAWN_PRIVATE_FILE|DO_NOT_REPLAY_PATH|\\\\n/);
+    expect(result.structuredContent).toBeUndefined();
+    const args={action:"read_turns",project:"b",sessionId:id} as const;
+    const evidence=await client.callTool({name:"project_session_read",arguments:{...args,evidence:true}});
+    const evidenceText=(evidence.content as {text:string}[])[0]!.text;
+    expect(evidenceText.indexOf(code)).toBeLessThan(evidenceText.indexOf("工具错误"));
+    expect(evidenceText.indexOf("工具错误")).toBeLessThan(evidenceText.indexOf("最终答复"));
+    expect(evidenceText).toContain('error:\n{"result":2,"api_key":"***"}');
+    expect(evidenceText).not.toMatch(/PRIVATE_|TOOL_ID|redactme|WITHDRAWN_PRIVATE_FILE|DO_NOT_REPLAY_PATH/);
+    const machine=await run(args);
+    expect(machine).toMatchObject({sessionId:id,turns:[{turnRef:"one",state:"answered"}]});
+    expect(machine).not.toHaveProperty("plainText");
+    const [tool]=createMintBotHistoryTools(await getDefineToolFn(),projects,()=>({}),undefined,undefined,{
+      read(raw,signal,at,transcript) {return readProjectSession(projects,raw,signal,home,at,undefined,transcript);},
+    });
+    const adapted=await tool.execute("test",args,undefined,undefined,{} as never);
+    expect(adapted.content[0]).toMatchObject({type:"text",text:first});
+    expect(adapted.details).toMatchObject({mintbotDeviceRead:{action:"read_turns",sessionId:id,evidence:false}});
+    const explicit=await tool.execute("test",{...args,evidence:true},undefined,undefined,{} as never);
+    expect(explicit.content[0]).toMatchObject({type:"text",text:evidenceText});
+    expect(explicit.details).toMatchObject({mintbotDeviceRead:{action:"read_turns",sessionId:id,evidence:true}});
+    await expect(run({action:"read_turns",project:"a",sessionId:id})).rejects.toThrow("无法唯一定位");
+  } finally {await client.close();await server.close();}
+});

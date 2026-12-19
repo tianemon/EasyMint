@@ -1,3 +1,4 @@
+import { X } from "lucide-react";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { uiText, useUiLocale } from "../../lib/i18n";
 import { hasOpenModal } from "../ui/Modal";
@@ -62,7 +63,7 @@ export function useMobileConnectionGuide(blocked: boolean): { visible: boolean; 
 export function MobileConnectionGuide({ onClose, onOpen }: { onClose: () => void; onOpen: () => void }): JSX.Element {
   useUiLocale();
   return <section className="mobile-connection-guide em-glass no-drag" aria-label={uiText("ui.MobileConnectionGuide.title")}>
-    <button type="button" className="mobile-connection-guide-close" onClick={onClose} aria-label={uiText("common.close")}>×</button>
+    <button type="button" className="mobile-connection-guide-close" onClick={onClose} aria-label={uiText("common.close")}><X size={15} aria-hidden /></button>
     <div className="mobile-connection-guide-title">{uiText("ui.MobileConnectionGuide.title")}</div>
     <p>{uiText("ui.MobileConnectionGuide.description")}</p>
     <button type="button" className="mobile-connection-guide-open" onClick={onOpen}>{uiText("ui.MobileConnectionGuide.open")}</button>

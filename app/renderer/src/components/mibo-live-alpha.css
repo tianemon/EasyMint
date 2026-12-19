@@ -25,6 +25,7 @@
   width:106px;height:55px;gap:4px;padding:2px 8px 4px;border-radius:10px;color:#fff;background:#313339;
   box-shadow:0 2px 7px rgb(0 0 0 / 14%);
 }
+[data-theme="dark"] .mintbot-voice-meter { box-shadow: none; }
 .mintbot-voice-clock{grid-column:2;grid-row:1;font-size:10px;font-weight:550;line-height:12px;letter-spacing:.035em;font-variant-numeric:tabular-nums;color:#d9d9df}
 .mintbot-voice-wave{display:flex;width:86px;height:25px;align-items:center;justify-content:space-between;color:#a6a8b0}
 .mintbot-voice-wave[data-speaking="true"]{color:#f0eff2}

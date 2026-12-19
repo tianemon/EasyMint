@@ -1,3 +1,4 @@
+import { LoaderCircle, MicOff, Phone } from "lucide-react";
 import { createPortal } from "react-dom";
 import { uiText, useUiLocale } from "../lib/i18n";
 import { useEffect, useRef, useState } from "react";
@@ -117,7 +118,7 @@ export function MintBotLiveVoice({api,statusKey,onSettings,toolbar,showingSettin
   },[phase,connectedAt]);
   if(otherCall && !starting && !id.current) {
     const label=uiText("miboLive.otherWindow");
-    return toolbar && createPortal(<span className="mibo-passive-call" role="status" title={label}>{label}
+    return toolbar && createPortal(<span className="mibo-passive-call" role="status" data-em-tooltip={label}>{label}
       {otherCall.connectedAt && <time>{String(Math.floor(otherSeconds/60)).padStart(2,"0")}:{String(otherSeconds%60).padStart(2,"0")}</time>}
     </span>,toolbar);
   }
@@ -131,29 +132,21 @@ export function MintBotLiveVoice({api,statusKey,onSettings,toolbar,showingSettin
   const hint=enabled==="local-required"&&!isOpen?uiText("miboLive.localRequired"):
     enabled===true&&!isOpen?actionName+"\n"+uiText("miboLive.disclosure"):actionName;
   // Keep lifecycle diagnostics on the existing action; never raise a toast or an automatic dialog.
-  const diagnostic=error||call?.error||(call?.phase==="connected"&&call.notice?.kind==="resultWaitTimedOut"?uiText("miboLive.resultWaitTimedOut"):undefined);
+  const notice=call?.phase==="connected"?call.notice?.kind:undefined;
+  const diagnostic=error||call?.error||(notice==="resultWaitTimedOut"?uiText("miboLive.resultWaitTimedOut"):
+    notice==="resultDeliveryFailed"?uiText("miboLive.resultDeliveryFailed"):undefined);
   const muteControl=phase==="connected"?<button type="button" className="mintbot-voice-mute-button"
       aria-label={uiText("miboLive.muteMicrophone")} aria-pressed={muted}
-      title={uiText(muted?"miboLive.unmuteMicrophone":"miboLive.muteMicrophone")} onClick={()=>updateMute(!micMuted.current)}>
-      <svg aria-hidden="true" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor"
-        strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
-        <path d="M12 19v3"/><path d="M15 9.34V5a3 3 0 0 0-5.68-1.33"/><path d="M16.95 16.95A7 7 0 0 1 5 12v-2"/>
-        <path d="M18.89 13.23A7 7 0 0 0 19 12v-2"/><path d="m2 2 20 20"/><path d="M9 9v3a3 3 0 0 0 5.12 2.12"/>
-      </svg>
+      data-em-tooltip={uiText(muted?"miboLive.unmuteMicrophone":"miboLive.muteMicrophone")} onClick={()=>updateMute(!micMuted.current)}>
+      <MicOff size={14} aria-hidden="true" />
     </button>:undefined;
   return toolbar&&createPortal(<span className="mintbot-voice-phone-anchor"><button type="button" className="sb-menu-btn mintbot-voice-toolbar-button"
-      title={diagnostic?actionName+"\n"+diagnostic:hint} aria-label={actionName} aria-description={diagnostic||undefined} data-active={isOpen||undefined}
+      data-em-tooltip={diagnostic?actionName+"\n"+diagnostic:hint} aria-label={actionName} aria-description={diagnostic||undefined} data-active={isOpen||undefined}
       disabled={phase==="finishing"||enabled==="local-required"&&!isOpen}
       onClick={isOpen?stop:enabled==="key-required"?onSettings:()=>void start()}>
-      <svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor"
-        strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
-        {/* 放平后横向更宽，给听筒两端的描边留出空间。 */}
-        <g transform={isOpen?"rotate(135 12 12) translate(3.12 3.12) scale(.74)":"translate(1.2 1.2) scale(.9)"}>
-        <path d="M13.832 16.568a1 1 0 0 0 1.213-.303l.355-.465A2 2 0 0 1 17 15h3a2 2 0 0 1 2 2v3a2 2 0 0 1-2 2A18 18 0 0 1 2 4a2 2 0 0 1 2-2h3a2 2 0 0 1 2 2v3a2 2 0 0 1-.8 1.6l-.468.351a1 1 0 0 0-.292 1.233 14 14 0 0 0 6.392 6.384" />
-        </g>
-      </svg>
+      <Phone size={18} aria-hidden="true" style={{ transform: isOpen ? "rotate(135deg) scale(.74)" : "scale(.9)" }} />
     </button>{connecting&&<span className="mintbot-voice-meter" data-state="connecting" role="status">
-      <svg className="mintbot-voice-connect-spinner" aria-hidden="true" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round"><path d="M12 3a9 9 0 1 1-9 9"/></svg>
+      <LoaderCircle size={14} strokeWidth={2.2} className="mintbot-voice-connect-spinner" aria-hidden="true" />
       {uiText("miboLive.connecting")}</span>}{showTimer&&<MintBotCallMeter clock={clock} playback={current} muteControl={muteControl}/>}</span>,toolbar);
 }
 

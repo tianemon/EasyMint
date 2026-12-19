@@ -35,6 +35,86 @@ const custom = {
 afterEach(() => { vi.restoreAllMocks(); for (const dir of dirs.splice(0)) fs.rmSync(dir, { recursive: true, force: true }); });
 
 describe("pi-native configuration", () => {
+  it("round trips a Codex context budget through Pi without changing auth or other overrides", async () => {
+    const { store, file } = fixture();
+    const id = "openai-codex", model = "gpt-6.3-astra";
+    const credentials = { [id]: { type: "oauth", access: "fixture", refresh: "fixture", expires: Date.now() + 60000 } };
+    atomicWrite(file("auth"), encode(credentials));
+    const original = { [model]: { maxTokens: 12345 }, "gpt-6-astra": { contextWindow: 150000 } };
+    atomicWrite(file("models"), encode({ providers: { [id]: { modelOverrides: original } } }));
+    let repo = await NativeConfig.create(store);
+    const get = async () => (await repo.getRuntime()).getModels(id).find(m => m.id === model)!;
+    const baseline = await get();
+    expect(baseline.contextWindow).toBe(272000);
+    expect(baseline.maxTokens).toBe(12345);
+    const change = (value?: number) => {
+      const data = repo.view().apiProviders;
+      const cfg = data.configs[id]!;
+      cfg.modelOverrides = { ...cfg.modelOverrides, [model]: { contextWindow: value } };
+      return repo.saveProviders(data);
+    };
+    await change(872000);
+    expect(await get()).toMatchObject({ contextWindow: 872000, maxTokens: 12345 });
+    const { getSettingsManager, getPiModels } = await import("./pi-init");
+    expect((await getPiModels(id, store)).find(m => m.id === model)).toMatchObject({contextWindow:872000, defaultContextWindow:272000});
+    const { shouldCompact } = await import("@earendil-works/pi-coding-agent");
+    const settings = await getSettingsManager(path.dirname(file("models")), path.dirname(file("models")));
+    const effective = await get();
+    const compaction = settings.getCompactionSettings(effective);
+    expect(compaction).toEqual({ enabled: true, reserveTokens: 16384, keepRecentTokens: 20000 });
+    expect(settings.getCompactionSettings({provider:"openai", id:model}).reserveTokens).toBe(16384);
+    expect(shouldCompact(855616, effective.contextWindow, compaction)).toBe(false);
+    expect(shouldCompact(855617, effective.contextWindow, compaction)).toBe(true);
+    repo = await NativeConfig.create(store);
+    expect((await get()).contextWindow).toBe(872000);
+    for (const bad of [0, 4096, 828400, 5000.5, Number.MAX_SAFE_INTEGER + 1]) await expect(change(bad)).rejects.toThrow("上下文窗口");
+    expect((await get()).contextWindow).toBe(872000);
+    await change(272000);
+    expect((await get()).contextWindow).toBe(baseline.contextWindow);
+    expect(read(file("models")).providers[id].modelOverrides).toEqual(original);
+    expect(read(file("auth"))).toEqual(credentials);
+  }, 60000);
+
+  it("restores an OAuth-only provider after removing its last window override", async () => {
+    const { store, file } = fixture();
+    const id = "openai-codex", model = "gpt-6.3-astra";
+    atomicWrite(file("auth"), encode({ [id]: { type: "oauth", access: "fixture", refresh: "fixture", expires: Date.now() + 60000 } }));
+    const repo = await NativeConfig.create(store);
+    const get = async () => (await repo.getRuntime()).getModel(id, model)!.contextWindow;
+    const baseline = await get();
+    expect(baseline).toBe(272000);
+    for (const value of [500000, 872000, 272000]) {
+      const data = repo.view().apiProviders;
+      data.configs[id]!.modelOverrides = { [model]: { contextWindow: value } };
+      await repo.saveProviders(data);
+      expect(await get()).toBe(value);
+    }
+    expect(read(file("models")).providers[id].modelOverrides).toBeUndefined();
+  }, 60000);
+
+  it("round-trips 872K for every built-in Codex GPT, including the 500K defaults", async () => {
+    const { store, file } = fixture();
+    const id = "openai-codex";
+    atomicWrite(file("auth"), encode({ [id]: { type: "oauth", access: "fixture", refresh: "fixture", expires: Date.now() + 60000 } }));
+    const repo = await NativeConfig.create(store);
+    const { getPiModels } = await import("./pi-init");
+    const builtins = async () => (await getPiModels(id, store)).filter(m => m.id.startsWith("gpt-") && m.defaultContextWindow !== undefined);
+    const original = await builtins();
+    expect(original).toHaveLength(11);
+    expect(original.find(m => m.id === "gpt-6.2-sol")?.contextWindow).toBe(500000);
+    const save = (windows: Array<[string,number]>) => {
+      const data = repo.view().apiProviders;
+      data.configs[id]!.modelOverrides = Object.fromEntries(windows.map(([model, contextWindow]) => [model, {contextWindow}]));
+      return repo.saveProviders(data);
+    };
+    await save(original.map(m => [m.id,872000]));
+    expect(await builtins()).toEqual(original.map(m => ({ ...m, contextWindow:872000 })));
+    await expect(save([["gpt-6.2-sol",272000]])).rejects.toThrow("500K、872K");
+    await save(original.map(m => [m.id,m.defaultContextWindow!]));
+    expect(await builtins()).toEqual(original);
+    expect(read(file("models")).providers[id].modelOverrides).toBeUndefined();
+  }, 60000);
+
   it("copies a chosen supplier into MiBo without sharing the development credentials or models", async () => {
     const { dir, store, file } = await seeded({ apiProviders: { current: custom.id, configs: { [custom.id]: custom } } });
     const source = await getNativeConfig(store);

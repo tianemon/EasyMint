@@ -82,7 +82,7 @@ export function AboutTab(): JSX.Element {
             type="button"
             className="w-5 h-5 flex items-center justify-center text-text-secondary hover:text-accent transition-colors"
             aria-label={t(downloadManually ? "about.releaseDownloads" : "about.checkUpdates")}
-            title={downloadManually ? t("about.releaseDownloads") : undefined}
+            data-em-tooltip={downloadManually ? t("about.releaseDownloads") : undefined}
             onClick={handleCheckUpdate}
             disabled={checking}
            
@@ -134,7 +134,7 @@ export function AboutTab(): JSX.Element {
             {updateStatus.errorMessage && (
               <span
                 className="text-[length:var(--text-2xs)] text-text-muted break-all text-center"
-                title={appText(updateStatus.errorMessage)}
+                data-em-tooltip={appText(updateStatus.errorMessage)}
               >
                 {appText(updateStatus.errorMessage)}
               </span>

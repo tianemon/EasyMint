@@ -27,6 +27,7 @@ export interface ChatQueueItem {
   id: string;
   text: string;
   filenames: string[];
+  nativeFollowUp?: true;
 }
 
 export type ChatQueueAction = "guide" | "edit" | "delete";

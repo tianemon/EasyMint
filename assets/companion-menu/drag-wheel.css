@@ -1,0 +1,37 @@
+:root{color-scheme:dark;font:13px/1.2 -apple-system,"Segoe UI","Microsoft YaHei UI",sans-serif;color:#f5f3f1}
+*{box-sizing:border-box}
+body{margin:0;user-select:none}
+main{position:relative;width:100dvw;height:100dvh;isolation:isolate}
+main::before{content:"";position:absolute;inset:0;border-radius:50%;
+  background:radial-gradient(circle closest-side,#2b2927ee 0%,#2b2927ee 89%,#242220ef 99%,transparent 100%);
+  mask-image:radial-gradient(circle closest-side,transparent 38%,#000 39%);
+  pointer-events:none}
+.hub,.item{position:absolute;left:50%;top:50%;translate:-50% -50%}
+.hub{margin:0;max-width:32%;overflow-wrap:anywhere;text-align:center;color:#f5f3f1;text-shadow:0 1px 5px #000,0 1px 2px #000;font-size:13px;font-weight:650;pointer-events:none}
+main:has(.back) .hub{top:46%}
+.slices{position:absolute;inset:0;width:100%;height:100%;pointer-events:none}
+.sector{fill:transparent;pointer-events:fill;cursor:pointer;transition:fill .14s ease}
+.slices[data-pointer] .sector:hover,.sector.keyboard{fill:#ffffff24}
+.boundaries{fill:none;stroke:#ffffff27;stroke-width:.72;stroke-linecap:round;pointer-events:none}
+.item{appearance:none;display:grid;place-content:center;justify-items:center;gap:2px;padding:0 2px;
+  border:0;color:inherit;background:transparent;font:inherit;font-size:clamp(9px,4.2vmin,12px);
+  font-weight:540;text-align:center;border-radius:999px;width:24%;height:17%;line-height:1.15;pointer-events:none;
+  --angle:calc(var(--i)*var(--step));
+  left:calc(50% + 35% * sin(var(--angle)));top:calc(50% - 35% * cos(var(--angle)))}
+.item span{font-size:clamp(13px,7.6vmin,20px);line-height:1}
+main:focus,.item:focus-visible{outline:none}
+[data-level=category] .item{width:28%;height:19%}
+.item.back{left:50%;top:56%;width:13%;height:9%;color:#f5f3f1;text-shadow:0 1px 4px #000;pointer-events:auto;cursor:pointer}
+.item.back:hover,.item.back:focus-visible{background:#252321d9}
+.ring{--step:45deg}
+.ring[data-count="3"]{--step:120deg}
+.ring[data-count="6"]{--step:60deg}
+.ring .item:nth-child(1){--i:0}
+.ring .item:nth-child(2){--i:1}
+.ring .item:nth-child(3){--i:2}
+.ring .item:nth-child(4){--i:3}
+.ring .item:nth-child(5){--i:4}
+.ring .item:nth-child(6){--i:5}
+.ring .item:nth-child(7){--i:6}
+.ring .item:nth-child(8){--i:7}
+@media(prefers-reduced-motion:reduce){.sector{transition:none}}

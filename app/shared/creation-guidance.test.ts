@@ -1,16 +1,15 @@
-import { getPromptDefaults } from "../main/services/system-prompt-manager";
-import { vi } from "vitest";
-vi.mock("electron", () => ({ app: { isPackaged: false, getPath: () => "/tmp" } }));
-const MINT_SYSTEM_PROMPT = getPromptDefaults().main.rules;
-const BUILDER_AGENT_PROMPT = getPromptDefaults().templates.find(item => item.id === "default-builder")!.prompt;
-const EVALUATOR_AGENT_PROMPT = getPromptDefaults().templates.find(item => item.id === "default-evaluator")!.prompt;
 import fs from 'node:fs';
 import path from 'node:path';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { parse } from 'yaml';
+import { getAgentDeliveryRules } from '../main/services/agent-context-rules';
+import { getPromptDefaults } from '../main/services/system-prompt-manager';
 import { CREATION_COLLABORATION, buildInitTriggerPrompt, buildDirectCreatePrompt,
   buildFeatureRecommendPrompt, buildDirectoryTranslationPrompt,
   buildInitInstruction, detectProfile, systemMessage } from './prompts';
+
+vi.mock('electron', () => ({ app: { isPackaged: false, getPath: () => '/tmp' } }));
+const MINT_SYSTEM_PROMPT = getPromptDefaults().main.rules;
 
 const skills = ['creation-guide', 'creation-flow-intent', 'creation-flow-features',
   'creation-flow-prototype', 'creation-flow-techspec', 'creation-flow-cost'];
@@ -37,7 +36,7 @@ describe('creation guidance transport and context budget', () => {
   });
 
   it('does not add creation coaching to the base, workers or single-shot form helpers', () => {
-    for (const text of [MINT_SYSTEM_PROMPT, BUILDER_AGENT_PROMPT, EVALUATOR_AGENT_PROMPT,
+    for (const text of [MINT_SYSTEM_PROMPT, getAgentDeliveryRules('conversation'), getAgentDeliveryRules('task'),
       buildFeatureRecommendPrompt('用户功能'), buildDirectoryTranslationPrompt('目录')]) {
       expect(text).not.toContain(CREATION_COLLABORATION);
     }

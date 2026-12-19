@@ -1,4 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
+import { appEventBus } from "./app-event-bus";
+import { backgroundShellRegistry } from "./background-shell/registry";
+import * as delegationRegistry from "./task/registry";
 import { AgentService } from "./agent-service";
 import type { Store } from "./store";
 
@@ -66,5 +69,64 @@ describe("AgentService 会话运行状态", () => {
     internals.activePromptSessions.add("session-real");
     expect(service.getChatStatus("session-temp")).toBe("running");
     expect(service.getChatStatus("session-real")).toBe("running");
+  });
+});
+
+describe("remote project-list indicator", () => {
+  it("emits only edges, follows both background sources after the foreground turn and chat are closed", async () => {
+    const service = new AgentService({
+      getProjects: () => [{ path: "/proj", id: "project-1" }],
+    } as unknown as Store, undefined, "desktop");
+    const internals = service as unknown as {
+      setPromptRunning: (id: string, running: boolean, chat?: { projectPath: string }) => void;
+      stopListRunningEvents: () => void;
+      activeChats: Map<string, unknown>;
+    };
+    const events: unknown[] = [];
+    const off = appEventBus.subscribe(event => {
+      if (event.channel === "session:running-changed") events.push(event.data);
+    });
+    const shells = vi.spyOn(backgroundShellRegistry, "list").mockReturnValue([]);
+    const children = vi.spyOn(delegationRegistry, "getRunningSummary").mockReturnValue({ count: 0, tasks: [] });
+    const chat = { projectPath: "/proj", chatId: "chat", sessionId: "session-1" };
+    const expectedOn = { projectId: "project-1", sessionId: "session-1", running: true };
+    const expectedOff = { ...expectedOn, running: false };
+
+    try {
+      internals.activeChats.set("chat", chat);
+      internals.setPromptRunning("session-1", true, chat);
+      internals.setPromptRunning("session-1", true, chat);
+      expect(events).toEqual([expectedOn]);
+
+      const shell = { sessionId: "session-1", command: "private", logPath: "/private" };
+      shells.mockReturnValue([shell] as ReturnType<typeof backgroundShellRegistry.list>);
+      appEventBus.publish("agent:shell-count", [shell]);
+      children.mockReturnValue({ count: 1, tasks: [{ sessionId: "session-1", delegationId: "d", index: 0, title: "private" }] });
+      appEventBus.publish("agent:delegation-count", {});
+      internals.setPromptRunning("session-1", false, chat);
+      internals.activeChats.delete("chat");
+
+      shells.mockReturnValue([]);
+      appEventBus.publish("agent:shell-count", []);
+      expect(events).toEqual([expectedOn]);
+      children.mockReturnValue({ count: 0, tasks: [] });
+      appEventBus.publish("agent:delegation-count", {});
+      expect(events).toEqual([expectedOn, expectedOff]);
+
+      // A failed/cancelled turn uses the same bracket. Worker turns and
+      // unregistered workspaces never appear in the project list.
+      internals.setPromptRunning("session-1", true, chat);
+      internals.setPromptRunning("session-1", false, chat);
+      internals.setPromptRunning("worker", true);
+      internals.setPromptRunning("worker", false);
+      internals.setPromptRunning("workspace", true, { projectPath: "/another-directory" });
+      internals.setPromptRunning("workspace", false, { projectPath: "/another-directory" });
+      expect(events).toEqual([expectedOn, expectedOff, expectedOn, expectedOff]);
+    } finally {
+      off();
+      internals.stopListRunningEvents();
+      children.mockRestore();
+      shells.mockRestore();
+    }
   });
 });

@@ -2,7 +2,7 @@ import { DialogCloseButton } from "./ui/DialogCloseButton";
 import { useChatStore } from "../stores/chat-store";
 import { formatNumber } from "../lib/locale-format";
 import { uiText, useUiLocale } from "../lib/i18n";
-import { useState, useEffect, useMemo } from "react";
+import { useState, useEffect, useLayoutEffect, useMemo, useRef } from "react";
 import { Modal } from "./ui/Modal";
 import { formatTokenWindow, formatTokenCount } from "../lib/token-format";
 
@@ -20,23 +20,24 @@ interface SessionStats {
   userMessages: number;
   assistantMessages: number;
   toolCalls: number;
-  totalMessages: number;
   tokens: { input: number; output: number; cacheRead: number; cacheWrite: number; total: number };
   contextUsage?: { percent: number; tokens: number; contextWindow: number };
 }
 
 /** 一行「名称 —— 数值」：没有值就只留名称（空会话的形态） */
-function Row({ label, value, title }: { label: string; value?: string; title?: string }): JSX.Element {
+function Row({ label, value, title, emphasis = false }: { label: string; value?: string; title?: string; emphasis?: boolean }): JSX.Element {
   return (
-    <div className="flex justify-between" title={value ? title : undefined}>
+    <div className="flex items-baseline justify-between gap-5" data-em-tooltip={value ? title : undefined}>
       <span className="text-text-secondary">{label}</span>
-      {value ? <span className="text-text-primary tabular-nums">{value}</span> : null}
+      {value ? <span className={`shrink-0 text-right text-text-primary tabular-nums ${emphasis ? "font-medium" : ""}`}>{value}</span> : null}
     </div>
   );
 }
 
-export function SessionStatsPopup({ sessionId, projectPath, onClose, onCompress }: { sessionId: string; projectPath: string; onClose: () => void; onCompress?: () => void }) {
+export function SessionStatsPopup({ anchor, sessionId, projectPath, onClose, onCompress }: { anchor: HTMLButtonElement; sessionId: string; projectPath: string; onClose: () => void; onCompress?: () => void }) {
   useUiLocale();
+  const panel = useRef<HTMLDivElement>(null);
+  const [placement, setPlacement] = useState<{left: number; bottom: number; maxHeight: number}>();
   const [stats, setStats] = useState<SessionStats | null>(null);
   const sessionMessages = useChatStore(state => state.messagesBySession[sessionId]);
   // Keep the original main-session metric: cache reads / all input, including cold starts.
@@ -61,31 +62,57 @@ export function SessionStatsPopup({ sessionId, projectPath, onClose, onCompress 
     return () => { cancelled = true; };
   }, [sessionId, projectPath]);
 
+  useLayoutEffect(() => {
+    const update = () => {
+      if (!panel.current) return;
+      const rect = anchor.getBoundingClientRect();
+      const width = panel.current.getBoundingClientRect().width;
+      const left = Math.max(8, Math.min(rect.left + (rect.width - width) / 2, window.innerWidth - width - 8));
+      const bottom = window.innerHeight - rect.top + 8;
+      const maxHeight = Math.max(0, rect.top - 16);
+      setPlacement((previous) => previous?.left === left && previous.bottom === bottom && previous.maxHeight === maxHeight
+        ? previous : {left, bottom, maxHeight});
+    };
+    update();
+    const resize = new ResizeObserver(update);
+    resize.observe(anchor);
+    if (panel.current) resize.observe(panel.current);
+    window.addEventListener("resize", update);
+    window.addEventListener("scroll", update, true);
+    return () => {
+      resize.disconnect();
+      window.removeEventListener("resize", update);
+      window.removeEventListener("scroll", update, true);
+    };
+  }, [anchor]);
+
   const fmtPct = (p: number) => p > 0 ? `${p.toFixed(2)}%` : "<0.01%";
   // 0 与「还没数据」在这里是同一种表达：留空，不写 0
   const count = (n: number | undefined) => (n ? formatNumber(n) : undefined);
+  // Pi's raw total counts journal messages, including results and internal roles.
+  // This roll-up describes the three displayed metrics, not journal rows.
+  const activityTotal=stats ? stats.userMessages+stats.assistantMessages+stats.toolCalls : undefined;
   const tokens = (n: number | undefined) => (n ? formatTokenCount(n) : undefined);
 
   return (
-    <Modal overlayClassName="bg-black/40" onClose={onClose}>
-      <div className="bg-[var(--modal-fill)] rounded-[var(--radius-lg)] p-5 max-w-sm w-full shadow-2xl mx-4">
-        <div className="flex items-center justify-between mb-4">
-          <span className="text-sm font-medium text-text-primary">{uiText("ui.SessionStatsPopup.sessionStatistics")}</span>
+    <Modal onClose={onClose}>
+      <div ref={panel} aria-label={uiText("ui.SessionStatsPopup.sessionStatistics")}
+        className="fixed w-max min-w-[min(200px,calc(100vw-16px))] max-w-[min(320px,calc(100vw-16px))] overflow-y-auto bg-[var(--modal-fill)] rounded-[var(--radius-lg)] px-3 pt-1 pb-2.5 shadow-2xl"
+        style={placement ?? {visibility: "hidden"}}>
+        <div className="flex items-center justify-between gap-5 mb-2 session-stats-header">
+          <span className="text-sm leading-6 font-medium text-text-primary">{uiText("ui.SessionStatsPopup.sessionStatistics")}</span>
           <DialogCloseButton onClick={onClose} />
         </div>
 
         <div className="space-y-3 text-xs">
-          <div className="grid grid-cols-2 gap-2">
+          <div className="space-y-1.5">
             {[
               { label: uiText("ui.SessionStatsPopup.userMessages"), value: count(stats?.userMessages) },
               { label: uiText("ui.SessionStatsPopup.aiResponses"), value: count(stats?.assistantMessages) },
               { label: uiText("ui.SessionStatsPopup.toolCalls"), value: count(stats?.toolCalls) },
-              { label: uiText("ui.SessionStatsPopup.totalMessages"), value: count(stats?.totalMessages) },
+              { label: uiText("ui.SessionStatsPopup.activityTotal"), value: count(activityTotal) },
             ].map(({ label, value }) => (
-              <div key={label} className="bg-surface-alt rounded-[var(--radius-lg)] p-2.5">
-                <div className="text-text-secondary mb-0.5">{label}</div>
-                {value ? <div className="text-text-primary font-medium">{value}</div> : null}
-              </div>
+              <Row key={label} label={label} value={value} emphasis />
             ))}
           </div>
 
@@ -97,11 +124,8 @@ export function SessionStatsPopup({ sessionId, projectPath, onClose, onCompress 
               {!!stats?.tokens.cacheRead && <Row label={uiText("ui.SessionStatsPopup.cacheRead")} value={tokens(stats.tokens.cacheRead)} />}
               {!!stats?.tokens.cacheWrite && <Row label={uiText("ui.SessionStatsPopup.cacheWrite")} value={tokens(stats.tokens.cacheWrite)} />}
               {/* 子分割线：比段落分割线更淡，表示「这是上面这一组的合计」 */}
-              <div className="flex justify-between border-t border-border/50 pt-1 mt-1">
-                <span className="text-text-secondary">{uiText("ui.SessionStatsPopup.total")}</span>
-                {stats?.tokens.total ? (
-                  <span className="text-text-primary font-medium tabular-nums">{formatTokenCount(stats.tokens.total)}</span>
-                ) : null}
+              <div className="border-t border-border/50 pt-1 mt-1">
+                <Row label={uiText("ui.SessionStatsPopup.total")} value={tokens(stats?.tokens.total)} emphasis />
               </div>
             </div>
           </div>
@@ -124,11 +148,11 @@ export function SessionStatsPopup({ sessionId, projectPath, onClose, onCompress 
           </div>
 
           {onCompress && (
-            <div className="border-t border-border pt-3 flex justify-end">
+            <div className="border-t border-border pt-2 flex justify-end">
               <button
                 type="button"
                 onClick={onCompress}
-                className="update-install-btn"
+                className="h-6 px-2 rounded-[var(--radius-lg)] bg-surface-hover text-xs text-text-secondary hover:text-text-primary"
               >
                 {uiText("ui.SessionStatsPopup.compactSession")}</button>
             </div>

@@ -6,14 +6,12 @@ import { translateAppText } from "../shared/i18n/app-messages";
 import { projectWindowRoute } from "../shared/project-window";
 import { applyUiLanguage, mainUiI18n, t } from "./services/ui-language";
 import fs from "fs";
-import { app, BrowserWindow, shell, ipcMain, Menu, nativeTheme, dialog, autoUpdater as electronAutoUpdater } from "electron";
+import { app, BrowserWindow, ipcMain, Menu, dialog, autoUpdater as electronAutoUpdater } from "electron";
 import path from "path";
 import { loadUserEnv } from "./utils/user-path";
 import { installSystemProxyFetch, redactProxyUrl } from "./services/system-proxy";
-import { getResourcesDir, emAgentDir, emHome } from "./utils/paths";
-import { prototypeBaseUrl } from "./utils/prototype-html";
+import { emAgentDir, emHome } from "./utils/paths";
 import { closeAssetPreviews } from "./services/asset-preview-service";
-import { EditorFileAccess } from "./services/editor-file-access";
 import {
   startAutoUpdater,
   checkForUpdatesManually,
@@ -68,6 +66,8 @@ import { registerIpcHandlers } from "./ipc-handlers";
 import { ProjectService } from "./services/project-service";
 import { FileService } from "./services/file-service";
 import { AgentService } from "./services/agent-service";
+import { installLinkBrowser } from "./services/link-browser";
+import { installInputEditMenu } from "./services/input-edit-menu";
 import { Store } from "./services/store";
 import { getNativeConfig } from "./services/native-config";
 import { armSessionDirReady, primeSessionManagerClass } from "./services/pi-session-dir";
@@ -76,10 +76,11 @@ import { cleanupOrphanCaches, cleanupTempCaches } from "./services/session-cache
 import { startTurnFileChangeMaintenance } from "./services/turn-file-change-maintenance";
 import { isMiBoWorkspace, registerMiBoWorkspace } from "./services/mibo-workspace";
 import { MiBoDesktopCompanion } from "./services/mibo-desktop-companion";
-import { listOpenProjectIds, waitForProjectWindow, watchProjectWindow } from "./services/window-manager";
+import { getWindowProjectId, listOpenProjectIds, waitForProjectWindow, watchProjectWindow } from "./services/window-manager";
 import { setDesktopSessions, removeDesktopSessions } from "./services/session-visibility";
 import { readMiBoDesktopSettings, registerUnavailableMiBo } from "./services/mibo-desktop-settings";
 import { registerVoiceInput } from "./services/voice-input-ipc";
+import { registerMintRules } from "./services/mint-rules-ipc";
 import { registerWebAccessSettings } from "./services/web-access-ipc";
 import { SessionCoordinator } from "./services/session-coordinator";
 import { RemoteCommandRouter } from "./services/remote-command-router";
@@ -91,7 +92,7 @@ import { mobileWebController, stopMobileWebService } from "./services/mobile-web
 import { readPolicy, syncBridge } from "./services/bridge-channel";
 import { broadcast } from "./services/ipc-broadcast";
 import { appEventBus } from "./services/app-event-bus";
-import { applyDockIcon } from "./utils/dock-icon";
+import { followSystemDockIcon } from "./utils/dock-icon";
 import { shutdownWindowsExecutionWorkers } from "./services/sandbox/windows-execution-manager";
 import { cancelAllWindowsDrafts } from "./services/sandbox/windows-draft-prewarm";
 import { releaseSandbox } from "./services/sandbox/manager";
@@ -279,9 +280,6 @@ export async function createWindow(hash?: string, isMain = false): Promise<Brows
     } else {
       remoteTerminalService.setAccessPolicy(readPolicy(store.getSettings()));
     }
-    // 确保 EM 独立 MCP 配置包含 Playwright。
-    const { seedDefaultMcp } = require("./services/mcp-service");
-    seedDefaultMcp();
     // 冷启动预热(后台,首屏之后):预加载 Pi SDK/model runtime,让首条消息发送不现场初始化
     // (仅首次进程执行一次)。**必须晚于首屏**：它要 import 近千个模块，跑在前面会把首帧吃掉。
     const { prewarm } = require("./services/prewarm");
@@ -293,6 +291,7 @@ export async function createWindow(hash?: string, isMain = false): Promise<Brows
     autoClean();
     registerIpcHandlers({ mainWindow: window, ...sharedServices });
     registerVoiceInput(store, window.webContents.session, rendererEntry);
+    registerMintRules(store, agentService, rendererEntry);
     registerWebAccessSettings(store, rendererEntry, () => agentService.scheduleWebToolRebuild());
     const mintBotUrl = rendererEntry;
     try {
@@ -300,6 +299,8 @@ export async function createWindow(hash?: string, isMain = false): Promise<Brows
       miBoController = registerMiBoDesktop(store, projectService, agentService, mintBotUrl,
         path.join(__dirname, "..", "..", "preload", "dist", "preload.cjs"), remoteTerminalService, undefined, ()=>desktopCompanion?.refresh(),
         {enabled:()=>desktopCompanion?.resultsEnabled??false,receive:r=>desktopCompanion?.receive(r),clear:()=>desktopCompanion?.clearResult(),
+          bindVoicePet:()=>desktopCompanion?.bindVoicePet(),
+          petTicket:()=>desktopCompanion?.issuePetTicket(),performPet:payload=>desktopCompanion?.performPet(payload)??false,
           actorEnabled:()=>desktopCompanion?.acceptsActorState??false,actorState:s=>desktopCompanion?.receiveActorState(s)});
     } catch (error) {
       console.warn("[mibo] 桌面控制器未启动", error);
@@ -319,12 +320,12 @@ export async function createWindow(hash?: string, isMain = false): Promise<Brows
     // 自动更新检测（4 小时一次）+ IPC
     startAutoUpdater();
     ipcMain.handle("app:get-version", () => app.getVersion());
-    ipcMain.handle("app:check-update", () => {
-      checkForUpdatesManually();
+    ipcMain.handle("app:check-update", event => {
+      checkForUpdatesManually(event.sender);
       return true;
     });
-    ipcMain.handle("app:install-update", () => {
-      installUpdate();
+    ipcMain.handle("app:install-update", event => {
+      installUpdate(event.sender);
       return true;
     });
     ipcMain.handle("app:has-update", () => ({
@@ -399,8 +400,11 @@ export async function createWindow(hash?: string, isMain = false): Promise<Brows
       onWatchingChanged:()=>miBoController?.refreshCompanion?.(),
       appearanceStyle:()=>miBoController?.appearanceStyle?.(),
       actorSnapshot:()=>miBoController?.actorSnapshot?.(),
+      throwCard:signal=>miBoController?.throwCard?.(signal),
+      directPet:touch=>miBoController?.directPet?.(touch),
     });
   }
+  installInputEditMenu(window);
   loadApp(window, hash);
   desktopCompanion?.refresh();
 
@@ -409,12 +413,16 @@ export async function createWindow(hash?: string, isMain = false): Promise<Brows
   window.webContents.on("will-frame-navigate", event => {
     if (!event.isMainFrame && event.frame?.url.startsWith("em-asset:")) event.preventDefault();
   });
+  const openLink = installLinkBrowser(window, () => sharedServices?.store.getSettings().linkBrowser === "system", () => {
+    const id = getWindowProjectId(window.id);
+    return id ? sharedServices?.store.getProjects().find(project => project.id === id)?.path : undefined;
+  });
   window.webContents.setWindowOpenHandler(({ url }) => {
-    shell.openExternal(url);
+    openLink(url);
     return { action: "deny" };
   });
 
-  // 链接点击/导航拦截:站内(同 origin 或 file://)放行,外部 URL 用系统浏览器打开——
+  // 链接点击/导航拦截:站内(同 origin 或 file://)放行,外部 URL 按用户偏好打开——
   // 否则 Mint 回复里的链接点击后窗口内跳走,EM 界面被替换无法返回(只能重启)
   window.webContents.on("will-navigate", (event, url) => {
     const current = window.webContents.getURL();
@@ -423,7 +431,7 @@ export async function createWindow(hash?: string, isMain = false): Promise<Brows
     })();
     if (sameOrigin || url.startsWith("file://")) return; // 站内(hash 路由/同源)放行
     event.preventDefault();
-    shell.openExternal(url);
+    openLink(url);
   });
 
   return window;
@@ -432,10 +440,7 @@ export async function createWindow(hash?: string, isMain = false): Promise<Brows
 registerAssetScheme();
 app.whenReady().then(async () => {
   installAssetProtocol();
-  // 先按系统外观应用一次 Dock 图标（仅 macOS；其它平台在 applyDockIcon 内直接返回）。
-  // 已知限制：应用有窗口之前调用不会立刻改变可见图标（启动阶段那张 tile 是 macOS 用 bundle 图标画的，
-  // 要等窗口出现才重绘）——这步只让那次重绘就用上我们的图标与最接近的主题。
-  applyDockIcon(nativeTheme.shouldUseDarkColors ? "dark" : "light");
+  followSystemDockIcon();
   // GUI 环境引导:提取用户完整环境(zsh -lic env,含 PATH/JAVA_HOME 等),
   // 供 bash/init.sh/运行面板/环境检查继承
   loadUserEnv();
@@ -720,52 +725,6 @@ ipcMain.handle("window:open-project", async (_e, { projectId, sessionId, init })
 
 ipcMain.handle("window:new", () => {
   createWindow("/?fresh=1");
-});
-
-const editorFileAccess = new EditorFileAccess();
-ipcMain.handle("editor:open-current", async (event) => {
-  const filePath = editorFileAccess.target(event.sender, event.senderFrame === event.sender.mainFrame);
-  const error = await shell.openPath(filePath);
-  if (error) throw new Error(error);
-});
-
-ipcMain.handle("editor:open", async (_e, filePath?: string) => {
-  try {
-    // 缺失文件不再静默打开一个空白编辑器。读取完成后才创建窗口。
-    const content = filePath ? fs.readFileSync(filePath, "utf-8") : undefined;
-    const editorPath = path.join(getResourcesDir(), "em-html-editor", "index.html");
-    const editorWin = new BrowserWindow({
-      width: 1400,
-      height: 900,
-      minWidth: 800,
-      minHeight: 500,
-      title: "EM HTML Editor",
-      webPreferences: {
-        sandbox: true,
-        contextIsolation: true,
-        nodeIntegration: false,
-        preload: path.join(path.dirname(editorPath), "preload.cjs"),
-      },
-    });
-    const editorContents = editorWin.webContents;
-    editorFileAccess.register(editorContents, filePath);
-    editorContents.once("destroyed", () => editorFileAccess.remove(editorContents));
-    watchRendererGone(editorWin);
-    await editorWin.loadFile(editorPath, { query: { uiLocale: mainUiI18n.resolvedLanguage ?? "zh-CN" } });
-    if (content !== undefined) {
-      await editorWin.webContents.executeJavaScript(
-        `autoLoad(${JSON.stringify(content)},${JSON.stringify(path.basename(filePath!))},${JSON.stringify(filePath)},${JSON.stringify(filePath ? prototypeBaseUrl(path.dirname(filePath)) : undefined)})`
-      );
-    }
-    editorWin.setMenuBarVisibility(false);
-  } catch (error) {
-    console.error("[html-editor] 打开失败", error);
-    dialog.showErrorBox("EM HTML Editor", `${t("editor.couldNotOpen")}: ${(error as Error).message}`);
-  }
-});
-
-ipcMain.handle("editor:open-in-browser", (_e, filePath?: string) => {
-  if (filePath && fs.existsSync(filePath)) shell.openPath(filePath);
 });
 
 ipcMain.handle("settings:set-last-project", (_e, { projectId }) => {

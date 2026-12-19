@@ -1,9 +1,12 @@
+import { ChevronDown } from "lucide-react";
 import { useState, useEffect, useRef } from "react";
 import { createPortal } from "react-dom";
 
 export interface SelectOption {
   value: string;
   label: string;
+  /** A short non-truncated status preceding a label which can use the remaining width. */
+  prefix?: string;
   /** 选项图标(品牌 logo 等) */
   icon?: string;
   disabled?: boolean;
@@ -134,9 +137,10 @@ export function Select({ id, "aria-label": label, "aria-describedby": describedB
       >
         <span className={`flex items-center gap-1.5 ${block ? "min-w-0" : ""}`}>
           {current?.icon && <img src={current.icon} className="w-3.5 h-3.5 shrink-0 object-contain" alt="" />}
-          <span className={block ? "truncate" : "truncate max-w-[160px]"}>{current?.label ?? placeholder ?? value}</span>
+          {current?.prefix && <span className="shrink-0 text-text-secondary">{current.prefix} ·</span>}
+          <span className={block ? "min-w-0 truncate" : "truncate max-w-[160px]"}>{current?.label ?? placeholder ?? value}</span>
         </span>
-        <svg width="10" height="10" viewBox="0 0 10 10" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" className={`shrink-0 text-text-secondary ${block ? "" : ""}`}><path d="M2 3.5l3 3 3-3" /></svg>
+        <ChevronDown size={10} className={`shrink-0 text-text-secondary ${block ? "" : ""}`} aria-hidden="true" />
       </button>
       {open && pos && createPortal(
         <div
@@ -171,7 +175,8 @@ export function Select({ id, "aria-label": label, "aria-describedby": describedB
                 onClick={() => { onChange(o.value); close(); focusTrigger(); }}
               >
                 {o.icon && <img src={o.icon} className="w-3.5 h-3.5 shrink-0 object-contain" alt="" />}
-                <span className="truncate">{o.label}</span>
+                {o.prefix && <span className="shrink-0 text-text-secondary">{o.prefix} ·</span>}
+                <span className="min-w-0 truncate">{o.label}</span>
               </button>
             ))}
           </div>

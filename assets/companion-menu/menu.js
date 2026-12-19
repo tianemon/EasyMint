@@ -11,11 +11,12 @@ if(document.body.classList.contains("tray-menu")){
     menu.append(item);
   }
 }
-const items=Array.from(document.querySelectorAll("a"));
+let items=Array.from(document.querySelectorAll("a"));
 for(const item of items){
   if(document.body.classList.contains("tray-menu"))continue;
   const id=item.getAttribute("href");
   (item.querySelector("span")??item).textContent=params.get(id)??id;
+  if(id==="model")item.setAttribute("aria-checked",String(params.get("modelChecked")==="true"));
   if(id==="toggle")item.setAttribute("aria-checked",String(params.get("checked")==="true"));
 }
 document.addEventListener("keydown",event=>{

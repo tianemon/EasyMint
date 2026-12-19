@@ -10,7 +10,7 @@ export function toolStatus(name: string): string {
   if (normalized === 'edit') return '正在编辑文件';
   if (normalized === 'grep') return '正在搜索内容';
   if (normalized === 'bash') return '正在执行命令';
-  if (normalized === 'task') return '正在派遣 Agent';
+  if (normalized === 'subagent' || normalized === 'task') return '正在派遣 Agent';
   if (normalized === 'webfetch') return '正在获取网页';
   if (normalized === 'websearch') return '正在联网搜索';
   if (normalized === 'use_skill' || normalized.startsWith('skill__')) return '正在加载技能';
@@ -33,7 +33,7 @@ const TOOL_LABELS: Record<string, string> = {
   memory: '记忆', experience: '经验', learn: '沉淀经验', search_experiences: '搜索经验', offer_domain_guidance: '建议领域引导',
   bash: '命令', edit: '编辑', read: '查看', write: '编写', grep: '搜索文件',
   find: '查找文件', ls: '列出目录', powershell: 'PowerShell',
-  task: '派遣 Agent', create_agent_template: '创建模板', list_agents: '查看 Agent',
+  subagent: '派遣 Agent', task: '派遣 Agent', create_agent_template: '创建模板', list_agents: '查看 Agent',
   read_agent_log: '读取日志', stop_agent: '停止 Agent',
   use_skill: '加载技能', manage_skill: '管理技能',
   import_skill: '导入', import_mcp_server: '导入',
@@ -147,7 +147,7 @@ const ACTION_ALIASES: Record<string, ToolAction> = {
   read: 'read', edit: 'edit', write: 'write', grep: 'search', ls: 'list', find: 'find', glob: 'find',
   bash: 'command', powershell: 'command', sh: 'command', zsh: 'command', shell: 'command',
   web_fetch: 'fetch', webfetch: 'fetch', web_search: 'webSearch', websearch: 'webSearch',
-  use_skill: 'skill', task: 'delegate', ask_user: 'ask',
+  use_skill: 'skill', subagent: 'delegate', task: 'delegate', ask_user: 'ask',
   generate_image: 'image', describe_image: 'image', codemode: 'script',
 };
 
@@ -174,7 +174,7 @@ const ACTION_WORDS: Record<ToolAction, { label: string; running: string; done: s
 const ACTION_ICONS: Record<ToolAction, string> = {
   read: 'read', edit: 'edit', write: 'write', search: 'grep', list: 'ls', find: 'find',
   command: 'bash', fetch: 'web_fetch', webSearch: 'web_search', skill: 'use_skill',
-  delegate: 'task', ask: 'ask_user', image: 'generate_image', script: 'bash', external: 'call_mcp_tool',
+  delegate: 'subAgent', ask: 'ask_user', image: 'generate_image', script: 'bash', external: 'call_mcp_tool',
 };
 
 const text = (value: unknown): string => typeof value === 'string' ? value : '';

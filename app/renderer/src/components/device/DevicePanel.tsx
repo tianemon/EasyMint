@@ -1,3 +1,4 @@
+import { LoaderCircle, X } from "lucide-react";
 import { appText } from "../../lib/i18n";
 import { formatRelativeTimestamp } from "../../lib/locale-format";
 import { uiText, useUiLocale } from "../../lib/i18n";
@@ -172,7 +173,7 @@ export function DevicePanel({ open, onClose }: DevicePanelProps): JSX.Element | 
         {/* Header */}
         <div className="flex items-center justify-between px-4 pt-3 pb-1">
           <span className="text-sm font-medium text-text-primary">{uiText("ui.DevicePanel.projectTransfer")}</span>
-          <button type="button" className="text-text-secondary hover:text-text-primary transition-colors text-sm px-1" onClick={onClose}>✕</button>
+          <button type="button" className="text-text-secondary hover:text-text-primary transition-colors text-sm px-1" aria-label={uiText("common.close")} onClick={onClose}><X size={14} aria-hidden /></button>
         </div>
 
         <div className="flex-1 overflow-y-auto px-3 pt-1 pb-6 space-y-4 flex flex-col">
@@ -252,10 +253,7 @@ export function DevicePanel({ open, onClose }: DevicePanelProps): JSX.Element | 
               <span className="text-xs font-medium text-text-secondary flex items-center gap-1.5">
                 {uiText("ui.DevicePanel.availableDevices")}{/* 手动扫描中指示 */}
                 {scanning && (
-                  <svg className="w-3 h-3 animate-spin text-accent" viewBox="0 0 24 24" fill="none">
-                    <circle cx="12" cy="12" r="10" stroke="currentColor" strokeWidth="3" opacity="0.25" />
-                    <path d="M12 2a10 10 0 019.95 9" stroke="currentColor" strokeWidth="3" strokeLinecap="round" />
-                  </svg>
+                  <LoaderCircle className="w-3 h-3 animate-spin text-accent" aria-hidden="true" />
                 )}
               </span>
               <button

@@ -1,3 +1,5 @@
+import { ScheduleDateField, TimeZoneField } from "./ScheduleFields";
+import { SettingsSummary } from "./SettingsSummary";
 import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 import type { ScheduleTime, ScheduledSessionTarget, ScheduledTaskChange, ScheduledTaskEntry, ScheduledTaskInput, ScheduledTaskOptions } from "@shared/scheduled-tasks";
 import { THINKING_LABEL_KEYS, THINKING_ORDER, resolveThinkingLevel, type ThinkingLevelValue } from "@shared/thinking-levels";
@@ -121,7 +123,7 @@ export function ScheduledTasksTab({ projectPath }: { projectPath?: string }): JS
             </div>
           </div>
           {runs.length > 0 && <details className="mt-2 text-xs text-text-secondary">
-            <summary className="cursor-pointer select-none">{copy("history")}</summary>
+            <SettingsSummary className="select-none">{copy("history")}</SettingsSummary>
             <ul className="mt-2 space-y-2">{runs.map(run => <li key={run.id} className="rounded-[var(--radius-md)] bg-surface p-2">
               <p>{dateTime(run.scheduledAt, task.schedule.timeZone)} · {copy(task.kind === "reminder" && run.state === "completed" ? "reminderTriggered" : `runState.${run.state}`)}</p>
               {run.result && <p className="mt-1 max-h-56 overflow-auto whitespace-pre-wrap break-words text-text-primary">{run.result}</p>}
@@ -182,25 +184,25 @@ function ScheduleForm({ input, target, options, busy, editing, change, cancel, s
       <Field text={copy("repeat")} htmlFor="schedule-repeat"><Select {...select} id="schedule-repeat" value={schedule.repeat}
         options={["once", "daily", "weekly", "interval"].map(value => ({ value, label: copy(`repeatRule.${value}`) }))}
         onChange={repeat => setTime({ repeat: repeat as ScheduleTime["repeat"], date: schedule.date ?? localDate(Date.now()), intervalMinutes: schedule.intervalMinutes ?? 5 })} /></Field>
-      {schedule.repeat === "once" && <Field text={copy("date")} htmlFor="schedule-date"><input id="schedule-date" className={fieldClass} type="date" required
-        value={schedule.date ?? ""} onChange={event => setTime({ date: event.target.value })} disabled={busy} /></Field>}
+      {schedule.repeat === "once" && <Field text={copy("date")} htmlFor="schedule-date"><ScheduleDateField id="schedule-date" className={fieldClass} label={copy("date")} previous={copy("calendarPrevious")}
+        next={copy("calendarNext")} invalid={copy("calendarInvalid")} value={schedule.date ?? ""} onChange={date => setTime({ date })} disabled={busy} /></Field>}
       {schedule.repeat === "weekly" && <Field text={copy("weekday")} htmlFor="schedule-weekday"><Select {...select} id="schedule-weekday"
         options={Array.from({ length: 7 }, (_, index) => ({ value: String(index), label: new Intl.DateTimeFormat(undefined, { weekday: "long", timeZone: "UTC" }).format(Date.UTC(2024, 0, 7 + index)) }))}
         value={String(schedule.weekday ?? 1)} onChange={weekday => setTime({ weekday: Number(weekday) })} /></Field>}
       {schedule.repeat === "interval" ? <Field text={copy("intervalMinutes")} htmlFor="schedule-interval"><input id="schedule-interval" className={fieldClass} type="number" min={1} max={10_080} step={1} required
         value={schedule.intervalMinutes ?? ""} onChange={event => setTime({ intervalMinutes: event.target.value ? event.target.valueAsNumber : undefined })} disabled={busy} /></Field>
-        : <Field text={copy("time")} htmlFor="schedule-time"><input id="schedule-time" className={fieldClass} type="time" required
+        : <Field text={copy("time")} htmlFor="schedule-time"><input id="schedule-time" className={fieldClass} type="text" inputMode="numeric" pattern="(?:[01][0-9]|2[0-3]):[0-5][0-9]"
+          maxLength={5} placeholder="HH:mm" required
         value={schedule.time} onChange={event => setTime({ time: event.target.value })} disabled={busy} /></Field>}
-      <Field text={copy("timeZone")} htmlFor="schedule-zone"><input id="schedule-zone" className={fieldClass} list="scheduled-zones" required
-        value={schedule.timeZone} onChange={event => setTime({ timeZone: event.target.value })} disabled={busy} />
-        <datalist id="scheduled-zones">{zones.map(zone => <option key={zone} value={zone} />)}</datalist>
+      <Field text={copy("timeZone")} htmlFor="schedule-zone"><TimeZoneField id="schedule-zone" className={fieldClass} zones={zones}
+        value={schedule.timeZone} onChange={timeZone => setTime({ timeZone })} disabled={busy} />
       </Field>
       {input.kind === "agent" && !bound && <Field text={copy("project")} htmlFor="schedule-project"><Select {...select} id="schedule-project"
         value={input.projectId ?? ""} onChange={projectId => change({ ...input, projectId: projectId || undefined })}
         options={[{ value: "", label: copy("isolatedWorkspace") }, ...options.projects.map(({ id, name }) => ({ value: id, label: name }))]} /></Field>}
     </div>
     {input.kind === "agent" && <details className="space-y-3 rounded-[var(--radius-lg)] bg-surface-alt px-4 py-3">
-      <summary className="cursor-pointer select-none text-xs text-text-secondary">{copy("advanced")}</summary>
+      <SettingsSummary className="select-none text-xs text-text-secondary">{copy("advanced")}</SettingsSummary>
       <div className="grid grid-cols-2 gap-3">
         <Field text={copy("notification")} htmlFor="schedule-notify"><Select {...select} id="schedule-notify" value={input.notification ?? "important"}
           onChange={notification => change({ ...input, notification: notification as ScheduledTaskInput["notification"] })}

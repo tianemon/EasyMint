@@ -51,7 +51,9 @@ it("shows encoded image previews inside the live process and folds them with the
   await act(async()=>root.render(createElement(CompletedExecution,{id:"images:complete",sessionId:"images",messages:completed,turn,renderSystemMessage:()=>null})));
   expect(container.querySelector('[data-image-result="true"]')).toBeNull();
   await act(async()=>container.querySelector<HTMLButtonElement>(".execution-turn-time")!.click());
-  await act(async()=>container.querySelector<HTMLButtonElement>(".execution-process-toggle")!.click());
+  // Replay can retain the manually opened segment. Never close it before checking its contents.
+  const segment = container.querySelector<HTMLButtonElement>(".execution-process-toggle")!;
+  if (segment.getAttribute("aria-expanded") !== "true") await act(async()=>segment.click());
   imageRow=container.querySelector<HTMLDetailsElement>('[data-image-result="true"]')!;
   expect(imageRow.textContent).toContain("查看图片 · 1 张");
   await act(async()=>{imageRow.open=true;imageRow.dispatchEvent(new Event("toggle"));});

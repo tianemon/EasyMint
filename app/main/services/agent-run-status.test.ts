@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { AgentSessionEvent } from "./pi-sdk";
+import { fauxAssistantMessage } from "@earendil-works/pi-ai/providers/faux";
 import { SessionManager } from "@earendil-works/pi-coding-agent";
 import { AgentService } from "./agent-service";
 import type { Store } from "./store";
@@ -88,6 +89,7 @@ describe("host run status ownership", () => {
     const gate = new Promise<void>(resolve => { release = resolve; });
     const { service, chat, session, listeners } = setup(async emit => {
       emit({ type: "turn_start" } as AgentSessionEvent);
+      emit({ type: "agent_end", willRetry: false, messages: [fauxAssistantMessage("new reply")] });
       emit({ type: "agent_settled", aborted: false });
       await gate;
     });
@@ -110,6 +112,7 @@ describe("host run status ownership", () => {
         emit({ type: "tool_execution_start", toolCallId: `tool-${i}`, toolName: "bash", args: {} });
         emit({ type: "tool_execution_end", toolCallId: `tool-${i}`, toolName: "bash", result: { content: [{ type: "text", text: i === 0 ? "failed" : "ok" }] }, isError: i === 0 });
       }
+      emit({ type: "agent_end", willRetry: false, messages: [fauxAssistantMessage("new reply")] });
       emit({ type: "agent_settled", aborted: false });
     });
     // Old in-memory metadata must not revive the removed automatic follow-up.
@@ -140,6 +143,37 @@ describe("host run status ownership", () => {
     expect(stream().at(-1)).toMatchObject({ type: "turn_end", outcome: aborted ? "cancelled" : "failed" });
     expect(service.peekBufferedStream("session").at(-1)).toMatchObject({ type: "turn_end" });
     expect(service.getBusyState("session").busy).toBe(false);
+  });
+  it("publishes a failed SDK settlement only once, after the owning promise resolves", async () => {
+    let release!: () => void;
+    const gate = new Promise<void>(resolve => { release = resolve; });
+    const { service, chat } = setup(async emit => {
+      emit({ type: "agent_end", willRetry: false, messages: [fauxAssistantMessage("", { stopReason: "error", errorMessage: "original overflow" })] });
+      emit({ type: "compaction_end", reason: "overflow", result: undefined, aborted: false, willRetry: false, errorMessage: "summary failed" });
+      emit({ type: "agent_settled", aborted: false });
+      await gate;
+    });
+    service.injectSystemMessage("session", "summary", "delegation", { triggerTurn: true });
+    expect(stream().map(event => event.type)).toEqual(["compaction_finished"]);
+    const done = chat.promptDone; release(); await done;
+    expect(stream().slice(1)).toEqual([
+      expect.objectContaining({ type: "error", operation: "compaction", message: "summary failed" }),
+      expect.objectContaining({ type: "turn_end", outcome: "failed" }),
+    ]);
+  });
+
+  it("does not flush a buffered SDK failure if the owning promise rejects after settlement", async () => {
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    const { service, chat } = setup(async emit => {
+      emit({ type: "agent_end", willRetry: false, messages: [fauxAssistantMessage("", { stopReason: "error", errorMessage: "buffered error" })] });
+      emit({ type: "agent_settled", aborted: false });
+      throw new Error("outer SDK error");
+    });
+    service.injectSystemMessage("session", "summary", "delegation", { triggerTurn: true });
+    await chat.promptDone;
+    expect(stream().map(event => event.type)).toEqual(["error", "turn_end"]);
+    expect(stream().at(-1)?.outcome).toBe("failed");
+    expect(stream()[0]).not.toMatchObject({ message: "buffered error" });
   });
   it("releases an intercepted prompt without claiming model success", async () => {
     const { service, chat } = setup(async () => {});

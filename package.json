@@ -1,6 +1,6 @@
 {
   "name": "easymint",
-  "version": "1.10.0",
+  "version": "1.10.2",
   "description": "AI 项目工作台 — 基于 Pi Agent Core 的智能编程助手，让不懂技术的人也能构建软件",
   "private": true,
   "license": "MIT",
@@ -8,21 +8,26 @@
   "main": "app/main/dist/main.cjs",
   "type": "module",
   "scripts": {
-    "dev": "concurrently --kill-others \"node node_modules/vite/bin/vite.js --config app/renderer/vite.config.ts\" \"node scripts/dev-electron.cjs\"",
-    "dev:isolated": "EASYMINT_HOME=$HOME/.easymint-dev npm run dev",
+    "dev": "concurrently --kill-others \"node node_modules/vite/bin/vite.js --config app/renderer/vite.config.ts\" \"node scripts/dev-electron.cjs --profile=formal\"",
+    "dev:test": "concurrently --kill-others \"node node_modules/vite/bin/vite.js --config app/renderer/vite.config.ts\" \"node scripts/dev-electron.cjs --profile=formal\"",
+    "dev:isolated": "concurrently --kill-others \"node node_modules/vite/bin/vite.js --config app/renderer/vite.config.ts\" \"node scripts/dev-electron.cjs --profile=isolated\"",
+    "build:pet-demo": "npm run build:renderer && npm run build:preload && esbuild app/main/pet-demo.ts --bundle --platform=node --format=cjs --packages=external --outfile=app/main/dist/pet-demo.cjs",
+    "demo:throw": "npm run demo:pet -- --throw",
+    "demo:pet": "npm run build:pet-demo && electron app/main/dist/pet-demo.cjs",
     "dev:renderer": "node node_modules/vite/bin/vite.js --config app/renderer/vite.config.ts",
     "dev:electron": "npm run build:main && npm run build:preload && node node_modules/electron/cli.js .",
     "build": "npm run build:mobile-web && npm run build:renderer && npm run build:main && npm run build:preload && electron-builder",
     "build:mac": "npm run build:mobile-web && npm run build:renderer && npm run build:main && npm run build:preload && electron-builder --mac && rm -rf dist-electron/mac* dist-electron/*.zip*",
     "build:linux": "npm run build:mobile-web && npm run build:renderer && npm run build:main && npm run build:preload && electron-builder --linux",
     "build:ci": "npm run build:mobile-web && npm run build:renderer && npm run build:main && npm run build:preload && electron-builder --publish never",
+    "build:internal": "node scripts/build-internal.cjs",
     "postinstall": "node scripts/patch-pi-config.cjs && node scripts/patch-sandbox-runtime.cjs && node scripts/patch-pi-mcp.cjs",
     "build:mobile-web": "npm --prefix resources/em-mobile-web run build",
     "build:renderer": "vite build --config app/renderer/vite.config.ts",
     "build:main": "node scripts/build.cjs main",
     "build:preload": "node scripts/build.cjs preload",
-    "lint": "eslint app/ --cache && concurrently --kill-others-on-fail --names main,preload,renderer \"tsc --noEmit -p app/main/tsconfig.json\" \"tsc --noEmit -p app/preload/tsconfig.json\" \"tsc --noEmit -p app/renderer/tsconfig.json\" && node scripts/check-deps.mjs && node scripts/check-em-home-paths.mjs && node scripts/gen-brand-index.mjs --check && node scripts/check-i18n.mjs && node scripts/gen-editor-i18n.mjs --check && npm run check:visual-design",
-    "check:i18n": "node scripts/check-i18n.mjs && node scripts/gen-editor-i18n.mjs --check",
+    "lint": "eslint app/ --cache && concurrently --kill-others-on-fail --names main,preload,renderer \"tsc --noEmit -p app/main/tsconfig.json\" \"tsc --noEmit -p app/preload/tsconfig.json\" \"tsc --noEmit -p app/renderer/tsconfig.json\" && node scripts/check-deps.mjs && node scripts/check-em-home-paths.mjs && node scripts/gen-brand-index.mjs --check && node scripts/check-i18n.mjs && npm run check:visual-design",
+    "check:i18n": "node scripts/check-i18n.mjs",
     "check:deps": "node scripts/check-deps.mjs",
     "check:em-home": "node scripts/check-em-home-paths.mjs",
     "gen:brands": "node scripts/gen-brand-index.mjs",
@@ -54,6 +59,7 @@
     "parse5": "8.0.1",
     "pdf-parse": "^2.4.5",
     "proper-lockfile": "4.1.2",
+    "protobufjs": "7.6.6",
     "semver": "7.8.5",
     "shell-quote": "^1.12.0",
     "undici": "^7.30.2",
@@ -68,6 +74,8 @@
     "@tailwindcss/typography": "^0.5.20",
     "@tailwindcss/vite": "^4.3.3",
     "@tanstack/react-virtual": "^3.14.13",
+    "@tesseract.js-data/chi_sim": "1.0.0",
+    "@tesseract.js-data/eng": "1.0.0",
     "@types/archiver": "^8.0.0",
     "@types/cross-spawn": "6.0.6",
     "@types/node": "^26.6.2",
@@ -75,6 +83,7 @@
     "@types/react": "^19.3.0",
     "@types/react-dom": "^19.3.0",
     "@types/semver": "7.8.0",
+    "@types/three": "0.187.0",
     "@types/unzipper": "^0.10.11",
     "@types/ws": "^8.18.1",
     "@vitejs/plugin-react": "^6.1.1",
@@ -88,6 +97,8 @@
     "esbuild": "^0.28.1",
     "eslint": "^10.11.0",
     "happy-dom": "21.0.4",
+    "katex": "0.19.1",
+    "lucide-react": "1.91.0",
     "marked": "^18.0.13",
     "monaco-editor": "^0.56.0",
     "pdfjs-dist": "5.4.296",
@@ -98,6 +109,8 @@
     "react-i18next": "17.0.16",
     "react-router-dom": "^7.18.4",
     "tailwindcss": "^4.3.3",
+    "tesseract.js-core": "7.0.0",
+    "three": "0.187.0",
     "typescript": "~6.0.0",
     "typescript-eslint": "^8.70.0",
     "vite": "^8.3.8",
@@ -117,6 +130,7 @@
     "files": [
       "app/main/dist/**/*",
       "!app/main/dist/mibo-deploy.tar.gz",
+      "!app/main/dist/pet-demo.cjs",
       "!app/main/dist/mibo-release.json",
       "app/preload/dist/**/*",
       "app/renderer/dist/**/*",
@@ -143,6 +157,7 @@
       "app/main/dist/windows-sandbox-worker.cjs",
       "app/main/dist/windows-mxc-worker.cjs",
       "app/main/dist/chat-diagram-worker.cjs",
+      "app/main/dist/connection-ocr/**/*",
       "node_modules/@anthropic-ai/sandbox-runtime/vendor/**",
       "node_modules/@earendil-works/pi-tui/native/**",
       "node_modules/@oh-my-pi/**",
@@ -177,8 +192,8 @@
         ]
       },
       {
-        "from": "resources/em-html-editor",
-        "to": "em-html-editor"
+        "from": "resources/designer-templates",
+        "to": "designer-templates"
       },
       {
         "from": "assets/appicon-light.png",
@@ -213,7 +228,7 @@
       },
       "entitlements": "build/entitlements.mac.plist",
       "entitlementsInherit": "build/entitlements.mac.plist",
-      "artifactName": "${productName}-macOS-${arch}.${ext}",
+      "artifactName": "${productName}-macos-${arch}-${version}.${ext}",
       "notarize": false,
       "signIgnore": [
         "skills/brand-tokens/brands/linear.app"
@@ -233,7 +248,7 @@
       ],
       "icon": "assets/icon.ico",
       "signAndEditExecutable": true,
-      "artifactName": "${productName}-windows-${arch}.${ext}"
+      "artifactName": "${productName}-windows-${arch}-${version}.${ext}"
     },
     "nsis": {
       "oneClick": false,
@@ -257,7 +272,7 @@
       "maintainer": "EasyMint <dev@easymint.app>",
       "category": "Development",
       "icon": "assets/icon.png",
-      "artifactName": "${productName}-linux-${arch}.${ext}"
+      "artifactName": "${productName}-linux-${arch}-${version}.${ext}"
     },
     "deb": {
       "depends": [

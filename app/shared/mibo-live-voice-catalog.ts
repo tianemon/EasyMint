@@ -22,6 +22,12 @@ const openai:LiveVoiceEntry[] = [
   voice("brise","Brise","fr",undefined,"feminine"),voice("sillage","Sillage","fr",undefined,"masculine"),
   voice("nira","Nira","hi",undefined,"feminine"),voice("harema","Harema","ja",undefined,"feminine"),voice("shida","Shida","ja",undefined,"masculine"),
   voice("noeul","Noeul","ko",undefined,"feminine"),
+  // Built-in additions listed in the December 18 Live API changelog.
+  voice("bailin","Bailin","zh",undefined,"feminine"),voice("tanyang","Tanyang","zh",undefined,"masculine"),
+  voice("senda","Senda","es","ES","feminine"),voice("lino","Lino","es","ES","masculine"),
+  voice("yaz","Yaz","tr",undefined,"feminine"),voice("orkun","Orkun","tr",undefined,"masculine"),
+  voice("sandeul","Sandeul","ko",undefined,"masculine"),voice("aabha","Aabha","en","IN","feminine"),
+  voice("yomna","Yomna","ar","EG","feminine"),voice("nader","Nader","ar","EG","masculine"),
 ];
 // https://help.aliyun.com/zh/model-studio/qwen-audio-live-client-events#session-update
 // The Live guide publishes these nine ID/name pairs but no per-voice region or gender.
@@ -30,5 +36,5 @@ const qwen = [voice("zhixia","知夏"),voice("yunshu","云舒"),voice("xiaoman",
 export const liveVoiceCatalog:Readonly<Record<"openai"|"qwen",readonly LiveVoiceEntry[]>> = {openai,qwen};
 export function isMiBoLiveVoice(provider:string,value:string):boolean {
   if(provider!=="openai"&&provider!=="qwen")return false;
-  return (provider==="openai"&&["default","gentle","cool"].includes(value))||liveVoiceCatalog[provider].some(item=>item.id===value);
+  return (provider==="openai"&&value==="default")||liveVoiceCatalog[provider].some(item=>item.id===value);
 }

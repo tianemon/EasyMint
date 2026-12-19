@@ -1,3 +1,5 @@
+import { Compass, Search, X } from "lucide-react";
+import { SubagentTrigger } from "./SubagentDrawer";
 import { AssetIcon } from "./chat-assets/AssetIcon";
 import { AssetList } from "./chat-assets/AssetList";
 import { useAssets } from "./chat-assets/asset-context";
@@ -8,6 +10,7 @@ import { createPortal } from "react-dom";
 import type { ChatMessage } from "./chat-utils";
 
 interface QuestionHistoryProps {
+  showSubagents?: boolean;
   sessionId?: string;
   messages: ChatMessage[];
   /** 点击提问记录：滚动到对应消息（顶部对齐）并高亮 */
@@ -26,7 +29,7 @@ function formatTime(ts: number): string {
 type Drawer = "history" | "outputs";
 
 /** 聊天右上角的两个列表共用浮层，文件预览由工作区的分栏承载。 */
-export function QuestionHistory({ sessionId, messages, onJump }: QuestionHistoryProps): JSX.Element {
+export function QuestionHistory({ sessionId, messages, onJump, showSubagents }: QuestionHistoryProps): JSX.Element {
   useUiLocale();
   const [drawer, setDrawer] = useState<Drawer | null>(null);
   const assets = useAssets();
@@ -108,7 +111,7 @@ export function QuestionHistory({ sessionId, messages, onJump }: QuestionHistory
           ref={historyButton}
           type="button"
           aria-label={uiText("assets.questionHistory")}
-          title={uiText("assets.questionHistory")}
+          data-em-tooltip={uiText("assets.questionHistory")}
           aria-expanded={drawer === "history"}
           aria-controls={drawer === "history" ? "em-question-history" : undefined}
           onClick={() => toggleDrawer("history")}
@@ -125,7 +128,7 @@ export function QuestionHistory({ sessionId, messages, onJump }: QuestionHistory
             id="em-session-outputs-trigger"
             type="button"
             className="chat-corner-action"
-            title={uiText("assets.session")}
+            data-em-tooltip={uiText("assets.session")}
             aria-label={uiText("assets.session")}
             aria-expanded={drawer === "outputs"}
             aria-controls={drawer === "outputs" ? "em-session-outputs" : undefined}
@@ -134,6 +137,12 @@ export function QuestionHistory({ sessionId, messages, onJump }: QuestionHistory
             <AssetIcon name="collection" />
           </button>
         )}
+        {showSubagents && <SubagentTrigger onOpen={() => setDrawer(null)} />}
+        {window.electronAPI?.linkBrowser && <button type="button" className="chat-corner-action"
+          data-em-tooltip={uiText("ui.LinkBrowser.name")} aria-label={uiText("ui.LinkBrowser.name")}
+          onClick={() => { setDrawer(null); window.electronAPI.linkBrowser.send({ action: "expand" }); }}>
+          <Compass size={16} aria-hidden="true" />
+        </button>}
       </div>
 
       {drawer &&
@@ -152,7 +161,7 @@ export function QuestionHistory({ sessionId, messages, onJump }: QuestionHistory
                     className="chat-corner-action"
                     type="button"
                     aria-label={uiText("assets.collapseSession")}
-                    title={uiText("assets.collapseSession")}
+                    data-em-tooltip={uiText("assets.collapseSession")}
                     onClick={dismissOutputs}
                   >
                     <AssetIcon name="collapse" />
@@ -171,20 +180,7 @@ export function QuestionHistory({ sessionId, messages, onJump }: QuestionHistory
                     className="relative h-10 rounded-[var(--radius-lg)] border border-border/60 bg-surface/70 overflow-hidden"
                     onMouseDown={() => inputRef.current?.focus()}
                   >
-                    <svg
-                      viewBox="0 0 24 24"
-                      width="14"
-                      height="14"
-                      fill="none"
-                      stroke="currentColor"
-                      strokeWidth="2"
-                      strokeLinecap="round"
-                      strokeLinejoin="round"
-                      className="absolute left-3 top-1/2 -translate-y-1/2 text-text-muted pointer-events-none"
-                    >
-                      <circle cx="11" cy="11" r="7" />
-                      <path d="M21 21l-4.3-4.3" />
-                    </svg>
+                    <Search size={14} className="absolute left-3 top-1/2 -translate-y-1/2 text-text-muted pointer-events-none" aria-hidden="true" />
                     <input
                       ref={inputRef}
                       value={query}
@@ -200,17 +196,7 @@ export function QuestionHistory({ sessionId, messages, onJump }: QuestionHistory
                         onClick={() => setQuery("")}
                         className="absolute right-2 top-1/2 -translate-y-1/2 w-5 h-5 flex items-center justify-center rounded-full text-text-muted hover:text-text-primary hover:bg-surface-hover transition-colors"
                       >
-                        <svg
-                          viewBox="0 0 14 14"
-                          width="10"
-                          height="10"
-                          fill="none"
-                          stroke="currentColor"
-                          strokeWidth="1.5"
-                          strokeLinecap="round"
-                        >
-                          <path d="M3 3l8 8M11 3L3 11" />
-                        </svg>
+                        <X size={10} aria-hidden="true" />
                       </button>
                     )}
                   </div>

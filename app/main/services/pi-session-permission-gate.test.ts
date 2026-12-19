@@ -3,7 +3,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { Store } from "./store";
-import { callableTemplates, prepareTemplate } from "./agent-templates";
+import { prepareWorkScope } from "./agent-templates";
 import { getSessionManagerClass } from "./pi-sdk";
 import { createPiSession, resumePiSession, listPiSessions, disposePiSession } from "./pi-session";
 import { discoverAvailableExtensions, setPiExtensionApproved } from "./pi-extension-service";
@@ -145,8 +145,8 @@ describe("Pi session 创建期间切档的扩展门禁", () => {
   it.each(["project-read", "web-research"] as const)("restricts the actual full-parent Pi request to the %s worker loadout", async profile => {
     const { emDir, agentDir, cwd, topMarker, factoryMarker } = await setupApprovedExtension();
     const dir = path.join(emDir,"children");
-    const role = profile === "project-read" ? prepareTemplate(callableTemplates("em"),"evaluator",{readOnly:true})
-      : prepareTemplate(callableTemplates("em"),"builtin:web-research");
+    const role = profile === "project-read" ? prepareWorkScope("project-work",{readOnly:true})
+      : prepareWorkScope("web-research");
     const web = {name:"web_search",label:"web",description:"fixture",parameters:{type:"object" as const,properties:{}},
       execute:async()=>({content:[{type:"text" as const,text:"ok"}],details:{}})};
     fs.mkdirSync(agentDir,{recursive:true});

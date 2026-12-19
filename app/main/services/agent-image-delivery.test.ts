@@ -211,3 +211,88 @@ it.each([true, false])("records image delivery for a model with image support=%s
   if (!savedTool || savedTool.type !== "message" || savedTool.message.role !== "toolResult") throw new Error("missing tool result");
   expect(viewedInlineImages(savedTool.message)).toEqual(supportsImages ? [image] : []);
 });
+
+it.each(["deliver", "stop"] as const)("handles native follow-up using the real Pi queue: %s", async outcome => {
+  const dir = temp(), runtime = await ModelRuntime.create({ modelsPath: null, authPath: path.join(dir, "auth.json"), allowModelNetwork: false });
+  const faux = fauxProvider({ provider: "queue-image-fixture", tokensPerSecond: 0,
+    models: [{ id: "vision", input: ["text", "image"], inputLimits: { images: { resize: { maxWidth: 100, maxHeight: 100 } } } }] });
+  runtime.registerNativeProvider(faux.provider);
+  await runtime.refresh({ allowNetwork: false });
+  const settings = SettingsManager.inMemory({ compaction: { enabled: false }, cacheWarming: "off" });
+  const loader = new DefaultResourceLoader({ cwd: dir, agentDir: dir, settingsManager: settings, noExtensions: true });
+  await loader.reload();
+  let entered!: () => void, release!: () => void;
+  const toolEntered = new Promise<void>(resolve => { entered = resolve; });
+  const toolGate = new Promise<void>(resolve => { release = resolve; });
+  const manager = SessionManager.create(dir, dir);
+  const { session } = await createAgentSession({ cwd: dir, agentDir: dir, modelRuntime: runtime,
+    model: runtime.getModel("queue-image-fixture", "vision"), resourceLoader: loader, settingsManager: settings,
+    sessionManager: manager, noTools: "builtin", customTools: [{ name: "wait", label: "Wait", description: "Fixture",
+      parameters: { type: "object", properties: {} }, execute: async () => { entered(); await toolGate; return { content: [{ type: "text", text: "done" }], details: undefined }; } }] });
+  try {
+    let delivered: unknown;
+    const lastUserTexts: string[] = [];
+    const userText = (message: { content: unknown } | undefined) => typeof message?.content === "string"
+      ? message.content : Array.isArray(message?.content) ? message.content.find(part => part.type === "text")?.text?.split("\n")[0] : "";
+    faux.setResponses([fauxAssistantMessage(fauxToolCall("wait", {}, { id: "wait" }), { stopReason: "toolUse" }), context => {
+      const user = context.messages.filter(message => message.role === "user").at(-1);
+      lastUserTexts.push(userText(user));
+      return fauxAssistantMessage("steer handled");
+    }, context => {
+      delivered = context.messages.filter(message => message.role === "user").at(-1);
+      lastUserTexts.push(userText(delivered as { content: unknown }));
+      return fauxAssistantMessage("follow-up handled");
+    }]);
+    const service = new AgentService({} as never);
+    const internals = service as unknown as { activeChats: Map<string, unknown>; activePromptSessions: Set<string>;
+      promptAndBridge(session: unknown, sid: string, chat: string, text: string): Promise<boolean> };
+    internals.activeChats.set("run", { chatId: "run", sessionId: "sdk-queue", projectPath: dir, abortController: new AbortController(), session });
+    const running = internals.promptAndBridge(session, "sdk-queue", "run", "A");
+    internals.activePromptSessions.add("sdk-queue");
+    await toolEntered;
+    const original = readFileSync(path.resolve("assets/icon.png")).toString("base64");
+    const image = { type: "image" as const, mimeType: "image/png", data: original };
+    const attachment = { kind: "image" as const, name: "shot.png", path: "/shot.png", dataUrl: `data:image/png;base64,${original}` };
+    expect(await service.enqueueNativeFollowUp("sdk-queue", { text: "C", prompt: "C", attaches: [attachment], images: [image] })).toBe(true);
+    expect(service.getChatQueue("sdk-queue")).toMatchObject([{ text: "C", filenames: ["shot.png"], nativeFollowUp: true }]);
+    const pending = service.getChatQueue("sdk-queue")[0]!;
+    expect(await service.actOnQueuedMessage("sdk-queue", pending.id, "guide")).toBe(false);
+    await service.steer("sdk-queue", "B");
+    expect(lastUserTexts).toEqual([]);
+    if (outcome === "stop") {
+      const stopped = service.abort("sdk-queue", { clearQueue: true });
+      expect(service.getChatQueue("sdk-queue")).toEqual([]);
+      expect(session.getFollowUpMessages()).toEqual([]);
+      expect(session.getSteeringMessages()).toEqual([]);
+      release();
+      expect(await stopped).toEqual({ rewound: false });
+      await running;
+      expect(lastUserTexts).toEqual([]);
+      expect(manager.getEntries().filter(entry => entry.type === "message" && entry.message.role === "user")).toHaveLength(1);
+      const reopened = SessionManager.open(manager.getSessionFile()!, dir, dir);
+      expect(reopened.getEntries().filter(entry => entry.type === "message" && entry.message.role === "user")).toHaveLength(1);
+      return;
+    }
+    release();
+    expect(await running).toBe(true);
+    expect(lastUserTexts).toEqual(["B", "C"]);
+    expect(service.getChatQueue("sdk-queue")).toEqual([]);
+    const localBubbles = desktop.send.mock.calls.filter(([channel, event]) => channel === "agent:stream" && event.type === "user_message" && event.text === "C");
+    expect(localBubbles).toHaveLength(1);
+    expect(localBubbles[0]![1].details.queuedDraft.attaches[0].dataUrl).toBe(attachment.dataUrl);
+    const persisted = manager.getEntries().flatMap(item => item.type === "message" && item.message.role === "user"
+      ? (typeof item.message.content === "string" ? [item.message.content] : item.message.content.flatMap(part => part.type === "text" ? [part.text.split("\n")[0]] : []))
+      : []);
+    expect(persisted).toEqual(["A", "B", "C"]);
+    const reopened = SessionManager.open(manager.getSessionFile()!, dir, dir);
+    expect(reopened.getEntries().filter(entry => entry.type === "message" && entry.message.role === "user")).toHaveLength(3);
+    const receipt = desktop.send.mock.calls.find(([channel, event]) => channel === "agent:stream" && event.type === "entry_appended" && event.imageCount === 1)?.[1];
+    const normalized = viewedInlineImages(delivered as { content: unknown });
+    expect(normalized).toHaveLength(1);
+    expect(normalized[0]!.data).not.toBe(original);
+    expect(receipt.images).toEqual(normalized);
+    const saved = manager.getEntries().find(item => item.type === "message" && item.message.role === "user" && viewedInlineImages(item.message).length > 0);
+    if (!saved || saved.type !== "message" || saved.message.role !== "user") throw new Error("missing queued user message");
+    expect(viewedInlineImages(saved.message)).toEqual(normalized);
+  } finally { release(); session.dispose(); }
+});

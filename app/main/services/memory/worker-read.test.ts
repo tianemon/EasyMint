@@ -2,7 +2,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { expect, it, vi } from "vitest";
-import { callableTemplates, prepareTemplate } from "../agent-templates";
+import { prepareWorkScope } from "../agent-templates";
 import { bindProjectDirectory } from "../project-directory";
 import type { Store } from "../store";
 import { writeDocument } from "./document-store";
@@ -16,8 +16,8 @@ vi.mock("../session-cache", async original => ({...await original<object>(),
 }));
 
 it("resolves one set of scopes for a new task and preserves an older run's original access", () => {
-  const builder = prepareTemplate(callableTemplates("mintbot"), "builder");
-  const research = prepareTemplate(callableTemplates("mintbot"), "builtin:web-research");
+  const builder = prepareWorkScope("project-work");
+  const research = prepareWorkScope("web-research");
   expect(bindWorkerMemory(builder, undefined, "parent", "A").memory?.scopes).toEqual(["project"]);
   expect(bindWorkerMemory(research, undefined, "parent", "A").memory).toBeUndefined();
   expect(bindWorkerMemory(builder, [], "parent", "A").memory).toBeUndefined();
@@ -37,7 +37,7 @@ it("reads only the selected documents, checks the parent setting live and never 
     let enabled = true, projectId = "B";
     const store = {getDataDir:()=>root, getProjects:()=>[{id:projectId,path:cwd}],
       getSettings:()=>({memory:{enabled,background:false}})} as unknown as Store;
-    const role = prepareTemplate(callableTemplates("em"),"evaluator",{readOnly:true});
+    const role = prepareWorkScope("project-work",{readOnly:true});
     const grant = bindWorkerMemory(role, ["project","global"], "parent", "B").memory;
     const [reader] = await workerMemoryTools(store, grant, directory, () => {});
     const read = (args:Record<string, unknown>) => reader.execute("memory-read", args, undefined, undefined, {} as never);

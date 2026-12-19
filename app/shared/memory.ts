@@ -1,4 +1,5 @@
 /** Memory settings and Markdown editing contracts shared with the renderer. */
+export const miBoMaintenanceRequestsPerDay=4;
 export type MemoryMode = "record" | "use" | "off";
 export const MEMORY_DOCUMENT_FILES = { global: "MEMORY.md", bot: "BOT_MEMORY.md" } as const;
 export type MemoryDocumentScope = keyof typeof MEMORY_DOCUMENT_FILES;

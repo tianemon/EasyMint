@@ -2,6 +2,7 @@ import { mkdtemp, realpath, rm, stat } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import type { WebContents } from "electron";
+import { openBrowserAsset } from "./asset-preview-service";
 import { assetFormat, type AssetPreview } from "../../shared/chat-assets";
 import { leaseAsset, releaseAsset } from "./chat-asset-stream";
 
@@ -16,7 +17,10 @@ export async function releaseMiBoDeliveryPreview(owner:number,url:string) {
   await rm(entry.directory,{recursive:true,force:true});
 }
 
-export async function previewMiBoDelivery(owner:WebContents,name:string,write:(target:string)=>Promise<void>,valid:()=>boolean):Promise<AssetPreview> {
+type PreviewArgs = [owner: WebContents, name: string, write: (target:string)=>Promise<void>, valid: ()=>boolean];
+export function previewMiBoDelivery(...args: PreviewArgs): Promise<AssetPreview>;
+export function previewMiBoDelivery(...args: [...PreviewArgs, boolean]): Promise<AssetPreview | void>;
+export async function previewMiBoDelivery(...[owner,name,write,valid,browser]: [...PreviewArgs, boolean?]): Promise<AssetPreview | void> {
   const format=assetFormat(name);
   if(!format)throw new Error("此格式暂不支持预览，请使用保存按钮。");
   const [kind,mime]=format;
@@ -29,6 +33,12 @@ export async function previewMiBoDelivery(owner:WebContents,name:string,write:(t
     if(owner.isDestroyed()||!valid())throw new Error("文件来源连接已变化，请重新打开。");
     const identity=await stat(file);
     if(!identity.isFile()||identity.size>20*1024*1024)throw new Error("文件超过预览限制。");
+    if (browser) {
+      const tab = await openBrowserAsset(owner, undefined, file, () => !owner.isDestroyed() && valid(), true);
+      if (!tab) throw new Error("内置浏览器不可用");
+      tab.once("destroyed", () => { void rm(directory,{recursive:true,force:true}).catch(console.error); });
+      return;
+    }
     let extractedText:string|undefined;
     if(kind==="document"&&!mime.startsWith("text/")&&mime!=="application/pdf"&&!name.toLowerCase().endsWith(".docx")){
       const result=await (await import("./doc-extract")).extractDocumentText(file);

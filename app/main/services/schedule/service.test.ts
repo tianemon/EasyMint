@@ -56,6 +56,10 @@ it("uses local scheduled time through daylight-saving gaps and repeated hours", 
 
 it("does not drift or backfill an interval reminder across pause and restart", async () => {
   const f = setup();
+  f.execute.mockImplementation(async (task, run) => {
+    run.started();
+    return { text: task.instructions, presentedInChat: true };
+  });
   const service = f.open();
   const origin = { kind: "mintbot", generation: "fixture", requestId: "original" } as const;
   const base = Date.now();
@@ -148,6 +152,82 @@ it("checks the saved origin again before an agent run or a direct reminder", asy
   expect(service.read(plan.id, origin.generation)?.runs).toMatchObject([{ state: "interrupted", result: "设备权限已撤销。" }]);
   expect(service.read(notice.id, origin.generation)?.runs).toMatchObject([{ state: "interrupted", result: "设备权限已撤销。" }]);
   expect(f.execute).not.toHaveBeenCalled();
+  expect(f.notify).not.toHaveBeenCalled();
+});
+
+it.each(["all", "none"] as const)("publishes a fixed MiBo reminder before optional notification (%s)", async notification => {
+  const f = setup();
+  const service = f.open();
+  const origin = { kind: "mintbot", generation: "fixture", requestId: "original" } as const;
+  const task = service.createForBot({ ...reminder, reminderDelivery: "notification", notification }, origin, "fixed");
+  const published: string[] = [];
+  f.execute.mockImplementation(async (task, run) => {
+    expect(task.sessionTarget).toEqual(origin);
+    expect(f.notify).not.toHaveBeenCalled();
+    run.started();
+    published.push(run.id);
+    return { text: task.instructions, presentedInChat: true };
+  });
+  f.notify.mockImplementation((_notice, publication) => {
+    expect(service.read(task.id, origin.generation)?.runs).toMatchObject([{ state: "completed" }]);
+    expect(publication).toBe("fixture/schedule/" + published[0]);
+  });
+  await vi.advanceTimersByTimeAsync(1000);
+  expect(published).toHaveLength(1);
+  expect(f.notify).toHaveBeenCalledTimes(notification === "none" ? 0 : 1);
+  expect(f.workspace).not.toHaveBeenCalled();
+});
+
+it("retrieves an exact schedule run only for its owning plan and conversation generation", async () => {
+  const f=setup();
+  const open=f.open();
+  const origin={kind:"mintbot",generation:"fixture",requestId:"original"} as const;
+  const task=open.createForBot({...reminder,schedule:{...reminder.schedule,repeat:"once",date:"2026-12-06"}},origin,"read-exact");
+  const other=open.createForBot({...reminder,schedule:{...reminder.schedule,repeat:"once",date:"2026-12-06"}},origin,"other");
+  const database=new DatabaseSync(f.file);
+  database.prepare("INSERT INTO schedule_runs (id,task_id,scheduled_at,state) VALUES (?,?,?,'running')").run("exact-run",task.id,at);
+  database.close();
+  expect(open.readRun(task.id,"exact-run",origin.generation)).toMatchObject({id:"exact-run",state:"running"});
+  expect(open.readRun(other.id,"exact-run",origin.generation)).toBeUndefined();
+  expect(open.readRun(task.id,"exact-run","other-generation")).toBeUndefined();
+  await open.close();
+});
+
+it("recovers a fixed reminder with the same run ID after a lost scheduler receipt", async () => {
+  const f = setup();
+  const open = f.open();
+  const origin = { kind: "mintbot", generation: "fixture", requestId: "original" } as const;
+  const task = open.createForBot({ ...reminder, reminderDelivery: "notification",
+    schedule: { ...reminder.schedule, repeat: "once", date: "2026-12-06" } }, origin, "recovery");
+  await open.close();
+  const database = new DatabaseSync(f.file);
+  database.prepare("UPDATE schedules SET next_at = NULL WHERE id = ?").run(task.id);
+  database.prepare("INSERT INTO schedule_runs (id,task_id,scheduled_at,state) VALUES (?,?,?,'running')").run("original-run", task.id, at);
+  database.close();
+  f.execute.mockImplementation(async (task, run) => {
+    expect(run.id).toBe("original-run");
+    run.started();
+    return { text: task.instructions, presentedInChat: true };
+  });
+  vi.setSystemTime(at + 500);
+  const restart = f.open();
+  await vi.advanceTimersByTimeAsync(0);
+  expect(restart.read(task.id, origin.generation)?.runs).toMatchObject([{ id: "original-run", state: "completed" }]);
+  await restart.close();
+  f.open();
+  await vi.advanceTimersByTimeAsync(0);
+  expect(f.execute).toHaveBeenCalledOnce();
+  expect(f.notify).toHaveBeenCalledOnce();
+});
+
+it("does not notify or report delivery when the fixed MiBo chat write fails", async () => {
+  const f = setup();
+  const service = f.open();
+  const origin = { kind: "mintbot", generation: "fixture", requestId: "original" } as const;
+  const task = service.createForBot({ ...reminder, reminderDelivery: "notification" }, origin, "failure");
+  f.execute.mockRejectedValueOnce(new Error("原 MiBo 对话记录不可写。"));
+  await vi.advanceTimersByTimeAsync(1000);
+  expect(service.read(task.id, origin.generation)?.runs).toMatchObject([{ state: "failed", result: "原 MiBo 对话记录不可写。" }]);
   expect(f.notify).not.toHaveBeenCalled();
 });
 

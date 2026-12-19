@@ -1,3 +1,4 @@
+import { ChevronLeft, ChevronRight } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { getDocument, GlobalWorkerOptions, type PDFDocumentProxy } from "pdfjs-dist";
 import workerUrl from "pdfjs-dist/build/pdf.worker.min.mjs?url";
@@ -68,7 +69,7 @@ export default function PdfReader({ url, name }: { url: string; name: string }) 
       {pdf && (
         <div className="em-pdf-pagination">
           <button aria-label={t("assets.prev")} disabled={page <= 1} onClick={() => setPage((p) => p - 1)}>
-            ‹
+            <ChevronLeft size={16} aria-hidden />
           </button>
           <span>
             {page} / {pdf.numPages}
@@ -78,7 +79,7 @@ export default function PdfReader({ url, name }: { url: string; name: string }) 
             disabled={page >= pdf.numPages}
             onClick={() => setPage((p) => p + 1)}
           >
-            ›
+            <ChevronRight size={16} aria-hidden />
           </button>
         </div>
       )}

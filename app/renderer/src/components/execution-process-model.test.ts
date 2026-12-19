@@ -10,6 +10,10 @@ const call: StreamEntry = { kind: "tool_use", id: "read", name: "read", input: {
 const text: StreamEntry = { kind: "text", text: "intermediate", timestamp: 1 };
 const result: StreamEntry = { kind: "tool_result", toolUseId: "read", content: "file content", isError: false, timestamp: 2 };
 
+it("renders the renamed delegation tool and historical calls as the same activity", () => {
+  expect(toolActivity("subAgent", {description:"复核"}, "running")).toMatchObject({action:"delegate",icon:"subAgent"});
+  expect(toolActivity("task", {description:"复核"}, "running")).toEqual(toolActivity("subAgent", {description:"复核"}, "running"));
+});
 describe("process records and original message ownership", () => {
   it("restores encoded user input as a folded process item without needing an upload path", () => {
     const image = { type: "image" as const, mimeType: "image/png", data: "YWJj" };

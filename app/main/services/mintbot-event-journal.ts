@@ -9,8 +9,48 @@ type Message = ReturnType<Manager["buildSessionProjection"]>["messages"][number]
 const startType = "mintbot-event-start";
 const endType = "mintbot-event-end";
 const dispositionType = "mintbot-event-disposition";
+export const mintBotChannelStart = "mintbot-channel-start";
+export const mintBotChannelEnd = "mintbot-channel-end";
+
+/** A channel turn is private to its own UI but intentionally remains in Pi context. */
+export function inChannelTurn(entry: SessionEntry, active: boolean) {
+  if (readMintBotFixedReminder(entry)) return false;
+  if (entry.type === "custom") {
+    if (entry.customType === mintBotChannelStart) return true;
+    if ([mintBotChannelEnd, "mintbot-input", mintBotScheduleStart, mintBotFollowUpStart, startType].includes(entry.customType)) return false;
+  }
+  if (entry.type === "message" && entry.message.role === "user") return false;
+  return active;
+}
+
+export const mintBotFixedReminder = "mintbot-fixed-reminder";
+const fixedReminderDetails = z.object({ runId: z.string(), scheduledAt: z.number(), text: z.string() });
+
+export function readMintBotFixedReminder(entry: SessionEntry) {
+  if (entry.type === "custom_message" && entry.customType === mintBotFixedReminder && entry.display) {
+    return fixedReminderDetails.safeParse(entry.details).data;
+  }
+}
+
+export function appendMintBotFixedReminder(manager: Manager, reminder: z.infer<typeof fixedReminderDetails>) {
+  const existing = manager.getBranch().find(entry => readMintBotFixedReminder(entry)?.runId === reminder.runId);
+  if (existing) return existing.id;
+  return manager.appendCustomMessageEntry(mintBotFixedReminder,
+    "[系统消息]-[已发送给用户的定时提醒]\n" + reminder.text, true, reminder);
+}
+
 export const mintBotScheduleStart = "mintbot-schedule-start";
 export const mintBotScheduleEnd = "mintbot-schedule-end";
+const scheduledTranscript = z.object({planId:z.string().min(1),runId:z.string().min(1),
+  transcript:z.object({instructions:z.string(),original:z.string().optional()}).strict()});
+/** New runs retain their actual instruction snapshot on the existing private event.
+ * Old raw prompt prose is intentionally not parsed into apparent user messages. */
+export function scheduledTranscriptRequest(entry:SessionEntry,planId:string,runId:string){
+  if(entry.type!=="custom_message"||entry.customType!=="mintbot-scheduled")return;
+  const value=scheduledTranscript.safeParse(entry.details).data;
+  if(value?.planId!==planId||value.runId!==runId)return;
+  return value.transcript;
+}
 export const mintBotFollowUpStart = "mintbot-follow-up-start";
 export const mintBotFollowUpEnd = "mintbot-follow-up-end";
 const backgroundPublication = z.object({ runId: z.string(), replyId: z.string().optional(), publishedAt: z.number().optional() });
@@ -24,9 +64,10 @@ export function backgroundPublications(branch: readonly SessionEntry[]) {
 }
 
 export function backgroundOwner(entry: SessionEntry, active?: string) {
+  if (readMintBotFixedReminder(entry)) return;
   if (entry.type === "custom") {
     if ((entry.customType === mintBotScheduleStart || entry.customType === mintBotFollowUpStart) && typeof entry.data === "string") return entry.data;
-    if (["mintbot-input", mintBotScheduleEnd, mintBotFollowUpEnd, startType].includes(entry.customType)) return;
+    if ([mintBotChannelStart, "mintbot-input", mintBotScheduleEnd, mintBotFollowUpEnd, startType].includes(entry.customType)) return;
   }
   if (entry.type === "message" && entry.message.role === "user") return;
   return active;
@@ -66,7 +107,7 @@ const readCheck = z.object({
   }).optional(),
 });
 const decision = z.object({
-  pinReply:z.literal(true).optional(),checklist:z.array(z.string().min(1).max(480)).min(1).max(32).optional(),
+  pinReply:z.literal(true).optional(),pinReplyEdge:z.enum(["left","right"]).optional(),checklistEdge:z.enum(["left","right"]).optional(),checklist:z.array(z.string().min(1).max(480)).min(1).max(32).optional(),
   outcome: z.enum(["delivered", "partial", "needs_user", "continued", "noted"]),
   text: z.string().optional(), observation: readCheck.optional(),
   projects: z.array(z.string().min(1).nullable()).optional(),
@@ -92,9 +133,10 @@ export function recordMintBotEventDisposition(manager: Manager, eventId: string,
 
 /** A host marker scopes a work turn. A subsequent genuine user input also closes a crashed turn. */
 export function eventOwner(entry: SessionEntry, active?: string): string | undefined {
+  if (readMintBotFixedReminder(entry)) return;
   if (entry.type === "custom") {
     if (entry.customType === startType && typeof entry.data === "string") return entry.data;
-    if (entry.customType === "mintbot-input" || entry.customType === mintBotScheduleStart || entry.customType === mintBotFollowUpStart || entry.customType === endType && entry.data === active) return;
+    if (entry.customType === mintBotChannelStart || entry.customType === "mintbot-input" || entry.customType === mintBotScheduleStart || entry.customType === mintBotFollowUpStart || entry.customType === endType && entry.data === active) return;
   }
   // An event run is triggered by a custom message. A genuine Pi user message cannot belong to it.
   if (entry.type === "message" && entry.message.role === "user") return;
@@ -125,13 +167,26 @@ export function readMintBotEventDisposition(branch: readonly SessionEntry[], eve
 }
 
 /** Read the SDK's actual final reply from the current marked turn. */
+export const mintBotSteerInput = "mintbot-steer-input";
+export function steeredInputId(entry: SessionEntry): string | undefined {
+  if (entry.type !== "custom_message" || entry.customType !== mintBotSteerInput) return;
+  const id = (entry.details as {requestId?:unknown}|undefined)?.requestId;
+  if (typeof id === "string" && /^[0-9a-f-]{36}$/i.test(id)) return id;
+}
+
 export function storedMainReply(branch: readonly SessionEntry[], kind:"user"|"task", id:string) {
   let last: Extract<SessionEntry,{type:"message"}> | undefined;
   for(let index=branch.length-1;index>=0;index--){
     const entry=branch[index]!;
+    if(entry.type==="custom" && entry.customType===mintBotChannelStart) return;
     if(entry.type==="message") last ??= entry;
-    if(entry.type!=="custom" || (entry.customType!==startType && entry.customType!=="mintbot-input")) continue;
-    if(entry.customType!==(kind==="task" ? startType : "mintbot-input") || entry.data!==id) return;
+    const steering=steeredInputId(entry);
+    if (steering) {
+      if (kind !== "user" || steering !== id) return;
+    } else {
+      if(entry.type!=="custom" || (entry.customType!==startType && entry.customType!=="mintbot-input")) continue;
+      if(entry.customType!==(kind==="task" ? startType : "mintbot-input") || entry.data!==id) return;
+    }
     if(last?.message.role!=="assistant" || last.message.stopReason!=="stop") return;
     const text=messageText(last.message.content).trim();
     if(text) return {entryId:last.id,text};
@@ -244,6 +299,9 @@ export function projectMintBotEventMessages(messages: Message[], generation: str
   const seen = new Set<string>();
   return [...messages].reverse().flatMap((message):Message[] => {
     if (message.role !== "custom") return [message];
+    // Earlier builds stored automatic memory excerpts intended for one turn.
+    // They never authorize replay into a later run or a compaction summary.
+    if (message.customType === "easymint_memory") return [];
     if (message.customType === eventType) {
       const id = (message.details as {eventId?: unknown} | undefined)?.eventId;
       return activeEventId && id === activeEventId ? [message] : [];

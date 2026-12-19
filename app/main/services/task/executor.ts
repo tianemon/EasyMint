@@ -6,26 +6,28 @@
  * 完成后 finishDelegation 唤醒 completion（agent-service 订阅注入主会话）。
  */
 
-import { materialTools, reportLocation, writeTextFile } from "../agent-materials";
 import { workerMemoryTools } from "../memory/worker-read";
 import * as path from "node:path";
-import { existsSync } from "node:fs";
 import { randomUUID } from "node:crypto";
 import type { ThinkingLevel } from "@earendil-works/pi-agent-core";
-import type { AgentSession, AgentSessionEvent, ToolDefinition } from "../pi-sdk";
+import type { AgentSession, AgentSessionEvent, SessionManager, ToolDefinition } from "../pi-sdk";
 import { createPiSession, disposePiSession, getPiSessionDir } from "../pi-session";
 import type { PreparedRole } from "../../../shared/agent-templates";
 import { backgroundShellRegistry } from "../background-shell/registry";
 import { bindProjectDirectory, sameProjectDirectory, type ProjectDirectory } from "../project-directory";
 import { revokeWindowsExecutionOwners } from "../sandbox/windows-execution-manager";
+import { createSkillTool } from "../tools/skill-tool";
+import { delegatedWorkSettings } from "../system-prompt-manager";
+import { readCache } from "../session-cache";
 import { createWebTools } from "../builtin-mcp";
 import { getActiveModel, getModelRuntime } from "../pi-init";
 import { supportedThinkingLevelsOfSpec } from "../pi-init-static";
-import { callableTemplates, prepareTemplate } from "../agent-templates";
+import { assertBundledRole, prepareWorkScope } from "../agent-templates";
 import { isPermissionModeTightening, normalizePermissionMode } from "../permission/execution-context";
+import { createBrowserTools } from "../browser-tools";
 import { createProjectDesignTool } from "../project-design-tool";
 import { resolveThinkingLevel } from "../../../shared/thinking-levels";
-import { PERMISSION_RULES_PROMPT } from "../prompt-sections";
+import { buildProjectEnvSection, PERMISSION_RULES_PROMPT } from "../prompt-sections";
 import { Store } from "../store";
 import { resolveHome } from "../../utils/paths";
 import { projectSubagentDirectories } from "../session-log-paths";
@@ -33,8 +35,9 @@ import { mapWithConcurrencyLimit, type ParallelResult } from "./parallel";
 import { ResultCollector, extractAssistantText } from "./collector";
 import { judgeSubagentTerminal } from "./terminal";
 import { subagentModelChoice, subagentThinkingLevel } from "./model-resolution";
+import { bindChildInput } from "./live-input";
 import { finishDelegation, getDelegation } from "./registry";
-import { bridgeSessionEvents, eventWithoutImageData } from "../event-bridge";
+import { bridgeSessionEvents, eventWithoutImageData, type PiChatEvent } from "../event-bridge";
 import { broadcast } from "../ipc-broadcast";
 import type {
   SingleResult,
@@ -70,6 +73,7 @@ export interface SubagentOptions {
   /** 子会话落盘目录（subagents/ 子目录，避免与主会话平级出现在列表） */
   sessionDir: string;
   task: string;
+  followUp?: { images?: import("@earendil-works/pi-ai").ImageContent[]; manager: SessionManager; parentId: string; check: () => void; stream?: (event: PiChatEvent) => void };
   index: number;
   signal?: AbortSignal;
   readOnly?: boolean;
@@ -89,11 +93,9 @@ export interface SubagentOptions {
   childSessionFiles: string[];
   /** 子会话 ID 记录（按 index 写入；后台进程所有权与父会话撤销能力使用）。 */
   childSessionIds: string[];
-  /** Agent 模板名(如 builder/evaluator)——只取它的 prompt 作子 Agent 人格;模型与等级不来自模板 */
-  agent?: string;
   preparedRole?: PreparedRole;
   directory?: ProjectDirectory;
-  templateError?: string;
+  preparationError?: string;
   /** 主会话当前生效的思考等级——**唯一来源**(子 Agent 不再有任何等级配置) */
   parentThinkingLevel?: string;
   /** 主会话当前模型 id——**唯一来源**(委派参数/模板/供应商都不再能指定子 Agent 模型) */
@@ -132,6 +134,17 @@ function adaptSubagentThinkingLevel(base: string, model: Awaited<ReturnType<type
  * 唯一来源的守卫在 model-resolution.ts —— 要新增来源，先改那里的单测。
  */
 async function resolveSubagentModel(opts: SubagentOptions): Promise<Awaited<ReturnType<typeof getActiveModel>>> {
+  if (opts.followUp) {
+    if (opts.parentProvider && opts.parentModel) {
+      const current = (await getModelRuntime(opts.store)).getModel(opts.parentProvider, opts.parentModel);
+      if (current) return current;
+    }
+    const { model } = opts.followUp.manager.buildSessionProjection();
+    if (!model) throw new Error("子会话没有可恢复的模型记录。");
+    const original = (await getModelRuntime(opts.store)).getModel(model.provider, model.modelId);
+    if (!original) throw new Error("子会话原模型不可用，请检查模型设置。");
+    return original;
+  }
   const choice = subagentModelChoice({
     parent: { provider: opts.parentProvider, model: opts.parentModel },
   });
@@ -148,10 +161,10 @@ async function resolveSubagentModel(opts: SubagentOptions): Promise<Awaited<Retu
 }
 
 /** 执行单个子 Agent（后台，不阻塞调用方） */
-async function runSingleSubagent(opts: SubagentOptions): Promise<SingleResult> {
+export async function runSingleSubagent(opts: SubagentOptions): Promise<SingleResult> {
   const id = randomUUID();
   const startMs = Date.now();
-  const agentLabel = opts.readOnly ? "reviewer" : "coder";
+  const agentLabel = "subagent";
 
   const progress: AgentProgress = {
     index: opts.index,
@@ -182,23 +195,36 @@ async function runSingleSubagent(opts: SubagentOptions): Promise<SingleResult> {
 
   const resolvedPath = opts.directory?.cwd ?? path.resolve(resolveHome(opts.cwd));
   const checkDirectory = () => {
+    opts.followUp?.check();
     if (opts.directory && !sameProjectDirectory(opts.directory, bindProjectDirectory(opts.cwd))) throw new Error("目标项目目录已变化，请重新确认。");
   };
 
   let role: PreparedRole;
   try {
     if (opts.signal?.aborted) return ended("本项执行已中止。", true);
-    if (opts.templateError) return ended(opts.templateError);
-    role = opts.preparedRole ?? prepareTemplate(callableTemplates("em"), opts.agent, { readOnly: opts.readOnly });
+    if (opts.preparationError) return ended(opts.preparationError);
+    role = opts.preparedRole ?? prepareWorkScope("project-work", { readOnly: opts.readOnly });
+    assertBundledRole(role);
     checkDirectory();
   } catch (error) { return ended((error as Error).message); }
-  const materials = role.profile === "web-research";
+  if (role.profile !== "project-work") return ended("项目子会话没有该执行入口。");
   const ceiling = normalizePermissionMode(opts.permissionMode);
-  const readOnly = role.readOnly || role.profile === "project-read" || normalizePermissionMode(opts.permissionMode) === "readonly";
+  const readOnly = role.readOnly || normalizePermissionMode(opts.permissionMode) === "readonly";
   opts = { ...opts, readOnly };
 
   const model = await resolveSubagentModel(opts);
   if (!model) return ended("未配置 AI 模型");
+  if (opts.followUp?.images?.length) {
+    if (!model.input?.includes("image")) return ended("当前子智能体模型不支持图片输入。");
+    const { resizeImage } = await import("@earendil-works/pi-coding-agent");
+    for (const image of opts.followUp.images) {
+      opts.signal?.throwIfAborted();
+      const ready = await resizeImage(Buffer.from(image.data,"base64"),image.mimeType,model.inputLimits?.images?.resize);
+      if (!ready) return ended("图片无法解码或超过模型限制，请更换图片。");
+      image.data = ready.data;
+      image.mimeType = ready.mimeType;
+    }
+  }
 
   if ((model as any).contextWindow) {
     progress.contextWindow = (model as any).contextWindow;
@@ -209,31 +235,16 @@ async function runSingleSubagent(opts: SubagentOptions): Promise<SingleResult> {
   // 再经 adaptSubagentThinkingLevel 按子 Agent 模型能力自适应（模型不支持的档会自动降）。
   const subagentThinkingBase = subagentThinkingLevel(opts.parentThinkingLevel);
 
-  const extraTools: ToolDefinition[] = materials && !readOnly && !role.disableWeb ? await createWebTools({ cancellableWeb: true, publicSourcesOnly: true }) : [];
+  const extraTools: ToolDefinition[] = !readOnly && !role.disableWeb
+    ? await createWebTools({ cancellableWeb: true, publicSourcesOnly: false }) : [];
   extraTools.push(...await workerMemoryTools(opts.store, role.memory, opts.directory, () => {
     opts.signal?.throwIfAborted();
     checkDirectory();
   }));
-  if (materials) {
-    const directory = opts.directory ?? bindProjectDirectory(resolvedPath);
-    const project = opts.store.getProjects?.().find(row => path.resolve(resolveHome(row.path)) === path.resolve(opts.cwd));
-    if (project) {
-      const {projectResearchHistory} = await import("../mintbot-history-mcp");
-      extraTools.push(await projectResearchHistory({...project,exists:true},() => { opts.signal?.throwIfAborted(); checkDirectory(); }));
-    }
-    extraTools.push(...await materialTools({
-      directory,
-      check: write => {
-        opts.signal?.throwIfAborted(); checkDirectory();
-        if (write && (readOnly || normalizePermissionMode(opts.getPermissionMode?.() ?? ceiling) === "readonly")) throw new Error("当前研究任务为只读。");
-      },
-      save: readOnly ? undefined : (name,body) => {
-        const {root,relative} = reportLocation(id,name);
-        return writeTextFile(root,relative,"create",body);
-      },
-    }));
+  if (!readOnly) {
+    extraTools.push(await createProjectDesignTool(resolvedPath), await createSkillTool(resolvedPath));
+    if (!role.disableWeb) extraTools.push(...createBrowserTools(resolvedPath));
   }
-  if (!materials && !readOnly) extraTools.push(await createProjectDesignTool(resolvedPath));
 
 
   // 结构化输出收集器（yield 工具写入，执行结束后统一返回）
@@ -244,7 +255,7 @@ async function runSingleSubagent(opts: SubagentOptions): Promise<SingleResult> {
       name: "yield",
       label: "返回结构化结果",
       description: "将工作结果以结构化 JSON 格式返回。在完成所有工作后调用此工具。"
-        + " data 参数必须符合要求的 schema 格式。",
+        + " data 参数必须符合以下 schema：" + JSON.stringify(opts.outputSchema),
       parameters: {
         type: "object" as const,
         properties: {
@@ -259,10 +270,8 @@ async function runSingleSubagent(opts: SubagentOptions): Promise<SingleResult> {
     };
     extraTools.push(yieldTool as any);
   }
-  const delivery = opts.outputSchema
-    ? "完成工作后用 yield 返回符合下述 schema 的 data：" + JSON.stringify(opts.outputSchema)
-    : "完成工作后，在最后一条消息给出工作总结和可核对的证据。";
-  const systemPrompt = [role.prompt, delivery, PERMISSION_RULES_PROMPT].filter(Boolean).join("\n\n");
+  const parentId = opts.followUp?.parentId ?? getDelegation(opts.delegationId)?.parentSessionId;
+  const systemPrompt = [buildProjectEnvSection(resolvedPath), PERMISSION_RULES_PROMPT].filter(Boolean).join("\n\n");
   const signal = opts.signal;
   const getMode = () => {
     if (readOnly || signal?.aborted) return "readonly";
@@ -276,7 +285,9 @@ async function runSingleSubagent(opts: SubagentOptions): Promise<SingleResult> {
     checkDirectory();
     const session = await createPiSession({
       cwd: resolvedPath, agentDir: opts.agentDir, model, thinkingLevel: adaptSubagentThinkingLevel(subagentThinkingBase, model),
-      store: opts.store, systemPrompt, extraTools, workerRole: { caller: "em", role, signal, checkTarget: checkDirectory,
+      store: opts.store, systemPrompt, extraTools,
+      getConversationSettings: parentId ? () => delegatedWorkSettings(readCache(parentId)?.collaborationModeIds ?? []) : undefined,
+      workerRole: { manager: opts.followUp?.manager, caller: "em", role, signal, checkTarget: checkDirectory,
         registerOwner: owner => { opts.childSessionIds[opts.index] = owner; },
         createPermission: opts.createWorkerPermission && (owner => opts.createWorkerPermission!(owner, getMode, resolvedPath)) },
       onShellExit: shell => {
@@ -286,12 +297,14 @@ async function runSingleSubagent(opts: SubagentOptions): Promise<SingleResult> {
       canUseTool: opts.canUseTool ?? (async () => ({ behavior: "deny", message: "子 Agent 缺少宿主权限" })),
       permissionMode: readOnly ? "readonly" : opts.permissionMode,
       getPermissionMode: getMode,
-      executionOwner: getDelegation(opts.delegationId)?.parentSessionId,
-      changeOwner: opts.delegationId,
+      executionOwner: opts.followUp?.parentId ?? getDelegation(opts.delegationId)?.parentSessionId,
+      changeOwner: opts.followUp ? undefined : opts.delegationId,
     });
     activeSession = session;
-    session.sessionManager?.appendCustomEntry?.("em-execution-role", { template: role.template, profile: role.profile, profileRevision: role.profileRevision,
-      mode: getMode(), tools: session.getActiveToolNames?.() });
+    if (!opts.followUp) session.sessionManager?.appendCustomEntry?.("em-execution-role", {
+      parentId: getDelegation(opts.delegationId)?.parentSessionId, delegationId: opts.delegationId, index: opts.index,
+      title: opts.description || opts.title || opts.task.slice(0, 60), disableWeb: role.disableWeb, template: role.template, profile: role.profile, profileRevision: role.profileRevision,
+      mode: getMode(), memory: role.memory, tools: session.getActiveToolNames?.() });
     opts.childSessionFiles[opts.index] = session.sessionFile ?? "";
     opts.childSessionIds[opts.index] = resolveAgentSessionId(session);
     progress.sessionFile = opts.childSessionFiles[opts.index] || undefined;
@@ -370,15 +383,22 @@ async function executeAndCollect(
     else opts.signal.addEventListener("abort", onAbort, { once: true });
   }
 
+  const input = bindChildInput(session, opts.followUp?.parentId ?? getDelegation(opts.delegationId)?.parentSessionId,
+    opts.signal, opts.followUp?.stream);
   const unsub = session.subscribe((event: AgentSessionEvent) => {
     if (opts.signal?.aborted) { session.abort().catch(() => {}); return; }
 
     // ── 实时流转发:子 Agent 过程在前端弹层实时展示 ──
     // 用 bridgeSessionEvents 转成 EM 统一格式(与主会话事件同构),前端复用 piEventToEntries。
-    // 只转发携带内容的 message 帧即可;getSession/setPendingResult 子会话用不上,占位。
     try {
+      input?.onEvent(event);
       bridgeSessionEvents(event, {
         onEvent: (ev) => {
+          if (ev.type === "message" || ev.type === "message_start") {
+            ev = { ...ev, model: ev.model ?? session.model?.id, thinkingLevel: session.thinkingLevel };
+          }
+          // Private replies stay in the requesting desktop frame, not the parent chat or event bus.
+          if (opts.followUp) { opts.followUp.stream?.(ev); return; }
           const data = {
             delegationId: opts.delegationId,
             index: progress.index,
@@ -386,8 +406,6 @@ async function executeAndCollect(
           };
           broadcast("agent:subagent-stream", { ...data, ev: eventWithoutImageData(ev) }, { ...data, ev });
         },
-        getSession: () => null,
-        setPendingResult: () => {},
       });
     } catch { /* 转发失败不影响子 Agent 执行 */ }
 
@@ -457,7 +475,9 @@ async function executeAndCollect(
   });
 
   try {
+    opts.followUp?.check();
     if (!opts.signal?.aborted) await session.prompt(task, {
+      ...(opts.followUp?.images?.length && { images: opts.followUp.images }),
       // Abort during asynchronous SDK auth/extensions preparation must also stop
       // the run which starts after that preparation (session.abort sees idle before it).
       preflightResult: accepted => {
@@ -477,6 +497,7 @@ async function executeAndCollect(
   } finally {
     // A delayed running update must not replay a terminal state after the parent has resumed.
     clearTimeout(progressTimer);
+    input?.dispose();
     unsub();
     opts.signal?.removeEventListener("abort", onAbort);
     await disposePiSession(session);
@@ -568,7 +589,7 @@ export async function runSubagents(
     record.parentSessionId,
     runtime.parentSessionFile,
   );
-  const sessionDir = directories.find(directory => existsSync(directory)) ?? directories[0];
+  const sessionDir = directories[0];
 
   const runOpts = record.tasks.map((task: TaskItem, index) => ({
     subagentOpts: {
@@ -590,10 +611,7 @@ export async function runSubagents(
       delegationId: record.delegationId,
       childSessionFiles: record.childSessionFiles,
       childSessionIds: record.childSessionIds,
-      agent: task.agent,
-      preparedRole: task.preparedRole, directory: task.directory, templateError: task.templateError,
-      model: task.model,
-      provider: task.provider,
+      preparedRole: task.preparedRole, directory: task.directory, preparationError: task.preparationError,
       parentThinkingLevel: runtime.parentThinkingLevel,
       parentModel: runtime.parentModel,
       parentProvider: runtime.parentProvider,

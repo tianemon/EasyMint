@@ -4,6 +4,7 @@ import { renderSessionFallback, worthRemembering, type SessionDigest } from "./s
 
 interface WorkspaceInput {
   projectName?: string;
+  gitLastCommitDate?: string;
   developLog?: string | null;
   evidence?: ProjectEvidence;
   session?: SessionDigest;
@@ -15,7 +16,7 @@ interface WorkspaceInput {
 export function buildWorkspaceReference(input: WorkspaceInput): string[] {
   const name = input.projectName || "当前项目";
   const log = parseDevelopLog(input.developLog ?? "");
-  const progress = renderProjectSection(log);
+  const progress = renderProjectSection(log, { gitLastCommitDate: input.gitLastCommitDate });
   const parts: string[] = [];
   if (progress) {
     parts.push("## " + name + " · 开发记录（截至 " + (latestRecordDate(log) ?? "未知") + "）\n\n" + progress);

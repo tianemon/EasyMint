@@ -62,12 +62,14 @@ export async function createScheduleTool(service: ScheduledTasks, getOrigin: () 
       type: "object",
       properties: {
         title: { type: "string", description: "用户能识别的简短标题。" },
-        instructions: { type: "string", description: "提醒正文，或 Agent 到时需要执行的完整说明。" },
+        instructions: { type: "string", description: bot ? "提醒正文，或 Agent 到时需要执行的完整说明。需要私下交付文件时在说明中保留原要求，不必预先取文件名。" : "提醒正文，或 Agent 到时需要执行的完整说明。" },
         kind: { type: "string", enum: ["reminder", "agent"] },
         ...timing,
-        notification: notificationPolicy,
+        notification: bot ? { ...notificationPolicy,
+          description: "默认 important。执行结果只报重要变化，all 每次交付，none 只保留结果记录。固定文字提醒总发原 MiBo 对话，设为 none 时不额外发通知。" }
+          : notificationPolicy,
         ...(bot ? { reminderDelivery: { type: "string", enum: ["notification", "conversation"],
-          description: "固定文字提醒用 notification，由程序发送，无需模型。需要 MiBo 回话、发表情或操作时用 conversation。" } } : {}),
+          description: "固定文字提醒用 notification，由主机直接写入原 MiBo 对话，无需模型或设备在线。需要 MiBo 到时回话、发表情或操作时用 conversation。" } } : {}),
         newSession: { type: "boolean", description: "执行计划默认唤醒当前会话，明确要每次开独立会话时设为 true。" },
         ...(bot?.bindSessionOperation ? {sessionOperations:sessionOperationsParameter} : {}),
         ...(bot ? { target: {
@@ -91,7 +93,8 @@ export async function createScheduleTool(service: ScheduledTasks, getOrigin: () 
       if (origin.kind === "mintbot") {
         if (params.target !== undefined && (!bot || newSession === true)) throw new Error("请选择已有会话或每次新建会话。");
         if (reminderDelivery === "notification" && (kind !== "reminder" || params.target !== undefined))
-          throw new Error("固定通知用于文字提醒，指定会话执行时请选择会话提醒。");
+          throw new Error("固定文字提醒会发到原 MiBo 对话；指定其他会话执行时请选择会话提醒。");
+        if (params.fileTargets !== undefined) throw new Error("不需要预绑文件目标，请把交付要求写入计划说明。");
         if (params.sessionOperations !== undefined) {
           if (!bot?.bindSessionOperation || params.target !== undefined || newSession || reminderDelivery === "notification")
             throw new Error("普通会话操作范围只能由用户在当前 MiBo 会话创建定时执行或会话提醒时保存。");

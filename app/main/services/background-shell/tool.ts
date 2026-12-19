@@ -187,8 +187,7 @@ export async function executeForeground(
       pendingDelta += chunk;
       if (!deltaTimer) deltaTimer = setTimeout(flushDelta, 150);
     };
-    // 人工操作信号(前台)：与后台共用同一识别器——前台会一直阻塞到退出，
-    // 若"默认前台"却不交接触发点，npm login 就只能挂到超时，用户依然看不到链接
+    // 前后台仅交接终端输入提示。命令输出中的链接由模型根据任务判断。
     const humanDetector = onHumanAction ? new HumanActionDetector() : null;
     const scanHuman = (s: string): void => {
       if (!humanDetector || !onHumanAction) return;
@@ -244,7 +243,7 @@ export interface EnhancedBashOptions {
   /** 进程退出回调(agent-service 注入结果到主会话;缺省仅后台跑不通知) */
   onExit?: (shell: BackgroundShell) => void;
   /**
-   * 输出里出现「需要人操作」信号时的回调(授权链接 / 按键提示)。
+   * 输出里出现「需要人操作」信号时的回调(按键或输入提示)。
    * 由 agent-service 注入为其所属会话的系统消息；缺省则仅不提示。
    * 参数是**展示用命令文本**（前台/后台统一），注入点据此生成卡片。
    */
@@ -271,22 +270,10 @@ export function formatShellResult(shell: BackgroundShell): string {
   return `${summary}\n${head}\n${output}\n${logHint}`;
 }
 
-/**
- * 后台命令输出出现「需要人操作」信号 → 注入所属会话的卡片文本。
- *
- * 形制与 formatShellResult 一致（⏺ 首行 + 分行正文），前端系统卡片用同一套解析；
- * 状态固定「等待你操作」，**不冒充完成**——点开链接不等于授权成功，进程是否还在跑才是事实。
- * link 只带 URL 不带原文（同行可能夹着临时凭据，没必要整行进会话）。
- */
-export function formatHumanAction(command: string, action: HumanAction): string {
-  const lines = ["⏺ 命令交互 - 等待你操作", `命令: ${command}`];
-  if (action.kind === "link" && action.url) {
-    lines.push(`${action.confidence === "explicit" ? "授权链接" : "可能相关的链接"}: ${action.url}`);
-  } else {
-    lines.push(`提示: ${action.hint}`);
-  }
-  lines.push("说明: 命令仍在运行；出现该内容只代表输出里在等人，不代表已完成。");
-  return lines.join("\n");
+/** Never echo a whole command (which may itself contain a URL or a credential) into a prompt card. */
+export function formatHumanAction(action: HumanAction): string {
+  return ["⏺ 命令交互 - 等待你操作", `提示: ${action.hint}`,
+    "说明: 这是命令输出中的输入提示，是否已完成以命令结果为准。"].join("\n");
 }
 
 export async function createEnhancedBashTool(
@@ -310,23 +297,18 @@ export async function createEnhancedShellTool(
     label: shell,
     description:
       ("Execute a " + shell + " command in the current working directory. Returns stdout and stderr. ")
-      + "默认前台同步执行：命令跑完直接返回结果，输出实时可见。"
-      + "只有「必须持续运行、且期间还要推进别的事」才传 background: true（开发服务器、文件监听器、长轮询等待）；"
-      + "登录、发布、安装、测试、构建、查询这类需要看结果、或可能中途要求用户操作的命令，一律前台执行——"
-      + "按预计耗时长就转后台是错的：耗时长的命令往往正是会弹授权链接或输入提示的那一类。"
-      + "后台命令的 stdout/stderr 会被自动收集:输出面板实时显示、完整输出落盘日志文件、退出后结果自动注入会话。"
-      + "命令输出里出现授权链接或输入提示时，系统会直接在当前会话弹出「等待你操作」卡片，不需要你转述。"
+      + "默认前台执行，命令结束后才能读到结果。持续服务、监听器或需要在退出前读取输出的交互命令可用 background: true。"
+      + "后台命令返回 logPath，运行中可用 read 查看输出，退出后结果自动注入会话。"
+      + "系统不会自动提取授权链接。需要用户操作时，根据真实输出在回复中主动贴出对应的可点击链接和简短说明，不转发无关链接、密钥或会话凭据。"
       + "禁止在命令中手动重定向输出(如 `> file 2>&1`、`| tee`、`nohup ... &`)——重定向会绕过自动收集,"
       + "输出面板和退出通知将无内容;需要读完整输出时,用 read 工具读系统返回的日志文件路径。"
       + `每次调用都要填 description：${TOOL_DISPLAY_DESCRIPTION}。`,
-    promptSnippet: "执行 " + shell + " 命令(默认前台同步;仅长驻服务/监听器用后台)",
+    promptSnippet: "执行 " + shell + " 命令(默认前台同步;可后台运行并读取日志)",
     promptGuidelines: [
       ...(Array.isArray(native.promptGuidelines) ? native.promptGuidelines : []),
       ...(process.platform === "win32" ? ["Windows 普通命令默认用 powershell。powershell 使用系统自带 Windows PowerShell 5.1。bash 只执行明确需要 Bash 的脚本。"] : []),
       ...(process.platform === "win32" ? ["Windows 标准模式使用 MXC，本地开发服务可以绑定 localhost 并从宿主浏览器预览。"] : []),
-      "默认前台执行：查询、安装、测试、构建、登录、发布直接跑，等结果即可，不要成习惯地转后台",
-      "只有「必须持续运行、期间还要推进别的事」才用 background: true(开发服务器、监听器、长轮询等待)；不要因为可能慢就转后台，也不要按时长自动决定",
-      "登录/发布等可能出现授权链接、验证码提示的命令必须前台执行；即使系统会把输出里的授权提示直接弹给用户，也不要自己把链接抄进正文或要求用户去翻日志面板",
+      "一般命令前台等结果。登录、发布等若会等待浏览器授权，可在后台运行并读取 logPath，及时向用户贴出实际操作链接；不要等进程退出才交接。启动回执或用户点击不代表授权成功。",
       "后台命令(background: true)的输出会被系统自动收集并落盘——不要在命令里手动重定向 `> file 2>&1` 或 `| tee`(会绕过自动收集,面板和退出通知无输出)",
       "后台命令返回的输出文件路径(logPath)可直接用 read 工具读取完整输出",
       "事件等待：需要等某事件/任务完成才能继续(CI 构建、服务就绪、下载、长任务收尾等)时，命令里必须实际等待——用 sleep 轮询/条件循环/gh run watch 等，前后台均可、优先前台(配足 timeout，命令返回即拿到结果继续)；只剩「等一个较久的外部信号、期间还想推进别的事」才用后台。禁止只承诺「等完成再汇报」却不挂任何等待命令——没有命令退出事件就没有主动唤醒，承诺无法兑现",
@@ -342,7 +324,7 @@ export async function createEnhancedShellTool(
         timeout: { type: "number" as const, description: "超时秒数(前台模式)" },
         background: {
           type: "boolean" as const,
-          description: "仅用于必须持续运行且期间还要推进别的事的命令(开发服务器、监听器、长轮询)。默认不要传：登录/发布/安装/测试/构建等一律前台",
+          description: "持续运行，或需在命令结束前读取日志（如等待浏览器授权）时使用。默认前台。",
         },
       },
       required: ["command"],

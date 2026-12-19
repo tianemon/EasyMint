@@ -1,3 +1,4 @@
+import { Smartphone } from "lucide-react";
 import { appText, uiText, useUiLocale } from "../../lib/i18n";
 import { useCallback, useEffect, useState } from "react";
 import { Modal } from "../ui/Modal";
@@ -79,11 +80,7 @@ export function MobilePairRequestModal(): JSX.Element | null {
         <div className="px-6 py-4">
           <div className="flex items-center gap-3">
             <span className="w-10 h-10 rounded-[var(--radius-lg)] bg-accent-soft text-accent flex items-center justify-center shrink-0">
-              <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.6"
-                strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-                <rect x="6" y="2" width="12" height="20" rx="2.5" />
-                <line x1="10.5" y1="18.5" x2="13.5" y2="18.5" />
-              </svg>
+              <Smartphone size={18} strokeWidth={1.6} aria-hidden="true" />
             </span>
             <div className="min-w-0">
               <div className="text-sm font-medium text-text-primary truncate">{current.deviceName}</div>

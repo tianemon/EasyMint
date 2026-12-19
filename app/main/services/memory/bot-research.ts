@@ -18,5 +18,5 @@ export type BotResearchEdit =
 /** Memory reads conversation evidence; the notebook owns the resulting research state. */
 export interface BotResearchNotebook {
   notes(): BotResearchNote[];
-  apply(edits: BotResearchEdit[]): void;
+  apply(edits: BotResearchEdit[]): boolean;
 }

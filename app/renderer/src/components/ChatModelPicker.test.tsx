@@ -69,3 +69,41 @@ it("previews only supported thinking levels and applies a model and level togeth
     await uiI18n.changeLanguage("zh-CN");
   }
 });
+
+it("toggles minimal output independently of the selected model and thinking level", async () => {
+  const fixture = document.createElement("div");
+  document.body.append(fixture);
+  const root = createRoot(fixture);
+  const select = vi.fn();
+  const toggle = vi.fn();
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  try {
+    await act(async () => root.render(<ChatModelPicker active model="fixture" models={["fixture"]}
+      labels={{}} thinkingLevel="high" onSelect={select} outputMode="standard" onOutputModeChange={toggle} />));
+    await act(async () => fixture.querySelector<HTMLButtonElement>(".composer-model-trigger")!.click());
+    const switchButton = document.querySelector<HTMLButtonElement>(".composer-model-output button")!;
+    expect(switchButton.getAttribute("role")).toBe("checkbox");
+    expect(switchButton.getAttribute("aria-checked")).toBe("false");
+    expect(switchButton.querySelector(".composer-model-output-check")).toBeTruthy();
+    const help = switchButton.querySelector<HTMLElement>(".composer-model-output-help")!;
+    const description = document.getElementById(switchButton.getAttribute("aria-describedby")!)!;
+    expect(help.dataset.emTooltip).toBe(description.textContent);
+    expect(description.textContent).toBe("极简输出只省去汇报中不必要的信息，不改变思考等级。");
+    await act(async () => help.click());
+    expect(toggle).not.toHaveBeenCalled();
+    expect(switchButton.parentElement?.querySelector(".composer-model-levels-status")).toBeNull();
+    await act(async () => switchButton.click());
+    expect(toggle).toHaveBeenCalledWith("minimal");
+    await act(async () => root.render(<ChatModelPicker active model="fixture" models={["fixture"]}
+      labels={{}} thinkingLevel="high" onSelect={select} outputMode="minimal" onOutputModeChange={toggle} />));
+    expect(switchButton.getAttribute("aria-checked")).toBe("true");
+    expect(switchButton.querySelector(".composer-model-output-check svg")).toBeTruthy();
+    await act(async () => switchButton.click());
+    expect(toggle).toHaveBeenLastCalledWith("standard");
+    expect(select).not.toHaveBeenCalled();
+  } finally {
+    await act(async () => root.unmount());
+    fixture.remove();
+    vi.unstubAllGlobals();
+  }
+});

@@ -76,7 +76,7 @@ function MainChatForm({ initial, initialRevision, warning, onSaved, onSavingChan
     <div className="settings-body flex flex-col gap-3">
     {warning && <p role="alert" className="text-sm text-warning break-words">{appText(warning)}</p>}
     <div className="flex items-center gap-4 shrink-0 pb-1">
-      <button type="button" disabled={saving} aria-label={uiText("collaboration.changeAvatar")} title={uiText("collaboration.changeAvatar")}
+      <button type="button" disabled={saving} aria-label={uiText("collaboration.changeAvatar")} data-em-tooltip={uiText("collaboration.changeAvatar")}
         onClick={() => avatarInput.current?.click()}
         className="flex size-14 shrink-0 items-center justify-center overflow-hidden rounded-[var(--radius-lg)] bg-[var(--field-idle)] hover:bg-surface-hover focus-visible:bg-surface-hover transition-colors disabled:opacity-60">
         {profile.avatar ? <img src={profile.avatar} alt={uiText("collaboration.avatar")} className="size-full object-cover" /> : <MintAvatar size={48} />}

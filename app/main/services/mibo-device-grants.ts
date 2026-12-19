@@ -2,9 +2,10 @@ import path from "node:path";
 import { randomUUID } from "node:crypto";
 import { z } from "zod";
 import { atomicWrite, lockConfigDirectory, readText } from "./native-config-storage";
-import { validateOrdinaryFolder } from "./mibo-ordinary-files";
+
 
 const projectManagement = z.object({ deviceId: z.uuid(), manageProjects: z.boolean(),
+  commands: z.literal(true).optional(), documentGrant: z.uuid().optional(),
   ordinaryFiles: z.object({generation:z.uuid(),folders:z.array(z.object({cwd:z.string(),directoryId:z.string()})).max(16)}).optional() }).strict();
 
 export function miBoDeviceGrants(home: string, instanceId: string, deviceId: string) {
@@ -22,11 +23,21 @@ export function miBoDeviceGrants(home: string, instanceId: string, deviceId: str
     const release=lockConfigDirectory(directory);
     try { atomicWrite(file,JSON.stringify(fn(record()))); } finally {release();}
   }
-  function changeFiles(enabled:boolean,folders?:string[]) {
-    const validate=folders===undefined?undefined:z.array(z.string()).max(16).parse(folders).map(validateOrdinaryFolder);
-    update(r=>({...r,ordinaryFiles:enabled?{generation:randomUUID(),folders:validate??r.ordinaryFiles?.folders??[]}:undefined}));
+  // Old project / folder consent cannot silently authorize a terminal. Keep folder
+  // identities dormant, and rotate references on every computer grant change.
+  function changeDevice(enabled: boolean) {
+    update(r => ({
+      ...r, commands: enabled ? true : undefined,
+      documentGrant: enabled ? randomUUID() : undefined,
+      ordinaryFiles: {generation:randomUUID(), folders:r.ordinaryFiles?.folders ?? []},
+    }));
   }
-  return {directory, read:()=>record().manageProjects, change:(enabled:boolean)=>update(r=>({...r,manageProjects:enabled})),
-    readFiles:()=>!!record().ordinaryFiles,fileFolders:()=>record().ordinaryFiles?.folders.map(f=>f.cwd)??[],
-    fileGrant:()=>record().ordinaryFiles,changeFiles};
+  function fileGrant() {
+    const r = record();
+    return r.commands ? r.ordinaryFiles : undefined;
+  }
+  return {directory, changeDevice, commands:()=>record().commands === true,
+    read:()=>record().manageProjects, change:(enabled:boolean)=>update(r=>({...r,manageProjects:enabled})),
+    documentGrant: () => {const r=record();return r.commands ? r.documentGrant : undefined;},
+    readFiles:()=>!!fileGrant(), fileFolders:()=>record().ordinaryFiles?.folders.map(f=>f.cwd)??[], fileGrant};
 }

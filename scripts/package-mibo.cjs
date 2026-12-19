@@ -4,11 +4,25 @@ const { createHash, randomUUID } = require("node:crypto");
 const { pipeline } = require("node:stream/promises");
 
 const project = path.join(__dirname, "..");
-const { version: desktopVersion } = require("../package.json");
+const { version: stableVersion } = require("../resources/mibo/release.json");
+const { valid } = require("semver");
 const fixedDate = new Date(0);
 
-async function packageMiBo(entry = path.join(project, "app/main/dist/mibo-host.cjs"), version = desktopVersion) {
-  if (!/^\d+\.\d+\.\d+(?:-(?:alpha|beta|rc)\.\d+)?$/u.test(version) || require("semver").valid(version)!==version) throw new Error("Invalid MiBo release version");
+// Only the service release file selects a stable target. Desktop versions never
+// participate; an explicit numbered build can only dress that same target.
+function resolveMiBoVersion(requested = process.env.MIBO_BUILD_VERSION) {
+  const version = requested === undefined ? stableVersion : requested;
+  if (typeof version !== "string" || version.length > 64 ||
+      !/^\d+\.\d+\.\d+(?:-(?:dev|rc)\.[1-9]\d*)?$/u.test(version) ||
+      valid(version) !== version || version.split("-")[0] !== stableVersion ||
+      (version !== stableVersion && !Number.isSafeInteger(Number(version.split(".").at(-1))))) {
+    throw new Error("Invalid MiBo release version: expected " + stableVersion + " or that target with -dev.N / -rc.N");
+  }
+  return version;
+}
+
+async function packageMiBo(entry = path.join(project, "app/main/dist/mibo-host.cjs"), requested) {
+  const version = resolveMiBoVersion(requested);
   const { TarArchive } = await import("archiver");
   const files = [];
   function add(file, name, mode = 0o644) {
@@ -25,7 +39,15 @@ async function packageMiBo(entry = path.join(project, "app/main/dist/mibo-host.c
 
   add(entry, "mibo-host.cjs");
   add(path.join(project, "resources/mibo/office-workbook.cjs"), "resources/mibo/office-workbook.cjs");
-  for (const name of ["package.json", "package-lock.json"]) add(path.join(project, name), name);
+  // Use the desktop dependency lock, not its product identity or update settings.
+  // Only mutate in-memory copies for the archive; never touch the checkout.
+  for (const name of ["package.json", "package-lock.json"]) {
+    const data = JSON.parse(fs.readFileSync(path.join(project, name), "utf8"));
+    data.version = version;
+    if (name === "package-lock.json") data.packages[""].version = version;
+    else delete data.build;
+    files.push({ bytes: Buffer.from(JSON.stringify(data) + "\n"), name, mode: 0o644 });
+  }
   for (const name of ["patch-pi-config.cjs", "patch-pi-mcp.cjs", "patch-sandbox-runtime.cjs"]) {
     add(path.join(__dirname, name), `scripts/${name}`);
   }
@@ -46,7 +68,7 @@ async function packageMiBo(entry = path.join(project, "app/main/dist/mibo-host.c
     await Promise.all([archive.finalize(), written]);
     const sha256 = createHash("sha256").update(fs.readFileSync(staging)).digest("hex");
     fs.renameSync(staging, output);
-    fs.writeFileSync(staging, JSON.stringify({schema:1,version,sha256})+"\n", {mode:0o644});
+    fs.writeFileSync(staging, JSON.stringify({schema:2,version,sha256})+"\n", {mode:0o644});
     fs.renameSync(staging,path.join(path.dirname(entry),"mibo-release.json"));
     return output;
   } catch (error) {
@@ -56,10 +78,11 @@ async function packageMiBo(entry = path.join(project, "app/main/dist/mibo-host.c
   } finally { fs.rmSync(staging, { force: true }); }
 }
 
-module.exports = { packageMiBo };
+module.exports = { packageMiBo, resolveMiBoVersion };
 
 if (require.main === module) {
-  packageMiBo().then(output => console.log(path.relative(project, output))).catch(error => {
+  // Rebuild first: never relabel an existing dev/RC host as a stable release.
+  require("./build.cjs").buildMiBoHost().then(() => console.log("app/main/dist/mibo-deploy.tar.gz")).catch(error => {
     console.error(error.message);
     process.exitCode = 1;
   });

@@ -1,3 +1,4 @@
+import { ChevronRight } from "lucide-react";
 import { useMemo, type MouseEvent, type ReactNode } from "react";
 import { useUiLocale, uiText } from "../lib/i18n";
 import { useProcessDisclosure } from "./chat-process-disclosure";
@@ -33,7 +34,7 @@ export function CompletedExecution(props: CompletedExecutionProps): JSX.Element 
   return <section className="completed-execution">
     <button type="button" className="execution-turn-time" data-location-edge="start" data-chat-located={located || undefined} disabled={!turn} aria-expanded={turn ? open : undefined} onClick={() => { onInspect?.(); toggle(id); }}>
       <span>{label}</span>
-      {turn && <svg width="12" height="12" viewBox="0 0 16 16" fill="none" aria-hidden="true" style={{transform:open ? "rotate(90deg)" : undefined}}><path d="m6 3 5 5-5 5" stroke="currentColor" strokeWidth="1.5" /></svg>}
+      {turn && <ChevronRight size={12} style={{transform:open ? "rotate(90deg)" : undefined}} aria-hidden="true" />}
     </button>
     {open && turn && <ExecutionTranscript {...props} turn={turn} />}
   </section>;

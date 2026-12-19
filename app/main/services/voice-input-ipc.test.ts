@@ -57,6 +57,9 @@ it("enables voice input for the trusted MiBo window without opening audio access
   const frame = { url: entry + "#/mintbot" };
   const configured = mocks.handlers.get("settings:voice-input-configured")!;
   expect(configured({ sender: { mainFrame: frame }, senderFrame: frame })).toBe(true);
+  const reveal = mocks.handlers.get("settings:voice-input-reveal-key")!;
+  expect(reveal({ sender: { mainFrame: frame }, senderFrame: frame })).toBe("fixture-voice-key");
+  expect(() => reveal({ sender: { mainFrame: frame }, senderFrame: { url: frame.url } })).toThrow("desktop composer");
   expect(() => configured({ sender: { mainFrame: frame }, senderFrame: { url: frame.url } })).toThrow("desktop composer");
   const external = { url: "https://example.com/#/mintbot" };
   expect(() => configured({ sender: { mainFrame: external }, senderFrame: external })).toThrow("desktop composer");

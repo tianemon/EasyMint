@@ -29,6 +29,7 @@ interface ConfirmOptions {
 }
 
 interface PendingConfirm extends ConfirmOptions {
+  origin?: string;
   resolve: (v: boolean) => void;
 }
 
@@ -60,12 +61,39 @@ export function confirmDialog(opts: ConfirmOptions): Promise<boolean> {
 }
 
 /** 挂载点：放在 App 根部（modal 层，高于普通弹层） */
+function dismissOrigin(id: string): void {
+  if (pendingRef?.origin === id) {
+    pendingRef.resolve(false);
+    setPending(queueRef.shift() ?? null);
+  } else {
+    const index = queueRef.findIndex(item => item.origin === id);
+    if (index >= 0) queueRef.splice(index, 1)[0]?.resolve(false);
+  }
+}
+
 export function ConfirmHost(): JSX.Element | null {
   const { t } = useTranslation();
   const [pending, setPendingLocal] = useState<PendingConfirm | null>(null);
   useEffect(() => {
     listenerRef = (p) => setPendingLocal(p);
-    return () => { listenerRef = null; };
+    const bridge = window.electronAPI?.workspaceConfirmation;
+    const offRequest = bridge?.onRequest(request => {
+      if (request.expiresAt <= Date.now()) return;
+      const pending: PendingConfirm = { ...request, origin: request.id, resolve: accepted => {
+        void bridge.answer(request.id, accepted).catch(() => {});
+      }};
+      if (pendingRef) queueRef.push(pending);
+      else setPending(pending);
+    });
+    const offExpired = bridge?.onExpired(dismissOrigin);
+    return () => {
+      offRequest?.();
+      offExpired?.();
+      listenerRef = null;
+      pendingRef?.resolve(false);
+      queueRef.splice(0).forEach(item => item.resolve(false));
+      pendingRef = null;
+    };
   }, []);
   if (!pending) return null;
 
@@ -79,9 +107,9 @@ export function ConfirmHost(): JSX.Element | null {
 
   return (
     <Modal tier="modal" overlayClassName="bg-black/40 backdrop-blur-sm" onClose={() => close(false)}>
-      <div className="bg-[var(--modal-fill)] rounded-[var(--radius-lg)] p-5 max-w-md w-full shadow-2xl mx-4">
-        <div className="text-sm font-medium text-text-primary mb-1.5">{appText(pending.title)}</div>
-        <p className="text-xs text-text-secondary mb-4 leading-relaxed whitespace-pre-line">{appText(pending.message)}</p>
+      <div role="dialog" aria-modal="true" aria-labelledby="confirm-title" aria-describedby="confirm-message" className="bg-[var(--modal-fill)] rounded-[var(--radius-lg)] p-5 max-w-md w-full shadow-2xl mx-4">
+        <div id="confirm-title" className="text-sm font-medium text-text-primary mb-1.5">{appText(pending.title)}</div>
+        <p id="confirm-message" className="text-xs text-text-secondary mb-4 leading-relaxed whitespace-pre-line">{appText(pending.message)}</p>
         <div className="flex gap-2 justify-end">
           <button
             type="button"

@@ -40,7 +40,7 @@ afterEach(async () => {
 it("opens MiBo for the current session when the sidebar label is clicked", async () => {
   const label = button.querySelector<HTMLElement>(".sb-action-label")!;
   expect(label.textContent).toBe("MiBo");
-  expect(button.querySelector<HTMLElement>(".mintbot-avatar")?.style.backgroundImage).toMatch(/mibo-idle\.png/);
+  expect(button.querySelector<HTMLElement>(".mintbot-launcher-portrait")?.style.maskImage).toMatch("/mibo-line-avatars/maid.svg");
   await act(async () => label.click());
   expect(open).toHaveBeenCalledExactlyOnceWith("current-session");
   expect(companion()).toBeNull();
@@ -52,7 +52,7 @@ it("refreshes the configured nickname and artwork alongside unread updates", asy
   unread = 105;
   await act(async () => notifyProfileChange());
   expect(button.querySelector(".sb-action-label")?.textContent).toBe("小薄荷");
-  expect(button.querySelector<HTMLElement>(".mintbot-avatar")?.style.backgroundImage).toMatch(/energy-idle\.png/);
+  expect(button.querySelector<HTMLElement>(".mintbot-launcher-portrait")?.style.maskImage).toMatch("/mibo-line-avatars/energy.svg");
   expect(companion()).toBeNull();
   expect(button.querySelector(".mintbot-unread")?.textContent).toBe("99+");
   expect(button.getAttribute("aria-label")).toContain("105");

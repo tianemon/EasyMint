@@ -19,9 +19,11 @@ export type ScheduledSessionOperation =
   | { action: "send" | "follow"; projectId: string; sessionId: string };
 export type BoundScheduledSessionOperation = ScheduledSessionOperation & { workspaceId: string };
 
+/** Legacy persisted plan metadata. MiBo does not use it as authorization. */
+export interface ScheduledFileTarget { path: string; projectId?: string; workspaceId?: string }
 export type ScheduledSessionTarget =
   | { kind: "development"; sessionId: string; projectId?: string; cwd: string }
-  | { kind: "mintbot"; generation: string; requestId: string; sessionOperations?: BoundScheduledSessionOperation[] };
+  | { kind: "mintbot"; generation: string; requestId: string; sessionOperations?: BoundScheduledSessionOperation[]; fileTargets?: ScheduledFileTarget[] };
 
 export interface ScheduledTaskInput {
   title: string;

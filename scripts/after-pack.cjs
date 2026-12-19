@@ -54,31 +54,44 @@ function verifyPlatformSandboxFiles(resources, platform, arch) {
   }
 }
 
+// Verify the version Electron will actually read, not just the installer name.
+function verifyPackagedVersions(resources, desktopVersion) {
+  const archive = path.join(resources, "app.asar");
+  const pkg = JSON.parse(require("@electron/asar").extractFile(archive, "package.json").toString("utf8"));
+  if (pkg.version !== desktopVersion || !/^\d+\.\d+\.\d+(?:-(dev|rc)\.[1-9]\d*)?$/u.test(desktopVersion)
+      || require("semver").valid(desktopVersion) !== desktopVersion) {
+    throw new Error("Invalid or mismatched EasyMint desktop version");
+  }
+  const folder = path.join(resources, "mibo-deploy");
+  const release = JSON.parse(fs.readFileSync(path.join(folder, "mibo-release.json"), "utf8"));
+  const expected = require("./package-mibo.cjs").resolveMiBoVersion();
+  if (release.schema !== 2 || release.version !== expected || (!desktopVersion.includes("-") && expected.includes("-"))) {
+    throw new Error("Unexpected MiBo version or internal MiBo in a stable EasyMint installer");
+  }
+  const bundle = fs.readFileSync(path.join(folder, "mibo-deploy.tar.gz"));
+  if (!bundle.length || release.sha256 !== require("node:crypto").createHash("sha256").update(bundle).digest("hex")) {
+    throw new Error("The EasyMint installer has an invalid portable MiBo deployment bundle");
+  }
+}
+exports.verifyPackagedVersions = verifyPackagedVersions;
+
 exports.default = async function (context) {
   const { appOutDir } = context;
   const arch = typeof context.arch === "string" ? context.arch : require("electron-builder").Arch[context.arch];
   const macResources = path.join(appOutDir, `${context.packager.appInfo.productFilename}.app`, "Contents", "Resources");
   const resources = context.electronPlatformName === "darwin" ? macResources : path.join(appOutDir, "resources");
-  const deployment = fs.statSync(path.join(resources, "mibo-deploy", "mibo-deploy.tar.gz"), { throwIfNoEntry: false });
-  if (!deployment?.isFile() || !deployment.size) throw new Error("The EasyMint installer is missing the portable MiBo deployment bundle.");
-  if (context.electronPlatformName === "darwin") {
-    const { macosPlaywrightStage, verifyPlaywrightMcp } = require("./prepare-windows-runtime.cjs");
-    const target = path.join(resources, "playwright-mcp");
-    fs.cpSync(macosPlaywrightStage(context), target, { recursive: true });
-    verifyPlaywrightMcp(target);
-  }
+  verifyPackagedVersions(resources, context.packager.appInfo.version);
   if (context.electronPlatformName === "linux") {
     verifyPackagedLinuxSandbox(resources, arch);
   }
   if (context.electronPlatformName === "win32") {
-    const { verifyWindowsToolchain, verifyPlaywrightMcp, contextArchitecture } = require("./prepare-windows-runtime.cjs");
+    const { verifyWindowsToolchain, contextArchitecture } = require("./prepare-windows-runtime.cjs");
     const arch = contextArchitecture(context);
     // Both trees contain runtime node_modules that extraResources would omit.
     const staging = path.join(context.packager.projectDir, "temp", "runtime-resources", "windows", arch);
     const toolchain = path.join(resources, "windows-runtime");
     fs.cpSync(path.join(staging, "toolchain"), toolchain, { recursive: true });
     await verifyWindowsToolchain(toolchain, arch);
-    verifyPlaywrightMcp(path.join(toolchain, "playwright-mcp"));
     const sdk = path.join(resources, "windows-mxc");
     fs.cpSync(path.join(staging, "mxc-sdk"), sdk, { recursive: true });
     require("./prepare-windows-mxc.cjs").verifyWindowsMxc(sdk, arch);

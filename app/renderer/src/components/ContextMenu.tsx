@@ -5,6 +5,8 @@ export interface ContextMenuItem {
   id?: string;
   label: string;
   icon?: ReactNode;
+  disabled?: boolean;
+  separatorBefore?: boolean;
   onClick: () => void;
 }
 
@@ -23,7 +25,13 @@ export function contextMenuPosition(x: number, y: number, width: number, height:
 }
 
 /** 轻量右键菜单：fixed 定位在鼠标处，点击外部/Escape/失焦关闭 */
-export function ContextMenu({ menu, onClose, keyboard = false, borderless = false }: { menu: ContextMenuData | null; onClose: () => void; keyboard?: boolean; borderless?: boolean }): JSX.Element | null {
+export function ContextMenu({ menu, onClose, keyboard = false, borderless = false, ownsEscape = false }: {
+  menu: ContextMenuData | null;
+  onClose: (reason?: "escape" | "select") => void;
+  keyboard?: boolean;
+  borderless?: boolean;
+  ownsEscape?: boolean;
+}): JSX.Element | null {
   const locale = useUiLocale();
   const ref = useRef<HTMLDivElement>(null);
   const [position, setPosition] = useState({ left: menu?.x ?? 0, top: menu?.y ?? 0 });
@@ -50,7 +58,7 @@ export function ContextMenu({ menu, onClose, keyboard = false, borderless = fals
       onClose();
     };
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape") { e.preventDefault(); onClose(); return; }
+      if (e.key === "Escape") { e.preventDefault(); if (ownsEscape) e.stopImmediatePropagation(); onClose("escape"); return; }
       if(!keyboard || !["ArrowDown","ArrowUp","Home","End"].includes(e.key))return;
       const buttons=Array.from(ref.current?.querySelectorAll("button") ?? []);
       if(!buttons.length)return;
@@ -60,19 +68,20 @@ export function ContextMenu({ menu, onClose, keyboard = false, borderless = fals
     };
     if(keyboard && !ref.current?.contains(document.activeElement))ref.current?.querySelector("button")?.focus();
     const focusAway = (event: FocusEvent) => {
-      if (menu.anchor && event.target instanceof Node && event.target !== document.body && !ref.current?.contains(event.target) && !menu.anchor.contains(event.target)) onClose();
+      if (event.target instanceof Node && event.target !== document.body && !ref.current?.contains(event.target) && !menu.anchor?.contains(event.target)) onClose();
     };
-    if (menu.anchor) document.addEventListener("focusin",focusAway);
+    if (menu.anchor || ownsEscape) document.addEventListener("focusin",focusAway);
     document.addEventListener("mousedown", onDown);
     document.addEventListener("keydown", onKey);
-    window.addEventListener("blur", onClose);
+    const blur = () => onClose();
+    window.addEventListener("blur", blur);
     return () => {
       document.removeEventListener("focusin",focusAway);
       document.removeEventListener("mousedown", onDown);
       document.removeEventListener("keydown", onKey);
-      window.removeEventListener("blur", onClose);
+      window.removeEventListener("blur", blur);
     };
-  }, [menu, onClose, keyboard]);
+  }, [menu, onClose, keyboard, ownsEscape]);
 
   if (!menu) return null;
   return (
@@ -80,6 +89,7 @@ export function ContextMenu({ menu, onClose, keyboard = false, borderless = fals
       ref={ref}
       role={keyboard ? "menu" : undefined}
       data-anchored={menu.anchor ? "" : undefined}
+      data-overlay-escape={ownsEscape ? "true" : undefined}
       data-context-menu
       className={`fixed z-dropdown w-max max-w-[calc(100vw-8px)] max-h-[calc(100vh-8px)] py-0 overflow-x-hidden overflow-y-auto rounded-[var(--radius-lg)] bg-surface-elevated shadow-xl ${borderless ? "" : "border border-border"}`}
       style={position}
@@ -89,8 +99,9 @@ export function ContextMenu({ menu, onClose, keyboard = false, borderless = fals
         <button
           key={item.id ?? i}
           role={keyboard ? "menuitem" : undefined}
-          className="w-full flex items-center px-3 py-1.5 text-xs text-text-primary hover:bg-surface-hover transition-colors text-left"
-          onClick={() => { onClose(); item.onClick(); }}
+          aria-disabled={item.disabled || undefined}
+          className={`w-full flex items-center px-3 py-1.5 text-xs transition-colors text-left ${item.disabled ? "text-text-muted" : "text-text-primary hover:bg-surface-hover"} ${item.separatorBefore ? "border-t border-border" : ""}`}
+          onClick={() => { if (!item.disabled) { onClose("select"); item.onClick(); } }}
         >
           {item.icon && <span className="em-menu-icon" aria-hidden="true">{item.icon}</span>}{appText(item.label)}
         </button>

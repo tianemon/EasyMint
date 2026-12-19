@@ -12,7 +12,7 @@ afterEach(() => {
 });
 describe("user question cancellation", () => {
   it.each(["不要", "是"])("keeps actual question and answer separate from the display text: %s", async answer => {
-    const tool=await createAskUserTool("quality-ask"),question="要忘记这条记忆吗？";
+    const tool=await createAskUserTool("quality-ask"),question="（可多选）要忘记这条记忆吗？";
     const work=tool.execute("call",{questions:[{id:"q",question}]},new AbortController().signal,undefined,{} as never);
     const pending=getPendingAskSnapshots("quality-ask");expect(pending).toHaveLength(1);
     respondAsk(pending[0]!.requestId,[{questionId:"q",values:[answer]}]);

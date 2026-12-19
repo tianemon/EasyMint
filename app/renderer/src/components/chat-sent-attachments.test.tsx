@@ -3,6 +3,8 @@ import { act } from "react";
 import { createRoot } from "react-dom/client";
 import { expect, it, vi } from "vitest";
 import { SentChatAttachments } from "./SentChatAttachments";
+import { AttachPreview } from "./ChatInput";
+import { projectUserChatText } from "./chat-utils";
 import { UserBubble } from "./ChatPanel";
 import type { ChatMessage } from "./chat-utils";
 
@@ -69,4 +71,33 @@ it.each([1,2,3,4,6])("uses the approved fixed grid and overflow for %i images",a
     expect(host.querySelectorAll(".chat-photo-tile")).toHaveLength(3);
     expect(document.activeElement).toBe(host.querySelector(".chat-photo-stack"));
   }finally{await act(async()=>root.unmount());host.remove();vi.unstubAllGlobals();}
+});
+
+it.each(["draft", "history"])("opens, copies and saves full pasted TXT in %s without invoking the message menu",async mode=>{
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  const path = "/fixture/pasted-text/pasted-text-11111111-1111-4111-8111-111111111111.txt";
+  const text = "<b>不是标签</b>\n" + "文字".repeat(12000) + "终点";
+  const readPastedText = vi.fn(async()=>text), savePastedTextAs = vi.fn(async()=>true), writeText = vi.fn();
+  vi.stubGlobal("electronAPI", {file:{readPastedText,savePastedTextAs}});
+  vi.stubGlobal("navigator", {clipboard:{writeText}});
+  const host=document.body.appendChild(document.createElement("div")),root=createRoot(host);
+  const parent=vi.fn();
+  const msg:ChatMessage={id:1,role:"user",timestamp:1,...projectUserChatText(`[File #1: ${path}]`)};
+  try {
+    await act(async()=>root.render(<div onContextMenu={parent}>{mode==="draft" ? <AttachPreview attaches={msg.attaches!} setAttaches={()=>{}}/> :
+      <UserBubble msg={msg} actions={{text:"",onPin:()=>{},sid:"fixture",visible:false}}/>}</div>));
+    const card=host.querySelector<HTMLButtonElement>('button[data-em-tooltip$=".txt"]')!;
+    expect(readPastedText).not.toHaveBeenCalled();
+    const menu=async(index:number)=>{
+      await act(async()=>{card.dispatchEvent(new MouseEvent("contextmenu",{bubbles:true,cancelable:true}));});
+      await act(async()=>document.querySelectorAll<HTMLButtonElement>("[data-context-menu] button")[index]!.click());
+    };
+    await menu(1);expect(writeText).toHaveBeenCalledWith(text);
+    await menu(2);expect(savePastedTextAs).toHaveBeenCalledWith(path);
+    expect(parent).not.toHaveBeenCalled();
+    await act(async()=>card.click());
+    expect(readPastedText).toHaveBeenCalledWith(path);
+    const dialog=document.querySelector('[role="dialog"]')!;
+    expect(dialog.textContent).toContain(text);expect(dialog.querySelector("b")).toBeNull();
+  } finally {await act(async()=>root.unmount());host.remove();vi.unstubAllGlobals();}
 });

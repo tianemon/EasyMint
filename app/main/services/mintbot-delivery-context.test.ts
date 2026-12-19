@@ -67,9 +67,14 @@ describe("MintBot publication boundary",()=>{
         expect(ledger.notices()).toHaveLength(2);
         await deliveredContext(session,ledger,inputs,generation,2,2,signal);
         expect(calls).toHaveLength(1);
-        expect(selectReport(ledger,ledger.all(),2,"中午好").sequence).toBeNull();
-        expect(selectReport(ledger,ledger.all(),2,"FIRST_EVIDENCE 请再看一下").sequence).toBe(1);
+        expect(selectReport(ledger,2).sequence).toBeNull();
+        expect(selectReport(ledger,2,ledger.notices().find(n=>n.sequence===1)?.id).sequence).toBe(1);
         const notices = new Map(ledger.notices().map(notice => [notice.id, notice]));
+        const noBinding = selectReport(ledger, 2).sequence;
+        const unbound = limitDeliveryProjection(session.sessionManager.buildSessionProjection().messages,generation,2,noBinding,notices);
+        expect(JSON.stringify(unbound)).not.toContain("mintbot-reports");
+        expect(JSON.stringify(unbound)).not.toMatch(/FIRST_EVIDENCE|LATER_EVIDENCE/u);
+        expect(selectReport(ledger,1,ledger.notices().find(n=>n.sequence===2)?.id).sequence).toBeNull();
         const latest = limitDeliveryProjection(session.sessionManager.buildSessionProjection().messages,generation,2,2,notices);
         expect(JSON.stringify(latest)).toContain("LATER_EVIDENCE");
         expect(JSON.stringify(latest)).not.toContain("FIRST_EVIDENCE");
@@ -240,6 +245,9 @@ describe("MintBot publication boundary",()=>{
       manager.branch(previous);
     }
     const branch=manager.getLeafId()!;
+    manager.appendMessage({role:"system",content:"",sections:{mibo_reference:"当前私有参考"},timestamp:Date.now()});
+    expect([...await sources()]).toEqual(["allowed-project",null]);
+    manager.branch(branch);
     manager.appendCustomMessageEntry("easymint_memory","既有私有记忆",false);
     expect([...await sources()]).toEqual(["allowed-project",null]);
     manager.branch(branch);

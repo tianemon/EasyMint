@@ -1,3 +1,4 @@
+import { SecretInput } from "./SecretInput";
 import { useEffect, useId, useRef, useState } from "react";
 import {
   WEB_ACCESS_PROVIDERS, WEB_FETCH_PROVIDERS,
@@ -29,7 +30,6 @@ export function WebCapabilityConfig(): JSX.Element {
   const deepSeekProvider = useSettingsStore(state => state.apiProviders?.configs.deepseek);
   const [settings, setSettings] = useState<WebAccessSettings>();
   const [drafts, setDrafts] = useState(EMPTY_KEYS);
-  const [visibleKey, setVisibleKey] = useState<WebAccessProvider>();
   const [keyRequested, setKeyRequested] = useState<WebAccessProvider>();
   const [error, setError] = useState<"load" | "save" | "restart">();
   const [reuseAvailable, setReuseAvailable] = useState(false);
@@ -119,7 +119,6 @@ export function WebCapabilityConfig(): JSX.Element {
         return;
       }
       applySettings(next);
-      setVisibleKey(previous => previous === "deepseek" ? undefined : previous);
       setDrafts(previous => ({ ...previous, deepseek: next.keys.deepseek }));
     }).finally(() => setImportingKey(false));
   }
@@ -133,7 +132,6 @@ export function WebCapabilityConfig(): JSX.Element {
         {WEB_ACCESS_PROVIDERS.map(provider => {
           const label = uiText(`ui.WebCapabilityConfig.provider.${provider}`);
           const help = SEARCH_HELP[provider];
-          const show = visibleKey === provider;
           const keyDisabled = !settings || (provider === "deepseek" && importingKey);
           const edited = shouldPersistWebKey(drafts[provider], Boolean(settings), settings?.keys[provider] ?? "");
           const needsKey = settings && !settings.keys[provider]
@@ -157,10 +155,8 @@ export function WebCapabilityConfig(): JSX.Element {
                 </SettingsHelp>}
               </div>
               <div className="flex items-center gap-2">
-                <div className="relative min-w-0 flex-1">
-                  <input
+                <SecretInput containerClass="flex-1"
                     id={`${group}-${provider}-key`}
-                    type={show ? "text" : "password"}
                     className="em-input w-full px-2 py-1.5 pr-7 text-text-primary text-xs"
                     aria-label={`${label} API Key`}
                     placeholder={KEY_PLACEHOLDERS[provider]}
@@ -180,19 +176,6 @@ export function WebCapabilityConfig(): JSX.Element {
                       void enqueueSave(() => persistKey(provider, key));
                     }}
                   />
-                  <button
-                    type="button" disabled={keyDisabled}
-                    className="absolute right-1.5 top-1/2 -translate-y-1/2 text-text-secondary hover:text-text-primary transition-colors"
-                    onClick={() => setVisibleKey(show ? undefined : provider)}
-                    aria-label={`${label} ${uiText(show ? "ui.WebCapabilityConfig.hideKey" : "ui.WebCapabilityConfig.showKey")}`}
-                  >
-                    {show ? (
-                      <svg className="w-3.5 h-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d="M17.94 17.94A10.07 10.07 0 0112 20c-7 0-11-8-11-8a18.45 18.45 0 015.06-5.94M9.9 4.24A9.12 9.12 0 0112 4c7 0 11 8 11 8a18.5 18.5 0 01-2.16 3.19m-6.72-1.07a3 3 0 11-4.24-4.24"/><line x1="1" y1="1" x2="23" y2="23"/></svg>
-                    ) : (
-                      <svg className="w-3.5 h-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"/><circle cx="12" cy="12" r="3"/></svg>
-                    )}
-                  </button>
-                </div>
                 {edited && (
                   <button
                     type="button" className="settings-action settings-action--compact shrink-0"

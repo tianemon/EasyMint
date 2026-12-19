@@ -8,7 +8,8 @@ import path from "node:path";
 import { saveProjectDesign } from "../project-design";
 import { runSubagents } from "./executor";
 import { createDelegation, resetRegistry } from "./registry";
-import type { Store } from "../store";
+import { Store } from "../store";
+import { writeCache } from "../session-cache";
 
 const mocks = vi.hoisted(() => ({ create: vi.fn(), dispose: vi.fn(async () => {}), sessionDir: "/fixture/sessions" }));
 vi.mock("../pi-session", () => ({ createPiSession: mocks.create, disposePiSession: mocks.dispose, getPiSessionDir: () => mocks.sessionDir }));
@@ -18,14 +19,14 @@ vi.mock("../ipc-broadcast", () => ({ broadcast: vi.fn() }));
 afterEach(() => { mocks.sessionDir = "/fixture/sessions"; vi.unstubAllEnvs(); resetRegistry(); vi.clearAllMocks(); vi.restoreAllMocks(); });
 
 describe("subagent lifecycle integration", () => {
-  it("uses the parent journal's sibling directory for a new parent and retains a legacy child's directory", async () => {
+  it("writes only to the current parent journal’s sibling directory", async () => {
     const root = fs.mkdtempSync(path.join(os.tmpdir(), "em-child-layout-"));
     try {
       mocks.sessionDir = path.join(root, "sessions");
       const session = { sessionId: "child", subscribe: () => () => {}, abort: async () => {}, prompt: async () => {} };
       const legacy = path.join(mocks.sessionDir, "older", "subagents");
       fs.mkdirSync(legacy, { recursive: true });
-      for (const [id, expected] of [["newer", path.join(mocks.sessionDir, "time_newer", "subagents")], ["older", legacy]]) {
+      for (const [id, expected] of [["newer", path.join(mocks.sessionDir, "time_newer", "subagents")], ["older", path.join(mocks.sessionDir, "time_older", "subagents")]]) {
         mocks.create.mockResolvedValueOnce(session);
         const record = createDelegation(id, [{ task: "确认目录归属", readOnly: true }]);
         await runSubagents(record, { cwd: root, agentDir: root, store: {} as Store,
@@ -35,23 +36,24 @@ describe("subagent lifecycle integration", () => {
     } finally { fs.rmSync(root, { recursive: true, force: true }); }
   });
 
-  it("keeps task inputs separate from role prompts in regular and structured children", async () => {
+  it("delegates task context without old identities in regular and structured children", async () => {
     const root = fs.mkdtempSync(path.join(os.tmpdir(), "em-child-visual-"));
     try {
       saveProjectDesign(root, { styleId: "glass" }, "technical", path.resolve("resources"));
       const task = "UNIQUE_CHILD_TASK_CONTEXT_20261029";
       vi.stubEnv("EASYMINT_HOME", root);
       fs.writeFileSync(path.join(root,"system-prompts-v2.json"),JSON.stringify({version:2,main:{},modes:[],templates:[{id:"role",name:"Role",description:"fixture",agentType:"builder",prompt:"ROLE_INSTRUCTIONS"}]}));
-      for (const agent of [undefined, "builder"]) for (const outputSchema of [undefined, {}]) {
+      for (const outputSchema of [undefined, {}]) {
         const session = { sessionId: "child", model: { id: "fixture" }, subscribe: () => () => {}, abort: vi.fn(async () => {}), prompt: vi.fn(async (_task: string, _options?: unknown) => {}) };
         mocks.create.mockResolvedValueOnce(session);
-        const record = createDelegation("parent", [{ task, agent, outputSchema, readOnly: true }]);
+        const record = createDelegation("parent", [{ task, outputSchema, readOnly: true }]);
         await runSubagents(record, { cwd: root, agentDir: root, store: {} as Store });
         expect(mocks.create.mock.lastCall?.[0].cwd).toBe(root);
 
         expect(mocks.create.mock.lastCall?.[0].systemPrompt).not.toContain(task);
         expect(mocks.create.mock.lastCall?.[0].deliveryMode).toBe("task");
-        if (agent) expect(mocks.create.mock.lastCall?.[0].systemPrompt).toContain("Builder");
+        expect(mocks.create.mock.lastCall?.[0].systemPrompt).not.toContain("Builder");
+        expect(mocks.create.mock.lastCall?.[0].systemPrompt).toContain("项目环境");
         expect(mocks.create.mock.lastCall?.[0].systemPrompt).not.toContain("ROLE_INSTRUCTIONS");
         expect(session.prompt).toHaveBeenCalledTimes(1);
         expect(session.prompt.mock.calls[0]?.[0]).toBe(task);
@@ -59,13 +61,39 @@ describe("subagent lifecycle integration", () => {
     } finally { fs.rmSync(root, { recursive: true, force: true }); }
   });
 
-  it("reports the retired Designer ID before opening a child session", async () => {
-    const record = createDelegation("parent", [{ agent: "mint-designer", task: "design the project", readOnly: true }]);
+  it("inherits work settings and configured web tools without conversation identity or direct-user controls", async () => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), "em-child-inherits-"));
+    try {
+      vi.stubEnv("EASYMINT_HOME", root);
+      const store = new Store(root);
+      store.updateWebAccessSettings({ action: "saveKey", provider: "tavily", key: "fixture-only" });
+      fs.writeFileSync(path.join(root, "system-prompts-v2.json"), JSON.stringify({
+        version: 2, main: { nickname: "FIXTURE_NICK", userAddress: "FIXTURE_ADDRESS", personality: "FIXTURE_PERSONALITY", rules: "WORK_RULE" },
+        modes: [{id: "ui-design", prompt: "WORKFLOW_RULE"}], templates: [],
+      }));
+      writeCache("inherited-parent", { collaborationModeIds: ["ui-design"], outputMode: "minimal" });
+      mocks.create.mockResolvedValueOnce({ sessionId: "child", subscribe: () => () => {}, abort: async () => {}, prompt: async () => {} });
+      const record = createDelegation("inherited-parent", [{task: "verify project"}]);
+      await runSubagents(record, {cwd: root, agentDir: root, store, parentPermissionMode: "standard"});
+      const options = mocks.create.mock.lastCall![0];
+      const inherited = options.getConversationSettings();
+      expect(inherited).toEqual({ 用户规则: "WORK_RULE", 协作模式: expect.stringContaining("WORKFLOW_RULE") });
+      const tools = options.extraTools.map((tool: {name: string}) => tool.name);
+      expect(tools).toEqual(expect.arrayContaining(["use_skill", "web_search", "web_fetch"]));
+      expect(tools).not.toContain("subAgent");
+      expect(tools).not.toContain("ask_user");
+    } finally { fs.rmSync(root, { recursive: true, force: true }); }
+  });
+
+  it("does not start a child supplied with a retired execution snapshot", async () => {
+    const { prepareWorkScope } = await import("../agent-templates");
+    const old = { ...prepareWorkScope("project-work"), template: { id: "default-builder", revision: "fixture" } };
+    const record = createDelegation("parent", [{ preparedRole: old, task: "project checks", readOnly: true }]);
     await runSubagents(record, { cwd: "/fixture", agentDir: "/fixture/agent", store: {} as Store });
     expect(mocks.create).not.toHaveBeenCalled();
     expect((await record.completion).results[0]).toMatchObject({
       exitCode: 1,
-      error: "指定角色不在本入口的内置目录中。",
+      error: "旧执行配置不能继续运行，请重新派单。",
     });
   });
 
@@ -153,15 +181,17 @@ it("stopping one active task notifies once and cannot overwrite its next run", a
       onEvent({ type: "tool_execution_start", toolName: "read" });
     }));
     mocks.create.mockResolvedValueOnce({
-      sessionId: "child", prompt, abort: async () => release(),
+      sessionId: "child", sessionFile: path.join(cwd, "parent", "subagents", "child.jsonl"), prompt, abort: async () => release(),
       subscribe: (listener: typeof onEvent) => { onEvent = listener; return () => {}; },
     });
     const onTaskAborted = vi.fn(), onComplete = vi.fn();
     const tool = await createTaskTool({ cwd, agentDir: cwd, store: {} as Store, parentSessionId: "parent", onTaskAborted, onComplete });
-    const ack = await tool.execute("fixture", { agent: "default-evaluator", description: "核对", taskId: "T1", readOnly: true }, undefined, undefined, {} as never);
+    expect(tool.name).toBe("subAgent");
+    expect(tool.parameters).not.toHaveProperty("properties.agent");
+    const ack = await tool.execute("fixture", { description: "核对", taskId: "T1", readOnly: true }, undefined, undefined, {} as never);
     await vi.waitFor(() => expect(prompt).toHaveBeenCalledOnce());
     abortTask((ack.details as {delegationId:string}).delegationId, 0);
-    await vi.waitFor(() => expect(onTaskAborted).toHaveBeenCalledWith("parent", expect.stringContaining("中止"), true));
+    await vi.waitFor(() => expect(onTaskAborted).toHaveBeenCalledWith("parent", expect.stringContaining("中止"), true, [expect.objectContaining({ index: 0, sessionFile: "parent/subagents/child.jsonl" })]));
     expect(taskStatus()).toBe("failed");
     setBuilding();
     await new Promise(resolve => setTimeout(resolve, 250));

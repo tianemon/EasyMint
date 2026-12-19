@@ -1,0 +1,10 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" width="256" height="256" fill="none" stroke="#000" stroke-width="7.5" stroke-linecap="round" stroke-linejoin="round" role="img" aria-labelledby="title">
+  <title id="title">MiBo · 加班 · 微笑</title>
+  <g transform="translate(-17 0)">
+<path d="M101 213C51 226 27 198 44 153Q26 149 27 127C56 147 42 45 141 42C210 36 226 88 244 127Q260 157 241 177Q246 216 189 213" stroke-width="7.5"/><path d="M71 134Q106 130 129 75Q139 94 166 100M114 102Q115 114 130 118M83 173C86 243 205 243 207 173M142 162Q145 158 148 162M80 155L56 146M210 155L234 146M143 41C133 4 93 8 94 34Q108 16 128 42" stroke-width="7.5"/>  <path id="sparkle" transform="translate(3 -4) scale(.88)" d="M211 92C215 92 215 106 222 110C227 113 236 113 236 117S224 122 221 126C217 130 217 143 212 143S206 131 202 127C198 123 185 123 185 118S198 112 202 108C206 104 207 92 211 92Z"/>
+<g stroke-width="6.5"><circle cx="111" cy="160" r="31"/><circle cx="179" cy="160" r="31"/></g>
+<g id="eyes"><path stroke="none" fill="#000" fill-rule="evenodd" d="M100 157h22v5a11 12 0 0 1 -22 0ZM106 162a3.4 3.4 0 1 0 6.8 0a3.4 3.4 0 1 0 -6.8 0Z"/><path stroke="none" fill="#000" fill-rule="evenodd" d="M168 157h22v5a11 12 0 0 1 -22 0ZM174 162a3.4 3.4 0 1 0 6.8 0a3.4 3.4 0 1 0 -6.8 0Z"/><path d="M98 156H124M166 156H192" stroke-width="5.6"/></g>
+
+<g id="mouth"><path d="M137 197Q145 202 153 197" stroke-width="5.5"/></g>
+</g>
+</svg>

@@ -148,3 +148,85 @@ describe("MiBo opt-in Live turn boundary",()=>{
   });
 
 });
+
+it("persists server ingestion of late call fragments across reopen without changing their original timing or scope",()=>{
+  vi.useFakeTimers();
+  const dir=mkdtempSync(path.join(tmpdir(),"mibo-voice-position-"));
+  try{
+    const id=new LiveTurn().id;
+    const req=new LiveTurn().id;
+    const record={generation:"gen",id,completed:false,mediaStarted:1000,handoffs:[{requestId:req,fragments:[]}]};
+    const first={id:"a",role:"user" as const,text:"one",start:10,end:11};
+    const late={id:"b",role:"user" as const,text:"two",start:12,end:13};
+    vi.setSystemTime(2000);
+    voiceHistory(dir,"gen").append({...record,fragments:[first]},"owner");
+    vi.setSystemTime(3000);
+    voiceHistory(dir,"gen").append({...record,fragments:[first,late]},"owner");
+    const reopened=voiceHistory(dir,"gen");
+    expect(reopened.modelRows(2500,()=>false,"owner",req)).toMatchObject([{id:"a",timestamp:1010,ingestedAt:2000}]);
+    expect(reopened.modelRows(3500,()=>false,"owner",req)).toMatchObject([
+      {id:"a",timestamp:1010,ingestedAt:2000},{id:"b",timestamp:1012,ingestedAt:3000}]);
+    expect(reopened.requestContext("turn",3500,()=>false,"other").rows).toEqual([]);
+    expect(voiceHistory(dir,"next").requestContext("turn",3500,()=>false,"owner").rows).toEqual([]);
+  }finally{rmSync(dir,{recursive:true,force:true});vi.useRealTimers();}
+});
+
+it("keeps open calls out of ordinary projections, then appends final text and any late supplement at their host arrival",()=>{
+  vi.useFakeTimers();
+  const dir=mkdtempSync(path.join(tmpdir(),"mibo-finalized-tail-"));
+  try{
+    const id=new LiveTurn().id, req=new LiveTurn().id;
+    const record={generation:"gen",id,mediaStarted:1000};
+    const first={id:"a",role:"assistant" as const,text:"live",start:25,end:30};
+    const late={id:"b",role:"assistant" as const,text:"late",start:35,end:40};
+    vi.setSystemTime(2000);
+    const history=voiceHistory(dir,"gen");
+    history.append({...record,completed:false,fragments:[first],handoffs:[{requestId:req,fragments:[]}]}, "owner");
+    expect(history.modelRows(2500,()=>false,"owner")).toEqual([]);
+    expect(history.modelRows(2500,()=>false,"owner",req)).toMatchObject([{id:"a",timestamp:1025}]);
+    expect(history.modelRows(2500,()=>false,"other",req)).toEqual([]);
+    vi.setSystemTime(3000);
+    history.append({...record,completed:true,mediaEnded:2500,fragments:[first]}, "owner");
+    vi.setSystemTime(4000);
+    history.append({...record,completed:true,mediaEnded:2500,fragments:[first,late]}, "owner");
+    const reopened=voiceHistory(dir,"gen");
+    expect(reopened.modelRows(3500,()=>false,"owner")).toMatchObject([{id:"a",archivedAfter:3000}]);
+    expect(reopened.modelRows(4500,()=>false,"owner")).toMatchObject([{id:"a",archivedAfter:3000},{id:"b",archivedAfter:3000,ingestedAt:4000}]);
+  }finally{rmSync(dir,{force:true,recursive:true});vi.useRealTimers();}
+});
+
+it("reopens byte-stable finished chunks and appends same-tick supplements without crossing other sources or interruptions",async()=>{
+  const {voiceProjectionTime,withVoiceReceipts}=await import("./mintbot-voice-history");
+  vi.useFakeTimers();
+  const dir=mkdtempSync(path.join(tmpdir(),"mibo-sealed-speech-"));
+  try{
+    const gen="gen",id=new LiveTurn().id;
+    const fragment=(key:string,start:number,role:"user"|"assistant"="user")=>({id:key,role,start,end:start+1,text:key});
+    const record={generation:gen,id,completed:true,complete:true,mediaStarted:1000};
+    const initial=[fragment("a",1),fragment("b",2),fragment("c",3),fragment("d",5),fragment("e",6,"assistant"),
+      fragment("f",8,"assistant"),fragment("g",9,"assistant"),fragment("h",16010,"assistant"),fragment("i",18010,"assistant")];
+    const user=(timestamp:number,content:string)=>({role:"user" as const,timestamp,content});
+    const history=voiceHistory(dir,gen);
+    vi.setSystemTime(20000);
+    history.append({...record,fragments:initial},"owner");
+    const earlyTyped=user(1003,"typed between b and c"),first=user(20001,"first request");
+    const receipt={operation:"op",callId:id,lineId:"pi/op",text:"receipt",timestamp:1009};
+    const projection=(store:typeof history,until:number,more:ReturnType<typeof user>[]=[])=>
+      mergeVoiceChronology([earlyTyped,first,...more],withVoiceReceipts(store.modelRows(until,()=>false,"owner"),[receipt]),undefined,true);
+    const prefix=projection(history,20001);
+    const speech=(rows:typeof prefix)=>rows.flatMap(x=>x.role==="custom"&&typeof x.content==="string"?[JSON.parse(x.content)]:[])
+      .filter(x=>x.kind==="call_transcript_history").map(x=>x.text);
+    expect(speech(prefix)).toEqual(["ab","cd","ef","g","h","i"]);
+    history.append({...record,fragments:[...initial,fragment("lateA",10),fragment("lateB",11)]},"owner");
+    history.append({...record,fragments:[...initial,fragment("lateA",10),fragment("lateB",11),fragment("lateC",12)]},"owner");
+    const reopened=voiceHistory(dir,gen);
+    expect(reopened.call(id,"owner")).not.toHaveProperty("supplements");
+    const rows=reopened.modelRows(20003,()=>false,"owner");
+    expect(rows.filter(x=>x.id.startsWith("late")).map(voiceProjectionTime)).toEqual([20001,20001,20002]);
+    const next=projection(reopened,20003,[user(20003,"next request")]);
+    expect(next.slice(0,prefix.length)).toEqual(prefix);
+    expect(speech(next).slice(-2)).toEqual(["lateAlateB","lateC"]);
+    expect(reopened.modelRows(20003,()=>false,"different-owner")).toEqual([]);
+    expect(voiceHistory(dir,"new-generation").modelRows(20003,()=>false,"owner")).toEqual([]);
+  }finally{rmSync(dir,{recursive:true,force:true});vi.useRealTimers();}
+});

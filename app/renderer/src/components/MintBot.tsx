@@ -1,13 +1,16 @@
+import { ArrowDown, ChevronLeft, CornerDownLeft, Plus, Settings, Square, X } from "lucide-react";
 import {MiBoReplyReaction} from "./MiBoReplyReaction";
 import {ComposerActivityGlow} from "./ComposerActivityGlow";
 import { MiBoDeliveryCard, uniqueDeliveries } from "./MiBoDeliveryCard";
 import { MintBotLiveVoice, MintBotVoiceCard, useMintBotVoiceCards } from "./MintBotLiveVoice";
 import type { MintBotMessage } from "@shared/mintbot";
 import { MiBoAvatar } from "./MiBoAvatar";
-import { openMiBoSettings } from "../lib/settings-navigation";
+import { petAvatar } from "@shared/mibo-pet";
+import {useDesktopCompanion} from "../lib/use-desktop-companion";
+import { connectionTarget, guidedChatSent, openMiBoSettings } from "../lib/settings-navigation";
 import { MintBotSettings } from "./settings/MintBotSettings";
 import { ContextMenu, type ContextMenuData } from "./ContextMenu";
-import { memo, useCallback, useEffect, useId, useLayoutEffect, useRef, useState, type KeyboardEvent, type MouseEvent } from "react";
+import { memo, useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent, type MouseEvent } from "react";
 import { DEFAULT_MINTBOT_NAME, type MintBotAttachment, type MintBotCachedHistory, type MintBotProfile, type MintBotView } from "@shared/mintbot";
 import { appText, uiText, useUiLocale } from "../lib/i18n";
 import { attachmentFormat, checkAttachmentCount, checkAttachmentSize } from "@shared/mintbot-attachments";
@@ -16,7 +19,7 @@ import { isLargePastedText, restorePastedText } from "@shared/pasted-text";
 import { ChatAttachmentChip } from "./ChatAttachmentChip";
 import { ImageViewer, type ImageViewerState } from "./ImageViewer";
 import { ChatInputCard, ChatSendButton, ChatTextarea } from "./ChatInputCard";
-import { VoiceInputButton, type DictationSendControl } from "./VoiceInputButton";
+import { VoiceInputButton, type DictationSendControl, type VoicePhase } from "./VoiceInputButton";
 import { appendVoiceTranscript } from "../lib/voice-capture";
 import { useComposerDraft } from "../lib/use-composer-draft";
 import { TextBlockView } from "./ChatBlocks";
@@ -116,14 +119,15 @@ export function MintBotLauncher({ sessionId,active=false }: { sessionId?: string
         ref={launcher}
         aria-current={active ? "page" : undefined}
         aria-label={label}
-        title={uiText("mintbot.launcherHint", {name})}
+        data-em-tooltip={uiText("mintbot.launcherHint", {name})}
         aria-haspopup="menu"
         onClick={openChat}
         onContextMenu={onContextMenu}
         onKeyDown={onContextKey}
       >
         <span className="sb-action-icon" aria-hidden="true">
-          <MiBoAvatar style={appearance} size={24} />
+          <span className="mintbot-launcher-portrait"
+            style={{ maskImage: `url("./mibo-line-avatars/${petAvatar(appearance)}.svg")` }} />
         </span>
         <span className="sb-action-label">{name}</span>
         {unread > 0 && <span className="mintbot-unread" aria-hidden="true">{unreadLabel}</span>}
@@ -137,6 +141,8 @@ export function MintBotLauncher({ sessionId,active=false }: { sessionId?: string
 const retryStorage = "mintbot.pending-request";
 const sendTimeout = 10_000;
 const readReceiptDuration = 1_000;
+const replyRecoveryInterval = 4_000;
+const replyRecoveryWindow = 90_000;
 
 type SendAttempt = { id: symbol; finish: (error?: string) => void };
 type PendingDelivery = { instanceId?: string; generation: string; accept: () => void };
@@ -199,11 +205,12 @@ function SentAttachments({ messageRef, imageCount, fileNames, reaction, onPrevie
   </SentChatAttachments>;
 }
 
-const ChatLine = memo(function ChatLine({ role, text, reaction, userReaction, attachments, attachedFileNames, imageCount=0, messageRef, issue, files, noticeId, replyTopic, profile, onChooseStyle, onReply, onOpenTopic, onPreview, quote, onQuote, onJump, onPin, onUserReaction, pinned, readReceipt, queuedReceipt, live = true }: MintBotMessage & {
+const ChatLine = memo(function ChatLine({ throwTo,role, text, reaction, userReaction, attachments, attachedFileNames, imageCount=0, messageRef, issue, files, noticeId, replyTopic, profile, onChooseStyle, onReply, onOpenTopic, onPreview, quote, onQuote, onJump, onPin, onUserReaction, pinned, readReceipt, live = true }: MintBotMessage & {
+  throwTo?:{instanceId:string;generation:string};
   messageRef: string; profile?: MintBotProfile; onChooseStyle: () => void; onReply?:(id:string,text:string)=>void; live?: boolean;
   onOpenTopic?:(id:string)=>void; onPreview:(src:string)=>void;
   onQuote?:(role:"assistant"|"user",ref:string,text:string)=>void; onJump?:(ref:string)=>void;
-  onPin?:()=>void; onUserReaction?:(emoji:string|null)=>Promise<boolean>; pinned?:boolean; readReceipt?: boolean; queuedReceipt?: boolean;
+  onPin?:()=>void; onUserReaction?:(emoji:string|null)=>Promise<boolean>; pinned?:boolean; readReceipt?: boolean;
 }) {
   const [actionsVisible, setActionsVisible] = useState(false);
   const replyBody = useRef<HTMLDivElement>(null);
@@ -230,17 +237,18 @@ const ChatLine = memo(function ChatLine({ role, text, reaction, userReaction, at
     try { return body.innerText; }
     finally { delete body.dataset.copying; }
   }
-  const deliveries = files && uniqueDeliveries(files).map(file => <MiBoDeliveryCard key={file.id} file={file} live={live}/>);
-  const quotedAction=onQuote && <button type="button" className="mintbot-quote-action" title={uiText("mibo.replyToMessage")} aria-label={uiText("mibo.replyToMessage")}
-    onClick={()=>onQuote(role,messageRef,text||attachments||attachedFileNames?.join("、")||files?.map(f=>f.path.split(/[/\\]/).at(-1)).join("、")||(imageCount?uiText("mibo.quoteImage"):uiText("mibo.quoteAttachment")))}>
-    <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="m9 10-5 5 5 5M4 15h10a6 6 0 0 0 6-6V5"/></svg></button>;
+  const deliveredFiles = role === "assistant" ? files : undefined;
+  const deliveries = deliveredFiles && uniqueDeliveries(deliveredFiles).map(file => <MiBoDeliveryCard key={file.id} file={file} live={live} relay={throwTo?{...throwTo,messageRef}:undefined}/>);
+  const quotedAction=onQuote && <button type="button" className="mintbot-quote-action" data-em-tooltip={uiText("mibo.replyToMessage")} aria-label={uiText("mibo.replyToMessage")}
+    onClick={()=>onQuote(role,messageRef,text||attachments||attachedFileNames?.join("、")||deliveredFiles?.map(f=>f.path.split(/[/\\]/).at(-1)).join("、")||(imageCount?uiText("mibo.quoteImage"):uiText("mibo.quoteAttachment")))}>
+    <CornerDownLeft size={15} strokeWidth={1.6} aria-hidden="true" /></button>;
   if (role === "user") {
     const fileNames=attachedFileNames ?? (!imageCount && attachments ? [attachments] : []);
-    const showBubble=!!(text || deliveries?.length || issue);
+    const showBubble=!!(text || issue);
     return <div className="mintbot-user-row" data-message-ref={messageRef} tabIndex={onQuote?0:undefined}>
-      {quote && <button type="button" className="mintbot-quote-source" disabled={!onJump} title={uiText("mibo.pinOriginal")}
+      {quote && <button type="button" className="mintbot-quote-source" disabled={!onJump} data-em-tooltip={uiText("mibo.pinOriginal")}
         onClick={()=>onJump?.(quote.ref)}><strong>{quote.role==="assistant"?profile?.name??"MiBo":uiText("mibo.quoteUser")}</strong> {plainMarkdownPreview(quote.text)}</button>}
-      {replyTopic && onOpenTopic && <button type="button" className="mintbot-topic-caption" title={plainMarkdownPreview(replyTopic.title,true)}
+      {replyTopic && onOpenTopic && <button type="button" className="mintbot-topic-caption" data-em-tooltip={plainMarkdownPreview(replyTopic.title,true)}
         onClick={()=>onOpenTopic(replyTopic.id)}><span aria-hidden="true">↪</span><span>{plainMarkdownPreview(replyTopic.title,true)}</span></button>}
       {(imageCount>0 || fileNames.length>0) && <SentAttachments messageRef={messageRef}
         imageCount={imageCount} fileNames={fileNames} reaction={showBubble ? undefined : reaction} onPreview={onPreview} available={live} />}
@@ -249,16 +257,16 @@ const ChatLine = memo(function ChatLine({ role, text, reaction, userReaction, at
           {quotedAction}
           {reaction && <MessageReaction emoji={reaction}/>}
           {text && <UserMessageText text={text} />}
-          {deliveries}
           {issue && <p role="alert">{appText(issue)}</p>}
         </div>
       )}
       {!showBubble&&quotedAction}
-      {(queuedReceipt || readReceipt) && <small className="mintbot-read-receipt" role="status">
-        {uiText(queuedReceipt ? "ui.MintBot.state.queued" : "mintbot.messageRead")}
+      {readReceipt && <small className="mintbot-read-receipt" role="status">
+        {uiText("mintbot.messageRead")}
       </small>}
     </div>;
   }
+  const target = text && connectionTarget(text);
   return <div className="mintbot-reply" data-message-ref={messageRef}>
     <div className="msg-assistant-identity mintbot-reply-identity">
       <button type="button" className="mintbot-chat-avatar" aria-label={uiText("mintbot.appearance")} onClick={onChooseStyle} disabled={!live}>
@@ -271,17 +279,21 @@ const ChatLine = memo(function ChatLine({ role, text, reaction, userReaction, at
         <div className="mintbot-reply-body msg-conclusion" ref={replyBody}>
           <TextBlockView block={{ kind: "text", text }} />
         </div>
+        {target && <button type="button" className="settings-action mt-2" disabled={!live}
+          onClick={() => openMiBoSettings("connections", false, target)}>
+          {uiText(target.clear ? "mintbot.connections.review" : "mintbot.connections.open", { name: uiText("mintbot.connections." + target.id) })}
+        </button>}
         {deliveries}
         {userReaction&&<div className="mibo-own-reaction">
           {onUserReaction
-            ? <button type="button" title={uiText("mibo.reaction.remove")} aria-label={uiText("mibo.reaction.remove")} onClick={()=>void onUserReaction(null)}>{userReaction}</button>
+            ? <button type="button" data-em-tooltip={uiText("mibo.reaction.remove")} aria-label={uiText("mibo.reaction.remove")} onClick={()=>void onUserReaction(null)}>{userReaction}</button>
             : <span role="img" aria-label={uiText("ui.MintBot.reaction",{emoji:userReaction})}>{userReaction}</span>}
         </div>}
       </div>
       {(text||quotedAction||onUserReaction) && <div className="mintbot-reply-actions">
         <div className="mintbot-hover-actions" data-visible={actionsVisible} onPointerEnter={revealActions}>
           {text && <CopyBubbleBtn text={copyText} />}
-          {onPin && <button type="button" className="mintbot-note-action" aria-pressed={!!pinned} title={uiText(pinned?"ui.SessionHistory.unpin":"ui.ChatPanel.pin")} aria-label={uiText(pinned?"ui.SessionHistory.unpin":"ui.ChatPanel.pin")} onClick={onPin}>
+          {onPin && <button type="button" className="mintbot-note-action" aria-pressed={!!pinned} data-em-tooltip={uiText(pinned?"ui.SessionHistory.unpin":"ui.ChatPanel.pin")} aria-label={uiText(pinned?"ui.SessionHistory.unpin":"ui.ChatPanel.pin")} onClick={onPin}>
             {pinned ? <BubbleActionCheck /> : <PinIcon className="w-[11px] h-[11px]"/>}
           </button>}
           {quotedAction}
@@ -317,6 +329,10 @@ export function MintBotWindow({visible=true,embedded=false}:{visible?:boolean;em
   const [cached, setCached] = useState<MintBotCachedHistory>();
   const displayed = view ?? cached;
   const [link, setLink] = useState<import("@shared/mibo-runtime").MiBoLinkStatus>();
+  const companion=useDesktopCompanion();
+  const throwTo=useMemo(()=>companion?.enabled&&link?.access?.manage&&link.state==="connected"&&
+    link.instanceId&&view?.generation?{instanceId:link.instanceId,generation:view.generation}:undefined,
+    [companion?.enabled,link?.access?.manage,link?.state,link?.instanceId,view?.generation]);
   const miboDraftKey = link?.instanceId ? "mibo:" + link.instanceId : "mibo";
   const [input, setInput, getInput] = useComposerDraft(miboDraftKey, link?.mode === "local" ? "mibo" : undefined);
   const currentDraft = useRef({ key:miboDraftKey, setInput, local:link?.mode === "local" });
@@ -345,6 +361,7 @@ export function MintBotWindow({visible=true,embedded=false}:{visible?:boolean;em
     void api.activity().catch(console.error);
   }
   const [sending, setSending] = useState(false);
+  const [awaitedReply, setAwaitedReply] = useState<{id: string; generation: string; until: number}>();
   const [sendFailure, setSendFailure] = useState<SendFailure>();
   const activeSend = useRef<SendAttempt | undefined>(undefined);
   const latestSend = useRef<symbol | undefined>(undefined);
@@ -359,6 +376,7 @@ export function MintBotWindow({visible=true,embedded=false}:{visible?:boolean;em
   const [outgoing, setOutgoing] = useState<Outgoing[]>([]);
   const heldFiles = useRef(new Map<string, string[]>());
   const resetDelivery = useCallback(() => {
+    setAwaitedReply(undefined);
     heldFiles.current.clear();
     setOutgoing([]);
     pendingDeliveries.current.clear();
@@ -428,6 +446,16 @@ export function MintBotWindow({visible=true,embedded=false}:{visible?:boolean;em
   const count = displayed?.messages.length ?? 0;
   const latestMessage = displayed?.messages.at(-1)?.ref;
   const followLatest = useRef(true);
+  useEffect(() => {
+    if (!embedded) return;
+    const reveal = () => {
+      followLatest.current = true;
+      setPanel(undefined);
+      void refreshView.current?.(true);
+    };
+    window.addEventListener(guidedChatSent, reveal);
+    return () => window.removeEventListener(guidedChatSent, reveal);
+  }, [embedded]);
   const scrollGeometry = useRef<{ list: HTMLDivElement; top: number; height: number; viewport: number }>(undefined);
   const [awayFromLatest, setAwayFromLatest] = useState(false);
   const acknowledged = useRef<{ generation: string; count: number }>(undefined);
@@ -454,14 +482,12 @@ export function MintBotWindow({visible=true,embedded=false}:{visible?:boolean;em
   // whether MiBo has actually started work (including work from another device).
   const continuousChat = view?.supportsContinuousChat === true;
   const online = link?.state === "connected";
-  const onlineBusy = online && !!view?.busy;
   // The host assigns turnId only to MiBo’s own main turn, never to queued input or workers.
   const foregroundWorking = visible && online && !!view?.turnId;
-  const queuedList = online && continuousChat ? view?.queuedRequestIds : undefined;
-  const queued = onlineBusy && continuousChat && !view?.turnId && !queuedList?.length;
   const legacyStopTurn = continuousChat ? undefined : view?.turnId;
   const dictationControl=useRef<DictationSendControl>(null);
-  const [dictationPending,setDictationPending]=useState(false);
+  const [voicePhase, setVoicePhase] = useState<VoicePhase>("idle");
+  const dictationPending = voicePhase !== "idle";
   const sendComposer=()=>{ if(!dictationControl.current?.finishForSend())void send(); };
   const canSend = link?.state === "connected" && !sending && !changingAttachments && (dictationPending || input.trim().length > 0 || files.length > 0);
   const showSetup = link?.state === "unconfigured" || (!displayed && link?.state === "offline");
@@ -560,6 +586,36 @@ export function MintBotWindow({visible=true,embedded=false}:{visible?:boolean;em
     void refresh();
     return () => { active = false; refreshView.current = undefined; off(); };
   }, [api, confirmDelivery, resetDelivery]);
+
+  // Push is the normal path. A visible remote tab catches up on focus and, while
+  // waiting for a reply, reuses the coalesced history fetch if the push is missed.
+  useEffect(() => {
+    if (!visible || link?.mode !== "remote") return;
+    const catchUp = () => {
+      if (!document.hidden) void refreshView.current?.(true);
+    };
+    window.addEventListener("focus", catchUp);
+    document.addEventListener("visibilitychange", catchUp);
+    return () => {
+      window.removeEventListener("focus", catchUp);
+      document.removeEventListener("visibilitychange", catchUp);
+    };
+  }, [visible, link?.mode]);
+
+  const awaitingThisTurn = !!awaitedReply && view?.generation === awaitedReply.generation &&
+    !view?.messages.some(message => message.role === "assistant" && message.replyToRequestId === awaitedReply.id);
+  useEffect(() => {
+    if (!visible || link?.mode !== "remote" || link.state !== "connected" ||
+        (!sending && !view?.busy && !awaitingThisTurn)) return;
+    const timer = window.setInterval(() => {
+      if (!sending && !view?.busy && (!awaitedReply || Date.now() >= awaitedReply.until)) {
+        window.clearInterval(timer);
+        return;
+      }
+      if (!document.hidden) void refreshView.current?.(true);
+    }, replyRecoveryInterval);
+    return () => window.clearInterval(timer);
+  }, [visible, link?.mode, link?.state, sending, view?.busy, awaitingThisTurn, awaitedReply]);
 
   const scrollToLatest = useCallback(() => {
     const list = messages.current;
@@ -711,6 +767,9 @@ export function MintBotWindow({visible=true,embedded=false}:{visible?:boolean;em
         const receipt = await api.send(text, requestId, { projectId: target?.projectId ?? null, sessionId: target?.sessionId },
           attachmentIds, {generation: ready.generation, sequence: ready.sequence, instanceId: expectedInstance, ...(quote?{replyToRef:quote.ref}:{}), replyToNotice, topicId});
         if (receipt === "accepted") {
+          if (instance.current === expectedInstance && liveGeneration.current === ready.generation) {
+            setAwaitedReply({ id: requestId, generation: ready.generation, until: Date.now() + replyRecoveryWindow });
+          }
           if (confirmDelivery(requestId, ready.generation)) void refreshView.current?.(true);
           return;
         }
@@ -861,27 +920,22 @@ export function MintBotWindow({visible=true,embedded=false}:{visible?:boolean;em
     if (legacyStopTurn) void api.stopReply(legacyStopTurn).catch(error => setError(appText(String(error))));
   }
   const settingsButton = <button type="button" className="sb-menu-btn"
-            title={uiText("ui.MintBot.settings")} aria-label={uiText("ui.MintBot.settings")}
+            data-em-tooltip={uiText("ui.MintBot.settings")} aria-label={uiText("ui.MintBot.settings")}
             aria-pressed={showingSettings} disabled={!displayProfile} onClick={() => setPanel("settings")}>
-            <svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24" fill="none"
-              stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
-              <path d="M9.671 4.136a2.34 2.34 0 0 1 4.659 0 2.34 2.34 0 0 0 3.319 1.915 2.34 2.34 0 0 1 2.33 4.033 2.34 2.34 0 0 0 0 3.831 2.34 2.34 0 0 1-2.33 4.033 2.34 2.34 0 0 0-3.319 1.915 2.34 2.34 0 0 1-4.659 0 2.34 2.34 0 0 0-3.319-1.915 2.34 2.34 0 0 1-2.33-4.033 2.34 2.34 0 0 0 0-3.831A2.34 2.34 0 0 1 6.35 6.051a2.34 2.34 0 0 0 3.319-1.915" />
-              <circle cx="12" cy="12" r="3" />
-            </svg>
+            <Settings size={18} aria-hidden="true" />
           </button>;
   if (showSetup) {
     return <main className="mintbot-window" aria-label={name}>
       <header className="tabbar-v3 mintbot-header"><WindowControls includeLinux={!embedded} /></header>
-      <MintBotSetup onOpenConnection={embedded ? ()=>openMiBoSettings("host") : undefined} offline={link.state === "offline"} paused={link.paused} />
+      <MintBotSetup style={displayProfile?.style ?? companion?.style} onOpenConnection={embedded ? ()=>openMiBoSettings("host") : undefined} offline={link.state === "offline"} paused={link.paused} />
     </main>;
   }
   return (
     <main className="mintbot-window" aria-label={name} onFocus={noteActivity} onPointerDown={noteActivity} onWheel={noteActivity}>
       <header className="tabbar-v3 mintbot-header">
         {showingSettings && <button type="button" className="sb-menu-btn mintbot-settings-back no-drag"
-          title={uiText("ui.MintBot.back")} aria-label={uiText("ui.MintBot.back")} onClick={() => setPanel(undefined)}>
-          <svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24" fill="none"
-            stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d="m15 18-6-6 6-6" /></svg>
+          data-em-tooltip={uiText("ui.MintBot.back")} aria-label={uiText("ui.MintBot.back")} onClick={() => setPanel(undefined)}>
+          <ChevronLeft size={18} aria-hidden="true" />
         </button>}
         {!showingSettings && <div className="mintbot-header-actions no-drag">
           {api.voiceAlpha&&<span className="mintbot-voice-toolbar-anchor" ref={setVoiceToolbar}/>}
@@ -892,7 +946,7 @@ export function MintBotWindow({visible=true,embedded=false}:{visible?:boolean;em
           <MiBoAgentButton key={JSON.stringify([link?.instanceId,view?.generation])} api={api} connected={visible&&link?.state==="connected"&&!!view}
             open={panel==="agents"} toggle={()=>setPanel(current=>current==="agents"?undefined:"agents")} close={()=>setPanel(undefined)}/>
           <button type="button" className="sb-menu-btn" ref={taskAnchor}
-            title={uiText("ui.MintBot.tasks")} aria-label={uiText("ui.MintBot.tasks")}
+            data-em-tooltip={uiText("ui.MintBot.tasks")} aria-label={uiText("ui.MintBot.tasks")}
             aria-haspopup="dialog"
             aria-expanded={panel === "tasks"} aria-controls={panel === "tasks" ? "mintbot-tasks" : undefined}
             disabled={!view} onClick={() => {setTopicJump(undefined);setPanel(current => current === "tasks" ? undefined : "tasks");}}>
@@ -956,11 +1010,10 @@ export function MintBotWindow({visible=true,embedded=false}:{visible?:boolean;em
                   ...voiceCards.map(card=>({timestamp:card.endedAt??card.started,card}))].sort((a,b)=>a.timestamp-b.timestamp).map(entry => {
                   if ("card" in entry) return api.voiceAlpha&&<MintBotVoiceCard key={entry.card.id} api={api.voiceAlpha} card={entry.card}/>;
                   const {ref,...message}=entry.message;
-                  return <ChatLine key={ref} messageRef={ref} {...message} profile={displayProfile}
+                  return <ChatLine throwTo={throwTo} key={ref} messageRef={ref} {...message} profile={displayProfile}
                   onUserReaction={canReact&&message.role==="assistant"?emoji=>setReplyReaction(ref,emoji):undefined}
                   pinned={view?.pins?.some(p=>p.ref===ref)} onPin={view?.pins && message.role==="assistant" && message.text.trim() ? ()=>void changePin(ref,!view.pins?.some(p=>p.ref===ref)):undefined}
                   readReceipt={!!view && !showingSettings && message.role === "user" && message.read === true && !!message.requestId && receiptCandidates.has(message.requestId)}
-                  queuedReceipt={message.role === "user" && !!message.requestId && queuedList?.includes(message.requestId)}
                   live={!!view} onChooseStyle={chooseStyle} onReply={view && !view.supportsMessageReply ? quoteReport : undefined}
                   onQuote={view?.supportsMessageReply?quoteMessage:undefined} onJump={view?ref=>void jumpToChatMessage(ref):undefined}
                   onOpenTopic={view ? openTopic : undefined} onPreview={openSentImage} />;})}
@@ -976,7 +1029,6 @@ export function MintBotWindow({visible=true,embedded=false}:{visible?:boolean;em
                         view?.target?.projectId !== row.target?.projectId || view?.target?.sessionId !== row.target?.sessionId}
                         onClick={()=>void send(undefined,row)}>{uiText("ui.ChatPanel.retry")}</button></small>}
                   </div>)}
-                {queued && <small className="mintbot-user-row text-text-muted" role="status">{uiText("ui.MintBot.state.queued")}</small>}
 
               </div>
             </div>
@@ -993,17 +1045,14 @@ export function MintBotWindow({visible=true,embedded=false}:{visible?:boolean;em
               if (files.length) { event.preventDefault(); importFiles(files); }
             }}>
               {awayFromLatest && <button type="button" className="new-msg-bubble new-msg-bubble--icon"
-                title={uiText("ui.MintBot.jumpToLatest")} aria-label={uiText("ui.MintBot.jumpToLatest")}
+                data-em-tooltip={uiText("ui.MintBot.jumpToLatest")} aria-label={uiText("ui.MintBot.jumpToLatest")}
                 onClick={() => {
                   followLatest.current = true;
                   scrollToLatest();
                   textarea.current?.focus({ preventScroll: true });
                   markVisibleReplies();
                 }}>
-                <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor"
-                  strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-                  <path d="M8 3v9M4.5 8.5L8 12l3.5-3.5" />
-                </svg>
+                <ArrowDown size={16} aria-hidden="true" />
               </button>}
               {composeError && <p role="alert">{composeError}</p>}
               {files.length > 0 && <div className="mintbot-compose-draft flex flex-wrap items-end gap-1.5 mb-2">
@@ -1011,7 +1060,7 @@ export function MintBotWindow({visible=true,embedded=false}:{visible?:boolean;em
                   onRemove={() => remove(file.id)} onError={setError} onPreview={openPreview} />)}
               </div>}
               {replyTo && <div className="mintbot-compose-draft mintbot-quoted"><span>{replyTo.role && <strong>{replyTo.role==="assistant"?name:uiText("mibo.quoteUser")} · </strong>}{plainMarkdownPreview(replyTo.text)}</span><button type="button" className="settings-action"
-                aria-label={uiText("ui.MintBot.clearQuote")} onClick={()=>setQuoted(undefined)}>×</button></div>}
+                aria-label={uiText("ui.MintBot.clearQuote")} onClick={()=>setQuoted(undefined)}><X size={13} aria-hidden /></button></div>}
               <ChatInputCard className="mintbot-card">
                 <ComposerActivityGlow active={foregroundWorking&&!showingSettings} variant="mibo" />
                 {foregroundWorking&&!showingSettings&&<span className="sr-only mintbot-foreground-status" role="status">{uiText("ui.MintBot.waiting")}</span>}
@@ -1019,11 +1068,10 @@ export function MintBotWindow({visible=true,embedded=false}:{visible?:boolean;em
                   aria-label={uiText("ui.ChatInput.attachments")} aria-haspopup="dialog" aria-expanded={attachmentsOpen}
                   aria-controls={attachmentsOpen ? attachmentsMenuId : undefined}
                   disabled={sending || changingAttachments} onClick={() => setAttachmentsOpen(open => !open)}>
-                  <svg width="16" height="16" viewBox="0 0 16 16" aria-hidden="true" fill="none"
-                    stroke="currentColor" strokeWidth="1.7" strokeLinecap="round"><path d="M8 3.5v9M3.5 8h9" /></svg>
+                  <Plus size={16} aria-hidden="true" />
                 </button>
                 {visible && attachmentsOpen && <ChatAttachmentMenu anchor={attachmentsTrigger} id={attachmentsMenuId}
-                  imageLabel={uiText("ui.MintBot.addImage")} fileLabel={uiText("ui.MintBot.addFile")}
+                  imageLabel={uiText("ui.ChatInput.image")} fileLabel={uiText("ui.ChatInput.document")}
                   onClose={() => setAttachmentsOpen(false)} onChoose={kind => addAttachments(() => api.pickAttachments(kind))} />}
                 <ChatTextarea
                   ref={textarea} rows={1} maxLength={24000} autoFocus value={input} readOnly={!link}
@@ -1063,19 +1111,17 @@ export function MintBotWindow({visible=true,embedded=false}:{visible?:boolean;em
                   }}
                 />
                 <div className="composer-send-controls flex shrink-0 items-center gap-1 self-end">
-                  <VoiceInputButton active={!!view && !panel} owner={miboDraftKey+":"+(generation??"")} control={dictationControl} onPending={setDictationPending} onReadyToSend={()=>void send()} onText={(text) => {
+                  <VoiceInputButton active={!!view && !panel} owner={miboDraftKey+":"+(generation??"")} control={dictationControl} onPhaseChange={setVoicePhase} onReadyToSend={()=>void send()} onText={(text) => {
                     setInput(draft => appendVoiceTranscript(draft, text));
                     noteActivity();
                   }} />
                   {legacyStopTurn && !dictationPending ? (
                     <button type="button" className="stop-btn" onClick={stopReply}
-                      title={uiText("ui.MintBot.stopReply")} aria-label={uiText("ui.MintBot.stopReply")}>
-                      <svg aria-hidden="true" className="w-4 h-4" viewBox="0 0 16 16" fill="currentColor">
-                        <rect x="3" y="3" width="10" height="10" rx="1" />
-                      </svg>
+                      data-em-tooltip={uiText("ui.MintBot.stopReply")} aria-label={uiText("ui.MintBot.stopReply")}>
+                      <Square fill="currentColor" stroke="none" className="w-4 h-4" aria-hidden="true" />
                     </button>
                   ) : (
-                    <ChatSendButton disabled={!canSend} onClick={() => { sendComposer(); textarea.current?.focus(); }} />
+                    <ChatSendButton transcribing={voicePhase === "transcribing"} disabled={!canSend} onClick={() => { sendComposer(); textarea.current?.focus(); }} />
                   )}
                 </div>
               </ChatInputCard>

@@ -1,13 +1,14 @@
+import { LoaderCircle, Mic, Square, X } from "lucide-react";
 import { useCallback, useEffect, useId, useImperativeHandle, useRef, useState } from "react";
 import { voiceMaxSeconds, type VoiceHoldShortcut } from "@shared/voice-input";
 import { uiText, useUiLocale } from "../lib/i18n";
 import { startVoiceCapture, type VoiceCapture } from "../lib/voice-capture";
 import { ComposerPopover } from "./ui/ComposerPopover";
-import { hasOpenModal } from "./ui/Modal";
+import { modalAllowsShortcut, registerLocalEscape } from "./ui/Modal";
 import { toast } from "./ui/Toast";
 import { useVoiceInputConfigured, VoiceInputSettingsDialog } from "./settings/VoiceInputSettings";
 
-type VoicePhase = "idle" | "permission" | "recording" | "transcribing";
+export type VoicePhase = "idle" | "permission" | "recording" | "transcribing";
 const waveWidth = 68;
 const waveHeight = 26;
 const waveCenter = waveHeight / 2;
@@ -54,8 +55,9 @@ interface Recording {
   transcribing?: boolean;
 }
 
+let holdUsers = 0;
 export interface DictationSendControl { finishForSend():boolean }
-export function VoiceInputButton({ active, owner, onText, control, onPending, onReadyToSend }: { active: boolean; owner: string; onText: (text: string) => void; control?:React.Ref<DictationSendControl>; onPending?:(active:boolean)=>void; onReadyToSend?:()=>void }): JSX.Element | null {
+export function VoiceInputButton({ active, owner, onText, control, onPhaseChange, onReadyToSend }: { active: boolean; owner: string; onText: (text: string) => void; control?:React.Ref<DictationSendControl>; onPhaseChange?: (phase: VoicePhase) => void; onReadyToSend?:()=>void }): JSX.Element | null {
   useUiLocale();
   const api = window.electronAPI?.voiceInput;
   const mac = window.electronAPI?.platform === "darwin";
@@ -91,7 +93,8 @@ export function VoiceInputButton({ active, owner, onText, control, onPending, on
 
   const callbacks=useRef({onText,onReadyToSend});
   callbacks.current={onText,onReadyToSend};
-  useEffect(()=>{onPending?.(phase!=="idle");return ()=>onPending?.(false);},[phase,onPending]);
+  useEffect(() => { onPhaseChange?.(phase); }, [phase, onPhaseChange]);
+  useEffect(() => () => onPhaseChange?.("idle"), [onPhaseChange]);
   useImperativeHandle(control,()=>({finishForSend(){
     const recording=pending.current;
     if(!recording)return false;
@@ -167,7 +170,7 @@ export function VoiceInputButton({ active, owner, onText, control, onPending, on
   function holdShortcut(action: VoiceHoldShortcut) {
     const recording = pending.current;
     if (action === "press") {
-      if (!recording && !hasOpenModal() && !document.querySelector("[data-settings-workspace]") && prepareRecording()) {
+      if (!recording && modalAllowsShortcut(trigger.current) && !document.querySelector("[data-settings-workspace]") && prepareRecording()) {
         void startRecording("hold");
       }
     } else if (recording?.mode === "hold") {
@@ -176,22 +179,25 @@ export function VoiceInputButton({ active, owner, onText, control, onPending, on
     }
   }
 
+  useEffect(() => {
+    if (phase !== "idle" && trigger.current?.closest('[aria-modal="true"]')) return registerLocalEscape(trigger.current, cancel);
+  }, [phase,cancel]);
   const actions = useRef({ toggle, finish, holdShortcut });
   actions.current = { toggle, finish, holdShortcut };
   useEffect(() => {
     if (!mac || !active || !api?.onHoldShortcut || !api.setHoldShortcutActive) return;
     const unsubscribe = api.onHoldShortcut(action => actions.current.holdShortcut(action));
-    void api.setHoldShortcutActive(true).catch(console.error);
+    if (++holdUsers === 1) void api.setHoldShortcutActive(true).catch(console.error);
     return () => {
       unsubscribe();
       if (pending.current?.mode === "hold") cancel();
-      void api.setHoldShortcutActive(false).catch(() => {});
+      if (--holdUsers === 0) void api.setHoldShortcutActive(false).catch(() => {});
     };
   }, [active, api, cancel, mac, owner]);
   useEffect(() => {
     if (!api || !active) return;
     const keyDown = (event: KeyboardEvent) => {
-      if (event.defaultPrevented || event.repeat || event.isComposing || event.keyCode === 229 || hasOpenModal() || document.querySelector("[data-settings-workspace]")) return;
+      if (event.defaultPrevented || event.repeat || event.isComposing || event.keyCode === 229 || !modalAllowsShortcut(trigger.current) || document.querySelector("[data-settings-workspace]")) return;
       const shortcutModifier = mac ? event.metaKey && !event.ctrlKey : event.ctrlKey && !event.metaKey;
       if (pending.current && event.key === "Escape") {
         event.preventDefault();
@@ -275,9 +281,7 @@ export function VoiceInputButton({ active, owner, onText, control, onPending, on
       onBlur={(event) => { if (!event.relatedTarget || !event.currentTarget.contains(event.relatedTarget) && !panel.current?.contains(event.relatedTarget)) hidePopover(); }}>
       {phase === "recording" && <>
         <button type="button" className="inp-icon-btn voice-input-cancel" aria-label={uiText("voiceInput.cancelRecording")} onClick={cancel}>
-          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" aria-hidden="true">
-            <path d="m6 6 12 12M18 6 6 18" />
-          </svg>
+          <X size={15} strokeWidth={1.8} aria-hidden="true" />
         </button>
         <svg className="voice-input-wave" width={waveWidth} height={waveHeight} viewBox={`0 0 ${waveWidth} ${waveHeight}`}
           preserveAspectRatio="none" aria-hidden="true">
@@ -290,10 +294,9 @@ export function VoiceInputButton({ active, owner, onText, control, onPending, on
         aria-busy={phase === "permission" || phase === "transcribing"}
         aria-expanded={popover} aria-controls={popover ? popupId : undefined} aria-keyshortcuts={mac ? "Meta+M Meta+Shift+M" : "Control+Shift+M"}
         onFocus={showPopover} onClick={() => void toggle()}>
-        <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-          {phase === "permission" ? <path className="animate-spin origin-center" d="M20 12a8 8 0 1 1-8-8" /> : phase === "recording" ? <rect x="5" y="5" width="14" height="14" rx="2.5" fill="currentColor" stroke="none" />
-            : <><rect x="9" y="2" width="6" height="13" rx="3" /><path d="M5 10v2a7 7 0 0 0 14 0v-2m-7 9v3m-3 0h6" /></>}
-        </svg>
+        {phase === "permission" ? <LoaderCircle size={15} strokeWidth={1.8} className="animate-spin origin-center" aria-hidden="true" />
+          : phase === "recording" ? <Square size={15} fill="currentColor" stroke="none" aria-hidden="true" />
+            : <Mic size={15} strokeWidth={1.8} aria-hidden="true" />}
       </button>
       {popover && <ComposerPopover anchor={trigger} panel={panel} align="center" id={popupId} onDismiss={() => setPopover(false)} aria-label={uiText("voiceInput.title")}>
         <div className="voice-input-popover" onMouseEnter={showPopover} onMouseLeave={hidePopover}>

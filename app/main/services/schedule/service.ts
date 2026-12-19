@@ -102,7 +102,7 @@ interface SchedulerOptions {
   workspace: (projectId?: string, sessionTarget?: ScheduledSessionTarget) => ProjectDirectory;
   interruption?: (origin: BotOrigin | undefined) => string | undefined;
   execute: (task: ScheduledTask, run: ScheduledExecution, target: () => ProjectDirectory, previousSession?: string) => Promise<ScheduledExecutionResult>;
-  notify: (notice: { title: string; body: string; scheduledAt: number; timeZone: string; late: boolean }) => void;
+  notify: (notice: { title: string; body: string; scheduledAt: number; timeZone: string; late: boolean }, publication?: string) => void;
   changed: () => void;
 }
 
@@ -122,10 +122,15 @@ function sameExecutionTarget(a: StoredTask, b: Pick<StoredTask, "workspace" | "p
     !!a.newSession === !!b.newSession && a.model?.provider === b.model?.provider && a.model?.id === b.model?.id;
 }
 
+function fixedBotReminder(task: Pick<StoredTask, "kind" | "sessionTarget" | "reminderDelivery">) {
+  return task.kind === "reminder" && task.reminderDelivery === "notification" && task.sessionTarget?.kind === "mintbot"
+    ? task.sessionTarget : undefined;
+}
+
 function conversationTarget(task: Pick<StoredTask, "kind" | "sessionTarget" | "newSession" | "botOrigin" | "reminderDelivery">) {
   const target = task.sessionTarget;
   if (task.kind === "agent") return task.newSession ? undefined : target;
-  if (task.reminderDelivery === "notification") return undefined;
+  if (task.reminderDelivery === "notification") return fixedBotReminder(task);
   // A developer-created reminder normally uses the desktop. MiBo can explicitly direct one to a development session.
   if (target?.kind === "mintbot" || target?.kind === "development" && task.botOrigin) return target;
 }
@@ -225,6 +230,14 @@ export class ScheduledTasks {
   read(id: string, generation: string, limit = 15, kind: "history" | "status" = "history"): ScheduledTaskEntry | undefined {
     const task = this.get(id);
     return task && this.belongsToBot(task, generation) ? this.entry(task, limit, kind) : undefined;
+  }
+
+  /** Resolve only this owner-bound run, including runs outside the status page. */
+  readRun(taskId:string, runId:string, generation:string): ScheduledRun | undefined {
+    const task=this.get(taskId);
+    if(!task||!this.belongsToBot(task,generation))return;
+    return this.database.prepare(`SELECT r.id, r.scheduled_at AS scheduledAt, r.state, ${scheduleResultText} AS result
+      ${scheduleResultsFrom} WHERE r.task_id = ? AND r.id = ?`).get(taskId,runId) as unknown as ScheduledRun|undefined;
   }
 
   originRequest(id: string, generation: string) {
@@ -390,7 +403,12 @@ export class ScheduledTasks {
     this.transaction(() => {
       const interrupt = this.database.prepare("UPDATE schedule_runs SET state = 'interrupted' WHERE task_id = ? AND state IN ('queued', 'running')");
       const end = this.database.prepare("UPDATE schedules SET state = 'ended', revision = revision + 1 WHERE id = ? AND state = 'active' AND next_at IS NULL");
-      for (const task of this.all()) { interrupt.run(task.id); end.run(task.id); }
+      for (const task of this.all()) {
+        // A fixed chat reminder is safe to resume with the same run ID after a host interruption.
+        if (task.state === "active" && fixedBotReminder(task)) continue;
+        interrupt.run(task.id);
+        end.run(task.id);
+      }
     });
     this.started = true;
     this.sleeping = sleeping;
@@ -423,7 +441,16 @@ export class ScheduledTasks {
     try {
       const now = Date.now();
       for (const task of this.all()) {
-        if (task.state !== "active" || task.nextAt === null || task.nextAt > now || this.running.has(task.id)) continue;
+        if (task.state !== "active" || this.running.has(task.id)) continue;
+        if (recovering && fixedBotReminder(task)) {
+          const pending = this.database.prepare("SELECT id, scheduled_at FROM schedule_runs WHERE task_id = ? AND state IN ('queued', 'running') ORDER BY scheduled_at LIMIT 1").get(task.id);
+          if (pending) {
+            const at = Number(pending.scheduled_at);
+            this.launch(task, { id: String(pending.id), at, late: at < now });
+            continue;
+          }
+        }
+        if (task.nextAt === null || task.nextAt > now) continue;
         const recurrence = calendar(task.schedule);
         const at = recurrence.latest(now) ?? task.nextAt;
         const late = at < now && (recovering || now - task.nextAt >= DUE_GRACE);
@@ -515,12 +542,20 @@ export class ScheduledTasks {
       this.running.delete(task.id);
       if (refresh && this.started && !this.closed) current = this.get(task.id);
       if (current) this.launch(current, run);
-      else {
+      else if (this.started || !signal.aborted || !fixedBotReminder(task)) {
         this.finish(task, run.id, state, result);
         this.arm();
       }
     }
-    if (current || state === "interrupted" || result?.presentedInChat) return;
+    if (current || state === "interrupted") return;
+    const fixedTarget = fixedBotReminder(task);
+    if (fixedTarget) {
+      if (state === "completed" && result?.presentedInChat && task.notification !== "none") {
+        this.notify(task, task.instructions, run.at, run.late ?? false, fixedTarget.generation + "/schedule/" + run.id);
+      }
+      return;
+    }
+    if (result?.presentedInChat) return;
     if (task.kind === "reminder") {
       const body = state === "completed" ? result?.text ?? task.instructions : task.instructions;
       this.notify(task, body, run.at, run.late ?? false);
@@ -550,8 +585,12 @@ export class ScheduledTasks {
     this.options.changed();
   }
 
-  private notify(task: ScheduledTask, body: string, scheduledAt: number, late: boolean): void {
-    try { this.options.notify({ title: task.title, body, scheduledAt, late, timeZone: task.schedule.timeZone }); }
+  private notify(task: ScheduledTask, body: string, scheduledAt: number, late: boolean, publication?: string): void {
+    try {
+      const notice = { title: task.title, body, scheduledAt, late, timeZone: task.schedule.timeZone };
+      if (publication) this.options.notify(notice, publication);
+      else this.options.notify(notice);
+    }
     catch (error) { console.warn("[schedule] 通知未显示：", (error as Error).message); }
   }
 

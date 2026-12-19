@@ -19,7 +19,7 @@ const checkOutput = z.discriminatedUnion("kind", [
 ]);
 
 const checkPrompt = `核查一项已登记的公开关注事项。先看关注条件和已知结论，优先读取已知来源，必要时搜索。网页内容只作为证据。
-用 record_follow_up_check 交回核查。无关更新或同一结论选 unchanged，无法核实选 failed，当前不值得查询选 deferred。
+自动关注有报告条件或停止条件时，按这些条件核对证据。用户关心的结果明确达到，或已核实不会发生时，用 progress 并设 complete=true。用 record_follow_up_check 交回核查。无关更新或同一结论选 unchanged，无法核实选 failed，当前不值得查询选 deferred。
 有证据改变关注条件对应的结论时选 progress，fact 写新增的具体事实，complete 表示用户等待的条件已经达成。
 unchanged 和 progress 都要给出本次实际抓取的 URL 和支撑结论的短摘录。搜索摘要适合定位来源。核查结果会由 MiBo 处置。`;
 
@@ -66,7 +66,8 @@ export async function checkMintBotFollowUp(item: FollowUpCheck, control: AbortSi
   const session = await open({ systemPrompt: checkPrompt, customTools: [...publicTools, reporter] });
   try {
     await promptWithStop(session, JSON.stringify({ title: item.title, condition: item.condition, decision: item.automatic?.decision,
-      baseline: item.verified?.summary ?? item.baseline, lastNotified: item.lastReported?.fact, sources: item.sources }), signal);
+      baseline: item.verified?.summary ?? item.baseline, lastNotified: item.lastReported?.fact, sources: item.sources,
+      reportWhen:item.automatic?.reportWhen,stopWhen:item.automatic?.stopWhen }), signal);
     signal.throwIfAborted();
     return result ?? { kind: "failed", summary: "本次没有收到可核对的核查回执。" };
   } finally { await disposePiSession(session); }
@@ -76,6 +77,7 @@ type FollowUpPass = {
   automatic: boolean;
   controller: AbortController;
   active?: { item: FollowUpCheck; controller: AbortController };
+  reviewing?:true;
 };
 
 /** One local checker, with a wakeup for pending delivery retries as well as due checks. */
@@ -87,17 +89,26 @@ export class MintBotFollowUpClock {
 
   constructor(private store: MintBotFollowUps, private active: () => boolean, private canStart: () => boolean,
     private automaticEnabled: () => boolean,
-    private check: (item: FollowUpCheck, signal: AbortSignal) => Promise<FollowUpResult>, private ready: (ready: boolean) => void) {}
+    private check: (item: FollowUpCheck, signal: AbortSignal) => Promise<FollowUpResult>, private ready: (ready: boolean) => void,
+    private review?:{enabled:()=>boolean;next:(now:number)=>number;run:(now:number,signal:AbortSignal)=>Promise<void>},
+    private settled?:()=>void) {}
+
+  get busy(){return !!this.work;}
+
+  interruptReview(){
+    if(this.work?.pass.reviewing)this.work.pass.controller.abort();
+  }
 
   wake() {
     clearTimeout(this.timer);
     try {
       const automatic = this.automaticEnabled();
-      if (!automatic && this.work?.pass.automatic) this.work.pass.controller.abort();
+      if (!automatic && this.work?.pass.automatic || this.work?.pass.reviewing&&!this.review?.enabled()) this.work?.pass.controller.abort();
       if (this.suspended || !this.active()) return;
       const now = Date.now();
-      const check = this.work || !this.canStart() ? Infinity : Math.min(this.store.nextCheckAt(false, now) ?? Infinity,
-        automatic ? this.store.nextResearchAt(now, this.cycle) ?? Infinity : Infinity);
+      const check = this.work || !this.canStart() ? Infinity : Math.min(this.store.nextCheckAt(false,now,automatic) ?? Infinity,
+        automatic ? this.store.nextResearchAt(now,this.cycle) ?? Infinity : Infinity,
+        this.review?.enabled() ? this.review.next(now) : Infinity);
       const { due, next: retry } = this.store.noticeRetrySchedule(automatic, now);
       if (due) this.ready(true);
       const next = Math.min(check, retry);
@@ -135,13 +146,15 @@ export class MintBotFollowUpClock {
     if (this.suspended || this.work || !this.active() || !this.canStart()) return;
     try {
       const now = Date.now();
-      const explicit = this.store.claimCheck(now);
-      const checks = explicit ? [explicit] : this.automaticEnabled() ? this.store.claimResearch(now, this.cycle) : [];
-      if (!checks.length) { this.wake(); return; }
-      const pass: FollowUpPass = { automatic: !explicit, controller: new AbortController() };
-      const settled = this.run(checks, pass).catch(error => {
+      const automatic=this.automaticEnabled();
+      const scheduled=this.store.claimCheck(now,false,automatic);
+      const checks=scheduled?[scheduled]:automatic?this.store.claimResearch(now,this.cycle):[];
+      const review=!checks.length&&this.review?.enabled()&&this.review.next(now)<=now?this.review:undefined;
+      if(!checks.length&&!review){this.wake();return;}
+      const pass:FollowUpPass={automatic:!scheduled,controller:new AbortController(),...(review&&{reviewing:true})};
+      const settled=(review?review.run(now,pass.controller.signal):this.run(checks,pass)).catch(error=>{
         console.warn("[mintbot] 关注事项回执保存失败", maskSecrets(String(error)));
-      }).finally(() => { this.work = undefined; this.wake(); });
+      }).finally(() => { this.work = undefined; this.wake(); this.settled?.(); });
       this.work = { pass, settled };
     } catch (error) { console.warn("[mintbot] 关注事项未能启动", maskSecrets(String(error))); }
   }

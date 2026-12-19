@@ -1,3 +1,4 @@
+import { ChevronDown, Circle, CircleCheck, CircleDot, CircleX, LoaderCircle } from "lucide-react";
 import { uiText, useUiLocale } from "../lib/i18n";
 import { useState, useRef, useEffect, useCallback } from "react";
 import { useTaskStore } from "../stores/task-store";
@@ -9,11 +10,11 @@ interface TaskPanelProps {
 }
 
 const STATUS_ICON: Record<string, JSX.Element> = {
-  done: <svg viewBox="0 0 12 12" fill="none" className="w-3 h-3 shrink-0"><circle cx="6" cy="6" r="5" className="fill-success stroke-success" strokeWidth="1"/><path d="M3.5 6l2 2 3-4" className="stroke-inverse" strokeWidth="1.2" strokeLinecap="round" strokeLinejoin="round"/></svg>,
-  building: <svg viewBox="0 0 12 12" fill="none" className="w-3 h-3 shrink-0"><circle cx="6" cy="6" r="5" className="fill-warning stroke-warning" strokeWidth="1"/><circle cx="6" cy="6" r="2.5" className="fill-inverse animate-pulse"/></svg>,
-  evaluating: <svg viewBox="0 0 12 12" fill="none" className="w-3 h-3 shrink-0"><circle cx="6" cy="6" r="5" className="fill-accent stroke-accent" strokeWidth="1"/><circle cx="6" cy="6" r="2.5" className="fill-inverse animate-pulse"/></svg>,
-  failed: <svg viewBox="0 0 12 12" fill="none" className="w-3 h-3 shrink-0"><circle cx="6" cy="6" r="5" className="fill-danger stroke-danger" strokeWidth="1"/><path d="M4 4l4 4M8 4l-4 4" className="stroke-inverse" strokeWidth="1.2" strokeLinecap="round"/></svg>,
-  pending: <svg viewBox="0 0 12 12" fill="none" className="w-3 h-3 shrink-0"><circle cx="6" cy="6" r="5" className="fill-none stroke-muted" strokeWidth="1"/></svg>,
+  done: <CircleCheck size={12} aria-hidden="true" className="shrink-0 fill-success stroke-success [&>path]:stroke-text-inverse" />,
+  building: <CircleDot size={12} aria-hidden="true" className="shrink-0 stroke-warning [&>circle:first-child]:fill-warning [&>circle:first-child]:animate-pulse [&>circle:first-child]:[r:3px]" />,
+  evaluating: <CircleDot size={12} aria-hidden="true" className="shrink-0 stroke-accent [&>circle:first-child]:fill-accent [&>circle:first-child]:animate-pulse [&>circle:first-child]:[r:3px]" />,
+  failed: <CircleX size={12} aria-hidden="true" className="shrink-0 fill-danger stroke-danger [&>path]:stroke-text-inverse" />,
+  pending: <Circle size={12} aria-hidden="true" className="shrink-0 text-text-muted" />,
 };
 
 // ── Task Row (hover to expand) ──────────────────────
@@ -37,7 +38,7 @@ function TaskRow({ task, runningExec }: { task: { id: string; title: string; des
         
       >
         {isRunning ? (
-          <svg viewBox="0 0 12 12" fill="none" className="w-3.5 h-3.5 shrink-0 animate-spin text-accent"><circle cx="6" cy="6" r="5" stroke="currentColor" strokeWidth="1.5" opacity="0.3"/><path d="M11 6a5 5 0 00-5-5" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round"/></svg>
+          <LoaderCircle className="w-3.5 h-3.5 shrink-0 animate-spin text-accent" aria-hidden="true" />
         ) : (
           <span className="shrink-0">{STATUS_ICON[task.status]}</span>
         )}
@@ -46,10 +47,7 @@ function TaskRow({ task, runningExec }: { task: { id: string; title: string; des
           {durText && <span className="ml-1.5 text-[length:var(--text-2xs)] text-accent tabular-nums">{durText}</span>}
         </span>
         {hasDesc && (
-          <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round"
-            className={`w-3 h-3 shrink-0 text-text-muted transition-transform duration-200 ${expanded ? "rotate-180" : ""}`}>
-            <path d="M4 6l4 4 4-4" />
-          </svg>
+          <ChevronDown className={`w-3 h-3 shrink-0 text-text-muted transition-transform duration-200 ${expanded ? "rotate-180" : ""}`} aria-hidden="true" />
         )}
       </div>
       {expanded && hasDesc && (

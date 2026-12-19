@@ -1,3 +1,4 @@
+import { SecretInput } from "./SecretInput";
 import { useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { CUSTOM_IMAGE_PREFIX, type CustomImageEndpoint } from "@shared/native-ai";
@@ -36,7 +37,6 @@ export function CustomImageEndpointDialog({ initial, onSave, onClose }: {
   const [baseUrl, setBaseUrl] = useState(initial?.baseUrl ?? "");
   const [model, setModel] = useState(initial?.model ?? "");
   const [apiKey, setApiKey] = useState(initial?.apiKey ?? "");
-  const [showKey, setShowKey] = useState(false);
   const [path, setPath] = useState(initial?.path ?? "");
   const [body, setBody] = useState(initial?.body ?? "");
   const [imagePath, setImagePath] = useState(initial?.imagePath ?? "");
@@ -110,12 +110,8 @@ export function CustomImageEndpointDialog({ initial, onSave, onClose }: {
           {field(uiText("pi.endpointBaseUrl"), input(baseUrl, setBaseUrl, { placeholder: "https://api.openai.com/v1" }))}
           {field(uiText("pi.endpointModel"), input(model, setModel, { placeholder: "gpt-image-2" }))}
           {field(uiText("pi.endpointApiKey"),
-            <div className="flex items-center gap-2">
-              {input(apiKey, setApiKey, { type: showKey ? "text" : "password", placeholder: "sk-..." })}
-              <button type="button" className="settings-action settings-action--compact" onClick={() => setShowKey(v => !v)}>
-                {uiText(showKey ? "pi.hideKey" : "pi.showKey")}
-              </button>
-            </div>)}
+            <SecretInput className="em-input em-input-compact w-full h-8 px-2.5 text-xs text-text-primary" value={apiKey}
+              placeholder="sk-..." onChange={e => { setApiKey(e.target.value); setError(""); }} />)}
           {protocol === "template" && (
             <>
               {field(uiText("pi.endpointPath"), input(path, setPath, { placeholder: "v1/text2image" }))}

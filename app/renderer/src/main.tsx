@@ -1,8 +1,10 @@
+import { DeclarativeTooltips } from "./components/ui/Tooltip";
 import { connectUiLanguage } from "./lib/i18n";
 import { useSettingsStore } from "./stores/settings-store";
 import React from "react";
 import ReactDOM from "react-dom/client";
 import { App } from "./App";
+import { InputEditMenu } from "./components/InputEditMenu";
 import { initTheme } from "./stores/theme-store";
 import "./index.css";
 
@@ -36,6 +38,8 @@ async function mount(): Promise<void> {
   ReactDOM.createRoot(document.getElementById("root")!).render(
     <React.StrictMode>
       <App />
+      <DeclarativeTooltips />
+      <InputEditMenu />
     </React.StrictMode>
   );
 }

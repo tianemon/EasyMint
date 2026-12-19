@@ -1,3 +1,4 @@
+import { X } from "lucide-react";
 import { uiText, useUiLocale } from "../../lib/i18n";
 import { useEffect, useRef } from "react";
 import { MobileTerminalSection } from "./MobileTerminalSection";
@@ -51,7 +52,7 @@ export function MobileTerminalPanel({ open, onClose }: MobileTerminalPanelProps)
             >
               {uiText("ui.MobileTerminalPanel.downloadAndroid")}
             </a>
-            <button type="button" className="text-text-secondary hover:text-text-primary transition-colors text-sm px-1" onClick={onClose}>✕</button>
+            <button type="button" className="text-text-secondary hover:text-text-primary transition-colors text-sm px-1" aria-label={uiText("common.close")} onClick={onClose}><X size={14} aria-hidden /></button>
           </div>
         </div>
 

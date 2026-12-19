@@ -11,6 +11,8 @@ export class MintBotMainQueue {
     private ready: () => boolean,
     private claim: () => (() => Promise<void>) | undefined,
     private onError: (error: unknown) => void,
+    private drained?: () => void,
+    private beforeNext?: () => void,
   ) {}
 
   get busy() { return this.scheduled || this.reserved; }
@@ -24,7 +26,9 @@ export class MintBotMainQueue {
       this.reserved = true;
       try {
         const job = this.claim();
-        if (!job) { this.reserved = false; return; }
+        if (!job) { this.reserved = false; this.drained?.(); return; }
+        // Maintenance is synchronous here; it must never hold or skip a claimed job.
+        try { this.beforeNext?.(); } catch (error) { this.onError(error); }
         this.running = Promise.resolve().then(job).catch(this.onError).finally(() => {
           this.running = undefined;
           this.reserved = false;

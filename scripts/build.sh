@@ -85,38 +85,21 @@ for platform in "${SELECTED[@]}"; do
   case "$platform" in
     mac-arm64)
       npx electron-builder --mac --arm64
-      mv dist-electron/EasyMint-macOS-arm64.dmg dist-electron/EasyMint-macOS-AppleSilicon.dmg 2>/dev/null || true
-      echo -e "${GREEN}✓ dist-electron/EasyMint-macOS-AppleSilicon.dmg${NC}"
       ;;
     mac-x64)
       npx electron-builder --mac --x64
-      mv dist-electron/EasyMint-macOS-x64.dmg dist-electron/EasyMint-macOS-Intel.dmg 2>/dev/null || true
-      echo -e "${GREEN}✓ dist-electron/EasyMint-macOS-Intel.dmg${NC}"
       ;;
     win-x64)
       npx electron-builder --win --x64
-      echo -e "${GREEN}✓ Windows x64:${NC}"
-      echo "  dist-electron/EasyMint-windows-x64.exe"
-      echo "  dist-electron/EasyMint-windows-x64-portable.exe"
       ;;
     win-arm64)
       npx electron-builder --win --arm64
-      echo -e "${GREEN}✓ Windows ARM64:${NC}"
-      echo "  dist-electron/EasyMint-windows-arm64.exe"
-      echo "  dist-electron/EasyMint-windows-arm64-portable.exe"
       ;;
     linux-x64)
       npx electron-builder --linux --x64
-      echo -e "${GREEN}✓ Linux x64:${NC}"
-      echo "  dist-electron/EasyMint-linux-x86_64.AppImage"
-      echo "  dist-electron/EasyMint-linux-amd64.deb"
-      echo "  dist-electron/EasyMint-linux-x64.tar.gz"
       ;;
     linux-arm64)
       npx electron-builder --linux --arm64
-      echo -e "${GREEN}✓ Linux ARM64:${NC}"
-      echo "  dist-electron/EasyMint-linux-arm64.AppImage"
-      echo "  dist-electron/EasyMint-linux-arm64.tar.gz"
       ;;
   esac
 
@@ -128,4 +111,9 @@ echo -e "${GREEN}========================================${NC}"
 echo -e "${GREEN}  打包完成！${NC}"
 echo -e "${GREEN}========================================${NC}"
 echo ""
-ls -lh dist-electron/*.dmg dist-electron/*.exe dist-electron/*.AppImage dist-electron/*.deb dist-electron/*.tar.gz 2>/dev/null | awk '{printf "  %-50s %s\n", $NF, $5}'
+VERSION=$(node -p "require('./package.json').version")
+shopt -s nullglob
+artifacts=(dist-electron/EasyMint-*-"$VERSION".{dmg,zip,exe,AppImage,deb,tar.gz})
+if [ "${#artifacts[@]}" -gt 0 ]; then
+  ls -lh "${artifacts[@]}" | awk '{printf "  %-50s %s\n", $NF, $5}'
+fi

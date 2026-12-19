@@ -19,7 +19,7 @@ import { parseSessionEntryTime } from "../../shared/session-time";
  *     `session-pins.json` 是会话内的「内容便签（Pin）」。两者互不影响，不要合并。
  */
 
-import { readFileSync, writeFileSync, existsSync, mkdirSync, rmSync, readdirSync, rmdirSync, lstatSync } from "node:fs";
+import { readFileSync, writeFileSync, existsSync, mkdirSync, rmSync, readdirSync, rmdirSync, lstatSync, realpathSync } from "node:fs";
 import path from "node:path";
 import { resolveHome, emHome } from "../utils/paths";
 import { deleteCache } from "./session-cache";
@@ -289,6 +289,7 @@ export function currentBranchEntries(mgr: { getEntries(): unknown[]; getLeafId()
 async function parseEntriesToMessages(mgr: { getEntries(): unknown[]; getLeafId(): string | null }, sessionId: string, includeToolResult = false): Promise<SessionMessage[]> {
   const entries = currentBranchEntries(mgr) as Array<{
     type: string;
+    thinkingLevel?: string;
     id: string;
     timestamp: string;
     message?: unknown;
@@ -300,7 +301,12 @@ async function parseEntriesToMessages(mgr: { getEntries(): unknown[]; getLeafId(
   const dropped = droppedContextIds(entries);
   const imageStripped = imageStrippedContextIds(entries);
   const messages: SessionMessage[] = [];
+  let thinkingLevel: string | undefined;
   for (const entry of entries) {
+    if (entry.type === "thinking_level_change") {
+      thinkingLevel = entry.thinkingLevel;
+      continue;
+    }
     if (entry.type === "message") {
       const msg = entry.message as unknown as Record<string, unknown>;
       const role = msg.role as string;
@@ -309,7 +315,7 @@ async function parseEntriesToMessages(mgr: { getEntries(): unknown[]; getLeafId(
       }
       // 磁盘块归一化(toolCall→tool_use)后再透传,前端只认归一化格式
       const outMsg = role === "assistant" && Array.isArray(msg.content)
-        ? { ...msg, content: normalizeToolCallBlocks(msg.content) }
+        ? { ...msg, ...(thinkingLevel && { thinkingLevel }), content: normalizeToolCallBlocks(msg.content) }
         : role === "toolResult" ? toolMessageForUi(msg) : msg;
       const persistedAt = parseSessionEntryTime(entry.timestamp);
 
@@ -387,28 +393,27 @@ export async function decodeHistorySnapshot(entries: FileEntry[], cwd: string, i
   return { title: manager.getSessionName(), messages: await parseEntriesToMessages(manager, id, evidence) };
 }
 
-/** 读取子 Agent 会话消息(前端查看 Agent 过程用)。
- *  sessionFile: 子会话 jsonl 绝对路径(executor 记录,委派进度透传)。
- *  SM.open 只传文件路径——SDK 从文件 header 的 session 条目自动读 cwd/sessionDir,
- *  projectPath 用于项目搬迁后的路径重定位。 */
+/** IPC callers resolve both live paths and persisted references under the current project.
+ * Internal read_agent_log already obtains its absolute path from the owned task registry. */
 export async function getSubagentMessages(sessionFile: string, projectPath?: string): Promise<SessionMessage[]> {
   if (!sessionFile) return [];
-  try {
-    const SM = await getSessionManagerClass();
-    if (projectPath && !existsSync(sessionFile) && path.basename(path.dirname(sessionFile)) === "subagents") {
-      const parentFolder = path.basename(path.dirname(path.dirname(sessionFile)));
-      if (isSafeSessionId(parentFolder) && path.extname(sessionFile) === ".jsonl") {
-        await ensureSessionManagerClass();
-        const relocated = path.join(getPiSessionDir(projectPath), parentFolder, "subagents", path.basename(sessionFile));
-        if (existsSync(relocated)) sessionFile = relocated;
-      }
-    }
-    const mgr = SM.open(sessionFile);
-    // 子 Agent 和主会话一样按 toolCallId 还原工具输出。
-    return parseEntriesToMessages(mgr, mgr.getSessionId(), true);
-  } catch {
-    return [];
+  if (projectPath) {
+    const parent = path.basename(path.dirname(path.dirname(sessionFile)));
+    const name = path.basename(sessionFile);
+    if (!isSafeSessionId(parent) || !isSafeSessionId(name) || path.extname(name) !== ".jsonl"
+      || path.basename(path.dirname(sessionFile)) !== "subagents") throw new Error("Invalid subagent session reference");
+    await ensureSessionManagerClass();
+    const root = realpathSync(getPiSessionDir(projectPath));
+    sessionFile = path.join(root, parent, "subagents", name);
+    if (existsSync(sessionFile) && realpathSync(sessionFile) !== sessionFile) throw new Error("Invalid subagent session path");
   }
+  // Pi can initialize an empty file on open. Never write a header while merely viewing a task.
+  const file = lstatSync(sessionFile, { throwIfNoEntry: false });
+  if (!file || !file.size) return [];
+  if (!file.isFile()) throw new Error("Invalid subagent session file");
+  const SM = await getSessionManagerClass();
+  const mgr = SM.open(sessionFile);
+  return parseEntriesToMessages(mgr, mgr.getSessionId(), true);
 }
 
 export async function getSessionInfo(

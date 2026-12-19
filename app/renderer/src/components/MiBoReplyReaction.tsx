@@ -1,3 +1,4 @@
+import { ChevronLeft, Plus, SmilePlus } from "lucide-react";
 import {useId,useRef,useState} from "react";
 import {uiText,useUiLocale} from "../lib/i18n";
 import {ComposerPopover} from "./ui/ComposerPopover";
@@ -33,21 +34,20 @@ export function MiBoReplyReaction({value,onChange}:{value?:string;onChange:(emoj
   const filtered=all.filter(([emoji,words])=>emoji.includes(search)||words.includes(search));
   const exact=search.length<=32&&emojiPattern.test(search);
   return <>
-    <button type="button" ref={anchor} className="mintbot-note-action mibo-reaction-trigger" title={label} aria-label={label}
+    <button type="button" ref={anchor} className="mintbot-note-action mibo-reaction-trigger" data-em-tooltip={label} aria-label={label}
       aria-haspopup="dialog" aria-expanded={open} aria-controls={open?id:undefined}
       onClick={()=>{if(open)dismiss();else{setExpanded(false);setQuery("");setOpen(true);}}}>
-      <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.6"
-        strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="M22 11v1a10 10 0 1 1-9-10M17 5h6M20 2v6M8 14s1.5 2 4 2 4-2 4-2"/><path d="M9 9h.01M15 9h.01"/></svg>
+      <SmilePlus size={15} strokeWidth={1.6} aria-hidden="true" />
     </button>
     {open&&<ComposerPopover anchor={anchor} panel={panel} id={id} align="end" aria-label={label}
       className={expanded?"mibo-reaction-picker":"mibo-reaction-strip"} onDismiss={reason=>dismiss(reason==="escape")}>
       {!expanded?<>{recommended.slice(0,6).map(option)}
         <button type="button" className="mibo-reaction-more" aria-label={uiText("mibo.reaction.more")} onClick={()=>setExpanded(true)}>
-          <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" aria-hidden="true"><path d="M5 12h14M12 5v14"/></svg>
+          <Plus size={17} strokeWidth={1.7} aria-hidden="true" />
         </button></>:<>
           <div className="mibo-reaction-search">
             <button type="button" aria-label={uiText("ui.MintBot.back")} onClick={()=>{setExpanded(false);setQuery("");}}>
-              <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="m15 18-6-6 6-6"/></svg>
+              <ChevronLeft size={16} strokeWidth={1.8} aria-hidden="true" />
             </button>
             <input autoFocus value={query} maxLength={64} aria-label={uiText("mibo.reaction.search")}
               placeholder={uiText("mibo.reaction.search")} onChange={e=>setQuery(e.target.value)}

@@ -1,3 +1,4 @@
+import { Select } from "../Select";
 import { appText, uiText, useUiLocale } from "../../lib/i18n";
 import { confirmDialog } from "../ui/ConfirmDialog";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
@@ -453,13 +454,9 @@ export function MobileTerminalSection(): JSX.Element {
             {status.lanAddresses.length > 1 && (
               <div className="flex items-center gap-2">
                 <span className="text-[length:var(--text-2xs)] text-text-muted shrink-0">{uiText("ui.MobileWebTab.lanSelect")}</span>
-                <select
-                  className="flex-1 min-w-0 px-2 py-1 rounded-[var(--radius-lg)] bg-surface-alt border border-border text-text-primary text-[length:var(--text-2xs)]"
-                  value={host}
-                  onChange={(e) => changeHost(e.target.value)}
-                >
-                  {status.lanAddresses.map((address) => <option key={address} value={address}>{address}</option>)}
-                </select>
+                <Select block borderless className="min-w-0 flex-1"
+                  aria-label={uiText("ui.MobileWebTab.lanSelect")} value={host} onChange={changeHost}
+                  options={status.lanAddresses.map(address => ({ value: address, label: address }))} />
               </div>
             )}
 

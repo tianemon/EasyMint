@@ -7,58 +7,6 @@ import { getDefineToolFn } from "./pi-sdk";
 import type { MintBotInputs } from "./mintbot-inputs";
 import { canonicalPolicyPath, isWithin } from "./permission/access-policy";
 
-const writeAction = /保存|另存|追加|新建|创建|记[在入到]|存[到为下]|留一份|写[一份个段到入成下]|生成|整理|交付|\b(?:write|save|append|create|draft|deliver)\b/iu;
-const fileCue = /文件|笔记|报告|文档|备忘|脚本|表格|清单|Markdown|\.(?:md|txt|csv|tsv|js|mjs|cjs|ts|py|sh|ps1|sql)\b|\b(?:files?|notes?|reports?|documents?|scripts?|spreadsheets?)\b/iu;
-const appendAction = /追加|补[到入充]|记[在入到]|写入|加[在到入]|\b(?:append|add to)\b/iu;
-const destinationCue = /目标|文件名|路径|保存位置|\b(?:target|filename|path)\b/iu;
-const excludedClause = /^(?:请\s*)?(?:仅供参考|仅作参考|只供参考|举例|例如|假设|引用|参考|对照|比照|借鉴|读取|查看|读一下|先讨论|只讨论|(?:for reference only|for example|refer to|read|compare with)\b)/iu;
-const excludedAction = /(?:不要|别|不用|无需|请勿|不必|禁止|不能)[^，。；\n]{0,14}(?:创建|新建|写|存|追加|修改|动)|(?:怎么|如何)(?:创建|新建|写|保存|追加)|\b(?:don't|do not|never|how to)\s+(?:write|save|append|create)\b/iu;
-
-function directText(text: string, fileName?: string) {
-  return text.replace(/“[^”]*”|‘[^’]*’|「[^」]*」|『[^』]*』|《[^》]*》|"[^"]*"|(?<![a-z])'[^'\n]+'(?![a-z])|`[^`\n]*`/giu,
-    quote => quote.slice(1,-1) === fileName ? quote : " ".repeat(quote.length));
-}
-
-function fileInstructions(user: string) {
-  const raw = user.replace(/```[\s\S]*?(?:```|$)|~~~[\s\S]*?(?:~~~|$)/gu,"\n")
-    .replace(/^[ \t]*(?:>|(?:用户|助手|User|Bot|Assistant)[：:])[^\n]*/gimu,"\n");
-  const words = directText(raw);
-  // Split prose using its original offsets so a quoted path keeps its punctuation.
-  const slices: Array<{text:string; words:string}> = [];
-  let start = 0;
-  for (const segment of words.matchAll(/[，,。；;！？!?\n]|(?:而是|改为)|并(?=将|把|保存|另存|写|追加)|$/gu)) {
-    const end = segment.index;
-    const clause = words.slice(start,end).trim();
-    const source = raw.slice(start,end).trim();
-    if (source && !excludedClause.test(clause) && !excludedAction.test(clause)) slices.push({text:source,words:clause});
-    start = end + segment[0].length;
-  }
-  return slices;
-}
-
-export function requestsDocument(text: string) {
-  const instructions = fileInstructions(text);
-  const hasAction = ({words}: {words:string}) => writeAction.test(words) || appendAction.test(words);
-  return instructions.some(clause => hasAction(clause) && fileCue.test(clause.text)) ||
-    (instructions.some(hasAction) && instructions.some(clause => fileCue.test(clause.text) && (!clause.words || destinationCue.test(clause.words))));
-}
-
-function fileMention(name: string) {
-  const requested = name.trim();
-  if (!requested || /[\r\n]/u.test(requested)) return;
-  // Require the complete path. A matching basename inside another folder is not a target.
-  const escaped = requested.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-  return new RegExp(`(?:^|[^a-zA-Z0-9_./\\\\~-])${escaped}(?=$|[^a-zA-Z0-9_./\\\\~-])`, "u");
-}
-
-export function explicitlyNamesFile(user: string, name: string, append = false) {
-  const requested = name.trim();
-  const mention = fileMention(requested);
-  return !!mention && fileInstructions(user).some(clause => mention.test(directText(clause.text,requested)) && (
-    (append ? appendAction : writeAction).test(clause.words) || destinationCue.test(clause.words) ||
-    clause.text.replace(/^["'`“‘「『《]|["'`”’」』》]$/gu, "") === requested));
-}
-
 export function saveDelivery(inputs: MintBotInputs, owner:string, version:number, root:ProjectDirectory,
     relative:string, action:"create"|"append", content:string, privateCreate = false, privateBase?: {identity:string;sha256:string}) {
   const target = checkedFile(root, relative, true);
@@ -66,23 +14,29 @@ export function saveDelivery(inputs: MintBotInputs, owner:string, version:number
 }
 
 export async function createBotFileTool(options: {
-  user: string; owner: string; inputs: MintBotInputs;
-  /** Legacy schedules carry immutable original user text, not a generic new-file grant. */
-  historicalDestinationOnly?: boolean;
+  owner: string; inputs: MintBotInputs;
+  mode?: "foreground" | "scheduled" | "blocked";
+  pairedHost?:boolean;
   project(name?:string): Promise<ProjectDirectory>;
   writable(project: ProjectDirectory | undefined, target: string, privateDelivery: boolean): void;
 }) {
   const define = await getDefineToolFn();
   return define({
-    name:"save_file", label:"保存文件",
-    description:"根据用户意图与对话上下文新建笔记、简单脚本草稿，或向已获授权的指定文档追加正文。默认在个人交付目录创建新文件，无需用户指定文件名；项目文件请传入已注册的目标项目和相对路径；未传项目的相对路径保存在个人交付目录，可含子目录。不能覆盖已有文件。定时执行仅可在私有交付目录新建原始授权明确指定的文件。保存回执到达后再告知位置。",
-    parameters:{type:"object",properties:{action:{type:"string",enum:["create","append"]},project:{type:"string"},path:{type:"string"},content:{type:"string"}},required:["action","path","content"]},
-    async execute(_id,raw,signal) {
-      const input=z.object({action:z.enum(["create","append"]),project:z.string().min(1).optional(),path:z.string().trim().min(1).max(1024),content:z.string().min(1)}).strict().parse(raw);
+    name:"save_file", label:"保存文件", executionMode:"sequential",
+    description:options.pairedHost?"在 MiBo 主机制作聊天附件时，新建小型文本文件并返回 fileId；请显式传 destination=host、文件名和内容，再用 send_file 交付。配对电脑文件用 device_exec 保存。":"新建笔记、报告或向已授权的主机文档追加。主机项目文件传 project 与相对路径。已授权的定时回合只能在主机的聊天附件目录新建相对路径文件，再用 send_file 交付，不可追加或写项目目录。以实际回执为准。",
+    parameters:{type:"object",properties:{action:{type:"string",enum:["create","append"]},project:{type:"string"},path:{type:"string"},content:{type:"string"},
+      destination:{type:"string",enum:["host"]}},required:["action","path","content"],additionalProperties:false},
+    async execute(callId,raw,signal) {
+      const input=z.object({action:z.enum(["create","append"]),project:z.string().min(1).optional(),path:z.string().trim().min(1).max(1024),content:z.string().min(1),
+        destination:z.enum(["device","host"]).optional(),deviceId:z.uuid().optional(),taskId:z.string().min(1).optional()}).strict().parse(raw);
+      if(options.pairedHost&&(input.destination!=="host"||input.deviceId||input.taskId))throw new Error("配对电脑的文件用 device_exec 保存；仅制作主机聊天附件时请明确使用 destination=host。");
+      if(input.destination==="device"||input.deviceId||input.taskId)throw new Error("配对电脑的文件用 device_exec 保存。");
       const append = input.action === "append";
       const absolute = path.isAbsolute(input.path) || /^~[/\\]/u.test(input.path);
-      if (options.historicalDestinationOnly && (append || absolute || input.project || /[/\\]/u.test(input.path) ||
-          !requestsDocument(options.user) || !explicitlyNamesFile(options.user,input.path))) throw new Error("定时文件交付仅可新建原始授权的目标文件。");
+      signal?.throwIfAborted();
+      if(options.mode==="blocked")throw new Error("这个后台回报没有新建或改写文件的授权。");
+      if(options.mode==="scheduled"&&(append||absolute||input.project||/^(?:[a-z]:|[/\\])/iu.test(input.path)))
+        throw new Error("定时交付只能在主机聊天附件目录新建相对路径文件。");
       const projectTarget = !!input.project;
       let project: ProjectDirectory | undefined;
       let root: ProjectDirectory, relative: string;

@@ -20,7 +20,7 @@ it("commits device bytes before receipt, deduplicates and downloads after produc
   try {
     const url="http://127.0.0.1:"+await host.listen("127.0.0.1",0);
     const device=host.pair("producer");
-    const reader=host.pair("reader",undefined,true);
+    const reader=host.pair("reader");
     const connection={...device,url};
     const bytes=Buffer.from("synthetic PDF result only\n");
     peer=watchMiBoDevice(connection,async(action,raw)=>{

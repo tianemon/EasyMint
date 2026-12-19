@@ -34,7 +34,8 @@ it.each(["current","old","denied","unsupported"])("opens the MiBo toolbar robot 
     expect(button.getAttribute("aria-controls")).toBe(panel.id);
     if(mode==="unsupported"){expect(panel.querySelector("[role=alert]")?.textContent).toContain(key("unavailable"));expect(panel.textContent).not.toContain(key("empty"));return;}
     expect(button.textContent).toBe("2");expect(panel.querySelectorAll("nav button")).toHaveLength(2);
-    expect(panel.textContent).not.toMatch(/天气预报|排队任务|暂停任务/);
+    expect(panel.textContent).not.toMatch(/天气预报|排队任务|暂停任务|Builder|Reader/);
+    expect(panel.querySelector("nav strong")?.textContent).toBe("Package");
     const first=panel.querySelector<HTMLButtonElement>("nav button")!,swatches=panel.querySelectorAll<HTMLElement>("nav i");
     expect(swatches[0]!.style.background).not.toBe(swatches[1]!.style.background);
     await act(async()=>first.click());

@@ -1,5 +1,5 @@
 import { describe, expect, it, vi, afterEach } from "vitest";
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 
@@ -11,7 +11,7 @@ vi.mock("electron", () => ({
 
 import { HumanActionDetector, detectHumanActions } from "./human-action";
 import { maskSecrets } from "../../utils/secret-mask";
-import { createEnhancedBashTool } from "./tool";
+import { createEnhancedBashTool, formatHumanAction } from "./tool";
 import { backgroundShellRegistry } from "./registry";
 import { EXECUTION_POLICY } from "../permission/wrap-tool";
 import { createExecutionContext } from "../permission/execution-context";
@@ -27,16 +27,16 @@ const NPM_PUBLISH =
   + "Open https://www.npmjs.com/login/authorize-device?session=7a1b to approve this publish";
 
 describe("命令输出的人工操作识别", () => {
-  it("认出授权链接（登录 / 发布两次分别成条）", () => {
-    const actions = detectHumanActions(`${NPM_LOGIN}\n${NPM_PUBLISH}`);
-    const links = actions.filter((a) => a.kind === "link");
-    expect(links.map((a) => a.url)).toEqual([
-      "https://www.npmjs.com/login?next=/login/cli/9f3c2b",
-      "https://www.npmjs.com/login/authorize-device?session=7a1b",
-    ]);
-    // 两次授权必须各自独立（同一进程里也去不得重）
-    expect(new Set(links.map((a) => a.key)).size).toBe(2);
-    expect(links.every((a) => a.confidence === "explicit")).toBe(true);
+  it("授权页、设备登录和文档地址全部留在输出，不生成交互卡", () => {
+    for (const line of [NPM_LOGIN,NPM_PUBLISH,"https://github.com/login/device",
+      "Open https://example.com/verify to continue", "Press ENTER to open https://example.com/login",
+      "https://accounts.example.org/oauth2/authorize?client_id=x", "https://electron.build/code-signing"]) {
+      expect(detectHumanActions(line)).toEqual([]);
+    }
+    const detector = new HumanActionDetector();
+    expect(detector.feed("Please visit https://example.com/log")).toEqual([]);
+    expect(detector.feed("in?state=ok\n")).toEqual([]);
+    expect(detector.feed("Press ENTER to continue")).toHaveLength(1);
   });
 
   it("认出按键与验证码提示", () => {
@@ -64,12 +64,28 @@ describe("命令输出的人工操作识别", () => {
     expect(detectHumanActions(quiet)).toEqual([]);
   });
 
-  it("同一行既有提示又有链接时，给的是可点的链接而不是干提示", () => {
-    // 实测复现过的坑：先判提示再 continue，链接被吞，用户拿不到可点的东西
-    const actions = detectHumanActions("Press ENTER to open https://www.npmjs.com/login?next=/cli/abc");
-    expect(actions).toHaveLength(1);
-    expect(actions[0]!.kind).toBe("link");
-    expect(actions[0]!.url).toBe("https://www.npmjs.com/login?next=/cli/abc");
+  it("打包说明、登录文档与源码搜索结果不要求用户交互", () => {
+    const quiet = [
+      "  • ad-hoc signing with hardenedRuntime enabled requires the com.apple.security.cs.disable-library-validation entitlement to prevent app launch failures due to library validation. See https://electron.build/code-signing for details.",
+      "See https://docs.example.com/oauth/login for details",
+      "Open https://example.com/docs/device for documentation",
+      "https://example.com/signing",
+      "Fetched https://example.com/login.js in 12ms",
+      'human-action.test.ts:69:    const actions = detectHumanActions("Press ENTER to open https://www.npmjs.com/login?next=/cli/abc");',
+      'src/tests/example.ts:76:    const actions = detectHumanActions("Enter code: 123456");',
+      '  expect(detectHumanActions("Press ENTER to continue")).toEqual([]);',
+      '  "Press ENTER to open the browser",',
+      '/** 示例：`Enter code: 123456` 只是测试 */',
+      '  // Press ENTER to continue',
+      '123: // `Press ENTER to open https://…/login` 示例',
+    ];
+    expect(detectHumanActions(quiet.join("\n"))).toEqual([]);
+  });
+
+  it("保留明确输入提示，不输出整条命令", () => {
+    const action = detectHumanActions("Continue? [y/N]")[0]!;
+    expect(formatHumanAction(action)).toContain("等待你操作");
+    expect(formatHumanAction(action)).not.toContain("命令:");
   });
 
   it("提示行回显的验证码不进卡片文本", () => {
@@ -94,15 +110,6 @@ describe("命令输出的人工操作识别", () => {
     expect(d.feed("Press ENTER to continue\nPress ENTER to continue\n")).toEqual([]);
   });
 
-  it("链接候选有上限，防止文档刷屏", () => {
-    const d = new HumanActionDetector(2);
-    const text = [
-      "login via https://a.example.com/login/1",
-      "login via https://b.example.com/login/2",
-      "login via https://c.example.com/login/3",
-    ].join("\n");
-    expect(d.feed(text).filter((a) => a.kind === "link")).toHaveLength(2);
-  });
 });
 
 describe("`***` 归属：EM 脱敏不会改写授权链接", () => {
@@ -132,15 +139,15 @@ describe("命令执行路径上的交接（本地模拟，无真实 npm 登录�
     for (const d of dirs.splice(0)) rmSync(d, { recursive: true, force: true });
   });
 
-  it("前台：命令跑到一半才出现的链接，立即交给界面", async () => {
+  it("前台：授权链接作为普通结果返回给模型，不注入交互卡", async () => {
     const cwd = mkdir();
     const got: string[] = [];
     const tool = await createEnhancedBashTool(cwd, {
-      onHumanAction: (command, action) => { got.push(`${command}|${action.url ?? action.hint}`); },
+      onHumanAction: (_command, action) => { got.push(action.hint); },
     });
     const script = `setTimeout(() => console.log(${JSON.stringify(NPM_LOGIN)}), 200); setTimeout(() => {}, 400);`;
-    await (tool as unknown as {
-      execute: (id: string, p: Record<string, unknown>, s: undefined, u: undefined, ctx: unknown) => Promise<unknown>;
+    const res = await (tool as unknown as {
+      execute: (id: string, p: Record<string, unknown>, s: undefined, u: undefined, ctx: unknown) => Promise<{content: {text:string}[]}>;
     }).execute(
       "fg1",
       { command: `node -e ${JSON.stringify(script)}`, [EXECUTION_POLICY]: createExecutionContext(cwd, "full") },
@@ -148,15 +155,15 @@ describe("命令执行路径上的交接（本地模拟，无真实 npm 登录�
       undefined,
       {},
     );
-    expect(got).toHaveLength(1);
-    expect(got[0]).toContain("https://www.npmjs.com/login?next=/login/cli/9f3c2b");
+    expect(got).toEqual([]);
+    expect(res.content[0]?.text).toContain("https://www.npmjs.com/login?next=/login/cli/9f3c2b");
   }, 30_000);
 
-  it("后台：不等进程退出就交出去，两次授权各自成条", async () => {
+  it("后台：运行中日志可读，两次授权均不自动注入", async () => {
     const cwd = mkdir();
     const got: string[] = [];
     const tool = await createEnhancedBashTool(cwd, {
-      onHumanAction: (_command, action) => { if (action.url) got.push(action.url); },
+      onHumanAction: (_command, action) => { got.push(action.hint); },
     });
     const script = [
       `console.log(${JSON.stringify(NPM_LOGIN)});`,
@@ -164,7 +171,7 @@ describe("命令执行路径上的交接（本地模拟，无真实 npm 登录�
       "setTimeout(() => {}, 1200);",
     ].join("");
     const res = await (tool as unknown as {
-      execute: (id: string, p: Record<string, unknown>, s: undefined, u: undefined, ctx: unknown) => Promise<{ content: Array<{ text: string }>; details?: { phase: string; backgroundId: string; completionEvidence: boolean } }>;
+      execute: (id: string, p: Record<string, unknown>, s: undefined, u: undefined, ctx: unknown) => Promise<{ content: Array<{ text: string }>; details?: { phase: string; backgroundId: string; logPath: string; completionEvidence: boolean } }>;
     }).execute(
       "bg1",
       { command: `node -e ${JSON.stringify(script)}`, background: true, [EXECUTION_POLICY]: createExecutionContext(cwd, "full") },
@@ -175,11 +182,13 @@ describe("命令执行路径上的交接（本地模拟，无真实 npm 登录�
     expect(res.content[0]!.text).toContain("已后台启动");
     expect(res.details).toMatchObject({ phase: "accepted", completionEvidence: false });
     expect(backgroundShellRegistry.list().find(shell => shell.id === res.details!.backgroundId)).toBeDefined();
-    // 第一条链接在命令仍运行时就必须已交出去（进入轮询等待，不是等 onExit）
-    await new Promise((r) => setTimeout(r, 700));
-    expect(got).toEqual([
-      "https://www.npmjs.com/login?next=/login/cli/9f3c2b",
-      "https://www.npmjs.com/login/authorize-device?session=7a1b",
-    ]);
+    expect(tool.description).toContain("主动贴出");
+    await vi.waitFor(() => {
+      const log = readFileSync(res.details!.logPath, "utf8");
+      expect(log).toContain("/login/cli/9f3c2b");
+      expect(log).toContain("/authorize-device?session=7a1b");
+    }, {timeout:3000});
+    expect(backgroundShellRegistry.list().some(s=>s.id===res.details!.backgroundId)).toBe(true);
+    expect(got).toEqual([]);
   }, 30_000);
 });

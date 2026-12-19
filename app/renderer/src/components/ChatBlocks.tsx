@@ -1,3 +1,4 @@
+import { Bot, Bug, Check, ChevronRight, Clock, Compass, Eye, FilePen, FileSearchCorner, Folder, FolderKanban, FolderOpen, Image as ImageIcon, ListClock, LoaderCircle, MessageCircleQuestionMark, PenLine, Plug, SquareTerminal, Wrench, X } from "lucide-react";
 import { replyParts, openingFence, closesFence, type ReplyPart, type PagePlacement } from "../../../shared/reply-parts";
 import { assetRef } from "@shared/chat-assets";
 import { ReplyAssetLinks } from "./chat-assets/asset-context";
@@ -43,12 +44,14 @@ const TOOL_LABELS: Record<string, string> = {
   get generate_image() { return uiText("pi.generateImage"); },
   get bash() { return uiText("ui.ChatBlocks.command"); }, get edit() { return uiText("menu.edit"); }, get read() { return uiText("ui.ChatBlocks.view"); }, get write() { return uiText("ui.ChatBlocks.write"); }, get grep() { return uiText("ui.ChatBlocks.searchFiles"); },
   get find() { return uiText("ui.ChatBlocks.findFiles"); }, get ls() { return uiText("ui.ChatBlocks.listDirectory"); }, powershell: "PowerShell",
+  get subagent() { return uiText("ui.ChatBlocks.subagent"); },
   get task() { return uiText("ui.ChatBlocks.delegateAgent"); }, get create_agent_template() { return uiText("ui.ChatBlocks.createTemplate"); }, get list_agents() { return uiText("ui.ChatBlocks.viewAgents"); },
   get read_agent_log() { return uiText("ui.ChatBlocks.readLogs"); }, get stop_agent() { return uiText("ui.ChatBlocks.stopAgent"); },
   get use_skill() { return uiText("ui.ChatBlocks.loadSkill"); }, get manage_skill() { return uiText("ui.ChatBlocks.manageSkills"); }, get learn() { return uiText("ui.ChatBlocks.saveExperience"); },
   get import_skill() { return uiText("ui.ChatBlocks.import"); }, get import_mcp_server() { return uiText("ui.ChatBlocks.import"); },
   // Retired tool calls remain readable in existing chat history.
   get show_confirm_dev() { return uiText("ui.ChatBlocks.confirmDevelopment"); }, get refresh_tasks() { return uiText("ui.ChatBlocks.refreshTasks"); },
+  get browser() { return uiText("ui.LinkBrowser.name"); },
   get set_task_status() { return uiText("ui.ChatBlocks.updateTask"); }, get show_prototype() { return uiText("ui.ChatBlocks.previewPrototype"); },
   get list_issues() { return uiText("ui.ChatBlocks.viewIssues"); }, get set_issue_status() { return uiText("ui.ChatBlocks.updateIssue"); },
   get web_fetch() { return uiText("ui.ChatBlocks.fetchPage"); }, get web_search() { return uiText("ui.ChatBlocks.searchWeb"); },
@@ -60,56 +63,56 @@ const TOOL_LABELS: Record<string, string> = {
   get list_mcp_resources() { return uiText("ui.ChatBlocks.listResources"); }, get list_mcp_resource_templates() { return uiText("ui.ChatBlocks.listResourceTemplates"); }, get read_mcp_resource() { return uiText("ui.ChatBlocks.readResource"); },
 };
 
-/** 工具图标:按 name 归类的 Lucide SVG path(不含外层 svg——ToolIcon 统一包) */
-function toolIconPaths(name: string): JSX.Element | null {
+/** 工具标题图标。保留原有 Tabler world-search、world-download 和 photo-ai。 */
+export function ToolIcon({ name }: { name: string }): JSX.Element | null {
+  const props = { width: 13, height: 13, className: "shrink-0", "aria-hidden": true };
   let n = name.toLowerCase();
-  if (n.startsWith("mcp__") || n === "search_mcp_tools" || n === "call_mcp_tool") n = "mcp"; // MCP 工具统一扳手
+  if (n.startsWith("mcp__") || n === "search_mcp_tools" || n === "call_mcp_tool") n = "mcp";
   switch (n) {
-    case "create_scheduled_task": return (<><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></>);
-    // 光标那笔带 icon-cursor 类：供终端类胶囊做光标闪烁，样式按祖先作用域限定（如 .shell-pill-icon），
-    // 其他地方用到同一图标不受影响
-    case "bash": case "powershell": return (<><path d="m7 11 2-2-2-2"/><path className="icon-cursor" d="M11 13h4"/><rect width="18" height="18" x="3" y="3" rx="2" ry="2"/></>);
-    case "edit": return (<><path d="M12.659 22H18a2 2 0 0 0 2-2V8a2.4 2.4 0 0 0-.706-1.706l-3.588-3.588A2.4 2.4 0 0 0 14 2H6a2 2 0 0 0-2 2v9.34"/><path d="M14 2v5a1 1 0 0 0 1 1h5"/><path d="M10.378 12.622a1 1 0 0 1 3 3.003L8.36 20.637a2 2 0 0 1-.854.506l-2.867.837a.5.5 0 0 1-.62-.62l.836-2.869a2 2 0 0 1 .506-.853z"/></>);
-    case "read": return (<><path d="M2.062 12.348a1 1 0 0 1 0-.696 10.75 10.75 0 0 1 19.876 0 1 1 0 0 1 0 .696 10.75 10.75 0 0 1-19.876 0"/><circle cx="12" cy="12" r="3"/></>);
-    case "generate_image": return (<><rect x="3" y="3" width="18" height="18" rx="2"/><circle cx="8" cy="8" r="1"/><path d="m21 15-5-5L5 21"/></>);
-    case "write": return (<><path d="M13 21h8"/><path d="M21.174 6.812a1 1 0 0 0-3.986-3.987L3.842 16.174a2 2 0 0 0-.5.83l-1.321 4.352a.5.5 0 0 0 .623.622l4.353-1.32a2 2 0 0 0 .83-.497z"/></>);
+    case "create_scheduled_task": case "update_scheduled_task": case "read_scheduled_tasks": return <Clock {...props} />;
+    case "bash": case "powershell": return <SquareTerminal {...props} />;
+    case "edit": return <FilePen {...props} />;
+    case "read": return <Eye {...props} />;
+    case "generate_image": return <ImageIcon {...props} />;
+    case "write": return <PenLine {...props} />;
     // 搜索文件(file-search-corner)
-    case "grep": return (<><path d="M11.1 22H6a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h8a2.4 2.4 0 0 1 1.706.706l3.589 3.588A2.4 2.4 0 0 1 20 8v3.25"/><path d="M14 2v5a1 1 0 0 0 1 1h5"/><path d="m21 22-2.88-2.88"/><circle cx="16" cy="17" r="3"/></>);
+    case "grep": return <FileSearchCorner {...props} />;
     // 目录类(find 展开态 / ls 收起态)——路径数据与 FileTreePanel 的 folder-open / folder 同源(Lucide)
-    case "find": return (<path d="m6 14 1.5-2.9A2 2 0 019.24 10H20a2 2 0 011.94 2.5l-1.54 6a2 2 0 01-1.95 1.5H4a2 2 0 01-2-2V7c0-1.1.9-2 2-2h2"/>);
-    case "ls": return (<path d="M20 20a2 2 0 002-2V8a2 2 0 00-2-2h-7.9a2 2 0 01-1.69-.9L9.6 3.9A2 2 0 007.93 3H4a2 2 0 00-2 2v13a2 2 0 002 2z"/>);
+    case "find": return <FolderOpen {...props} />;
+    case "ls": return <Folder {...props} />;
     // agent 类(bot)
-    case "task": case "create_agent_template": case "list_agents": case "read_agent_log": case "stop_agent":
-      return (<><path d="M12 8V4H8"/><rect width="16" height="12" x="4" y="8" rx="2"/><path d="M2 14h2"/><path d="M20 14h2"/><path d="M15 13v2"/><path d="M9 13v2"/></>);
+    case "subagent": case "task": case "create_agent_template": case "list_agents": case "read_agent_log": case "stop_agent":
+      return <Bot {...props} />;
     // 知识/技能(wrench)
     case "memory": case "experience": case "learn": case "search_experiences": case "use_skill": case "manage_skill":
     case "import_skill": case "import_mcp_server":
-      return (<path d="M14.7 6.3a1 1 0 0 0 0 1.4l1.6 1.6a1 1 0 0 0 1.4 0l3.106-3.105c.32-.322.863-.22.983.218a6 6 0 0 1-8.259 7.057l-7.91 7.91a1 1 0 0 1-2.999-3l7.91-7.91a6 6 0 0 1 7.057-8.259c.438.12.54.662.219.984z"/>);
+      return <Wrench {...props} />;
     // MCP 工具调用(plug 插头)
     case "mcp":
-      return (<><path d="M12 22v-5"/><path d="M15 8V2"/><path d="M17 8a1 1 0 0 1 1 1v4a4 4 0 0 1-4 4h-4a4 4 0 0 1-4-4V9a1 1 0 0 1 1-1z"/><path d="M9 8V2"/></>);
+      return <Plug {...props} />;
     // 项目类(folder-kanban)
     case "show_confirm_dev": case "refresh_tasks": case "set_task_status":
     case "show_prototype":
-      return (<><path d="M4 20h16a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.93a2 2 0 0 1-1.66-.9l-.82-1.2A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2v13c0 1.1.9 2 2 2Z"/><path d="M8 10v4"/><path d="M12 10v2"/><path d="M16 10v6"/></>);
+      return <FolderKanban {...props} />;
     // issue(bug)
     case "list_issues": case "set_issue_status":
-      return (<><path d="M12 20v-9"/><path d="M14 7a4 4 0 0 1 4 4v3a6 6 0 0 1-12 0v-3a4 4 0 0 1 4-4z"/><path d="M14.12 3.88 16 2"/><path d="M21 21a4 4 0 0 0-3.81-4"/><path d="M21 5a4 4 0 0 1-3.55 3.97"/><path d="M22 13h-4"/><path d="M3 21a4 4 0 0 1 3.81-4"/><path d="M3 5a4 4 0 0 0 3.55 3.97"/><path d="M6 13H2"/><path d="m8 2 1.88 1.88"/><path d="M9 7.13V6a3 3 0 1 1 6 0v1.13"/></>);
+      return <Bug {...props} />;
+    case "browser": return <Compass {...props} />;
     // 联网搜索(world-search:地球 + 放大镜)
     case "web_search":
-      return (<><path d="M21 12a9 9 0 1 0 -9 9"/><path d="M3.6 9h16.8"/><path d="M3.6 15h7.9"/><path d="M11.5 3a17 17 0 0 0 0 18"/><path d="M12.5 3a16.984 16.984 0 0 1 2.574 8.62"/><path d="M15 18a3 3 0 1 0 6 0a3 3 0 1 0 -6 0"/><path d="M20.2 20.2l1.8 1.8"/></>);
+      return <svg {...props} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d="M21 12a9 9 0 1 0 -9 9"/><path d="M3.6 9h16.8"/><path d="M3.6 15h7.9"/><path d="M11.5 3a17 17 0 0 0 0 18"/><path d="M12.5 3a16.984 16.984 0 0 1 2.574 8.62"/><path d="M15 18a3 3 0 1 0 6 0a3 3 0 1 0 -6 0"/><path d="M20.2 20.2l1.8 1.8"/></svg>;
     // 抓取网页(world-download:地球 + 下箭头)——与搜索同族但动作不同,图标必须能区分
     case "web_fetch":
-      return (<><path d="M21 12a9 9 0 1 0 -9 9"/><path d="M3.6 9h16.8"/><path d="M3.6 15h8.4"/><path d="M11.578 3a17 17 0 0 0 0 18"/><path d="M12.5 3c1.719 2.755 2.5 5.876 2.5 9"/><path d="M18 14v7m-3 -3l3 3l3 -3"/></>);
+      return <svg {...props} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d="M21 12a9 9 0 1 0 -9 9"/><path d="M3.6 9h16.8"/><path d="M3.6 15h8.4"/><path d="M11.578 3a17 17 0 0 0 0 18"/><path d="M12.5 3c1.719 2.755 2.5 5.876 2.5 9"/><path d="M18 14v7m-3 -3l3 3l3 -3"/></svg>;
     // 待办(list-clock)
     case "todo_write": case "todo_user":
-      return (<><path d="M16 13v2.2l1.6 1"/><path d="M3 12h3.458"/><path d="M3 19h3.832"/><path d="M3 5h18"/><circle cx="16" cy="15" r="6"/></>);
+      return <ListClock {...props} />;
     // ask(message-circle-question-mark)
     case "ask_user": case "offer_domain_guidance":
-      return (<><path d="M2.992 16.342a2 2 0 0 1 .094 1.167l-1.065 3.29a1 1 0 0 0 1.236 1.168l3.413-.998a2 2 0 0 1 1.099.092 10 10 0 1 0-4.777-4.719"/><path d="M9.09 9a3 3 0 0 1 5.83 1c0 2-3 3-3 3"/><path d="M12 17h.01"/></>);
+      return <MessageCircleQuestionMark {...props} />;
     // 图片(photo-ai)
     case "describe_image": case "inline_image":
-      return (<><path d="M15 8h.01"/><path d="M10 21h-4a3 3 0 0 1-3-3V6a3 3 0 0 1 3-3h12a3 3 0 0 1 3 3v5"/><path d="M3 16l5-5c.928-.893 2.072-.893 3 0l1 1"/><path d="M14 21v-4a2 2 0 1 1 4 0v4"/><path d="M14 19h4"/><path d="M21 15v6"/></>);
+      return <svg {...props} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d="M15 8h.01"/><path d="M10 21h-4a3 3 0 0 1-3-3V6a3 3 0 0 1 3-3h12a3 3 0 0 1 3 3v5"/><path d="M3 16l5-5c.928-.893 2.072-.893 3 0l1 1"/><path d="M14 21v-4a2 2 0 1 1 4 0v4"/><path d="M14 19h4"/><path d="M21 15v6"/></svg>;
     default: return null;
   }
 }
@@ -276,10 +279,11 @@ function toolFamily(name: string): string {
   if (/^Bash$/i.test(name)) return "bash";
   if (/^(Glob|Grep)$/i.test(name)) return "search";
   if (/^(WebSearch|WebFetch)$/i.test(name)) return "web";
+  if (/^subagent$/i.test(name)) return "subagent";
   return "other";
 }
 
-const FAMILY_LABELS: Record<string, string> = { get file() { return uiText("ui.ChatBlocks.fileOperation"); }, get bash() { return uiText("ui.ChatBlocks.runCommand"); }, get search() { return uiText("ui.ChatBlocks.search"); }, get web() { return uiText("ui.ChatBlocks.network"); }, get other() { return uiText("ui.ChatBlocks.tool"); } };
+const FAMILY_LABELS: Record<string, string> = { get subagent() { return uiText("ui.ChatBlocks.subagent"); }, get file() { return uiText("ui.ChatBlocks.fileOperation"); }, get bash() { return uiText("ui.ChatBlocks.runCommand"); }, get search() { return uiText("ui.ChatBlocks.search"); }, get web() { return uiText("ui.ChatBlocks.network"); }, get other() { return uiText("ui.ChatBlocks.tool"); } };
 
 /** 代码块语言 → 准确显示名;不在表内/无法准确识别 → TEXT */
 const LANG_LABELS: Record<string, string> = {
@@ -568,15 +572,10 @@ function ThinkingBlockView({ block, active, initiallyExpanded = false }: { block
         >{uiText("ui.ChatBlocks.thinking")}</span>
         {/* 思考中指示:active(流式尾块)时转圈——原「…」三点换更明确的活动反馈 */}
         {active && (
-          <svg className="animate-spin text-accent" width="12" height="12" viewBox="0 0 16 16" fill="none">
-            <circle cx="8" cy="8" r="6" stroke="currentColor" strokeWidth="2" opacity="0.25" />
-            <path d="M14 8a6 6 0 00-6-6" stroke="currentColor" strokeWidth="2" strokeLinecap="round" />
-          </svg>
+          <LoaderCircle size={12} className="animate-spin text-accent" aria-hidden="true" />
         )}
         {/* 折叠箭头在文字右侧:展开时常显 ▼(向下),折叠态 hover 才出现 >(提示可展开) */}
-        <svg viewBox="0 0 10 10" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" className={`w-2.5 h-2.5 shrink-0 text-[var(--color-tool-title)] group-hover:text-text-primary transition-all duration-150 ${open ? "rotate-90 opacity-100" : "opacity-0 group-hover:opacity-100"}`}>
-          <path d="M3.5 2l3 3-3 3"/>
-        </svg>
+        <ChevronRight className={`w-2.5 h-2.5 shrink-0 text-[var(--color-tool-title)] group-hover:text-text-primary transition-all duration-150 ${open ? "rotate-90 opacity-100" : "opacity-0 group-hover:opacity-100"}`} aria-hidden="true" />
       </button>
       {/* 展开动画:grid-rows 0fr↔1fr 平滑展开/收起。折叠时 body 不渲染(bodyMounted)——
           思考内容不参与气泡宽度计算;收起时 0fr 过渡播放完才卸载,宽度随动画收窄 */}
@@ -634,15 +633,10 @@ function ToolGroupView({ block, streaming, initiallyExpanded = false }: { block:
         <span className="text-[var(--color-tool-title)] group-hover:text-text-primary transition-colors" style={{ fontSize: "var(--text-caption)" }}>{summary}</span>
         {/* 执行中指示(组内任一项 pending 且本行正在增长):折叠时子卡转圈不可见,标题行给反馈 */}
         {streaming && items.some((i) => i.pending) && (
-          <svg className="animate-spin text-accent" width="12" height="12" viewBox="0 0 16 16" fill="none">
-            <circle cx="8" cy="8" r="6" stroke="currentColor" strokeWidth="2" opacity="0.25" />
-            <path d="M14 8a6 6 0 00-6-6" stroke="currentColor" strokeWidth="2" strokeLinecap="round" />
-          </svg>
+          <LoaderCircle size={12} className="animate-spin text-accent" aria-hidden="true" />
         )}
         {/* 折叠箭头在文字右侧(对齐思考块):展开常显 ▼(旋转朝下),折叠态 hover 才出现 > */}
-        <svg viewBox="0 0 10 10" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" className={`w-2.5 h-2.5 shrink-0 text-[var(--color-tool-title)] group-hover:text-text-primary transition-all duration-150 ${open ? "rotate-90 opacity-100" : "opacity-0 group-hover:opacity-100"}`}>
-          <path d="M3.5 2l3 3-3 3"/>
-        </svg>
+        <ChevronRight className={`w-2.5 h-2.5 shrink-0 text-[var(--color-tool-title)] group-hover:text-text-primary transition-all duration-150 ${open ? "rotate-90 opacity-100" : "opacity-0 group-hover:opacity-100"}`} aria-hidden="true" />
       </div>
       {/* 展开动画:grid rows 0fr↔1fr 高度过渡;宽度块级自适应——气泡内其他内容更宽则铺满,
           组内容更宽则撑开气泡;折叠时 body 不渲染(bodyMounted)宽度零贡献 */}
@@ -924,19 +918,6 @@ function getBashTitle(input: unknown): string | undefined {
   return undefined;
 }
 
-/**
- * 工具标题图标(Lucide)——按工具名归类取图标(见 toolIconPaths 映射表)
- */
-export function ToolIcon({ name }: { name: string }): JSX.Element | null {
-  const paths = toolIconPaths(name);
-  if (!paths) return null;
-  return (
-    <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" className="shrink-0">
-      {paths}
-    </svg>
-  );
-}
-
 /** MCP/技能类工具的展开区名称文本(标题行只显类别,具体名进展开区):
  *  - mcp__tavily__search → "tavily / search"(server / tool)
  *  - use_skill → "技能: xxx"；manage_skill → "技能: xxx"(create/update/delete 前缀)
@@ -1042,30 +1023,27 @@ function SingleToolCard({ item, streaming, initiallyExpanded = false }: { item: 
           <span className="whitespace-nowrap" style={{ fontSize: "var(--text-caption)" }}>{TOOL_LABELS.read ?? uiText("ui.ChatBlocks.view")}</span>
           {/* 执行状态:转圈(执行中)/ ✓ 成功 / ✗ 报错——与主工具卡一致 */}
           {streaming && item.pending ? (
-            <svg className="animate-spin text-accent" width="12" height="12" viewBox="0 0 16 16" fill="none">
-              <circle cx="8" cy="8" r="6" stroke="currentColor" strokeWidth="2" opacity="0.25" />
-              <path d="M14 8a6 6 0 00-6-6" stroke="currentColor" strokeWidth="2" strokeLinecap="round" />
-            </svg>
+            <LoaderCircle size={12} className="animate-spin text-accent" aria-hidden="true" />
           ) : !item.pending && visualError ? (
-            <svg className="shrink-0 text-danger" width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round"><path d="M18 6 6 18"/><path d="m6 6 12 12"/></svg>
+            <X size={10} strokeWidth={2.5} className="shrink-0 text-danger" aria-hidden="true" />
           ) : !item.pending && fullAccessRequired ? (
             <span className="text-text-muted normal-case font-normal" style={{ fontSize: "var(--text-caption)" }}>{uiText("ui.ChatBlocks.fullAccessRequired")}</span>
           ) : !item.pending && item.result !== undefined && !contentErr ? (
-            <svg className="shrink-0 state-ok" width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round"><path d="M20 6 9 17l-5-5"/></svg>
+            <Check size={10} strokeWidth={2.5} className="shrink-0 state-ok" aria-hidden="true" />
           ) : null}
         </span>
         {filePath ? (
           <button
             type="button"
             onClick={openFile}
-            title={filePath}
+            data-em-tooltip={filePath}
             className="shrink-0 max-w-[260px] truncate font-mono text-[var(--color-link)] hover:underline transition-colors cursor-pointer"
             style={{ fontSize: "var(--text-detail)" }}
           >{baseName(filePath)}</button>
         ) : (
           <span className="text-text-muted font-mono" style={{ fontSize: "var(--text-detail)" }}>{uiText("ui.ChatBlocks.unknownFile")}</span>
         )}
-        {item.durationMs !== undefined && <span className="text-text-muted tabular-nums" title={uiText("pi.toolDuration")} style={{ fontSize: "var(--text-caption)" }}>{(item.durationMs / 1000).toFixed(1)}s</span>}
+        {item.durationMs !== undefined && <span className="text-text-muted tabular-nums" data-em-tooltip={uiText("pi.toolDuration")} style={{ fontSize: "var(--text-caption)" }}>{(item.durationMs / 1000).toFixed(1)}s</span>}
       </div>
     );
   }
@@ -1100,18 +1078,15 @@ function SingleToolCard({ item, streaming, initiallyExpanded = false }: { item: 
           )}
           {/* 执行中指示:tool_use 已到、result 未到且本行正在增长→ 转圈;回合结束的残留(中断无 result)不转 */}
           {streaming && item.pending && (
-            <svg className="animate-spin text-accent" width="12" height="12" viewBox="0 0 16 16" fill="none">
-              <circle cx="8" cy="8" r="6" stroke="currentColor" strokeWidth="2" opacity="0.25" />
-              <path d="M14 8a6 6 0 00-6-6" stroke="currentColor" strokeWidth="2" strokeLinecap="round" />
-            </svg>
+            <LoaderCircle size={12} className="animate-spin text-accent" aria-hidden="true" />
           )}
           {/* 执行完状态:成功 ✓ / 报错 ✗——与转圈互斥(pending=false 即完成,立即显示,不等回合结束) */}
           {!item.pending && visualError ? (
-            <svg className="shrink-0 text-danger" width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round"><path d="M18 6 6 18"/><path d="m6 6 12 12"/></svg>
+            <X size={10} strokeWidth={2.5} className="shrink-0 text-danger" aria-hidden="true" />
           ) : !item.pending && fullAccessRequired ? (
             <span className="text-text-muted normal-case font-normal" style={{ fontSize: "var(--text-caption)" }}>{uiText("ui.ChatBlocks.fullAccessRequired2")}</span>
           ) : !item.pending && item.result !== undefined && !contentErr ? (
-            <svg className="shrink-0 state-ok" width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round"><path d="M20 6 9 17l-5-5"/></svg>
+            <Check size={10} strokeWidth={2.5} className="shrink-0 state-ok" aria-hidden="true" />
           ) : null}
         </span>
         {/* 文件名链接:独立按钮,点击在 tab 打开文件;不触发展开 toggle */}
@@ -1119,7 +1094,7 @@ function SingleToolCard({ item, streaming, initiallyExpanded = false }: { item: 
           <button
             type="button"
             onClick={openFile}
-            title={filePath}
+            data-em-tooltip={filePath}
             className="shrink-0 max-w-[260px] truncate font-mono text-[var(--color-link)] hover:underline transition-colors cursor-pointer"
             style={{ fontSize: "var(--text-detail)" }}
           >{baseName(filePath)}</button>
@@ -1133,11 +1108,9 @@ function SingleToolCard({ item, streaming, initiallyExpanded = false }: { item: 
             {diffStats_.removed > 0 && <span className="text-danger">-{diffStats_.removed}</span>}
           </span>
         )}
-        {item.durationMs !== undefined && <span className="text-text-muted tabular-nums" title={uiText("pi.toolDuration")} style={{ fontSize: "var(--text-caption)" }}>{(item.durationMs / 1000).toFixed(1)}s</span>}
+        {item.durationMs !== undefined && <span className="text-text-muted tabular-nums" data-em-tooltip={uiText("pi.toolDuration")} style={{ fontSize: "var(--text-caption)" }}>{(item.durationMs / 1000).toFixed(1)}s</span>}
         {/* 折叠箭头在文字右侧(对齐思考块):展开常显 ▼(旋转朝下),折叠态 hover 才出现 > */}
-        <svg viewBox="0 0 10 10" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" className={`w-2.5 h-2.5 shrink-0 text-[var(--color-tool-title)] group-hover:text-text-primary transition-all duration-150 ${showInput ? "rotate-90 opacity-100" : "opacity-0 group-hover:opacity-100"}`}>
-          <path d="M3.5 2l3 3-3 3"/>
-        </svg>
+        <ChevronRight className={`w-2.5 h-2.5 shrink-0 text-[var(--color-tool-title)] group-hover:text-text-primary transition-all duration-150 ${showInput ? "rotate-90 opacity-100" : "opacity-0 group-hover:opacity-100"}`} aria-hidden="true" />
       </div>
       {/* 展开动画:grid rows 0fr↔1fr 高度过渡;宽度不设 w-fit/grid-cols——块级自适应:
           气泡内其他内容(文本等)更宽则展开区铺满气泡,展开内容更宽则撑开气泡(max-w 75% 内)。
@@ -1227,7 +1200,7 @@ function ToolResultOnlyView({ block }: { block: ToolResultOnlyBlock }): JSX.Elem
   }
   const isDiff = (block.presentation ?? toolPresentation(block.content))?.kind === "edit_diff";
   // 标签:工具原名(与工具卡片一致);缺省"工具结果"
-  const label = block.name || uiText("ui.ChatBlocks.toolResult");
+  const label = block.name?.toLowerCase() === "subagent" ? uiText("ui.ChatBlocks.subagent") : block.name || uiText("ui.ChatBlocks.toolResult");
   const searchSource = block.presentation?.kind === "web_search"
     ? uiText(`ui.WebCapabilityConfig.provider.${block.presentation.provider}`) : undefined;
   const stats = isDiff ? diffCount(block.content, block.presentation) : null;
@@ -1246,8 +1219,8 @@ function ToolResultOnlyView({ block }: { block: ToolResultOnlyBlock }): JSX.Elem
     <div className={`mt-1.5 mb-1 rounded-[var(--radius-lg)] border overflow-hidden ${block.isError ? "border-danger-border" : "border-border"}`}>
       <div className="flex items-center justify-between gap-2 px-3 py-1.5 bg-surface-alt text-text-muted uppercase tracking-wider font-semibold border-b border-border" style={{ fontSize: "var(--text-caption)" }}>
         <span className="shrink-0">{label}{searchSource && <span className="normal-case"> · {searchSource}</span>}</span>
-        {block.imagePath && <button type="button" className="normal-case font-mono text-[var(--color-link)] hover:underline" title={block.imagePath} onClick={() => { void useViewerStore.getState().openImageFile(block.imagePath!); }}>{baseName(block.imagePath)}</button>}
-        {block.durationMs !== undefined && <span className="normal-case font-normal tabular-nums" title={uiText("pi.toolDuration")}>{(block.durationMs / 1000).toFixed(1)}s</span>}
+        {block.imagePath && <button type="button" className="normal-case font-mono text-[var(--color-link)] hover:underline" data-em-tooltip={block.imagePath} onClick={() => { void useViewerStore.getState().openImageFile(block.imagePath!); }}>{baseName(block.imagePath)}</button>}
+        {block.durationMs !== undefined && <span className="normal-case font-normal tabular-nums" data-em-tooltip={uiText("pi.toolDuration")}>{(block.durationMs / 1000).toFixed(1)}s</span>}
         {summary && (
           <span className="normal-case tracking-normal font-normal text-text-secondary font-mono truncate">{summary}</span>
         )}

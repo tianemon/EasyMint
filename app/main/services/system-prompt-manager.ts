@@ -3,7 +3,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { createHash, randomUUID } from "node:crypto";
 import { z } from "zod";
-import type { MainChatProfile, CollaborationMode, ConversationConfig } from "../../shared/collaboration";
+import type { MainChatProfile, CollaborationMode, ConversationConfig, OutputMode } from "../../shared/collaboration";
 import { UI_DESIGN_MODE_ID, DOMAIN_GUIDANCE_MODE_ID, CONVERSATION_SETTINGS_MESSAGE_TYPE, CONVERSATION_CONFIG_FILE } from "../../shared/collaboration";
 import { DESIGNER_TEMPLATE_DIR, designerTemplateTable } from "../../shared/designer-templates";
 import type { AgentTemplate } from "../../shared/agent-templates";
@@ -283,7 +283,14 @@ export function restoreCollaborationMode(id: string, expectedRevision?: string):
   return getConversationConfig();
 }
 
-export function conversationPromptBlocks(modeIds: string[], config = getConversationConfig()): Record<string, string> {
+const OUTPUT_POLICY: Record<OutputMode, string> = {
+  standard: "长任务开始说明当前动作，关键进展、阻塞或方向变化时简短更新，不复述操作流水。给出结果、重要验证依据和实际限制。",
+  minimal: "极简输出只调整你向用户汇报的方式，目的是减少不必要的打扰，让用户一眼看懂发生了什么。你的内部推理和思考不受此要求影响。按任务需要充分分析、查证、使用工具和验证，执行范围与交付质量保持不变。\n\n"
+    + "执行中，主动简短报告关键进展、影响结果的问题、重要变化和必要指标。需要用户决定或授权、遇到阻塞，或用户主动问进度时，把情况说清楚。省去例行播报、逐步操作解说、重复解释和不必要的格式。\n\n"
+    + "完成后先说实际结果。一句话够用就不展开；如果结果尚未完成、验证没通过，或用户还需要做什么，把影响使用的关键信息简短说清。任务已受理不等于已完成。用户明确要的解释、报告、代码或其他交付物，按要求完整提供。",
+};
+
+export function conversationPromptBlocks(modeIds: string[], config = getConversationConfig(), outputMode: OutputMode = "standard"): Record<string, string> {
   const enabled = config.modes.filter(mode => modeIds.includes(mode.id));
   return {
     助手昵称: config.main.nickname,
@@ -291,12 +298,19 @@ export function conversationPromptBlocks(modeIds: string[], config = getConversa
     人格: config.main.personality,
     用户规则: config.main.rules,
     协作模式: enabled.length ? enabled.map(mode => `## ${mode.name}\n${mode.id === DOMAIN_GUIDANCE_MODE_ID ? "用户已启用领域引导，沿用这个选择，不再次邀请。\n" : ""}${mode.prompt}`).join("\n\n") : "标准",
+    输出方式: OUTPUT_POLICY[outputMode],
     配置诊断: config.warning ?? "",
   };
 }
 
+/** Share work settings; skip all conversational identity and public reporting preferences. */
+export function delegatedWorkSettings(modeIds: string[], config = getConversationConfig()): Record<string, string> {
+  const blocks = conversationPromptBlocks(modeIds, config);
+  return { 用户规则: blocks.用户规则 ?? "", 协作模式: blocks.协作模式 ?? "标准" };
+}
+
 /** Compare only settings updates still present in the SDK's active branch and context window. */
-export function conversationSettingsUpdate(blocks: Record<string, string>, entries: ReturnType<SessionManager["buildSessionProjection"]>["entries"]) {
+export function conversationSettingsUpdate(blocks: Record<string, string>, entries: ReturnType<SessionManager["buildSessionProjection"]>["entries"], audience: "conversation" | "task" = "conversation") {
   const previous = new Map<string, string>();
   for (const { sourceEntry, messages } of entries) {
     if (sourceEntry.type !== "custom_message" || sourceEntry.customType !== CONVERSATION_SETTINGS_MESSAGE_TYPE) continue;
@@ -309,10 +323,14 @@ export function conversationSettingsUpdate(blocks: Record<string, string>, entri
   const changed = Object.entries(blocks).map(([key, value]) => ({ key, value, revision: hash(value) }))
     .filter(({ key, revision }) => previous.get(key) !== revision);
   if (!changed.length) return;
+  const updates = Object.fromEntries(changed.map(({ key, value }) => [key, key !== "输出方式" ? value
+    : value === OUTPUT_POLICY.minimal ? `已开启极简输出模式。\n${value}`
+    : value === OUTPUT_POLICY.standard && previous.has(key) ? `已关闭极简输出模式。请正常回答。\n${value}`
+    : value]));
   return {
     customType: CONVERSATION_SETTINGS_MESSAGE_TYPE,
     display: false,
-    content: `EasyMint 主对话设置更新（以下各项替换同名设置）：\n${JSON.stringify(Object.fromEntries(changed.map(({ key, value }) => [key, value])), null, 2)}`,
+    content: `EasyMint ${audience === "task" ? "任务工作" : "主对话"}设置更新（以下各项替换同名设置）：\n${JSON.stringify(updates, null, 2)}`,
     details: { settingsRevisions: Object.fromEntries(changed.map(({ key, revision }) => [key, revision])) },
   };
 }

@@ -104,7 +104,7 @@ export function DiagramImage({
           ref={trigger}
           type="button"
           className="em-overlay-button"
-          title={t("assets.diagramOptions")}
+          data-em-tooltip={t("assets.diagramOptions")}
           aria-label={t("assets.diagramOptions")}
           aria-haspopup="menu"
           aria-expanded={!!menu}
@@ -115,7 +115,7 @@ export function DiagramImage({
         <button
           type="button"
           className="em-overlay-button"
-          title={t("assets.expand")}
+          data-em-tooltip={t("assets.expand")}
           aria-label={t("assets.expand")}
           onClick={() => void expand().catch(showAssetError)}
         >

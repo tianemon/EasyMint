@@ -11,6 +11,7 @@ import { readFileSync, existsSync, mkdirSync, unlinkSync, readdirSync, statSync,
 import { createHash } from "node:crypto";
 import path from "node:path";
 import { emHome } from "../utils/paths";
+import { isOutputMode, type OutputMode } from "../../shared/collaboration";
 import { isSafeSessionId } from "../../shared/session-id";
 import { atomicWrite } from "./native-config-storage";
 import { getSessionManagerClass } from "./pi-sdk";
@@ -26,6 +27,7 @@ export interface SessionCache {
   collaborationModeIds?: string[];
   collaborationModesLocked?: boolean;
   memoryMode?: import("../../shared/memory").MemoryMode;
+  outputMode?: OutputMode;
   contextUsage: number | null;
   updatedAt: number;
 }
@@ -67,6 +69,7 @@ export function readCache(sessionId: string): SessionCache | null {
     console.warn(`[session-cache] Invalid collaborationModeIds; ignoring the field: ${p}`);
     delete cache.collaborationModeIds;
   }
+  if (cache.outputMode !== undefined && !isOutputMode(cache.outputMode)) delete cache.outputMode;
   return cache;
 }
 
@@ -74,6 +77,7 @@ export function writeCache(sessionId: string, data: Partial<SessionCache>): void
   if (data?.collaborationModeIds !== undefined && !validCollaborationModeIds(data.collaborationModeIds)) {
     throw new Error("协作模式选择必须是字符串数组，原会话设置未修改");
   }
+  if (data?.outputMode !== undefined && !isOutputMode(data.outputMode)) throw new Error("Invalid conversation output mode");
   ensureDir();
   const existing = readCache(sessionId);
   if(existing?.collaborationModesLocked){

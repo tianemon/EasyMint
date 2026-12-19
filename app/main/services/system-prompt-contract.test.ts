@@ -3,8 +3,6 @@ import { vi } from "vitest";
 vi.mock("electron", () => ({ app: { isPackaged: false, getPath: () => "/tmp" } }));
 import {AGENT_CORE} from "./agent-core";
 const MINT_SYSTEM_PROMPT = AGENT_CORE;
-const BUILDER_AGENT_PROMPT = getPromptDefaults().templates.find(item => item.id === "default-builder")!.prompt;
-const EVALUATOR_AGENT_PROMPT = getPromptDefaults().templates.find(item => item.id === "default-evaluator")!.prompt;
 /**
  * 系统提示词契约锚定测试（2026-09-06 prompt 健康度审查产出）。
  *
@@ -36,13 +34,7 @@ describe("Mint 系统提示词 override 契约（纯替换架构）", () => {
   it("子 Agent 模板与主会话模型来源、可选任务 ID 及 MCP 发现方式一致", () => {
     expect(MINT_SYSTEM_PROMPT).not.toContain("模板决定了子 Agent 的 system prompt 与思考级别");
 
-    for (const prompt of [BUILDER_AGENT_PROMPT, EVALUATOR_AGENT_PROMPT]) {
-      expect(prompt).toContain("不为此创建task.json");
-      expect(prompt).not.toContain("describe_image");
-      expect(prompt).not.toContain("docs/需求文档.md");
-      expect(prompt).not.toContain("package.json");
-    }
-    expect(BUILDER_AGENT_PROMPT).toContain("提交本任务变更");
+    expect(getPromptDefaults().templates).toEqual([]);
     expect(PERMISSION_RULES_PROMPT).toContain("系统许可不等于用户授权");
   });
   it("Mint 身份在、Pi 默认身份句不在", () => {
@@ -52,7 +44,7 @@ describe("Mint 系统提示词 override 契约（纯替换架构）", () => {
   });
   it("内置核心独立于可编辑补充及项目默认文件",()=>{
     expect(getPromptDefaults().main.rules).toBe("");
-    for(const responsibility of ["理解当前目标","主对话默认亲自处理","用户实测反馈","## 记忆","用户明确要求记住","自然语言 Markdown","实际权限"])expect(AGENT_CORE).toContain(responsibility);
+    for(const responsibility of ["理解当前目标","用户实测反馈","## 记忆","用户明确要求记住","不把临时要求当作长期约定","工具成功后再确认","自然语言 Markdown","实际权限"])expect(AGENT_CORE).toContain(responsibility);
     expect(AGENT_CORE).toContain("不依赖项目是否采用EM的AGENTS.md");
     expect(AGENT_CORE).not.toContain("package.json");
     expect(AGENT_CORE).not.toContain("<thinking_language>");
@@ -101,7 +93,7 @@ describe("权限段产品语义", () => {
     expect(PERMISSION_RULES_PROMPT).toContain("只读模式");
     expect(PERMISSION_RULES_PROMPT).toContain("执行前判定");
     expect(PERMISSION_RULES_PROMPT).toContain("用宿主真实环境执行");
-    expect(PERMISSION_RULES_PROMPT).toContain("Playwright");
+    expect(PERMISSION_RULES_PROMPT).toContain("用户自行配置的外部浏览器工具");
     // 只读档的定义要写明"不执行"，且必须点出联网工具一并停用（否则模型会以为 web_fetch 还能用）
     expect(PERMISSION_RULES_PROMPT).toContain("读自由");
     expect(PERMISSION_RULES_PROMPT).toContain("web_fetch");

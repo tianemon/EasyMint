@@ -1,11 +1,14 @@
 import fs from "node:fs";
+import os from "node:os";
 import path from "node:path";
 import {createHash} from "node:crypto";
 import {isWithin,pathHitsAny,protectedCredentialPaths} from "./permission/access-policy";
 import {atomicWrite} from "./native-config-storage";
+import type { MintRuleSource } from "../../shared/mint-rules";
 
 export interface ProjectRuleFile {path:string;content:string}
-const PRIMARY = ["AGENTS.override.md","AGENTS.md","AGENTS.MD","CLAUDE.md","CLAUDE.MD","CODEBUDDY.md","CODEBUDDY.MD"];
+const NATIVE_RULES = ["AGENTS.override.md","AGENTS.md","AGENTS.MD"];
+const PRIMARY = [...NATIVE_RULES,"CLAUDE.md","CLAUDE.MD","CODEBUDDY.md","CODEBUDDY.MD"];
 const ADDITIONAL = [".claude/CLAUDE.md",".codebuddy/CODEBUDDY.md",".cursorrules",".github/copilot-instructions.md"];
 const UNSUPPORTED = [".cursor/rules",".github/instructions"];
 const OPTIONAL = new Set(["ENOENT","ENOTDIR","EACCES","EPERM","EISDIR","ELOOP","EIO","EBUSY"]);
@@ -21,14 +24,21 @@ export function markProjectRuleChanged(file:string):void {
   try{dir=fs.realpathSync(dir);}catch(error){if(!optional(error))throw error;}
   revisions.set(process.platform==="win32"?dir.toLowerCase():dir,++revision);
 }
-export function projectRuleRevision(cwd:string):number {return projectRuleDirectories(cwd).reduce((value,dir)=>Math.max(value,revisions.get(process.platform==="win32"?dir.toLowerCase():dir) ?? 0),0);}
+export function projectRuleRevision(cwd:string,agentDir?:string):number {
+  const directories=projectRuleDirectories(cwd);
+  if(agentDir)directories.push(canonicalDirectory(agentDir));
+  return directories.reduce((value,dir)=>Math.max(value,revisions.get(process.platform==="win32"?dir.toLowerCase():dir) ?? 0),0);
+}
+function canonicalDirectory(dir:string):string {
+  try{return fs.realpathSync(dir);}catch(error){if(!optional(error))throw error;return path.resolve(dir);}
+}
 function optional(error:unknown):error is NodeJS.ErrnoException {return error instanceof Error && OPTIONAL.has((error as NodeJS.ErrnoException).code ?? "");}
 export function projectRuleDirectories(cwd:string,canonical=true):string[] {
   const result:string[]=[];let dir=path.resolve(cwd);if(canonical)try{dir=fs.realpathSync(dir);}catch(error){if(!optional(error))throw error;}
   for(;;){result.unshift(dir);const parent=path.dirname(dir);if(parent===dir)return result;dir=parent;}
 }
 
-function candidatePath(dir:string,name:string):string {
+export function candidatePath(dir:string,name:string):string {
   let current=dir;
   for(const part of name.split("/")){
     const direct=path.join(current,part);if(fs.lstatSync(direct,{throwIfNoEntry:false})){current=direct;continue;}
@@ -38,6 +48,10 @@ function candidatePath(dir:string,name:string):string {
 }
 function readRule(file:string,cwd:string,confinedRoot?:string):string {
   const canonical=fs.realpathSync(file);
+  const relative = path.relative(canonicalDirectory(os.homedir()), canonical).split(path.sep).join("/").toLowerCase();
+  if (relative === ".claude/claude.md" || relative === ".codex/agents.md" || relative === ".codex/agents.override.md") {
+    throw Object.assign(new Error("其他工具的全局规则仅供用户预览"), { code: "EACCES" });
+  }
   if (confinedRoot && !isWithin(fs.realpathSync(confinedRoot), canonical) &&
       canonical !== path.resolve(fs.realpathSync(cwd),path.relative(cwd,file))) {
     throw Object.assign(new Error("规则链接超出本次项目范围"),{code:"EACCES"});
@@ -48,41 +62,90 @@ function readRule(file:string,cwd:string,confinedRoot?:string):string {
 
 /** Discovery and loading use the same ordered adapters. An unreadable/empty
  * selected file is still an existing user choice, never permission to seed. */
-export function discoverProjectRules(cwd:string,ancestors=true,confinedRoot?:string):{files:ProjectRuleFile[];warnings:string[];hasExisting:boolean} {
-  const files:ProjectRuleFile[]=[],warnings:string[]=[];let hasExisting=false;
-  for(const dir of ancestors?projectRuleDirectories(cwd):[path.resolve(cwd)]){
-    let selected=false;
-    for(const name of [...PRIMARY,...ADDITIONAL]){
-      let file=path.join(dir,...name.split("/"));
-      try{file=candidatePath(dir,name);
-        const entry=fs.lstatSync(file,{throwIfNoEntry:false});if(!entry)continue;
-        hasExisting=true;selected=true;
-        const stat=fs.statSync(file);
-        if(!stat.isFile()){warnings.push(`项目规则不是普通文件：${file}`);break;}
-        const content=readRule(file,dir,confinedRoot);files.push({path:file,content});break;
-      }catch(error){if(!optional(error))throw error;if(!selected&&(error.code==="ENOENT"||error.code==="ENOTDIR"))continue;hasExisting=true;selected=true;warnings.push(`项目规则未读取：${file}（${error.code}）`);break;}
+export function discoverProjectRules(cwd:string,ancestors=true,confinedRoot?:string,trace?:MintRuleSource[]) {
+  const home=canonicalDirectory(os.homedir());
+  // A worktree can itself live beneath ~/.codex or ~/.claude. These
+  // global configuration directories are not project instruction layers.
+  const dirs=(ancestors?projectRuleDirectories(cwd):[path.resolve(cwd)])
+    .filter(dir => !["", ".claude", ".codex"].includes(
+      path.relative(home, ancestors ? dir : canonicalDirectory(dir)).toLowerCase()));
+  return discoverRuleFiles(dirs,[...PRIMARY,...ADDITIONAL],UNSUPPORTED,confinedRoot,trace);
+}
+function discoverRuleFiles(dirs: string[], candidates: string[], unsupported: string[], confinedRoot?: string,
+  trace?: MintRuleSource[], scope: MintRuleSource["scope"] = "project") {
+  const files: ProjectRuleFile[] = [], warnings: string[] = [];
+  let hasExisting = false;
+  for (const dir of dirs) {
+    let selected: string | undefined;
+    const seen = new Set<string>();
+    for (const name of candidates) {
+      if (selected && !trace) break;
+      let file = path.join(dir, ...name.split("/"));
+      try {
+        file = candidatePath(dir, name);
+        const entry = fs.lstatSync(file, { throwIfNoEntry: false });
+        if (!entry) continue;
+        if (trace) {
+          // On a case-insensitive volume AGENTS.md and AGENTS.MD can refer to one entry.
+          const identity = entry.ino ? `${entry.dev}:${entry.ino}` : file;
+          if (seen.has(identity)) continue;
+          seen.add(identity);
+        }
+        if (selected) {
+          // Probe names only. Never load the contents of a lower-priority file.
+          trace?.push({ scope, path: file, state: "skipped", selectedInstead: selected });
+          continue;
+        }
+        selected = file;
+        hasExisting = true;
+        if (!fs.statSync(file).isFile()) {
+          warnings.push(`项目规则不是普通文件：${file}`);
+          trace?.push({ scope, path: file, state: "unreadable" });
+          continue;
+        }
+        const content = readRule(file, dir, confinedRoot);
+        files.push({ path: file, content });
+        trace?.push({ scope, path: file, state: content.trim() ? "loaded" : "empty", bytes: Buffer.byteLength(content) });
+      } catch (error) {
+        if (selected && selected !== file) continue;
+        if (!optional(error)) throw error;
+        if (!selected && (error.code === "ENOENT" || error.code === "ENOTDIR")) continue;
+        hasExisting = true;
+        selected = file;
+        warnings.push(`项目规则未读取：${file}（${error.code}）`);
+        trace?.push({ scope, path: file, state: "unreadable" });
+      }
     }
-    for(const name of UNSUPPORTED){let file=path.join(dir,...name.split("/"));try{file=candidatePath(dir,name);if(fs.lstatSync(file,{throwIfNoEntry:false})){hasExisting=true;warnings.push(`发现条件式项目规则，未自动解析，保留原入口：${file}`);}}catch(error){if(!optional(error))throw error;if(error.code!=="ENOENT"&&error.code!=="ENOTDIR"){hasExisting=true;warnings.push(`项目规则入口未检查：${file}（${error.code}）`);}}}
+    for (const name of unsupported) {
+      let file = path.join(dir, ...name.split("/"));
+      try {
+        file = candidatePath(dir, name);
+        if (fs.lstatSync(file, { throwIfNoEntry: false })) {
+          hasExisting = true;
+          warnings.push(`发现条件式项目规则，未自动解析，保留原入口：${file}`);
+          trace?.push({ scope, path: file, state: "unsupported" });
+        }
+      } catch (error) {
+        if (!optional(error)) throw error;
+        if (error.code !== "ENOENT" && error.code !== "ENOTDIR") {
+          hasExisting = true;
+          warnings.push(`项目规则入口未检查：${file}（${error.code}）`);
+          trace?.push({ scope, path: file, state: "unreadable" });
+        }
+      }
+    }
   }
-  return {files,warnings,hasExisting};
+  return { files, warnings, hasExisting };
 }
 
-export function loadProjectRuleFiles(cwd:string,supplied:ProjectRuleFile[],warn:(message:string)=>void=console.warn,readOnlyAgentDir?:string):ProjectRuleFile[] {
-  if (readOnlyAgentDir) {
-    const user=fs.existsSync(readOnlyAgentDir) ? discoverProjectRules(readOnlyAgentDir,false,readOnlyAgentDir) : {files:[],warnings:[]};
-    const project=discoverProjectRules(cwd,true,cwd);
-    [...user.warnings,...project.warnings].forEach(warn);
-    return [...new Map([...user.files,...project.files].map(file=>[file.path,file])).values()];
-  }
-  const loaded=discoverProjectRules(cwd),dirs=[...new Set([...projectRuleDirectories(cwd),...projectRuleDirectories(cwd,false)])];loaded.warnings.forEach(warn);
-  const owned=(file:string)=>dirs.some(dir=>[...PRIMARY,...ADDITIONAL].some(name=>path.relative(dir,path.resolve(file)).split(path.sep).join("/").toLowerCase()===name.toLowerCase()));
-  // Keep SDK user-level resources outside the project's ancestor chain. Inside
-  // that chain our ordered adapters preserve the SDK override semantics.
-  const global=supplied.filter(file=>!owned(file.path)).flatMap(file=>{
-    try{return [{path:file.path,content:readRule(file.path,cwd)}];}
-    catch(error){if(!optional(error))throw error;warn(`用户级规则未读取：${file.path}（${error.code}）`);return [];}
-  });
-  return [...global,...loaded.files];
+export function loadProjectRuleFiles(cwd: string, agentDir?: string, warn: (message: string) => void = console.warn,
+  confined = false, trace?: MintRuleSource[]): ProjectRuleFile[] {
+  const user = agentDir && fs.existsSync(agentDir)
+    ? discoverRuleFiles([canonicalDirectory(agentDir)], NATIVE_RULES, [], agentDir, trace, "global")
+    : { files: [], warnings: [] };
+  const project = discoverProjectRules(cwd, true, confined ? cwd : undefined, trace);
+  for (const warning of [...user.warnings, ...project.warnings]) warn(warning);
+  return [...new Map([...user.files, ...project.files].map(file => [file.path, file])).values()];
 }
 
 export function initializeProjectRules(cwd:string,template:string,name:string,ancestors=true):string|undefined {

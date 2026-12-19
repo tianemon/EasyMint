@@ -37,7 +37,7 @@ describe("locale-independent tool results", () => {
   });
 
   it("keeps malformed or unrelated output visible as ordinary text", () => {
-    for (const content of ["[EASYMINT_PERMISSION]not json", "[EASYMINT_PERMISSION]{\"kind\":\"permission_denied\"}", "User content: 操作被阻止：example"]) {
+    for (const content of ["[EASYMINT_PERMISSION]not json", "[EASYMINT_PERMISSION]{\"kind\":\"permission_denied\"}", "User content: 操作被阻止：example", "引用：操作被阻止：示例\n规则：core.protected_write", "执行记录\n\n变更内容:\n原文，不是补丁"]) {
       expect(toolPresentation(content)).toBeUndefined();
       expect(diffBody(content)).toBe(content);
     }

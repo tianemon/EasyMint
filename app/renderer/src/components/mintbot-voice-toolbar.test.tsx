@@ -35,7 +35,7 @@ it("renders only the exact toolbar phone action, routes to settings until config
     expect(slot.nextElementSibling).toBe(tasks);
     expect(icon.classList.contains("sb-menu-btn")).toBe(true);
     expect(icon.querySelector("path")?.getAttribute("d")).toBe(path);
-    expect(icon.querySelector("g")?.getAttribute("transform")).toBe("translate(1.2 1.2) scale(.9)");
+    expect(icon.querySelector<SVGSVGElement>("svg.lucide-phone")?.style.transform).toBe("scale(.9)");
     expect(icon.getAttribute("type")).toBe("button");
     expect(icon.getAttribute("aria-label")).toBe(uiText("miboLive.configure"));
     expect(body.querySelector("button")).toBeNull();
@@ -62,6 +62,7 @@ it("renders only the exact toolbar phone action, routes to settings until config
       pending:{id:"old",revision:1,text:"a legacy pending candidate"}}));
     expect(body.querySelector("button, [role=dialog], textarea")).toBeNull();
     expect(slot.querySelector(".mintbot-voice-toolbar-button")?.getAttribute("aria-label")).toBe(uiText("miboLive.hangUp"));
+    expect(slot.querySelector<SVGSVGElement>("svg.lucide-phone")?.style.transform).toBe("rotate(135deg) scale(.74)");
     await render(null,true);
     expect(stop).not.toHaveBeenCalled();
     await render(slot);

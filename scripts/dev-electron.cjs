@@ -9,8 +9,10 @@
 const { spawn } = require("node:child_process");
 const path = require("node:path");
 const http = require("node:http");
+const os = require("node:os");
+const fs = require("node:fs");
 const esbuild = require("esbuild");
-const { buildMacNativeModules, buildMiBoHost, diagramWorkerOptions, mainOptions, preloadOptions, windowsSandboxWorkerOptions, windowsMxcWorkerOptions, reportBundle } = require("./build.cjs");
+const { buildMacNativeModules, buildMiBoHost, prepareConnectionOcr, diagramWorkerOptions, mainOptions, preloadOptions, windowsSandboxWorkerOptions, windowsMxcWorkerOptions, reportBundle } = require("./build.cjs");
 
 const root = path.join(__dirname, "..");
 const node = process.execPath;
@@ -33,7 +35,27 @@ async function waitForRenderer() {
   throw new Error("等待 Vite 开发服务器超时（127.0.0.1:5173）");
 }
 
+function electronEnvironment(profile) {
+  if (profile === undefined) return process.env;
+  if (profile !== "isolated" && profile !== "formal") throw new Error("未知的 DEV 配置环境。");
+  const home = path.join(os.homedir(), profile === "isolated" ? ".easymint-dev" : ".easymint");
+  // A linked DEV root would silently send development writes into another profile.
+  if (profile === "isolated") {
+    const entry = fs.lstatSync(home, { throwIfNoEntry: false });
+    if (entry && (!entry.isDirectory() || entry.isSymbolicLink())) {
+      throw new Error("隔离 DEV 目录必须是真实目录，不能使用链接。");
+    }
+  }
+  return { ...process.env, EASYMINT_HOME: home };
+}
+
 async function main() {
+  const profile = process.argv.slice(2).find(arg => arg.startsWith("--profile="))?.slice("--profile=".length);
+  const env = electronEnvironment(profile);
+  if (process.argv.includes("--print-profile")) {
+    console.log(env.EASYMINT_HOME);
+    return;
+  }
   if (process.platform === "win32") {
     require("./prepare-windows-mxc.cjs").ensureWindowsDevMxc(root);
     require("./build-windows-mibo-backdrop.cjs").buildWindowsMiBoBackdrop(root);
@@ -41,6 +63,7 @@ async function main() {
   // ── 1+2. build main + preload（构建配置见 build.cjs，与生产构建共用同一份）──
   const results = await Promise.all([
     buildMacNativeModules(),
+    prepareConnectionOcr(),
     esbuild.build(mainOptions({ logLevel: "info", metafile: true })),
     buildMiBoHost({ logLevel: "info", metafile: true }),
     esbuild.build(preloadOptions({ logLevel: "info", metafile: true })),
@@ -53,7 +76,7 @@ async function main() {
 
   // ── 3. 启动 electron(cli.js 内部解析真实二进制并 spawn) ──
   await waitForRenderer();
-  const child = spawn(node, [electronCli, "."], { stdio: "inherit", cwd: root });
+  const child = spawn(node, [electronCli, "."], { stdio: "inherit", cwd: root, env });
   child.on("exit", (code) => process.exit(code ?? 0));
 }
 

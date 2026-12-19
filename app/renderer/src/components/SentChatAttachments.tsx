@@ -1,5 +1,6 @@
 import { useLayoutEffect, useRef, useState, type ReactNode, type Ref } from "react";
 import { uiText } from "../lib/i18n";
+import { PastedTextAttachment } from "./PastedTextAttachment";
 import { DocIcon } from "./ChatBubbleActions";
 
 export interface SentChatImage {
@@ -15,13 +16,14 @@ const visibleImageLimit = 3;
 
 function Thumbnail({ image }: { image: SentChatImage }) {
   if (image.src) return <img className="chat-sent-photo" src={image.src} alt="" draggable={false} />;
-  if (image.src === null && image.name) return <span className="chat-sent-photo-unavailable" title={image.name}><DocIcon name={image.name}/><span>{image.name}</span></span>;
+  if (image.src === null && image.name) return <span className="chat-sent-photo-unavailable" data-em-tooltip={image.name}><DocIcon name={image.name}/><span>{image.name}</span></span>;
   return <span className="chat-sent-photo-placeholder" aria-hidden="true" />;
 }
 
-export function SentChatAttachments({ images, fileNames, onPreview, anchor, reservedHeight, children }: {
+export function SentChatAttachments({ images, fileNames, filePaths, onPreview, anchor, reservedHeight, children }: {
   images: readonly SentChatImage[];
   fileNames: readonly string[];
+  filePaths?: readonly string[];
   onPreview?: (src: string) => void;
   anchor?: Ref<HTMLDivElement>;
   reservedHeight?: number;
@@ -77,7 +79,7 @@ export function SentChatAttachments({ images, fileNames, onPreview, anchor, rese
       ) : fileNames.length > 0 && (
         <>
           <div className="chat-attachment-items">
-            {fileNames.map((name, index) => <FileCard key={index} name={name} />)}
+            {fileNames.map((name, index) => <PastedTextAttachment key={filePaths?.[index] || index} path={filePaths?.[index]} name={name}><FileCard name={name} /></PastedTextAttachment>)}
           </div>
           {fileNames.length > 1 && <button type="button" className="settings-action" aria-expanded={true}
             onClick={() => setExpandedFiles(false)}>{uiText("ui.MintBot.collapseAttachments")}</button>}

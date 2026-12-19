@@ -1,3 +1,4 @@
+import { ChevronRight } from "lucide-react";
 import { uiText, useUiLocale } from "../../lib/i18n";
 import { useEffect, useMemo, useState } from "react";
 import { Checkbox } from "../ui/Checkbox";
@@ -90,19 +91,8 @@ function TreeCheckbox({ checked, onToggle }: { checked: boolean | null; onToggle
 
 function ChevronIcon({ expanded }: { expanded: boolean }): JSX.Element {
   return (
-    <svg
-      width="10"
-      height="10"
-      viewBox="0 0 24 24"
-      fill="none"
-      stroke="currentColor"
-      strokeWidth="2.5"
-      strokeLinecap="round"
-      strokeLinejoin="round"
-      className={`shrink-0 text-text-muted transition-transform duration-150 ${expanded ? "rotate-90" : ""}`}
-    >
-      <polyline points="9 6 15 12 9 18" />
-    </svg>
+    <ChevronRight size={10} aria-hidden="true"
+      className={`shrink-0 text-text-muted transition-transform duration-150 ${expanded ? "rotate-90" : ""}`} />
   );
 }
 

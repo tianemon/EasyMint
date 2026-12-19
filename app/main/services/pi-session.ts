@@ -14,6 +14,7 @@ import type {
 } from "./pi-sdk";
 import type { ExtensionError, InlineExtension } from "@earendil-works/pi-coding-agent";
 import fs from "node:fs";
+import type { MintRuleSnapshot, MintRuleSource } from "../../shared/mint-rules";
 import {projectRuleRevision} from "./project-rule-files";
 import path from "node:path";
 import {
@@ -53,6 +54,11 @@ import { conversationSettingsUpdate } from "./system-prompt-manager";
 import { startWindowsSessionPrewarm, stopWindowsSessionPrewarm } from "./sandbox/windows-session-prewarm";
 import { abandonWindowsDraftPrewarm, adoptWindowsDraftPrewarm, commitWindowsDraftPrewarm } from "./sandbox/windows-draft-prewarm";
 
+const sessionRules = new WeakMap<AgentSession, () => MintRuleSnapshot | null>();
+export function getMintSessionRules(session: AgentSession): MintRuleSnapshot | null {
+  return sessionRules.get(session)?.() ?? null;
+}
+
 const routingReleases = new WeakMap<AgentSession, () => void>();
 
 // 目录工具再导出：既有调用点（project-service / session-service / migration-service /
@@ -73,7 +79,7 @@ export interface PiSessionOptions {
   registeredEmpty?: { id: string; title: string };
   /** A Bot-owned project worker keeps its private journal and host inbox, with only EM's built-in tools. */
   mintBotWorker?: { manager: SessionManager; inbox: InlineExtension };
-  workerRole?: { caller: TemplateCaller; role: PreparedRole; signal?: AbortSignal; checkTarget?: () => void; registerOwner?: (id: string) => void; createPermission?: (owner: string) => NonNullable<PiSessionOptions["canUseTool"]> };
+  workerRole?: { manager?: SessionManager; caller: TemplateCaller; role: PreparedRole; signal?: AbortSignal; checkTarget?: () => void; registerOwner?: (id: string) => void; createPermission?: (owner: string) => NonNullable<PiSessionOptions["canUseTool"]> };
   /** 会话落盘目录（缺省 getPiSessionDir(cwd)）；子 Agent 传 subagents/ 子目录避免平级出现在列表 */
   sessionDir?: string;
   systemPrompt?: string;
@@ -91,7 +97,7 @@ export interface PiSessionOptions {
   canUseTool?: (toolName: string, input: Record<string, unknown>, options: CanUseToolOptions) => Promise<PermissionResult>;
   /** 后台 shell 进程退出回调（主会话传入,结果注入主会话；缺省不通知） */
   onShellExit?: (shell: BackgroundShell) => void;
-  /** 命令输出出现「需要人操作」信号（授权链接/输入提示）的回调（主会话传入,注入其会话；缺省不提示） */
+  /** 命令输出出现「需要人操作」信号（按键/输入提示）的回调（主会话传入,注入其会话；缺省不提示） */
   onShellHumanAction?: (command: string, action: HumanAction) => void;
   onExtensionError?: (error: ExtensionError) => void;
   onUiPrompt?: (waiting: boolean, manager: SessionManager) => void;
@@ -126,7 +132,7 @@ async function buildSession(
   const sdk = await import("@earendil-works/pi-coding-agent");
   const admitted = (tool: ToolDefinition) => !loadout || loadout.admits(tool.name);
   if (loadout?.materials) {
-    const settingsManager = sdk.SettingsManager.inMemory({ compaction: { enabled: true, reserveTokens: 4096 } });
+    const settingsManager = sdk.SettingsManager.inMemory();
     const cwd = opts.sessionDir ?? opts.agentDir;
     const resourceLoader = new DRL({ cwd, agentDir: cwd, settingsManager, noExtensions: true, appendSystemPrompt: [],
       disabledBuiltinExtensions: ["mcp"], noSkills: true, noContextFiles: true, noPromptTemplates: true, noThemes: true, systemPrompt: opts.systemPrompt });
@@ -140,7 +146,7 @@ async function buildSession(
     return session;
   }
   const confined = loadout?.profile === "project-read";
-  const settingsMgr = confined ? sdk.SettingsManager.inMemory({ compaction: { enabled: true, reserveTokens: 4096 } }) : await getSettingsManager(opts.cwd, opts.agentDir);
+  const settingsMgr = confined ? sdk.SettingsManager.inMemory() : await getSettingsManager(opts.cwd, opts.agentDir);
   const createTools = await getCreateCodingTools();
   // 实时权限门（纵深防御）：主防线是 agent-service 的 withSessionCreationLock——切档提交与
   // 「创建+登记」串行化，提交不会落在 reload 中途。锁外路径或未来回归下，这里在创建期异步
@@ -265,13 +271,28 @@ async function buildSession(
   // SDK 先解析基础 prompt，再解析 append；无自定义内容时保留其原生身份、工具指南等段。
   let usesSdkDefaultPrompt = false;
   let ruleWarnings: string[] = [];
-  let ruleRevision=projectRuleRevision(opts.cwd);
+  let ruleRevision=projectRuleRevision(opts.cwd,opts.agentDir);
   let ruleFiles:Array<{path:string;content:string}>=[];
+  let ruleSources: MintRuleSource[] = [];
+  let lastApplied: { sources: MintRuleSource[]; revision: number } | undefined;
+  function readRules(log: boolean) {
+    const sources: MintRuleSource[] = [], warnings: string[] = [];
+    ruleFiles = loadProjectRuleFiles(opts.cwd, opts.agentDir, message => {
+      warnings.push(message);
+      if (log) console.warn(message);
+    }, confined, sources);
+    ruleWarnings = warnings;
+    ruleSources = sources;
+    ruleRevision = projectRuleRevision(opts.cwd, opts.agentDir);
+  }
   const guardedLoader = new DRL({
     cwd: opts.cwd,
     agentDir: opts.agentDir,
     settingsManager: resourceSettings,
-    ...(confined ? { noContextFiles: true, noSkills: true, noThemes: true, noPromptTemplates: true, appendSystemPrompt: [], systemPrompt: opts.systemPrompt } : {}),
+    // EasyMint loads its own global AGENTS and project rules below; do not
+    // run a second SDK discovery pass that could read another agent's rules.
+    noContextFiles: true,
+    ...(confined ? { noSkills: true, noThemes: true, noPromptTemplates: true, appendSystemPrompt: [], systemPrompt: opts.systemPrompt } : {}),
     noExtensions: true,
     additionalExtensionPaths: extensionPaths,
     ...(!allowExternal ? { disabledBuiltinExtensions: ["mcp"] } : {}),
@@ -330,9 +351,8 @@ async function buildSession(
         });
         pi.on("before_agent_start", async (event) => {
           memoryPrompt = event.messageType === "user" ? event.prompt : undefined;
-          if(ruleRevision!==projectRuleRevision(opts.cwd)||event.messageType==="user"&&/(重新|刷新|重读|reload|refresh).{0,12}(项目规则|AGENTS|CLAUDE|CODEBUDDY|project rules)/iu.test(event.prompt)){
-            ruleWarnings=[];ruleFiles=loadProjectRuleFiles(opts.cwd,ruleFiles,message=>ruleWarnings.push(message),confined ? opts.agentDir : undefined);ruleRevision=projectRuleRevision(opts.cwd);
-          }
+          // Reload the actual rule sources at turn boundaries, including external edits.
+          readRules(false);
           event.systemPromptOptions.contextFiles=ruleFiles;
           const visual = visualContext().trim();
           const sections = event.systemPromptOptions.sections;
@@ -350,19 +370,22 @@ async function buildSession(
             const required=[core,project,current].filter(value=>value&&!event.systemPromptOptions.forceSystemPrompt!.includes(value));
             event.systemPromptOptions.forceSystemPrompt+=required.length?`\n\n${required.join("\n\n")}`:"";
           }
+          // Startup discovery (including a reload) is not a turn. Only publish
+          // the inventory once Mint has supplied it to Pi for this turn.
+          lastApplied = { sources: ruleSources, revision: ruleRevision };
         });
         const getSettings = opts.getConversationSettings;
         if (getSettings) {
           let currentSettings: ReturnType<typeof getSettings> | undefined;
           pi.on("before_agent_start", () => {
             currentSettings = getSettings();
-            const message = conversationSettingsUpdate(currentSettings, sessionManager.buildSessionProjection().entries);
+            const message = conversationSettingsUpdate(currentSettings, sessionManager.buildSessionProjection().entries, opts.deliveryMode);
             if (message) return { message };
           });
           // Overflow recovery continues this run without another before_agent_start.
           pi.on("session_compact", async event => {
             if (!event.willRetry || !currentSettings) return;
-            const message = conversationSettingsUpdate(currentSettings, sessionManager.buildSessionProjection().entries);
+            const message = conversationSettingsUpdate(currentSettings, sessionManager.buildSessionProjection().entries, opts.deliveryMode);
             if (message) await pi.sendMessage(message, { deliverAs: "steer" });
           });
         }
@@ -374,10 +397,9 @@ async function buildSession(
       return effective ? withAgentDeliveryRules(effective, ruleWarnings, opts.deliveryMode, opts.inlineChatPages) : effective;
     },
     appendSystemPromptOverride: base => usesSdkDefaultPrompt ? [...base, withAgentDeliveryRules("", ruleWarnings, opts.deliveryMode, opts.inlineChatPages)] : base,
-    agentsFilesOverride: ({ agentsFiles }) => {
+    agentsFilesOverride: () => {
       checkWorker();
-      ruleWarnings = [];
-      ruleFiles=loadProjectRuleFiles(opts.cwd,agentsFiles,message=>{ruleWarnings.push(message);console.warn(message);},confined ? opts.agentDir : undefined);ruleRevision=projectRuleRevision(opts.cwd);
+      readRules(true);
       return {agentsFiles:ruleFiles};
     },
     skillsOverride: (base) => ({
@@ -416,6 +438,10 @@ async function buildSession(
   };
 
   const { session } = await createAgentSession(sessionOpts);
+  sessionRules.set(session, () => lastApplied ? {
+    sources: lastApplied.sources,
+    pending: lastApplied.revision !== projectRuleRevision(opts.cwd, opts.agentDir),
+  } : null);
   // Pi 1.3 catches before_agent_start errors (extensions/runner.js). Validate public
   // turn entry points before Pi mutates history; the hook also aborts queued turns.
   const prompt = session.prompt.bind(session);
@@ -458,7 +484,7 @@ export async function createPiSession(opts: PiSessionOptions): Promise<AgentSess
   if (opts.mintBotWorker && !opts.canUseTool) throw new Error("项目执行需要宿主权限检查。");
   const SM = await ensureSessionManagerClass();
   const sessionDir = opts.sessionDir ?? getPiSessionDir(opts.cwd);
-  const sessionManager = opts.mintBotWorker?.manager ?? SM.create(opts.workerRole?.role.profile === "web-research" ? sessionDir : opts.cwd,
+  const sessionManager = opts.mintBotWorker?.manager ?? opts.workerRole?.manager ?? SM.create(opts.workerRole?.role.profile === "web-research" ? sessionDir : opts.cwd,
     sessionDir, opts.registeredEmpty ? {id:opts.registeredEmpty.id} : undefined);
   if (opts.registeredEmpty) sessionManager.appendSessionInfo(opts.registeredEmpty.title);
   if (opts.workerRole) {
@@ -514,6 +540,7 @@ const closingSessions = new WeakMap<AgentSession, Promise<void>>();
 
 /** Pi's dispose() is synchronous and does not emit session_shutdown. */
 export function disposePiSession(session: AgentSession): Promise<void> {
+  sessionRules.delete(session);
   const existing = closingSessions.get(session);
   if (existing) return existing;
   const closing = (async () => {

@@ -51,7 +51,7 @@ it("renders each conclusion between separate process controls and retains expans
   expect(container.querySelector<HTMLDivElement>(".execution-process-viewport")?.hidden).toBe(false);
   expect(container.textContent).toContain("first reasoning");
   expect(container.querySelector(".execution-process-record")).toBeNull();
-  expect(container.querySelector(".execution-process-toggle svg path")?.getAttribute("d")).toBe("M12 18V5");
+  expect(container.querySelector(".execution-process-toggle svg.lucide-brain path")).not.toBeNull();
   await render([...entries.slice(0, -1), { ...entries.at(-1)!, text: "Second conclusion grows" } as StreamEntry]);
   expect(controls()[0]!.getAttribute("aria-expanded")).toBe("true");
   expect(controls()[1]!.getAttribute("aria-expanded")).toBe("false");

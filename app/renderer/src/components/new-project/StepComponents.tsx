@@ -1,3 +1,4 @@
+import { ChevronDown, X } from "lucide-react";
 import { isMobileTarget } from "@shared/project-targets";
 import { uiText, useUiLocale } from "../../lib/i18n";
 import { useState, useRef, useEffect } from "react";
@@ -79,9 +80,7 @@ function Select({ value, onChange, options, placeholder, descriptions = true }: 
         <span className={selected ? "text-text-primary" : "text-text-secondary"}>
           {selected ? descriptions ? `${selected.label} — ${selected.desc}` : selected.label : (placeholder || uiText("ui.StepComponents.choose"))}
         </span>
-        <svg viewBox="0 0 12 12" fill="none" stroke="currentColor" strokeWidth="1.2" className={`w-3 h-3 shrink-0 transition-transform text-text-secondary ${open ? "rotate-180" : ""}`}>
-          <path d="M3 5l3 3 3-3"/>
-        </svg>
+        <ChevronDown className={`w-3 h-3 shrink-0 transition-transform text-text-secondary ${open ? "rotate-180" : ""}`} aria-hidden="true" />
       </button>
       {open && (
         <div ref={menuRef} className="fixed z-dropdown bg-surface-elevated rounded-[var(--radius-lg)] shadow-lg max-h-52 overflow-y-auto" style={{ top: pos.top, left: pos.left, width: pos.width }}>
@@ -131,7 +130,7 @@ function Step1Form({ data, onChange, previewDirName, dirConflict }: { data: Proj
           className="em-select-trigger em-hover-control w-full px-3 py-2 rounded-[var(--radius-lg)] bg-surface text-left text-sm transition-all"
           aria-label={uiText("ui.StepComponents.projectDirectory")}
           aria-describedby="project-location-value"
-          title={directoryPath}
+          data-em-tooltip={directoryPath}
           onClick={async () => { const selected = await window.electronAPI.dialog.openDirectory(); if (selected) onChange({ dir: selected }); }}
         >
           <span id="project-location-value" className="text-text-secondary break-all">{directoryPath || uiText("ui.StepComponents.chooseADirectory")}</span>
@@ -154,7 +153,7 @@ function Step1Form({ data, onChange, previewDirName, dirConflict }: { data: Proj
           <span className="creation-target-group-label">{group.label}</span>
           <div className="creation-target-options">{group.values.map(value => {
             const option = TARGET_OPTIONS.find(item => item.value === value)!;
-            return <button type="button" key={value} aria-pressed={data.targets.includes(value)} title={option.desc}
+            return <button type="button" key={value} aria-pressed={data.targets.includes(value)} data-em-tooltip={option.desc}
               onClick={() => toggleTarget(value)}>{option.label}</button>;
           })}</div>
         </div>)}
@@ -213,7 +212,7 @@ function Step2Form({
             onChange={(e) => updateFeature(i, { name: e.target.value })}
             placeholder={uiText("ui.StepComponents.feature", { v0: i + 1 })}
           />
-          <button className="w-6 h-6 flex items-center justify-center rounded-[var(--radius-lg)] text-text-secondary hover:text-danger transition-colors text-xs shrink-0" onClick={() => removeFeature(i)}>✕</button>
+          <button className="w-6 h-6 flex items-center justify-center rounded-[var(--radius-lg)] text-text-secondary hover:text-danger transition-colors text-xs shrink-0" aria-label={uiText("ui.AgentTemplateSettings.delete")} onClick={() => removeFeature(i)}><X size={13} aria-hidden /></button>
         </div>
       ))}
     </div>

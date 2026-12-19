@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
-import { AUTO_MODEL_ID, type CustomImageEndpoint, type ModelReference, type NativeAiSettings as Configuration } from "@shared/native-ai";
+import {ImageMemoryPicker} from "./ImageMemoryPicker";
+import { imageMemoryScope, AUTO_MODEL_ID, type CustomImageEndpoint, type ModelReference, type NativeAiSettings as Configuration } from "@shared/native-ai";
 import { Select } from "../Select";
 import { uiText, useUiLocale } from "../../lib/i18n";
 import { useSettingsStore } from "../../stores/settings-store";
@@ -13,6 +14,7 @@ export function NativeAiSettings(): JSX.Element {
   useUiLocale();
   const [models, setModels] = useState<{ chat: Choice[]; image: Choice[] }>({ chat: [], image: [] });
   const [image, setImage] = useState("");
+  const [consent,setConsent]=useState({scope:"",keys:[] as string[]});
   const [planning, setPlanning] = useState("");
   const [execution, setExecution] = useState("");
   const [endpoints, setEndpoints] = useState<CustomImageEndpoint[]>([]);
@@ -27,6 +29,8 @@ export function NativeAiSettings(): JSX.Element {
     const [settings, catalog] = await Promise.all([window.electronAPI.settings.get(), window.electronAPI.agent.nativeAiModels()]);
     setModels(catalog);
     setImage(encode(settings.nativeAi?.imageModel));
+    const native=settings.nativeAi;
+    setConsent({scope:native?.imageModel?imageMemoryScope(native.imageModel,native.customImages):"",keys:native?.imageMemoryKeys??[]});
     setPlanning(encode(settings.nativeAi?.autoRouting?.planning));
     setExecution(encode(settings.nativeAi?.autoRouting?.execution));
     setEndpoints(settings.nativeAi?.customImages ?? []);
@@ -51,7 +55,9 @@ export function NativeAiSettings(): JSX.Element {
     try {
       const nextImage = override.image ?? image;
       const list = override.endpoints ?? endpoints;
+      const scope=nextImage?imageMemoryScope(JSON.parse(nextImage),list):"";
       const config: Configuration = {
+        ...(scope&&scope===consent.scope&&consent.keys.length?{imageMemoryKeys:consent.keys}:{}),
         ...(nextImage ? { imageModel: JSON.parse(nextImage) as ModelReference } : {}),
         ...(planning && execution ? { autoRouting: { planning: JSON.parse(planning) as ModelReference, execution: JSON.parse(execution) as ModelReference } } : {}),
         ...(list.length ? { customImages: list } : {}),
@@ -83,6 +89,7 @@ export function NativeAiSettings(): JSX.Element {
       <Select block value={value} disabled={!loaded || saving} options={choices(items, value)} onChange={v => { change(v); setSaved(false); }} />
     </label>
   );
+  const scope=image?imageMemoryScope(JSON.parse(image),endpoints):"";
   const imageConfigured = models.image.length > 0 || !!image || endpoints.length > 0;
 
   return (
@@ -110,6 +117,8 @@ export function NativeAiSettings(): JSX.Element {
           </div>
         </div>
         {imageConfigured && <p className="text-[length:var(--text-2xs)] text-text-muted">{uiText("pi.imageHint")}</p>}
+        {scope&&<ImageMemoryPicker key={scope} scope={scope} keys={scope===consent.scope?consent.keys:[]} disabled={!loaded||saving}
+          onChange={keys=>{setConsent({scope,keys});setSaved(false);}}/>}
         {field(uiText("pi.planningModel"), planning, setPlanning, models.chat)}
         {field(uiText("pi.executionModel"), execution, setExecution, models.chat)}
         <p className="text-[length:var(--text-2xs)] text-text-muted">{uiText("pi.routingHint", { id: AUTO_MODEL_ID })}</p>

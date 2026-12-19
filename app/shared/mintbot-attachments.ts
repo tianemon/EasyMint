@@ -1,3 +1,4 @@
+import { uploadExtension } from "./chat-upload-types";
 import type { MintBotAttachmentKind } from "./mintbot";
 
 export const attachmentCount = 6;
@@ -10,14 +11,14 @@ export function checkAttachmentCount(count: number) {
 }
 
 export function attachmentFormat(name: string, type = "", kind?: MintBotAttachmentKind) {
-  const dot = name.lastIndexOf(".");
-  const extension = dot > 0 ? name.slice(dot + 1).toLowerCase() : "";
-  if (extension === "xlsx" && kind !== "image" && !type.toLowerCase().startsWith("image/")) {
+  const extension = uploadExtension(name);
+  const imageMime = type.toLowerCase();
+  if (extension === "xlsx" && kind !== "image" && !imageMime.startsWith("image/")) {
     return { workbook: true as const, mime: undefined, limit: 4 * 1024 * 1024 };
   }
   const mime = Object.hasOwn(imageTypes, extension) ? imageTypes[extension]
-    : Object.values(imageTypes).find(value => value === type.toLowerCase());
-  if ((kind === "image" || type.startsWith("image/")) && !mime) throw new Error("请选择支持的图片文件。");
+    : !extension ? Object.values(imageTypes).find(value => value === imageMime) : undefined;
+  if ((kind === "image" || imageMime.startsWith("image/")) && !mime) throw new Error("请选择支持的图片文件。");
   if ((kind === "file" && mime) || (!mime && !textExtensions.includes(extension))) {
     throw new Error(kind === "file" ? "请选择支持的文档" : "请选择支持的图片或文档");
   }

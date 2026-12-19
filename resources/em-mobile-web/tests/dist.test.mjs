@@ -112,12 +112,13 @@ test('安装到桌面契约：manifest / apple meta / icon 齐全且产物含新
   assert.ok(Array.isArray(manifest.icons) && manifest.icons.length >= 2, 'manifest.icons 至少两项');
   for (const icon of manifest.icons) {
     assert.match(icon.src, /^\.\//, `icon.src 必须相对路径：${icon.src}`);
-    assert.ok(existsSync(path.join(dist, icon.src)), `icon 文件不存在：${icon.src}`);
+    const [file, version] = icon.src.split("?");
+    assert.equal(version, "v=m-quarter", "图标 URL 需变化以更新已安装的 PWA");
+    assert.ok(existsSync(path.join(dist, file)), `icon 文件不存在：${icon.src}`);
     assert.equal(icon.type, 'image/png', `icon.type：${icon.src}`);
     assert.match(icon.sizes, /^\d+x\d+$/, `icon.sizes 非法：${icon.src}`);
     // any = 满版图；maskable = 安卓主屏（同色底 + 内容缩在安全区里）
     assert.ok(['any', 'maskable'].includes(icon.purpose), `icon.purpose 非法：${icon.src}`);
-    if (icon.purpose === 'maskable') assert.ok(existsSync(path.join(dist, icon.src)), `maskable 图标不存在：${icon.src}`);
   }
   const manifestIcons = JSON.parse(readFileSync(path.join(dist, 'manifest.webmanifest'), 'utf8')).icons ?? [];
   assert.ok(manifestIcons.some((icon) => icon.purpose === 'maskable'), '产物 manifest 缺 maskable 图标');

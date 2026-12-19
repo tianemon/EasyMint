@@ -8,7 +8,7 @@ import type { MintBotTaskRun } from "../../shared/mintbot";
 import { appEventBus } from "./app-event-bus";
 import { backgroundShellRegistry } from "./background-shell/registry";
 import { MintBotHandoff } from "./mintbot-handoff";
-import { callableTemplates, prepareTemplate } from "./agent-templates";
+import { prepareWorkScope } from "./agent-templates";
 import { ResearchInbox } from "./mintbot-inbox";
 import { bindRegisteredWorkProject, openProjectWorker, planProjectVerification, workMode } from "./mintbot-project-work";
 import { createPiSession } from "./pi-session";
@@ -191,7 +191,7 @@ it.each(["verify.js", "local-process.js"])("joins a fast background exit from %s
 
 it.each([false, true])("can finish a conditional update with a read receipt alone (readOnly=%s)", async readOnly => {
   const emit=observeWorker();
-  const role=prepareTemplate(callableTemplates("mintbot","project"),"default-builder",{readOnly});
+  const role=prepareWorkScope("project-work",{readOnly});
   const {channel, task, ledger}=await worker(undefined,{preparedRole:role,instruction:"核对启动说明。已经写明启动命令就保留原样。"});
   try {
     const tool={toolName:"read",toolCallId:"file",args:{path:"README.md"}};

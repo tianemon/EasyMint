@@ -2,6 +2,7 @@ import { useCallback, useContext, useEffect, useRef, useState } from "react";
 import { INLINE_PAGE_CHANNEL, type AssetPreview } from "@shared/chat-assets";
 import { parsePageState, type JsonValue } from "@shared/page-state";
 import { uiText as t } from "../../lib/i18n";
+import { Compass } from "lucide-react";
 import { AssetIcon } from "./AssetIcon";
 import { InspectInlinePage, useAssets, showAssetError, type Selection } from "./asset-context";
 
@@ -201,11 +202,15 @@ export function InlinePage({ preview, item }: { preview: AssetPreview; item: Sel
         />
       </div>
       <div className="em-visual-actions" onPointerEnter={() => setFrameHovered(true)}>
+        <button type="button" className="em-overlay-button" aria-label={t("assets.internalBrowser")}
+          data-em-tooltip={t("assets.internalBrowser")} onClick={() => ctx.act(item, "open")}>
+          <Compass size={15} aria-hidden="true" />
+        </button>
         <button
           type="button"
           className="em-overlay-button"
           aria-label={t("assets.copyPicture")}
-          title={t("assets.copyPicture")}
+          data-em-tooltip={t("assets.copyPicture")}
           aria-busy={copying}
           onClick={() => void copy()}
         >

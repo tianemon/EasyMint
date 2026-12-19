@@ -1,3 +1,4 @@
+
 import { useEffect, useId, useState } from "react";
 import QRCode from "qrcode";
 import type { MiBoDeviceInfo, MiBoDeviceSettingsAction, MiBoDeviceSettingsResult } from "@shared/mibo-runtime";
@@ -233,22 +234,19 @@ export function MiBoDeviceSettings({ reachable, section = "all" }: { reachable: 
           onClick={() => void update({ action: "disconnect", deviceId: device.id })}>{uiText("mintbot.disconnectDevice")}</button>}
       </li>)}</ul>
     </section>
-    <div className="mintbot-device-actions mintbot-device-header">
-      <div>
-        <h3>{uiText("mintbot.manageLocalProjects")}</h3>
-        <small>{uiText("mintbot.manageLocalProjectsDetail")}</small>
-      </div>
-      <Toggle ariaLabel={uiText("mintbot.manageLocalProjects")} checked={!!local?.enabled} disabled={busy || !local}
-        onChange={enabled => { if (local) void update({ action: "manage-projects", instanceId: local.instanceId, deviceId: local.deviceId, enabled }); }} />
-    </div>
-    <div className="mintbot-device-actions mintbot-device-header">
-      <div><h3>{uiText("mintbot.readLocalFiles")}</h3><small>{uiText("mintbot.readLocalFilesDetail")}</small></div>
-      <Toggle ariaLabel={uiText("mintbot.readLocalFiles")} checked={!!local?.filesEnabled} disabled={busy || !local}
-        onChange={enabled=>{if(local)void update({action:"manage-files",instanceId:local.instanceId,deviceId:local.deviceId,enabled});}}/>
-    </div>
-    {local?.filesEnabled && <div className="mintbot-device-actions">
-      <button className="settings-action" disabled={busy} onClick={()=>void update({action:"add-files-folder",instanceId:local.instanceId,deviceId:local.deviceId,enabled:true})}>{uiText("mintbot.addFileFolder")}</button>
-      {local.fileFolders?.map(folder=><small key={folder}>{folder}</small>)}
-    </div>}</>}
+    {(["manage-projects", "manage-device"] as const).map(action => {
+      const project = action === "manage-projects";
+      const label = uiText(project ? "mintbot.operateProject" : "mintbot.operateDevice");
+      return <div key={action} className="mintbot-device-actions mintbot-device-header">
+        <div className="min-w-0 flex-1">
+          <h3>{label}</h3>
+          <small>{uiText(project ? "mintbot.operateProjectDetail" : "mintbot.operateDeviceDetail")}</small>
+        </div>
+        <Toggle ariaLabel={label} checked={!!(project ? local?.enabled : local?.commandsEnabled)}
+          disabled={busy || !local} onChange={enabled => {
+            if (local) void update({ action, instanceId:local.instanceId, deviceId:local.deviceId, enabled });
+          }} />
+      </div>;
+    })}</>}
   </div>;
 }

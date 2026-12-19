@@ -15,11 +15,13 @@ jobs:
       notes: ${{ steps.extract.outputs.notes }}
     steps:
       - uses: actions/checkout@v6
+      - name: Require a matching stable desktop release
+        run: node scripts/check-release-tag.cjs
       - name: Extract changelog for tag
         id: extract
         shell: bash
         run: |
-          TAG="${{ github.ref_name }}"
+          TAG="$GITHUB_REF_NAME"
           # v0.6.1 → 0.6.1（CHANGELOG 标题兼容两种格式:## v0.6.1 与 ## [v0.6.1]。
           # 字面 [ 用字符类 [[] 匹配——POSIX 写法,BSD/GNU awk 均支持）
           VERSION="${TAG#v}"
@@ -37,6 +39,7 @@ jobs:
           echo "EOF" >> "$GITHUB_OUTPUT"
 
   build-macos:
+    needs: prepare-notes
     runs-on: macos-latest
     steps:
       - uses: actions/checkout@v6
@@ -78,6 +81,7 @@ jobs:
             dist-electron/latest-mac.yml
 
   build-windows:
+    needs: prepare-notes
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v6
@@ -116,6 +120,7 @@ jobs:
             dist-electron/latest.yml
 
   build-linux:
+    needs: prepare-notes
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v6
@@ -170,7 +175,8 @@ jobs:
           set -euo pipefail
           cd dist-electron
           shopt -s nullglob
-          for pattern in '*.dmg' '*-macOS-*.zip' '*.exe' '*-windows-*.zip' '*.AppImage' '*.deb' '*.tar.gz' '*.dmg.blockmap' '*.zip.blockmap' '*.exe.blockmap'; do
+          release_version="${GITHUB_REF_NAME#v}"
+          for pattern in "EasyMint-macos-*-$release_version.dmg" "EasyMint-macos-*-$release_version.zip" "EasyMint-windows-*-$release_version.exe" "EasyMint-windows-*-$release_version.zip" "EasyMint-linux-*-$release_version.AppImage" "EasyMint-linux-*-$release_version.deb" "EasyMint-linux-*-$release_version.tar.gz" "*-$release_version.dmg.blockmap" "*-$release_version.zip.blockmap" "*-$release_version.exe.blockmap"; do
             files=( $pattern )
             if [ "${#files[@]}" -eq 0 ]; then
               echo "::error::Missing release file matching $pattern"

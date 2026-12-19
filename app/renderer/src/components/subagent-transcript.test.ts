@@ -68,3 +68,31 @@ describe("subagent transcript reconciliation", () => {
     expect(updateSubagentActivity(activity,event({type:"tool_done",toolCallId:"outer"})).tools).toEqual([]);
   });
 });
+
+it("reconciles a streamed follow-up prompt and reply exactly once through multiple history reloads", () => {
+  let id=0;
+  const prompt=event({type:"user_message",text:"追问"});
+  const messages=applySubagentEvent([],prompt,()=>--id);
+  const streamed=applySubagentEvent(messages,event({timestamp:2000,partial:true,blocks:[{type:"text",text:"回答中"}]}),()=>--id);
+  const disk:ChatMessage[]=[{id:1,role:"user",timestamp:1000,text:"追问",keyId:"u",entryId:"u"},
+    {id:2,role:"ai",timestamp:2000,entries:[{kind:"text",timestamp:2000,text:"回答"}],stopReason:"stop",keyId:"a",entryId:"a"}];
+  const first=mergeSubagentHistory(disk,streamed);
+  const settled=mergeSubagentHistory(disk,first);
+  expect(settled.map(m=>m.entryId)).toEqual(["u","a"]);
+  expect(settled.map(m=>m.id)).toEqual([-1,-2]);
+  expect(applySubagentEvent(settled,prompt,()=>--id)).toHaveLength(2);
+});
+
+it("uses the child's streaming model and actual thinking level without inheriting parent defaults",()=>{
+  const [msg]=applySubagentEvent([],event({model:"fixture",thinkingLevel:"xhigh",partial:true,blocks:[{type:"text",text:"hello"}]}),nextId);
+  expect(msg).toMatchObject({model:"fixture",thinkingLevel:"xhigh"});
+});
+
+it("shows an attachment-only prompt, merging a later persisted image into the same bubble",()=>{
+  const image={type:"image" as const,mimeType:"image/png",data:"YWJj"};
+  const live=applySubagentEvent([],event({type:"user_message",text:"",details:{subagentDocuments:["笔记.md"]},images:[image]}),nextId);
+  expect(live[0]?.attaches?.map(a=>a.kind)).toEqual(["doc","image"]);
+  expect(live[0]?.attaches?.[0]?.name).toBe("笔记.md");
+  const disk={...live[0]!,id:1,keyId:"saved",entryId:"saved"};
+  expect(mergeSubagentHistory([disk],live)).toHaveLength(1);
+});

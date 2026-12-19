@@ -1,17 +1,19 @@
 /* The contents replace the current workspace; the project and its scroll/draft stay mounted. */
 .em-settings-workspace {
-  --settings-rail: clamp(154px, 21vw, 232px);
+  --settings-rail: var(--em-workspace-rail, 300px);
+  --settings-main-fill: var(--workspace-chat-fill, var(--color-content));
+  --settings-rail-fill: var(--workspace-sidebar-fill, var(--color-sidebar));
   display: grid; position: relative; flex: 1 1 100%; width: 100%; height: 100%;
   grid-template-columns: var(--settings-rail) minmax(0,1fr); grid-template-rows: 32px minmax(0,1fr);
-  min-width: 0; min-height: 0; overflow: hidden; color: var(--color-text-primary); background: var(--color-surface);
+  min-width: 0; min-height: 0; overflow: hidden; color: var(--color-text-primary); background: var(--settings-main-fill);
 }
 .em-settings-chrome {
   grid-column: 1/-1; -webkit-app-region: drag;
-  background: linear-gradient(to right,var(--color-sidebar) var(--settings-rail),var(--color-surface) var(--settings-rail));
+  background: linear-gradient(to right,var(--settings-rail-fill) var(--settings-rail),var(--settings-main-fill) var(--settings-rail));
 }
 .em-settings-sidebar {
   grid-column: 1; display: flex; flex-direction: column; gap: var(--s3); min-width: 0; min-height: 0;
-  padding: var(--s2) var(--s3) var(--s4); background: var(--color-sidebar);
+  padding: var(--s2) var(--s3) var(--s4); background: var(--settings-rail-fill);
 }
 .em-settings-sidebar button {
   cursor: pointer; border: 0; border-radius: var(--radius-md); color: var(--color-text-secondary);
@@ -22,9 +24,25 @@
 .em-settings-sidebar button:disabled { cursor: default; opacity: .55; }
 .em-settings-back, .em-settings-sidebar nav button { display: flex; align-items: center; min-height: 36px; padding: 6px var(--s3); gap: var(--s2); text-align: start; }
 .em-settings-back { align-self: start; gap: 3px; }
-.em-settings-scopes { display: flex; align-items: center; padding: 3px; gap: 2px; border-radius: var(--radius-lg); background: var(--field-idle); }
+.em-settings-scopes {
+  --settings-scope-selected: var(--color-surface-elevated);
+  --settings-scope-hover: var(--color-surface-hover);
+  --settings-scope-shadow: var(--shadow-xs);
+  display: flex; align-items: center; padding: 3px; gap: 2px; border-radius: var(--radius-lg);
+  background: var(--field-idle);
+}
+[data-theme="dark"] .em-settings-scopes {
+  --settings-scope-selected: #262626;
+  --settings-scope-hover: var(--color-sidebar);
+  --settings-scope-shadow: none;
+  background: var(--color-content);
+}
 .em-settings-scopes button { flex: 1; min-width: 0; min-height: 30px; font-weight: 500; }
-.em-settings-scopes button[aria-pressed="true"] { color: var(--color-text-primary); background: var(--color-surface-elevated); box-shadow: var(--shadow-xs); }
+.em-settings-scopes button:hover:not(:disabled):where(:not([aria-pressed="true"], :active)) { background: var(--settings-scope-hover); }
+.em-settings-scopes button:is([aria-pressed="true"], :active:not(:disabled)) {
+  color: var(--color-text-primary); background: var(--settings-scope-selected); box-shadow: var(--settings-scope-shadow);
+}
+.em-settings-scopes button:active:not(:disabled) { transition: none; }
 .em-settings-sidebar nav { display: flex; flex-direction: column; gap: 2px; overflow-y: auto; overscroll-behavior: contain; }
 .em-settings-sidebar nav button[aria-current="page"] { background: var(--color-sidebar-active,var(--color-surface-hover)); color: var(--color-text-primary); font-weight: 600; }
 .em-settings-main { grid-column: 2; display: flex; flex-direction: column; min-width: 0; min-height: 0; }
@@ -35,6 +53,34 @@
 .em-settings-footer { display: flex; justify-content: end; align-items: center; gap: var(--s2); width:min(100%,824px); margin-inline:auto; }
 .em-settings-footer:has(button) { padding: var(--s3) clamp(18px, 4vw, 58px); }
 .em-settings-mibo-content { display: grid; gap: var(--s4); min-width: 0; }
+/* Only settings value fields share the chat input fill; navigation and menus keep their own colors. */
+:is(.em-settings-main, .mintbot-settings, .mintbot-settings-dialog, .provider-editor-dialog) :is(
+  select, .em-select-trigger, button[aria-haspopup="listbox"]
+),
+:is(.em-settings-main, .mintbot-settings, .mintbot-settings-dialog, .provider-editor-dialog) :is(
+  select, .em-select-trigger, button[aria-haspopup="listbox"]
+):is(:hover, :focus, :active, [aria-expanded="true"]) {
+  background-color: var(--color-input-card);
+}
+:is(.em-settings-main, .mintbot-settings, .mintbot-settings-dialog, .provider-editor-dialog)
+  :is(select, .em-select-trigger, button[aria-haspopup="listbox"]):focus-visible {
+  outline: 1px solid var(--color-border);
+  outline-offset: -1px;
+}
+
+/* Dark settings field cards, hint cards and selected platform tabs share the same neutral fill. */
+[data-theme="dark"] :is(.em-settings-main, .mintbot-settings, .mintbot-settings-dialog, .provider-editor-dialog) :is(
+  .mibo-platform-card, .em-settings-note-card, .mibo-platform-tab[aria-current="true"], .em-settings-provider-card,
+  :where(div, section, article, details, li, fieldset):is(.bg-surface-alt, .bg-surface-elevated):has(:where(
+    textarea, select, button[aria-haspopup="listbox"], input:not([type="hidden"], [type="checkbox"], [type="radio"],
+      [type="range"], [type="file"], [type="color"], [type="button"], [type="submit"], [type="reset"], [hidden])
+  ))
+) {
+  background-color: #212121;
+}
+[data-theme="dark"] :is(.em-settings-main, .mintbot-settings) .em-settings-provider-card[data-provider-active="true"] {
+  background-color: #272727;
+}
 .em-settings-mibo-content :is(.em-input,.em-select-trigger) { min-height: 36px; }
 .em-settings-mibo-content [role="alert"] { color: var(--color-danger); overflow-wrap: anywhere; }
 @media(max-width:720px) {
@@ -47,3 +93,23 @@
 .em-setting-status-row > label { flex-shrink:0; }
 .em-setting-status-row > small { min-width:0; overflow-wrap:anywhere; }
 .mintbot-setting-field small[role="alert"] { color:var(--color-danger); }
+
+/* One state palette for the lighting, theme editing and color choices on this page. */
+.appearance-lighting {
+  --lighting-selection: var(--preset-active);
+}
+[data-theme="dark"] .appearance-lighting { --lighting-selection: #1a1b1c; }
+.appearance-lighting :is(button[aria-pressed], [data-glow-group]) {
+  color: var(--color-text-secondary); background: var(--preset-idle);
+  transition: background-color 120ms, color 120ms, box-shadow 120ms;
+}
+.appearance-lighting :is(button[aria-pressed="true"], [data-glow-group][data-selected="true"]) {
+  color: var(--color-text-primary); background: var(--lighting-selection);
+}
+.appearance-lighting :is(button[aria-pressed="false"], [data-glow-group][data-selected="false"]):hover {
+  box-shadow: inset 0 0 0 999px var(--preset-hover);
+}
+.appearance-lighting button[aria-pressed]:focus-visible { outline: 2px solid var(--color-accent); outline-offset: -2px; }
+@media (prefers-reduced-motion: reduce) {
+  .appearance-lighting :is(button[aria-pressed], [data-glow-group]) { transition: none; }
+}

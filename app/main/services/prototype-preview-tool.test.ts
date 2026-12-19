@@ -8,12 +8,17 @@ vi.mock("./project-design-tool", () => ({ createProjectDesignTool: async () => (
 import { createProductTools } from "./builtin-mcp";
 import { closeAssetPreviews } from "./asset-preview-service";
 
+import { registerBrowserHost } from "./browser-tools";
+const run = vi.fn(async () => ({ text: "已加载", tabId: 8 }));
+let dispose: () => void;
 let root: string;
 beforeEach(() => {
+  dispose = registerBrowserHost({ project: () => root, run });
   fs.mkdirSync("temp/tests", { recursive: true });
   root = fs.mkdtempSync(path.resolve("temp/tests/prototype-tool-"));
 });
 afterEach(async () => {
+  dispose();
   await closeAssetPreviews();
   fs.rmSync(root, { recursive: true, force: true });
   vi.clearAllMocks();
@@ -23,19 +28,20 @@ function write(relative: string, text: string): string {
   fs.mkdirSync(path.dirname(file), { recursive: true }); fs.writeFileSync(file, text);
   return file;
 }
-async function preview(input: { path?: string } = {}) {
+async function preview(input: { path?: string; url?: string } = {}) {
   const tool = (await createProductTools(root)).find(tool => tool.name === "show_prototype")!;
-  return tool.execute("preview", input, new AbortController().signal, undefined, {} as never);
+  return tool.execute("preview", input, new AbortController().signal, undefined, { sessionManager: { getSessionId: () => "owner" } } as never);
 }
-it.each(["prototype/index.html", ".easymint/design/gallery.html"])("returns a working default link for %s and preserves the editor", async file => {
-  const filePath = write(file, "default preview");
+it.each(["prototype/index.html", ".easymint/design/gallery.html"])("returns a working default link for %s and requests an internal browser preview", async file => {
+  write(file, "default preview");
   const result = await preview();
   const text = result.content.find(item => item.type === "text");
   expect(text?.type).toBe("text");
   const url = text?.type === "text" ? /\]\((http[^)]+)\)/.exec(text.text)?.[1] : undefined;
   expect(url).toBeDefined();
   expect(await (await fetch(url!)).text()).toBe("default preview");
-  expect(broadcast).toHaveBeenCalledExactlyOnceWith("editor:open-prototype", { projectPath: root, filePath });
+  expect(run).toHaveBeenCalledExactlyOnceWith("owner", { action: "open", url }, undefined, expect.any(AbortSignal));
+  expect(broadcast).not.toHaveBeenCalled();
 });
 it("uses the supplied HTML page instead of an unrelated default prototype", async () => {
   write("prototype/index.html", "old");
@@ -47,5 +53,30 @@ it("uses the supplied HTML page instead of an unrelated default prototype", asyn
 });
 it("does not claim to open a missing page or fabricate a link", async () => {
   await expect(preview({ path: "missing.html" })).rejects.toThrow();
+  expect(run).not.toHaveBeenCalled();
+});
+
+it("opens an existing development service in the same project without changing its route", async () => {
+  const url = "http://localhost:5173/app?q=1#demo";
+  expect((await preview({url})).details).toEqual({url,tabId:8});
+  expect(run).toHaveBeenCalledExactlyOnceWith("owner", { action: "open", url }, undefined, expect.any(AbortSignal));
   expect(broadcast).not.toHaveBeenCalled();
+});
+it.each(["file:///etc/hosts", "https://external.example/", "http://localhost.example/", "http://user@127.0.0.1/"])("rejects non-local or credential-bearing preview target %s", async url => {
+  await expect(preview({url})).rejects.toThrow();
+  expect(run).not.toHaveBeenCalled();
+});
+
+it("does not claim delivery when the workspace is closed", async () => {
+  dispose();
+  await expect(preview({ url: "http://localhost:5173/" })).rejects.toThrow("项目窗口");
+  expect(run).not.toHaveBeenCalled();
+});
+
+it("opens an SVG in the current agent session with its native content type",async()=>{
+  write("images/图 #1.svg",'<svg xmlns="http://www.w3.org/2000/svg"/>');
+  const result=await preview({path:"images/图 #1.svg"});
+  const {url}=result.details as {url:string};
+  expect(run).toHaveBeenCalledExactlyOnceWith("owner",{action:"open",url},undefined,expect.any(AbortSignal));
+  expect((await fetch(url)).headers.get("content-type")).toBe("image/svg+xml");
 });

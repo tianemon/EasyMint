@@ -39,19 +39,19 @@ export function MiBoChatPins(props:Props){
   useLayoutEffect(()=>{
     const persisted=readLayout(scope);
     const current=new Map((viewport.getState().pinsBySession[scope]||[]).map(p=>[p.id,layoutOf(p)]));
-    function position(id:string):Layout {
+    function position(id:string,pinEdge?:Pin["edge"]):Layout {
       const saved=current.get(id)??persisted[id];
       return saved && Number.isFinite(saved.x) && Number.isFinite(saved.y)
-        ? layoutOf(saved) : {x:-1,y:-1};
+        ? layoutOf(saved) : {x:-1,y:-1,...(pinEdge?{edge:pinEdge,minimized:true}:{})};
     }
     const rows:Pin[]=[
       ...pins.map(p=>{
         const id="reply:"+p.ref;
-        return {id,sourceEntryId:p.ref,createdAt:p.timestamp,title:p.text.split("\n").find(l=>l.trim())?.slice(0,60)||uiText("ui.pin-store.note"),content:p.text,...position(id)};
+        return {id,sourceEntryId:p.ref,createdAt:p.timestamp,title:p.text.split("\n").find(l=>l.trim())?.slice(0,60)||uiText("ui.pin-store.note"),content:p.text,...position(id,p.pinEdge)};
       }),
       ...checklists.map(p=>{
         const id="list:"+p.id;
-        return {id,sourceEntryId:p.ref,createdAt:0,title:uiText("pin.checklist.label"),content:"",checklist:p,...position(id)};
+        return {id,sourceEntryId:p.ref,createdAt:0,title:uiText("pin.checklist.label"),content:"",checklist:p,...position(id,p.pinEdge)};
       }),
     ];
     viewport.getState().loadPins(scope,rows);

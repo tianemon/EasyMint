@@ -1,3 +1,4 @@
+import { getProviderStaticModels } from "./pi-init-static";
 /** Runtime and UI read the same pi-native configuration. No startup file generation. */
 import { Store } from "./store";
 import { getSettingsManagerClass } from "./pi-sdk";
@@ -16,8 +17,6 @@ export async function getSettingsManager(cwd: string, agentDir: string) {
     const configured = mgr.getGlobalSettings().cacheWarming;
     return configured === "off" ? "off" : "streaming";
   };
-  // EM's explicit compaction policy; does not rewrite imported settings.
-  mgr.applyOverrides({ compaction: { enabled: true, reserveTokens: 4096 } });
   return mgr;
 }
 
@@ -33,7 +32,9 @@ export async function getPiProviders(store = new Store()): Promise<Array<{ id: s
 }
 export async function getPiModels(providerId: string, store = new Store()) {
   const rt = await getModelRuntime(store);
-  return rt.getModels(providerId).map(m => ({ id: m.id, name: m.name, contextWindow: m.contextWindow }));
+  const catalog = providerId === "openai-codex" ? getProviderStaticModels(providerId) : undefined;
+  return rt.getModels(providerId).map(m => ({ id: m.id, name: m.name, contextWindow: m.contextWindow,
+    ...(catalog && { defaultContextWindow: catalog.get(m.id)?.contextWindow as number | undefined }) }));
 }
 export async function getPiProviderInfo(providerId: string, store = new Store()) {
   const rt = await getModelRuntime(store);

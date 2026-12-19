@@ -1,35 +1,88 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { readFileSync, existsSync, readdirSync } from 'node:fs';
+import { existsSync, readFileSync, readdirSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
-import path from 'node:path';
-const root=fileURLToPath(new URL('../../..',import.meta.url));
-const read=p=>readFileSync(path.join(root,p),'utf8');
-const web=read('resources/em-mobile-web/src/ui/components/icons.tsx');
-const desktop=read('app/renderer/src/components/ChatBlocks.tsx');
-const brain=read('app/renderer/src/components/ThinkingIcon.tsx');
-const section=(text,start,end)=>{const a=text.indexOf(start),b=text.indexOf(end,a);assert.ok(a>=0&&b>a,`missing ${start}`);return text.slice(a,b)};
-const paths=s=>[...s.matchAll(/<path\s+d="([^"]+)"/gi)].map(m=>m[1]);
-test('thinking icon keeps every desktop brain path in the same order',()=>{
- const expected=paths(brain),actual=paths(section(web,'{brain ? <>','</> : <path d={d} />'));
- assert.equal(expected.length,8);assert.deepEqual(actual,expected);
+import { createElement } from 'react';
+import { renderToStaticMarkup } from 'react-dom/server';
+import { runnerImport } from 'vite';
+import { Brain } from 'lucide-react';
+
+const source = new URL('../src/ui/components/icons.tsx', import.meta.url);
+const web = readFileSync(source, 'utf8');
+const desktop = new URL('../../../app/renderer/src/components/', import.meta.url);
+const native = new URL('../../../../EasyMintMobile/src/components/icons.tsx', import.meta.url);
+const { module: icons } = await runnerImport(fileURLToPath(source), { configFile: false, envDir: false });
+const render = (component, props) => renderToStaticMarkup(createElement(component, props));
+const paths = s => [...s.matchAll(/<path\s+d="([^"]+)"/gi)].map(m => m[1]);
+
+test('thinking selector and status use the complete official Brain', () => {
+  const expected = render(Brain, { size: 15 });
+  assert.equal(render(icons.Icon, { name: 'think', size: 15 }), expected);
+  assert.equal(render(icons.ComposerIcon, { kind: 'thinking' }), expected);
+  assert.match(readFileSync(new URL('ThinkingIcon.tsx', desktop), 'utf8'), /<Brain\b/);
 });
-test('web tool geometry and all tool cases match the desktop source',()=>{
- const webBody=section(web,'function toolIconPaths','/** 工具图标与桌面端');
- const pcBody=section(desktop,'function toolIconPaths','// ── Block types');
- const normalized=s=>s.replace(/: (?:React\.ReactElement|JSX\.Element) \| null/,'').replace(/\s+/g,'');
- assert.equal(normalized(webBody),normalized(pcBody));
+
+// Compare tool names and icon identities, not whitespace, JSX props or the order of switch branches.
+function tools(text, entry = 'ToolIcon') {
+  const body = text.split('function ' + entry + '(')[1].split('\n}')[0];
+  const map = {};
+  for (const [group, icon] of body.matchAll(/(?:case ['"][^'"]+['"]:\s*)+return\s+\(?\s*<?(\w+)/g)) {
+    for (const [, name] of group.matchAll(/case ['"]([^'"]+)['"]/g)) {
+      map[name] = /^(WorldSearch|WorldDownload|PhotoAi)$/.test(icon) ? 'svg' : icon.replace(/^ImageIcon$/, 'Image');
+    }
+  }
+  assert.equal(Object.keys(map).length, [...body.matchAll(/case ['"]/g)].length);
+  assert.equal(map.task, 'Bot');
+  return map;
+}
+
+test('web tool glyphs match desktop, retaining the three Tabler geometries', () => {
+  const chat = readFileSync(new URL('ChatBlocks.tsx', desktop), 'utf8');
+  const names = tools(web);
+  assert.deepEqual(names, tools(chat));
+  const tabler = ['web_search', 'web_fetch', 'describe_image'];
+  assert.equal(paths(web).filter(path => path !== "M1 1l14 7-14 7 4-7-4-7z").length, 19);
+  for (const name of tabler) {
+    const block = chat.split(`case "${name}":`)[1].split('</svg>')[0];
+    assert.deepEqual(paths(render(icons.ToolIcon, { name })), paths(block), name);
+  }
+  for (const [name, icon] of Object.entries(names)) {
+    const html = render(icons.ToolIcon, { name });
+    assert.match(html, /aria-hidden="true"/, name);
+    assert.match(html, /width="13" height="13"/, name);
+    assert.equal(html.includes('lucide-'), icon !== 'svg', name);
+  }
+  for (const name of ['mcp__example__tool', 'search_mcp_tools', 'call_mcp_tool']) {
+    assert.match(render(icons.ToolIcon, { name }), /lucide-plug/);
+  }
+  assert.equal(render(icons.ToolIcon, { name: 'unknown' }), '');
 });
-test('all explicit web Icon names have a defined shape',()=>{
- const entries=section(web,'const PATHS:','/** 图标尺寸');const defined=new Set([...entries.matchAll(/^\s+(\w+):\s*'/gm)].map(m=>m[1]));
- const walk=dir=>readdirSync(dir,{withFileTypes:true}).flatMap(entry=>entry.isDirectory()?walk(path.join(dir,entry.name)):(entry.name.endsWith('.tsx')?[path.join(dir,entry.name)]:[]));
- for(const file of walk(path.join(root,'resources/em-mobile-web/src'))){
-  for(const match of readFileSync(file,'utf8').matchAll(/<Icon\s+name="([^"]+)"/g))assert.ok(defined.has(match[1]),`${file}: ${match[1]}`);
- }
+
+test('native tool and thinking icons stay aligned when its checkout is present', { skip: !existsSync(native) }, () => {
+  const mobile = readFileSync(native, 'utf8');
+  assert.match(mobile, /brain:.*component: Brain/);
+  assert.deepEqual(paths(mobile.split('function WorldSearch(')[1].split('function toolIconShape(')[0]), paths(web).filter(path => path !== "M1 1l14 7-14 7 4-7-4-7z"));
+  assert.deepEqual(tools(mobile, 'toolIconShape'), tools(web));
 });
-test('native and desktop tool icon sets and brain paths stay aligned when native checkout is present',t=>{
- const native=path.join(root,'../EasyMintMobile/src/components/icons.tsx');if(!existsSync(native))return t.skip('原生仓库未在旁边');
- const s=readFileSync(native,'utf8');const nativeBrain=section(s,'const BRAIN:', '/** 机器人');assert.deepEqual(paths(nativeBrain),paths(brain));
- const cases=text=>new Set([...text.matchAll(/case ["']([^"']+)["']/g)].map(m=>m[1]));
- assert.deepEqual([...cases(section(s,'function toolIconShape','/** 工具标题图标'))].sort(),[...cases(section(desktop,'function toolIconPaths','// ── Block types'))].sort());
+
+test('all explicit UI icon names render accessible decorative SVGs', () => {
+  const src = new URL('../src/', import.meta.url);
+  for (const file of readdirSync(src, { recursive: true }).filter(file => file.endsWith('.tsx'))) {
+    const text = readFileSync(new URL(file, src), 'utf8');
+    for (const [, name] of text.matchAll(/<Icon\s+name="([^"]+)"/g)) {
+      const html = render(icons.Icon, { name });
+      assert.match(html, /lucide-/, name);
+      assert.match(html, /aria-hidden="true"/, name);
+    }
+  }
+});
+
+test('model motion is opt-in and permission, send and stop stay distinct', () => {
+  assert.match(render(icons.ModelGlyph, { animated: true }), /lucide-share-2 model-glyph is-animated/);
+  assert.doesNotMatch(render(icons.ComposerIcon, { kind: 'model' }), /is-animated/);
+  for (const [permission, glyph] of Object.entries({ readonly: 'lock', standard: 'check', full: 'alert' })) {
+    assert.match(render(icons.ComposerIcon, { kind: 'permission', permission }), new RegExp('lucide-shield-' + glyph));
+  }
+  assert.match(render(icons.SendIcon, { stop: false }), /width="14".*M1 1l14 7-14 7 4-7-4-7z/);
+  assert.match(render(icons.SendIcon, { stop: true }), /width="16".*lucide-square/);
 });

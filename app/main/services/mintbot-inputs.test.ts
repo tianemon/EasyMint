@@ -149,3 +149,57 @@ it("replaces only the explicitly republished source card in the same message, re
     expect(reopened.deliveredFile(first.id)?.path).toBe(first.path);
   }finally{rmSync(root,{recursive:true,force:true});}
 });
+
+it("records a channel introduction once per host and drops its reply reference on reset", () => {
+  const root=mkdtempSync(path.join(tmpdir(),"em-mibo-welcome-"));
+  try {
+    const host=new MintBotInputs(root,"current");
+    const msg=(id:string)=>({id,text:"你好",clientId:"paired",files:[]});
+    host.accept(msg("failed"));
+    expect(host.claimNext()?.id).toBe("failed");
+    host.finish("failed","failed");
+    host.accept(msg("first"));
+    expect(host.claimNext()?.id).toBe("first");
+    expect(host.recordChannelWelcome("first","assistant-entry","介绍")).toBe(true);
+    expect(host.recordChannelWelcome("first","replacement","wrong")).toBe(false);
+    expect(new MintBotInputs(root,"current").channelWelcome()).toEqual({entryId:"assistant-entry",text:"介绍"});
+    host.clearHistory();
+    expect(host.channelWelcome()).toBeUndefined();
+    expect(new MintBotInputs(root,"fresh-generation").recordChannelWelcome("fresh","new-reply","介绍")).toBe(false);
+  } finally { rmSync(root,{recursive:true,force:true}); }
+});
+
+it("does not introduce channels to an established owner chat on upgrade", () => {
+  const root=mkdtempSync(path.join(tmpdir(),"em-mibo-welcome-upgrade-"));
+  try {
+    const host=new MintBotInputs(root,"current");
+    host.accept({id:"old",text:"你好",clientId:"paired",files:[]});
+    expect(host.claimNext()?.id).toBe("old");
+    host.finish("old","done");
+    expect(host.recordChannelWelcome("new","new-reply","介绍")).toBe(false);
+    expect(host.channelWelcome()).toBeUndefined();
+  } finally { rmSync(root,{recursive:true,force:true}); }
+});
+
+it("lets an active private turn stage evidence but only a completed turn can authorize background use",()=>{
+  const root=mkdtempSync(path.join(tmpdir(),"mibo-candidate-origin-"));
+  try{
+    const owner=randomUUID(),peer=randomUUID(),inputs=new MintBotInputs(root,randomUUID());
+    inputs.accept({id:"ordinary",clientId:owner,text:"普通聊天",files:[]});
+    expect(inputs.candidateInput("ordinary",owner,"record")).toBe(false);
+    inputs.claimNext();
+    expect(inputs.candidateInput("ordinary",owner,"record")).toBe(true);
+    expect(inputs.candidateInput("ordinary",owner,"process")).toBe(false);
+    expect(inputs.candidateInput("ordinary",peer,"record")).toBe(false);
+    inputs.finish("ordinary","stopped");
+    expect(inputs.candidateInput("ordinary",owner,"process")).toBe(false);
+    inputs.accept({id:"steer",clientId:owner,text:"补充聊天",files:[]});
+    inputs.markModelRead("steer",true);
+    expect(inputs.candidateInput("steer",owner,"record")).toBe(true);
+    expect(inputs.candidateInput("steer",owner,"process")).toBe(false);
+    inputs.finishSteered("steer","done");
+    expect(inputs.candidateInput("steer",owner,"process")).toBe(true);
+    inputs.clearHistory();
+    expect(inputs.candidateInput("steer",owner,"process")).toBe(false);
+  }finally{rmSync(root,{recursive:true,force:true});}
+});

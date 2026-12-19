@@ -13,6 +13,7 @@ const fs = require("node:fs");
 const { execFile } = require("node:child_process");
 const { promisify } = require("node:util");
 const esbuild = require("esbuild");
+const { packageMiBo, resolveMiBoVersion } = require("./package-mibo.cjs");
 
 const ROOT = path.join(__dirname, "..");
 
@@ -73,7 +74,7 @@ function mainOptions(overrides = {}) {
     // 保留中文原字节即可降到 1MiB 提示线内，也保留未压缩产物的可读堆栈。
     charset: "utf8",
     outfile: path.join(ROOT, "app/main/dist/main.cjs"),
-    define: { "process.env.EASYMINT_STANDALONE": '"false"' },
+    define: { "process.env.EASYMINT_STANDALONE": '"false"', __MIBO_BUILD_VERSION__: JSON.stringify(resolveMiBoVersion()) },
     external: EXTERNALS,
     ...overrides,
   };
@@ -81,7 +82,7 @@ function mainOptions(overrides = {}) {
 
 function preloadOptions(overrides = {}) {
   return {
-    entryPoints: {preload:path.join(ROOT, "app/preload/index.ts"),"companion-result":path.join(ROOT,"app/preload/companion-result.ts"),"companion-actor":path.join(ROOT,"app/preload/companion-actor.ts")},
+    entryPoints: {preload:path.join(ROOT, "app/preload/index.ts"),"companion-result":path.join(ROOT,"app/preload/companion-result.ts"),"companion-actor":path.join(ROOT,"app/preload/companion-actor.ts"),"companion-flight":path.join(ROOT,"app/preload/companion-flight.ts")},
     bundle: true, platform: "node", format: "cjs",
     outdir: path.join(ROOT, "app/preload/dist"), outExtension:{".js":".cjs"},
     external: ["electron"],
@@ -101,6 +102,20 @@ function windowsSandboxWorkerOptions(overrides = {}) {
     external: EXTERNALS,
     ...overrides,
   };
+}
+
+// Copy just the portable LSTM build and compressed English/Chinese data, not the full npm suites.
+async function prepareConnectionOcr(output = path.join(ROOT, "app/main/dist/connection-ocr")) {
+  await fs.promises.mkdir(output, { recursive: true });
+  const copy = (from, name) => fs.promises.copyFile(from, path.join(output, name));
+  await copy(path.join(ROOT, "app/main/services/connection-ocr-worker.cjs"), "worker.cjs");
+  for (const name of ["tesseract-core-lstm.js", "tesseract-core-lstm.wasm", "LICENSE"]) {
+    await copy(require.resolve("tesseract.js-core/" + name), name.replace(/\.js$/, ".cjs"));
+  }
+  for (const lang of ["eng", "chi_sim"]) {
+    const name = lang + ".traineddata.gz";
+    await copy(require.resolve("@tesseract.js-data/" + lang + "/4.0.0_best_int/" + name), name);
+  }
 }
 
 async function buildMacNativeModules() {
@@ -136,7 +151,7 @@ function miboHostOptions(overrides = {}) {
   return mainOptions({
     entryPoints: [path.join(ROOT, "app/main/mibo-host-entry.ts")],
     outfile: path.join(ROOT, "app/main/dist/mibo-host.cjs"),
-    define: { "process.env.EASYMINT_STANDALONE": '"true"' },
+    define: { "process.env.EASYMINT_STANDALONE": '"true"', __MIBO_BUILD_VERSION__: JSON.stringify(resolveMiBoVersion()) },
     external: EXTERNALS.filter(name => name !== "electron"),
     plugins: [{
       name: "mibo-node-platform",
@@ -153,11 +168,11 @@ function miboHostOptions(overrides = {}) {
 async function buildMiBoHost(overrides = {}) {
   const options = miboHostOptions(overrides);
   const result = await esbuild.build(options);
-  await require("./package-mibo.cjs").packageMiBo(options.outfile);
+  await packageMiBo(options.outfile, JSON.parse(options.define.__MIBO_BUILD_VERSION__));
   return result;
 }
 
-module.exports = { buildMacNativeModules, buildMiBoHost, diagramWorkerOptions, EXTERNALS, mainOptions, miboHostOptions, preloadOptions, windowsSandboxWorkerOptions, windowsMxcWorkerOptions, reportBundle };
+module.exports = { buildMacNativeModules, buildMiBoHost, prepareConnectionOcr, diagramWorkerOptions, EXTERNALS, mainOptions, miboHostOptions, preloadOptions, windowsSandboxWorkerOptions, windowsMxcWorkerOptions, reportBundle };
 
 /**
  * esbuild 会给 **≥ 1 MiB** 的产物加 ⚠️。出处：esbuild `internal/logger/logger.go`
@@ -243,6 +258,7 @@ if (require.main === module) {
   if (target === "main") {
     Promise.all([
       buildMacNativeModules(),
+      prepareConnectionOcr(),
       esbuild.build(mainOptions({ logLevel: "info", metafile: true })),
       esbuild.build(windowsSandboxWorkerOptions({ logLevel: "info", metafile: true })),
       esbuild.build(windowsMxcWorkerOptions({ logLevel: "info", metafile: true })),

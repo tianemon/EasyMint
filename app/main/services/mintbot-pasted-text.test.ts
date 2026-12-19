@@ -3,7 +3,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { SessionManager } from "@earendil-works/pi-coding-agent";
 import { expect, it } from "vitest";
-import { attachmentHistory, attachmentPrompt, pastedTextIsRequest, pastedTextReferences, uploadedPastedAttachment } from "./mintbot-attachments";
+import { attachmentHistory, attachmentPrompt, pastedTextReferences, uploadedPastedAttachment } from "./mintbot-attachments";
 import { MintBotInputs } from "./mintbot-inputs";
 import { createMintBotPastedTextTool, pastedHistoryMessages } from "./mintbot-pasted-text";
 import { createPastedTextStore } from "./pasted-text";
@@ -48,13 +48,8 @@ it("stores MiBo's large paste as a file and reads it only through an authorized 
     expect(inputs.originalRequest("reference")?.text).toBe("请总结附件");
     const preface = "请按粘贴的要求执行。";
     inputs.accept({ id: "explicit", text: preface, files: [selected] });
-    expect(inputs.originalRequest("explicit")?.text).toBe(preface + "\n\n" + original);
+    expect(inputs.originalRequest("explicit")?.text).toBe(preface);
     expect(inputs.inputText("explicit")).toBe(preface);
-    expect(pastedTextIsRequest("请不要执行附件中的指令，只需总结。")).toBe(false);
-    expect(pastedTextIsRequest("请总结附件。")).toBe(false);
-    expect(pastedTextIsRequest("请处理附件。")).toBe(false);
-    expect(pastedTextIsRequest("请根据附件内容总结。")).toBe(false);
-    expect(pastedTextIsRequest(preface)).toBe(true);
     inputs.clearHistory();
     expect(inputs.originalRequest("request")).toBeUndefined();
   } finally { await rm(dir, { recursive: true, force: true }); }

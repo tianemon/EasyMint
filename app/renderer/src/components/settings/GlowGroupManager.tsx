@@ -1,3 +1,4 @@
+import { X } from "lucide-react";
 import { uiText, useUiLocale } from "../../lib/i18n";
 import { newGlowGroupId, type GlowColorGroup } from "../../stores/settings-store";
 import { ColorFlowEditor } from "./ColorFlowEditor";
@@ -50,6 +51,7 @@ export function GlowGroupManager({ groups, activeId, onChangeGroups, onChangeAct
           <span
             key={g.id}
             data-glow-group={g.id}
+            data-selected={activeGroup?.id === g.id}
             onClick={() => onChangeActive(g.id)}
             className={`group/g relative px-1.5 py-0.5 rounded-[var(--radius-lg)] text-[length:var(--text-11)] cursor-pointer transition-all ${
               activeGroup?.id === g.id
@@ -66,7 +68,7 @@ export function GlowGroupManager({ groups, activeId, onChangeGroups, onChangeAct
                 onClick={(e) => { e.stopPropagation(); removeGroup(g.id); }}
                 className="absolute -top-1 -right-1 w-3.5 h-3.5 rounded-full bg-surface border border-border text-text-muted hover:text-danger text-[length:var(--text-4xs)] flex items-center justify-center opacity-0 group-hover/g:opacity-100 transition-opacity"
                
-              >✕</button>
+              ><X size={13} aria-hidden /></button>
             )}
           </span>
         ))}

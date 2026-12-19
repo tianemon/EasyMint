@@ -1,6 +1,10 @@
+import { composerEnterMode } from "./chat-utils";
+import { chatDocumentAccept, chatImageAccept } from "@shared/chat-upload-types";
+import type { OutputMode } from "@shared/collaboration";
+import { Check, ChevronDown, LoaderCircle, ShieldAlert, ShieldCheck, ShieldLock, Square } from "lucide-react";
 import { ChatAttachmentChip } from "./ChatAttachmentChip";
 import { ChatInputCard, ChatSendButton, ChatTextarea } from "./ChatInputCard";
-import { VoiceInputButton, type DictationSendControl } from "./VoiceInputButton";
+import { VoiceInputButton, type DictationSendControl, type VoicePhase } from "./VoiceInputButton";
 import { ChatModelPicker } from "./ChatModelPicker";
 import { uiText, useUiLocale } from "../lib/i18n";
 import { memo, useRef, useState, useCallback, useEffect, useId, useLayoutEffect } from "react";
@@ -27,7 +31,7 @@ import { clipboardFiles } from "../lib/clipboard-files";
 import { isLargePastedText, restorePastedText } from "@shared/pasted-text";
 import { useAssets } from "./chat-assets/asset-context";
 import { AssetIcon } from "./chat-assets/AssetIcon";
-import { assetGlyph } from "../lib/asset-glyph";
+import { AssetGlyph } from "../lib/asset-glyph";
 import { useEnvironment } from "./env/useEnvironment";
 
 interface AttachItem { name: string; path: string; dataUrl?: string; kind: "image" | "doc"; }
@@ -62,6 +66,8 @@ interface ChatInputProps {
   onModelChange: (model: string, thinkingLevel?: string) => Promise<void> | void;
   thinkingLevel: string;
   /** 当前模型支持的思考等级，其他模型在悬停时按需读取。 */
+  outputMode?: OutputMode;
+  onOutputModeChange?: (mode: OutputMode) => void;
   thinkingLevels?: string[] | null;
 }
 
@@ -91,17 +97,9 @@ const PERMISSION_LABEL: Record<PermissionMode, { text: string; tip: string; desc
 const PERMISSION_MODES: PermissionMode[] = ["readonly", "standard", "full"];
 
 function PermissionShieldIcon({ mode, className }: { mode: PermissionMode; className?: string }): JSX.Element {
+  const ShieldIcon = mode === "full" ? ShieldAlert : mode === "readonly" ? ShieldLock : ShieldCheck;
   return (
-    <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" className={className} aria-hidden="true">
-      <path d="M20 13c0 5-3.5 7.5-7.66 8.95a1 1 0 0 1-.67-.01C7.5 20.5 4 18 4 13V6a1 1 0 0 1 1-1c2 0 4.5-1.2 6.24-2.72a1.17 1.17 0 0 1 1.52 0C14.51 3.81 17 5 19 5a1 1 0 0 1 1 1z" />
-      {mode === "full" ? (
-        <><path d="M12 8v4" /><path d="M12 16h.01" /></>
-      ) : mode === "readonly" ? (
-        <><rect x="9" y="11" width="6" height="5" rx="1" /><path d="M10.5 11V9.5a1.5 1.5 0 0 1 3 0V11" /></>
-      ) : (
-        <path d="m9 12 2 2 4-4" />
-      )}
-    </svg>
+    <ShieldIcon size={15} className={className} aria-hidden="true" />
   );
 }
 
@@ -211,13 +209,13 @@ function PermissionModePicker({ value, onChange }: { value: PermissionMode; onCh
         }}
         className={`permission-mode-trigger ${color}`}
         aria-label={uiText("ui.ChatInput.permissionMode", { v0: current.text })}
-        title={value === "standard" && isWindows ? current.tip : undefined}
+        data-em-tooltip={value === "standard" && isWindows ? current.tip : undefined}
         aria-haspopup="menu"
         aria-expanded={open}
       >
         <PermissionShieldIcon mode={iconMode(value)} />
         <span className="permission-mode-trigger-label">{current.text}</span>
-        <svg className={`permission-mode-chevron ${open ? "rotate-180" : ""}`} width="12" height="12" viewBox="0 0 12 12" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="m3 4.5 3 3 3-3" /></svg>
+        <ChevronDown size={12} className={`permission-mode-chevron ${open ? "rotate-180" : ""}`} aria-hidden="true" />
       </button>
       {open && position && createPortal(
         <div
@@ -246,7 +244,7 @@ function PermissionModePicker({ value, onChange }: { value: PermissionMode; onCh
                   <span className="permission-mode-option-title">{item.text}</span>
                   <span className="permission-mode-option-description">{item.description}</span>
                 </span>
-                {selected && <svg className="shrink-0 text-accent" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.4" strokeLinecap="round" strokeLinejoin="round" aria-label={uiText("ui.ChatInput.selected")}><path d="m5 12 4 4L19 6" /></svg>}
+                {selected && <Check size={14} strokeWidth={2.4} className="shrink-0 text-accent" aria-label={uiText("ui.ChatInput.selected")} />}
               </button>
             );
           })}
@@ -270,7 +268,7 @@ interface AttachPreviewProps {
 
 function AttachPreview_({ attaches, setAttaches, onPreview, onRemoveAttachment }: AttachPreviewProps): JSX.Element {
   return <div className="flex flex-wrap items-end gap-1.5">
-    {attaches.map((item,index) => <ChatAttachmentChip key={index} name={item.name}
+    {attaches.map((item,index) => <ChatAttachmentChip key={item.path || index} name={item.name} path={item.path}
       image={item.kind === "image" ? item.dataUrl : undefined} onPreview={onPreview}
       onRemove={() => { void Promise.resolve().then(() => onRemoveAttachment?.(item)).then(() => {
         setAttaches(previous => previous.filter(file => file !== item));
@@ -292,12 +290,13 @@ export const ChatInput = memo(function ChatInput({
   queueItems, onQueueAction,
   imgInputRef, docInputRef, onImgChange, onDocChange, onPreviewImage,
   permissionMode, onPermissionModeChange, chatModel, onModelChange,
-  thinkingLevel, thinkingLevels,
+  thinkingLevel, thinkingLevels, outputMode, onOutputModeChange,
   sessionId, onStatsClick, draftKey, newConversationDraftKey,
-}: ChatInputProps & { sessionId: string; onStatsClick: () => void }): JSX.Element {
+}: ChatInputProps & { sessionId: string; onStatsClick: (anchor: HTMLButtonElement) => void }): JSX.Element {
   useUiLocale();
   const dictationControl=useRef<DictationSendControl>(null);
-  const [dictationPending,setDictationPending]=useState(false);
+  const [voicePhase, setVoicePhase] = useState<VoicePhase>("idle");
+  const dictationPending = voicePhase !== "idle";
   const [input, setInput, getInput] = useComposerDraft(draftKey, newConversationDraftKey);
   const currentDraft = useRef({ key: draftKey, setInput });
   currentDraft.current = { key: draftKey, setInput };
@@ -350,7 +349,7 @@ export const ChatInput = memo(function ChatInput({
   // 流光环绕动画活跃:回合进行 ∪ 子 Agent 运行 ∪ 后台 shell 运行(替代状态栏常驻符号动画)
   const agentActive = useDelegationStore((s) => s.agentTasks.some((t) => !t.sessionId || t.sessionId === sessionId));
   const shellActive = useDelegationStore((s) => s.shellTasks.some((t) => !t.sessionId || t.sessionId === sessionId));
-  const glowActive = busy || agentActive || shellActive;
+  const glowActive = active && (busy || agentActive || shellActive);
 
   // 输入历史导航
   const HISTORY_KEY = "easymint_input_history";
@@ -443,6 +442,10 @@ export const ChatInput = memo(function ChatInput({
     rememberInput(text);void onSend(text);setInput("");textareaRef.current?.focus();
   };
   const handleKeyDown = useCallback((e: React.KeyboardEvent) => {
+    const enterMode = composerEnterMode({
+      key: e.key, shiftKey: e.shiftKey, altKey: e.altKey, metaKey: e.metaKey, ctrlKey: e.ctrlKey,
+      composing: e.nativeEvent.isComposing, busy, platform: window.electronAPI.platform,
+    });
     // ↑↓ 历史导航
     if (e.key === "ArrowUp" && !e.shiftKey) {
       e.preventDefault();
@@ -464,15 +467,14 @@ export const ChatInput = memo(function ChatInput({
         historyPosRef.current = -1;
         setInput(savedInputRef.current);
       }
-    } else if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) {
+    } else if (enterMode) {
       e.preventDefault();
       // busy 时允许发送 = 插话打断（走 steer,对齐 cc interrupt 语义）；仅 inputDisabled 拦截
       if (inputDisabled || pendingQueueSend.current || pendingPastes.current || pendingRestores.current.length || pastedDraftStatus) return;
       if(dictationControl.current?.finishForSend())return;
       const text = getInput();
       if (text.trim() || attaches.length > 0) {
-        const queueShortcut = window.electronAPI.platform === "darwin" ? e.metaKey : e.ctrlKey;
-        if (queueShortcut && !e.altKey) {
+        if (enterMode === "followUp") {
           void enqueueInput();
         } else {
           rememberInput(text);
@@ -482,7 +484,7 @@ export const ChatInput = memo(function ChatInput({
         textareaRef.current?.focus();
       }
     }
-  }, [input, attaches, onSend, inputDisabled, pastedDraftStatus, getInput, setInput, enqueueInput, rememberInput]);
+  }, [input, attaches, onSend, busy, inputDisabled, pastedDraftStatus, getInput, setInput, enqueueInput, rememberInput]);
 
   const queueModifier = window.electronAPI?.platform === "darwin" ? "⌘" : "Ctrl";
   return <>
@@ -493,7 +495,7 @@ export const ChatInput = memo(function ChatInput({
       {compacting && (
         <div className="absolute inset-0 z-float rounded-[var(--radius-lg)] bg-surface/70 backdrop-blur-[2px] flex items-center justify-center">
           <div className="flex items-center gap-2">
-            <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5" className="w-4 h-4 text-accent animate-spin"><circle cx="8" cy="8" r="6" strokeOpacity="0.3"/><path d="M8 2a6 6 0 015.5 3.5" strokeLinecap="round"/></svg>
+            <LoaderCircle className="w-4 h-4 text-accent animate-spin" aria-hidden="true" />
             <span className="text-sm text-text-secondary font-medium">{uiText("ui.ChatInput.compactingContextPleaseWait")}</span>
           </div>
         </div>
@@ -507,13 +509,10 @@ export const ChatInput = memo(function ChatInput({
           {uiText("ui.ChatInput.pastedDraftReadFailed")} <button type="button" className="underline" onClick={onRetryPastedDraft}>{uiText("ui.ChatPanel.retry")}</button>
         </div>}
         {reference && (
-          <div className="em-composer-reference" title={referenceTitle}>
-            <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.3"
-              strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-              <path d={assetGlyph(reference.name, reference.stamp?.kind)} />
-            </svg>
+          <div className="em-composer-reference" data-em-tooltip={referenceTitle}>
+            <AssetGlyph filename={reference.name} kind={reference.stamp?.kind} />
             <span id={referenceId} aria-label={referenceTitle}>{reference.name}</span>
-            <button type="button" aria-label={uiText("assets.clear")} title={uiText("assets.clear")}
+            <button type="button" aria-label={uiText("assets.clear")} data-em-tooltip={uiText("assets.clear")}
               onClick={() => {
                 assets?.select(null);
                 textareaRef.current?.focus({ preventScroll: true });
@@ -545,8 +544,8 @@ export const ChatInput = memo(function ChatInput({
       </div>
       {/* 下半：工具栏 */}
       <div className="input-bar">
-        <input ref={imgInputRef} type="file" accept="image/png,image/jpeg,image/gif,image/webp,image/bmp,image/svg+xml" multiple className="hidden" onChange={onImgChange} />
-        <input ref={docInputRef} type="file" multiple className="hidden" onChange={onDocChange} accept=".pdf,.doc,.docx,.md,.txt,.csv,.xls,.xlsx,.ts,.tsx,.js,.jsx,.py,.java,.json,.yaml,.yml,.toml,.html,.css,.sh,.env,.cfg" />
+        <input ref={imgInputRef} type="file" accept={chatImageAccept} multiple className="hidden" onChange={onImgChange} />
+        <input ref={docInputRef} type="file" multiple className="hidden" onChange={onDocChange} accept={chatDocumentAccept} />
         <div className="shrink-0">
           <button
             ref={attachTrigger}
@@ -563,7 +562,7 @@ export const ChatInput = memo(function ChatInput({
             <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round"><path d="M21.44 11.05l-9.19 9.19a6 6 0 01-8.49-8.49l9.19-9.19a4 4 0 015.66 5.66l-9.2 9.19a2 2 0 01-2.83-2.83l8.49-8.48"/></svg>
           </button>
           {attachMenuOpen && (
-            <ChatAttachmentMenu anchor={attachTrigger} id={attachMenuId}
+            <ChatAttachmentMenu appearance="balance" anchor={attachTrigger} id={attachMenuId}
               imageLabel={uiText("ui.ChatInput.image")} fileLabel={uiText("ui.ChatInput.document")}
               onClose={() => setAttachMenuOpen(false)}
               onChoose={kind => (kind === "image" ? imgInputRef : docInputRef).current?.click()} />
@@ -583,7 +582,7 @@ export const ChatInput = memo(function ChatInput({
               onOptimize={onOptimizePrompt} onOptimized={applyOptimizedPrompt} />
             <PlanUsageButton />
             <Tooltip tip={ctxTip(ctxPct, ctxWindow)} className="shrink-0">
-              <button type="button" className="ctx-ring cursor-pointer" aria-label={ctxTip(ctxPct, ctxWindow)} onClick={onStatsClick}>
+              <button type="button" className="ctx-ring cursor-pointer" aria-label={ctxTip(ctxPct, ctxWindow)} aria-haspopup="dialog" onClick={(event) => onStatsClick(event.currentTarget)}>
                 <svg width="14" height="14" viewBox="0 0 20 20" aria-hidden="true">
                   <circle className="ctx-ring-track" cx="10" cy="10" r="8"/>
                   <circle className="ctx-ring-fill" cx="10" cy="10" r="8"
@@ -592,21 +591,23 @@ export const ChatInput = memo(function ChatInput({
               </button>
             </Tooltip>
             <ChatModelPicker active={active} model={chatModel} models={availableModels} labels={modelLabels}
-              thinkingLevel={thinkingLevel} thinkingLevels={thinkingLevels} onSelect={onModelChange} />
+              thinkingLevel={thinkingLevel} thinkingLevels={thinkingLevels} onSelect={onModelChange}
+              outputMode={outputMode} onOutputModeChange={onOutputModeChange} />
           </div>
           <div className="composer-send-controls flex shrink-0 items-center gap-2">
-            <VoiceInputButton active={active && !inputDisabled} owner={draftKey} onText={appendDictation} control={dictationControl} onPending={setDictationPending} onReadyToSend={sendComposer} />
+            <VoiceInputButton active={active && !inputDisabled} owner={draftKey} onText={appendDictation} control={dictationControl} onPhaseChange={setVoicePhase} onReadyToSend={sendComposer} />
             {inputDisabled ? (
               <ChatSendButton disabled />
             ) : busy && !dictationPending && !input.trim() && attaches.length === 0 ? (
               // 忙碌且无输入 → 打断按钮；有输入 → 发送按钮（插话打断）
-              <button onClick={onStop} className="stop-btn"><svg className="w-4 h-4" viewBox="0 0 16 16" fill="currentColor"><rect x="3" y="3" width="10" height="10" rx="1"/></svg></button>
+              <button onClick={onStop} className="stop-btn"><Square fill="currentColor" stroke="none" className="w-4 h-4" aria-hidden="true" /></button>
             ) : (
               <Tooltip tip={<span className="queue-shortcut-tip">
                 {uiText("ui.ChatInput.queueShortcut")}
                 <span className="queue-shortcut-keys"><kbd>{queueModifier}</kbd><kbd>Enter</kbd></span>
               </span>}>
                 <ChatSendButton
+                  transcribing={voicePhase === "transcribing"}
                   disabled={preparingPaste || !!pastedDraftStatus || (!dictationPending && !input.trim() && attaches.length === 0)}
                   onClick={() => {
                     if (pendingQueueSend.current || pendingPastes.current || pendingRestores.current.length || pastedDraftStatus) return;

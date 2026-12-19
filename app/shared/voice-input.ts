@@ -7,6 +7,7 @@ export type VoiceInputResult = { ok: true; text: string } | { ok: false; reason:
 export type VoiceHoldShortcut = "press" | "release" | "cancel";
 
 export interface VoiceInputApi {
+  revealKey?(): Promise<string | undefined>;
   configured(): Promise<boolean>;
   canReuseDeepSeekKey(): Promise<boolean>;
   useDeepSeekKey(): Promise<boolean>;

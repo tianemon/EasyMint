@@ -1,3 +1,4 @@
+import { FolderOpen, LoaderCircle } from "lucide-react";
 import { ProjectTabSurface, useMiBoWorkspace } from "../components/MiBoWorkspace";
 import { AssetPanelContent } from "../components/chat-assets/AssetPanel";
 import { AssetWorkspace } from "../components/chat-assets/AssetWorkspace";
@@ -222,16 +223,6 @@ export function ProjectPage(): JSX.Element {
   // 项目切换时检测可运行程序（开启软件/打开项目自动检测）
   useEffect(() => {
     if (projectPath) useProcessStore.getState().detect(projectPath);
-  }, [projectPath]);
-
-  // Mint-D 生成原型后自动打开编辑器
-  useEffect(() => {
-    const unsub = window.electronAPI.editor.onOpenPrototype(({ projectPath: eventPath, filePath: sourceFile }) => {
-      if (!eventPath || eventPath !== projectPath) return;
-      const filePath = sourceFile ?? eventPath + "/prototype/index.html";
-      window.electronAPI.editor.open(filePath);
-    });
-    return () => unsub();
   }, [projectPath]);
 
   // 会话点击序号:conv.get 异步期间点击了其他会话/新建 → 解析结果作废(防乱序激活)
@@ -592,10 +583,7 @@ export function ProjectPage(): JSX.Element {
             ) : (
               <div className="px-5 pb-5 text-center">
                 <div className="mx-auto w-8 h-8 mb-3">
-                  <svg className="animate-spin w-8 h-8 text-accent" viewBox="0 0 24 24" fill="none">
-                    <circle cx="12" cy="12" r="10" stroke="currentColor" strokeWidth="3" className="opacity-25" />
-                    <path d="M12 2a10 10 0 019.95 9" stroke="currentColor" strokeWidth="3" strokeLinecap="round" />
-                  </svg>
+                  <LoaderCircle className="animate-spin w-8 h-8 text-accent" aria-hidden="true" />
                 </div>
                 <p className="text-sm text-text-primary font-medium mb-1">
                   {renamePhase === "copying" ? uiText("ui.ProjectPage.copyingProjectFiles") : uiText("ui.ProjectPage.finishing")}
@@ -641,7 +629,7 @@ export function ProjectPage(): JSX.Element {
                             <span className="text-sm font-medium text-text-primary truncate">{p.name}</span>
                             <span className="shrink-0 text-[length:var(--text-2xs)] text-text-secondary">{uiText("ui.ProjectPage.directoryDeleted2")}</span>
                           </div>
-                          <div className="text-[length:var(--text-11)] text-text-secondary truncate" title={p.path}>{p.path}</div>
+                          <div className="text-[length:var(--text-11)] text-text-secondary truncate" data-em-tooltip={p.path}>{p.path}</div>
                         </div>
                         <button type="button" className="settings-action settings-action--compact"
                           disabled={relocatingId !== null} onClick={() => void handleRelocate(p.id)}>
@@ -653,7 +641,7 @@ export function ProjectPage(): JSX.Element {
                         className={`w-full text-left px-3 py-2.5 pr-9 rounded-[var(--radius-lg)] transition-colors ${p.id === projectId ? "bg-accent-bg" : "hover:bg-surface-hover"}`}
                         onClick={() => openRegisteredProject(p.id)}>
                         <div className={`text-sm font-medium truncate ${p.id === projectId ? "text-accent" : "text-text-primary"}`}>{p.name}</div>
-                        <div className="text-[length:var(--text-11)] text-text-secondary truncate" title={p.path}>{p.path}</div>
+                        <div className="text-[length:var(--text-11)] text-text-secondary truncate" data-em-tooltip={p.path}>{p.path}</div>
                       </button>
                     )}
                     {!openedInWindows.has(p.id) && (
@@ -676,9 +664,7 @@ export function ProjectPage(): JSX.Element {
                   type="button" disabled={relocatingId !== null}
                   onClick={handleBrowseFolder}
                 >
-                  <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5" className="w-4 h-4">
-                    <path d="M2 4a1 1 0 011-1h3l1.5 2H13a1 1 0 011 1v6a1 1 0 01-1 1H3a1 1 0 01-1-1V4z"/>
-                  </svg>
+                  <FolderOpen className="w-4 h-4" aria-hidden="true" />
                   {uiText("ui.ProjectPage.browseFolders")}</button>
               </div>
             </div>

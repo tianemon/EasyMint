@@ -1,3 +1,4 @@
+import { ArrowDown, Folder, LoaderCircle } from "lucide-react";
 import { uiText, useUiLocale } from "../lib/i18n";
 import { memo, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { ansiToHtml } from "../lib/ansi-colors";
@@ -138,10 +139,7 @@ export function OutputWindow({ command, label, running, logs, content, onStop, l
         {/* 头部:命令 + 状态 + 停止(onStop) + 日志路径(logPath) + 关闭 */}
         <div className="flex items-center gap-2 px-4 py-2.5 shrink-0 bg-[var(--color-surface-alt)]">
           {running && (
-            <svg className="animate-spin text-accent shrink-0" width="13" height="13" viewBox="0 0 16 16" fill="none">
-              <circle cx="8" cy="8" r="6" stroke="currentColor" strokeWidth="2" opacity="0.25" />
-              <path d="M14 8a6 6 0 00-6-6" stroke="currentColor" strokeWidth="2" strokeLinecap="round" />
-            </svg>
+            <LoaderCircle size={13} className="animate-spin text-accent shrink-0" aria-hidden="true" />
           )}
           <span className="text-sm font-medium text-text-primary truncate flex-1" >{label || command}</span>
           {label && (
@@ -154,7 +152,7 @@ export function OutputWindow({ command, label, running, logs, content, onStop, l
               className="shrink-0 flex items-center gap-1 max-w-[40%] text-[length:var(--text-2xs)] font-mono text-text-muted hover:text-accent transition-colors"
               
             >
-              <svg viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" className="shrink-0"><path d="M3 7a2 2 0 012-2h4l2 2h8a2 2 0 012 2v8a2 2 0 01-2 2H5a2 2 0 01-2-2V7z"/></svg>
+              <Folder size={12} className="shrink-0" aria-hidden="true" />
               <span className="truncate">{logPath}</span>
             </button>
           )}
@@ -212,7 +210,7 @@ export function OutputWindow({ command, label, running, logs, content, onStop, l
             onClick={scrollToBottom}
             className="absolute right-4 bottom-10 w-8 h-8 rounded-full bg-accent text-text-inverse shadow-lg flex items-center justify-center hover:bg-accent-hover transition-colors"
           >
-            <svg width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round"><path d="M8 3v9M4.5 8.5L8 12l3.5-3.5"/></svg>
+            <ArrowDown size={15} aria-hidden="true" />
           </button>
         )}
       </div>

@@ -63,6 +63,11 @@ export function createDelegation(
   return record;
 }
 
+// Independent turns share the parent's revocation boundary, never its task lifecycle.
+export const activeFollowUps = new Map<string, {
+  parentId: string; file: string; controller: AbortController;
+}>();
+
 export function hasRunningProjectDelegations(matches: (directory: string) => boolean): boolean {
   return [...delegations.values()].some(record =>
     record.status === "running" && record.projectPath !== undefined && matches(record.projectPath));
@@ -106,11 +111,15 @@ export function getOwnedSessionIds(sessionId: string): Set<string> {
       if (childId) owned.add(childId);
     }
   }
+  for (const [id, run] of activeFollowUps) if (run.parentId === resolved) owned.add(id);
   return owned;
 }
 
 /** 中止某主会话的全部运行中委派（调用各子会话 abort）；source 标记真实停止来源。 */
 export function abortDelegations(parentSessionId: string, source?: TaskStopSource): number {
+  if (source === "revoke") {
+    for (const run of activeFollowUps.values()) if (run.parentId === resolveParentSessionId(parentSessionId)) run.controller.abort();
+  }
   const running = getRunningDelegations(parentSessionId);
   for (const r of running) r.abort(source);
   return running.length;

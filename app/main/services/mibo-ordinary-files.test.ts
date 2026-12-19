@@ -15,7 +15,7 @@ it("keeps legacy project consent separate; only confirmed, same-device refs deli
   const files=ordinaryDeviceFiles(grants.fileGrant,()=>[folder]),sig=new AbortController().signal;
   expect(grants.read()).toBe(true);expect(grants.readFiles()).toBe(false);
   await expect(files.search("report",undefined,sig)).rejects.toThrow();
-  grants.changeFiles(true);
+  grants.changeDevice(true);
   expect(miBoDeviceGrants(dir,instance,randomUUID()).readFiles()).toBe(false);
   writeFileSync(path.join(folder,"report.txt"),"synthetic report");
   const {files:[f]}=await files.search("report",undefined,sig);
@@ -25,7 +25,7 @@ it("keeps legacy project consent separate; only confirmed, same-device refs deli
   renameSync(path.join(folder,"report.txt"),path.join(folder,"original.txt"));writeFileSync(path.join(folder,"report.txt"),"replacement");
   await expect(files.read(f.ref,sig)).rejects.toThrow();
   const fresh=(await files.search("report",undefined,sig)).files[0];
-  grants.changeFiles(false);grants.changeFiles(true);await expect(files.open(fresh.ref)).rejects.toThrow();
+  grants.changeDevice(false);grants.changeDevice(true);await expect(files.open(fresh.ref)).rejects.toThrow();
  }finally{rmSync(dir,{recursive:true,force:true});}
 });
 it("never searches outside selected roots, protected locations, links or hardlinks",async()=>{
@@ -38,6 +38,9 @@ it("never searches outside selected roots, protected locations, links or hardlin
   const grant={generation:randomUUID(),folders:[validateOrdinaryFolder(visible)]},f=ordinaryDeviceFiles(()=>grant,()=>[]);
   expect((await f.search("txt",undefined,new AbortController().signal)).files).toEqual([]);
   expect((await f.search("pem",undefined,new AbortController().signal)).files).toEqual([]);
+  for(const relative of ["../outside.txt","/outside.txt",".ssh/hidden.txt","secret.pem","alias.txt","hard.txt","C:\\outside.txt","file.txt:hidden"])
+    await expect(f.read({location:visible,relative,lines:1},new AbortController().signal)).rejects.toThrow();
+  await expect(f.open({location:dir,relative:"outside.txt"})).rejects.toThrow("已授权");
   const systemRoot=path.parse(process.platform==="win32" ? process.env.SystemRoot||"C:\\Windows" : dir).root;
   expect(()=>validateOrdinaryFolder(systemRoot)).toThrow(); expect(()=>validateOrdinaryFolder(privateDir)).toThrow();
  }finally{rmSync(dir,{recursive:true,force:true});}
@@ -56,16 +59,27 @@ it("routes host search, read and ticketed attachment transfer to a real paired w
   await expect.poll(()=>!!worker?.online()).toBe(true);
   await expect(host.ordinarySearch(conn.deviceId,"sample")).rejects.toThrow();
   const folder=path.join(dir,"docs");mkdirSync(folder);writeFileSync(path.join(folder,"sample.txt"),"synthetic bytes");
-  worker.changeFiles(true,[folder]);
+  const g=miBoDeviceGrants(store.getDataDir(),conn.instanceId,conn.deviceId);
+  mkdirSync(g.directory,{recursive:true});
+  writeFileSync(path.join(g.directory,"grants.json"),JSON.stringify({deviceId:conn.deviceId,manageProjects:true,
+    ordinaryFiles:{generation:randomUUID(),folders:[validateOrdinaryFolder(folder)]},documentGrant:randomUUID()}));
+  expect(g.commands()).toBe(false);expect(g.documentGrant()).toBeUndefined();expect(g.readFiles()).toBe(false);
+  worker.changeDevice(true);
   mkdirSync(path.join(folder,"temp"));writeFileSync(path.join(folder,"temp","large.txt"),"longer");writeFileSync(path.join(folder,"temp","small.txt"),"a");
   expect(await host.request(conn.deviceId,"ordinary-file-search",{query:"",location:folder,dir:"temp",sort:"size-asc"})).toMatchObject({files:[{name:"small.txt"},{name:"large.txt"}]});
   const [result]=(await host.ordinarySearch(conn.deviceId,"sample")).files;
   expect((await host.request(conn.deviceId,"ordinary-file-read",{ref:result.ref}))).toMatchObject({text:"synthetic bytes"});
+  writeFileSync(path.join(folder,"lines.txt"),"第一行\r\n第二行\r\n");
+  const direct={location:folder,relative:"lines.txt",lines:1};
+  expect(await host.request(conn.deviceId,"ordinary-file-read",direct)).toEqual({name:"lines.txt",text:"第一行",truncated:true});
+  expect(await host.request(conn.deviceId,"ordinary-file-read",{...direct,lines:2})).toEqual({name:"lines.txt",text:"第一行\r\n第二行",truncated:false});
+  await expect(host.request(conn.deviceId,"ordinary-file-read",{...direct,ref:result.ref})).rejects.toThrow();
   const receipt=await host.ordinaryExport(conn.deviceId,result.ref,randomUUID(),randomUUID());
   expect(receipt.name).toBe("sample.txt");
   await expect((await import("node:fs/promises")).readFile(receipt.path,"utf8")).resolves.toEqual("synthetic bytes");
-  worker.changeFiles(false);
+  worker.changeDevice(false);
   await expect(host.ordinaryExport(conn.deviceId,result.ref,randomUUID(),randomUUID())).rejects.toThrow();
+  await expect(host.request(conn.deviceId,"ordinary-file-read",direct)).rejects.toThrow();
  }finally{worker?.close();await host.close();rmSync(dir,{recursive:true,force:true});}
 });
 
@@ -96,9 +110,17 @@ it("phone fetches the selected PC desktop original with device_files, no project
    const tool=ordinaryFileTool({search:(...args)=>host.ordinarySearch(...args), read:()=>{throw new Error("send does not need a text preview");},
      export:(...args)=>host.ordinaryExport(...args)},()=>{if(!host.device(phone.deviceId))throw new Error("disconnected");},owner,()=>randomUUID(),r=>{published.add(r.id);return r.id;});
    const call=(params:object)=>tool.execute(randomUUID(),{deviceId:pc.deviceId,...params},undefined,undefined,{} as never);
+   const direct=()=>host.ordinaryExportPath(pc.deviceId,{location:"desktop",relative:"资料\\清单.txt"},randomUUID(),owner);
+   const folder=path.join(desktop,"资料");mkdirSync(folder);writeFileSync(path.join(folder,"清单.txt"),original);
    const search=()=>call({action:"search",location:"desktop",query:"open"});
    worker.change(true);await expect(search()).rejects.toThrow("读取本机文件");
-   worker.changeFiles(true);
+   worker.changeDevice(true);
+   const requests=vi.spyOn(host,"request");
+   const directReceipt=await direct();
+   expect(directReceipt).toMatchObject({name:"清单.txt",owner,size:original.length});
+   expect(readFileSync(directReceipt.path)).toEqual(original);
+   expect(requests.mock.calls.map(c=>c[1])).toEqual(["ordinary-file-export"]);
+   requests.mockRestore();
    const message=(await search()).content[0];expect(message?.type).toBe("text");
    const result=JSON.parse((message as {text:string}).text);
    expect(result.files).toHaveLength(1);
@@ -108,6 +130,6 @@ it("phone fetches the selected PC desktop original with device_files, no project
    const delivery=await fetch(url+"/files/"+id,{headers:{authorization:"Bearer "+phone.credential}});
    expect(delivery.status).toBe(200);expect(Buffer.from(await delivery.arrayBuffer())).toEqual(original);
    expect(readFileSync(path.join(desktop,"open.txt"))).toEqual(original);expect(readdirSync(project)).toEqual([]);
-   worker.changeFiles(false);await expect(call({action:"send",ref:file.ref})).rejects.toThrow("读取本机文件");
+   worker.changeDevice(false);await expect(direct()).rejects.toThrow("读取本机文件");await expect(call({action:"send",ref:file.ref})).rejects.toThrow("读取本机文件");
  }finally{fixturePaths.desktop="";worker?.close();await host.close();rmSync(root,{recursive:true,force:true});}
 });

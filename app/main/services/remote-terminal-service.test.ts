@@ -114,7 +114,7 @@ async function sendCommand(
 }
 
 /** 解出下一条服务端事件信封 */
-async function receiveEvent(connection: PhoneConnection): Promise<{ kind: string; payload: { channel: string; data: Record<string, unknown> } }> {
+async function receiveEvent(connection: PhoneConnection): Promise<{ kind: string; payload: { channel: string; data: Record<string, unknown>; eventSequence?: number } }> {
   const response = await waitForMessage(connection.socket);
   const plaintext = decryptRemoteMessage(connection.keys.serverToClient, "s2c", connection.connectionId, {
     sequence: Number(response.sequence),
@@ -123,7 +123,7 @@ async function receiveEvent(connection: PhoneConnection): Promise<{ kind: string
     data: String(response.data),
   });
   expect(plaintext).not.toBeNull();
-  return JSON.parse(plaintext!) as { kind: string; payload: { channel: string; data: Record<string, unknown> } };
+  return JSON.parse(plaintext!) as { kind: string; payload: { channel: string; data: Record<string, unknown>; eventSequence?: number } };
 }
 
 /** 「不应收到」的反向断言：ms 内收不到则 resolve，收到了则 reject */
@@ -155,6 +155,30 @@ describe("RemoteTerminalService", () => {
     expect(payload.ok).toBe(true);
     expect(payload.data.bufferedEvents).toMatchObject([{ type: "message" }]);
     expect(payload.data.bufferedEvents[0]?.eventSequence).toBeGreaterThan(0);
+    connection.socket.close();
+  });
+
+  it("在首次订阅前补齐会话列表的运行状态，不混入其他项目或正文", async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "em-mobile-terminal-"));
+    let latest = 0;
+    const service = new RemoteTerminalService(async () => {
+      const runningEventSequence = appEventBus.currentSequence();
+      appEventBus.publish("session:running-changed", { projectId: "project-1", sessionId: "finished", running: true });
+      latest = appEventBus.publish("session:running-changed", { projectId: "project-1", sessionId: "finished", running: false, path: "/private" }).sequence;
+      appEventBus.publish("session:running-changed", { projectId: "project-2", sessionId: "finished", running: true });
+      return [{ sessionId: "finished", running: true, runningEventSequence }, { sessionId: "other", running: true, runningEventSequence }];
+    }, { port: 0, pairedFile: path.join(dir, "paired.json") });
+    service.on("error", () => {});
+    cleanup.push(() => { service.close(); fs.rmSync(dir, { recursive: true, force: true }); });
+    const connection = await connectPhone(service, await service.createPairingOffer());
+    const response = await sendCommand(connection, 1, {
+      version: 1, sentAt: Date.now(), kind: "command", requestId: "list-catchup",
+      projectId: "project-1", payload: { command: "session.list", data: {} },
+    });
+    expect(response.payload).toEqual({ ok: true, data: [
+      { sessionId: "finished", running: false, runningEventSequence: latest },
+      { sessionId: "other", running: true, runningEventSequence: latest - 2 },
+    ] });
     connection.socket.close();
   });
 
@@ -240,6 +264,22 @@ describe("RemoteTerminalService", () => {
       emittedAt: Date.now(),
     });
     expect((await receiveEvent(connection)).payload.channel).toBe("session:list-changed");
+
+    for (const [running, sequence] of [[true, 20], [false, 21]] as const) {
+      service.forwardAppEvent({
+        sequence, channel: "session:running-changed",
+        data: { projectId: "project-1", sessionId: "session-1", running, content: "never sent" },
+        emittedAt: Date.now(),
+      });
+      const { payload } = await receiveEvent(connection);
+      expect(payload).toMatchObject({ channel: "session:running-changed", eventSequence: sequence });
+      expect(payload.data).toEqual({ projectId: "project-1", sessionId: "session-1", running });
+    }
+    service.forwardAppEvent({
+      sequence: 22, channel: "session:running-changed",
+      data: { projectId: "project-2", sessionId: "session-2", running: true }, emittedAt: Date.now(),
+    });
+    await expect(receiveNothing(connection, 120)).resolves.toBeUndefined();
 
     // 流式正文是高频大载荷（每帧全量累计正文）：没打开该会话就不推——否则手机逐帧解密+解析，JS 线程被吃死
     const streamEvent = {

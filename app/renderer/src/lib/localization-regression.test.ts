@@ -30,9 +30,9 @@ describe("localization regression", () => {
     expect(appText(original)).toContain("用户供应商");
     expect(appText(original)).toContain("Could not save");
     expect(appText(FILE_READ_HINTS.missing)).toBe("File changed or deleted");
-    const english = uiText("ui.AgentTemplateSettings.deleteThisTemplate");
+    const english = uiText("ui.SubagentDrawer.untitled");
     await uiI18n.changeLanguage("zh-CN");
-    expect(appText(english)).toBe("删除此角色？");
+    expect(appText(english)).toBe("未命名任务");
   });
 
   it("retranslates explicitly marked nested errors and leaves identical user names alone", async () => {

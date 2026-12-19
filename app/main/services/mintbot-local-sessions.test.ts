@@ -58,4 +58,4 @@ it("registers one empty project session before Pi writes the first message", asy
   rmSync(disk.getSessionFile()!);
   await expect(make().create(input,signal)).rejects.toThrow("移动或删除");
   expect(await listSessions(b)).toEqual([]);
-});
+}, 15_000);

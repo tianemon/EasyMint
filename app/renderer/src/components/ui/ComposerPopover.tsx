@@ -6,12 +6,13 @@ import { hasOpenModal } from "./Modal";
 const openedEvent = "easymint-composer-popover-opened";
 
 /** Position a popover against the trigger's actual viewport bounds. */
-export function ComposerPopover({ anchor, panel, adjacentPanel, align = "start", side = "auto", reserveEnd = 0, onDismiss, children, className = "", ...props }: {
+export function ComposerPopover({ anchor, panel, adjacentPanel, align = "start", side = "auto", gap = 6, reserveEnd = 0, onDismiss, children, className = "", ...props }: {
   anchor: RefObject<HTMLButtonElement | null>;
   panel: RefObject<HTMLDivElement | null>;
   adjacentPanel?: RefObject<HTMLDivElement | null>;
   align?: "start" | "center" | "end";
   side?: "auto" | "bottom";
+  gap?: number;
   reserveEnd?: number;
   onDismiss: (reason: "escape" | "outside") => void;
   children: ReactNode;
@@ -26,7 +27,7 @@ export function ComposerPopover({ anchor, panel, adjacentPanel, align = "start",
     if (!button || !popup) return;
     const place = () => {
       const rect = button.getBoundingClientRect();
-      const inset = 8, gap = 6;
+      const inset = 8;
       popup.style.maxWidth = reserveEnd ? `${Math.max(0, window.innerWidth - 2 * inset - reserveEnd)}px` : "";
       const width = popup.offsetWidth;
       const left = align === "end" ? rect.right - width : align === "center" ? rect.left + (rect.width - width) / 2 : rect.left;
@@ -54,7 +55,7 @@ export function ComposerPopover({ anchor, panel, adjacentPanel, align = "start",
       window.removeEventListener("resize", place);
       window.removeEventListener("scroll", place, true);
     };
-  }, [anchor, align, side, panel, reserveEnd]);
+  }, [anchor, align, side, gap, panel, reserveEnd]);
 
   useEffect(() => {
     const outside = (event: Event) => {

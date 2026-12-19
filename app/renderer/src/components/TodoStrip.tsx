@@ -1,3 +1,4 @@
+import { ChevronDown, X } from "lucide-react";
 import { uiText, useUiLocale } from "../lib/i18n";
 /**
  * 步骤条（会话步骤）— 输入区上沿，Mint 执行追踪的实时展示（用户只读）。
@@ -127,7 +128,7 @@ export const TodoStrip = memo(function TodoStrip({ sessionId }: { sessionId: str
 
           onClick={() => setDismissed(true)}
         >
-          <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round"><path d="M18 6L6 18M6 6l12 12"/></svg>
+          <X size={11} aria-hidden="true" />
         </button>
         <button
           type="button"
@@ -135,7 +136,7 @@ export const TodoStrip = memo(function TodoStrip({ sessionId }: { sessionId: str
 
           onClick={() => setExpanded((v) => !v)}
         >
-          <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" className={`transition-transform ${expanded ? "rotate-180" : ""}`}><path d="M6 9l6 6 6-6"/></svg>
+          <ChevronDown size={11} className={`transition-transform ${expanded ? "rotate-180" : ""}`} aria-hidden="true" />
         </button>
       </div>
       {expanded && (

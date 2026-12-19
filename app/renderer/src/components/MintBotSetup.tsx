@@ -1,13 +1,13 @@
 import { useState } from "react";
 import { appText, uiText } from "../lib/i18n";
-import { miboArt } from "./mibo-art";
+import type { MintBotStyle } from "@shared/mintbot";
+import { MiBoPreview } from "./MiBoAvatar";
 import { toast } from "./ui/Toast";
 import { MiBoDeviceSettings, MiBoPairingForm } from "./settings/MintBotDevices";
 
 const features = ["conversation", "tasks", "devices"] as const;
-const portrait = miboArt("maid").poster;
 
-export function MintBotSetup({ offline, paused = false, onOpenConnection }: { offline: boolean; paused?: boolean; onOpenConnection?: () => void }) {
+export function MintBotSetup({ offline, style, paused = false, onOpenConnection }: { offline: boolean; style?:MintBotStyle; paused?: boolean; onOpenConnection?: () => void }) {
   const api = window.electronAPI.mintBot;
   const [opening, setOpening] = useState(false);
   const [pairing, setPairing] = useState(false);
@@ -41,7 +41,7 @@ export function MintBotSetup({ offline, paused = false, onOpenConnection }: { of
   </section>;
   return <section className="mintbot-setup" aria-labelledby="mintbot-setup-title">
     <div className="mintbot-setup-content">
-      <img src={portrait} alt="" className="mintbot-setup-figure" />
+      <MiBoPreview style={style} className="mintbot-setup-figure" />
       <h1 id="mintbot-setup-title">{uiText("mintbot.setupTitle")}</h1>
       <p>{uiText(paused ? "mintbot.connectionPaused" : offline ? "mintbot.linkOffline" : "mintbot.setupIntro")}</p>
       <ul className="mintbot-setup-features">

@@ -53,9 +53,8 @@ it("渲染只保留当前一条摘要 + 变更流水，整块不超过上限", (
 it("记录落后于 git 时明确标出，不假装是最新", () => {
   const text = renderProjectSection(parseDevelopLog(SAMPLE), {
     gitLastCommitDate: "2026-11-16",
-    gitCommitsSince: 4,
   });
-  expect(text).toContain("记录落后：2026-11-16 之后还有 4 次提交未记录");
+  expect(text).toContain("记录落后：最近提交日 2026-11-16 晚于记录 2026-11-15");
 });
 
 it("空文本或结构不符时返回空结构，不抛错", () => {
@@ -102,5 +101,24 @@ it("空模板、无效日期及无关章节继续走仓库证据降级",()=>{
     expect(parseDevelopLog(document)).toEqual(EMPTY_DEVELOP_LOG);
     const progress=buildWorkspaceReference({developLog:document,evidence:{hasContent:true,signal:"fixture",git:{head:"abcdef",commits:1,dirty:0,lastCommitAt:0,recent:[]}}})[0]!;
     expect(progress).toContain("仓库现状");expect(progress).toContain("HEAD abcdef");
+  }
+});
+
+it("识别导航顶部遗漏的发布记录，排除代码和后续计划", () => {
+  const doc = ["# 项目", "", "**2026-12-12 已发布**：上线", "", "```md", "**2027-01-01 示例**：示例", "```",
+    SAMPLE, "## 计划", "**2027-01-02 计划**：待定"].join("\n");
+  const section = buildWorkspaceReference({ developLog: doc })[0]!;
+  expect(section).toContain("当前：12/12 已发布");
+  expect(section).not.toContain("2027");
+});
+
+it("新索引或新提交不能把旧快照包装成当前状态", () => {
+  const doc = SAMPLE + "\n| 2026-12-01 | 新记录 |";
+  for (const gitLastCommitDate of [undefined, "2026-12-02"]) {
+    const section = buildWorkspaceReference({ developLog: doc, gitLastCommitDate })[0]!;
+    expect(section).toContain("截至 2026-12-01");
+    expect(section).toContain("历史快照");
+    expect(section).not.toContain("当前：");
+    expect(section.includes("记录落后")).toBe(Boolean(gitLastCommitDate));
   }
 });

@@ -9,7 +9,7 @@ const state=vi.hoisted(()=>({cache:new Map<string,Record<string,unknown>>(),crea
 vi.mock("electron",()=>({app:{isPackaged:false,getPath:()=>os.tmpdir()},BrowserWindow:{getAllWindows:()=>[]}}));
 vi.mock("./session-cache",()=>({readCache:(id:string)=>state.cache.get(id),writeCache:(id:string,value:Record<string,unknown>)=>state.cache.set(id,{...state.cache.get(id),...value}),deleteCache:(id:string)=>state.cache.delete(id)}));
 vi.mock("./ipc-broadcast",()=>({broadcast:(...args:unknown[])=>state.broadcast(...args),broadcastEvent:()=>({sequence:1})}));
-vi.mock("./system-prompt-manager",()=>({getConversationConfig:()=>({main:{nickname:"Fixture",userAddress:"",avatar:"",personality:"",rules:""},modes:state.modes}),conversationPromptBlocks:()=>({}),conversationSettingsUpdate:()=>undefined}));
+vi.mock("./system-prompt-manager",()=>({getConversationConfig:()=>({main:{nickname:"Fixture",userAddress:"",avatar:"",personality:"",rules:""},modes:state.modes}),conversationPromptBlocks:(_ids: string[], _config: unknown, mode?: string)=>({ fixtureOutputMode: mode ?? "standard" }),conversationSettingsUpdate:()=>undefined}));
 vi.mock("./pi-session",()=>({createPiSession:(...args:unknown[])=>state.created(...args),resumePiSession:()=>{throw new Error("No real session is permitted");},listPiSessions:async()=>[],disposePiSession:(...args:unknown[])=>state.disposed(...args)}));
 const fixtures:Array<{root:string;service:AgentService}>=[];
 afterEach(async()=>{for(const fixture of fixtures.splice(0)){await fixture.service.shutdown();fs.rmSync(fixture.root,{recursive:true,force:true});}vi.unstubAllEnvs();vi.restoreAllMocks();state.cache.clear();state.created.mockReset();state.disposed.mockReset();state.broadcast.mockReset();state.modes=[];});
@@ -91,4 +91,26 @@ it("retains a stricter accepted mode if the staging cache disappears after SDK c
  await f.service.sendMessage(f.root,'new',null,'full',{} as never,undefined,undefined,undefined,undefined,undefined,undefined,[],'off');
  expect(state.created.mock.calls.map(call=>call[0].permissionMode)).toEqual(['readonly']);expect(state.disposed).not.toHaveBeenCalled();
  expect(state.cache.get(f.session.sessionId)).toMatchObject({permissionMode:'readonly',memoryMode:'off',collaborationModeIds:[],collaborationModesLocked:true});
+});
+
+it("migrates the first output choice and reads later choices when a device continues the same session", async () => {
+  const f = await setup();
+  // The SDK create hook reads settings via the real ID after its temporary parent ID is rebound.
+  vi.mocked(f.internals.buildExtraTools).mockImplementationOnce(async () => {
+    state.cache.clear();
+    return { tools: [], canUseTool: async () => ({ behavior: "allow" }) };
+  });
+  await f.service.sendMessage(f.root, "先做再说", null, "standard", undefined,
+    undefined, undefined, undefined, undefined, undefined, undefined, [],
+    undefined, undefined, undefined, undefined, undefined, undefined, "minimal");
+  const readSettings = state.created.mock.calls[0]![0].getConversationSettings;
+  expect(state.cache.get(f.session.sessionId)).toMatchObject({ outputMode: "minimal" });
+  expect(readSettings()).toMatchObject({ fixtureOutputMode: "minimal" });
+  // The remote-command route passes only the existing session ID, not a client output preference.
+  state.cache.set(f.session.sessionId, { ...state.cache.get(f.session.sessionId), outputMode: "standard" });
+  f.launch.mockClear();
+  await f.service.sendMessage(f.root, "从另一台设备接着做", f.session.sessionId, "standard", undefined);
+  expect(state.created).toHaveBeenCalledOnce();
+  expect(f.launch).toHaveBeenCalledOnce();
+  expect(readSettings()).toMatchObject({ fixtureOutputMode: "standard" });
 });

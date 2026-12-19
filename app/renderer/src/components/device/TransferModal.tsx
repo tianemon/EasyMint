@@ -1,3 +1,5 @@
+import { Select } from "../Select";
+import { File as FileIcon } from "lucide-react";
 import { DialogCloseButton } from "../ui/DialogCloseButton";
 import { appMessage } from "../../lib/i18n";
 import { appText } from "../../lib/i18n";
@@ -185,16 +187,14 @@ export function TransferModal({ open, deviceId, deviceName, onClose, onSent: _on
           {/* 项目:已打开的项目下拉 + 自由输入 */}
           <div>
             <label className="text-xs text-text-secondary block mb-1">{uiText("ui.TransferModal.chooseProject")}</label>
-            <select
-              className="em-input w-full px-2.5 py-1.5 text-xs text-text-primary mb-1.5"
-              value={projectPath}
-              onChange={(e) => { setProjectPath(e.target.value); setScanResult(null); }}
-            >
-              <option value="">{uiText("ui.TransferModal.chooseAnOpenProject")}</option>
-              {projects.map((p) => (
-                <option key={p.id} value={p.path}>{p.name}</option>
-              ))}
-            </select>
+            <Select block borderless className="mb-1.5"
+              aria-label={uiText("ui.TransferModal.chooseProject")}
+              value={projects.some(project => project.path === projectPath) ? projectPath : ""}
+              onChange={value => { setProjectPath(value); setScanResult(null); }}
+              options={[
+                { value: "", label: uiText("ui.TransferModal.chooseAnOpenProject") },
+                ...projects.map(project => ({ value: project.path, label: project.name })),
+              ]} />
             <div className="flex gap-2">
               <input
                 value={projectPath}
@@ -251,10 +251,7 @@ export function TransferModal({ open, deviceId, deviceName, onClose, onSent: _on
                           checked={selectedSessions.includes(s.file)}
                           onChange={() => toggleSession(s.file)}
                         />
-                        <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" className="shrink-0 text-text-secondary">
-                          <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z" />
-                          <polyline points="14 2 14 8 20 8" />
-                        </svg>
+                        <FileIcon size={12} className="shrink-0 text-text-secondary" aria-hidden="true" />
                         <span className="text-xs text-text-primary truncate flex-1" >{s.name}</span>
                         <span className="text-[length:var(--text-2xs)] text-text-muted shrink-0 tabular-nums">{fmtTime(s.mtime)}</span>
                       </div>

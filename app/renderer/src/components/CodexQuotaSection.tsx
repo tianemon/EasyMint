@@ -40,9 +40,9 @@ function soonestExpiry(items: CodexResetCredit[]): string | undefined {
   return new Date(Math.min(...times)).toISOString();
 }
 
-export function CodexQuotaSection({ active, onPlan }: { active: boolean; onPlan?: (plan: string | undefined) => void }): JSX.Element | null {
+export function CodexQuotaSection({ active, onPlan, providerId, initial }: { providerId: string; initial?: CodexQuotaView; active: boolean; onPlan?: (plan: string | undefined) => void }): JSX.Element | null {
   const locale = useUiLocale();
-  const [quota, setQuota] = useState<CodexQuotaView | null>(null);
+  const [quota, setQuota] = useState<CodexQuotaView | null>(initial ?? null);
   const [reason, setReason] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   // 套餐等级要显示在弹窗标题里（父组件持有），每次渲染同步，避免为它多挂一个 effect
@@ -54,6 +54,13 @@ export function CodexQuotaSection({ active, onPlan }: { active: boolean; onPlan?
   const generation = useRef(0);
   const pending = useRef<Promise<void> | null>(null);
 
+  const apply = useCallback((result: import("@shared/provider-usage").AccountUsageResult) => {
+    if (result.ok && result.providerId === providerId && result.codex) {
+      setQuota(result.codex); setReason(null); onPlanRef.current?.(result.codex.plan);
+    } else if (result.ok || result.reason === "auth" || result.reason === "changed" || result.clearSnapshot) {
+      setQuota(null); onPlanRef.current?.(undefined); setReason("reauth");
+    } else setReason(result.reason);
+  }, [providerId]);
   const load = useCallback(async (force = false): Promise<void> => {
     if (!mounted.current) return;
     if (pending.current) return pending.current;
@@ -61,10 +68,9 @@ export function CodexQuotaSection({ active, onPlan }: { active: boolean; onPlan?
     setRefreshing(true);
     const request = (async () => {
       try {
-        const result = await window.electronAPI.provider.codexQuota(force);
+        const result = await window.electronAPI.provider.usage(providerId, force);
         if (!mounted.current || generation.current !== version) return;
-        if (result.ok) { setQuota(result.quota); setReason(null); onPlanRef.current?.(result.quota.plan); }
-        else setReason(result.reason);
+        apply(result);
       } catch (e) {
         console.error("[CodexQuota] 查询额度失败:", e);
         if (mounted.current && generation.current === version) setReason("network");
@@ -75,27 +81,23 @@ export function CodexQuotaSection({ active, onPlan }: { active: boolean; onPlan?
     pending.current = request;
     try { await request; }
     finally { if (pending.current === request) pending.current = null; }
-  }, []);
+  }, [providerId, apply]);
 
   useEffect(() => {
     mounted.current = active;
     generation.current++;
     if (!active) return;
     void load(true);
-    const refresh = () => { if (document.visibilityState === "visible") void load(true); };
-    // Match the main service's one-minute cache cadence; only while this popup is mounted.
-    const timer = setInterval(refresh, 60_000);
-    window.addEventListener("focus", refresh);
-    document.addEventListener("visibilitychange", refresh);
+    const off = window.electronAPI.provider.onUsageChanged?.((id, result) => {
+      if (id === providerId && !pending.current) apply(result);
+    });
     return () => {
       mounted.current = false;
       generation.current++;
       pending.current = null;
-      clearInterval(timer);
-      window.removeEventListener("focus", refresh);
-      document.removeEventListener("visibilitychange", refresh);
+      off?.();
     };
-  }, [active, load]);
+  }, [active, load, providerId, apply]);
 
   const consume = useCallback(async () => {
     if (!quota) return;

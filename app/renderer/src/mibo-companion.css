@@ -1,10 +1,37 @@
 * { box-sizing: border-box; }
 html, body { width: 100%; height: 100%; margin: 0; overflow: hidden; }
 body { display: grid; padding: 4px; }
-#open { min-width: 0; min-height: 0; }
+#open { position: relative; min-width: 0; min-height: 0; }
 #open { -webkit-app-region: no-drag; touch-action: none; user-select: none; display: grid; place-items: center; border-radius: 10px; cursor: grab; }
 #open[data-dragging] { cursor: grabbing; }
 #open:focus-visible { outline: 2px solid #7372d9; outline-offset: -2px; }
 #avatar { display: block; background-repeat: no-repeat; filter: drop-shadow(0 2px 2px #16162640); }
 
-.mibo-companion,.mibo-sprite { display:block; }
+#avatar.pet-active:has(.pet-message) { display:grid;place-items:center; }
+.pet-message { background:#fafafaeb; border-radius:14px; padding:8px 12px; color:#30293d;
+  font:500 12px/1.4 system-ui,sans-serif; text-align:center; overflow-wrap:anywhere; }
+@media (prefers-reduced-motion: no-preference) {
+  .pet-loading { animation:pet-pulse 1s ease-in-out alternate infinite; }
+}
+@keyframes pet-pulse { from{opacity:.54} to{opacity:1} }
+
+body:has(.pet-active), #open:has(.pet-active) { grid-template:minmax(0,1fr) / minmax(0,1fr); }
+#avatar.pet-active, .pet-stage, .pet-stage canvas { width:100%; height:100%; display:block; }
+#avatar.pet-active { min-width:0; min-height:0; filter:none; }
+.pet-stage { position:relative; pointer-events:none; }
+.pet-stage canvas { position:absolute; inset:0; }
+.pet-speech { position:absolute; top:0; left:50%; transform:translateX(-50%); color:#30293d;
+  padding:5px 9px; border:1px solid #ffffffad; border-radius:12px; background:#fffdf9f2;
+  font:500 clamp(11px,6vw,14px)/1.35 system-ui,sans-serif; text-align:center;
+  width:max-content; max-width:94%; max-height:36%; overflow:hidden; overflow-wrap:anywhere;
+  box-shadow:0 2px 8px #30294222; }
+
+
+.pet-controls-hint { position:absolute; left:2px; right:2px; bottom:2px; z-index:1; opacity:0;
+  pointer-events:none; padding:4px 6px; font-size:clamp(10px,6vw,12px); border-radius:8px; }
+#open:not([data-dragging]):not(:active):hover > .pet-controls-hint,
+#open:focus-visible > .pet-controls-hint { opacity:1; }
+@media (prefers-reduced-motion: no-preference) {
+  .pet-controls-hint { transition:opacity .15s ease; }
+  #open:hover > .pet-controls-hint { transition-delay:.45s; }
+}

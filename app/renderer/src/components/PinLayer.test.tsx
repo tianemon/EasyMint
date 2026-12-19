@@ -3,6 +3,8 @@ import {act} from "react";
 import {createRoot} from "react-dom/client";
 import {it,vi,expect} from "vitest";
 import {PinLayer} from "./PinLayer";
+import {AssetWorkspace} from "./chat-assets/AssetWorkspace";
+import {useAssets} from "./chat-assets/asset-context";
 import {uiText} from "../lib/i18n";
 
 it("opens only the recorded source in the project's message index, including virtualized originals",async()=>{
@@ -14,7 +16,7 @@ it("opens only the recorded source in the project's message index, including vir
   const root=createRoot(container),jump=vi.fn(),missing=vi.fn();
   try{
     await act(async()=>root.render(<PinLayer sessionId="project-test" messages={[{id:73,entryId:"offscreen"},{id:1,entryId:"another"}]} onJump={jump} onMissing={missing}/>));
-    const find=(id:string)=>container.querySelector<HTMLButtonElement>('[data-pin-id="'+id+'"] [title="'+uiText("mibo.pinOriginal")+'"]');
+    const find=(id:string)=>container.querySelector<HTMLButtonElement>('[data-pin-id="'+id+'"] button[aria-label="'+uiText("mibo.pinOriginal")+'"]');
     const card=container.querySelector('[data-pin-id="pin0"]')!;
     expect(card.querySelector("[data-pin-controls]")?.textContent).toBe("");
     expect(card.textContent).toContain("same text");
@@ -72,4 +74,133 @@ it.each(["owned","concurrent","remote","stale","legacy","rejected"])("final chec
     root=createRoot(host);await act(async()=>root.render(panel));
     expect(send).toHaveBeenCalledTimes(calls);
   }finally{await act(async()=>root.unmount());host.remove();Object.assign(window,{electronAPI:prev});vi.unstubAllGlobals();}
+});
+
+it.each([true, false])("pinned file links cannot navigate away (workspace: %s)", async (withWorkspace) => {
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  const prev = window.electronAPI;
+  const sessionId = "pin-file-" + withWorkspace;
+  const source = "[报告][ref] · [交付快照](output.md) · [官网](https://example.org/docs)\n\n[ref]: report.md";
+  const assetId = "12345678-1234-4123-a123-123456789012";
+  Object.assign(window, { electronAPI: { pin: {
+    get: async () => [{id: "file", sourceEntryId: "entry", content: source, title: "报告", x: 30, y: 30, createdAt: 1}],
+    set: async () => {},
+  } } });
+  const host = document.body.appendChild(document.createElement("div"));
+  const root = createRoot(host);
+  const onSource = vi.fn();
+  function Preview() {
+    const item = useAssets()?.viewing;
+    return <output>{item && JSON.stringify(item.target)}</output>;
+  }
+  function Notes() {
+    return <><PinLayer sessionId={sessionId} messages={[]} onJump={vi.fn()} onMissing={vi.fn()}
+      linksByEntry={new Map([["entry", new Map([["output.md", assetId + "/2"]])]])}/><Preview/></>;
+  }
+  try {
+    await act(async () => root.render(withWorkspace
+      ? <AssetWorkspace root="/project" session={sessionId} onSource={onSource}><Notes/></AssetWorkspace>
+      : <Notes/>));
+    const file = host.querySelector<HTMLAnchorElement>('a[data-em-file="report.md"]')!;
+    const click = new MouseEvent("click", { bubbles: true, cancelable: true });
+    await act(async () => { file.querySelector("svg")!.dispatchEvent(click); });
+    expect(click.defaultPrevented).toBe(true);
+    expect(host.querySelector("output")!.textContent).toBe(withWorkspace ? '{"path":"report.md"}' : "");
+    const versioned = host.querySelector<HTMLAnchorElement>("a[data-em-asset]")!;
+    const versionClick = new MouseEvent("click", { bubbles: true, cancelable: true });
+    await act(async () => { versioned.dispatchEvent(versionClick); });
+    expect(versionClick.defaultPrevented).toBe(true);
+    expect(host.querySelector("output")!.textContent).toBe(withWorkspace ? JSON.stringify({assetId,version:2}) : "");
+    const middle = new MouseEvent("auxclick", { button: 1, bubbles: true, cancelable: true });
+    await act(async () => { file.dispatchEvent(middle); });
+    expect(middle.defaultPrevented).toBe(true);
+    expect(host.querySelector<HTMLAnchorElement>('a[href^="https:"]')?.target).toBe("_blank");
+    expect(onSource).not.toHaveBeenCalled();
+  } finally {
+    await act(async () => root.unmount());
+    host.remove();
+    Object.assign(window, { electronAPI: prev });
+    vi.unstubAllGlobals();
+  }
+});
+
+it("starts model pins as edge tabs and lets the user expand them", async () => {
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  const prev = window.electronAPI;
+  const save = vi.fn(async () => {});
+  const rows = ["left", "right"].map(edge => ({id: edge, edge, minimized: true, content: edge,
+    title: edge, x: -1, y: -1, createdAt: 1}));
+  Object.assign(window, {electronAPI:{pin:{get:async()=>rows,set:save}}});
+  const host = document.body.appendChild(document.createElement("div"));
+  const root = createRoot(host);
+  try {
+    await act(async () => root.render(<PinLayer sessionId="initial-edge" messages={[]} onJump={vi.fn()} onMissing={vi.fn()}/>));
+    const left = host.querySelector('[data-pin-id="left"][role="button"]')!;
+    const right = host.querySelector('[data-pin-id="right"][role="button"]')!;
+    expect(left.className).toContain("rounded-r-");
+    expect(right.className).toContain("rounded-l-");
+    expect(host.querySelector("[data-pin-content]")).toBeNull();
+    expect(save).not.toHaveBeenCalled();
+    await act(async () => {
+      left.dispatchEvent(new KeyboardEvent("keydown", {key:"Enter",bubbles:true,cancelable:true}));
+    });
+    expect(host.querySelector('[data-pin-id="left"] [data-pin-content]')?.textContent?.trim()).toBe("left");
+    expect(host.querySelector('[data-pin-id="right"][role="button"]')).not.toBeNull();
+  } finally {
+    await act(async () => root.unmount());host.remove();
+    Object.assign(window,{electronAPI:prev});vi.unstubAllGlobals();
+  }
+});
+
+it("collapses an existing Mint card on the left to the right edge and reopens the same pin", async () => {
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  const prev = window.electronAPI;
+  const pin = {id:"existing", sourceEntryId:"original", content:"keep me", title:"note", x:10, y:42, createdAt:1};
+  const save = vi.fn(async () => {});
+  Object.assign(window, {electronAPI:{pin:{get:async()=>[pin], set:save}}});
+  const host = document.body.appendChild(document.createElement("div"));
+  const root = createRoot(host);
+  try {
+    await act(async () => root.render(<PinLayer sessionId="mint-collapse" messages={[]} onJump={vi.fn()} onMissing={vi.fn()}/>));
+    const card = host.querySelector('[data-pin-id="existing"]')!;
+    Object.defineProperty(host.firstElementChild!, "clientWidth", {value:1000});
+    await act(async () => card.querySelector<HTMLButtonElement>(`[aria-label="${uiText("pin.collapse")}"]`)!.click());
+    expect(save).toHaveBeenLastCalledWith("mint-collapse", [expect.objectContaining({...pin, minimized:true, edge:"right"})]);
+    const tab = host.querySelector<HTMLElement>('[data-pin-id="existing"][role="button"]')!;
+    expect(parseFloat(tab.style.left) + parseFloat(tab.style.width)).toBe(1000);
+    tab.setPointerCapture = vi.fn();
+    await act(async () => {
+      tab.dispatchEvent(new PointerEvent("pointerdown", {bubbles:true, pointerId:1}));
+      tab.dispatchEvent(new PointerEvent("pointerup", {bubbles:true, pointerId:1}));
+    });
+    expect(host.querySelectorAll("[data-pin-id]")).toHaveLength(1);
+    expect(host.querySelector('[data-pin-id="existing"] [data-pin-content]')?.textContent).toContain(pin.content);
+    expect(save).toHaveBeenLastCalledWith("mint-collapse", [expect.objectContaining({id:pin.id, sourceEntryId:pin.sourceEntryId, minimized:false})]);
+  } finally {
+    await act(async () => root.unmount());host.remove();
+    Object.assign(window,{electronAPI:prev});vi.unstubAllGlobals();
+  }
+});
+
+it("refreshes an edited Mint snapshot without exposing editing controls or changing its source", async () => {
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  const previous=window.electronAPI;
+  const host=document.body.appendChild(document.createElement("div"));
+  const root=createRoot(host), jump=vi.fn();
+  let notify: (sid:string)=>void = () => {};
+  const original={id:"note",x:10,y:10,title:"Original",content:"Original message",createdAt:1,sourceEntryId:"source"};
+  const get=vi.fn().mockResolvedValueOnce([original]).mockResolvedValue([{...original,title:"Revised",content:"New body",revision:1}]);
+  Object.assign(window,{electronAPI:{pin:{get,set:async()=>{},onChanged:(fn:typeof notify)=>{notify=fn;return ()=>{};}}}});
+  try {
+    await act(async()=>root.render(<PinLayer sessionId="edited" messages={[{entryId:"source",id:83}]} onJump={jump} onMissing={vi.fn()}/>));
+    await act(async()=>notify("edited"));
+    expect(host.querySelectorAll("[data-pin-id]")).toHaveLength(1);
+    expect(host.querySelector("[data-pin-controls]")?.textContent).toContain("Revised");
+    expect(host.querySelector("[data-pin-content]")?.textContent).toContain("New body");
+    expect(host.querySelector('textarea,input,[contenteditable="true"]')).toBeNull();
+    await act(async()=>host.querySelector<HTMLButtonElement>(`[aria-label="${uiText("mibo.pinOriginal")}"]`)!.click());
+    expect(jump).toHaveBeenCalledWith(83);
+  } finally {
+    await act(async()=>root.unmount());host.remove();Object.assign(window,{electronAPI:previous});vi.unstubAllGlobals();
+  }
 });

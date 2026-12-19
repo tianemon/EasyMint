@@ -1,3 +1,5 @@
+import { codexContextWindows } from "@shared/codex-context";
+import { SecretInput } from "./SecretInput";
 import { DialogCloseButton } from "../ui/DialogCloseButton";
 import { ProviderUsagePreview } from "./ProviderUsagePreview";
 import { uiText, useUiLocale, appText } from "../../lib/i18n";
@@ -108,16 +110,20 @@ export const ProviderForm = forwardRef<ProviderFormHandle, ProviderFormProps>(
     }
     return list;
   });
-  // 官方模型的参数覆盖不再有 UI 写入点(管理区不可编辑官方模型);存量值保存时原样透传
+  const [windowDrafts, setWindowDrafts] = useState<Record<string, number>>({});
   // 自定义供应商字段
   const [baseUrl, setBaseUrl] = useState<string>((initial as any)?.baseUrl || "");
   const [apiType, setApiType] = useState<string>((initial as any)?.apiType || "anthropic-messages");
-  const [showKey, setShowKey] = useState(false);
   // 已拉过官方目录的供应商(时序值:只影响加载去重,不进渲染)
   const loadedProviderRef = useRef<string>("");
   // 可选的模型列表(值 = SDK 请求标识):内置供应商 = 官方目录 + 自添加;自定义 = 自添加
   const extraEntries = normalizeExtraModels(extraModels);
   const extraSdkIds = extraEntries.map((n) => n.id);
+  const windowOptions = (id: string) => !loadCatalog && !extraSdkIds.includes(id)
+    ? codexContextWindows(presetId, id, officialModels?.find(m => m.id === id)?.defaultContextWindow) : [];
+  const choices = windowOptions(model);
+  const sdkWindow = choices[0];
+  const windowValue = windowDrafts[model] ?? initial?.modelOverrides?.[model]?.contextWindow ?? sdkWindow;
   const officialIds = officialModels ? officialModels.map((m) => m.id) : (initial?.models ?? []);
   const availableModels = isCustom
     ? Array.from(new Set(extraSdkIds))
@@ -218,6 +224,10 @@ export const ProviderForm = forwardRef<ProviderFormHandle, ProviderFormProps>(
     const pending = normalizeExtraModels(extraModels)
       .find((n) => !n.entry?.contextWindow || !n.entry?.maxTokens);
     if (pending) { toast(uiText("ui.ProviderSettings.modelHasNoParametersSelectItBelow", { v0: pending.id })); return false; }
+    const modelOverrides = { ...initial?.modelOverrides };
+    for (const [id, contextWindow] of Object.entries(windowDrafts)) {
+      if (windowOptions(id).includes(contextWindow)) modelOverrides[id] = { ...modelOverrides[id], contextWindow };
+    }
     // 模型清单 = SDK 请求标识(id):聊天页切换与主进程解析都按它找模型
     const modelList = isCustom
       ? Array.from(new Set(extraSdkIds))
@@ -235,7 +245,7 @@ export const ProviderForm = forwardRef<ProviderFormHandle, ProviderFormProps>(
       model: model || (modelList[0] ?? ""),
       models: modelList,
       extraModels: extraModels.length > 0 ? extraModels : undefined,
-      modelOverrides: initial?.modelOverrides,
+      modelOverrides: Object.keys(modelOverrides).length ? modelOverrides : undefined,
       createdAt: initial?.createdAt || Date.now(),
       baseUrl: isCustom ? baseUrl.trim() || undefined : initial?.baseUrl,
       apiType: isCustom ? (initial && !initial.apiType && apiType === "anthropic-messages" ? undefined : apiType) : initial?.apiType,
@@ -295,7 +305,7 @@ export const ProviderForm = forwardRef<ProviderFormHandle, ProviderFormProps>(
             <input
               readOnly
               className="em-input em-input-compact flex-1 min-w-0 h-8 px-2.5 text-xs text-text-primary"
-              title={providerInfo?.baseUrl ? uiText("ui.ProviderSettings.sdkPresetReadOnly", { v0: providerInfo.baseUrl }) : undefined}
+              data-em-tooltip={providerInfo?.baseUrl ? uiText("ui.ProviderSettings.sdkPresetReadOnly", { v0: providerInfo.baseUrl }) : undefined}
               value={providerInfo?.baseUrl ?? (providerInfo ? "—" : uiText("ui.EditorPanel.loading"))}
             />
           )}
@@ -369,20 +379,10 @@ export const ProviderForm = forwardRef<ProviderFormHandle, ProviderFormProps>(
         /* API Key */
         <div>
           <label className="text-xs text-text-secondary block mb-1.5">API Key</label>
-          <div className="relative">
-            <input type={showKey ? "text" : "password"}
-              className="em-input em-input-compact w-full h-8 px-2.5 pr-9 text-text-primary text-xs transition-colors"
-              placeholder={loadCatalog && initial ? ("keyConfigured" in initial && initial.keyConfigured ? "••••••••" : uiText("mintbot.providerKeyReplacement")) : preset?.keyPlaceholder || "sk-..."} value={apiKey}
-              onChange={(e) => setApiKey(e.target.value)} />
-            <button type="button" className="absolute right-2.5 top-1/2 -translate-y-1/2 text-text-secondary hover:text-text-primary transition-colors"
-              onClick={() => setShowKey(!showKey)}>
-              {showKey ? (
-                <svg className="w-4 h-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2"><path d="M17.94 17.94A10.07 10.07 0 0112 20c-7 0-11-8-11-8a18.45 18.45 0 015.06-5.94M9.9 4.24A9.12 9.12 0 0112 4c7 0 11 8 11 8a18.5 18.5 0 01-2.16 3.19m-6.72-1.07a3 3 0 11-4.24-4.24"/><line x1="1" y1="1" x2="23" y2="23"/></svg>
-              ) : (
-                <svg className="w-4 h-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2"><path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"/><circle cx="12" cy="12" r="3"/></svg>
-              )}
-            </button>
-          </div>
+          <SecretInput key={presetId} className="em-input em-input-compact w-full h-8 px-2.5 text-text-primary text-xs transition-colors"
+            configured={!!(loadCatalog && initial && "keyConfigured" in initial && initial.keyConfigured)}
+            placeholder={preset?.keyPlaceholder || "sk-..."} value={apiKey}
+            onChange={(e) => setApiKey(e.target.value)} />
         </div>
       )}
 
@@ -400,7 +400,16 @@ export const ProviderForm = forwardRef<ProviderFormHandle, ProviderFormProps>(
       </div>
       {availableModels.length > 0 && <p className="text-[length:var(--text-2xs)] text-text-muted -mt-2">{uiText("counts.modelsAvailable", { count: availableModels.length })}</p>}
 
-      {/* 模型管理:自添加模型(输入框添加 + 行选中编辑);官方模型不可编辑,只在上面下拉里可选 */}
+      {choices.length > 1 && (
+        <div className="space-y-1.5">
+          <div className="text-xs text-text-secondary">{uiText("ui.ProviderSettings.codexWindow")}</div>
+          <Select block aria-label={uiText("ui.ProviderSettings.codexWindow")} className="[&>button]:h-8 [&>button]:text-xs"
+            value={String(windowValue)} onChange={value => setWindowDrafts(prev => ({ ...prev, [model]: Number(value) }))}
+            options={choices.map(value => ({ value: String(value), label: `${value / 1000}K` }))}
+          />
+        </div>
+      )}
+
       <ModelManager
         isCustom={isCustom}
         officialModels={officialModels}
@@ -470,7 +479,7 @@ export function ProviderFormDialog({ initial, onSave, onClose, loadCatalog }: {
       onClick={(e) => { if (e.target === e.currentTarget && overlayDownRef.current) onClose(); }}
     >
       <div
-        className="relative bg-[var(--modal-fill)] rounded-[var(--radius-lg)] shadow-2xl flex flex-col overflow-hidden"
+        className="provider-editor-dialog relative bg-[var(--modal-fill)] rounded-[var(--radius-lg)] shadow-2xl flex flex-col overflow-hidden"
         style={{ width: "min(580px, calc(100vw - 32px))", height: "min(640px, calc(100vh - 96px))" }}
         onClick={(e) => e.stopPropagation()}
       >
@@ -611,7 +620,7 @@ export function ProviderList({ apiProviders, persist, readSaved, reload, loadCat
           const isActive = apiProviders?.current === cfg.id;
           const brand = BRAND_BY_PI_ID.get(cfg.presetId);
           return (
-            <div key={cfg.id} className={`group flex flex-wrap items-center gap-3 p-3 rounded-[var(--radius-lg)] transition-all ${isActive ? "bg-accent-soft" : "bg-surface-alt em-hover-control"}`}>
+            <div key={cfg.id} data-provider-active={isActive} className={`em-settings-provider-card group flex flex-wrap items-center gap-3 p-3 rounded-[var(--radius-lg)] transition-all ${isActive ? "bg-accent-soft" : "bg-surface-alt em-hover-control"}`}>
               {/* 品牌图标 */}
               {brand?.icon && <img src={brand.icon} className="w-5 h-5 rounded-[var(--radius-lg)] shrink-0 object-contain" alt="" />}
               <div className="flex-1 min-w-0">

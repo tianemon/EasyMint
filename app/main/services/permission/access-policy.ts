@@ -78,6 +78,8 @@ export function protectedCredentialPaths(platform: NodeJS.Platform = process.pla
     path.join(emHome(), "mcp-oauth.json"),
     // 与原生配置共用的迁移备份可能含auth和旧提示词，不能当作普通项目资料。
     path.join(emHome(), "config-backups"),
+    ...["mibo-devices","mibo-desktop.json","mibo-local-owner.json","mibo-deployment.json","mibo-invitation.json",
+        "mibo-links.sqlite","mibo-links.sqlite-shm","mibo-links.sqlite-wal"].map(name => path.join(emHome(), name)),
     path.join(emHome(), "mintbot"),
     path.join(emHome(), "memory"),
     path.join(emHome(), "scheduled-tasks"),
@@ -89,6 +91,11 @@ export function protectedCredentialPaths(platform: NodeJS.Platform = process.pla
     path.join(emHome(), "paired-devices.json"),
     path.join(emHome(), "paired-mobile-devices.json"),
   );
+  try {
+    for (const name of fs.readdirSync(emHome())) {
+      if (/^mibo-live-local-[a-f0-9]{64}\.json/.test(name)) common.push(path.join(emHome(), name));
+    }
+  } catch { /* No local voice settings yet. */ }
   if (platform === "darwin") common.push(path.join(home, "Library", "Keychains"));
   if (platform === "win32") {
     if (process.env.APPDATA) common.push(path.join(process.env.APPDATA, "Microsoft", "Credentials"));
@@ -119,6 +126,9 @@ export function protectedPersistencePaths(cwd: string, platform: NodeJS.Platform
     // 历史服务器自述已停用，仍保护旧文件，兼容旧版应用回退。
     path.join(emAgentDir(), "mcp-instructions.json"),
     path.join(emHome(), "mcp-instructions.json"),
+    // Mint's global rules affect every project, unlike project-local instructions.
+    path.join(emAgentDir(), "AGENTS.md"),
+    path.join(emAgentDir(), "AGENTS.override.md"),
     path.join(emHome(), "agent", "settings.json"),
     path.join(emHome(), "agent", "models.json"),
     // pi SDK 的模型存储：与 agent/models.json 一同参与 ModelRuntime 构建（modelsPath + modelsStorePath），

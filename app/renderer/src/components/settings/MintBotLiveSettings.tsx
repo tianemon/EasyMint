@@ -1,14 +1,12 @@
+import { SecretInput } from "./SecretInput";
 import { useEffect, useState } from "react";
-import { miBoLiveModels, type MiBoLiveSettings, type MiBoLiveSettingsChange, type MintBotVoiceAlpha } from "@shared/mibo-voice";
+import { miBoCustomVoiceIdPattern, miBoLiveModels, miBoOpenAiLiveModels, type MiBoLiveSettings, type MiBoLiveSettingsChange, type MintBotVoiceAlpha } from "@shared/mibo-voice";
 import { liveVoiceCatalog, type LiveVoiceEntry } from "@shared/mibo-live-voice-catalog";
 import { appText, uiText, useUiLocale } from "../../lib/i18n";
 import { Select } from "../Select";
+import { SettingsSummary } from "./SettingsSummary";
 
 type Provider=MiBoLiveSettings["provider"];
-const models=[
-  {value:"openai",label:"OpenAI · "+miBoLiveModels.openai},
-  {value:"qwen",label:"Qwen · "+miBoLiveModels.qwen},
-];
 function voiceOptions(provider:Provider,locale:string) {
   const languages=new Intl.DisplayNames([locale],{type:"language"});
   const regions=new Intl.DisplayNames([locale],{type:"region"});
@@ -19,18 +17,34 @@ function voiceOptions(provider:Provider,locale:string) {
       v.region==="northAmerica"||v.region==="usSouth"?uiText("miboLive.voice."+v.region):regions.of(v.region);
     return [name,v.language&&languages.of(v.language),region,v.presentation&&uiText("miboLive.voice."+v.presentation)].filter(Boolean).join(" · ");
   }
-  const list=liveVoiceCatalog[provider].map(v=>({value:v.id,label:label(v)}));
-  return provider==="openai"?[...["default","gentle","cool"].map(value=>({value,label:uiText("miboLive.voice."+value)})),...list]:list;
+  const entries=liveVoiceCatalog[provider];
+  const toOption=(entry:LiveVoiceEntry)=>({value:entry.id,label:label(entry)});
+  if(provider!=="openai")return entries.map(toOption);
+  const hasDetails=(v:LiveVoiceEntry)=>!!(v.language&&v.region&&v.presentation);
+  const other=entries.filter(v=>v.language!=="zh");
+  return [
+    ...entries.filter(v=>v.language==="zh").map(toOption),
+    ...other.filter(hasDetails).map(toOption),
+    ...other.filter(v=>!hasDetails(v)).map(toOption),
+    {value:"default",label:uiText("miboLive.voice.default")},
+  ];
 }
 
-export function MintBotLiveSettings({api}:{api:Pick<MintBotVoiceAlpha,"settings"|"saveSettings">}){
+export function MintBotLiveSettings({api}:{api:Pick<MintBotVoiceAlpha,"settings"|"saveSettings"|"revealKey">}){
   const locale=useUiLocale();
+  const models=[
+    {value:"qwen",label:uiText("miboLive.qwenModel")},
+    ...miBoOpenAiLiveModels.map(value=>({value,label:"OpenAI · "+value.replace("gpt-live","GPT-Live")})),
+  ];
   const [current,setCurrent]=useState<MiBoLiveSettings>();
   const [key,setKey]=useState("");
   const [workspace,setWorkspace]=useState("");
   const [busy,setBusy]=useState(false);
   const [error,setError]=useState("");
   const [saved,setSaved]=useState("");
+  const [customName,setCustomName]=useState("");
+  const [customId,setCustomId]=useState("");
+  const [customError,setCustomError]=useState("");
   useEffect(()=>{
     let active=true;
     void api.settings().then(value=>{
@@ -39,6 +53,7 @@ export function MintBotLiveSettings({api}:{api:Pick<MintBotVoiceAlpha,"settings"
     return ()=>{active=false;};
   },[api]);
   const provider=current?.provider??"openai";
+  const model=provider==="qwen"?"qwen":current?.model??miBoLiveModels.openai;
   const disabled=busy||current?.scope!=="local"||!current.instanceId;
   const maySave=!disabled&&!!key.trim()&&(provider!=="qwen"||!!workspace.trim());
   async function change(change:MiBoLiveSettingsChange){
@@ -47,12 +62,30 @@ export function MintBotLiveSettings({api}:{api:Pick<MintBotVoiceAlpha,"settings"
     try{
       const next=await api.saveSettings(change);
       setCurrent(next);
-      if(change.action!=="voice"){setKey("");setWorkspace(next.profiles?.qwen.workspaceId??"");}
-      setSaved(uiText({select:"miboLive.modelSaved",voice:"miboLive.voiceSaved",save:"miboLive.saved",clear:"miboLive.cleared"}[change.action]));
+      if(change.action==="select"||change.action==="save"||change.action==="clear"){
+        setKey("");setWorkspace(next.profiles?.qwen.workspaceId??"");
+      }
+      if(change.action==="add-custom-voice"){setCustomName("");setCustomId("");}
+      setSaved(uiText({select:"miboLive.modelSaved",voice:"miboLive.voiceSaved",save:"miboLive.saved",clear:"miboLive.cleared",
+        "add-custom-voice":"miboLive.customAdded","remove-custom-voice":"miboLive.customRemoved"}[change.action]));
     }catch(reason){setError(appText(String(reason)));}
     finally{setBusy(false);}
   }
   const instanceId=current?.instanceId;
+  const customVoices=provider==="openai"?current?.customVoices??[]:[];
+  function stageCustomId(raw:string){
+    const id=raw.trim();
+    if(!miBoCustomVoiceIdPattern.test(id)){setCustomError(uiText("miboLive.customInvalidId"));return;}
+    setCustomId(id);setCustomError("");
+  }
+  async function pasteCustomId(){
+    try{stageCustomId(await navigator.clipboard.readText());}
+    catch{setCustomError(uiText("miboLive.customPasteError"));}
+  }
+  function addCustom(){
+    if(instanceId&&!disabled&&customName.trim()&&customId)void change({provider:"openai",instanceId,
+      action:"add-custom-voice",id:customId,name:customName.trim()});
+  }
   return <form className="mintbot-setting-field" onSubmit={event=>{
     event.preventDefault();
     if(maySave&&instanceId)void change({provider,instanceId,action:"save",apiKey:key.trim(),...(provider==="qwen"?{workspaceId:workspace.trim()}:{})});
@@ -60,25 +93,60 @@ export function MintBotLiveSettings({api}:{api:Pick<MintBotVoiceAlpha,"settings"
     <h3>{uiText("miboLive.settingsSection")}</h3>
     <p role="status">{uiText("miboLive.settingsLocal")}</p>
     <label htmlFor="mibo-live-api">{uiText("miboLive.backend")}</label>
-    <Select id="mibo-live-api" block borderless menuClassName="mintbot-settings-options" disabled={disabled} value={provider} options={models}
-      onChange={value=>{if(instanceId&&(value==="openai"||value==="qwen")&&value!==provider)void change({provider:value,instanceId,action:"select"});}}/>
+    <Select id="mibo-live-api" block borderless menuClassName="mintbot-settings-options" disabled={disabled} value={model} options={models}
+      onChange={value=>{
+        if(!instanceId||value===model)return;
+        if(value==="qwen")void change({provider:"qwen",instanceId,action:"select"});
+        else if(value==="gpt-live-1.1"||value==="gpt-live-1.2")void change({provider:"openai",model:value,instanceId,action:"select"});
+      }}/>
     {provider==="qwen"&&<>
       <label htmlFor="mibo-live-workspace">{uiText("miboLive.workspace")}</label>
       <input id="mibo-live-workspace" className="em-input" disabled={disabled} maxLength={128} autoCapitalize="none" spellCheck={false}
         value={workspace} onChange={event=>{setWorkspace(event.target.value);setSaved("");}}/>
     </>}
     <label htmlFor="mibo-live-key">{uiText(provider==="qwen"?"miboLive.qwenApiKey":"miboLive.apiKey")}</label>
-    <div className="mintbot-profile-row">
-      <input id="mibo-live-key" className="em-input" type="password" autoComplete="new-password" autoCapitalize="none" spellCheck={false}
-        disabled={disabled} maxLength={512} value={key} placeholder={current?.configured?"••••••••":undefined}
+    <div className="mintbot-profile-row flex-wrap">
+      <SecretInput key={instanceId+":"+provider} id="mibo-live-key" className="em-input w-full" containerClass="flex-[1_0_8rem] max-w-full"
+        configured={current?.profiles?.[provider].configured ?? current?.configured}
+        revealSaved={instanceId && api.revealKey ? () => api.revealKey!(instanceId,provider) : undefined}
+        disabled={disabled} maxLength={512} value={key}
         onChange={event=>{setKey(event.target.value);setSaved("");}}/>
       <button type="submit" className="settings-action btn-accent" disabled={!maySave}>{uiText("ui.MintBot.save")}</button>
       {current?.configured&&<button type="button" className="settings-action" disabled={disabled} onClick={()=>instanceId&&void change({provider,instanceId,action:"clear"})}>{uiText("voiceInput.removeKey")}</button>}
     </div>
     <label htmlFor="mibo-live-voice">{uiText("miboLive.voice")}</label>
     <Select id="mibo-live-voice" block borderless menuClassName="mintbot-settings-options" disabled={disabled}
-      value={current?.voice??(provider==="qwen"?"yunshu":"default")} options={voiceOptions(provider,locale)}
+      value={current?.voice??(provider==="qwen"?"yunshu":"default")} options={[...voiceOptions(provider,locale),...customVoices.map(({id,name})=>({value:id,label:name}))]}
       onChange={voice=>{if(instanceId&&voice!==current?.voice)void change({provider,instanceId,action:"voice",voice});}} />
+    {provider==="openai"&&<details key={instanceId} className="grid gap-2">
+      <SettingsSummary className="text-sm">{uiText("miboLive.customVoices")}</SettingsSummary>
+      <div className="mt-2 grid gap-2">
+        <div className="mintbot-profile-row flex-wrap">
+          <input aria-label={uiText("miboLive.customName")} placeholder={uiText("miboLive.customName")}
+            className="em-input flex-1 min-w-0" value={customName} maxLength={64} disabled={disabled}
+            onChange={event=>{setCustomName(event.target.value);setCustomError("");}}
+            onPaste={event=>{const text=event.clipboardData.getData("text");if(miBoCustomVoiceIdPattern.test(text.trim())){
+              event.preventDefault();stageCustomId(text);
+            }}}
+            onKeyDown={event=>{if(event.key==="Enter"){event.preventDefault();addCustom();}}}/>
+          <button type="button" className="settings-action" disabled={disabled} onClick={()=>void pasteCustomId()}>
+            {uiText(customId?"miboLive.customIdPasted":"miboLive.customPasteId")}
+          </button>
+          <button type="button" className="settings-action" disabled={disabled||!customId||!customName.trim()} onClick={addCustom}>
+            {uiText("ui.StepComponents.add")}
+          </button>
+        </div>
+        {customError&&<small role="alert">{customError}</small>}
+        {customVoices.map(voice=><div className="mintbot-profile-row justify-between" key={voice.id}>
+          <span className="min-w-0 truncate">{voice.name}</span>
+          <button type="button" className="settings-action" disabled={disabled||!instanceId}
+            aria-label={uiText("miboLive.customRemoveLabel",{name:voice.name})}
+            onClick={()=>instanceId&&void change({provider:"openai",instanceId,action:"remove-custom-voice",id:voice.id})}>
+            {uiText("miboLive.customRemove")}
+          </button>
+        </div>)}
+      </div>
+    </details>}
     {saved&&<small role="status">{saved}</small>}
     {error&&<small role="alert">{error}</small>}
   </form>;

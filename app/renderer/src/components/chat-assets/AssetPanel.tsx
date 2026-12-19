@@ -161,7 +161,7 @@ function OpenAssetPanel({ root, item, onClose }: { root: string; item: Selection
               ?.focus({ preventScroll: true });
           }}
           aria-label={t("assets.closePreview")}
-          title={t("assets.closePreview")}
+          data-em-tooltip={t("assets.closePreview")}
         >
           <AssetIcon name="close" />
         </button>

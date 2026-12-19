@@ -1,5 +1,6 @@
 import DOMPurify from "dompurify";
 import { Marked, Renderer, type Tokens } from "marked";
+import { chatMath } from "./chat-math";
 import { assetGlyph } from "./asset-glyph";
 import { assetRef, localAssetPath, type AssetTarget } from "@shared/chat-assets";
 
@@ -33,17 +34,15 @@ function createChatRenderer(delivered?: ReadonlyMap<string, string>) {
       const filename =
         link.attr === "data-em-file" ? link.value : this.parser.parseInline(tokens, this.parser.textRenderer);
       const tooltip = title || (link.attr === "data-em-file" ? link.value : "");
-      const glyph =
-        '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="' +
-        assetGlyph(filename) +
-        '"/></svg>';
+      const glyph = assetGlyph(filename);
       return (
         '<a href="#" ' +
         (version ? "data-em-asset" : link.attr) +
         '="' +
         escape(version ?? link.value) +
         '"' +
-        (tooltip ? ' title="' + escape(tooltip) + '"' : "") +
+        (version ? ' data-em-filename="' + escape(filename) + '"' : "") +
+        (tooltip ? ' data-em-tooltip="' + escape(tooltip) + '"' : "") +
         '><span aria-hidden="true" class="em-asset-glyph">' +
         glyph +
         "</span>" +
@@ -56,7 +55,7 @@ function createChatRenderer(delivered?: ReadonlyMap<string, string>) {
       '<a href="' +
       escape(href) +
       '" target="_blank" rel="noopener noreferrer"' +
-      (title ? ' title="' + escape(title) + '"' : "") +
+      (title ? ' data-em-tooltip="' + escape(title) + '"' : "") +
       ">" +
       label +
       "</a>"
@@ -64,9 +63,9 @@ function createChatRenderer(delivered?: ReadonlyMap<string, string>) {
   };
   return renderer;
 }
-const md = new Marked({ breaks: true, renderer: createChatRenderer() });
+const md = new Marked({ breaks: true, renderer: createChatRenderer() }, chatMath);
 export function renderChatMarkdown(text: string, delivered?: ReadonlyMap<string, string>) {
-  const parser = delivered?.size ? new Marked({ breaks: true, renderer: createChatRenderer(delivered) }) : md;
+  const parser = delivered?.size ? new Marked({ breaks: true, renderer: createChatRenderer(delivered) }, chatMath) : md;
   return DOMPurify.sanitize(parser.parse(text, { async: false }), { ADD_ATTR: ["target"] });
 }
 export function messageFileCards(text: string) {

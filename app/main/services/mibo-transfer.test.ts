@@ -48,6 +48,9 @@ it("hands off the UUID conversation and its records without importing obsolete l
       id: task, runId: task, revision: 1, kind: "research", title: "测试回报", instruction: question, state: "running",
     });
     ledger.transition({ runId: task, state: "result", result: response }, 1);
+    writeFileSync(path.join(bot,"preferences.json"),"persona fixture");
+    mkdirSync(path.join(bot,"characters","teacher"),{recursive:true});
+    writeFileSync(path.join(bot,"characters","teacher","GROWTH.md"),"teacher notes");
     addOldFiles(bot);
 
     const savedTodo=new MintBotTodos(bot).mutate({action:"create",text:"迁移后继续核对项目"});
@@ -61,6 +64,8 @@ it("hands off the UUID conversation and its records without importing obsolete l
     expect(transferMiBoIn(destination, bundle).id).toBe(exported.id);
 
     const imported = path.join(destination, "mintbot");
+    expect(readFileSync(path.join(imported,"characters","teacher","GROWTH.md"),"utf8")).toBe("teacher notes");
+    expect(readFileSync(path.join(imported,"preferences.json"),"utf8")).toBe("persona fixture");
     expect(botConfiguration(imported)).toEqual({ enabled: true, generation });
     expect(new MintBotTodos(imported).list()).toEqual([savedTodo]);
     const branch = SessionManager.open(botSessionFile(imported, generation)).getBranch();

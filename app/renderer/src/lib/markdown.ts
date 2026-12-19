@@ -9,7 +9,7 @@ import { marked } from "marked";
  */
 
 // 链接渲染:加 target="_blank" rel="noopener"——新窗口打开,
-// 主进程 setWindowOpenHandler 拦截后转系统浏览器(否则点击链接窗口内跳走,EM 界面被替换无法返回)
+// 主进程 setWindowOpenHandler 拦截后按浏览器偏好打开(否则点击链接窗口内跳走,EM 界面被替换无法返回)
 const mdRenderer = new marked.Renderer();
 
 /** HTML 属性值转义(& " < >)——href/title 拼进标签前必须转义,防属性逃逸注入(如 onerror=) */
@@ -29,7 +29,7 @@ mdRenderer.link = ({ href, title, tokens }) => {
   const text = tokens.map((t) => t.raw).join("");
   const safe = safeHref(href);
   if (!safe) return text; // 协议不在白名单 → 渲染纯文本,不生成可点击链接
-  const titleAttr = title ? ` title="${escapeHtmlAttr(title)}"` : "";
+  const titleAttr = title ? ` data-em-tooltip="${escapeHtmlAttr(title)}"` : "";
   return `<a href="${escapeHtmlAttr(safe)}" target="_blank" rel="noopener noreferrer"${titleAttr}>${text}</a>`;
 };
 

@@ -1,7 +1,8 @@
+import { ChevronLeft } from "lucide-react";
 import {MIBO_COMPANION_ACTIVATE_EVENT} from "@shared/mibo-desktop-companion";
 import { WindowControls } from "./WindowControls";
 import { MiBoSettingsPageContent } from "./settings/MintBotSettings";
-import { onOpenMiBoSettings, type MiBoSettingsSection } from "../lib/settings-navigation";
+import { onOpenMiBoSettings, type ConnectionTarget, type MiBoSettingsSection } from "../lib/settings-navigation";
 import "./settings/settings-workspace.css";
 import { MemoryTab } from "./settings/MemoryTab";
 import { ScheduledTasksTab } from "./settings/ScheduledTasksTab";
@@ -45,7 +46,7 @@ const TABS: Array<{ id: SettingsTab; label: string }> = [
   { id: "about", label: "settings.about" },
 ];
 
-const MIBO_SECTIONS: MiBoSettingsSection[] = ["general","glow","host","models","voice","devices"];
+const MIBO_SECTIONS: MiBoSettingsSection[] = ["general","personalization","desktop","glow","host","models","voice","connections","devices"];
 
 export function SettingsDialog({
   open, onClose, onRequestOpen, initialTab, projectPath, environmentTarget,
@@ -55,6 +56,7 @@ export function SettingsDialog({
   const loadFromElectron = useSettingsStore(state => state.loadFromElectron);
   const [scope,setScope] = useState<"EasyMint"|"MiBo">("EasyMint");
   const [miboSection,setMiBoSection] = useState<MiBoSettingsSection>("general");
+  const [connection,setConnection] = useState<ConnectionTarget>();
   const [chooseStyle,setChooseStyle] = useState(false);
   const back = useRef<HTMLButtonElement>(null);
   const scroll = useRef<HTMLDivElement>(null);
@@ -69,11 +71,12 @@ export function SettingsDialog({
 
   // 外部指定 initialTab 时同步（如点「有新版本」→ 跳到关于页）
   useEffect(() => { if (open && initialTab) setActiveTab(initialTab); }, [open, initialTab]);
-  useEffect(() => onOpenMiBoSettings(({section,chooseStyle}) => {
+  useEffect(() => onOpenMiBoSettings(({section,chooseStyle,connection}) => {
     if (roleSaving) return;
     if (!open) returnToMiBo.current = true;
     setScope("MiBo");
     if (section) setMiBoSection(section);
+    setConnection(connection);
     setChooseStyle(!!chooseStyle);
     onRequestOpen?.();
   }),[open,onRequestOpen,roleSaving]);
@@ -138,7 +141,7 @@ export function SettingsDialog({
 
   useEffect(() => {
     if (open) void loadFromElectron();
-    else { setScope("EasyMint"); setChooseStyle(false); }
+    else { setScope("EasyMint"); setChooseStyle(false); setConnection(undefined); }
   }, [open,loadFromElectron]);
 
   if (!open) return null;
@@ -155,17 +158,16 @@ export function SettingsDialog({
     <WindowControls />
     <aside className="em-settings-sidebar" aria-label={t("settings.workspace.title")}>
       <button type="button" className="em-settings-back" ref={back} disabled={roleSaving} onClick={onClose}>
-        <svg aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2"
-          strokeLinecap="round" strokeLinejoin="round"><path d="m15 18-6-6 6-6"/></svg>
+        <ChevronLeft size={16} aria-hidden="true" />
         {t("settings.workspace.back")}
       </button>
       <div className="em-settings-scopes" role="group" aria-label={t("settings.workspace.title")}>
         {(["EasyMint","MiBo"] as const).map(name=><button type="button" key={name} disabled={roleSaving}
-          aria-pressed={scope===name} onClick={()=>{setScope(name);setChooseStyle(false);}}>{name}</button>)}
+          aria-pressed={scope===name} onClick={()=>{setScope(name);setChooseStyle(false); setConnection(undefined);}}>{name}</button>)}
       </div>
       <nav aria-label={scope+" · "+t("settings.workspace.title")}>
         {tabs.map(tab=><button key={scope+tab.id} type="button" aria-current={current===tab.id?"page":undefined} disabled={roleSaving}
-          onClick={()=>{if(inMiBo){setMiBoSection(tab.id as MiBoSettingsSection);setChooseStyle(false);}else setActiveTab(tab.id as SettingsTab);}}>
+          onClick={()=>{if(inMiBo){setMiBoSection(tab.id as MiBoSettingsSection);setChooseStyle(false); setConnection(undefined);}else setActiveTab(tab.id as SettingsTab);}}>
           {t(tab.label)}{!inMiBo && tab.id === "about" && aboutDot && <span className="tab-update-dot"/>}
         </button>)}
       </nav>
@@ -176,7 +178,7 @@ export function SettingsDialog({
           <header className="em-settings-title">
             <h1 id="em-settings-page-title">{t(tabs.find(tab=>tab.id===current)!.label)}</h1>
           </header>
-          {inMiBo ? <MiBoSettingsPageContent key={miboSection} section={miboSection} chooseStyle={chooseStyle}/> : <>
+          {inMiBo ? <MiBoSettingsPageContent onGuidedChat={onClose} connection={connection} key={miboSection} section={miboSection} chooseStyle={chooseStyle}/> : <>
           {activeTab === "general" ? (
             <GeneralTab environmentTarget={environmentTarget} />
           ) : activeTab === "appearance" ? (

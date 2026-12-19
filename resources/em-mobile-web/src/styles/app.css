@@ -228,6 +228,19 @@ html[data-theme="light"] .composer-glass.has-fine-contour::before {
 @media (prefers-reduced-transparency: reduce) { .glass-fine-contour, .composer-glass.has-fine-contour::before { display: none; } }
 
 /* ── 图标动效 ─────────────────────────────────── */
+/* Share2 左节点实心；节点和连线绕同一重心同步收拢，保持圆点大小。 */
+.model-glyph circle[cx="6"] { fill: currentColor; }
+@media (prefers-reduced-motion: no-preference) {
+  .model-glyph.is-animated circle, .model-glyph.is-animated line {
+    animation: model-gather 2.4s ease-in-out infinite;
+    transform-origin: 14px 12px;
+  }
+  .model-glyph.is-animated circle[cx="6"] { --gather: translateX(4.4px); }
+  .model-glyph.is-animated circle[cy="5"] { --gather: translate(-2.2px, 3.85px); }
+  .model-glyph.is-animated circle[cy="19"] { --gather: translate(-2.2px, -3.85px); }
+  .model-glyph.is-animated line { --gather: scale(.45); }
+  @keyframes model-gather { 50% { transform: var(--gather); } }
+}
 .spin-icon { animation: spin .9s linear infinite; color: var(--accent); flex: 0 0 auto; }
 @keyframes spin { to { transform: rotate(360deg); } }
 .chevron-icon { color: var(--text-muted); flex: 0 0 auto; transition: transform .15s ease; }

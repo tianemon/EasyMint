@@ -28,10 +28,10 @@ describe("unified prompt configuration", () => {
     expect(manager.getConversationConfig().main.rules).toBe("KEEP_CUSTOM_RULE");
     expect(manager.getConversationConfig().main.personality).toBe(personality);
   });
-  it.each(["templates", "main", "design", "guidance"])("rejects incomplete bundled %s instead of starting with empty roles", async missing => {
+  it.each(["templates", "main", "design", "guidance"])("rejects incomplete bundled %s instead of accepting an invalid defaults file", async missing => {
     const dir = path.join(root, "resources", "prompts"); fs.mkdirSync(dir, { recursive: true });
     const defaults = JSON.parse(fs.readFileSync(path.resolve("resources/prompts/defaults.json"), "utf8"));
-    if (missing === "templates") defaults.templates = [];
+    if (missing === "templates") delete defaults.templates;
     if (missing === "main") delete defaults.main.rules;
     if (missing === "design") defaults.design.guidelines = "";
     fs.writeFileSync(path.join(dir, "defaults.json"), JSON.stringify(defaults));

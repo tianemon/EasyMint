@@ -23,6 +23,8 @@ it("shows the latest action once, opens its process and does not use the parent'
  const messages=[initial,ai(2,[text("first progress","commentary"),tool("a","git diff"),text("intermediate conclusion","commentary"),tool("b","npm test")],{streaming:true})];
  await render(messages,true);
  expect(container.textContent).toContain("first progress");expect(container.textContent).toContain("intermediate conclusion");
+ expect(container.querySelector(".msg-avatar")).toBeNull();
+ expect(container.textContent).toContain("Worker");
  expect(container.textContent).not.toContain("PARENT_ONLY");
  expect(container.querySelectorAll("button.statusbar")).toHaveLength(1);
  expect(container.querySelectorAll(".execution-process-toggle")).toHaveLength(2);
@@ -56,4 +58,33 @@ it("keeps an unanswered question visible during execution and folds it after a f
  await render(messages,true);expect(container.textContent).toContain("Which platform?");
  await render([...messages,ai(3,[text("done","final_answer")],{stopReason:"stop",durationMs:1000})],false);
  expect(container.textContent).not.toContain("Which platform?");
+});
+
+it("keeps a direct reply's fixed duration beside the following turn's live timer", async()=>{
+  const answer=ai(2,[text("answer")],{stopReason:"stop",turnDurationMs:6546});
+  await render([initial,answer,{...initial,id:3,timestamp:10000},ai(4,[text("next")],{streaming:true})],true);
+  const fixed=container.querySelectorAll<HTMLButtonElement>(".execution-turn-time");
+  expect(fixed).toHaveLength(1);
+  expect(fixed[0]?.textContent).toContain("用时 0分钟 6秒");
+  expect(fixed[0]?.disabled).toBe(true);
+  expect(container.querySelectorAll('[role="timer"]')).toHaveLength(1);
+});
+
+it("uses the main message bubbles and per-answer usage without editing the parent chat", async()=>{
+ const question={...initial,text:"再说一次",attaches:[{name:"example.txt",path:"",kind:"doc" as const}]};
+ const answer=ai(2,[text("**已完成**","final_answer")],{stopReason:"stop",turnDurationMs:1000,completedAt:3000,
+   usage:{inputTokens:75,cacheReadTokens:25,outputTokens:9}});
+ await render([question,answer],false);
+ expect(container.querySelector(".user-message-shell .msg-bubble-user")?.textContent).toContain("再说一次");
+ expect(container.querySelector(".chat-sent-file")?.textContent).toContain("example.txt");
+ const conclusion=container.querySelector<HTMLElement>(".msg-conclusion")!;
+ expect(conclusion.querySelector("strong")?.textContent).toBe("已完成");
+ const footer=conclusion.querySelector(".bubble-actions-controls")!;
+ expect(footer.hasAttribute("inert")).toBe(true);
+ await act(async()=>conclusion.dispatchEvent(new MouseEvent("mouseover",{bubbles:true})));
+ expect(footer.hasAttribute("inert")).toBe(false);
+ expect(footer.querySelectorAll("button")).toHaveLength(1);
+ expect(footer.querySelector("time")).not.toBeNull();
+ expect(container.querySelector(".msg-output-meta")?.textContent).toContain("25.00%");
+ expect(container.querySelector(".msg-avatar")).toBeNull();
 });

@@ -1,3 +1,4 @@
+import { AppWindow, ChevronDown, ChevronLeft, Folder, FolderOpen, FolderPen, FolderPlus, ListChecks, MessageCirclePlus, SunMoon } from "lucide-react";
 import { useMiBoHostUpdate } from "./settings/MiBoHostUpdate";
 import { useTranslation } from "react-i18next";
 import { appText } from "../lib/i18n";
@@ -217,7 +218,8 @@ export function Sidebar({
         useTabStore.getState().openTab({ id: "", type: "file", title: file.name, filePath: file.path });
       } else {
         const projectPage = result.kind === "html" || result.kind === "html-project";
-        assets?.show({ target: { path: projectPage ? file.path : result.path }, name: file.name, projectFileKind: result.kind });
+        if (projectPage) await api.openProjectPage(file.path);
+        else assets?.show({ target: { path: result.path }, name: file.name, projectFileKind: result.kind });
       }
     } catch (error) {
       if (request === openFileRequest.current) {
@@ -251,20 +253,13 @@ export function Sidebar({
         <button
           type="button"
           className="sb-project-name sb-project-switch"
-          title={t("nav.openProject")}
+          data-em-tooltip={t("nav.openProject")}
           onClick={() => onOpenProject?.()}
         >
           <span className="sb-project-name-clip">
             <span className="sb-project-name-inner">{!projectId ? t("nav.noWorkspace") : (projectDeleted ? t("nav.deletedProject", { name: projectName }) : projectName)}</span>
           </span>
-          <svg
-            className="sb-project-switch-icon"
-            width="14" height="14" viewBox="0 0 24 24" fill="none"
-            stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"
-            aria-hidden="true"
-          >
-            <path d="m6 9 6 6 6-6" />
-          </svg>
+          <ChevronDown size={14} className="sb-project-switch-icon" aria-hidden="true" />
         </button>
         <div className="sb-menu-wrap" ref={menuWrapRef}>
           <button ref={menuButtonRef} type="button" className="sb-menu-btn" aria-label={t("creation.guide.menuLabel")} aria-expanded={menuOpen} onClick={() => setMenuOpen(!menuOpen)}>
@@ -273,20 +268,20 @@ export function Sidebar({
           {menuOpen && (
             <div className="sb-dropdown open">
               <button ref={newProjectRef} className="sb-dropdown-item" onClick={() => { creationGuide.dismiss(); setMenuOpen(false); onNewProject?.(); }}>
-                <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round"><path d="M20 20a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.9a2 2 0 0 1-1.69-.9L9.6 3.9A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2Z"/><path d="M12 10v6"/><path d="M9 13h6"/></svg>
+                <FolderPlus size={15} strokeWidth={1.6} aria-hidden="true" />
                 {t("nav.newProject")}
               </button>
               <button className="sb-dropdown-item" onClick={() => { setMenuOpen(false); onOpenProject?.(); }}>
-                <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round"><path d="m6 14 1.5-2.9A2 2 0 0 1 9.24 10H20a2 2 0 0 1 1.94 2.5l-1.54 6a2 2 0 0 1-1.95 1.5H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h3.9a2 2 0 0 1 1.69.9l.81 1.2a2 2 0 0 0 1.67.9H18a2 2 0 0 1 2 2v2"/></svg>
+                <FolderOpen size={15} strokeWidth={1.6} aria-hidden="true" />
                 {t("nav.openProject")}
               </button>
               <button className="sb-dropdown-item" onClick={() => { setMenuOpen(false); onRenameProject?.(); }}>
-                <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round"><path d="M2 11.5V5a2 2 0 0 1 2-2h3.9c.7 0 1.3.3 1.7.9l.8 1.2c.4.6 1 .9 1.7.9H20a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2h-9.5"/><path d="M11.378 13.626a1 1 0 1 0-3.004-3.004l-5.01 5.012a2 2 0 0 0-.506.854l-.837 2.87a.5.5 0 0 0 .62.62l2.87-.837a2 2 0 0 0 .854-.506z"/></svg>
+                <FolderPen size={15} strokeWidth={1.6} aria-hidden="true" />
                 {t("nav.renameProject")}
               </button>
               <div className="sb-dropdown-div" />
               <button className="sb-dropdown-item" onClick={() => { setMenuOpen(false); window.electronAPI?.window?.newWindow?.(); }}>
-                <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round"><rect width="20" height="16" x="2" y="4" rx="2"/><path d="M6 8h.01"/><path d="M10 8h.01"/><path d="M14 8h.01"/></svg>
+                <AppWindow size={15} strokeWidth={1.6} aria-hidden="true" />
                 {t("nav.newWindow")}
               </button>
             </div>
@@ -299,19 +294,14 @@ export function Sidebar({
       <div className="sb-actions">
         <button type="button" className="sb-action" onClick={onNewSession}>
           <span className="sb-action-icon" aria-hidden="true">
-            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round">
-              <path d="M2.992 16.342a2 2 0 0 1 .094 1.167l-1.065 3.29a1 1 0 0 0 1.236 1.168l3.413-.998a2 2 0 0 1 1.099.092 10 10 0 1 0-4.777-4.719" />
-              <path d="M8 12h8M12 8v8" />
-            </svg>
+            <MessageCirclePlus size={18} strokeWidth={1.6} aria-hidden="true" />
           </span>
           <span className="sb-action-label">{t("nav.newChat")}</span>
         </button>
         <MintBotLauncher active={miBoView.active} sessionId={mintBotSessionId} />
         <button ref={filesButtonRef} type="button" className="sb-action" aria-current={showFiles ? "page" : undefined} onClick={()=>{miBoView.close();openFiles();}}>
           <span className="sb-action-icon" aria-hidden="true">
-            <svg xmlns="http://www.w3.org/2000/svg" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
-              <path d="M20 20a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.9a2 2 0 0 1-1.69-.9L9.6 3.9A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2Z" />
-            </svg>
+            <Folder size={18} aria-hidden="true" />
           </span>
           <span className="sb-action-label">{t("nav.files")}</span>
         </button>
@@ -334,9 +324,7 @@ export function Sidebar({
         {showFiles && (
           <div className="shrink-0 px-3 pb-1 no-drag">
             <button type="button" className="sb-action sb-back-action" aria-label={t("nav.backToSessions")} onClick={backToSessions} autoFocus>
-              <svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-                <path d="m15 18-6-6 6-6" />
-              </svg>
+              <ChevronLeft size={16} aria-hidden="true" />
               <span>{t("common.back")}</span>
             </button>
           </div>
@@ -371,7 +359,7 @@ export function Sidebar({
         <div className="sb-foot-row">
           <div className="sb-seg-control" ref={segRef}>
             <button className={`sb-seg-btn ${drawerTab === "tasks" && drawerOpen ? "active" : ""} ${drawerTab === "tasks" ? "on" : ""}`} onClick={() => toggleDrawer("tasks")}>
-              <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round"><path d="m3 17 2 2 4-4"/><path d="m3 7 2 2 4-4"/><path d="M13 6h8"/><path d="M13 12h8"/><path d="M13 18h8"/></svg>
+              <ListChecks size={13} strokeWidth={1.8} aria-hidden="true" />
               <span className="sb-seg-label">{t("nav.tasks")}</span>
             </button>
             <button className={`sb-seg-btn ${drawerTab === "runs" && drawerOpen ? "active" : ""}`} onClick={() => toggleDrawer("runs")}>
@@ -394,7 +382,7 @@ export function Sidebar({
               <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.6"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 00.33 1.82l.06.06a2 2 0 010 2.83 2 2 0 01-2.83 0l-.06-.06a1.65 1.65 0 00-1.82-.33 1.65 1.65 0 00-1 1.51V21a2 2 0 01-4 0v-.09A1.65 1.65 0 009 19.4a1.65 1.65 0 00-1.82.33l-.06.06a2 2 0 01-2.83-2.83l.06-.06A1.65 1.65 0 004.68 15a1.65 1.65 0 00-1.51-1H3a2 2 0 010-4h.09A1.65 1.65 0 004.6 9a1.65 1.65 0 00-.33-1.82l-.06-.06a2 2 0 012.83-2.83l.06.06A1.65 1.65 0 009 4.68a1.65 1.65 0 001-1.51V3a2 2 0 014 0v.09a1.65 1.65 0 001 1.51 1.65 1.65 0 001.82-.33l.06-.06a2 2 0 012.83 2.83l-.06.06A1.65 1.65 0 0019.4 9a1.65 1.65 0 001.51 1H21a2 2 0 010 4h-.09a1.65 1.65 0 00-1.51 1z"/></svg>
             </button>
             {/* 下载完成 → 「重启升级」文字按钮(比背景略亮的灰,略矮):点击直接执行安装;点设置按钮后消失 */}
-            {miBoUpdate?.available && <button className="update-install-btn" type="button" title={"MiBo "+miBoUpdate.available} onClick={()=>openMiBoSettings("host")}>{t("mibo.update.notice")}</button>}
+            {miBoUpdate?.available && <button className="update-install-btn" type="button" data-em-tooltip={"MiBo "+miBoUpdate.available} onClick={()=>openMiBoSettings("host")}>{t("mibo.update.notice")}</button>}
             {bubbleUnread && (
               <button
                 className="update-install-btn"
@@ -411,7 +399,7 @@ export function Sidebar({
             className={`sb-foot-btn ${toolboxOpen ? "bg-surface-hover" : ""}`}
             aria-label={t("ui.ToolboxPanel.toolbox")}
             aria-expanded={toolboxOpen}
-            title={t("ui.ToolboxPanel.toolbox")}
+            data-em-tooltip={t("ui.ToolboxPanel.toolbox")}
             onClick={() => setToolboxOpen((v) => !v)}
            
           >
@@ -423,7 +411,7 @@ export function Sidebar({
             ) : mode === "dark" ? (
               <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.6"><path d="M21 12.79A9 9 0 1111.21 3 7 7 0 0021 12.79z"/></svg>
             ) : (
-              <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.6"><circle cx="12" cy="12" r="9"/><text x="12" y="16" textAnchor="middle" fill="currentColor" stroke="none" style={{ fontSize: "var(--text-11)" }} fontWeight="700" fontFamily="system-ui">A</text></svg>
+              <SunMoon size={15} strokeWidth={1.6} aria-hidden="true" />
             )}
           </button>
         </div>

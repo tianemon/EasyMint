@@ -56,6 +56,11 @@ export function registerLocalEscape(root: HTMLElement, close: () => void): () =>
   };
 }
 
+export function modalAllowsShortcut(element: HTMLElement | null): boolean {
+  const top = topModal();
+  return !top || !!element && top.root.contains(element);
+}
+
 /**
  * 是否有 Modal 层弹窗开着。
  *

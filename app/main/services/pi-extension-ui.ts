@@ -86,7 +86,7 @@ export function bindPiExtensionWindow(projectPath: string, senderId: number): vo
   projectWindows.set(key, binding);
 }
 
-function targetWindow(projectPath?: string): BrowserWindow | undefined {
+export function piExtensionTargetWindow(projectPath?: string): BrowserWindow | undefined {
   if (!BrowserWindow || typeof BrowserWindow.getFocusedWindow !== "function") return undefined;
   if (projectPath) {
     const key = path.resolve(resolveHome(projectPath));
@@ -106,7 +106,7 @@ function targetWindow(projectPath?: string): BrowserWindow | undefined {
 
 function ask(request: Omit<ExtensionPromptRequest, "id">, projectPath?: string, signal?: AbortSignal): Promise<string | boolean | undefined> {
   if (signal?.aborted) return Promise.resolve(undefined);
-  const win = targetWindow(projectPath);
+  const win = piExtensionTargetWindow(projectPath);
   if (!win || win.webContents.isDestroyed()) return Promise.resolve(undefined);
   const id = randomUUID();
   return new Promise((resolve) => {
@@ -165,7 +165,7 @@ export function createPiExtensionUi(projectPath?: string): ExtensionUIContext {
         console.warn("[pi-extension] MCP 状态提醒已静默（设置 → 插件里可查/重试）：", message.replace(/\s+/g, " ").slice(0, 240));
         return;
       }
-      const win = targetWindow(projectPath);
+      const win = piExtensionTargetWindow(projectPath);
       if (win && !win.webContents.isDestroyed()) win.webContents.send("pi-extension:notice", { message, type });
     },
     onTerminalInput: () => () => {},

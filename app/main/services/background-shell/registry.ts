@@ -17,7 +17,7 @@ import { spawn, type ChildProcess } from "node:child_process";
 import { createWriteStream, mkdirSync, readdirSync, rmSync, statSync, type WriteStream } from "node:fs";
 import path from "node:path";
 import { broadcast } from "../ipc-broadcast";
-import { decodeSeg, finalDecode } from "./encoding";
+import { createCodingAwareDecoder } from "./encoding";
 import { readManagedEnvironment } from "../tools/environment-tool";
 import { preparedWindowsRuntime, windowsRuntimeEnvironment } from "../windows-runtime";
 import { annotateSandboxFailures } from "../sandbox/manager";
@@ -67,13 +67,7 @@ export interface BackgroundShell {
   flushTimer: ReturnType<typeof setTimeout> | null;
   /** 进程退出回调(自然结束或被停止),exitCode 已写入 */
   onExit?: (shell: BackgroundShell) => void;
-  /**
-   * 输出出现「需要人操作」信号时的回调（授权链接 / 按键提示）。
-   *
-   * 为什么挂在 shell 上而不是只回工具返回值：后台命令**启动那一刻工具就已经返回了**，
-   * 事后才出现的链接再塞进返回值没有任何通道能送到用户眼前
-   * （2026-10-29 npm 两次授权：第一次链接进了后台日志，用户完全没看见）。
-   */
+  /** 后台终端输入提示，命令链接只保留在输出中。 */
   onHumanAction?: (shell: BackgroundShell, action: HumanAction) => void;
   /** 人工操作识别器（每进程独立去重，避免同一提示反复唤醒用户） */
   detector?: HumanActionDetector;
@@ -259,13 +253,10 @@ class BackgroundShellRegistry {
     this.shells.set(id, shell);
     this.broadcastCount();
 
-    // 编码容错:Git Bash 自身输出 UTF-8,但其调用的原生程序按系统代码页(GBK)输出——
-    // 单用 UTF-8 解 GBK 字节必乱码。缓冲原始字节,整段解码 UTF-8 优先,含 replacement char(�)切 GBK。
-    // (decodeSeg/finalDecode 见 encoding.ts 共享模块,前台 bash 同用)
-    const outBuf = { bytes: Buffer.alloc(0) };
-    const errBuf = { bytes: Buffer.alloc(0) };
+    const outBuf = createCodingAwareDecoder();
+    const errBuf = createCodingAwareDecoder();
     let finished = false;
-    const collect = (chunk: Buffer, holder: { bytes: Buffer }): void => {
+    const collect = (chunk: Buffer, decoder: typeof outBuf): void => {
       if (finished) return;
       // 原始字节入日志(日志保持原始字节,查看时用文本)
       if (logStream && logBytes < MAX_LOG_BYTES) {
@@ -278,16 +269,10 @@ class BackgroundShellRegistry {
           logStream = null;
         }
       }
-      // 统一解码:字节全部喂入 decodeSeg,由它判定编码(UTF-8 完整/未完成前缀/GBK)并返回输出 + 待续 rest;
-      // ANSI 保留原文(前端 ansiToHtml 渲染彩色;日志文件保持原始字节,见上方 logStream)
-      holder.bytes = Buffer.concat([holder.bytes, chunk]);
-      const { text, rest } = decodeSeg(holder.bytes);
-      holder.bytes = rest;
+      const text = decoder.feed(chunk);
       if (text) {
         shell.output = (shell.output + text).slice(-MAX_OUTPUT_BYTES);
         shell.streamBuf += text;
-        // 人工操作信号：在**原始解码文本**上识别（脱敏前，链接要能点开），
-        // 命中即回调 → 直接注入所属会话，不等进程退出、不依赖 Mint 转述。
         this.notifyHumanActions(shell, text);
       }
       if (shell.streamBuf && !shell.flushTimer) {
@@ -302,21 +287,16 @@ class BackgroundShellRegistry {
       if (finished) return;
       finished = true;
       untrackChild(child);
-      // 冲掉残留缓冲(终局解码:不再等待未完成序列,UTF-8 尝试失败则 GBK)
-      const outTail = finalDecode(outBuf.bytes);
-      let errTail = finalDecode(errBuf.bytes);
+      const outTail = outBuf.finish();
+      let errTail = errBuf.finish();
       // 沙盒违规注解（与前台路径同源）：后台命令被沙盒拦下时同样必须可见，
       // 否则用户只看到"命令失败了"，无从判断是边界还是故障（清单腐化正是这样发生的）。
       const violationKey = typeof command === "string" ? undefined : command.violationKey;
       if (violationKey && errTail) errTail = annotateSandboxFailures(violationKey, errTail);
-      outBuf.bytes = Buffer.alloc(0);
-      errBuf.bytes = Buffer.alloc(0);
       const tail = outTail + errTail;
       if (tail) {
         shell.output = (shell.output + tail).slice(-MAX_OUTPUT_BYTES);
         shell.streamBuf += tail;
-        // 退出前的尾部残留同样可能是授权提示（进程打印完链接就等输入，随后被杀）
-        this.notifyHumanActions(shell, tail);
       }
       // 强制刷出剩余缓冲(防尾部丢失)
       this.flushStream(shell);

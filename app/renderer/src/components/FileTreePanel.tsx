@@ -1,3 +1,4 @@
+import { File as FileIcon, Folder, FolderOpen } from "lucide-react";
 import { useVirtualizer } from "@tanstack/react-virtual";
 import { useEffect, useEffectEvent, useMemo, useRef, useState, type CSSProperties } from "react";
 import { appText, uiText, useUiLocale } from "../lib/i18n";
@@ -221,7 +222,7 @@ function ProjectFileTree({ projectPath, active = true, onReferenceFile, onOpenFi
       return (
         <div key={key} className="flex w-full items-center gap-2 pr-2 text-xs text-danger"
           style={{ ...position, height: rowHeight, paddingInlineStart: indent }}>
-          <span role="alert" className="min-w-0 flex-1 truncate" title={row.error}>{row.error}</span>
+          <span role="alert" className="min-w-0 flex-1 truncate" data-em-tooltip={row.error}>{row.error}</span>
           <button type="button" className="shrink-0 rounded px-1 hover:bg-surface-hover"
             onClick={() => loadDirectory(row.directory, directories.get(row.directory)?.cursor)}>
             {uiText("ui.ChatPanel.retry")}
@@ -232,6 +233,7 @@ function ProjectFileTree({ projectPath, active = true, onReferenceFile, onOpenFi
 
     const { node } = row;
     const isExpanded = expanded.has(node.path);
+    const TreeIcon = node.isDirectory ? (isExpanded ? FolderOpen : Folder) : FileIcon;
     const selected = selectedPath === node.path;
     const listing = directories.get(node.path);
     const loading = isExpanded && !listing?.nodes && !listing?.error;
@@ -241,7 +243,7 @@ function ProjectFileTree({ projectPath, active = true, onReferenceFile, onOpenFi
         type="button"
         className={`w-full flex items-center gap-1.5 pr-2 text-left text-xs font-mono text-text-primary transition-colors ${selected ? "bg-accent-high" : "hover:bg-surface-hover"}`}
         style={{ ...position, height: rowHeight, paddingInlineStart: indent }}
-        title={node.path}
+        data-em-tooltip={node.path}
         aria-expanded={node.isDirectory ? isExpanded : undefined}
         aria-busy={loading || undefined}
         aria-haspopup="menu"
@@ -263,16 +265,7 @@ function ProjectFileTree({ projectPath, active = true, onReferenceFile, onOpenFi
           }
         }}
       >
-        <svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.5"
-          strokeLinecap="round" strokeLinejoin="round" className="w-3.5 h-3.5 shrink-0 text-text-secondary">
-          {node.isDirectory ? (
-            isExpanded
-              ? <path d="m6 14 1.5-2.9A2 2 0 0 1 9.24 10H20a2 2 0 0 1 1.94 2.5l-1.54 6a2 2 0 0 1-1.95 1.5H4a2 2 0 0 1-2-2V7c0-1.1.9-2 2-2h2" />
-              : <path d="M20 20a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.9a2 2 0 0 1-1.69-.9L9.6 3.9A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2Z" />
-          ) : (
-            <><path d="M15 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7Z" /><path d="M14 2v6h6" /></>
-          )}
-        </svg>
+        <TreeIcon size={14} strokeWidth={1.5} className="w-3.5 h-3.5 shrink-0 text-text-secondary" aria-hidden="true" />
         <span className="truncate">{node.name}</span>
       </button>
     );

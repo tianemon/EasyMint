@@ -1,3 +1,4 @@
+import { CodeXml, X } from "lucide-react";
 import { copyImage } from "../lib/image-clipboard";
 import { toast } from "./ui/Toast";
 import { uiText, useUiLocale } from "../lib/i18n";
@@ -177,7 +178,7 @@ function ImageViewer_({ view, onClose, onOpenSource }: { view: ImageViewerState 
           className="absolute top-4 right-16 h-9 px-3 rounded-full bg-surface-elevated/90 border border-border text-xs text-text-secondary hover:text-text-primary hover:bg-surface-hover shadow-lg transition-colors flex items-center gap-1.5"
           onClick={(e) => { e.stopPropagation(); onOpenSource?.(sourcePath); }}
         >
-          <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d="m16 18 6-6-6-6"/><path d="m8 6-6 6 6 6"/></svg>
+          <CodeXml size={13} aria-hidden="true" />
           {uiText("ui.ImageViewer.viewSource")}</button>
       )}
       <button
@@ -186,7 +187,7 @@ function ImageViewer_({ view, onClose, onOpenSource }: { view: ImageViewerState 
         className="absolute top-4 right-4 w-9 h-9 rounded-full bg-surface-elevated/90 border border-border text-text-secondary hover:text-text-primary hover:bg-surface-hover shadow-lg transition-colors flex items-center justify-center"
         onClick={(e) => { e.stopPropagation(); onClose(); }}
       >
-        <svg width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round"><path d="M4 4l8 8M12 4L4 12"/></svg>
+        <X size={15} aria-hidden="true" />
       </button>
       {/* 底部信息条:文件名 · 原始尺寸 · 缩放提示/比例(纯展示,pointer-events 穿透点击即关闭) */}
       <div className="absolute bottom-4 left-1/2 -translate-x-1/2 max-w-[80vw] flex items-center gap-1.5 px-3.5 py-1.5 rounded-full bg-surface-elevated/90 border border-border shadow-lg text-xs text-text-secondary pointer-events-none">

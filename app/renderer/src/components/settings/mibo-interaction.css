@@ -1,0 +1,187 @@
+/* Keep navigation and the save action in sight while the active editor scrolls. */
+.mibo-tuning {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-height: 0;
+  color: var(--color-text-primary);
+  font-size: var(--text-sm);
+}
+.mibo-tuning button { cursor: pointer; }
+.mibo-tuning button:disabled { cursor: default; }
+.mibo-tuning button:focus-visible {
+  outline: 2px solid var(--color-accent);
+  outline-offset: 2px;
+}
+.mibo-tuning svg { flex-shrink: 0; stroke-width: 1.8; }
+.mibo-tuning-nav {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  align-items: center;
+  padding: 6px 20px 14px;
+}
+.mibo-tuning-nav button, .mibo-tuning-axes button, .mibo-tuning-avatar {
+  color: var(--color-text-secondary);
+  font-weight: 500;
+  border-radius: var(--radius-lg);
+  transition: background-color 120ms, color 120ms;
+}
+.mibo-tuning-nav button, .mibo-tuning-axes button {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 7px;
+  padding: 8px 13px;
+  min-height: 34px;
+  line-height: 1.35;
+}
+.mibo-tuning-nav button:hover, .mibo-tuning-axes button:hover, .mibo-tuning-avatar:hover {
+  background: var(--color-surface-hover);
+  color: var(--color-text-primary);
+}
+.mibo-tuning-nav [aria-pressed=true], .mibo-tuning-avatar[aria-pressed=true] {
+  color: var(--color-text-primary);
+  background: var(--color-accent-soft);
+  font-weight: 600;
+}
+.mibo-tuning-nav [aria-pressed=true] svg, .mibo-tuning-avatar[aria-pressed=true] svg {
+  color: var(--color-accent);
+}
+.mibo-tuning-pages {
+  display: grid;
+  grid-template-columns: 184px minmax(0,1fr);
+  min-height: 0;
+  flex: 1;
+  border-top: 1px solid var(--color-border);
+}
+.mibo-tuning-avatars {
+  padding: 18px 12px;
+  background: var(--color-surface-alt);
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.mibo-tuning-avatar {
+  display: flex;
+  align-items: center;
+  position: relative;
+  text-align: start;
+  gap: 10px;
+  padding: 10px 8px;
+  min-width: 0;
+  min-height: 62px;
+  flex: none;
+}
+.mibo-tuning-content {
+  padding: 22px 24px;
+  min-width: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  scrollbar-gutter: stable;
+}
+.mibo-tuning-content > * + * { margin-top: 18px; }
+.mibo-tuning .em-input { font-size: var(--text-sm); line-height: 1.6; }
+.mibo-tuning .mibo-tuning-chips button {
+  min-height: 32px;
+  font-size: var(--text-sm);
+  padding: 5px 11px;
+  gap: 4px;
+}
+.mibo-tuning .mibo-tuning-chips button[aria-pressed=true] {
+  color: var(--color-text-primary);
+  background: var(--color-accent-soft);
+}
+.mibo-tuning-chips button[aria-pressed=true] svg { color: var(--color-accent); }
+.mibo-tuning-axes {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 3px;
+  padding: 4px;
+  background: var(--color-surface-alt);
+  border-radius: var(--radius-lg);
+}
+.mibo-tuning-axes button { flex: 1 0 auto; padding: 6px 8px; gap: 4px; }
+.mibo-tuning-axes [aria-pressed=true] {
+  color: var(--color-text-primary);
+  background: var(--color-surface-elevated);
+  box-shadow: 0 1px 4px var(--color-border);
+}
+[data-theme="dark"] .mibo-tuning-axes [aria-pressed=true] { box-shadow: none; }
+.mibo-tuning-content .mibo-tuning-section { color: var(--color-text-primary); font-weight: 600; font-size: var(--text-base); }
+.mibo-tuning-footer {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  padding: 12px 20px;
+  border-top: 1px solid var(--color-border);
+}
+.mibo-tuning-footer .btn-accent { min-width: 84px; }
+.mibo-tuning-disclosure {
+  display: flex;
+  align-items: center;
+  width: 100%;
+  gap: 8px;
+  padding: 9px 0;
+  color: var(--color-text-secondary);
+  text-align: start;
+  font-size: var(--text-sm);
+}
+.mibo-tuning-disclosure:hover { color: var(--color-text-primary); }
+@media(max-width:760px) {
+  .mibo-tuning-pages { display: block; overflow-y: auto; }
+  .mibo-tuning-content { overflow-y: visible; padding: 16px; scrollbar-gutter: auto; }
+  .mibo-tuning-avatars {
+    display: grid;
+    grid-template-columns: repeat(6,minmax(0,1fr));
+    padding: 8px;
+    gap: 3px;
+  }
+  .mibo-tuning-avatar { flex-direction: column; justify-content: center; gap: 3px; padding: 5px 2px; font-size: var(--text-xs); text-align: center; }
+  .mibo-tuning-avatar .mintbot-avatar { width: 32px !important; height: 32px !important; }
+  .mibo-tuning-avatars .mibo-tuning-rail-label { display:none; }
+  .mibo-tuning-nav { padding: 4px 10px 10px; }
+  .mibo-tuning-nav button { flex: 1; font-size: var(--text-xs); padding: 6px 2px; gap: 4px; }
+  .mibo-tuning-footer { padding: 10px 12px; gap: 5px; }
+}
+@media(max-width:540px) {
+  .mibo-tuning-nav button { flex-direction: column; }
+  .mibo-tuning-axes { display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); }
+  .mibo-tuning-axes button { font-size:var(--text-xs); padding: 5px 2px; }
+  .mibo-tuning-avatar { overflow-wrap:anywhere; }
+  .mibo-tuning-avatar .mibo-tuning-status { position:absolute; right:1px; top:1px; }
+  .mibo-tuning-footer .settings-action { font-size:var(--text-xs); padding:5px 8px; }
+  .mibo-tuning-footer .btn-accent { min-width:68px; }
+  .mibo-tuning-avatars:lang(en) { grid-template-columns:repeat(3,minmax(0,1fr)); }
+}
+/* Keep chip positions stable when a check appears. Let long translations wrap. */
+.mibo-tuning-chips[data-chips]:lang(zh) {
+  display: grid;
+  grid-template-columns: repeat(auto-fit,minmax(94px,1fr));
+}
+.mibo-tuning-chips[data-chips="9"]:lang(zh), .mibo-tuning-chips[data-chips="10"]:lang(zh) {
+  grid-template-columns: repeat(5,minmax(0,1fr));
+}
+.mibo-tuning-chips[data-chips="7"]:lang(zh), .mibo-tuning-chips[data-chips="8"]:lang(zh) {
+  grid-template-columns: repeat(4,minmax(0,1fr));
+}
+.mibo-tuning-chips[data-chips] .settings-action { white-space:normal; min-width:0; }
+.mibo-tuning .mibo-tuning-chips[data-chips] button { min-height:34px; padding:6px 8px; }
+@media(max-width:630px) {
+  .mibo-tuning .mibo-tuning-chips[data-chips]:lang(zh) {
+    grid-template-columns:repeat(3,minmax(0,1fr));
+  }
+  .mibo-tuning .mibo-tuning-chips[data-chips="12"]:lang(zh) {
+    grid-template-columns:repeat(4,minmax(0,1fr));
+  }
+  .mibo-tuning .mibo-tuning-chips[data-chips] button { padding:5px 4px; }
+}
+@media(max-width:360px) {
+  .mibo-tuning .mibo-tuning-chips[data-chips]:lang(zh) { grid-template-columns:repeat(2,minmax(0,1fr)); }
+}
+
+.mibo-personalization > section[aria-busy] { padding-block: var(--s2); }
+.mibo-personalization > .mibo-tuning-footer { border-top: 0; }

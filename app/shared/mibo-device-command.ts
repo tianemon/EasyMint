@@ -1,0 +1,12 @@
+import { z } from "zod";
+
+export const deviceCommandInput = z.object({
+  command: z.string().min(1).max(32_768).refine(value => !!value.trim() && !value.includes("\0")),
+  cwd: z.string().min(2).max(4096).refine(value => !value.includes("\0")).optional(),
+  project: z.string().min(1).max(500).optional(),
+  timeoutMs: z.number().int().min(100).max(300_000).default(60_000),
+}).strict();
+export const deviceCommandResult = z.object({
+  code: z.number().int().nullable(), stdout: z.string().max(65536), stderr: z.string().max(65536),
+  truncated: z.boolean(), platform: z.string(), cwd: z.string(), timedOut: z.boolean(),
+}).strict();

@@ -1,3 +1,4 @@
+import { ChevronRight, ChevronUp, Phone } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import type { MintBotVoiceAlpha, VoiceCard, VoiceFragment } from "@shared/mibo-voice";
 import { uiText, useUiLocale } from "../lib/i18n";
@@ -25,8 +26,10 @@ export function MintBotVoiceCard({ api, card }: { api: MintBotVoiceAlpha; card: 
   const locale = useUiLocale();
   const [lines, setLines] = useState<VoiceFragment[]>();
   const [results,setResults]=useState<{requestId:string;text:string}[]>([]);
+  const [expanded,setExpanded]=useState(false);
   const [readError, setReadError] = useState(false);
   const detailsEl=useRef<HTMLDetailsElement>(null);
+  const summaryEl=useRef<HTMLElement>(null);
   const pending=useRef(false);
   const inFlight = useRef(false);
   const started = new Date(card.started);
@@ -53,20 +56,21 @@ export function MintBotVoiceCard({ api, card }: { api: MintBotVoiceAlpha; card: 
   return <article className="mintbot-voice-card">
     <header className="mintbot-voice-card-heading">
       <span className="mintbot-voice-card-glyph" aria-hidden="true">
-        <svg width="17" height="17" viewBox="-6 -6 36 36" fill="none" stroke="currentColor" strokeWidth="2.4" strokeLinecap="round" strokeLinejoin="round">
-          <path transform="rotate(135 12 12)" d="M13.832 16.568a1 1 0 0 0 1.213-.303l.355-.465A2 2 0 0 1 17 15h3a2 2 0 0 1 2 2v3a2 2 0 0 1-2 2A18 18 0 0 1 2 4a2 2 0 0 1 2-2h3a2 2 0 0 1 2 2v3a2 2 0 0 1-.8 1.6l-.468.351a1 1 0 0 0-.292 1.233 14 14 0 0 0 6.392 6.384" />
-        </svg>
+        <Phone size={17} aria-hidden="true" strokeWidth={2.4} style={{ transform: "rotate(135deg) scale(.67)" }} />
       </span>
-      <time dateTime={durationMs===undefined?started.toISOString():`PT${Math.floor(durationMs/1000)}S`} title={date + " " + clock}>
+      <time dateTime={durationMs===undefined?started.toISOString():`PT${Math.floor(durationMs/1000)}S`} data-em-tooltip={date + " " + clock}>
         {durationMs===undefined ? (today ? clock : date + " · " + clock) : offset(durationMs)}
       </time>
       <strong>{uiText("miboLive.callEnded")}</strong>
     </header>
     {card.summary && <p className="mintbot-voice-card-text" aria-label={uiText(card.generated?"miboLive.generated":"miboLive.excerpts")}>{card.summary}</p>}
+    {card.queryPreview&&(!expanded||!results.length)&&<section className="mintbot-voice-results">
+      <strong>{uiText("miboLive.queryResults")}</strong><p>{card.queryPreview}</p>
+    </section>}
     {card.count>0&&!card.complete && <span className="mintbot-voice-card-partial">{uiText("miboLive.partialCard")}</span>}
     {card.count>0&&<div className="mintbot-voice-card-foot">
-      <details ref={detailsEl} onToggle={event => { if (event.currentTarget.open) void load(); }}>
-        <summary><svg width="14" height="14" viewBox="0 0 20 20" aria-hidden="true" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round"><path d="m7.5 4.8 5.2 5.2-5.2 5.2"/></svg>{uiText("miboLive.callCard")}</summary>
+      <details ref={detailsEl} onToggle={event => { setExpanded(event.currentTarget.open);if (event.currentTarget.open) void load(); }}>
+        <summary ref={summaryEl}><ChevronRight size={14} aria-hidden="true" />{uiText("miboLive.callCard")}</summary>
         {readError ? <div className="mintbot-voice-card-error"><span role="alert">{uiText("miboLive.readError")}</span><button className="mintbot-voice-card-retry" onClick={()=>void load()}>{uiText("miboLive.retryTranscript")}</button></div>
           : !lines ? <span role="status" className="mintbot-voice-card-note">{uiText("miboLive.loadingTranscript")}</span>
           : <ol className="mintbot-voice-card-lines" aria-label={uiText("miboLive.callCard")}>{lines.map(line=><li key={line.id}>
@@ -77,6 +81,11 @@ export function MintBotVoiceCard({ api, card }: { api: MintBotVoiceAlpha; card: 
           <strong>{uiText("miboLive.queryResults")}</strong>
           {results.map(r=><p key={r.requestId}>{r.text}</p>)}
         </section>}
+        <button type="button" className="mintbot-voice-card-collapse" onClick={()=>{
+          if(!detailsEl.current)return;
+          detailsEl.current.open=false;
+          summaryEl.current?.focus();
+        }}><ChevronUp size={14} aria-hidden="true" />{uiText("miboLive.collapseTranscript")}</button>
       </details>
     </div>}
   </article>;

@@ -5,8 +5,7 @@ import { viewedInlineImages, type InlineImage } from "../../shared/inline-images
 /**
  * Pi 事件 → 前端 PiChatEvent 格式转换
  *
- * 核心思路：Pi SDK 的 session.getLastAssistantText() 维护累计全文，
- * message_update 触发时直接读取，不需要手动累加。
+ * 流式内容和回合状态来自 SDK 事件，不回读会话末尾来判断本轮结果。
  */
 
 import type { AgentSessionEvent, SessionEntry, SessionManager, SessionMessageEntry } from "@earendil-works/pi-coding-agent";
@@ -26,6 +25,7 @@ export interface PiChatEvent {
   durationMs?: number;
   provider?: string;
   model?: string;
+  thinkingLevel?: string;
   outcome?: "completed" | "cancelled" | "failed";
   waiting?: boolean;
   toolCallId?: string;
@@ -58,7 +58,7 @@ export interface PiChatEvent {
   canRetry?: boolean;
   operation?: "prompt" | "compaction";
   summary?: string;
-  usage?: { inputTokens: number; outputTokens: number; cacheReadTokens?: number; cacheWriteTokens?: number };
+  usage?: { inputTokens: number; outputTokens: number; cacheReadTokens?: number; cacheWriteTokens?: number; outputTokensPerSecond?: number };
   /** 落盘条目 id(entry_appended 事件;前端给气泡回填 entryId 用) */
   entryId?: string;
   /** 条目消息角色(entry_appended 事件)——前端据此判断回填到 user 还是 ai 气泡 */
@@ -263,14 +263,64 @@ export function createMessageEntryTracker(opts: {
 
 interface BridgeCallbacks {
   onEvent: (event: PiChatEvent) => void;
-  getSession: () => { getLastAssistantText(): string | undefined; messages?: readonly { role: string; stopReason?: string }[] } | null;
-  setPendingResult: (result: PiChatEvent) => void;
+  generationRate?: (event: AgentSessionEvent) => number | undefined;
+}
+
+interface ProjectRunSettlement {
+  result: PiChatEvent;
+  error?: PiChatEvent;
+}
+
+/** One bridge per project prompt. Pi agent_end describes one core attempt; only agent_settled ends the SDK run. */
+export function createProjectRunEventBridge(
+  callbacks: BridgeCallbacks,
+  onSettled: (settlement: ProjectRunSettlement) => void,
+): (event: AgentSessionEvent) => void {
+  type Message = Extract<AgentSessionEvent, { type: "agent_end" }>["messages"][number];
+  let lastAssistant: Extract<Message, { role: "assistant" }> | undefined;
+  let recoveryError: string | undefined;
+  return event => {
+    if (event.type === "agent_end") {
+      callbacks.generationRate?.(event);
+      // These are new attempt messages, not a snapshot of previous turns or their projection.
+      lastAssistant = event.messages.filter(message => message.role === "assistant").at(-1);
+      recoveryError = undefined;
+      return;
+    }
+    if (event.type === "agent_settled") {
+      const reason = lastAssistant?.stopReason;
+      // Match Pi's activity outcome for an actual response, including tool-only endings.
+      const outcome = event.aborted || reason === "aborted" ? "cancelled"
+        : recoveryError || reason === "error" ? "failed"
+        : reason ? "completed" : undefined;
+      const error: PiChatEvent | undefined = outcome === "failed" ? {
+        type: "error", sessionId: "", canRetry: true,
+        message: recoveryError ?? (lastAssistant?.errorMessage || "API 请求失败（可能额度用完或供应商不可用）"),
+        ...(recoveryError ? { operation: "compaction" } : {}),
+      } : undefined;
+      onSettled({ result: { type: "turn_end", sessionId: "", ...(outcome ? { outcome } : {}) }, error });
+      lastAssistant = undefined;
+      recoveryError = undefined;
+      return;
+    }
+    // An overflow after a completed response or during preflight is a separate compaction operation.
+    // A failed recovery of this attempt is the terminal round error, not a second card.
+    if (event.type === "compaction_end" && event.reason === "overflow" && !event.aborted && event.errorMessage
+      && (lastAssistant?.stopReason === "error" || lastAssistant?.stopReason === "length")) {
+      recoveryError = event.errorMessage;
+      bridgeSessionEvents(event, callbacks, true);
+      return;
+    }
+    bridgeSessionEvents(event, callbacks);
+  };
 }
 
 export function bridgeSessionEvents(
   event: AgentSessionEvent,
   callbacks: BridgeCallbacks,
+  deferCompactionFailure = false,
 ): void {
+  const outputTokensPerSecond = callbacks.generationRate?.(event);
   if ("parentToolCallId" in event && event.parentToolCallId && event.type.startsWith("tool_execution_")) {
     const nested = event as { type: string; parentToolCallId: string; toolCallId: string; toolName: string; args?: Record<string, unknown>; isError?: boolean; result?: unknown; durationMs?: number };
     callbacks.onEvent({ type: "nested_tool", sessionId: "", parentToolCallId: nested.parentToolCallId,
@@ -368,12 +418,13 @@ export function bridgeSessionEvents(
       if (!isAssistantMessage(msg)) break;
       const blocks = messageToBlocks(msg);
       if (blocks.length > 0) {
+        const usage = extractUsage(msg);
         callbacks.onEvent({
           type: "message" as const, sessionId: "", blocks, partial: false,
           // Pi 落盘时间戳——前端按此拆分/排序回合输出块(与磁盘逐条 assistant 对齐)
           timestamp: (msg as { timestamp?: number }).timestamp,
           // 回合完整消息携带 usage——每条回复的 token/缓存统计（前端挂消息渲染）
-          usage: extractUsage(msg),
+          usage: usage && outputTokensPerSecond !== undefined ? { ...usage, outputTokensPerSecond } : usage,
           stopReason: msg.stopReason, durationMs: msg.durationMs, provider: msg.provider, model: msg.model,
         });
       }
@@ -381,6 +432,7 @@ export function bridgeSessionEvents(
     }
 
     case "agent_end": {
+      // 无项目回合所有权的订阅（如子代理流）仍转发 SDK 当前错误。
       // 错误回合不静默：SDK 错误(额度用完/429/529 等)生成空 content 的 error 消息，
       // message_end 无内容块不广播、前端静默无提示——agent_end 时检查最后一条
       // 消息的 stopReason=error，广播 error 事件让前端提示用户
@@ -400,12 +452,6 @@ export function bridgeSessionEvents(
       break;
     }
 
-    case "agent_settled": {
-      const last = callbacks.getSession()?.messages?.filter(message => message.role === "assistant").at(-1);
-      callbacks.setPendingResult({ type: "turn_end", sessionId: "",
-        outcome: event.aborted || last?.stopReason === "aborted" ? "cancelled" : last?.stopReason === "error" ? "failed" : "completed" });
-      break;
-    }
     case "tool_execution_start": {
       // 工具开始执行 → 状态栏显示工具名
       callbacks.onEvent({ type: "tool_progress", sessionId: "", toolCallId: event.toolCallId, toolName: event.toolName, toolArgs: event.args });
@@ -446,7 +492,7 @@ export function bridgeSessionEvents(
           summary,
           ...compactionCardFields(summary),
         });
-      } else if (!event.aborted && event.errorMessage) {
+      } else if (!event.aborted && event.errorMessage && !deferCompactionFailure) {
         callbacks.onEvent({
           type: "error", sessionId: "",
           message: event.errorMessage || "上下文压缩失败，请稍后重试", canRetry: true, operation: "compaction",

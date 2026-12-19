@@ -1,3 +1,9 @@
+import { ChevronRight } from "lucide-react";
+import { UserBubble } from "./UserBubble";
+import { BubbleActions, MessageUsage, useBubbleActions } from "./ChatBubbleActions";
+import { useViewerStore } from "../stores/viewer-store";
+import { getMsgCopyText } from "./chat-utils";
+import type { StreamEntry } from "./StreamPanel";
 import {TextBlockView} from "./ChatBlocks";
 import { useMemo } from "react";
 import { uiText, useUiLocale } from "../lib/i18n";
@@ -36,8 +42,34 @@ function childTurns(messages: ChatMessage[], running: boolean): Map<number, Turn
 }
 
 function systemMessage(message: ChatMessage): JSX.Element {
-  return <details className="execution-system-message"><summary>{uiText("ui.ToolActivity.notice")}</summary>
+  return <details className="execution-system-message group/notice"><summary className="flex cursor-pointer items-center gap-1 list-none [&::-webkit-details-marker]:hidden">
+    <ChevronRight size={13} className="group-open/notice:rotate-90" aria-hidden="true" />{uiText("ui.ToolActivity.notice")}</summary>
     <UserMessageText text={message.text ?? ""} /></details>;
+}
+
+function ChildPrompt({ message, sessionId }: { message: ChatMessage; sessionId: string }) {
+  const { visible, events } = useBubbleActions();
+  return <div className="user-message-shell relative shrink-0 min-w-0" {...events}>
+    <UserBubble msg={message} actions={{text:getMsgCopyText(message),sid:sessionId,visible}}
+      onViewImage={src => useViewerStore.getState().openImage(src, undefined, {fitToWindow:true})} />
+  </div>;
+}
+
+function ChildReply({message, sessionId, entries, conclusions, inputs}: {
+  message: ChatMessage; sessionId: string; entries: StreamEntry[]; conclusions: StreamEntry[];
+  inputs: Map<string, Record<string, unknown>>;
+}) {
+  const { visible, events } = useBubbleActions();
+  const hasAnswer = conclusions.length > 0;
+  return <div className={hasAnswer && message.usage ? "msg-with-output-meta" : undefined}>
+    <div className="msg-agent-row"><div className="msg-agent-content min-w-0 relative">
+      <AssistantContent entries={entries} conclusions={conclusions} messageId={String(message.id)}
+        toolInputs={inputs} streaming={false} readOnlyQuestions actionEvents={events}
+        actions={hasAnswer && <BubbleActions text={getMsgCopyText({...message,entries:conclusions})}
+          sid={sessionId} visible={visible} timestamp={message.completedAt}
+          metadata={message.usage && <MessageUsage usage={message.usage} />} />} />
+    </div></div>
+  </div>;
 }
 
 export function SubagentTranscript({ messages, running, sessionId, title, activity }: {
@@ -62,7 +94,7 @@ export function SubagentTranscript({ messages, running, sessionId, title, activi
       if (message.role === "user") {
         if (turn && !turn.active && !turn.preserveSegments) return null;
         return <div key={message.keyId ?? message.id} className={message.customType ? "subagent-ai-content" : "flex justify-end"}>
-          {message.customType ? systemMessage(message) : <SubagentUserBubble text={message.text??""}/>}
+          {message.customType ? systemMessage(message) : <ChildPrompt message={message} sessionId={sessionId}/>}
         </div>;
       }
       const timing = timings.get(index);
@@ -72,15 +104,15 @@ export function SubagentTranscript({ messages, running, sessionId, title, activi
       if (!header && (grouped ? !(rows.get(index) ?? []).some(slice => !slice.key || slice.key !== live?.key) : !entries.length)) return null;
       const inputs = new Map((message.entries ?? []).flatMap(e => e.kind === "tool_use" && e.id ? [[e.id, toolArguments(e.input)] as const] : []));
       return <div key={message.keyId ?? message.id} data-subagent-message={message.id} className="subagent-flow-row">
-        {header && <div className="flex gap-3 items-center"><div className="msg-avatar agent shrink-0">M</div><span className="font-medium">{title}</span></div>}
+        {header && <span className="font-medium break-words">{title}</span>}
         <div className="subagent-ai-content">
           {header && timing?.active && <div className="execution-time-heading"><ExecutionTimer startedAt={timing.startedAt} /></div>}
           {header && turn?.preserveSegments && !turn.active && <div className="execution-time-heading">{(turn.durationMs ?? timing?.durationMs) === undefined ? uiText("ui.ChatPanel.elapsedUnknown") : executionLabel(turn.durationMs ?? timing?.durationMs, locale.startsWith("en"), true)}</div>}
-          {header && !running && !grouped && <CompletedExecution id={`${sessionId}:${turn?.key ?? `plain:${message.id}`}`} sessionId={sessionId}
+          {header && !timing?.active && !grouped && <CompletedExecution id={`${sessionId}:${turn?.key ?? `plain:${message.id}`}`} sessionId={sessionId}
             durationMs={turn?.durationMs ?? timing?.durationMs} messages={messages} turn={turn} renderSystemMessage={systemMessage} readOnlyQuestions />}
           {grouped ? <RunningAssistantContent slices={rows.get(index) ?? []} omitProcessKey={live?.key} sessionId={sessionId}
             messageId={String(message.id)} toolInputs={inputs} streaming={running && !!message.streaming} active={!!turn?.active} interrupted={turn?.interrupted} readOnlyQuestions />
-            : entries.length > 0 && <AssistantContent entries={entries} conclusions={final.get(index) ?? []} messageId={String(message.id)} toolInputs={inputs} streaming={false} />}
+            : entries.length > 0 && <ChildReply message={message} sessionId={sessionId} entries={entries} conclusions={final.get(index) ?? []} inputs={inputs} />}
         </div>
       </div>;
     })}

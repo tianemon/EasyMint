@@ -1,5 +1,5 @@
 /**
- * 设计资源播种 —— 把 `resources/em-html-editor/` 的种子模板拷进项目的 `.easymint/templates`，
+ * 设计资源播种 —— 把 `resources/designer-templates/` 的种子模板拷进项目的 `.easymint/templates`，
  * 供设计路径 Read。
  *
  * 品牌库**不再播种**：它已改成内置 skill（`resources/skills/brand-tokens/`），只存在于应用包内，
@@ -43,7 +43,7 @@ export function ensureDesignerTemplates(projectPath: string, checkAdmission?: ()
   }
   checkDirectories();
   fs.mkdirSync(destDir, {recursive:true});
-  const source = path.join(getResourcesDir(), "em-html-editor");
+  const source = path.join(getResourcesDir(), "designer-templates");
   for (const file of DESIGNER_TEMPLATE_FILES) {
     checkDirectories();
     const dest = path.join(destDir, file);

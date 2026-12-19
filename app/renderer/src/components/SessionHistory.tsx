@@ -1,3 +1,4 @@
+import { Archive, Clock, LoaderCircle, Pin } from "lucide-react";
 import { toast } from "./ui/Toast";
 import { appMessage } from "../lib/i18n";
 import { formatDate } from "../lib/locale-format";
@@ -6,6 +7,7 @@ import { uiText, useUiLocale } from "../lib/i18n";
 import { useState, useEffect, useCallback, useRef } from "react";
 import { getWorkspaceDir } from "../lib/getWorkspaceDir";
 import { sessionListActions } from "../stores/session-list-actions";
+import { useDelegationStore } from "../stores/delegation-store";
 import { useTabStore } from "../stores/tab-store";
 import { Modal } from "./ui/Modal";
 
@@ -47,6 +49,14 @@ export function SessionHistory({
   refreshKey,
 }: SessionHistoryProps): JSX.Element {
   useUiLocale();
+  useEffect(() => {
+    if (!activeSessionId) return;
+    const acknowledge = () => useTabStore.getState().setSessionCompleted(activeSessionId, false);
+    acknowledge();
+    // Capture before another tab or sidebar row can change the current session.
+    document.addEventListener("click", acknowledge, true);
+    return () => document.removeEventListener("click", acknowledge, true);
+  }, [activeSessionId]);
   const [sessions, setSessions] = useState<SessionItem[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
@@ -263,14 +273,14 @@ export function SessionHistory({
             }
           }}>
           <button className="w-full text-left px-1.5 py-1 text-sm text-text-primary hover:bg-surface-hover rounded-[var(--radius-lg)] transition-colors flex items-center gap-1.5" onClick={handlePin}>
-            <svg className="w-3 h-3 shrink-0" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2"><line x1="12" y1="16" x2="12" y2="2"/><polyline points="6 8 12 2 18 8"/></svg>
+            <Pin className="w-3 h-3 shrink-0" aria-hidden="true" />
             {menu.pinned ? uiText("ui.SessionHistory.unpin") : uiText("ui.SessionHistory.pinned")}
           </button>
           <button className="w-full text-left px-1.5 py-1 text-sm text-text-primary hover:bg-surface-hover rounded-[var(--radius-lg)] transition-colors flex items-center gap-1.5" onClick={handleRename}>
             <svg className="w-3 h-3 shrink-0" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2"><path d="M11 4H4a2 2 0 00-2 2v14a2 2 0 002 2h14a2 2 0 002-2v-7"/><path d="M18.5 2.5a2.121 2.121 0 013 3L12 15l-4 1 1-4 9.5-9.5z"/></svg>
             {uiText("ui.SessionHistory.rename")}</button>
           <button className="w-full text-left px-1.5 py-1 text-sm text-text-primary hover:bg-surface-hover rounded-[var(--radius-lg)] transition-colors flex items-center gap-1.5" onClick={handleArchive}>
-            <svg className="w-3 h-3 shrink-0" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2"><path d="M22 8l-2-4H4L2 8"/><path d="M2 8v12h20V8"/><path d="M8 13h8"/></svg>
+            <Archive className="w-3 h-3 shrink-0" aria-hidden="true" />
             {uiText("ui.SessionHistory.archive")}</button>
           <button className="w-full text-left px-1.5 py-1 text-sm text-danger hover:bg-danger-bg rounded-[var(--radius-lg)] transition-colors flex items-center gap-1.5" onClick={handleDelete}>
             <svg className="w-3 h-3 shrink-0" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2"><polyline points="3 6 5 6 21 6"/><path d="M19 6v14a2 2 0 01-2 2H7a2 2 0 01-2-2V6m3 0V4a2 2 0 012-2h4a2 2 0 012 2v2"/></svg>
@@ -321,6 +331,11 @@ interface RowProps {
 }
 
 function SessionItemRow({ session, active, editingId, editTitle, onSelect, onContextMenu, onEditTitle, onCommitRename, onCancelEdit }: RowProps): JSX.Element {
+  const running = useTabStore(s => s.runningSessions.has(session.sessionId));
+  const completed = useTabStore(s => s.completedSessions.has(session.sessionId));
+  const background = useDelegationStore(s =>
+    s.agentTasks.some(task => task.sessionId === session.sessionId) ||
+    s.shellTasks.some(task => task.sessionId === session.sessionId));
   if (editingId === session.sessionId) {
     return (
       <div className="px-3 py-1 flex gap-1">
@@ -341,15 +356,22 @@ function SessionItemRow({ session, active, editingId, editTitle, onSelect, onCon
   return (
     <div
       className={`sb-item session-item ${active ? "active" : ""} ${isArchived ? "opacity-70" : ""}`}
-      onClick={() => onSelect?.(session.sessionId)}
+      onClick={() => {
+        useTabStore.getState().setSessionCompleted(session.sessionId, false);
+        onSelect?.(session.sessionId);
+      }}
       onContextMenu={(e) => onContextMenu(e, session)}
     >
-      {/* 行首不再有状态点：激活与否是主进程内存态（还掺了"关闭后保留 2 分钟"），对用户没有
-          可操作的含意；设计会话的菱形也一并去掉，会话类型改由标题与内容体现。 */}
       {isArchived && (
-        <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.3" className="w-3.5 h-3.5 shrink-0 mr-2 text-text-muted"><circle cx="8" cy="8" r="6"/><path d="M8 4v5M8 8l2.5 2.5" strokeLinecap="round"/></svg>
+        <Clock className="w-3.5 h-3.5 shrink-0 mr-2 text-text-muted" aria-hidden="true" />
       )}
       <span className="flex-1 min-w-0 truncate">{session.title}</span>
+      {running || background ? <LoaderCircle role="img" aria-label={uiText("ui.SessionHistory.running")}
+        className="w-3.5 h-3.5 shrink-0 text-accent motion-safe:animate-spin" /> : completed && (
+        <span className="grid w-3.5 h-3.5 shrink-0 place-items-center" role="img" aria-label={uiText("ui.SessionHistory.completed")} data-em-tooltip={uiText("ui.SessionHistory.completed")}>
+          <span className="sb-session-completed" />
+        </span>
+      )}
       <span className="sb-item-meta">{fmtDate(session.updatedAt)}</span>
     </div>
   );

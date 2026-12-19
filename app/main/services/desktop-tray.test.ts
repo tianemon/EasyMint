@@ -7,7 +7,7 @@ type MenuRow={label?:string;click?:()=>void};
 const mocks=vi.hoisted(()=>({
  handlers:new Map<string,(...args:unknown[])=>unknown>(),
  trays:[] as Array<{menu:MenuRow[];popUpContextMenu:ReturnType<typeof vi.fn>;emit:(name:string,...args:unknown[])=>void;destroyed:boolean}>,
- iconMissing:false,menuBroken:false,quit:vi.fn(),showWindowsTrayMenu:vi.fn(),closeWindowsTrayMenu:vi.fn(),
+ iconMissing:false,menuBroken:false,quit:vi.fn(),showDesktopTrayMenu:vi.fn(),closeWindowsTrayMenu:vi.fn(),
 }));
 vi.mock("electron",async()=>{
  const {EventEmitter:Emitter}=await import("node:events");
@@ -22,7 +22,7 @@ vi.mock("electron",async()=>{
   ipcMain:{handle:(name:string,fn:(...args:unknown[])=>unknown)=>mocks.handlers.set(name,fn),removeHandler:(name:string)=>mocks.handlers.delete(name)},
   Menu:{buildFromTemplate:(menu:unknown)=>menu},nativeImage:{createFromPath:()=>image},nativeTheme:Object.assign(new Emitter(),{shouldUseDarkColors:false}),Tray:FakeTray,screen:{getCursorScreenPoint:()=>({x:100,y:50})}};
 });
-vi.mock("./windows-tray-menu",()=>({showWindowsTrayMenu:mocks.showWindowsTrayMenu}));
+vi.mock("./windows-tray-menu",()=>({showDesktopTrayMenu:mocks.showDesktopTrayMenu}));
 vi.mock("./ui-language",async()=>{
  const {EventEmitter:Emitter}=await import("node:events");
  return {mainUiI18n:new Emitter(),t:(key:string,params?:{name:string;number:number})=>
@@ -58,13 +58,13 @@ function track(projectId?:string):FakeWindow {
 const nativeTray=()=>mocks.trays.at(-1)!;
 const labels=()=>nativeTray().menu.flatMap(item=>item.label?[item.label]:[]);
 const select=(label:string)=>nativeTray().menu.find(item=>item.label===label)!.click!();
-const windowsMenu=()=>mocks.showWindowsTrayMenu.mock.calls.at(-1)! as [string,{x:number;y:number},string[],(index:number)=>void,()=>void];
+const windowsMenu=()=>mocks.showDesktopTrayMenu.mock.calls.at(-1)! as [string,{x:number;y:number},string[],(index:number)=>void,()=>void];
 const invoke=(name:string,window:FakeWindow,payload:unknown)=>mocks.handlers.get(name)!({sender:window.webContents},payload);
 const ready=(window:FakeWindow)=>invoke("win:tray-ready",window,true);
 function pending(window:FakeWindow){return window.webContents.send.mock.calls.at(-1)![1] as {id:string};}
 const answer=(window:FakeWindow,extra={})=>invoke("win:tray-respond",window,{...pending(window),hide:true,dontRemind:false,...extra});
-beforeEach(()=>{mocks.trays.length=0;mocks.iconMissing=false;mocks.menuBroken=false;mocks.quit.mockReset();mocks.showWindowsTrayMenu.mockReset().mockReturnValue(mocks.closeWindowsTrayMenu);mocks.closeWindowsTrayMenu.mockReset();remember.mockReset().mockResolvedValue(undefined);createWindow.mockReset().mockResolvedValue(undefined);dismissed=false;names.clear();
- Object.defineProperty(process,"platform",{...platformDescriptor,value:"darwin"});
+beforeEach(()=>{mocks.trays.length=0;mocks.iconMissing=false;mocks.menuBroken=false;mocks.quit.mockReset();mocks.showDesktopTrayMenu.mockReset().mockReturnValue(mocks.closeWindowsTrayMenu);mocks.closeWindowsTrayMenu.mockReset();remember.mockReset().mockResolvedValue(undefined);createWindow.mockReset().mockResolvedValue(undefined);dismissed=false;names.clear();
+ Object.defineProperty(process,"platform",{...platformDescriptor,value:"linux"});
  tray=new DesktopTray(options);});
 afterEach(()=>{
  tray.dispose();
@@ -178,18 +178,21 @@ describe("tray window selection",()=>{
   tray.beginQuit();
   expect(mocks.closeWindowsTrayMenu).toHaveBeenCalledOnce();
  });
- it("refreshes the native Mac menu without automatically restoring all windows",()=>{
+ it("opens the styled Mac tray menu without automatically restoring all windows",()=>{
   usePlatform("darwin");dismissed=true;
   names.set("one","原名称");names.set("two","其他项目");
   const first=track("one"),second=track("two");
   first.close();second.close();
   names.set("one","研发 R&D");
-  nativeTray().emit("mouse-down");
   nativeTray().emit("click");
-  expect(labels()).toEqual(["研发 R&&D","其他项目","tray.showAll","tray.quit"]);
+  expect(nativeTray().menu).toEqual([]);
+  expect(windowsMenu()[2]).toEqual(["研发 R&D","其他项目","tray.showAll","tray.quit"]);
   expect(first.hidden && second.hidden).toBe(true);
-  select("研发 R&&D");
+  windowsMenu()[3](0);
   expect(first.focus).toHaveBeenCalledOnce();expect(second.hidden).toBe(true);
+  nativeTray().emit("right-click");
+  windowsMenu()[4]();
+  expect(nativeTray().popUpContextMenu).toHaveBeenCalledOnce();
  });
  it("keeps named and unnamed windows distinct and ignores stale menu items",()=>{
   usePlatform("win32");dismissed=true;

@@ -1,3 +1,4 @@
+import { ChevronDown } from "lucide-react";
 import { useLayoutEffect, useId, useRef, useState } from "react";
 import { uiText } from "../../lib/i18n";
 import { registerLocalEscape } from "../ui/Modal";
@@ -20,7 +21,7 @@ export function PreviewStyleSelect({ preset, onChange, titleId }: { titleId: str
     return () => { escape(); document.removeEventListener("pointerdown", outside, true); document.removeEventListener("focusin", outside); };
   }, [open]);
   return <div ref={ref} className="creation-preview-style-select">
-    <button ref={trigger} type="button" role="combobox" aria-label={uiText("creation.preview.changeStyle")} aria-description={preset.label} aria-haspopup="listbox" aria-expanded={open} aria-controls={open ? id : undefined} onClick={() => setOpen(!open)} onKeyDown={(event) => { if (["ArrowDown", "ArrowUp"].includes(event.key)) { event.preventDefault(); setOpen(true); } }}><span id={titleId}>{preset.label}</span><svg width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5" aria-hidden="true"><path d="m4 6 4 4 4-4"/></svg></button>
+    <button ref={trigger} type="button" role="combobox" aria-label={uiText("creation.preview.changeStyle")} aria-description={preset.label} aria-haspopup="listbox" aria-expanded={open} aria-controls={open ? id : undefined} onClick={() => setOpen(!open)} onKeyDown={(event) => { if (["ArrowDown", "ArrowUp"].includes(event.key)) { event.preventDefault(); setOpen(true); } }}><span id={titleId}>{preset.label}</span><ChevronDown size={12} aria-hidden="true" /></button>
     {open && <div id={id} role="listbox" aria-label={uiText("creation.preview.changeStyle")} onKeyDown={(event) => {
       const items = Array.from(ref.current?.querySelectorAll<HTMLButtonElement>('[role="option"]') ?? []);
       const current = items.indexOf(document.activeElement as HTMLButtonElement);

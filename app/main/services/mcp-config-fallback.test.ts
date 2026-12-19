@@ -112,27 +112,24 @@ describe("MCP 配置：唯一位置与首次落点", () => {
     expect(mcp.scanMcpServers()).toEqual([]);
   });
 
-  it("seeds only Playwright in a fresh profile", async () => {
+  it("leaves a fresh profile empty", async () => {
     const mcp = await loadService();
-    mcp.seedDefaultMcp();
-    mcp.seedDefaultMcp();
-    const config = JSON.parse(fs.readFileSync(mcp.getMcpConfigPath(), "utf8"));
-    expect(Object.keys(config.mcpServers)).toEqual(["playwright"]);
-    expect(mcp.scanMcpServers().find((s) => s.name === "playwright")?.enabled).toBe(true);
-    expect(fs.existsSync(path.join(home, "em-settings.json"))).toBe(false);
+    expect(mcp.scanMcpServers()).toEqual([]);
+    expect(fs.existsSync(mcp.getMcpConfigPath())).toBe(false);
   });
 
-  it.each([false, true])("pins the legacy Playwright preset and preserves customized presets (%s)", async customized => {
-    const config = { type: "stdio", command: "npx", args: ["@playwright/mcp@latest", "--headless"],
-      ...(customized ? { env: { PLAYWRIGHT_MCP_ISOLATED: "true" } } : {}) };
-    writeAt(path.join(home, "agent"), "mcp.json", JSON.stringify({ mcpServers: { playwright: config } }));
+  it.each([
+    { command: "npx", args: ["@playwright/mcp@latest", "--headless"] },
+    { command: "npx", args: ["--yes", "@playwright/mcp@0.0.85", "--headless"] },
+    { command: "node", args: ["custom.js"], env: { CUSTOM: "1" } },
+  ])("keeps an existing playwright entry unchanged: $args", async definition => {
+    const config = { type: "stdio", ...definition };
+    const raw = JSON.stringify({ mcpServers: { playwright: config } });
+    writeAt(path.join(home, "agent"), "mcp.json", raw);
     const mcp = await loadService();
-    mcp.seedDefaultMcp();
-    mcp.seedDefaultMcp();
-    const saved = JSON.parse(fs.readFileSync(mcp.getMcpConfigPath(), "utf8"));
-    expect(saved.mcpServers.playwright).toEqual(customized ? config : {
-      type: "stdio", command: "npx", args: ["--yes", "@playwright/mcp@0.0.85", "--headless"],
-    });
+    expect(mcp.scanMcpServers()).toMatchObject([{ name: "playwright", enabled: true }]);
+    expect(mcp.getMcpServerConfig("playwright")).toEqual(config);
+    expect(fs.readFileSync(mcp.getMcpConfigPath(), "utf8")).toBe(raw);
   });
 
   it("does not restore a deleted CodeGraph entry", async () => {
@@ -143,10 +140,7 @@ describe("MCP 配置：唯一位置与首次落点", () => {
     writeAt(home, "em-settings.json", JSON.stringify({ mcp: { hidden: ["codegraph", "playwright"] } }));
     const mcp = await loadService();
     expect(mcp.deleteMcpServer("codegraph").ok).toBe(true);
-    (await loadService()).seedDefaultMcp();
-    expect(mcp.scanMcpServers().map(({ name, enabled }) => ({ name, enabled }))).toEqual([
-      { name: "playwright", enabled: false },
-    ]);
+    expect((await loadService()).scanMcpServers()).toEqual([]);
     expect(JSON.parse(fs.readFileSync(settingsPath, "utf8")).mcp.hidden).toEqual(["playwright"]);
   });
 
@@ -156,7 +150,6 @@ describe("MCP 配置：唯一位置与首次落点", () => {
     writeAt(path.join(home, "agent"), "mcp.json", JSON.stringify({ mcpServers: { codegraph } }));
     writeAt(home, "em-settings.json", settings);
     const mcp = await loadService();
-    mcp.seedDefaultMcp();
     expect(JSON.parse(fs.readFileSync(mcp.getMcpConfigPath(), "utf8")).mcpServers.codegraph).toEqual(codegraph);
     expect(mcp.scanMcpServers().find((s) => s.name === "codegraph")?.enabled).toBe(enabled);
     expect(fs.readFileSync(path.join(home, "em-settings.json"), "utf8")).toBe(settings);

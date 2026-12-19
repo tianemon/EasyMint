@@ -14,13 +14,12 @@ it("keeps simple creation tasks distinct from minimal creation and ordinary main
   expect(techspec).not.toMatch(/简单项目不为流程补建任务文件/u);
 });
 
-it("routes prototype delegation through declared tools and explicitly carries design context", () => {
+it("preserves design decisions in prototype handoffs without requiring a retired agent template", () => {
   const prototype = skill("creation-flow-prototype"), guide = skill("creation-guide");
   expect(prototype).not.toContain("Mint-D");
-  expect(prototype).toMatch(/从当前工具清单选择实际可用角色/u);
-  expect(prototype).toMatch(/省略 agent 使用标准执行者/u);
-  expect(prototype).toMatch(/协作模式不会自动复制给子代理/u);
-  expect(prototype).toMatch(/相关设计职责[\s\S]*明确写进子任务/u);
+  expect(prototype).not.toMatch(/default-builder|default-evaluator|省略 agent|协作模式不会自动复制/u);
+  expect(prototype).toMatch(/设计职责、真实功能、平台、尺寸、方向、文件路径、已选规范与需验证的状态/u);
+  expect(prototype).toMatch(/重新委派，携带已有决定/u);
   expect(guide).not.toContain("主提示词「任务执行」");
 });
 

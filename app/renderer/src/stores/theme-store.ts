@@ -1,4 +1,6 @@
+import { flushSync } from "react-dom";
 import { create } from "zustand";
+import { mountThemeCelestial } from "./theme-celestial";
 
 export type ThemeMode = "light" | "dark" | "auto";
 
@@ -19,48 +21,78 @@ function resolveEffective(mode: ThemeMode): "light" | "dark" {
   return mode;
 }
 
-/** 上报当前生效主题给主进程（macOS 用它切换 Dock 图标）。
- *  故意和 data-theme 写在同一处：界面主题与 Dock 图标共用一个真相源，不另起状态流。 */
-function reportEffectiveTheme(effective: "light" | "dark"): void {
-  window.electronAPI?.appearance?.setEffective?.(effective)?.catch((err: unknown) => {
-    console.error("[theme] 上报生效主题失败:", err);
-  });
-}
+type EffectiveTheme = "light" | "dark";
 
-function applyDataTheme(mode: ThemeMode): void {
-  const effective = resolveEffective(mode);
+function applyDataTheme(effective: EffectiveTheme): void {
   document.documentElement.setAttribute("data-theme", effective);
-  reportEffectiveTheme(effective);
 }
 
-// 主题切换扩散动画（View Transitions）：
-//  - 切换前冻结元素自身的 transition，保证快照捕获的是纯新主题画面
-//  - startViewTransition 捕获新旧快照，新画面 clip-path 从角落扩散
-//  - 无 startViewTransition 支持时兜底为颜色平滑过渡
-function switchTheme(mode: ThemeMode): void {
+let current: {
+  effective: EffectiveTheme;
+  transition?: ViewTransition;
+  releaseCelestial?: () => void;
+} | undefined;
+
+/** 只让浏览器对新主题的快照做羽化揭开；应用与颜色在同一次更新提交，不逐帧改 CSS token。 */
+function switchTheme(effective: EffectiveTheme, update: (theme: EffectiveTheme) => void): void {
+  if (current?.effective === effective) return;
+  const previous = current;
+  const request: NonNullable<typeof current> = { effective };
+  current = request;
+  previous?.transition?.skipTransition();
+  previous?.releaseCelestial?.(); // Remove prior named planes before taking another old snapshot.
+
   const root = document.documentElement;
-  const apply = () => applyDataTheme(mode);
-  const svt = (document as Document & { startViewTransition?: (cb: () => void) => { finished: Promise<void> } }).startViewTransition;
-  if (typeof svt === "function") {
-    root.classList.add("theme-vt-freeze");
-    const vt = svt.call(document, apply);
-    if (vt?.finished) {
-      vt.finished.then(() => root.classList.remove("theme-vt-freeze")).catch(() => root.classList.remove("theme-vt-freeze"));
-    } else {
-      // 无 finished promise（理论不发生），直接移除
-      root.classList.remove("theme-vt-freeze");
-    }
-  } else {
-    // 兜底：无 View Transitions 时用颜色过渡
-    root.classList.add("theme-transition");
-    apply();
-    window.setTimeout(() => root.classList.remove("theme-transition"), 300);
+  let applied = false;
+  const apply = (capture = false) => {
+    if (current !== request || applied) return;
+    applied = true;
+    if (root.dataset.theme !== effective) applyDataTheme(effective);
+    // 头像、状态栏和 CSS 要进同一张新快照，不让 React 组件晚一帧换色。
+    if (capture) flushSync(() => update(effective));
+    else update(effective);
+  };
+  const finish = () => {
+    if (current !== request) return;
+    request.releaseCelestial?.();
+    root.classList.remove("theme-vt-freeze");
+    apply(); // 捕获不可用、页面非可见或启动抛错时仍应用最终主题。
+    current = undefined;
+  };
+
+  if (root.dataset.theme === effective
+    || document.visibilityState === "hidden"
+    || window.matchMedia("(prefers-reduced-motion: reduce)").matches
+    || typeof document.startViewTransition !== "function"
+    || typeof window.CSS?.registerProperty !== "function"
+    || !window.CSS.supports("width", "hypot(100vw, 100vh)")
+    || !window.CSS.supports("mask-image", "radial-gradient(black, transparent)")) {
+    finish();
+    return;
+  }
+
+  root.classList.add("theme-vt-freeze");
+  try {
+    const transition = document.startViewTransition(() => {
+      apply(true);
+      // New-only named snapshots sit above both real theme captures. Never
+      // put the disk in the masked root snapshot or in a blocking modal.
+      if (current === request && document.visibilityState !== "hidden") {
+        request.releaseCelestial = mountThemeCelestial(root, effective);
+      }
+    });
+    request.transition = transition;
+    // skipTransition/rejected captures may reject ready and finished independently.
+    void transition.ready.catch(() => {});
+    void transition.finished.then(finish, finish);
+  } catch {
+    finish();
   }
 }
 
 interface ThemeState {
   mode: ThemeMode;
-  effective: "light" | "dark";
+  effective: EffectiveTheme;
   toggle: () => void;
   setMode: (m: ThemeMode) => void;
 }
@@ -78,8 +110,8 @@ export const useThemeStore = create<ThemeState>((set, get) => ({
 
   setMode: (m: ThemeMode) => {
     try { localStorage.setItem(STORAGE_KEY, m); } catch { /* */ }
-    switchTheme(m);
-    set({ mode: m, effective: resolveEffective(m) });
+    set({ mode: m });
+    switchTheme(resolveEffective(m), effective => set({ effective }));
   },
 }));
 
@@ -88,24 +120,23 @@ export const useThemeStore = create<ThemeState>((set, get) => ({
  *  首帧即通过 applyDataTheme 上报一次生效主题（不能等用户手动切主题）。 */
 export function initTheme(): void {
   const stored = readStored();
-  applyDataTheme(stored);
+  applyDataTheme(resolveEffective(stored));
 
   // Listen for system theme changes — only applies when mode is "auto"
   const mq = window.matchMedia("(prefers-color-scheme: dark)");
   mq.addEventListener("change", () => {
     const s = useThemeStore.getState();
     if (s.mode === "auto") {
-      switchTheme("auto");
-      useThemeStore.setState({ effective: resolveEffective("auto") });
+      switchTheme(resolveEffective("auto"), effective => useThemeStore.setState({ effective }));
     }
   });
 
   // Listen for storage changes from other windows
   window.addEventListener("storage", (e) => {
     if (e.key === STORAGE_KEY) {
-      const m = (e.newValue || "auto") as ThemeMode;
-      switchTheme(m);
-      useThemeStore.setState({ mode: m, effective: resolveEffective(m) });
+      const mode = e.newValue === "dark" || e.newValue === "light" ? e.newValue : "auto";
+      useThemeStore.setState({ mode });
+      switchTheme(resolveEffective(mode), effective => useThemeStore.setState({ effective }));
     }
   });
 }

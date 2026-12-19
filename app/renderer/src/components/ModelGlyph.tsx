@@ -1,3 +1,4 @@
+import { Share2 } from "lucide-react";
 /**
  * 模型图标（三点互联 + 连线）——输入卡片的模型标签与状态栏的状态图标共用。
  * stroke 用 currentColor，颜色跟随外层文字色（状态栏的 solid 配色直接生效）。
@@ -19,28 +20,9 @@ export function ModelGlyph({
   animated?: boolean;
 }): JSX.Element {
   return (
-    <svg
-      width={size}
-      height={size}
-      viewBox="0 0 24 24"
-      fill="none"
-      stroke="currentColor"
-      strokeWidth="2"
-      strokeLinecap="round"
-      strokeLinejoin="round"
-      className={className}
-      style={style}
-      role={label ? "img" : undefined}
-      aria-label={label}
-      aria-hidden={label ? undefined : true}
-    >
+    <Share2 size={size} className={["model-glyph", animated && "model-glyph-active", className].filter(Boolean).join(" ")}
+      style={style} role={label ? "img" : undefined} aria-label={label} aria-hidden={label ? undefined : true}>
       {label && <title>{label}</title>}
-      <circle className={animated ? "model-glyph-node-a" : undefined} cx="5" cy="12" r="2.6" fill="currentColor" />
-      <circle className={animated ? "model-glyph-node-b" : undefined} cx="19" cy="5.5" r="2.6" />
-      <circle className={animated ? "model-glyph-node-c" : undefined} cx="19" cy="18.5" r="2.6" />
-      <path className={animated ? "model-glyph-edge" : undefined} d="M7.4 10.9 16.6 6.6" />
-      <path className={animated ? "model-glyph-edge" : undefined} d="M7.4 13.1 16.6 17.4" />
-      <path className={animated ? "model-glyph-edge" : undefined} d="M19 8.1v7.8" />
-    </svg>
+    </Share2>
   );
 }

@@ -14,7 +14,7 @@
 
 Describe an idea, use the creation guide to set the scope, feature list, UI direction and delivery preferences, or open an existing folder. For UI work, try a clickable prototype before committing to an implementation. Static prototype URLs work locally while EasyMint is running; they are not deployment URLs.
 
-Mint can assign implementation to Builder, verification to Evaluator, and research to other agents. Review each turn's file diffs, open project files and preview HTML or diagrams in chat. The workspace supports multiple windows and conversations, archives, file browsing, project and conversation migration, and collapsible pinned notes. The run panel reads `.easymint/run.json` and lets you view logs or stop a running command.
+Mint can delegate implementation, verification or research to subagents. Open the subagent list at the top right of project chat to read a transcript, ask a follow-up or attach files. Old Builder, Evaluator and Research transcripts remain readable; delegate again from the original project conversation to continue their work. Review each turn's file diffs, open project files and preview HTML or diagrams in chat. The workspace supports multiple windows and conversations, archives, file browsing, project and conversation migration, and collapsible pinned notes. The run panel reads `.easymint/run.json` and lets you view logs or stop a running command.
 
 Both development conversations and MiBo support one-time or recurring reminders, and scheduled tasks can resume an existing development conversation. The development composer supports DeepSeek dictation, prompt refinement, and a queue whose entries can be sent early, taken back for editing or deleted.
 
@@ -45,11 +45,13 @@ Files stay in the project folder; project configuration and to-dos are under `.e
 
 ## Mobile and browser access
 
-EasyMint Mobile connects to a running EasyMint desktop app **on the same local network**. In the desktop app, open **Toolbox → Connect phone**, scan the code, verify the six-digit number and confirm on the computer. You can then open projects and conversations, send messages and review progress.
+The mobile app uses two separate connections:
 
-- **App:** [EasyMintMobile Releases](https://github.com/tianemon/EasyMintMobile/releases) provides an Android APK. For iOS, use the repository's scripts to build and sign it yourself.
-- **Mobile browser:** Enable browser access in desktop settings and pair using its own QR code.
-- This connects your phone to desktop development sessions, not directly to a cloud-hosted MiBo instance. See the [MiBo server guide](../resources/mibo/README.md) for self-hosting and device pairing (Chinese).
+- **Desktop projects and development sessions:** Keep EasyMint running and connect both devices to the same local network. Open **Toolbox → Connect phone** on desktop, scan the code, verify the six-digit number and confirm on the computer. You can then browse projects and sessions, send messages and see progress.
+- **MiBo chat:** Pair the phone with EasyMint first, then scan the phone-pairing code under **MiBo Settings → Devices** on desktop and approve the request on the computer. Android then connects directly to the selected MiBo host. If the self-hosted server is reachable, chatting, working with files on that server, and receiving results do not require the desktop computer to stay on. Work on the desktop computer itself still requires it to be online and authorized.
+- **Mobile browser:** Enable phone browser access in EasyMint settings and use its separate pairing code.
+
+[Download the Android APK](https://github.com/tianemon/EasyMintMobile/releases/latest) · [Pair Android with MiBo](../resources/mibo/README.md#android-连接-mibo) (Chinese). No public iOS installer is available.
 
 ## Local development
 

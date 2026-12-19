@@ -86,7 +86,7 @@ describe("observable run status", () => {
     useAskStore.getState().setAsk({ requestId: "ask", sessionId: "session", questions: [], allowCustom: true });
     useStatusStore.getState().pushSignal("session", "tool:a", "working tool");
     expect(render()).toContain(uiText("pi.waitingUser"));
-    expect(render()).not.toContain("model-glyph-node-a");
+    expect(render()).not.toContain("model-glyph-active");
     useStatusStore.getState().pushSignal("session", "stopping", "stopping now");
     expect(render()).toContain("stopping now");
     expect(render()).not.toContain(uiText("pi.waitingUser"));

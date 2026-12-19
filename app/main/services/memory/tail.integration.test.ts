@@ -126,6 +126,9 @@ it("saves an explicit remember request through the real chat tool while backgrou
     context => {
       const names = getCurrentTools(context.messages).map(tool => tool.name);
       expect(names.filter(name => name === "memory")).toHaveLength(1);
+      const descriptions = new Map(getCurrentTools(context.messages).map(tool => [tool.name, tool.description]));
+      expect(descriptions.get("memory")).toContain("用户明确要求记住、更正或忘记");
+      expect(descriptions.get("other_sessions")).toContain("只有用户问及其他会话内容时才用 read");
       expect(names).not.toContain("experience");
       expect(names).not.toContain("project_memory_read");
       return fauxAssistantMessage(fauxToolCall("memory", { action: "save", markdown: userNote }), { stopReason: "toolUse" });
@@ -211,7 +214,7 @@ it("resumes queued work from the actual chat log, collects on the idle timer and
   expect(result.details).toEqual({ ids: ["fixture-project"] });
   const original = await readProjectSession(projects, {action:"read_turns", project:hits[0].projectId, ...hits[0].source}, undefined, f.root);
   expect(original).toMatchObject({ text:expect.stringContaining("验收截图确定用深色主题") });
-  expect(await service.memory.reference({ sessionId:"bot", projectPath:f.cwd, entries:[] }, "客户甲", "bot")).toBeUndefined();
+  expect(service.memory.botReference("bot")).toBeUndefined();
   await vi.advanceTimersByTimeAsync(COLLECTION_INTERVAL_MS * 2);
   expect(received).toHaveLength(1);
   expect(JSON.parse(fs.readFileSync(memoryPath(f.root, "collection.json"), "utf8")).pending).toEqual([]);

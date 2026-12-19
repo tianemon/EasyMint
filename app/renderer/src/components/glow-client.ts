@@ -1,8 +1,7 @@
 /**
  * 主线程侧的光效 Worker 客户端：单例管理 + 消息发送 + 回退判定。
  *
- * 单例理由：同一时刻只有一个光效组件渲染（ChatInput 三选一），
- * 而组件会随 glowActive 频繁挂载/卸载——每次新建 Worker 不划算。
+ * 同一窗口复用一个 Worker，项目和 MiBo 的画布按独立 ID 管理。
  */
 
 /** 延迟 detach 窗口：StrictMode 的 mount→unmount→mount 会在 cleanup 后同步重挂，

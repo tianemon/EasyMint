@@ -78,7 +78,7 @@ function buildMonacoTheme(): editor.IStandaloneThemeData {
       "editorGutter.background": readCSS("--color-monaco-gutter-bg"),
       "editorWidget.background": readCSS("--color-monaco-widget-bg"),
       "editorWidget.border": readCSS("--color-monaco-widget-border"),
-      "input.background": readCSS("--color-monaco-widget-bg"),
+      "input.background": readCSS("--color-input-card"),
       "input.border": readCSS("--color-monaco-widget-border"),
       "focusBorder": readCSS("--color-monaco-focus"),
     },

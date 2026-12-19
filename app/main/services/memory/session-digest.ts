@@ -37,11 +37,9 @@ export function digestMessages(messages: SessionMessageLike[]): SessionDigest {
   };
 }
 
-/** 值不值得写进"项目进展"：有结论才算，纯问候不算。 */
+/** A short final acknowledgment does not invalidate earlier work in the session. */
 export function worthRemembering(digest: SessionDigest, minTurns = 2): boolean {
-  if (digest.turns < minTurns) return false;
-  const user = digest.lastUser ?? "";
-  return !/^(你好|hi|hello|在吗|嗯+|ok|好的)[!。.\s]*$/iu.test(user);
+  return digest.turns >= minTurns && !!digest.lastAssistant?.trim();
 }
 
 /** 渲染成项目进展的降级文本（与 deliverables 的措辞保持一致）。 */

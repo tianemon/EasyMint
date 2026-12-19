@@ -1,3 +1,4 @@
+import { Maximize, Monitor, Smartphone } from "lucide-react";
 import { DialogCloseButton } from "../ui/DialogCloseButton";
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { uiText, useUiLocale } from "../../lib/i18n";
@@ -19,8 +20,8 @@ interface Props {
 }
 function DeviceSwitch({device,onChange}:{device:PreviewDevice;onChange:(value:PreviewDevice)=>void}):JSX.Element {
   return <div className="creation-device-switch" role="group" aria-label={uiText("creation.preview.device")}>
-    <button type="button" aria-pressed={device==="web"} onClick={()=>onChange("web")}><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.6" aria-hidden="true"><rect x="3" y="4" width="18" height="12" rx="2"/><path d="M8 21h8m-4-5v5"/></svg>{uiText("creation.preview.web")}</button>
-    <button type="button" aria-pressed={device==="mobile"} onClick={()=>onChange("mobile")}><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.6" aria-hidden="true"><rect x="6" y="2" width="12" height="20" rx="3"/><path d="M11 18h2"/></svg>{uiText("creation.preview.mobile")}</button>
+    <button type="button" aria-pressed={device==="web"} onClick={()=>onChange("web")}><Monitor size={16} strokeWidth={1.6} aria-hidden="true" />{uiText("creation.preview.web")}</button>
+    <button type="button" aria-pressed={device==="mobile"} onClick={()=>onChange("mobile")}><Smartphone size={16} strokeWidth={1.6} aria-hidden="true" />{uiText("creation.preview.mobile")}</button>
   </div>;
 }
 function StyleMotif({preset}:{preset:StylePreset}):JSX.Element {return <span className="creation-style-motif" data-style={preset.id} aria-hidden="true"><i/><b/><em/></span>;}
@@ -51,7 +52,7 @@ export function StylePicker({layout,targets,value,onChange,appearance,onAppearan
     <div className="creation-style-layout"><div ref={optionsRef} className="creation-style-options" role="group" aria-label={uiText("ui.ProjectFormTypes.uiStyle")}>
       {STYLE_PRESETS.map(item=><button key={item.id} type="button" className={`creation-style-option ${value===item.id?"is-selected":""}`} aria-pressed={value===item.id} aria-label={item.label} onClick={()=>onChange(item.id)}><StyleMotif preset={item}/><span><strong>{item.label}</strong><small>{item.summary}</small></span><span className="creation-option-check" aria-hidden="true">{value===item.id?"✓":""}</span></button>)}
     </div><section className="creation-preview-panel creation-scene-panel" aria-label={uiText("creation.preview.main")}>
-      <div className="creation-preview-tools creation-scene-toolbar">{tools()}<button type="button" className="creation-expand-button" onClick={()=>setExpanded(true)} aria-label={uiText("creation.style.previewNamed",{name:base.label})}><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.5" aria-hidden="true"><path d="M8 3H3v5m13-5h5v5M3 16v5h5m13-5v5h-5"/></svg>{uiText("creation.style.preview")}</button></div>
+      <div className="creation-preview-tools creation-scene-toolbar">{tools()}<button type="button" className="creation-expand-button" onClick={()=>setExpanded(true)} aria-label={uiText("creation.style.previewNamed",{name:base.label})}><Maximize size={14} strokeWidth={1.5} aria-hidden="true" />{uiText("creation.style.preview")}</button></div>
       {preview(false)}
     </section></div>
     <div className="creation-style-bottom"><button type="button" className="creation-text-button" onClick={()=>onChange("custom")}>{uiText("ui.StepComponents.describeACustomStyle")}</button></div>

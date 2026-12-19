@@ -80,10 +80,18 @@ export function createAnsiStripper(): { feed(text: string): string; finish(): st
 }
 
 /** 增量解码器:持续 feed chunk,输出解码文本(UTF-8/GBK 自动判定) */
-export function createCodingAwareDecoder(): {
+export function createCodingAwareDecoder(platform: NodeJS.Platform = process.platform): {
   feed(chunk: Buffer): string;
   finish(): string;
 } {
+  // Unix 工具可能按字节截断（如 head -c）。坏字节不应改变整段输出的编码。
+  if (platform !== "win32") {
+    const decoder = new TextDecoder("utf-8");
+    return {
+      feed: chunk => decoder.decode(chunk, { stream: true }),
+      finish: () => decoder.decode(),
+    };
+  }
   let bytes: Buffer = Buffer.alloc(0);
   return {
     feed(chunk: Buffer): string {

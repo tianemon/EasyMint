@@ -1,3 +1,4 @@
+import { X } from "lucide-react";
 import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import type { ProviderConfig } from "@shared/platform-presets";
@@ -152,7 +153,7 @@ function UsagePreview({ config }: { config: ProviderConfig }): JSX.Element {
     {open && createPortal(<div ref={panel} id={id} role="dialog" aria-label={uiText("ui.AccountUsage.title", {provider:config.name})} aria-busy={loading}
       className="no-drag fixed z-dropdown w-80 max-w-[calc(100vw-16px)] overflow-y-auto rounded-[var(--radius-lg)] border border-border bg-surface-elevated p-4 shadow-xl space-y-3 text-xs"
       style={position} onMouseEnter={show} onMouseLeave={leave} onFocus={show} onBlur={event => { if (!panel.current?.contains(event.relatedTarget as Node) && event.relatedTarget !== trigger.current) leave(); }}>
-      <div className="flex justify-between items-center gap-2"><span className="font-medium text-sm text-text-primary truncate">{config.name} {plan}</span><button type="button" aria-label={uiText("common.close")} className="text-text-muted" onClick={dismiss}>×</button></div>
+      <div className="flex justify-between items-center gap-2"><span className="font-medium text-sm text-text-primary truncate">{config.name} {plan}</span><button type="button" aria-label={uiText("common.close")} className="text-text-muted" onClick={dismiss}><X size={14} aria-hidden /></button></div>
       {rows.map(row => <div key={row.id} className="space-y-1">
         <div className="flex items-baseline justify-between gap-3 text-text-primary"><span>{labelText(row)} {row.scope}</span><span className="tabular-nums">{valueText(row)}</span></div>
         {row.resetAt && <div className="text-text-muted">{uiText("ui.AccountUsage.resetAt", {time:formatDate(new Date(row.resetAt), {month:"numeric",day:"numeric",hour:"2-digit",minute:"2-digit"})})}</div>}

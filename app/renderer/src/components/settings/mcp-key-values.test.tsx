@@ -14,7 +14,7 @@ it.each([false, true])("saves the actual key and preserves other entries (first 
   Object.defineProperty(window, "electronAPI", { configurable: true, value: {
     skill: { list: async () => [], getStats: async () => ({}) },
     settings: { get: async () => ({ apiKeys: { VISION_API_KEY: "actual-secret", OTHER_API_KEY: "keep" } }), set: save },
-    mcp: { list: async () => [], status: async () => [], requiredKeys: async () => ({ custom: { VISION_API_KEY: "已配置" } }) },
+    mcp: { list: async () => [], status: async () => [], requiredKeys: async () => ({ custom: { VISION_API_KEY: "已配置", OTHER_API_KEY: "已配置", ENV_ONLY: "已配置" } }) },
   } });
   const host = document.createElement("div"); document.body.append(host);
   const root = createRoot(host);
@@ -23,6 +23,16 @@ it.each([false, true])("saves the actual key and preserves other entries (first 
     await act(async () => [...host.querySelectorAll("button")].find(button => button.textContent === "MCP")!.click());
     const input = host.querySelector<HTMLInputElement>('input[type="password"]')!;
     expect(input.value).toBe("actual-secret");
+    const other = host.querySelector<HTMLInputElement>('input[aria-label="OTHER_API_KEY"]')!;
+    const env = host.querySelector<HTMLInputElement>('input[aria-label="ENV_ONLY"]')!;
+    expect([env.type,env.value,env.placeholder]).toEqual(["password","","••••••••"]);
+    expect(env.parentElement!.querySelector("button")).toBeNull();
+    const eye = input.parentElement!.querySelector("button")!;
+    await act(async () => eye.click());
+    expect([input.type, other.type, env.type]).toEqual(["text","password","password"]);
+    await act(async () => eye.click());
+    expect(input.type).toBe("password");
+    expect(save).not.toHaveBeenCalled();
     await act(async () => { input.value = "updated-secret"; input.dispatchEvent(new FocusEvent("focusout", { bubbles: true })); });
     if (failOnce) {
       expect(host.querySelector('[role="alert"]')?.textContent).toBeTruthy();

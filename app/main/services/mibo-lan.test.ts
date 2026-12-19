@@ -24,12 +24,12 @@ import { MintBotHandoff } from "./mintbot-handoff";
 import { MintBotInputs } from "./mintbot-inputs";
 import { MintBotTimeline } from "./mintbot-timeline";
 
-const cleanup = vi.hoisted(() => ({ beforeQuit: [] as Array<() => void>, showMessageBox: vi.fn(),
+const cleanup = vi.hoisted(() => ({ beforeQuit: [] as Array<() => void>, confirm: vi.fn(),
   owner: { webContents: {isDestroyed:()=>false,mainFrame:{url:"file:///fixture/index.html"}}, isDestroyed: () => false, isVisible: () => true, isMinimized: () => false } }));
+vi.mock("./workspace-confirmation",()=>({confirmInWorkspace:cleanup.confirm}));
 vi.mock("electron", () => ({
-  app: { isPackaged: false, once(event: string, callback: () => void) { if (event === "before-quit") cleanup.beforeQuit.push(callback); } },
+  app: { isPackaged: false, getVersion: () => "1.10.2-dev.1", once(event: string, callback: () => void) { if (event === "before-quit") cleanup.beforeQuit.push(callback); } },
   BrowserWindow: { getAllWindows: () => [], getFocusedWindow: () => cleanup.owner },
-  dialog: { showMessageBox: cleanup.showMessageBox },
   ipcMain: { handle: () => {}, on: () => {} },
 }));
 
@@ -44,6 +44,12 @@ it.skipIf(process.platform === "win32")("pairs from the client settings path and
     host = new MiBoLink(home, { cert: readFileSync(tls.cert), key: readFileSync(tls.key) }, () => ({}),
       async () => ({ protocol: miboProtocol, instanceId: host?.instanceId }), () => {});
     const url = "https://" + address + ":" + await host.listen(address, 0);
+    // A pre-upgrade unused invitation promised restricted access, not host management.
+    const oldInvite = makeMiBoInvitation(home);
+    const invitePath = path.join(home, "mibo-invitation.json");
+    const oldRecord = JSON.parse(readFileSync(invitePath, "utf8"));
+    writeFileSync(invitePath, JSON.stringify({ ...oldRecord, access: { manage: false } }));
+    await expect(rpcRequest(url, "/pair", undefined, { invite: oldInvite, label: "legacy" }, tls.certificate)).rejects.toThrow("无效或已过期");
     const invite = makeMiBoInvitation(home);
     const deviceHome = path.join(home, "device");
     const store = new Store(deviceHome);
@@ -77,13 +83,13 @@ it.skipIf(process.platform === "win32")("pairs from the client settings path and
     expect(findProjectSessionDraft(create.operationId, cwd, deviceHome)?.title).toBe(create.title);
     const nextInvite = await rpcRequest<{ invite: string; instanceId: string }>(url, "/invite", connection.credential, {}, certificate);
     const second = await connectMiBoInvitation({ url, invite: nextInvite.invite, instanceId: nextInvite.instanceId, fingerprint: pairing.fingerprint });
-    expect(host.device(second.deviceId)?.access).toEqual({ manage: false, projects: true, editRole: true });
+    expect(host.device(second.deviceId)?.access).toEqual({ manage: true, projects: true, editRole: true });
     const voiceState={generation:"fixture",id:randomUUID(),event:"started"};
     await expect(rpcRequest(url,"/chat",second.credential,{method:"voice-alpha-mode",args:[voiceState]},certificate)).resolves.toEqual({});
     await expect(rpcRequest(url,"/chat",undefined,{method:"voice-alpha-mode",args:[voiceState]},certificate)).rejects.toThrow("请先配对");
-    await expect(rpcRequest(url, "/invite", second.credential, {}, certificate)).rejects.toThrow("管理设备");
-    await expect(rpcRequest(url, "/revoke", second.credential, { deviceId: identity.deviceId }, certificate)).rejects.toThrow("管理设备");
-    await expect(rpcRequest(url, "/config", second.credential, { model: null }, certificate)).rejects.toThrow("管理设备");
+    await expect(rpcRequest(url, "/invite", second.credential, {}, certificate)).resolves.toMatchObject({ instanceId: host.instanceId });
+    await expect(rpcRequest(url, "/revoke", second.deviceCredential, { deviceId: identity.deviceId }, certificate)).rejects.toThrow("请先配对");
+    await expect(rpcRequest(url, "/config", second.credential, { model: null }, certificate)).resolves.toEqual({});
     await rpcRequest(url, "/revoke", second.credential, { deviceId: second.deviceId }, certificate);
     await expect(rpcRequest(url, "/status", second.credential, undefined, certificate)).rejects.toThrow("请先配对");
     await expect(rpcRequest(url,"/chat",second.credential,{method:"voice-alpha-mode",args:[voiceState]},certificate)).rejects.toThrow("请先配对");
@@ -104,7 +110,7 @@ it.skipIf(process.platform === "win32")("pairs from the client settings path and
   }
 },30000);
 
-it("serves deployment metadata only after pairing and still blocks watch settings for a non-manager", async () => {
+it("serves deployment metadata only after pairing and allows all paired clients but not execution credentials to manage settings", async () => {
   const root = mkdtempSync(path.join(os.tmpdir(), "em-mibo-host-metadata-"));
   let host: MiBoLink | undefined;
   let localDeviceId: string | undefined;
@@ -123,10 +129,11 @@ it("serves deployment metadata only after pairing and still blocks watch setting
       hostRuntime: { deploymentMode: "local", host: { hostname: "fixture-host" } }, clientDevice: { sameHost: true },
     });
     await expect(rpcRequest(url, "/status", remote.credential)).resolves.toMatchObject({
-      clientDevice: { sameHost: null }, access: { manage: false },
+      clientDevice: { sameHost: null }, access: { manage: true },
     });
-    await expect(rpcRequest(url, "/chat", remote.credential, { method: "follow-up-settings", args: [] })).rejects.toThrow("管理设备");
+    await expect(rpcRequest(url, "/chat", remote.deviceCredential, { method: "follow-up-settings", args: [] })).rejects.toThrow("请先配对");
     expect(invoke).not.toHaveBeenCalled();
+    await expect(rpcRequest(url, "/chat", remote.credential, { method: "save-providers", args: [] })).resolves.toEqual({ accepted: true });
     await expect(rpcRequest(url, "/chat", local.credential, { method: "follow-up-settings", args: [] })).resolves.toEqual({ accepted: true });
   } finally {
     await host?.close();
@@ -134,7 +141,7 @@ it("serves deployment metadata only after pairing and still blocks watch setting
   }
 });
 
-it("retains a legacy instance and its devices while the host account explicitly claims management", async () => {
+it("retains a legacy instance and its devices with immediate management and backward-compatible claims", async () => {
   const root = mkdtempSync(path.join(os.tmpdir(), "em-mibo-claim-owner-"));
   const instanceId = randomUUID(), deviceId = randomUUID();
   const credential = "only-a-test-device-credential";
@@ -150,8 +157,8 @@ it("retains a legacy instance and its devices while the host account explicitly 
     const owner = host.ownerId;
     const url = `http://127.0.0.1:${await host.listen("127.0.0.1", 0)}`;
     expect(host.instanceId).toBe(instanceId);
-    expect(host.device(deviceId)?.access).toEqual({ manage: false, projects: true, editRole: true });
-    await expect(rpcRequest(url, "/invite", credential, {})).rejects.toThrow("管理设备");
+    expect(host.device(deviceId)?.access).toEqual({ manage: true, projects: true, editRole: true });
+    await expect(rpcRequest(url, "/invite", credential, {})).resolves.toMatchObject({ instanceId });
     expect(() => claimMiBoManagement(root, { instanceId: randomUUID(), deviceId })).toThrow("实例不符");
     claimMiBoManagement(root, { instanceId, deviceId });
     await expect(rpcRequest(url, "/invite", credential, {})).resolves.toMatchObject({ instanceId });
@@ -208,17 +215,17 @@ it("requests one device-level project permission and never grants it when approv
     const list = () => host!.request(identity.deviceId, "projects", {});
     const create = { projectId: project.id, requestId: randomUUID(), operationId: randomUUID(), title: "只在测试目录创建" };
 
-    cleanup.showMessageBox.mockResolvedValueOnce({ response: 1 });
+    cleanup.confirm.mockResolvedValueOnce(false);
     await expect(request()).resolves.toMatchObject({ status: "declined", deviceId: identity.deviceId });
-    expect(cleanup.showMessageBox).toHaveBeenCalledWith(cleanup.owner, expect.objectContaining({
-      message: "允许 MiBo 管理本机项目？", detail: expect.stringContaining(url), cancelId: 1,
-    }));
+    expect(cleanup.confirm).toHaveBeenCalledWith(cleanup.owner, expect.objectContaining({
+      title: "允许 MiBo 操作本机项目？", message: expect.stringContaining(url), permissionConfirm: true,
+    }),expect.any(AbortSignal));
     await expect(list()).resolves.toEqual([]);
 
     let dismissed: AbortSignal | undefined;
-    cleanup.showMessageBox.mockImplementationOnce(async (_window, { signal }: { signal: AbortSignal }) => {
+    cleanup.confirm.mockImplementationOnce(async (_window, _options, signal: AbortSignal) => {
       dismissed = signal;
-      return new Promise(resolve => signal.addEventListener("abort", () => resolve({ response: 0 }), { once: true }));
+      return new Promise(resolve => signal.addEventListener("abort", () => resolve(true), { once: true }));
     });
     const stop = new AbortController();
     const cancelled = expect(request(stop.signal)).rejects.toThrow("已停止等待");
@@ -229,10 +236,10 @@ it("requests one device-level project permission and never grants it when approv
     await expect(host.request(identity.deviceId, "create", create)).rejects.toThrow("未授权");
 
     await expect(list()).resolves.toEqual([]);
-    cleanup.showMessageBox.mockResolvedValueOnce({ response: 0 });
+    cleanup.confirm.mockResolvedValueOnce(true);
     await expect(request()).resolves.toMatchObject({ status: "granted", deviceId: identity.deviceId });
     await expect(request()).resolves.toMatchObject({ status: "already_granted" });
-    expect(cleanup.showMessageBox).toHaveBeenCalledTimes(3);
+    expect(cleanup.confirm).toHaveBeenCalledTimes(3);
     const rows = await list() as { id: string }[];
     expect(rows.map(row => row.id).sort()).toEqual([project.id, "second"].sort());
     await expect(host.request(identity.deviceId, "create", { ...create, projectId: "outside" })).rejects.toThrow("未授权");
@@ -241,7 +248,7 @@ it("requests one device-level project permission and never grants it when approv
     await expect(list()).resolves.toEqual([]);
     await expect(host.request(identity.deviceId, "create", create)).rejects.toThrow("未授权");
   } finally {
-    cleanup.showMessageBox.mockReset();
+    cleanup.confirm.mockReset();
     for (const quit of cleanup.beforeQuit.splice(0)) quit();
     await host?.close();
     vi.unstubAllEnvs();
@@ -290,7 +297,7 @@ it.skipIf(process.platform === "win32")("keeps other desktop replicas connected 
     const peers = ["device-a", "device-b"].map(label => {
       const home = path.join(root, label);
       const store = new Store(home);
-      const identity = host!.pair(label, undefined, label === "device-a");
+      const identity = host!.pair(label);
       saveMiBoDesktopSettings(home, { enabled: true, target: { mode: "remote", ...identity, url, certificate: tls.certificate } });
       registerMiBoDesktop(store, new ProjectService(store), {} as AgentService, "file:///fixture/index.html", "fixture-preload");
       clients.push(new MiBoHistoryCache(home));
@@ -333,7 +340,7 @@ it.skipIf(process.platform === "win32")("keeps other desktop replicas connected 
   }
 }, 30000);
 
-it("allows paired clients to edit role and appearance without managing the host, and checks role revisions", async () => {
+it("allows paired clients to edit role and appearance, and checks role revisions", async () => {
   const root = mkdtempSync(path.join(os.tmpdir(), "mibo-device-role-access-"));
   const { mintBotProfileStore,parseMiBoAppearance } = await import("./mintbot-profile");
   const roles = mintBotProfileStore(root);
@@ -352,15 +359,15 @@ it("allows paired clients to edit role and appearance without managing the host,
     await expect(rpcRequest(url,"/chat",undefined,{method:"save-appearance",args:[{style:"teacher"}]})).rejects.toThrow("请先配对");
     await expect(invoke("save-appearance",[{style:"teacher"}])).resolves.toBe("teacher");
     await expect(rpcRequest(url,"/chat",admin.credential,{method:"profile",args:[]})).resolves.toMatchObject({style:"teacher"});
-    const before = await invoke("role-settings"), input = [{ role: { personality: "清楚具体", rules: "回答简短" }, revision: before.revision }];
+    const before = await invoke("role-settings"), input = [{ role: { rules: "回答简短" }, revision: before.revision }];
     await expect(rpcRequest(url,"/chat",undefined,{method:"save-role-settings",args:input})).rejects.toThrow("请先配对");
-    await expect(rpcRequest(url, "/status", phone.credential)).resolves.toMatchObject({ access: { editRole: true, manage: false } });
+    await expect(rpcRequest(url, "/status", phone.credential)).resolves.toMatchObject({ access: { editRole: true, manage: true } });
     const saved = await invoke("save-role-settings", input);
     expect(saved.rules).toBe("回答简短");
     await expect(invoke("role-settings")).resolves.toEqual(saved);
     await expect(invoke("save-role-settings", input)).rejects.toThrow("已更新");
-    for (const method of ["save-profile", "configure", "save-providers", "copy-provider"]) {
-      await expect(invoke(method)).rejects.toThrow("管理设备");
+    for (const method of ["save-profile", "configure", "save-providers", "copy-provider", "pet-packs"]) {
+      await expect(rpcRequest(url, "/chat", phone.deviceCredential, { method, args: [] })).rejects.toThrow("请先配对");
     }
     await link.close(); link = open(); url = `http://127.0.0.1:${await link.listen("127.0.0.1", 0)}`;
     await expect(invoke("role-settings")).resolves.toEqual(saved);
@@ -368,4 +375,84 @@ it("allows paired clients to edit role and appearance without managing the host,
     await expect(invoke("save-role-settings",[{role:null,revision:saved.revision}])).rejects.toThrow("请先配对");
     expect(roles.role()).toEqual(saved);
   } finally { await link.close(); rmSync(root, { recursive: true, force: true }); }
+});
+
+
+it("sends opted-in group traffic hints to both paired clients and does not replay on the normal event stream", async () => {
+  const home=mkdtempSync(path.join(os.tmpdir(),"em-mibo-traffic-"));
+  const host=new MiBoLink(home,undefined,()=>({}),async()=>({}),()=>{});
+  const close:Array<()=>void>=[];
+  try {
+    const url="http://127.0.0.1:"+await host.listen("127.0.0.1",0);
+    const owner=await connectMiBoInvitation({url,invite:makeMiBoInvitation(home),instanceId:host.instanceId});
+    const invite=await rpcRequest<{invite:string;instanceId:string}>(url,"/invite",owner.credential,{});
+    const other=await connectMiBoInvitation({url,invite:invite.invite,instanceId:host.instanceId});
+    const managed=vi.fn(), otherSubscriber=vi.fn(), legacy=vi.fn(), open=[vi.fn(),vi.fn(),vi.fn()];
+    close.push(watchMiBoEvents(owner,legacy,open[0]!));
+    close.push(watchMiBoEvents(owner,vi.fn(),open[1]!,managed));
+    close.push(watchMiBoEvents(other,vi.fn(),open[2]!,otherSubscriber));
+    await vi.waitFor(()=>open.forEach(callback=>expect(callback).toHaveBeenCalledExactlyOnceWith(true)));
+    const at=Date.now();
+    const group={channel:"qq" as const,groupId:"room",received:8,blocked:1,lastAt:at,
+      alert:{id:"incident",at,lastAt:at,kind:"member" as const,count:8,member:"anon"}};
+    host.notifyGroupTraffic(group);
+    await vi.waitFor(()=>expect(managed).toHaveBeenCalledExactlyOnceWith(group));
+    host.emit("mintbot:settings-changed");
+    await vi.waitFor(()=>expect(legacy).toHaveBeenCalledWith("mintbot:settings-changed",undefined));
+    await vi.waitFor(()=>expect(otherSubscriber).toHaveBeenCalledExactlyOnceWith(group));
+    expect(open[0]).toHaveBeenCalledExactlyOnceWith(true);
+    close.splice(0).forEach(stop=>stop());
+    const replay=vi.fn(), fresh=vi.fn();
+    close.push(watchMiBoEvents(owner,replay,vi.fn(),fresh));
+    await vi.waitFor(()=>expect(replay).toHaveBeenCalledWith("mintbot:settings-changed",undefined));
+    expect(fresh).not.toHaveBeenCalled();
+  }finally {
+    close.splice(0).forEach(stop=>stop());
+    await host.close();
+    rmSync(home,{recursive:true,force:true});
+  }
+});
+
+it("shares one host profile across paired devices, including reconnect and host restart",async()=>{
+  const root=mkdtempSync(path.join(os.tmpdir(),"mibo-profile-sync-"));
+  const {interactionStore}=await import("./mibo-persona");
+  function open(){
+    const store=interactionStore(root);
+    const host:MiBoLink=new MiBoLink(root,undefined,(method,args)=>{
+      if(method==="persona-settings")return store.get();
+      if(method==="save-persona-settings"){
+        const result=store.save(args[0]);
+        host.emit("mintbot:settings-changed");
+        return result;
+      }
+      throw new Error("unexpected method");
+    },async()=>({}),()=>{});
+    return host;
+  }
+  let host=open(),stop:(()=>void)|undefined;
+  try{
+    let url="http://127.0.0.1:"+await host.listen("127.0.0.1",0);
+    const desktop=await connectMiBoInvitation({url,invite:makeMiBoInvitation(root),instanceId:host.instanceId});
+    const invite=await rpcRequest<{invite:string}>(url,"/invite",desktop.credential,{});
+    const phone=await connectMiBoInvitation({url,invite:invite.invite,instanceId:host.instanceId});
+    type Snapshot=import("../../shared/mibo-persona").InteractionSnapshot;
+    const read=(credential:string)=>rpcRequest<Snapshot>(url,"/chat",credential,{method:"persona-settings",args:[]});
+    const write=(credential:string,{settings,revision}:Snapshot)=>rpcRequest<Snapshot>(url,"/chat",credential,{method:"save-persona-settings",args:[{action:"save",settings,revision}]});
+    const opened=vi.fn(),event=vi.fn();
+    stop=watchMiBoEvents(phone,event,opened);
+    await vi.waitFor(()=>expect(opened).toHaveBeenCalledWith(true));
+    const first=await read(desktop.credential);
+    first.settings.characters={maid:{enabled:true,growing:true,mode:"simple",description:"一起看海",traits:[],notes:{}}};
+    await write(desktop.credential,first);
+    await vi.waitFor(()=>expect(event).toHaveBeenCalledWith("mintbot:settings-changed",undefined));
+    const next=await read(phone.credential);
+    expect(next.settings.characters?.maid?.growing).toBe(true);
+    stop();stop=undefined;
+    next.settings.characters!.maid!.growing=false;
+    await write(phone.credential,next);
+    expect((await read(desktop.credential)).settings.characters?.maid).toMatchObject({growing:false,description:"一起看海"});
+    await host.close();
+    host=open();url="http://127.0.0.1:"+await host.listen("127.0.0.1",0);
+    expect((await read(phone.credential)).settings.characters?.maid).toMatchObject({growing:false,description:"一起看海"});
+  }finally{stop?.();await host.close();rmSync(root,{recursive:true,force:true});}
 });

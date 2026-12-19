@@ -206,9 +206,6 @@ async function discoverProjects(inputRoot: string, registered: RegisteredProject
     limited:entries>=scanLimit || folders.length>scanned,limits:{depth:scanDepth,directories:folderLimit,entries:scanLimit}};
 }
 
-const discoveryIntent = /(?:查找|找|扫描|搜索|列出|有哪些|在哪|未登记|没登记).{0,30}(?:项目|工程|仓库)|(?:项目|工程|仓库).{0,20}(?:在哪|未登记|没登记|有哪些)|\b(?:find|search|scan|list|locate|unregistered)\b.{0,48}\b(?:project|repo|repository)s?\b/iu;
-const negativeScan = /(?:不要|不用|请勿|禁止|不需要|不必).{0,12}(?:找|扫描|列出|搜索)|\b(?:do not|don't|never)\s+(?:scan|search|find|list)\b/iu;
-const quotedDiscovery = /假设|举例|例如|转述|(?:同事|别人|客户|对方|他|她).{0,18}(?:说|写|要求)|\b(?:suppose|example|said|wrote)\b/iu;
 function userWords(user: string, literal?: string) {
   const omitted = (text: string) => " ".repeat(text.length);
   return user.replace(/(`{3,}|~{3,})[\s\S]*?(?:\1|$)/gu,omitted).replace(/^[ \t]*(?:>|(?:用户|助手|Bot|User|Assistant)[：:])[^\n]*/gimu,omitted)
@@ -216,18 +213,10 @@ function userWords(user: string, literal?: string) {
     .split(/(?:仅供参考|仅作参考|只供参考|for reference only)\s*[:：\n]/iu)[0] ?? "";
 }
 
-function discoveryClauses(prose: string) {
-  return prose.split(/[。；;！!？?\n]/u).filter(sentence=>!quotedDiscovery.test(sentence)).flatMap(sentence=>sentence.split(/[，,]/u))
-    .filter(clause=>discoveryIntent.test(clause) && !negativeScan.test(clause));
-}
-
 function rootPermission(user: string, root: string) {
   const escaped = root.replace(/[.*+?^${}()|[\]\\]/g,"\\$&");
   const exact = new RegExp(`(?<![a-zA-Z0-9_./\\\\~:-])${escaped}(?![a-zA-Z0-9_./\\\\~:-])`,process.platform==="win32"?"giu":"gu");
-  const prose = userWords(user,root);
-  let marker = "\uE000";
-  while (prose.includes(marker)) marker += "\uE000";
-  return discoveryClauses(prose.replace(exact,marker)).some(clause=>clause.includes(marker));
+  return exact.test(userWords(user,root));
 }
 
 const readRuntime = createRuntimeReader();
@@ -246,7 +235,7 @@ export async function createMintBotEnvironmentTool(options: {
   ]);
   return define({
     name:"local_environment",label:"查看本机环境",
-    description:"按需只读查询 MiBo 运行主机的工具与版本，或浅层查找该主机上未登记的工程。query 可指定主机的登记项目以查看运行区和版本声明，明确问现状时设 refresh；find_projects 默认使用设置中的项目路径，可选择范围内的子目录；扩大范围需要用户指定目录。返回采样时间和可见范围。",
+    description:"按需只读查询 MiBo 运行主机的工具与版本，或浅层查找该主机上未登记的工程。query 可指定主机的登记项目以查看运行区和版本声明，用户明确询问现状时设 refresh 跳过旧缓存；find_projects 默认使用设置中的项目路径，可选择范围内的子目录；扩大范围仅限直接用户回合中指定的绝对目录。返回采样时间和可见范围。",
     parameters:{type:"object",properties:{action:{type:"string",enum:["query","find_projects"]},project:{type:"string"},refresh:{type:"boolean"},root:{type:"string"},query:{type:"string"},offset:{type:"integer",minimum:0}},required:["action"]},
     async execute(_id,raw,signal) {
       const stop = signal ? AbortSignal.any([signal,options.signal]) : options.signal;
@@ -257,7 +246,7 @@ export async function createMintBotEnvironmentTool(options: {
       if (input.action==="query") {
         const project = input.project ? await options.project(input.project) : undefined;
         projectEvidence=project?.project.id;
-        const refresh = !!input.refresh && (!options.background || /现在|当前|最新|刷新|重新(?:检查|检测|查询)|\b(?:now|refresh|current|latest)\b/iu.test(userWords(options.user)));
+        const refresh = !!input.refresh;
         const declarations = project ? await projectDeclarations(project,stop) : undefined;
         const snapshot = await (options.runtime ?? readRuntime)(project,refresh,stop);
         result = {scope:project?"project_runtime_and_em_path":"em_process_path",platform:process.platform,arch:process.arch,...snapshot,
@@ -276,11 +265,8 @@ export async function createMintBotEnvironmentTool(options: {
             withinConfigured = !!configured && !!requested && isWithin(configured,requested);
             if (withinConfigured) authorizedRoot = configured;
           }
-          if (!withinConfigured && !rootPermission(options.user,input.root))
+          if (!withinConfigured && (options.background || !rootPermission(options.user,input.root)))
             throw new Error("查找范围超出默认项目目录，请在本轮用户明确指定另一个绝对目录。");
-        }
-        if (options.background && withinConfigured && !discoveryClauses(userWords(options.user)).length) {
-          return {content:[{type:"text" as const,text:JSON.stringify({scope:"configured_project_root",status:"scope_only"})}],details:{}};
         }
         const key = JSON.stringify([root,input.query,authorizedRoot]);
         const scan = (input.offset>0 ? scanCache.get(key) : undefined) ?? await discoverProjects(root,options.projects(),input.query?.toLowerCase(),stop,authorizedRoot);

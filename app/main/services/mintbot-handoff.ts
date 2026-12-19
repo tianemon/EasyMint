@@ -4,7 +4,7 @@ import path from "node:path";
 import type { MintBotReadCheck, MintBotCommandReceipt, MintBotCompanionState, MintBotTaskRun, MintBotTaskSender } from "../../shared/mintbot";
 import { verifiesRead } from "./mintbot-main-turn";
 import { compactLegacyMintBotLedger, decodeMintBotLedger, encodeMintBotLedger } from "./mintbot-ledger-format";
-import { dateBoundInstruction, latestTaskRuns, taskSummary } from "./mintbot-tasks";
+import { latestTaskRuns, taskSummary } from "./mintbot-tasks";
 
 type Receipt = NonNullable<MintBotTaskRun["inbox"]>[number];
 type Report = NonNullable<MintBotTaskRun["reports"]>[number];
@@ -52,7 +52,7 @@ function evidenceRequirement(wait?: Wait) {
   return wait?.requiresPassingTests ? "passing_tests" as const : wait?.requiresTestRuns ? "test_runs" as const : "reports" as const;
 }
 export type MintBotMainDisposition = {
-  pinReply?:true; checklist?:string[];
+  pinReply?:true; checklist?:string[]; pinReplyEdge?:import("../../shared/mintbot").MintBotPinEdge; checklistEdge?:import("../../shared/mintbot").MintBotPinEdge;
   outcome: "delivered" | "partial" | "needs_user" | "continued" | "noted";
   text?: string;
   observation?: MintBotReadCheck;
@@ -100,7 +100,7 @@ export type MintBotDeliveryReceipt = {
   noticeId?: string;
   replyEntryId?: string;
 };
-export type MintBotNotice = { pinReply?:true;checklist?:string[];sequence:number; timestamp: number; id: string; refs: string[]; sources: TaskRef[]; text: string; withFiles?: boolean; unscopedSynthesis?: true; mainEventId?: string; adoptedBy?: string; projects?: (string | null)[] };
+export type MintBotNotice = { pinReply?:true;checklist?:string[];pinReplyEdge?:import("../../shared/mintbot").MintBotPinEdge;checklistEdge?:import("../../shared/mintbot").MintBotPinEdge;sequence:number; timestamp: number; id: string; refs: string[]; sources: TaskRef[]; text: string; withFiles?: boolean; unscopedSynthesis?: true; mainEventId?: string; adoptedBy?: string; projects?: (string | null)[] };
 type Wait = {
   when: "results" | "decision";
   refs: TaskRef[];
@@ -247,15 +247,23 @@ function queueMissedRequirements(row: Row, rows: Row[], basis?: number) {
       const notes = (row.entries ?? []).filter(entry => entry.kind === "note");
       const rule = verificationRule(row);
       const material = [scope?.materials, ...notes.map(entry => entry.materials)].filter(Boolean).join("\n");
+      const parts = [{text:scope?.text ?? row.instruction, day:scope ? scope.day : row.receivedDay},
+        ...(!scope && row.followUp ? [{text:row.followUp,day:row.followUpDay}] : []),
+        ...notes.filter(entry => !entry.answerTo).map(({text,day}) => ({text,day}))];
+      let start = 0;
+      const instructionDays = parts.flatMap(({text,day}, index) => {
+        const end = start + text.length;
+        const ranges = index === 0 && !scope && row.instructionDays?.length ? row.instructionDays : [{start,end,day}];
+        start = end + 1;
+        return ranges;
+      });
       rows.push({ id:row.id, runId:randomUUID(), kind:row.kind, revision:row.revision+1, state:"queued", paused:row.paused, pendingContinuation:true, deliveries:[],
         assignment:{sender:"host",recordedAt:Date.now()},
         title:row.title, projectId:row.projectId, projectName:row.projectName, researchScope:row.researchScope, agentId:row.agentId ?? row.runId,
         preparedRole:row.preparedRole, workerSettings:row.workerSettings, workspace:row.workspace, reportPath:row.reportPath,
-        finalOnly:row.finalOnly, requiresReport:row.requiresReport, muted:row.muted, receivedDay:scope?.day ?? row.receivedDay,
+        finalOnly:row.finalOnly, requiresReport:row.requiresReport, muted:row.muted, receivedDay:parts[0]?.day,
         requiresCommand:rule.required, verificationTargets:rule.targets, expectedVerificationExit:rule.expectedExit,
-        instruction:[dateBoundInstruction(scope?.text ?? row.instruction, scope?.day ?? row.receivedDay),
-          ...(!scope && row.followUp ? [dateBoundInstruction(row.followUp,row.followUpDay)] : []),
-          ...notes.filter(entry => !entry.answerTo).map(entry => dateBoundInstruction(entry.text,entry.day))].join("\n"),
+        instruction:parts.map(part => part.text).join("\n"), instructionDays,
         handoffMaterials:material || undefined, noWeb:!!row.noWeb || !!row.entries?.some(entry => entry.disableWeb),
         originRequestId: currentOrigin(row, rows), ...carryDecisionState(row) });
     } else if (row.state === "attention") {
@@ -665,7 +673,7 @@ export class MintBotHandoff {
       ...decisions, trackedSession:run.trackedSession, requestId: run.requestId, originRequestId, parentRunId: run.parentRunId,
       scheduleRunId: this.scheduleOwner(rows, run.requestId),
       ...(assignedBy ? { assignment: { sender: assignedBy, recordedAt: Date.now() } } : {}),
-      followUp: run.followUp, receivedDay: run.receivedDay, followUpDay: run.followUpDay, noWeb: run.noWeb, reportPath:run.reportPath, requiresReport:run.requiresReport, finalOnly:run.finalOnly ?? previous?.finalOnly, muted: run.muted ?? previous?.muted, workspace: run.workspace, preparedRole: run.preparedRole, workerSettings: run.workerSettings,
+      followUp: run.followUp, receivedDay: run.receivedDay, followUpDay: run.followUpDay, instructionDays:run.instructionDays, noWeb: run.noWeb, reportPath:run.reportPath, requiresReport:run.requiresReport, finalOnly:run.finalOnly ?? previous?.finalOnly, muted: run.muted ?? previous?.muted, workspace: run.workspace, preparedRole: run.preparedRole, workerSettings: run.workerSettings,
       requiresCommand: run.requiresCommand, verificationTargets: run.verificationTargets, expectedVerificationExit: run.expectedVerificationExit, deliveries: ownedTask(run) || run.trackedSession ? [] : undefined }, undefined, rows);
   }
 
@@ -770,7 +778,7 @@ export class MintBotHandoff {
     const row = this.rows().find(r => r.runId === runId);
     const scope = row?.entries?.filter(entry => entry.kind === "scope").at(-1);
     return { noWeb: !!row?.noWeb || !!row?.entries?.some(e => e.disableWeb),
-      instruction: scope?.text ?? row?.instruction, day: scope?.day ?? row?.receivedDay, materials: scope?.materials };
+      instruction: scope?.text ?? row?.instruction, day: scope ? scope.day : row?.receivedDay, instructionDays:scope ? undefined : row?.instructionDays, materials: scope?.materials };
   }
 
   claimContinuation() {
@@ -781,7 +789,7 @@ export class MintBotHandoff {
     row.continuationClaimed = true;
     row.state = "recorded";
     this.commit(rows);
-    return { ...taskSummary(row), handoffMaterials:row.handoffMaterials, requiresCommand:row.requiresCommand, verificationTargets:row.verificationTargets, expectedVerificationExit:row.expectedVerificationExit, receivedDay:row.receivedDay, muted:row.muted, preparedRole: row.preparedRole, workerSettings: row.workerSettings, workspace:row.workspace, reportPath:row.reportPath, finalOnly:row.finalOnly, requiresReport:row.requiresReport, noWeb:row.noWeb };
+    return { ...taskSummary(row), handoffMaterials:row.handoffMaterials, requiresCommand:row.requiresCommand, verificationTargets:row.verificationTargets, expectedVerificationExit:row.expectedVerificationExit, receivedDay:row.receivedDay, instructionDays:row.instructionDays, muted:row.muted, preparedRole: row.preparedRole, workerSettings: row.workerSettings, workspace:row.workspace, reportPath:row.reportPath, finalOnly:row.finalOnly, requiresReport:row.requiresReport, noWeb:row.noWeb };
   }
 
   recoverUnstartedContinuation(runId: string) {
@@ -1166,7 +1174,7 @@ export class MintBotHandoff {
     if (row.wait?.recheck && disposition.outcome === "delivered" && !verifiesRead(row.wait.recheck,disposition.observation)) {
       throw new Error("这项委托还缺本轮对原目标的复查回执。");
     }
-    review.disposition = {outcome:disposition.outcome, ...(disposition.pinReply?{pinReply:true}:{}), ...(disposition.checklist?{checklist:disposition.checklist}:{}), ...(text ? {text} : {}),
+    review.disposition = {outcome:disposition.outcome, ...(disposition.pinReply?{pinReply:true,pinReplyEdge:disposition.pinReplyEdge}:{}), ...(disposition.checklist?{checklist:disposition.checklist,checklistEdge:disposition.checklistEdge}:{}), ...(text ? {text} : {}),
       ...(disposition.observation ? {observation:disposition.observation} : {}),
       ...(disposition.projects ? {projects:[...new Set(disposition.projects)]} : {})};
     delete item.afterInput;
@@ -1226,6 +1234,42 @@ export class MintBotHandoff {
 
   hasPublishedMainEvent(id:string) {
     return this.rows().some(row => row.deliveries?.some(item => item.review?.id === id && item.publishedAt !== undefined));
+  }
+
+  /** Read only: a Pi turn can finish before the task it dispatched. Follow its
+   * original request through review, never the newest notice or raw worker text. */
+  voiceTaskReports(requestIds: readonly string[]) {
+    const reports = new Map<string, MintBotNotice | "pending" | "stopped">();
+    if (!requestIds.length) return reports;
+    const rows = this.rows(), wanted = new Set(requestIds);
+    const published = new Map<number,{origin:string; decision:boolean}>();
+    for (const row of latestTaskRuns(rows)) {
+      if (!row.deliveries || row.scheduleRunId || row.muted || row.wait && !willNotify(row.wait)) continue;
+      const origin = currentOrigin(row,rows);
+      if (!origin || !wanted.has(origin)) continue;
+      if (row.wait && !this.matches(row.wait,rows)) continue;
+      if (!row.wait && row.muted !== false && rows.some(parent => parent.wait?.quietSources &&
+          parent.state !== "stopped" && parent.wait.refs.some(ref => ref.runId === row.runId) && this.matches(parent.wait,rows))) continue;
+      let pending = row.wait ? row.state === "waiting" : openRun(row.state);
+      let stopped = row.state === "stopped";
+      for (const item of row.deliveries) {
+        if (item.handled || item.kind === "finding" || !applicable(row,item)) continue;
+        if ((item.review && item.review.originRequestId !== origin) || (item.presentation && item.presentation.requestId !== origin)) continue;
+        if (item.publishedAt !== undefined) {
+          if (item.publishedSeq && (item.review?.disposition || item.presentation)) published.set(item.publishedSeq,
+            {origin,decision:item.review?.disposition?.outcome === "needs_user" || item.kind === "decision"});
+        } else if (item.review?.interrupted) stopped = true;
+        else if (!this.sourceHeld(row,item,rows)) pending = true;
+      }
+      if (pending) reports.set(origin,"pending");
+      else if (stopped && !reports.has(origin)) reports.set(origin,"stopped");
+    }
+    // A question for the user must be heard even if work is waiting for the answer.
+    if (published.size) for (const notice of this.noticesFrom(rows)) {
+      const match = published.get(notice.sequence);
+      if (match && (match.decision || reports.get(match.origin) !== "pending")) reports.set(match.origin,notice);
+    }
+    return reports;
   }
 
   /** Publish only a main-session disposition or a foreground adoption. Raw worker reports remain evidence. */
@@ -1318,7 +1362,7 @@ export class MintBotHandoff {
         const unscoped = (legacySynthesis && item.kind === "parent") || (presentation?.text && !projects);
         notices.push({ sequence:item.publishedSeq ?? 0, timestamp: item.publishedAt, order: item.order, id, refs,
           sources: row.wait ? sources : [{ id: row.id, runId: row.runId, version: item.version }], text: item.review?.disposition?.text ?? item.presentation?.text ?? item.text,
-          ...(item.review?.disposition ? {mainEventId:item.review.id,pinReply:item.review.disposition.pinReply,checklist:item.review.disposition.checklist} : {}),
+          ...(item.review?.disposition ? {mainEventId:item.review.id,pinReply:item.review.disposition.pinReply,checklist:item.review.disposition.checklist,pinReplyEdge:item.review.disposition.pinReplyEdge,checklistEdge:item.review.disposition.checklistEdge} : {}),
           ...(item.presentation ? {adoptedBy:item.presentation.requestId} : {}),
           withFiles:["final","parent","incomplete"].includes(item.kind) || !!item.review?.disposition,
           ...(projects ? {projects} : {}),

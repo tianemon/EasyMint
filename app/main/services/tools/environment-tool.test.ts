@@ -1,5 +1,10 @@
-import { describe, expect, it } from "vitest";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { describe, expect, it, vi } from "vitest";
 import { environmentToolInternals } from "./environment-tool";
+
+vi.mock("../pi-sdk", () => ({ getDefineToolFn: async () => (tool: unknown) => tool }));
 
 describe("受管理环境变量", () => {
   it("shell 值按字面量转义，不能闭合引号注入命令", () => {
@@ -27,15 +32,45 @@ describe("受管理环境变量", () => {
     expect(environmentToolInternals.isDeniedUserVariable("JAVA_HOME")).toBe(false);
   });
 
-  it("迁移时只移除旧 EasyMint shell 加载块", () => {
-    const input = [
-      "export KEEP=1",
+  it("注册与设置环境变量保留用户 shell 配置，仍使用 EasyMint environment.sh", async () => {
+    const home = fs.mkdtempSync(path.join(os.tmpdir(), "em-environment-tool-"));
+    const homeMock = vi.spyOn(os, "homedir").mockReturnValue(home);
+    const managed = path.join(home, ".easymint");
+    const project = path.join(home, "project");
+    vi.stubEnv("EASYMINT_HOME", managed);
+    vi.resetModules();
+    const input = Buffer.from([
+      "export KEEP=1 # 这行是用户写的",
       "# >>> EasyMint managed environment >>>",
       '[ -f "$HOME/.easymint/environment.sh" ] && . "$HOME/.easymint/environment.sh"',
       "# <<< EasyMint managed environment <<<",
       "alias ll='ls -l'",
       "",
-    ].join("\n");
-    expect(environmentToolInternals.stripLegacyManagedHook(input)).toBe("export KEEP=1\nalias ll='ls -l'\n");
+    ].join("\n"));
+    const rcFiles = [".zshrc", ".zprofile", ".bashrc", ".bash_profile", ".profile"].map(name => path.join(home,name));
+    const assertUnchanged = () => { for (const file of rcFiles) expect(fs.readFileSync(file)).toEqual(input); };
+    try {
+      for (const file of rcFiles) fs.writeFileSync(file, input);
+      fs.mkdirSync(managed);
+      fs.mkdirSync(project);
+      fs.writeFileSync(path.join(managed,"environment.sh"), "export EXISTING='value'\n");
+      const { createEnvironmentTool, readManagedEnvironment } = await import("./environment-tool");
+      const tool = await createEnvironmentTool(project);
+      assertUnchanged();
+      expect(readManagedEnvironment()).toEqual({ EXISTING: "value" });
+      const set = (scope: string) => tool.execute("test", { scope, name: "ADDED", value: "new value", action: "set" }, undefined, undefined, {} as never);
+      await set("project");
+      expect(fs.readFileSync(path.join(project,".env"), "utf8")).toBe('ADDED="new value"\n');
+      if (process.platform !== "win32") {
+        await set("user");
+        expect(readManagedEnvironment()).toEqual({ EXISTING: "value", ADDED: "new value" });
+      }
+      assertUnchanged();
+    } finally {
+      homeMock.mockRestore();
+      vi.unstubAllEnvs();
+      vi.resetModules();
+      fs.rmSync(home, {recursive:true,force:true});
+    }
   });
 });

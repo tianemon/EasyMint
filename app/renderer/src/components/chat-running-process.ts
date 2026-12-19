@@ -93,3 +93,27 @@ export function liveProcessSlice(rows: ReadonlyMap<number, RunningProcessSlice[]
   }
   return trailing;
 }
+
+/** Main chat has one live disclosure. Replay and child transcripts keep their original segments. */
+export function mainChatProcess(messages: readonly ChatMessage[], turns: ReadonlyMap<number, TurnPresentation>) {
+  const rows = buildRunningProcessSlices(messages, turns);
+  const chunks: ProcessChunk[] = [];
+  let key: string | undefined;
+  for (const [index, slices] of rows) {
+    const turn = turns.get(index);
+    if (!turn?.active) continue;
+    const visible: RunningProcessSlice[] = [];
+    for (const slice of slices) {
+      if (!slice.chunks) { visible.push(slice); continue; }
+      key = `${turn.key}:live`;
+      for (const chunk of slice.chunks) {
+        // Record keys use the message ID and offset. Keep offsets unique across prose breaks.
+        const previous = chunks.at(-1);
+        if (previous?.message === chunk.message) previous.entries.push(...chunk.entries);
+        else chunks.push(chunk);
+      }
+    }
+    rows.set(index, visible);
+  }
+  return { rows, live: key ? {key, chunks} : undefined };
+}

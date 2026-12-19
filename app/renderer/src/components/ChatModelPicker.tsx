@@ -1,4 +1,6 @@
 import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState, type KeyboardEvent } from "react";
+import { Check, CircleHelp } from "lucide-react";
+import type { OutputMode } from "@shared/collaboration";
 import { createPortal } from "react-dom";
 import { uiText, useUiLocale } from "../lib/i18n";
 import { registerOverlay } from "../lib/overlay-stack";
@@ -8,17 +10,21 @@ import { ComposerPopover } from "./ui/ComposerPopover";
 const levelsWidth = 116;
 const levelsGap = 5;
 
-export function ChatModelPicker({ active, model, models, labels, thinkingLevel, thinkingLevels, onSelect }: {
+export function ChatModelPicker({ active, model, models, labels, thinkingLevel, thinkingLevels, onSelect, outputMode, onOutputModeChange }: {
   active: boolean;
   model: string;
   models: string[];
   labels: Record<string, string>;
   thinkingLevel: string;
   thinkingLevels?: string[] | null;
+  outputMode?: OutputMode;
+  onOutputModeChange?: (value: OutputMode) => void;
   onSelect: (model: string, thinkingLevel?: string) => Promise<void> | void;
 }): JSX.Element {
   useUiLocale();
   const id = useId();
+  const outputHelpId = id + "-output-help";
+  const outputHelp = uiText("ui.ChatInput.minimalOutputHelp");
   const trigger = useRef<HTMLButtonElement>(null);
   const panel = useRef<HTMLDivElement>(null);
   const levelPanel = useRef<HTMLDivElement>(null);
@@ -145,7 +151,7 @@ export function ChatModelPicker({ active, model, models, labels, thinkingLevel, 
       if (option) { event.preventDefault(); option.focus(); }
       return;
     }
-    const options = Array.from((inLevels ? levelList : modelList).current?.querySelectorAll<HTMLButtonElement>("button") ?? []);
+    const options = Array.from((inLevels ? levelList : panel).current?.querySelectorAll<HTMLButtonElement>("button:not(:disabled)") ?? []);
     if (!options.length) return;
     const index = options.findIndex((option) => option === event.target);
     const next = event.key === "ArrowDown" ? (index + 1) % options.length
@@ -156,7 +162,7 @@ export function ChatModelPicker({ active, model, models, labels, thinkingLevel, 
 
   return <>
     <button ref={trigger} type="button" className="inp-sel composer-model-trigger" disabled={!active || !fallback || applying}
-      aria-label={model ? `${label} ${levelLabel}` : label}
+      aria-label={[label, model && levelLabel, outputMode === "minimal" && uiText("ui.ChatInput.minimalOutput")].filter(Boolean).join(" ")}
       aria-haspopup="dialog" aria-expanded={open} aria-controls={open ? id : undefined} onClick={toggle}
       onKeyDown={(event) => {
         if (!open && (event.key === "ArrowDown" || event.key === "ArrowUp")) { event.preventDefault(); toggle(); }
@@ -173,6 +179,23 @@ export function ChatModelPicker({ active, model, models, labels, thinkingLevel, 
           <span>{labels[modelId] ?? modelId}</span>
         </button>)}
       </div>
+      {outputMode !== undefined && <div className="composer-model-output">
+        <button type="button" className="composer-option" role="checkbox" aria-checked={outputMode === "minimal"}
+          aria-describedby={outputHelpId} disabled={!onOutputModeChange} onFocus={() => { keepPreview(); setPreview(undefined); }}
+          onClick={() => onOutputModeChange?.(outputMode === "minimal" ? "standard" : "minimal")}>
+          <span className="composer-model-output-label">
+            {uiText("ui.ChatInput.minimalOutput")}
+            <span className="composer-model-output-help" data-em-tooltip={outputHelp} aria-hidden="true"
+              onClick={event => event.stopPropagation()}>
+              <CircleHelp size={13} />
+            </span>
+          </span>
+          <span className="composer-model-output-check" aria-hidden="true">
+            {outputMode === "minimal" && <Check size={11} />}
+          </span>
+        </button>
+        <span id={outputHelpId} hidden>{outputHelp}</span>
+      </div>}
     </ComposerPopover>}
     {open && previewModel && createPortal(
       <div ref={levelPanel} className="composer-popover no-drag z-dropdown composer-model-levels" style={{ width: levelsWidth }}

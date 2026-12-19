@@ -1,16 +1,18 @@
+import { ChevronRight, Circle, CircleCheck, CirclePause, CircleX, Clock, LoaderCircle } from "lucide-react";
 import { uiText, useUiLocale } from "../lib/i18n";
+import { useOpenSubagent } from "./SubagentDrawer";
 import { useEffect, useState } from "react";
 
 /** 委派任务 UI 态（与 AgentProgress 对应,裁剪为渲染所需字段） */
 export interface DelegationTaskUi {
   index: number;
-  agent: string;
-  /** 完整任务内容(模板prompt + ## 任务: desc + 详细指令) */
+  /** 任务输入（不含子代理的系统提示） */
   task: string;
   /** 任务简述(原始 description,折叠行显示) */
   title?: string;
   /** 任务详情(原始 prompt,展开显示) */
   detail?: string;
+  resolvedModel?: string;
   status: "pending" | "running" | "completed" | "failed" | "aborted";
 }
 
@@ -35,44 +37,30 @@ function formatElapsed(ms: number): string {
   return s > 0 ? uiText("ui.DelegationProgress.mS", { v0: m, v1: s }) : uiText("ui.DelegationProgress.m", { v0: m });
 }
 
-/** 状态图标（内联 SVG,stroke 风格对齐项目规范） */
+/** 运行、成功、失败、取消与等待分别显示。 */
 function StatusIcon({ status }: { status: DelegationTaskUi["status"] }): JSX.Element {
   switch (status) {
     case "running":
       return (
-        <svg className="animate-spin text-accent shrink-0" width="13" height="13" viewBox="0 0 16 16" fill="none">
-          <circle cx="8" cy="8" r="6" stroke="currentColor" strokeWidth="2" opacity="0.25" />
-          <path d="M14 8a6 6 0 00-6-6" stroke="currentColor" strokeWidth="2" strokeLinecap="round" />
-        </svg>
+        <LoaderCircle size={13} className="animate-spin text-accent shrink-0" aria-hidden="true" />
       );
     case "completed":
       return (
-        <svg className="text-success shrink-0" width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round">
-          <circle cx="8" cy="8" r="6.5" />
-          <path d="M5 8l2 2 4-4" />
-        </svg>
+        <CircleCheck size={13} className="text-success shrink-0" aria-hidden="true" />
       );
     case "failed":
       return (
-        <svg className="text-danger shrink-0" width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round">
-          <circle cx="8" cy="8" r="6.5" />
-          <path d="M6 6l4 4M10 6l-4 4" />
-        </svg>
+        <CircleX size={13} className="text-danger shrink-0" aria-hidden="true" />
       );
     // 中止：双竖线（停止符）——不能用 failed 的红叉（主动停止 ≠ 执行报错），
     // 也不能落到 default 的灰色空心圈（会与 pending 混淆，看起来像没跑过）
     case "aborted":
       return (
-        <svg className="text-text-secondary shrink-0" width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round">
-          <circle cx="8" cy="8" r="6.5" />
-          <path d="M6.5 6v4M9.5 6v4" />
-        </svg>
+        <CirclePause size={13} className="text-text-secondary shrink-0" aria-hidden="true" />
       );
     default:
       return (
-        <svg className="text-text-secondary/60 shrink-0" width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.6">
-          <circle cx="8" cy="8" r="6.5" />
-        </svg>
+        <Circle size={13} className="text-text-secondary/60 shrink-0" aria-hidden="true" />
       );
   }
 }
@@ -81,6 +69,7 @@ function StatusIcon({ status }: { status: DelegationTaskUi["status"] }): JSX.Ele
  *  接收全部活动委派(跨批次合并)——任务行聚合成一张卡,由调用方负责把卡挂在最新 triggerMsgId 下 */
 export function DelegationProgress({ delegations }: { delegations: DelegationUiState[] }): JSX.Element | null {
   useUiLocale();
+  const open = useOpenSubagent();
   const tasks = delegations.flatMap((d) => d.tasks);
   if (tasks.length === 0) return null;
 
@@ -114,63 +103,45 @@ export function DelegationProgress({ delegations }: { delegations: DelegationUiS
       <div className="flex items-center gap-2 px-3 py-1.5 bg-accent-bg">
         {finished ? (
           <>
-            <svg className="text-success shrink-0" width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round"><circle cx="8" cy="8" r="6.5" /><path d="M5 8l2 2 4-4" /></svg>
+            <CircleCheck size={13} className="text-success shrink-0" aria-hidden="true" />
             <span className="font-medium text-text-primary">{uiText("ui.DelegationProgress.delegationComplete")}{done} {uiText("ui.DelegationProgress.succeeded")}{failed > 0 ? uiText("ui.DelegationProgress.failed", { v0: failed }) : ""}{aborted > 0 ? uiText("ui.DelegationProgress.aborted", { v0: aborted }) : ""}</span>
             <span className="ml-auto flex items-center gap-1 text-text-secondary tabular-nums">
-              <svg className="shrink-0" width="11" height="11" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round"><circle cx="8" cy="8" r="6.5" /><path d="M8 4.5V8l2.5 1.5" /></svg>
+              <Clock size={11} className="shrink-0" aria-hidden="true" />
               {formatElapsed(now - startedAt)}
             </span>
           </>
         ) : (
           <>
-            <svg className="animate-spin text-accent shrink-0" width="13" height="13" viewBox="0 0 16 16" fill="none"><circle cx="8" cy="8" r="6" stroke="currentColor" strokeWidth="2" opacity="0.25" /><path d="M14 8a6 6 0 00-6-6" stroke="currentColor" strokeWidth="2" strokeLinecap="round" /></svg>
+            <LoaderCircle size={13} className="animate-spin text-accent shrink-0" aria-hidden="true" />
             <span className="font-medium text-text-primary">{uiText("ui.DelegationProgress.delegatedAgentsRunning")}</span>
             <span className="ml-auto flex items-center gap-1 text-accent tabular-nums">
-              <svg className="shrink-0" width="11" height="11" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round"><circle cx="8" cy="8" r="6.5" /><path d="M8 4.5V8l2.5 1.5" /></svg>
+              <Clock size={11} className="shrink-0" aria-hidden="true" />
               {formatElapsed(now - startedAt)}
             </span>
           </>
         )}
       </div>
-      {/* 任务列表(默认截断,点击展开完整内容) */}
+      {/* 任务列表(点击查看执行过程) */}
       <div className="py-1">
         {/* key 含 delegationId:不同委派的 index 均为 0/1/2,跨批次合并到同一张卡后必须唯一 */}
         {delegations.map((d) => d.tasks.map((t) => (
-          <TitleRow key={`${d.delegationId}-${t.index}`} task={t} />
+          <TitleRow key={`${d.delegationId}-${t.index}`} task={t} onOpen={title => open?.({ live: { delegationId: d.delegationId, index: t.index, title }, detail: t.detail || t.task })} />
         )))}
       </div>
     </div>
   );
 }
 
-/** 任务标题行：默认显示任务简述(description),点击展开显示详情(prompt) */
-function TitleRow({ task }: { task: DelegationTaskUi }): JSX.Element {
-  const [expanded, setExpanded] = useState(false);
-  // 折叠显示简述:description 优先,缺失回退 task 首行
-  const title = task.title || (task.task.split("\n")[0] ?? "").replace(/^##\s*任务[:：]\s*/, "").slice(0, 60) || task.task.slice(0, 60);
-  // 展开显示详情:prompt 优先,缺失回退完整 task
-  const detail = task.detail || task.task;
+function TitleRow({ task, onOpen }: { task: DelegationTaskUi; onOpen: (title: string) => void }): JSX.Element {
+  const title = task.title || (task.task.split("\n")[0] ?? "").replace(/^##\s*任务[:：]\s*/, "").slice(0, 60) || uiText("ui.SubagentDrawer.untitled");
   return (
-    <div className="group rounded-[var(--radius-lg)] transition-colors">
-      <div
-        className="flex items-center gap-2 px-3 py-1.5 cursor-pointer"
-        onClick={() => setExpanded(!expanded)}
-        
-      >
-        <StatusIcon status={task.status} />
-        <span className={`flex-1 min-w-0 truncate font-medium ${task.status === "completed" ? "text-text-secondary" : "text-text-primary"}`}>
-          {title}
-        </span>
-        <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round"
-          className={`w-3 h-3 shrink-0 text-text-muted transition-transform duration-200 ${expanded ? "rotate-180" : ""}`}>
-          <path d="M4 6l4 4 4-4" />
-        </svg>
-      </div>
-      {expanded && (
-        <div className="px-3 pb-2 pl-8">
-          <p className="text-xs text-text-secondary leading-relaxed whitespace-pre-wrap break-words">{detail}</p>
-        </div>
-      )}
-    </div>
+    <button type="button" aria-haspopup="dialog" onClick={() => onOpen(title)}
+      className="flex w-full items-center gap-2 px-3 py-1.5 text-left hover:bg-surface-alt transition-colors">
+      <StatusIcon status={task.status} />
+      <span className={`flex-1 min-w-0 truncate font-medium ${task.status === "completed" ? "text-text-secondary" : "text-text-primary"}`}>
+        {title}
+      </span>
+      <ChevronRight className="w-3 h-3 shrink-0 text-text-muted" aria-hidden="true" />
+    </button>
   );
 }

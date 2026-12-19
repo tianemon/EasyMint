@@ -1,0 +1,97 @@
+/* Three small new-only snapshots. Only the artwork is masked, never the new
+   theme beneath it, so the inner edge of the crescent reveals the real page. */
+.em-theme-celestial {
+  position: fixed;
+  top: 50%;
+  left: 50%;
+  transform: translate(-50%, -50%);
+  pointer-events: none;
+  user-select: none;
+  z-index: 2147483646;
+}
+.em-theme-celestial svg { display: block; width: 100%; height: 100%; }
+.em-theme-celestial--halo { width: 176px; height: 176px; view-transition-name: em-theme-halo; }
+.em-theme-celestial--rays { width: 132px; height: 132px; view-transition-name: em-theme-rays; }
+.em-theme-celestial--disk { width: 96px; height: 96px; view-transition-name: em-theme-disk; }
+
+html[data-theme-celestial]::view-transition-group(em-theme-halo),
+html[data-theme-celestial]::view-transition-group(em-theme-rays),
+html[data-theme-celestial]::view-transition-group(em-theme-disk) {
+  animation: none;
+  pointer-events: none;
+}
+html[data-theme-celestial]::view-transition-group(em-theme-halo) { z-index: 1; }
+html[data-theme-celestial]::view-transition-group(em-theme-rays) { z-index: 2; }
+html[data-theme-celestial]::view-transition-group(em-theme-disk) { z-index: 3; }
+html[data-theme-celestial]::view-transition-old(em-theme-halo),
+html[data-theme-celestial]::view-transition-old(em-theme-rays),
+html[data-theme-celestial]::view-transition-old(em-theme-disk) {
+  opacity: 0;
+  animation: none;
+}
+
+html[data-theme-celestial]::view-transition-new(em-theme-halo),
+html[data-theme-celestial]::view-transition-new(em-theme-rays),
+html[data-theme-celestial]::view-transition-new(em-theme-disk) {
+  animation-duration: var(--em-theme-duration, 550ms);
+  animation-timing-function: linear;
+  animation-fill-mode: both;
+  mix-blend-mode: normal;
+}
+html[data-theme-celestial]::view-transition-new(em-theme-halo) {
+  animation-name: em-theme-orbit-glow;
+}
+html[data-theme-celestial="dark"]::view-transition-new(em-theme-rays) {
+  animation-name: em-theme-sun-rays-retract;
+}
+html[data-theme-celestial="light"]::view-transition-new(em-theme-rays) {
+  animation-name: em-theme-sun-rays-extend;
+}
+html[data-theme-celestial]::view-transition-new(em-theme-disk) {
+  mask-image: radial-gradient(circle, #000 47px, transparent 48px),
+    radial-gradient(circle, #000 44px, transparent 45px);
+  mask-repeat: no-repeat;
+  mask-composite: subtract;
+}
+html[data-theme-celestial="dark"]::view-transition-new(em-theme-disk) {
+  animation-name: em-theme-eclipse-in;
+}
+html[data-theme-celestial="light"]::view-transition-new(em-theme-disk) {
+  animation-name: em-theme-eclipse-out;
+}
+
+@keyframes em-theme-orbit-glow {
+  0% { opacity: 0; transform: scale(0.9); }
+  17%, 70% { opacity: 0.85; transform: scale(1); }
+  100% { opacity: 0; transform: scale(1.07); }
+}
+@keyframes em-theme-sun-rays-retract {
+  0% { opacity: 0; transform: scale(1); }
+  9%, 13% { opacity: .94; transform: scale(1); }
+  27%, 100% { opacity: 0; transform: scale(.68); }
+}
+@keyframes em-theme-sun-rays-extend {
+  0%, 57% { opacity: 0; transform: scale(.68); }
+  77%, 86% { opacity: .94; transform: scale(1); }
+  100% { opacity: 0; transform: scale(1); }
+}
+@keyframes em-theme-eclipse-in {
+  0% { opacity: 0; transform: scale(.92); mask-position: 0 0, 100px -42px; }
+  10% { opacity: 1; transform: scale(1); mask-position: 0 0, 100px -42px; }
+  29% { opacity: 1; transform: scale(1); mask-position: 0 0, 100px -42px; animation-timing-function: cubic-bezier(.36, .06, .28, 1); }
+  73%, 86% { opacity: 1; transform: scale(1); mask-position: 0 0, 21px -15px; }
+  100% { opacity: 0; transform: scale(.96); mask-position: 0 0, 21px -15px; }
+}
+@keyframes em-theme-eclipse-out {
+  0% { opacity: 0; transform: scale(.92); mask-position: 0 0, 21px -15px; }
+  10% { opacity: 1; transform: scale(1); mask-position: 0 0, 21px -15px; }
+  15% { opacity: 1; transform: scale(1); mask-position: 0 0, 21px -15px; animation-timing-function: cubic-bezier(.36, .06, .28, 1); }
+  56%, 86% { opacity: 1; transform: scale(1); mask-position: 0 0, 100px -42px; }
+  100% { opacity: 0; transform: scale(.96); mask-position: 0 0, 100px -42px; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .em-theme-celestial { display: none; }
+  html[data-theme-celestial]::view-transition-group(em-theme-halo),
+  html[data-theme-celestial]::view-transition-group(em-theme-rays),
+  html[data-theme-celestial]::view-transition-group(em-theme-disk) { display: none; }
+}

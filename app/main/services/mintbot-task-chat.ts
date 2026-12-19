@@ -15,7 +15,7 @@ function markerRun(value: unknown): unknown {
   return typeof value === "object" && value ? (value as {runId?:unknown}).runId : value;
 }
 
-function runEntries(entries: SessionEntry[], type: string, runId: string) {
+export function runEntries(entries: SessionEntry[], type: string, runId: string) {
   let start = -1;
   entries.forEach((e,i) => { if(e.type === "custom" && e.customType === type && markerRun(e.data) === runId) start=i; });
   if (start < 0) return [];

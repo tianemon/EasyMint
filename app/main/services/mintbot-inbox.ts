@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import type { AgentSession, ToolDefinition } from "./pi-sdk";
 import { type MintBotHandoff, type RequestScope } from "./mintbot-handoff";
-import { assistantStageText, dateBoundInstruction, messageText } from "./mintbot-tasks";
+import { assistantStageText, messageText } from "./mintbot-tasks";
 
 /** One capability per execution. No child-supplied task, recipient, version or filesystem path. */
 export class ResearchInbox {
@@ -14,7 +14,7 @@ export class ResearchInbox {
   private finalCandidate?: { text: string; basis: number; request?: string };
   private session?: AgentSession;
   constructor(private handoff: MintBotHandoff, private runId: string,
-    private returnTopic?: () => string | undefined, private projectWork = false) {}
+    private returnTopic?: () => string | undefined, private projectWork = false, private instructionDates?: string) {}
 
   get requestVersion() { return this.basis; }
 
@@ -33,10 +33,10 @@ export class ResearchInbox {
       this.basis = scope.entries.length ? 0 : 1;
       this.finalCandidate = undefined;
       this.prepared = { scope, marker };
-      const notes: string[] = [];
+      const notes: string[] = this.instructionDates ? [this.instructionDates] : [];
       if (scope.entries.length) {
         notes.push(marker + "\n本次执行的用户追加（按先后顺序）。范围变更自标注版本起生效。所附材料只供核对。\n"
-          + JSON.stringify(scope.entries.map(({ version, text, kind, day, materials, answerTo, verificationTargets }) => ({ version, text: dateBoundInstruction(text, day), kind, materials, answerTo, verificationChecks:verificationTargets }))));
+          + JSON.stringify(scope.entries.map(({ version, text, kind, day, materials, answerTo, verificationTargets }) => ({ version, text, kind, day, materials, answerTo, verificationChecks:verificationTargets }))));
       }
       const decisions = scope.decisions;
       if (decisions?.length) notes.push("本轮待处理的问题。核实答复已解除阻塞后，用 report_to_parent 的 resolved 确认对应 id。\n" + JSON.stringify(decisions));

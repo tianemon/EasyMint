@@ -209,6 +209,15 @@ export async function getSessionDataHelpers() {
   return { currentVersion: sdk.CURRENT_SESSION_VERSION, parseSessionEntries: sdk.parseSessionEntries, migrateSessionEntries: sdk.migrateSessionEntries, buildSessionContext: sdk.buildSessionContext, buildSessionProjection: sdk.buildSessionProjection };
 }
 
+export async function getPiSummaryGenerator() {
+  return (await getSdk()).generateSummaryWithUsage;
+}
+
+/** For isolated model/tool runs that need no coding workspace or extension loader. */
+export async function getPiAgentClass() {
+  return (await import("@earendil-works/pi-agent-core")).Agent;
+}
+
 export async function getPiTokenEstimator() {
   return (await getSdk()).estimateTokens;
 }

@@ -1,3 +1,4 @@
+import { SecretInput } from "./SecretInput";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { WEB_ACCESS_PROVIDERS, WEB_FETCH_PROVIDERS,
   type MiBoWebStatus, type MiBoWebUpdate, type WebAccessProvider, type WebFetchProvider } from "@shared/web-access";
@@ -98,9 +99,9 @@ export function MintBotWebSettings() {
           <label className="text-xs font-medium text-text-primary" htmlFor={`mintbot-host-key-${id}`}>
             {label} API Key · {uiText(saved.configured[id] ? "mintbot.hostWeb.configured" : "mintbot.hostWeb.unconfigured")}
           </label>
-          <div className="flex items-center gap-2">
-            <input id={`mintbot-host-key-${id}`} className="em-input min-w-0 flex-1 px-2 py-1.5 text-xs" type="password" autoComplete="new-password"
-              maxLength={512} disabled={busy} spellCheck={false} placeholder={saved.configured[id] ? "••••••••" : uiText("mintbot.hostWeb.keyPlaceholder")}
+          <div className="flex flex-wrap items-center gap-2">
+            <SecretInput configured={saved.configured[id]} containerClass="flex-[1_0_8rem] max-w-full" id={`mintbot-host-key-${id}`} className="em-input w-full px-2 py-1.5 text-xs"
+              maxLength={512} disabled={busy} spellCheck={false} placeholder={uiText("mintbot.hostWeb.keyPlaceholder")}
               value={drafts[id] ?? ""} onChange={event => { const key = event.currentTarget.value; setDrafts(previous => ({ ...previous, [id]: key })); }} />
             <button type="submit" className="settings-action settings-action--compact shrink-0" disabled={busy || !drafts[id]?.trim()}
               aria-label={uiText("ui.WebCapabilityConfig.saveKeyLabel", { provider: label })}>

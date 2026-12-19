@@ -33,7 +33,11 @@ export function workerLoadout(caller: TemplateCaller, role: PreparedRole, permis
   const descriptor = profiles[profile];
   const names = new Set<string>(descriptor.tools);
   if (role.memory?.scopes.length) names.add("memory");
-  if (caller === "em" && profile === "project-work") names.add(designTool);
+  if (caller === "em" && profile === "project-work") {
+    names.add(designTool);
+    names.add("use_skill");
+    if (!role.disableWeb) { names.add("show_prototype"); names.add("browser"); for (const name of webTools) names.add(name); }
+  }
   if (caller === "mintbot" && profile === "project-work") for (const name of webTools) names.add(name);
   if (role.disableWeb || role.readOnly || permissionMode === "readonly") for (const name of webTools) names.delete(name);
   if (role.readOnly || permissionMode === "readonly") names.delete("save_report");
@@ -68,7 +72,7 @@ export function bindWorkerToolset(host: {
         if (directory && !sameProjectDirectory(directory, bindProjectDirectory(host.cwd))) return false;
         context.signal.throwIfAborted();
         const live = workerLoadout(host.caller, host.role, host.getMode());
-        return external ? initial.external && live.external && !["yield", "report_to_parent", "task", "create_agent_template", "memory"].includes(name)
+        return external ? initial.external && live.external && !["yield", "report_to_parent", "task", "subagent", "create_agent_template", "memory"].includes(name.toLowerCase())
           : name === returnTool || initial.allows(name, input) && live.allows(name, input);
       };
       const denied = { behavior: "deny" as const, message: "该工具不在本次角色的工作范围内。" };

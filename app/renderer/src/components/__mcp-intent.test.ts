@@ -118,10 +118,10 @@ describe("按需入口（search_mcp_tools / call_mcp_tool）：同样要能看�
   it("call_mcp_tool：具体名取自 input.name，意图取自 input.intent", () => {
     const out = renderCard({
       name: "call_mcp_tool",
-      input: { name: "mcp__playwright__browser_navigate", arguments: { url: "https://a.com" }, intent: "打开官网" },
+      input: { name: "mcp__docs__open_page", arguments: { url: "https://a.com" }, intent: "打开官网" },
       result: "结果文本",
     });
-    expect(out).toContain("playwright / browser_navigate");
+    expect(out).toContain("docs / open_page");
     expect(out).toContain("打开官网");
     expect(out).toContain("MCP");
   });
@@ -129,7 +129,7 @@ describe("按需入口（search_mcp_tools / call_mcp_tool）：同样要能看�
   it("call_mcp_tool：意图只认外层 intent——若误用参数摘要，这里会退化成工具名", () => {
     const out = renderCard({
       name: "call_mcp_tool",
-      input: { name: "mcp__playwright__browser_click", arguments: { _intent: "内层字段" }, intent: "点登录按钮" },
+      input: { name: "mcp__docs__edit_page", arguments: { _intent: "内层字段" }, intent: "编辑文档" },
       result: "结果文本",
     });
     // intentFromInput 走的是顶层 `_intent` / 参数摘要：此处应显示模型填的外层意图，而不是工具名
@@ -137,16 +137,16 @@ describe("按需入口（search_mcp_tools / call_mcp_tool）：同样要能看�
     // 这里**故意不加** not.toContain("内层字段") 的反例：折叠卡片根本不渲染 arguments，
     // 那条断言恒真、永远不会红，加了只会给出虚假信心。同文件其余用例的 not.toContain 之所以
     // 有效，是因为那些串确实可能出现在 DOM 里。
-    expect(out).toContain("点登录按钮");
+    expect(out).toContain("编辑文档");
   });
 
   it("search_mcp_tools：显示在查哪个 server，以及查了什么", () => {
     const out = renderCard({
       name: "search_mcp_tools",
-      input: { server: "playwright", query: "screenshot navigate" },
+      input: { server: "docs", query: "search page" },
       result: "结果文本",
     });
-    expect(out).toContain("查找 playwright");
-    expect(out).toContain("screenshot navigate");
+    expect(out).toContain("查找 docs");
+    expect(out).toContain("search page");
   });
 });

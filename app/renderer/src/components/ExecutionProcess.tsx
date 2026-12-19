@@ -1,3 +1,4 @@
+import { ChevronRight } from "lucide-react";
 import { useCallback, useLayoutEffect, useMemo, useRef, useState, type MouseEvent } from "react";
 import { uiText, useUiLocale } from "../lib/i18n";
 import { useProcessDisclosure } from "./chat-process-disclosure";
@@ -86,14 +87,14 @@ export function ExecutionProcess({ id, chunks, active, interrupted, onInspect, o
       fallback={latestRunning?.icon === "thinking" ? {text:uiText("ui.ChatPanel.thinking"),icon:"thinking"}
         : latestRunning ? {text:latestRunning.text,fullText:latestRunning.fullText,icon:latestRunning.icon} : {text:uiText("ui.ChatPanel.processing")}} /> : <button type="button" className="execution-process-toggle" aria-expanded={open} data-state={single?.state} onClick={toggleProcess}>
       {summaryIcon === "thinking" ? <ThinkingIcon className="shrink-0" /> : <ToolIcon name={summaryIcon} />}
-      <span className="min-w-0 truncate" title={single?.fullText || summary || undefined}>{summary || single?.text || uiText(records.some(record => record.icon === "thinking") ? "ui.ToolActivity.thinking" : "ui.ToolActivity.notice")}</span>
+      <span className="min-w-0 truncate" data-em-tooltip={single?.fullText || summary || undefined}>{summary || single?.text || uiText(records.some(record => record.icon === "thinking") ? "ui.ToolActivity.thinking" : "ui.ToolActivity.notice")}</span>
       {single?.state === "running" && <span className="process-record-running" aria-label={uiText("ui.ChatPanel.processing")} />}
-      <svg width="12" height="12" viewBox="0 0 16 16" fill="none" aria-hidden="true" className="shrink-0" style={{ transform: open ? "rotate(90deg)" : undefined }}><path d="m6 3 5 5-5 5" stroke="currentColor" strokeWidth="1.5" /></svg>
+      <ChevronRight size={12} className="shrink-0" style={{ transform: open ? "rotate(90deg)" : undefined }} aria-hidden="true" />
     </button>}
     <div ref={viewport} className="execution-process-viewport" data-faded={faded} hidden={!open} onScroll={() => { rememberScroll(); updateFade(); }} tabIndex={open ? 0 : -1} role="region" aria-label={uiText("ui.ChatPanel.executionProcess")}>
       <div ref={body}>
-        {single ? <div className="execution-process-detail" data-state={single.state} onContextMenu={event => { if (onContextMenu) { event.stopPropagation(); onContextMenu(single.message, event); } }}>
-          {open && <ProcessDetails chunk={{ message: single.message, entries: single.entries }} nested={single.nested} imageResult={single.imageResult} state={single.state} active={single.state === "running"} />}
+        {!open ? null : single ? <div className="execution-process-detail" data-state={single.state} onContextMenu={event => { if (onContextMenu) { event.stopPropagation(); onContextMenu(single.message, event); } }}>
+          <ProcessDetails chunk={{ message: single.message, entries: single.entries }} nested={single.nested} imageResult={single.imageResult} state={single.state} active={single.state === "running"} />
         </div> : records.map(record => <ProcessRecordView key={record.key} record={record} disclosureId={`${id}:record:${record.key}`} updateFade={updateFade} initiallyExpanded={record.key === openedSingleKey.current} onContextMenu={onContextMenu} />)}
       </div>
     </div>
@@ -115,10 +116,10 @@ function ProcessRecordView({ record, disclosureId, updateFade, onContextMenu, in
   return <details open={expanded} className="execution-process-record" data-state={record.state} data-depth={record.depth ?? 0} data-image-result={record.imageResult ? "true" : undefined}
     onToggle={event => { setExpanded(event.currentTarget.open); updateFade(); }}
     onContextMenu={event => { if (onContextMenu) { event.stopPropagation(); onContextMenu(record.message, event); } }}>
-    <summary title={record.fullText}>
+    <summary data-em-tooltip={record.fullText}>
       {record.icon === "thinking" ? <ThinkingIcon className="shrink-0" /> : <ToolIcon name={record.icon} />}
       <span className="min-w-0 truncate">{record.text}</span>
-      {record.imageResult && <svg viewBox="0 0 16 16" fill="none" aria-hidden="true" style={{ transform: expanded ? "rotate(90deg)" : undefined }}><path d="m6 3 5 5-5 5" stroke="currentColor" strokeWidth="1.5" /></svg>}
+      {record.imageResult && <ChevronRight style={{ transform: expanded ? "rotate(90deg)" : undefined }} aria-hidden="true" />}
       {record.state === "running" && <span className="process-record-running" aria-label={uiText("ui.ChatPanel.processing")} />}
     </summary>
     {expanded && <div className="execution-process-detail"><ProcessDetails chunk={{ message: record.message, entries: record.entries }} nested={record.nested} imageResult={record.imageResult} state={record.state} active={record.state === "running"} /></div>}
@@ -137,7 +138,7 @@ function ProcessDetails({ chunk, nested, imageResult, state, active = false }: {
       : state === "cancelled" ? uiText("pi.cancelled") : state === "unfinished" ? uiText("ui.ChatBlocks.incomplete") : uiText("common.done");
     return <div className="space-y-2" data-nested-tool-details="true" data-state={state}>
       <div className="flex items-center gap-2 text-text-secondary"><span>{status}</span>
-        {nested.durationMs !== undefined && <span className="tabular-nums" title={uiText("pi.toolDuration")}>{nested.durationMs} ms</span>}
+        {nested.durationMs !== undefined && <span className="tabular-nums" data-em-tooltip={uiText("pi.toolDuration")}>{nested.durationMs} ms</span>}
       </div>
       <pre className="font-mono whitespace-pre-wrap break-all">{nested.arguments === undefined ? uiText("ui.ChatBlocks.argumentsNotRetained") : JSON.stringify(nested.arguments, null, 2)}</pre>
       {nested.error && <pre className="font-mono whitespace-pre-wrap break-all text-danger">{nested.error}</pre>}

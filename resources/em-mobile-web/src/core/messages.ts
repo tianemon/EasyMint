@@ -208,8 +208,9 @@ export function toolPresentation(content: string | undefined, details?: unknown,
       if (block) return block;
     } catch { /* 畸形结果当普通输出显示，不能因此吞掉内容 */ }
   }
-  if (isError && content.includes('操作被阻止：')) {
-    const legacy = content.slice(content.indexOf('操作被阻止：'));
+  // Legacy denials have a complete, ordered envelope. Quoted fragments are ordinary output.
+  if (isError && /^(?:Error: )?操作被阻止：[^\n]+\n模式：[^\n]+\n操作：[^\n]+\n目标：[^\n]*\n规则：[^\n]+\n阶段：执行前\s*$/u.test(content)) {
+    const legacy = content.replace(/^Error: /, "");
     const rule = /^规则：(.*)$/m.exec(legacy)?.[1];
     if (rule) {
       const modes: Record<string, string> = {
@@ -226,7 +227,7 @@ export function toolPresentation(content: string | undefined, details?: unknown,
   }
   const marker = '\n\n变更内容:\n';
   const index = content.indexOf(marker);
-  if (index >= 0) return { kind: 'edit_diff', diff: content.slice(index + marker.length) };
+  if (index >= 0 && /^Successfully (?:edited|replaced)\b[^\n]*$/u.test(content.slice(0, index))) return { kind: 'edit_diff', diff: content.slice(index + marker.length) };
   return undefined;
 }
 

@@ -1,52 +1,28 @@
 #!/usr/bin/env python3
-"""图标生成管线：一条素材（light 用 assets/avatar/icon-frame-light-A.svg，dark 用 icon-frame-dark.svg）出全部图标产物。
-   light 的原配色版 icon-frame-light.svg 保留作回退（改 gen-appicon.py 的 SVGS["light"] 指向它再重跑即可）。
+"""从白底和黑底 M 标志生成 EasyMint 应用图标，不处理 Mint 头像。
 
-两套口径并存，不要混用（混用会出现形状断层 / 图标内容变小）：
-  - **包内 mac 图标** assets/icon.icns：满幅直角（图形本体铺满 1024 画布），形状交给
-    macOS 26 系统自己套（超椭圆 + 投影）。给自带圆角的图会被系统再套一层，表现为
-    图标内容变小——历史踩坑，勿回退。
-  - **非 mac 包内图标** assets/icon.png / assets/icon.ico（Windows / Linux）：这两个平台
-    不套形状，必须自带形状，故用「本体占画布 80.5% + 超椭圆遮罩」——与 mac 系统渲染
-    出来的观感一致。
-  - **运行时 Dock 图标** assets/appicon-{light,dark}.png：同样自带形状（`app.dock.setIcon()`
-    的图不经过系统图标遮罩流程），随应用主题切换；README 徽标复用这两张。
-  - **DMG 卷图标** assets/icon-volume.icns：同样自带形状。dmgbuild 对 `dmg.icon` 只做
-    `shutil.copyfile` 原样写进卷根 `.VolumeIcon.icns`，Finder 桌面直接画出该图、
-    **不套任何形状**（2026-09-15 取证：实测卷内 .VolumeIcon.icns 与源文件 md5 相同；
-    dmgbuild core.py 见 `icon_target_path` / `shutil.copyfile`）。所以与 Dock 运行图同一口径。
-
-步骤：
-  1. rsvg-convert 渲染衍生 SVG（viewBox 1.5 0 390 390 → 本体 314/390 = 80.5% 内缩）到 1024 母图
-     （不用 qlmanage：它的缩略图带不透明白底，会把透明外边变成白色方角）
-  2. 套超椭圆遮罩 |x/a|^n + |y/a|^n = 1（n=5，a = 画布半宽 × 0.805），alpha 相乘叠加
-  3. 遮罩后的亮色图导出非 mac 包内图标：icon.png（1024）+ icon.ico（16/24/32/48/64/128/256）
-  4. 仅 --icns：由同一素材出 mac 平台的两个 icns——满幅直角口径的 icon.icns（包内图标）、
-     遮罩口径的 icon-volume.icns（DMG 卷图标）
-
-用法：
-  python3 scripts/gen-appicon.py          # dock 图标 + 非 mac 包内图标
-  python3 scripts/gen-appicon.py --icns   # 额外重建 mac 的两个 icns（改动品牌图形后才需要）
-依赖：rsvg-convert（brew install librsvg）、Python Pillow；--icns 另需 macOS 自带 sips / iconutil
+默认生成桌面 PNG/ICO 与 PWA 母图；--icns 同时生成 macOS 包内和 DMG 卷图标。
+--mobile 指定同级 EasyMintMobile 仓库，额外同步手机桌面图标素材。
+依赖：rsvg-convert、Pillow；--icns 还需要 sips、iconutil。
 """
 import argparse
-import math
-import re
 import shutil
 import struct
 import subprocess
-import sys
+import tempfile
+import xml.etree.ElementTree as ET
 from pathlib import Path
 
-from PIL import Image, ImageChops, ImageDraw
+from PIL import Image
 
 ROOT = Path(__file__).resolve().parent.parent
 SIZE = 1024
-INSET = 0.805          # macOS 口径：本体占画布比例（314/390）——mac 图标网格如此（Dock、包内图标用）
-WIN_INSET = 0.98       # Windows/Linux 口径：形状贴边（这两个系统的图标习惯填满画布；沿用 80.5%
-                       # 会让图标比同屏其它应用小一圈——用户实测反馈）
-SQUIRCLE_N = 5.0       # 超椭圆指数：≈5 最接近 macOS squircle 观感
-BODY_RATIO = 314 / 390
+DOCK_INSET = 0.805
+DESKTOP_INSET = 0.98
+BRAND = ROOT / "assets/icon"
+DARK_SOURCE = BRAND / "M-图标-黑底.svg"
+LIGHT_SOURCE = BRAND / "M-图标-白底.svg"
+SVG_NS = "http://www.w3.org/2000/svg"
 # Windows 图标尺寸档位：含系统常用档 16/20/24/32/40/48/64/96/128/256——缺失的档位由系统从最近档缩放，
 # 小档缩放出来的圆角会被抹平（桌面快捷方式在某几档看着是直角）；256 是 Explorer「大图标」与任务栏的必需档
 ICO_SIZES = [(16, 16), (20, 20), (24, 24), (32, 32), (40, 40), (48, 48), (64, 64), (96, 96), (128, 128), (256, 256)]
@@ -59,27 +35,52 @@ ICNS_REPS = [
     (512, "icon_512x512.png"), (1024, "icon_512x512@2x.png"),
 ]
 
-SVGS = {
-    # light 指向 A 档配色副本（frame 底色 #D9F5E3 → #C9EED9，用户 2026-09-12 选定）——
-    # 影响到 appicon-light.png / icon.png / icon.ico / icon.icns 四条产物；
-    # 原配色素材 assets/avatar/icon-frame-light.svg 保留未动，回退只改这一行并重跑 --icns。
-    "light": ROOT / "assets/avatar/icon-frame-light-A.svg",
-    "dark": ROOT / "assets/avatar/icon-frame-dark.svg",
-}
-
-# 图形本体（直角矩形）锚点：裁到它即得满幅直角口径；找不到就必须报错——静默用错口径
-# 会直接产出「被系统再套一层」的图标
-FRAME_ANCHOR = re.compile(
-    r'<clipPath id="frame-clip"><rect x="([\d.]+)" y="([\d.]+)" width="([\d.]+)" height="([\d.]+)"'
-)
-
-
-def render(svg: Path, out: Path) -> None:
+def render(svg: Path, out: Path) -> Image.Image:
     subprocess.run(
         ["rsvg-convert", "-w", str(SIZE), "-h", str(SIZE), "-o", str(out), str(svg)],
         check=True,
     )
+    with Image.open(out) as source:
+        return source.convert("RGBA")
 
+
+def inset_art(image: Image.Image, ratio: float) -> Image.Image:
+    width = round(SIZE * ratio)
+    resized = image.resize((width, width), Image.Resampling.LANCZOS)
+    canvas = Image.new("RGBA", (SIZE, SIZE))
+    offset = (SIZE - width) // 2
+    canvas.paste(resized, (offset, offset))
+    return canvas
+
+
+def read_artwork(source: Path) -> ET.ElementTree:
+    ET.register_namespace("", SVG_NS)
+    tree = ET.parse(source)
+    svg = tree.getroot()
+    # 白底定稿的黑色满版矩形是预览衬底，保留源文件，生成透明图标时排除。
+    if source == LIGHT_SOURCE and svg[0].tag == f"{{{SVG_NS}}}rect":
+        x, y, width, height = svg.attrib["viewBox"].split()
+        rect = svg[0].attrib
+        if (rect.get("x", "0"), rect.get("y", "0"), rect.get("width"),
+            rect.get("height"), rect.get("fill")) != (x, y, width, height, "#000"):
+            raise ValueError("未识别的白底预览衬底")
+        svg.remove(svg[0])
+    return tree
+
+
+def square_master(source: Path, work: Path) -> Image.Image:
+    # 包内 macOS、iOS 和 PWA 由系统裁圆角；只替换 SVG 的底板，不动 M 的路径。
+    tree = read_artwork(source)
+    svg = tree.getroot()
+    base = svg[0]
+    if base.tag != f"{{{SVG_NS}}}path" or base.get("fill") not in ("#000", "#000000", "#fff", "#ffffff"):
+        raise ValueError("源图标首层不是白色或黑色底板")
+    x, y, width, height = svg.attrib["viewBox"].split()
+    svg.remove(base)
+    svg.insert(0, ET.Element(f"{{{SVG_NS}}}rect", x=x, y=y, width=width, height=height, fill=base.attrib["fill"]))
+    flat_svg = work / "square.svg"
+    tree.write(flat_svg, encoding="utf-8")
+    return render(flat_svg, work / "square.png")
 
 
 def write_ico(im: Image.Image, sizes: list[tuple[int, int]], out: Path) -> None:
@@ -113,79 +114,6 @@ def write_ico(im: Image.Image, sizes: list[tuple[int, int]], out: Path) -> None:
     out.write_bytes(struct.pack("<HHH", 0, 1, len(frames)) + bytes(dirs) + bytes(blobs))
 
 
-def squircle_mask(supersample: int = 4, inset: float = INSET) -> Image.Image:
-    """超椭圆遮罩：超采样后降采样，得到平滑抗锯齿边"""
-    hi = SIZE * supersample
-    a = hi / 2 * inset     # 半轴 = 画布半宽 × 占比
-    c = hi / 2
-    steps = 8192
-    pts = []
-    for i in range(steps):
-        t = 2 * math.pi * i / steps
-        cos_t, sin_t = math.cos(t), math.sin(t)
-        # 超椭圆参数方程（n>2）：x = a·sign(cos)·|cos|^(2/n)
-        x = a * (1 if cos_t >= 0 else -1) * abs(cos_t) ** (2.0 / SQUIRCLE_N)
-        y = a * (1 if sin_t >= 0 else -1) * abs(sin_t) ** (2.0 / SQUIRCLE_N)
-        pts.append((c + x, c + y))
-    mask = Image.new("L", (hi, hi), 0)
-    ImageDraw.Draw(mask).polygon(pts, fill=255)
-    return mask.resize((SIZE, SIZE), Image.LANCZOS)
-
-
-def masked(svg: Path, mask: Image.Image, work: Path, tag: str) -> Image.Image:
-    """素材 → 1024 母图 → 超椭圆遮罩（自带形状口径）"""
-    master = work / f"master-{tag}.png"
-    render(svg, master)
-    src = Image.open(master).convert("RGBA")
-    if src.size != (SIZE, SIZE):
-        raise SystemExit(f"母图尺寸异常: {src.size}")
-    out = src.copy()
-    # alpha 相乘：本体外的透明区保持透明，遮罩外的本体被裁掉
-    # （不能用 putalpha 直接替换——遮罩外的透明区会被算成不透明黑）
-    out.putalpha(ImageChops.multiply(src.getchannel("A"), mask))
-    return out
-
-
-
-def shaped_filled(svg: Path, work: Path, tag: str, inset: float = WIN_INSET) -> Image.Image:
-    """素材 → 本体铺满画布 → 套贴边超椭圆遮罩（Windows/Linux 口径）。
-
-    与 masked（macOS Dock 口径）只差两处：① viewBox 裁到 frame，让图形铺满画布；
-    ② 遮罩半轴按 inset（默认 0.98 贴边）。macOS 本体占 80.5% 是那个系统的图标网格口径，
-    Windows/Linux 直接用会显得比同屏其它应用小一圈。
-    """
-    m = FRAME_ANCHOR.search(svg.read_text(encoding="utf-8"))
-    if not m:
-        raise SystemExit(f"{svg.name}: 未找到 frame-clip 直角矩形，无法定位图形本体")
-    x, y, w, h = m.groups()
-    derived = work / f"filled-{tag}.svg"
-    derived.write_text(
-        re.sub(r'viewBox="[^"]*"', f'viewBox="{x} {y} {w} {h}"', svg.read_text(encoding="utf-8"), count=1),
-        encoding="utf-8",
-    )
-    master = work / f"filled-{tag}.png"
-    render(derived, master)
-    src = Image.open(master).convert("RGBA")
-    out = src.copy()
-    out.putalpha(ImageChops.multiply(src.getchannel("A"), squircle_mask(inset=inset)))
-    return out
-
-def fullbleed(svg: Path, work: Path, tag: str) -> Image.Image:
-    """素材 → 满幅直角 1024 母图（裁到本体，形状交给系统套的口径）"""
-    m = FRAME_ANCHOR.search(svg.read_text(encoding="utf-8"))
-    if not m:
-        raise SystemExit(f"{svg.name}: 未找到 frame-clip 直角矩形，无法定位图形本体")
-    x, y, w, h = m.groups()
-    derived = work / f"fullbleed-{tag}.svg"
-    derived.write_text(
-        re.sub(r'viewBox="[^"]*"', f'viewBox="{x} {y} {w} {h}"', svg.read_text(encoding="utf-8"), count=1),
-        encoding="utf-8",
-    )
-    out = work / f"fullbleed-{tag}.png"
-    render(derived, out)
-    return Image.open(out).convert("RGBA")
-
-
 def build_icns(master: Path, dest: Path, work: Path) -> Path:
     """1024 母图 → icns（sips 出 iconset → iconutil 打包）。母图由调用方按目标口径先落盘。"""
     iconset = work / f"{dest.stem}.iconset"
@@ -200,61 +128,44 @@ def build_icns(master: Path, dest: Path, work: Path) -> Path:
     return dest
 
 
-def body_ratio(img: Image.Image, threshold: int) -> float:
-    box = img.getchannel("A").point(lambda v: 255 if v > threshold else 0).getbbox()
-    return (box[2] - box[0]) / img.size[0]
-
-
 def main() -> int:
-    parser = argparse.ArgumentParser(description="生成全部应用图标产物")
-    parser.add_argument("--icns", action="store_true",
-                        help="额外重建 mac 的两个 icns：assets/icon.icns（满幅直角）与 "
-                             "assets/icon-volume.icns（DMG 卷图标）——改动品牌图形后才需要")
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--icns", action="store_true")
+    parser.add_argument("--mobile", type=Path, metavar="EASYMINT_MOBILE")
     args = parser.parse_args()
 
-    work = ROOT / "temp/drafts/appicon"
-    work.mkdir(parents=True, exist_ok=True)
-    mask = squircle_mask()
-    shaped: dict[str, Image.Image] = {}
-    for theme, svg in SVGS.items():
-        if not svg.exists():
-            print(f"缺少素材: {svg}", file=sys.stderr)
-            return 1
-        img = masked(svg, mask, work, theme)
-        shaped[theme] = img
-        dest = ROOT / f"assets/appicon-{theme}.png"
-        img.save(dest)
-        print(f"{dest.name}: 本体占比 alpha>127 {body_ratio(img, 127):.4f} / "
-              f"alpha>0 {body_ratio(img, 0):.4f} / 理论 {BODY_RATIO:.4f}")
+    with tempfile.TemporaryDirectory(prefix="easymint-appicon-") as tmp:
+        work = Path(tmp)
+        artwork = render(DARK_SOURCE, work / "artwork.png")
+        flat = square_master(DARK_SOURCE, work)
+        light_svg = work / "light.svg"
+        read_artwork(LIGHT_SOURCE).write(light_svg, encoding="utf-8")
+        light_dock = inset_art(render(light_svg, work / "light-artwork.png"), DOCK_INSET)
+        light_dock.save(ROOT / "assets/appicon-light.png", optimize=True)
+        inset_art(artwork, DOCK_INSET).save(ROOT / "assets/appicon-dark.png", optimize=True)
+        desktop = inset_art(artwork, DESKTOP_INSET)
+        desktop.save(ROOT / "assets/icon.png", optimize=True)
+        write_ico(desktop, ICO_SIZES, ROOT / "assets/icon.ico")
+        flat.save(ROOT / "resources/em-mobile-web/assets/appicon.png", optimize=True)
 
-    # 非 mac 包内图标：Windows / Linux 不套形状，图形要自带形状（贴边口径，见 WIN_INSET）
-    light = shaped_filled(SVGS["light"], work, "light")
-    png_dest = ROOT / "assets/icon.png"
-    light.save(png_dest)
-    ico_dest = ROOT / "assets/icon.ico"
-    # 不传保存格式参数：按 .ico 扩展名自动选编码器（多尺寸由 Pillow 从 1024 母图 LANCZOS 生成）
-    # bitmap_format="bmp"：帧存成 BMP+AND 掩码（万用兼容格式）。Pillow 默认写 PNG 帧——
-    # NSIS 编译卸载程序时能正确取用，但 electron-builder 给 exe 注入图标资源那一步对 PNG 帧
-    # 支持不佳，会出现"卸载程序图标正常、程序本体图标异常（方角）"的分叉。
-    write_ico(light, ICO_SIZES, ico_dest)
-    print(f"{png_dest.name}: {light.size[0]}×{light.size[0]} 圆角（Windows/Linux 包内图标）")
-    print(f"{ico_dest.name}: {'/'.join(str(w) for w, _ in ICO_SIZES)} 圆角（Windows 包内图标）")
+        if args.icns:
+            flat_path, dock_path = work / "mac.png", work / "volume.png"
+            square_master(LIGHT_SOURCE, work).save(flat_path)
+            light_dock.save(dock_path)
+            build_icns(flat_path, ROOT / "assets/icon.icns", work)
+            build_icns(dock_path, ROOT / "assets/icon-volume.icns", work)
 
-    if args.icns:
-        master = fullbleed(SVGS["light"], work, "master")
-        master.save(work / "fullbleed-master.png")
-        dest = build_icns(work / "fullbleed-master.png", ROOT / "assets/icon.icns", work)
-        print(f"{dest.name}: 满幅直角（macOS 包内图标，形状由系统套）")
+        desktop.resize((256, 256), Image.Resampling.LANCZOS).save(ROOT / "docs/assets/icon.png", optimize=True)
 
-        # DMG 卷图标：dmgbuild 原样拷贝进 .VolumeIcon.icns、Finder 不套形状 → 自带形状口径。
-        # 直接复用上面的遮罩母图（与 appicon-light.png 同图），避免从产物再降采样一次。
-        vol_master = work / "volume-master.png"
-        shaped["light"].save(vol_master)
-        vol_dest = build_icns(vol_master, ROOT / "assets/icon-volume.icns", work)
-        print(f"{vol_dest.name}: 自带形状（DMG 卷图标，Finder 不套形状）")
-    else:
-        print("assets/icon.icns 未改动（满幅直角口径，仅 --icns 时重建）")
-        print("assets/icon-volume.icns 未改动（自带形状口径，仅 --icns 时重建）")
+        if args.mobile:
+            mobile = args.mobile
+            inset_art(artwork, DOCK_INSET).save(mobile / "assets/brand/splash-logo.png", optimize=True)
+            flat.convert("RGB").save(mobile / "assets/brand/appicon.png", optimize=True)
+            # Android 自适应图标只把白色 M 放在前景；黑底由系统裁切。
+            mark = Image.new("RGBA", flat.size, "white")
+            mark.putalpha(flat.convert("L"))
+            inset_art(mark, 0.72).save(mobile / "assets/brand/appicon-adaptive-foreground.png", optimize=True)
+            artwork.resize((64, 64), Image.Resampling.LANCZOS).save(mobile / "assets/favicon.png", optimize=True)
     return 0
 
 

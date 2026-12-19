@@ -1,5 +1,4 @@
 import fs from "node:fs";
-import os from "node:os";
 import path from "node:path";
 import { randomUUID } from "node:crypto";
 import type { ToolDefinition } from "../pi-sdk";
@@ -18,7 +17,6 @@ const NAME_RE = /^[A-Za-z_][A-Za-z0-9_]*$/;
 const MANAGED_DIR = emHome();
 const MANAGED_ENV = path.join(MANAGED_DIR, "environment.sh");
 const CONTROL_TMP = path.join(MANAGED_DIR, ".control-tmp");
-const LEGACY_HOOK_RE = /(?:^|\n)# >>> EasyMint managed environment >>>\n[\s\S]*?\n# <<< EasyMint managed environment <<<(?:\n|$)/g;
 const USER_ENV_DENY = new Set([
   "BASH_ENV", "ENV", "ZDOTDIR", "PROMPT_COMMAND", "SHELLOPTS",
   "LD_PRELOAD", "LD_LIBRARY_PATH", "DYLD_INSERT_LIBRARIES", "DYLD_LIBRARY_PATH",
@@ -26,10 +24,6 @@ const USER_ENV_DENY = new Set([
   "GIT_EXEC_PATH", "GIT_SSH_COMMAND", "GIT_TEMPLATE_DIR",
   "JAVA_TOOL_OPTIONS", "_JAVA_OPTIONS", "ELECTRON_RUN_AS_NODE",
 ]);
-
-function stripLegacyManagedHook(content: string): string {
-  return content.replace(LEGACY_HOOK_RE, "\n").replace(/^\n+/, "");
-}
 
 function shellLiteral(value: string): string {
   return `'${value.replace(/'/g, `'"'"'`)}'`;
@@ -87,24 +81,7 @@ function atomicWrite(file: string, content: string, protectedTemp = false): void
   }
 }
 
-function removeLegacyManagedHook(): void {
-  for (const name of [".zshrc", ".zprofile", ".bashrc", ".bash_profile", ".profile"]) {
-    const rc = path.join(os.homedir(), name);
-    if (!fs.existsSync(rc)) continue;
-    try {
-      const stat = fs.lstatSync(rc);
-      if (!stat.isFile() || stat.isSymbolicLink()) continue;
-      const current = fs.readFileSync(rc, "utf8");
-      const next = stripLegacyManagedHook(current);
-      if (next !== current) atomicWrite(rc, next, true);
-    } catch (e) {
-      console.warn(`[environment] 清理旧 shell 加载块失败 ${rc}:`, (e as Error).message);
-    }
-  }
-}
-
 export async function createEnvironmentTool(projectPath: string): Promise<ToolDefinition> {
-  removeLegacyManagedHook();
   const defineTool = await getDefineToolFn();
   return defineTool({
     name: "set_environment",
@@ -171,7 +148,5 @@ export const environmentToolInternals = {
   shellLiteral,
   parseManagedEnvironment,
   updateKeyValue,
-  removeLegacyManagedHook,
-  stripLegacyManagedHook,
   isDeniedUserVariable: (name: string) => USER_ENV_DENY.has(name.toUpperCase()),
 };

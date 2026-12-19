@@ -178,7 +178,7 @@ describe("message footer", () => {
   it("places assistant actions before the completion time and reveals both on hover", async () => {
     const entries = [{ kind: "text" as const, text: "answer", timestamp: started }];
     const pin=vi.fn();
-    const msg: ChatMessage = { id: 2, entryId:"assistant-entry", role: "ai", timestamp: started, completedAt: finished, durationMs: 100, entries, stopReason: "stop" };
+    const msg: ChatMessage = { id: 2, entryId:"assistant-entry", role: "ai", timestamp: started, completedAt: finished, durationMs: 100, usage: {inputTokens:90, outputTokens:20, cacheReadTokens:10}, entries, stopReason: "stop" };
     await act(async () => root.render(createElement(MemoChatMessage, {
       msg, conclusions: entries, streaming: false, busy: false, sid: "message-time-ui",
       userBubble: () => createElement("div"), onPin: pin, onRegenerate: () => {}, onContextMenu: () => {},
@@ -190,6 +190,8 @@ describe("message footer", () => {
     expect(controls.firstElementChild?.querySelector('button[aria-label="复制"]')).not.toBeNull();
     expect(controls.lastElementChild).toBe(time);
     expect(controls.nextElementSibling?.classList.contains("bubble-actions-metadata")).toBe(true);
+    expect(controls.nextElementSibling?.textContent).toContain("10.00%");
+    expect(controls.nextElementSibling?.textContent).not.toContain("0.1s");
     const conclusion = container.querySelector<HTMLElement>(".msg-conclusion")!;
     await act(async () => conclusion.dispatchEvent(new MouseEvent("mouseover", { bubbles: true })));
     expect(controls.hasAttribute("inert")).toBe(false);

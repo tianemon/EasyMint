@@ -1,3 +1,4 @@
+import { LoaderCircle } from "lucide-react";
 import { appText } from "../../lib/i18n";
 import { uiText, useUiLocale } from "../../lib/i18n";
 import { useCallback, useEffect, useRef, useState } from "react";
@@ -157,9 +158,7 @@ export function failureReason(raw: string | undefined): FailureView {
 
 function Spinner(): JSX.Element {
   return (
-    <svg className="w-3.5 h-3.5 shrink-0 animate-spin" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
-      <path d="M21 12a9 9 0 11-6.219-8.56" />
-    </svg>
+    <LoaderCircle className="w-3.5 h-3.5 shrink-0 animate-spin" aria-hidden="true" />
   );
 }
 

@@ -4,6 +4,8 @@ import type { ImageContent } from "@earendil-works/pi-ai";
 import type { ToolDefinition } from "../pi-sdk";
 import type { AgentPermissionService } from "../permission/agent-permission-service";
 import { getModelRuntime } from "../pi-init";
+import {imageMemoryScope} from "../../../shared/native-ai";
+import {imagePrompt} from "../memory/image-context";
 import { Store } from "../store";
 
 function imageMime(data: Buffer): string | undefined {
@@ -37,24 +39,27 @@ async function readReference(file: string, signal: AbortSignal): Promise<Buffer>
 }
 
 /** The selected image model uses Pi auth; model calls remain outside the shell sandbox. */
-export function createImageGenerationTool(cwd: string, store: Store, canUseTool: ReturnType<AgentPermissionService["createCanUseTool"]>, onSaved?: (file:string, id:string, ctx:Parameters<ToolDefinition["execute"]>[4], signal:AbortSignal)=>Promise<void>): ToolDefinition {
+export function createImageGenerationTool(cwd: string, store: Store, canUseTool: ReturnType<AgentPermissionService["createCanUseTool"]>, onSaved?: (file:string, id:string, ctx:Parameters<ToolDefinition["execute"]>[4], signal:AbortSignal)=>Promise<void>,
+  readStyle?:()=>{document:string;context:string}|undefined): ToolDefinition {
   return {
     name: "generate_image", label: "Generate image",
-    description: "Generate an image or edit reference images with the configured image model. Requires a model selected in Settings. output_path is a file stem WITHOUT an extension, in an existing directory inside this project (relative or absolute). The tool saves the first returned image, adds its actual png/jpg/webp extension and never overwrites a file. reference_paths accepts up to four PNG/JPEG/WebP files. Uses the provider's paid image API; returns the saved asset path.",
+    description: "Generate an image or edit reference images with the configured image model. Requires a model selected in Settings. output_path is a file stem WITHOUT an extension, in an existing directory inside this project (relative or absolute). The tool saves the first returned image, adds its actual png/jpg/webp extension and never overwrites a file. reference_paths accepts up to four PNG/JPEG/WebP files. Uses the provider's paid image API; returns the saved asset path. Relevant user-approved visual preferences may be included automatically. Use use_style=false for a fresh style or exact prompt.",
     promptSnippet: "生成或编辑图像并保存为项目素材",
     parameters: { type: "object", properties: {
       prompt: { type: "string", minLength: 1 }, output_path: { type: "string", minLength: 1 },
+      use_style: {type:"boolean"},
       reference_paths: { type: "array", maxItems: 4, items: { type: "string" } },
     }, required: ["prompt", "output_path"] },
     async execute(id, raw, signal, _update, ctx) {
-      const input = raw as { prompt: string; output_path: string; reference_paths?: string[] };
+      const input = raw as { prompt: string; output_path: string; use_style?:boolean; reference_paths?: string[] };
       const cancellation = signal ?? new AbortController().signal;
       const check = async (name: string, file: string) => {
         cancellation.throwIfAborted();
         const result = await canUseTool(name, { path: file }, { signal: cancellation, toolUseID: id });
         if (result.behavior === "deny") throw new Error(result.message || "Image access denied");
       };
-      const selected = store.getSettings().nativeAi?.imageModel;
+      const initial = store.getSettings().nativeAi;
+      const selected = initial?.imageModel;
       if (!selected) throw new Error("Select an image model in Settings → Models first");
       const requested = path.resolve(cwd, input.output_path);
       if (path.extname(requested)) throw new Error("output_path must be a file stem without an extension");
@@ -91,7 +96,12 @@ export function createImageGenerationTool(cwd: string, store: Store, canUseTool:
       for (const file of referenceFiles) await check("read", file);
       await check("write", stem);
       cancellation.throwIfAborted();
-      const result = await runtime.generateImages(model, { input: [{ type: "text", text: input.prompt }, ...references] }, { signal: cancellation });
+      const active=store.getSettings().nativeAi;
+      if(!active?.imageModel||imageMemoryScope(selected,initial?.customImages)!==imageMemoryScope(active.imageModel,active.customImages))
+        throw new Error("Image model changed during generation setup");
+      const style=input.use_style!==false&&active.imageMemoryKeys?.length?readStyle?.():undefined;
+      const prompt=style?imagePrompt(input.prompt,active,style.document,style.context):input.prompt;
+      const result = await runtime.generateImages(model, { input: [{ type: "text", text: prompt }, ...references] }, { signal: cancellation });
       // Pi persists tool-result usage in session totals, including failed charged work.
       try {
         cancellation.throwIfAborted();
@@ -122,7 +132,7 @@ export function createImageGenerationTool(cwd: string, store: Store, canUseTool:
           catch(e) { console.warn("[assets] Saved image remains available as a file",String(e)); }
         }
         return { content: [{ type: "text", text: `Saved image: ${file}\nModel: ${result.provider}/${result.model}` }],
-          details: { generatedImagePath: file, usageProvider: result.provider, usageModel: result.model }, usage: result.usage };
+          details: { generatedImagePath: file,...(prompt!==input.prompt?{usedImagePreferences:true}:{}), usageProvider: result.provider, usageModel: result.model }, usage: result.usage };
       } catch (error) {
         return { content: [{ type: "text", text: error instanceof Error ? error.message : String(error) }], details: { usageProvider: result.provider, usageModel: result.model }, isError: true, usage: result.usage };
       }

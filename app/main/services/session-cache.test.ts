@@ -149,3 +149,13 @@ it("keeps a persisted mode lock across reopen, including a legacy identifier wit
  reopened.writeCache("__new_imported",{collaborationModeIds:["domain-guidance","ui-design"]});
  expect(reopened.readCache("__new_imported")?.collaborationModesLocked).toBe(true);
 });
+
+it("keeps output preference independent from the immutable collaboration selection", () => {
+  cache.writeCache("session", { collaborationModeIds: ["ui-design"], collaborationModesLocked: true });
+  expect(cache.readCache("session")?.outputMode).toBeUndefined();
+  cache.writeClientCache("session", { outputMode: "minimal" });
+  cache.writeClientCache("session", { outputMode: "standard" });
+  expect(cache.readCache("session")).toMatchObject({ collaborationModeIds: ["ui-design"], outputMode: "standard" });
+  expect(() => cache.writeClientCache("session", { outputMode: "wrong" as never })).toThrow();
+  expect(cache.readCache("session")?.outputMode).toBe("standard");
+});

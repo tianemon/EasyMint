@@ -3,17 +3,9 @@ import type { PairingOffer } from './types';
 /**
  * 二维码配对（纯模块，不引用 DOM / React，可直接放进 Worker）。
  * 二维码 URL：http://<host>:<HTTP端口>/#p=<code>，code 为 10 位 [A-Za-z0-9_-]。
- * 桌面端提供 GET /pair/<code>.json → 200 {version:1, token, pcId, ...}（与旧 #pair= 解码后同形）；
+ * 桌面端提供 GET /pair/<code>.json → 200 {version:1, token, pcId, ...}；
  * 未命中/过期 → 404 空体。短码不含密钥材料，可保留在地址栏供刷新后重试。
  */
-
-function decodeBase64Url(value: string): string {
-  const normalized = value.replace(/-/g, '+').replace(/_/g, '/');
-  const padded = normalized.padEnd(Math.ceil(normalized.length / 4) * 4, '=');
-  const binary = globalThis.atob(padded);
-  const bytes = Uint8Array.from(binary, (char) => char.charCodeAt(0));
-  return new TextDecoder().decode(bytes);
-}
 
 /** 从 location.hash 解析 10 位短码（/^#p=([A-Za-z0-9_-]{10})$/）；不匹配返回 null。 */
 export function pairCodeFromHash(hash: string): string | null {
@@ -49,24 +41,6 @@ export function parsePairingObject(value: unknown): PairingOffer {
   return offer as PairingOffer;
 }
 
-/** 保留兼容：旧 #pair=<base64url(JSON)> 长载荷解析，供既有测试/兼容。 */
-export function parsePairingPayload(payload: string): PairingOffer {
-  let decoded: string;
-  try {
-    decoded = decodeBase64Url(decodeURIComponent(payload));
-  } catch {
-    throw new Error('配对二维码内容不完整');
-  }
-  let value: unknown;
-  try {
-    value = JSON.parse(decoded);
-  } catch {
-    throw new Error('配对二维码内容不完整');
-  }
-  return parsePairingObject(value);
-}
-
-/** 短码查表：同源相对路径 GET ./pair/<code>.json，成功后按对象校验。 */
 /**
  * 页面内「开始配对」：让电脑端现场签发一份配对材料。
  *
@@ -92,6 +66,7 @@ export async function requestPairingPayload(): Promise<PairingOffer> {
   return parsePairingObject(value);
 }
 
+/** 短码查表：同源相对路径 GET ./pair/<code>.json，成功后按对象校验。 */
 export async function fetchPairingPayload(code: string): Promise<PairingOffer> {
   let response: Response;
   try {

@@ -130,3 +130,9 @@ test('markdown parse：围栏切分 / 语言标签 / 安全链接', () => {
   assert.equal(safeHref('javascript:alert(1)'), null);
   assert.equal(safeHref('https://example.com'), 'https://example.com');
 });
+
+test('keeps the new and historical delegation tool display aligned', () => {
+  assert.equal(toolStatus('subAgent'), toolStatus('task'));
+  assert.equal(toolLabel('subAgent'), toolLabel('task'));
+  assert.equal(toolActivityIcon('subAgent'), 'subAgent');
+});

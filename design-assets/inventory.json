@@ -509,7 +509,7 @@
   "pageTemplates": [
     {
       "id": "dashboard",
-      "source": "resources/em-html-editor/template-dashboard.html",
+      "source": "resources/designer-templates/template-dashboard.html",
       "type": "generated-HTML-seed",
       "generator": "scripts/gen-visual-templates.mjs",
       "projectOutput": ".easymint/design/templates/template-dashboard.html",
@@ -518,7 +518,7 @@
     },
     {
       "id": "landing",
-      "source": "resources/em-html-editor/template-landing.html",
+      "source": "resources/designer-templates/template-landing.html",
       "type": "generated-HTML-seed",
       "generator": "scripts/gen-visual-templates.mjs",
       "projectOutput": ".easymint/design/templates/template-landing.html",
@@ -527,7 +527,7 @@
     },
     {
       "id": "form",
-      "source": "resources/em-html-editor/template-form.html",
+      "source": "resources/designer-templates/template-form.html",
       "type": "generated-HTML-seed",
       "generator": "scripts/gen-visual-templates.mjs",
       "projectOutput": ".easymint/design/templates/template-form.html",
@@ -536,7 +536,7 @@
     },
     {
       "id": "detail",
-      "source": "resources/em-html-editor/template-detail.html",
+      "source": "resources/designer-templates/template-detail.html",
       "type": "generated-HTML-seed",
       "generator": "scripts/gen-visual-templates.mjs",
       "projectOutput": ".easymint/design/templates/template-detail.html",

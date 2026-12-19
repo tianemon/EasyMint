@@ -4,6 +4,7 @@ import {opendir, lstat} from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import {app} from "electron";
+import type { OrdinaryExportPath, OrdinaryReadPath } from "../../shared/mibo-ordinary-file";
 import {bindProjectDirectory,sameProjectDirectory,type ProjectDirectory} from "./project-directory";
 import {checkedFile} from "./agent-materials";
 import {openMiBoFile} from "./mibo-file-source";
@@ -39,7 +40,7 @@ export function ordinaryDeviceFiles(getGrant:()=>Grant|undefined, defaultLocatio
   app.getPath("desktop"),app.getPath("downloads"),app.getPath("documents")]) {
   const refs=new Map<string,Entry>();
   function grant(expected?:string) {
-    const g=getGrant(); if(!g||expected&&expected!==g.generation) throw new Error("本设备未授权普通文件读取，或授权已变化。请在目标电脑的设备设置核对「读取本机文件」，项目完全访问不会替代这项授权。");return g;
+    const g=getGrant(); if(!g||expected&&expected!==g.generation) throw new Error("本设备未授权普通文件读取，或授权已变化。请在目标电脑的设备设置核对「操作电脑」是否开启以读取本机文件。");return g;
   }
   function roots(g:Grant) {
     const out=new Map<string,ProjectDirectory>();
@@ -50,8 +51,8 @@ export function ordinaryDeviceFiles(getGrant:()=>Grant|undefined, defaultLocatio
     }catch{/* Missing, inaccessible, or protected folder. */}
     return [...out.values()];
   }
-  async function search(query:string,location:string|undefined,signal:AbortSignal,dir?:string,sort?:"size-asc"|"size-desc") {
-    const g=grant(),all=roots(g),locations=all.map(r=>r.cwd);
+  function scopedRoots(g:Grant,location?:string) {
+    const all=roots(g),locations=all.map(r=>r.cwd);
     const excluded=[emHome(),...protectedWriteRoots(),...protectedCredentialPaths(),...all.flatMap(r=>protectedControlPaths(r.cwd))];
     const rootDevices=new Map(all.map(r=>[r.cwd,BigInt(r.directoryId.split(":")[0])]));
     // Stable wire identifiers resolve through the OS known-folder API, including redirected/localized desktops.
@@ -61,6 +62,10 @@ export function ordinaryDeviceFiles(getGrant:()=>Grant|undefined, defaultLocatio
       if(index!==-1)location=defaultLocations()[index]??location;
       if(!locations.includes(location))throw new Error("该位置不在当前设备已授权的资料目录中。search 省略 query 和 location 可查看位置。");
     }
+    return {all,locations,excluded,rootDevices,location};
+  }
+  async function search(query:string,requestedLocation:string|undefined,signal:AbortSignal,dir?:string,sort?:"size-asc"|"size-desc") {
+    const g=grant(),{all,locations,excluded,rootDevices,location}=scopedRoots(g,requestedLocation);
     const needle=query.trim().toLocaleLowerCase();
     if(dir!==undefined && (!location || (dir!=="" && dir!=="." && !dir.split(/[\\/]/).every(safePart)))) throw new Error("请选择资料位置内的相对目录。");
     if(!needle&&!location) return {files:[],locations,truncated:false};
@@ -101,8 +106,20 @@ export function ordinaryDeviceFiles(getGrant:()=>Grant|undefined, defaultLocatio
       refs.set(ref,{root,relative:row.relative,identity:stamp,generation:g.generation,until:Date.now()+900_000});return {ref,...row};
     }),locations,truncated:truncated||files.length>60};
   }
-  async function open(ref:string) {
-    const e=refs.get(ref);if(!e||e.until<Date.now())throw new Error("文件引用已过期，请重新查找。");
+  async function fromPath(file:OrdinaryExportPath):Promise<Omit<Entry,"until">>{
+    const g=grant(),{all,location,excluded,rootDevices}=scopedRoots(g,file.location);
+    const root=all.find(r=>r.cwd===location),parts=file.relative.split(/[\\/]/);
+    if(!root||!parts.every(safePart))throw new Error("请选择资料位置内的普通文件。");
+    const relative=parts.join(path.sep),target=checkedFile(root,relative);
+    if(excluded.some(p=>isWithin(p,target))||!path.relative(root.cwd,target).split(path.sep).every(safePart))
+      throw new Error("该文件位于受保护位置。");
+    const stat=await lstat(target,{bigint:true});
+    if(!stat.isFile()||stat.nlink!==1n||stat.dev!==rootDevices.get(root.cwd))throw new Error("请选择资料位置内的普通文件。");
+    return {root,relative,identity:identity(stat),generation:g.generation};
+  }
+  async function open(file:string|OrdinaryExportPath) {
+    const e=typeof file==="string"?refs.get(file):await fromPath(file);
+    if(!e||("until" in e&&typeof e.until==="number"&&e.until<Date.now()))throw new Error("文件引用已过期，请重新查找。");
     const g=grant(e.generation);
     if(!roots(g).some(r=>sameProjectDirectory(r,e.root)))throw new Error("原文件位置已变化。");
     const source=await openMiBoFile(e.root,e.relative);
@@ -112,8 +129,9 @@ export function ordinaryDeviceFiles(getGrant:()=>Grant|undefined, defaultLocatio
       return {...source,name:path.basename(e.relative),check:()=>{grant(e.generation);}};
     }catch(err){await source.handle.close();throw err;}
   }
-  async function read(ref:string,signal:AbortSignal){
-    const source=await open(ref);
+  async function read(file:string|OrdinaryReadPath,signal:AbortSignal){
+    signal.throwIfAborted();
+    const source=await open(file);
     try{
       signal.throwIfAborted();
       const buf=Buffer.alloc(Math.min(source.size,64*1024)),r=await source.handle.read(buf,0,buf.length,0);
@@ -121,7 +139,17 @@ export function ordinaryDeviceFiles(getGrant:()=>Grant|undefined, defaultLocatio
       if(text.includes(0))throw new Error("二进制文件请直接发送。");
       const truncated=r.bytesRead<source.size;
       const decoded=new TextDecoder("utf-8",{fatal:true}).decode(text,{stream:truncated});
-      source.check();signal.throwIfAborted();return {name:source.name,text:decoded,truncated};
+      let content=decoded, omitted=truncated;
+      if(typeof file!=="string" && file.lines!==undefined) {
+        const newlines=/\r\n|\n|\r/g;
+        for(let i=0, match; i<file.lines && (match=newlines.exec(decoded)); i++){
+          if(i===file.lines-1){
+            content=decoded.slice(0,match.index);
+            omitted=truncated || newlines.lastIndex<decoded.length;
+          }
+        }
+      }
+      source.check();signal.throwIfAborted();return {name:source.name,text:content,truncated:omitted};
     }finally{await source.handle.close();}
   }
   return {search,open,read};

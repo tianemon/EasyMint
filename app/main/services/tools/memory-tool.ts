@@ -8,7 +8,7 @@ export async function createMemoryTool(service: MemoryService, getContext: () =>
     name: "memory",
     label: "记忆",
     executionMode: "sequential",
-    description: "读取自然语言 Markdown 记忆。用户明确要求记住、更正或忘记时调用 save，当轮保存。相同内容可直接保存一次，由程序去重。已有记忆不足时用 read 查找，用户要求全局时指定 global。",
+    description: "read 查询记忆；save 新增、更正或移除自然语言 Markdown 记忆。用户明确要求记住、更正或忘记时当轮保存，用户要求全局时指定 global。已有内容自动去重。更正或移除先核对范围和唯一原文，缺少原文时用 read 查询。replace 指定原文，移除时另传空字符串 markdown。",
     parameters: {
       type: "object",
       properties: {
@@ -32,7 +32,11 @@ export async function createMemoryTool(service: MemoryService, getContext: () =>
           && (params.replace === undefined || typeof params.replace === "string")
           && (params.markdown.trim() || params.replace?.trim())) {
         const changed = await service.remember(context, { markdown: params.markdown, replace: params.replace }, scope, signal);
-        text = changed ? "记忆已保存。" : "这段记忆已存在。";
+        if (params.replace?.trim()) {
+          text = !changed ? "记忆未发生变化。" : params.markdown.trim() ? "记忆已更正。" : "记忆已移除。";
+        } else {
+          text = changed ? "记忆已保存。" : "这段记忆已存在。";
+        }
       } else {
         throw new Error("请读取记忆或提供要保存、更正的 Markdown");
       }

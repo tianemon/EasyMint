@@ -15,7 +15,7 @@ const router=provider("openrouter"),moonshot=provider("moonshotai-cn");
 const state=():ApiProvidersData=>({current:router.id,configs:{[router.id]:router,[moonshot.id]:moonshot}});
 beforeEach(()=>{
  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT",true);usage.mockReset();
- Object.assign(window,{electronAPI:{provider:{usage,codexQuota},settings:{fetchBalance}}});
+ Object.assign(window,{electronAPI:{provider:{usage:(id:string,force:boolean,cacheOnly?:boolean)=>cacheOnly ? Promise.resolve({ok:false,reason:"unavailable"}) : usage(id,force),codexQuota},settings:{fetchBalance}}});
  useSettingsStore.setState({apiProviders:state()});
  container=document.createElement("div");document.body.append(container);root=createRoot(container);
 });
@@ -31,7 +31,7 @@ it("queries only when opened and distinguishes key usage from account balance",a
  expect(trigger?.textContent).toBe("");
  expect(trigger?.querySelector("svg[aria-hidden='true']")).not.toBeNull();
  expect(usage).not.toHaveBeenCalled();
- await open();expect(usage).toHaveBeenCalledWith("openrouter",false);
+ await open();expect(usage).toHaveBeenCalledWith("openrouter",true);
  expect(container.textContent).toContain("密钥累计用量");expect(container.textContent).toContain("USD 0");
  expect(container.textContent).toContain("未设上限");expect(container.querySelector('[data-usage-row="balance"]')).toBeNull();
 });
@@ -56,7 +56,7 @@ it("closes on provider change and ignores the previous account's late response",
  await act(async()=>old({ok:true,providerId:router.id,rows:[{id:"old",label:"balance",value:"999",unit:"money"}],updatedAt:1}));
  expect(container.textContent).not.toContain("999");
  usage.mockResolvedValueOnce({ok:true,providerId:moonshot.id,rows:[{id:"balance",label:"balance",value:"7.5",currency:"CNY",unit:"money"}],updatedAt:2});
- await open();expect(usage).toHaveBeenLastCalledWith(moonshot.id,false);expect(container.textContent).toContain("CNY 7.5");
+ await open();expect(usage).toHaveBeenLastCalledWith(moonshot.id,true);expect(container.textContent).toContain("CNY 7.5");
 });
 it("closes on a new login for the same provider and discards the old account response",async()=>{
  let authEvent:((message:ProviderAuthEventMessage)=>void)|undefined,old!:(value:unknown)=>void;
@@ -69,24 +69,27 @@ it("closes on a new login for the same provider and discards the old account res
  expect(container.textContent).not.toContain("999");
 });
 
-it("refreshes on focus while open and stops querying after close",async()=>{
+it("does not poll on focus or start another tab timer",async()=>{
  vi.useFakeTimers();usage.mockResolvedValue({ok:true,providerId:router.id,rows:[{id:"usage",label:"usage",value:"3",unit:"money"}],updatedAt:1});
  await mount();await open();expect(usage).toHaveBeenCalledTimes(1);
- await act(async()=>window.dispatchEvent(new Event("focus")));expect(usage).toHaveBeenCalledTimes(2);
+ await act(async()=>window.dispatchEvent(new Event("focus")));expect(usage).toHaveBeenCalledTimes(1);
  await open();await act(async()=>{vi.advanceTimersByTime(61_000);window.dispatchEvent(new Event("focus"));});
- expect(usage).toHaveBeenCalledTimes(2);
+ expect(usage).toHaveBeenCalledTimes(1);
 });
 
+function subscribe() {
+ let push!:(result:unknown)=>void;
+ Object.assign(window.electronAPI.provider,{onUsageChanged:(cb:(id:string,r:unknown)=>void)=>{push=r=>cb(router.id,r);return ()=>{};}});
+ return (reason:string)=>act(async()=>push({ok:false,reason}));
+}
 it("retains known data with an explicit error when a later refresh fails",async()=>{
  usage.mockResolvedValueOnce({ok:true,providerId:router.id,rows:[{id:"usage",label:"usage",value:"3",currency:"USD",unit:"money"}],updatedAt:1});
- await mount();await open();usage.mockResolvedValueOnce({ok:false,reason:"unavailable"});
- await act(async()=>window.dispatchEvent(new Event("focus")));
+ const push=subscribe();await mount();await open();await push("unavailable");
  expect(container.textContent).toContain("USD 3");expect(container.querySelector('[role="status"]')).not.toBeNull();
 });
 it("clears account data if authentication is lost",async()=>{
  usage.mockResolvedValueOnce({ok:true,providerId:router.id,rows:[{id:"usage",label:"usage",value:"3",currency:"USD",unit:"money"}],updatedAt:1});
- await mount();await open();usage.mockResolvedValueOnce({ok:false,reason:"auth"});
- await act(async()=>window.dispatchEvent(new Event("focus")));
+ const push=subscribe();await mount();await open();await push("auth");
  expect(container.textContent).not.toContain("USD 3");expect(container.querySelector('[role="status"]')?.textContent).toContain("请检查登录状态");
 });
 

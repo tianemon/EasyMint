@@ -1,3 +1,4 @@
+import { DEFAULT_CONTEXT_THRESHOLD } from "@shared/platform-presets";
 import {DEFAULT_MIBO_COMPOSER_GLOW,readMiBoComposerGlow,type MiBoComposerGlow} from "@shared/mibo-composer-appearance";
 import { appMessage } from "../lib/i18n";
 import { uiText } from "../lib/i18n";
@@ -190,7 +191,7 @@ export const useSettingsStore = create<SettingsState>((set, get) => ({
   apiProviders: null,
 
   setupComplete: false,
-  contextThreshold: 75,
+  contextThreshold: DEFAULT_CONTEXT_THRESHOLD,
   chatThinkingLevel: "medium",
   chatPermissionMode: "standard",
   sandboxDisabled: false,
@@ -312,7 +313,7 @@ export const useSettingsStore = create<SettingsState>((set, get) => ({
           defaultProjectDir: settings.defaultProjectDir || "~/EasyMintProject",
           model: settings.model ?? "",
           availableModels: settings.availableModels ?? [],
-          contextThreshold: settings.contextThreshold ?? 75,
+          contextThreshold: settings.contextThreshold ?? DEFAULT_CONTEXT_THRESHOLD,
           chatThinkingLevel: settings.chatThinkingLevel ?? "medium",
           chatPermissionMode: (settings.chatPermissionMode as "readonly" | "standard" | "full") ?? "standard",
           sandboxDisabled: Boolean(settings.sandboxDisabled),

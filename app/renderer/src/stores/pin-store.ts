@@ -5,6 +5,8 @@ import { create } from "zustand";
 export interface Pin {
   id: string;
   sourceEntryId?: string;
+  revision?: number;
+  originalContent?: string;
   content: string;
   title: string;
   checklist?: PinChecklist;

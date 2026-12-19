@@ -4,7 +4,7 @@ import { app, BrowserWindow, ipcMain, Menu, nativeImage, nativeTheme, screen, Tr
 import { z } from "zod";
 import type { TrayCloseResponse } from "../../shared/window-tray";
 import { mainUiI18n,t } from "./ui-language";
-import { showWindowsTrayMenu } from "./windows-tray-menu";
+import { showDesktopTrayMenu } from "./windows-tray-menu";
 import { getWindowProjectId } from "./window-manager";
 
 interface TrayOptions {
@@ -26,7 +26,7 @@ export class DesktopTray {
   private replying=new Set<BrowserWindow>();
   private quitting=false;
   private creating:Promise<unknown>|undefined;
-  private closeWindowsMenu:(()=>void)|undefined;
+  private closeDesktopMenu:(()=>void)|undefined;
   private lastWindow:BrowserWindow|undefined;
   constructor(private options:TrayOptions) {
     ipcMain.handle("win:tray-ready",(event,value)=>{
@@ -80,11 +80,11 @@ export class DesktopTray {
         const label=native?caption.replaceAll("&","&&"):caption;
         items.push({label,click:()=>this.showWindow(window)});
       }
-      if(process.platform!=="win32")items.push({type:"separator"});
+      if(native&&process.platform!=="win32")items.push({type:"separator"});
     }
     return [...items,
       {label:t(windows.length>1?"tray.showAll":"tray.show"),click:this.restoreWindows},
-      ...(process.platform!=="win32"?[{type:"separator" as const}]:[]),
+      ...(native&&process.platform!=="win32"?[{type:"separator" as const}]:[]),
       {label:t("tray.quit"),click:()=>{this.beginQuit();app.quit();}},
     ];
   }
@@ -93,7 +93,7 @@ export class DesktopTray {
   };
   private refreshMenu=():void=>{
     if(this.quitting || !this.tray || this.tray.isDestroyed())return;
-    if(process.platform==="win32")return;
+    if(process.platform!=="linux")return;
     try {this.tray.setContextMenu(Menu.buildFromTemplate(this.menuItems(this.liveWindows(),true)));}
     catch(error){console.warn("[tray] Window menu update failed:",error);}
   };
@@ -101,12 +101,12 @@ export class DesktopTray {
     if(this.quitting || !this.tray || this.tray.isDestroyed())return;
     const windows=this.liveWindows();
     if(windows.length<2){this.restoreWindows();return;}
-    this.openWindowsMenu(position);
+    this.openDesktopMenu(position);
   };
-  private openWindowsMenu=(position:Point):void=>{
+  private openDesktopMenu=(position:Point):void=>{
     const tray=this.tray;
     if(this.quitting || !tray || tray.isDestroyed())return;
-    this.closeWindowsMenu?.();
+    this.closeDesktopMenu?.();
     const fallback=()=>{
       if(this.quitting || tray.isDestroyed())return;
       try {tray.popUpContextMenu(Menu.buildFromTemplate(this.menuItems(this.liveWindows(),true)),position);}
@@ -114,7 +114,7 @@ export class DesktopTray {
     };
     try {
       const actions=this.menuItems(this.liveWindows(),false);
-      this.closeWindowsMenu=showWindowsTrayMenu(this.options.renderer,position,actions.map(item=>item.label!),index=>actions[index]?.click?.(),fallback);
+      this.closeDesktopMenu=showDesktopTrayMenu(this.options.renderer,position,actions.map(item=>item.label!),index=>actions[index]?.click?.(),fallback);
     } catch(error){console.warn("[tray] Custom menu unavailable:",error);fallback();}
   };
   private ensureTray():boolean {
@@ -123,14 +123,17 @@ export class DesktopTray {
     try {
       this.tray=new Tray(this.icon());
       this.tray.setToolTip("EasyMint");
-      if(process.platform!=="win32")this.tray.setContextMenu(Menu.buildFromTemplate(this.menuItems(this.liveWindows(),true)));
       if(process.platform==="darwin"){
-        // Cocoa opens the installed menu after the mouse-down event.
-        this.tray.on("mouse-down",this.refreshMenu);
+        const open=()=>this.openDesktopMenu(screen.getCursorScreenPoint());
+        this.tray.on("click",open);
+        this.tray.on("right-click",open);
       }else if(process.platform==="win32"){
         this.tray.on("click",(_event,_bounds,position)=>this.clickWindowsTray(position));
-        this.tray.on("right-click",()=>this.openWindowsMenu(screen.getCursorScreenPoint()));
+        this.tray.on("right-click",()=>this.openDesktopMenu(screen.getCursorScreenPoint()));
       }else{
+        // Linux tray implementations expose shell-owned DBus menu items, not a
+        // portable right-click or a reliable global pointer for a popup window.
+        this.tray.setContextMenu(Menu.buildFromTemplate(this.menuItems(this.liveWindows(),true)));
         this.tray.on("click",this.restoreWindows);
       }
       return true;
@@ -208,7 +211,7 @@ export class DesktopTray {
   canStayInBackground():boolean {
     return !this.quitting && (!!this.tray && !this.tray.isDestroyed() || process.platform==="darwin");
   }
-  beginQuit():void {this.quitting=true;this.pending.clear();this.closeWindowsMenu?.();this.closeWindowsMenu=undefined;}
+  beginQuit():void {this.quitting=true;this.pending.clear();this.closeDesktopMenu?.();this.closeDesktopMenu=undefined;}
   dispose():void {
     this.beginQuit();
     if(this.tray && !this.tray.isDestroyed())this.tray.destroy();

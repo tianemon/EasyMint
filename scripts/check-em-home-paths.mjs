@@ -75,6 +75,8 @@ const DECLARED = [
   { entry: "mcp.json", klass: "persistence", why: "上面的旧位置，只作迁移来源与回落读取期间的兜底" },
   { entry: "agent/mcp-instructions.json", klass: "persistence", why: "已停用的历史服务器自述；保留写保护，兼容旧版应用回退" },
   { entry: "mcp-instructions.json", klass: "persistence", why: "已停用的历史服务器自述旧位置；保留写保护" },
+  { entry: "agent/AGENTS.md", klass: "persistence", why: "Mint 跨项目全局规则" },
+  { entry: "agent/AGENTS.override.md", klass: "persistence", why: "Mint 全局规则优先入口" },
   { entry: "agent/settings.json", klass: "persistence", why: "agent 运行期设置" },
   { entry: "agent/models.json", klass: "persistence", why: "模型清单，可把请求转发到别的端点" },
   { entry: "system-prompts.json", klass: "persistence", why: "旧格式提示词，保留以便回退和导入" },

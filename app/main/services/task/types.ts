@@ -83,9 +83,8 @@ export interface AgentProgress {
 export interface TaskItem {
   preparedRole?: PreparedRole;
   directory?: import("../project-directory").ProjectDirectory;
-  templateError?: string;
+  preparationError?: string;
   name?: string;
-  agent?: string;
   task: string;
   /** 任务标题(description 摘要,UI 显示用;缺省取 task 前 40 字) */
   title?: string;
@@ -98,10 +97,7 @@ export interface TaskItem {
   readOnly?: boolean;
   outputSchema?: unknown;
   isolated?: boolean;
-  /** 委派指定模型(可选;优先于模板/子agent默认/全局) */
-  model?: string;
-  /** 委派指定供应商(可选;与 model 搭配指定) */
-  provider?: string;
+
 }
 
 /** yield 工具输出项 */

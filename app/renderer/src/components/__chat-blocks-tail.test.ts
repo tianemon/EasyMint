@@ -38,3 +38,23 @@ describe("流式尾块字符级渐隐的接线", () => {
     expect(html).toMatch(/<span class="stream-tail-fade">然失败啊<\/span>/);
   });
 });
+
+it("localizes the subAgent label in both tool calls and standalone results", async () => {
+  const { ChatBlockView } = await import("./ChatBlocks");
+  const { uiI18n } = await import("../lib/i18n");
+  const locale = uiI18n.language;
+  const labels = () => [
+    renderToStaticMarkup(createElement(ChatBlockView, {
+      block: { kind: "tool-group", items: [{ name: "subAgent", input: {} }] },
+    })),
+    renderToStaticMarkup(createElement(ChatBlockView, {
+      block: { kind: "tool-result-only", name: "subagent", content: "result" },
+    })),
+  ];
+  try {
+    await uiI18n.changeLanguage("zh-CN");
+    for (const html of labels()) expect(html).toContain("子智能体");
+    await uiI18n.changeLanguage("en");
+    for (const html of labels()) expect(html).toContain("subagent");
+  } finally { await uiI18n.changeLanguage(locale); }
+});

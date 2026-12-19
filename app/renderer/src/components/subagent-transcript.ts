@@ -1,4 +1,4 @@
-import { applyNestedToolEvent, mergeConsecutiveText, mergeAssistantSnapshot, piBlocksToEntries, toolResultEntry, mergeToolResultImages, type ChatMessage } from "./chat-utils";
+import { mapSessionMessages, applyNestedToolEvent, mergeConsecutiveText, mergeAssistantSnapshot, piBlocksToEntries, toolResultEntry, mergeToolResultImages, type ChatMessage } from "./chat-utils";
 import type { StreamEntry } from "./StreamPanel";
 
 /** Child events use the same entry conversion and tool identities as the main conversation. */
@@ -12,6 +12,12 @@ export function applySubagentEvent(messages: ChatMessage[], event: StreamEvent, 
     const entries = message.entries.filter(entry => entry.kind !== "tool_result" || entry.toolUseId !== event.toolCallId);
     return { ...message, entries: [...entries, mergeToolResultImages(prior, toolResultEntry(event))] };
   });
+  if (event.type === "user_message" && (event.text || event.images?.length || event.details?.subagentDocuments)) {
+    if (messages.some(m => m.role === "user" && m.timestamp === now && m.text === event.text)) return messages;
+    const [prompt] = mapSessionMessages([{type:"user",message:{timestamp:now,
+      content:[{type:"text",text:event.text ?? ""},...(event.images ?? [])],subagentDocuments:event.details?.subagentDocuments}}]);
+    return prompt ? [...messages, { ...prompt, id:nextId(), piTs:now }] : messages;
+  }
   if (event.type === "custom_event") return [...messages, { id: nextId(), role: "user", text: event.text,
     timestamp: now, piTs: event.timestamp, customType: event.customType, details: event.details }];
   if (event.type === "turn_end") {
@@ -27,8 +33,8 @@ export function applySubagentEvent(messages: ChatMessage[], event: StreamEvent, 
   if (!entries.length) return previous;
   const index = event.timestamp === undefined ? previous.reduce((last, m, i) => m.role === "ai" && m.streaming ? i : last, -1)
     : previous.reduce((last, m, i) => m.role === "ai" && (m.piTs ?? m.timestamp) === event.timestamp ? i : last, -1);
-  const metadata = { streaming: event.partial !== false, stopReason: event.stopReason, durationMs: event.durationMs,
-    provider: event.provider, model: event.model };
+  const metadata = { ...(event.usage ? {usage:event.usage} : {}), streaming: event.partial !== false, stopReason: event.stopReason, durationMs: event.durationMs,
+    provider: event.provider, model: event.model, thinkingLevel: event.thinkingLevel };
   if (index < 0) return [...previous, { id: nextId(), role: "ai", entries, timestamp: now, piTs: event.timestamp, ...metadata }];
   const existing = previous[index]!;
   // Tool results may arrive while a cumulative assistant snapshot is still in flight.
@@ -48,14 +54,15 @@ export function mergeSubagentHistory(disk: ChatMessage[], live: ChatMessage[]): 
     const persisted = merged[index]!;
     const body = (m: ChatMessage) => JSON.stringify((m.entries ?? []).filter(e => e.kind !== "tool_result" && e.kind !== "tool_output"));
     // Preserve the viewer's identity: a disk refresh must not close a disclosure keyed to a live row.
-    const selected = body(message).length > body(persisted).length ? message : persisted;
+    // A sealed SDK answer wins even if its text is shorter than a partial stream snapshot.
+    const selected = !persisted.stopReason && body(message).length > body(persisted).length ? message : persisted;
     const otherMessage = selected === message ? persisted : message;
     const selectedEntries = (selected.entries ?? []).map(entry => entry.kind === "tool_result"
       ? mergeToolResultImages((otherMessage.entries ?? []).find((other): other is Extract<StreamEntry, { kind: "tool_result" }> => other.kind === "tool_result" && other.toolUseId === entry.toolUseId), entry)
       : entry);
     const results = (message.entries ?? []).filter(e => (e.kind === "tool_result" || e.kind === "tool_output")
       && !selectedEntries.some(other => (other.kind === "tool_result" || other.kind === "tool_output") && other.toolUseId === e.toolUseId));
-    merged[index] = { ...selected, id: message.id, keyId: message.keyId, entryId: persisted.entryId ?? message.entryId,
+    merged[index] = { ...selected, id: message.id, keyId: message.keyId, piTs: timestamp, entryId: persisted.entryId ?? message.entryId,
       entries: [...selectedEntries, ...results], turnOutcome: selected.turnOutcome ?? message.turnOutcome };
   }
   // Existing viewer IDs remain stable; newly discovered disk rows retain their positive IDs.

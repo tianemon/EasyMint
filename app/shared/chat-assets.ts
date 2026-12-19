@@ -106,6 +106,15 @@ export function assetFormat(filename: string): [AssetKind, string] | undefined {
   const extension = /\.([a-z0-9]+)$/i.exec(filename)?.[1]?.toLowerCase();
   return extension && Object.hasOwn(formats, extension) ? formats[extension] : undefined;
 }
+/** Formats Chromium can display directly; office files and diagram source retain their own handlers. */
+export function browserAssetMime(filename: string): string | undefined {
+  const format = assetFormat(filename);
+  if (!format || format[0] === "diagram") return;
+  const [kind, mime] = format;
+  if (kind !== "document" || mime === "application/pdf") return mime;
+  return mime.startsWith("text/") ? "text/plain" : undefined;
+}
+
 export function assetRef(value: string): Extract<AssetTarget, { assetId: string }> | null {
   const match = /^([a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12})\/([1-9]\d{0,8})$/i.exec(
     value,

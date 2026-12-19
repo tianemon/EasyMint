@@ -103,11 +103,10 @@ it("does not seed design resources for a readonly active session", async () => {
 
 it("keeps the main profile and archived execution overrides out of worker prompts", async () => {
   const manager = await import("./system-prompt-manager");
-  const { callableTemplates, prepareTemplate } = await import("./agent-templates");
+  const { prepareWorkScope } = await import("./agent-templates");
   const archived = [{id:"default-builder", prompt:"BUILDER_OVERRIDE"}];
   fs.writeFileSync(path.join(root,"system-prompts-v2.json"), JSON.stringify({version:2,main:{},modes:[],templates:archived}));
-  for (const caller of ["em","mintbot"] as const)
-    expect(prepareTemplate(callableTemplates(caller),"builder").prompt).not.toContain("BUILDER_OVERRIDE");
+  expect(prepareWorkScope("project-work").prompt).not.toContain("BUILDER_OVERRIDE");
   manager.saveMainChat({ ...DEFAULT_MAIN_CHAT, personality: "MAIN_ONLY_PERSONALITY" });
   const { AgentService } = await import("./agent-service");
   const { Store } = await import("./store");

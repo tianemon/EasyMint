@@ -6,6 +6,12 @@ export interface MainChatProfile {
   rules: string;
 }
 
+export const OUTPUT_MODES = ["standard", "minimal"] as const;
+export type OutputMode = (typeof OUTPUT_MODES)[number];
+export function isOutputMode(value: unknown): value is OutputMode {
+  return value === "standard" || value === "minimal";
+}
+
 export interface CollaborationMode {
   id: string;
   name: string;

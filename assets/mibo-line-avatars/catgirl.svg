@@ -1,0 +1,16 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" width="256" height="256" fill="none" stroke="#000" stroke-width="7.5" stroke-linecap="round" stroke-linejoin="round" role="img" aria-labelledby="title">
+  <title id="title">MiBo · 猫娘 · 微笑</title>
+  <g transform="translate(-17 0)">
+<path d="M56 85C48 71 49 28 58 19Q67 12 105 47M185 49Q223 11 232 19C240 27 243 69 232 93" stroke-width="7.5"/><path d="M67 68L67 42L84 56M206 60L222 42L222 77" stroke-width="5.7"/>  <g id="bob">
+    <path d="M101 213C60 222 36 190 47 133C51 110 49 84 71 65C105 34 171 35 207 63C228 79 235 99 236 123C238 153 251 173 232 198Q218 219 189 213"/>
+    <path d="M67 147C99 145 102 86 132 77C138 98 150 104 166 106"/>
+    <path d="M114 92Q113 111 130 120M75 145Q73 164 81 170M214 130Q220 155 209 170"/>
+    <path d="M81 170C84 243 206 243 209 170"/>
+  </g>
+  <path id="sparkle" transform="translate(-19 -12)" d="M211 92C215 92 215 106 222 110C227 113 236 113 236 117S224 122 221 126C217 130 217 143 212 143S206 131 202 127C198 123 185 123 185 118S198 112 202 108C206 104 207 92 211 92Z"/>
+
+<g id="eyes"><path fill="#000" stroke="none" fill-rule="evenodd" d="M102.6 161a12.4 17.2 0 1 0 24.8 0a12.4 17.2 0 1 0 -24.8 0ZM108.9 155.2a4.6 4.6 0 1 0 9.2 0a4.6 4.6 0 1 0 -9.2 0Z"/><path d="M187 150L164 162L187 167" stroke-width="7.8"/></g>
+<path d="M104 184l-3 5M114 185l-3 5M179 185l-3 5M189 184l-3 5" stroke-width="4.5"/>
+<g id="mouth"><path d="M133 190Q139 198 145 190Q151 198 157 190" stroke-width="5.6"/></g>
+</g>
+</svg>

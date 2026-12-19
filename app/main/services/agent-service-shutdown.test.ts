@@ -123,3 +123,21 @@ it("aborts and disposes a late minimal session before shutdown completes, withou
  aborted.resolve();expect(await activation).toMatchObject({message:expect.stringContaining("正在退出")});await shutdown;
  expect(state.disposed).toHaveBeenCalledExactlyOnceWith(f.session);expect(f.internals.activeChats.size).toBe(0);expect(f.internals.activationPromises.size).toBe(0);expect(f.bridge).not.toHaveBeenCalled();
 });
+
+
+it("reserves independent child turns before async discovery; only the owner or shutdown can cancel", async () => {
+  const { root, service } = setup();
+  const check = vi.fn();
+  const start = () => service.followUpSubagent(root, "parent", "child", "继续核对", check);
+  const first = start();
+  service.stopSubagentFollowUp(root, "other", "child");
+  service.stopSubagentFollowUp(root + "-other", "parent", "child");
+  const duplicate = start();
+  service.stopSubagentFollowUp(root, "parent", "child");
+  await expect(duplicate).rejects.toThrow("执行中");
+  await first;
+  const next = start();
+  await Promise.all([next, service.shutdown()]);
+  expect(check).not.toHaveBeenCalled();
+  await expect(start()).rejects.toThrow("正在退出");
+});

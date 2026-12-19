@@ -4,7 +4,7 @@ import path from "node:path";
 import { hostname } from "node:os";
 import { setTimeout as delay } from "node:timers/promises";
 import { z } from "zod";
-import { capabilityId, defaultMiBoCapabilities, miboCapabilities, miboProtocol, qualifyMiBoProject, splitMiBoProject,
+import { capabilityId, defaultMiBoCapabilities, miboCapabilities, miboProtocol, miBoVersionPrefix, qualifyMiBoProject, splitMiBoProject,
   type MiBoCapability, type MiBoHostRuntime } from "../../shared/mibo-runtime";
 import type { MintBotProjectSessions, ProjectSessionCreated } from "../../shared/mintbot-project-sessions";
 import type { MintBotTaskRun } from "../../shared/mintbot";
@@ -29,6 +29,10 @@ import { countMiBoUsage, type MiBoUsageSink } from "./mibo-token-usage";
 import { transferredMiBo } from "./mibo-transfer";
 import { miBoProviderSettings } from "./mibo-provider-settings";
 import { miBoWebSettings } from "./mibo-web-settings";
+import { MiBoChannelManager } from "./mibo-channels/manager";
+import { enterpriseTransports } from "./mibo-channels/enterprise-transports";
+import { personalTransports, startWeixinLogin } from "./mibo-channels/personal-transports";
+import { channelAnswer } from "./mibo-channels/answer";
 
 const taskState = z.enum(["recorded", "submitted", "received", "running", "queued", "stopping", "stopped",
   "uncertain", "result", "failed", "interrupted", "waiting", "attention"]);
@@ -74,10 +78,11 @@ export async function startMiBoHost(root: string, options: HostOptions) {
   let schedules: ScheduledTasks | undefined;
   let agents: AgentService | undefined;
   let link: MiBoLink | undefined;
+  let channels: MiBoChannelManager | undefined;
   let desktopOwner: ReturnType<MiBoLink["localOwner"]> | undefined;
 
   const enabled = (id: string): boolean => {
-    if (id === "automatic-discovery") return configured[id] && enabled("follow-up") && configured["memory-maintenance"] && configured.memory;
+    if (id === "automatic-discovery") return configured[id] && enabled("follow-up");
     if (id === "follow-up") return configured[id] && configured.web;
     if (id === "memory-maintenance") return configured[id] && configured.memory;
     return configured[id as MiBoCapability] ?? false;
@@ -90,16 +95,17 @@ export async function startMiBoHost(root: string, options: HostOptions) {
     const owner = desktopOwner;
     if (!owner) return "device_offline";
     if (!miBoDeviceGrants(root, owner.instanceId, owner.deviceId).read()) return "project_access_denied";
-    return link?.device(owner.deviceId)?.online ? "available" : "device_offline";
+    return link?.device(owner.deviceId)?.executionOnline ? "available" : "device_offline";
   }
   class MiBoStore extends Store {
+    override get useMintModelDefaults() { return false; }
     override getProjects() {
       return localProjectCatalogState() === "available" ? super.getProjects() : [];
     }
     override getSettings() {
       const existing = super.getSettings();
       return { ...existing, ...(options.bootstrap === "true" ? { defaultProjectDir: botRoot } : {}),
-        memory: { ...parseMemorySettings(existing.memory), enabled: enabled("memory"), background: enabled("memory-maintenance") } };
+        memory: { ...parseMemorySettings(existing.memory), enabled: enabled("memory"), background: false } };
     }
   }
   const applyReceipt = (deviceId: string, value: unknown) => {
@@ -121,19 +127,18 @@ export async function startMiBoHost(root: string, options: HostOptions) {
         configured = next;
         if (enabled("schedule")) schedules?.wake();
         else schedules?.sleep();
-        if (enabled("memory-maintenance")) void agents?.memory.resume().catch(console.warn);
-        else agents?.memory.frontActivity();
+        agents?.memory.frontActivity();
+        if (enabled("memory")) void agents?.memory.resume().catch(console.warn);
         runtime?.capabilityChanged();
+        link?.emit("mintbot:settings-changed");
       }
-      return { capabilities: capabilities() };
+      return { capabilities: capabilities(), maintenance:runtime?.candidateUsage() };
     }
     if (method === "read-memory") return agents?.memory.readDocument("bot");
     if (method === "save-memory") {
       if (!enabled("memory")) throw new Error("MiBo 记忆已停用。");
       const input = z.object({ content: z.string().max(1_000_000), hash: z.string() }).strict().parse(args[0]);
-      const result = await agents?.memory.saveDocument(input.content, input.hash, "bot");
-      link?.emit("memory:changed");
-      return result;
+      return agents?.memory.saveDocument(input.content, input.hash, "bot");
     }
     const handler = routes.get("mintbot:" + method);
     if (!handler) throw new Error("该操作在当前 MiBo 运行时中不可用。");
@@ -147,13 +152,16 @@ export async function startMiBoHost(root: string, options: HostOptions) {
     // Authorization was completed at the service transport. No DOM event crosses the boundary.
     const event = clientId ? { miboClientId: clientId } : undefined;
     const result = await handler(event as unknown as Electron.IpcMainInvokeEvent, ...args);
-    if (method === "save-role-settings" || method === "save-appearance" || method === "save-profile") link?.emit("mintbot:settings-changed");
+    if (method === "save-persona-settings" || method === "save-role-settings" || method === "save-appearance" || method === "save-profile") link?.emit("mintbot:settings-changed");
     return result;
   }
 
   try {
     const hasSettings = existsSync(settings);
-    if (hasSettings) configured = { ...configured, ...z.partialRecord(capabilityId, z.boolean()).parse(JSON.parse(readFileSync(settings, "utf8"))) };
+    if (hasSettings) {
+      const persisted=z.record(z.string(),z.unknown()).parse(JSON.parse(readFileSync(settings,"utf8")));
+      for(const id of capabilityId.options)if(typeof persisted[id]==="boolean")configured[id]=persisted[id];
+    }
     const store = new MiBoStore(root, options.bootstrap === "true" ? botRoot : undefined);
     const projects = new ProjectService(store);
     const localHistory = localMintBotProjectReader(projects, root);
@@ -169,9 +177,11 @@ export async function startMiBoHost(root: string, options: HostOptions) {
         model = await resolveMintBotModel(store, profile.profile().model);
       }
       catch (error) { modelError = miboError(error); }
-      return { protocol: miboProtocol, instanceId: gateway.instanceId, state: model ? "connected" : "needs-model",
+      return { protocol: miboProtocol, petProtocol:2, petEmotions:true, petProps:true, mobilePetProtocol:2, personaPreset:profile.interaction.effective().preset??undefined, instanceId: gateway.instanceId, state: model ? "connected" : "needs-model",
         model: model && { provider: model.provider, id: model.id }, modelError, authPath: path.join(modelDir, "auth.json"),
-        modelsPath: path.join(modelDir, "models.json"), providerConfigured, hostRuntime, clientDevice: { sameHost: clientId && clientId === desktopOwner?.deviceId ? true : null }, historyPaging: true, appearanceStyle:profile.profile().style, capabilities: capabilities(),
+        modelsPath: path.join(modelDir, "models.json"), providerConfigured,
+        hostRuntime: { ...hostRuntime, version: hostRuntime.version && miBoVersionPrefix + hostRuntime.version },
+        clientDevice: { sameHost: clientId && clientId === desktopOwner?.deviceId ? true : null }, historyPaging: true, appearanceStyle:profile.profile().style, capabilities: capabilities(),
         activePlans: schedules?.list(undefined,"status").filter(entry => entry.task.state === "active").slice(0,12)
           .map(({task}) => ({id:task.id,title:task.title,nextAt:task.nextAt,target:task.sessionTarget})) ?? [] };
     }, applyReceipt, deviceId => {
@@ -206,7 +216,7 @@ export async function startMiBoHost(root: string, options: HostOptions) {
     });
 
     const projectHistory: MintBotProjectReader = {
-      async read(raw, signal, requestedAt) {
+      async read(raw, signal, requestedAt, transcript) {
         const args = z.object({ action: z.string(), project: z.string().optional(), limit: z.number().optional(),
           query: z.string().optional(), offset: z.number().optional() }).passthrough().parse(raw);
         if (args.action === "list_projects") {
@@ -216,10 +226,10 @@ export async function startMiBoHost(root: string, options: HostOptions) {
           const blocked = state === "available" ? undefined : {
             status: state,
             message: state === "project_access_denied"
-              ? "MiBo 尚未获准查看本机项目。可在 MiBo 设置 → 设备中开启「管理本机项目」。未授权不能判断本机有没有项目。"
+              ? "MiBo 尚未获准查看本机项目。可在 MiBo 设置 → 设备中开启「操作项目」。未授权不能判断本机有没有项目。"
               : "本机 EasyMint 设备暂未连接，无法读取项目目录。",
           } as const;
-          const remote = await Promise.all(gateway.devices().filter(device => device.online && device.id !== desktopOwner?.deviceId).map(async device => {
+          const remote = await Promise.all(gateway.devices().filter(device => device.executionOnline && device.id !== desktopOwner?.deviceId).map(async device => {
             const projects = await gateway.request(device.id, "projects", {}, signal).catch(() => []);
             return projectRows.parse(projects).map(project => ({
               ...project, id: qualifyMiBoProject(device.id, project.id), name: project.name + " · " + device.label, deviceId: device.id,
@@ -234,8 +244,8 @@ export async function startMiBoHost(root: string, options: HostOptions) {
             ...(blocked ? { localProjectAccess: blocked } : {}) };
         }
         const target = args.project && splitMiBoProject(args.project);
-        if (!target) return localHistory.read(raw, signal, requestedAt);
-        const page = z.record(z.string(), z.unknown()).parse(await gateway.request(target.deviceId, "history", { ...args, project: target.projectId }, signal));
+        if (!target) return localHistory.read(raw, signal, requestedAt, transcript);
+        const page = z.record(z.string(), z.unknown()).parse(await gateway.request(target.deviceId, "history", { ...args, project: target.projectId, ...(transcript?{transcript:true}:{}) }, signal));
         if (Array.isArray(page.sessions)) page.sessions = page.sessions.map(session => {
           const row = z.record(z.string(), z.unknown()).parse(session);
           return { ...row, path: undefined, file: undefined };
@@ -285,6 +295,12 @@ export async function startMiBoHost(root: string, options: HostOptions) {
     };
     const device: MintBotDevice = {
       projectHistory, projectSessions,
+      runCommand:(deviceId,payload,signal)=>gateway.deviceCommand(deviceId,payload,signal),
+      readStatus:(deviceId,signal)=>gateway.deviceStatus(deviceId,{},signal),
+      writeDocument:(deviceId,payload,signal)=>gateway.request(deviceId,"ordinary-file-write",payload,signal),
+      exportOrdinaryFile:(...args)=>gateway.ordinaryExportPath(...args),
+      readDeviceText:async(deviceId,payload,signal)=>z.object({name:z.string(),text:z.string().max(65536),truncated:z.boolean()}).strict().parse(
+        await gateway.request(deviceId,"ordinary-file-read",payload,signal)),
       ordinaryFiles:{
         search:(...args)=>gateway.ordinarySearch(...args),
         read:async(deviceId,ref,signal)=>z.object({name:z.string(),text:z.string(),truncated:z.boolean()}).parse(await gateway.request(deviceId,"ordinary-file-read",{ref},signal)),
@@ -367,19 +383,37 @@ export async function startMiBoHost(root: string, options: HostOptions) {
         if (target?.kind === "development") return { text: "请在 MiBo 中重新绑定该计划的开发会话与设备。", failed: true };
         return runIndependentScheduledSession(store,path.join(root,"scheduled-tasks"),task,run,validate,previousSession,()=>enabled("web"));
       },
-      notify(notice) { gateway.emit("mintbot:schedule-notice", notice); },
+      notify(notice, publication) {
+        if (publication) gateway.notifyMessage(publication);
+        gateway.emit("mintbot:schedule-notice", notice);
+      },
       changed() { gateway.emit("mintbot:changed"); },
     });
     const usage: MiBoUsageSink = entry => {
       try { gateway.countUsage(entry); } catch(error) { console.warn("[mibo] 用量记录暂不可用",miboError(error)); }
     };
+    const connections = channels = new MiBoChannelManager(root, gateway.instanceId, [...enterpriseTransports, ...personalTransports],
+      channelAnswer(store, () => profile.profile().model, usage), startWeixinLogin, () => gateway.emit("mintbot:settings-changed"),
+      () => runtime?.wakeConnections(), group => gateway.notifyGroupTraffic(group), () => runtime?.bindGroupForward());
+    const manager = (event: Electron.IpcMainInvokeEvent) => {
+      const clientId = (event as unknown as { miboClientId?: string } | undefined)?.miboClientId ?? "";
+      return { clientId, canManage: () => Boolean(clientId && gateway.access(clientId)?.manage) };
+    };
+    routes.set("mintbot:host-connections", event => connections.read(manager(event)));
+    routes.set("mintbot:clear-host-connection-history", (event, input) => connections.clearHistory(input, manager(event)));
+    routes.set("mintbot:host-group-resources", (event, input) => connections.groupResources(input, manager(event)));
+    routes.set("mintbot:save-host-connection", (event, input) => connections.saveFromClient(input, manager(event)));
+    routes.set("mintbot:begin-weixin-login", (event, input) => connections.weixinLogin(input, manager(event), "begin"));
+    routes.set("mintbot:submit-weixin-login-pin", (event, input) => connections.submitPin(input, manager(event)));
+    routes.set("mintbot:cancel-weixin-login", (event, input) => connections.weixinLogin(input, manager(event), "cancel"));
     const serviceAgents = agents = new AgentService(store, timer, "mibo",
       (reference,message) => countMiBoUsage(usage,"memory-maintenance",reference,message));
     const coordinator = new SessionCoordinator(projects, serviceAgents);
     lifecycle = registerBotHost(botRoot, host => {
       runtime = createBotRuntime(host, store, coordinator, projects, serviceAgents, "", "", device, timer, {
-        enabled, usage, hostRuntime, emit: (channel, value) => gateway.emit(channel, value),
+        channels: connections, enabled, usage, hostRuntime, emit: (channel, value) => gateway.emit(channel, value),
         notifyMessage: id => gateway.notifyMessage(id),
+        sendPet: (client,payload,signal)=>payload.ticket.phone?gateway.performMobilePet(client,payload,signal):gateway.performDesktopPet(client,payload,signal),
         devices: {
           list: () => gateway.devices(), get: id => gateway.device(id),
           sameHost: id => id && id === desktopOwner?.deviceId ? true : null,
@@ -407,7 +441,9 @@ export async function startMiBoHost(root: string, options: HostOptions) {
     if (options.bootstrap === "true") desktopOwner = gateway.localOwner();
     const address = { url: (tls ? "https://" : "http://") + hostName + ":" + port, instanceId: gateway.instanceId,
       ...desktopOwner };
+    connections.start();
     return { address, async close() {
+      await connections.close();
       await timer.close();
       await lifecycle?.close();
       await gateway.close();
@@ -415,6 +451,7 @@ export async function startMiBoHost(root: string, options: HostOptions) {
       release();
     } };
   } catch (error) {
+    await channels?.close().catch(() => {});
     await schedules?.close().catch(() => {});
     await lifecycle?.close().catch(() => {});
     await link?.close().catch(() => {});

@@ -15,7 +15,7 @@ interface SessionMcp {
   owners: Set<string>;
   mode: () => PermissionMode;
   controller?: McpHostController;
-  statuses: (McpHostStatus & Pick<McpServerStatus, "browserCompatibility">)[];
+  statuses: McpHostStatus[];
   disposed: boolean;
 }
 const sessions = new Set<SessionMcp>();
@@ -71,7 +71,6 @@ export async function createMcpSessionExtensions(options: {
   const record: SessionMcp = { manager: options.manager, project: path.resolve(options.cwd), owners: new Set([options.owner, options.sessionId]),
     mode: () => record.disposed ? "readonly" : normalizePermissionMode(options.getMode()), statuses: [], disposed: false };
   const rawDefinitions = new Map<string, { fingerprint: string; source: string; timeout: number }>();
-  const transports = new Map<string, ProtectedMcpTransport>();
   const configSignature = () => JSON.stringify([record.mode(), scanMcpServers(record.project).map(server => {
     const raw = getMcpServerConfig(server.name, { projectPath: record.project, scope: server.scope });
     return [server.name, server.scope, server.enabled, server.pendingApproval, raw && definitionFingerprint(raw)];
@@ -171,7 +170,7 @@ export async function createMcpSessionExtensions(options: {
     logPath: path.join(options.agentDir, "mcp.log"),
     connectTimeoutMs: entry => rawDefinitions.get(entry.name)?.timeout ?? 8000,
     createTransport: (entry, cwd, authProvider) => {
-      const transport = new ProtectedMcpTransport({
+      return new ProtectedMcpTransport({
         entry, cwd, authProvider, owner: options.sessionId, mode: record.mode,
         validate: () => {
           if (entry.scope === "extension") {
@@ -179,14 +178,11 @@ export async function createMcpSessionExtensions(options: {
           } else validateCurrent(entry.name);
         },
       });
-      transports.set(entry.name, transport);
-      return transport;
     },
     openUrl: url => { void import("electron").then(({ shell }) => shell.openExternal(url)); },
     onStatus: statuses => {
       const next = statuses.map(status => ({
         ...status,
-        ...(status.state === "connected" && transports.get(status.name)?.browserCompatibility ? { browserCompatibility: true } : {}),
         error: status.error && redact(status.error),
       }));
       for (const status of next) {
@@ -303,10 +299,7 @@ export function getMcpStatus(projectPath?: string): McpServerStatus[] {
     }
     const statuses = records.flatMap(record => record.statuses).filter(status => status.name === manifest.name);
     const status = statuses.find(status => status.state === "connected") ?? statuses[0];
-    if (status) return {
-      ...status,
-      ...(statuses.some(status => status.state === "connected" && status.browserCompatibility) ? { browserCompatibility: true } : {}),
-    };
+    if (status) return { ...status };
     return probeStatuses.get(scopeKey(projectPath, manifest.name)) ?? { name: manifest.name, state: "idle", error: records.length ? "当前会话未启用 MCP" : undefined };
   });
 }
@@ -413,20 +406,6 @@ export async function testMcpServer(cfg: McpServerConfig, projectPath = process.
   const sdk = await import("@earendil-works/pi-coding-agent");
   const { InMemoryAuthStorageBackend } = await import("./mcp-test-store");
   const credentials = new sdk.McpOAuthCredentialStore(new InMemoryAuthStorageBackend());
-  if ((process.platform === "win32" || process.platform === "darwin") && cfg?.type === "stdio") {
-    const fingerprint = definitionFingerprint(cfg);
-    const matchesSavedPlaywright = () => {
-      const manifest = scanMcpServers(projectPath).find(server => server.name === "playwright");
-      const saved = manifest?.scope === "user" && manifest.enabled
-        && getMcpServerConfig(manifest.name, { projectPath, scope: "user" });
-      return !!saved && definitionFingerprint(saved) === fingerprint;
-    };
-    if (matchesSavedPlaywright()) {
-      return probeConnection("playwright", cfg, projectPath, credentials, () => {
-        if (!matchesSavedPlaywright()) throw new Error("MCP 定义或审批已变化");
-      }, getMcpConfigPath());
-    }
-  }
   return probeConnection("connection-test", cfg, projectPath, credentials);
 }
 

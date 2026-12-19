@@ -1,3 +1,4 @@
+import { CirclePlus } from "lucide-react";
 import { DialogCloseButton } from "./ui/DialogCloseButton";
 import { formatDate } from "../lib/locale-format";
 import { uiText, useUiLocale } from "../lib/i18n";
@@ -113,7 +114,7 @@ export function IssuePanel({ projectPath }: IssuePanelProps): JSX.Element {
           onClick={openNew}
          
         >
-          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" className="w-3.5 h-3.5"><circle cx="12" cy="12" r="10"/><path d="M12 8v8M8 12h8"/></svg>
+          <CirclePlus className="w-3.5 h-3.5" aria-hidden="true" />
         </button>
       </div>
 

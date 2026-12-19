@@ -14,7 +14,7 @@ $ProgressPreference = 'SilentlyContinue'
 $bundleVersion = (Get-Content -LiteralPath (Join-Path $PSScriptRoot 'version') -Raw).Trim()
 $runtimeId = (Get-Content -LiteralPath (Join-Path $PSScriptRoot 'runtime-id') -Raw).Trim()
 if ($bundleVersion -ne $Version -or $runtimeId -notmatch '^[0-9A-Za-z][0-9A-Za-z.-]{0,100}$' -or -not $runtimeId.StartsWith($Version + '-')) {
-  throw 'MiBo bundle version does not match the installing EasyMint version.'
+  throw 'MiBo bundle version does not match the requested MiBo version.'
 }
 
 if ($ListenAddress -notmatch '^(10\.|192\.168\.|172\.(1[6-9]|2[0-9]|3[01])\.)' -or

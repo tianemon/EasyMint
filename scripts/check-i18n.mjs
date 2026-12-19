@@ -135,23 +135,6 @@ function checkDirectory(directory) {
   }
 }
 checkDirectory(path.join(root, "app"));
-for (const name of ["index.html", "runtime.js"]) {
-  const text = fs.readFileSync(path.join(root, "resources/em-html-editor", name), "utf8");
-  for (const match of text.matchAll(/data-em-i18n(?:-title)?=\\?"(editor\.[A-Za-z0-9]+)\\?"/g)) {
-    if (!(match[1] in zh)) errors.push(`editor ${name}: unknown translation key ${match[1]}`);
-  }
-  const script = name.endsWith(".html") ? text.slice(text.indexOf("<script>") + 8, text.lastIndexOf("</script>")) : text;
-  const source = ts.createSourceFile(name, script, ts.ScriptTarget.Latest, true, ts.ScriptKind.JS);
-  const editorSources = new Set(Object.entries(zh).filter(([key]) => key.startsWith("editor.")).map(([, value]) => value));
-  function visitEditor(node) {
-    if (ts.isCallExpression(node) && node.expression.getText(source) === "editorText" && node.arguments[0] && ts.isStringLiteral(node.arguments[0]) && !editorSources.has(node.arguments[0].text)) {
-      errors.push(`editor ${name}: unknown source message ${node.arguments[0].text}`);
-    }
-    ts.forEachChild(node, visitEditor);
-  }
-  visitEditor(source);
-}
-
 exceptions.forEach((item, index) => {
   if (!seenExceptions.has(index)) errors.push(`${item.file}: stale source exception ${JSON.stringify(item.text.slice(0, 50))}`);
 });

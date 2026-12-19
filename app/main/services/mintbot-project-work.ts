@@ -1,3 +1,4 @@
+import { buildProjectEnvSection } from "./prompt-sections";
 import { bindProjectDirectory, sameProjectDirectory } from "./project-directory";
 export { sameProjectDirectory as sameWorkDirectory } from "./project-directory";
 import { existsSync } from "node:fs";
@@ -7,7 +8,7 @@ import type { MintBotCommandReceipt, MintBotTaskRun, MintBotVerificationTarget }
 import { resolveThinkingLevel, type ThinkingLevelValue } from "../../shared/thinking-levels";
 import { maskSecrets } from "../utils/secret-mask";
 import { emHome } from "../utils/paths";
-import { callableTemplates, prepareTemplate } from "./agent-templates";
+import { assertBundledRole, prepareWorkScope } from "./agent-templates";
 import { appEventBus } from "./app-event-bus";
 import { backgroundShellRegistry, type BackgroundShell } from "./background-shell/registry";
 import type { MintBotHandoff } from "./mintbot-handoff";
@@ -49,9 +50,11 @@ export async function openProjectWorker(opts: {
   workCwd: string;
   inbox: ResearchInbox; ledger: MintBotHandoff; tools: ToolDefinition[]; control: AbortController;
   checkActive?: () => void;
+  getWorkRules?: () => string;
 }) {
   const { task, store, projects, file, workCwd, inbox, ledger, control } = opts;
-  const role = task.preparedRole ?? prepareTemplate(callableTemplates("mintbot", "project"));
+  const role = task.preparedRole ?? prepareWorkScope("project-work");
+  assertBundledRole(role);
   const target = task.workspace!;
   const signal = control.signal;
   const mode = () => {
@@ -116,9 +119,10 @@ export async function openProjectWorker(opts: {
       thinkingLevel: resolveThinkingLevel(task.workerSettings?.thinking ?? store.getSettings().chatThinkingLevel ?? "medium", supportedThinkingLevelsOfSpec(model)) as ThinkingLevelValue,
       workerRole: { caller: "mintbot", role, signal, checkTarget },
       mintBotWorker: { manager, inbox: { name: "mintbot-handoff", factory: inbox.extension } },
-      systemPrompt: [role.prompt, `你的会话属于 MiBo。项目工具的工作目录为 ${JSON.stringify(target.cwd)}。`, "在当前绑定的 EasyMint 项目执行用户交办的工作，遵守项目规则和最新要求。用已配置的工具检查现状、动手并核对实际结果。需要测试就运行并注明结果。有明确的验收项时逐项核对对应回执。交付物、运行回执、权限阻塞和未完成项要说准确；禁止把启动或历史结果当成本次验证。把最终答复作为执行报告交给 MiBo。有待决定事项或只能部分完成时用 report_to_parent。",
+      systemPrompt: [buildProjectEnvSection(target.cwd), "在当前绑定的 EasyMint 项目执行任务。把结果交给 MiBo；有待决定事项时用 report_to_parent。",
         task.verificationTargets?.length ? "本次验证项：" + JSON.stringify(task.verificationTargets) : undefined].filter(Boolean).join("\n\n"),
-      extraTools: opts.tools, deliveryMode: "task", getPermissionMode: mode, executionOwner: owner,
+      extraTools: opts.tools, deliveryMode: "task",
+      getConversationSettings: opts.getWorkRules ? () => ({ 用户规则: opts.getWorkRules!() }) : undefined, getPermissionMode: mode, executionOwner: owner,
       async canUseTool(name, input, options) {
         if (name === "report_to_parent") { signal.throwIfAborted(); return { behavior: "allow" }; }
         checkScope();
@@ -138,7 +142,7 @@ export async function openProjectWorker(opts: {
       },
       onShellHumanAction(_command, action) {
         ledger.report(task.runId, inbox.requestVersion, "human:" + action.key, "decision",
-          task.projectName + " 的命令可能需要你操作：" + (action.url ?? action.hint));
+          task.projectName + " 的命令可能需要你操作：" + action.hint);
       },
       onShellExit(shell) {
         const op = backgroundOps.get(shell.id);

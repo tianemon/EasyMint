@@ -1,5 +1,5 @@
 import { lazy, Suspense, useEffect, useRef, useState } from "react";
-import type { AssetPreview } from "@shared/chat-assets";
+import { browserAssetMime, type AssetPreview } from "@shared/chat-assets";
 import { uiText as t } from "../../lib/i18n";
 import { renderMarkdownToHtml } from "../../lib/markdown";
 import { DiagramSource } from "./DiagramView";
@@ -99,7 +99,10 @@ export function DocumentView({ preview }: { preview: AssetPreview }) {
     content.className = isWord ? "word-pages" : "text-document";
     doc.body.replaceChildren(content);
     const prevent = (e: Event) => {
-      if ((e.target as HTMLElement).closest?.("a")) e.preventDefault();
+      const link = (e.target as HTMLElement).closest?.("a");
+      if (!link) return;
+      e.preventDefault();
+      if (e.isTrusted && /^https?:\/\//i.test(link.href)) window.open(link.href, "_blank", "noopener");
     };
     doc.addEventListener("click", prevent);
     const unbindZoom = bindPreviewZoom(doc, doc.scrollingElement ?? doc.documentElement, doc.body);
@@ -177,7 +180,7 @@ export function AssetReader({ root, item }: { root: string; item: Selection }) {
   return (
     <>
       <div className="em-asset-details">
-        <h2 className="em-asset-filename" title={filePath}>
+        <h2 className="em-asset-filename" data-em-tooltip={filePath}>
           {filename}
         </h2>
       </div>
@@ -234,6 +237,11 @@ export function AssetReader({ root, item }: { root: string; item: Selection }) {
         <iframe className="em-doc-frame" sandbox={projectPage ? "" : "allow-scripts"} src={preview.url} title={filename} />
       ) : (
         <DocumentView preview={preview} />
+      )}
+      {!projectPage && browserAssetMime(filename) && (
+        <button type="button" className="settings-action" onClick={() => {
+          void window.electronAPI.assets.act(root, item.target, "open").catch(reason => setActionError(assetErrorMessage(reason)));
+        }}>{t("assets.internalBrowser")}</button>
       )}
       {(systemFallback || projectPage) && (
         <button type="button" className="settings-action" onClick={tryAlternative}>

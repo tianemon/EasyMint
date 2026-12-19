@@ -16,6 +16,8 @@ describe("companion quick reply",()=>{
     await mountResult(api,document);
     expect(document.documentElement.hasAttribute("data-native-material")).toBe(true);
     expect(document.activeElement).not.toBe(field);
+    expect(button.querySelector("svg path")?.getAttribute("d")).toBe("M1 1l14 7-14 7 4-7-4-7z");
+    expect(document.querySelector("#dismiss svg.lucide-x")).not.toBeNull();
     expect(Array.from(document.querySelectorAll("#body strong"), node => node.textContent)).toEqual(["完成","通过"]);
     expect(document.querySelector("#body")!.textContent).toContain("报告");
     expect(document.querySelector("#body a, #body img")).toBeNull();

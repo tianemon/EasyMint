@@ -21,7 +21,6 @@ description: >-
 ### 1. 是否需要追加 task？
 
 - 已有 task.json 对应本次工作时，沿用相关任务；普通局部修改或临时研究不因行数、文件数而新建正式任务。没有对应正式任务时跳过第 2 步的状态同步
-- **执行方式沿用内置核心的协作原则**：默认亲自推进，只在长任务上下文隔离、独立方向并行或独立复核有实际收益时委派，不因项目档位自动派 Builder/Evaluator
 - 创建流程按判档需要正式清单，或已登记项目确需跨会话管理一批独立交付、依赖与验收状态时，新增/调整 task.json；新任务带 `status: "pending"`，不重复创建已有任务
 - 写完 task.json 后 **不要** 逐条调 `set_task_status`——pending 状态 UI 自动读取
 
@@ -29,7 +28,7 @@ description: >-
 
 仅本次工作有对应的正式任务 id 时，进入编码/验收环节调用 `set_task_status`，让进度条实时滚动；无对应正式任务时不调用，也不为调用状态工具补建任务：
 
-- 调 Builder 或自己动手前 → `set_task_status(id, "building")`
+- 委派实现或自己动手前 → `set_task_status(id, "building")`
 - 当前正式任务仍为 building、本次独立复核要关联 taskId 时 → `set_task_status(id, "evaluating")`；已完成任务的临时复核不回退原状态
 - **你亲自实现并自验通过 → `set_task_status(id, "done")`**（亲自做的没有委派结果可回写，不标记进度条会停在 building）
 - **委派实现的验收通过/失败/中止 → 由委派执行结果自动回写，不要手动标记**
@@ -44,8 +43,8 @@ description: >-
 
 - `set_task_status(taskId, status)` — 手动调用时机：开始正式任务(building)、仍为 building 的关联复核(evaluating)、**你亲自实现并自验通过(done)**；委派实现的 done / failed / aborted 由委派执行结果自动回写，不要手动标记
 
-此工具只在 Mint 主会话可用，Builder 和 Evaluator 调不了——由你在调度前后调用。
+此工具只在 Mint 主会话可用，子代理不调用——由你在调度前后调用。
 
 ## 与会话进度的边界
 
-已有 task.json 时用它维护正式任务与验收状态，不为执行本技能再复制一份同名 todo_write 清单。用户需要展示进度或当前正式任务内部确需持续跟踪多个阶段时，用 todo_write 展示内部步骤；不机械按工具操作次数建单，也不替代本技能的正式任务状态同步。
+已有 task.json 时用它维护正式任务与验收状态。会话进展按当前输出方式沟通，不为汇报进度另建正式任务。

@@ -9,8 +9,8 @@ const toolsByCapability = {
   dispatch: ["dispatch_agent"],
   web: ["web_search", "web_fetch"],
   memory: ["memory", "write_memory"],
-  schedule: ["create_scheduled_task", "read_scheduled_tasks", "update_scheduled_task"],
-  "follow-up": ["mintbot_follow_up"],
+  schedule: ["create_scheduled_task", "read_scheduled_tasks", "update_scheduled_task", "mark_important_update"],
+  "follow-up": ["mintbot_follow_up", "note_follow_up"],
   "host-info": ["mibo_host_info"],
 } satisfies Partial<Record<MiBoCapability, string[]>>;
 
@@ -36,7 +36,7 @@ export function miBoModuleTools(hostRuntime: MiBoHostRuntime, directory?: MiBoDe
   }];
   if (directory) tools.push({
     name: "list_mibo_devices", label: "查看已配对的设备",
-    description: "列出已配对的 EasyMint 客户端，包括设备 ID、名称、已知平台和设备通道是否在线。currentClientId 是本轮消息的发起客户端，后台回合为空。项目查看和操作以目标设备上的授权为准。",
+    description: "列出已配对的 EasyMint 客户端，online 包括仅聊天在线，executionOnline 才表示电脑执行通道已连接，writeDocuments=true 表示开启了「操作电脑」。currentClientId 是本轮消息的发起客户端，后台回合为空。项目查看和操作以目标设备上的授权为准。",
     parameters: { type: "object", properties: {}, additionalProperties: false },
     async execute() {
       return { content: [{ type: "text", text: JSON.stringify({ currentClientId: clientId ?? null, devices: directory.list() }) }], details: {} };
@@ -45,7 +45,7 @@ export function miBoModuleTools(hostRuntime: MiBoHostRuntime, directory?: MiBoDe
   const requestProjectAccess = directory?.requestProjectAccess;
   if (requestProjectAccess) tools.push({
     name: "request_project_access", label: "申请管理本机项目", executionMode: "sequential",
-    description: "在目标设备的 EasyMint 申请开启「管理本机项目」。这是设备级权限，允许管理该设备在 EasyMint 登记的项目。省略设备时使用本轮发起设备。按回执确认后再查找本次要处理的项目。",
+    description: "在目标设备的 EasyMint 申请开启「操作项目」。这是设备级权限，允许管理该设备在 EasyMint 登记的项目。省略设备时使用本轮发起设备。按回执确认后再查找本次要处理的项目。",
     parameters: { type: "object", properties: {
       deviceId: { type: "string", description: "用户指明的目标设备 ID，使用设备目录中的 ID。" },
     }, additionalProperties: false },

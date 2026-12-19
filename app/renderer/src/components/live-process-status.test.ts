@@ -2,7 +2,7 @@
 import { act, createElement } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import { buildRunningProcessSlices, liveProcessSlice } from "./chat-running-process";
+import { buildRunningProcessSlices, liveProcessSlice, mainChatProcess } from "./chat-running-process";
 import { buildTurnPresentations } from "./chat-turn-presentation";
 import { RunningAssistantContent } from "./RunningAssistantContent";
 import { ExecutionProcess } from "./ExecutionProcess";
@@ -23,10 +23,9 @@ const call=(id:string,command:string):StreamEntry=>({kind:"tool_use",id,name:"ba
 const result=(id:string):StreamEntry=>({kind:"tool_result",toolUseId:id,name:"bash",content:"done",isError:false,timestamp:0});
 const message=(entries:StreamEntry[]):ChatMessage=>({id:1,role:"ai",timestamp:0,streaming:true,entries});
 function Scene({messages}:{messages:ChatMessage[]}){
- const toolId=useStatusStore(state=>state.bySession.live?.signals.filter(signal=>signal.id.startsWith("tool:")).sort((a,b)=>b.seq-a.seq)[0]?.id.slice(5));
- const rows=buildRunningProcessSlices(messages,buildTurnPresentations(messages,true)),live=liveProcessSlice(rows,toolId);
- return createElement("div",{},...messages.map((msg,index)=>createElement(RunningAssistantContent,{key:msg.id,sessionId:"live",messageId:String(msg.id),slices:rows.get(index)??[],omitProcessKey:live?.key,toolInputs:new Map(),streaming:true})),
-  live?createElement(ExecutionProcess,{key:live.key,id:`live:${live.key}`,chunks:live.chunks!,active:true,liveStatusSessionId:"live"}):createElement(StatusBar,{sessionId:"live",showCompletedOutcome:false}));
+ const {rows,live}=mainChatProcess(messages,buildTurnPresentations(messages,true));
+ return createElement("div",{},...messages.map((msg,index)=>createElement(RunningAssistantContent,{key:msg.id,sessionId:"live",messageId:String(msg.id),slices:rows.get(index)??[],toolInputs:new Map(),streaming:true})),
+  live?createElement(ExecutionProcess,{key:live.key,id:`live:${live.key}`,chunks:live.chunks,active:true,liveStatusSessionId:"live"}):createElement(StatusBar,{sessionId:"live",showCompletedOutcome:false}));
 }
 const render=(entries:StreamEntry[])=>act(async()=>root.render(createElement(Scene,{messages:[message(entries)]})));
 const progress=(id:string,command:string)=>useStatusStore.getState().pushSignal("live",`tool:${id}`,"progress",undefined,{name:"bash",args:{command}});
@@ -46,16 +45,22 @@ it("uses the latest live action as the only process header and opens that same s
  expect(container.querySelector("button.statusbar")?.textContent).toContain("git diff");
  expect(container.querySelector("button.statusbar")?.getAttribute("aria-expanded")).toBe("true");
 });
-it("seals previous work at a new body and gives the following process its own live disclosure",async()=>{
+it("keeps only prose and one live control across tool, reasoning and child notification boundaries",async()=>{
  const before=[text("first body"),call("a","npm test"),result("a"),text("second body")];
  useStatusStore.getState().pushSignal("live","request","responding");await render(before);
  expect(container.querySelectorAll(".execution-process-toggle")).toHaveLength(1);
- expect(container.querySelector("button.statusbar")).toBeNull();
- expect(container.textContent).toMatch(/first body.*运行命令.*second body.*responding/s);
- await act(async()=>progress("b","git diff"));await render([...before,call("b","git diff")]);
- expect(container.querySelectorAll(".execution-process-toggle")).toHaveLength(2);
- expect(container.querySelectorAll("button.statusbar")).toHaveLength(1);
- expect(container.textContent).toMatch(/first body.*运行命令.*second body.*正在运行命令 git diff/s);
+ expect(container.textContent).toMatch(/first body.*second body.*responding/s);
+ expect(container.textContent).not.toContain("运行命令");
+ const messages:ChatMessage[]=[message(before),{id:2,role:"user",customType:"system_message",details:{kind:"delegation",startsExecution:false},timestamp:2},
+   {...message([{kind:"thinking",text:"private step",timestamp:3},call("b","git diff")]),id:3}];
+ await act(async()=>{progress("b","git diff");root.render(createElement(Scene,{messages}));});
+ expect(container.querySelectorAll(".execution-process-toggle")).toHaveLength(1);
+ expect(container.textContent).toMatch(/first body.*second body.*正在运行命令 git diff/s);
+ expect(container.textContent).not.toMatch(/思考过程|private step|npm test/);
+ await act(async()=>container.querySelector<HTMLButtonElement>("button.statusbar")!.click());
+ expect(container.querySelectorAll(".execution-process-record")).toHaveLength(3);
+ expect(container.textContent).toContain("npm test");
+ expect(container.textContent).toContain("思考过程");
 });
 it("has a useful live action before the first status signal and keeps waiting/stop priorities",async()=>{
  await render([call("a","npm test")]);
@@ -81,7 +86,7 @@ it("uses the shared thinking icon for a live reasoning status",async()=>{
  await render([{kind:"thinking",text:"reasoning body",timestamp:0}]);
  expect(container.querySelectorAll(".execution-process-toggle")).toHaveLength(1);
  expect(container.querySelector("button.statusbar")?.textContent).toContain("正在思考");
- expect(container.querySelector("button.statusbar svg path")?.getAttribute("d")).toBe("M12 18V5");
+ expect(container.querySelector("button.statusbar svg.lucide-brain path")).not.toBeNull();
 });
 
 it("keeps an in-flight call clickable when commentary follows the call in the message",async()=>{

@@ -60,6 +60,10 @@ export function registerVoiceInput(store: Store, session: Session, rendererEntry
     requireDesktop(event);
     return !!store.getVoiceInputKey();
   });
+  ipcMain.handle("settings:voice-input-reveal-key", event => {
+    requireDesktop(event);
+    return store.getVoiceInputKey();
+  });
   ipcMain.handle("settings:voice-input-save-key", (event, value: unknown) => {
     requireDesktop(event);
     return saveKey(validateKey.parse(value));

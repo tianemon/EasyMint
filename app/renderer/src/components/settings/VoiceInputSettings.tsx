@@ -1,3 +1,4 @@
+import { SecretInput, savedKeyMask } from "./SecretInput";
 import { useEffect, useId, useState, type FormEvent } from "react";
 import { uiText, useUiLocale } from "../../lib/i18n";
 import { DialogCloseButton } from "../ui/DialogCloseButton";
@@ -67,10 +68,10 @@ export function VoiceInputSettingsDialog({ configured, onClose }: { configured: 
         <div className="settings-body px-5 py-4 space-y-2">
           {!configured && reuseAvailable && <DeepSeekKeyReusePrompt className="mb-3" disabled={saving} onConfirm={() => void save()} />}
           <label htmlFor={id} className="block text-xs font-medium text-text-secondary">DeepSeek API Key</label>
-          <input id={id} type="password" autoComplete="off" spellCheck={false} autoFocus maxLength={512} disabled={saving}
+          <SecretInput id={id} configured={configured} revealSaved={window.electronAPI?.voiceInput?.revealKey} spellCheck={false} autoFocus maxLength={512} disabled={saving}
             value={key} onChange={(event) => setKey(event.target.value)} className="em-input w-full h-8 px-2.5 text-sm"
             aria-description={configured ? uiText("voiceInput.replaceKey") : undefined}
-            placeholder={configured ? "••••••••••••" : "sk-…"} />
+            placeholder="sk-…" />
           <p className="text-xs text-text-secondary">{uiText("voiceInput.keyDescription")}</p>
           {failed && <p role="alert" className="text-xs text-danger">{uiText("voiceInput.saveFailed")}</p>}
         </div>
@@ -93,7 +94,7 @@ export function VoiceInputSettingsSection(): JSX.Element | null {
   return <section>
     <h3 className="text-sm font-medium text-text-secondary mb-2">{uiText("voiceInput.title")}</h3>
     <div className="bg-surface-alt rounded-[var(--radius-lg)] px-4 py-3 flex items-center justify-between gap-3">
-      <span className="text-xs text-text-secondary">DeepSeek API Key · {uiText(configured ? "voiceInput.configured" : "voiceInput.unconfigured")}</span>
+      <span className="text-xs text-text-secondary">DeepSeek API Key · {configured && savedKeyMask + " "}{uiText(configured ? "voiceInput.configured" : "voiceInput.unconfigured")}</span>
       <button type="button" className="settings-action shrink-0" onClick={() => setOpen(true)}>{uiText("voiceInput.settings")}</button>
     </div>
     {open && <VoiceInputSettingsDialog configured={configured} onClose={() => setOpen(false)} />}

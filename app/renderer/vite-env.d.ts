@@ -63,6 +63,7 @@ interface DelegationProgressEvent {
   delegationId: string;
   progress: {
     index: number;
+    resolvedModel?: string;
     agent: string;
     status: "pending" | "running" | "completed" | "failed" | "aborted";
     task: string;
@@ -90,12 +91,15 @@ interface DelegationSnapshotItem {
     title?: string;
     description?: string;
     prompt?: string;
+    sessionFile?: string;
     status: "pending" | "running" | "completed" | "failed" | "aborted";
   }>;
 }
 
 /** 子 Agent 实时流广播(agent:subagent-stream)——executor 转发子会话事件,弹层实时展示 */
 interface SubagentStreamEvent {
+  parentId?: string;
+  recordId?: string;
   delegationId: string;
   index: number;
   sessionFile: string;
@@ -125,6 +129,7 @@ interface StreamEvent {
   durationMs?: number;
   provider?: string;
   model?: string;
+  thinkingLevel?: string;
   outcome?: "completed" | "cancelled" | "failed";
   waiting?: boolean;
   toolName?: string;
@@ -156,7 +161,7 @@ interface StreamEvent {
   canRetry?: boolean;
   operation?: "prompt" | "compaction";
   summary?: string;
-  usage?: { inputTokens: number; outputTokens: number; cacheReadTokens?: number; cacheWriteTokens?: number };
+  usage?: { inputTokens: number; outputTokens: number; cacheReadTokens?: number; cacheWriteTokens?: number; outputTokensPerSecond?: number };
   /** 落盘条目 id（entry_appended 事件；气泡据此回填 ChatMessage.entryId） */
   entryId?: string;
   /** 条目消息角色（entry_appended 事件）——只发 user/assistant（对应前端 user / ai 气泡） */
@@ -200,6 +205,12 @@ interface MobileWebStatus {
 }
 
 interface ElectronAPI {
+  workspaceConfirmation?: {
+    onRequest: (callback: (request: import("../shared/workspace-confirmation").WorkspaceConfirmationRequest) => void) => () => void;
+    onExpired: (callback: (id: string) => void) => () => void;
+    answer: (id: string, accepted: boolean) => Promise<boolean>;
+  };
+  linkBrowser: import("../shared/link-browser").LinkBrowserApi;
   voiceInput?: import("../shared/voice-input").VoiceInputApi;
   composerDrafts?: {
     read: (key: string) => Promise<string>;
@@ -228,10 +239,6 @@ interface ElectronAPI {
   window: {
     openProject: (projectId: string, sessionId?: string, init?: boolean) => Promise<void>;
     newWindow: () => Promise<void>;
-  };
-  editor: {
-    open: (filePath?: string) => Promise<void>;
-    onOpenPrototype: (callback: (data: { projectPath: string; filePath?: string }) => void) => () => void;
   };
   dialog: {
     openDirectory: () => Promise<string | null>;
@@ -264,6 +271,8 @@ interface ElectronAPI {
     createFolder: (dirPath: string) => Promise<void>;
     saveUpload: (name: string, data: Uint8Array) => Promise<{ path: string; dataUrl: string }>;
     savePastedText: (text: string, key?: string) => Promise<import("../shared/pasted-text").PastedTextFile>;
+    readPastedText: (path: string) => Promise<string>;
+    savePastedTextAs: (path: string) => Promise<boolean>;
     readUpload: (filePath: string) => Promise<string | null>;
     readImage: (filePath: string) => Promise<string | null>;
   };
@@ -286,7 +295,7 @@ interface ElectronAPI {
     cancelFormAssist: (requestId: string) => Promise<void>;
     nativeAiModels: () => Promise<{ chat: Array<import("@shared/native-ai").ModelReference & { name: string; custom: boolean }>; image: Array<import("@shared/native-ai").ModelReference & { name: string; custom: boolean }> }>;
     runWorker: (projectPath: string, prompt: string) => Promise<{ runId: string }>;
-    sendMessage: (projectPath: string, message: string, opts?: { sessionId?: string | null; permissionMode?: string; model?: string; isDesigner?: boolean; collaborationModeIds?: string[]; memoryMode?: import("../shared/memory").MemoryMode; images?: Array<{ type: "image"; data: string; mimeType: string }>; thinkingLevel?: string; systemPayload?: { customType: string; content: string; display: boolean; details: Record<string, unknown> }; tabId?: string }) => Promise<{ chatId: string; sessionId: string }>;
+    sendMessage: (projectPath: string, message: string, opts?: { sessionId?: string | null; permissionMode?: string; model?: string; isDesigner?: boolean; draftOutputMode?: import("../shared/collaboration").OutputMode; collaborationModeIds?: string[]; memoryMode?: import("../shared/memory").MemoryMode; images?: Array<{ type: "image"; data: string; mimeType: string }>; thinkingLevel?: string; systemPayload?: { customType: string; content: string; display: boolean; details: Record<string, unknown> }; tabId?: string }) => Promise<{ chatId: string; sessionId: string }>;
     steer: (sessionId: string, text: string, images?: Array<{ type: "image"; data: string; mimeType: string }>, tabId?: string) => Promise<void>;
     stopDelegation: (delegationId: string, taskIndex: number) => Promise<void>;
     getDelegations: (sessionId: string) => Promise<DelegationSnapshotItem[]>;
@@ -297,7 +306,7 @@ interface ElectronAPI {
     }>;
     stopShell: (shellId: string) => Promise<void>;
     followUp: (sessionId: string, text: string) => Promise<boolean>;
-    queueMessage: (sessionId: string, draft: import("@shared/chat-message-queue").ChatQueueSubmission) => Promise<boolean>;
+    queueMessage: (sessionId: string, draft: import("@shared/chat-message-queue").ChatQueueSubmission, nativeFollowUp?: boolean) => Promise<boolean>;
     readChatQueue: (sessionId: string) => Promise<import("@shared/chat-message-queue").ChatQueueItem[]>;
     actOnChatQueue: (sessionId: string, id: string, action: import("@shared/chat-message-queue").ChatQueueAction) => Promise<import("@shared/chat-message-queue").ChatQueueDraft | boolean>;
     onChatQueue: (callback: (event: { sessionId: string; items: import("@shared/chat-message-queue").ChatQueueItem[] }) => void) => () => void;
@@ -471,6 +480,10 @@ interface ElectronAPI {
   onFirewallHint: (cb: (d: { port: number }) => void) => () => void;
   task: {
     read: (projectPath: string) => Promise<{ tasks: { id: string; title: string; description: string; command: string; status: string; attempts: number }[] }>;
+    listSubagents: (sessionId: string) => Promise<import("../shared/subagent-history").SubagentRecord[]>;
+    getSubagentHistory: (sessionId: string, id: string) => Promise<{ type: string; message: unknown }[]>;
+    followUpSubagent: (sessionId: string, id: string, text: string, files?: import("../shared/subagent-history").SubagentUpload[], delivery?: "steer" | "followUp") => Promise<void>;
+    stopSubagentFollowUp: (sessionId: string, id: string) => Promise<void>;
     getSubagentMessages: (sessionFile: string) => Promise<{ type: string; message: unknown }[]>;
   };
   shell: {
@@ -499,7 +512,7 @@ interface ElectronAPI {
     delete: (name: string, scope?: "user" | "project" | "project-compat", projectPath?: string) => Promise<{ ok: boolean; error?: string }>;
     get: (name: string, scope?: "user" | "project" | "project-compat", projectPath?: string) => Promise<McpServerCfg | null>;
     configPath: () => Promise<string>;
-    status: (projectPath?: string) => Promise<{ name: string; state: "connected" | "connecting" | "failed" | "disabled" | "pending" | "idle" | "disconnected" | "needs-auth" | "closed"; toolCount?: number; browserCompatibility?: boolean; error?: string }[]>;
+    status: (projectPath?: string) => Promise<{ name: string; state: "connected" | "connecting" | "failed" | "disabled" | "pending" | "idle" | "disconnected" | "needs-auth" | "closed"; toolCount?: number; error?: string }[]>;
     test: (cfg: McpServerCfg, projectPath?: string) => Promise<{ ok: boolean; error?: string; toolCount?: number }>;
     login: (name: string, projectPath?: string) => Promise<{ ok: boolean; error?: string }>;
     logout: (name: string, projectPath?: string) => Promise<{ ok: boolean; error?: string }>;
@@ -582,6 +595,8 @@ interface ElectronAPI {
   win: {
     trayReady:(ready:boolean)=>Promise<void>;
     respondToTray:(response:import("../shared/window-tray").TrayCloseResponse)=>Promise<void>;
+    onInputEditMenu:(callback:(request:import("../shared/input-edit-menu").InputEditMenuRequest)=>void)=>()=>void;
+    inputEditAction:(id:string,action?:import("../shared/input-edit-menu").InputEditAction)=>Promise<boolean>;
     onTrayPrompt:(callback:(request:import("../shared/window-tray").TrayCloseRequest)=>void)=>()=>void;
     minimize: () => Promise<void>;
     maximize: () => Promise<void>;
@@ -596,7 +611,7 @@ interface ElectronAPI {
     delete: (projectId: string, sessionId: string) => Promise<void>;
   };
   sessionCache: {
-    read: (sessionId: string) => Promise<{ permissionMode: string; model?: string; thinkingLevel?: string; collaborationModeIds?: string[]; contextUsage: number | null; updatedAt: number } | null>;
+    read: (sessionId: string) => Promise<{ permissionMode: string; model?: string; thinkingLevel?: string; collaborationModeIds?: string[]; outputMode?: import("../shared/collaboration").OutputMode; contextUsage: number | null; updatedAt: number } | null>;
     write: (sessionId: string, data: Record<string, unknown>) => Promise<void>;
     delete: (sessionId: string) => Promise<void>;
   };
@@ -641,6 +656,7 @@ interface ElectronAPI {
       activeStatusGroupLight?: string;
       activeStatusGroupDark?: string;
       apiProviders?: import("@shared/platform-presets").ApiProvidersData;
+      linkBrowser?: "internal" | "system";
       closeToTrayNoticeDismissed?: boolean;
       mobileConnectionGuideDismissed?: boolean;
       mobileWebEnabled?: boolean;
@@ -662,6 +678,8 @@ interface ElectronAPI {
     /** 授权码步骤用：读一次剪贴板（用户刚从浏览器地址栏复制了回调链接） */
     readClipboard: () => Promise<string>;
     /** Codex（ChatGPT 订阅）额度 + 可用手动重置次数；失败时给 reason（界面据此决定是否显示） */
+    watchUsage: () => void;
+    onUsageChanged: (callback: (id: string, result: import("@shared/provider-usage").AccountUsageResult) => void) => () => void;
     usage: (providerId: string, force?: boolean, cachedOnly?: boolean) => Promise<import("@shared/provider-usage").AccountUsageResult>;
     codexQuota: (force?: boolean) => Promise<
       | { ok: true; quota: import("@shared/codex-quota").CodexQuotaView }
@@ -671,6 +689,7 @@ interface ElectronAPI {
     codexConsumeReset: (creditId?: string) => Promise<import("@shared/codex-quota").ConsumeResetResult>;
     onAuthEvent: (callback: (data: import("@shared/provider-auth").ProviderAuthEventMessage) => void) => () => void;
   };
+  mintRules?: import("@shared/mint-rules").MintRulesApi;
   conversation: {
     get: () => Promise<import("@shared/collaboration").ConversationConfig>;
     saveMain: (input: import("@shared/collaboration").MainChatProfile, revision?: string) => Promise<import("@shared/collaboration").ConversationConfig>;
@@ -691,10 +710,6 @@ interface ElectronAPI {
     openUpdateCache: () => Promise<void>;
     /** 更新状态广播。errorMessage / errorPhase 仅在 status === "error" 时有值（errorPhase 区分检测/下载阶段） */
     onUpdateStatus: (callback: (data: { status: string; version?: string; percent?: number; transferred?: number; totalSize?: number; errorMessage?: string; errorPhase?: "check" | "download" }) => void) => () => void;
-  };
-  /** 主题上报：macOS 下主进程据此切换 Dock 图标（其它平台忽略） */
-  appearance: {
-    setEffective: (theme: "light" | "dark") => Promise<{ ok: boolean }>;
   };
 }
 

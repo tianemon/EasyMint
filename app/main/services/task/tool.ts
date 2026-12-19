@@ -1,9 +1,4 @@
-/**
- * task 工具 — Mint 的子 Agent 执行引擎
- *
- * 对标 Claude Code 的 Task 工具。Mint 自主决定子 Agent 的任务描述和工具范围，
- * 不依赖预定义模板。agent-templates.ts 中的模板（如 builder）是可选捷径。
- */
+/** 子 Agent 的异步派单工具。工作范围由本次交接与既有授权决定。 */
 
 import path from "node:path";
 import { resolveHome } from "../../utils/paths";
@@ -11,7 +6,7 @@ import type { ToolDefinition } from "../pi-sdk";
 import { getDefineToolFn } from "../pi-sdk";
 import { Store } from "../store";
 import { bindProjectDirectory } from "../project-directory";
-import { callableTemplates, prepareTemplate } from "../agent-templates";
+import { prepareWorkScope } from "../agent-templates";
 import { bindWorkerMemory, workerMemoryParameter, workerMemoryScopes } from "../memory/worker-read";
 import { runSubagents } from "./executor";
 import { createDelegation, resolveParentSessionId, getRunningSummary, setTaskStatus } from "./registry";
@@ -19,6 +14,14 @@ import { writeTaskStatus } from "./task-file";
 import { broadcast } from "../ipc-broadcast";
 import { beginDelegatedFileChanges, finishDelegatedFileChanges, type TurnFileChangeRun } from "../turn-file-changes";
 import type { TaskItem, BatchResult, AgentProgress, TaskStopSource } from "./types";
+
+export interface DelegationChild {
+  delegationId: string;
+  index: number;
+  title: string;
+  /** Relative to the project session directory; survives project relocation. */
+  sessionFile?: string;
+}
 
 export interface TaskToolContext {
   cwd: string;
@@ -38,13 +41,13 @@ export interface TaskToolContext {
   /** 主会话权限回调（子 Agent 跟随主会话权限模式 standard/full + 绝对禁区） */
   canUseTool?: import("../pi-session").PiSessionOptions["canUseTool"];
   /** 委派完成回调：结果注入主会话（agent-service 提供） */
-  onComplete?: (parentSessionId: string, text: string) => void;
+  onComplete?: (parentSessionId: string, text: string, children: DelegationChild[]) => void;
   onFileChanges?: (parentSessionId: string, changes: TurnFileChangeRun, anchorEntryId?: string) => Promise<void>;
   /** 单任务被用户停止回调：立即注入中止通知（不等整个委派完成）。
       triggerTurn: 单任务委派被停止时 true(无后续,开回合让 Mint 回应);批量中停止单个 false */
-  onTaskAborted?: (parentSessionId: string, text: string, triggerTurn?: boolean) => void;
+  onTaskAborted?: (parentSessionId: string, text: string, triggerTurn: boolean, children: DelegationChild[]) => void;
   /** 单任务提前完成回调：委派还有任务在跑时立即注入完成通知(对齐 cc 逐个通知) */
-  onTaskCompleted?: (parentSessionId: string, text: string) => void;
+  onTaskCompleted?: (parentSessionId: string, text: string, children: DelegationChild[]) => void;
 }
 
 /** 停止状态文案：按触发来源区分（用户 UI / Mint stop_agent / 权限切换）。
@@ -94,75 +97,61 @@ export function formatDelegationResult(result: BatchResult, stopSource?: TaskSto
 export async function createTaskTool(ctx: TaskToolContext): Promise<ToolDefinition> {
   const defineTool = await getDefineToolFn(true);
 
-  const catalog = callableTemplates("em");
-  const agentDesc = "可省略 agent 以使用通用执行。需要选择角色时通过 list_agent_templates 获取当前可调用的 ID。";
-
   return defineTool({
-    name: "task",
+    name: "subAgent",
     label: "委派子 Agent",
     description:
-      "创建一个独立的子 Agent 来完成指定任务。子 Agent 拥有独立的会话上下文和工具集，"
-      + "发起后立即返回启动信息，子任务在后台执行，完成结果异步送回主会话，由 Mint 核实并汇总。"
-      + "主要用途是**长任务的上下文隔离**：大量阅读、探索或实验的中间过程留在独立会话，返回有边界的结论与证据。"
-      + "也可用 tasks 数组**异步并行**搜集不同资料或探索互不依赖的方向，或对指定范围做**独立复核**。"
-      + "子 Agent 看不到主对话历史，须在任务输入里补齐必要背景；深度为1，不再委派。模型与思考级别跟随主会话，task没有model/provider覆盖参数。启动信息不是完成，完成结果由异步通知提供，不重复派遣或空转轮询。"
-      + "已有正式任务时传taskId关联；任务状态由宿主按结果回写，子Agent不直接编辑task.json。已完成委派后的临时复核不倒退原任务终态；需维护正式状态时使用实际状态入口和ui-sync技能的references/task-execution.md。"
-      + agentDesc,
-    promptSnippet: "委派子 Agent 执行任务，可选择内置角色",
-    // 通过显式适配将已核对指南送入工具description。
-    promptGuidelines: [
-      "用途：长任务上下文隔离（主要）、独立方向异步并行、指定范围独立复核；是否采用由主会话的任务执行规则决定",
-      "按任务需要选用目录中的内置角色；省略 agent 使用通用执行者。",
-      "已有正式 task.json 任务时传 taskId 关联，完成/失败自动回写状态；临时研究或复核不要求创建 task.json",
-    ],
+      "把一项或多项工作交给子 Agent 在后台执行，让主会话和子 Agent 同时推进。"
+      + "适用于有互不依赖、可以同时推进的工作，且委派有望缩短整体用时的场景。工作可以是同一目标下的不同部分，也可以是几件独立的任务。"
+      + "用 description 或 prompt 委派单项工作，主会话可以同时推进另一项；用 tasks 一次并行委派多项工作。每项派单都要写清目标、必要背景、范围，以及要子 Agent 向主会话交回什么；需要时写明验证证据或返回格式。"
+      + "联网使用当前环境中已配置并获准的能力；模型和思考等级沿用主会话。"
+      + "调用立即返回启动回执（委派 ID、启动数量和受理状态），子 Agent 的结果随后异步返回主会话，不直接回复用户；由主会话核实和汇总。"
+      + "已有正式任务时传 taskId 关联，由宿主维护正式任务状态。",
     parameters: {
       type: "object" as const,
+      additionalProperties: false,
       properties: {
         memoryScopes: workerMemoryParameter,
-        agent: {
-          type: "string" as const,
-          description: "可选的内置角色 ID，省略时使用通用执行者。",
-        },
         description: {
           type: "string" as const,
-          description: "任务简述（单任务模式），如「实现用户注册功能」",
+          description: "单项任务的简述。单项调用提供 description 或 prompt 即可。",
         },
         prompt: {
           type: "string" as const,
-          description: "详细任务指令（单任务模式），作为子 Agent 的任务消息，不覆盖其系统契约",
+          description: "单项任务的详细指令，包含目标、必要背景、范围和必须交回主会话的结果；按需写明证据和格式。",
         },
         taskId: {
           type: "string" as const,
-          description: "关联的 task.json 任务 id——委派完成/中止时自动回写该任务状态(done/failed),任务面板实时同步",
+          description: "关联已有正式任务的 ID。宿主根据执行结果自动回写状态（done/failed）。",
         },
         outputSchema: {
           type: "object" as const,
-          description: "子 Agent 结构化输出格式，如 { files_changed: [\"string\"], test_results: \"string\" }。子 Agent 必须调 yield 工具按此格式返回结果",
+          description: "需要结构化交付时指定格式，如 { files_changed: [\"string\"], test_results: \"string\" }；子 Agent 通过 yield 返回。",
         },
         tasks: {
           type: "array" as const,
           items: {
             type: "object" as const,
+            additionalProperties: false,
             properties: {
               description: { type: "string" as const },
               prompt: { type: "string" as const },
-              agent: { type: "string" as const },
               memoryScopes: workerMemoryParameter,
-              taskId: { type: "string" as const, description: "关联的 task.json 任务 id(完成/中止自动回写状态)" },
+              taskId: { type: "string" as const, description: "关联已有正式任务的 ID，宿主自动回写状态。" },
               outputSchema: { type: "object" as const },
             },
             required: ["description"],
           },
-          description: "批量任务列表（批量模式），每个任务可指定不同的 Agent 模板和详细指令",
+          description: "并行委派的工作列表。每项填写 description，可单独指定详细指令、记忆范围、正式任务 ID 和输出格式。",
         },
         readOnly: {
           type: "boolean" as const,
-          description: "是否为只读模式（用于验收/审查场景），默认 false",
+          description: "以只读方式执行，适合调查或审查，默认 false。",
         },
-        disableWeb: { type: "boolean" as const, description: "本轮禁止联网。需离线的项目命令应先确认有受支持的执行方式。" },
+        disableWeb: { type: "boolean" as const, description: "以离线方式执行本次委派，默认 false。" },
         concurrency: {
           type: "number" as const,
-          description: "批量模式的并发数，默认 4",
+          description: "批量执行的并发数，默认 4。",
         },
       },
     },
@@ -174,21 +163,17 @@ export async function createTaskTool(ctx: TaskToolContext): Promise<ToolDefiniti
       _ctx: any,
     ) {
       const readOnly = params.readOnly === true;
-      // agent 模板名(task 工具参数)
-      const agentName = params.agent as string | undefined;
       const tasks: TaskItem[] = [];
       const memoryScopes = workerMemoryScopes.optional().parse(params.memoryScopes);
       const batch = Array.isArray(params.tasks) ? params.tasks as Array<Record<string, unknown>> : [];
 
       if (batch.length > 0) {
         for (const t of batch) {
-          const taskAgent = (t.agent as string) || agentName;
           const prompt = buildPrompt(
             (t.description as string) || "",
             (t.prompt as string) || "",
           );
           tasks.push({
-            agent: taskAgent,
             task: prompt,
             title: (t.description as string) || undefined,
             description: (t.description as string) || undefined,
@@ -204,7 +189,6 @@ export async function createTaskTool(ctx: TaskToolContext): Promise<ToolDefiniti
           return { content: [{ type: "text" as const, text: "请提供 description 或 prompt 描述子 Agent 的任务" }], details: undefined };
         }
         tasks.push({
-          agent: agentName,
           task: buildPrompt(desc, (params.prompt as string) || ""),
           title: desc,
           description: desc,
@@ -221,13 +205,13 @@ export async function createTaskTool(ctx: TaskToolContext): Promise<ToolDefiniti
       for (const [index, task] of tasks.entries()) {
         try {
           if (task.taskId) task.directory = bindProjectDirectory(ctx.cwd);
-          const role = prepareTemplate(catalog, task.agent, { readOnly, disableWeb: params.disableWeb === true });
+          const role = prepareWorkScope("project-work", { readOnly, disableWeb: params.disableWeb === true });
           const override = batch[index]?.memoryScopes;
           task.preparedRole = bindWorkerMemory(role, override === undefined ? memoryScopes : workerMemoryScopes.parse(override),
             resolveParentSessionId(ctx.parentSessionId), projectId);
           if (!task.directory) task.directory = bindProjectDirectory(ctx.cwd);
         } catch (error) {
-          task.templateError = error instanceof Error ? error.message : String(error);
+          task.preparationError = error instanceof Error ? error.message : String(error);
         }
       }
 
@@ -241,6 +225,14 @@ export async function createTaskTool(ctx: TaskToolContext): Promise<ToolDefiniti
         ctx.parentSessionId,
         ctx.cwd,
       );
+      const child = (task: TaskItem, index: number): DelegationChild => {
+        const file = record.childSessionFiles[index];
+        return {
+          delegationId: record.delegationId, index,
+          title: task.description || task.title || task.task.slice(0, 60),
+          sessionFile: file ? `${path.basename(path.dirname(path.dirname(file)))}/subagents/${path.basename(file)}` : undefined,
+        };
+      };
       const captureChanges = !!ctx.onFileChanges && beginDelegatedFileChanges(record.parentSessionId, record.delegationId);
       let captureFinished = false;
       const finishCapture = () => {
@@ -262,7 +254,7 @@ export async function createTaskTool(ctx: TaskToolContext): Promise<ToolDefiniti
         delegationId: record.delegationId,
         tasks: record.tasks.map((t, i) => ({
           index: i,
-          agent: t.agent || "coder",
+          agent: "subagent",
           status: "pending" as const,
           task: t.task,
           title: t.title || (t.task.split("\n")[0] ?? "").replace(/^##\s*任务[:：]\s*/, "").slice(0, 60),
@@ -307,7 +299,7 @@ export async function createTaskTool(ctx: TaskToolContext): Promise<ToolDefiniti
             // 文本按停止来源区分(用户→已由用户中止;Mint stop_agent→已中止)——
             // 但都明确是主动停止,Mint 不要误判为意外失败自动重启
             const stopLabel = abortStatusLabel(record.taskStopSources[progress.index] ?? record.stopSource);
-            ctx.onTaskAborted?.(record.parentSessionId, `⏺ ${title} - ${stopLabel}${dur > 0 ? ` · ${dur}s` : ""}`, record.tasks.length === 1);
+            ctx.onTaskAborted?.(record.parentSessionId, `⏺ ${title} - ${stopLabel}${dur > 0 ? ` · ${dur}s` : ""}`, record.tasks.length === 1, [child(record.tasks[progress.index]!, progress.index)]);
           }
         }
         // 单任务提前完成(委派还有任务在跑)→ 立即注入完成通知,Mint 判断继续等待
@@ -319,7 +311,7 @@ export async function createTaskTool(ctx: TaskToolContext): Promise<ToolDefiniti
               notifiedTerminal.add(key);
               const title = record.tasks[progress.index]?.title || progress.task.slice(0, 40);
               const dur = Math.max(0, Math.round(progress.durationMs / 1000));
-              ctx.onTaskCompleted?.(record.parentSessionId, `⏺ ${title} - 完成${dur > 0 ? ` · ${dur}s` : ""}`);
+              ctx.onTaskCompleted?.(record.parentSessionId, `⏺ ${title} - 完成${dur > 0 ? ` · ${dur}s` : ""}`, [child(record.tasks[progress.index]!, progress.index)]);
             }
           }
         }
@@ -354,7 +346,7 @@ export async function createTaskTool(ctx: TaskToolContext): Promise<ToolDefiniti
           && result.results[0]?.aborted
           && !record.abortController.signal.aborted; // 整体中止无即时通知,汇总必须发
         if (!singleTaskAborted) {
-          ctx.onComplete?.(record.parentSessionId, formatDelegationResult(result, record.stopSource));
+          ctx.onComplete?.(record.parentSessionId, formatDelegationResult(result, record.stopSource), record.tasks.map(child));
         }
       }).catch(() => {});
 

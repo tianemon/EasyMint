@@ -1,3 +1,4 @@
+import { assetByteRange } from "./asset-byte-range";
 import { MAX_INLINE_HTML_BYTES } from "../../shared/chat-assets";
 import { readPageState, savePageState } from "./page-state-store";
 import { randomUUID } from "node:crypto";
@@ -158,18 +159,9 @@ export async function assetResponse(req: Request): Promise<Response> {
         end = stat.size - 1;
       const range = req.headers.get("range");
       if (range) {
-        const match = /^bytes=(\d*)-(\d*)$/.exec(range);
-        if (match && (match[1] || match[2])) {
-          if (match[1]) {
-            start = Number(match[1]);
-            if (match[2]) end = Math.min(end, Number(match[2]));
-          } else start = Math.max(0, stat.size - Number(match[2]));
-        } else start = stat.size;
-        if (start > end || start >= stat.size)
-          return new Response(null, {
-            status: 416,
-            headers: { "Content-Range": "bytes */" + stat.size },
-          });
+        const bounds = assetByteRange(range, stat.size);
+        if (!bounds) return new Response(null, {status: 416, headers: {"Content-Range": "bytes */" + stat.size}});
+        ({start, end} = bounds);
         headers.set("Content-Range", "bytes " + start + "-" + end + "/" + stat.size);
       }
       headers.set("Content-Length", String(end - start + 1));

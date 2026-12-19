@@ -10,7 +10,7 @@ export type VoiceFragment = z.infer<typeof voiceFragment>;
 export const voiceDispatchStages=["native","fallback","consult","private-result","continue","unavailable","no-transcript","ambiguous","duplicate","scope-needed","accepted","failed","stopped","result","result-sent","result-acked","result-rejected","result-unconfirmed","result-not-sent","timeout","cancelled","image-accepted","image-result","image-context-acked","image-context-rejected","image-speech-acked","image-speech-rejected"] as const;
 export const voiceDispatchDiagnostic=z.object({
   at:z.number().int().positive(),stage:z.enum(voiceDispatchStages),delegationId:z.string().max(200).optional(),requestId:z.uuid().optional(),
-  clientEventId:z.uuid().optional(),
+  clientEventId:z.uuid().optional(),providerCode:z.string().regex(/^[A-Za-z][A-Za-z0-9_.-]{0,63}$/).optional(),
 }).strict();
 export type VoiceDispatchDiagnostic=z.infer<typeof voiceDispatchDiagnostic>;
 export const voiceRecord = z.object({
@@ -26,12 +26,19 @@ export const voiceCitation=z.object({lineId:z.string().min(1).max(200),quote:z.s
 export type VoiceCitation=z.infer<typeof voiceCitation>;
 export interface MiBoVoiceReply {
   text:string;hasFiles:boolean;delivery?:"chat"|"both";
+  /** A linked follow-up still owes a result; this is not a reply to read aloud. */
+  pending?:true;
   /** An actual text/file is visible in this request’s chat; not a preference about playback. */
   published?:true;
   /** Matched private result from MiBo’s text mode; not a chat publication or proof of playback. */
   relay?:true;
   outcome?:"failed"|"stopped"|"no-answer";
 }
+export const voiceHandoff=z.object({
+  callId:z.uuid(),fragments:z.array(voiceFragment).max(voiceArchiveFragmentLimit),
+  refs:z.array(z.string().min(1).max(200)).min(1).max(1600),
+}).strict();
+export type VoiceHandoff=z.infer<typeof voiceHandoff>;
 export type VoiceRecord = z.infer<typeof voiceRecord>;
 export interface VoiceCallState {
   id: string; phase: "connecting"|"connected"|"finishing"|"ended";
@@ -40,24 +47,32 @@ export interface VoiceCallState {
   submitted?: string;
   heard: "unknown"|"interrupted";
   error?: string;
-  notice?: {id:string;kind:"transcriptMissing"|"resultWaitTimedOut"};
+  notice?: {id:string;kind:"transcriptMissing"|"resultWaitTimedOut"|"resultDeliveryFailed"};
 }
-export interface VoiceCard {id:string;started:number;endedAt?:number;completed:boolean;complete:boolean;summary:string;generated?:boolean;count:number}
+export interface VoiceCard {queryPreview?:string;id:string;started:number;endedAt?:number;completed:boolean;complete:boolean;summary:string;generated?:boolean;count:number}
 export const miBoLiveVoices = ["default", "gentle", "cool"] as const;
 export const miBoLiveProviders = ["openai", "qwen"] as const;
 export type MiBoLiveProvider = typeof miBoLiveProviders[number];
 export type MiBoLiveVoice = string;
-export const miBoLiveModels = {openai:"gpt-live-1.1",qwen:"qwen-audio-4.0-realtime-preview"} as const;
+export const miBoCustomVoiceIdPattern = /^voice_[A-Za-z0-9_-]{1,122}$/u;
+export interface MiBoCustomVoice { id:string;name:string }
+export const miBoOpenAiLiveModels = ["gpt-live-1.1", "gpt-live-1.2"] as const;
+export type MiBoOpenAiLiveModel = typeof miBoOpenAiLiveModels[number];
+export const miBoLiveModels = {openai:miBoOpenAiLiveModels[0],qwen:"qwen-audio-4.0-realtime-preview"} as const;
 export interface MiBoLiveProviderSettings {configured:boolean;voice:MiBoLiveVoice;workspaceId?:string}
 export interface MiBoLiveSettings extends MiBoLiveProviderSettings {
   provider:MiBoLiveProvider;scope:"local"|"unavailable";instanceId?:string;
-  model?:typeof miBoLiveModels[MiBoLiveProvider];
+  model?:MiBoOpenAiLiveModel | typeof miBoLiveModels.qwen;
   profiles?:Record<MiBoLiveProvider,MiBoLiveProviderSettings>;
+  customVoices?:MiBoCustomVoice[];
 }
 export type MiBoLiveSettingsChange = {provider:MiBoLiveProvider;instanceId:string}&(
   | {action:"save";apiKey:string;workspaceId?:string}
-  | {action:"clear"|"select"}
+  | {action:"clear"}
+  | {action:"select";model?:MiBoOpenAiLiveModel}
   | {action:"voice";voice:MiBoLiveVoice}
+  | {action:"add-custom-voice";id:string;name:string}
+  | {action:"remove-custom-voice";id:string}
 );
 export type OtherWindowCall = {phase: "connecting"|"connected"|"finishing"; connectedAt?:number};
 export interface MiBoRtcBridge {
@@ -69,6 +84,7 @@ export interface MintBotVoiceAlpha {
   rtc:MiBoRtcBridge;
   otherWindowCall?():Promise<OtherWindowCall|null>;
   onCallPresence?(listener:()=>void):()=>void;
+  revealKey?(instanceId:string,provider:MiBoLiveProvider):Promise<string|undefined>;
   settings():Promise<MiBoLiveSettings>;
   saveSettings(change:MiBoLiveSettingsChange):Promise<MiBoLiveSettings>;
   available(): Promise<boolean | "local-required" | "key-required">;

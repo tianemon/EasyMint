@@ -4,7 +4,7 @@ import { resolveHome } from "../utils/paths";
 import { trackChild, untrackChild } from "./process-registry";
 import { createCodingAwareDecoder } from "./background-shell/encoding";
 import { isSystemMutationCommand } from "./permission/agent-permission-service";
-import { ensureSandbox, wrapForSandbox, annotateSandboxFailures } from "./sandbox/manager";
+import { isSandboxBypassedForMode, ensureSandbox, wrapForSandbox, annotateSandboxFailures } from "./sandbox/manager";
 import { createExecutionContext } from "./permission/execution-context";
 import { stopWindowsCommand, type CommandChild, type WindowsSandboxChild } from "./sandbox/windows-command";
 
@@ -17,6 +17,7 @@ export interface ShellExecResult {
   code: number | null;
   stdout: string;
   stderr: string;
+  truncated?: boolean;
 }
 
 /**
@@ -42,7 +43,9 @@ export async function execShell(
   command: string,
   onStdout: (line: string) => void,
   onStderr: (line: string) => void,
+  device?: { signal: AbortSignal; ownerId: string; guard: () => void },
 ): Promise<ShellExecResult> {
+  device?.signal.throwIfAborted();
   const denied = checkForbiddenCommand(command);
   if (denied) return { code: -1, stdout: "", stderr: denied };
   const cwd = resolveHome(projectPath);
@@ -58,11 +61,18 @@ export async function execShell(
   let managed: WindowsSandboxChild | undefined;
   try {
     spec = await wrapForSandbox(command, {
-      context: createExecutionContext(cwd, "standard"),
+      context: { ...createExecutionContext(cwd, "standard"), ownerId: device?.ownerId },
+      signal:device?.signal,
       windowsShell: process.platform === "win32" ? "powershell" : undefined,
     });
-    if (spec.kind === "managed") managed = await spec.start(spec.env, cwd);
+    if (device) {
+      device.signal.throwIfAborted();
+      device.guard();
+      if (isSandboxBypassedForMode("standard") || spec.exemptReason) throw new Error("配对设备命令须在标准沙箱中执行。");
+    }
+    if (spec.kind === "managed") managed = await spec.start(spec.env, cwd, device?.signal, device?.guard);
   } catch (e) {
+    void spec?.release?.();
     const stderr = "命令执行准备失败：" + (e as Error).message;
     onStderr(stderr);
     return { code: -1, stdout: "", stderr };
@@ -83,6 +93,12 @@ export async function execShell(
     // 登记进退出清场（EM 退出时统一杀，见 services/process-registry.ts）
     trackChild(proc, { detached: spawnOpts.detached });
 
+    let truncated = false;
+    const append = (old: string, chunk: string) => {
+      if (!device || old.length + chunk.length <= 60000) return old + chunk;
+      truncated = true;
+      return old + chunk.slice(0, 60000-old.length);
+    };
     let stdout = "";
     let stderr = "";
     // 流式解码（chunk 截断不乱码）；ANSI 保留原文（前端渲染彩色）
@@ -117,6 +133,7 @@ export async function execShell(
       setTimeout(() => finish(-1), 5000).unref?.();
     };
 
+    const abort = () => stopWithNote("设备命令已停止。");
     const armIdle = (): void => {
       if (idleTimer) clearTimeout(idleTimer);
       idleTimer = setTimeout(() => stopWithNote(
@@ -131,6 +148,7 @@ export async function execShell(
       settled = true;
       if (idleTimer) clearTimeout(idleTimer);
       if (totalTimer) clearTimeout(totalTimer);
+      device?.signal.removeEventListener("abort", abort);
       untrackChild(proc);
       void spec.release?.();
       // 沙盒违规注解（与前台/后台同源）：UI 终端里用户直接读 stderr，
@@ -139,10 +157,10 @@ export async function execShell(
       const annotated = spec.violationKey && stderr
         ? annotateSandboxFailures(spec.violationKey, stderr)
         : stderr;
-      resolve({ code: timedOutNote ? -1 : code, stdout, stderr: annotated });
+      resolve({ code: timedOutNote ? -1 : code, stdout, stderr: annotated, ...(device ? {truncated} : {}) });
     };
 
-    const note = (text: string): void => { if (!timedOutNote) stderr += text; };
+    const note = (text: string): void => { if (!timedOutNote) stderr = append(stderr,text); };
 
     armIdle();
     const totalTimer = setTimeout(() => stopWithNote(
@@ -152,7 +170,7 @@ export async function execShell(
 
     proc.stdout?.on("data", (chunk: Buffer) => {
       const text = outDec.feed(chunk);
-      stdout += text;
+      stdout = append(stdout,text);
       armIdle();
       const lines = text.split("\n").filter(Boolean);
       for (const line of lines) onStdout(line);
@@ -167,6 +185,9 @@ export async function execShell(
     });
 
     proc.on("close", (code) => finish(code));
+    device?.signal.addEventListener("abort",abort,{once:true});
+    if (device?.signal.aborted) abort();
+    if (device) { proc.stdin?.on("error",()=>{}); proc.stdin?.end(); }
 
     proc.on("error", (err) => {
       if (settled) return;

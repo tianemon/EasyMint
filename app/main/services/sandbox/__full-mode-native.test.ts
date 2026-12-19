@@ -135,7 +135,7 @@ describe("三档 → 沙盒路由", () => {
 
 describe("沙盒豁免（兼容性兜底）", () => {
   it("浏览器 / 容器类命令不进沙盒，且必须带可见的豁免原因", async () => {
-    for (const command of ["open https://example.com", "npx playwright test", "docker compose up -d"]) {
+    for (const command of ["open https://example.com", "npx chromium --version", "docker compose up -d"]) {
       const spec = await wrapForSandbox(command, { context: ctx("standard") });
       expect(spec.exemptReason, command).toBeTruthy();
       expect(spec.release, command).toBeUndefined();
@@ -146,8 +146,9 @@ describe("沙盒豁免（兼容性兜底）", () => {
     }
   });
 
-  it("Playwright MCP 使用相同的浏览器兼容边界，不能借参数或复合命令豁免", () => {
+  it("自配 Playwright 及其 MCP 没有专属豁免", () => {
     for (const command of [
+      "playwright test", "npx playwright test", "pnpm dlx playwright test",
       "npx -y @playwright/mcp@latest --headless --isolated",
       "npm exec --yes -- @playwright/mcp --headless",
       "node /tmp/node_modules/@playwright/mcp/cli.js --isolated",
@@ -170,17 +171,17 @@ describe("沙盒豁免（兼容性兜底）", () => {
     expect(isSandboxExcludedCommand("git commit -m 'open the door'")).toBe(false);
     expect(isSandboxExcludedCommand("env FOO=1 open https://x")).toBe(true);
     // 包管理器的执行器要看到第二段（含子命令前缀）
-    expect(isSandboxExcludedCommand("npm exec playwright test")).toBe(true);
-    expect(isSandboxExcludedCommand("pnpm dlx playwright test")).toBe(true);
-    // 但**装** playwright 不是运行它，不该豁免（否则等于给装包开个后门）
-    expect(isSandboxExcludedCommand("npm install playwright")).toBe(false);
-    expect(isSandboxExcludedCommand("npm run playwright")).toBe(false);
+    expect(isSandboxExcludedCommand("npm exec chromium --version")).toBe(true);
+    expect(isSandboxExcludedCommand("pnpm dlx chromium --version")).toBe(true);
+    // 但**装** chromium 不是运行它，不该豁免（否则等于给装包开个后门）
+    expect(isSandboxExcludedCommand("npm install chromium")).toBe(false);
+    expect(isSandboxExcludedCommand("npm run chromium")).toBe(false);
   });
 
   it("复合命令、重定向与命令替换绝不借首命令逃出沙盒", () => {
     for (const command of [
       "open https://example.com && node payload.js",
-      "npx playwright test; cat ~/.ssh/id_rsa",
+      "npx chromium --version; cat ~/.ssh/id_rsa",
       "docker compose up -d | tee /tmp/out",
       "open $(cat /tmp/url)",
       "open https://example.com > /tmp/out",

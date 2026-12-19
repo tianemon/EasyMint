@@ -20,6 +20,7 @@ import {
   remoteCommandEnvelopeSchema,
   type RemoteCommandEnvelope,
   type RemoteEnvelope,
+  type RemoteSessionRunning,
 } from "../../shared/remote-protocol";
 import type { AppEvent } from "./app-event-bus";
 import { appEventBus } from "./app-event-bus";
@@ -191,8 +192,17 @@ const FORWARDED_APP_EVENTS = new Set([
   "agent:delegation-init",
   "agent:delegation-progress",
   "session:list-changed",
+  "session:running-changed",
   "project:open-windows-changed",
 ]);
+
+/** No titles, paths, tool output or message data enter a project-only status event. */
+function sessionRunningData(value: unknown): RemoteSessionRunning | undefined {
+  if (typeof value !== "object" || value === null) return;
+  const { projectId, sessionId, running } = value as Partial<RemoteSessionRunning>;
+  if (typeof projectId !== "string" || !projectId || typeof sessionId !== "string" || !sessionId || typeof running !== "boolean") return;
+  return { projectId, sessionId, running };
+}
 
 export class RemoteTerminalService extends EventEmitter {
   private server: WebSocketServer | null = null;
@@ -423,10 +433,13 @@ export class RemoteTerminalService extends EventEmitter {
       : {};
     const sessionId = typeof raw.sessionId === "string" ? raw.sessionId : undefined;
     const projectId = typeof raw.projectId === "string" ? raw.projectId : undefined;
+    const runningOnly = event.channel === "session:running-changed";
+    const runningData = runningOnly ? sessionRunningData(raw) : undefined;
+    if (runningOnly && !runningData) return;
     // chat-session 带有本机绝对 projectPath；远程端只需要 projectId/sessionId，明确移除路径。
-    const baseData = event.channel === "agent:chat-session"
+    const baseData = runningData ?? (event.channel === "agent:chat-session"
       ? Object.fromEntries(Object.entries(raw).filter(([key]) => key !== "projectPath"))
-      : event.data;
+      : event.data);
     // 以下脱敏与「哪台设备」无关，提到连接循环外只算一次；但原实现是在循环体内算的，
     // 循环不执行（零连接）就一次都不算——这里也必须门控，否则畸形载荷（如 tasks 含 null 元素）
     // 会在零连接时因解构抛异常，与改动前不等价。
@@ -482,9 +495,10 @@ export class RemoteTerminalService extends EventEmitter {
       // 表现为：启动转圈半天加载不出来、聊天页能上下滑动但点不动。
       // 手机打开会话会走 session.snapshot 补订会话，切回时也会重取快照，不会丢内容。
       const payloadHeavy = event.channel === "agent:stream" || event.channel === "agent:shell-output";
-      if (payloadHeavy
-        ? !sessionAllowed
-        : (!sessionAllowed && !projectAllowed && !globalEvent && !filteredTaskEvent)) continue;
+      const allowed = runningOnly ? projectAllowed
+        : payloadHeavy ? sessionAllowed
+          : sessionAllowed || projectAllowed || globalEvent || filteredTaskEvent;
+      if (!allowed) continue;
       this.sendEncrypted(connection, {
         version: REMOTE_PROTOCOL_VERSION,
         connectionId: connection.connectionId,
@@ -796,7 +810,7 @@ export class RemoteTerminalService extends EventEmitter {
     if (subscriptionVersion !== undefined) this.subscriptionVersions.set(connection.deviceId, subscriptionVersion);
     // Account usage is re-authorized on every read, especially after a provider/account switch.
     // The provider service already caches by credential; never keep it in the command replay cache.
-    const cacheCommand = !["account.usage", "prompt.optimize", "prompt.optimize.cancel"].includes(command.payload.command);
+    const cacheCommand = !["session.list", "account.usage", "prompt.optimize", "prompt.optimize.cancel"].includes(command.payload.command);
     let cached = cacheCommand ? this.commandResults.get(cacheKey) : undefined;
     if (!cached) {
       try {
@@ -804,7 +818,9 @@ export class RemoteTerminalService extends EventEmitter {
         // 快照生成与订阅正式生效之间的帧从应用事件环形缓冲补齐；之后的新帧走实时订阅。
         const data = command.payload.command === "session.snapshot" && command.sessionId
           ? this.catchUpSnapshot(handled, command.sessionId)
-          : handled;
+          : command.payload.command === "session.list" && command.projectId
+            ? this.catchUpSessionList(handled, command.projectId)
+            : handled;
         cached = {
           expiresAt: Date.now() + 10 * 60_000,
           payload: { ok: true, data },
@@ -866,6 +882,22 @@ export class RemoteTerminalService extends EventEmitter {
     if (missed === null) throw new Error("快照期间事件缓冲已过期，请重新打开会话");
     return { ...snapshot, bufferedEvents: [...snapshot.bufferedEvents,
       ...missed.map((event) => ({ ...(event.data as Record<string, unknown>), eventSequence: event.sequence }))] };
+  }
+
+  private catchUpSessionList(result: unknown, projectId: string): unknown {
+    if (!Array.isArray(result) || !result.length) return result;
+    const cursor = result[0]?.runningEventSequence;
+    if (typeof cursor !== "number" || cursor === appEventBus.currentSequence()) return result;
+    // 列表读完与网关登记项目订阅之间，可能恰好有一轮开始或结束。
+    const missed = appEventBus.eventsAfter(cursor, event => event.channel === "session:running-changed");
+    if (missed === null) throw new Error("会话列表期间事件缓冲已过期，请刷新列表");
+    const latest = new Map<string, { running: boolean; runningEventSequence: number }>();
+    for (const event of missed) {
+      const status = sessionRunningData(event.data);
+      if (status?.projectId !== projectId) continue;
+      latest.set(status.sessionId, { running: status.running, runningEventSequence: event.sequence });
+    }
+    return latest.size ? result.map(row => ({ ...row, ...latest.get(row.sessionId) })) : result;
   }
 
   private updateSubscriptions(deviceId: string, command: RemoteCommandEnvelope, result: unknown): void {

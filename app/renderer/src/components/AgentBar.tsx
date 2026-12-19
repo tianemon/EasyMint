@@ -1,7 +1,8 @@
+import { LoaderCircle } from "lucide-react";
 import { uiText, useUiLocale } from "../lib/i18n";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { useDelegationStore, type RunningTaskInfo } from "../stores/delegation-store";
-import { SubagentProcessView } from "./SubagentProcessView";
+import { useOpenSubagent } from "./SubagentDrawer";
 import { ToolIcon } from "./ChatBlocks";
 
 /**
@@ -19,8 +20,7 @@ export function AgentBar({ sessionId }: { sessionId?: string }): JSX.Element | n
   );
   const [expanded, setExpanded] = useState(false);
   const containerRef = useRef<HTMLDivElement>(null);
-  // 查看中的子 Agent(弹层;任务从列表移除后弹层保持打开,running 转 false)
-  const [viewing, setViewing] = useState<{ delegationId: string; index: number; title: string } | null>(null);
+  const open = useOpenSubagent();
 
   // 任务全部结束时收起浮层,避免下次展开时残留
   useEffect(() => {
@@ -45,10 +45,6 @@ export function AgentBar({ sessionId }: { sessionId?: string }): JSX.Element | n
   const stopTask = (task: RunningTaskInfo): void => {
     window.electronAPI.agent.stopDelegation(task.delegationId, task.index).catch(() => {});
   };
-  const viewingRunning = viewing
-    ? agentTasks.some((t) => t.delegationId === viewing.delegationId && t.index === viewing.index)
-    : false;
-
   return (
     <div ref={containerRef} className="relative shrink-0">
       <button
@@ -57,7 +53,7 @@ export function AgentBar({ sessionId }: { sessionId?: string }): JSX.Element | n
         className="agent-breath info-glow flex items-center gap-1 rounded-[var(--radius-lg)] bg-info-soft px-2 py-0.5 text-[length:var(--text-11)] font-bold text-info cursor-pointer hover:bg-info-high"
        
       >
-        <span className="agent-pill-icon"><ToolIcon name="task" /></span>
+        <span className="agent-pill-icon"><ToolIcon name="subAgent" /></span>
         {"• "}{agentTasks.length}
       </button>
 
@@ -70,13 +66,10 @@ export function AgentBar({ sessionId }: { sessionId?: string }): JSX.Element | n
           <div className="divide-y divide-border/60">
             {agentTasks.map((task) => (
               <div key={`${task.delegationId}-${task.index}`} className="flex items-center gap-2 px-3 py-2">
-                <svg className="animate-spin text-accent shrink-0" width="11" height="11" viewBox="0 0 16 16" fill="none">
-                  <circle cx="8" cy="8" r="6" stroke="currentColor" strokeWidth="2" opacity="0.25" />
-                  <path d="M14 8a6 6 0 00-6-6" stroke="currentColor" strokeWidth="2" strokeLinecap="round" />
-                </svg>
+                <LoaderCircle size={11} className="animate-spin text-accent shrink-0" aria-hidden="true" />
                 <button
                   type="button"
-                  onClick={() => { setViewing({ delegationId: task.delegationId, index: task.index, title: task.title }); setExpanded(false); }}
+                  onClick={() => { open?.({ live: task }); setExpanded(false); }}
                   className="truncate flex-1 text-left text-text-primary hover:text-accent transition-colors cursor-pointer"
                   
                 >
@@ -93,17 +86,6 @@ export function AgentBar({ sessionId }: { sessionId?: string }): JSX.Element | n
             ))}
           </div>
         </div>
-      )}
-
-      {/* 子 Agent 过程查看弹层 */}
-      {viewing && (
-        <SubagentProcessView
-          delegationId={viewing.delegationId}
-          index={viewing.index}
-          title={viewing.title}
-          running={viewingRunning}
-          onClose={() => setViewing(null)}
-        />
       )}
     </div>
   );

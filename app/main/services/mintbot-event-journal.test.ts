@@ -141,7 +141,7 @@ it("hides event work and unfinished drafts from the chat and Pi replay; one comm
   expect(projection.filter(m=>m.role==="custom" && m.customType==="mintbot-published-reply")).toHaveLength(1);
   expect(projectMintBotEventMessages(projection,generation,1,published).filter(m=>m.role==="custom" && m.customType==="mintbot-published-reply")).toHaveLength(0);
   expect(JSON.stringify(projection)).not.toMatch(/UNPUBLISHED_DRAFT|PRIVATE_WORKER_EVIDENCE|PRIVATE_TOOL_BODY|CRASHED_UNPUBLISHED/);
-  expect(selectReport(ledger,ledger.all(),1,"中午好").sequence).toBeNull();
+  expect(selectReport(ledger,1).sequence).toBeNull();
   expect(JSON.stringify(projectMintBotEventMessages(projection,generation,1,published))).not.toContain(decision.text);
   expect(JSON.stringify(projectMintBotEventMessages(projection,generation,0,published,undefined,1))).not.toContain(decision.text);
   expect(JSON.stringify(projectMintBotEventMessages(projection,"cleared",1,published,undefined,1))).not.toContain(decision.text);

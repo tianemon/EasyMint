@@ -24,7 +24,7 @@ describe("ensureDesignerTemplates", () => {
     for (const f of DESIGNER_TEMPLATE_FILES) {
       const p = path.join(project, ".easymint", "templates", f);
       expect(existsSync(p), `${f} 应该被播进项目`).toBe(true);
-      // 内容来自 resources/em-html-editor/（非空，且是 HTML）
+      // 内容来自 resources/designer-templates/（非空，且是 HTML）
       expect(readFileSync(p, "utf-8")).toContain("<");
     }
     // 反向锚定：品牌库已改为内置 skill，项目里重新出现这个目录就是回退

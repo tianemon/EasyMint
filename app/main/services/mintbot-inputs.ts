@@ -3,9 +3,10 @@ import { existsSync, mkdirSync, lstatSync } from "node:fs";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import type { MintBotMessage, MintBotSource } from "../../shared/mintbot";
-import { attachmentImages, pastedTextIsRequest, type readMintBotAttachment } from "./mintbot-attachments";
+import { attachmentImages, type readMintBotAttachment } from "./mintbot-attachments";
 import { pastedTextStore } from "./pasted-text";
 import { MintBotTopics, mintBotTopicsSchema } from "./mintbot-topics";
+import {DiscoveryProposals,discoveryProposalSchema} from "./mintbot-follow-up-proposals";
 import { MintBotFollowUps, mintBotFollowUpsSchema } from "./mintbot-follow-ups";
 
 import { MintBotCallMode,mintBotCallModeSchema } from "./mintbot-call-mode";
@@ -16,7 +17,7 @@ export interface AcceptedInput {
   text: string;
   cutoff?: number;
   replyToNotice?: string;
-  quote?:import("../../shared/mintbot").MintBotQuote;
+  quote?:import("../../shared/mintbot").MintBotQuote & { originalRequestId?:string };
   topicId?: string;
   source?: MintBotSource;
   clientId?: string;
@@ -59,12 +60,14 @@ export class MintBotInputs {
   readonly callMode:MintBotCallMode;
   readonly topics: MintBotTopics;
   readonly followUps: MintBotFollowUps;
+  readonly discovery: DiscoveryProposals;
 
   constructor(private directory: string, readonly generation: string, private readPastedText = (id: string) => pastedTextStore().readAllSync(id)) {
     this.file = path.join(directory, "inputs.sqlite");
     this.callMode=new MintBotCallMode(action=>this.use(action),generation);
     this.topics = new MintBotTopics(action=>this.use(action),generation);
     this.followUps = new MintBotFollowUps(action => this.use(action), generation);
+    this.discovery=new DiscoveryProposals(action=>this.use(action),generation);
   }
 
   private use<T>(action: (db: DatabaseSync) => T): T {
@@ -87,6 +90,14 @@ export class MintBotInputs {
         visible_reply_parts INTEGER NOT NULL DEFAULT 0, reply_to_notice TEXT, reply_topic_id TEXT, client_id TEXT, model_read_at INTEGER, call_id TEXT, call_image_count INTEGER, relay_delivery TEXT
       );
       CREATE INDEX IF NOT EXISTS inputs_state ON inputs(state);
+      CREATE TABLE IF NOT EXISTS mintbot_execution_targets (
+        generation TEXT NOT NULL, request_id TEXT NOT NULL, task_id TEXT NOT NULL, device_id TEXT NOT NULL,
+        PRIMARY KEY(generation,request_id,task_id)
+      );
+      CREATE INDEX IF NOT EXISTS execution_task_lookup ON mintbot_execution_targets(generation,task_id);
+      CREATE TABLE IF NOT EXISTS channel_welcome (
+        singleton INTEGER PRIMARY KEY CHECK(singleton=1), generation TEXT, reply_entry TEXT, text TEXT
+      );
       CREATE TABLE IF NOT EXISTS reply_read_state (
         generation TEXT PRIMARY KEY, reply_count INTEGER NOT NULL
       );
@@ -109,6 +120,7 @@ export class MintBotInputs {
       CREATE TABLE IF NOT EXISTS chat_checklists (generation TEXT NOT NULL, id TEXT NOT NULL, ref TEXT NOT NULL, PRIMARY KEY(generation,id), UNIQUE(generation,ref));
       CREATE TABLE IF NOT EXISTS chat_checkitems (generation TEXT NOT NULL, checklist TEXT NOT NULL, id TEXT NOT NULL, text TEXT NOT NULL, checked INTEGER NOT NULL DEFAULT 0, PRIMARY KEY(generation,checklist,id));
       CREATE TABLE IF NOT EXISTS chat_user_reactions (generation TEXT NOT NULL, ref TEXT NOT NULL, emoji TEXT NOT NULL, updated_at INTEGER NOT NULL DEFAULT 0, PRIMARY KEY(generation,ref));
+      CREATE TABLE IF NOT EXISTS chat_pin_edges (generation TEXT NOT NULL, kind TEXT NOT NULL, pin_key TEXT NOT NULL, edge TEXT NOT NULL, PRIMARY KEY(generation,kind,pin_key));
       CREATE TABLE IF NOT EXISTS chat_pins (generation TEXT NOT NULL, ref TEXT NOT NULL, PRIMARY KEY(generation,ref));
       CREATE TABLE IF NOT EXISTS private_chat_file_content (id TEXT PRIMARY KEY, generation TEXT NOT NULL, sha256 TEXT NOT NULL);
       CREATE TABLE IF NOT EXISTS office_publications (
@@ -126,6 +138,10 @@ export class MintBotInputs {
         id TEXT PRIMARY KEY, owner TEXT NOT NULL, version INTEGER NOT NULL, path TEXT NOT NULL, digest TEXT NOT NULL,
         identity TEXT, UNIQUE(owner, version, path, digest)
       );
+      CREATE TABLE IF NOT EXISTS group_forwards (
+        generation TEXT NOT NULL, event_id TEXT NOT NULL, text TEXT NOT NULL, at INTEGER NOT NULL,
+        PRIMARY KEY(generation,event_id)
+      );
       CREATE TABLE IF NOT EXISTS voice_publications (
         generation TEXT NOT NULL,owner TEXT NOT NULL,call_id TEXT NOT NULL,operation TEXT NOT NULL,
         line_id TEXT NOT NULL,text TEXT NOT NULL,at INTEGER NOT NULL,also_speak INTEGER NOT NULL DEFAULT 0,PRIMARY KEY(generation,owner,call_id,operation));
@@ -134,7 +150,8 @@ export class MintBotInputs {
         PRIMARY KEY(generation,owner,request_id));
       ${mintBotCallModeSchema}
       ${mintBotTopicsSchema}
-      ${mintBotFollowUpsSchema}`);
+      ${mintBotFollowUpsSchema}
+      ${discoveryProposalSchema}`);
     if(!db.prepare("PRAGMA table_info(voice_publications)").all().some(c=>c.name==="also_speak"))
       db.exec("ALTER TABLE voice_publications ADD COLUMN also_speak INTEGER NOT NULL DEFAULT 0");
     if(!db.prepare("PRAGMA table_info(chat_user_reactions)").all().some(c=>c.name==="updated_at"))
@@ -173,8 +190,24 @@ export class MintBotInputs {
       return row?{text:String(row.text),delivery:row.also_speak?"both" as const:"chat" as const}:undefined;
     });
   }
-  voicePublications(until:number){
-    return this.use(db=>db.prepare("SELECT operation,call_id AS callId,line_id AS lineId,text,at AS timestamp,rowid AS position FROM voice_publications WHERE generation=? AND at<=? ORDER BY at,rowid").all(this.generation,until) as unknown as {operation:string;callId:string;lineId:string;text:string;timestamp:number;position:number}[]);
+  // Passive receipts live in the main history even before Pi has its first turn.
+  // They are never owner inputs, scheduled work, or requests for a model response.
+  recordGroupForward(eventId: string, text: string) {
+    return this.use(db => db.prepare("INSERT OR IGNORE INTO group_forwards(generation,event_id,text,at) VALUES (?,?,?,?)")
+      .run(this.generation, eventId, text, Date.now()).changes > 0);
+  }
+
+  groupForwardCount() {
+    return this.use(db => Number(db.prepare("SELECT count(*) AS n FROM group_forwards WHERE generation=?").get(this.generation)?.n ?? 0));
+  }
+
+  groupForwards(until: number) {
+    return this.use(db => db.prepare("SELECT event_id AS id,text,at AS timestamp,rowid AS position FROM group_forwards WHERE generation=? AND at<=? ORDER BY at,rowid")
+      .all(this.generation, until) as unknown as { id: string; text: string; timestamp: number; position: number }[]);
+  }
+
+  voicePublications(until:number,owner?:string){
+    return this.use(db=>db.prepare("SELECT operation,call_id AS callId,line_id AS lineId,text,at AS timestamp,rowid AS position FROM voice_publications WHERE generation=? AND at<=? AND (? IS NULL OR owner=?) ORDER BY at,rowid").all(this.generation,until,owner??null,owner??null) as unknown as {operation:string;callId:string;lineId:string;text:string;timestamp:number;position:number}[]);
   }
 
   /** Bind the device action before creating a journal; the SDK ID is the stable operation ID. */
@@ -428,6 +461,42 @@ export class MintBotInputs {
     return this.use(db => this.resolveRequest(db, id)?.request);
   }
 
+  // Destination only; on every call recheck the live peer and its current grant.
+  bindExecutionDevice(id:string, deviceId:string, taskId="") {
+    this.use(db=>{
+      const saved=db.prepare(`INSERT OR REPLACE INTO mintbot_execution_targets(generation,request_id,task_id,device_id)
+        SELECT generation,id,?,? FROM inputs WHERE id=? AND generation=? AND state='running'`)
+        .run(taskId,deviceId,id,this.generation);
+      if (!saved.changes) throw new Error("保存请求已过期。");
+    });
+  }
+
+  executionBindings(ids:string[],tasks:string[]) {
+    return this.use(db=>{
+      const requests=JSON.stringify(ids);
+      const bound=db.prepare(`SELECT device_id FROM mintbot_execution_targets WHERE generation=? AND
+        (request_id IN (SELECT value FROM json_each(?)) OR task_id IN (SELECT value FROM json_each(?)))
+        ORDER BY rowid DESC LIMIT 1`).get(this.generation,requests,JSON.stringify(tasks));
+      const rows=db.prepare(`SELECT client_id FROM inputs WHERE generation=? AND state!='cleared'
+        AND id IN (SELECT value FROM json_each(?)) ORDER BY rowid`).all(this.generation,requests);
+      return {deviceId:bound?.device_id as string|undefined,
+        clients:[...new Set(rows.flatMap(row=>typeof row.client_id==="string" ? [row.client_id] : []))]};
+    });
+  }
+
+  /** Check durable ownership without loading the original request or any attached text. */
+  ownsHistoryRequest(id: string | undefined, clientId: string | undefined): boolean {
+    if(!id || !existsSync(this.file))return false;
+    return this.use(db=>{
+      const owner=(key:string)=>db.prepare(`SELECT client_id,NULL AS origin_request_id FROM inputs
+        WHERE id=? AND generation=? AND state!='cleared'`).get(key,this.generation)
+        ?? db.prepare("SELECT client_id,origin_request_id FROM task_authorities WHERE id=? AND generation=?").get(key,this.generation);
+      const row=owner(id);
+      const original=row?.origin_request_id ? owner(String(row.origin_request_id)) : row;
+      return !!original && !original.origin_request_id && (original.client_id??null)===(clientId??null);
+    });
+  }
+
   requestClient(id: string | undefined): string | undefined {
     if (!id || !existsSync(this.file)) return;
     return this.use(db => {
@@ -473,7 +542,9 @@ export class MintBotInputs {
   accept(input: AcceptedInput,localCall?:{active:boolean}): void {
     this.use(db => {
       if (db.prepare("SELECT 1 FROM task_authorities WHERE id=?").get(input.id)) throw new Error("该请求标识已用于任务操作。");
-      const refs = pastedTextIsRequest(input.text) ? input.files.flatMap(file => file.pastedTextId ? [file.pastedTextId] : []) : [];
+      // A paste with its own accompanying message remains separately attributed material.
+      // Only paste-only sends need their text restored as the original request.
+      const refs = input.text.trim() ? [] : input.files.flatMap(file => file.pastedTextId ? [file.pastedTextId] : []);
       db.exec("BEGIN IMMEDIATE");
       try {
         if(localCall&&input.clientId)this.callMode.bind(db,input.clientId,input.id,localCall.active);
@@ -506,17 +577,51 @@ export class MintBotInputs {
       if(ref&&(ref.delivery==="voice"||ref.delivery==="chat"))return {callId:String(ref.call_id),delivery:ref.delivery as "voice"|"chat"};
     });
   }
-  relayFileRows(bound:HistoryBound){
+  deliveredInputRows(bound:HistoryBound){
     if(!existsSync(this.file))return [];
-    return this.use(db=>db.prepare(`SELECT i.id, i.timestamp, i.rowid AS position FROM inputs i
-      WHERE generation=? AND relay_delivery IS NOT NULL AND state!='cleared' AND timestamp<=? AND rowid<=?
-        AND EXISTS(SELECT 1 FROM file_receipts f WHERE f.owner=i.id AND f.version=1 AND f.identity IS NOT NULL)`)
-      .all(this.generation,bound.at,bound.throughRow).map(r=>({requestId:String(r.id),timestamp:Number(r.timestamp),position:Number(r.position)})));
+    return this.use(db=>db.prepare(`SELECT i.id,i.timestamp,i.rowid AS position,i.relay_delivery
+      FROM inputs i
+      JOIN (
+        SELECT f.owner FROM file_receipts f WHERE f.version=1 AND f.identity IS NOT NULL
+          AND NOT EXISTS(SELECT 1 FROM file_publication_sources s WHERE s.source_id=f.id)
+        UNION
+        SELECT owner FROM file_reply_attachments WHERE generation=?
+      ) delivered ON delivered.owner=i.id
+      WHERE i.generation=? AND i.state!='cleared' AND i.timestamp<=? AND i.rowid<=?
+        AND (i.relay_delivery IS NOT NULL OR i.state NOT IN ('queued','running'))`)
+      .all(this.generation,this.generation,bound.at,bound.throughRow)
+      .map(r=>({requestId:String(r.id),timestamp:Number(r.timestamp),position:Number(r.position),voice:r.relay_delivery!=null})));
   }
   inputOwner(requestId:string){
     if(!existsSync(this.file))return;
     return this.use(db=>db.prepare("SELECT client_id FROM inputs WHERE generation=? AND id=? AND state!='cleared'")
       .get(this.generation,requestId)?.client_id as string|undefined);
+  }
+  candidateInput(requestId:string,owner:string,stage:"record"|"process"):boolean{
+    if(!existsSync(this.file))return false;
+    return this.use(db=>!!db.prepare("SELECT 1 FROM inputs WHERE generation=? AND id=? AND client_id=? "+
+      "AND (state='done' OR (?='record' AND (state='running' OR (state='queued' AND model_read_at IS NOT NULL))))")
+      .get(this.generation,requestId,owner,stage));
+  }
+  privateCandidateRound(requestId:string,owner:string):HistoryBound|undefined{
+    if(!existsSync(this.file))return;
+    return this.use(db=>{
+      const row=db.prepare("SELECT rowid AS position FROM inputs WHERE generation=? AND id=? AND client_id=? AND state='done' "+
+        "AND (source IS NULL OR source='null') AND reply_quote IS NULL AND reply_to_notice IS NULL AND reply_topic_id IS NULL "+
+        "AND call_id IS NULL AND relay_delivery IS NULL AND (files IS NULL OR files='[]')")
+        .get(this.generation,requestId,owner);
+      return row?{at:Number.MAX_SAFE_INTEGER,throughRow:Number(row.position)}:undefined;
+    });
+  }
+  privateCallReplies(callIds:string[],owner:string){
+    if(!callIds.length||!existsSync(this.file))return [];
+    // Only the caller can see private results. A written publication already has its own bubble.
+    return this.use(db=>db.prepare(`SELECT i.call_id,i.id FROM inputs i
+      WHERE i.generation=? AND i.client_id=? AND i.call_id IN (${callIds.map(()=>"?").join(",")})
+      AND i.relay_delivery='voice' AND i.state='done'
+      AND NOT EXISTS(SELECT 1 FROM voice_publications p WHERE p.generation=i.generation AND p.operation=i.id)
+      ORDER BY i.rowid`).all(this.generation,owner,...callIds)
+      .map(r=>({callId:String(r.call_id),requestId:String(r.id)})));
   }
   callRelays(callId:string,owner:string){
     if(!existsSync(this.file))return [];
@@ -542,9 +647,20 @@ export class MintBotInputs {
     });
   }
 
-  markModelRead(id:string): boolean {
+  markModelRead(id:string, steered=false): boolean {
     return this.use(db=>Number(db.prepare(`UPDATE inputs SET model_read_at=? WHERE id=? AND generation=?
-      AND state='running' AND model_read_at IS NULL`).run(Date.now(),id,this.generation).changes)>0);
+      AND (state='running' OR (?=1 AND state='queued')) AND model_read_at IS NULL`).run(Date.now(),id,this.generation,Number(steered)).changes)>0);
+  }
+
+  isNextQueued(id: string) {
+    return this.use(db=>db.prepare("SELECT id FROM inputs WHERE generation=? AND state='queued' ORDER BY rowid LIMIT 1").get(this.generation)?.id === id);
+  }
+
+  /** The SDK branch owns steer admission. An unconsumed request stays queued. */
+  finishSteered(id: string, state: "done" | "failed" | "interrupted" | "stopped", issue?: string) {
+    return this.use(db=>!!db.prepare(`UPDATE inputs SET state=?,issue=?,files=NULL,
+      model_read_at=CASE WHEN ?='done' THEN COALESCE(model_read_at,?) ELSE model_read_at END
+      WHERE generation=? AND id=? AND state='queued'`).run(state,issue??null,state,Date.now(),this.generation,id).changes);
   }
 
   finish(id: string, state: Exclude<InputState, "queued" | "running">, issue?: string): void {
@@ -567,16 +683,16 @@ export class MintBotInputs {
 
   pinChecklists():import("../../shared/mintbot").MintBotPinnedChecklist[] {
     return this.use(db=>{
-      const rows=db.prepare("SELECT c.id,c.ref,i.id item,i.text,i.checked FROM chat_checklists c JOIN chat_checkitems i ON c.id=i.checklist AND c.generation=i.generation WHERE c.generation=? ORDER BY c.rowid DESC,i.rowid").all(this.generation);
+      const rows=db.prepare("SELECT c.id,c.ref,i.id item,i.text,i.checked,e.edge FROM chat_checklists c JOIN chat_checkitems i ON c.id=i.checklist AND c.generation=i.generation LEFT JOIN chat_pin_edges e ON e.generation=c.generation AND e.kind='checklist' AND e.pin_key=c.id WHERE c.generation=? ORDER BY c.rowid DESC,i.rowid").all(this.generation);
       const cards=new Map<string,import("../../shared/mintbot").MintBotPinnedChecklist>();
       for(const row of rows){
-        const id=String(row.id), card:import("../../shared/mintbot").MintBotPinnedChecklist=cards.get(id)??{id,ref:String(row.ref),items:[]};
+        const id=String(row.id), card:import("../../shared/mintbot").MintBotPinnedChecklist=cards.get(id)??{id,ref:String(row.ref),items:[],...(row.edge==="left"||row.edge==="right"?{pinEdge:row.edge}:{})};
         card.items.push({id:String(row.item),text:String(row.text),checked:!!row.checked});cards.set(id,card);
       }
       return [...cards.values()];
     });
   }
-  addPinChecklist(ref:string,texts:string[]):string {
+  addPinChecklist(ref:string,texts:string[],edge?:import("../../shared/mintbot").MintBotPinEdge):string {
     return this.use(db=>{
       db.exec("BEGIN IMMEDIATE");
       try{
@@ -584,6 +700,7 @@ export class MintBotInputs {
         if(prior){db.exec("COMMIT");return String(prior.id);}
         const id=randomUUID();
         db.prepare("INSERT INTO chat_checklists VALUES(?,?,?)").run(this.generation,id,ref);
+        if(edge)db.prepare("INSERT INTO chat_pin_edges VALUES(?,'checklist',?,?)").run(this.generation,id,edge);
         const insert=db.prepare("INSERT INTO chat_checkitems(generation,checklist,id,text) VALUES(?,?,?,?)");
         for(const text of texts)insert.run(this.generation,id,randomUUID(),text);
         db.exec("COMMIT");return id;
@@ -612,6 +729,7 @@ export class MintBotInputs {
       db.exec("BEGIN IMMEDIATE");
       try{
         db.prepare("DELETE FROM chat_checkitems WHERE generation=? AND checklist=?").run(this.generation,id);
+        db.prepare("DELETE FROM chat_pin_edges WHERE generation=? AND kind='checklist' AND pin_key=?").run(this.generation,id);
         const changed=!!db.prepare("DELETE FROM chat_checklists WHERE generation=? AND id=?").run(this.generation,id).changes;
         db.exec("COMMIT");return changed;
       }catch(err){db.exec("ROLLBACK");throw err;}
@@ -620,9 +738,21 @@ export class MintBotInputs {
   pinRefs():string[] {
     return this.use(db=>db.prepare("SELECT ref FROM chat_pins WHERE generation=? ORDER BY rowid DESC").all(this.generation).map(row=>String(row.ref)));
   }
-  setPin(ref:string,pinned:boolean):void {
-    this.use(db=>db.prepare(pinned ? "INSERT OR IGNORE INTO chat_pins(generation,ref) VALUES (?,?)" :
-      "DELETE FROM chat_pins WHERE generation=? AND ref=?").run(this.generation,ref));
+  pinEdges() {
+    return this.use(db=>new Map(db.prepare("SELECT pin_key,edge FROM chat_pin_edges WHERE generation=? AND kind='reply'").all(this.generation)
+      .flatMap(row=>row.edge==="left"||row.edge==="right"?[[String(row.pin_key),row.edge as import("../../shared/mintbot").MintBotPinEdge] as const]:[])));
+  }
+  setPin(ref:string,pinned:boolean,edge?:import("../../shared/mintbot").MintBotPinEdge):void {
+    this.use(db=>{
+      db.exec("BEGIN IMMEDIATE");
+      try {
+        const {changes}=db.prepare(pinned ? "INSERT OR IGNORE INTO chat_pins(generation,ref) VALUES (?,?)" :
+          "DELETE FROM chat_pins WHERE generation=? AND ref=?").run(this.generation,ref);
+        if(pinned && changes && edge)db.prepare("INSERT OR REPLACE INTO chat_pin_edges VALUES(?,'reply',?,?)").run(this.generation,ref,edge);
+        if(!pinned || (changes && !edge))db.prepare("DELETE FROM chat_pin_edges WHERE generation=? AND kind='reply' AND pin_key=?").run(this.generation,ref);
+        db.exec("COMMIT");
+      }catch(error){db.exec("ROLLBACK");throw error;}
+    });
   }
 
   userReactions(refs: string[]): Map<string,string> {
@@ -662,25 +792,47 @@ export class MintBotInputs {
         db.prepare("DELETE FROM chat_checklists WHERE generation=?").run(this.generation);
         db.prepare("DELETE FROM chat_user_reactions WHERE generation=?").run(this.generation);
         db.prepare("DELETE FROM chat_pins WHERE generation=?").run(this.generation);
+        db.prepare("DELETE FROM chat_pin_edges WHERE generation=?").run(this.generation);
+        db.prepare("DELETE FROM group_forwards WHERE generation=?").run(this.generation);
         db.prepare("DELETE FROM voice_publications WHERE generation=?").run(this.generation);
         db.prepare("DELETE FROM voice_relay_refs WHERE generation=?").run(this.generation);
         db.prepare("DELETE FROM voice_mode_events WHERE generation=?").run(this.generation);
+        db.prepare("DELETE FROM mintbot_execution_targets WHERE generation=?").run(this.generation);
         db.prepare("DELETE FROM task_authorities WHERE generation=?").run(this.generation);
         db.prepare(`UPDATE inputs SET text='',files=NULL,names=NULL,pasted_text_refs=NULL,source=NULL,client_id=NULL,issue=NULL,
           call_id=NULL,call_image_count=NULL,relay_delivery=NULL,reply_quote=NULL,cutoff=NULL,reply_to_notice=NULL,reply_topic_id=NULL,model_read_at=NULL,state='cleared' WHERE generation=?`).run(this.generation);
         db.prepare("DELETE FROM reply_read_state WHERE generation=?").run(this.generation);
+        // Keep the one-time receipt after reset, but remove its reference and copy.
+        db.prepare("UPDATE channel_welcome SET generation=NULL,reply_entry=NULL,text=NULL WHERE generation=?").run(this.generation);
         db.prepare("DELETE FROM remote_session_submissions WHERE generation=?").run(this.generation);
         db.prepare("DELETE FROM session_creations WHERE generation=?").run(this.generation);
         db.prepare("DELETE FROM mintbot_topic_refs WHERE generation=?").run(this.generation);
         db.prepare("DELETE FROM mintbot_topics WHERE generation=?").run(this.generation);
         db.prepare("DELETE FROM mintbot_follow_ups WHERE generation=?").run(this.generation);
         db.prepare("DELETE FROM mintbot_research_window WHERE generation=?").run(this.generation);
+        db.prepare("DELETE FROM mintbot_discovery_proposals WHERE generation=?").run(this.generation);
         db.prepare("DELETE FROM mintbot_plan_refs WHERE generation=?").run(this.generation);
         db.exec("COMMIT");
       } catch (error) {
         db.exec("ROLLBACK");
         throw error;
       }
+    });
+  }
+
+  /** Onboarding is a host-wide receipt, never another model turn. */
+  recordChannelWelcome(requestId: string, entryId: string, text: string): boolean {
+    return this.use(db => Number(db.prepare(`INSERT OR IGNORE INTO channel_welcome(singleton,generation,reply_entry,text)
+      SELECT 1,?,?,? WHERE NOT EXISTS(
+        SELECT 1 FROM inputs WHERE generation=? AND id<>? AND client_id IS NOT NULL AND state='done'
+          AND relay_delivery IS NULL AND call_id IS NULL
+      )`).run(this.generation,entryId,text,this.generation,requestId).changes)>0);
+  }
+
+  channelWelcome(): { entryId: string; text: string } | undefined {
+    return this.use(db => {
+      const row=db.prepare("SELECT reply_entry,text FROM channel_welcome WHERE singleton=1 AND generation=?").get(this.generation);
+      if (typeof row?.reply_entry==="string" && typeof row.text==="string") return {entryId:row.reply_entry,text:row.text};
     });
   }
 

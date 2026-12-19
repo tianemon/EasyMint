@@ -11,7 +11,6 @@ import path from "node:path";
 import { dropLegacyEncryptedApiKeys } from "./settings-legacy";
 import { apiKeysFromDisk, readExternalField, writeExternalField } from "./em-settings-schema";
 import { emHome, emAgentDir } from "../utils/paths";
-import { PLAYWRIGHT_MCP_DEFAULT_ARGS } from "../utils/playwright-mcp";
 // em-settings.json 是 store / native-config / 本模块**共用**的文件：写入必须走同一把目录锁
 // 并原子写——否则双实例（EM 没有单实例锁）会互相覆盖，且 writeFileSync 写一半被杀会留下
 // 半截 JSON，下次启动直接报「配置损坏」。见下方各写入点。
@@ -30,7 +29,6 @@ export interface McpServerStatus {
   name: string;
   state: "connected" | "connecting" | "failed" | "disabled" | "pending" | "idle" | "disconnected" | "needs-auth" | "closed";
   toolCount?: number;
-  browserCompatibility?: boolean;
   /** 脱敏后的失败原因（仅 failed 时有） */
   error?: string;
 }
@@ -534,45 +532,6 @@ export function toggleMcpServer(name: string, enabled: boolean): void {
     writeExternalField(data, "hiddenMcpServers", list);
     atomicWrite(emSettingsPath(), JSON.stringify(data, null, 2));
   } finally { release(); }
-}
-
-// ── Seed built-in MCP configs ─────────────────────
-
-const DEFAULT_PLAYWRIGHT_MCP: McpServerConfig = {
-  type: "stdio",
-  command: "npx",
-  args: [...PLAYWRIGHT_MCP_DEFAULT_ARGS],
-};
-
-/** Seed Playwright in the existing MCP config and update the exact legacy preset.
- *  与 Claude Code 解耦:EM 配置独立存 ~/.easymint/agent/mcp.json（与 Pi 的 agentDir 同层）。
- *  首次启动时若旧共享配置(~/.claude/.claude.json)存在 → 一次性迁移导入,此后不再读写 CC 配置。 */
-export function seedDefaultMcp(): void {
-  // 走生效路径：迁移未完成时旧位置才是正在被读的那份，往新位置播种会把配置劈成两份
-  const configPath = userMcpPath();
-  const configDir = path.dirname(configPath);
-  if (!existsSync(configDir)) mkdirSync(configDir, { recursive: true });
-
-  let data: Record<string, unknown> = {};
-  if (existsSync(configPath)) {
-    // 损坏的配置不在这里"修复"：宁可本次不播种，也不能用默认值覆盖用户文件
-    try { data = JSON.parse(readFileSync(configPath, "utf-8")); }
-    catch (error) { console.error(`[mcp] 配置不是合法 JSON，已跳过默认服务器播种 (${configPath}):`, (error as Error).message); return; }
-  }
-
-  const existing: Record<string, McpServerConfig> =
-    (data.mcpServers as Record<string, McpServerConfig>) || {};
-
-  const playwright = existing.playwright;
-  const legacyPlaywright = playwright && Object.keys(playwright).length === 3
-    && playwright.type === "stdio" && playwright.command === "npx"
-    && Array.isArray(playwright.args) && playwright.args.length === 2
-    && playwright.args[0] === "@playwright/mcp@latest" && playwright.args[1] === "--headless";
-  if (!playwright || legacyPlaywright) {
-    existing.playwright = DEFAULT_PLAYWRIGHT_MCP;
-    data.mcpServers = existing;
-    atomicWrite(configPath, JSON.stringify(data, null, 2));
-  }
 }
 
 // ── 粘贴导入解析（对齐 claude mcp add-json / 用户粘贴 README 片段的习惯） ────

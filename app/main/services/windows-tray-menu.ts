@@ -1,7 +1,7 @@
 import {BrowserWindow,screen,type Point} from "electron";
 
-/** Keep the Win32 tray independently accessible, even if every workspace window is hidden. */
-export function showWindowsTrayMenu(renderer:string,position:Point,labels:string[],run:(index:number)=>void,fallback:()=>void):()=>void {
+/** Keep the desktop tray independently accessible, even if every workspace window is hidden. */
+export function showDesktopTrayMenu(renderer:string,position:Point,labels:string[],run:(index:number)=>void,fallback:()=>void):()=>void {
   const page=new URL("companion-menu/tray.html",renderer);
   for(const label of labels)page.searchParams.append("item",label.slice(0,120));
   const point=position;
@@ -28,7 +28,7 @@ export function showWindowsTrayMenu(renderer:string,position:Point,labels:string
   wc.on("before-input-event",(event,input)=>{
     if(input.type==="keyDown"&&input.key==="Escape"){event.preventDefault();close();}
   });
-  wc.once("render-process-gone",close);
+  wc.once("render-process-gone",fail);
   menu.once("blur",close);
   void menu.loadURL(page.href).then(async()=>{
     if(menu.isDestroyed())return;

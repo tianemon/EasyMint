@@ -2,8 +2,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import { RESEARCH_TEMPLATE_ID } from "../../shared/agent-templates";
-import { callableTemplates, prepareTemplate, assertBundledRole } from "./agent-templates";
+import { prepareWorkScope, assertBundledRole, sameTemplateHistory } from "./agent-templates";
 import { bindWorkerToolset } from "./tool-registry";
 vi.mock("electron", () => ({ app: { isPackaged: false } }));
 
@@ -11,35 +10,25 @@ let home: string;
 beforeEach(() => { home = fs.mkdtempSync(path.join(os.tmpdir(), "em-role-catalog-")); vi.stubEnv("EASYMINT_HOME", home); });
 afterEach(() => { vi.unstubAllEnvs(); fs.rmSync(home, { recursive: true, force: true }); });
 
-it("shares the packaged roles and rejects the retired Designer ID", () => {
-  const em = callableTemplates("em"), bot = callableTemplates("mintbot", "materials");
-  const research = prepareTemplate(bot, RESEARCH_TEMPLATE_ID);
-  expect(bot.list().items.map(item => item.id)).toEqual([RESEARCH_TEMPLATE_ID]);
-  expect(prepareTemplate(em, RESEARCH_TEMPLATE_ID)).toEqual(research);
-  expect(JSON.stringify(em.list())).not.toContain(research.prompt);
-  expect(bot.resolve({kind:"template",id:"builder"})).toMatchObject({ok:false,code:"wrong_route"});
-  expect(em.resolve({kind:"template",id:"mint-designer"})).toMatchObject({ok:false,code:"unavailable"});
-  expect(callableTemplates("mintbot").resolve({kind:"template",id:"mint-designer"})).toMatchObject({ok:false,code:"unavailable"});
+it("rejects every persisted role template without rewriting it", () => {
+  for (const profile of ["project-work", "web-research"] as const) {
+    const current = prepareWorkScope(profile);
+    expect(() => assertBundledRole(current)).not.toThrow();
+    expect(() => assertBundledRole({...current, prompt:"OLD_USER_OVERRIDE"})).toThrow("不能继续运行");
+    for (const id of ["default-builder", "default-evaluator", "builtin:web-research", "mint-designer", "custom"]) {
+      const stored = {...current, template:{id,revision:"old"}};
+      expect(() => assertBundledRole(stored)).toThrow("不能继续运行");
+      expect(sameTemplateHistory(stored, current)).toBe(false);
+      expect(stored.template).toEqual({id,revision:"old"});
+    }
+  }
   expect(fs.readdirSync(home)).toEqual([]);
-});
-
-it("refuses stored roles outside the current packaged definition, including unrecognized IDs and changed prompt text", () => {
-  const catalog = callableTemplates("mintbot","materials");
-  const role = prepareTemplate(catalog, RESEARCH_TEMPLATE_ID);
-  expect(() => assertBundledRole(role)).not.toThrow();
-  const earlier = {...role, template:{id:RESEARCH_TEMPLATE_ID,revision:"previous-metadata-format"}};
-  expect(() => assertBundledRole(earlier)).not.toThrow();
-  expect(earlier.template.revision).toBe("previous-metadata-format");
-  expect(() => assertBundledRole({...earlier, profileRevision:"different-capabilities"})).toThrow("内置定义");
-  expect(() => assertBundledRole({...role, prompt:"OLD_USER_OVERRIDE"})).toThrow("内置定义");
-  expect(() => assertBundledRole({...role, template:{id:"user-role",revision:"old"}})).toThrow("内置目录");
-  expect(() => assertBundledRole({...role, template:null})).toThrow();
 });
 
 it("enforces the final tool list and live mode before an admitted command starts", async () => {
   let mode = "full";
   const check = vi.fn(), authorize = vi.fn(async () => ({behavior:"allow" as const, executionPolicy: {} as never}));
-  const role = prepareTemplate(callableTemplates("mintbot","project"), "builder");
+  const role = prepareWorkScope("project-work");
   const bound = bindWorkerToolset({caller:"mintbot",role,cwd:home,owner:"worker",getMode:()=>mode,check,authorize});
   const ctx = {signal:new AbortController().signal,toolUseID:"fixture"};
   expect(await bound.authorizeExternal("custom_external",{},ctx)).toMatchObject({behavior:"deny"});
@@ -49,4 +38,22 @@ it("enforces the final tool list and live mode before an admitted command starts
   if(permission.behavior==="allow") expect(()=>permission.assertExecutionCanStart!()).toThrow();
   expect(await bound.authorize("write",{path:"x"},ctx)).toMatchObject({behavior:"deny"});
   expect(authorize).toHaveBeenCalledTimes(1);
+});
+
+it("admits browser tools only for live EM project work", async () => {
+  let mode = "standard";
+  const role = prepareWorkScope("project-work");
+  const base = { caller: "em" as const, role, cwd: home, owner: "worker", getMode: () => mode,
+    check: () => {}, authorize: async () => ({ behavior: "allow" as const }) };
+  const bound = bindWorkerToolset(base);
+  const context = { signal: new AbortController().signal, toolUseID: "browser-check" };
+  for (const name of ["show_prototype", "browser", "web_search", "web_fetch"]) {
+    mode = "standard";
+    expect(bound.admits(name)).toBe(true);
+    expect((await bound.authorize(name, {}, context)).behavior).toBe("allow");
+    expect(bindWorkerToolset({ ...base, role: { ...role, disableWeb: true } }).admits(name)).toBe(false);
+    mode = "readonly";
+    expect((await bound.authorize(name, {}, context)).behavior).toBe("deny");
+    expect(bindWorkerToolset(base).admits(name)).toBe(false);
+  }
 });

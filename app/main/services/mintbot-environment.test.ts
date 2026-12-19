@@ -105,9 +105,13 @@ it("requires a direct choice for a different scan root and otherwise exposes onl
   const rootQuery={action:"find_projects",root:other};
   const allowed=await callTool(`请在 \`${other}\` 查找未登记工程`);
   await expect(allowed(rootQuery)).resolves.toMatchObject({scope:"user_selected_directory",candidates:[{name:"other"}]});
-  for(const text of ["查找未登记工程",`同事说在 \`${other}\` 查找未登记工程`,`不要在 \`${other}\` 查找未登记工程`,`在 \`${other}\` 开发，查找未登记工程`]){
+  for(const text of ["查找未登记工程",`范围是 ${other}-unrelated`,`仅供参考：${other}`]){
     const query=await callTool(text);
     await expect(query(rootQuery)).rejects.toThrow("本轮用户明确指定");
+  }
+  for (const text of [`${other}，也算上这里。`, `换成 ${other} 吧。`]) {
+    const query=await callTool(text);
+    await expect(query(rootQuery)).resolves.toMatchObject({scope:"user_selected_directory"});
   }
   project("available");
   for (const text of ["看看还能开哪些。", "接着刚才的，再找一遍。"]) {
@@ -129,14 +133,15 @@ it("allows a contextual scan of an already configured child, but not symlink esc
     await expect(query({action:"find_projects",root:link})).rejects.toThrow("范围超出");
   }
   const background=await callTool("明早提醒我开会。",{background:true});
-  await expect(background({action:"find_projects",root:child})).resolves.toMatchObject({status:"scope_only"});
+  await expect(background({action:"find_projects",root:child})).resolves.toMatchObject({candidates:[{name:"child"}]});
+  await expect(background({action:"find_projects",root:other})).rejects.toThrow("范围超出");
 });
 
-it("does not let background output expand an unrelated request into a directory scan or fresh runtime probe",async()=>{
+it("honors the model’s refresh flag and bounded project query without parsing the request",async()=>{
   project("private-project-name");
   const runtime=vi.fn(async()=>({sampledAt:1,tools:[],cached:true,limited:false}));
   const tool=await callTool("明早提醒我开会。",{background:true,runtime});
-  expect(await tool({action:"find_projects"})).toEqual({scope:"configured_project_root",status:"scope_only"});
+  expect(await tool({action:"find_projects"})).toMatchObject({scope:"configured_project_root",candidates:[{name:"private-project-name"}]});
   await tool({action:"query",refresh:true});
-  expect(runtime).toHaveBeenCalledWith(undefined,false,expect.any(AbortSignal));
+  expect(runtime).toHaveBeenCalledWith(undefined,true,expect.any(AbortSignal));
 });

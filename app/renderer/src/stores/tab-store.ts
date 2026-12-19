@@ -22,6 +22,8 @@ interface TabState {
   tabs: Tab[];
   activeTabId: string | null;
   runningSessions: Set<string>;
+  completedSessions: Set<string>;
+  setSessionCompleted: (sessionId: string, completed: boolean) => void;
   openTab: (tab: Tab) => void;
   closeTab: (id: string, suppressDefaultTab?: boolean) => void;
   setActiveTab: (id: string) => void;
@@ -57,6 +59,14 @@ export const useTabStore = create<TabState>()(
       tabs: [],
       activeTabId: null,
       runningSessions: new Set<string>(),
+      completedSessions: new Set<string>(),
+      setSessionCompleted: (id, completed) => {
+        const current = get().completedSessions;
+        if (current.has(id) === completed) return;
+        const next = new Set(current);
+        if (completed) next.add(id); else next.delete(id);
+        set({ completedSessions: next });
+      },
 
       openTab: (tab) => {
         const { tabs } = get();
@@ -115,7 +125,7 @@ export const useTabStore = create<TabState>()(
 
       setActiveTab: (id) => set({ activeTabId: id }),
 
-      clearTabs: () => set({ tabs: [], activeTabId: null }),
+      clearTabs: () => set({ tabs: [], activeTabId: null, completedSessions: new Set() }),
 
       setDirty: (id, dirty) => set((s) => ({
         tabs: s.tabs.map((t) => (t.id === id ? { ...t, dirty } : t)),
@@ -129,6 +139,11 @@ export const useTabStore = create<TabState>()(
         const next = new Set(s.runningSessions);
         if (running) next.add(sessionId);
         else next.delete(sessionId);
+        if (running && s.completedSessions.has(sessionId)) {
+          const completedSessions = new Set(s.completedSessions);
+          completedSessions.delete(sessionId);
+          return { runningSessions: next, completedSessions };
+        }
         return { runningSessions: next };
       }),
 

@@ -76,6 +76,18 @@ export interface RemoteProject extends RemoteOpenProject {
   open: boolean;
 }
 
+/** Lightweight list status, independent of a chat's message-stream subscription. */
+export interface RemoteSessionRunning {
+  projectId: string;
+  sessionId: string;
+  running: boolean;
+}
+
+export interface RemoteSessionRunningSnapshot {
+  running: boolean;
+  runningEventSequence: number;
+}
+
 export interface RemotePendingAsk {
   requestId: string;
   sessionId: string;

@@ -76,3 +76,32 @@ it("removes project tabs from the visible and keyboard surfaces while MiBo prese
     expect(strip.querySelector(".active")?.textContent).toContain("First");expect(titles()).toEqual(["First","two.md"]);expect(main.hidden).toBe(false);
   }finally{await act(async()=>root.unmount());host.remove();useTabStore.setState(previous);useTabStore.persist.setOptions({storage:previousStorage});Object.assign(window,{electronAPI:before});vi.unstubAllGlobals();}
 });
+
+it("shows a private, deduplicated group warning even when MiBo is closed", async () => {
+  const { ToastHost } = await import("./ui/Toast");
+  const { uiText } = await import("../lib/i18n");
+  const before = window.electronAPI;
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  vi.useFakeTimers();
+  let notify!: Parameters<NonNullable<typeof window.electronAPI.mintBot.onGroupTrafficAlert>>[0];
+  const off = vi.fn();
+  Object.assign(window, {electronAPI:{mintBot:{onGroupTrafficAlert:(fn:typeof notify)=>{notify=fn;return off;}}}});
+  const host = document.body.appendChild(document.createElement("div"));
+  const root = createRoot(host);
+  const at = Date.now();
+  const row = {channel:"qq" as const, groupId:"private-group", received:8, blocked:1, lastAt:at,
+    alert:{id:"incident-1",kind:"member" as const,member:"private-member",at,lastAt:at,count:8}};
+  try {
+    await act(async()=>root.render(<MiBoWorkspaceRoot><ToastHost/></MiBoWorkspaceRoot>));
+    await act(async()=>notify(row));
+    expect(host.textContent).toContain(uiText("mintbot.connections.groupTrafficNoticeTitle"));
+    expect(host.textContent).not.toContain("private-");
+    await act(async()=>{await vi.advanceTimersByTimeAsync(2600);notify(row);});
+    expect(host.textContent).toBe("");
+    await act(async()=>notify({...row,alert:{...row.alert,id:"incident-2"}}));
+    expect(host.textContent).toContain(uiText("mintbot.connections.groupTrafficNoticeBody"));
+  } finally {
+    await act(async()=>root.unmount());host.remove();Object.assign(window,{electronAPI:before});vi.useRealTimers();vi.unstubAllGlobals();
+  }
+  expect(off).toHaveBeenCalledOnce();
+});

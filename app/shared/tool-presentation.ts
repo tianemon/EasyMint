@@ -48,8 +48,9 @@ export function toolPresentation(content: string | undefined, details?: unknown,
     } catch { /* A malformed third-party result remains ordinary visible output. */ }
   }
   // Old sessions retain their original text; only this adapter knows legacy labels.
-  if (isError && content.includes("操作被阻止：")) {
-    const legacy = content.slice(content.indexOf("操作被阻止："));
+  // Legacy denials have a complete, ordered envelope. Quoted fragments are ordinary output.
+  if (isError && /^(?:Error: )?操作被阻止：[^\n]+\n模式：[^\n]+\n操作：[^\n]+\n目标：[^\n]*\n规则：[^\n]+\n阶段：执行前\s*$/u.test(content)) {
+    const legacy = content.replace(/^Error: /, "");
     const rule = /^规则：(.*)$/m.exec(legacy)?.[1];
     const storedMode = /^模式：(.*)$/m.exec(legacy)?.[1] ?? "";
     const legacyModes: Record<string, string> = {
@@ -66,7 +67,7 @@ export function toolPresentation(content: string | undefined, details?: unknown,
   }
   const marker = "\n\n变更内容:\n";
   const index = content.indexOf(marker);
-  if (index >= 0) return { kind: "edit_diff", diff: content.slice(index + marker.length) };
+  if (index >= 0 && /^Successfully (?:edited|replaced)\b[^\n]*$/u.test(content.slice(0, index))) return { kind: "edit_diff", diff: content.slice(index + marker.length) };
   return undefined;
 }
 

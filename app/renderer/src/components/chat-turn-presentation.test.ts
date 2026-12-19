@@ -285,6 +285,15 @@ describe("identity timing independent of disclosure", () => {
     expect(buildTurnPresentations(messages, false).size).toBe(0);
     expect(buildTurnTimings(messages, false).get(1)).toEqual({ first: 1, startedAt: 0, durationMs: 62000, active: false });
   });
+  it("keeps a direct answer's own elapsed time while the next question is waiting or streaming", () => {
+    const messages = [question, ai(2, [text("answer")], { durationMs: 6546 }), { ...question, id: 3, timestamp: 10000 }];
+    for (const history of [messages, [...messages, ai(4,[text("streaming")],{streaming:true,stopReason:undefined})]]) {
+      const timings = buildTurnTimings(history,true);
+      expect(buildTurnPresentations(history,true).has(1)).toBe(false);
+      expect(timings.get(1)).toMatchObject({first:1,active:false,durationMs:8546});
+      if (history.length > 3) expect(timings.get(3)?.active).toBe(true);
+    }
+  });
   it("uses the final run duration when a warning prevents process folding", () => {
     const messages = [question, ai(2, [text("checking", "commentary")], { durationMs: 1000 }),
       ai(3, [text("answer")], { imageStripped: true, turnDurationMs: 75000, durationMs: 2000 })];

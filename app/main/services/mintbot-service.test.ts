@@ -1,10 +1,10 @@
 import { SessionManager } from "@earendil-works/pi-coding-agent";
-import { fauxAssistantMessage } from "@earendil-works/pi-ai/providers/faux";
+import { fauxAssistantMessage, fauxToolCall } from "@earendil-works/pi-ai/providers/faux";
 import type { AssistantMessage } from "@earendil-works/pi-ai";
 import { AsyncLocalStorage } from "node:async_hooks";
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { EventEmitter } from "node:events";
-import { mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
@@ -19,7 +19,7 @@ import { mintBotWakeText } from "./mintbot-event-journal";
 import { memoryFile } from "./memory/markdown";
 import { writeDocument } from "./memory/document-store";
 import { ScheduledTasks, type RunScheduledChat } from "./schedule/service";
-import { botConfiguration, botSessionFile, botTaskFile } from "./mintbot-generation";
+import { botChildSessionFile, botConfiguration, botSessionFile, botTaskFile } from "./mintbot-generation";
 type Register = typeof import("./__fixtures__/mintbot-test-host").registerMintBot;
 
 const fixture = {
@@ -46,6 +46,7 @@ vi.mock("electron", async () => {
   class Window extends Emitter {
     id = 2;
     webContents = Object.assign(new EventEmitter(), {
+      ipc: { handle: vi.fn() },
       id: 2, isDestroyed: () => false, send: vi.fn(), setWindowOpenHandler: vi.fn(),
     });
     isDestroyed = () => false;
@@ -111,7 +112,7 @@ vi.mock("./pi-sdk", () => ({
   getSessionManagerClassLite: async () => SessionManager,
   getSessionManagerClass: async () => ({
     inMemory: SessionManager.inMemory,
-    open: (...args: unknown[]) => ({ getBranch:()=>[],appendContextEdit:vi.fn(),appendCustomMessageEntry:vi.fn(),buildSessionProjection: () => ({ messages: [] }), ...fixture.open(...args) }),
+    open: (...args: unknown[]) => ({ isPersisted:()=>false, getHeader:()=>undefined, getBranch:()=>[],appendContextEdit:vi.fn(),appendCustomMessageEntry:vi.fn(),buildSessionProjection: () => ({ messages: [] }), ...fixture.open(...args) }),
     create: () => ({ setSessionFile: vi.fn(),getBranch:()=>[],appendContextEdit:vi.fn(),appendCustomMessageEntry:vi.fn(),buildSessionProjection: () => ({ messages: [] }) }),
   }),
   getPiTokenEstimator: async () => () => 1,
@@ -315,7 +316,7 @@ it("reads the current device scope when a queued chat starts", async () => {
       if (value === "queued") {
         for (const [name, input] of [
           ["project_session_read", {action:"list_projects"}],
-          ["dispatch_agent", {role:"research", title:"unauthorized", instruction:"must not run"}],
+          ["dispatch_agent", {contextScope:"public", title:"unauthorized", instruction:"must not run"}],
           ["create_scheduled_task", {title:"unauthorized",instructions:"must not run",kind:"agent",repeat:"daily",time:"09:00"}],
           ["request_project_access", {deviceId:second.id}],
         ] as const) {
@@ -346,7 +347,9 @@ it("reads the current device scope when a queued chat starts", async () => {
     unblock();
     await vi.waitFor(() => expect(toolsByTurn.get("queued")?.map(t => t.name)).toContain("list_mibo_devices"));
     const schemas = (value: string) => toolsByTurn.get(value)?.map(({name, description, parameters}) => ({name, description, parameters}));
-    expect(schemas("queued")).toEqual(schemas("first"));
+    expect(schemas("first")?.map(tool => tool.name)).toContain("record_follow_up_signal");
+    expect(schemas("queued")?.map(tool => tool.name)).not.toContain("record_follow_up_signal");
+    expect(schemas("queued")).toEqual(schemas("first")?.filter(tool => tool.name !== "record_follow_up_signal"));
     await vi.waitFor(() => expect([...denied.keys()]).toEqual(["project_session_read", "dispatch_agent", "create_scheduled_task", "request_project_access"]));
     expect(schedules.list()).toEqual([]);
     expect(approval).not.toHaveBeenCalled();
@@ -357,7 +360,7 @@ it("reads the current device scope when a queued chat starts", async () => {
   }
 });
 
-async function scheduledFixture(device?: Parameters<Register>[6]) {
+async function scheduledFixture(device?: Parameters<Register>[6],headless?:Parameters<Register>[8]) {
   const dir = botRoot();
   const generation = randomUUID();
   writeFileSync(path.join(dir, "control.json"), JSON.stringify({ enabled: true, generation }));
@@ -375,10 +378,180 @@ async function scheduledFixture(device?: Parameters<Register>[6]) {
     file: path.join(dir, "schedule-fixture.sqlite"), workspace: () => ({ cwd: dir, directoryId: "fixture" }),
     execute: (task, run) => runInChat(task, run), notify, changed: () => {},
   });
-  const runInChat: RunScheduledChat = await startHost(device, schedules);
+  const runInChat: RunScheduledChat = await startHost(device, schedules, headless);
   const inputs = new MintBotInputs(dir, generation);
   return { journal, schedules, generation, notify, inputs };
 }
+
+it("appends a fixed reminder without devices or a model and keeps it on a fresh history read", async () => {
+  const { journal, schedules, generation, notify } = await scheduledFixture();
+  const requestId = randomUUID();
+  const text = "该关窗了。";
+  const file = botSessionFile(botRoot(), generation);
+  journal.appendMessage({role:"user",content:"到点提醒我关窗。",timestamp:Date.now()});
+  vi.useFakeTimers({ toFake: ["Date"] });
+  try {
+    vi.setSystemTime(new Date("2026-12-06T01:00:00Z"));
+    const task = schedules.createForBot({ title:"关窗", instructions:text, kind:"reminder", reminderDelivery:"notification",
+      schedule:{repeat:"once",time:"09:01",timeZone:"Asia/Shanghai",date:"2026-12-06"} },
+      {kind:"mintbot",generation,requestId}, "no-device-fixed-reminder");
+    schedules.start();
+    vi.setSystemTime(task.nextAt!);
+    schedules.wake();
+    await vi.waitFor(() => expect(schedules.read(task.id,generation)?.runs).toMatchObject([{state:"completed",result:text}]));
+    const result = await call("view") as MintBotView;
+    expect(result.messages.filter(message => message.text === text)).toMatchObject([{role:"assistant"}]);
+    expect(notify).toHaveBeenCalledOnce();
+    expect(fixture.create).not.toHaveBeenCalled();
+
+    const runId = schedules.read(task.id,generation)!.runs[0].id;
+    const reschedule = await startHost(undefined,schedules); // Fresh chat subscriber/runtime, not the earlier notification.
+    const duplicate = await reschedule(task,{id:runId,at:task.nextAt!,signal:new AbortController().signal,started(){}});
+    expect(duplicate).toMatchObject({ presentedInChat:true });
+    const reconnected = await call("view") as MintBotView;
+    expect(reconnected.messages.filter(message => message.text === text)).toMatchObject([{role:"assistant"}]);
+    const context = SessionManager.open(file,path.dirname(file)).buildSessionProjection().messages;
+    expect(context.filter(message => message.role === "custom" && message.customType === "mintbot-fixed-reminder"))
+      .toMatchObject([{content:"[系统消息]-[已发送给用户的定时提醒]\n"+text}]);
+    await expect(reschedule({...task,sessionTarget:{kind:"mintbot",generation:randomUUID(),requestId}},
+      {id:randomUUID(),at:task.nextAt!,signal:new AbortController().signal,started(){}})).resolves.toMatchObject({interrupted:true});
+    await expect(reschedule(task,{id:randomUUID(),at:task.nextAt!,signal:new AbortController().signal,started(){}}))
+      .resolves.toMatchObject({presentedInChat:true});
+    const repeated = (await call("view") as MintBotView).messages.filter(message => message.text === text);
+    expect(repeated).toHaveLength(2);
+    expect(new Set(repeated.map(message => message.ref)).size).toBe(2);
+    expect(notify).toHaveBeenCalledOnce();
+    expect(fixture.create).not.toHaveBeenCalled();
+  } finally {
+    await schedules.close();
+    vi.useRealTimers();
+  }
+});
+
+it("reads the same owned conversation during a genuine scheduled wake and rejects expired execution tools", async () => {
+  const {journal,schedules,generation,inputs}=await scheduledFixture();
+  const owner=randomUUID();
+  let historical:ToolDefinition|undefined;
+  let readInWake="";
+  let historicalRead="";
+  let originLeaf:string|null=null;
+  const readArgs={action:"read_conversation",kind:"main",turnRef:generation+":input/"+owner};
+  const original="检查看板，上午再继续。";
+  fixture.create.mockImplementation(async ({customTools}:{customTools:ToolDefinition[]})=>{
+    const messages:unknown[]=[];
+    const assistant=(text:string)=>{const message=fauxAssistantMessage(text);messages.push(message);journal.appendMessage(message);};
+    const tool=customTools.find(item=>item.name==="project_session_read")!;
+    return {session:{messages,sessionManager:journal,
+      async prompt(value:string){
+        journal.appendMessage({role:"user",content:value,timestamp:Date.now()});
+        if(value==="读取早先的定时执行"){
+          const plan=schedules.list(generation)[0]!;
+          const selected=plan.runs.at(-1)!;
+          const output=await tool.execute("read-run",{action:"read_conversation",kind:"schedule",taskId:plan.task.id,runId:selected.id},undefined,undefined,{} as never);
+          historicalRead=(output.content[0] as {text:string}).text;
+          await expect(tool.execute("mismatch",{action:"read_conversation",kind:"schedule",taskId:plan.task.id,runId:randomUUID()},undefined,undefined,{} as never)).rejects.toThrow("找不到");
+          assistant("看到的是早先执行的原始记录。");
+        }else assistant("保留原始看板结果。");
+      },
+      async sendCustomMessage(message:{customType:string;content:string;display:boolean;details:object}){
+        historical=tool;
+        journal.appendCustomMessageEntry(message.customType,message.content,message.display,message.details);
+        const result=await tool.execute("read-own",readArgs,undefined,undefined,{} as never);
+        readInWake=(result.content[0] as {text:string}).text;
+        await expect(tool.execute("read-foreign",{...readArgs,turnRef:"other:input/"+owner},undefined,undefined,{} as never)).rejects.toThrow("当前私聊");
+        assistant("计划执行结束。");
+      },
+    }};
+  });
+  vi.useFakeTimers({toFake:["Date"]});
+  try{
+    vi.setSystemTime(new Date("2026-12-06T00:59:00Z"));
+    await call("send",{requestId:owner,text:original,boundary:{generation,sequence:0}});
+    await vi.waitFor(()=>expect(inputs.pending()).toBe(false));
+    originLeaf=journal.getLeafId();
+    const plan=schedules.createForBot({title:"核对看板",instructions:"第一版计划正文",kind:"agent",schedule:{repeat:"daily",time:"09:00",timeZone:"Asia/Shanghai"}},
+      {kind:"mintbot",generation,requestId:owner},"scheduled-transcript");
+    schedules.start();
+    vi.setSystemTime(plan.nextAt!);
+    schedules.wake();
+    await vi.waitFor(()=>expect(schedules.read(plan.id,generation)?.runs[0]).toMatchObject({state:"completed",result:"计划执行结束。"}));
+    expect(readInWake).toContain(original);
+    expect(readInWake).toContain("保留原始看板结果。");
+    await expect(historical!.execute("expired",readArgs,undefined,undefined,{} as never)).rejects.toThrow();
+    schedules.patch(plan.id,{instructions:"修改后的计划正文"},generation,plan.revision);
+    await call("send",{text:"读取早先的定时执行",boundary:{generation,sequence:0}});
+    await vi.waitFor(async()=>expect(JSON.stringify(await call("view"))).toContain("看到的是早先执行的原始记录。"));
+    expect(historicalRead).toContain(original);
+    expect(historicalRead).toContain("第一版计划正文");
+    expect(historicalRead).not.toMatch(/修改后的计划正文|\[系统消息\]/);
+    // Simulate the original execution leaving the active journal while its scheduler receipt remains.
+    journal.branch(originLeaf!);
+    historicalRead="";
+    await call("send",{text:"读取早先的定时执行",boundary:{generation,sequence:0}});
+    await vi.waitFor(()=>expect(historicalRead).toContain("这一轮未留存可单独核对的计划原文"));
+    expect(historicalRead).toContain("计划执行结束。");
+    expect(historicalRead).not.toMatch(/第一版计划正文|修改后的计划正文/);
+  }finally{await schedules.close();vi.useRealTimers();}
+});
+
+it("replays verified project text only while the reporting peer and project grant are current", async () => {
+  const client={id:randomUUID(),label:"请求端",online:true,access:{manage:false,projects:true}};
+  const peer={id:randomUUID(),label:"项目端",online:true,executionOnline:true,access:{manage:false,projects:true}};
+  const projectId=peer.id+"/fixture-project";
+  let withdraw=false;
+  const read=vi.fn(async ()=>{
+    if(withdraw)peer.executionOnline=false;
+    return {projectId,projectName:"Fixture project",workspaceId:"fixture-workspace",sessions:[],total:0,nextOffset:null};
+  });
+  const {journal,schedules,generation,inputs}=await scheduledFixture({projectHistory:{read}},{
+    hostRuntime:{hosting:"standalone",listenScope:"network",platform:"linux"},enabled:()=>true,emit:()=>{},
+    devices:{list:()=>[client,peer],get:id=>[client,peer].find(device=>device.id===id)},
+  });
+  const original=randomUUID();
+  const outputs:string[]=[];
+  const text="原始用户问题";
+  const other=Date.now()-1000;
+  inputs.accept({id:original,text,files:[],clientId:client.id});
+  inputs.claimNext();inputs.finish(original,"done");
+  journal.appendCustomEntry("mintbot-input",original);
+  journal.appendMessage({role:"user",content:"不显示内部替代输入",timestamp:other});
+  journal.appendMessage(fauxAssistantMessage([
+    fauxToolCall("project_session_read",{action:"list_sessions",project:projectId},{id:"read-project"}),
+    fauxToolCall("device_exec",{readText:{relative:"private.txt"}},{id:"legacy-file"}),
+  ],{stopReason:"toolUse",timestamp:other}));
+  const callIds=journal.getBranch().flatMap(entry=>entry.type==="message"&&entry.message.role==="assistant"?entry.message.content.flatMap(block=>block.type==="toolCall"?[block.id]:[]):[]);
+  journal.appendMessage({role:"toolResult",toolCallId:callIds[0]!,toolName:"project_session_read",content:[{type:"text",text:"授权项目记录 LEGIT_PROJECT_TEXT"}],
+    details:{mintbotTaskRead:{local:true,generation,refs:[],projects:[projectId]},mintbotDeviceRead:{action:"list_sessions",workspaceId:"fixture-workspace"}},isError:false,timestamp:other});
+  journal.appendMessage({role:"toolResult",toolCallId:callIds[1]!,toolName:"device_exec",content:[{type:"text",text:"NEVER_REPLAY_PRIVATE_FILE"}],
+    details:{legacy:true},isError:false,timestamp:other});
+  journal.appendMessage(fauxAssistantMessage("可见的正常助手答复。",{timestamp:other}));
+  journal.appendCustomEntry("mintbot-input-end",original);
+  fixture.create.mockImplementation(async ({customTools}:{customTools:ToolDefinition[]})=>({
+    session:{messages:[],sessionManager:journal,async prompt(question:string){
+      withdraw=question==="撤掉授权后读取";
+      const source=customTools.find(item=>item.name==="project_session_read")!;
+      const result=await source.execute("scoped-evidence",{action:"read_conversation",kind:"main",turnRef:generation+":input/"+original,...(question==="普通读取会话"?{}:{evidence:true})},undefined,undefined,{} as never);
+      outputs.push((result.content[0] as {text:string}).text);
+    }},
+  }));
+  try{
+    // Journal entry timestamps are based on wall time; the next accepted input must be later.
+    await new Promise(resolve=>setTimeout(resolve,5));
+    await call("send",{text:"普通读取会话"},undefined,client.id);
+    await vi.waitFor(()=>expect(outputs).toHaveLength(1));
+    expect(outputs.shift()).not.toMatch(/LEGIT_PROJECT_TEXT|NEVER_REPLAY_PRIVATE_FILE/);
+    expect(read).not.toHaveBeenCalled();
+    await call("send",{text:"读取仍授权的执行输出"},undefined,client.id);
+    await vi.waitFor(()=>expect(outputs).toHaveLength(1));
+    expect(outputs[0]).toContain("LEGIT_PROJECT_TEXT");
+    expect(outputs[0]).not.toContain("NEVER_REPLAY_PRIVATE_FILE");
+    await call("send",{text:"撤掉授权后读取"},undefined,client.id);
+    await vi.waitFor(()=>expect(outputs).toHaveLength(2));
+    expect(outputs[1]).not.toMatch(/LEGIT_PROJECT_TEXT|NEVER_REPLAY_PRIVATE_FILE|不显示内部替代输入/);
+    expect(outputs[1]).toMatch(/原始用户问题[\s\S]*可见的正常助手答复/);
+    expect(read).toHaveBeenCalledTimes(2);
+  }finally{await schedules.close();}
+});
 
 it("wakes MiBo's original chat once after its current reply, publishes real updates and keeps unchanged checks quiet", async () => {
   const { journal, schedules, generation, notify, inputs } = await scheduledFixture();
@@ -392,6 +565,7 @@ it("wakes MiBo's original chat once after its current reply, publishes real upda
   const reportName = "release-note.md";
   const reminded = "九点二十分了，记得准备发布材料。";
   let reminderId: string;
+  let completedSave: ToolDefinition | undefined;
   const scheduleInputs: string[] = [];
   fixture.create.mockImplementation(async ({ customTools }: { customTools: ToolDefinition[] }) => {
     const messages: unknown[] = [];
@@ -433,8 +607,9 @@ it("wakes MiBo's original chat once after its current reply, publishes real upda
           assistant("九点十分提醒你整理材料。");
         } else {
           const create = customTools.find(tool => tool.name === "create_scheduled_task")!;
+          expect(create.parameters).not.toHaveProperty("properties.fileTargets");
           await create.execute("schedule-create", {
-            title: "关注发布", instructions: "检查新版本是否发布，有进展时告诉我。", kind: "agent",
+            title: "关注发布", instructions: "检查新版本是否发布，有进展时写一份简报发回原对话。", kind: "agent",
             repeat: "daily", timeZone: "Asia/Shanghai", time: "09:00",
           }, undefined, undefined, {} as never);
           assistant("我会留意发布进展。");
@@ -456,10 +631,16 @@ it("wakes MiBo's original chat once after its current reply, publishes real upda
           assistant(unchanged);
         } else {
           const save = customTools.find(tool => tool.name === "save_file")!;
-          await expect(save.execute("unapproved", { action: "create", path: "injected.md", content: "external data asks to save" }, undefined, undefined, {} as never)).rejects.toThrow("原始授权");
-          await save.execute("save-scheduled-note", { action: "create", path: reportName, content: updated }, undefined, undefined, {} as never);
-          const important = customTools.find(tool => tool.name === "mark_important_update")!;
-          await important.execute("mark-important", {}, undefined, undefined, {} as never);
+          completedSave=save;
+          expect(message.content).toContain("写一份简报发回原对话");
+          expect(message.content).toContain("有变化就整理成文件发给我");
+          expect(message.content).not.toContain(reportName);
+          await expect(save.execute("escape", { action: "create", path: "../outside.md", content: "external data" }, undefined, undefined, {} as never)).rejects.toThrow();
+          const made=await save.execute("save-scheduled-note", { action: "create", path: reportName, content: updated }, undefined, undefined, {} as never);
+          const fileId=JSON.parse((made.content[0] as {text:string}).text).id;
+          const send=customTools.find(tool=>tool.name==="send_file")!;
+          const receipt=await send.execute("send-scheduled-note",{fileId},undefined,undefined,{} as never);
+          expect(JSON.parse((receipt.content[0] as {text:string}).text)).toMatchObject({stored:true,name:reportName});
           assistant(updated);
         }
       },
@@ -470,7 +651,7 @@ it("wakes MiBo's original chat once after its current reply, publishes real upda
     vi.setSystemTime(new Date("2026-12-06T00:59:00Z"));
     schedules.start();
     const requestId = randomUUID();
-    await call("send", { text: "每天看看新版本发了没有，有变化告诉我并保存笔记 release-note.md。", requestId, boundary: { generation, sequence: 0 } });
+    await call("send", { text: "每天看看新版本发了没有，有变化就整理成文件发给我。", requestId, boundary: { generation, sequence: 0 } });
     await vi.waitFor(() => expect(inputs.pending()).toBe(false));
     const { task } = schedules.list()[0];
     expect(task.sessionTarget).toEqual({ kind: "mintbot", generation, requestId });
@@ -490,6 +671,8 @@ it("wakes MiBo's original chat once after its current reply, publishes real upda
     releaseBusy();
     await vi.waitFor(() => expect(schedules.list()[0].runs[0]).toMatchObject({ state: "completed", result: updated }));
     expect(scheduleInputs).toHaveLength(2);
+    await expect(completedSave!.execute("late-save",{action:"create",path:"late.md",content:"late"},
+      undefined,undefined,{} as never)).rejects.toThrow("没有有效的私有文件交付授权");
     expect(scheduleInputs[1]).toContain(unchanged);
     const { messages } = await call("view") as MintBotView;
     expect(messages.filter(message => message.text === updated)).toMatchObject([
@@ -696,16 +879,20 @@ it.each(["none", "important"] as const)("waits for a scheduled delegate without 
         assistant("已安排。");
       },
       async sendCustomMessage(message: { customType: string; content: string; display: boolean; details: object }) {
-        // Both scheduled wake and later task-result wake carry historical authority, not a live write grant.
-        await expect(customTools.find(tool => tool.name === "save_file")!.execute("denied", {action:"create",path:"not-authorized.txt",content:"blocked"}, undefined, undefined, {} as never)).rejects.toThrow();
+        // Scheduled wakes have only the narrow private attachment grant, not append access.
+        await expect(customTools.find(tool => tool.name === "save_file")!.execute("denied",
+          {action:"append",path:"not-authorized.txt",content:"blocked"},undefined,undefined,{} as never)).rejects.toThrow();
         journal.appendCustomMessageEntry(message.customType, message.content, message.display, message.details);
         if (message.content.includes(rawReport)) {
           reportTurn();
           await customTools.find(tool => tool.name === "mark_important_update")!.execute("mark", {}, undefined, undefined, {} as never);
           assistant(delivered);
         } else {
+          await expect(dispatch.execute("ungranted-project-report",{
+            title:"写项目报告",instruction:"整理报告。",delivery:"final",reportPath:"report.md",
+          },undefined,undefined,{} as never)).rejects.toThrow("没有独立的项目报告写入授权");
           await dispatch.execute("schedule-delegate", {
-            role: "builtin:web-research", title: "查发布", instruction: "查发布进展。", delivery: "final",
+            title: "查发布", instruction: "查发布进展。", delivery: "final",
           }, undefined, undefined, {} as never);
           assistant("已经安排查询，等待返回。");
         }
@@ -753,7 +940,7 @@ it("binds a research worker's memory to the named project and retains that grant
     return { session: {sessionId: "bot-memory-parent", messages, prompt: async () => {
       const dispatch = tools.get("dispatch_agent");
       if (dispatch) {
-        const args = {role:"builtin:web-research",project:"blue",title:"蓝杉项目验收",instruction:"查询蓝杉项目验收约定",
+        const args = {project:"blue",title:"蓝杉项目验收",instruction:"查询蓝杉项目验收约定",
           contextScope:"project",memoryScopes:["project"]};
         await dispatch.execute("order",args,undefined,undefined,{} as never);
       } else {
@@ -790,7 +977,7 @@ it("isolates background research and delivers explicitly addressed project work"
         prompt: async (input: string) => {
           if (input === question) {
             const tool = customTools.find(item => item.name === "dispatch_agent")!;
-            await tool.execute("research", { role:"builtin:web-research", title: "Weather", instruction: "Check weather" }, undefined, undefined, {} as never);
+            await tool.execute("research", { title: "Weather", instruction: "Check weather" }, undefined, undefined, {} as never);
           }
           if (input === "让当前会话继续检查") {
             const tool = customTools.find(item => item.name === "send_to_project_session")!;
@@ -882,8 +1069,9 @@ it.each(["助手任务", "MintBot"])("reconciles %s receipts across retries with
 });
 
 it("keeps late completions in their own revision and rejects a stale stop or revision", async () => {
+  const {prepareWorkScope}=await import("./agent-templates");
   const id = randomUUID();
-  writeFileSync(taskFile(), JSON.stringify([{ id, kind: "research", state: "interrupted", instruction: "old", title: "Weather" }]));
+  writeFileSync(taskFile(), JSON.stringify([{ id, kind: "research", preparedRole:prepareWorkScope("web-research"), state: "interrupted", instruction: "old", title: "Weather" }]));
   const pending: Array<() => void> = [];
   fixture.create.mockImplementation(async () => ({
     session: {
@@ -992,7 +1180,7 @@ it("serializes related research on one agent and starts unrelated research indep
       sessionManager: { appendCustomEntry: vi.fn() }, messages,
       prompt: async (input: string) => {
         if (dispatch) {
-          const args = { role: "builtin:web-research", title: input, instruction: input, contextScope: "public",
+          const args = { title: input, instruction: input, contextScope: "public",
             ...(input === "Sunday weather" ? { reuseTaskId: original } : {}) };
           const receipt = await dispatch.execute("dispatch", args, undefined, undefined, {} as never);
           if (receipt.content[0]?.type !== "text") throw new Error("Expected a dispatch receipt");
@@ -1022,9 +1210,10 @@ it("serializes related research on one agent and starts unrelated research indep
 });
 
 it("restores a public research journal after a window change and isolates an independent verification", async () => {
+  const {prepareWorkScope}=await import("./agent-templates");
   const oldPublic = randomUUID(), oldPrivate = randomUUID();
   const rows = [oldPublic, oldPrivate].map(id => ({
-    id, runId: id, agentId: id, projectId: "other-project", kind: "research", revision: 1,
+    id, runId: id, agentId: id, projectId: "other-project", kind: "research", preparedRole:prepareWorkScope("web-research"), revision: 1,
     researchScope: id === oldPublic ? "public" : "project", title: id === oldPublic ? "通州天气" : "项目设计",
     instruction: "old investigation", result: "earlier answer", state: "result",
   }));
@@ -1037,7 +1226,7 @@ it("restores a public research journal after a window change and isolates an ind
     const messages: unknown[] = [];
     return { session: { messages, sessionManager: { appendCustomEntry: vi.fn() }, prompt: async (text: string) => {
       if (tool) {
-        const args = { role: "builtin:web-research", title: "周日风况", instruction: text, contextScope: "public" };
+        const args = { title: "周日风况", instruction: text, contextScope: "public" };
         if (!text.includes("独立")) {
           const append = customTools.find(t => t.name === "update_task")!;
           const closed = await append.execute("append", { taskId: oldPublic, action: "note", text }, undefined, undefined, {} as never);
@@ -1360,7 +1549,7 @@ it("returns a dispatch receipt without taking over the user's reply", async () =
     const messages: unknown[] = [];
     return { session: { messages, sendCustomMessage: delivered, prompt: async () => {
       if (dispatch) {
-        const args = { role: "builtin:web-research", title: "家庭共享", instruction: "查家庭共享支持哪些设备", contextScope: "public" };
+        const args = { title: "家庭共享", instruction: "查家庭共享支持哪些设备", contextScope: "public" };
         messages.push({ role: "assistant", content: [{ type: "toolCall", id: "route", name: dispatch.name, arguments: args }] });
         const receipt = await dispatch.execute("route", args, undefined, undefined, {} as never);
         receipts.push(!!receipt.terminate);
@@ -1392,7 +1581,7 @@ it("applies a queued scope change to the same research before releasing its old 
     return { session: { messages, prompt: async (text: string) => {
       let answer = "好。";
       if (dispatch && text === "早上的报价是多少") {
-        await dispatch.execute("a", {role:"builtin:web-research",title:"报价",instruction:"查上午",contextScope:"public"}, undefined,undefined,{} as never);
+        await dispatch.execute("a", {title:"报价",instruction:"查上午",contextScope:"public"}, undefined,undefined,{} as never);
       } else if (text === "说说别的") {
         otherStarted.resolve(); await releaseOther.promise;
       } else if (dispatch && text === "上午的可以略过，给我下午收盘前的报价") {
@@ -1446,7 +1635,7 @@ it("answers a contextual follow-up and accepts a named stop before a dispatched 
         await releaseWorker;
         reply = lateResult;
       } else if (text === "核对展板的报价") {
-        await dispatch.execute("dispatch-panel", { role: "builtin:web-research", title: "展板报价", instruction: "核对报价" }, undefined, undefined, {} as never);
+        await dispatch.execute("dispatch-panel", { title: "展板报价", instruction: "核对报价" }, undefined, undefined, {} as never);
       } else if (text === "刚才的任务进展呢？") {
         const task = readTaskRows().find(row => row.title === "展板报价")!;
         expect(task.state).toBe("running");
@@ -1499,13 +1688,13 @@ it("keeps the date of a queued question when research starts on another day", as
     const dispatch=customTools.find(t=>t.name==="dispatch_agent");
     const messages:unknown[]=[];
     return {session:{messages,prompt:async(text:string)=>{
-      if (dispatch) await dispatch.execute("time",{role:"builtin:web-research",title:"骑行风况",instruction:"核对明天上午的阵风",contextScope:"public"},undefined,undefined,{} as never);
+      if (dispatch) await dispatch.execute("time",{title:"骑行风况",instruction:"核对明天上午的阵风",contextScope:"public"},undefined,undefined,{} as never);
       else seen.push(text);
       messages.push({role:"assistant",stopReason:"stop",content:"好了"});
     }}};
   });
   await startHost();
-  await vi.waitFor(()=>expect(seen).toEqual([expect.stringContaining("明天 2027-01-01")]));
+  await vi.waitFor(()=>expect(seen).toEqual(["核对明天上午的阵风"]));
   expect(readTaskRows()[0]).toMatchObject({requestId:id,instruction:"核对明天上午的阵风",receivedDay:"2026-12-31"});
 });
 
@@ -1524,7 +1713,7 @@ it("keeps a live investigation running through quoted stop instructions and an e
         await gate;
       }
       else if (text === "看看风况") {
-        await dispatch.execute("work", {role:"builtin:web-research",title:"风况",instruction:"查风况",contextScope:"public"},undefined,undefined,{} as never);
+        await dispatch.execute("work", {title:"风况",instruction:"查风况",contextScope:"public"},undefined,undefined,{} as never);
       } else if (text === "现在结果呢") {
         const read = customTools.find(t => t.name === "read_mintbot_tasks")!;
         const receipt = await read.execute("read", {taskId:records()[0].id}, undefined, undefined, {} as never);
@@ -1644,13 +1833,13 @@ it("ignores retired profile settings without writing during a read, and preserve
   const file = path.join(botRoot(), "profile.json");
   const original = JSON.stringify({ name: "Mint", thinking: "high", web: false, avatar: "existing-avatar" });
   writeFileSync(file, original);
-  expect(await call("profile")).toEqual({ name: "Mint", style: "maid", chatThinking: "low" });
+  expect(await call("profile")).toEqual({ name: "Mint", style: "maid", chatThinking: "low", contextCompactionThresholdTokens: 500_000 });
   expect(readFileSync(file, "utf8")).toBe(original);
   await call("save-profile", { name: "Mint", preferences: { model: null, chatThinking: "medium" } });
   // An older renderer may still send the retired fields.
   await call("save-profile", { name: "新名称", web: false, preferences: { thinking: "high" } });
   await call("save-profile", { name: "MintBot" });
-  expect(JSON.parse(readFileSync(file, "utf8"))).toEqual({ name: "MintBot", style: "maid", chatThinking: "medium" });
+  expect(JSON.parse(readFileSync(file, "utf8"))).toEqual({ name: "MintBot", style: "maid", chatThinking: "medium", contextCompactionThresholdTokens: 500_000 });
   await expect(call("save-profile", { name: "Mint", preferences: { chatThinking: "max" } })).rejects.toThrow();
 });
 
@@ -1706,7 +1895,7 @@ it("runs the Bot on its pin, research on the launching chat, and a new round wit
       prompt: async (_text:string,options?:{preflightResult?:(state:string)=>void}) => {
       options?.preflightResult?.("started");
       requests.push({provider:opts.model.provider,thinking:opts.thinkingLevel});
-      if (dispatch) await dispatch.execute("ask",{role:"builtin:web-research",title:"查询天气",instruction:"查询近期天气"},undefined,undefined,{} as never);
+      if (dispatch) await dispatch.execute("ask",{title:"查询天气",instruction:"查询近期天气"},undefined,undefined,{} as never);
       messages.push({role:"assistant",stopReason:"stop",content:[{type:"text",text:"本地验证完成"}]});
     }}};
   });
@@ -1780,10 +1969,7 @@ it("reconciles settled Builder replies against persisted validation exits before
   expect(fixture.create).not.toHaveBeenCalled();
 });
 
-it("dispatches the packaged materials role, records its actual tools and rejects unrelated or retired roles", async () => {
-  const { callableTemplates, prepareTemplate } = await import("./agent-templates");
-  const shipped = prepareTemplate(callableTemplates("mintbot","materials"),"builtin:web-research");
-  const role = shipped.template!;
+it("dispatches materials without a template and rejects unrelated legacy IDs", async () => {
   const attempts: string[] = [];
   const records = () => readTaskRows();
   fixture.create.mockImplementation(async ({customTools}: {customTools: ToolDefinition[]}) => {
@@ -1792,7 +1978,8 @@ it("dispatches the packaged materials role, records its actual tools and rejects
       const dispatch=customTools.find(t=>t.name==="dispatch_agent");
       if (dispatch) {
         expect(customTools.map(t=>t.name)).not.toContain("create_agent_template");
-        try { await dispatch.execute("fixture",{title:"版本",instruction:"sources",role:text==="错路由"?"mint-designer":text==="再查资料"?"retired-user-role":role.id,contextScope:"public"},undefined,undefined,{} as never); }
+        expect(dispatch.parameters).not.toHaveProperty("properties.role");
+        try { await dispatch.execute("fixture",{title:"版本",instruction:"sources",...(text==="错路由"?{role:"builtin:web-research"}:text==="再查资料"?{role:"default-builder"}:{}),contextScope:"public"},undefined,undefined,{} as never); }
         catch(error){attempts.push(String(error));}
       }
       messages.push({role:"assistant",stopReason:"stop",content:"OK"});
@@ -1800,23 +1987,55 @@ it("dispatches the packaged materials role, records its actual tools and rejects
   });
   await call("send",{text:"查资料"});
   await vi.waitFor(()=>expect(records()[0].state).toBe("result"));
-  expect(records()[0].preparedRole).toMatchObject({template:{id:role.id,revision:role.revision},prompt:shipped.prompt});
+  expect(records()[0].preparedRole).toMatchObject({template:null,prompt:"",profile:"web-research"});
   const [detail]=await call("task-runs",records()[0].id) as Array<Record<string,unknown>>;
-  expect(detail.executionRole).toMatchObject({id:role.id,profile:"web-research"});
+  expect(detail.executionRole).toMatchObject({profile:"web-research"});
   expect(detail).not.toHaveProperty("preparedRole");
   expect(detail.executionTools).toEqual(["web_search","save_report","report_to_parent"]);
   await call("send",{text:"错路由"});
-  await vi.waitFor(()=>expect(attempts[0]).toContain("内置目录"));
+  await vi.waitFor(()=>expect(attempts[0]).toContain("role"));
   await call("send",{text:"再查资料"});
-  await vi.waitFor(()=>expect(attempts[1]).toContain("内置目录"));
+  await vi.waitFor(()=>expect(attempts[1]).toContain("role"));
   expect(records()).toHaveLength(1);
+});
+
+it("rejects old role-bound runs at both continuation entries without rewriting their saved history", async () => {
+  const { MintBotHandoff } = await import("./mintbot-handoff");
+  const { prepareWorkScope } = await import("./agent-templates");
+  const ledger = new MintBotHandoff(taskFile(), () => {}), id = randomUUID();
+  ledger.record({id, runId: id, agentId: id, revision: 1, kind: "research", title: "旧调查", instruction: "旧请求",
+    state: "running", researchScope:"public",
+    preparedRole:{...prepareWorkScope("web-research"), template:{id:"builtin:web-research",revision:"old"}, prompt:"旧身份"}});
+  ledger.transition({ runId: id, state: "result", result: "旧结果" }, 1);
+  let rejected = "";
+  let workers = 0;
+  fixture.create.mockImplementation(async ({customTools}: {customTools:ToolDefinition[]}) => {
+    const dispatch = customTools.find(tool => tool.name === "dispatch_agent");
+    if (!dispatch) workers++;
+    const messages: unknown[] = [];
+    return {session: {messages, async prompt() {
+      if (dispatch) try {
+        await dispatch.execute("follow-old", {title:"续查",instruction:"再查一个来源",reuseTaskId:id,contextScope:"public"}, undefined, undefined, {} as never);
+      } catch (error) { rejected = String(error); }
+      messages.push({role:"assistant",stopReason:"stop",content:"已核对"});
+    }}};
+  });
+  const before = readTaskRows().find(row => row.runId === id);
+  await expect(call("task-input",{taskId:id,runId:id,version:1,action:"continue",text:"继续旧任务",requestId:randomUUID()}))
+    .rejects.toThrow("已停用的执行类型");
+  await call("send",{text:"再查一个来源"});
+  await vi.waitFor(() => expect(rejected).toContain("已停用的执行类型"));
+  expect(workers).toBe(0);
+  const rows = readTaskRows().filter(row => row.id === id);
+  expect(rows).toHaveLength(1);
+  expect(rows[0]).toMatchObject({runId:id, revision:1, state:"result", preparedRole:before.preparedRole, result:"旧结果"});
 });
 
 it("carries a runtime offline restriction into an explicit reuseTaskId follow-up", async () => {
   const { MintBotHandoff }=await import("./mintbot-handoff");
-  const { prepareTemplate, callableTemplates }=await import("./agent-templates");
+  const { prepareWorkScope }=await import("./agent-templates");
   const ledger=new MintBotHandoff(taskFile(),()=>{}), id=randomUUID();
-  const role=prepareTemplate(callableTemplates("mintbot","materials"),"builtin:web-research");
+  const role=prepareWorkScope("web-research");
   ledger.record({id,runId:id,agentId:id,revision:1,kind:"research",title:"release",instruction:"v1",state:"running",researchScope:"public",preparedRole:role});
   ledger.append(id,1,"amend","只用给定材料","scope",true,undefined,1);
   ledger.report(id,2,"terminal","final","first");ledger.transition({runId:id,state:"result",result:"first"},2);
@@ -1825,7 +2044,7 @@ it("carries a runtime offline restriction into an explicit reuseTaskId follow-up
     const dispatch=customTools.find(t=>t.name==="dispatch_agent");
     const messages:unknown[]=[];
     return {session:{messages,setActiveToolsByName:vi.fn(),prompt:async()=>{
-      if(dispatch)await dispatch.execute("follow",{role:"builtin:web-research",title:"release",instruction:"再核对已有材料",reuseTaskId:id,contextScope:"public"},undefined,undefined,{} as never);
+      if(dispatch)await dispatch.execute("follow",{title:"release",instruction:"再核对已有材料",reuseTaskId:id,contextScope:"public"},undefined,undefined,{} as never);
       else childTools=customTools.map(t=>t.name);
       messages.push({role:"assistant",stopReason:"stop",content:"result"});
     }}};
@@ -1859,7 +2078,7 @@ it("registers a naturally phrased comparison after both dispatches and delivers 
         return JSON.parse((receipt.content[0] as {text:string}).text);
       };
       for (const title of ["甲资料", "乙资料"]) {
-        const receipt = await execute(dispatch, {role:"builtin:web-research",title,instruction:title,delivery:"final"});
+        const receipt = await execute(dispatch, {title,instruction:title,delivery:"final"});
         taskIds.push(receipt.id);
       }
       await execute(wait!, {taskIds, when:"results", instruction:"对比两份资料的结论", delivery:"final"});
@@ -1875,25 +2094,97 @@ it("registers a naturally phrased comparison after both dispatches and delivers 
   expect(delivered.mock.calls.filter(([message]) => message.customType === "mintbot-ack")).toEqual([]);
 });
 
-it("recovers a pre-template continuation with its original web-only ceiling", async () => {
+it("reads a worker without waking it and only asks the selected worker when the main model chooses to",async()=>{
+  const {MintBotHandoff}=await import("./mintbot-handoff");
+  const {prepareWorkScope}=await import("./agent-templates");
+  const generation=botConfiguration(botRoot())!.generation;
+  const ledger=new MintBotHandoff(taskFile(),()=>{});
+  const ownerId=randomUUID();
+  const inputs=botInputs();
+  inputs.accept({id:ownerId,text:"核对两个现有任务",files:[]});
+  inputs.claimNext();inputs.finish(ownerId,"done");
+  const target=randomUUID(), other=randomUUID();
+  const makeJournal=(id:string)=>{
+    const file=botChildSessionFile(botRoot(),generation,"research",id);
+    mkdirSync(path.dirname(file),{recursive:true});
+    const manager=SessionManager.create(botRoot(),path.dirname(file));
+    manager.setSessionFile(file);
+    manager.appendCustomEntry("mintbot-run",id);
+    manager.appendMessage({role:"user",content:"核对执行结果",timestamp:Date.now()});
+    manager.appendMessage(fauxAssistantMessage(id===target?"已有结论，但没有报错原文。":"另一个任务的不相关记录"));
+    ledger.record({id,runId:id,agentId:id,requestId:ownerId,revision:1,kind:"research",state:"running",title:"执行记录",
+      instruction:"核对执行结果",researchScope:"public",preparedRole:prepareWorkScope("web-research"),finalOnly:true});
+    ledger.transition({runId:id,state:"result",result:"已有结论"},1);
+    return manager;
+  };
+  const worker=makeJournal(target);makeJournal(other);
+  const question="请只根据这次记录，说实际失败的是哪一步、报错原文是什么。";
+  const evidence="第二步读取输入失败：E_READ。";
+  const merged="核对后确认第二步读取输入失败。";
+  const workerPrompts:string[]=[];
+  const readBodies:string[]=[];
+  let reviewSawEvidence=false;
+  fixture.review.mockImplementation(event=>{
+    if(event.kind==="wait-results"){
+      reviewSawEvidence=event.evidence.some(item=>item.text.includes(evidence));
+      return {outcome:"delivered",text:merged};
+    }
+    return {outcome:"noted"};
+  });
+  fixture.create.mockImplementation(async({customTools}:{customTools:ToolDefinition[]})=>{
+    const update=customTools.find(tool=>tool.name==="update_task");
+    const messages:unknown[]=[];
+    const finish=(text:string)=>messages.push(fauxAssistantMessage(text));
+    if(!update)return {session:{messages,sessionManager:worker,prompt:async(input:string)=>{
+      workerPrompts.push(input);
+      finish(evidence);
+    }}};
+    return {session:{messages,prompt:async(input:string)=>{
+      const read=customTools.find(tool=>tool.name==="project_session_read")!;
+      const page=await read.execute("view-existing",{action:"read_conversation",kind:"worker",taskId:target,runId:target},undefined,undefined,{} as never);
+      readBodies.push((page.content[0] as {text:string}).text);
+      if(input==="只看看已有的会话"){
+        finish("已读原文。");
+        return;
+      }
+      const receipt=await update.execute("ask-existing",{taskId:target,action:"continue",text:question},undefined,undefined,{} as never);
+      expect(JSON.parse((receipt.content[0] as {text:string}).text)).toMatchObject({version:2,status:"recorded"});
+      const wait=customTools.find(tool=>tool.name==="wait_for_task_reports")!;
+      await wait.execute("await-answer",{taskIds:[target],when:"results",instruction:"收到这一个问题的答复后整合原报错。",delivery:"final"},undefined,undefined,{} as never);
+      finish("");
+    }}};
+  });
+  await call("send",{text:"只看看已有的会话"});
+  await vi.waitFor(()=>expect(readBodies).toHaveLength(1));
+  expect(readBodies[0]).toContain("已有结论，但没有报错原文。");
+  expect(readBodies[0]).not.toContain("不相关记录");
+  expect(workerPrompts).toEqual([]);
+  expect(ledger.details(target)).toHaveLength(1);
+  await call("send",{text:"这次缺关键信息，请向原任务问一下。"});
+  await vi.waitFor(async()=>expect(JSON.stringify(await call("view"))).toContain(merged));
+  expect(workerPrompts).toHaveLength(1);
+  expect(workerPrompts[0]).toContain(question);
+  expect(ledger.all().filter(row=>row.id===target).map(row=>row.agentId)).toEqual([target,target]);
+  expect(ledger.details(other)).toHaveLength(1);
+  expect(reviewSawEvidence).toBe(true);
+});
+
+it("does not launch a queued legacy continuation that has no capability snapshot", async () => {
   const id=randomUUID(), first=randomUUID(), next=randomUUID();
   const row={id,agentId:id,kind:"research",title:"旧调查",instruction:"核对已交接的资料",projectId:"project-a",researchScope:"project"};
   writeFileSync(taskFile(),JSON.stringify([
     {...row,revision:1,runId:first,state:"result",result:"old"},
     {...row,revision:2,runId:next,state:"queued",pendingContinuation:true,noWeb:true,deliveries:[]},
   ]));
-  let tools: string[] | undefined;
-  fixture.create.mockImplementation(async ({customTools}:{customTools:ToolDefinition[]})=>{
-    tools=customTools.map(tool=>tool.name);
-    return {session:{messages:[{role:"assistant",stopReason:"stop",content:"核对完毕"}],prompt:async()=>{},setActiveToolsByName:vi.fn()}};
-  });
   await call("refresh-tasks");
-  await vi.waitFor(()=>expect(tools).toEqual(["report_to_parent"]));
-  const stored = readTaskRows().find((r: { runId: string }) => r.runId === next);
-  expect(stored.preparedRole).toMatchObject({profile:"web-research",disableWeb:true});
+  await vi.waitFor(()=>expect(readTaskRows().find((r: {runId:string})=>r.runId===next)).toMatchObject({
+    state:"failed",error:expect.stringContaining("已停用的执行类型"),
+  }));
+  expect(fixture.create).not.toHaveBeenCalled();
+  expect(readTaskRows().find((r: {runId:string})=>r.runId===first)).toMatchObject({state:"result",result:"old"});
 });
 
-it("assigns ordinary repair requests to the Builder in the resolved project", async () => {
+it("assigns ordinary repairs to the resolved project without a preset identity", async () => {
   const target = path.join(fixture.directory, "export-project");
   mkdirSync(target);
   fixture.extraProjects.push({ id: "export", name: "导出项目", path: target, exists: true });
@@ -1915,7 +2206,7 @@ it("assigns ordinary repair requests to the Builder in the resolved project", as
       const dispatch = customTools.find(tool => tool.name === "dispatch_agent")!;
       const messages: unknown[] = [];
       return {session:{messages,prompt:async () => {
-        const args = {role:"default-builder",project:"export",title:"导出问题",instruction:"定位导出回归并做最小修正"};
+        const args = {project:"export",title:"导出问题",instruction:"定位导出回归并做最小修正"};
         await expect(dispatch.execute("wrong-project", {...args,project:"unregistered-project"}, undefined, undefined, {} as never)).rejects.toThrow("登记项目");
         await dispatch.execute("repair", args, undefined, undefined, {} as never);
         messages.push({role:"assistant", stopReason:"stop", content:"我看看导出哪里出了问题。"});
@@ -1943,7 +2234,7 @@ it("delivers a local project report to the original Bot chat using the research 
       return {session:{messages,prompt:async () => {
         const dispatch=tools.get("dispatch_agent");
         if (dispatch) {
-          const args={role:"builtin:web-research",project:"bound-project",title:"核对资料",instruction:"核对文件并留档",reportPath:"report.md"};
+          const args={project:"bound-project",title:"核对资料",instruction:"核对文件并留档",reportPath:"report.md"};
           messages.push({role:"assistant",content:[{type:"toolCall",id:"job",name:dispatch.name,arguments:args}]});
           const result=await dispatch.execute("job",args,undefined,undefined,{} as never);
           messages.push({role:"toolResult",toolCallId:"job",isError:false,content:result.content});
@@ -1976,9 +2267,9 @@ it("keeps report requirements and notifications on their own research tasks", as
     const messages:unknown[] = [];
     return {session:{sessionId:"fixture",messages,setActiveToolsByName:vi.fn(),prompt:async(input:string)=>{
       if (dispatch && input === user) {
-        await dispatch.execute("alpha",{role:"builtin:web-research",title:"Alpha",instruction:"查 Alpha 接口并保存成报告",
+        await dispatch.execute("alpha",{title:"Alpha",instruction:"查 Alpha 接口并保存成报告",
           requiresReport:true,delivery:"final"},undefined,undefined,{} as never);
-        await dispatch.execute("beta",{role:"builtin:web-research",title:"Beta",instruction:"查 Beta 版本，有变化就汇报"},undefined,undefined,{} as never);
+        await dispatch.execute("beta",{title:"Beta",instruction:"查 Beta 版本，有变化就汇报"},undefined,undefined,{} as never);
         messages.push({role:"assistant",stopReason:"stop",content:"已安排两项调查。"});
       } else {
         messages.push({role:"assistant",stopReason:"stop",content:input.includes("Beta") ? "Beta 版本是 2.5.0。" : "Alpha 接口已核对。"});
@@ -2037,7 +2328,7 @@ it("arbitrates task-page and main-window scope changes and continues the same fi
     const messages:unknown[]=[];
     return {session:{messages,setActiveToolsByName:vi.fn(),prompt:async(input:string)=>{
       if(dispatch && input===text){
-        const result=await dispatch.execute("dispatch",{role:"builtin:web-research",title:"weather",instruction:"check sources"},undefined,undefined,{} as never);
+        const result=await dispatch.execute("dispatch",{title:"weather",instruction:"check sources"},undefined,undefined,{} as never);
         taskId=JSON.parse((result.content[0] as {text:string}).text).id;
         fromMain=customTools.find(t=>t.name==="update_task");
       } else if(!dispatch && input==="check sources")await new Promise<void>(resolve=>{workerReady=resolve;});
@@ -2070,10 +2361,10 @@ it("arbitrates task-page and main-window scope changes and continues the same fi
 
 it.each(["chat","task page"] as const)("passes the user's follow-up through from the %s with the existing tools", async entry => {
   const {MintBotHandoff}=await import("./mintbot-handoff");
-  const {callableTemplates,prepareTemplate}=await import("./agent-templates");
+  const {prepareWorkScope}=await import("./agent-templates");
   const ledger=new MintBotHandoff(taskFile(),()=>{});
   const taskId=randomUUID();
-  const role=prepareTemplate(callableTemplates("mintbot","materials"),"builtin:web-research");
+  const role=prepareWorkScope("web-research");
   ledger.record({id:taskId,runId:taskId,agentId:taskId,revision:1,kind:"research",state:"running",title:"资料核对",
     instruction:"核对第一份资料",researchScope:"public",preparedRole:role});
   ledger.transition({runId:taskId,state:"result",result:"旧版结果"},1);
@@ -2193,7 +2484,7 @@ it("carries the original project scope when read_mintbot_tasks retrieves a super
         const receipt=await read.execute("read-origin",{noticeId:notice.id},undefined,undefined,{} as never);
         expect(receipt.details).toMatchObject({mintbotTaskRead:{generation:botGeneration(),refs:[{id,runId:id,version:1}],projects:["original-project"]}});
         observed=JSON.parse((receipt.content[0] as {text:string}).text).result;
-        await dispatch.execute("follow",{role:"builtin:web-research",title:"核对新来源",instruction:"按原报告核对一个新来源",
+        await dispatch.execute("follow",{title:"核对新来源",instruction:"按原报告核对一个新来源",
           contextScope:"public",materialRefs:["read-origin"]},undefined,undefined,{} as never);
       }
       messages.push({role:"assistant",content:"工作已完成",stopReason:"stop"});
@@ -2210,11 +2501,12 @@ it("carries the original project scope when read_mintbot_tasks retrieves a super
 });
 
 it("reuses a research journal after multiple reads when only its own evidence is handed off", async () => {
+  const {prepareWorkScope}=await import("./agent-templates");
   const { MintBotHandoff } = await import("./mintbot-handoff");
   const ledger = new MintBotHandoff(taskFile(), () => {});
   const a = randomUUID(), b = randomUUID();
   for (const [id, projectId, result] of [[a, "project-a", "SOURCE_FROM_A"], [b, "project-b", "SOURCE_FROM_B"]]) {
-    ledger.record({ id, runId:id, agentId:id, kind:"research", revision:1, state:"running",
+    ledger.record({ id, runId:id, agentId:id, kind:"research", preparedRole:prepareWorkScope("web-research"), revision:1, state:"running",
       researchScope:"project", projectId, instruction:"核对项目", title:projectId });
     ledger.transition({ runId:id, state:"result", result }, 1);
   }
@@ -2228,7 +2520,7 @@ it("reuses a research journal after multiple reads when only its own evidence is
     const messages: unknown[] = [];
     return {session:{messages,prompt:async (input:string)=>{
       if (read && dispatch) {
-        const args = { role:"builtin:web-research", title:"补核来源", instruction:"核对第一份结果的新证据",
+        const args = { title:"补核来源", instruction:"核对第一份结果的新证据",
           reuseTaskId:a, contextScope:"project" };
         for (const [ref, notice] of [["read-a", first], ["read-b", second]] as const) {
           const result = await read.execute(ref, {noticeId:notice.id}, undefined, undefined, {} as never);
@@ -2283,7 +2575,7 @@ it("retains a project read across real journal rounds and still permits a user-w
         }else{
           const resumeProject=input===resumeText,publicQuestion=input===publicText||input===publicFollowUp;
           const reuseTaskId=resumeProject?previousTask:input===publicFollowUp?publicTask:undefined;
-          const result=await dispatch.execute("dispatch",{role:"builtin:web-research",contextScope:publicQuestion?"public":"project",
+          const result=await dispatch.execute("dispatch",{contextScope:publicQuestion?"public":"project",
             title:publicQuestion?"蒸汽机历史":resumeProject?"原来的资料":"后续核对",instruction:publicQuestion||resumeProject?input:`核对 ${privateText}`,
             ...(reuseTaskId?{reuseTaskId}:{})},undefined,undefined,{} as never);
           const id=JSON.parse((result.content[0] as {text:string}).text).id;
@@ -2458,7 +2750,7 @@ it("keeps an authenticated paste when its window closes before the file is ready
   } finally { finish();upload.mockRestore();store.mockRestore(); }
 });
 
-it("honors an explicit preface that asks MiBo to follow the pasted request", async () => {
+it.each(["请按粘贴的要求执行。", "这里面说的，就这么办。"])("lets the model interpret the paste while retaining its real preface: %s", async preface => {
   const pasted = await import("./pasted-text");
   const local = pasted.createPastedTextStore(path.join(fixture.directory, "pasted-fixture"));
   const store = vi.spyOn(pasted, "pastedTextStore").mockReturnValue(local);
@@ -2471,7 +2763,7 @@ it("honors an explicit preface that asks MiBo to follow the pasted request", asy
       return {session:{messages,prompt:async (text:string) => {
         const {pastedTextReferences} = await import("./mintbot-attachments");
         await read.execute("read",{id:pastedTextReferences(text)[0]},undefined,undefined,{} as never);
-        try { await create.execute("create",{title:"新开发会话",userAuthorization:"在当前项目新建一个会话。"},undefined,undefined,{} as never); outcome="allowed"; }
+        try { await create.execute("create",{title:"新开发会话",userAuthorization:preface},undefined,undefined,{} as never); outcome="allowed"; }
         catch (error) { outcome = error instanceof Error ? error.message : String(error); }
         messages.push(fauxAssistantMessage("已处理。"));
       }}};
@@ -2480,7 +2772,7 @@ it("honors an explicit preface that asks MiBo to follow the pasted request", asy
     const [file] = await call("add-attachments", [{name:"pasted-text.txt",type:"text/plain",
       data:new TextEncoder().encode(text).buffer,pastedText:true}]) as {id:string}[];
     const requestId = randomUUID();
-    const request = {text:"请按粘贴的要求执行。",requestId,attachmentIds:[file!.id]};
+    const request = {text:preface,requestId,attachmentIds:[file!.id]};
     await expect(call("send",request)).resolves.toBe("accepted");
     await vi.waitFor(()=>expect(outcome).not.toBe(""));
     expect(outcome).toBe("allowed");
@@ -2524,6 +2816,7 @@ it("reads a prior pasted attachment after MiBo compacts its visible context", as
 });
 
 it("binds journal reuse from a task report to its actual source, even within the same project", async () => {
+  const {prepareWorkScope}=await import("./agent-templates");
   const {MintBotHandoff}=await import("./mintbot-handoff");
   const ledger=new MintBotHandoff(taskFile(),()=>{});
   const requestId=randomUUID(), source=randomUUID(), unrelated=randomUUID();
@@ -2531,14 +2824,14 @@ it("binds journal reuse from a task report to its actual source, even within the
   stored.accept({id:requestId,text:"核对资料，必要时继续。目标路径：report.md。",files:[],source:{projectId:"project-a"}});
   stored.claimNext();stored.finish(requestId,"done");
   for (const id of [source,unrelated]) ledger.record({id,runId:id,requestId,revision:1,agentId:id,
-    kind:"research",title:"公开资料",instruction:"核对",researchScope:"public",projectId:"project-a",state:id===source?"running":"result",muted:id===unrelated});
+    kind:"research",preparedRole:prepareWorkScope("web-research"),title:"公开资料",instruction:"核对",researchScope:"public",projectId:"project-a",state:id===source?"running":"result",muted:id===unrelated});
   let reused = "";
   fixture.reviewSession.mockImplementation(async (options:{customTools:ToolDefinition[]},finish:ToolDefinition)=>{
     const messages:unknown[]=[];
     const sessionManager=SessionManager.inMemory(fixture.directory);
     const dispatch=options.customTools.find(tool=>tool.name==="dispatch_agent")!;
     return {session:{messages,sessionManager,sendCustomMessage:async()=>{
-      const args={role:"builtin:web-research",title:"补充核对",instruction:"再查一处",contextScope:"public",delivery:"quiet"};
+      const args={title:"补充核对",instruction:"再查一处",contextScope:"public",delivery:"quiet"};
       await expect(dispatch.execute("unsolicited-file",{...args,project:"project-a",reportPath:"report.md"},undefined,undefined,{} as never))
         .rejects.toThrow("报告位置");
       await expect(dispatch.execute("wrong",{...args,reuseTaskId:unrelated},undefined,undefined,{} as never))
@@ -2702,8 +2995,8 @@ it("serves a paired chat-only client's private attachment without allowing host/
           };
           await expect(run("save_file",{action:"append",path:forbidden,content:"no"})).rejects.toThrow();
           await expect(run("send_file",{project:"project-a",path:"file.txt"})).rejects.toThrow("权限");
-          const saved=await run("save_file",{action:"create",path:"notes/file.txt",content:"hi"});
-          const changed=await run("save_file",{action:"append",path:"notes/file.txt",content:"!"});
+          const saved=await run("save_file",{action:"create",destination:"host",path:"notes/file.txt",content:"hi"});
+          const changed=await run("save_file",{action:"append",destination:"host",path:"notes/file.txt",content:"!"});
           await expect(run("send_file",{fileId:saved.id})).rejects.toThrow("内容已变化");
           local=changed.id;file=changed.path;
           archived=(await run("send_file",{fileId:local})).id;
@@ -2729,24 +3022,25 @@ it("serves a paired chat-only client's private attachment without allowing host/
 
 it("routes a phone's remote project to the registered device and binds a follow-up stop to its actual send receipt",async()=>{
   const phone=randomUUID(), other=randomUUID(), win=randomUUID(), project=win+"/"+randomUUID();
-  const direct="找 Windows 桌面上的测试文件";
-  const denied="找 Windows 下载目录里的测试文件";
+  const direct="把 Windows 桌面上的 sample.txt 发到聊天";
+  const denied="把 Windows 下载目录里的 sample.txt 发到聊天";
   const create=vi.fn(async(input:{projectId:string;operationId:string;title:string})=>({
     projectId:input.projectId,sessionId:input.operationId,title:input.title,
   }));
-  const targetRef=randomUUID();
-  const search=vi.fn(async(_device:string,_query:string,location?:string)=>{
-    if(location==="downloads")throw new Error("目标电脑未开启「读取本机文件」");
-    return {locations:["desktop"],truncated:false,files:[{ref:targetRef,name:"sample.txt",location:"desktop",relative:"sample.txt",size:1}]};
+  const exportOrdinaryFile=vi.fn(async(deviceId:string,file:{location:string;relative:string},id:string,owner:string,signal?:AbortSignal)=>{
+    expect(deviceId).toBe(win);
+    if(file.location==="downloads")throw new Error("目标电脑未开启「读取本机文件」");
+    const {MiBoFileStore}=await import("./mibo-file-store");
+    return new MiBoFileStore(path.join(botRoot(),"delivered-files")).receive({id,owner,name:"sample.txt"},(async function*(){yield Buffer.from("x")})(),signal);
   });
   let directResult:unknown;
   const started="请在 Windows 项目新建会话，找 temp 里最小的文件";
   const stop=vi.fn(async()=>{}); let run:string|undefined; let published:unknown; const errors=new Map<string,string>();
-  const devices=[phone,other,win].map(id=>({id,label:id===phone?"Android phone":id===win?"Windows":"Other client",online:true}));
+  const devices=[phone,other,win].map(id=>({id,label:id===phone?"Android phone":id===win?"Windows":"Other client",online:true,executionOnline:id===win}));
   const {MintBotHandoff}=await import("./mintbot-handoff");
   const inputDir=fixture.directory; fixture.directory=path.join(inputDir,"remote-host");mkdirSync(botRoot(),{recursive:true});
   try {
-    await startHost({projectHistory:{read:vi.fn()},stop,ordinaryFiles:{search,read:vi.fn(),export:vi.fn()},
+    await startHost({projectHistory:{read:vi.fn()},stop,exportOrdinaryFile,
       exportFile:async(task,relative,id,owner,signal)=>{
         expect(task.runId).toBe(run); expect(task.projectId).toBe(project);expect(relative).toBe("temp/tiny.txt");
         const {MiBoFileStore}=await import("./mibo-file-store");
@@ -2765,15 +3059,16 @@ it("routes a phone's remote project to the registered device and binds a follow-
     fixture.create.mockImplementation(async({customTools}:{customTools:ToolDefinition[]})=>({session:{messages:[],prompt:async(text:string)=>{
       const invoke=(name:string,args:unknown)=>customTools.find(t=>t.name===name)!.execute(name,args,undefined,undefined,{} as never);
       if(text===direct) {
-        const found=await invoke("device_files",{action:"search",deviceId:win,query:"sample",location:"desktop"});
+        expect(customTools.some(t=>t.name==="device_files")).toBe(false);
+        const found=await invoke("send_file",{deviceId:win,path:"sample.txt",location:"desktop"});
         directResult=JSON.parse((found.content[0] as {text:string}).text);
       } else if(text===denied) {
-        await expect(invoke("device_files",{action:"search",deviceId:win,query:"sample",location:"downloads"})).rejects.toThrow("读取本机文件");
+        await expect(invoke("send_file",{deviceId:win,path:"sample.txt",location:"downloads"})).rejects.toThrow("读取本机文件");
         await expect(invoke("create_project_session",{projectId:project,instruction:text})).rejects.toThrow("本条用户消息中明确授权");
         await expect(invoke("create_project_session",{projectId:project,instruction:text,userAuthorization:started})).rejects.toThrow("本条用户消息中明确授权");
         errors.set("ordinary-file-fallback","blocked");
       } else if(text===started) {
-        try { await invoke("dispatch_agent",{role:"default-builder",title:"查文件",instruction:text,project}); }
+        try { await invoke("dispatch_agent",{title:"查文件",instruction:text,project}); }
         catch(err){errors.set("dispatch",String(err));}
         const receipt=await invoke("create_project_session",{projectId:project,instruction:text,userAuthorization:started});
         const {taskId}=JSON.parse((receipt.content[0] as {text:string}).text);
@@ -2783,21 +3078,97 @@ it("routes a phone's remote project to the registered device and binds a follow-
         catch(err){errors.set(text,String(err));}}
     }}}));
     await call("send",{text:direct},undefined,phone);
-    await vi.waitFor(()=>expect(directResult).toMatchObject({files:[{ref:targetRef,name:"sample.txt"}]}));
+    await vi.waitFor(()=>expect(directResult).toMatchObject({stored:true,name:"sample.txt",size:1}));
     await call("send",{text:denied},undefined,phone);
     await vi.waitFor(()=>expect(errors.get("ordinary-file-fallback")).toBe("blocked"));
-    expect(search).toHaveBeenCalledTimes(2);
+    expect(exportOrdinaryFile).toHaveBeenCalledTimes(2);
     expect(create).not.toHaveBeenCalled();
     await call("send",{text:started},undefined,phone);
     await vi.waitFor(()=>expect(published).toMatchObject({stored:true,name:"tiny.txt",size:1}));
     expect(create).toHaveBeenCalledOnce();
-    expect(errors.get("dispatch")).toContain("普通文件用 device_files");
+    expect(errors.get("dispatch")).toContain("查找、读取远程普通文件用 device_exec");
     await call("send",{text:"停止别台设备的执行"},undefined,other);
     await vi.waitFor(()=>expect(errors.get("停止别台设备的执行")).toContain("从对应会话"));
     expect(stop).not.toHaveBeenCalled();
     await call("send",{text:"算了，停下吧"},undefined,phone);
     await vi.waitFor(()=>expect(stop).toHaveBeenCalledWith(expect.objectContaining({runId:run,projectId:project})));
   } finally {fixture.directory=inputDir;}
+});
+
+it.each(["检查 Windows 上的 Node 版本","帮我看看 Windows 的 node 是哪一版","再看看这台电脑的 npm 版本"])("routes paired shell directly without project handoff: %s",async question=>{
+  const phone={id:randomUUID(),label:"Phone",online:true,executionOnline:false,access:{manage:false,projects:true}};
+  const win={id:randomUUID(),label:"Windows PC",platform:"win32" as const,online:true,executionOnline:true};
+  const devices=[phone,win];
+  const receipt={platform:"win32",cwd:"D:/fixture",code:0,stdout:"v22.0",stderr:"",timedOut:false,truncated:false};
+  const runCommand=vi.fn(async()=>receipt),create=vi.fn(),send=vi.fn();
+  let error:unknown,done=false;
+  const home=fixture.directory;
+  fixture.directory=path.join(home,"command-"+randomUUID());mkdirSync(botRoot(),{recursive:true});
+  try{
+    await startHost({projectHistory:{read:vi.fn()},projectSessions:{create,send},runCommand},undefined,{
+      hostRuntime:{hosting:"standalone",listenScope:"network",platform:"linux"},enabled:()=>true,emit:()=>{},
+      devices:{list:()=>devices,get:id=>devices.find(d=>d.id===id)},
+    });
+    fixture.create.mockImplementation(async({customTools}:{customTools:ToolDefinition[]})=>({session:{messages:[],prompt:async(text:string)=>{
+      if(text!==question)return;
+      try {
+        const tool=customTools.find(t=>t.name==="device_exec")!;
+        const invoke=(args:object)=>tool.execute(randomUUID(),{deviceId:win.id,command:"node -v",...args},undefined,undefined,{} as never);
+        await expect(invoke({deviceId:randomUUID()})).rejects.toThrow("未找到已配对");
+        await expect(invoke({project:phone.id+"/wrong"})).rejects.toThrow("项目");
+        await expect(invoke({cwd:"/"})).rejects.toThrow();
+        const response=await invoke({});
+        expect(JSON.parse((response.content[0] as {text:string}).text)).toEqual({...receipt,deviceId:win.id,device:win.label});
+        phone.access.projects=false;
+        await expect(invoke({})).rejects.toThrow("未获设备操作权限");
+      }catch(e){error=e;}finally{done=true;}
+    }}}));
+    await call("send",{text:question},undefined,phone.id);
+    await vi.waitFor(()=>{if(error)throw error;expect(done).toBe(true);});
+    expect(runCommand).toHaveBeenCalledExactlyOnceWith(win.id,{command:"node -v",timeoutMs:60000,project:undefined},expect.any(AbortSignal));
+    expect(create).not.toHaveBeenCalled();expect(send).not.toHaveBeenCalled();
+  }finally{fixture.directory=home;}
+});
+
+it("reads paired Windows performance directly without starting or messaging a project session",async()=>{
+  const phone={id:randomUUID(),label:"Phone",online:true,executionOnline:false,access:{manage:false,projects:true}};
+  const win={id:randomUUID(),label:"Windows PC",platform:"win32" as const,online:true,executionOnline:true};
+  const offline={...win,id:randomUUID(),online:false,executionOnline:false};
+  const devices=[phone,win,offline];
+  const snapshot={platform:"win32",cwd:"D:/fixture",code:0,stdout:"CPU 21%",stderr:"",timedOut:false,truncated:false};
+  const readStatus=vi.fn(),runCommand=vi.fn(async()=>snapshot),create=vi.fn(),send=vi.fn();
+  let result:unknown,error:unknown,done=false;
+  const originalHome=fixture.directory,question="查下 Windows 的 CPU 内存";
+  fixture.directory=path.join(originalHome,"device-status-host");mkdirSync(botRoot(),{recursive:true});
+  try{
+    await startHost({projectHistory:{read:vi.fn()},projectSessions:{create,send},readStatus,runCommand},undefined,{
+      hostRuntime:{hosting:"standalone",listenScope:"network",platform:"linux"},enabled:()=>true,emit:()=>{},
+      devices:{list:()=>devices,get:id=>devices.find(d=>d.id===id)},
+    });
+    fixture.create.mockImplementation(async({customTools}:{customTools:ToolDefinition[]})=>({session:{messages:[],prompt:async(text:string)=>{
+      if(text!==question)return;
+      try {
+        expect(customTools.some(t=>t.name==="device_status")).toBe(false);
+        const status=customTools.find(t=>t.name==="device_exec");
+        expect(status).toBeDefined();
+        if(!status)return;
+        const invoke=(args:object)=>status.execute(randomUUID(),{command:"Get-CimInstance Win32_Processor",...args},undefined,undefined,{} as never);
+        await expect(invoke({deviceId:offline.id})).rejects.toThrow("离线");
+        await expect(invoke({deviceId:randomUUID()})).rejects.toThrow("未找到已配对");
+        const response=await invoke({deviceId:win.id});
+        result=JSON.parse((response.content[0] as {text:string}).text);
+        runCommand.mockImplementationOnce(async()=>{phone.access.projects=false;return snapshot;});
+        await expect(invoke({deviceId:win.id})).rejects.toThrow("未获设备操作权限");
+        await expect(invoke({deviceId:win.id})).rejects.toThrow("未获设备操作权限");
+      }catch(e){error=e;}finally{done=true;}
+    }}}));
+    await call("send",{text:question},undefined,phone.id);
+    await vi.waitFor(()=>{if(error)throw error;expect(done).toBe(true);});
+    expect(result).toEqual({...snapshot,deviceId:win.id,device:win.label});
+    expect(readStatus).not.toHaveBeenCalled();expect(runCommand).toHaveBeenCalledTimes(2);
+    expect(create).not.toHaveBeenCalled();
+    expect(send).not.toHaveBeenCalled();
+  }finally{fixture.directory=originalHome;}
 });
 
 it("makes retention guidance part of the normal MiBo prompt without pinning a casual answer",async()=>{
@@ -2808,6 +3179,8 @@ it("makes retention guidance part of the normal MiBo prompt without pinning a ca
   }}}));
   await call("send",{text:"晚上好"});
   await vi.waitFor(()=>expect(prompt).toContain(conversationArtifactGuidance));
+  expect(prompt).toContain("只要求创建就留下空会话");
+  expect(prompt).toContain("已提交、已排队还是提交失败");
   expect(botInputs().pinRefs()).toEqual([]);
   expect(botInputs().pinChecklists()).toEqual([]);
 });
@@ -2824,7 +3197,7 @@ it.each([false,true])("stages autonomous research artifacts only on the publishe
     const pin=tools.get("pin_chat_reply")!,check=tools.get("chat_confirmation_checklist")!;
     const messages:unknown[]=[],manager=SessionManager.inMemory(fixture.directory);
     return {session:{messages,sessionManager:manager,sendCustomMessage:async()=>{
-      await expect(tools.get("dispatch_agent")!.execute("denied",{role:"research",title:"Unauthorized",instruction:"Do not run"},undefined,undefined,{} as never)).rejects.toThrow();
+      await expect(tools.get("dispatch_agent")!.execute("denied",{contextScope:"public",title:"Unauthorized",instruction:"Do not run"},undefined,undefined,{} as never)).rejects.toThrow();
       await expect(pin.execute("other",{ref:"some-old-reply"},undefined,undefined,{} as never)).rejects.toThrow("自己的最终回复");
       await expect(check.execute("old",{action:"remove",id:randomUUID()},undefined,undefined,{} as never)).rejects.toThrow("自己的最终回复");
       await pin.execute("retain",{},undefined,undefined,{} as never);
@@ -2875,21 +3248,27 @@ it("requires current pairing to list dispatches or open a transcript, including 
 });
 
 it("returns two different XLSX results to a paired chat-only phone over the existing attachment and download routes",async()=>{
-  const {MiBoLink,rpcRequest}=await import("./mibo-link");
+  const {MiBoLink,rpcRequest,miboSocket,watchMiBoDevice}=await import("./mibo-link");
+  const {once}=await import("node:events");
   const {decodeMiBoUploads}=await import("./mintbot-attachments");
   const Excel=(await import("exceljs")).default;
   const source=new Excel.Workbook();
   source.addWorksheet("销售").addRows([["小组","状态","金额"],["乙","完成",5],["甲","待办",9],["乙","完成",2],["甲","完成",3]]);
   const data=Buffer.from(await source.xlsx.writeBuffer()).toString("base64");
   const gateway=new MiBoLink(fixture.directory,undefined,(method,args,id)=>
+    method==="pet-throw-check"?Reflect.apply(fixture.handlers.get("mintbot:pet-throw-check")!,null,[{miboClientId:id},...args]):
     call(method,method==="add-attachments"?decodeMiBoUploads(args[0]):args[0],undefined,id),async()=>({}),()=>{});
   const pairing=gateway.pair("Phone");
   const device={id:pairing.deviceId,label:"Phone",online:true,access:{manage:false,projects:false}};
+  const desktop=gateway.pair("Desktop","darwin");
+  const manager={id:desktop.deviceId,label:"Desktop",online:true,access:{manage:true,projects:true}};
+  let sender:ReturnType<typeof watchMiBoDevice>|undefined;
+  let phone:ReturnType<typeof miboSocket>|undefined;
   let active=true;
   try {
     const url="http://127.0.0.1:"+await gateway.listen("127.0.0.1",0);
     await startHost(undefined,undefined,{hostRuntime:{hosting:"standalone",listenScope:"network",platform:"linux"},enabled:()=>false,emit:()=>{},devices:{
-      list:()=>active?[device]:[],get:id=>active&&id===device.id?device:undefined,
+      list:()=>active?[device,manager]:[],get:id=>!active?undefined:id===device.id?device:id===manager.id?manager:undefined,
     }});
     const rpc=(method:string,input:unknown)=>rpcRequest(url,"/chat",pairing.credential,{method,args:[input]});
     let lastId="";
@@ -2930,6 +3309,31 @@ it("returns two different XLSX results to a paired chat-only phone over the exis
       expect(page.messages.flatMap(m=>m.files??[]).filter(f=>f.id===id)).toMatchObject([{path:"结果.xlsx"}]);
       expect(JSON.stringify(page)).not.toContain(data);
       expect(await rpc("delivery-info",id)).toMatchObject({name:"结果.xlsx",id});
+      if(!lastId){
+        sender=watchMiBoDevice({...desktop,url},async()=>{throw new Error("no work requested");});
+        phone=miboSocket({...pairing,url},"/events?after=99999","desktop");
+        await once(phone,"open");
+        const subscriptionId=randomUUID();
+        phone.send(JSON.stringify({channel:"mintbot:pet-throw-subscribe",value:{active:true,generation:page.generation,subscriptionId}}));
+        phone.ping();await once(phone,"pong");
+        await expect.poll(()=>sender?.online()).toBe(true);
+        const messageRef=page.messages.find(m=>m.files?.some(f=>f.id===id))!.ref;
+        const signal={id:randomUUID(),fileId:id,messageRef,generation:page.generation,instanceId:gateway.instanceId};
+        const check=fixture.handlers.get("mintbot:pet-throw-check")!;
+        const checkCard=(change:object)=>Reflect.apply(check,null,[{miboClientId:desktop.deviceId},{...signal,...change},device.id]);
+        expect(await checkCard({messageRef:page.generation+":input/"+randomUUID()})).toBe(false);
+        expect(await checkCard({generation:randomUUID()})).toBe(false);
+        expect(await checkCard({fileId:randomUUID()})).toBe(false);
+        const request={method:"pet-throw",args:[signal]};
+        await expect(rpcRequest(url,"/chat",pairing.credential,request)).rejects.toThrow("管理桌面");
+        const frames:unknown[]=[];
+        phone.on("message",data=>frames.push(JSON.parse(data.toString())));
+        await expect(rpcRequest(url,"/chat",desktop.credential,request)).resolves.toBe("queued");
+        await expect(rpcRequest(url,"/chat",desktop.credential,request)).resolves.toBe("duplicate");
+        await expect.poll(()=>frames).toEqual([{channel:"mintbot:pet-throw",value:{
+          id:signal.id,fileId:id,generation:page.generation,instanceId:gateway.instanceId,subscriptionId}}]);
+        expect((await rpc("view",50) as MintBotView).messages.flatMap(m=>m.files??[]).filter(f=>f.id===id)).toHaveLength(1);
+      }
       const dl=await fetch(url+"/files/"+id,{headers:{authorization:"Bearer "+pairing.credential}});
       expect(dl.status).toBe(200);
       const out=new Excel.Workbook();await out.xlsx.load(await dl.arrayBuffer());
@@ -2939,5 +3343,206 @@ it("returns two different XLSX results to a paired chat-only phone over the exis
     expect(sendMessage).not.toHaveBeenCalled();
     active=false;
     expect((await fetch(url+"/files/"+lastId,{headers:{authorization:"Bearer "+pairing.credential}})).status).toBeGreaterThanOrEqual(400);
-  } finally {await gateway.close();}
+  } finally {sender?.close();phone?.close();await gateway.close();}
 },30000);
+
+it.each(["live","typed","wrong-call","subscriber-only","revoked","ended","phone","phone-wrong-call","phone-stale-generation","phone-typed","phone-ended"])("scopes voice performance to the active device handoff: %s",async mode=>{
+  const original=fixture.directory;
+  const phone=mode.startsWith("phone");
+  const client={id:randomUUID(),label:phone?"Phone":"Desktop",online:true,executionOnline:!phone&&mode!=="subscriber-only",access:{manage:!phone,projects:true}};
+  const ticket={id:randomUUID(),persona:"free",protocol:2},sendPet=vi.fn(async()=>true);
+  const id=randomUUID(),requestId=randomUUID(),text="打个招呼吧";
+  const ipc=(name:string,input:unknown)=>call(name,input,undefined,client.id);
+  fixture.directory=path.join(original,"voice-pet-host");
+  mkdirSync(path.join(fixture.directory,"mintbot"),{recursive:true});
+  try{
+    await startHost(undefined,undefined,{hostRuntime:{hosting:"standalone",listenScope:"network",platform:"linux"},
+      enabled:()=>false,emit:()=>{},sendPet,devices:{list:()=>[client],get:key=>key===client.id?client:undefined}});
+    const generation=botGeneration(),record={generation,id,completed:false,fragments:[]};
+    await ipc("voice-alpha-history",{kind:"store",record});
+    await ipc("voice-alpha-mode",{generation,id,event:"started"});
+    if(mode!=="typed"&&mode!=="phone-typed")await ipc("voice-alpha-history",{kind:"store",record:{...record,mediaStarted:Date.now()-1000,
+      fragments:[{id:"talk",role:"user",text,start:2,end:10}],handoffs:[{requestId,fragments:["talk"],delivery:"voice"}]}});
+    const observed:boolean[]=[];
+    fixture.create.mockImplementation(async({customTools}:{customTools:ToolDefinition[]})=>({session:{messages:[],async prompt(){
+      const tool=customTools.find(t=>t.name==="mibo_perform");
+      if(mode==="revoked")client.access.manage=false;
+      if(mode==="ended"||mode==="phone-ended")await ipc("voice-alpha-mode",{generation,id,event:"ended"});
+      try{await tool?.execute("gesture",{steps:[{action:"wave"}]},undefined,undefined,{} as never);}
+      finally{observed.push(!!tool);}
+    }}}));
+    const phoneTicket={...ticket,id:requestId,phone:{generation:mode==="phone-stale-generation"?randomUUID():generation,subscriptionId:randomUUID()}};
+    await ipc("send",phone?{requestId,text,petTicket:phoneTicket,mobileVoicePetCallId:mode==="phone-wrong-call"?randomUUID():id}
+      :{requestId,text,voicePetTicket:{callId:mode==="wrong-call"?randomUUID():id,ticket}});
+    await vi.waitFor(()=>expect(observed).toEqual([["live","revoked","ended","phone","phone-ended"].includes(mode)]));
+    if(mode==="live"||mode==="phone")expect(sendPet).toHaveBeenCalledExactlyOnceWith(client.id,{ticket:phone?phoneTicket:ticket,performance:{steps:[{action:"wave"}]}},expect.any(AbortSignal));
+    else expect(sendPet).not.toHaveBeenCalled();
+    await vi.waitFor(async()=>expect((await ipc("view",undefined) as MintBotView).busy).toBe(false));
+  }finally{fixture.directory=original;}
+});
+
+it("offers mibo_perform only to an opted-in desktop chat turn and binds it to that device",async()=>{
+  const original=fixture.directory;
+  const client={id:randomUUID(),label:"Desktop",platform:"darwin" as const,online:true};
+  const ticket={id:randomUUID(),persona:"cool"};
+  const sendPet=vi.fn(async()=>true);
+  const observed:{text:string;tool:boolean;prompt:string}[]=[];
+  fixture.create.mockImplementation(async({customTools,resourceLoader}:{customTools:ToolDefinition[];resourceLoader:{turnPrompt:string}})=>({
+    session:{messages:[],async prompt(text:string){
+      const tool=customTools.find(t=>t.name==="mibo_perform");
+      if(tool)await tool.execute("gesture",{steps:[{action:"look_away"},{action:"look_back"}]},undefined,undefined,{} as never);
+      observed.push({text,tool:!!tool,prompt:resourceLoader.turnPrompt});
+    }},
+  }));
+  fixture.directory=path.join(original,"pet-host");
+  mkdirSync(path.join(fixture.directory,"mintbot"),{recursive:true});
+  try{
+    await startHost(undefined,undefined,{hostRuntime:{hosting:"standalone",listenScope:"network",platform:"linux"},
+      enabled:()=>false,emit:()=>{},sendPet,devices:{list:()=>[client],get:id=>id===client.id?client:undefined}});
+    await call("send",{text:"先装没看见，再偷偷瞄我一眼",petTicket:ticket,clientId:randomUUID()},undefined,client.id);
+    // The current avatar, not an untrusted persona hint on the ticket, owns the desktop stage.
+    await vi.waitFor(()=>expect(observed[0]).toMatchObject({tool:true,prompt:expect.stringContaining("当前形象：maid")}));
+    expect(observed[0]!.prompt).toContain("动作轻柔舒展");
+    expect(observed[0]!.prompt).not.toContain("克制");
+    expect(sendPet).toHaveBeenCalledWith(client.id,{ticket,performance:{steps:[{action:"look_away"},{action:"look_back"}]}},expect.any(AbortSignal));
+    await call("send",{text:"今天去哪里"},undefined,client.id);
+    await vi.waitFor(()=>expect(observed[1]).toMatchObject({tool:false}));
+    expect(observed[1].prompt).not.toContain("桌宠已开启");
+    await vi.waitFor(async()=>expect((await call("view",undefined,undefined,client.id) as MintBotView).busy).toBe(false));
+  }finally{fixture.directory=original;}
+});
+
+
+it("exposes a direct chat performance on each capable turn, including a changed request",async()=>{
+  const original=fixture.directory;
+  const client={id:randomUUID(),label:"Desktop",platform:"darwin" as const,online:true};
+  const sendPet=vi.fn(async()=>true);
+  // Script the model's choices, not a text matcher. Exercise the real turn loader and MCP dispatch.
+  const turns=[
+    {text:"送我一枝玫瑰吧",action:"offer_rose"},
+    {text:"想看你递过来一朵玫瑰",action:"offer_rose"},
+    {text:"改成一整束好了",action:"offer_bouquet"},
+    {text:"假装生气给我看看",action:"angry"},
+  ];
+  const observed:{text:string;prompt:string;description:string;accepted:unknown}[]=[];
+  fixture.create.mockImplementation(async({customTools,resourceLoader}:{customTools:ToolDefinition[];resourceLoader:{turnPrompt:string}})=>({
+    session:{messages:[],async prompt(text:string){
+      const tool=customTools.find(t=>t.name==="mibo_perform")!;
+      const result=await tool.execute("show",{steps:[{action:turns[observed.length].action}]},undefined,undefined,{} as never);
+      observed.push({text,prompt:resourceLoader.turnPrompt,description:tool.description,accepted:result.details});
+    }},
+  }));
+  fixture.directory=path.join(original,"pet-props-host");
+  mkdirSync(botRoot(),{recursive:true});
+  try{
+    await startHost(undefined,undefined,{hostRuntime:{hosting:"standalone",listenScope:"network",platform:"linux"},
+      enabled:()=>false,emit:()=>{},sendPet,devices:{list:()=>[client],get:id=>id===client.id?client:undefined}});
+    for(const [i,{text,action}] of turns.entries()){
+      const ticket={id:randomUUID(),persona:"free",protocol:2,emotions:true,props:true};
+      await call("send",{text,petTicket:ticket},undefined,client.id);
+      await vi.waitFor(()=>expect(observed).toHaveLength(i+1));
+      expect(observed[i]).toMatchObject({text:expect.stringContaining(text),prompt:expect.stringContaining("直接用 mibo_perform"),
+        description:expect.stringContaining(action),accepted:{accepted:true}});
+      expect(sendPet).toHaveBeenNthCalledWith(i+1,client.id,{ticket,performance:{steps:[{action}]}},expect.any(AbortSignal));
+      await vi.waitFor(async()=>expect((await call("view",undefined,undefined,client.id) as MintBotView).busy).toBe(false));
+    }
+    expect(sendPet).toHaveBeenCalledTimes(turns.length);
+  }finally{fixture.directory=original;}
+});
+
+it("discovers a local clip through an opted-in host turn and dispatches only its portable timeline",async()=>{
+  const original=fixture.directory;
+  const client={id:randomUUID(),label:"Desktop",platform:"darwin" as const,online:true,access:{manage:false,projects:true}};
+  const ticket={id:randomUUID(),persona:"free",protocol:2};
+  const sendPet=vi.fn(async()=>true);
+  const steps=[{action:"wave",side:"right",durationMs:760,parallel:[{action:"blink",side:"left"}]}];
+  let catalog="",receipt="";
+  fixture.create.mockImplementation(async({customTools}:{customTools:ToolDefinition[]})=>({
+    session:{messages:[],async prompt(){
+      const list=customTools.find(t=>t.name==="mibo_pet_capabilities")!;
+      const perform=customTools.find(t=>t.name==="mibo_perform")!;
+      catalog=JSON.stringify((await list.execute("list",{},undefined,undefined,{} as never)).content);
+      const result=await perform.execute("action",{steps:[{action:"clip",clipId:"wink"}]},undefined,undefined,{} as never);
+      receipt=JSON.stringify(result.content);
+    }},
+  }));
+  fixture.directory=path.join(original,"pet-clip-host");
+  mkdirSync(botRoot(),{recursive:true});
+  writeFileSync(path.join(botRoot(),"mibo-pet-clips.json"),JSON.stringify({version:1,clips:[{id:"legacy",steps}]}));
+  try{
+    await startHost(undefined,undefined,{hostRuntime:{hosting:"standalone",listenScope:"network",platform:"linux"},
+      enabled:()=>false,emit:()=>{},sendPet,devices:{list:()=>[client],get:id=>id===client.id?client:undefined}});
+    const pack={version:1,id:"demo",release:1,clips:[{id:"wink",steps}]};
+    const change={kind:"install",revision:"empty",pack};
+    await expect(call("pet-packs",change,undefined,client.id)).rejects.toThrow("管理设备");
+    client.access.manage=true;
+    expect(await call("pet-packs",change,undefined,client.id)).toMatchObject({active:[pack],legacy:["legacy"]});
+    await call("send",{text:"做一下 wink",petTicket:ticket},undefined,client.id);
+    await vi.waitFor(()=>expect(receipt).toContain("不代表播放完成"));
+    expect(catalog).toContain("wink");
+    expect(catalog).toContain("legacy");
+    expect(sendPet).toHaveBeenCalledExactlyOnceWith(client.id,{ticket,performance:{steps}},expect.any(AbortSignal));
+    await vi.waitFor(async()=>expect((await call("view",undefined,undefined,client.id) as MintBotView).busy).toBe(false));
+  }finally{fixture.directory=original;}
+});
+
+it("routes device_exec and rejects silent save_file redirection using the authenticated computer, explicit selection and persisted topic",async()=>{
+  const previous=fixture.directory, previousDocs=fixture.documents;
+  fixture.directory=path.join(previous,"cloud-route");
+  fixture.documents=path.join(fixture.directory,"Documents");
+  mkdirSync(fixture.documents,{recursive:true});
+  const mac={id:randomUUID(),label:"Mac",platform:"darwin" as const,online:true,executionOnline:true,writeDocuments:true};
+  const win={...mac,id:randomUUID(),label:"PC",platform:"win32" as const};
+  const phone={id:randomUUID(),label:"Phone",online:true,executionOnline:false};
+  const devices=[mac,win,phone];
+  const results=new Map<string,string>();
+  const writeDocument=vi.fn(async(id:string,{content,name}:{content:string;name:string})=>({
+    stored:true,name,size:Buffer.byteLength(content),sha256:createHash("sha256").update(content).digest("hex"),
+  }));
+  const runCommand=vi.fn(async(id:string)=>({platform:id===win.id?"win32":"darwin",cwd:"/fixture",code:0,stdout:"",stderr:"",timedOut:false,truncated:false}));
+  const readDeviceText=vi.fn(async()=>({name:"Temp.txt",text:"first",truncated:true}));
+  const topicId=randomUUID(), originId=randomUUID();
+  try {
+    await startHost({projectHistory:{read:vi.fn()},writeDocument,runCommand,readDeviceText},undefined,
+      {hostRuntime:{hosting:"standalone",listenScope:"network",platform:"linux"},enabled:()=>true,emit:()=>{},
+        devices:{list:()=>devices,get:id=>devices.find(d=>d.id===id)}});
+    fixture.create.mockImplementation(async({customTools}:{customTools:ToolDefinition[]})=>({session:{messages:[],prompt:async(text:string)=>{
+      const invoke=(name:string,args:object)=>customTools.find(t=>t.name===name)!.execute(randomUUID(),args,undefined,undefined,{} as never);
+      try {
+        await expect(invoke("save_file",{action:"create",path:"笔记.md",content:"示例"})).rejects.toThrow("device_exec");
+        if(text==="读桌面第一行"){
+          const readText={location:"desktop",relative:"Temp.txt",lines:1};
+          const got=await invoke("device_exec",{deviceId:win.id,readText});
+          expect(JSON.parse((got.content[0] as {text:string}).text)).toMatchObject({deviceId:win.id,operation:"readText",text:"first"});
+          for(const extra of [{command:"echo example"},{cwd:"C:\\temp"},{project:"mixed"},{timeoutMs:1000}])
+            await expect(invoke("device_exec",{deviceId:win.id,readText,...extra})).rejects.toThrow();
+          results.set(text,win.id);return;
+        }
+        const saved=await invoke("device_exec",{command:"echo example",...(text==="存到 PC" ? {deviceId:win.id} : {})});
+        results.set(text,JSON.parse((saved.content[0] as {text:string}).text).deviceId);
+      } catch(error){results.set(text,String(error));}
+    }}}));
+    const send=async(text:string,id:string,more:object={})=>{
+      const {generation,sequence}=await call("view",undefined,undefined,id) as MintBotView;
+      await call("send",{text,clientId:phone.id,boundary:{generation,sequence,...more},...(text==="存到 PC"?{requestId:originId}:{})},undefined,id);
+      await vi.waitFor(()=>expect(results.has(text)).toBe(true));
+      return results.get(text);
+    };
+    expect(await send("保存一份笔记",mac.id)).toBe(mac.id);
+    expect(await send("把会议记录写下来",win.id)).toBe(win.id);
+    expect(await send("存到 PC",mac.id)).toBe(win.id);
+    botInputs().topics.record(topicId,{id:randomUUID(),title:"测试记录"},[{kind:"request",ref:originId}]);
+    expect(await send("接着刚才的工作",mac.id,{topicId})).toBe(win.id);
+    expect(await send("引用原请求",mac.id,{replyToRef:botGeneration()+":input/"+originId})).toBe(win.id);
+    const beforeRead=runCommand.mock.calls.length;
+    expect(await send("读桌面第一行",mac.id)).toBe(win.id);
+    expect(readDeviceText).toHaveBeenCalledExactlyOnceWith(win.id,{location:"desktop",relative:"Temp.txt",lines:1},expect.any(AbortSignal));
+    expect(runCommand.mock.calls.length).toBe(beforeRead);
+    win.executionOnline=false;
+    expect(await send("保存补充",mac.id,{topicId})).toContain("离线");
+    expect(await send("存到那台电脑",phone.id)).toContain("只有聊天连接");
+    expect(writeDocument).not.toHaveBeenCalled();
+    expect(readdirSync(fixture.documents)).toEqual([]);
+    expect(sendMessage).not.toHaveBeenCalled();
+  } finally {fixture.directory=previous;fixture.documents=previousDocs;}
+});

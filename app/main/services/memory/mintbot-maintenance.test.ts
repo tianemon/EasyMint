@@ -1,13 +1,17 @@
+import {maintenanceRuntime} from "../__fixtures__/mibo-memory-runtime";
 import { randomUUID } from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, expect, it, vi } from "vitest";
 import { ModelRuntime, SessionManager } from "@earendil-works/pi-coding-agent";
-import { fauxAssistantMessage, fauxProvider, fauxToolCall } from "@earendil-works/pi-ai/providers/faux";
+import { fauxAssistantMessage, fauxToolCall } from "@earendil-works/pi-ai/providers/faux";
+import {getCurrentTools} from "@earendil-works/pi-ai";
 import type { Api, AssistantMessage, Model } from "@earendil-works/pi-ai";
+import {backgroundGrowth,type GrowthSource} from "../mibo-growth";
+import {newCharacter} from "../../../shared/mibo-character";
+import { interactionStore } from "../mibo-persona";
 import { createMintBotMemoryTools } from "../mintbot-memory";
-import { botSessionFactory } from "../mintbot-session";
 import { botSessionFile } from "../mintbot-generation";
 import type { Store } from "../store";
 import { readDocument, writeDocument } from "./document-store";
@@ -50,26 +54,29 @@ async function fixture(background = false, generation = randomUUID()) {
   } as unknown as Store;
   const complete = vi.fn<MemoryBackend["runtime"]["completeSimple"]>();
   const memory = new MemoryService(store, {
+    owner:"mibo",
     busy: () => false,
-    getBackend: async () => ({ model: { contextWindow: 100_000 } as Model<Api>, runtime: { completeSimple: complete } }),
+    getBackend: async () => ({ model: { contextWindow: 100_000 } as Model<Api>, runtime:maintenanceRuntime(complete) }),
   });
   fixtures.push({ root, memory });
   await memory.initialize();
+  memory.connectBotMaintenance({file,active:()=>true,model:()=>undefined});
   let readOnly = false;
-  const context = () => ({ sessionId: journal.getSessionId(), projectPath: directory, entries: journal.getBranch(), readOnly });
+  let usage: {tokens:number|null;contextWindow:number}|undefined = {tokens:1000,contextWindow:100_000};
+  const context = () => ({ sessionId: journal.getSessionId(), projectPath: directory, entries: journal.getBranch(), usage, readOnly });
   const user = (text: string) => journal.appendMessage({ role: "user", content: text, timestamp: Date.now() });
   const finish = () => journal.appendMessage({ role: "assistant", stopReason: "stop", timestamp: Date.now(),
     content: [{ type: "text", text: "已确认。" }] } as AssistantMessage);
-  const capture = async (text: string, queue = true) => {
+  const capture = async (text: string, queue = true,growth?:GrowthSource) => {
     user(text);
     finish();
-    if (queue) await memory.capture(context(), file, true);
+    if (queue) await memory.capture(context(), file, true,growth);
   };
   const openTool = async (text: string, initialReadOnly = false) => {
     user(text);
-    const [reader, writer] = await createMintBotMemoryTools(memory, context, text, { readOnly: initialReadOnly });
+    const [reader, writer] = await createMintBotMemoryTools(memory, context, { readOnly: initialReadOnly });
     const execute = (id: string, args: Record<string, unknown>, record = true) => {
-      const tool = args.action === "search" || args.action === "read_history" ? reader : writer;
+      const tool = "mode" in args ? writer : reader;
       if (!tool) throw new Error("Fixture called an unregistered tool");
       if (record) journal.appendMessage({ role: "assistant", stopReason: "toolUse", timestamp: Date.now(),
         content: [{ type: "toolCall", id, name: tool.name, arguments: args }] } as AssistantMessage);
@@ -78,178 +85,14 @@ async function fixture(background = false, generation = randomUUID()) {
     return { reader, writer, execute };
   };
   return { root, directory, file, generation, memory, context, capture, complete, store, openTool, finish,
-    setReadOnly: (value: boolean) => { readOnly = value; } };
+    setReadOnly: (value: boolean) => { readOnly = value; }, setUsage: (value: typeof usage) => { usage = value; } };
 }
-
-it("saves a natural request through the real Pi tool and projects only the current memory on later turns", async () => {
-  const f = await fixture();
-  const runtime = await ModelRuntime.create({ modelsPath: null, authPath: path.join(f.root, "auth.json"), allowModelNetwork: false });
-  const faux = fauxProvider({ provider: "mintbot-memory-fixture", models: [{ id: "local", contextWindow: 24_000 }], tokensPerSecond: 0 });
-  runtime.registerNativeProvider(faux.provider);
-  await runtime.refresh({ allowNetwork: false });
-  models.runtime = runtime;
-  models.active = runtime.getModel("mintbot-memory-fixture", "local");
-  const { openAgent: open } = botSessionFactory({ base: f.directory, generation: f.generation, active: () => true, cycle: () => 0 }, f.store,
-    f.directory, f.file, () => ({ name: "MintBot", style: "maid", chatThinking: "off" }), () => false);
-  f.memory.saveDocument("# MEMORY\n\n- 所有会话共用的约定。\n", f.memory.readDocument().hash);
-  f.memory.saveDocument("# MEMORY\n\n- 上次的测试称呼。\n", f.memory.readDocument("bot").hash, "bot");
-  const quote = "把我刚才说的偏好记下来。";
-  const requests: string[] = [];
-  const captureRequest = (text: string) => (context: { messages: unknown[] }) => {
-    requests.push(JSON.stringify(context.messages));
-    return fauxAssistantMessage(text);
-  };
-  faux.setResponses([
-    context => {
-      requests.push(JSON.stringify(context.messages));
-      return fauxAssistantMessage(fauxToolCall("write_memory", { text: "- 用户偏好先看结论。", quote }, { id: "fixture-save" }),
-        { stopReason: "toolUse" });
-    },
-    captureRequest("已记住。"), captureRequest("好的。"),
-  ]);
-  let session: Awaited<ReturnType<typeof open>>;
-  const context = () => ({
-    sessionId: session.sessionId, projectPath: f.directory, entries: session.sessionManager.getBranch(), readOnly: false,
-  });
-  const tools = await createMintBotMemoryTools(f.memory, context, quote);
-  const memoryReference = async () => {
-    const content = await f.memory.reference(context(), "", "bot");
-    return content ? { customType: "easymint_memory", content, display: false } : undefined;
-  };
-  const options = { file: f.file, systemPrompt: "本地测试", memoryReference, canUseMemory: () => true };
-  session = await open({ ...options, customTools: tools });
-  try {
-    await session.prompt(quote);
-    expect(requests[0]).toContain("上次的测试称呼");
-    expect(requests[0]).toContain("所有会话共用的约定");
-    expect(f.memory.readDocument("bot").content).toContain("用户偏好先看结论");
-    expect(f.memory.readDocument().content).not.toContain("用户偏好先看结论");
-    expect(session.messages.find(message => message.role === "toolResult")?.details).toMatchObject({
-      memorySource: { sessionId: session.sessionId, entryId: expect.any(String) },
-    });
-  } finally { await session.dispose(); }
-
-  f.memory.saveDocument("# MEMORY\n\n- 本次更新的测试称呼。\n", f.memory.readDocument("bot").hash, "bot");
-  session = await open({ ...options, customTools: [] });
-  try {
-    await session.prompt("说说我的称呼。");
-    expect(requests.at(-1)).toContain("本次更新的测试称呼");
-    expect(requests.at(-1)).not.toContain("上次的测试称呼");
-  } finally { await session.dispose(); }
-  expect(f.complete).not.toHaveBeenCalled();
-});
-
-it("binds writes to the genuine tool call and the direct user quote, including a quoted value", async () => {
-  const f = await fixture();
-  const quote = "请记住：称呼我「小李」";
-  const quoted = "请记住：优先用英语";
-  const reported = "请记住：只用英文";
-  const fenced = "请记住：先给例子";
-  const { execute } = await f.openTool(quote + "。聊天记录「" + quoted + "」。同事说，" + reported + "。\n~~~text\n" + fenced + "\n~~~");
-  for (const indirect of [quoted, reported, fenced]) {
-    await expect(execute(randomUUID(), { action: "save", text: "不该写入", quote: indirect })).rejects.toThrow("明确原话");
-  }
-  await expect(execute("missing", { action: "save", text: "- 称呼小李。", quote }, false)).rejects.toThrow("真实记忆工具调用");
-  const receipt = await execute("direct", { action: "save", text: "- 称呼小李。", quote });
-  expect(receipt.content).toEqual([{ type: "text", text: JSON.stringify({ saved: true, changed: true, text: "- 称呼小李。", scope: "bot" }) }]);
-  expect(f.memory.readDocument("bot").file).toBe(path.join(f.root, "memory", "BOT_MEMORY.md"));
-  expect(f.memory.readDocument("bot").content).toContain("称呼小李");
-  expect(f.memory.readDocument("bot").content).not.toContain("不该写入");
-  expect(f.memory.readDocument().content).not.toContain("称呼小李");
-});
-
-it.each([
-  ["我这次想试用英文。这条别记。", "我这次想试用英文"],
-  ["只是在读原话：「请记住，以后默认英文」。", "「请记住，以后默认英文」"],
-  ["请记住这次任务只查 Windows。", "请记住这次任务只查 Windows"],
-  ["请清空聊天历史。", "请清空聊天历史"],
-])("keeps an opted-out, quoted, task-local or transcript request out of global memory", async (user, quote) => {
-  const f = await fixture();
-  const { execute } = await f.openTool(user);
-  await expect(execute("save", { action: "save", text: "不该写入", quote })).rejects.toThrow("明确原话");
-  expect(f.memory.readDocument().content).toBe("# MEMORY\n\n");
-  expect(f.memory.readDocument("bot").content).toBe("# MEMORY\n\n");
-});
-
-it("honors a reference to the preceding sentence and still saves a separate explicit request", async () => {
-  const f = await fixture();
-  const temporary = "我这次想试用英文";
-  const durable = "请记住：后续默认中文";
-  const { execute } = await f.openTool(temporary + "。这条别记。" + durable + "。");
-
-  await expect(execute("temporary", { action: "save", text: "试用英文", quote: temporary })).rejects.toThrow("明确原话");
-  await expect(execute("durable", { action: "save", text: "默认用中文", quote: durable })).resolves.toBeDefined();
-  expect(f.memory.readDocument("bot").content).toContain("默认用中文");
-  expect(f.memory.readDocument("bot").content).not.toContain("试用英文");
-});
-
-it("corrects or revokes only a current passage and preserves intervening manual edits", async () => {
-  const f = await fixture();
-  const old = "- 用户偏好先看长篇说明。";
-  const latest = "- 用户偏好先看简短结论。";
-  const quote = "之前的回复习惯需要改一下，给我保存成先看结论。";
-  f.memory.saveDocument("# MEMORY\n\n" + old + "\n", f.memory.readDocument("bot").hash, "bot");
-  f.memory.saveDocument("# MEMORY\n\n" + old + "\n", f.memory.readDocument().hash);
-  writeDocument(memoryFile(f.root, undefined, true), "# MEMORY\n\n- 历史归档说明。\n");
-  const { execute } = await f.openTool(quote);
-  const update = { action: "update", text: latest, quote, replace: old };
-  await expect(execute("missing-read", update)).rejects.toThrow("先查到");
-  await execute("history", { action: "read_history", query: "历史归档" });
-  await expect(execute("history-only", update)).rejects.toThrow("先查到");
-  await execute("global-only", { action: "search", query: "偏好", scope: "global" });
-  await expect(execute("wrong-document", update)).rejects.toThrow("该范围内");
-  await execute("read-old", { action: "search", query: "偏好" });
-  const doc = f.memory.readDocument("bot");
-  f.memory.saveDocument(doc.content + "\n保留我的手工说明。\n", doc.hash, "bot");
-  await expect(execute("stale", update)).rejects.toThrow("仍有效");
-  await execute("read-current", { action: "search", query: "偏好" });
-  await execute("current", update);
-  expect(f.memory.readDocument("bot").content).toContain(latest);
-  expect(f.memory.readDocument("bot").content).toContain("手工说明");
-  expect(f.memory.readDocument("bot").content).not.toContain(old);
-  expect(f.memory.readDocument().content).toContain(old);
-
-  const revokeText = "请忘掉这条长期偏好。";
-  const parked = await f.openTool(revokeText, true);
-  expect(parked.reader.parameters).toMatchObject({ properties: { action: { enum: ["search", "read_history"] } } });
-  const revoke = { action: "revoke", quote: revokeText, replace: latest };
-  await expect(parked.execute("readonly-initial", revoke)).rejects.toThrow("不允许写入");
-  await expect(parked.reader.execute("readonly-schema", revoke, undefined, undefined, {} as never)).rejects.toThrow();
-  const active = await f.openTool(revokeText);
-  await active.execute("read-active", { action: "search", query: "偏好" });
-  f.setReadOnly(true);
-  await expect(active.execute("readonly-live", revoke)).rejects.toThrow("不允许写入");
-  f.setReadOnly(false);
-  await active.execute("revoke", revoke);
-  expect(f.memory.readDocument("bot").content).not.toContain(latest);
-  expect(f.memory.readDocument("bot").content).toContain("手工说明");
-  expect(f.memory.readDocument().content).toContain(old);
-  await f.memory.configure({ enabled: false });
-  await expect(active.execute("disabled", { action: "search" })).rejects.toThrow("停用");
-});
-
-it("saves an explicitly shared request to global memory and labels both search sources", async () => {
-  const f = await fixture();
-  f.memory.saveDocument("# MEMORY\n\n- 专属回复约定。\n", f.memory.readDocument("bot").hash, "bot");
-  const quote = "记住所有会话都共用这条约定：回答时给出来源。";
-  const { execute } = await f.openTool(quote);
-  await execute("write-global", { action: "save", scope: "global", text: "- 回答时给出来源。", quote });
-  expect(f.memory.readDocument().content).toContain("回答时给出来源");
-  expect(f.memory.readDocument("bot").content).not.toContain("回答时给出来源");
-  const result = await execute("read", { action: "search" });
-  const output = JSON.stringify(result.content);
-  expect(output).toContain("助手专属记忆 (scope=bot)");
-  expect(output).toContain("全局记忆 (scope=global)");
-  const reference = await f.memory.reference(f.context(), "", "bot");
-  expect(reference).toContain("助手专属记忆");
-  expect(reference).not.toMatch(/MintBot|MiBo/u);
-});
 
 it("collects into Bot Markdown, consults shared memory and yields to foreground chat", async () => {
   const f = await fixture(true, randomUUID());
   await f.capture("旧的普通问题。", false);
   await f.capture("从现在起我偏好先看简短结论。");
-  f.memory.saveDocument("# MEMORY\n\n- 全体会话共用的规定。\n", f.memory.readDocument().hash);
+  f.memory.saveDocument("# MEMORY\n\n## 常驻约定\n\n- 全体会话共用的规定。\n", f.memory.readDocument().hash);
   f.complete.mockImplementation(async (_model, context) => {
     expect(JSON.stringify(context.messages)).toContain("先看简短结论");
     expect(JSON.stringify(context.messages)).toContain("全体会话共用的规定");
@@ -267,10 +110,13 @@ it("collects into Bot Markdown, consults shared memory and yields to foreground 
   expect(f.memory.readDocument().content).not.toContain("用户偏好先看简短结论");
   expect(readDocument(memoryFile(f.root, "same-path"))).toBeNull();
   writeDocument(memoryFile(f.root, "same-path"), "# MEMORY\n\n- 项目私有约定。\n");
-  const reference = await f.memory.reference(f.context(), "约定", "bot");
+  const reference = f.memory.botReference(f.context().sessionId);
   expect(reference).toContain("全体会话共用的规定");
-  expect(reference).toContain("用户偏好先看简短结论");
+  expect(reference).not.toContain("用户偏好先看简短结论");
   expect(reference).not.toContain("项目私有约定");
+  const {execute}=await f.openTool("我之前对工作答复有什么要求？");
+  const lookup=await execute("find",{keyword:"简短"});
+  expect(JSON.stringify(lookup.content)).toContain("用户偏好先看简短结论");
   expect(f.memory.readForAgent(f.context())).not.toContain("用户偏好先看简短结论");
 });
 
@@ -279,8 +125,8 @@ it("drops queued Bot collection after a memory edit or conversation clear while 
   f.memory.saveDocument("# MEMORY\n\n- 一条旧约定。\n", f.memory.readDocument("bot").hash, "bot");
   await f.capture("从现在起我偏好一条旧约定。");
   const { execute } = await f.openTool("请忘掉这条长期约定。");
-  await execute("read", { action: "search", query: "旧约定" });
-  await execute("revoke", { action: "revoke", quote: "请忘掉这条长期约定。", replace: "- 一条旧约定。" });
+  await execute("read", { keyword:"旧约定" });
+  await execute("revoke", { mode:"replace",revision:f.memory.readDocument("bot").hash,before:"- 一条旧约定。",after:"" });
   f.finish();
   await f.memory.pump(true);
   expect(f.complete).not.toHaveBeenCalled();
@@ -306,3 +152,79 @@ it("skips Bot collection when an obsolete control file is encountered", async ()
   expect(f.complete).not.toHaveBeenCalled();
   expect(f.memory.state().status.pending).toBe(0);
 });
+
+it("lets one existing background pass reflect on multiple turns, independent of user memory and manual style",async()=>{
+  const f=await fixture(true),s=interactionStore(f.directory);
+  const initial=s.get();
+  const manual={...newCharacter(),mode:"detailed" as const,enabled:true,growing:true,notes:{nature:"保留我的手动设定"},rapport:"别用套话"};
+  s.save({revision:initial.revision,action:"save",settings:{...initial.settings,characters:{maid:manual}}});
+  const source:GrowthSource={clientId:"manager",avatar:"maid",epoch:s.effective().epoch!};
+  f.memory.connectBotGrowth(f.file,backgroundGrowth(s,scope=>scope.clientId==="manager"));
+  const first="相处久了，我喜欢把还没起名的点子叫作没长出尾巴的彗星。";
+  const second="我偶尔会画一条想象中的彗尾，给我们没有讲完的故事留白。";
+  const notes="只有回顾时才需要的来历";
+  const prompts:string[]=[];
+  f.complete.mockImplementation(async(_model,context)=>{
+    prompts.push(JSON.stringify(context));
+    return fauxAssistantMessage(fauxToolCall("update_personality",prompts.length===1?{portrait:first,notes}:{edits:[{field:"portrait",before:first,after:second}]}),
+      {stopReason:"toolUse"}) as AssistantMessage;
+  });
+  await f.capture("我们把这个想法先搁在窗边，等它发芽。",true,source);
+  await f.capture("上次窗边那个小东西还没有名字呢。",true,source);
+  await f.memory.pump(true);
+  expect(prompts).toHaveLength(1);
+  expect(prompts[0]).toContain("窗边那个小东西");
+  expect(prompts[0]).toContain("等它发芽");
+  expect(prompts[0]).toContain("update_personality");
+  expect(prompts[0]).not.toMatch(/nuance|interactionHabits|常用三项/u);
+  expect(s.effective().character).toContain(first);
+  expect(s.effective().character).not.toContain(notes);
+  expect(s.get().settings.characters?.maid).toMatchObject({...manual,growthText:first,growthNotes:notes});
+  await f.capture("我现在更喜欢留一点没说完的。",true,source);
+  await f.memory.pump(true);
+  expect(prompts[1]).toContain(first);expect(prompts[1]).toContain(notes);
+  expect(s.effective().character).toContain(second);
+  expect(s.effective().character).not.toContain(first);
+  expect(f.memory.readDocument("bot").content).not.toContain("彗");
+  expect(f.memory.readDocument().content).not.toContain(notes);
+});
+
+it("never turns old corrections, unowned batches, paused or revoked sources into growth",async()=>{
+  const f=await fixture(true),s=interactionStore(f.directory);
+  const current={...newCharacter(),mode:"detailed" as const,enabled:true,growing:true};
+  const edit=(growing:boolean)=>{
+    const {revision,settings}=s.get();
+    s.save({revision,action:"save",settings:{...settings,characters:{maid:{...current,growing}}}});
+  };
+  edit(true);
+  let allowed=true;
+  const source=():GrowthSource=>({clientId:"manager",avatar:"maid",epoch:s.effective().epoch!});
+  f.memory.connectBotGrowth(f.file,backgroundGrowth(s,()=>allowed));
+  const sent:boolean[]=[];
+  f.complete.mockImplementation(async(_model,context)=>{
+    const offered=getCurrentTools(context.messages).some(t=>t.name==="update_personality");
+    sent.push(offered);
+    if(!offered)return fauxAssistantMessage("没有可更新的形象");
+    return fauxAssistantMessage(fauxToolCall("update_personality",{portrait:"不应落盘"}),{stopReason:"toolUse"}) as AssistantMessage;
+  });
+  await f.capture("以后先说结论");await f.capture("你先说结论");
+  await f.memory.pump(true);
+  expect(s.get().settings.characters?.maid?.growthText).toBeUndefined();
+  await f.capture("旧授权里的对话。",true,source());
+  edit(false);edit(true);
+  await f.memory.pump(true);
+  await f.capture("这轮以后设备被撤销。",true,source());
+  allowed=false;
+  await f.memory.pump(true);
+  expect(sent).toEqual([false,false,false]);
+  expect(s.effective().character).not.toContain("不应落盘");
+  allowed=true;
+  f.complete.mockImplementationOnce(async()=>{
+    edit(false);
+    return fauxAssistantMessage(fauxToolCall("update_personality",{portrait:"迟到的人格"}),{stopReason:"toolUse"}) as AssistantMessage;
+  });
+  await f.capture("整理时暂停。",true,source());
+  await f.memory.pump(true);
+  expect(s.get().settings.characters!.maid?.growthText).toBeUndefined();
+  expect(f.memory.state().status.pending).toBe(0);
+}, 15_000);

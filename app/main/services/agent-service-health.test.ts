@@ -2,6 +2,7 @@ import { AGENT_CORE, CHAT_REPLY_RULES, INLINE_PAGE_RULES } from "./agent-core";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { AgentService } from "./agent-service";
 import type { Store } from "./store";
+import type { AgentSessionEvent } from "./pi-sdk";
 import { broadcast } from "./ipc-broadcast";
 
 import { getAgentDeliveryRules } from "./agent-context-rules";
@@ -86,23 +87,65 @@ describe("bounded stale SDK recovery", () => {
     expect(broadcast).toHaveBeenCalledWith("agent:stream", expect.objectContaining({ type: "error", canRetry: true }));
     expect(vi.getTimerCount()).toBe(0);
   });
-  it("successful compaction does not leave its 120-second timer behind", async () => {
+  it("successful compaction releases its subscription without leaking timers", async () => {
     vi.useFakeTimers();
     const unsub = vi.fn();
     const { service } = create({ isStreaming: false, compact: async () => {}, subscribe: () => unsub });
     await service.compact("session-health");
     expect(unsub).toHaveBeenCalledOnce(); expect(vi.getTimerCount()).toBe(0);
   });
-  it("does not overlap manual compactions or let one call clear another's waiting state", async () => {
+  it.each(["success", "failure"] as const)("keeps a single manual compaction active until the SDK reports %s", async outcome => {
     vi.useFakeTimers();
-    const compact = vi.fn(() => new Promise<void>(() => {}));
+    let finishSdk!: () => void;
+    const sdkPending = new Promise<void>(resolve => { finishSdk = resolve; });
+    let listener: ((event: AgentSessionEvent) => void) | undefined;
+    const unsubscribe = vi.fn(() => { listener = undefined; });
+    const subscribe = vi.fn((next: typeof listener) => { listener = next; return unsubscribe; });
     const abortCompaction = vi.fn();
-    const { service } = create({ isStreaming: false, compact, abortCompaction, subscribe: () => vi.fn() });
+    const errorMessage = "SDK summarization failed";
+    const summary = "SDK summary";
+    const compact = vi.fn(async () => {
+      listener?.({ type: "compaction_start", reason: "manual" });
+      await sdkPending;
+      const terminal = { type: "compaction_end", reason: "manual", aborted: false, willRetry: false } as const;
+      if (outcome === "failure") {
+        listener?.({ ...terminal, result: undefined, errorMessage });
+        throw new Error(errorMessage); // Pi rejects after emitting the failure event.
+      }
+      listener?.({ ...terminal, result: { summary, firstKeptEntryId: "kept", tokensBefore: 100 } });
+    });
+    const { service } = create({ isStreaming: false, compact, abortCompaction, subscribe, getContextUsage: () => undefined });
+    const events = () => vi.mocked(broadcast).mock.calls.map(([channel, payload]) =>
+      [channel, (payload as { type?: string })?.type]);
     const first = service.compact("session-health");
+    const waiting = [["agent:context-summarizing", "compact"], ["agent:stream", "compacting"]];
+    expect(events()).toEqual(waiting);
+
+    // Cross the old host deadline without settling. A second request must not clear this run.
+    await vi.advanceTimersByTimeAsync(120_001);
     await expect(service.compact("session-health")).rejects.toThrow("会话正在处理另一项操作");
     expect(compact).toHaveBeenCalledOnce();
-    await vi.advanceTimersByTimeAsync(120000); await first;
-    expect(abortCompaction).toHaveBeenCalledOnce();
+    expect(subscribe).toHaveBeenCalledOnce();
+    expect(unsubscribe).not.toHaveBeenCalled();
+    expect(abortCompaction).not.toHaveBeenCalled();
+    expect(events()).toEqual(waiting);
+
+    finishSdk();
+    await first;
+    const completed = [
+      ...waiting,
+      ["agent:stream", outcome === "success" ? "compacted" : "error"],
+      ["agent:stream", "compaction_finished"],
+      ["agent:context-summarizing", "done"],
+    ];
+    expect(events()).toEqual(completed);
+    expect(broadcast).toHaveBeenCalledWith("agent:stream", expect.objectContaining(outcome === "success"
+      ? { type: "compacted", summary }
+      : { type: "error", message: errorMessage, operation: "compaction" }));
+    expect(unsubscribe).toHaveBeenCalledOnce();
     expect(vi.getTimerCount()).toBe(0);
+    await vi.advanceTimersByTimeAsync(120_001);
+    expect(events()).toEqual(completed);
+    expect(abortCompaction).not.toHaveBeenCalled();
   });
 });

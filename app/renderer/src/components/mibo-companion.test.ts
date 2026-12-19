@@ -1,231 +1,202 @@
 // @vitest-environment happy-dom
-import { act, createElement } from "react";
+import { act, createElement, Fragment } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import layout from "../assets/mibo/frames.json";
-import { MINTBOT_NAP_STYLE, type MintBotCompanionState, type MintBotStyle } from "@shared/mintbot";
+import type { MintBotCompanionState, MintBotStyle } from "@shared/mintbot";
+import { petAvatars } from "@shared/mibo-pet";
 import { MiBoAvatar } from "./MiBoAvatar";
+import { MintBotSetup } from "./MintBotSetup";
+import { MiBoSettingsPageContent, MintBotSettings } from "./settings/MintBotSettings";
+import { uiText } from "../lib/i18n";
+import { MintBotLauncher } from "./MintBot";
 
-const size = 96;
-let host: HTMLDivElement, root: Root, pet: HTMLElement, sprite: HTMLElement;
-beforeEach(async () => {
+const mount = vi.hoisted(() => vi.fn((el: HTMLElement, avatar: string) => {
+  const canvas = document.createElement("canvas");
+  canvas.dataset.rig = avatar;
+  el.append(canvas);
+  return Object.assign(vi.fn(() => canvas.remove()), {update: vi.fn()});
+}));
+vi.mock("../pet/preview", () => ({mountPetPreview: mount}));
+
+let host: HTMLDivElement, root: Root;
+const saveAppearance = vi.fn(async (style:MintBotStyle) => style);
+beforeEach(() => {
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
-  vi.stubGlobal("Image", class { decode = async () => {}; });
-  vi.useFakeTimers();
-  host = document.createElement("div");
-  document.body.append(host);
+  vi.stubGlobal("IntersectionObserver", undefined);
+  vi.stubGlobal("electronAPI", {mintBot: {
+    availability: async () => ({enabled:true}), profile:async()=>({name:"MiBo",style:"teacher"}),
+    onChange:()=>()=>{}, saveAppearance,
+  }});
+  host = document.body.appendChild(document.createElement("div"));
   root = createRoot(host);
-  await act(async () => root.render(createElement(MiBoAvatar, { size, companion: true })));
-  pet = host.querySelector<HTMLElement>(".mibo-companion")!;
-  sprite = pet.querySelector<HTMLElement>(".mibo-sprite")!;
-  vi.spyOn(sprite, "getBoundingClientRect").mockReturnValue(new DOMRect(176, 172, 88, 96));
 });
 afterEach(async () => {
   await act(async () => root.unmount());
   host.remove();
   vi.restoreAllMocks();
-  vi.useRealTimers();
+  vi.clearAllMocks();
   vi.unstubAllGlobals();
+  vi.useRealTimers();
 });
 
-async function pointer(target: EventTarget, type: string, x: number, y: number, pointerType = "mouse") {
-  await act(async () => {
-    target.dispatchEvent(new PointerEvent(type, { bubbles: type === "pointermove", pointerType, clientX: x, clientY: y }));
+it("loads the setup model and releases it when the screen closes",async()=>{
+  await act(async()=>root.render(createElement(MintBotSetup,{offline:true,style:"energy"})));
+  await vi.dynamicImportSettled();
+  expect(host.querySelector(".mintbot-setup-figure canvas")?.getAttribute("data-rig")).toBe("energy");
+  expect(host.querySelector("img")).toBeNull();
+  await act(async()=>root.render(null));
+  expect(mount.mock.results[0]?.value).toHaveBeenCalledOnce();
+});
+
+const dialog = () => document.querySelector<HTMLElement>('[role="dialog"]')!;
+const pick = (name: string, scope: ParentNode = document) =>
+  [...scope.querySelectorAll<HTMLButtonElement>("button")].find(b => b.textContent === uiText(name))!;
+const option = (id: string) => dialog().querySelector<HTMLButtonElement>('.mintbot-appearance-grid [data-avatar="'+id+'"]')!.closest("button")!;
+const choose = async (key:string, scope?:ParentNode) => act(async()=>pick(key,scope).click());
+
+it("previews the six editable appearances, but requires explicit use and confirms the active shape after reopening the settings page",async()=>{
+  let style:MintBotStyle="catgirl-nap";
+  let notify:()=>void=()=>{};
+  const api=window.electronAPI.mintBot;
+  Object.assign(api,{
+    profile:async()=>({name:"MiBo",style}),
+    availability:async()=>({enabled:true,link:{state:"connected",instanceId:"host",access:{manage:true}}}),
+    personaSettings:async()=>({bases:{catgirl:"猫娘基础气质原文。",energy:"火力基础气质原文。"}}),
+    onChange:(fn:()=>void)=>{notify=fn;return()=>{notify=()=>{}};},
+    saveAppearance,
   });
-}
-const elapse = async (ms: number) => act(async () => { vi.advanceTimersByTime(ms); });
-function expectFrame(state: "idle" | "waving" | "look", position = 0) {
-  const frame = layout.cells.find(cell => cell.state === state &&
-    (state === "look" ? cell.angleDegrees === position : cell.column === position))!;
-  const [x, y] = sprite.style.backgroundPosition.split(/\s+/).map(parseFloat);
-  expect(sprite.style.backgroundImage).toContain("mibo-atlas");
-  expect(x).toBeCloseTo(-frame.x * size / layout.cellHeight);
-  expect(y).toBeCloseTo(-frame.y * size / layout.cellHeight);
-}
-
-it("follows movement elsewhere in the window for six seconds after leaving, with a fresh grace period on re-entry", async () => {
-  await pointer(document.body, "pointermove", 500, 220);
-  expectFrame("idle");
-  await pointer(pet, "pointerenter", 260, 203);
-  expectFrame("waving");
-  await pointer(pet, "pointerleave", 300, 220);
-  await pointer(document.body, "pointermove", 500, 220);
-  await elapse(140);
-  expectFrame("waving", 1);
-  await elapse(180);
-  expectFrame("waving", 2);
-  await elapse(260);
-  expectFrame("waving", 3);
-  await elapse(180);
-  expectFrame("idle");
-  await elapse(159);
-  expectFrame("idle");
-  await elapse(1);
-  expectFrame("look", 90);
-  await elapse(4_080);
-  await pointer(pet, "pointerenter", 220, 180);
-  expectFrame("look", 67.5);
-  await elapse(28 * 3);
-  expectFrame("look", 0);
-  await elapse(1_100);
-  expectFrame("look", 0);
-  await pointer(pet, "pointerleave", 100, 220);
-  await elapse(5_999);
-  await pointer(document.body, "pointermove", 10, 220);
-  expectFrame("look", 337.5);
-  await elapse(1);
-  await pointer(document.body, "pointermove", 500, 220);
-  expectFrame("idle");
-  await pointer(pet, "pointerenter", 260, 203);
-  expectFrame("waving");
+  saveAppearance.mockResolvedValueOnce("catgirl-nap");
+  saveAppearance.mockImplementationOnce(async selected=>{style=selected;notify();return selected;});
+  const render = () => act(async()=>root.render(createElement(MiBoSettingsPageContent,{section:"general",chooseStyle:false})));
+  await render();
+  await choose("mintbot.appearance",host);
+  await vi.dynamicImportSettled();
+  expect([...dialog().querySelectorAll(".mintbot-appearance-grid [data-avatar]")].map(el=>el.getAttribute("data-avatar"))).toEqual(petAvatars);
+  expect(option("catgirl").textContent).toContain(uiText("mintbot.character.inUse"));
+  expect(dialog().textContent).toContain("猫娘基础气质原文。");
+  expect(dialog().querySelectorAll("canvas")).toHaveLength(1);
+  expect(mount).toHaveBeenCalledExactlyOnceWith(dialog().querySelector(".mintbot-style-preview"),"catgirl");
+  await act(async()=>option("energy").click());
+  await vi.dynamicImportSettled();
+  expect(saveAppearance).not.toHaveBeenCalled();
+  expect(option("catgirl").textContent).toContain(uiText("mintbot.character.inUse"));
+  expect(dialog().querySelector("canvas")?.getAttribute("data-rig")).toBe("energy");
+  expect(dialog().textContent).toContain("火力基础气质原文。");
+  await choose("mintbot.character.useAppearance",dialog());
+  expect(dialog().querySelector('[role="alert"]')?.textContent).toBe(uiText("mintbot.character.appearanceUnconfirmed"));
+  expect(option("catgirl").textContent).toContain(uiText("mintbot.character.inUse"));
+  await choose("mintbot.character.useAppearance",dialog());
+  expect(saveAppearance.mock.calls).toEqual([["energy"],["energy"]]);
+  expect(option("energy").textContent).toContain(uiText("mintbot.character.inUse"));
+  expect(pick("mintbot.character.useAppearance",dialog())).toBeUndefined();
+  await act(async()=>root.render(null));
+  await render();
+  await choose("mintbot.appearance",host);
+  expect(option("energy").textContent).toContain(uiText("mintbot.character.inUse"));
+  const profileRow = host.querySelector("#mintbot-settings-name")?.closest(".mintbot-profile-row");
+  expect(profileRow?.querySelector(".mintbot-avatar")?.getAttribute("data-avatar")).toBe("energy");
 });
 
-it("ignores touch and releases tracking immediately when the window loses focus", async () => {
-  await pointer(pet, "pointerenter", 260, 220, "touch");
-  await pointer(document.body, "pointermove", 500, 220, "touch");
-  expectFrame("idle");
-  await pointer(pet, "pointerenter", 260, 203);
-  await elapse(920);
-  expectFrame("look", 90);
-  // Eyes are at (220, 203). The center of the body is already below the face.
-  await pointer(document.body, "pointermove", 220, 203);
-  expectFrame("idle");
-  await pointer(document.body, "pointermove", 220, 220);
-  expectFrame("look", 180);
-  await act(async () => { window.dispatchEvent(new Event("blur")); });
-  await pointer(document.body, "pointermove", 220, 400);
-  expectFrame("idle");
+it("keeps all desktop controls within the desktop interaction settings, outside general and personalization",async()=>{
+  let preferences={enabled:false,size:96,style:"teacher",alwaysOnTop:false,pet3d:true,petModel:false};
+  const consumers=new Set<(prefs:typeof preferences)=>void>();
+  const set=vi.fn(async patch=>{
+    preferences={...preferences,...patch};consumers.forEach(notify=>notify(preferences));
+    return preferences;
+  });
+  Object.assign(window.electronAPI,{platform:"darwin"});
+  Object.assign(window.electronAPI.mintBot,{desktopCompanion:{
+    get:async()=>preferences,set,onChange:(fn:(prefs:typeof preferences)=>void)=>{consumers.add(fn);return()=>consumers.delete(fn);},
+  }});
+  await act(async()=>root.render(createElement(MintBotSettings,{profile:{name:"MiBo",style:"teacher"},reachable:true})));
+  expect(host.querySelectorAll('[role="switch"]')).toHaveLength(0);
+  await choose("mintbot.settingsSection.personalization",host);
+  expect(host.querySelectorAll('[role="switch"]')).toHaveLength(0);
+  await choose("mintbot.settingsSection.desktop",host);
+  const master=host.querySelector<HTMLButtonElement>('[role="switch"]')!;
+  expect(host.querySelectorAll('[role="switch"]')).toHaveLength(4);
+  expect(master.parentElement?.lastElementChild).toBe(master);
+  await act(async()=>master.click());
+  expect(set).toHaveBeenCalledExactlyOnceWith({enabled:true});
+  expect(host.querySelectorAll('[role="switch"]')).toHaveLength(4);
+  expect(host.querySelector(".mintbot-appearance-grid")).toBeNull();
+  const pin=[...host.querySelectorAll<HTMLButtonElement>('[role="switch"]')]
+    .find(b=>b.getAttribute("aria-label")===uiText("mintbot.companion.onTop"))!;
+  expect(pin.parentElement?.lastElementChild).toBe(pin);
+  await act(async()=>pin.click());
+  expect(set).toHaveBeenLastCalledWith({alwaysOnTop:true});
 });
 
-it.each([["maid",6,96],["catgirl",30,94]] as const)("anchors the unread badge to the %s head at both size limits",async(style:MintBotStyle,top,x)=>{
-  for (const height of [64,160]) {
-    await act(async()=>root.render(createElement(MiBoAvatar,{style,size:height,companion:true,badge:createElement("svg",{"aria-label":"3"})})));
-    const anchor=host.querySelector<HTMLElement>(".mibo-sprite > .mibo-head-anchor")!;
-    expect(anchor.querySelector("svg")).not.toBeNull();
-    expect(parseFloat(anchor.style.top)).toBeCloseTo(top*height/layout.cellHeight);
-    expect(parseFloat(anchor.style.left)).toBeCloseTo(x*height/layout.cellHeight);
+it("renders arbitrarily many message portraits without a renderer or a raw path from the profile",async()=>{
+  await act(async()=>root.render(createElement(Fragment,null,...Array.from({length:90},(_,i)=>
+    createElement(MiBoAvatar,{key:i,size:32,style:petAvatars[i%petAvatars.length]})))));
+  const portraits = [...host.querySelectorAll<HTMLElement>(".mintbot-avatar")];
+  expect(portraits).toHaveLength(90);
+  expect(new Set(portraits.map(el=>el.style.backgroundImage)).size).toBe(6);
+  expect(portraits.every(el=>el.style.backgroundImage.includes("/mibo-pet/"+el.dataset.avatar+".png"))).toBe(true);
+  expect(mount).not.toHaveBeenCalled();
+});
+
+it("keeps the selected line-art portrait on the launcher whether or not MiBo is open",async()=>{
+  for (const active of [false,true]) {
+    await act(async()=>root.render(createElement(MintBotLauncher,{active})));
+    const launcher = host.querySelector<HTMLButtonElement>(".mintbot-launcher")!;
+    const portrait = launcher.querySelector<HTMLElement>(".mintbot-launcher-portrait");
+    expect(portrait?.style.maskImage).toContain("mibo-line-avatars/teacher.svg");
+    expect(launcher.getAttribute("aria-current")).toBe(active ? "page" : null);
+    expect(launcher.querySelector("canvas, .mintbot-avatar")).toBeNull();
   }
+  expect(mount).not.toHaveBeenCalled();
 });
 
-function expectNapFrame(state:string,position=0) {
-  const node=host.querySelector<HTMLElement>(".mibo-sprite")!;
-  const frame=layout.cells.find(cell=>cell.state===state &&
-    (state === "look" ? cell.angleDegrees === position : cell.column === position))!;
-  const [x,y]=node.style.backgroundPosition.split(/\s+/).map(parseFloat);
-  expect(node.style.backgroundImage).toContain("catgirl-nap-atlas");
-  expect(x).toBeCloseTo(-frame.x * size / layout.cellHeight);
-  expect(y).toBeCloseTo(-frame.y * size / layout.cellHeight);
-}
-
-it("keeps the original catgirl and plays the nap variant's wave on activation",async()=>{
-  await act(async()=>root.render(createElement(MiBoAvatar,{style:"catgirl",size,companion:true})));
-  expect(host.querySelector<HTMLElement>(".mibo-sprite")?.style.backgroundImage).toContain("/catgirl-atlas");
-
-  await act(async()=>root.render(createElement(MiBoAvatar,{style:MINTBOT_NAP_STYLE,size,companion:true})));
-  expectNapFrame("idle");
-  await elapse(1679);
-  expectNapFrame("idle");
-  await elapse(1);
-  expectNapFrame("idle",1);
-
-  await act(async()=>root.render(createElement(MiBoAvatar,{style:MINTBOT_NAP_STYLE,size,companion:true,activation:1})));
-  expectNapFrame("waving");
-  await elapse(700);
-  expectNapFrame("idle");
+it("follows live MiBo state on an active preview and ignores a stale snapshot",async()=>{
+  let release!:(state:MintBotCompanionState)=>void, push!:(state:MintBotCompanionState)=>void;
+  const off = vi.fn();
+  const snapshot = new Promise<MintBotCompanionState>(resolve=>{release=resolve;});
+  Object.assign(window.electronAPI.mintBot,{
+    companionState:()=>snapshot,
+    onCompanionChanged:(callback:typeof push)=>{push=callback;return off;},
+  });
+  await act(async()=>root.render(createElement(MiBoAvatar,{active:true,style:"teacher",size:24})));
+  await vi.dynamicImportSettled();
+  expect(host.querySelector("[data-framing=head] canvas")?.getAttribute("data-rig")).toBe("teacher");
+  const [first] = mount.mock.results;
+  push({generation:"g",phase:"reviewing"});
+  release({generation:"g",phase:"idle"});
+  await snapshot;
+  expect(first!.value.update).toHaveBeenCalledExactlyOnceWith({generation:"g",phase:"reviewing"});
+  await act(async()=>root.render(createElement(MiBoAvatar,{active:false,style:"teacher",size:24})));
+  expect(off).toHaveBeenCalledOnce();
+  expect(first!.value).toHaveBeenCalledOnce();
+  expect(host.querySelector("canvas")).toBeNull();
 });
 
-it("wakes on hover, tracks all sixteen directions after greeting, and naps six seconds after the mouse leaves",async()=>{
-  await act(async()=>root.render(createElement(MiBoAvatar,{style:MINTBOT_NAP_STYLE,size,companion:true})));
-  const nap = host.querySelector<HTMLElement>(".mibo-companion")!;
-  const art = nap.querySelector<HTMLElement>(".mibo-sprite")!;
-  vi.spyOn(art,"getBoundingClientRect").mockReturnValue(new DOMRect(176,172,88,96));
-  const centerX=220, centerY=172 + 67 * 96 / layout.cellHeight;
-
-  await pointer(nap,"pointerenter",centerX,centerY);
-  await elapse(200);
-  await pointer(nap,"pointerleave",centerX-55,centerY);
-  await elapse(250);
-  expectNapFrame("idle");
-
-  await pointer(nap,"pointerenter",centerX,centerY);
-  await elapse(449);
-  expectNapFrame("idle");
-  await elapse(1);
-  expectNapFrame("waving");
-  await pointer(document.body,"pointermove",centerX+150,centerY);
-  await elapse(699);
-  expectNapFrame("waving",3);
-  await elapse(1);
-  expectNapFrame("look",90);
-
-  await pointer(nap,"pointerleave",centerX+55,centerY);
-  for (let angle=0; angle<360; angle+=22.5) {
-    const radians=angle*Math.PI/180;
-    await pointer(document.body,"pointermove",centerX+150*Math.sin(radians),centerY-150*Math.cos(radians));
-    if (angle === 0) await elapse(28 * 3);
-    expectNapFrame("look",angle);
-  }
-  await elapse(5999 - 28 * 3);
-  expectNapFrame("look",337.5);
-  await pointer(nap,"pointerenter",centerX+20,centerY);
-  await elapse(6000);
-  expectNapFrame("look",90);
-  await pointer(nap,"pointerleave",centerX+55,centerY);
-  await elapse(6000);
-  await pointer(document.body,"pointermove",centerX-150,centerY);
-  expectNapFrame("idle");
+it("restores the initial snapshot silently instead of replaying an earlier completion",async()=>{
+  const earlier = {generation:"g",phase:"idle",notice:{sequence:7,outcome:"completed"}} as const;
+  Object.assign(window.electronAPI.mintBot,{companionState:async()=>earlier});
+  await act(async()=>root.render(createElement(MiBoAvatar,{active:true,style:"teacher",size:24})));
+  await vi.dynamicImportSettled();
+  expect(mount.mock.results[0]!.value.update).toHaveBeenCalledExactlyOnceWith(earlier,true);
 });
 
-it("shows current work and a new result once without replaying the initial snapshot",async()=>{
-  const baseline:MintBotCompanionState = {
-    generation:"initial",phase:"idle",notice:{sequence:4,outcome:"completed"},
-  };
-  let receive: ((state:MintBotCompanionState)=>void) | undefined;
-  const stateSource={
-    companionState:async()=>baseline,
-    onCompanionChanged:(listener:typeof receive)=>{
-      receive=listener;
-      return ()=>{ receive=undefined; };
-    },
-  };
-  await act(async()=>root.render(createElement(MiBoAvatar,{style:MINTBOT_NAP_STYLE,size,companion:true,stateSource})));
-  expectNapFrame("idle");
-  await act(async()=>{receive?.({...baseline,phase:"working"});});
-  expectNapFrame("running");
-  await act(async()=>{receive?.({...baseline,phase:"reviewing"});});
-  expectNapFrame("review");
-  await act(async()=>{receive?.({...baseline,phase:"waiting"});});
-  expectNapFrame("waiting");
-  const failure:MintBotCompanionState = {...baseline,notice:{sequence:5,outcome:"failed"}};
-  await act(async()=>{receive?.(failure);});
-  expectNapFrame("failed");
-  await elapse(1220);
-  expectNapFrame("idle");
-  await act(async()=>{receive?.(failure);});
-  expectNapFrame("idle");
-  await act(async()=>{receive?.({...baseline,notice:{sequence:6,outcome:"completed"}});});
-  expectNapFrame("jumping");
-  await elapse(840);
-  expectNapFrame("idle");
-});
-
-it.each(["maid",MINTBOT_NAP_STYLE] as const)("suspends all animation timers when hidden and resumes %s after visibility returns",async style=>{
-  await act(async()=>root.render(createElement(MiBoAvatar,{style,size,companion:true})));
-  const hidden=vi.spyOn(document,"hidden","get").mockReturnValue(true);
-  await act(async()=>document.dispatchEvent(new Event("visibilitychange")));
-  const art=host.querySelector<HTMLElement>(".mibo-sprite")!,still=art.style.backgroundPosition;
-  expect(vi.getTimerCount()).toBe(0);
-  await elapse(20_000);expect(art.style.backgroundPosition).toBe(still);
-  hidden.mockReturnValue(false);
-  await act(async()=>document.dispatchEvent(new Event("visibilitychange")));
-  expect(vi.getTimerCount()).toBeGreaterThan(0);
-});
-
-it("turns through neighboring gaze frames by the shortest route across zero", async () => {
-  const {miboLookStep}=await import("./mibo-art");
-  expect(miboLookStep(337.5,45)).toBe(0);
-  expect(miboLookStep(0,45)).toBe(22.5);
-  expect(miboLookStep(22.5,45)).toBe(45);
-  expect(miboLookStep(0,315)).toBe(337.5);
-  expect(miboLookStep(45,undefined)).toBeUndefined();
+it("skips hidden previews, disposes offscreen and ignores queued observer events after close",async()=>{
+  let notify!:(inView:boolean)=>void;
+  vi.stubGlobal("IntersectionObserver", class {
+    constructor(callback:(entries:{isIntersecting:boolean}[])=>void) {
+      notify = isIntersecting=>callback([{isIntersecting}]);
+    }
+    observe() {}
+    disconnect() {}
+  });
+  await act(async()=>root.render(createElement(MintBotSetup,{offline:true})));
+  expect(mount).not.toHaveBeenCalled();
+  notify(true);
+  await vi.dynamicImportSettled();
+  expect(mount).toHaveBeenCalledOnce();
+  notify(false);
+  expect(mount.mock.results[0]?.value).toHaveBeenCalledOnce();
+  await act(async()=>root.render(null));
+  notify(true);
+  await vi.dynamicImportSettled();
+  expect(mount).toHaveBeenCalledOnce();
 });

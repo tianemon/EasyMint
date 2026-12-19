@@ -1,3 +1,4 @@
+import { Trash2, X } from "lucide-react";
 import { uiText, useUiLocale } from "../lib/i18n";
 import { useEffect, useState, useCallback, useRef } from "react";
 import type { CSSProperties } from "react";
@@ -435,9 +436,8 @@ export function RunPanel({ projectPath }: RunPanelProps): JSX.Element {
                         >{uiText("ui.AgentTemplateSettings.delete")}</button>
                         <button
                           className="em-hover-control w-7 h-7 flex items-center justify-center rounded-[var(--radius-lg)] text-text-secondary hover:text-text-primary transition-colors shrink-0"
-                          onClick={() => setConfirmDeleteId(null)}
-                         
-                        >✕</button>
+                          aria-label={uiText("common.cancel")} onClick={() => setConfirmDeleteId(null)}
+                        ><X size={14} aria-hidden /></button>
                       </div>
                     ) : (
                       <>
@@ -456,7 +456,7 @@ export function RunPanel({ projectPath }: RunPanelProps): JSX.Element {
                           onClick={() => setConfirmDeleteId(r.id)}
                          
                         >
-                          <svg className="w-3.5 h-3.5" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round"><path d="M2 4h12M6 4V2h4v2M4 4l.7 10h6.6L12 4M6.5 7v4M9.5 7v4"/></svg>
+                          <Trash2 className="w-3.5 h-3.5" aria-hidden="true" />
                         </button>
                       </>
                     )}

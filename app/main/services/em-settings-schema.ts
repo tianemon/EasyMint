@@ -43,6 +43,7 @@ export const EM_SCHEMA_VERSION = 1;
 
 /** 磁盘路径常量：外部写入点引用这里，避免同名字段在不同模块写成不同路径。 */
 export const EM_PATH = {
+  linkBrowser: "appearance.linkBrowser",
   uiLanguage: "appearance.language",
   desktopCompanion: "appearance.miboDesktopCompanion",
   closeToTrayNoticeDismissed:"appearance.closeToTrayNoticeDismissed",
@@ -53,6 +54,7 @@ export const EM_PATH = {
   projectSetupComplete: "project.setupComplete",
   // ── session ──
   sessionCompactThreshold: "session.compactThreshold",
+  sessionCompactThresholdVersion: "session.compactThresholdVersion",
   // ── permissions / sandbox ──
   permissionChatMode: "permissions.chatMode",
   permissionSandboxDisabled: "permissions.sandboxDisabled",
@@ -125,6 +127,7 @@ export const EM_PATH = {
  * 一旦写上 `: readonly [string, string][]` 这类注解，键会被拓宽成 `string`，检查随之失效。
  */
 export const SETTINGS_FIELDS = [
+  [EM_PATH.linkBrowser, "linkBrowser"],
   [EM_PATH.uiLanguage, "uiLanguage"],
   [EM_PATH.closeToTrayNoticeDismissed,"closeToTrayNoticeDismissed"],
   [EM_PATH.capabilityNativeAi, "nativeAi"],

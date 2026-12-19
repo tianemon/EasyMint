@@ -2,7 +2,7 @@
  * 原型种子模板清单 —— 单一真理源
  *
  * 用途一致但视角不同，别把这三种混起来：
- *   - **播种**（`services/designer-seed.ts`）：把这 4 个文件从 `resources/em-html-editor/`
+ *   - **播种**（`services/designer-seed.ts`）：把这 4 个文件从 `resources/designer-templates/`
  *     拷进项目的 `.easymint/templates/`
  *   - **主会话选型**（UI设计模式 + task 工具指引）：由主会话在委派时指定用哪个
  *   - **子 Agent 使用**（旧设计任务兼容提示）：只按指定路径 Read，**不自行选型、不翻目录**

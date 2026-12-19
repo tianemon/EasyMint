@@ -1,3 +1,4 @@
+import { Select } from "./Select";
 import { useState, type FormEvent } from "react";
 import type { WatchChange, WatchListRow, WatchNotification } from "@shared/mintbot-watch";
 import { appText, uiText } from "../lib/i18n";
@@ -56,13 +57,12 @@ function FollowUpSettings({ row, save }: { row: WatchListRow; save(change: Watch
                 disabled={busy} onChange={event => setDraft({ ...draftValues, interval: event.target.value })} />
               {row.locks.includes("intervalMinutes") && <small>{copy("userSet")}</small>}
             </label>
-            <label className="flex items-center gap-1 text-xs">{notificationLabel}
-              <select className="em-input" value={draftValues.notification} disabled={busy}
-                onChange={event => setDraft({ ...draftValues, notification: event.target.value as WatchNotification })}>
-                {notifications.map(value => <option key={value} value={value}>{copy("notify." + value)}</option>)}
-              </select>
+            <div className="flex items-center gap-1 text-xs">{notificationLabel}
+              <Select aria-label={notificationLabel} className="min-w-24" value={draftValues.notification} disabled={busy}
+                onChange={value => setDraft({ ...draftValues, notification: value as WatchNotification })}
+                options={notifications.map(value => ({ value, label: copy("notify." + value) }))} />
               {row.locks.includes("notification") && <small>{copy("userSet")}</small>}
-            </label>
+            </div>
           </div>
           {draft && draft.version !== row.version
             ? <button type="button" className="settings-action" onClick={() => setDraft(undefined)}>{copy("refresh")}</button>

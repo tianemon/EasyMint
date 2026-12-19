@@ -1,8 +1,13 @@
+import { isMiBoWorkspace } from "./services/mibo-workspace";
+import { workspaceConfirmationChannels } from "../shared/workspace-confirmation";
+import { answerWorkspaceConfirmation, confirmInWorkspace } from "./services/workspace-confirmation";
 import {readMiBoComposerGlow} from "../shared/mibo-composer-appearance";
 import { registerChatAssetIpc } from "./services/chat-asset-ipc";
 import { getTurnFileChangeDetails, listTurnFileChanges } from "./services/turn-file-changes";
 import { getPiSessionDir, listPiSessions } from "./services/pi-session";
 import { getSessionManagerClass } from "./services/pi-sdk";
+import { subagentUploads } from "./services/subagent-attachments";
+import { parentSubagents } from "./services/subagent-history";
 import { isSafeSessionId } from "../shared/session-id";
 import { registerMemoryIpc } from "./services/memory/ipc";
 import { FORM_ASSIST_KINDS } from "../shared/form-assist";
@@ -18,13 +23,15 @@ import { isUiLanguage } from "../shared/i18n/locale";
 import { BrowserWindow, ipcMain, dialog, app, shell, clipboard } from "electron";
 import p from "path";
 import fs from "fs";
+import { createUsageRefresh } from "./services/usage-refresh";
+import { accountUsageLabels } from "../shared/provider-usage";
 import { getDesktopProviderUsage } from "./services/desktop-account-usage";
 import os from "os";
 import { randomUUID } from "node:crypto";
 import { ProjectService,creationSessionReady } from "./services/project-service";
 import { FileService } from "./services/file-service";
 import { inspectProjectFile, readProjectTextFile } from "./services/project-file-open";
-import { createAssetPreview } from "./services/asset-preview-service";
+import { openBrowserAsset } from "./services/asset-preview-service";
 import { FILE_READ_HINTS } from "../shared/file-read";
 import { AgentService, getDesignSessionIds, respondAsk } from "./services/agent-service";
 import { Store } from "./services/store";
@@ -42,8 +49,8 @@ import { createWindowsDraftHandlers } from "./services/sandbox/windows-draft-ipc
 import { applySessionPermissionTransition } from "./services/session-permission-transition";
 import { installDependencies, fixUserns } from "./services/provisioning/run";
 import { IMAGE_MIME, resolveHome, nearestExistingDir, emHome } from "./utils/paths";
-import { applyDockIcon } from "./utils/dock-icon";
 import { isImagePath } from "../shared/image-files";
+import { chatUploadKind, chatUploadTypeError } from "../shared/chat-upload-types";
 import { z } from "zod";
 import { guard, expectPayload, pathString, nonEmptyString } from "./ipc-validation";
 import { execShell } from "./services/shell-service";
@@ -55,7 +62,7 @@ import { getWindowProjectId, isProjectOpenInAnotherWindow, listOpenProjectIds } 
 import { detectGit } from "./utils/git-detector";
 import { detectNode } from "./utils/node-detector";
 import { getConversationConfig, saveMainChat, restoreMainChat, saveCollaborationMode, deleteCollaborationMode, restoreCollaborationMode } from "./services/system-prompt-manager";
-import { UI_DESIGN_MODE_ID } from "../shared/collaboration";
+import { OUTPUT_MODES, UI_DESIGN_MODE_ID } from "../shared/collaboration";
 import {
   scanSkills,
   readSkill,
@@ -133,8 +140,33 @@ interface Services {
 }
 
 export function registerIpcHandlers({ mainWindow, projectService, fileService, agentService, store, remoteTerminalService }: Services): void {
+  ipcMain.handle(workspaceConfirmationChannels.answer, answerWorkspaceConfirmation);
   registerChatAssetIpc(store);
   const accountUsage = getDesktopProviderUsage(store);
+  const usageWindows = new Set<BrowserWindow>();
+  const usageRefresh = createUsageRefresh(accountUsage.query, (id, result) => {
+    for (const win of usageWindows) {
+      if (win.isDestroyed() || win.webContents.isDestroyed()) continue;
+      try { win.webContents.send("provider:usageChanged", id, result); } catch { /* renderer reloading */ }
+    }
+  });
+  function syncUsageWindows(invalidate = false) {
+    const providers = store.getSettings().apiProviders;
+    const current = providers?.current ? providers.configs[providers.current] : undefined;
+    const shown = [...usageWindows].some(win => !win.isDestroyed() && win.isVisible() && !win.isMinimized());
+    usageRefresh.update(current && accountUsageLabels(current) ? current.id : undefined, shown, invalidate);
+  }
+  ipcMain.on("provider:watchUsage", event => {
+    const win = BrowserWindow.fromWebContents(event.sender);
+    if (!win) return;
+    if (!usageWindows.has(win)) {
+      usageWindows.add(win);
+      const sync = () => syncUsageWindows();
+      win.on("show", sync).on("hide", sync).on("minimize", sync).on("restore", sync).on("focus", sync);
+      win.once("closed", () => { usageWindows.delete(win); sync(); });
+    }
+    syncUsageWindows();
+  });
   const forgetAccountUsage = (providerId: string) => {
     accountUsage.forget(providerId);
     for (const config of Object.values(store.getSettings().apiProviders?.configs ?? {})) {
@@ -144,7 +176,8 @@ export function registerIpcHandlers({ mainWindow, projectService, fileService, a
   ipcMain.handle("provider:usage", async (_e, input: unknown) => {
     const request = input as {providerId?: unknown; force?: unknown; cachedOnly?: unknown} | undefined;
     if (!request || typeof request.providerId !== "string") return {ok:false,reason:"unsupported"};
-    return accountUsage.query(request.providerId, request.force === true, request.cachedOnly === true);
+    if (request.force === true && request.cachedOnly !== true) return usageRefresh.refresh(request.providerId);
+    return accountUsage.query(request.providerId, false, request.cachedOnly === true);
   });
   registerMemoryIpc(agentService.memory);
   const formAssist = new FormAssistService(async () => {
@@ -448,9 +481,7 @@ export function registerIpcHandlers({ mainWindow, projectService, fileService, a
     if (!file.ok) throw new Error(FILE_READ_HINTS[file.reason]);
     if (file.kind !== "html" && file.kind !== "html-project") throw new Error(FILE_READ_HINTS.unsupported);
     if (openedProjectRoot(event) !== root) throw new Error(FILE_READ_HINTS["outside-project"]);
-    const { url } = await createAssetPreview(root, resolveHome(filePath));
-    if (openedProjectRoot(event) !== root) throw new Error(FILE_READ_HINTS["outside-project"]);
-    await shell.openExternal(url);
+    await openBrowserAsset(event.sender, root, resolveHome(filePath), () => openedProjectRoot(event) === root);
   });
   ipcMain.handle("file:readContent", guard(z.object({ filePath: pathString, textOnly: z.boolean().optional() }).loose(), (data) =>
     // 项目根可能为 null（路径不属于任何已登记项目）：不抛错也不返回空串，交给 FileService 出原因码，
@@ -551,11 +582,17 @@ export function registerIpcHandlers({ mainWindow, projectService, fileService, a
   ipcMain.handle("agent:setModel", (_e, { sessionId, model, thinkingLevel }) => {
     return agentService.setModel(sessionId, model, z.enum(THINKING_ORDER).optional().parse(thinkingLevel));
   });
-  ipcMain.handle("agent:sendMessage", async (event, { projectPath, message, sessionId, permissionMode, model, isDesigner, images, thinkingLevel, systemPayload, tabId, collaborationModeIds, memoryMode }) => {
+  ipcMain.handle("agent:sendMessage", async (event, { projectPath, message, sessionId, permissionMode, model, isDesigner, images, thinkingLevel, systemPayload, tabId, collaborationModeIds, memoryMode, draftOutputMode }) => {
     bindPiExtensionWindow(projectPath, event.sender.id);
     try {
       const draftKey = typeof tabId === "string" && /^[A-Za-z0-9_-]{1,200}$/.test(tabId) ? windowsDraftKey(event.sender.id, tabId) : undefined;
-      const result = await agentService.sendMessage(projectPath, message, sessionId ?? null, permissionMode, mainWindow, model, isDesigner, images, thinkingLevel, systemPayload, tabId, collaborationModeIds === undefined ? undefined : z.array(z.string()).parse(collaborationModeIds), memoryMode === undefined ? undefined : z.enum(["record", "use", "off"]).parse(memoryMode),creationSessionReady(projectService,projectPath,sessionId,systemPayload),draftKey, data => { if (!event.sender.isDestroyed()) event.sender.send("agent:sandbox-preparation", data); });
+      const result = await agentService.sendMessage(
+        projectPath, message, sessionId ?? null, permissionMode, mainWindow, model, isDesigner, images, thinkingLevel, systemPayload, tabId,
+        z.array(z.string()).optional().parse(collaborationModeIds), z.enum(["record", "use", "off"]).optional().parse(memoryMode),
+        creationSessionReady(projectService, projectPath, sessionId, systemPayload), draftKey,
+        data => { if (!event.sender.isDestroyed()) event.sender.send("agent:sandbox-preparation", data); },
+        undefined, undefined, z.enum(OUTPUT_MODES).optional().parse(draftOutputMode),
+      );
       const inputImages = inlineImages(images);
       const userEvent = {
         type: "user_message",
@@ -626,8 +663,8 @@ export function registerIpcHandlers({ mainWindow, projectService, fileService, a
       && "target" in value && !!value.target && typeof value.target === "object").optional(),
   });
   ipcMain.handle("agent:queue-message", (_event, payload: unknown) => {
-    const { sessionId, draft } = z.object({ sessionId: z.string(), draft: queuedDraft }).parse(payload);
-    return agentService.enqueueChatMessage(sessionId, draft);
+    const { sessionId, draft, nativeFollowUp } = z.object({ sessionId: z.string(), draft: queuedDraft, nativeFollowUp: z.boolean().optional() }).parse(payload);
+    return nativeFollowUp ? agentService.enqueueNativeFollowUp(sessionId, draft) : agentService.enqueueChatMessage(sessionId, draft);
   });
   ipcMain.handle("agent:read-chat-queue", (_event, sessionId: unknown) => agentService.getChatQueue(z.string().parse(sessionId)));
   ipcMain.handle("agent:chat-queue-action", (_event, payload: unknown) => {
@@ -716,14 +753,13 @@ export function registerIpcHandlers({ mainWindow, projectService, fileService, a
     if (!item || !item.enabledInPi || !item.fingerprint) throw new Error("扩展已变更，请刷新列表后重试");
     if (enabled) {
       const owner = BrowserWindow.fromWebContents(event.sender) ?? mainWindow;
-      const answer = await dialog.showMessageBox(owner, {
-        type: "warning",
+      if (!isMiBoWorkspace(event.sender) || !event.senderFrame || event.senderFrame !== event.sender.mainFrame || owner.webContents !== event.sender) return items;
+      const accepted = await confirmInWorkspace(owner, {
         title: t("dialogs.enableExtension"),
-        message: t("dialogs.enableExtensionMessage", { name: item.name }),
-        detail: t("dialogs.enableExtensionDetail", { path: item.path }),
-        buttons: [t("common.cancel"), t("dialogs.enableExtensionButton")], defaultId: 0, cancelId: 0,
+        message: t("dialogs.enableExtensionMessage", { name: item.name }) + "\n" + t("dialogs.enableExtensionDetail", { path: item.path }),
+        confirmText: t("dialogs.enableExtensionButton"), cancelText: t("common.cancel"), permissionConfirm: true,
       });
-      if (answer.response !== 1) return items;
+      if (!accepted) return items;
     }
     await setPiExtensionApproved(id, fingerprint, enabled, { projectPath });
     return discoverAvailableExtensions({ projectPath });
@@ -838,12 +874,51 @@ export function registerIpcHandlers({ mainWindow, projectService, fileService, a
   ipcMain.handle("conv:get", (_e, { id, projectPath }) => getSessionInfo(id, projectPath));
   ipcMain.handle("conv:design-sessions", () => getDesignSessionIds());
   ipcMain.handle("conv:messages", (_e, { id, projectPath }) => getSessionMessages(id, projectPath));
-  // 子 Agent 会话消息(按 jsonl 路径读;前端查看 Agent 过程)
-  ipcMain.handle("task:get-subagent-messages", (event, { sessionFile }) => {
-    const window = BrowserWindow.fromWebContents(event.sender);
-    const id = window ? getWindowProjectId(window.id) : undefined;
-    const project = id ? projectService.get(id) : undefined;
-    return getSubagentMessages(sessionFile, project?.exists ? project.path : undefined);
+  // Resolve opaque IDs only within the invoking project window.
+  const subagentId = z.string().refine(isSafeSessionId);
+  const subagentParent = z.object({ sessionId: subagentId });
+  const subagentTarget = subagentParent.extend({ id: subagentId });
+  const subagentProject = (event: Electron.IpcMainInvokeEvent) => {
+    const project = openedProjectRoot(event);
+    if (!project) throw new Error("当前项目不可用。");
+    return { cwd: p.resolve(resolveHome(project)), check: () => {
+      if (openedProjectRoot(event) !== project) throw new Error("项目已变化。");
+    } };
+  };
+  ipcMain.handle("task:list-subagents", async (event, raw) => {
+    const { sessionId } = expectPayload(subagentParent, raw);
+    const { cwd, check } = subagentProject(event);
+    return (await parentSubagents(cwd, sessionId, check)).list();
+  });
+  ipcMain.handle("task:get-subagent-history", async (event, raw) => {
+    const { sessionId, id } = expectPayload(subagentTarget, raw);
+    const { cwd, check } = subagentProject(event);
+    return (await parentSubagents(cwd, sessionId, check)).history(id);
+  });
+  ipcMain.handle("task:follow-up-subagent", (event, raw) => {
+    const { sessionId, id, text, files, delivery } = expectPayload(subagentTarget.extend({ text: z.string(), files: subagentUploads.optional(), delivery: z.enum(["steer", "followUp"]).optional() }), raw);
+    const { cwd, check } = subagentProject(event);
+    const frame = event.senderFrame;
+    const win = BrowserWindow.fromWebContents(event.sender);
+    const projectId = win && getWindowProjectId(win.id);
+    return agentService.followUpSubagent(cwd, sessionId, id, text, check, ev => {
+      // The execution boundary checks the path. Streaming only needs the live frame and project binding.
+      if (!frame || !win || win.isDestroyed() || event.sender.isDestroyed() || frame !== event.sender.mainFrame
+          || !projectId || getWindowProjectId(win.id) !== projectId) return;
+      frame.send("agent:subagent-stream", { parentId: sessionId, recordId: id, delegationId: "", index: 0, sessionFile: "", ev });
+    }, files, delivery);
+  });
+  ipcMain.handle("task:stop-subagent-follow-up", (event, raw) => {
+    const { sessionId, id } = expectPayload(subagentTarget, raw);
+    agentService.stopSubagentFollowUp(subagentProject(event).cwd, sessionId, id);
+  });
+  ipcMain.handle("task:get-subagent-messages", async (event, raw) => {
+    const { sessionFile } = expectPayload(z.object({ sessionFile: pathString }), raw);
+    const project = openedProjectRoot(event);
+    if (!project) throw new Error("Subagent project unavailable");
+    const messages = await getSubagentMessages(sessionFile, p.resolve(resolveHome(project)));
+    if (openedProjectRoot(event) !== project) throw new Error("Subagent project changed");
+    return messages;
   });
 
   // shell:read-log — 读取后台命令输出日志(尾部 100KB 截断,弹层展示最近输出)。
@@ -938,16 +1013,6 @@ export function registerIpcHandlers({ mainWindow, projectService, fileService, a
   // Windows verifies isolation by launching a real command when Environment is opened.
   if (process.platform !== "win32" || WINDOWS_SANDBOX_ENABLED) setTimeout(() => { void environment.probe(); }, 1500);
 
-  // appearance:* — 渲染层上报「当前生效主题」（单一真相源：theme-store 设置 data-theme 的同一处）
-  // 主进程据此切换 macOS Dock 图标；其它平台在 applyDockIcon 内安全跳过
-  ipcMain.handle("appearance:set-effective", guard(
-    z.object({ theme: z.enum(["light", "dark"]) }).loose(),
-    ({ theme }) => {
-      applyDockIcon(theme);
-      return { ok: true };
-    },
-  ));
-
   ipcMain.handle("settings:piImport", async (_e, input: unknown) => {
     const data = expectPayload(z.object({ sourceDir: z.string().optional(), apply: z.boolean().optional(), probe: z.boolean().optional() }), input);
     const config = await getNativeConfig(store);
@@ -1019,6 +1084,7 @@ export function registerIpcHandlers({ mainWindow, projectService, fileService, a
     // 原生配置已完成保存和重载，更新已开会话所引用的模型参数。
     if (key === "apiProviders" || key === "nativeAi" || key === "model") agentService.memory.frontActivity();
     if (key === "apiProviders" || key === "nativeAi") {
+      syncUsageWindows();
       // 已开会话的模型对象在创建时绑定,配置改动默认不生效 → 重建(输出中的会话跳过)
       try {
         await agentService.refreshActiveSessionsModel();
@@ -1049,6 +1115,7 @@ export function registerIpcHandlers({ mainWindow, projectService, fileService, a
     if (result.ok) {
       agentService.memory.frontActivity();
       forgetAccountUsage(data.providerId);
+      syncUsageWindows(true);
       broadcast("provider:authEvent", {providerId:data.providerId,requestId:data.requestId,event:{kind:"credentials_changed"}});
     }
     return result;
@@ -1068,6 +1135,7 @@ export function registerIpcHandlers({ mainWindow, projectService, fileService, a
     if (result.ok) {
       agentService.memory.frontActivity();
       forgetAccountUsage(data.providerId);
+      syncUsageWindows(true);
       broadcast("provider:authEvent", {providerId:data.providerId,requestId:"logout",event:{kind:"credentials_changed"}});
     }
     return result;
@@ -1151,8 +1219,10 @@ const filePath = p.join(projectPath, "task.json");
     return drafts.savePasted(key, () => pastedTextStore().save(text));
   });
 
-  // file:saveUpload — save uploaded image to ~/.easymint/uploads/
+  // file:saveUpload — save supported chat attachments to ~/.easymint/uploads/
   ipcMain.handle("file:saveUpload", async (_e, { name, data }: { name: string; data: number[] }) => {
+    const kind = typeof name === "string" && chatUploadKind(name);
+    if (!kind) throw new Error(chatUploadTypeError);
     const uploadDir = p.join(emHome(), "uploads");
     if (!fs.existsSync(uploadDir)) fs.mkdirSync(uploadDir, { recursive: true });
     const timestamp = Date.now();
@@ -1162,7 +1232,7 @@ const filePath = p.join(projectPath, "task.json");
     fs.writeFileSync(filePath, buf);
     const ext = p.extname(name).toLowerCase();
     const mime = IMAGE_MIME[ext] || "image/png";
-    const result = { path: filePath, dataUrl: `data:${mime};base64,${buf.toString("base64")}` };
+    const result = { path: filePath, dataUrl: kind === "image" ? `data:${mime};base64,${buf.toString("base64")}` : "" };
     trackUpload(safeName, buf.length);
     return result;
   });

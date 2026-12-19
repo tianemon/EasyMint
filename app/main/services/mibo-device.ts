@@ -1,3 +1,6 @@
+import { mkdirSync, lstatSync } from "node:fs";
+import { ordinaryReadPathInput } from "../../shared/mibo-ordinary-file";
+import { deviceCommandInput } from "../../shared/mibo-device-command";
 import path from "node:path";
 import { z } from "zod";
 import type { MiBoConnection, MiBoDeviceAction } from "../../shared/mibo-runtime";
@@ -11,7 +14,10 @@ import { MintBotInputs } from "./mintbot-inputs";
 import { MintBotHandoff } from "./mintbot-handoff";
 import { localMintBotProjectReader } from "./mintbot-history-mcp";
 import { localMintBotProjectSessions } from "./mintbot-local-sessions";
-import { ordinaryDeviceFiles } from "./mibo-ordinary-files";
+import { isWithin } from "./permission/access-policy";
+import { ordinaryExportPathInput } from "../../shared/mibo-ordinary-file";
+import { ordinaryDeviceFiles, validateOrdinaryFolder } from "./mibo-ordinary-files";
+import { saveDeviceDocument } from "./mibo-device-document";
 import { miBoDeviceGrants } from "./mibo-device-grants";
 import { readProjectSessionBranch } from "./project-session-read";
 import { projectOutcome, trackedConversation } from "./mintbot-task-chat";
@@ -19,6 +25,7 @@ import { openMiBoFile } from "./mibo-file-source";
 import { bindProjectDirectory, sameProjectDirectory } from "./project-directory";
 import { uploadMiBoFile } from "./mibo-file-wire";
 import { watchMiBoDevice } from "./mibo-link";
+import { readMiBoDeviceStatus, supportsMiBoDeviceStatus } from "./mibo-device-status";
 
 const projectKey = z.string().min(1).max(500);
 const sessionKey = z.string().min(1).max(256);
@@ -31,10 +38,13 @@ const sendTask = baseTask.extend({ sessionId: sessionKey, instruction: z.string(
 type ProjectAccessApproval = (signal: AbortSignal) => Promise<boolean>;
 
 export function miBoDevice(connection: MiBoConnection, store: Store, projects: ProjectService, agents: AgentService,
-  approveProjectAccess?: ProjectAccessApproval, reportGrantChanges = false) {
+  approveProjectAccess?: ProjectAccessApproval, reportGrantChanges = false, performPet?:(payload:unknown)=>boolean) {
   const grants = miBoDeviceGrants(store.getDataDir(), connection.instanceId, connection.deviceId);
   const root = grants.directory;
   let stopped = false;
+  let statusSampling = false;
+  let projectLifecycle = new AbortController();
+  let statusLifecycle = new AbortController();
   let fileLifecycle = new AbortController();
   const ordinaryFiles=ordinaryDeviceFiles(()=>stopped?undefined:grants.fileGrant());
   const changedRows = new Map<string, string>();
@@ -83,6 +93,49 @@ export function miBoDevice(connection: MiBoConnection, store: Store, projects: P
     const signal = approvalSignal ?? AbortSignal.timeout(Math.max(1, Math.min((action === "export-file" || action === "ordinary-file-export") ? 60_000 : 15_000, expiresAt - Date.now())));
     if (stopped) throw new Error("设备连接已结束。");
     switch (action) {
+      case "perform-pet":
+        signal.throwIfAborted();
+        return expiresAt>Date.now() && !!performPet?.(payload);
+      case "device-command": {
+        const input = deviceCommandInput.parse(payload);
+        const timeout = AbortSignal.timeout(input.timeoutMs);
+        if (input.project && input.cwd) throw new Error("请只指定项目或目录之一。");
+        const active = AbortSignal.any([signal, statusLifecycle.signal, timeout, ...(input.project ? [projectLifecycle.signal] : [])]);
+        const guard = () => {
+          if (stopped || !grants.commands()) throw new Error("未获准操作电脑。请在目标电脑的 MiBo 设备设置中开启「操作电脑」。");
+          if (store.getSettings().chatPermissionMode === "readonly") throw new Error("目标电脑为只读模式。");
+          if (input.project && !allowed(input.project)) throw new Error("目标项目不可用或未授权。");
+        };
+        guard();
+        const cwd = input.project ? allowed(input.project)!.path : input.cwd ?? path.join(store.getDataDir(),"device-workspaces",connection.instanceId);
+        if (input.cwd) {
+          if (path.resolve(cwd)===path.parse(cwd).root) throw new Error("请选择普通资料目录。");
+          const chosen = validateOrdinaryFolder(cwd);
+          if (projects.list().some(p => p.exists && (isWithin(chosen.cwd,p.path)||isWithin(p.path,chosen.cwd))))
+            throw new Error("工作目录与登记项目重叠，请使用项目 ID。");
+        } else if (!input.project) {
+          mkdirSync(cwd,{recursive:true});
+          if (lstatSync(cwd).isSymbolicLink()) throw new Error("设备工作目录不可用。");
+        }
+        const dir=bindProjectDirectory(cwd);
+        const {execShell}=await import("./shell-service");
+        const result=await execShell(dir.cwd,input.command,()=>{},()=>{},{
+          signal:active, ownerId:"mibo-device-"+connection.deviceId, guard:()=>{
+            guard();
+            if (!sameProjectDirectory(dir,bindProjectDirectory(cwd))) throw new Error("工作目录已改变。");
+          },
+        });
+        guard();
+        signal.throwIfAborted();
+        if (active.aborted && !timeout.aborted) throw new Error("设备授权已经变化。");
+        return {...result,truncated:!!result.truncated,timedOut:timeout.aborted,platform:process.platform,cwd:dir.cwd};
+      }
+      case "device-status": {
+        if (statusSampling) throw new Error("这台设备正在采集状态。");
+        statusSampling = true;
+        try { return await readMiBoDeviceStatus(payload, expiresAt, AbortSignal.any([signal, statusLifecycle.signal]), () => !stopped && grants.commands()); }
+        finally { statusSampling = false; }
+      }
       case "projects": return listGranted().map(({ id, name, exists }) => ({ id, name, exists, path: "" }));
       case "request-project-access": {
         z.object({}).strict().parse(payload);
@@ -97,9 +150,9 @@ export function miBoDevice(connection: MiBoConnection, store: Store, projects: P
         return { status: "granted" };
       }
       case "history": {
-        const args = z.object({ project: projectKey }).passthrough().parse(payload);
+        const {transcript,...args} = z.object({ project: projectKey,transcript:z.literal(true).optional() }).passthrough().parse(payload);
         if (!allowed(args.project)) throw new Error("目标项目未授权读取。");
-        const page = await history.read(args, signal);
+        const page = await history.read(args, signal, undefined, transcript);
         if (!allowed(args.project)) throw new Error("目标项目授权已经变化。");
         return page;
       }
@@ -116,18 +169,22 @@ export function miBoDevice(connection: MiBoConnection, store: Store, projects: P
         const run = ledger.all().find(row => row.runId === args.operationId);
         return { receipt, run: run && publicTask(run) };
       }
+      case "ordinary-file-write":
+        return saveDeviceDocument(root, () => stopped ? undefined : grants.documentGrant(), payload, expiresAt, signal);
       case "ordinary-file-search": {
         const args=z.object({query:z.string().trim().max(256).default(""),location:z.string().max(2048).optional(),dir:z.string().max(1024).optional(),sort:z.enum(["size-asc","size-desc"]).optional()}).strict().parse(payload);
         return ordinaryFiles.search(args.query,args.location,AbortSignal.any([signal,fileLifecycle.signal]),args.dir,args.sort);
       }
       case "ordinary-file-read": {
-        const {ref}=z.object({ref:z.uuid()}).strict().parse(payload);
-        return ordinaryFiles.read(ref,AbortSignal.any([signal,fileLifecycle.signal]));
+        const args=z.union([z.object({ref:z.uuid()}).strict(),ordinaryReadPathInput]).parse(payload);
+        return ordinaryFiles.read("ref" in args?args.ref:args,AbortSignal.any([signal,fileLifecycle.signal]));
       }
       case "ordinary-file-export": {
-        const args=z.object({ref:z.uuid(),ticket:z.string().min(24).max(128)}).strict().parse(payload);
+        const ticket=z.string().min(24).max(128);
+        const args=z.union([z.object({ref:z.uuid(),ticket}).strict(),ordinaryExportPathInput.extend({ticket})]).parse(payload);
         const active=AbortSignal.any([signal,fileLifecycle.signal]);
-        const source=await ordinaryFiles.open(args.ref);
+        active.throwIfAborted();
+        const source=await ordinaryFiles.open("ref" in args?args.ref:{location:args.location,relative:args.relative});
         try {
           active.throwIfAborted();source.check();
           await uploadMiBoFile(connection,args.ticket,source.handle.createReadStream({autoClose:false}),source.size,active);
@@ -212,17 +269,29 @@ export function miBoDevice(connection: MiBoConnection, store: Store, projects: P
       }
     }
   };
-  const link = watchMiBoDevice(connection, execute, !!approveProjectAccess);
+  const link = watchMiBoDevice(connection, execute, !!approveProjectAccess, () => !stopped && !!grants.documentGrant(), supportsMiBoDeviceStatus, true);
+  function revokeStatus() {
+    statusLifecycle.abort(new Error("设备状态读取授权已撤回。"));
+    statusLifecycle = new AbortController();
+  }
   function change(enabled: boolean) {
     grants.change(enabled);
-    if (!enabled) for (const request of submissions.values()) request.abort();
+    if (!enabled) {
+      projectLifecycle.abort();
+      projectLifecycle = new AbortController();
+      for (const request of submissions.values()) request.abort();
+    }
     if (reportGrantChanges) link.projectGrantsChanged();
   }
-  function changeFiles(enabled:boolean,folders?:string[]){
-    grants.changeFiles(enabled,folders);fileLifecycle.abort();fileLifecycle=new AbortController();
-    if(reportGrantChanges)link.projectGrantsChanged();
+  function changeDevice(enabled: boolean) {
+    grants.changeDevice(enabled);
+    revokeStatus();
+    fileLifecycle.abort();
+    fileLifecycle = new AbortController();
+    link.documentGrantsChanged();
   }
-  return { change, changeFiles, online: link.online, close() {
+  return { change, changeDevice, online: link.online, close() {
+    revokeStatus();
     fileLifecycle.abort();
     stopped = true;
     for (const request of submissions.values()) request.abort();

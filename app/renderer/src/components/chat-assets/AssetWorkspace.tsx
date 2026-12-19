@@ -1,14 +1,18 @@
 import { useEffect, useLayoutEffect, useState, useRef, type ReactNode, type MouseEvent } from "react";
 import type { AssetOpener, AssetVersion, FileAction } from "@shared/chat-assets";
-import { assetFormat, assetRef, localAssetPath } from "@shared/chat-assets";
+import { assetFormat, assetRef, browserAssetMime, localAssetPath } from "@shared/chat-assets";
 import { parsePageState } from "@shared/page-state";
-import { assetGlyph } from "../../lib/asset-glyph";
+import { AssetGlyph } from "../../lib/asset-glyph";
 import { AssetIcon } from "./AssetIcon";
 import { ContextMenu, type ContextMenuData, type ContextMenuItem } from "../ContextMenu";
 import { toast } from "../ui/Toast";
 import { uiText as t, useUiLocale } from "../../lib/i18n";
 import "./chat-assets.css";
 import { AssetContext, useAssets, showAssetError, type Selection } from "./asset-context";
+
+function browserFile(item: Selection) {
+  return browserAssetMime("path" in item.target ? item.target.path : item.stamp?.filename ?? item.name);
+}
 
 function isProjectFilePath(root: string, file: string): boolean {
   if (!root) return false;
@@ -113,7 +117,12 @@ export function AssetWorkspace({
     select(null);
     return true;
   };
-  const show = (item: Selection) => setPanel({ scope, item });
+  const preview = (item: Selection) => setPanel({ scope, item });
+  const show = (item: Selection) => {
+    const mime = browserFile(item);
+    if (window.electronAPI.linkBrowser && (mime === "text/html" || mime === "image/svg+xml")) act(item, "open");
+    else preview(item);
+  };
   const act = (item: Selection, action: FileAction, application?: string) => {
     void window.electronAPI.assets.act(root, item.target, action, application).catch(showAssetError);
   };
@@ -151,11 +160,11 @@ export function AssetWorkspace({
         actions.push([
           "assets.preview",
           () => {
-            show(file);
+            preview(file);
             onBrowse?.();
           },
         ]);
-      actions.push(["assets.defaultOpen", () => act(file, "open")]);
+      actions.push([browserFile(file) ? "assets.internalBrowser" : "assets.defaultOpen", () => act(file, "open")]);
       if (!card) {
         actions.push([
           "assets.useInChat",
@@ -194,24 +203,6 @@ export function AssetWorkspace({
                 .catch(showAssetError);
             },
           ]);
-        if (format?.[0] === "page" && relativePath)
-          actions.push([
-            "assets.edit",
-            () => {
-              onBrowse?.();
-              void api
-                .preview(root, { path: relativePath }, true)
-                .then(async (page) => {
-                  if (!page) return;
-                  try {
-                    await window.electronAPI.editor.open(page.path);
-                  } finally {
-                    await api.release(page.url);
-                  }
-                })
-                .catch(showAssetError);
-            },
-          ]);
       }
       actions.push(
         ["assets.openWith", () => act(file, "openWith")],
@@ -238,7 +229,8 @@ export function AssetWorkspace({
       const items = fileActions({ ...item, stamp });
       const preferred = apps.find((a) => a.preferred);
       const at = card ? 0 : 1;
-      if (preferred)
+      const inBrowser = browserFile({ ...item, stamp });
+      if (preferred && !inBrowser)
         items[at] = {
           id: "assets.defaultOpen",
           label: t("assets.openIn", { name: preferred.name }),
@@ -249,7 +241,7 @@ export function AssetWorkspace({
           at + 1,
           0,
           ...apps
-            .filter((a) => !a.preferred)
+            .filter((a) => inBrowser || !a.preferred)
             .map((app) => ({
               id: "open-with:" + app.id,
               label: app.name,
@@ -306,7 +298,7 @@ export function AssetWorkspace({
   };
   function handleLink(e: MouseEvent, right: boolean) {
     const anchor = (e.target as HTMLElement).closest?.("a");
-    if (!anchor?.closest(".msg-ai-flow")) return;
+    if (!anchor?.closest(".msg-ai-flow,.subagent-ai-content,[data-pin-content]")) return;
     const path = anchor.dataset.emFile;
     const version = anchor.dataset.emAsset && assetRef(anchor.dataset.emAsset);
     if (path || version) {
@@ -314,10 +306,16 @@ export function AssetWorkspace({
       e.stopPropagation();
       const item = {
         target: version || { path: path! },
-        name: anchor.textContent || path || "",
+        name: path || anchor.dataset.emFilename || anchor.textContent || "",
       };
       if (right) menu(e, item);
-      else show(item);
+      else if (version && window.electronAPI.linkBrowser && !browserFile(item)) {
+        // Historical links may carry only an opaque delivery reference and a human label.
+        const generation = sourceGeneration.current;
+        void window.electronAPI.assets.versions(root, version.assetId).then(versions => {
+          if (generation === sourceGeneration.current) show({...item, stamp: versions.find(v => v.version === version.version)});
+        }).catch(showAssetError);
+      } else show(item);
     } else if (right && /^https?:\/\//i.test(anchor.href)) {
       e.preventDefault();
       e.stopPropagation();
@@ -425,20 +423,11 @@ export function AssetCard({ item }: { item: Selection }) {
       <button
         type="button"
         className="em-asset-card-name"
-        title={name}
+        data-em-tooltip={name}
         onClick={() => ctx.show(cardItem)}
       >
         <span className="em-asset-file-icon" aria-hidden="true">
-          <svg
-            viewBox="0 0 16 16"
-            fill="none"
-            stroke="currentColor"
-            strokeWidth="1.3"
-            strokeLinecap="round"
-            strokeLinejoin="round"
-          >
-            <path d={assetGlyph(name, item.stamp?.kind)} />
-          </svg>
+          <AssetGlyph filename={name} kind={item.stamp?.kind} />
         </span>
         <span className="em-asset-file-text">
           <span className="em-asset-filename">{name}</span>

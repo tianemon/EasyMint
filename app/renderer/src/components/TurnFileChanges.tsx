@@ -1,3 +1,4 @@
+import { ChevronDown, FileDiff } from "lucide-react";
 import { useEffect, useId, useState } from "react";
 import type { TurnFileChangeSummary } from "@shared/turn-file-changes";
 import type { ChatMessage } from "./chat-utils";
@@ -105,18 +106,16 @@ export function TurnFileChangesCard({ root, sessionId, record, busy }: {
     <div className="turn-file-changes-header">
       <div className="turn-file-changes-heading">
         <span className="turn-file-changes-icon" aria-hidden="true">
-          <svg width="28" height="28" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round">
-            <rect x="4" y="3" width="16" height="18" rx="3"/><path d="M12 7v6M9 10h6M9 17h6"/>
-          </svg>
+          <FileDiff size={18} strokeWidth={1.7} aria-hidden="true" />
         </span>
-        <div><div>{title}</div>
+        <div className="turn-file-changes-summary"><div>{title}</div>
           {record.detached && <div className="turn-file-changes-muted">{uiText("turnFileChanges.detached")}</div>}
           <div className="turn-file-changes-count"><span className="text-success">+{added}</span>{" "}<span className="text-danger">-{removed}</span>{partial ? " · " + uiText("turnFileChanges.partial") : ""}</div>
         </div>
       </div>
       <div className="turn-file-changes-actions">
-        {applied && <button type="button" disabled={busy || pending || unavailable} title={unavailable ? uiText("turnFileChanges.restoreUnavailable") : undefined} onClick={() => void act("undo")}>{uiText("turnFileChanges.undo")}</button>}
-        {reverted && <button type="button" disabled={busy || pending || unavailable} title={unavailable ? uiText("turnFileChanges.restoreUnavailable") : undefined} onClick={() => void act("redo")}>{uiText("turnFileChanges.redo")}</button>}
+        {applied && <button type="button" disabled={busy || pending || unavailable} data-em-tooltip={unavailable ? uiText("turnFileChanges.restoreUnavailable") : undefined} onClick={() => void act("undo")}>{uiText("turnFileChanges.undo")}</button>}
+        {reverted && <button type="button" disabled={busy || pending || unavailable} data-em-tooltip={unavailable ? uiText("turnFileChanges.restoreUnavailable") : undefined} onClick={() => void act("redo")}>{uiText("turnFileChanges.redo")}</button>}
         <button type="button" aria-expanded={expanded} onClick={() => {
           if (expanded) setDiffs(null);
           setExpanded(!expanded);
@@ -130,7 +129,7 @@ export function TurnFileChangesCard({ root, sessionId, record, busy }: {
         const diff = expanded ? diffs?.get(file.path) : undefined;
         return <div className="turn-file-changes-file" key={file.path}>
           <div className="turn-file-changes-row">
-            <span className="turn-file-changes-path" title={file.path}>{file.path}</span>
+            <span className="turn-file-changes-path" data-em-tooltip={file.path}>{file.path}</span>
             {file.state === "reverted" && <span className="turn-file-changes-muted">{uiText("turnFileChanges.reverted")}</span>}
             {file.unavailable && file.added !== null && <span className="turn-file-changes-muted">{uiText("turnFileChanges.restoreUnavailable")}</span>}
             {file.added === null || file.removed === null
@@ -147,7 +146,7 @@ export function TurnFileChangesCard({ root, sessionId, record, busy }: {
     {hiddenFileCount > 0 && <button type="button" className="turn-file-changes-more" aria-controls={filesId}
       aria-expanded={showAllFiles} onClick={() => setShowAllFiles(current => !current)}>
       {showAllFiles ? uiText("turnFileChanges.hideFiles") : uiText("turnFileChanges.showMoreFiles", { count: hiddenFileCount })}
-      <span className="turn-file-changes-chevron" aria-hidden="true" />
+      <ChevronDown size={14} className="turn-file-changes-chevron" aria-hidden="true" />
     </button>}
   </section>;
 }

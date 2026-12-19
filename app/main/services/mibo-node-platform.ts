@@ -24,7 +24,13 @@ export const app = Object.assign(new EventEmitter(), {
 
 export const BrowserWindow = { getAllWindows: () => [], fromWebContents: () => undefined, fromId: () => undefined };
 const noDesktop = () => { throw new Error("此动作需要 EasyMint 桌面。"); };
+// Shared desktop code checks support before trying to show a native notification.
+export class Notification {
+  static isSupported() { return false; }
+  show = noDesktop;
+}
 export const dialog = { showOpenDialog: noDesktop, showMessageBox: noDesktop };
+export const Menu = { buildFromTemplate: noDesktop };
 export const clipboard = { writeText: noDesktop };
 export const shell = { openExternal: noDesktop, openPath: noDesktop, showItemInFolder: noDesktop };
 export const ipcMain = { handle: noDesktop };

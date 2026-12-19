@@ -20,19 +20,21 @@ import fs from "node:fs";
 import { BrowserWindow } from "electron";
 import { resolveHome, emHome } from "../utils/paths";
 import { broadcast, broadcastEvent } from "./ipc-broadcast";
+import { appEventBus } from "./app-event-bus";
+import type { RemoteSessionRunning } from "../../shared/remote-protocol";
 import { Store } from "./store";
 import {creationSessionReady,finishCreationOwnership,releaseCreationOwnership} from "./project-service";
 import { canRewindDetachedUser, isStaleSdkBusyRefusal } from "./rewind-policy";
 import { waitForAbortSettlement, settleSessionIdle } from "./abort-settlement";
 import { getConversationConfig, conversationPromptBlocks } from "./system-prompt-manager";
-import { UI_DESIGN_MODE_ID } from "../../shared/collaboration";
+import { UI_DESIGN_MODE_ID, type OutputMode } from "../../shared/collaboration";
 import { getActiveModel } from "./pi-init";
 import { getNativeConfig } from "./native-config";
+import {resolveMintBotModel} from "./mintbot-model";
 import { createPiSession, resumePiSession, listPiSessions, getPiSessionDir, disposePiSession } from "./pi-session";
 import { createWithPermissionGate, withSessionCreationLock } from "./session-permission-gate";
 import { waitForSessionPermissionTransition } from "./session-permission-transition";
-import { templateCatalogHint, createTemplateListTool } from "./agent-templates";
-import { createTaskTool } from "./task/tool";
+import { createTaskTool, type DelegationChild } from "./task/tool";
 import { ensureDesignerTemplates } from "./designer-seed";
 import { isSessionOpenElsewhere } from "./session-visibility";
 import { sumUsage, type UsageEntry } from "./usage-totals";
@@ -69,9 +71,10 @@ import { permissionService } from "./permission/agent-permission-service";
 import type { CanUseToolOptions, PermissionResult } from "./permission/agent-permission-service";
 import {
   bridgeSessionEvents, eventWithoutImageData,
-  createMessageEntryTracker,
+  createMessageEntryTracker, createProjectRunEventBridge,
   type PiChatEvent,
 } from "./event-bridge";
+import { createGenerationRateTracker } from "./generation-rate";
 import type { AgentSession, AgentSessionEvent, SessionManager, ToolDefinition } from "./pi-sdk";
 import { getDefineToolFn, getSessionManagerClass } from "./pi-sdk";
 import { readCache, writeCache, deleteCache } from "./session-cache";
@@ -129,7 +132,7 @@ interface ActiveChat {
   chatId: string;
   /** 对外 sessionId（Pi 真实 ID；前端迁移/权限/统计都用它） */
   sessionId: string;
-  /** 新建会话时的 EM 临时 ID（task 工具绑定此 ID，findActiveChat 双键匹配） */
+  /** 新建会话时的 EM 临时 ID（子代理工具绑定此 ID，findActiveChat 双键匹配） */
   tempSessionId?: string;
   session: AgentSession | null;
   abortController: AbortController;
@@ -143,7 +146,7 @@ interface ActiveChat {
   thinkingLevel?: string;
   /** 本会话使用的供应商（查「按模型思考等级」用；缺省时按模型名全局匹配） */
   provider?: string;
-  agentType?: "mint" | "builder" | "evaluator" | "designer";
+  agentType?: "mint" | "designer";
   firstUserMessage: string;
   assistantUuid: string;
   eventBuffer: PiChatEvent[];
@@ -173,6 +176,7 @@ interface RunningDelegationSnapshotItem {
     description?: string;
     prompt?: string;
     status: TaskStatus;
+    sessionFile?: string;
   }>;
 }
 
@@ -231,7 +235,7 @@ export function removeSessionTypes(sids: string[]): void {
     与用户点打断按钮等价,但由 Mint 自主决策(如发现子 Agent 方向错了/卡住)。
     支持精确停止单个任务(delegation_id + index,配合 list_agents 查看),缺省停全部 */
 async function createStopAgentTool(sessionId: string): Promise<ToolDefinition> {
-  const defineTool = await getDefineToolFn();
+  const defineTool = await getDefineToolFn(true);
   return defineTool({
     name: "stop_agent",
     label: "停止子 Agent",
@@ -239,7 +243,6 @@ async function createStopAgentTool(sessionId: string): Promise<ToolDefinition> {
       "停止当前会话正在运行中的子 Agent(委派任务)。子 Agent 会被中止,任务状态回写 aborted。"
       + "指定 delegation_id + index 只停止该任务(先用 list_agents 查看);不指定则停止全部。"
       + "使用场景:① 发现子 Agent 方向错了,要重新委派 ② 子 Agent 卡住/超时 ③ 用户要求停下。",
-    promptSnippet: "停止运行中的子 Agent(可精确停单个,缺省停全部)",
     promptGuidelines: [
       "子 Agent 偏离任务方向、卡住或用户要求停时,用此工具停止而不是等待",
       "批量委派时先 list_agents 查看,再用 delegation_id+index 精确停止跑偏的任务,保留正常的",
@@ -282,14 +285,13 @@ async function createStopAgentTool(sessionId: string): Promise<ToolDefinition> {
 /** Mint 查看委派进度工具:返回当前会话运行中的委派任务状态清单,
     配合 stop_agent 精确停止用(先看再决定) */
 async function createListAgentsTool(sessionId: string): Promise<ToolDefinition> {
-  const defineTool = await getDefineToolFn();
+  const defineTool = await getDefineToolFn(true);
   return defineTool({
     name: "list_agents",
     label: "查看子 Agent",
     description:
       "查看当前会话正在运行中的子 Agent(委派任务)清单:每个委派的任务状态、已耗时、任务简述。"
       + "用于判断:① 还有哪些任务在跑 ② 哪个任务跑偏了/卡住了(配合 stop_agent 精确停止)。",
-    promptSnippet: "查看运行中的子 Agent 状态(任务、状态、耗时)",
     promptGuidelines: [
       "委派进行中想了解进度/决定是否停止时,先 list_agents 查看",
       "返回的 delegation_id 和任务序号,可用于 stop_agent 精确停止",
@@ -327,7 +329,7 @@ async function createListAgentsTool(sessionId: string): Promise<ToolDefinition> 
 /** Mint 查看子 Agent 执行过程工具(阶梯式):
     level=1 最新输出总结(默认,够判断就停);level=2 工具执行清单;level=3 全量思考+工具+输出(排查用) */
 async function createReadAgentLogTool(sessionId: string): Promise<ToolDefinition> {
-  const defineTool = await getDefineToolFn();
+  const defineTool = await getDefineToolFn(true);
   return defineTool({
     name: "read_agent_log",
     label: "查看子 Agent 执行过程",
@@ -336,7 +338,6 @@ async function createReadAgentLogTool(sessionId: string): Promise<ToolDefinition
       + "参数: delegation_id(list_agents 返回)+ index(任务序号)。"
       + "level=1(默认)只返回最新一条输出总结;level=2 返回工具执行清单;level=3 返回全量过程(慎用,消耗大)。"
       + "阶梯式使用:先 level=1 看结论,能判断就不深入;判断不了再升 level。",
-    promptSnippet: "查看子 Agent 执行过程(默认最新总结,可逐级深入)",
     promptGuidelines: [
       "运行中:jsonl 不实时落盘,read_agent_log 读不到工具调用——用 list_agents 看当前工具/已调工具数",
       "完成后:jsonl 完整,read_agent_log 可靠(看结论/过程/复盘中止原因)",
@@ -661,7 +662,7 @@ export async function createAskUserTool(sessionId: string, onAnswer?: (selection
           createdAt,
         });
       });
-      return { content: [{ type: "text" as const, text: answer }], details: !answer.startsWith("（") ? { memoryUserEvidence: answer, memoryUserAnswers:userAnswers } : undefined };
+      return { content: [{ type: "text" as const, text: answer }], details: userAnswers?.length ? { memoryUserEvidence: answer, memoryUserAnswers:userAnswers } : undefined };
     },
   });
 }
@@ -669,14 +670,17 @@ export async function createAskUserTool(sessionId: string, onAnswer?: (selection
 export class AgentService {
   readonly memory: MemoryService;
   private scheduledUpdates = new Map<string, () => void>();
-  constructor(private store: Store, private scheduledTasks?: ScheduledTasks, memoryOwner?: "desktop" | "mibo",
+  private listBackgroundSessions = new Set<string>();
+  private listRunningProjects = new Map<string, string>();
+  private stopListRunningEvents?: () => void;
+  constructor(private store: Store, private scheduledTasks?: ScheduledTasks, private memoryOwner?: "desktop" | "mibo",
     memoryUsage?: (reference: string, message: import("@earendil-works/pi-ai").AssistantMessage) => void) {
     this.memory = new MemoryService(store, {
       owner:memoryOwner,
       onUsage:memoryUsage,
       changed: settings => broadcast("memory:changed", { settings }),
       discoverSessions:projectPath=>discoverSessions(os.homedir(),projectPath),
-      getBackend: async sessionId => {
+      getBackend: async (sessionId,botModel) => {
         const id = resolveParentSessionId(sessionId);
         const config = await getNativeConfig(store);
         const selection = () => this.findActiveChat(id)?.session?.model?.id ?? readCache(id)?.model;
@@ -685,7 +689,7 @@ export class AgentService {
         const routeRevision = config.modelConfigRevision(false);
         const runtime = await config.getRuntime();
         return {
-          runtime, model: await this.getModel(store, preferred),
+          runtime, model: memoryOwner==="mibo"?await resolveMintBotModel(store,botModel):await this.getModel(store, preferred),
           isCurrent: (beforeRequest: boolean) =>
             config.modelConfigRevision(beforeRequest) === (beforeRequest ? revision : routeRevision) && selection() === preferred,
         };
@@ -694,6 +698,11 @@ export class AgentService {
       busy: () => this.activePromptSessions.size > 0 || this.activeRuns.size > 0 || getRunningSummary().count > 0,
       getSession: id => { const chat = this.findActiveChat(id); return chat?.session ? { entries: chat.session.sessionManager.getEntries() } : undefined; },
     });
+    if (memoryOwner === "desktop") {
+      this.stopListRunningEvents = appEventBus.subscribe(({ channel }) => {
+        if (channel === "agent:shell-count" || channel === "agent:delegation-count") this.syncListBackgroundRunning();
+      });
+    }
     void this.memory.initialize().catch(error => console.warn("[memory] 初始化未完成:", (error as Error).message));
   }
   memoryContext(id: string, projectPath?: string): MemorySessionContext {
@@ -717,6 +726,7 @@ export class AgentService {
   private mutatingSessions = new Set<string>();
   private startingSessions = new Set<string>();
   private pendingSends = new Map<Promise<void>, string>();
+  private childTurns = new Map<string, { controller: AbortController; done: Promise<void>; cwd: string }>();
   private pendingDelegatedChanges = new Map<string, Set<Promise<void>>>();
   private shuttingDown = false;
   private shutdownPromise: Promise<void> | undefined;
@@ -727,6 +737,9 @@ export class AgentService {
   onWorkerComplete: ((projectPath: string) => void) | null = null;
   private streamBuffer: Map<string, Array<PiChatEvent & { eventSequence: number }>> = new Map();
   private readonly chatQueue = new ChatMessageQueue();
+  /** UI projection only; Pi owns native follow-ups and is the sole dispatcher. */
+  private readonly nativeFollowUps = new Map<string, QueuedChatMessage[]>();
+  private readonly nativeFollowUpSubmissions = new Map<string, Promise<boolean>>();
   /** 委派完成通知积压：Mint 忙碌时记下,回合结束后以新回合发送 */
 
   // ── 内部辅助 ──────────────────────────────────────
@@ -813,19 +826,19 @@ export class AgentService {
         canUseTool,
         // 委派收尾汇总 → 开回合让 Mint 自动响应总结(最后一条通知,无后续排队;
         // 委派过程的即时通知走 triggerTurn: false 路径不打断)
-        onComplete: (sid, text) => this.injectSystemMessage(sid, text, "delegation", { triggerTurn: true }),
+        onComplete: (sid, text, children) => this.injectSystemMessage(sid, text, "delegation", { triggerTurn: true, children }),
         onFileChanges: (sid, changes, anchor) => this.trackDelegatedFileChanges(sid, projectPath, changes, anchor),
         // 单任务被用户停止 → 立即注入中止通知(kind: delegation,绿色气泡 ● 行);
         // 单任务委派被停止时 triggerTurn: true——无后续通知,开回合让 Mint 回应
-        onTaskAborted: (sid, text, triggerTurn) => this.injectSystemMessage(sid, text, "delegation", triggerTurn ? { triggerTurn: true } : undefined),
+        onTaskAborted: (sid, text, triggerTurn, children) => this.injectSystemMessage(sid, text, "delegation", { triggerTurn, children }),
         // 单任务提前完成 → 立即注入完成通知,Mint 输出判断继续等待(对齐 cc)
-        onTaskCompleted: (sid, text) => this.injectSystemMessage(sid, text, "delegation"),
+        onTaskCompleted: (sid, text, children) => this.injectSystemMessage(sid, text, "delegation", { children }),
       });
       const productTools = await createProductTools(projectPath);
       const stopAgentTool = await createStopAgentTool(sessionId);
       const listAgentsTool = await createListAgentsTool(sessionId);
       const readAgentLogTool = await createReadAgentLogTool(sessionId);
-      const allTools = [taskTool, await createTemplateListTool("em"), stopAgentTool, listAgentsTool, readAgentLogTool, ...productTools];
+      const allTools = [taskTool, stopAgentTool, listAgentsTool, readAgentLogTool, ...productTools];
       const ownsProject = () => !!assetProject && this.store.getProjects()
         .some(project => project.id === assetProject.id && project.path === assetProject.path);
       if (this.store.getSettings().nativeAi?.imageModel) {
@@ -839,7 +852,14 @@ export class AgentService {
             });
             rememberReplyPublication(ctx.sessionManager, stamp);
             broadcast("assets:changed", projectPath);
-          } : undefined));
+          } : undefined, opts?.worker ? undefined : ()=>{
+            if(!this.memory.canRead(sessionId))return;
+            const chat=this.findActiveChat(sessionId);
+            if(!chat?.session||chat.projectPath!==projectPath)return;
+            const recent=chat.session.messages.filter(row=>row.role==="user").slice(-2)
+              .map(row=>typeof row.content==="string"?row.content:row.content.flatMap(part=>part.type==="text"?[part.text]:[]).join(" "));
+            return {document:this.memory.readDocument("global").content,context:recent.reverse().join(" ").slice(0,384)};
+          }));
       }
       // 粘贴导入工具（用户明确意图驱动，恒装——见 import-tools.ts 头注释）
       allTools.push(...(await createImportTools()));
@@ -853,9 +873,6 @@ export class AgentService {
         allTools.push(await createDependencyTool(projectPath));
         allTools.push(await createEnvironmentTool(projectPath));
         allTools.push(await createAskUserTool(sessionId));
-        // 待办（todo_write）：进度条在 ChatPanel，worker 无 UI 不装
-        const { createTodoWriteTool } = await import("./tools/todo-tool");
-        allTools.push(await createTodoWriteTool(projectPath, sessionId));
         // 用户待办（todo_user）：输入卡片「待办」面板同源清单，worker 无 UI 不装
         const { createUserTodoTool } = await import("./tools/user-todo-tool");
         allTools.push(await createUserTodoTool(projectPath));
@@ -879,6 +896,7 @@ export class AgentService {
       if (!opts?.worker) {
         try {
           const { createMiBoSetupTool } = await import("./mibo-desktop");
+          const { piExtensionTargetWindow } = await import("./pi-extension-ui");
           const setupTool = await createMiBoSetupTool(async (providerName, destination, signal) => {
             let choice: "copy_provider" | "new_provider" | undefined;
             const question = await createAskUserTool(sessionId, selections => {
@@ -893,7 +911,7 @@ export class AgentService {
               ],
             }] }, signal, undefined, undefined as never);
             return choice;
-          });
+          }, () => piExtensionTargetWindow(projectPath));
           if (setupTool) allTools.push(setupTool);
         } catch (error) {
           console.warn("[mibo] 配置工具未加载", error);
@@ -937,6 +955,46 @@ export class AgentService {
     this.bufferEvent(chat.sessionId, event, sent.sequence);
   }
 
+  private setPromptRunning(sessionId: string, running: boolean, chat?: ActiveChat): void {
+    if (this.activePromptSessions.has(sessionId) === running) return;
+    if (running) this.activePromptSessions.add(sessionId);
+    else this.activePromptSessions.delete(sessionId);
+    if (this.memoryOwner === "desktop" && chat) this.publishListRunning(sessionId, chat.projectPath);
+  }
+
+  private syncListBackgroundRunning(): void {
+    const previous = this.listBackgroundSessions;
+    this.listBackgroundSessions = new Set([
+      ...getRunningSummary().tasks.map(task => task.sessionId),
+      ...backgroundShellRegistry.list().map(shell => shell.sessionId),
+    ].filter((id): id is string => !!id));
+    for (const id of previous) {
+      if (!this.listBackgroundSessions.has(id)) this.publishListRunning(id);
+    }
+    for (const id of this.listBackgroundSessions) {
+      if (!previous.has(id)) this.publishListRunning(id, this.findActiveChat(id)?.projectPath);
+    }
+  }
+
+  private publishListRunning(sessionId: string, projectPath?: string): void {
+    const previous = this.listRunningProjects.get(sessionId);
+    const running = this.activePromptSessions.has(sessionId) || this.listBackgroundSessions.has(sessionId);
+    if (running === !!previous) return;
+
+    // Keep ownership until the last source stops: a shell or delegation can
+    // outlive its foreground turn, even after the desktop closes the chat tab.
+    try {
+      const projectId = running ? (projectPath && this.chatAssetProject(projectPath)?.id) : previous;
+      if (!projectId) return;
+      if (running) this.listRunningProjects.set(sessionId, projectId);
+      else this.listRunningProjects.delete(sessionId);
+      appEventBus.publish<RemoteSessionRunning>("session:running-changed", { projectId, sessionId, running });
+    } catch (error) {
+      // A list indicator must never prevent a model turn from starting or settling.
+      console.warn("[agent] 会话列表运行状态未能广播:", error);
+    }
+  }
+
   /** 处理 prompt → 广播流事件到前端，含压缩追踪 */
   private async promptAndBridge(
     session: AgentSession,
@@ -947,13 +1005,14 @@ export class AgentService {
     images?: Array<{ type: "image"; data: string; mimeType: string }>,
     systemPayload?: SystemMessagePayload,
   ): Promise<boolean> {
-    let pendingResult: PiChatEvent | null = null;
+    let pendingResult: PiChatEvent | undefined;
+    let pendingError: PiChatEvent | undefined;
     let outcome: PiChatEvent["outcome"];
     // 固定本轮 signal；后续回合会重建 chat.abortController，不能让旧回合的预处理误读新 signal。
     const promptAbortSignal = chat?.abortController.signal;
     // 标记进行中回合（steer 用它区分「真在运行」vs「isStreaming 残留」——超时中断后
     // SDK isStreaming 可能残留 true，若无此标记 steer 会把消息入队永不消费）
-    this.activePromptSessions.add(sessionId);
+    this.setPromptRunning(sessionId, true, chat);
     this.memory?.frontActivity();
 
     // 回合内节流上报使用率:长工具回合(连续几十次工具调用)内上下文可能暴涨(工具结果大),
@@ -1045,6 +1104,8 @@ export class AgentService {
       } finally { current.release(); }
     };
 
+    const bridge = createProjectRunEventBridge({ generationRate: createGenerationRateTracker(), onEvent: emitEvent },
+      ({ result, error }) => { pendingResult = result; pendingError = error; });
     const unsub = session.subscribe((event: AgentSessionEvent) => {
       try {
         // Pi replaces images with placeholders for a text-only model. Record
@@ -1054,12 +1115,11 @@ export class AgentService {
           && session.model?.input && !session.model.input.includes("image") && inlineImages(event.message.content).length) {
           (event.message as typeof event.message & { emImageInputOmitted?: boolean }).emImageInputOmitted = true;
         }
+        if (event.type === "message_start" && event.message.role === "user") {
+          this.deliverNativeFollowUp(sessionId, chatId, session.getFollowUpMessages().length);
+        }
         entryTracker.observe(event);
-        bridgeSessionEvents(event, {
-          onEvent: emitEvent,
-          getSession: () => session,
-          setPendingResult: (ev: PiChatEvent) => { pendingResult = ev; },
-        });
+        bridge(event);
 
         // 首次请求输入体量的观测埋点：只记数量，不记提示词与参数内容。
         // 放在主链路之后并单独兜错——观测失败不该影响事件分发（外层 catch 一旦接住，
@@ -1140,13 +1200,11 @@ export class AgentService {
       }
 
       // (系统消息通知走 injectSystemMessage 的 triggerTurn: false 路径,不经此回合)
-      const pr = pendingResult as PiChatEvent | null;
-      if (pr) {
-        outcome = pr.outcome;
-        pr.sessionId = sessionId;
-        pr.chatId = chatId;
-        const sent = broadcastEvent("agent:stream", pr);
-        this.bufferEvent(sessionId, pr, sent.sequence);
+      // Pi emits agent_settled in finally. Only publish its buffered events after
+      // the owning SDK call resolves; a rejected call takes the catch path once.
+      if (pendingResult) {
+        if (pendingError) emitEvent(pendingError);
+        emitEvent(pendingResult);
         // 载荷带 sessionId：远程通道按订阅会话过滤，缺它会被直接丢弃（手机端靠该事件清「回合结束」状态）
         broadcast("agent:exit", { runId: chatId, sessionId, code: 0 });
 
@@ -1231,7 +1289,8 @@ export class AgentService {
         catch (error) { console.warn("[agent] 无法结清空会话登记:", error); }
       }
       if (chat) chat.waitingForUser = false;
-      this.activePromptSessions.delete(sessionId);this.memory.frontIdle();
+      this.setPromptRunning(sessionId, false, chat);
+      this.memory.frontIdle();
       // 输出中跳过了模型重绑(避免打断回合)的会话:回合结束(空闲)补一次刷新——
       // 这样改窗口/参数在会话空闲后自动生效,不用等下次保存/重启
       if (this._deferredRefreshNeeded) {
@@ -1274,7 +1333,8 @@ export class AgentService {
     const execution = this.promptAndBridge(session, sessionId, chatId, text, chat, images, systemPayload).catch((err: unknown) => {
       const raw = err instanceof Error ? `${err.name}: ${err.message}` : String(err);
       console.error(`[agent] 回合启动失败(未预期) chatId=${chatId} sessionId=${sessionId}:`, raw);
-      this.activePromptSessions.delete(sessionId);this.memory.frontIdle();
+      this.setPromptRunning(sessionId, false, chat);
+      this.memory.frontIdle();
       const failureEvents: PiChatEvent[] = [
         { type: "error", sessionId, chatId, message: "请求未能成功启动，请重试", canRetry: true },
         { type: "turn_end", sessionId, chatId, outcome: chat?.abortController.signal.aborted ? "cancelled" : "failed" },
@@ -1391,9 +1451,10 @@ export class AgentService {
     // 自己起新回合去应答它，表现就是「打断后自动重发、又进 busy」
     let dropped: string[] = [];
     if (opts?.clearQueue) {
+      const hadNativeFollowUps = this.nativeFollowUps.delete(chat.sessionId);
       const cleared = chat.session?.clearQueue?.();
       const queued = this.chatQueue.clear(chat.sessionId);
-      if (queued.length) this.publishChatQueue(chat.sessionId);
+      if (queued.length || hadNativeFollowUps) this.publishChatQueue(chat.sessionId);
       dropped = [...(cleared?.steering ?? []), ...(cleared?.followUp ?? []), ...queued]
         .filter((t): t is string => typeof t === "string" && t.trim().length > 0);
     }
@@ -2174,6 +2235,7 @@ export class AgentService {
     attachTurn?: SessionTurnAttachment,
     /** Host preflight for a device-bound session after asynchronous admission. */
     validateBoundTarget?: () => void,
+    draftOutputMode?: OutputMode,
   ): Promise<{ chatId: string; sessionId: string }> {
     if (resumeSessionId) {
       await waitForSessionPermissionTransition(resumeSessionId);
@@ -2301,16 +2363,17 @@ export class AgentService {
         ? fixedModes!
         : [...new Set([...availableModes.filter(mode => mode.defaultEnabled).map(mode => mode.id), ...(isDesigner ? [UI_DESIGN_MODE_ID] : [])])]);
 
-      // 新会话用临时 ID（task 工具绑定它），真实 sessionId 在 createPiSession 返回后更新
+      // 新会话用临时 ID（子代理工具绑定它），真实 sessionId 在 createPiSession 返回后更新
       const newSessionId = randomUUID();
-      writeCache(resumeSessionId ?? newSessionId, { collaborationModeIds: modeIds, ...(resumeSessionId?{collaborationModesLocked:true}:{}) });
+      writeCache(resumeSessionId ?? newSessionId, { collaborationModeIds: modeIds, ...(resumeSessionId ? { collaborationModesLocked: true } : draftOutputMode ? { outputMode: draftOutputMode } : {}) });
       let lastPromptWarning: string | undefined;
       const getConversationSettings = () => {
         const config = getConversationConfig();
         if (config.warning && config.warning !== lastPromptWarning) broadcast("conversation:changed", config);
         lastPromptWarning = config.warning;
-        const blocks = conversationPromptBlocks(readCache(resolveParentSessionId(resumeSessionId ?? newSessionId))?.collaborationModeIds ?? modeIds, config);
-        return { ...blocks, executionTemplates: templateCatalogHint("em") };
+        const cached = readCache(resolveParentSessionId(resumeSessionId ?? newSessionId));
+        const blocks = conversationPromptBlocks(cached?.collaborationModeIds ?? modeIds, config, cached?.outputMode);
+        return { ...blocks, executionTemplates: "" };
       };
 
       // 前端权限模式 → 写入会话缓存：canUseTool 每次调用实时读 readCache(sessionId)。
@@ -2334,7 +2397,7 @@ export class AgentService {
         return current ?? creationCache;
       };
 
-      // 新建与恢复会话统一注入工具（历史实现恢复分支留空 → 恢复会话无 task/产品工具、无权限控制）
+      // 新建与恢复会话统一注入工具（历史实现恢复分支留空 → 恢复会话无子代理与产品工具、无权限控制）
       const { tools: extraTools, canUseTool, inlineChatPages } = await this.buildExtraTools(
         resolvedPath,
         resumeSessionId ?? newSessionId,
@@ -2350,14 +2413,14 @@ export class AgentService {
         this.injectSystemMessage(sid, formatShellResult(shell), "shell", { triggerTurn: true });
       };
 
-      // 命令输出出现「需要人操作」信号(授权链接/输入提示) → 立即注入所属会话。
+      // 命令输出出现「需要人操作」信号(按键/输入提示) → 立即注入所属会话。
       //
       // triggerTurn 必须为 false：这条只是给用户看的交接，不是命令结果。
-      // 开回合会让 Mint 在用户还没点链接时就抢答一轮，且后台命令此刻**仍在运行**，
-      // 结果以退出通知为准。用户点完链接命令自己往下走，不需要模型介入。
-      const shellHumanActionInject = (command: string, action: HumanAction): void => {
+      // 终端交互不应单独触发模型回合，
+      // 结果以退出通知为准。
+      const shellHumanActionInject = (_command: string, action: HumanAction): void => {
         const sid = resolveParentSessionId(resumeSessionId ?? newSessionId);
-        this.injectSystemMessage(sid, formatHumanAction(command, action), "human-action");
+        this.injectSystemMessage(sid, formatHumanAction(action), "human-action");
       };
 
       // 会话创建+登记与权限提交共用一把互斥锁（session-permission-gate.withSessionCreationLock）：
@@ -2470,6 +2533,7 @@ export class AgentService {
           if (tmp?.permissionMode !== undefined) migrate.permissionMode = tmp.permissionMode;
           if (tmp?.thinkingLevel !== undefined) migrate.thinkingLevel = tmp.thinkingLevel;
           if (tmp?.memoryMode !== undefined) migrate.memoryMode = tmp.memoryMode;
+          if (tmp?.outputMode !== undefined) migrate.outputMode = tmp.outputMode;
           writeCache(session.sessionId, migrate);
         }
 
@@ -2496,7 +2560,7 @@ export class AgentService {
 
         if (modeIds.includes(UI_DESIGN_MODE_ID) && normalizePermissionMode(readCache(resumeSessionId ?? newSessionId)?.permissionMode ?? permissionMode) !== "readonly") {
           if (resolvedPath) {
-            // 种子模板/品牌库播种（与委派 designer 子 Agent 的入口共用同一函数）
+            // 种子模板/品牌库播种
             ensureDesignerTemplates(resolvedPath);
           }
         }
@@ -2556,7 +2620,7 @@ export class AgentService {
 
   findActiveChat(sessionId: string): ActiveChat | undefined {
     for (const [, chat] of this.activeChats) {
-      // 双键匹配：task 工具绑定的 EM 临时 ID（tempSessionId）与对外 Pi 真实 ID（sessionId）
+      // 双键匹配：子代理工具绑定的 EM 临时 ID（tempSessionId）与对外 Pi 真实 ID（sessionId）
       if (chat.sessionId === sessionId || chat.tempSessionId === sessionId) return chat;
     }
     return undefined;
@@ -3146,7 +3210,38 @@ export class AgentService {
 
   // ── Pi 原生支持的操作 ─────────────────────────────
 
-  /** 注入引导消息（中断当前回合并插话） */
+  /** 独立续聊不启动主会话回合，也不创建或完成委派。 */
+  async followUpSubagent(cwd: string, parentId: string, id: string, text: string, checkProject: () => void, stream?: (event: import("./event-bridge").PiChatEvent) => void, files?: import("../../shared/subagent-history").SubagentUpload[], delivery?: "steer" | "followUp"): Promise<void> {
+    this.assertAcceptingWork();
+    if (delivery) {
+      const { parentSubagents } = await import("./subagent-history");
+      const scope = await parentSubagents(cwd, parentId, checkProject);
+      this.assertAcceptingWork();
+      return scope.followUp(id, text, this.store, undefined, stream, files, delivery);
+    }
+    const parentSettings = () => {
+      const session = this.findActiveChat(parentId)?.session;
+      if (!session?.model) return undefined;
+      return { model: session.model.id, provider: session.model.provider, thinking: session.thinkingLevel };
+    };
+    const key = JSON.stringify([cwd, parentId, id]);
+    if (this.childTurns.has(key)) throw new Error("子代理仍在执行中。");
+    // Reserve before discovery: a stop arriving while Pi is loading must not be lost.
+    const controller = new AbortController();
+    const done = (async () => {
+      const { parentSubagents } = await import("./subagent-history");
+      if (controller.signal.aborted) return;
+      const scope = await parentSubagents(cwd, parentId, checkProject, parentSettings);
+      if (!controller.signal.aborted) await scope.followUp(id, text, this.store, controller, stream, files);
+    })();
+    this.childTurns.set(key, { controller, done, cwd });
+    try { await done; } finally { this.childTurns.delete(key); }
+  }
+
+  stopSubagentFollowUp(cwd: string, parentId: string, id: string): void {
+    this.childTurns.get(JSON.stringify([cwd, parentId, id]))?.controller.abort();
+  }
+
   /** 停止委派中的单个任务(ProcessBar 点击停止) */
   async stopDelegationTask(delegationId: string, taskIndex: number): Promise<void> {
     // 来源记 user：此入口来自前端按钮(渲染层点停止 → IPC),停止通知文案按此显示「已由用户中止」
@@ -3180,13 +3275,14 @@ export class AgentService {
       startedAt: r.startedAt,
       tasks: r.tasks.map((t, i) => ({
         index: i,
-        agent: t.agent || "coder",
+        agent: "subagent",
         task: t.task,
         // 标题回退与 delegation-init 广播一致(播种与实时初始化构建同款任务行)
         title: t.title || (t.task.split("\n")[0] ?? "").replace(/^##\s*任务[:：]\s*/, "").slice(0, 60),
         description: t.description,
         prompt: t.prompt,
         status: r.taskStatuses[i] ?? ("pending" as TaskStatus),
+        sessionFile: r.childSessionFiles[i],
       })),
     }));
   }
@@ -3241,13 +3337,13 @@ export class AgentService {
    * opts.triggerTurn: true 用于委派收尾的汇总通知——开回合让 Mint 自动响应总结
    * (最后一条通知,无后续排队;委派过程通知保持 false 即时显示不打断)。
    */
-  injectSystemMessage(sessionId: string, text: string, kind: SystemMessageKind = "delegation", opts?: { triggerTurn?: boolean }): void {
+  injectSystemMessage(sessionId: string, text: string, kind: SystemMessageKind = "delegation", opts?: { triggerTurn?: boolean; children?: DelegationChild[] }): void {
     if(this.shuttingDown)return;
     const chat = this.findActiveChat(sessionId);
     if (!chat?.session || this.closingChats.has(chat.chatId)) return;
     // content 保留 [系统消息] 前缀(模型侧识别);结构身份走 customType/kind(JSONL/事件/前端)
     // 第二段按 kind 取标签——非委派消息不该顶着「Agent执行结果」抬头(单一来源见 SYSTEM_MESSAGE_LABELS)
-    const payload = systemMessage(kind, `[系统消息]-[${SYSTEM_MESSAGE_LABELS[kind]}]\n${text}`, { startsExecution: false });
+    const payload = systemMessage(kind, `[系统消息]-[${SYSTEM_MESSAGE_LABELS[kind]}]\n${text}`, { startsExecution: false, ...(opts?.children && { subagents: opts.children }) });
     if (opts?.triggerTurn) {
       if (this.activePromptSessions.has(chat.sessionId)) {
         if (chat.session.isStreaming) {
@@ -3284,8 +3380,6 @@ export class AgentService {
             const sent = broadcastEvent("agent:stream", sharedEvent, ev);
             this.bufferEvent(sessionId, sharedEvent, sent.sequence);
           },
-          getSession: () => chat.session,
-          setPendingResult: () => {},
         });
       } catch (e) {
         console.error("[agent] system message bridge error:", e);
@@ -3297,7 +3391,79 @@ export class AgentService {
   }
 
   getChatQueue(sessionId: string) {
-    return this.chatQueue.list(sessionId);
+    return [
+      ...this.chatQueue.list(sessionId),
+      ...(this.nativeFollowUps.get(sessionId) ?? []).map(item => ({
+        id: item.id, text: item.text.trim(), nativeFollowUp: true as const,
+        filenames: [...item.attaches.map(file => file.name), ...(item.reference ? [item.reference.name] : [])],
+      })),
+    ];
+  }
+
+  enqueueNativeFollowUp(sessionId: string, draft: ChatQueueSubmission): Promise<boolean> {
+    const submission = (this.nativeFollowUpSubmissions.get(sessionId) ?? Promise.resolve(false))
+      .catch(() => false).then(async () => {
+        const chat = this.findActiveChat(sessionId);
+        if (!chat?.session?.isStreaming || this.shuttingDown || this.closingChats.has(chat.chatId)
+          || chat.abortController.signal.aborted || !this.activePromptSessions.has(chat.sessionId)) return false;
+        if (chat.agentType && chat.agentType !== "mint") return this.enqueueChatMessage(sessionId, draft);
+        const session = chat.session;
+        const signal = chat.abortController.signal;
+        let count = session.getFollowUpMessages().length;
+        let accepted = false;
+        const unsubscribe = session.subscribe(event => {
+          if (event.type !== "queue_update") return;
+          const after = event.followUp.length;
+          if (after > count && !accepted) {
+            if (signal.aborted) {
+              // The SDK may still be inside an async input hook when Stop clears its queues.
+              // Its queue_update is synchronous, before the underlying enqueue completes.
+              queueMicrotask(() => {
+                if (chat.abortController.signal === signal && signal.aborted) session.clearQueue();
+              });
+              return;
+            }
+            accepted = true;
+            const item = { ...draft, id: randomUUID(), projectPath: chat.projectPath };
+            const rows = this.nativeFollowUps.get(sessionId) ?? [];
+            rows.push(item);
+            this.nativeFollowUps.set(sessionId, rows);
+            this.publishChatQueue(sessionId);
+          }
+          count = after;
+        });
+        try {
+          const disposition = await session.followUp(draft.prompt, draft.images);
+          return accepted || disposition === "handled";
+        } finally { unsubscribe(); }
+      });
+    this.nativeFollowUpSubmissions.set(sessionId, submission);
+    const clean = () => {
+      if (this.nativeFollowUpSubmissions.get(sessionId) === submission) this.nativeFollowUpSubmissions.delete(sessionId);
+    };
+    void submission.then(clean, clean);
+    return submission;
+  }
+
+  private deliverNativeFollowUp(sessionId: string, chatId: string, remaining: number): void {
+    const rows = this.nativeFollowUps.get(sessionId);
+    if (!rows?.length) return;
+    // Native queue_update has already removed the delivered message, before message_start.
+    if (remaining >= rows.length) return;
+    const delivered = rows.shift()!;
+    if (!rows.length) this.nativeFollowUps.delete(sessionId);
+    this.publishQueuedBubble(sessionId, chatId, delivered);
+    this.publishChatQueue(sessionId);
+  }
+
+  private publishQueuedBubble(sessionId: string, chatId: string, item: QueuedChatMessage): void {
+    const { text, attaches, assetContext } = item;
+    const event = {
+      type: "user_message", sessionId, chatId, text: text.trim(), timestamp: Date.now(),
+      details: { messageId: item.id, queuedDraft: { attaches: attaches.map(({ dataUrl: _image, ...file }) => file), assetContext } },
+    };
+    // Desktop retains previews; remote clients only receive metadata.
+    broadcast("agent:stream", event, { ...event, details: { messageId: item.id, queuedDraft: { attaches, assetContext } } });
   }
 
   private publishChatQueue(sessionId: string): void {
@@ -3344,14 +3510,7 @@ export class AgentService {
     };
     const markDelivered = (chatId: string) => {
       if (!this.chatQueue.settle(sessionId, item, true)) return;
-      const { text, attaches, assetContext } = item;
-      const event = {
-        type: "user_message", sessionId, chatId, text: text.trim(), timestamp: Date.now(),
-        details: { messageId: item.id, queuedDraft: { attaches: attaches.map(({ dataUrl: _image, ...file }) => file), assetContext } },
-      };
-      // Desktop retains attachment previews; shared replay and remote clients
-      // receive metadata only, just like the other image-bearing events.
-      broadcast("agent:stream", event, { ...event, details: { messageId: item.id, queuedDraft: { attaches, assetContext } } });
+      this.publishQueuedBubble(sessionId, chatId, item);
       this.publishChatQueue(sessionId);
     };
     try {
@@ -3449,6 +3608,8 @@ export class AgentService {
       console.error(`[compact] 未找到活跃会话: ${sessionId}（activeChats=${this.activeChats.size}）`);
       return;
     }
+    // Pi 手动压缩会先 abort，不能让已过期的倒计时打断刚开始的回合。
+    if (this.activePromptSessions.has(chat.sessionId)) throw new Error("当前回答尚未结束，请稍后再整理");
     if (this.startingSessions.has(sessionId) || this.startingSessions.has(chat.sessionId) || this.mutatingSessions.has(chat.sessionId) || chat.session.isCompacting) {
       throw new Error("会话正在处理另一项操作，请稍后重试");
     }
@@ -3493,7 +3654,6 @@ export class AgentService {
     // 防卡死：SDK compact() 开头 await this.abort() → waitForIdle()——若 isStreaming 残留 true
     // （上个回合异常结束/超时中断后 SDK isStreaming 未复位）waitForIdle 永不返回，compact 永久挂起：
     // 无 compaction_start/end 事件、无返回——前端只看到入口日志后一切静止（对齐 sendMessage 1091 复位逻辑）
-    let compactTimer: ReturnType<typeof setTimeout> | undefined;
     try {
       if (chat.session.isStreaming && !this.activePromptSessions.has(sessionId)) {
         console.warn(`[compact] session ${sessionId} isStreaming 残留，强制复位后再压缩`);
@@ -3502,32 +3662,22 @@ export class AgentService {
         }
       }
       console.log(`[compact] 调用 SDK compact（chatId=${chat.chatId}）…`);
-      // 压缩超时保护:SDK compact 摘要生成(调 LLM)可能网络挂起——EM 层 120s 超时,
-      // 超时时取消 SDK 的压缩请求，避免界面已结束等待、后台仍占着压缩态。
-      await Promise.race([
-        chat.session.compact(instructions),
-        new Promise((_, reject) => { compactTimer = setTimeout(() => {
-          chat.session!.abortCompaction();
-          reject(new Error("Compaction timed out (120s)"));
-        }, 120_000); }),
-      ]);
+      await chat.session.compact(instructions);
       console.log(`[compact] SDK compact 返回（chatId=${chat.chatId}）`);
       // 成功路径:SDK 内部发 compaction_end → 桥接/订阅广播 compacted（带摘要卡展示文本）
     } catch (e) {
       const errMsg = (e as Error).message;
-      // 超时场景:SDK compact 挂起未 emit compaction_end(无桥接广播)——需主动广播错误提示;
-      // 其他失败已由桥接 compaction_end(errorMessage) 分支广播(SDK 先 emit 再 throw,源码实证),只记日志防双条
-      if (errMsg.includes("timed out")) {
+      // 仅停止旧会话的等待发生在 SDK 压缩前，SDK 自身的错误由事件桥转发。
+      if (errMsg === "会话停止等待 timed out (8s)") {
         console.error(`[agent] compact 超时: chatId=${chat.chatId}`);
         broadcast("agent:stream", {
           type: "error", sessionId, chatId: chat.chatId,
-          message: errMsg.includes("8s") ? "会话尚未停止，请稍后重试或关闭会话后重新打开" : "上下文压缩超时（120s），请稍后重试", canRetry: true, operation: "compaction",
+          message: "会话尚未停止，请稍后重试或关闭会话后重新打开", canRetry: true, operation: "compaction",
         });
       } else {
         console.error(`[agent] compact failed: chatId=${chat.chatId}`, errMsg);
       }
     } finally {
-      if (compactTimer) clearTimeout(compactTimer);
       unsub();
       this.mutatingSessions.delete(chat.sessionId);
       // 无论成败都清除蒙版(compaction_end 的 compacted 可能因 aborted/无 result 不广播)
@@ -3610,6 +3760,7 @@ export class AgentService {
       || [...this.activeChats.values()].some(chat => matches(chat.projectPath))
       || [...this.activeRuns.values()].some(run => matches(run.projectPath))
       || [...this.pendingSends.values()].some(matches)
+      || [...this.childTurns.values()].some(turn => matches(turn.cwd))
       || hasRunningProjectDelegations(matches)
       || backgroundShellRegistry.list().some(shell => matches(path.dirname(path.dirname(path.dirname(shell.logPath)))));
   }
@@ -3626,6 +3777,10 @@ export class AgentService {
 
   private async finishShutdown(): Promise<void> {
     const closing: Promise<void>[] = [];
+    for (const turn of this.childTurns.values()) {
+      turn.controller.abort();
+      closing.push(turn.done.catch(() => {})); // IPC reports the original failure.
+    }
     const delegationDone = new Map<string, Promise<void>>();
     const parents = new Set([...this.activeChats.values()].map(chat => chat.sessionId));
     // 父会话可能已离开activeChats，但它委派的任务仍在运行。
@@ -3672,6 +3827,9 @@ export class AgentService {
       await this.waitDelegatedFileChanges();
       const failure = results.find(result => result.status === "rejected");
       if (failure?.status === "rejected") throw failure.reason;
-    } finally { this.activeChats.clear(); }
+    } finally {
+      this.stopListRunningEvents?.();
+      this.activeChats.clear();
+    }
   }
 }

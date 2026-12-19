@@ -59,3 +59,27 @@ it("uses the accent button for the non-destructive plan-reset confirmation", asy
   await act(async () => confirm.click());
   expect(document.querySelectorAll("button")).toHaveLength(0);
 });
+
+it("renders a main-process authorization in the same modal and sends cancel only on Esc", async () => {
+  let request: ((value: import("../../../../shared/workspace-confirmation").WorkspaceConfirmationRequest) => void) | undefined;
+  const answer = vi.fn(async () => true);
+  vi.stubGlobal("electronAPI", { workspaceConfirmation: {
+    onRequest: (callback: typeof request) => { request = callback; return () => { request = undefined; }; },
+    onExpired: () => () => {}, answer,
+  }});
+  await act(async () => root.unmount());
+  root = createRoot(container);
+  await act(async () => root.render(createElement(ConfirmHost)));
+  await act(async () => request?.({
+    id: "request", expiresAt: Date.now()+60_000, title: "允许 MiBo 操作这台电脑？", message: "仅此电脑。",
+    confirmText: "允许", cancelText: "取消", permissionConfirm: true,
+  }));
+  const dialog = document.querySelector('[role="dialog"][aria-modal="true"]');
+  expect(dialog?.getAttribute("aria-labelledby")).toBe("confirm-title");
+  expect(document.getElementById("confirm-title")?.textContent).toBe("允许 MiBo 操作这台电脑？");
+  expect(button("允许").className).toContain("color-permission-on");
+  expect(answer).not.toHaveBeenCalled();
+  await act(async () => window.dispatchEvent(new KeyboardEvent("keydown", {key:"Escape", bubbles:true})));
+  expect(answer).toHaveBeenCalledExactlyOnceWith("request", false);
+  expect(document.querySelector('[role="dialog"]')).toBeNull();
+});

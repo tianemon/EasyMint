@@ -4,40 +4,43 @@ import { formatDate, formatNumber } from "../lib/locale-format";
 import type { AccountUsageLabel, AccountUsageResult, AccountUsageRow } from "@shared/provider-usage";
 
 type Failure = Extract<AccountUsageResult, {ok:false}>["reason"];
-export function ProviderUsageSection({providerId,labels}:{providerId:string;labels:AccountUsageLabel[]}): JSX.Element {
+export function ProviderUsageSection({providerId,labels,initial}:{initial?:AccountUsageRow[];providerId:string;labels:AccountUsageLabel[]}): JSX.Element {
   useUiLocale();
-  const [rows,setRows]=useState<AccountUsageRow[]>();
+  const [rows,setRows]=useState(initial);
   const [loading,setLoading]=useState(true);
   const [error,setError]=useState<Failure>();
   const [attempt,setAttempt]=useState(0);
   useEffect(()=>{
     let cancelled=false,pending=false;
+    const apply = (result: import("@shared/provider-usage").AccountUsageResult) => {
+      if(result.ok && result.providerId===providerId){setRows(result.rows);setError(undefined);}
+      else {
+        const reason=result.ok ? "changed" : result.reason;
+        if(reason==="changed" || reason==="auth")setRows(undefined);
+        setError(reason);
+      }
+    };
     const load=async(force=false)=>{
       if(pending)return;pending=true;setLoading(true);
       try {
         const result=await window.electronAPI.provider.usage(providerId,force);
         if(cancelled)return;
-        if(result.ok && result.providerId===providerId){setRows(result.rows);setError(undefined);}
-        else {
-          const reason=result.ok ? "changed" : result.reason;
-          if(reason==="changed" || reason==="auth")setRows(undefined);
-          setError(reason);
-        }
+        apply(result);
       }catch(cause){if(!cancelled){console.warn("[ProviderUsage] 账户查询失败",cause instanceof Error ? cause.name : "Error");setError("unavailable");}}
       finally{pending=false;if(!cancelled)setLoading(false);}
     };
-    void load(attempt>0);
-    const refresh=()=>{if(document.visibilityState==="visible")void load();};
-    const timer=setInterval(refresh,60_000);
-    window.addEventListener("focus",refresh);document.addEventListener("visibilitychange",refresh);
-    return()=>{cancelled=true;clearInterval(timer);window.removeEventListener("focus",refresh);document.removeEventListener("visibilitychange",refresh);};
+    void load(true);
+    const off = window.electronAPI.provider.onUsageChanged?.((id, result) => {
+      if (id === providerId && !pending) apply(result);
+    });
+    return () => { cancelled = true; off?.(); };
   },[providerId,attempt]);
   const displayed:AccountUsageRow[]=rows??labels.map(label=>({id:label,label,unit:"usedPercent"}));
   return <div aria-busy={loading} className="space-y-3" data-provider-usage={providerId}>
     {displayed.map(row=><div key={row.id} data-usage-row={row.id} className="space-y-1">
       <div className="flex items-baseline justify-between gap-3 text-sm text-text-primary">
         <span className="min-w-0 [overflow-wrap:anywhere]">{uiText(`ui.AccountUsage.${row.label}`)}{row.scope && <span className="ml-1 text-xs text-text-muted">{row.scope}</span>}</span>
-        <span className="shrink-0 tabular-nums max-w-[60%] truncate" title={formatUsageValue(row)}>{formatUsageValue(row)}</span>
+        <span className="shrink-0 tabular-nums max-w-[60%] truncate" data-em-tooltip={formatUsageValue(row)}>{formatUsageValue(row)}</span>
       </div>
       {row.resetAt && <div className="text-right text-[length:var(--text-2xs)] text-text-muted">{uiText("ui.AccountUsage.resetAt",{time:formatDate(new Date(row.resetAt),{month:"numeric",day:"numeric",hour:"2-digit",minute:"2-digit"})})}</div>}
     </div>)}

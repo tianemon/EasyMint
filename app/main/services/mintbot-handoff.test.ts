@@ -19,6 +19,37 @@ const research = (): MintBotTaskRun => {
 beforeEach(() => { dir = mkdtempSync(path.join(os.tmpdir(), "em-handoff-")); store = reopen(); });
 afterEach(() => rmSync(dir, { recursive: true, force: true }));
 
+it("isolates voice receipts across requests, quiet groups and stopped work",()=>{
+  const start=(requestId:string,muted?:boolean)=>{
+    const id=randomUUID();
+    store.record({id,runId:id,revision:1,kind:"session",trackedSession:true,state:"running",requestId,muted,title:"Device",instruction:"read"});
+    return id;
+  };
+  const live=start("spoken"),silent=start("quiet"),other=start("elsewhere");
+  start("muted",true);
+  store.waitFor([silent],"results","只记录",undefined,"quiet",false,true);
+  store.transition({runId:other,state:"result",result:"raw"});
+  const review=store.claimMainEvent()!;
+  store.settleMainEvent(review.id,{outcome:"delivered",text:"another answer"});
+  store.publishPending();
+  const read=()=>reopen().voiceTaskReports(["spoken","quiet","muted","direct"]);
+  expect([...read()]).toEqual([["spoken","pending"]]);
+  store.transition({runId:live,state:"stopped"});
+  expect([...read()]).toEqual([["spoken","stopped"]]);
+});
+
+it("a reviewed question reaches the call while the device is waiting for the user",()=>{
+  const id=randomUUID();
+  store.record({id,runId:id,revision:1,kind:"session",trackedSession:true,state:"running",requestId:"spoken",title:"Device",instruction:"read"});
+  store.waitFor([id],"results","汇报结果",undefined,"spoken",true);
+  store.report(id,1,"q","decision","worker question");
+  const review=store.claimMainEvent()!;
+  store.settleMainEvent(review.id,{outcome:"needs_user",text:"请选择目标目录。"});
+  expect(reopen().voiceTaskReports(["spoken"]).get("spoken")).toBe("pending");
+  store.publishPending();
+  expect(reopen().voiceTaskReports(["spoken"]).get("spoken")).toMatchObject({text:"请选择目标目录。"});
+});
+
 it("shares a final report on disk, upgrades old rows, and preserves a distinct reply after reopening", () => {
   const run = research(), file = path.join(dir, "tasks.json");
   const report = ('验证结果与“原始证据”完全一致。\n').repeat(240);
@@ -47,11 +78,22 @@ it("shares a final report on disk, upgrades old rows, and preserves a distinct r
   expect(reopen().publishPending()).toBe(0);
 });
 
+it.each(["查当前项目", "能不能先看看手头这个工程？"])("preserves the selected scope and correction verbatim: %s", text => {
+  const run = research();
+  const correction = "不对，先别动文件，只说说你看到了什么。";
+  store.append(run.id, run.revision, "scope", text, "scope", false);
+  store.append(run.id, run.revision, "note", correction, "note", false);
+  expect(() => store.append(run.id, run.revision + 1, "stale", text, "scope", false)).toThrow("目标执行已经变化");
+  expect(reopen().scope(run.runId)).toMatchObject({ version: 3, entries: [
+    { kind: "scope", text }, { kind: "note", text: correction },
+  ] });
+});
+
 it("closes intake atomically, archives a late v1 report and schedules required unused work only once", () => {
   const run = research(), key = randomUUID();
   const scope = store.scope(run.id);
   store.receipt(run.id, "attempt-1", scope, true);
-  expect(store.append(run.id, 1, key, "Only study B", "scope", true, "必须完成")).toEqual({ version: 2, status: "pending" });
+  expect(store.append(run.id, 1, key, "Only study B", "scope", true, "必须完成", undefined, {publicOnly:false,day:"2026-12-17"})).toEqual({ version: 2, status: "pending" });
   store.report(run.id, scope.version, "finding-1", "finding", "A evidence");
   store.report(run.id, scope.version, "finding-1", "finding", "A evidence");
   store.report(run.id, scope.version, "terminal", "final", "A", "attempt-1");
@@ -64,6 +106,7 @@ it("closes intake atomically, archives a late v1 report and schedules required u
   const next = reopen().claimContinuation()!;
   expect(next.revision).toBe(2);
   expect(next.instruction).toBe("Only study B");
+  expect(next.instructionDays).toEqual([{start:0,end:"Only study B".length,day:"2026-12-17"}]);
   expect(reopen().scope(next.runId).web).toBe(false);
   expect(reopen().claimContinuation()).toBeUndefined();
 });
@@ -152,6 +195,23 @@ it("archives a reply when its own provider request omitted the prepared version 
   store.transition({ ...run, state: "result", result: "unconfirmed" }, inbox.requestVersion);
   expect(store.details(run.id)[0]).toMatchObject({ state: "attention", reports: [{ version: 0 }] });
   expect(store.details(run.id)[0].result).toBeUndefined();
+});
+
+it("passes original worker and inbox instructions without assigning dates to keyword matches", async () => {
+  const { ResearchInbox } = await import("./mintbot-inbox");
+  const { taskInstructionDates } = await import("./mintbot-tasks");
+  const run = research();
+  const instruction = "检查 明天计划.md 的标题";
+  const inbox = new ResearchInbox(store, run.runId, undefined, false, taskInstructionDates({receivedDay:"2026-12-18"}));
+  const hooks = new Map<string, (event: any) => any>();
+  inbox.extension({ on: (name: string, handler: (event: any) => any) => hooks.set(name, handler) } as never);
+  store.append(run.id, 1, "v2", "明天再查", "note", false, undefined, undefined, {publicOnly:false,day:"2026-12-20"});
+  const messages = [{role:"user",content:instruction}];
+  const enriched = hooks.get("context")!({messages}).messages;
+  expect(enriched[0]).toEqual(messages[0]);
+  expect(enriched[1].content).toContain('"requestDay":"2026-12-18"');
+  expect(enriched[1].content).toContain('"text":"明天再查","kind":"note","day":"2026-12-20"');
+  expect(enriched[1].content).not.toMatch(/2026-12-(19|21)/);
 });
 
 it("checks every decision included in a parent question before publishing it", () => {
@@ -571,10 +631,10 @@ it("keeps read or write evidence separate from explicitly requested new command 
 });
 
 it("pins an old pending continuation when it first acquires a real execution role", async () => {
-  const {prepareTemplate,callableTemplates}=await import("./agent-templates");
+  const {prepareWorkScope}=await import("./agent-templates");
   const id=randomUUID();
   store.record({id,runId:id,revision:1,kind:"work",title:"old",instruction:"read",state:"recorded"});
-  const role=prepareTemplate(callableTemplates("mintbot","project"),undefined,{readOnly:true});
+  const role=prepareWorkScope("project-work",{readOnly:true});
   store.record({id,runId:id,revision:1,kind:"work",title:"old",instruction:"read",state:"recorded",preparedRole:role});
   store.noteLoadout(id,["read","ls","report_to_parent"],"readonly");
   expect(reopen().details(id)[0]).toMatchObject({executionRole:{id:null,profile:"project-work"},executionTools:["read","ls","report_to_parent"],executionMode:"readonly"});

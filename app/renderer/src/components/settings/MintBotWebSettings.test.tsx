@@ -22,6 +22,9 @@ it("saves one write-only Key without sending other drafts or changing provider s
       Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(key, "fixture-replacement-key");
       key.dispatchEvent(new Event("input", { bubbles: true }));
     });
+    const eye = key.parentElement!.querySelector("button")!;
+    await act(async () => eye.click());
+    expect([key.type, key.value]).toEqual(["text", "fixture-replacement-key"]);
     const other = container.querySelector<HTMLInputElement>("#mintbot-host-key-doubao")!;
     await act(async () => {
       Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(other, "unsaved-other-key");
@@ -30,7 +33,8 @@ it("saves one write-only Key without sending other drafts or changing provider s
     await act(async () => key.closest("form")!.querySelector<HTMLButtonElement>('button[type="submit"]')!.click());
     expect(saveHostWebSettings).toHaveBeenCalledWith({ instanceId: "fixture-host", revision: "old-revision",
       action: "saveKey", provider: "tavily", key: "fixture-replacement-key" });
-    expect(key.value).toBe("");
+    expect([key.type,key.value,key.placeholder]).toEqual(["password","","••••••••"]);
+    expect(key.parentElement!.querySelector("button")).toBeNull();
     expect(other.value).toBe("unsaved-other-key");
     expect(container.querySelector('[role="status"]')?.textContent).toMatch(/已保存|key saved/);
   } finally {

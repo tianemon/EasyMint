@@ -28,7 +28,7 @@ it("uses one menu for ellipsis/right click, saves explicitly and previews body",
     const trigger=fixture.querySelector<HTMLButtonElement>(".mibo-delivery-card-menu")!;
     await act(async()=>trigger.click());
     const items=Array.from(document.querySelectorAll<HTMLButtonElement>('[role="menuitem"]'));
-    expect(items.map(i=>i.textContent)).toEqual(["预览","保存"]);
+    expect(items.map(i=>i.textContent)).toEqual(["预览","保存","在内置浏览器中打开"]);
     expect(document.activeElement).toBe(items[0]);
     await act(async()=>document.dispatchEvent(new KeyboardEvent("keydown",{key:"Escape",bubbles:true})));
     expect(document.querySelector('[role="menu"]')).toBeNull();expect(document.activeElement).toBe(trigger);
@@ -226,4 +226,40 @@ it("keeps compact preview geometry fixed across loading, error and content",asyn
   expect(compact).toContain("width: min(640px, 90vw)");
   expect(compact).toContain("height: min(340px, 72vh)");
   expect(css.match(/\.mibo-delivery-preview > header\s*\{([^}]+)\}/u)?.[1]).toContain("height: 42px");
+});
+
+it("only tosses an explicitly clicked live card, keeps it intact and never turns a cue into a delivery receipt",async()=>{
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT",true);
+  const throwCard=vi.fn(async()=>"queued");
+  vi.stubGlobal("electronAPI",{mintBot:{desktopCompanion:{throwCard}}});
+  const fixture=document.createElement("div");document.body.append(fixture);
+  const root=createRoot(fixture);
+  const file={id:"receipt",path:"private/report.xlsx",size:453};
+  const relay={instanceId:"current",messageRef:"same-line",generation:"same-generation"};
+  const render=(live:boolean)=>act(async()=>root.render(<MiBoDeliveryCard file={file} live={live} relay={relay}/>));
+  try{
+    await render(false);expect(fixture.querySelector(".mibo-throw-button")).toBeNull();
+    await render(true);expect(throwCard).not.toHaveBeenCalled();
+    const icon=fixture.querySelector<HTMLElement>(".mibo-delivery-card-icon")!;
+    icon.getBoundingClientRect=()=>new DOMRect(23,14,40,44);
+    await act(async()=>{const btn=fixture.querySelector<HTMLButtonElement>(".mibo-throw-button")!;btn.click();btn.click();});
+    expect(throwCard).toHaveBeenCalledExactlyOnceWith({...relay,fileId:"receipt"},{x:43,y:36},false);
+    expect(fixture.querySelector("[role=status]")?.textContent).toContain("提示已发出");
+    expect(fixture.querySelectorAll(".mibo-delivery-card")).toHaveLength(1);
+    expect(fixture.querySelector(".mibo-delivery-card-name")?.textContent).toBe("report.xlsx");
+  }finally{await act(async()=>root.unmount());fixture.remove();vi.unstubAllGlobals();}
+});
+
+it.each(["page.html", "mark.svg"])("opens %s in the workspace browser only on click",async path=>{
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT",true);
+  const browseDelivery=vi.fn().mockResolvedValue(undefined),openDelivery=vi.fn();
+  vi.stubGlobal("electronAPI",{mintBot:{browseDelivery,openDelivery}});
+  const host=document.body.appendChild(document.createElement("div")),root=createRoot(host);
+  try {
+    await act(async()=>root.render(<MiBoDeliveryCard file={{id:"receipt",path}} live/>));
+    expect(browseDelivery).not.toHaveBeenCalled();
+    await act(async()=>host.querySelector<HTMLButtonElement>(".mibo-delivery-card-body")!.click());
+    expect(browseDelivery).toHaveBeenCalledExactlyOnceWith("receipt");
+    expect(openDelivery).not.toHaveBeenCalled();
+  } finally {await act(async()=>root.unmount());host.remove();vi.unstubAllGlobals();}
 });

@@ -48,3 +48,17 @@ it("keeps MiBo user rounds separate from host acknowledgements and task reviews"
     { user: "以后文档统一用中文", assistant: "以后文档统一用中文。", messageEntryIds: [user, answer] },
   ]);
 });
+
+it("preserves negative and contextual answers without treating a generated question as user consent", async () => {
+  const SM = await getSessionManagerClass();
+  const log = SM.inMemory();
+  const question="（选项）核对 Other 项目吗？", answer="不要，这次只看当前项目";
+  const evidence=question+"\n"+answer;
+  log.appendMessage({role:"user",content:"继续",timestamp:1});
+  log.appendMessage({role:"toolResult",toolName:"ask_user",toolCallId:"q",isError:false,timestamp:2,
+    content:[{type:"text",text:evidence}],details:{memoryUserEvidence:evidence,memoryUserAnswers:[{question,answer}]}});
+  const {lastUserInput}=await import("./source");
+  expect(await lastUserInput(log.getEntries())).toBe(answer);
+  log.appendMessage({role:"assistant",content:[{type:"text",text:"收到"}],stopReason:"stop",timestamp:3} as never);
+  expect((await completedMemoryRounds(log.getEntries()))[0]?.user).toContain("用户回答："+answer);
+});

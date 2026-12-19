@@ -10,8 +10,8 @@ interface AllowedSession {hit:ToolSessionHit;project:string;dev:number;ino:numbe
 export async function createOtherSessionsTool(cwd:string,authorizeProject?:(projectPath:string)=>Promise<void>):Promise<ToolDefinition>{
  const define=await getDefineToolFn(true),allowed=new Map<string,AllowedSession>();
  return define({name:"other_sessions",label:"会话读取",executionMode:"parallel",
-  description:"按需读取同项目的EM、Codex、Claude其他会话。先list取得sessionRef；只有用户问及会话内容时read，不能用任意文件路径。默认仅发现近期元信息，不读正文。结果分页，未读到不能编造。",
-  promptGuidelines:["默认只list；用户问那边做了什么才read。","sessionRef来自本实例list；需要历史时用before翻页，正文用nextCursor继续向前，长消息用nextTextOffset和snapshotEnd继续，不全量搬入上下文。"],
+  description:"按需读取 EM、Codex、Claude 的其他会话。默认当前项目，跨项目时用户需指定已登记的项目名、ID 或路径。默认只用 list 查看近期元信息及 sessionRef；只有用户问及其他会话内容时才用 read 按引用读正文，不能传任意文件路径。结果分页，未读到不能编造。",
+  promptGuidelines:["sessionRef来自本实例list；需要历史时用before翻页，正文用nextCursor继续向前，长消息用nextTextOffset和snapshotEnd继续，不全量搬入上下文。"],
   parameters:{type:"object",properties:{action:{type:"string",enum:["list","read"]},sessionRef:{type:"string"},projectPath:{type:"string"},days:{type:"number"},before:{type:"number",description:"list的截止时间毫秒；read的日志字节游标来自nextCursor"},offset:{type:"number"},textOffset:{type:"number"},snapshotEnd:{type:"number",description:"长消息翻页时固定为上次返回的snapshotEnd"}},required:["action"]},
   async execute(_id:string,params:Record<string,unknown>,signal?:AbortSignal):Promise<{content:Array<{type:"text";text:string}>;details:Record<string,unknown>}>{
    signal?.throwIfAborted();

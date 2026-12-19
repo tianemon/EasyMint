@@ -29,11 +29,11 @@ export async function applyMiBoHostUpdate(input:{
     const host=status.parse(await rpcRequest(target.url,"/status",target.credential,undefined,target.certificate,6000));
     if(host.instanceId!==expectedInstanceId || !host.access.manage || host.hostRuntime?.hosting==="easymint")
       throw new Error("无法确认目标主机身份或管理权。");
-    return host.hostRuntime?.version;
+    return host.hostRuntime;
   };
   const reported=await probe();
   const before=await currentLinuxMiBoVersion(receipt.server,expectedInstanceId);
-  if(reported && reported !== before || !newerMiBoRelease(version,before,preview))
+  if((reported?.version !== undefined && reported.version !== before) || !newerMiBoRelease(version,before,preview,reported?.independentVersion))
     throw new Error("无法确认主机仍需要更新。");
   assertCurrent();
   await deployMiBoBySsh(receipt.server,version,archive,release.sha256);
@@ -41,7 +41,10 @@ export async function applyMiBoHostUpdate(input:{
   if(after!==version) throw new Error("服务已重启，但运行版本不匹配。");
   // Do not mark success merely because the installer closed successfully.
   for(let attempt=0;attempt<3;attempt++){
-    try { if(await probe()===version) return {before,after}; } catch { /* Backoff through restart. */ }
+    try {
+      const running = await probe();
+      if (running?.independentVersion && running.version === version) return {before, after};
+    } catch { /* Backoff through restart. */ }
     if(attempt<2) await delay(500*(attempt+1));
   }
   throw new Error("安装器已完成，原连接尚未确认目标版本。请重新检查主机状态。");

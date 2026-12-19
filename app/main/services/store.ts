@@ -1,3 +1,4 @@
+import { DEFAULT_CONTEXT_THRESHOLD } from "../../shared/platform-presets";
 import {readMiBoComposerGlow,type MiBoComposerGlow} from "../../shared/mibo-composer-appearance";
 import { parseMemorySettings, type MemorySettings } from "../../shared/memory";
 import type {ProjectRuleOwnership} from "./project-rule-files";
@@ -44,6 +45,7 @@ interface Project {
 
 export interface Settings {
   nativeAi?: NativeAiSettings;
+  linkBrowser?: "internal" | "system";
   uiLanguage?: UiLanguage;
   /** Hide the close-to-tray notice after the user explicitly acknowledges it. */
   closeToTrayNoticeDismissed?: boolean;
@@ -177,7 +179,7 @@ export function mergeGlowGroups(
 const EM_DEFAULTS = {
   setupComplete: false,
   defaultProjectDir: "~/EasyMintProject",
-  contextThreshold: 75,
+  contextThreshold: DEFAULT_CONTEXT_THRESHOLD,
   sandboxDisabled: false,
 };
 
@@ -247,6 +249,7 @@ export class Store {
   }
 
   getDataDir(): string { return this.dataDir; }
+  get useMintModelDefaults(): boolean { return !this.modelDataDir; }
   getModelDataDir(): string { return this.modelDataDir ?? this.dataDir; }
 
   private ensureFiles(): void {
@@ -282,8 +285,9 @@ export class Store {
   updateProject(id: string, patch: { name?: string; path?: string }): Project | undefined {
     const projects = this.getProjects();
     const idx = projects.findIndex((p) => p.id === id);
-    if (idx === -1) return undefined;
-    projects[idx] = { ...projects[idx], ...patch, lastOpenedAt: new Date().toISOString() };
+    const project = projects[idx];
+    if (!project) return undefined;
+    projects[idx] = { ...project, ...patch, lastOpenedAt: new Date().toISOString() };
     this.saveProjects(projects);
     return projects[idx];
   }
@@ -366,9 +370,11 @@ export class Store {
 
   getSettings(): Settings {
     // 磁盘是分组结构：先按 SETTINGS_FIELDS 展平成内存键（含旧扁平结构兜底），再叠加原生配置投影。
-    const emData: Record<string, unknown> = { ...flattenEmSettings(this.readEmSettings()), ...nativeViews.get(this.getModelDataDir())?.() };
+    const disk = this.readEmSettings();
+    const emData: Record<string, unknown> = { ...flattenEmSettings(disk), ...nativeViews.get(this.getModelDataDir())?.() };
     return {
       uiLanguage: normalizeUiLanguage(emData.uiLanguage),
+      linkBrowser: emData.linkBrowser === "system" ? "system" : "internal",
       closeToTrayNoticeDismissed: emData.closeToTrayNoticeDismissed === true,
       nativeAi: parseNativeAiSettings(emData.nativeAi),
       nativeConfigMigration: emData.nativeConfigMigration as Settings["nativeConfigMigration"],
@@ -381,7 +387,9 @@ export class Store {
       importExternalSkills: emData.importExternalSkills as boolean | undefined,
       setupComplete: emData.setupComplete as boolean | undefined,
       lastProjectId: emData.lastProjectId as string | undefined,
-      contextThreshold: (emData.contextThreshold as number) ?? EM_DEFAULTS.contextThreshold,
+      // 旧版在保存无关设置时也会写入 75。新版显式选回 75 后不能再次升级。
+      contextThreshold: emData.contextThreshold === 75 && !getPath(disk, EM_PATH.sessionCompactThresholdVersion)
+        ? DEFAULT_CONTEXT_THRESHOLD : (emData.contextThreshold as number) ?? EM_DEFAULTS.contextThreshold,
       sandboxDisabled: Boolean(emData.sandboxDisabled),
       chatThinkingLevel: (emData.chatThinkingLevel as string) ?? "medium",
       chatPermissionMode: normalizeStoredPermissionMode(emData.chatPermissionMode),
@@ -452,8 +460,9 @@ export class Store {
   private touchProject(id: string): void {
     const projects = this.getProjects();
     const idx = projects.findIndex((p) => p.id === id);
-    if (idx === -1) return;
-    projects[idx] = { ...projects[idx], lastOpenedAt: new Date().toISOString() };
+    const project = projects[idx];
+    if (!project) return;
+    projects[idx] = { ...project, lastOpenedAt: new Date().toISOString() };
     this.saveProjects(projects);
   }
 
@@ -499,6 +508,7 @@ export class Store {
         }
         if (isEmptyValue(raw)) continue;
         setPath(data, field, raw);
+        if (key === "contextThreshold") setPath(data, EM_PATH.sessionCompactThresholdVersion, 2);
       }
       // apiKeys 是一对多形态（结构化位置 + env 池）：值为 undefined 时不动磁盘，避免误清空已配置的 key
       if (settings.apiKeys !== undefined) applyApiKeysToDisk(data, settings.apiKeys);
@@ -524,6 +534,9 @@ export class Store {
   }
 
   saveSettings(settings: Settings): void {
+    if (settings.linkBrowser !== undefined && settings.linkBrowser !== "internal" && settings.linkBrowser !== "system") {
+      throw new TypeError("Invalid linkBrowser");
+    }
     this.writeEmSettings(settings);
   }
 }

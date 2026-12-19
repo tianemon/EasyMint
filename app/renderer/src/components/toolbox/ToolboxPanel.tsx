@@ -1,10 +1,10 @@
+import { ArrowRightLeft, Smartphone } from "lucide-react";
 import { uiText, useUiLocale } from "../../lib/i18n";
 import { useEffect, useRef } from "react";
 import { useDeviceStore } from "../../stores/device-store";
 
 /**
  * 工具箱弹层:侧边栏底部工具箱按钮弹出。
- * 收纳隐藏功能:HTML 原型编辑器(现有 resources/em-html-editor,前端此前零入口) + 项目迁移 + 连接手机。
  * 「项目迁移」(电脑↔电脑迁移项目)与「连接手机」(电脑↔手机)是两条独立链路,各一个入口。
  */
 interface ToolboxPanelProps {
@@ -51,31 +51,9 @@ export function ToolboxPanel({ open, onClose, onOpenMigrationPanel, onOpenMobile
         <button
           type="button"
           className="w-full flex items-center gap-2.5 px-3 py-2.5 rounded-[var(--radius-lg)] hover:bg-surface-hover transition-colors text-left"
-          onClick={() => window.electronAPI.editor.open()}
-        >
-          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" className="text-text-secondary shrink-0">
-            <path d="M14.5 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7.5L14.5 2z" />
-            <polyline points="14 2 14 8 20 8" />
-            <path d="M9 13h6M9 17h6M9 9h1" />
-          </svg>
-          <span className="min-w-0">
-            <span className="block text-xs text-text-primary leading-tight">
-              {uiText("ui.ToolboxPanel.htmlPrototypeEditor")}<span className="ml-1.5 text-[length:var(--text-3xs)] px-1 py-px rounded-[var(--radius-lg)] bg-accent-soft text-accent align-middle">{uiText("ui.ToolboxPanel.experimental")}</span>
-            </span>
-            <span className="block text-[length:var(--text-2xs)] text-text-muted leading-tight">{uiText("ui.ToolboxPanel.visuallyEditPagePrototypes")}</span>
-          </span>
-        </button>
-        <button
-          type="button"
-          className="w-full flex items-center gap-2.5 px-3 py-2.5 rounded-[var(--radius-lg)] hover:bg-surface-hover transition-colors text-left"
           onClick={() => { onClose(); onOpenMigrationPanel(); }}
         >
-          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" className="text-text-secondary shrink-0">
-            <path d="m16 3 4 4-4 4" />
-            <path d="M20 7H4" />
-            <path d="m8 21-4-4 4-4" />
-            <path d="M4 17h16" />
-          </svg>
+          <ArrowRightLeft size={16} className="text-text-secondary shrink-0" aria-hidden="true" />
           <span className="min-w-0">
             <span className="block text-xs text-text-primary leading-tight">
               {uiText("ui.DevicePanel.projectTransfer")}<span className="ml-1.5 text-[length:var(--text-3xs)] px-1 py-px rounded-[var(--radius-lg)] bg-accent-soft text-accent align-middle">{uiText("ui.ToolboxPanel.experimental")}</span>
@@ -88,10 +66,7 @@ export function ToolboxPanel({ open, onClose, onOpenMigrationPanel, onOpenMobile
           className="w-full flex items-center gap-2.5 px-3 py-2.5 rounded-[var(--radius-lg)] hover:bg-surface-hover transition-colors text-left"
           onClick={() => { onClose(); onOpenMobilePanel(); }}
         >
-          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" className="text-text-secondary shrink-0">
-            <rect x="6" y="2" width="12" height="20" rx="2.5" />
-            <path d="M11 18.5h2" />
-          </svg>
+          <Smartphone size={16} strokeWidth={1.6} className="text-text-secondary shrink-0" aria-hidden="true" />
           <span className="min-w-0">
             <span className="block text-xs text-text-primary leading-tight">
               {uiText("ui.MobileTerminalPanel.connectPhone")}<span className="ml-1.5 text-[length:var(--text-3xs)] px-1 py-px rounded-[var(--radius-lg)] bg-accent-soft text-accent align-middle">{uiText("ui.ToolboxPanel.experimental")}</span>

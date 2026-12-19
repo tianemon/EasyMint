@@ -1,4 +1,5 @@
 import { app, BrowserWindow, shell } from "electron";
+import { openWorkspaceLink } from "./workspace-links";
 import { autoUpdater } from "electron-updater";
 import { spawn } from "child_process";
 import fs from "fs";
@@ -65,12 +66,16 @@ function clearPersistedDownload(): void {
   try { fs.rmSync(persistPath(), { force: true }); } catch { /* ignore */ }
 }
 
+function isStableUpgrade(version: unknown): version is string {
+  const installed = valid(app.getVersion());
+  return typeof version === "string" && /^\d+\.\d+\.\d+$/u.test(version)
+    && valid(version) === version && !!installed && gt(version, installed);
+}
+
 function restorePersistedDownload(): void {
   const persisted = loadPersistedDownload();
   if (!persisted) return;
-  const version = typeof persisted.version === "string" ? valid(persisted.version) : null;
-  const installed = valid(app.getVersion());
-  if (!version || !installed || !gt(version, installed) || !persisted.file || !fs.existsSync(persisted.file)) {
+  if (!isStableUpgrade(persisted.version) || !persisted.file || !fs.existsSync(persisted.file)) {
     clearPersistedDownload();
   } else if (process.platform === "darwin") {
     // Only macOS installs the ZIP directly. Other platforms must reattach the
@@ -87,13 +92,21 @@ function broadcast(payload: UpdateStatusPayload): void {
 }
 
 function setupListeners(): void {
+  // electron-updater enables prereleases for prerelease installations by default.
+  // Restrict both feed selection and the manifest itself, retaining minimum-OS checks.
+  autoUpdater.allowPrerelease = false;
+  autoUpdater.allowDowngrade = false;
+  const supports = autoUpdater.isUpdateSupported;
+  autoUpdater.isUpdateSupported = info => isStableUpgrade(info.version) && supports(info);
+
   autoUpdater.on("checking-for-update", () => {
     reachedDownload = false;   // 新一轮检测:下载阶段归零
     broadcast({ status: "checking" });
   });
 
   autoUpdater.on("update-available", (info) => {
-    detectedVersion = info.version ?? null;
+    if (!isStableUpgrade(info.version)) return;
+    detectedVersion = info.version;
     downloading = true; // 下载在途:后续检查请求直接忽略,避免重复触发导致界面状态闪烁
     // 此处只是「发现新版本」,下载尚未真正开始 —— 保持 false,失败仍归检测阶段
     reachedDownload = false;
@@ -113,7 +126,8 @@ function setupListeners(): void {
   });
 
   autoUpdater.on("update-downloaded", (info) => {
-    downloadedVersion = info.version ?? null;
+    if (!isStableUpgrade(info.version)) return;
+    downloadedVersion = info.version;
     downloadedFile = info.downloadedFile ?? null;
     downloading = false;
     persistDownload(); // 持久化:重启后红点/气泡仍在
@@ -156,13 +170,18 @@ export function startAutoUpdater(): void {
   setTimeout(checkOnce, INITIAL_DELAY_MS);
 }
 
-export function checkForUpdatesManually(): void {
+export function checkForUpdatesManually(sender?: Electron.WebContents): void {
   // 用户主动检查过 → 取消后续自动检查（自动检查不再打扰）
   manualCheckDone = true;
   if (process.platform === "linux") {
-    void shell.openExternal(RELEASES_URL).then(() => broadcast({ status: "idle" })).catch((error: unknown) => {
+    try {
+      const host = sender ?? BrowserWindow.getFocusedWindow()?.webContents;
+      if (!host) throw new Error("没有可用的窗口");
+      openWorkspaceLink(host, RELEASES_URL);
+      broadcast({status:"idle"});
+    } catch (error) {
       broadcast({ status: "error", errorPhase: "check", errorMessage: error instanceof Error ? error.message : String(error) });
-    });
+    }
     return;
   }
   if (app.isPackaged === false) {
@@ -186,8 +205,8 @@ function shQuote(value: string): string {
 }
 
 /** Windows 委托 NSIS，macOS 使用 ZIP 替换，Linux 提供发行包下载入口。 */
-export function installUpdate(): void {
-  if (process.platform === "linux") { checkForUpdatesManually(); return; }
+export function installUpdate(sender?: Electron.WebContents): void {
+  if (process.platform === "linux") { checkForUpdatesManually(sender); return; }
   if (!downloadedVersion) return;
 
   if (process.platform === "win32") {

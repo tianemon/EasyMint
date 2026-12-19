@@ -9,6 +9,9 @@
 
 import type { ThinkingLevelValue } from "./thinking-levels";
 
+/** Mint 的提醒值对所有供应商和窗口通用，与 Pi 的自动压缩阈值无关。 */
+export const DEFAULT_CONTEXT_THRESHOLD = 85;
+
 /** 模型参数:显式声明的字段覆盖官方值,未写的字段跟随官方(写 models.json 的 modelOverrides) */
 export interface ModelParams {
   input?: Array<"text" | "image">;

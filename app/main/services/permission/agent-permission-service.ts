@@ -276,7 +276,7 @@ export function readonlyDenyReason(toolName: string, input: Record<string, unkno
   if (name === "create_scheduled_task") return { operation: "write", detail: "只读档不能登记定时计划" };
   if (name.startsWith("mcp__")) return { operation: "execute", detail: "只读档不启用 MCP 工具（会启动进程或联网）" };
   if (READONLY_ALLOWED_TOOLS.has(name)) return null;
-  if (isShellTool(name) || name === "install_dependency" || name === "task" || name === "stop_shell" || name === "stop_agent") {
+  if (isShellTool(name) || name === "install_dependency" || name === "task" || name === "subagent" || name === "stop_shell" || name === "stop_agent") {
     return { operation: "execute", detail: "只读档不执行命令、启动子代理或控制进程" };
   }
   if (isWriteTool(name) || /(?:write|edit|create|delete|remove|update|set_|import|manage|learn|retire)/.test(name)) {

@@ -1,3 +1,4 @@
+import { Copy, Minus, Square, X } from "lucide-react";
 import { uiText, useUiLocale } from "../lib/i18n";
 import { useEffect, useState } from "react";
 
@@ -33,17 +34,17 @@ export function WindowControls({ includeLinux = false }: { includeLinux?: boolea
       className="window-controls absolute top-0 right-0 z-float flex select-none"
     >
       <button type="button" aria-label={uiText("window.minimize")} className={`${btnCls} ${btnHover}`} onClick={() => { window.electronAPI.win.minimize(); }}>
-        <svg width="12" height="12" viewBox="0 0 12 12"><rect x="1" y="5.5" width="10" height="1" fill="currentColor" /></svg>
+        <Minus size={12} aria-hidden="true" />
       </button>
       <button type="button" aria-label={uiText(isMaximized ? "window.restore" : "window.maximize")} className={`${btnCls} ${btnHover}`}  onClick={() => { window.electronAPI.win.maximize(); }}>
         {isMaximized ? (
-          <svg width="12" height="12" viewBox="0 0 12 12" fill="none" stroke="currentColor" strokeWidth="1.2"><rect x="3.5" y="3.5" width="6" height="6" /><path d="M4.5 3.5v-1h5v5h-1" /></svg>
+          <Copy size={12} aria-hidden="true" />
         ) : (
-          <svg width="12" height="12" viewBox="0 0 12 12" fill="none" stroke="currentColor" strokeWidth="1.2"><rect x="2" y="2" width="8" height="8" /></svg>
+          <Square size={12} aria-hidden="true" />
         )}
       </button>
       <button type="button" aria-label={uiText("common.close")} className={`${btnCls} hover:bg-danger hover:text-white`} onClick={() => { window.electronAPI.win.close(); }}>
-        <svg width="12" height="12" viewBox="0 0 12 12" fill="none" stroke="currentColor" strokeWidth="1.2" strokeLinecap="round"><path d="M2 2l8 8M10 2l-8 8" /></svg>
+        <X size={12} aria-hidden="true" />
       </button>
     </div>
   );

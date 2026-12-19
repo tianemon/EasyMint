@@ -1,17 +1,39 @@
+import { Download, EllipsisVertical, FileText, Redo2, X } from "lucide-react";
+import type {ThrowCard,ThrowStatus} from "@shared/mibo-file-throw";
 import { lazy, Suspense, useEffect, useRef, useState } from "react";
 import { appText, uiText, useUiLocale } from "../lib/i18n";
 import { createPortal } from "react-dom";
 import { renderMarkdownToHtml } from "../lib/markdown";
 import { ContextMenu, type ContextMenuData } from "./ContextMenu";
 import "./mibo-delivery-card.css";
-import { assetFormat, type AssetPreview } from "@shared/chat-assets";
+import { assetFormat, browserAssetMime, type AssetPreview } from "@shared/chat-assets";
 import "./chat-assets/chat-assets.css";
 import { DocumentView } from "./chat-assets/AssetReader";
 import { ZoomReadingSurface } from "./chat-assets/ZoomReadingSurface";
 const PdfReader=lazy(()=>import("./chat-assets/PdfReader"));
 
-export function MiBoDeliveryCard({file,live}:{file:{id:string;path:string;size?:number};live:boolean;onError?:(error:unknown)=>void}) {
+export function MiBoDeliveryCard({file,live,relay}:{relay?:Omit<ThrowCard,"fileId">;file:{id:string;path:string;size?:number};live:boolean;onError?:(error:unknown)=>void}) {
   useUiLocale();
+  const [relayStatus,setRelayStatus]=useState<ThrowStatus|"pending">();
+  const relayLock=useRef(false);
+  const relayTimer=useRef<number|undefined>(undefined);
+  const cardIcon=useRef<HTMLSpanElement>(null);
+  const trigger=window.electronAPI?.mintBot?.desktopCompanion?.throwCard;
+  async function toss(){
+    if(!live||!relay||!trigger||!cardIcon.current||relayLock.current)return;
+    const rect=cardIcon.current.getBoundingClientRect();
+    const x=rect.left+rect.width/2,y=rect.top+rect.height/2;
+    relayLock.current=true;window.clearTimeout(relayTimer.current);
+    setRelayStatus("pending");
+    try{
+      const status=await trigger({...relay,fileId:file.id},{x,y},window.matchMedia("(prefers-reduced-motion: reduce)").matches);
+      if(active.current)setRelayStatus(status);
+    }catch{if(active.current)setRelayStatus("unavailable");}
+    finally{
+      relayLock.current=false;
+      if(active.current)relayTimer.current=window.setTimeout(()=>setRelayStatus(undefined),5200);
+    }
+  }
   const [menu,setMenu]=useState<ContextMenuData | null>(null);
   const menuTrigger=useRef<HTMLButtonElement>(null);
   const menuOrigin=useRef<HTMLElement | null>(null);
@@ -33,10 +55,16 @@ export function MiBoDeliveryCard({file,live}:{file:{id:string;path:string;size?:
   const format=assetFormat(name);
   const saveOnly=!format;
   function closeMenu(){setMenu(null); menuOrigin.current?.focus();}
+  async function browse() {
+    setLoading(true);
+    try { await window.electronAPI.mintBot.browseDelivery(file.id); }
+    catch (e) { if (active.current) {setVisible(true);setFailure(appText(e instanceof Error ? e.message : String(e)));} }
+    finally {if (active.current) setLoading(false);}
+  }
   function showMenu(x:number,y:number,origin:HTMLElement,anchor?:HTMLElement){
     if(!live||loading)return;
     menuOrigin.current=origin;
-    setMenu({x,y,anchor,items:[...(!saveOnly?[{label:uiText("mintbot.delivery.preview"),onClick:()=>void open(origin)}]:[]),{label:uiText("mintbot.delivery.save"),onClick:()=>void save()}]});
+    setMenu({x,y,anchor,items:[...(!saveOnly?[{label:uiText("mintbot.delivery.preview"),onClick:()=>void open(origin)}]:[]),{label:uiText("mintbot.delivery.save"),onClick:()=>void save()},...(browserAssetMime(name) ? [{label:uiText("assets.internalBrowser"),onClick:()=>void browse()}]:[])]});
   }
   function release(){
     const old=current.current;current.current=undefined;
@@ -45,7 +73,7 @@ export function MiBoDeliveryCard({file,live}:{file:{id:string;path:string;size?:
   function close(){
     request.current++;release();setPreview(undefined);setVisible(false);setLoading(false);setFailure("");setSaveError("");
   }
-  useEffect(()=>{active.current=true;return ()=>{active.current=false;request.current++;release();};},[]);
+  useEffect(()=>{active.current=true;return ()=>{active.current=false;window.clearTimeout(relayTimer.current);request.current++;release();};},[]);
   useEffect(()=>{
     if(!visible)return;
     const panel=dialog.current;
@@ -87,7 +115,7 @@ export function MiBoDeliveryCard({file,live}:{file:{id:string;path:string;size?:
   }
   const compact=!!format&&(format[1].startsWith("text/")||format[0]==="document"&&format[1]!=="application/pdf"&&!name.toLowerCase().endsWith(".docx"));
   const saveButton=<button type="button" className="mibo-delivery-preview-save" disabled={busy||!live} onClick={()=>void save()}>
-    <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="M12 3v12m-4-4 4 4 4-4M5 16v4h14v-4"/></svg>
+    <Download size={14} strokeWidth={1.8} aria-hidden="true" />
     {uiText("mintbot.delivery.save")}
   </button>;
   return <>
@@ -99,22 +127,28 @@ export function MiBoDeliveryCard({file,live}:{file:{id:string;path:string;size?:
         showMenu(rect.right,rect.bottom,origin,origin);
       }
     }}>
-      <button type="button" ref={bodyTrigger} className="mibo-delivery-card-body" disabled={!live||loading} title={name} aria-label={uiText(saveOnly?"mintbot.delivery.options":"mintbot.delivery.previewFile",{name})} onClick={e=>void open(e.currentTarget)}>
-        <span className="mibo-delivery-card-icon" aria-hidden="true"><svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><path d="M14 2v6h6M8 13h8M8 17h5"/></svg></span>
+      <button type="button" ref={bodyTrigger} className="mibo-delivery-card-body" disabled={!live||loading} data-em-tooltip={name} aria-label={uiText(saveOnly?"mintbot.delivery.options":"mintbot.delivery.previewFile",{name})} onClick={e=>void ((format?.[0]==="page" || format?.[1]==="image/svg+xml") ? browse() : open(e.currentTarget))}>
+        <span ref={cardIcon} className="mibo-delivery-card-icon" aria-hidden="true"><FileText size={22} strokeWidth={1.5} aria-hidden="true" /></span>
         <span className="mibo-delivery-card-info"><span className="mibo-delivery-card-name">{name}</span><span className="mibo-delivery-card-meta">{deliveryDescription(name,file.size)}{busy?" · "+uiText("mintbot.delivery.processing"):""}</span></span>
       </button>
+      {live&&relay&&trigger&&<button type="button" className="mibo-throw-button" disabled={relayStatus==="pending"}
+        data-em-tooltip={uiText("mintbot.throw.hint")} onClick={()=>void toss()}>
+        <Redo2 size={14} strokeWidth={1.8} aria-hidden="true" />
+        {uiText("mintbot.throw.go")}
+      </button>}
       <button type="button" ref={menuTrigger} className="mibo-delivery-card-menu" disabled={!live||loading} aria-label={uiText("mintbot.delivery.options",{name})} aria-haspopup="menu" aria-expanded={!!menu} onClick={e=>{
         if(menu){closeMenu();return;} const rect=e.currentTarget.getBoundingClientRect();showMenu(rect.right,rect.bottom,e.currentTarget,e.currentTarget);
-      }}><svg width="18" height="18" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><circle cx="12" cy="5" r="1.6"/><circle cx="12" cy="12" r="1.6"/><circle cx="12" cy="19" r="1.6"/></svg></button>
+      }}><EllipsisVertical size={18} aria-hidden="true" /></button>
     </div>
+    {live&&relay&&relayStatus&&<div role="status" className={relayStatus==="pending"?"sr-only":"mibo-throw-status"}>{uiText("mintbot.throw."+relayStatus)}</div>}
     {saveError&&!visible&&<div className="mibo-delivery-save-error"><p role="alert">{saveError}</p><button className="settings-action" disabled={saving||!live} onClick={()=>void save()}>{uiText("environment.retry")}</button></div>}
     {menu&&createPortal(<ContextMenu keyboard borderless menu={menu} onClose={closeMenu}/>,document.body)}
     {visible&&createPortal(<div className="fixed inset-0 z-[1000] flex items-center justify-center bg-black/40 p-6" onMouseDown={e=>{if(e.target===e.currentTarget)close();}}>
       <section ref={dialog} tabIndex={-1} role="dialog" aria-modal="true" aria-label={name} className={`mibo-delivery-preview flex min-w-0 flex-col overflow-hidden rounded-[var(--radius-lg)] bg-surface text-text-primary shadow-xl ${saveOnly?"mibo-delivery-preview-save-only":compact?"mibo-delivery-preview-text":"h-[85vh] w-[min(900px,95vw)]"}`}>
         <header className="flex shrink-0 items-center gap-3 border-b border-border px-4 py-3">
-          <span className="min-w-0 flex-1 truncate" title={name}>{name}</span>
+          <span className="min-w-0 flex-1 truncate" data-em-tooltip={name}>{name}</span>
           {!saveOnly&&saveButton}
-          <button data-preview-close className="mibo-delivery-card-menu" aria-label={uiText("mintbot.delivery.close")} onClick={close}><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" aria-hidden="true"><path d="m6 6 12 12M18 6 6 18"/></svg></button>
+          <button data-preview-close className="mibo-delivery-card-menu" aria-label={uiText("mintbot.delivery.close")} onClick={close}><X size={16} strokeWidth={1.8} aria-hidden="true" /></button>
         </header>
         {saveError&&<div className="mibo-delivery-save-error" data-save-error><p role="alert">{saveError}</p><button className="settings-action" disabled={saving||!live} onClick={()=>void save()}>{uiText("environment.retry")}</button></div>}
         {saveOnly?<div className="mibo-delivery-save-only-body">

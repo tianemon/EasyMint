@@ -1,7 +1,7 @@
 import type { WebContents } from "electron";
 
 // Membership is granted by the main process when it creates an EasyMint workspace.
-// Same-origin asset previews and editor windows are not workspace windows.
+// Same-origin asset previews are not workspace windows.
 const workspaces = new WeakSet<WebContents>();
 const primary = new WeakSet<WebContents>();
 export function registerMiBoWorkspace(contents: WebContents, isPrimary = false): void {

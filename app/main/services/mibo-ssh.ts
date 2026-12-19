@@ -61,7 +61,7 @@ function sshFor(target: MiBoSshHost) {
 }
 
 function requireVersion(version: string) {
-  if (!/^\d+\.\d+\.\d+(?:-[a-zA-Z0-9.-]+)?$/u.test(version)) throw new Error("当前 EM 版本无法确定 MiBo 部署包。");
+  if (!/^\d+\.\d+\.\d+(?:-[a-zA-Z0-9.-]+)?$/u.test(version)) throw new Error("无法确认 MiBo 部署包的版本。");
 }
 
 export async function deployMiBoBySsh(target: z.infer<typeof sshTargetSchema>, version: string, bundleFile: string, expectedSha256?: string) {

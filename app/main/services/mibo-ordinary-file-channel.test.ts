@@ -20,7 +20,7 @@ it("sends the file actually found on a paired computer to the original chat, wit
  let peer:ReturnType<typeof watchMiBoDevice>|undefined;
  try{
    const url="http://127.0.0.1:"+await host.listen("127.0.0.1",0);
-   const target=host.pair("PC"),reader=host.pair("phone",undefined,true),ref=randomUUID(),owner=randomUUID();
+   const target=host.pair("PC"),reader=host.pair("phone"),ref=randomUUID(),owner=randomUUID();
    const bytes=Buffer.from("ordinary file fixture"),connection={...target,url};
    let grant=false,revokeDuringExport=false;
    peer=watchMiBoDevice(connection,async(action,payload)=>{

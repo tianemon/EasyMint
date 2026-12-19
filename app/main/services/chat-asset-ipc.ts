@@ -2,13 +2,16 @@ import { isPagePlacement } from "./reply-pages";
 import { pageStateFile, readPageState } from "./page-state-store";
 import { saveLeasedPageState } from "./chat-asset-stream";
 import { BrowserWindow, clipboard, dialog, ipcMain, shell, type IpcMainInvokeEvent } from "electron";
-import { copyFile, readFile, realpath, stat } from "node:fs/promises";
+import { pastedTextIdForPath, pastedTextStore } from "./pasted-text";
+import { isMiBoWorkspace } from "./mibo-workspace";
+import { copyFile, readFile, realpath, stat, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 import { pathToFileURL } from "node:url";
 import { z } from "zod";
-import { assetFormat, type AssetPreview, type AssetVersion } from "../../shared/chat-assets";
+import { openBrowserAsset } from "./asset-preview-service";
+import { assetFormat, browserAssetMime, type AssetPreview, type AssetVersion } from "../../shared/chat-assets";
 import { htmlDelivery } from "./chat-html";
 import { fileOpeners } from "./chat-asset-openers";
 import { copyInlinePreview } from "./copy-inline-preview";
@@ -114,7 +117,27 @@ async function copyFileToClipboard(file: string) {
 }
 
 export function registerChatAssetIpc(store: Store): void {
-  async function resolve(event: IpcMainInvokeEvent, root: unknown, raw: unknown, interactive: boolean) {
+  ipcMain.handle("file:pastedText", async (event, source: unknown, action: unknown) => {
+    const win = mainFrameWindow(event);
+    const id = typeof source === "string" && pastedTextIdForPath(source);
+    if (!isMiBoWorkspace(event.sender) || !id || (action !== "read" && action !== "save")) throw new Error("Invalid paste attachment");
+    const projectId = getWindowProjectId(win.id);
+    const valid = () => !win.isDestroyed() && !event.sender.isDestroyed() && event.senderFrame === event.sender.mainFrame && getWindowProjectId(win.id) === projectId;
+    const text = await pastedTextStore().readAll(id);
+    if (!valid()) throw new Error("Window changed");
+    if (action === "read") return text;
+    const out = await dialog.showSaveDialog(win, {defaultPath: `pasted-text-${id.slice(0,8)}.txt`, filters: [{name:"TXT",extensions:["txt"]}]});
+    if (out.canceled || !out.filePath || !valid()) return false;
+    const cwd = store.getProjects().find(project => project.id === projectId)?.path ?? process.cwd();
+    const dest = canonicalPolicyPath(out.filePath, cwd);
+    if (path.extname(dest).toLowerCase() !== ".txt" || pathHitsAny(dest, [...protectedControlPaths(cwd), ...protectedCredentialPaths()], cwd) || pastedTextIdForPath(dest)) {
+      throw new Error("Choose a separate text file");
+    }
+    await writeFile(dest, text, {mode: 0o600});
+    return true;
+  });
+
+  async function resolve(event: IpcMainInvokeEvent, root: unknown, raw: unknown, access: "existing" | "preview-click" | "select") {
     const ctx = owner(event, root, store);
     const target = targetSchema.parse(raw);
     let stamp: AssetVersion | undefined;
@@ -128,6 +151,7 @@ export function registerChatAssetIpc(store: Store): void {
           file,
           stamp,
           name: stamp.filename,
+          inside: false,
           format: assetFormat(stamp.filename)!,
         };
       }
@@ -137,8 +161,10 @@ export function registerChatAssetIpc(store: Store): void {
       "path" in target ? target.path : stamp!.sourcePath,
     );
     if (stamp?.referenceOnly && !inside) throw new Error("File is unavailable");
-    if (!inside && !(await hasFileGrant(ctx.project, file))) {
-      if (!interactive) throw new Error("Select the file to open it");
+    // The standalone reader is opened by the user's click. Grant neither
+    // background inline reads nor any later native action from that click.
+    if (!inside && access !== "preview-click" && !(await hasFileGrant(ctx.project, file))) {
+      if (access !== "select") throw new Error("Select the file to open it");
       const selected = await dialog.showOpenDialog(ctx.win, {
         title: t("assets.selectExternal"),
         defaultPath: file,
@@ -156,6 +182,7 @@ export function registerChatAssetIpc(store: Store): void {
       file,
       stamp,
       name: path.basename(file),
+      inside,
       format: assetFormat(file)!,
     };
   }
@@ -180,7 +207,7 @@ export function registerChatAssetIpc(store: Store): void {
     return projectAssetHistory(project, z.string().uuid().parse(id));
   });
   ipcMain.handle("assets:reference-path", async (event, root, target) => {
-    const item = await resolve(event, root, target, false);
+    const item = await resolve(event, root, target, "existing");
     if (!item) throw new Error("File is unavailable");
     return item.file;
   });
@@ -225,7 +252,7 @@ export function registerChatAssetIpc(store: Store): void {
           url: leaseProjectPage(page, { owner: event.sender.id, valid: ctx.valid }),
         };
       }
-      const item = await resolve(event, root, target, interactive === true);
+      const item = await resolve(event, root, target, interactive === true ? "preview-click" : "existing");
       if (!item) return null;
       const [kind, originalMime] = item.format;
       const diagram = kind === "diagram" && item.stamp && !item.stamp.currentFile;
@@ -310,8 +337,13 @@ export function registerChatAssetIpc(store: Store): void {
         return;
       }
     }
-    const item = await resolve(event, root, target, true);
+    const item = await resolve(event, root, target, "select");
     if (!item) return;
+    if (action === "open" && browserAssetMime(item.file)) {
+      const projectRoot = item.inside ? await realpath(item.project.path) : undefined;
+      await openBrowserAsset(event.sender, projectRoot, item.file, item.valid);
+      return;
+    }
     const shellAction = ["open", "openWith", "reveal", "copyPath", "copyFile"].includes(action);
     const file =
       shellAction && item.stamp && !item.stamp.currentFile

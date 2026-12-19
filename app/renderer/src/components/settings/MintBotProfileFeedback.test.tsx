@@ -3,8 +3,8 @@ import { act } from "react";
 import {createRoot} from "react-dom/client";
 import {afterEach,beforeEach,expect,it,vi} from "vitest";
 import type {MintBotProfile} from "@shared/mintbot";
-import {MintBotSettings} from "./MintBotSettings";
-import {uiText} from "../../lib/i18n";
+import {MiBoSettingsPageContent, MintBotSettings} from "./MintBotSettings";
+import {uiI18n, uiText} from "../../lib/i18n";
 
 const initial:MintBotProfile={name:"Mint",style:"maid",model:{id:"alpha",provider:"fixture"},chatThinking:"low"};
 let profile:MintBotProfile, host:HTMLDivElement, root:ReturnType<typeof createRoot>;
@@ -69,8 +69,107 @@ it("saves the name only on submit; a failed save leaves the draft editable and r
   expect(name.value).toBe("New name");expect(btn.disabled).toBe(true);expect(host.querySelector("#mintbot-name-status")).toBeNull();
 });
 
+it("places the appearance button directly below the avatar and keeps switching explicit",async()=>{
+  const changeAppearance=vi.fn(async(id:string)=>id);
+  Object.assign(window.electronAPI.mintBot,{saveAppearance:changeAppearance});
+  const avatar=host.querySelector(".mintbot-profile-row .mintbot-avatar")!;
+  const trigger=avatar.nextElementSibling as HTMLButtonElement;
+  expect(trigger.textContent).toBe(uiText("mintbot.appearance"));
+  expect(host.textContent).not.toContain("选中其他形象仅编辑设定");
+  await act(async()=>trigger.click());
+  const dialog=document.querySelector('[role="dialog"]')!;
+  const cat=dialog.querySelector(".mintbot-appearance-grid button:has([data-avatar='catgirl'])") as HTMLButtonElement;
+  await act(async()=>cat.click());
+  expect(changeAppearance).not.toHaveBeenCalled();
+  const confirm=[...dialog.querySelectorAll("button")].find(b=>b.textContent===uiText("mintbot.character.useAppearance"))!;
+  await act(async()=>confirm.click());
+  expect(changeAppearance).toHaveBeenCalledExactlyOnceWith("catgirl");
+  expect(save).not.toHaveBeenCalled();
+});
+
+async function openMemory() {
+  Object.assign(window.electronAPI.mintBot, {
+    readMemory: async () => ({ file: "/synthetic/BOT_MEMORY.md", content: "Synthetic memory", hash: "a".repeat(64) }),
+    onMemoryChanged: () => () => {},
+  });
+  const button = [...host.querySelectorAll("button")].find(node => node.textContent === uiText("assets.open"))!;
+  await act(async () => button.click());
+  return document.querySelector<HTMLElement>('[role="dialog"]')!;
+}
+
+const threshold = () => document.querySelector<HTMLInputElement>("#mintbot-compaction-threshold")!;
+const editThreshold = async (value: string) => act(async () => {
+  const field = threshold();
+  Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(field, value);
+  field.dispatchEvent(new Event("input", { bubbles: true }));
+});
+
+it("saves only an in-range integer on explicit submit, without modifying the MiBo memory draft", async () => {
+  await act(async () => { await uiI18n.changeLanguage("zh-CN"); });
+  Object.assign(window.electronAPI.mintBot, {
+    profile: async () => profile,
+    availability: async () => ({ enabled: true, link: { state: "connected", instanceId: "fixture", access: { manage: true } } }),
+  });
+  await act(async () => root.render(<MiBoSettingsPageContent section="general" chooseStyle={false} />));
+  const form = threshold().form!;
+  expect(form.textContent).toContain("会话压缩阈值");
+  expect(form.textContent).toContain("300,000–500,000 tokens，默认 500,000");
+  expect(form.textContent).toContain("建议保留默认值。长会话响应变慢时，可适当调低。模型的可用上下文更小时，以模型上限为准。");
+  const dialog = await openMemory();
+  expect(dialog.textContent).not.toContain("会话压缩阈值");
+  expect(dialog.contains(form)).toBe(false);
+  expect(threshold().value).toBe("500000");
+  const submit = () => form.querySelector<HTMLButtonElement>('button[type="submit"]')!;
+  const editor = dialog.querySelector("textarea")!;
+  await act(async () => {
+    Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")!.set!.call(editor, "Unsaved draft");
+    editor.dispatchEvent(new Event("input", { bubbles: true }));
+  });
+  for (const invalid of ["", "299999", "500001", "350000.1"]) {
+    await editThreshold(invalid);
+    expect(submit().disabled).toBe(true);
+    await act(async () => form.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true })));
+  }
+  expect(save).not.toHaveBeenCalled();
+  for (const tokens of [300000, 431234, 500000]) {
+    await editThreshold(String(tokens));
+    const p = pending();
+    await act(async () => submit().click());
+    expect(save).toHaveBeenLastCalledWith(undefined, { contextCompactionThresholdTokens: tokens });
+    expect(threshold().disabled).toBe(true);
+    await p.resolve({ ...profile, contextCompactionThresholdTokens: tokens });
+    expect(threshold().value).toBe(String(tokens));
+    expect(submit()).toBeNull();
+    expect(editor.value).toBe("Unsaved draft");
+  }
+  expect(save).toHaveBeenCalledTimes(3);
+});
+
+it("rejects unconfirmed saves on an older host and does not overwrite a newer threshold broadcast", async () => {
+  profile = { ...profile, contextCompactionThresholdTokens: 400000 };
+  await render();
+  expect(threshold().value).toBe("400000");
+  await editThreshold("350000");
+  const submit = () => threshold().form!.querySelector<HTMLButtonElement>('button[type="submit"]')!;
+  save.mockResolvedValueOnce(initial);
+  await act(async () => submit().click());
+  expect(threshold().form!.querySelector('[role="alert"]')?.textContent).toBe(uiText("mintbot.compactionUnconfirmed"));
+  const p = pending();
+  await act(async () => submit().click());
+  profile = { ...profile, contextCompactionThresholdTokens: 370000 };
+  await render();
+  await p.resolve({ ...profile, contextCompactionThresholdTokens: 350000 });
+  expect(threshold().value).toBe("370000");
+});
+
+it("keeps the dedicated MiBo document accessible without showing host management controls to a non-manager", async () => {
+  await act(async () => root.render(<MintBotSettings profile={profile} reachable canManage={false} />));
+  const dialog = await openMemory();
+  expect(threshold()).toBeNull();
+  expect(dialog.querySelector("textarea")?.value).toBe("Synthetic memory");
+});
+
 it("requires independent role authorization rather than host management in both settings views",async()=>{
-  const {MiBoSettingsPageContent}=await import("./MintBotSettings");
   const roleSettings=vi.fn();
   const api=window.electronAPI.mintBot;
   Object.assign(api,{profile:async()=>profile,roleSettings});

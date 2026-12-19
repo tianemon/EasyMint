@@ -1,3 +1,4 @@
+import { LinkBrowser } from "./components/LinkBrowser";
 import { MiBoWorkspaceRoot } from "./components/MiBoWorkspace";
 import { MiBoMobilePairRequestModal } from "./components/settings/MiBoMobilePairRequestModal";
 import { DialogCloseButton } from "./components/ui/DialogCloseButton";
@@ -23,6 +24,8 @@ import { useDelegationStore } from "./stores/delegation-store";
 
 export function App(): JSX.Element {
   useUiLocale();
+  const usageProvider = useSettingsStore(state => state.apiProviders?.current);
+  useEffect(() => { if (usageProvider) window.electronAPI.provider.watchUsage(); }, [usageProvider]);
   useEffect(() => window.electronAPI.piExtension.onError((error) => {
     // 初始化阶段的扩展失败（加载/注册）每个会话都会重报一次，属于后台状态：只进「设置 → 插件 → 扩展」
     // 的红字，不在聊天里弹（MCP 提醒同一口径）。运行期钩子的失败仍然照弹。
@@ -181,6 +184,7 @@ export function App(): JSX.Element {
             </Routes>
           )}
         </HashRouter></MiBoWorkspaceRoot>
+        <LinkBrowser />
         <MiBoMobilePairRequestModal />
         {/* 配对请求弹窗(全局,接收端确认) */}
         <PairRequestModal />

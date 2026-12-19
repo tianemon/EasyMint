@@ -1,3 +1,5 @@
+import { EventEmitter } from "node:events";
+import { registerWorkspaceLinks } from "./workspace-links";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 /**
@@ -91,8 +93,12 @@ describe("自动更新失败的阶段归因", () => {
     try {
       autoUpdaterInternals.setupListeners();
       mocks.emitter.emit("update-downloaded", { version: "9.9.9" });
-      installUpdate();
-      expect(mocks.openExternal).toHaveBeenCalledWith("https://github.com/tianemon/EasyMint/releases/latest");
+      const sender = Object.assign(new EventEmitter(), {isDestroyed:()=>false}) as Electron.WebContents;
+      const route = vi.fn(() => undefined);
+      registerWorkspaceLinks(sender, route);
+      installUpdate(sender);
+      expect(route).toHaveBeenCalledWith("https://github.com/tianemon/EasyMint/releases/latest", false);
+      expect(mocks.openExternal).not.toHaveBeenCalled();
       expect(mocks.emitter.quitAndInstall).not.toHaveBeenCalled();
       await vi.waitFor(() => expect(mocks.sent.at(-1)).toMatchObject({ status: "idle" }));
     } finally {

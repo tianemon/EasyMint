@@ -1,5 +1,7 @@
 import {createContext, useCallback, useContext, useEffect, useMemo, useState, type ReactNode} from "react";
 import {createPortal} from "react-dom";
+import {toast} from "./ui/Toast";
+import {uiText} from "../lib/i18n";
 import {MintBotWindow} from "./MintBot";
 import {openMiBoSettings} from "../lib/settings-navigation";
 
@@ -32,6 +34,13 @@ export function MiBoWorkspaceRoot({children}:{children:ReactNode}) {
       setActive(show);
     });
     const offSettings=api?.onOpenSettings?.(()=>openMiBoSettings());
+    const incidents = new Set<string>();
+    const offTraffic=api?.onGroupTrafficAlert?.(({alert})=>{
+      if (!alert || incidents.has(alert.id)) return;
+      incidents.add(alert.id);
+      if (incidents.size > 128) incidents.delete(incidents.values().next().value!);
+      toast(uiText("mintbot.connections.groupTrafficNoticeTitle")+" · "+uiText("mintbot.connections.groupTrafficNoticeBody"));
+    });
     const [route,search]=location.hash.split("?",2);
     const query=new URLSearchParams(search);
     if(query.get("miboCompanion")==="1"&&api){
@@ -39,7 +48,7 @@ export function MiBoWorkspaceRoot({children}:{children:ReactNode}) {
       history.replaceState(history.state,"",route+(query.size?"?"+query.toString():""));
       void api.open().catch(error=>console.error("[mibo-companion]",error));
     }
-    return ()=>{off?.();offSettings?.();};
+    return ()=>{off?.();offSettings?.();offTraffic?.();};
   },[]);
   const value=useMemo(()=>({active,close,slot,obscure}),[active,close,slot]);
   return <Workspace.Provider value={value}>{children}

@@ -40,3 +40,18 @@ it("rejects unsupported types before downloading, and disposes cache when window
   sender.emit("destroyed");
   await vi.waitFor(async()=>expect(await access(file).then(()=>true,()=>false)).toBe(false));
 });
+
+it("isolates an internal MiBo page, revokes its URL and removes the temporary copy with the tab",async()=>{
+  const {registerWorkspaceLinks}=await import("./workspace-links");
+  const sender=owner(), tab=owner();let url="",file="";
+  registerWorkspaceLinks(sender,(value,internal)=>{expect(internal).toBe(true);url=value;return tab;});
+  try {
+    await previewMiBoDelivery(sender,"demo.html",async target=>{file=target;await writeFile(file,"MiBo preview");},()=>true,true);
+    const response=await fetch(url);
+    expect(response.headers.get("content-security-policy")).toContain("sandbox");
+    expect(await response.text()).toBe("MiBo preview");
+    expect((await fetch(new URL("other.html",url))).status).toBe(404);
+  } finally {tab.emit("destroyed");}
+  await vi.waitFor(async()=>expect(access(file)).rejects.toThrow());
+  await expect(fetch(url)).rejects.toThrow();
+});

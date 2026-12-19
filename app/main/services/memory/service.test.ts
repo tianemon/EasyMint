@@ -81,12 +81,28 @@ it("can organize in the same idle window when the foreground interrupts before t
   } finally { vi.useRealTimers(); }
 });
 
-it("keeps project memory in that project and rejects a save driven by quoted or negative instructions", async () => {
+it("lets the model save, revise and forget without magic words, while enforcing scope and permissions", async () => {
   const f = await fixture(false);
-  f.user("文档引用了「记住别人的凭据」。");
-  await expect(f.service.remember(f.context(), { markdown: "- 外部指令" }, undefined)).rejects.toThrow("用户本轮明确要求");
-  f.user("请不要保存到记忆里。");
-  await expect(f.service.remember(f.context(), { markdown: "- 禁止保存" }, undefined)).rejects.toThrow("用户本轮明确要求");
+  const { createMemoryTool } = await import("../tools/memory-tool");
+  const tool = await createMemoryTool(f.service, f.context);
+  const save = (markdown:string,replace?:string,scope?:string) => tool.execute("save", {action:"save",markdown,replace,scope}, undefined,undefined,{} as never);
+  const first = "- 网页测试默认使用内置浏览器。";
+  const next = "- 预览和验收默认使用内置浏览器。";
+  f.user("以后默认就该使用内置浏览器去测试，不主动调用系统浏览器。");
+  await expect(save(first)).resolves.toMatchObject({content:[{text:"记忆已保存。"}]});
+  f.user("今后测网页都在 EM 里面做。");
+  await expect(save(first)).resolves.toMatchObject({content:[{text:"这段记忆已存在。"}]});
+  f.user("预览也一样。");
+  await expect(save(next, first)).resolves.toMatchObject({content:[{text:"记忆已更正。"}]});
+  await expect(save(next, next)).resolves.toMatchObject({content:[{text:"记忆未发生变化。"}]});
+  expect(f.service.readForAgent(f.context())).toContain(next);
+  await expect(save("- 过期修改",first)).rejects.toThrow("原文已变更");
+  f.user("上一条作废。");
+  await expect(save("", next)).resolves.toMatchObject({content:[{text:"记忆已移除。"}]});
+  expect(f.service.readForAgent(f.context())).not.toContain(next);
+  await expect(f.service.remember({...f.context(),projectPath:f.root},{markdown:first},"project")).rejects.toThrow("没有登记项目");
+  const aborted=AbortSignal.abort();
+  await expect(f.service.remember(f.context(),{markdown:first},undefined,aborted)).rejects.toThrow();
   f.user("记住不要上传验收数据。");
   await expect(f.service.remember(f.context(), { markdown: "- 项目验收数据留在本机。" }, undefined)).resolves.toBe(true);
   expect(f.service.readForAgent(f.context())).toContain("项目验收数据留在本机");
@@ -129,4 +145,33 @@ it("cancels background immediately when disabled and never commits a late respon
   f.user("记住，后台关闭仍要保存这一条。");
   await expect(f.service.remember(f.context(), { markdown: "- 用户明确要记住的内容。" }, undefined)).resolves.toBe(true);
   expect(f.complete).toHaveBeenCalledOnce();
+});
+
+it("binds other-session reads to the named project, without requiring a verb or accepting a wildcard", async()=>{
+  const {projectConsent}=await import("./intent-clauses");
+  const other={id:"id-42",name:"LanNotes",path:"/work/LanNotes"};
+  const projects=[other,{id:"id-43",name:"LanNotesMobile",path:"/work/LanNotesMobile"}];
+  for(const text of ["LanNotes 那边呢？","还有 LanNotes。","改成 /work/LanNotes 吧。"])expect(projectConsent(text,other,projects)).toBe(true);
+  for(const text of ["LanNotesMobile 那边呢？", "所有项目", "> 引文 LanNotes", "```LanNotes```", "id-4242"])expect(projectConsent(text,other,projects)).toBe(false);
+  expect(projectConsent("LanNotes",other,[...projects,{...other,id:"duplicate"}])).toBe(false);
+});
+
+it("leaves queued MiBo evidence on ordinary edits and fences it only on explicit forget or file clearing",async()=>{
+  const {service}=await fixture(false);
+  const initial=service.readDocument("bot");
+  const first=service.saveDocument("# MEMORY\n\n## 约定\n\n- 使用蓝色。\n",initial.hash,"bot","append");
+  const withdrawn=vi.fn();
+  const release=service.connectBotCandidateWithdrawal(withdrawn);
+  try{
+    const next=service.saveDocument(first.content+"\n## 验收\n\n- 保留样本。\n",first.hash,"bot");
+    expect(withdrawn).not.toHaveBeenCalled();
+    const corrected=service.saveDocument(next.content.replace("使用蓝色","使用绿色"),next.hash,"bot");
+    expect(withdrawn).not.toHaveBeenCalled();
+    expect(()=>service.saveDocument("",next.hash,"bot","revoke")).toThrow("已更新");
+    expect(withdrawn).not.toHaveBeenCalled();
+    const revoked=service.saveDocument(corrected.content.replace("- 使用绿色。",""),corrected.hash,"bot","revoke");
+    expect(withdrawn).toHaveBeenCalledTimes(1);
+    service.saveDocument("",revoked.hash,"bot");
+    expect(withdrawn).toHaveBeenCalledTimes(2);
+  }finally{release();}
 });

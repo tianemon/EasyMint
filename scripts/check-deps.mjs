@@ -15,10 +15,11 @@
  *
  * 不扫 `*.test.ts`：本检查保的是打包产物（external 化后运行时 require 才炸的那类），
  * 测试文件不进产物；且测试里的扩展源码夹具（fingerprint 等扫描的对象）按设计就包含
- * 虚构包名的 import 字符串，逐行正则无法与真实 import 区分。
+ * 虚构包名的依赖。
  *
  * 用法：node scripts/check-deps.mjs（已接入 `npm run lint`）；有问题时 exit 1。
  */
+import ts from "typescript";
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -70,7 +71,22 @@ function packageNameOf(spec) {
   return spec.startsWith("@") ? parts.slice(0, 2).join("/") : parts[0];
 }
 
-const IMPORT_RE = /(?:from\s+|(?<![\w$.])import\s*\(\s*|require\(\s*)["']([^"']+)["']/g;
+// 只读取真实模块引用，忽略注释、示例字符串和 JSX 文案。
+function importsOf(file) {
+  const imports = [];
+  function visit(node) {
+    let spec;
+    if (ts.isImportDeclaration(node) || ts.isExportDeclaration(node)) spec = node.moduleSpecifier;
+    else if (ts.isExternalModuleReference(node)) spec = node.expression;
+    else if (ts.isCallExpression(node) && (node.expression.kind === ts.SyntaxKind.ImportKeyword ||
+      (ts.isIdentifier(node.expression) && node.expression.text === "require"))) spec = node.arguments[0];
+    else if (ts.isImportTypeNode(node) && ts.isLiteralTypeNode(node.argument)) spec = node.argument.literal;
+    if (spec && ts.isStringLiteralLike(spec)) imports.push(spec);
+    ts.forEachChild(node, visit);
+  }
+  visit(file);
+  return imports;
+}
 
 function main() {
   const pkg = JSON.parse(fs.readFileSync(path.join(ROOT, "package.json"), "utf-8"));
@@ -88,23 +104,22 @@ function main() {
   const phantoms = new Map();
 
   for (const abs of files) {
-    const lines = fs.readFileSync(abs, "utf-8").split("\n");
-    lines.forEach((line, idx) => {
-      for (const m of line.matchAll(IMPORT_RE)) {
-        const spec = m[1];
-        if (!spec || spec.startsWith(".") || spec.startsWith("/")) continue;
-        if (spec.startsWith("node:")) continue;
-        const name = packageNameOf(spec);
-        if (builtins.has(name)) continue;
-        if ([...aliases].some((a) => name === a || spec.startsWith(a + "/"))) continue;
-        if (declared.has(name)) continue;
-        const prev = phantoms.get(name);
-        phantoms.set(name, {
-          at: prev?.at ?? `${path.relative(ROOT, abs)}:${idx + 1}`,
-          count: (prev?.count ?? 0) + 1,
-        });
-      }
-    });
+    const source = fs.readFileSync(abs, "utf-8");
+    const file = ts.createSourceFile(abs, source, ts.ScriptTarget.Latest);
+    for (const ref of importsOf(file)) {
+      const spec = ref.text;
+      if (!spec || spec.startsWith(".") || spec.startsWith("/")) continue;
+      if (spec.startsWith("node:")) continue;
+      const name = packageNameOf(spec);
+      if (builtins.has(name)) continue;
+      if ([...aliases].some((a) => name === a || spec.startsWith(a + "/"))) continue;
+      if (declared.has(name)) continue;
+      const prev = phantoms.get(name);
+      phantoms.set(name, {
+        at: prev?.at ?? `${path.relative(ROOT, abs)}:${file.getLineAndCharacterOfPosition(ref.getStart(file)).line + 1}`,
+        count: (prev?.count ?? 0) + 1,
+      });
+    }
   }
 
   if (phantoms.size === 0) {

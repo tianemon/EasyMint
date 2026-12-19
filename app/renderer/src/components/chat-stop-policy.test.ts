@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { needsDeferredStop, resolveSendSessionId, shouldSteerSend, stopTarget } from "./chat-utils";
+import { composerEnterMode, needsDeferredStop, resolveSendSessionId, shouldSteerSend, stopTarget } from "./chat-utils";
 
 describe("重新生成后立即打断", () => {
   it("新 chatId 尚未返回时不拿旧 id 停止；回包后补发中止并保留提问", () => {
@@ -35,5 +35,23 @@ describe("重新生成后立即打断", () => {
     const sessionId = resolveSendSessionId(undefined, "created-session", "__new_tab");
     expect(sessionId).toBe("created-session");
     expect(shouldSteerSend({ busy: true, chatId: "chat-1", existingSession: !!sessionId })).toBe(true);
+  });
+});
+
+
+describe("project composer uses platform follow-up only while busy", () => {
+  const key = { key: "Enter", busy: true, composing: false, shiftKey: false,
+    altKey: false, metaKey: false, ctrlKey: false };
+  it("keeps plain Enter as send and moves modified Enter to follow-up only in an active run", () => {
+    expect(composerEnterMode({ ...key, platform: "darwin" })).toBe("send");
+    expect(composerEnterMode({ ...key, platform: "darwin", metaKey: true })).toBe("followUp");
+    expect(composerEnterMode({ ...key, platform: "win32", ctrlKey: true })).toBe("followUp");
+    expect(composerEnterMode({ ...key, platform: "linux", ctrlKey: true })).toBe("followUp");
+    expect(composerEnterMode({ ...key, platform: "darwin", ctrlKey: true })).toBe("send");
+    expect(composerEnterMode({ ...key, platform: "darwin", busy: false, metaKey: true })).toBe("send");
+  });
+  it("does not send IME confirmation or Shift+Enter", () => {
+    expect(composerEnterMode({ ...key, composing: true, ctrlKey: true })).toBeNull();
+    expect(composerEnterMode({ ...key, shiftKey: true })).toBeNull();
   });
 });

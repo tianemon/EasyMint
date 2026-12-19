@@ -5,7 +5,7 @@ here=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
 version=$(cat "$here/version")
 case "$version" in ""|*[!0-9A-Za-z.-]*|.*) echo "Invalid MiBo build version" >&2; exit 1;; esac
 if [ "$#" -gt 0 ] && [ "$1" != "$version" ]; then
-  echo "MiBo bundle version does not match the installing EasyMint version." >&2
+  echo "MiBo bundle version does not match the requested MiBo version." >&2
   exit 1
 fi
 deployment_mode=${2:-}

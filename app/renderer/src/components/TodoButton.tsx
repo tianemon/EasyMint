@@ -1,3 +1,4 @@
+import { Check, ListTodo, SquarePen, X } from "lucide-react";
 import type {MintBotApi} from "@shared/mintbot";
 import { appText } from "../lib/i18n";
 import { uiText, useUiLocale } from "../lib/i18n";
@@ -103,14 +104,14 @@ const TodoPanel = memo(function TodoPanel({store,active,title=uiText("ui.ChatBlo
         className={placement==="toolbar"?"sb-menu-btn relative":"inp-icon-btn relative"}
         disabled={!active}
         aria-label={title}
-        title={title}
+        data-em-tooltip={title}
         aria-haspopup="dialog"
         aria-controls={open ? panelId : undefined}
         aria-expanded={open}
         onClick={() => setOpen((v) => !v)}
       >
         {/* 用户待办图标(lucide list-todo):方框勾选清单 */}
-        <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round"><path d="M13 5h8"/><path d="M13 12h8"/><path d="M13 19h8"/><path d="m3 17 2 2 4-4"/><rect x="3" y="4" width="6" height="6" rx="1"/></svg>
+        <ListTodo size={18} strokeWidth={1.8} aria-hidden="true" />
         {openCount > 0 && (
           <span className="absolute top-0 -right-[3px] min-w-[11px] h-[11px] px-0.5 rounded-full bg-accent text-text-inverse text-[8px] font-semibold leading-[11px] text-center pointer-events-none">
             {openCount}
@@ -160,7 +161,7 @@ const TodoPanel = memo(function TodoPanel({store,active,title=uiText("ui.ChatBlo
                     disabled={saving}
                     onClick={() => change(()=>store.toggle(t))}
                   >
-                    <svg width="9" height="9" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="3.5" strokeLinecap="round" strokeLinejoin="round"><path d="M20 6L9 17l-5-5"/></svg>
+                    <Check size={9} strokeWidth={3.5} aria-hidden="true" />
                   </button>
                   {editing?.item.id === t.id ? (
                     <div className="flex-1 min-w-0 space-y-1.5">
@@ -182,11 +183,11 @@ const TodoPanel = memo(function TodoPanel({store,active,title=uiText("ui.ChatBlo
                       className={`flex-1 min-w-0 text-left text-xs leading-relaxed break-words ${t.status === "done" ? "text-text-muted line-through" : "text-text-primary"}`}
                       onClick={() => setExpandedId(value => value === t.id ? null : t.id)}>{t.title}</button>
                   )}
-                  <button type="button" aria-label={uiText("menu.edit")} title={uiText("menu.edit")}
+                  <button type="button" aria-label={uiText("menu.edit")} data-em-tooltip={uiText("menu.edit")}
                     disabled={saving} className="text-text-muted hover:text-text-primary shrink-0 mt-0.5 disabled:opacity-40"
                     onClick={() => { setEditing({ item:t, title:t.title }); setErr(null); }}>
                     {/* User supplied Lucide square-pen, scaled to match the row controls. */}
-                    <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="M12 3H5a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-7"/><path d="M18.375 2.625a1 1 0 0 1 3 3l-9.013 9.014a2 2 0 0 1-.853.505l-2.873.84a.5.5 0 0 1-.62-.62l.84-2.873a2 2 0 0 1 .506-.852z"/></svg>
+                    <SquarePen size={13} aria-hidden="true" />
                   </button>
                   <button
                     type="button"
@@ -196,7 +197,7 @@ const TodoPanel = memo(function TodoPanel({store,active,title=uiText("ui.ChatBlo
                     disabled={saving}
                     onClick={() => { void change(()=>store.remove(t),()=>{if(editing?.item.id===t.id)setEditing(null);}); }}
                   >
-                    <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round"><path d="M18 6L6 18M6 6l12 12"/></svg>
+                    <X size={11} aria-hidden="true" />
                   </button>
                 </div>
                 {expandedId === t.id && t.note && (

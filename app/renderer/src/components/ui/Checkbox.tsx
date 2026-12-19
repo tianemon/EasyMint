@@ -1,3 +1,4 @@
+import { Check, Minus } from "lucide-react";
 /**
  * 自绘复选框 —— 全项目勾选控件的唯一形态。
  *
@@ -39,13 +40,9 @@ export function Checkbox({ checked, onChange, disabled, className, ariaLabel }: 
       }}
     >
       {mixed ? (
-        <svg width="8" height="8" viewBox="0 0 8 8" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round">
-          <path d="M1.6 4h4.8" />
-        </svg>
+        <Minus size={8} strokeWidth={3.5} aria-hidden="true" />
       ) : on ? (
-        <svg width="9" height="9" viewBox="0 0 10 10" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
-          <path d="M1.8 5.2l2.1 2.1L8.2 2.9" />
-        </svg>
+        <Check size={9} strokeWidth={3.5} aria-hidden="true" />
       ) : null}
     </button>
   );

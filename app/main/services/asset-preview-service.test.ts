@@ -127,3 +127,12 @@ describe("local asset previews", () => {
     expect(await (await fetch(next.url)).text()).toBe("preview");
   });
 });
+
+it("supports media seeking without returning unrelated bytes",async()=>{
+  write("index.html", "page");write("clip.mp4", "0123456789");
+  const url = new URL("clip.mp4", (await createAssetPreview(project,"index.html")).url);
+  const part = await fetch(url,{headers:{Range:"bytes=2-4"}});
+  expect(part.status).toBe(206);expect(part.headers.get("content-range")).toBe("bytes 2-4/10");
+  expect(await part.text()).toBe("234");
+  expect((await fetch(url,{headers:{Range:"bytes=12-"}})).status).toBe(416);
+});

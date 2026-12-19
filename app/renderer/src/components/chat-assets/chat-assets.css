@@ -631,8 +631,8 @@
   z-index: calc(var(--z-index-float) + 1);
 }
 @media (max-width: 1120px) {
-  .shell-v3:has(> .em-asset-panel) > .sidebar {
-    width: clamp(180px, 22vw, 246px);
+  .shell-v3:has(> .em-asset-panel) {
+    --em-workspace-rail: clamp(180px, 22vw, 246px);
   }
 }
 .shell-v3:has(> .em-asset-panel) .chat-corner-actions {

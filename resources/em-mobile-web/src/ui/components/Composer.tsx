@@ -128,10 +128,7 @@ export function Composer(props: ComposerProps): React.ReactElement {
         <div className="composer-toolbar">
           <button type="button" className={`composer-tool${control === 'attachment' ? ' is-active' : ''}`}
             aria-label="添加附件" onClick={() => toggle('attachment')}>
-            <svg width={16} height={16} viewBox="0 0 24 24" fill="none" stroke="currentColor"
-              strokeWidth={1.8} strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-              <path d="M21.44 11.05 12.25 20.24a6 6 0 0 1-8.49-8.49l9.19-9.19a4 4 0 0 1 5.66 5.66l-9.2 9.19a2 2 0 0 1-2.83-2.83l8.49-8.48" />
-            </svg>
+            <Icon name="clip" size={16} />
           </button>
           <span className="composer-spacer" />
           <button type="button"

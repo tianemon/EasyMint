@@ -2,6 +2,9 @@ import type { WatchChange, WatchListRow } from "./mintbot-watch";
 import type { PreparedRole, TemplateProfile } from "./agent-templates";
 import type { ThinkingLevelValue } from "./thinking-levels";
 
+export const MINTBOT_MIN_COMPACTION_TOKENS = 300_000;
+export const MINTBOT_MAX_COMPACTION_TOKENS = 500_000;
+export const DEFAULT_MINTBOT_COMPACTION_TOKENS = MINTBOT_MAX_COMPACTION_TOKENS;
 export const MINTBOT_THINKING = ["off", "low", "medium", "high"] as const;
 export const DEFAULT_MINTBOT_NAME = "MiBo";
 export const MINTBOT_NAP_STYLE = "catgirl-nap";
@@ -14,7 +17,7 @@ export interface MintBotWorkerSettings { model?: MintBotModelRef; thinking?: str
 export type MintBotChatThinking = typeof MINTBOT_THINKING[number];
 export const DEFAULT_MINTBOT_THINKING: MintBotChatThinking = "low";
 
-export interface MintBotRoleSettings { personality: string; rules: string }
+export interface MintBotRoleSettings { rules: string }
 export interface MintBotRoleSnapshot extends MintBotRoleSettings { revision: string }
 
 export interface MintBotProfile {
@@ -23,6 +26,7 @@ export interface MintBotProfile {
   model?: MintBotModelRef;
   chatThinking?: MintBotChatThinking;
   automaticFollowUps?: boolean;
+  contextCompactionThresholdTokens?: number;
 }
 
 export interface MintBotQuote {ref:string;role:"user"|"assistant";text:string;truncated?:true}
@@ -55,7 +59,9 @@ export interface MintBotCompanionState {
   notice?: { sequence:number; outcome:"completed"|"failed" };
 }
 export interface MintBotBoundary {generation:string;sequence:number}
+export type MintBotPinEdge = "left" | "right";
 export interface MintBotChatMessage extends MintBotMessage {
+  pinEdge?: MintBotPinEdge;
   /** Host observed a successful provider response for this user input. Not queue admission. */
   read?: boolean;
   ref: string;
@@ -97,7 +103,7 @@ export interface MintBotTopicView {
   hasOlder: boolean;
 }
 
-export type MintBotPinnedChecklist=import("./pin-checklist").PinChecklist & { id:string;ref:string };
+export type MintBotPinnedChecklist=import("./pin-checklist").PinChecklist & { id:string;ref:string;pinEdge?:MintBotPinEdge };
 export interface MintBotView extends MintBotBoundary, MintBotHistoryPage {
   profile: MintBotProfile;
   /** Absent on hosts predating conversation pins. */
@@ -106,6 +112,7 @@ export interface MintBotView extends MintBotBoundary, MintBotHistoryPage {
   supportsUserReactions?:true;
   supportsPinCheckReceipt?:true;
   /** The host durably accepts more input without interrupting the current reply. */
+  supportsVoiceHandoff?: boolean;
   supportsContinuousChat?: boolean;
   /** Accepted inputs visible in this view which have not yet been claimed. */
   queuedRequestIds?: string[];
@@ -120,17 +127,23 @@ export interface MintBotView extends MintBotBoundary, MintBotHistoryPage {
 }
 
 export interface MintBotApi {
+  petPreviewAsset?(style:MintBotStyle):Promise<ArrayBuffer>;
   desktopCompanion?: import("./mibo-desktop-companion").MiBoDesktopCompanionApi;
   voiceAlpha?: import("./mibo-voice").MintBotVoiceAlpha;
   availability(mode?: "history"):Promise<MintBotAvailability>;
   configure(change:MintBotAvailability & {clear:boolean}):Promise<void>;
   activity():Promise<void>;
   profile(): Promise<MintBotProfile>;
-  roleSettings(): Promise<MintBotRoleSnapshot>;
-  saveRoleSettings(role: MintBotRoleSettings | null, revision: string): Promise<MintBotRoleSnapshot>;
+  personaSettings?(instanceId?:string):Promise<import("./mibo-persona").InteractionSnapshot>;
+  previewPersona?(input:import("./mibo-persona").InteractionPreview|import("./mibo-persona").InteractionRefinement,instanceId?:string):Promise<string>;
+  savePersonaSettings?(edit:import("./mibo-persona").InteractionEdit,instanceId?:string):Promise<import("./mibo-persona").InteractionSnapshot>;
+  resetPersonalization(instanceId:string):Promise<{reset:true}>;
+  roleSettings(instanceId?:string): Promise<MintBotRoleSnapshot>;
+  saveRoleSettings(role: MintBotRoleSettings | null, revision: string, instanceId?:string): Promise<MintBotRoleSnapshot>;
   unread(): Promise<number>;
   companionState(): Promise<MintBotCompanionState>;
   onCompanionChanged(listener: (state:MintBotCompanionState) => void): () => void;
+  petPacks?(request:import("./mibo-pet-packs").PackRequest,instanceId:string):Promise<import("./mibo-pet-packs").PackView>;
   listTodos():Promise<import("./mintbot-todo").MintBotTodo[]>;
   mutateTodo(change:import("./mintbot-todo").MintBotTodoChange,instanceId?:string):Promise<import("./mintbot-todo").MintBotTodo|null>;
   setPinChecklist(change:{generation:string;ref:string;items:string[]}|{generation:string;id:string;remove:true}):Promise<boolean>;
@@ -139,8 +152,12 @@ export interface MintBotApi {
   setPin(change:{generation:string;ref:string;pinned:boolean}):Promise<boolean>;
   markRead(generation: string, replyCount: number): Promise<boolean>;
   saveAppearance(style:MintBotStyle):Promise<MintBotStyle>;
-  saveProfile(name?: string, preferences?: { style?: MintBotStyle; chatThinking?: MintBotChatThinking; model?: MintBotModelRef | null; automaticFollowUps?: boolean }): Promise<MintBotProfile>;
+  saveProfile(name?: string, preferences?: { style?: MintBotStyle; chatThinking?: MintBotChatThinking; model?: MintBotModelRef | null; automaticFollowUps?: boolean; contextCompactionThresholdTokens?: number }): Promise<MintBotProfile>;
   clearHistory(expected: MintBotAvailability): Promise<void>;
+  backgroundPersonalization?(instanceId:string,enabled?:boolean|{memory:boolean}):Promise<{
+    configured:boolean;enabled:boolean;memoryEnabled:boolean;dailyRequests?:number;
+    usage?:{calls:number;pending:number;failed:boolean};
+  }>;
   readMemory(): Promise<import("./memory").MemoryDocument>;
   saveMemory(content: string, hash: string): Promise<import("./memory").MemoryDocument>;
   onMemoryChanged(listener: () => void): () => void;
@@ -155,6 +172,15 @@ export interface MintBotApi {
   providers(): Promise<import("./platform-presets").ApiProvidersData>;
   saveProviders(data: import("./platform-presets").ApiProvidersData, instanceId?: string): Promise<import("./platform-presets").ApiProvidersData>;
   onProviderSettingsChanged(listener: () => void): () => void;
+  onGroupTrafficAlert?(listener: (group: import("./mibo-connections").MiBoGroupTraffic) => void): () => void;
+  beginWeixinLogin(input: import("./mibo-connections").MiBoWeixinLoginRequest): Promise<import("./mibo-connections").MiBoHostConnections>;
+  submitWeixinLoginPin(input: import("./mibo-connections").MiBoWeixinLoginPin): Promise<import("./mibo-connections").MiBoHostConnections>;
+  cancelWeixinLogin(input: import("./mibo-connections").MiBoWeixinLoginCancel): Promise<import("./mibo-connections").MiBoHostConnections>;
+  hostConnections(): Promise<import("./mibo-connections").MiBoHostConnections>;
+  hostGroupResources(input: import("./mibo-group-resources").GroupResourceTarget & import("./mibo-group-resources").GroupResourceAction): Promise<import("./mibo-group-resources").GroupResources>;
+  saveHostConnection(input: import("./mibo-connections").MiBoSaveHostConnection | import("./mibo-connections").MiBoSaveGroupDefaults): Promise<import("./mibo-connections").MiBoHostConnections>;
+  recognizeConnectionImage?(png: ArrayBuffer): Promise<Array<{ text: string; confidence: number; x: number; y: number; width: number; height: number }> | null>;
+  clearHostConnectionHistory(input: import("./mibo-connections").MiBoClearHostConnectionHistory): Promise<import("./mibo-connections").MiBoHostConnections>;
   hostWebSettings(): Promise<import("./web-access").MiBoWebStatus>;
   saveHostWebSettings(data: import("./web-access").MiBoWebUpdate): Promise<import("./web-access").MiBoWebStatus>;
   providerCatalog(provider: string): Promise<import("./mibo-runtime").MiBoProviderCatalog>;
@@ -183,6 +209,7 @@ export interface MintBotApi {
   topic(topicId: string, historyLimit?: number): Promise<MintBotTopicView>;
   refreshTasks(): Promise<void>;
   openDelivery(id: string): Promise<void>;
+  browseDelivery(id: string): Promise<void>;
   previewDelivery(id: string): Promise<import("./chat-assets").AssetPreview>;
   releaseDeliveryPreview(url: string): Promise<void>;
   listTasks(): Promise<MintBotTaskSummary[]>;
@@ -294,6 +321,8 @@ export interface MintBotTaskRun extends MintBotTaskSummary {
   reportPath?: string;
   noWeb?: boolean;
   receivedDay?: string;
+  /** Source days for a worker continuation assembled from separate request parts. Host-only. */
+  instructionDays?: {start:number; end:number; day?:string}[];
   followUpDay?: string;
   result?: string;
   error?: string;

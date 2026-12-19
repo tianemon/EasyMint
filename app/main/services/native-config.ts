@@ -1,3 +1,4 @@
+import { codexContextWindows } from "../../shared/codex-context";
 import { AUTO_MODEL_ID, CUSTOM_IMAGE_PREFIX, parseNativeAiSettings } from "../../shared/native-ai";
 import { configureAutoModelRouting, hasBusyRoutingSession } from "./auto-model-routing";
 import { syncCustomImageProviders } from "./custom-image-provider";
@@ -532,7 +533,27 @@ export class NativeConfig {
           });
           if (next.length) raw.models = next; else delete raw.models;
         }
-        // Overrides not exposed by this UI remain untouched.
+        // Only stock Codex GPT window options are editable. Preserve every other Pi override.
+        if (this.store.useMintModelDefaults && id === "openai-codex" && cfg.modelOverrides !== undefined) {
+          const overrides = { ...raw.modelOverrides };
+          const custom = new Set(normalizeExtraModels(cfg.extraModels).map(m => m.id));
+          for (const [modelId, params] of Object.entries(cfg.modelOverrides)) {
+            if (custom.has(modelId)) continue;
+            const value = params.contextWindow;
+            if (value === undefined || value === overrides[modelId]?.contextWindow) continue;
+            const choices = codexContextWindows(id, modelId, getProviderStaticModels(id).get(modelId)?.contextWindow);
+            if (!choices.length) continue;
+            if (!choices.includes(value)) throw new Error(`Codex 上下文窗口仅支持 ${choices.map(window => `${window / 1000}K`).join("、")}`);
+            const [sdkDefault] = choices;
+            const next = { ...overrides[modelId] };
+            if (value === sdkDefault) delete next.contextWindow;
+            else next.contextWindow = value;
+            if (Object.keys(next).length) overrides[modelId] = next;
+            else delete overrides[modelId];
+          }
+          if (Object.keys(overrides).length) raw.modelOverrides = overrides;
+          else delete raw.modelOverrides;
+        }
         ensureNativeProvider(raw);
         models.providers[id] = raw;
         if (cfg.authType !== "oauth" && cfg.apiKey !== previous?.apiKey) {

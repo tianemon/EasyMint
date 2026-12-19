@@ -1,7 +1,9 @@
+import { MessageSquare, Minus, Pin as LucidePin, X } from "lucide-react";
 import {plainMarkdownPreview} from "../lib/markdown-preview";
-import { createContext, useContext, useEffect, useRef, useCallback, useMemo, useState } from "react";
+import { createContext, useContext, useEffect, useRef, useCallback, useMemo, useState, type MouseEvent } from "react";
 import { usePinStore, type Pin } from "../stores/pin-store";
 import { TextBlockView } from "./ChatBlocks";
+import { ReplyAssetLinks } from "./chat-assets/asset-context";
 import { PinChecklist, useChecklistDelivery, type ChecklistDeliveryResult, type ChecklistDispatch } from "./PinChecklist";
 import { uiText } from "../lib/i18n";
 
@@ -31,8 +33,10 @@ const RESIZE_STYLES: Record<ResizeDir, string> = {
 
 interface Viewport {
   store:typeof usePinStore;
+  collapseEdge?: "left" | "right";
   sendResult?:(id:string,text:string,dispatch:ChecklistDispatch)=>Promise<ChecklistDeliveryResult>;
   jump?:(entryId:string)=>void;
+  linksByEntry?:ReadonlyMap<string, ReadonlyMap<string, string>>;
   check?:(sessionId:string,id:string,item:string,checked:boolean)=>unknown;
 }
 const ViewportContext=createContext<Viewport>({store:usePinStore});
@@ -44,12 +48,7 @@ interface PinLayerProps {
 /** 图钉图标（Lucide pin 风格：帽沿收腰 + 贯穿针） */
 export function PinIcon({ className }: { className?: string }): JSX.Element {
   return (
-    <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.3" strokeLinecap="round" strokeLinejoin="round" className={className}>
-      {/* 针：从钉帽底部中心向下贯穿 */}
-      <path d="M8 11.3V15" />
-      {/* 钉帽：顶部锚沿 → 收腰 → 底部斜收，外接弧线圆润 */}
-      <path d="M6 7.2a1.33 1.33 0 0 1-.74 1.19l-1.19.6A1.33 1.33 0 0 0 3.33 10.16v.51a.67.67 0 0 0 .67.67h8a.67.67 0 0 0 .67-.67v-.51a1.33 1.33 0 0 0-.74-1.2l-1.19-.6a1.33 1.33 0 0 1-.74-1.2V4.67a.67.67 0 0 1 .67-.67 1.33 1.33 0 0 0 0-2.67H5.33a1.33 1.33 0 0 0 0 2.67.67.67 0 0 1 .67.67z" />
-    </svg>
+    <LucidePin className={className} aria-hidden="true" />
   );
 }
 
@@ -64,8 +63,14 @@ interface PinCardProps {
   colorIdx: number;
 }
 
+// Local Markdown links use href="#". Without the project preview handler
+// (e.g. standalone MiBo), following it would replace the workspace route.
+function preventPinFileNavigation(e: MouseEvent) {
+  if (e.target instanceof Element && e.target.closest("a[data-em-file],a[data-em-asset]")) e.preventDefault();
+}
+
 function PinCard({ pin, sessionId, layerRef, onMinimize, colorIdx, delivery }: PinCardProps): JSX.Element {
-  const {store:viewport,jump,check}=useContext(ViewportContext);
+  const {store:viewport,jump,check,linksByEntry}=useContext(ViewportContext);
   const cardRef = useRef<HTMLDivElement>(null);
   const contentRef = useRef<HTMLDivElement>(null);
   const checkPending = useRef(false);
@@ -247,39 +252,42 @@ function PinCard({ pin, sessionId, layerRef, onMinimize, colorIdx, delivery }: P
     >
       {/* 颜色标识条 */}
       <div className={`absolute left-0 top-0 bottom-0 w-[3px] ${CARD_COLORS[colorIdx]}`} />
-      {/* 只保留贴边操作与拖动区域，正文首行不再重复。 */}
+      {/* 编辑后的标题独立显示，未编辑的原文不重复首行。 */}
       <div
         className="flex justify-end items-center gap-1 px-2.5 pt-1.5 cursor-grab active:cursor-grabbing select-none"
         data-pin-controls=""
         onPointerDown={onDragStart}
       >
-        {pin.sourceEntryId && jump && <button type="button" aria-label={uiText("mibo.pinOriginal")} title={uiText("mibo.pinOriginal")}
+        {pin.revision ? <span className="min-w-0 flex-1 truncate text-xs font-medium text-text-primary" data-em-tooltip={pin.title}>{pin.title}</span> : null}
+        {pin.sourceEntryId && jump && <button type="button" aria-label={uiText("mibo.pinOriginal")} data-em-tooltip={uiText("mibo.pinOriginal")}
           className="w-5 h-5 grid place-items-center rounded text-text-secondary hover:bg-surface-hover hover:text-text-primary"
           onPointerDown={e=>e.stopPropagation()} onClick={()=>jump(pin.sourceEntryId!)}>
-          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.6" className="w-3.5 h-3.5" aria-hidden="true"><path d="M9 18H6a3 3 0 0 1-3-3V6a3 3 0 0 1 3-3h12a3 3 0 0 1 3 3v9a3 3 0 0 1-3 3h-4l-5 4z"/></svg>
+          <MessageSquare strokeWidth={1.6} className="w-3.5 h-3.5" aria-hidden="true" />
         </button>}
         <button
           className="w-5 h-5 flex items-center justify-center rounded-[var(--radius-lg)] text-text-secondary hover:text-text-primary hover:bg-surface-hover transition-colors"
          
           onPointerDown={(e) => e.stopPropagation()}
-          aria-label={uiText("pin.collapse")} title={uiText("pin.collapse")} onClick={onMinimize}
+          aria-label={uiText("pin.collapse")} data-em-tooltip={uiText("pin.collapse")} onClick={onMinimize}
         >
-          <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" className="w-3 h-3"><path d="M3 8h10" /></svg>
+          <Minus className="w-3 h-3" aria-hidden="true" />
         </button>
         <button
           className="w-5 h-5 flex items-center justify-center rounded-[var(--radius-lg)] text-text-secondary hover:text-text-primary hover:bg-surface-hover transition-colors"
          
           onPointerDown={(e) => e.stopPropagation()}
-          aria-label={uiText("ui.SessionHistory.unpin")} title={uiText("ui.SessionHistory.unpin")} onClick={() => viewport.getState().removePin(sessionId, pin.id)}
+          aria-label={uiText("ui.SessionHistory.unpin")} data-em-tooltip={uiText("ui.SessionHistory.unpin")} onClick={() => viewport.getState().removePin(sessionId, pin.id)}
         >
-          <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" className="w-3 h-3"><path d="M4 4l8 8M12 4L4 12" /></svg>
+          <X className="w-3 h-3" aria-hidden="true" />
         </button>
       </div>
       {/* 内容区：Markdown 快照，超高滚动 */}
-      <div ref={contentRef} className="px-3 pt-1 pb-2 overflow-y-auto selectable" style={pin.height ? { height: pin.height } : { maxHeight: layer ? layer.clientHeight * 0.4 : "40vh" }}>
+      <div ref={contentRef} data-pin-content="" onClick={preventPinFileNavigation} onAuxClick={preventPinFileNavigation} className="px-3 pt-1 pb-2 overflow-y-auto selectable" style={pin.height ? { height: pin.height } : { maxHeight: layer ? layer.clientHeight * 0.4 : "40vh" }}>
         {pin.checklist
           ? <PinChecklist checklist={pin.checklist} delivery={delivery} onCheck={checkItem} readOnly={checking || !check}/>
-          : <TextBlockView block={{ kind: "text", text: pin.content }} />}
+          : <ReplyAssetLinks.Provider value={pin.sourceEntryId ? linksByEntry?.get(pin.sourceEntryId) : undefined}>
+            <TextBlockView block={{ kind: "text", text: pin.content }} />
+          </ReplyAssetLinks.Provider>}
         {checkError && <p className="mt-1 text-xs text-danger" role="alert">{uiText("pin.checklist.saveFailed")}</p>}
       </div>
       {/* 四周/拐角 resize 拖拽区（透明，hover 显示光标） */}
@@ -298,6 +306,7 @@ function PinCard({ pin, sessionId, layerRef, onMinimize, colorIdx, delivery }: P
 // ── 书签贴纸 ─────────────────────────────────────────
 
 function visiblePinTitle(pin:Pin):string {
+  if (pin.revision && pin.title) return pin.title;
   return (pin.content?plainMarkdownPreview(pin.content,true).slice(0,60):"")
     || plainMarkdownPreview(pin.title,true) || uiText("ui.pin-store.note");
 }
@@ -408,7 +417,8 @@ function PinTab({ pin, sessionId, layerRef, slotY, colorIdx }: PinTabProps): JSX
 
 // ── 悬浮层 ───────────────────────────────────────────
 
-export function PinLayer({sessionId,messages,onJump,onMissing,sendResult}:{
+export function PinLayer({sessionId,messages,onJump,onMissing,sendResult,linksByEntry}:{
+  linksByEntry?:Viewport["linksByEntry"];
   sessionId:string;
   sendResult?:Viewport["sendResult"];
   messages:readonly {id:number;entryId?:string}[];
@@ -435,7 +445,7 @@ export function PinLayer({sessionId,messages,onJump,onMissing,sendResult}:{
     return ()=>{live=false;off?.();};
   }, [sessionId]);
 
-  return <SharedPinLayer sessionId={sessionId} store={usePinStore} sendResult={sendResult} jump={jump} check={window.electronAPI?.pin?.check}/>;
+  return <SharedPinLayer sessionId={sessionId} store={usePinStore} collapseEdge="right" sendResult={sendResult} jump={jump} linksByEntry={linksByEntry} check={window.electronAPI?.pin?.check}/>;
 }
 
 export function SharedPinLayer({sessionId,...view}:Viewport & PinLayerProps){
@@ -443,7 +453,7 @@ export function SharedPinLayer({sessionId,...view}:Viewport & PinLayerProps){
 }
 
 function PinSurface({sessionId}:PinLayerProps){
-  const {store:viewport}=useContext(ViewportContext);
+  const {store:viewport,collapseEdge}=useContext(ViewportContext);
   const pins = viewport((s) => s.pinsBySession[sessionId]) || EMPTY_PINS;
   const layerRef = useRef<HTMLDivElement>(null);
 
@@ -461,12 +471,12 @@ function PinSurface({sessionId}:PinLayerProps){
     return slots;
   }, [pins]);
 
-  // 新便签（x==-1 && y==-1 未定位标记）分配默认位置：右上角错开堆叠，分配后持久化。
+  // 给初始展开的便签分配卡片位置；初始贴边的便签继续沿用上面的贴纸槽位。
   // 注意:不能只用 x<0 判断——便签拖出左边缘隐藏时 x 也为负,会被误当成新便签拉回右上角
   useEffect(() => {
     const el = layerRef.current;
     if (!el) return;
-    const unpositioned = pins.filter((p) => p.x === -1 && p.y === -1);
+    const unpositioned = pins.filter((p) => !p.minimized && p.x === -1 && p.y === -1);
     if (unpositioned.length === 0) return;
     const store = viewport.getState();
     const positionedCount = pins.length - unpositioned.length;
@@ -477,16 +487,16 @@ function PinSurface({sessionId}:PinLayerProps){
     store.persistPins(sessionId);
   }, [pins, sessionId]);
 
-  // 折叠为贴纸：吸附到最近边缘（左右距近者），高度沿用卡片当前位置（与拖动吸附同一口径）
+  // 折叠为贴纸：Mint 固定收至右边，未指定时吸附到最近边缘，高度沿用卡片当前位置（与拖动吸附同一口径）
   const handleMinimize = useCallback((pinId: string) => {
     const el = layerRef.current;
     if (!el) return;
     const pin = viewport.getState().pinsBySession[sessionId]?.find((p) => p.id === pinId);
     if (!pin) return;
     const cardW = pin.width || CARD_W;
-    const edge: "left" | "right" = pin.x < el.clientWidth - pin.x - cardW ? "left" : "right";
+    const edge = collapseEdge ?? (pin.x < el.clientWidth - pin.x - cardW ? "left" : "right");
     viewport.getState().minimizePin(sessionId, pinId, edge, pin.y);
-  }, [sessionId]);
+  }, [sessionId, viewport, collapseEdge]);
 
   return (
     // z-dialog：高过 ChatPanel 内的常规工作区浮层（输入历史按钮 z-float=40），

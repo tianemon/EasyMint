@@ -26,7 +26,7 @@ it("recovers the actual read-tool image from a reopened session after the source
     if (!entry || entry.type !== "message") throw new Error("tool result missing");
     const onEvent = vi.fn();
     bridgeSessionEvents({ type: "message_start", message: entry.message } as AgentSessionEvent,
-      { onEvent, setPendingResult: vi.fn(), getSession: () => null });
+      { onEvent });
     expect(onEvent).toHaveBeenCalledWith(expect.objectContaining({ toolCallId: "call-1", imageCount: 1, images: [image] }));
   } finally {
     rmSync(dir, { recursive: true, force: true });

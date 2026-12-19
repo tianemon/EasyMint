@@ -18,7 +18,7 @@ function fixture() {
   rootPaths.push(root);
   return { root, store: new Store(root) };
 }
-it("routes write-only credentials through the paired manager without probing the provider", async () => {
+it("routes write-only credentials across paired personal clients without probing the provider", async () => {
   const { root, store } = fixture();
   const fetch = vi.fn();
   vi.stubGlobal("fetch", fetch);
@@ -35,11 +35,12 @@ it("routes write-only credentials through the paired manager without probing the
     const next = { ...view, keys: { tavily: "fixture-key-use-on-host" } };
     const { configured: _, ...draft } = next;
     const change = { method: "save-host-web-settings", args: [draft] };
-    await expect(rpcRequest(url, "/chat", other.credential, read)).rejects.toThrow("管理设备");
-    await expect(rpcRequest(url, "/chat", other.credential, change)).rejects.toThrow("管理设备");
+    await expect(rpcRequest(url, "/chat", other.credential, read)).resolves.toEqual(view);
+    await expect(rpcRequest(url, "/chat", other.deviceCredential, change)).rejects.toThrow("配对");
     await expect(rpcRequest(url, "/chat", undefined, change)).rejects.toThrow("配对");
     expect(fetch).not.toHaveBeenCalled();
-    const result = await rpcRequest(url, "/chat", owner.credential, change);
+    const result = await rpcRequest(url, "/chat", other.credential, change);
+    await expect(rpcRequest(url, "/chat", owner.credential, read)).resolves.toEqual(result);
     expect(result).toMatchObject({ configured: { tavily: true } });
     expect(JSON.stringify(result)).not.toContain("fixture-key-use-on-host");
     expect(fetch).not.toHaveBeenCalled();
