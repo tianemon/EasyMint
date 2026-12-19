@@ -4,9 +4,9 @@
   var REPO = 'tianemon/EasyMint';
 
   var MATCH = {
-    mac: /EasyMint-macOS-arm64\.dmg$/i,
-    win: /EasyMint-windows-x64\.exe$/i,
-    linux: /EasyMint-linux-x86_64\.AppImage$/i
+    mac: /^EasyMint-macos-arm64(?:-\d+\.\d+\.\d+)?\.dmg$/i,
+    win: /^EasyMint-windows-x64(?:-\d+\.\d+\.\d+)?\.exe$/i,
+    linux: /^EasyMint-linux-x86_64(?:-\d+\.\d+\.\d+)?\.AppImage$/i
   };
 
   function applyVersion(tagName, assets) {

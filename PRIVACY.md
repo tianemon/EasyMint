@@ -28,7 +28,7 @@ MiBo chat history from that host and keep a local copy.
 
 #### 2.1 AI provider (required — configured by you)
 
-Every model call goes directly from your machine to the endpoint of the provider you selected
+In development sessions, model calls go directly from your computer to the endpoint of the provider you selected
 (Anthropic, OpenAI, DeepSeek, Google Gemini, OpenRouter, or a custom OpenAI/Anthropic-compatible
 endpoint you enter). The project never proxies or relays these requests, and never receives a copy.
 
@@ -76,8 +76,7 @@ are downloaded from GitHub Releases.
 
 #### 2.5 Local-network connections (optional)
 
-The mobile client and the cross-device project transfer discover each other over the local network
-and communicate directly, peer to peer — no relay server. Payloads are encrypted with
+Mobile access to desktop development sessions and local-network project transfers connect directly over the local network, without a project-operated relay. Payloads are encrypted with
 P-256 ECDH + AES-256-GCM; the desktop side does not send project absolute paths or API keys to the
 phone.
 
@@ -91,8 +90,17 @@ domain allow-list in the standard permission mode.
 
 When MiBo runs on another computer or server, messages and attachments you send go to that host.
 MiBo's model requests are made from the host to its configured provider. If you choose to reuse a
-local provider, its settings and API key are copied to the host. Paired devices can grant MiBo access
-to their registered projects and manage that access in MiBo's device settings.
+local provider, its settings and API key are copied to the host. Paired computers have separate controls for registered projects and computer operations. Enabling computer operations lets MiBo run sandboxed commands on that computer; those commands can read ordinary files and environment variables beyond the directories allowed for sending files back to chat.
+The Android app connects to the selected MiBo host after pairing; it does not route its MiBo chats through
+the desktop computer. Files you choose to download for preview may be cached on your phone.
+
+When you connect a messaging platform, messages and supported attachments delivered by that platform can reach your MiBo host. Owner direct messages can share your private MiBo context; groups have separate histories. If you enable forwarding, matching group messages may appear in your private conversation. Enabling model-decided replies can send ordinary group messages to your configured model provider even when MiBo does not reply in the group.
+
+#### 2.8 MiBo voice calls (optional)
+
+The calling device sends and receives call audio directly with the configured voice provider. The MiBo
+host does not relay call audio or receive the device's voice API key. The host may receive written task
+requests, voice transcripts and call records to support chat and task continuity. Its text model is configured separately.
 
 ### 3. What EasyMint does NOT do
 
@@ -210,7 +218,7 @@ OpenRouter，或你自己填的 OpenAI / Anthropic 兼容接口）。项目方�
 
 #### 2.5 局域网连接（可选）
 
-手机端与跨设备迁移通过局域网互相发现、点对点直连，不经任何中转服务器；载荷用 P-256 ECDH +
+手机访问桌面开发会话和局域网项目迁移使用局域网直连，不经项目方中转；载荷用 P-256 ECDH +
 AES-256-GCM 加密，电脑不会把项目绝对路径或 API 密钥发给手机。
 
 #### 2.6 沙盒内执行的命令
@@ -220,7 +228,13 @@ AES-256-GCM 加密，电脑不会把项目绝对路径或 API 密钥发给手机
 
 #### 2.7 MiBo 主机与配对设备（可选）
 
-MiBo 运行在另一台电脑或服务器上时，你发送的消息与附件会到达该主机。MiBo 由主机向配置的供应商发起模型请求。选择复用本机供应商时，其配置和 API Key 会复制到主机。已配对的设备可以授权 MiBo 访问本机登记的项目，并在 MiBo 的设备设置中管理授权。
+MiBo 运行在另一台电脑或服务器上时，你发送的消息与附件会到达该主机。MiBo 由主机向配置的供应商发起模型请求。选择复用本机供应商时，其配置和 API Key 会复制到主机。配对电脑分别授权「操作项目」和「操作电脑」。开启「操作电脑」后，MiBo 能在这台电脑上运行沙盒命令；命令可读取环境变量和普通文件，不限于允许传回聊天的文件目录。Android 完成配对后连接所选 MiBo 主机，MiBo 聊天不经过桌面电脑转发。用户点开下载的预览文件可能缓存在手机上。
+
+连接消息平台后，该平台投递的消息和支持的附件可到达 MiBo 主机。已绑定本人的私聊可接续私人主会话，各群使用独立上下文。开启转发后，符合规则的群消息可进入私人主会话。开启自主接话后，即使没有在群里回复，普通群消息也可能已发送给配置的模型供应商。
+
+#### 2.8 MiBo 语音通话（可选）
+
+通话设备直接与所配置的语音供应商收发音频。MiBo 主机不转发通话音频，也不接收设备上的语音 API Key。为接续文字对话和任务，主机可能接收文字任务、通话转写与通话记录；主机使用独立配置的文字模型。
 
 ### 3. EasyMint 不做的事
 

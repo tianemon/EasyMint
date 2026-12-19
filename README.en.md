@@ -9,50 +9,47 @@
 
 <h1 align="center">EasyMint · MiBo</h1>
 
-<p align="center"><strong>An open-source AI coding workspace and a personal agent you can self-host.</strong></p>
+<p align="center"><strong>An open-source AI coding workspace built on Pi, with MiBo, a personal assistant you can self-host.</strong></p>
 
 <p align="center">
   <a href="https://tianemon.github.io/EasyMint/#tour"><strong>Try the interactive demo</strong></a> ·
   <a href="https://github.com/tianemon/EasyMint/releases/latest">Download EasyMint</a> ·
-  <a href="https://github.com/tianemon/EasyMintMobile/releases/tag/v0.3.0">Download for Android</a> ·
   <a href="#deploy-mibo">Deploy MiBo</a>
 </p>
 
-## What you can do
+## Use cases
 
-### Personal use
+### What you can do on your own
 
-- **Build a project of your own.** Describe your idea in EasyMint, try a clickable prototype, and have Mint implement it. You can also open an existing project, run tests, and review the changes from each turn.
-- **Give MiBo work to do in the background.** Ask it to pick up a task at a scheduled time or check a project on an authorized Windows device. Keep chatting while it works, then read the result in the conversation or revisit the task thread.
-- **Use your own server and model.** If hosted assistants such as Dots or Muse are unavailable to you, or you prefer not to pay for another assistant subscription, run MiBo on a small cloud server and use a pay-as-you-go API such as DeepSeek. Hosting is billed separately.
+- **Keep working with your computer off.** Put the files and tools MiBo needs on your own server. Have it check a project on a schedule, then read the result on your phone. To retrieve a file from another computer, that device must be online and grant access.
+- **Coordinate devices from one conversation.** Ask MiBo to find a file on an authorized Windows PC or assign development work to Mint in the relevant project. The task runs in the background and reports back to the MiBo conversation where it started.
+- **Keep acceptance checks in view.** On desktop, Mint and MiBo can pin an interactive checklist in the chat. Check off each item without scrolling back to the original reply.
 
-### Enterprise use
+### What teams can do
 
-- **Deploy in your own environment.** Run MiBo on your network or server, connect the models your team uses, and grant project access per device.
-- **Adapt it to your workflow.** Use MiBo as an open-source Super Agent foundation and connect internal tools and workflows. For example, schedule regular project checks and have MiBo report the results in chat. For custom work, [contact the developer](#contact).
+Run MiBo on an internal development server with your team’s existing project directories, models and tools. See [contact](#contact) for custom integration with your test or deployment workflow.
+
+Multi-host clustering, enterprise-grade permissions and deployment orchestration are future directions and are not included in this release.
+
+## Features and technology
+
+- **Retrieve original files across devices.** MiBo searches authorized folders and sends the original file back to the conversation. The file card shows its size first; downloading or previewing starts when you tap it.
+- **Messaging platforms and groups.** Resume your private MiBo conversation from a linked account on Weixin, QQ or another supported platform. Group conversations have separate histories and roles; you can set rules for forwarding messages to your private conversation. [Platform setup](resources/prompts/mibo-handbook/channels.md) · [Group settings](resources/prompts/mibo-handbook/groups.md) (Chinese)
+- **Desktop companion.** Choose a character, open its action wheel or ask it to perform in chat. Preview [custom action packs](docs/mibo-pet-packs.md) locally before installing them on the host.
+- **Delegate work and get reports back.** Assign development work to a project on an authorized device. Progress and results return to the MiBo conversation that started the task.
+- **Proactive pins.** On desktop, Mint and MiBo can pin replies that need a decision or reports worth revisiting, so they stay visible in the current conversation.
+- **Confirmation checklists.** A separate kind of pin with individually checkable items. On desktop, when the last check is confirmed by the host, the result can be sent back to the conversation automatically. Android's synced to-dos are a separate feature.
+- **Full-duplex voice.** Use your own OpenAI or Qwen voice API key. Instant responses, interruption, natural backchanneling and expressive feedback come from the selected model. Supported models can also use tools while talking. WebRTC carries the audio; MiBo's host text model is configured separately. [Voice calls and data handling](PRIVACY.md#28-mibo-voice-calls-optional)
 
 ## Interactive demo
 
 [Open the interactive workspace](https://tianemon.github.io/EasyMint/#tour). No install, sign-in or API key is needed. Try creating a project, pairing and assigning a task in MiBo, reviewing a file diff, or queuing a message. The demo uses sample data and does not access your files or devices.
 
-### Product demo
+### Product walkthrough
 
 https://github.com/user-attachments/assets/6f5104ec-d870-46e1-942b-42a9b10dbe99
 
 1:41 · MiBo deployment, background tasks, and the EasyMint workspace. [Watch on the website](https://tianemon.github.io/EasyMint/#demo-video)
-
-## MiBo on Android
-
-Pair your phone with a desktop or self-hosted MiBo host to chat, receive files, and manage to-dos
-
-<p align="center">
-  <a href="https://github.com/tianemon/EasyMintMobile/releases/tag/v0.3.0">
-    <img src="docs/assets/readme/mibo-android.png" width="320" alt="MiBo Android chat preview with sample data in a phone frame" />
-  </a>
-  <br />
-  <sub>Interface preview with sample data</sub><br />
-  <a href="https://github.com/tianemon/EasyMintMobile/releases/tag/v0.3.0"><strong>Download for Android · GitHub Releases</strong></a>
-</p>
 
 ## Quick start
 
@@ -82,7 +79,11 @@ The Windows portable build and Linux releases require manual updates. See [insta
 - **Try it locally:** Open MiBo in the EasyMint sidebar, choose the option to have Mint set it up, and select the local computer.
 - **Keep it running on your own host:** Use a small cloud server or a machine on your LAN. Select an existing SSH connection in the setup flow and follow the prompts. Pair other EasyMint clients to the same host with pairing information. Each device must grant access to its projects.
 
-MiBo has a separate model configuration. EasyMint and MiBo are open source and do not require an app subscription. Model providers, hosting and other third-party services bill separately. See the [server guide](resources/mibo/README.md) (Chinese).
+The desktop installer includes a MiBo deployment bundle. Updating the desktop app does not update a separately deployed host; update that host as well to use new host features. MiBo has a separate model configuration. EasyMint and MiBo are open source and do not require an app subscription. Model providers, hosting and other third-party services bill separately. See the [server guide](resources/mibo/README.md) (Chinese).
+
+### Mobile access
+
+The [released mobile app](https://github.com/tianemon/EasyMintMobile/releases/latest) pairs with EasyMint on the same local network so you can view and continue your computer’s project sessions. Connecting an Android client directly to a self-hosted MiBo is a separate preview feature and requires a compatible client and MiBo host. Check each client’s release notes for what has shipped.
 
 ## Data and permissions
 
@@ -98,4 +99,4 @@ Development files and sessions stay on your computer by default; MiBo conversati
 
 [Open an issue](https://github.com/tianemon/EasyMint/issues) for feedback and bug reports, or join QQ group **730870205** (Chinese).
 
-Teams can use MiBo as an open-source, self-hosted Super Agent foundation and connect their own tools and workflows. For custom deployments or development, contact the developer: [QQ Mail](mailto:811978297@qq.com) · [Gmail](mailto:th811978297@gmail.com).
+For enterprise deployment or custom development, contact the developer: [QQ Mail](mailto:811978297@qq.com) · [Gmail](mailto:th811978297@gmail.com).
