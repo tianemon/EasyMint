@@ -3,20 +3,26 @@
 <p align="center">
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="assets/appicon-dark.png?v=m-quarter" />
-    <img src="assets/appicon-light.png?v=m-quarter" width="72" alt="EasyMint" />
+    <img src="assets/appicon-light.png?v=m-quarter" width="88" alt="EasyMint" />
   </picture>
 </p>
 
-<h1 align="center">EasyMint</h1>
-
-<p align="center"><strong>Build an app with AI on your computer. Send feedback and receive the next build on your phone.</strong></p>
-<p align="center">EasyMint is an open-source AI coding workspace with MiBo, an enterprise-grade Personal Agent platform you can self-host.</p>
+<h1 align="center">EasyMint · MiBo</h1>
 
 <p align="center">
   <a href="https://github.com/tianemon/EasyMint/releases/latest"><img src="https://img.shields.io/github/v/release/tianemon/EasyMint?label=EasyMint%20Desktop&amp;style=for-the-badge&amp;logo=github&amp;logoColor=white&amp;color=1F6FEB" alt="EasyMint desktop release" /></a>
   <a href="https://github.com/tianemon/EasyMintMobile/releases/latest"><img src="https://img.shields.io/github/v/release/tianemon/EasyMintMobile?label=Android&amp;style=for-the-badge&amp;logo=android&amp;logoColor=white&amp;color=237A53" alt="EasyMint Android release" /></a>
+  <a href="resources/mibo/README.md"><img src="https://img.shields.io/badge/MiBo%20Host-0.2.1-8250DF?style=for-the-badge" alt="MiBo Host 0.2.1" /></a>
+</p>
+
+<p align="center">
+  <a href="https://github.com/earendil-works/pi/releases/tag/v1.10.0"><img src="https://img.shields.io/badge/Pi%20SDK-1.10.0-AC5A27?style=flat" alt="Pi SDK 1.10.0" /></a>
+  <a href="https://github.com/electron/electron/releases/tag/v43.8.10"><img src="https://img.shields.io/badge/Electron-43.8.10-214267?style=flat&amp;logo=electron&amp;logoColor=9FEAF9" alt="Electron 43.8.10" /></a>
+  <a href="https://react.dev/"><img src="https://img.shields.io/badge/React-19.3.0-147E9A?style=flat&amp;logo=react&amp;logoColor=61DAFB" alt="React 19.3.0" /></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/License-MIT-64748B?style=flat&amp;logo=opensourceinitiative&amp;logoColor=white" alt="MIT license" /></a>
 </p>
+
+<p align="center"><strong>EasyMint is an open-source AI coding workspace. MiBo is its self-hostable, enterprise-grade Personal Agent platform.</strong></p>
 
 <p align="center"><a href="https://tianemon.github.io/EasyMint/#tour">Try the demo</a> · <a href="https://github.com/tianemon/EasyMint/releases/latest">Download desktop</a> · <a href="https://github.com/tianemon/EasyMintMobile/releases/latest">Get Android</a> · <a href="#deploy-mibo">Deploy MiBo</a></p>
 
@@ -26,27 +32,13 @@
 
 [Try the interactive workspace](https://tianemon.github.io/EasyMint/#tour) with sample data. No installation, sign-in or API key required.
 
-## From idea to delivery
-
-Open a project in **EasyMint** and build it with **Mint**, the project assistant. Away from your desk, ask **MiBo** to delegate changes to Mint on an authorized computer. Progress and files come back to the same conversation.
-
-| Describe your idea | Review the changes |
-| --- | --- |
-| ![GuFa analysis home page](docs/assets/readme/project.jpg) | ![File changes from Mint](docs/assets/readme/review.jpg) |
-| Describe the app and try the prototype in the built-in browser before refining it. | Open the change card, review each file’s diff, then keep or undo the edits. |
-
-| Send a screenshot | Host your own assistant |
-| --- | --- |
-| ![Screenshot and request in MiBo](docs/assets/readme/phone.jpg) | ![MiBo setup options](docs/assets/readme/mibo.jpg) |
-| Show MiBo what broke on your phone. Press and hold the returned file card to save the new build. | Ask Mint to set up MiBo locally or on a server. Server tasks can run independently. Access to a computer’s projects requires that computer to be online and authorized. |
-
 ## Features at a glance
 
 | Area | What you can do |
 | --- | --- |
-| Development | Create or open projects, compare designs, preview pages and inspect diffs |
+| Development | Ask Mint for a prototype, try it in the built-in browser, then review and keep or undo edits by file |
 | Collaboration | Queue messages, steer active tasks, pin reports and check off acceptance criteria |
-| Devices | Resume sessions, retrieve files from authorized folders, schedule checks and delegate work |
+| Devices | Ask MiBo to delegate work to authorized computers, retrieve files and report progress on your phone |
 | Messaging | Continue private chats on [Weixin, QQ, Feishu and more](resources/prompts/mibo-handbook/channels.md). Set separate histories and roles for [groups](resources/prompts/mibo-handbook/groups.md) (Chinese) |
 | Voice and characters | Interrupt [full-duplex calls](PRIVACY.md#28-mibo-语音通话可选) and install [custom desktop animations](docs/mibo-pet-packs.md) |
 | Extensions | Choose providers, search the web, use Skills and MCP, manage memory and permissions |
@@ -104,10 +96,3 @@ Development files and sessions stay on your computer by default; MiBo conversati
 [Open an issue](https://github.com/tianemon/EasyMint/issues) for feedback and bug reports, or join QQ group **730870205** (Chinese).
 
 For enterprise deployment or custom development, contact the developer: [QQ Mail](mailto:811978297@qq.com) · [Gmail](mailto:th811978297@gmail.com).
-
-<p>
-  <a href="resources/mibo/README.md"><img src="https://img.shields.io/badge/MiBo%20Host-0.2.1-8250DF?style=for-the-badge" alt="MiBo Host 0.2.1" /></a>
-  <a href="https://github.com/earendil-works/pi/releases/tag/v1.10.0"><img src="https://img.shields.io/badge/Pi%20SDK-1.10.0-AC5A27?style=flat" alt="Pi SDK 1.10.0" /></a>
-  <a href="https://github.com/electron/electron/releases/tag/v43.8.10"><img src="https://img.shields.io/badge/Electron-43.8.10-214267?style=flat&amp;logo=electron&amp;logoColor=9FEAF9" alt="Electron 43.8.10" /></a>
-  <a href="https://react.dev/"><img src="https://img.shields.io/badge/React-19.3.0-147E9A?style=flat&amp;logo=react&amp;logoColor=61DAFB" alt="React 19.3.0" /></a>
-</p>

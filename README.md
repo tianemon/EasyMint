@@ -3,20 +3,26 @@
 <p align="center">
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="assets/appicon-dark.png?v=m-quarter" />
-    <img src="assets/appicon-light.png?v=m-quarter" width="72" alt="EasyMint" />
+    <img src="assets/appicon-light.png?v=m-quarter" width="88" alt="EasyMint" />
   </picture>
 </p>
 
-<h1 align="center">EasyMint</h1>
-
-<p align="center"><strong>在电脑上用 AI 开发应用，在手机上发截图、提修改、收成果。</strong></p>
-<p align="center">EasyMint 是开源 AI 编程工作台，内置 MiBo —— 可自部署的企业级 Personal Agent 通用底座。</p>
+<h1 align="center">EasyMint · MiBo</h1>
 
 <p align="center">
   <a href="https://github.com/tianemon/EasyMint/releases/latest"><img src="https://img.shields.io/github/v/release/tianemon/EasyMint?label=EasyMint%20Desktop&amp;style=for-the-badge&amp;logo=github&amp;logoColor=white&amp;color=1F6FEB" alt="EasyMint desktop release" /></a>
   <a href="https://github.com/tianemon/EasyMintMobile/releases/latest"><img src="https://img.shields.io/github/v/release/tianemon/EasyMintMobile?label=Android&amp;style=for-the-badge&amp;logo=android&amp;logoColor=white&amp;color=237A53" alt="EasyMint Android release" /></a>
+  <a href="resources/mibo/README.md"><img src="https://img.shields.io/badge/MiBo%20Host-0.2.1-8250DF?style=for-the-badge" alt="MiBo Host 0.2.1" /></a>
+</p>
+
+<p align="center">
+  <a href="https://github.com/earendil-works/pi/releases/tag/v1.10.0"><img src="https://img.shields.io/badge/Pi%20SDK-1.10.0-AC5A27?style=flat" alt="Pi SDK 1.10.0" /></a>
+  <a href="https://github.com/electron/electron/releases/tag/v43.8.10"><img src="https://img.shields.io/badge/Electron-43.8.10-214267?style=flat&amp;logo=electron&amp;logoColor=9FEAF9" alt="Electron 43.8.10" /></a>
+  <a href="https://react.dev/"><img src="https://img.shields.io/badge/React-19.3.0-147E9A?style=flat&amp;logo=react&amp;logoColor=61DAFB" alt="React 19.3.0" /></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/License-MIT-64748B?style=flat&amp;logo=opensourceinitiative&amp;logoColor=white" alt="MIT license" /></a>
 </p>
+
+<p align="center"><strong>EasyMint 是开源 AI 编程工作台。内置的 MiBo 是可自部署的企业级 Personal Agent 通用底座。</strong></p>
 
 <p align="center"><a href="https://tianemon.github.io/EasyMint/#tour">在线体验</a> · <a href="https://github.com/tianemon/EasyMint/releases/latest">下载桌面端</a> · <a href="https://github.com/tianemon/EasyMintMobile/releases/latest">下载 Android</a> · <a href="#部署-mibo">部署 MiBo</a></p>
 
@@ -26,27 +32,13 @@
 
 [在线体验工作台](https://tianemon.github.io/EasyMint/#tour) · 使用示例数据，无需安装、登录或填写 API Key。
 
-## 从想法到交付
-
-在 **EasyMint** 里打开项目，和项目助手 **Mint** 一起开发。离开电脑后，可以让 **MiBo** 把修改交给已授权设备上的 Mint，进度和文件回到原对话。
-
-| 从一句话开始 | 看清每次修改 |
-| --- | --- |
-| ![古法的个股分析首页](docs/assets/readme/project.jpg) | ![Mint 的文件变更卡片](docs/assets/readme/review.jpg) |
-| 描述想做的应用，在内置浏览器试用原型，再决定怎么改。 | 展开变更卡片，逐个文件查看差异，保留或撤销修改。 |
-
-| 用截图提修改 | 部署自己的助手 |
-| --- | --- |
-| ![在手机上附图说明布局问题](docs/assets/readme/phone.jpg) | ![选择由 Mint 帮忙配置 MiBo](docs/assets/readme/mibo.jpg) |
-| 在手机上发现问题，把截图和要求发给 MiBo。收到文件后，长按文件卡保存。 | 让 Mint 帮忙配置本机或服务器。云端任务可以独立运行，访问电脑上的项目仍需电脑在线并授权。 |
-
 ## 功能速览
 
 | 场景 | 可以做什么 |
 | --- | --- |
-| 项目开发 | 新建或打开项目、比较设计、预览页面、检查代码差异 |
+| 项目开发 | 让 Mint 先做原型，在内置浏览器里试用，再逐个文件检查改动，保留或撤销 |
 | 任务协作 | 排队发送消息、引导运行中的任务、钉住报告、逐项确认验收清单 |
-| 跨设备工作 | 接续电脑会话、取回授权目录中的原文件、定时检查、后台派单 |
+| 跨设备工作 | 让 MiBo 向已授权的电脑派单、取回原文件，在手机上接收进度和成果 |
 | 消息接入 | [微信、QQ、飞书等](resources/prompts/mibo-handbook/channels.md)私聊接续，[群聊](resources/prompts/mibo-handbook/groups.md)独立设置上下文和职责 |
 | 语音与角色 | [全双工语音](PRIVACY.md#28-mibo-语音通话可选)、通话中打断、桌面角色与[自定义动作](docs/mibo-pet-packs.md) |
 | 模型与扩展 | 多供应商、联网搜索、Skills、MCP、记忆与项目权限 |
@@ -104,10 +96,3 @@ MiBo 是企业级 Personal Agent 通用底座，可部署到内网，按业务�
 个人使用遇到问题，可以[提交 Issue](https://github.com/tianemon/EasyMint/issues) 或加入 QQ 群 **730870205**。
 
 如有企业部署或定制需求，请联系开发者：[QQ 邮箱](mailto:811978297@qq.com) · [Gmail](mailto:th811978297@gmail.com)
-
-<p>
-  <a href="resources/mibo/README.md"><img src="https://img.shields.io/badge/MiBo%20Host-0.2.1-8250DF?style=for-the-badge" alt="MiBo Host 0.2.1" /></a>
-  <a href="https://github.com/earendil-works/pi/releases/tag/v1.10.0"><img src="https://img.shields.io/badge/Pi%20SDK-1.10.0-AC5A27?style=flat" alt="Pi SDK 1.10.0" /></a>
-  <a href="https://github.com/electron/electron/releases/tag/v43.8.10"><img src="https://img.shields.io/badge/Electron-43.8.10-214267?style=flat&amp;logo=electron&amp;logoColor=9FEAF9" alt="Electron 43.8.10" /></a>
-  <a href="https://react.dev/"><img src="https://img.shields.io/badge/React-19.3.0-147E9A?style=flat&amp;logo=react&amp;logoColor=61DAFB" alt="React 19.3.0" /></a>
-</p>

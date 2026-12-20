@@ -77,4 +77,4 @@ npm --prefix demo run film
 - 全部手机原帧均为 1080 × 2400 PNG。核对后设置 `EM_PHONE_DIR`，用 `npm --prefix demo run mobile:frames` 刷新。[手机原帧](mobile/frames/) 中的输入动画由 WebP 工具 `img2webp` 生成，允许通过 `IMG2WEBP` 指定可执行文件。开启减少动态效果时网页使用单帧。[逐帧预览](mobile/takes/) 只供离线合成，不随站点发布。
 - 面包摊仍可单独导出，保留在作品归档。官网只收当前主片，README 封面链接到同一个 #demo-video。不要提交测试安装包、缓存、原始录屏或临时构建，不自动上传和部署。
 
-README 主视觉和场景图使用 [render-readme.mjs](render-readme.mjs) 生成。将 `EM_TAKE` 指向古法归档的工程目录，`EM_CATALOG` 指向含 changes 和 mibo 场景的取景目录，指定 `EM_CHROME` 后运行 `node demo/render-readme.mjs`。分享卡由 `node demo/render-share-cover.cjs` 从本地预览生成。
+README 视频封面使用 [render-readme.mjs](render-readme.mjs) 生成。将 `EM_TAKE` 指向古法归档的工程目录，指定 `EM_CHROME` 后运行 `node demo/render-readme.mjs`。分享卡由 `node demo/render-share-cover.cjs` 从本地预览生成。
