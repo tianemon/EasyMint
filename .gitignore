@@ -23,6 +23,7 @@ task-*.png
 **/.DS_Store
 !assets/screenshots/*.png
 !docs/**/*.png
+!demo/characters/*.png
 .easymint/
 .workbuddy/
 prototype/

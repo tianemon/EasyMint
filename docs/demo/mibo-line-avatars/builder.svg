@@ -1,0 +1,10 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" width="256" height="256" fill="none" stroke="#000" stroke-width="7.5" stroke-linecap="round" stroke-linejoin="round" role="img" aria-labelledby="title">
+  <title id="title">MiBo · 建筑工 · 微笑</title>
+  <g transform="translate(-6 -6)">
+<path d="M53 104C51 75 74 42 116 32M174 32C216 42 239 75 237 104M113 66L116 36Q117 23 129 23H161Q173 23 174 36L177 66" stroke-width="7.5"/><path d="M52 104Q145 74 238 104C253 110 249 128 234 125Q145 100 56 125C39 128 38 110 52 104Z" stroke-width="7.5"/><path d="M56 125C52 141 44 162 50 183M234 125C238 159 256 216 190 212M74 123Q72 156 81 170C84 243 206 243 209 170Q217 147 216 123" stroke-width="7.5"/><path d="M77 146Q104 142 121 114M128 114Q154 141 213 128" stroke-width="7.5"/>  <path id="sparkle" transform="translate(-7 -31) scale(.72)" d="M211 92C215 92 215 106 222 110C227 113 236 113 236 117S224 122 221 126C217 130 217 143 212 143S206 131 202 127C198 123 185 123 185 118S198 112 202 108C206 104 207 92 211 92Z"/>
+<path d="M74 164Q54 163 54 182Q35 184 38 205Q23 213 31 226L53 231Q70 226 67 206Q84 201 82 178M54 182Q63 183 69 191M38 205Q47 204 55 213M31 226Q17 230 21 244Q36 245 48 230" stroke-width="7.5"/>
+<g id="eyes"><path fill="#000" stroke="none" fill-rule="evenodd" d="M104.3 166a10.7 13 0 1 0 21.4 0a10.7 13 0 1 0 -21.4 0ZM109.7 162a3.8 3.8 0 1 0 7.6 0a3.8 3.8 0 1 0 -7.6 0Z"/><path fill="#000" stroke="none" fill-rule="evenodd" d="M164.3 166a10.7 13 0 1 0 21.4 0a10.7 13 0 1 0 -21.4 0ZM169.7 162a3.8 3.8 0 1 0 7.6 0a3.8 3.8 0 1 0 -7.6 0Z"/><path d="M108 142L122 146M168 146L182 142" stroke-width="5.6"/></g>
+<path d="M104 184l-3 5M114 185l-3 5M179 185l-3 5M189 184l-3 5" stroke-width="4.5"/>
+<g id="mouth"><path d="M135 189Q145 200 155 189" stroke-width="6"/></g>
+</g>
+</svg>

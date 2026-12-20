@@ -108,26 +108,9 @@
     var nav=station.querySelector('.reel-list');
     var markers=Array.from(station.querySelectorAll('[data-demo]'));
     var reduced=matchMedia('(prefers-reduced-motion:reduce)');
-    var scenedata={
-      window:['直接点「新建项目」或打开 MiBo。',9500],
-      create:['填写名称，选好功能、界面风格和交付方式。',13000],
-      mibo:['试一次后台派单，聊天不用等；也可以体验部署、配对与设备授权。',14500],
-      pin:['拖动或收起展开的便签，点边缘的贴纸重新展开。',10500],
-      assets:['浏览项目文件与聊天产物，或点回复中的引用打开同一份文档。',11000],
-      changes:['展开本轮改动，逐行查看两个文件的前后差异。',10500],
-      queue:['任务在跑时，试着加入一条消息，再引导、撤回编辑或删除。',12000],
-      composer:['发送一条消息，或打开输入框下方的模型和思考等级菜单。',12500],
-      html:['在聊天窗口里直接筛选发布看板。',9500],
-      links:['点回复里的蓝色链接，打开项目文档的预览。',9500],
-      features:['流程图直接显示在对话中。',9500],
-      schedule:['看定时任务怎样回到原会话执行，以及 MiBo 怎样回报关注结果。',10500],
-      quota:['并排对照 DeepSeek 的 API 余额和 Codex 套餐的剩余额度。',10500],
-      input:['看录音、转写和优化前后的草稿。',10500],
-      search:['看一条带来源的搜索回答，结果和出处在同一条消息里。',10000]
-    };
     var scenes=markers.map(function(button){
       var id=button.dataset.demo;
-      return [id,button.querySelector('span').textContent].concat(scenedata[id]);
+      return [id,button.querySelector('span').textContent,button.dataset.hint,Number(button.dataset.duration)];
     });
     var index=0,elapsed=0,last=0,raf=0,ready=false;
     var running=!reduced.matches,visible=!('IntersectionObserver' in window),hover=false,controlsFocused=false;
@@ -146,6 +129,11 @@
     function progress(){markers[index].style.setProperty('--reel-progress',Math.min(1,elapsed/scenes[index][3]));}
     function paint(){
       var s=scenes[index];
+      var expand=document.getElementById('demo-expand');
+      var pages={report:'demo/guide.html?scene=report',menu:'demo/menu.html',updated:'demo/menu.html?sale=1',mobile:'demo/guide.html?scene=mobile'};
+      expand.hidden=!pages[s[0]];
+      if(pages[s[0]])expand.href=pages[s[0]];
+      else expand.removeAttribute('href');
       document.getElementById('reel-title').textContent=s[1];
       document.getElementById('demo-caption').textContent=s[2];
       markers.forEach(function(btn,i){
@@ -218,12 +206,42 @@
     nav.addEventListener('focusout',function(e){if(!nav.contains(e.relatedTarget)){controlsFocused=false;sync();}});
     document.addEventListener('visibilitychange',sync);
     reduced.addEventListener('change',function(e){if(e.matches)running=false;sync();});
+    document.querySelectorAll('[data-open-demo]').forEach(function(link){
+      link.addEventListener('click',function(){
+        var position=scenes.findIndex(function(item){return item[0]===link.dataset.openDemo;});
+        if(position!==-1)select(position,true);
+      });
+    });
     paint();sync();
     if('IntersectionObserver' in window)new IntersectionObserver(function(entries){
       visible=entries[0].isIntersecting&&entries[0].intersectionRatio>=.24;sync();
     },{threshold:[0,.24,.55]}).observe(stage);
   }
 
+  function initChapters() {
+    var video = document.getElementById('starter-video');
+    if (!video) return;
+    var buttons = Array.from(document.querySelectorAll('#demo-video [data-seek]'));
+    function mark() {
+      var active = buttons.filter(function(button) { return Number(button.dataset.seek) <= video.currentTime + 0.02; }).pop();
+      buttons.forEach(function(button) {
+        if (button === active) button.setAttribute('aria-current','step');
+        else button.removeAttribute('aria-current');
+      });
+    }
+    buttons.forEach(function(button) {
+      button.addEventListener('click', function() {
+        video.currentTime = Number(button.dataset.seek);
+        video.play().catch(function() { video.focus(); });
+        mark();
+      });
+    });
+    video.addEventListener('timeupdate',mark);
+    document.querySelectorAll('[data-open-demo]').forEach(function(link) {
+      link.addEventListener('click',function() { video.pause(); });
+    });
+  }
+  initChapters();
   loadRelease();
   loadStarCount();
   initCopy();

@@ -1,0 +1,10 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" width="256" height="256" fill="none" stroke="#000" stroke-width="7.5" stroke-linecap="round" stroke-linejoin="round" role="img" aria-labelledby="title">
+  <title id="title">MiBo · 教师 · 微笑</title>
+  <g transform="translate(-17 0)">
+<path d="M101 213Q68 222 43 197Q51 197 48 178C44 157 44 139 49 118C61 61 94 41 142 41C201 39 233 76 237 140C239 172 231 187 246 194Q225 219 189 213" stroke-width="7.5"/><path d="M63 135C89 134 114 105 128 72Q140 99 166 106M111 104Q111 116 127 123M75 133Q69 171 92 178M216 131Q220 162 199 178M81 170C84 243 206 243 209 170" stroke-width="7.5"/>  <path id="sparkle" transform="translate(-19 -12)" d="M211 92C215 92 215 106 222 110C227 113 236 113 236 117S224 122 221 126C217 130 217 143 212 143S206 131 202 127C198 123 185 123 185 118S198 112 202 108C206 104 207 92 211 92Z"/>
+
+<g id="eyes"><path fill="#000" stroke="none" fill-rule="evenodd" d="M104 163a11 14.5 0 1 0 22 0a11 14.5 0 1 0 -22 0ZM109.5 158.5a4 4 0 1 0 8 0a4 4 0 1 0 -8 0Z"/><path fill="#000" stroke="none" fill-rule="evenodd" d="M164 163a11 14.5 0 1 0 22 0a11 14.5 0 1 0 -22 0ZM169.5 158.5a4 4 0 1 0 8 0a4 4 0 1 0 -8 0Z"/><path d="M105 139Q112 134 122 138M167 138Q176 134 184 139" stroke-width="5.4"/></g>
+<path d="M104 184l-3 5M114 185l-3 5M179 185l-3 5M189 184l-3 5" stroke-width="4.5"/>
+<g id="mouth"><path d="M135 190Q145 198 155 188" stroke-width="5.6"/></g>
+</g>
+</svg>

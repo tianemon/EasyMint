@@ -59,11 +59,13 @@ Multi-host clustering, enterprise-grade permissions and deployment orchestration
 
 [Open the interactive workspace](https://tianemon.github.io/EasyMint/#tour). No install, sign-in or API key is needed. Try creating a project, pairing and assigning a task in MiBo, reviewing a file diff, or queuing a message. The demo uses sample data and does not access your files or devices.
 
-### Product walkthrough
+### What can you do with EasyMint?
 
-https://github.com/user-attachments/assets/6f5104ec-d870-46e1-942b-42a9b10dbe99
+Connect DeepSeek and build an Android app called GuFa on your computer. When you spot cut-off scores on your phone, send MiBo a screenshot. Open the revised build on the same phone and check the sample report again. English subtitles are available.
 
-1:41 · MiBo deployment, background tasks, and the EasyMint workspace. [Watch on the website](https://tianemon.github.io/EasyMint/#demo-video)
+[![Watch the getting started video · 1:28](docs/assets/gufa-guide.jpg)](https://tianemon.github.io/EasyMint/#demo-video)
+
+[Watch the getting started video · 1:28](https://tianemon.github.io/EasyMint/#demo-video)
 
 ## Quick start
 

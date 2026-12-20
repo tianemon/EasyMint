@@ -1,0 +1,158 @@
+[
+  {
+    "id": "window",
+    "label": "新窗口",
+    "icon": "PanelsTopLeft",
+    "group": "可互动",
+    "hint": "直接点「新建项目」或打开 MiBo。",
+    "duration": 9500
+  },
+  {
+    "id": "create",
+    "label": "创建项目",
+    "icon": "FolderPlus",
+    "group": "可互动",
+    "hint": "填写名称，选好功能、界面风格和交付方式。",
+    "duration": 13000
+  },
+  {
+    "id": "mibo",
+    "label": "MiBo 助手",
+    "icon": "Bot",
+    "group": "可互动",
+    "hint": "试一次后台派单，聊天不用等；也可以体验部署、配对与设备授权。",
+    "duration": 14500
+  },
+  {
+    "id": "report",
+    "label": "古法改版",
+    "icon": "Columns2",
+    "group": "可互动",
+    "hint": "横向查看首版的评分，再看 MiBo 送回的修订版。画面来自安卓演示环境。",
+    "duration": 16000,
+    "guide": true
+  },
+  {
+    "id": "menu",
+    "label": "试做菜单",
+    "icon": "Croissant",
+    "group": "可互动",
+    "hint": "点海盐卷和红豆包旁的加号，算算一共多少钱。",
+    "duration": 15000,
+    "guide": true
+  },
+  {
+    "id": "mobile",
+    "label": "手机接力",
+    "icon": "Smartphone",
+    "group": "可互动",
+    "hint": "点「下一步」，从两次扫码走到用手机请 MiBo 帮忙改价。",
+    "duration": 15000,
+    "guide": true
+  },
+  {
+    "id": "updated",
+    "label": "核对改价",
+    "icon": "CircleCheck",
+    "group": "可互动",
+    "hint": "海盐卷现在是 6 元。再选一次海盐卷和红豆包，核对合计。",
+    "duration": 15000,
+    "guide": true
+  },
+  {
+    "id": "pin",
+    "label": "钉住消息",
+    "icon": "Pin",
+    "group": "可互动",
+    "hint": "拖动或收起展开的便签，点边缘的贴纸重新展开。",
+    "duration": 10500
+  },
+  {
+    "id": "assets",
+    "label": "项目资产",
+    "icon": "Files",
+    "group": "可互动",
+    "hint": "浏览项目文件与聊天产物，或点回复中的引用打开同一份文档。",
+    "duration": 11000
+  },
+  {
+    "id": "changes",
+    "label": "查看本轮改动",
+    "icon": "FileDiff",
+    "group": "可互动",
+    "hint": "展开本轮改动，逐行查看两个文件的前后差异。",
+    "duration": 10500
+  },
+  {
+    "id": "queue",
+    "label": "消息队列",
+    "icon": "ListOrdered",
+    "group": "可互动",
+    "hint": "任务在跑时，试着加入一条消息，再引导、撤回编辑或删除。",
+    "duration": 12000
+  },
+  {
+    "id": "composer",
+    "label": "对话与模型",
+    "icon": "MessagesSquare",
+    "group": "可互动",
+    "hint": "发送一条消息，或打开输入框下方的模型和思考等级菜单。",
+    "duration": 12500
+  },
+  {
+    "id": "html",
+    "label": "内嵌 HTML",
+    "icon": "PanelLeft",
+    "group": "可互动",
+    "hint": "在聊天窗口里直接筛选发布看板。",
+    "duration": 9500
+  },
+  {
+    "id": "links",
+    "label": "文件引用",
+    "icon": "Link",
+    "group": "可互动",
+    "hint": "点回复里的蓝色链接，打开项目文档的预览。",
+    "duration": 9500
+  },
+  {
+    "id": "features",
+    "label": "流程图",
+    "icon": "Workflow",
+    "group": "静态展示",
+    "hint": "流程图直接显示在对话中。",
+    "duration": 9500
+  },
+  {
+    "id": "schedule",
+    "label": "定时任务与关注",
+    "icon": "CalendarClock",
+    "group": "静态展示",
+    "hint": "看定时任务怎样回到原会话执行，以及 MiBo 怎样回报关注结果。",
+    "duration": 10500
+  },
+  {
+    "id": "quota",
+    "label": "额度用量",
+    "icon": "Gauge",
+    "group": "静态展示",
+    "hint": "并排对照 DeepSeek 的 API 余额和 Codex 套餐的剩余额度。",
+    "duration": 10500
+  },
+  {
+    "id": "input",
+    "label": "语音与提示词",
+    "icon": "Mic",
+    "group": "静态展示",
+    "hint": "看录音、转写和优化前后的草稿。",
+    "duration": 10500
+  },
+  {
+    "id": "search",
+    "label": "联网搜索",
+    "icon": "Search",
+    "group": "静态展示",
+    "hint": "看一条带来源的搜索回答，结果和出处在同一条消息里。",
+    "duration": 10000
+  }
+]

@@ -1,0 +1,24 @@
+{
+  "name": "@easymint/demo",
+  "private": true,
+  "version": "0.1.0",
+  "type": "module",
+  "description": "EasyMint 官网互动体验、离屏取景与双端示例",
+  "scripts": {
+    "build": "node build.mjs",
+    "serve": "node serve.mjs",
+    "test": "node test.mjs",
+    "capture": "node studio/capture.mjs",
+    "film": "node film/export.mjs",
+    "proof": "node film/export.mjs --proof",
+    "mobile:stage": "node mobile/stage.mjs",
+    "mobile:gufa": "node studio/gufa-assets.mjs",
+    "mobile:frames": "node studio/package-mobile.mjs",
+    "gufa:prepare": "node studio/prepare-gufa.mjs"
+  },
+  "devDependencies": {
+    "@ffmpeg-installer/ffmpeg": "1.1.0",
+    "@napi-rs/canvas": "1.2.1",
+    "playwright-core": "1.63.0"
+  }
+}

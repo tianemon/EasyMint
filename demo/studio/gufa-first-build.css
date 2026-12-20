@@ -1,0 +1,9 @@
+/* Deliberate, reversible phone defect in the staged first build only. */
+@media(max-width:600px) {
+ body[data-state=result] #report .hero{grid-template-columns:162px 1fr!important;gap:12px 20px!important}
+ body[data-state=result] #report .ring{width:162px!important}
+ body[data-state=result] #report .ring strong{font-size:56px!important}
+ body[data-state=result] #report .breakdown{overflow-x:auto;overscroll-behavior:contain;scrollbar-width:thin}
+ body[data-state=result] #report #rows{min-width:588px}
+ body[data-state=result] #report .line{grid-template-columns:38px minmax(180px,1fr) 258px 68px 16px}
+}

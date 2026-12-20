@@ -1,0 +1,5 @@
+<manifest xmlns:android="http://schemas.android.com/apk/res/android" package="app.easymint.demo.typing">
+  <uses-sdk android:minSdkVersion="25" android:targetSdkVersion="35" />
+  <application android:debuggable="true" android:testOnly="true" android:allowBackup="false" android:label="EasyMint test input" />
+  <instrumentation android:name=".TypeTake" android:targetPackage="app.easymint.demo.typing" />
+</manifest>

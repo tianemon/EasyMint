@@ -1,4 +1,4 @@
-/* Keep the EasyMint v1.8.0 default desktop viewport, not a narrow iframe layout. */
+/* Keep the EasyMint default desktop viewport, not a narrow iframe layout. */
 .em-frame-fit {
   --em-desktop-width: 1400;
   --em-desktop-height: 900;

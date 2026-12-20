@@ -1,0 +1,89 @@
+WEBVTT
+
+00:00:00.000 --> 00:00:03.250
+What can you do with EasyMint?
+
+00:00:03.250 --> 00:00:04.950
+Choose DeepSeek in the first-run wizard.
+
+00:00:04.950 --> 00:00:08.250
+Enter your own API key and save the settings.
+
+00:00:08.250 --> 00:00:10.500
+Check that the provider is active and enter the workspace.
+
+00:00:10.500 --> 00:00:15.450
+Create a blank project named GuFa.
+
+00:00:15.450 --> 00:00:19.350
+Tell Mint what you want your Android app to do.
+
+00:00:19.350 --> 00:00:23.280
+Ask for a five-part report with sample data and tappable details.
+
+00:00:23.280 --> 00:00:25.860
+Send the request and give Mint a moment.
+
+00:00:25.860 --> 00:00:28.680
+Mint starts with the report page and sample data.
+
+00:00:28.680 --> 00:00:30.700
+Mint writes the page.
+
+00:00:30.700 --> 00:00:34.700
+Check the home page in the built-in browser.
+
+00:00:34.700 --> 00:00:37.340
+After checking the page, build the Android package.
+
+00:00:37.340 --> 00:00:41.100
+The first build is ready. See what Mint delivered.
+
+00:00:41.100 --> 00:00:44.080
+Expand the elapsed time to review the development steps.
+
+00:00:44.080 --> 00:00:46.360
+Find the first APK in the project files.
+
+00:00:46.360 --> 00:00:48.730
+Open GuFa on the phone after installing the first build.
+
+00:00:48.730 --> 00:00:52.230
+Tap Analysis Demo. Everything shown here uses offline sample data.
+
+00:00:52.230 --> 00:00:54.500
+The report appears, but its scores are off screen.
+
+00:00:54.500 --> 00:00:57.570
+Swipe sideways to see the scores, and their labels disappear.
+
+00:00:57.570 --> 00:01:01.020
+Share a screenshot of the issue with your connected MiBo.
+
+00:01:01.020 --> 00:01:05.040
+Ask for a smaller score ring and all five scores on one screen.
+
+00:01:05.040 --> 00:01:07.900
+Ask for the revised APK on your phone.
+
+00:01:07.900 --> 00:01:10.480
+MiBo passes the screenshot and request to Mint on your computer.
+
+00:01:10.480 --> 00:01:12.120
+The revised APK arrives on the phone.
+
+00:01:12.120 --> 00:01:14.850
+Press and hold the file card to save the APK to Downloads.
+
+00:01:14.850 --> 00:01:18.090
+Install the update and open the same demo again.
+
+00:01:18.090 --> 00:01:20.490
+All five labels and scores now fit on screen.
+
+00:01:20.490 --> 00:01:24.100
+Open Financial Reporting Quality to inspect its 12 sections.
+
+00:01:24.100 --> 00:01:28.000
+Same sample report, now readable without swiping sideways.
+

@@ -1,0 +1,150 @@
+import { install } from "./host";
+import bakery from "./bakery.json";
+import gufa from "./gufa.json";
+import { phone } from "./phone";
+const params = new URLSearchParams(location.search);
+const demo = params.get("project") === "gufa" ? gufa : bakery;
+const scene = params.get("scene") || "bakery";
+const channel = "easymint.website.v1";
+const send = (type) => {
+  if (parent !== window)
+    parent.postMessage({ channel, type, scene }, location.origin);
+};
+if (params.has("reference"))
+  document.documentElement.dataset.reference = "true";
+window.addEventListener("message", (e) => {
+  if (
+    e.source === document.querySelector("iframe")?.contentWindow &&
+    e.data === "bakery:interact"
+  ) {
+    send("interact");
+    return;
+  }
+  if (
+    e.origin !== location.origin ||
+    e.source !== parent ||
+    e.data?.channel !== channel
+  )
+    return;
+  if (e.data.type === "hello") send("ready");
+  if (e.data.type === "reset") location.reload();
+});
+for (const type of ["pointerdown", "keydown", "wheel"])
+  document.addEventListener(
+    type,
+    (e) => {
+      if (e.isTrusted) send("interact");
+    },
+    true,
+  );
+window.addEventListener("error", (e) => {
+  if (e.error) send("fault");
+});
+// Keep all examples on this origin. User-supplied paths are never followed.
+document.addEventListener(
+  "click",
+  (event) => {
+    if (
+      event.target instanceof HTMLInputElement &&
+      event.target.type === "file"
+    ) {
+      event.preventDefault();
+      return;
+    }
+    const a = event.target.closest?.("a");
+    if (a && !a.dataset.emFile && !a.dataset.emAsset) event.preventDefault();
+  },
+  true,
+);
+document.addEventListener(
+  "drop",
+  (event) => {
+    event.stopImmediatePropagation();
+    event.preventDefault();
+  },
+  true,
+);
+document.addEventListener(
+  "paste",
+  (event) => {
+    if (event.clipboardData?.files.length) {
+      event.stopImmediatePropagation();
+      event.preventDefault();
+    }
+  },
+  true,
+);
+function loaded() {
+  document.documentElement.dataset.demoScene = scene;
+  send("ready");
+}
+async function ready() {
+  if (scene === "mobile" || scene === "report") {
+    phone(document.getElementById("root"), () => send("interact"), scene);
+    loaded();
+    return;
+  }
+  const controller = install(scene, demo);
+  const workspace = ["start", "workspace"].includes(scene);
+  if (scene === "start") localStorage.removeItem("easymint_setup_complete");
+  localStorage.setItem(
+    "easymint_theme",
+    params.get("theme") === "dark" ? "dark" : "light",
+  );
+  localStorage.setItem("easymint_new_project_guide_v1", "dismissed");
+  history.replaceState(
+    null,
+    "",
+    "#" + (workspace ? "/" : "/project/bread") + "?fresh=1",
+  );
+  await import("../app/renderer/src/main");
+  const wait = async (selector) => {
+    for (let i = 0; i < 240; i++) {
+      const el = document.querySelector(selector);
+      if (el) return el;
+      await new Promise((r) => setTimeout(r, 30));
+    }
+    throw Error("未找到场景入口 " + selector);
+  };
+  await wait("#root button");
+  if (!workspace && scene !== "compose") {
+    await wait(".session-item").then((b) => b.click());
+    await wait(".msg-bubble-user");
+  }
+  if (["setup", "connected", "dispatch"].includes(scene))
+    controller.fire("mintBot.onWorkspaceView", true);
+  if (["devices", "host", "botpair"].includes(scene))
+    window.dispatchEvent(
+      new CustomEvent("em:open-mibo-settings", {
+        detail: { section: scene === "host" ? "host" : "devices" },
+      }),
+    );
+  if (scene === "choice") {
+    controller.fire("agent.onAskRequest", {
+      sessionId: controller.sessionId,
+      requestId: "demo-start",
+      allowCustom: false,
+      questions: [
+        {
+          id: "host",
+          question: "选择 MiBo 主机",
+          options: [
+            {
+              label: "本机 EM 托管",
+              value: "local",
+              description: "复用本机供应商，让手机也能连接",
+            },
+            { label: "返回配置页", value: "back" },
+          ],
+        },
+      ],
+    });
+  }
+  if (["menu", "updated"].includes(scene)) controller.openPage();
+  window.demoStudio = { ...controller, demo };
+  loaded();
+}
+ready().catch((e) => {
+  console.error(e);
+  send("fault");
+});

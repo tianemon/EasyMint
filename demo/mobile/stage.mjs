@@ -1,0 +1,117 @@
+import { execFileSync } from "node:child_process";
+import {
+  copyFileSync,
+  existsSync,
+  mkdirSync,
+  symlinkSync,
+  readFileSync,
+  writeFileSync,
+  statSync,
+} from "node:fs";
+import path from "node:path";
+import versions from "../versions.json" with { type: "json" };
+
+// Stage a test-only JS bundle. This deliberately has no signing or device access.
+const mobile = path.resolve(
+  process.env.EM_MOBILE_REPO ||
+    path.join(import.meta.dirname, "../../../EasyMintMobile"),
+);
+if (!process.env.EM_MOBILE_OUT)
+  throw Error(
+    "Set EM_MOBILE_OUT to an empty staging directory outside the checkouts",
+  );
+const out = path.resolve(process.env.EM_MOBILE_OUT),
+  src = path.join(out, "source");
+for (const base of [mobile, path.resolve(import.meta.dirname, "../..")])
+  if (out === base || out.startsWith(base + path.sep))
+    throw Error("Use an output directory outside the repositories");
+if (existsSync(src)) throw Error("Staging directory already exists");
+const modules = path.join(mobile, "node_modules"),
+  exe = path.join(modules, "expo/bin/cli");
+if (!existsSync(exe)) throw Error("Install EasyMintMobile dependencies first");
+const ref = process.env.EM_MOBILE_REF || versions.android;
+const git = (args) =>
+  execFileSync("git", args, { cwd: mobile, maxBuffer: 96 * 1024 * 1024 });
+const sha = git([
+  "rev-parse",
+  "--verify",
+  "--end-of-options",
+  ref + "^{commit}",
+])
+  .toString()
+  .trim();
+mkdirSync(src, { recursive: true });
+execFileSync("tar", ["-xf", "-", "-C", src], {
+  input: git([
+    "archive",
+    sha,
+    "src",
+    "assets",
+    "modules",
+    "package.json",
+    "app.json",
+    "index.ts",
+    "tsconfig.json",
+    "App.tsx",
+  ]),
+});
+symlinkSync(modules, path.join(src, "node_modules"), "junction");
+for (const f of ["fixture.js", "sensor.js", "metro.config.cjs"])
+  copyFileSync(
+    path.join(import.meta.dirname, f),
+    path.join(src, path.basename(f)),
+  );
+const scenario = process.argv.includes("--gufa") ? "gufa" : "bakery";
+const sample = JSON.parse(
+  readFileSync(
+    path.join(import.meta.dirname, "../guide", scenario + ".json"),
+    "utf8",
+  ),
+);
+if (scenario === "gufa") {
+  // The demonstration package stays in the disposable Metro staging directory.
+  const apk = process.env.EM_DEMO_PACKAGE;
+  if (!apk || !apk.endsWith(".apk") || statSync(apk).size > 20 * 1024 * 1024)
+    throw Error("Set EM_DEMO_PACKAGE to the revised test APK (up to 20 MB).");
+  const bytes = readFileSync(apk);
+  if (bytes.readUInt32LE(0) !== 0x04034b50) throw Error("Invalid APK");
+  sample.delivery = {
+    name: sample.revision,
+    size: bytes.length,
+    base64: bytes.toString("base64"),
+  };
+}
+writeFileSync(path.join(src, "sample.json"), JSON.stringify(sample));
+execFileSync(
+  process.execPath,
+  [
+    exe,
+    "export:embed",
+    "--entry-file",
+    "index.ts",
+    "--platform",
+    "android",
+    "--dev",
+    "false",
+    "--minify",
+    "true",
+    "--bundle-output",
+    path.join(out, "index.bundle"),
+    "--assets-dest",
+    path.join(out, "bundled"),
+    "--max-workers",
+    "2",
+  ],
+  {
+    cwd: src,
+    stdio: "inherit",
+    env: {
+      ...process.env,
+      EM_MOBILE_NODE_MODULES: modules,
+      EXPO_OFFLINE: "1",
+      EXPO_NO_TELEMETRY: "1",
+      NODE_ENV: "production",
+    },
+  },
+);
+console.log("Offline Android fixture", ref, sha);

@@ -1,0 +1,484 @@
+import { petPreviewAsset } from "./pet";
+import { responses } from "./responses.js";
+import { development } from "./development.js";
+
+// A renderer-only, in-memory transport. Only explicit actions have an effect.
+// No generic IPC forwarding or caller-controlled URLs.
+export function install(scene, demo) {
+  const { vals, settings, project, sessions, conv, start, model, sessionId } =
+    responses(scene, demo);
+  const studio = !!demo.prelude;
+  const events = new Map();
+  const fire = (key, ...data) => events.get(key)?.forEach((fn) => fn(...data));
+  const paired = ![
+    "start",
+    "workspace",
+    "compose",
+    "setup",
+    "bakery",
+    "message",
+  ].includes(scene);
+  const host = "192.0.2.8",
+    instanceId = "bakery";
+  const link = {
+    state: "connected",
+    mode: "local",
+    instanceId,
+    access: { manage: true },
+    address: "http://127.0.0.1:47779",
+  };
+  const local = {
+    enabled: !["devices", "host"].includes(scene),
+    commandsEnabled: false,
+    instanceId,
+    deviceId: "mac",
+  };
+  const device = {
+    id: "mac",
+    label: demo.pc,
+    platform: "darwin",
+    online: true,
+    currentClient: true,
+    access: { manage: true, projects: local.enabled },
+  };
+  const app = {
+    online: 0,
+    enabled: scene === "qr",
+    running: scene === "qr",
+    lanAddresses: [host],
+    port: 47777,
+  };
+  const env = {
+    ...vals["env.state"],
+    report: {
+      items: [],
+      probedAt: start,
+      distro: { id: "darwin", autoInstallable: true },
+    },
+  };
+  const preview = {
+    id: 1,
+    title: demo.project,
+    url: studio
+      ? "http://127.0.0.1:4173/index.html"
+      : "http://127.0.0.1:4173/menu.html",
+    loading: false,
+    back: false,
+    forward: false,
+    agent: true,
+  };
+  let browser = { expanded: false, tabs: [], active: null };
+  let slot;
+  const openPage = () => {
+    browser = { expanded: true, tabs: [preview], active: 1 };
+    fire("linkBrowser.state", browser);
+  };
+  const web = {
+    subscribe(listener) {
+      return on("linkBrowser.state", listener);
+    },
+    send(command) {
+      if (command.action === "bounds" && browser.expanded && browser.active) {
+        if (!slot) {
+          slot = document.createElement("iframe");
+          slot.title = demo.project;
+          // Studio resolves this fixed path to a local file in the capture browser only.
+          // No project file, host directory or arbitrary URL is served by the site.
+          slot.src = studio
+            ? "./gufa-local.html"
+            : "./menu.html" + (scene === "updated" ? "?sale=1" : "");
+          slot.style.cssText =
+            "position:fixed;z-index:2147483500;border:0;display:block;";
+          document.body.append(slot);
+        }
+        const { x, y, width, height } = command;
+        Object.assign(slot.style, {
+          left: x + "px",
+          top: y + "px",
+          width: width + "px",
+          height: height + "px",
+        });
+        return;
+      }
+      if (command.action === "expand") return openPage();
+      if (command.action === "reload" && slot) {
+        slot.src = slot.src;
+        return;
+      }
+      if (command.action === "collapse" || command.action === "close") {
+        slot?.remove();
+        slot = null;
+        browser = { expanded: false, tabs: [], active: null };
+        fire("linkBrowser.state", browser);
+      }
+    },
+  };
+  const profile = vals["mintBot.profile"];
+  let view = {
+    profile,
+    generation: "guide",
+    sequence: 1,
+    replyCount: 0,
+    hasOlder: false,
+    busy: false,
+    messages: [],
+    target: null,
+    draftAttachments: [],
+    supportsMessageReply: true,
+  };
+  const status = {
+    enabled: true,
+    generation: "guide",
+    revision: 1,
+    link: paired ? link : { state: "unconfigured" },
+  };
+  const lan = { host: null, addresses: [host], port: 47779 };
+  if (scene !== "host") lan.host = host;
+  Object.assign(vals, {
+    "mintBot.availability": status,
+    "mintBot.view": view,
+    "mintBot.listTasks": [],
+    "mintBot.models": [],
+    "mintBot.voiceAlpha.calls": [],
+    "mintBot.voiceAlpha.available": false,
+    "mintBot.voiceAlpha.otherWindowCall": null,
+    "mintBot.desktopCompanion.get": { enabled: false, style: "energy" },
+    "mintBot.devices": [device],
+    "mintBot.deviceSettings": {
+      connection: link,
+      localProjects: local,
+      lan,
+      canInvite: true,
+    },
+    "mintBot.mobilePairingTarget": {
+      enabled: true,
+      hosts: [host],
+      port: app.port,
+    },
+    "env.probe": env,
+    "env.state": env,
+    "mobileTerminal.getStatus": app,
+    "mobileTerminal.listDevices": [],
+    "mobileWeb.getStatus": {
+      enabled: false,
+      running: false,
+      port: 47778,
+      lanAddresses: [host],
+    },
+    "project.checkDir": { conflict: false },
+    "project.create": project,
+    "project.saveProfile": { ok: true, creationRevision: "a".repeat(64) },
+    "file.readTree": {
+      nodes: [
+        ...(studio
+          ? ["android", "web"].map((name) => ({
+              name,
+              path: project.path + "/" + name,
+              isDirectory: true,
+            }))
+          : []),
+        {
+          name: demo.file,
+          path: project.path + "/" + demo.file,
+          isDirectory: false,
+        },
+      ],
+    },
+    "file.inspectProjectFile": {
+      ok: true,
+      kind: studio ? "file" : "html",
+      path: project.path + "/" + demo.file,
+    },
+    "provider.get": settings.apiProviders,
+    "provider.usage": {
+      ok: true,
+      providerId: "deepseek",
+      rows: [
+        { label: "balance", currency: "CNY", value: "32.80", unit: "money" },
+      ],
+    },
+    "composerDrafts.move": "",
+    "device.getSelf": { id: "mac", name: demo.pc, discoverable: false },
+    "device.listPaired": [],
+    "device.listDiscovered": [],
+    "agent.getPiProviders": [
+      "deepseek",
+      "openai",
+      "openai-codex",
+      "anthropic",
+      "google",
+      "zai",
+      "moonshotai",
+    ].map((id) => ({ id })),
+    "agent.getPiProviderInfo": {
+      name: "DeepSeek",
+      apis: ["openai-completions"],
+      baseUrl: "https://api.deepseek.com",
+    },
+    "provider.authStatus": [
+      {
+        providerId: "deepseek",
+        name: "DeepSeek",
+        type: null,
+        supportsApiKey: true,
+        supportsOAuth: false,
+        hasCredential: false,
+      },
+    ],
+    "settings.webAccess.get": {
+      provider: "deepseek",
+      fetchProvider: "off",
+      keys: { deepseek: "", tavily: "", baidu: "", doubao: "" },
+    },
+    "settings.webAccess.canReuseDeepSeekKey": true,
+    "agent.sendMessage": { sessionId, chatId: "guide" },
+    "settings.fetchBalance": {
+      balance_infos: [{ currency: "CNY", total_balance: "32.80" }],
+    },
+  });
+  if (["start", "workspace", "compose"].includes(scene)) {
+    vals["conv.list"] = [];
+    vals["project.list"] = [];
+  }
+  if (scene === "configure" || scene === "choice")
+    sessions[0].title = "配置 MiBo";
+  if (scene === "choice")
+    vals["conv.messages"] = conv([
+      "请帮我配置 MiBo。我希望电脑和手机都能接上。",
+      "这台电脑还没有连接 MiBo。你希望它在哪里运行？",
+    ]);
+  if (scene === "configure")
+    vals["conv.messages"] = conv([
+      "只在这台电脑上托管 MiBo，复用刚才的供应商，还要让我的手机接入。",
+      "已在**烘焙室电脑**上启动 MiBo，沿用你的模型供应商。\n\n接下来，请在 MiBo 设置里检查局域网接入，并单独开启「操作项目」。",
+    ]);
+  function on(key, fn) {
+    if (!events.has(key)) events.set(key, new Set());
+    events.get(key).add(fn);
+    return () => events.get(key)?.delete(fn);
+  }
+  const reply = (user, answer) => {
+    view.messages.push(
+      { role: "user", text: user, ref: "q" + view.sequence, timestamp: start },
+      {
+        role: "assistant",
+        text: answer,
+        ref: "r" + view.sequence,
+        timestamp: start + 3000,
+      },
+    );
+    view.sequence++;
+    fire("mintBot.onChange");
+  };
+  if (scene === "connected")
+    reply(
+      "你连上哪台电脑了？",
+      "烘焙室电脑在线。开启「操作项目」后，我就可以把工作交给这个项目的 Mint。",
+    );
+  if (scene === "dispatch") reply(demo.request, demo.result);
+  function pair(kind) {
+    const bot = kind === "mibo";
+    const key = bot
+      ? "mintBot.pendingMobilePairs"
+      : "mobileTerminal.listPending";
+    vals[key] = [
+      {
+        requestId: "example",
+        deviceName: demo.phone,
+        host: "https://192.0.2.8:47779",
+        verificationCode: demo.code,
+        expiresAt: Date.now() + 90000,
+      },
+    ];
+    fire(bot ? "mintBot.onMobilePairRequest" : "mobileTerminal.onPairRequest");
+  }
+  // The demo transport advances cumulative message snapshots. The product
+  // composer, outbox, conversation, Markdown renderer and file actions stay live.
+  let nextSeq = 0;
+  let pending;
+  const turn = {
+    manual: false,
+    get sent() {
+      return pending?.text;
+    },
+    advance() {
+      return pending?.step();
+    },
+  };
+  function send(projectPath, text, { tabId } = {}) {
+    const id = { sessionId, chatId: "guide" };
+    const stream = (type, payload = {}) =>
+      fire("agent.onStream", {
+        ...id,
+        runId: id.chatId,
+        seq: ++nextSeq,
+        type,
+        ...payload,
+      });
+    if (studio && turn.manual) {
+      const run = development({
+        stream,
+        demo,
+        openPage,
+        closePage: () => web.send({ action: "collapse" }),
+      });
+      pending = {
+        text,
+        step() {
+          const { done, value } = run.next();
+          if (!done) return value;
+          vals["conv.list"] = sessions;
+          vals["conv.messages"] = conv([text, demo.answer]);
+          stream("turn_end", { outcome: "completed", timestamp: Date.now() });
+          fire("agent.onExit", { runId: id.chatId });
+          pending = undefined;
+          return false;
+        },
+      };
+      return id;
+    }
+    // A hyperlink must be a complete Markdown token at every intermediate step.
+    const lines = [];
+    for (const unit of demo.answer.match(/\s*(?:\[[^\]]+\]\([^)]+\)|\S)/gu))
+      lines.push((lines.at(-1) || "") + unit);
+    let i = 0,
+      timestamp;
+    const current = {
+      text,
+      step() {
+        if (current !== pending) return false;
+        if (i === 0) {
+          stream("turn_start");
+        } else if (i === 1) {
+          timestamp = Date.now();
+          stream("message_start", { timestamp });
+        } else if (i < lines.length + 2) {
+          stream("message", {
+            blocks: [{ type: "text", text: lines[i - 2] }],
+            partial: i < lines.length + 1,
+            timestamp,
+            model,
+            provider: "deepseek",
+          });
+        } else {
+          vals["conv.list"] = sessions;
+          vals["conv.messages"] = conv([text, demo.answer]);
+          fire("agent.onChatSession", { ...id, projectPath, tabId });
+          stream("turn_end", { outcome: "completed", timestamp: Date.now() });
+          fire("agent.onExit", { runId: id.chatId });
+          pending = undefined;
+          return false;
+        }
+        i++;
+        if (!turn.manual) setTimeout(current.step, i === 1 ? 400 : 72);
+        return true;
+      },
+    };
+    pending = current;
+    if (!turn.manual) setTimeout(current.step, 100);
+    return id;
+  }
+  const handlers = {
+    "settings.set": (key, value) => {
+      if (key === "apiProviders") settings.apiProviders = value;
+      if (key === "setupComplete") settings.setupComplete = value;
+    },
+    "mintBot.open": () => fire("mintBot.onWorkspaceView", true),
+    "mintBot.openSetupChat": () => {
+      location.replace("./guide.html?scene=choice");
+    },
+    "agent.respondAsk": (id, answers) => {
+      if (id === "demo-start") {
+        if (answers?.[0]?.values?.[0] === "local")
+          location.replace("./guide.html?scene=configure");
+        else location.replace("./guide.html?scene=setup");
+      }
+    },
+    "mintBot.send": (text) => {
+      reply(text, "这是离线演示。请用「周六面包摊」体验菜单和手机改价。");
+      return { ok: true };
+    },
+    "mobileTerminal.createOffer": () => ({
+      uri: "easymint://pair?h=192.0.2.8&p=47777&c=DEMO42",
+      expiresAt: Date.now() + 90000,
+    }),
+    "mobileTerminal.setEnabled": (enabled) => {
+      Object.assign(app, { enabled, running: enabled });
+      return app;
+    },
+    "mintBot.deviceSettings": (action) => {
+      if (action.action === "connection") return vals["mintBot.deviceSettings"];
+      if (action.action === "manage-projects")
+        local.enabled = device.access.projects = action.enabled;
+      if (action.action === "manage-device")
+        local.commandsEnabled = action.enabled;
+      if (action.action === "set-lan") lan.host = action.host;
+      return { status: "done" };
+    },
+    "assets.act": () => {
+      openPage();
+      return { ok: true };
+    },
+    "agent.sendMessage": send,
+  };
+  for (const [prefix, key] of [
+    ["mintBot", "pendingMobilePairs"],
+    ["mobileTerminal", "listPending"],
+  ]) {
+    for (const verb of ["accept", "reject"]) {
+      handlers[
+        prefix + "." + verb + (prefix === "mintBot" ? "MobilePair" : "Pair")
+      ] = () => {
+        vals[prefix + "." + key] = [];
+        if (verb === "accept" && prefix === "mobileTerminal")
+          vals["mobileTerminal.listDevices"] = [
+            {
+              id: "phone",
+              deviceName: demo.phone,
+              name: demo.phone,
+              online: true,
+              pairedAt: Date.now(),
+            },
+          ];
+        return { ok: true };
+      };
+    }
+  }
+  const cache = new Map();
+  const api = (base = "") =>
+    new Proxy(() => {}, {
+      get(_, key) {
+        if (key === "then" || typeof key === "symbol") return;
+        const id = base ? base + "." + key : key;
+        if (id === "platform") return "darwin";
+        if (id === "mintBot.petPreviewAsset") return petPreviewAsset;
+        if (id === "linkBrowser") return web;
+        if (id === "isWorkspaceWindow") return true;
+        if (id === "isSecondaryWorkspace" || id === "isDev") return false;
+        if (!cache.has(id)) cache.set(id, api(id));
+        return cache.get(id);
+      },
+      apply(_, receiver, args) {
+        if (base.endsWith(".subscribe")) return () => {};
+        if (/\.on[A-Z]/.test(base)) return on(base, args.at(-1));
+        const value = Object.hasOwn(handlers, base)
+          ? handlers[base](...args)
+          : vals[base];
+        return Promise.resolve(structuredClone(value));
+      },
+    });
+  window.electronAPI = api();
+  return {
+    openPage,
+    fire,
+    pair,
+    reply,
+    turn,
+    sessionId,
+    settings,
+    vals,
+    project,
+    model,
+    conv,
+  };
+}

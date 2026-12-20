@@ -19,7 +19,7 @@
 <meta name="twitter:card" content="summary_large_image">
 <link rel="icon" href="assets/icon.png?v=m-quarter">
 <link rel="stylesheet" href="assets/frame-fit.css?v=1">
-<link rel="stylesheet" href="assets/site.css?v=11">
+<link rel="stylesheet" href="assets/site.css?v=12">
 </head>
 <body>
 <a class="skip" href="#main">跳到正文</a>
@@ -51,36 +51,42 @@
 <div class="promise-strip wrap"><p><span>01</span> 不用先学会写代码</p><p><span>02</span> 从需求一直做到运行</p><p><span>03</span> 开发项目默认保存在本机</p><a href="https://github.com/tianemon/EasyMint">开源，让过程可见</a></div>
   <section id="tour" class="section demo-section wrap" aria-labelledby="tour-title">
     <div class="section-head demo-head">
-      <div><p class="section-kicker">EasyMint v1.8.0 · 互动工作台</p><h2 id="tour-title">在线体验 EasyMint</h2></div>
-      <p>体验 EasyMint 桌面工作台和 MiBo 助手。这里用的是示例数据，不会连接真实设备或写入本机文件。 <a href="#demo-video">观看演示视频</a></p>
+      <div><p class="section-kicker">EasyMint · 互动工作台</p><h2 id="tour-title">在线体验 EasyMint</h2></div>
+      <p>第一次用？<a href="#demo-video">看新手演示</a>，或对比<a href="#tour" data-open-demo="report">「古法」的两次交付</a>。这里使用示例数据，不连接真实设备，请勿填写密钥。</p>
     </div>
     <div class="demo-station" data-reel role="region" aria-label="EasyMint 互动工作台">
       <div class="reel-layout">
         <nav class="reel-list" aria-label="产品功能">
+          <!-- demo:catalog -->
           <div class="reel-group" role="group" aria-labelledby="reel-interactive">
             <p id="reel-interactive">可互动</p>
-            <button type="button" data-demo="window" aria-controls="demo-player" aria-current="true"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M3 9h18M7 6.5h.01"/></svg><span>新窗口</span></button>
-            <button type="button" data-demo="create" aria-controls="demo-player"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2zM12 10v7m-3-3.5h6"/></svg><span>创建项目</span></button>
-            <button type="button" data-demo="mibo" aria-controls="demo-player"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="4" y="7" width="16" height="13" rx="4"/><path d="M12 3v4M8 13h.01M16 13h.01m-6 3h4"/></svg><span>MiBo 助手</span></button>
-            <button type="button" data-demo="pin" aria-controls="demo-player"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M16 3l5 5-3 1-3 3v4H8v-7h4l3-3 1-3zM8 16l-5 5"/></svg><span>钉住消息</span></button>
-            <button type="button" data-demo="assets" aria-controls="demo-player"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 18V6a2 2 0 0 1 2-2h4l2 2h6a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2z"/></svg><span>项目资产</span></button>
-            <button type="button" data-demo="changes" aria-controls="demo-player"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M7 3h7l4 4v14H7zM14 3v5h4m-7 5h5m-2.5-2.5v5M11 18h5"/></svg><span>查看本轮改动</span></button>
-            <button type="button" data-demo="queue" aria-controls="demo-player"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 5h15M4 10h15M4 15h8m3 1 3 3 3-3m-3 3v-5"/></svg><span>消息队列</span></button>
-            <button type="button" data-demo="composer" aria-controls="demo-player"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M21 11.5a8.4 8.4 0 0 1-9 8.5 10.5 10.5 0 0 1-3.4-.6L4 21l1.3-4A8 8 0 0 1 3 11.5a9 9 0 0 1 18 0zM8 12h8"/></svg><span>对话与模型</span></button>
-            <button type="button" data-demo="html" aria-controls="demo-player"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M3 8h18m-11 3-3 3 3 3m4-6 3 3-3 3"/></svg><span>内嵌 HTML</span></button>
-            <button type="button" data-demo="links" aria-controls="demo-player"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M10 13a4 4 0 0 0 6 .5l4-4a4 4 0 0 0-6-6l-2 2m2 5.5a4 4 0 0 0-6-.5l-4 4a4 4 0 0 0 6 6l2-2"/></svg><span>文件引用</span></button>
+            <button type="button" data-demo="window" aria-controls="demo-player" aria-current="true" data-hint="直接点「新建项目」或打开 MiBo。" data-duration="9500"><svg xmlns="http://www.w3.org/2000/svg" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="lucide lucide-panels-top-left lucide-layout" aria-hidden="true"><rect width="18" height="18" x="3" y="3" rx="2"></rect><path d="M3 9h18"></path><path d="M9 21V9"></path></svg><span>新窗口</span></button>
+            <button type="button" data-demo="create" aria-controls="demo-player" data-hint="填写名称，选好功能、界面风格和交付方式。" data-duration="13000"><svg xmlns="http://www.w3.org/2000/svg" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="lucide lucide-folder-plus" aria-hidden="true"><path d="M12 10v6"></path><path d="M9 13h6"></path><path d="M20 20a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.9a2 2 0 0 1-1.69-.9L9.6 3.9A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2Z"></path></svg><span>创建项目</span></button>
+            <button type="button" data-demo="mibo" aria-controls="demo-player" data-hint="试一次后台派单，聊天不用等；也可以体验部署、配对与设备授权。" data-duration="14500"><svg xmlns="http://www.w3.org/2000/svg" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="lucide lucide-bot" aria-hidden="true"><path d="M12 8V4H8"></path><rect width="16" height="12" x="4" y="8" rx="2"></rect><path d="M2 14h2"></path><path d="M20 14h2"></path><path d="M15 13v2"></path><path d="M9 13v2"></path></svg><span>MiBo 助手</span></button>
+            <button type="button" data-demo="report" aria-controls="demo-player" data-hint="横向查看首版的评分，再看 MiBo 送回的修订版。画面来自安卓演示环境。" data-duration="16000"><svg xmlns="http://www.w3.org/2000/svg" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="lucide lucide-columns-2 lucide-columns" aria-hidden="true"><rect width="18" height="18" x="3" y="3" rx="2"></rect><path d="M12 3v18"></path></svg><span>古法改版</span></button>
+            <button type="button" data-demo="menu" aria-controls="demo-player" data-hint="点海盐卷和红豆包旁的加号，算算一共多少钱。" data-duration="15000"><svg xmlns="http://www.w3.org/2000/svg" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="lucide lucide-croissant" aria-hidden="true"><path d="M10.2 18H4.774a1.5 1.5 0 0 1-1.352-.97 11 11 0 0 1 .132-6.487"></path><path d="M18 10.2V4.774a1.5 1.5 0 0 0-.97-1.352 11 11 0 0 0-6.486.132"></path><path d="M18 5a4 3 0 0 1 4 3 2 2 0 0 1-2 2 10 10 0 0 0-5.139 1.42"></path><path d="M5 18a3 4 0 0 0 3 4 2 2 0 0 0 2-2 10 10 0 0 1 1.42-5.14"></path><path d="M8.709 2.554a10 10 0 0 0-6.155 6.155 1.5 1.5 0 0 0 .676 1.626l9.807 5.42a2 2 0 0 0 2.718-2.718l-5.42-9.807a1.5 1.5 0 0 0-1.626-.676"></path></svg><span>试做菜单</span></button>
+            <button type="button" data-demo="mobile" aria-controls="demo-player" data-hint="点「下一步」，从两次扫码走到用手机请 MiBo 帮忙改价。" data-duration="15000"><svg xmlns="http://www.w3.org/2000/svg" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="lucide lucide-smartphone" aria-hidden="true"><rect x="6" y="2" width="12" height="20" rx="2" ry="2"></rect><path d="M12 18h.01"></path></svg><span>手机接力</span></button>
+            <button type="button" data-demo="updated" aria-controls="demo-player" data-hint="海盐卷现在是 6 元。再选一次海盐卷和红豆包，核对合计。" data-duration="15000"><svg xmlns="http://www.w3.org/2000/svg" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="lucide lucide-circle-check lucide-check-circle-2" aria-hidden="true"><circle cx="12" cy="12" r="10"></circle><path d="m16 9-5.5 5.5L8 12"></path></svg><span>核对改价</span></button>
+            <button type="button" data-demo="pin" aria-controls="demo-player" data-hint="拖动或收起展开的便签，点边缘的贴纸重新展开。" data-duration="10500"><svg xmlns="http://www.w3.org/2000/svg" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="lucide lucide-pin" aria-hidden="true"><path d="M12 17v5"></path><path d="M9 10.76a2 2 0 0 1-1.11 1.79l-1.78.9A2 2 0 0 0 5 15.24V16a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1v-.76a2 2 0 0 0-1.11-1.79l-1.78-.9A2 2 0 0 1 15 10.76V7a1 1 0 0 1 1-1 2 2 0 0 0 0-4H8a2 2 0 0 0 0 4 1 1 0 0 1 1 1z"></path></svg><span>钉住消息</span></button>
+            <button type="button" data-demo="assets" aria-controls="demo-player" data-hint="浏览项目文件与聊天产物，或点回复中的引用打开同一份文档。" data-duration="11000"><svg xmlns="http://www.w3.org/2000/svg" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="lucide lucide-files" aria-hidden="true"><path d="M15 2h-4a2 2 0 0 0-2 2v11a2 2 0 0 0 2 2h8a2 2 0 0 0 2-2V8"></path><path d="M16.706 2.706A2.4 2.4 0 0 0 15 2v5a1 1 0 0 0 1 1h5a2.4 2.4 0 0 0-.706-1.706z"></path><path d="M5 7a2 2 0 0 0-2 2v11a2 2 0 0 0 2 2h8a2 2 0 0 0 1.732-1"></path></svg><span>项目资产</span></button>
+            <button type="button" data-demo="changes" aria-controls="demo-player" data-hint="展开本轮改动，逐行查看两个文件的前后差异。" data-duration="10500"><svg xmlns="http://www.w3.org/2000/svg" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="lucide lucide-file-diff" aria-hidden="true"><path d="M6 22a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h8a2.4 2.4 0 0 1 1.704.706l3.588 3.588A2.4 2.4 0 0 1 20 8v12a2 2 0 0 1-2 2z"></path><path d="M9 10h6"></path><path d="M12 13V7"></path><path d="M9 17h6"></path></svg><span>查看本轮改动</span></button>
+            <button type="button" data-demo="queue" aria-controls="demo-player" data-hint="任务在跑时，试着加入一条消息，再引导、撤回编辑或删除。" data-duration="12000"><svg xmlns="http://www.w3.org/2000/svg" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="lucide lucide-list-ordered" aria-hidden="true"><path d="M11 5h10"></path><path d="M11 12h10"></path><path d="M11 19h10"></path><path d="M4 4h1v5"></path><path d="M4 9h2"></path><path d="M6.5 20H3.4c0-1 2.6-1.925 2.6-3.5a1.5 1.5 0 0 0-2.6-1.02"></path></svg><span>消息队列</span></button>
+            <button type="button" data-demo="composer" aria-controls="demo-player" data-hint="发送一条消息，或打开输入框下方的模型和思考等级菜单。" data-duration="12500"><svg xmlns="http://www.w3.org/2000/svg" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="lucide lucide-messages-square" aria-hidden="true"><path d="M16 10a2 2 0 0 1-2 2H6.828a2 2 0 0 0-1.414.586l-2.202 2.202A.71.71 0 0 1 2 14.286V4a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2z"></path><path d="M20 9a2 2 0 0 1 2 2v10.286a.71.71 0 0 1-1.212.502l-2.202-2.202A2 2 0 0 0 17.172 19H10a2 2 0 0 1-2-2v-1"></path></svg><span>对话与模型</span></button>
+            <button type="button" data-demo="html" aria-controls="demo-player" data-hint="在聊天窗口里直接筛选发布看板。" data-duration="9500"><svg xmlns="http://www.w3.org/2000/svg" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="lucide lucide-panel-left lucide-sidebar" aria-hidden="true"><rect width="18" height="18" x="3" y="3" rx="2"></rect><path d="M9 3v18"></path></svg><span>内嵌 HTML</span></button>
+            <button type="button" data-demo="links" aria-controls="demo-player" data-hint="点回复里的蓝色链接，打开项目文档的预览。" data-duration="9500"><svg xmlns="http://www.w3.org/2000/svg" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="lucide lucide-link" aria-hidden="true"><path d="m11 6 1.5-1.5a5 5 0 0 1 8.415 3.51A5 5 0 0 1 19.5 11.5L18 13"></path><path d="m13 18-1.5 1.5a5 5 0 0 1-8.415-3.51A5 5 0 0 1 4.5 12.5L6 11"></path><path d="m9 15 6-6"></path></svg><span>文件引用</span></button>
           </div>
           <div class="reel-group" role="group" aria-labelledby="reel-static">
             <p id="reel-static">静态展示</p>
-            <button type="button" data-demo="features" aria-controls="demo-player"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="9" y="3" width="6" height="5" rx="1"/><rect x="3" y="16" width="6" height="5" rx="1"/><rect x="15" y="16" width="6" height="5" rx="1"/><path d="M12 8v4M6 16v-4h12v4"/></svg><span>流程图</span></button>
-            <button type="button" data-demo="schedule" aria-controls="demo-player"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="5" width="18" height="16" rx="2"/><path d="M3 10h18M8 3v4m8-4v4m-4 5v3l2 1"/></svg><span>定时任务与关注</span></button>
-            <button type="button" data-demo="quota" aria-controls="demo-player"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4.6 18a9 9 0 1 1 14.8 0M12 14l4-4"/><circle cx="12" cy="14" r="1"/></svg><span>额度用量</span></button>
-            <button type="button" data-demo="input" aria-controls="demo-player"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M6 10v1a6 6 0 0 0 12 0v-1M12 17v4m-3 0h6"/></svg><span>语音与提示词</span></button>
-            <button type="button" data-demo="search" aria-controls="demo-player"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="10.5" cy="10.5" r="5.5"/><path d="m15 15 5 5"/></svg><span>联网搜索</span></button>
+            <button type="button" data-demo="features" aria-controls="demo-player" data-hint="流程图直接显示在对话中。" data-duration="9500"><svg xmlns="http://www.w3.org/2000/svg" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="lucide lucide-workflow" aria-hidden="true"><rect width="8" height="8" x="3" y="3" rx="2"></rect><path d="M7 11v4a2 2 0 0 0 2 2h4"></path><rect width="8" height="8" x="13" y="13" rx="2"></rect></svg><span>流程图</span></button>
+            <button type="button" data-demo="schedule" aria-controls="demo-player" data-hint="看定时任务怎样回到原会话执行，以及 MiBo 怎样回报关注结果。" data-duration="10500"><svg xmlns="http://www.w3.org/2000/svg" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="lucide lucide-calendar-clock" aria-hidden="true"><path d="M16 2v3"></path><path d="M17 15.5v1.7l1 .625"></path><path d="M21 8.936V5a2 2 0 0 0-2-2H5a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h3.935"></path><path d="M3 9h9.873"></path><path d="M8 2v3"></path><circle cx="17" cy="17" r="5"></circle></svg><span>定时任务与关注</span></button>
+            <button type="button" data-demo="quota" aria-controls="demo-player" data-hint="并排对照 DeepSeek 的 API 余额和 Codex 套餐的剩余额度。" data-duration="10500"><svg xmlns="http://www.w3.org/2000/svg" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="lucide lucide-gauge" aria-hidden="true"><path d="m12 14 4-4"></path><path d="M3.34 19a10 10 0 1 1 17.32 0"></path></svg><span>额度用量</span></button>
+            <button type="button" data-demo="input" aria-controls="demo-player" data-hint="看录音、转写和优化前后的草稿。" data-duration="10500"><svg xmlns="http://www.w3.org/2000/svg" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="lucide lucide-mic" aria-hidden="true"><path d="M12 19v3"></path><path d="M19 10v2a7 7 0 0 1-14 0v-2"></path><rect x="9" y="2" width="6" height="13" rx="3"></rect></svg><span>语音与提示词</span></button>
+            <button type="button" data-demo="search" aria-controls="demo-player" data-hint="看一条带来源的搜索回答，结果和出处在同一条消息里。" data-duration="10000"><svg xmlns="http://www.w3.org/2000/svg" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="lucide lucide-search" aria-hidden="true"><path d="m21 21-4.34-4.34"></path><circle cx="11" cy="11" r="8"></circle></svg><span>联网搜索</span></button>
           </div>
+          <!-- /demo:catalog -->
         </nav>
         <div class="reel-stage em-frame-fit" id="reel-stage">
-          <iframe id="demo-player" src="demo/index.html?scene=window&amp;v=9" title="EasyMint 互动工作台" sandbox="allow-scripts allow-same-origin allow-forms" loading="lazy"></iframe>
+          <iframe id="demo-player" src="demo/index.html?scene=window&amp;v=11" title="EasyMint 互动工作台" sandbox="allow-scripts allow-same-origin allow-forms" loading="lazy"></iframe>
         </div>
       </div>
       <div class="reel-footer">
@@ -89,6 +95,7 @@
           <p id="demo-caption">直接点「新建项目」或打开 MiBo。</p>
         </div>
         <div class="reel-actions">
+          <a id="demo-expand" target="_blank" rel="noopener noreferrer" hidden>放大体验</a>
           <button class="reel-icon" type="button" id="reel-play" aria-label="暂停自动切换" title="暂停自动切换">
             <svg class="reel-pause-icon" viewBox="0 0 24 24" aria-hidden="true"><rect x="6" y="4" width="4" height="16" rx="1"/><rect x="14" y="4" width="4" height="16" rx="1"/></svg>
             <svg class="reel-play-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M5 5a2 2 0 0 1 3.1-1.7l12 7a2 2 0 0 1 0 3.4l-12 7A2 2 0 0 1 5 19Z"/></svg>
@@ -101,12 +108,30 @@
     </div>
     <div class="demo-mibo-note"><span>MiBo · 通用 Super Agent 底座</span><p>可部署在本机、局域网或个人云服务器。个人可接入 DeepSeek API 按量使用，无需另订阅助手服务；企业可按业务需要扩展工具和工作流。</p></div>
     <section id="demo-video" class="product-film" aria-labelledby="demo-video-title">
-      <div class="product-film-heading"><h3 id="demo-video-title">产品演示视频</h3><p>1 分 41 秒 · MiBo 部署与后台任务、EasyMint 工作台</p></div>
-      <video controls playsinline preload="none" poster="assets/og.jpg?v=m-quarter" aria-labelledby="demo-video-title">
-        <source src="assets/mibo-demo-v1.8.0.mp4" type="video/mp4">
-        <a href="assets/mibo-demo-v1.8.0.mp4">打开演示视频（MP4）</a>
-      </video>
-      <p class="product-film-note">v1.8.0 演示 · 片尾的 Android 和平台接入内容为预告。</p>
+      <div class="product-film-heading">
+        <h3 id="demo-video-title">你可以用EasyMint做什么？</h3>
+        <p>新手引导 · 1 分 28 秒 · 电脑开发，手机验收</p>
+      </div>
+      <div class="film-layout">
+        <video id="starter-video" controls playsinline preload="none" poster="assets/gufa-guide.jpg" aria-labelledby="demo-video-title">
+          <source src="assets/gufa-guide.mp4" type="video/mp4">
+          <track kind="subtitles" label="English" srclang="en" src="assets/gufa-guide.en.vtt">
+          <track kind="subtitles" label="简体中文" srclang="zh" src="assets/gufa-guide.zh.vtt">
+          <a href="assets/gufa-guide.mp4">打开新手引导视频</a>
+        </video>
+        <nav class="film-chapters" aria-label="视频章节">
+          <!-- demo:chapters -->
+          <button type="button" data-seek="3.25"><time dateTime="PT3.25S">00:03</time>首次连接 DeepSeek</button>
+          <button type="button" data-seek="10.5"><time dateTime="PT10.5S">00:11</time>创建「古法」项目</button>
+          <button type="button" data-seek="25.86"><time dateTime="PT25.86S">00:26</time>看 Mint 开发和打包</button>
+          <button type="button" data-seek="37.34"><time dateTime="PT37.34S">00:37</time>检查首版交付</button>
+          <button type="button" data-seek="46.36"><time dateTime="PT46.36S">00:46</time>在手机上试用首版</button>
+          <button type="button" data-seek="57.57"><time dateTime="PT57.57S">00:58</time>带着截图请 MiBo 修改</button>
+          <button type="button" data-seek="70.48"><time dateTime="PT70.48S">01:10</time>接收修订版并复验</button>
+          <!-- /demo:chapters -->
+        </nav>
+      </div>
+      <p class="product-film-note">「古法」使用离线示例数据，首版的布局问题为演示特意设置。<a href="#tour" data-open-demo="report">对比首版和修订版</a></p>
     </section>
   </section>
 
@@ -162,6 +187,6 @@
 </main>
 <footer class="foot"><div class="wrap foot-inner"><a class="brand" href="./">EasyMint<span class="footer-license">开源 · MIT</span></a><nav class="foot-links" aria-label="相关链接"><a href="https://github.com/tianemon/EasyMint">GitHub</a><a href="https://gitee.com/tianemon/easymint">Gitee</a><a href="https://github.com/tianemon/EasyMint/blob/main/CHANGELOG.md">更新日志</a><a href="https://github.com/tianemon/EasyMint/blob/main/PRIVACY.md">隐私说明</a><a href="https://github.com/tianemon/EasyMintMobile">EasyMint 手机端</a></nav></div></footer>
 <script src="assets/frame-fit.js?v=1" defer></script>
-<script src="assets/site.js?v=11" defer></script>
+<script src="assets/site.js?v=13" defer></script>
 </body>
 </html>

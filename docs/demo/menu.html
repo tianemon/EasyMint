@@ -1,0 +1,98 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="robots" content="noindex">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'">
+<title>周六面包摊</title>
+<style>
+*{box-sizing:border-box}body{--ink:#233e39;--accent:#ce552e;background:#fff7e3;color:var(--ink);font:16px/1.4 -apple-system,"PingFang SC",sans-serif;margin:0}
+.awning{height:32px;display:flex;overflow:hidden;filter:drop-shadow(0 3px 0 #7a46101c)}
+.awning i{border-radius:0 0 50% 50%;background:var(--accent);min-width:34px;flex:1}
+.awning i:nth-child(2n){background:#ffda9d}
+main{max-width:736px;margin:auto;padding:clamp(12px,3.4vw,28px) clamp(15px,5vw,46px) 24px}
+header{text-align:center}small{font-size:12px;font-weight:700;color:#a74528;letter-spacing:.28em}
+h1{font-size:clamp(35px,6.9vw,53px);margin:3px 0 5px;font-weight:850;letter-spacing:.07em;font-family:"Songti SC","STSong",serif}
+p{margin:0;font-size:clamp(14px,2.65vw,19px);font-weight:500}
+hr{border:none;border-top:1.5px dashed #ad8957;margin:clamp(15px,3.5vw,24px) 0 6px}
+article{display:flex;align-items:center;gap:clamp(10px,3vw,28px);min-height:clamp(111px,18vw,138px)}
+article+article{border-top:1px solid #d3bd924d}
+.art{flex:none;width:clamp(86px,26vw,166px);display:block;filter:drop-shadow(0 6px 3px #8a441927)}
+.info{flex:1;min-width:0}h2{font-size:clamp(17px,3.75vw,27px);margin:0 0 4px;font-weight:700;white-space:nowrap}
+.desc{color:#7b624a;font-size:clamp(12px,2.2vw,15px);white-space:nowrap}
+.price{display:block;font-size:clamp(17px,3vw,22px);color:#af3e19;margin-top:5px;font-variant-numeric:tabular-nums}
+.ctl{display:flex;gap:6px;align-items:center}
+button{color:var(--ink);border:1px solid var(--ink);background:transparent;width:clamp(32px,5.6vw,41px);height:clamp(32px,5.6vw,41px);border-radius:100%;padding:0;display:grid;place-items:center;cursor:pointer}
+button:hover{background:#f6d891}button:last-child{background:var(--ink);color:#fffae6}button:last-child:hover{background:#306257}button:disabled{opacity:.4;cursor:default}
+button:focus-visible{outline:3px solid #be4b1e;outline-offset:3px}
+button svg{width:55%;height:55%}output{min-width:21px;text-align:center;font-weight:600}
+footer{background:var(--ink);color:#fffbea;border-radius:16px;display:flex;align-items:center;justify-content:space-between;padding:14px clamp(18px,5vw,34px);margin-top:10px;font-size:17px}
+#sum{font:700 clamp(25px,4.6vw,33px) "Helvetica Neue",sans-serif}
+@media(prefers-reduced-motion:no-preference){
+ @keyframes arrive{from{opacity:0;transform:translateY(28px)}to{opacity:1;transform:translateY(0)}}
+ @keyframes grow{0%{transform:scale(1)}46%{transform:scale(1.19)}100%{transform:scale(1)}}
+ @keyframes lift{0%,100%{transform:translateY(0) rotate(0)}45%{transform:translateY(-10px) rotate(-4deg)}}
+ main header,article,footer{animation:arrive .36s cubic-bezier(.18,.76,.25,1) both}
+ article{animation-delay:.085s}article:nth-child(2){animation-delay:.15s}article:nth-child(3){animation-delay:.215s}footer{animation-delay:.27s}
+ article[data-changed] .art{animation:lift .38s ease-in-out both}
+ article[data-changed] output,#sum[data-changed]{animation:grow .32s cubic-bezier(.28,.58,.35,1) both}
+ #sum{transform-origin:85% center}
+ button:active{transform:scale(.86)}
+}
+@media(max-width:410px){.ctl{gap:3px}.desc{font-size:11px}.art{width:24vw}main{padding-inline:12px}article{gap:7px}output{min-width:14px}button{width:31px;height:31px}}
+@media(max-width:337px){.desc{display:none}h2{font-size:15px}.art{width:22vw}}
+</style>
+<div class="awning" aria-hidden="true"></div>
+<main>
+<header><small>SATURDAY BAKERY</small><h1>周六面包摊</h1>
+<p>周六上午 9 点　·　河畔市集 B07</p></header>
+<hr>
+<div id="menu"></div>
+<footer aria-live="polite"><span id="count">已选 0 个</span><strong id="sum">合计 ¥0</strong></footer>
+</main>
+<script>
+const config={"prices":[8,10,12],"updated":6}
+const marks=["<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"24\" height=\"24\" viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"2\" stroke-linecap=\"round\" stroke-linejoin=\"round\" class=\"lucide lucide-minus\" aria-hidden=\"true\"><path d=\"M5 12h14\"></path></svg>","<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"24\" height=\"24\" viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"2\" stroke-linecap=\"round\" stroke-linejoin=\"round\" class=\"lucide lucide-plus\" aria-hidden=\"true\"><path d=\"M5 12h14\"></path><path d=\"M12 5v14\"></path></svg>"]
+const qs=new URLSearchParams(location.search)
+const sale=qs.get('sale')==='1'
+const bakery=[
+ ['海盐卷','黄油香，底部脆脆',sale?config.updated:config.prices[0]],
+ ['红豆包','慢熬红豆，微甜',config.prices[1]],
+ ['柠檬司康','清新柠檬，松酥',config.prices[2]]
+]
+const shapes=[
+ '<path fill="url(#b0)" d="M9 82Q18 55 42 51Q59 21 96 22Q142 12 168 55Q194 63 191 89Q190 103 174 97Q139 82 107 95Q70 104 38 92Q5 109 9 82Z"/><path fill="url(#b0)" d="M60 39Q38 58 45 91L31 95Q15 91 22 72Q30 50 60 39Z"/><path fill="url(#b0)" d="M146 38Q175 48 177 73Q180 93 154 92Q146 62 146 38Z"/><path fill="url(#b0)" d="M108 23Q150 21 160 50Q167 73 147 90L121 97Q136 53 108 23Z"/><path fill="url(#b0)" d="M35 58Q39 34 83 23Q53 65 75 98Q30 95 35 58Z"/><path fill="url(#b0)" d="M68 33Q82 11 122 23Q152 36 127 88Q120 105 78 99Q51 71 68 33Z"/><path d="M77 43Q82 28 105 31M45 58Q46 48 56 46M134 34Q149 37 151 49" fill="none" stroke="#ffe19d" stroke-width="5" stroke-linecap="round"/>',
+ '<path fill="url(#b1)" d="M25 70C23 30 61 13 101 14C154 13 180 40 176 78C174 116 28 119 25 70Z"/><path d="M46 48Q58 25 84 26" stroke="#ffd090" stroke-width="7" opacity=".7" fill="none" stroke-linecap="round"/><ellipse cx="103" cy="43" rx="19" ry="9" fill="#a74416" stroke="none"/>',
+ '<path fill="#d88730" d="M22 55L101 33L168 44L171 86L70 110L28 96Z"/><path fill="#f6bc5d" d="M29 72L63 84L159 62L167 90L74 110L28 96Z"/><path fill="url(#b2)" d="M22 53Q19 43 48 31L100 14L164 35L171 55L73 86L24 67Z"/><path fill="#fff0c1" stroke="#fbd78e" d="M28 49L57 31L100 17L155 34L166 45L156 60L152 48L135 53L124 71L120 55L90 66L75 83L70 70L59 66L54 73L45 58Z"/>'
+]
+function loaf(i){
+ const pale=['#ffcf70','#efa143','#ffd688'][i],deep=['#a4410f','#7d2b0d','#bc601a'][i]
+ let sprinkles=''
+ for(let j=0;j<28;j++){
+ const theta=j*2.4,x=100+Math.sin(theta)*(i===1?21:52)*Math.sqrt(j/28),y=(i===0?49:43)+Math.cos(theta)*(i===1?11:18)*Math.sqrt(j/28)
+ sprinkles+='<ellipse fill="'+['#fff7da','#3e201a','#eca21e'][i]+'" stroke="none" rx="'+(i===1?2:2.5)+'" ry="1.1" transform="translate('+x+' '+y+') rotate('+(j*43)+')"/>'
+ }
+ return '<svg class="art" viewBox="0 0 200 126" aria-hidden="true"><defs><radialGradient id="b'+i+'" cx="42%" cy="30%" r="78%"><stop stop-color="'+pale+'"/><stop offset=".58" stop-color="#e58426"/><stop offset="1" stop-color="'+deep+'"/></radialGradient></defs><ellipse cx="99" cy="99" rx="78" ry="10" fill="#c87f3b28"/><g stroke="#9c4d1d" stroke-width="1.5" stroke-linejoin="round">'+shapes[i]+sprinkles+'</g></svg>'
+}
+document.querySelector('.awning').innerHTML='<i></i>'.repeat(15)
+const quantities=[0,0,0]
+for(const [i,[name,desc,price]] of bakery.entries()){
+ const row=document.createElement('article')
+ row.innerHTML=loaf(i)+'<div class="info"><h2>'+name+'</h2><div class="desc">'+desc+'</div><strong class="price">¥'+price+'</strong></div><div class="ctl"><button disabled aria-label="减少'+name+'">'+marks[0]+'</button><output aria-label="'+name+'数量">0</output><button aria-label="增加'+name+'">'+marks[1]+'</button></div>'
+ const [minus,plus]=row.querySelectorAll('button')
+ function change(delta){
+  if(parent!==window)parent.postMessage('bakery:interact','*')
+  quantities[i]+=delta
+  row.querySelector('output').value=quantities[i];minus.disabled=!quantities[i];plus.disabled=quantities[i]>=99
+  document.querySelector('#count').textContent='已选 '+quantities.reduce((a,b)=>a+b,0)+' 个'
+  document.querySelector('#sum').textContent='合计 ¥'+bakery.reduce((n,item,j)=>n+item[2]*quantities[j],0)
+  const sum=document.querySelector('#sum')
+  for(const item of document.querySelectorAll('[data-changed]')) item.removeAttribute('data-changed')
+  void row.offsetWidth
+  for(const item of [row,sum]) item.setAttribute('data-changed','')
+ }
+ minus.onclick=()=>change(-1);plus.onclick=()=>change(1)
+ document.querySelector('#menu').append(row)
+}
+</script>
+</html>

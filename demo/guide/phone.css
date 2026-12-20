@@ -1,0 +1,157 @@
+.phone-walk {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8%;
+  min-height: 100vh;
+  color: #173c31;
+  background: #fff9ee;
+  font-family: system-ui, sans-serif;
+}
+.phone-walk section {
+  width: 49%;
+  max-width: 630px;
+}
+.phone-walk small {
+  font-size: 24px;
+  color: #875737;
+  font-weight: 600;
+}
+.phone-walk h1 {
+  font-weight: 700;
+  font-size: 61px;
+  line-height: 1.25;
+  margin: 28px 0 24px;
+}
+.phone-walk p {
+  font-size: 30px;
+  line-height: 1.65;
+  min-height: 210px;
+}
+.phone-walk nav {
+  display: flex;
+  align-items: center;
+  gap: 25px;
+  font-size: 25px;
+}
+.phone-walk nav button {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  font: inherit;
+  border-radius: 14px;
+  border: 0;
+  color: white;
+  background: #1c6046;
+  height: 72px;
+  padding-inline: 24px;
+  cursor: pointer;
+}
+.phone-walk button:hover {
+  background: #133a30;
+}
+.phone-walk button:disabled {
+  color: #617268;
+  background: #e9e4d9;
+  cursor: default;
+}
+.phone-walk button:focus-visible {
+  outline: 4px solid #dc6624;
+  outline-offset: 4px;
+}
+.phone-walk figure {
+  margin: 0;
+  width: 365px;
+  aspect-ratio: 1080/2190;
+  border-radius: 36px;
+  overflow: hidden;
+  box-shadow:
+    0 0 0 10px #262321,
+    0 24px 45px #642f0c28;
+}
+.phone-walk img {
+  display: block;
+  width: 100%;
+  height: auto;
+  transform: translateY(-3.6%);
+}
+@media (max-width: 740px) {
+  .phone-walk {
+    flex-direction: column;
+    justify-content: flex-start;
+    gap: 25px;
+    padding: 26px 16px;
+  }
+  .phone-walk section {
+    width: 100%;
+  }
+  .phone-walk small {
+    font-size: 14px;
+  }
+  .phone-walk h1 {
+    font-size: 27px;
+    margin: 8px 0;
+  }
+  .phone-walk p {
+    font-size: 16px;
+    min-height: 5em;
+  }
+  .phone-walk nav {
+    font-size: 16px;
+  }
+  .phone-walk nav button {
+    height: 46px;
+    padding-inline: 12px;
+  }
+  .phone-walk figure {
+    width: min(65vw, 310px);
+  }
+}
+
+.report-walk {
+  color: #f4f7ff;
+  background: linear-gradient(125deg, #0b182a, #203d63);
+}
+.report-walk small {
+  color: #ffc36c;
+}
+.report-walk p {
+  color: #cfdbed;
+}
+.report-walk button:not(:disabled) {
+  color: #12253d;
+  background: #f8f9ff;
+}
+.report-walk button:hover:not(:disabled) {
+  background: #ffe2ac;
+}
+.report-walk button:disabled {
+  background: #2a4162;
+  color: #92a9c8;
+}
+.report-walk figure {
+  aspect-ratio: 1080/2145;
+  box-shadow:
+    0 0 0 10px #0a1422,
+    0 0 0 13px #91a2b9,
+    0 23px 54px #02081366;
+}
+.report-walk img {
+  transform: translateY(-5.25%);
+}
+@media (prefers-reduced-motion: no-preference) {
+  .report-walk picture {
+    display: block;
+    animation: report-enter 0.24s ease both;
+  }
+  @keyframes report-enter {
+    from {
+      opacity: 0.54;
+      transform: translateY(6px);
+    }
+    to {
+      opacity: 1;
+      transform: none;
+    }
+  }
+}

@@ -59,11 +59,13 @@ MiBo 可以部署在内网开发服务器上，让团队沿用自己的项目目
 
 [打开官网互动工作台](https://tianemon.github.io/EasyMint/#tour)，无需安装、登录或填 API Key。可以实际点一遍创建项目、MiBo 配对与后台派单，也能查看代码差异、试用消息队列。演示使用示例数据，不会访问本机文件或真实设备。
 
-### 实际操作演示
+### 你可以用EasyMint做什么？
 
-https://github.com/user-attachments/assets/6f5104ec-d870-46e1-942b-42a9b10dbe99
+从配置 DeepSeek 开始，在电脑上做一款叫「古法」的安卓应用。试用时发现分数被截掉了，截张图发给 MiBo。等修订版送到手机，再打开同一份示例报告核对。
 
-1 分 41 秒 · MiBo 部署、后台任务和 EasyMint 工作台。[在官网观看](https://tianemon.github.io/EasyMint/#demo-video)
+[![观看新手引导 · 1 分 28 秒](docs/assets/gufa-guide.jpg)](https://tianemon.github.io/EasyMint/#demo-video)
+
+[观看新手引导 · 1 分 28 秒](https://tianemon.github.io/EasyMint/#demo-video)
 
 ## 快速开始
 
