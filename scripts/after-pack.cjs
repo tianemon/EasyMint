@@ -81,6 +81,13 @@ exports.default = async function (context) {
   const macResources = path.join(appOutDir, `${context.packager.appInfo.productFilename}.app`, "Contents", "Resources");
   const resources = context.electronPlatformName === "darwin" ? macResources : path.join(appOutDir, "resources");
   verifyPackagedVersions(resources, context.packager.appInfo.version);
+  // Native CI runs the candidate executable itself. Cross-packaging can still
+  // exercise the same packaged JS with the build host's matching Electron.
+  const name = context.packager.appInfo.productFilename;
+  const exe = context.electronPlatformName === "darwin" ? path.join(macResources, "../MacOS", name)
+    : path.join(appOutDir, context.electronPlatformName === "win32" ? name + ".exe" : context.packager.executableName);
+  const native = process.platform === context.electronPlatformName && process.arch === arch;
+  require("./verify-packaged-mibo.cjs").verifyPackagedMiBo(resources, native ? exe : require("electron"));
   if (context.electronPlatformName === "linux") {
     verifyPackagedLinuxSandbox(resources, arch);
   }

@@ -1,6 +1,6 @@
 {
   "name": "easymint",
-  "version": "1.10.2",
+  "version": "1.10.3",
   "description": "AI 项目工作台 — 基于 Pi Agent Core 的智能编程助手，让不懂技术的人也能构建软件",
   "private": true,
   "license": "MIT",
@@ -46,6 +46,7 @@
     "@earendil-works/pi-codemode": "1.10.0",
     "@earendil-works/pi-coding-agent": "1.10.0",
     "@earendil-works/pi-mcp": "1.10.0",
+    "@modelcontextprotocol/sdk": "^1.32.2",
     "archiver": "^8.0.0",
     "bonjour-service": "^1.4.4",
     "cross-spawn": "7.0.6",
@@ -69,7 +70,6 @@
   },
   "devDependencies": {
     "@dvaji/vite-plugin-monaco-editor": "^2.0.0",
-    "@modelcontextprotocol/sdk": "^1.32.2",
     "@monaco-editor/react": "^4.7.0",
     "@tailwindcss/typography": "^0.5.20",
     "@tailwindcss/vite": "^4.3.3",
@@ -238,6 +238,7 @@
       "icon": "assets/icon-volume.icns"
     },
     "win": {
+      "extraResources": [{ "from": "assets/icon.ico", "to": "EasyMint-icon-v2.ico" }],
       "files": [
         "!node_modules/@anthropic-ai/sandbox-runtime/vendor/seccomp/**",
         "!node_modules/@anthropic-ai/sandbox-runtime/vendor/srt-win/!(${arch})/srt-win.exe"

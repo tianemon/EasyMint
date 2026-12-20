@@ -153,6 +153,7 @@ function applyPlatformFileFilters(config) {
 exports.default = async function (context) {
   if (context.packager) applyPlatformFileFilters(context.packager.config);
   if (context.electronPlatformName !== "win32") return;
+  require("./patch-windows-installer.cjs");
   const arch = contextArchitecture(context);
   const projectDir = context.packager.projectDir;
   await prepareWindowsRuntime(arch, { projectDir });

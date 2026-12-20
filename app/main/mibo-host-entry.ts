@@ -23,6 +23,14 @@ async function main() {
     console.log("mibo-host claim-owner [--root PATH] < input.json");
     return;
   }
+  // An installed runtime must be able to call its lazy MCP tools, not just print help.
+  // This check runs before opening any user data, starting listeners or selecting a model.
+  if (command === "check-runtime") {
+    const { checkChannelRuntime } = await import("./services/mibo-channels/check-runtime");
+    await checkChannelRuntime();
+    console.log("mibo-channel-runtime: ok");
+    return;
+  }
   const entries: Record<string, string> = {};
   if (process.env.EASYMINT_MIBO_DEPLOYMENT_MODE) entries["deployment-mode"] = process.env.EASYMINT_MIBO_DEPLOYMENT_MODE;
   if (process.env.EASYMINT_MIBO_TLS_CERT) entries.cert = process.env.EASYMINT_MIBO_TLS_CERT;

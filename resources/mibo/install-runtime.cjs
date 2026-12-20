@@ -33,7 +33,7 @@ function install() {
   for (const name of ["patch-pi-config.cjs", "patch-sandbox-runtime.cjs", "patch-pi-mcp.cjs"]) {
     execFileSync(process.execPath, [path.join(__dirname, "scripts", name)], options);
   }
-  execFileSync(process.execPath, [path.join(__dirname, "mibo-host.cjs"), "help"], options);
+  execFileSync(process.execPath, [path.join(__dirname, "mibo-host.cjs"), "check-runtime"], options);
 }
 
 try { install(); }

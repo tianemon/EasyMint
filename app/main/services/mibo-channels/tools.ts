@@ -53,7 +53,7 @@ const channel = z.enum(["weixin", "qq", "feishu", "lark", "dingtalk", "wecom"]);
 const action = z.enum(["status", "history", "configure", "request_clear"]);
 
 /** Trusted paired chat only. A link is navigation, never authorization to mutate anything. */
-export function connectionTool(manager: MiBoChannelManager, clientId: string, canManage: () => boolean): ToolDefinition {
+export function connectionTool(manager: Pick<MiBoChannelManager, "toolAccess">, clientId: string, canManage: () => boolean): ToolDefinition {
   return privateTool({
     name: "mibo_connection", label: "MiBo 平台连接", executionMode: "sequential",
     description: usage + " status 读取当前连接、缺少的必填字段名称和是否绑定本人，用于按实际进度引导；不返回账号、密钥、二维码或消息正文。history 查本人的平台私聊。configure 和 request_clear 只返回连接设置入口，请原样发送 Markdown 链接，等待用户在管理设备上操作。不要索取密钥、二维码或验证码。清除仅涉及主机的平台记录，不会删除平台端或已经进入主上下文的内容。",

@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import { createRequire } from "node:module";
-import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { copyFileSync, cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { execFileSync } from "node:child_process";
 import path from "node:path";
@@ -46,11 +46,38 @@ it("builds a matching host, archive and release manifest without editing desktop
     expect(entry("version")).toBe(version);
     expect(entry("runtime-id")).toMatch(version + "-");
     expect(readFileSync(outfile,"utf8")).toContain(version);
-    expect(JSON.parse(entry("package.json")).version).toBe(version);
+    const manifest = JSON.parse(entry("package.json"));
+    expect(manifest.version).toBe(version);
     const lock = JSON.parse(entry("package-lock.json"));
     expect([lock.version, lock.packages[""].version]).toEqual([version,version]);
+    const sdk = "@modelcontextprotocol/sdk";
+    expect(manifest.dependencies[sdk]).toBeTruthy();
+    expect(lock.packages[""].dependencies[sdk]).toBe(manifest.dependencies[sdk]);
+    expect(manifest.devDependencies?.[sdk]).toBeUndefined();
+    expect(lock.packages[""].devDependencies?.[sdk]).toBeUndefined();
     expect(inputs.map(file => readFileSync(file,"utf8"))).toEqual(initial);
   } finally {
     rmSync(dir,{recursive:true,force:true});
+  }
+}, 30_000);
+
+it("rejects a packaged host missing MCP even when the checkout supplies the SDK", async () => {
+  const dir = mkdtempSync(path.join(tmpdir(), "em-mibo-missing-mcp-"));
+  try {
+    const staging = path.join(dir, "app");
+    const dist = path.join(staging, "app/main/dist");
+    mkdirSync(dist, { recursive: true });
+    const outfile = path.join(dir, "mibo-host.cjs");
+    await buildMiBoHost({ outfile, logLevel: "error" });
+    copyFileSync(outfile, path.join(dist, "mibo-host.cjs"));
+    cpSync(path.dirname(load.resolve("zod/package.json")), path.join(staging, "node_modules/zod"), { recursive: true });
+    const archive = path.join(dir, "app.asar");
+    await load("@electron/asar").createPackage(staging, archive);
+    // Deliberately make a broken output look healthy to an unisolated resolver.
+    symlinkSync(path.resolve("node_modules"), path.join(dir, "node_modules"), "junction");
+    const { verifyPackagedMiBo } = load("./scripts/verify-packaged-mibo.cjs");
+    expect(() => verifyPackagedMiBo(dir, load("electron"))).toThrow(/Cannot find package '@modelcontextprotocol\/sdk'/);
+  } finally {
+    rmSync(dir, { recursive:true, force:true });
   }
 }, 30_000);

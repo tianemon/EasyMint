@@ -123,3 +123,18 @@ it.each(["mac", "win", "linux"] as const)("selects only the intended runtime hel
     }
   }
 });
+
+it.each(["mac", "win", "linux"] as const)("ships the approved loose shortcut icon only on Windows (%s)", async platform => {
+  const { getFileMatchers, copyFiles } = requireAtRoot("app-builder-lib/out/fileMatcher");
+  const src = path.join(process.cwd(), "assets/icon.ico");
+  const matchers: { from: string; to: string }[] = getFileMatchers(pkg.build, "extraResources", root, {
+    defaultSrc: process.cwd(), macroExpander: (s: string) => s, customBuildOptions: pkg.build[platform], globalOutDir: root,
+  });
+  const icons = matchers.filter(m => m.from === src);
+  expect(icons).toHaveLength(platform === "win" ? 1 : 0);
+  if (platform !== "win") return;
+  const name = path.basename(icons[0].to);
+  expect(fs.readFileSync("scripts/installer.nsh", "utf8")).toContain(`$INSTDIR\\resources\\${name}`);
+  await copyFiles(icons);
+  expect(fs.readFileSync(icons[0].to)).toEqual(fs.readFileSync(src));
+});
