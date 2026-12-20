@@ -17,7 +17,7 @@ body{position:relative;font-family:system-ui,"PingFang SC",sans-serif;background
 .lead{position:absolute;left:57px;top:175px;width:420px}
 .eyebrow{font-size:14px;letter-spacing:.19em;color:#c6aafa}
 h1{margin:8px 0 9px;font-size:106px;line-height:1.05;font-weight:740;letter-spacing:-.085em}
-h2{margin:0;font-size:34px;letter-spacing:-.04em;line-height:1.35}
+h2{margin:0;font-size:27px;letter-spacing:-.04em;line-height:1.35}
 .pills{display:flex;gap:8px;margin-top:30px}
 .pills span{border:1px solid #665782;border-radius:18px;color:#e3d6fb;padding:6px 12px;font-size:14px}
 .card{position:absolute;left:506px;top:126px;width:640px;height:378px;overflow:hidden;border:1px solid #796792;border-radius:17px;background:#f2f2f0;box-shadow:0 26px 70px #0b071bb0}
@@ -26,7 +26,7 @@ iframe{border:0;display:block;width:900px;height:482px;transform:scale(.71);tran
 .strip strong{letter-spacing:.07em;font-weight:650}
 </style>
 <div class="brand"><img src="assets/icon.png" alt="">EasyMint</div>
-<div class="lead"><div class="eyebrow">开源 · 自部署</div><h1>MiBo</h1><h2>通用 Super Agent 底座</h2>
+<div class="lead"><div class="eyebrow">开源 · 自部署</div><h1>MiBo</h1><h2>企业级 Personal Agent 通用底座</h2>
 <div class="pills"><span>后台派单</span><span>进度回报</span><span>企业级定制</span></div></div>
 <div class="card"><iframe src="demo/index.html?scene=mibo&reference=task" title="MiBo 后台任务示例" sandbox="allow-scripts allow-same-origin"></iframe><div class="strip"><strong>MiBo 工作台</strong><span>后台任务示例</span></div></div>
 </html>`;

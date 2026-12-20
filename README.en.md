@@ -3,69 +3,53 @@
 <p align="center">
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="assets/appicon-dark.png?v=m-quarter" />
-    <img src="assets/appicon-light.png?v=m-quarter" width="88" alt="EasyMint" />
+    <img src="assets/appicon-light.png?v=m-quarter" width="72" alt="EasyMint" />
   </picture>
 </p>
 
-<h1 align="center">EasyMint · MiBo</h1>
+<h1 align="center">EasyMint</h1>
+
+<p align="center"><strong>Build an app with AI on your computer. Send feedback and receive the next build on your phone.</strong></p>
+<p align="center">EasyMint is an open-source AI coding workspace with MiBo, an enterprise-grade Personal Agent platform you can self-host.</p>
 
 <p align="center">
   <a href="https://github.com/tianemon/EasyMint/releases/latest"><img src="https://img.shields.io/github/v/release/tianemon/EasyMint?label=EasyMint%20Desktop&amp;style=for-the-badge&amp;logo=github&amp;logoColor=white&amp;color=1F6FEB" alt="EasyMint desktop release" /></a>
   <a href="https://github.com/tianemon/EasyMintMobile/releases/latest"><img src="https://img.shields.io/github/v/release/tianemon/EasyMintMobile?label=Android&amp;style=for-the-badge&amp;logo=android&amp;logoColor=white&amp;color=237A53" alt="EasyMint Android release" /></a>
-  <a href="resources/mibo/README.md"><img src="https://img.shields.io/badge/MiBo%20Host-0.2.1-8250DF?style=for-the-badge" alt="MiBo Host 0.2.1" /></a>
-</p>
-
-<p align="center">
-  <a href="https://github.com/earendil-works/pi/releases/tag/v1.10.0"><img src="https://img.shields.io/badge/Pi%20SDK-1.10.0-AC5A27?style=flat" alt="Pi SDK 1.10.0" /></a>
-  <a href="https://github.com/electron/electron/releases/tag/v43.8.10"><img src="https://img.shields.io/badge/Electron-43.8.10-214267?style=flat&amp;logo=electron&amp;logoColor=9FEAF9" alt="Electron 43.8.10" /></a>
-  <a href="https://react.dev/"><img src="https://img.shields.io/badge/React-19.3.0-147E9A?style=flat&amp;logo=react&amp;logoColor=61DAFB" alt="React 19.3.0" /></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/License-MIT-64748B?style=flat&amp;logo=opensourceinitiative&amp;logoColor=white" alt="MIT license" /></a>
 </p>
 
-<p align="center"><strong>An open-source AI coding workspace built on Pi, with MiBo, a personal assistant you can self-host.</strong></p>
+<p align="center"><a href="https://tianemon.github.io/EasyMint/#tour">Try the demo</a> · <a href="https://github.com/tianemon/EasyMint/releases/latest">Download desktop</a> · <a href="https://github.com/tianemon/EasyMintMobile/releases/latest">Get Android</a> · <a href="#deploy-mibo">Deploy MiBo</a></p>
 
-<p align="center">
-  <a href="https://tianemon.github.io/EasyMint/#tour"><strong>Try the interactive demo</strong></a> ·
-  <a href="https://github.com/tianemon/EasyMint/releases/latest">Download EasyMint</a> ·
-  <a href="https://github.com/tianemon/EasyMintMobile/releases/latest">Download Android</a> ·
-  <a href="#deploy-mibo">Deploy MiBo</a>
-</p>
+[![What can you do with EasyMint? Watch the demo · 1:28](docs/assets/readme/walkthrough.jpg)](https://tianemon.github.io/EasyMint/#demo-video)
 
-## Use cases
+**[Watch the demo · 1:28](https://tianemon.github.io/EasyMint/#demo-video)**　In the GuFa demo, the first Android build cuts off the scores. Send MiBo a screenshot, then open the revised build on the same phone to check the fix.
 
-### What you can do on your own
+[Try the interactive workspace](https://tianemon.github.io/EasyMint/#tour) with sample data. No installation, sign-in or API key required.
 
-- **Keep working with your computer off.** Put the files and tools MiBo needs on your own server. Have it check a project on a schedule, then read the result on your phone. To retrieve a file from another computer, that device must be online and grant access.
-- **Coordinate devices from one conversation.** Ask MiBo to find a file on an authorized Windows PC or assign development work to Mint in the relevant project. The task runs in the background and reports back to the MiBo conversation where it started.
-- **Keep acceptance checks in view.** On desktop, Mint and MiBo can pin an interactive checklist in the chat. Check off each item without scrolling back to the original reply.
+## From idea to delivery
 
-### What teams can do
+Open a project in **EasyMint** and build it with **Mint**, the project assistant. Away from your desk, ask **MiBo** to delegate changes to Mint on an authorized computer. Progress and files come back to the same conversation.
 
-Run MiBo on an internal development server with your team’s existing project directories, models and tools. See [contact](#contact) for custom integration with your test or deployment workflow.
+| Describe your idea | Review the changes |
+| --- | --- |
+| ![GuFa analysis home page](docs/assets/readme/project.jpg) | ![File changes from Mint](docs/assets/readme/review.jpg) |
+| Describe the app and try the prototype in the built-in browser before refining it. | Open the change card, review each file’s diff, then keep or undo the edits. |
 
-Multi-host clustering, enterprise-grade permissions and deployment orchestration are future directions and are not included in this release.
+| Send a screenshot | Host your own assistant |
+| --- | --- |
+| ![Screenshot and request in MiBo](docs/assets/readme/phone.jpg) | ![MiBo setup options](docs/assets/readme/mibo.jpg) |
+| Show MiBo what broke on your phone. Press and hold the returned file card to save the new build. | Ask Mint to set up MiBo locally or on a server. Server tasks can run independently. Access to a computer’s projects requires that computer to be online and authorized. |
 
-## Features and technology
+## Features at a glance
 
-- **Retrieve original files across devices.** MiBo searches authorized folders and sends the original file back to the conversation. The file card shows its size first; downloading or previewing starts when you tap it.
-- **Messaging platforms and groups.** Resume your private MiBo conversation from a linked account on Weixin, QQ or another supported platform. Group conversations have separate histories and roles; you can set rules for forwarding messages to your private conversation. [Platform setup](resources/prompts/mibo-handbook/channels.md) · [Group settings](resources/prompts/mibo-handbook/groups.md) (Chinese)
-- **Desktop companion.** Choose a character, open its action wheel or ask it to perform in chat. Preview [custom action packs](docs/mibo-pet-packs.md) locally before installing them on the host.
-- **Delegate work and get reports back.** Assign development work to a project on an authorized device. Progress and results return to the MiBo conversation that started the task.
-- **Proactive pins.** On desktop, Mint and MiBo can pin replies that need a decision or reports worth revisiting, so they stay visible in the current conversation.
-- **Confirmation checklists.** A separate kind of pin with individually checkable items. On desktop, when the last check is confirmed by the host, the result can be sent back to the conversation automatically. Android's synced to-dos are a separate feature.
-- **Full-duplex voice.** Use your own OpenAI or Qwen voice API key. Instant responses, interruption, natural backchanneling and expressive feedback come from the selected model. Supported models can also use tools while talking. WebRTC carries the audio; MiBo's host text model is configured separately. [Voice calls and data handling](PRIVACY.md#28-mibo-voice-calls-optional)
-
-## Interactive demo
-
-[Open the interactive workspace](https://tianemon.github.io/EasyMint/#tour). No install, sign-in or API key is needed. Try creating a project, pairing and assigning a task in MiBo, reviewing a file diff, or queuing a message. The demo uses sample data and does not access your files or devices.
-
-### What can you do with EasyMint?
-
-Connect DeepSeek and build an Android app called GuFa on your computer. When you spot cut-off scores on your phone, send MiBo a screenshot. Open the revised build on the same phone and check the sample report again. English subtitles are available.
-
-[![Watch the getting started video · 1:28](docs/assets/gufa-guide.jpg)](https://tianemon.github.io/EasyMint/#demo-video)
-
-[Watch the getting started video · 1:28](https://tianemon.github.io/EasyMint/#demo-video)
+| Area | What you can do |
+| --- | --- |
+| Development | Create or open projects, compare designs, preview pages and inspect diffs |
+| Collaboration | Queue messages, steer active tasks, pin reports and check off acceptance criteria |
+| Devices | Resume sessions, retrieve files from authorized folders, schedule checks and delegate work |
+| Messaging | Continue private chats on [Weixin, QQ, Feishu and more](resources/prompts/mibo-handbook/channels.md). Set separate histories and roles for [groups](resources/prompts/mibo-handbook/groups.md) (Chinese) |
+| Voice and characters | Interrupt [full-duplex calls](PRIVACY.md#28-mibo-语音通话可选) and install [custom desktop animations](docs/mibo-pet-packs.md) |
+| Extensions | Choose providers, search the web, use Skills and MCP, manage memory and permissions |
 
 ## Quick start
 
@@ -79,13 +63,12 @@ Connect DeepSeek and build an Android app called GuFa on your computer. When you
 | Windows · x64 | `.exe` installer / portable `.zip` |
 | Linux · x64 | `.AppImage` / `.deb` / `.tar.gz` |
 
-**First-time installation on macOS:** macOS marks downloaded apps as quarantined so Gatekeeper can check them on first launch. This package is not signed with an Apple Developer ID or notarized, so macOS may block it from opening. Confirm that the DMG came from the official GitHub Releases page linked above, then drag EasyMint into Applications. If macOS blocks the first launch, run this in Terminal:
+<details>
+<summary>Trouble opening EasyMint on macOS?</summary>
 
-```bash
-sudo xattr -rd com.apple.quarantine /Applications/EasyMint.app
-```
+The macOS build is unsigned and not notarized. Verify the download source and see [installation and updates](guides/workspace.en.md#installation-and-updates).
 
-This command recursively removes the `com.apple.quarantine` attribute from `/Applications/EasyMint.app` and the files inside it. Reopen EasyMint; it should no longer encounter the same first-launch block caused by that flag. The command does not sign or notarize the app, disable Gatekeeper, or affect other apps. If you manually download and install a newer copy and see the same warning, run the command again. You can also use **System Settings → Privacy & Security → Open Anyway**.
+</details>
 
 The Windows portable build and Linux releases require manual updates. See [installation and updates](guides/workspace.en.md#installation-and-updates).
 
@@ -99,7 +82,12 @@ The desktop installer includes a MiBo deployment bundle. Updating the desktop ap
 
 ### Mobile access
 
-The [released mobile app](https://github.com/tianemon/EasyMintMobile/releases/latest) pairs with EasyMint on the same local network so you can view and continue your computer’s project sessions. Connecting an Android client directly to a self-hosted MiBo is a separate preview feature and requires a compatible client and MiBo host. Check each client’s release notes for what has shipped.
+- **Resume a project.** Pair with EasyMint on the same local network to continue a desktop session.
+- **Connect to MiBo.** Pair the [Android app](https://github.com/tianemon/EasyMintMobile) separately with a compatible MiBo host to exchange files and manage tasks. The demo devices are already paired and authorized.
+
+### Enterprise deployment
+
+MiBo is an enterprise-grade Personal Agent platform. Deploy it on an internal network and integrate your team’s models, tools and workflows. [Contact us](#contact) about customization. Multi-host clustering, enterprise permissions and deployment orchestration are not yet available.
 
 ## Data and permissions
 
@@ -116,3 +104,10 @@ Development files and sessions stay on your computer by default; MiBo conversati
 [Open an issue](https://github.com/tianemon/EasyMint/issues) for feedback and bug reports, or join QQ group **730870205** (Chinese).
 
 For enterprise deployment or custom development, contact the developer: [QQ Mail](mailto:811978297@qq.com) · [Gmail](mailto:th811978297@gmail.com).
+
+<p>
+  <a href="resources/mibo/README.md"><img src="https://img.shields.io/badge/MiBo%20Host-0.2.1-8250DF?style=for-the-badge" alt="MiBo Host 0.2.1" /></a>
+  <a href="https://github.com/earendil-works/pi/releases/tag/v1.10.0"><img src="https://img.shields.io/badge/Pi%20SDK-1.10.0-AC5A27?style=flat" alt="Pi SDK 1.10.0" /></a>
+  <a href="https://github.com/electron/electron/releases/tag/v43.8.10"><img src="https://img.shields.io/badge/Electron-43.8.10-214267?style=flat&amp;logo=electron&amp;logoColor=9FEAF9" alt="Electron 43.8.10" /></a>
+  <a href="https://react.dev/"><img src="https://img.shields.io/badge/React-19.3.0-147E9A?style=flat&amp;logo=react&amp;logoColor=61DAFB" alt="React 19.3.0" /></a>
+</p>

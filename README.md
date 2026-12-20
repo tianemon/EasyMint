@@ -3,69 +3,53 @@
 <p align="center">
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="assets/appicon-dark.png?v=m-quarter" />
-    <img src="assets/appicon-light.png?v=m-quarter" width="88" alt="EasyMint" />
+    <img src="assets/appicon-light.png?v=m-quarter" width="72" alt="EasyMint" />
   </picture>
 </p>
 
-<h1 align="center">EasyMint · MiBo</h1>
+<h1 align="center">EasyMint</h1>
+
+<p align="center"><strong>在电脑上用 AI 开发应用，在手机上发截图、提修改、收成果。</strong></p>
+<p align="center">EasyMint 是开源 AI 编程工作台，内置 MiBo —— 可自部署的企业级 Personal Agent 通用底座。</p>
 
 <p align="center">
   <a href="https://github.com/tianemon/EasyMint/releases/latest"><img src="https://img.shields.io/github/v/release/tianemon/EasyMint?label=EasyMint%20Desktop&amp;style=for-the-badge&amp;logo=github&amp;logoColor=white&amp;color=1F6FEB" alt="EasyMint desktop release" /></a>
   <a href="https://github.com/tianemon/EasyMintMobile/releases/latest"><img src="https://img.shields.io/github/v/release/tianemon/EasyMintMobile?label=Android&amp;style=for-the-badge&amp;logo=android&amp;logoColor=white&amp;color=237A53" alt="EasyMint Android release" /></a>
-  <a href="resources/mibo/README.md"><img src="https://img.shields.io/badge/MiBo%20Host-0.2.1-8250DF?style=for-the-badge" alt="MiBo Host 0.2.1" /></a>
-</p>
-
-<p align="center">
-  <a href="https://github.com/earendil-works/pi/releases/tag/v1.10.0"><img src="https://img.shields.io/badge/Pi%20SDK-1.10.0-AC5A27?style=flat" alt="Pi SDK 1.10.0" /></a>
-  <a href="https://github.com/electron/electron/releases/tag/v43.8.10"><img src="https://img.shields.io/badge/Electron-43.8.10-214267?style=flat&amp;logo=electron&amp;logoColor=9FEAF9" alt="Electron 43.8.10" /></a>
-  <a href="https://react.dev/"><img src="https://img.shields.io/badge/React-19.3.0-147E9A?style=flat&amp;logo=react&amp;logoColor=61DAFB" alt="React 19.3.0" /></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/License-MIT-64748B?style=flat&amp;logo=opensourceinitiative&amp;logoColor=white" alt="MIT license" /></a>
 </p>
 
-<p align="center"><strong>基于 Pi 的开源 AI 编程工作台，内置可自部署的个人助手 MiBo。</strong></p>
+<p align="center"><a href="https://tianemon.github.io/EasyMint/#tour">在线体验</a> · <a href="https://github.com/tianemon/EasyMint/releases/latest">下载桌面端</a> · <a href="https://github.com/tianemon/EasyMintMobile/releases/latest">下载 Android</a> · <a href="#部署-mibo">部署 MiBo</a></p>
 
-<p align="center">
-  <a href="https://tianemon.github.io/EasyMint/#tour"><strong>在线体验</strong></a> ·
-  <a href="https://github.com/tianemon/EasyMint/releases/latest">下载桌面端</a> ·
-  <a href="https://github.com/tianemon/EasyMintMobile/releases/latest">下载 Android</a> ·
-  <a href="#部署-mibo">部署 MiBo</a>
-</p>
+[![你可以用 EasyMint 做什么？ 观看演示 · 1 分 28 秒](docs/assets/readme/walkthrough.jpg)](https://tianemon.github.io/EasyMint/#demo-video)
 
-## 使用场景
+**[观看演示 · 1 分 28 秒](https://tianemon.github.io/EasyMint/#demo-video)**　「古法」的首版在手机上显示不全。看 Mint 如何生成安装包，再看 MiBo 如何接收截图、交办修改，把修订版送回手机。
 
-### 个人可以做什么
+[在线体验工作台](https://tianemon.github.io/EasyMint/#tour) · 使用示例数据，无需安装、登录或填写 API Key。
 
-- **电脑关机后，让 MiBo 在云端继续做事。** 把资料和工具放在自己的服务器上，让 MiBo 定时检查项目，之后用手机查看结果。若要读取另一台电脑的文件，那台电脑仍需在线并授权。
-- **一段对话，协调多台设备。** 让 MiBo 去已授权的 Windows 电脑查文件，或把开发任务交给对应项目的 Mint。任务在后台运行，结果回到发起任务的 MiBo 对话。
-- **把验收项留在聊天窗口。** 桌面端的 Mint 和 MiBo 都可以把待验收内容钉成确认清单，逐项勾选，不必翻回原消息。
+## 从想法到交付
 
-### 企业可以做什么
+在 **EasyMint** 里打开项目，和项目助手 **Mint** 一起开发。离开电脑后，可以让 **MiBo** 把修改交给已授权设备上的 Mint，进度和文件回到原对话。
 
-MiBo 可以部署在内网开发服务器上，让团队沿用自己的项目目录、模型和工具。需要接入现有测试或部署流程时，可以在自己的环境中定制，见[合作与交流](#合作与交流)。
+| 从一句话开始 | 看清每次修改 |
+| --- | --- |
+| ![古法的个股分析首页](docs/assets/readme/project.jpg) | ![Mint 的文件变更卡片](docs/assets/readme/review.jpg) |
+| 描述想做的应用，在内置浏览器试用原型，再决定怎么改。 | 展开变更卡片，逐个文件查看差异，保留或撤销修改。 |
 
-多主机集群、企业级权限和部署编排属于后续方向，当前版本不包含这些能力。
+| 用截图提修改 | 部署自己的助手 |
+| --- | --- |
+| ![在手机上附图说明布局问题](docs/assets/readme/phone.jpg) | ![选择由 Mint 帮忙配置 MiBo](docs/assets/readme/mibo.jpg) |
+| 在手机上发现问题，把截图和要求发给 MiBo。收到文件后，长按文件卡保存。 | 让 Mint 帮忙配置本机或服务器。云端任务可以独立运行，访问电脑上的项目仍需电脑在线并授权。 |
 
-## 功能与技术
+## 功能速览
 
-- **跨设备取原文件。** MiBo 在已授权目录内查找，把原文件发回当前对话。文件卡先显示大小，点击后才下载或预览。
-- **消息平台与群聊。** 绑定本人账号后，从个人微信、QQ 等平台私聊可以接续 MiBo 主会话。群聊使用独立上下文，可按群设置职责，并把符合规则的消息转给主会话。[平台接入](resources/prompts/mibo-handbook/channels.md) · [群聊设置](resources/prompts/mibo-handbook/groups.md)
-- **桌面角色。** 换形象、打开动作轮盘，或让 MiBo 在对话中表演；也可先本机试演，再[安装自定义动作包](docs/mibo-pet-packs.md)。
-- **后台派单与回报。** 把开发任务交给已授权设备上的项目，进度和结果回到发起任务的 MiBo 对话。
-- **主动钉住。** 桌面端的 Mint 和 MiBo 可把待确认的回复或需要持续关注的报告钉在当前会话，不用翻聊天记录找。
-- **确认清单。** 与普通钉住消息分开，可逐项勾选；桌面端收到最后一项的确认回执后，可自动把确认结果发回原对话。Android 的跨端待办是另一项能力。
-- **全双工语音。** 配置自己的 OpenAI 或千问语音 API Key。即时应答、随时打断、自然附和和情绪反馈来自所选模型；支持的模型还可边聊边调用工具。WebRTC 负责传输音频，MiBo 主机的文字模型单独配置。[通话与数据处理](PRIVACY.md#28-mibo-语音通话可选)
-
-## 在线体验
-
-[打开官网互动工作台](https://tianemon.github.io/EasyMint/#tour)，无需安装、登录或填 API Key。可以实际点一遍创建项目、MiBo 配对与后台派单，也能查看代码差异、试用消息队列。演示使用示例数据，不会访问本机文件或真实设备。
-
-### 你可以用EasyMint做什么？
-
-从配置 DeepSeek 开始，在电脑上做一款叫「古法」的安卓应用。试用时发现分数被截掉了，截张图发给 MiBo。等修订版送到手机，再打开同一份示例报告核对。
-
-[![观看新手引导 · 1 分 28 秒](docs/assets/gufa-guide.jpg)](https://tianemon.github.io/EasyMint/#demo-video)
-
-[观看新手引导 · 1 分 28 秒](https://tianemon.github.io/EasyMint/#demo-video)
+| 场景 | 可以做什么 |
+| --- | --- |
+| 项目开发 | 新建或打开项目、比较设计、预览页面、检查代码差异 |
+| 任务协作 | 排队发送消息、引导运行中的任务、钉住报告、逐项确认验收清单 |
+| 跨设备工作 | 接续电脑会话、取回授权目录中的原文件、定时检查、后台派单 |
+| 消息接入 | [微信、QQ、飞书等](resources/prompts/mibo-handbook/channels.md)私聊接续，[群聊](resources/prompts/mibo-handbook/groups.md)独立设置上下文和职责 |
+| 语音与角色 | [全双工语音](PRIVACY.md#28-mibo-语音通话可选)、通话中打断、桌面角色与[自定义动作](docs/mibo-pet-packs.md) |
+| 模型与扩展 | 多供应商、联网搜索、Skills、MCP、记忆与项目权限 |
 
 ## 快速开始
 
@@ -79,13 +63,12 @@ MiBo 可以部署在内网开发服务器上，让团队沿用自己的项目目
 | Windows · x64 | `.exe` 安装版 / `.zip` 免安装版 |
 | Linux · x64 | `.AppImage` / `.deb` / `.tar.gz` |
 
-**macOS 首次安装：** macOS 会给从网上下载的应用加上隔离标记，首次打开时由 Gatekeeper 检查。当前安装包没有使用 Apple Developer ID 签名，也未通过 Apple 公证，因此 macOS 可能拦截启动。确认 DMG 来自上面的 GitHub 官方发行页，把 EasyMint 拖入「应用程序」。如果首次打开被拦截，在终端执行：
+<details>
+<summary>macOS 首次打开被拦截怎么办？</summary>
 
-```bash
-sudo xattr -rd com.apple.quarantine /Applications/EasyMint.app
-```
+当前安装包未使用 Apple Developer ID 签名，也未通过公证。确认从官方发行页下载后，可在「系统设置 → 隐私与安全性」选择「仍要打开」。详见[安装与更新](guides/workspace.md#安装与更新)。
 
-这条命令会递归移除 `/Applications/EasyMint.app` 及其内部文件上的 `com.apple.quarantine` 下载隔离标记。执行后重新打开 EasyMint，通常就不会再因这个标记触发首次启动拦截。命令不会给应用补签名或补公证，也不会关闭 Gatekeeper 或影响其他应用。手动下载并替换新版后，如果再次被同样的提示拦住，需要重新执行。也可以在「系统设置 → 隐私与安全性」选择「仍要打开」。
+</details>
 
 Windows ZIP 免安装版和 Linux 需要手动更新；更多细节见[安装与更新](guides/workspace.md#安装与更新)。[Gitee](https://gitee.com/tianemon/easymint) 是代码镜像，安装包从 GitHub 发布。
 
@@ -99,7 +82,12 @@ Windows ZIP 免安装版和 Linux 需要手动更新；更多细节见[安装与
 
 ### 手机上使用
 
-[已发布的手机端](https://github.com/tianemon/EasyMintMobile/releases/latest)可在同一局域网内配对桌面 EasyMint，查看和继续电脑上的项目会话。Android 直连自部署 MiBo 是另一条路径，目前属于预览，需要兼容的 Android 客户端和 MiBo 主机。正式可用的功能以各端发行说明为准。
+- **接续项目**：在同一局域网内配对桌面 EasyMint，继续电脑上的项目会话。
+- **连接 MiBo**：在 [Android 客户端](https://github.com/tianemon/EasyMintMobile) 单独配对兼容的 MiBo 主机，收发文件、处理待办。视频中的设备已配对并授权。
+
+### 企业部署与定制
+
+MiBo 是企业级 Personal Agent 通用底座，可部署到内网，按业务接入团队的模型、工具和工作流。[联系开发者](#合作与交流)了解定制方案。多主机集群、企业级权限和部署编排尚未提供。
 
 ## 本地数据与权限
 
@@ -116,3 +104,10 @@ Windows ZIP 免安装版和 Linux 需要手动更新；更多细节见[安装与
 个人使用遇到问题，可以[提交 Issue](https://github.com/tianemon/EasyMint/issues) 或加入 QQ 群 **730870205**。
 
 如有企业部署或定制需求，请联系开发者：[QQ 邮箱](mailto:811978297@qq.com) · [Gmail](mailto:th811978297@gmail.com)
+
+<p>
+  <a href="resources/mibo/README.md"><img src="https://img.shields.io/badge/MiBo%20Host-0.2.1-8250DF?style=for-the-badge" alt="MiBo Host 0.2.1" /></a>
+  <a href="https://github.com/earendil-works/pi/releases/tag/v1.10.0"><img src="https://img.shields.io/badge/Pi%20SDK-1.10.0-AC5A27?style=flat" alt="Pi SDK 1.10.0" /></a>
+  <a href="https://github.com/electron/electron/releases/tag/v43.8.10"><img src="https://img.shields.io/badge/Electron-43.8.10-214267?style=flat&amp;logo=electron&amp;logoColor=9FEAF9" alt="Electron 43.8.10" /></a>
+  <a href="https://react.dev/"><img src="https://img.shields.io/badge/React-19.3.0-147E9A?style=flat&amp;logo=react&amp;logoColor=61DAFB" alt="React 19.3.0" /></a>
+</p>
