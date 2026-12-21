@@ -164,11 +164,15 @@ def main() -> int:
         if args.mobile:
             mobile = args.mobile
             inset_art(artwork, DOCK_INSET).save(mobile / "assets/brand/splash-logo.png", optimize=True)
-            flat.convert("RGB").save(mobile / "assets/brand/appicon.png", optimize=True)
-            # Android 自适应图标只把白色 M 放在前景；黑底由系统裁切。
+            square_master(LIGHT_SOURCE, work).convert("RGB").save(mobile / "assets/brand/appicon.png", optimize=True)
+            flat.convert("RGB").save(mobile / "assets/brand/appicon-dark.png", optimize=True)
+            # 两种 Android 前景使用同一 M 的透明度。单色层同时供系统主题图标使用。
             mark = Image.new("RGBA", flat.size, "white")
             mark.putalpha(flat.convert("L"))
-            inset_art(mark, 0.72).save(mobile / "assets/brand/appicon-adaptive-foreground.png", optimize=True)
+            inset_art(mark, 0.72).save(mobile / "assets/brand/appicon-adaptive-monochrome.png", optimize=True)
+            black_mark = Image.new("RGBA", flat.size, "black")
+            black_mark.putalpha(mark.getchannel("A"))
+            inset_art(black_mark, 0.72).save(mobile / "assets/brand/appicon-adaptive-foreground.png", optimize=True)
             artwork.resize((64, 64), Image.Resampling.LANCZOS).save(mobile / "assets/favicon.png", optimize=True)
     return 0
 
