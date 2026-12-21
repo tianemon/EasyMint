@@ -128,9 +128,10 @@ export function MobileTerminalSection(): JSX.Element {
       // 关掉开关却因为「刷新二维码」把 47778 又听起来，等于开关没生效。
       let appQr: { qr: string; expiresAt: number } | null = null;
       let appError = "";
-      if (appEnabled) {
+      const urlHost = s.lanAddresses.includes(targetHost) ? targetHost : (s.lanAddresses[0] ?? "");
+      if (appEnabled && urlHost) {
         try {
-          const offer = await window.electronAPI.mobileTerminal.createOffer(hostRef.current || undefined);
+          const offer = await window.electronAPI.mobileTerminal.createOffer(urlHost);
           appQr = { qr: await QRCode.toDataURL(offer.uri, opts), expiresAt: offer.expiresAt };
         } catch (e) {
           appError = message(e);
@@ -141,7 +142,6 @@ export function MobileTerminalSection(): JSX.Element {
       let webUrl = "";
       let webCode = "";
       let webError = "";
-      const urlHost = targetHost || s.lanAddresses[0] || "";
       if (s.enabled && s.running && s.lanAddresses.length > 0) {
         // Web 二维码只带 10 位短码：桌面端另起一份独立 offer 登记短码表，
         // 浏览器同源 fetch('/pair/<code>.json') 取配对材料。
@@ -341,14 +341,14 @@ export function MobileTerminalSection(): JSX.Element {
   // 通道关着就不展示它的码：留着上一轮的码，扫下去只会在 init 被 1008 拒掉，
   // 用户看到的却是「一张好好的二维码」。
   const currentChannelEnabled = qrKind === "web" ? (status?.enabled ?? false) : (appStatus?.enabled ?? false);
-  const currentQr = pairs && secondsLeft > 0 && currentChannelEnabled
+  const currentQr = pairs && secondsLeft > 0 && currentChannelEnabled && !!status?.lanAddresses.length
     ? (qrKind === "web" ? pairs.webQr : pairs.appQr)
     : "";
   const blockedReason = !status ? uiText("ui.MobileWebTab.loading")
     : qrKind === "web" && !status.enabled ? uiText("ui.MobileWebTab.needEnable")
     : qrKind === "web" && !status.running ? uiText("ui.MobileWebTab.notRunning")
-    : qrKind === "web" && status.lanAddresses.length === 0 ? uiText("ui.MobileWebTab.noLan")
     : qrKind === "app" && !appStatus?.enabled ? uiText("ui.MobileWebTab.needEnableApp")
+    : status.lanAddresses.length === 0 ? uiText("ui.MobileWebTab.noLan")
     : "";
   // 只表示「手上的码与当前配置不一致」：端口/地址变了却没重建。改端口后会自动重建，
   // 所以正常情况下它是 false——之前用独立的 portChanged 状态，导致码已经是新的还常驻提示刷新。

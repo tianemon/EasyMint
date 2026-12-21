@@ -3414,7 +3414,7 @@
   "ui.MobileWebTab.running": "Running",
   "ui.MobileWebTab.stopped": "Stopped",
   "ui.MobileWebTab.lanLabel": "LAN addresses",
-  "ui.MobileWebTab.noLan": "No LAN address found; connect to WiFi and retry",
+  "ui.MobileWebTab.noLan": "No LAN address found. Connect via Ethernet or Wi-Fi and try again.",
   "ui.MobileWebTab.onlineWeb": "Online browser devices: {{v0}}",
   "ui.MobileWebTab.refresh": "Refresh QR codes",
   "ui.MobileWebTab.refreshing": "Generating…",

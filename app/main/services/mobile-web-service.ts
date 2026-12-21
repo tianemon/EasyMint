@@ -24,6 +24,7 @@ import { randomBytes } from "node:crypto";
 import { app } from "electron";
 import { getResourcesDir } from "../utils/paths";
 import { lanAddresses } from "./remote-terminal-service";
+import { physicalLanAddresses } from "./lan-addresses";
 import type { RemoteTerminalService } from "./remote-terminal-service";
 import type { Store } from "./store";
 
@@ -514,7 +515,7 @@ class MobileWebController {
     };
   }
 
-  getStatus(): MobileWebStatus {
+  async getStatus(): Promise<MobileWebStatus> {
     const d = this.deps;
     if (!d) {
       return {
@@ -522,12 +523,13 @@ class MobileWebController {
         lanAddresses: [], onlineWebDevices: 0, bridgeReady: false,
       };
     }
+    const addresses = await physicalLanAddresses();
     const { enabled, port } = this.settings();
     return {
       enabled,
       port,
       running: getMobileWebStatus().running,
-      lanAddresses: lanAddresses(),
+      lanAddresses: addresses,
       onlineWebDevices: d.remoteTerminalService.listDevices()
         .filter((device) => device.id.startsWith("web-") && device.online).length,
       bridgeReady: d.remoteTerminalService.isRunning(),
@@ -558,8 +560,10 @@ class MobileWebController {
     return registerPairOffer(unpackPairingPayload(offer.payload));
   }
 
-  private broadcastStatus(): void {
-    this.deps?.broadcast("mobile-web:status-changed", this.getStatus());
+  private async broadcastStatus(): Promise<MobileWebStatus> {
+    const status = await this.getStatus();
+    this.deps?.broadcast("mobile-web:status-changed", status);
+    return status;
   }
 
   private async apply(enabled: boolean): Promise<void> {
@@ -587,7 +591,7 @@ class MobileWebController {
     if (!this.settings().enabled) return;
     try { await this.apply(true); }
     catch (error) { console.error("[mobile-web] startup failed:", (error as Error).message); }
-    finally { this.broadcastStatus(); }
+    finally { await this.broadcastStatus(); }
   }
 
   async setEnabled(enabled: boolean): Promise<MobileWebStatus> {
@@ -604,9 +608,10 @@ class MobileWebController {
       const rollback = d.store.getSettings();
       rollback.mobileWebEnabled = prevEnabled;
       d.store.saveSettings(rollback);
+      await this.broadcastStatus();
       throw error;
-    } finally { this.broadcastStatus(); }
-    return this.getStatus();
+    }
+    return this.broadcastStatus();
   }
 
   async setPort(port: number): Promise<MobileWebStatus> {
@@ -632,12 +637,11 @@ class MobileWebController {
         if (wasRunning) {
           try { await startMobileWebService({ port: prevPort }); } catch { /* 已尽力恢复 */ }
         }
-        this.broadcastStatus();
+        await this.broadcastStatus();
         throw error;
       }
     }
-    this.broadcastStatus();
-    return this.getStatus();
+    return this.broadcastStatus();
   }
 }
 

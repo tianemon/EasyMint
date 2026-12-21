@@ -463,8 +463,9 @@ describe("MobileWebController", () => {
     try {
       await expect(mobileWebController.setEnabled(true)).rejects.toThrow();
       expect(settings.mobileWebEnabled).toBe(false);
-      expect(mobileWebController.getStatus().enabled).toBe(false);
-      expect(mobileWebController.getStatus().running).toBe(false);
+      const status = await mobileWebController.getStatus();
+      expect(status.enabled).toBe(false);
+      expect(status.running).toBe(false);
     } finally {
       if (prevRoot === undefined) delete process.env.EM_MOBILE_WEB_ROOT;
       else process.env.EM_MOBILE_WEB_ROOT = prevRoot;
@@ -611,9 +612,10 @@ it("开网页通道会让共享桥接端口按需起来（端口共享，不是 
     await mobileWebController.setEnabled(true);
     // 浏览器要连 47778，所以网页通道开启时要请求同步共享端口（由两个开关合算）
     expect(bridgeSyncs).toBeGreaterThan(0);
-    expect(mobileWebController.getStatus().running).toBe(true);
+    const status = await mobileWebController.getStatus();
+    expect(status.running).toBe(true);
     // 端口是否真的在听由 remoteTerminalService 决定，这里如实透传
-    expect(mobileWebController.getStatus().bridgeReady).toBe(false);
+    expect(status.bridgeReady).toBe(false);
   } finally {
     if (prevRoot === undefined) delete process.env.EM_MOBILE_WEB_ROOT;
     else process.env.EM_MOBILE_WEB_ROOT = prevRoot;

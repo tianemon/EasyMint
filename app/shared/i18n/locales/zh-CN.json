@@ -3414,7 +3414,7 @@
   "ui.MobileWebTab.running": "运行中",
   "ui.MobileWebTab.stopped": "已停止",
   "ui.MobileWebTab.lanLabel": "局域网地址",
-  "ui.MobileWebTab.noLan": "未检测到局域网地址，请连接 WiFi 后重试",
+  "ui.MobileWebTab.noLan": "未检测到局域网地址，请连接网线或 Wi-Fi 后重试",
   "ui.MobileWebTab.onlineWeb": "在线浏览器设备：{{v0}}",
   "ui.MobileWebTab.refresh": "刷新二维码",
   "ui.MobileWebTab.refreshing": "生成中…",
