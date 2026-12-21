@@ -38,7 +38,7 @@ it("keeps a sent screenshot and document directly visible and previews the origi
     expect(onViewImage).toHaveBeenCalledExactlyOnceWith(src);
 
     await render({ ...msg, text: "核对布局" });
-    expect(host.querySelector(".msg-bubble-user")?.textContent).toBe("核对布局");
+    expect(host.querySelector(".msg-bubble-user")?.textContent?.trimEnd()).toBe("核对布局");
     expect(host.querySelector(".chat-sent-attachments")?.nextElementSibling?.classList.contains("msg-bubble-user")).toBe(true);
   } finally {
     await act(async () => root.unmount());

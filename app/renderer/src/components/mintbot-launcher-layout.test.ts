@@ -40,19 +40,19 @@ afterEach(async () => {
 it("opens MiBo for the current session when the sidebar label is clicked", async () => {
   const label = button.querySelector<HTMLElement>(".sb-action-label")!;
   expect(label.textContent).toBe("MiBo");
-  expect(button.querySelector<HTMLElement>(".mintbot-launcher-portrait")?.style.maskImage).toMatch("/mibo-line-avatars/maid.svg");
+  expect(button.querySelector<HTMLElement>(".mintbot-avatar")?.style.backgroundImage).toContain("/mibo-idle.png");
   await act(async () => label.click());
   expect(open).toHaveBeenCalledExactlyOnceWith("current-session");
   expect(companion()).toBeNull();
 });
 
-it("refreshes the configured nickname and artwork alongside unread updates", async () => {
+it("refreshes nickname and unread count without replacing an independent portrait", async () => {
   localStorage.setItem("em.mintbot.launcher.style","catgirl"); // formerly masked the host forever
   profile = { name: "小薄荷", style: "energy" };
   unread = 105;
   await act(async () => notifyProfileChange());
   expect(button.querySelector(".sb-action-label")?.textContent).toBe("小薄荷");
-  expect(button.querySelector<HTMLElement>(".mintbot-launcher-portrait")?.style.maskImage).toMatch("/mibo-line-avatars/energy.svg");
+  expect(button.querySelector<HTMLElement>(".mintbot-avatar")?.style.backgroundImage).toContain("/mibo-idle.png");
   expect(companion()).toBeNull();
   expect(button.querySelector(".mintbot-unread")?.textContent).toBe("99+");
   expect(button.getAttribute("aria-label")).toContain("105");

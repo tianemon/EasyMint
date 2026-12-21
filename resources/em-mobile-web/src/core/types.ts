@@ -19,4 +19,4 @@ export type ShellLog = { content: string; truncated: boolean };
 export type AskAnswer = { questionId: string; values: string[] };
 
 /** 输入卡工具菜单当前展开的控制项（attachment 为回形针的图片/文档菜单） */
-export type ComposerControl = 'model' | 'permission' | 'thinking' | 'attachment' | null;
+export type ComposerControl = 'model' | 'permission' | 'thinking' | 'attachment' | 'usage' | null;

@@ -36,7 +36,7 @@ test('资源全部为相对路径且文件真实存在（base: ./）', { skip: !
   for (const ref of refs) {
     assert.ok(ref.startsWith('./'), `资源必须是相对路径：${ref}`);
     assert.ok(!ref.startsWith('//'), `不得协议相对 URL：${ref}`);
-    assert.ok(existsSync(path.join(dist, ref)), `引用资源不存在：${ref}`);
+    assert.ok(existsSync(path.join(dist, ref.split(/[?#]/, 1)[0])), `引用资源不存在：${ref}`);
   }
   // Worker 产物存在（同源脚本，default-src 'self' 兜底 worker-src）
   const workers = readFileSync(path.join(dist, refs.find((r) => r.endsWith('.js'))), 'utf8');
@@ -81,9 +81,9 @@ test('安装到桌面契约：manifest / apple meta / icon 齐全且产物含新
   // 所有 link 都是 ./ 相对路径且文件真实存在（上面的通用断言也会覆盖这些，这里再点名一次）。
   assert.match(html, /<link[^>]+rel="manifest"[^>]+href="\.\/manifest\.webmanifest"/, '缺 manifest link');
   assert.ok(existsSync(path.join(dist, 'manifest.webmanifest')), 'dist 缺 manifest.webmanifest');
-  assert.match(html, /rel="apple-touch-icon"[^>]+href="\.\/apple-touch-icon\.png"/, '缺 apple-touch-icon link');
+  assert.match(html, /rel="apple-touch-icon"[^>]+href="\.\/apple-touch-icon\.png(?:\?v=[A-Za-z0-9_-]+)?"/, '缺 apple-touch-icon link');
   assert.ok(existsSync(path.join(dist, 'apple-touch-icon.png')), 'dist 缺 apple-touch-icon.png');
-  assert.match(html, /rel="icon"[^>]+href="\.\/icon-192\.png"/, '缺 icon link');
+  assert.match(html, /rel="icon"[^>]+href="\.\/icon-192\.png(?:\?v=[A-Za-z0-9_-]+)?"/, '缺 icon link');
   assert.ok(existsSync(path.join(dist, 'icon-192.png')), 'dist 缺 icon-192.png');
   assert.ok(existsSync(path.join(dist, 'icon-512.png')), 'dist 缺 icon-512.png');
   // apple / theme meta 齐备；深色 theme-color 取 tokens.css 的 --content 深色值。

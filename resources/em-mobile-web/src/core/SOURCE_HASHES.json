@@ -1,8 +1,9 @@
 {
   "protocol/types.ts": {
     "source": "protocol/types.ts",
-    "sha256": "13fca2057d2e72f83f18c97975113e3ec330964cbebc4b64ac5ed53f470bd8c9",
-    "localSha256": "2a0a93356b0cfcf41ed2c40a7864824e6a0e16aba87e9b63d23cfa845e7cc1e6"
+    "sha256": "e027bb16b9434e1cd41c6015043bb736b363d76ea68c16ae36d037f02cc52294",
+    "localSha256": "ff7bc08ae758216b795a0ce2502f8869e6a8bfcc9a1c3fb4ebf9a638063cb2be",
+    "adaptation": "Shared project commands, timestamp, and activity fields; excludes native MiBo pairing."
   },
   "protocol/crypto.ts": {
     "source": "security/crypto.ts",
@@ -16,8 +17,8 @@
   },
   "protocol/remote-client.ts": {
     "source": "connection/remote-client.ts",
-    "sha256": "b55a99c868168db5be5e1f3c3beb2a6afc1393c6a6ea9576ddbead91d27b98c2",
-    "localSha256": "4f9535733a52a3a2a0c917039c2e6e35e60ce63dca1b17131f9739432aac439f"
+    "sha256": "dd578f3acfc93029dcf4d7966a4627922671086adc5b0090e15ffd55429a54f7",
+    "localSha256": "0fa695282f64e68c8600f8aa81c2df2368ed46bce6002903eca5b3f4e28a3a32"
   },
   "protocol/credential-store.ts": {
     "source": "security/credential-store.ts",
@@ -26,13 +27,14 @@
   },
   "core/types.ts": {
     "source": "types.ts",
-    "sha256": "336ed657a7aa8f57b4062b88af3eabd447593307bd43818e92ded722bc44d097",
-    "localSha256": "e15b92277d26ea8772e7bfe36c72ad0b29c4dd424d623a3b5b145a2aa19bf935"
+    "sha256": "875dc88e185e211674a6a3fb1d16ab73df92b5ca9b713f81bd250e2732480a61",
+    "localSha256": "feb96b4de7d5631c1049eae4817243b3907a38860754620e263663fb62d70d49"
   },
   "core/markdown/parse.ts": {
     "source": "components/markdown/parse.ts",
-    "sha256": "7a5a6c9cb48076f19e77486e1753ccc7d2370280bc34af2f86a369084e520ed8",
-    "localSha256": "7a5a6c9cb48076f19e77486e1753ccc7d2370280bc34af2f86a369084e520ed8"
+    "sha256": "45f09535d4e51abd9197aabe847e92ab4bd814cd29aa957963cf897221efe56a",
+    "localSha256": "7a5a6c9cb48076f19e77486e1753ccc7d2370280bc34af2f86a369084e520ed8",
+    "adaptation": "Browser keeps its parser helpers and renders math in the Marked and MathML pipeline. Both speakers, live output, currency and literal code are covered by message-markdown.test.mjs."
   },
   "core/ansi.ts": {
     "source": "session/ansi.ts",
@@ -56,8 +58,9 @@
   },
   "core/messages.ts": {
     "source": "session/messages.ts",
-    "sha256": "a3a9bf74c3897713bac49a4036ef205fd0a07fb331373bc3d9316d745515437e",
-    "localSha256": "a3a9bf74c3897713bac49a4036ef205fd0a07fb331373bc3d9316d745515437e"
+    "sha256": "6a640c6585f4ff38509a892f1507eaf544ed534cebd713a7a7ed4cf43c7ee294",
+    "localSha256": "cfc3edbdd10f33d8e95ec4116c042840416c416d5d6547ae4ebcca65b134c933",
+    "adaptation": "Browser project chat consumes sanitized history timestamps and authorized user/tool image blocks; attachment presentation follows browser controls."
   },
   "core/runtime.ts": {
     "source": "session/runtime.ts",
@@ -96,23 +99,26 @@
   },
   "core/tools.ts": {
     "source": "session/tools.ts",
-    "sha256": "cc358e771ea9ef17c4feb4821ed78bd9b6ab05571cee77ca47497d1e37c9ecc7",
-    "localSha256": "27c9351a3b7a9db776823a8ec16193d48bc5649441684a665cefb48e26cf6dd3"
+    "sha256": "c9688c46f89a63b8f1718d0b03db7e227447871ba390d517c7547e007197a61b",
+    "localSha256": "2793b9f9c1ec5439458133fdb1a17eac63077acf3cbaa739fc3a9ab58397b3f8",
+    "adaptation": "Browser matches desktop project scheduling and historical tool labels; retains existing knowledge/activity wording and browser image summaries."
   },
   "core/turns.ts": {
     "source": "session/turns.ts",
-    "sha256": "bd5db6f8bf1314c54d7edc62029487d1a73a07068be6083912c79ff81f4fdac6",
-    "localSha256": "bd5db6f8bf1314c54d7edc62029487d1a73a07068be6083912c79ff81f4fdac6"
+    "sha256": "5fbeff4f5b4156efee1ed3298c1ca7e501cb9f925cd2ee100ecc063b04886155",
+    "localSha256": "611b50169c9ee365839006721767fe73c00c16d4e75f4112ca5a661cc6eeb540",
+    "adaptation": "Browser retains chronological commentary and folds verified tool-result media into process rows."
   },
   "core/useRemoteEvents.ts": {
     "source": "session/useRemoteEvents.ts",
-    "sha256": "a62ba36471c5ba3e9ee7485e1b41d859692e69ccb9d7d3b3b468a3837f7e0b96",
-    "localSha256": "32ebda1627727c4c9ef580eccfcf2ba37699e31b5b46a06853efeee8b1da9c8f"
+    "sha256": "0c3c439c88fbbf43d5695f4fdb2fd71cf9bab5d471975f9e13c7153a279b25d3",
+    "localSha256": "6294c67c460f2bab9ba701bd3c724f3063aa75dfdb76ef200e07329c2383af73",
+    "adaptation": "Browser retains worker stream coalescing, honors active stream kind, and uses authorized project image counts/bytes."
   },
   "core/useSessionActions.ts": {
     "source": "session/useSessionActions.ts",
-    "sha256": "df281973c258062995ee40057db7a0946439add65a75552b28a559f90ded70fa",
-    "localSha256": "1e4c1cc1814e610cd3d490748b2d5688ce8f51c3b0edc66e736ebc7f45f7ebfb"
+    "sha256": "4bbe2aa06966c48a9ffbbf62376c64dc002c03f5c5c9e2ad6afb0ce7c08978e5",
+    "localSha256": "d7efb764207cb384a2b24b2ebda5ac9fb6bb620dc259ce5e25e93ea16e4cb27a"
   },
   "core/attachments.ts": {
     "source": "session/attachments.ts",
@@ -122,13 +128,29 @@
   },
   "protocol/pairing.ts": {
     "source": "connection/pairing-uri.ts",
-    "sha256": "2dfb64eae3ad2578d13ac3d42f95661999b0545b8e9011289cda81b1a94d665a",
-    "localSha256": "7932de0673173a5507c1592f82dbe33cc198d647f054c480a44852a3e36cce5b",
-    "rewritten": true
+    "sha256": "507f1b85194e87ef333eb52214b35b7ecf776bc4828c17504c337813332eda8c",
+    "localSha256": "ca353ea9c55ccdd1971bdc8b65d20ab5df69e93dc82c75e30fddf99cc2f5bdde",
+    "rewritten": true,
+    "adaptation": "Browser requests pairing over its own relative HTTP endpoint and retains short-code manual recovery. Native camera/deep links and MiBo codes do not apply. Covered by pair-link.test.mjs."
   },
   "core/project-access.ts": {
     "source": "session/project-access.ts",
     "sha256": "76ab6458b3aac49fc125765a900db7839ecad6905f6d31a6a3647acd0d228bff",
     "localSha256": "76ab6458b3aac49fc125765a900db7839ecad6905f6d31a6a3647acd0d228bff"
+  },
+  "core/model-choice.ts": {
+    "source": "session/model-choice.ts",
+    "sha256": "d6691106c71133f328bbbdd6f6dad2c110908d832c1e00f9b1bc8a9608e256fe",
+    "localSha256": "d6691106c71133f328bbbdd6f6dad2c110908d832c1e00f9b1bc8a9608e256fe"
+  },
+  "core/project-session-activity.ts": {
+    "source": "session/project-session-activity.ts",
+    "sha256": "ff810f3faecef192cb3a00c4c95e5399bb20f6ac6b749ff3d2d0e599a85098c9",
+    "localSha256": "ff810f3faecef192cb3a00c4c95e5399bb20f6ac6b749ff3d2d0e599a85098c9"
+  },
+  "core/useProjectSessionActivity.ts": {
+    "source": "session/useProjectSessionActivity.ts",
+    "sha256": "f8d3bc6c17c2ceeab260bb8322b024c62b9cd9369a23043401948767f1d74cf9",
+    "localSha256": "c131906ac94bdc579f877ea5dbb601f82342a5040fcc91b9c4a255ce2a0eb900"
   }
 }

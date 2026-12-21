@@ -32,7 +32,7 @@ async function preview(input: { path?: string; url?: string } = {}) {
   const tool = (await createProductTools(root)).find(tool => tool.name === "show_prototype")!;
   return tool.execute("preview", input, new AbortController().signal, undefined, { sessionManager: { getSessionId: () => "owner" } } as never);
 }
-it.each(["prototype/index.html", ".easymint/design/gallery.html"])("returns a working default link for %s and requests an internal browser preview", async file => {
+it.each(["prototype/index.html", ".easymint/design/showcase.html", ".easymint/design/gallery.html"])("returns a working default link for %s and requests an internal browser preview", async file => {
   write(file, "default preview");
   const result = await preview();
   const text = result.content.find(item => item.type === "text");
@@ -42,6 +42,24 @@ it.each(["prototype/index.html", ".easymint/design/gallery.html"])("returns a wo
   expect(await (await fetch(url!)).text()).toBe("default preview");
   expect(run).toHaveBeenCalledExactlyOnceWith("owner", { action: "open", url }, undefined, expect.any(AbortSignal));
   expect(broadcast).not.toHaveBeenCalled();
+});
+it("opens the selected scene and serves its styles and runtime from the same project without bulk-seeding optional outputs", async () => {
+  const {saveProjectDesign} = await import("./project-design");
+  saveProjectDesign(root, {styleId:"flat"}, undefined, path.resolve("resources"));
+  const result = await preview();
+  const {url} = result.details as {url:string};
+  expect(new URL(url).pathname).toBe("/.easymint/design/showcase.html");
+  const page = await (await fetch(url)).text();
+  expect(page).toContain('data-style="flat"');
+  for (const [file, type] of [["components.css","text/css"],["theme.css","text/css"],["runtime.js","text/javascript"]]) {
+    const response = await fetch(new URL(file!,url));
+    expect(response.status).toBe(200);
+    expect(response.headers.get("content-type")).toContain(type);
+    expect((await response.text()).length).toBeGreaterThan(100);
+  }
+  for (const name of ["templates","gallery.html","export-web.html","export-mobile.html"]) {
+    expect(fs.existsSync(path.join(root,".easymint/design",name))).toBe(false);
+  }
 });
 it("uses the supplied HTML page instead of an unrelated default prototype", async () => {
   write("prototype/index.html", "old");

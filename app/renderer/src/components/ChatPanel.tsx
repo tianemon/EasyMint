@@ -1,3 +1,4 @@
+import { preparePickerFile, hasPickerFiles, materializePickerFiles } from "./pending-chat-uploads";
 import { DEFAULT_CONTEXT_THRESHOLD } from "@shared/platform-presets";
 import { chatUploadKind } from "@shared/chat-upload-types";
 import { ArrowDown, Bot, ChevronRight, Folder, Info, LoaderCircle, SquareTerminal, TriangleAlert, X } from "lucide-react";
@@ -29,7 +30,7 @@ import { sessionOverrides } from "@shared/session-resume-policy";
 import { useSettingsStore } from "../stores/settings-store";
 import { useTabStore } from "../stores/tab-store";
 import { useChatStore, type FlowErrorCard } from "../stores/chat-store";
-import { MARKDOWN_PROSE_CLASS, renderMarkdownToHtml } from "../lib/markdown";
+import { MessageBody } from "./UserMessageText";
 
 import { useStatusStore } from "../stores/status-store";
 import { StatusBar } from "./StatusBar";
@@ -142,14 +143,6 @@ const RESULT_BODY_MAX_HEIGHT = "calc(6lh + 0.5px)";
  *  用 lh 单位而非写死倍数——lh 解析的是**本元素自己**的 line-height，所以容器必须带上与
  *  正文同值的 leading（prose 是 1.625），否则算出来的是容器的行高而不是正文的行数。 */
 const SUMMARY_BODY_MAX_HEIGHT = "calc(16lh + 0.5px)";
-
-/** 摘要卡正文：内容本身就是 markdown（SDK 生成的 ## 段结构），按正文那套渲染而不是纯文本行。
- *  对象 memo 的原因同 ChatBlocks 的 MarkdownHtml——dangerouslySetInnerHTML 比的是对象身份。 */
-const SystemMarkdown = memo(function SystemMarkdown({ content }: { content: string }): JSX.Element {
-  const html = useMemo(() => renderMarkdownToHtml(content), [content]);
-  const inner = useMemo(() => ({ __html: html }), [html]);
-  return <div className={MARKDOWN_PROSE_CLASS} dangerouslySetInnerHTML={inner} />;
-});
 
 /** 档位 → 语义色。类名必须是完整字面量(Tailwind 扫描不到拼接类名)。 */
 const ERROR_TONE_STYLE: Record<ErrorTone, { icon: string }> = {
@@ -1030,9 +1023,7 @@ export function ChatPanel({ projectPath, projectId, active = true, deferSandboxP
       const kind = chatUploadKind(file.name);
       if (!kind || (requestedKind && kind !== requestedKind)) { rejected = true; continue; }
       try {
-        const buf = await file.arrayBuffer();
-        const result = await window.electronAPI.file.saveUpload(file.name, new Uint8Array(buf));
-        items.push({ name: file.name, path: result.path, dataUrl: kind === "image" ? result.dataUrl : undefined, kind });
+        items.push(await preparePickerFile(file,kind));
       } catch (e) { console.error("[upload]", e); }
     }
     if (rejected) toast(uiText(requestedKind === "doc" ? "mintbot.attachment.textFormat"
@@ -2370,7 +2361,8 @@ export function ChatPanel({ projectPath, projectId, active = true, deferSandboxP
       }
     }
     const msg = (retryMsg ? (retryMsg.text ?? "") : text).trim();
-    const activeAttaches = opts?.standalone ? [] : retryMsg ? (retryMsg.attaches ?? []) : attachesRef.current;
+    const selectedAttaches = opts?.standalone ? [] : retryMsg ? (retryMsg.attaches ?? []) : attachesRef.current;
+    let activeAttaches = selectedAttaches;
     if (!msg && activeAttaches.length === 0) return;
     // 用户发新消息 → 关闭压缩询问(继续对话 = 弹窗作废;选项 1/4 会 abort 新回合,不能误打断)。
     // 关闭动作放发送入口而非 turn_start——turn_start 回合内每工具批次都发,会误关 Mint 输出中
@@ -2383,6 +2375,18 @@ export function ChatPanel({ projectPath, projectId, active = true, deferSandboxP
     // 重入保护:新会话首条消息在途(onChatSession 绑定真实 sid 前)时再发送 → 丢弃。
     // 否则会再建第二个会话、首回合回复丢失;已有会话时走下方 steer 插话分支,不受影响
     if (busyRef.current && !sendSessionId) return;
+
+    const pasteIds=selectedAttaches.flatMap(a=>{const id=pastedTextIdFromPath(a.path);return id?[id]:[];});
+    if (pasteIds.length && window.electronAPI.composerDrafts?.publishPasted) {
+      try{await window.electronAPI.composerDrafts.publishPasted(composerOwnerKey,pasteIds);}
+      catch{toast(uiText("ui.ChatInput.draftSaveFailed"));return false;}
+      if(sidRef.current!==initialSid && sidRef.current!==previousPending?.resolvedSessionId)return;
+    }
+    if (hasPickerFiles(selectedAttaches)) {
+      try { activeAttaches=await materializePickerFiles(selectedAttaches,window.electronAPI.file.saveUpload); }
+      catch { toast(uiText("ui.ChatInput.draftSaveFailed")); return false; }
+      if (sidRef.current!==initialSid && sidRef.current!==previousPending?.resolvedSessionId) return;
+    }
 
     // 只有成功编码的图片才作为图像传给模型；其余图片保留路径并明确提示模型按需读取。
     // SVG 的 image/svg+xml 不符合当前图像编码格式，不能只显示路径标签却漏掉读取提示。
@@ -2457,7 +2461,7 @@ export function ChatPanel({ projectPath, projectId, active = true, deferSandboxP
           }, !opts.standalone);
           if (accepted) {
             await clearSentPasteDrafts(activeAttaches, sendSessionId);
-            setAttaches(current => current.filter(file => !activeAttaches.includes(file)));
+            setAttaches(current => current.filter(file => !selectedAttaches.includes(file)));
             return true;
           }
         } catch {
@@ -2592,7 +2596,7 @@ export function ChatPanel({ projectPath, projectId, active = true, deferSandboxP
       // 不说这一句的话用户只看到「发送失败」，不知道上下文已经被截断了
       if (sentMsgId != null) showFlowError("send", errText, { sourceMsgId: sentMsgId, anchorMsgId: sentMsgId, tone: "warn", ...(opts?.afterRewind ? { hint: uiText("ui.ChatPanel.thisMessageHasLeftTheContextSelect"), afterRewind: true } : {}) });
     }
-  }, [active, assets?.session, assets?.selection, busy, attaches, projectPath, permissionMode, collaboration.getIds, collaboration.cancelCreation, tabId, applyStopRewind, clearSentPasteDrafts, draftOutputMode]);
+  }, [active, assets?.session, assets?.selection, busy, attaches, composerOwnerKey, projectPath, permissionMode, collaboration.getIds, collaboration.cancelCreation, tabId, applyStopRewind, clearSentPasteDrafts, draftOutputMode]);
 
   const initialPromptSent = useRef(false);
   useEffect(() => {
@@ -3545,7 +3549,7 @@ export const MemoChatMessage = memo(function MemoChatMessage({ msg, located, run
                 ) : isSummary ? (
                   /* leading-relaxed 必须与 prose 同值：上面 maxHeight 的 lh 以本元素行高为准 */
                   <div className="overflow-y-auto overscroll-contain leading-relaxed" style={{ maxHeight: SUMMARY_BODY_MAX_HEIGHT }}>
-                    <SystemMarkdown content={displayCompactionSummary(body)} />
+                    <MessageBody text={displayCompactionSummary(body)} />
                   </div>
                 ) : (
                   <div className="whitespace-pre-wrap [overflow-wrap:anywhere] text-text-primary">{body}</div>

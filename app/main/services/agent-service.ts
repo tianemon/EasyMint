@@ -1,3 +1,4 @@
+import { pageToolText } from "./tool-text-page";
 import { beginReplyFileWrites, rememberReplyPublication, toolAssetSource } from "./reply-file-writes";
 import { applyTurnFileChanges, beginTurnFileChanges, listTurnFileChanges, type TurnFileChangeRun } from "./turn-file-changes";
 import { captureReplyPages } from "./reply-pages";
@@ -328,29 +329,19 @@ async function createListAgentsTool(sessionId: string): Promise<ToolDefinition> 
 
 /** Mint 查看子 Agent 执行过程工具(阶梯式):
     level=1 最新输出总结(默认,够判断就停);level=2 工具执行清单;level=3 全量思考+工具+输出(排查用) */
-async function createReadAgentLogTool(sessionId: string): Promise<ToolDefinition> {
+export async function createReadAgentLogTool(sessionId: string, projectPath: string): Promise<ToolDefinition> {
   const defineTool = await getDefineToolFn(true);
   return defineTool({
     name: "read_agent_log",
     label: "查看子 Agent 执行过程",
-    description:
-      "查看子 Agent 的执行过程(已落盘的思考/工具调用/输出)。"
-      + "参数: delegation_id(list_agents 返回)+ index(任务序号)。"
-      + "level=1(默认)只返回最新一条输出总结;level=2 返回工具执行清单;level=3 返回全量过程(慎用,消耗大)。"
-      + "阶梯式使用:先 level=1 看结论,能判断就不深入;判断不了再升 level。",
-    promptGuidelines: [
-      "运行中:jsonl 不实时落盘,read_agent_log 读不到工具调用——用 list_agents 看当前工具/已调工具数",
-      "完成后:jsonl 完整,read_agent_log 可靠(看结论/过程/复盘中止原因)",
-      "先 level=1 看最新输出总结,能得出结论就不必看过程",
-      "level=2 看工具执行清单(判断做了什么/卡在哪),level=3 全量仅排查用",
-      "子 Agent 正常运行时不要查看过程(等完成通知);卡住/结果异常/用户询问时才看",
-    ],
+    description: "查看当前会话委派的子 Agent。level=1 最新文字，level=2 工具执行索引或用 tool_index 读某次调用，level=3 已记录的执行过程。长结果用返回的 offset 继续读取。",
     parameters: {
       type: "object" as const,
       properties: {
         delegation_id: { type: "string" as const, description: "委派 ID(list_agents 返回)" },
         index: { type: "number" as const, description: "任务序号(list_agents 返回)" },
         level: { type: "number" as const, description: "可选:1=最新输出总结(默认) 2=工具执行清单 3=全量过程" },
+        offset: { type: "integer" as const, minimum: 0, description: "续读：上一次返回的 nextOffset" },
         tool_index: { type: "number" as const, description: "可选:与 level=2 搭配,查看第 N 次工具调用的输入输出(1 起)" },
       },
       required: ["delegation_id", "index"],
@@ -362,92 +353,77 @@ async function createReadAgentLogTool(sessionId: string): Promise<ToolDefinition
       const idx = Number(params.index);
       const level = Number(params.level) || 1;
       // 先查运行中(实时),再查全部(含完成)——前缀匹配
-      const running = getRunningDelegations(sessionId).find((r) => r.delegationId.startsWith(did));
-      let match = running;
-      if (!match) {
-        const rec = getDelegation(did);
-        if (rec && (rec.parentSessionId === sessionId || rec.tempParentSessionId === sessionId)) match = rec;
-      }
-      if (!match) return { content: [{ type: "text" as const, text: `委派 ${did} 不存在或不属于当前会话` }], details: undefined };
-      const file = match.childSessionFiles[idx];
-      if (!file) return { content: [{ type: "text" as const, text: `任务 ${idx} 尚未创建会话(jsonl 未生成)` }], details: undefined };
-      const { getSubagentMessages } = await import("./session-service");
-      const msgs = await getSubagentMessages(file);
+      if (!did || !Number.isSafeInteger(idx) || idx < 0) throw new Error("委派 ID 或任务序号无效。");
+      const parentId = resolveParentSessionId(sessionId);
+      const running = getRunningDelegations(parentId).filter(r => r.delegationId.startsWith(did));
+      const rec = getDelegation(did);
+      const match = running.length === 1 ? running[0] : rec &&
+        (rec.parentSessionId === parentId || rec.tempParentSessionId === sessionId) ? rec : undefined;
+      const file = match?.childSessionFiles[idx];
+      const msgs = file ? await (await import("./session-service")).getSubagentMessages(file, projectPath) : await (async () => {
+        const { parentSubagents } = await import("./subagent-history");
+        const parent = await parentSubagents(projectPath, parentId, () => {});
+        const children = (await parent.list()).filter(child => child.index === idx && child.delegationId?.startsWith(did));
+        const exact = children.find(child => child.delegationId === did);
+        const child = exact ?? (children.length === 1 ? children[0] : undefined);
+        if (!child) throw new Error("委派未落盘、不属于当前会话或 ID 前缀不唯一。");
+        return parent.history(child.id);
+      })();
+      const page = (prefix: string, text: string) => {
+        const { text: part, nextOffset, total } = pageToolText(text, Number(params.offset ?? 0));
+        return { content: [{ type: "text" as const, text: prefix + "\n" + part +
+          (nextOffset === undefined ? "" : `\n\n[更多内容：offset=${nextOffset}]`) }], details: { nextOffset, total } };
+      };
       if (msgs.length === 0) return { content: [{ type: "text" as const, text: "暂无已落盘的执行内容" }], details: undefined };
 
-      // 解析消息 content 块(主进程出口已归一化:toolCall→tool_use、arguments→input)
-      // toolResult 是独立消息(role=toolResult):解析时把 tool_use 与紧随的 toolResult 合并,
-      // 得到带输入输出的「工具事件」(tool_use 块带 result)
-      const blocks: Array<{ type: string; text?: string; name?: string; input?: unknown; result?: string }> = [];
+      const blocks: Array<{ type: string; text?: string; name?: string; input?: unknown; outputs?: string[]; callId?: string }> = [];
+      const calls = new Map<string, (typeof blocks)[number]>();
       for (const m of msgs) {
         const msg = m.message as Record<string, unknown>;
-        const role = msg.role;
-        const content = msg.content;
-        if (!Array.isArray(content)) continue;
-        for (const b of content as Array<Record<string, unknown>>) {
+        if (!Array.isArray(msg.content)) continue;
+        for (const b of msg.content as Array<Record<string, unknown>>) {
           if (typeof b?.type !== "string") continue;
+          const text = typeof b.text === "string" ? b.text : undefined;
           if (b.type === "tool_use") {
-            blocks.push({ type: "tool_use", name: typeof b.name === "string" ? b.name : undefined, input: b.input });
-          } else if (role === "toolResult" && b.type === "text") {
-            // 工具结果:合并到最近一个无 result 的 tool_use 块
-            const last = [...blocks].reverse().find((x) => x.type === "tool_use" && x.result === undefined);
-            if (last) last.result = typeof b.text === "string" ? b.text : (b.content as string) ?? "";
-            else blocks.push({ type: "tool_result_text", text: typeof b.text === "string" ? b.text : "" });
-          } else {
-            blocks.push({
-              type: b.type,
-              text: typeof b.text === "string" ? b.text : (b.thinking as string) ?? undefined,
-              name: typeof b.name === "string" ? b.name : undefined,
-              input: b.input,
-            });
+            const call = { type: "tool_use", name: typeof b.name === "string" ? b.name : undefined,
+              input: b.input, outputs: [] as string[], callId: typeof b.id === "string" ? b.id : undefined };
+            blocks.push(call);
+            if (typeof b.id === "string") calls.set(b.id, call);
+          } else if (msg.role === "toolResult") {
+            const result = text ?? `[${b.type}：在子 Agent 历史中查看]`;
+            const call = typeof msg.toolCallId === "string" ? calls.get(msg.toolCallId) : undefined;
+            if (call) call.outputs!.push(result);
+            blocks.push({ type: "tool_result_text", text: result, name: call?.name, callId: call?.callId });
+          } else if (msg.role === "assistant") {
+            blocks.push({ type: b.type, text: text ?? (typeof b.thinking === "string" ? b.thinking : undefined) });
           }
         }
       }
-      if (blocks.length === 0) return { content: [{ type: "text" as const, text: "已落盘但无解析内容" }], details: undefined };
-
       if (level <= 1) {
-        // level 1: 最新一条文本输出
-        const lastText = [...blocks].reverse().find((b) => b.type === "text" && b.text?.trim());
-        const text = lastText?.text?.trim() || "(暂无文本输出)";
-        return { content: [{ type: "text" as const, text: `最新输出:\n${text.slice(0, 1000)}` }], details: undefined };
+        const latest = [...blocks].reverse().find(b => b.type === "text" && b.text?.trim());
+        return page("最新输出:", latest?.text ?? "(暂无文本输出)");
       }
-
-      const toolIndex = Number(params.tool_index);
+      const tools = blocks.filter(b => b.type === "tool_use");
+      const input = (entry: (typeof blocks)[number]) => entry.input === undefined ? "(无参数)" : JSON.stringify(entry.input);
+      const output = (entry: (typeof blocks)[number]) => entry.outputs?.length ? entry.outputs.join("\n") : "(尚无已落盘结果)";
       if (level === 2) {
-        const tools = blocks.filter((b) => b.type === "tool_use");
-        // tool_index 指定:查看第 N 次工具调用的完整输入输出
-        if (toolIndex >= 1 && toolIndex <= tools.length) {
-          const t = tools[toolIndex - 1]!;
-          const inputStr = t.input !== undefined ? JSON.stringify(t.input) : "(无参数)";
-          const resultStr = t.result ? t.result.slice(0, 2000) : "(运行中未落盘结果,完成后可查看)";
-          return { content: [{ type: "text" as const, text: `第 ${toolIndex} 次工具调用:\n[${t.name || "?"}] 输入: ${inputStr}\n输出: ${resultStr}` }], details: undefined };
+        if (params.tool_index !== undefined) {
+          const i = Number(params.tool_index);
+          if (!Number.isSafeInteger(i) || i < 1 || i > tools.length) throw new Error("工具调用序号超出范围。");
+          const t = tools[i - 1]!;
+          return page(`第 ${i} 次工具调用:`, `[${t.name ?? "?"}] 输入: ${input(t)}\n输出: ${output(t)}`);
         }
-        // 默认:工具执行清单(序号 + 名 + 参数截断 + 结果首行)
-        const lines: string[] = [];
-        tools.forEach((t, i) => {
-          if (i >= 20) return;
-          const inputStr = t.input !== undefined ? JSON.stringify(t.input) : "";
-          const resultHead = t.result ? ` → ${t.result.split("\n")[0]?.slice(0, 60) ?? ""}` : " → (结果未落盘)";
-          lines.push(`${i + 1}. [${t.name || "?"}]${inputStr ? ` ${inputStr.slice(0, 120)}` : ""}${resultHead}`);
-        });
-        if (lines.length === 0) lines.push("(暂无工具调用)");
-        return { content: [{ type: "text" as const, text: `工具执行(${tools.length} 条):\n${lines.join("\n")}\n\n提示: 指定 tool_index=N 查看第 N 次的完整输入输出` }], details: undefined };
+        return page("工具调用索引（用 tool_index 分页读取输入和输出）:",
+          tools.map((t,i) => `${i + 1}. [${t.name ?? "?"}]${t.outputs?.length ? "" : "（尚无已落盘结果）"}`).join("\n") || "(暂无工具调用)");
       }
-
-      // level 3: 全量(思考+工具+输出)
-      const lines: string[] = [];
-      for (const b of blocks) {
-        if (b.type === "thinking") lines.push(`[思考] ${(b.text || "").slice(0, 500)}`);
-        else if (b.type === "tool_use") {
-          // input 可能缺失(无参工具)→ JSON.stringify(undefined) 返回 undefined,需兜底
-          const inputStr = b.input !== undefined ? JSON.stringify(b.input) : "";
-          const resultStr = b.result ? `\n  输出: ${b.result.slice(0, 300)}` : "";
-          lines.push(`[工具] ${b.name}: ${(inputStr || "").slice(0, 300)}${resultStr}`);
-        }
-        else if (b.type === "text" && b.text?.trim()) lines.push(`[输出] ${b.text.trim().slice(0, 500)}`);
-      }
-      const body = lines.join("\n").slice(0, 6000);
-      return { content: [{ type: "text" as const, text: `执行过程:\n${body}` }], details: undefined };
+      const lines = blocks.flatMap(b => {
+        if (b.type === "tool_use") return [`[工具 ${b.name ?? "?"}${b.callId ? " / " + b.callId : ""}] ${input(b)}`];
+        if (b.text === undefined) return [];
+        const kind = b.type === "thinking" ? "思考" : b.type === "tool_result_text" ?
+          b.callId ? `工具输出 ${b.name ?? "?"} / ${b.callId}` : "未关联的工具输出" : "输出";
+        return [`[${kind}] ${b.text}`];
+      });
+      return page("执行过程:", lines.join("\n") || "(暂无内容)");
     },
   });
 }
@@ -765,13 +741,19 @@ export class AgentService {
       if (current && currentModel) {
         const fallback = await this.resolveModelByName(currentModel, current);
         if (fallback) {
-          console.warn(`[agent] 模型 ${preferredModel} 在当前供应商 ${current} 下不可用，回落到默认模型 ${currentModel}`);
+          broadcast("pi-extension:notice", {
+            type: "warning", message: `模型 ${preferredModel} 在当前供应商下不可用，这次改用 ${fallback.id}。`,
+          });
           return fallback;
         }
       }
     }
     // 默认模型(无兜底降级;模型不可用时返回 null,由 SDK/上层按默认行为处理)
-    return getActiveModel(store) ?? null;
+    const fallback = await getActiveModel(store) ?? null;
+    if (preferredModel && fallback) broadcast("pi-extension:notice", {
+      type: "warning", message: `模型 ${preferredModel} 不可用，这次改用 ${fallback.id}。`,
+    });
+    return fallback;
   }
 
   private chatAssetProject(projectPath: string) {
@@ -794,137 +776,145 @@ export class AgentService {
     );
 
     const assetProject = opts?.worker ? undefined : this.chatAssetProject(projectPath);
-    try {
-      const taskTool = await createTaskTool({
-        cwd: projectPath,
-        agentDir: this.getAgentDir(),
-        store: this.store,
-        parentSessionId: sessionId,
-        getParentSessionFile: () => this.findActiveChat(sessionId)?.session?.sessionFile,
-        chatId,
-        // 思考等级懒取：委派发生时读主会话当前生效值——这是子 Agent 等级的**唯一来源**
-        // （模板与委派参数都不再能配等级，见 task/model-resolution.ts）。
-        // 以会话真值 session.thinkingLevel 为准（与 broadcastThinkingLevel 同源），
-        // 取不到再回落 chat 缓存——否则新建会话早期缓存为空，会读到空值
-        getParentThinkingLevel: () => {
-          const chat = this.findActiveChat(sessionId);
-          const fromSession = (chat?.session as unknown as { thinkingLevel?: string } | null)?.thinkingLevel;
-          return fromSession ?? chat?.thinkingLevel;
-        },
-        // 主会话模型懒取——子 Agent 模型的**唯一来源**。以会话真值 session.model 为准（含热切后的模型），
-        // 取不到再回落 chat 缓存（currentModel 只在切模型路径上写，新建会话早期为空）
-        getParentModel: () => {
-          const chat = this.findActiveChat(sessionId);
-          const m = (chat?.session as unknown as { model?: { id?: string; provider?: string } } | null)?.model;
-          if (m?.id) return { model: m.id, provider: m.provider };
-          if (chat?.currentModel) return { model: chat.currentModel, provider: chat.provider };
-          return undefined;
-        },
-        getParentPermissionMode: () => readCache(resolveParentSessionId(sessionId))?.permissionMode,
-        createWorkerPermission: (owner, getMode, boundCwd) => permissionService.createCanUseTool(owner, boundCwd, undefined, getMode),
-        // 子 Agent 跟随主会话权限（standard/full + 绝对禁区）——委派写操作与主会话同边界
-        canUseTool,
-        // 委派收尾汇总 → 开回合让 Mint 自动响应总结(最后一条通知,无后续排队;
-        // 委派过程的即时通知走 triggerTurn: false 路径不打断)
-        onComplete: (sid, text, children) => this.injectSystemMessage(sid, text, "delegation", { triggerTurn: true, children }),
-        onFileChanges: (sid, changes, anchor) => this.trackDelegatedFileChanges(sid, projectPath, changes, anchor),
-        // 单任务被用户停止 → 立即注入中止通知(kind: delegation,绿色气泡 ● 行);
-        // 单任务委派被停止时 triggerTurn: true——无后续通知,开回合让 Mint 回应
-        onTaskAborted: (sid, text, triggerTurn, children) => this.injectSystemMessage(sid, text, "delegation", { triggerTurn, children }),
-        // 单任务提前完成 → 立即注入完成通知,Mint 输出判断继续等待(对齐 cc)
-        onTaskCompleted: (sid, text, children) => this.injectSystemMessage(sid, text, "delegation", { children }),
-      });
-      const productTools = await createProductTools(projectPath);
-      const stopAgentTool = await createStopAgentTool(sessionId);
-      const listAgentsTool = await createListAgentsTool(sessionId);
-      const readAgentLogTool = await createReadAgentLogTool(sessionId);
-      const allTools = [taskTool, stopAgentTool, listAgentsTool, readAgentLogTool, ...productTools];
-      const ownsProject = () => !!assetProject && this.store.getProjects()
-        .some(project => project.id === assetProject.id && project.path === assetProject.path);
-      if (this.store.getSettings().nativeAi?.imageModel) {
-        allTools.push(createImageGenerationTool(projectPath, this.store, canUseTool, assetProject
-          ? async (file, id, ctx, signal) => {
-            const stamp = await publishAsset(assetProject, toolAssetSource(ctx.sessionManager, id), { path: file, referenceOnly: true }, async () => {
-              signal.throwIfAborted();
-              if (!ownsProject()) throw new Error("Project changed");
-              const permission = await canUseTool("write", { path: file }, { signal, toolUseID: id });
-              if (permission.behavior === "deny") throw new Error(permission.message);
-            });
-            rememberReplyPublication(ctx.sessionManager, stamp);
-            broadcast("assets:changed", projectPath);
-          } : undefined, opts?.worker ? undefined : ()=>{
-            if(!this.memory.canRead(sessionId))return;
-            const chat=this.findActiveChat(sessionId);
-            if(!chat?.session||chat.projectPath!==projectPath)return;
-            const recent=chat.session.messages.filter(row=>row.role==="user").slice(-2)
-              .map(row=>typeof row.content==="string"?row.content:row.content.flatMap(part=>part.type==="text"?[part.text]:[]).join(" "));
-            return {document:this.memory.readDocument("global").content,context:recent.reverse().join(" ").slice(0,384)};
-          }));
+    const allTools: ToolDefinition[] = [];
+    const failures: string[] = [];
+    const load = async (name: string, create: () => ToolDefinition | ToolDefinition[] | null | undefined |
+      Promise<ToolDefinition | ToolDefinition[] | null | undefined>) => {
+      try {
+        const tools = await create();
+        if (tools) allTools.push(...(Array.isArray(tools) ? tools : [tools]));
+      } catch (error) {
+        failures.push(name);
+        console.error("[agent] tool creation failed:", name, error);
       }
-      // 粘贴导入工具（用户明确意图驱动，恒装——见 import-tools.ts 头注释）
-      allTools.push(...(await createImportTools()));
-      // use_skill 非挂起类（读+统计），worker 也装——提示词多处「用 use_skill 加载」在 worker 同样成立；
-      // 其 model 切换 hook 在 worker（无 chat）下降级为 false，无害
-      allTools.push(await createSkillTool(projectPath, {
-        onModelSwitch: (modelName) => this.switchModelForSkill(sessionId, modelName),
-      }));
-      // ask_user 仅主会话装——worker（runWorker，无前端卡片）调用挂起交互工具会永久挂起（无 UI 可响应）
-      if (!opts?.worker) {
-        allTools.push(await createDependencyTool(projectPath));
-        allTools.push(await createEnvironmentTool(projectPath));
-        allTools.push(await createAskUserTool(sessionId));
-        // 用户待办（todo_user）：输入卡片「待办」面板同源清单，worker 无 UI 不装
-        const { createUserTodoTool } = await import("./tools/user-todo-tool");
-        allTools.push(await createUserTodoTool(projectPath));
-        if (this.scheduledTasks) {
-          allTools.push(await createScheduleTool(this.scheduledTasks, () => ({
-            kind: "development", sessionId: resolveParentSessionId(sessionId), cwd: projectPath,
-            projectId: this.chatAssetProject(projectPath)?.id,
-          })), await createImportantUpdateTool(() => {
-            const mark = this.scheduledUpdates.get(resolveParentSessionId(sessionId));
-            if (!mark) throw new Error("当前回合没有需要标记的定时任务。");
-            mark();
-          }));
-        }
-      }
-      // manage_skill 受开关控制（D8：AI 写入能力默认关闭，设置→插件→Skills 一键开启；
-      // 活跃会话工具集固定于创建时——开关对新建/重启恢复的会话生效）
-      if (this.store.getSettings().manageSkillEnabled) {
-        allTools.push(await createManageSkillTool(projectPath));
-      }
-      // Live memory settings gate the main conversation tool on execution.
-      if (!opts?.worker) {
-        try {
-          const { createMiBoSetupTool } = await import("./mibo-desktop");
-          const { piExtensionTargetWindow } = await import("./pi-extension-ui");
-          const setupTool = await createMiBoSetupTool(async (providerName, destination, signal) => {
-            let choice: "copy_provider" | "new_provider" | undefined;
-            const question = await createAskUserTool(sessionId, selections => {
-              const value = selections.find(answer => answer.questionId === "mibo_provider")?.values[0];
-              if (value === "copy_provider" || value === "new_provider") choice = value;
-            });
-            await question.execute(randomUUID(), { allow_custom: false, questions: [{
-              id: "mibo_provider", question: "你想怎样配置 MiBo 的模型供应商？",
-              options: [
-                { value: "copy_provider", label: "复用本机配置", description: `将 ${providerName} 的参数和 API Key 复制到 ${destination ?? "本机 MiBo"}` },
-                { value: "new_provider", label: "新配置", description: "在 MiBo 的模型设置中配置供应商" },
-              ],
-            }] }, signal, undefined, undefined as never);
-            return choice;
-          }, () => piExtensionTargetWindow(projectPath));
-          if (setupTool) allTools.push(setupTool);
-        } catch (error) {
-          console.warn("[mibo] 配置工具未加载", error);
-        }
-        allTools.push(await createMemoryTool(this.memory, () => this.memoryContext(sessionId, projectPath)));
-        allTools.push(await createOtherSessionsTool(projectPath,async target=>{const project=this.memory.project(target);if(!project)throw new Error("项目未登记");await this.memory.selectedProject(this.memoryContext(sessionId,projectPath),project.id);}));
-      }
-
-      return { tools: allTools, canUseTool, inlineChatPages: !!assetProject };
-    } catch (e) {
-      console.error("[agent] tool creation failed:", e);
-      return { tools: [], canUseTool, inlineChatPages: !!assetProject };
+    };
+    await load("subAgent", () => createTaskTool({
+      cwd: projectPath,
+      agentDir: this.getAgentDir(),
+      store: this.store,
+      parentSessionId: sessionId,
+      getParentSessionFile: () => this.findActiveChat(sessionId)?.session?.sessionFile,
+      chatId,
+      // 思考等级懒取：委派发生时读主会话当前生效值——这是子 Agent 等级的**唯一来源**
+      // （模板与委派参数都不再能配等级，见 task/model-resolution.ts）。
+      // 以会话真值 session.thinkingLevel 为准（与 broadcastThinkingLevel 同源），
+      // 取不到再回落 chat 缓存——否则新建会话早期缓存为空，会读到空值
+      getParentThinkingLevel: () => {
+        const chat = this.findActiveChat(sessionId);
+        const fromSession = (chat?.session as unknown as { thinkingLevel?: string } | null)?.thinkingLevel;
+        return fromSession ?? chat?.thinkingLevel;
+      },
+      // 主会话模型懒取——子 Agent 模型的**唯一来源**。以会话真值 session.model 为准（含热切后的模型），
+      // 取不到再回落 chat 缓存（currentModel 只在切模型路径上写，新建会话早期为空）
+      getParentModel: () => {
+        const chat = this.findActiveChat(sessionId);
+        const m = (chat?.session as unknown as { model?: { id?: string; provider?: string } } | null)?.model;
+        if (m?.id) return { model: m.id, provider: m.provider };
+        if (chat?.currentModel) return { model: chat.currentModel, provider: chat.provider };
+        return undefined;
+      },
+      getParentPermissionMode: () => readCache(resolveParentSessionId(sessionId))?.permissionMode,
+      createWorkerPermission: (owner, getMode, boundCwd) => permissionService.createCanUseTool(owner, boundCwd, undefined, getMode),
+      // 子 Agent 跟随主会话权限（standard/full + 绝对禁区）——委派写操作与主会话同边界
+      canUseTool,
+      // 委派收尾汇总 → 开回合让 Mint 自动响应总结(最后一条通知,无后续排队;
+      // 委派过程的即时通知走 triggerTurn: false 路径不打断)
+      onComplete: (sid, text, children) => this.injectSystemMessage(sid, text, "delegation", { triggerTurn: true, children }),
+      onFileChanges: (sid, changes, anchor) => this.trackDelegatedFileChanges(sid, projectPath, changes, anchor),
+      // 单任务被用户停止 → 立即注入中止通知(kind: delegation,绿色气泡 ● 行);
+      // 单任务委派被停止时 triggerTurn: true——无后续通知,开回合让 Mint 回应
+      onTaskAborted: (sid, text, triggerTurn, children) => this.injectSystemMessage(sid, text, "delegation", { triggerTurn, children }),
+      // 单任务提前完成 → 立即注入完成通知,Mint 输出判断继续等待(对齐 cc)
+      onTaskCompleted: (sid, text, children) => this.injectSystemMessage(sid, text, "delegation", { children }),
+    }));
+    await load("工作台工具", () => createProductTools(projectPath));
+    await load("stop_agent", () => createStopAgentTool(sessionId));
+    await load("list_agents", () => createListAgentsTool(sessionId));
+    await load("read_agent_log", () => createReadAgentLogTool(sessionId, projectPath));
+    const ownsProject = () => !!assetProject && this.store.getProjects()
+      .some(project => project.id === assetProject.id && project.path === assetProject.path);
+    if (this.store.getSettings().nativeAi?.imageModel) {
+      await load("图片生成", () => createImageGenerationTool(projectPath, this.store, canUseTool, assetProject
+        ? async (file, id, ctx, signal) => {
+          const stamp = await publishAsset(assetProject, toolAssetSource(ctx.sessionManager, id), { path: file, referenceOnly: true }, async () => {
+            signal.throwIfAborted();
+            if (!ownsProject()) throw new Error("Project changed");
+            const permission = await canUseTool("write", { path: file }, { signal, toolUseID: id });
+            if (permission.behavior === "deny") throw new Error(permission.message);
+          });
+          rememberReplyPublication(ctx.sessionManager, stamp);
+          broadcast("assets:changed", projectPath);
+        } : undefined, opts?.worker ? undefined : ()=>{
+          if(!this.memory.canRead(sessionId))return;
+          const chat=this.findActiveChat(sessionId);
+          if(!chat?.session||chat.projectPath!==projectPath)return;
+          const recent=chat.session.messages.filter(row=>row.role==="user").slice(-2)
+            .map(row=>typeof row.content==="string"?row.content:row.content.flatMap(part=>part.type==="text"?[part.text]:[]).join(" "));
+          return {document:this.memory.readDocument("global").content,context:recent.reverse().join(" ").slice(0,384)};
+        }));
     }
+    // 粘贴导入工具（用户明确意图驱动，恒装——见 import-tools.ts 头注释）
+    await load("文档导入", () => createImportTools());
+    // use_skill 非挂起类（读+统计），worker 也装——提示词多处「用 use_skill 加载」在 worker 同样成立；
+    // 其 model 切换 hook 在 worker（无 chat）下降级为 false，无害
+    await load("use_skill", () => createSkillTool(projectPath, {
+      onModelSwitch: (modelName) => this.switchModelForSkill(sessionId, modelName),
+    }));
+    // ask_user 仅主会话装——worker（runWorker，无前端卡片）调用挂起交互工具会永久挂起（无 UI 可响应）
+    if (!opts?.worker) {
+      await load("依赖管理", () => createDependencyTool(projectPath));
+      await load("环境管理", () => createEnvironmentTool(projectPath));
+      await load("ask_user", () => createAskUserTool(sessionId));
+      // 用户待办（todo_user）：输入卡片「待办」面板同源清单，worker 无 UI 不装
+      await load("todo_user", async () => (await import("./tools/user-todo-tool")).createUserTodoTool(projectPath));
+      const scheduledTasks = this.scheduledTasks;
+      if (scheduledTasks) {
+        await load("定时任务", () => createScheduleTool(scheduledTasks, () => ({
+          kind: "development", sessionId: resolveParentSessionId(sessionId), cwd: projectPath,
+          projectId: this.chatAssetProject(projectPath)?.id,
+        })));
+        await load("定时更新标记", () => createImportantUpdateTool(() => {
+          const mark = this.scheduledUpdates.get(resolveParentSessionId(sessionId));
+          if (!mark) throw new Error("当前回合没有需要标记的定时任务。");
+          mark();
+        }));
+      }
+    }
+    // manage_skill 受开关控制（D8：AI 写入能力默认关闭，设置→插件→Skills 一键开启；
+    // 活跃会话工具集固定于创建时——开关对新建/重启恢复的会话生效）
+    if (this.store.getSettings().manageSkillEnabled) {
+      await load("manage_skill", () => createManageSkillTool(projectPath));
+    }
+    // Live memory settings gate the main conversation tool on execution.
+    if (!opts?.worker) {
+      await load("MiBo 配置", async () => {
+        const { createMiBoSetupTool } = await import("./mibo-desktop");
+        const { piExtensionTargetWindow } = await import("./pi-extension-ui");
+        const setupTool = await createMiBoSetupTool(async (providerName, destination, signal) => {
+          let choice: "copy_provider" | "new_provider" | undefined;
+          const question = await createAskUserTool(sessionId, selections => {
+            const value = selections.find(answer => answer.questionId === "mibo_provider")?.values[0];
+            if (value === "copy_provider" || value === "new_provider") choice = value;
+          });
+          await question.execute(randomUUID(), { allow_custom: false, questions: [{
+            id: "mibo_provider", question: "你想怎样配置 MiBo 的模型供应商？",
+            options: [
+              { value: "copy_provider", label: "复用本机配置", description: `将 ${providerName} 的参数和 API Key 复制到 ${destination ?? "本机 MiBo"}` },
+              { value: "new_provider", label: "新配置", description: "在 MiBo 的模型设置中配置供应商" },
+            ],
+          }] }, signal, undefined, undefined as never);
+          return choice;
+        }, () => piExtensionTargetWindow(projectPath));
+        return setupTool;
+      });
+      await load("记忆工具", () => createMemoryTool(this.memory, () => this.memoryContext(sessionId, projectPath)));
+      await load("other_sessions", () => createOtherSessionsTool(projectPath,async target=>{const project=this.memory.project(target);if(!project)throw new Error("项目未登记");await this.memory.selectedProject(this.memoryContext(sessionId,projectPath),project.id);}));
+    }
+
+    if (failures.length) broadcast("pi-extension:notice", {
+      type: "warning", message: `部分工具未加载：${failures.join("、")}。其他已加载工具仍可用。`,
+    });
+    return { tools: allTools, canUseTool, inlineChatPages: !!assetProject };
   }
 
   private buildSystemPrompt(projectPath: string): string {

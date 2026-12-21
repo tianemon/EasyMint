@@ -42,7 +42,7 @@ it.each(["current","old","denied","unsupported"])("opens the MiBo toolbar robot 
     expect(taskConversation).toHaveBeenCalledExactlyOnceWith("a","r");
     if(mode==="denied"){expect(panel.querySelector("[role=alert]")?.textContent).toContain("Not permitted");}
     else {
-      expect(panel.querySelector(".msg-bubble-user")?.textContent).toBe("original assignment");
+      expect(panel.querySelector(".msg-bubble-user")?.textContent?.trimEnd()).toBe("original assignment");
       expect(panel.querySelector(".subagent-ai-content")?.textContent).toContain("verified output");
       expect(panel.querySelector(".mibo-agent-meta")?.textContent).toContain(mode==="current"?"Actual model":key("unrecorded"));
       if(mode==="current")expect(panel.querySelector(".mibo-agent-meta")?.textContent).toContain("high");

@@ -1,15 +1,73 @@
 import WebSocket from "ws";
 import { packet, request, string, type Packet } from "./personal-http";
+import { channelPlainText,hasNativeMarkdown } from "./reply-text";
+import { planChannelFormulaReply,type ChannelFormulaReply } from "./formula-reply";
 import { groupDisplayName, channelImageLimit, channelImageMaxBytes, type ChannelImage, type ChannelMessage,
   type ChannelOptions, type ChannelTransport } from "./types";
 
 // 对照腾讯 @tencent-connect/qqbot-nodejs 的 TokenManager、GatewayConnection 和 Messages。
 const botApi = "https://api.sgroup.qq.com";
+// Current QQ Open Platform validity for passive C2C and group message replies.
+const passiveReplyMs=60*60_000;
+const markdownDenialMs=5*60_000;
+const maxMarkdownDenials=32;
+// Verified against the current QQ Open Platform overview (updated 2026-11-17):
+// https://bot.q.qq.com/wiki/develop/api-v2/server-inter/message/overview.html
+// Groups get 50 replies only when the bot developer is a group owner/admin.
+// This adapter has no developer-role witness for that group; use the ordinary quota.
+const maxDirectPassiveReplies=4;
+const maxGroupPassiveReplies=5;
+const pngMagic=Buffer.from([137,80,78,71,13,10,26,10]);
+type ReplyPart={kind:"text"|"literal";text:string}|{kind:"image";png:Buffer};
+type ReplySequence={remaining:()=>number;next:()=>number};
+
+function formulaParts(plan:readonly ChannelFormulaReply[], splitProse:boolean):ReplyPart[]{
+  const parts:ReplyPart[]=[];
+  let prose="";
+  for(const part of plan){
+    if(part.type==="text"){prose+=part.text;continue;}
+    if(part.png.length<=pngMagic.length||
+       !part.png.subarray(0,pngMagic.length).equals(pngMagic)){
+      prose+=part.raw;
+      continue;
+    }
+    if(splitProse&&hasNativeMarkdown(prose)){
+      parts.push({kind:"text",text:prose});
+      prose="";
+    }
+    const plain=channelPlainText(prose).trimEnd();
+    const gap=prose.match(/\s*$/u)?.[0]??"";
+    // Do not rely on QQ's Markdown dialect to preserve a literal formula.
+    parts.push({kind:"literal",text:(plain?plain+gap:"")+part.raw},{kind:"image",png:part.png});
+    prose="";
+  }
+  if(prose.trim())parts.push({kind:"text",text:prose});
+  return parts;
+}
+
+// Both official send endpoints report 40054007 for a rejected oversize message.
+function lengthRejected(data:Packet){
+  return !string(data.id)&&String(data.err_code??data.code??"")==="40054007";
+}
+function markdownDenied(data: Packet) {
+  if(string(data.id))return false; // a contradictory receipt cannot authorize a replay
+  const detail=String(data.err_code??data.code??"");
+  // Tencent QQ Node SDK documents 40034090 as missing permission. The QQ
+  // gateway also returns 40034012 for a plain, explicit native-Markdown denial.
+  return detail==="40034090" || (detail==="40034012"&&/^不允许发送原生\s*markdown[。.]?$/iu.test(string(data.message)));
+}
+
+function passiveDeadline(timestamp: unknown) {
+  const issued=typeof timestamp==="string"&&timestamp.length<=64?Date.parse(timestamp):NaN;
+  return Number.isFinite(issued)&&issued>0&&issued<=Date.now()+10_000?issued+passiveReplyMs:undefined;
+}
 
 function client({ credentials, signal }: ChannelOptions) {
   const { appId, appSecret } = credentials;
   let cached: { value: string; refreshAt: number } | undefined;
   let pending: Promise<string> | undefined;
+  // Instance-local and bounded; credential replacement does not inherit denials.
+  const denied=new Map<string,number>();
   async function refresh() {
     const result = await request("https://bots.qq.com/app/getAppAccessToken", signal, {}, {
       appId, clientSecret: appSecret,
@@ -26,10 +84,95 @@ function client({ credentials, signal }: ChannelOptions) {
     pending ??= refresh().finally(() => { pending = undefined; });
     return pending;
   }
-  async function send(path: string, body: Packet) {
-    const token = await access();
-    const response = await request(botApi + path, signal, { Authorization: "QQBot " + token }, body);
-    if (Number(response.code ?? 0) !== 0 || !string(response.id)) throw new Error("QQ_SEND_FAILED");
+  async function send(path:string,body:Packet,active=signal,expiresAt?:number,timeout=15_000) {
+    active.throwIfAborted();
+    if(expiresAt!==undefined&&Date.now()>=expiresAt)throw new Error("QQ_SEND_FAILED");
+    const token=await access();
+    active.throwIfAborted();
+    if(expiresAt!==undefined&&Date.now()>=expiresAt)throw new Error("QQ_SEND_FAILED");
+    const response=await request(botApi+path,active,{Authorization:"QQBot "+token},body,timeout,
+      (_status,receipt)=>lengthRejected(receipt));
+    if(lengthRejected(response))throw new Error("QQ_REPLY_TOO_LONG");
+    if(Number(response.code??0)!==0||!string(response.id))throw new Error("QQ_SEND_FAILED");
+  }
+  async function sendText(path:string,content:string,id:string,seq:number,active:AbortSignal,expiresAt?:number,literal=false) {
+    const context={msg_id:id,msg_seq:seq};
+    const plain=()=>send(path,{content:literal?content:channelPlainText(content),msg_type:0,...context},active,expiresAt);
+    if(literal||expiresAt===undefined||!hasNativeMarkdown(content)||(denied.get(path)??0)>Date.now())return plain();
+    const token=await access();
+    active.throwIfAborted();
+    if(Date.now()>=expiresAt)throw new Error("QQ_SEND_FAILED");
+    // Native Markdown replaces plain text, it is not a second message.
+    const result=await request(botApi+path,active,{Authorization:"QQBot "+token},{
+      markdown:{content},msg_type:2,...context,
+    },15_000,(_status,receipt)=>markdownDenied(receipt)||lengthRejected(receipt));
+    if(lengthRejected(result))throw new Error("QQ_REPLY_TOO_LONG");
+    if(Number(result.code??0)===0&&string(result.id))return;
+    if(!markdownDenied(result))throw new Error("QQ_SEND_FAILED");
+    denied.delete(path);
+    if(denied.size>=maxMarkdownDenials)denied.delete(denied.keys().next().value!);
+    denied.set(path,Date.now()+markdownDenialMs);
+    // Same original authorized passive reply and sequence; never send proactively.
+    return plain();
+  }
+  async function reply(path:string,content:string,id:string,sequence:ReplySequence,expiresAt:number|undefined,caller?:AbortSignal) {
+    const active=caller?AbortSignal.any([signal,caller]):signal;
+    const current=()=>{active.throwIfAborted();if(expiresAt!==undefined&&Date.now()>=expiresAt)throw new Error("QQ_SEND_FAILED");};
+    current();
+    const available=sequence.remaining();
+    if(!available)throw new Error("QQ_SEND_FAILED");
+    if(expiresAt===undefined||available===1)
+      return sendText(path,content,id,sequence.next(),active,expiresAt);
+    // The unavoidable reply is the original text. Every other passive slot
+    // can hold an image when we merge the text instead of interleaving it.
+    const maxImages=available-1;
+    const start=Date.now();
+    const plan:ChannelFormulaReply[]=[];
+    for await (const part of planChannelFormulaReply(content,{maxImages,shouldContinue:()=>!active.aborted&&Date.now()<expiresAt}))
+      plan.push(part);
+    current();
+    const expanded=formulaParts(plan,true);
+    const interleaved=expanded.length<=available?expanded:formulaParts(plan,false);
+    const parts:ReplyPart[]=interleaved.length<=available?interleaved:[
+      {kind:"literal",text:content},
+      ...interleaved.filter(part=>part.kind==="image").slice(0,maxImages),
+    ];
+    if(!parts.length)return sendText(path,content,id,sequence.next(),active,expiresAt);
+    let textsLeft=parts.filter(part=>part.kind!=="image").length;
+    for(const part of parts){
+      if(part.kind!=="image"){
+        current();
+        await sendText(path,part.text,id,sequence.next(),active,expiresAt,part.kind==="literal");
+        textsLeft--;
+        continue;
+      }
+      // Once the essential text is delivered, cancellation or passive expiry
+      // only stops optional images, rather than misreporting text delivery.
+      if(active.aborted||Date.now()>=expiresAt){
+        if(textsLeft)current();
+        return;
+      }
+      // Protect the text suffix while its slot is still pending. An upload
+      // isn't a message; consume a sequence only for the final media send.
+      if(textsLeft&&(Date.now()-start>12_000||expiresAt-Date.now()<10_000))continue;
+      try{
+        const token=await access();
+        current();
+        const filesPath=path.replace(/\/messages$/u,"/files");
+        const media=await request(botApi+filesPath,active,{Authorization:"QQBot "+token},{
+          // Tencent requires a file name as well as binary data on both upload endpoints.
+          file_type:1,file_name:"mibo-formula.png",file_data:part.png.toString("base64"),srv_send_msg:false,
+        },5000);
+        const fileInfo=string(media.file_info);
+        if(Number(media.code??0)!==0||!fileInfo||fileInfo.length>8192)continue;
+        current();
+        await send(path,{content:" ",msg_type:7,media:{file_info:fileInfo},msg_id:id,msg_seq:sequence.next()},active,expiresAt,5000);
+      }catch{
+        // The image is optional. Unknown receipts are never replayed; send
+        // an essential suffix only if the turn still allows it.
+        if(textsLeft)current();
+      }
+    }
   }
   async function groupName(groupId: string, caller: AbortSignal) {
     if (!address(groupId)) return;
@@ -41,7 +184,7 @@ function client({ credentials, signal }: ChannelOptions) {
     if (Number(data.code ?? 0) !== 0 || (data.group_openid !== undefined && address(data.group_openid) !== groupId)) return;
     return groupDisplayName(data.group_name);
   }
-  return { access, send, groupName };
+  return { access, send, reply, groupName };
 }
 
 function address(value: unknown) {
@@ -165,7 +308,7 @@ function messageImages(data: Packet): ChannelImage[] {
 }
 
 function asMessage(event: string, data: Packet, self: string, botDisplayName: string | undefined,
-  send: ReturnType<typeof client>["send"], receiveOrdinary?: ChannelOptions["receiveOrdinaryGroup"]): ChannelMessage | undefined {
+  reply: ReturnType<typeof client>["reply"], receiveOrdinary?: ChannelOptions["receiveOrdinaryGroup"]): ChannelMessage | undefined {
   // QQ only emits the full-feed event if the account has enabled it in its console.
   // Structured targeted mentions differ from ordinary events. Only explicitly configured rooms accept those.
   // https://bot.q.qq.com/wiki/develop/api-v2/autogen/event/group_message_create.html
@@ -191,7 +334,10 @@ function asMessage(event: string, data: Packet, self: string, botDisplayName: st
   if (!externalId || (!group && !text && !images.length)) return;
   const scope = group ? "groups" : "users";
   const path = "/v2/" + scope + "/" + destination + "/messages";
-  let seq = 0;
+  const expiresAt=passiveDeadline(data.timestamp);
+  let seq=0, pendingReply=Promise.resolve();
+  const budget=group?maxGroupPassiveReplies:maxDirectPassiveReplies;
+  const sequence={remaining:()=>budget-seq,next:()=>++seq};
   return {
     groupId: group ? destination : undefined,
     ...(fullGroup && !targeted ? {groupMentioned: false as const} : {}),
@@ -199,7 +345,11 @@ function asMessage(event: string, data: Packet, self: string, botDisplayName: st
     botDisplayName: group ? botDisplayName : undefined,
     direct: !group, route: group ? undefined : JSON.stringify({senderId,externalId}),
     externalId, peerId: scope + ":" + destination, senderId, text, images: images.length ? images : undefined,
-    reply: content => send(path, { content, msg_type: 0, msg_id: externalId, msg_seq: ++seq }),
+    reply: (content,caller) => {
+      const task=pendingReply.then(()=>reply(path,content,externalId,sequence,expiresAt,caller));
+      pendingReply=task.catch(()=>{});
+      return task;
+    },
   };
 }
 
@@ -220,12 +370,14 @@ function resumeSession(appId: string, cursor?: string) {
 
 async function listen(options: ChannelOptions) {
   const { signal, status, receive } = options;
-  const { access, send, groupName } = client(options);
+  const { access, send, reply, groupName } = client(options);
   options.resolveGroupName?.(groupName);
-  options.restoreReply?.(async (route, content) => {
+  options.restoreReply?.(async (route, content, caller) => {
     const { senderId, externalId } = JSON.parse(route);
     if (!address(senderId) || !externalId) throw new Error("Invalid QQ reply route");
-    await send("/v2/users/" + senderId + "/messages", { content, msg_type: 0, msg_id: externalId, msg_seq: 1 });
+    // Restored routes from the existing format do not prove the original timestamp.
+    const active=caller?AbortSignal.any([signal,caller]):signal;
+    await send("/v2/users/" + senderId + "/messages", { content:channelPlainText(content),msg_type:0,msg_id:externalId,msg_seq:1 },active);
   });
   const token = "QQBot " + await access();
   const gateway = await request(botApi + "/gateway", signal, { Authorization: token });
@@ -326,7 +478,7 @@ async function listen(options: ChannelOptions) {
                   options.observePairingSender?.(sender,time);
                 return;
               }
-              const message = asMessage(string(frame.t), data, self, botDisplayName, send, options.receiveOrdinaryGroup);
+              const message = asMessage(string(frame.t), data, self, botDisplayName, reply, options.receiveOrdinaryGroup);
               if (message) void receive(message).catch(() => {
                 if (!signal.aborted && !finished) status("error", "QQ 消息处理失败");
               });

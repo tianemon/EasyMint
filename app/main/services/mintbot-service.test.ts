@@ -2717,7 +2717,7 @@ it("restores a pasted MiBo draft after the runtime is recreated and removes it o
     await call("remove-attachment", file!.id);
     await startHost();
     expect((await call("view") as MintBotView).draftAttachments).toEqual([]);
-    expect(await local.readAll(file!.id)).toBe(original);
+    await expect(local.preview(file!.id)).rejects.toMatchObject({code:"ENOENT"});
   } finally { store.mockRestore(); }
 });
 
@@ -2746,7 +2746,7 @@ it("keeps an authenticated paste when its window closes before the file is ready
     const [file] = await pending as {id:string}[];
     await startHost();
     expect((await call("view") as MintBotView).draftAttachments).toMatchObject([{id:file!.id}]);
-    expect(await local.readAll(file!.id)).toBe(text);
+    expect(await local.preview(file!.id)).toBe(text);
   } finally { finish();upload.mockRestore();store.mockRestore(); }
 });
 
@@ -3035,12 +3035,14 @@ it("routes a phone's remote project to the registered device and binds a follow-
   });
   let directResult:unknown;
   const started="请在 Windows 项目新建会话，找 temp 里最小的文件";
-  const stop=vi.fn(async()=>{}); let run:string|undefined; let published:unknown; const errors=new Map<string,string>();
+  const stop=vi.fn(async()=>{}), guide=vi.fn(async()=>{});
+  const later="另外一件事先不操作。", named="查文件那个旧任务补一句：先收集临时目录。", deniedNamed="把查文件那个执行停掉。", namedStop="把查文件那个较早开的任务停掉。";
+  let run:string|undefined; let published:unknown; const errors=new Map<string,string>();
   const devices=[phone,other,win].map(id=>({id,label:id===phone?"Android phone":id===win?"Windows":"Other client",online:true,executionOnline:id===win}));
   const {MintBotHandoff}=await import("./mintbot-handoff");
   const inputDir=fixture.directory; fixture.directory=path.join(inputDir,"remote-host");mkdirSync(botRoot(),{recursive:true});
   try {
-    await startHost({projectHistory:{read:vi.fn()},stop,exportOrdinaryFile,
+    await startHost({projectHistory:{read:vi.fn()},stop,guide,receipt:async()=>({state:"running"}),exportOrdinaryFile,
       exportFile:async(task,relative,id,owner,signal)=>{
         expect(task.runId).toBe(run); expect(task.projectId).toBe(project);expect(relative).toBe("temp/tiny.txt");
         const {MiBoFileStore}=await import("./mibo-file-store");
@@ -3074,8 +3076,13 @@ it("routes a phone's remote project to the registered device and binds a follow-
         const {taskId}=JSON.parse((receipt.content[0] as {text:string}).text);
         const result=await invoke("send_file",{taskId,path:"temp/tiny.txt"});
         published=JSON.parse((result.content[0] as {text:string}).text);
-      } else {try {await invoke("update_task",{taskId:run,action:"stop"});}
-        catch(err){errors.set(text,String(err));}}
+      } else if(text!==later) {
+        const namedArgs=text===named||text===deniedNamed||text===namedStop?{runId:run,userAuthorization:text}:{};
+        try {
+          await invoke("update_task",{taskId:run,action:text===named?"note":"stop",
+            ...(text===named?{text:"先收集临时目录。"}:{}),...namedArgs});
+        }catch(err){errors.set(text,String(err));}
+      }
     }}}));
     await call("send",{text:direct},undefined,phone);
     await vi.waitFor(()=>expect(directResult).toMatchObject({stored:true,name:"sample.txt",size:1}));
@@ -3092,6 +3099,15 @@ it("routes a phone's remote project to the registered device and binds a follow-
     expect(stop).not.toHaveBeenCalled();
     await call("send",{text:"算了，停下吧"},undefined,phone);
     await vi.waitFor(()=>expect(stop).toHaveBeenCalledWith(expect.objectContaining({runId:run,projectId:project})));
+    await call("send",{text:later},undefined,phone);
+    await call("send",{text:deniedNamed},undefined,other);
+    await vi.waitFor(()=>expect(errors.get(deniedNamed)).toContain("自己任务"));
+    expect(stop).toHaveBeenCalledTimes(1);
+    await call("send",{text:named},undefined,phone);
+    await vi.waitFor(()=>expect(guide).toHaveBeenCalledWith(expect.objectContaining({runId:run,projectId:project}),
+      "先收集临时目录。","note",expect.any(String),1,expect.any(AbortSignal)));
+    await call("send",{text:namedStop},undefined,phone);
+    await vi.waitFor(()=>expect(stop).toHaveBeenCalledTimes(2));
   } finally {fixture.directory=inputDir;}
 });
 

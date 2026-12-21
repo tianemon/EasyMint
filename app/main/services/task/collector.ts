@@ -39,36 +39,39 @@ function isAssistant(msg: unknown): msg is AssistantMessageLike {
 }
 
 export class ResultCollector {
-  /** 消息 id → 该消息最新累积文本（每帧替换） */
-  private byMsgId = new Map<string, string>();
-  /** 保持消息出现顺序 */
-  private order: string[] = [];
+  private readonly settledRuns: string[] = [];
+  private readonly messages = new Map<string, string>();
+  private nextPosition = 0;
+  private finalTexts: string[] | undefined;
 
-  /** 订阅回调入口：message_update / message_end / agent_end */
   onEvent(event: AgentSessionEvent): void {
-    if ((event.type === "message_update" || event.type === "message_end") && isAssistant(event.message)) {
-      this.replace(event.message);
+    if (event.type === "agent_start") {
+      // One SDK prompt may start another low-level run (retry or queued input).
+      // Its agent_end covers only that new run, not the entire delegation.
+      for (const text of this.finalTexts ?? this.messages.values()) if (text) this.settledRuns.push(text);
+      this.finalTexts = undefined;
+      this.messages.clear();
+      this.nextPosition = 0;
       return;
     }
-    if (event.type === "agent_end" && Array.isArray(event.messages)) {
-      // 最终消息覆盖兜底（避免依赖 message_end 竞态）
-      for (const m of event.messages) {
-        if (isAssistant(m)) this.replace(m);
-      }
+    if ((event.type === "message_update" || event.type === "message_end") && isAssistant(event.message)) {
+      this.finalTexts = undefined;
+      const id = event.message.id ?? `position:${this.nextPosition}`;
+      const text = extractAssistantText(event.message);
+      if (text) this.messages.set(id, text);
+      if (event.type === "message_end") this.nextPosition++;
+      return;
     }
-  }
-
-  private replace(msg: AssistantMessageLike): void {
-    const text = extractAssistantText(msg);
-    if (!text) return;
-    const id = msg.id ?? "last";
-    if (!this.byMsgId.has(id)) this.order.push(id);
-    this.byMsgId.set(id, text);
+    if (event.type === "agent_end" && Array.isArray(event.messages) && event.messages.some(isAssistant)) {
+      // Pi exposes ordered final turn messages, many without ids. Replacing each
+      // under one fallback "last" key lost all intermediate assistant replies.
+      this.finalTexts = event.messages.flatMap(msg => isAssistant(msg) ? [extractAssistantText(msg)] : []);
+    }
   }
 
   /** 全部消息文本（每条消息一条完整文本，无重复） */
   getText(): string {
-    return this.order.map((id) => this.byMsgId.get(id) ?? "").filter(Boolean).join("\n\n");
+    return [...this.settledRuns, ...(this.finalTexts ?? this.messages.values())].filter(Boolean).join("\n\n");
   }
 
   /** 结构化输出组装（yield 工具收集项 → schema 化 payload） */

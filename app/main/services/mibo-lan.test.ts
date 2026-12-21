@@ -11,6 +11,7 @@ import { registerMiBoWorkspace } from "./mibo-workspace";
 import { registerMiBoDesktop } from "./mibo-desktop";
 import { readMiBoDesktopSettings, saveMiBoDesktopSettings } from "./mibo-desktop-settings";
 import { miBoDevice } from "./mibo-device";
+import {deviceReceipt,fullDeviceReceipt} from "./mibo-device-receipt";
 import { miBoDeviceGrants } from "./mibo-device-grants";
 import { MiBoHistoryCache } from "./mibo-history-cache";
 import { miBoLanTls } from "./mibo-lan";
@@ -81,6 +82,30 @@ it.skipIf(process.platform === "win32")("pairs from the client settings path and
     expect(await host.request(identity.deviceId, "projects", {})).toMatchObject([{ id: "fixture" }]);
     await expect(host.request(identity.deviceId, "create", create)).resolves.toMatchObject({ sessionId: create.operationId });
     expect(findProjectSessionDraft(create.operationId, cwd, deviceHome)?.title).toBe(create.title);
+    const deviceLedger=new MintBotHandoff(path.join(miBoDeviceGrants(deviceHome,connection.instanceId,connection.deviceId).directory,"tasks.json"),()=>{});
+    const runId=randomUUID();
+    const fullAnswer="原文😺\n".repeat(32_000)+"结束";
+    const messages=Array.from({length:11},(_,i)=>"正式回报 "+i+"；"+ "我".repeat(8800+i));
+    deviceLedger.record({id:runId,runId,revision:1,kind:"session",trackedSession:true,projectId:"fixture",sessionId:create.operationId,
+      state:"running",title:"保留远端终稿",instruction:"回传全文"});
+    for(const [i,text] of messages.entries())deviceLedger.report(runId,1,"fixture-"+i,"finding",text);
+    deviceLedger.transition({runId,state:"result",result:fullAnswer},1);
+    const receiptInput={projectId:"fixture",runId};
+    const preview=deviceReceipt.parse(await host.request(identity.deviceId,"receipt",receiptInput));
+    expect(preview.result).not.toBe(fullAnswer);
+    const frames:string[]=[];
+    const full=await fullDeviceReceipt(preview,async fullReceipt=>{
+      const frame=await host!.request(identity.deviceId,"receipt",{...receiptInput,fullReceipt});
+      frames.push(JSON.stringify(frame));return frame;
+    });
+    expect(frames.length).toBeGreaterThan(2);
+    expect(frames.every(f=>Buffer.byteLength(f)<=512*1024)).toBe(true);
+    expect(full.result).toBe(fullAnswer);
+    expect(full.reports?.map(r=>createHash("sha256").update(r.text).digest("hex")))
+      .toEqual(messages.map(m=>createHash("sha256").update(m).digest("hex")));
+    await expect(host.request(identity.deviceId,"receipt",{...receiptInput,projectId:"not-authorized",
+      fullReceipt:{hash:preview.snapshot!.hash,offset:0}})).rejects.toThrow("未授权");
+    await expect(host.request(identity.deviceId,"receipt",{...receiptInput,fullReceipt:{hash:"0".repeat(64),offset:0}})).rejects.toThrow("已变化");
     const nextInvite = await rpcRequest<{ invite: string; instanceId: string }>(url, "/invite", connection.credential, {}, certificate);
     const second = await connectMiBoInvitation({ url, invite: nextInvite.invite, instanceId: nextInvite.instanceId, fingerprint: pairing.fingerprint });
     expect(host.device(second.deviceId)?.access).toEqual({ manage: true, projects: true, editRole: true });

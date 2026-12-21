@@ -1,4 +1,5 @@
 import { petPreviewAsset } from "./pet";
+import { chatAppearanceFixture } from "./chat-appearance";
 import { responses } from "./responses.js";
 import { development } from "./development.js";
 
@@ -114,6 +115,7 @@ export function install(scene, demo) {
     },
   };
   const profile = vals["mintBot.profile"];
+  const appearance=chatAppearanceFixture(profile.style);
   let view = {
     profile,
     generation: "guide",
@@ -142,7 +144,6 @@ export function install(scene, demo) {
     "mintBot.voiceAlpha.calls": [],
     "mintBot.voiceAlpha.available": false,
     "mintBot.voiceAlpha.otherWindowCall": null,
-    "mintBot.desktopCompanion.get": { enabled: false, style: "energy" },
     "mintBot.devices": [device],
     "mintBot.deviceSettings": {
       connection: link,
@@ -383,6 +384,7 @@ export function install(scene, demo) {
       if (key === "apiProviders") settings.apiProviders = value;
       if (key === "setupComplete") settings.setupComplete = value;
     },
+    "mintBot.saveAppearance":style=>{profile.style=style;fire("mintBot.onChange");return style;},
     "mintBot.open": () => fire("mintBot.onWorkspaceView", true),
     "mintBot.openSetupChat": () => {
       location.replace("./guide.html?scene=choice");
@@ -455,6 +457,8 @@ export function install(scene, demo) {
         if (id === "linkBrowser") return web;
         if (id === "isWorkspaceWindow") return true;
         if (id === "isSecondaryWorkspace" || id === "isDev") return false;
+        if(id==="mintBot.chatAvatar")return appearance.chatAvatar;
+        if(id==="mintBot.desktopCompanion")return appearance.desktopCompanion;
         if (!cache.has(id)) cache.set(id, api(id));
         return cache.get(id);
       },

@@ -1,3 +1,4 @@
+import { MessageBody } from "./UserMessageText";
 import { ChevronRight, ChevronUp, Phone } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import type { MintBotVoiceAlpha, VoiceCard, VoiceFragment } from "@shared/mibo-voice";
@@ -63,9 +64,9 @@ export function MintBotVoiceCard({ api, card }: { api: MintBotVoiceAlpha; card: 
       </time>
       <strong>{uiText("miboLive.callEnded")}</strong>
     </header>
-    {card.summary && <p className="mintbot-voice-card-text" aria-label={uiText(card.generated?"miboLive.generated":"miboLive.excerpts")}>{card.summary}</p>}
+    {card.summary && <div className="mintbot-voice-card-text" aria-label={uiText(card.generated?"miboLive.generated":"miboLive.excerpts")}><MessageBody text={card.summary}/></div>}
     {card.queryPreview&&(!expanded||!results.length)&&<section className="mintbot-voice-results">
-      <strong>{uiText("miboLive.queryResults")}</strong><p>{card.queryPreview}</p>
+      <strong>{uiText("miboLive.queryResults")}</strong><MessageBody text={card.queryPreview}/>
     </section>}
     {card.count>0&&!card.complete && <span className="mintbot-voice-card-partial">{uiText("miboLive.partialCard")}</span>}
     {card.count>0&&<div className="mintbot-voice-card-foot">
@@ -75,11 +76,11 @@ export function MintBotVoiceCard({ api, card }: { api: MintBotVoiceAlpha; card: 
           : !lines ? <span role="status" className="mintbot-voice-card-note">{uiText("miboLive.loadingTranscript")}</span>
           : <ol className="mintbot-voice-card-lines" aria-label={uiText("miboLive.callCard")}>{lines.map(line=><li key={line.id}>
             <div className="mintbot-voice-card-line-meta"><b>{uiText(line.role==="user"?"miboLive.user":"miboLive.transcriptAssistant")}</b><span>{offset(line.start)}</span></div>
-            <p>{line.text}</p>
+            <MessageBody text={line.text}/>
           </li>)}</ol>}
         {!!results.length&&<section className="mintbot-voice-results" aria-label={uiText("miboLive.queryResults")}>
           <strong>{uiText("miboLive.queryResults")}</strong>
-          {results.map(r=><p key={r.requestId}>{r.text}</p>)}
+          {results.map(r=><MessageBody key={r.requestId} text={r.text}/>)}
         </section>}
         <button type="button" className="mintbot-voice-card-collapse" onClick={()=>{
           if(!detailsEl.current)return;

@@ -1,4 +1,7 @@
 import { EventEmitter } from "node:events";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
 import { registerWorkspaceLinks } from "./workspace-links";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -19,16 +22,17 @@ const mocks = vi.hoisted(() => {
     autoDownload: false,
     autoInstallOnAppQuit: false,
     quitAndInstall: vi.fn(),
+    checkForUpdates: vi.fn(async () => null),
   };
   const reset = (): void => {
     for (const key of Object.keys(handlers)) delete handlers[key];
     sent.length = 0;
   };
-  return { sent, emitter, reset, openExternal: vi.fn(async () => {}) };
+  return { sent, emitter, reset, userData: "/tmp/em-updater-phase-test", openExternal: vi.fn(async () => {}) };
 });
 
 vi.mock("electron", () => ({
-  app: { isPackaged: true, getVersion: () => "0.0.0", getPath: () => "/tmp/em-updater-phase-test" },
+  app: { isPackaged: true, getVersion: () => "0.0.0", getPath: () => mocks.userData },
   BrowserWindow: {
     getAllWindows: () => [{
       isDestroyed: () => false,
@@ -40,7 +44,7 @@ vi.mock("electron", () => ({
 
 vi.mock("electron-updater", () => ({ autoUpdater: mocks.emitter }));
 
-import { autoUpdaterInternals, installUpdate } from "./auto-updater";
+import { autoUpdaterInternals, installUpdate, clearUpdateCache, getUpdateCacheSummary, hasDownloadedUpdate, checkForUpdatesManually } from "./auto-updater";
 
 describe("自动更新失败的阶段归因", () => {
   beforeEach(() => { mocks.reset(); });
@@ -105,4 +109,42 @@ describe("自动更新失败的阶段归因", () => {
       Object.defineProperty(process, "platform", platform);
     }
   });
+});
+
+it("lets a user abandon a downloaded update and resets the actual update UI state",async()=>{
+  const home=fs.mkdtempSync(path.join(os.tmpdir(),"em-user-clear-updater-"));
+  const originalPlatform=Object.getOwnPropertyDescriptor(process,"platform")!;
+  const originalUserData=mocks.userData;
+  try{
+    Object.defineProperty(process,"platform",{...originalPlatform,value:"win32"});
+    vi.stubEnv("LOCALAPPDATA",home);
+    mocks.userData=path.join(home,"userdata");
+    fs.mkdirSync(mocks.userData);
+    const pending=path.join(home,"easymint-updater","pending");
+    fs.mkdirSync(pending,{recursive:true});
+    const file=path.join(pending,"an-update.exe");
+    fs.writeFileSync(file,"downloaded");
+    fs.writeFileSync(path.join(home,"easymint-updater","installer.exe"),"diff");
+    mocks.reset();
+    autoUpdaterInternals.setupListeners();
+    mocks.emitter.emit("update-available",{version:"9.9.9"});
+    mocks.emitter.emit("update-downloaded",{version:"9.9.9",downloadedFile:file});
+    expect(hasDownloadedUpdate()).toBe(true);
+    expect(fs.existsSync(path.join(mocks.userData,"update-downloaded.json"))).toBe(true);
+    expect(getUpdateCacheSummary()).toMatchObject({active:false,reclaimable:0});
+    expect((await clearUpdateCache()).errors).toEqual([]);
+    expect(getUpdateCacheSummary().total).toBe(0);
+    expect(hasDownloadedUpdate()).toBe(false);
+    expect(fs.existsSync(path.join(mocks.userData,"update-downloaded.json"))).toBe(false);
+    expect(mocks.sent).toContainEqual({status:"idle"});
+    mocks.emitter.checkForUpdates.mockClear();
+    checkForUpdatesManually();
+    expect(mocks.emitter.checkForUpdates).toHaveBeenCalledOnce();
+    await Promise.resolve();
+  }finally{
+    mocks.userData=originalUserData;
+    Object.defineProperty(process,"platform",originalPlatform);
+    vi.unstubAllEnvs();
+    fs.rmSync(home,{recursive:true,force:true});
+  }
 });

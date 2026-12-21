@@ -1,3 +1,4 @@
+import { channelPlainText, hasNativeMarkdown } from "./reply-text";
 import { feishuContent } from "./enterprise-images";
 import { randomUUID } from "node:crypto";
 import { groupDisplayName, channelImageLimit, type ChannelImage, type ChannelMessage, type ChannelOptions } from "./types";
@@ -120,10 +121,24 @@ export async function startFeishu(id: keyof typeof origins, options: ChannelOpti
 
   const respond = async (messageId: string, text: string) => {
     const endpoint = origin + "/open-apis/im/v1/messages/" + encodeURIComponent(messageId) + "/reply";
-    const posted = await request(endpoint, signal, await authorization(), {
-      msg_type: "text", content: JSON.stringify({ text }), uuid: randomUUID(),
-    }, 10_000);
-    if (posted.code !== 0) throw new Error("Feishu declined reply");
+    const uuid=randomUUID();
+    const headers=await authorization();
+    const msg=async(msg_type:"post"|"text", content:object)=>request(endpoint,signal,headers,
+      {msg_type,content:JSON.stringify(content),uuid},10_000,msg_type==="post"?400:undefined);
+    // Both platforms accept Markdown in post/md at this same reply endpoint. Do
+    // not turn model-authored special tags into actual platform mentions.
+    const literal=text.replace(/<(?=\/?at\b)/gi,"＜");
+    if(hasNativeMarkdown(text)) {
+      const posted=await msg("post",{[id==="feishu"?"zh_cn":"en_us"]:{content:[[{tag:"md",text:literal}]]}});
+      if(posted.code===0)return;
+      const details=JSON.stringify([posted.error,posted.ext,posted.msg]);
+      // 230001 may be unrelated to content. Only the documented format
+      // rejection is eligible; timeout/permission/unknown never resends.
+      if(posted.code!==230001||!/invalid message content|validate content fail|content format|markdown parse|invalid message type/i.test(details))
+        throw new Error("Feishu declined reply");
+    }
+    const posted=await msg("text",{text:channelPlainText(literal)});
+    if(posted.code!==0)throw new Error("Feishu declined reply");
   };
   options.restoreReply?.(respond);
   return connect(options, url, io => ({

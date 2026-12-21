@@ -239,10 +239,16 @@ export class ChannelStore {
     return JSON.parse(clear.toString("utf8"));
   }
 
+  readDisplay() {
+    const data=this.decrypt("chat-display");
+    return data===undefined ? {enabled:false,revision:0} : z.object({enabled:z.boolean(),revision:binding.revision}).parse(data);
+  }
+  writeDisplay(value:{enabled:boolean;revision:number}) { this.encrypt("chat-display",value); }
+
   readDefaults() {
     const data = this.decrypt("group-defaults");
     if (data !== undefined) return storedDefaults.parse(data);
-    const existing = existsSync(this.dir) && readdirSync(this.dir).some(name => name.endsWith(".enc"));
+    const existing = existsSync(this.dir) && readdirSync(this.dir).some(name => name !== "chat-display.enc" && name.endsWith(".enc"));
     return existing ? { ...initialGroupDefaults } : { ...initialGroupDefaults, tools: [...miboGroupTools] };
   }
 

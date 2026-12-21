@@ -6,6 +6,8 @@ import { execFileSync } from "node:child_process";
 import path from "node:path";
 import { afterEach, expect, it, vi } from "vitest";
 import { readMiBoRelease } from "./mibo-host-update";
+import { miBoGuardVersion, miBoWorkerIpcVersion, miBoGuardIpcCompatibility } from "./mibo-version";
+import { miBoBundledRelease, miBoRuntimeComponents } from "../../shared/mibo-host-update";
 import release from "../../../resources/mibo/release.json";
 
 const load = createRequire(path.resolve("package.json"));
@@ -30,6 +32,15 @@ it("takes only numbered MiBo previews for the independent service target", () =>
   }
 });
 
+it("uses the independent guardian release and keeps worker protocol 1 compatible", () => {
+  expect(miBoGuardVersion).toBe(release.guardVersion);
+  expect(miBoRuntimeComponents.parse({schema:1,workerVersion:release.version,guardVersion:miBoGuardVersion,
+    workerIpc:miBoWorkerIpcVersion,guardWorkerIpc:miBoGuardIpcCompatibility})).toMatchObject({
+    workerVersion:release.version,guardVersion:release.guardVersion,workerIpc:1,guardWorkerIpc:[1,1],
+  });
+  expect(miBoBundledRelease.safeParse({schema:2,version:release.version,guardVersion:miBoGuardVersion,
+    sha256:"a".repeat(64),size:1}).success).toBe(true);
+});
 it("builds a matching host, archive and release manifest without editing desktop metadata", async () => {
   const dir = mkdtempSync(path.join(tmpdir(), "em-mibo-version-"));
   try {
@@ -41,20 +52,23 @@ it("builds a matching host, archive and release manifest without editing desktop
     await buildMiBoHost({ outfile, logLevel:"error" });
     const archive = path.join(dir, "mibo-deploy.tar.gz");
     const sha256 = createHash("sha256").update(readFileSync(archive)).digest("hex");
-    expect(readMiBoRelease(path.join(dir,"mibo-release.json"),archive)).toEqual({schema:2,version,sha256});
+    expect(readMiBoRelease(path.join(dir,"mibo-release.json"),archive)).toEqual({schema:2,version,sha256,guardVersion:release.guardVersion});
     const entry = (name:string) => execFileSync("tar", ["-xOf",archive,name], {encoding:"utf8",maxBuffer:8*1024*1024}).trim();
     expect(entry("version")).toBe(version);
     expect(entry("runtime-id")).toMatch(version + "-");
+    expect(JSON.parse(entry("runtime-components.json"))).toEqual({schema:1,workerVersion:version,guardVersion:release.guardVersion,
+      workerIpc:release.workerIpc,guardWorkerIpc:release.guardWorkerIpc});
     expect(readFileSync(outfile,"utf8")).toContain(version);
     const manifest = JSON.parse(entry("package.json"));
     expect(manifest.version).toBe(version);
     const lock = JSON.parse(entry("package-lock.json"));
     expect([lock.version, lock.packages[""].version]).toEqual([version,version]);
-    const sdk = "@modelcontextprotocol/sdk";
-    expect(manifest.dependencies[sdk]).toBeTruthy();
-    expect(lock.packages[""].dependencies[sdk]).toBe(manifest.dependencies[sdk]);
-    expect(manifest.devDependencies?.[sdk]).toBeUndefined();
-    expect(lock.packages[""].devDependencies?.[sdk]).toBeUndefined();
+    for (const dependency of ["@modelcontextprotocol/sdk", "@napi-rs/canvas"]) {
+      expect(manifest.dependencies[dependency]).toBeTruthy();
+      expect(lock.packages[""].dependencies[dependency]).toBe(manifest.dependencies[dependency]);
+      expect(manifest.devDependencies?.[dependency]).toBeUndefined();
+      expect(lock.packages[""].devDependencies?.[dependency]).toBeUndefined();
+    }
     expect(inputs.map(file => readFileSync(file,"utf8"))).toEqual(initial);
   } finally {
     rmSync(dir,{recursive:true,force:true});

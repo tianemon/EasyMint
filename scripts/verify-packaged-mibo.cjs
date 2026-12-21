@@ -21,7 +21,7 @@ function verifyPackagedMiBo(resources, electron) {
       cwd: dir, env, encoding: "utf8", timeout: 45_000, windowsHide: true, stdio: ["ignore", "pipe", "pipe"],
     });
     if (!output.split(/\r?\n/).includes("mibo-channel-runtime: ok")) throw Error("MiBo runtime probe did not return its receipt");
-    console.log("[after-pack] MiBo packaged MCP status/reply verified");
+    console.log("[after-pack] MiBo packaged MCP status/reply and formula rendering verified");
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }

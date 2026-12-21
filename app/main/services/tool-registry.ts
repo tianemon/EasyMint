@@ -33,6 +33,8 @@ export function workerLoadout(caller: TemplateCaller, role: PreparedRole, permis
   const descriptor = profiles[profile];
   const names = new Set<string>(descriptor.tools);
   if (role.memory?.scopes.length) names.add("memory");
+  // Only the desktop child journal can supply authorized attachment text.
+  if (caller === "em" && descriptor.family === "project") names.add("read_subagent_document");
   if (caller === "em" && profile === "project-work") {
     names.add(designTool);
     names.add("use_skill");

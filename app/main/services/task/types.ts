@@ -165,6 +165,3 @@ export interface DelegationRecord {
 export type TaskStatus = "pending" | "running" | "completed" | "failed" | "aborted";
 
 // ── 常量 ────────────────────────────────────────────
-
-export const MAX_OUTPUT_BYTES = 500_000;
-export const MAX_OUTPUT_LINES = 5000;

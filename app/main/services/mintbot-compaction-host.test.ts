@@ -1891,26 +1891,50 @@ it("publishes a normal task reply after the current user turn and links a later 
     const interrupted=ledger.claimMainEvent()!;
     expect(interrupted.taskId).toBe(pending);
     ledger.interruptMainEvent(interrupted.id,"旧回合缺少处置");
+    const another=randomUUID();
+    worker(another,"第三项核对");
+    ledger.transition({runId:another,state:"result",result:"第三份已取得的终稿"},1);
+    const interruptedAnother=ledger.claimMainEvent()!;
+    expect(interruptedAnother.taskId).toBe(another);
+    ledger.interruptMainEvent(interruptedAnother.id,"旧回合缺少处置");
+    const omitted=randomUUID();
+    worker(omitted,"第四项核对");
+    ledger.transition({runId:omitted,state:"result",result:"第四项正文不会被实际发出"},1);
+    const interruptedOmitted=ledger.claimMainEvent()!;
+    expect(interruptedOmitted.taskId).toBe(omitted);
+    ledger.interruptMainEvent(interruptedOmitted.id,"旧回合缺少处置");
+    const completeReply="第二项结果已核对，可以照此继续。\n\n另一份已取得的终稿\n\n第三份已取得的终稿";
     faux.setResponses([
-      fauxAssistantMessage(fauxToolCall("read_mintbot_tasks",{taskId:pending,deliverInReply:true},{id:"read-result"}),{stopReason:"toolUse"}),
+      fauxAssistantMessage([
+        fauxToolCall("read_mintbot_tasks",{taskId:pending,deliverInReply:true},{id:"read-result"}),
+        fauxToolCall("read_mintbot_tasks",{taskId:another,deliverInReply:true},{id:"read-another"}),
+        fauxToolCall("read_mintbot_tasks",{taskId:omitted,deliverInReply:true},{id:"read-but-omit"}),
+      ],{stopReason:"toolUse"}),
       context=>{
-        const output=context.messages.at(-1);
-        if (output?.role!=="toolResult") throw new Error("Expected a task read receipt");
-        const body=output.content.find(block=>block.type==="text");
-        expect(body && JSON.parse(body.text)).toMatchObject({
-          delivery:{state:"interrupted"},result:"另一份已取得的终稿",
-        });
-        return fauxAssistantMessage("第二项结果已核对，可以照此继续。");
+        const outputs=context.messages.filter(item=>item.role==="toolResult"&&["read-result","read-another"].includes(item.toolCallId));
+        const bodies=outputs.map(output=>output.role==="toolResult"?output.content.find(block=>block.type==="text"):undefined);
+        expect(bodies.map(body=>body&&JSON.parse(body.text))).toMatchObject([
+          {delivery:{state:"interrupted"},result:"另一份已取得的终稿"},
+          {delivery:{state:"interrupted"},result:"第三份已取得的终稿"},
+        ]);
+        return fauxAssistantMessage(completeReply);
       },
     ]);
-    await ipc("send",{text:"把第二项的结果告诉我。"});
-    await vi.waitFor(()=>expect(ledger.deliveryReceipts([pending],Infinity).get(pending)).toMatchObject({
-      state:"published",replyEntryId:expect.any(String),
-    }),{timeout:5000});
+    await ipc("send",{text:"把第二和第三项的结果告诉我。"});
+    await vi.waitFor(()=>{
+      const receipts=ledger.deliveryReceipts([pending,another],Infinity);
+      const replyEntryId=receipts.get(pending)?.replyEntryId;
+      expect(replyEntryId).toEqual(expect.any(String));
+      expect(receipts.get(another)).toMatchObject({state:"published",replyEntryId});
+    },{timeout:5000});
     expect(ledger.hasUnpublishedFinal(pending)).toBe(false);
+    expect(ledger.hasUnpublishedFinal(another)).toBe(false);
+    expect(ledger.hasUnpublishedFinal(omitted)).toBe(true);
+    expect(ledger.deliveryReceipts([omitted],Infinity).get(omitted)?.replyEntryId).toBeUndefined();
+    expect(ledger.withdrawUndelivered(omitted)).toBe(true);
     expect(ledger.publishPending()).toBe(0);
     expect(ledger.notices()).toHaveLength(1);
-    expect((await ipc("view") as MintBotView).messages.filter(message=>message.text==="第二项结果已核对，可以照此继续。")).toHaveLength(1);
+    expect((await ipc("view") as MintBotView).messages.filter(message=>message.text===completeReply)).toHaveLength(1);
 
     const receipt=ledger.deliveryReceipts([pending],Infinity).get(pending)!;
     faux.setResponses([
@@ -2768,7 +2792,7 @@ it("records a foreground activity before the actual tool starts and closes the s
     faux.setResponses([
       context=>{
         const prompt=getSystemMessageText(getCurrentSystemMessage(context.messages)!);
-        expect(prompt).toContain("先登记再执行明确交办");
+        expect(prompt).toContain("主题用于跟进，不是开始工作的前置条件");
         expect(prompt).toContain("不要求先报一句");
         return topicCall("admit-direct",{action:"record",title:"核对 Kestrel 公告",state:"running",summary:"核对正式开放和预览日期"});
       },
@@ -2960,6 +2984,55 @@ it("projects accepted native steer separately from real FIFO, retaining SDK admi
       .toMatchObject([{details:{requestId:b}}]);
     expect(journal.flatMap(entry=>entry.type==="custom"&&entry.customType==="mintbot-input"?[entry.data]:[])).toEqual([a,c]);
   }finally{release.release();releaseNative.release();fixture.fetchPage=undefined;await fixture.pause?.(true);fixture.handlers.clear();vi.unstubAllEnvs();rmSync(home,{recursive:true,force:true});}
+},12000);
+
+it("lets the latest Pi-accepted steer explicitly authorize a new session without granting from the stale original",async()=>{
+  const home=mkdtempSync(path.join(os.tmpdir(),"mibo-consent-steer-"));
+  const started=gate(),release=gate();
+  const project={id:"project-b",name:"B",path:home,exists:true};
+  const old="允许新建旧会话，先读这页。", latest="改一下，我同意在 B 新建验收会话。";
+  const create=vi.fn(async()=>({projectId:project.id,sessionId:randomUUID(),title:"验收会话"}));
+  try {
+    vi.stubEnv("EASYMINT_HOME",home);vi.stubEnv("PI_CODING_AGENT_DIR",path.join(home,"agent"));
+    const {registerMintBot}=await import("./__fixtures__/mintbot-test-host");
+    const runtime=await ModelRuntime.create({modelsPath:null,authPath:path.join(home,"auth.json"),allowModelNetwork:false});
+    const faux=fauxProvider({provider:"mibo-consent-steer-fixture",models:[{id:"local",contextWindow:64000,maxTokens:800}],tokensPerSecond:0});
+    runtime.registerNativeProvider(faux.provider);await runtime.refresh({allowNetwork:false});
+    fixture.models=runtime;fixture.model=faux.getModel();
+    fixture.fetchPage=async()=>{started.release();await release.ready;return "演示网页";};
+    registerMintBot({getSettings:()=>({}),getDataDir:()=>home} as unknown as Parameters<typeof registerMintBot>[0],
+      {} as Parameters<typeof registerMintBot>[1],{list:()=>[project],get:()=>project} as unknown as Parameters<typeof registerMintBot>[2],
+      {} as Parameters<typeof registerMintBot>[3],"http://localhost:5173","/preload",{
+        projectHistory:{read:vi.fn()},projectSessions:{create,send:vi.fn()},
+      });
+    const ipc=fixtureIpc();
+    await ipc("open",undefined);
+    const tool=(symbol:string,quote:string)=>fauxAssistantMessage(fauxToolCall("create_project_session",{
+      projectId:project.id,title:"验收会话",userAuthorization:quote,
+    },{id:symbol}),{stopReason:"toolUse"});
+    faux.setResponses([
+      fauxAssistantMessage(fauxToolCall("web_fetch",{url:"https://example.com"},{id:"old-read"}),{stopReason:"toolUse"}),
+      ctx=>{
+        expect(ctx.messages.at(-1)).toMatchObject({role:"user"});
+        expect(JSON.stringify(ctx.messages.at(-1)?.content)).toContain(latest);
+        return tool("old-consent",old);
+      },
+      ctx=>{
+        expect(ctx.messages.at(-1)).toMatchObject({role:"toolResult",toolCallId:"old-consent",isError:true});
+        return tool("new-consent",latest);
+      },
+      ctx=>{
+        expect(ctx.messages.at(-1)).toMatchObject({role:"toolResult",toolCallId:"new-consent",isError:false});
+        return fauxAssistantMessage("验收会话已建好。");
+      },
+    ]);
+    await ipc("send",{text:old});
+    await started.ready;
+    await ipc("send",{text:latest});
+    release.release();
+    await vi.waitFor(async()=>expect((await ipc("view") as MintBotView).messages.at(-1)?.text).toBe("验收会话已建好。"),{timeout:3500});
+    expect(create).toHaveBeenCalledOnce();
+  }finally{release.release();fixture.fetchPage=undefined;await fixture.pause?.(true);fixture.handlers.clear();vi.unstubAllEnvs();rmSync(home,{recursive:true,force:true});}
 },12000);
 
 it("shows a steer rejected by the SDK in the real FIFO until it starts normally",async()=>{
@@ -3404,7 +3477,7 @@ it("passes the saved address only to paired-owner typed input and private voice 
     faux.setResponses([ctx=>{check(false)(ctx);return fauxAssistantMessage("external dm reply");}]);
     const inbound={externalId:"dm-1",peerId:"users:alice",senderId:"alice",text:"external direct question",route:"fixture"};
     await online.receive({...inbound,direct:true,reply:dmReply});
-    await vi.waitFor(()=>expect(dmReply).toHaveBeenCalledExactlyOnceWith("external dm reply"));
+    await vi.waitFor(()=>expect(dmReply).toHaveBeenCalledExactlyOnceWith("external dm reply",expect.any(AbortSignal)));
     await vi.waitFor(()=>expect(readFileSync(file,"utf8")).toContain("mintbot-channel-end"));
     faux.setResponses([ctx=>{
       check(false)(ctx);
@@ -3414,7 +3487,7 @@ it("passes the saved address only to paired-owner typed input and private voice 
       return fauxAssistantMessage("group answer");
     }]);
     await online.receive({...inbound,externalId:"group-1",text:"group question",direct:false,groupId:"fixture-group",reply:groupReply});
-    expect(groupReply).toHaveBeenCalledExactlyOnceWith("group answer");
+    expect(groupReply).toHaveBeenCalledExactlyOnceWith("group answer",expect.any(AbortSignal));
 
     const id=randomUUID(),requestId=randomUUID();
     await ipc("voice-alpha-history",{kind:"store",record:{generation,id,completed:false,fragments:[]}});
@@ -3466,6 +3539,7 @@ it("serializes bound private messages in the main Pi journal without exposing th
         capture(context);
         return fauxAssistantMessage(fauxToolCall("mibo_channel_reply",{action:"reply",text:"收到平台原话"}),{stopReason:"toolUse"});
       },
+      fauxAssistantMessage("原平台确认送达"),
       context => { capture(context); return fauxAssistantMessage("是同一个上下文"); },
     ]);
     channels.save({instanceId, id:"qq", revision:0, enabled:true, allowedSenders:["alice"], ownerSenderId:"alice",values:{}},
@@ -3476,7 +3550,7 @@ it("serializes bound private messages in the main Pi journal without exposing th
     await online.receive({direct:true,externalId:"id1",peerId:"users:alice",senderId:"alice",text:"平台私聊正文",route:"secret-reply-route",reply});
     expect(reply).not.toHaveBeenCalled();
     resume.release();
-    await vi.waitFor(() => expect(reply).toHaveBeenCalledExactlyOnceWith("收到平台原话"),{timeout:4000});
+    await vi.waitFor(() => expect(reply).toHaveBeenCalledExactlyOnceWith("收到平台原话",expect.any(AbortSignal)),{timeout:4000});
     expect(catalogs[0]).toContain("mibo_connection");
     expect(catalogs[0]).toContain("mibo_handbook");
     expect(catalogs[1]).toEqual(["mibo_channel_history","mibo_channel_reply"]);
@@ -3534,7 +3608,7 @@ it.each([["qq","这是配文"],["weixin",""]])("feeds %s bound private images in
     const reply=vi.fn(async()=>{}), load=vi.fn(async()=>png);
     const message={direct:true,externalId:"vision",peerId:"private",senderId:"alice",text,route:"secret media route",images:[{load}],reply};
     await online.receive(message);await online.receive(message);
-    await vi.waitFor(()=>expect(reply).toHaveBeenCalledExactlyOnceWith("图片已读。"),{timeout:4000});
+    await vi.waitFor(()=>expect(reply).toHaveBeenCalledExactlyOnceWith("图片已读。",expect.any(AbortSignal)),{timeout:4000});
     expect(load).toHaveBeenCalledOnce();expect(isolated).not.toHaveBeenCalled();
     expect(JSON.stringify(await ipc("view"))).not.toContain(image.data);
     const journal=readFileSync(botSessionFile(base,fixtureGeneration),"utf8");
@@ -3542,10 +3616,59 @@ it.each([["qq","这是配文"],["weixin",""]])("feeds %s bound private images in
     fixture.model={...fixture.model!,input:["text"]};
     const unsupported=vi.fn(async()=>{});
     await online.receive({...message,externalId:"unsupported",reply:unsupported});
-    await vi.waitFor(()=>expect(unsupported).toHaveBeenCalledExactlyOnceWith(expect.stringContaining("不支持看图")),{timeout:4000});
+    await vi.waitFor(()=>expect(unsupported).toHaveBeenCalledExactlyOnceWith(expect.stringContaining("不支持看图"),expect.any(AbortSignal)),{timeout:4000});
     expect(faux.state.callCount).toBe(1);
   }finally{await channels.close();await fixture.pause?.(true);fixture.handlers.clear();vi.unstubAllEnvs();rmSync(home,{recursive:true,force:true});}
 },12000);
+
+it("preserves a paid partial provider reply after rejected delivery and exposes the exact failure only to the paired owner", async () => {
+  const home = mkdtempSync(path.join(os.tmpdir(),"mibo-channel-paid-result-"));
+  const instanceId = randomUUID(), manager = randomUUID();
+  let online!:ChannelOptions;
+  const channels=new MiBoChannelManager(home,instanceId,[{
+    id:"qq",name:"QQ",description:"",fields:[],async start(options){
+      online=options;options.status("connected");
+      await new Promise<void>(done=>options.signal.addEventListener("abort",()=>done(),{once:true}));
+    },
+  }],async()=>{throw new Error("unexpected isolated model");},async()=>({}),()=>{},()=>fixture.wakeConnections?.());
+  try {
+    const {faux}=await openTopicFixture(home,undefined,undefined,undefined,manager,undefined,channels);
+    const text="模型实际返回的文字。".repeat(900)+"最终事实";
+    const actual=text+"\n\n[回复达到模型输出上限，未完]";
+    faux.setResponses([fauxAssistantMessage(text,{stopReason:"length"})]);
+    const owner={clientId:manager,canManage:()=>true};
+    channels.save({instanceId,id:"qq",revision:0,enabled:true,allowedSenders:["alice"],ownerSenderId:"alice",values:{}},owner);
+    channels.saveFromClient({instanceId,id:"chat-display",enabled:true,revision:0},owner);
+    channels.start();
+    const send=vi.fn(async()=>{throw new Error("CHANNEL_TIMEOUT");});
+    await online.receive({direct:true,externalId:"paid",peerId:"users:alice",senderId:"alice",text:"完整说一下",route:"opaque",reply:send});
+    await vi.waitFor(()=>expect(channels.toolAccess("qq",owner,"history","",1)).toMatchObject([
+      {reply:actual,state:"unknown",deliveryError:"平台回执超时，已保留原回复"},
+    ]));
+    expect(send).toHaveBeenCalledExactlyOnceWith(actual,expect.any(AbortSignal));
+    expect(channels.chatDisplay(owner,fixtureGeneration,[],80).platformMessages?.find(row=>row.role==="assistant"))
+      .toMatchObject({text:actual,issue:"平台回执超时，已保留原回复"});
+    expect(channels.chatDisplay({clientId:"guest",canManage:()=>false},fixtureGeneration,[],80)).toEqual({});
+    expect(faux.state.callCount).toBe(1);
+
+    const afterSend="工具执行后模型生成，但不向平台重复发送";
+    faux.setResponses([
+      fauxAssistantMessage(fauxToolCall("mibo_channel_reply",{action:"reply",text:"只发这句"}),{stopReason:"toolUse"}),
+      fauxAssistantMessage(afterSend),
+    ]);
+    const sent=vi.fn(async()=>{});
+    await online.receive({direct:true,externalId:"tool-then-text",peerId:"users:alice",senderId:"alice",
+      text:"在原平台简短回复",route:"opaque",reply:sent});
+    await vi.waitFor(()=>expect(channels.toolAccess("qq",owner,"history",afterSend,1)).toMatchObject([
+      {reply:"只发这句",state:"sent",localOutput:afterSend},
+    ]));
+    expect(sent).toHaveBeenCalledExactlyOnceWith("只发这句",expect.any(AbortSignal));
+    expect(channels.chatDisplay(owner,fixtureGeneration,[],80).platformMessages)
+      .toContainEqual(expect.objectContaining({text:afterSend,issue:"仅保存在 EasyMint，未再次发往平台"}));
+  } finally {
+    await channels.close();await fixture.pause?.(true);fixture.handlers.clear();vi.unstubAllEnvs();rmSync(home,{recursive:true,force:true});
+  }
+});
 
 it("continues one owner conversation across QQ, Weixin and paired chat with scoped history and original MCP replies", async () => {
   const home = mkdtempSync(path.join(os.tmpdir(), "mibo-channel-continuity-"));
@@ -3573,6 +3696,7 @@ it("continues one owner conversation across QQ, Weixin and paired chat with scop
         capture(context);
         return fauxAssistantMessage(fauxToolCall("mibo_channel_reply", { action: "reply", text: "刚才选了蓝色" }), { stopReason: "toolUse" });
       },
+      fauxAssistantMessage("已发送"),
       context => {
         capture(context);
         return fauxAssistantMessage(fauxToolCall("mibo_channel_history", { limit: 1 }), { stopReason: "toolUse" });
@@ -3581,6 +3705,7 @@ it("continues one owner conversation across QQ, Weixin and paired chat with scop
         seen.push(JSON.stringify(context.messages.at(-1)));
         return fauxAssistantMessage(fauxToolCall("mibo_channel_reply", { action: "note" }), { stopReason: "toolUse" });
       },
+      fauxAssistantMessage("已记录"),
       context => { capture(context); return fauxAssistantMessage("继续做封面"); },
     ]);
     const owner = { clientId: manager, canManage: () => true };
@@ -3595,11 +3720,11 @@ it("continues one owner conversation across QQ, Weixin and paired chat with scop
       return reply;
     };
     const qq = await incoming("qq", "1", "封面用蓝色");
-    await vi.waitFor(() => expect(qq).toHaveBeenCalledExactlyOnceWith("记下蓝色了"), { timeout: 4000 });
+    await vi.waitFor(() => expect(qq).toHaveBeenCalledExactlyOnceWith("记下蓝色了",expect.any(AbortSignal)), { timeout: 4000 });
     const group = await incoming("qq", "2", "群内消息", false);
-    expect(group).toHaveBeenCalledExactlyOnceWith("群里的答复");
+    expect(group).toHaveBeenCalledExactlyOnceWith("群里的答复",expect.any(AbortSignal));
     const weixin = await incoming("weixin", "1", "刚才说的封面颜色是什么？");
-    await vi.waitFor(() => expect(weixin).toHaveBeenCalledExactlyOnceWith("刚才选了蓝色"), { timeout: 4000 });
+    await vi.waitFor(() => expect(weixin).toHaveBeenCalledExactlyOnceWith("刚才选了蓝色",expect.any(AbortSignal)), { timeout: 4000 });
     const note = await incoming("qq", "3", "核对我在 QQ 选的颜色，不用回");
     await vi.waitFor(() => expect(channels.toolAccess("qq", owner, "history", "", 1)).toMatchObject([{ state: "noted" }]));
     expect(note).not.toHaveBeenCalled();
@@ -4007,7 +4132,7 @@ it("compacts a trusted private-only exchange at its zero-message ownership marke
     for(const text of ["first","second"]) {
       const reply=vi.fn(async()=>{});
       await online.receive({direct:true,externalId:text,peerId:"users:alice",senderId:"alice",text:"private "+text,route:"opaque",reply});
-      await vi.waitFor(()=>expect(reply).toHaveBeenCalledExactlyOnceWith("private "+text));
+      await vi.waitFor(()=>expect(reply).toHaveBeenCalledExactlyOnceWith("private "+text,expect.any(AbortSignal)));
     }
     await vi.waitFor(()=>expect(SessionManager.open(file,base).getBranch().some(row=>row.type==="compaction")).toBe(true));
     expect(faux.state.callCount).toBe(3);

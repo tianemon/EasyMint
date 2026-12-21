@@ -31,7 +31,7 @@ it("shows one persisted main-chat card and expands both speakers, not while stil
     expect(host.querySelectorAll(".mintbot-thread details")).toHaveLength(1);
     expect(host.textContent).toContain("周四交付 / 蓝夹子");
     expect(host.querySelector("time")?.dateTime).toBe(new Date(1000).toISOString());
-    expect(host.querySelector("article > p")?.textContent).toBe("周四交付 / 蓝夹子");
+    expect(host.querySelector(".mintbot-voice-card-text")?.textContent?.trim()).toBe("周四交付 / 蓝夹子");
     expect(host.querySelector("summary")?.nextElementSibling?.tagName).not.toBe("OL");
     expect(host.textContent).toContain("私下查到的结果…");
     expect(read).not.toHaveBeenCalled();
@@ -48,7 +48,7 @@ it("shows one persisted main-chat card and expands both speakers, not while stil
     const speakers=Array.from(details.querySelectorAll(".mintbot-voice-card-line-meta b"),line=>line.textContent);
     expect(speakers[0]).toMatch(/^(用户|User)$/);
     expect(speakers[1]).toBe("MiBo");
-    expect(Array.from(details.querySelectorAll("li p"),line=>line.textContent)).toEqual(["原话是周四交付","文件原名是蓝夹子"]);
+    expect(Array.from(details.querySelectorAll(".mintbot-voice-card-lines > li .prose"),line=>line.textContent?.trim())).toEqual(["原话是周四交付","文件原名是蓝夹子"]);
     expect(host.textContent).not.toContain("私下查到的结果…");
     expect(details.querySelector(".mintbot-voice-results")?.textContent).toContain("私下查到的结果");
     expect(details.querySelector("ol")?.textContent).not.toContain("私下查到的结果");
@@ -87,7 +87,7 @@ it("an old list response cannot replace a published summary, including when the 
     await act(async()=>reads[2]!([{...closed,summary:"语义摘要",generated:true}]));
     await act(async()=>reads[1]!([closed]));await act(async()=>reads[0]!([]));
     expect(host.querySelectorAll("article")).toHaveLength(1);
-    expect(host.querySelector("article > p")?.textContent).toBe("语义摘要");
+    expect(host.querySelector(".mintbot-voice-card-text")?.textContent?.trim()).toBe("语义摘要");
     expect(host.querySelector(".mintbot-voice-card-partial")).not.toBeNull();
     expect(host.querySelector("details")).not.toBeNull();
   }finally{await act(async()=>root.unmount());host.remove();vi.unstubAllGlobals();}

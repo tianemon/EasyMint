@@ -3,7 +3,7 @@ import { usesWindowsMxc } from "../sandbox/windows-mxc-mode";
 /**
  * 增强 bash 工具 — 前台 EM 自 spawn(Windows 下 GBK 解码容错),新增 background: true 后台执行
  *
- * 前台分支:同步执行 + 超时 + 截断 + PI_* 注入;执行中经 SDK 的 onUpdate 推增量输出
+ * 前台分支:同步执行 + 超时 + PI_* 注入;执行中经 SDK 的 onUpdate 推增量输出
  * (tool_execution_update → 前端命令展开区实时显示)。
  * 后台分支:spawn 子进程注册到 BackgroundShellRegistry,立即返回
  * 「已后台启动」,不阻塞回合——对齐 Claude Code run_in_background。
@@ -103,7 +103,7 @@ function appendExemptNote(result: ToolResult, reason: string): ToolResult {
   return { ...result, content: [...result.content.slice(0, -1), { type: "text", text: `${last.text}\n[沙盒豁免] ${reason}` }] };
 }
 
-/** 前台 bash 执行(spawn + 编码容错解码,对齐 Pi 行为:同步 + 超时 + 截断提示 + PI_* 环境注入)
+/** 前台 bash 执行(spawn + 编码容错解码,对齐 Pi 行为:同步 + 超时 + PI_* 环境注入)
  *  command: 已编译执行目标（shell 命令 / 沙盒 argv 规格），一律由 wrapForSandbox 产出并携带 env；
  *           是否沙盒执行由 `command.violationKey` 表达（有 = 走过沙盒路径），退出时据此把违规拦截注解进 stderr */
 export async function executeForeground(
@@ -222,8 +222,7 @@ export async function executeForeground(
       if (command.violationKey) errOutput = annotateSandboxFailures(command.violationKey, errOutput);
       // 凭据脱敏：agent 若违规内联密码/连接串，明文不进模型可见的输出
       const text = maskSecrets([output, errOutput].filter(Boolean).join("\n") || "(无输出)");
-      const outputText = Buffer.byteLength(text, "utf-8") > 8192
-        ? `${text.slice(-6000)}\n\n[输出过长，仅显示尾部]` : text;
+      const outputText = text;
       const status = timedOut ? "命令超时，已中止" : signal?.aborted ? "命令已中止"
         : code === null ? `命令已终止${exitSignal ? `（${exitSignal}）` : ""}` : "";
       const exitCode = typeof code === "number" && code !== 0 ? `退出码: ${code}` : "";
@@ -264,9 +263,11 @@ export function formatShellResult(shell: BackgroundShell): string {
   // 注入主会话文本剥 ANSI + 凭据脱敏(shell.output 保留原始供面板彩色渲染;模型/消息区要干净文本)
   const tail = maskSecrets(stripAnsi(shell.output.trim().split("\n").slice(-PREVIEW_TAIL_LINES).join("\n").trim()));
   const output = tail
-    ? `输出(尾部 ${PREVIEW_TAIL_LINES} 行):\n${tail}`
+    ? `输出(尾部预览，最多 ${PREVIEW_TAIL_LINES} 行):\n${tail}`
     : "(无输出)";
-  const logHint = `完整输出: ${shell.logPath}`;
+  const logHint = !shell.logPath ? "未能建立输出日志，仅保留以上预览。" :
+    shell.logLimited ? `日志仅保留前 ${shell.logLimited} 字节（磁盘保护），不是完整输出: ${shell.logPath}` :
+    shell.logWriteFailed ? `日志写入失败，输出可能不全: ${shell.logPath}` : `输出日志: ${shell.logPath}`;
   return `${summary}\n${head}\n${output}\n${logHint}`;
 }
 
@@ -301,7 +302,7 @@ export async function createEnhancedShellTool(
       + "后台命令返回 logPath，运行中可用 read 查看输出，退出后结果自动注入会话。"
       + "系统不会自动提取授权链接。需要用户操作时，根据真实输出在回复中主动贴出对应的可点击链接和简短说明，不转发无关链接、密钥或会话凭据。"
       + "禁止在命令中手动重定向输出(如 `> file 2>&1`、`| tee`、`nohup ... &`)——重定向会绕过自动收集,"
-      + "输出面板和退出通知将无内容;需要读完整输出时,用 read 工具读系统返回的日志文件路径。"
+      + "输出面板和退出通知将无内容;需要读日志时,用 read 工具读系统返回的日志文件路径。"
       + `每次调用都要填 description：${TOOL_DISPLAY_DESCRIPTION}。`,
     promptSnippet: "执行 " + shell + " 命令(默认前台同步;可后台运行并读取日志)",
     promptGuidelines: [
@@ -310,7 +311,7 @@ export async function createEnhancedShellTool(
       ...(process.platform === "win32" ? ["Windows 标准模式使用 MXC，本地开发服务可以绑定 localhost 并从宿主浏览器预览。"] : []),
       "一般命令前台等结果。登录、发布等若会等待浏览器授权，可在后台运行并读取 logPath，及时向用户贴出实际操作链接；不要等进程退出才交接。启动回执或用户点击不代表授权成功。",
       "后台命令(background: true)的输出会被系统自动收集并落盘——不要在命令里手动重定向 `> file 2>&1` 或 `| tee`(会绕过自动收集,面板和退出通知无输出)",
-      "后台命令返回的输出文件路径(logPath)可直接用 read 工具读取完整输出",
+      "后台命令返回日志路径时可以用 read 分页读取；触发磁盘保护时退出通知会标明日志范围",
       "事件等待：需要等某事件/任务完成才能继续(CI 构建、服务就绪、下载、长任务收尾等)时，命令里必须实际等待——用 sleep 轮询/条件循环/gh run watch 等，前后台均可、优先前台(配足 timeout，命令返回即拿到结果继续)；只剩「等一个较久的外部信号、期间还想推进别的事」才用后台。禁止只承诺「等完成再汇报」却不挂任何等待命令——没有命令退出事件就没有主动唤醒，承诺无法兑现",
     ],
     parameters: {
@@ -420,7 +421,7 @@ export async function createEnhancedShellTool(
       return {
         content: [{
           type: "text" as const,
-          text: `已后台启动: ${command}\n本条仅为启动回执，不是命令完成或服务就绪的证据。\n后台 ID: ${id}\n输出自动收集(面板实时显示),完整输出落盘: ${logPath}\n命令退出后结果将自动注入会话。无需在命令中手动重定向输出——手动重定向会绕过自动收集,面板和通知将无内容。${exemptNote}`,
+          text: `已后台启动: ${command}\n本条仅为启动回执，不是命令完成或服务就绪的证据。\n后台 ID: ${id}\n输出自动收集(面板实时显示),日志: ${logPath || "未能创建"}\n命令退出后结果将自动注入会话。无需在命令中手动重定向输出——手动重定向会绕过自动收集,面板和通知将无内容。${exemptNote}`,
         }],
         details: { phase: "accepted", backgroundId: id, logPath, completionEvidence: false },
       };

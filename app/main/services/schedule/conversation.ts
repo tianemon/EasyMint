@@ -3,6 +3,7 @@ import { systemMessage } from "../../../shared/prompts";
 import { maskSecrets } from "../../utils/secret-mask";
 import type { AgentService, SessionTurnAttachment } from "../agent-service";
 import type { AgentSession } from "../pi-sdk";
+import { channelModelOutput } from "../mibo-channels/reply-text";
 import type { ScheduledExecution, ScheduledExecutionResult } from "./service";
 
 export class ConversationBusyError extends Error {
@@ -21,7 +22,10 @@ export function scheduledReply(session: AgentSession, previous: string | null): 
   const reply = previous === null || start !== -1 ? branch.slice(start + 1).reverse().find(entry => entry.type === "message" || entry.type === "custom_message") : undefined;
   const last = reply?.type === "message" ? reply.message : undefined;
   if (last?.role !== "assistant" || !("stopReason" in last)) return { text: "本次定时执行没有返回结论。", failed: true };
-  if (last.stopReason !== "stop") return { text: maskSecrets(last.errorMessage || "本次定时执行未正常完成。"), failed: true };
+  if (last.stopReason !== "stop") {
+    const partial=channelModelOutput(session,previous,true);
+    return {text:maskSecrets(partial || last.errorMessage || "本次定时执行未正常完成。"),failed:true};
+  }
   const text = maskSecrets(last.content.flatMap(block => block.type === "text" ? [block.text] : []).join("\n").trim());
   return text ? { text, replyId: reply?.id } : { text: "本次定时执行没有返回结论。", failed: true };
 }

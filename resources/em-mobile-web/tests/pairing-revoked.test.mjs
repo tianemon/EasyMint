@@ -66,12 +66,14 @@ function installStub(code, reason) {
 test('未认证的 unknown device 不删除凭证，允许稍后重连', async () => {
   const created = installStub(1008, 'unknown device');
   const client = new web.RemoteClient(credential());
-  let revoked = 0;
+  let revoked = 0, needsCheck = 0;
   client.onPairingRevoked(() => { revoked += 1; });
+  client.onPairingCheck(() => { needsCheck += 1; });
 
   try {
     await assert.rejects(() => client.connect());
     assert.equal(revoked, 0);
+    assert.equal(needsCheck, 1, 'only advise checking the pairing; credentials remain intact');
     await new Promise((resolve) => setTimeout(resolve, 1_200));
     assert.ok(created() >= 2);
   } finally {
@@ -100,14 +102,16 @@ test('较快的错误电脑拒绝时继续验证真实电脑，保留凭证并�
   }
   globalThis.WebSocket = FakeWebSocket;
   const client = new web.RemoteClient(cred);
-  const addresses = []; let revoked = 0;
+  const addresses = []; let revoked = 0, needsCheck = 0;
   client.onAddress(address => addresses.push(address));
   client.onPairingRevoked(() => revoked++);
+  client.onPairingCheck(() => needsCheck++);
   try {
     await client.connect();
     assert.deepEqual(opened, ['10.0.0.2', '10.0.0.1']);
     assert.equal(revoked, 0);
     assert.equal(addresses.at(-1), '10.0.0.1');
+    assert.equal(needsCheck, 0, 'a valid candidate must suppress earlier untrusted refusals');
   } finally { client.close(); }
 });
 

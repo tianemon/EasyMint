@@ -123,7 +123,7 @@ export function registerChatAssetIpc(store: Store): void {
     if (!isMiBoWorkspace(event.sender) || !id || (action !== "read" && action !== "save")) throw new Error("Invalid paste attachment");
     const projectId = getWindowProjectId(win.id);
     const valid = () => !win.isDestroyed() && !event.sender.isDestroyed() && event.senderFrame === event.sender.mainFrame && getWindowProjectId(win.id) === projectId;
-    const text = await pastedTextStore().readAll(id);
+    const text = await pastedTextStore().preview(id);
     if (!valid()) throw new Error("Window changed");
     if (action === "read") return text;
     const out = await dialog.showSaveDialog(win, {defaultPath: `pasted-text-${id.slice(0,8)}.txt`, filters: [{name:"TXT",extensions:["txt"]}]});

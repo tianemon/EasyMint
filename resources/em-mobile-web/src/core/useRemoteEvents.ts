@@ -5,8 +5,8 @@ import type {
   BackgroundAgent, BackgroundShell, OpenProject, PendingAsk, RemoteEvent, SessionListItem,
 } from '../protocol/types';
 import type { Page } from './types';
-import { contentBlocks, contentText, eventTimestamp, insertMessageByTime, markToolDone, nestedCalls, object, PERMISSION_MARKER, prependMessage, presentationFrom, toolPresentation, upsertMessage } from './messages';
-import type { DisplayAttachment, DisplayUsage } from './messages';
+import { contentBlocks, contentText, eventProjectAttachments, eventTimestamp, insertMessageByTime, markToolDone, mergeProcessImages, nestedCalls, object, PERMISSION_MARKER, prependMessage, presentationFrom, readProcessImages, toolPresentation, upsertMessage } from './messages';
+import type { DisplayUsage } from './messages';
 import { classifyApiError } from './api-errors';
 import { beginCompacting, clearAllCompacting, endCompacting } from './compacting';
 import type { PatchRuntime } from './runtime';
@@ -115,7 +115,9 @@ export function useRemoteEvents(options: RemoteEventsOptions): void {
       // 与桌面端「信号栈到回合结束才 pop」一致，也避免终帧与 turn_end 之间闪一下空白。
       if (streaming) {
         const tail = blocks[blocks.length - 1]?.kind;
-        store.setMintStatus(sessionId, streamingHint(tail === 'thinking' || tail === 'text' ? tail : 'tool'));
+        const inferred = tail === 'thinking' || tail === 'text' ? tail : 'tool';
+        const activity = data.activity === 'thinking' || data.activity === 'text' || data.activity === 'tool' ? data.activity : inferred;
+        store.setMintStatus(sessionId, streamingHint(activity));
       }
       // 终帧（partial === false）带 usage / durationMs / stopReason（桌面端 event-bridge.ts:352-353）：
       // 缺了它们，实时会话里既没有「用时」也判不出回合边界，只有重开会话走快照才补齐。
@@ -364,20 +366,13 @@ export function useRemoteEvents(options: RemoteEventsOptions): void {
         const details = object(data.details);
         if (details.sourceDeviceId === deviceId) return;
         const id = String(details.messageId ?? `user-${Date.now()}`);
-        // 桌面端广播带 details.attachments（remote-command-router.ts:151 的 name/kind），
-        // 之前只插 text → 别的终端发的附件在手机上一片空白。历史事件没有像素数据，退成占位卡。
-        const declared = Array.isArray(details.attachments) ? details.attachments : [];
-        const attachments: DisplayAttachment[] = declared.map((item, index) => {
-          const row = object(item);
-          return { id: `${id}-${index}`, name: String(row.name ?? `附件 ${index + 1}`),
-            kind: row.kind === 'image' ? 'image' : 'doc' };
-        });
+        const attachments = eventProjectAttachments(details.attachments, data.images, data.imageCount);
         const createdAt = eventTimestamp(data, envelope.sentAt);
         store.patchRuntime(sessionId, (current) => ({
           messages: current.messages.some((item) => item.id === id)
             ? current.messages : insertMessageByTime(current.messages, {
               id, role: 'user', text: data.text as string, createdAt,
-              ...(attachments.length ? { attachments } : {}),
+              ...attachments,
             }),
         }));
       } else if (type === 'message_start') {
@@ -436,6 +431,7 @@ export function useRemoteEvents(options: RemoteEventsOptions): void {
         const nested = nestedCalls(data.nestedCalls);
         const durationMs = typeof data.durationMs === 'number' && Number.isFinite(data.durationMs) ? data.durationMs : undefined;
         const imagePath = typeof data.imagePath === 'string' ? data.imagePath : undefined;
+        const processImages = readProcessImages(data.images ?? data.content, data.imageCount);
         // 同 tool_progress：id 在 updater 外算好
         const messageId = streamMessageIds.current[sessionId] ?? `stream-${String(data.runId ?? 'run')}-${Date.now()}`;
         streamMessageIds.current[sessionId] = messageId;
@@ -447,6 +443,7 @@ export function useRemoteEvents(options: RemoteEventsOptions): void {
             ...(nested ? { nested } : {}),
             ...(durationMs !== undefined ? { durationMs } : {}),
             ...(imagePath ? { imagePath } : {}),
+            ...(processImages ? { processImages } : {}),
           };
           if (index < 0) {
             return { messages: prependMessage(current.messages, { id: messageId, role: 'assistant', streaming: true,
@@ -459,7 +456,8 @@ export function useRemoteEvents(options: RemoteEventsOptions): void {
             if (toolIndex < 0) blocks.push({ kind: 'tool', id: toolId, name, output, state, ...extras });
             else {
               const tool = blocks[toolIndex];
-              if (tool?.kind === 'tool') blocks[toolIndex] = { ...tool, name, output: output || tool.output, state, ...extras };
+              if (tool?.kind === 'tool') blocks[toolIndex] = { ...tool, name, output: output || tool.output, state, ...extras,
+                processImages: mergeProcessImages(tool.processImages, processImages) };
             }
             return { ...item, blocks, streaming: true };
           }) };

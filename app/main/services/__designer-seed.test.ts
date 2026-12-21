@@ -1,35 +1,33 @@
-import { describe, it, expect, vi } from "vitest";
-import { mkdtempSync, mkdirSync, writeFileSync, existsSync, readFileSync } from "node:fs";
+import { afterEach, describe, it, expect, vi } from "vitest";
+import { mkdtempSync, mkdirSync, writeFileSync, existsSync, readFileSync, rmSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 
 vi.mock("electron", () => ({ app: { isPackaged: false, getPath: () => os.tmpdir() } }));
 
-/**
- * UI 设计模式准备项目资源时，种子模板会在项目的 `.easymint/templates/` 中可用。
- *
- * 品牌库已改为内置 skill（resources/skills/brand-tokens/），**不再播种**——见
- * __brand-skill.test.ts。本文件的反向断言就是防它被加回来。
- */
 describe("ensureDesignerTemplates", () => {
-  const newProject = (): string => mkdtempSync(path.join(os.tmpdir(), "em-designer-seed-"));
+  const roots: string[] = [];
+  const newProject = (): string => { const root = mkdtempSync(path.join(os.tmpdir(), "em-designer-seed-")); roots.push(root); return root; };
+  afterEach(()=>{ for (const root of roots.splice(0)) rmSync(root,{recursive:true,force:true}); });
 
-  it("只把 4 个种子模板播进项目 .easymint/，品牌库不再落盘", async () => {
+  it("模板从安装目录按需读，打开设计模式不创建 .easymint", async () => {
     const { ensureDesignerTemplates } = await import("./designer-seed");
     const { DESIGNER_TEMPLATE_FILES } = await import("../../shared/designer-templates");
+    const {getPromptDefaults} = await import("./system-prompt-manager");
+    const prompt = getPromptDefaults().modes.find(m=>m.id==='ui-design')!.prompt;
+    expect(prompt).toContain(path.resolve('resources/designer-templates'));
     const project = newProject();
 
     ensureDesignerTemplates(project);
 
     for (const f of DESIGNER_TEMPLATE_FILES) {
       const p = path.join(project, ".easymint", "templates", f);
-      expect(existsSync(p), `${f} 应该被播进项目`).toBe(true);
-      // 内容来自 resources/designer-templates/（非空，且是 HTML）
-      expect(readFileSync(p, "utf-8")).toContain("<");
+      expect(existsSync(p)).toBe(false);
+      expect(readFileSync(path.resolve("resources/designer-templates",f),"utf8")).toContain("<");
     }
     // 反向锚定：品牌库已改为内置 skill，项目里重新出现这个目录就是回退
     expect(existsSync(path.join(project, ".easymint", "brand-tokens"))).toBe(false);
-    expect(existsSync(path.join(project, ".easymint", "templates"))).toBe(true);
+    expect(existsSync(path.join(project, ".easymint"))).toBe(false);
   });
 
   it("重复调用是幂等的，且不覆盖项目里已存在的模板（用户改过的要留住）", async () => {
@@ -43,8 +41,8 @@ describe("ensureDesignerTemplates", () => {
     ensureDesignerTemplates(project);
 
     expect(readFileSync(path.join(dest, "template-landing.html"), "utf-8")).toBe("<!-- 用户改过的 -->");
-    // 同批其余文件仍会被补齐
-    expect(existsSync(path.join(dest, "template-dashboard.html"))).toBe(true);
+    // 不补写未选择的资源
+    expect(existsSync(path.join(dest, "template-dashboard.html"))).toBe(false);
   });
 
   it("项目路径为空/异常也不抛（播种失败不该拦住设计任务）", async () => {
@@ -53,7 +51,7 @@ describe("ensureDesignerTemplates", () => {
   });
 });
 
-it.skipIf(process.platform === "win32")("rejects a linked seed directory before making any copies", async () => {
+it.skipIf(process.platform === "win32")("never follows or writes an existing linked legacy template directory", async () => {
   const fs = await import("node:fs");
   const { ensureDesignerTemplates } = await import("./designer-seed");
   const root = mkdtempSync(path.join(os.tmpdir(),"em-seed-boundary-"));
@@ -61,7 +59,7 @@ it.skipIf(process.platform === "win32")("rejects a linked seed directory before 
   try {
     mkdirSync(path.join(project,".easymint"),{recursive:true});mkdirSync(shared);
     fs.symlinkSync(shared,path.join(project,".easymint","templates"));
-    expect(()=>ensureDesignerTemplates(project)).toThrow("项目内");
+    expect(()=>ensureDesignerTemplates(project)).not.toThrow();
     expect(fs.readdirSync(shared)).toEqual([]);
   } finally { fs.rmSync(root,{recursive:true,force:true}); }
 });

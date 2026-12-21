@@ -15,7 +15,7 @@ function release(value: string) {
 
 // Only these shipped desktop tags ever supplied a MiBo deployment archive.
 // A future independent MiBo 1.10.0 must never be mistaken for legacy EasyMint.
-const legacyDesktopVersions = new Set(["1.8.0", "1.9.0", "1.9.1", "1.10.0", "1.10.1"]);
+const legacyDesktopVersions = new Set(["1.9.0", "1.9.1", "1.10.0", "1.10.1"]);
 export function newerMiBoRelease(candidate: string, installed: string, preview = false, independent = false) {
   const a = release(candidate), b = release(installed);
   if (!a || !b || !releasePattern.test(a) || (!preview && prerelease(a))) return false;
@@ -31,6 +31,7 @@ const manifest = z.object({
   schema: z.literal(2),
   version: z.string().max(64).regex(releasePattern).refine(x => valid(x) === x),
   sha256: z.string().regex(/^[a-f0-9]{64}$/u),
+  guardVersion: z.string().max(64).regex(releasePattern).refine(x=>valid(x)===x).optional(),
 }).strict();
 export function readMiBoRelease(file:string,archive:string) {
   try {return existsSync(archive)?manifest.parse(JSON.parse(readFileSync(file,"utf8"))):undefined;} catch {return undefined;}
@@ -45,9 +46,12 @@ export function canOfferBundledMiBoUpdate(candidate: string | undefined, {
   if (prerelease(candidate)) return true;
   return packaged && valid(desktopVersion) !== null && !prerelease(desktopVersion);
 }
-export function matchingLinuxReceipt(link: MiBoLinkStatus, d?: MiBoDeployment) {
-  return !!(link.mode==="remote" && d?.server.platform==="linux" && d.instanceId && d.instanceId===link.instanceId &&
+export function matchingMiBoDeploymentReceipt(link:MiBoLinkStatus,d?:MiBoDeployment){
+  return !!(link.mode==="remote" && d?.instanceId && d.instanceId===link.instanceId &&
     d.address===link.address && (d.state==="connected" || d.state==="installed"));
+}
+export function matchingLinuxReceipt(link: MiBoLinkStatus, d?: MiBoDeployment) {
+  return d?.server.platform==="linux"&&matchingMiBoDeploymentReceipt(link,d);
 }
 export function inspectMiBoUpdate(link: MiBoLinkStatus, runtime: MiBoHostRuntime|undefined,
   candidate: string, bundleExists: boolean, record?: MiBoDeployment, legacyVersion?: string, preview=false, offerBundle=true): MiBoHostUpdate|undefined {

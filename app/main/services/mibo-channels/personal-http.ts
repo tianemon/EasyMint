@@ -13,6 +13,7 @@ const MAX_RESPONSE = 2 * 1024 * 1024;
 
 export async function request(
   url: string, signal: AbortSignal, headers: Record<string, string>, body?: Packet, timeout = 15_000,
+  acceptRejection?: (status: number, receipt: Packet) => boolean,
 ): Promise<Packet> {
   signal.throwIfAborted();
   const deadline = AbortSignal.timeout(timeout);
@@ -24,7 +25,10 @@ export async function request(
       body: body ? JSON.stringify(body) : undefined,
       redirect: "error", signal: AbortSignal.any([signal, deadline]),
     });
-    if (!response.ok || !response.body) {
+    // Only opt-in adapters may inspect a bounded definitive 400/403 rejection.
+    // A timeout, unknown failure or an unrelated caller still gets a sanitized error.
+    const inspectRejection=!!acceptRejection && (response.status===400 || response.status===403);
+    if ((!response.ok && !inspectRejection) || !response.body) {
       transient = response.status >= 500 || response.status === 408 || response.status === 429;
       await response.body?.cancel();
       throw new Error("HTTP");
@@ -55,6 +59,7 @@ export async function request(
         return value;
       });
     if (!result || typeof result !== "object" || Array.isArray(result)) throw new Error("FORMAT");
+    if(inspectRejection && !acceptRejection?.(response.status,result))throw new Error("HTTP");
     return result;
   } catch {
     signal.throwIfAborted();

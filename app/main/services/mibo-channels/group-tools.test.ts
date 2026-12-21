@@ -80,7 +80,7 @@ it("binds feedback to the transport room, never lets a group read it, and only t
   f.complete.mockResolvedValueOnce(use(call("group_submit_feedback", { groupId: "b" }),
     call("group_submit_feedback"), call("group_submit_feedback"))).mockResolvedValueOnce(reply("已记录"));
   const posted = await send("a", "帮我反馈：导出有点慢 apiKey=hide-me");
-  expect(posted).toHaveBeenCalledExactlyOnceWith("已记录");
+  expect(posted).toHaveBeenCalledExactlyOnceWith("已记录", expect.any(AbortSignal));
   expect(names(0)).toEqual(["group_web_search", "group_submit_feedback"]);
   expect(context(1).messages.slice(2)).toMatchObject([{ isError: true }, { isError: false }, { isError: true }]);
   expect(f.count).toHaveBeenCalledTimes(2);
@@ -114,20 +114,25 @@ it("sends only current public terms to the configured provider; masks provider f
     { title: "private", url: "https://127.1/path", snippet: "private" },
     { title: "private", url: "http://printer.local", snippet: "private" },
   ] });
+  f.search.mockResolvedValueOnce({results:[]});
   const query = "月球公转周期";
   f.complete.mockResolvedValueOnce(use(call("group_web_search", { query: "群历史敏感内容" }),
     call("group_web_search", { query: "http://127.0.0.1" }), call("web_fetch", { url: "https://example.org" })))
-    .mockResolvedValueOnce(use(call("group_web_search", { query }), call("group_web_search", { query })));
+    .mockResolvedValueOnce(use(call("group_web_search", { query }), call("group_web_search", { query:"月球" })));
   await send("a", "帮我搜一下月球公转周期 http://127.0.0.1");
-  expect(f.search).toHaveBeenCalledExactlyOnceWith({ query, max_results: 3 }, expect.any(AbortSignal));
-  expect(names(-1)).toBeUndefined();
+  expect(f.search.mock.calls).toEqual([
+    [{ query, max_results:3 },expect.any(AbortSignal)],
+    [{ query:"月球",max_results:3 },expect.any(AbortSignal)],
+  ]);
+  // Permissions and duplicate-send checks live in the tools, not a round cap.
+  expect(names(-1)).toEqual(["group_web_search", "group_submit_feedback"]);
   const results = JSON.stringify(context(-1).messages.slice(-2));
   expect(results).toContain("公共结果");
   expect(results).not.toMatch(/private|文{321}/);
   f.search.mockRejectedValueOnce(new Error("private provider credential"));
   f.complete.mockResolvedValueOnce(use(call("group_web_search", { query })));
   await send("a", "换个说法，查查月球公转周期吧");
-  expect(f.search).toHaveBeenCalledTimes(2);
+  expect(f.search).toHaveBeenCalledTimes(3);
   expect(JSON.stringify(context(-1))).not.toContain("private provider credential");
   f.enabled.mockReturnValue(false);
   await send("a", "那地球呢？");
@@ -196,7 +201,7 @@ it("forwards only the model-selected current group event to the bound main histo
   f.complete.mockResolvedValueOnce(use(call(tool, { rule: 1, text: "伪造正文", target: "other" }),
     call(tool, { rule: 1 }), call(tool, { rule: 1 }))).mockResolvedValueOnce(reply("收到了"));
   const posted = await send("a", "导出崩溃 apiKey=hide-me\n\x60\x60\x60\n![img](https://example.org/)");
-  expect(posted).toHaveBeenCalledExactlyOnceWith("收到了");
+  expect(posted).toHaveBeenCalledExactlyOnceWith("收到了", expect.any(AbortSignal));
   expect(context(2).messages.slice(2)).toMatchObject([{ isError: true }, { isError: false }, { isError: true }]);
   expect(publish).toHaveBeenCalledTimes(1);
   const [key, text] = publish.mock.calls[0]!;

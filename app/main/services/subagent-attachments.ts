@@ -1,14 +1,15 @@
 import { createHash, randomUUID } from "node:crypto";
-import { lstat, mkdir, writeFile } from "node:fs/promises";
-import path from "node:path";
 import { z } from "zod";
 import { uploadExtension } from "../../shared/chat-upload-types";
 import { attachmentCount, attachmentFormat, checkAttachmentSize } from "../../shared/mintbot-attachments";
 import { subagentAttachmentKind, type SubagentUpload } from "../../shared/subagent-history";
-import { emHome } from "../utils/paths";
 import { extractDocumentText } from "./doc-extract";
 import { attachmentPrompt, uploadedAttachment, type SelectedMintBotAttachment } from "./mintbot-attachments";
-import { trackUpload } from "./upload-cache";
+import { createExtractionCopy } from "./upload-cache";
+
+/** Long uploaded document text is a journal original, not a cached second copy. */
+export interface SubagentDocument { id: string; name: string; text: string }
+export const SUBAGENT_DOCUMENT_ENTRY = "em-subagent-document";
 
 export const subagentUploads = z.array(z.object({
   name: z.string().min(1).max(255).refine(name => !/[\\/\0\r\n]/u.test(name) && !!subagentAttachmentKind(name)),
@@ -18,6 +19,7 @@ export const subagentUploads = z.array(z.object({
 /** Pass only the files selected for this child. Confined workers need no extra filesystem grant. */
 export async function subagentPrompt(text: string, files: SubagentUpload[], signal: AbortSignal) {
   const selected: SelectedMintBotAttachment[] = [];
+  const documents: SubagentDocument[] = [];
   for (const { name, data } of subagentUploads.parse(files)) {
     signal.throwIfAborted();
     if (subagentAttachmentKind(name) === "image") {
@@ -30,24 +32,25 @@ export async function subagentPrompt(text: string, files: SubagentUpload[], sign
     let body: string;
     if (["pdf", "doc", "docx", "xls", "xlsx", "pptx"].includes(ext)) {
       // The extractor requires a file. Use an exclusive cache entry, never a caller-provided path.
-      const dir = path.join(emHome(), "uploads");
-      await mkdir(dir, { recursive: true });
-      if (!(await lstat(dir)).isDirectory()) throw new Error("上传缓存目录不可用。");
-      const filename = `${id}.${ext}`;
-      const file = path.join(dir, filename);
-      await writeFile(file, data, { flag: "wx", mode: 0o600 });
-      trackUpload(filename, data.byteLength);
-      const result = await extractDocumentText(file);
-      if (!result?.ok) throw new Error(result?.message ?? `无法读取文档：${name}`);
-      if (result.truncated) throw new Error(`文档过长，请拆分后发送：${name}`);
-      body = result.text;
+      const copy=createExtractionCopy(ext,data);
+      try {
+        const result = await extractDocumentText(copy.file, { fullText: true });
+        if (!result?.ok) throw new Error(result?.message ?? `无法读取文档：${name}`);
+        body = result.text;
+      } finally { copy.release(); }
     } else {
       body = new TextDecoder("utf-8", { fatal: true }).decode(data);
       if (body.includes("\0") || !body.trim()) throw new Error(`无法读取文档：${name}`);
     }
-    if (body.length > 100_000) throw new Error(`文档过长，请拆分后发送：${name}`);
-    selected.push({ id, name, text: body, fingerprint:createHash("sha256").update(data).digest("hex") });
+    const fingerprint = createHash("sha256").update(data).digest("hex");
+    if (body.length > 20_000) {
+      // Page the exact text rather than entering it all into the next model request.
+      documents.push({ id, name, text: body });
+      selected.push({ id, name, fingerprint, subagentDocumentLength: body.length });
+    } else {
+      selected.push({ id, name, fingerprint, text: body });
+    }
   }
   signal.throwIfAborted();
-  return attachmentPrompt(text, selected);
+  return { ...attachmentPrompt(text, selected), documents };
 }

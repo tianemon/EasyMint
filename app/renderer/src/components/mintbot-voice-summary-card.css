@@ -14,7 +14,7 @@
 .mintbot-voice-card-glyph { display: grid; place-items: center; width: 26px; height: 26px; border-radius: var(--radius-md); color: var(--color-text-secondary); background: var(--color-surface-alt); }
 .mintbot-voice-card-heading strong { font-size: var(--text-sm); font-weight: 600; }
 .mintbot-voice-card-heading time { color: var(--color-text-secondary); font-size: var(--text-xs); font-variant-numeric: tabular-nums; }
-.mintbot-voice-card-text, .mintbot-voice-card-lines p { margin: 0; overflow-wrap: anywhere; white-space: pre-wrap; }
+.mintbot-voice-card-text, .mintbot-voice-card-lines .prose { margin: 0; overflow-wrap: anywhere; }
 .mintbot-voice-card-text { margin-block: 7px 4px; font-size: var(--text-body); line-height: 1.65; }
 .mintbot-voice-card-foot { position: relative; }
 .mintbot-voice-card-foot summary, .mintbot-voice-card-retry, .mintbot-voice-card-collapse {

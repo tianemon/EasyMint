@@ -1,3 +1,4 @@
+import { MessageBody } from "./UserMessageText";
 import {plainMarkdownPreview} from "../lib/markdown-preview";
 import type { WatchListRow } from "@shared/mintbot-watch";
 import { MintBotFollowUps } from "./MintBotFollowUps";
@@ -135,12 +136,12 @@ export function MintBotTasks({anchor, initialTopicId,onClose,onSend,sendError,re
         {current && !conversation && <div className="mintbot-topic-detail">
           <div>
             {!current.topic.scheduleId && <span className="mintbot-topic-status">{statusText(current.topic)}</span>}
-            {current.topic.summary && <p>{current.topic.summary}</p>}
+            {current.topic.summary && <MessageBody text={current.topic.summary}/>}
           </div>
           {current.topic.progress.length>0 && <section>
             <h3>{uiText("ui.MintBot.topicProgress")}</h3>
             <ol className="mintbot-topic-progress">{current.topic.progress.map(node=><li key={node.id}>
-              <p>{node.text}</p><time dateTime={new Date(node.timestamp).toISOString()}>{time.format(node.timestamp)}</time>
+              <MessageBody text={node.text}/><time dateTime={new Date(node.timestamp).toISOString()}>{time.format(node.timestamp)}</time>
             </li>)}</ol>
           </section>}
           <button type="button" className="settings-action" onClick={()=>select(current.topic.id,true)}>{uiText("ui.MintBot.topicConversation")}</button>

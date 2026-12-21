@@ -548,7 +548,7 @@ html[data-platform="win32"] {
   backdrop-filter: blur(20px); border-right: 1px solid color-mix(in srgb, var(--color-border) 70%, transparent); border-bottom: 1px solid color-mix(in srgb, var(--color-border) 70%, transparent); }
 .mobile-connection-guide-title { padding-right: 24px; font-size: 14px; font-weight: 650; }
 .mobile-connection-guide p { margin: 6px 0 11px; color: var(--color-text-secondary); font-size: 12px; line-height: 1.6; }
-.mobile-connection-guide-close { position: absolute; top: 8px; right: 8px; width: 28px; height: 28px; border-radius: var(--radius-lg); font-size: 19px; color: var(--color-text-muted); }
+.mobile-connection-guide-close { position: absolute; top: 8px; right: 8px; width: 28px; height: 28px; display: grid; place-items: center; border-radius: var(--radius-lg); color: var(--color-text-muted); }
 .mobile-connection-guide-close:hover { background: var(--color-surface-hover); color: var(--color-text-primary); }
 .mobile-connection-guide-open { position: relative; z-index: 1; padding: 5px 9px; border-radius: var(--radius-lg); background: var(--color-accent); color: var(--color-text-inverse); font-size: 11px; font-weight: 600; }
 

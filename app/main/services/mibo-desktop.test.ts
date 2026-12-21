@@ -1,4 +1,5 @@
 import release from "../../../resources/mibo/release.json";
+import type {MiBoDeviceSettingsResult} from "../../shared/mibo-runtime";
 import { registerMiBoWorkspace } from "./mibo-workspace";
 import { EventEmitter } from "node:events";
 import { BrowserWindow } from "electron";
@@ -21,15 +22,21 @@ const f = vi.hoisted(() => ({
   lease: vi.fn((_entry:unknown)=> "em-asset://preview/desktop-test"),
   watch: vi.fn(),
   stopWatching: vi.fn(),
+  recovery:vi.fn(),
+  witnessGuard:vi.fn(),
+  closeRecovery:vi.fn(),
   createDevice: vi.fn(),
   closeDevice: vi.fn(),
   deploy: vi.fn(),
+  testSsh:vi.fn(),
+  uploadBundle: vi.fn(),
   installedVersion: vi.fn(),
   invite: vi.fn(),
   exchangeInvitation: vi.fn(),
   providerOptions: vi.fn(),
   spawn: vi.fn(),
   localEntry: false,
+  systemOnline:true,
   windows: [] as BrowserWindow[],
   windowSender: undefined as { mainFrame: { url: string } } | undefined,
 }));
@@ -46,11 +53,15 @@ vi.mock("./mibo-lan", () => ({
 }));
 
 vi.mock("./workspace-confirmation", () => ({ confirmInWorkspace: f.grantDialog }));
+vi.mock("./mibo-desktop-bundle", async original=>({
+  ...await original<typeof import("./mibo-desktop-bundle")>(),uploadDesktopMiBoBundle:f.uploadBundle,
+}));
 vi.mock("./mibo-file-wire",()=>({downloadMiBoFile:f.download}));
 vi.mock("./chat-asset-stream",()=>({leaseAsset:f.lease,releaseAsset:vi.fn()}));
 vi.mock("electron", () => ({
   app: { once: (event:string, handler:()=>void) => { if(event==="before-quit") f.quitHooks.add(handler); }, getVersion: () => "1.8.0", isPackaged: false },
   dialog: { showSaveDialog:f.saveDialog },
+  net:{isOnline:()=>f.systemOnline},
   BrowserWindow: class extends EventEmitter {
     static getAllWindows() { return f.windows; }
     static getFocusedWindow(){return f.windows[0];}
@@ -71,16 +82,21 @@ vi.mock("electron", () => ({
   },
 }));
 
+vi.mock("./mibo-desktop-recovery",()=>({watchDesktopMiBoRecovery:f.recovery,witnessDesktopMiBoGuard:f.witnessGuard}));
 vi.mock("./mibo-link", async original => ({
   ...await original<typeof import("./mibo-link")>(),
   rpcRequest: f.rpc,
   watchMiBoEvents: f.watch,
-  connectMiBoInvitation: (input: {url: string; invite: string; certificate?: string}) => f.exchangeInvitation(input.url, input.invite, input.certificate),
+  connectMiBoInvitation: async (input: {url: string; invite: string; certificate?: string;instanceId?:string}) => {
+    const next=await f.exchangeInvitation(input.url,input.invite,input.certificate);
+    if(input.instanceId&&next.instanceId!==input.instanceId)throw new Error("配对回执与预期的 MiBo 实例不符。");
+    return next;
+  },
   miboError: (error: unknown) => String(error),
 }));
 
 vi.mock("./mibo-ssh", async original => ({
-  ...await original<typeof import("./mibo-ssh")>(), currentLinuxMiBoVersion: f.installedVersion, deployMiBoBySsh: f.deploy, inviteMiBoBySsh: f.invite,
+  ...await original<typeof import("./mibo-ssh")>(), currentLinuxMiBoVersion: f.installedVersion, deployMiBoBySsh: f.deploy, inviteMiBoBySsh: f.invite,testMiBoSsh:f.testSsh,
 }));
 vi.mock("./native-config", () => ({ getNativeConfig: async () => ({
   providersForCopy: f.providerOptions,
@@ -121,10 +137,10 @@ const file = () => path.join(home,"mibo-desktop.json");
 const settings = () => JSON.parse(readFileSync(file(),"utf8"));
 const seed = (enabled: boolean) => writeFileSync(file(),JSON.stringify({enabled,target}));
 
-function startController(projects = {} as Parameters<typeof registerMiBoDesktop>[1]) {
+function startController(projects = {list:()=>[]} as unknown as Parameters<typeof registerMiBoDesktop>[1],bundleDirectory?:string) {
   const store = {getDataDir:() => home} as Parameters<typeof registerMiBoDesktop>[0];
   return registerMiBoDesktop(store,projects,
-    {} as Parameters<typeof registerMiBoDesktop>[2],renderer,"fixture-preload");
+    {} as Parameters<typeof registerMiBoDesktop>[2],renderer,"fixture-preload",undefined,bundleDirectory?{bundleDirectory}:undefined);
 }
 
 beforeEach(() => {
@@ -133,14 +149,19 @@ beforeEach(() => {
   f.rpc.mockReset();
   f.download.mockReset();f.saveDialog.mockReset();f.lease.mockClear();
   f.watch.mockReset().mockReturnValue(f.stopWatching);
+  f.recovery.mockReset().mockReturnValue(f.closeRecovery);
+  f.closeRecovery.mockClear();
   f.createDevice.mockReset().mockReturnValue({close:f.closeDevice,online:() => true});
   f.deploy.mockReset();
+  f.testSsh.mockReset().mockResolvedValue({tested:true,platform:"linux"});
+  f.uploadBundle.mockReset();
   f.installedVersion.mockReset().mockResolvedValue("1.8.0");
   f.invite.mockReset();
   f.exchangeInvitation.mockReset();
   f.providerOptions.mockReset().mockReturnValue({ providers:[], defaultProvider:null });
   f.spawn.mockReset();
   f.localEntry = false;
+  f.systemOnline=true;
   f.windows.length=0;
   const workspace=new BrowserWindow();registerMiBoWorkspace(workspace.webContents,true);f.windowSender=workspace.webContents;
   f.stopWatching.mockClear();
@@ -161,14 +182,104 @@ async function setupRunner(choose?: () => Promise<"copy_provider">) {
   };
 }
 
-async function setupFixture(choose?: () => Promise<"copy_provider">) {
+async function setupFixture(choose?: () => Promise<"copy_provider">,ssh=true) {
   seed(true);
   f.rpc.mockImplementation(async (url, route) => route === "/status"
     ? { ...status, instanceId: url === installedHost.url ? installedHost.instanceId : instanceId } : {});
   const controller = startController();
   await vi.waitFor(() => expect(controller.status().connection.instanceId).toBe(instanceId));
+  if(ssh)await callDeviceSettings({action:"ssh-config",request:{action:"enable",enabled:true}});
   return { controller, run: await setupRunner(choose) };
 }
+
+it("uses the legacy target as the first saved host, pairs without SSH, and switches without revoking either pairing",async()=>{
+  const {controller,run}=await setupFixture(undefined,false);
+  const view=await callDeviceSettings({action:"connection"}) as MiBoDeviceSettingsResult;
+  if(!("connection" in view))throw Error("Connection settings did not return a connection view");
+  const {connection:initial,savedHosts}=view;
+  expect(initial.instanceId).toBe(instanceId);
+  expect(savedHosts).toEqual([{instanceId,address:target.url,sshId:undefined}]);
+  f.exchangeInvitation.mockResolvedValueOnce(installedHost);
+  await run({action:"connect",url:installedHost.url,invite:"paired-from-existing"});
+  expect(settings().target.instanceId).toBe(installedHost.instanceId);
+  await expect(callDeviceSettings({action:"select-host",instanceId})).resolves.toEqual({status:"done"});
+  expect(settings().target.instanceId).toBe(instanceId);
+  expect(controller.savedHosts().map(row=>row.instanceId)).toEqual([instanceId,installedHost.instanceId]);
+  expect(f.exchangeInvitation).toHaveBeenCalledTimes(1);
+  expect(f.rpc.mock.calls.some(([,route])=>route==="/revoke")).toBe(false);
+  expect(f.deploy).not.toHaveBeenCalled();
+  f.rpc.mockImplementation(async(url,route)=>{if(url===installedHost.url)throw new Error("Remote unreachable");return route==="/status"?status:{};});
+  await expect(callDeviceSettings({action:"select-host",instanceId:installedHost.instanceId})).rejects.toThrow("Remote unreachable");
+  expect(settings().target.instanceId).toBe(instanceId);
+  expect(controller.status().connection.instanceId).toBe(instanceId);
+  f.rpc.mockResolvedValue(status); // reachable saved endpoint, now answering as another instance
+  await expect(callDeviceSettings({action:"select-host",instanceId:installedHost.instanceId})).rejects.toThrow("实例或协议版本不匹配");
+  expect(settings().target.instanceId).toBe(instanceId);
+});
+
+it("checks the requested instance for a Mint invitation and retains the previous connection on mismatch",async()=>{
+  const {controller,run}=await setupFixture(undefined,false);
+  f.exchangeInvitation.mockResolvedValueOnce(installedHost);
+  await expect(run({action:"connect",url:installedHost.url,invite:"invitation",instanceId})).rejects.toThrow("预期的 MiBo 实例不符");
+  expect(controller.status().connection.instanceId).toBe(instanceId);
+});
+
+it("keeps SSH disabled by default and uses the same scoped connection through the Settings and Mint actions",async()=>{
+  const {controller,run}=await setupFixture(undefined,false);
+  await expect(callDeviceSettings({action:"ssh-config",request:{action:"list"}})).resolves.toEqual({ssh:{enabled:false,profiles:[]}});
+  await expect(run({action:"ssh",server})).rejects.toThrow("启用 SSH");
+  await expect(run({action:"ssh_config",sshRequest:{action:"enable",enabled:true}})).rejects.toThrow("设置中更改 SSH");
+  await callDeviceSettings({action:"ssh-config",request:{action:"enable",enabled:true}});
+  const {platform:_hint,...address}=server;
+  const {server:profile}=await run({action:"ssh_config",sshRequest:{action:"save",server:{...address,label:"Existing profile"}}});
+  await expect(callDeviceSettings({action:"ssh-config",request:{action:"test",id:profile.id}})).resolves.toEqual({ssh:{tested:true,platform:"linux"}});
+  expect(f.testSsh).toHaveBeenCalledExactlyOnceWith(address);
+  f.deploy.mockResolvedValue({platform:"linux",lingering:true});
+  f.invite.mockResolvedValue("setup-invite");f.exchangeInvitation.mockResolvedValueOnce(installedHost);
+  const first=await run({action:"ssh",sshId:profile.id,sshOptions:{url:installedHost.url,connectAfterInstall:true}});
+  await vi.waitFor(async()=>expect(await run({action:"verify",setupId:first.deployment.id})).toMatchObject({deployment:{sshId:profile.id,state:"connected"}}));
+  expect(controller.savedHosts().find(row=>row.instanceId===installedHost.instanceId)?.sshId).toBe(profile.id);
+  await callDeviceSettings({action:"ssh-config",request:{action:"save",id:profile.id,server:{...server,label:"Changed SSH",host:"other-server"}}});
+  expect(controller.status().connection.instanceId).toBe(installedHost.instanceId);
+  const archived=JSON.parse(readFileSync(path.join(home,"mibo-deployments.json"),"utf8"));
+  expect(archived).toContainEqual(expect.objectContaining({id:first.deployment.id,server}));
+  expect(f.deploy).toHaveBeenCalledTimes(1);
+  const next=await run({action:"ssh",sshId:profile.id,sshOptions:{connectAfterInstall:false}});
+  await vi.waitFor(async()=>expect(await run({action:"verify",setupId:next.deployment.id})).toMatchObject({deployment:{state:"installed"}}));
+  expect((await run({action:"verify",setupId:first.deployment.id})).deployment.instanceId).toBe(installedHost.instanceId);
+  await callDeviceSettings({action:"select-host",instanceId});
+  expect(controller.status().connection.instanceId).toBe(instanceId);
+  await expect(run({action:"connect",setupId:first.deployment.id})).resolves.toMatchObject({connection:{instanceId:installedHost.instanceId}});
+  expect(f.invite).toHaveBeenCalledTimes(1);
+  expect(f.exchangeInvitation).toHaveBeenCalledTimes(1);
+  await callDeviceSettings({action:"ssh-config",request:{action:"enable",enabled:false}});
+  expect(controller.status().connection.instanceId).toBe(installedHost.instanceId);
+});
+
+it("keeps the running embedded host and its LAN configuration when switching away and back",async()=>{
+  const {controller}=await setupFixture(undefined,false);
+  f.localEntry=true;
+  f.grantDialog.mockClear();
+  const embedded={...installedHost,url:"http://127.0.0.1:47779"};
+  // Model an existing LAN preference from this desktop's previous local selection.
+  writeFileSync(path.join(home,"mibo-desktop-hosts.json"),JSON.stringify({local:{mode:"local",lan:{host:"192.168.1.20",port:47779}},remotes:[]}));
+  f.rpc.mockImplementation(async(_url,route)=>route==="/status"?{...status,instanceId:_url===target.url?target.instanceId:embedded.instanceId}:{});
+  const child=Object.assign(new EventEmitter(),{stdin:new PassThrough(),stdout:new PassThrough(),stderr:new PassThrough(),exitCode:null as number|null,signalCode:null});
+  child.stdin.once("finish",()=>{child.exitCode=0;child.emit("close",0);});
+  f.spawn.mockImplementation(()=>{queueMicrotask(()=>child.stdout.write(JSON.stringify({...embedded,miboReady:true})+"\n"));return child;});
+  await callDeviceSettings({action:"select-host",instanceId:null});
+  expect(controller.status().connection).toMatchObject({mode:"local",instanceId:embedded.instanceId});
+  expect(settings().target.lan).toEqual({host:"192.168.1.20",port:47779});
+  await expect(callDeviceSettings({action:"select-host",instanceId})).resolves.toEqual({status:"done"});
+  expect(child.stdin.writableEnded).toBe(false);
+  expect(controller.status().connection.instanceId).toBe(instanceId);
+  await callDeviceSettings({action:"select-host",instanceId:null});
+  expect(controller.status().connection.instanceId).toBe(embedded.instanceId);
+  expect(settings().target.lan).toEqual({host:"192.168.1.20",port:47779});
+  expect(f.spawn).toHaveBeenCalledTimes(1);
+  expect(f.grantDialog).not.toHaveBeenCalled();
+  expect(f.rpc.mock.calls.some(([,route])=>route==="/revoke")).toBe(false);
+});
 
 it.each([true, false])("uses one local host when sharing is enabled (automatic provider copy: %s)", async reuseProvider => {
   writeFileSync(file(), JSON.stringify({ enabled: true }));
@@ -221,6 +332,92 @@ it.each([true, false])("uses one local host when sharing is enabled (automatic p
   } finally {
     await call("configure", turnOff);
   }
+});
+
+it("reports private cold-start stages through the local start button without treating them as a business connection",async()=>{
+  writeFileSync(file(), JSON.stringify({enabled:true}));
+  f.localEntry=true;f.rpc.mockResolvedValue(status);
+  const child=Object.assign(new EventEmitter(),{stdin:new PassThrough(),stdout:new PassThrough(),stderr:new PassThrough(),
+    exitCode:null as number|null,signalCode:null,connected:true,disconnect:vi.fn()});
+  child.stdin.once("finish",()=>{child.exitCode=0;child.emit("close",0);});
+  f.spawn.mockReturnValue(child);startController();
+  const start=callDeviceSettings({action:"select-host",instanceId:null});
+  try{
+    await vi.waitFor(()=>expect(f.spawn).toHaveBeenCalledOnce());
+    expect(f.spawn.mock.calls[0][2].stdio).toEqual(["pipe","pipe","pipe","ipc"]);
+    const event=(state:string)=>({type:"mibo-boot/status",state});
+    child.stdout.write(JSON.stringify(event("failed"))+"\n");
+    child.emit("message",{...event("failed"),url:"not a field in this protocol"});
+    expect(await call("availability")).toMatchObject({link:{state:"unconfigured",recovery:"starting"}});
+    for(const stage of ["guard-starting","worker-starting","recovering"]){
+      child.emit("message",event(stage));
+      expect(await call("availability")).toMatchObject({link:{state:"unconfigured",recovery:stage}});
+      expect(await callDeviceSettings({action:"connection"})).toMatchObject({connection:{state:"unconfigured",recovery:stage}});
+    }
+    expect(f.rpc).not.toHaveBeenCalled();expect(f.recovery).not.toHaveBeenCalled();
+    child.stdout.write(JSON.stringify({...target,url:"http://127.0.0.1:47779",miboReady:true})+"\n");
+    await start;
+    expect(child.listenerCount("message")).toBe(0);expect(child.disconnect).toHaveBeenCalledOnce();
+    child.emit("message",event("failed"));
+    const result=await call("availability") as {link:{state:string;recovery?:string}};
+    expect(result.link.state).toBe("connected");expect(result.link.recovery).toBeUndefined();
+  }finally{await call("configure", turnOff);}
+});
+
+it("detaches an unfinished local boot immediately when disabled and can stop on exit without a close event",async()=>{
+  writeFileSync(file(), JSON.stringify({enabled:true}));
+  f.localEntry=true;
+  const child=Object.assign(new EventEmitter(),{stdin:new PassThrough(),stdout:new PassThrough(),stderr:new PassThrough(),
+    exitCode:null as number|null,signalCode:null,connected:true,disconnect:vi.fn()});
+  child.stdin.once("finish",()=>{child.exitCode=0;child.emit("exit",0);});
+  f.spawn.mockReturnValue(child);startController();
+  const launched=expect(callDeviceSettings({action:"select-host",instanceId:null})).rejects.toThrow();
+  await vi.waitFor(()=>expect(f.spawn).toHaveBeenCalledOnce());
+  child.emit("message",{type:"mibo-boot/status",state:"worker-starting"});
+  await call("configure",turnOff);await launched;
+  expect(child.listenerCount("message")).toBe(0);
+  child.emit("message",{type:"mibo-boot/status",state:"recovering"});
+  expect((await call("availability") as {link:{recovery?:string}}).link.recovery).toBeUndefined();
+  expect(f.rpc).not.toHaveBeenCalled();
+});
+
+it("retains a failed cold start without publishing a connected host; turning off clears the failure",async()=>{
+  writeFileSync(file(),JSON.stringify({enabled:true}));
+  f.localEntry=true;
+  const child=Object.assign(new EventEmitter(),{stdin:new PassThrough(),stdout:new PassThrough(),stderr:new PassThrough(),
+    exitCode:null as number|null,signalCode:null,connected:true,disconnect:vi.fn()});
+  f.spawn.mockReturnValue(child);startController();
+  const result=expect(callDeviceSettings({action:"select-host",instanceId:null})).rejects.toThrow();
+  await vi.waitFor(()=>expect(f.spawn).toHaveBeenCalledOnce());
+  child.emit("message",{type:"mibo-boot/status",state:"failed"});child.exitCode=1;child.emit("exit",1);
+  await result;
+  expect(await call("availability")).toMatchObject({link:{state:"unconfigured",recovery:"failed"}});
+  expect(child.listenerCount("message")).toBe(0);
+  expect(f.rpc).not.toHaveBeenCalled();
+  await call("configure",turnOff);
+  child.emit("message",{type:"mibo-boot/status",state:"recovering"});
+  expect((await call("availability") as {link:{recovery?:string}}).link.recovery).toBeUndefined();
+});
+
+it("does not cut off an embedded supervisor's rollback startup or orderly shutdown at the old shorter limits",async()=>{
+  vi.useFakeTimers();
+  const ctlFile=file();writeFileSync(ctlFile,JSON.stringify({enabled:true}));
+  f.localEntry=true;f.rpc.mockResolvedValue(status);
+  const child=Object.assign(new EventEmitter(),{stdin:new PassThrough(),stdout:new PassThrough(),stderr:new PassThrough(),exitCode:null as number|null,signalCode:null,kill:vi.fn()});
+  f.spawn.mockReturnValue(child);
+  const controller=startController();
+  try{
+    const launched=controller.launchLocal();
+    await vi.advanceTimersByTimeAsync(0);
+    const result=expect(launched).resolves.toBe(instanceId);
+    await vi.advanceTimersByTimeAsync(50_000);
+    child.stdout.write(JSON.stringify({...target,url:"http://127.0.0.1:47779",miboReady:true})+"\n");
+    await result;
+    const stopping=call("configure",turnOff);
+    await vi.advanceTimersByTimeAsync(6_000);
+    expect(child.kill).not.toHaveBeenCalled();
+    child.exitCode=0;child.emit("close",0);await stopping;
+  }finally{child.exitCode=0;child.emit("close",0);vi.useRealTimers();}
 });
 
 it.each(["host startup", "status request"])("finishes a LAN change paused during %s", async phase => {
@@ -368,11 +565,12 @@ it("scopes new setup settings to the paired deployment and preserves intentional
   const { controller, run } = await setupFixture();
   f.deploy.mockResolvedValue({ platform:"linux", lingering:true });
   const { deployment } = await run({ action:"ssh", server });
-  expect(await controller.verify(deployment.id)).toMatchObject({ deployment:{ state:"installed" }, connection:{ instanceId } });
+  expect(await controller.verify(deployment.id)).toMatchObject({ deployment:{ state:"installed" } });
   const change = { action:"capabilities", capabilities:{ schedule:false } };
   await expect(run({ ...change, setupId:deployment.id })).rejects.toThrow("尚未与当前 EM 配对");
-  await expect(run(change)).rejects.toThrow("尚未与当前 EM 配对");
   expect(f.rpc.mock.calls.some(([, route]) => route === "/config")).toBe(false);
+  await run(change);
+  expect(f.rpc).toHaveBeenCalledWith(target.url,"/config",target.credential,{ capabilities:{ schedule:false } },undefined);
   await run({ ...change, instanceId });
   expect(f.rpc).toHaveBeenCalledWith(target.url,"/config",target.credential,{ capabilities:{ schedule:false } },undefined);
 
@@ -381,6 +579,24 @@ it("scopes new setup settings to the paired deployment and preserves intentional
   await run({ action:"connect", setupId:deployment.id, url:installedHost.url });
   await run(change);
   expect(f.rpc).toHaveBeenCalledWith(installedHost.url,"/config",installedHost.credential,{ capabilities:{ schedule:false } },undefined);
+});
+
+it("follows the current desktop connection after switching away from the SSH installation",async()=>{
+  const {run}=await setupFixture();
+  f.deploy.mockResolvedValue({platform:"linux",lingering:true});
+  f.invite.mockResolvedValue("install-invite");
+  f.exchangeInvitation.mockResolvedValueOnce(installedHost).mockResolvedValueOnce(target);
+  const {deployment}=await run({action:"ssh",server:{...server,url:installedHost.url,connectAfterInstall:true}});
+  await vi.waitFor(async()=>expect(await run({action:"verify",setupId:deployment.id})).toMatchObject({deployment:{state:"connected"},connection:{instanceId:installedHost.instanceId}}));
+  await callDeviceSettings({action:"pair",information:JSON.stringify({url:target.url,invite:"existing-host",instanceId})});
+  const lookedUp=await run({action:"verify",setupId:deployment.id});
+  expect(lookedUp.deployment.instanceId).toBe(installedHost.instanceId);expect(lookedUp).not.toHaveProperty("connection");
+  expect(await run({action:"verify"})).toMatchObject({connection:{instanceId}});expect((await run({action:"status"})).setup).not.toHaveProperty("deployment");
+  f.rpc.mockClear();
+  await run({action:"usage"});await run({action:"capabilities",capabilities:{schedule:false}});
+  expect(f.rpc.mock.calls.some(([url,route])=>url===target.url&&route==="/config")).toBe(true);
+  expect(f.rpc.mock.calls.some(([url])=>url===installedHost.url)).toBe(false);
+  await expect(run({action:"connect"})).rejects.toThrow("地址和配对邀请");
 });
 
 it("retains a failed pairing across restart and uses a fresh invitation only on explicit continuation", async () => {
@@ -400,6 +616,10 @@ it("retains a failed pairing across restart and uses a fresh invitation only on 
   const restarted = startController();
   expect(await restarted.verify(deployment.id)).toMatchObject({ deployment:{ state:"installed" } });
   expect(f.invite).toHaveBeenCalledOnce();
+  await callDeviceSettings({action:"ssh-config",request:{action:"enable",enabled:false}});
+  expect(await restarted.pairDeployment(deployment.id,{})).toMatchObject({deployment:{state:"installed",error:expect.stringContaining("启用 SSH")}});
+  expect(f.invite).toHaveBeenCalledOnce();
+  await callDeviceSettings({action:"ssh-config",request:{action:"enable",enabled:true}});
   expect(await restarted.pairDeployment(deployment.id,{})).toMatchObject({
     deployment:{ state:"connected",instanceId:installedHost.instanceId }, connection:{ instanceId:installedHost.instanceId },
   });
@@ -430,7 +650,7 @@ it("installs a Windows host without switching this EM when requested", async () 
   const { controller, run } = await setupFixture();
   f.deploy.mockResolvedValue({platform:"windows",url:installedHost.url,certificate:"fixture cert"});
   const { deployment } = await run({ action:"ssh", server:{ ...server, platform:"windows", url:installedHost.url, connectAfterInstall:false } });
-  expect(await controller.verify(deployment.id)).toMatchObject({ deployment:{ state:"installed", address:installedHost.url }, connection:{ instanceId } });
+  expect(await controller.verify(deployment.id)).toMatchObject({ deployment:{ state:"installed", address:installedHost.url } });
   expect(f.invite).not.toHaveBeenCalled();
   expect(f.exchangeInvitation).not.toHaveBeenCalled();
   expect(settings().target).toMatchObject({ instanceId });
@@ -597,38 +817,376 @@ it("does not send provider key drafts to a newly selected host", async () => {
 
 
 it.each([
-  ["1.8.0","0.2.1-rc.1",false],
-  ["1.10.1","0.2.1",true],
-] as const)("migrates SSH-managed %s to %s only on the selected instance, without pairing",async(initial,version,reportsVersion)=>{
-  seed(true);
-  writeFileSync(path.join(home,"mibo-deployment.json"),JSON.stringify({id:"aac4116c-50f5-4718-bd3d-af3388f91782",instanceId,address:target.url,server,state:"connected",version:"1.7.0"}));
-  writeFileSync(path.join(home,"mibo-deploy.tar.gz"),"fixture");
-  writeFileSync(path.join(home,"mibo-release.json"),JSON.stringify({schema:2,version,sha256:"a".repeat(64)}));
-  const originalSettings=readFileSync(file(),"utf8");
-  let current: string = initial;
-  f.installedVersion.mockImplementation(async()=>current);
-  f.rpc.mockImplementation(async(_url,route)=>route==="/status"?{...status,access:{manage:true,projects:false},hostRuntime:{
-    hosting:"standalone",platform:"linux",listenScope:"network",deploymentMode:"cloud",...(current===version?{version:"mibo/"+version}:reportsVersion?{version:initial}:{})
-  }}:{});
-  f.deploy.mockImplementation(async()=>{current=version;return {platform:"linux",lingering:true};});
-  registerMiBoDesktop({getDataDir:()=>home} as Parameters<typeof registerMiBoDesktop>[0],{} as Parameters<typeof registerMiBoDesktop>[1],
-    {} as Parameters<typeof registerMiBoDesktop>[2],renderer,"fixture",undefined,{bundleDirectory:home});
-  await vi.waitFor(async()=>expect(await call("availability")).toMatchObject({hostUpdate:{current:initial,available:version,actionable:true}}));
+  ["paired Mac",target,"linux","cloud",false],
+  ["second Windows desktop",{...target,deviceId:"223e4567-e89b-42d3-a456-426614174099",deviceCredential:"fixture-other-device-credential",credential:"fixture-other-desktop-credential"},"win32","lan",true],
+] as const)("lets %s apply a host-authorized release without a deployment receipt",async(_label,client,platform,deploymentMode,manage)=>{
+  writeFileSync(file(),JSON.stringify({enabled:true,target:client}));
+  const {dir,archive,manifest}=desktopBundle(),{version}=manifest;
+  let actual="0.2.1", phase:"idle"|"preparing"|"succeeded"="idle";
+  const updateState=()=>({protocol:1,instanceId,current:phase==="succeeded"?version:actual,phase,
+    ...(phase==="idle"?{available:version,source:"bundle"}:{target:version})});
+  f.rpc.mockImplementation(async(_url,route)=>{
+    if(route==="/status")return {...status,access:{manage,projects:false},hostUpdateProtocol:2,hostUpdateProgress:1,
+      hostRuntime:{version:"mibo/"+actual,hosting:"standalone",platform,listenScope:"network",deploymentMode}};
+    if(route==="/host-update/status")return updateState();
+    return {};
+  });
+  f.uploadBundle.mockImplementation(async()=>{phase="preparing";return updateState();});
+  startController(undefined,dir);
+  await vi.waitFor(async()=>expect(await call("availability")).toMatchObject({hostUpdate:{current:actual,available:version,actionable:true}}));
   await expect(callDeviceSettings({action:"update-host",instanceId:installedHost.instanceId,version})).rejects.toThrow("状态已变化");
-  if (reportsVersion) {
-    f.installedVersion.mockResolvedValueOnce("1.10.0");
-    await expect(callDeviceSettings({action:"update-host",instanceId,version})).rejects.toThrow("无法确认主机仍需要更新");
-  }
+  await expect(callDeviceSettings({action:"update-host",instanceId,version:"9.9.9"})).rejects.toThrow("状态已变化");
+  await expect(callDeviceSettings({action:"update-host",instanceId,version})).resolves.toEqual({status:"accepted"});
+  expect(f.rpc).toHaveBeenCalledWith(client.url,"/host-update/status",client.credential,{instanceId,bundle:manifest,progress:true},undefined,30000,client.deviceCredential);
+  expect(f.uploadBundle).toHaveBeenCalledExactlyOnceWith(expect.objectContaining(client),{archive,manifest},expect.any(AbortSignal),expect.any(Function));
+  expect(await call("availability")).toMatchObject({hostUpdate:{detail:"mibo.update.preparing",actionable:false}});
+  phase="succeeded";
+  await callDeviceSettings({action:"check-host-update"});
+  expect(await call("availability")).toMatchObject({hostUpdate:{detail:"mibo.update.verifying",actionable:false}});
+  actual=version;
+  await callDeviceSettings({action:"check-host-update"});
+  expect(await call("availability")).toMatchObject({hostUpdate:{current:version,detail:"mibo.update.succeeded",actionable:false}});
   expect(f.deploy).not.toHaveBeenCalled();
-  await expect(callDeviceSettings({action:"update-host",instanceId,version})).resolves.toEqual({status:"done"});
-  expect(f.deploy).toHaveBeenCalledExactlyOnceWith(server,version,path.join(home,"mibo-deploy.tar.gz"),"a".repeat(64));
-  expect(f.invite).not.toHaveBeenCalled();expect(f.exchangeInvitation).not.toHaveBeenCalled();
-  expect(readFileSync(file(),"utf8")).toBe(originalSettings);
-  expect(await call("availability")).toMatchObject({hostUpdate:{current:version,actionable:false}});
-  await expect(callDeviceSettings({action:"update-host",instanceId,version})).rejects.toThrow("状态已变化");
-  expect(f.deploy).toHaveBeenCalledTimes(1);
+  expect(f.installedVersion).not.toHaveBeenCalled();
 });
 
+it("opens one guardian only after update/transport interruption, rejects late frames and never resends the package",async()=>{
+  seed(true);
+  const {dir,manifest:{version}}=desktopBundle();
+  const updateId="623e4567-e89b-42d3-a456-426614174000";
+  let online=true,running="0.2.1",phase="idle";
+  const ledger=()=>({protocol:1,instanceId,current:running,phase,
+    ...(phase==="idle"?{available:version,source:"bundle"}:{target:version,updateId,step:"restarting"})});
+  f.rpc.mockImplementation(async(_url,route)=>{
+    if(!online)throw Error("abnormal disconnect");
+    if(route==="/status")return {...status,hostUpdateEvents:{protocol:1},hostUpdateProtocol:2,hostUpdateProgress:1,
+      hostRuntime:{version:"mibo/"+running,hosting:"standalone",platform:"linux",listenScope:"network"}};
+    if(route==="/host-update/status")return ledger();
+    return {};
+  });
+  f.uploadBundle.mockImplementation(async()=>{
+    expect(f.recovery).toHaveBeenCalledTimes(1); // Start observing before the first bytes are uploaded.
+    phase="restarting";
+    return ledger();
+  });
+  startController(undefined,dir);
+  await vi.waitFor(async()=>expect(await call("availability")).toMatchObject({hostUpdate:{available:version,actionable:true}}));
+  expect(f.recovery).not.toHaveBeenCalled();
+  await expect(callDeviceSettings({action:"update-host",instanceId,version})).resolves.toEqual({status:"accepted"});
+  expect(f.recovery).toHaveBeenCalledTimes(1);
+  const capture=f.recovery.mock.calls[0];
+  online=false;f.watch.mock.calls[0][2](false);
+  await vi.waitFor(async()=>expect(await callDeviceSettings({action:"connection"})).toMatchObject({connection:{state:"offline"}}));
+  capture[3]({protocol:1,epoch:instanceId,sequence:0,workerReady:false,guardVersion:"1.0.0",state:ledger()});
+  expect(await call("availability")).toMatchObject({link:{recovery:"restarting"},hostUpdate:{detail:"mibo.update.reconnecting",recovery:"restarting",progress:{updateId}}});
+  capture[3]({protocol:1,epoch:instanceId,sequence:1,workerReady:false,guardVersion:"1.0.0",state:{...ledger(),phase:"failed",updateId:installedHost.instanceId}});
+  expect(await call("availability")).toMatchObject({link:{recovery:"restarting"}});
+  capture[3]({protocol:1,epoch:instanceId,sequence:2,workerReady:true,guardVersion:"1.0.0",state:{...ledger(),phase:"succeeded"}});
+  expect(await call("availability")).toMatchObject({hostUpdate:{detail:"mibo.update.reconnecting"}});
+  expect(f.uploadBundle).toHaveBeenCalledTimes(1);
+  online=true;running=version;phase="succeeded";f.watch.mock.calls[0][2](true);
+  await callDeviceSettings({action:"check-host-update"});
+  await vi.waitFor(async()=>expect(await call("availability")).toMatchObject({hostUpdate:{detail:"mibo.update.succeeded",current:version}}));
+  expect(f.closeRecovery).toHaveBeenCalledTimes(1);
+  expect(f.recovery).toHaveBeenCalledTimes(1);
+  await callDeviceSettings({action:"set-paused",paused:true});
+  capture[3]({protocol:1,epoch:instanceId,sequence:5,workerReady:false,guardVersion:"1.0.0",state:ledger()});
+  const view=await call("availability") as {link:{paused:boolean;recovery?:string};hostUpdate?:unknown};
+  expect(view.link.paused).toBe(true);expect(view.link.recovery).toBeUndefined();
+});
+
+it("projects live unpack/restart while business stays online, freezes a lost stream and never replaces version proof",async()=>{
+  seed(true);
+  const {dir,manifest:{version}}=desktopBundle();
+  const old="523e4567-e89b-42d3-a456-426614174000",updateId="623e4567-e89b-42d3-a456-426614174000";
+  let running="0.2.1", phase="idle", step="receiving";
+  const ledger=()=>({protocol:1,instanceId,current:running,phase,
+    ...(phase==="idle"?{available:version,source:"bundle",updateId:old}:{target:version,updateId,step})});
+  f.rpc.mockImplementation(async(_url,route)=>{
+    if(route==="/status")return {...status,hostUpdateEvents:{protocol:1},hostUpdateProtocol:2,hostUpdateProgress:1,
+      hostRuntime:{version:"mibo/"+running,hosting:"standalone",platform:"linux",listenScope:"network"}};
+    if(route==="/host-update/status")return ledger();
+    return {};
+  });
+  let finish!:()=>void;
+  f.uploadBundle.mockImplementation(async()=>{
+    await new Promise<void>(resolve=>{finish=resolve;});
+    return ledger();
+  });
+  startController(undefined,dir);
+  await vi.waitFor(async()=>expect(await call("availability")).toMatchObject({hostUpdate:{available:version,actionable:true}}));
+  expect(f.recovery).not.toHaveBeenCalled();
+  const updating=callDeviceSettings({action:"update-host",instanceId,version});
+  await vi.waitFor(()=>expect(f.uploadBundle).toHaveBeenCalledOnce());
+  const capture=f.recovery.mock.calls[0];
+  const notify=vi.mocked(f.windowSender as unknown as {send:typeof f.rpc}).send;
+  let sequence=0;
+  const emit=(step:string,phase="preparing",id=updateId)=>capture[3]({
+    protocol:1,epoch:instanceId,sequence:++sequence,workerReady:false,guardVersion:"1.0.0",
+    state:{protocol:1,instanceId,current:running,target:version,updateId:id,phase,step},
+  });
+  const pollCount=()=>f.rpc.mock.calls.filter(([,route])=>route==="/host-update/status").length;
+  const reads=pollCount();
+  emit("installing","preparing",old); // historical same-version operation cannot claim this turn
+  expect(await call("availability")).toMatchObject({link:{state:"connected"},hostUpdate:{progress:{step:"sending"}}});
+  emit("received");
+  expect(await call("availability")).toMatchObject({hostUpdate:{progress:{step:"received",live:true}}});
+  emit("unpacking");
+  const unpack={hostUpdate:{detail:"mibo.update.preparing",progress:{updateId,step:"unpacking",live:true}}};
+  expect(await call("availability")).toMatchObject({link:{state:"connected"},...unpack});
+  expect(notify).toHaveBeenCalledWith("mibo:host-update-notice",expect.objectContaining({
+    detail:unpack.hostUpdate.detail,progress:expect.objectContaining(unpack.hostUpdate.progress),
+  }));
+  emit("installing");
+  expect(await call("availability")).toMatchObject({hostUpdate:{progress:{step:"installing",live:true}}});
+  expect(pollCount()).toBe(reads);
+
+  capture[4](); // last authenticated progress is useful but not moving without a stream
+  const frozen=await call("availability");
+  expect(frozen).toMatchObject({hostUpdate:{progress:{updateId,step:"installing",live:false}}});
+  expect(frozen).not.toMatchObject({hostUpdate:{progress:{live:true}}});
+
+  phase="restarting";step="restarting";
+  await callDeviceSettings({action:"check-host-update"});
+  emit("installing");
+  const newerHttp=await call("availability");
+  expect(newerHttp).toMatchObject({hostUpdate:{detail:"mibo.update.restarting",progress:{updateId,step:"restarting"}}});
+  expect(newerHttp).not.toMatchObject({hostUpdate:{progress:{live:true}}});
+  emit("restarting","restarting");
+  expect(await call("availability")).toMatchObject({hostUpdate:{progress:{step:"restarting",live:true}}});
+
+  emit("restarting","succeeded");
+  expect(await call("availability")).not.toMatchObject({hostUpdate:{detail:"mibo.update.succeeded"}});
+  expect(await call("availability")).not.toMatchObject({hostUpdate:{progress:{live:true}}});
+  phase="succeeded";running=version;finish();
+  await expect(updating).resolves.toEqual({status:"accepted"});
+  await vi.waitFor(async()=>expect(await call("availability")).toMatchObject({hostUpdate:{detail:"mibo.update.succeeded",current:version}}));
+  expect(f.uploadBundle).toHaveBeenCalledOnce();
+});
+
+it("marks only a real remote network outage and falls back for a legacy or LAN host without an advertised guard",async()=>{
+  seed(true);
+  let reachable=true;
+  f.rpc.mockImplementation(async (_url,route)=>{
+    if(!reachable)throw Error("abnormal disconnect");
+    if(route==="/status")return {...status,hostRuntime:{version:"mibo/0.2.1",hosting:"standalone",platform:"linux",listenScope:"network",deploymentMode:"lan"}};
+    return {};
+  });
+  startController();
+  await vi.waitFor(async()=>expect(await call("availability")).toMatchObject({link:{state:"connected"}}));
+  f.systemOnline=false;reachable=false;f.watch.mock.calls[0][2](false);
+  await vi.waitFor(async()=>expect(await callDeviceSettings({action:"connection"})).toMatchObject({connection:{state:"offline",recovery:"network-offline"}}));
+  expect(f.recovery).not.toHaveBeenCalled();
+  f.systemOnline=true;
+  expect(await call("availability")).toMatchObject({link:{state:"offline",recovery:"lan-unreachable"}});
+  reachable=true;f.watch.mock.calls[0][2](true);
+  await vi.waitFor(async()=>expect(await call("availability")).toMatchObject({link:{state:"connected"}}));
+  expect(f.recovery).not.toHaveBeenCalled();
+});
+
+it("does not let a historical failed update hide a later worker crash or impersonate its progress",async()=>{
+  seed(true);
+  const {dir,manifest:{version}}=desktopBundle();
+  const failedAttempt="723e4567-e89b-42d3-a456-426614174000";
+  const history={protocol:1,instanceId,current:"0.2.1",phase:"failed",target:version,updateId:failedAttempt,
+    step:"installing",failedStep:"installing",rollback:"succeeded",error:"Previous update failed"};
+  let online=true;
+  f.rpc.mockImplementation(async(_url,route)=>{
+    if(!online)throw Error("worker unavailable");
+    if(route==="/status")return {...status,hostUpdateEvents:{protocol:1},hostUpdateProtocol:2,hostUpdateProgress:1,
+      hostRuntime:{version:"mibo/0.2.1",hosting:"standalone",platform:"linux",listenScope:"network"}};
+    if(route==="/host-update/status")return history;
+    return {};
+  });
+  startController(undefined,dir);
+  await vi.waitFor(async()=>expect(await call("availability")).toMatchObject({hostUpdate:{detail:"mibo.update.failed",target:version}}));
+  online=false;f.watch.mock.calls[0][2](false);
+  await vi.waitFor(async()=>expect(await call("availability")).toMatchObject({link:{state:"offline"}}));
+  const witness=f.recovery.mock.calls[0][3];
+  const frame={protocol:1,epoch:instanceId,sequence:0,workerReady:false,guardVersion:"1.0.0",state:history};
+  witness({...frame,workerState:"starting"});
+  const recovering=await call("availability") as {link:unknown;hostUpdate:{target?:string;detail:string;error?:string;progress?:unknown}};
+  expect(recovering).toMatchObject({link:{state:"offline",recovery:"starting"},hostUpdate:{detail:"mibo.update.offline",recovery:"starting"}});
+  expect(recovering.hostUpdate.target).toBeUndefined();
+  expect(recovering.hostUpdate.error).toBeUndefined();
+  expect(recovering.hostUpdate.progress).toBeUndefined();
+  witness({...frame,sequence:1,workerState:"stopped"});
+  expect(await call("availability")).toMatchObject({link:{recovery:"stopped"},hostUpdate:{detail:"mibo.update.offline",recovery:"stopped"}});
+  expect(f.uploadBundle).not.toHaveBeenCalled();
+});
+
+it("uses only previously verified same-origin capability on cold start, then closes after authenticated service comes back",async()=>{
+  seed(true);
+  let online=true;
+  f.rpc.mockImplementation(async(_url,route)=>{
+    if(!online)throw Error("temporarily down");
+    if(route==="/status")return {...status,hostUpdateEvents:{protocol:1}};
+    return {};
+  });
+  startController();
+  await vi.waitFor(async()=>expect(await call("availability")).toMatchObject({link:{state:"connected"}}));
+  expect(f.recovery).not.toHaveBeenCalled();
+  for(const quit of f.quitHooks)quit();
+  f.quitHooks.clear();online=false;
+  startController();
+  await vi.waitFor(()=>expect(f.recovery).toHaveBeenCalledTimes(1));
+  const capture=f.recovery.mock.calls[0];
+  const state={protocol:1,epoch:instanceId,sequence:1,guardVersion:"1.0.0",state:{protocol:1,instanceId,current:"0.2.2",phase:"idle"}};
+  capture[3]({...state,workerReady:false,workerState:"stopped"});
+  expect(await call("availability")).toMatchObject({link:{state:"offline",recovery:"stopped"}});
+  online=true;
+  capture[3]({...state,sequence:2,workerReady:true,workerState:"ready"});
+  await vi.waitFor(async()=>expect(await call("availability")).toMatchObject({link:{state:"connected"}}));
+  expect(f.closeRecovery).toHaveBeenCalledTimes(1);
+});
+
+it("close scope for saved-host changes: a delayed guardian frame cannot mark the next host offline",async()=>{
+  seed(true);
+  let aReachable=true;
+  f.rpc.mockImplementation(async(url,route)=>{
+    if(url===target.url&&!aReachable)throw Error("host A unavailable");
+    if(route==="/status")return {...status,instanceId:url===target.url?instanceId:installedHost.instanceId,
+      hostUpdateEvents:{protocol:1}};
+    return {};
+  });
+  const controller=startController();
+  await vi.waitFor(()=>expect(controller.status().connection.state).toBe("connected"));
+  f.exchangeInvitation.mockResolvedValueOnce(installedHost);
+  await controller.pair(installedHost.url,"temporary-invitation");
+  await callDeviceSettings({action:"select-host",instanceId});
+  const businessA=f.watch.mock.calls.at(-1)!;
+  aReachable=false;businessA[2](false);
+  await vi.waitFor(()=>expect(f.recovery).toHaveBeenCalledTimes(1));
+  const old=f.recovery.mock.calls[0][3];
+  await callDeviceSettings({action:"select-host",instanceId:installedHost.instanceId});
+  old({protocol:1,epoch:instanceId,sequence:99,workerReady:false,workerState:"failed",guardVersion:"1.0.0",
+    state:{protocol:1,instanceId,current:"0.2.2",phase:"failed"}});
+  expect(await call("availability")).toMatchObject({link:{state:"connected",instanceId:installedHost.instanceId}});
+  expect(f.closeRecovery).toHaveBeenCalledTimes(1);
+  expect(f.uploadBundle).not.toHaveBeenCalled();
+});
+
+function desktopBundle(){
+  const dir=path.join(home,"bundle"),version="0.2.2";
+  const archive=path.join(dir,"mibo-deploy.tar.gz"),sha="a".repeat(64);
+  const bytes="isolated test fixture";
+  mkdirSync(dir);
+  writeFileSync(archive,bytes);
+  writeFileSync(path.join(dir,"mibo-release.json"),JSON.stringify({schema:2,version,sha256:sha}));
+  return {dir,archive,manifest:{schema:2,version,sha256:sha,size:Buffer.byteLength(bytes)}};
+}
+
+function legacyFixture(receiptPatch?:{address?:string;instanceId?:string;state?:string},manage=true){
+  seed(true);
+  const {dir,archive,manifest:{version,sha256:sha}}=desktopBundle();
+  const receipt=path.join(home,"mibo-deployment.json");
+  if(receiptPatch)writeFileSync(receipt,JSON.stringify({id:"aac4116c-50f5-4718-bd3d-af3388f91782",instanceId,address:target.url,server,state:"connected",version:"0.2.1",...receiptPatch}));
+  let running="0.2.1",supportsUpdate=false;
+  f.rpc.mockImplementation(async(_url,route)=>{
+    if(route==="/status")return {...status,access:{manage,projects:false},...(supportsUpdate?{hostUpdateProtocol:2}:{}),
+      hostRuntime:{version:"mibo/"+running,hosting:"standalone",listenScope:"network",platform:"linux"}};
+    if(route==="/host-update/status")return {protocol:1,instanceId,current:running,phase:"idle"};
+    return {};
+  });
+  f.installedVersion.mockImplementation(async()=>running);
+  startController(undefined,dir);
+  return {archive,sha,receipt,version,promote:()=>{running=version;supportsUpdate=true;}};
+}
+
+it("offers the bundled 0.2.2 and crosses the old 0.2.1 host once through its trusted SSH receipt",async()=>{
+  const {archive,sha,receipt,version,promote}=legacyFixture({});
+  await vi.waitFor(async()=>expect(await call("availability")).toMatchObject({hostUpdate:{current:"0.2.1",available:version,actionable:true}}));
+  expect(f.installedVersion).not.toHaveBeenCalled();
+  expect(f.deploy).not.toHaveBeenCalled();
+  await expect(callDeviceSettings({action:"update-host",instanceId,version:"9.9.9"})).rejects.toThrow("状态已变化");
+  f.grantDialog.mockResolvedValueOnce(false);
+  await expect(callDeviceSettings({action:"update-host",instanceId,version})).resolves.toEqual({status:"declined"});
+  expect(f.installedVersion).not.toHaveBeenCalled();
+  let finish!:()=>void;
+  f.deploy.mockImplementation(async()=>{await new Promise<void>(resolve=>{finish=resolve;});promote();});
+  const updating=callDeviceSettings({action:"update-host",instanceId,version});
+  await vi.waitFor(()=>expect(f.deploy).toHaveBeenCalledWith(server,version,archive,sha));
+  expect(await call("availability")).toMatchObject({hostUpdate:{current:"0.2.1",target:version,actionable:false,detail:"mibo.update.preparing"}});
+  await expect(callDeviceSettings({action:"update-host",instanceId,version})).rejects.toThrow("状态已变化");
+  finish();
+  await expect(updating).resolves.toEqual({status:"done"});
+  expect(JSON.parse(readFileSync(receipt,"utf8"))).toMatchObject({version,instanceId});
+  expect(f.installedVersion).toHaveBeenCalledTimes(2);
+  expect(f.rpc.mock.calls.filter(([,route])=>route==="/host-update/apply")).toHaveLength(0);
+  expect(await call("availability")).toMatchObject({hostUpdate:{current:version,actionable:false,detail:"mibo.update.succeeded"}});
+});
+
+it.each([undefined,{address:"https://other.invalid"},{instanceId:installedHost.instanceId},{state:"failed"}])(
+  "keeps the old host bridge read-only without a trustworthy current receipt (%j)",async(receipt)=>{
+    const {version}=legacyFixture(receipt);
+    await vi.waitFor(async()=>expect(await call("availability")).toMatchObject({hostUpdate:{detail:"mibo.update.legacy",current:"0.2.1",actionable:false}}));
+    await expect(callDeviceSettings({action:"update-host",instanceId,version})).rejects.toThrow("状态已变化");
+    expect(f.installedVersion).not.toHaveBeenCalled();
+    expect(f.deploy).not.toHaveBeenCalled();
+  });
+
+it("does not use the old SSH bridge with a paired nonmanager",async()=>{
+  const {version}=legacyFixture({},false);
+  await vi.waitFor(async()=>expect(await call("availability")).toMatchObject({hostUpdate:{detail:"mibo.update.manager",actionable:false}}));
+  await expect(callDeviceSettings({action:"update-host",instanceId,version})).rejects.toThrow("状态已变化");
+  expect(f.installedVersion).not.toHaveBeenCalled();
+  expect(f.deploy).not.toHaveBeenCalled();
+});
+
+it.each(["ready","public","same-worker","missing-receipt","busy","guard-unconfirmed","missing-socket","wrong-instance","wrong-worker","needs-model"] as const)(
+  "boots the guardian once on the original desktop even if protocol 2 already updates the worker (%s)",async scenario=>{
+    seed(true);
+    const {dir,archive,manifest:{version,sha256}}=desktopBundle();
+    const guardVersion="1.0.0", runningBefore=scenario==="public"?"0.2.1":scenario==="same-worker"?version:"0.2.2-dev.9";
+    const receipt=path.join(home,"mibo-deployment.json");
+    writeFileSync(path.join(dir,"mibo-release.json"),JSON.stringify({schema:2,version,sha256,guardVersion}));
+    if(scenario!=="missing-receipt")
+      writeFileSync(receipt,JSON.stringify({id:"aac4116c-50f5-4718-bd3d-af3388f91782",instanceId,address:target.url,server,state:"connected",version:"0.2.1"}));
+    let migrated=false;
+    f.witnessGuard.mockReset().mockResolvedValue(!["missing-socket","wrong-instance","wrong-worker","needs-model"].includes(scenario));
+    f.installedVersion.mockImplementation(async()=>migrated?version:"0.2.1");
+    f.rpc.mockImplementation(async(_url,route,_credential,body)=>{
+      if(route==="/status")return {...status,access:{manage:true,projects:false},...(scenario==="public"&&!migrated?{}:{hostUpdateProtocol:2}),
+        ...(migrated&&scenario==="wrong-instance"?{instanceId:installedHost.instanceId}:{}),
+        ...(migrated&&scenario==="needs-model"?{state:"needs-model"}:{}),
+        ...(migrated&&scenario!=="guard-unconfirmed"?{hostUpdateProgress:1,hostUpdateComponents:1,hostGuardVersion:guardVersion,hostUpdateEvents:{protocol:1}}:{}),
+        hostRuntime:{version:"mibo/"+(migrated&&scenario!=="wrong-worker"?version:runningBefore),hosting:"standalone",listenScope:"network",platform:"linux"}};
+      if(route==="/host-update/status")return {protocol:1,instanceId,current:migrated?version:runningBefore,
+        phase:scenario==="busy"?"preparing":"idle", ...(migrated&&(body as {components?:boolean})?.components?{guardVersion}:{})};
+      return {};
+    });
+    f.deploy.mockImplementation(async()=>{migrated=true;});
+    startController(undefined,dir);
+    await vi.waitFor(async()=>expect(await call("availability")).toMatchObject({hostUpdate:scenario==="missing-receipt"
+      ?{current:runningBefore,actionable:false,detail:"mibo.update.guardBootstrapOriginal"}
+      :{current:runningBefore,available:version,actionable:true}}));
+    const update=()=>callDeviceSettings({action:"update-host",instanceId,version});
+    if(scenario==="missing-receipt") await expect(update()).rejects.toThrow("状态已变化");
+    else if(scenario==="busy") await expect(update()).rejects.toThrow("正在更新");
+    else if(scenario==="guard-unconfirmed"||scenario==="missing-socket"){
+      await expect(update()).resolves.toEqual({status:"updated-reporting-unconfirmed"});
+      expect(JSON.parse(readFileSync(receipt,"utf8")).version).toBe("0.2.1");
+      expect(f.deploy).toHaveBeenCalledOnce();
+      expect(await call("availability")).not.toMatchObject({hostUpdate:{detail:"mibo.update.succeeded"}});
+    }
+    else if(scenario==="wrong-instance"||scenario==="wrong-worker"||scenario==="needs-model"){
+      await expect(update()).rejects.toThrow("原连接尚未确认新版主机正常运行");
+      expect(JSON.parse(readFileSync(receipt,"utf8")).version).toBe("0.2.1");
+      expect(f.deploy).toHaveBeenCalledOnce();
+    }
+    else {
+      f.grantDialog.mockResolvedValueOnce(false);
+      await expect(update()).resolves.toEqual({status:"declined"});
+      expect(f.deploy).not.toHaveBeenCalled();
+      await expect(update()).resolves.toEqual({status:"done"});
+      expect(f.deploy).toHaveBeenCalledExactlyOnceWith(server,version,archive,sha256);
+      expect(f.witnessGuard).toHaveBeenCalledWith(expect.objectContaining({url:target.url,instanceId}),{protocol:1},version,guardVersion,expect.any(Function));
+      expect(f.rpc).toHaveBeenCalledWith(target.url,"/host-update/status",target.credential,{instanceId,components:true},undefined,6000,target.deviceCredential);
+      expect(await call("availability")).toMatchObject({hostUpdate:{current:version,actionable:false,detail:"mibo.update.succeeded"}});
+    }
+    if(scenario==="busy"||scenario==="missing-receipt")expect(f.deploy).not.toHaveBeenCalled();
+    expect(f.uploadBundle).not.toHaveBeenCalled();
+});
 
 it("previews an authenticated archived attachment in cache and only saves on the explicit action",async()=>{
   await setupFixture();
@@ -993,4 +1551,69 @@ it("rejects persona drafts for a different host before forwarding them",async()=
     await call(method,{draft:"private"},instanceId);
     expect(f.rpc.mock.calls.find(row=>row[3]?.method===method)?.[3].args).toEqual([{draft:"private"}]);
   }
+});
+
+it("keeps business connected when the independent monitor is stopped and restarts only the monitor on explicit paired action",async()=>{
+  seed(true);
+  let guardStopped=true, validInstance=true, healthy=true, manage=true, topology=true;
+  const ack=vi.fn(()=>{guardStopped=false;return true;});
+  f.rpc.mockImplementation(async(_url,route)=>{
+    if(route==="/status")return {...status,state:healthy?"connected":"needs-model",instanceId:validInstance?instanceId:installedHost.instanceId,
+      access:{manage,projects:false},hostGuardRestartAvailable:guardStopped?1:undefined,hostUpdateTopology:topology?1:undefined};
+    if(route==="/host-update/restart-guard")return ack();
+    return {};
+  });
+  startController();
+  await vi.waitFor(async()=>expect(await callDeviceSettings({action:"connection"})).toMatchObject({
+    canRestartGuard:true,connection:{instanceId,state:"connected"},
+  }));
+  expect(ack).not.toHaveBeenCalled();
+  await expect(callDeviceSettings({action:"restart-guard",instanceId:installedHost.instanceId})).rejects.toThrow();
+  manage=false;
+  await expect(callDeviceSettings({action:"restart-guard",instanceId})).rejects.toThrow();
+  manage=true;healthy=false;
+  await expect(callDeviceSettings({action:"restart-guard",instanceId})).rejects.toThrow();
+  healthy=true;validInstance=false;
+  await expect(callDeviceSettings({action:"restart-guard",instanceId})).rejects.toThrow();
+  validInstance=true;topology=false;
+  await expect(callDeviceSettings({action:"restart-guard",instanceId})).rejects.toThrow();
+  topology=true;
+  expect(ack).not.toHaveBeenCalled();
+  await expect(callDeviceSettings({action:"restart-guard",instanceId})).resolves.toEqual({status:"done"});
+  expect(ack).toHaveBeenCalledOnce();
+  expect(f.rpc).toHaveBeenCalledWith(target.url,"/host-update/restart-guard",target.credential,{instanceId},undefined,12_000,target.deviceCredential);
+  expect(await callDeviceSettings({action:"connection"})).toMatchObject({connection:{state:"connected",instanceId}});
+  expect(await callDeviceSettings({action:"connection"})).not.toHaveProperty("canRestartGuard");
+  expect(f.deploy).not.toHaveBeenCalled();
+  expect(f.uploadBundle).not.toHaveBeenCalled();
+});
+
+it("offers service recovery only for an authenticated reachable guard and reconnects the original paired host after a click",async()=>{
+  seed(true);
+  let running=true,guardOnline=true;
+  const start=vi.fn(()=>{running=true;return true;});
+  f.rpc.mockImplementation(async(_url,route,_credential,body)=>{
+    if(route==="/status"){if(!running)throw Error("worker offline");return status;}
+    if(route==="/host-recovery/status"){
+      if(!guardOnline)throw Error("guard offline");
+      return {instanceId,workerState:running?"ready":"stopped",canRestart:!running};
+    }
+    if(route==="/host-recovery/restart"){
+      expect(body).toEqual({instanceId});return start();
+    }
+    return {};
+  });
+  startController();
+  await vi.waitFor(async()=>expect(await callDeviceSettings({action:"connection"})).toMatchObject({connection:{state:"connected",instanceId}}));
+  running=false;f.watch.mock.calls[0][2](false);
+  await vi.waitFor(async()=>expect(await callDeviceSettings({action:"connection"})).toMatchObject({connection:{state:"offline",recovery:"stopped",canRestartService:true}}));
+  expect(start).not.toHaveBeenCalled();
+  await expect(callDeviceSettings({action:"restart-service",instanceId:installedHost.instanceId})).rejects.toThrow();
+  guardOnline=false;
+  await expect(callDeviceSettings({action:"restart-service",instanceId})).rejects.toThrow();
+  expect(start).not.toHaveBeenCalled();
+  guardOnline=true;
+  await expect(callDeviceSettings({action:"restart-service",instanceId})).resolves.toEqual({status:"done"});
+  expect(start).toHaveBeenCalledTimes(1);
+  expect(await callDeviceSettings({action:"connection"})).toMatchObject({connection:{state:"connected",instanceId}});
 });

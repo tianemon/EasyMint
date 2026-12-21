@@ -21,10 +21,13 @@ export async function checkChannelRuntime() {
   const delivered: string[] = [];
   const job = noticeTools({
     notice: { id: "offline", channel: "qq", sender: "test", peer: "test", text: "", received: 0 },
-    signal, history: () => [], finish: () => {},
+    signal, history: () => [], saveLocalOutput: () => {}, finish: () => {},
     reply: async text => { delivered.push(text); },
   }, signal);
   await job.reply(sentinel);
   assert.deepEqual(delivered, [sentinel]);
   assert.ok(job.complete());
+  const { renderChannelFormula } = await import("./formula-png");
+  const png = await renderChannelFormula("x^2=1", () => true);
+  assert.ok(png?.subarray(0, 8).equals(Buffer.from("89504e470d0a1a0a", "hex")), "Platform formula rendering failed");
 }

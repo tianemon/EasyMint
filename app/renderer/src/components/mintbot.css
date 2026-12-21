@@ -1,8 +1,11 @@
-.mintbot-launcher-portrait {
-  width: 24px; height: 24px; background: currentColor;
+.mintbot-avatar.mintbot-line-portrait {
+  background: currentColor;
   mask-size: contain; mask-position: center; mask-repeat: no-repeat;
 }
 .mintbot-avatar { display: inline-flex; width: 32px; height: 32px; flex: none; border-radius: 50%; background: center / contain no-repeat; }
+/* The cat ears sit outside the circular portrait crop but inside the SVG itself. */
+.mintbot-avatar.mintbot-line-portrait[data-avatar="catgirl"] { border-radius: 0; }
+.mintbot-uploaded-portrait { object-fit: cover; }
 .mintbot-unread {
   flex: none;
   min-width: 18px;
@@ -261,7 +264,13 @@ html[data-platform="win32"] .mintbot-header.tabbar-v3 { padding-inline-end: var(
 .mintbot-device-settings h3 { font-size: var(--text-sm); font-weight: 600; }
 .mintbot-device-actions { display: flex; align-items: center; flex-wrap: wrap; gap: var(--s2); }
 .mintbot-device-header { justify-content: space-between; }
-.mintbot-device-address { font-size: var(--text-xs); color: var(--color-text-muted); overflow-wrap: anywhere; }
+.mintbot-device-address {
+  display: inline-flex; align-items: baseline; gap: 6px; max-width: 100%;
+  font-size: var(--text-xs); color: var(--color-text-muted); overflow-wrap: anywhere;
+}
+.mintbot-device-online-dot {
+  flex: 0 0 6px; width: 6px; height: 6px; border-radius: 50%; background: var(--color-success);
+}
 .mintbot-device-editor { display: grid; gap: var(--s2); width: 100%; text-align: left; font-size: var(--text-sm); }
 .mintbot-pairing-form .em-input { min-width: 0; width: 100%; }
 .mintbot-pairing-form .em-input:is(:focus, :focus-visible) {

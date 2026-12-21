@@ -94,7 +94,7 @@ export function Sidebar({
         setUpdateInfo({ version: data.version, downloaded: false });
       } else if (data.status === "downloaded") {
         setUpdateInfo({ version: data.version, downloaded: true });
-      } else if (data.status === "no-update" || data.status === "error") {
+      } else if (data.status === "idle" || data.status === "no-update" || data.status === "error") {
         setUpdateInfo(null);
       }
     });

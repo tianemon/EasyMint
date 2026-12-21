@@ -124,11 +124,11 @@ export function describeToolSessions(hits: ToolSessionHit[]): string | undefined
 }
 
 /** 从一行 JSON 里取出"助手说了什么"；结构不匹配返回 undefined。 */
-function assistantText(row: unknown): string | undefined {
+function assistantText(row: unknown, includeNonfinal = false): string | undefined {
   const record = row as { role?: string; content?: unknown; message?: { role?: string; content?: unknown;stopReason?:string }; payload?: { role?: string; content?: unknown;stopReason?:string } };
   const holder = record.message ?? record.payload ?? record;
   if (holder?.role !== "assistant") return undefined;
-  if("stopReason" in holder && holder.stopReason!==undefined && holder.stopReason!=="stop")return undefined;
+  if(!includeNonfinal && "stopReason" in holder && holder.stopReason!==undefined && holder.stopReason!=="stop")return undefined;
   const content = holder.content;
   if (typeof content === "string") return content;
   if (!Array.isArray(content)) return undefined;
@@ -168,7 +168,7 @@ export function readSessionTail(raw: string, limit = 800): SessionTail | undefin
 export function readSessionPage(raw:string):{text:string;lineOffset:number}|undefined {
  let end=raw.length;
  while(end>0){const start=raw.lastIndexOf("\n",end-1)+1,line=raw.slice(start,end).trim();
-  if(line)try{const text=assistantText(JSON.parse(line));if(text?.trim())return {text:text.trim(),lineOffset:Buffer.byteLength(raw.slice(0,start),"utf8")};}catch{/* incomplete or non-message line */}
+  if(line)try{const text=assistantText(JSON.parse(line),true);if(text?.trim())return {text,lineOffset:Buffer.byteLength(raw.slice(0,start),"utf8")};}catch{/* incomplete or non-message line */}
   end=start>0?start-1:0;
  }return undefined;
 }

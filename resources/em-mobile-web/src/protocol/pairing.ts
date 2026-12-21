@@ -15,7 +15,7 @@ export function pairCodeFromHash(hash: string): string | null {
 
 /**
  * 从「整条配对链接」或「裸短码」里取出 10 位短码；取不到返回 null。
- * 手动输入与网页内扫码两条恢复路径共用同一套判定。
+ * 浏览器允许从手动输入框粘贴短码或含短码的桌面链接；原生扫码的 deep link 不在此处理。
  */
 export function extractPairCode(input: string): string | null {
   const text = input.trim();

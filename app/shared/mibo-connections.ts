@@ -96,7 +96,11 @@ export interface MiBoGroupTraffic {
   alert?: { id: string; at: number; lastAt: number; kind: "member" | "group"; count: number; member?: string };
 }
 
+export interface MiBoDisplayPreference { enabled: boolean; revision: number }
+export interface MiBoSaveDisplayPreference extends MiBoDisplayPreference { id: "chat-display"; instanceId: string }
+
 export interface MiBoHostConnections {
+  platformChatDisplay?: MiBoDisplayPreference;
   groupTraffic?: MiBoGroupTraffic[];
   instanceId: string;
   channels: MiBoChannelView[];

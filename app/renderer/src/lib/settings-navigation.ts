@@ -22,5 +22,15 @@ export function onOpenMiBoSettings(open: (destination: MiBoSettingsDestination) 
   return () => window.removeEventListener(eventName, handle);
 }
 
+const sshEventName = "em:open-ssh-settings";
+export function openEasyMintSshSettings(returnToHostAdd = false): void {
+  window.dispatchEvent(new CustomEvent<boolean>(sshEventName, { detail: returnToHostAdd }));
+}
+export function onOpenEasyMintSshSettings(open: (returnToHostAdd: boolean) => void): () => void {
+  const handle = (event: Event) => open((event as CustomEvent<boolean>).detail === true);
+  window.addEventListener(sshEventName, handle);
+  return () => window.removeEventListener(sshEventName, handle);
+}
+
 // The embedded chat can already be mounted behind Settings, scrolled up or showing a task.
 export const guidedChatSent = "em:mibo-guided-chat-sent";

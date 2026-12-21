@@ -128,7 +128,7 @@ it("saves an explicit remember request through the real chat tool while backgrou
       expect(names.filter(name => name === "memory")).toHaveLength(1);
       const descriptions = new Map(getCurrentTools(context.messages).map(tool => [tool.name, tool.description]));
       expect(descriptions.get("memory")).toContain("用户明确要求记住、更正或忘记");
-      expect(descriptions.get("other_sessions")).toContain("只有用户问及其他会话内容时才用 read");
+      expect(descriptions.get("other_sessions")).toContain("需要已授权的会话正文时，用 read 按引用取回");
       expect(names).not.toContain("experience");
       expect(names).not.toContain("project_memory_read");
       return fauxAssistantMessage(fauxToolCall("memory", { action: "save", markdown: userNote }), { stopReason: "toolUse" });

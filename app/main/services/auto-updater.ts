@@ -6,6 +6,9 @@ import fs from "fs";
 import path from "path";
 import os from "os";
 import { gt, valid } from "semver";
+import { prepareMacInstall, finishMacInstalls } from "./mac-installer";
+import { atomicWrite } from "./native-config-storage";
+import { isPendingMacArtifact, inspectInstallerCache, reclaimInstalledArtifact, clearInstallerDownloads, type InstallerState } from "./installer-cache";
 
 /**
  * 自动更新 — 检测+下载（electron-updater）+ 安装（shell 脚本）
@@ -38,6 +41,7 @@ const RELEASES_URL = "https://github.com/tianemon/EasyMint/releases/latest";
 let detectedVersion: string | null = null;      // update-available 时记录的版本号
 let downloadedVersion: string | null = null;   // 已下载完成的版本号
 let downloadedFile: string | null = null;      // electron-updater 下载到本地的文件路径
+let macInstallInFlight = false;
 let checking = false;                          // 防重入:检查请求进行中(自动/手动同时触发只发一次)
 let downloading = false;                       // 防重入:发现更新后下载在途(available→downloaded,可能数分钟)
 let manualCheckDone = false;                   // 用户手动点过「检查更新」→ 取消后续自动检查
@@ -57,13 +61,15 @@ function loadPersistedDownload(): { version: string; file: string | null } | nul
 }
 
 function persistDownload(): void {
+  if(!downloadedFile)return;
   try {
-    fs.writeFileSync(persistPath(), JSON.stringify({ version: downloadedVersion, file: downloadedFile }));
+    atomicWrite(persistPath(), JSON.stringify({ version: downloadedVersion, file: downloadedFile }));
   } catch { /* 持久化失败不影响本次会话 */ }
 }
 
-function clearPersistedDownload(): void {
-  try { fs.rmSync(persistPath(), { force: true }); } catch { /* ignore */ }
+function clearPersistedDownload(): boolean {
+  try { fs.rmSync(persistPath(), { force: true }); return true; }
+  catch { return false; }
 }
 
 function isStableUpgrade(version: unknown): version is string {
@@ -75,11 +81,11 @@ function isStableUpgrade(version: unknown): version is string {
 function restorePersistedDownload(): void {
   const persisted = loadPersistedDownload();
   if (!persisted) return;
-  if (!isStableUpgrade(persisted.version) || !persisted.file || !fs.existsSync(persisted.file)) {
+  if (!isStableUpgrade(persisted.version) || typeof persisted.file!=="string") {
     clearPersistedDownload();
   } else if (process.platform === "darwin") {
-    // Only macOS installs the ZIP directly. Other platforms must reattach the
-    // cached download through electron-updater before quitAndInstall can use it.
+    // Other platforms must reattach their cached download through electron-updater.
+    if(!isPendingMacArtifact(updaterCacheDir(),persisted.version,persisted.file)){clearPersistedDownload();return;}
     downloadedVersion = persisted.version;
     downloadedFile = persisted.file;
   }
@@ -155,6 +161,11 @@ export function startAutoUpdater(): void {
   if (app.isPackaged === false || process.platform === "linux") return;
   restorePersistedDownload();
   setupListeners();
+  // Only after a packaged launch confirms the downloaded target version. No network or full-disk scan.
+  setTimeout(() => {
+    if(process.platform==="darwin") void finishMacInstalls(updaterCacheDir(),macAppPath(),app.getVersion()).catch(()=>{});
+    void runCacheMaintenance();
+  }, 2000).unref();
 
   const checkOnce = () => {
     if (downloadedVersion) return;   // 已下载完成,不再检查
@@ -199,10 +210,7 @@ export function checkForUpdatesManually(sender?: Electron.WebContents): void {
   ).finally(() => { checking = false; });
 }
 
-/** shell 单引号转义：路径含空格或引号时仍作为一个参数传递。 */
-function shQuote(value: string): string {
-  return `'${value.replace(/'/g, "'\\''")}'`;
-}
+function macAppPath(){return path.dirname(path.dirname(path.dirname(app.getPath("exe"))));}
 
 /** Windows 委托 NSIS，macOS 使用 ZIP 替换，Linux 提供发行包下载入口。 */
 export function installUpdate(sender?: Electron.WebContents): void {
@@ -215,40 +223,20 @@ export function installUpdate(sender?: Electron.WebContents): void {
   }
 
   // macOS: shell 脚本解压 zip → 替换 app → 重启
-  if (!downloadedFile || !fs.existsSync(downloadedFile)) return;
+  if (!downloadedFile || !isPendingMacArtifact(updaterCacheDir(),downloadedVersion,downloadedFile)) {
+    // A stale badge cannot pin the UI forever. Keep the files; SDK validates/reuses or reacquires them on retry.
+    downloadedVersion=null;downloadedFile=null;clearPersistedDownload();
+    broadcast({status:"error",errorPhase:"download",errorMessage:"更新包记录无效，请重新检查更新。"});
+    return;
+  }
 
-  const appPath = path.dirname(path.dirname(path.dirname(app.getPath("exe"))));
-  const tmpExtract = "/tmp/em-update-extract";
-  // ⚠️ 这个脚本是**刻意**留在退出后继续跑的（替换正在运行的 app，必须先退出），
-  // 因此它**不登记**进 process-registry —— index.ts 的退出清场不会碰它。
-  const script = [
-    "#!/bin/bash",
-    "set -u",
-    'exec >>"/tmp/easymint-update.log" 2>&1',
-    'echo "=== em update start: $(date) ==="',
-    `APP=${shQuote(appPath)}`,
-    `ZIP=${shQuote(downloadedFile)}`,
-    `TMP=${shQuote(tmpExtract)}`,
-    'NEW="$APP.new"',
-    'BAK="$APP.bak"',
-    "",
-    "sleep 4",
-    'rm -rf "$TMP" "$NEW" "$BAK"',
-    'ditto -xk "$ZIP" "$TMP" || exit 1',
-    'ditto "$TMP/EasyMint.app" "$NEW" || exit 1',
-    'mv "$APP" "$BAK" || exit 1',
-    'mv "$NEW" "$APP" || { mv "$BAK" "$APP"; open "$APP"; exit 1; }',
-    'echo "=== em update swapped: $(date) ==="',
-    'rm -rf "$BAK" "$TMP" "$ZIP"',
-    'open "$APP"',
-  ].join("\n");
+  if(macInstallInFlight)return;
+  const {script}=prepareMacInstall(updaterCacheDir(),macAppPath(),downloadedFile,downloadedVersion);
+  macInstallInFlight=true;
+  const installer=spawn("/bin/bash",[script],{detached:true,stdio:"ignore"});
+  installer.once("spawn",()=>{installer.unref();app.quit();});
+  installer.once("error",error=>{macInstallInFlight=false;broadcast({status:"error",errorMessage:error.message});});
 
-  const scriptPath = path.join(os.tmpdir(), "easymint-update.sh");
-  fs.writeFileSync(scriptPath, script, { mode: 0o755 });
-
-  spawn("bash", [scriptPath], { detached: true, stdio: "ignore" }).unref();
-
-  app.quit();
 }
 
 export function hasDownloadedUpdate(): boolean {
@@ -262,59 +250,48 @@ export function getDownloadedVersion(): string | null {
 /** electron-updater 缓存目录，不同平台位置不同 */
 function updaterCacheDir(): string {
   if (process.platform === "darwin") return path.join(os.homedir(), "Library", "Caches", "easymint-updater");
-  if (process.platform === "win32") return path.join(process.env.LOCALAPPDATA || os.tmpdir(), "easymint-updater");
-  return path.join(os.homedir(), ".cache", "easymint-updater"); // linux
+  if (process.platform === "win32") return path.join(process.env.LOCALAPPDATA || path.join(os.homedir(), "AppData", "Local"), "easymint-updater");
+  return path.join(process.env.XDG_CACHE_HOME || path.join(os.homedir(), ".cache"), "easymint-updater"); // linux
 }
 
-export function clearUpdateCache(): { cleaned: string[]; errors: string[] } {
-  const cleaned: string[] = [];
-  const errors: string[] = [];
-
-  const targets = [updaterCacheDir()];
-
-  for (const p of targets) {
-    try {
-      if (fs.existsSync(p)) {
-        fs.rmSync(p, { recursive: true, force: true });
-        cleaned.push(p);
-      }
-    } catch (e) {
-      errors.push(`${p}: ${e instanceof Error ? e.message : String(e)}`);
-    }
-  }
-
-  // 用户主动清缓存 = 放弃本次更新:重置下载状态(内存 + 持久化)
-  downloadedVersion = null;
-  downloadedFile = null;
-  clearPersistedDownload();
-
-  return { cleaned, errors };
+function installerState():InstallerState {
+  return {root:updaterCacheDir(),version:app.getVersion(),platform:process.platform,arch:process.arch,
+    packaged:app.isPackaged===true,downloading:()=>downloading,busy:()=>downloading||macInstallInFlight};
 }
-
-/** 扫描更新缓存大小（字节），不清理。小于 1MB 视为无缓存（元数据残留不算） */
-export function getUpdateCacheSize(): number {
-  let total = 0;
-  const dir = updaterCacheDir();
-
-  try {
-    if (fs.existsSync(dir)) {
-      for (const f of fs.readdirSync(dir, { withFileTypes: true })) {
-        if (f.isFile()) {
-          try { total += fs.statSync(path.join(dir, f.name)).size; } catch { /* skip */ }
-        }
-      }
-    }
-  } catch { /* ignore */ }
-
-  // 小于 1MB 视为无缓存（元数据残留）
-  return total >= 1024 * 1024 ? total : 0;
+let currentMaintenance:ReturnType<typeof reclaimInstalledArtifact> | undefined;
+function notifyCacheChanged(){
+  for(const win of BrowserWindow.getAllWindows())if(!win.isDestroyed())win.webContents.send("app:update-cache-changed");
 }
+function runCacheMaintenance() {
+  if(currentMaintenance)return currentMaintenance;
+  currentMaintenance=reclaimInstalledArtifact(installerState()).then(result=>{
+    if(result.cleaned.length)notifyCacheChanged();
+    return result;
+  }).finally(()=>{currentMaintenance=undefined;});
+  return currentMaintenance;
+}
+export async function clearUpdateCache(){
+  // Let the existing automatic checksum read finish before deleting the files.
+  if(currentMaintenance)await currentMaintenance;
+  const state=installerState();
+  if(state.busy())return {cleaned:[],errors:["Update is in progress"]};
+  const result=clearInstallerDownloads(state);
+  downloadedVersion=null;
+  downloadedFile=null;
+  detectedVersion=null;
+  reachedDownload=false;
+  if(!clearPersistedDownload())result.errors.push("Could not clear the update status record");
+  broadcast({status:"idle"});
+  notifyCacheChanged();
+  return result;
+}
+export function getUpdateCacheSummary(){return inspectInstallerCache(installerState());}
+export function getUpdateCacheSize(){return getUpdateCacheSummary().total;}
 
 /** 打开更新缓存目录 */
 export function openUpdateCacheDir(): void {
-  const dir = fs.existsSync(updaterCacheDir()) ? updaterCacheDir() : os.tmpdir();
-  // shell imported from top-level
-  shell.openPath(dir);
+  const dir = updaterCacheDir();
+  if (fs.lstatSync(dir,{throwIfNoEntry:false})?.isDirectory()) void shell.openPath(dir);
 }
 
 /** 仅供测试：直接驱动事件监听，绕开 startAutoUpdater 的定时器 */

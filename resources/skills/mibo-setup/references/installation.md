@@ -18,7 +18,7 @@ EasyMint（EM）提供 MiBo 的聊天界面和配置入口。**一组设备共�
 
 Mint 先用 `mibo_setup` 的 `status` 查看当前连接、可选供应商和能力。用户已经指明的内容直接沿用，补问会改变安装结果的选项。
 
-1. **主机在哪。** 选远程独立服务器、局域网独立服务器，或指定哪一台 EM 电脑充当主机。选服务器时，收集标准 SSH 别名，或者地址、账号、端口和本机的认证方式。用户也可以直接给一份 SSH 连接指南。
+1. **主机在哪。** 本机直接用「启动本机 MiBo」。已有远程用邀请或选已配对主机；需要在远程另行安装才使用「选择 SSH 服务器」。SSH 默认关闭，在「EasyMint 设置 → SSH 连接」启用。可以保存系统 SSH 别名或地址、账户、端口，并测试连通。若需 SSH 安装，由实际连接核实目标系统；不读取或发送密钥正文，不改 `~/.ssh/config`。在云控制台已自行安装的 MiBo 可以直接配对，无须配置 SSH。
 2. **安装后谁来连接。** EM 托管的主机由本机直接使用，用户要接入其他电脑时再确认可达的局域网地址。独立服务器按用户选择只安装，或安装后让当前 EM 配对。已有 MiBo 需要继续使用原记录时，先确认要沿用原实例还是交接到新主机。
 3. **模型怎么配。** 本机 EM 主机首次启动默认复用本机的默认供应商，必要时按用户要求单独配置。独立服务首次配对时，检测到可复用的供应商就让用户选「复用本机配置」或「新配置」。连接已经配置好的主机时，可以继续用它现有的设置。
 4. **要启用哪些能力。** 根据实际返回的能力清单选择。告诉用户哪些功能会在普通聊天之外调用模型或消耗联网额度。还要操作客户端项目时，明确目标设备和对应项目。
@@ -29,7 +29,7 @@ Mint 先用 `mibo_setup` 的 `status` 查看当前连接、可选供应商和能
 
 1. **确定日常接入地址。** 先问当前 EM 是否也要配对。跨互联网或跨网络使用时，准备客户端可达的 HTTPS 地址。可以使用远端已有的 HTTPS 代理，将请求转发到 MiBo 默认的 `127.0.0.1:47779`，同时保留认证请求头，并支持 `/events` 和 `/device` 的 WebSocket 连接。使用私网时，各客户端需要能到达该私网的 HTTPS 地址。
 2. **通过 SSH 安装独立主机。** 按下方「独立服务器的安装命令」核对账户环境，发送 EM 内置的通用包。服务启动后，在服务器上核对健康接口与运行状态。
-3. **兑现当前 EM 的连接选择。** 用户要只装时，填 `server.connectAfterInstall: false`。选择立即配对时，填 `true`，并提供已核实可达的 `server.url`。地址随后才准备好时，用 `verify` 查安装状态，再用 `connect` 携带本次 `setupId` 和 `url` 配对。
+3. **兑现当前 EM 的连接选择。** 只装时填 `sshOptions.connectAfterInstall: false`；立即配对填 `true`，并提供已核实可达的 `sshOptions.url`。地址随后才准备好时，用 `verify` 查安装状态，再用 `connect` 携带原 `setupId` 和 `url` 配对。历史部署会保留实际安装时的 SSH 目标，编辑连接档案不会更换它。
 4. **在客户端实际走一次连接。** 核对目标实例、模型、能力和设备授权。如果选择退出 SSH 后仍常驻，安装成功后还要验证离开 SSH 会话后的运行情况。
 
 单台电脑初次测试时，可以用标准 SSH 临时转发。将 `mibo-server` 换成本机已配置的 SSH 别名，保持下面的连接运行。用 `curl -fsS http://127.0.0.1:48779/health` 检查服务，再用 `http://127.0.0.1:48779` 配对当前 EM。回环地址仅在本机使用，转发关闭后这条接入随之结束。当前远端供应商复用功能需要 HTTPS，通过 HTTP 回环联调时可以使用 MiBo 自己的供应商配置。
@@ -55,7 +55,7 @@ ssh -N -T -o ExitOnForwardFailure=yes -o BatchMode=yes \
 
 4. **逐台配对。** 在服务器生成一次性邀请，把 HTTPS 地址和邀请交给对应客户端。使用自签证书时，同时提供已核实的 MiBo TLS 证书指纹。所有客户端都应连到同一个实例。
 
-独立 Windows 主机也可走 `ssh` 的 `server.platform: "windows"`。它需要同一 Windows 账户的 Node.js、npm 和登录会话，服务由该账户的计划任务启动。安装回执会提供基于 SSH 所连内网 IPv4 的 HTTPS 地址。按用户选择设置 `server.connectAfterInstall`，只安装的服务可在日后用原 `setupId` 配对。
+独立 Windows 主机使用相同的 SSH 档案入口，由实际连接核实系统。它需要同一 Windows 账户的 Node.js、npm 和登录会话，服务由该账户的计划任务启动。安装回执提供基于 SSH 所连内网 IPv4 的 HTTPS 地址。按用户选择设置 `sshOptions.connectAfterInstall`，只安装的服务可在日后用原 `setupId` 配对。
 
 ## 方式三　本机 EM 主机
 
@@ -91,13 +91,15 @@ MIBO_CHECK
 
 源代码当前锁定的 Pi 版本要求 Node.js 22.19.0 或更新版本。实际安装以包内依赖的版本要求和目标机的 `node:sqlite` 检查为准。Linux 系统还需用户级 systemd 才能用内置脚本注册常驻服务。需要补装或修改时，先由用户确认。
 
-目标确认后，`mibo_setup` 的自动安装参数如下。直接地址可在 `server` 里分别提供 `host`、`user` 和 `port`。服务器使用目标账号的 npm 配置或缓存安装依赖。
+目标确认后，`mibo_setup` 使用 `ssh_config/list` 返回的连接 ID。服务器使用目标账号的 npm 配置或缓存安装依赖。
 
 ```json
-{ "action": "ssh", "server": { "host": "mibo-server", "platform": "linux", "connectAfterInstall": false } }
+{ "action": "ssh", "sshId": "<已选 SSH 连接 ID>", "sshOptions": { "connectAfterInstall": false } }
 ```
 
 部署中用回执 `deployment.id` 作为 `verify` 的 `setupId`。Linux 手动安装可从 EM 的资源目录取出 `mibo-deploy/mibo-deploy.tar.gz`，传到服务器、解压，并在解压目录执行 `./install.sh`。默认程序位于 `~/.local/share/easymint-mibo/current`，数据位于 `~/.mibo-host`。
+
+启动器已支持服务恢复的主机从 MiBo 设置接收桌面附带的包。由 EasyMint 部署的标准 Linux 或 Windows 旧主机，如果有可核实的原 SSH 部署回执和管理权限，可原位升级启动器一次；随后继续使用随包更新。其他旧部署沿用原启动环境、数据目录和配对，见包内 README「旧主机的一次性升级」。同机 HTTPS 反代应保留 `/host-recovery/status`、`/host-recovery/restart`、`/host-update/status` 的 POST、`/host-update/bundle` 的 PUT 及现有配对与包体头，包体至少允许 96 MiB。既有代理应覆盖 `X-Forwarded-Proto` 为实际协议；需要实时接收进度时不缓冲上传。直连 MiBo HTTPS 不需要改动。
 
 ```sh
 systemctl --user is-active easymint-mibo.service
@@ -111,6 +113,7 @@ loginctl show-user "$(id -un)" -p Linger --value
 1. **取得配对信息。** 本机或独立主机均可从已配对的管理设备添加新设备。独立主机首次配对时，可由实际运行账户执行 `mibo invite`，新实例的首个受信邀请可登记管理设备。自签 HTTPS 的配对信息需要预先核对的证书指纹，SSH 主机指纹用于 SSH 登录。
 2. **在要接入的那台 EM 执行配对。** 从「连接已有 MiBo」粘贴配对信息即可。部署工具可沿用 `connect` 的部署记录继续配对。核对返回的地址和实例与预期一致。新添加的普通设备默认只聊天，管理设备可以在设备页开启项目和后台任务权限。
 3. **从部署记录继续。** 邀请有效期为十分钟且只能使用一次。由 EM 安装的主机可从 `status` 找回部署记录。地址补齐、配对失败或 EM 重启后，按用户确认用 `connect` 携带原 `setupId`，工具会从记录里的 SSH 主机取得新邀请。独立安装且没有 EM 部署记录的服务，在主机上新建邀请后用普通 `connect` 配对。
+4. **切换已配对主机。** 从「MiBo 主机」选本机或已配对远程，一次只活动一台。切换不会撤销配对或搬动数据；切回时继续该主机自己的记录和设置。原先仅有的活动连接会保留。切换到远程不会停止仍在运行的本机服务；只有停止本机服务或退出托管它的桌面应用才会结束它。
 
 连接可达性按客户端实际使用的地址检查。HTTPS 代理需要让普通 HTTP 请求和 WebSocket 都能到达 MiBo，聊天同步和设备连接都用到这里。
 

@@ -147,6 +147,56 @@ describe("MiBo enterprise channels (mocked transports only)", () => {
       expect(socket.terminate).toHaveBeenCalledOnce();
     });
 
+  it.each([["feishu","feishu.cn","zh_cn"],["lark","larksuite.com","en_us"]])(
+    "%s sends native rich Markdown on the original authenticated reply",async(id,domain,locale)=>{
+      mockFeishu(domain);
+      const task=start(id);
+      try{
+        await vi.waitFor(()=>expect(sockets).toHaveLength(1));
+        sockets[0].emit("open");
+        sockets[0].emit("message",encodeFrame(eventFrame(feishuEvent())));
+        const markdown="# 汇总\n\n- **完成**\n\n| A | B |\n|---|---|\n| 1 | 2 |";
+        mockResponse({code:0});
+        await messages[0].reply(markdown);
+        const [url,call]=http.mock.lastCall!;
+        expect(url).toBe("https://open."+domain+"/open-apis/im/v1/messages/om_42/reply");
+        expect(call?.headers).toMatchObject({Authorization:"Bearer token"});
+        const request=JSON.parse(String(call?.body));
+        expect(request.msg_type).toBe("post");
+        expect(JSON.parse(request.content)).toEqual({[locale]:{content:[[{tag:"md",text:markdown}]]}});
+      }finally{controller.abort();await task;}
+    });
+
+  it.each(["format-rejected","unrelated-invalid","ambiguous-network","permission"] as const)(
+    "Feishu only falls back once for a definitively rejected rich-text format (%s)",async scenario=>{
+      mockFeishu("feishu.cn");
+      const task=start("feishu");
+      try{
+        await vi.waitFor(()=>expect(sockets).toHaveLength(1));
+        sockets[0].emit("open");
+        sockets[0].emit("message",encodeFrame(eventFrame(feishuEvent())));
+        const first=()=>{
+          if(scenario==="ambiguous-network")http.mockRejectedValueOnce(new Error("timeout"));
+          else http.mockResolvedValueOnce(Response.json(scenario==="permission"?{code:230017}:
+            {code:230001,error:{details:scenario==="format-rejected"?"invalid message content: validate content fail":"invalid chat_id"}},
+          {status:400}));
+        };
+        first();
+        if(scenario==="format-rejected") {
+          mockResponse({code:0});
+          await messages[0].reply("## 标题\n\n**可读内容**");
+          expect(http).toHaveBeenCalledTimes(5);
+          const [a,b]=http.mock.calls.slice(3);
+          expect(b[0]).toBe(a[0]);
+          const original=JSON.parse(String(a[1]?.body)),fallback=JSON.parse(String(b[1]?.body));
+          expect(fallback).toEqual({msg_type:"text",uuid:original.uuid,content:JSON.stringify({text:"标题\n\n可读内容"})});
+        } else {
+          await expect(messages[0].reply("**原始回复**")).rejects.toThrow();
+          expect(http).toHaveBeenCalledTimes(4);
+        }
+      }finally{controller.abort();await task;}
+    });
+
   it.each([["feishu","feishu.cn"], ["lark","larksuite.com"]])(
     "%s admits ordinary events only in the selected room and uses the original message reply endpoint", async (id, domain) => {
       mockFeishu(domain);
@@ -206,6 +256,27 @@ describe("MiBo enterprise channels (mocked transports only)", () => {
     expect(http).toHaveBeenLastCalledWith(webhook, expect.objectContaining({
       redirect: "error", body: JSON.stringify({ msgtype: "text", text: { content: "hello" } }),
     }));
+    const markdown = "## 状态\n\n**完成**\n\n- 项目 A\n\n`x+y`";
+    mockResponse({ errcode: 0 });
+    await messages[1].reply(markdown);
+    expect(http).toHaveBeenLastCalledWith(webhook, expect.objectContaining({
+      headers: expect.objectContaining({ "x-acs-dingtalk-access-token": "reply-token" }),
+      redirect: "error", body: JSON.stringify({ msgtype: "markdown", markdown: { title: "MiBo", text: markdown } }),
+    }));
+    expect(http.mock.calls.filter(([url]) => url === webhook)).toHaveLength(2);
+    mockResponse({ errcode: 42, errmsg: "不支持 Markdown 消息类型" });
+    mockResponse({ errcode: 0 });
+    await messages[0].reply("**完成**");
+    expect(http.mock.calls.filter(([url]) => url === webhook).slice(-2).map(([,req]) => JSON.parse(String(req?.body))))
+      .toEqual([{ msgtype: "markdown", markdown: { title: "MiBo", text: "**完成**" } }, { msgtype: "text", text: { content: "完成" } }]);
+    let attempts=http.mock.calls.length;
+    mockResponse({ errcode: 300001, errmsg: "session 不存在" });
+    await expect(messages[0].reply(markdown)).rejects.toThrow("DingTalk declined reply");
+    expect(http.mock.calls).toHaveLength(attempts + 1);
+    attempts=http.mock.calls.length;
+    http.mockRejectedValueOnce(new Error("connection lost after enqueue"));
+    await expect(messages[0].reply(markdown)).rejects.toThrow("Platform request failed");
+    expect(http.mock.calls).toHaveLength(attempts + 1);
     controller.abort();
     await task;
   });
@@ -254,6 +325,12 @@ describe("MiBo enterprise channels (mocked transports only)", () => {
       body: { msgtype: "stream", stream: { content: "好的", finish: true } } });
     socket.sendEvent({ headers: { req_id: "request" }, errcode: 0 });
     await reply;
+    const markdown = "## 状态\n\n**完成**\n\n- 项目 A\n\n`x+y`";
+    const formatted = messages[1].reply(markdown);
+    expect(socket.json(3)).toEqual({ cmd: "aibot_respond_msg", headers: { req_id: "group" },
+      body: { msgtype: "stream", stream: { id: expect.any(String), content: markdown, finish: true } } });
+    socket.sendEvent({ headers: { req_id: "group" }, errcode: 0 });
+    await formatted;
     const failed = messages[0].reply("bad");
     socket.sendEvent({ headers: { req_id: "request" }, errcode: 10, errmsg: "private" });
     await expect(failed).rejects.toThrow("not acknowledged");

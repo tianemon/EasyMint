@@ -18,6 +18,7 @@ import {AssetPanelContent} from './app/renderer/src/components/chat-assets/Asset
 import {UserBubble} from './app/renderer/src/components/UserBubble';import {AssistantIdentity} from './app/renderer/src/components/ChatPanel';
 import {TextBlockView} from './app/renderer/src/components/ChatBlocks';
 import {WebAccessSection} from './app/renderer/src/components/settings/WebAccessSection';
+import {AppearanceTab} from './app/renderer/src/components/settings/AppearanceTab';
 import {ToastHost,toast} from './app/renderer/src/components/ui/Toast';
 import {applyUiLanguage,uiText} from './app/renderer/src/lib/i18n';
 import {useSettingsStore} from './app/renderer/src/stores/settings-store';
@@ -54,6 +55,7 @@ document.documentElement.dataset.platform='darwin';
 if(reference)document.documentElement.dataset.reference='true';
 seedWorkspace();
 if(reference==='task') (window as any).filmFixture.taskDemo(true);
+if(reference==='host-recovery') (window as any).filmFixture.serviceRecovery();
 useSettingsStore.setState({defaultProjectDir:'/demo/项目',theme:'light'} as never);
 if(!chatScenes.includes(initial)) useTabStore.setState({tabs:[],activeTabId:null} as never);
 const triple=String.fromCharCode(96).repeat(3);
@@ -193,7 +195,7 @@ function Demo(){
  const [mibo,setMibo]=useState(reference==='setup'?'setup':reference==='devices'?'devices':'chat');
  const [phase,setPhase]=useState<SetupPhase>(reference==='setup'?'review':'host'),[target,setTarget]=useState<Target>('cloud');
  const [resetKey,setResetKey]=useState(0);
- const [sampleReady,setSampleReady]=useState(false),[connected,setConnected]=useState(reference==='task');
+ const [sampleReady,setSampleReady]=useState(false),[connected,setConnected]=useState(reference==='task'||reference==='host-recovery');
  const [taskDemo,setTaskDemo]=useState(reference==='task');
  const deployTimer=useRef<number>();
  const pairStart=useRef(false);
@@ -283,6 +285,7 @@ function Demo(){
   };
   window.addEventListener('message',forward);return ()=>window.removeEventListener('message',forward);
  },[]);
+ if(reference==='app-icons')return <main className="demo-web-settings"><header className="demo-sample-header"><strong>界面设置</strong></header><AppearanceTab/><ToastHost/></main>;
  if(guides.has(scene))return <iframe className="demo-native" key={scene+resetKey} src={'./guide.html?scene='+scene}
    sandbox="allow-same-origin allow-scripts allow-forms" title={catalog.find(item=>item.id===scene)?.label} />;
  const start=()=>{setScene('create');setProject(undefined);setWizard(true);};

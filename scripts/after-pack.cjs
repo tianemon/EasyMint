@@ -65,7 +65,9 @@ function verifyPackagedVersions(resources, desktopVersion) {
   const folder = path.join(resources, "mibo-deploy");
   const release = JSON.parse(fs.readFileSync(path.join(folder, "mibo-release.json"), "utf8"));
   const expected = require("./package-mibo.cjs").resolveMiBoVersion();
-  if (release.schema !== 2 || release.version !== expected || (!desktopVersion.includes("-") && expected.includes("-"))) {
+  const expectedGuard=require("./package-mibo.cjs").resolveMiBoGuardVersion();
+  if (release.schema !== 2 || release.version !== expected || release.guardVersion!==expectedGuard ||
+      (!desktopVersion.includes("-") && (expected.includes("-")||expectedGuard.includes("-")))) {
     throw new Error("Unexpected MiBo version or internal MiBo in a stable EasyMint installer");
   }
   const bundle = fs.readFileSync(path.join(folder, "mibo-deploy.tar.gz"));
@@ -105,7 +107,11 @@ exports.default = async function (context) {
     const { windowsMiBoBackdropStage, windowsMiBoBackdropDll } = require("./build-windows-mibo-backdrop.cjs");
     const backdrop = path.join(windowsMiBoBackdropStage(context.packager.projectDir, arch), windowsMiBoBackdropDll);
     if (fs.existsSync(backdrop)) fs.copyFileSync(backdrop, path.join(resources, windowsMiBoBackdropDll));
+  } else {
+    await require("./prepare-mibo-npm.cjs").stageMiBoNpm(resources);
   }
+  require("./prepare-mibo-npm.cjs").verifyPackagedMiBoNpm(resources, context.electronPlatformName,
+    native ? exe : require("electron"), native && process.env.EASYMINT_VERIFY_PACKAGED_MIBO_INSTALL === "1");
   const resourcesDirs = [
     path.join(appOutDir, "resources"),
     macResources,

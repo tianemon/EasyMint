@@ -1,11 +1,12 @@
+import { miBoLinkText } from "../lib/mibo-connection-status";
 import { ArrowDown, ChevronLeft, CornerDownLeft, Plus, Settings, Square, X } from "lucide-react";
 import {MiBoReplyReaction} from "./MiBoReplyReaction";
 import {ComposerActivityGlow} from "./ComposerActivityGlow";
 import { MiBoDeliveryCard, uniqueDeliveries } from "./MiBoDeliveryCard";
 import { MintBotLiveVoice, MintBotVoiceCard, useMintBotVoiceCards } from "./MintBotLiveVoice";
 import type { MintBotMessage } from "@shared/mintbot";
-import { MiBoAvatar } from "./MiBoAvatar";
-import { petAvatar } from "@shared/mibo-pet";
+import { MiBoChatPortrait } from "./MiBoAvatar";
+import {resolveChatPortrait,useMiBoChatAvatar,type ChatPortrait} from "../lib/use-mibo-chat-avatar";
 import {useDesktopCompanion} from "../lib/use-desktop-companion";
 import { connectionTarget, guidedChatSent, openMiBoSettings } from "../lib/settings-navigation";
 import { MintBotSettings } from "./settings/MintBotSettings";
@@ -45,7 +46,9 @@ export function MintBotLauncher({ sessionId,active=false }: { sessionId?: string
   const [profile, setProfile] = useState<MintBotProfile>();
   const [unread, setUnread] = useState(0);
   const [enabled,setEnabled]=useState(false);
-  const appearance = profile?.style;
+  const {prefs:avatarPrefs}=useMiBoChatAvatar();
+  const desktop=useDesktopCompanion();
+  const portrait=resolveChatPortrait(avatarPrefs,desktop,profile?.style);
   const launcher = useRef<HTMLButtonElement>(null);
   const [contextMenu, setContextMenu] = useState<ContextMenuData | null>(null);
   const report = (error: unknown) => toast(appText(error instanceof Error ? error.message : String(error)));
@@ -126,8 +129,7 @@ export function MintBotLauncher({ sessionId,active=false }: { sessionId?: string
         onKeyDown={onContextKey}
       >
         <span className="sb-action-icon" aria-hidden="true">
-          <span className="mintbot-launcher-portrait"
-            style={{ maskImage: `url("./mibo-line-avatars/${petAvatar(appearance)}.svg")` }} />
+          <MiBoChatPortrait portrait={portrait} size={24}/>
         </span>
         <span className="sb-action-label">{name}</span>
         {unread > 0 && <span className="mintbot-unread" aria-hidden="true">{unreadLabel}</span>}
@@ -205,9 +207,9 @@ function SentAttachments({ messageRef, imageCount, fileNames, reaction, onPrevie
   </SentChatAttachments>;
 }
 
-const ChatLine = memo(function ChatLine({ throwTo,role, text, reaction, userReaction, attachments, attachedFileNames, imageCount=0, messageRef, issue, files, noticeId, replyTopic, profile, onChooseStyle, onReply, onOpenTopic, onPreview, quote, onQuote, onJump, onPin, onUserReaction, pinned, readReceipt, live = true }: MintBotMessage & {
+const ChatLine = memo(function ChatLine({ portrait,throwTo,role, platform, text, reaction, userReaction, attachments, attachedFileNames, imageCount=0, messageRef, issue, files, noticeId, replyTopic, profile, onChooseStyle, onReply, onOpenTopic, onPreview, quote, onQuote, onJump, onPin, onUserReaction, pinned, readReceipt, live = true }: MintBotMessage & {
   throwTo?:{instanceId:string;generation:string};
-  messageRef: string; profile?: MintBotProfile; onChooseStyle: () => void; onReply?:(id:string,text:string)=>void; live?: boolean;
+  portrait: ChatPortrait; messageRef: string; profile?: MintBotProfile; onChooseStyle: () => void; onReply?:(id:string,text:string)=>void; live?: boolean;
   onOpenTopic?:(id:string)=>void; onPreview:(src:string)=>void;
   onQuote?:(role:"assistant"|"user",ref:string,text:string)=>void; onJump?:(ref:string)=>void;
   onPin?:()=>void; onUserReaction?:(emoji:string|null)=>Promise<boolean>; pinned?:boolean; readReceipt?: boolean;
@@ -242,10 +244,12 @@ const ChatLine = memo(function ChatLine({ throwTo,role, text, reaction, userReac
   const quotedAction=onQuote && <button type="button" className="mintbot-quote-action" data-em-tooltip={uiText("mibo.replyToMessage")} aria-label={uiText("mibo.replyToMessage")}
     onClick={()=>onQuote(role,messageRef,text||attachments||attachedFileNames?.join("、")||deliveredFiles?.map(f=>f.path.split(/[/\\]/).at(-1)).join("、")||(imageCount?uiText("mibo.quoteImage"):uiText("mibo.quoteAttachment")))}>
     <CornerDownLeft size={15} strokeWidth={1.6} aria-hidden="true" /></button>;
+  const origin=platform && <small className="text-xs text-text-muted">{uiText(platform==="qq"?"mintbot.connections.qq":"mintbot.connections.weixinBadge")}</small>;
   if (role === "user") {
     const fileNames=attachedFileNames ?? (!imageCount && attachments ? [attachments] : []);
     const showBubble=!!(text || issue);
     return <div className="mintbot-user-row" data-message-ref={messageRef} tabIndex={onQuote?0:undefined}>
+      {origin}
       {quote && <button type="button" className="mintbot-quote-source" disabled={!onJump} data-em-tooltip={uiText("mibo.pinOriginal")}
         onClick={()=>onJump?.(quote.ref)}><strong>{quote.role==="assistant"?profile?.name??"MiBo":uiText("mibo.quoteUser")}</strong> {plainMarkdownPreview(quote.text)}</button>}
       {replyTopic && onOpenTopic && <button type="button" className="mintbot-topic-caption" data-em-tooltip={plainMarkdownPreview(replyTopic.title,true)}
@@ -269,16 +273,17 @@ const ChatLine = memo(function ChatLine({ throwTo,role, text, reaction, userReac
   const target = text && connectionTarget(text);
   return <div className="mintbot-reply" data-message-ref={messageRef}>
     <div className="msg-assistant-identity mintbot-reply-identity">
-      <button type="button" className="mintbot-chat-avatar" aria-label={uiText("mintbot.appearance")} onClick={onChooseStyle} disabled={!live}>
-        <MiBoAvatar style={profile?.style} size={32} />
+      <button type="button" className="mintbot-chat-avatar" aria-label={uiText("collaboration.changeAvatar")} onClick={onChooseStyle} disabled={!window.electronAPI.mintBot.chatAvatar||portrait.kind==="appearance"}>
+        <MiBoChatPortrait portrait={portrait} size={32} />
       </button>
-      <span>{profile?.name ?? DEFAULT_MINTBOT_NAME}</span>
+      <span>{profile?.name ?? DEFAULT_MINTBOT_NAME}</span>{origin}
     </div>
     <div className="mintbot-reply-row" onPointerLeave={hideActions}>
       <div className="mintbot-reply-bubble msg-bubble-agent" onPointerEnter={revealActions} tabIndex={text || onQuote ? 0 : undefined}>
         <div className="mintbot-reply-body msg-conclusion" ref={replyBody}>
           <TextBlockView block={{ kind: "text", text }} />
         </div>
+        {platform && issue && <p role="status" className="text-xs text-text-muted">{appText(issue)}</p>}
         {target && <button type="button" className="settings-action mt-2" disabled={!live}
           onClick={() => openMiBoSettings("connections", false, target)}>
           {uiText(target.clear ? "mintbot.connections.review" : "mintbot.connections.open", { name: uiText("mintbot.connections." + target.id) })}
@@ -330,6 +335,9 @@ export function MintBotWindow({visible=true,embedded=false}:{visible?:boolean;em
   const displayed = view ?? cached;
   const [link, setLink] = useState<import("@shared/mibo-runtime").MiBoLinkStatus>();
   const companion=useDesktopCompanion();
+  const {prefs:avatarPrefs}=useMiBoChatAvatar();
+  const portrait=useMemo(()=>resolveChatPortrait(avatarPrefs,companion,displayed?.profile.style),
+    [avatarPrefs,companion,displayed?.profile.style]);
   const throwTo=useMemo(()=>companion?.enabled&&link?.access?.manage&&link.state==="connected"&&
     link.instanceId&&view?.generation?{instanceId:link.instanceId,generation:view.generation}:undefined,
     [companion?.enabled,link?.access?.manage,link?.state,link?.instanceId,view?.generation]);
@@ -408,7 +416,7 @@ export function MintBotWindow({visible=true,embedded=false}:{visible?:boolean;em
     return true;
   }, []);
   const [voiceToolbar,setVoiceToolbar]=useState<HTMLSpanElement|null>(null);
-  const [panel, setPanel] = useState<"settings" | "voice-settings" | "styles" | "tasks" | "agents" | undefined>(() =>
+  const [panel, setPanel] = useState<"settings" | "host-settings" | "voice-settings" | "styles" | "tasks" | "agents" | undefined>(() =>
     new URLSearchParams(window.location.hash.split("?")[1]).has("settings") ? "settings" : undefined);
   useEffect(() => embedded ? undefined : api.onOpenSettings?.(() => setPanel("settings")), [api,embedded]);
   const [topicJump,setTopicJump]=useState<string>();
@@ -443,8 +451,10 @@ export function MintBotWindow({visible=true,embedded=false}:{visible?:boolean;em
   const [syncError, setSyncError] = useState("");
   const messages = useRef<HTMLDivElement>(null);
   const thread = useRef<HTMLDivElement>(null);
-  const count = displayed?.messages.length ?? 0;
-  const latestMessage = displayed?.messages.at(-1)?.ref;
+  const chatRows=useMemo(()=>[...(displayed?.messages??[]),...(view?.platformMessages??[])].sort((a,b)=>a.timestamp-b.timestamp).slice(-(view?.chatDisplayLimit??Infinity)),
+    [displayed?.messages,view?.platformMessages,view?.chatDisplayLimit]);
+  const count = chatRows.length;
+  const latestMessage = chatRows.at(-1)?.ref;
   const followLatest = useRef(true);
   useEffect(() => {
     if (!embedded) return;
@@ -492,7 +502,7 @@ export function MintBotWindow({visible=true,embedded=false}:{visible?:boolean;em
   const canSend = link?.state === "connected" && !sending && !changingAttachments && (dictationPending || input.trim().length > 0 || files.length > 0);
   const showSetup = link?.state === "unconfigured" || (!displayed && link?.state === "offline");
   const voiceCards = useMintBotVoiceCards(api.voiceAlpha, view?.generation, link?.state==="connected"||link?.state==="needs-model"?link.instanceId:undefined,api.onChange);
-  const showingSettings = (panel === "settings" || panel === "voice-settings" || panel === "styles") && !!displayed;
+  const showingSettings = (panel === "settings" || panel === "host-settings" || panel === "voice-settings" || panel === "styles") && !!displayed;
   useEffect(() => {
     if (!view || showingSettings || !receiptCandidates.size) return;
     // Accepting clears the draft. Only the host can attest when this input reached the model.
@@ -544,7 +554,7 @@ export function MintBotWindow({visible=true,embedded=false}:{visible?:boolean;em
           if (copy) setCached(copy);
         }
         if (offline) { setLink(state); setSyncError(""); return; }
-        const next = await api.view(limit);
+        const next = await api.view(limit,true);
         if (!active) return;
         if (liveGeneration.current !== undefined && liveGeneration.current !== next.generation) resetDelivery();
         liveGeneration.current = next.generation;
@@ -562,7 +572,10 @@ export function MintBotWindow({visible=true,embedded=false}:{visible?:boolean;em
         }
         return next;
       } catch (reason) {
-        if (active) setSyncError(appText(reason instanceof Error ? reason.message : String(reason)));
+        if (active) {
+          setView(previous=>previous?.platformMessages ? {...previous,platformMessages:undefined,chatDisplayLimit:undefined,hasOlderPlatformMessages:false} : previous);
+          setSyncError(appText(reason instanceof Error ? reason.message : String(reason)));
+        }
       }
     }
 
@@ -927,7 +940,7 @@ export function MintBotWindow({visible=true,embedded=false}:{visible?:boolean;em
   if (showSetup) {
     return <main className="mintbot-window" aria-label={name}>
       <header className="tabbar-v3 mintbot-header"><WindowControls includeLinux={!embedded} /></header>
-      <MintBotSetup style={displayProfile?.style ?? companion?.style} onOpenConnection={embedded ? ()=>openMiBoSettings("host") : undefined} offline={link.state === "offline"} paused={link.paused} />
+      <MintBotSetup style={displayProfile?.style ?? companion?.style} onOpenConnection={embedded ? ()=>openMiBoSettings("host") : undefined} offline={link.state === "offline"} paused={link.paused} recovery={link.recovery} canRestartService={link.canRestartService} />
     </main>;
   }
   return (
@@ -940,7 +953,7 @@ export function MintBotWindow({visible=true,embedded=false}:{visible?:boolean;em
         {!showingSettings && <div className="mintbot-header-actions no-drag">
           {api.voiceAlpha&&<span className="mintbot-voice-toolbar-anchor" ref={setVoiceToolbar}/>}
           <MiBoTodoButton scope={link?.instanceId} api={api} active={visible}
-            onOpenHostSettings={()=>embedded ? openMiBoSettings("host") : setPanel("settings")}
+            onOpenHostSettings={()=>embedded ? openMiBoSettings("host") : setPanel("host-settings")}
             availability={link?.state!=="connected"&&link?.state!=="needs-model"?"offline":!view?"loading":!view.supportsTodos?"unsupported":
               typeof api.listTodos!=="function"||typeof api.mutateTodo!=="function"?"client":"ready"}/>
           <MiBoAgentButton key={JSON.stringify([link?.instanceId,view?.generation])} api={api} connected={visible&&link?.state==="connected"&&!!view}
@@ -973,11 +986,13 @@ export function MintBotWindow({visible=true,embedded=false}:{visible?:boolean;em
           {settingsButton}
         </aside>}
         <div className="mintbot-main">
-          {showingSettings && displayProfile && <MintBotSettings key={`${link?.instanceId ?? ""}:${panel === "voice-settings" ? "voice" : "standard"}`} profile={displayProfile} instanceId={link?.instanceId} openVoice={panel === "voice-settings"} chooseStyle={panel === "styles"}
+          {showingSettings && displayProfile && <MintBotSettings key={`${link?.instanceId ?? ""}:${panel === "voice-settings" ? "voice" : panel === "host-settings" ? "host" : "standard"}`} profile={displayProfile} instanceId={link?.instanceId} openVoice={panel === "voice-settings"} openHost={panel === "host-settings"} chooseStyle={panel === "styles"}
             reachable={link?.state === "connected" || link?.state === "needs-model"} canManage={link?.access?.manage !== false} canEditRole={link ? link.access?.editRole === true : true} />}
           <div className="mintbot-chat" hidden={showingSettings}>
             {link && link.state !== "connected" && <div className="mintbot-link-hint" role="status">
-              {uiText(link.paused ? "mintbot.connectionPaused" : link.state === "offline" ? "mintbot.linkOffline" : link.state === "needs-model" ? "mintbot.linkNeedsModel" : "mintbot.linkSetup")}
+              {miBoLinkText(link)}
+              {link.canRestartService && <button type="button" className="settings-action ms-2"
+                onClick={()=>embedded?openMiBoSettings("host"):setPanel("host-settings")}>{uiText("mibo.service.openSettings")}</button>}
             </div>}
             {syncError && <div className="mintbot-link-hint" role="alert">{syncError}</div>}
             {link?.state === "connected" && !view && !syncError && <div className="mintbot-link-hint" role="status">
@@ -1001,21 +1016,21 @@ export function MintBotWindow({visible=true,embedded=false}:{visible?:boolean;em
               if (!wasFollowing && followLatest.current) markVisibleReplies();
             }}>
               <div className="mintbot-thread" ref={thread}>
-                {displayed?.hasOlder && <button className="settings-action" onClick={() => {
+                {(displayed?.hasOlder || view?.hasOlderPlatformMessages) && <button className="settings-action" onClick={() => {
                   followLatest.current = false;
                   historyLimit.current += 80;
                   void refreshView.current?.(true);
                 }}>{uiText("ui.MintBot.older")}</button>}
-                {[...(displayed?.messages ?? []).map(message=>({timestamp:message.timestamp,message})),
+                {[...chatRows.map(message=>({timestamp:message.timestamp,message})),
                   ...voiceCards.map(card=>({timestamp:card.endedAt??card.started,card}))].sort((a,b)=>a.timestamp-b.timestamp).map(entry => {
                   if ("card" in entry) return api.voiceAlpha&&<MintBotVoiceCard key={entry.card.id} api={api.voiceAlpha} card={entry.card}/>;
                   const {ref,...message}=entry.message;
-                  return <ChatLine throwTo={throwTo} key={ref} messageRef={ref} {...message} profile={displayProfile}
-                  onUserReaction={canReact&&message.role==="assistant"?emoji=>setReplyReaction(ref,emoji):undefined}
-                  pinned={view?.pins?.some(p=>p.ref===ref)} onPin={view?.pins && message.role==="assistant" && message.text.trim() ? ()=>void changePin(ref,!view.pins?.some(p=>p.ref===ref)):undefined}
+                  return <ChatLine portrait={portrait} throwTo={throwTo} key={ref} messageRef={ref} {...message} profile={displayProfile}
+                  onUserReaction={canReact&&!message.platform&&message.role==="assistant"?emoji=>setReplyReaction(ref,emoji):undefined}
+                  pinned={view?.pins?.some(p=>p.ref===ref)} onPin={view?.pins && !message.platform && message.role==="assistant" && message.text.trim() ? ()=>void changePin(ref,!view.pins?.some(p=>p.ref===ref)):undefined}
                   readReceipt={!!view && !showingSettings && message.role === "user" && message.read === true && !!message.requestId && receiptCandidates.has(message.requestId)}
                   live={!!view} onChooseStyle={chooseStyle} onReply={view && !view.supportsMessageReply ? quoteReport : undefined}
-                  onQuote={view?.supportsMessageReply?quoteMessage:undefined} onJump={view?ref=>void jumpToChatMessage(ref):undefined}
+                  onQuote={view?.supportsMessageReply&&!message.platform?quoteMessage:undefined} onJump={view?ref=>void jumpToChatMessage(ref):undefined}
                   onOpenTopic={view ? openTopic : undefined} onPreview={openSentImage} />;})}
                 {outgoing.filter(r => r.instance === link?.instanceId && r.generation === displayed?.generation &&
                   !displayed.messages.some(m => m.role === "user" && m.requestId === r.id)).map(row =>
@@ -1131,7 +1146,7 @@ export function MintBotWindow({visible=true,embedded=false}:{visible?:boolean;em
         {visible && panel === "tasks" && view && <MintBotTasks key={topicJump ?? "topics"} anchor={taskAnchor} initialTopicId={topicJump} onClose={() => setPanel(undefined)}
           onSend={(topicId, text, clearDraft) => send({topicId, text, clearDraft})}
           sendError={sendFailure?.topicId ? {topicId: sendFailure.topicId, message: sendFailure.message} : undefined}
-          renderMessage={({ref,...message})=><ChatLine key={ref} messageRef={ref} {...message} profile={displayProfile}
+          renderMessage={({ref,...message})=><ChatLine portrait={portrait} key={ref} messageRef={ref} {...message} profile={displayProfile}
             onUserReaction={canReact&&message.role==="assistant"?emoji=>setReplyReaction(ref,emoji):undefined}
             onChooseStyle={chooseStyle} onPreview={openSentImage}/>}/>}
       </div>

@@ -1,4 +1,4 @@
-import { createHash, randomUUID } from "node:crypto";
+import { createHash } from "node:crypto";
 import { execFile, spawn } from "node:child_process";
 import { readFile } from "node:fs/promises";
 import { isIP } from "node:net";
@@ -6,6 +6,7 @@ import { promisify } from "node:util";
 import { z } from "zod";
 import { miBoDeploymentMode } from "../../shared/mibo-runtime";
 import { parseMiBoAddress } from "./mibo-link";
+import { linuxMiBoSshStage } from "./mibo-ssh-stage";
 import { deployWindowsMiBo, inviteWindowsMiBo } from "./mibo-ssh-windows";
 
 const exec = promisify(execFile);
@@ -33,7 +34,7 @@ function sshFor(target: MiBoSshHost) {
       const result = error as { stderr?: string; message?: string; killed?: boolean };
       if (result.killed) throw new Error("等待 MiBo 部署超时。请先核对目标设备上的服务状态。");
       const reason = result.stderr?.split(/\r?\n/u).find(line => line.startsWith("MIBO_WINDOWS_ERROR="));
-      throw new Error((reason?.slice("MIBO_WINDOWS_ERROR=".length) || result.stderr || result.message || "SSH 安装失败。").trim().slice(-1800));
+      throw new Error((reason?.slice("MIBO_WINDOWS_ERROR=".length) || result.stderr || result.message || "SSH 安装失败。").trim().slice(-1800),{cause:error});
     }
   };
   const upload = (script: string, payload: Buffer, budget: number) => new Promise<{stdout:string;stderr:string}>((resolve, reject) => {
@@ -64,7 +65,26 @@ function requireVersion(version: string) {
   if (!/^\d+\.\d+\.\d+(?:-[a-zA-Z0-9.-]+)?$/u.test(version)) throw new Error("无法确认 MiBo 部署包的版本。");
 }
 
-export async function deployMiBoBySsh(target: z.infer<typeof sshTargetSchema>, version: string, bundleFile: string, expectedSha256?: string) {
+export async function testMiBoSsh(target:Omit<MiBoSshHost,"platform">&{platform?:MiBoSshHost["platform"]}){
+  const server=miBoSshHostSchema.parse(target);
+  const ssh=sshFor(server);
+  const last=(result:string)=>result.split(/\r?\n/u).at(-1)?.trim();
+  let unix:string|undefined;
+  try{unix=last(await ssh.command("uname -s",15_000));}
+  catch(error){
+    // A missing uname on Windows is a command failure. An SSH handshake/login failure is not an OS probe result.
+    const failure=error instanceof Error?error.cause as {code?:number|string}|undefined:undefined;
+    if(failure?.code===255||typeof failure?.code==="string")throw error;
+  }
+  if(unix==="Linux")return {tested:true as const,platform:"linux" as const};
+  if(unix&&!/^(MINGW|MSYS|CYGWIN|Windows)/iu.test(unix))throw new Error("SSH 已连接，但目标系统不是受支持的 Linux 或 Windows。");
+  // Read the actual OS, not a constant echo that can also succeed on Unix with PowerShell.
+  const windows=await ssh.command('powershell.exe -NoProfile -NonInteractive -Command "[Environment]::OSVersion.Platform.ToString()"',15_000);
+  if(last(windows)==="Win32NT")return {tested:true as const,platform:"windows" as const};
+  throw new Error("SSH 已连接，但未能确认目标为 Linux 或 Windows。");
+}
+
+export async function deployMiBoBySsh(target: z.infer<typeof sshTargetSchema>, version: string, bundleFile: string, expectedSha256?: string, launcherRefresh?:{instanceId:string;currentVersion:string}) {
   const mode = miBoDeploymentMode.optional().parse(target.deploymentMode);
   if (target.url) parseMiBoAddress(target.url);
   requireVersion(version);
@@ -75,14 +95,11 @@ export async function deployMiBoBySsh(target: z.infer<typeof sshTargetSchema>, v
   const bundle = { file: bundleFile, sha256: createHash("sha256").update(bytes).digest("hex") };
   if (expectedSha256 !== undefined && expectedSha256!==bundle.sha256) throw new Error("MiBo 更新包校验失败，未连接或改动目标主机。");
   const ssh = sshFor(target);
-  if (target.platform === "windows") return deployWindowsMiBo(ssh, target, version, bundle);
+  if (target.platform === "windows") return deployWindowsMiBo(ssh, target, version, bundle,launcherRefresh);
   const platform = (await ssh.command("uname -s")).split(/\r?\n/u).at(-1)?.trim();
   if (platform !== "Linux") throw new Error("SSH 目标系统与所选的 Linux 安装方式不符。");
-  const stage = "$HOME/.cache/em-mibo-" + randomUUID();
-  // All shell fragments below are from the installer. No model-supplied command is forwarded.
-  const install = "set -eu; umask 077; mkdir -p \"" + stage + "\"; " +
-    "trap 'rm -rf \"" + stage + "\"' EXIT; " +
-    "cd \"" + stage + "\"; cat > bundle.tar.gz; " +
+  // Only fixed installer fragments are forwarded; the validated bundle is streamed once.
+  const install = linuxMiBoSshStage + "cat > bundle.tar.gz; " +
     "echo '" + bundle.sha256 + "  bundle.tar.gz' | sha256sum -c - >&2; " +
     "tar -xzf bundle.tar.gz; " + (expectedSha256 ? "EASYMINT_MIBO_UPDATE_ONLY=1 " : "") + "./install.sh '" + version + "'" + (mode ? " '" + mode + "'" : "") + " >&2";
   const { stderr } = await ssh.upload(install, bytes, 300_000);

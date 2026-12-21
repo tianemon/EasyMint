@@ -56,6 +56,7 @@ type Reaction = {emoji:string; at:number};
 interface ProjectedJournal {
   archive?:MintBotHistoryArchive;
   archivedImageCounts?:Map<string,number>;
+  channelIds?:string[];
   lines:Line[];
   covered:Map<string,FileRef[]>;
   images:Map<string,ImageLocation>;
@@ -162,11 +163,13 @@ export class MintBotTimeline {
     const attachedFileNames=new Map<string,string[]>();
     const reactions=new Map<string,Reaction>();
     const scheduledReactionTimes: number[] = [];
+    const channelIds:string[]=[];
     let inputId:string|undefined, replyTo:string|undefined, markedUser=false;
     let eventId: string | undefined;
     let backgroundRun: string | undefined;
     let channelTurn = false;
     for (const [position,entry] of branch.entries()) {
+      if(entry.type==="custom" && entry.customType==="mintbot-channel-start" && typeof entry.data==="string")channelIds.push(entry.data);
       channelTurn = inChannelTurn(entry, channelTurn);
       eventId = eventOwner(entry, eventId);
       backgroundRun = backgroundOwner(entry, backgroundRun);
@@ -255,7 +258,7 @@ export class MintBotTimeline {
         ...(turn?.relayDelivery&&(replyPart||turn.relayDelivery==="voice")?{internalRelay:true as const}:{}),
         fileRefs:msg.role==="assistant"&&replyOwner&&!replyPart?[{owner:replyOwner,version:1}]:undefined});
     }
-    return {lines,covered,images,attachedFileNames,reactions,scheduledReactionTimes,leaf:branch.at(-1)?.id};
+    return {channelIds,lines,covered,images,attachedFileNames,reactions,scheduledReactionTimes,leaf:branch.at(-1)?.id};
   }
 
   async prepareArchive(stage:HistoryArchiveStage):Promise<void> {
@@ -295,7 +298,7 @@ export class MintBotTimeline {
             }
             else if(m.role==="toolResult"){m.content=[];m.details=undefined;}
           } else if(e.type==="custom_message") {e.content="";if(e.customType!=="mintbot-ack" && e.customType!==mintBotSteerInput && !readMintBotFixedReminder(e))e.details=undefined;}
-          else if(e.type==="custom" && ![volumeMarker,"mintbot-input","mintbot-input-end","mintbot-file-refs","mintbot-event-start","mintbot-event-end",mintBotReactionType,mintBotScheduleStart,mintBotScheduleEnd,mintBotFollowUpStart,mintBotFollowUpEnd].includes(e.customType))e.data=undefined;
+          else if(e.type==="custom" && ![volumeMarker,"mintbot-channel-start","mintbot-input","mintbot-input-end","mintbot-file-refs","mintbot-event-start","mintbot-event-end",mintBotReactionType,mintBotScheduleStart,mintBotScheduleEnd,mintBotFollowUpStart,mintBotFollowUpEnd].includes(e.customType))e.data=undefined;
           entries.push(e);
         } catch (error) { if(stage) throw error; /* ignore incomplete appends only during live reads */ }
       }
@@ -343,7 +346,7 @@ export class MintBotTimeline {
         if (current?.file!==file || current.bytes!==Number(stat.size) || current.mtime!==stat.mtimeNs)
           throw new Error("MiBo 归档期间对话已变化。");
         stageMintBotHistoryArchive(this.directory,this.generation,session,stage.volumeId,{
-          nextPosition:offset+prefix.length,
+          nextPosition:offset+prefix.length,channelIds:old.channelIds,
           replyCount:old.lines.filter(l=>l.role==="assistant"&&!l.internalRelay).length,
           maxOwnerRow:old.lines.reduce((n,l)=>Math.max(n,l.ownerRow??0),0),
           covered:[...old.covered],reactions:[...old.reactions],
@@ -369,6 +372,11 @@ export class MintBotTimeline {
     this.journalCache={signature,pending};
     try {return await pending;}
     catch(error){if(this.journalCache?.pending===pending)this.journalCache=undefined;throw error;}
+  }
+
+  async channelReceiptIds() {
+    const journal=await this.journal();
+    return [...(journal.channelIds??[]),...(journal.archive?.extras.flatMap(extra=>extra.channelIds??[])??[])];
   }
 
   async sentImages(ref:string) {

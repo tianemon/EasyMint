@@ -8,7 +8,7 @@ export function string(value: unknown): string {
 
 /** Never follow redirects with a token, read unbounded data or expose signed URLs in errors. */
 export async function request(
-  url: string, signal: AbortSignal, headers: Record<string, string>, body?: object, timeout = 15_000,
+  url: string, signal: AbortSignal, headers: Record<string, string>, body?: object, timeout = 15_000, acceptedErrorStatus?: 400,
 ): Promise<Record<string, unknown>> {
   try {
     signal.throwIfAborted();
@@ -19,7 +19,7 @@ export async function request(
       body: body ? JSON.stringify(body) : undefined,
       redirect: "error",
     });
-    if (!res.ok || !res.body) { await res.body?.cancel(); throw new Error(); }
+    if ((!res.ok && res.status !== acceptedErrorStatus) || !res.body) { await res.body?.cancel(); throw new Error(); }
     const reader = res.body.getReader();
     const chunks: Uint8Array[] = [];
     let size = 0;
@@ -31,7 +31,9 @@ export async function request(
       chunks.push(value);
     }
     signal.throwIfAborted();
-    return packet(JSON.parse(Buffer.concat(chunks, size).toString("utf8")));
+    const result=packet(JSON.parse(Buffer.concat(chunks, size).toString("utf8")));
+    if(!res.ok&&(!Number.isInteger(result.code)||result.code===0))throw new Error();
+    return result;
   } catch {
     throw new Error("Platform request failed");
   }

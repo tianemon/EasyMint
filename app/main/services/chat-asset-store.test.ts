@@ -58,6 +58,20 @@ describe("project deliveries", () => {
       await fs.rm(path.dirname(fresh), { recursive: true, force: true });
     }
   });
+  it("reuses an unmodified owned copy after restart and deduplicates concurrent opens", async () => {
+    const v = await publishAsset(project, origin, { path: "draft.html" }, check);
+    const bytes = await snapshotFile(project, v);
+    await fs.writeFile(path.join(project.path, "draft.html"), "newer version");
+    const [a, b] = await Promise.all([externalVersionFile(project, v, bytes), externalVersionFile(project, v, bytes)]);
+    expect(a).toBe(b);
+    expect(a).toContain(path.join("state", "delivery-views"));
+    vi.resetModules();
+    const restarted = await import("./chat-asset-store");
+    expect(await restarted.externalVersionFile(project, v, bytes)).toBe(a);
+    await fs.unlink(path.join(path.dirname(path.dirname(a)), "latest.json"));
+    expect(await restarted.externalVersionFile(project, v, bytes)).not.toBe(a);
+    expect(await fs.readFile(a, "utf8")).toBe("first");
+  });
   it("accepts the same provider call id on a different durable assistant message", async () => {
     const a = await publishAsset(project, origin, { path: "draft.html" }, check);
     const b = await publishAsset(

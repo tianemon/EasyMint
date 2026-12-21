@@ -7,7 +7,7 @@
  * Path: ~/.easymint/session-cache/<sessionId>.json
  */
 
-import { readFileSync, existsSync, mkdirSync, unlinkSync, readdirSync, statSync, lstatSync } from "node:fs";
+import { readFileSync, existsSync, mkdirSync, unlinkSync, readdirSync, lstatSync } from "node:fs";
 import { createHash } from "node:crypto";
 import path from "node:path";
 import { emHome } from "../utils/paths";
@@ -108,26 +108,29 @@ export function deleteCache(sessionId: string): void {
   if (existsSync(p)) unlinkSync(p);
 }
 
-/** Purge cache files for sessions that no longer exist in the given list of valid IDs.
- *  skipTemp=true 时跳过 `__new_` 前缀——临时 key 的生命周期由 cleanupTempCaches 的
- *  24h 阈值接管,此处不抢(新会话首条消息回绑真实 sid 前重启,待生效的 UI 状态才不会被清)。 */
+/** Identifies the exact pre-scan bytes of a cache candidate. */
 function cacheFingerprint(file: string): string | null {
   const stat = lstatSync(file, { bigint: true });
-  if (!stat.isFile()) return null;
+  if (!stat.isFile() || stat.size > 1_048_576n) return null;
   return `${stat.dev}:${stat.ino}:${stat.size}:${stat.mtimeNs}:${stat.ctimeNs}:${createHash("sha256").update(readFileSync(file)).digest("hex")}`;
 }
 
 export function purgeOrphanedCaches(validSessionIds: Set<string>, skipTemp = false, snapshot?: ReadonlyMap<string, string>): number {
   ensureDir();
   let removed = 0;
-  for (const file of readdirSync(CACHE_DIR)) {
+  for (const file of snapshot?.keys() ?? readdirSync(CACHE_DIR)) {
     if (!file.endsWith(".json")) continue;
     if (skipTemp && file.startsWith("__new_")) continue;
     const sid = file.slice(0, -5);
     if (!validSessionIds.has(sid)) {
       if (snapshot) {
         const original = snapshot.get(file);
-        if (!original || cacheFingerprint(path.join(CACHE_DIR, file)) !== original) continue;
+        try {
+          if (!original || cacheFingerprint(path.join(CACHE_DIR, file)) !== original) continue;
+        } catch (error) {
+          if ((error as NodeJS.ErrnoException).code === "ENOENT") continue;
+          throw error;
+        }
       }
       unlinkSync(path.join(CACHE_DIR, file));
       removed++;
@@ -137,30 +140,45 @@ export function purgeOrphanedCaches(validSessionIds: Set<string>, skipTemp = fal
 }
 
 /**
- * 清理孤儿会话缓存：经 SDK 收集 agent/sessions 下真实会话 header id，
- * 缓存 key 不在集合中的 = 会话已被删除/项目已移除
- * （会话列表不再列出、缓存永远不会被读取）→ 删除。启动时调用，防磁盘堆积。
- * `__new_` 前缀的临时 key 跳过——归 cleanupTempCaches 的 24h 阈值处理,避免误伤
- * 新建会话回绑真实 sid 前重启时待生效的权限/模型选择。
- * 返回删除的文件数。
+ * Remove a cache entry only after the SDK confirms its ID is no longer referenced.
+ * Newly allocated composer IDs get a 24-hour grace period, but the prefix alone
+ * does not prove a file is temporary (a restored SDK session can have that ID).
  */
-export async function cleanupOrphanCaches(): Promise<number> {
-  if (!existsSync(CACHE_DIR)) return 0; // First startup has no maintenance work.
+export async function cleanupOrphanCaches(now = Date.now()): Promise<number> {
   // Only pre-existing, unchanged files can be removed after asynchronous discovery.
-  // Date.now and filesystem mtime are not a reliable shared clock/precision boundary.
+  // The fingerprint, not wall time, protects a newer write during the scan.
   const snapshot = new Map<string, string>();
-  for (const file of readdirSync(CACHE_DIR)) {
-    if (!file.endsWith(".json") || file.startsWith("__new_")) continue;
-    const fingerprint = cacheFingerprint(path.join(CACHE_DIR, file));
-    if (fingerprint) snapshot.set(file, fingerprint);
+  let rootIdentity: string;
+  try {
+    const root = lstatSync(CACHE_DIR, { bigint: true });
+    if (!root.isDirectory()) return 0;
+    rootIdentity = `${root.dev}:${root.ino}`;
+    for (const file of readdirSync(CACHE_DIR)) {
+      if (!file.endsWith(".json") || !isSafeSessionId(file.slice(0, -5))) continue;
+      const candidate = path.join(CACHE_DIR, file);
+      try {
+        if (file.startsWith("__new_") && now - lstatSync(candidate).mtimeMs < 86_400_000) continue;
+        const fingerprint = cacheFingerprint(candidate);
+        if (fingerprint) snapshot.set(file, fingerprint);
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+      }
+    }
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return 0;
+    throw error;
   }
+  if (!snapshot.size) return 0;
   const sessionsRoot = path.join(emHome(), "agent", "sessions");
   const valid = new Set<string>();
   let complete = true;
   const directories: Array<{ dir: string; files: number }> = [];
   const walk = (d: string): void => {
     let entries;
-    try { entries = readdirSync(d, { withFileTypes: true }); }
+    try {
+      if (!lstatSync(d).isDirectory()) throw new Error("Session root is not an owned directory");
+      entries = readdirSync(d, { withFileTypes: true });
+    }
     catch (error) {
       complete = false;
       console.warn(`[session-cache] Session scan incomplete; retaining caches (${(error as NodeJS.ErrnoException).code ?? "unknown"}): ${d}`);
@@ -189,30 +207,12 @@ export async function cleanupOrphanCaches(): Promise<number> {
       for (const session of sessions) valid.add(session.id);
     }
   }
-  return purgeOrphanedCaches(valid, true, snapshot);
-}
-
-/**
- * 清理临时会话缓存（__new_ 前缀）。历史版本代码会在新会话首条消息前把 UI 状态
- * （权限模式/模型/思考等级）写入临时 key，真实会话创建后这些文件永远不会再被读取
- * （读取方要么按真实 sid、要么经临时→真实映射解析）。兜底清理：仅删除 mtime 超过
- * maxAgeMs 的文件——临时 key 正常生命周期只有几秒（发送首条消息到回绑），24h 阈值
- * 绝不误伤正在发送中的瞬时文件，只清历史残留，防止磁盘堆积。
- * 返回删除的文件数。
- */
-export function cleanupTempCaches(maxAgeMs = 24 * 60 * 60 * 1000): number {
-  if (!existsSync(CACHE_DIR)) return 0;
-  let removed = 0;
-  const now = Date.now();
-  for (const file of readdirSync(CACHE_DIR)) {
-    if (!file.startsWith("__new_") || !file.endsWith(".json")) continue;
-    const p = path.join(CACHE_DIR, file);
-    try {
-      if (now - statSync(p).mtimeMs > maxAgeMs) {
-        unlinkSync(p);
-        removed++;
-      }
-    } catch { /* 文件已被删/权限异常 → 跳过 */ }
+  try {
+    const root = lstatSync(CACHE_DIR, { bigint: true });
+    if (!root.isDirectory() || rootIdentity !== `${root.dev}:${root.ino}`) return 0;
+    return purgeOrphanedCaches(valid, false, snapshot);
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return 0;
+    throw error;
   }
-  return removed;
 }

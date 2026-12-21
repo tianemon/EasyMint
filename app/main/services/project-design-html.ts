@@ -57,7 +57,7 @@ export function updatePrototypeHtml(html: string, update: PrototypeUpdate): stri
   if (rootStyle !== update.previous.selection.styleId && rootStyle !== update.next.selection.styleId)
     throw new Error("Prototype root has user changes; reconcile its visual style before updating.");
   if (update.previous.selection.layout !== update.next.selection.layout && attribute(root, "data-layout") !== update.next.selection.layout)
-    throw new Error("Existing prototype layout requires a content merge: copy the chosen layout from .easymint/design/templates into prototype/index.html, retain user content and its data-layout attribute, then call set_project_design again.");
+    throw new Error("Existing prototype layout requires a content merge: request the target layout with set_project_design(output), then copy the chosen layout from .easymint/design/templates into prototype/index.html, retain user content and its data-layout attribute, then call set_project_design again.");
 
   const scenes=nodes.filter(node=>attribute(node,"class")?.split(/\s+/).includes("sc-page"));
   for(const scene of scenes){

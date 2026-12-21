@@ -1,6 +1,6 @@
 # MiBo 服务
 
-EasyMint 资源目录中的 `mibo-deploy/mibo-deploy.tar.gz` 是通用部署包。Mint 通过 SSH 发送这个包。也可以直接在目标机解压。准备兼容的 Node.js 和 npm，安装器会使用目标账号的 npm 源或缓存，按锁文件安装适配本机的依赖。
+EasyMint 资源目录中的 `mibo-deploy/mibo-deploy.tar.gz` 是通用部署包。Mint 通过 SSH 发送新安装所需的包；手工安装也可从 EasyMint 资源目录取出这个包，在解压前核对同目录 `mibo-release.json` 的 `sha256`。准备支持 `node:sqlite` 的 Node.js 和 npm；安装器使用目标账户的 npm 源或缓存，按锁文件安装适配本机的依赖。
 
 运行 `./install.sh` 安装依赖并注册 Linux 用户级 systemd 服务。按服务器配置启用用户 lingering 后，服务可在退出 SSH 后继续运行。用 `systemctl --user status easymint-mibo` 查看状态。需要前台运行时，在解压目录执行 `node install-runtime.cjs`，再执行 `./mibo serve`。数据目录默认为 `~/.mibo-host`。
 
@@ -53,12 +53,32 @@ EasyMint 资源目录中的 `mibo-deploy/mibo-deploy.tar.gz` 是通用部署包�
 
 ## 已部署主机的更新
 
-已安装桌面端连接 MiBo 后会检查当前主机版本，不扫描网络，也不自动部署主机。有较新版本时，EasyMint 侧栏会出现「MiBo 有更新」，点开 MiBo 设置即可看到当前版本、可更新版本和更新方式。未连接的主机等恢复连接再检查。
+新版桌面连接运行中的 MiBo 后，会比较主机版本和当前 EasyMint 随包的 MiBo 版本。任何带有更高版本部署包的已配对桌面都可以从 MiBo 设置把随包运行件发送给主机，不需要从原部署电脑操作，也不单独查找线上发行。主机核对包内容、准备依赖并检查新运行件；成功切换后仍沿用原服务账户、数据目录、TLS 和配对。准备失败不切换。随桌面启动的 MiBo 仍由桌面管理启停，不会在关机后继续工作。
 
-- MiBo 从 `0.2.1` 起独立编号。旧版 EasyMint `1.8.0`、`1.9.0`、`1.9.1`、`1.10.0`、`1.10.1` 随包主机可迁移到新系列。随 EasyMint 启动的本机服务仍随桌面应用更新；仅桌面版本变化不会触发独立主机升级。
-- 已用此设备通过 SSH 部署的标准 Linux 用户服务（云端或局域网），当前设备仍有主机管理权时，可以一键更新。确认后服务短暂重启，不重新配对，不替换对话、模型 Key 或部署模式。
-- 仅配对的设备、其他部署环境和独立 Windows 服务仍需回到原部署环境更新。旧主机不报告版本时，只在可信的原 Linux SSH 部署路径上核对运行中的实例；不会把旧部署记录当作当前版本。
-- 版本候选来自随当前 EasyMint 安装的 MiBo 发布包，非在线更新源。正式客户端只提示更高的稳定版本；同版本的两个构建哈希不用于判断先后。
+支持手动服务恢复的启动器在主服务退出后保持守护入口在线。已配对且有主机管理权的手机或电脑可在「MiBo 主机」中手动重启已安装服务。对较早的独立启动器，需用同一用户、服务地址和数据根目录的原部署安装器替换启动器；只升级其工作进程或守护进程不会增加启动器操作。成功后可从原配对核对主机运行状态，再使用常规随包更新。
+
+已有同机 HTTPS 反向代理时，保持 MiBo 后端只监听回环，并在原服务环境设置 `EASYMINT_MIBO_MOBILE_TRUST_TLS_PROXY=1`。代理按实际 HTTPS 连接覆盖 `X-Forwarded-Proto`，原样转发 `/host-recovery/status`、`/host-recovery/restart`、`/host-update/status` 的 POST 和 `/host-update/bundle` 的 PUT，保留配对请求头和 PUT 的 `Content-Type`、`Content-Length`，上传大小允许当前部署包（主机上限 96 MiB）。Nginx 可在现有 MiBo 代理位置设 `client_max_body_size 96m;`，要把客户端上传进度及时传给主机，可使用 HTTP/1.1 和 `proxy_request_buffering off;`。已正确配置这项信任和转发的代理无需另开端口或重新配对。直接由 MiBo 对外提供 HTTPS 时无需设置该变量。新版守护程序沿用原 HTTPS 地址、端口和证书，在同一入口提供更新状态 WebSocket；工作进程重启时，已配对桌面的状态连接继续可用。
+
+**重启期间的更新状态：** 内置本机主机会给启动它的桌面提供独立的回环状态通道。独立主机可选择在现有同机可信 HTTPS 代理为 `/host-update/events` 增加一条 WebSocket Upgrade 转发，目标是守护进程在 `127.0.0.1` 上的状态端口。用原服务环境中的 `EASYMINT_MIBO_UPDATE_STATUS_PROXY=1` 和 `EASYMINT_MIBO_UPDATE_STATUS_PORT=<仅回环端口>` 启用；保留配对请求头，并覆盖 `X-Forwarded-Proto`。不开放新的公网端口，不改变现有业务路由。未配置这一条时桌面沿用原更新状态查询，工作进程重启后再确认结果。
+
+守护进程与工作进程随同一个部署包交付，版本分别核对。守护进程的首版是 `0.1.0`，不沿用 MiBo 工作进程或 EasyMint 桌面的版本号。只更新工作进程时保留常驻守护和状态通道；更换守护只发生在它自己的版本较新时，由原有入口试启并核对同一实例，无法启动会报告实际失败并保留上一可用的程序，等待用户操作。守护自身切换时状态通道可以短暂重连。
+
+安装器使用服务实际运行的 Node.js 来调用相同安装下的 npm，标准 Linux 用户服务不依赖交互 SSH 的 PATH。若采用独立或定制 npm，可在原服务环境设置 `EASYMINT_MIBO_NPM_CLI` 为实际 npm CLI 的绝对路径。准备依赖仍使用该账号的 npm 源或缓存。
+
+### 旧主机的一次性升级
+
+随 EasyMint `1.9.0` 至 `1.10.2` 安装的旧 MiBo 没有接收随包更新的接口。先让正在处理的任务收尾，用下列方式启动带更新能力的随包版本。完成这一次后，平时只需在同一个 MiBo 设置里更新。
+
+- **桌面内置主机：** 先用正式安装器升级 EasyMint 并启动原实例，不新建主机或清理原数据。
+- **标准 Linux 用户服务：** 若桌面能核对已有 SSH 部署记录和管理权限，设置里的同一按钮可原位升级一次。也可在原服务账户下解压新随包版本，执行 `EASYMINT_MIBO_UPDATE_ONLY=1 ./install.sh "$(cat version)"`。只替换运行件并重启原服务，不重写 systemd 单元、配置或环境文件。定制单元请采用原有更新方式，让原单元用同一 `--root` 启动新包的 `mibo serve`。
+- **标准 Windows 计划任务：** 在原服务账户下解压新随包版本，用原来的监听地址和端口运行 `./install-windows.ps1 -BridgeExisting -Version (Get-Content ./version -Raw).Trim() -ListenAddress <原内网IPv4> -Port <原端口>`。此前自定义了 `DataRoot`、`InstallRoot` 或 `TaskName`，传入原值。已经具备分离守护但启动器仍不支持服务恢复的标准任务，原部署的 EasyMint 可自动核对配对实例并发起一次启动器升级；从原安装环境手动迁移时，额外传入原实例 UUID（`-ExpectedInstanceId`）和已核实的当前 MiBo 工作进程版本（`-ExpectedWorkerVersion`）。仅替换经过核对的任务启动动作，沿用账号、触发器、TLS 和数据；地址、目录或任务不匹配时不替换。自定义任务由原部署方式更新。
+- **前台自管进程：** 在另一目录解压新随包版本并执行 `node install-runtime.cjs`。停止旧服务，用新目录的 `./mibo serve` 启动，保留原 `--root` 和监听、证书参数；Windows 可用 `node mibo-host.cjs serve`，并指定本版本的 `--resources` 路径。保持由同一低权限账户运行。
+
+从原主机手动升级后，沿用原来已经配对的桌面。若已主动解除配对且旧部署回执无法续接，在原服务账户运行新版 `./mibo invite`，从「连接已有 MiBo」继续使用同一实例，不新装主机或重建数据目录。
+
+### 容器
+
+使用含 Node.js 和 npm 的镜像，以非 root 账户从解压的随包版本启动 `./mibo serve --root /var/lib/mibo`。把 `/var/lib/mibo` 挂载为该账户可写的持久卷；会话、身份、新运行件和更新选择都留在这个卷中。只读容器还要给 npm 一个可写缓存（例如设 `npm_config_cache=/var/lib/mibo/.npm-cache`）和可写的临时目录。跨容器或设备连接时，按原 HTTPS 配置挂载证书和私钥并指定监听地址；不挂载宿主 Docker Socket。桌面更新切换卷内运行件，不修改基础镜像；升级旧容器时，用新随包版本重建镜像并挂回原来的数据卷，不同时启动两个实例。
 
 ## 外部 Bot 连接
 

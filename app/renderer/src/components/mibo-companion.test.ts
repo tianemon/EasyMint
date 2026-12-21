@@ -9,6 +9,7 @@ import { MintBotSetup } from "./MintBotSetup";
 import { MiBoSettingsPageContent, MintBotSettings } from "./settings/MintBotSettings";
 import { uiText } from "../lib/i18n";
 import { MintBotLauncher } from "./MintBot";
+import { avatarFixture } from "./settings/mibo-avatar-fixture.test-helper";
 
 const mount = vi.hoisted(() => vi.fn((el: HTMLElement, avatar: string) => {
   const canvas = document.createElement("canvas");
@@ -58,7 +59,11 @@ it("previews the six editable appearances, but requires explicit use and confirm
   let style:MintBotStyle="catgirl-nap";
   let notify:()=>void=()=>{};
   const api=window.electronAPI.mintBot;
+  const fixture=avatarFixture();
+  await fixture.desktopCompanion.set({enabled:true});
+  Object.assign(window.electronAPI,{platform:"darwin"});
   Object.assign(api,{
+    ...fixture,
     profile:async()=>({name:"MiBo",style}),
     availability:async()=>({enabled:true,link:{state:"connected",instanceId:"host",access:{manage:true}}}),
     personaSettings:async()=>({bases:{catgirl:"猫娘基础气质原文。",energy:"火力基础气质原文。"}}),
@@ -67,7 +72,7 @@ it("previews the six editable appearances, but requires explicit use and confirm
   });
   saveAppearance.mockResolvedValueOnce("catgirl-nap");
   saveAppearance.mockImplementationOnce(async selected=>{style=selected;notify();return selected;});
-  const render = () => act(async()=>root.render(createElement(MiBoSettingsPageContent,{section:"general",chooseStyle:false})));
+  const render = () => act(async()=>root.render(createElement(MiBoSettingsPageContent,{section:"desktop",chooseStyle:false})));
   await render();
   await choose("mintbot.appearance",host);
   await vi.dynamicImportSettled();
@@ -93,8 +98,9 @@ it("previews the six editable appearances, but requires explicit use and confirm
   await render();
   await choose("mintbot.appearance",host);
   expect(option("energy").textContent).toContain(uiText("mintbot.character.inUse"));
+  await act(async()=>root.render(createElement(MiBoSettingsPageContent,{section:"general",chooseStyle:false})));
   const profileRow = host.querySelector("#mintbot-settings-name")?.closest(".mintbot-profile-row");
-  expect(profileRow?.querySelector(".mintbot-avatar")?.getAttribute("data-avatar")).toBe("energy");
+  expect(profileRow?.querySelector(".mintbot-avatar")?.getAttribute("data-avatar")).toBe("maid");
 });
 
 it("keeps all desktop controls within the desktop interaction settings, outside general and personalization",async()=>{
@@ -118,7 +124,8 @@ it("keeps all desktop controls within the desktop interaction settings, outside 
   expect(master.parentElement?.lastElementChild).toBe(master);
   await act(async()=>master.click());
   expect(set).toHaveBeenCalledExactlyOnceWith({enabled:true});
-  expect(host.querySelectorAll('[role="switch"]')).toHaveLength(4);
+  expect(host.querySelectorAll('[role="switch"]')).toHaveLength(5);
+  expect([...host.querySelectorAll('[role="switch"]')].some(el=>el.getAttribute("aria-label")===uiText("mibo.avatar.follow"))).toBe(true);
   expect(host.querySelector(".mintbot-appearance-grid")).toBeNull();
   const pin=[...host.querySelectorAll<HTMLButtonElement>('[role="switch"]')]
     .find(b=>b.getAttribute("aria-label")===uiText("mintbot.companion.onTop"))!;
@@ -137,15 +144,27 @@ it("renders arbitrarily many message portraits without a renderer or a raw path 
   expect(mount).not.toHaveBeenCalled();
 });
 
-it("keeps the selected line-art portrait on the launcher whether or not MiBo is open",async()=>{
+it("uses the selected SVG for the shared portrait, and follows the desktop character when requested",async()=>{
+  const fixture=avatarFixture();
+  await fixture.chatAvatar.edit({kind:"select",selected:"catgirl",variant:"svg"});
+  Object.assign(window.electronAPI.mintBot,fixture);
   for (const active of [false,true]) {
     await act(async()=>root.render(createElement(MintBotLauncher,{active})));
     const launcher = host.querySelector<HTMLButtonElement>(".mintbot-launcher")!;
-    const portrait = launcher.querySelector<HTMLElement>(".mintbot-launcher-portrait");
-    expect(portrait?.style.maskImage).toContain("mibo-line-avatars/teacher.svg");
+    const portrait = launcher.querySelector<HTMLElement>(".mintbot-line-portrait");
+    expect(portrait?.style.maskImage).toContain("mibo-line-avatars/catgirl.svg");
     expect(launcher.getAttribute("aria-current")).toBe(active ? "page" : null);
-    expect(launcher.querySelector("canvas, .mintbot-avatar")).toBeNull();
+    expect(launcher.querySelector("canvas, img")).toBeNull();
   }
+  await act(async()=>{
+    Object.assign(window.electronAPI,{platform:"darwin"});
+    root.render(createElement(MintBotLauncher,{key:"companion-enabled"}));
+    await fixture.desktopCompanion.set({enabled:true});
+    await fixture.chatAvatar.edit({kind:"follow",enabled:true});
+  });
+  expect(host.querySelector<HTMLElement>(".mintbot-launcher .mintbot-avatar")?.style.backgroundImage).toContain("/teacher-idle.png");
+  await act(async()=>{await fixture.chatAvatar.edit({kind:"follow",enabled:false});});
+  expect(host.querySelector<HTMLElement>(".mintbot-launcher .mintbot-line-portrait")?.style.maskImage).toContain("/catgirl.svg");
   expect(mount).not.toHaveBeenCalled();
 });
 

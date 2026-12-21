@@ -12,6 +12,7 @@ import { resolveHome, emHome } from "../utils/paths";
 import { dropLegacyEncryptedApiKeys, dropLegacyEncryptedProviderKeys } from "./settings-legacy";
 import { LEGACY_PERMISSION_MODE_ALIASES, type PermissionMode } from "./permission/execution-context";
 import { atomicWrite, lockConfigDirectory } from "./native-config-storage";
+import { editChatAvatar, readChatAvatar, type MiBoChatAvatarEdit } from "../../shared/mibo-chat-avatar";
 import { EM_PATH, SETTINGS_FIELDS, PROJECTED_FIELDS, WEB_ACCESS_KEY_PATHS, apiKeysFromDisk, applyApiKeysToDisk, deletePath, flattenEmSettings, getPath, readWebAccessSettings, setPath } from "./em-settings-schema";
 
 /** 磁盘上的旧权限模式值归一到新三档（`restricted` / `sandbox` → `readonly`）。 */
@@ -341,6 +342,21 @@ export class Store {
       }
       atomicWrite(this.emSettingsPath, JSON.stringify(data, null, 2));
       return true;
+    } finally { release(); }
+  }
+
+  readMiBoChatAvatar() {
+    return readChatAvatar(getPath(this.readEmSettings(), EM_PATH.miboChatAvatar));
+  }
+
+  editMiBoChatAvatar(change: MiBoChatAvatarEdit) {
+    const release = lockConfigDirectory(this.dataDir);
+    try {
+      const data = this.readEmSettings();
+      const next = editChatAvatar(readChatAvatar(getPath(data, EM_PATH.miboChatAvatar)),change);
+      setPath(data, EM_PATH.miboChatAvatar,next);
+      atomicWrite(this.emSettingsPath, JSON.stringify(data, null, 2));
+      return next;
     } finally { release(); }
   }
 

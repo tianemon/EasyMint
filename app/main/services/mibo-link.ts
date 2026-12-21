@@ -1,3 +1,6 @@
+import { miBoHostUpdateQuery,miBoBundledRelease,miBoBundleOfferHeader,miBoBundleInstanceHeader } from "../../shared/mibo-host-update";
+import type { HostUpdateControl } from "./mibo-update-control";
+import { assertMiBoBundleUpload, MiBoBundleReceiveError, updateFolder, withUploadedMiBoBundle } from "./mibo-bundle-update";
 import {setTimeout as delay} from "node:timers/promises";
 import {exitAt} from "../../shared/mibo-file-throw";
 import { createHash, randomBytes, randomUUID, X509Certificate } from "node:crypto";
@@ -172,7 +175,7 @@ async function body(request: IncomingMessage, maxBytes = limit) {
   catch { throw new Error("MiBo 请求格式无效。"); }
 }
 
-export function rpcRequest<T>(base: string, route: string, credential?: string, data?: unknown, certificate?: string, timeout = 12_000): Promise<T> {
+export function rpcRequest<T>(base: string, route: string, credential?: string, data?: unknown, certificate?: string, timeout = 12_000, updateDeviceCredential?: string): Promise<T> {
   const address = new URL(route, parseMiBoAddress(base));
   const payload = data === undefined ? undefined : Buffer.from(JSON.stringify(data));
   return new Promise((resolve, reject) => {
@@ -181,6 +184,7 @@ export function rpcRequest<T>(base: string, route: string, credential?: string, 
       headers: {
         ...(credential ? { authorization: "Bearer " + credential } : {}),
         [platformHeader]: process.platform,
+        ...(updateDeviceCredential && (route === "/host-update/status" || route === "/host-update/restart-guard") ? { "x-easymint-update-device": updateDeviceCredential } : {}),
         ...(payload ? { "content-type": "application/json", "content-length": String(payload.length) } : {}),
       },
     }, res => {
@@ -231,7 +235,8 @@ export class MiBoLink {
   constructor(private readonly root: string, private readonly tls: { key: Buffer; cert: Buffer } | undefined,
     private readonly invoke: Handler, private readonly status: (clientId?: string) => Promise<unknown>,
     private readonly receiveTask: (deviceId: string, task: unknown) => void,
-    private readonly connected?: (deviceId: string) => void) {
+    private readonly connected?: (deviceId: string) => void,
+    private readonly hostUpdate?: HostUpdateControl) {
     this.fileStore=new MiBoFileStore(path.join(root,"mintbot","delivered-files"));
     this.db = new DatabaseSync(path.join(root, "mibo-links.sqlite"));
     this.db.exec("CREATE TABLE IF NOT EXISTS instance (id TEXT PRIMARY KEY, owner_id TEXT); CREATE TABLE IF NOT EXISTS clients (hash TEXT PRIMARY KEY, role TEXT NOT NULL, device TEXT NOT NULL, label TEXT NOT NULL, platform TEXT); CREATE TABLE IF NOT EXISTS events (id INTEGER PRIMARY KEY AUTOINCREMENT, channel TEXT NOT NULL, value TEXT)");
@@ -387,6 +392,7 @@ export class MiBoLink {
     } finally {this.fileUploads.delete(ticket);cancel.abort();}
   }
 
+  private receivingUpdateBundle=false;
   private async handle(req: IncomingMessage, res: ServerResponse) {
     if (req.url === "/health" && req.method === "GET") return response(res, 200, { result: true });
     if (req.url === "/pair" && req.method === "POST") {
@@ -396,7 +402,14 @@ export class MiBoLink {
       const record = z.object({ hash: z.string(), expiresAt: z.number(), access: z.object({ manage: z.boolean() }).optional() }).parse(JSON.parse(readFileSync(file, "utf8")));
       if (record.access?.manage !== true || record.expiresAt < Date.now() || digest(input.invite) !== record.hash) return response(res, 403, { error: "配对邀请无效或已过期。" });
       unlinkSync(file);
-      return response(res, 200, { result: this.pair(input.label, miBoDevicePlatform.safeParse(req.headers[platformHeader]).data) });
+      const platform = miBoDevicePlatform.safeParse(req.headers[platformHeader]).data;
+      const pair = this.pair(input.label, platform);
+      // Personal clients (including phones) can chat. A mobile/web pairing never needs a workstation key.
+      if (!platform) {
+        const {deviceCredential: _unused,...personal}=pair;
+        return response(res,200,{result:personal});
+      }
+      return response(res,200,{result:pair});
     }
     const client = this.client(req);
     if(req.url?.startsWith("/file-upload/") && req.method==="PUT") {
@@ -416,6 +429,70 @@ export class MiBoLink {
       return response(res,200,{result:true});
     }
     if (client?.role !== "desktop") return response(res, 401, { error: "请先配对 MiBo。" });
+    if(req.url==="/host-update/restart-guard"&&req.method==="POST"&&process.env.EASYMINT_MIBO_SPLIT_WORKER==="1"){
+      if(!this.tls&&["forwarded","x-forwarded-for","x-forwarded-proto"].some(name=>req.headers[name]!==undefined)&&
+        !(process.env.EASYMINT_MIBO_MOBILE_TRUST_TLS_PROXY==="1"&&req.headers["x-forwarded-proto"]==="https"))
+        return response(res,403,{error:"需要可信连接"});
+      const proof=req.headers["x-easymint-update-device"];
+      if(req.headers.origin!==undefined||typeof proof!=="string"||proof.length<24||proof.length>512||
+        !this.db.prepare("SELECT 1 FROM clients c JOIN clients d ON d.device=c.device AND d.role='device' AND d.hash=? WHERE c.device=? AND c.role='desktop' AND c.can_manage=1").get(digest(proof),client.device))
+        return response(res,403,{error:"此操作需要已配对桌面的管理权限"});
+      const {instanceId}=z.object({instanceId:z.uuid()}).strict().parse(await body(req,1024));
+      if(instanceId!==this.instanceId)return response(res,409,{error:"MiBo 主机已切换"});
+      const {splitGuardManagement}=await import("./mibo-update-control");
+      return (await splitGuardManagement({deviceId:client.device,instanceId})).ok?response(res,200,{result:true}):response(res,409,{error:"无法确认更新监控可重启"});
+    }
+    const bundlePut=req.method==="PUT" && req.url==="/host-update/bundle";
+    if (bundlePut || (req.method==="POST" && req.url==="/host-update/status")) {
+      if (this.hostUpdate?.protocol!==2) return response(res,404,{error:"此主机尚未安装随包更新协议。"});
+      const proof=req.headers["x-easymint-update-device"];
+      if (req.headers.origin!==undefined || typeof proof!=="string" || proof.length>512 || proof.length<24)
+        return response(res,403,{error:"此操作需要已配对桌面端的设备凭据。"});
+      const forwarded=req.headers["x-forwarded-for"]!==undefined||req.headers["x-forwarded-proto"]!==undefined||req.headers.forwarded!==undefined;
+      const bound=this.http.address();
+      const local=bound&&typeof bound!=="string"&&loopback(bound.address)&&loopback(req.socket.remoteAddress??"");
+      const trusted=process.env.EASYMINT_MIBO_MOBILE_TRUST_TLS_PROXY==="1"&&req.headers["x-forwarded-proto"]==="https";
+      if(!this.tls && !(local&&(!forwarded||trusted))) return response(res,403,{error:"主机更新需要加密连接。"});
+      const authorized=()=>this.client(req)?.device===client.device && !!this.access(client.device) &&
+        !!this.db.prepare("SELECT 1 FROM clients WHERE device=? AND role='device' AND hash=?").get(client.device,digest(proof));
+      if(!authorized()) return response(res,403,{error:"桌面端配对已失效或设备凭据不匹配。"});
+      if(bundlePut){
+        if(req.headers[miBoBundleInstanceHeader]!==this.instanceId)return response(res,409,{error:"MiBo 主机已切换。"});
+        const header=req.headers[miBoBundleOfferHeader];
+        if(typeof header!=="string" || header.length>1024 || !/^[A-Za-z0-9_-]+$/u.test(header))
+          return response(res,400,{error:"缺少 MiBo 随包版本清单。"});
+        const bundle=miBoBundledRelease.parse(JSON.parse(Buffer.from(header,"base64url").toString("utf8")));
+        assertMiBoBundleUpload(req,bundle);
+        if(this.receivingUpdateBundle)return response(res,409,{error:"主机正在接收更新包，请重新检查状态。"});
+        this.receivingUpdateBundle=true;
+        const send=this.hostUpdate;
+        let assigned:string|undefined,lastReport=0;
+        try {
+          if(send.progress){
+            const receiving=await send(client.device,this.instanceId,bundle,undefined,{progress:true,update:{kind:"receive"}});
+            if(!receiving.updateId)return response(res,409,{error:"主机正在接收或安装 MiBo 更新，请重新检查状态。"});
+            assigned=receiving.updateId;
+          }
+          const result=await withUploadedMiBoBundle(updateFolder(this.root),req,bundle,assigned,authorized,count=>{
+            if(!assigned || Date.now()-lastReport<180)return;
+            lastReport=Date.now();
+            void send(client.device,this.instanceId,undefined,undefined,{update:{kind:"bytes",updateId:assigned,receivedBytes:count}}).catch(()=>{});
+          },id=>send(client.device,this.instanceId,bundle,id));
+          return response(res,200,{result});
+        }catch(error){
+          if(assigned)await send(client.device,this.instanceId,undefined,undefined,
+            {update:{kind:"receive-failed",updateId:assigned,reason:error instanceof MiBoBundleReceiveError?error.reason:"storage"}}).catch(()=>{});
+          if(!res.destroyed)throw error;
+          return;
+        }finally{this.receivingUpdateBundle=false;}
+      }
+      const {instanceId,bundle,progress,components}=miBoHostUpdateQuery.parse(await body(req,2048));
+      if(instanceId!==this.instanceId)return response(res,409,{error:"MiBo 主机已切换。"});
+      if(!authorized())return response(res,403,{error:"桌面端配对已失效。"});
+      const result=await this.hostUpdate(client.device,instanceId,bundle,undefined,{
+        ...(progress&&this.hostUpdate.progress?{progress}:{}),...(components&&this.hostUpdate.components?{components}:{})});
+      return response(res,200,{result});
+    }
     if(req.url?.startsWith("/files/") && req.method==="GET") {
       const id=z.uuid().parse(req.url.slice("/files/".length));
       const file=z.object({path:z.string(),name:z.string(),size:z.number(),sha256:z.string()}).parse(await this.invoke("delivery-download",[id],client.device));
@@ -428,7 +505,10 @@ export class MiBoLink {
       const status = z.record(z.string(), z.unknown()).parse(await this.status(client.device));
       const access = this.access(client.device);
       if (!access) return response(res, 401, { error: "设备配对已解除。" });
-      return response(res, 200, { result: { ...status, ownerId: this.ownerId, access } });
+      const guard=process.env.EASYMINT_MIBO_SPLIT_WORKER==="1"&&(await import("./mibo-update-control")).splitGuardState();
+      const mayRestart=guard&&guard.ok&&!!this.db.prepare("SELECT 1 FROM clients WHERE device=? AND role='desktop' AND can_manage=1").get(client.device);
+      return response(res, 200, { result: { ...status, ...(guard?{hostGuardVersion:guard.version}:{}),
+        ...(mayRestart?{hostGuardRestartAvailable:1}:{}), ownerId: this.ownerId, access } });
     }
     if (req.url === "/chat" && req.method === "POST") {
       const request = miboRequest.parse(await body(req));
@@ -471,12 +551,16 @@ export class MiBoLink {
         if(!trustedProxy&&!(local&&request.method!=="voice-mobile"))return response(res,403,{error:"全双工通话需要加密的 MiBo 连接。"});
       }
       const connections = miboConnectionMethods.some(method => method === request.method);
-      if ((connections || request.method === "save-host-web-settings" || request.method === "save-providers") && !this.tls) {
+      const displayRequested=request.method==="view" && request.args[1]===true;
+      if ((connections || displayRequested || request.method === "save-host-web-settings" || request.method === "save-providers") && !this.tls) {
         const bound = this.http.address();
         const local = bound && typeof bound !== "string" && loopback(bound.address) && loopback(req.socket.remoteAddress ?? "");
         const forwarded = req.headers["x-forwarded-for"] !== undefined || req.headers["x-forwarded-proto"] !== undefined || req.headers.forwarded !== undefined;
         const trustedProxy = process.env.EASYMINT_MIBO_MOBILE_TRUST_TLS_PROXY === "1" && req.headers["x-forwarded-proto"] === "https";
-        if (!local || (forwarded && !trustedProxy)) return response(res, 403, { error: connections ? "管理机器人需要加密的 MiBo 连接。" : "保存主机 API Key 需要加密的 MiBo 连接。" });
+        if (!local || (forwarded && !trustedProxy)) {
+          if(displayRequested) request.args[1]=false; // Still serve the ordinary chat.
+          else return response(res, 403, { error: connections ? "管理机器人需要加密的 MiBo 连接。" : "保存主机 API Key 需要加密的 MiBo 连接。" });
+        }
       }
       const managesHost = connections || ["persona-settings", "save-persona-settings", "reset-personalization", "preview-persona", "configure", "save-profile", "save-providers", "copy-provider", "follow-ups", "follow-up-settings", "voice-mobile", "host-web-settings", "save-host-web-settings"].includes(request.method);
       if (managesHost && !access.manage) return response(res, 403, { error: "请从管理设备修改 MiBo 设置。" });

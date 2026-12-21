@@ -25,12 +25,13 @@
       ${IShellLink::GetIconLocation} $1 '(.r4,${NSIS_MAX_STRLEN},.r5).r3'
       StrCmp $3 0 0 releaseFile
       StrCmp $5 0 0 releaseFile
-      ; Empty or EXE index 0 is the legacy default. An already migrated or
-      ; user-chosen icon is left as is (no Save, no shortcut timestamp churn).
+      ; Empty, the embedded EXE icon and the previous M default are installer-owned choices.
+      ; Retain any explicitly selected dark/legacy or custom icon.
       StrCmp $4 "" update
-      StrCmp $4 "$appExe" 0 releaseFile
+      StrCmp $4 "$appExe" update
+      StrCmp $4 "$INSTDIR\resources\EasyMint-icon-v2.ico" 0 releaseFile
       update:
-      ${IShellLink::SetIconLocation} $1 '("$INSTDIR\resources\EasyMint-icon-v2.ico",0).r3'
+      ${IShellLink::SetIconLocation} $1 '("$INSTDIR\resources\EasyMint-icon-v3.ico",0).r3'
       StrCmp $3 0 0 releaseFile
       ${IPersistFile::Save} $2 '(r0,1).r3'
       StrCmp $3 0 0 releaseFile
@@ -51,14 +52,14 @@
 !macroend
 
 !macro customInstall
-  ${if} ${FileExists} "$INSTDIR\resources\EasyMint-icon-v2.ico"
+  ${if} ${FileExists} "$INSTDIR\resources\EasyMint-icon-v3.ico"
     Push "$newStartMenuLink"
     Call EasyMintUpdateLinkIcon
     Push "$newDesktopLink"
     Call EasyMintUpdateLinkIcon
     ; SHCNE_UPDATEITEM, SHCNF_PATHW. Refresh just the installed EXE and ICO;
     ; no Explorer restart, icon-cache deletion or changes to taskbar pins.
-    System::Call 'shell32::SHChangeNotify(i 0x2000, i 0x0005, w "$INSTDIR\resources\EasyMint-icon-v2.ico", p 0)'
+    System::Call 'shell32::SHChangeNotify(i 0x2000, i 0x0005, w "$INSTDIR\resources\EasyMint-icon-v3.ico", p 0)'
     System::Call 'shell32::SHChangeNotify(i 0x2000, i 0x0005, w "$appExe", p 0)'
   ${endif}
 !macroend

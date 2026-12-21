@@ -1,5 +1,4 @@
 import {createMintPinTool} from "./mint-pin-tool";
-import { stripSelectionContext } from "../../shared/page-state";
 /**
  * Pi 单会话封装 — create/resume/prompt/steer/abort/dispose
  *
@@ -305,31 +304,7 @@ async function buildSession(
         const withoutOldMemory = <T extends { role: string }>(messages: T[]) => messages.filter(message =>
           message.role !== "custom" || !("customType" in message) || message.customType !== "easymint_memory");
         pi.on("context", async event => {
-          const chat = withoutOldMemory(event.messages);
-          let answered = chat.length - 1;
-          for (; answered >= 0; answered--) {
-            const message = chat[answered];
-            if (message?.role === "assistant" &&
-                (message.stopReason === "stop" || message.stopReason === "error" || message.stopReason === "aborted")) break;
-          }
-          // Saved selections still support replay and retry. Only the current
-          // question and its tool loop receive the original selection from Pi.
-          const messages = chat.map((message, index) => {
-            if (index >= answered || message.role !== "user") return message;
-            if (typeof message.content === "string") {
-              const content = stripSelectionContext(message.content);
-              return content === message.content ? message : { ...message, content };
-            }
-            let changed = false;
-            const content = message.content.map(block => {
-              if (block.type !== "text") return block;
-              const text = stripSelectionContext(block.text);
-              if (text === block.text) return block;
-              changed = true;
-              return { ...block, text };
-            });
-            return changed ? { ...message, content } : message;
-          });
+          const messages = withoutOldMemory(event.messages);
           if (memoryPrompt !== undefined && opts.getMemoryReference) {
             try {
               const content = await opts.getMemoryReference(memoryPrompt);

@@ -1191,3 +1191,18 @@ it("does not show group configuration on personal WeChat even when other platfor
   await open("feishu");
   expect(byText("mintbot.connections.groupGeneral")).toBeDefined();
 });
+
+it("places the confirmed platform display switch below the connection panels, absent on legacy hosts",async()=>{
+  const find=()=>container.querySelector<HTMLButtonElement>(`[role="switch"][aria-label="${uiText("mintbot.connections.showPlatformChat")}"]`);
+  await render();expect(find()).toBeNull();
+  await act(async()=>root.render(null));
+  const result=(enabled:boolean,revision:number)=>({...snapshot(qq,weixin),platformChatDisplay:{enabled,revision}});
+  read.mockResolvedValue(result(false,0));save.mockResolvedValueOnce(result(true,1)).mockResolvedValueOnce(result(false,2));
+  await render();
+  expect(find()?.getAttribute("aria-checked")).toBe("false");
+  expect(activePanel().compareDocumentPosition(find()!) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  await act(async()=>find()!.click());
+  expect(save).toHaveBeenLastCalledWith({id:"chat-display",instanceId:"host",revision:0,enabled:true});
+  expect(find()?.getAttribute("aria-checked")).toBe("true");
+  await act(async()=>find()!.click());expect(find()?.getAttribute("aria-checked")).toBe("false");
+});

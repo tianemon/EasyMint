@@ -13,7 +13,7 @@ const fs = require("node:fs");
 const { execFile } = require("node:child_process");
 const { promisify } = require("node:util");
 const esbuild = require("esbuild");
-const { packageMiBo, resolveMiBoVersion } = require("./package-mibo.cjs");
+const { packageMiBo, resolveMiBoVersion, resolveMiBoGuardVersion } = require("./package-mibo.cjs");
 
 const ROOT = path.join(__dirname, "..");
 
@@ -36,8 +36,10 @@ const EXTERNALS = [
   "electron-updater",
   "@aws-sdk/*",
   "archiver",
+  "tar-stream",
   "unzipper",
   "pdf-parse",
+  "@napi-rs/canvas",
   "mammoth",
   "exceljs",
   "dompurify",
@@ -151,7 +153,8 @@ function miboHostOptions(overrides = {}) {
   return mainOptions({
     entryPoints: [path.join(ROOT, "app/main/mibo-host-entry.ts")],
     outfile: path.join(ROOT, "app/main/dist/mibo-host.cjs"),
-    define: { "process.env.EASYMINT_STANDALONE": '"true"', __MIBO_BUILD_VERSION__: JSON.stringify(resolveMiBoVersion()) },
+    define: { "process.env.EASYMINT_STANDALONE": '"true"', __MIBO_BUILD_VERSION__: JSON.stringify(resolveMiBoVersion()),
+      __MIBO_GUARD_VERSION__:JSON.stringify(resolveMiBoGuardVersion()) },
     external: EXTERNALS.filter(name => name !== "electron"),
     plugins: [{
       name: "mibo-node-platform",
@@ -168,7 +171,7 @@ function miboHostOptions(overrides = {}) {
 async function buildMiBoHost(overrides = {}) {
   const options = miboHostOptions(overrides);
   const result = await esbuild.build(options);
-  await packageMiBo(options.outfile, JSON.parse(options.define.__MIBO_BUILD_VERSION__));
+  await packageMiBo(options.outfile, JSON.parse(options.define.__MIBO_BUILD_VERSION__),JSON.parse(options.define.__MIBO_GUARD_VERSION__));
   return result;
 }
 

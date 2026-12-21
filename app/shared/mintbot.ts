@@ -31,6 +31,7 @@ export interface MintBotProfile {
 
 export interface MintBotQuote {ref:string;role:"user"|"assistant";text:string;truncated?:true}
 export interface MintBotMessage {
+  platform?: "qq" | "weixin";
   quote?:MintBotQuote;
   role: "user" | "assistant";
   requestId?: string;
@@ -105,6 +106,10 @@ export interface MintBotTopicView {
 
 export type MintBotPinnedChecklist=import("./pin-checklist").PinChecklist & { id:string;ref:string;pinEdge?:MintBotPinEdge };
 export interface MintBotView extends MintBotBoundary, MintBotHistoryPage {
+  /** Display-only: never replicated as ordinary chat or injected into model/voice context. */
+  chatDisplayLimit?:number;
+  platformMessages?: MintBotChatMessage[];
+  hasOlderPlatformMessages?: boolean;
   profile: MintBotProfile;
   /** Absent on hosts predating conversation pins. */
   supportsTodos?:true;
@@ -127,6 +132,7 @@ export interface MintBotView extends MintBotBoundary, MintBotHistoryPage {
 }
 
 export interface MintBotApi {
+  chatAvatar?:import("./mibo-chat-avatar").MiBoChatAvatarApi;
   petPreviewAsset?(style:MintBotStyle):Promise<ArrayBuffer>;
   desktopCompanion?: import("./mibo-desktop-companion").MiBoDesktopCompanionApi;
   voiceAlpha?: import("./mibo-voice").MintBotVoiceAlpha;
@@ -166,7 +172,7 @@ export interface MintBotApi {
   onOpenSettings(listener: () => void): () => void;
   openSetupChat(prompt: string): Promise<void>;
   onSetupPrompt(listener: (prompt: string) => void): () => void;
-  view(historyLimit?: number): Promise<MintBotView>;
+  view(historyLimit?: number,includePlatform?:true): Promise<MintBotView>;
   cachedHistory(instanceId: string, historyLimit?: number): Promise<MintBotCachedHistory | undefined>;
   models(): Promise<MintBotModel[]>;
   providers(): Promise<import("./platform-presets").ApiProvidersData>;
@@ -178,7 +184,7 @@ export interface MintBotApi {
   cancelWeixinLogin(input: import("./mibo-connections").MiBoWeixinLoginCancel): Promise<import("./mibo-connections").MiBoHostConnections>;
   hostConnections(): Promise<import("./mibo-connections").MiBoHostConnections>;
   hostGroupResources(input: import("./mibo-group-resources").GroupResourceTarget & import("./mibo-group-resources").GroupResourceAction): Promise<import("./mibo-group-resources").GroupResources>;
-  saveHostConnection(input: import("./mibo-connections").MiBoSaveHostConnection | import("./mibo-connections").MiBoSaveGroupDefaults): Promise<import("./mibo-connections").MiBoHostConnections>;
+  saveHostConnection(input: import("./mibo-connections").MiBoSaveHostConnection | import("./mibo-connections").MiBoSaveGroupDefaults | import("./mibo-connections").MiBoSaveDisplayPreference): Promise<import("./mibo-connections").MiBoHostConnections>;
   recognizeConnectionImage?(png: ArrayBuffer): Promise<Array<{ text: string; confidence: number; x: number; y: number; width: number; height: number }> | null>;
   clearHostConnectionHistory(input: import("./mibo-connections").MiBoClearHostConnectionHistory): Promise<import("./mibo-connections").MiBoHostConnections>;
   hostWebSettings(): Promise<import("./web-access").MiBoWebStatus>;
@@ -326,6 +332,8 @@ export interface MintBotTaskRun extends MintBotTaskSummary {
   followUpDay?: string;
   result?: string;
   error?: string;
+  /** Older execution peers omit pagination; capped values must not be called complete. */
+  legacyCoverage?:{result:boolean;error:boolean;reports:boolean};
   requestId?: string;
   /** Durable inputs for a new execution of this same task. Host-only. */
   handoffMaterials?: string;

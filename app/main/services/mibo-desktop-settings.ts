@@ -10,10 +10,9 @@ import { atomicWrite } from "./native-config-storage";
 export const miboLanTarget = z.object({ host: z.ipv4(), port: z.number().int().min(1).max(65535).default(47779) }).strict();
 export type MiBoLanTarget = z.infer<typeof miboLanTarget>;
 
-const target = z.discriminatedUnion("mode", [
-  z.object({ mode: z.literal("local"), lan: miboLanTarget.optional() }),
-  miboConnectionData.extend({ mode: z.literal("remote"), url: z.string(), certificate: z.string().optional() }),
-]);
+export const miBoLocalTarget=z.object({ mode: z.literal("local"), lan: miboLanTarget.optional() });
+export const miBoRemoteTarget=miboConnectionData.extend({ mode: z.literal("remote"), url: z.string(), certificate: z.string().optional() });
+const target = z.discriminatedUnion("mode", [miBoLocalTarget,miBoRemoteTarget]);
 const settings = z.object({ target: target.optional(), enabled: z.boolean().default(true), paused: z.boolean().optional() });
 export type MiBoDesktopSettings = z.infer<typeof settings>;
 

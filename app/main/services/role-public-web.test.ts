@@ -173,3 +173,30 @@ describe("Doubao page extraction", () => {
     expect(request).toHaveBeenCalledTimes(1);
   });
 });
+
+it("can retrieve the tail beyond the old web fetch cutoff and refuses mixing changed pages", async () => {
+  const dir = mkdtempSync(path.join(tmpdir(), "em-web-pages-"));
+  const url = "https://example.org/guide";
+  const raw = "首".repeat(53_000) + "END";
+  let content = raw;
+  vi.stubEnv("EASYMINT_HOME", dir);
+  vi.stubGlobal("fetch", vi.fn(async () => Response.json({ results: [{raw_content:content}] })));
+  try {
+    writeFileSync(path.join(dir,"em-settings.json"), JSON.stringify({capabilities:{web:{apiKey:"fixture"}}}));
+    const texts: string[] = [];
+    let offset: number | undefined;
+    let revision: string | undefined;
+    do {
+      const page: string = await webFetch({url,offset,revision},undefined,true);
+      const marker = /\n\n\[还有正文：使用 offset=(\d+)、revision=(\w+) 继续。\]$/.exec(page);
+      texts.push(page.slice(page.indexOf("\n") + 1, marker?.index ?? page.length));
+      offset = marker ? Number(marker[1]) : undefined;
+      revision = marker?.[2];
+    } while (offset !== undefined);
+    expect(texts.join("")).toBe(raw);
+    const page = await webFetch({url},undefined,true);
+    const match = /offset=(\d+)、revision=(\w+)/.exec(page)!;
+    content += "changed";
+    await expect(webFetch({url,offset:Number(match[1]),revision:match[2]},undefined,true)).rejects.toThrow("已经变化");
+  } finally { vi.unstubAllEnvs(); vi.unstubAllGlobals(); rmSync(dir, { recursive: true, force: true }); }
+});

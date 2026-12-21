@@ -1,4 +1,6 @@
-import type { ReactNode } from 'react';
+import { Formula } from './Formula';
+import { createContext, useContext, type ReactNode } from 'react';
+export const UserMarkdownInput = createContext(false);
 import type { Token } from 'marked';
 import { decodeEntities, safeHref } from '../../../core/markdown/parse';
 import { Icon } from '../icons';
@@ -13,13 +15,17 @@ function children(token: Token, keyPrefix: string): ReactNode {
 
 /** 行内 token → React 节点。不用 dangerouslySetInnerHTML：CSP 无 unsafe-inline，且避免原始 HTML 注入。 */
 export function InlineTokens({ tokens, keyPrefix = 'i' }: { tokens: Token[]; keyPrefix?: string }): React.ReactElement {
+  const userInput = useContext(UserMarkdownInput);
   return (
     <>
       {tokens.map((token, index) => {
         const t = loose(token);
         const key = `${keyPrefix}-${index}`;
         switch (token.type) {
+          case "inlineMath": return <Formula key={key} token={t} />;
           case 'text':
+            if (Array.isArray(t.tokens)) return <span key={key}>{children(token, key)}</span>;
+            return <span key={key}>{decodeEntities(String(t.text ?? t.raw ?? ''))}</span>;
           case 'escape':
             return <span key={key}>{decodeEntities(String(t.text ?? t.raw ?? ''))}</span>;
           case 'strong':
@@ -43,7 +49,7 @@ export function InlineTokens({ tokens, keyPrefix = 'i' }: { tokens: Token[]; key
           }
           case 'image': {
             const href = safeHref(String(t.href ?? ''));
-            return href
+            return href && !userInput
               ? <img key={key} className="md-image" src={href} alt={String(t.text ?? '')} />
               : <span key={key} className="md-image-fallback">{String(t.text ?? '图片')}</span>;
           }

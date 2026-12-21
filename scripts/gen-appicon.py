@@ -140,12 +140,16 @@ def main() -> int:
         flat = square_master(DARK_SOURCE, work)
         light_svg = work / "light.svg"
         read_artwork(LIGHT_SOURCE).write(light_svg, encoding="utf-8")
-        light_dock = inset_art(render(light_svg, work / "light-artwork.png"), DOCK_INSET)
+        light_artwork = render(light_svg, work / "light-artwork.png")
+        light_dock = inset_art(light_artwork, DOCK_INSET)
         light_dock.save(ROOT / "assets/appicon-light.png", optimize=True)
         inset_art(artwork, DOCK_INSET).save(ROOT / "assets/appicon-dark.png", optimize=True)
-        desktop = inset_art(artwork, DESKTOP_INSET)
+        desktop = inset_art(light_artwork, DESKTOP_INSET)
+        dark_desktop = inset_art(artwork, DESKTOP_INSET)
         desktop.save(ROOT / "assets/icon.png", optimize=True)
+        dark_desktop.save(ROOT / "assets/icon-dark.png", optimize=True)
         write_ico(desktop, ICO_SIZES, ROOT / "assets/icon.ico")
+        write_ico(dark_desktop, ICO_SIZES, ROOT / "assets/icon-dark.ico")
         flat.save(ROOT / "resources/em-mobile-web/assets/appicon.png", optimize=True)
 
         if args.icns:
@@ -155,7 +159,7 @@ def main() -> int:
             build_icns(flat_path, ROOT / "assets/icon.icns", work)
             build_icns(dock_path, ROOT / "assets/icon-volume.icns", work)
 
-        desktop.resize((256, 256), Image.Resampling.LANCZOS).save(ROOT / "docs/assets/icon.png", optimize=True)
+        dark_desktop.resize((256, 256), Image.Resampling.LANCZOS).save(ROOT / "docs/assets/icon.png", optimize=True)
 
         if args.mobile:
             mobile = args.mobile

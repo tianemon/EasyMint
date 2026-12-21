@@ -15,7 +15,7 @@ export interface InboxRow {
 }
 export type GroupRef = { channel: string; account: string; groupId: string };
 interface Incoming extends Omit<InboxRow,"id"> {
-  account: string; fingerprint: string; legacyFingerprint?: string; owner: boolean; route?: string; groupId?: string;
+  account: string; fingerprint: string; legacyFingerprint?: string; owner: boolean; chatGeneration?:string; route?: string; groupId?: string;
 }
 
 /** One host writer. Keep receipts separate from Pi: only selected turns enter the main context. */
@@ -61,6 +61,8 @@ export class ChannelHistory {
         UPDATE messages SET state='pending' WHERE state IN ('processing','media');
         UPDATE messages SET state='failed' WHERE state='isolated';
       `);
+      if (!db.prepare("PRAGMA table_info(messages)").all().some(column => column.name === "chat_generation"))
+        db.exec("ALTER TABLE messages ADD COLUMN chat_generation TEXT");
       if (!db.prepare("PRAGMA table_info(messages)").all().some(column => column.name === "group_id")) {
         // Legacy QQ peer IDs are typed. Other providers' old IDs cannot distinguish a DM from a group.
         db.exec(`BEGIN IMMEDIATE;
@@ -72,6 +74,8 @@ export class ChannelHistory {
       const columns = db.prepare("PRAGMA table_info(messages)").all();
       if (!columns.some(column => column.name === "image_count")) db.exec("ALTER TABLE messages ADD COLUMN image_count INTEGER NOT NULL DEFAULT 0");
       if (!columns.some(column => column.name === "images")) db.exec("ALTER TABLE messages ADD COLUMN images TEXT");
+      if (!columns.some(column => column.name === "delivery_error")) db.exec("ALTER TABLE messages ADD COLUMN delivery_error TEXT");
+      if (!columns.some(column => column.name === "local_output")) db.exec("ALTER TABLE messages ADD COLUMN local_output TEXT");
       if (!db.prepare("PRAGMA table_info(group_summary)").all().some(column => column.name === "through_row")) {
         db.exec("ALTER TABLE group_summary ADD COLUMN through_row INTEGER NOT NULL DEFAULT 0");
       }
@@ -191,6 +195,17 @@ export class ChannelHistory {
     return { page, through, summary: row?.summary as string | undefined };
   }
 
+  privateContext(channel: string, account: string, sender: string, peer: string, firstId: string, currentId: string) {
+    return (this.open()?.prepare(`
+      SELECT text AS user, coalesce(reply,'') AS assistant FROM messages
+      WHERE channel=? AND account=? AND sender=? AND peer=? AND owner=0 AND group_id IS NULL
+        AND state IN ('sent','noted')
+        AND rowid>=(SELECT rowid FROM messages WHERE id=?)
+        AND rowid<(SELECT rowid FROM messages WHERE id=?)
+      ORDER BY rowid
+    `).all(channel,account,sender,peer,firstId,currentId) ?? []) as { user:string; assistant:string }[];
+  }
+
   /** Move the active context checkpoint; raw history and deduplication receipts stay intact. */
   saveGroupSummary({ channel, account, groupId }: GroupRef, through: number, summary: string) {
     this.open()!.prepare(`
@@ -226,15 +241,15 @@ export class ChannelHistory {
     const id = randomUUID();
     const { channel, account, fingerprint, legacyFingerprint, sender, peer, owner, text, received, route } = input;
     const result = this.open(true)!.prepare(`
-      INSERT INTO messages(id,channel,account,fingerprint,sender,peer,owner,text,received,state,route,group_id,image_count)
-      SELECT ?,?,?,?,?,?,?,?,?,?,?,?,? WHERE NOT EXISTS(
+      INSERT INTO messages(id,channel,account,fingerprint,sender,peer,owner,text,received,state,route,group_id,image_count,chat_generation)
+      SELECT ?,?,?,?,?,?,?,?,?,?,?,?,?,? WHERE NOT EXISTS(
         SELECT 1 FROM cleared WHERE channel=? AND account=? AND fingerprint IN (?,?)
       ) AND NOT EXISTS(
         SELECT 1 FROM messages WHERE channel=? AND account=? AND fingerprint=?
       ) ON CONFLICT(channel,account,fingerprint) DO NOTHING
     `).run(id, channel, account, fingerprint, sender, peer, Number(owner), text, received,
       owner ? input.imageCount ? "media" : "pending" : "isolated", owner && route ? this.store.sealRoute(id, route) : null, input.groupId ?? null,
-      input.imageCount ?? 0,
+      input.imageCount ?? 0, input.chatGeneration ?? null,
       channel, account, fingerprint, legacyFingerprint ?? null, channel, account, legacyFingerprint ?? null);
     return result.changes ? id : undefined;
   }
@@ -279,28 +294,62 @@ export class ChannelHistory {
     return typeof route === "string" ? this.store.openRoute(id, route) : undefined;
   }
 
+  bindChatGeneration(id:string,generation:string) {
+    this.open()?.prepare("UPDATE messages SET chat_generation=? WHERE id=? AND owner=1 AND group_id IS NULL AND state='processing' AND chat_generation IS NULL").run(generation,id);
+  }
+
+  // Only expose verified owner DMs and their real delivery records. Old receipts need a journal marker
+  // belonging to this generation; never guess the owner/generation from a timestamp.
+  displayed(channel:"qq"|"weixin", account:string, sender:string, generation:string, legacyIds:string[], limit:number) {
+    const rows=this.open()?.prepare(`
+      WITH scoped AS (
+        SELECT id,received,text,state,reply,replied,image_count,delivery_error,local_output FROM messages
+        WHERE channel=? AND account=? AND sender=? AND owner=1 AND group_id IS NULL AND state!='cancelled' AND
+        (chat_generation=? OR (chat_generation IS NULL AND id IN (SELECT value FROM json_each(?))))
+      )
+      SELECT id,received AS timestamp,text,image_count AS images,'user' AS role,NULL AS delivery_error FROM scoped
+      UNION ALL
+      SELECT id,coalesce(replied,received) AS timestamp,reply AS text,0 AS images,'assistant' AS role,
+        CASE WHEN state='sent' THEN NULL ELSE coalesce(delivery_error,'未确认送达，已保留原回复') END AS delivery_error FROM scoped
+      WHERE state IN ('sent','failed','unknown') AND reply IS NOT NULL
+      UNION ALL
+      SELECT id||'/local',coalesce(replied,received)+1 AS timestamp,local_output AS text,0 AS images,
+        'assistant' AS role,'仅保存在 EasyMint，未再次发往平台' AS delivery_error
+      FROM scoped WHERE local_output IS NOT NULL
+      ORDER BY timestamp DESC, id DESC, role ASC LIMIT ?
+    `).all(channel,account,sender,generation,JSON.stringify(legacyIds),limit)??[];
+    return rows.map(row=>({ref:generation+":platform/"+row.id+"/"+row.role, role:row.role as "user"|"assistant",
+      platform:channel,timestamp:Number(row.timestamp),text:String(row.text),
+      ...(typeof row.delivery_error==="string" ? {issue:row.delivery_error} : {}),
+      ...(Number(row.images)>0 ? {attachments:"[图片 × "+Number(row.images)+"]"} : {})}));
+  }
+
   beginReply(id: string, reply: string) {
     return !!this.open()?.prepare(`UPDATE messages SET state='sending',reply=?,route=NULL,images=NULL
       WHERE id=? AND state IN ('processing','isolated')`).run(reply,id).changes;
   }
 
-  finish(id: string, state: "sent" | "failed" | "unknown" | "noted") {
-    this.db?.prepare(`UPDATE messages SET state=?,replied=?,route=NULL,images=NULL
-      WHERE id=? AND state IN ('sending','processing','isolated')`).run(state,state==="sent" ? Date.now() : null,id);
+  saveLocalOutput(id:string,text:string) {
+    this.db?.prepare(`UPDATE messages SET local_output=? WHERE id=? AND owner=1 AND group_id IS NULL
+      AND state IN ('processing','sent','unknown','failed')`).run(text,id);
+  }
+
+  finish(id: string, state: "sent" | "failed" | "unknown" | "noted", deliveryError?:string) {
+    this.db?.prepare(`UPDATE messages SET state=?,replied=CASE WHEN reply IS NOT NULL THEN ? ELSE NULL END,
+      delivery_error=?,route=NULL,images=NULL WHERE id=? AND state IN ('sending','processing','isolated')`)
+      .run(state,Date.now(),deliveryError??null,id);
   }
 
   read(channel: string, account: string, sender: string, query: string, limit: number, peer?: string, except?: string) {
     // A turn must not consume a later queued message as if it were already part of history.
     const rows = this.open()?.prepare(`
-      SELECT id,channel,sender,peer,received,text,reply,replied,state FROM messages
+      SELECT id,channel,sender,peer,received,text,reply,replied,state,delivery_error AS deliveryError,local_output AS localOutput FROM messages
       WHERE channel=? AND account=? AND sender=? AND owner=1
         AND (? IS NULL OR rowid < (SELECT rowid FROM messages WHERE id=?))
-        AND (? IS NULL OR peer=?) AND (instr(lower(text),lower(?)) OR instr(lower(reply),lower(?)))
+        AND (? IS NULL OR peer=?) AND (instr(lower(text),lower(?)) OR instr(lower(reply),lower(?)) OR instr(lower(local_output),lower(?)))
       ORDER BY received DESC,rowid DESC LIMIT ?
-    `).all(channel,account,sender,except ?? null,except ?? null,peer ?? null,peer ?? null,query,query,limit) ?? [];
-    const max = limit === 1 ? 8000 : 2000;
-    return rows.map(row => ({ ...row, text: String(row.text).slice(0,max),
-      reply: typeof row.reply === "string" ? row.reply.slice(0,max) : undefined,
-      truncated: String(row.text).length > max || String(row.reply).length > max })).reverse();
+    `).all(channel,account,sender,except ?? null,except ?? null,peer ?? null,peer ?? null,query,query,query,limit) ?? [];
+    return rows.map(row => ({ ...row, text: String(row.text),
+      reply: typeof row.reply === "string" ? row.reply : undefined, truncated:false })).reverse();
   }
 }

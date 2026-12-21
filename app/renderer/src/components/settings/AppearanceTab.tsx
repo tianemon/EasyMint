@@ -6,6 +6,7 @@ import { useThemeStore } from "../../stores/theme-store";
 import { GlowGroupManager } from "./GlowGroupManager";
 import {ComposerGlowColorSettings} from "./ComposerGlowColorSettings";
 import { ColorPickerField } from "../ColorPicker";
+import { DesktopAppIconSettings } from "./DesktopAppIconSettings";
 
 /** 界面设置:界面语言、聊天/界面字体缩放与状态指示光效 */
 export function AppearanceTab(): JSX.Element {
@@ -212,6 +213,7 @@ export function AppearanceTab(): JSX.Element {
           </div>
         </div>
       </section>
+      <DesktopAppIconSettings />
     </div>
   );
 }

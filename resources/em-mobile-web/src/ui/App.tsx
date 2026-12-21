@@ -16,6 +16,9 @@ import type { AskAnswer, ComposerControl, ConnectionStatus, Page } from '../core
 import type { ShellLog } from '../core/types';
 import type { DisplayMessage } from '../core/messages';
 import { snapshotMessagesWithBuffer } from '../core/messages';
+import { optimizeProjectPrompt, parseAccountUsage } from '../core/project-extras';
+import { useProjectSessionActivity } from '../core/useProjectSessionActivity';
+import { randomId } from '../protocol/crypto';
 import { DRAFT_SESSION_ID, EMPTY_RUNTIME } from '../core/runtime';
 import type { PatchRuntime, SessionRuntime } from '../core/runtime';
 import { appendAttachments, pickAttachments } from '../core/attachments';
@@ -56,7 +59,13 @@ export default function App(): React.ReactElement {
   const [devices, setDevices] = useState<StoredDevice[]>([]);
   const [activePcId, setActivePcId] = useState<string | null>(null);
   const [client, setClient] = useState<TransportClient | null>(null);
+  const activeClientRef = useRef(client);
+  activeClientRef.current = client;
   const [connection, setConnection] = useState<ConnectionStatus>('disconnected');
+  const projectActivity = useProjectSessionActivity(client);
+  const connectionStatusRef = useRef(connection);
+  connectionStatusRef.current = connection;
+  const [pairingCheck, setPairingCheck] = useState(false);
   const [connectionAddress, setConnectionAddress] = useState<string | null>(null);
   const [frameRunning, setFrameRunning] = useState(false);
   const [frameResult, setFrameResult] = useState<FrameResult | null>(null);
@@ -88,6 +97,7 @@ export default function App(): React.ReactElement {
   const [projects, setProjects] = useState<OpenProject[]>([]);
   const [project, setProject] = useState<OpenProject | null>(null);
   const [sessions, setSessions] = useState<SessionListItem[]>([]);
+  const [sessionActivityReady, setSessionActivityReady] = useState(false);
   const [session, setSession] = useState<SessionListItem | null>(null);
   const viewerId = useRef(`web-${Date.now()}-${Math.random().toString(36).slice(2)}`);
   const viewCapabilityClient = useRef<TransportClient | null>(null);
@@ -344,10 +354,16 @@ export default function App(): React.ReactElement {
     const next = createTransportClient(credential);
     setClient(next);
     setConnection('connecting');
-    const offStatus = next.onStatus(setConnection);
+    setPairingCheck(false);
+    const offStatus = next.onStatus((status) => {
+      setConnection(status);
+      if (status === 'connected') setPairingCheck(false);
+      else setSessionActivityReady(false);
+    });
+    const offPairingCheck = next.onPairingCheck(() => setPairingCheck(true));
     const offAddress = next.onAddress(setConnectionAddress);
     const offResume = next.onResume(() => {
-      void refreshHomeSessionsRef.current?.();
+      if (pageRef.current === 'home') void refreshHomeSessionsRef.current?.();
     });
     // 电脑端撤销了这台设备：清掉本地凭证并回到配对页。
     // 不清的话，页面会一直认为「已配对」，进设备列表却什么都连不上（电脑上也没有这条记录了）。
@@ -367,7 +383,7 @@ export default function App(): React.ReactElement {
         }
       })();
     });
-    return () => { offStatus(); offAddress(); offResume(); offRevoked(); next.dispose(); setConnectionAddress(null); };
+    return () => { offStatus(); offAddress(); offResume(); offRevoked(); offPairingCheck(); next.dispose(); setConnectionAddress(null); };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [credential, isLeader]);
 
@@ -398,6 +414,7 @@ export default function App(): React.ReactElement {
         setProjects((prev) => prev.map((item) => (item.id === target.id ? target : item)));
       }
       setSessions(await client.command<SessionListItem[]>('session.list', { projectId: target.id }));
+      setSessionActivityReady(true);
       setProject(target);
       setPage('sessions');
     } catch (e) { fail(e); } finally { openingProjectRef.current = false; setBusy(false); }
@@ -416,6 +433,7 @@ export default function App(): React.ReactElement {
       setProjects(projects);
       setProject(selected);
       setSessions(selected ? await client.command<SessionListItem[]>('session.list', { projectId: selected.id }) : []);
+      setSessionActivityReady(!!selected);
       // 桌面端没有任何已打开项目时，别把用户丢在空白会话页
       if (revealProjects && !selected) setPage('projects');
     } catch (e) { fail(e); }
@@ -425,13 +443,19 @@ export default function App(): React.ReactElement {
 
   const reloadSessions = useCallback(async () => {
     if (!client || !project) return;
-    try { setSessions(await client.command<SessionListItem[]>('session.list', { projectId: project.id })); }
+    try {
+      const rows = await client.command<SessionListItem[]>('session.list', { projectId: project.id });
+      if (projectIdRef.current === project.id && activeClientRef.current === client && connectionStatusRef.current === 'connected') {
+        setSessions(rows);
+        setSessionActivityReady(true);
+      }
+    }
     catch (e) { fail(e); }
   }, [client, fail, project]);
 
   useEffect(() => {
     if (connection !== 'connected' || !credential) return;
-    void refreshHomeSessions(true);
+    if (pageRef.current === 'home') void refreshHomeSessions(true);
     void markDeviceConnected(credential.pcId).catch(() => undefined);
   }, [connection, credential, refreshHomeSessions]);
 
@@ -474,6 +498,18 @@ export default function App(): React.ReactElement {
     client, project, session, page, running, draft, attachments, permission, thinking, model,
     menuSession, renameTitle, pendingAsk, fail, applySnapshot, refreshSessions, store: sessionStore,
   });
+  const reloadSessionsRef = useRef(reloadSessions);
+  reloadSessionsRef.current = reloadSessions;
+  const recoverSessionRef = useRef(actions.recoverSession);
+  recoverSessionRef.current = actions.recoverSession;
+  const connectedClient = useRef<typeof client>(null);
+  useEffect(() => {
+    if (!client || connection !== 'connected') return;
+    const reconnecting = connectedClient.current === client;
+    connectedClient.current = client;
+    if (reconnecting && pageRef.current === 'chat') return recoverSessionRef.current();
+    if (reconnecting && pageRef.current === 'sessions') void reloadSessionsRef.current();
+  }, [client, connection]);
   const submitAsk = useCallback((answers: AskAnswer[] | null) => { void actions.answerAsk(answers); }, [actions.answerAsk]);
 
   useRemoteEvents({
@@ -563,12 +599,25 @@ export default function App(): React.ReactElement {
   }, [activeModelCapabilities, activeSessionId, patchRuntime]);
   const permissionLabel = permission === 'readonly' ? '只读' : permission === 'full' ? '完全访问' : '标准';
 
+  const readAccountUsage = useMemo(() => {
+    if (connection !== 'connected' || !client || !project || !models?.features?.accountUsage || !activeModelProvider) return;
+    const projectId = project.id, providerId = activeModelProvider.id;
+    return async () => parseAccountUsage(await client.command('account.usage', { projectId, data: { providerId } }));
+  }, [activeModelProvider, client, connection, models?.features?.accountUsage, project]);
+  const optimizePrompt = useMemo(() => {
+    if (connection !== 'connected' || !client || !project || !models?.features?.promptOptimization || !activeModelProvider) return;
+    const scope = { projectId: project.id, sessionId: session?.sessionId };
+    return (prompt: string, signal: AbortSignal) => optimizeProjectPrompt(client, scope, {
+      requestId: randomId(), prompt, model: model || activeModelProvider.currentModel || undefined, thinkingLevel: thinking,
+    }, signal);
+  }, [activeModelProvider, client, connection, model, models?.features?.promptOptimization, project, session?.sessionId, thinking]);
+
   const composerHandlers = useMemo(() => ({
     onDraftChange: setDraft,
     onControlChange: setComposerControl,
     onSend: () => void actions.send(),
     onStop: () => void actions.stop(),
-    onSelectModel: (modelId: string) => void actions.setRemoteSetting('model', modelId),
+    onSelectModel: (modelId: string, level?: string) => actions.setRemoteSetting('model', modelId, level),
     onSelectPermission: (mode: PermissionMode) => void actions.setRemoteSetting('permission', mode),
     onSelectThinking: (level: string) => void actions.setRemoteSetting('thinking', level),
     onPickAttachments: (kind: AttachmentKind) => void pickAttachments(kind, client?.encodeFiles).then((items) => {
@@ -581,11 +630,11 @@ export default function App(): React.ReactElement {
   }), [actions.send, actions.stop, actions.setRemoteSetting, attachments, client, fail]);
 
   const composer = useMemo(() => ({
-    draft, attachments, running, compacting, hasSession: !!session, permission, permissionLabel, thinking,
+    draft, attachments, running, compacting, sending: actions.sending, recovering: actions.recovering, connected: connection === 'connected', hasSession: !!session, permission, permissionLabel, thinking,
     thinkingOptions, model, provider: activeModelProvider, contextPercent: contextUsage.percent,
-    contextWindow: contextUsage.maxTokens ?? null, control: composerControl, ...composerHandlers,
-  }), [activeModelProvider, attachments, compacting, composerControl, composerHandlers, contextUsage.maxTokens,
-    contextUsage.percent, draft, model, permission, permissionLabel, running, session, thinking, thinkingOptions]);
+    contextWindow: contextUsage.maxTokens ?? null, control: composerControl, readAccountUsage, optimizePrompt, ...composerHandlers,
+  }), [actions.recovering, actions.sending, activeModelProvider, attachments, compacting, composerControl, composerHandlers, connection, contextUsage.maxTokens,
+    contextUsage.percent, draft, model, optimizePrompt, permission, permissionLabel, readAccountUsage, running, session, thinking, thinkingOptions]);
 
   if (!bootReady) return <div className="boot loading">正在打开 EasyMint…</div>;
   if (isLeader === false) return (
@@ -620,7 +669,7 @@ export default function App(): React.ReactElement {
     onBack={() => setPage('home')} onRepair={() => setPage('scanner')} onForget={forgetPc} />;
   else if (page === 'projects') content = <ProjectsScreen projects={projects} statusLabel={statusLabel}
     onBack={() => setPage('home')} onOpenProject={(item) => void refreshSessions(item)} />;
-  else if (page === 'sessions') content = <SessionsScreen project={project} sessions={sessions}
+  else if (page === 'sessions') content = <SessionsScreen project={project} sessions={sessions} activity={projectActivity} online={connection === 'connected' && sessionActivityReady}
     onOpenArchive={() => setArchiveOpen(true)} onBack={goBack} onSwitchProject={() => void refreshProjects()}
     onOpenSession={(item) => void actions.openSession(item)} onLongPressSession={openSessionMenu}
     onNewSession={() => void actions.startNewSession()} />;
@@ -639,6 +688,11 @@ export default function App(): React.ReactElement {
         {content}
         {error && !busy && page !== 'scanner' && page !== 'home' && (
           <div className="remote-error-banner" role="alert" onClick={() => setError('')}>{error}</div>
+        )}
+        {!error && pairingCheck && connection !== 'connected' && (
+          <div className="remote-error-banner" role="status" onClick={() => setPairingCheck(false)}>
+            电脑未接受此设备的配对。请先核对电脑地址；若电脑端已移除这台设备，再重新配对
+          </div>
         )}
         <SessionMenuModal visible={settingsOpen} session={menuSession} renameTitle={renameTitle}
           onRenameTitleChange={setRenameTitle}

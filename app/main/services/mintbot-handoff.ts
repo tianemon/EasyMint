@@ -401,7 +401,8 @@ function visible(run: Row): MintBotTaskRun {
     executedModel:run.executedModel, executedThinking:run.executedThinking,
     muted: run.muted, paused: run.paused, receivedDay: run.receivedDay, followUpDay: run.followUpDay,
     effectiveInstruction: scope?.text, effectiveDay: scope?.day,
-    projectId: run.projectId, projectName: run.projectName, followUp: run.followUp, result: run.result, error: run.error,
+    projectId: run.projectId, projectName: run.projectName, sessionId:run.sessionId, followUp: run.followUp, result: run.result, error: run.error,
+    legacyCoverage:run.legacyCoverage,
     ...(run.preparedRole ? { executionRole: { id: run.preparedRole.template?.id ?? null, revision: run.preparedRole.template?.revision,
       profile: run.preparedRole.profile }, executionTools: run.executionTools, executionMode: run.executionMode } : {}),
     assignment: run.assignment, scopeVersion: version(run), requiredScopeVersion: requiredVersion(run), mainReview:reviewSummary(run),
@@ -505,6 +506,15 @@ export class MintBotHandoff {
     return this.rows().map(row => ({ ...taskSummary(row), executedModel:row.executedModel, executedThinking:row.executedThinking, trackedSession:row.trackedSession, requiresCommand:row.requiresCommand, verificationTargets:row.verificationTargets, expectedVerificationExit:row.expectedVerificationExit, preparedRole: row.preparedRole, workerSettings: row.workerSettings, reportPath:row.reportPath, finalOnly:row.finalOnly, muted:row.muted, requiresReport:row.requiresReport, workspace: row.workspace, requestId: row.requestId, parentRunId: row.parentRunId, assignment:row.assignment,
       scopeVersion:version(row), followUp: row.followUp, receivedDay: row.receivedDay, followUpDay: row.followUpDay, error: row.error, result: row.result,
       effectiveInstruction: row.entries?.filter(entry => entry.kind === "scope").at(-1)?.text }));
+  }
+  /** Transport projection of persisted execution receipts, not the lightweight task list. */
+  deviceRuns(projectId?:string,runId?:string):MintBotTaskRun[] {
+    return this.rows().filter(row=>row.kind==="session"&&
+      (!projectId||row.projectId===projectId)&&(!runId||row.runId===runId)).map(row=>({
+      ...taskSummary(row),trackedSession:row.trackedSession,result:row.result,error:row.error,
+      reports:row.events?.filter(event=>event.kind==="progress"||event.kind==="finding"||event.kind==="final")
+        .map(({key,text,kind,version})=>({id:key,text,kind,version})),
+    }));
   }
   details(taskId: string) {
     const rows = this.rows();
@@ -681,14 +691,14 @@ export class MintBotHandoff {
     this.mutate(runId, row => { row.executionTools = [...tools]; row.executionMode = mode; });
   }
 
-  transition(update: Pick<MintBotTaskRun, "runId" | "state" | "error" | "result" | "sessionId">, basis?: number,
+  transition(update: Pick<MintBotTaskRun, "runId" | "state" | "error" | "result" | "sessionId" | "legacyCoverage">, basis?: number,
     execution?: Pick<MintBotTaskRun, "executedModel" | "executedThinking">) {
     const rows = this.rows();
     const current = rows.find(r => r.runId === update.runId);
     if (!current) throw new Error("执行记录不存在。");
     if (current.sessionId && update.sessionId && current.sessionId !== update.sessionId) throw new Error("执行目标已绑定。");
-    this.persistRun({ ...current, ...execution, state: update.state, result: update.result, error: update.error,
-      sessionId: current.sessionId ?? update.sessionId }, basis,rows);
+    this.persistRun({ ...current, ...execution, state:update.state,result:update.result,error:update.error,
+      legacyCoverage:update.legacyCoverage,sessionId:current.sessionId??update.sessionId },basis,rows);
   }
 
   private persistRun(run: Row, finalVersion?: number, rows = this.rows()) {

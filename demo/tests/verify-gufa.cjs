@@ -79,14 +79,16 @@ for (const [keys, names] of [
   );
 }
 assert(taps.find((t) => t[1] === "returned")[0] > at(phoneKeys, "returned"));
-for (const name of ["mp4", "jpg", "en.vtt", "zh.vtt"])
+for (const name of ["mp4", "en.vtt", "zh.vtt"])
   assert(fs.statSync(path.join(web, "assets", "gufa-guide." + name)).size > 0);
-for (const readme of ["README.md", "README.en.md"])
-  assert(
-    fs
-      .readFileSync(path.join(web, "..", readme), "utf8")
-      .includes("docs/assets/gufa-guide.jpg"),
-  );
+const readmeThumbnails = ["README.md", "README.en.md"].map((readme) => {
+  const markdown = fs.readFileSync(path.join(web, "..", readme), "utf8");
+  const thumbnail = markdown.match(
+    /\[!\[[^\]\n]*\]\(docs\/(assets\/[^)\s]+)\)\]\(https:\/\/tianemon\.github\.io\/EasyMint\/#demo-video\)/,
+  )?.[1];
+  assert(thumbnail, `${readme} must link a local thumbnail to #demo-video`);
+  return { readme, thumbnail };
+});
 (async () => {
   const b = await chromium.launch({
     executablePath: process.env.EM_CHROME,
@@ -100,6 +102,24 @@ for (const readme of ["README.md", "README.en.md"])
       reducedMotion: "no-preference",
     });
     p.setDefaultTimeout(6500);
+    await p.goto(new URL("#demo-video", origin).href);
+    const poster = await p.locator("#demo-video video").getAttribute("poster");
+    assert(poster, "The website demo video must have a poster");
+    for (const { readme, thumbnail } of [
+      { readme: "Website video poster", thumbnail: poster },
+      ...readmeThumbnails,
+    ]) {
+      const src = new URL(thumbnail, origin);
+      assert.equal(src.origin, new URL(origin).origin, `${readme}: local image required`);
+      assert(
+        await p.evaluate(async (url) => {
+          const image = new Image();
+          image.src = url;
+          return image.decode().then(() => image.naturalWidth > 0, () => false);
+        }, src.href),
+        `${readme}: image did not load: ${src.pathname}`,
+      );
+    }
     await p.goto(new URL("demo/guide.html?scene=report", origin).href);
     const loaded = (key) =>
       p.waitForFunction((k) => {

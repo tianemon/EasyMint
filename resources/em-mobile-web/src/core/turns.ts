@@ -1,4 +1,4 @@
-import type { DisplayBlock, DisplayMessage, DisplayTextBlock, DisplayToolBlock, DisplayUsage } from './messages';
+import type { DisplayBlock, DisplayMessage, DisplayTextBlock, DisplayToolBlock, DisplayUsage, ProcessImages } from './messages';
 
 /**
  * 回合结构：把「一条条 Pi 消息」还原成桌面端那样的「一次执行」。
@@ -18,6 +18,7 @@ export type ProcessItem =
   | { kind: 'thinking'; key: string; text: string; running: boolean }
   /** 中间叙述：结束回合里会被折进过程，展开后仍按 markdown 渲染 */
   | { kind: 'commentary'; key: string; text: string }
+  | { kind: 'images'; key: string; previews: ProcessImages }
   | { kind: 'tool'; key: string; tool: DisplayToolBlock; running: boolean };
 
 export type TurnPiece =
@@ -284,6 +285,15 @@ function buildTurnView(
     processCount += 1;
   };
 
+  if (startMessage?.role === 'user' && !startMessage.imagesPathOnly && !startMessage.imageStripped && !startMessage.outOfContext) {
+    const images = (startMessage.attachments ?? []).filter((item) => item.kind === 'image' && !!item.data);
+    const count = Math.max(startMessage.inputImageCount ?? 0, images.length);
+    if (count) {
+      const key = `${startMessage.id}:input-images`;
+      pushProcess({ kind: 'images', key, previews: { count, images } }, key);
+    }
+  }
+
   indices.forEach((messageIndex, position) => {
     const message = messages[messageIndex]!;
     const blocks = message.blocks ?? [];
@@ -307,15 +317,20 @@ function buildTurnView(
         // 交给工具卡显示「未完成」，别让历史里永远转着圈（桌面端 ActivityState.unfinished 同义）
         : { kind: 'tool', key, tool: block, running: active && block.state === 'running' };
       // 在 preserveSegments 下过程也要单独成段，才能保持与正文的原始先后
-      if (preserveSegments) { flush(); pendingKey = `process-${key}`; pending.push(item); processCount += 1; flush(); return; }
+      if (preserveSegments) flush();
       pushProcess(item, key);
+      if (block.kind === 'tool' && block.processImages) {
+        const previewKey = `${key}:result-images`;
+        pushProcess({ kind: 'images', key: previewKey, previews: block.processImages }, previewKey);
+      }
+      if (preserveSegments) flush();
     });
   });
   flush();
 
   const items = pieces.flatMap((piece) => piece.kind === 'process' ? piece.items : []);
   const summary = summarizeProcess(items, describe);
-  const firstItem = items.find((item) => item.kind === 'tool');
+  const firstItem = items.find((item) => item.kind === 'tool' || item.kind === 'images');
 
   return {
     key: `turn-${inTurn[0]!.id}`,
@@ -328,7 +343,7 @@ function buildTurnView(
     conclusion,
     processCount,
     summary: summary || PROGRESS_SUMMARY,
-    iconName: firstItem?.kind === 'tool' ? firstItem.tool.name : 'read',
+    iconName: firstItem?.kind === 'tool' ? firstItem.tool.name : firstItem?.kind === 'images' ? 'describe_image' : 'read',
     ...(last.usage ? { usage: last.usage } : {}),
     lastMessageId: last.id,
   };
@@ -336,7 +351,7 @@ function buildTurnView(
 
 /** 中间叙述没有运行态（永远是已完成的文本段），只有思考与工具可能还在跑 */
 function isItemRunning(item: ProcessItem): boolean {
-  return item.kind !== 'commentary' && item.running;
+  return (item.kind === 'thinking' || item.kind === 'tool') && item.running;
 }
 
 /**

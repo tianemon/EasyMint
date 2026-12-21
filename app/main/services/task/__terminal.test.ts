@@ -1,11 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { judgeSubagentTerminal, type TerminalSignals } from "./terminal";
 
-/**
- * 判据来自本机 459 份子会话的实测分布（见 terminal.ts 顶部注释）：
- * 正常完成 290/290 都以 stop + 非空文本收尾，没有一例「完成但没有终局文本」。
- * 这里逐条锚定——改动判定规则时先看这些用例为什么这么写。
- */
 const base: TerminalSignals = {
   aborted: false,
   lastStopReason: "stop",
@@ -45,15 +40,20 @@ describe("judgeSubagentTerminal", () => {
     expect(v.error).toContain("API 请求失败");
   });
 
-  it("其它静默收尾（回合结束却没有终局文本）也要判失败", () => {
+  it("正常 stop 无终局文字只说明未总结，不判失败", () => {
     const v = judgeSubagentTerminal({ ...base, hasFinalText: false });
-    expect(v.error).toContain("未产出终局总结");
+    expect(v.error).toBeUndefined();
+    expect(v.warning).toContain("没有单独的文字总结");
   });
 
   it("history 实测：发完工具调用就被切断（stopReason=toolUse、无 toolResult）判失败", () => {
     const v = judgeSubagentTerminal({ ...base, lastStopReason: "toolUse", hasFinalText: false });
-    expect(v.error).toContain("未产出终局总结");
+    expect(v.error).toContain("未收到模型终态");
     expect(v.error).toContain("toolUse");
+  });
+
+  it("正常 stop 仅交付结构化结果也算正常", () => {
+    expect(judgeSubagentTerminal({ ...base, hasFinalText: false, outputSchemaRequested: true, yieldCount: 1 })).toEqual({});
   });
 
   it("signal 中止：不判失败（另有「已由用户中止」通知）", () => {

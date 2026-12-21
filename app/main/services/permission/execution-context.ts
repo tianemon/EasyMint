@@ -151,6 +151,8 @@ export function createExecutionContext(
     npm_config_global_prefix: path.join(runtime.tools, "npm"),
     NPM_CONFIG_CACHE: path.join(runtime.cache, "npm"),
     npm_config_cache: path.join(runtime.cache, "npm"),
+    // npm rotates its own debug files (not package payloads); explicit user policy wins.
+    NPM_CONFIG_LOGS_MAX: base.NPM_CONFIG_LOGS_MAX ?? base.npm_config_logs_max ?? "5",
     NPM_CONFIG_USERCONFIG: path.join(runtime.config, "npm", "npmrc"),
     npm_config_userconfig: path.join(runtime.config, "npm", "npmrc"),
     npm_config_globalconfig: path.join(runtime.config, "npm", "global-npmrc"),

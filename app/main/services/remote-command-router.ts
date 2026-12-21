@@ -1,7 +1,5 @@
 import { randomUUID } from "node:crypto";
-import fs from "node:fs";
 import os from "node:os";
-import path from "node:path";
 import type { BrowserWindow } from "electron";
 import { z } from "zod";
 import type { RemoteCommandEnvelope } from "../../shared/remote-protocol";
@@ -24,8 +22,7 @@ import { readCache, writeCache } from "./session-cache";
 import { readShellLogTail } from "./shell-log";
 import type { Store } from "./store";
 import type { SessionCoordinator } from "./session-coordinator";
-import { trackUpload } from "./upload-cache";
-import { emHome } from "../utils/paths";
+import { writePublishedUpload } from "./upload-cache";
 import { setMobileView } from "./session-visibility";
 import type { SetupController } from "./mibo-desktop";
 import { accountUsageLabels, type AccountUsageResult } from "../../shared/provider-usage";
@@ -47,22 +44,19 @@ type PiImage = { type: "image"; data: string; mimeType: string };
 
 function saveRemoteAttachments(raw: unknown): { markers: string[]; images: PiImage[]; details: Array<{ name: string; path: string; kind: "image" | "doc" }> } {
   const attachments = z.array(attachmentSchema).max(10).default([]).parse(raw);
-  const uploadDir = path.join(emHome(), "uploads");
-  if (attachments.length) fs.mkdirSync(uploadDir, { recursive: true });
   const markers: string[] = [];
   const images: PiImage[] = [];
   const details: Array<{ name: string; path: string; kind: "image" | "doc" }> = [];
   let totalBytes = 0;
-  attachments.forEach((attachment: RemoteAttachment, index) => {
+  const accepted=attachments.map((attachment: RemoteAttachment) => {
     const buffer = Buffer.from(attachment.data, "base64");
     if (buffer.length > 15 * 1024 * 1024) throw Object.assign(new Error(`${attachment.name} 超过 15 MB`), { code: "ATTACHMENT_TOO_LARGE" });
     totalBytes += buffer.length;
     if (totalBytes > 15 * 1024 * 1024) throw Object.assign(new Error("单次发送的附件总量不能超过 15 MB"), { code: "ATTACHMENT_TOO_LARGE" });
-    const safeBase = attachment.name.replace(/[^a-zA-Z0-9._-]/g, "_") || "attachment";
-    const storedName = `${Date.now()}-${randomUUID().slice(0, 8)}-${safeBase}`;
-    const filePath = path.join(uploadDir, storedName);
-    fs.writeFileSync(filePath, buffer);
-    trackUpload(storedName, buffer.length);
+    return {attachment,buffer};
+  });
+  accepted.forEach(({attachment,buffer},index)=>{
+    const filePath = writePublishedUpload(attachment.name,buffer);
     markers.push(`[${attachment.kind === "image" ? "Image" : "File"} #${index + 1}: ${filePath}]`);
     details.push({ name: attachment.name, path: filePath, kind: attachment.kind });
     if (attachment.kind === "image") images.push({ type: "image", data: attachment.data, mimeType: attachment.mimeType });

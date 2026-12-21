@@ -53,7 +53,7 @@ export function getPromptDefaults(): Defaults {
   const data = parsed.data;
   if (!matchesBundledTemplates(data.templates)) throw new Error(`应用默认执行模板不完整：${file}`);
   if (data.modes.length !== 2 || ![UI_DESIGN_MODE_ID, DOMAIN_GUIDANCE_MODE_ID].every(id => data.modes.some(mode => mode.id === id))) throw new Error(`应用默认模式不完整：${file}`);
-  const reference = `\n\n## 设计资源说明\n模板目录：${DESIGNER_TEMPLATE_DIR}/\n${designerTemplateTable()}`;
+  const reference = `\n\n## 设计资源说明\n模板按需读取，不复制整套到项目。有项目自定义旧模板时使用 ${DESIGNER_TEMPLATE_DIR}/ 中已存在的对应文件；否则读安装目录 ${path.join(getResourcesDir(), "designer-templates")}/ 中指定的文件。委派时带上所选文件的真实路径。\n${designerTemplateTable()}`;
   const ui = [data.design.mainPrefix, data.design.guidelines, data.design.mainSuffix, reference].join("\n\n");
   const guidancePath = path.join(getResourcesDir(), "prompts", "domain-guidance.md");
   const guidance = fs.readFileSync(guidancePath, "utf8").trim();

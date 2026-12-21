@@ -78,7 +78,7 @@ export function protectedCredentialPaths(platform: NodeJS.Platform = process.pla
     path.join(emHome(), "mcp-oauth.json"),
     // 与原生配置共用的迁移备份可能含auth和旧提示词，不能当作普通项目资料。
     path.join(emHome(), "config-backups"),
-    ...["mibo-devices","mibo-desktop.json","mibo-local-owner.json","mibo-deployment.json","mibo-invitation.json",
+    ...["mibo-devices","mibo-desktop.json","mibo-desktop-hosts.json","mibo-local-owner.json","mibo-deployment.json","mibo-deployments.json","mibo-invitation.json","easymint-ssh.json",
         "mibo-links.sqlite","mibo-links.sqlite-shm","mibo-links.sqlite-wal"].map(name => path.join(emHome(), name)),
     path.join(emHome(), "mintbot"),
     path.join(emHome(), "memory"),
@@ -117,6 +117,9 @@ export function protectedPersistencePaths(cwd: string, platform: NodeJS.Platform
     // MCP 配置：决定"下次会话能启动哪些本地进程 / 连哪些远端"，属后续执行能力的载体。
     // 新位置（agent/ 下，与 Pi 同层）；旧位置一并列出——迁移未完成时 readUserMcpServers 仍回落读它。
     path.join(emHome(), "chat-assets"),
+    path.join(emHome(), "uploads", ".meta.json"), // Only the host can assert that a copy is disposable.
+    path.join(emHome(), "delivery-views"),
+    path.join(emHome(), "shell-log-maintenance"),
     // Pasted text can be the original user instruction; tools may read it but
     // cannot silently rewrite the authority retained by a conversation.
     path.join(emHome(), "pasted-text"),

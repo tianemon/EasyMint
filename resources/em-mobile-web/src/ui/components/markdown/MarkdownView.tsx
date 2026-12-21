@@ -1,9 +1,13 @@
+import { Formula } from './Formula';
 import { memo, useMemo } from 'react';
-import type { Token } from 'marked';
-import { lexMarkdown, splitMarkdownParts, splitStableBlocks } from '../../../core/markdown/parse';
+import { Marked, type Token } from 'marked';
+import { mathTokens } from '../../../../../../app/shared/chat-math-tokens';
+import { splitMarkdownParts, splitStableBlocks } from '../../../core/markdown/parse';
 import type { MarkdownPart } from '../../../core/markdown/parse';
-import { InlineTokens } from './inline';
+import { InlineTokens, UserMarkdownInput } from './inline';
 import { CodeBlock } from './CodeBlock';
+
+const parser = new Marked({breaks:true, gfm:true}, mathTokens());
 
 type Loose = Record<string, unknown>;
 const loose = (token: Token): Loose => token as unknown as Loose;
@@ -12,6 +16,7 @@ function BlockToken({ token, keyPrefix }: { token: Token; keyPrefix: string }): 
   const t = loose(token);
   const inner = (t.tokens ?? []) as Token[];
   switch (token.type) {
+    case "displayMath": return <Formula token={t} />;
     case 'heading': {
       const level = Math.min(6, Math.max(1, Number(t.depth ?? 1)));
       const Tag = `h${level}` as 'h1';
@@ -22,7 +27,7 @@ function BlockToken({ token, keyPrefix }: { token: Token; keyPrefix: string }): 
     case 'text':
       return <p className="md-paragraph"><InlineTokens tokens={(t.tokens ?? []) as Token[]} keyPrefix={keyPrefix} /></p>;
     case 'blockquote':
-      return <blockquote className="md-quote"><InlineTokens tokens={inner} keyPrefix={keyPrefix} /></blockquote>;
+      return <blockquote className="md-quote">{inner.map((child, i) => <BlockToken key={i} token={child} keyPrefix={keyPrefix+"-q"+i}/>)}</blockquote>;
     case 'code':
       return <CodeBlock lang={String(t.lang ?? 'TEXT')} code={String(t.text ?? '')} />;
     case 'list': {
@@ -34,7 +39,7 @@ function BlockToken({ token, keyPrefix }: { token: Token; keyPrefix: string }): 
           {items.map((item, index) => {
             const it = loose(item);
             const itemTokens = (it.tokens ?? []) as Token[];
-            return <li key={`${keyPrefix}-li-${index}`}><InlineTokens tokens={itemTokens} keyPrefix={`${keyPrefix}-li-${index}`} /></li>;
+            return <li key={`${keyPrefix}-li-${index}`}>{itemTokens.map((child, i) => <BlockToken key={i} token={child} keyPrefix={keyPrefix+"-li"+index+"-"+i}/>)}</li>;
           })}
         </ListTag>
       );
@@ -72,7 +77,7 @@ function BlockToken({ token, keyPrefix }: { token: Token; keyPrefix: string }): 
 
 /** 单个已完成块：文本不变时 memo 住 marked 解析结果（流式重解析规避）。 */
 const StableBlock = memo(function StableBlock({ text, prefix }: { text: string; prefix: string }): React.ReactElement {
-  const tokens = useMemo(() => lexMarkdown(text), [text]);
+  const tokens = useMemo(() => parser.lexer(text), [text]);
   return (
     <div className="md-block">
       {tokens.map((token, index) => <BlockToken key={`${prefix}-${index}`} token={token} keyPrefix={`${prefix}-${index}`} />)}
@@ -83,11 +88,9 @@ const StableBlock = memo(function StableBlock({ text, prefix }: { text: string; 
 function MarkdownPartView({ part, streaming, prefix }: {
   part: MarkdownPart; streaming: boolean; prefix: string;
 }): React.ReactElement {
+  const blocks = useMemo(() => part.kind === 'code' ? [] :
+    streaming && !/\$\$|\\\[/.test(part.text) ? splitStableBlocks(part.text) : [part.text], [part, streaming]);
   if (part.kind === 'code') return <CodeBlock lang={part.lang} code={part.code} />;
-  const blocks = useMemo(
-    () => streaming ? splitStableBlocks(part.text) : [part.text],
-    [part.text, streaming],
-  );
   return (
     <div className="md-part">
       {blocks.map((block, index) => (
@@ -98,18 +101,17 @@ function MarkdownPartView({ part, streaming, prefix }: {
 }
 
 /**
- * 流式期间最后一条正文由 TurnView 走纯文本预览；这里只负责「已完成 / 非流式」的富渲染，
- * turn_end 后由 MessageList 在 rAF 内切换过来并保持贴底。
+ * 正在生成与已完成的消息共用 Markdown / 公式语法；用户输入不加载外部图片。
  */
-export const MarkdownView = memo(function MarkdownView({ text, streaming = false }: {
-  text: string; streaming?: boolean;
+export const MarkdownView = memo(function MarkdownView({ text, streaming = false, userInput = false }: {
+  text: string; streaming?: boolean; userInput?: boolean;
 }): React.ReactElement {
   const parts = useMemo(() => splitMarkdownParts(text, streaming), [text, streaming]);
   return (
-    <div className="markdown">
+    <UserMarkdownInput.Provider value={userInput}><div className="markdown">
       {parts.map((part, index) => (
         <MarkdownPartView key={index} part={part} streaming={streaming} prefix={`p${index}`} />
       ))}
-    </div>
+    </div></UserMarkdownInput.Provider>
   );
 });

@@ -1,4 +1,8 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState } from 'react';
+import './composer-model.css';
+import { Gauge, WandSparkles } from 'lucide-react';
+import { ProjectAccountUsage } from './ProjectAccountUsage';
+import type { AccountUsage } from '../../core/project-extras';
 import type { PermissionMode } from '../../protocol/types';
 import type { ModelCapabilities } from '../../protocol/types';
 import type { AttachmentKind, DraftAttachment } from '../../core/attachments';
@@ -14,6 +18,9 @@ export type ComposerProps = {
   attachments: DraftAttachment[];
   running: boolean;
   compacting: boolean;
+  sending: boolean;
+  recovering: boolean;
+  connected: boolean;
   hasSession: boolean;
   permission: PermissionMode;
   permissionLabel: string;
@@ -24,11 +31,13 @@ export type ComposerProps = {
   contextPercent: number | null;
   contextWindow: number | null;
   control: ComposerControl;
+  readAccountUsage?: () => Promise<AccountUsage>;
+  optimizePrompt?: (draft: string, signal: AbortSignal) => Promise<string | undefined>;
   onDraftChange: (value: string) => void;
   onControlChange: (control: ComposerControl) => void;
   onSend: () => void;
   onStop: () => void;
-  onSelectModel: (modelId: string) => void;
+  onSelectModel: (modelId: string, level?: string) => Promise<void>;
   onSelectPermission: (mode: PermissionMode) => void;
   onSelectThinking: (level: string) => void;
   onPickAttachments: (kind: AttachmentKind) => void;
@@ -60,16 +69,66 @@ function contextTip(percent: number | null, windowTokens: number | null): string
 /** 输入卡：多行输入 + 工具栏（权限/模型/思考/上下文圆环/发送）+ 卡内工具菜单。 */
 export function Composer(props: ComposerProps): React.ReactElement {
   const {
-    draft, attachments, running, compacting, hasSession, permission, thinking,
+    draft, attachments, running, compacting, sending, recovering, connected, hasSession, permission, thinking,
     thinkingOptions, model, provider, contextPercent, contextWindow, control,
     onDraftChange, onControlChange, onSend, onStop, onSelectModel, onSelectPermission,
-    onSelectThinking, onPickAttachments, onRemoveAttachment,
+    onSelectThinking, onPickAttachments, onRemoveAttachment, readAccountUsage, optimizePrompt,
   } = props;
   const [showContextTip, setShowContextTip] = useState(false);
+  const [thinkingModel, setThinkingModel] = useState<string>();
+  const [selecting, setSelecting] = useState(false);
+  const selection = useRef(false);
+  const activeModel = model || provider?.currentModel;
+  const levelsFor = (item: NonNullable<ComposerProps['provider']>['models'][number]) =>
+    item.thinkingLevels ?? (item.id === activeModel ? thinkingOptions : []);
+  const expanded = provider?.models.find(({ id }) => id === thinkingModel);
+  useEffect(() => { if (control !== 'model') setThinkingModel(undefined); }, [control]);
+  const selectModel = async (modelId: string, level?: string) => {
+    if (selection.current) return;
+    selection.current = true;
+    setSelecting(true);
+    try { await onSelectModel(modelId, level); }
+    finally { selection.current = false; setSelecting(false); }
+    onControlChange(null);
+  };
+  const [optimizing, setOptimizing] = useState(false);
+  const [optimizeError, setOptimizeError] = useState(false);
+  const optimizeRun = useRef<AbortController | undefined>(undefined);
+  const latest = useRef(props);
+  latest.current = props;
+  useLayoutEffect(() => {
+    setOptimizing(false);
+    setOptimizeError(false);
+    return () => {
+      const previous = optimizeRun.current;
+      optimizeRun.current = undefined;
+      previous?.abort();
+    };
+  }, [draft, optimizePrompt, compacting, sending]);
+  const optimizeDraft = async () => {
+    if (!optimizePrompt || !draft.trim() || optimizing || optimizeRun.current || compacting || sending) return;
+    const run = new AbortController();
+    optimizeRun.current = run;
+    setOptimizing(true);
+    setOptimizeError(false);
+    onControlChange(null);
+    try {
+      const answer = await optimizePrompt(draft, run.signal);
+      const current = latest.current;
+      if (!run.signal.aborted && current.draft === draft && current.optimizePrompt === optimizePrompt) {
+        if (answer) current.onDraftChange(answer);
+        else setOptimizeError(true);
+      }
+    } catch {
+      if (!run.signal.aborted) setOptimizeError(true);
+    } finally {
+      if (optimizeRun.current === run) { optimizeRun.current = undefined; setOptimizing(false); }
+    }
+  };
   const inputRef = useRef<HTMLTextAreaElement>(null);
   const hasContent = draft.trim().length > 0 || attachments.length > 0;
   const showStop = !compacting && running && hasSession && !hasContent;
-  const sendDisabled = compacting || (!showStop && !hasContent);
+  const sendDisabled = !connected || sending || recovering || compacting || (!showStop && !hasContent);
   const tipText = contextTip(contextPercent, contextWindow);
   const toggle = (next: ComposerControl): void => onControlChange(control === next ? null : next);
 
@@ -82,9 +141,9 @@ export function Composer(props: ComposerProps): React.ReactElement {
   }, [draft]);
 
   const submit = (): void => {
-    if (compacting) return;
+    if (sendDisabled) return;
     if (showStop) onStop();
-    else if (hasContent) onSend();
+    else if (hasContent) { optimizeRun.current?.abort(); onSend(); }
   };
 
   return (
@@ -120,7 +179,7 @@ export function Composer(props: ComposerProps): React.ReactElement {
           onKeyDown={(event) => {
             if (shouldSendOnEnter({ key: event.key, shiftKey: event.shiftKey, isComposing: event.nativeEvent.isComposing, keyCode: event.nativeEvent.keyCode }, detectPlatform(navigator.userAgent, navigator.maxTouchPoints ?? 0))) {
               event.preventDefault();
-              submit();
+              if (hasContent) submit();
             }
           }}
         />
@@ -131,6 +190,15 @@ export function Composer(props: ComposerProps): React.ReactElement {
             <Icon name="clip" size={16} />
           </button>
           <span className="composer-spacer" />
+          {optimizePrompt && <button type="button" className="composer-tool"
+            aria-label="润色提示词" title="润色提示词" disabled={!draft.trim() || optimizing || compacting || sending}
+            onClick={() => { void optimizeDraft(); }}>
+            {optimizing ? <SpinIcon size={16} /> : <WandSparkles size={16} />}
+          </button>}
+          {readAccountUsage && <button type="button" className={`composer-tool${control === 'usage' ? ' is-active' : ''}`}
+            aria-label="余额与额度" aria-expanded={control === 'usage'} title="余额与额度" onClick={() => toggle('usage')}>
+            <Gauge size={16} />
+          </button>}
           <button type="button"
             className={`composer-tool composer-tool-control${permission === 'full' ? ' is-danger' : ''}${control === 'permission' ? ' is-active' : ''}`}
             aria-label={`选择权限，当前 ${props.permissionLabel}`} onClick={() => toggle('permission')}>
@@ -158,12 +226,15 @@ export function Composer(props: ComposerProps): React.ReactElement {
             </svg>
           </button>
           <button type="button" className={`composer-send${showStop ? ' is-stop' : ''}`}
-            disabled={sendDisabled} aria-label={showStop ? '打断' : '发送'}
-            onClick={() => (showStop ? onStop() : onSend())}>
-            <SendIcon stop={showStop} />
+            disabled={sendDisabled} aria-label={recovering ? '正在恢复会话' : sending ? '等待电脑确认' : showStop ? '打断' : '发送'}
+            onClick={submit}>
+            {sending || recovering ? <SpinIcon size={iconSize.card} /> : <SendIcon stop={showStop} />}
           </button>
         </div>
 
+        {optimizeError && <div className="composer-menu-title" role="status">提示词优化失败，原文已保留</div>}
+        {control === 'usage' && provider && readAccountUsage &&
+          <ProjectAccountUsage providerName={provider.name} read={readAccountUsage} />}
         {showContextTip && <div className="context-tip"><span>{tipText}</span></div>}
 
         {control === 'attachment' && (
@@ -180,13 +251,31 @@ export function Composer(props: ComposerProps): React.ReactElement {
 
         {control === 'model' && (
           <div className="composer-menu">
-            <div className="composer-menu-title">{provider?.name ?? '当前供应商'}</div>
-            {(provider?.models ?? []).map((item) => (
-              <button key={item.id} type="button" className="composer-option"
-                onClick={() => { onSelectModel(item.id); onControlChange(null); }}>
-                <span>{item.name}</span>
-                {model === item.id && <Icon name="check" size={iconSize.nav} className="composer-check" />}
-              </button>
+            <div className="composer-menu-title">{expanded?.name ?? provider?.name ?? '当前供应商'}</div>
+            {expanded ? <>
+              <button type="button" className="composer-option" onClick={() => setThinkingModel(undefined)}>返回模型</button>
+              {levelsFor(expanded).map((level) => (
+                <button key={level} type="button" className="composer-option" disabled={selecting}
+                  onClick={() => { void selectModel(expanded.id, level); }}>
+                  <span>{THINKING_LABELS[level] ?? level}</span>
+                  {activeModel === expanded.id && thinking === level && <Icon name="check" size={iconSize.nav} className="composer-check" />}
+                </button>
+              ))}
+            </> : (provider?.models ?? []).map((item) => (
+              <div key={item.id} className="composer-model-row">
+                <button type="button" className="composer-option" disabled={selecting}
+                  onClick={() => { void selectModel(item.id); }}>
+                  <span>{item.name}</span>
+                  {activeModel === item.id && <Icon name="check" size={iconSize.nav} className="composer-check" />}
+                </button>
+                {levelsFor(item).length > 0 && (
+                  <button type="button" className="composer-option composer-model-level" disabled={selecting}
+                    aria-label={`${item.name}的思考等级`} onClick={() => setThinkingModel(item.id)}>
+                    <span>{activeModel === item.id ? THINKING_LABELS[thinking] ?? thinking : '思考等级'}</span>
+                    <Icon name="chevron" size={iconSize.nav} />
+                  </button>
+                )}
+              </div>
             ))}
           </div>
         )}

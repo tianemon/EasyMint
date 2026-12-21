@@ -79,12 +79,13 @@ describe("web_search / web_fetch 的意图字段", () => {
 });
 
 describe("联网能力切换后工具描述仍适用", () => {
-  it("提示避免重复请求，并保持描述与所选服务无关", async () => {
+  it("描述可用的搜索及全文能力，并保持描述与所选服务无关", async () => {
     const all = await tools();
     const search = all.find((x) => x.name === "web_search")!;
     const fetch = all.find((x) => x.name === "web_fetch")!;
+    expect(search.description).toContain("需要全文");
+    expect(fetch.description).toContain("网页");
     for (const d of [search.description, fetch.description]) {
-      expect(d).toContain("避免重复请求");
       expect(d).not.toMatch(/tavily|deepseek/i);
     }
   });

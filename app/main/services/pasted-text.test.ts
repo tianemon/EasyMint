@@ -59,3 +59,19 @@ it("reads an older paste from the legacy upload directory without moving it", as
     expect(await readFile(file.path, "utf8")).toBe("\ufeff旧记录");
   } finally { await rm(root, { recursive: true, force: true }); }
 });
+
+it("durably restores only the draft while pending, and removal never unlinks a published original", async()=>{
+  const root=await mkdtemp(path.join(tmpdir(),"em-paste-lifecycle-"));
+  try{
+    const one=createPastedTextStore(root),cancelled=await one.saveDraft("cancel"),sent=await one.saveDraft("send");
+    const reopened=createPastedTextStore(root);
+    expect(await reopened.preview(cancelled.id)).toBe("cancel");
+    await expect(reopened.readAll(sent.id)).rejects.toMatchObject({code:"ENOENT"});
+    reopened.discardDraft(cancelled.id);
+    await expect(reopened.preview(cancelled.id)).rejects.toMatchObject({code:"ENOENT"});
+    reopened.publishDraft(sent.id);reopened.publishDraft(sent.id);reopened.discardDraft(sent.id);
+    expect(await readFile(sent.path,"utf8")).toBe("send");
+    const old=await one.save("historic");reopened.discardDraft(old.id);
+    expect(await reopened.readAll(old.id)).toBe("historic");
+  }finally{await rm(root,{recursive:true,force:true});}
+});

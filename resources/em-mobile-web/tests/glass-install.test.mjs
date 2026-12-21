@@ -27,8 +27,8 @@ const platform = read('src/core/platform.ts');
 
 test('index.html：安装入口齐全且仍满足 CSP / 相对路径契约', () => {
   match(html, /<link[^>]+rel="manifest"[^>]+href="\.\/manifest\.webmanifest"/, '删掉或改名 manifest link');
-  match(html, /rel="apple-touch-icon"[^>]+href="\.\/apple-touch-icon\.png"/, '删掉 apple-touch-icon link');
-  match(html, /rel="icon"[^>]+href="\.\/icon-192\.png"/, '删掉 icon link 或改成绝对 URL');
+  match(html, /rel="apple-touch-icon"[^>]+href="\.\/apple-touch-icon\.png(?:\?v=[A-Za-z0-9_-]+)?"/, '删掉 apple-touch-icon link');
+  match(html, /rel="icon"[^>]+href="\.\/icon-192\.png(?:\?v=[A-Za-z0-9_-]+)?"/, '删掉 icon link 或改成绝对 URL');
   for (const [name, value] of [
     ['apple-mobile-web-app-capable', 'yes'],
     ['mobile-web-app-capable', 'yes'],

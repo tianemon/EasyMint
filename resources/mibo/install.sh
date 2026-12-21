@@ -56,11 +56,11 @@ if [ ! -d "$destination" ]; then
   stage=$(mktemp -d "$base/.install.XXXXXXXX")
   trap 'rm -rf "$stage"' EXIT HUP INT TERM
   cp -a "$here/resources" "$here/scripts" "$here/package.json" "$here/package-lock.json" \
-    "$here/mibo-host.cjs" "$here/mibo" "$here/version" "$here/install-runtime.cjs" "$stage/"
+    "$here/mibo-host.cjs" "$here/mibo" "$here/version" "$here/runtime-id" "$here/runtime-components.json" "$here/install-runtime.cjs" "$stage/"
   "$node" "$stage/install-runtime.cjs"
   if ! mv -T "$stage" "$destination"; then test -d "$destination"; fi
 fi
-"$node" "$destination/mibo-host.cjs" help >/dev/null
+"$node" "$destination/mibo-host.cjs" check-runtime >/dev/null
 printf '%s\n' "$node" > "$destination/.node-path-$$"
 mv -Tf "$destination/.node-path-$$" "$destination/node-path"
 old=$(readlink "$base/current" 2>/dev/null || true)
@@ -78,6 +78,7 @@ EnvironmentFile=-%h/.config/easymint-mibo/deployment.env
 EnvironmentFile=-%h/.config/easymint-mibo/service.env
 ExecStart=%h/.local/share/easymint-mibo/current/mibo serve
 ExecStartPost=%h/.local/share/easymint-mibo/current/mibo health
+KillMode=mixed
 Restart=on-failure
 RestartSec=2
 

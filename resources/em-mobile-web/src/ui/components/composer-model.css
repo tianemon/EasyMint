@@ -1,0 +1,25 @@
+.composer-model-row {
+  display: flex;
+  align-items: stretch;
+}
+
+.composer-model-row > .composer-option:first-child {
+  flex: 1;
+  min-width: 0;
+}
+
+.composer-model-row > .composer-model-level {
+  flex: 0 0 auto;
+  width: auto;
+  gap: 4px;
+}
+
+.composer-usage-rows {
+  max-height: min(178px, 34dvh);
+  overflow: auto;
+}
+
+.composer-usage-reset {
+  display: block;
+  color: var(--text-secondary);
+}

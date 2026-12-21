@@ -3,7 +3,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { createHash } from 'node:crypto';
 import { afterEach, describe, it, expect, vi } from 'vitest';
-import { safeProjectDesignSection, saveProjectDesign, readProjectDesign, projectDesignSection, ensureProjectDesign, loadVisualAssets, recoverProjectDesign } from './project-design';
+import { type DesignOutput, designOutputPath, safeProjectDesignSection, saveProjectDesign, readProjectDesign, projectDesignSection, ensureProjectDesign, loadVisualAssets, recoverProjectDesign } from './project-design';
 import { createVisualSpec, visualVariables, presetFromVisualSpec, parseVisualSpec, BRAND_REFERENCES } from '../../shared/visual-design/spec';
 import { STYLE_PRESETS } from '../../shared/visual-design/presets';
 import { deriveThemeCss, renderVisualDocument } from '../../shared/visual-design/document';
@@ -11,6 +11,11 @@ vi.mock('electron', () => ({ app: { isPackaged: false } }));
 const roots: string[] = [];
 const root = () => { const r = fs.mkdtempSync(path.join(os.tmpdir(), 'em-design-')); roots.push(r); return r; };
 const resources = path.resolve('resources');
+const emit = (project:string, output: DesignOutput) => {
+    const spec = readProjectDesign(project)!;
+    saveProjectDesign(project,spec.selection,undefined,resources,undefined,output);
+    return path.join(project, designOutputPath(output));
+};
 afterEach(() => { vi.restoreAllMocks(); for (const r of roots.splice(0))
     fs.rmSync(r, { recursive: true, force: true }); });
 describe('project visual pipeline', () => {
@@ -18,6 +23,8 @@ describe('project visual pipeline', () => {
         const r = root();
         saveProjectDesign(r, {styleId:'liquid-glass'}, 'technical', resources);
         const dir = path.join(r,'.easymint/design');
+        expect(fs.existsSync(path.join(dir,'LIQUID-USAGE.md'))).toBe(false);
+        emit(r,'liquid-kit');
         for (const file of ['LIQUID-USAGE.md','liquid-material.agsl','liquid-material-source.ts','liquid-webgl.ts','liquid-android-reference.kt','liquid-app-preset.json','liquid-template-preset.json']) {
             expect(fs.existsSync(path.join(dir,file))).toBe(true);
         }
@@ -42,12 +49,40 @@ describe('project visual pipeline', () => {
         expect(fs.readFileSync(path.join(dir,'liquid-webgl.ts'),'utf8')).toContain("'./liquid-template-preset.json'");
     });
 
-    it.each(STYLE_PRESETS.map(style=>style.id))('persists the actual %s preview theme, four layouts, controls and native projection', styleId => { const r = root(), spec = saveProjectDesign(r, { styleId, targets: ['web', 'ios-mobile'] }, 'technical', resources); const dir = path.join(r, '.easymint/design'); expect(readProjectDesign(r)).toEqual(spec); expect(fs.readFileSync(path.join(dir, 'theme.css'), 'utf8')).toBe(deriveThemeCss(spec)); for (const layout of ['landing', 'dashboard', 'form', 'detail']) {
-        const html = fs.readFileSync(path.join(dir, 'templates', `template-${layout}.html`), 'utf8');
+    it.each(STYLE_PRESETS.map(style=>style.id))('persists the actual %s preview theme, optional standalone layout, controls and native projection', styleId => { const r = root(), spec = saveProjectDesign(r, { styleId, targets: ['web', 'ios-mobile'] }, 'technical', resources); const dir = path.join(r, '.easymint/design'); expect(readProjectDesign(r)).toEqual(spec); expect(fs.readFileSync(path.join(dir, 'theme.css'), 'utf8')).toBe(deriveThemeCss(spec)); expect(fs.existsSync(path.join(dir,'templates'))).toBe(false); {
+        const html = fs.readFileSync(emit(r,'form'), 'utf8');
+        expect(fs.readdirSync(path.join(dir,'templates'))).toEqual(['template-form.html']);
         expect(html).toContain(deriveThemeCss(spec));
         expect(html).toContain(`data-style="${styleId}"`);
         expect(html).toContain('sample-button');
     } expect(JSON.parse(fs.readFileSync(path.join(dir, 'native-tokens.json'), 'utf8')).components).toEqual(presetFromVisualSpec(spec).recipes); expect(ensureProjectDesign(r)).toBe(true); expect(projectDesignSection(r)).toContain('visual-spec.json'); expect(JSON.parse(fs.readFileSync(path.join(r, '.easymint/project-profile.json'), 'utf8')).platformSpec).toBe('technical'); });
+    it('does not convert a historical standalone showcase into a file that needs external assets', () => {
+        const r=root(), spec=saveProjectDesign(r,{styleId:'flat'},undefined,resources);
+        const dir=path.join(r,'.easymint/design'), key='.easymint/design/showcase.html';
+        const legacy=renderVisualDocument(spec,loadVisualAssets(resources),{layout:'showcase',title:path.basename(r)});
+        fs.writeFileSync(path.join(r,key),legacy);
+        const manifest=JSON.parse(fs.readFileSync(path.join(dir,'manifest.json'),'utf8'));
+        manifest.files[key]=createHash('sha256').update(legacy).digest('hex');
+        fs.writeFileSync(path.join(dir,'manifest.json'),JSON.stringify(manifest));
+        saveProjectDesign(r,{styleId:'glass'},undefined,resources);
+        expect(fs.readFileSync(path.join(r,key),'utf8')).toContain('data-easymint-runtime');
+        expect(fs.readFileSync(path.join(dir,'showcase-mobile.html'),'utf8')).toContain('src="runtime.js"');
+    });
+    it('leaves used material sources intact when switching styles and does not invent unused sources', () => {
+        const r=root(), dir=path.join(r,'.easymint/design');
+        saveProjectDesign(r,{styleId:'liquid-glass'},undefined,resources);
+        saveProjectDesign(r,{styleId:'flat'},undefined,resources);
+        expect(fs.existsSync(path.join(dir,'liquid-material.agsl'))).toBe(false);
+        saveProjectDesign(r,{styleId:'liquid-glass'},undefined,resources);
+        emit(r,'liquid-kit');
+        const kernel=path.join(dir,'liquid-material.agsl');
+        fs.appendFileSync(kernel,'\n// local edits');
+        saveProjectDesign(r,{styleId:'flat'},undefined,resources);
+        expect(fs.readFileSync(kernel,'utf8')).toContain('local edits');
+        expect(JSON.parse(fs.readFileSync(path.join(dir,'manifest.json'),'utf8')).files['.easymint/design/liquid-material.agsl']).toBeTruthy();
+        expect(()=>saveProjectDesign(r,{styleId:'liquid-glass'},undefined,resources)).toThrow('user changes');
+    });
+
     it('marks a custom brief without presenting the neutral base as the selected style', () => {
         const r = root(), spec = saveProjectDesign(r, { styleId: 'A calm editorial banking app' }, undefined, resources);
         expect(spec.selection.styleId).toBe('minimalism');
@@ -98,10 +133,10 @@ describe('project visual pipeline', () => {
         expect(fs.readFileSync(path.join(presetDir, 'DESIGN.md'), 'utf8')).toContain('## Motion and scenario requirements');
     });
     it('updates the theme while retaining technical metadata and legacy/custom files', () => { const r = root(); fs.mkdirSync(path.join(r, '.easymint/templates'), { recursive: true }); fs.writeFileSync(path.join(r, '.easymint/templates/template-form.html'), 'user legacy'); saveProjectDesign(r, { styleId: 'flat' }, 'technical', resources); const updated = saveProjectDesign(r, { styleId: 'glass', effect: 'subtle', brandId: 'apple' }, undefined, resources); expect(updated.selection.styleId).toBe('glass'); expect(readProjectDesign(r)).toEqual(updated); expect(fs.readFileSync(path.join(r, '.easymint/templates/template-form.html'), 'utf8')).toBe('user legacy'); expect(JSON.parse(fs.readFileSync(path.join(r, '.easymint/project-profile.json'), 'utf8')).platformSpec).toBe('technical'); });
-    it('updates managed prototype style blocks and preserves actual user content', () => { const r = root(); saveProjectDesign(r, { styleId: 'flat' }, 'tech', resources); fs.mkdirSync(path.join(r, 'prototype')); const template = fs.readFileSync(path.join(r, '.easymint/design/templates/template-dashboard.html'), 'utf8').replace('YOUR WORKSPACE', 'USER CONTENT'); fs.writeFileSync(path.join(r, 'prototype/index.html'), template); const spec = saveProjectDesign(r, { styleId: 'glass' }, undefined, resources); const output = fs.readFileSync(path.join(r, 'prototype/index.html'), 'utf8'); expect(output).toContain('USER CONTENT'); expect(output.match(/<div class="sample-app[^>]+>/)?.[0]).toContain('data-style="glass"'); expect(output.match(/<div class="sample-app[^>]+>/)?.[0]).not.toContain('data-style="flat"'); expect(output).toContain(deriveThemeCss(spec)); expect(output).not.toContain(deriveThemeCss(createVisualSpec({ styleId: 'flat' }))); });
-    it('updates a prototype importing canonical project files and preserves its body', () => { const r = root(); saveProjectDesign(r, { styleId: 'flat' }, 'tech', resources); fs.mkdirSync(path.join(r, 'prototype')); let template = fs.readFileSync(path.join(r, '.easymint/design/templates/template-dashboard.html'), 'utf8'); for (const [marker, tag, file] of [['theme', 'style', 'theme.css'], ['components', 'style', 'components.css'], ['runtime', 'script', 'runtime.js']])
+    it('updates managed prototype style blocks and preserves actual user content', () => { const r = root(); saveProjectDesign(r, { styleId: 'flat' }, 'tech', resources); fs.mkdirSync(path.join(r, 'prototype')); const template = fs.readFileSync(emit(r,'dashboard'), 'utf8').replace('YOUR WORKSPACE', 'USER CONTENT'); fs.writeFileSync(path.join(r, 'prototype/index.html'), template); const spec = saveProjectDesign(r, { styleId: 'glass' }, undefined, resources); const output = fs.readFileSync(path.join(r, 'prototype/index.html'), 'utf8'); expect(output).toContain('USER CONTENT'); expect(output.match(/<div class="sample-app[^>]+>/)?.[0]).toContain('data-style="glass"'); expect(output.match(/<div class="sample-app[^>]+>/)?.[0]).not.toContain('data-style="flat"'); expect(output).toContain(deriveThemeCss(spec)); expect(output).not.toContain(deriveThemeCss(createVisualSpec({ styleId: 'flat' }))); });
+    it('updates a prototype importing canonical project files and preserves its body', () => { const r = root(); saveProjectDesign(r, { styleId: 'flat' }, 'tech', resources); fs.mkdirSync(path.join(r, 'prototype')); let template = fs.readFileSync(emit(r,'dashboard'), 'utf8'); for (const [marker, tag, file] of [['theme', 'style', 'theme.css'], ['components', 'style', 'components.css'], ['runtime', 'script', 'runtime.js']])
         template = template.replace(new RegExp(`<${tag} data-easymint-${marker}>[\\s\\S]*?</${tag}>`), tag === 'style' ? `<link rel="stylesheet" href="../.easymint/design/${file}">` : `<script src="../.easymint/design/${file}"></script>`); fs.writeFileSync(path.join(r, 'prototype/index.html'), template); saveProjectDesign(r, { styleId: 'glass' }, undefined, resources); expect(fs.readFileSync(path.join(r, 'prototype/index.html'), 'utf8').match(/<div class="sample-app[^>]+>/)?.[0]).toContain('data-style="glass"'); });
-    it('allows a layout merge using an existing alternative template then adopts it atomically', () => { const r = root(); saveProjectDesign(r, { styleId: 'glass', layout: 'dashboard' }, 'tech', resources); fs.mkdirSync(path.join(r, 'prototype')); const file = path.join(r, 'prototype/index.html'); fs.writeFileSync(file, fs.readFileSync(path.join(r, '.easymint/design/templates/template-dashboard.html'), 'utf8')); expect(() => saveProjectDesign(r, { styleId: 'glass', layout: 'form' }, undefined, resources)).toThrow('content merge'); const merged = fs.readFileSync(path.join(r, '.easymint/design/templates/template-form.html'), 'utf8').replace('Studio', 'MERGED USER CONTENT'); fs.writeFileSync(file, merged); saveProjectDesign(r, { styleId: 'glass', layout: 'form' }, undefined, resources); expect(readProjectDesign(r)?.selection.layout).toBe('form'); expect(fs.readFileSync(file, 'utf8')).toContain('MERGED USER CONTENT'); });
+    it('allows a layout merge using an existing alternative template then adopts it atomically', () => { const r = root(); saveProjectDesign(r, { styleId: 'glass', layout: 'dashboard' }, 'tech', resources); fs.mkdirSync(path.join(r, 'prototype')); const file = path.join(r, 'prototype/index.html'); fs.writeFileSync(file, fs.readFileSync(emit(r,'dashboard'), 'utf8')); expect(() => saveProjectDesign(r, { styleId: 'glass', layout: 'form' }, undefined, resources)).toThrow('content merge'); const merged = fs.readFileSync(emit(r,'form'), 'utf8').replace('Studio', 'MERGED USER CONTENT'); fs.writeFileSync(file, merged); saveProjectDesign(r, { styleId: 'glass', layout: 'form' }, undefined, resources); expect(readProjectDesign(r)?.selection.layout).toBe('form'); expect(fs.readFileSync(file, 'utf8')).toContain('MERGED USER CONTENT'); });
     it('ships the selected scene, mobile source and implementation guide without a motion destination',()=>{
         for(const style of STYLE_PRESETS){const r=root();saveProjectDesign(r,{styleId:style.id},undefined,resources);
             const dir=path.join(r,'.easymint/design');
@@ -114,11 +149,11 @@ describe('project visual pipeline', () => {
     });
     it('keeps a scene prototype linked while updating its effect and preserving edited content',()=>{
         const r=root();saveProjectDesign(r,{styleId:'flat'},undefined,resources);fs.mkdirSync(path.join(r,'prototype'));
-        const file=path.join(r,'prototype/index.html');fs.writeFileSync(file,fs.readFileSync(path.join(r,'.easymint/design/showcase.html'),'utf8').replace('日常精选','USER COLLECTION'));
+        const file=path.join(r,'prototype/index.html');fs.writeFileSync(file,fs.readFileSync(emit(r,'export-web'),'utf8').replace('日常精选','USER COLLECTION'));
         saveProjectDesign(r,{styleId:'flat',effect:'subtle'},undefined,resources);
         const html=fs.readFileSync(file,'utf8');expect(html).toContain('USER COLLECTION');expect(html).toContain('data-style="flat" data-effect="subtle" data-sc-mode="page"');
     });
-    it('gives agents the actual scene markup below the read ceiling without changing the standalone previews', () => {
+    it('gives agents the actual scene markup below the read ceiling with lightweight previews and on-demand portable exports', () => {
         const r = root();
         saveProjectDesign(r, { styleId: 'minimalism' }, undefined, resources);
         const dir = path.join(r, '.easymint/design');
@@ -129,11 +164,17 @@ describe('project visual pipeline', () => {
         expect(source).toContain('src="runtime.js"');
         expect(source.match(/<main class="sample-main">[\s\S]*?<\/main>/u)?.[0])
             .toBe(preview.match(/<main class="sample-main">[\s\S]*?<\/main>/u)?.[0]);
-        expect(preview).toContain('data-easymint-runtime');
+        expect(preview).toContain('href="components.css"');
+        expect(preview).not.toContain('data-easymint-runtime');
+        for (const output of ['export-web','export-mobile'] as const) {
+            const html = fs.readFileSync(emit(r,output),'utf8');
+            expect(html).toContain('data-easymint-runtime');
+            expect(html).not.toContain('href="components.css"');
+        }
     });
     it('can adopt another scene only when its previous scene has no user changes',()=>{
         const r=root();saveProjectDesign(r,{styleId:'flat'},undefined,resources);fs.mkdirSync(path.join(r,'prototype'));
-        const file=path.join(r,'prototype/index.html');fs.copyFileSync(path.join(r,'.easymint/design/showcase.html'),file);
+        const file=path.join(r,'prototype/index.html');fs.copyFileSync(emit(r,'export-web'),file);
         saveProjectDesign(r,{styleId:'business'},undefined,resources);expect(fs.readFileSync(file,'utf8')).toContain('data-sc-scene="operations"');
         fs.writeFileSync(file,fs.readFileSync(file,'utf8').replace('项目总览','USER WORKSPACE'));
         expect(()=>saveProjectDesign(r,{styleId:'editorial'},undefined,resources)).toThrow('scene has user changes');

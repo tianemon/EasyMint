@@ -78,7 +78,8 @@ export function voiceHistory(directory:string,generation:string) {
     // An archive flush can race a newer inline handoff. Preserve its original binding.
     const handoffs=new Map(prior?.handoffs?.map(h=>[h.requestId,h]));
     for(const h of prior?.completed?[]:record.handoffs??[])if(!handoffs.has(h.requestId))handoffs.set(h.requestId,h);
-    if(handoffs.size>80)throw new Error("通话交接数量已达上限。");
+    if(handoffs.size>voiceArchiveFragmentLimit||[...handoffs.values()].reduce((n,h)=>n+h.fragments.length,0)>voiceArchiveFragmentLimit)
+      throw new Error("本次语音对话已达到记录上限。");
     const next:Stored={...record,...(prior?.completed?{completed:true,complete:prior.complete,summary:prior.summary,mediaEnded:prior.mediaEnded}:{}),...(handoffs.size?{handoffs:[...handoffs.values()]}:{}),
       diagnostics:record.diagnostics??prior?.diagnostics,owner:prior?.owner??owner,started:prior?.started??now,mediaStarted:prior?.completed?prior.mediaStarted:prior?.mediaStarted??record.mediaStarted,
       ...(prior?.completed?{endedAt:prior.endedAt}:record.completed?{endedAt:Math.max(prior?.mediaStarted??record.mediaStarted??prior?.started??now,Math.min(record.mediaEnded??now,now))}:{}),

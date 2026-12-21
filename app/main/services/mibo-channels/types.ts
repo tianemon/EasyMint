@@ -35,10 +35,12 @@ export interface ChannelMessage {
   text: string;
   images?: readonly ChannelImage[];
   /** 只使用收到这条消息时的平台会话及凭据，禁止按模型输出选择目的地。 */
-  reply(text: string): Promise<void>;
+  reply(text: string, signal?: AbortSignal): Promise<void>;
 }
 
 export type GroupNameLookup = (groupId: string, signal: AbortSignal) => Promise<string | undefined>;
+
+export type RestoreChannelReply = (route: string, text: string, signal?: AbortSignal) => Promise<void>;
 
 export interface ChannelOptions {
   credentials: Record<string, string>;
@@ -47,7 +49,7 @@ export interface ChannelOptions {
   cursor?: string;
   receiveOrdinaryGroup?(id: string): boolean;
   resolveGroupName?(lookup: GroupNameLookup): void;
-  restoreReply?(send: (route: string, text: string) => Promise<void>): void;
+  restoreReply?(send: RestoreChannelReply): void;
   saveCursor?(cursor: string): void;
   observePairingSender?(id: string, receivedAt: number): void;
   status(state: "connecting" | "connected" | "error", safeError?: string): void;

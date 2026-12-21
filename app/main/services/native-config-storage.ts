@@ -11,6 +11,20 @@ const lockfile = require("proper-lockfile") as {
   lockSync(file: string, options: { realpath: boolean; stale: number }): () => void;
 };
 
+// Lifetime locks must survive a killed predecessor: proper-lockfile alone determines whether
+// its heartbeat is stale. Never remove a live owner or change synchronous settings-write behavior.
+export async function lockMiBoRuntimeDirectory(dataDir: string): Promise<() => void> {
+  fs.mkdirSync(dataDir,{recursive:true,mode:0o700});
+  const deadline=Date.now()+36_000;
+  for(;;){
+    try{return lockfile.lockSync(dataDir,{realpath:true,stale:30_000});}
+    catch(error){
+      if((error as NodeJS.ErrnoException).code!=="ELOCKED" || Date.now()>=deadline)throw error;
+      await new Promise(resolve=>setTimeout(resolve,250));
+    }
+  }
+}
+
 /** Shared by native transactions and ordinary EM settings/project writes, including other app processes. */
 // Atomics.wait 是真·同步休眠（主线程可用，不需要 worker）：同步 API 下没法 await，
 // 忙等（while 自旋）会在锁竞争时烧 CPU 并占住事件循环，锁持有者还会被拖慢。

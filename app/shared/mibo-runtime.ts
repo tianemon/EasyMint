@@ -1,4 +1,5 @@
 import { z } from "zod";
+import {easyMintSshAction,type EasyMintSshResult} from "./easymint-ssh";
 
 export const miboProtocol = 1;
 export const miboCapabilities = {
@@ -49,7 +50,8 @@ export const miboConnectionData = z.object({
   instanceId: z.uuid(), deviceId: z.uuid(), credential: z.string().min(24), deviceCredential: z.string().min(24),
 });
 export type MiBoLinkState = "unconfigured" | "offline" | "needs-model" | "connected";
-export type MiBoLinkStatus = { state: MiBoLinkState; mode?: "local" | "remote"; instanceId?: string; address?: string; access?: MiBoDeviceAccess; paused?: boolean };
+export type MiBoRecovery = "network-offline" | "lan-unreachable" | "starting" | "guard-starting" | "worker-starting" | "updating" | "restarting" | "recovering" | "reconnecting" | "stopped" | "failed";
+export type MiBoLinkStatus = { recovery?: MiBoRecovery; state: MiBoLinkState; mode?: "local" | "remote"; instanceId?: string; address?: string; access?: MiBoDeviceAccess; paused?: boolean; canRestartService?: true };
 export const miBoDeploymentMode = z.enum(["cloud", "lan", "local"]);
 export const miBoClientDeviceRuntime = z.object({ sameHost: z.boolean().nullable() });
 // Old clients accept a string here, but only compare bare SemVer. The prefix
@@ -106,8 +108,13 @@ export interface MiBoProviderCatalog {
 export const miBoProjectAccessReceipt = z.object({ status: z.enum(["declined", "granted", "already_granted"]) }).strict();
 
 export const miBoDeviceSettingsAction = z.discriminatedUnion("action", [
+  z.object({ action:z.literal("check-host-update") }).strict(),
+  z.object({ action:z.literal("restart-guard"),instanceId:z.uuid() }).strict(),
+  z.object({ action:z.literal("restart-service"),instanceId:z.uuid() }).strict(),
   z.object({ action: z.literal("update-host"), instanceId: z.uuid(), version: z.string().max(128) }).strict(),
   z.object({ action: z.literal("connection") }).strict(),
+  z.object({ action: z.literal("select-host"), instanceId: z.uuid().nullable() }).strict(),
+  z.object({ action: z.literal("ssh-config"), request: easyMintSshAction }).strict(),
   z.object({ action: z.literal("set-paused"), paused: z.boolean() }).strict(),
   z.object({ action: z.literal("set-lan"), host: z.ipv4().nullable() }).strict(),
   z.object({ action: z.literal("pair"), information: z.string().trim().min(1).max(20000) }).strict(),
@@ -116,9 +123,13 @@ export const miBoDeviceSettingsAction = z.discriminatedUnion("action", [
   z.object({ action: z.enum(["manage-projects", "manage-device"]), enabled: z.boolean(), instanceId: z.uuid(), deviceId: z.uuid() }).strict(),
 ]);
 export type MiBoDeviceSettingsAction = z.input<typeof miBoDeviceSettingsAction>;
-export type MiBoDeviceSettingsResult = { status: "done" | "declined"; expiresAt?: number }
+export type MiBoSavedHost = {instanceId:string;address:string;sshId?:string};
+export type MiBoDeviceSettingsResult = { status: "done" | "declined" | "accepted" | "unconfirmed" | "updated-reporting-unconfirmed"; expiresAt?: number }
+  | { ssh: EasyMintSshResult }
   | {
     connection: MiBoLinkStatus; hostUpdate?: MiBoHostUpdate; canInvite: boolean; lan?: { host?: string; addresses: string[] };
+    savedHosts?: MiBoSavedHost[];
+    canRestartGuard?: true;
     localProjects?: { instanceId: string; deviceId: string; enabled: boolean; commandsEnabled?: boolean; filesEnabled?: boolean; fileFolders?:string[]; writeDocuments?: boolean };
   };
 
@@ -148,4 +159,17 @@ export function splitMiBoProject(project: string) {
   return split > 0 ? { deviceId: project.slice(0, split), projectId: project.slice(split + 1) } : undefined;
 }
 
-export interface MiBoHostUpdate { current?: string; available?: string; instanceId?: string; actionable: boolean; detail: string }
+export type MiBoUpdateStep = "sending"|"receiving"|"received"|"unpacking"|"installing"|"restarting"|"verifying";
+export interface MiBoUpdateProgress {
+  /** Active stream (true), its frozen snapshot (false), or an HTTP/local observation (omitted). */
+  live?: boolean;
+  updateId?: string;
+  step?: MiBoUpdateStep;
+  failedStep?: MiBoUpdateStep;
+  sent?: { bytes: number; total: number };
+  received?: { bytes: number; total: number };
+  rollback?: "attempting"|"succeeded"|"failed";
+  triggeredBy?: string;
+  confirmed?: boolean;
+}
+export interface MiBoHostUpdate { recovery?: MiBoRecovery; guardVersion?:string; availableGuard?:string; targetGuard?:string; current?: string; available?: string; instanceId?: string; target?: string; error?: string; actionable: boolean; detail: string; progress?: MiBoUpdateProgress; liveProgress?:boolean }

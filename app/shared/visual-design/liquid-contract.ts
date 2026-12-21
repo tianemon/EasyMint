@@ -3,7 +3,7 @@ import templatePreset from '../../../resources/visual-design/liquid-template-pre
 export const LIQUID_PRESETS = { app: appPreset, web: templatePreset };
 export function liquidMaterialContract() {
   return {
-    schemaVersion: 1, material: 'shared-droplet-v1', primaryWebBackend: 'webgl2',
+    prepareSources: 'set_project_design(output: liquid-kit)', schemaVersion: 1, material: 'shared-droplet-v1', primaryWebBackend: 'webgl2',
     preset: 'liquid-template-preset.json', appPreset: 'liquid-app-preset.json',
     kernel: 'liquid-material.agsl', webSource: 'liquid-webgl.ts',
     androidSource: 'liquid-android-reference.kt', guide: 'LIQUID-USAGE.md',

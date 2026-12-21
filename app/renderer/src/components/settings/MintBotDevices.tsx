@@ -8,6 +8,7 @@ import { Modal } from "../ui/Modal";
 import { Select } from "../Select";
 import { Toggle } from "../ui/Toggle";
 import { SettingsHelp } from "./SettingsHelp";
+import {MiBoHostPicker} from "./MiBoHostPicker";
 
 const platformNames = { darwin: "macOS", win32: "Windows", linux: "Linux" };
 type DeviceConnection = Extract<MiBoDeviceSettingsResult, { connection: unknown }>;
@@ -141,7 +142,10 @@ function MiBoMobilePairing() {
   </>;
 }
 
-export function MiBoDeviceSettings({ reachable, section = "all" }: { reachable: boolean; section?: "all" | "host" | "devices" }) {
+export function MiBoDeviceSettings({ reachable, section = "all",onGuidedChat,initialHostAdd,onHostAddOpened,onConfigureSsh }: {
+  reachable: boolean; section?: "all" | "host" | "devices"; onGuidedChat?:()=>void;
+  initialHostAdd?:"ssh";onHostAddOpened?():void;onConfigureSsh?():void;
+}) {
   const api = window.electronAPI.mintBot;
   const [host, setHost] = useState<DeviceConnection>();
   const [roster, setRoster] = useState<{ instanceId: string; deviceId: string; devices: MiBoDeviceInfo[] }>();
@@ -150,6 +154,7 @@ export function MiBoDeviceSettings({ reachable, section = "all" }: { reachable: 
   const [error, setError] = useState("");
   const busy = !!pending;
   const connection = host?.connection;
+  const connected = connection ? connection.state === "connected" || connection.state === "needs-model" : reachable;
   const local = host?.localProjects;
   const devices = roster && roster.instanceId === local?.instanceId && roster.deviceId === local.deviceId ? roster.devices : [];
   const manage = reachable && devices.some(row => row.currentClient && row.access?.manage);
@@ -188,23 +193,33 @@ export function MiBoDeviceSettings({ reachable, section = "all" }: { reachable: 
   }
 
   return <div className="mintbot-device-settings">
-    {section !== "devices" && <section className="mintbot-device-editor">
-      <div className="mintbot-device-actions mintbot-device-header">
-        <div>
-          <h3>{uiText("mintbot.currentConnection")}</h3>
-          {connection?.address && <small className="mintbot-device-address">{connection.address}</small>}
-          <p role="status">{uiText(connection?.paused ? "mintbot.connectionPaused" : reachable ? "mintbot.deviceOnline" : "mintbot.deviceOffline")}</p>
-        </div>
-        {connection?.mode && <button type="button" className="settings-action" disabled={busy}
-          onClick={() => void update({ action: "set-paused", paused: reachable && !connection.paused })}>
-          {uiText(reachable && !connection.paused ? "mintbot.pauseConnection" : "mintbot.startConnection")}
+    {section!=="devices"&&connection&&<>
+      <MiBoHostPicker connection={connection} hosts={host?.savedHosts??[]} busy={busy} selecting={pending==="select-host"} onGuidedChat={onGuidedChat}
+        initialHostAdd={initialHostAdd} onHostAddOpened={onHostAddOpened} onConfigureSsh={onConfigureSsh}
+        onSelect={instanceId=>void update({action:"select-host",instanceId})}
+        renderPairing={finish=><MiBoPairingForm onDone={()=>{finish();setRevision(value=>value+1);}}/>}
+        localOptions={<>
+          {host?.lan && !connection.paused && connection.access?.manage !== false &&
+            <LocalNetworkAccess lan={host.lan} busy={busy} update={update} />}
+          {pending === "set-lan" && <p role="status">{uiText("mintbot.updatingLan")}</p>}
+        </>}/>
+      {connection.mode&&<div className="mintbot-device-actions border-t border-border pt-3">
+        <button type="button" className="settings-action" disabled={busy}
+          onClick={()=>void update({action:"set-paused",paused:connected&&!connection.paused})}>
+          {uiText(connected&&!connection.paused?"mintbot.pauseConnection":"mintbot.startConnection")}
+        </button>
+        {connection.canRestartService && connection.instanceId && <button type="button" className="settings-action"
+          disabled={busy} onClick={()=>void update({action:"restart-service",instanceId:connection.instanceId!})}>
+          {uiText(pending==="restart-service"?"mintbot.linkRecovery.starting":"mibo.service.restart")}
         </button>}
-      </div>
-      {host?.lan && !connection?.paused && connection?.access?.manage !== false &&
-        <LocalNetworkAccess lan={host.lan} busy={busy} update={update} />}
-      {pending === "set-lan" && <p role="status">{uiText("mintbot.updatingLan")}</p>}
-    </section>}
-    {error && <p role="alert">{error}</p>}
+        {host?.canRestartGuard && connection.state==="connected" && !connection.paused && connection.access?.manage===true && connection.instanceId &&
+          <button type="button" className="settings-action" disabled={busy}
+            onClick={()=>void update({action:"restart-guard",instanceId:connection.instanceId!})}>
+            {uiText("mibo.guard.restart")}
+          </button>}
+      </div>}
+    </>}
+    {error&&<p role="alert">{error}</p>}
     {section !== "host" && <><section className="mintbot-device-editor">
       <div className="mintbot-device-actions mintbot-device-header">
         <h3 className="me-auto">{uiText("mintbot.deviceList")}</h3>

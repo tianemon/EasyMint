@@ -16,6 +16,7 @@ export interface HistoryArchiveStage {
 // prompts, notices, voice transcripts or receipts from their canonical stores.
 export interface ArchiveExtras {
   nextPosition: number;
+  channelIds?: string[];
   replyCount: number;
   maxOwnerRow: number;
   covered: [string, {owner:string;version:number}[]][];

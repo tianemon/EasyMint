@@ -51,7 +51,7 @@ async function fixture({ reduced = false, supported = true }: { reduced?: boolea
 afterEach(() => vi.unstubAllGlobals());
 
 describe("desktop theme reveal", () => {
-  it("commits the theme attribute, React state together inside the snapshot callback", async () => {
+  it("commits the theme and React state together without showing the temporarily hidden sun or moon", async () => {
     const { root, store, transitions, write } = await fixture();
     store.getState().setMode("dark");
     expect(write).toHaveBeenLastCalledWith("easymint_theme", "dark");
@@ -62,7 +62,7 @@ describe("desktop theme reveal", () => {
     transitions[0]!.apply();
     expect(store.getState().effective).toBe("dark");
     expect(root.dataset.theme).toBe("dark");
-    expect(root.dataset.celestial).toBe("dark");
+    expect(celestial.mount).not.toHaveBeenCalled();
     transitions[0]!.finish();
     await Promise.resolve();
     expect(root.classList.active.size).toBe(0);
@@ -77,10 +77,10 @@ describe("desktop theme reveal", () => {
     expect(root.dataset.celestial).toBeUndefined();
     expect(transitions[0]!.skip).toHaveBeenCalledTimes(1);
     transitions[1]!.apply();
-    transitions[0]!.finish(); // stale finish must not touch the new planes
+    transitions[0]!.finish(); // stale finish must not unfreeze the new transition
     await Promise.resolve();
     expect(root.classList.active.has("theme-vt-freeze")).toBe(true);
-    expect(root.dataset.celestial).toBe("light");
+    expect(celestial.mount).not.toHaveBeenCalled();
     transitions[1]!.finish();
     await Promise.resolve();
     expect(root.classList.active.size).toBe(0);

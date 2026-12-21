@@ -6,21 +6,21 @@ import {watchProjectWindow} from "./window-manager";
 type MenuRow={label?:string;click?:()=>void};
 const mocks=vi.hoisted(()=>({
  handlers:new Map<string,(...args:unknown[])=>unknown>(),
- trays:[] as Array<{menu:MenuRow[];popUpContextMenu:ReturnType<typeof vi.fn>;emit:(name:string,...args:unknown[])=>void;destroyed:boolean}>,
+ trays:[] as Array<{menu:MenuRow[];popUpContextMenu:ReturnType<typeof vi.fn>;emit:(name:string,...args:unknown[])=>void;destroyed:boolean;setImage:ReturnType<typeof vi.fn>;initialImage:unknown}>,
  iconMissing:false,menuBroken:false,quit:vi.fn(),showDesktopTrayMenu:vi.fn(),closeWindowsTrayMenu:vi.fn(),
 }));
 vi.mock("electron",async()=>{
  const {EventEmitter:Emitter}=await import("node:events");
  class FakeTray extends Emitter {
   destroyed=false;menu:MenuRow[]=[];popUpContextMenu=vi.fn();
-  constructor(){super();mocks.trays.push(this);}
+  constructor(public initialImage:unknown){super();mocks.trays.push(this);}
   isDestroyed(){return this.destroyed;}destroy(){this.destroyed=true;}
-  setToolTip(){}setImage(){}setContextMenu(menu:MenuRow[]){if(mocks.menuBroken)throw new Error("tray menu failed");this.menu=menu;}
+  setToolTip(){}setImage=vi.fn();setContextMenu(menu:MenuRow[]){if(mocks.menuBroken)throw new Error("tray menu failed");this.menu=menu;}
  }
  const image={isEmpty:()=>mocks.iconMissing,resize:()=>image};
  return {app:{isPackaged:false,quit:mocks.quit},BrowserWindow:{fromWebContents:(sender:unknown)=>(sender as {owner:unknown}).owner},
   ipcMain:{handle:(name:string,fn:(...args:unknown[])=>unknown)=>mocks.handlers.set(name,fn),removeHandler:(name:string)=>mocks.handlers.delete(name)},
-  Menu:{buildFromTemplate:(menu:unknown)=>menu},nativeImage:{createFromPath:()=>image},nativeTheme:Object.assign(new Emitter(),{shouldUseDarkColors:false}),Tray:FakeTray,screen:{getCursorScreenPoint:()=>({x:100,y:50})}};
+  Menu:{buildFromTemplate:(menu:unknown)=>menu},nativeImage:{createFromPath:(iconPath:string)=>({...image,iconPath})},nativeTheme:Object.assign(new Emitter(),{shouldUseDarkColors:false}),Tray:FakeTray,screen:{getCursorScreenPoint:()=>({x:100,y:50})}};
 });
 vi.mock("./windows-tray-menu",()=>({showDesktopTrayMenu:mocks.showDesktopTrayMenu}));
 vi.mock("./ui-language",async()=>{
@@ -43,7 +43,7 @@ let tray:DesktopTray;const remember=vi.fn<()=>Promise<void>>(),createWindow=vi.f
 const names=new Map<string,string>();
 const watched:FakeWindow[]=[];
 const platformDescriptor=Object.getOwnPropertyDescriptor(process,"platform")!;
-const options={renderer:"http://localhost:5173",noticeDismissed:()=>dismissed,rememberNotice:remember,createWindow,projectNames:()=>names};
+const options={renderer:"http://localhost:5173",noticeDismissed:()=>dismissed,rememberNotice:remember,createWindow,projectNames:()=>names,appIconPath:()=>"C:\\EasyMint\\resources\\EasyMint-icon-v2.ico"};
 function usePlatform(platform:NodeJS.Platform):void {
  tray.dispose();
  Object.defineProperty(process,"platform",{...platformDescriptor,value:platform});
@@ -70,6 +70,17 @@ afterEach(()=>{
  tray.dispose();
  for(const window of watched.splice(0))window.emit("closed");
  Object.defineProperty(process,"platform",platformDescriptor);
+});
+it("starts with the shared Windows icon and swaps to the same image the window uses", () => {
+ usePlatform("win32");
+ expect(nativeTray().initialImage).toMatchObject({iconPath:options.appIconPath()});
+ const resized={tag:"resized desktop image"};
+ const old={tag:"selected legacy image",isEmpty:()=>false,resize:vi.fn(()=>resized)} as unknown as Electron.NativeImage;
+ tray.setAppIcon(old);
+ expect(nativeTray().setImage).toHaveBeenCalledExactlyOnceWith(old);
+ usePlatform("linux");
+ tray.setAppIcon(old);
+ expect(nativeTray().setImage).toHaveBeenCalledExactlyOnceWith(resized);
 });
 describe("close to tray lifecycle",()=>{
  it("quits the application only for the matching window and ignores the notice preference",async()=>{

@@ -11,6 +11,32 @@ export function voiceLines(parts:readonly VoiceFragment[]) {
   }
   return lines;
 }
+export type SpokenCursor = {lineId:string;offset:number};
+
+/** The cursor walks a stable, provenance-filtered snapshot backwards. Text in
+ * each returned page is chronological, and a long line can span pages. */
+export function spokenPage(lines:ReturnType<typeof voiceLines>,before?:SpokenCursor,pageChars=12_000) {
+  let index=before?lines.findIndex(line=>line.lineId===before.lineId):lines.length-1;
+  let end=before?.offset??lines[index]?.text.length??0;
+  if(before&&(index<0||end<0||end>(lines[index]?.text.length??0)))throw new Error("通话原文的续读位置无效。");
+  let capacity=pageChars;
+  const page:{lineId:string;speaker:VoiceFragment["role"];text:string;offset:number;totalChars:number}[]=[];
+  while(index>=0){
+    const line=lines[index]!;
+    if(end>0){
+      let start=Math.max(0,end-capacity);
+      // Keep a UTF-16 pair intact even when it crosses a page boundary.
+      if(start>0&&/[\uDC00-\uDFFF]/u.test(line.text[start]!)&&/[\uD800-\uDBFF]/u.test(line.text[start-1]!))start++;
+      if(start<end)page.push({lineId:line.lineId,speaker:line.role,text:line.text.slice(start,end),offset:start,totalChars:line.text.length});
+      if(start>0)return {lines:page.reverse(),nextBefore:{lineId:line.lineId,offset:start}};
+      capacity-=end;
+    }
+    index--;
+    end=lines[index]?.text.length??0;
+  }
+  return {lines:page.reverse()};
+}
+
 export function spokenQuote(parts:readonly VoiceFragment[],source:VoiceCitation) {
   const row=voiceLines(parts).find(x=>x.lineId===source.lineId&&x.role==="assistant");
   return row&&source.quote.trim()&&row.text.includes(source.quote)?source.quote:undefined;

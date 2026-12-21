@@ -20,9 +20,11 @@ import {
   getDownloadedVersion,
   clearUpdateCache,
   getUpdateCacheSize,
+  getUpdateCacheSummary,
   openUpdateCacheDir,
 } from "./services/auto-updater";
 import { readWindowState, trackWindowState, WINDOW_MIN_HEIGHT, WINDOW_MIN_WIDTH } from "./services/window-state";
+import { configureBrowserHttpCache, readBrowserHttpCache, clearBrowserHttpCache } from "./services/browser-http-cache";
 
 // 统一配置目录：所有 Pi SDK 和 EM 数据都在 ~/.easymint/ 下
 // agentDir 用 ~/.easymint/agent（严格对应 Pi 默认的 ~/.pi/agent 层级，不再有 pi/pi-agent 子目录）
@@ -56,11 +58,9 @@ try {
 
 // Redirect Electron userData to our directory so all data lives in one place
 
-// 禁用磁盘缓存:win 上 userData/GPUCache 目录常因残留/杀软占用创建失败
-// ("Unable to move the cache: 拒绝访问 0x5")——失败自动降级内存缓存,功能无影响,但刷屏
-// 报错。禁用后缓存走内存,消除日志噪音(需在 ready 前设置)
-app.commandLine.appendSwitch("disable-gpu-shader-disk-cache"); // GPU shader 缓存
-app.commandLine.appendSwitch("disk-cache-size", "0"); // HTTP 磁盘缓存(net/disk_cache 报错源)
+// GPU shader cache is separate: avoid Windows GPUCache lock errors.
+app.commandLine.appendSwitch("disable-gpu-shader-disk-cache");
+configureBrowserHttpCache(); // Before creating any persistent browser context.
 
 import { registerIpcHandlers } from "./ipc-handlers";
 import { ProjectService } from "./services/project-service";
@@ -72,13 +72,14 @@ import { Store } from "./services/store";
 import { getNativeConfig } from "./services/native-config";
 import { armSessionDirReady, primeSessionManagerClass } from "./services/pi-session-dir";
 
-import { cleanupOrphanCaches, cleanupTempCaches } from "./services/session-cache";
+import { cleanupOrphanCaches } from "./services/session-cache";
 import { startTurnFileChangeMaintenance } from "./services/turn-file-change-maintenance";
+import { registerMiBoChatAvatar } from "./services/mibo-chat-avatar";
 import { isMiBoWorkspace, registerMiBoWorkspace } from "./services/mibo-workspace";
 import { MiBoDesktopCompanion } from "./services/mibo-desktop-companion";
 import { getWindowProjectId, listOpenProjectIds, waitForProjectWindow, watchProjectWindow } from "./services/window-manager";
 import { setDesktopSessions, removeDesktopSessions } from "./services/session-visibility";
-import { readMiBoDesktopSettings, registerUnavailableMiBo } from "./services/mibo-desktop-settings";
+import { isMiBoRenderer, readMiBoDesktopSettings, registerUnavailableMiBo } from "./services/mibo-desktop-settings";
 import { registerVoiceInput } from "./services/voice-input-ipc";
 import { registerMintRules } from "./services/mint-rules-ipc";
 import { registerWebAccessSettings } from "./services/web-access-ipc";
@@ -92,11 +93,12 @@ import { mobileWebController, stopMobileWebService } from "./services/mobile-web
 import { readPolicy, syncBridge } from "./services/bridge-channel";
 import { broadcast } from "./services/ipc-broadcast";
 import { appEventBus } from "./services/app-event-bus";
-import { followSystemDockIcon } from "./utils/dock-icon";
+import { registerDesktopAppIcon, workspaceIconPath } from "./services/desktop-app-icon";
 import { shutdownWindowsExecutionWorkers } from "./services/sandbox/windows-execution-manager";
 import { cancelAllWindowsDrafts } from "./services/sandbox/windows-draft-prewarm";
 import { releaseSandbox } from "./services/sandbox/manager";
 import { backgroundShellRegistry } from "./services/background-shell/registry";
+import { startShellLogMaintenance } from "./services/background-shell/log-retention";
 import { DesktopTray } from "./services/desktop-tray";
 import { saveCloseToTrayNoticeDismissed } from "./services/close-to-tray-notice";
 import { closeAllMcpClients } from "./services/mcp-runtime";
@@ -194,8 +196,7 @@ export async function createWindow(hash?: string, isMain = false): Promise<Brows
     // 按平台选格式（win 认 ico、linux 认 png）—— 曾统一传 icon.icns 且 dev 不传：前者在非 mac
     // 不受支持（形同无效），后者让 dev 下窗口/任务栏顶着 Electron 默认图标。
     ...(process.platform === "darwin" ? {} : {
-      icon: path.join(__dirname, "..", "..", "..", "assets",
-        process.platform === "win32" ? "icon.ico" : "icon.png"),
+      icon: workspaceIconPath(),
     }),
     webPreferences: {
       additionalArguments: ["--em-workspace-window", ...(isMain ? [] : ["--em-secondary-workspace"])],
@@ -249,6 +250,7 @@ export async function createWindow(hash?: string, isMain = false): Promise<Brows
       powerMonitor.removeListener("suspend", sleepSchedules);
     });
     runAfterFirstPaint(window, () => scheduledTasks.start());
+    if (app.isPackaged) runAfterFirstPaint(window, () => app.once("will-quit", startShellLogMaintenance()));
     runAfterFirstPaint(window, () => {
       const stop = startTurnFileChangeMaintenance(path.join(emAgentDir(), "sessions"), id => agentService.canPruneTurnChangeHistory(id));
       app.once("will-quit", stop);
@@ -286,13 +288,13 @@ export async function createWindow(hash?: string, isMain = false): Promise<Brows
     runAfterFirstPaint(window, () => { prewarm(store).catch(() => {}); });
     // NOTE: Orphan session cleanup — Pi SDK manages sessions via its own SessionManager
     // No automatic cleanup needed; old Claude SDK cache cleanup removed
-    // Auto-cleanup old uploads (60 days / 10GB)
-    const { autoClean } = require("./services/upload-cache");
-    autoClean();
+    // Cleanup is best effort, after the renderer is interactive; it cannot block IPC registration.
+    runAfterFirstPaint(window, () => { require("./services/upload-cache").autoClean(); });
     registerIpcHandlers({ mainWindow: window, ...sharedServices });
     registerVoiceInput(store, window.webContents.session, rendererEntry);
     registerMintRules(store, agentService, rendererEntry);
     registerWebAccessSettings(store, rendererEntry, () => agentService.scheduleWebToolRebuild());
+    registerMiBoChatAvatar(store,rendererEntry);
     const mintBotUrl = rendererEntry;
     try {
       const { registerMiBoDesktop } = require("./services/mibo-desktop") as typeof import("./services/mibo-desktop");
@@ -333,6 +335,7 @@ export async function createWindow(hash?: string, isMain = false): Promise<Brows
       version: getDownloadedVersion(),
     }));
     ipcMain.handle("app:clear-update-cache", () => clearUpdateCache());
+    ipcMain.handle("app:update-cache-summary", () => getUpdateCacheSummary());
     ipcMain.handle("app:update-cache-size", () => getUpdateCacheSize());
     ipcMain.handle("app:open-update-cache", () => { openUpdateCacheDir(); });
 
@@ -348,6 +351,17 @@ export async function createWindow(hash?: string, isMain = false): Promise<Brows
       if (first) sender.once("destroyed", () => removeDesktopSessions(sender.id));
     });
     ipcMain.handle("tab:restore", () => tabBackup);
+    const assertCacheWindow = (event: Electron.IpcMainInvokeEvent) => {
+      if (!isMiBoWorkspace(event.sender) || !isMiBoRenderer(event, rendererEntry)) throw new Error("Inactive EasyMint workspace");
+    };
+    ipcMain.handle("app:browser-cache-summary", event => {
+      assertCacheWindow(event);
+      return app.isPackaged ? readBrowserHttpCache() : null;
+    });
+    ipcMain.handle("app:clear-browser-cache", event => {
+      assertCacheWindow(event);
+      return clearBrowserHttpCache();
+    });
 
     // NOTE: Orphan SDK session cleanup removed — will be replaced
     // with a proper session detection/management UI in a future update.
@@ -387,6 +401,7 @@ export async function createWindow(hash?: string, isMain = false): Promise<Brows
     },
     createWindow:()=>createWindow(undefined,true),
     projectNames:()=>new Map(sharedServices!.store.getProjects().map(project=>[project.id,project.name])),
+    appIconPath:workspaceIconPath,
   });
   desktopTray.attach(window);
   if(!desktopCompanion && (process.platform==="darwin" || process.platform==="win32")){
@@ -440,7 +455,7 @@ export async function createWindow(hash?: string, isMain = false): Promise<Brows
 registerAssetScheme();
 app.whenReady().then(async () => {
   installAssetProtocol();
-  followSystemDockIcon();
+  registerDesktopAppIcon(rendererEntry, icon=>desktopTray?.setAppIcon(icon));
   // GUI 环境引导:提取用户完整环境(zsh -lic env,含 PATH/JAVA_HOME 等),
   // 供 bash/init.sh/运行面板/环境检查继承
   loadUserEnv();
@@ -477,10 +492,6 @@ app.whenReady().then(async () => {
     dialog.showErrorBox(t("startup.failed"), lines.join("\n"));
     app.quit();
   });
-  // 兜底清理历史遗留的临时会话缓存(__new_ 前缀,真实会话创建后不再被读取)——防磁盘堆积
-  try { cleanupTempCaches(); } catch { /* 清理失败不影响启动 */ }
-  // 清理孤儿会话缓存(会话已删除/项目已移除的残留 key)——防磁盘堆积
-  void cleanupOrphanCaches().catch(error => { console.warn("[startup] 会话缓存维护未完成，保留缓存:", error); });
   // 会话目录对齐 Pi：① 预热 SessionManager 类（getPiSessionDir 经它向 SDK 取默认路径）
   // ② 把 EM 旧编码目录迁到 Pi 默认编码——必须早于任何会话读写，否则历史会话落在旧目录、
   //    在新编码路径下不可见，故启动时改名并合并。
@@ -511,7 +522,13 @@ app.whenReady().then(async () => {
   const mainWindow = await createWindow(startHash, true);
   // 首屏渲染完成后再放行「SDK 预热 + 旧会话目录迁移」——两者都要读大量文件，
   // 排在建窗口前面只会把首帧推后（见 runAfterFirstPaint 注释）。
-  runAfterFirstPaint(mainWindow, openSessionBootGate);
+  runAfterFirstPaint(mainWindow, () => {
+    openSessionBootGate();
+    // An SDK history walk is maintenance, never part of showing the first window.
+    if (app.isPackaged) setTimeout(() => {
+      void cleanupOrphanCaches().catch(error => { console.warn("[cache] 会话缓存维护未完成，保留缓存:", error); });
+    }, 45_000).unref?.();
+  });
   // 兜底：即使窗口创建/加载环节出意外，也不能让会话目录门永远不开（否则会话列表恒空）。
   setTimeout(openSessionBootGate, 15000).unref?.();
 

@@ -5,6 +5,8 @@ import { mountThemeCelestial } from "./theme-celestial";
 export type ThemeMode = "light" | "dark" | "auto";
 
 const STORAGE_KEY = "easymint_theme";
+// 暂时隐藏主题切换时的太阳和月亮，保留原动画实现及羽化过渡。
+const SHOW_THEME_CELESTIAL = false;
 
 function readStored(): ThemeMode {
   try {
@@ -77,7 +79,7 @@ function switchTheme(effective: EffectiveTheme, update: (theme: EffectiveTheme) 
       apply(true);
       // New-only named snapshots sit above both real theme captures. Never
       // put the disk in the masked root snapshot or in a blocking modal.
-      if (current === request && document.visibilityState !== "hidden") {
+      if (SHOW_THEME_CELESTIAL && current === request && document.visibilityState !== "hidden") {
         request.releaseCelestial = mountThemeCelestial(root, effective);
       }
     });

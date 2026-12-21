@@ -23,7 +23,10 @@ export type CommandName =
   | 'shell.stop'
   | 'shell.readLog'
   | 'delegation.stop'
-  | 'capability.models';
+  | 'capability.models'
+  | 'account.usage'
+  | 'prompt.optimize'
+  | 'prompt.optimize.cancel';
 
 export interface PairingOffer {
   version: 1;
@@ -76,6 +79,8 @@ export interface SessionListItem {
   lastMessage?: string;
   pinnedAt?: number;
   archivedAt?: number;
+  running?: boolean;
+  runningEventSequence?: number;
   /** PC 侧由 sessionAgentTypes 标记的会话类型（mint/builder/evaluator/designer） */
   agentType?: string;
 }
@@ -104,6 +109,7 @@ export interface SessionSnapshot {
     uuid: string;
     message: unknown;
     created_at?: number;
+    persisted_at?: number;
     /** 桌面端 session-service.ts:284-285 的轻档标记：条目仍在历史里，但已移出模型上下文 / 图片已从上下文剥离 */
     out_of_context?: boolean;
     image_stripped?: boolean;
@@ -144,7 +150,7 @@ export interface BackgroundAgent {
 }
 
 export interface ModelCapabilities {
-  features?: { sessionView?: boolean; projectBrowse?: boolean };
+  features?: { sessionView?: boolean; projectBrowse?: boolean; accountUsage?: boolean; promptOptimization?: boolean };
   currentProvider: string | null;
   providers: Array<{
     id: string;

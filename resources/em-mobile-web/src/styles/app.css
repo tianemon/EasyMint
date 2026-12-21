@@ -310,6 +310,32 @@ html[data-theme="light"] .composer-glass.has-fine-contour::before {
 .user-badges { display: flex; flex-wrap: wrap; gap: 4px; margin-top: 3px; justify-content: flex-end; }
 .user-badge { padding: 2px 6px; border-radius: var(--radius-full); background: var(--surface-alt);
   color: var(--text-secondary); font-size: var(--fs-xxs); }
+.chat-message-meta { display: flex; gap: 8px; align-items: center; margin-top: 3px; }
+.chat-message-time { color: var(--text-secondary); font-size: var(--fs-caption); font-variant-numeric: tabular-nums; }
+.chat-process-images { color: var(--text-secondary); font-size: var(--fs-caption); }
+.chat-user-image-count { display: block; font-size: var(--fs-caption); opacity: .8; }
+.chat-copy-action { display: inline-flex; gap: 4px; min-height: 32px; align-items: center;
+  font-size: var(--fs-caption); color: var(--text-secondary); }
+.chat-copy-buffer { position: fixed; inset: 0 auto auto 0; width: 1px; height: 1px;
+  padding: 0; opacity: 0; font-size: 16px; pointer-events: none; }
+.chat-attachment-preview { display: block; border-radius: var(--radius-lg); }
+.chat-attachment-preview img { display: block; }
+.chat-attachment .user-attachment-doc { flex-direction: column; gap: 3px; }
+.chat-attachment .user-attachment-doc small, .chat-detail-hint {
+  display: block; font-size: var(--fs-caption); color: var(--text-secondary); }
+.chat-detail-dialog { width: min(540px, calc(100% - 24px)); max-height: 86dvh;
+  padding: 0; border: 1px solid var(--border); border-radius: var(--radius-lg);
+  color: var(--text-primary); background: var(--content); }
+.chat-detail-dialog::backdrop { background: rgb(0 0 0 / .55); }
+.chat-detail-panel { padding: 12px; display: grid; gap: 8px; }
+.chat-detail-head { display: flex; justify-content: space-between; align-items: center; gap: 8px; overflow-wrap: anywhere; }
+.chat-detail-head button { flex: none; width: 36px; height: 36px; display: grid; place-items: center; }
+.chat-manual-copy { width: 100%; min-height: 120px; height: min(38dvh, 260px); resize: vertical; padding: 8px;
+  border-radius: var(--radius-lg); border: 1px solid var(--border); background: var(--surface-alt);
+  font-size: 16px; user-select: text; -webkit-user-select: text; }
+.chat-attachment-full { display: block; width: 100%; max-height: 62dvh; object-fit: contain; }
+.chat-attachment-save { justify-self: end; min-height: 36px; padding-inline: 12px;
+  border-radius: var(--radius-lg); background: var(--surface-alt); }
 .assistant-plain { white-space: pre-wrap; font-size: var(--fs-body); line-height: 22px; }
 .plain-preview { white-space: pre-wrap; font-size: var(--fs-body); line-height: 22px; }
 
@@ -672,3 +698,5 @@ html[data-theme="light"] .composer-glass.has-fine-contour::before {
 @media (prefers-reduced-motion: reduce) {
   * { animation-duration: .01ms !important; transition-duration: .01ms !important; }
 }
+
+.web-display-math { display: block; max-width: 100%; overflow-x: auto; }

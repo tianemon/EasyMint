@@ -1,3 +1,5 @@
+import { createSubagentDocumentTool } from "../subagent-document-tool";
+import type { SubagentDocument } from "../subagent-attachments";
 /**
  * 子 Agent 执行器 — 后台异步执行
  *
@@ -46,23 +48,10 @@ import type {
   DelegationRecord,
   YieldItem,
 } from "./types";
-import { MAX_OUTPUT_BYTES, MAX_OUTPUT_LINES } from "./types";
 
 // ── 配置 ────────────────────────────────────────────
 
 const DEFAULT_CONCURRENCY = 4;
-
-// ── 输出截断 ────────────────────────────────────────
-
-function truncateOutput(output: string): { text: string; truncated: boolean } {
-  const lines = output.split("\n");
-  const lineTruncated = lines.length > MAX_OUTPUT_LINES;
-  const truncated = lineTruncated || output.length > MAX_OUTPUT_BYTES;
-  const text = lineTruncated
-    ? `${lines.slice(-MAX_OUTPUT_LINES).join("\n")}\n[输出已截断]`
-    : output.slice(-MAX_OUTPUT_BYTES);
-  return { text, truncated };
-}
 
 // ── 子 Agent 执行 ────────────────────────────────────
 
@@ -73,7 +62,7 @@ export interface SubagentOptions {
   /** 子会话落盘目录（subagents/ 子目录，避免与主会话平级出现在列表） */
   sessionDir: string;
   task: string;
-  followUp?: { images?: import("@earendil-works/pi-ai").ImageContent[]; manager: SessionManager; parentId: string; check: () => void; stream?: (event: PiChatEvent) => void };
+  followUp?: { documents?: SubagentDocument[]; images?: import("@earendil-works/pi-ai").ImageContent[]; manager: SessionManager; parentId: string; check: () => void; stream?: (event: PiChatEvent) => void };
   index: number;
   signal?: AbortSignal;
   readOnly?: boolean;
@@ -128,8 +117,7 @@ function adaptSubagentThinkingLevel(base: string, model: Awaited<ReturnType<type
 
 /**
  * 解析子 Agent 模型：**主会话当前模型是唯一来源**。
- * 主会话尚未绑定（新建会话早期）或该模型在运行时查不到时，回落到全局默认
- * （兜底降级在 getActiveModel 内处理）。
+ * 主会话尚未绑定时使用当前默认模型；已绑定的模型不可用时明确失败，不另选模型。
  *
  * 唯一来源的守卫在 model-resolution.ts —— 要新增来源，先改那里的单测。
  */
@@ -138,6 +126,7 @@ async function resolveSubagentModel(opts: SubagentOptions): Promise<Awaited<Retu
     if (opts.parentProvider && opts.parentModel) {
       const current = (await getModelRuntime(opts.store)).getModel(opts.parentProvider, opts.parentModel);
       if (current) return current;
+      throw new Error(`主会话模型 ${opts.parentModel} 当前不可用，子会话未另选模型。`);
     }
     const { model } = opts.followUp.manager.buildSessionProjection();
     if (!model) throw new Error("子会话没有可恢复的模型记录。");
@@ -156,6 +145,7 @@ async function resolveSubagentModel(opts: SubagentOptions): Promise<Awaited<Retu
       console.log(`[task] 子 Agent 模型来源=${choice.source} ${choice.provider}/${choice.model}`);
       return m;
     }
+    throw new Error(`主会话模型 ${choice.model} 当前不可用，子 Agent 未另选模型。`);
   }
   return getActiveModel(opts.store);
 }
@@ -235,6 +225,7 @@ export async function runSingleSubagent(opts: SubagentOptions): Promise<SingleRe
   // 再经 adaptSubagentThinkingLevel 按子 Agent 模型能力自适应（模型不支持的档会自动降）。
   const subagentThinkingBase = subagentThinkingLevel(opts.parentThinkingLevel);
 
+  let activeSession: AgentSession | undefined;
   const extraTools: ToolDefinition[] = !readOnly && !role.disableWeb
     ? await createWebTools({ cancellableWeb: true, publicSourcesOnly: false }) : [];
   extraTools.push(...await workerMemoryTools(opts.store, role.memory, opts.directory, () => {
@@ -246,6 +237,8 @@ export async function runSingleSubagent(opts: SubagentOptions): Promise<SingleRe
     if (!role.disableWeb) extraTools.push(...createBrowserTools(resolvedPath));
   }
 
+
+  extraTools.push(await createSubagentDocumentTool(() => activeSession?.sessionManager.getBranch() ?? [], checkDirectory));
 
   // 结构化输出收集器（yield 工具写入，执行结束后统一返回）
   const yieldItems: YieldItem[] = [];
@@ -279,7 +272,6 @@ export async function runSingleSubagent(opts: SubagentOptions): Promise<SingleRe
     return isPermissionModeTightening(ceiling, live) ? live : ceiling;
   };
   let failedShell: string | undefined;
-  let activeSession: AgentSession | undefined;
   try {
     signal?.throwIfAborted();
     checkDirectory();
@@ -384,7 +376,7 @@ async function executeAndCollect(
   }
 
   const input = bindChildInput(session, opts.followUp?.parentId ?? getDelegation(opts.delegationId)?.parentSessionId,
-    opts.signal, opts.followUp?.stream);
+    opts.signal, opts.followUp?.stream, opts.followUp?.documents);
   const unsub = session.subscribe((event: AgentSessionEvent) => {
     if (opts.signal?.aborted) { session.abort().catch(() => {}); return; }
 
@@ -503,8 +495,7 @@ async function executeAndCollect(
     await disposePiSession(session);
   }
 
-  const rawOutput = collector.getText();
-  const { text, truncated } = truncateOutput(rawOutput);
+  const text = collector.getText();
 
   // 结构化输出验证（yield 组装）
   let structuredOutput: SingleResult["structuredOutput"] = undefined;
@@ -513,7 +504,7 @@ async function executeAndCollect(
   }
 
   const aborted = opts.signal?.aborted ?? false;
-  // 终态判定：截断 / 报错 / 无终局总结都不能报「完成」（判据与实测分布见 task/terminal.ts）
+  // 区分真实失败和没有最后一条文字的正常结束。
   const verdict = judgeSubagentTerminal({
     aborted,
     lastStopReason,
@@ -522,7 +513,7 @@ async function executeAndCollect(
     outputSchemaRequested: !!outputSchema,
     yieldCount: yieldItems.length,
   });
-  if (!aborted && !verdict.error) verdict.error = shellError?.();
+  if (!aborted && !verdict.error) verdict.error = input?.getDocumentError() ?? shellError?.();
   const status: AgentProgress["status"] = aborted || lastStopReason === "aborted"
     ? "aborted"
     : verdict.error ? "failed" : "completed";
@@ -533,13 +524,11 @@ async function executeAndCollect(
   return {
     index: progress.index, id, agent: agentLabel, task, title: opts.title, taskId: opts.taskId,
     exitCode: status === "completed" ? 0 : 1,
-    // 硬失败且无终局文本时，收集到的只是被截断前的闲聊（如开场白）——原样输出会被
-    // 上层当成"结果"读，故清空，只留 error 说明
-    output: verdict.error && !lastHasText && !aborted ? "" : text,
-    stderr: verdict.error ?? "", truncated,
+    output: text,
+    stderr: verdict.error ?? "", truncated: false,
     durationMs: progress.durationMs,
     structuredOutput,
-    aborted,
+    aborted: status === "aborted",
     error: verdict.error,
     warning: verdict.warning,
     tokens: progress.tokens,

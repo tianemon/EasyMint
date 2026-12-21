@@ -1,17 +1,18 @@
 import { confirmInWorkspace } from "./workspace-confirmation";
 import { isMiBoWorkspace, isPrimaryMiBoWorkspace } from "./mibo-workspace";
 import { downloadMiBoFile } from "./mibo-file-wire";
+import { MiBoSavedDownloads } from "./mibo-saved-download";
 import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { existsSync, readFileSync } from "node:fs";
 import path from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { recognizeConnectionImage } from "./connection-ocr";
-import { app, clipboard, dialog, BrowserWindow, ipcMain, Notification } from "electron";
+import { app, clipboard, dialog, BrowserWindow, ipcMain, Notification, net } from "electron";
 import { z } from "zod";
 import { miboCapabilities, miboChatMethods, miboConnectionMethods, miboConnectionData as connectionData, miboProtocol, miBoDeviceAccess, miBoDeviceInfo, miBoDeviceSettingsAction,
   miBoHostRuntime, miBoClientDeviceRuntime, miBoPairingInput, miBoMobilePairing, miBoMobilePairRequest, capabilityId, defaultMiBoCapabilities, type MiBoConnection,
-  type MiBoDeviceSettingsResult, type MiBoLinkStatus, type MiBoMobilePairing, type MiBoMobilePairRequest } from "../../shared/mibo-runtime";
+  type MiBoDeviceSettingsResult, type MiBoLinkStatus, type MiBoUpdateProgress, type MiBoUpdateStep, type MiBoRecovery, type MiBoMobilePairing, type MiBoMobilePairRequest } from "../../shared/mibo-runtime";
 import { imageExtensions, textExtensions, attachmentFormat, checkAttachmentCount, checkAttachmentSize } from "../../shared/mintbot-attachments";
 import {MINTBOT_STYLES,type MintBotStyle} from "../../shared/mintbot";
 import {isPetEmotion} from "../../shared/mibo-pet";
@@ -31,10 +32,18 @@ import { miBoLiveCredentials } from "./mibo-live-settings";
 import { registerMiBoLiveDesktop } from "./mibo-live-desktop";
 import { miBoDeviceGrants } from "./mibo-device-grants";
 import { miBoBuildVersion } from "./mibo-version";
+import {miboLocalBootMs,miboWorkerStopMs,miboWorkerReadyMs,miBoHostRecovery,miBoHostRecoveryStatusPath,miBoHostRecoveryRestartPath,type MiBoHostRecovery,miBoColdStartEvent,miBoHostUpdateEvents,type MiBoHostUpdateEvents,type MiBoHostUpdateEvent,type MiBoHostUpdateState} from "../../shared/mibo-host-update";
+import { watchDesktopMiBoRecovery } from "./mibo-desktop-recovery";
+import { atomicWrite } from "./native-config-storage";
+import { DesktopMiBoUpdater } from "./mibo-desktop-updater";
+import { readDesktopMiBoBundle } from "./mibo-desktop-bundle";
 import { applyMiBoHostUpdate } from "./mibo-apply-update";
-import { canOfferBundledMiBoUpdate, inspectMiBoUpdate, readMiBoRelease, matchingLinuxReceipt } from "./mibo-host-update";
-import { currentLinuxMiBoVersion, deployMiBoBySsh, inviteMiBoBySsh, sshTargetSchema } from "./mibo-ssh";
-import { readMiBoDeployment, saveMiBoDeployment, type MiBoDeployment } from "./mibo-deployment";
+import { canOfferBundledMiBoUpdate, inspectMiBoUpdate, matchingMiBoDeploymentReceipt, matchingLinuxReceipt, newerMiBoRelease, readMiBoRelease } from "./mibo-host-update";
+import { deployMiBoBySsh, inviteMiBoBySsh, testMiBoSsh, sshTargetSchema } from "./mibo-ssh";
+import { readMiBoDeployment, readMiBoDeployments, saveMiBoDeployment, saveMiBoDeployments, type MiBoDeployment } from "./mibo-deployment";
+import {miBoDesktopHosts} from "./mibo-desktop-hosts";
+import {easyMintSshSettings} from "./easymint-ssh-settings";
+import {easyMintSshAction,type EasyMintSshResult} from "../../shared/easymint-ssh";
 import { getDefineToolFn } from "./pi-sdk";
 import {MiBoActorFeed} from "./mibo-actor-feed";
 import {CompanionResults, type CompanionResult} from "./mibo-companion-results";
@@ -45,12 +54,18 @@ import { t } from "./ui-language";
 // Its build removes this desktop-only dependency rather than emulating Electron protocol.
 const desktopPreview = process.env.EASYMINT_STANDALONE === "true" ? undefined : () => import("./mibo-delivery-preview");
 
-const serviceStatus = z.object({ protocol: z.number(), petProtocol:z.number().optional(), petEmotions:z.boolean().optional(), petProps:z.boolean().optional(), instanceId: z.uuid(), authPath: z.string(), modelsPath: z.string(),
+const serviceStatus = z.object({ protocol: z.number(), hostUpdateProtocol:z.number().optional(), hostUpdateProgress:z.number().optional(), hostUpdateComponents:z.number().optional(),hostGuardVersion:z.string().optional(), hostGuardRestartAvailable:z.unknown().optional(), hostUpdateTopology:z.unknown().optional(), hostRecoveryProtocol:z.number().optional(), hostUpdateEvents:z.unknown().optional().transform(value=>miBoHostUpdateEvents.safeParse(value).data), petProtocol:z.number().optional(), petEmotions:z.boolean().optional(), petProps:z.boolean().optional(), instanceId: z.uuid(), authPath: z.string(), modelsPath: z.string(),
   state: z.enum(["connected", "needs-model"]), model: z.unknown(), modelError: z.string().optional(), capabilities: z.array(z.unknown()),
   activePlans: z.array(z.unknown()).optional(), providerConfigured: z.boolean().optional(), historyPaging: z.boolean().optional(),
   appearanceStyle:z.enum(MINTBOT_STYLES).optional(), hostRuntime: miBoHostRuntime.optional(), clientDevice: miBoClientDeviceRuntime.optional(), ownerId: z.uuid().optional(), access: miBoDeviceAccess.optional() });
 const historyLimit = z.number().int().positive().optional();
 const replicaPageSize = 80;
+
+const updateStepOrder:readonly MiBoUpdateStep[]=["sending","receiving","received","unpacking","installing","restarting","verifying"];
+const updateStepRank=(step?:MiBoUpdateStep)=>step?updateStepOrder.indexOf(step):-1;
+function activeUpdateStage(state:MiBoHostUpdateState) {
+  return !!state.step && (state.phase==="preparing"||state.phase==="restarting") && !state.failedStep && !state.rollback;
+}
 
 function disconnectedLink({ target, paused }: MiBoDesktopSettings, localHost?: MiBoConnection): MiBoLinkStatus {
   if (!target) return { state: "unconfigured" };
@@ -60,8 +75,9 @@ function disconnectedLink({ target, paused }: MiBoDesktopSettings, localHost?: M
 
 type DeploymentReceipt = Omit<MiBoDeployment, "server" | "certificate"> & { target: string; platform: "windows" | "linux" };
 type SetupStatus = { connection: MiBoLinkStatus; deployment?: DeploymentReceipt };
+type SetupReceipt = { deployment:DeploymentReceipt; connection?:MiBoLinkStatus };
 type ProviderCopyReceipt = { provider: string; copiedApiKey: boolean; setup: SetupStatus };
-type DeploymentAddress = { url?: string; certificate?: string; fingerprint?: string };
+type DeploymentAddress = { url?: string; certificate?: string; fingerprint?: string; instanceId?: string };
 type ProviderChoice = "copy_provider" | "new_provider";
 interface ProviderSetup {
   choices: Array<{ action: string; label: string }>;
@@ -80,15 +96,19 @@ export interface SetupController {
   directPet?(touch:import("../../shared/mibo-pet").PetTouch):Promise<unknown>;
   refreshCompanion?():void;
   status(): SetupStatus;
+  connectionEpoch(): number;
+  savedHosts():import("../../shared/mibo-runtime").MiBoSavedHost[];
+  selectRemote(instanceId:string,owner?:BrowserWindow):Promise<{status:"done"|"declined"}>;
+  sshConfig(input:unknown):Promise<EasyMintSshResult>;
   launchLocal(lan?: MiBoLanTarget | null): Promise<string>;
-  pair(url: string, invite: string, certificate?: string, fingerprint?: string): Promise<void>;
+  pair(url: string, invite: string, certificate?: string, fingerprint?: string, instanceId?:string): Promise<void>;
   invite(instanceId?: string): Promise<{ status: "done"; expiresAt: number }>;
   providerOptions(instanceId?: string): Promise<ProviderSetup>;
   providerFiles(): { authPath?: string; modelsPath?: string };
   copyProvider(provider?: string, instanceId?: string): Promise<ProviderCopyReceipt>;
-  install(target: z.infer<typeof sshTargetSchema>, signal?: AbortSignal, requester?: () => BrowserWindow | undefined): Promise<SetupStatus | { cancelled: true }>;
-  verify(id?: string): Promise<SetupStatus>;
-  pairDeployment(id: string, address: DeploymentAddress): Promise<SetupStatus>;
+  install(target: z.infer<typeof sshTargetSchema>, signal?: AbortSignal, requester?: () => BrowserWindow | undefined, sshId?:string): Promise<SetupReceipt | { cancelled: true }>;
+  verify(id?: string): Promise<SetupStatus | SetupReceipt>;
+  pairDeployment(id: string, address: DeploymentAddress): Promise<SetupReceipt>;
   setupInstance(setupId?: string, instanceId?: string): string;
   config(patch: unknown, instanceId?: string): Promise<unknown>;
   grant(enabled: boolean, instanceId?: string, signal?: AbortSignal, requester?: () => BrowserWindow | undefined): Promise<unknown>;
@@ -110,6 +130,9 @@ export function registerMiBoDesktop(store: Store, projects: ProjectService, agen
   isolatedPreview?: { bundleDirectory: string }, onEnabledChanged?: ()=>void, companion?: {enabled():boolean; receive(result:CompanionResult):void; clear():void;bindVoicePet?():import("./mibo-live-pet-stage").VoiceStage|undefined;petTicket?():import("../../shared/mibo-pet").PetTicket|undefined;performPet?(payload:unknown):boolean;actorEnabled?():boolean;actorState?(s:MintBotCompanionState):void}): SetupController {
   const home = store.getDataDir();
   const localRoot = path.join(home, "mintbot");
+  const savedDownloads=new MiBoSavedDownloads(localRoot);
+  setTimeout(()=>{void savedDownloads.recover().catch(()=>{});},30_000).unref();
+  const hostStore=miBoDesktopHosts(home),sshSettings=easyMintSshSettings(home);
   const history = new MiBoHistoryCache(home);
   let configuration = readMiBoDesktopSettings(home);
   let socket: (() => void) | undefined;
@@ -135,76 +158,359 @@ export function registerMiBoDesktop(store: Store, projects: ProjectService, agen
   let stoppingLocal: Promise<void> | undefined;
   let connectAttempt = 0;
   let deployment = readMiBoDeployment(home);
+  const deployments=readMiBoDeployments(home);
+  if(deployment)deployments.set(deployment.id,deployment);
   let installation: Promise<void> | undefined;
   let pairingDeployment: Promise<void> | undefined;
-  let pendingDeploymentConnection: MiBoConnection | undefined;
+  const pendingDeployments=new Map<string,MiBoConnection>();
   let lifecycle = 0;
   let localHostGeneration = 0;
-  let update: Promise<void> | undefined;
+  let statusRead: { target: MiBoConnection; promise: Promise<void> } | undefined;
+  let lastRecovery: MiBoRecovery | undefined;
+  let serviceRecovery: {target:MiBoConnection;status:MiBoHostRecovery}|undefined;
+  let recoveryRead:{target:MiBoConnection;promise:Promise<void>}|undefined;
+  let restartRequest:MiBoConnection|undefined,lastCanRestart=false;
+  function recoveryTarget(){return connection??(configuration.target?.mode==="remote"?configuration.target:localHost);}
+  function canRestartService(){
+    return state.state==="offline"&&!configuration.paused&&configuration.enabled&&!quitting&&!remoteNetworkOffline()&&
+      !!serviceRecovery&&serviceRecovery.target===recoveryTarget()&&serviceRecovery.status.canRestart;
+  }
+  function refreshServiceRecovery(target:MiBoConnection|undefined=recoveryTarget()){
+    if(!target||quitting||configuration.paused||!configuration.enabled||target!==recoveryTarget())return Promise.resolve();
+    if(recoveryRead?.target===target)return recoveryRead.promise;
+    const epoch=lifecycle;
+    const promise=(async()=>{
+      let status:MiBoHostRecovery|undefined;
+      try{
+        status=miBoHostRecovery.parse(await rpcRequest(target.url,miBoHostRecoveryStatusPath,target.credential,
+          {instanceId:target.instanceId},target.certificate,4_000));
+        if(status.instanceId!==target.instanceId)status=undefined;
+      }catch{/* An offline or older guard cannot offer service recovery. */}
+      if(epoch!==lifecycle||target!==recoveryTarget()||state.state!=="offline")return;
+      serviceRecovery=status?{target,status}:undefined;
+      announce(null);
+    })().finally(()=>{if(recoveryRead?.promise===promise)recoveryRead=undefined;});
+    recoveryRead={target,promise};
+    return promise;
+  }
+  let localBootStatus: MiBoRecovery | undefined, detachBootWatch: (()=>void) | undefined;
+  let eventsLost=false;
+  let guard:{target:MiBoConnection;capability:MiBoHostUpdateEvents;close:()=>void;frame?:MiBoHostUpdateEvent;lastProgress?:MiBoHostUpdateState;operationId?:string}|undefined;
+  // Persist only previously authenticated same-origin capability and LAN mode.
+  // An ephemeral loopback port never survives this desktop process.
+  const recoveryFile=path.join(home,"mibo-desktop-recovery.json");
+  const recoveryRecords=z.record(z.string(),z.object({events:z.literal(true).optional(),lan:z.literal(true).optional()}));
+  const priorRecovery=(()=>{try{return recoveryRecords.parse(JSON.parse(readFileSync(recoveryFile,"utf8")));}catch{return {} as z.infer<typeof recoveryRecords>;}})();
+  function recoveryKey(target:MiBoConnection){
+    return createHash("sha256").update(JSON.stringify([target.instanceId,parseMiBoAddress(target.url).origin,target.deviceId,target.certificate])).digest("hex");
+  }
+  function rememberedRecovery(target:MiBoConnection|undefined){
+    if(!target)return undefined;
+    try{return priorRecovery[recoveryKey(target)];}catch{return undefined;}
+  }
+  function rememberRecovery(target:MiBoConnection,status:z.output<typeof serviceStatus>){
+    if(configuration.target?.mode!=="remote")return;
+    const key=recoveryKey(target);
+    const next={...(status.hostUpdateEvents?.port===undefined&&status.hostUpdateEvents?{events:true as const}:{}),
+      ...(status.hostRuntime?.deploymentMode==="lan"?{lan:true as const}:{})};
+    if(priorRecovery[key]?.events===next.events&&priorRecovery[key]?.lan===next.lan)return;
+    if(next.events||next.lan)priorRecovery[key]=next;
+    else delete priorRecovery[key];
+    try{atomicWrite(recoveryFile,JSON.stringify(priorRecovery));}catch{/* fallback remains ordinary reconnect */}
+  }
   let quitting = false;
   let latestHistoryRequest = 0;
   let backfilling: MiBoConnection | undefined;
   let backgroundHistory: { target: MiBoConnection; refreshAgain: boolean } | undefined;
 
-  const preview = (!app.isPackaged && !!isolatedPreview) || miBoBuildVersion.includes("-");
-  // DEV can rehearse the normal host update button with a staged stable bundle,
-  // without changing the embedded host, initial deployment package or stable policy.
-  const devUpdatePath = process.env.EASYMINT_DEV_MIBO_UPDATE_BUNDLE_DIR;
-  const devUpdateBundle = devUpdatePath && path.isAbsolute(devUpdatePath) ? devUpdatePath : undefined;
-  const bundleDirectory = app.isPackaged ? path.join(getResourcesDir(),"mibo-deploy")
-    : isolatedPreview?.bundleDirectory ?? (devUpdateBundle ?? __dirname);
-  const bundledHost = path.join(bundleDirectory,"mibo-deploy.tar.gz");
-  const bundledRelease = readMiBoRelease(path.join(bundleDirectory,"mibo-release.json"),bundledHost);
-  const offerBundle = canOfferBundledMiBoUpdate(bundledRelease?.version, {
-    packaged: app.isPackaged,
-    desktopVersion: app.getVersion(),
-    explicitlyStaged: !app.isPackaged && !!(isolatedPreview || devUpdateBundle),
-  });
-  let legacyHostVersion: string | undefined;
-  function hostUpdate() {
-    return inspectMiBoUpdate(state, service?.hostRuntime, bundledRelease?.version ?? "", !!bundledRelease, deployment, legacyHostVersion, preview, offerBundle);
+  let updater:DesktopMiBoUpdater|undefined;
+  // Older hosts cannot install an authenticated remote package yet. Keep the
+  // original, already-authorized deployment path as a one-time bridge only.
+  const devBundle=process.env.EASYMINT_DEV_MIBO_UPDATE_BUNDLE_DIR;
+  const stagedBundle=!app.isPackaged&&(isolatedPreview?.bundleDirectory||(devBundle&&path.isAbsolute(devBundle)?devBundle:undefined));
+  const bundleDirectory=app.isPackaged?path.join(getResourcesDir(),"mibo-deploy"):stagedBundle||__dirname;
+  const bundledRelease=readMiBoRelease(path.join(bundleDirectory,"mibo-release.json"),path.join(bundleDirectory,"mibo-deploy.tar.gz"));
+  const bundleMetadata=readDesktopMiBoBundle(bundleDirectory,bundledRelease);
+  const preview=!!stagedBundle||miBoBuildVersion.includes("-");
+  const offerBundle=canOfferBundledMiBoUpdate(bundledRelease?.version,{packaged:app.isPackaged,desktopVersion:app.getVersion(),explicitlyStaged:!!stagedBundle});
+  let bridge:{connection:MiBoConnection;version:string;verified:boolean}|undefined;
+  function legacyOffer():import("../../shared/mibo-runtime").MiBoHostUpdate|undefined {
+    const info=inspectMiBoUpdate(state,service?.hostRuntime,bundledRelease?.version??"",!!bundledRelease,legacyReceipt(),undefined,preview,offerBundle);
+    if(!info)return undefined;
+    if(service?.hostUpdateProtocol!==undefined)return {...info,available:undefined,actionable:false,detail:"mibo.update.unknown"};
+    if(["mibo.update.noBundle","mibo.update.unknown","mibo.update.original"].includes(info.detail))return {...info,detail:"mibo.update.legacy"};
+    if(info.actionable && service?.hostRuntime?.platform!=="linux")return {...info,actionable:false,detail:"mibo.update.legacy"};
+    return info;
   }
-  async function upgradeHost(owner:BrowserWindow, instanceId:string, version:string) {
-    const target=connection, receipt=deployment;
-    function check() {
-      const offer=hostUpdate();
-      if (!target || target!==connection || receipt!==deployment || !receipt || installation || pairingDeployment ||
-          instanceId!==target.instanceId || offer?.available!==version || !offer.actionable || !bundledRelease)
+  function legacyReceipt(){
+    if(matchingLinuxReceipt(state,deployment))return deployment;
+    return [...deployments.values()].reverse().find(row=>matchingLinuxReceipt(state,row));
+  }
+  function launcherReceipt(){
+    return [deployment,...[...deployments.values()].reverse()].find(row=>matchingMiBoDeploymentReceipt(state,row));
+  }
+  function needsLauncherRefresh(){
+    const runtime=service?.hostRuntime;
+    return !!(offerBundle&&bundledRelease?.guardVersion&&state.mode==="remote"&&runtime?.hosting==="standalone"&&
+      service?.hostUpdateTopology===1&&service.hostRecoveryProtocol!==1&&(runtime.platform==="linux"||runtime.platform==="win32"));
+  }
+  function needsGuardBootstrap(){
+    const runtime=service?.hostRuntime;
+    return !!(offerBundle&&bundledRelease?.guardVersion&&state.mode==="remote"&&runtime?.hosting==="standalone"&&
+      (runtime.platform==="linux"||runtime.platform==="win32")&&!service?.hostGuardVersion&&service?.hostUpdateComponents!==1&&
+      (service?.hostUpdateProtocol===undefined||service.hostUpdateProtocol===2));
+  }
+  function guardBootstrapOffer():import("../../shared/mibo-runtime").MiBoHostUpdate {
+    const runtime=service?.hostRuntime, current=runtime?.version, candidate=bundledRelease!.version;
+    const base={instanceId:state.instanceId,current,actionable:false};
+    if(!current) return {...base,detail:"mibo.update.unknown"};
+    if(needsLauncherRefresh() && observingHostUpdate())return updater?.offer??{...base,detail:"mibo.update.preparing"};
+    if(current!==candidate&&!newerMiBoRelease(candidate,current,preview,runtime?.independentVersion))
+      return {...base,detail:"mibo.update.current"};
+    if(!state.access?.manage) return {...base,detail:"mibo.update.manager"};
+    if(!launcherReceipt()) return {...base,detail:"mibo.update.guardBootstrapOriginal"};
+    if(!bundleMetadata) return {...base,detail:"mibo.update.noBundle"};
+    return {...base,available:candidate,actionable:true,detail:"mibo.update.restart"};
+  }
+  function hostUpdate():import("../../shared/mibo-runtime").MiBoHostUpdate|undefined {
+    if(state.state==="unconfigured")return undefined;
+    const base={instanceId:state.instanceId,current:service?.hostRuntime?.version,actionable:false};
+    const bootstrapping=connection&&bridge?.connection===connection?bridge:undefined;
+    const witness=guard?.frame?.state;
+    const activeOffer=observingHostUpdate()?updater?.offer:undefined;
+    const guardedTarget=guard?.operationId&&guard.target.instanceId===state.instanceId
+      ? (guard.lastProgress?.target??(witness?.updateId===guard.operationId&&witness?.phase!=="idle"?witness?.target:undefined)) : undefined;
+    const target=activeOffer?.target??(bootstrapping&&!bootstrapping.verified?bootstrapping.version:undefined)??guardedTarget;
+    // The first installation has no pre-existing progress producer. Do not
+    // inherit a stale progress view while the new guard is being verified.
+    if(bootstrapping&&!bootstrapping.verified)return {...base,target:bootstrapping.version,
+      detail:state.state==="offline"?"mibo.update.reconnecting":"mibo.update.preparing"};
+    const existing=activeOffer?.progress, updateId=existing?.updateId??guard?.operationId;
+    const matches=(observed:MiBoHostUpdateState|undefined):observed is MiBoHostUpdateState=>!!observed&&!!target&&!!updateId&&
+      !!guard&&(!connection||guard.target===connection)&&guard.target.instanceId===state.instanceId&&
+      observed.instanceId===state.instanceId&&observed.target===target&&observed.updateId===updateId&&
+      (!activeOffer?.targetGuard||observed.targetGuard===activeOffer.targetGuard);
+    const cached=guard?.lastProgress;
+    const projected=matches(cached)&&!existing?.confirmed&&!existing?.failedStep&&updateStepRank(cached.step)>=updateStepRank(existing?.step)
+      ?cached:undefined;
+    const failure=matches(witness)&&witness.phase==="failed"?witness:undefined;
+    const combined=(observed:MiBoHostUpdateState):MiBoUpdateProgress=>{
+      const transfer=observed.transfer, previous=existing?.received;
+      const received=transfer&&(!previous||previous.total!==transfer.totalBytes||previous.bytes<transfer.receivedBytes)
+        ?{bytes:transfer.receivedBytes,total:transfer.totalBytes}:previous;
+      return {...existing,updateId:observed.updateId,step:observed.step??existing?.step,failedStep:observed.failedStep,
+        rollback:observed.rollback,triggeredBy:observed.triggeredBy?.label??existing?.triggeredBy,received,
+        live:observed===witness&&activeUpdateStage(observed)};
+    };
+    if(state.state==="offline"){
+      const observed=failure??projected;
+      const progress=observed?combined(observed):existing;
+      return {...base,target,guardVersion:updater?.offer.guardVersion,targetGuard:activeOffer?.targetGuard??observed?.targetGuard,detail:target?"mibo.update.reconnecting":"mibo.update.offline",
+        progress:target?progress:undefined,error:failure?.error,liveProgress:updater?.offer.liveProgress,recovery:currentRecovery()};
+    }
+    if(activeOffer?.liveProgress&&projected) {
+      const progress=combined(projected);
+      return {...activeOffer,detail:progress.live?(projected.phase==="restarting"?"mibo.update.restarting":"mibo.update.preparing"):activeOffer.detail,progress};
+    }
+    if(bootstrapping?.verified && base.current===bootstrapping.version && (!updater || ["mibo.update.current","mibo.update.checking"].includes(updater.offer.detail)))
+      return {...updater?.offer,...base,progress:undefined,liveProgress:undefined,detail:"mibo.update.succeeded"};
+    return needsGuardBootstrap()||needsLauncherRefresh()?guardBootstrapOffer():updater?.offer??legacyOffer();
+  }
+  function syncUpdater(target:MiBoConnection,status:z.output<typeof serviceStatus>,refresh:boolean){
+    if(status.hostUpdateProtocol!==2){updater?.close();updater=undefined;return;}
+    if(!updater){
+      const bundled=offerBundle?bundleMetadata:undefined;
+      updater=new DesktopMiBoUpdater(target,status.hostRuntime?.version,()=>{syncRecovery(target);announce();},bundled);refresh=true;
+    }
+    if(updater.setProgressProtocol(status.hostUpdateProgress===1))refresh=true;
+    if(updater.setComponentsProtocol(status.hostUpdateComponents===1))refresh=true;
+    if(refresh)void updater.refresh();
+  }
+  async function upgradeHost(owner:BrowserWindow,instanceId:string,version:string) {
+    const refreshLauncher=needsLauncherRefresh(),guardBootstrap=needsGuardBootstrap()||refreshLauncher;
+    const selectedReceipt=()=>guardBootstrap?launcherReceipt():legacyReceipt();
+    const active=guardBootstrap?undefined:updater,target=connection,receipt=selectedReceipt();
+    const bootstrapGuard=guardBootstrap?bundledRelease?.guardVersion:undefined;
+    function check(){
+      const offer=guardBootstrap?guardBootstrapOffer():active?.offer??legacyOffer();
+      if(guardBootstrap!==(needsGuardBootstrap()||needsLauncherRefresh())||refreshLauncher!==needsLauncherRefresh()||!guardBootstrap&&active!==updater || !target || target!==connection || target.instanceId!==instanceId ||
+         state.state==="offline" || !configuration.enabled || !offer?.actionable || offer.available!==version ||
+         (!active && (!receipt || receipt!==selectedReceipt() || installation || pairingDeployment || bundledRelease?.version!==version)))
         throw new Error("主机状态已变化，请重新检查版本。");
     }
     check();
-    const accepted=await confirmInWorkspace(owner, {title:"更新 MiBo 主机至 "+version+"？",
-      message:"服务将短暂重启，配置、配对和聊天历史会保留。",confirmText:"更新 MiBo",cancelText:"取消"});
-    if (!accepted) return {status:"declined" as const};
+    const guardOnly=active?.offer.current===version?active.offer.availableGuard:undefined;
+    const accepted=await confirmInWorkspace(owner,{title:guardOnly?"更新 MiBo？":"更新 MiBo 主机至 "+version+"？",
+      message:"服务将短暂重启，配置、配对和聊天历史会保留",confirmText:"更新 MiBo",cancelText:"取消"});
+    if(!accepted)return {status:"declined" as const};
+    check();
+    if(active)return active.apply(version);
     await updateStatus();
     check();
-    if (!target || !receipt) throw new Error("主机未连接。");
+    if(!target||!receipt)throw new Error("主机未连接。");
+    const operation={connection:target,version,verified:false};
+    bridge=operation;
+    const stillSelected=()=>!quitting&&configuration.enabled&&target===connection&&receipt===selectedReceipt();
+    let reportingUnconfirmed=false;
     const job=(async()=>{
-      const {after:actual}=await applyMiBoHostUpdate({target,receipt,bundleDirectory,version,expectedInstanceId:instanceId,preview,
-        stillCurrent:()=>configuration.enabled && target===connection && receipt===deployment && state.state!=="offline" && !!state.access?.manage});
-      if (target===connection) legacyHostVersion=actual;
-      if (receipt===deployment) { receipt.version=actual; persistDeployment(receipt); }
+      const {after,reportingConfirmed}=await applyMiBoHostUpdate({target,receipt,bundleDirectory,version,expectedInstanceId:instanceId,preview,bootstrapGuard,refreshLauncher,
+        stillSelected,stillCurrent:()=>stillSelected()&&state.state!=="offline"&&!!state.access?.manage});
+      reportingUnconfirmed=!reportingConfirmed;
+      if(reportingConfirmed){
+        operation.verified=true;
+        receipt.version=after;persistDeployment(receipt);
+      }
     })();
     installation=job;
-    try {await job;} finally { installation=undefined; await updateStatus(); announce(); }
-    return {status:"done" as const};
+    announce();
+    try{await job;}finally{
+      installation=undefined;
+      if(bridge===operation&&!operation.verified)bridge=undefined;
+      await updateStatus();
+      announce();
+    }
+    return {status:reportingUnconfirmed?"updated-reporting-unconfirmed" as const:"done" as const};
   }
-  function save(next: MiBoDesktopSettings) {
+  function save(next: MiBoDesktopSettings,forget?:string) {
+    hostStore.next(configuration.target,next.target,forget);
     saveMiBoDesktopSettings(home,next);
     configuration = next;
+  }
+  function savedHosts(){
+    try{return hostStore.withTarget(configuration.target).remotes.map(({instanceId,url,sshId})=>({instanceId,address:url,sshId}));}
+    catch{
+      const target=configuration.target;
+      return target?.mode==="remote"?[{instanceId:target.instanceId,address:target.url}]:[];
+    }
   }
   function requireEnabled() {
     if (!configuration.enabled || quitting) throw new Error("请在 EasyMint 设置中启用 MiBo。");
   }
+  function systemOffline() { return net?.isOnline?.() === false; }
+  function remoteNetworkOffline() {
+    const url=state.address&&URL.parse(state.address);
+    return state.mode==="remote" && !!url && !loopback(url.hostname) && systemOffline();
+  }
+  function observingHostUpdate() {
+    const phase=updater?.offer.detail;
+    return phase==="mibo.update.submitting"||phase==="mibo.update.preparing"||phase==="mibo.update.restarting"||phase==="mibo.update.verifying"||phase==="mibo.update.reconnecting";
+  }
+  function stopRecovery(){
+    const current=guard;guard=undefined;current?.close();
+  }
+  function syncRecovery(target:MiBoConnection|undefined=connection, startupRetry?:()=>void){
+    const selected=configuration.target, epoch=lifecycle;
+    const valid=()=>!!target&&!quitting&&configuration.enabled&&!configuration.paused&&epoch===lifecycle&&
+      (connection===target || !connection&&selected===target&&configuration.target===selected);
+    if(!target||!valid()||remoteNetworkOffline()){
+      stopRecovery();
+      return;
+    }
+    const scoped=connection===target?service:undefined;
+    const capability=scoped ? scoped.hostUpdateEvents : rememberedRecovery(target)?.events?{protocol:1 as const}:undefined;
+    const offer=updater?.offer;
+    const updating=observingHostUpdate();
+    if(guard?.operationId&&offer?.progress?.updateId===guard.operationId&&
+      (offer.detail==="mibo.update.succeeded"||offer.detail==="mibo.update.failed")){
+      stopRecovery();
+      return;
+    }
+    const localListener=selected?.mode==="local"&&localHost===target&&!!local&&local.exitCode===null&&local.signalCode===null;
+    if(!capability || capability.port!==undefined&&!localListener || (!startupRetry&&!updating&&!eventsLost&&state.state!=="offline")){
+      stopRecovery();
+      return;
+    }
+    if(guard?.target===target&&guard.capability.port===capability.port)return;
+    stopRecovery();
+    const current:NonNullable<typeof guard>={target,capability,close:()=>{},operationId:updating?offer?.progress?.updateId:undefined};
+    guard=current;
+    current.close=watchDesktopMiBoRecovery(target,capability,()=>guard===current&&valid(),frame=>{
+      if(guard!==current||!valid()||frame.state.instanceId!==target.instanceId)return;
+      // A prior failed attempt stays visible in idle settings but does not own
+      // the next unrelated outage. Only an active update can constrain frames.
+      const latest=observingHostUpdate()?updater?.offer:undefined;
+      const observed=frame.state;
+      // A previous/other same-version attempt cannot change the current progress.
+      const authoritative=latest?.progress?.updateId;
+      if(authoritative&&current.operationId!==authoritative){current.operationId=authoritative;current.frame=undefined;current.lastProgress=undefined;}
+      if(current.operationId && observed.updateId!==current.operationId)return;
+      if(latest&&observed.updateId&&updater?.isPreviousAttempt(observed.updateId)&&observed.updateId!==authoritative)return;
+      if(latest?.target){
+        if(observed.target!==latest.target||latest.targetGuard&&observed.targetGuard!==latest.targetGuard)return;
+        if(!current.operationId&&observed.phase!=="preparing"&&observed.phase!=="restarting")return;
+      }
+      if(observed.phase==="preparing"||observed.phase==="restarting")current.operationId??=observed.updateId;
+      const previous=current.frame;
+      if(observed.updateId&&observed.updateId===current.operationId&&activeUpdateStage(observed)&&
+        updateStepRank(observed.step)>=updateStepRank(current.lastProgress?.step))current.lastProgress=observed;
+      current.frame=frame;
+      announce(null);
+      if(frame.workerReady&&(!previous?.workerReady||previous.state.phase!==observed.phase)){
+        if(startupRetry)startupRetry();
+        else void updateStatus().then(()=>{
+          if(guard===current&&valid())void updater?.refresh();
+        });
+      }
+    },()=>{
+      if(guard!==current||!valid()||!current.frame)return;
+      current.frame=undefined;announce(null);
+    },{localListener,activeUpdate:observingHostUpdate});
+  }
+  function currentRecovery():MiBoRecovery|undefined {
+    if (state.paused || !configuration.enabled || quitting) return undefined;
+    if (localBootStatus && (state.state==="unconfigured" || state.state==="offline"&&state.mode==="local")) return localBootStatus;
+    if (state.state!=="offline") return undefined;
+    if (remoteNetworkOffline()) return "network-offline";
+    if(serviceRecovery?.target===recoveryTarget()&&serviceRecovery){
+      const worker=serviceRecovery.status.workerState;
+      if(worker==="stopped")return "stopped";
+      if(worker==="failed")return "failed";
+      if(worker==="starting")return "starting";
+      if(worker==="ready")return "reconnecting";
+    }
+    if(guard?.frame){
+      const {state:host,workerReady,workerState}=guard.frame;
+      if(workerState==="stopped")return "stopped";
+      // Older launchers used "failed" for every unexpected exit. Only a
+      // witnessed update failure is evidence of a failed startup.
+      if(workerState==="failed")return host.phase==="failed"&&host.updateId===guard.operationId?"failed":"stopped";
+      if(host.updateId&&host.updateId===guard.operationId){
+        if(host.rollback==="attempting")return "recovering";
+        if(host.phase==="failed"&&!workerReady)return "failed";
+        if(host.phase==="restarting")return "restarting";
+        if(host.phase==="preparing")return "updating";
+      }
+      if(workerState==="starting")return "starting";
+      if(workerReady)return "reconnecting";
+    }
+    if (state.mode==="remote" && (service?.hostRuntime?.deploymentMode==="lan" ||
+      rememberedRecovery(configuration.target?.mode==="remote"?configuration.target:undefined)?.lan)) return "lan-unreachable";
+  }
+  function canRestartGuard() {
+    return !quitting && configuration.enabled && !configuration.paused && state.state==="connected" &&
+      state.access?.manage===true && service?.instanceId===connection?.instanceId &&
+      service?.hostUpdateTopology===1 && service.hostGuardRestartAvailable===1;
+  }
+  function shownLink():MiBoLinkStatus {
+    const recovery=currentRecovery();
+    return {...state,...(recovery?{recovery}:{}),...(canRestartService()?{canRestartService:true as const}:{})};
+  }
   let lastHostNotice: string | undefined;
-  function announce(channel = "mintbot:changed", value?: unknown) {
+  function announce(channel: string|null = "mintbot:changed", value?: unknown) {
     const notice = configuration.enabled ? hostUpdate() : undefined;
     const key = JSON.stringify(notice);
     const noticeChanged = key !== lastHostNotice;
     lastHostNotice = key;
+    const recovery=currentRecovery();
+    const restartable=canRestartService();
+    const changedRecovery=recovery!==lastRecovery||restartable!==lastCanRestart;
+    lastCanRestart=restartable;
+    lastRecovery=recovery;
     for (const window of BrowserWindow.getAllWindows()) if (trustedWorkspace(window)) {
       if (noticeChanged) window.webContents.send("mibo:host-update-notice",notice);
-      window.webContents.send(channel, value);
+      if(channel)window.webContents.send(channel, value);
+      else if(changedRecovery)window.webContents.send("mintbot:changed");
+      if(changedRecovery && channel!=="mintbot:devices-changed")window.webContents.send("mintbot:devices-changed");
     }
   }
   const actorFeed=new MiBoActorFeed(
@@ -245,10 +551,12 @@ export function registerMiBoDesktop(store: Store, projects: ProjectService, agen
     if(parsed.data.style!==legacyAppearance){legacyAppearance=parsed.data.style;onEnabledChanged?.();}
   }
   function disconnect() {
+    stopRecovery();serviceRecovery=undefined;restartRequest=undefined;eventsLost=false;detachBootWatch?.();localBootStatus=undefined;
     legacyAppearance=undefined;lastAppearance=0;
     actorFeed.reset();
     clearCompanion();
-    legacyHostVersion=undefined;
+    updater?.close();updater=undefined;
+    bridge=undefined;
     voiceDesktop?.close();
     ++lifecycle;
     ++connectAttempt;
@@ -262,21 +570,22 @@ export function registerMiBoDesktop(store: Store, projects: ProjectService, agen
     state = disconnectedLink(configuration, localHost);
   }
   function stopLocal(after?: Promise<unknown>) {
-    ++localHostGeneration;
+    ++localHostGeneration;detachBootWatch?.();localBootStatus=undefined;
     const child = local;
     local = undefined;
     localHost = undefined;
     if (!child || child.exitCode !== null || child.signalCode !== null) return;
     let timer: ReturnType<typeof setTimeout> | undefined;
-    const stopped = new Promise<void>(resolve => child.once("close",() => {
-      clearTimeout(timer);
-      resolve();
-    }));
+    const stopped = new Promise<void>(resolve => {
+      // Node may omit "close" after the parent disconnects the startup IPC.
+      const ended=()=>{child.off("exit",ended);child.off("close",ended);clearTimeout(timer);resolve();};
+      child.once("exit",ended);child.once("close",ended);
+    });
     stoppingLocal = stopped;
     void stopped.then(() => { if (stoppingLocal === stopped) stoppingLocal = undefined; });
     const end = () => {
       if (child.exitCode !== null || child.signalCode !== null) return;
-      timer = setTimeout(() => { if (child.exitCode === null && child.signalCode === null) child.kill("SIGKILL"); },5000);
+      timer = setTimeout(() => { if (child.exitCode === null && child.signalCode === null) child.kill("SIGKILL"); },miboWorkerStopMs+5000);
       timer.unref?.();
       if (!child.stdin.destroyed) child.stdin.end();
     };
@@ -285,32 +594,42 @@ export function registerMiBoDesktop(store: Store, projects: ProjectService, agen
   }
   function updateStatus() {
     if (!connection || quitting) return Promise.resolve();
-    if (update) return update;
     const target = connection;
-    update = (async () => {
+    if (statusRead?.target===target) return statusRead.promise;
+    const task = (async () => {
       try {
         const status = serviceStatus.parse(await rpcRequest(target.url, "/status", target.credential, undefined, target.certificate));
         if (target !== connection) return;
         if (status.instanceId !== target.instanceId || status.protocol !== miboProtocol) throw new Error("MiBo 实例身份或协议版本已变化。");
         const previousVersion=service?.hostRuntime?.version;
+        const previousUpdateProtocol=service?.hostUpdateProtocol;
         const previousStyle=service?.appearanceStyle;
         service = status;
+        serviceRecovery=undefined;
+        rememberRecovery(target,status);
         if(previousStyle!==status.appearanceStyle)onEnabledChanged?.();
-        const changed = previousVersion!==status.hostRuntime?.version || state.state !== status.state || state.access?.manage !== status.access?.manage ||
+        const changed = previousVersion!==status.hostRuntime?.version || previousUpdateProtocol!==status.hostUpdateProtocol || state.state !== status.state || state.access?.manage !== status.access?.manage ||
           state.access?.projects !== status.access?.projects;
+        const reconnected=state.state==="offline";
         state = { state: status.state, mode: configuration.target?.mode, instanceId: target.instanceId, address: target.url, access: status.access };
-        if (changed) announce();
+        syncUpdater(target,status,reconnected || previousVersion!==status.hostRuntime?.version);
+        syncRecovery(target);
+        if (changed || lastRecovery!==currentRecovery()) announce();
       } catch {
         if (target !== connection) return;
-        if (state.state !== "offline") {
+        const wentOffline=state.state!=="offline";
+        if (wentOffline) {
           actorFeed.reset();
           state = { ...state, state: "offline" };
           clearCompanion();
-          announce();
         }
+        syncRecovery(target);
+        void refreshServiceRecovery(target);
+        if(wentOffline||lastRecovery!==currentRecovery())announce();
       }
-    })().finally(() => { update = undefined; });
-    return update;
+    })().finally(() => { if(statusRead?.promise===task)statusRead=undefined; });
+    statusRead={target,promise:task};
+    return task;
   }
 
   function confirmationWindow() {
@@ -343,6 +662,20 @@ export function registerMiBoDesktop(store: Store, projects: ProjectService, agen
     attachClient(next, checkedHostStatus(next, raw), mode, persist, lan);
   }
 
+  async function selectRemote(instanceId:string,owner?:BrowserWindow){
+    requireEnabled();
+    const selected=configuration.target,epoch=lifecycle;
+    const record=hostStore.withTarget(selected).remotes.find(row=>row.instanceId===instanceId);
+    if(!record)throw new Error("找不到这台已配对的 MiBo。");
+    const {sshId:_sshId,...next}=record;
+    if(connection?.instanceId===instanceId&&state.state!=="offline"&&!configuration.paused)return {status:"done" as const};
+    const raw=await rpcRequest(next.url,"/status",next.credential,undefined,next.certificate);
+    const status=checkedHostStatus(next,raw);
+    if(epoch!==lifecycle||selected!==configuration.target||owner&&!trustedWorkspace(owner))throw new Error("当前主机已变化，请重新选择。");
+    attachClient(next,status,"remote",true);
+    return {status:"done" as const};
+  }
+
   function attachClient(next: MiBoConnection, status: z.output<typeof serviceStatus>, mode: "local" | "remote", persist: boolean, lan?: MiBoLanTarget) {
     requireEnabled();
     const nextDevice = miBoDevice(next, store, projects, agents,
@@ -354,20 +687,17 @@ export function registerMiBoDesktop(store: Store, projects: ProjectService, agen
       throw error;
     }
     disconnect();
-    if (mode === "remote") stopLocal();
+    // Switching the desktop control connection must not terminate work on the embedded host.
     connection = next;
     service = status;
+    rememberRecovery(next,status);
     onEnabledChanged?.();
     state = { state: status.state, mode, instanceId: next.instanceId, address: next.url, access: status.access };
     if(companion && !status.appearanceStyle) {
       const request=++appearanceRequest;
       void rpc("profile",[]).then(value=>observeLegacyAppearance(next,request,value)).catch(()=>{});
     }
-    if (!status.hostRuntime?.version && status.access?.manage && deployment && matchingLinuxReceipt(state,deployment)) {
-      void currentLinuxMiBoVersion(deployment.server,next.instanceId).then(version=>{
-        if (connection===next) {legacyHostVersion=version; announce();}
-      }).catch(()=>{});
-    }
+    syncUpdater(next,status,true);
     device = nextDevice;
     socket = watchMiBoEvents(next, (channel, value) => {
       if (connection !== next) return;
@@ -375,7 +705,7 @@ export function registerMiBoDesktop(store: Store, projects: ProjectService, agen
         const recipient=[BrowserWindow.getFocusedWindow(),...BrowserWindow.getAllWindows()].find(trustedWorkspace);
         recipient?.webContents.send("schedule:notice",value);
       }
-      else if (channel === "mintbot:settings-changed") void Promise.resolve(update).then(async () => {
+      else if (channel === "mintbot:settings-changed") void Promise.resolve(statusRead?.target===next?statusRead.promise:undefined).then(async () => {
         if (connection !== next) return;
         await updateStatus();
         if (connection === next) {
@@ -388,16 +718,23 @@ export function registerMiBoDesktop(store: Store, projects: ProjectService, agen
         if (channel === "mintbot:companion-changed") actorFeed.accept(value);
         if (channel === "mintbot:changed" || channel === "mintbot:tasks-changed") actorFeed.changed();
         if (channel === "mintbot:changed") refreshBackgroundHistory();
-        else if (channel === "mintbot:devices-changed") void Promise.resolve(update).then(() => {
+        else if (channel === "mintbot:devices-changed") void Promise.resolve(statusRead?.target===next?statusRead.promise:undefined).then(() => {
           if (connection === next) return updateStatus();
         });
       }
     }, open => {
       if (connection !== next) return;
+      const recovering=eventsLost||state.state==="offline";
+      eventsLost=!open;
+      if(!open)syncRecovery(next);
       actorFeed.reset();
       clearCompanion();
-      void updateStatus().then(() => {
-        if (connection !== next || !open) return;
+      // An in-flight read started during the outage cannot prove this socket's
+      // recovery. Verify a fresh status for this exact host after it settles.
+      const prior=open&&recovering&&statusRead?.target===next?statusRead.promise:undefined;
+      void (prior?prior.then(()=>connection===next?updateStatus():undefined):updateStatus()).then(() => {
+        if (connection !== next || !open || state.state==="offline") return;
+        syncRecovery(next);
         void actorFeed.snapshot();
         // A fresh snapshot closes any gap left by the bounded event journal.
         announce("mintbot:settings-changed");
@@ -433,8 +770,9 @@ export function registerMiBoDesktop(store: Store, projects: ProjectService, agen
     const args = [entry, "serve", "--root", home, "--bootstrap", "true", "--resources", getResourcesDir(), "--version", version];
     if (lan && tls) args.push("--host", lan.host, "--port", String(lan.port), "--cert", tls.cert, "--key", tls.key);
     else args.push("--host", "127.0.0.1", "--port", "0");
+    // Node's overload for an additional IPC fd loses the three explicit pipe types.
     const child = spawn(process.execPath, args,
-      { env: { ...process.env, ELECTRON_RUN_AS_NODE: "1" }, stdio: ["pipe", "pipe", "pipe"], windowsHide: true });
+      { env: { ...process.env, ELECTRON_RUN_AS_NODE: "1" }, stdio: ["pipe", "pipe", "pipe", "ipc"], windowsHide: true }) as ChildProcessWithoutNullStreams;
     local = child;
     child.stdin.on("error",() => {});
     child.on("error",() => {});
@@ -450,13 +788,31 @@ export function registerMiBoDesktop(store: Store, projects: ProjectService, agen
         announce();
       }
     });
+    // Use this child handle, not stdout (inherited by workers) or a pre-pair
+    // network listener. Older entries need only send their original ready line.
+    const startupMessage=(raw:unknown)=>{
+      if(local!==child || !stillRequested() || quitting || !localBootStatus)return;
+      const event=miBoColdStartEvent.safeParse(raw);
+      if(event.success && localBootStatus!==event.data.state){localBootStatus=event.data.state;announce(null);}
+    };
+    function detach(){
+      if(detachBootWatch!==detach)return;
+      detachBootWatch=undefined;
+      child.off("message",startupMessage);
+      if(child.connected)child.disconnect();
+    }
+    detachBootWatch=detach;
+    child.on("message",startupMessage);
     starting = new Promise<MiBoConnection>((resolve, reject) => {
       let buffered = "";
-      const timer = setTimeout(() => { done(new Error("启动 MiBo 超时。")); }, 35_000);
+      // The supervisor can try the selected generation, drain it, then boot
+      // the original installation. Do not preempt its own recovery decision.
+      const timer = setTimeout(() => { done(new Error("启动 MiBo 超时。")); },miboLocalBootMs);
       const onError = (error: Error) => done(error);
       const onExit = () => done(new Error(errors.trim() || "MiBo 进程未能启动。"));
       function done(error?: Error, next?: MiBoConnection) {
         clearTimeout(timer);
+        detach();
         child.stdout.off("data", output);
         child.stdout.resume();
         child.off("error", onError);
@@ -491,46 +847,53 @@ export function registerMiBoDesktop(store: Store, projects: ProjectService, agen
   function launchLocal(persist: boolean, lan?: MiBoLanTarget) {
     requireEnabled();
     const target = configuration.target, owner = lifecycle, generation = localHostGeneration;
+    const previouslyRunning=!!local;
     // Pausing a desktop connection does not cancel work on its configured local host.
     const stillRequested = () => configuration.enabled && !quitting && configuration.target === target &&
       generation === localHostGeneration && (target?.mode === "local" || owner === lifecycle);
+    if(!launching)localBootStatus="starting";
     launching ??= (async () => {
       if (lan && !miBoLanAddresses().includes(lan.host)) throw new Error("请选择这台设备的局域网地址。");
       const tls = lan && await miBoLanTls(localRoot, lan.host);
       const next = await startLocal(stillRequested, lan, tls);
       if (!stillRequested() || next !== localHost) throw new Error("MiBo 的本机主机启动已取消。");
-      if (target?.mode !== "local") {
-        await connect(next, "local", persist, lan);
-        return next.instanceId;
-      }
       const raw = await rpcRequest(next.url, "/status", next.credential, undefined, next.certificate);
       if (!stillRequested() || next !== localHost) throw new Error("MiBo 的本机主机启动已取消。");
       const status = checkedHostStatus(next, raw);
-      if (configuration.paused) {
+      if (target?.mode === "local" && configuration.paused) {
         if (persist) save({ ...configuration, target: { mode: "local", lan } });
         state = disconnectedLink(configuration, next);
         announce();
       } else attachClient(next, status, "local", persist, lan);
       return next.instanceId;
     })().catch(error => {
-      if (stillRequested()) stopLocal();
+      if (stillRequested()){
+        if(!previouslyRunning)stopLocal();
+        if(!connection&&(!target||target.mode==="local"))localBootStatus="failed";
+      }
       throw error;
-    }).finally(() => { launching = undefined; });
+    }).finally(() => {
+      launching = undefined;
+      if(localBootStatus!=="failed") localBootStatus=undefined;
+      if(lastRecovery!==currentRecovery())announce();
+    });
+    announce();
     return launching;
   }
 
   async function pair(url: string, invite: string, certificate?: string, fingerprint?: string,
     remember?: (next: MiBoConnection) => void, instanceId?: string) {
     requireEnabled();
-    if (configuration.paused) throw new Error("MiBo 连接已暂停，请先启动连接。");
     const owner = lifecycle;
     const next = await connectMiBoInvitation({ url, invite, certificate, fingerprint, instanceId });
     try {
       if (owner !== lifecycle) throw new Error("MiBo 的本机连接已关闭。");
       remember?.(next);
-      await connect(next, "remote", true);
+      const raw=await rpcRequest(next.url,"/status",next.credential,undefined,next.certificate);
+      if(owner!==lifecycle)throw new Error("MiBo 的本机连接已变化。");
+      attachClient(next,checkedHostStatus(next,raw),"remote",true);
     } catch (error) {
-      if (pendingDeploymentConnection !== next) await unlinkMiBoConnection(next).catch(() => {});
+      if (![...pendingDeployments.values()].includes(next)) await unlinkMiBoConnection(next).catch(() => {});
       throw error;
     }
   }
@@ -896,7 +1259,7 @@ export function registerMiBoDesktop(store: Store, projects: ProjectService, agen
     ipcMain.handle("mintbot:" + method, async (event, ...args: unknown[]) => {
       assertWindow(event);
       if (method === "availability") {
-        const local: MintBotAvailability = { enabled: configuration.enabled, generation: "", revision: 0, link: state, hostUpdate: hostUpdate() };
+        const local: MintBotAvailability = { enabled: configuration.enabled, generation: "", revision: 0, link: shownLink(), hostUpdate: hostUpdate() };
         if (args[0] !== "history" || !configuration.enabled || !connection || state.state === "offline") return local;
         const remote = await rpc(method,[]) as MintBotAvailability;
         return { ...local, generation: remote.generation,revision:remote.revision };
@@ -934,7 +1297,7 @@ export function registerMiBoDesktop(store: Store, projects: ProjectService, agen
         catch { /* Older generated text files still use their original receipt. */ }
         if(archived){
           const target=await dialog.showSaveDialog(senderWindow(event),{defaultPath:path.basename(archived.name)});
-          if(!target.canceled&&target.filePath) await downloadMiBoFile(selected,archived,target.filePath);
+          if(!target.canceled&&target.filePath) await savedDownloads.save(target.filePath,file=>downloadMiBoFile(selected,archived,file));
           return;
         }
         const file = z.object({ name: z.string(), base64: z.string() }).parse(await rpc(method, args));
@@ -1103,19 +1466,65 @@ export function registerMiBoDesktop(store: Store, projects: ProjectService, agen
   });
   ipcMain.handle("mintbot:device-settings", async (event, raw: unknown): Promise<MiBoDeviceSettingsResult> => {
     assertWindow(event);
-    requireEnabled();
     const input = miBoDeviceSettingsAction.parse(raw);
+    if(input.action==="ssh-config")return {ssh:await sshSettings.execute(input.request)};
+    requireEnabled();
     switch (input.action) {
+      case "check-host-update": if(updater)await updater.refresh();else await updateStatus();return {status:"done"};
       case "update-host": return upgradeHost(senderWindow(event),input.instanceId,input.version);
+      case "restart-service": {
+        const target=recoveryTarget(),epoch=lifecycle;
+        if(!target||input.instanceId!==target.instanceId||restartRequest)throw new Error(t("mibo.service.restartUnavailable"));
+        await refreshServiceRecovery(target);
+        if(epoch!==lifecycle||target!==recoveryTarget()||restartRequest||!canRestartService())
+          throw new Error(t("mibo.service.restartUnavailable"));
+        restartRequest=target;
+        try {
+          const result=await rpcRequest(target.url,miBoHostRecoveryRestartPath,target.credential,
+            {instanceId:target.instanceId},target.certificate,miboWorkerReadyMs+miboWorkerStopMs+10_000);
+          if(result!==true)throw new Error(t("mibo.service.restartUnconfirmed"));
+          if(target.instanceId!==state.instanceId||configuration.paused)throw new Error(t("mibo.service.restartUnconfirmed"));
+          if(connection===target)await updateStatus();
+          else if(target===recoveryTarget()&&epoch===lifecycle)await connect(target,"remote",false);
+          if(connection!==target||state.instanceId!==target.instanceId||state.state==="offline"||state.state==="unconfigured")
+            throw new Error(t("mibo.service.restartUnconfirmed"));
+          return {status:"done"};
+        }finally{
+          if(restartRequest===target)restartRequest=undefined;
+          if(target===recoveryTarget()&&state.state==="offline")await refreshServiceRecovery(target);
+        }
+      }
+      case "restart-guard": {
+        const target=setupConnection(input.instanceId);
+        const epoch=lifecycle;
+        await updateStatus();
+        if(connection!==target || lifecycle!==epoch || !canRestartGuard())
+          throw new Error(t("mibo.guard.restartUnavailable"));
+        try {
+          const restarted=await rpcRequest(target.url,"/host-update/restart-guard",target.credential,
+            {instanceId:target.instanceId},target.certificate,12_000,target.deviceCredential);
+          if(restarted!==true)throw new Error();
+        } catch { throw new Error(t("mibo.guard.restartUnconfirmed")); }
+        finally {if(connection===target&&lifecycle===epoch)await updateStatus();}
+        return {status:"done"};
+      }
       case "connection": {
         if (connection && state.state !== "offline") await updateStatus();
+        if (state.state==="offline")await refreshServiceRecovery();
         const target = configuration.target;
         const identity = localGrantIdentity();
         const grant = identity && miBoDeviceGrants(home, identity.instanceId, identity.deviceId);
         const localProjects = identity && grant && { instanceId: identity.instanceId, deviceId: identity.deviceId,
           enabled: grant.read(), commandsEnabled: grant.commands(), filesEnabled: grant.readFiles(), fileFolders:grant.fileFolders(), writeDocuments: !!grant.documentGrant() };
-        return { connection: state, hostUpdate: hostUpdate(), canInvite: canInviteDevice(), localProjects, ...(target?.mode === "local"
+        return { connection: shownLink(), hostUpdate: hostUpdate(), canInvite: canInviteDevice(), localProjects, savedHosts:savedHosts(), ...(canRestartGuard()?{canRestartGuard:true as const}:{}), ...(target?.mode === "local"
           ? { lan: { host: target.lan?.host, addresses: [...new Set(miBoLanAddresses())] } } : {}) };
+      }
+      case "select-host": {
+        if(input.instanceId)return selectRemote(input.instanceId,senderWindow(event));
+        if(configuration.target?.mode==="local"&&configuration.paused)await setConnectionPaused(false);
+        else await configureLocal();
+        announce("mintbot:devices-changed");
+        break;
       }
       case "set-paused": {
         await setConnectionPaused(input.paused);
@@ -1137,8 +1546,9 @@ export function registerMiBoDesktop(store: Store, projects: ProjectService, agen
           if (configuration.target === previous && state.state !== "offline") return { status: "done" };
         }
         if (previous) {
+          const message=parseMiBoAddress(pairing.url).origin;
           if (!await confirmInWorkspace(senderWindow(event), { title: "连接到另一台 MiBo 主机？",
-            message: parseMiBoAddress(pairing.url).origin, confirmText: "连接", cancelText: "取消" })) return { status: "declined" };
+            message, confirmText: "连接", cancelText: "取消" })) return { status: "declined" };
           assertWindow(event);
           if (configuration.target !== previous) throw new Error("当前主机已切换，请刷新后再试。");
         }
@@ -1211,13 +1621,17 @@ export function registerMiBoDesktop(store: Store, projects: ProjectService, agen
     event.sender.send(settings === true ? "mintbot:open-settings" : "mintbot:open-view");
   });
 
+  function publicReceipt(record:MiBoDeployment):DeploymentReceipt {
+    const {server,certificate:_certificate,...progress}=record;
+    return {...progress,target:server.host,platform:server.platform};
+  }
+  function reportDeployment(record:MiBoDeployment):SetupReceipt {
+    const receipt=publicReceipt(record);
+    return record.instanceId && record.instanceId===state.instanceId ? {...status(),deployment:receipt} : {deployment:receipt};
+  }
   function status() {
-    let receipt: DeploymentReceipt | undefined;
-    if (deployment) {
-      const { server, certificate: _certificate, ...progress } = deployment;
-      receipt = { ...progress, target: server.host, platform: server.platform };
-    }
-    return { connection: state, service, deployment: receipt,
+    const receipt=deployment && (deployment.instanceId && deployment.instanceId===state.instanceId || state.state==="unconfigured") ? publicReceipt(deployment):undefined;
+    return { connection: shownLink(), service, deployment: receipt, deployments:[...deployments.values()].map(publicReceipt),
       deviceOnline: device?.online() ?? false, capabilities: service?.capabilities ?? Object.entries(miboCapabilities).map(([id, item]) => ({
         id, ...item, configured: defaultMiBoCapabilities[id as keyof typeof defaultMiBoCapabilities],
       })), lanAddresses: miBoLanAddresses(), keyLocation: service?.authPath };
@@ -1225,6 +1639,10 @@ export function registerMiBoDesktop(store: Store, projects: ProjectService, agen
 
   async function configureLocal(requestedLan?: MiBoLanTarget | null) {
     await launching?.catch(() => {});
+    if(requestedLan===undefined&&configuration.target?.mode==="local"&&configuration.paused){
+      await setConnectionPaused(false);
+      if(localHost)return localHost.instanceId;
+    }
     return switchLocalNetwork(requestedLan);
   }
 
@@ -1241,13 +1659,17 @@ export function registerMiBoDesktop(store: Store, projects: ProjectService, agen
   async function switchLocalNetwork(requestedLan?: MiBoLanTarget | null) {
     requireEnabled();
     const target = configuration.target;
-    const savedLan = target?.mode === "local" ? target.lan : undefined;
+    const savedLan = target?.mode === "local" ? target.lan : hostStore.withTarget(target).local?.lan;
     const lan = requestedLan === undefined ? savedLan : requestedLan ?? undefined;
     if (lan && !miBoLanAddresses().includes(lan.host)) throw new Error("请选择这台设备的局域网地址。");
     if ((connection || configuration.paused) && localHost && target?.mode === "local" &&
       target.lan?.host === lan?.host && target.lan?.port === lan?.port) return localHost.instanceId;
-    disconnect();
-    stopLocal();
+    if(local&&target?.mode!=="local"&&(savedLan?.host!==lan?.host||savedLan?.port!==lan?.port))
+      throw new Error("请先切回本机 MiBo，再修改它的局域网接入设置。");
+    if(target?.mode==="local"){
+      disconnect();
+      stopLocal();
+    }
     try {
       return await launchLocal(true, lan);
     } catch (error) {
@@ -1283,8 +1705,9 @@ export function registerMiBoDesktop(store: Store, projects: ProjectService, agen
   }
 
   function deploymentFor(id: string) {
-    if (deployment?.id !== id) throw new Error("找不到该次 MiBo 部署。请先查看部署状态。");
-    return deployment;
+    const record=deployments.get(id);
+    if (!record) throw new Error("找不到该次 MiBo 部署。请先查看部署状态。");
+    return record;
   }
 
   function setupConnection(instanceId?: string) {
@@ -1304,7 +1727,11 @@ export function registerMiBoDesktop(store: Store, projects: ProjectService, agen
   }
 
   function persistDeployment(record: MiBoDeployment) {
-    try { saveMiBoDeployment(home, record); }
+    try {
+      deployments.set(record.id,record);
+      if(record===deployment)saveMiBoDeployment(home,record);
+      saveMiBoDeployments(home,deployments.values());
+    }
     catch {
       record.error ??= "无法保存 MiBo 部署记录。重开 EasyMint 前请核对目标机的服务状态。";
       console.warn("[mibo] 无法保存部署记录");
@@ -1315,10 +1742,11 @@ export function registerMiBoDesktop(store: Store, projects: ProjectService, agen
     requireEnabled();
     if (record.state === "running") throw new Error("MiBo 仍在安装，请先查看安装回执。");
     if (pairingDeployment) throw new Error("MiBo 正在配对，请先查看当前状态。");
+    if(requested.instanceId&&record.instanceId&&requested.instanceId!==record.instanceId)throw new Error("指定的实例与该次 MiBo 部署不符。");
     const rawAddress = requested.url ?? record.address;
     if (!rawAddress) throw new Error("请提供当前 EM 可访问的目标 MiBo 服务地址。");
     const address = parseMiBoAddress(rawAddress).origin;
-    const pending = pendingDeploymentConnection;
+    const pending = pendingDeployments.get(record.id);
     if ((pending && parseMiBoAddress(pending.url).origin !== address) ||
         (record.server.platform === "windows" && record.address && parseMiBoAddress(record.address).origin !== address)) {
       throw new Error("请使用该次部署的 MiBo 服务地址继续配对。");
@@ -1326,17 +1754,36 @@ export function registerMiBoDesktop(store: Store, projects: ProjectService, agen
     if (!requested.certificate && !requested.fingerprint && record.instanceId && connection?.instanceId === record.instanceId &&
         state.state !== "offline" && parseMiBoAddress(connection.url).origin === address) {
       record.state = "connected";
-      pendingDeploymentConnection = undefined;
+      pendingDeployments.delete(record.id);
+      if(record.sshId&&record.instanceId)hostStore.bind(record.instanceId,record.sshId,configuration.target);
       delete record.error;
       persistDeployment(record);
       return;
     }
     const certificate = requested.certificate ?? (record.address === address ? record.certificate : undefined);
+    if(!pending&&!requested.certificate&&!requested.fingerprint&&record.instanceId&&
+       hostStore.withTarget(configuration.target).remotes.some(row=>row.instanceId===record.instanceId&&row.url===address)){
+      // An archived installation can already be an ordinary paired connection.
+      // Reuse it; seeking a fresh SSH invite would replace its device identity.
+      const result=await selectRemote(record.instanceId);
+      if(result.status==="done"){
+        record.state="connected";
+        delete record.error;
+        if(record.sshId)hostStore.bind(record.instanceId,record.sshId,configuration.target);
+        persistDeployment(record);
+      }
+      return;
+    }
     const owner = lifecycle;
     pairingDeployment = (async () => {
       try {
-        if (pending) await connect(pending, "remote", true);
+        if (pending) {
+          const raw=await rpcRequest(pending.url,"/status",pending.credential,undefined,pending.certificate);
+          if(owner!==lifecycle)throw new Error("MiBo 连接目标已变化，请重新核对后继续。");
+          attachClient(pending,checkedHostStatus(pending,raw),"remote",true);
+        }
         else {
+          sshSettings.enabled();
           const invite = await inviteMiBoBySsh(record.server, record.version);
           if (owner !== lifecycle) throw new Error("MiBo 连接目标已变化，请重新核对后继续。");
           // The SSH target has confirmed the installed service, even if client pairing fails.
@@ -1349,15 +1796,16 @@ export function registerMiBoDesktop(store: Store, projects: ProjectService, agen
             }
             record.instanceId = next.instanceId;
             record.certificate = next.certificate;
-            pendingDeploymentConnection = next;
+            pendingDeployments.set(record.id,next);
             persistDeployment(record);
-          });
+          },requested.instanceId??record.instanceId);
         }
-        if (!pendingDeploymentConnection || connection !== pendingDeploymentConnection) {
+        if (!connection || connection !== pendingDeployments.get(record.id)) {
           throw new Error("MiBo 连接目标已变化，请重新核对后继续。");
         }
         record.state = "connected";
-        pendingDeploymentConnection = undefined;
+        pendingDeployments.delete(record.id);
+        if(record.sshId&&record.instanceId)hostStore.bind(record.instanceId,record.sshId,configuration.target);
         delete record.error;
       } catch (error) { record.error = miboError(error); }
       finally {
@@ -1369,8 +1817,17 @@ export function registerMiBoDesktop(store: Store, projects: ProjectService, agen
     finally { pairingDeployment = undefined; }
   }
 
-  async function install(target: z.infer<typeof sshTargetSchema>, signal?: AbortSignal, requester?: () => BrowserWindow | undefined): Promise<SetupStatus | { cancelled: true }> {
+  async function install(target: z.infer<typeof sshTargetSchema>, signal?: AbortSignal, requester?: () => BrowserWindow | undefined,sshId?:string): Promise<SetupReceipt | { cancelled: true }> {
     requireEnabled();
+    const checkSsh=()=>{
+      sshSettings.enabled();
+      if(sshId){
+        const selected=sshSettings.profile(sshId);
+        if(selected.host!==target.host||selected.user!==target.user||selected.port!==target.port)
+          throw new Error("SSH 连接已变化，请重新选择。");
+      }
+    };
+    checkSsh();
     if (installation || pairingDeployment) throw new Error("已有 MiBo 部署在处理，请先查看当前状态。");
     const connectAfterInstall = target.connectAfterInstall ?? Boolean(target.url);
     const address = target.url ? parseMiBoAddress(target.url).origin : undefined;
@@ -1386,16 +1843,26 @@ export function registerMiBoDesktop(store: Store, projects: ProjectService, agen
     if (!approval || signal?.aborted || (requester && requester() !== promptWindow)) return { cancelled: true };
     if (connection !== previous) throw new Error("当前主机已切换，请刷新后再试。");
     requireEnabled();
+    checkSsh();
     if (installation || pairingDeployment) throw new Error("已有 MiBo 部署在处理，请先查看当前状态。");
     const owner = lifecycle;
+    if(sshId){
+      const detected=await testMiBoSsh(target);
+      requireEnabled();
+      checkSsh();
+      if(owner!==lifecycle||installation||pairingDeployment||signal?.aborted||requester&&requester()!==promptWindow)
+        throw new Error("当前安装请求已变化，请重新选择。");
+      target={...target,platform:detected.platform};
+    }
     const { host, user, port, platform } = target;
     const record: MiBoDeployment = {
       id: randomUUID(), state: "running", server: { host, user, port, platform }, version: miBoBuildVersion,
-      address, certificate: target.certificate,
+      address, certificate: target.certificate,sshId,
     };
     saveMiBoDeployment(home, record);
     deployment = record;
-    pendingDeploymentConnection = undefined;
+    deployments.set(record.id,record);
+    saveMiBoDeployments(home,deployments.values());
     installation = (async () => {
       try {
         const deploymentDirectory = app.isPackaged ? path.join(getResourcesDir(), "mibo-deploy") : __dirname;
@@ -1413,7 +1880,7 @@ export function registerMiBoDesktop(store: Store, projects: ProjectService, agen
         record.error = miboError(error);
       } finally { persistDeployment(record); installation = undefined; announce(); }
     })();
-    return status();
+    return reportDeployment(record);
   }
 
   function startConfigured() {
@@ -1426,11 +1893,14 @@ export function registerMiBoDesktop(store: Store, projects: ProjectService, agen
         if (stillRequested()) return launchLocal(false,target.lan);
       }).catch(error => console.warn("[mibo]",miboError(error)));
     } else {
+      let retrying:Promise<void>|undefined;
       const retry = () => {
-        if (stillRequested()) void connect(target,"remote",false).catch(() => {});
+        if(stillRequested()&&!retrying)retrying=connect(target,"remote",false).catch(()=>{
+          if(stillRequested()){syncRecovery(target,retry);void refreshServiceRecovery(target);if(lastRecovery!==currentRecovery())announce();}
+        }).finally(()=>{retrying=undefined;});
       };
       void connect(target,"remote",false).catch(() => {
-        if (stillRequested()) socket = watchMiBoEvents(target,retry,retry);
+        if (stillRequested()){socket = watchMiBoEvents(target,retry,retry);syncRecovery(target,retry);void refreshServiceRecovery(target);if(lastRecovery!==currentRecovery())announce();}
       });
     }
   }
@@ -1462,7 +1932,7 @@ export function registerMiBoDesktop(store: Store, projects: ProjectService, agen
     if (configuration.target !== target) throw new Error("当前主机已切换，请刷新后再试。");
     await unlinkMiBoConnection(target);
     if (configuration.target === target) {
-      save({ enabled: configuration.enabled });
+      save({ enabled: configuration.enabled },target.instanceId);
       disconnect();
       announce();
     }
@@ -1490,7 +1960,8 @@ export function registerMiBoDesktop(store: Store, projects: ProjectService, agen
       return rpc("pet-direct",[service?.petProtocol===2?{...next,protocol:2,...(service.petEmotions?{emotions:true}:{})}:next],8_000);
     },
     refreshCompanion(){clearCompanion();if(companion?.enabled())refreshBackgroundHistory(true);},
-    status, launchLocal: configureLocal, pair, install, providerOptions, providerFiles, setupInstance, invite: inviteDevice,
+    status, connectionEpoch:()=>lifecycle, savedHosts, selectRemote, sshConfig:sshSettings.execute,
+    launchLocal: configureLocal, pair:(url,invite,cert,fingerprint,id)=>pair(url,invite,cert,fingerprint,undefined,id), install, providerOptions, providerFiles, setupInstance, invite: inviteDevice,
     requestMobilePairing, acceptMobilePairing, rejectMobilePairing, listPendingMobilePairs,
     async copyProvider(provider, instanceId) {
       const target = setupConnection(instanceId);
@@ -1499,8 +1970,9 @@ export function registerMiBoDesktop(store: Store, projects: ProjectService, agen
       if (connection !== target) throw new Error("MiBo 实例已经切换，请刷新后再试。");
       const copied = z.object({ provider: z.string(), copiedApiKey: z.boolean() })
         .parse(await rpc("copy-provider", [source.providerCopy(provider)]));
-      await update;
+      await statusRead?.promise;
       await updateStatus();
+      if(connection!==target)throw new Error("MiBo 实例已经切换，请刷新后再试。");
       return { ...copied, setup: status() };
     },
     async verify(id) {
@@ -1510,7 +1982,7 @@ export function registerMiBoDesktop(store: Store, projects: ProjectService, agen
         if (pending) await Promise.race([pending, delay(2500, undefined, { ref: false })]);
         deploymentFor(id);
         if (record.state === "connected" && connection?.instanceId === record.instanceId) await updateStatus();
-        return status();
+        return reportDeployment(record);
       }
       if (configuration.paused) return status();
       if (configuration.target?.mode === "local" && !connection) await launchLocal(false,configuration.target.lan);
@@ -1519,13 +1991,14 @@ export function registerMiBoDesktop(store: Store, projects: ProjectService, agen
       return status();
     },
     async pairDeployment(id, address) {
-      await connectDeployment(deploymentFor(id), address);
-      return status();
+      const record=deploymentFor(id);
+      await connectDeployment(record, address);
+      return reportDeployment(record);
     },
     async config(patch, instanceId) {
       const target = setupConnection(instanceId);
       const result = await rpcRequest(target.url, "/config", target.credential, patch, target.certificate);
-      await update;
+      await statusRead?.promise;
       if (connection === target) await updateStatus();
       return result;
     },
@@ -1553,11 +2026,12 @@ export function registerMiBoDesktop(store: Store, projects: ProjectService, agen
   return controller;
 }
 
-const setupActions = ["status", "local", "invite", "connect", "ssh", "verify", "capabilities", "model", "models",
+const setupActions = ["status", "local", "invite", "connect", "ssh", "ssh_config", "select_host", "verify", "capabilities", "model", "models",
   "copy_provider", "new_provider", "grant", "usage", "devices", "revoke_device"] as const;
+const deployOptions=sshTargetSchema.pick({url:true,certificate:true,deploymentMode:true,connectAfterInstall:true});
 const action = z.object({ action: z.enum(setupActions),
   url: z.string().optional(), invite: z.string().optional(), certificate: z.string().optional(), fingerprint: z.string().optional(), setupId: z.uuid().optional(),
-  instanceId: z.uuid().optional(),
+  instanceId: z.uuid().optional(),sshId:z.uuid().optional(),sshOptions:deployOptions.optional(),sshRequest:easyMintSshAction.optional(),
   lan: miboLanTarget.nullable().optional(), provider: z.string().min(1).max(128).optional(), reuseProvider: z.boolean().optional(),
   server: sshTargetSchema.optional(), model: z.object({ provider: z.string(), id: z.string() }).strict().optional(),
   capabilities: z.partialRecord(capabilityId, z.boolean()).optional(), manageProjects: z.boolean().optional(),
@@ -1567,7 +2041,11 @@ export async function createMiBoSetupTool(chooseProvider?: (providerName: string
   if (!current) return;
   const defineTool = await getDefineToolFn();
   let startNewFor: string | undefined;
-  let activeDeploymentId: string | undefined;
+  let pendingSetup:{ id:string; epoch:number; controller:SetupController }|undefined;
+  function followSetup(controller:SetupController,record:DeploymentReceipt){
+    pendingSetup=record.state==="running" || record.state==="installed"
+      ? {id:record.id,epoch:controller.connectionEpoch(),controller}:undefined;
+  }
   async function firstProviderChoice(controller: SetupController, options: ProviderSetup, provider?: string, signal?: AbortSignal,
     reconsider = false) {
     const instanceId = options.firstChoiceFor ?? (reconsider && options.destination && options.providers.length ? options.instanceId : undefined);
@@ -1588,12 +2066,21 @@ export async function createMiBoSetupTool(chooseProvider?: (providerName: string
   return defineTool({
     name: "mibo_setup", label: "配置 MiBo",
     executionMode: "sequential",
-    description: "配置 MiBo 主机、模型、能力和项目授权。新装先用 status 了解现状。local 启动同一个 EM 主机，首次默认复用本机已配置的默认供应商。要开放局域网接入时给 local 提供 lan。ssh 安装独立服务，server.connectAfterInstall 决定装好后是否配对。verify 查询部署状态，connect 携带 setupId 可续配。缺少依赖或操作报错时，先向用户说明并询问，再修复或重试。",
+    description: "配置 MiBo 主机、模型、能力和项目授权。status 查看活动主机、已配对主机和部署回执；local 启动本机已有运行件，select_host 按实例 ID 切换已配对远程。connect 用邀请直连已有主机，或指定 setupId 续配历史部署。ssh_config 管理 EasyMint 的 SSH 连接；ssh 按 sshId 安装独立 MiBo，sshOptions.connectAfterInstall 决定安装后是否配对。日常设置默认只作用于活动实例。verify 核对主机或明确的部署，不据回执猜测连接。",
     parameters: { type: "object", required: ["action"], additionalProperties: false, properties: {
       action: { type: "string", enum: [...setupActions] },
       url: { type: "string" }, invite: { type: "string" }, certificate: { type: "string" }, fingerprint: { type: "string" },
       setupId: { type: "string", description: "SSH 部署回执的 deployment.id。用于查询、继续配对或配置该部署对应的已连接实例。" },
       instanceId: { type: "string", description: "status 中当前连接的实例 ID。可明确把配置动作指向该实例。" },
+      sshId:{type:"string",description:"已启用的 EasyMint SSH 连接 ID，由 ssh_config/list 或界面选择提供。"},
+      sshOptions:{type:"object",additionalProperties:false,properties:{url:{type:"string"},certificate:{type:"string"},
+        deploymentMode:{type:"string",enum:["cloud","lan","local"]},connectAfterInstall:{type:"boolean"}}},
+      sshRequest:{type:"object",additionalProperties:false,required:["action"],properties:{
+        action:{type:"string",enum:["list","read","save","remove","test"]},id:{type:"string"},
+        server:{type:"object",additionalProperties:false,required:["label","host"],properties:{
+          label:{type:"string"},host:{type:"string"},user:{type:"string"},port:{type:"integer"},
+        }},
+      }},
       lan: { anyOf: [
         { type: "object", properties: { host: { type: "string" }, port: { type: "integer" } }, required: ["host"], additionalProperties: false },
         { type: "null" },
@@ -1619,14 +2106,30 @@ export async function createMiBoSetupTool(chooseProvider?: (providerName: string
       const args = action.parse(raw);
       const controller = current;
       if (!controller) throw new Error("当前没有 EasyMint 桌面配置入口。");
-      const setupId = args.setupId ?? (args.instanceId ? undefined : activeDeploymentId);
-      const instance = () => controller.setupInstance(setupId, args.instanceId);
+      if(pendingSetup && (pendingSetup.controller!==controller || pendingSetup.epoch!==controller.connectionEpoch()))pendingSetup=undefined;
+      const instance = () => controller.setupInstance(args.setupId,args.instanceId);
       let result: unknown;
       switch (args.action) {
-        case "status": result = { setup: controller.status(), providerSetup: await controller.providerOptions(), localProjects: controller.localProjects() }; break;
+        case "status": {
+          const epoch=controller.connectionEpoch();
+          const providerSetup=await controller.providerOptions(args.instanceId);
+          if(epoch!==controller.connectionEpoch())throw new Error("MiBo 实例已经切换，请刷新后再试。");
+          result={setup:controller.status(),savedHosts:controller.savedHosts(),providerSetup,localProjects:controller.localProjects()};break;
+        }
+        case "select_host": {
+          if(!args.instanceId)throw new Error("请选择已配对主机的实例 ID。");
+          result=await controller.selectRemote(args.instanceId,requester?.());
+          pendingSetup=undefined;
+          break;
+        }
+        case "ssh_config": {
+          if(!args.sshRequest)throw new Error("请选择 SSH 配置操作。");
+          if(args.sshRequest.action==="enable")throw new Error("请在 EasyMint 设置中更改 SSH 开关。");
+          result=await controller.sshConfig(args.sshRequest);break;
+        }
         case "local": {
           const id = await controller.launchLocal(args.lan);
-          activeDeploymentId = undefined;
+          pendingSetup = undefined;
           const setup = controller.status();
           if (setup.connection.paused) { result = { setup }; break; }
           if (args.reuseProvider === false) startNewFor = id;
@@ -1641,34 +2144,45 @@ export async function createMiBoSetupTool(chooseProvider?: (providerName: string
         }
         case "invite": result = await controller.invite(instance()); break;
         case "connect": {
-          const resumeId = args.setupId ?? (args.invite ? undefined : activeDeploymentId);
+          const resumeId = args.setupId ?? (args.invite || args.instanceId ? undefined : pendingSetup?.id);
           if (resumeId) {
             if (args.invite) throw new Error("续接 SSH 部署时只需 setupId，配对邀请由原服务器生成。");
             const resumed = await controller.pairDeployment(resumeId, args);
-            activeDeploymentId = resumeId;
+            followSetup(controller,resumed.deployment);
             result = resumed;
-            if (resumed.deployment?.state === "connected" && resumed.connection.instanceId === resumed.deployment.instanceId) {
+            if (resumed.deployment?.state === "connected" && resumed.connection?.instanceId && resumed.connection.instanceId === resumed.deployment.instanceId) {
               result = await firstProviderChoice(controller, await controller.providerOptions(resumed.connection.instanceId), args.provider, signal) ?? resumed;
             }
             break;
           }
           if (!args.url || !args.invite) throw new Error("连接已有服务需要地址和配对邀请。");
-          await controller.pair(args.url, args.invite, args.certificate, args.fingerprint);
-          activeDeploymentId = undefined;
+          await controller.pair(args.url, args.invite, args.certificate, args.fingerprint,args.instanceId);
+          pendingSetup = undefined;
           result = await firstProviderChoice(controller, await controller.providerOptions(), args.provider, signal) ?? controller.status();
           break;
         }
         case "ssh": {
-          if (!args.server) throw new Error("请指定 SSH 主机名或别名。");
-          const installed = await controller.install(args.server, signal, requester);
-          if ("deployment" in installed) activeDeploymentId = installed.deployment?.id;
+          if(args.sshId&&args.server)throw new Error("请使用已选 SSH 连接或直接地址之一。");
+          let target=args.server;
+          if(args.sshId){
+            const profile=await controller.sshConfig({action:"read",id:args.sshId});
+            if(!("server" in profile))throw new Error("找不到这个 SSH 连接。");
+            const {id:_id,label:_label,...endpoint}=profile.server;
+            target=sshTargetSchema.parse({...endpoint,...args.sshOptions});
+          }
+          if (!target) throw new Error("请从 SSH 连接中选择服务器。");
+          const installed = await controller.install(target, signal, requester,args.sshId);
+          if ("deployment" in installed) followSetup(controller,installed.deployment);
           result = installed;
           break;
         }
         case "verify": {
           if (args.url) throw new Error("若要使用该地址继续配对，请调用 connect。verify 用于核对状态。");
-          result = await controller.verify(setupId);
-          if (args.setupId) activeDeploymentId = args.setupId;
+          const setupId=args.setupId ?? (args.instanceId?undefined:pendingSetup?.id);
+          if(args.instanceId)controller.setupInstance(args.setupId,args.instanceId);
+          const checked=await controller.verify(setupId);
+          if(setupId && pendingSetup?.id===setupId && checked.deployment)followSetup(controller,checked.deployment);
+          result=checked;
           break;
         }
         case "capabilities":

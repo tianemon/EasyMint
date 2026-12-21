@@ -39,6 +39,10 @@ it('hands the saved contract to the session and refreshes an already-open sessio
     const after = await session.extensionRunner.emitBeforeAgentStart({ messageType: 'custom', message: { role: 'custom', customType: 'test', content: 'continue', display: false, timestamp: Date.now() } }, { cwd: project, customPrompt: 'Main task' + projectDesignSection(project) });
     expect(JSON.stringify(after)).toContain('glass; palette');
     expect(JSON.stringify(after)).not.toContain('flat; palette');
+    expect(fs.existsSync(path.join(project,'.easymint/design/templates'))).toBe(false);
+    const response = await tool.execute('materialize-template', {output:'landing'}, new AbortController().signal);
+    expect(JSON.stringify(response.content)).toContain('templates/template-landing.html');
+    expect(fs.readdirSync(path.join(project,'.easymint/design/templates'))).toEqual(['template-landing.html']);
     expect(fs.readFileSync(path.join(project, '.easymint/design/templates/template-landing.html'), 'utf8')).toContain('data-style="glass"');
     await tool.execute('brand', { brandId: 'apple' }, new AbortController().signal);
     expect(readProjectDesign(project)?.selection.brandId).toBe('apple');

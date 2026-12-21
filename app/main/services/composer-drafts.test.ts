@@ -77,3 +77,18 @@ it("recovers a failed paste without overwriting other draft edits", () => {
     expect(drafts.read("session:one")).toBe("new edit\npasted");
   } finally { rmSync(root, { recursive: true, force: true }); }
 });
+
+it("does not discard a paste with another manifest reference or unknown ownership",async()=>{
+  const root=mkdtempSync(path.join(tmpdir(),"em-shared-paste-"));
+  try{
+    const drafts=createComposerDraftStore(root),discarded:string[]=[];
+    const file={id:"same",path:"/fixture/same.txt",name:"same.txt",size:2};
+    await drafts.savePasted("session:first",async()=>file);
+    await drafts.savePasted("session:second",async()=>file);
+    drafts.removePasted("session:first",[file.id],id=>discarded.push(id));
+    expect(discarded).toEqual([]);
+    const fs=await import("node:fs/promises");await fs.writeFile(path.join(root,"damaged.pasted.json"),"{");
+    drafts.removePasted("session:second",[file.id],id=>discarded.push(id));
+    expect(discarded).toEqual([]);
+  }finally{rmSync(root,{recursive:true,force:true});}
+});

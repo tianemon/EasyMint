@@ -84,14 +84,14 @@ export function formatDelegationResult(result: BatchResult, stopSource?: TaskSto
     const title = r.title || r.task.slice(0, 40);
     if (r.error) detail.push(`${title}: 错误 ${r.error}`);
     if (r.warning) detail.push(`${title}: 注意 ${r.warning}`);
-    if (r.output) detail.push(`${title}:\n${r.output.slice(0, 2000)}`);
+    if (r.output) detail.push(`${title}:\n${r.output}`);
     if (r.structuredOutput?.status === "valid" && r.structuredOutput.data) {
       detail.push(`结构化结果: ${JSON.stringify(r.structuredOutput.data)}`);
     }
   }
   const parts = [summary.join("\n")];
   if (detail.length > 0) parts.push("详细结果:", detail.join("\n---\n"));
-  return parts.join("\n").trim() || "(无输出)";
+  return parts.join("\n") || "(无输出)";
 }
 
 export async function createTaskTool(ctx: TaskToolContext): Promise<ToolDefinition> {

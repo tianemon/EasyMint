@@ -4,29 +4,44 @@ const { createHash, randomUUID } = require("node:crypto");
 const { pipeline } = require("node:stream/promises");
 
 const project = path.join(__dirname, "..");
-const { version: stableVersion } = require("../resources/mibo/release.json");
+const { version: stableVersion, guardVersion:stableGuardVersion, workerIpc, guardWorkerIpc } = require("../resources/mibo/release.json");
 const { valid } = require("semver");
 const fixedDate = new Date(0);
 
 // Only the service release file selects a stable target. Desktop versions never
-// participate; an explicit numbered build can only dress that same target.
+// participate. Only an explicitly local internal build can target the next patch.
 function resolveMiBoVersion(requested = process.env.MIBO_BUILD_VERSION) {
   const version = requested === undefined ? stableVersion : requested;
+  const localNext = process.env.EASYMINT_LOCAL_NEXT_MIBO === "1" &&
+    typeof version === "string" && /^\d+\.\d+\.\d+-dev\.[1-9]\d*$/.test(version) &&
+    version.split("-")[0] === require("semver").inc(stableVersion, "patch");
   if (typeof version !== "string" || version.length > 64 ||
       !/^\d+\.\d+\.\d+(?:-(?:dev|rc)\.[1-9]\d*)?$/u.test(version) ||
-      valid(version) !== version || version.split("-")[0] !== stableVersion ||
+      valid(version) !== version || (!localNext && version.split("-")[0] !== stableVersion) ||
       (version !== stableVersion && !Number.isSafeInteger(Number(version.split(".").at(-1))))) {
     throw new Error("Invalid MiBo release version: expected " + stableVersion + " or that target with -dev.N / -rc.N");
   }
   return version;
 }
 
-async function packageMiBo(entry = path.join(project, "app/main/dist/mibo-host.cjs"), requested) {
+function resolveMiBoGuardVersion(requested=process.env.MIBO_GUARD_BUILD_VERSION){
+  const version=requested??stableGuardVersion;
+  if(version===stableGuardVersion)return version;
+  const next=require("semver").inc(stableGuardVersion,"patch");
+  if(process.env.EASYMINT_LOCAL_NEXT_MIBO==="1"&&typeof version==="string"&&
+    version.startsWith(next+"-dev.")&&/^\d+\.\d+\.\d+-dev\.[1-9]\d*$/u.test(version)&&valid(version)===version)return version;
+  throw new Error("Invalid MiBo guard DEV version: "+version);
+}
+
+async function packageMiBo(entry = path.join(project, "app/main/dist/mibo-host.cjs"), requested, guardVersion=resolveMiBoGuardVersion()) {
   const version = resolveMiBoVersion(requested);
+  if(valid(guardVersion)!==guardVersion||!/^\d+\.\d+\.\d+(?:-(?:dev|rc)\.[1-9]\d*)?$/u.test(guardVersion))throw new Error("Invalid MiBo guard build version");
   const { TarArchive } = await import("archiver");
   const files = [];
   function add(file, name, mode = 0o644) {
-    files.push({ bytes: fs.readFileSync(file), name, mode });
+    const bytes = mode === 0o755 && (name === "mibo" || name === "install.sh")
+      ? Buffer.from(fs.readFileSync(file, "utf8").replace(/\r\n/g, "\n")) : fs.readFileSync(file);
+    files.push({ bytes, name, mode });
   }
   function addDirectory(folder, prefix) {
     for (const name of fs.readdirSync(folder).sort()) {
@@ -55,6 +70,8 @@ async function packageMiBo(entry = path.join(project, "app/main/dist/mibo-host.c
   for (const name of ["mibo", "install.sh"]) add(path.join(project, "resources", "mibo", name), name, 0o755);
   for (const name of ["install-runtime.cjs", "install-windows.ps1", "README.md"]) add(path.join(project, "resources", "mibo", name), name);
   files.push({ bytes: Buffer.from(version + "\n"), name: "version", mode: 0o644 });
+  files.push({ bytes: Buffer.from(JSON.stringify({schema:1,workerVersion:version,guardVersion,workerIpc,guardWorkerIpc})+"\n"),
+    name:"runtime-components.json",mode:0o644 });
   const hash = createHash("sha256");
   for (const { bytes, name, mode } of files) hash.update(JSON.stringify([name, mode, bytes.length])).update(bytes);
   files.push({ bytes: Buffer.from(`${version}-${hash.digest("hex").slice(0, 12)}\n`), name: "runtime-id", mode: 0o644 });
@@ -68,7 +85,7 @@ async function packageMiBo(entry = path.join(project, "app/main/dist/mibo-host.c
     await Promise.all([archive.finalize(), written]);
     const sha256 = createHash("sha256").update(fs.readFileSync(staging)).digest("hex");
     fs.renameSync(staging, output);
-    fs.writeFileSync(staging, JSON.stringify({schema:2,version,sha256})+"\n", {mode:0o644});
+    fs.writeFileSync(staging, JSON.stringify({schema:2,version,sha256,guardVersion})+"\n", {mode:0o644});
     fs.renameSync(staging,path.join(path.dirname(entry),"mibo-release.json"));
     return output;
   } catch (error) {
@@ -78,7 +95,7 @@ async function packageMiBo(entry = path.join(project, "app/main/dist/mibo-host.c
   } finally { fs.rmSync(staging, { force: true }); }
 }
 
-module.exports = { packageMiBo, resolveMiBoVersion };
+module.exports = { packageMiBo, resolveMiBoVersion, resolveMiBoGuardVersion };
 
 if (require.main === module) {
   // Rebuild first: never relabel an existing dev/RC host as a stable release.

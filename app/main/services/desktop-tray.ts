@@ -1,6 +1,5 @@
 import { randomUUID } from "node:crypto";
-import path from "node:path";
-import { app, BrowserWindow, ipcMain, Menu, nativeImage, nativeTheme, screen, Tray, type MenuItemConstructorOptions, type Point } from "electron";
+import { app, BrowserWindow, ipcMain, Menu, nativeImage, screen, Tray, type MenuItemConstructorOptions, type Point, type NativeImage } from "electron";
 import { z } from "zod";
 import type { TrayCloseResponse } from "../../shared/window-tray";
 import { mainUiI18n,t } from "./ui-language";
@@ -13,6 +12,7 @@ interface TrayOptions {
   rememberNotice:()=>Promise<void>;
   createWindow:()=>Promise<unknown>;
   projectNames:()=>ReadonlyMap<string,string>;
+  appIconPath:()=>string;
 }
 
 type TrayMenuItem=Omit<MenuItemConstructorOptions,"click">&{click?:()=>void};
@@ -43,20 +43,18 @@ export class DesktopTray {
       return this.respond(window,input);
     });
     mainUiI18n.on("languageChanged",this.refreshMenu);
-    nativeTheme.on("updated",this.updateIcon);
     this.ensureTray();
   }
-  private icon() {
-    const root=path.join(__dirname,"..","..","..","assets");
-    const image=process.platform==="win32"?nativeImage.createFromPath(path.join(root,"icon.ico")):
-      nativeImage.createFromPath(app.isPackaged?path.join(process.resourcesPath,`appicon-${nativeTheme.shouldUseDarkColors?"dark":"light"}.png`):path.join(root,`appicon-${nativeTheme.shouldUseDarkColors?"dark":"light"}.png`));
+  private trayImage(image: NativeImage): NativeImage {
     if(image.isEmpty())throw new Error("Tray icon is missing");
     return process.platform==="win32"?image:image.resize({width:process.platform==="darwin"?18:24,height:process.platform==="darwin"?18:24});
   }
-  private updateIcon=():void=>{
-    if(!this.tray || this.tray.isDestroyed())return;
-    try {this.tray.setImage(this.icon());}catch(error){console.warn("[tray] Icon update failed:",error);}
-  };
+  private icon() {
+    return this.trayImage(nativeImage.createFromPath(this.options.appIconPath()));
+  }
+  setAppIcon(image:NativeImage):void {
+    if(this.tray && !this.tray.isDestroyed())this.tray.setImage(this.trayImage(image));
+  }
   private liveWindows():BrowserWindow[] {
     return [...this.windows].filter(window=>!window.isDestroyed());
   }
@@ -215,7 +213,7 @@ export class DesktopTray {
   dispose():void {
     this.beginQuit();
     if(this.tray && !this.tray.isDestroyed())this.tray.destroy();
-    mainUiI18n.off("languageChanged",this.refreshMenu);nativeTheme.removeListener("updated",this.updateIcon);
+    mainUiI18n.off("languageChanged",this.refreshMenu);
     ipcMain.removeHandler("win:tray-ready");ipcMain.removeHandler("win:tray-respond");
   }
 }

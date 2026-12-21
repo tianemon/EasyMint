@@ -41,6 +41,7 @@ export type DisplayBlock =
     nested?: { calls: DisplayNestedCall[]; complete: boolean };
     /** `generate_image` 的成品图路径（只在 PC 本机，手机端只显示文件名） */
     imagePath?: string;
+    processImages?: ProcessImages;
   };
 
 export type DisplayToolBlock = Extract<DisplayBlock, { kind: 'tool' }>;
@@ -54,6 +55,51 @@ export type DisplayAttachment = {
   mimeType?: string;
   data?: string;
 };
+
+export type ProcessImages = { count: number; images: DisplayAttachment[] };
+
+/** Reuse only actual image blocks present in the authorized payload; count-only
+ * events must not turn into downloadable URLs or reads of a host file. */
+export function readProcessImages(input: unknown, reported?: unknown): ProcessImages | undefined {
+  const images: DisplayAttachment[] = [];
+  if (Array.isArray(input)) input.forEach((value, index) => {
+    const image = object(value);
+    if (image.type !== 'image' || typeof image.data !== 'string' || !image.data ||
+        typeof image.mimeType !== 'string' || !/^image\/(?:png|jpeg|jpg|gif|webp|avif)$/i.test(image.mimeType)) return;
+    images.push({ id: `process-image-${index}`, name: `图片 ${index + 1}`, kind: 'image', mimeType: image.mimeType, data: image.data });
+  });
+  const count = Math.max(images.length, typeof reported === 'number' && Number.isSafeInteger(reported) ? reported : 0);
+  return count ? { count, images } : undefined;
+}
+
+export function mergeProcessImages(previous: ProcessImages | undefined, next: ProcessImages | undefined): ProcessImages | undefined {
+  if (!previous || !next) return next ?? previous;
+  return {
+    count: Math.max(previous.count, next.count),
+    images: next.images.length >= previous.images.length ? next.images : previous.images,
+  };
+}
+
+export function eventProjectAttachments(declared: unknown, payload: unknown, reported: unknown): {
+  attachments?: DisplayAttachment[]; inputImageCount?: number;
+} {
+  const media = readProcessImages(payload, reported);
+  const photos = media?.images ?? [];
+  const attachments: DisplayAttachment[] = Array.isArray(declared) ? declared.map((value, position) => {
+    const item = object(value);
+    return { id: `declared-${position}`, kind: item.kind === 'image' ? 'image' : 'doc',
+      name: String(item.name ?? `附件 ${position + 1}`) };
+  }) : [];
+  const imageSlots = attachments.flatMap((item, index) => item.kind === 'image' ? [index] : []);
+  const canMatch = Array.isArray(payload) && payload.length === imageSlots.length;
+  for (const image of photos) {
+    // If only some attachments have bytes, it isn't safe to infer which names match.
+    const slot = canMatch ? imageSlots[Number(image.id.slice('process-image-'.length))] : undefined;
+    if (slot === undefined) attachments.push(image);
+    else attachments[slot] = { ...image, ...attachments[slot] };
+  }
+  return { ...(attachments.length ? { attachments } : {}), ...(media ? { inputImageCount: media.count } : {}) };
+}
 
 /** 桌面端 session-coordinator.ts:80-87 已把 usage 归一化成这四个字段后随快照下发。 */
 export type DisplayUsage = {
@@ -76,6 +122,7 @@ export type DisplayMessage = {
   /** 系统卡视觉档位：warn = 暂时性可自愈（限流/超时），error = 需用户处理 */
   systemTone?: 'warn' | 'error';
   attachments?: DisplayAttachment[];
+  inputImageCount?: number;
   /** 落盘时间（快照 created_at / 事件 timestamp），用于按时间有序插入，见 insertMessageByTime */
   createdAt?: number;
   /**
@@ -114,7 +161,15 @@ export function prependMessage(list: DisplayMessage[], message: DisplayMessage):
 export function upsertMessage(list: DisplayMessage[], message: DisplayMessage): DisplayMessage[] {
   const index = list.findIndex((item) => item.id === message.id);
   if (index < 0) return prependMessage(list, message);
-  return list.map((item, i) => i === index ? message : item);
+  const media = new Map((list[index]?.blocks ?? []).flatMap((block) =>
+    block.kind === 'tool' && block.processImages ? [[block.id, block.processImages] as const] : []));
+  const merged = media.size && message.blocks ? { ...message, blocks: message.blocks.map((block) => {
+    if (block.kind !== 'tool') return block;
+    const previous = media.get(block.id);
+    if (!previous) return block;
+    return { ...block, processImages: mergeProcessImages(previous, block.processImages) };
+  }) } : message;
+  return list.map((item, i) => i === index ? merged : item);
 }
 
 /**
@@ -269,7 +324,9 @@ export function contentBlocks(value: unknown): DisplayBlock[] {
     } else if (row.type === 'tool_use') {
       blocks.push({ kind: 'tool', id: String(row.id ?? ''), name: String(row.name ?? '工具'), input: object(row.input), output: '', state: 'running' });
     } else if (row.type === 'tool_result') {
-      blocks.push({ kind: 'tool', id: String(row.tool_use_id ?? row.id ?? ''), name: String(row.name ?? '工具'), output: contentText(row.content), state: row.is_error ? 'error' : 'done' });
+      const processImages = readProcessImages(row.images ?? row.content, row.imageCount);
+      blocks.push({ kind: 'tool', id: String(row.tool_use_id ?? row.id ?? ''), name: String(row.name ?? '工具'),
+        output: contentText(row.content), state: row.is_error ? 'error' : 'done', ...(processImages ? { processImages } : {}) });
     }
   });
   return blocks;
@@ -399,11 +456,18 @@ export function truncateToolOutput(text: string, maxLines = 30, keep = 20): stri
  * 把电脑端下发的会话快照还原成消息流（最新在前），toolResult 回填到上一条 assistant 的对应工具块。
  * 输出顺序与 MessageList 一致，App 不再每帧 reverse。
  */
+function entryTimestamp(message: Record<string, unknown>, createdAt?: number, persistedAt?: number): { createdAt?: number } {
+  for (const value of [message.timestamp, createdAt, persistedAt]) {
+    if (typeof value === 'number' && Number.isFinite(value) && Number.isFinite(new Date(value).getTime())) return { createdAt: value };
+  }
+  return {};
+}
+
 export function snapshotMessages(snapshot: SessionSnapshot): DisplayMessage[] {
   const messages: DisplayMessage[] = [];
   snapshot.messages.forEach((entry) => {
     const message = object(entry.message);
-    const timestamp = typeof entry.created_at === 'number' ? { createdAt: entry.created_at } : {};
+    const timestamp = entryTimestamp(message, entry.created_at, entry.persisted_at);
     if (entry.type === 'user') {
       const rawText = contentText(message.content ?? entry.message);
       const { attaches, cleanText } = parseAttachMarkers(rawText);
@@ -413,14 +477,16 @@ export function snapshotMessages(snapshot: SessionSnapshot): DisplayMessage[] {
       const text = cleanText.replace(IMAGE_PATH_ONLY_NOTE, '').replace(IMAGE_PARTIAL_PATH_NOTE, '').trim();
       const details = object(message.details);
       const attachments = snapshotAttachments(message, details, attaches);
+      const inputImages = readProcessImages(message.content, details.imageCount);
       // 不能因为「没有正文」就丢整条：只发附件 / 只发图片是合法消息
       // （桌面端 remote-command-router.ts:129 只在 text 与 markers 都为空时才拒绝）。
-      if (!text && !attachments.length) return;
+      if (!text && !attachments.length && !inputImages) return;
       const isSystem = message.customType === 'system_message';
       messages.push({
         id: entry.uuid, role: isSystem ? 'system' : 'user', text,
         ...(isSystem ? { systemKind: String(details.kind ?? 'system') } : {}),
         ...(attachments.length ? { attachments } : {}),
+        ...(inputImages ? { inputImageCount: inputImages.count } : {}),
         ...(entry.out_of_context ? { outOfContext: true } : {}),
         ...(entry.image_stripped ? { imageStripped: true } : {}),
         ...(imagesPathOnly ? { imagesPathOnly: true } : {}),
@@ -460,6 +526,7 @@ export function snapshotMessages(snapshot: SessionSnapshot): DisplayMessage[] {
       const result = rawContent.startsWith(PERMISSION_MARKER) && presentation?.kind === 'permission_denied'
         ? rawContent.slice(rawContent.indexOf('\n') + 1) : rawContent;
       const nested = nestedCalls(message.nestedCalls);
+      const processImages = readProcessImages(message.content, message.imageCount ?? details.imageCount);
       const imagePath = typeof details.generatedImagePath === 'string' ? details.generatedImagePath : undefined;
       for (let i = messages.length - 1; i >= 0; i -= 1) {
         const target = messages[i];
@@ -472,6 +539,7 @@ export function snapshotMessages(snapshot: SessionSnapshot): DisplayMessage[] {
           if (nested) tool.nested = nested;
           if (typeof message.durationMs === 'number' && Number.isFinite(message.durationMs)) tool.durationMs = message.durationMs;
           if (imagePath) tool.imagePath = imagePath;
+          if (processImages) tool.processImages = processImages;
           break;
         }
       }
@@ -502,12 +570,28 @@ export function snapshotMessagesWithBuffer(snapshot: SessionSnapshot, duringRequ
   const frameIndex = currentTurn.findLastIndex((event) => event === lastFrame);
   const ended = terminalIndex >= 0 && terminalIndex > frameIndex;
   const running = !ended && (snapshot.status !== 'idle' && snapshot.status !== 'stopped' || currentTurn.some((event) => event.type === 'turn_start'));
+  const previews = new Map<string, ProcessImages>();
+  for (const event of currentTurn) {
+    if (event.type !== 'tool_result' || typeof event.toolCallId !== 'string' || !event.toolCallId) continue;
+    const preview = mergeProcessImages(previews.get(event.toolCallId), readProcessImages(event.images ?? event.content, event.imageCount));
+    if (preview) previews.set(event.toolCallId, preview);
+  }
+  const latestUserIndex = messages.findIndex((message) => message.role === 'user');
+  const currentRunHistory = latestUserIndex < 0 ? messages : messages.slice(0, latestUserIndex);
+  const applyImageReceipts = (blocks: DisplayBlock[]): DisplayBlock[] => !previews.size ? blocks : blocks.map((block) =>
+    block.kind === 'tool' && previews.has(block.id)
+      ? { ...block, processImages: mergeProcessImages(block.processImages, previews.get(block.id)) } : block);
+  if (previews.size) for (const message of currentRunHistory) {
+    if (message.role === 'assistant' && message.blocks) message.blocks = applyImageReceipts(message.blocks);
+  }
   if (lastFrame) {
-    const blocks = contentBlocks(lastFrame.blocks);
+    const blocks = applyImageReceipts(contentBlocks(lastFrame.blocks));
     // 只与本轮提问之后已落盘的回答比较；更早回合恰好说了同一句话也应显示本轮气泡。
-    const latestUserIndex = messages.findIndex((message) => message.role === 'user');
-    const currentRunHistory = latestUserIndex < 0 ? messages : messages.slice(0, latestUserIndex);
-    const alreadyInHistory = currentRunHistory.some((message) => message.role === 'assistant' && JSON.stringify(message.blocks) === JSON.stringify(blocks));
+    function withoutMedia(blocks: DisplayBlock[] | undefined) {
+      return blocks?.map((block) => block.kind === 'tool' ? { ...block, processImages: undefined } : block);
+    }
+    const frame = JSON.stringify(withoutMedia(blocks));
+    const alreadyInHistory = currentRunHistory.some((message) => message.role === 'assistant' && JSON.stringify(withoutMedia(message.blocks)) === frame);
     if (blocks.length && !alreadyInHistory) {
       messages.unshift({ id: `stream-recovered-${String(lastFrame.chatId ?? 'run')}-${String(lastFrame.eventSequence)}`,
         role: 'assistant', blocks, streaming: running && lastFrame.partial !== false });

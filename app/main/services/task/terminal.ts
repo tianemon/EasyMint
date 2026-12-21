@@ -1,25 +1,3 @@
-/**
- * 子 Agent 终态判定 —— 治「什么都没干却报完成」的静默失败
- *
- * 背景（2026-09-16 photo-waterfall-wall 实证，两轮独立复现）：
- * 子 Agent 在最后一轮把全部输出预算烧在思考上（模型 maxTokens=16384，`usage.reasoning`
- * 恰好等于 `usage.output`），回合被截断成「只有 thinking 块、无 text、无 toolCall」。
- * pi 的 agent loop 对这种回合**当作正常收尾**——`node_modules/@earendil-works/pi-agent-core/
- * dist/agent-loop.js` 的 runLoop：没有工具调用 ⇒ `hasMoreToolCalls = false` ⇒ 走 `agent_end`；
- * `stopReason` 只在「有工具调用」时用来把它们判失败，不用来判定回合是否成功。
- * 截断的事实只留在 `stopReason === "length"` 上，不抛错。
- *
- * 而 executor 收尾只看 `signal.aborted`，于是把它记成 completed —— 上层看到
- * 「⏺ xx - 完成 · 92s」，实际产出为零，「详细结果」还退化成第一句开场白（整会话只有
- * 第 1 条 assistant 带 text 块，collector 只能收集到那一句）。
- *
- * 判据不是拍脑袋来的：本机 459 份子会话实测分布 —— 正常完成 290/290 **全部**以
- * `stop` + 非空文本收尾，没有任何一例「正常完成但没有终局文本」；`aborted` 126 例
- * （主动停止，另有中止通知）、`error` 12 例、`toolUse` 27 例（发完工具调用就被切断，
- * 从未拿到 toolResult，属被中止的那一类）、`length` 2 例（本次事故）。
- * 因此「没有终局文本」本身就是异常收尾的可靠信号。
- */
-
 /** 判定所需的终态信号（全部由 executor 从会话事件里采集，本模块保持纯函数） */
 export interface TerminalSignals {
   /** 主动停止（signal.aborted）——不是失败，上层另有中止通知 */
@@ -53,21 +31,23 @@ export function judgeSubagentTerminal(s: TerminalSignals): TerminalVerdict {
 
   if (s.lastStopReason === "length") {
     return {
-      error: "输出被 max_tokens 截断（stopReason=length）：最后一轮耗尽了输出预算，未产出任何内容。"
+      error: "最后一轮因达到 max_tokens 而截断（stopReason=length）；已收到的内容仍保留。"
         + "请调高该模型的「最大输出」（设置 → 模型管理），或降低主会话的思考等级",
     };
   }
 
-  if (!s.hasFinalText) {
-    // 兜底：其它会让回合静默终止的形态（发完工具调用就断、loop 提前退出等）
-    return {
-      error: `子 Agent 未产出终局总结（回合异常结束${s.lastStopReason ? `，stopReason=${s.lastStopReason}` : ""}），本轮结果不可信`,
-    };
+  if (s.lastStopReason === "toolUse") {
+    return { error: "子 Agent 在工具调用后未收到模型终态（stopReason=toolUse）；已保存的工具结果仍可查阅。" };
+  }
+
+  // SDK 的正常 stop 不要求最后再写一段总结。
+  if (s.lastStopReason !== "stop" && !s.hasFinalText && s.yieldCount === 0) {
+    return { error: "未观察到子 Agent 的终态，请查看执行记录。" };
   }
 
   if (s.outputSchemaRequested && s.yieldCount === 0) {
     return { warning: "未按 outputSchema 调用 yield，结构化结果缺失" };
   }
 
-  return {};
+  return s.hasFinalText || s.yieldCount > 0 ? {} : { warning: "子 Agent 已结束，没有单独的文字总结；如需核实产出，请查看工具执行记录。" };
 }

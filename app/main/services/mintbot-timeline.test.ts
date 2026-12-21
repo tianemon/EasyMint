@@ -415,11 +415,13 @@ it("keeps an older fixed reminder visible and searchable when its journal volume
   expect(appendMintBotFixedReminder(manager, {runId:"fixed",scheduledAt:instant,text})).toBe(id);
   const before = await f.timeline.page();
   expect(before.messages.map(message=>message.text)).toEqual(["稍后提醒我。",text]);
+  expect(await f.timeline.channelReceiptIds()).toEqual(["channel"]);
 
   await f.timeline.prepareArchive({volumeId:"fixed-reminder",originalFile:f.journal,retainedIds:[]});
   f.writeJournal([volume("fixed-volume","fixed-reminder")]);
   const fresh = new MintBotTimeline(f.journal,f.root,generation,f.inputs,f.ledger);
   expect((await fresh.page()).messages).toEqual(before.messages);
+  expect(await fresh.channelReceiptIds()).toEqual(["channel"]);
   const searchAt = Date.now()+500;
   f.add("new","刚才提醒什么？",searchAt);
   const ask = await f.tool("new",searchAt);

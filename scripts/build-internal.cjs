@@ -79,10 +79,20 @@ function selectVersions(root, requested, reserve) {
   }
 }
 
+function nextMiBoBuildTarget(version, platform = process.platform, arch = process.arch) {
+  if (!/^\d+\.\d+\.\d+-dev(?:\.[1-9]\d*)?$/u.test(version))
+    throw new Error("The local next-host candidate requires a DEV desktop build");
+  if (platform === "darwin" && arch === "arm64") return { platform: "MAC", target: "dir", arch };
+  if (platform === "win32" && (arch === "x64" || arch === "arm64")) return { platform: "WINDOWS", target: "nsis", arch };
+  throw new Error("The local next-host candidate requires native Mac ARM64 or Windows x64/ARM64 packaging");
+}
+
 async function run(args) {
-  const { AppInfo, Packager, build } = require("electron-builder");
+  const { AppInfo, Arch, Packager, Platform, build } = require("electron-builder");
   if (!process.env.npm_execpath && args[1] !== "--dry-run") throw new Error("Use npm run build:internal");
+  const next = process.env.EASYMINT_LOCAL_NEXT_MIBO === "1" ? nextMiBoBuildTarget(args[0]) : undefined;
   const { options, mibo } = internalOptions(args, { reserve: true });
+  if (next) options.targets = Platform[next.platform].createTarget(next.target, Arch[next.arch]);
   if (args[1] === "--dry-run") {
     const packager = new Packager(options);
     await packager.validateConfig();
@@ -101,7 +111,7 @@ async function run(args) {
   await build(options);
 }
 
-module.exports = { internalOptions };
+module.exports = { internalOptions, nextMiBoBuildTarget };
 if (require.main === module) run(process.argv.slice(2)).catch(error => {
   console.error(error.message);
   process.exitCode = 1;

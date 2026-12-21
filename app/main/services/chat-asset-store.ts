@@ -1,4 +1,4 @@
-import { createHash } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import {
   copyFile,
   chmod,
@@ -10,10 +10,11 @@ import {
   rename,
   rm,
   stat,
+  lstat,
+  unlink,
   writeFile,
 } from "node:fs/promises";
 import path from "node:path";
-import os from "node:os";
 import { constants, type Stats } from "node:fs";
 import {
   MAX_INLINE_HTML_BYTES,
@@ -127,7 +128,56 @@ export async function readVersion(
 export function fileIdentity(info: Stats): string {
   return [info.dev, info.ino, info.size, info.mtimeMs, info.ctimeMs].join("/");
 }
-const openedCopies = new Map<string, { file: string; identity: string }>();
+const pendingCopies = new Map<string, Promise<string>>();
+
+async function openOwnedCopy(root: string, filename: string, byteFile: string) {
+  // Normalize the configured home (e.g. /var on macOS), but reject redirected descendants.
+  let owned = await realpath(emHome());
+  for (const part of path.relative(emHome(), root).split(path.sep)) {
+    owned = path.join(owned, part);
+    await mkdir(owned, { mode: 0o700 }).catch((error: NodeJS.ErrnoException) => {
+      if (error.code !== "EEXIST") throw error;
+    });
+    if (!(await lstat(owned)).isDirectory() || await realpath(owned) !== owned)
+      throw new Error("Delivery view directory moved");
+  }
+  const manifest = path.join(owned, "latest.json");
+  try {
+    const record = await lstat(manifest);
+    if (record.isFile() && record.size < 4096) {
+      const { name, identity, source } = JSON.parse(await readFile(manifest, "utf8"));
+      if (typeof name === "string" && /^view-[a-zA-Z0-9]{6}$/.test(name) && source === fileIdentity(await stat(byteFile))) {
+        const cached = path.join(owned, name, filename);
+        const info = await lstat(cached);
+        if (info.isFile() && (await realpath(cached)) === cached && fileIdentity(info) === identity)
+          return cached;
+      }
+    }
+  } catch {
+    // Missing/corrupt ownership metadata or an edited copy is never a reason to delete that copy.
+  }
+
+  const folder = await mkdtemp(path.join(owned, "view-"));
+  const file = path.join(folder, filename);
+  const pending = path.join(owned, ".latest-" + randomUUID());
+  try {
+    const source = fileIdentity(await stat(byteFile));
+    await copyFile(byteFile, file, constants.COPYFILE_FICLONE | constants.COPYFILE_EXCL);
+    await chmod(file, 0o600);
+    if (fileIdentity(await stat(byteFile)) !== source) throw new Error("Delivery changed during copy");
+    await writeFile(pending, JSON.stringify({
+      name: path.basename(folder), identity: fileIdentity(await stat(file)), source,
+    }), { flag: "wx", mode: 0o600 });
+    await rename(pending, manifest);
+    // This path can remain in an external editor or clipboard after EasyMint exits.
+    // Without a close/release signal, keep exposed copies rather than age-deleting them.
+    return file;
+  } catch (error) {
+    await unlink(pending).catch(() => {});
+    await rm(folder, { force: true, recursive: true });
+    throw error;
+  }
+}
 /** A native editor may save in place. Give it the current original or an editable
  * copy of the pinned version, never the only copy of a historical snapshot. */
 export async function externalVersionFile(
@@ -144,33 +194,17 @@ export async function externalVersionFile(
       /* The original was moved, removed, or changed after delivery. */
     }
   }
-  const cached = openedCopies.get(byteFile);
-  if (cached) {
-    try {
-      if (
-        (await realpath(cached.file)) === cached.file &&
-        fileIdentity(await stat(cached.file)) === cached.identity
-      )
-        return cached.file;
-    } catch {
-      /* The system may have removed its temporary directory. */
-    }
-  }
-  const folder = await mkdtemp(path.join(await realpath(os.tmpdir()), "easymint-view-"));
-  const file = path.join(folder, meta.filename);
-  try {
-    await copyFile(byteFile, file, constants.COPYFILE_FICLONE);
-    await chmod(file, 0o600);
-    if (openedCopies.size >= 128) openedCopies.delete(openedCopies.keys().next().value!);
-    openedCopies.set(byteFile, {
-      file,
-      identity: fileIdentity(await stat(file)),
-    });
-    return file;
-  } catch (e) {
-    await rm(folder, { force: true, recursive: true });
-    throw e;
-  }
+  if (path.basename(meta.filename) !== meta.filename || !assetFormat(meta.filename))
+    throw new Error("Invalid delivery view name");
+  const key = createHash("sha256").update(JSON.stringify([project.id, byteFile, meta.filename])).digest("hex");
+  // External edits are neither expendable cache nor part of the project trash operation.
+  const root = path.join(emHome(), "delivery-views", key);
+  const pending = pendingCopies.get(root);
+  if (pending) return pending;
+  const next = openOwnedCopy(root, meta.filename, byteFile);
+  pendingCopies.set(root, next);
+  try { return await next; }
+  finally { pendingCopies.delete(root); }
 }
 export async function snapshotFile(project: AssetProject, meta: AssetVersion): Promise<string> {
   const dir = path.join(assetDir(project, meta.assetId), String(meta.version));

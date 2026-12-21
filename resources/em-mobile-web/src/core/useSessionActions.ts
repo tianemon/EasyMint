@@ -1,4 +1,4 @@
-import { useCallback, useRef } from 'react';
+import { useCallback, useRef, useState } from 'react';
 import type { Dispatch, RefObject, SetStateAction } from 'react';
 import { Alert } from './alert';
 import type { RemoteClientLike as RemoteClient } from '../transport/client-types';
@@ -10,6 +10,8 @@ import type { DraftAttachment } from './attachments';
 import { object, prependMessage } from './messages';
 import { DRAFT_SESSION_ID, EMPTY_RUNTIME } from './runtime';
 import type { PatchRuntime } from './runtime';
+import { readProjectSnapshot, sendProjectInput, sendUnconfirmed } from './project-send';
+import { applyProjectModelChoice } from './model-choice';
 
 /**
  * 会话命令要写入的状态。
@@ -30,7 +32,7 @@ export type SessionActionsStore = {
   setComposerControl: (control: ComposerControl) => void;
   setSession: (session: SessionListItem | null) => void;
   setSessions: Dispatch<SetStateAction<SessionListItem[]>>;
-  setDraft: (value: string) => void;
+  setDraft: Dispatch<SetStateAction<string>>;
   setAttachments: Dispatch<SetStateAction<DraftAttachment[]>>;
   setModels: (value: ModelCapabilities | null) => void;
   setSettingsOpen: (value: boolean) => void;
@@ -63,6 +65,9 @@ export type SessionActions = {
   openSession: (selected: SessionListItem, selectedProject?: OpenProject, origin?: 'home' | 'sessions') => Promise<void>;
   startNewSession: () => Promise<void>;
   send: () => Promise<void>;
+  sending: boolean;
+  recovering: boolean;
+  recoverSession: () => () => void;
   stop: () => Promise<void>;
   /** 停止单个后台命令 */
   stopShell: (shellId: string) => Promise<void>;
@@ -70,7 +75,7 @@ export type SessionActions = {
   stopAgent: (delegationId: string, taskIndex: number) => Promise<void>;
   /** 读后台命令日志尾部（查看完整输出） */
   readShellLog: (shellId: string) => Promise<ShellLog>;
-  setRemoteSetting: (kind: 'permission' | 'thinking' | 'model', value: string) => Promise<void>;
+  setRemoteSetting: (kind: 'permission' | 'thinking' | 'model', value: string, modelThinking?: string) => Promise<void>;
   /** 回答提问：答案由提问卡自己收集（PC 同款），这里只负责递交；null/空列表 = 取消提问 */
   answerAsk: (answers: AskAnswer[] | null) => Promise<void>;
   renameSession: () => Promise<void>;
@@ -87,6 +92,34 @@ export function useSessionActions(options: SessionActionsOptions): SessionAction
 
   /** 切换会话的请求序号：只有最新一次切换的快照允许落地（老快照回来晚会把新会话盖掉） */
   const openSeq = useRef(0);
+  const view = useRef({ client, projectId: project?.id, sessionId: session?.sessionId, page });
+  view.current = { client, projectId: project?.id, sessionId: session?.sessionId, page };
+  const scope = page === 'chat' && project ? JSON.stringify([project.id, session?.sessionId]) : null;
+  const pending = useRef(new Map<RemoteClient, Set<string>>());
+  const [, updatePending] = useState(0);
+  const [recovery, setRecovery] = useState<{ client: RemoteClient; scope: string }>();
+  const recovering = !!scope && recovery?.client === client && recovery.scope === scope;
+  const serial = useRef(0);
+  const sending = !!scope && !!client && pending.current.get(client)?.has(scope) === true;
+
+  const recoverSession = useCallback(() => {
+    let cancelled = false;
+    if (!client || !project || !session || !scope || page !== 'chat') return () => {};
+    const request = { client, scope };
+    setRecovery(request);
+    const finish = () => setRecovery((current) => current === request ? undefined : current);
+    const projectId = project.id, sessionId = session.sessionId;
+    const seq = openSeq.current;
+    void readProjectSnapshot(client, projectId, sessionId).then(({ snapshot, events }) => {
+      if (!cancelled && seq === openSeq.current && view.current.client === client &&
+        view.current.projectId === projectId && view.current.sessionId === sessionId && view.current.page === 'chat')
+        applySnapshot(sessionId, snapshot, events);
+    }).catch(() => {
+      // If the socket closes mid-read, the next connected transition retries
+      // the snapshot. Never replace the visible transcript with an empty one.
+    }).finally(finish);
+    return () => { cancelled = true; finish(); };
+  }, [applySnapshot, client, page, project, scope, session]);
 
   const openSession = useCallback(async (selected: SessionListItem, selectedProject = project, origin: 'home' | 'sessions' = page === 'sessions' ? 'sessions' : 'home') => {
     if (!client || !selectedProject) return;
@@ -147,53 +180,79 @@ export function useSessionActions(options: SessionActionsOptions): SessionAction
   }, [client, fail, page, project, store]);
 
   const send = useCallback(async () => {
-    if (!client || !project || (!draft.trim() && attachments.length === 0)) return;
-    const text = draft.trim();
-    const outgoingAttachments = attachments;
-    // 未创建的新会话先写草稿格；send 拿到真实 id 后再迁过去
+    if (!client || !project || !scope || recovering || (!draft.trim() && attachments.length === 0)) return;
+    const inFlight = pending.current.get(client) ?? new Set<string>();
+    if (inFlight.has(scope)) return;
+    inFlight.add(scope);
+    pending.current.set(client, inFlight);
+    updatePending((current) => current + 1);
+    const seq = openSeq.current;
+    const stillHere = () => view.current.client === client && view.current.projectId === project.id &&
+      view.current.sessionId === session?.sessionId && view.current.page === 'chat' && seq === openSeq.current;
+    const text = draft;
     const sessionId = session?.sessionId ?? DRAFT_SESSION_ID;
-    store.setDraft('');
-    store.setAttachments([]);
-    store.setMintStatus(sessionId, '等待模型响应...');
-    store.activeTurn.current[sessionId] = true;
+    const sentAt = Date.now();
+    const localId = `local-${sentAt}-${++serial.current}`;
     store.patchRuntime(sessionId, (current) => ({
-      // running 与桌面端一样**乐观置位**（ChatPanel.tsx:2383 发送即 setBusy(true)）：
-      // 状态栏与发送区的「停止」都要按 running 显示，等 session.send 回来才置位，
-      // 这段网络往返里「等待模型响应...」和停止按钮都是不可见的。失败时在 catch 里回滚。
-      running: true,
-      // sentAt：本地回显拿不到 PC 时间戳（桌面端不会再把它广播回来），但回合「用时」要算上
-      // 等待模型响应的那一段，所以用本机时钟做走秒锚点。它不参与 insertMessageByTime 的跨机排序。
       messages: prependMessage(current.messages, {
-        id: `local-${Date.now()}`, role: 'user', text, attachments: outgoingAttachments, sentAt: Date.now(),
+        id: localId, role: 'user', text, attachments, sentAt,
       }),
     }));
+    let receivedTurnState = false;
+    const off = client.onEvent((event, envelope) => {
+      if (!session || envelope.sessionId !== session.sessionId) return;
+      const { type } = object(event.data);
+      if (event.channel === 'agent:exit' ||
+        (event.channel === 'agent:stream' && (type === 'turn_start' || type === 'turn_end' || type === 'error')))
+        receivedTurnState = true;
+    });
     try {
-      const remoteAttachments = outgoingAttachments.map(({ name, kind, mimeType, data }) => ({ name, kind, mimeType, data }));
-      if (session && running) {
-        await client.command('session.steer', { projectId: project.id, sessionId: session.sessionId, data: { text, attachments: remoteAttachments } });
-      } else {
-        const result = await client.command<{ sessionId: string }>('session.send', {
-          projectId: project.id, sessionId: session?.sessionId,
-          data: { text, attachments: remoteAttachments, permissionMode: permission, thinkingLevel: thinking,
-            ...(model ? { model } : {}) },
-        });
-        if (!session) {
-          const created = { sessionId: result.sessionId, title: text.slice(0, 30) || outgoingAttachments[0]?.name || '附件', createdAt: Date.now(), updatedAt: Date.now() };
-          store.migrateRuntime(DRAFT_SESSION_ID, result.sessionId);
-          store.setSession(created);
-          store.setSessions((current) => current.some((item) => item.sessionId === result.sessionId) ? current : [created, ...current]);
-        }
-        store.patchRuntime(result.sessionId, { running: true });
-        store.activeTurn.current[result.sessionId] = true;
+      const acceptedId = await sendProjectInput(client, {
+        projectId: project.id, sessionId: session?.sessionId, running, text, attachments, permission, thinking, model,
+      });
+      if (!stillHere()) return;
+      // Keep newly typed text and attachments added while waiting. Only remove
+      // what this acknowledged command actually carried.
+      store.setDraft((current) => current === text ? '' : current);
+      const sentFiles = new Set(attachments.map(({ id }) => id));
+      store.setAttachments((current) => current.filter(({ id }) => !sentFiles.has(id)));
+      if (!session) {
+        const created = { sessionId: acceptedId, title: text.trim().slice(0, 30) || attachments[0]?.name || '附件', createdAt: sentAt, updatedAt: sentAt };
+        store.migrateRuntime(DRAFT_SESSION_ID, acceptedId);
+        store.setSession(created);
+        store.setSessions((current) => current.some((item) => item.sessionId === acceptedId) ? current : [created, ...current]);
+        // The first reply may have already streamed before the new session
+        // subscription existed. A read catches up without issuing another send.
+        void readProjectSnapshot(client, project.id, acceptedId).then(({ snapshot, events }) => {
+          const current = view.current;
+          if (seq === openSeq.current && current.client === client && current.projectId === project.id &&
+            current.sessionId === acceptedId && current.page === 'chat') applySnapshot(acceptedId, snapshot, events);
+        }).catch(() => {});
       }
-    } catch (e) {
-      // 乐观置位要回滚，否则发送失败后界面停在「运行中」：状态栏一直转、停止按钮按不动
-      store.activeTurn.current[sessionId] = false;
-      store.setMintStatus(sessionId, '');
-      store.patchRuntime(sessionId, { running: false });
-      fail(e);
+      // The ACK can arrive before the first stream event. Keep follow-up
+      // input on the steer path; never reassert running over a terminal event.
+      if (!receivedTurnState && !running) {
+        store.activeTurn.current[acceptedId] = true;
+        store.setMintStatus(acceptedId, '等待模型响应...');
+        store.patchRuntime(acceptedId, { running: true });
+      }
+    } catch (error) {
+      // A lost ACK says nothing about delivery. Remove only the optimistic
+      // bubble; never resend or erase the raw draft.
+      if (view.current.client === client) {
+        store.patchRuntime(sessionId, (current) => ({ messages: current.messages.filter(({ id }) => id !== localId) }));
+        if (stillHere()) {
+          const detail = error instanceof Error && error.message ? `（${error.message}）` : '';
+          fail(new Error(sendUnconfirmed + detail));
+        }
+      }
+    } finally {
+      off();
+      inFlight.delete(scope);
+      if (!inFlight.size) pending.current.delete(client);
+      updatePending((current) => current + 1);
     }
-  }, [attachments, client, draft, fail, model, permission, project, running, session, store, thinking]);
+  }, [applySnapshot, attachments, client, draft, fail, model, permission, project, recovering, running, scope, session, store, thinking]);
 
   const stop = useCallback(async () => {
     if (!client || !project || !session) return;
@@ -263,18 +322,35 @@ export function useSessionActions(options: SessionActionsOptions): SessionAction
   }, [client, project, session]);
 
   /** 会话级设置。供应商恒为桌面端全局当前供应商，故只传模型/等级/权限，不再带 provider */
-  const setRemoteSetting = useCallback(async (kind: 'permission' | 'thinking' | 'model', value: string) => {
+  const setRemoteSetting = useCallback(async (kind: 'permission' | 'thinking' | 'model', value: string, modelThinking?: string) => {
     const sessionId = session?.sessionId ?? DRAFT_SESSION_ID;
     if (kind === 'permission') store.patchRuntime(sessionId, { permission: value as PermissionMode });
     if (kind === 'thinking') store.patchRuntime(sessionId, { thinking: value });
-    if (kind === 'model') store.patchRuntime(sessionId, { model: value });
+    if (kind === 'model' && (!client || !project || !session)) {
+      store.patchRuntime(sessionId, { model: value, ...(modelThinking ? { thinking: modelThinking } : {}) });
+    }
     if (!client || !project || !session) return;
     try {
-      const command = kind === 'permission' ? 'session.setPermission' : kind === 'thinking' ? 'session.setThinking' : 'session.setModel';
-      const data = kind === 'permission' ? { mode: value } : kind === 'thinking' ? { level: value } : { model: value };
-      await client.command(command, { projectId: project.id, sessionId: session.sessionId, data });
+      const target = { projectId: project.id, sessionId };
+      if (kind === 'model') {
+        await applyProjectModelChoice({ current: model, model: value, thinking: modelThinking }, {
+          model: async (model) => {
+            await client.command('session.setModel', { ...target, data: { model } });
+            if (view.current.client === client) store.patchRuntime(sessionId, { model });
+          },
+          thinking: async (level) => {
+            if (view.current.client !== client) return;
+            await client.command('session.setThinking', { ...target, data: { level } });
+            if (view.current.client === client) store.patchRuntime(sessionId, { thinking: level });
+          },
+        });
+        return;
+      }
+      const command = kind === 'permission' ? 'session.setPermission' : 'session.setThinking';
+      const data = kind === 'permission' ? { mode: value } : { level: value };
+      await client.command(command, { ...target, data });
     } catch (e) { fail(e); }
-  }, [client, fail, project, session, store]);
+  }, [client, fail, model, project, session, store]);
 
   const answerAsk = useCallback(async (answers: AskAnswer[] | null) => {
     if (!client || !project || !session || !pendingAsk) return;
@@ -321,5 +397,5 @@ export function useSessionActions(options: SessionActionsOptions): SessionAction
     }]);
   }, [client, fail, menuSession, project, refreshSessions, session, store]);
 
-  return { openSession, startNewSession, send, stop, stopShell, stopAgent, readShellLog, setRemoteSetting, answerAsk, renameSession, setPinned, archiveCurrent };
+  return { openSession, startNewSession, send, sending, recovering, recoverSession, stop, stopShell, stopAgent, readShellLog, setRemoteSetting, answerAsk, renameSession, setPinned, archiveCurrent };
 }

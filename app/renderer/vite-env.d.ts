@@ -217,6 +217,7 @@ interface ElectronAPI {
     save: (key: string, text: string) => Promise<void>;
     move?: (from: string, to: string) => Promise<string>;
     readPasted?: (key: string) => Promise<import("../shared/pasted-text").PastedTextFile[]>;
+    publishPasted?: (key:string,ids:string[])=>Promise<void>;
     removePasted?: (key: string, ids: string[]) => Promise<void>;
     recoverPasted?: (key: string, original: string, pasted: string, start: number, end: number) => Promise<void>;
   };
@@ -521,7 +522,7 @@ interface ElectronAPI {
     importText: (text: string) => Promise<{ ok: boolean; error?: string; message?: string; notes?: string[] }>;
   },
   upload: {
-    stats: (sortBy?: "time" | "size") => Promise<{ totalSize: number; fileCount: number; files: { name: string; size: number; created: number; isImage: boolean }[] }>;
+    stats: (sortBy?: "time" | "size") => Promise<{ totalSize: number; retainedSize: number; reclaimableSize: number; complete: boolean; fileCount: number; files: { name: string; size: number; created: number; isImage: boolean; reclaimable: boolean }[] }>;
     clean: (filenames: string[]) => Promise<number>;
     cleanAll: () => Promise<number>;
     openDir: () => Promise<void>;
@@ -701,11 +702,20 @@ interface ElectronAPI {
     getModes: (sessionId: string, legacyDesigner?: boolean, created?:boolean) => Promise<string[]>;
   };
   app: {
+    icon?: {
+      get(): Promise<import("@shared/desktop-app-icon").DesktopAppIconState>;
+      set(change: boolean | import("@shared/desktop-app-icon").DesktopAppIconChange): Promise<import("@shared/desktop-app-icon").DesktopAppIconState>;
+      onChange(listener: (state: import("@shared/desktop-app-icon").DesktopAppIconState) => void): () => void;
+    };
+    browserCacheSummary?: () => Promise<import("@shared/cache-maintenance").BrowserCacheSummary | null>;
+    clearBrowserCache?: () => Promise<import("@shared/cache-maintenance").BrowserCacheSummary>;
     getVersion: () => Promise<string>;
     checkUpdate: () => Promise<boolean>;
     installUpdate: () => Promise<boolean>;
     hasUpdate: () => Promise<{ hasUpdate: boolean; version: string | null }>;
     clearUpdateCache: () => Promise<{ cleaned: string[]; errors: string[] }>;
+    onUpdateCacheChanged: (callback:()=>void)=>()=>void;
+    updateCacheSummary: () => Promise<import("../shared/update-cache").UpdateCacheSummary>;
     updateCacheSize: () => Promise<number>;
     openUpdateCache: () => Promise<void>;
     /** 更新状态广播。errorMessage / errorPhase 仅在 status === "error" 时有值（errorPhase 区分检测/下载阶段） */

@@ -2,7 +2,7 @@ import { ChevronLeft } from "lucide-react";
 import {MIBO_COMPANION_ACTIVATE_EVENT} from "@shared/mibo-desktop-companion";
 import { WindowControls } from "./WindowControls";
 import { MiBoSettingsPageContent } from "./settings/MintBotSettings";
-import { onOpenMiBoSettings, type ConnectionTarget, type MiBoSettingsSection } from "../lib/settings-navigation";
+import { onOpenEasyMintSshSettings,onOpenMiBoSettings, type ConnectionTarget, type MiBoSettingsSection } from "../lib/settings-navigation";
 import "./settings/settings-workspace.css";
 import { MemoryTab } from "./settings/MemoryTab";
 import { ScheduledTasksTab } from "./settings/ScheduledTasksTab";
@@ -18,8 +18,9 @@ import { PluginsTab } from "./settings/PluginsTab";
 import { AgentTab } from "./settings/AgentTab";
 import { ProvidersTab } from "./settings/ProvidersTab";
 import { AboutTab } from "./settings/AboutTab";
+import {EasyMintSshSettings} from "./settings/EasyMintSshSettings";
 
-export type SettingsTab = "general" | "appearance" | "chat" | "plugins" | "providers" | "agent" | "memory" | "scheduled" | "about";
+export type SettingsTab = "general" | "appearance" | "chat" | "plugins" | "providers" | "agent" | "memory" | "scheduled" | "ssh" | "about";
 
 interface SettingsDialogProps {
   open: boolean;
@@ -43,6 +44,7 @@ const TABS: Array<{ id: SettingsTab; label: string }> = [
   { id: "agent", label: "settings.agent" },
   { id: "memory", label: "memory.title" },
   { id: "scheduled", label: "scheduledTasks.title" },
+  { id: "ssh", label: "settings.ssh.title" },
   { id: "about", label: "settings.about" },
 ];
 
@@ -58,6 +60,7 @@ export function SettingsDialog({
   const [miboSection,setMiBoSection] = useState<MiBoSettingsSection>("general");
   const [connection,setConnection] = useState<ConnectionTarget>();
   const [chooseStyle,setChooseStyle] = useState(false);
+  const [hostAddRoute,setHostAddRoute] = useState<"ssh-settings" | "host-add">();
   const back = useRef<HTMLButtonElement>(null);
   const scroll = useRef<HTMLDivElement>(null);
   const origin = useRef<HTMLElement | null>(null);
@@ -75,11 +78,17 @@ export function SettingsDialog({
     if (roleSaving) return;
     if (!open) returnToMiBo.current = true;
     setScope("MiBo");
+    setHostAddRoute(undefined);
     if (section) setMiBoSection(section);
     setConnection(connection);
     setChooseStyle(!!chooseStyle);
     onRequestOpen?.();
   }),[open,onRequestOpen,roleSaving]);
+  useEffect(()=>onOpenEasyMintSshSettings(returnToHostAdd=>{
+    if(roleSaving)return;
+    setHostAddRoute(returnToHostAdd ? "ssh-settings" : undefined);
+    setScope("EasyMint");setActiveTab("ssh");onRequestOpen?.();
+  }),[onRequestOpen,roleSaving]);
 
   useLayoutEffect(() => {
     if (!open) {
@@ -125,7 +134,7 @@ export function SettingsDialog({
     const off = window.electronAPI?.app?.onUpdateStatus?.((data: { status: string; version?: string }) => {
       if (data.status === "available" || data.status === "downloading" || data.status === "downloaded") {
         setUpdateVersion(data.version ?? null);
-      } else if (data.status === "no-update" || data.status === "error") {
+      } else if (data.status === "idle" || data.status === "no-update" || data.status === "error") {
         setUpdateVersion(null);
       }
     });
@@ -141,7 +150,7 @@ export function SettingsDialog({
 
   useEffect(() => {
     if (open) void loadFromElectron();
-    else { setScope("EasyMint"); setChooseStyle(false); setConnection(undefined); }
+    else { setScope("EasyMint"); setChooseStyle(false); setConnection(undefined); setHostAddRoute(undefined); }
   }, [open,loadFromElectron]);
 
   if (!open) return null;
@@ -178,7 +187,9 @@ export function SettingsDialog({
           <header className="em-settings-title">
             <h1 id="em-settings-page-title">{t(tabs.find(tab=>tab.id===current)!.label)}</h1>
           </header>
-          {inMiBo ? <MiBoSettingsPageContent onGuidedChat={onClose} connection={connection} key={miboSection} section={miboSection} chooseStyle={chooseStyle}/> : <>
+          {inMiBo ? <MiBoSettingsPageContent onGuidedChat={onClose} connection={connection} key={miboSection} section={miboSection} chooseStyle={chooseStyle}
+            initialHostAdd={miboSection === "host" && hostAddRoute === "host-add" ? "ssh" : undefined}
+            onHostAddOpened={()=>setHostAddRoute(undefined)}/> : <>
           {activeTab === "general" ? (
             <GeneralTab environmentTarget={environmentTarget} />
           ) : activeTab === "appearance" ? (
@@ -200,6 +211,17 @@ export function SettingsDialog({
             <ScheduledTasksTab projectPath={projectPath} />
           ) : activeTab === "providers" ? (
             <ProvidersTab />
+          ) : activeTab === "ssh" ? (
+            <>
+              {hostAddRoute === "ssh-settings" && <button type="button" className="settings-action" onClick={()=>{
+                setHostAddRoute("host-add");
+                setConnection(undefined);
+                setChooseStyle(false);
+                setMiBoSection("host");
+                setScope("MiBo");
+              }}>{t("mintbot.host.returnAdd")}</button>}
+              <EasyMintSshSettings />
+            </>
           ) : activeTab === "about" ? (
             <AboutTab />
           ) : null}</>}

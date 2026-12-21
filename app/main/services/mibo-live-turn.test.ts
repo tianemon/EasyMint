@@ -3,6 +3,8 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { LiveTurn } from "./mibo-live-turn";
+import { voiceRecord } from "../../shared/mibo-voice";
+import { randomUUID } from "node:crypto";
 import { clearVoiceHistory,mergeVoiceChronology,voiceHistory } from "./mintbot-voice-history";
 
 afterEach(()=>vi.useRealTimers());
@@ -229,4 +231,33 @@ it("reopens byte-stable finished chunks and appends same-tick supplements withou
     expect(reopened.modelRows(20003,()=>false,"different-owner")).toEqual([]);
     expect(voiceHistory(dir,"new-generation").modelRows(20003,()=>false,"owner")).toEqual([]);
   }finally{rmSync(dir,{recursive:true,force:true});vi.useRealTimers();}
+});
+
+it("keeps a correction long after the native turn position without reviving an unrelated, expired transcript",()=>{
+  const t=new LiveTurn(true);t.connected();
+  t.transcript({id:"first",role:"user",text:"先不要修改配置。",start:0,end:200});
+  expect(t.delegate("job",200)).toBe(true);
+  t.transcript({id:"continued",role:"user",text:"只查状态。",start:14_000,end:14_300});
+  const p=t.state(false).pending!;
+  expect(p.text).toBe("先不要修改配置。只查状态。");
+  expect(t.confirm(p.id,p.revision,p.text).fragments).toEqual(["first","continued"]);
+  t.transcript({id:"stale",role:"user",text:"不能当成新请求。",start:15_000,end:15_300});
+  expect(t.delegate("lost",21_000)).toBe(true);
+  expect(t.state(false).pending).toBeUndefined();
+});
+
+it("saves more than 80 real handoffs in one archive without altering their transcript linkage",()=>{
+  const temp=mkdtempSync(path.join(tmpdir(),"mibo-handoff-volume-"));
+  try{
+    const id=randomUUID(),generation="mibo",rows=Array.from({length:81},(_,index)=>{
+      const fragment={id:"delta-"+index,text:String(index),role:"user" as const,start:index,end:index+1};
+      return {fragment,handoff:{requestId:randomUUID(),fragments:[fragment.id],delivery:"voice" as const}};
+    });
+    const store=voiceHistory(temp,generation);
+    store.append(voiceRecord.parse({id,generation,completed:false,fragments:rows.slice(0,80).map(x=>x.fragment),handoffs:rows.slice(0,80).map(x=>x.handoff)}));
+    store.append(voiceRecord.parse({id,generation,completed:true,fragments:rows.slice(80).map(x=>x.fragment),handoffs:rows.slice(80).map(x=>x.handoff)}));
+    const stored=store.call(id);
+    for(const row of [rows[0]!,rows[79]!,rows[80]!])expect(store.callHandoff(id,row.handoff.requestId)).toEqual(row.handoff);
+    expect(stored?.fragments).toEqual(rows.map(x=>x.fragment));
+  }finally{rmSync(temp,{force:true,recursive:true});}
 });

@@ -2,13 +2,17 @@ import type { OpenProject, SessionListItem } from '../../protocol/types';
 import { Header } from '../components/Header';
 import { Glass } from '../components/Glass';
 import { SessionRow } from '../components/SessionRow';
+import { isProjectSessionRunning, type ProjectSessionActivity } from '../../core/project-session-activity';
+import { useVisibleSessionActivity } from '../../core/useProjectSessionActivity';
 import { Icon } from '../components/icons';
 
 /** 二级：某个项目的会话列表（照 App SessionsScreen）。 */
-export function SessionsScreen({ project, sessions, onOpenArchive, onBack, onSwitchProject,
+export function SessionsScreen({ project, sessions, activity, online, onOpenArchive, onBack, onSwitchProject,
   onOpenSession, onLongPressSession, onNewSession }: {
   project: OpenProject | null;
   sessions: SessionListItem[];
+  activity: ProjectSessionActivity;
+  online: boolean;
   onOpenArchive: () => void;
   onBack: () => void;
   onSwitchProject: () => void;
@@ -16,6 +20,7 @@ export function SessionsScreen({ project, sessions, onOpenArchive, onBack, onSwi
   onLongPressSession: (item: SessionListItem) => void;
   onNewSession: () => void;
 }): React.ReactElement {
+  const running = useVisibleSessionActivity(activity, project?.id);
   const visible = sessions.filter((item) => !item.archivedAt);
   return (
     <div className="screen">
@@ -36,7 +41,7 @@ export function SessionsScreen({ project, sessions, onOpenArchive, onBack, onSwi
       <div className="screen-body sessions-body">
         {visible.length === 0 && <div className="list-empty">当前项目还没有会话</div>}
         {visible.map((session, index) => (
-          <SessionRow key={session.sessionId} session={session} first={index === 0}
+          <SessionRow key={session.sessionId} session={session} first={index === 0} running={online && isProjectSessionRunning(session, running)}
             onOpen={() => onOpenSession(session)} onMenu={() => onLongPressSession(session)} />
         ))}
       </div>

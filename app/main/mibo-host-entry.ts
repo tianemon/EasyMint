@@ -1,10 +1,10 @@
 import "./services/google-ai-ultra-env";
-import { mkdirSync, readFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { z } from "zod";
-import { miBoBuildVersion } from "./services/mibo-version";
+import { miBoBuildVersion,miBoWorkerIpcVersion,miBoGuardVersion,miBoGuardIpcCompatibility } from "./services/mibo-version";
 import { miBoDeploymentMode } from "../shared/mibo-runtime";
 
 const [command, ...args] = process.argv.slice(2);
@@ -12,6 +12,7 @@ const options = z.object({
   root: z.string().optional(), host: z.string().default(process.env.EASYMINT_MIBO_BIND ?? "127.0.0.1"), port: z.coerce.number().int().min(0).max(65535).default(Number(process.env.EASYMINT_MIBO_PORT ?? "47779")),
   cert: z.string().optional(), key: z.string().optional(), resources: z.string().optional(),
   version: z.string().optional(), bootstrap: z.enum(["true", "false"]).default("false"),
+  "update-status-port":z.coerce.number().int().min(1).max(65535).optional(),
   "deployment-mode": miBoDeploymentMode.optional(),
   source: z.string().optional(), output: z.string().optional(),
 }).strict();
@@ -26,8 +27,15 @@ async function main() {
   // An installed runtime must be able to call its lazy MCP tools, not just print help.
   // This check runs before opening any user data, starting listeners or selecting a model.
   if (command === "check-runtime") {
+    if(existsSync(path.join(__dirname,"runtime-components.json"))){
+      const { installedComponents }=await import("./services/mibo-guard-control");
+      const meta=installedComponents(__dirname);
+      if(meta.workerVersion!==miBoBuildVersion || meta.guardVersion!==miBoGuardVersion || meta.workerIpc!==miBoWorkerIpcVersion ||
+        meta.guardWorkerIpc.some((value,index)=>value!==miBoGuardIpcCompatibility[index]))throw new Error("MiBo 运行件与组件清单不一致。");
+    }
     const { checkChannelRuntime } = await import("./services/mibo-channels/check-runtime");
     await checkChannelRuntime();
+    await import("./services/mibo-supervisor"); // Includes the next updater / archive reader, without fetching a release.
     console.log("mibo-channel-runtime: ok");
     return;
   }
@@ -35,6 +43,8 @@ async function main() {
   if (process.env.EASYMINT_MIBO_DEPLOYMENT_MODE) entries["deployment-mode"] = process.env.EASYMINT_MIBO_DEPLOYMENT_MODE;
   if (process.env.EASYMINT_MIBO_TLS_CERT) entries.cert = process.env.EASYMINT_MIBO_TLS_CERT;
   if (process.env.EASYMINT_MIBO_TLS_KEY) entries.key = process.env.EASYMINT_MIBO_TLS_KEY;
+  const statusPort=Number(process.env.EASYMINT_MIBO_UPDATE_STATUS_PORT);
+  if(Number.isInteger(statusPort)&&statusPort>0&&statusPort<=65535)entries["update-status-port"]=String(statusPort);
   for (let i = 0; i < args.length; i += 2) {
     if (!args[i]?.startsWith("--") || !args[i + 1] || args[i + 1].startsWith("--")) throw new Error("无效的 MiBo 启动参数。");
     entries[args[i].slice(2)] = args[i + 1];
@@ -86,10 +96,29 @@ async function main() {
     }
     return;
   }
+  if(command==="mibo-update-guard"&&typeof process.send==="function"){
+    const {runMiBoSplitGuard}=await import("./services/mibo-split-guard");
+    await runMiBoSplitGuard(root,config.cert,config.key);return;
+  }
+  if (command === "mibo-guard" && typeof process.send==="function") {
+    const {guardLaunch}=await import("./services/mibo-guard-control");
+    const launched=guardLaunch.parse(JSON.parse(process.env.EASYMINT_MIBO_GUARD_BOOT??"null"));
+    const { superviseMiBo } = await import("./services/mibo-supervisor");
+    await superviseMiBo({entry:launched.baseEntry,baseVersion:launched.baseVersion,root,args,bootstrap:config.bootstrap==="true",resources:launched.baseResources,
+      status:{businessHost:config.host,businessPort:config.port,port:config["update-status-port"],proxy:process.env.EASYMINT_MIBO_UPDATE_STATUS_PROXY==="1",tlsCert:config.cert,tlsKey:config.key},launched});
+    return;
+  }
   if (command !== "serve") throw new Error("未知的 MiBo 命令。请使用 --help。");
+  if (!(process.env.EASYMINT_MIBO_SUPERVISED === "1" && typeof process.send === "function")) {
+    const {runSplitMiBoLauncher}=await import("./services/mibo-split-launcher");
+    await runSplitMiBoLauncher({entry:__filename,version:miBoBuildVersion,root,args,bootstrap:config.bootstrap==="true",resources:config.resources,
+      host:config.host,port:config.port,cert:config.cert,key:config.key,statusPort:config["update-status-port"],
+      proxy:process.env.EASYMINT_MIBO_UPDATE_STATUS_PROXY==="1"});
+    return;
+  }
   const { startMiBoHost } = await import("./services/mibo-host");
   const host = await startMiBoHost(root, { ...config, deploymentMode: config["deployment-mode"] });
-  console.log(JSON.stringify({ miboReady: true, ...host.address }));
+  process.send!({type:"mibo-host/ready",version:miBoBuildVersion,workerIpc:miBoWorkerIpcVersion,address:host.address});
   let stopping = false;
   const close = () => {
     if (stopping) return;
@@ -98,7 +127,9 @@ async function main() {
   };
   process.on("SIGINT", close);
   process.on("SIGTERM", close);
-  if (config.bootstrap === "true") process.stdin.on("end", close).resume();
+  process.on("message", msg=>{if(msg && typeof msg==="object" && "type" in msg && msg.type==="mibo-host/stop")close();});
+  process.once("disconnect",close); // no orphan service if Electron, foreground supervisor, or container entrypoint exits
+  if(!process.connected)close();
 }
 
 void main().catch(error => {

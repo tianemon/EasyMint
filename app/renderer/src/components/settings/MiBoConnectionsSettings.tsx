@@ -1068,6 +1068,7 @@ function BoundConnections({ instanceId, target, onGuidedChat }: SettingsProps) {
       pendingGuide.current = false; setGuiding(false);
     }
   }
+  const [displayError,setDisplayError]=useState(false);
   const offer = onGuidedChat && !failed && host?.channels.length ? guide : undefined;
   const channels = host?.channels ?? [];
   const orderedChannels = channels.slice().sort((a, b) => connectionOrder(a.id) - connectionOrder(b.id));
@@ -1117,6 +1118,21 @@ function BoundConnections({ instanceId, target, onGuidedChat }: SettingsProps) {
           busy={busy || guiding} write={write} unavailable={failed} />)}
         {!failed && selected?.id === "qq" && !!host.groupTraffic?.length && <GroupTraffic rows={host.groupTraffic} names={selected.groupChat?.groupNames} />}
       </div>
+    </div>}
+    {!failed && host?.platformChatDisplay && <div className="grid gap-1 rounded-[var(--radius-lg)] bg-surface-alt p-3">
+      <div className="flex items-center justify-between gap-3 text-sm"><span>{label("showPlatformChat")}</span>
+        <Toggle ariaLabel={label("showPlatformChat")} checked={host.platformChatDisplay.enabled} disabled={busy || guiding} onChange={enabled=>{
+          const revision=host.platformChatDisplay!.revision;
+          setDisplayError(false);
+          void write(async()=>{
+            const next=await window.electronAPI.mintBot.saveHostConnection({instanceId:host.instanceId,id:"chat-display",revision,enabled});
+            if(next.platformChatDisplay?.enabled!==enabled || next.platformChatDisplay.revision<=revision) throw new Error("unconfirmed");
+            return next;
+          }).then(ok=>setDisplayError(!ok));
+        }}/>
+      </div>
+      <p className="text-xs text-text-secondary">{label("showPlatformChatHint")}</p>
+      {displayError && <p role="alert" className="text-xs text-danger">{label("loadError")}</p>}
     </div>}
   </div>;
 }

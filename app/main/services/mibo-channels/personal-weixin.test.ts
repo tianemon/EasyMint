@@ -1,7 +1,14 @@
-import { createCipheriv } from "node:crypto";
+import { createCipheriv, createDecipheriv, createHash } from "node:crypto";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { weixin } from "./personal-weixin";
-import { channelImageLimit, channelImageMaxBytes, type ChannelMessage } from "./types";
+import { channelImageLimit, channelImageMaxBytes, type ChannelMessage, type ChannelOptions } from "./types";
+
+type Planned=import("./formula-reply").ChannelFormulaReply;
+const plan=vi.hoisted(()=>vi.fn<typeof import("./formula-reply").planChannelFormulaReply>(async function*(text){yield {type:"text",text};}));
+function mockPlan(parts:Planned[]){
+  plan.mockImplementationOnce(async function*(){yield* parts;});
+}
+vi.mock("./formula-reply", () => ({ planChannelFormulaReply: plan }));
 
 const web = vi.fn<typeof fetch>();
 const cdn = "https://novac2c.cdn.weixin.qq.com/c2c/download";
@@ -18,18 +25,18 @@ const incoming = (items: unknown[], extra?: Record<string, unknown>) => ({
   message_type: 1, from_user_id: "paired-sender@im.wechat", to_user_id: "bot@im.wechat",
   context_token: "private-route", message_id: "private-message-id", item_list: items, ...extra,
 });
-async function receive(updates: unknown[], onMessage: (msg: ChannelMessage, active: AbortSignal) => Promise<void>, raw = false) {
+async function receive(updates: unknown[], onMessage: (msg: ChannelMessage, active: AbortSignal) => Promise<void>, raw = false, restoreReply?: ChannelOptions["restoreReply"]) {
   const ctrl = new AbortController();
   const received = vi.fn(async (msg: ChannelMessage) => onMessage(msg, ctrl.signal));
   const cursor = vi.fn(() => ctrl.abort());
   const payload = JSON.stringify({ ret: 0, msgs: updates, get_updates_buf: "after" });
   web.mockResolvedValueOnce(new Response(raw ? payload.replace(/"UINT64_(\d+)"/gu,"$1") : payload));
   await weixin.start({ credentials: { botToken: "private-bot-token" }, signal: ctrl.signal, receive: received,
-    saveCursor: cursor, status: () => {} });
+    saveCursor: cursor, restoreReply, status: () => {} });
   expect(cursor).toHaveBeenCalledExactlyOnceWith("after");
   return received;
 }
-beforeEach(() => { web.mockReset(); vi.stubGlobal("fetch", web); });
+beforeEach(() => { web.mockReset(); plan.mockReset(); vi.stubGlobal("fetch", web); });
 afterEach(() => vi.unstubAllGlobals());
 
 it("hands image-only and captioned messages to authorization without downloading or echoing signed media details", async () => {
@@ -54,6 +61,18 @@ it("downloads the signed full URL without iLink credentials, keeps reply on the 
   expect(web.mock.calls[1][1]).not.toHaveProperty("headers");
   expect(web.mock.calls[2][0]).toBe("https://ilinkai.weixin.qq.com/ilink/bot/sendmessage");
   expect(JSON.parse(String(web.mock.calls[2][1]?.body)).msg).toMatchObject({ to_user_id: "paired-sender@im.wechat", context_token: "private-route" });
+});
+
+it("sends one default TEXT item for Markdown, keeping copyable TeX and the verified original route",async()=>{
+  await receive([incoming([text("请解释公式")])],async msg=>{
+    web.mockResolvedValueOnce(new Response('{"ret":0}'));
+    await msg.reply("# 小结\n\n**结果：** $E=mc^2$\n\n- 有用\n- 可复制");
+  });
+  expect(web).toHaveBeenCalledTimes(2);
+  expect(JSON.parse(String(web.mock.calls[1][1]?.body)).msg).toMatchObject({
+    to_user_id:"paired-sender@im.wechat",context_token:"private-route",
+    item_list:[{type:1,text_item:{text:"小结\n\n结果： $E=mc^2$\n\n- 有用\n- 可复制"}}],
+  });
 });
 
 it.each([
@@ -178,4 +197,193 @@ it("does not restore an expired image reference", async () => {
     });
     expect(web).toHaveBeenCalledTimes(2);
   } finally { clock.mockRestore(); }
+});
+
+const api = "https://ilinkai.weixin.qq.com/ilink/bot/";
+const uploadUrl = "https://novac2c.cdn.weixin.qq.com/c2c/upload";
+const jsonResponse = (data: object) => Response.json(data);
+const sent = () => web.mock.calls.filter(([url]) => url === api + "sendmessage")
+  .map(([,init]) => JSON.parse(String(init?.body)).msg);
+const typeOf = (msg: ReturnType<typeof sent>[number]) => msg.item_list[0].type;
+function uploadReady(download: string, full?: string) {
+  web.mockResolvedValueOnce(jsonResponse({ ret: 0, upload_param: "test-upload+/=", ...(full ? {upload_full_url: full} : {}) }))
+    .mockResolvedValueOnce(new Response(null, {headers: {"x-encrypted-param": download}}));
+}
+const formula = (raw: string) => ({ type: "formula" as const, raw, png });
+const prose = (text: string) => ({ type: "text" as const, text });
+const ack = () => web.mockResolvedValueOnce(jsonResponse({ret: 0}));
+
+it("sends text, each PNG display formula and following text in separate bubbles on the exact original direct route", async () => {
+  const content = "说明\n\n$$x^2$$\n\n中间\n\n$$y^2$$\n\n总结";
+  mockPlan([prose("**说明**"), formula("$$x^2$$"), prose("中间"), formula("$$y^2$$"), prose("总结")]);
+  await receive([incoming([text("请说明")])], async (message, signal) => {
+    ack();uploadReady("first+/=", uploadUrl + "?signature=fixture");ack();ack();uploadReady("second");ack();ack();
+    await message.reply(content, signal);
+  });
+  expect(plan).toHaveBeenCalledExactlyOnceWith(content,{shouldContinue:expect.any(Function)});
+  expect(sent().map(typeOf)).toEqual([1,2,1,2,1]);
+  expect(sent().filter(msg => typeOf(msg) === 1).map(msg => msg.item_list[0].text_item.text)).toEqual(["说明\n\n$$x^2$$", "中间\n\n$$y^2$$", "总结"]);
+  expect(sent().map(msg => [msg.to_user_id, msg.context_token])).toEqual(Array(5).fill(["paired-sender@im.wechat","private-route"]));
+  expect(sent().every(msg => msg.item_list.length === 1)).toBe(true);
+  expect(new Set(sent().map(msg => msg.client_id)).size).toBe(5);
+  const metadata = web.mock.calls.filter(([url]) => url === api + "getuploadurl");
+  const uploaded = web.mock.calls.filter(([url]) => typeof url === "string" && url.startsWith(uploadUrl));
+  expect(uploaded).toHaveLength(2);
+  const leases = metadata.map(([,init]) => JSON.parse(String(init?.body)));
+  expect(leases[0].aeskey).not.toBe(leases[1].aeskey);
+  expect(leases[0].filekey).not.toBe(leases[1].filekey);
+  const pngs = sent().filter(msg => typeOf(msg) === 2).map(msg => msg.item_list[0].image_item);
+  for (const [i, [url, init]] of uploaded.entries()) {
+    const lease = leases[i];
+    const ciphertext = init!.body as Buffer;
+    expect(init).toMatchObject({ method: "POST", credentials: "omit", redirect: "error" });
+    expect(init!.headers).toEqual({"Content-Type":"application/octet-stream"});
+    expect(lease).toMatchObject({ media_type: 1, to_user_id: "paired-sender@im.wechat", rawsize: png.length, no_need_thumb: true,
+      rawfilemd5: createHash("md5").update(png).digest("hex"), filesize: ciphertext.length });
+    expect(JSON.stringify(lease)).not.toContain("private-route");
+    const key = Buffer.from(lease.aeskey, "hex");
+    const decipher = createDecipheriv("aes-128-ecb", key, null);
+    expect(Buffer.concat([decipher.update(ciphertext), decipher.final()])).toEqual(png);
+    expect(pngs[i]).toEqual({mid_size:ciphertext.length,media:{encrypt_query_param:i === 0 ? "first+/=" : "second",
+      aes_key: Buffer.from(lease.aeskey, "ascii").toString("base64"), encrypt_type: 1}});
+    expect(url).toBe(i === 0 ? uploadUrl + "?signature=fixture" :
+      uploadUrl + "?" + new URLSearchParams({encrypted_query_param:"test-upload+/=",filekey:lease.filekey}));
+  }
+});
+
+it("sends five standalone formulas as five ordered images without an app formula cap",async()=>{
+  const actual=await vi.importActual<typeof import("./formula-reply")>("./formula-reply");
+  const blocks=Array.from({length:5},(_,n)=>"第"+(n+1)+"项\n\n$$x="+(n+1)+"$$\n");
+  const content=blocks.join("\n")+"总结";
+  plan.mockImplementationOnce(actual.planChannelFormulaReply);
+  await receive([incoming([text("请举五例")])],async message=>{
+    for(let n=0;n<5;n++){ack();uploadReady("formula-"+n);ack();}
+    ack();
+    await message.reply(content);
+  });
+  expect(sent().map(typeOf)).toEqual([1,2,1,2,1,2,1,2,1,2,1]);
+  expect(sent().filter(msg=>typeOf(msg)===1).map(msg=>msg.item_list[0].text_item.text)).toEqual([
+    ...blocks.map((block,index)=>index<blocks.length-1?block+"\n":block),"总结",
+  ]);
+});
+
+it("uses remaining reply time for exact unsent text when optional media has run out of time",async()=>{
+  const intro="说明\n\n",raw="$$x=1$$\n",suffix="后续\n\n$$y=2$$\n\n总结";
+  const content=intro+raw+suffix;
+  mockPlan([prose(intro),formula(raw),prose("后续\n\n"),formula("$$y=2$$\n"),prose("\n总结")]);
+  let jump=0;
+  const original=performance.now.bind(performance);
+  const clock=vi.spyOn(performance,"now").mockImplementation(()=>original()+jump);
+  try{
+    await receive([incoming([text("time budget")])],async message=>{
+      ack();uploadReady("first");
+      web.mockImplementationOnce(async()=>{jump=19_000;return jsonResponse({ret:0});});
+      ack();
+      await message.reply(content);
+    });
+    expect(sent().map(typeOf)).toEqual([1,2,1]);
+    expect(sent().filter(msg=>typeOf(msg)===1).map(msg=>msg.item_list[0].text_item.text)).toEqual([intro+raw,suffix]);
+  }finally{clock.mockRestore();}
+});
+
+it.each([
+  ["before-upload", "explicit refusal", false],
+  ["bad-domain", "malicious signed URL", false],
+  ["missing-receipt", "CDN returned no download receipt", false],
+  ["after-upload", "image message refused", false],
+  ["after-send", "ambiguous final receipt", true],
+] as const)("preserves the suffix and never retries an uncertain image (%s: %s)", async (phase,_label, _uncertain) => {
+  const raw = "$$\\frac{a}{b}$$";
+  mockPlan([prose("开头"),formula(raw),prose("末尾")]);
+  await receive([incoming([text("test")])], async message => {
+    ack();
+    if (phase === "before-upload") {
+      web.mockResolvedValueOnce(jsonResponse({ret:403,errmsg:"private error"}));
+    } else if (phase === "bad-domain") {
+      web.mockResolvedValueOnce(jsonResponse({upload_full_url:"https://novac2c.cdn.weixin.qq.com.evil.invalid/c2c/upload",upload_param:"do-not-fallback"}));
+    } else if (phase === "missing-receipt") {
+      web.mockResolvedValueOnce(jsonResponse({upload_param:"fixture-signed"})).mockResolvedValueOnce(new Response(null));
+    } else {
+      uploadReady("fixture-download");
+      if (phase === "after-upload") web.mockResolvedValueOnce(jsonResponse({ret:403,errmsg:"private error"}));
+      else web.mockRejectedValueOnce(new Error("socket disappeared after enqueue"));
+    }
+    ack();
+    await expect(message.reply(raw)).resolves.toBeUndefined();
+  });
+  const values = sent().filter(msg => typeOf(msg)===1).map(msg => msg.item_list[0].text_item.text);
+  expect(values).toEqual(["开头\n\n" + raw,"末尾"]);
+  expect(sent().filter(msg => typeOf(msg)===2)).toHaveLength(phase === "after-upload" || phase === "after-send" ? 1 : 0);
+  expect(web.mock.calls.some(([url]) => typeof url==="string" && url.includes(".evil.invalid"))).toBe(false);
+});
+
+it("does not plan inline-only messages or missing-context messages, and skips empty bubbles", async () => {
+  await receive([incoming([text("normal")]),incoming([text("no context")], {context_token:"",message_id:"ctx-less"})], async message => {
+    ack();
+    await message.reply(message.externalId === "ctx-less" ? "$$x$$" : "只说 $x$");
+  });
+  expect(plan).not.toHaveBeenCalled();
+  expect(sent().map(msg => msg.item_list[0].text_item.text)).toEqual(["只说 $x$", "$$x$$"]);
+});
+
+it("skips empty text around formulas and restores queued replies to the original sender and context", async () => {
+  let restore: Parameters<NonNullable<ChannelOptions["restoreReply"]>>[0];
+  await receive([incoming([text("恢复队列")])], async message => {
+    const raw = "$$x^2$$";
+    mockPlan([prose(" "), formula(raw), prose("\n\n")]);
+    ack();uploadReady("offline-restored");ack();
+    await restore!(message.route!,raw);
+    await expect(restore!("bad JSON",raw)).rejects.toThrow(/^WEIXIN_REPLY_ROUTE_INVALID$/u);
+  }, false, sender => { restore = sender; });
+  expect(sent()).toHaveLength(2);
+  expect(sent()[0]).toMatchObject({to_user_id:"paired-sender@im.wechat",context_token:"private-route",item_list:[{type:1,text_item:{text:"$$x^2$$"}}]});
+  expect(sent()[1]).toMatchObject({to_user_id:"paired-sender@im.wechat",context_token:"private-route",item_list:[{type:2}]});
+});
+
+it("aborts in-progress image upload and a queued send without leaking later bubbles when a turn is canceled", async () => {
+  const cancel = new AbortController();
+  mockPlan([prose("开头"),formula("$$x$$"),prose("不该发送")]);
+  await receive([incoming([text("cancel")])], async message => {
+    ack();
+    web.mockResolvedValueOnce(jsonResponse({upload_param:"fixture"})).mockImplementationOnce(async (_url, init) => {
+      cancel.abort();
+      expect(init?.signal?.aborted).toBe(true);
+      return new Response(null, {headers:{"x-encrypted-param":"already-aborted"}});
+    });
+    const live = message.reply("$$x$$", cancel.signal);
+    const queued = message.reply("队列不该发送", cancel.signal);
+    await Promise.all([expect(live).rejects.toBeDefined(),expect(queued).rejects.toBeDefined()]);
+  });
+  expect(sent().map(msg => msg.item_list[0].text_item.text)).toEqual(["开头\n\n$$x$$"]);
+});
+
+it("reports uncertainty only for essential text, skips that image, and still attempts the suffix in order", async () => {
+  const raw = "$$x$$";
+  mockPlan([prose("先写"),formula(raw),prose("最后一句")]);
+  await receive([incoming([text("text receipt")])], async message => {
+    web.mockRejectedValueOnce(new Error("primary text ACK missing"));
+    ack();
+    await expect(message.reply(raw)).rejects.toThrow(/^WEIXIN_REPLY_UNCONFIRMED$/u);
+  });
+  expect(web.mock.calls.some(([url]) => url===api+"getuploadurl")).toBe(false);
+  expect(sent().map(msg=>msg.item_list[0].text_item.text)).toEqual(["先写\n\n$$x$$","最后一句"]);
+});
+
+it("serializes concurrent live replies without mixing content or credentials between paired users", async () => {
+  let prior: ChannelMessage;
+  const raw = "$$a$$";
+  mockPlan([prose("甲"),formula(raw),prose("甲结尾")]);
+  await receive([incoming([text("first")]),incoming([text("second")], {
+    from_user_id:"other@im.wechat",context_token:"other-route",message_id:"different-user",
+  })], async message => {
+    if (message.externalId !== "different-user") { prior = message; return; }
+    ack();uploadReady("sequence-order");ack();ack();ack();
+    await Promise.all([prior!.reply(raw),message.reply("乙")]);
+  });
+  expect(sent().map(msg=>[msg.to_user_id,msg.context_token,typeOf(msg)])).toEqual([
+    ["paired-sender@im.wechat","private-route",1],
+    ["paired-sender@im.wechat","private-route",2],
+    ["paired-sender@im.wechat","private-route",1],
+    ["other@im.wechat","other-route",1],
+  ]);
 });

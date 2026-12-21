@@ -10,7 +10,7 @@ import { groupReferenceIds } from "./group-references";
 import { groupTools, type GroupForward } from "./group-tools";
 import { loadChannelImages, unreadableChannelImage, unprocessedChannelImage } from "./images";
 import { groupId as groupIdSchema, groupPolicy, initialGroupDefaults, type ChannelConfig, type ChannelStore } from "./storage";
-import { channelImageLimit, ChannelSupersededError, type ChannelMessage, type ChannelTransport, type GroupNameLookup } from "./types";
+import { channelImageLimit, ChannelSupersededError, type ChannelMessage, type ChannelTransport, type GroupNameLookup, type RestoreChannelReply } from "./types";
 
 export interface ChannelJob {
   notice: InboxRow;
@@ -19,6 +19,7 @@ export interface ChannelJob {
   signal: AbortSignal;
   history(query: string, limit: number): unknown;
   reply(text: string, signal: AbortSignal): Promise<void>;
+  saveLocalOutput(text: string): void;
   finish(noted: boolean): void;
 }
 
@@ -29,6 +30,20 @@ const connectionError = "连接中断，正在重试。请检查网络、机器�
 const qqPairingLifetime = 60_000;
 const qqPairingAttemptLimit = 5;
 const writeError = "主机无法保存接收记录，请检查数据目录权限和磁盘空间";
+function replyFailure(error:unknown, active:AbortSignal):string {
+  if(active.aborted && (active.reason as Error|undefined)?.name==="TimeoutError")
+    return "发送等待超时，已保留原回复";
+  if(active.aborted)return "发送已中断，已保留原回复";
+  switch(error instanceof Error?error.message:""){
+    case "CHANNEL_TIMEOUT": return "平台回执超时，已保留原回复";
+    case "CHANNEL_UNAVAILABLE": return "平台连接不可用，已保留原回复";
+    case "WEIXIN_REPLY_BUSY": return "微信发送队列正忙，已保留原回复";
+    case "WEIXIN_REPLY_UNCONFIRMED": return "微信未确认全部文字送达，已保留原回复";
+    case "QQ_REPLY_TOO_LONG": return "QQ 拒绝接收超过长度限制的回复，已保留完整原文";
+    case "QQ_SEND_FAILED": return "QQ 未确认回复送达，已保留原回复";
+    default: return "平台未确认送达，已保留原回复";
+  }
+}
 
 /** 一份配置对应一个生命周期；保存、停用、移除权限或关闭主机都会销毁该代的队列和短期上下文。 */
 export class ChannelRuntime {
@@ -36,13 +51,13 @@ export class ChannelRuntime {
   private groupNameLookup?: GroupNameLookup;
   private groupNameRequests = 0;
   private readonly groupNameCache = new Map<string, { name?: string; expires: number; pending?: true }>();
-  private restore?: (route: string, text: string) => Promise<void>;
+  private restore?: RestoreChannelReply;
   private current = new AbortController();
   private readonly stop = new AbortController();
   private readonly queues = new Map<string, Promise<void>>();
   private readonly media = new Set<Promise<void>>();
   private readonly groupControllers = new Map<string, AbortController>();
-  private readonly histories = new Map<string, { at: number; turns: BotTurn[] }>();
+  private readonly histories = new Map<string, { at: number; firstId: string }>();
   private readonly observed = new Set<string>();
   private rate: Array<{ sender: string; at: number }> = [];
   private pending = 0;
@@ -58,7 +73,8 @@ export class ChannelRuntime {
     private readonly defaults: () => MiBoGroupDefaults = () => initialGroupDefaults,
     private readonly onTrafficAlert?: (group: MiBoGroupTraffic) => void,
     private readonly bindGroupForward?: BindGroupForward,
-    private readonly bindQqOwner?: (runtime: ChannelRuntime, sender: string, fingerprint: string) => void) {
+    private readonly bindQqOwner?: (runtime: ChannelRuntime, sender: string, fingerprint: string) => void,
+    private readonly chatGeneration?:()=>string|undefined) {
     this.activity = { status: config.enabled ? "connecting" : "disabled" };
   }
 
@@ -309,23 +325,34 @@ export class ChannelRuntime {
       reply: async (text, turnSignal) => {
         const active = AbortSignal.any([signal, turnSignal, AbortSignal.timeout(25_000)]);
         active.throwIfAborted();
-        if (attempted || !text.trim() || text.length > 4000) throw new Error("回复无效或已尝试");
+        if (attempted || !text.trim()) throw new Error("回复无效或已尝试");
         const restore = this.restore;
         const original = adapter === restore ? live : undefined;
         const route = original ? undefined : this.history.route(id);
-        const send = original ?? (route && restore ? (body: string) => restore(route,body) : undefined);
-        if (!send || !this.history.beginReply(id, text)) throw new Error("原消息回复通道已失效");
+        const send = original ?? (route && restore ? (body: string, budget?: AbortSignal) => restore(route,body,budget) : undefined);
+        if (!this.history.beginReply(id, text)) throw new Error("原消息回复通道已失效");
         attempted = true;
+        if(!send){
+          this.activity.error="原消息通道已失效，已保留原回复";
+          this.history.finish(id,"failed",this.activity.error);
+          this.changed();
+          throw new Error(this.activity.error);
+        }
         try {
-          await cancellable(send(text), active);
+          await cancellable(send(text, active), active);
           this.history.finish(id, "sent");
           this.activity.lastReplyAt = Date.now();
           delete this.activity.error;
-        } catch {
-          this.history.finish(id, "unknown");
-          this.activity.error = "未能确认消息已送达，请检查机器人回复权限";
+        } catch(error) {
+          this.activity.error=replyFailure(error,active);
+          this.history.finish(id,"unknown",this.activity.error);
           throw new Error(this.activity.error);
         } finally { this.changed(); }
+      },
+      saveLocalOutput: text => {
+        signal.throwIfAborted();
+        if(text.trim())this.history.saveLocalOutput(id,text);
+        this.changed();
       },
       finish: noted => {
         if (!attempted) {
@@ -418,6 +445,7 @@ export class ChannelRuntime {
     // covers the crash gap between this insert and the bounded config fingerprint cache.
     this.observed.delete(id);
     const row = this.history.add({ channel: this.transport.id, account: this.config.account ?? "legacy",
+      chatGeneration:owner && (this.transport.id==="qq" || this.transport.id==="weixin") ? this.chatGeneration?.() : undefined,
       text:body, peer: peerId, sender: senderId, fingerprint: id, legacyFingerprint: groupId ? legacyFingerprint : undefined, owner, groupId, received: now, route: message.route, imageCount:Math.min(imageCount,channelImageLimit) });
     if (!row) return;
     if (contextOnly) {
@@ -484,10 +512,12 @@ export class ChannelRuntime {
     if (signal.aborted) { this.history.finish(row, "failed"); return; }
     const time = Date.now();
     const prior = this.histories.get(key);
-    const history = prior && time - prior.at < 30 * 60_000 ? prior.turns : [];
-    let replyStarted = false;
+    const firstId = prior && time - prior.at < 30 * 60_000 ? prior.firstId : row;
+    let delivery:AbortSignal|undefined;
     try {
-      const modelSignal = AbortSignal.any([signal, AbortSignal.timeout(75_000)]);
+      const history = groupId || firstId === row ? [] : this.history.privateContext(
+        this.transport.id,this.config.account ?? "legacy",message.senderId,message.peerId,firstId,row);
+      const modelSignal = signal; // disconnect, revocation and user cancellation only, not reply length/time
       const images = message.images?.length ? await loadChannelImages(message.images,modelSignal) : undefined;
       modelSignal.throwIfAborted();
       if (!message.text.trim() && images?.length === 0) { this.history.discardEmptyQuote(row); return; }
@@ -518,7 +548,7 @@ export class ChannelRuntime {
           compact: (count: number, summary: string) => {
             modelSignal.throwIfAborted();
             const through = positions[count - 1];
-            if (!through || !summary.trim() || summary.length > 4096) throw new Error("群摘要无效");
+            if (!through || !summary.trim()) throw new Error("群摘要无效");
             this.history.saveGroupSummary(this.ref(groupId), through, summary);
           },
         } : undefined };
@@ -536,20 +566,21 @@ export class ChannelRuntime {
       modelSignal.throwIfAborted();
       if (answer === null) { this.history.finish(row, "noted"); return; }
       if (!this.history.beginReply(row, answer)) return;
-      replyStarted = true;
-      await cancellable(message.reply(answer), AbortSignal.any([signal, AbortSignal.timeout(25_000)]));
+      delivery = AbortSignal.any([signal, AbortSignal.timeout(25_000)]);
+      await cancellable(message.reply(answer, delivery), delivery);
       signal.throwIfAborted();
       this.history.finish(row, "sent");
       this.activity.lastReplyAt = Date.now();
       delete this.activity.error;
       if (groupId) return;
       this.histories.delete(key);
-      this.histories.set(key, { at: Date.now(), turns: [...history.slice(-4), { user: text.slice(0, 1400), assistant: answer.slice(0, 1400) }] });
+      this.histories.set(key, { at: Date.now(), firstId });
       if (this.histories.size > 64) this.histories.delete(this.histories.keys().next().value!);
     } catch (error) {
-      this.history.finish(row, replyStarted ? "unknown" : "failed");
-      if (!signal.aborted) this.activity.error = replyStarted
-        ? "未能确认消息已送达，请检查机器人回复权限" : error instanceof GroupContextBudgetError ? error.message : "未能生成回复，请检查 MiBo 模型配置和用量";
+      const reason=delivery ? replyFailure(error,delivery) : undefined;
+      this.history.finish(row,delivery ? "unknown" : "failed",reason);
+      if (!signal.aborted) this.activity.error = reason ??
+        (error instanceof GroupContextBudgetError ? error.message : "未能生成回复，请检查 MiBo 模型配置和用量");
     }
   }
 }

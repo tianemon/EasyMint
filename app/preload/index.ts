@@ -19,6 +19,15 @@ interface MobileWebStatusShape {
 }
 
 const mintBot: MintBotApi = {
+  chatAvatar:{
+    get:()=>ipcRenderer.invoke("mintbot:chat-avatar-get"),
+    edit:change=>ipcRenderer.invoke("mintbot:chat-avatar-edit",change),
+    onChange:listener=>{
+      const receive=(_event:Electron.IpcRendererEvent,value:Parameters<typeof listener>[0])=>listener(value);
+      ipcRenderer.on("mintbot:chat-avatar-changed",receive);
+      return ()=>ipcRenderer.off("mintbot:chat-avatar-changed",receive);
+    },
+  },
   petPreviewAsset:style=>ipcRenderer.invoke("mintbot:pet-preview",style),
   desktopCompanion: {
     throwCard:(card,point,reduce)=>ipcRenderer.invoke("mintbot:pet-throw-card",card,point,reduce),
@@ -118,7 +127,7 @@ const mintBot: MintBotApi = {
     ipcRenderer.on("mintbot:setup-prompt", listener);
     return () => ipcRenderer.removeListener("mintbot:setup-prompt", listener);
   },
-  view: historyLimit => ipcRenderer.invoke("mintbot:view", historyLimit),
+  view: (historyLimit, includePlatform) => ipcRenderer.invoke("mintbot:view", historyLimit, ...(includePlatform ? [true] : [])),
   cachedHistory: (instanceId, historyLimit) => ipcRenderer.invoke("mintbot:cached-history", instanceId, historyLimit),
   models: () => ipcRenderer.invoke("mintbot:models"),
   providers: () => ipcRenderer.invoke("mintbot:providers"),
@@ -202,6 +211,7 @@ const composerDrafts = {
   save: (key: string, text: string) => ipcRenderer.invoke("composer-draft:save", { key, text }) as Promise<void>,
   move: (from: string, to: string) => ipcRenderer.invoke("composer-draft:move", { from, to }) as Promise<string>,
   readPasted: (key: string) => ipcRenderer.invoke("composer-draft:pasted-read", key) as Promise<import("../shared/pasted-text").PastedTextFile[]>,
+  publishPasted: (key:string,ids:string[])=>ipcRenderer.invoke("composer-draft:pasted-publish",{key,ids}) as Promise<void>,
   removePasted: (key: string, ids: string[]) => ipcRenderer.invoke("composer-draft:pasted-remove", { key, ids }) as Promise<void>,
   recoverPasted: (key: string, original: string, pasted: string, start: number, end: number) =>
     ipcRenderer.invoke("composer-draft:pasted-recover", { key, original, pasted, start, end }) as Promise<void>,
@@ -689,11 +699,28 @@ const desktopApi = {
     },
   },
   app: {
+    icon: {
+      get: () => ipcRenderer.invoke("app:icon-get") as Promise<import("../shared/desktop-app-icon").DesktopAppIconState>,
+      set: (change: boolean | import("../shared/desktop-app-icon").DesktopAppIconChange) => ipcRenderer.invoke("app:icon-set", change) as Promise<import("../shared/desktop-app-icon").DesktopAppIconState>,
+      onChange: (listener: (state: import("../shared/desktop-app-icon").DesktopAppIconState) => void) => {
+        const notify = (_: Electron.IpcRendererEvent, state: import("../shared/desktop-app-icon").DesktopAppIconState) => listener(state);
+        ipcRenderer.on("app:icon-changed", notify);
+        return () => ipcRenderer.off("app:icon-changed", notify);
+      },
+    },
+    browserCacheSummary: () => ipcRenderer.invoke("app:browser-cache-summary") as Promise<import("../shared/cache-maintenance").BrowserCacheSummary | null>,
+    clearBrowserCache: () => ipcRenderer.invoke("app:clear-browser-cache") as Promise<import("../shared/cache-maintenance").BrowserCacheSummary>,
     getVersion: () => ipcRenderer.invoke("app:get-version") as Promise<string>,
     checkUpdate: () => ipcRenderer.invoke("app:check-update") as Promise<boolean>,
     installUpdate: () => ipcRenderer.invoke("app:install-update") as Promise<boolean>,
     hasUpdate: () => ipcRenderer.invoke("app:has-update") as Promise<{ hasUpdate: boolean; version: string | null }>,
     clearUpdateCache: () => ipcRenderer.invoke("app:clear-update-cache") as Promise<{ cleaned: string[]; errors: string[] }>,
+    onUpdateCacheChanged: (callback:()=>void) => {
+      const listener=()=>callback();
+      ipcRenderer.on("app:update-cache-changed",listener);
+      return ()=>ipcRenderer.off("app:update-cache-changed",listener);
+    },
+    updateCacheSummary: () => ipcRenderer.invoke("app:update-cache-summary") as Promise<import("../shared/update-cache").UpdateCacheSummary>,
     updateCacheSize: () => ipcRenderer.invoke("app:update-cache-size") as Promise<number>,
     openUpdateCache: () => ipcRenderer.invoke("app:open-update-cache"),
     // 更新状态广播。errorMessage / errorPhase 仅在 status === "error" 时有值，
@@ -1051,7 +1078,7 @@ const desktopApi = {
     return () => ipcRenderer.removeListener("device:firewall-hint", h);
   },
 };
-const launcher = { petPreviewAsset:mintBot.petPreviewAsset,onHostUpdate:mintBot.onHostUpdate,availability:mintBot.availability,configure:mintBot.configure,profile: mintBot.profile, unread:mintBot.unread, open: mintBot.open, saveProfile: mintBot.saveProfile,
+const launcher = { chatAvatar:mintBot.chatAvatar, petPreviewAsset:mintBot.petPreviewAsset,onHostUpdate:mintBot.onHostUpdate,availability:mintBot.availability,configure:mintBot.configure,profile: mintBot.profile, unread:mintBot.unread, open: mintBot.open, saveProfile: mintBot.saveProfile,
   onSetupPrompt: mintBot.onSetupPrompt,
   companionState:mintBot.companionState,onCompanionChanged:mintBot.onCompanionChanged,
   onProviderSettingsChanged:mintBot.onProviderSettingsChanged,

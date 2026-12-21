@@ -1,3 +1,4 @@
+import { MarkdownView } from './markdown/MarkdownView';
 import { useLayoutEffect, useMemo, useRef, useState } from 'react';
 import type { CSSProperties, ReactNode } from 'react';
 import type { DisplayMessage } from '../../core/messages';
@@ -7,6 +8,8 @@ import { describeProcessItem } from '../../core/tools';
 import { MintStatus } from './MintStatus';
 import { SystemCard } from './SystemCard';
 import { TurnView } from './TurnView';
+import { ChatAttachment } from './ChatAttachment';
+import { ChatCopy } from './ChatCopy';
 
 const USER_MAX_LINES = 12;
 const CHARS_PER_LINE = 18;
@@ -21,9 +24,18 @@ function needsScroll(text: string): boolean {
   return false;
 }
 
+function MessageTime({ timestamp }: { timestamp?: number }): React.ReactElement | null {
+  if (timestamp === undefined || !Number.isFinite(timestamp)) return null;
+  const date = new Date(timestamp);
+  if (!Number.isFinite(date.getTime())) return null;
+  const text = `${String(date.getHours()).padStart(2, '0')}:${String(date.getMinutes()).padStart(2, '0')}`;
+  return <time className="chat-message-time" dateTime={date.toISOString()}>{text}</time>;
+}
+
 function UserBubble({ message }: { message: DisplayMessage }): React.ReactElement {
   const [expanded, setExpanded] = useState(false);
   const attachments = message.attachments ?? [];
+  const undisplayedImages = (message.inputImageCount ?? 0) - attachments.filter((item) => item.kind === 'image').length;
   const long = !!message.text && needsScroll(message.text);
   const flags = !!message.outOfContext || !!message.imageStripped || !!message.imagesPathOnly;
   return (
@@ -31,14 +43,12 @@ function UserBubble({ message }: { message: DisplayMessage }): React.ReactElemen
       <div className="user-bubble">
         {attachments.length > 0 && (
           <div className="user-attachments">
-            {attachments.map((item) => item.kind === 'image' && item.data
-              ? <img key={item.id} className="user-attachment-image"
-                src={`data:${item.mimeType ?? 'image/jpeg'};base64,${item.data}`} alt={item.name} />
-              : <div key={item.id} className="user-attachment-doc"><span>{item.name}</span></div>)}
+            {attachments.map((item) => <ChatAttachment key={item.id} item={item} />)}
           </div>
         )}
+        {undisplayedImages > 0 && <span className="chat-user-image-count">{undisplayedImages} 张图片仅有记录</span>}
         {!!message.text && (
-          <div className={`user-text${long && !expanded ? ' is-clamped' : ''}`}>{message.text}</div>
+          <div className={`user-text${long && !expanded ? ' is-clamped' : ''}`}><MarkdownView text={message.text} userInput /></div>
         )}
         {long && (
           <button type="button" className="user-expand" onClick={() => setExpanded((value) => !value)}>
@@ -53,6 +63,10 @@ function UserBubble({ message }: { message: DisplayMessage }): React.ReactElemen
           {!!message.imagesPathOnly && <span className="user-badge">图片仅传路径</span>}
         </div>
       )}
+      {(message.text || message.createdAt !== undefined) && <div className="chat-message-meta">
+        {message.text && <ChatCopy text={message.text} label="复制消息" />}
+        <MessageTime timestamp={message.createdAt} />
+      </div>}
     </div>
   );
 }
@@ -62,7 +76,9 @@ function Row({ row }: { row: DisplayRow }): React.ReactElement {
   const message = row.message;
   if (message.role === 'user') return <UserBubble message={message} />;
   if (message.role === 'system') return <SystemCard message={message} />;
-  return <div className="assistant-plain">{message.text ?? ''}</div>;
+  return <div className="assistant-plain"><MarkdownView text={message.text ?? ''} />
+    {message.text && !message.streaming && <ChatCopy text={message.text} label="复制回复" />}
+  </div>;
 }
 
 export function MessageList({ messages, running, tail, askId, statusText, statusIcon,

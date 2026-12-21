@@ -1,5 +1,5 @@
 import { ChevronDown } from "lucide-react";
-import { useState, useEffect, useRef } from "react";
+import { useState, useEffect, useRef, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 
 export interface SelectOption {
@@ -20,6 +20,8 @@ interface SelectProps {
   onChange: (value: string) => void;
   options: SelectOption[];
   className?: string;
+  /** Optional status shown before the selected value, not in the list. */
+  triggerLeading?: ReactNode;
   /** Optional scope for the menu, which is portaled outside the form. */
   menuClassName?: string;
   /** block 模式:触发器撑满 + input 样式(表单字段用),否则紧凑 inp-sel */
@@ -36,7 +38,7 @@ interface SelectProps {
 const MAX_PANEL_H = 280;
 
 /** 自绘下拉选择：触发器 + fixed 面板（与 ContextMenu 同风格），点击外部/Escape/失焦关闭 */
-export function Select({ id, "aria-label": label, "aria-describedby": describedBy, value, onChange, options, className, menuClassName, block, placeholder, disabled, align = "left", borderless = false }: SelectProps): JSX.Element {
+export function Select({ id, "aria-label": label, "aria-describedby": describedBy, value, onChange, options, className, triggerLeading, menuClassName, block, placeholder, disabled, align = "left", borderless = false }: SelectProps): JSX.Element {
   const [open, setOpen] = useState(false);
   const ref = useRef<HTMLDivElement>(null);
   const panelRef = useRef<HTMLDivElement>(null);
@@ -136,6 +138,7 @@ export function Select({ id, "aria-label": label, "aria-describedby": describedB
         }}
       >
         <span className={`flex items-center gap-1.5 ${block ? "min-w-0" : ""}`}>
+          {triggerLeading}
           {current?.icon && <img src={current.icon} className="w-3.5 h-3.5 shrink-0 object-contain" alt="" />}
           {current?.prefix && <span className="shrink-0 text-text-secondary">{current.prefix} ·</span>}
           <span className={block ? "min-w-0 truncate" : "truncate max-w-[160px]"}>{current?.label ?? placeholder ?? value}</span>

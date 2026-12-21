@@ -4,6 +4,7 @@ import { ChannelSupersededError, groupDisplayName, type ChannelOptions, type Cha
 import { packet as object, request, string } from "./enterprise-http";
 import { cachedToken, connect, gateway, parseObject, run } from "./enterprise-connection";
 import { startFeishu } from "./enterprise-feishu";
+import { channelPlainText, hasNativeMarkdown } from "./reply-text";
 
 // https://github.com/open-dingtalk/dingtalk-stream-sdk-nodejs/blob/main/src/constants.ts
 // https://github.com/DingTalk-Real-AI/dingtalk-openclaw-connector/blob/main/src/services/messaging/send.ts
@@ -42,11 +43,28 @@ async function startDingTalk(options: ChannelOptions) {
     return { token: string(result.accessToken), seconds: Number(result.expireIn) };
   });
   const respond = async (webhook: string, expiresAt: number, content: string) => {
-    if (expiresAt && expiresAt <= Date.now()) throw new Error("DingTalk reply unavailable");
-    const result = await request(webhook, signal, {
-      "x-acs-dingtalk-access-token": await token(),
-    }, { msgtype: "text", text: { content } }, 10_000);
-    if (result.errcode !== 0) throw new Error("DingTalk declined reply");
+    const active = AbortSignal.any([signal, AbortSignal.timeout(20_000)]);
+    async function send(body: object) {
+      active.throwIfAborted();
+      if (expiresAt && expiresAt <= Date.now()) throw new Error("DingTalk reply unavailable");
+      const accessToken = await token();
+      if (expiresAt && expiresAt <= Date.now()) throw new Error("DingTalk reply unavailable");
+      return request(webhook, active, { "x-acs-dingtalk-access-token": accessToken }, body, 10_000);
+    }
+    const plain = () => send({ msgtype: "text", text: { content: channelPlainText(content) } });
+    if (!hasNativeMarkdown(content)) {
+      if ((await plain()).errcode !== 0) throw new Error("DingTalk declined reply");
+      return;
+    }
+    const result = await send({ msgtype: "markdown", markdown: { title: "MiBo", text: content } });
+    if (result.errcode === 0) return;
+    // Retry only a specific business rejection of the format, not an
+    // unconfirmed HTTP reply, lost connection, expired route or rate limit.
+    const reason = string(result.errmsg).slice(0, 256);
+    if (typeof result.errcode !== "number" || !Number.isSafeInteger(result.errcode) ||
+      !/(?:markdown|msgtype|message[ _-]?type|消息类型|消息格式)/iu.test(reason) ||
+      !/(?:unsupported|not supported|invalid|不支持|无效|不合法|非法)/iu.test(reason) ||
+      (await plain()).errcode !== 0) throw new Error("DingTalk declined reply");
   };
   options.restoreReply?.(async (route, content) => {
     const data = JSON.parse(route);
@@ -97,7 +115,9 @@ async function startDingTalk(options: ChannelOptions) {
 }
 
 // https://github.com/WecomTeam/aibot-node-sdk/blob/main/src/ws.ts
+// https://github.com/WecomTeam/aibot-node-sdk#replystream-详细说明
 // WeCom auth, heartbeats and reply acknowledgements all arrive over the same socket.
+// stream.content renders Markdown natively without changing the callback command.
 async function startWeCom(options: ChannelOptions) {
   const { credentials: { botId, secret } } = options;
   const subscribe = "aibot_subscribe_" + randomUUID();

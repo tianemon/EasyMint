@@ -8,7 +8,7 @@ export class LiveTurn {
   private archiveTextBytes=0;
   private archiveLimited=false;
   get transcriptLimited(){return this.archiveLimited;}
-  private candidate?:{id:string;offset:number};
+  private candidate?:{id:string;offset:number;scopeOffset:number};
   private admitted=new Map<string,{id:string;offset:number;requestId:string}>();
   constructor(private readonly automatic=false){}
   get transcriptRevision(){return this.revision;}
@@ -33,26 +33,28 @@ export class LiveTurn {
   private error?:string;
   private notice?:VoiceCallState["notice"];
 
-  private candidateFragments(offset:number) {
-    const possible=this.fragments.filter(p=>p.role==="user"&&p.end>this.consumedUntil&&p.start>=Math.max(0,offset-25_000)&&p.start<offset+7_500);
-    // Do not turn some older speech into a plausible-looking instruction for a later event.
-    const ordered=possible.sort((a,b)=>a.start-b.start||a.end-b.end);
-    if(!ordered.some(p=>p.end>=offset-3_000))return [];
-    if(!this.automatic)return ordered;
-    let matched:typeof ordered=[],end=-Infinity;
-    for(const row of ordered){
-      if(row.start>end+1650){matched=[];end=-Infinity;}
-      matched.push(row);end=Math.max(end,row.end);
-    }
-    let last=this.fragments.length-1;
-    while(last>=0&&this.fragments[last]?.role!=="user")last--;
-    const newest=this.fragments[last];
-    return end>=offset-3_000&&matched[0]!.start<=offset+1200&&newest&&matched.some(p=>p.id===newest.id)?matched:[];
+  private candidateFragments(offset:number,scopeOffset=offset) {
+    const pending=this.fragments.filter(p=>p.role==="user"&&p.end>this.consumedUntil)
+      .sort((a,b)=>a.start-b.start||a.end-b.end);
+    const newest=pending.at(-1);
+    // A provider event gives a timeline position, not a transcript turn ID.
+    // Keep the elapsed-pause-independent utterance after the last spoken
+    // exchange, but don't promote stale speech when the native event has no
+    // matching current transcript. This also admits late transcript deltas.
+    if(!newest)return [];
+    const exchange=this.automatic
+      ?this.fragments.reduce((end,row)=>row.role==="assistant"&&row.end<=newest.start&&row.end<=scopeOffset
+        ?Math.max(end,row.end):end,this.consumedUntil)
+      :this.consumedUntil;
+    const scoped=pending.filter(row=>row.end>exchange);
+    // Require an anchor close to the native event, not every continuation
+    // fragment. A caller can keep qualifying or correcting the same request.
+    return scoped.some(row=>row.start<scopeOffset+7_500&&row.end>=scopeOffset-3_000)?scoped:[];
   }
 
   state(includeFragments=true):VoiceCallState {
     const candidate=this.candidate;
-    const raw=candidate?this.candidateFragments(candidate.offset).map(p=>p.text).join(""):"";
+    const raw=candidate?this.candidateFragments(candidate.offset,candidate.scopeOffset).map(p=>p.text).join(""):"";
     const transcript=this.automatic?raw:raw.trim();
     return {id:this.id,phase:this.phase,fragments:includeFragments?this.fragments.slice():[],heard:this.heard,
       ...(candidate&&transcript.trim()?{pending:{id:candidate.id,revision:this.revision,text:transcript}}:{}),
@@ -72,6 +74,7 @@ export class LiveTurn {
     const bytes=Buffer.byteLength(data.text);
     if(this.fragments.length>=voiceArchiveFragmentLimit||this.archiveTextBytes+bytes>voiceArchiveTextByteLimit){
       this.archiveLimited=true;
+      this.error="本次通话的转写记录已达存储上限，后续交接不会提交。可结束通话后重新拨打";
       this.candidate=undefined;
       return false;
     }
@@ -83,19 +86,21 @@ export class LiveTurn {
   }
 
   delegate(id:string,offset:number) {
-    if(this.phase!=="connected"||this.archiveLimited||this.admitted.size>=(this.automatic?8:1)||this.delegated.has(id)||offset<=this.consumedUntil)return;
+    if(this.phase!=="connected"||this.archiveLimited||this.delegated.has(id)||offset<=this.consumedUntil)return;
     if(!id||id.length>200||!Number.isSafeInteger(offset)||offset<0)return;
     if(this.candidate){
       if(!this.automatic||this.candidate.id===id||this.candidate.offset>=offset)return;
       this.delegated.add(this.candidate.id);
     }
     this.notice=undefined;
-    this.candidate={id,offset};
+    this.candidate={id,offset,scopeOffset:this.candidate?.scopeOffset??offset};
     return true;
   }
   dismissCandidate(id:string){
     if(this.candidate?.id!==id)return false;
-    this.delegated.add(id);this.candidate=undefined;return true;
+    this.delegated.add(id);
+    this.consumedUntil=Math.max(this.consumedUntil,this.candidate.offset);
+    this.candidate=undefined;return true;
   }
   expireUnmatched(id:string) {
     if(this.phase!=="connected"||this.candidate?.id!==id||this.state(false).pending)return false;
@@ -118,10 +123,10 @@ export class LiveTurn {
     const previous=this.candidate,pending=this.state(false).pending;
     if(this.phase!=="connected"||!previous||!pending||id!==previous.id||revision!==pending.revision)
       throw new Error("转写有新内容，请核对最新版后再提交。");
-    if(!text.trim()||text.length>24_000)throw new Error("请确认要交给 MiBo 的内容。");
+    if(!text.trim()||text.length>24_000)throw new Error("这条语音请求过长，尚未提交。可在聊天中发送完整内容");
     this.delegated.add(id);
-    const matched=this.candidateFragments(previous.offset);
-    const end=Math.max(previous.offset,...this.fragments.filter(x=>x.role==="user").map(x=>x.end));
+    const matched=this.candidateFragments(previous.offset,previous.scopeOffset);
+    const end=Math.max(previous.offset,...matched.map(x=>x.end));
     this.consumedUntil=Math.max(this.consumedUntil,end);
     this.candidate=undefined;
     const fragments=(this.automatic?text:text.trim())===pending.text?matched.map(p=>p.id):[];

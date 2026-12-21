@@ -12,6 +12,7 @@ const manifest = z.object({
   address: z.string().optional(),
   certificate: z.string().optional(),
   instanceId: z.uuid().optional(),
+  sshId: z.uuid().optional(),
   lingering: z.boolean().optional(),
   cleanup: z.string().optional(),
   error: z.string().optional(),
@@ -34,4 +35,18 @@ export function readMiBoDeployment(home: string): MiBoDeployment | undefined {
 
 export function saveMiBoDeployment(home: string, value: MiBoDeployment) {
   atomicWrite(deploymentFile(home), JSON.stringify(manifest.parse(value)));
+}
+
+const archiveFile=(home:string)=>path.join(home,"mibo-deployments.json");
+export function readMiBoDeployments(home:string){
+  const records=new Map<string,MiBoDeployment>();
+  try{
+    for(const row of z.array(manifest).parse(JSON.parse(readFileSync(archiveFile(home),"utf8")))){
+      records.set(row.id,row.state==="running"?{...row,state:"interrupted"}:row);
+    }
+  }catch(error){if((error as NodeJS.ErrnoException).code!=="ENOENT")console.warn("[mibo] 无法读取部署档案");}
+  return records;
+}
+export function saveMiBoDeployments(home:string,records:Iterable<MiBoDeployment>){
+  atomicWrite(archiveFile(home),JSON.stringify(z.array(manifest).parse([...records])));
 }

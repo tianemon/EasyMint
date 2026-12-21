@@ -90,7 +90,7 @@ import {
 } from "./services/mcp-service";
 import { getMcpStatus, reloadMcpTools, retryMcpServer, testMcpServer, loginMcpServer, logoutMcpServer } from "./services/mcp-runtime";
 import {
-  trackUpload,
+  writePublishedUpload,
   getUploadStats,
   cleanFiles,
   cleanAll,
@@ -216,7 +216,12 @@ export function registerIpcHandlers({ mainWindow, projectService, fileService, a
   ipcMain.handle("composer-draft:pasted-read", (_event, key: unknown) => drafts.readPasted(draftKey.parse(key)));
   ipcMain.handle("composer-draft:pasted-remove", (_event, payload: unknown) => {
     const { key, ids } = z.object({ key: draftKey, ids: z.array(z.uuid()) }).parse(payload);
-    drafts.removePasted(key, ids);
+    drafts.removePasted(key, ids,id=>pastedTextStore().discardDraft(id));
+  });
+  ipcMain.handle("composer-draft:pasted-publish", (_event, payload: unknown) => {
+    const {key,ids}=z.object({key:draftKey,ids:z.array(z.uuid())}).parse(payload);
+    const pastes=pastedTextStore();
+    drafts.publishPasted(key,ids,id=>pastes.publishDraft(id),id=>pastes.hasPublished(id));
   });
   ipcMain.handle("composer-draft:pasted-recover", (_event, payload: unknown) => {
     const { key, original, pasted, start, end } = z.object({ key: draftKey, original: z.string(), pasted: z.string(), start: z.number().int().nonnegative(), end: z.number().int().nonnegative() }).parse(payload);
@@ -1216,24 +1221,19 @@ const filePath = p.join(projectPath, "task.json");
   ipcMain.handle("file:savePastedText", (_event, value: unknown) => {
     if (typeof value === "string") return pastedTextStore().save(value);
     const { text, key } = z.object({ text: z.string(), key: draftKey }).parse(value);
-    return drafts.savePasted(key, () => pastedTextStore().save(text));
+    const pastes=pastedTextStore();
+    return drafts.savePasted(key, () => pastes.saveDraft(text),id=>pastes.discardDraft(id));
   });
 
   // file:saveUpload — save supported chat attachments to ~/.easymint/uploads/
   ipcMain.handle("file:saveUpload", async (_e, { name, data }: { name: string; data: number[] }) => {
     const kind = typeof name === "string" && chatUploadKind(name);
     if (!kind) throw new Error(chatUploadTypeError);
-    const uploadDir = p.join(emHome(), "uploads");
-    if (!fs.existsSync(uploadDir)) fs.mkdirSync(uploadDir, { recursive: true });
-    const timestamp = Date.now();
-    const safeName = `${timestamp}-${name.replace(/[^a-zA-Z0-9._-]/g, "_")}`;
-    const filePath = p.join(uploadDir, safeName);
     const buf = Buffer.from(data);
-    fs.writeFileSync(filePath, buf);
+    const filePath = writePublishedUpload(name,buf);
     const ext = p.extname(name).toLowerCase();
     const mime = IMAGE_MIME[ext] || "image/png";
     const result = { path: filePath, dataUrl: kind === "image" ? `data:${mime};base64,${buf.toString("base64")}` : "" };
-    trackUpload(safeName, buf.length);
     return result;
   });
 

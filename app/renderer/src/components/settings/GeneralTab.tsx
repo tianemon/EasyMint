@@ -1,93 +1,26 @@
 import { useTranslation } from "react-i18next";
 import "../../lib/i18n";
-import { useEffect, useState } from "react";
+import { InstallerCacheRow } from "./InstallerCacheRow";
 import { useSettingsStore } from "../../stores/settings-store";
 import { EnvPanel } from "../env/EnvPanel";
 import { LinkBrowserSetting } from "./LinkBrowserSetting";
 import { WindowCloseNoticeSetting } from "./WindowCloseNoticeSetting";
 import { PiImportSection } from "./PiImport";
 import { VoiceInputSettingsSection } from "./VoiceInputSettings";
+import { AttachmentCacheRow, BrowserCacheRow } from "./CacheMaintenanceRows";
 
 // ── Cache Management ──────────────────────────────────────────────────────────
 
-function formatMB(bytes: number): string {
-  return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
-}
-
 function CacheManagementSection(): JSX.Element {
   const { t } = useTranslation();
-  const [clearing, setClearing] = useState(false);
-  const [updateSize, setUpdateSize] = useState<number | null>(null);
-  const [uploadSize, setUploadSize] = useState<number | null>(null);
-
-  const scan = () => {
-    window.electronAPI?.app?.updateCacheSize?.().then(setUpdateSize).catch(() => {});
-    window.electronAPI?.upload?.stats?.().then((s) => setUploadSize(s.totalSize)).catch(() => {});
-  };
-  useEffect(() => { scan(); }, []);
-
-  const handleClear = async () => {
-    setClearing(true);
-    await window.electronAPI?.app?.clearUpdateCache?.();
-    await scan();
-    setClearing(false);
-  };
-
   return (
     <section>
       <h3 className="text-sm font-medium text-text-secondary mb-2">{t("settings.cache")}</h3>
       <div className="bg-surface-alt rounded-[var(--radius-lg)] overflow-hidden">
 
-        <div className="px-4 py-3 flex items-center justify-between em-hover-row transition-shadow">
-          <div>
-            <h4 className="text-xs font-medium text-text-secondary">{t("settings.installerCache")}</h4>
-            {updateSize === null ? (
-              <p className="text-[length:var(--text-11)] text-text-muted">{t("settings.scanning")}</p>
-            ) : updateSize > 0 ? (
-              <p className="text-[length:var(--text-11)] text-text-secondary">{formatMB(updateSize)}</p>
-            ) : (
-              <p className="text-[length:var(--text-11)] text-text-muted">{t("settings.noCache")}</p>
-            )}
-          </div>
-          {updateSize !== null && updateSize > 0 && (
-            <div className="flex items-center gap-1.5 shrink-0">
-              <button
-                className="settings-action"
-                onClick={handleClear}
-                disabled={clearing}
-              >
-                {clearing ? t("settings.clearing") : t("settings.clearCache")}
-              </button>
-              <button
-                className="settings-action"
-                onClick={() => window.electronAPI?.app?.openUpdateCache?.()}
-              >
-                {t("common.folder")}
-              </button>
-            </div>
-          )}
-        </div>
-
-        <div className="px-4 py-3 flex items-center justify-between em-hover-row transition-shadow">
-          <div>
-            <h4 className="text-xs font-medium text-text-secondary">{t("settings.uploadCache")}</h4>
-            {uploadSize === null ? (
-              <p className="text-[length:var(--text-11)] text-text-muted">{t("settings.scanning")}</p>
-            ) : uploadSize > 0 ? (
-              <p className="text-[length:var(--text-11)] text-text-secondary">{formatMB(uploadSize)}</p>
-            ) : (
-              <p className="text-[length:var(--text-11)] text-text-muted">{t("settings.noCache")}</p>
-            )}
-          </div>
-          {uploadSize !== null && uploadSize > 0 && (
-            <button
-              className="settings-action"
-              onClick={() => window.electronAPI?.upload?.openDir?.()}
-            >
-              {t("common.openFolder")}
-            </button>
-          )}
-        </div>
+        <InstallerCacheRow />
+        <AttachmentCacheRow />
+        <BrowserCacheRow />
 
       </div>
     </section>

@@ -136,3 +136,12 @@ test('keeps the new and historical delegation tool display aligned', () => {
   assert.equal(toolLabel('subAgent'), toolLabel('task'));
   assert.equal(toolActivityIcon('subAgent'), 'subAgent');
 });
+
+test('project tool labels show the real stage of desktop scheduling and preserve historical tool names', () => {
+  assert.equal(toolStatus('create_scheduled_task'), '准备定时任务');
+  assert.equal(toolActivity('create_scheduled_task', {title:'提醒我整理项目'}, 'done').text, '定时计划待确认 提醒我整理项目');
+  assert.equal(toolActivityIcon('create_scheduled_task'), 'create_scheduled_task');
+  assert.equal(toolLabel('read_scheduled_tasks'), '查看定时任务');
+  assert.equal(toolDisplay({name:'learn',input:{skill:{name:'样例技能'}}}), '沉淀经验 · 沉淀技能：样例技能');
+  assert.equal(toolActivity('retire_experiences', {}, 'done').label, '标记经验失效');
+});

@@ -4,6 +4,7 @@ import type { ProcessItem } from './turns';
 /** 流式期间的进度文案（工具名 → 中文动作词） */
 export function toolStatus(name: string): string {
   const normalized = name.toLowerCase();
+  if (normalized === 'create_scheduled_task') return '准备定时任务';
   if (knowledgeToolLabel(name) || normalized === 'offer_domain_guidance') return toolActivity(name, {}, 'running').text;
   if (normalized === 'read' || normalized === 'glob') return '正在读取文件';
   if (normalized === 'write') return '正在写入文件';
@@ -30,7 +31,7 @@ export function toolStatus(name: string): string {
  * 手机端只补 PC 表里还没有、但实际会话会出现的那几个——两边用词不一致时以 PC 为准。
  */
 const TOOL_LABELS: Record<string, string> = {
-  memory: '记忆', experience: '经验', learn: '沉淀经验', search_experiences: '搜索经验', offer_domain_guidance: '建议领域引导',
+  memory: '记忆', experience: '经验', learn: '沉淀经验', search_experiences: '搜索经验', retire_experiences: '退役经验', offer_domain_guidance: '建议领域引导',
   bash: '命令', edit: '编辑', read: '查看', write: '编写', grep: '搜索文件',
   find: '查找文件', ls: '列出目录', powershell: 'PowerShell',
   subagent: '派遣 Agent', task: '派遣 Agent', create_agent_template: '创建模板', list_agents: '查看 Agent',
@@ -47,6 +48,8 @@ const TOOL_LABELS: Record<string, string> = {
   // 2026-11 对齐桌面端 ChatBlocks.TOOL_LABELS（用词取自 zh-CN.json），缺了会退回「工具」
   generate_image: '生成图像', codemode: '运行脚本', tool_search: '查找工具',
   list_mcp_resources: '列出资源', list_mcp_resource_templates: '列出资源模板', read_mcp_resource: '读取资源',
+  create_scheduled_task: '准备定时任务', update_scheduled_task: '修改定时计划',
+  read_scheduled_tasks: '查看定时任务', mark_important_update: '标记重要更新',
   // 以下为手机端补充（PC 表尚未收录，删掉会退回「工具」）
   stop_shell: '停止命令', install_dependency: '安装依赖',
 };
@@ -56,7 +59,11 @@ export function toolDisplay(tool: DisplayToolBlock): string {
   const label = toolLabel(tool.name);
   const input = tool.input ?? {};
   const knowledge = knowledgeToolLabel(tool.name, input);
-  if (knowledge) return [label, ['memory', 'experience'].includes(tool.name.toLowerCase()) && knowledge !== label ? knowledge : '', typeof input.query === 'string' ? input.query : ''].filter(Boolean).join(' · ');
+  if (knowledge) {
+    const skill = tool.name.toLowerCase() === 'learn' ? input.skill as { name?: unknown } | null : undefined;
+    if (typeof skill?.name === 'string' && skill.name) return `${label} · 沉淀技能：${skill.name}`;
+    return [label, ['memory', 'experience'].includes(tool.name.toLowerCase()) && knowledge !== label ? knowledge : '', typeof input.query === 'string' ? input.query : ''].filter(Boolean).join(' · ');
+  }
   if (tool.name === 'call_mcp_tool') {
     // 与桌面端 app/renderer/src/components/ChatBlocks.tsx:912 同款：filter(Boolean) 去掉空段，
     // 否则 name 里连续 __ 会拼出「srv /  / tool」
@@ -92,9 +99,9 @@ export function toolLabel(name: string): string {
 /** Preserve the meaning of current actions and retired names in historical sessions. */
 export function knowledgeToolLabel(name: string, input: Record<string, unknown> = {}): string | null {
   const family = name.toLowerCase();
-  if (!['memory', 'experience', 'learn', 'search_experiences'].includes(family)) return null;
+  if (!['memory', 'experience', 'learn', 'search_experiences', 'retire_experiences'].includes(family)) return null;
   const experience = family !== 'memory';
-  const action = family === 'learn' ? 'save' : family === 'search_experiences' ? 'search' : String(input.action ?? '');
+  const action = family === 'learn' ? 'save' : family === 'search_experiences' ? 'search' : family === 'retire_experiences' ? 'invalidate' : String(input.action ?? '');
   const labels: Record<string, string> = experience
     ? { save: '保存经验', search: '搜索经验', read: '查看经验', update: '更正经验', forget: '忘记经验', archive: '标记经验失效', invalidate: '标记经验失效', restore: '恢复经验' }
     : { save: '添加记忆', search: '搜索记忆', read: '查看', update: '编辑记忆', forget: '忘记', edit: '编辑记忆', archive: '收进历史', restore: '恢复当前', accept: '接受', reject: '拒绝', merge: '合并记忆', cancel: '取消计划更正', read_summary: '查看记忆摘要', write_summary: '整理记忆摘要' };
@@ -129,7 +136,7 @@ export function toolDescription(input: Record<string, unknown> | undefined): str
 export const SYSTEM_LABELS: Record<string, string> = {
   delegation: 'SubAgent', shell: '后台命令', 'human-action': '命令交互', 'project-created': '项目初始化',
   'direct-create': '直接创建', flow: '流程指令', handoff: '会话交接',
-  summary: '上下文摘要', system: '系统消息', error: '运行错误',
+  summary: '上下文摘要', learn: '经验沉淀', system: '系统消息', error: '运行错误',
 };
 
 /**
@@ -193,6 +200,13 @@ export function toolActivity(name: string, input: Record<string, unknown> | unde
   text: string; fullText: string; action: ToolAction; label: string; icon: string;
 } {
   const args = input ?? {};
+  if (name.toLowerCase() === 'create_scheduled_task') {
+    const label = '准备定时任务';
+    const verb = state === 'done' ? '定时计划待确认' : state === 'running' ? label
+      : state === 'failed' ? `${label}失败` : state === 'cancelled' ? `已取消${label}` : `未完成${label}`;
+    const summary = [verb, oneLine(args.title)].filter(Boolean).join(' ');
+    return { text: summary, fullText: summary, action: 'external', label, icon: 'create_scheduled_task' };
+  }
   const knowledge = knowledgeToolLabel(name, args);
   if (knowledge || name.toLowerCase() === 'offer_domain_guidance') {
     const label = knowledge ?? '建议领域引导';
@@ -236,6 +250,7 @@ export function toolActivity(name: string, input: Record<string, unknown> | unde
  * 桌面端 StatusBar 在工具进行中把 Mint 图标换成工具图标（StatusBar.tsx:163-166），手机端同款。
  */
 export function toolActivityIcon(name: string): string {
+  if (name.toLowerCase() === 'create_scheduled_task') return 'create_scheduled_task';
   if (knowledgeToolLabel(name)) return name.toLowerCase() === 'memory' ? 'memory' : 'experience';
   if (name.toLowerCase() === 'offer_domain_guidance') return 'ask_user';
   return ACTION_ICONS[toolAction(name)];
@@ -254,6 +269,7 @@ export function toolStatusTargeted(name: string, input: Record<string, unknown> 
 export function describeProcessItem(item: ProcessItem): { text: string; label: string } {
   if (item.kind === 'thinking') return { text: '思考过程', label: '思考过程' };
   if (item.kind === 'commentary') return { text: '中间结论', label: '中间结论' };
+  if (item.kind === 'images') return { text: `图片 · ${item.previews.count} 张`, label: '图片' };
   // 三种「未完成」要分开：还在跑、跑完但失败、回合结束了仍没有结果（中断）
   const state: ActivityState = item.running
     ? 'running'

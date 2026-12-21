@@ -46,6 +46,7 @@ export const EM_PATH = {
   linkBrowser: "appearance.linkBrowser",
   uiLanguage: "appearance.language",
   desktopCompanion: "appearance.miboDesktopCompanion",
+  miboChatAvatar: "appearance.miboChatAvatar",
   closeToTrayNoticeDismissed:"appearance.closeToTrayNoticeDismissed",
   capabilityNativeAi: "capabilities.nativeAi",
   // ── project ──

@@ -36,6 +36,7 @@ export class TransportClient implements RemoteClientLike {
   private eventListeners = new Set<(event: RemoteEvent, envelope: RemoteEnvelope) => void>();
   private resumeListeners = new Set<() => void>();
   private revokedListeners = new Set<() => void>();
+  private pairingCheckListeners = new Set<() => void>();
   private pending = new Map<string, Pending>();
   private encodePending = new Map<string, {
     resolve: (value: DraftAttachment[]) => void;
@@ -79,6 +80,11 @@ export class TransportClient implements RemoteClientLike {
   onPairingRevoked(listener: () => void): () => void {
     this.revokedListeners.add(listener);
     return () => this.revokedListeners.delete(listener);
+  }
+
+  onPairingCheck(listener: () => void): () => void {
+    this.pairingCheckListeners.add(listener);
+    return () => this.pairingCheckListeners.delete(listener);
   }
 
   /** 恢复可见 / 重连后重取快照（App 注册）。 */
@@ -146,6 +152,7 @@ export class TransportClient implements RemoteClientLike {
     this.addressListeners.clear();
     this.eventListeners.clear();
     this.resumeListeners.clear();
+    this.pairingCheckListeners.clear();
   }
 
   private onVisibility = (): void => {
@@ -169,6 +176,9 @@ export class TransportClient implements RemoteClientLike {
         break;
       case 'revoked':
         for (const listener of this.revokedListeners) listener();
+        break;
+      case 'pairingCheck':
+        for (const listener of this.pairingCheckListeners) listener();
         break;
       case 'events':
         for (const item of message.events ?? []) {
@@ -214,6 +224,7 @@ export class TransportClient implements RemoteClientLike {
     direct.onAddress((address) => { for (const listener of this.addressListeners) listener(address); });
     direct.onEvent((event, envelope) => { for (const listener of this.eventListeners) listener(event, envelope); });
     direct.onPairingRevoked(() => { for (const listener of this.revokedListeners) listener(); });
+    direct.onPairingCheck(() => { for (const listener of this.pairingCheckListeners) listener(); });
     this.direct = direct;
     void direct.connect().catch(() => undefined);
   }

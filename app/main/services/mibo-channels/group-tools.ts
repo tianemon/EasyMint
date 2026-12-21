@@ -87,7 +87,7 @@ export function groupTools(store: ChannelStore, ref: GroupRef, allowed: () => re
   if (forward?.rules.length) definitions.push(forwardingTool(forward.rules.length, images));
   if (!definitions.length) return;
   let forwarded = false;
-  let searched = false, submitted = false;
+  let submitted = false;
   async function execute(call: ToolCall): Promise<ToolResultMessage> {
     const result = (data: unknown, isError = false): ToolResultMessage => ({
       role: "toolResult", toolCallId: call.id, toolName: call.name, timestamp: Date.now(), isError,
@@ -123,9 +123,8 @@ export function groupTools(store: ChannelStore, ref: GroupRef, allowed: () => re
       if (tool === references && active.includes("references")) {
         return result({ excerpts: searchGroupReferences(store, ref, query) });
       }
-      if (tool !== web || !active.includes("web") || searched || !isToolEnabled("webSearch") ||
+      if (tool !== web || !active.includes("web") || !isToolEnabled("webSearch") ||
           !maskSecrets(message).includes(query) || /[:/@\\]|\b(?:localhost|\d{1,3}(?:\.\d{1,3}){3})\b/iu.test(query)) return denied();
-      searched = true;
       const results = await searchPublic(query, signal);
       signal.throwIfAborted();
       return active.includes("web") && allowed().includes("web") ? result({ results }) : denied();

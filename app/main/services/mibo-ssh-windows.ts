@@ -25,7 +25,7 @@ function quotePowerShell(value: string) {
   return "'" + value.replaceAll("'", "''") + "'";
 }
 
-export async function deployWindowsMiBo(ssh: Ssh, target: WindowsTarget, version: string, bundle: MiBoDeploymentBundle) {
+export async function deployWindowsMiBo(ssh: Ssh, target: WindowsTarget, version: string, bundle: MiBoDeploymentBundle,launcherRefresh?:{instanceId:string;currentVersion:string}) {
   const output = await ssh.command(powershell(String.raw`
 $ErrorActionPreference='Stop'
 $ProgressPreference='SilentlyContinue'
@@ -47,7 +47,7 @@ Write-Output ('MIBO_WINDOWS_ADDRESS='+$connection[2])
   const port = Number(url.port || 443);
   const root = mkdtempSync(path.join(os.tmpdir(), "em-mibo-windows-"));
   try {
-    const tls = await miBoLanTls(root, address);
+    const tls = launcherRefresh?undefined:await miBoLanTls(root, address);
     const stageOutput = await ssh.command(powershell([
       "$ErrorActionPreference='Stop'",
       "[Console]::OutputEncoding=[Text.UTF8Encoding]::new()",
@@ -62,8 +62,8 @@ Write-Output ('MIBO_WINDOWS_ADDRESS='+$connection[2])
     try {
       const remote = remoteStage.replaceAll("\\", "/");
       await ssh.copy(bundle.file, remote + "/bundle.tar.gz");
-      await ssh.copy(tls.cert, remote + "/cert.pem");
-      await ssh.copy(tls.key, remote + "/key.pem");
+      if(tls){await ssh.copy(tls.cert, remote + "/cert.pem");
+      await ssh.copy(tls.key, remote + "/key.pem");}
     } catch (error) {
       await ssh.command(powershell("Remove-Item -LiteralPath " + quotePowerShell(remoteStage) + " -Recurse -Force")).catch(() => {});
       throw error;
@@ -80,7 +80,9 @@ Write-Output ('MIBO_WINDOWS_ADDRESS='+$connection[2])
       "  & tar.exe -xzf $archive -C $stage",
       "  if ($LASTEXITCODE -ne 0) { throw 'MiBo bundle extraction failed.' }",
       "  & (Join-Path $stage 'install-windows.ps1') -Version '" + version + "' -ListenAddress '" + address + "' -Port " + port
-        + (target.deploymentMode ? " -DeploymentMode " + quotePowerShell(target.deploymentMode) : ""),
+        + (launcherRefresh?" -BridgeExisting -ExpectedInstanceId "+quotePowerShell(z.uuid().parse(launcherRefresh.instanceId))+
+          " -ExpectedWorkerVersion "+quotePowerShell(launcherRefresh.currentVersion):
+          target.deploymentMode ? " -DeploymentMode " + quotePowerShell(target.deploymentMode) : ""),
       "} catch { [Console]::Error.WriteLine('MIBO_WINDOWS_ERROR='+$_.Exception.Message); exit 1 }",
       "finally {",
       "  Remove-Item -LiteralPath $stage -Recurse -Force -ErrorAction SilentlyContinue",

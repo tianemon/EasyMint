@@ -190,7 +190,7 @@ function worksheetToCsvLines(ws: ExcelJSType.Worksheet): string[] {
  *  - DocExtractFail：格式已知但解析失败（如系统缺依赖）
  *  - null：非文档格式（交给原生 Read 按文本读）
  */
-export async function extractDocumentText(filePath: string): Promise<DocExtractResult> {
+export async function extractDocumentText(filePath: string, options?: { fullText?: boolean }): Promise<DocExtractResult> {
   const ext = extOf(filePath);
   if (!existsSync(filePath)) return { ok: false, message: `文件不存在: ${filePath}` };
   // 内容签名优先（描述声称"按内容自动检测"），扩展名兜底
@@ -288,7 +288,7 @@ export async function extractDocumentText(filePath: string): Promise<DocExtractR
     if (!raw || !raw.trim()) {
       return { ok: false, message: `未能从 ${basename(filePath)} 中提取到文本（可能是扫描件/纯图片 PDF，无文字层）` };
     }
-    const { text, truncated } = truncate(raw);
+    const { text, truncated } = options?.fullText ? { text: raw, truncated: false } : truncate(raw);
     return { ok: true, text, format, truncated };
   } catch (e) {
     const msg = e instanceof Error ? e.message : String(e);

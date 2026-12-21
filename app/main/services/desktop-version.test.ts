@@ -109,8 +109,10 @@ it.each(["9.0.0-dev.12", "9.0.0-rc.1"])("uses the installed builder's metadata t
   writeFileSync(path.join(folder, "mibo-deploy.tar.gz"), "payload");
   const sha256 = createHash("sha256").update("payload").digest("hex");
   vi.stubEnv("MIBO_BUILD_VERSION", undefined);
-  const mibo = load("./resources/mibo/release.json").version;
-  const record = (v: string) => writeFileSync(path.join(folder, "mibo-release.json"), JSON.stringify({ schema: 2, version: v, sha256 }));
+  const {version:mibo,guardVersion} = load("./resources/mibo/release.json");
+  const record = (v: string,g=guardVersion) => writeFileSync(path.join(folder, "mibo-release.json"), JSON.stringify({ schema: 2, version: v, sha256,guardVersion:g }));
+  record(mibo,"9.0.0");
+  expect(() => verifyPackagedVersions(dir, version)).toThrow(/MiBo/);
   record(mibo);
   expect(() => verifyPackagedVersions(dir, version)).not.toThrow();
   expect(() => verifyPackagedVersions(dir, "9.0.0")).toThrow(/desktop/);
@@ -183,4 +185,31 @@ it("discards a cached preview before macOS can offer it", async () => {
   } finally {
     Object.defineProperty(process, "platform", platform);
   }
+});
+
+it("only enables a next-patch MiBo development build with the explicit local flag", () => {
+  const stable=load("./resources/mibo/release.json").version;
+  const next=load("semver").inc(stable,"patch");
+  const later=load("semver").inc(next,"patch");
+  const {resolveMiBoVersion}=load("./scripts/package-mibo.cjs");
+  vi.stubEnv("EASYMINT_LOCAL_NEXT_MIBO","0");
+  expect(()=>resolveMiBoVersion(next+"-dev.1")).toThrow();
+  vi.stubEnv("EASYMINT_LOCAL_NEXT_MIBO","1");
+  expect(resolveMiBoVersion(next+"-dev.1")).toBe(next+"-dev.1");
+  for(const invalid of [next,next+"-rc.1",later+"-dev.1",next+"-dev.0"]){
+    expect(()=>resolveMiBoVersion(invalid)).toThrow();
+  }
+});
+
+it("selects a real NSIS installer for a native Windows next-host DEV build without changing Mac targets", () => {
+  const {nextMiBoBuildTarget} = load("./scripts/build-internal.cjs");
+  expect(nextMiBoBuildTarget("1.10.3-dev.10","win32","x64"))
+    .toEqual({platform:"WINDOWS",target:"nsis",arch:"x64"});
+  expect(nextMiBoBuildTarget("1.10.3-dev","win32","arm64"))
+    .toEqual({platform:"WINDOWS",target:"nsis",arch:"arm64"});
+  expect(nextMiBoBuildTarget("1.10.3-dev.10","darwin","arm64"))
+    .toEqual({platform:"MAC",target:"dir",arch:"arm64"});
+  for(const version of ["1.10.3","1.10.3-rc.10",undefined])
+    expect(()=>nextMiBoBuildTarget(version,"win32","x64")).toThrow(/DEV/);
+  expect(()=>nextMiBoBuildTarget("1.10.3-dev.10","linux","x64")).toThrow(/native/);
 });

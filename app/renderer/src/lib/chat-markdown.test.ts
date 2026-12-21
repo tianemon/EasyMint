@@ -138,3 +138,13 @@ describe("chat math", () => {
     expect(el.textContent).toContain(src);
   });
 });
+
+it("renders incoming text without importing private file actions, raw HTML or remote images", async () => {
+  const {renderMessageBody} = await import("./chat-markdown");
+  const el = document.createElement("div");
+  el.innerHTML=renderMessageBody(String.raw`[报告](em-card:report.md) ![说明](https://example.org/pixel.png)
+  <b data-em-file="private">标签</b> $\includegraphics{https://example.org/x}$ 与 $\frac{1}{2}$`);
+  expect(el.querySelector("a, img, [data-em-file], b")).toBeNull();
+  expect(el.querySelector("math mfrac")).not.toBeNull();
+  expect(el.textContent).toContain("说明");
+});

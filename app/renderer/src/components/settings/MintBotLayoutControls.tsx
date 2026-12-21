@@ -1,6 +1,8 @@
 import { useLayoutEffect, useRef, useState } from "react";
 import type {MintBotStyle} from "@shared/mintbot";
 import type {MiBoDesktopCompanionChange} from "@shared/mibo-desktop-companion";
+import {MiBoAppearancePicker} from "./MiBoAppearancePicker";
+import {MiBoAvatarFollowSwitch} from "./MiBoChatAvatarSettings";
 import { PetPackSettings } from "./PetPackSettings";
 import { Toggle } from "../ui/Toggle";
 import { uiText } from "../../lib/i18n";
@@ -53,6 +55,11 @@ export function MintBotLayoutControls({disabled=false,style,managerId}:{disabled
         <Toggle ariaLabel={uiText("mintbot.companion.desktop")} checked={desktop.enabled} disabled={disabled||applying}
           onChange={enabled=>void apply({enabled})} />
       </div>
+      {desktop.enabled&&<div className="space-y-2">
+        <MiBoAppearancePicker initiallyOpen={false} style={style??desktop.style} managerId={managerId}
+          disabled={disabled||!style||!window.electronAPI.mintBot.saveAppearance}/>
+        <MiBoAvatarFollowSwitch disabled={disabled}/>
+      </div>}
         <div className="flex items-center justify-between gap-3 text-left text-sm text-text-secondary">
           <span>{uiText("mintbot.companion.onTop")}</span>
           <Toggle ariaLabel={uiText("mintbot.companion.onTop")} checked={desktop.alwaysOnTop}

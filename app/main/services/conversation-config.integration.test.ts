@@ -97,7 +97,7 @@ it("does not seed design resources for a readonly active session", async () => {
   writeCache("mode-session", { permissionMode: "standard" });
   await service.sendMessage(root, "build UI", "mode-session", "standard", {} as never, undefined, false, undefined, undefined, undefined, undefined, [UI_DESIGN_MODE_ID]);
   expect(seeded).toHaveBeenCalledOnce();
-  expect(fs.existsSync(path.join(root, ".easymint", "templates"))).toBe(true);
+  expect(fs.existsSync(path.join(root, ".easymint", "templates"))).toBe(false);
   vi.restoreAllMocks();
 });
 

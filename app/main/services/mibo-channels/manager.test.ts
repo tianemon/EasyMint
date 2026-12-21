@@ -28,7 +28,7 @@ function message(id: string, senderId = "alice", peerId = "room1") {
   return { externalId: id, text: "text-" + id, senderId, peerId, reply: vi.fn<ChannelMessage["reply"]>().mockResolvedValue() };
 }
 
-function fixture(trafficAlert?: ConstructorParameters<typeof MiBoChannelManager>[7], extra: ChannelTransport[] = []) {
+function fixture(trafficAlert?: ConstructorParameters<typeof MiBoChannelManager>[7], extra: ChannelTransport[] = [], chatGeneration?:()=>string|undefined) {
   const root = mkdtempSync(join(tmpdir(), "mibo-test-channels-"));
   roots.push(root);
   const folder = join(root, ".mibo-connections");
@@ -43,7 +43,7 @@ function fixture(trafficAlert?: ConstructorParameters<typeof MiBoChannelManager>
   const transports = [...personalTransports, ...extra].map(platform => ({ ...platform, start: vi.fn(running) }));
   const starts = new Map(transports.map(transport => [transport.id, transport.start]));
   function create() {
-    const manager = new MiBoChannelManager(root, loginRequest.instanceId, transports, answer, startLogin, changed, undefined, trafficAlert);
+    const manager = new MiBoChannelManager(root, loginRequest.instanceId, transports, answer, startLogin, changed, undefined, trafficAlert, undefined, chatGeneration);
     managers.push(manager);
     manager.start();
     return manager;
@@ -198,12 +198,12 @@ describe("incoming text boundaries", () => {
     const broken={...group,externalId:"broken",reply:vi.fn(async()=>{}),images:[{load:readError}]};
     await receive(broken);await receive(broken);
     expect(readError).toHaveBeenCalledOnce();
-    expect(broken.reply).toHaveBeenCalledExactlyOnceWith(expect.stringContaining("没能读取图片"));
+    expect(broken.reply).toHaveBeenCalledExactlyOnceWith(expect.stringContaining("没能读取图片"), expect.any(AbortSignal));
     expect(answer).toHaveBeenCalledOnce();
     const failedModel={...group,externalId:"vision-error",reply:vi.fn(async()=>{})};
     answer.mockRejectedValueOnce(new Error("provider request with opaque private data"));
     await receive(failedModel);await receive(failedModel);
-    expect(failedModel.reply).toHaveBeenCalledExactlyOnceWith(expect.stringContaining("没能解析"));
+    expect(failedModel.reply).toHaveBeenCalledExactlyOnceWith(expect.stringContaining("没能解析"), expect.any(AbortSignal));
     expect(answer).toHaveBeenCalledTimes(2);
   });
 
@@ -218,7 +218,7 @@ describe("incoming text boundaries", () => {
     await receive(unknown);
     expect(load).not.toHaveBeenCalled();
     await receive(group);
-    expect(group.reply).toHaveBeenCalledExactlyOnceWith("response for text-quote");
+    expect(group.reply).toHaveBeenCalledExactlyOnceWith("response for text-quote", expect.any(AbortSignal));
     expect(answer).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({direct:false}),"text-quote",[],expect.any(AbortSignal));
     await receive(self);
     expect(load).toHaveBeenCalledTimes(2);
@@ -257,9 +257,45 @@ describe("incoming text boundaries", () => {
     expect(answer.mock.calls.filter(([, , history]) => history.length > 0)).toEqual([
       [{ channelId: "qq", platform: "QQ", direct: undefined }, "text-2", [{ user: "text-1", assistant: "response for text-1" }], expect.any(AbortSignal)],
     ]);
-    expect(first.reply).toHaveBeenCalledExactlyOnceWith("response for text-1");
-    expect(second.reply).toHaveBeenCalledExactlyOnceWith("response for text-2");
+    expect(first.reply).toHaveBeenCalledExactlyOnceWith("response for text-1", expect.any(AbortSignal));
+    expect(second.reply).toHaveBeenCalledExactlyOnceWith("response for text-2", expect.any(AbortSignal));
     expect(manager.read(owner).channels[0]?.lastReplyAt).toEqual(expect.any(Number));
+  });
+
+  it("keeps full isolated turns rather than clipping old text or retaining only five turns", async () => {
+    const {manager,qq,answer} = fixture();
+    manager.save(draft,owner);
+    const {receive} = qq.mock.lastCall![0];
+    const text = "字".repeat(2400) + "完整问题的尾部";
+    const long = "文".repeat(9000) + "完整答复的尾部";
+    answer.mockResolvedValueOnce(long);
+    const first = {...message("full-start"),text};
+    await receive(first);
+    for(let i=0;i<6;i++) await receive(message("middle-"+i));
+    await receive(message("read-back"));
+    expect(first.reply).toHaveBeenCalledExactlyOnceWith(long,expect.any(AbortSignal));
+    expect(answer.mock.lastCall?.[2]).toHaveLength(7);
+    expect(answer.mock.lastCall?.[2][0]).toEqual({user:text,assistant:long});
+  });
+
+  it("does not cancel a slow valid model reply after an app-defined budget", async () => {
+    vi.useFakeTimers();
+    try {
+      const {manager,qq,answer} = fixture();
+      manager.save(draft,owner);
+      let active:AbortSignal|undefined;
+      answer.mockImplementationOnce(async (_source,_text,_history,signal) => {
+        active=signal;
+        return new Promise<string>(resolve=>setTimeout(()=>resolve("完整回复"),100_000));
+      });
+      const incoming=message("slow");
+      const pending=qq.mock.lastCall![0].receive(incoming);
+      await vi.advanceTimersByTimeAsync(80_000);
+      expect(active?.aborted).toBe(false);
+      await vi.advanceTimersByTimeAsync(20_000);
+      await pending;
+      expect(incoming.reply).toHaveBeenCalledExactlyOnceWith("完整回复",expect.any(AbortSignal));
+    } finally {vi.useRealTimers();}
   });
 
   it("persists cursor and bounded fingerprints across restarts without replaying or restoring history", async () => {
@@ -676,7 +712,7 @@ describe("public QQ group settings", () => {
     await receive(member);
     await receive(group("2", "room_B"));
     await receive(group("3"));
-    expect(member.reply).toHaveBeenCalledExactlyOnceWith("response for text-1");
+    expect(member.reply).toHaveBeenCalledExactlyOnceWith("response for text-1", expect.any(AbortSignal));
     expect(ownDM.reply).not.toHaveBeenCalled();
     expect(manager.read(owner).channels[0]).toMatchObject({
       lastSenderId:"my-private-id", lastSenderDirect:true, historyCount: 3,
@@ -745,7 +781,7 @@ describe("bound owner inbox", () => {
     expect(job.notice).toMatchObject({text:"[图片]",imageCount:1});
     expect(job.images).toEqual([{type:"image",mimeType:"image/png",data:png.toString("base64")}]);
     await job.reply("收到原图",signal);
-    expect(send).toHaveBeenCalledExactlyOnceWith("private-provider-token","收到原图");
+    expect(send).toHaveBeenCalledExactlyOnceWith("private-provider-token","收到原图",expect.any(AbortSignal));
     expect(incoming.reply).not.toHaveBeenCalled();
     const db=new DatabaseSync(join(folder,"history.sqlite"),{readOnly:true});
     try {expect(db.prepare("SELECT state, images FROM messages").get()).toMatchObject({state:"sent",images:null});}
@@ -783,6 +819,71 @@ describe("bound owner inbox", () => {
       .toMatchObject({ ownerSenderId:"alice", autoWake:false, revision:2 });
   });
 
+  it("labels WeChat separately, displays queued verified user DMs before a reply, and hides prior bindings",async()=>{
+    const gen=randomUUID();
+    const {manager,weixin}=fixture(undefined,[],()=>gen);
+    const cfg={...bound,id:"weixin",values:{botToken:"fixture-only"}};
+    manager.save(cfg,owner);
+    const inbox=weixin.mock.lastCall![0];
+    await inbox.receive(direct("wx"));
+    await inbox.receive({...direct("not-owner"),senderId:"bob"});
+    manager.saveFromClient({...loginRequest,id:"chat-display",enabled:true},owner);
+    const rows=()=>manager.chatDisplay(owner,gen,[],80).platformMessages;
+    expect(rows()).toMatchObject([{platform:"weixin",role:"user",text:"text-wx"}]);
+    const turn=manager.claim()!;await turn.reply("微信已发送",signal);turn.finish(true);
+    expect(rows()).toMatchObject([{role:"user"},{platform:"weixin",role:"assistant",text:"微信已发送"}]);
+    manager.save({...cfg,revision:1,values:{},ownerSenderId:"bob"},owner);
+    expect(rows()).toEqual([]);
+  });
+
+  it("opt-in chat projection is generation-, account- and manager-scoped and keeps the exact original on a real-route delivery failure", async()=>{
+    const {manager,create,qq}=fixture();
+    const gen=randomUUID();
+    let tick=Date.now();vi.spyOn(Date,"now").mockImplementation(()=>++tick);
+    manager.save(bound,owner);
+    const display=(enabled:boolean,revision:number)=>({...loginRequest,id:"chat-display",revision,enabled});
+    const page=()=>manager.chatDisplay(owner,gen,[],80);
+    expect(manager.read(owner).platformChatDisplay).toEqual({enabled:false,revision:0});
+    const online=qq.mock.lastCall![0];
+    await online.receive(direct("one"));
+    const one=manager.claim()!;
+    manager.bindChatGeneration(one.notice.id,gen);
+    await one.reply("sent by tool, not the model draft",signal);one.finish(true);
+    await online.receive({...direct("two"),reply:async()=>{throw Error("network");}});
+    const two=manager.claim()!;
+    manager.bindChatGeneration(two.notice.id,gen);
+    await expect(two.reply("unconfirmed reply",signal)).rejects.toThrow();two.finish(false);
+    await online.receive(message("group"));
+    await online.receive({...message("guest","bob"),direct:true});
+    expect(page()).toEqual({});
+    expect(()=>manager.saveFromClient(display(true,0),guest)).toThrow();
+    expect(()=>manager.saveFromClient({...display(true,0),instanceId:randomUUID()},owner)).toThrow();
+    manager.saveFromClient(display(true,0),owner);
+    expect(()=>manager.saveFromClient(display(false,0),owner)).toThrow();
+    expect(manager.chatDisplay(guest,gen,[],80)).toEqual({});
+    expect(manager.chatDisplay(owner,randomUUID(),[one.notice.id],80).platformMessages).toEqual([]);
+    expect(page().platformMessages?.map(m=>[m.platform,m.role,m.text])).toEqual([
+      ["qq","user","text-one"],["qq","assistant","sent by tool, not the model draft"],["qq","user","text-two"],["qq","assistant","unconfirmed reply"]]);
+    expect(page().platformMessages?.at(-1)).toMatchObject({issue:"平台未确认送达，已保留原回复"});
+    expect(manager.toolAccess("qq",owner,"history","unconfirmed reply",1)).toMatchObject([
+      {reply:"unconfirmed reply",state:"unknown",deliveryError:"平台未确认送达，已保留原回复"},
+    ]);
+    expect(manager.chatDisplay(owner,gen,[],1)).toMatchObject({hasOlderPlatformMessages:true,platformMessages:[{}]});
+    await online.receive(direct("legacy"));
+    const legacy=manager.claim()!;legacy.finish(true);
+    expect(page().platformMessages).toHaveLength(4);
+    expect(manager.chatDisplay(owner,gen,[legacy.notice.id],80).platformMessages).toHaveLength(5);
+    await manager.close();const next=create();
+    expect(next.read(owner).platformChatDisplay).toEqual({enabled:true,revision:1});
+    expect(next.chatDisplay(owner,gen,[],80).platformMessages).toHaveLength(4);
+    next.saveFromClient(display(false,1),owner);
+    expect(next.chatDisplay(owner,gen,[],80)).toEqual({});
+    next.saveFromClient(display(true,2),owner);
+    next.clearHistory(clear,owner);
+    expect(next.chatDisplay(owner,gen,[legacy.notice.id],80).platformMessages).toEqual([]);
+    vi.restoreAllMocks();
+  });
+
   it("keeps guest/group answers separate, exposes only owner history and scopes management to a paired manager", async () => {
     const { manager, qq, answer, folder } = fixture();
     expect(() => manager.save({ ...bound, ownerSenderId:"unknown" }, owner)).toThrow("允许名单");
@@ -810,7 +911,7 @@ describe("bound owner inbox", () => {
     await job.reply("original-route",signal);
     await expect(job.reply("again",signal)).rejects.toThrow();
     job.finish(true);
-    expect(incoming.reply).toHaveBeenCalledExactlyOnceWith("original-route");
+    expect(incoming.reply).toHaveBeenCalledExactlyOnceWith("original-route", expect.any(AbortSignal));
     const history = () => manager.toolAccess("qq",owner,"history","",4);
     expect(history()).toMatchObject([{ sender:"alice",text:"text-first",reply:"original-route",state:"sent" }]);
     expect(manager.toolAccess("qq",owner,"history","Route",1)).toEqual(history());
@@ -869,13 +970,95 @@ describe("bound owner inbox", () => {
     const job = restarted.claim()!;
     await expect(job.reply("once",signal)).rejects.toThrow("送达");
     job.finish(false);
-    expect(send).toHaveBeenCalledExactlyOnceWith("private-provider-token","once");
+    expect(send).toHaveBeenCalledExactlyOnceWith("private-provider-token","once",expect.any(AbortSignal));
     await restarted.close();
     const again = create();
     await qq.mock.lastCall![0].receive(direct("queued"));
     expect(again.claim()).toBeUndefined();
     expect(again.toolAccess("qq",owner,"history","",4)).toMatchObject([{state:"unknown",reply:"once"}]);
     expect(JSON.stringify(again.read(owner))).not.toMatch(/private-provider/);
+  });
+
+  it.each(["live", "restored"] as const)("forwards the owner cancellation budget to a %s multipart reply", async route => {
+    const {manager,qq,create}=fixture();
+    const turn=new AbortController(), expiry=new AbortController();
+    const timeout=AbortSignal.timeout;
+    const timer=vi.spyOn(AbortSignal,"timeout").mockImplementation(ms=>ms===25_000?expiry.signal:timeout(ms));
+    try {
+      manager.save(bound,owner);
+      const incoming=direct("multipart");
+      const pieces:string[]=[];
+      const delivery=vi.fn(async (_text:string, active?:AbortSignal)=>{
+        expect(active).toBeInstanceOf(AbortSignal);
+        active!.throwIfAborted();
+        pieces.push("first");
+        // Complete the first request as cancellation occurs. The adapter must
+        // see the same aborted budget before it can start a later segment.
+        await new Promise<void>(resolve=>active!.addEventListener("abort",()=>resolve(),{once:true}));
+        active!.throwIfAborted();
+        pieces.push("second");
+      });
+      incoming.reply.mockImplementation(delivery);
+      await qq.mock.lastCall![0].receive(incoming);
+      let current=manager;
+      if(route==="restored"){
+        await manager.close();
+        current=create();
+        qq.mock.lastCall![0].restoreReply!((_path,text,active)=>delivery(text,active));
+      }
+      const job=current.claim()!;
+      const reply=job.reply("only start once",turn.signal);
+      const failed=expect(reply).rejects.toThrow("发送已中断，已保留原回复");
+      await vi.waitFor(()=>expect(pieces).toEqual(["first"]));
+      if(route==="live")turn.abort();else expiry.abort();
+      await failed;
+      job.finish(false);
+      expect(delivery.mock.calls[0]?.[1]?.aborted).toBe(true);
+      expect(pieces).toEqual(["first"]);
+      expect(delivery).toHaveBeenCalledOnce();
+      expect(current.toolAccess("qq",owner,"history","",4)).toMatchObject([{state:"unknown",reply:"only start once"}]);
+    } finally { timer.mockRestore(); }
+  });
+
+  it("aborts independent multipart delivery when the channel is disabled", async () => {
+    const {manager,qq,folder}=fixture();
+    manager.save(draft,owner);
+    const incoming=message("independent");
+    const pieces:string[]=[];
+    let active:AbortSignal|undefined;
+    incoming.reply.mockImplementation(async (_text,signal)=>{
+      active=signal;
+      expect(signal).toBeInstanceOf(AbortSignal);
+      signal!.throwIfAborted();
+      pieces.push("first");
+      await new Promise<void>(resolve=>signal!.addEventListener("abort",()=>resolve(),{once:true}));
+      signal!.throwIfAborted();
+      pieces.push("second");
+    });
+    const work=qq.mock.lastCall![0].receive(incoming);
+    await vi.waitFor(()=>expect(pieces).toEqual(["first"]));
+    manager.save({...draft,revision:1,enabled:false,values:{}},owner);
+    await work;
+    expect(active?.aborted).toBe(true);
+    expect(pieces).toEqual(["first"]);
+    expect(incoming.reply).toHaveBeenCalledOnce();
+    const db=new DatabaseSync(join(folder,"history.sqlite"),{readOnly:true});
+    try {expect(db.prepare("SELECT state FROM messages").get()).toMatchObject({state:"unknown"});}
+    finally {db.close();}
+  });
+
+  it("passes a long owner reply through the actual tool and reads the complete sent receipt", async () => {
+    const {manager,qq} = fixture();
+    manager.save(bound,owner);
+    const incoming = direct("long-tool-input");
+    await qq.mock.lastCall![0].receive(incoming);
+    const job = manager.claim()!;
+    const text = "合规长回复。".repeat(2200) + "\n收尾";
+    const deliver = noticeTools(job,signal);
+    await deliver.reply(text);
+    expect(deliver.complete()).toBe(true);
+    expect(incoming.reply).toHaveBeenCalledExactlyOnceWith(text,expect.any(AbortSignal));
+    expect(manager.toolAccess("qq",owner,"history","",1)).toMatchObject([{reply:text,truncated:false}]);
   });
 
   it("polls only on the minute and never promotes an old allowlist to owner by default", async () => {
@@ -1127,7 +1310,7 @@ it("lets the selected group decide on replies without sending the no-reply outco
   expect(at.reply).toHaveBeenCalledOnce();
   const next = {...target("answer"),groupMentioned:false as const};
   await bot.receive(next);
-  expect(next.reply).toHaveBeenCalledExactlyOnceWith("response for text-answer");
+  expect(next.reply).toHaveBeenCalledExactlyOnceWith("response for text-answer", expect.any(AbortSignal));
   expect(answer.mock.lastCall![2].some(turn => turn.user==="text-ordinary" && turn.assistant==="")).toBe(true);
   manager.save({ ...draft, revision:2, groupChat:{groups:[{groupId:"room",duties:"",receiveMode:"mentions"}]} },owner);
   const mention=target("again");

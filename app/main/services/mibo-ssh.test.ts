@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { PassThrough } from "node:stream";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import { deployMiBoBySsh, inviteMiBoBySsh, sshTargetSchema } from "./mibo-ssh";
+import { deployMiBoBySsh, inviteMiBoBySsh, testMiBoSsh, sshTargetSchema } from "./mibo-ssh";
 
 const calls = vi.hoisted(() => ({ exec: vi.fn(), spawn: vi.fn() }));
 vi.mock("node:child_process", async original => {
@@ -33,6 +33,22 @@ beforeEach(() => {
 afterEach(() => {
   vi.unstubAllGlobals();
   rmSync(home, { recursive: true, force: true });
+});
+
+it("detects Windows OpenSSH without an OS field and ignores old saved platform hints",async()=>{
+  calls.exec.mockRejectedValueOnce({code:1,stderr:"uname not found"}).mockResolvedValueOnce({stdout:"Win32NT"});
+  await expect(testMiBoSsh({host:"saved"})).resolves.toEqual({tested:true,platform:"windows"});
+  calls.exec.mockResolvedValueOnce({stdout:"Linux"});
+  await expect(testMiBoSsh({host:"saved",platform:"windows"})).resolves.toEqual({tested:true,platform:"linux"});
+  expect(calls.spawn).not.toHaveBeenCalled();
+});
+
+it("does not select an installer on an unsupported system or retry a rejected SSH login",async()=>{
+  calls.exec.mockResolvedValueOnce({stdout:"Darwin"});
+  await expect(testMiBoSsh({host:"mac"})).rejects.toThrow("不是受支持");
+  calls.exec.mockRejectedValueOnce({code:255,stderr:"permission denied"});
+  await expect(testMiBoSsh({host:"saved"})).rejects.toThrow("permission denied");
+  expect(calls.exec).toHaveBeenCalledTimes(2);
 });
 
 it.each([undefined, "cloud", "lan", "local"] as const)("uploads and installs the Linux bundle with deployment mode %s", async deploymentMode => {

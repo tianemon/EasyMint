@@ -11,7 +11,6 @@ import type { Store } from "./store";
 import type { RemoteCommandEnvelope, RemoteCommandName, RemoteProject } from "../../shared/remote-protocol";
 import { isSessionOpenElsewhere, removeMobileConnection } from "./session-visibility";
 import { appEventBus } from "./app-event-bus";
-import * as uploadCache from "./upload-cache";
 
 /**
  * 远程停止命令（shell.stop / delegation.stop）的归属校验。
@@ -76,7 +75,6 @@ it("returns bounded system resource diagnostics without project or session data"
 it("keeps a remote image-only message's filename in the attachment payload", async () => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), "em-remote-image-"));
   vi.stubEnv("EASYMINT_HOME", root);
-  vi.spyOn(uploadCache, "trackUpload").mockImplementation(() => {});
   const sendMessage = vi.fn(async () => ({ sessionId: "session-1", chatId: "chat-1" }));
   const router = new RemoteCommandRouter({
     getOpenProject: () => ({ path: root }), requireSession: async () => ({}),

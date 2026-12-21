@@ -1,3 +1,4 @@
+import { avatarImage } from "../../lib/avatar-image";
 import { useEffect, useId, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import type { CollaborationMode, MainChatProfile } from "@shared/collaboration";
@@ -55,18 +56,7 @@ function MainChatForm({ initial, initialRevision, warning, onSaved, onSavingChan
     pending.current = true;
     updateSaving(true);
     try {
-      if (!["image/png", "image/jpeg", "image/webp"].includes(file.type) || file.size > 5 * 1024 * 1024) throw new Error(uiText("collaboration.avatarInvalid"));
-      const image = await createImageBitmap(file);
-      try {
-        const canvas = document.createElement("canvas");
-        const scale = Math.min(1, 256 / Math.max(image.width, image.height));
-        canvas.width = Math.max(1, Math.round(image.width * scale));
-        canvas.height = Math.max(1, Math.round(image.height * scale));
-        const context = canvas.getContext("2d");
-        if (!context) throw new Error(uiText("collaboration.avatarInvalid"));
-        context.drawImage(image, 0, 0, canvas.width, canvas.height);
-        edit({ avatar: canvas.toDataURL("image/webp", 0.9) });
-      } finally { image.close(); }
+      edit({ avatar: await avatarImage(file) });
     } catch (error) { toast(uiText("collaboration.failed", { detail: appMessage(error instanceof Error ? error.message : String(error)) })); }
     finally { pending.current = false; updateSaving(false); }
   };

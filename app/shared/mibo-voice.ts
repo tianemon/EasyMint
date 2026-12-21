@@ -19,9 +19,9 @@ export const voiceRecord = z.object({
   complete: z.boolean().optional(),
   mediaStarted: z.number().int().positive().optional(),
   mediaEnded: z.number().int().positive().optional(),
-  handoffs: z.array(z.object({requestId:z.uuid(),fragments:z.array(z.string()).max(1600),writtenReply:z.literal(true).optional(),delivery:z.enum(["voice","chat"]).optional()}).strict()).max(80).optional(),
+  handoffs: z.array(z.object({requestId:z.uuid(),fragments:z.array(z.string().min(1).max(200)).max(voiceArchiveFragmentLimit),writtenReply:z.literal(true).optional(),delivery:z.enum(["voice","chat"]).optional()}).strict()).max(voiceArchiveFragmentLimit).optional(),
   diagnostics:z.array(voiceDispatchDiagnostic).max(128).optional(),
-}).strict();
+}).strict().refine(record=>(record.handoffs??[]).reduce((n,h)=>n+h.fragments.length,0)<=voiceArchiveFragmentLimit);
 export const voiceCitation=z.object({lineId:z.string().min(1).max(200),quote:z.string().min(1).max(4000)}).strict();
 export type VoiceCitation=z.infer<typeof voiceCitation>;
 export interface MiBoVoiceReply {
@@ -36,7 +36,7 @@ export interface MiBoVoiceReply {
 }
 export const voiceHandoff=z.object({
   callId:z.uuid(),fragments:z.array(voiceFragment).max(voiceArchiveFragmentLimit),
-  refs:z.array(z.string().min(1).max(200)).min(1).max(1600),
+  refs:z.array(z.string().min(1).max(200)).min(1).max(voiceArchiveFragmentLimit),
 }).strict();
 export type VoiceHandoff=z.infer<typeof voiceHandoff>;
 export type VoiceRecord = z.infer<typeof voiceRecord>;

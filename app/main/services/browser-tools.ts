@@ -38,7 +38,7 @@ function workspace(path: string, owner: string) {
 export function createBrowserTools(projectPath?: string): ToolDefinition[] {
   return [{
     name: 'show_prototype', label: '显示原型',
-    description: '在项目窗口的内置浏览器打开项目 HTML 或 SVG（path）或本机开发服务（url），二选一。省略时查找 prototype/index.html 或设计画廊。返回本会话标签 ID，可用 browser 检查页面。加载完成不代表功能通过。',
+    description: '在项目窗口的内置浏览器打开项目 HTML 或 SVG（path）或本机开发服务（url），二选一。省略时查找 prototype/index.html、已选设计场景或旧版画廊。返回本会话标签 ID，可用 browser 检查页面。加载完成不代表功能通过。',
     promptSnippet: '用内置浏览器打开项目网页，获取当前会话的标签 ID',
     parameters: { type: 'object', properties: {
       path: { type: 'string', description: '项目内 HTML 或 SVG 文件路径' },
@@ -48,8 +48,9 @@ export function createBrowserTools(projectPath?: string): ToolDefinition[] {
       if (!projectPath) throw new Error('当前无项目路径');
       if (input.url !== undefined && input.path !== undefined) throw new Error('path 与 url 只能提供一个');
       const original = join(projectPath, 'prototype', 'index.html');
+      const selected = join(projectPath, '.easymint', 'design', 'showcase.html');
       const preview = input.url !== undefined ? { url: localBrowserUrl(input.url) } :
-        await createAssetPreview(projectPath, input.path ?? (existsSync(original) ? original : join(projectPath, '.easymint', 'design', 'gallery.html')));
+        await createAssetPreview(projectPath, input.path ?? (existsSync(original) ? original : existsSync(selected) ? selected : join(projectPath, '.easymint', 'design', 'gallery.html')));
       signal?.throwIfAborted();
       const owner = ctx.sessionManager.getSessionId();
       const result = await workspace(projectPath, owner).run(owner, { action: 'open', url: preview.url }, undefined, signal);

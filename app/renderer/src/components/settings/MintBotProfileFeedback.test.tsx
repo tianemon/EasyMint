@@ -1,4 +1,5 @@
 // @vitest-environment happy-dom
+import {avatarFixture} from "./mibo-avatar-fixture.test-helper";
 import { act } from "react";
 import {createRoot} from "react-dom/client";
 import {afterEach,beforeEach,expect,it,vi} from "vitest";
@@ -14,7 +15,7 @@ const render=async()=>act(async()=>root.render(<MintBotSettings profile={profile
 beforeEach(async()=>{
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT",true);host=document.body.appendChild(document.createElement("div"));root=createRoot(host);
   profile={...initial};save.mockReset();
-  Object.assign(window,{electronAPI:{mintBot:{
+  Object.assign(window,{electronAPI:{platform:"darwin",mintBot:{...avatarFixture(),
     availability:async()=>({enabled:true}),onChange:()=>()=>{},saveProfile:save,
     providers:async()=>({current:"fixture",configs:{}}),
     models:async()=>["alpha","beta","gamma"].map(id=>({id,label:id,provider:"fixture"})),
@@ -69,21 +70,23 @@ it("saves the name only on submit; a failed save leaves the draft editable and r
   expect(name.value).toBe("New name");expect(btn.disabled).toBe(true);expect(host.querySelector("#mintbot-name-status")).toBeNull();
 });
 
-it("places the appearance button directly below the avatar and keeps switching explicit",async()=>{
-  const changeAppearance=vi.fn(async(id:string)=>id);
-  Object.assign(window.electronAPI.mintBot,{saveAppearance:changeAppearance});
-  const avatar=host.querySelector(".mintbot-profile-row .mintbot-avatar")!;
+it("offers original 2D, SVG presets and a raster upload under the independent avatar",async()=>{
+  const avatar=host.querySelector<HTMLElement>(".mintbot-profile-row .mintbot-avatar")!;
   const trigger=avatar.nextElementSibling as HTMLButtonElement;
-  expect(trigger.textContent).toBe(uiText("mintbot.appearance"));
-  expect(host.textContent).not.toContain("选中其他形象仅编辑设定");
+  expect(trigger.textContent).toBe(uiText("collaboration.changeAvatar"));
+  expect(avatar.style.backgroundImage).toContain("/mibo-idle.png");
+  expect(host.textContent).not.toContain(uiText("mibo.avatar.follow"));
+  expect(host.textContent).not.toContain(uiText("mintbot.appearance"));
   await act(async()=>trigger.click());
   const dialog=document.querySelector('[role="dialog"]')!;
+  const presets = [...dialog.querySelectorAll<HTMLElement>(".mintbot-appearance-grid .mintbot-avatar:not(.mintbot-line-portrait)")];
+  expect(presets).toHaveLength(6);
+  expect(presets.every(preset=>preset.style.backgroundImage.includes(`/${preset.dataset.avatar==="maid"?"mibo":preset.dataset.avatar}-idle.png`))).toBe(true);
+  expect(dialog.querySelectorAll(".mintbot-appearance-grid .mintbot-line-portrait")).toHaveLength(6);
+  expect(dialog.querySelector('input[type=file]')?.getAttribute("accept")).toBe("image/png,image/jpeg,image/webp");
   const cat=dialog.querySelector(".mintbot-appearance-grid button:has([data-avatar='catgirl'])") as HTMLButtonElement;
   await act(async()=>cat.click());
-  expect(changeAppearance).not.toHaveBeenCalled();
-  const confirm=[...dialog.querySelectorAll("button")].find(b=>b.textContent===uiText("mintbot.character.useAppearance"))!;
-  await act(async()=>confirm.click());
-  expect(changeAppearance).toHaveBeenCalledExactlyOnceWith("catgirl");
+  expect(avatar.style.backgroundImage).toContain("/catgirl-idle.png");
   expect(save).not.toHaveBeenCalled();
 });
 
@@ -185,4 +188,20 @@ it("requires independent role authorization rather than host management in both 
   expect(roleButton()).toBeDefined();
   expect(host.querySelector<HTMLInputElement>("#mintbot-settings-name")?.readOnly).toBe(true);
   expect(roleSettings).not.toHaveBeenCalled();
+});
+
+it("puts the MiBo version after all host and connection controls", async () => {
+  Object.assign(window.electronAPI.mintBot, {
+    availability: async () => ({
+      enabled: true,
+      hostUpdate: { instanceId: "fixture", current: "0.2.2", actionable: false, detail: "mibo.update.current" },
+    }),
+    deviceSettings: async () => ({}),
+    devices: async () => [],
+  });
+  await act(async () => root.render(<MiBoSettingsPageContent section="host" chooseStyle={false} />));
+  const content = host.querySelector(".em-settings-mibo-content")!;
+  expect(content.children.length).toBeGreaterThan(1);
+  expect(content.lastElementChild?.querySelector("label")?.textContent).toBe(uiText("mibo.update.heading"));
+  expect(content.lastElementChild?.textContent).toContain("0.2.2");
 });

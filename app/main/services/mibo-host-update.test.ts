@@ -53,12 +53,12 @@ it("accepts only a local complete, well-formed release manifest plus archive",as
 describe("independent MiBo releases", () => {
   const offer = (version: string, candidate = "0.2.1", preview = false) =>
     inspectMiBoUpdate(link, miBoHostRuntime.parse({ ...runtime, version }), candidate, true, record, undefined, preview);
-  it.each(["1.8.0", "1.9.0", "1.9.1", "1.10.0", "1.10.1", "1.10.0-d8907ef31ec2"])("migrates confirmed EM-derived %s", version => {
+  it.each(["1.9.0", "1.9.1", "1.10.0", "1.10.1", "1.10.0-d8907ef31ec2"])("migrates confirmed EM-derived %s", version => {
     expect(offer(version)).toMatchObject({current:version, available:"0.2.1", actionable:true});
     expect(offer(version, "0.2.0")?.available).toBeUndefined();
     expect(offer(version, "0.2.1-dev.1")?.available).toBeUndefined();
   });
-  it.each(["1.7.0", "1.10.2", "1.10.99", "1.11.0", "2.0.0", "1.10.1-rc.1", "mibo/1.10.0", "mibo/0.2.2"])("does not migrate %s", version => {
+  it.each(["1.7.0", "1.8.0", "1.10.2", "1.10.99", "1.11.0", "2.0.0", "1.10.1-rc.1", "mibo/1.10.0", "mibo/0.2.2"])("does not migrate %s", version => {
     expect(offer(version)?.available).toBeUndefined();
   });
   it("keeps old clients from comparing service and desktop versions; presents plain versions to current clients", () => {

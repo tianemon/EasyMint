@@ -9,7 +9,7 @@ import { attachmentCount, attachmentFormat, checkAttachmentSize, textExtensions 
 import { PASTED_TEXT_MAX_BYTES } from "../../shared/pasted-text";
 import { pastedTextStore } from "./pasted-text";
 
-export type SelectedMintBotAttachment = MintBotAttachment & { text?: string; image?: ImageContent; workbook?: string; pastedTextId?: string; pastedTextLength?: number };
+export type SelectedMintBotAttachment = MintBotAttachment & { text?: string; image?: ImageContent; workbook?: string; pastedTextId?: string; pastedTextLength?: number; subagentDocumentLength?: number };
 type Selected = SelectedMintBotAttachment;
 type Format = ReturnType<typeof attachmentFormat>;
 
@@ -59,14 +59,14 @@ export function uploadedAttachment(file: MintBotUpload): Selected {
 }
 
 /** Large pastes are stored as files; they are read by the Bot only when needed. */
-export async function uploadedPastedAttachment(file: MintBotUpload, store = pastedTextStore()): Promise<Selected> {
+export async function uploadedPastedAttachment(file: MintBotUpload, store = pastedTextStore(), draft=false): Promise<Selected> {
   if (file.pastedText !== true || file.type !== "text/plain" || !file.name.toLowerCase().endsWith(".txt")) {
     throw new Error("粘贴文本附件格式无效。");
   }
   const content = Buffer.from(file.data);
   if (content.length > PASTED_TEXT_MAX_BYTES) throw new Error("粘贴文本超过 8 MB，无法转换为附件。");
   const text = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(content);
-  const saved = await store.save(text);
+  const saved = await (draft?store.saveDraft(text):store.save(text));
   const fingerprint = createHash("sha256").update(file.name).update("\0").update(content).digest("hex");
   return { id: saved.id, name: saved.name, fingerprint, pastedTextId: saved.id, pastedTextLength: text.length };
 }
@@ -112,10 +112,27 @@ export function attachmentPrompt(text: string, files: Selected[]) {
   const content = files.map(file => file.image ? { name: file.name, image: true }
     : file.workbook ? { name: file.name, workbookId: file.id, tool: "office_workbook" }
     : file.pastedTextId ? { name: file.name, pastedTextId: file.pastedTextId, length: file.pastedTextLength }
-      : { name: file.name, text: file.text });
+      : file.subagentDocumentLength !== undefined ? { name: file.name, documentId: file.id, length: file.subagentDocumentLength, tool: "read_subagent_document" }
+        : { name: file.name, text: file.text });
   const header = Buffer.from(JSON.stringify({ length: text.length, summary })).toString("base64url");
   const intro = files.some(file => file.pastedTextId) ? pastedAttachmentIntro : attachmentIntro;
   return { text: text + attachmentMarker + header + "]\n" + intro + JSON.stringify(content), images };
+}
+
+/** Used only to match document IDs handed by the host to the live child writer. */
+export function childUploadReferences(text: string): string[] {
+  const start = text.lastIndexOf(attachmentMarker);
+  if (start === -1) return [];
+  const rest = text.slice(start + attachmentMarker.length);
+  const header = /^([\w-]+)\]\n/u.exec(rest);
+  if (!header || !rest.startsWith(attachmentIntro, header[0].length)) return [];
+  try {
+    const meta = JSON.parse(Buffer.from(header[1]!, "base64url").toString("utf8"));
+    if (meta.length !== start) return [];
+    const list: unknown = JSON.parse(rest.slice(header[0].length + attachmentIntro.length).split("\n", 1)[0]!);
+    return Array.isArray(list) ? list.flatMap(item =>
+      typeof item?.documentId === "string" && item?.tool === "read_subagent_document" ? [item.documentId] : []) : [];
+  } catch { return []; }
 }
 
 function attachmentFileNames(body: string, imageCount: number) {

@@ -2,8 +2,6 @@
  * 原型种子模板清单 —— 单一真理源
  *
  * 用途一致但视角不同，别把这三种混起来：
- *   - **播种**（`services/designer-seed.ts`）：把这 4 个文件从 `resources/designer-templates/`
- *     拷进项目的 `.easymint/templates/`
  *   - **主会话选型**（UI设计模式 + task 工具指引）：由主会话在委派时指定用哪个
  *   - **子 Agent 使用**（旧设计任务兼容提示）：只按指定路径 Read，**不自行选型、不翻目录**
  *
@@ -34,7 +32,7 @@ export const DESIGNER_TEMPLATES: DesignerTemplateInfo[] = [
   { file: "template-detail.html", name: "详情页", structure: "返回导航 → 媒体区 → 详情 → 侧栏操作卡片" },
 ];
 
-/** 项目内种子模板目录（相对项目根） */
+/** 历史项目自定义模板目录（相对项目根） */
 export const DESIGNER_TEMPLATE_DIR = ".easymint/templates";
 
 /** Scene contracts are the normal start; explicit templates also support legacy projects. */

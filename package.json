@@ -47,6 +47,7 @@
     "@earendil-works/pi-coding-agent": "1.10.0",
     "@earendil-works/pi-mcp": "1.10.0",
     "@modelcontextprotocol/sdk": "^1.32.2",
+    "@napi-rs/canvas": "0.1.80",
     "archiver": "^8.0.0",
     "bonjour-service": "^1.4.4",
     "cross-spawn": "7.0.6",
@@ -63,6 +64,7 @@
     "protobufjs": "7.6.6",
     "semver": "7.8.5",
     "shell-quote": "^1.12.0",
+    "tar-stream": "3.2.1",
     "undici": "^7.30.2",
     "unzipper": "^0.12.5",
     "ws": "^8.21.3",
@@ -100,6 +102,7 @@
     "katex": "0.19.1",
     "lucide-react": "1.91.0",
     "marked": "^18.0.13",
+    "mathjax-full": "3.2.2",
     "monaco-editor": "^0.56.0",
     "pdfjs-dist": "5.4.296",
     "postcss": "^8.5.28",
@@ -159,6 +162,7 @@
       "app/main/dist/chat-diagram-worker.cjs",
       "app/main/dist/connection-ocr/**/*",
       "node_modules/@anthropic-ai/sandbox-runtime/vendor/**",
+      "node_modules/@napi-rs/canvas*/**",
       "node_modules/@earendil-works/pi-tui/native/**",
       "node_modules/@oh-my-pi/**",
       "node_modules/quickjs-wasi/**"
@@ -213,6 +217,16 @@
       }
     ],
     "mac": {
+      "extraResources": [
+        {
+          "from": "resources/legacy-app-icon",
+          "to": "legacy-app-icon",
+          "filter": [
+            "legacy-light.png",
+            "legacy-dark.png"
+          ]
+        }
+      ],
       "files": [
         "!app/main/dist/windows-{sandbox,mxc}-worker.cjs",
         "!node_modules/@anthropic-ai/sandbox-runtime/vendor/{seccomp,srt-win}/**"
@@ -238,7 +252,18 @@
       "icon": "assets/icon-volume.icns"
     },
     "win": {
-      "extraResources": [{ "from": "assets/icon.ico", "to": "EasyMint-icon-v2.ico" }],
+      "extraResources": [
+        { "from": "assets/icon.ico", "to": "EasyMint-icon-v3.ico" },
+        { "from": "assets/icon-dark.ico", "to": "EasyMint-icon-v3-dark.ico" },
+        {
+          "from": "resources/legacy-app-icon/EasyMint-icon-legacy-light.ico",
+          "to": "legacy-app-icon/EasyMint-icon-legacy-light.ico"
+        },
+        {
+          "from": "resources/legacy-app-icon/EasyMint-icon-legacy.ico",
+          "to": "legacy-app-icon/EasyMint-icon-legacy.ico"
+        }
+      ],
       "files": [
         "!node_modules/@anthropic-ai/sandbox-runtime/vendor/seccomp/**",
         "!node_modules/@anthropic-ai/sandbox-runtime/vendor/srt-win/!(${arch})/srt-win.exe"
@@ -260,6 +285,14 @@
     "beforePack": "scripts/prepare-windows-runtime.cjs",
     "afterPack": "scripts/after-pack.cjs",
     "linux": {
+      "extraResources": [
+        { "from": "assets/icon-dark.png", "to": "icon-dark.png" },
+        {
+          "from": "resources/legacy-app-icon",
+          "to": "legacy-app-icon",
+          "filter": ["legacy-desktop-light.png", "legacy-desktop-dark.png"]
+        }
+      ],
       "files": [
         "!app/main/dist/windows-{sandbox,mxc}-worker.cjs",
         "!node_modules/@anthropic-ai/sandbox-runtime/vendor/srt-win/**",

@@ -206,6 +206,7 @@ export class RemoteClient {
     for (const listener of this.addressListeners) listener(address);
   }
   private revokedListeners = new Set<() => void>();
+  private pairingCheckListeners = new Set<() => void>();
   private eventListeners = new Set<(event: RemoteEvent, envelope: RemoteEnvelope) => void>();
 
   constructor(private readonly credential: PcCredential) {
@@ -216,6 +217,12 @@ export class RemoteClient {
   onPairingRevoked(listener: () => void): () => void {
     this.revokedListeners.add(listener);
     return () => this.revokedListeners.delete(listener);
+  }
+
+  /** A rejected handshake is only a hint: the address has not proved its identity. */
+  onPairingCheck(listener: () => void): () => void {
+    this.pairingCheckListeners.add(listener);
+    return () => this.pairingCheckListeners.delete(listener);
   }
 
   onStatus(listener: (status: Status) => void): () => void {
@@ -243,6 +250,7 @@ export class RemoteClient {
 
   private async establish(signal: AbortSignal): Promise<void> {
     this.emitStatus('connecting');
+    let pairingCheck = false;
     let connected: { socket: WebSocket; value: string; address: string };
     try {
       connected = await connectAny(this.credential.addresses, this.credential.port, socket => {
@@ -262,7 +270,11 @@ export class RemoteClient {
             resolve(connectionId);
           };
           socket.onerror = fail;
-          socket.onclose = fail;
+          socket.onclose = (event) => {
+            if (event.code === 1008 && (event.reason === 'unknown device' || event.reason === 'authentication failed'))
+              pairingCheck = true;
+            fail();
+          };
           try {
             socket.send(JSON.stringify({ type: 'mobile-hello', deviceId: this.credential.deviceId,
               deviceName: this.credential.deviceName, connectionId, nonce,
@@ -273,6 +285,7 @@ export class RemoteClient {
     } catch (error) {
       if (signal.aborted) throw error;
       this.emitStatus('disconnected');
+      if (pairingCheck) for (const listener of this.pairingCheckListeners) listener();
       this.scheduleReconnect();
       throw error;
     }

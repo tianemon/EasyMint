@@ -14,9 +14,7 @@ import { resolveThinkingLevel } from "@shared/thinking-levels";
 import { appText, uiText, useUiLocale } from "../../lib/i18n";
 import { thinkingLevelLabel } from "../../lib/thinking-options";
 import type { ConnectionTarget, MiBoSettingsSection } from "../../lib/settings-navigation";
-import { petAvatar } from "@shared/mibo-pet";
-import { MiBoAvatar } from "../MiBoAvatar";
-import { MiBoAppearancePicker } from "./MiBoAppearancePicker";
+import { MiBoChatAvatarSettings } from "./MiBoChatAvatarSettings";
 import { Select } from "../Select";
 import { PromptEditorDialog } from "../PromptEditorDialog";
 import { toast } from "../ui/Toast";
@@ -32,8 +30,8 @@ import { MiBoConnectionsSettings } from "./MiBoConnectionsSettings";
 import { MintBotWebSettings } from "./MintBotWebSettings";
 import { ProviderList } from "./ProviderSettings";
 
-type Section = Exclude<MiBoSettingsSection, "host">;
-const sections: Section[] = ["general", "personalization", "desktop", "glow", "models", "voice", "connections", "devices"];
+type Section = MiBoSettingsSection;
+const sections: Section[] = ["general", "personalization", "desktop", "glow", "models", "voice", "connections", "host", "devices"];
 
 function MiBoComposerGlowSettings() {
   const saved=useSettingsStore(s=>s.miboComposerGlow);
@@ -157,7 +155,6 @@ function GeneralSettings({ profile, chooseStyle, reachable, editable, canEditRol
   const [nameError,setNameError] = useState("");
   useEffect(()=>{setSavedName(profile.name);},[profile.name]);
   const nameDirty=editable && name !== undefined && name.trim() !== savedName;
-  const style = petAvatar(profile.style);
 
   async function saveName() {
     if (!nameDirty || saving || !name?.trim()) return;
@@ -177,10 +174,7 @@ function GeneralSettings({ profile, chooseStyle, reachable, editable, canEditRol
   return <>
     {!editable && <p role="status">{uiText(reachable ? "mintbot.settingsNeedsManager" : "mintbot.linkOffline")}</p>}
     <div className="mintbot-profile-row">
-      <div className="flex shrink-0 flex-col items-center gap-2">
-        <MiBoAvatar style={style} size={56} />
-        <MiBoAppearancePicker initiallyOpen={chooseStyle} style={profile.style} disabled={!reachable||saving} managerId={editable?instanceId:undefined}/>
-      </div>
+      <MiBoChatAvatarSettings initiallyOpen={chooseStyle} style={profile.style}/>
       <form className="mintbot-setting-field flex-1" onSubmit={event => { event.preventDefault(); void saveName(); }}>
         <label htmlFor="mintbot-settings-name">{uiText("ui.MintBot.name")}</label>
         <div className="flex items-end gap-3">
@@ -325,20 +319,20 @@ function ModelSettings({ profile, instanceId }: { profile: MintBotProfile; insta
   </>;
 }
 
-export function MintBotSettings({ profile, chooseStyle = false, reachable, canManage = true, canEditRole = false, openVoice = false, instanceId }: {
-  profile: MintBotProfile; chooseStyle?: boolean; reachable: boolean; canManage?: boolean; canEditRole?: boolean; openVoice?: boolean; instanceId?: string;
+export function MintBotSettings({ profile, chooseStyle = false, reachable, canManage = true, canEditRole = false, openVoice = false, openHost = false, instanceId }: {
+  profile: MintBotProfile; chooseStyle?: boolean; reachable: boolean; canManage?: boolean; canEditRole?: boolean; openVoice?: boolean; openHost?: boolean; instanceId?: string;
 }) {
   useUiLocale();
-  const [section, setSection] = useState<Section>(openVoice?"voice":"general");
+  const [section, setSection] = useState<Section>(openHost?"host":openVoice?"voice":"general");
   return <section className="mintbot-settings em-flat-fields" aria-label={uiText("ui.MintBot.settings")}>
     <nav className="mintbot-settings-nav" aria-label={uiText("ui.MintBot.settings")}>
       {sections.map(item => <button type="button" key={item} className="em-hover-control"
         aria-current={section === item ? "page" : undefined} onClick={() => setSection(item)}>
-        {uiText("mintbot.settingsSection." + item)}
+        {uiText(item==="host"?"settings.workspace.host":"mintbot.settingsSection." + item)}
       </button>)}
     </nav>
     <div className="mintbot-settings-body">
-      <h2>{uiText("mintbot.settingsSection." + section)}</h2>
+      <h2>{uiText(section==="host"?"settings.workspace.host":"mintbot.settingsSection." + section)}</h2>
       {section === "general" && <MiBoHostUpdateSettings />}
       <SectionContent section={section} profile={profile} chooseStyle={chooseStyle} reachable={reachable} canManage={canManage} canEditRole={canEditRole} instanceId={instanceId} legacy />
     </div>
@@ -346,15 +340,15 @@ export function MintBotSettings({ profile, chooseStyle = false, reachable, canMa
 }
 
 
-function SectionContent({section,profile,chooseStyle=false,reachable,canManage,canEditRole,instanceId,connection,onGuidedChat,legacy=false}: {
-  section: MiBoSettingsSection; profile: MintBotProfile; chooseStyle?: boolean; reachable: boolean; canManage: boolean; canEditRole: boolean; instanceId?: string; connection?: ConnectionTarget; onGuidedChat?: () => void; legacy?: boolean;
+function SectionContent({section,profile,chooseStyle=false,reachable,canManage,canEditRole,instanceId,connection,onGuidedChat,initialHostAdd,onHostAddOpened,legacy=false}: {
+  section: MiBoSettingsSection; profile: MintBotProfile; chooseStyle?: boolean; reachable: boolean; canManage: boolean; canEditRole: boolean; instanceId?: string; connection?: ConnectionTarget; onGuidedChat?: () => void; initialHostAdd?: "ssh"; onHostAddOpened?: () => void; legacy?: boolean;
 }) {
   const voiceApi=window.electronAPI.mintBot.voiceAlpha;
   return <>
     {section === "host" && <>
       <MintBotControls />
+      <MiBoDeviceSettings reachable={reachable} section="host" onGuidedChat={onGuidedChat} initialHostAdd={initialHostAdd} onHostAddOpened={onHostAddOpened} />
       <MiBoHostUpdateSettings />
-      <MiBoDeviceSettings reachable={reachable} section="host" />
     </>}
       {section === "general" && <>
         <GeneralSettings instanceId={instanceId} profile={profile} chooseStyle={chooseStyle} reachable={reachable} editable={reachable && canManage} canEditRole={reachable && canEditRole} />
@@ -378,7 +372,7 @@ function SectionContent({section,profile,chooseStyle=false,reachable,canManage,c
 }
 
 const fallbackProfile = {name: DEFAULT_MINTBOT_NAME, style: DEFAULT_MINTBOT_STYLE};
-export function MiBoSettingsPageContent({section,chooseStyle,connection,onGuidedChat}: {onGuidedChat?:()=>void;section:MiBoSettingsSection;chooseStyle:boolean;connection?:ConnectionTarget}) {
+export function MiBoSettingsPageContent({section,chooseStyle,connection,onGuidedChat,initialHostAdd,onHostAddOpened}: {initialHostAdd?:"ssh";onHostAddOpened?:()=>void;onGuidedChat?:()=>void;section:MiBoSettingsSection;chooseStyle:boolean;connection?:ConnectionTarget}) {
   const api = window.electronAPI.mintBot;
   const [state,setState]=useState<{availability:MintBotAvailability;profile:MintBotProfile}>();
   const [error,setError]=useState("");
@@ -416,7 +410,7 @@ export function MiBoSettingsPageContent({section,chooseStyle,connection,onGuided
   return <div className="em-flat-fields em-settings-mibo-content">
     {section==="connections" && canManage && link?.state==="needs-model" &&
       <p role="status" className="px-3 text-xs text-text-secondary">{uiText("mintbot.linkNeedsModel")}</p>}
-    <SectionContent onGuidedChat={link?.state==="connected"?onGuidedChat:undefined} connection={connection} key={link?.instanceId ?? "local"} section={section} profile={profile}
+    <SectionContent initialHostAdd={initialHostAdd} onHostAddOpened={onHostAddOpened} onGuidedChat={link?.state==="connected"?onGuidedChat:undefined} connection={connection} key={link?.instanceId ?? "local"} section={section} profile={profile}
       reachable={reachable} canManage={canManage} canEditRole={link ? link.access?.editRole===true : true} instanceId={link?.instanceId} chooseStyle={chooseStyle}/>
   </div>;
 }

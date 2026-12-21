@@ -208,7 +208,7 @@ export async function parentSubagents(cwd: string, parentId: string, checkProjec
         // No delegation registration, taskId, progress callback or parent completion.
         const inherited = parentSettings?.();
         const result = await runSingleSubagent({ cwd, directory, store, agentDir: path.join(emHome(), "agent"),
-          task: prompt.text, followUp: { manager, parentId, check, images: prompt.images, stream }, sessionDir: path.dirname(source.file),
+          task: prompt.text, followUp: { manager, parentId, check, images: prompt.images, documents: prompt.documents, stream }, sessionDir: path.dirname(source.file),
           parentProvider: inherited?.provider, parentModel: inherited?.model,
           parentThinkingLevel: inherited?.thinking ?? manager.buildSessionProjection().thinkingLevel, preparedRole: prepared,
           signal: controller.signal, permissionMode: mode, getPermissionMode: liveMode,

@@ -159,3 +159,21 @@ it("keeps output preference independent from the immutable collaboration selecti
   expect(() => cache.writeClientCache("session", { outputMode: "wrong" as never })).toThrow();
   expect(cache.readCache("session")?.outputMode).toBe("standard");
 });
+
+it("ages out orphan composer state without deleting a real imported ID with the same prefix", async () => {
+  const dir = path.join(isolated.root, "agent", "sessions", "project");
+  fs.mkdirSync(dir, { recursive: true });
+  const id = "__new_restored";
+  fs.writeFileSync(path.join(dir, "renamed.jsonl"), JSON.stringify({
+    type: "session", version: 3, id, timestamp: new Date().toISOString(), cwd: "/fixture",
+  }) + "\n");
+  const now = Date.now();
+  for (const sessionId of [id, "__new_orphan", "__new_active"]) cache.writeCache(sessionId, { model: "kept" });
+  const old = new Date(now - 25 * 60 * 60 * 1000);
+  for (const name of [id, "__new_orphan"])
+    fs.utimesSync(path.join(isolated.root, "session-cache", name + ".json"), old, old);
+  expect(await cache.cleanupOrphanCaches(now)).toBe(1);
+  expect(cache.readCache(id)?.model).toBe("kept");
+  expect(cache.readCache("__new_active")?.model).toBe("kept");
+  expect(cache.readCache("__new_orphan")).toBeNull();
+});

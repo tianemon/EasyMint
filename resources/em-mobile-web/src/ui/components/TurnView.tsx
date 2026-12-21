@@ -5,6 +5,8 @@ import { formatUsage } from '../../core/messages';
 import { Icon, ToolIcon } from './icons';
 import { ToolCard } from './ToolCard';
 import { MarkdownView } from './markdown/MarkdownView';
+import { ChatCopy } from './ChatCopy';
+import { ChatAttachment } from './ChatAttachment';
 
 function ThinkingBlock({ text, running }: { text: string; running: boolean }): React.ReactElement {
   const [open, setOpen] = useState(false);
@@ -16,7 +18,7 @@ function ThinkingBlock({ text, running }: { text: string; running: boolean }): R
         {running && <span className="thinking-running">…</span>}
         <Icon name={open ? 'chevronDown' : 'chevron'} size={11} />
       </button>
-      {open && <div className="thinking-body">{text}</div>}
+      {open && <div className="thinking-body"><MarkdownView text={text} /></div>}
     </div>
   );
 }
@@ -27,6 +29,14 @@ function ProcessItems({ items, running, live }: { items: ProcessItem[]; running:
       {items.map((item) => {
         if (item.kind === 'thinking') return <ThinkingBlock key={item.key} text={item.text} running={item.running} />;
         if (item.kind === 'commentary') return <MarkdownView key={item.key} text={item.text} />;
+        if (item.kind === 'images') return <div className="chat-process-images" key={item.key}>
+          <span>图片 · {item.previews.count} 张</span>
+          {!!item.previews.images.length && <div className="user-attachments">
+            {item.previews.images.map((image) => <ChatAttachment key={image.id} item={image} />)}
+          </div>}
+          {item.previews.count > item.previews.images.length &&
+            <span className="chat-detail-hint">{item.previews.count - item.previews.images.length} 张未收到图片内容</span>}
+        </div>;
         return <ToolCard key={item.key} tool={item.tool} live={live} />;
       })}
       {running && <span className="turn-process-running" />}
@@ -35,8 +45,8 @@ function ProcessItems({ items, running, live }: { items: ProcessItem[]; running:
 }
 
 function TextPiece({ piece, active }: { piece: Extract<TurnPiece, { kind: 'text' }>; active: boolean }): React.ReactElement {
-  // 流式期间最后一条正文用轻量纯文本预览；turn_end 后（active=false）在 rAF 内切 Markdown 富渲染。
-  if (piece.tail && active) return <div className="plain-preview">{piece.text}</div>;
+  // 流式与完成态使用同一解析器。
+  if (piece.tail && active) return <div className="plain-preview"><MarkdownView text={piece.text} streaming /></div>;
   return <MarkdownView text={piece.text} />;
 }
 
@@ -48,6 +58,7 @@ export function TurnView({ turn }: { turn: TurnData }): React.ReactElement {
   const processPieces = turn.pieces.filter((piece): piece is Extract<TurnPiece, { kind: 'process' }> => piece.kind === 'process');
   const textPieces = turn.pieces.filter((piece): piece is Extract<TurnPiece, { kind: 'text' }> => piece.kind === 'text');
   const conclusions = turn.conclusion;
+  const reply = turn.active ? '' : (conclusions.length ? conclusions : textPieces).map((item) => item.text).join('\n\n');
 
   const processBlock = (bounded: boolean): React.ReactElement => (
     <div className={`turn-process${bounded ? ' is-bounded' : ''}${expanded ? ' is-expanded' : ''}`}>
@@ -93,6 +104,7 @@ export function TurnView({ turn }: { turn: TurnData }): React.ReactElement {
       {conclusions.map((item) => <MarkdownView key={item.key} text={item.text} />)}
 
       {turn.usage && <div className="turn-usage">{formatUsage(turn.usage)}</div>}
+      {reply && <ChatCopy text={reply} label="复制回复" />}
     </div>
   );
 }

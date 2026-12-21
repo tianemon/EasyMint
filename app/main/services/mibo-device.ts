@@ -25,6 +25,7 @@ import { openMiBoFile } from "./mibo-file-source";
 import { bindProjectDirectory, sameProjectDirectory } from "./project-directory";
 import { uploadMiBoFile } from "./mibo-file-wire";
 import { watchMiBoDevice } from "./mibo-link";
+import {deviceReceiptPage,deviceReceiptPreview,receiptPageRequest} from "./mibo-device-receipt";
 import { readMiBoDeviceStatus, supportsMiBoDeviceStatus } from "./mibo-device-status";
 
 const projectKey = z.string().min(1).max(500);
@@ -47,7 +48,7 @@ export function miBoDevice(connection: MiBoConnection, store: Store, projects: P
   let statusLifecycle = new AbortController();
   let fileLifecycle = new AbortController();
   const ordinaryFiles=ordinaryDeviceFiles(()=>stopped?undefined:grants.fileGrant());
-  const changedRows = new Map<string, string>();
+  const changedRows = new Map<string,{state:MintBotTaskRun["state"];signature:string}>();
 
   function allowed(projectId: string, enabled = grants.read()) {
     if (enabled && projects.list().some(project => project.id === projectId && project.exists)) return projects.get(projectId);
@@ -60,12 +61,14 @@ export function miBoDevice(connection: MiBoConnection, store: Store, projects: P
   const ledger = new MintBotHandoff(path.join(root, "tasks.json"), () => {
     if (stopped || !link.online()) return;
     const snapshot = grants.read();
-    for (const row of ledger.all()) {
-      if (row.kind !== "session" || !row.projectId || !allowed(row.projectId, snapshot)) continue;
-      const value = publicTask(row);
+    for (const row of ledger.deviceRuns()) {
+      if (!row.projectId || !allowed(row.projectId, snapshot)) continue;
+      const previous=changedRows.get(row.runId);
+      if(previous?.state===row.state&&["result","failed","stopped","interrupted"].includes(row.state))continue;
+      const value = deviceReceiptPreview(row);
       const signature = JSON.stringify(value);
-      if (changedRows.get(row.runId) !== signature) {
-        changedRows.set(row.runId, signature);
+      if (previous?.signature !== signature) {
+        changedRows.set(row.runId,{state:row.state,signature});
         link.report(value);
       }
     }
@@ -81,11 +84,6 @@ export function miBoDevice(connection: MiBoConnection, store: Store, projects: P
     }, changed: () => {},
   });
 
-  function publicTask(row: MintBotTaskRun) {
-    return { projectId: row.projectId, sessionId: row.sessionId, runId: row.runId,
-      state: row.state, basis: row.reports?.filter(report=>report.kind==="final").at(-1)?.version, result: row.result?.slice(0, 24000), error: row.error?.slice(0, 2000), reports: row.reports?.filter(report => report.kind === "progress" || report.kind === "finding").slice(-8)
-        .map(report => ({ id:report.id, text:report.text.slice(0,8000), kind:report.kind, version:report.version })) };
-  }
   function requireWork(id: string) {
     if (stopped || !allowed(id)) throw new Error("本机未授权 MiBo 管理该项目。");
   }
@@ -166,8 +164,8 @@ export function miBoDevice(connection: MiBoConnection, store: Store, projects: P
         const args = sendTask.parse(payload);
         requireWork(args.projectId);
         const receipt = await (action === "send" ? local.send(args, signal) : local.follow!(args, signal));
-        const run = ledger.all().find(row => row.runId === args.operationId);
-        return { receipt, run: run && publicTask(run) };
+        const [run] = ledger.deviceRuns(args.projectId,args.operationId);
+        return { receipt, run: run && deviceReceiptPreview(run) };
       }
       case "ordinary-file-write":
         return saveDeviceDocument(root, () => stopped ? undefined : grants.documentGrant(), payload, expiresAt, signal);
@@ -208,9 +206,18 @@ export function miBoDevice(connection: MiBoConnection, store: Store, projects: P
         } finally {await source.handle.close();}
       }
       case "receipt": {
-        const { runId, projectId } = z.object({ runId: z.uuid(), projectId: projectKey }).strict().parse(payload);
+        const { runId, projectId, fullReceipt } = z.object({ runId: z.uuid(), projectId: projectKey,
+          fullReceipt:receiptPageRequest.optional() }).strict().parse(payload);
         requireWork(projectId);
-        const run = ledger.all().find(row => row.runId === runId && row.projectId === projectId);
+        signal.throwIfAborted();
+        const [run] = ledger.deviceRuns(projectId,runId);
+        if(fullReceipt){
+          if(!run)throw new Error("找不到该项目的任务回执。");
+          const page=deviceReceiptPage(run,fullReceipt);
+          signal.throwIfAborted();
+          requireWork(projectId);
+          return page;
+        }
         if (run?.sessionId && !submissions.has(runId) && !turns.has(runId) &&
           ["recorded", "queued", "submitted", "received", "running", "uncertain"].includes(run.state)) {
           const project = allowed(projectId);
@@ -218,8 +225,8 @@ export function miBoDevice(connection: MiBoConnection, store: Store, projects: P
           requireWork(projectId);
           if (proof) ledger.transition({runId,...proof.outcome},proof.basis);
         }
-        const current = ledger.all().find(row => row.runId === runId);
-        return current && publicTask(current);
+        const [current] = ledger.deviceRuns(projectId,runId);
+        return current && deviceReceiptPreview(current);
       }
       case "stop": {
         const { runId, projectId } = z.object({ runId: z.uuid(), projectId: projectKey }).strict().parse(payload);

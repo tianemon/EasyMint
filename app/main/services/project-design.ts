@@ -11,7 +11,7 @@ import { updatePrototypeHtml } from "./project-design-html";
 const DIR = '.easymint/design';
 const hash = (text: string) => createHash('sha256').update(text).digest('hex');
 const read = (file: string) => fs.existsSync(file) ? fs.readFileSync(file, 'utf8') : null;
-const allowed = (relative: string) => relative === 'prototype/index.html' || relative === '.easymint/project-profile.json' || /^\.easymint\/design\/(?:visual-spec\.json|theme\.css|components\.css|runtime\.js|native-tokens\.json|LIQUID-(?:GLASS|USAGE)\.md|liquid-material\.agsl|liquid-material-source\.ts|liquid-webgl\.ts|liquid-android-reference\.kt|liquid-(?:app|template)-preset\.json|PORTING\.md|gallery\.html|showcase(?:-mobile)?\.html|scene-source\.html|scene-contract\.json|DESIGN\.md|motion\.html|manifest\.json|templates\/template-(?:landing|dashboard|form|detail)\.html)$/.test(relative);
+const allowed = (relative: string) => relative === 'prototype/index.html' || relative === '.easymint/project-profile.json' || /^\.easymint\/design\/(?:visual-spec\.json|theme\.css|components\.css|runtime\.js|native-tokens\.json|LIQUID-(?:GLASS|USAGE)\.md|liquid-material\.agsl|liquid-material-source\.ts|liquid-webgl\.ts|liquid-android-reference\.kt|liquid-(?:app|template)-preset\.json|PORTING\.md|gallery\.html|export-(?:web|mobile)\.html|showcase(?:-mobile)?\.html|scene-source\.html|scene-contract\.json|DESIGN\.md|motion\.html|manifest\.json|templates\/template-(?:landing|dashboard|form|detail)\.html)$/.test(relative);
 function target(root: string, relative: string): string {
     if (!allowed(relative))
         throw new Error('Invalid managed design path');
@@ -112,7 +112,15 @@ export function safeProjectDesignSection(root: string, readOnly = false): string
         return `\n<easymint_project_visual>\n项目视觉约束暂不可用：${reason} 对普通对话继续处理；如果任务涉及设计或界面，先告知用户视觉约束未生效，检查现有项目文件并保留用户改动，不要假定默认视觉方案或擅自覆盖、删除设计资源。\n</easymint_project_visual>\n`;
     }
 }
-export function saveProjectDesign(root: string, selection: VisualSelection, platformSpec?: string, resources = getResourcesDir(), retainRollback?: (rollback: () => void) => void): VisualSpec {
+/** Optional, portable outputs. Reading a spec or entering design mode never creates them. */
+export const designOutputs = [...VISUAL_LAYOUTS, 'gallery', 'export-web', 'export-mobile', 'liquid-kit'] as const;
+export type DesignOutput = (typeof designOutputs)[number];
+export function designOutputPath(kind: DesignOutput): string {
+    if (kind === 'liquid-kit') return `${DIR}/LIQUID-USAGE.md`;
+    if (kind === 'gallery' || kind === 'export-web' || kind === 'export-mobile') return `${DIR}/${kind}.html`;
+    return `${DIR}/templates/template-${kind}.html`;
+}
+export function saveProjectDesign(root: string, selection: VisualSelection, platformSpec?: string, resources = getResourcesDir(), retainRollback?: (rollback: () => void) => void, output?: DesignOutput): VisualSpec {
     root = path.resolve(root);
     if (!fs.statSync(root).isDirectory())
         throw new Error('Project directory does not exist');
@@ -130,12 +138,22 @@ export function saveProjectDesign(root: string, selection: VisualSelection, plat
     files.set(`${DIR}/components.css`, assets.css);
     files.set(`${DIR}/runtime.js`, assets.runtime);
     files.set(`${DIR}/native-tokens.json`, JSON.stringify({ schemaVersion: 1, source: 'visual-spec.json', platforms: spec.selection.targets, primitive: spec.primitive, semantic: spec.semantic, components: resolvedComponents(spec), states: spec.states, material: { ...spec.material, ...(spec.selection.styleId === 'liquid-glass' ? { liquidGlass: LIQUID_PRESETS.app.parameters } : {}) } }, null, 2) + '\n');
-    files.set(`${DIR}/PORTING.md`, '# Visual implementation contract\n\nWeb/Electron: reuse theme.css, components.css and runtime.js. Read DESIGN.md and scene-contract.json first. Read scene-source.html for the matching markup and use showcase.html and showcase-mobile.html to preview both sizes. In preset mode they are the selected complete product scene: reuse its defining layout, useful controls and material layers. In brief mode they are an optional neutral base; the user brief determines composition, materials and motion, including whether animation is needed. Templates and gallery are legacy compatibility starters, not the selected direction. There is no per-style motion destination. Link the project-relative files from a prototype, or use the standalone showcase files when a single HTML file is needed. Preserve the CSS classes, component states and material layers.\n\nNative Flutter/SwiftUI/Compose/React Native: the HTML showcase is a visual and interaction reference, not an implementation to copy. Use native-tokens.json as the decision source. Translate semantic colors, typography, spacing, radii, shadows and component states into the target toolkit; prefer platform navigation, controls and motion over reproducing DOM structure. Do not copy CSS strings into native properties. Declare unsupported effects instead of silently switching styles; provide the actual target preview before claiming parity.\n\n| Web effect | Native treatment |\n| --- | --- |\n| glass / liquid-glass blur and refraction | system material or blur+tint, with a declared fallback; refraction only when the target can draw it |\n| claymorphism / skeuomorphism layered shadows and texture | native elevation/shadow layers and asset textures |\n| retro print grain / halftone | static texture asset, not a runtime CSS filter |\n| tech canvas / 3D scan | simplified static or native-rendered equivalent; declare unsupported motion |\n\nTo change an existing prototype layout, merge its content into the matching generated template first, keeping data-easymint-root and data-layout, then call set_project_design with that layout. This adoption is checked before saving.\n\nUpdate appearance through set_project_design. It preserves edited managed files by reporting a conflict. User overrides belong in a separate project stylesheet, not in the generated theme. Brand references are inspirations; use the same available font stack in preview and implementation.\n');
+    files.set(`${DIR}/PORTING.md`, '# Visual implementation contract\n\nWeb/Electron: reuse theme.css, components.css and runtime.js. Read DESIGN.md and scene-contract.json first. Read scene-source.html for the matching markup and use showcase.html and showcase-mobile.html to preview both sizes. In preset mode they are the selected complete product scene: reuse its defining layout, useful controls and material layers. In brief mode they are an optional neutral base; the user brief determines composition, materials and motion, including whether animation is needed. Templates and gallery are legacy compatibility starters, not the selected direction. There is no per-style motion destination. Link the project-relative files from a prototype, or request set_project_design(output: export-web or export-mobile) for a self-contained HTML file. Preserve the CSS classes, component states and material layers.\n\nNative Flutter/SwiftUI/Compose/React Native: the HTML showcase is a visual and interaction reference, not an implementation to copy. Use native-tokens.json as the decision source. Translate semantic colors, typography, spacing, radii, shadows and component states into the target toolkit; prefer platform navigation, controls and motion over reproducing DOM structure. Do not copy CSS strings into native properties. Declare unsupported effects instead of silently switching styles; provide the actual target preview before claiming parity.\n\n| Web effect | Native treatment |\n| --- | --- |\n| glass / liquid-glass blur and refraction | system material or blur+tint, with a declared fallback; refraction only when the target can draw it |\n| claymorphism / skeuomorphism layered shadows and texture | native elevation/shadow layers and asset textures |\n| retro print grain / halftone | static texture asset, not a runtime CSS filter |\n| tech canvas / 3D scan | simplified static or native-rendered equivalent; declare unsupported motion |\n\nTo change an existing prototype layout, request its layout via set_project_design(output) to generate only that standalone template, then merge its content, keeping data-easymint-root and data-layout, then call set_project_design with that layout. This adoption is checked before saving.\n\nUpdate appearance through set_project_design. It preserves edited managed files by reporting a conflict. User overrides belong in a separate project stylesheet, not in the generated theme. Brand references are inspirations; use the same available font stack in preview and implementation.\n');
     const title = spec.selection.projectName || path.basename(root);
-    files.set(`${DIR}/showcase.html`, renderVisualDocument(spec, assets, { layout: 'showcase', title }));
+    // Old saves already promised these exact paths as standalone exports. Only compact
+    // newly created/previously linked previews: existing consumers may copy a single file.
+    const linkedPreview = (file: string) => !before(`${DIR}/${file}`)?.includes('<style data-easymint-components>');
+    files.set(`${DIR}/showcase.html`, renderVisualDocument(spec, assets, { layout: 'showcase', title, linkProjectAssets: linkedPreview('showcase.html') }));
     files.set(`${DIR}/scene-source.html`, renderVisualDocument(spec, assets, { layout: 'showcase', title, linkProjectAssets: true }));
-    files.set(`${DIR}/showcase-mobile.html`, renderVisualDocument(spec, assets, { layout: 'showcase', device: 'mobile', title }));
-    if (spec.selection.styleId === 'liquid-glass') {
+    files.set(`${DIR}/showcase-mobile.html`, renderVisualDocument(spec, assets, { layout: 'showcase', device: 'mobile', title, linkProjectAssets: linkedPreview('showcase-mobile.html') }));
+    // Once an output has been explicitly materialized, maintain it in place while it exists.
+    // Do not recreate old user-deleted exports. Unmanaged existing files retain conflict protection.
+    const wanted = (kind: DesignOutput) => output === kind ||
+        (Object.hasOwn(manifest.files, designOutputPath(kind)) && before(designOutputPath(kind)) !== null);
+    for (const kind of ['export-web','export-mobile'] as const) if (wanted(kind))
+        files.set(designOutputPath(kind), renderVisualDocument(spec, assets, {layout:'showcase', title, device:kind==='export-mobile'?'mobile':'web'}));
+    if (output==='liquid-kit' && spec.selection.styleId!=='liquid-glass') throw new Error('Liquid Glass reference kit requires the liquid-glass visual style');
+    if (spec.selection.styleId === 'liquid-glass' && wanted('liquid-kit')) {
         const materialRoot = path.join(resources, 'visual-design');
         for (const [source, destination] of [
             ['liquid-usage.md','LIQUID-USAGE.md'],
@@ -146,12 +164,14 @@ export function saveProjectDesign(root: string, selection: VisualSelection, plat
         ]) files.set(`${DIR}/${destination}`, fs.readFileSync(path.join(materialRoot, source!), 'utf8'));
         files.set(`${DIR}/liquid-material-source.ts`, fs.readFileSync(path.join(materialRoot, 'liquid-material-source.txt'), 'utf8'));
         files.set(`${DIR}/liquid-webgl.ts`, fs.readFileSync(path.join(materialRoot, 'liquid-webgl-source.txt'), 'utf8'));
-        files.set(`${DIR}/PORTING.md`, files.get(`${DIR}/PORTING.md`)! + '\nLiquid Glass: read LIQUID-USAGE.md before choosing an implementation. WebGL 2 suits directly rendered backgrounds; dynamic DOM capture can lag and may need a frosted fallback. Android AGSL source and the shared kernel are supplied; iOS 26+ can use native system glass with a declared fallback. Harmony native requires a separate platform implementation.\n');
+    }
+    if (spec.selection.styleId === 'liquid-glass') {
+        files.set(`${DIR}/PORTING.md`, files.get(`${DIR}/PORTING.md`)! + '\nLiquid Glass: request set_project_design(output: liquid-kit) only when source integration needs the portable kit, then read LIQUID-USAGE.md before choosing an implementation. WebGL 2 suits directly rendered backgrounds; dynamic DOM capture can lag and may need a frosted fallback. Android AGSL source and the shared kernel are supplied; iOS 26+ can use native system glass with a declared fallback. Harmony native requires a separate platform implementation.\n');
     }
     files.set(`${DIR}/scene-contract.json`, JSON.stringify(createSceneContract(spec), null, 2)+'\n');
     files.set(`${DIR}/DESIGN.md`, sceneImplementationGuide(spec));
-    files.set(`${DIR}/gallery.html`, renderVisualDocument(spec, assets, { layout: 'gallery', title }));
-    for (const layout of VISUAL_LAYOUTS)
+    if (wanted('gallery')) files.set(`${DIR}/gallery.html`, renderVisualDocument(spec, assets, { layout: 'gallery', title }));
+    for (const layout of VISUAL_LAYOUTS) if (wanted(layout))
         files.set(`${DIR}/templates/template-${layout}.html`, renderVisualDocument(spec, assets, { layout, title }));
     const profileFile = '.easymint/project-profile.json';
     const oldProfile = before(profileFile);
@@ -167,7 +187,7 @@ export function saveProjectDesign(root: string, selection: VisualSelection, plat
         const updated = updatePrototypeHtml(prototype, {
             root, previous: parseVisualSpec(JSON.parse(oldSpec)), next: spec,
             resources: ([['theme','style','theme.css'],['components','style','components.css'],['runtime','script','runtime.js']] as const).map(([marker,tag,file]) => ({ marker,tag,file,before:before(`${DIR}/${file}`),after:files.get(`${DIR}/${file}`)! })),
-            templates: [...VISUAL_LAYOUTS.map(layout => ({ before: before(`${DIR}/templates/template-${layout}.html`) ?? '', after: files.get(`${DIR}/templates/template-${layout}.html`)! })), { before: before(`${DIR}/showcase.html`)??'', after: files.get(`${DIR}/showcase.html`)! }, { before: before(`${DIR}/showcase-mobile.html`)??'', after: files.get(`${DIR}/showcase-mobile.html`)! }],
+            templates: [...VISUAL_LAYOUTS.filter(layout=>files.has(designOutputPath(layout))).map(layout => ({ before: before(`${DIR}/templates/template-${layout}.html`) ?? '', after: files.get(`${DIR}/templates/template-${layout}.html`)! })), { before: before(`${DIR}/showcase.html`)??'', after: files.get(`${DIR}/showcase.html`)! }, { before: before(`${DIR}/showcase-mobile.html`)??'', after: files.get(`${DIR}/showcase-mobile.html`)! }],
         });
         if (updated !== prototype)
             files.set('prototype/index.html', updated);
@@ -179,7 +199,13 @@ export function saveProjectDesign(root: string, selection: VisualSelection, plat
         if (original !== null && original !== after && (!manifest.files[relative] || hash(original) !== manifest.files[relative]))
             throw new Error(`Design file has user changes: ${relative}. Nothing was overwritten.`);
     }
-    files.set(`${DIR}/manifest.json`, JSON.stringify({ schemaVersion: VISUAL_SPEC_VERSION, packVersion: STYLE_PACK_VERSION, files: Object.fromEntries([...files].filter(([r]) => r !== profileFile && r !== 'prototype/index.html').map(([r, text]) => [r, hash(text)])) }, null, 2) + '\n');
+    // An inactive material kit can still be imported by app code. Preserve its last
+    // known ownership without touching disk. A later re-selection must still detect edits.
+    const retained = Object.entries(manifest.files).filter(([r]) => r.startsWith(DIR + '/') && allowed(r) && !files.has(r));
+    const managed = [...files].filter(([r]) => r !== profileFile && r !== 'prototype/index.html')
+        .map(([r,text]) => [r,hash(text)]);
+    files.set(`${DIR}/manifest.json`, JSON.stringify({ schemaVersion: VISUAL_SPEC_VERSION,
+        packVersion: STYLE_PACK_VERSION, files: Object.fromEntries([...retained, ...managed]) }, null, 2) + '\n');
     const changes: Change[] = [...files].map(([relative, after]) => ({ relative, before: before(relative), after })).filter(c => c.before !== c.after);
     if (!changes.length)
         return spec;
@@ -233,11 +259,17 @@ export function ensureProjectDesign(root: string): boolean {
     const spec = readProjectDesign(root);
     if (!spec)
         return false;
-    for (const name of ['theme.css', 'components.css', 'runtime.js', 'native-tokens.json', ...VISUAL_LAYOUTS.map(l => `templates/template-${l}.html`)])
+    for (const name of ['theme.css', 'components.css', 'runtime.js', 'native-tokens.json'])
         if (!fs.existsSync(target(root, `${DIR}/${name}`)))
             throw new Error(`Project visual asset missing: ${name}. Restore the project design before generation.`);
     const scene = read(target(root, `${DIR}/scene-contract.json`));
-    if (scene !== null) {
+    if (scene === null) {
+        // Early visual packs use the four project-local layouts in place of scene sources.
+        for (const layout of VISUAL_LAYOUTS) {
+            const name = `templates/template-${layout}.html`;
+            if (!fs.existsSync(target(root,`${DIR}/${name}`))) throw new Error(`Project visual asset missing: ${name}. Restore the project design before generation.`);
+        }
+    } else {
         const names = ['DESIGN.md', 'showcase.html', 'showcase-mobile.html'];
         if (JSON.parse(scene).sources?.markup === 'scene-source.html') names.push('scene-source.html');
         for (const name of names)

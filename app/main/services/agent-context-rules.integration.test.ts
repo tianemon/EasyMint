@@ -106,6 +106,22 @@ describe("delivery rules in production sessions", () => {
     } finally { unregister(); }
   }, 15000);
 
+  it("keeps the explicitly selected file in actual model context after answering", async () => {
+    const env = await setup();
+    const session = await env.create();
+    const { selectionContext } = await import("../../shared/page-state");
+    const selection = selectionContext({ path: "/synthetic/selected-file" });
+    let followUp = "";
+    env.faux.setResponses([
+      fauxAssistantMessage("看到了。"),
+      ctx => { followUp = JSON.stringify(ctx.messages); return fauxAssistantMessage("可以。"); },
+    ]);
+    await session.prompt("核对这个文件。\n" + selection);
+    await session.prompt("刚才那个呢？");
+    expect(followUp).toContain("/synthetic/selected-file");
+    expect(followUp).toContain("刚才那个呢？");
+  });
+
   it("reopens a current child through the real Pi runtime and delivers follow-ups only to its journal", async () => {
     const env = await setup();
     const parent = await env.create();
@@ -119,12 +135,18 @@ describe("delivery rules in production sessions", () => {
       workerRole:{caller:"em",role},canUseTool:async()=>({behavior:"deny",message:"offline fixture"}),deliveryMode:"task"});
     const id = child.sessionId;
     try {
-      child.sessionManager.appendCustomEntry("em-execution-role", {template:role.template,profile:role.profile,profileRevision:role.profileRevision,mode:"readonly"});
+      child.sessionManager.appendCustomEntry("em-execution-role", {template:role.template,profile:role.profile,profileRevision:role.profileRevision,mode:"readonly", parentId:parent.sessionId, delegationId:"offline-delegation", index:0});
       await child.prompt("核对本地文件");
     } finally { await disposePiSession(child); }
     const before = fs.readFileSync(parent.sessionFile!);
     const scope = () => parentSubagents(env.cwd,parent.sessionId,()=>{});
     expect(await (await scope()).list()).toMatchObject([{id,running:false}]);
+    const { createReadAgentLogTool } = await import("./agent-service");
+    const log = await createReadAgentLogTool(parent.sessionId, env.cwd);
+    // No live registry record exists: resolve this owner-verified child after a restart.
+    const persisted = await log.execute("read", { delegation_id: "offline-delegation", index: 0 }, undefined, undefined, {} as never);
+    expect(JSON.stringify(persisted)).toContain("child-only-result");
+    await expect(log.execute("read", { delegation_id: "another-delegation", index: 0 }, undefined, undefined, {} as never)).rejects.toThrow("不属于当前会话");
     const seen:string[]=[];
     const events:string[]=[];
     env.faux.setResponses(["first-child-reply","second-child-reply"].map(answer=>ctx=>{
@@ -146,6 +168,39 @@ describe("delivery rules in production sessions", () => {
     expect(upload.message).toMatchObject({subagentDocuments:["资料.md"],content:expect.arrayContaining([expect.objectContaining({type:"image"})])});
     expect(JSON.stringify(upload.message)).not.toContain("document-only-sentinel");
     await expect((await scope()).followUp(id,"",env.opts.store,undefined,undefined,[{name:"../outside.md",data:new Uint8Array([1])}])).rejects.toThrow();
+    const archive = "DOCUMENT_START" + "字".repeat(112_000) + "DOCUMENT_END";
+    let documentId: string | undefined;
+    env.faux.setResponses([
+      ctx => {
+        const current = [...ctx.messages].reverse().find(msg => msg.role === "user");
+        const wire = typeof current?.content === "string" ? current.content :
+          current?.content.map((part: { type: string; text?: string }) => part.type === "text" ? part.text : "").join("");
+        documentId = /"documentId":"([^"]+)"/u.exec(wire ?? "")?.[1];
+        expect(wire).not.toContain("DOCUMENT_START");
+        if(!documentId)throw new Error("Missing uploaded document ID");
+        return fauxAssistantMessage(fauxToolCall("read_subagent_document", { id: documentId, offset: archive.length - 12 }), { stopReason:"toolUse" });
+      },
+      ctx => {
+        expect(JSON.stringify(ctx.messages.filter(message => message.role === "toolResult"))).toContain("DOCUMENT_END");
+        return fauxAssistantMessage("文档尾部已读取。");
+      },
+    ]);
+    await (await scope()).followUp(id,"检查长文档结尾",env.opts.store,undefined,undefined,[
+      {name:"长文档.md",data:new TextEncoder().encode(archive)}]);
+    const archiveBranch = await (await scope()).historyBranch(id);
+    expect(archiveBranch.filter(e=>e.type === "custom" && e.customType === "em-subagent-document")).toMatchObject([{data:{id:documentId,text:archive}}]);
+    env.faux.setResponses([
+      () => {
+        if(!documentId)throw new Error("Missing persisted document ID");
+        return fauxAssistantMessage(fauxToolCall("read_subagent_document", { id: documentId }), { stopReason:"toolUse" });
+      },
+      ctx => {
+        const replies = ctx.messages.filter(message => message.role === "toolResult");
+        expect(JSON.stringify(replies.at(-1))).toContain("DOCUMENT_START");
+        return fauxAssistantMessage("重新打开也能读取。");
+      },
+    ]);
+    await (await scope()).followUp(id,"再看长文档开头",env.opts.store);
     expect(seen[0]).toContain("child-only-result");
     expect(seen[1]).toContain("first-child-reply");
     expect(seen.join("")).not.toContain("parent-only-identity");

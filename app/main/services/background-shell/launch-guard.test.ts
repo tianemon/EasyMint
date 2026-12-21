@@ -56,7 +56,7 @@ it("does not spawn an already cancelled foreground command", async () => {
   expect(release).toHaveBeenCalledOnce();
 });
 
-it("preserves the failed status and exit code when truncating foreground output", async () => {
+it("preserves the failed status and exit code with complete foreground output", async () => {
   const child = new EventEmitter() as EventEmitter & {stdout:EventEmitter;stderr:EventEmitter};
   child.stdout=new EventEmitter();child.stderr=new EventEmitter();
   mocks.spawn.mockReturnValueOnce(child);
@@ -64,7 +64,7 @@ it("preserves the failed status and exit code when truncating foreground output"
   child.stdout.emit("data", Buffer.from("L".repeat(9000)));
   child.emit("close",9);
   const output=await result;
-  expect(output.content[0].text).toContain("输出过长");
+  expect(output.content[0].text).toContain("L".repeat(9000));
   expect(output.content[0].text).toContain("退出码: 9");
   expect(output).toHaveProperty("isError",true);
 });

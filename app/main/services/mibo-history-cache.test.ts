@@ -54,3 +54,13 @@ it("keeps a delayed page or clear operation scoped to the original conversation"
     rmSync(home, { recursive: true, force: true });
   }
 });
+
+it("never replicates transient platform display data into the desktop offline transcript",()=>{
+  const home=mkdtempSync(path.join(tmpdir(),"em-mibo-platform-display-")),cache=new MiBoHistoryCache(home);
+  try {
+    const view={...page("g",false,"ordinary"),platformMessages:[{ref:"g:platform/p/user",role:"user",platform:"qq",text:"only in live overlay",timestamp:99}]};
+    cache.accept("host",view);cache.close();
+    expect(cache.read("host",90)?.messages.map(row=>row.text)).toEqual(["ordinary"]);
+    expect(cache.read("host",90)).not.toHaveProperty("platformMessages");
+  } finally {cache.close();rmSync(home,{recursive:true,force:true});}
+});

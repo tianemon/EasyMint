@@ -22,3 +22,12 @@ describe("委派停止通知", () => {
     expect(formatDelegationResult(result, "user")).toContain("子任务 - 中止");
   });
 });
+
+it("returns the complete child output in the parent result notification", () => {
+  const output = "始" + "内容".repeat(280_000) + "终";
+  expect(formatDelegationResult({
+    aborted: false, totalDurationMs: 5,
+    results: [{ index: 0, id: "child", agent: "subagent", task: "fixture", exitCode: 0,
+      output, stderr: "", truncated: false, durationMs: 5, tokens: 0, requests: 1 }],
+  })).toContain(output);
+});

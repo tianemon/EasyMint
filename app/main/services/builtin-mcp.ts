@@ -150,7 +150,7 @@ export async function createWebTools(options?: { cancellableWeb?: boolean; publi
       description: "抓取网页内容并提取正文文本（在线文档、博客、API 页面等静态可访问网页）。"
         + "动态渲染、需登录、或返回非文本内容（如 PDF 文件、图片）的 URL 可能抓取失败，"
         + "失败会返回明确的错误信息，不会产生乱码——不确定能否抓取时直接尝试。"
-        + "同一个 URL 只抓一次，避免重复请求。"
+        + "长正文会分页；传入当前页给出的 offset 和 revision 继续读取。下一页会重新抓取该 URL。"
         + `\n${INTENT_REQUIREMENT}`,
       promptSnippet: "抓取网页内容并提取文本",
       // _intent 只给模型看（聊天页展示这次抓取在查什么），转发前剥掉（见 execute）
@@ -159,11 +159,13 @@ export async function createWebTools(options?: { cancellableWeb?: boolean; publi
         properties: {
           url: { type: "string" as const },
           prompt: { type: "string" as const },
+          offset: { type: "integer" as const, minimum: 0, description: "正文页的字符偏移（使用上一页返回的值）" },
+          revision: { type: "string" as const, description: "续读时使用上一页返回的 revision" },
         },
         required: ["url"],
       }),
       async execute(_tid: any, params: any, signal?: AbortSignal) {
-        const args = stripIntentParams(params) as { url: string; prompt?: string };
+        const args = stripIntentParams(params) as { url: string; prompt?: string; offset?: number; revision?: string };
         try { const t = await webFetch(args, options?.cancellableWeb ? signal : undefined, options?.publicSourcesOnly); return { content: [{ type: "text" as const, text: t }], ...(options?.publicSourcesOnly?{details:{publicWebResult:true}}:{}) }; }
         catch (e) { return { ...(options?.publicSourcesOnly && { isError: true }), content: [{ type: "text" as const, text: `web_fetch 失败: ${(e as Error).message}` }] }; }
       },
@@ -176,7 +178,6 @@ export async function createWebTools(options?: { cancellableWeb?: boolean; publi
       description: "联网搜索并返回结果摘要（标题 + URL + 摘要片段）。适用：需要查实时/最新/在线信息、查某个话题有哪些来源时调用。"
         + "需要全文且当前有 web_fetch 时，可以用命中的 URL 抓取。没有匹配时返回空列表。"
         + "搜索失败时，向用户说明工具返回的服务、原因及可采取的操作。"
-        + "同一个问题只用一个搜索工具，避免重复请求。"
         + `\n${INTENT_REQUIREMENT}`,
       promptSnippet: "联网搜索并返回结果摘要",
       parameters: withIntentParam({

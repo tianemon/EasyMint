@@ -7,7 +7,7 @@ import type { ChannelJob } from "./runtime";
 // Same private transport as mintbot-history-mcp: one capability per call, no listener,
 // network endpoint, exported credential or model-provided host identity.
 function privateTool(tool: Pick<ToolDefinition, "name" | "label" | "parameters" | "description" | "executionMode">,
-  invoke: (args: unknown, signal: AbortSignal) => Promise<unknown>, terminate = false) {
+  invoke: (args: unknown, signal: AbortSignal) => Promise<unknown>) {
   return { ...tool, async execute(_id: string, input: unknown, signal?: AbortSignal) {
     signal?.throwIfAborted();
     const [{ Server }, { Client }, { InMemoryTransport }, { CallToolRequestSchema, ListToolsRequestSchema }] = await Promise.all([
@@ -32,7 +32,7 @@ function privateTool(tool: Pick<ToolDefinition, "name" | "label" | "parameters" 
       const response = await client.callTool({ name: tool.name, arguments: z.record(z.string(), z.unknown()).parse(input) }, undefined, { signal, timeout: 30_000 });
       const part = Array.isArray(response.content) && response.content[0];
       if (response.isError || part?.type !== "text" || typeof part.text !== "string") throw new Error("平台工具调用失败");
-      return { ...result(JSON.parse(part.text)), terminate };
+      return result(JSON.parse(part.text));
     } finally {
       await Promise.allSettled([client.close(), server.close()]);
     }
@@ -81,20 +81,20 @@ export function noticeTools(job: ChannelJob, signal: AbortSignal) {
     name: "mibo_channel_reply", label: "回复原消息", executionMode: "sequential",
     description: "仅回复当前消息的原平台和本人私聊一次，不能更换收件人。无需回复时使用 note。",
     parameters: {type: "object", additionalProperties: false, required: ["action"], properties: {
-      action: {type: "string", enum: ["reply","note"]}, text: {type: "string", maxLength:4000},
+      action: {type: "string", enum: ["reply","note"]}, text: {type: "string"},
     }},
   }, async (input, active) => {
     signal.throwIfAborted();
     if (attempted) throw new Error("本条消息已处理");
     const args = z.discriminatedUnion("action",[
-      z.object({ action: z.literal("reply"), text: z.string().trim().min(1).max(4000) }).strict(),
+      z.object({ action: z.literal("reply"), text: z.string().refine(value => value.trim().length > 0) }).strict(),
       z.object({ action: z.literal("note") }).strict(),
     ]).parse(input);
     attempted = true;
     if (args.action === "reply") await job.reply(maskSecrets(args.text), AbortSignal.any([signal, active]));
     complete = true;
     return { action: args.action, ok: true };
-  }, true);
+  });
   // Text-only completions still use the same MCP validation, cancellation and reply capability.
   const reply = (text: string) => replyTool.execute(job.notice.id, { action: "reply", text }, signal);
   const tools: ToolDefinition[] = [historyTool, replyTool];

@@ -1,4 +1,5 @@
 import {petPreviewAsset} from './guide/pet';
+import {chatAppearanceFixture} from './guide/chat-appearance';
 import energyImage from './app/renderer/src/assets/mibo/energy-idle.png';
 import {files,host,profile,query,session,transcript,deepseekLevels,pinSessionId,examplePins,conclusion,taskTitle,taskStarted,taskProgress,turnChanges,turnChangeDetails} from './data';
 const noop=()=>{};
@@ -13,6 +14,9 @@ export function installBridge(platform,screen, goSetup, onPaired) {
   const current='win';
   const devices=[{id:'mac',label:'MacBook',platform:'darwin'},{id:'win',label:'Windows 工作站',platform:'win32'}];
   const fileChanges=new Set(), audio=new Set(),voiceChanges=new Set(),changes=new Set(),deviceChanges=new Set();
+  const iconChanges=new Set();
+  const iconPlatform=new URLSearchParams(location.search).get("iconPlatform");
+  let appIcon={supported:true,platform:["mac","windows","linux"].includes(iconPlatform)?iconPlatform:platform==="darwin"?"mac":"windows",legacy:false,dark:false};
   const on=(listeners,listener)=>{listeners.add(listener);return ()=>listeners.delete(listener);};
   const show=(listeners)=>listeners.forEach(listener=>listener());
   const makeWebConfig=()=>({provider:'tavily',fetchProvider:'tavily',keys:{deepseek:'demo-deepseek',tavily:'demo-tavily',baidu:'demo-baidu',doubao:'demo-doubao'}});
@@ -26,6 +30,9 @@ export function installBridge(platform,screen, goSetup, onPaired) {
   let connected=screen!=='mibo', projects=[];
   let allowed=false, epoch=0;
   const link={state:'connected',mode:'remote',address:host,instanceId:'mibo-film',access:{manage:current==='mac'}};
+  let sshEnabled=false;
+  const sshProfiles=[];
+  const savedHosts=new Map(connected?[[link.instanceId,{instanceId:link.instanceId,address:host}]]:[]);
   const local={enabled:false,instanceId:link.instanceId,deviceId:current};
   let view={profile,generation:'demo-generation',sequence:1,replyCount:0,hasOlder:false,busy:false,messages:[],target:null,draftAttachments:[]};
   function changeView(data) {view={...view,...data,sequence:view.sequence+1};show(changes);}
@@ -46,7 +53,13 @@ export function installBridge(platform,screen, goSetup, onPaired) {
   // Every call is handled in the page. No local files, credentials, devices, or network are consulted.
   window.electronAPI={
     platform,
-    mintBot:{petPreviewAsset,
+    app:{icon:{get:async()=>({...appIcon}),set:async change=>{
+      appIcon={...appIcon,...(typeof change==="boolean"?{legacy:change}:change)};
+      iconChanges.forEach(listener=>listener({...appIcon}));
+      return {...appIcon};
+    },onChange:listener=>on(iconChanges,listener)}},
+    mintBot:{petPreviewAsset,...chatAppearanceFixture(profile.style),
+      saveAppearance:async style=>{profile.style=style;changeView({profile});return style;},
       availability:async()=>({enabled:true,generation:view.generation,revision:view.sequence,link:connected?link:{state:'unconfigured'}}), profile:async()=>profile, open:async()=>window.dispatchEvent(new CustomEvent('em-demo',{detail:'mibo'})),
       view:async()=>view, onChange:listener=>on(changes,listener), onDevicesChanged:listener=>on(deviceChanges,listener),
       markRead:async()=>true, unread:async()=>0,
@@ -54,14 +67,45 @@ export function installBridge(platform,screen, goSetup, onPaired) {
       openSetupChat:async()=>goSetup?.(),
       devices:async()=>devices.map(device=>({...device,currentClient:device.id===current,online:true,access:{manage:device.id==='win'}})),
       deviceSettings:async action=>{
-        if(action.action==='connection')return {connection:link,localProjects:local,canInvite:current==='mac'};
+        if(action.action==='connection')return {connection:connected?link:{state:'unconfigured'},localProjects:local,canInvite:current==='mac',savedHosts:[...savedHosts.values()]};
+        if(action.action==='restart-service'){
+          if(!connected||link.state!=='offline'||!link.canRestartService||action.instanceId!==link.instanceId)
+            throw new Error('示例主机的守护进程当前不可用');
+          link.state='connected';delete link.recovery;delete link.canRestartService;
+          changeView({});show(deviceChanges);return {status:'done'};
+        }
+        if(action.action==='ssh-config'){
+          const req=action.request;
+          const state=()=>({ssh:{enabled:sshEnabled,profiles:sshEnabled?[...sshProfiles]:[]}});
+          if(req.action==='enable'){sshEnabled=req.enabled;return state();}
+          if(req.action==='list')return state();
+          if(!sshEnabled)throw new Error('请先启用 SSH。');
+          const position=sshProfiles.findIndex(profile=>profile.id===req.id);
+          if(req.action==='save'){
+            const server={...req.server,id:req.id??crypto.randomUUID()};
+            if(position<0)sshProfiles.push(server);else sshProfiles[position]=server;
+            return {ssh:{server}};
+          }
+          const server=sshProfiles[position];
+          if(!server)throw new Error('找不到这个演示 SSH 连接。');
+          if(req.action==='read')return {ssh:{server}};
+          if(req.action==='test')return {ssh:{tested:true,platform:server.platform}}; // fixed local simulation, not a network test
+          if(req.action==='remove'){sshProfiles.splice(position,1);return state();}
+        }
+        if(action.action==='select-host'){
+          const row=action.instanceId?savedHosts.get(action.instanceId):undefined;
+          if(action.instanceId&&!row)throw new Error('找不到这台演示主机。');
+          connected=true;link.mode=row?'remote':'local';link.instanceId=row?.instanceId??'mibo-demo-local';
+          link.address=row?.address;local.instanceId=link.instanceId;show(changes);show(deviceChanges);onPaired?.();return {status:'done'};
+        }
         if(action.action==='pair'){
           let info;
           try {info=JSON.parse(action.information);} catch {throw Error('配对信息不是有效的演示 JSON。');}
           if(![host,'https://mibo.lan.example'].includes(info.url) || info.invite!=='demo-invite') throw Error('这里不会连接真服务器，请用页面提供的演示配对信息。');
           const pairing=epoch;
           await wait(350); if(pairing!==epoch)return {status:'cancelled'};
-          connected=true; link.mode='remote'; link.address=info.url; onPaired?.(); return {status:'done'};
+          connected=true;link.mode='remote';link.instanceId='mibo-film';link.address=info.url;local.instanceId=link.instanceId;
+          savedHosts.set(link.instanceId,{instanceId:link.instanceId,address:info.url});onPaired?.();show(deviceChanges);return {status:'done'};
         }
         if(action.action==='manage-device'){local.commandsEnabled=action.enabled;show(deviceChanges);return {status:'done'};}
         if(action.action==='manage-projects'){local.enabled=action.enabled;allowed=action.enabled;show(deviceChanges);return {status:'done'};}
@@ -208,7 +252,7 @@ export function installBridge(platform,screen, goSetup, onPaired) {
       useDeepSeekKey:async()=>{web={...web,keys:{...web.keys,deepseek:'demo-deepseek'}};return web;},
       },
       fetchBalance:async()=>({balance_infos:[{currency:'CNY',total_balance:'32.80'}]}),
-      get:async()=>({mobileConnectionGuideDismissed:true}),set:asyncNoop,getThinkingLevels:async model=>deepseekLevels[model]??deepseekLevels['deepseek-flash']},
+      get:async()=>({mobileConnectionGuideDismissed:new URLSearchParams(location.search).get('reference')!=='mobile-guide'}),set:asyncNoop,getThinkingLevels:async model=>deepseekLevels[model]??deepseekLevels['deepseek-flash']},
     provider:{onAuthEvent:subscribe,onUsageChanged:subscribe,watchUsage:asyncNoop,
       usage:async providerId=>({ok:true,providerId,rows:providerId==='deepseek'?[{label:'balance',unit:'money',value:'32.80',currency:'CNY'}]:
         [{label:'quota',unit:'remainingPercent',value:'72',windowSeconds:18000},{label:'quota',unit:'remainingPercent',value:'86',windowSeconds:604800}],
@@ -221,9 +265,15 @@ export function installBridge(platform,screen, goSetup, onPaired) {
   };
   Object.assign(window,{
     filmFixture:{
-      reset:()=>{epoch++;clearTask();changeState='applied';connected=false;allowed=false;projects=[];pins={[pinSessionId]:examplePins()};drafts.clear();todos=[];scheduledSessions=[{...session}];web=makeWebConfig();voiceEnabled=true;mobileWeb=initialMobile(47778);mobileTerminal=initialMobile(47777);self={id:'demo-mac',name:'示例 MacBook',discoverable:false};ignore=defaultIgnore;local.enabled=false;link.mode='remote';link.address=host;
+      reset:()=>{epoch++;clearTask();changeState='applied';connected=false;allowed=false;projects=[];pins={[pinSessionId]:examplePins()};drafts.clear();todos=[];scheduledSessions=[{...session}];web=makeWebConfig();voiceEnabled=true;mobileWeb=initialMobile(47778);mobileTerminal=initialMobile(47777);self={id:'demo-mac',name:'示例 MacBook',discoverable:false};ignore=defaultIgnore;local.enabled=false;link.mode='remote';link.address=host;link.state='connected';delete link.recovery;delete link.canRestartService;link.access.manage=current==='mac';
         changeView({generation:'demo-'+epoch,replyCount:0,busy:false,messages:[],turnId:undefined});show(deviceChanges);},
       attachLocal:()=>{connected=true;link.mode='local';link.address='http://127.0.0.1:47779';changeView({});},
+      serviceRecovery:()=>{
+        epoch++;clearTask();connected=true;link.mode='remote';link.address=host;
+        link.state='offline';link.recovery='stopped';link.canRestartService=true;link.access.manage=true;
+        savedHosts.set(link.instanceId,{instanceId:link.instanceId,address:host});
+        changeView({busy:false,messages:[addMessage('assistant','这份示例对话保留在原主机。')]});show(deviceChanges);
+      },
       taskDemo:(snapshot=false)=>{
         epoch++;clearTask();taskMode=true;allowed=true;local.enabled=true;connected=true;
         link.mode='remote';link.address=host;changeView({busy:false,turnId:undefined,messages:[],replyCount:0});

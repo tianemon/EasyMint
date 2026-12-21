@@ -14,8 +14,9 @@
  */
 
 import { spawn, type ChildProcess } from "node:child_process";
-import { createWriteStream, mkdirSync, readdirSync, rmSync, statSync, type WriteStream } from "node:fs";
+import { createWriteStream, openSync, closeSync, type WriteStream } from "node:fs";
 import path from "node:path";
+import { shellLogDirectory, watchCompletedLog } from "./log-retention";
 import { broadcast } from "../ipc-broadcast";
 import { createCodingAwareDecoder } from "./encoding";
 import { readManagedEnvironment } from "../tools/environment-tool";
@@ -31,8 +32,6 @@ import type { ExecutionTarget } from "./tool";
 const MAX_OUTPUT_BYTES = 4096;
 /** 完整输出落盘上限(超出停止写入,防止磁盘膨胀) */
 const MAX_LOG_BYTES = 5 * 1024 * 1024;
-/** 日志保留天数(启动命令时顺带清理更早的,防积累) */
-const LOG_RETENTION_DAYS = 7;
 /** stop 后未退出的强制击杀等待(ms) */
 const FORCE_KILL_AFTER_MS = 5000;
 /** 输出流广播节流间隔(dev server 逐字输出,合并 chunk 防 IPC 风暴;退出时强制 flush) */
@@ -53,6 +52,8 @@ export interface BackgroundShell {
   output: string;
   /** 完整输出日志文件路径(通知携带,用户可自行查看) */
   logPath: string;
+  logLimited?: number;
+  logWriteFailed?: boolean;
   /** 退出码(null = 尚未退出) */
   exitCode: number | null;
   /** 被 stop() 主动停止(true 时格式化结果标记「中止」,与自然失败区分) */
@@ -73,20 +74,6 @@ export interface BackgroundShell {
   detector?: HumanActionDetector;
   /** Windows 沙盒 ACL worker 的命令租约；进程退出后才可安全撤销。 */
   releaseSandboxLease?: () => Promise<void>;
-}
-
-/** 清理超过保留期的日志文件(启动命令时顺带执行,轻量防积累) */
-function cleanupOldLogs(logDir: string): void {
-  try {
-    const cutoff = Date.now() - LOG_RETENTION_DAYS * 24 * 3600 * 1000;
-    for (const f of readdirSync(logDir)) {
-      if (!f.endsWith(".log")) continue;
-      const p = path.join(logDir, f);
-      try {
-        if (statSync(p).mtimeMs < cutoff) rmSync(p, { force: true });
-      } catch { /* 单个文件读取失败跳过 */ }
-    }
-  } catch { /* 目录不存在等,忽略 */ }
 }
 
 /** 后台命令的 spawn 配置:Windows 用 Git Bash -c(对齐 Pi 工具,支持 cd /c/... 和管道 tail);
@@ -189,18 +176,17 @@ class BackgroundShellRegistry {
   ): { id: string; logPath: string } {
     const display = displayCommand ?? (typeof command === "string" ? command : "command" in command ? command.command : "(沙盒命令)");
     const id = `shell-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
-    // 完整输出落盘项目级 .easymint/shell-logs/(本次运行内可回看,跨重启不回看——见文件头注释);
-    // 启动命令时顺带清理超过保留期的旧日志,防积累(清理策略见 cleanupOldLogs)
-    const logDir = path.join(cwd, ".easymint", "shell-logs");
-    const logPath = path.join(logDir, `${id}.log`);
+    let logPath = "";
     let logStream: WriteStream | null = null;
-    let logBytes = 0;
+    let logBytes = 0, logProcessFinished = () => {};
     try {
-      mkdirSync(logDir, { recursive: true });
-      cleanupOldLogs(logDir);
-      logStream = createWriteStream(logPath, { flags: "w" });
-      // 日志是附属功能:外部目录写入失败降级为仅内存尾部,不中断命令
-      logStream.on("error", (e) => console.warn(`[bg-shell] log write error ${id}:`, (e as Error).message));
+      const file = path.join(shellLogDirectory(cwd), id + ".log");
+      const fd = openSync(file, "wx", 0o600);
+      try { logStream = createWriteStream(file, { fd }); }
+      catch (e) { closeSync(fd); throw e; }
+      logPath = file;
+      logProcessFinished = watchCompletedLog(logStream, fd, file);
+
     } catch (e) {
       console.warn(`[bg-shell] log open failed ${id}:`, (e as Error).message);
     }
@@ -233,6 +219,7 @@ class BackgroundShellRegistry {
           shell.exitCode = -1;
           this.shells.delete(id);
           logStream?.end();
+          logProcessFinished();
           void shell.releaseSandboxLease?.().catch(error => { console.warn(`[bg-shell] lease release failed ${id}:`, error); });
           this.notifyExit(shell);
         }
@@ -250,6 +237,10 @@ class BackgroundShellRegistry {
       onHumanAction,
       detector: onHumanAction ? new HumanActionDetector() : undefined,
     };
+    logStream?.on("error", (error) => {
+      shell.logWriteFailed = true;
+      console.warn(`[bg-shell] log write error ${id}:`, error.message);
+    });
     this.shells.set(id, shell);
     this.broadcastCount();
 
@@ -259,11 +250,13 @@ class BackgroundShellRegistry {
     const collect = (chunk: Buffer, decoder: typeof outBuf): void => {
       if (finished) return;
       // 原始字节入日志(日志保持原始字节,查看时用文本)
+      if (logStream && logBytes >= MAX_LOG_BYTES) shell.logLimited = MAX_LOG_BYTES;
       if (logStream && logBytes < MAX_LOG_BYTES) {
         logBytes += chunk.length;
         if (logBytes <= MAX_LOG_BYTES) {
           logStream.write(chunk);
         } else {
+          shell.logLimited = MAX_LOG_BYTES;
           logStream.write(chunk.subarray(0, chunk.length - (logBytes - MAX_LOG_BYTES)));
           logStream.end();
           logStream = null;
@@ -303,6 +296,7 @@ class BackgroundShellRegistry {
       shell.exitCode = code;
       this.shells.delete(id);
       logStream?.end();
+      logProcessFinished();
       void shell.releaseSandboxLease?.().catch(error => { console.warn(`[bg-shell] lease release failed ${id}:`, error); });
       console.log(`[bg-shell] exit ${id}: code=${code} stopped=${shell.stopped}`);
       this.notifyExit(shell);
@@ -318,6 +312,7 @@ class BackgroundShellRegistry {
         shell.exitCode = -1;
         this.shells.delete(id);
         logStream?.end();
+        logProcessFinished();
         void shell.releaseSandboxLease?.().catch(error => { console.warn(`[bg-shell] lease release failed ${id}:`, error); });
         console.log(`[bg-shell] spawn error ${id}: ${err.message}`);
         this.notifyExit(shell);

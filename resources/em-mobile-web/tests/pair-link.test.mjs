@@ -52,6 +52,12 @@ test('pairCodeFromHash：只认 10 位 [A-Za-z0-9_-] 短码 #p=', () => {
   assert.equal(web.pairCodeFromHash(''), null);
 });
 
+test('manual browser recovery accepts a grouped or pasted desktop code, never native MiBo links', () => {
+  assert.equal(web.extractPairCode('abcde-fghij'), 'ABCDEFGHIJ');
+  assert.equal(web.extractPairCode('http://example.test/app/#p=abcdeFGHIJ'), 'ABCDEFGHIJ');
+  assert.equal(web.extractPairCode('easymint://mibo?h=127.0.0.1&p=47778'), null);
+});
+
 // ── 同源短码查表 ──────────────────────────────────────────────────────────
 test('fetchPairingPayload：同源相对路径 ./pair/<code>.json + no-store + 成功解析对象', async () => {
   const offer = makeOffer();

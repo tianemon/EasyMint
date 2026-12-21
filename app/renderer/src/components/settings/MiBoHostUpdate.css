@@ -1,0 +1,22 @@
+.mibo-update-progress ol {
+  display: grid;
+  grid-template-columns: repeat(6,minmax(0,1fr));
+  gap: var(--s2);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.mibo-update-progress li { display: grid; gap: var(--s1); min-width: 0; font-size: var(--text-xs); color: var(--color-text-muted); overflow-wrap: anywhere; }
+.mibo-update-progress li[data-state="done"],
+.mibo-update-progress li[data-state="active"] { color: var(--color-text-primary); }
+.mibo-update-progress li[data-state="failed"] { color: var(--color-danger); }
+.mibo-update-progress__track { display: block; height: 4px; overflow: hidden; border-radius: 3px; background: color-mix(in oklab, var(--color-border) 72%, transparent); }
+.mibo-update-progress__track > span { display: block; width: 100%; height: 100%; border-radius: inherit; transition: background-color 150ms ease, width 150ms ease; }
+.mibo-update-progress li[data-state="done"] .mibo-update-progress__track > span { background: var(--color-text-secondary); }
+.mibo-update-progress li[data-state="active"] .mibo-update-progress__track > span { background: var(--color-accent); }
+.mibo-update-progress li[data-state="active"]:not([data-measured]) .mibo-update-progress__track > span { background: color-mix(in oklab, var(--color-accent) 45%, transparent); }
+.mibo-update-progress li[data-state="failed"] .mibo-update-progress__track > span { background: var(--color-danger); }
+.mibo-update-progress__bytes { display: flex; flex-wrap: wrap; gap: var(--s1) var(--s3); margin-top: var(--s2); font-size: var(--text-xs); color: var(--color-text-muted); font-variant-numeric: tabular-nums; }
+.mibo-update-progress__label { display: flex; align-items: center; gap: var(--s1); min-width: 0; }
+.mibo-update-progress__spinner { flex: none; color: var(--color-accent); }
+@media (prefers-reduced-motion: reduce) { .mibo-update-progress__track > span { transition: none; } }

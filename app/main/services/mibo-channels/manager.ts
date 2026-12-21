@@ -60,21 +60,23 @@ export class MiBoChannelManager {
   private login?: Login;
   private defaults = { ...initialGroupDefaults };
   private defaultsUnreadable = false;
+  private display?: {enabled:boolean;revision:number};
 
   constructor(root: string, private readonly instanceId: string, transports: ChannelTransport[],
     private readonly answer: BotAnswer, private readonly startLogin: BeginLogin, private readonly changed: () => void,
     private readonly wake: () => void = () => {},
     private readonly onTrafficAlert?: (group: MiBoGroupTraffic) => void,
-    private readonly bindGroupForward?: BindGroupForward) {
+    private readonly bindGroupForward?: BindGroupForward, private readonly chatGeneration?:()=>string|undefined) {
     this.store = new ChannelStore(root, instanceId);
     this.history = new ChannelHistory(this.store);
+    try { this.display=this.store.readDisplay(); } catch { /* Fail closed for an unreadable preference. */ }
     try { this.defaults = this.store.readDefaults(); }
     catch { this.defaultsUnreadable = true; }
     for (const transport of transports) {
       let config: ChannelConfig, unreadable = false;
       try { config = this.store.read(transport); }
       catch { config = emptyChannel(); unreadable = true; }
-      const runtime = new ChannelRuntime(transport, config, this.store, this.answer, this.history, this.statusChanged, this.wake, this.getDefaults, this.onTrafficAlert, this.bindGroupForward, this.bindQqOwner);
+      const runtime = new ChannelRuntime(transport, config, this.store, this.answer, this.history, this.statusChanged, this.wake, this.getDefaults, this.onTrafficAlert, this.bindGroupForward, this.bindQqOwner, this.chatGeneration);
       this.channels.set(transport.id, { transport, config, runtime, unreadable });
     }
   }
@@ -166,7 +168,7 @@ export class MiBoChannelManager {
     const tools = this.defaultsUnreadable ? undefined : groupPolicy(this.defaults).tools;
     const groupDefaults = this.defaultsUnreadable ? undefined : { ...this.defaults, tools: tools?.slice() };
     const groupTraffic: MiBoGroupTraffic[] = [];
-    return { instanceId: this.instanceId, groupDefaults, groupTraffic, channels: [...this.channels.values()].map(({ transport, config, runtime, unreadable }) => {
+    return { instanceId: this.instanceId, platformChatDisplay:this.display && {...this.display}, groupDefaults, groupTraffic, channels: [...this.channels.values()].map(({ transport, config, runtime, unreadable }) => {
       const { id, name, description, fields } = transport;
       const values: Record<string, string> = {}, configuredSecrets: string[] = [];
       for (const field of fields) {
@@ -229,7 +231,7 @@ export class MiBoChannelManager {
     const previous = channel.runtime;
     const knownGroupIds = next.account === channel.config.account ? previous.knownGroupIds : [];
     channel.config = next;
-    channel.runtime = new ChannelRuntime(channel.transport, next, this.store, this.answer, this.history, this.statusChanged, this.wake, this.getDefaults, this.onTrafficAlert, this.bindGroupForward, this.bindQqOwner);
+    channel.runtime = new ChannelRuntime(channel.transport, next, this.store, this.answer, this.history, this.statusChanged, this.wake, this.getDefaults, this.onTrafficAlert, this.bindGroupForward, this.bindQqOwner, this.chatGeneration);
     channel.runtime.knownGroupIds.push(...knownGroupIds);
     channel.runtime.inheritGroupNames(previous);
     if (this.active) channel.runtime.start();
@@ -306,7 +308,28 @@ export class MiBoChannelManager {
       (clear ? "的主机记录" : "连接") + "](mibo://connections/" + id + (clear ? "/clear" : "") + ")" };
   }
 
+  bindChatGeneration(id:string,generation:string) { this.history.bindChatGeneration(id,generation); }
+  chatDisplayEnabled() { return !this.closed && this.display?.enabled===true; }
+  chatDisplay(owner:Owner,generation:string,legacyIds:string[],limit:number) {
+    if(!this.chatDisplayEnabled() || !owner.clientId || !owner.canManage()) return {};
+    const messages=(["qq","weixin"] as const).flatMap(id=>{
+      const item=this.channels.get(id),cfg=item?.config;
+      if(!cfg?.ownerSenderId || !cfg.account || item?.unreadable || !cfg.allowedSenders.includes(cfg.ownerSenderId))return [];
+      return this.history.displayed(id,cfg.account,cfg.ownerSenderId,generation,legacyIds,limit+1);
+    }).sort((a,b)=>b.timestamp-a.timestamp || (a.role===b.role ? b.ref.localeCompare(a.ref) : a.role==="assistant" ? -1 : 1));
+    return {platformMessages:messages.slice(0,limit).reverse(),hasOlderPlatformMessages:messages.length>limit};
+  }
+
   saveFromClient(input: unknown, owner: Owner) {
+    this.checkOwner(owner);
+    const change=z.object({...binding,id:z.literal("chat-display"),enabled:z.boolean()}).strict().safeParse(input);
+    if(change.success){
+      const {instanceId,revision,enabled}=change.data;
+      if(instanceId!==this.instanceId || this.display?.revision!==revision) throw new Error(revisionError);
+      const next={enabled,revision:revision+1};
+      this.store.writeDisplay(next);this.display=next;this.changed();
+      return this.read(owner);
+    }
     return this.save(input, owner, true);
   }
 

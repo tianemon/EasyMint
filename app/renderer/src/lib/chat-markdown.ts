@@ -68,6 +68,19 @@ export function renderChatMarkdown(text: string, delivered?: ReadonlyMap<string,
   const parser = delivered?.size ? new Marked({ breaks: true, renderer: createChatRenderer(delivered) }, chatMath) : md;
   return DOMPurify.sanitize(parser.parse(text, { async: false }), { ADD_ATTR: ["target"] });
 }
+// User/platform input may contain Markdown, never app commands, tracking pixels or raw HTML.
+const inputRenderer = new Renderer();
+inputRenderer.html = ({text}) => escape(text);
+inputRenderer.image = ({text}) => escape(text);
+inputRenderer.link = function ({href,tokens}) {
+  const label = this.parser.parseInline(tokens);
+  return /^(https?:|mailto:)/i.test(href) && !/[\u0000-\u0020]/.test(href)
+    ? '<a href="' + escape(href) + '" target="_blank" rel="noopener noreferrer">' + label + '</a>' : label;
+};
+const inputMarkdown = new Marked({ breaks: true, renderer: inputRenderer }, chatMath);
+export function renderMessageBody(text: string) {
+  return DOMPurify.sanitize(inputMarkdown.parse(text, {async:false}), {ADD_ATTR:["target"]});
+}
 export function messageFileCards(text: string) {
   const cards = new Map<string, { target: AssetTarget; name: string }>();
   if (!text.includes("em-card:")) return [];

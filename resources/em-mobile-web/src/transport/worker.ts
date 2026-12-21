@@ -80,6 +80,7 @@ ctx.onmessage = (event: MessageEvent): void => {
       client.onAddress((address) => ctx.postMessage({ type: 'address', address }));
       client.onEvent((ev, envelope) => enqueue(ev, envelope));
       client.onPairingRevoked(() => ctx.postMessage({ type: 'revoked' }));
+      client.onPairingCheck(() => ctx.postMessage({ type: 'pairingCheck' }));
       void client.connect().catch((error) => ctx.postMessage({ type: 'connectError', error: errorBody(error) }));
       break;
     }
