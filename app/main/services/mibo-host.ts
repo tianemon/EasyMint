@@ -211,7 +211,7 @@ export async function startMiBoHost(root: string, options: HostOptions) {
       return { protocol: miboProtocol, ...(updateControl?{hostUpdateProtocol:updateControl.protocol,
         hostUpdateProgress:updateControl.progress,hostUpdateEvents:updateControl.events,
         hostUpdateComponents:updateControl.components,hostGuardVersion:updateControl.guardVersion,
-        ...(process.env.EASYMINT_MIBO_SPLIT_WORKER==="1"?{hostUpdateTopology:1 as const}:{}), ...(process.env.EASYMINT_MIBO_HOST_RECOVERY_PROTOCOL==="1"?{hostRecoveryProtocol:1 as const}:{})}:{}), petProtocol:2, petEmotions:true, petProps:true, mobilePetProtocol:2, personaPreset:profile.interaction.effective().preset??undefined, instanceId: gateway.instanceId, state: model ? "connected" : "needs-model",
+        ...(process.env.EASYMINT_MIBO_UPGRADE_PROBE==="1"?{hostUpgradeProbe:1}:{}), ...(process.env.EASYMINT_MIBO_SPLIT_WORKER==="1"?{hostUpdateTopology:1 as const}:{}), ...(process.env.EASYMINT_MIBO_HOST_RECOVERY_PROTOCOL==="1"?{hostRecoveryProtocol:1 as const}:{})}:{}), petProtocol:2, petEmotions:true, petProps:true, mobilePetProtocol:2, personaPreset:profile.interaction.effective().preset??undefined, instanceId: gateway.instanceId, state: model ? "connected" : "needs-model",
         model: model && { provider: model.provider, id: model.id }, modelError, authPath: path.join(modelDir, "auth.json"),
         modelsPath: path.join(modelDir, "models.json"), providerConfigured,
         hostRuntime: { ...hostRuntime, version: hostRuntime.version && miBoVersionPrefix + hostRuntime.version },

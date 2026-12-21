@@ -1133,7 +1133,7 @@ it("does not use the old SSH bridge with a paired nonmanager",async()=>{
   expect(f.deploy).not.toHaveBeenCalled();
 });
 
-it.each(["ready","public","same-worker","missing-receipt","busy","guard-unconfirmed","missing-socket","wrong-instance","wrong-worker","needs-model"] as const)(
+it.each(["ready","probe-migration","public","same-worker","missing-receipt","busy","guard-unconfirmed","missing-socket","wrong-instance","wrong-worker","needs-model"] as const)(
   "boots the guardian once on the original desktop even if protocol 2 already updates the worker (%s)",async scenario=>{
     seed(true);
     const {dir,archive,manifest:{version,sha256}}=desktopBundle();
@@ -1147,6 +1147,7 @@ it.each(["ready","public","same-worker","missing-receipt","busy","guard-unconfir
     f.installedVersion.mockImplementation(async()=>migrated?version:"0.2.1");
     f.rpc.mockImplementation(async(_url,route,_credential,body)=>{
       if(route==="/status")return {...status,access:{manage:true,projects:false},...(scenario==="public"&&!migrated?{}:{hostUpdateProtocol:2}),
+        ...(scenario==="probe-migration"?{hostUpdateTopology:1,hostRecoveryProtocol:1,hostUpdateComponents:1,hostGuardVersion:guardVersion,hostUpgradeProbe:migrated?1:undefined}:{}),
         ...(migrated&&scenario==="wrong-instance"?{instanceId:installedHost.instanceId}:{}),
         ...(migrated&&scenario==="needs-model"?{state:"needs-model"}:{}),
         ...(migrated&&scenario!=="guard-unconfirmed"?{hostUpdateProgress:1,hostUpdateComponents:1,hostGuardVersion:guardVersion,hostUpdateEvents:{protocol:1}}:{}),
@@ -1590,10 +1591,10 @@ it("keeps business connected when the independent monitor is stopped and restart
 
 it("offers service recovery only for an authenticated reachable guard and reconnects the original paired host after a click",async()=>{
   seed(true);
-  let running=true,guardOnline=true;
-  const start=vi.fn(()=>{running=true;return true;});
+  let running=true,guardOnline=true,delayed=false;
+  const start=vi.fn(()=>{running=true;delayed=true;return true;});
   f.rpc.mockImplementation(async(_url,route,_credential,body)=>{
-    if(route==="/status"){if(!running)throw Error("worker offline");return status;}
+    if(route==="/status"){if(delayed){delayed=false;throw Error("listener reconnecting");}if(!running)throw Error("worker offline");return status;}
     if(route==="/host-recovery/status"){
       if(!guardOnline)throw Error("guard offline");
       return {instanceId,workerState:running?"ready":"stopped",canRestart:!running};
@@ -1615,5 +1616,7 @@ it("offers service recovery only for an authenticated reachable guard and reconn
   guardOnline=true;
   await expect(callDeviceSettings({action:"restart-service",instanceId})).resolves.toEqual({status:"done"});
   expect(start).toHaveBeenCalledTimes(1);
+  expect(f.watch).toHaveBeenCalledTimes(2);
+  f.watch.mock.calls[0][2](false);
   expect(await callDeviceSettings({action:"connection"})).toMatchObject({connection:{state:"connected",instanceId}});
 });

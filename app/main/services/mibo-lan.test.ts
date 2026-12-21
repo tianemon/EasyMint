@@ -481,3 +481,22 @@ it("shares one host profile across paired devices, including reconnect and host 
     expect((await read(phone.credential)).settings.characters?.maid).toMatchObject({growing:false,description:"一起看海"});
   }finally{stop?.();await host.close();rmSync(root,{recursive:true,force:true});}
 });
+
+it("survives a competing SQLite writer during deferred startup notifications", async()=>{
+  const root=mkdtempSync(path.join(os.tmpdir(),"mibo-busy-"));
+  const host=new MiBoLink(root,undefined,()=>({}),async()=>({}),()=>{});
+  const lock=new DatabaseSync(path.join(root,"mibo-links.sqlite"));
+  try {
+    const port=await host.listen("127.0.0.1",0);
+    lock.exec("BEGIN IMMEDIATE");
+    host.emit("mintbot:changed");
+    await new Promise(resolve=>setTimeout(resolve,350));
+    lock.exec("ROLLBACK");
+    await vi.waitFor(()=>expect(lock.prepare("SELECT id FROM events WHERE channel='mintbot:changed'").get()).toBeDefined());
+    expect(await rpcRequest("http://127.0.0.1:"+port,"/health")).toBe(true);
+  } finally {
+    lock.close();
+    await host.close();
+    rmSync(root,{recursive:true,force:true});
+  }
+});

@@ -1,3 +1,4 @@
+import {setTimeout as delay} from "node:timers/promises";
 import {spawn,type ChildProcess} from "node:child_process";
 import {mkdirSync} from "node:fs";
 import path from "node:path";
@@ -66,13 +67,13 @@ export async function runSplitMiBoLauncher(opts:Options){
       child.proc.once("error",failure);child.proc.once("close",exit);child.proc.on("message",msg);
     });
   }
-  async function startWorker(ref?:MiBoRuntimeRef,owner?:Child){
+  async function startWorker(ref?:MiBoRuntimeRef,owner?:Child,deadline=Date.now()+miboWorkerReadyMs){
     state={...state,workerState:"starting"};notify();
     const args=opts.args.slice();
     withMiBoOption(args,"host","127.0.0.1");withMiBoOption(args,"port","0");
     const w=start(ref,"serve",args,{EASYMINT_MIBO_SUPERVISED:"1",EASYMINT_MIBO_HOST_UPDATE_PROTOCOL:"2",EASYMINT_MIBO_HOST_UPDATE_PROGRESS:"1",
       EASYMINT_MIBO_HOST_GUARD_VERSION:runningGuardVersion,EASYMINT_MIBO_HOST_UPDATE_EVENTS:JSON.stringify({protocol:1}),
-      EASYMINT_MIBO_HOST_UPDATE_COMPONENTS:"1",EASYMINT_MIBO_SPLIT_WORKER:"1",EASYMINT_MIBO_HOST_RECOVERY_PROTOCOL:"1",EASYMINT_MIBO_ORIGINAL_LISTEN:opts.host});
+      EASYMINT_MIBO_HOST_UPDATE_COMPONENTS:"1",EASYMINT_MIBO_UPGRADE_PROBE:"1",EASYMINT_MIBO_SPLIT_WORKER:"1",EASYMINT_MIBO_HOST_RECOVERY_PROTOCOL:"1",EASYMINT_MIBO_ORIGINAL_LISTEN:opts.host});
     worker=w;
     w.proc.once("close",()=>{
       if(worker!==w)return;
@@ -91,11 +92,23 @@ export async function runSplitMiBoLauncher(opts:Options){
       void startGuard(journal.active).then(()=>respond(true),()=>respond(false)).finally(()=>{restartingGuard=false;notify();});
     });
     try{
-      const ready=await waitFor(w,workerWitness,miboWorkerReadyMs);
+      const ready=await waitFor(w,workerWitness,Math.max(1,deadline-Date.now()));
       const url=new URL(ready.address.url),port=effectiveListenerPort(ready.address.url);
       if(owner&&guard!==owner||worker!==w||url.hostname!=="127.0.0.1"||!port||url.protocol!==(opts.cert?"https:":"http:")||
         ready.version!==(ref?.version??opts.version)||identity&&identity!==ready.address.instanceId||
         !canRunMiBoWorker(miBoGuardIpcCompatibility,ready.workerIpc))throw new Error("MiBo 未报告原实例与预期版本");
+      const assertLive=()=>{
+        if(closing || (owner && guard!==owner) || worker!==w || w.stopping ||
+           !w.proc.connected || w.proc.exitCode!==null || w.proc.signalCode!==null || Date.now()>=deadline)
+          throw new Error("MiBo 启动确认中断");
+      };
+      assertLive();
+      await edge!.checkWorker(Number(port));
+      // Startup callbacks (including deferred SQLite writes) run after IPC ready.
+      await delay(1000);
+      assertLive();
+      await edge!.checkWorker(Number(port));
+      assertLive();
       identity=ready.address.instanceId;
       state={type:"mibo-runtime/status",workerState:"ready",instanceId:identity,version:ready.version,ipc:ready.workerIpc};
       edge!.setWorker(Number(port));notify();
@@ -160,7 +173,18 @@ export async function runSplitMiBoLauncher(opts:Options){
           // A dying guard does not implicitly restart or replace a ready worker.
           if(closing||guard!==child||!updateDeviceActor(opts.root,instanceId,deviceId))throw new Error("Update authority is gone");
           awaitingCommit={guard:child,updateId,candidate};
-          await startWorker(candidate,child);
+          const deadline=Date.now()+miboWorkerReadyMs;
+          for(let attempt=1; ;attempt++){
+            if(closing || guard!==child || !updateDeviceActor(opts.root,instanceId,deviceId))
+              throw new Error("Update authority is gone");
+            try {
+              await startWorker(candidate,child,deadline);
+              break;
+            } catch(error) {
+              if(attempt>=3 || closing || guard!==child || Date.now()+3000>=deadline)throw error;
+              await delay(500*attempt);
+            }
+          }
           if(guard!==child){
             if(readMiBoWorkerSelection(folder,opts.version)?.sha256!==candidate.sha256)await stop(worker,"mibo-host/stop");
             throw new Error("Guard exited during update");
@@ -200,7 +224,14 @@ export async function runSplitMiBoLauncher(opts:Options){
     try{
       const ready=await waitFor(child,splitGuardReady,12_000);
       if(guard!==child||ready.version!==version)throw new Error("未确认更新监控进程");
-      if(trial)persist({schema:1,active:trial.guard,previous:journal.active,lastCommit:trial});
+      if(trial){
+        if(trial.workerVersion!==trial.beforeWorkerVersion && !worker && !closing)
+          await startWorker(trial.worker,child);
+        if(closing || guard!==child || state.workerState!=="ready" || state.version!==trial.workerVersion ||
+           state.instanceId!==trial.instanceId || !worker?.proc.connected)
+          throw new Error("更新期间未确认业务服务正常运行");
+        persist({schema:1,active:trial.guard,previous:journal.active,lastCommit:trial});
+      }
       runningGuardVersion=version;guardStopped=false;guardServing=true;guardTarget(ready.port);notify();
       if(trial)transmit(child,{type:"mibo-runtime/guard-committed",updateId:trial.updateId,retainPreviousWorker:trial.beforeWorker?.sha256!==trial.worker?.sha256});
     }catch(e){await stop(child,"mibo-guard/stop");guardStopped=true;throw e;}

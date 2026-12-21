@@ -52,6 +52,17 @@ if(file&&path.basename(file)==="mibo-host.cjs"&&(role==="serve"||role==="mibo-up
     while(fs.existsSync(${JSON.stringify(holdGuard)})&&Date.now()<deadline)Atomics.wait(new Int32Array(new SharedArrayBuffer(4)),0,0,50);
   }
   if(role==="serve"&&process.env.EASYMINT_MIBO_SUPERVISED==="1"&&process.argv.includes(${JSON.stringify(workerOnlyVersion)})){
+    const crashMarker=path.join(${JSON.stringify(temp)},"crashed-once");
+    if(!fs.existsSync(crashMarker)){
+      const send=process.send;
+      process.send=function(message,...args){
+        if(message?.type==="mibo-host/ready"){
+          fs.writeFileSync(crashMarker,"1");
+          setTimeout(()=>process.exit(73),100);
+        }
+        return send.call(this,message,...args);
+      };
+    }
     const until=Date.now()+35_000;
     while(fs.existsSync(${JSON.stringify(hold)})&&Date.now()<until)Atomics.wait(new Int32Array(new SharedArrayBuffer(4)),0,0,50);
   }
@@ -298,6 +309,8 @@ fs.renameSync=function(from,to){
     }
     fs.rmSync(hold);
     await watch(upgradedObserver,f=>f.state.phase==="succeeded"&&f.state.current===workerOnlyVersion&&f.epoch===beforeUpgrade.epoch,"worker-only commit");
+    assert.equal(processes().filter(p=>p.worker).length,3,"initial worker, early exit, automatic retry");
+    assert.equal((await call("/chat",{method:"profile",args:[]},auth(second))).result.name,"Guard fixture");
     assert.deepEqual(processes().filter(p=>p.role==="mibo-update-guard").map(p=>p.pid).slice(-1),[originalGuard]);
     assert.equal((await hostInfo()).hostGuardVersion,initialGuard);
     const offered=await discovery(guard);assert.equal(offered.available,release.version);assert.equal(offered.availableGuard,nextGuard);

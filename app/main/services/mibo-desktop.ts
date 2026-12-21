@@ -54,7 +54,7 @@ import { t } from "./ui-language";
 // Its build removes this desktop-only dependency rather than emulating Electron protocol.
 const desktopPreview = process.env.EASYMINT_STANDALONE === "true" ? undefined : () => import("./mibo-delivery-preview");
 
-const serviceStatus = z.object({ protocol: z.number(), hostUpdateProtocol:z.number().optional(), hostUpdateProgress:z.number().optional(), hostUpdateComponents:z.number().optional(),hostGuardVersion:z.string().optional(), hostGuardRestartAvailable:z.unknown().optional(), hostUpdateTopology:z.unknown().optional(), hostRecoveryProtocol:z.number().optional(), hostUpdateEvents:z.unknown().optional().transform(value=>miBoHostUpdateEvents.safeParse(value).data), petProtocol:z.number().optional(), petEmotions:z.boolean().optional(), petProps:z.boolean().optional(), instanceId: z.uuid(), authPath: z.string(), modelsPath: z.string(),
+const serviceStatus = z.object({ protocol: z.number(), hostUpdateProtocol:z.number().optional(), hostUpdateProgress:z.number().optional(), hostUpdateComponents:z.number().optional(),hostGuardVersion:z.string().optional(), hostGuardRestartAvailable:z.unknown().optional(), hostUpdateTopology:z.unknown().optional(), hostRecoveryProtocol:z.number().optional(),hostUpgradeProbe:z.number().optional(), hostUpdateEvents:z.unknown().optional().transform(value=>miBoHostUpdateEvents.safeParse(value).data), petProtocol:z.number().optional(), petEmotions:z.boolean().optional(), petProps:z.boolean().optional(), instanceId: z.uuid(), authPath: z.string(), modelsPath: z.string(),
   state: z.enum(["connected", "needs-model"]), model: z.unknown(), modelError: z.string().optional(), capabilities: z.array(z.unknown()),
   activePlans: z.array(z.unknown()).optional(), providerConfigured: z.boolean().optional(), historyPaging: z.boolean().optional(),
   appearanceStyle:z.enum(MINTBOT_STYLES).optional(), hostRuntime: miBoHostRuntime.optional(), clientDevice: miBoClientDeviceRuntime.optional(), ownerId: z.uuid().optional(), access: miBoDeviceAccess.optional() });
@@ -252,7 +252,7 @@ export function registerMiBoDesktop(store: Store, projects: ProjectService, agen
   function needsLauncherRefresh(){
     const runtime=service?.hostRuntime;
     return !!(offerBundle&&bundledRelease?.guardVersion&&state.mode==="remote"&&runtime?.hosting==="standalone"&&
-      service?.hostUpdateTopology===1&&service.hostRecoveryProtocol!==1&&(runtime.platform==="linux"||runtime.platform==="win32"));
+      service?.hostUpdateTopology===1&&(service.hostRecoveryProtocol!==1 || (service.hostUpgradeProbe!==1 && !!launcherReceipt() && bundledRelease.version!==runtime.version))&&(runtime.platform==="linux"||runtime.platform==="win32"));
   }
   function needsGuardBootstrap(){
     const runtime=service?.hostRuntime;
@@ -1484,11 +1484,25 @@ export function registerMiBoDesktop(store: Store, projects: ProjectService, agen
             {instanceId:target.instanceId},target.certificate,miboWorkerReadyMs+miboWorkerStopMs+10_000);
           if(result!==true)throw new Error(t("mibo.service.restartUnconfirmed"));
           if(target.instanceId!==state.instanceId||configuration.paused)throw new Error(t("mibo.service.restartUnconfirmed"));
-          if(connection===target)await updateStatus();
-          else if(target===recoveryTarget()&&epoch===lifecycle)await connect(target,"remote",false);
-          if(connection!==target||state.instanceId!==target.instanceId||state.state==="offline"||state.state==="unconfigured")
-            throw new Error(t("mibo.service.restartUnconfirmed"));
-          return {status:"done"};
+          // A pre-restart status request or socket can still report the outage.
+          // Attach a fresh client so late callbacks cannot undo this recovery.
+          const attempt=++connectAttempt;
+          const current=()=>epoch===lifecycle && attempt===connectAttempt && target===recoveryTarget()
+            && !quitting && configuration.enabled && !configuration.paused;
+          for(let retry=0;retry<4 && current();retry++){
+            if(retry)await delay(250*retry);
+            if(!current())break;
+            let raw:unknown;
+            try {raw=await rpcRequest(target.url,"/status",target.credential,undefined,target.certificate,3000);}
+            catch {continue;}
+            if(!current())break;
+            const ready=checkedHostStatus(target,raw);
+            attachClient({...target},ready,configuration.target?.mode??"remote",false);
+            announce("mintbot:settings-changed");
+            refreshBackgroundHistory();
+            return {status:"done"};
+          }
+          throw new Error(t("mibo.service.restartUnconfirmed"));
         }finally{
           if(restartRequest===target)restartRequest=undefined;
           if(target===recoveryTarget()&&state.state==="offline")await refreshServiceRecovery(target);

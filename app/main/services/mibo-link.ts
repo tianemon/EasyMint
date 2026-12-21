@@ -239,6 +239,7 @@ export class MiBoLink {
     private readonly hostUpdate?: HostUpdateControl) {
     this.fileStore=new MiBoFileStore(path.join(root,"mintbot","delivered-files"));
     this.db = new DatabaseSync(path.join(root, "mibo-links.sqlite"));
+    this.db.exec("PRAGMA busy_timeout=250");
     this.db.exec("CREATE TABLE IF NOT EXISTS instance (id TEXT PRIMARY KEY, owner_id TEXT); CREATE TABLE IF NOT EXISTS clients (hash TEXT PRIMARY KEY, role TEXT NOT NULL, device TEXT NOT NULL, label TEXT NOT NULL, platform TEXT); CREATE TABLE IF NOT EXISTS events (id INTEGER PRIMARY KEY AUTOINCREMENT, channel TEXT NOT NULL, value TEXT)");
     const clientColumns = new Set(this.db.prepare("PRAGMA table_info(clients)").all().map(column => column.name));
     if (!clientColumns.has("platform")) {
@@ -766,10 +767,30 @@ export class MiBoLink {
     this.publish(name.data, value);
   }
 
-  private publish(channel: EventName, value?: unknown) {
-    const saved = this.db.prepare("INSERT INTO events(channel,value) VALUES (?,?)").run(channel, value === undefined ? null : JSON.stringify(value));
-    const id = Number(saved.lastInsertRowid);
-    if (id % 64 === 0) this.db.prepare("DELETE FROM events WHERE id <= ?").run(id - 512);
+  private publish(channel: EventName, value?: unknown, retry=0) {
+    let id:number;
+    try {
+      const saved = this.db.prepare("INSERT INTO events(channel,value) VALUES (?,?)").run(channel, value === undefined ? null : JSON.stringify(value));
+      id = Number(saved.lastInsertRowid);
+    } catch(error) {
+      if((error as {errcode?:number}).errcode!==5)throw error;
+      if(channel==="mintbot:changed" && retry<4){
+        // Coalesced invalidations are safe to retry after the writer releases its lock.
+        this.nextEvent ??= setTimeout(()=>{
+          this.nextEvent=undefined;
+          if(!this.closing)this.publish(channel,undefined,retry+1);
+        },100 * 2**retry);
+        return;
+      }
+      // No durable cursor was allocated. Reconnect subscribers for a fresh
+      // snapshot instead of sending a fictitious event ID.
+      for(const socket of this.subscribers.keys())socket.close(1013,"Refresh snapshot");
+      return;
+    }
+    if (id % 64 === 0) {
+      try {this.db.prepare("DELETE FROM events WHERE id <= ?").run(id - 512);}
+      catch(error){if((error as {errcode?:number}).errcode!==5)throw error;}
+    }
     const event = JSON.stringify({ id, channel, value });
     for (const socket of this.subscribers.keys()) {
       if (socket.readyState === WebSocket.OPEN && socket.bufferedAmount < 2 * 1024 * 1024) socket.send(event);

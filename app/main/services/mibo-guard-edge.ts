@@ -108,7 +108,30 @@ export async function listenMiBoGuardEdge(host:string,port:number,certFile?:stri
     };
     return {port:next,agent,active:new Set<()=>void>()};
   }
-  return {server:edge,port:address.port,setWorker(next?:number){upstream=replace(upstream,next);},
+  // Probe the private listener with the same TLS pin as ordinary traffic.
+  async function checkWorker(port:number) {
+    const target=replace(undefined,port)!;
+    try {
+      await new Promise<void>((resolve,reject)=>{
+        const probe=(tls?request:requestHttp)({host:"127.0.0.1",port,path:"/health",
+          agent:target.agent,signal:AbortSignal.timeout(2000)},res=>{
+          let body="";
+          res.setEncoding("utf8");
+          res.on("data",chunk=>{body+=chunk;});
+          res.once("error",reject);
+          res.once("end",()=>{
+            try {
+              if(res.statusCode===200 && JSON.parse(body)?.result===true) return resolve();
+              reject(new Error("MiBo 业务健康检查失败"));
+            } catch(error){reject(error);}
+          });
+        });
+        probe.once("error",reject);
+        probe.end();
+      });
+    } finally {target.agent.destroy();}
+  }
+  return {server:edge,port:address.port,checkWorker,setWorker(next?:number){upstream=replace(upstream,next);},
     setGuard(next?:number){guard=replace(guard,next);},async close(){
     upstream=replace(upstream);guard=replace(guard);
     await new Promise<void>(resolve=>{edge.close(()=>resolve());edge.closeAllConnections();});

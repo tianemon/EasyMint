@@ -13,7 +13,7 @@ import {witnessDesktopMiBoGuard} from "./mibo-desktop-recovery";
 const status=z.object({protocol:z.literal(miboProtocol),instanceId:z.uuid(),
   state:z.enum(["connected","needs-model"]),access:miBoDeviceAccess,hostRuntime:miBoHostRuntime.optional(),
   hostUpdateProtocol:z.number().optional(),hostUpdateProgress:z.number().optional(),hostUpdateComponents:z.number().optional(),
-  hostGuardVersion:miBoUpdateVersion.optional(),hostUpdateTopology:z.number().optional(),hostRecoveryProtocol:z.number().optional(),hostUpdateEvents:z.unknown().optional().transform(value=>miBoHostUpdateEvents.safeParse(value).data)});
+  hostGuardVersion:miBoUpdateVersion.optional(),hostUpdateTopology:z.number().optional(),hostRecoveryProtocol:z.number().optional(),hostUpgradeProbe:z.number().optional(),hostUpdateEvents:z.unknown().optional().transform(value=>miBoHostUpdateEvents.safeParse(value).data)});
 
 // The settings IPC owns user confirmation. This executor takes an already paired
 // target, never opens a second device session and never fetches conversations.
@@ -43,7 +43,7 @@ export async function applyMiBoHostUpdate(input:{
     return snapshot;
   };
   const host=await probe(), reported=host.hostRuntime;
-  if(refreshLauncher&&(host.hostUpdateTopology!==1||host.hostRecoveryProtocol===1||reported?.hosting!=="standalone"||
+  if(refreshLauncher&&(host.hostUpdateTopology!==1||host.hostUpgradeProbe===1||reported?.hosting!=="standalone"||
      (receipt.server.platform==="windows"?reported.platform!=="win32":reported.platform!=="linux")))
     throw new Error("MiBo 启动器状态已变化，请重新检查主机。");
   if(bootstrapGuard&&!refreshLauncher&&(reported?.hosting!=="standalone"||(receipt.server.platform==="windows"?reported.platform!=="win32":reported.platform!=="linux")||
@@ -76,7 +76,7 @@ export async function applyMiBoHostUpdate(input:{
     try {
       const running=await probe();
       if(running.hostRuntime?.independentVersion&&running.hostRuntime.version===version){
-        if(refreshLauncher&&running.hostRecoveryProtocol!==1)continue;
+        if(refreshLauncher&&(running.hostRecoveryProtocol!==1||running.hostUpgradeProbe!==1))continue;
         if(!bootstrapGuard)return {before,after,reportingConfirmed:true};
         // This is proof from the original authenticated business endpoint, not
         // the installer, the SSH version read, or the guard status channel.
