@@ -1,0 +1,46 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" width="560" height="560" fill="#1c1c20">
+<title>MiBo · 搬砖 · 墨黑 · 睁眼</title>
+<defs><linearGradient id="builder-portrait-open-back" gradientUnits="userSpaceOnUse" x1="0" y1="104" x2="0" y2="222"><stop offset="0%" stop-color="#12141a"/><stop offset="51%" stop-color="#1b1d25"/><stop offset="100%" stop-color="#08090d"/></linearGradient>
+<linearGradient id="builder-portrait-open-coil" gradientUnits="userSpaceOnUse" x1="0" y1="135" x2="3" y2="221"><stop offset="0%" stop-color="#090a10"/><stop offset="36%" stop-color="#171920"/><stop offset="54%" stop-color="#2b2e39"/><stop offset="62%" stop-color="#383b46"/><stop offset="75%" stop-color="#22242c"/><stop offset="89%" stop-color="#111218"/><stop offset="100%" stop-color="#0a0b11"/></linearGradient>
+<linearGradient id="builder-portrait-open-fringe" gradientUnits="userSpaceOnUse" x1="155" y1="89" x2="151" y2="131"><stop offset="0%" stop-color="#101117"/><stop offset="24%" stop-color="#1d1f27"/><stop offset="36%" stop-color="#2d303b"/><stop offset="46%" stop-color="#414551"/><stop offset="56%" stop-color="#333641"/><stop offset="71%" stop-color="#1e2028"/><stop offset="89%" stop-color="#13151c"/><stop offset="100%" stop-color="#0b0c11"/></linearGradient>
+<linearGradient id="builder-portrait-open-side" gradientUnits="userSpaceOnUse" x1="82" y1="98" x2="40" y2="158"><stop offset="0%" stop-color="#0c0d11"/><stop offset="19%" stop-color="#242630"/><stop offset="33%" stop-color="#3b3f4a"/><stop offset="48%" stop-color="#242630"/><stop offset="75%" stop-color="#1d1f27"/><stop offset="100%" stop-color="#101116"/></linearGradient>
+<linearGradient id="builder-portrait-open-curl" gradientUnits="userSpaceOnUse" x1="206" y1="118" x2="220" y2="179"><stop offset="0%" stop-color="#121319"/><stop offset="35%" stop-color="#24262e"/><stop offset="47%" stop-color="#353842"/><stop offset="63%" stop-color="#282a33"/><stop offset="100%" stop-color="#101117"/></linearGradient>
+<linearGradient id="builder-portrait-open-inner" gradientUnits="userSpaceOnUse" x1="133" y1="65" x2="114" y2="127"><stop offset="0%" stop-color="#0d0e13"/><stop offset="64%" stop-color="#252730"/><stop offset="100%" stop-color="#13151c"/></linearGradient>
+<linearGradient id="builder-portrait-open-plait" gradientUnits="userSpaceOnUse" x1="30" y1="175" x2="69" y2="203"><stop offset="0%" stop-color="#101117"/><stop offset="24%" stop-color="#1d1f27"/><stop offset="36%" stop-color="#2d303b"/><stop offset="46%" stop-color="#414551"/><stop offset="56%" stop-color="#333641"/><stop offset="71%" stop-color="#1e2028"/><stop offset="89%" stop-color="#13151c"/><stop offset="100%" stop-color="#0b0c11"/></linearGradient>
+<linearGradient id="builder-portrait-open-cross" gradientUnits="userSpaceOnUse" x1="32" y1="185" x2="38" y2="218"><stop offset="0%" stop-color="#090a10"/><stop offset="36%" stop-color="#171920"/><stop offset="54%" stop-color="#2b2e39"/><stop offset="62%" stop-color="#383b46"/><stop offset="75%" stop-color="#22242c"/><stop offset="89%" stop-color="#111218"/><stop offset="100%" stop-color="#0a0b11"/></linearGradient>
+<linearGradient id="builder-portrait-open-tip" gradientUnits="userSpaceOnUse" x1="12" y1="225" x2="28" y2="243"><stop offset="0%" stop-color="#121319"/><stop offset="35%" stop-color="#24262e"/><stop offset="47%" stop-color="#353842"/><stop offset="63%" stop-color="#282a33"/><stop offset="100%" stop-color="#101117"/></linearGradient>
+<linearGradient id="builder-portrait-open-woven" gradientUnits="userSpaceOnUse" x1="34" y1="199" x2="50" y2="228"><stop offset="0%" stop-color="#101117"/><stop offset="24%" stop-color="#1d1f27"/><stop offset="36%" stop-color="#2d303b"/><stop offset="46%" stop-color="#414551"/><stop offset="56%" stop-color="#333641"/><stop offset="71%" stop-color="#1e2028"/><stop offset="89%" stop-color="#13151c"/><stop offset="100%" stop-color="#0b0c11"/></linearGradient>
+<clipPath id="builder-portrait-open-shape"><path d="M18 144C24 68 52 32 128 32C195 30 230 73 237 142C246 188 220 219 179 214Q192 210 197 203Q183 209 170 203L165 158H90L84 201Q78 205 64 204Q69 212 81 214C41 219 9 189 18 144Z"/></clipPath>
+</defs>
+<g transform="translate(5 4) scale(.96)">
+<g clip-path="url(#builder-portrait-open-shape)">
+<path fill="url(#builder-portrait-open-back)" d="M18 144C24 68 52 32 128 32C195 30 230 73 237 142C246 188 220 219 179 214Q192 210 197 203Q183 209 170 203L165 158H90L84 201Q78 205 64 204Q69 212 81 214C41 219 9 189 18 144Z"/>
+<path fill="#040508" d="M36 151Q41 217 103 210L171 212Q225 199 221 141Q99 59 36 151Z"/>
+<path fill="url(#builder-portrait-open-coil)" d="M21 158C17 191 43 223 88 218Q42 201 47 141ZM209 112C257 165 222 212 184 218Q217 201 209 112Z"/>
+<path fill="url(#builder-portrait-open-coil)" d="M32 160C37 198 74 215 103 204Q69 183 72 128ZM181 135L163 207C201 207 217 180 217 149Z"/>
+<path fill="#090a0f" d="M33 169Q51 209 90 207Q48 218 33 169M178 209C208 205 223 182 225 157Q228 205 178 209"/>
+<path fill="#484b57" d="M30 177Q45 211 78 215Q41 213 30 177M184 215Q215 208 227 179Q219 210 184 215"/>
+<path fill="#505360" d="M49 182Q58 197 81 201Q59 200 49 182M201 192Q217 173 216 154Q220 176 201 192"/>
+<path fill="#08090d" d="M43 143L128 57L202 102Q217 183 164 200Q49 201 43 143Z"/>
+<path fill="url(#builder-portrait-open-inner)" d="M99 74Q104 119 154 132Q195 134 199 110Q192 87 179 73L109 47Z"/>
+<path fill="url(#builder-portrait-open-curl)" d="M189 102Q209 159 190 179Q235 163 209 95Z"/>
+<path fill="#090a0f" d="M194 177Q221 164 218 128Q228 164 194 177"/>
+<path fill="#505360" d="M206 164Q218 147 213 122Q222 149 206 164"/>
+<path fill="#040508" d="M100 56C52 67 62 149 20 165Q75 178 104 74Z"/>
+<path fill="url(#builder-portrait-open-side)" d="M100 47C28 56 47 144 5 159C50 162 58 73 100 47Z"/>
+<path fill="url(#builder-portrait-open-side)" d="M100 46C55 83 67 142 23 162C61 171 79 140 102 81Z"/>
+<path fill="#505360" d="M43 145C67 111 58 75 96 53C66 75 66 119 43 145"/>
+<path fill="#090a0f" d="M35 160Q63 153 78 115Q70 147 35 160M26 154Q48 132 52 113Q44 144 26 154"/>
+<path fill="url(#builder-portrait-open-fringe)" d="M101 83Q142 126 197 109L195 75Z"/>
+<path fill="#505360" d="M119 101Q140 113 164 113Q140 115 119 101"/>
+<path fill="#090a0f" d="M19 132Q48 102 96 98L96 85L16 98ZM133 115Q158 124 178 118Q151 121 133 115"/>
+</g>
+<path fill="none" stroke="#17191f" stroke-width="8.4" stroke-linecap="round" d="M201 174C187 232 68 229 63 163"/><path fill="white" d="M63 163C77 141 92 107 100 84Q108 120 149 129Q135 119 129 108Q153 126 191 120Q206 158 194 176L201 174C187 232 68 229 63 163Z" />
+<path fill="#040508" d="M62 174Q29 171 31 193Q12 196 18 216Q6 225 12 244Q38 244 44 229Q61 227 61 210Q76 204 66 177Z"/>
+<path fill="url(#builder-portrait-open-plait)" d="M32 191Q35 172 58 178Q71 183 66 203Q55 190 32 191"/>
+<path fill="url(#builder-portrait-open-cross)" d="M19 214Q20 188 54 198Q29 204 19 214"/>
+<path fill="url(#builder-portrait-open-woven)" d="M22 214Q43 203 65 200Q58 226 40 226Q32 215 22 214"/>
+<path fill="url(#builder-portrait-open-tip)" d="M13 241Q10 222 22 220Q36 219 39 230Q28 241 13 241"/>
+<path fill="#646976" d="M36 187Q53 173 62 195Q50 182 36 187M26 214Q40 199 58 203Q43 204 26 214M16 235Q18 222 32 226Q19 227 16 235"/>
+<path fill="#484b57" d="M22 207Q35 200 51 197Q33 199 22 207M17 216Q36 213 45 229Q34 217 17 216"/>
+<path fill="#202024" d="M22 126C12 125 16 106 27 95Q40 36 98 23Q103 14 115 14H141Q153 14 158 23Q216 36 229 95C240 106 244 125 234 126C200 78 56 78 22 126Z" /><path fill="white" d="M37 88Q52 42 98 31L95 60Q98 66 102 60L106 28Q107 21 116 21H140Q149 21 150 28L154 60Q158 66 161 60L158 31Q204 42 219 88C185 60 71 60 37 88Z" /><path fill="white" d="M24 114C36 65 220 65 232 114C192 74 64 74 24 114Z" /><path d="M116 55Q128 52 140 55" fill="none" stroke="#202024" stroke-width="6" stroke-linecap="round"/><g transform="translate(211 131) scale(.77)"><path fill="white" d="M-3-14Q0-23 3-14L6-6L14-3Q23 0 14 3L6 6L3 14Q0 23-3 14L-6 6L-14 3Q-23 0-14-3L-6-6Z"/></g><path d="M87 128Q95 127 104 131M158 131Q167 127 176 128" fill="none" stroke="#202024" stroke-linecap="round" stroke-linejoin="round" stroke-width="4"/><g transform="translate(96 157) scale(1)"><path fill="#202024" d="M-16-1C-14-27 14-29 14 2C14 26-12 26-12 2Q-12-8-9-12Q-14-8-16-1" /><ellipse fill="white" cx="-2.5" cy="-9" rx="4.5" ry="5.4"/><circle cx="5" cy="9" r="2.2" fill="#87878a"/></g><g transform="translate(166 157) scale(1)"><path fill="#202024" transform="scale(-1 1)" d="M-16-1C-14-27 14-29 14 2C14 26-12 26-12 2Q-12-8-9-12Q-14-8-16-1" /><ellipse fill="white" cx="-2.5" cy="-9" rx="4.5" ry="5.4"/><circle cx="5" cy="9" r="2.2" fill="#87878a"/></g><path fill="none" d="M119 187Q133 195 144 182" stroke="#202024" stroke-linecap="round" stroke-linejoin="round" stroke-width="3.6"/></g></svg>

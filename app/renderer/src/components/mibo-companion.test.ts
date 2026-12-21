@@ -152,7 +152,7 @@ it("uses the selected SVG for the shared portrait, and follows the desktop chara
     await act(async()=>root.render(createElement(MintBotLauncher,{active})));
     const launcher = host.querySelector<HTMLButtonElement>(".mintbot-launcher")!;
     const portrait = launcher.querySelector<HTMLElement>(".mintbot-line-portrait");
-    expect(portrait?.style.maskImage).toContain("mibo-line-avatars/catgirl.svg");
+    expect(portrait?.style.backgroundImage).toContain(`mibo-line-avatars/catgirl-open.svg`);
     expect(launcher.getAttribute("aria-current")).toBe(active ? "page" : null);
     expect(launcher.querySelector("canvas, img")).toBeNull();
   }
@@ -162,9 +162,9 @@ it("uses the selected SVG for the shared portrait, and follows the desktop chara
     await fixture.desktopCompanion.set({enabled:true});
     await fixture.chatAvatar.edit({kind:"follow",enabled:true});
   });
-  expect(host.querySelector<HTMLElement>(".mintbot-launcher .mintbot-avatar")?.style.backgroundImage).toContain("/teacher-idle.png");
+  expect(host.querySelector<HTMLElement>(".mintbot-launcher .mintbot-avatar")?.style.backgroundImage).toContain("/teacher-open.svg");
   await act(async()=>{await fixture.chatAvatar.edit({kind:"follow",enabled:false});});
-  expect(host.querySelector<HTMLElement>(".mintbot-launcher .mintbot-line-portrait")?.style.maskImage).toContain("/catgirl.svg");
+  expect(host.querySelector<HTMLElement>(".mintbot-launcher .mintbot-line-portrait")?.style.backgroundImage).toContain("/catgirl-open.svg");
   expect(mount).not.toHaveBeenCalled();
 });
 

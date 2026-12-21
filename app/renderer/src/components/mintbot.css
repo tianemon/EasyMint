@@ -1,10 +1,5 @@
-.mintbot-avatar.mintbot-line-portrait {
-  background: currentColor;
-  mask-size: contain; mask-position: center; mask-repeat: no-repeat;
-}
 .mintbot-avatar { display: inline-flex; width: 32px; height: 32px; flex: none; border-radius: 50%; background: center / contain no-repeat; }
-/* The cat ears sit outside the circular portrait crop but inside the SVG itself. */
-.mintbot-avatar.mintbot-line-portrait[data-avatar="catgirl"] { border-radius: 0; }
+.mintbot-avatar.mintbot-line-portrait { border-radius: 0; }
 .mintbot-uploaded-portrait { object-fit: cover; }
 .mintbot-unread {
   flex: none;
@@ -168,7 +163,7 @@ html[data-platform="win32"] .mintbot-header.tabbar-v3 { padding-inline-end: var(
 .mintbot-reply { display: flex; flex-direction: column; align-items: flex-start; gap: var(--s2); }
 .msg-assistant-identity.mintbot-reply-identity { max-width: 100%; align-items: flex-end; }
 .mintbot-chat-avatar { display: grid; flex: none; padding: 0; border: 0; background: transparent; border-radius: var(--radius-lg); cursor: pointer; }
-.mintbot-chat-avatar .mintbot-avatar { border-radius: inherit; }
+.mintbot-chat-avatar .mintbot-avatar:not(.mintbot-line-portrait) { border-radius: inherit; }
 .mintbot-reply-identity > span:last-child { line-height: 1.12; }
 .mintbot-reply-identity > span:last-child { min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
 .mintbot-reply-row { display: flex; align-items: center; gap: var(--s2); width: 100%; }

@@ -629,7 +629,7 @@
   "mintbot.background.resume": "重新开启后只收集新的候选。",
   "mintbot.background.busy": "正在核实主机设置",
   "mibo.avatar.illustrated": "原版 2D",
-  "mibo.avatar.vector": "SVG 线稿",
+  "mibo.avatar.vector": "表情头像",
   "mibo.avatar.custom": "自定义头像",
   "mibo.avatar.upload": "上传头像",
   "mibo.avatar.follow": "头像跟随形象",

@@ -100,8 +100,8 @@ const flatPortraits = {
 
 export function MiBoChatPortrait({portrait,size}:{portrait:ChatPortrait;size:number}) {
   if(portrait.kind==="upload")return <img className="mintbot-avatar mintbot-uploaded-portrait" src={portrait.image} width={size} height={size} style={{width:size,height:size}} alt=""/>;
-  if(portrait.kind==="svg")return <span aria-hidden="true" className="mintbot-avatar mintbot-line-portrait" data-avatar={portrait.id}
-    style={{width:size,height:size,maskImage:`url("./mibo-line-avatars/${portrait.id}.svg")`}}/>;
+  if(portrait.kind==="svg" || (portrait.kind==="appearance" && portrait.vector))return <span aria-hidden="true" className="mintbot-avatar mintbot-line-portrait" data-avatar={portrait.id}
+    style={{width:size,height:size,backgroundImage:`url("./mibo-line-avatars/${portrait.id}-open.svg")`}}/>;
   const [poster,eyeX,eyeY,crop]=flatPortraits[portrait.id];
   const scale=size/crop;
   return <span aria-hidden="true" className="mintbot-avatar" data-avatar={portrait.id}

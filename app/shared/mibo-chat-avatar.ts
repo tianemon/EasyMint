@@ -15,7 +15,7 @@ export interface MiBoChatAvatarApi {
   edit(change:MiBoChatAvatarEdit):Promise<MiBoChatAvatarPreferences>;
   onChange(callback:(prefs:MiBoChatAvatarPreferences)=>void):()=>void;
 }
-export const defaultChatAvatar:MiBoChatAvatarPreferences={selected:"maid",followAppearance:false};
+export const defaultChatAvatar:MiBoChatAvatarPreferences={selected:"maid",variant:"svg",followAppearance:false};
 export function isChatAvatarImage(input:unknown):input is string {
   return typeof input==="string" && input.length<=384*1024 && /^data:image\/webp;base64,[A-Za-z0-9+/]+={0,2}$/.test(input);
 }

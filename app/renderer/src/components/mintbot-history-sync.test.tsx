@@ -478,7 +478,7 @@ it("chooses an independent 2D portrait from a chat row, without changing the des
     await act(async()=>ui.resolveView({...liveView("initial"),profile:{...profile,style:"teacher"},
       messages:[{role:"assistant",ref:"initial:reply",text:"ok",timestamp:1}]}));
     const chatAvatar=ui.host.querySelector<HTMLButtonElement>(".mintbot-chat-avatar")!;
-    expect(chatAvatar.querySelector<HTMLElement>(".mintbot-avatar")?.style.backgroundImage).toContain("/mibo-idle.png");
+    expect(chatAvatar.querySelector<HTMLElement>(".mintbot-avatar")?.style.backgroundImage).toContain("/maid-open.svg");
     expect(chatAvatar.querySelector("canvas")).toBeNull();
     await act(async()=>chatAvatar.click());
     const picker=document.querySelector<HTMLElement>('[role="dialog"]')!;
@@ -496,7 +496,7 @@ it("chooses an independent 2D portrait from a chat row, without changing the des
     const vector=document.querySelector<HTMLElement>('[role="dialog"] .mintbot-line-portrait[data-avatar="builder"]')!;
     await act(async()=>vector.closest("button")!.click());
     expect(fixture.chatAvatar.edit).toHaveBeenLastCalledWith({kind:"select",selected:"builder",variant:"svg"});
-    expect(chatAvatar.querySelector<HTMLElement>(".mintbot-line-portrait")?.style.maskImage).toContain("/builder.svg");
+    expect(chatAvatar.querySelector<HTMLElement>(".mintbot-line-portrait")?.style.backgroundImage).toContain("/builder-open.svg");
     expect(saveAppearance).not.toHaveBeenCalled();
     expect(ui.send).not.toHaveBeenCalled();
   }finally{await ui.close();}

@@ -31,7 +31,7 @@ it("follows only an enabled desktop character, restores the independent image, a
     await act(async()=>show());
     expect(button("mibo.avatar.follow")).toBeUndefined();
     expect(button("mintbot.appearance")).toBeUndefined();
-    expect(portrait().style.backgroundImage).toContain("/mibo-idle.png");
+    expect(portrait().style.backgroundImage).toContain("/maid-open.svg");
     await click("collaboration.changeAvatar");
     await upload(new File(["invalid"],"demo.svg",{type:"image/svg+xml"}));
     expect(document.querySelector('[role="alert"]')?.textContent).toBe(uiText("collaboration.avatarInvalid"));

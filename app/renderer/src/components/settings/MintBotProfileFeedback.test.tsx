@@ -74,7 +74,7 @@ it("offers original 2D, SVG presets and a raster upload under the independent av
   const avatar=host.querySelector<HTMLElement>(".mintbot-profile-row .mintbot-avatar")!;
   const trigger=avatar.nextElementSibling as HTMLButtonElement;
   expect(trigger.textContent).toBe(uiText("collaboration.changeAvatar"));
-  expect(avatar.style.backgroundImage).toContain("/mibo-idle.png");
+  expect(avatar.style.backgroundImage).toContain("/maid-open.svg");
   expect(host.textContent).not.toContain(uiText("mibo.avatar.follow"));
   expect(host.textContent).not.toContain(uiText("mintbot.appearance"));
   await act(async()=>trigger.click());
