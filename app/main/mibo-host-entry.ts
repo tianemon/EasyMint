@@ -2,7 +2,7 @@ import "./services/google-ai-ultra-env";
 import { existsSync, mkdirSync, readFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { setTimeout as delay } from "node:timers/promises";
+import { waitForMiBoHealth } from "./services/mibo-health";
 import { z } from "zod";
 import { miBoBuildVersion,miBoWorkerIpcVersion,miBoGuardVersion,miBoGuardIpcCompatibility } from "./services/mibo-version";
 import { miBoDeploymentMode } from "../shared/mibo-runtime";
@@ -90,10 +90,8 @@ async function main() {
     const address = process.env.EASYMINT_MIBO_HEALTH_URL ??
       (config.cert ? "https://" : "http://") + (host === "::1" ? "[::1]" : host) + ":" + config.port;
     const cert = config.cert && readFileSync(config.cert, "utf8");
-    for (let attempt = 0; ; attempt++) {
-      try { await rpcRequest(address, "/health", undefined, undefined, cert, 2000); break; }
-      catch (error) { if (attempt >= 9) throw error; await delay(500); }
-    }
+    await waitForMiBoHealth(() => rpcRequest(address, "/health", undefined, undefined, cert, 2000),
+      process.platform === "linux" && !!process.env.INVOCATION_ID);
     return;
   }
   if(command==="mibo-update-guard"&&typeof process.send==="function"){
