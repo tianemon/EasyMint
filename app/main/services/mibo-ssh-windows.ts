@@ -30,7 +30,7 @@ export async function deployWindowsMiBo(ssh: Ssh, target: WindowsTarget, version
 $ErrorActionPreference='Stop'
 $ProgressPreference='SilentlyContinue'
 [Console]::OutputEncoding=[Text.UTF8Encoding]::new()
-$node=Get-Command node.exe -CommandType Application -ErrorAction SilentlyContinue
+$node=Get-Command node.exe -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
 if (!$node) { throw 'Install Node.js with npm for this Windows account first.' }
 $connection=$env:SSH_CONNECTION -split '\s+'
 if ($connection.Length -ne 4) { throw 'The Windows SSH address could not be determined.' }
@@ -112,7 +112,7 @@ export async function inviteWindowsMiBo(ssh: Pick<Ssh, "command">, version: stri
     "if (!$runtime -or (Split-Path -Parent $runtime) -ne $versions) { throw 'The installed MiBo runtime does not match this deployment.' }",
     "$versionDir=Split-Path -Leaf $runtime",
     "if (!$versionDir.StartsWith(" + quotePowerShell(version + "-") + ")) { throw 'The installed MiBo version does not match this deployment.' }",
-    "$node=(Get-Command node.exe -CommandType Application).Source",
+    "$node=(Get-Command node.exe -CommandType Application -ErrorAction Stop | Select-Object -First 1).Source",
     "& $node (Join-Path $runtime 'mibo-host.cjs') invite --root (Join-Path $env:USERPROFILE '.mibo-host')",
     "exit $LASTEXITCODE",
   ].join("\n")));

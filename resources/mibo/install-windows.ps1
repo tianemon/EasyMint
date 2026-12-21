@@ -25,7 +25,9 @@ if ($ListenAddress -notmatch '^(10\.|192\.168\.|172\.(1[6-9]|2[0-9]|3[01])\.)' -
     -not (Get-NetIPAddress -AddressFamily IPv4 -IPAddress $ListenAddress -ErrorAction SilentlyContinue)) {
   throw 'Select a private IPv4 address assigned to this Windows computer.'
 }
-$node = (Get-Command node.exe -CommandType Application -ErrorAction Stop).Source
+# Windows PowerShell can return every node.exe on PATH. Use the same first
+# application that invoking node.exe normally resolves to.
+$node = (Get-Command node.exe -CommandType Application -ErrorAction Stop | Select-Object -First 1).Source
 & $node --no-warnings -e "require('node:sqlite')"
 if ($LASTEXITCODE -ne 0) { throw 'The Windows account needs Node.js with node:sqlite support.' }
 

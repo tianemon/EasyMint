@@ -77,7 +77,7 @@ try {
     $stateFile = Join-Path $data 'instance.json'
     Set-Content -LiteralPath $stateFile -Value 'fixture instance and prior pairings'
 
-    $oldArgs = @((Get-Command node.exe -CommandType Application).Source,(Join-Path $old 'mibo-host.cjs'),
+    $oldArgs = @((Get-Command node.exe -CommandType Application | Select-Object -First 1).Source,(Join-Path $old 'mibo-host.cjs'),
       'serve','--root',$data,'--resources',(Join-Path $old 'resources'),'--version',$oldVersion,
       '--host',$address,'--port',[string]$port,'--cert',$cert,'--key',$key,'--deployment-mode','cloud')
     if ($scenario -eq 'custom-task') { $oldArgs += @('--extra','value') }
