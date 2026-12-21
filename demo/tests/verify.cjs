@@ -1,12 +1,14 @@
 const {chromium}=require(process.env.EM_PLAYWRIGHT_MODULE || 'playwright-core');const assert=require('node:assert/strict');
-(async()=>{const b=await chromium.launch({executablePath:process.env.EM_CHROME || undefined,headless:true,args:['--no-proxy-server']});
+(async()=>{const base=process.env.EM_DEMO_URL || 'http://127.0.0.1:8794/';
+const {desktop:sourceVersion}=await fetch(new URL('demo/sources.json',base)).then(response=>response.json());
+const b=await chromium.launch({executablePath:process.env.EM_CHROME || undefined,headless:true,args:['--no-proxy-server']});
 try{
  const p=await b.newPage({viewport:{width:1440,height:1000}});p.setDefaultTimeout(7000);
  const errors=[];
  p.on('response',r=>{if(r.status()>=400)errors.push(r.status()+' '+r.url());});p.on('pageerror',e=>{console.log('ERR',e.stack);errors.push(e.message)});
  p.on('console',m=>{if(m.type()==='error'){console.log('CONSOLE',m.text().slice(0,260));errors.push(m.text());}});
- await p.route('https://api.github.com/**',r=>r.fulfill({status:200,json:{tag_name:require('../versions.json').desktop,assets:[]}}));
- await p.goto(process.env.EM_DEMO_URL || 'http://127.0.0.1:8794/');
+ await p.route('https://api.github.com/**',r=>r.fulfill({status:200,json:{tag_name:sourceVersion,assets:[]}}));
+ await p.goto(base);
  const f=p.frameLocator('#demo-player');
  await p.locator('#reel-stage').scrollIntoViewIfNeeded();
  const tab=async s=>{await p.locator('[data-demo='+s+']').click();await f.locator('html[data-demo-scene='+s+']').waitFor();};
@@ -164,7 +166,7 @@ try{
  console.log('PASS chat, model and thinking, permissions, attachments, usage, dictation, prompt, stats and sidebar');
 
  await tab('search');
- await f.getByText('EasyMint '+require('../versions.json').desktop+' 发布页',{exact:false}).waitFor();
+ await f.getByText('EasyMint '+sourceVersion+' 发布页',{exact:false}).waitFor();
  await f.locator('.sb-foot-btn[aria-label=设置]').click();
  await f.locator('html[data-demo-scene=searchconfig]').waitFor();
  const settings=f.getByRole('main');
