@@ -123,7 +123,7 @@ const base = process.env.EM_DEMO_URL || "http://127.0.0.1:8794/";
           return { line: style.borderTopWidth, top: parseFloat(style.paddingTop), bottom: parseFloat(style.paddingBottom) };
         });
         assert.equal(layout.line, "0px");
-        assert(layout.top <= 4 && layout.bottom <= 16);
+        assert(layout.top <= 4 && layout.bottom <= 12);
       }
     }
     await p.getByRole("button", { name: "拒绝" }).click();

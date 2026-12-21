@@ -104,7 +104,7 @@ export function MobilePairRequestModal(): JSX.Element | null {
           {error && <div className="text-[length:var(--text-11)] text-danger text-center mt-2">{appText(error)}</div>}
         </div>
 
-        <div className="flex items-center justify-end gap-2 px-5 pt-1 pb-4">
+        <div className="flex items-center justify-end gap-2 px-5 pt-1 pb-3">
           <button type="button" disabled={busy}
             className="px-4 py-1.5 rounded-[var(--radius-lg)] text-text-secondary hover:bg-surface-hover transition-colors text-sm"
             onClick={() => void finish(false)}>
