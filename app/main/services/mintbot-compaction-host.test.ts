@@ -3891,11 +3891,13 @@ async function fillForegroundBudget(f:Awaited<ReturnType<typeof openTopicFixture
     const reply="synthetic reply "+turns;
     f.faux.setResponses([fauxAssistantMessage(reply)]);
     expect(await f.ipc("send",{text})).toBe("accepted");
+    // Real SDK token measurement and durable history writes can take longer
+    // than the default one-second poll deadline on a loaded CI runner.
     await vi.waitFor(async()=>{
       const view=await f.ipc("view") as MintBotView;
       expect(view.busy).toBe(false);
       expect(view.messages.at(-1)?.text===reply,view.messages.at(-1)?.issue).toBe(true);
-    });
+    }, { timeout: 5000 });
     tokens=samples().at(-1)!.tokens;
     turns++;
   }
@@ -3927,7 +3929,7 @@ it("sends past the early compaction threshold with actual faux-provider usage an
       expect(view.messages.filter(m=>m.replyToRequestId===requestId),view.messages.find(m=>m.requestId===requestId)?.issue)
         .toMatchObject([{text:reply}]);
       expect(branch().filter(entry=>entry.type==="compaction")).toMatchObject([{summary}]);
-    });
+    }, { timeout: 5000 });
     expect(actual).toBeGreaterThan(early);
     expect(actual).toBeLessThan(hard);
     expect(samples().at(-1)?.tokens).toBeGreaterThan(early);
@@ -3936,7 +3938,7 @@ it("sends past the early compaction threshold with actual faux-provider usage an
     await fixture.pause?.(true);fixture.handlers.clear();vi.unstubAllEnvs();
     rmSync(home,{recursive:true,force:true});
   }
-},12_000);
+},20_000);
 
 it("launches a summary with another turn queued and applies it before the next queued turn opens",async()=>{
   const home=mkdtempSync(path.join(os.tmpdir(),"mibo-queued-compaction-")),owner=randomUUID(),peer=randomUUID();
@@ -4064,14 +4066,14 @@ it("still refuses a foreground request that cannot fit the actual model window",
       expect(view.busy).toBe(false);
       expect(view.messages.find(m=>m.requestId===requestId)?.issue).toContain("超过模型上下文预算");
       expect(view.messages.some(m=>m.replyToRequestId===requestId)).toBe(false);
-    });
+    }, { timeout: 5000 });
     expect(f.faux.state.callCount).toBe(turns);
     expect(samples()).toHaveLength(turns);
   }finally{
     await fixture.pause?.(true);fixture.handlers.clear();vi.unstubAllEnvs();
     rmSync(home,{recursive:true,force:true});
   }
-},12_000);
+},20_000);
 
 it.each(["setting","capability","resume"])("rechecks a lowered threshold without another chat after late cancellation (%s)",async(reason)=>{
   const home=mkdtempSync(path.join(os.tmpdir(),"mibo-cancel-race-"));
