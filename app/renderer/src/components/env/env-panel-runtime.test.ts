@@ -137,11 +137,17 @@ it("first run shows auto preparation in its row, then hands off once following v
 
 it("does not prompt for optional tools when macOS needs nothing to run", async () => {
   update({ report: { ...windows("ok"), items: [], distro: { id: "macos", autoInstallable: false } } });
-  Object.assign(window.electronAPI, { platform: "darwin" });
+  Object.assign(window.electronAPI, {
+    platform: "darwin",
+    git: { detect: async () => ({ found: true, version: "2.54.0" }) },
+    nodeRuntime: { detect: async () => ({ found: true, version: "v26.7.0" }) },
+  });
   await act(async () => root.render(createElement(EnvPanel)));
   expect(container.textContent).toContain("环境已就绪");
   expect(container.textContent).toContain("开发工具");
-  expect(row("git")).toBeTruthy();
+  expect(row("git").textContent).toContain("2.54.0");
+  expect(row("nodeRuntime").textContent).toContain("v26.7.0");
+  for (const id of ["git", "nodeRuntime"]) expect(row(id).textContent).not.toContain("已就绪");
   expect(install).not.toHaveBeenCalled();
 });
 

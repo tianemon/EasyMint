@@ -246,7 +246,9 @@ export function EnvPanel({ variant = "settings", autoFix = false, onReady, waitF
             <p className="text-sm font-medium text-text-primary">{row.label}</p>
             {description && <p className="text-xs text-text-secondary">{description}</p>}
           </div>
-          <span className={`environment-status ${pending || waiting ? "" : row.status === "ok" ? "environment-status-ready" : failed ? "text-danger" : row.required ? "environment-status-warning" : ""}`}>{status}</span>
+          {(current || row.status !== "ok" || pending) && (
+            <span className={`environment-status ${pending || waiting ? "" : row.status === "ok" ? "environment-status-ready" : failed ? "text-danger" : row.required ? "environment-status-warning" : ""}`}>{status}</span>
+          )}
           <div className="environment-actions">
             {pending && operation?.cancellable && row.id === operation.ids[0] && (
               <button type="button" className={actionStyle} data-tone="quiet" disabled={operation.cancelling} onClick={() => void window.electronAPI.env.cancel()}>{uiText("common.cancel")}</button>
