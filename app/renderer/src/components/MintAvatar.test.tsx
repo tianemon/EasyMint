@@ -27,7 +27,7 @@ it("renders the canonical light and dark artwork, keeping blink timing under app
 
     await act(async () => useThemeStore.setState({ effective: "dark" }));
     const dark = host.querySelector("svg")!;
-    expect(fills(dark)).toEqual(["#121212", "#FFFFFF", "#94F0C7", "#94F0C7", "#121212", "#121212", "#202B3D"]);
+    expect(fills(dark)).toEqual(["#121212", "#FFFFFF", "#94F0C7", "#94F0C7", "#121212", "#121212", "#1A2332"]);
     expect([...dark.querySelectorAll("ellipse")].map((el) => el.getAttribute("rx"))).toEqual(["25.92", "25.74"]);
   } finally {
     await act(async () => root.unmount());

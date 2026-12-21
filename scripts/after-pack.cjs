@@ -110,7 +110,7 @@ exports.default = async function (context) {
   } else {
     await require("./prepare-mibo-npm.cjs").stageMiBoNpm(resources);
   }
-  require("./prepare-mibo-npm.cjs").verifyPackagedMiBoNpm(resources, context.electronPlatformName,
+  await require("./prepare-mibo-npm.cjs").verifyPackagedMiBoNpm(resources, context.electronPlatformName,
     native ? exe : require("electron"), native && process.env.EASYMINT_VERIFY_PACKAGED_MIBO_INSTALL === "1");
   const resourcesDirs = [
     path.join(appOutDir, "resources"),

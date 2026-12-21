@@ -2,7 +2,7 @@ const fs = require("node:fs");
 const os = require("node:os");
 const path = require("node:path");
 const { createHash } = require("node:crypto");
-const { execFileSync } = require("node:child_process");
+const { execFileSync, spawn } = require("node:child_process");
 
 // Match npm in the project's verified Windows Node distribution. npm 12
 // rejects the existing lock's mirror-hosted tarballs by default; do not
@@ -39,10 +39,52 @@ async function stageMiBoNpm(resources, { download } = {}) {
   }
 }
 
-function verifyPackagedMiBoNpm(resources, platform, electron, fullInstall = false) {
+// The verification runs npm and other child processes. On Windows, terminate
+// the whole verification tree before attempting to remove its working directory.
+function runPortableInstall(electron, installer, options) {
+  return new Promise((resolve, reject) => {
+    const child = spawn(electron, ["--no-global-search-paths", installer], {
+      ...options, stdio: ["ignore", "pipe", "inherit"], windowsHide: true,
+    });
+    let output = "";
+    let timedOut = false;
+    child.stdout.setEncoding("utf8");
+    child.stdout.on("data", chunk => {
+      output += chunk;
+      process.stdout.write(chunk);
+    });
+    const timeout = setTimeout(() => {
+      timedOut = true;
+      if (process.platform === "win32" && child.pid) {
+        try {
+          execFileSync("taskkill.exe", ["/PID", String(child.pid), "/T", "/F"], {
+            windowsHide: true, stdio: "ignore", timeout: 30_000,
+          });
+          return;
+        } catch (error) {
+          console.warn("[after-pack] Could not terminate the verification process tree:", error.message);
+        }
+      }
+      child.kill("SIGKILL");
+    }, process.platform === "win32" ? 600_000 : 180_000);
+    child.once("error", error => {
+      clearTimeout(timeout);
+      reject(error);
+    });
+    child.once("close", (code, signal) => {
+      clearTimeout(timeout);
+      if (timedOut) reject(new Error("Packaged MiBo dependency installation exceeded its timeout"));
+      else if (code !== 0) reject(new Error(`Packaged MiBo dependency installation failed (exit ${code}, signal ${signal})`));
+      else resolve(output);
+    });
+  });
+}
+
+async function verifyPackagedMiBoNpm(resources, platform, electron, fullInstall = false) {
   const cli = platform === "win32" ? path.join(resources, "windows-runtime/node/node_modules/npm/bin/npm-cli.js")
     : path.join(resources, "mibo-npm/bin/npm-cli.js");
   const scratch = fs.mkdtempSync(path.join(os.tmpdir(), "em-packaged-npm-"));
+  let verificationError;
   try {
     const env = { ...process.env, ELECTRON_RUN_AS_NODE: "1", npm_config_userconfig: path.join(scratch, "npmrc"), npm_config_cache: scratch };
     for (const key of ["NODE_PATH", "NODE_OPTIONS", "ELECTRON_NO_ASAR"]) delete env[key];
@@ -66,16 +108,22 @@ function verifyPackagedMiBoNpm(resources, platform, electron, fullInstall = fals
       for (const key of Object.keys(env)) if (key.toLowerCase() === "npm_config_cache") delete env[key];
       const cache = Object.entries(process.env).find(([key]) => key.toLowerCase() === "npm_config_cache");
       if (cache) env.npm_config_cache = cache[1];
-      const receipt = execFileSync(electron, ["--no-global-search-paths", path.join(deploy, "install-runtime.cjs")], {
-        cwd: deploy, env, timeout: 180_000, windowsHide: true, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"],
-      });
+      const receipt = await runPortableInstall(electron, path.join(deploy, "install-runtime.cjs"), { cwd: deploy, env });
       if (!receipt.split(/\r?\n/).includes("mibo-channel-runtime: ok")) {
         throw new Error("Packaged MiBo npm could not prepare the actual portable host");
       }
       console.log("[after-pack] MiBo embedded fallback installed and exercised the real deployment bundle without system Node/npm");
     }
+  } catch (error) {
+    verificationError = error;
+    throw error;
   } finally {
-    fs.rmSync(scratch, { recursive: true, force: true });
+    try {
+      fs.rmSync(scratch, { recursive: true, force: true, maxRetries: 10, retryDelay: 250 });
+    } catch (cleanupError) {
+      if (!verificationError) throw cleanupError;
+      console.warn("[after-pack] Temporary MiBo verification directory could not be removed:", cleanupError.message);
+    }
   }
 }
 

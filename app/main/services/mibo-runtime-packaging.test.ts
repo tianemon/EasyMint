@@ -6,7 +6,7 @@ import path from "node:path";
 import { expect, it } from "vitest";
 
 const require = createRequire(path.resolve("package.json"));
-const { stageMiBoNpm } = require("./scripts/prepare-mibo-npm.cjs");
+const { stageMiBoNpm, verifyPackagedMiBoNpm } = require("./scripts/prepare-mibo-npm.cjs");
 
 it("does not unpack runtime tooling when its pinned bytes do not match", async () => {
   const dir = mkdtempSync(path.join(tmpdir(), "em-packaged-npm-"));
@@ -59,3 +59,22 @@ it.skipIf(process.platform === "win32").each(["lib/node_modules", "share/nodejs"
     } finally { rmSync(dir, { recursive: true, force: true }); }
   },
 );
+
+it("awaits the real portable installation receipt and surfaces installation failures", async () => {
+  const dir = mkdtempSync(path.join(tmpdir(), "em-mibo-verify-fixture-"));
+  try {
+    const cli = path.join(dir, "mibo-npm/bin/npm-cli.js");
+    mkdirSync(path.dirname(cli), { recursive: true });
+    writeFileSync(cli, 'console.log("11.19.1");');
+    const archive = path.join(dir, "mibo-deploy/mibo-deploy.tar.gz");
+    mkdirSync(path.dirname(archive));
+    const installer = path.join(dir, "install-runtime.cjs");
+    writeFileSync(installer, 'console.log("mibo-channel-runtime: ok");');
+    execFileSync("tar", ["-czf", archive, "-C", dir, "install-runtime.cjs"]);
+    await expect(verifyPackagedMiBoNpm(dir, "linux", process.execPath, true)).resolves.toBeUndefined();
+
+    writeFileSync(installer, "process.exitCode = 7;");
+    execFileSync("tar", ["-czf", archive, "-C", dir, "install-runtime.cjs"]);
+    await expect(verifyPackagedMiBoNpm(dir, "linux", process.execPath, true)).rejects.toThrow(/exit 7/);
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
