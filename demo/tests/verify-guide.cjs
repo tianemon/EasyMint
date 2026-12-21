@@ -113,6 +113,19 @@ const base = process.env.EM_DEMO_URL || "http://127.0.0.1:8794/";
     await p.waitForFunction(() => window.demoStudio);
     await p.evaluate(() => window.demoStudio.pair("pc"));
     await p.getByText(code, { exact: true }).waitFor();
+    const sources = await fetch(new URL("demo/sources.json", base)).then(res => res.json());
+    if (sources.desktop !== "v1.10.2") {
+      const footer = p.getByRole("button", { name: "拒绝" }).locator("..");
+      for (const theme of ["light", "dark"]) {
+        await p.evaluate(mode => { document.documentElement.dataset.theme = mode; }, theme);
+        const layout = await footer.evaluate(element => {
+          const style = getComputedStyle(element);
+          return { line: style.borderTopWidth, top: parseFloat(style.paddingTop), bottom: parseFloat(style.paddingBottom) };
+        });
+        assert.equal(layout.line, "0px");
+        assert(layout.top <= 4 && layout.bottom <= 16);
+      }
+    }
     await p.getByRole("button", { name: "拒绝" }).click();
     await p.getByText(code, { exact: true }).waitFor({ state: "hidden" });
     assert.equal(
@@ -121,6 +134,20 @@ const base = process.env.EM_DEMO_URL || "http://127.0.0.1:8794/";
       ),
       0,
     );
+    if (sources.desktop !== "v1.10.2") {
+      const hint = p.getByRole("status").filter({ hasText: "项目迁移与连接手机需要 Windows 防火墙放行端口" });
+      const notify = () => p.evaluate(() => window.demoStudio.fire("onFirewallHint", { port: 47777 }));
+      await notify();
+      await hint.waitFor();
+      assert.equal(await hint.evaluate(element => getComputedStyle(element).getPropertyValue("-webkit-app-region")), "no-drag");
+      await hint.getByRole("button", { name: "关闭" }).click();
+      await hint.waitFor({ state: "hidden" });
+      await p.clock.install();
+      await notify();
+      await hint.waitFor();
+      await p.clock.fastForward(8500);
+      await hint.waitFor({ state: "hidden" });
+    }
     await p.goto(new URL("demo/guide.html?scene=dispatch", base).href);
     await p.getByText(result, { exact: true }).first().waitFor();
     console.log(

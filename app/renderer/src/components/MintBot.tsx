@@ -21,7 +21,7 @@ import { ChatAttachmentChip } from "./ChatAttachmentChip";
 import { ImageViewer, type ImageViewerState } from "./ImageViewer";
 import { ChatInputCard, ChatSendButton, ChatTextarea } from "./ChatInputCard";
 import { VoiceInputButton, type DictationSendControl, type VoicePhase } from "./VoiceInputButton";
-import { appendVoiceTranscript } from "../lib/voice-capture";
+import { useVoiceInsertion } from "../lib/use-voice-insertion";
 import { useComposerDraft } from "../lib/use-composer-draft";
 import { TextBlockView } from "./ChatBlocks";
 import { MiBoChatPins } from "./MiBoChatPins";
@@ -362,6 +362,7 @@ export function MintBotWindow({visible=true,embedded=false}:{visible?:boolean;em
     setQuoted({role,ref,text:text.slice(0,2000),generation:view.generation});textarea.current?.focus();
   }
   const textarea = useRef<HTMLTextAreaElement>(null);
+  const voiceInsertion = useVoiceInsertion(textarea, input, getInput, setInput);
   const lastActivity = useRef(0);
   function noteActivity(){
     if(!link || link.state === "offline" || link.state === "unconfigured" || Date.now()-lastActivity.current<1000)return;
@@ -1126,8 +1127,8 @@ export function MintBotWindow({visible=true,embedded=false}:{visible?:boolean;em
                   }}
                 />
                 <div className="composer-send-controls flex shrink-0 items-center gap-1 self-end">
-                  <VoiceInputButton active={!!view && !panel} owner={miboDraftKey+":"+(generation??"")} control={dictationControl} onPhaseChange={setVoicePhase} onReadyToSend={()=>void send()} onText={(text) => {
-                    setInput(draft => appendVoiceTranscript(draft, text));
+                  <VoiceInputButton active={!!view && !panel} owner={miboDraftKey+":"+(generation??"")} control={dictationControl} onPhaseChange={setVoicePhase} onReadyToSend={()=>void send()} onStart={voiceInsertion.begin} onText={(text) => {
+                    voiceInsertion.insert(text);
                     noteActivity();
                   }} />
                   {legacyStopTurn && !dictationPending ? (

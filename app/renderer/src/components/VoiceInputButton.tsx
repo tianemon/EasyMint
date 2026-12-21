@@ -57,7 +57,7 @@ interface Recording {
 
 let holdUsers = 0;
 export interface DictationSendControl { finishForSend():boolean }
-export function VoiceInputButton({ active, owner, onText, control, onPhaseChange, onReadyToSend }: { active: boolean; owner: string; onText: (text: string) => void; control?:React.Ref<DictationSendControl>; onPhaseChange?: (phase: VoicePhase) => void; onReadyToSend?:()=>void }): JSX.Element | null {
+export function VoiceInputButton({ active, owner, onText, onStart, control, onPhaseChange, onReadyToSend }: { active: boolean; owner: string; onText: (text: string) => void; onStart?: () => void; control?:React.Ref<DictationSendControl>; onPhaseChange?: (phase: VoicePhase) => void; onReadyToSend?:()=>void }): JSX.Element | null {
   useUiLocale();
   const api = window.electronAPI?.voiceInput;
   const mac = window.electronAPI?.platform === "darwin";
@@ -91,8 +91,8 @@ export function VoiceInputButton({ active, owner, onText, control, onPhaseChange
   }, [active, configured, cancel]);
   useEffect(() => () => { abort(); window.clearTimeout(hideTimer.current); }, [abort]);
 
-  const callbacks=useRef({onText,onReadyToSend});
-  callbacks.current={onText,onReadyToSend};
+  const callbacks=useRef({onText,onStart,onReadyToSend});
+  callbacks.current={onText,onStart,onReadyToSend};
   useEffect(() => { onPhaseChange?.(phase); }, [phase, onPhaseChange]);
   useEffect(() => () => onPhaseChange?.("idle"), [onPhaseChange]);
   useImperativeHandle(control,()=>({finishForSend(){
@@ -139,6 +139,7 @@ export function VoiceInputButton({ active, owner, onText, control, onPhaseChange
 
   async function startRecording(mode: Recording["mode"]) {
     if (!navigator.mediaDevices?.getUserMedia) { toast(uiText("voiceInput.error.noDevice")); return; }
+    callbacks.current.onStart?.();
     const recording: Recording = { id: crypto.randomUUID(), owner, mode, controller: new AbortController() };
     pending.current = recording;
     setPhase("permission");

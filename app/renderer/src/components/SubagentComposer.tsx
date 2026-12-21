@@ -3,7 +3,7 @@ import { useEffect, useId, useRef, useState } from "react";
 import { attachmentCount } from "@shared/mintbot-attachments";
 import { childImageAccept, childDocumentAccept, subagentAttachmentKind, type SubagentUpload } from "@shared/subagent-history";
 import { clipboardFiles } from "../lib/clipboard-files";
-import { appendVoiceTranscript } from "../lib/voice-capture";
+import { useVoiceInsertion } from "../lib/use-voice-insertion";
 import { uiText } from "../lib/i18n";
 import { useViewerStore } from "../stores/viewer-store";
 import { composerEnterMode } from "./chat-utils";
@@ -41,6 +41,7 @@ export function SubagentComposer({owner,running,stopping,onStop,onSend}: {
   const anchor=useRef<HTMLButtonElement>(null);
   const imageInput=useRef<HTMLInputElement>(null), docInput=useRef<HTMLInputElement>(null);
   const textarea=useRef<HTMLTextAreaElement>(null);
+  const voiceInsertion=useVoiceInsertion(textarea,draft,()=>draftRef.current,update);
   const menuId=useId();
   const live=useRef(true), pending=useRef(false);
   useEffect(()=>{live.current=true;return ()=>{live.current=false;};},[]);
@@ -105,7 +106,7 @@ export function SubagentComposer({owner,running,stopping,onStop,onSend}: {
       <div className="composer-send-controls flex shrink-0 items-center gap-1 self-end">
         {/* Dictation edits the draft like typing; execution does not lock the microphone. */}
         <VoiceInputButton owner={owner} active={!preparing} control={control} onPhaseChange={setPhase}
-          onText={value=>update(appendVoiceTranscript(draftRef.current,value))} onReadyToSend={()=>void send(voiceFollowUp.current)} />
+          onStart={voiceInsertion.begin} onText={voiceInsertion.insert} onReadyToSend={()=>void send(voiceFollowUp.current)} />
         {running && <button type="button" aria-label={uiText("ui.AgentBar.stop")} disabled={stopping}
           onClick={onStop} className="stop-btn disabled:opacity-40"><Square size={16} fill="currentColor" stroke="none" aria-hidden="true" /></button>}
         {(!running || phase!=="idle" || draft.trim() || files.length>0) &&

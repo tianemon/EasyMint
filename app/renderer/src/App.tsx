@@ -168,6 +168,11 @@ export function App(): JSX.Element {
   useEffect(() => {
     return window.electronAPI.onFirewallHint(({ port }) => setFirewallHint(port));
   }, []);
+  useEffect(() => {
+    if (firewallHint === null) return;
+    const timer = window.setTimeout(() => setFirewallHint(null), 8000);
+    return () => window.clearTimeout(timer);
+  }, [firewallHint]);
 
   return (
     <ErrorBoundary>
@@ -260,9 +265,9 @@ export function App(): JSX.Element {
         )}
         {/* Windows 防火墙放行提示(项目迁移/连接手机端口,各通道一次) */}
         {firewallHint !== null && (
-          <div className="fixed top-3 left-1/2 -translate-x-1/2 z-toast flex items-center gap-3 px-4 py-2.5 rounded-[var(--radius-lg)] bg-surface-alt shadow-lg text-xs text-text-primary">
+          <div role="status" className="no-drag fixed top-3 left-1/2 -translate-x-1/2 z-toast flex items-center gap-2 px-3 py-2 rounded-[var(--radius-lg)] bg-surface-alt shadow-lg text-xs text-text-primary">
             <span>{uiText("ui.App.projectTransfersAndPhoneConnectionsRequireWindows")}{firewallHint}{uiText("ui.App.selectPrivateNetworksAndAllowAccessWhen")}</span>
-            <button className="text-text-secondary hover:text-text-primary shrink-0" onClick={() => setFirewallHint(null)}>✕</button>
+            <DialogCloseButton onClick={() => setFirewallHint(null)} />
           </div>
         )}
         {/* 接收端迁移确认弹窗(全应用层) */}

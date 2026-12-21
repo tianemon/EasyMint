@@ -25,7 +25,7 @@ import { AgentBar } from "./AgentBar";
 import { ShellBar } from "./ShellBar";
 import { ComposerActivityGlow } from "./ComposerActivityGlow";
 import { formatTokenWindow } from "../lib/token-format";
-import { appendVoiceTranscript } from "../lib/voice-capture";
+import { useVoiceInsertion } from "../lib/use-voice-insertion";
 import { useComposerDraft } from "../lib/use-composer-draft";
 import { clipboardFiles } from "../lib/clipboard-files";
 import { isLargePastedText, restorePastedText } from "@shared/pasted-text";
@@ -303,6 +303,7 @@ export const ChatInput = memo(function ChatInput({
   const mounted = useRef(true);
   useEffect(() => { mounted.current = true; return () => { mounted.current = false; }; }, []);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
+  const voiceInsertion = useVoiceInsertion(textareaRef, input, getInput, setInput);
   const pendingQueueSend = useRef(false);
   const pendingPastes = useRef(0);
   const pendingRestores = useRef<string[]>([]);
@@ -392,9 +393,6 @@ export const ChatInput = memo(function ChatInput({
       if (--pendingPastes.current === 0) setPreparingPaste(false);
     });
   }, [draftKey, getInput, newConversationDraftKey, onPaste, setAttaches]);
-  const appendDictation = useCallback((text: string) => {
-    setInput(draft => appendVoiceTranscript(draft, text));
-  }, [setInput]);
   const applyOptimizedPrompt = useCallback((original: string, result: string) => {
     setInput(current => current === original ? result : current);
     textareaRef.current?.focus({ preventScroll: true });
@@ -595,7 +593,7 @@ export const ChatInput = memo(function ChatInput({
               outputMode={outputMode} onOutputModeChange={onOutputModeChange} />
           </div>
           <div className="composer-send-controls flex shrink-0 items-center gap-2">
-            <VoiceInputButton active={active && !inputDisabled} owner={draftKey} onText={appendDictation} control={dictationControl} onPhaseChange={setVoicePhase} onReadyToSend={sendComposer} />
+            <VoiceInputButton active={active && !inputDisabled} owner={draftKey} onStart={voiceInsertion.begin} onText={voiceInsertion.insert} control={dictationControl} onPhaseChange={setVoicePhase} onReadyToSend={sendComposer} />
             {inputDisabled ? (
               <ChatSendButton disabled />
             ) : busy && !dictationPending && !input.trim() && attaches.length === 0 ? (

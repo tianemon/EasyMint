@@ -74,12 +74,12 @@ export function MiBoMobilePairRequestModal(): JSX.Element | null {
   return (
     <Modal tier="dialog" overlayClassName="bg-black/40 modal-overlay" overlayClose={false}
       onClose={() => void finish(false)}>
-      <div className="bg-[var(--modal-fill)] rounded-[var(--radius-lg)] shadow-2xl modal-card overflow-hidden" style={{ width: 380 }}>
-        <div className="px-6 pt-5 pb-2 bg-[var(--color-surface-alt)]">
+      <div className="bg-[var(--modal-fill)] rounded-[var(--radius-lg)] shadow-2xl modal-card overflow-hidden w-[380px] max-w-[calc(100vw-32px)]">
+        <div className="px-5 pt-4 pb-2">
           <h2 className="text-base font-semibold text-text-primary">{uiText("mintbot.mobilePairingRequest")}</h2>
         </div>
 
-        <div className="px-6 py-4">
+        <div className="px-5 pt-2 pb-3">
           <div className="text-xs text-text-secondary">{uiText("mintbot.mobilePairingDevice")}</div>
           <div className="text-sm font-medium text-text-primary break-all">{current.deviceName}</div>
           <div className="text-xs text-text-secondary mt-3">{uiText("mintbot.mobilePairingHost")}</div>
@@ -95,7 +95,7 @@ export function MiBoMobilePairRequestModal(): JSX.Element | null {
           {error && <div className="text-[length:var(--text-11)] text-danger mt-2">{appText(error)}</div>}
         </div>
 
-        <div className="flex items-center justify-end gap-2 px-6 py-4 border-t border-border">
+        <div className="flex items-center justify-end gap-2 px-5 pt-1 pb-4">
           <button type="button" disabled={busy}
             className="px-4 py-1.5 rounded-[var(--radius-lg)] text-text-secondary hover:bg-surface-hover transition-colors text-sm"
             onClick={() => void finish(false)}>

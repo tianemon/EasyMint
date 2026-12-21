@@ -464,7 +464,7 @@ export function install(scene, demo) {
       },
       apply(_, receiver, args) {
         if (base.endsWith(".subscribe")) return () => {};
-        if (/\.on[A-Z]/.test(base)) return on(base, args.at(-1));
+        if (base === "onFirewallHint" || /\.on[A-Z]/.test(base)) return on(base, args.at(-1));
         const value = Object.hasOwn(handlers, base)
           ? handlers[base](...args)
           : vals[base];

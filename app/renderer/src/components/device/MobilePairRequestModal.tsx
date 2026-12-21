@@ -72,12 +72,12 @@ export function MobilePairRequestModal(): JSX.Element | null {
   return (
     <Modal tier="dialog" overlayClassName="bg-black/40 modal-overlay" overlayClose={false}
       onClose={() => void finish(false)}>
-      <div className="bg-[var(--modal-fill)] rounded-[var(--radius-lg)] shadow-2xl modal-card overflow-hidden" style={{ width: 380 }}>
-        <div className="px-6 pt-5 pb-2 bg-[var(--color-surface-alt)]">
+      <div className="bg-[var(--modal-fill)] rounded-[var(--radius-lg)] shadow-2xl modal-card overflow-hidden w-[380px] max-w-[calc(100vw-32px)]">
+        <div className="px-5 pt-4 pb-2">
           <h2 className="text-base font-semibold text-text-primary">{uiText("ui.MobileWebTab.pairRequestTitle")}</h2>
         </div>
 
-        <div className="px-6 py-4">
+        <div className="px-5 pt-2 pb-3">
           <div className="flex items-center gap-3">
             <span className="w-10 h-10 rounded-[var(--radius-lg)] bg-accent-soft text-accent flex items-center justify-center shrink-0">
               <Smartphone size={18} strokeWidth={1.6} aria-hidden="true" />
@@ -89,7 +89,7 @@ export function MobilePairRequestModal(): JSX.Element | null {
           </div>
 
           {/* 验证码是这条弹窗的主角：字号、字距都拉到能隔一屏读出来 */}
-          <div className="font-mono text-2xl tracking-[0.3em] text-accent text-center mt-5 mb-2 select-text">
+          <div className="font-mono text-2xl tracking-[0.3em] text-accent text-center mt-4 mb-2 select-text">
             {current.verificationCode}
           </div>
           <div className="text-xs text-text-secondary text-center leading-relaxed">{uiText("ui.MobileWebTab.pendingHint")}</div>
@@ -104,7 +104,7 @@ export function MobilePairRequestModal(): JSX.Element | null {
           {error && <div className="text-[length:var(--text-11)] text-danger text-center mt-2">{appText(error)}</div>}
         </div>
 
-        <div className="flex items-center justify-end gap-2 px-6 py-4 border-t border-border">
+        <div className="flex items-center justify-end gap-2 px-5 pt-1 pb-4">
           <button type="button" disabled={busy}
             className="px-4 py-1.5 rounded-[var(--radius-lg)] text-text-secondary hover:bg-surface-hover transition-colors text-sm"
             onClick={() => void finish(false)}>
