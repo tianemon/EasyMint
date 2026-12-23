@@ -35,6 +35,9 @@ prototype/
 # 私有内容一律不进 docs/,放 private_docs/。
 # task.json 为运行数据,.npmrc 为本地 npm 源配置(CI 用 env 覆盖官方源,不受影响)
 private_docs/
+# 本地开发 Agent 指引（产品模板另行维护）
+/AGENTS.md
+/MAINTAINER.md
 task.json
 .npmrc
 

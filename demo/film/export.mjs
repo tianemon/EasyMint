@@ -209,33 +209,29 @@ try {
       ...[...times].sort((a, b) => a - b).map((t) => t.toFixed(3)),
     );
   } else {
-    call(process.execPath, [file("saturday.cjs")]);
+    // GuFa uses the approved original instrumental track. The earlier
+    // bakery example retains its existing audio render.
+    if (!gufa) call(process.execPath, [file("saturday.cjs")]);
     render("movie");
+    const audioInput = gufa
+      ? ["-i", file("assets/gufa-soundtrack.m4a")]
+      : ["-ar", "48000", "-ac", "2", "-f", "s16le", "-i", "saturday.pcm"];
+    const audioOutput = gufa
+      ? ["-c:a", "copy"]
+      : ["-af", "volume=-1.6dB", "-c:a", "aac", "-b:a", "192k"];
     call(ff, [
       "-v",
       "error",
       "-i",
       "picture.mp4",
-      "-ar",
-      "48000",
-      "-ac",
-      "2",
-      "-f",
-      "s16le",
-      "-i",
-      "saturday.pcm",
+      ...audioInput,
       "-map",
       "0:v",
       "-map",
       "1:a",
       "-c:v",
       "copy",
-      "-af",
-      "volume=-1.6dB",
-      "-c:a",
-      "aac",
-      "-b:a",
-      "192k",
+      ...audioOutput,
       "-movflags",
       "+faststart",
       "-metadata",
