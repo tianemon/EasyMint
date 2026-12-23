@@ -1,6 +1,6 @@
 import { Download, EllipsisVertical, FileText, Redo2, X } from "lucide-react";
 import type {ThrowCard,ThrowStatus} from "@shared/mibo-file-throw";
-import { lazy, Suspense, useEffect, useRef, useState } from "react";
+import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { appText, uiText, useUiLocale } from "../lib/i18n";
 import { createPortal } from "react-dom";
 import { renderMarkdownToHtml } from "../lib/markdown";
@@ -10,6 +10,7 @@ import { assetFormat, browserAssetMime, type AssetPreview } from "@shared/chat-a
 import "./chat-assets/chat-assets.css";
 import { DocumentView } from "./chat-assets/AssetReader";
 import { ZoomReadingSurface } from "./chat-assets/ZoomReadingSurface";
+import { ImageViewer } from "./ImageViewer";
 const PdfReader=lazy(()=>import("./chat-assets/PdfReader"));
 
 export function MiBoDeliveryCard({file,live,relay}:{relay?:Omit<ThrowCard,"fileId">;file:{id:string;path:string;size?:number};live:boolean;onError?:(error:unknown)=>void}) {
@@ -54,6 +55,7 @@ export function MiBoDeliveryCard({file,live,relay}:{relay?:Omit<ThrowCard,"fileI
   const name=file.path.split(/[/\\]/u).at(-1)||file.path;
   const format=assetFormat(name);
   const saveOnly=!format;
+  const rasterImage = format?.[0] === "image" && format[1] !== "image/svg+xml";
   const generated=/^mibo-image-[a-f0-9-]{36}\.(png|jpg|webp|gif)$/i.test(name);
   const [inline,setInline]=useState<string>();
   const [unavailable,setUnavailable]=useState(false);
@@ -88,14 +90,14 @@ export function MiBoDeliveryCard({file,live,relay}:{relay?:Omit<ThrowCard,"fileI
     menuOrigin.current=origin;
     setMenu({x,y,anchor,items:[...(!saveOnly?[{label:uiText("mintbot.delivery.preview"),onClick:()=>void open(origin)}]:[]),{label:uiText("mintbot.delivery.save"),onClick:()=>void save()},...(browserAssetMime(name) ? [{label:uiText("assets.internalBrowser"),onClick:()=>void browse()}]:[])]});
   }
-  function release(){
+  const release = useCallback(() => {
     const old=current.current;current.current=undefined;
     if(old)void window.electronAPI.mintBot.releaseDeliveryPreview(old.url).catch(()=>{});
-  }
-  function close(){
+  }, []);
+  const close = useCallback(() => {
     request.current++;release();setPreview(undefined);setVisible(false);setLoading(false);setFailure("");setSaveError("");
-  }
-  useEffect(()=>{active.current=true;return ()=>{active.current=false;window.clearTimeout(relayTimer.current);request.current++;release();};},[]);
+  }, [release]);
+  useEffect(()=>{active.current=true;return ()=>{active.current=false;window.clearTimeout(relayTimer.current);request.current++;release();};},[release]);
   useEffect(()=>{
     if(!visible)return;
     const panel=dialog.current;
@@ -112,7 +114,7 @@ export function MiBoDeliveryCard({file,live,relay}:{relay?:Omit<ThrowCard,"fileI
     const focus=(e:FocusEvent)=>{if(e.target instanceof Node&&!panel?.contains(e.target))panel?.querySelector<HTMLButtonElement>('[data-preview-close]')?.focus();};
     document.addEventListener("keydown",key,true);document.addEventListener("focusin",focus);
     return ()=>{document.removeEventListener("keydown",key,true);document.removeEventListener("focusin",focus);returnFocus.current?.focus();};
-  },[visible]);
+  },[visible,close]);
   async function open(origin?:HTMLElement){
     if(!visible)returnFocus.current=origin??bodyTrigger.current;
     const revision=++request.current;
@@ -122,7 +124,13 @@ export function MiBoDeliveryCard({file,live,relay}:{relay?:Omit<ThrowCard,"fileI
     try{
       const item=await window.electronAPI.mintBot.previewDelivery(file.id);
       if(!active.current||revision!==request.current){await window.electronAPI.mintBot.releaseDeliveryPreview(item.url);return;}
-      current.current=item;setPreview(item);
+      current.current=item;
+      if (rasterImage && item.kind !== "image") {
+        setFailure(uiText("ui.ChatBlocks.imagePreviewUnavailable"));
+        release();
+        return;
+      }
+      setPreview(item);
     }catch(e){if(active.current&&revision===request.current)setFailure(appText(String(e instanceof Error?e.message:e)));}
     finally{if(active.current&&revision===request.current)setLoading(false);}
   }
@@ -140,9 +148,11 @@ export function MiBoDeliveryCard({file,live,relay}:{relay?:Omit<ThrowCard,"fileI
     <Download size={14} strokeWidth={1.8} aria-hidden="true" />
     {uiText("mintbot.delivery.save")}
   </button>;
+  const imageSource = !failure && preview?.kind === "image" ? preview.url : "";
+  const imageView = useMemo(() => ({ src: imageSource, name }), [imageSource, name]);
   return <>
     {generated && live && !unavailable ?
-      <button type="button" ref={inlineNode} aria-label={name} className="block max-w-full rounded-[var(--radius-lg)] overflow-hidden"
+      <button type="button" ref={inlineNode} aria-label={name} className="block max-w-full rounded-[var(--radius-lg)] overflow-hidden cursor-zoom-in"
         onClick={e=>void open(e.currentTarget)} onContextMenu={e=>{e.preventDefault();showMenu(e.clientX,e.clientY,e.currentTarget);}}>
         {inline ? <img className="block max-w-full max-h-[420px] object-contain" src={inline} alt={name} onError={()=>setUnavailable(true)}/> :
           <div className="w-[280px] max-w-full aspect-video bg-surface-alt" />}
@@ -171,7 +181,31 @@ export function MiBoDeliveryCard({file,live,relay}:{relay?:Omit<ThrowCard,"fileI
     {live&&relay&&relayStatus&&<div role="status" className={relayStatus==="pending"?"sr-only":"mibo-throw-status"}>{uiText("mintbot.throw."+relayStatus)}</div>}
     {saveError&&!visible&&<div className="mibo-delivery-save-error"><p role="alert">{saveError}</p><button className="settings-action" disabled={saving||!live} onClick={()=>void save()}>{uiText("environment.retry")}</button></div>}
     {menu&&createPortal(<ContextMenu keyboard borderless menu={menu} onClose={closeMenu}/>,document.body)}
-    {visible&&createPortal(<div className="fixed inset-0 z-[1000] flex items-center justify-center bg-black/40 p-6" onMouseDown={e=>{if(e.target===e.currentTarget)close();}}>
+    {visible && rasterImage && createPortal(
+      <div ref={node => { dialog.current = node; }}>
+        <ImageViewer
+          view={imageView}
+          onClose={close}
+          onImageError={() => setFailure(uiText("ui.ChatBlocks.imagePreviewUnavailable"))}
+          placeholder={failure
+            ? <div className="text-center space-y-2 text-sm">
+                <p role="alert">{failure}</p>
+                <button type="button" className="settings-action" disabled={!live || loading} onClick={()=>void open()}>{uiText("environment.retry")}</button>
+              </div>
+            : <p role="status" className="text-sm text-text-secondary">{uiText("assets.loading")}</p>}
+          actions={<>
+            {saveError && <div className="rounded-[var(--radius-lg)] bg-surface-elevated/90 px-3 py-2 text-xs">
+              <p role="alert" className="text-danger">{saveError}</p>
+            </div>}
+            <button type="button" aria-label={uiText("mintbot.delivery.save")} data-em-tooltip={uiText("mintbot.delivery.save")}
+              className="shrink-0 w-9 h-9 rounded-full bg-surface-elevated/90 text-text-secondary hover:text-text-primary hover:bg-surface-hover shadow-lg transition-colors flex items-center justify-center"
+              disabled={busy || !live} onClick={()=>void save()}>
+              <Download size={15} aria-hidden="true" />
+            </button>
+          </>}
+        />
+      </div>, document.body)}
+    {visible&&!rasterImage&&createPortal(<div className="fixed inset-0 z-[1000] flex items-center justify-center bg-black/40 p-6" onMouseDown={e=>{if(e.target===e.currentTarget)close();}}>
       <section ref={dialog} tabIndex={-1} role="dialog" aria-modal="true" aria-label={name} className={`mibo-delivery-preview flex min-w-0 flex-col overflow-hidden rounded-[var(--radius-lg)] bg-surface text-text-primary shadow-xl ${saveOnly?"mibo-delivery-preview-save-only":compact?"mibo-delivery-preview-text":"h-[85vh] w-[min(900px,95vw)]"}`}>
         <header className="flex shrink-0 items-center gap-3 border-b border-border px-4 py-3">
           <span className="min-w-0 flex-1 truncate" data-em-tooltip={name}>{name}</span>

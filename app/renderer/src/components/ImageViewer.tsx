@@ -2,7 +2,7 @@ import { CodeXml, X } from "lucide-react";
 import { copyImage } from "../lib/image-clipboard";
 import { toast } from "./ui/Toast";
 import { uiText, useUiLocale } from "../lib/i18n";
-import { memo, useCallback, useEffect, useRef, useState } from "react";
+import { memo, useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 
 export interface ImageViewerState { src: string; name?: string; path?: string; diagram?: boolean; fitToWindow?: boolean; }
 
@@ -20,7 +20,17 @@ function isTextBasedImage(p: string): boolean {
   return p.toLowerCase().endsWith(".svg");
 }
 
-function ImageViewer_({ view, onClose, onOpenSource }: { view: ImageViewerState | null; onClose: () => void; onOpenSource?: (path: string) => void }): JSX.Element | null {
+interface ImageViewerProps {
+  view: ImageViewerState | null;
+  onClose: () => void;
+  onOpenSource?: (path: string) => void;
+  /** Additional actions from the owner of the opened image (for example saving a MiBo attachment). */
+  actions?: ReactNode;
+  placeholder?: ReactNode;
+  onImageError?: () => void;
+}
+
+function ImageViewer_({ view, onClose, onOpenSource, actions, placeholder, onImageError }: ImageViewerProps): JSX.Element | null {
   useUiLocale();
   const [scale, setScale] = useState(1);
   const [offset, setOffset] = useState({ x: 0, y: 0 });
@@ -138,14 +148,14 @@ function ImageViewer_({ view, onClose, onOpenSource }: { view: ImageViewerState 
       ref={rootRef}
       data-diagram-view={view.diagram || undefined}
       tabIndex={view.diagram ? -1 : undefined}
-      role="dialog" aria-label={view.name || uiText("ui.ImageViewer.imagePreview")}
+      role="dialog" aria-modal="true" aria-label={view.name || uiText("ui.ImageViewer.imagePreview")}
       onContextMenu={view.diagram ? e => e.preventDefault() : undefined}
       // no-drag:遮罩盖住顶部 TabBar 拖拽区(40px),否则关闭按钮上半段与遮罩顶部点击会被拖窗口拦截(参考 QuestionHistory 抽屉同款处理)
       className="no-drag fixed inset-0 z-top flex items-center justify-center bg-surface/70 backdrop-blur-[2px] modal-overlay"
       onMouseDown={(e) => { overlayDownRef.current = e.target === e.currentTarget; }}
       onClick={(e) => { if (e.target === e.currentTarget && overlayDownRef.current) onClose(); }}
     >
-      <img
+      {view.src ? <img
         ref={imgRef}
         src={view.src}
         alt={view.name ?? uiText("ui.ImageViewer.imagePreview")}
@@ -161,13 +171,14 @@ function ImageViewer_({ view, onClose, onOpenSource }: { view: ImageViewerState 
           setNatural({ w: e.currentTarget.naturalWidth, h: e.currentTarget.naturalHeight });
           setLoaded(true);
         }}
+        onError={onImageError}
         onClick={(e) => e.stopPropagation()}
         onDoubleClick={view.fitToWindow ? undefined : handleDoubleClick}
         onPointerDown={onPointerDown}
         onPointerMove={onPointerMove}
         onPointerUp={onPointerUp}
         onPointerCancel={onPointerUp}
-      />
+      /> : placeholder}
       {view.diagram && <button type="button" className="em-viewer-copy" onClick={e=>{
         e.stopPropagation();
         if(imgRef.current)void copyImage(imgRef.current).then(()=>toast(uiText("common.copied"))).catch(err=>toast(String(err)));
@@ -181,7 +192,13 @@ function ImageViewer_({ view, onClose, onOpenSource }: { view: ImageViewerState 
           <CodeXml size={13} aria-hidden="true" />
           {uiText("ui.ImageViewer.viewSource")}</button>
       )}
+      {actions && (
+        <div className="absolute top-4 right-16 flex items-start gap-2 max-w-[calc(100vw-80px)]" onClick={e => e.stopPropagation()}>
+          {actions}
+        </div>
+      )}
       <button
+        data-preview-close
         type="button"
         aria-label={uiText("common.close")}
         className="absolute top-4 right-4 w-9 h-9 rounded-full bg-surface-elevated/90 text-text-secondary hover:text-text-primary hover:bg-surface-hover shadow-lg transition-colors flex items-center justify-center"

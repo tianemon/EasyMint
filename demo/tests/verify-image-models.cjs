@@ -221,6 +221,10 @@ const { chromium } = require(process.env.EM_PLAYWRIGHT_MODULE || "playwright-cor
           width === 390 ? "dark" : "light",
         );
         assert.ok(contrast >= 4.5, "user bubble contrast " + contrast);
+        if (desktop !== "v1.11.1" || process.env.EM_TEST_IMAGE_MODELS) {
+          const background = await bubble.evaluate(element => getComputedStyle(element).backgroundColor);
+          assert.equal(background, width === 390 ? "rgb(2, 37, 59)" : "rgb(227, 241, 251)");
+        }
         console.log("PASS user bubble contrast", contrast, width);
         console.log("PASS image defaults, key reuse, toggle and grouped relay search", width);
       } catch (e) {

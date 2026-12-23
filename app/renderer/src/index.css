@@ -292,6 +292,7 @@ html[data-platform="win32"] {
   --msg-agent-shadow: 0 1px 4px rgba(0,0,0,0.07),0 0 0 1px rgba(0,0,0,0.03);
   --msg-user-shadow: none;
   --msg-user-bg: color-mix(in srgb, var(--color-accent) 75%, white 25%);
+  --project-msg-user-bg: #E3F1FB;
   --msg-user-text: var(--color-text-primary);
   --color-input-card: var(--color-elevated);
 
@@ -513,6 +514,7 @@ html[data-platform="win32"] {
   --msg-user-shadow: none;
   /* 用户气泡(暗色):参考图的深蓝底白字,亮色主题不沿用 */
   --msg-user-bg: #183e76;
+  --project-msg-user-bg: #02253B;
   --msg-user-text: #f6fafe;
   /* 输入卡片用冷灰与内容区拉开层次，文字亮度不变。 */
   --color-input-card: #252628;
@@ -1934,6 +1936,9 @@ select.input {
   background: var(--msg-user-bg);
   color: var(--msg-user-text);
   box-shadow: var(--msg-user-shadow);
+}
+.project-chat-area .chat-message-content .msg-bubble-user {
+  background: var(--project-msg-user-bg);
 }
 .chat-sent-attachments {
   display: flex; flex-direction: column; align-items: flex-end; gap: var(--s1);

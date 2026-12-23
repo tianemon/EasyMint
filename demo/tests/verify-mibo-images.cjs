@@ -16,8 +16,24 @@ const { chromium } = require(process.env.EM_PLAYWRIGHT_MODULE || "playwright-cor
     assert.equal(await page.locator("canvas.generation-dots").count(), 0);
     assert.equal(await page.locator(".mibo-delivery-card").count(), 0);
     await photo.click();
-    await page.locator("[role=dialog] img.em-asset-image").waitFor();
+    if (desktop === "v1.11.1" && !process.env.EM_TEST_IMAGE_MODELS) {
+      await page.locator("[role=dialog] img.em-asset-image").waitFor();
+    } else {
+      const viewer = page.locator('[role="dialog"].modal-overlay');
+      await viewer.locator("img").waitFor();
+      const dimensions = await viewer.evaluate(el => ({
+        width: el.clientWidth, height: el.clientHeight,
+        viewportWidth: window.innerWidth, viewportHeight: window.innerHeight,
+        backdrop: getComputedStyle(el).backdropFilter,
+      }));
+      assert.equal(dimensions.width, dimensions.viewportWidth);
+      assert.equal(dimensions.height, dimensions.viewportHeight);
+      assert.notEqual(dimensions.backdrop, "none");
+      await viewer.getByRole("button", { name: "保存", exact: true }).waitFor();
+      assert.equal(await page.locator(".mibo-delivery-preview").count(), 0);
+    }
     await page.keyboard.press("Escape");
+    await page.locator('[role="dialog"]').waitFor({state:"hidden"});
     const button=name=>page.getByRole("button",{name,exact:true}).first();
     const states=new Set();
     for(let i=0;i<3;i++){

@@ -100,6 +100,38 @@ it("opens a compact save-only dialog for AIFF without starting a preview or down
   }finally{await act(async()=>root.unmount());fixture.remove();vi.unstubAllGlobals();}
 });
 
+it("uses the full-window image viewer and releases its preview when closed", async () => {
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  const image = { kind: "image", mime: "image/png", name: "wallpaper.png", path: "wallpaper.png", url: "em-asset://preview/image" };
+  const previewDelivery = vi.fn().mockResolvedValue(image);
+  const openDelivery = vi.fn().mockResolvedValue(undefined);
+  const releaseDeliveryPreview = vi.fn().mockResolvedValue(undefined);
+  vi.stubGlobal("electronAPI", { mintBot: { previewDelivery, openDelivery, releaseDeliveryPreview } });
+  const fixture = document.createElement("div");
+  document.body.append(fixture);
+  const root = createRoot(fixture);
+  try {
+    await act(async () => root.render(<MiBoDeliveryCard file={{ id: "image", path: image.name }} live />));
+    const trigger = fixture.querySelector<HTMLButtonElement>(".mibo-delivery-card-body")!;
+    await act(async () => trigger.click());
+    const viewer = document.querySelector<HTMLElement>('[role="dialog"].modal-overlay')!;
+    expect(viewer.querySelector("img")?.getAttribute("src")).toBe(image.url);
+    expect(document.querySelector(".mibo-delivery-preview")).toBeNull();
+    const close = viewer.querySelector<HTMLButtonElement>("[data-preview-close]")!;
+    expect(document.activeElement).toBe(close);
+    await act(async () => viewer.querySelector<HTMLButtonElement>('button[aria-label="保存"]')!.click());
+    expect(openDelivery).toHaveBeenCalledExactlyOnceWith("image");
+    await act(async () => window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape" })));
+    expect(document.querySelector('[role="dialog"]')).toBeNull();
+    expect(releaseDeliveryPreview).toHaveBeenCalledExactlyOnceWith(image.url);
+    expect(document.activeElement).toBe(trigger);
+  } finally {
+    await act(async () => root.unmount());
+    fixture.remove();
+    vi.unstubAllGlobals();
+  }
+});
+
 it("continues to use a playable audio preview for known audio formats",async()=>{
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT",true);
   const audio={kind:"audio",mime:"audio/wav",name:"voice.wav",path:"voice.wav",url:"em-asset://preview/wav"};
