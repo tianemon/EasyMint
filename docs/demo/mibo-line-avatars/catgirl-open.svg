@@ -1,0 +1,43 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" width="560" height="560" fill="#1c1c20">
+<title>MiBo · 猫娘 · 墨黑 · 睁眼</title>
+<defs><linearGradient id="catgirl-portrait-open-back" gradientUnits="userSpaceOnUse" x1="0" y1="104" x2="0" y2="222"><stop offset="0%" stop-color="#12141a"/><stop offset="51%" stop-color="#1b1d25"/><stop offset="100%" stop-color="#08090d"/></linearGradient>
+<linearGradient id="catgirl-portrait-open-coil" gradientUnits="userSpaceOnUse" x1="0" y1="135" x2="3" y2="221"><stop offset="0%" stop-color="#090a10"/><stop offset="36%" stop-color="#171920"/><stop offset="54%" stop-color="#2b2e39"/><stop offset="62%" stop-color="#383b46"/><stop offset="75%" stop-color="#22242c"/><stop offset="89%" stop-color="#111218"/><stop offset="100%" stop-color="#0a0b11"/></linearGradient>
+<linearGradient id="catgirl-portrait-open-fringe" gradientUnits="userSpaceOnUse" x1="138" y1="32" x2="116" y2="116"><stop offset="0%" stop-color="#101117"/><stop offset="24%" stop-color="#1d1f27"/><stop offset="36%" stop-color="#2d303b"/><stop offset="46%" stop-color="#414551"/><stop offset="56%" stop-color="#333641"/><stop offset="71%" stop-color="#1e2028"/><stop offset="89%" stop-color="#13151c"/><stop offset="100%" stop-color="#0b0c11"/></linearGradient>
+<linearGradient id="catgirl-portrait-open-side" gradientUnits="userSpaceOnUse" x1="94" y1="54" x2="36" y2="166"><stop offset="0%" stop-color="#0c0d11"/><stop offset="19%" stop-color="#242630"/><stop offset="33%" stop-color="#3b3f4a"/><stop offset="48%" stop-color="#242630"/><stop offset="75%" stop-color="#1d1f27"/><stop offset="100%" stop-color="#101116"/></linearGradient>
+<linearGradient id="catgirl-portrait-open-curl" gradientUnits="userSpaceOnUse" x1="199" y1="105" x2="213" y2="178"><stop offset="0%" stop-color="#121319"/><stop offset="35%" stop-color="#24262e"/><stop offset="47%" stop-color="#353842"/><stop offset="63%" stop-color="#282a33"/><stop offset="100%" stop-color="#101117"/></linearGradient>
+<linearGradient id="catgirl-portrait-open-inner" gradientUnits="userSpaceOnUse" x1="133" y1="65" x2="114" y2="127"><stop offset="0%" stop-color="#0d0e13"/><stop offset="64%" stop-color="#252730"/><stop offset="100%" stop-color="#13151c"/></linearGradient>
+<linearGradient id="catgirl-portrait-open-ear" gradientUnits="userSpaceOnUse" x1="20" y1="16" x2="54" y2="92"><stop offset="0%" stop-color="#0c0d11"/><stop offset="19%" stop-color="#242630"/><stop offset="33%" stop-color="#3b3f4a"/><stop offset="48%" stop-color="#242630"/><stop offset="75%" stop-color="#1d1f27"/><stop offset="100%" stop-color="#101116"/></linearGradient>
+<clipPath id="catgirl-portrait-open-shape"><path d="M26 113C37 68 70 35 111 37C159 26 212 59 228 111Q236 136 250 142Q247 150 238 151Q254 187 222 210Q228 203 226 193Q211 221 170 215Q183 212 187 203Q174 207 164 199L156 156H97L89 200Q80 207 68 203Q74 212 86 215Q48 222 30 194Q28 201 34 211Q2 187 18 151Q9 150 6 142Q19 135 26 113Z"/></clipPath>
+</defs>
+<g transform="translate(3.84 7.84) scale(.97)">
+<g ><path fill="url(#catgirl-portrait-open-ear)" d="M31 118C12 80 17 24 29 17C40 10 76 32 98 57Z" /><path fill="white" d="M38 88Q24 57 36 30Q54 34 81 61Z" /><path fill="#12141a" d="M36 94Q42 74 38 60Q47 62 50 70L56 59L66 78Z" /><path fill="#484b57" d="M24 64Q22 23 37 21Q26 27 24 64"/>
+</g><g transform="translate(256 0) scale(-1 1)"><path fill="url(#catgirl-portrait-open-ear)" d="M31 118C12 80 17 24 29 17C40 10 76 32 98 57Z" /><path fill="white" d="M38 88Q24 57 36 30Q54 34 81 61Z" /><path fill="#12141a" d="M36 94Q42 74 38 60Q47 62 50 70L56 59L66 78Z" /><path fill="#484b57" d="M24 64Q22 23 37 21Q26 27 24 64"/>
+</g><g clip-path="url(#catgirl-portrait-open-shape)">
+<path fill="url(#catgirl-portrait-open-back)" d="M26 113C37 68 70 35 111 37C159 26 212 59 228 111Q236 136 250 142Q247 150 238 151Q254 187 222 210Q228 203 226 193Q211 221 170 215Q183 212 187 203Q174 207 164 199L156 156H97L89 200Q80 207 68 203Q74 212 86 215Q48 222 30 194Q28 201 34 211Q2 187 18 151Q9 150 6 142Q19 135 26 113Z"/>
+<path fill="#040508" d="M36 151Q41 217 103 210L171 212Q225 199 221 141Q99 59 36 151Z"/>
+<path fill="url(#catgirl-portrait-open-coil)" d="M21 158C17 191 43 223 88 218Q42 201 47 141ZM209 112C257 165 222 212 184 218Q217 201 209 112Z"/>
+<path fill="url(#catgirl-portrait-open-coil)" d="M32 160C37 198 74 215 103 204Q69 183 72 128ZM181 135L163 207C201 207 217 180 217 149Z"/>
+<path fill="#090a0f" d="M33 169Q51 209 90 207Q48 218 33 169M178 209C208 205 223 182 225 157Q228 205 178 209"/>
+<path fill="#484b57" d="M30 177Q45 211 78 215Q41 213 30 177M184 215Q215 208 227 179Q219 210 184 215"/>
+<path fill="#505360" d="M49 182Q58 197 81 201Q59 200 49 182M201 192Q217 173 216 154Q220 176 201 192"/>
+<path fill="#08090d" d="M43 143L128 57L202 102Q217 183 164 200Q49 201 43 143Z"/>
+<path fill="url(#catgirl-portrait-open-inner)" d="M99 74Q104 119 154 132Q195 134 199 110Q192 87 179 73L109 47Z"/>
+<path fill="url(#catgirl-portrait-open-curl)" d="M189 102Q209 159 190 179Q235 163 209 95Z"/>
+<path fill="#090a0f" d="M194 177Q221 164 218 128Q228 164 194 177"/>
+<path fill="#505360" d="M206 164Q218 147 213 122Q222 149 206 164"/>
+<path fill="url(#catgirl-portrait-open-coil)" d="M14 145C31 173 15 176 34 208Q9 188 14 145M216 112C235 154 244 162 226 200Q250 184 235 147Z"/>
+<path fill="#484b57" d="M19 154Q16 173 24 185Q19 172 19 154M233 157Q237 176 231 188Q241 171 233 157"/>
+<path fill="#040508" d="M100 56C52 67 62 149 20 165Q75 178 104 74Z"/>
+<path fill="url(#catgirl-portrait-open-side)" d="M99 55C54 58 31 125 9 141C42 143 48 85 99 55Z"/>
+<path fill="url(#catgirl-portrait-open-side)" d="M100 55C46 81 67 145 24 160C73 169 84 132 104 81Z"/>
+<path fill="#505360" d="M19 143Q38 136 49 112Q39 140 19 143M44 148C65 123 54 84 91 64C61 84 66 127 44 148"/>
+<path fill="#090a0f" d="M35 160Q63 153 78 115Q70 147 35 160M26 154Q48 132 52 113Q44 144 26 154"/>
+<path fill="#08090d" d="M98 55C113 96 170 121 198 114L172 62Z"/>
+<path fill="url(#catgirl-portrait-open-fringe)" d="M99 55C137 15 203 52 217 115Q167 67 99 55Z"/>
+<path fill="url(#catgirl-portrait-open-fringe)" d="M99 55C142 40 170 95 199 111C157 120 117 92 99 55Z"/>
+<path fill="#08090d" d="M99 55C135 44 173 77 193 100C166 78 132 49 99 55Z"/>
+<path fill="#505360" d="M111 49Q147 35 181 67Q146 40 111 49M106 65Q141 93 169 96Q140 96 106 65"/>
+<path fill="#090a0f" d="M133 100Q158 119 186 115Q156 123 133 100M108 55Q129 55 148 75Q122 56 108 55"/>
+</g>
+<path fill="none" stroke="#17191f" stroke-width="8.4" stroke-linecap="round" d="M197 169C191 228 66 227 60 165"/><path fill="white" d="M60 165C88 145 89 102 102 82Q115 124 155 127Q141 122 132 110Q161 131 191 122Q204 155 190 171L197 169C191 228 66 227 60 165Z"/>
+<g transform="translate(194 101) rotate(-10) scale(1)"><path fill="white" d="M-3-14Q0-23 3-14L6-6L14-3Q23 0 14 3L6 6L3 14Q0 23-3 14L-6 6L-14 3Q-23 0-14-3L-6-6Z" /></g><g transform="translate(93 157) scale(1)"><path fill="#202024" d="M-16-1C-14-27 14-29 14 2C14 26-12 26-12 2Q-12-8-9-12Q-14-8-16-1" /><ellipse fill="white" cx="-1.5" cy="-8" rx="4.6" ry="5.1"/><circle cx="-2" cy="4.5" r="2.8" fill="#cfd0da"/></g><g transform="translate(163 157) scale(1)"><path fill="#202024" transform="scale(-1 1)" d="M-16-1C-14-27 14-29 14 2C14 26-12 26-12 2Q-12-8-9-12Q-14-8-16-1" /><ellipse fill="white" cx="-1.5" cy="-8" rx="4.6" ry="5.1"/><circle cx="-2" cy="4.5" r="2.8" fill="#cfd0da"/></g><path fill="none" d="M116 187Q122 197 128 187Q134 197 140 187" stroke="#202024" stroke-linecap="round" stroke-linejoin="round" stroke-width="4"/></g></svg>

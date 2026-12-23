@@ -114,8 +114,6 @@ try {
   for (const name of [
     "appicon-dark.png",
     "appicon-light.png",
-    "mibo-pet/energy.glb",
-    "mibo-pet/maid.glb",
   ]) {
     mkdirSync(path.dirname(path.join(built, name)), { recursive: true });
     copyFileSync(path.join(dir, "assets", name), path.join(built, name));
@@ -124,7 +122,7 @@ try {
     const source = path.join(dir, "assets", sub);
     mkdirSync(path.join(built, sub), { recursive: true });
     for (const file of readdirSync(source))
-      if (/\.(svg|png)$/.test(file))
+      if (/\.(svg|png|glb)$/.test(file))
         copyFileSync(path.join(source, file), path.join(built, sub, file));
   }
   cpSync(
@@ -140,6 +138,10 @@ try {
     ["mibo", "Mint 配置 MiBo · 云部署确认", "setup"],
     ["mibo", "MiBo · 设备授权", "devices"],
     ["mibo", "MiBo · 后台任务回报", "task"],
+    ["mibo", "MiBo · 主机服务恢复", "host-recovery"],
+    ["window", "设置 · 聊天", "chat-settings"],
+    ["window", "设置 · 模型与生图", "image-models"],
+    ["window", "设置 · 界面与图标", "app-icons"],
   );
   const href = (id, reference) => id + (reference ? "-" + reference : "");
   const params = { pin: "note", assets: "files" };
@@ -162,14 +164,16 @@ try {
   writeFileSync(path.join(built, "reference.html"), gallery);
   mkdirSync(out, { recursive: true });
   cpSync(built, out, { recursive: true, force: true });
-  const assets = path.join(out, "assets");
-  const expected = new Set(readdirSync(path.join(built, "assets")));
-  for (const f of customOutput ? [] : readdirSync(assets))
-    if (
-      !expected.has(f) &&
-      /^[.\w-]+-[\w-]{8}\.(?:js|css|mjs|ttf|woff2?|png|webp|svg)$/.test(f)
-    )
-      rmSync(path.join(assets, f));
+  // All four subdirectories are generated. Remove obsolete bundles and
+  // portraits only after the new build has been copied successfully.
+  if (!customOutput) {
+    for (const sub of ["assets", "mibo-pet", "mibo-line-avatars", "phone"]) {
+      const expected = new Set(readdirSync(path.join(built, sub)));
+      for (const file of readdirSync(path.join(out, sub))) {
+        if (!expected.has(file)) rmSync(path.join(out, sub, file), { recursive: true });
+      }
+    }
+  }
   writeFileSync(
     path.join(out, "sources.json"),
     JSON.stringify(

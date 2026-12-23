@@ -48,6 +48,7 @@ execFileSync("tar", ["-xf", "-", "-C", src], {
     "src",
     "assets",
     "modules",
+    "scripts",
     "package.json",
     "app.json",
     "index.ts",

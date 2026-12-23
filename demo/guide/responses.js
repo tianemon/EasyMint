@@ -136,7 +136,7 @@ export function responses(scene, demo) {
       modes: [],
     },
     "conversation.getModes": [],
-    "mintBot.profile": { name: "MiBo", style: "energy" },
+    "mintBot.profile": { name: "MiBo", style: "maid" },
     "mintBot.pendingMobilePairs": [],
     "mobileTerminal.listPending": [],
     "composerDrafts.readPasted": [],

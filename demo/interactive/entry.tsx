@@ -24,6 +24,7 @@ import {AppearanceTab} from './app/renderer/src/components/settings/AppearanceTa
 import {ToastHost,toast} from './app/renderer/src/components/ui/Toast';
 import {applyUiLanguage,uiText} from './app/renderer/src/lib/i18n';
 import {useSettingsStore} from './app/renderer/src/stores/settings-store';
+import {initTheme,useThemeStore} from './app/renderer/src/stores/theme-store';
 import {useTabStore} from './app/renderer/src/stores/tab-store';
 import {PROJECT_CREATION_GUIDE_KEY} from './app/renderer/src/lib/onboarding-progress';
 import {PROJECT_DRAFT_KEY} from './app/renderer/src/components/new-project/project-draft';
@@ -56,6 +57,9 @@ if(params.has('reset')){sessionStorage.removeItem(PROJECT_DRAFT_KEY);}
 document.documentElement.dataset.platform='darwin';
 if(reference)document.documentElement.dataset.reference='true';
 seedWorkspace();
+initTheme();
+const requestedTheme=params.get('theme');
+if(requestedTheme==='light'||requestedTheme==='dark'||requestedTheme==='auto')useThemeStore.getState().setMode(requestedTheme);
 if(reference==='task') (window as any).filmFixture.taskDemo(true);
 if(reference==='host-recovery') (window as any).filmFixture.serviceRecovery();
 useSettingsStore.setState({defaultProjectDir:'/demo/项目',theme:'light'} as never);
@@ -290,7 +294,7 @@ function Demo(){
  if(reference==='chat-settings')return <main className="demo-web-settings"><header className="demo-sample-header"><strong>聊天</strong></header><ChatTab/><ToastHost/></main>;
  if(reference==='image-models')return <main className="demo-web-settings"><header className="demo-sample-header"><strong>模型</strong></header><ProvidersTab/><ToastHost/></main>;
  if(reference==='app-icons')return <main className="demo-web-settings"><header className="demo-sample-header"><strong>界面设置</strong></header><AppearanceTab/><ToastHost/></main>;
- if(guides.has(scene))return <iframe className="demo-native" key={scene+resetKey} src={'./guide.html?scene='+scene}
+ if(guides.has(scene))return <iframe className="demo-native" key={scene+resetKey} src={'./guide.html?'+new URLSearchParams({scene,...(requestedTheme?{theme:requestedTheme}:{}),...(reference?{reference}:{})})}
    sandbox="allow-same-origin allow-scripts allow-forms" title={catalog.find(item=>item.id===scene)?.label} />;
  const start=()=>{setScene('create');setProject(undefined);setWizard(true);};
  return <>

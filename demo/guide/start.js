@@ -87,10 +87,9 @@ async function ready() {
   const controller = install(scene, demo);
   const workspace = ["start", "workspace"].includes(scene);
   if (scene === "start") localStorage.removeItem("easymint_setup_complete");
-  localStorage.setItem(
-    "easymint_theme",
-    params.get("theme") === "dark" ? "dark" : "light",
-  );
+  const theme = params.get("theme");
+  if (theme === "light" || theme === "dark" || theme === "auto")
+    localStorage.setItem("easymint_theme", theme);
   localStorage.setItem("easymint_new_project_guide_v1", "dismissed");
   history.replaceState(
     null,

@@ -16,6 +16,8 @@ MiBo 私聊生图演示使用 `demo/guide.html?scene=dispatch&sample=image`，�
 
 生图过程演示使用 `demo/guide.html?scene=compose&sample=image`，在完整对话里发送消息，查看随机点阵、成图和全屏预览。等待画布固定为桌面 320×180、手机 108×192，空间不足时等比缩小。每次调用随机选择椭圆、扫光、扇面或轻弧，同一次等待不换样式。只返回本地品牌示例图，不请求模型。`verify-image-generation.cjs` 检查普通动画与减少动态效果两种状态。
 
+当前手机接力示例使用 Android 0.4.3 的整页原帧。古法对比属于已交付成片的历史素材，使用当时的 Android 0.4.1 原帧。桌面场景支持 `theme=light`、`theme=dark` 或 `theme=auto`，复用产品自身主题状态和配色。只读样板也包含当前设置页面。
+
 ## 从哪里改
 
 | 内容 | 唯一维护入口 |

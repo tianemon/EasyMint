@@ -1,0 +1,43 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" width="560" height="560" fill="#1c1c20">
+<title>MiBo · 加班 · 墨黑 · 睁眼</title>
+<defs><linearGradient id="overtime-portrait-open-back" gradientUnits="userSpaceOnUse" x1="0" y1="104" x2="0" y2="222"><stop offset="0%" stop-color="#12141a"/><stop offset="51%" stop-color="#1b1d25"/><stop offset="100%" stop-color="#08090d"/></linearGradient>
+<linearGradient id="overtime-portrait-open-coil" gradientUnits="userSpaceOnUse" x1="0" y1="135" x2="3" y2="221"><stop offset="0%" stop-color="#090a10"/><stop offset="36%" stop-color="#171920"/><stop offset="54%" stop-color="#2b2e39"/><stop offset="62%" stop-color="#383b46"/><stop offset="75%" stop-color="#22242c"/><stop offset="89%" stop-color="#111218"/><stop offset="100%" stop-color="#0a0b11"/></linearGradient>
+<linearGradient id="overtime-portrait-open-fringe" gradientUnits="userSpaceOnUse" x1="136" y1="31" x2="112" y2="113"><stop offset="0%" stop-color="#101117"/><stop offset="24%" stop-color="#1d1f27"/><stop offset="36%" stop-color="#2d303b"/><stop offset="46%" stop-color="#414551"/><stop offset="56%" stop-color="#333641"/><stop offset="71%" stop-color="#1e2028"/><stop offset="89%" stop-color="#13151c"/><stop offset="100%" stop-color="#0b0c11"/></linearGradient>
+<linearGradient id="overtime-portrait-open-side" gradientUnits="userSpaceOnUse" x1="94" y1="43" x2="36" y2="166"><stop offset="0%" stop-color="#0c0d11"/><stop offset="19%" stop-color="#242630"/><stop offset="33%" stop-color="#3b3f4a"/><stop offset="48%" stop-color="#242630"/><stop offset="75%" stop-color="#1d1f27"/><stop offset="100%" stop-color="#101116"/></linearGradient>
+<linearGradient id="overtime-portrait-open-curl" gradientUnits="userSpaceOnUse" x1="199" y1="105" x2="213" y2="178"><stop offset="0%" stop-color="#121319"/><stop offset="35%" stop-color="#24262e"/><stop offset="47%" stop-color="#353842"/><stop offset="63%" stop-color="#282a33"/><stop offset="100%" stop-color="#101117"/></linearGradient>
+<linearGradient id="overtime-portrait-open-inner" gradientUnits="userSpaceOnUse" x1="133" y1="65" x2="114" y2="127"><stop offset="0%" stop-color="#0d0e13"/><stop offset="64%" stop-color="#252730"/><stop offset="100%" stop-color="#13151c"/></linearGradient>
+<clipPath id="overtime-portrait-open-shape"><path d="M24 116C32 62 65 38 109 35C93 9 61 11 54 37C49 3 98-12 123 34C196 26 202 87 236 100Q248 105 252 100Q249 114 233 116C225 136 270 161 224 196Q233 185 232 171Q231 201 200 213Q210 205 210 196Q198 213 176 212Q191 207 195 190L163 168H91L70 192Q76 208 90 212Q64 213 45 194Q45 205 55 211Q12 201 26 157Q7 154 4 133Q20 141 24 116Z"/></clipPath>
+</defs>
+<g transform="translate(5 10) scale(.96)">
+<path fill="#242630" d="M49 66C41 81 1 108 22 132C10 114 37 102 49 85ZM223 118C258 139 254 165 226 187C248 153 241 150 226 134Z"/><g clip-path="url(#overtime-portrait-open-shape)">
+<path fill="url(#overtime-portrait-open-back)" d="M24 116C32 62 65 38 109 35C93 9 61 11 54 37C49 3 98-12 123 34C196 26 202 87 236 100Q248 105 252 100Q249 114 233 116C225 136 270 161 224 196Q233 185 232 171Q231 201 200 213Q210 205 210 196Q198 213 176 212Q191 207 195 190L163 168H91L70 192Q76 208 90 212Q64 213 45 194Q45 205 55 211Q12 201 26 157Q7 154 4 133Q20 141 24 116Z"/>
+<path fill="#040508" d="M36 151Q41 217 103 210L171 212Q225 199 221 141Q99 59 36 151Z"/>
+<path fill="url(#overtime-portrait-open-coil)" d="M21 158C17 191 43 223 88 218Q42 201 47 141ZM209 112C257 165 222 212 184 218Q217 201 209 112Z"/>
+<path fill="url(#overtime-portrait-open-coil)" d="M32 160C37 198 74 215 103 204Q69 183 72 128ZM181 135L163 207C201 207 217 180 217 149Z"/>
+<path fill="#090a0f" d="M33 169Q51 209 90 207Q48 218 33 169M178 209C208 205 223 182 225 157Q228 205 178 209"/>
+<path fill="#484b57" d="M30 177Q45 211 78 215Q41 213 30 177M184 215Q215 208 227 179Q219 210 184 215"/>
+<path fill="#505360" d="M49 182Q58 197 81 201Q59 200 49 182M201 192Q217 173 216 154Q220 176 201 192"/>
+<path fill="#08090d" d="M43 143L128 57L202 102Q217 183 164 200Q49 201 43 143Z"/>
+<path fill="url(#overtime-portrait-open-inner)" d="M99 74Q104 119 154 132Q195 134 199 110Q192 87 179 73L109 47Z"/>
+<path fill="url(#overtime-portrait-open-curl)" d="M189 102Q209 159 190 179Q235 163 209 95Z"/>
+<path fill="#090a0f" d="M194 177Q221 164 218 128Q228 164 194 177"/>
+<path fill="#505360" d="M206 164Q218 147 213 122Q222 149 206 164"/>
+<path fill="url(#overtime-portrait-open-side)" d="M108 37C87 7 66 15 58 36Q55-6 96 8Q112 13 123 34Z"/>
+<path fill="#484b57" d="M62 20Q79-6 106 19Q77 0 62 20"/>
+<path fill="url(#overtime-portrait-open-coil)" d="M38 152Q14 182 48 211Q24 187 44 155M209 85Q252 138 225 191Q263 151 209 85"/>
+<path fill="#505360" d="M40 196Q26 179 33 161Q29 179 40 196M229 126Q240 149 234 168Q243 145 229 126"/>
+<path fill="#040508" d="M100 56C52 67 62 149 20 165Q75 178 104 74Z"/>
+<path fill="url(#overtime-portrait-open-side)" d="M100 48C43 47 35 148 4 133Q24 169 53 111Q77 63 100 48"/>
+<path fill="url(#overtime-portrait-open-side)" d="M101 48C58 86 68 145 22 161C74 169 80 132 103 79Z"/>
+<path fill="#505360" d="M18 139Q35 137 48 101Q39 139 18 139M42 149C69 124 56 78 91 60C61 80 72 122 42 149"/>
+<path fill="#090a0f" d="M35 160Q63 153 78 115Q70 147 35 160M26 154Q48 132 52 113Q44 144 26 154"/>
+<path fill="#08090d" d="M98 48C113 96 170 121 198 114L172 62Z"/>
+<path fill="url(#overtime-portrait-open-fringe)" d="M99 48C137 8 203 45 217 115Q167 67 99 48Z"/>
+<path fill="url(#overtime-portrait-open-fringe)" d="M99 48C142 33 170 95 199 111C157 120 117 92 99 48Z"/>
+<path fill="#08090d" d="M99 48C135 37 173 77 193 100C166 78 132 42 99 48Z"/>
+<path fill="#505360" d="M111 42Q147 28 181 60Q146 33 111 42M106 58Q141 93 169 96Q140 96 106 58"/>
+<path fill="#090a0f" d="M133 100Q158 119 186 115Q156 123 133 100M108 48Q129 48 148 68Q122 49 108 48"/>
+<path fill="url(#overtime-portrait-open-inner)" d="M170 55C208 64 213 113 252 100Q229 127 201 99Q187 70 170 55"/>
+</g>
+<path fill="none" stroke="#17191f" stroke-width="8.4" stroke-linecap="round" d="M201 174C187 232 68 229 63 163"/><path fill="white" d="M63 163C77 141 92 107 100 84Q108 120 149 129Q135 119 129 108Q153 126 196 120Q210 158 194 176L201 174C187 232 68 229 63 163Z" />
+<g transform="translate(194 93) rotate(-10) scale(1)"><path fill="white" d="M-3-14Q0-23 3-14L6-6L14-3Q23 0 14 3L6 6L3 14Q0 23-3 14L-6 6L-14 3Q-23 0-14-3L-6-6Z" /></g><g transform="translate(96 157) scale(0.78)"><path fill="#202024" d="M-18-9H17Q18-5 13-5V4C13 24-13 24-13 4V-5Q-18-5-18-9" /><ellipse fill="white" cx="-2.5" cy="0" rx="4.5" ry="5.4"/><circle cx="5" cy="9" r="2.2" fill="#87878a"/></g><g transform="translate(166 157) scale(0.78)"><path fill="#202024" d="M-18-9H17Q18-5 13-5V4C13 24-13 24-13 4V-5Q-18-5-18-9" /><ellipse fill="white" cx="-2.5" cy="0" rx="4.5" ry="5.4"/><circle cx="5" cy="9" r="2.2" fill="#87878a"/></g><path fill="none" d="M122 192Q134 193 140 188" stroke="#202024" stroke-linecap="round" stroke-linejoin="round" stroke-width="3.6"/><g stroke="#35353c" stroke-width="3.8" fill="none"><circle cx="96" cy="157" r="27"/><circle cx="166" cy="157" r="27"/></g><path fill="none" d="M123 154Q131 149 139 154M69 153L58 150M193 153L205 150" stroke="#202024" stroke-linecap="round" stroke-linejoin="round" stroke-width="4"/></g></svg>

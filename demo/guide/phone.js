@@ -108,7 +108,7 @@ export function phone(root, onInteraction, scene) {
         h(
           "small",
           null,
-          report ? "古法 · 安卓原始画面对比" : "EasyMint Android · 操作示例",
+          report ? "古法 · 成片原始画面对比" : "EasyMint Android · 操作示例",
         ),
         h("h1", null, title),
         h("p", { "aria-live": "polite" }, copy),
