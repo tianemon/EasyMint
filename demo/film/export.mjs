@@ -209,7 +209,7 @@ try {
       ...[...times].sort((a, b) => a - b).map((t) => t.toFixed(3)),
     );
   } else {
-    // GuFa uses the approved original instrumental track. The earlier
+    // GuFa copies the full mix, including UI sounds and transitions. The
     // bakery example retains its existing audio render.
     if (!gufa) call(process.execPath, [file("saturday.cjs")]);
     render("movie");
