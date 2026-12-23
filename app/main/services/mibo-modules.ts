@@ -3,16 +3,43 @@ import { miBoProjectAccessReceipt, type MiBoCapability,
   type MiBoDeviceInfo, type MiBoHostRuntime } from "../../shared/mibo-runtime";
 import type { ToolDefinition } from "./pi-sdk";
 
-const toolsByCapability = {
-  "project-read": ["project_session_read", "project_memory_read", "local_environment"],
-  "project-work": ["create_project_session", "send_to_project_session", "follow_project_session"],
-  dispatch: ["dispatch_agent"],
-  web: ["web_search", "web_fetch"],
-  memory: ["memory", "write_memory"],
-  schedule: ["create_scheduled_task", "read_scheduled_tasks", "update_scheduled_task", "mark_important_update"],
-  "follow-up": ["mintbot_follow_up", "note_follow_up"],
-  "host-info": ["mibo_host_info"],
-} satisfies Partial<Record<MiBoCapability, string[]>>;
+// Execution policy only. A tool without a rule keeps its own execution guard.
+// This table never constructs declarations or changes the order sent to Pi.
+interface ToolPolicy {
+  capability?:MiBoCapability;
+  project?:boolean;
+  request?:boolean;
+  event?:boolean;
+}
+const policy:Readonly<Record<string,ToolPolicy>>={
+  project_session_read:{capability:"project-read",project:true},
+  project_memory_read:{capability:"project-read",project:true},
+  local_environment:{capability:"project-read",project:true},
+  create_project_session:{capability:"project-work",project:true},
+  send_to_project_session:{capability:"project-work",project:true},
+  follow_project_session:{capability:"project-work",project:true},
+  dispatch_agent:{capability:"dispatch",project:true},
+  request_project_access:{project:true},
+  update_task:{project:true},
+  wait_for_task_reports:{project:true},
+  web_search:{capability:"web"},
+  web_fetch:{capability:"web"},
+  memory:{capability:"memory"},
+  write_memory:{capability:"memory"},
+  create_scheduled_task:{capability:"schedule",project:true,request:true},
+  read_scheduled_tasks:{capability:"schedule",request:true},
+  update_scheduled_task:{capability:"schedule",project:true,request:true},
+  mark_important_update:{capability:"schedule"},
+  mintbot_follow_up:{capability:"follow-up",project:true,request:true},
+  mibo_host_info:{capability:"host-info"},
+  react_to_message:{request:true},
+  read_mintbot_tasks:{event:true},
+  finish_task_report:{event:true},
+  pin_chat_reply:{event:true},
+  chat_confirmation_checklist:{event:true},
+  mibo_todo:{event:true},
+  mintbot_topic:{event:true},
+};
 
 export interface MiBoDeviceDirectory {
   list(): MiBoDeviceInfo[];
@@ -60,33 +87,86 @@ export function miBoModuleTools(hostRuntime: MiBoHostRuntime, directory?: MiBoDe
   return tools;
 }
 
-const projectTools = new Set([
-  ...toolsByCapability["project-read"], ...toolsByCapability["project-work"], ...toolsByCapability.dispatch,
-  "request_project_access", "update_task", "wait_for_task_reports",
-  "create_scheduled_task", "update_scheduled_task", "mintbot_follow_up",
-]);
+function unavailable(tool:ToolDefinition):ToolDefinition {
+  return {...tool, async execute(){throw new Error("当前回合没有此工具所需的授权或任务来源。");}};
+}
 
-/** Keep declarations independent of the caller. Only the execution binding carries authority. */
-export function activateMiBoTools(tools: ToolDefinition[], enabled: (id: string) => boolean, canUseProjects = () => true) {
-  return tools.map(tool => {
-    const projectTool = projectTools.has(tool.name);
-    const entry = Object.entries(toolsByCapability).find(([, names]) => names.includes(tool.name));
-    const capability = entry?.[0] ?? (tool.name.startsWith("schedule_") ? "schedule" : undefined);
-    if (!capability && !projectTool) return tool;
-    const denial = () => {
-      if (projectTool && !canUseProjects()) return "当前设备仅获准聊天。";
-      if (capability && !enabled(capability) ||
-          tool.name === "request_project_access" && !enabled("project-read") && !enabled("project-work")) return "此 MiBo 能力已停用。";
+type MainToolSet={
+  core:ToolDefinition[];
+  topic:ToolDefinition;
+  projects:ToolDefinition[];
+  images:ToolDefinition[];
+  web:ToolDefinition[];
+  pasted:ToolDefinition;
+  memory:ToolDefinition[];
+  schedules:ToolDefinition[];
+  followUp?:ToolDefinition;
+  actions:ToolDefinition[];
+  candidates:ToolDefinition[];
+  pet:ToolDefinition[];
+  handbook:ToolDefinition;
+  note:ToolDefinition;
+  connection?:ToolDefinition;
+};
+
+interface MainToolScope {
+  host?:{hostRuntime:MiBoHostRuntime;devices?:MiBoDeviceDirectory};
+  clientId?:string;
+  review?:{automatic:boolean;canNote:boolean};
+  userTurn:boolean;
+  taskEvent:boolean;
+  restrictedEvent:boolean;
+  recheck?:string;
+  hasRequest:boolean;
+  enabled:(id:string)=>boolean;
+  canUseProjects:()=>boolean;
+  bind:(tool:ToolDefinition)=>ToolDefinition;
+}
+
+/** The only assembly point for MiBo's main conversation. Keep order stable.
+ * Channel notifications and workers have separate, strictly scoped interfaces. */
+export function assembleMiBoMainTools(parts:MainToolSet,scope:MainToolScope):ToolDefinition[]{
+  const {host,enabled,canUseProjects}=scope;
+  const note=scope.review?.canNote?parts.note:unavailable(parts.note);
+  if(scope.review?.automatic)return [note];
+  const main=[
+    ...parts.core,parts.topic,...parts.projects,...parts.images,...parts.web,parts.pasted,
+    ...parts.memory,...parts.schedules,...(parts.followUp?[parts.followUp]:[]),...parts.actions,
+  ].map(scope.bind);
+  const modules=host?miBoModuleTools(host.hostRuntime,host.devices,scope.clientId):[];
+  const active=[
+    ...main.map(tool=>scope.restrictedEvent&&!policy[tool.name]?.event&&tool.name!==scope.recheck?unavailable(tool):tool),
+    ...modules.map(tool=>scope.taskEvent?unavailable(tool):tool),
+    ...parts.candidates,...parts.pet,
+  ].map(tool=>{
+    const rule=policy[tool.name];
+    const capability=rule?.capability??(tool.name.startsWith("schedule_")?"schedule":undefined);
+    if(!scope.hasRequest&&rule?.request)return unavailable(tool);
+    if(!host||(!capability&&!rule?.project))return tool;
+    const denial=()=>{
+      if(rule?.project&&!canUseProjects())return "当前设备仅获准聊天。";
+      if((capability&&!enabled(capability))||
+         (tool.name==="request_project_access"&&!enabled("project-read")&&!enabled("project-work")))
+        return "此 MiBo 能力已停用。";
     };
-    const initialDenial = denial();
-    const description = tool.name === "project_session_read"
-      ? tool.description + " 目录包含获准的已连接 EM 设备。读取和代发时使用目录给出的完整项目 ID。"
-      : tool.description;
-    return { ...tool, description, async execute(...args: Parameters<typeof tool.execute>) {
-      // Opening a grant cannot upgrade an already-bound turn; revocations take effect immediately.
-      const unavailable = initialDenial ?? denial();
-      if (unavailable) throw new Error(unavailable);
+    const initialDenial=denial();
+    const description=tool.name==="project_session_read"
+      ?tool.description+" 目录包含获准的已连接 EM 设备。读取和代发时使用目录给出的完整项目 ID。"
+      :tool.description;
+    return {...tool,description,async execute(...args:Parameters<ToolDefinition["execute"]>){
+      const blocked=initialDenial??denial();
+      if(blocked)throw new Error(blocked);
       return tool.execute(...args);
-    } };
+    }};
   });
+  const catalog=[...active,scope.userTurn?parts.handbook:unavailable(parts.handbook)];
+  const tools=scope.review ? [...catalog.map(unavailable),note] : [
+    ...catalog,...(enabled("follow-up")?[note]:[]),...(parts.connection?[parts.connection]:[]),
+  ];
+  const names=new Set<string>();
+  for(const tool of tools){
+    if(names.has(tool.name))throw new Error("MiBo 工具重复注册："+tool.name);
+    names.add(tool.name);
+  }
+  return tools;
 }

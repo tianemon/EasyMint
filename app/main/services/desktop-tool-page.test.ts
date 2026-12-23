@@ -12,7 +12,7 @@ vi.mock("./doc-extract", () => ({
   },
 }));
 
-it("returns retrievable Unicode pages without silently clipping one giant document line", async () => {
+it("returns complete Unicode text without silently clipping one giant document line", async () => {
   const doc = "开始\n" + "a".repeat(19_996) + "🙂" + "字".repeat(98_000) + "\n结尾";
   const folder = await fs.mkdtemp(path.join(os.tmpdir(), "em-read-doc-page-"));
   try {
@@ -28,7 +28,7 @@ it("returns retrievable Unicode pages without silently clipping one giant docume
       offset = page.details.documentOffset;
     } while (offset !== undefined);
     expect(chunks.join("")).toBe(doc);
-    expect(chunks[0]?.endsWith("a")).toBe(true);
+    expect(chunks).toEqual([doc]);
     expect(execute).not.toHaveBeenCalled();
     const start = await tool.execute("row", { path: "doc.rtf", offset: 1, limit: 1 });
     expect(start.content[0].text).toContain("开始\n");
@@ -38,7 +38,7 @@ it("returns retrievable Unicode pages without silently clipping one giant docume
 
 it("leaves the surrogate pair intact for a continuation", () => {
   const first = pageToolText("a🙂字", 0, 2);
-  expect(first.text).toBe("a");
-  expect(first.nextOffset).toBe(1);
-  expect(pageToolText("a🙂字", first.nextOffset).text).toBe("🙂字");
+  expect(first.text).toBe("a🙂");
+  expect(first.nextOffset).toBe(3);
+  expect(pageToolText("a🙂字", first.nextOffset).text).toBe("字");
 });

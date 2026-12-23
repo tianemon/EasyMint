@@ -1,6 +1,7 @@
 import { mkdirSync, lstatSync } from "node:fs";
-import { ordinaryReadPathInput } from "../../shared/mibo-ordinary-file";
-import { deviceCommandInput } from "../../shared/mibo-device-command";
+import { ordinaryReadPathInput,textRangeFields } from "../../shared/mibo-ordinary-file";
+import {DeviceCommandLogs} from "./device-command-log";
+import { deviceCommandRequest } from "../../shared/mibo-device-command";
 import path from "node:path";
 import { z } from "zod";
 import type { MiBoConnection, MiBoDeviceAction } from "../../shared/mibo-runtime";
@@ -31,7 +32,7 @@ import { readMiBoDeviceStatus, supportsMiBoDeviceStatus } from "./mibo-device-st
 const projectKey = z.string().min(1).max(500);
 const sessionKey = z.string().min(1).max(256);
 const baseTask = z.object({ projectId: projectKey, requestId: z.uuid(), operationId: z.uuid(), workspaceId: z.string().optional() });
-const sendTask = baseTask.extend({ sessionId: sessionKey, instruction: z.string().min(1).max(12000), title: z.string().max(120).optional(),
+const sendTask = baseTask.extend({ sessionId: sessionKey, instruction: z.string().min(1), title: z.string().optional(),
   finalOnly: z.boolean().optional(), muted: z.boolean().optional(),
   continuation: z.object({ taskId: z.uuid(), runId: z.uuid() }).strict().optional(),
 }).strict();
@@ -47,6 +48,7 @@ export function miBoDevice(connection: MiBoConnection, store: Store, projects: P
   let projectLifecycle = new AbortController();
   let statusLifecycle = new AbortController();
   let fileLifecycle = new AbortController();
+  const commandLogs=new DeviceCommandLogs();
   const ordinaryFiles=ordinaryDeviceFiles(()=>stopped?undefined:grants.fileGrant());
   const changedRows = new Map<string,{state:MintBotTaskRun["state"];signature:string}>();
 
@@ -95,7 +97,15 @@ export function miBoDevice(connection: MiBoConnection, store: Store, projects: P
         signal.throwIfAborted();
         return expiresAt>Date.now() && !!performPet?.(payload);
       case "device-command": {
-        const input = deviceCommandInput.parse(payload);
+        const input = deviceCommandRequest.parse(payload);
+        if("logRef" in input){
+          const active=AbortSignal.any([signal,statusLifecycle.signal,projectLifecycle.signal]);
+          const data=await commandLogs.read(input.logRef,input,active,project=>{
+            if(stopped||!grants.commands()||store.getSettings().chatPermissionMode==="readonly"||project&&!allowed(project))
+              throw new Error("设备或项目授权已失效。");
+          });
+          return {code:0,stdout:data.text,stderr:"",truncated:data.truncated,nextOffset:data.nextOffset,notice:data.notice,platform:process.platform,cwd:"",timedOut:false};
+        }
         const timeout = AbortSignal.timeout(input.timeoutMs);
         if (input.project && input.cwd) throw new Error("请只指定项目或目录之一。");
         const active = AbortSignal.any([signal, statusLifecycle.signal, timeout, ...(input.project ? [projectLifecycle.signal] : [])]);
@@ -117,16 +127,19 @@ export function miBoDevice(connection: MiBoConnection, store: Store, projects: P
         }
         const dir=bindProjectDirectory(cwd);
         const {execShell}=await import("./shell-service");
+        const capture=commandLogs.capture(input.project);
         const result=await execShell(dir.cwd,input.command,()=>{},()=>{},{
+          capture:capture.append,
           signal:active, ownerId:"mibo-device-"+connection.deviceId, guard:()=>{
             guard();
             if (!sameProjectDirectory(dir,bindProjectDirectory(cwd))) throw new Error("工作目录已改变。");
           },
         });
+        const logs=capture.finish();
         guard();
         signal.throwIfAborted();
         if (active.aborted && !timeout.aborted) throw new Error("设备授权已经变化。");
-        return {...result,truncated:!!result.truncated,timedOut:timeout.aborted,platform:process.platform,cwd:dir.cwd};
+        return {...result,...(logs.length?{logs,notice:"大输出已转存到本设备临时日志，15 分钟内用 logRef 读取。truncated=true 表示写入失败，输出不完整。"}:{}),truncated:!!result.truncated,timedOut:timeout.aborted,platform:process.platform,cwd:dir.cwd};
       }
       case "device-status": {
         if (statusSampling) throw new Error("这台设备正在采集状态。");
@@ -155,7 +168,7 @@ export function miBoDevice(connection: MiBoConnection, store: Store, projects: P
         return page;
       }
       case "create": {
-        const args = baseTask.extend({ title: z.string().min(1).max(120) }).strict().parse(payload);
+        const args = baseTask.extend({ title: z.string().min(1) }).strict().parse(payload);
         requireWork(args.projectId);
         return local.create(args, signal);
       }
@@ -170,12 +183,12 @@ export function miBoDevice(connection: MiBoConnection, store: Store, projects: P
       case "ordinary-file-write":
         return saveDeviceDocument(root, () => stopped ? undefined : grants.documentGrant(), payload, expiresAt, signal);
       case "ordinary-file-search": {
-        const args=z.object({query:z.string().trim().max(256).default(""),location:z.string().max(2048).optional(),dir:z.string().max(1024).optional(),sort:z.enum(["size-asc","size-desc"]).optional()}).strict().parse(payload);
-        return ordinaryFiles.search(args.query,args.location,AbortSignal.any([signal,fileLifecycle.signal]),args.dir,args.sort);
+        const args=z.object({query:z.string().trim().default(""),location:z.string().max(2048).optional(),dir:z.string().max(1024).optional(),sort:z.enum(["size-asc","size-desc"]).optional(),offset:z.number().int().nonnegative().optional(),limit:z.number().int().positive().optional()}).strict().parse(payload);
+        return ordinaryFiles.search(args.query,args.location,AbortSignal.any([signal,fileLifecycle.signal]),args.dir,args.sort,args.offset,args.limit);
       }
       case "ordinary-file-read": {
-        const args=z.union([z.object({ref:z.uuid()}).strict(),ordinaryReadPathInput]).parse(payload);
-        return ordinaryFiles.read("ref" in args?args.ref:args,AbortSignal.any([signal,fileLifecycle.signal]));
+        const args=z.union([z.object({ref:z.uuid(),...textRangeFields}).strict(),ordinaryReadPathInput]).parse(payload);
+        return ordinaryFiles.read("ref" in args?args.ref:args,AbortSignal.any([signal,fileLifecycle.signal]),args);
       }
       case "ordinary-file-export": {
         const ticket=z.string().min(24).max(128);
@@ -247,7 +260,7 @@ export function miBoDevice(connection: MiBoConnection, store: Store, projects: P
         return { stopped: true };
       }
       case "guide": {
-        const args = z.object({ runId:z.uuid(), projectId:projectKey, text:z.string().trim().min(1).max(12000),
+        const args = z.object({ runId:z.uuid(), projectId:projectKey, text:z.string().trim().min(1),
           kind:z.enum(["note","scope"]), key:z.string().min(1).max(300), version:z.number().int().positive() }).strict().parse(payload);
         requireWork(args.projectId);
         const run = ledger.all().find(row => row.runId === args.runId && row.projectId === args.projectId);
@@ -270,20 +283,20 @@ export function miBoDevice(connection: MiBoConnection, store: Store, projects: P
         if (!project || !run?.sessionId) throw new Error("没有获准读取的会话执行记录。");
         const entries = await readProjectSessionBranch(run.sessionId,project.path,store.getDataDir());
         if (!allowed(projectId)) throw new Error("目标项目授权已经变化。");
-        return trackedConversation(entries,runId,run.instruction,turns.get(runId)?.live() ?? false).map(row => ({
-          ...row, text: row.text.slice(0,40000),
-        }));
+        return trackedConversation(entries,runId,run.instruction,turns.get(runId)?.live() ?? false);
       }
     }
   };
   const link = watchMiBoDevice(connection, execute, !!approveProjectAccess, () => !stopped && !!grants.documentGrant(), supportsMiBoDeviceStatus, true);
   function revokeStatus() {
+    commandLogs.clear();
     statusLifecycle.abort(new Error("设备状态读取授权已撤回。"));
     statusLifecycle = new AbortController();
   }
   function change(enabled: boolean) {
     grants.change(enabled);
     if (!enabled) {
+      commandLogs.clear();
       projectLifecycle.abort();
       projectLifecycle = new AbortController();
       for (const request of submissions.values()) request.abort();

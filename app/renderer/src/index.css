@@ -290,10 +290,9 @@ html[data-platform="win32"] {
   /* 菜单阴影:暗色下不带 inset 顶高光(与 shadow-xl 区分) */
   --shadow-menu: 0 12px 40px rgba(0,0,0,0.16);
   --msg-agent-shadow: 0 1px 4px rgba(0,0,0,0.07),0 0 0 1px rgba(0,0,0,0.03);
-  --msg-user-shadow: 0 2px 8px rgba(0,0,0,0.12),0 0 0 1px rgba(0,0,0,0.04);
-  /* 用户气泡:亮色沿用 accent 反色;深蓝参考色只在暗色主题使用 */
-  --msg-user-bg: var(--color-accent);
-  --msg-user-text: var(--color-text-inverse);
+  --msg-user-shadow: none;
+  --msg-user-bg: color-mix(in srgb, var(--color-accent) 75%, white 25%);
+  --msg-user-text: var(--color-text-primary);
   --color-input-card: var(--color-elevated);
 
   /* ── Font ────────────────────────── */
@@ -680,9 +679,7 @@ html[data-platform="win32"] .sb-drag-strip { height: 35px; }
   position: relative; isolation: isolate; overflow: hidden;
   flex-shrink: 0; min-height: 36px; padding: 8px 14px; border-radius: var(--radius-lg);
   font-size: var(--text-xs); font-weight: 500;
-  /* 配色跟「用户气泡」同一组变量：浅色 = accent 绿 + 反白字（与 .btn-accent 原本那对同值），
-     暗色 = #183e76 深蓝 + #f6fafe 近白字。气泡改色，这枚按钮自动跟着走 */
-  background: var(--msg-user-bg); color: var(--msg-user-text);
+  background: var(--color-accent); color: var(--color-text-inverse);
   transition: transform 260ms cubic-bezier(.22, 1.4, .36, 1), background 150ms var(--ease-smooth), box-shadow 180ms var(--ease-smooth);
 }
 .creation-welcome .creation-welcome-action::before {
@@ -1662,6 +1659,30 @@ html.theme-vt-freeze[data-theme="light"]::view-transition-new(root) {
     animation: none;
     mask-image: none;
   }
+}
+
+/* 模型和聊天设置共用无边框控件。下拉菜单通过 Portal 挂到 body，独立标记。 */
+.em-flat-settings :is(.em-input, .em-select-trigger) {
+  border: 0;
+  background-color: var(--color-input-card);
+}
+.em-flat-settings :is(.em-input, .em-select-trigger):is(:focus, :focus-visible),
+.em-flat-menu input:focus-visible {
+  outline: none;
+  box-shadow: none;
+  background-color: var(--field-focus);
+}
+.em-flat-settings button:not([role="switch"]):focus-visible:not(:disabled),
+.em-flat-menu button:focus-visible:not(:disabled) {
+  outline: none;
+  box-shadow: none;
+  background-color: var(--color-surface-hover);
+  color: var(--color-text-primary);
+}
+.em-flat-settings button[role="switch"]:focus-visible {
+  outline: none;
+  box-shadow: none;
+  filter: brightness(.8);
 }
 
 /* ── Focus ring ──────────────────────────────────── */

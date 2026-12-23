@@ -20,6 +20,9 @@ export function installBridge(platform,screen, goSetup, onPaired) {
   const on=(listeners,listener)=>{listeners.add(listener);return ()=>listeners.delete(listener);};
   const show=(listeners)=>listeners.forEach(listener=>listener());
   const makeWebConfig=()=>({provider:'tavily',fetchProvider:'tavily',keys:{deepseek:'demo-deepseek',tavily:'demo-tavily',baidu:'demo-baidu',doubao:'demo-doubao'}});
+  let nativeAi={imageEnabled:false};
+  const imageFixture=new URLSearchParams(location.search).get("reference")==="image-models";
+  const imageProviders={current:"openai",configs:{openai:{id:"openai",name:"OpenAI",presetId:"openai",apiKey:"demo-invalid-key",model:"demo",models:["demo"]}}};
   let pins={[pinSessionId]:examplePins()}, todos=[], scheduledSessions=[{...session}], web=makeWebConfig();
   let voiceEnabled=true;
   const initialMobile=port=>({enabled:false,running:false,port,lanAddresses:[],error:null});
@@ -196,6 +199,7 @@ export function installBridge(platform,screen, goSetup, onPaired) {
     },
     window:{newWindow:async()=>window.dispatchEvent(new CustomEvent('em-demo',{detail:'new-window'}))},
     agent:{
+      nativeAiModels:async()=>({chat:[],image:[],relay:["google/gemini-3-pro-image","qwen/qwen-image-3","openai/gpt-image-2.6-flare"].map(model=>({provider:"openrouter",model,name:model,custom:false}))}),
       killSession:asyncNoop,
       getModelThinkingSupport:async id=>deepseekLevels[id]??null,
       getModelInfo:async id=>({name:id,contextWindow:131072,maxTokens:8192}),
@@ -252,7 +256,7 @@ export function installBridge(platform,screen, goSetup, onPaired) {
       useDeepSeekKey:async()=>{web={...web,keys:{...web.keys,deepseek:'demo-deepseek'}};return web;},
       },
       fetchBalance:async()=>({balance_infos:[{currency:'CNY',total_balance:'32.80'}]}),
-      get:async()=>({mobileConnectionGuideDismissed:new URLSearchParams(location.search).get('reference')!=='mobile-guide'}),set:asyncNoop,getThinkingLevels:async model=>deepseekLevels[model]??deepseekLevels['deepseek-flash']},
+      get:async()=>({...(imageFixture?{nativeAi,apiProviders:imageProviders}:{}),mobileConnectionGuideDismissed:new URLSearchParams(location.search).get('reference')!=='mobile-guide' }),set:async(key,value)=>{if(imageFixture&&key==="nativeAi")nativeAi={...nativeAi,...structuredClone(value.changes)}},getThinkingLevels:async model=>deepseekLevels[model]??deepseekLevels['deepseek-flash']},
     provider:{onAuthEvent:subscribe,onUsageChanged:subscribe,watchUsage:asyncNoop,
       usage:async providerId=>({ok:true,providerId,rows:providerId==='deepseek'?[{label:'balance',unit:'money',value:'32.80',currency:'CNY'}]:
         [{label:'quota',unit:'remainingPercent',value:'72',windowSeconds:18000},{label:'quota',unit:'remainingPercent',value:'86',windowSeconds:604800}],

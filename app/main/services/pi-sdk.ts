@@ -52,13 +52,16 @@ export async function clearPiExtensionCache(): Promise<void> {
 }
 
 /** Use the installed read/ls tool's own path semantics before applying project scope. */
-export async function resolvePiReadTarget(tool: "read" | "ls", file: string, cwd: string): Promise<string> {
+export async function resolvePiReadTarget(file: string, cwd: string, signal?: AbortSignal): Promise<string> {
   const require = createRequire(path.join(__dirname, "pi-sdk.cjs"));
   const entry = (require.resolve.paths("@earendil-works/pi-coding-agent") ?? []).map(root =>
     path.join(root, "@earendil-works/pi-coding-agent/dist/core/tools/path-utils.js")).find(candidate => fs.existsSync(candidate));
   if (!entry) throw new Error("无法验证项目读取路径。");
   const paths = await import(/* @vite-ignore */ pathToFileURL(entry).href);
-  return tool === "read" ? paths.resolveReadPathAsync(file, cwd) : paths.resolveToCwd(file, cwd);
+  // Pi 1.11 uses the same local candidate lookup for read and ls, including Unicode variants.
+  const lookup = await paths.findExisting(paths.readCandidates(file, cwd), paths.localEntry, signal);
+  if (lookup.kind === "failed") throw lookup.error;
+  return lookup.candidate.absolutePath;
 }
 
 async function getSdk() {

@@ -700,3 +700,9 @@ html[data-theme="light"] .composer-glass.has-fine-contour::before {
 }
 
 .web-display-math { display: block; max-width: 100%; overflow-x: auto; }
+
+.turn .generated-result {min-height:48px}
+.turn .generated-wait {min-height:192px}
+.turn .generation-dots {display:block;width:min(108px,100%);height:auto;aspect-ratio:9/16;border-radius:8px}
+.turn .generated-open {display:block;padding:0;background:none;border:0;max-width:100%}
+.turn .generated-open img {display:block;width:auto;max-width:min(100%,260px);max-height:340px;border-radius:8px;object-fit:contain}

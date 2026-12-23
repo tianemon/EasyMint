@@ -76,6 +76,7 @@ export const EM_PATH = {
   env: "env",
   // ── appearance.font ──
   appearanceFontUi: "appearance.font.ui",
+  showProjectChatIdentity: "appearance.showProjectChatIdentity",
   appearanceFontChat: "appearance.font.chat",
   /** 旧版字号档位（1-6，仅兼容读取） */
   appearanceFontLegacyLevel: "appearance.font.legacyLevel",
@@ -139,6 +140,7 @@ export const SETTINGS_FIELDS = [
   [EM_PATH.permissionChatMode, "chatPermissionMode"],
   [EM_PATH.permissionSandboxDisabled, "sandboxDisabled"],
   [EM_PATH.appearanceFontUi, "uiFontScale"],
+  [EM_PATH.showProjectChatIdentity, "showProjectChatIdentity"],
   [EM_PATH.appearanceFontChat, "chatFontScale"],
   [EM_PATH.appearanceFontLegacyLevel, "chatFontLevel"],
   [EM_PATH.appearanceGlowEffect, "glowEffect"],

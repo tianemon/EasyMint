@@ -3,6 +3,7 @@ import { randomUUID } from "node:crypto";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, expect, it, vi } from "vitest";
+import { isToolEnabled, setMiBoWebSettingsRoot } from "./api-clients";
 import { Store } from "./store";
 import { exchangeMiBoInvitation, makeMiBoInvitation, MiBoLink, rpcRequest } from "./mibo-link";
 import { miBoWebSettings } from "./mibo-web-settings";
@@ -95,4 +96,21 @@ it("saves Tavily after Doubao without selecting it, probing a provider, or echoi
   await expect(api.save({ instanceId, revision: result.revision, provider: "tavily", fetchProvider: "doubao", keys: {} },
     () => true)).resolves.toMatchObject({ provider: "tavily", fetchProvider: "doubao" });
   expect(fetch).not.toHaveBeenCalled();
+});
+
+it("isolates a local host's runtime web credentials and routing from EasyMint",async()=>{
+  const {root,store}=fixture();
+  const local=new Store(join(root,"mintbot"));
+  store.updateWebAccessSettings({action:"saveKey",provider:"tavily",key:"desktop-only"});
+  setMiBoWebSettingsRoot(local.getDataDir());
+  try {
+    const config=miBoWebSettings(local,randomUUID());
+    expect(config.read().configured.tavily).toBe(false);
+    expect(isToolEnabled("webSearch")).toBe(false);
+    const {instanceId,revision}=config.read();
+    await config.save({instanceId,revision,provider:"deepseek",fetchProvider:"off",keys:{deepseek:"host-key"}},()=>true);
+    expect(isToolEnabled("webSearch")).toBe(true);
+    expect(isToolEnabled("webFetch")).toBe(false);
+    expect(store.getWebAccessSettings()).toMatchObject({provider:"tavily",keys:{tavily:"desktop-only",deepseek:""}});
+  } finally {setMiBoWebSettingsRoot(undefined);}
 });

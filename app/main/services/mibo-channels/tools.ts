@@ -41,11 +41,11 @@ function privateTool(tool: Pick<ToolDefinition, "name" | "label" | "parameters" 
 
 const usage = "连接是同一用户的额外消息渠道，不是新会话。本人已读和已回复的消息自然进入 MiBo 主上下文，聊天窗口分开展示。仅当缺失原文、需要核对或会话已压缩时，按需查独立的平台记录，不要重复读。limit=1 返回单条完整原文。";
 const search = {
-  query: z.string().trim().max(128).optional(),
+  query: z.string().trim().optional(),
   limit: z.number().int().min(1).max(10).optional(),
 };
 const searchFields = {
-  query: { type: "string", maxLength: 128 },
+  query: { type: "string" },
   limit: { type: "integer", minimum: 1, maximum: 10 },
 };
 const result = (value: unknown) => ({content: [{type: "text" as const, text: JSON.stringify(value)}], details: {}});

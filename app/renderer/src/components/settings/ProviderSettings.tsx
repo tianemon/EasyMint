@@ -1,3 +1,4 @@
+import {IMAGE_PRESETS,isImageProvider} from "@shared/image-providers";
 import { codexContextWindows } from "@shared/codex-context";
 import { SecretInput } from "./SecretInput";
 import { DialogCloseButton } from "../ui/DialogCloseButton";
@@ -267,6 +268,7 @@ export const ProviderForm = forwardRef<ProviderFormHandle, ProviderFormProps>(
         <label className="text-xs text-text-secondary block mb-1.5">{uiText("ui.ProviderSettings.choosePlatform")}</label>
         <Select
           block
+          borderless
           className="[&>button]:h-8 [&>button]:text-xs"
           disabled={!!initial}
           placeholder={uiText("ui.ProviderSettings.chooseAProviderOrCustom")}
@@ -327,6 +329,7 @@ export const ProviderForm = forwardRef<ProviderFormHandle, ProviderFormProps>(
         {isCustom ? (
           <Select
             block
+            borderless
             className="[&>button]:h-8 [&>button]:text-xs"
             value={apiType}
             onChange={setApiType}
@@ -378,7 +381,9 @@ export const ProviderForm = forwardRef<ProviderFormHandle, ProviderFormProps>(
       ) : (
         /* API Key */
         <div>
-          <label className="text-xs text-text-secondary block mb-1.5">API Key</label>
+          <div className="flex justify-between items-center text-xs text-text-secondary mb-1.5">API Key
+            {!isCustom && isImageProvider(presetId) && IMAGE_PRESETS[presetId].key && <a href={IMAGE_PRESETS[presetId].key} target="_blank" rel="noreferrer" className="text-accent hover:underline">{uiText("pi.getImageKey")}</a>}
+          </div>
           <SecretInput key={presetId} className="em-input em-input-compact w-full h-8 px-2.5 text-text-primary text-xs transition-colors"
             configured={!!(loadCatalog && initial && "keyConfigured" in initial && initial.keyConfigured)}
             placeholder={preset?.keyPlaceholder || "sk-..."} value={apiKey}
@@ -391,6 +396,7 @@ export const ProviderForm = forwardRef<ProviderFormHandle, ProviderFormProps>(
         <label className="text-xs text-text-secondary block mb-1.5">{uiText("ui.ProviderSettings.defaultModel")}</label>
         <Select
           block
+          borderless
           className="[&>button]:h-8 [&>button]:text-xs"
           placeholder={!isCustom && officialModels === null ? uiText("ui.EditorPanel.loading") : (availableModels.length === 0 ? uiText("ui.ProviderSettings.noModelsAvailable") : uiText("ui.ProviderSettings.chooseModel"))}
           value={model}
@@ -403,7 +409,7 @@ export const ProviderForm = forwardRef<ProviderFormHandle, ProviderFormProps>(
       {choices.length > 1 && (
         <div className="space-y-1.5">
           <div className="text-xs text-text-secondary">{uiText("ui.ProviderSettings.codexWindow")}</div>
-          <Select block aria-label={uiText("ui.ProviderSettings.codexWindow")} className="[&>button]:h-8 [&>button]:text-xs"
+          <Select block borderless aria-label={uiText("ui.ProviderSettings.codexWindow")} className="[&>button]:h-8 [&>button]:text-xs"
             value={String(windowValue)} onChange={value => setWindowDrafts(prev => ({ ...prev, [model]: Number(value) }))}
             options={choices.map(value => ({ value: String(value), label: `${value / 1000}K` }))}
           />
@@ -479,7 +485,7 @@ export function ProviderFormDialog({ initial, onSave, onClose, loadCatalog }: {
       onClick={(e) => { if (e.target === e.currentTarget && overlayDownRef.current) onClose(); }}
     >
       <div
-        className="provider-editor-dialog relative bg-[var(--modal-fill)] rounded-[var(--radius-lg)] shadow-2xl flex flex-col overflow-hidden"
+        className="em-flat-settings provider-editor-dialog relative bg-[var(--modal-fill)] rounded-[var(--radius-lg)] shadow-2xl flex flex-col overflow-hidden"
         style={{ width: "min(580px, calc(100vw - 32px))", height: "min(640px, calc(100vh - 96px))" }}
         onClick={(e) => e.stopPropagation()}
       >

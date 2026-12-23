@@ -102,12 +102,26 @@ export async function runSplitMiBoLauncher(opts:Options){
            !w.proc.connected || w.proc.exitCode!==null || w.proc.signalCode!==null || Date.now()>=deadline)
           throw new Error("MiBo 启动确认中断");
       };
+      const probe=async()=>{
+        for(;;){
+          assertLive();
+          try { await edge!.checkWorker(Number(port)); return; }
+          catch(error) {
+            // Busy startup callbacks can delay the private listener after IPC ready.
+            // Never retry a rejected certificate, invalid response or dead process.
+            if((error as NodeJS.ErrnoException)?.code!=="ABORT_ERR" || Date.now()+2250>=deadline)throw error;
+            assertLive();
+            console.warn("[MiBo] private health probe timed out; retrying within startup deadline");
+            await delay(200);
+          }
+        }
+      };
       assertLive();
-      await edge!.checkWorker(Number(port));
+      await probe();
       // Startup callbacks (including deferred SQLite writes) run after IPC ready.
       await delay(1000);
       assertLive();
-      await edge!.checkWorker(Number(port));
+      await probe();
       assertLive();
       identity=ready.address.instanceId;
       state={type:"mibo-runtime/status",workerState:"ready",instanceId:identity,version:ready.version,ipc:ready.workerIpc};
@@ -261,7 +275,10 @@ export async function runSplitMiBoLauncher(opts:Options){
     try{
       const address=await startWorker(readMiBoWorkerSelection(folder,opts.version));
       if(!closing)console.log(JSON.stringify({miboReady:true,...address}));
-    }catch{/* Keep progress/receipt reachable when a worker is unavailable. */}
+    }catch(error){
+      console.error("[MiBo] worker startup failed",error);
+      // Keep the guard available for recovery.
+    }
     await ended;
     void initialGuard;
   }finally{

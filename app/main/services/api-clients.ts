@@ -15,8 +15,11 @@ import { searchProvider, type WebSearchOutcome } from "./web-search-providers";
 
 // ── Settings helpers ────────────────────────────────
 
+// MiBo runs in its own process. Its local host has a separate settings directory.
+let webSettingsRoot: string | undefined;
+export function setMiBoWebSettingsRoot(root: string | undefined) { webSettingsRoot = root; }
 function readEmSettings(): Record<string, unknown> {
-  const p = `${emHome()}/em-settings.json`;
+  const p = `${webSettingsRoot ?? emHome()}/em-settings.json`;
   try {
     if (!existsSync(p)) return {};
     return JSON.parse(readFileSync(p, "utf-8"));
@@ -109,17 +112,17 @@ async function fetchDoubaoPage(key: string, url: string, signal?: AbortSignal): 
 
 // ── Web Fetch ───────────────────────────────────────
 
-function formatFetchedPage(url: string, title: string | undefined, body: string, offset: number | undefined, revision: string | undefined) {
-  const page = pageToolText(body, offset);
-  const current = offset || page.nextOffset !== undefined
+function formatFetchedPage(url: string, title: string | undefined, body: string, offset: number | undefined, revision: string | undefined,maxChars?:number) {
+  const page = pageToolText(body, offset,maxChars);
+  const current = offset || revision || page.nextOffset !== undefined
     ? createHash("sha256").update(url).update("\0").update(body).digest("hex")
     : undefined;
-  if (offset && revision !== current) throw new Error("网页在续读前已经变化，或未提供上一页的 revision；请重新从第一页抓取。");
+  if (revision && revision !== current) throw new Error("网页内容已经变化，请重新获取。");
   return `[Web Fetch: ${url}]\n` + (title ? title + "\n" : "") + page.text +
-    (page.nextOffset === undefined ? "" : `\n\n[还有正文：使用 offset=${page.nextOffset}、revision=${current} 继续。]`);
+    (page.nextOffset === undefined ? "" : `\n\n[正文范围 ${page.offset}–${page.nextOffset}，共 ${page.total}，revision=${current}]`);
 }
 
-export async function webFetch(args: { url: string; prompt?: string; offset?: number; revision?: string }, signal?: AbortSignal, publicSourcesOnly = false): Promise<string> {
+export async function webFetch(args: { url: string; offset?: number; revision?: string; maxChars?:number }, signal?: AbortSignal, publicSourcesOnly = false): Promise<string> {
   const { fetchProvider, keys } = readWebAccessSettings(readEmSettings());
   if (publicSourcesOnly) {
     const url = new URL(args.url);
@@ -142,7 +145,7 @@ export async function webFetch(args: { url: string; prompt?: string; offset?: nu
       ? await fetchDoubaoPage(key, args.url, signal)
       : await fetchDeepSeekPage(key, args.url, signal);
     if (!page.content?.trim()) throw new Error(`${providerName} 未取得网页正文。`);
-    return formatFetchedPage(args.url, page.title, page.content, args.offset, args.revision);
+    return formatFetchedPage(args.url, page.title, page.content, args.offset, args.revision,args.maxChars);
   }
 
   let tavilyContent: string | undefined;
@@ -159,7 +162,7 @@ export async function webFetch(args: { url: string; prompt?: string; offset?: nu
     }
   } catch { signal?.throwIfAborted(); }
 
-  if (tavilyContent) return formatFetchedPage(args.url, undefined, tavilyContent, args.offset, args.revision);
+  if (tavilyContent) return formatFetchedPage(args.url, undefined, tavilyContent, args.offset, args.revision,args.maxChars);
   if (publicSourcesOnly) throw new Error("已配置的网页服务未取得公开来源。");
   try {
     if (!/^https?:\/\//i.test(args.url)) return "只支持 http/https URL";
@@ -174,7 +177,7 @@ export async function webFetch(args: { url: string; prompt?: string; offset?: nu
     const result = ct.includes("text/html")
       ? text.replace(/<script[\s\S]*?<\/script>/gi, "").replace(/<style[\s\S]*?<\/style>/gi, "").replace(/<[^>]+>/g, " ").replace(/\s{2,}/g, "\n").trim()
       : text;
-    return formatFetchedPage(args.url, undefined, result, args.offset, args.revision);
+    return formatFetchedPage(args.url, undefined, result, args.offset, args.revision,args.maxChars);
   } catch (e) {
     return `抓取失败: ${(e as Error).message}`;
   }
@@ -185,7 +188,7 @@ export async function webFetch(args: { url: string; prompt?: string; offset?: nu
 export async function webSearch(args: { query: string; max_results?: number }, signal?: AbortSignal): Promise<WebSearchOutcome> {
   const { provider, keys } = readWebAccessSettings(readEmSettings());
   const query = typeof args.query === "string" ? args.query.trim() : "";
-  // Keep the existing tool limit compatible with Tavily's max_results range.
-  const maxResults = Math.min(Math.max(Math.floor(Number(args.max_results) || 5), 1), 20);
+  const maxResults = args.max_results ?? 5;
+  if(!Number.isSafeInteger(maxResults)||maxResults<1)return {provider,error:"返回条数须为正整数。"};
   return searchProvider(provider, keys[provider], query, maxResults, signal);
 }

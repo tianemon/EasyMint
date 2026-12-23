@@ -223,9 +223,17 @@ Mint 的全局规则来自自身 agent 目录的 `AGENTS.md`（默认 `~/.easymi
 npm run dev              # 日常开发；直接复用安装版已有配置，与安装版不要同时开启
 npm run dev:isolated     # 测破坏性改动时才用独立配置；不影响日常配置
 npm run dev:test         # 保留的兼容命令，和 dev 使用相同配置
+npm run build:dev        # 只做开发构建，不启动 Electron；加 -- --fresh 强制重建并更新缓存
+npm run build:analyze    # 内存分析各入口的大小、主要源码、内联依赖和外部引用
 npm run build            # 生产构建（Vite + Electron）
 npm run lint             # ESLint + TypeScript 类型检查
 ```
+
+### 开发构建和体积检查
+
+`scripts/build.cjs` 是开发与生产共用的构建入口。开发时主进程、预加载、MiBo 主机和两个 Windows Worker 每次编译。原生模块、OCR 文件、图表 Worker 和 MiBo 部署包按输入和产物内容复用，记录位于 `temp/dev-build/<平台>-<架构>/`。记录或输出丢失、内容不匹配会重建对应部分。正式构建不读取这些记录。各阶段并行，日志末尾是构建总耗时，不含 Vite 等待和 Electron 运行时间。
+
+`scripts/build-report.cjs` 对各入口分别设置大小预算，对未列入预算且内联达到 32 KiB 的依赖单独提示。遇到提示先用 `npm run build:analyze` 查来源，核实运行时加载耗时、安装包和独立部署所需的文件，再决定是否调整。只有生产依赖可以外置，Electron 本身由宿主提供。保留 parse5 内联以减少启动时的模块加载，MathJax 和图表引擎仅打包用到的代码。不要为消除提示直接提高预算。
 
 ## 4.3 文件组织
 

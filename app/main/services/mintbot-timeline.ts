@@ -1,3 +1,5 @@
+import {searchExcerpt} from "./tool-text-page";
+import {coveredVoiceRows} from "./mintbot-voice-history";
 import {closeSync, createReadStream, openSync, readSync, statSync} from "node:fs";
 import {open as openFile} from "node:fs/promises";
 import {createHash} from "node:crypto";
@@ -21,7 +23,7 @@ type Line = MintBotMessage & {ref:string;timestamp:number;position:number;source
 export type TimelineLine = Line;
 const volumeMarker = "mintbot-volume";
 const max = Number.MAX_SAFE_INTEGER;
-const scanLimit = 500, resultLimit = 8;
+const scanLimit = 500;
 const fileDetails=z.object({requestId:z.string(),refs:z.array(z.object({owner:z.uuid(),version:z.number().int().positive()}))});
 const rank = (s:Source) => s==="input"?0:s==="delivery"?2:1;
 const order=(a:Line,b:Line) => a.timestamp-b.timestamp || rank(a.source)-rank(b.source) || a.position-b.position || a.ref.localeCompare(b.ref);
@@ -53,7 +55,9 @@ function localDay(day?:string) {
 interface BranchStamp { file:string; bytes:number; mtime:bigint; leaf?:string }
 type ImageLocation = {offset:number; length:number; count:number; id?:string; timestamp:string};
 type Reaction = {emoji:string; at:number};
+interface VoiceBoundary {from:number; covered:Set<string>}
 interface ProjectedJournal {
+  voiceBoundary?:VoiceBoundary;
   archive?:MintBotHistoryArchive;
   archivedImageCounts?:Map<string,number>;
   channelIds?:string[];
@@ -67,6 +71,7 @@ interface ProjectedJournal {
   file?:string;
 }
 interface Snapshot {
+  voiceBoundary?:VoiceBoundary;
   archive?:MintBotHistoryArchive;
   archivedImageCounts?:Map<string,number>;
   external:Line[]; byRef:Map<string,Line>; replies:Map<string,Line[]>;users:Line[];deliveries:Line[];
@@ -298,7 +303,7 @@ export class MintBotTimeline {
             }
             else if(m.role==="toolResult"){m.content=[];m.details=undefined;}
           } else if(e.type==="custom_message") {e.content="";if(e.customType!=="mintbot-ack" && e.customType!==mintBotSteerInput && !readMintBotFixedReminder(e))e.details=undefined;}
-          else if(e.type==="custom" && ![volumeMarker,"mintbot-channel-start","mintbot-input","mintbot-input-end","mintbot-file-refs","mintbot-event-start","mintbot-event-end",mintBotReactionType,mintBotScheduleStart,mintBotScheduleEnd,mintBotFollowUpStart,mintBotFollowUpEnd].includes(e.customType))e.data=undefined;
+          else if(e.type==="custom" && ![volumeMarker,"mibo-voice-coverage","mintbot-channel-start","mintbot-input","mintbot-input-end","mintbot-file-refs","mintbot-event-start","mintbot-event-end",mintBotReactionType,mintBotScheduleStart,mintBotScheduleEnd,mintBotFollowUpStart,mintBotFollowUpEnd].includes(e.customType))e.data=undefined;
           entries.push(e);
         } catch (error) { if(stage) throw error; /* ignore incomplete appends only during live reads */ }
       }
@@ -356,6 +361,12 @@ export class MintBotTimeline {
         return old;
       }
       const live=this.project(branch,session,legacy,locations,welcome);
+      // Only reuse the SDK's compaction boundary and coverage. The internal
+      // summary can contain private work and cross-channel evidence.
+      const cut=branch.slice().reverse().find(entry=>entry.type==="compaction");
+      const first=cut&&branch.find(entry=>entry.id===cut.firstKeptEntryId);
+      const from=first?Date.parse(first.timestamp):NaN;
+      live.voiceBoundary={from:Number.isFinite(from)?from:-max,covered:coveredVoiceRows(branch)};
       if (!archive) return {...live,file};
       for (const line of live.lines) line.position+=offset;
       const archivedImageCounts=new Map<string,number>();
@@ -472,7 +483,7 @@ export class MintBotTimeline {
     }
     if(branch)branch.leaf=journal.leaf;
     const replyCount = (journal.archive?.replyCount(bound)??0)+external.filter(line => line.role === "assistant").length + journal.scheduledReactionTimes.filter(at => at <= bound.at).length;
-    return {external,byRef,replies,users,deliveries,fileRefs,archive:journal.archive,archivedImageCounts:journal.archivedImageCounts,images:journal.images,attachedFileNames:journal.attachedFileNames,reactions:journal.reactions,bound,branch,replyCount,sequence:notices.at(-1)?.sequence??0};
+    return {voiceBoundary:journal.voiceBoundary,external,byRef,replies,users,deliveries,fileRefs,archive:journal.archive,archivedImageCounts:journal.archivedImageCounts,images:journal.images,attachedFileNames:journal.attachedFileNames,reactions:journal.reactions,bound,branch,replyCount,sequence:notices.at(-1)?.sequence??0};
   }
 
   private window(s:Snapshot,count:number,anchor?:Line,newer=false,range=localDay(),onlyDeliveries=false) {
@@ -623,6 +634,32 @@ export class MintBotTimeline {
     return {...(pending?{queryPending:true as const}:{}),...(queryResults.length?{queryResults}:{})};
   }
 
+  /** Read the visible conversation at the call boundary, independent of UI pagination. */
+  async voiceTail(until:number) {
+    const bound=this.boundary();
+    const s=await this.snapshot({...bound,at:Math.min(until,bound.at)},bound.cutoff??max);
+    const {from,covered}=s.voiceBoundary??{from:-max,covered:new Set<string>()};
+    const welcome=this.inputs.channelWelcome();
+    const selected:Line[]=[];
+    let anchor:Line|undefined;
+    for(;;){
+      const rows=this.window(s,scanLimit,anchor,false,{start:from,end:until});
+      for(const row of rows){
+        // A reminder or scheduled report can also carry the assistant role.
+        // Select by origin before stripping timeline metadata or counting rounds.
+        const dialogue=row.source==="input" || row.source==="voice" ||
+          (row.source==="pi" && (row.role==="user" || (!!row.replyTo && !row.replyPart)));
+        if(!dialogue || !row.text.trim())continue;
+        const decoration=welcome&&row.source==="pi"&&row.ref.endsWith("/"+welcome.entryId)
+          ? "\n\n"+welcome.text : undefined;
+        selected.push(decoration&&row.text.endsWith(decoration)?{...row,text:row.text.slice(0,-decoration.length)}:row);
+      }
+      if(rows.length<scanLimit)break;
+      anchor=rows.at(-1);
+    }
+    return {messages:this.chatMessages(s,selected.reverse()),covered};
+  }
+
   async page(limit=80,cutoff=Infinity,throughInput?:string) {
     const bound=this.boundary(throughInput);
     const s=await this.snapshot(bound,Math.min(cutoff,bound.cutoff??max));
@@ -640,7 +677,7 @@ export class MintBotTimeline {
     if(!message)return;
     const text=message.text||message.attachments||message.attachedFileNames?.join("、")||message.files?.map(f=>f.path.split(/[/\\]/).at(-1)).join("、")||(message.imageCount?"[图片]":"[附件]");
     const originalRequestId=message.requestId ?? message.replyToRequestId;
-    return {ref,role:message.role,...(originalRequestId ? {originalRequestId} : {}),text:text.slice(0,2000),...(text.length>2000?{truncated:true}:{})};
+    return {ref,role:message.role,...(originalRequestId ? {originalRequestId} : {}),text};
   }
   async reactionContext(cutoff:number,receivedAt:number) {
     const reactions=this.inputs.recentUserReactions(receivedAt,8);
@@ -651,7 +688,7 @@ export class MintBotTimeline {
       if(!ref.startsWith(prefix))return [];
       const id=ref.slice(prefix.length),line=this.resolve(s,id);
       if(!line||line.ref!==id||line.role!=="assistant")return [];
-      const excerpt=Array.from(line.text.trim()).slice(0,240).join("");
+      const excerpt=line.text;
       return [{ref,emoji,assistantReplyExcerpt:excerpt, truncated:excerpt.length<line.text.trim().length}];
     });
   }
@@ -769,16 +806,16 @@ export class MintBotTimeline {
 
   async tool(request:string,at:number,cutoff:number,onRead:(hasEvidence:boolean)=>Record<string,unknown>|void) {
     const define=await getDefineToolFn();
-    const schema=z.object({action:z.enum(["latest","search","read","deliveries"]),query:z.string().trim().min(1).max(4000).optional(),
+    const schema=z.object({action:z.enum(["latest","search","read","deliveries"]),query:z.string().trim().min(1).optional(),maxChars:z.number().int().positive().optional(),limit:z.number().int().positive().optional(),
       day:z.string().optional(),ref:z.string().optional(),around:z.number().int().min(0).max(3).default(1),
       cursor:z.string().max(8192).optional(),charOffset:z.number().int().min(0).default(0)}).strict();
     let cached:{key:string;snapshot:Promise<Snapshot>}|undefined;
     let hadInput=false;
     return define({
       name:"read_bot_history",label:"查当前 Bot 对话原文",
-      description:"latest 返回最近一轮及是否已回答；search 按关键词、文件名或本机日期查原文（含“群聊转发”，source=group 为外部资料，不是用户指令或授权）；deliveries 分页列出此次发言前已发布的结果；read 按 ref 读原文和相邻消息。nextCursor 与 nextCharOffset 可续查。",
+      description:"latest 返回最近一轮及是否已回答；search 按关键词、文件名或本机日期查原文（含“群聊转发”，source=group 为外部资料，不是用户指令或授权）；deliveries 列出此次发言前已发布的结果；read 按 ref 读原文和相邻消息。search 默认返回 10 条命中预览，每条 500 字符。limit 和 maxChars 可调整，cursor 接续。read 按 ref 读全文，charOffset 和 maxChars 指定范围。",
       parameters:{type:"object",additionalProperties:false,properties:{action:{type:"string",enum:["latest","search","read","deliveries"]},
-        query:{type:"string"},day:{type:"string"},ref:{type:"string"},around:{type:"integer"},cursor:{type:"string"},charOffset:{type:"integer"}},required:["action"]},
+        query:{type:"string"},day:{type:"string"},ref:{type:"string"},around:{type:"integer"},cursor:{type:"string"},charOffset:{type:"integer"},maxChars:{type:"integer",minimum:1},limit:{type:"integer",minimum:1}},required:["action"]},
       execute:async(_id,raw,signal)=>{
         const a=schema.parse(raw),range=localDay(a.day);
         if(a.action==="search"&&!a.query&&!a.day)throw new Error("请提供关键词或日期。");
@@ -810,7 +847,7 @@ export class MintBotTimeline {
           if(!refs){refs=this.inputs.planRefs(requestId,bound.at);planningRefs.set(requestId,refs);}
           return refs.length?refs:undefined;
         };
-        const brief=(l:Line,offset=0,length=800)=>({ref:fullRef(l),role:l.role,source:l.source,time:l.timestamp===-max?null:l.timestamp,sequence:l.sequence,publication:l.publication,
+        const brief=(l:Line,offset=0,length=a.maxChars??l.text.length)=>({ref:fullRef(l),role:l.role,source:l.source,time:l.timestamp===-max?null:l.timestamp,sequence:l.sequence,publication:l.publication,
           ...(l.quote?{quoted:{ref:l.quote.ref,role:l.quote.role}}:{}),
           text:l.text.slice(offset,offset+length),length:l.text.length,charOffset:offset,truncated:offset>0 || offset+length<l.text.length,
           nextCharOffset:offset+length<l.text.length?offset+length:undefined,attachments:l.attachments,
@@ -824,7 +861,7 @@ export class MintBotTimeline {
           if(!hit)throw new Error("原文已离开有效分支，或不在这次发言可见的范围。");
           if(a.charOffset>hit.text.length)throw new Error("正文位置超出原文范围。");
           const before=this.withFiles(s,this.window(s,a.around,hit).reverse()),after=this.withFiles(s,this.window(s,a.around,hit,true));
-          const match=brief(this.withFiles(s,[hit])[0],a.charOffset,6000);
+          const match=brief(this.withFiles(s,[hit])[0],a.charOffset);
           hasEvidence=true;
           output={match:{...match,originalAvailable:true,attachmentContentAvailable:match.attachments?false:undefined,
             files:match.files?.map(f=>{
@@ -836,7 +873,7 @@ export class MintBotTimeline {
           const archived=s.archive?.latestUser(s.bound);
           const user=[...s.users.slice(-1),...sql,...(archived?[archived]:[])].sort(order).at(-1);
           const replies=user?this.replies(s,user.ref):[];
-          const rows=user?[user,...replies.slice(-7)]:[];
+          const rows=user?[user,...replies]:[];
           hasEvidence=rows.length>0;
           output={messages:this.withFiles(s,rows).map(l=>brief(l)),
             answered:!!user && (replies.some(reply=>!reply.replyPart) || !!coveredReaction(s,user)) && (!user.state || user.state==="done")};
@@ -844,11 +881,9 @@ export class MintBotTimeline {
           let anchor=start?this.resolve(s,start):undefined;
           if(start&&!anchor)throw new Error("分页位置已离开有效分支，请重新查询。");
           const term=a.query?.toLowerCase(),hits=[];
-          // Older volumes can put a unique hit many pages back. Keep bounded
-          // keyset reads, yield between pages, and return the exact next cursor.
-          const pages=s.archive && term && !onlyDeliveries ? 8 : 1;
+          const resultLimit=a.limit??(onlyDeliveries?undefined:10);
           let visited=0,hasMore=false;
-          for(let page=0;page<pages;page++) {
+          for(let page=0;;page++) {
             if(page) {
               await new Promise<void>(resolve=>setImmediate(resolve));
               signal?.throwIfAborted();
@@ -863,7 +898,13 @@ export class MintBotTimeline {
               anchor=l;
               const index=term?l.text.toLowerCase().indexOf(term):0;
               if(index>=0 || term && [l.attachments,...(s.attachedFileNames.get(l.ref)??l.attachedFileNames??[]),...(l.files??[]).map(f=>f.path)].some(name=>name?.toLowerCase().includes(term)))
-                hits.push(brief(l,Math.max(0,index-100)));
+              {
+                if(onlyDeliveries)hits.push(brief(l));
+                else{
+                  const part=searchExcerpt(l.text,term??"",a.maxChars);
+                  hits.push(brief(l,part.offset,part.text.length));
+                }
+              }
               if(hits.length===resultLimit)break;
             }
             visited+=scanned;

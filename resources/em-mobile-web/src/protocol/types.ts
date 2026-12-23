@@ -9,6 +9,7 @@ export type CommandName =
   | 'session.list'
   | 'session.create'
   | 'session.snapshot'
+  | 'session.generatedImages'
   | 'session.view'
   | 'session.send'
   | 'session.steer'

@@ -70,6 +70,14 @@ it("routes host search, read and ticketed attachment transfer to a real paired w
   const [result]=(await host.ordinarySearch(conn.deviceId,"sample")).files;
   expect((await host.request(conn.deviceId,"ordinary-file-read",{ref:result.ref}))).toMatchObject({text:"synthetic bytes"});
   writeFileSync(path.join(folder,"lines.txt"),"第一行\r\n第二行\r\n");
+  writeFileSync(path.join(folder,"big.txt"),"x".repeat(1024*1024)+"\nneedle only");
+  const found=await host.ordinarySearch(conn.deviceId,"big.txt",folder);
+  const filtered=await host.request(conn.deviceId,"ordinary-file-read",{ref:found.files[0]!.ref,query:"needle"});
+  expect(filtered).toMatchObject({text:"needle only",truncated:false});
+  const head=await host.request(conn.deviceId,"ordinary-file-read",{location:folder,relative:"big.txt",lines:1}) as {text:string;nextOffset:number};
+  expect(head).toMatchObject({truncated:true,notice:expect.stringContaining("nextOffset")});
+  expect(head.text.length).toBe(head.nextOffset);
+  expect(head.text.length).toBeLessThan(1024*1024);
   const direct={location:folder,relative:"lines.txt",lines:1};
   expect(await host.request(conn.deviceId,"ordinary-file-read",direct)).toEqual({name:"lines.txt",text:"第一行",truncated:true});
   expect(await host.request(conn.deviceId,"ordinary-file-read",{...direct,lines:2})).toEqual({name:"lines.txt",text:"第一行\r\n第二行",truncated:false});

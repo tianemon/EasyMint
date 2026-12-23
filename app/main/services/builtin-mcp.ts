@@ -150,7 +150,7 @@ export async function createWebTools(options?: { cancellableWeb?: boolean; publi
       description: "抓取网页内容并提取正文文本（在线文档、博客、API 页面等静态可访问网页）。"
         + "动态渲染、需登录、或返回非文本内容（如 PDF 文件、图片）的 URL 可能抓取失败，"
         + "失败会返回明确的错误信息，不会产生乱码——不确定能否抓取时直接尝试。"
-        + "长正文会分页；传入当前页给出的 offset 和 revision 继续读取。下一页会重新抓取该 URL。"
+        + "默认读取全文，可用 offset 和 maxChars 指定范围。"
         + `\n${INTENT_REQUIREMENT}`,
       promptSnippet: "抓取网页内容并提取文本",
       // _intent 只给模型看（聊天页展示这次抓取在查什么），转发前剥掉（见 execute）
@@ -158,14 +158,14 @@ export async function createWebTools(options?: { cancellableWeb?: boolean; publi
         type: "object" as const,
         properties: {
           url: { type: "string" as const },
-          prompt: { type: "string" as const },
-          offset: { type: "integer" as const, minimum: 0, description: "正文页的字符偏移（使用上一页返回的值）" },
-          revision: { type: "string" as const, description: "续读时使用上一页返回的 revision" },
+          offset: { type: "integer" as const, minimum: 0, description: "正文起始字符偏移，默认 0" },
+          maxChars:{type:"integer" as const,minimum:1},
+          revision: { type: "string" as const, description: "可选，核对网页版本是否变化" },
         },
         required: ["url"],
       }),
       async execute(_tid: any, params: any, signal?: AbortSignal) {
-        const args = stripIntentParams(params) as { url: string; prompt?: string; offset?: number; revision?: string };
+        const args = stripIntentParams(params) as { url: string; maxChars?: number; offset?: number; revision?: string };
         try { const t = await webFetch(args, options?.cancellableWeb ? signal : undefined, options?.publicSourcesOnly); return { content: [{ type: "text" as const, text: t }], ...(options?.publicSourcesOnly?{details:{publicWebResult:true}}:{}) }; }
         catch (e) { return { ...(options?.publicSourcesOnly && { isError: true }), content: [{ type: "text" as const, text: `web_fetch 失败: ${(e as Error).message}` }] }; }
       },
@@ -184,7 +184,7 @@ export async function createWebTools(options?: { cancellableWeb?: boolean; publi
         type: "object" as const,
         properties: {
           query: { type: "string" as const },
-          max_results: { type: "number" as const, description: "返回结果条数（1-20，默认 5）" },
+          max_results: { type: "integer" as const, minimum:1, description: "返回结果条数，默认 5，支持范围由当前搜索服务决定" },
         },
         required: ["query"],
       }),

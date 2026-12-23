@@ -53,6 +53,8 @@ function retainedBranch(source:SessionManager, latest:CompactionEntry) {
     .filter((e):e is NonNullable<typeof e> => !!e);
   const coverage = new Set<string>();
   for (const e of branch) {
+    if(e.type==="custom" && e.customType==="mibo-voice-coverage" && Array.isArray(e.data))
+      for(const ref of e.data)if(typeof ref==="string")coverage.add(ref);
     if (e.type !== "compaction") continue;
     const refs = (e.details as {miboVoiceCoverage?:unknown})?.miboVoiceCoverage;
     if (Array.isArray(refs)) for (const ref of refs) if (typeof ref==="string") coverage.add(ref);

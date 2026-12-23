@@ -30,7 +30,7 @@ it("deduplicates pending proposals and atomically adopts exactly once despite re
     const attempt=inputs.discovery.claim(t,()=>true)!;
     expect(attempt.rows.map(row=>row.id)).toEqual([first.proposalId]);
     const adopt={id:first.proposalId!,action:"adopt" as const,question:{title:question.title,condition:question.condition,
-      decision:question.decision,baseline:question.baseline,sources:question.sources,firstCheckInHours:2,deadlineInHours:28}};
+      decision:question.decision,baseline:question.baseline,sources:question.sources,firstCheckInHours:2}};
     expect(()=>inputs.discovery.resolve(attempt,attempt.rows.map(row=>row.id),[adopt],()=>{throw new Error("write failed");})).toThrow("write failed");
     expect(inputs.discovery.pending()).toBe(1);
     expect(inputs.followUps.list()).toEqual([]);
@@ -39,7 +39,7 @@ it("deduplicates pending proposals and atomically adopts exactly once despite re
     const [id]=inputs.discovery.resolve(attempt,attempt.rows.map(row=>row.id),[adopt],(db,row,spec)=>inputs.followUps.adoptDiscovery(db,row,spec,t));
     expect(id).toBeDefined();
     expect(inputs.discovery.resolve(attempt,attempt.rows.map(row=>row.id),[adopt],(db,row,spec)=>inputs.followUps.adoptDiscovery(db,row,spec,t))).toEqual([]);
-    expect(inputs.followUps.list()).toMatchObject([{id,nextAt:t+2*hour,automatic:{expiresAt:t+28*hour},settings:{intervalMinutes:1440,notification:"changes"}}]);
+    expect(inputs.followUps.list()).toMatchObject([{id,nextAt:t+2*hour,automatic:{adopted:true},settings:{intervalMinutes:1440,notification:"changes"}}]);
     expect(inputs.discovery.claim(t+day,()=>true)).toBeUndefined();
     // Adopted daily checks are not subject to the old six-hour research window.
     expect(inputs.followUps.claimResearch(t+2*hour,"cycle")).toEqual([]);
@@ -47,7 +47,9 @@ it("deduplicates pending proposals and atomically adopts exactly once despite re
     expect(current.id).toBe(id);
     expect(inputs.followUps.finishCheck(current,{kind:"failed",summary:"暂时拿不到公告。"},t+2*hour)).toBe(false);
     expect(inputs.followUps.read(id!)?.nextAt).toBe(t+2*hour+day);
-    expect(inputs.followUps.claimCheck(t+28*hour,false,true)).toBeUndefined();
+    const later=f.open().followUps;
+    expect(later.read(id!)?.automatic).not.toHaveProperty("expiresAt");
+    expect(later.claimCheck(t+30*day,false,true)?.id).toBe(id);
   }finally{f.close();}
 });
 
@@ -98,13 +100,13 @@ it.each([false,true])("withdraws a concrete proposal even if its audit commits a
       .toMatchObject({closed:true,watchId:id});
     expect(adopt()).toEqual([]);
     expect(inputs.discovery.put(owner,question,t+hour)).toMatchObject({queued:false});
-    expect(inputs.discovery.put({...owner,requestId:randomUUID()},question,t+hour)).toMatchObject({queued:false});
+    expect(inputs.discovery.put({...owner,requestId:randomUUID()},question,t+30*day)).toMatchObject({queued:false});
     expect(inputs.followUps.claimCheck(t+day,false,true)).toBeUndefined();
     if(id)expect(inputs.followUps.read(id)).toMatchObject({closed:true,nextAt:null});
   }finally{f.close();}
 });
 
-it("screens a fitting subset, retires only impossible rows, and gives the model manually stopped concerns",async()=>{
+it("sends every fitting candidate, and gives the model manually stopped concerns",async()=>{
   const f=fixture();
   try{
     const inputs=f.open(),manual=inputs.followUps.add({
@@ -118,17 +120,17 @@ it("screens a fitting subset, retires only impossible rows, and gives the model 
     const small=inputs.discovery.put(owner,question,t-hour);
     const attempt=inputs.discovery.claim(t,()=>true)!;
     expect(attempt.rows.map(row=>row.id)).toEqual([huge.proposalId,small.proposalId]);
-    const model=fauxProvider({provider:"discovery-fixture",models:[{id:"local",contextWindow:3600,maxTokens:800}]}).getModel();
+    const model=fauxProvider({provider:"discovery-fixture",models:[{id:"local",contextWindow:16000,maxTokens:800}]}).getModel();
     const complete=vi.fn<Parameters<typeof adjudicateDiscovery>[3]>();
     complete.mockResolvedValue(fauxAssistantMessage(JSON.stringify({decisions:[
       {id:small.proposalId,action:"merge",into:manual.id},
     ]})));
     const signal=new AbortController().signal;
-    const {used,oversized,decisions}=await adjudicateDiscovery(model,attempt.rows,inputs.followUps.existingForDiscovery(t),complete,signal);
-    expect(used).toEqual([small.proposalId]);
-    expect(oversized).toEqual([huge.proposalId]);
+    const {used,oversized,decisions}=await adjudicateDiscovery(model,attempt.rows,inputs.followUps.existingForDiscovery(),complete,signal);
+    expect(used).toEqual([huge.proposalId,small.proposalId]);
+    expect(oversized).toEqual([]);
     expect(JSON.parse(String(complete.mock.calls[0]![1].messages[0]!.content))).toMatchObject({
-      candidates:[{id:small.proposalId}],existing:[{id:manual.id,closed:true}],
+      candidates:[{id:huge.proposalId},{id:small.proposalId}],existing:[{id:manual.id,closed:true}],
     });
     expect(inputs.discovery.resolve(attempt,used,decisions,(db,row,spec)=>inputs.followUps.adoptDiscovery(db,row,spec,t),oversized)).toEqual([]);
     expect(f.open().discovery.list()).toEqual([]);
@@ -136,7 +138,7 @@ it("screens a fitting subset, retires only impossible rows, and gives the model 
   }finally{f.close();}
 });
 
-it("clears an inbox full of impossible rows without spending a request",async()=>{
+it("keeps oversized rows and settles only the fitting subset",async()=>{
   const f=fixture();
   try{
     const inputs=f.open();
@@ -144,20 +146,28 @@ it("clears an inbox full of impossible rows without spending a request",async()=
       title:"大".repeat(110)+i,condition:"大".repeat(450),baseline:"大".repeat(400),decision:"大".repeat(400),
       scenario:"大".repeat(450),reportWhen:"大".repeat(220),stopWhen:"大".repeat(220),sources:[],
     },t-hour).proposalId);
-    expect(inputs.discovery.put(owner,question,t-hour).queued).toBe(false);
+    expect(inputs.discovery.put(owner,question,t-hour).queued).toBe(true);
     const attempt=inputs.discovery.claim(t,()=>true)!;
     const model=fauxProvider({provider:"discovery-fixture",models:[{id:"local",contextWindow:3600,maxTokens:800}]}).getModel();
-    const complete=vi.fn<Parameters<typeof adjudicateDiscovery>[3]>();
-    const {used,oversized,decisions}=await adjudicateDiscovery(model,attempt.rows,[],complete,new AbortController().signal);
-    expect({used,oversized,decisions}).toEqual({used:[],oversized:ids,decisions:[]});
+    const complete=vi.fn<Parameters<typeof adjudicateDiscovery>[3]>().mockResolvedValue(fauxAssistantMessage('{"decisions":[]}'));
+    await expect(adjudicateDiscovery(model,attempt.rows,[],complete,new AbortController().signal)).rejects.toThrow("原文仍在队列");
     expect(complete).not.toHaveBeenCalled();
+    const larger={...model,contextWindow:16000};
+    const failed=vi.fn<Parameters<typeof adjudicateDiscovery>[3]>().mockRejectedValueOnce(new Error("context overflow"));
+    await expect(adjudicateDiscovery(larger,attempt.rows,[],failed,new AbortController().signal)).rejects.toThrow("context overflow");
+    expect(f.open().discovery.pending()).toBe(ids.length+1);
+    const {used,oversized,decisions}=await adjudicateDiscovery(larger,attempt.rows,[],complete,new AbortController().signal);
+    expect(used.length).toBeGreaterThan(0);
+    expect(used.length).toBeLessThan(ids.length);
+    expect({used,oversized,decisions}).toEqual({used:ids.slice(0,used.length),oversized:[],decisions:[]});
+    expect(complete).toHaveBeenCalledOnce();
     expect(inputs.discovery.resolve(attempt,used,decisions,()=>{throw new Error("unexpected adoption");},oversized)).toEqual([]);
-    expect(f.open().discovery.pending()).toBe(0);
-    expect(f.open().discovery.put(owner,question,t+1).queued).toBe(true);
+    expect(f.open().discovery.pending()).toBe(ids.length+1-used.length);
+    expect(f.open().discovery.claim(t+24*hour,()=>true)?.rows[0]?.id).toBe(ids[used.length]);
   }finally{f.close();}
 });
 
-it("keeps individually fitting candidates beyond the actual batch for the next slot",async()=>{
+it("does not split an admitted batch after the tenth item",async()=>{
   const f=fixture();
   try{
     const inputs=f.open();
@@ -166,9 +176,39 @@ it("keeps individually fitting candidates beyond the actual batch for the next s
     const model=fauxProvider({provider:"discovery-fixture",models:[{id:"local",contextWindow:32000,maxTokens:800}]}).getModel();
     const complete=vi.fn<Parameters<typeof adjudicateDiscovery>[3]>().mockResolvedValue(fauxAssistantMessage('{"decisions":[]}'));
     const {used,oversized,decisions}=await adjudicateDiscovery(model,attempt.rows,[],complete,new AbortController().signal);
-    expect(used).toEqual(ids.slice(0,10));
+    expect(used).toEqual(ids);
     expect(oversized).toEqual([]);
     inputs.discovery.resolve(attempt,used,decisions,()=>{throw new Error("unexpected adoption");},oversized);
-    expect(f.open().discovery.list()).toMatchObject([{id:ids[10]}]);
+    expect(f.open().discovery.list()).toEqual([]);
+  }finally{f.close();}
+});
+
+it("keeps unscreened proposals past seven days through new arrivals and a restart",()=>{
+  const f=fixture();
+  try{
+    const first=f.open().discovery.put(owner,question,t);
+    const later=t+30*day;
+    const next=f.open().discovery;
+    next.put({...owner,requestId:randomUUID()},{...question,title:"新候选"},later+hour);
+    expect(next.pending()).toBe(2);
+    const attempt=f.open().discovery.claim(later+hour,()=>true)!;
+    expect(attempt.rows.map(row=>row.id)).toEqual([first.proposalId]);
+    expect(next.claim(later+hour,()=>true)).toBeUndefined();
+  }finally{f.close();}
+});
+
+it("leaves an oversized lead pending without blocking a smaller independent one",async()=>{
+  const f=fixture();
+  try{
+    const inputs=f.open();
+    const huge=inputs.discovery.put(owner,{...question,title:"大提案",scenario:"长".repeat(15000)},t-hour);
+    const small=inputs.discovery.put(owner,question,t-hour);
+    const batch=inputs.discovery.claim(t,()=>true)!;
+    const model=fauxProvider({provider:"small",models:[{id:"local",contextWindow:8192,maxTokens:1000}]}).getModel();
+    const complete=vi.fn<Parameters<typeof adjudicateDiscovery>[3]>().mockResolvedValue(fauxAssistantMessage('{"decisions":[]}'));
+    const {used,decisions}=await adjudicateDiscovery(model,batch.rows,[],complete,new AbortController().signal);
+    expect(used).toEqual([small.proposalId]);
+    inputs.discovery.resolve(batch,used,decisions,()=>undefined);
+    expect(f.open().discovery.list()).toMatchObject([{id:huge.proposalId}]);
   }finally{f.close();}
 });

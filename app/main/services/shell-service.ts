@@ -43,7 +43,7 @@ export async function execShell(
   command: string,
   onStdout: (line: string) => void,
   onStderr: (line: string) => void,
-  device?: { signal: AbortSignal; ownerId: string; guard: () => void },
+  device?: { signal: AbortSignal; ownerId: string; guard: () => void; capture?:(stream:"stdout"|"stderr",current:string,chunk:string)=>string },
 ): Promise<ShellExecResult> {
   device?.signal.throwIfAborted();
   const denied = checkForbiddenCommand(command);
@@ -93,11 +93,15 @@ export async function execShell(
     // 登记进退出清场（EM 退出时统一杀，见 services/process-registry.ts）
     trackChild(proc, { detached: spawnOpts.detached });
 
-    let truncated = false;
-    const append = (old: string, chunk: string) => {
-      if (!device || old.length + chunk.length <= 60000) return old + chunk;
-      truncated = true;
-      return old + chunk.slice(0, 60000-old.length);
+    let outputFailed=false;
+    const append=(stream:"stdout"|"stderr",old:string,chunk:string)=>{
+      if(settled||outputFailed)return old;
+      try{return device?.capture?device.capture(stream,old,chunk):old+chunk;}
+      catch{
+        outputFailed=true;
+        stopWithNote("临时日志无法继续写入，命令已停止，输出不完整。");
+        return stream==="stderr"?stderr:old;
+      }
     };
     let stdout = "";
     let stderr = "";
@@ -157,10 +161,10 @@ export async function execShell(
       const annotated = spec.violationKey && stderr
         ? annotateSandboxFailures(spec.violationKey, stderr)
         : stderr;
-      resolve({ code: timedOutNote ? -1 : code, stdout, stderr: annotated, ...(device ? {truncated} : {}) });
+      resolve({ code: timedOutNote ? -1 : code, stdout, stderr: annotated, ...(device ? {truncated:outputFailed} : {}) });
     };
 
-    const note = (text: string): void => { if (!timedOutNote) stderr = append(stderr,text); };
+    const note = (text: string): void => { if (!timedOutNote) stderr = append("stderr",stderr,text); };
 
     armIdle();
     const totalTimer = setTimeout(() => stopWithNote(
@@ -169,14 +173,16 @@ export async function execShell(
     ), TOTAL_LIMIT_MS);
 
     proc.stdout?.on("data", (chunk: Buffer) => {
+      if(settled||outputFailed)return;
       const text = outDec.feed(chunk);
-      stdout = append(stdout,text);
+      stdout = append("stdout",stdout,text);
       armIdle();
       const lines = text.split("\n").filter(Boolean);
       for (const line of lines) onStdout(line);
     });
 
     proc.stderr?.on("data", (chunk: Buffer) => {
+      if(settled||outputFailed)return;
       const text = errDec.feed(chunk);
       note(text);
       armIdle();
@@ -184,7 +190,13 @@ export async function execShell(
       for (const line of lines) onStderr(line);
     });
 
-    proc.on("close", (code) => finish(code));
+    proc.on("close", code=>{
+      if(!settled){
+        stdout=append("stdout",stdout,outDec.finish());
+        note(errDec.finish());
+        finish(code);
+      }
+    });
     device?.signal.addEventListener("abort",abort,{once:true});
     if (device?.signal.aborted) abort();
     if (device) { proc.stdin?.on("error",()=>{}); proc.stdin?.end(); }

@@ -215,3 +215,50 @@ it("uses the configured nickname as the sole default identity value",async()=>{
  const changed=manager.saveMainChat({...config.main,nickname:"Second"},config.mainRevision),blocks=manager.conversationPromptBlocks([],changed);
  expect(blocks["助手昵称"]).toBe("Second");expect(changed.main.personality).not.toContain("你是Mint");expect(changed.main.personality).not.toContain('昵称是');
 });
+
+it("journals one initial memory snapshot across tool calls, follow-ups and resume while honoring revocation",async()=>{
+  const runtime=await ModelRuntime.create({modelsPath:null,authPath:path.join(root,"auth.json"),allowModelNetwork:false});
+  const fake=fauxProvider({provider:"memory-fixture",models:[{id:"local"}],tokensPerSecond:0});
+  runtime.registerNativeProvider(fake.provider);
+  await runtime.refresh({allowNetwork:false});
+  vi.mocked((await import("./pi-init")).getModelRuntime).mockResolvedValue(runtime);
+  const {createPiSession,resumePiSession,disposePiSession}=await import("./pi-session");
+  const {Store}=await import("./store");
+  const {fauxToolCall}=await import("@earendil-works/pi-ai/providers/faux");
+  const snapshots:string[][]=[];
+  let allowed=true;
+  const getMemoryReference=vi.fn(async()=>"MEMORY_SNAPSHOT_TEST");
+  const options={cwd:root,agentDir:path.join(root,"agent"),store:new Store(root),model:fake.getModel(),
+    permissionMode:"standard",getMemoryReference,canReadMemory:()=>allowed,
+    canUseTool:async()=>({behavior:"allow" as const}),systemPrompt:"Memory fixture",
+    extraTools:[{name:"lookup",description:"fixture",label:"lookup",parameters:{type:"object" as const,properties:{}},
+      execute:async()=>({content:[{type:"text" as const,text:"lookup done"}],details:{}})}]};
+  fake.setResponses(Array.from({length:6},(_,i)=>context=>{
+    snapshots.push(context.messages.map(m=>JSON.stringify(m)));
+    return i===0?fauxAssistantMessage(fauxToolCall("lookup",{}),{stopReason:"toolUse"}):fauxAssistantMessage("ok");
+  }));
+  session=await createPiSession(options);
+  await session.prompt("one");
+  fs.writeFileSync(path.join(root,"AGENTS.md"),"RULE_DELTA_AFTER_SNAPSHOT");
+  await session.prompt("two");
+  expect(snapshots[2].join("")).toContain("RULE_DELTA_AFTER_SNAPSHOT");
+  expect(snapshots[2].slice(0,snapshots[1].length)).toEqual(snapshots[1]);
+  const file=session.sessionManager.getSessionFile()!;
+  expect(getMemoryReference).toHaveBeenCalledOnce();
+  expect(fs.readFileSync(file,"utf8")).not.toContain("MEMORY_SNAPSHOT_TEST");
+  await disposePiSession(session);
+  session=await resumePiSession({...options,resumeSessionFile:file});
+  await session.prompt("three");
+  allowed=false;
+  await session.prompt("four");
+  expect(getMemoryReference).toHaveBeenCalledTimes(2);
+  const positions=snapshots.map(rows=>rows.flatMap((r,i)=>r.includes("MEMORY_SNAPSHOT_TEST")?[i]:[]));
+  expect(positions[0]).toHaveLength(1);
+  expect(positions).toEqual([positions[0],positions[0],positions[0],positions[0],[]]);
+  await disposePiSession(session);
+  allowed=true;
+  getMemoryReference.mockResolvedValue("DIFFERENT_REVISION");
+  session=await resumePiSession({...options,resumeSessionFile:file});
+  await session.prompt("five");
+  expect(snapshots[5].join("")).not.toMatch(/DIFFERENT_REVISION|MEMORY_SNAPSHOT_TEST/);
+});

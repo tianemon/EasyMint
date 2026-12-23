@@ -372,14 +372,11 @@ describe("QQ Bot", () => {
       message({ op: 0, t: "C2C_MESSAGE_CREATE", s: 15, d: {
         ...quotedPhoto, id: "dm-unknown", author: { user_openid: "guest" },
       } });
-      message({ op: 0, t: "GROUP_AT_MESSAGE_CREATE", s: 16, d: {
-        ...quotedPhoto, id: "too-long", content: "长".repeat(8001),
-      } });
       expect(web).toHaveBeenCalledTimes(2);
       expect(answer).not.toHaveBeenCalled();
-      expect(manager.read(owner).groupTraffic).toMatchObject([{ received: 1, blocked: 1 }]);
+      const longText = "长".repeat(8001) + quotedPhoto.content;
       const actual = { op: 0, t: "GROUP_MESSAGE_CREATE", s: 17, d: {
-        ...quotedPhoto, content: "<@SELF_OPEN_ID> " + quotedPhoto.content, mentions: [mention],
+        ...quotedPhoto, content: "<@SELF_OPEN_ID> " + longText, mentions: [mention],
       } };
       web.mockResolvedValueOnce(new Response(png)).mockResolvedValueOnce(json({ id: "sent-image" }));
       message(actual);
@@ -387,7 +384,7 @@ describe("QQ Bot", () => {
       await vi.waitFor(() => expect(web).toHaveBeenCalledTimes(4));
       expect(web.mock.calls[2]![0]).toBe("https:" + qqPhoto("quoted").url);
       expect(answer).toHaveBeenCalledExactlyOnceWith(
-        expect.objectContaining({ direct: false }), "这是什么？", [], expect.any(AbortSignal),
+        expect.objectContaining({ direct: false }), longText, [], expect.any(AbortSignal),
         [{ type: "image", mimeType: "image/png", data: png.toString("base64") }],
       );
       expect(web.mock.calls[3]![0]).toBe("https://api.sgroup.qq.com/v2/groups/room/messages");
@@ -406,20 +403,14 @@ describe("QQ Bot", () => {
       expect(web.mock.calls[4]![0]).toBe("https://api.sgroup.qq.com/v2/groups/room/messages");
       expect(body(4)).toMatchObject({ msg_id: "picture-card", content: expect.stringContaining("没能读取图片") });
 
-      // The C2C event has the same type-103 payload, under the unchanged DM allowlist.
+      // The C2C event has the same type-103 payload, but an old member ID cannot authorize private media.
       web.mockResolvedValueOnce(new Response(png)).mockResolvedValueOnce(json({ id: "sent-private" }));
       message({ op: 0, t: "C2C_MESSAGE_CREATE", s: 20, d: {
         ...quotedPhoto, id: "dm-authorized", author: { user_openid: "friend" }, group_openid: undefined, content: "",
       } });
-      await vi.waitFor(() => expect(web).toHaveBeenCalledTimes(7));
-      expect(web.mock.calls[5]![0]).toBe("https:" + qqPhoto("quoted").url);
-      expect(answer).toHaveBeenLastCalledWith(
-        expect.objectContaining({ direct: true }), "[图片]", [], expect.any(AbortSignal),
-        [{ type: "image", mimeType: "image/png", data: png.toString("base64") }],
-      );
-      expect(web.mock.calls[6]![0]).toBe("https://api.sgroup.qq.com/v2/users/friend/messages");
-      expect(body(6)).toMatchObject({ msg_id: "dm-authorized", content: "我看到了那张图" });
-
+      await new Promise(resolve=>setImmediate(resolve));
+      expect(web).toHaveBeenCalledTimes(5);
+      expect(answer).toHaveBeenCalledOnce();
     } finally {
       await manager.close();
       rmSync(root, { recursive: true, force: true });

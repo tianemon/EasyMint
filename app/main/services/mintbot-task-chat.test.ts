@@ -21,7 +21,7 @@ function fixture(alreadyRunning = false) {
   type Event = {type:"agent_settled";aborted:boolean} | {type:"message_start";message:{role:"user"}} |
     {type:"message_end";message:{role:"assistant";stopReason:"toolUse";content:unknown}};
   let listener:((e:Event)=>void)|undefined;
-  const session={sessionId:"session", agent:{transformContext:vi.fn(async(messages:unknown[])=>messages),onResponse:vi.fn(),onPayload:vi.fn()},sessionManager:{
+  const session={sessionId:"session",isStreaming:true,sendCustomMessage:vi.fn(async (_message:unknown,_options:unknown)=>{}), agent:{transformContext:vi.fn(async(messages:unknown[])=>messages),onResponse:vi.fn(),onPayload:vi.fn()},sessionManager:{
     getBranch:()=>entries,appendCustomEntry:(customType:string,data:unknown)=>entries.push({id:randomUUID(),type:"custom",customType,data}),
   },subscribe:(fn:typeof listener)=>{listener=fn;return ()=>{listener=undefined;};}};
   const control={owns:vi.fn(()=>true),live:vi.fn(()=>true),stop:vi.fn()};
@@ -59,7 +59,9 @@ it("returns just the selected owned run and excludes tool data, private thinking
 it("accepts only the winning scope change and settles the exact request version without reading a later ordinary turn",async()=>{
   const f=fixture();f.ledger.append(f.id,1,"dialog","new scope","scope",false,undefined,1);
   expect(()=>f.ledger.append(f.id,1,"main","racing change","scope",false,undefined,1)).toThrow("范围");
-  const message=await f.session.agent.transformContext([]);
+  expect(f.session.sendCustomMessage).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({content:expect.stringContaining("new scope")}),{deliverAs:"steer"});
+  const message=f.session.sendCustomMessage.mock.calls.map(([message])=>message);
+  expect(await f.session.agent.transformContext(message)).toEqual(message);
   await f.session.agent.onPayload({messages:message},{}); await f.session.agent.onResponse({status:200},{});
   f.addReply("confirmed");f.settle();f.release(false);
   expect(f.ledger.details(f.id)[0]).toMatchObject({state:"result",result:"confirmed",inbox:[{status:"included"}]});

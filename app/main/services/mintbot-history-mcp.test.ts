@@ -63,7 +63,11 @@ it("searches project memory across closed projects only on demand and keeps each
   const reader = createProjectMemoryReadTool(await getDefineToolFn(), projects, () => home,
     () => enabled, ids => ({ projects: ids }));
   const read = (input: Record<string, unknown>) => reader.execute("lookup", input, undefined, undefined, {} as never);
-  await expect(read({})).rejects.toThrow("项目或检索关键词");
+  const directory = await read({});
+  expect(JSON.parse((directory.content[0] as {text:string}).text)).toEqual({
+    projects:[{id:"a",name:"已关闭的项目"},{id:"b",name:"导出项目"}],
+  });
+  expect(directory.details).toEqual({});
   await read({ query: "还没有的记录" });
   expect(readdirSync(home)).toEqual([]);
 
@@ -80,6 +84,7 @@ it("searches project memory across closed projects only on demand and keeps each
   expect(scoped.details).toEqual({ projects: ["b"] });
   await expect(read({project:"../a"})).rejects.toThrow("未找到登记项目");
   enabled = false;
+  await expect(read({})).rejects.toThrow("关闭记忆");
   await expect(read({query:"客户甲"})).rejects.toThrow("关闭记忆");
 });
 
@@ -144,11 +149,15 @@ it("searches the active branch by message date, then reads the exact turn and it
   ]);
   const original = readFileSync(file, "utf8");
   const match = await run({ action: "search_turns", project: "导出项目", query: "导出", day: "2026-12-01" });
-  expect(match).toMatchObject({ hits: [{ turnRef: "u1", sessionId: id }] });
+  expect(match).toMatchObject({ hits: [{ turnRef: "u1", sessionId: id, kind:"user" },{ turnRef:"u1", kind:"final" }] });
+  const search={action:"search_turns",project:"b",query:"导出",limit:1};
+  const first=await run(search);
+  if(!("nextCursor" in first)||!first.nextCursor)throw new Error("missing intra-turn cursor");
+  expect(await run({...search,cursor:first.nextCursor})).toMatchObject({hits:[{kind:"final",turnRef:"u1"}]});
   expect(await run({ action: "search_turns", project: "b", query: "导出", day: "2026-12-02" })).toMatchObject({
     hits: [],
   });
-  expect(await run({ action: "read_turns", project: "b", sessionId: id })).toMatchObject({
+  expect(await run({ action: "read_turns", project: "b", sessionId: id, turns:"last:1" })).toMatchObject({
     turns: [{ state: "aborted" }],
   });
   const normal = await run({ action: "read_turns", project: "b", sessionId: id, turnRef: "u1" });
@@ -185,6 +194,24 @@ it("keeps legacy references stable without migrating the source or admitting col
   expect(readFileSync(original.file, "utf8")).toEqual(before);
 });
 
+it("previews authorized matches, exposing the next cursor and explicit full results", async () => {
+  const body = "开".repeat(400) + "核对" + "末".repeat(500);
+  for(let i=0;i<23;i++) journal(b,[msg("one",null,"user",body)]);
+  journal(a,[msg("one",null,"user","核对另一项目")]);
+  const request = {action:"search_turns",project:"b",query:"核对"};
+  const result = await run(request);
+  if (!("hits" in result)) throw new Error("missing search results");
+  expect(result.hits).toHaveLength(10);
+  expect(result.hits.every(hit=>hit.truncated && hit.snippet.includes("核对"))).toBe(true);
+  expect(result.nextCursor).toBeTruthy();
+  const all=await run({...request,limit:30,maxChars:1000});
+  if(!("hits" in all))throw new Error("no results");
+  expect(all.hits).toHaveLength(23);
+  expect(all.hits.every(hit=>hit.snippet===body)).toBe(true);
+  expect(all.nextCursor).toBeNull();
+  expect(await run({...request,limit:1,maxChars:3})).toMatchObject({hits:[{snippet:"核对末",truncated:true}]});
+});
+
 it("continues hits and long text without substituting a recent answer", async () => {
   const long = "正".repeat(240);
   const { id } = journal(b, [
@@ -203,6 +230,19 @@ it("continues hits and long text without substituting a recent answer", async ()
   const rest = await run({ ...request, charOffset: result.nextCharOffset });
   expect(result.text + ("text" in rest ? rest.text : "")).toContain(long);
   expect(selectedRange("around:4±2", 9)).toEqual([2, 6]);
+});
+
+it("offers all titles without bodies, filters resolved titles, and searches text directly",async()=>{
+  const first=journal(b,[msg("one",null,"user","正文关键词")]);
+  const second=journal(b,[msg("two",null,"user","Fallback 主题")]);
+  writeFileSync(path.join(home,"session-titles.json"),JSON.stringify({[first.id]:"接口方案"}));
+  const list={action:"list_sessions",project:"b"};
+  const directory=await run(list);
+  expect(directory).toMatchObject({total:2});
+  expect(JSON.stringify(directory)).not.toContain("正文关键词");
+  expect(await run({...list,query:"FALLBACK",limit:1})).toMatchObject({total:1,sessions:[{sessionId:second.id}]});
+  expect(await run({...list,query:"正文关键词"})).toMatchObject({total:0,sessions:[]});
+  expect(await run({action:"search_turns",project:"b",query:"正文关键词"})).toMatchObject({hits:[{sessionId:first.id}]});
 });
 
 it("resolves duplicate names explicitly and reports unreadable sessions alongside healthy ones", async () => {

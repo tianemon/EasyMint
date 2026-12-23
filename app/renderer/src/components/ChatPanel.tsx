@@ -62,6 +62,7 @@ import { ExecutionTimer } from "./ExecutionTimer";
 import type { StreamEntry } from "./StreamPanel";
 import { AssistantContent } from "./AssistantContent";
 import { mainChatProcess, type RunningProcessSlice } from "./chat-running-process";
+import { ImageGeneration, imageGenerationRows } from "./ImageGeneration";
 import { ExecutionProcess } from "./ExecutionProcess";
 import { CompletedExecution } from "./CompletedExecution";
 import { RunningAssistantContent } from "./RunningAssistantContent";
@@ -487,17 +488,32 @@ export function ChatPanel({ projectPath, projectId, active = true, deferSandboxP
     return () => document.removeEventListener("mousedown", handler, true);
   }, []);
 
-  const [chatModel, setChatModel] = useState("");
+  const [sessionModel, setChatModel] = useState("");
+  const providerId = useSettingsStore(s => s.apiProviders?.current);
+  const availableModels = useSettingsStore(s => s.availableModels);
+  // 缓存只记录模型 ID。和主进程一样，在当前供应商目录中查找，缺失时显示其默认模型。
+  const chatModel = sessionModel && providerId && availableModels.includes(sessionModel)
+    ? sessionModel : storeModel;
+  const modelRevision = useRef(0);
   // 恢复会话只有在缓存明确记录过选择时才向主进程传覆盖值；否则让 SDK 从 JSONL 恢复。
   const sessionModelOwnedRef = useRef(false);
   const sessionThinkingOwnedRef = useRef(false);
   // 最新值 ref：onChatSession 订阅闭包拿不到最新 state，补写缓存/判断时用 ref
   const chatModelRef = useRef("");
-  useEffect(() => { chatModelRef.current = chatModel; }, [chatModel]);
-  // 全局默认模型只初始化新会话；已有会话保持自己的 transcript/cache 状态。
-  useEffect(() => {
-    if (!existingSid && storeModel) setChatModel(storeModel);
-  }, [storeModel, existingSid]);
+  useLayoutEffect(() => { chatModelRef.current = chatModel; }, [chatModel]);
+  // 首次载入供应商不是切换。只有真正切换时，已有会话才跟随新默认值。
+  const previousProvider = useRef(providerId);
+  useLayoutEffect(() => {
+    const previous = previousProvider.current;
+    previousProvider.current = providerId;
+    if (!existingSid) setChatModel(storeModel);
+    else if (previous && providerId && previous !== providerId) {
+      modelRevision.current++;
+      sessionModelOwnedRef.current = true;
+      chatModelRef.current = storeModel;
+      setChatModel(storeModel);
+    }
+  }, [storeModel, existingSid, providerId]);
 
   const modelChangePendingRef = useRef<Promise<void> | null>(null);
 
@@ -614,6 +630,7 @@ export function ChatPanel({ projectPath, projectId, active = true, deferSandboxP
       try {
         if (existing) await window.electronAPI.agent.setModel(sid, model, level);
         if (sidRef.current !== sid) return;
+        modelRevision.current++;
         sessionModelOwnedRef.current = true;
         chatModelRef.current = model;
         setChatModel(model);
@@ -820,6 +837,7 @@ export function ChatPanel({ projectPath, projectId, active = true, deferSandboxP
   const deliveries=useDeliveryTimeline(projectPath || "",sid,active);
   const fileChanges = useTurnFileChanges(projectPath || "", sid, active);
   const replyTimeline = useMemo(() => ({versions: deliveries ?? [], pending: !deliveries || busy}), [deliveries,busy]);
+  const imageRows=useMemo(()=>imageGenerationRows(messages,turnPresentations,busy),[messages,turnPresentations,busy]);
   const deliveryCards=useMemo(()=>deliveryRows(messages,turnPresentations,deliveries ?? []),[messages,turnPresentations,deliveries]);
   const fileChangeCards = useMemo(() => turnFileChangeRows(messages, turnPresentations, fileChanges), [messages, turnPresentations, fileChanges]);
   const linksByEntry = useMemo(() => {
@@ -851,7 +869,7 @@ export function ChatPanel({ projectPath, projectId, active = true, deferSandboxP
   }, [turnPresentations, sid, closeProcess]);
   const hasSupplementalCard = (index: number): boolean => {
     const message = messages[index];
-    return !!message && (errorsByAnchor.has(message.id) || delegationList.length > 0 &&
+    return !!message && (imageRows.has(index) || errorsByAnchor.has(message.id) || delegationList.length > 0 &&
       (anchorMsgId === message.id || anchorMsgId === undefined && index === messages.length - 1 && message.role === "ai"));
   };
   const isProcessHidden = (index: number): boolean => {
@@ -1981,11 +1999,6 @@ export function ChatPanel({ projectPath, projectId, active = true, deferSandboxP
         // 权限模式同样补写真实 sid（临时 sid 阶段切换只进了 state/临时缓存，主进程 canUseTool
         // 按真实 sid 读——不补写则重启后恢复不到、会话内切换也读不到）
         if (window.electronAPI.platform !== "win32") window.electronAPI.sessionCache.write(realSid, { permissionMode: permissionModeRef.current }).catch(() => {});
-        // 会话级模型补写（同类缺口）：首条消息前选的模型只写进了 __new_xxx 临时 key，
-        // 不补写则重启恢复会话时缓存读不到 → 回落全局默认模型，会话级模型绑定丢失
-        if (chatModelRef.current) {
-          window.electronAPI.sessionCache.write(realSid, { model: chatModelRef.current }).catch(() => {});
-        }
         // 新会话重新跟随全局默认思考等级:"手动切过不再跟随"只限本会话生命周期,
         // 否则长驻 tab 实例一旦手动改过,设置里更新全局默认永远不生效。
         // 会话创建前的选择(manualThinkingSidRef=null)属本会话,不覆盖。
@@ -2003,11 +2016,8 @@ export function ChatPanel({ projectPath, projectId, active = true, deferSandboxP
           window.electronAPI.sessionCache.write(realSid, { thinkingLevel: pendingThinkingLevelRef.current }).catch(() => {});
           pendingThinkingLevelRef.current = null;
         }
-        // 补写权限模式与会话级模型（与分支 1 对齐，防 sidRef 为空路径的同类缺口）
+        // 补写权限模式（与分支 1 对齐，防 sidRef 为空路径的同类缺口）
         if (window.electronAPI.platform !== "win32") window.electronAPI.sessionCache.write(realSid, { permissionMode: permissionModeRef.current }).catch(() => {});
-        if (chatModelRef.current) {
-          window.electronAPI.sessionCache.write(realSid, { model: chatModelRef.current }).catch(() => {});
-        }
         if (userChangedThinkingRef.current && manualThinkingSidRef.current !== null && manualThinkingSidRef.current !== realSid) {
           userChangedThinkingRef.current = false;
           const g2 = useSettingsStore.getState().chatThinkingLevel;
@@ -2019,11 +2029,11 @@ export function ChatPanel({ projectPath, projectId, active = true, deferSandboxP
       pendingFirstTurnRef.current = false;
     });
     // 主进程侧模型切换（skill frontmatter model 字段触发）→ 会话级显示跟随；
-    // 只更新本会话 chatModel（触发既有 effect 写 session-cache 持久化），不动全局默认模型
+    // 实际模型由主进程持久化，界面只同步当前会话。
     const unsubModel = window.electronAPI.agent.onModelChanged(({ sessionId: modelSid, model }) => {
       if (sidRef.current && sidRef.current !== modelSid) return;
       if (!sidRef.current && existingSid && modelSid !== existingSid) return;
-      if (model) { chatModelRef.current = model; setChatModel((prev) => (model !== prev ? model : prev)); }
+      if (model) { modelRevision.current++; setChatModel(model); }
     });
     // 主进程回传实际生效的思考等级（切模型后 SDK 会按模型能力推导/clamp）→
     // 界面按真实值显示，避免"下拉显示最高、实际 off"
@@ -2178,7 +2188,12 @@ export function ChatPanel({ projectPath, projectId, active = true, deferSandboxP
     sessionModelOwnedRef.current = !existingSid;
     sessionThinkingOwnedRef.current = !existingSid;
     if (!existingSid) { permissionHydratedRef.current = true; sessionHydrationRef.current = Promise.resolve(); return; }
+    let live = true;
+    const revision = modelRevision.current;
+    chatModelRef.current = useSettingsStore.getState().model;
+    setChatModel("");
     const hydration = window.electronAPI.sessionCache.read(existingSid).then((cache) => {
+      if (!live) return;
       if (cache) {
         // 恢复权限模式（旧四档值 auto/plan/acceptEdits/bypassPermissions 归一化为两档，
         // 避免开关拿到未知值显示异常——主进程 normalizeMode 同样映射）
@@ -2191,17 +2206,14 @@ export function ChatPanel({ projectPath, projectId, active = true, deferSandboxP
                 : "standard",
           );
         }
-        if (cache.model) {
-          chatModelRef.current = cache.model;
+        // 打开历史会话只读取偏好，避免用过期缓存切换正在运行的会话。
+        if (cache.model && revision === modelRevision.current) {
+          sessionModelOwnedRef.current = true;
+          const { apiProviders, availableModels, model } = useSettingsStore.getState();
+          chatModelRef.current = apiProviders?.current && availableModels.includes(cache.model) ? cache.model : model;
           setChatModel(cache.model);
         }
-        // 缓存里记过模型 = 用户在本会话显式选过，允许覆盖 transcript 恢复出来的值
-        if (cache.model) sessionModelOwnedRef.current = true;
-        if (cache.contextUsage !== null && cache.contextUsage > 0) pendingCtxRef.current = cache.contextUsage; // 暂存,消息加载完成后再应用
-        // 会话的模型绑定在活跃会话上热切应用；供应商不再按会话区分（恒为全局 current，2026-10-29）
-        if (cache.model) {
-          window.electronAPI.agent.setModel(existingSid, cache.model).catch(() => {});
-        }
+        if (cache.contextUsage !== null && cache.contextUsage > 0) pendingCtxRef.current = cache.contextUsage;
         // 恢复本会话持久化的思考等级:标为"已选过",全局设置不再覆盖;并按模型能力自适应显示
         if (cache.thinkingLevel) {
           sessionThinkingOwnedRef.current = true;
@@ -2210,15 +2222,16 @@ export function ChatPanel({ projectPath, projectId, active = true, deferSandboxP
           applyLevel(cache.thinkingLevel);
         }
       }
-    }).catch(() => {}).finally(() => { permissionHydratedRef.current = true; });
+    }).catch(() => {}).finally(() => { if (live) permissionHydratedRef.current = true; });
     sessionHydrationRef.current = hydration;
     // 打开会话即同步「该模型支持的思考等级 + 当前生效等级」——广播只在切模型/发消息时触发,
     // 只靠广播的话刚打开会话、还没发消息前下拉仍是完整 7 档
     window.electronAPI.agent.getThinkingLevels(existingSid).then((info) => {
-      if (!info) return;
+      if (!live || !info) return;
       if (info.available && info.available.length > 0) setThinkingLevels(info.available);
       if (info.level) setThinkingLevel((prev) => (prev === info.level ? prev : info.level!));
     }).catch(() => {});
+    return () => { live = false; };
   }, [existingSid]);
 
   useEffect(() => {
@@ -2261,15 +2274,7 @@ export function ChatPanel({ projectPath, projectId, active = true, deferSandboxP
       applyLevel(desiredThinkingRef.current ?? thinkingLevelRef.current, supported);
     }).catch(() => {});
     return () => { cancelled = true; };
-  }, [supportModelId, applyLevel]);
-
-  useEffect(() => {
-    if (existingSid && (!permissionHydratedRef.current || !sessionModelOwnedRef.current)) return;
-    if (sidRef.current && !sidRef.current.startsWith("__new_") && chatModel) {
-      // 只持久化会话级模型：供应商恒为全局 current（2026-10-29），不再随会话记录
-      window.electronAPI.sessionCache.write(sidRef.current, { model: chatModel }).catch(() => {});
-    }
-  }, [chatModel]);
+  }, [supportModelId, providerId, applyLevel]);
 
   // ── Send ───────────────────────────────────────────
 
@@ -3181,6 +3186,9 @@ export function ChatPanel({ projectPath, projectId, active = true, deferSandboxP
                       onContextMenu={handleMsgContextMenu}
                       sid={sid}
                     />}
+                    {active && imageRows.get(vi.index)?.map(canvas=>
+                      <ImageGeneration key={canvas.id} canvas={canvas} root={assets?.root || projectPath || getWorkspaceDir()} />
+                    )}
                     {deliveryCards.get(vi.index)?.map(v=><div className="em-delivery-footer" key={v.assetId+"/"+v.version}>
                       {v.inlineOnly || v.display==="inline" ? <InlineAsset content={v.assetId+"/"+v.version+"\n"+v.title} at={{sessionId:v.sessionId,entryId:v.entryId,slot:-1}}/> :
                         <AssetCard item={{target:{assetId:v.assetId,version:v.version},name:v.filename}}/>}
@@ -3341,14 +3349,18 @@ export function ChatPanel({ projectPath, projectId, active = true, deferSandboxP
   );
 }
 
-export function AssistantIdentity({ msg, live }: { msg: ChatMessage; live: boolean }): JSX.Element {
+export function AssistantIdentity({ msg, live }: { msg: ChatMessage; live: boolean }): JSX.Element | null {
   useUiLocale();
+  const showIdentity = useSettingsStore(state => state.showProjectChatIdentity);
   const role = msg.agentRole;
   const profile = useConversationStore(state => state.config?.main);
+  if (!showIdentity && !msg.outOfContext && !msg.imageStripped && !(role && msg.forwarded)) return null;
   return <div className={`msg-in msg-assistant-identity${live ? " mint-live" : ""}`}>
+    {showIdentity && <>
     {role ? <div className="msg-avatar agent" style={{ backgroundColor: roleColor(role), color: "#fff" }}>{role.charAt(0).toUpperCase()}</div>
       : profile?.avatar ? <img src={profile.avatar} alt={profile.nickname} className="w-7 h-7 rounded-[var(--radius-lg)] object-cover" /> : <MintAvatar size={28} className="mint-avatar" />}
     <span>{role ?? profile?.nickname ?? "Mint"}</span>
+    </>}
     {msg.outOfContext && <OutOfContextTag />}
     {msg.imageStripped && !msg.outOfContext && <ImageStrippedTag />}
     {role && msg.forwarded && <span className="text-text-secondary">{msg.forwardedFrom ? uiText("ui.ChatPanel.from", { v0: msg.forwardedFrom }) : uiText("ui.ChatPanel.forwarded")}</span>}

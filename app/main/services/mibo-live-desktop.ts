@@ -9,7 +9,7 @@ import { z } from "zod";
 import type { MintBotView } from "../../shared/mintbot";
 import type { MiBoVoiceReply, VoiceRecord, VoiceHandoff, VoiceDispatchDiagnostic } from "../../shared/mibo-voice";
 import { maskSecrets } from "../utils/secret-mask";
-import { buildLiveSeed, type LiveSeed } from "./mibo-live-seed";
+import { buildLiveSeed, legacyDialogue, prepareVoiceContinuation, type LiveSeed } from "./mibo-live-seed";
 import { liveGuidance } from "./mibo-live-guidance";
 import { voiceFrameByteLimit, voiceResultFrames, type VoiceAppendChannel } from "../../shared/mibo-voice-result";
 import { LiveTurn } from "./mibo-live-turn";
@@ -34,16 +34,6 @@ const accepted=(value:unknown)=>value==="accepted"||value==="recorded";
 type ChatReceipt={generation:string;text:string;imageCount:number};
 type Opening={canceled?:boolean};
 const safeVoiceText=(text:string)=>maskSecrets(text).replace(/sk-(?:proj-)?[A-Za-z0-9_-]{24,}/gu,"[已隐藏密钥]");
-function excerpt(text:string,bytes:number){
-  let output="", size=0;
-  for(const char of safeVoiceText(text)){
-    size+=Buffer.byteLength(char);
-    if(size>bytes)return output+"…";
-    output+=char;
-  }
-  return output;
-}
-
 export type DesktopVoiceModeEvent =
   | {id:string;generation:string;event:"started"|"ended";observedAt:number}
   | {generation:string;event:"reconcile-idle";observedAt:number};
@@ -58,7 +48,7 @@ interface Port {
   localReady():boolean;
   credentials:MiBoLiveCredentialStore;
   view():Promise<MintBotView>;
-  seed(generation:string):Promise<LiveSeed>;
+  seed(generation:string,format?:"openai"|"qwen"):Promise<LiveSeed>;
   store(record:VoiceRecord,host:string):Promise<unknown>;
   submit(text:string, requestId:string, view:MintBotView, voicePetTicket?:{callId:string;ticket:PetTicket},voiceHandoff?:VoiceHandoff):Promise<unknown>;
   inputReceipt?(generation:string,id:string,requestId:string):Promise<{accepted:true;imageCount:number}|null>;
@@ -110,9 +100,6 @@ export function registerMiBoLiveDesktop(port:Port, transport:Pick<typeof ipcMain
       return;
     }
     const eventId=randomUUID();
-    // GPT-Live caps each plain-text append at 500 tokens. A UTF-8 byte
-    // bound is conservative even for high-entropy material; the card keeps the original.
-    if(!(c.wire instanceof QwenRtcWire)&&Buffer.byteLength(content)>500)content=excerpt(content,497);
     const request=c.wire instanceof QwenRtcWire?qwenAppend(type,eventId,delegationId,content):{type:"session."+type+".append",event_id:eventId,delegation_id:delegationId,content};
     if(!request){
       if(resultRef){trace(c,"result-not-sent",resultRef.delegationId,resultRef.requestId,eventId);c.turn.resultDeliveryFailed(resultRef.requestId);emit(c);}
@@ -271,11 +258,6 @@ export function registerMiBoLiveDesktop(port:Port, transport:Pick<typeof ipcMain
     clearTimeout(c.candidateQuiet);
     const pending=c.turn.state(false).pending;
     // A missing transcript and a slow host boundary lookup are different waits.
-    if(pending?.id===id&&pending.text.length>24_000){
-      c.turn.dismissCandidate(id);clearCandidate(c);emit(c);
-      context(c,"commentary",id,"这条语音请求超出主机单条输入上限，尚未提交。可以把完整内容拆成几条聊天消息发送");
-      return;
-    }
     if(!pending||pending.id!==id){
       c.candidateTimeout??=setTimeout(()=>{
         if(!current(c)||c.automaticCandidate!==id)return;
@@ -419,8 +401,10 @@ export function registerMiBoLiveDesktop(port:Port, transport:Pick<typeof ipcMain
       const {apiKey:key,voice,provider,workspaceId,model}=port.credentials.getConfig(host);
       const qwen=provider==="qwen";
       if(!key||(qwen&&!workspaceId))return {status:"key-required"} as const;
-      const seed=await port.seed(view.generation);
-      const bootstrap=buildLiveSeed(view.messages,seed);
+      const seed=await port.seed(view.generation,view.supportsVoiceContinuation?provider:undefined);
+      if(view.supportsVoiceContinuation&&!seed.continuation)throw new Error("主机未返回通话上下文。");
+      const continuation=seed.continuation??await prepareVoiceContinuation(legacyDialogue(view.messages),seed,provider);
+      const bootstrap=buildLiveSeed([],{...seed,continuation});
       port.assertWindow(event);
       if(launch.canceled||!valid()||port.localHost()!==host||event.sender.isDestroyed())throw new Error("MiBo 会话已离开。");
       const owner=event.sender,turn=new LiveTurn(true);

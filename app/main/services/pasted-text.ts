@@ -1,3 +1,4 @@
+import {pageToolText} from "./tool-text-page";
 import { randomUUID } from "node:crypto";
 import { closeSync, constants, fstatSync, openSync, readFileSync, lstatSync, linkSync, unlinkSync } from "node:fs";
 import { mkdir, open, unlink } from "node:fs/promises";
@@ -6,7 +7,7 @@ import { PASTED_TEXT_MAX_BYTES } from "../../shared/pasted-text";
 import { emHome } from "../utils/paths";
 
 const ID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
-const READ_PAGE_LENGTH = 12_000;
+
 
 /** Recognize only host-managed paste files, not similarly named project files. */
 export function pastedTextIdForPath(filePath: string): string | undefined {
@@ -116,14 +117,9 @@ export function createPastedTextStore(directory: string, track?: (name: string, 
         return new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(readFileSync(file));
       } finally { closeSync(file); }
     },
-    async read(id: string, offset = 0) {
-      if (!Number.isSafeInteger(offset) || offset < 0) throw new Error("附件读取位置无效。");
-      const text = await readAll(id);
-      let start = Math.min(offset, text.length);
-      if (start > 0 && start < text.length && /[\uDC00-\uDFFF]/u.test(text[start]!) && /[\uD800-\uDBFF]/u.test(text[start - 1]!)) start--;
-      let end = Math.min(start + READ_PAGE_LENGTH, text.length);
-      if (end < text.length && /[\uD800-\uDBFF]/u.test(text[end - 1]!) && /[\uDC00-\uDFFF]/u.test(text[end]!)) end--;
-      return { text: text.slice(start, end), offset: start, totalLength: text.length, nextOffset: end < text.length ? end : null };
+    async read(id: string, offset = 0, maxChars?: number) {
+      const result=pageToolText(await readAll(id), offset, maxChars);
+      return {text:result.text,offset:result.offset,totalLength:result.total,nextOffset:null};
     },
   };
 }

@@ -1,3 +1,4 @@
+import {streamText,type TextRange} from "./stream-text";
 import {randomUUID} from "node:crypto";
 import {lstatSync, realpathSync} from "node:fs";
 import {opendir, lstat} from "node:fs/promises";
@@ -64,7 +65,7 @@ export function ordinaryDeviceFiles(getGrant:()=>Grant|undefined, defaultLocatio
     }
     return {all,locations,excluded,rootDevices,location};
   }
-  async function search(query:string,requestedLocation:string|undefined,signal:AbortSignal,dir?:string,sort?:"size-asc"|"size-desc") {
+  async function search(query:string,requestedLocation:string|undefined,signal:AbortSignal,dir?:string,sort?:"size-asc"|"size-desc",offset=0,limit=100) {
     const g=grant(),{all,locations,excluded,rootDevices,location}=scopedRoots(g,requestedLocation);
     const needle=query.trim().toLocaleLowerCase();
     if(dir!==undefined && (!location || (dir!=="" && dir!=="." && !dir.split(/[\\/]/).every(safePart)))) throw new Error("请选择资料位置内的相对目录。");
@@ -83,7 +84,7 @@ export function ordinaryDeviceFiles(getGrant:()=>Grant|undefined, defaultLocatio
         const iter=await opendir(directory);
         for await(const e of iter){
           signal.throwIfAborted();
-          if(++visited>5000||(!sort&&files.length>=60)){truncated=true;break;}
+          if(++visited>5000){truncated=true;break;}
           if(!safePart(e.name)||e.isSymbolicLink())continue;
           const relative=path.join(dir,e.name);
           const child=path.join(root.cwd,relative);
@@ -100,11 +101,16 @@ export function ordinaryDeviceFiles(getGrant:()=>Grant|undefined, defaultLocatio
       if(truncated)break;
     }
     grant(g.generation);
-    if(sort)files.sort((a,b)=>(sort==="size-asc"?a.size-b.size:b.size-a.size)||a.relative.localeCompare(b.relative));
-    return {files:files.slice(0,60).map(({root,identity:stamp,...row})=>{
-      const ref=randomUUID();while(refs.size>=512)refs.delete(refs.keys().next().value!);
+    const now=Date.now();
+    for(const [ref,entry] of refs)if(entry.until<=now||entry.generation!==g.generation)refs.delete(ref);
+    files.sort((a,b)=>(sort==="size-asc"?a.size-b.size:sort==="size-desc"?b.size-a.size:0)||
+      a.location.localeCompare(b.location)||a.relative.localeCompare(b.relative));
+    const page=files.slice(offset,offset+limit);
+    const nextOffset=offset+page.length<files.length?offset+page.length:undefined;
+    return {files:page.map(({root,identity:stamp,...row})=>{
+      const ref=randomUUID();
       refs.set(ref,{root,relative:row.relative,identity:stamp,generation:g.generation,until:Date.now()+900_000});return {ref,...row};
-    }),locations,truncated:truncated||files.length>60};
+    }),locations,truncated:truncated||nextOffset!==undefined,scanIncomplete:truncated,total:files.length,nextOffset};
   }
   async function fromPath(file:OrdinaryExportPath):Promise<Omit<Entry,"until">>{
     const g=grant(),{all,location,excluded,rootDevices}=scopedRoots(g,file.location);
@@ -129,27 +135,17 @@ export function ordinaryDeviceFiles(getGrant:()=>Grant|undefined, defaultLocatio
       return {...source,name:path.basename(e.relative),check:()=>{grant(e.generation);}};
     }catch(err){await source.handle.close();throw err;}
   }
-  async function read(file:string|OrdinaryReadPath,signal:AbortSignal){
+  async function read(file:string|OrdinaryReadPath,signal:AbortSignal,range:TextRange={}){
     signal.throwIfAborted();
     const source=await open(file);
     try{
       signal.throwIfAborted();
-      const buf=Buffer.alloc(Math.min(source.size,64*1024)),r=await source.handle.read(buf,0,buf.length,0);
-      const text=buf.subarray(0,r.bytesRead);
-      if(text.includes(0))throw new Error("二进制文件请直接发送。");
-      const truncated=r.bytesRead<source.size;
-      const decoded=new TextDecoder("utf-8",{fatal:true}).decode(text,{stream:truncated});
-      let content=decoded, omitted=truncated;
-      if(typeof file!=="string" && file.lines!==undefined) {
-        const newlines=/\r\n|\n|\r/g;
-        for(let i=0, match; i<file.lines && (match=newlines.exec(decoded)); i++){
-          if(i===file.lines-1){
-            content=decoded.slice(0,match.index);
-            omitted=truncated || newlines.lastIndex<decoded.length;
-          }
-        }
-      }
-      source.check();signal.throwIfAborted();return {name:source.name,text:content,truncated:omitted};
+      const selection=typeof file==="string"?range:file;
+      const result=await streamText(source.handle,selection,signal);
+      source.check();signal.throwIfAborted();
+      if(!result.notice&&!selection.query&&selection.offset===undefined&&selection.maxChars===undefined)
+        return {name:source.name,text:result.text,truncated:result.truncated};
+      return {name:source.name,...result};
     }finally{await source.handle.close();}
   }
   return {search,open,read};

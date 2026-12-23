@@ -63,8 +63,9 @@ it("preserves unresolved and omitted candidates, and makes no partial-document r
   await expect(processMiBoCandidates("memory",model,"# MEMORY\n","",[data,other],call,signal))
     .resolves.toMatchObject({next:"# MEMORY\n",used:[data.id,other.id],settled:[],oversized:[]});
   call.mockClear();
+  call.mockResolvedValueOnce(fauxAssistantMessage('{"changes":[]}'));
   await expect(processMiBoCandidates("memory",{...model,contextWindow:3800},"长".repeat(4000),"",[data],call,signal))
-    .rejects.toThrow("完整容纳 BOT_MEMORY.md");
+    .rejects.toThrow("原文仍在队列");
   expect(call).not.toHaveBeenCalled();
 });
 
@@ -76,8 +77,30 @@ it("preserves ordinary LF and CRLF paragraphs in growth while rejecting control 
   };
   await expect(run("被纠正时说清楚改动。\r\n\r\n闲聊时先接住话。"))
     .resolves.toMatchObject({next:"被纠正时说清楚改动。\n\n闲聊时先接住话。"});
-  const {growthTextLimit}=await import("../../shared/mibo-character");
-  for(const text of ["违规\u0000控制","违规\u202e控制","裸回车\r","\t初始控制","尾部换页\f","长".repeat(growthTextLimit+1)]){
+  const {growthTextTarget}=await import("../../shared/mibo-character");
+  const long="长".repeat(growthTextTarget+1);
+  await expect(run(long)).resolves.toMatchObject({next:long});
+  for(const text of ["违规\u0000控制","违规\u202e控制","裸回车\r","\t初始控制","尾部换页\f"]){
     await expect(run(text)).rejects.toThrow();
   }
+});
+
+it.each([false,true])("accepts 41 candidate decisions with optional history checks (%s)",async verify=>{
+  const rows=Array.from({length:41},(_,i)=>({...data,id:String(i).padStart(64,"0")}));
+  const call=complete();
+  if(verify)call.mockResolvedValueOnce(fauxAssistantMessage(rows.map(row=>fauxToolCall("read_bot_history",{candidateId:row.id},{id:row.id})),{stopReason:"toolUse"}));
+  call.mockResolvedValueOnce(fauxAssistantMessage(JSON.stringify({changes:rows.map(row=>({action:"skip",candidate:row.id}))})));
+  const history=vi.fn(async()=>({messages:[{ref:"input/bound",role:"user",text:"无需保存"}]}));
+  const plan=await processMiBoCandidates("memory",model,"原文","",rows,call,signal,undefined,history,"rev");
+  expect(plan).toMatchObject({settled:rows.map(row=>row.id)});
+  expect(history).toHaveBeenCalledTimes(verify?41:0);
+});
+
+it("allows a fifth round of authorized evidence checks",async()=>{
+  const call=complete();
+  for(let i=0;i<5;i++)call.mockResolvedValueOnce(fauxAssistantMessage(fauxToolCall("read_bot_history",{candidateId:data.id},{id:"check"+i}),{stopReason:"toolUse"}));
+  call.mockResolvedValueOnce(fauxAssistantMessage(JSON.stringify({changes:[{action:"skip",candidate:data.id}]})));
+  const read=vi.fn(async()=>({messages:[]}));
+  await processMiBoCandidates("memory",model,"原文","",[data],call,signal,undefined,read);
+  expect(read).toHaveBeenCalledTimes(5);
 });

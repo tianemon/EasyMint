@@ -77,6 +77,7 @@ export interface Settings {
   chatFontLevel?: number;
   /** 聊天字号缩放系数(0.9-1.3,默认 1):消息内容字号 */
   chatFontScale?: number;
+  showProjectChatIdentity?: boolean;
   /** UI 界面字号缩放系数(0.9-1.3,默认 1) */
   uiFontScale?: number;
   /** 状态指示光效:输入卡片光效预设 */
@@ -412,6 +413,7 @@ export class Store {
       chatFontLevel: (emData.chatFontLevel as number) ?? 3,
       // chatFontScale 不兜底:老用户磁盘无此字段时须返回 undefined,
       // 前端 loadFromElectron 才能走 LEGACY_CHAT_FONT_SCALE 旧级别迁移(?? 1 会吞掉迁移)
+      showProjectChatIdentity: emData.showProjectChatIdentity !== false,
       chatFontScale: emData.chatFontScale as number | undefined,
       uiFontScale: (emData.uiFontScale as number) ?? 1,
       glowEffect: (emData.glowEffect as "orbit" | "slide" | "breathe" | "off") ?? "orbit",

@@ -58,6 +58,9 @@ it("matches the full scan while warm voice startup reads only candidate media-ti
   expect(warm.bytes).toBeLessThan(original.bytes/4);
   expect(history.recentRowsFor("owner",until,()=>false,240).some(row=>row.mirrored)).toBe(false);
   expect(history.call(id(4))?.fragments).toEqual(fragments);
+  expect(history.conversationRows("owner",until,canonical,new Set(),()=>-Infinity)).toEqual(history.rowsFor("owner",until,canonical));
+  expect(history.conversationRows("other",until,canonical,new Set(),()=>-Infinity).map(row=>row.callId)).toEqual(fragments.map(()=>id(119)));
+  expect(history.conversationRows("missing",until,canonical,new Set(),()=>-Infinity)).toEqual([]);
   expect(history.requestContext(id(600),until,canonical,"owner").rows.some(row=>row.callId===id(4))).toBe(true);
 });
 
@@ -109,4 +112,51 @@ it("gives ordinary chat only its bound call's live suffix, never another device'
   expect(archived[0]?.liveSuffix).toBeUndefined();
   expect(mergeVoiceChronology([earlier,typed,{...typed,timestamp:after}],archived,undefined,true)
     .filter(message=>message.role==="custom")).toHaveLength(1);
+});
+
+it("continues five spoken, three typed, six spoken and six typed exchanges as twenty rounds",async()=>{
+  const {prepareVoiceContinuation,voiceWindowStart,withoutPublishedQuotes}=await import("./mibo-live-seed");
+  const f=fixture();
+  const messages:import("../../shared/mintbot").MintBotChatMessage[]=[];
+  const spoken=(call:number,first:number,count:number)=>{
+    const fragments=Array.from({length:count},(_,i)=>[
+      {id:"q"+i,role:"user" as const,start:i*5000,end:i*5000+50,text:"问"},
+      {id:"tail"+i,role:"user" as const,start:i*5000+60,end:i*5000+100,text:String(first+i)},
+      {id:"a"+i,role:"assistant" as const,start:i*5000+150,end:i*5000+300,text:"答"+(first+i)},
+    ]).flat();
+    f.write.append({generation:"seed",id:id(call),completed:true,mediaStarted:media+first*5000,fragments},"owner");
+  };
+  const typed=(first:number,count:number)=>{
+    for(let n=first;n<first+count;n++){
+      messages.push({ref:"q"+n,role:"user",text:"问"+n,timestamp:media+n*5000,requestId:id(100+n)},
+        {ref:"a"+n,role:"assistant",text:"答"+n,timestamp:media+n*5000+100,replyToRequestId:id(100+n)});
+    }
+  };
+  spoken(1,1,5);typed(6,3);spoken(2,9,6);typed(15,6);
+  messages.push({ref:"seed:voice/pub",role:"assistant",text:"答1",timestamp:media+6000});
+  const read=async(history:ReturnType<typeof f.open>,format:"openai"|"qwen")=>{
+    const rows=history.conversationRows("owner",media+200000,()=>false,new Set(),parts=>voiceWindowStart(messages,parts));
+    const visible=withoutPublishedQuotes(messages,rows,"seed",[{operation:"pub",callId:id(1),lineId:"a0",text:"答1"}]);
+    const result=await prepareVoiceContinuation(visible,{rows},format);
+    return result.input.map(m=>m.content[0]!.text);
+  };
+  const expected=Array.from({length:20},(_,i)=>["问"+(i+1),"答"+(i+1)]).flat();
+  const history=f.open();
+  expect(await read(history,"openai")).toEqual(expected);
+  expect(await read(history,"qwen")).toEqual(expected);
+  typed(21,1);
+  expect(await read(history,"qwen")).toEqual([...expected.slice(2),"问21","答21"]);
+});
+
+it("continues across more than twenty calls without counting covered, active or other-device turns",async()=>{
+  const {prepareVoiceContinuation,voiceWindowStart}=await import("./mibo-live-seed");
+  const f=fixture();
+  for(let i=1;i<=24;i++)f.write.append({generation:"seed",id:id(i),completed:i!==24,mediaStarted:media+i*1000,
+    fragments:[fragment(i,0)]},i===23?"other":"owner");
+  const history=f.open();
+  const read=()=>history.conversationRows("owner",media+30000,()=>false,new Set([id(22)+":phrase-22"]),rows=>voiceWindowStart([],rows));
+  for(const rows of [read(),read()]){
+    const seed=await prepareVoiceContinuation([],{rows},"qwen");
+    expect(seed.input.map(m=>m.content[0]!.text)).toEqual(Array.from({length:20},(_,i)=>"片段"+(i+2)));
+  }
 });

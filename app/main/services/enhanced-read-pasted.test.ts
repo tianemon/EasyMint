@@ -8,7 +8,7 @@ import { createEnhancedReadTool } from "./enhanced-read";
 import { pastedTextStore } from "./pasted-text";
 import { readonlyDenyReason } from "./permission/agent-permission-service";
 
-it("reads a long single-line paste in read-only mode through validated continuation offsets", async () => {
+it("reads a long single-line paste in read-only mode in full and with explicit offsets", async () => {
   const root = await mkdtemp(path.join(tmpdir(), "em-read-paste-"));
   try {
     vi.stubEnv("EASYMINT_HOME", root);
@@ -18,10 +18,10 @@ it("reads a long single-line paste in read-only mode through validated continuat
     expect(readonlyDenyReason("read")).toBeNull();
     expect(readonlyDenyReason("bash")).not.toBeNull();
     const explicitLine = await tool.execute("call", {path:file.path,offset:1,limit:1});
-    expect(JSON.parse(explicitLine.content[0].text).text).toBe(text.slice(0,12_000));
+    expect(JSON.parse(explicitLine.content[0].text).text).toBe(text);
     const secondLine = await pastedTextStore().save("前一行\n" + text);
     const later = await tool.execute("call", {path:secondLine.path,offset:2,limit:1});
-    expect(JSON.parse(later.content[0].text)).toMatchObject({offset:4,text:text.slice(0,12_000)});
+    expect(JSON.parse(later.content[0].text)).toMatchObject({offset:4,text:text});
     let offset: number | null = 0, received = "";
     while (offset !== null) {
       const args = validateToolArguments(tool, { type:"toolCall", id:"call", name:"read", arguments:{ path:file.path, pasteOffset:offset } });

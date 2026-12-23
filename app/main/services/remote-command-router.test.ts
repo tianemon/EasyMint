@@ -364,3 +364,14 @@ describe("移动端提示词优化",()=>{
     expect(await running).toMatchObject({message:"提示词优化已停止"});
   });
 });
+
+it("uses the host model when resuming even for an older phone, but preserves new-chat selection",async()=>{
+  const sendMessage=vi.fn(async(..._args:unknown[])=>({sessionId:"session-1",chatId:"chat-1"}));
+  const router=new RemoteCommandRouter({
+    getOpenProject:()=>({path:"/tmp/project"}),requireSession:async()=>({}),
+  } as unknown as SessionCoordinator,{sendMessage} as unknown as AgentService,{} as Store,{} as Electron.BrowserWindow);
+  const input=envelope("session.send",{text:"hello",model:"shared"});
+  await router.handle("device-1",input);
+  await router.handle("device-1",{...input,sessionId:undefined});
+  expect(sendMessage.mock.calls.map(call=>[call[2],call[5]])).toEqual([["session-1",undefined],[null,"shared"]]);
+});

@@ -16,7 +16,7 @@ import { createComposerDraftStore } from "./services/composer-drafts";
 import { pastedTextStore } from "./services/pasted-text";
 import type { ChatQueueReference } from "../shared/chat-message-queue";
 import { saveCreationProjectAssets } from "./services/project-design";
-import { CUSTOM_IMAGE_PREFIX, parseNativeAiSettings } from "../shared/native-ai";
+import { imageToolsAvailable, CUSTOM_IMAGE_PREFIX } from "../shared/native-ai";
 import { THINKING_ORDER } from "../shared/thinking-levels";
 import { saveUiLanguage, getUiLanguageState, t } from "./services/ui-language";
 import { isUiLanguage } from "../shared/i18n/locale";
@@ -186,7 +186,7 @@ export function registerIpcHandlers({ mainWindow, projectService, fileService, a
     return { runtime, model: repository.getDefaultModel() };
   });
   const formOwners = new Set<number>();
-  const formRequest = z.object({ requestId: z.string().uuid(), kind: z.enum(FORM_ASSIST_KINDS), prompt: z.string().min(1).max(20_000) });
+  const formRequest = z.object({ requestId: z.string().uuid(), kind: z.enum(FORM_ASSIST_KINDS), prompt: z.string().min(1) });
   ipcMain.handle("agent:form-assist", (event, payload) => {
     const request = formRequest.parse(payload);
     const sender = event.sender;
@@ -307,8 +307,8 @@ export function registerIpcHandlers({ mainWindow, projectService, fileService, a
    *   本身就能新建文件夹，无需额外属性
    * - Linux 若走 portal 文件选择器且后端版本 < 4，defaultPath 不生效（官方明示限制）
    */
-  ipcMain.handle("dialog:openDirectory", async () => {
-    const result = await dialog.showOpenDialog(mainWindow, {
+  ipcMain.handle("dialog:openDirectory", async (event) => {
+    const result = await dialog.showOpenDialog(BrowserWindow.fromWebContents(event.sender) ?? mainWindow, {
       properties: ["openDirectory", "createDirectory"],
       title: t("dialogs.selectProjectDirectory"),
       defaultPath: nearestExistingDir(store.getSettings().defaultProjectDir),
@@ -1034,12 +1034,14 @@ export function registerIpcHandlers({ mainWindow, projectService, fileService, a
   ipcMain.handle("agent:nativeAiModels", async () => {
     const runtime = await (await getNativeConfig(store)).getRuntime();
     const available = (provider: string) => runtime.hasConfiguredAuth(provider);
+    const raster = (model: {id:string}) => !model.id.endsWith("-vector");
     // `custom` 让界面把内部端点显示成「自定义」而不是内部 provider id（`em-image-xxx`）。
     const entry = (model: { provider: string; id: string; name: string }) =>
       ({ provider: model.provider, model: model.id, name: model.name, custom: model.provider.startsWith(CUSTOM_IMAGE_PREFIX) });
     return {
       chat: runtime.getModels().filter(model => model.api !== "pi-virtual" && available(model.provider)).map(entry),
-      image: (await runtime.getAvailableOfType("image")).map(entry),
+      relay: runtime.getModelsOfType("image", "openrouter").filter(raster).map(entry),
+      image: (await runtime.getAvailableOfType("image")).filter(raster).map(entry),
     };
   });
   ipcMain.handle("settings:get", async () => {
@@ -1059,17 +1061,28 @@ export function registerIpcHandlers({ mainWindow, projectService, fileService, a
       broadcast("settings:uiLanguageChanged", state);
       return state;
     }
+    if (key === "showProjectChatIdentity") {
+      store.saveSettings({ ...store.getSettings(), showProjectChatIdentity: z.boolean().parse(value) });
+      broadcast("settings:nativeReady", true);
+      return;
+    }
     const config = await getNativeConfig(store);
     if (key === "nativeAi") {
-      const next = parseNativeAiSettings(value);
-      if (JSON.stringify(next.autoRouting) !== JSON.stringify(store.getSettings().nativeAi?.autoRouting) && agentService.hasActiveAutomaticRun()) {
-        throw new Error("Wait until the automatic-model run finishes before changing routing");
-      }
-      await config.setNativeAi(next, () => {
+      const wasEnabled=imageToolsAvailable(store.getSettings().nativeAi);
+      await config.setNativeAi(value, () => {
         if (agentService.hasActiveAutomaticRun()) throw new Error("Wait until the automatic-model run finishes before changing routing");
       });
+      if(wasEnabled!==imageToolsAvailable(store.getSettings().nativeAi)) agentService.scheduleToolRebuild();
     }
-    else if (key === "apiProviders") await config.saveProviders(value);
+    else if (key === "apiProviders") {
+      const previous = store.getSettings().apiProviders?.current;
+      await config.saveProviders(value);
+      const providers = store.getSettings().apiProviders;
+      if (previous !== providers?.current) {
+        const model = providers?.current ? providers.configs[providers.current]?.model : undefined;
+        broadcast("agent:provider-changed", { model: model ?? "" });
+      }
+    }
     else if (key === "chatThinkingLevel") await config.setThinkingLevel(value);
     else if (key === "model") await config.setDefaultModel(z.string().min(1).parse(value));
     else if (key === "miboComposerGlow") {
@@ -1086,6 +1099,7 @@ export function registerIpcHandlers({ mainWindow, projectService, fileService, a
       (settings as unknown as Record<string, unknown>)[key] = value;
       store.saveSettings(settings);
     }
+    if (key === "apiProviders" || key === "nativeAi" || key === "model") broadcast("settings:nativeReady", true);
     // 原生配置已完成保存和重载，更新已开会话所引用的模型参数。
     if (key === "apiProviders" || key === "nativeAi" || key === "model") agentService.memory.frontActivity();
     if (key === "apiProviders" || key === "nativeAi") {

@@ -1,11 +1,11 @@
 import { z } from "zod";
 
 export const botResearchSubject = z.object({
-  title: z.string().trim().min(1).max(120),
-  condition: z.string().trim().min(1).max(1200),
-  baseline: z.string().trim().min(1).max(1200),
-  decision: z.string().trim().min(1).max(500),
-  sources: z.array(z.url({ protocol: /^https?$/ })).max(3).default([]),
+  title: z.string().trim().min(1),
+  condition: z.string().trim().min(1),
+  baseline: z.string().trim().min(1),
+  decision: z.string().trim().min(1),
+  sources: z.array(z.url({ protocol: /^https?$/ })).default([]),
 });
 
 export type BotResearchSubject = z.infer<typeof botResearchSubject>;

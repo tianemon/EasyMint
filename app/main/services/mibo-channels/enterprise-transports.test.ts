@@ -512,12 +512,12 @@ it("never downloads media for disabled accounts, denied users, or stale sockets 
     const push = (user: string) => {
       const raw = JSON.parse(feishuEvent().toString());
       raw.event.sender.sender_id.open_id = user;
-      Object.assign(raw.event.message, { message_id: "om_" + user, message_type: "image", content: '{"image_key":"img_1"}' });
+      Object.assign(raw.event.message, { chat_type:"p2p",message_id: "om_" + user, message_type: "image", content: '{"image_key":"img_1"}' });
       socket.emit("message", encodeFrame(eventFrame(Buffer.from(JSON.stringify(raw)))));
     };
     push("notAllowed");
     await new Promise(resolve => setImmediate(resolve));
-    expect(manager.read(owner).channels.find(c => c.id === "feishu")?.groupChat?.lastGroupId).toBe("oc_id");
+    expect(manager.read(owner).channels.find(c => c.id === "feishu")?.groupChat?.lastGroupId).toBeUndefined();
     manager.save({ ...draft, revision: 1, enabled: false }, owner);
     push("alice");
     await new Promise(resolve => setImmediate(resolve));

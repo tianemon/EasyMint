@@ -80,13 +80,12 @@ export function listTodos(projectPath: string): TodoResult<{ todos: UserTodo[] }
 export function addTodo(projectPath: string, input: { title: string; note?: string }): TodoResult<UserTodo> {
   const title = String(input.title || "").trim();
   if (!title) return { ok: false, error: "待办内容不能为空" };
-  if (title.length > 200) return { ok: false, error: "待办内容超长（≤200 字符）" };
   const data = readTodos(projectPath);
   const id = data.todos.reduce((m, t) => Math.max(m, t.id), 0) + 1;
   const todo: UserTodo = {
     id,
     title,
-    note: input.note ? String(input.note).trim().slice(0, 5000) : undefined,
+    note: input.note ? String(input.note).trim() : undefined,
     status: "open",
     createdAt: Date.now(),
     doneAt: null,
@@ -103,10 +102,9 @@ export function updateTodo(projectPath: string, input: { id: number; title?: str
   if (input.title !== undefined) {
     const title = String(input.title).trim();
     if (!title) return { ok: false, error: "待办内容不能为空" };
-    if (title.length > 200) return { ok: false, error: "待办内容超长（≤200 字符）" };
     todo.title = title;
   }
-  if (input.note !== undefined) todo.note = String(input.note).trim().slice(0, 5000) || undefined;
+  if (input.note !== undefined) todo.note = String(input.note).trim() || undefined;
   writeTodos(projectPath, data);
   return { ok: true, data: todo };
 }

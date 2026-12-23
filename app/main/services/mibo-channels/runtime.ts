@@ -57,7 +57,7 @@ export class ChannelRuntime {
   private readonly queues = new Map<string, Promise<void>>();
   private readonly media = new Set<Promise<void>>();
   private readonly groupControllers = new Map<string, AbortController>();
-  private readonly histories = new Map<string, { at: number; firstId: string }>();
+
   private readonly observed = new Set<string>();
   private rate: Array<{ sender: string; at: number }> = [];
   private pending = 0;
@@ -223,7 +223,6 @@ export class ChannelRuntime {
     this.usedQqCode = undefined;
     this.stop.abort();
     this.routes.clear();
-    this.histories.clear();
     return Promise.allSettled([this.task, ...this.queues.values(), ...this.media]);
   }
 
@@ -298,7 +297,6 @@ export class ChannelRuntime {
     this.current.abort();
     this.current = new AbortController();
     this.routes.clear();
-    this.histories.clear();
   }
 
   next(polledThrough: number) {
@@ -400,7 +398,7 @@ export class ChannelRuntime {
     this.activity.lastReceivedAt = now;
     // QQ public groups never establish a private binding, and traffic alarms count only directed mentions.
     const qqGroup = this.transport.id === "qq" && !!groupId;
-    if (!groupId) {
+    if (!groupId && (!this.config.ownerSenderId || senderId===this.config.ownerSenderId)) {
       this.activity.lastSenderId = senderId;
       this.activity.lastSenderDirect = message.direct;
     }
@@ -418,11 +416,12 @@ export class ChannelRuntime {
       }
       if (this.knownGroupIds.length > miboConnectionLimits.groups) this.knownGroupIds.pop();
     }
-    // QQ group @ access is scoped to the original room; the private allowlist still
-    // gates DMs. The owner route below additionally requires trusted DM metadata.
-    if (!qqGroup && !(groupId && this.receivesOrdinary(groupId)) && !this.config.allowedSenders.includes(senderId)) return;
+    // A platform-authenticated group event never grants DM or management access.
+    // Only the bound owner may enter the main conversation from a private event.
+    const owner = message.direct === true && !message.groupId && senderId === this.config.ownerSenderId;
+    if (!owner && !groupId) return;
     this.rate = this.rate.filter(entry => entry.at > now - 60_000);
-    const blocked = (!text && !imageCount) || text.length > 8000 || (!contextOnly &&
+    const blocked = (!text && !imageCount) || (!contextOnly &&
       (this.pending >= 8 || this.rate.length >= 60 || this.rate.filter(r => r.sender === senderId).length >= 16));
     if (qqGroup && !ordinary) {
       const account = this.config.account ?? "legacy";
@@ -436,10 +435,9 @@ export class ChannelRuntime {
     }
     if (!text && !imageCount) return;
     if (blocked) {
-      this.activity.error = text.length > 8000 ? "消息过长，未处理" : "消息过于频繁，已跳过本条";
+      this.activity.error = "消息过于频繁，已跳过本条";
       return;
     }
-    const owner = message.direct === true && senderId === this.config.ownerSenderId;
     const body = text || "[图片]";
     // Commit the incoming message before advancing a transport cursor. SQLite uniqueness also
     // covers the crash gap between this insert and the bounded config fingerprint cache.
@@ -478,56 +476,50 @@ export class ChannelRuntime {
       if (this.config.autoWake !== false) this.wake();
       return;
     }
+    if (!groupId) return;
     this.pending++;
-    const key = groupId ? fingerprint("group", groupId) : fingerprint("private", peerId, senderId);
-    if (groupId) {
-      const turn = this.groupControllers.get(groupId) ?? new AbortController();
-      this.groupControllers.set(groupId, turn);
-      signal = AbortSignal.any([signal, turn.signal]);
-    }
+    const key = fingerprint("group", groupId);
+    const turn = this.groupControllers.get(groupId) ?? new AbortController();
+    this.groupControllers.set(groupId, turn);
+    signal = AbortSignal.any([signal, turn.signal]);
     const previous = this.queues.get(key) ?? Promise.resolve();
     // Pin both the source and the destination before waiting on any earlier group turn.
     const settings = this.config.groupForwarding;
-    const write = groupId && settings?.enabled && settings.rules.length ? this.bindGroupForward?.() : undefined;
-    if (write && groupId) this.refreshGroupName(groupId);
-    const forward = write && groupId && settings ? {
+    const write = settings?.enabled && settings.rules.length ? this.bindGroupForward?.() : undefined;
+    if (write) this.refreshGroupName(groupId);
+    const forward = write && settings ? {
       rules: settings.rules, platform: this.transport.name, groupName: () => this.groupNameCache.get(groupId)?.name,
       senderDisplayName: this.transport.id === "qq" ? message.senderDisplayName : undefined,
       publish: (receipt: string) => write(fingerprint(this.transport.id, this.config.account ?? "legacy", groupId, id), receipt),
     } : undefined;
-    const current = previous.then(() => this.respond(row, key, body, message, signal, groupId, forward, modelReply));
+    const current = previous.then(() => this.respond(row, body, message, signal, groupId, forward, modelReply));
     this.queues.set(key, current);
     return current.finally(() => {
       this.pending--;
       if (this.queues.get(key) === current) {
         this.queues.delete(key);
-        if (groupId) this.groupControllers.delete(groupId);
+        this.groupControllers.delete(groupId);
       }
       this.changed();
     });
   }
 
-  private async respond(row: string, key: string, text: string, message: ChannelMessage, signal: AbortSignal, groupId?: string,
+  private async respond(row: string, text: string, message: ChannelMessage, signal: AbortSignal, groupId: string,
     forward?: GroupForward, modelReply = false) {
     if (signal.aborted) { this.history.finish(row, "failed"); return; }
-    const time = Date.now();
-    const prior = this.histories.get(key);
-    const firstId = prior && time - prior.at < 30 * 60_000 ? prior.firstId : row;
     let delivery:AbortSignal|undefined;
     try {
-      const history = groupId || firstId === row ? [] : this.history.privateContext(
-        this.transport.id,this.config.account ?? "legacy",message.senderId,message.peerId,firstId,row);
       const modelSignal = signal; // disconnect, revocation and user cancellation only, not reply length/time
       const images = message.images?.length ? await loadChannelImages(message.images,modelSignal) : undefined;
       modelSignal.throwIfAborted();
       if (!message.text.trim() && images?.length === 0) { this.history.discardEmptyQuote(row); return; }
-      const policy = groupId ? this.policy(groupId) : undefined;
-      const context = groupId ? this.history.groupContext(this.ref(groupId), row) : undefined;
-      const actor = (sender: string) => fingerprint(this.transport.id, this.config.account ?? "legacy", groupId!, sender).slice(0,12);
+      const policy = this.policy(groupId);
+      const context = this.history.groupContext(this.ref(groupId), row);
+      const actor = (sender: string) => fingerprint(this.transport.id, this.config.account ?? "legacy", groupId, sender).slice(0,12);
       const positions: number[] = [];
-      let nextPosition = context?.through ?? 0, readAll = false;
+      let nextPosition = context.through, readAll = false;
       const more = (): BotTurn[] => {
-        if (!context || readAll) return [];
+        if (readAll) return [];
         const rows = context.page(nextPosition);
         readAll = rows.length < 128;
         return rows.map(({ n, user, assistant, sender }) => {
@@ -536,12 +528,11 @@ export class ChannelRuntime {
           return { user, assistant, sender: actor(sender) };
         });
       };
-      const turns = context ? more() : history;
-      const source = { channelId: this.transport.id, platform: this.transport.name, direct: message.direct,
-        ...(groupId ? { ordinary: message.groupMentioned === false, modelReply } : {}),
-        botDisplayName: groupId ? message.botDisplayName : undefined,
-        group: policy && { duties: policy.duties, style: policy.style },
-        session: groupId && context ? {
+      const turns = more();
+      const source = { channelId: this.transport.id, platform: this.transport.name, direct: false as const,
+        ordinary: message.groupMentioned === false, modelReply, botDisplayName: message.botDisplayName,
+        group: { duties: policy.duties, style: policy.style },
+        session: {
           sender: actor(message.senderId), summary: context.summary, more,
           tools: groupTools(this.store, this.ref(groupId), () => this.policy(groupId).tools ?? [],
             row, actor(message.senderId), text, modelSignal, forward, images?.length),
@@ -551,7 +542,7 @@ export class ChannelRuntime {
             if (!through || !summary.trim()) throw new Error("群摘要无效");
             this.history.saveGroupSummary(this.ref(groupId), through, summary);
           },
-        } : undefined };
+        } };
       let answer: string | null;
       if (images !== undefined && message.images?.length) this.history.resolveGroupImageCount(row, images.length);
       if (message.images?.length && images === undefined) answer = message.groupMentioned === false ? null : unreadableChannelImage;
@@ -572,10 +563,6 @@ export class ChannelRuntime {
       this.history.finish(row, "sent");
       this.activity.lastReplyAt = Date.now();
       delete this.activity.error;
-      if (groupId) return;
-      this.histories.delete(key);
-      this.histories.set(key, { at: Date.now(), firstId });
-      if (this.histories.size > 64) this.histories.delete(this.histories.keys().next().value!);
     } catch (error) {
       const reason=delivery ? replyFailure(error,delivery) : undefined;
       this.history.finish(row,delivery ? "unknown" : "failed",reason);

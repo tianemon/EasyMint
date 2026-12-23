@@ -5,7 +5,7 @@ import { afterEach, expect, it, vi } from "vitest";
 import { createAgentSession, DefaultResourceLoader, estimateTokens, ModelRuntime, SessionManager, SettingsManager,
   type AgentSession, type CompactionResult, type CreateAgentSessionOptions, type InlineExtension } from "@earendil-works/pi-coding-agent";
 import { fauxAssistantMessage, fauxProvider, fauxToolCall, type FauxResponseFactory } from "@earendil-works/pi-ai/providers/faux";
-import { effectiveMintBotThreshold, acceptMintBotCut, compactionTail, foregroundCompaction, finishedRounds, installMintBotRequestPolicy, projectionMeasure,
+import { effectiveMintBotThreshold, acceptMintBotCut, compactionTail, foregroundCompaction, finishedRounds, projectionMeasure,
   MintBotIdle } from "./mintbot-compaction";
 
 const directories: string[] = [];
@@ -49,9 +49,9 @@ async function fixture(window = 12000) {
   }
   async function create(signal: AbortSignal, maintenance: boolean, options: {
     extensions?: InlineExtension[]; tools?: CreateAgentSessionOptions["customTools"];
-    projection?: Parameters<typeof installMintBotRequestPolicy>[2]["projection"];
+    projection?: (messages:Parameters<typeof estimateTokens>[0][])=>Parameters<typeof estimateTokens>[0][];
   } = {}) {
-    const settings = SettingsManager.inMemory({ compaction: foregroundCompaction(window, model.maxTokens) });
+    const settings = SettingsManager.inMemory({ compaction: {...foregroundCompaction(window, model.maxTokens),enabled:!maintenance} });
     let tail: ReturnType<typeof compactionTail>;
     if (maintenance) {
       settings.getCompactionKeepRecentTokens = () => {
@@ -60,8 +60,10 @@ async function fixture(window = 12000) {
       };
     }
     const guard: InlineExtension = { name: "fixture-cut", factory: pi => {
+      if(options.projection) pi.on("context_with_system",event=>({messages:options.projection!(event.messages)}));
       pi.on("session_before_compact", event => {
-        if (!maintenance || signal.aborted || !acceptMintBotCut(event, manager.buildSessionProjection(), tail?.first)) return { cancel: true };
+        if(!maintenance)return;
+        if (signal.aborted || !acceptMintBotCut(event, manager.buildSessionProjection(), tail?.first)) return { cancel: true };
       });
     }};
     const loader = new DefaultResourceLoader({ cwd: dir, agentDir: dir, settingsManager: settings, noExtensions: true,
@@ -71,7 +73,6 @@ async function fixture(window = 12000) {
       resourceLoader: loader, settingsManager: settings, customTools: options.tools, tools: options.tools?.map(tool => tool.name) ?? [] });
     sessions.add(session);
     await session.bindExtensions({ mode: "rpc" });
-    await installMintBotRequestPolicy(session, estimateTokens, { signal, maintenance, check: () => {}, projection: options.projection });
     return session;
   }
   const openDraft = async (signal: AbortSignal) => ({ session: await create(signal, true), commit: (result:CompactionResult) => {
@@ -351,16 +352,16 @@ it("can retry a failed summary only after a new idle opportunity", async () => {
   expect(f.manager.getBranch().some(entry => entry.type === "compaction")).toBe(true);
 });
 
-it("blocks an oversized context added by an extension before the provider, without automatic compaction", async () => {
+it("leaves extension context intact and lets Pi handle provider capacity", async () => {
   const f = await fixture(4000);
   const oversized: InlineExtension = { name: "late-context", factory: pi => {
     pi.on("context", event => ({messages: [...event.messages,{role:"user",content:"late context ".repeat(3000),timestamp:Date.now()}]}));
   }};
   const session = await f.create(new AbortController().signal, false, { extensions: [oversized] });
+  let sent="";
+  f.faux.setResponses([ctx=>{sent=JSON.stringify(ctx.messages);return fauxAssistantMessage("accepted");},fauxAssistantMessage("summary")]);
   await session.prompt("short input");
-  expect(f.faux.state.callCount).toBe(0);
-  expect(session.messages.at(-1)).toMatchObject({role:"assistant",stopReason:"error",errorMessage:expect.stringContaining("上下文预算")});
-  expect(f.manager.getBranch().some(entry => entry.type === "compaction")).toBe(false);
+  expect(sent).toContain("late context ".repeat(3000));
 });
 
 it("admits a short post-checkpoint request despite the retained reply's old full-window usage", async () => {
@@ -384,13 +385,17 @@ it("admits a short post-checkpoint request despite the retained reply's old full
   expect(session.messages.at(-1)).toMatchObject({role:"assistant",stopReason:"stop",content:[{type:"text",text:"The current input fits."}]});
 });
 
-it("filters the final projection first and leaves provider overflow without auto-summary or an implicit replay", async () => {
+it("keeps authorization filtering through Pi overflow recovery", async () => {
   const f = await fixture(4000);
   const seen: unknown[] = [];
+  f.fill(6,false,120);
   f.faux.setResponses([context => {
     seen.push(context.messages);
     return fauxAssistantMessage("",{stopReason:"error",errorMessage:"Your input exceeds the context window of this model"});
-  }]);
+  },...Array.from({length:4},()=> (context:Parameters<FauxResponseFactory>[0])=>{
+    if(JSON.stringify(context.messages).includes("context summarization assistant"))return fauxAssistantMessage("Summary of earlier turns");
+    seen.push(context.messages);return fauxAssistantMessage("retried");
+  })]);
   const extension: InlineExtension = { name: "late-filter-fixture", factory: pi => {
     pi.on("context", event => ({messages:[...event.messages,{role:"custom",customType:"later-report",
       content:"AFTER_CUTOFF_FIXTURE".repeat(3000),display:false,timestamp:Date.now()}]}));
@@ -400,28 +405,26 @@ it("filters the final projection first and leaves provider overflow without auto
     projection: messages => messages.filter(message => message.role !== "custom" || message.customType !== "later-report"),
   });
   await session.prompt("first request only");
-  expect(f.faux.state.callCount).toBe(1);
-  expect(seen).toHaveLength(1);
+  expect(seen).toHaveLength(2);
   expect(JSON.stringify(seen)).not.toContain("AFTER_CUTOFF_FIXTURE");
-  expect(f.manager.getBranch().some(entry => entry.type === "compaction")).toBe(false);
+  expect(JSON.stringify(seen[1])).toContain("first request only");
+  expect(f.manager.getBranch().some(entry=>entry.type==="compaction")).toBe(true);
 });
 
-it("removes large tool output only from provider projection and preserves tool-call pairing", async () => {
-  const f = await fixture(4000);
+it("keeps large tool results and lets Pi handle compaction after delivery", async () => {
+  const f = await fixture(64000);
   const seen: unknown[] = [];
   f.faux.setResponses([fauxAssistantMessage(fauxToolCall("lookup",{}, {id:"actual-lookup"}),{stopReason:"toolUse"}),
-    context => { seen.push(context.messages); return fauxAssistantMessage("done"); }]);
+    context => { seen.push(context.messages); return fauxAssistantMessage("done"); },fauxAssistantMessage("summary")]);
   const session = await f.create(new AbortController().signal,false,{
     tools:[{ name:"lookup",label:"Lookup",description:"Fixture lookup",parameters:{type:"object",properties:{}},
       execute:async()=>({details:{},content:[{type:"text",text:"ORIGINAL_TOOL_OUTPUT ".repeat(3000)}]}) }],
   });
   await session.prompt("use lookup");
-  expect(f.faux.state.callCount).toBe(2);
   expect(JSON.stringify(seen)).toContain("actual-lookup");
-  expect(JSON.stringify(seen)).not.toContain("ORIGINAL_TOOL_OUTPUT");
-  expect(f.manager.getEntries().some(entry => entry.type === "message" && entry.message.role === "toolResult" &&
-    JSON.stringify(entry.message.content).includes("ORIGINAL_TOOL_OUTPUT"))).toBe(true);
-  expect(f.manager.getBranch().some(entry => entry.type === "compaction")).toBe(false);
+  expect(JSON.stringify(seen)).toContain("ORIGINAL_TOOL_OUTPUT ".repeat(3000));
+  expect(JSON.stringify(seen)).not.toContain("原回执引用");
+  expect(f.manager.getEntries().some(e=>e.type==="message" && e.message.role==="toolResult")).toBe(true);
 });
 
 it("only schedules a single unref wake for a completed over-threshold turn inside cooldown",async()=>{

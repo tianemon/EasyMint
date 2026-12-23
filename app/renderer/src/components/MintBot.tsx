@@ -2,6 +2,7 @@ import { miBoLinkText } from "../lib/mibo-connection-status";
 import { ArrowDown, ChevronLeft, CornerDownLeft, Plus, Settings, Square, X } from "lucide-react";
 import {MiBoReplyReaction} from "./MiBoReplyReaction";
 import {ComposerActivityGlow} from "./ComposerActivityGlow";
+import { ImageDots } from "./ImageDots";
 import { MiBoDeliveryCard, uniqueDeliveries } from "./MiBoDeliveryCard";
 import { MintBotLiveVoice, MintBotVoiceCard, useMintBotVoiceCards } from "./MintBotLiveVoice";
 import type { MintBotMessage } from "@shared/mintbot";
@@ -1033,6 +1034,9 @@ export function MintBotWindow({visible=true,embedded=false}:{visible?:boolean;em
                   live={!!view} onChooseStyle={chooseStyle} onReply={view && !view.supportsMessageReply ? quoteReport : undefined}
                   onQuote={view?.supportsMessageReply&&!message.platform?quoteMessage:undefined} onJump={view?ref=>void jumpToChatMessage(ref):undefined}
                   onOpenTopic={view ? openTopic : undefined} onPreview={openSentImage} />;})}
+                {view?.generatingImage && link?.state==="connected" && <div className="relative w-full max-w-[320px] aspect-video">
+                  <ImageDots id={view.generatingImage} label={uiText("pi.generatingImage")} />
+                </div>}
                 {outgoing.filter(r => r.instance === link?.instanceId && r.generation === displayed?.generation &&
                   !displayed.messages.some(m => m.role === "user" && m.requestId === r.id)).map(row =>
                   <div key={row.id} className="mintbot-user-row">
@@ -1090,7 +1094,7 @@ export function MintBotWindow({visible=true,embedded=false}:{visible?:boolean;em
                   imageLabel={uiText("ui.ChatInput.image")} fileLabel={uiText("ui.ChatInput.document")}
                   onClose={() => setAttachmentsOpen(false)} onChoose={kind => addAttachments(() => api.pickAttachments(kind))} />}
                 <ChatTextarea
-                  ref={textarea} rows={1} maxLength={24000} autoFocus value={input} readOnly={!link}
+                  ref={textarea} rows={1} autoFocus value={input} readOnly={!link}
                   placeholder={inputLabel} aria-label={inputLabel}
                   onPaste={event => {
                     const files = clipboardFiles(event.clipboardData);

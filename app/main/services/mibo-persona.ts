@@ -3,7 +3,7 @@ import path from "node:path";
 import {createHash,randomUUID} from "node:crypto";
 import {z} from "zod";
 import {petAvatars,type PetAvatar} from "../../shared/mibo-pet";
-import {allowsGrowth,characterAxes,characterParts,personalityModes,descriptionLimit,noteLimit,growthTextLimit,growthNotesLimit,rapportLimit,traitIds} from "../../shared/mibo-character";
+import {allowsGrowth,characterAxes,characterParts,personalityModes,descriptionLimit,noteLimit,rapportLimit,traitIds} from "../../shared/mibo-character";
 import {interactionHabits,refinementFields,type InteractionSnapshot} from "../../shared/mibo-persona";
 import {atomicWrite,lockConfigDirectory,readText} from "./native-config-storage";
 import {getResourcesDir} from "../utils/paths";
@@ -23,8 +23,8 @@ const characterSchema=z.object({
   rapport:z.string().max(rapportLimit).optional(),
   notes:z.partialRecord(z.enum(characterAxes),z.string().max(noteLimit))
     .refine(notes=>Object.values(notes).join("").length<=noteLimit),
-  growthText:z.string().max(growthTextLimit).optional(),
-  growthNotes:z.string().max(growthNotesLimit).optional(),
+  growthText:z.string().optional(),
+  growthNotes:z.string().optional(),
 }).strict();
 const settings=z.object({
   characters:z.partialRecord(z.enum(petAvatars),characterSchema).optional(),
@@ -32,15 +32,15 @@ const settings=z.object({
   habits:z.array(preference).max(interactionHabits.length).refine(values=>values.length===new Set(values).size),
 }).strict();
 export const previewRequest=z.union([
-  z.object({mode:z.literal("trial").optional(),avatar:z.enum(petAvatars),settings,text:z.string().trim().min(1).max(400)}).strict(),
-  z.object({mode:z.literal("refine"),convert:z.boolean().optional(),field:z.enum(refinementFields),text:z.string().max(3000),
+  z.object({mode:z.literal("trial").optional(),avatar:z.enum(petAvatars),settings,text:z.string().trim().min(1)}).strict(),
+  z.object({mode:z.literal("refine"),convert:z.boolean().optional(),field:z.enum(refinementFields),text:z.string(),
     traits:characterSchema.shape.traits,limit:z.number().int().min(1).max(descriptionLimit),locale:z.string().max(24)}).strict()
     .refine(value=>!!value.text.trim()||value.traits.length>0)
     .refine(value=>value.field==="description"||value.limit<=1200),
 ]);
 
 const manualSchema=characterSchema.omit({growthText:true,growthNotes:true}).extend({epoch:z.uuid()});
-const preferences=settings.omit({characters:true}).extend({rules:z.string()});
+const preferences=settings.omit({characters:true}).extend({rules:z.string(),addressRevision:z.uuid().optional()});
 const edit=z.discriminatedUnion("action",[
   z.object({action:z.literal("save"),revision:z.string(),settings}).strict(),
   z.object({action:z.enum(["undo","reset"]),revision:z.string()}).strict(),
@@ -243,7 +243,7 @@ export function interactionStore(base:string,activeAvatar:()=>PetAvatar=()=>"mai
       const before=rows[source]?project(id,rows[source],shared):undefined;
       const files:Changes=new Map();
       for(const key of changes)stage(files,key,rows[key]!,target.characters?.[key]);
-      if(changeShared)files.set(prefsFile,JSON.stringify({...shared,...sharedFields(target)}));
+      if(changeShared)files.set(prefsFile,JSON.stringify({...shared,...sharedFields(target),addressRevision:target.privateName===shared.privateName?shared.addressRevision:randomUUID()}));
       const result=commit(files,()=>{
         const updated=all(),preferences=prefs();
         if(changes.some(key=>!updated[key]))throw new Error("无法读取刚保存的形象档案");
@@ -344,6 +344,7 @@ export function interactionStore(base:string,activeAvatar:()=>PetAvatar=()=>"mai
       notice=undefined;
     }),
     activeRules(){try{requireSettledReset();return prefs().rules;}catch{return "";}},
+    addressRevision(){try{requireSettledReset();return prefs().addressRevision??"initial";}catch{return undefined;}},
     privateAddress(){try{requireSettledReset();return prefs().privateName || undefined;}catch{return undefined;}},
 
     profileChanged({avatar}:{avatar:PetAvatar}){if(!resetState()?.pending)notify(project(avatar),project(activeAvatar()),"avatar",avatar);},

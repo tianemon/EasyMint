@@ -1,3 +1,4 @@
+import {streamText} from "./stream-text";
 import { maxMiBoFileBytes } from "./mibo-file-store";
 import { createHash } from "node:crypto";
 import { constants, closeSync, fstatSync, fsyncSync, lstatSync, mkdirSync, openSync, realpathSync, unlinkSync, readSync, writeFileSync } from "node:fs";
@@ -144,7 +145,7 @@ export interface MaterialAccess {
   save?: (name: string, body: string) => {path:string};
 }
 
-async function readMaterial(root: ProjectDirectory, relative: string | undefined, offset: number, blocked: string[]) {
+async function readMaterial(root: ProjectDirectory, relative: string | undefined, offset: number, blocked: string[], maxChars?:number, signal?:AbortSignal) {
   if (!relative || relative === ".") throw new Error("请选择要读取的项目文件。");
   const target = checkedPath(root,relative,blocked);
   const expected = lstatSync(target,{bigint:true});
@@ -156,50 +157,41 @@ async function readMaterial(root: ProjectDirectory, relative: string | undefined
     const named = lstatSync(checkedPath(root,relative,blocked),{bigint:true});
     if (!stat.isFile() || stat.nlink !== 1n || stat.dev !== expected.dev || stat.ino !== expected.ino || stat.dev !== named.dev || stat.ino !== named.ino)
       throw new Error("请选择项目中的普通文本文件。");
-    const size = Number(stat.size);
-    const buf = Buffer.alloc(Math.min(16000,Math.max(0,size-offset)));
-    const { bytesRead } = await file.read(buf,0,buf.length,offset);
-    const bytes = buf.subarray(0,bytesRead);
-    if (bytes.includes(0)) throw new Error("不支持二进制资料。");
-    const hasMore = bytesRead > 0 && bytesRead === buf.length && offset + bytesRead < size;
-    let text: string;
-    try { text = new TextDecoder("utf-8",{fatal:true,ignoreBOM:true}).decode(bytes,{stream:hasMore}); }
-    catch { throw new Error("不支持二进制或非 UTF-8 资料，请使用工具返回的下一页偏移。"); }
-    // The decoder retains an incomplete character at the end of a page. Read its bytes on the next page.
-    return {path:relative,text,nextOffset:hasMore ? offset + Buffer.byteLength(text) : undefined};
+    const part=await streamText(file,{offset,maxChars},signal,true);
+    const after=await file.stat({bigint:true});
+    if(after.size!==stat.size||after.mtimeNs!==stat.mtimeNs||after.nlink!==1n)throw new Error("读取期间资料发生变化。");
+    return {path:relative,...part};
   } finally { await file.close(); }
 }
 
 async function scanMaterials(root: ProjectDirectory, relative: string | undefined, query: string | undefined,
-    find: boolean, offset: number, blocked: string[], signal?: AbortSignal) {
+    find: boolean, offset: number, blocked: string[], signal?: AbortSignal,limit=100) {
   const folders = [relative === "." ? undefined : relative];
   const paths: string[] = [];
-  const scanLimit = 5000, pageEnd = offset+100;
-  let scanned = 0, skipped = 0;
+  let skipped = 0,total=0;
   for (const folder of folders) {
-    if (scanned >= scanLimit || paths.length > pageEnd) break;
     signal?.throwIfAborted();
     checkRoot(root,blocked);
     try {
       const dir = await opendir(folder ? checkedPath(root,folder,blocked) : root.cwd);
       for await (const entry of dir) {
         signal?.throwIfAborted();
-        if (++scanned > scanLimit) break;
         const lower = entry.name.toLowerCase();
         if (entry.name.startsWith(".") || (!entry.isFile() && !entry.isDirectory()) || lower === "node_modules") continue;
         const candidate = path.join(folder ?? "",entry.name);
         try { checkedPath(root,candidate,blocked); } catch { continue; }
-        if (!query || lower.includes(query)) paths.push(candidate);
+        if (!query || lower.includes(query)) {
+          if(total>=offset&&paths.length<limit)paths.push(candidate);
+          total++;
+        }
         if (find && entry.isDirectory()) folders.push(candidate);
-        if (paths.length > pageEnd) break;
       }
     } catch (error) {
       if (folder === folders[0] || !["ENOENT","EACCES","EPERM","ENOTDIR"].includes((error as NodeJS.ErrnoException).code ?? "")) throw error;
       skipped++;
     }
   }
-  return {paths:paths.slice(offset,pageEnd),nextOffset:paths.length > pageEnd ? pageEnd : undefined,
-    limited:scanned >= scanLimit || skipped > 0, ...(skipped ? { skipped } : {})};
+  return {paths,total,nextOffset:offset+paths.length<total?offset+paths.length:undefined,limited:skipped>0||offset+paths.length<total, ...(skipped ? { skipped } : {})};
 }
 
 /** Only these narrow local tools can accompany the research role. No shell, edits or workspace extensions. */
@@ -209,16 +201,16 @@ export async function materialTools(access: MaterialAccess): Promise<ToolDefinit
   if (access.directory) {
     const root = access.directory;
     tools.push(define({
-      name:"read_material",label:"查本机资料",description:"在本次绑定项目内列目录、按文件名查找或分段读取文本。path 为相对路径，省略时从项目根开始。",
-      parameters:{type:"object",properties:{action:{type:"string",enum:["list","find","read"]},path:{type:"string"},query:{type:"string"},offset:{type:"integer",minimum:0}},required:["action"]},
+      name:"read_material",label:"查本机资料",description:"在本次绑定项目内列目录、按文件名查找或读取完整文本，目录和查找默认 100 项，用 limit 选数量。读取可用 offset 和 maxChars 选字符范围。nextOffset 表示尚有内容。path 为相对路径，省略时从项目根开始。",
+      parameters:{type:"object",properties:{action:{type:"string",enum:["list","find","read"]},path:{type:"string"},query:{type:"string"},limit:{type:"integer",minimum:1},maxChars:{type:"integer",minimum:1},offset:{type:"integer",minimum:0}},required:["action"]},
       async execute(_id, raw, signal) {
-        const input = z.object({action:z.enum(["list","find","read"]),path:z.string().max(1024).optional(),query:z.string().min(1).max(1024).optional(),offset:z.number().int().nonnegative().default(0)}).strict().parse(raw);
+        const input = z.object({action:z.enum(["list","find","read"]),path:z.string().max(1024).optional(),query:z.string().min(1).optional(),limit:z.number().int().positive().optional(),maxChars:z.number().int().positive().optional(),offset:z.number().int().nonnegative().default(0)}).strict().parse(raw);
         access.check(false); signal?.throwIfAborted();
         const blocked = protectedPaths(root,false);
         checkRoot(root,blocked);
         if (input.action === "find" && !input.query) throw new Error("查找文件需要 query。");
-        const result = input.action === "read" ? await readMaterial(root,input.path,input.offset,blocked)
-          : await scanMaterials(root,input.path,input.query?.toLowerCase(),input.action === "find",input.offset,blocked,signal);
+        const result = input.action === "read" ? await readMaterial(root,input.path,input.offset,blocked,input.maxChars,signal)
+          : await scanMaterials(root,input.path,input.query?.toLowerCase(),input.action === "find",input.offset,blocked,signal,input.limit);
         checkRoot(root,blocked);
         access.check(false); signal?.throwIfAborted();
         return {content:[{type:"text" as const,text:JSON.stringify(result)}],details:{}};

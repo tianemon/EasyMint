@@ -24,6 +24,7 @@ export const miBoSshHostSchema = sshTargetSchema.pick({ host: true, user: true, 
 export type MiBoSshHost = z.infer<typeof miBoSshHostSchema>;
 export type MiBoDeploymentBundle = { file: string; sha256: string };
 
+type InstallProgress=(step:import("../../shared/mibo-runtime").MiBoUpdateStep)=>void;
 function sshFor(target: MiBoSshHost) {
   const options = ["-o", "BatchMode=yes", "-o", "StrictHostKeyChecking=yes", "-o", "ConnectTimeout=12", "-o", "ForwardAgent=no", "-o", "LogLevel=ERROR"];
   const destination = target.user ? target.user + "@" + target.host : target.host;
@@ -37,13 +38,23 @@ function sshFor(target: MiBoSshHost) {
       throw new Error((reason?.slice("MIBO_WINDOWS_ERROR=".length) || result.stderr || result.message || "SSH 安装失败。").trim().slice(-1800),{cause:error});
     }
   };
-  const upload = (script: string, payload: Buffer, budget: number) => new Promise<{stdout:string;stderr:string}>((resolve, reject) => {
+  const upload = (script: string, payload: Buffer, budget: number, progress?:InstallProgress) => new Promise<{stdout:string;stderr:string}>((resolve, reject) => {
     const child = spawn("ssh", [...base, script], { stdio: ["pipe", "pipe", "pipe"], windowsHide: true });
     let timedOut = false;
     const timeout = setTimeout(() => { timedOut = true; child.kill(); }, budget);
     let stdout = "", stderr = "";
     child.stdout.on("data", data => { stdout = (stdout + data).slice(-16_000); });
-    child.stderr.on("data", data => { stderr = (stderr + data).slice(-2400); });
+    let pending="";
+    child.stderr.on("data", data => {
+      stderr = (stderr + data).slice(-2400);
+      if(!progress)return;
+      const lines=(pending+data).split(/\r?\n/);
+      pending=lines.pop()!.slice(-128);
+      for(const line of lines){
+        const step=line.replace(/^MIBO_STAGE=/,"");
+        if(line.startsWith("MIBO_STAGE=")&&(step==="receiving"||step==="unpacking"||step==="installing"||step==="restarting"))progress(step);
+      }
+    });
     child.stdin.on("error", () => {});
     child.once("error", error => { clearTimeout(timeout); reject(error); });
     child.once("close", code => {
@@ -84,7 +95,7 @@ export async function testMiBoSsh(target:Omit<MiBoSshHost,"platform">&{platform?
   throw new Error("SSH 已连接，但未能确认目标为 Linux 或 Windows。");
 }
 
-export async function deployMiBoBySsh(target: z.infer<typeof sshTargetSchema>, version: string, bundleFile: string, expectedSha256?: string, launcherRefresh?:{instanceId:string;currentVersion:string}) {
+export async function deployMiBoBySsh(target: z.infer<typeof sshTargetSchema>, version: string, bundleFile: string, expectedSha256?: string, launcherRefresh?:{instanceId:string;currentVersion:string}, progress?:InstallProgress) {
   const mode = miBoDeploymentMode.optional().parse(target.deploymentMode);
   if (target.url) parseMiBoAddress(target.url);
   requireVersion(version);
@@ -99,10 +110,11 @@ export async function deployMiBoBySsh(target: z.infer<typeof sshTargetSchema>, v
   const platform = (await ssh.command("uname -s")).split(/\r?\n/u).at(-1)?.trim();
   if (platform !== "Linux") throw new Error("SSH 目标系统与所选的 Linux 安装方式不符。");
   // Only fixed installer fragments are forwarded; the validated bundle is streamed once.
-  const install = linuxMiBoSshStage + "cat > bundle.tar.gz; " +
+  const install = linuxMiBoSshStage + "echo MIBO_STAGE=receiving >&2; cat > bundle.tar.gz; " +
     "echo '" + bundle.sha256 + "  bundle.tar.gz' | sha256sum -c - >&2; " +
-    "tar -xzf bundle.tar.gz; " + (expectedSha256 ? "EASYMINT_MIBO_UPDATE_ONLY=1 " : "") + "./install.sh '" + version + "'" + (mode ? " '" + mode + "'" : "") + " >&2";
-  const { stderr } = await ssh.upload(install, bytes, 300_000);
+    "echo MIBO_STAGE=unpacking >&2; tar -xzf bundle.tar.gz; echo MIBO_STAGE=installing >&2; " + (expectedSha256 ? "EASYMINT_MIBO_UPDATE_ONLY=1 " : "") + "./install.sh '" + version + "'" + (mode ? " '" + mode + "'" : "") + " >&2";
+  progress?.("sending");
+  const { stderr } = await ssh.upload(install, bytes, 300_000, progress);
   return { lingering: stderr.includes("MIBO_USER_LINGER=yes"), platform: "linux" as const };
 }
 

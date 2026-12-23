@@ -14,7 +14,7 @@ export function InlineImagePreview({ images }: { images?: readonly InlineImage[]
       const src = inlineImageSrc(image);
       const name = uiText("ui.ChatBlocks.imageNumber", { v0: index + 1 });
       return <button key={index} type="button" aria-label={name}
-        className="max-w-full rounded-[var(--radius-lg)] border border-border bg-surface-alt p-1 cursor-zoom-in hover:border-text-muted focus-visible:outline focus-visible:outline-2 focus-visible:outline-accent"
+        className="max-w-full rounded-[var(--radius-lg)] bg-surface-alt p-1 cursor-zoom-in hover:bg-surface-hover focus-visible:bg-accent-bg"
         onClick={() => useViewerStore.getState().openImage(src, name)}>
         <img src={src} alt="" className="block max-w-full max-h-[140px] rounded-[var(--radius-lg)] object-contain" />
       </button>;

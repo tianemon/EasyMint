@@ -500,3 +500,30 @@ it("survives a competing SQLite writer during deferred startup notifications", a
     rmSync(root,{recursive:true,force:true});
   }
 });
+
+it("resumes the event cursor after a worker restart without replaying delivered notices or losing offline ones",async()=>{
+  const home=mkdtempSync(path.join(os.tmpdir(),"em-recovery-events-"));
+  const start=()=>new MiBoLink(home,undefined,()=>({}),async()=>({}),()=>{});
+  let host=start();
+  let close:(()=>void)|undefined;
+  const received:unknown[]=[];
+  const cursor={after:0};
+  const notice=(title:string)=>({title,body:"fixture"});
+  const onEvent=(name:string,value?:unknown)=>{if(name==="mintbot:schedule-notice")received.push(value)};
+  try{
+    const url="http://127.0.0.1:"+await host.listen("127.0.0.1",0);
+    const owner=await connectMiBoInvitation({url,invite:makeMiBoInvitation(home),instanceId:host.instanceId});
+    close=watchMiBoEvents(owner,onEvent,()=>{},undefined,cursor);
+    host.emit("mintbot:schedule-notice",notice("before"));
+    await vi.waitFor(()=>expect(received).toEqual([notice("before")]));
+    close();
+    await host.close();
+    host=start();
+    const next="http://127.0.0.1:"+await host.listen("127.0.0.1",0);
+    host.emit("mintbot:schedule-notice",notice("offline"));
+    close=watchMiBoEvents({...owner,url:next},onEvent,()=>{},undefined,cursor);
+    await vi.waitFor(()=>expect(received).toEqual([notice("before"),notice("offline")]));
+    host.emit("mintbot:schedule-notice",notice("after"));
+    await vi.waitFor(()=>expect(received).toEqual([notice("before"),notice("offline"),notice("after")]));
+  }finally{close?.();await host.close();rmSync(home,{recursive:true,force:true});}
+});

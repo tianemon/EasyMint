@@ -11,8 +11,8 @@ const clientInfo = { name: "easymint-mintbot", version: "1" };
 const directoryQuery = z.object({
   action: z.literal("list_directory"),
   project: z.string().trim().min(1).optional(),
-  query: z.string().trim().max(500).optional(),
-  limit: z.number().int().min(1).max(50).default(20),
+  query: z.string().trim().optional(),
+  limit: z.number().int().positive().default(Number.MAX_SAFE_INTEGER),
   offset: z.number().int().nonnegative().default(0),
 }).strict();
 
@@ -195,7 +195,7 @@ export async function projectResearchHistory(project: ReturnType<ReadProjects["l
   const [tool] = createMintBotHistoryTools(define, {list:() => [project]}, check);
   return define({
     ...tool,
-    description:"读取本次绑定项目的 EasyMint 会话记录。list_sessions 列会话，search_turns 定位轮次，read_turns 默认读取用户和助手的可见正文；核对过程时可显式设 evidence=true。",
+    description:"读取本次绑定项目的 EasyMint 会话记录。list_sessions 列全部会话标题和 ID，可用 query 筛选标题；search_turns 可直接按关键词或日期查正文，read_turns 默认读取用户和助手的可见正文；核对过程时可显式设 evidence=true。",
     async execute(id, raw, signal, onUpdate, context) {
       check();
       const input = raw as Record<string,unknown>;

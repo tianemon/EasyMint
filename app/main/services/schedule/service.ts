@@ -21,8 +21,8 @@ const scheduleTime = z.object({
 }).strict();
 
 const scheduleInput = z.object({
-  title: z.string().trim().min(1).max(120),
-  instructions: z.string().trim().min(1).max(20_000),
+  title: z.string().trim().min(1),
+  instructions: z.string().trim().min(1),
   kind: z.enum(["reminder", "agent"]),
   schedule: scheduleTime
     .refine(rule => rule.repeat === "interval" ? rule.intervalMinutes !== undefined : rule.time !== undefined,
@@ -230,6 +230,18 @@ export class ScheduledTasks {
   read(id: string, generation: string, limit = 15, kind: "history" | "status" = "history"): ScheduledTaskEntry | undefined {
     const task = this.get(id);
     return task && this.belongsToBot(task, generation) ? this.entry(task, limit, kind) : undefined;
+  }
+
+  readRuns(taskId: string, generation: string, options: {from?:number; until?:number; limit?:number}) {
+    const task = this.get(taskId);
+    if (!task || !this.belongsToBot(task, generation)) return;
+    const rows = this.database.prepare(`SELECT r.id, r.scheduled_at AS scheduledAt, r.state, ${scheduleResultText} AS result
+      ${scheduleResultsFrom} WHERE r.task_id = ? AND r.scheduled_at >= ? AND r.scheduled_at < ?
+      ORDER BY r.scheduled_at DESC, r.id DESC LIMIT ?`).all(taskId, options.from ?? Number.MIN_SAFE_INTEGER,
+        options.until ?? Number.MAX_SAFE_INTEGER, options.limit === undefined ? -1 : options.limit + 1) as unknown as ScheduledRun[];
+    const hasMore = options.limit !== undefined && rows.length > options.limit;
+    if (hasMore) rows.pop();
+    return {runs:rows, hasMore};
   }
 
   /** Resolve only this owner-bound run, including runs outside the status page. */

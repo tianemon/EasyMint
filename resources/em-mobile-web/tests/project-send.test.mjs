@@ -60,3 +60,12 @@ test('model selection sets thinking only after the host accepts the selected mod
     thinking: async () => { assert.fail('must not apply a level to the old model'); },
   }), /model rejected/);
 });
+
+test('resuming a phone conversation never replaces the desktop provider default with a stale model', async () => {
+  const commands = [];
+  const client = {command: async (name, args) => { commands.push({name, args}); return {sessionId: 'existing'}; }};
+  await sendProjectInput(client, {...input, running:false, sessionId:'existing', model:'stale'});
+  assert.equal(commands[0].name, 'session.send');
+  assert.equal('model' in commands[0].args.data, false);
+  assert.equal(commands[0].args.data.thinkingLevel, input.thinking);
+});

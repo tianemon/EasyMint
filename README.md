@@ -41,6 +41,7 @@
 | 跨设备工作 | 让 MiBo 向已授权的电脑派单、取回原文件，在手机上接收进度和成果 |
 | 消息接入 | [微信、QQ、飞书等](resources/prompts/mibo-handbook/channels.md)私聊接续，[群聊](resources/prompts/mibo-handbook/groups.md)独立设置上下文和职责 |
 | 语音与角色 | [全双工语音](PRIVACY.md#28-mibo-语音通话可选)、通话中打断、桌面角色与[自定义动作](docs/mibo-pet-packs.md) |
+| 图像生成 | 在「设置 → 模型」开启图像生成，选择生图供应商。可以直接描述画面、附上参考图或继续修改上一张，结果保存在项目中 |
 | 模型与扩展 | 多供应商、联网搜索、Skills、MCP、记忆与项目权限 |
 
 ## 快速开始

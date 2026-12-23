@@ -170,14 +170,14 @@ function ScheduleForm({ input, target, options, busy, editing, change, cancel, s
       : { kind: "reminder", title: input.title, instructions: input.instructions, schedule: timing });
   }} className="settings-schedule space-y-4">
     <div className="grid grid-cols-2 gap-3">
-      <Field text={copy("name")} htmlFor="schedule-name"><input id="schedule-name" className={fieldClass} required maxLength={120}
+      <Field text={copy("name")} htmlFor="schedule-name"><input id="schedule-name" className={fieldClass} required
         value={input.title} onChange={event => change({ ...input, title: event.target.value })} disabled={busy} /></Field>
       <Field text={copy("type")} htmlFor="schedule-kind"><Select {...select} id="schedule-kind" value={input.kind}
         options={[{ value: "reminder", label: copy("kind.reminder") }, { value: "agent", label: copy("kind.agent") }]}
         onChange={kind => change({ ...input, kind: kind as ScheduledTaskInput["kind"] })} /></Field>
     </div>
     <Field text={copy(input.kind === "agent" ? "instructions" : "reminderText")} htmlFor="schedule-description">
-      <textarea id="schedule-description" className={`${fieldClass} block min-h-20 resize-y`} required maxLength={20_000}
+      <textarea id="schedule-description" className={`${fieldClass} block min-h-20 resize-y`} required
         value={input.instructions} onChange={event => change({ ...input, instructions: event.target.value })} disabled={busy} />
     </Field>
     <div className="grid grid-cols-2 gap-3">

@@ -11,7 +11,8 @@ export const binding = { instanceId: z.uuid(), revision: z.number().int().nonneg
 const id = z.string().regex(/^[a-z][a-z0-9_-]{0,47}$/u);
 const key = z.string().regex(/^[a-zA-Z][a-zA-Z0-9_-]{0,63}$/u);
 const values = z.record(key, z.string().trim().max(limits.value).regex(/^[^\p{Cc}]*$/u));
-const allowedSenders = z.array(z.string().trim().refine(validMiBoSenderId)).max(limits.senders);
+// Old wire clients still send this field. It has no authorization role.
+const allowedSenders = z.array(z.string().trim().refine(validMiBoSenderId)).max(limits.senders).optional();
 export const groupId = z.string().min(1).max(512).regex(/^[^\s\p{Cc}\p{Cf}]+$/u);
 const policy = z.object({
   tools: z.array(z.enum(miboGroupTools)).max(miboGroupTools.length).refine(ids => new Set(ids).size === ids.length).optional(),
@@ -33,13 +34,11 @@ const groupChat = z.object({
   }).strict())
     .max(limits.groups).refine(groups => new Set(groups.map(g => g.groupId)).size === groups.length),
 }).strict();
-export function groupPolicy(defaults: MiBoGroupDefaults, group?: MiBoGroupChatSettings): MiBoGroupDefaults {
+export function groupPolicy(defaults: MiBoGroupDefaults, group?: MiBoGroupChatSettings) {
   const value = {
     // No external search for an upgraded bot until the owner saves a policy that allows it.
     tools: [...(group?.tools ?? defaults.tools ?? ["feedback", "references"] as const)],
     duties: group?.duties || defaults.duties, style: group?.style ?? defaults.style,
-    mode: group?.mode ?? defaults.mode, ttlMinutes: group?.ttlMinutes ?? defaults.ttlMinutes,
-    maxRounds: group?.maxRounds ?? defaults.maxRounds, maxChars: group?.maxChars ?? defaults.maxChars,
   };
   return value;
 }
@@ -51,32 +50,31 @@ export const defaultsChange = z.object({ ...binding, id: z.literal("group-defaul
 const currentChannelChange = z.object({
   groupForwarding, groupChat: groupChat.extend({ toolsEdited: z.literal(true).optional() }).optional(),
   autoWake: z.boolean().optional(), ownerSenderId: z.union([z.literal(""), z.string().refine(validMiBoSenderId)]).optional(),
-  ...binding, id, enabled: z.boolean(), allowedSenders, values, clearSecrets: z.array(key).max(24).optional(),
+  ...binding, id, enabled: z.boolean(), values, clearSecrets: z.array(key).max(24).optional(),
 }).strict();
 // Older clients sent this setting with otherwise valid edits. Ignore only that retired field.
 const retiredAddress = { ownerAddress: z.unknown().optional() };
-export const channelChange = currentChannelChange.extend(retiredAddress)
-  .transform(({ ownerAddress: _retired, ...current }) => current);
+export const channelChange = currentChannelChange.extend({...retiredAddress,allowedSenders})
+  .transform(({ ownerAddress: _retired,allowedSenders:_ignored, ...current }) => current);
 const saved = z.object({
   groupForwarding, groupChat: groupChat.optional(),
   autoWake: z.boolean().optional(), ownerSenderId: z.string().refine(validMiBoSenderId).optional(),
   account: z.uuid().optional(),
   pairingSenderId: z.string().refine(validMiBoSenderId).optional(),
-  version: z.literal(1), revision: binding.revision, enabled: z.boolean(), credentials: values, allowedSenders,
+  version: z.literal(1), revision: binding.revision, enabled: z.boolean(), credentials: values,
   cursor: z.string().max(32768).optional(), seen: z.array(z.string().regex(/^[a-f0-9]{64}$/u)).max(256),
 }).strict();
-const readable = saved.extend(retiredAddress).transform(({ ownerAddress: _retired, ...current }) => current);
+const readable = saved.extend({...retiredAddress,allowedSenders}).transform(({ ownerAddress: _retired,allowedSenders:_ignored, ...current }) => current);
 export type ChannelConfig = z.infer<typeof saved>;
 
 export function emptyChannel(): ChannelConfig {
-  return { version: 1, revision: 0, enabled: false, credentials: {}, allowedSenders: [], seen: [] };
+  return { version: 1, revision: 0, enabled: false, credentials: {}, seen: [] };
 }
 
 function validateFields(transport: ChannelTransport, cfg: ChannelConfig) {
   if ((cfg.groupChat || cfg.groupForwarding) && !transport.supportsGroups) throw new Error("此连接不支持群聊设置");
   if (!transport.supportsOrdinaryGroups && cfg.groupChat?.groups.some(group => group.receiveMode === "all" || group.replyMode === "model"))
     throw new Error("该平台不支持配置普通群消息收发");
-  if (cfg.ownerSenderId && !cfg.allowedSenders.includes(cfg.ownerSenderId)) throw new Error("本人账号不在允许名单中");
   if (Object.keys(cfg.credentials).some(k => !transport.fields.some(f => f.key === k))) {
     throw new Error("连接配置包含未知字段");
   }
@@ -105,17 +103,13 @@ export function updateConfig(transport: ChannelTransport, before: ChannelConfig,
     else if (!field.secret) delete credentials[k];
   }
   const changed = transport.fields.some(f => credentials[f.key] !== before.credentials[f.key]);
-  // 机器人的用户 ID 可能只在当前应用内有效。换应用或清空密钥时不得继承旧名单。
+  // 换应用后不能继承原机器人的身份。
   const newApp = transport.fields.some(f => !f.secret && before.credentials[f.key] !== credentials[f.key]);
   if (newApp && transport.fields.some(f => f.secret && before.credentials[f.key] && credentials[f.key] && !change.values[f.key])) {
     throw new Error("更换机器人时请同时更新或清除原密钥");
   }
   const replaced = Object.keys(before.credentials).length > 0 && (clearing.size > 0 || newApp || (transport.id === "weixin" && changed));
-  if (replaced && before.allowedSenders.length && change.allowedSenders.length) {
-    throw new Error("更换机器人时请先清空允许的发信人，再为新账号重新授权");
-  }
-  const ownerSenderId = change.ownerSenderId ?? (before.ownerSenderId && change.allowedSenders.includes(before.ownerSenderId)
-    ? before.ownerSenderId : undefined);
+  const ownerSenderId = change.ownerSenderId ?? (replaced ? undefined : before.ownerSenderId);
   if (replaced && ownerSenderId) throw new Error("更换机器人后请重新绑定本人账号");
   let profiles = before.groupChat;
   if (change.groupChat) {
@@ -143,7 +137,7 @@ export function updateConfig(transport: ChannelTransport, before: ChannelConfig,
     groupChat: replaced ? undefined : profiles,
     ownerSenderId: ownerSenderId || undefined,
     pairingSenderId: replaced || ownerSenderId ? undefined : before.pairingSenderId,
-    allowedSenders: [...new Set(change.allowedSenders)], cursor: changed ? undefined : before.cursor,
+    cursor: changed ? undefined : before.cursor,
     seen: replaced ? [] : before.seen };
   validateFields(transport, next);
   return next;

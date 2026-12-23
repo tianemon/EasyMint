@@ -15,7 +15,7 @@ export type SpokenCursor = {lineId:string;offset:number};
 
 /** The cursor walks a stable, provenance-filtered snapshot backwards. Text in
  * each returned page is chronological, and a long line can span pages. */
-export function spokenPage(lines:ReturnType<typeof voiceLines>,before?:SpokenCursor,pageChars=12_000) {
+export function spokenPage(lines:ReturnType<typeof voiceLines>,before?:SpokenCursor,pageChars=Infinity) {
   let index=before?lines.findIndex(line=>line.lineId===before.lineId):lines.length-1;
   let end=before?.offset??lines[index]?.text.length??0;
   if(before&&(index<0||end<0||end>(lines[index]?.text.length??0)))throw new Error("通话原文的续读位置无效。");

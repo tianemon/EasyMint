@@ -20,6 +20,7 @@ it("saves, reloads, and clears a host-scoped local voice key without accessing O
     const saved=store.change(instanceId,{provider:"openai",action:"save",apiKey:key,instanceId});
     expect(saved).toMatchObject({configured:true,voice:"default",scope:"local",instanceId});
     expect(JSON.stringify(saved)).not.toContain(key);
+    expect(()=>store.change(instanceId,{provider:"openai",action:"save",apiKey:"sk-SECOND-FIXTURE",instanceId,addOnly:true})).toThrow("未覆盖");
     const file=path.join(dir,"mibo-live-local-"+suffix);
     expect(JSON.parse(readFileSync(file,"utf8")).openai.apiKey).toBe(key);
     if(process.platform!=="win32")expect(statSync(file).mode & 0o777).toBe(0o600);

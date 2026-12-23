@@ -33,10 +33,9 @@ function resolveMiBoGuardVersion(requested=process.env.MIBO_GUARD_BUILD_VERSION)
   throw new Error("Invalid MiBo guard DEV version: "+version);
 }
 
-async function packageMiBo(entry = path.join(project, "app/main/dist/mibo-host.cjs"), requested, guardVersion=resolveMiBoGuardVersion()) {
+async function packageMiBo(entry = path.join(project, "app/main/dist/mibo-host.cjs"), requested, guardVersion=resolveMiBoGuardVersion(), reuse) {
   const version = resolveMiBoVersion(requested);
   if(valid(guardVersion)!==guardVersion||!/^\d+\.\d+\.\d+(?:-(?:dev|rc)\.[1-9]\d*)?$/u.test(guardVersion))throw new Error("Invalid MiBo guard build version");
-  const { TarArchive } = await import("archiver");
   const files = [];
   function add(file, name, mode = 0o644) {
     const bytes = mode === 0o755 && (name === "mibo" || name === "install.sh")
@@ -74,9 +73,22 @@ async function packageMiBo(entry = path.join(project, "app/main/dist/mibo-host.c
     name:"runtime-components.json",mode:0o644 });
   const hash = createHash("sha256");
   for (const { bytes, name, mode } of files) hash.update(JSON.stringify([name, mode, bytes.length])).update(bytes);
-  files.push({ bytes: Buffer.from(`${version}-${hash.digest("hex").slice(0, 12)}\n`), name: "runtime-id", mode: 0o644 });
+  const inputHash = hash.digest("hex");
+  files.push({ bytes: Buffer.from(`${version}-${inputHash.slice(0, 12)}\n`), name: "runtime-id", mode: 0o644 });
 
   const output = path.join(path.dirname(entry), "mibo-deploy.tar.gz");
+  if (reuse) {
+    // Use the actual archive inputs, including executable modes, generated
+    // manifests, nested resources and deletions. Validate both outputs.
+    const { filesHash } = require("./build-cache.cjs");
+    await reuse("mibo-archive", [inputHash, process.version, filesHash([__filename])],
+      [output, path.join(path.dirname(entry), "mibo-release.json")], () => writeArchive(files, output, version, guardVersion));
+  } else await writeArchive(files, output, version, guardVersion);
+  return output;
+}
+
+async function writeArchive(files, output, version, guardVersion) {
+  const { TarArchive } = await import("archiver");
   const staging = `${output}.${randomUUID()}.tmp`;
   const archive = new TarArchive({ gzip: true });
   const written = pipeline(archive, fs.createWriteStream(staging, { mode: 0o644 }));
@@ -86,8 +98,7 @@ async function packageMiBo(entry = path.join(project, "app/main/dist/mibo-host.c
     const sha256 = createHash("sha256").update(fs.readFileSync(staging)).digest("hex");
     fs.renameSync(staging, output);
     fs.writeFileSync(staging, JSON.stringify({schema:2,version,sha256,guardVersion})+"\n", {mode:0o644});
-    fs.renameSync(staging,path.join(path.dirname(entry),"mibo-release.json"));
-    return output;
+    fs.renameSync(staging,path.join(path.dirname(output),"mibo-release.json"));
   } catch (error) {
     archive.destroy();
     await written.catch(() => {});

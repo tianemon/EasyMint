@@ -1,3 +1,4 @@
+import { GenerationSource } from '../core/generated-images';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { Dispatch, SetStateAction } from 'react';
 import type {
@@ -193,6 +194,12 @@ export default function App(): React.ReactElement {
   }, []);
 
   const credential = useMemo(() => devices.find((item) => item.pcId === activePcId) ?? null, [activePcId, devices]);
+  const imageSource = useMemo(() => {
+    if (!client || !project || !session || connection !== 'connected') return null;
+    return (callId: string) => client.command<string[]>('session.generatedImages', {
+      projectId: project.id, sessionId: session.sessionId, data: {callId},
+    });
+  }, [client, connection, project?.id, session?.sessionId]);
   const activeSessionId = session?.sessionId ?? DRAFT_SESSION_ID;
   const active = runtime[activeSessionId] ?? EMPTY_RUNTIME;
   const {
@@ -491,7 +498,11 @@ export default function App(): React.ReactElement {
   }), [activeTurn, migrateRuntime, patchRuntime, updateMintStatus]);
 
   const remoteStore = useMemo<RemoteEventsStore>(() => ({
-    patchRuntime, setMintStatus: updateMintStatus, syncBackground, emitShellChunk,
+    patchRuntime, setModels, setMintStatus: updateMintStatus, syncBackground, emitShellChunk,
+    // Provider changes are global. Keep the rest of each session's runtime intact.
+    resetSessionModels: (model) => setRuntime(current => Object.fromEntries(
+      Object.entries(current).map(([id, state]) => [id, { ...state, model }]),
+    )),
   }), [emitShellChunk, patchRuntime, syncBackground, updateMintStatus]);
 
   const actions = useSessionActions({
@@ -673,13 +684,13 @@ export default function App(): React.ReactElement {
     onOpenArchive={() => setArchiveOpen(true)} onBack={goBack} onSwitchProject={() => void refreshProjects()}
     onOpenSession={(item) => void actions.openSession(item)} onLongPressSession={openSessionMenu}
     onNewSession={() => void actions.startNewSession()} />;
-  else content = <ChatScreen key={activeSessionId} title={session?.title ?? t('app.newSession')} connection={connection} messages={messages as DisplayMessage[]}
+  else content = <GenerationSource.Provider value={imageSource}><ChatScreen key={activeSessionId} title={session?.title ?? t('app.newSession')} connection={connection} messages={messages as DisplayMessage[]}
     pendingAsk={pendingAsk} onAnswerSubmit={submitAsk}
     backgroundShells={backgroundShells} backgroundAgents={backgroundAgents}
     onOpenShellOutput={(shell) => setViewingShell({ id: shell.id, command: shell.command })}
     onStopShell={(shellId) => void actions.stopShell(shellId)}
     onStopAgent={(delegationId, taskIndex) => void actions.stopAgent(delegationId, taskIndex)}
-    running={running} mintStatus={mintStatus} mintIcon={mintIcon} composer={composer} onBack={goBack} />;
+    running={running} mintStatus={mintStatus} mintIcon={mintIcon} composer={composer} onBack={goBack} /></GenerationSource.Provider>;
 
   return (
     <div className="app">

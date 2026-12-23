@@ -179,9 +179,22 @@ describe("native AI full SDK pipeline", () => {
     imageApi.generateImages.mockResolvedValue({ provider: "image-provider", model: "image", output: [{ type: "image", mimeType: "image/png", data: png }], stopReason: "stop", usage: {
       input: 1, output: 2, cacheRead: 0, cacheWrite: 0, totalTokens: 3, cost: { input: 0, output: 0.04, cacheRead: 0, cacheWrite: 0, total: 0.04 },
     } });
-    faux.setResponses([fauxAssistantMessage(fauxToolCall("generate_image", { prompt: "draw", output_path: "asset" }), { stopReason: "toolUse" }), fauxAssistantMessage("saved")]);
+    let declaration: unknown;
+    faux.setResponses([context => {
+      declaration = context.messages.flatMap(m => m.role === "system" ? m.toolsAdded ?? [] : [])
+        .find(tool => tool.name === "generate_image");
+      return fauxAssistantMessage(fauxToolCall("generate_image", { prompt: "draw", output_path: "asset" }), { stopReason: "toolUse" });
+    }, fauxAssistantMessage("saved")]);
     const session = await create("strong", createImageGenerationTool(root, store, async () => ({ behavior: "allow" })));
     await session.prompt("draw an image");
+    expect(declaration).toMatchObject({
+      description: expect.stringContaining("reference_paths"),
+      parameters: { required: ["prompt"], additionalProperties: false, properties: {
+        reference_paths: { description: expect.stringContaining("首张") },
+        preset: { description: expect.stringContaining("空字符串") },
+        size: { description: expect.stringContaining("1080p") },
+      } },
+    });
     expect(fs.existsSync(path.join(root, "asset.png"))).toBe(true);
     expect(session.getSessionStats().cost).toBeCloseTo(0.04);
     const results = session.messages.filter(message => message.role === "toolResult" && message.toolName === "generate_image");
@@ -190,4 +203,30 @@ describe("native AI full SDK pipeline", () => {
     if (result?.role !== "toolResult") throw new Error("Missing persisted image result");
     expect(result.usage?.cost.total).toBe(0.04);
   });
+});
+
+it("updates DeepSeek tools on the same conversation without an image capability prompt", async () => {
+  const {runtime,root,loader,settings,faux}=await setup();
+  const model=runtime.getModel("deepseek","deepseek-flash")!;
+  const {miBoImageTools}=await import("./mibo-images");
+  const manager=SessionManager.inMemory(root);
+  const bodies: string[][]=[];
+  const fetch:typeof globalThis.fetch=async(input,init)=>{
+    const body=await new Request(input,init).json();
+    bodies.push((body.tools??[]).map((t:any)=>t.function.name));
+    return new Response('data: {"choices":[{"index":0,"delta":{"role":"assistant","content":"ok"},"finish_reason":"stop"}]}\n\ndata: [DONE]\n\n',{headers:{"content-type":"text/event-stream"}});
+  };
+  for(const [enabled,text] of [[false,"画一张竖屏壁纸"],[true,"按刚才的要求生成吧"],[false,"现在有哪些工具？"]] as const){
+    const customTools=enabled?miBoImageTools({} as never):[];
+    const {session}=await createAgentSession({cwd:root,agentDir:root,modelRuntime:runtime,
+      model:runtime.getModel("fixture","strong"),sessionManager:manager,settingsManager:settings,resourceLoader:loader,
+      customTools,tools:customTools.map(t=>t.name)});
+    sessions.push(session);
+    faux.setResponses([async context=>{
+      await runtime.streamSimple(model,context,{fetch,apiKey:"offline"}).result();
+      return fauxAssistantMessage("我没有生图工具。");
+    }]);
+    await session.prompt(text);
+  }
+  expect(bodies.map(names=>names.filter(name=>name.includes("image")))).toEqual([[],["list_image_models","generate_image"],[]]);
 });

@@ -456,3 +456,28 @@ it("flags a changed project directory before work and does not replay an interru
   expect(restored.list()[0].runs[0].state).toBe("interrupted");
   expect(f.execute).toHaveBeenCalledTimes(1);
 });
+
+it("lists every owned schedule and selects its history by count, interval or run ID",async()=>{
+  vi.doMock("electron",()=>({app:{},ipcMain:{},BrowserWindow:{}}));
+  const {createAssistantScheduleReadTool}=await import("./tool");
+  const f=setup(), service=f.open();
+  const origin={kind:"mintbot",generation:"fixture",requestId:"source"} as const;
+  const plan=service.createForBot({...reminder,schedule:{repeat:"interval",intervalMinutes:1,timeZone:"Asia/Shanghai"}},origin,"repeat");
+  await vi.advanceTimersByTimeAsync(4*60_000);
+  for(let i=0;i<16;i++)service.createForBot({...reminder,title:"清单 "+i},origin,"other-"+i);
+  const tool=await createAssistantScheduleReadTool(service,origin.generation);
+  const read=async(params:object)=>{
+    const result=await tool.execute("read",params,undefined,undefined,{} as never);
+    return JSON.parse((result.content[0] as {text:string}).text);
+  };
+  const id=plan.id;
+  expect(await read({})).toHaveLength(17);
+  expect(await read({query:"清单"})).toHaveLength(16);
+  expect(await read({id})).toMatchObject({hasMore:true,runs:[expect.anything(),expect.anything(),expect.anything()]});
+  const {runs}=await read({id,all:true});
+  expect(runs).toHaveLength(4);
+  expect((await read({id,limit:1})).runs).toEqual(runs.slice(0,1));
+  expect((await read({id,runId:runs[3].id})).runs).toEqual([runs[3]]);
+  expect((await read({id,from:new Date(runs[3].scheduledAt).toISOString(),until:new Date(runs[1].scheduledAt).toISOString()})).runs).toEqual(runs.slice(2));
+  expect(service.readRuns(id,"foreign",{})).toBeUndefined();
+});

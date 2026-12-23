@@ -150,7 +150,7 @@ function ImageViewer_({ view, onClose, onOpenSource }: { view: ImageViewerState 
         src={view.src}
         alt={view.name ?? uiText("ui.ImageViewer.imagePreview")}
         draggable={false}
-        className={`${imageSize} object-contain rounded-[var(--radius-lg)] border border-border shadow-2xl select-none ${view.fitToWindow ? "" : cursor}`}
+        className={`${imageSize} object-contain rounded-[var(--radius-lg)] shadow-2xl select-none ${view.fitToWindow ? "" : cursor}`}
         style={{
           transform: `translate(${offset.x}px, ${offset.y}px) scale(${scale})`,
           transformOrigin: "center center",
@@ -175,7 +175,7 @@ function ImageViewer_({ view, onClose, onOpenSource }: { view: ImageViewerState 
       {sourcePath && (
         <button
           type="button"
-          className="absolute top-4 right-16 h-9 px-3 rounded-full bg-surface-elevated/90 border border-border text-xs text-text-secondary hover:text-text-primary hover:bg-surface-hover shadow-lg transition-colors flex items-center gap-1.5"
+          className="absolute top-4 right-16 h-9 px-3 rounded-full bg-surface-elevated/90 text-xs text-text-secondary hover:text-text-primary hover:bg-surface-hover shadow-lg transition-colors flex items-center gap-1.5"
           onClick={(e) => { e.stopPropagation(); onOpenSource?.(sourcePath); }}
         >
           <CodeXml size={13} aria-hidden="true" />
@@ -183,17 +183,17 @@ function ImageViewer_({ view, onClose, onOpenSource }: { view: ImageViewerState 
       )}
       <button
         type="button"
-       
-        className="absolute top-4 right-4 w-9 h-9 rounded-full bg-surface-elevated/90 border border-border text-text-secondary hover:text-text-primary hover:bg-surface-hover shadow-lg transition-colors flex items-center justify-center"
+        aria-label={uiText("common.close")}
+        className="absolute top-4 right-4 w-9 h-9 rounded-full bg-surface-elevated/90 text-text-secondary hover:text-text-primary hover:bg-surface-hover shadow-lg transition-colors flex items-center justify-center"
         onClick={(e) => { e.stopPropagation(); onClose(); }}
       >
         <X size={15} aria-hidden="true" />
       </button>
       {/* 底部信息条:文件名 · 原始尺寸 · 缩放提示/比例(纯展示,pointer-events 穿透点击即关闭) */}
-      <div className="absolute bottom-4 left-1/2 -translate-x-1/2 max-w-[80vw] flex items-center gap-1.5 px-3.5 py-1.5 rounded-full bg-surface-elevated/90 border border-border shadow-lg text-xs text-text-secondary pointer-events-none">
+      <div className="absolute bottom-4 left-1/2 -translate-x-1/2 max-w-[80vw] flex items-center gap-1.5 px-3.5 py-1.5 rounded-full bg-surface-elevated/90 shadow-lg text-xs text-text-secondary pointer-events-none">
         {view.name && <span className="truncate">{view.name}</span>}
         {natural && natural.w > 0 && (
-          <span className="shrink-0 tabular-nums">
+          <span className="min-w-0 truncate tabular-nums">
             {view.name ? "· " : ""}{natural.w}×{natural.h}
             {!view.fitToWindow && (scale === 1 ? uiText("ui.ImageViewer.scrollToZoomDoubleClickFor1") : ` · ${Math.round(scale * 100)}%`)}
           </span>

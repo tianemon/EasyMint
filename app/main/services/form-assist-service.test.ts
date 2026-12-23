@@ -14,14 +14,14 @@ const reply = (text: string) => fauxAssistantMessage(text);
 const deferred = <T>() => { let resolve!: (value: T) => void; const promise = new Promise<T>(yes => { resolve = yes; }); return { promise, resolve }; };
 
 describe("tool-free form assistance", () => {
-  it("uses the configured model with one bounded request and no tools or conversation state", async () => {
+  it("uses the configured model with one request and no tools or conversation state", async () => {
     const completeSimple = vi.fn(async () => reply("  folder-name  ")), report = vi.fn();
     const service = new FormAssistService(async () => ({ model, runtime: { completeSimple } }), report);
     expect(await service.run(1, request)).toBe("folder-name");
     const [usedModel, context, options] = completeSimple.mock.calls[0]! as unknown as [Model<Api>, Context, ModelsSimpleStreamOptions];
     expect(usedModel).toBe(model); expect(context.systemPrompt).toBe(FORM_ASSIST_SYSTEM_PROMPT);
     expect(context.messages).toHaveLength(1); expect(context.tools).toBeUndefined();
-    expect(options.maxTokens).toBe(256); expect(FORM_ASSIST_SYSTEM_PROMPT.length).toBeLessThan(300);
+    expect(options.maxTokens).toBeUndefined(); expect(FORM_ASSIST_SYSTEM_PROMPT.length).toBeLessThan(300);
     expect(report).toHaveBeenCalledWith(expect.objectContaining({ kind: "directory-name", activeToolCount: 0 }));
   });
 

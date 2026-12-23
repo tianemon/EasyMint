@@ -1,3 +1,4 @@
+import {guidanceText,includesGuidance} from "./mintbot-inbox";
 import { randomUUID } from "node:crypto";
 import type { SessionEntry } from "@earendil-works/pi-coding-agent";
 import type { MintBotMessage, MintBotTaskRun } from "../../shared/mintbot";
@@ -61,49 +62,53 @@ export function projectOutcome(entries: SessionEntry[], runId: string): {outcome
 }
 
 /** Attach only to the specific launch that received this task. Guidance enters its next
- * provider request. It never enters Pi's cross-turn user queue or starts an idle prompt. */
+ * provider request through Pi steering. Never start an idle prompt. */
 export function attachProjectTurn(task: MintBotTaskRun, ledger: MintBotHandoff,
   controls: Map<string,ProjectTurnControl>, changed: () => void, alreadyRunning = false): SessionTurnAttachment {
   return (session, control) => {
     if (task.sessionId && task.sessionId !== session.sessionId) throw new Error("目标会话未能恢复。");
     const agent = session.agent;
     const manager = session.sessionManager;
-    const oldTransform = agent.transformContext, oldPayload = agent.onPayload, oldResponse = agent.onResponse;
-    let prepared: {scope:RequestScope; marker:string} | undefined, attempt: string | undefined;
-    let basis = 1, settled = false;
-    const transform: NonNullable<typeof oldTransform> = async (messages, signal) => {
-      const original = oldTransform ? await oldTransform(messages,signal) : messages;
-      if (!control.live() || settled) return original;
-      const scope = ledger.scope(task.runId);
-      prepared = {scope, marker: "mintbot-guidance-" + randomUUID()};
-      attempt = undefined;
-      basis = scope.entries.length ? 0 : 1;
-      if (!scope.entries.length) return original;
-      return [...original,{role:"custom",customType:"mintbot-turn-guidance",display:false,timestamp:Date.now(),
-        content: prepared.marker + "\n用户对当前任务的追加要求：" + JSON.stringify(scope.entries.map(e=>({kind:e.kind,version:e.version,text:e.text})))}];
+    const oldPayload=agent.onPayload,oldResponse=agent.onResponse;
+    let prepared:RequestScope|undefined,attempt:string|undefined;
+    let basis=1,settled=false;
+    let steeredThrough=1;
+    const deliver=()=>{
+      if(settled||!control.live()||!session.isStreaming)return;
+      const scope=ledger.scope(task.runId);
+      const entries=scope.entries.filter(e=>e.version>steeredThrough);
+      if(!entries.length)return;
+      steeredThrough=scope.version;
+      void session.sendCustomMessage({customType:"mintbot-turn-guidance",display:false,
+        details:{runId:task.runId,version:scope.version},content:"用户对当前任务的追加要求："+entries.map(guidanceText).join("\n")},
+        {deliverAs:"steer"}).catch(error=>console.warn("[MiBo] 项目追加未送达",error));
     };
+    const unsubscribe=ledger.watchIntake(task.runId,deliver);
     const payload: NonNullable<typeof oldPayload> = async (value,model) => {
       const replacement = await oldPayload?.(value,model);
       attempt = undefined;
-      if (!settled && control.live() && prepared?.scope.entries.length && JSON.stringify(replacement ?? value)?.includes(prepared.marker)) {
-        attempt = randomUUID(); ledger.receipt(task.runId,attempt,prepared.scope,false);
+      if(settled||!control.live())return replacement;
+      prepared=ledger.scope(task.runId);
+      if (prepared.entries.length && includesGuidance(replacement??value,prepared)) {
+        attempt = randomUUID(); ledger.receipt(task.runId,attempt,prepared,false);
       }
       return replacement;
     };
     const response: NonNullable<typeof oldResponse> = async (result,model) => {
       await oldResponse?.(result,model);
       if (!settled && prepared && attempt && control.live() && result.status >= 200 && result.status < 300) {
-        basis = prepared.scope.version;
-        ledger.receipt(task.runId,attempt,prepared.scope,true);
+        basis = prepared.version;
+        ledger.receipt(task.runId,attempt,prepared,true);
       }
     };
     manager.appendCustomEntry(begin, {source:"mintbot",taskId:task.id,runId:task.runId,requestId:task.requestId});
     ledger.transition({runId:task.runId,sessionId:session.sessionId,state:"running"});
     controls.set(task.runId,control);
-    agent.transformContext=transform; agent.onPayload=payload; agent.onResponse=response;
+    agent.onPayload=payload; agent.onResponse=response;
     const finish = (aborted:boolean, certain:boolean) => {
       if (settled) return;
       settled = true;
+      unsubscribe();
       controls.delete(task.runId);
       if (!control.owns()) {
         ledger.transition({runId:task.runId,state:"interrupted",error:"原回合已释放，交付待核对。"});
@@ -120,6 +125,7 @@ export function attachProjectTurn(task: MintBotTaskRun, ledger: MintBotHandoff,
     let startedUser = alreadyRunning, stageCount = 0;
     const off = session.subscribe(event => {
       if (settled || !control.owns()) return;
+      if(event.type==="agent_start")deliver();
       if (event.type === "message_start" && event.message.role === "user") {
         // Pi may consume a person's queued question before agent_settled. Close at the
         // boundary before that question is written into the ordinary session's history.
@@ -130,9 +136,9 @@ export function attachProjectTurn(task: MintBotTaskRun, ledger: MintBotHandoff,
         if (stage) ledger.report(task.runId,basis,`assistant-text:${++stageCount}`,"finding",stage,attempt,undefined,"worker");
       } else if (event.type === "agent_settled") finish(event.aborted,true);
     });
+    if(alreadyRunning)deliver();
     return aborted => {
       off();
-      if (agent.transformContext===transform) agent.transformContext=oldTransform;
       if (agent.onPayload===payload) agent.onPayload=oldPayload;
       if (agent.onResponse===response) agent.onResponse=oldResponse;
       finish(aborted,false);

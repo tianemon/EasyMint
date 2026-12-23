@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { afterEach, expect, it, vi } from "vitest";
 import { groupReferenceLimits } from "../../../shared/mibo-group-resources";
 import { submitGroupFeedback } from "./group-feedback";
-import { groupReferenceIds, searchGroupReferences, uploadGroupReference } from "./group-references";
+import { groupReferenceIds, readGroupReference, searchGroupReferences, uploadGroupReference } from "./group-references";
 import { MiBoChannelManager } from "./manager";
 import { ChannelStore } from "./storage";
 import type { ChannelOptions, ChannelTransport } from "./types";
@@ -62,7 +62,7 @@ it("accepts only bounded, manager-selected text in a verified group and returns 
   expect(view.references).toEqual([{ id: expect.any(String), name: upload.name, bytes: Buffer.byteLength(upload.text) }]);
   expect(JSON.stringify([view, manager.read(owner)])).not.toContain("原包装");
   expect(() => manager.groupResources({ ...upload, text: "replace" }, owner)).toThrow();
-  expect(searchGroupReferences(store, ref, "怎么退货")).toEqual([{ name: upload.name, excerpt: upload.text }]);
+  expect(searchGroupReferences(store, ref, "怎么退货")).toMatchObject([{ name: upload.name, excerpt: upload.text }]);
   expect(searchGroupReferences(store, ref, "退货的流程是什么？")).toHaveLength(1);
   expect(searchGroupReferences(store, ref, "RETURNS")).toHaveLength(1);
   expect(searchGroupReferences(store, ref, "没有匹配")).toEqual([]);
@@ -109,9 +109,20 @@ it("caps the number of documents and limits excerpts even in a long document wit
   for (let i = 0; i < groupReferenceLimits.files; i++) uploadGroupReference(store, ref, i + ".txt", text);
   expect(() => uploadGroupReference(store, ref, "extra.txt", text)).toThrow();
   const hits = searchGroupReferences(store, ref, "分期支付");
-  expect(hits).toHaveLength(4);
+  expect(hits.length).toBeGreaterThan(4);
+  expect(searchGroupReferences(store,ref,"分期支付",2)).toEqual(hits.slice(0,2));
+  expect(readGroupReference(store,ref,hits[0]!.documentId)?.text).toEqual(text);
+  expect(readGroupReference(store,{...ref,groupId:"other"},hits[0]!.documentId)).toBeUndefined();
   for (const { excerpt } of hits) {
     expect(excerpt).toContain("分期支付");
     expect(excerpt.length).toBeLessThanOrEqual(520);
   }
+});
+
+it("finds complete long phrases and terms beyond the previous keyword cutoff",()=>{
+  const {store,ref}=fixture();
+  const phrase="资料".repeat(300)+"终点";
+  uploadGroupReference(store,ref,"long.txt","首".repeat(333)+phrase+" tailword");
+  expect(searchGroupReferences(store,ref,phrase)[0]?.excerpt).toContain(phrase);
+  expect(searchGroupReferences(store,ref,Array.from({length:30},(_,i)=>"word"+i).join(" ")+" tailword")).not.toHaveLength(0);
 });

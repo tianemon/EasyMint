@@ -91,7 +91,7 @@ export function ContextMenu({ menu, onClose, keyboard = false, borderless = fals
       data-anchored={menu.anchor ? "" : undefined}
       data-overlay-escape={ownsEscape ? "true" : undefined}
       data-context-menu
-      className={`fixed z-dropdown w-max max-w-[calc(100vw-8px)] max-h-[calc(100vh-8px)] py-0 overflow-x-hidden overflow-y-auto rounded-[var(--radius-lg)] bg-surface-elevated shadow-xl ${borderless ? "" : "border border-border"}`}
+      className={`fixed z-dropdown w-max max-w-[calc(100vw-8px)] max-h-[calc(100vh-8px)] py-0 overflow-x-hidden overflow-y-auto rounded-[var(--radius-lg)] bg-surface-elevated shadow-xl ${borderless ? "em-flat-menu" : "border border-border"}`}
       style={position}
       onContextMenu={(e) => e.preventDefault()}
     >

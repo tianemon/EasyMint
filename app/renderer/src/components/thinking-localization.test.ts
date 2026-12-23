@@ -9,7 +9,7 @@ vi.mock("./AgentBar", () => ({ AgentBar: () => null }));
 vi.mock("./ShellBar", () => ({ ShellBar: () => null }));
 vi.stubGlobal("window", { electronAPI: { platform: "darwin", settings: { webAccess: {} } } });
 const { ChatInput } = await import("./ChatInput");
-const { ProvidersTab } = await import("./settings/ProvidersTab");
+const { ChatTab } = await import("./settings/ChatTab");
 
 function props(level: string): ComponentProps<typeof ChatInput> {
   return {
@@ -63,7 +63,7 @@ describe("thinking level labels in the real chat input", () => {
 
   it("uses the same translated label in global thinking settings", async () => {
     await uiI18n.changeLanguage("en");
-    const html = renderToStaticMarkup(createElement(ProvidersTab));
+    const html = renderToStaticMarkup(createElement(ChatTab));
     expect(html).toContain(">Medium</span>");
     expect(html).not.toContain(">中</span>");
   });

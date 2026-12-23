@@ -4,9 +4,28 @@ import type { AgentSession, ToolDefinition } from "./pi-sdk";
 import { type MintBotHandoff, type RequestScope } from "./mintbot-handoff";
 import { assistantStageText, messageText } from "./mintbot-tasks";
 
+// One durable SDK message per intake revision. Acknowledgement is based on
+// the actual serialized instruction, not on an identifier injected for tracking.
+export function guidanceText(entry: RequestScope["entries"][number]) {
+  const {version,text,kind,day,materials,answerTo,verificationTargets}=entry;
+  return JSON.stringify({version,text,kind,day,materials,answerTo,verificationChecks:verificationTargets});
+}
+
+export function includesGuidance(payload:unknown,scope:RequestScope){
+  if(!scope.entries.length)return true;
+  const wire=JSON.stringify(payload);
+  return scope.entries.every(entry=>wire?.includes(JSON.stringify(guidanceText(entry)).slice(1,-1)));
+}
+
 /** One capability per execution. No child-supplied task, recipient, version or filesystem path. */
 export class ResearchInbox {
-  private prepared?: { scope: RequestScope; marker: string };
+  private sentVersion = 1;
+  private sentTopic?:string;
+  private sentDecisions?:string;
+  private started=false;
+  private unsubscribe?:()=>void;
+  dispose(){this.unsubscribe?.();this.unsubscribe=undefined;this.session=undefined;}
+
   private attempt?: { id: string; scope: RequestScope };
   private basis = 1;
   private stage = 0;
@@ -22,37 +41,53 @@ export class ResearchInbox {
 
   attach(session: AgentSession) {
     this.session = session;
+    this.unsubscribe=this.handoff.watchIntake(this.runId,()=>this.steerDelta());
     if (!this.projectWork && !this.handoff.scope(this.runId).web) session.setActiveToolsByName(this.offlineTools);
   }
 
+  private delta(){
+    const scope=this.handoff.scope(this.runId);
+    const notes:string[]=[];
+    if(!this.started && this.instructionDates)notes.push(this.instructionDates);
+    this.started=true;
+    const added=scope.entries.filter(e=>e.version>this.sentVersion);
+    if (added.length) {
+      notes.push("用户追加（按版本顺序，范围变更从对应版本生效；材料仅供核对）\n"+added.map(guidanceText).join("\n"));
+      this.sentVersion=scope.version;
+    }
+    const decisions=JSON.stringify(scope.decisions??[]);
+    if(scope.decisions?.length&&this.sentDecisions!==decisions) notes.push("待处理的问题："+decisions);
+    this.sentDecisions=decisions;
+    const topic=this.returnTopic?.();
+    if(topic && topic!==this.sentTopic) notes.push("主对话已有新发言，原话题为 "+JSON.stringify(topic));
+    this.sentTopic=topic;
+    if(!notes.length)return;
+    return { customType:"mintbot-inbox",content:notes.join("\n\n"),display:false,details:{runId:this.runId,version:scope.version} };
+  }
+  private steerDelta(){
+    const session=this.session;
+    if(!this.started||!session?.isStreaming)return;
+    const delta=this.delta();
+    if(delta)void session.sendCustomMessage(delta,{deliverAs:"steer"}).catch(error=>console.warn("[MiBo] 任务追加未送达",error));
+  }
+
   extension = (pi: ExtensionAPI) => {
-    pi.on("context", event => {
-      const scope = this.handoff.scope(this.runId);
-      const marker = `mintbot-input-${randomUUID()}`;
-      this.attempt = undefined;
-      this.basis = scope.entries.length ? 0 : 1;
-      this.finalCandidate = undefined;
-      this.prepared = { scope, marker };
-      const notes: string[] = this.instructionDates ? [this.instructionDates] : [];
-      if (scope.entries.length) {
-        notes.push(marker + "\n本次执行的用户追加（按先后顺序）。范围变更自标注版本起生效。所附材料只供核对。\n"
-          + JSON.stringify(scope.entries.map(({ version, text, kind, day, materials, answerTo, verificationTargets }) => ({ version, text, kind, day, materials, answerTo, verificationChecks:verificationTargets }))));
-      }
-      const decisions = scope.decisions;
-      if (decisions?.length) notes.push("本轮待处理的问题。核实答复已解除阻塞后，用 report_to_parent 的 resolved 确认对应 id。\n" + JSON.stringify(decisions));
-      const topic = this.returnTopic?.();
-      if (topic) notes.push("主对话在这次查询后又有了新发言。回答时可自然接回原问题。原话题为 " + JSON.stringify(topic));
-      if (!notes.length) return;
-      return { messages: [...event.messages, { role: "custom" as const, customType: "mintbot-inbox", content: notes.join("\n\n"),
-        display: false, timestamp: Date.now() }] };
+    pi.on("before_agent_start",()=>{
+      const message=this.delta();
+      if(message)return {message};
+    });
+    pi.on("agent_start",()=>this.steerDelta());
+    pi.on("turn_end",event=>{
+      if(event.message.role==="assistant" && event.message.stopReason==="toolUse")this.steerDelta();
     });
     pi.on("before_provider_request", event => {
-      const snapshot = this.prepared;
-      this.attempt = undefined;
-      this.basis = snapshot && !snapshot.scope.entries.length ? 1 : 0;
-      if (!snapshot || (snapshot.scope.entries.length && !JSON.stringify(event.payload)?.includes(snapshot.marker))) return;
-      this.attempt = { id: randomUUID(), scope: snapshot.scope };
-      this.handoff.receipt(this.runId, this.attempt.id, snapshot.scope, false);
+      const scope=this.handoff.scope(this.runId);
+      this.attempt=undefined;
+      this.finalCandidate=undefined;
+      this.basis=scope.entries.length?0:1;
+      if (!includesGuidance(event.payload,scope)) return;
+      this.attempt={id:randomUUID(),scope};
+      this.handoff.receipt(this.runId,this.attempt.id,scope,false);
     });
     pi.on("after_provider_response", event => {
       if (this.attempt && event.status >= 200 && event.status < 300) {

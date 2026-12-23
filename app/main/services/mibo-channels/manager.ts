@@ -1,4 +1,4 @@
-import { miboConnectionLimits, validMiBoSenderId } from "../../../shared/mibo-connections";
+import { validMiBoSenderId } from "../../../shared/mibo-connections";
 import { randomUUID } from "node:crypto";
 import { z } from "zod";
 import type { MiBoGroupTraffic, MiBoHostConnections, MiBoChannelView } from "../../../shared/mibo-connections";
@@ -87,13 +87,11 @@ export class MiBoChannelManager {
         !channel.config.enabled || channel.config.ownerSenderId || runtime.activity.status !== "connected") {
       throw new Error(revisionError);
     }
-    const allowedSenders = [...new Set([...channel.config.allowedSenders, sender])];
-    if (allowedSenders.length > miboConnectionLimits.senders) throw new Error("允许名单已满");
     const next = updateConfig(channel.transport, { ...channel.config,
       seen: [...runtime.recentFingerprints(), fingerprint].slice(-256),
     }, {
       instanceId: this.instanceId, revision: channel.config.revision, id: "qq",
-      enabled: true, values: {}, allowedSenders, ownerSenderId: sender,
+      enabled: true, values: {}, ownerSenderId: sender,
     });
     // This changes the caller mapping, not the QQ connection. Publish only after durable save.
     try { this.store.write("qq", next); } catch { throw new Error(writeError); }
@@ -177,8 +175,9 @@ export class MiBoChannelManager {
         if (field.secret) configuredSecrets.push(field.key);
         else values[field.key] = value;
       }
+      // Compatibility for older clients only. No guest identities are stored or accepted.
       const item: MiBoChannelView = { id, name, description, fields, values, configuredSecrets, enabled: config.enabled,
-        revision: config.revision, allowedSenders: [...config.allowedSenders], ownerSenderId: config.ownerSenderId ?? "",
+        revision: config.revision, allowedSenders: config.ownerSenderId?[config.ownerSenderId]:[], ownerSenderId: config.ownerSenderId ?? "",
         autoWake: config.autoWake !== false, ...runtime.activity,
         pairingSenderId: unreadable || id === "qq" ? undefined : runtime.pairingSender(),
         ...(id === "qq" && !unreadable && { qqPairing: runtime.qqPairing() }),
@@ -314,7 +313,7 @@ export class MiBoChannelManager {
     if(!this.chatDisplayEnabled() || !owner.clientId || !owner.canManage()) return {};
     const messages=(["qq","weixin"] as const).flatMap(id=>{
       const item=this.channels.get(id),cfg=item?.config;
-      if(!cfg?.ownerSenderId || !cfg.account || item?.unreadable || !cfg.allowedSenders.includes(cfg.ownerSenderId))return [];
+      if(!cfg?.ownerSenderId || !cfg.account || item?.unreadable)return [];
       return this.history.displayed(id,cfg.account,cfg.ownerSenderId,generation,legacyIds,limit+1);
     }).sort((a,b)=>b.timestamp-a.timestamp || (a.role===b.role ? b.ref.localeCompare(a.ref) : a.role==="assistant" ? -1 : 1));
     return {platformMessages:messages.slice(0,limit).reverse(),hasOlderPlatformMessages:messages.length>limit};
@@ -333,18 +332,13 @@ export class MiBoChannelManager {
     return this.save(input, owner, true);
   }
 
-  save(input: unknown, owner: Owner, requireQqCode = false) {
+  save(input: unknown, owner: Owner, fromClient = false) {
     this.checkOwner(owner);
     const common = defaultsChange.safeParse(input);
     if (common.success) {
       const { instanceId, revision, groupDefaults } = common.data;
       if (instanceId !== this.instanceId || revision !== this.defaults.revision) throw new Error(revisionError);
       if (this.defaultsUnreadable) throw new Error(storageError);
-      groupPolicy(groupDefaults);
-      for (const { config, unreadable, transport } of this.channels.values()) {
-        if (transport.supportsGroups && unreadable) throw new Error(storageError);
-        for (const group of config.groupChat?.groups ?? []) groupPolicy(groupDefaults, group);
-      }
       const next = { ...groupDefaults, tools: groupDefaults.tools ?? this.defaults.tools, revision: revision + 1 };
       this.checkOwner(owner);
       try { this.store.writeDefaults(next); } catch { throw new Error(writeError); }
@@ -357,9 +351,15 @@ export class MiBoChannelManager {
     if (!request.success) throw new Error("连接配置无效，请检查凭据与发信人 ID");
     const channel = this.checked(request.data.id, request.data, owner);
     const next = updateConfig(channel.transport, { ...channel.config, seen: channel.runtime.recentFingerprints() }, request.data, request.data.groupChat ? channel.runtime.availableGroups() : []);
-    if (requireQqCode && channel.transport.id === "qq" && next.ownerSenderId !== channel.config.ownerSenderId &&
+    if (fromClient && channel.transport.id === "qq" && next.ownerSenderId !== channel.config.ownerSenderId &&
         (next.ownerSenderId || next.enabled)) throw new Error("请在 QQ 私聊发送连接页的验证码");
-    for (const group of next.groupChat?.groups ?? []) groupPolicy(this.defaults, group);
+    if(fromClient && next.ownerSenderId && channel.config.ownerSenderId!==next.ownerSenderId){
+      const runtime=channel.runtime;
+      const candidate=runtime.pairingSender() ?? (runtime.activity.status==="connected" && runtime.activity.lastSenderDirect===true
+        ? runtime.activity.lastSenderId : undefined);
+      if(channel.config.ownerSenderId||candidate!==next.ownerSenderId||channel.config.account!==next.account)
+        throw new Error("请核对当前机器人的本人私聊账号后重新绑定");
+    }
     this.replace(channel, next, owner);
     return this.read(owner);
   }
@@ -447,7 +447,7 @@ export class MiBoChannelManager {
       // A missing/invalid scanner identity never authorizes a guessed sender or an old account.
       const verifiedOwner=pairingSenderId && validMiBoSenderId(pairingSenderId) ? pairingSenderId : undefined;
       const result = channelChange.safeParse({ instanceId: this.instanceId, revision, id: "weixin",
-        enabled: !!verifiedOwner, allowedSenders: verifiedOwner ? [verifiedOwner] : [],
+        enabled: !!verifiedOwner,
         ...(verifiedOwner && {ownerSenderId:verifiedOwner}), values: credentials });
       if (!result.success || !result.data.values.botToken) throw new Error("微信凭据无效");
       const next = updateConfig(channel.transport, { ...emptyChannel(), revision }, result.data);

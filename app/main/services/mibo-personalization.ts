@@ -23,9 +23,9 @@ export function personalizationExtension(input: Personalization): ExtensionFacto
         else delete event.systemPromptOptions.sections[key];
       }
     });
-    // The SDK's context hook excludes system messages. Enforce only real
-    // notebook access boundaries, including for a resumed conversation.
-    pi.on("context", event => {
+    // Redact only unauthorized notebook content after Pi restores its tool
+    // and prompt deltas. A plain context rewrite would fold them into the head.
+    pi.on("context_with_system", event => {
       const messages = protectGrowthNotes(event.messages, input.growthScope);
       return messages === event.messages ? undefined : { messages };
     });

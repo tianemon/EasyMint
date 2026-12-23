@@ -57,7 +57,7 @@ const desktopPreview = process.env.EASYMINT_STANDALONE === "true" ? undefined : 
 const serviceStatus = z.object({ protocol: z.number(), hostUpdateProtocol:z.number().optional(), hostUpdateProgress:z.number().optional(), hostUpdateComponents:z.number().optional(),hostGuardVersion:z.string().optional(), hostGuardRestartAvailable:z.unknown().optional(), hostUpdateTopology:z.unknown().optional(), hostRecoveryProtocol:z.number().optional(),hostUpgradeProbe:z.number().optional(), hostUpdateEvents:z.unknown().optional().transform(value=>miBoHostUpdateEvents.safeParse(value).data), petProtocol:z.number().optional(), petEmotions:z.boolean().optional(), petProps:z.boolean().optional(), instanceId: z.uuid(), authPath: z.string(), modelsPath: z.string(),
   state: z.enum(["connected", "needs-model"]), model: z.unknown(), modelError: z.string().optional(), capabilities: z.array(z.unknown()),
   activePlans: z.array(z.unknown()).optional(), providerConfigured: z.boolean().optional(), historyPaging: z.boolean().optional(),
-  appearanceStyle:z.enum(MINTBOT_STYLES).optional(), hostRuntime: miBoHostRuntime.optional(), clientDevice: miBoClientDeviceRuntime.optional(), ownerId: z.uuid().optional(), access: miBoDeviceAccess.optional() });
+  imageSettings:z.boolean().optional(), appearanceStyle:z.enum(MINTBOT_STYLES).optional(), hostRuntime: miBoHostRuntime.optional(), clientDevice: miBoClientDeviceRuntime.optional(), ownerId: z.uuid().optional(), access: miBoDeviceAccess.optional() });
 const historyLimit = z.number().int().positive().optional();
 const replicaPageSize = 80;
 
@@ -136,6 +136,8 @@ export function registerMiBoDesktop(store: Store, projects: ProjectService, agen
   const history = new MiBoHistoryCache(home);
   let configuration = readMiBoDesktopSettings(home);
   let socket: (() => void) | undefined;
+  // A replacement socket resumes the same instance's durable journal.
+  let eventCursor: { instanceId: string; after: number } | undefined;
   let device: ReturnType<typeof miBoDevice> | undefined;
   let connection: MiBoConnection | undefined;
   let state = disconnectedLink(configuration);
@@ -233,7 +235,7 @@ export function registerMiBoDesktop(store: Store, projects: ProjectService, agen
   const bundleMetadata=readDesktopMiBoBundle(bundleDirectory,bundledRelease);
   const preview=!!stagedBundle||miBoBuildVersion.includes("-");
   const offerBundle=canOfferBundledMiBoUpdate(bundledRelease?.version,{packaged:app.isPackaged,desktopVersion:app.getVersion(),explicitlyStaged:!!stagedBundle});
-  let bridge:{connection:MiBoConnection;version:string;verified:boolean}|undefined;
+  let bridge:{connection:MiBoConnection;version:string;verified:boolean;progress?:MiBoUpdateProgress}|undefined;
   function legacyOffer():import("../../shared/mibo-runtime").MiBoHostUpdate|undefined {
     const info=inspectMiBoUpdate(state,service?.hostRuntime,bundledRelease?.version??"",!!bundledRelease,legacyReceipt(),undefined,preview,offerBundle);
     if(!info)return undefined;
@@ -284,7 +286,8 @@ export function registerMiBoDesktop(store: Store, projects: ProjectService, agen
     // The first installation has no pre-existing progress producer. Do not
     // inherit a stale progress view while the new guard is being verified.
     if(bootstrapping&&!bootstrapping.verified)return {...base,target:bootstrapping.version,
-      detail:state.state==="offline"?"mibo.update.reconnecting":"mibo.update.preparing"};
+      ...(bootstrapping.progress?{progress:bootstrapping.progress,liveProgress:true}:{}),
+      detail:bootstrapping.progress?.step==="verifying"?"mibo.update.verifying":state.state==="offline"?"mibo.update.reconnecting":"mibo.update.preparing"};
     const existing=activeOffer?.progress, updateId=existing?.updateId??guard?.operationId;
     const matches=(observed:MiBoHostUpdateState|undefined):observed is MiBoHostUpdateState=>!!observed&&!!target&&!!updateId&&
       !!guard&&(!connection||guard.target===connection)&&guard.target.instanceId===state.instanceId&&
@@ -354,6 +357,11 @@ export function registerMiBoDesktop(store: Store, projects: ProjectService, agen
     let reportingUnconfirmed=false;
     const job=(async()=>{
       const {after,reportingConfirmed}=await applyMiBoHostUpdate({target,receipt,bundleDirectory,version,expectedInstanceId:instanceId,preview,bootstrapGuard,refreshLauncher,
+        onStep:step=>{
+          if(bridge!==operation||!stillSelected())return;
+          bridge.progress={step,live:true};
+          announce(null);
+        },
         stillSelected,stillCurrent:()=>stillSelected()&&state.state!=="offline"&&!!state.access?.manage});
       reportingUnconfirmed=!reportingConfirmed;
       if(reportingConfirmed){
@@ -699,6 +707,7 @@ export function registerMiBoDesktop(store: Store, projects: ProjectService, agen
     }
     syncUpdater(next,status,true);
     device = nextDevice;
+    if (eventCursor?.instanceId !== next.instanceId) eventCursor = { instanceId: next.instanceId, after: 0 };
     socket = watchMiBoEvents(next, (channel, value) => {
       if (connection !== next) return;
       if (channel === "mintbot:schedule-notice") {
@@ -753,7 +762,7 @@ export function registerMiBoDesktop(store: Store, projects: ProjectService, agen
           }).show();
         } catch { /* The private management overview retains the alert. */ }
       }
-    });
+    }, eventCursor);
     announce();
     announce("mintbot:devices-changed");
   }
@@ -1220,8 +1229,14 @@ export function registerMiBoDesktop(store: Store, projects: ProjectService, agen
     },
     localReady:()=>state.state==="connected",
     credentials:miBoLiveCredentials(home),
-    view:()=>rpc("view",[80]) as Promise<MintBotView>,
-    seed:generation=>rpc("voice-alpha-history",[{kind:"seed",generation}]) as Promise<import("./mibo-live-seed").LiveSeed>,
+    view:async()=>{
+      const current=await rpc("view",[1]) as MintBotView;
+      if(current.supportsVoiceContinuation||!current.hasOlder)return current;
+      const legacy=await rpc("view",[80]) as MintBotView;
+      if(legacy.generation!==current.generation)throw new Error("MiBo 对话已切换。");
+      return legacy;
+    },
+    seed:(generation,format)=>rpc("voice-alpha-history",[{kind:"seed",generation,...(format?{format}:{})}]) as Promise<import("./mibo-live-seed").LiveSeed>,
     store:async(record,host)=>{
       if(!host||voiceHost()!==host)throw new Error("MiBo 主机已切换或连接已断开。");
       return rpc("voice-alpha-history",[{kind:"store",record}]);
@@ -1254,6 +1269,11 @@ export function registerMiBoDesktop(store: Store, projects: ProjectService, agen
     receipt?.accept(result);
     return result;
   }
+  ipcMain.handle("mintbot:import-provider", async (event, instance, provider) => {
+    assertWindow(event);
+    if (!state.access?.manage) throw new Error("请从管理设备修改 MiBo 设置。");
+    await controller.copyProvider(z.string().min(1).parse(provider), z.uuid().parse(instance));
+  });
   for (const method of miboChatMethods) {
     if(method==="pet-direct"||method==="pet-throw")continue;
     ipcMain.handle("mintbot:" + method, async (event, ...args: unknown[]) => {
@@ -1305,8 +1325,12 @@ export function registerMiBoDesktop(store: Store, projects: ProjectService, agen
         if (!target.canceled && target.filePath) (await import("node:fs")).writeFileSync(target.filePath, Buffer.from(file.base64, "base64"));
         return;
       }
-      if (method === "save-providers" && args[1] !== undefined) {
+      if (method === "image-settings" || method === "save-image-settings" || (method === "save-providers" && args[1] !== undefined)) {
         setupConnection(z.uuid().parse(args[1]));
+        if (method !== "save-providers" && service && !service.imageSettings) {
+          if (method === "image-settings") return null;
+          throw new Error("MIBO_IMAGE_UNSUPPORTED");
+        }
         return rpc(method, [args[0]]);
       }
       if (method === "save-host-web-settings" || (method !== "host-connections" && miboConnectionMethods.some(entry => entry === method))) {
@@ -1620,7 +1644,7 @@ export function registerMiBoDesktop(store: Store, projects: ProjectService, agen
   });
   ipcMain.handle("mintbot:open-setup-chat", (event, raw: unknown) => {
     assertWindow(event);
-    const prompt = z.string().trim().min(1).max(2400).parse(raw);
+    const prompt = z.string().trim().min(1).parse(raw);
     event.sender.send("mintbot:setup-prompt", prompt);
   });
   ipcMain.handle("mintbot:open", (event, _sessionId, settings) => {
@@ -1706,7 +1730,7 @@ export function registerMiBoDesktop(store: Store, projects: ProjectService, agen
     const source = canCopyProvider(target) ? await getNativeConfig(store) : undefined;
     const { providers, defaultProvider } = source?.providersForCopy() ?? { providers: [], defaultProvider: null };
     const choices = [{ action: "new_provider", label: "新配置" }];
-    if (providers.length) choices.unshift({ action: "copy_provider", label: "复用本机配置" });
+    if (providers.length) choices.unshift({ action: "copy_provider", label: "从 EasyMint 导入" });
     let firstChoiceFor: string | undefined;
     if (target && providers.length) {
       await updateStatus();
@@ -1983,7 +2007,7 @@ export function registerMiBoDesktop(store: Store, projects: ProjectService, agen
       const source = await getNativeConfig(store);
       if (connection !== target) throw new Error("MiBo 实例已经切换，请刷新后再试。");
       const copied = z.object({ provider: z.string(), copiedApiKey: z.boolean() })
-        .parse(await rpc("copy-provider", [source.providerCopy(provider)]));
+        .parse(await rpc("copy-provider", [{...source.providerCopy(provider),addOnly:true}]));
       await statusRead?.promise;
       await updateStatus();
       if(connection!==target)throw new Error("MiBo 实例已经切换，请刷新后再试。");
@@ -2100,7 +2124,7 @@ export async function createMiBoSetupTool(chooseProvider?: (providerName: string
         { type: "null" },
       ], description: "开启局域网时从 status 的 lanAddresses 选择 host，端口默认 47779。省略时沿用本机已保存的接入设置，null 关闭局域网接入。" },
       provider: { type: "string", description: "local 首次初始化或 copy_provider 要复制的本机供应商 ID。省略时使用本机默认供应商。" },
-      reuseProvider: { type: "boolean", description: "local 首次自动复用本机供应商，用户明确要单独配置时填 false。已有 MiBo 配置会继续使用。" },
+      reuseProvider: { type: "boolean", description: "仅用户明确要求导入时填 true。只添加供应商，不切换默认模型。" },
       server: { type: "object", properties: {
         host: { type: "string", description: "SSH 地址或本机 OpenSSH 已配置的别名。" },
         user: { type: "string", description: "SSH 登录账号。已在别名中设置时可省略。" },
@@ -2149,7 +2173,7 @@ export async function createMiBoSetupTool(chooseProvider?: (providerName: string
           if (args.reuseProvider === false) startNewFor = id;
           const options = await controller.providerOptions(id);
           const provider = args.provider ?? options.defaultProvider;
-          const reuse = args.reuseProvider ?? (startNewFor !== id);
+          const reuse = args.reuseProvider === true;
           if (reuse && options.firstChoiceFor === id && provider && options.providers.some(row => row.id === provider)) {
             signal?.throwIfAborted();
             result = { choice: "copy_provider", ...await controller.copyProvider(provider, id) };
@@ -2206,9 +2230,8 @@ export async function createMiBoSetupTool(chooseProvider?: (providerName: string
           if (!args.model) throw new Error("请选择模型和供应商。");
           const id = instance();
           const selection = await firstProviderChoice(controller, await controller.providerOptions(id), args.model.provider, signal);
-          if (selection && (!("choice" in selection) || selection.choice !== "copy_provider")) { result = selection; break; }
-          const saved = await controller.config({ model: args.model }, id);
-          result = selection ? { ...selection, setup: controller.status(), modelConfiguration: saved } : saved;
+          if (selection) { result = selection; break; }
+          result = await controller.config({ model: args.model }, id);
           break;
         }
         case "usage": result = await controller.config({ usage: true }, instance()); break;

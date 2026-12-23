@@ -9,13 +9,13 @@ export async function createSubagentDocumentTool(branch: () => readonly Entry[],
   const define = await getDefineToolFn(true);
   return define({
     name: "read_subagent_document", label: "读取本会话文档",
-    description: "读取用户发到当前子会话的文档。使用附件中的 documentId 和结果提供的 nextOffset 分段读取。",
+    description: "读取用户发到当前子会话的文档。使用附件中的 documentId 默认读取全文，可指定 offset 和 maxChars。",
     parameters: {
       type: "object" as const,
-      properties: { id: { type: "string" as const }, offset: { type: "integer" as const, minimum: 0 } },
+      properties: { id: { type: "string" as const }, offset: { type: "integer" as const, minimum: 0 }, maxChars:{type:"integer" as const,minimum:1} },
       required: ["id"], additionalProperties: false,
     },
-    async execute(_call, params: { id: string; offset?: number }, signal) {
+    async execute(_call, params: { id: string; offset?: number; maxChars?:number }, signal) {
       signal?.throwIfAborted();
       checkProject();
       const document = branch().flatMap(entry => {
@@ -25,7 +25,7 @@ export async function createSubagentDocumentTool(branch: () => readonly Entry[],
       });
       if (document.length !== 1) throw new Error("文档不存在或不属于当前子会话。");
       const doc = document[0]!;
-      const page = pageToolText(doc.text, params.offset);
+      const page = pageToolText(doc.text, params.offset, params.maxChars);
       return { content: [{ type: "text" as const, text: JSON.stringify({ name: doc.name, ...page }) }], details: { nextOffset: page.nextOffset } };
     },
   });

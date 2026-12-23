@@ -22,7 +22,7 @@ const targetInput = z.object({
 }).strict();
 const operationProject = z.string().trim().min(1);
 const scheduledOperations = z.array(z.union([
-  z.object({action:z.enum(["create","create_and_send"]),projectId:operationProject,userAuthorization:z.string().trim().min(1).max(1000).optional()}).strict(),
+  z.object({action:z.enum(["create","create_and_send"]),projectId:operationProject,userAuthorization:z.string().trim().min(1).optional()}).strict(),
   z.object({action:z.enum(["send","follow"]),...targetInput.shape}).strict(),
 ])).min(1).max(32);
 const sessionOperationsParameter = {
@@ -193,19 +193,37 @@ export async function createAssistantScheduleReadTool(service: ScheduledTasks, g
   return define({
     name: "read_scheduled_tasks",
     label: "查看本对话的定时任务",
-    description: "用户问本对话有哪些定时计划、上次何时跑或查到了什么时调用。给出计划 ID 时读取该计划最近的运行结果。",
-    parameters: { type: "object", properties: { id: { type: "string" }, query: { type: "string", description: "按计划标题查找。" } }, additionalProperties: false },
-    execute: async (_id: string, params: { id?: string; query?: string }, signal?: AbortSignal) => {
+    description: "列出本对话全部定时计划，query 可按标题筛选。传 id 查计划和运行记录，默认最近 3 次。可按 runId 精确查询，或用 from、until 按计划执行时间筛选，指定时间范围默认返回全部匹配。limit 选最近几次，all=true 读取全部历史。",
+    parameters: { type: "object", properties: {
+      id: { type: "string" }, query: { type: "string" }, runId:{type:"string"},
+      from: {type:"string",description:"起点（含），ISO 8601 时间，须带时区"},
+      until: {type:"string",description:"终点（不含），ISO 8601 时间，须带时区"},
+      limit:{type:"integer",minimum:1}, all:{type:"boolean"},
+    }, additionalProperties: false },
+    execute: async (_id: string, raw: unknown, signal?: AbortSignal) => {
       signal?.throwIfAborted();
-      const entry = params.id && service.read(params.id, generation, 3);
-      if (params.id && !entry) throw new Error("当前对话找不到这项定时计划。");
+      const time = z.iso.datetime({offset:true}).transform(value=>Date.parse(value)).optional();
+      const params=z.object({id:z.string().min(1).optional(),query:z.string().trim().optional(),
+        runId:z.string().min(1).optional(),from:time,until:time,all:z.boolean().optional(),limit:z.number().int().positive().optional()}).strict().parse(raw);
+      const {id,runId,from,until,limit,all}=params;
+      const ranged = from!==undefined || until!==undefined;
+      if (!id && (runId || ranged || limit || all)) throw new Error("查询运行记录需要计划 id。");
+      if (id && params.query) throw new Error("请按计划 id 或标题 query 查询。");
+      if ((all && limit) || (runId && (ranged || limit || all))) throw new Error("请单独指定 runId，或按时间范围和数量查询。");
+      if (from!==undefined && until!==undefined && from>=until) throw new Error("起点必须早于终点。");
       const summarize = ({ task, runs }: ScheduledTaskEntry) => ({
         ...modelPlan(task), latest: runs[0] && { id: runs[0].id, state: runs[0].state, at: runs[0].scheduledAt },
       });
-      const result = entry ? { ...summarize(entry), instructions: entry.task.instructions,
-        runs: entry.runs.map(run => ({ ...run, result: run.result?.slice(0, 3_000) })) }
-        : service.list(generation, "status").filter(({ task }) => !params.query || task.title.toLowerCase().includes(params.query.trim().toLowerCase())).slice(0, 15).map(summarize);
-      return receipt(result);
+      if (!id) return receipt(service.list(generation, "status").filter(({task}) =>
+        !params.query || task.title.toLowerCase().includes(params.query.toLowerCase())).map(summarize));
+      const entry = service.read(id,generation,1,"status");
+      if (!entry) throw new Error("当前对话找不到这项定时计划。");
+      const run = runId ? service.readRun(id,runId,generation) : undefined;
+      if (runId && !run) throw new Error("该计划没有这条运行记录。");
+      const history = run ? {runs:[run],hasMore:false} :
+        service.readRuns(id,generation,{from,until,limit:limit ?? (all || ranged ? undefined : 3)});
+      if (!history) throw new Error("当前对话找不到这项定时计划。");
+      return receipt({...summarize(entry), instructions:entry.task.instructions, ...history});
     },
   });
 }

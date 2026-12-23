@@ -128,6 +128,17 @@ describe("pi-native configuration", () => {
     expect(bot.files.auth).toBe(path.join(dir, "mintbot", "agent", "auth.json"));
     expect(read(bot.files.auth)).toEqual(read(file("auth")));
     expect(read(bot.files.models)).toEqual(read(file("models")));
+    expect(bot.view().apiProviders.current).toBeNull();
+    expect(bot.getDefaultModel()).toBeNull();
+    await expect(bot.applyProviderCopy(source.providerCopy())).rejects.toThrow("已存在");
+    const duplicate = source.providerCopy();
+    await expect(bot.applyProviderCopy({...duplicate,id:"custom-alias",provider:{...duplicate.provider,baseUrl:custom.baseUrl+"/"}})).rejects.toThrow("已存在");
+    expect(Object.keys(bot.view().apiProviders.configs)).toEqual([custom.id]);
+    await bot.saveProviders({...bot.view().apiProviders, current:custom.id});
+    expect(bot.getDefaultModel()?.provider).toBe(custom.id);
+    await bot.applyProviderCopy({id:"openai",apiKey:"test-fixture",model:"gpt-4o",provider:undefined});
+    expect(bot.view().apiProviders.current).toBe(custom.id);
+    expect(bot.getDefaultModel()?.provider).toBe(custom.id);
 
     atomicWrite(file("auth"), encode({ [custom.id]: { type: "api_key", key: "updated-development-key" } }));
     expect(read(bot.files.auth)[custom.id].key).toBe("test-key");
@@ -147,6 +158,24 @@ describe("pi-native configuration", () => {
     atomicWrite(file("settings"), encode({ defaultProvider: "other", defaultModel: "other" }));
     expect(config.modelConfigRevision(false)).not.toBe(routing);
   });
+  it("resets dormant sessions on every provider switch but leaves them alone on default edits", async () => {
+    const second = { ...custom, id: "custom-two", name: "Two", model: "second",
+      models: ["test-model", "second"], extraModels: [...custom.extraModels, { ...custom.extraModels[0], id: "second" }] };
+    const { dir, store } = await seeded({apiProviders:{current:custom.id,configs:{[custom.id]:custom,[second.id]:second}}});
+    const repo = await NativeConfig.create(store);
+    const cache = path.join(dir, "session-cache");
+    fs.mkdirSync(cache, { recursive: true });
+    const file = path.join(cache, "dormant.json");
+    atomicWrite(file, encode({model:"test-model", permissionMode:"readonly", thinkingLevel:"high"}));
+    const select = (current: string) => repo.saveProviders({...repo.view().apiProviders, current});
+    await select(second.id);
+    expect(read(file)).toEqual({model:"second", permissionMode:"readonly", thinkingLevel:"high"});
+    await repo.setDefaultModel("test-model");
+    expect(read(file).model).toBe("second");
+    await select(custom.id);
+    expect(read(file).model).toBe("test-model");
+  }, 60000);
+
   it("switches the real SDK default provider and endpoint even when model ids are identical", async () => {
     const provider = (id: string, port: number) => ({ ...custom, id, name:id, model:"shared",models:["shared"],baseUrl:`http://127.0.0.1:${port}/v1`,extraModels:[{...custom.extraModels[0],id:"shared"}] });
     const one=provider("custom-switch-a",11111),two=provider("custom-switch-b",22222);
@@ -468,4 +497,68 @@ it("does not expose Pi CLI's Google OAuth client from the EasyMint runtime", asy
     await runtime.refresh({ allowNetwork: false });
     expect(runtime.getProvider("google-ai-ultra")?.auth.oauth).toBeUndefined();
   } finally { vi.unstubAllEnvs(); }
+});
+
+it("reuses only a matching provider key and stores the reference rather than another secret",async()=>{
+ const {store,file,dir}=fixture();
+ atomicWrite(file("auth"),encode({openai:{type:"api_key",key:"sk-test-image-source"}}));
+ const repo=await NativeConfig.create(store);
+ const endpoint={id:"em-image-a",name:"OpenAI",protocol:"openai",model:"gpt-image-2.6-flare",apiKey:"",keySource:"openai",baseUrl:"https://api.openai.com/v1"};
+ const save=()=>repo.setNativeAi({imageEnabled:true,imageModel:{provider:endpoint.id,model:endpoint.model},customImages:[endpoint]});
+ await save();
+ const runtime=await repo.getRuntime();
+ expect((await runtime.getAvailableOfType("image",endpoint.id)).length).toBeGreaterThan(0);
+ expect(fs.readFileSync(path.join(dir,"em-settings.json"),"utf8")).not.toContain("sk-test-image-source");
+ endpoint.baseUrl="https://other.invalid/v1";
+ await save();
+ expect(await runtime.getAvailableOfType("image",endpoint.id)).toEqual([]);
+});
+
+it("keeps a same-ID image declaration separate when editing a chat catalog",async()=>{
+ const {store,file}=fixture();
+ const image={type:"image",id:"shared",name:"Art",api:"openrouter-images"};
+ const chat={id:"shared",name:"Chat",contextWindow:8000,maxTokens:2000};
+ atomicWrite(file("models"),encode({providers:{local:{api:"openai-completions",apiKey:"test",baseUrl:"https://example.invalid/v1",models:[chat,image]}}}));
+ const repo=await NativeConfig.create(store);
+ const view=repo.view().apiProviders;
+ const config=view.configs.local!;
+ expect(config.extraModels).toHaveLength(1);
+ config.extraModels=[{...chat,name:"Updated"}];
+ await repo.saveProviders(view);
+ expect(read(file("models")).providers.local.models).toEqual([expect.objectContaining({name:"Updated"}),image]);
+});
+
+it("merges per-window native AI edits against the latest committed fields, including simultaneous saves",async()=>{
+  const {store}=fixture();
+  const repo=await NativeConfig.create(store);
+  const endpoint={id:"em-image-saved",name:"fixture",protocol:"openai",baseUrl:"https://example.invalid/v1",model:"gpt-image-2",apiKey:"local-test"};
+  const base={imageEnabled:true,customImages:[endpoint],imageModel:{provider:endpoint.id,model:endpoint.model}};
+  await repo.setNativeAi(base);
+  const prompts=[{id:"p",title:"watercolor",prompt:"pastel"}];
+  await Promise.all([
+    repo.setNativeAi({base,changes:{imageEnabled:false}}),
+    repo.setNativeAi({base,changes:{imagePrompts:prompts}}),
+    repo.setNativeAi({base,changes:{autoRouting:null}}),
+  ]);
+  expect(store.getSettings().nativeAi).toEqual({...base,imageEnabled:false,imagePrompts:prompts});
+  await repo.setNativeAi({base,changes:{customImages:[],imageModel:null}});
+  await repo.setNativeAi({base,changes:{autoRouting:null}});
+  expect(store.getSettings().nativeAi).toEqual({imageEnabled:false,imagePrompts:prompts,customImages:[]});
+  await expect(repo.setNativeAi({base,changes:{imagePrompts:[]}})).rejects.toThrow("another window");
+  expect(store.getSettings().nativeAi?.imagePrompts).toEqual(prompts);
+});
+
+it("opens the image controls when the saved model has disappeared without picking another paid model",async()=>{
+  const {store}=fixture();
+  const repo=await NativeConfig.create(store);
+  const base={imageEnabled:false,imageModel:{provider:"openrouter",model:"retired-model"},imagePrompts:[{id:"p",title:"art",prompt:"draw"}]};
+  await repo.setNativeAi(base);
+  await repo.setNativeAi({base,changes:{imageEnabled:true}});
+  const reopened=store.getSettings().nativeAi!;
+  expect(reopened).toEqual({imageEnabled:true,imagePrompts:base.imagePrompts});
+  const {imageToolsAvailable}=await import("../../shared/native-ai");
+  expect(imageToolsAvailable(reopened)).toBe(false);
+  const endpoint={id:"em-image-next",name:"New",protocol:"openai",baseUrl:"https://example.invalid/v1",model:"gpt-image-2",apiKey:"local-test"};
+  await repo.setNativeAi({base:reopened,changes:{customImages:[endpoint],imageModel:{provider:endpoint.id,model:endpoint.model}}});
+  expect(imageToolsAvailable(store.getSettings().nativeAi)).toBe(true);
 });

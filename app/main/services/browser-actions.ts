@@ -91,13 +91,13 @@ function pageAction(input: BrowserAction, version: string) {
       if (node instanceof HTMLElement && node.matches(selector) && visible(node)) {
         const ref = `${version}-${refs.size + 1}`;
         refs.set(ref, { element: node, signature: signature(node) });
-        line = `[${ref}] ${describe(node).slice(0, 200)}${node.matches(':disabled,[aria-disabled=true]') ? ' (disabled)' : ''}`;
+        line = `[${ref}] ${describe(node)}${node.matches(':disabled,[aria-disabled=true]') ? ' (disabled)' : ''}`;
       } else if (node.nodeType === Node.TEXT_NODE) {
         const parent = node.parentElement;
         const text = clean(node.textContent || '');
         if (!text || !parent || parent.closest(`${selector},script,style,noscript,option`) || !visible(parent)) continue;
         const heading = parent.closest('h1,h2,h3,h4,h5,h6');
-        line = (heading ? `${heading.localName} ` : '') + text.slice(0, 600);
+        line = (heading ? `${heading.localName} ` : '') + text;
       }
       if (line) { lines.push(line); size += line.length + 1; }
     }
@@ -165,7 +165,7 @@ export async function browserAction(wc: Electron.WebContents, input: BrowserActi
     case 'type':
     case 'click':
       if (!state.snapshot || typeof ref !== 'string' || !ref.startsWith(`${state.snapshot}-`)) throw new Error('编号失效，请重新 snapshot');
-      if (action === 'type' && (typeof text !== 'string' || text.length > 20000)) throw new Error('需要不超过 20000 字符的 text');
+      if (action === 'type' && typeof text !== 'string') throw new Error('需要字符串类型的 text');
       break;
     case 'press': if (!key || !keys.has(key)) throw new Error('不支持该按键'); break;
     case 'scroll': if (!Number.isFinite(deltaY) || Math.abs(deltaY) > 10000) throw new Error('滚动距离无效'); break;

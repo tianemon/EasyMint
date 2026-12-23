@@ -417,15 +417,13 @@ it("sends the scoped nickname and both role fields with budgeted edges and sourc
   expect(event.session.instructions).toContain("own written is your same MiBo answer");
   expect(event.session.instructions).toContain("Use first person throughout, including progress updates");
   expect(JSON.stringify(event.session.input)).not.toContain("lead with the actual conclusion");
-  expect(Buffer.byteLength(event.session.instructions)).toBeLessThan(15_500);
+  expect(event.session.instructions).not.toContain("中间部分超出");
   expect(event.session.input.map(m=>[m.role,m.content[0]?.type,m.content[0]?.text])).toEqual([
     ["user","input_text","相同的内容"],
     ["assistant","output_text","文字回话"],
     ["assistant","output_text","文字回话"],
     ["user","input_text","恢复工作模式"],
     ["user","input_text","保留尚无可见原消息的语音"],
-    ["assistant","output_text","[回报] 任务报告：已经接单，尚未完成"],
-    ["user","input_text","[附件:图1/文件1]"],
     ["developer","input_text",expect.stringContaining("尚未收到本通的新输入")],
   ]);
   expect(JSON.stringify(event)).not.toContain("secret-local-path.png");
@@ -475,8 +473,8 @@ it("keeps seed history under its UTF-8/frame budget and excludes active calls an
     const profile={name:"VV",personality:"人格配置",rules:"规则开始\n"+("约束\n".repeat(850))+"最后规则"};
     const seed=buildLiveSeed(messages,{rows,identity:profile});
     expect(seed.instructions).toContain(profile.rules);
-    expect(seed.input.length).toBeLessThan(10);
-    expect(seed.input.map(x=>Buffer.byteLength(x.content[0]!.text)).reduce((a,b)=>a+b,0)).toBeLessThanOrEqual(20_000);
+    expect(seed.input.length).toBeGreaterThanOrEqual(75);
+    expect(seed.input.map(x=>Buffer.byteLength(x.content[0]!.text)).reduce((a,b)=>a+b,0)).toBeGreaterThan(20_000);
     expect(JSON.stringify(seed.input)).not.toContain("摘要原文不重复");
   } finally { rmSync(directory,{recursive:true,force:true}); }
 });
@@ -495,9 +493,9 @@ it("retains the newest linked written exchange and tail even behind many recent 
   const seed=buildLiveSeed(messages,{rows,identity:{name:"MiBo",personality:"",rules:""}});
   const texts=seed.input.map(row=>row.content[0]!.text);
   expect(texts[0]).toBe("最近的文字问题");
-  expect(texts[1]).toMatch(/^答案开头.*未载入.*答案末尾标记$/s);
+  expect(texts[1]).toBe(messages[1]!.text);
   expect(texts.join()).not.toContain("镜像不可重复");
-  expect(texts.reduce((fixed,text)=>fixed+Buffer.byteLength(text),0)).toBeLessThanOrEqual(20_000);
+  expect(texts.reduce((fixed,text)=>fixed+Buffer.byteLength(text),0)).toBeGreaterThan(20_000);
   expect(seed.seededReplies.has("request")).toBe(true);
 });
 
@@ -1314,4 +1312,69 @@ it("keeps a late spoken qualification with its native delegation without a conse
   }
   expect(submit).toHaveBeenCalledTimes(11);
   invoke("voice-stop",id);dc.message({type:"session.closed"});
+});
+
+it("keeps complete turns under the OpenAI input limit and keeps Qwen independent of it",async()=>{
+  const {prepareVoiceContinuation}=await import("./mibo-live-seed");
+  const seed={identity:{name:"MiBo",personality:"",rules:""},rows:[]};
+  const messages:MintBotChatMessage[]=Array.from({length:140},(_,i)=>({
+    ref:String(i),role:i%2?"assistant":"user",text:"line "+i,timestamp:i,
+    ...(i%2?{replyToRequestId:String(i-1)}:{requestId:String(i)}),
+  }));
+  const result=await prepareVoiceContinuation(messages,seed,"openai");
+  expect(result.input).toHaveLength(40);
+  expect(result.input[0]?.role).toBe("user");
+  expect(result.seededReplies).toContain("138");
+  expect(result.seededReplies).not.toContain("0");
+  expect((await prepareVoiceContinuation(messages,seed,"qwen")).input).toHaveLength(40);
+  const largeTurn=messages.slice(0,128).map((message,i)=>({...message,role:i===0?"user" as const:"assistant" as const}));
+  expect((await prepareVoiceContinuation(largeTurn,seed,"openai")).input.map(m=>m.content[0]!.text)).toEqual(["line 0"]);
+  expect((await prepareVoiceContinuation(largeTurn,seed,"qwen")).input).toHaveLength(128);
+  const long=[{...messages[0]!,text:"长内容🙂".repeat(6000)},...messages.slice(1,4)];
+  const short=await prepareVoiceContinuation(long,seed,"openai");
+  expect(short.input.map(row=>row.content[0]?.text)).toEqual(["line 2","line 3"]);
+  expect(short.partial).toBe(true);
+  expect((await prepareVoiceContinuation(long,seed,"qwen")).input[0]?.content[0]?.text).toBe(long[0]!.text);
+});
+
+it("uses host continuation once and negotiates the actual session only from the client",async()=>{
+  const input=[{role:"assistant" as const,content:[{type:"output_text" as const,text:"已核对的结论"}]}];
+  const {invoke}=fixture({messages:[{ref:"outside",role:"user",timestamp:1,text:"界面历史不应再次加入"}],
+    seed:async()=>({identity:{name:"MiBo",personality:"",rules:""},rows:[],continuation:{input,partial:false,seededReplies:[]}})});
+  await invoke("voice-start");
+  expect(peers[0]!.session.input).toMatchObject([...input,{role:"developer"}]);
+  expect(JSON.stringify(peers[0]!.session)).not.toContain("界面历史不应再次加入");
+});
+
+it("applies the OpenAI token budget even to fewer than twenty complete exchanges",async()=>{
+  const {prepareVoiceContinuation}=await import("./mibo-live-seed");
+  const messages:MintBotChatMessage[]=Array.from({length:36},(_,i)=>({
+    ref:String(i),role:i%2?"assistant":"user",timestamp:i,text:String(i)+"🙂".repeat(500),
+  }));
+  const openai=await prepareVoiceContinuation(messages,{rows:[]},"openai");
+  expect(openai.partial).toBe(true);
+  expect(openai.input.length).toBeGreaterThan(0);
+  expect(openai.input.length).toBeLessThan(36);
+  expect(openai.input.length%2).toBe(0);
+  expect(openai.input.map(m=>m.content[0]!.text)).toEqual(messages.slice(-openai.input.length).map(m=>m.text));
+  expect((await prepareVoiceContinuation(messages,{rows:[]},"qwen")).input).toHaveLength(36);
+});
+
+it("preserves an intact question or only the history marker when the newest exchange exceeds startup capacity",async()=>{
+  const {prepareVoiceContinuation}=await import("./mibo-live-seed");
+  const seed={identity:{name:"MiBo",personality:"",rules:""},rows:[]};
+  const long="a long report ".repeat(5000);
+  const messages:MintBotChatMessage[]=[
+    {ref:"q",requestId:"request",timestamp:100,role:"user",text:"分析这个项目"},
+    {ref:"a",replyToRequestId:"request",timestamp:200,role:"assistant",text:long},
+  ];
+  const continuation=await prepareVoiceContinuation(messages,seed,"openai");
+  expect(continuation).toMatchObject({partial:true,omittedAt:200,seededReplies:[]});
+  expect(continuation.input.map(row=>row.content[0]!.text)).toEqual(["分析这个项目"]);
+  expect(buildLiveSeed([],{...seed,continuation}).instructions).toContain("回复未载入");
+  messages[0]!.text=long;
+  const omitted=await prepareVoiceContinuation(messages,seed,"openai");
+  expect(omitted.input).toEqual([]);
+  expect(buildLiveSeed([],{...seed,continuation:omitted}).instructions).toContain("未载入正文");
+  expect((await prepareVoiceContinuation([],seed,"openai")).omittedAt).toBeUndefined();
 });

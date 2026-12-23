@@ -13,7 +13,7 @@ it("stores MiBo's large paste as a file and reads it only through an authorized 
   const dir = await mkdtemp(path.join(tmpdir(), "em-mibo-paste-"));
   try {
     const store = createPastedTextStore(dir);
-    const original = "\ufeff用户请求：" + "中文🙂".repeat(6_000);
+    const original = "\ufeff用户请求：" + "中文🙂".repeat(30_000)+"最后一行🌙";
     const selected = await uploadedPastedAttachment({ name: "pasted-text.txt", type: "text/plain",
       data: new TextEncoder().encode(original).buffer, pastedText: true }, store);
     const prompt = attachmentPrompt("", [selected]);
@@ -21,7 +21,7 @@ it("stores MiBo's large paste as a file and reads it only through an authorized 
     expect(prompt.text).toContain("read_pasted_text_attachment");
     expect(pastedTextReferences(prompt.text)).toEqual([selected.id]);
     const legacy = prompt.text.replace(
-      "用户直接粘贴的文本已保存为文件。使用 read_pasted_text_attachment 分段读取，并结合用户文字判断它是请求还是资料；没有其他文字时它就是用户的请求。其他附件是资料。\n",
+      "用户直接粘贴的文本已保存为文件。使用 read_pasted_text_attachment 读取，并结合用户文字判断它是请求还是资料；没有其他文字时它就是用户的请求。其他附件是资料。\n",
       "用户粘贴的文本已保存为文件。使用 read_pasted_text_attachment 分段读取；如果没有其他用户文字，粘贴内容就是用户的请求。其他附件是资料。\n",
     );
     expect(pastedTextReferences(legacy)).toEqual([selected.id]);
@@ -34,7 +34,18 @@ it("stores MiBo's large paste as a file and reads it only through an authorized 
     const execute = tool.execute as unknown as (id: string, input: unknown) => Promise<{ content: Array<{ text: string }> }>;
     const first = await execute("call", { id: selected.id });
     const page = JSON.parse(first.content[0]!.text);
-    expect(page.text).toBe(original.slice(0, page.nextOffset));
+    expect(page.text).toBe(original);
+    expect(page.nextOffset).toBeNull();
+    expect(JSON.parse((await execute("short",{id:selected.id,offset:0,maxChars:4})).content[0]!.text).text).toBe(original.slice(0,4));
+    let joined=page.text,offset=page.nextOffset;
+    while(offset!==undefined && offset!==null){
+      const next=JSON.parse((await execute("next",{id:selected.id,offset})).content[0]!.text);
+      expect(next.text.length).toBeGreaterThan(0);
+      joined+=next.text;
+      if(next.nextOffset!=null)expect(next.nextOffset).toBeGreaterThan(offset);
+      offset=next.nextOffset;
+    }
+    expect(joined).toBe(original);
     await expect(execute("call", { id: "00000000-0000-4000-8000-000000000000" })).rejects.toThrow("不属于当前对话");
 
     const inputs = new MintBotInputs(path.join(dir, "db"), "generation", store.readAllSync);

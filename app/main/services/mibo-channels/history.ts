@@ -195,17 +195,6 @@ export class ChannelHistory {
     return { page, through, summary: row?.summary as string | undefined };
   }
 
-  privateContext(channel: string, account: string, sender: string, peer: string, firstId: string, currentId: string) {
-    return (this.open()?.prepare(`
-      SELECT text AS user, coalesce(reply,'') AS assistant FROM messages
-      WHERE channel=? AND account=? AND sender=? AND peer=? AND owner=0 AND group_id IS NULL
-        AND state IN ('sent','noted')
-        AND rowid>=(SELECT rowid FROM messages WHERE id=?)
-        AND rowid<(SELECT rowid FROM messages WHERE id=?)
-      ORDER BY rowid
-    `).all(channel,account,sender,peer,firstId,currentId) ?? []) as { user:string; assistant:string }[];
-  }
-
   /** Move the active context checkpoint; raw history and deduplication receipts stay intact. */
   saveGroupSummary({ channel, account, groupId }: GroupRef, through: number, summary: string) {
     this.open()!.prepare(`

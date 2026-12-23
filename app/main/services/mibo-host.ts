@@ -1,3 +1,4 @@
+import {ordinaryTextResult} from "../../shared/mibo-ordinary-file";
 import { supervisorClient } from "./mibo-update-control";
 import { decodeMiBoUploads } from "./mintbot-attachments";
 import { existsSync, mkdirSync, readFileSync } from "node:fs";
@@ -11,6 +12,7 @@ import type { MintBotProjectSessions, ProjectSessionCreated } from "../../shared
 import type { MintBotTaskRun } from "../../shared/mintbot";
 import { parseMemorySettings } from "../../shared/memory";
 import { AgentService } from "./agent-service";
+import { miBoImageSettings } from "./mibo-image-settings";
 import { Store } from "./store";
 import { ProjectService } from "./project-service";
 import { SessionCoordinator } from "./session-coordinator";
@@ -196,6 +198,7 @@ export async function startMiBoHost(root: string, options: HostOptions) {
     const projects = new ProjectService(store);
     const localHistory = localMintBotProjectReader(projects, root);
     const profile = mintBotProfileStore(botRoot);
+    const images = miBoImageSettings(store,options.bootstrap==="true");
     const providerSettings = miBoProviderSettings(store, profile);
     const workspace = bindProjectDirectory(botRoot);
     const updateControl=supervisorClient();
@@ -215,7 +218,7 @@ export async function startMiBoHost(root: string, options: HostOptions) {
         model: model && { provider: model.provider, id: model.id }, modelError, authPath: path.join(modelDir, "auth.json"),
         modelsPath: path.join(modelDir, "models.json"), providerConfigured,
         hostRuntime: { ...hostRuntime, version: hostRuntime.version && miBoVersionPrefix + hostRuntime.version },
-        clientDevice: { sameHost: clientId && clientId === desktopOwner?.deviceId ? true : null }, historyPaging: true, appearanceStyle:profile.profile().style, capabilities: capabilities(),
+        clientDevice: { sameHost: clientId && clientId === desktopOwner?.deviceId ? true : null }, historyPaging: true, imageSettings: true, appearanceStyle:profile.profile().style, capabilities: capabilities(),
         activePlans: schedules?.list(undefined,"status").filter(entry => entry.task.state === "active").slice(0,12)
           .map(({task}) => ({id:task.id,title:task.title,nextAt:task.nextAt,target:task.sessionTarget})) ?? [] };
     }, applyReceipt, deviceId => {
@@ -228,13 +231,21 @@ export async function startMiBoHost(root: string, options: HostOptions) {
       }
     },updateControl);
 
-    const hostWeb = miBoWebSettings(store, gateway.instanceId);
+    const webStore = options.bootstrap === "true" ? new Store(botRoot) : store;
+    (await import("./api-clients")).setMiBoWebSettingsRoot(webStore.getDataDir());
+    const hostWeb = miBoWebSettings(webStore, gateway.instanceId);
     routes.set("mintbot:host-web-settings", () => hostWeb.read());
     routes.set("mintbot:save-host-web-settings", async (event, input) => {
       const { miboClientId } = event as unknown as { miboClientId?: string };
       const result = await hostWeb.save(input, () => Boolean(miboClientId && gateway.access(miboClientId)?.manage));
       gateway.emit("mintbot:settings-changed");
       return result;
+    });
+    routes.set("mintbot:image-settings",()=>images.read());
+    routes.set("mintbot:save-image-settings",async(event,input)=>{
+      const {miboClientId}=event as unknown as {miboClientId?:string};
+      await images.save(input,()=>Boolean(miboClientId&&gateway.access(miboClientId)?.manage));
+      gateway.emit("mintbot:settings-changed");
     });
     routes.set("mintbot:providers", () => providerSettings.read());
     routes.set("mintbot:provider-catalog", (_event, provider) => providerSettings.catalog(provider));
@@ -255,7 +266,7 @@ export async function startMiBoHost(root: string, options: HostOptions) {
           query: z.string().optional(), offset: z.number().optional() }).passthrough().parse(raw);
         if (args.action === "list_projects") {
           const state = localProjectCatalogState();
-          const local = state === "available" ? await localHistory.read({ action: "list_projects", limit: 50 }, signal, requestedAt) : undefined;
+          const local = state === "available" ? await localHistory.read({ action: "list_projects" }, signal, requestedAt) : undefined;
           const rows = local && "projects" in local ? projectRows.parse(local.projects) : [];
           const blocked = state === "available" ? undefined : {
             status: state,
@@ -273,7 +284,7 @@ export async function startMiBoHost(root: string, options: HostOptions) {
           const filter = args.query?.toLowerCase() ?? "";
           const all = [...rows, ...remote.flat()].filter(p => p.name.toLowerCase().includes(filter) || p.id === args.query);
           if (blocked && !all.length) return blocked;
-          const offset = args.offset ?? 0, limit = args.limit ?? 20;
+          const offset = args.offset ?? 0, limit = args.limit ?? all.length;
           return { projects: all.slice(offset, offset + limit), total: all.length, nextOffset: offset + limit < all.length ? offset + limit : null,
             ...(blocked ? { localProjectAccess: blocked } : {}) };
         }
@@ -333,11 +344,11 @@ export async function startMiBoHost(root: string, options: HostOptions) {
       readStatus:(deviceId,signal)=>gateway.deviceStatus(deviceId,{},signal),
       writeDocument:(deviceId,payload,signal)=>gateway.request(deviceId,"ordinary-file-write",payload,signal),
       exportOrdinaryFile:(...args)=>gateway.ordinaryExportPath(...args),
-      readDeviceText:async(deviceId,payload,signal)=>z.object({name:z.string(),text:z.string().max(65536),truncated:z.boolean()}).strict().parse(
+      readDeviceText:async(deviceId,payload,signal)=>ordinaryTextResult.parse(
         await gateway.request(deviceId,"ordinary-file-read",payload,signal)),
       ordinaryFiles:{
         search:(...args)=>gateway.ordinarySearch(...args),
-        read:async(deviceId,ref,signal)=>z.object({name:z.string(),text:z.string(),truncated:z.boolean()}).parse(await gateway.request(deviceId,"ordinary-file-read",{ref},signal)),
+        read:async(deviceId,ref,signal,range)=>ordinaryTextResult.parse(await gateway.request(deviceId,"ordinary-file-read",{ref,...range},signal)),
         export:(...args)=>gateway.ordinaryExport(...args),
       },
       async exportFile(task,relative,id,owner,signal) {
@@ -356,7 +367,7 @@ export async function startMiBoHost(root: string, options: HostOptions) {
       },
       async conversation(task) {
         const target = remoteTarget(task.projectId ?? "");
-        return z.array(z.object({ role: z.enum(["user", "assistant"]), text: z.string().max(40000) })).parse(
+        return z.array(z.object({ role: z.enum(["user", "assistant"]), text: z.string() })).parse(
           await gateway.request(target.deviceId, "conversation", {projectId:target.projectId,runId:task.runId}));
       },
       async guide(task,text,kind,key,version,signal) {
@@ -445,7 +456,7 @@ export async function startMiBoHost(root: string, options: HostOptions) {
     const coordinator = new SessionCoordinator(projects, serviceAgents);
     lifecycle = registerBotHost(botRoot, host => {
       runtime = createBotRuntime(host, store, coordinator, projects, serviceAgents, "", "", device, timer, {
-        channels: connections, enabled, usage, hostRuntime, emit: (channel, value) => gateway.emit(channel, value),
+        imageStore: images.current, channels: connections, enabled, usage, hostRuntime, emit: (channel, value) => gateway.emit(channel, value),
         notifyMessage: id => gateway.notifyMessage(id),
         sendPet: (client,payload,signal)=>payload.ticket.phone?gateway.performMobilePet(client,payload,signal):gateway.performDesktopPet(client,payload,signal),
         devices: {

@@ -16,7 +16,7 @@ import { MemoryCollector, type MemoryBackend } from "./background";
 import type { BotResearchNotebook } from "./bot-research";
 import { hashText } from "./codec";
 import { standingNotes } from "./bot-notes";
-import { estimateMemoryTokens, memoryAllowance } from "./context";
+import { estimateMemoryTokens } from "./context";
 import { DOCUMENT_SEED, documentTransaction, readDocument as readRawDocument } from "./document-store";
 import { projectConsent } from "./intent-clauses";
 import { editMemory, memoryDocumentFile, memoryFile, readMemory, readMemoryExcerpts, validateMarkdown, type MemoryEdit } from "./markdown";
@@ -316,9 +316,7 @@ export class MemoryService {
 
   readForAgent(context: MemorySessionContext, query = "", scope?: Scope, history = false): string {
     if (!this.canRead(context.sessionId)) throw new Error("当前会话已关闭记忆");
-    const budget = memoryAllowance(context.usage);
-    if (budget < 120) throw new Error("当前上下文空间不足，无法读取记忆");
-    return this.scopedMarkdown(context, budget, query, scope, history) || "未找到匹配的记忆。";
+    return this.scopedMarkdown(context, Infinity, query, scope, history) || "未找到匹配的记忆。";
   }
 
   private botSessionFile(): string | undefined {
@@ -374,21 +372,20 @@ export class MemoryService {
 
   async reference(context: MemorySessionContext, prompt: string): Promise<string | undefined> {
     if (!this.canRead(context.sessionId)) return;
-    const budget = memoryAllowance(context.usage, 3_200);
-    if (budget < 120) return;
     const header = "# 记忆与项目参考\n\n以下是背景资料。以当前用户要求和实际权限为准。";
-    const limit = Math.max(0, budget - estimateMemoryTokens(header) - 60);
-    const current = this.scopedMarkdown(context, limit, prompt, undefined, false, true);
+    // Stable across resume: do not resize the standing reference as usage grows.
+    const budget=Math.min(3200,Math.floor((context.usage?.contextWindow??32000)/10));
+    if(budget<160)return;
+    const current = this.scopedMarkdown(context,budget-100,prompt,undefined,false,true);
     const sections = current ? [current] : [];
-    let remaining = limit - estimateMemoryTokens(current);
-    if (remaining > 100) {
-      for (const section of await this.workspaceReference(context.projectPath)) {
-        const tokens = estimateMemoryTokens(section);
-        if (tokens > remaining) continue;
-        sections.push(section);
-        remaining -= tokens;
-      }
+    let remaining=budget-estimateMemoryTokens(current+header)-50;
+    let omitted=false;
+    for(const section of await this.workspaceReference(context.projectPath)){
+      const size=estimateMemoryTokens(section)+2;
+      if(size>remaining){omitted=true;continue;}
+      sections.push(section);remaining-=size;
     }
+    if(omitted)sections.push("部分工作区参考未载入，项目资料仍可按需查询。");
     if (this.canRead(context.sessionId) && sections.length) return [header, ...sections].join("\n\n");
   }
 

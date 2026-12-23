@@ -1,5 +1,5 @@
-import { ChevronDown } from "lucide-react";
-import { useState, useEffect, useRef, type ReactNode } from "react";
+import { ChevronDown, Search } from "lucide-react";
+import { Fragment, useState, useEffect, useLayoutEffect, useRef, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 
 export interface SelectOption {
@@ -10,6 +10,8 @@ export interface SelectOption {
   /** 选项图标(品牌 logo 等) */
   icon?: string;
   disabled?: boolean;
+  group?: string;
+  menuLabel?: string;
 }
 
 interface SelectProps {
@@ -19,6 +21,7 @@ interface SelectProps {
   value: string;
   onChange: (value: string) => void;
   options: SelectOption[];
+  search?: { placeholder: string; empty: string; customLabel?: string };
   className?: string;
   /** Optional status shown before the selected value, not in the list. */
   triggerLeading?: ReactNode;
@@ -38,17 +41,25 @@ interface SelectProps {
 const MAX_PANEL_H = 280;
 
 /** 自绘下拉选择：触发器 + fixed 面板（与 ContextMenu 同风格），点击外部/Escape/失焦关闭 */
-export function Select({ id, "aria-label": label, "aria-describedby": describedBy, value, onChange, options, className, triggerLeading, menuClassName, block, placeholder, disabled, align = "left", borderless = false }: SelectProps): JSX.Element {
+export function Select({ id, "aria-label": label, "aria-describedby": describedBy, value, onChange, options, search, className, triggerLeading, menuClassName, block, placeholder, disabled, align = "left", borderless = false }: SelectProps): JSX.Element {
   const [open, setOpen] = useState(false);
+  const [query, setQuery] = useState("");
+  const term = query.trim();
+  const filtered = search && term ? options.filter(o =>
+    [o.value, o.label, o.group].some(text => text?.toLowerCase().includes(term.toLowerCase()))) : options;
+  const visible: SelectOption[] = search?.customLabel && term && !options.some(o => o.value === term)
+    ? [{value:term,label:search.customLabel+" "+term},...filtered] : filtered;
   const ref = useRef<HTMLDivElement>(null);
   const panelRef = useRef<HTMLDivElement>(null);
   const [pos, setPos] = useState<{ left: number; top: number; minWidth: number } | null>(null);
 
-  const close = () => { setOpen(false); setPos(null); };
-  const focusTrigger = () => ref.current?.querySelector("button")?.focus();
+  const close = () => { setOpen(false); setPos(null); setQuery(""); };
+  const focusTrigger = () => ref.current?.querySelector("button")?.focus({preventScroll:true});
 
   useEffect(() => {
     if (open) {
+      const input = panelRef.current?.querySelector("input");
+      if (input) { input.focus({preventScroll:true}); return; }
       const selected = panelRef.current?.querySelector<HTMLButtonElement>('[aria-selected="true"]:not(:disabled)');
       (selected ?? panelRef.current?.querySelector<HTMLButtonElement>("button:not(:disabled)"))?.focus();
     }
@@ -57,7 +68,8 @@ export function Select({ id, "aria-label": label, "aria-describedby": describedB
   // 打开时计算 fixed 坐标：先按触发器左缘定位；minWidth 用触发器宽度（fixed 元素 min-w-full 会解析为视口宽度）
   const toggle = () => {
     // 无选项时不展开:空面板只剩上下边框,渲染成一条横线(如自定义供应商未添加模型时)
-    if (options.length === 0) return;
+    if (open) { close(); return; }
+    if (options.length === 0 && !search?.customLabel) return;
     setOpen((o) => {
       if (!o && ref.current) {
         const r = ref.current.getBoundingClientRect();
@@ -70,7 +82,7 @@ export function Select({ id, "aria-label": label, "aria-describedby": describedB
   // 面板渲染后测量实际尺寸修正位置：
   // ① 右缘超出视口 → 左移（保持右缘贴边，且与按钮左缘脱开最少）
   // ② 底部空间不足 → 向上弹出（菜单在窗口底部工具栏，向下会被截断）
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (!open || !pos || !panelRef.current) return;
     const rect = panelRef.current.getBoundingClientRect();
     const r = ref.current?.getBoundingClientRect();
@@ -84,13 +96,28 @@ export function Select({ id, "aria-label": label, "aria-describedby": describedB
     } else if (rect.right > window.innerWidth - 8) {
       nextLeft = window.innerWidth - rect.width - 8;
     }
-    if (rect.bottom > window.innerHeight) {
+    if (rect.bottom > window.innerHeight || (search && pos.top < r.top)) {
       nextTop = Math.max(4, r.top - rect.height - 4);
     }
     if (nextLeft !== pos.left || nextTop !== pos.top) {
       setPos({ ...pos, left: nextLeft, top: nextTop });
     }
-  }, [align, open, pos]);
+  }, [align, open, pos, query]);
+
+  // Long searchable lists must not detach from the trigger when the settings page scrolls.
+  useEffect(() => {
+    if (!open || !search) return;
+    const dismiss = (event: Event) => {
+      if (event.target instanceof Node && panelRef.current?.contains(event.target)) return;
+      close();
+    };
+    window.addEventListener("scroll", dismiss, true);
+    window.addEventListener("resize", dismiss);
+    return () => {
+      window.removeEventListener("scroll", dismiss, true);
+      window.removeEventListener("resize", dismiss);
+    };
+  }, [open, !!search]);
 
   // 点击外部 / Escape / 失焦关闭
   // 注意:面板 Portal 到 body,须把 panelRef 也视为内部——否则点击面板 option 会先触发
@@ -127,7 +154,7 @@ export function Select({ id, "aria-label": label, "aria-describedby": describedB
         aria-expanded={open}
         disabled={disabled}
         className={block
-          ? `em-select-trigger w-full flex items-center justify-between px-3 py-2 rounded-[var(--radius-lg)] bg-surface border border-border text-text-primary text-sm outline-none ${disabled ? "opacity-50 cursor-not-allowed" : "cursor-pointer"}`
+          ? `em-select-trigger w-full flex items-center justify-between px-3 py-2 rounded-[var(--radius-lg)] bg-surface ${borderless ? "border-0" : "border border-border"} text-text-primary text-sm outline-none ${disabled ? "opacity-50 cursor-not-allowed" : "cursor-pointer"}`
           : `inp-sel flex items-center gap-1 ${disabled ? "opacity-50 cursor-not-allowed" : "cursor-pointer"}`}
         onClick={toggle}
         onKeyDown={(event) => {
@@ -151,21 +178,41 @@ export function Select({ id, "aria-label": label, "aria-describedby": describedB
           role="listbox"
           aria-labelledby={id}
           onKeyDown={(event) => {
+            if (search && event.key === "Escape") {
+              event.stopPropagation(); close(); focusTrigger(); return;
+            }
+            if (event.target instanceof HTMLInputElement) {
+              if (event.nativeEvent.isComposing || event.key === "Home" || event.key === "End") return;
+              if (event.key === "Enter") {
+                event.preventDefault();
+                const option = visible.find(o => o.value === term && !o.disabled) ?? visible.find(o => !o.disabled);
+                if (option) { onChange(option.value); close(); focusTrigger(); }
+                return;
+              }
+            }
             const buttons = Array.from(panelRef.current?.querySelectorAll<HTMLButtonElement>('[role="option"]:not(:disabled)') ?? []);
             if (!buttons.length) return;
             const index = buttons.indexOf(document.activeElement as HTMLButtonElement);
             const next = event.key === "ArrowDown" ? (index + 1) % buttons.length
-              : event.key === "ArrowUp" ? (index - 1 + buttons.length) % buttons.length
+              : event.key === "ArrowUp" ? (index < 0 ? buttons.length - 1 : (index - 1 + buttons.length) % buttons.length)
               : event.key === "Home" ? 0 : event.key === "End" ? buttons.length - 1 : -1;
             if (next >= 0) { event.preventDefault(); buttons[next]?.focus(); }
           }}
-          className={`em-menu-enter fixed z-dropdown w-max py-0 overflow-hidden rounded-[var(--radius-lg)] bg-surface-elevated shadow-xl ${borderless ? "" : "border border-border"} ${menuClassName ?? ""}`}
-          style={{ left: pos.left, top: pos.top, minWidth: pos.minWidth, width: block && borderless ? pos.minWidth : undefined, maxHeight: MAX_PANEL_H, transform: align === "center" ? "translateX(-50%)" : undefined }}
+          className={`em-menu-enter fixed z-dropdown w-max py-0 overflow-hidden rounded-[var(--radius-lg)] bg-surface-elevated shadow-xl ${borderless ? "em-flat-menu" : "border border-border"} ${menuClassName ?? ""}`}
+          style={{ left: pos.left, top: pos.top, minWidth: pos.minWidth, width: block && (borderless || search) ? pos.minWidth : undefined, maxHeight: MAX_PANEL_H, transform: align === "center" ? "translateX(-50%)" : undefined }}
         >
-          <div className="overflow-y-auto" style={{ maxHeight: MAX_PANEL_H }}>
-            {options.map((o) => (
+          {search && <div className="flex items-center gap-2 h-10 px-3 text-text-secondary">
+            <Search size={14} className="shrink-0" />
+            <input className="w-full min-w-0 bg-transparent text-sm text-text-primary outline-none"
+              placeholder={search.placeholder} aria-label={search.placeholder}
+              value={query} onChange={event => setQuery(event.target.value)} />
+          </div>}
+          <div className="overflow-y-auto" style={{ maxHeight: search ? MAX_PANEL_H - 42 : MAX_PANEL_H }}>
+            {search && !visible.length && <div className="p-2 text-xs text-text-secondary">{search.empty}</div>}
+            {visible.map((o,index) => (
+              <Fragment key={o.value}>
+              {o.group && visible[index-1]?.group !== o.group && <div className="px-3 pt-2 pb-1 text-xs font-medium text-text-secondary">{o.group}</div>}
               <button
-                key={o.value}
                 type="button"
                 role="option"
                 aria-selected={o.value === value}
@@ -179,8 +226,9 @@ export function Select({ id, "aria-label": label, "aria-describedby": describedB
               >
                 {o.icon && <img src={o.icon} className="w-3.5 h-3.5 shrink-0 object-contain" alt="" />}
                 {o.prefix && <span className="shrink-0 text-text-secondary">{o.prefix} ·</span>}
-                <span className="min-w-0 truncate">{o.label}</span>
+                <span className="min-w-0 truncate">{o.menuLabel ?? o.label}</span>
               </button>
+              </Fragment>
             ))}
           </div>
         </div>,

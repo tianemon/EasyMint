@@ -12,7 +12,7 @@ it("summarizes with the configured provider without tools or a Pi turn",async()=
   ],signal)).toBe("双方确定周四交付。");
   expect(completeSimple).toHaveBeenCalledWith(model,
     expect.objectContaining({messages:[expect.objectContaining({content:[{role:"user",text:"改到周四。"},{role:"assistant",text:"好的，周四交付。"}].map(row=>JSON.stringify(row)).join("\n")})]}),
-    {maxTokens:300,signal});
+    {signal});
   expect(completeSimple.mock.calls).toHaveLength(1);
 });
 
@@ -86,4 +86,12 @@ it("keeps a connected silent call and excludes close-drain time from its duratio
     expect(store.append({...base,completed:true,mediaEnded:stopped,complete:true})).toBe(false); // no text to summarize
     expect(voiceHistory(temporary,generation).calls()).toMatchObject([{id,started,endedAt:stopped,completed:true,summary:"",count:0}]);
   }finally{time.mockRestore();rmSync(temporary,{recursive:true,force:true});}
+});
+
+it("retains long transcript middle and end as well as the provider's full reply",async()=>{
+  const text="头"+"原话".repeat(8000)+"中间决定"+"后续".repeat(8000)+"尾";
+  const output="完整纪要".repeat(1000)+"最后的决定";
+  const completeSimple=vi.fn(async()=>fauxAssistantMessage(output));
+  expect(await summarizeVoiceCall({completeSimple},model,[{id:"long",role:"user",start:0,end:100,text}],new AbortController().signal)).toBe(output);
+  expect(completeSimple).toHaveBeenCalledWith(model,expect.objectContaining({messages:[expect.objectContaining({content:JSON.stringify({role:"user",text})})]}),expect.anything());
 });

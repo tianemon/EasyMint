@@ -1,6 +1,6 @@
 import {z} from "zod";
 
-const text=z.string().trim().min(1).max(2000);
+const text=z.string().trim().min(1);
 const target={id:z.uuid(),revision:z.number().int().positive()};
 export const mintBotTodoChangeSchema=z.discriminatedUnion("action",[
   z.object({action:z.literal("create"),text}).strict(),

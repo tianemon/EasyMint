@@ -27,6 +27,7 @@ export class DesktopTray {
   private quitting=false;
   private creating:Promise<unknown>|undefined;
   private closeDesktopMenu:(()=>void)|undefined;
+  private readonly focusOrder=new Set<BrowserWindow>();
   private lastWindow:BrowserWindow|undefined;
   constructor(private options:TrayOptions) {
     ipcMain.handle("win:tray-ready",(event,value)=>{
@@ -144,8 +145,14 @@ export class DesktopTray {
   attach(window:BrowserWindow):void {
     if(this.windows.has(window))return;
     this.windows.add(window);
+    window.on("focus",()=>{
+      this.focusOrder.delete(window);
+      this.focusOrder.add(window);
+    });
     window.on("close",event=>{
       if(this.quitting)return;
+      if((process.platform==="darwin" || process.platform==="win32") &&
+        this.liveWindows().some(other=>other!==window && (other.isVisible() || other.isMinimized())))return;
       event.preventDefault();this.lastWindow=window;
       // Do not make an unreachable window if the tray or renderer could not start.
       if(!this.ensureTray()){window.minimize();return;}
@@ -159,6 +166,7 @@ export class DesktopTray {
     // https://github.com/electron/electron/blob/v43.7.3/shell/browser/native_window_views_win.cc#L397-L427
     window.on("session-end",()=>this.beginQuit());
     window.on("closed",()=>{
+      this.focusOrder.delete(window);
       this.windows.delete(window);this.ready.delete(window);this.pending.delete(window);this.replying.delete(window);
       if(this.lastWindow===window)this.lastWindow=undefined;
       this.refreshMenu();
@@ -192,6 +200,17 @@ export class DesktopTray {
     if(this.quitting || !this.windows.has(window) || window.isDestroyed())return;
     this.revealWindow(window);
     window.focus();
+  }
+  async activateWorkspace():Promise<void> {
+    if(this.quitting)return;
+    const windows=this.liveWindows();
+    if(!windows.length)return this.showWindows();
+    const recent=[...this.focusOrder].reverse().filter(window=>windows.includes(window));
+    const ordered=[...new Set([...recent,...windows])];
+    const target=ordered.find(window=>window.isVisible() && !window.isMinimized())
+      ?? ordered.find(window=>window.isMinimized())
+      ?? ordered[0]!;
+    this.showWindow(target);
   }
   async showWindows():Promise<void> {
     if(this.quitting)return;

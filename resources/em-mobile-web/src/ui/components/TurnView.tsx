@@ -1,3 +1,4 @@
+import { GeneratedImages } from './GeneratedImages';
 import { useState } from 'react';
 import type { ProcessItem, TurnPiece, TurnView as TurnData } from '../../core/turns';
 import { formatTurnDuration, turnMode } from '../../core/turns';
@@ -101,6 +102,7 @@ export function TurnView({ turn }: { turn: TurnData }): React.ReactElement {
         <TextPiece key={piece.key} piece={piece} active={turn.active} />
       ))}
 
+    <GeneratedImages turn={turn} />
       {conclusions.map((item) => <MarkdownView key={item.key} text={item.text} />)}
 
       {turn.usage && <div className="turn-usage">{formatUsage(turn.usage)}</div>}

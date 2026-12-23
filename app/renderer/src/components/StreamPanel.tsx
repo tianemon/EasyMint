@@ -39,6 +39,7 @@ interface ToolResultEntry {
   nestedCalls?: NestedToolCalls;
   durationMs?: number;
   imagePath?: string;
+  imagePaths?: string[];
   images?: InlineImage[];
   imageCount?: number;
   timestamp: number;

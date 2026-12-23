@@ -13,22 +13,22 @@ export const experienceFilter = {
 };
 export const experienceField = {
   ...experienceFilter,
-  description: "lesson 只记 MiBo 自己有证据的判断或执行失误，写清影响和下次怎么避免；产品缺陷或验收发现不是 MiBo 本人的教训。moment 记录值得日后回想的真实共同经历；一次性提醒或功能测试成功留在任务或聊天，不当作共同经历。每条 480 字以内。更正或撤销时 replace 含整条列表项及线索。",
+  description: "lesson 只记 MiBo 自己有证据的判断或执行失误，写清影响和下次怎么避免；产品缺陷或验收发现不是 MiBo 本人的教训。moment 记录值得日后回想的真实共同经历；一次性提醒或功能测试成功留在任务或聊天，不当作共同经历。更正或撤销时 replace 含整条列表项及线索。",
 };
 export const recallField = {
-  type: "string", maxLength: 120,
+  type: "string",
   description: "可选。写下以后遇到哪些话题、操作或其他说法时值得对照这件事，也可带能查到原话的特征词。更正时省略会保留原线索。",
 };
 export const userUnderstandingPrefix = "**MiBo 对用户的理解** ";
 export const noteSearchFields = {
   scope: {type:"string", enum:["bot","global"], description:"省略时查助手专属和全局。全局不含私人经历。"},
-  query: {type:"string", maxLength:500, description:"原文关键词，空格分隔多个备选词。可换词重查。省略按文档从后往前读。"},
+  query: {type:"string", description:"原文关键词，空格分隔多个备选词。可换词重查。省略按文档从后往前读。"},
   experience: experienceFilter,
-  offset: {type:"integer", minimum:0, description:"沿用相同查询，传上次返回的 nextOffset 续读。"},
+  offset: {type:"integer", minimum:0, description:"只读取指定起点之后的内容，默认 0。"},
 };
 export const noteSearch = z.object({
   scope:z.enum(["bot","global"]).optional(),
-  query:z.string().trim().max(500).optional(),
+  query:z.string().trim().optional(),
   experience:experienceKind.optional(),
   offset:z.number().int().nonnegative().default(0),
 }).strict();
@@ -44,6 +44,7 @@ export function isStandingMemoryPassage(note:{title:string;section?:string}):boo
 }
 export function standingNotes(notes:Notes, limit:number):string {
   const parts:string[]=[];
+  let omitted=0;
   for(const scope of scopes){
     const body=notes[scope];
     if(!body || !/常驻约定|always include/iu.test(body))continue;
@@ -51,15 +52,15 @@ export function standingNotes(notes:Notes, limit:number):string {
       if(!isStandingMemoryPassage(note) || note.text.startsWith(userUnderstandingPrefix))continue;
       const text="## "+names[scope]+"\n"+note.text;
       const cost=Math.ceil(Buffer.byteLength(text+"\n\n")/3);
-      if(cost<=limit){parts.push(text);limit-=cost;}
+      if(cost<=limit){parts.push(text);limit-=cost;}else omitted++;
     }
   }
+  if(omitted)parts.push(`另有 ${omitted} 段常驻资料未载入，可按需查阅原文。`);
   return parts.join("\n\n");
 }
 
-// Both sessions read the same Markdown through one paged view. The caller
-// supplies the query, the host limits bytes sent and never hides a long hit.
-export function readNotes(notes:Notes, input:z.output<typeof noteSearch>, limit:number) {
+// A query selects complete matching passages, not fixed-size snippets.
+export function readNotes(notes:Notes, input:z.output<typeof noteSearch>, limit=Infinity) {
   const {experience,query,offset}=input;
   if(experience&&input.scope==="global")throw new Error("共同经历只能在助手专属记忆中查找");
   const terms=query?.normalize("NFKC").toLowerCase().split(/\s+/u).filter(Boolean)??[];
@@ -82,7 +83,7 @@ export function readNotes(notes:Notes, input:z.output<typeof noteSearch>, limit:
     }
   }
   const text=matches.join("\n\n");
-  if(offset && offset>=text.length)throw new Error("本页已不存在，请从头查询当前记忆");
+  if(offset && offset>=text.length)throw new Error("指定起点超出当前记忆范围");
   const end=Math.min(offset+limit,text.length);
   // A surrogate pair must not be broken at the page boundary.
   const cut=end<text.length&&/[\ud800-\udbff]/u.test(text[end-1]!)?end-1:end;
@@ -98,9 +99,8 @@ export function experienceEdit(document: string, kind: Kind, body: string, recal
   if (replace && !body.trim()) return { markdown: "", replace };
   const entry = plain(body).replace(/^[-*+]\s+/u, "");
   const text = entry.replace(cueSuffix, "").trim();
-  if (!text || text.length > 480) throw new Error("请用 480 字以内的一个段落记录具体经历");
+  if (!text) throw new Error("请用 一个段落记录具体经历");
   const cues = plain(recall ?? entry.match(cueSuffix)?.[1] ?? replace?.match(cueSuffix)?.[1] ?? "");
-  if (cues.length > recallField.maxLength) throw new Error("回想线索请控制在 120 字以内");
   const markdown = "- " + text + (cues ? "  （回想线索 · " + cues + "）" : "");
   if (!replace) {
     const same = current.find(row => containsMemory(row.text.replace(cueSuffix, ""), text));

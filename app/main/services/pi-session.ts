@@ -13,6 +13,7 @@ import type {
 } from "./pi-sdk";
 import type { ExtensionError, InlineExtension } from "@earendil-works/pi-coding-agent";
 import fs from "node:fs";
+import {createHash} from "node:crypto";
 import type { MintRuleSnapshot, MintRuleSource } from "../../shared/mint-rules";
 import {projectRuleRevision} from "./project-rule-files";
 import path from "node:path";
@@ -84,6 +85,7 @@ export interface PiSessionOptions {
   systemPrompt?: string;
   /** 主对话设置按可见版本追加到消息尾部。 */
   getConversationSettings?: () => Record<string, string>;
+  canReadMemory?: () => boolean;
   getMemoryReference?: (prompt: string) => Promise<string | undefined>;
   /** 对话角色默认 conversation；后台任务与委派入口显式传 task，不按模板文字猜测。 */
   deliveryMode?: AgentDeliveryMode;
@@ -300,32 +302,62 @@ async function buildSession(
     additionalThemePaths: packagePaths(installedPackages.themes),
     extensionFactories: [...mcpExtensions, permissionExtension, ...(opts.mintBotWorker ? [opts.mintBotWorker.inbox] : []), {
       name: "easymint-project-visual", hidden: true, factory: pi => {
-        let memoryPrompt: string | undefined;
         const withoutOldMemory = <T extends { role: string }>(messages: T[]) => messages.filter(message =>
           message.role !== "custom" || !("customType" in message) || message.customType !== "easymint_memory");
-        pi.on("context", async event => {
-          const messages = withoutOldMemory(event.messages);
-          if (memoryPrompt !== undefined && opts.getMemoryReference) {
-            try {
-              const content = await opts.getMemoryReference(memoryPrompt);
-              let index = messages.length - 1;
-              while (index >= 0 && messages[index]?.role !== "user") index--;
-              if (content && index >= 0) messages.splice(index + 1, 0, {
-                role: "custom", customType: "easymint_memory", content, display: false,
-                timestamp: messages[index]!.timestamp,
-              });
-            } catch (error) {
-              console.warn("[memory] 本轮参考未加载:", (error as Error).message);
+        // Only the position and revision belong in the Pi journal. Memory text
+        // remains session-local and can never replace a different revision on resume.
+        type Snapshot = {revision:string;content:string};
+        let snapshot:Snapshot|undefined;
+        let checkedRevision:string|undefined;
+        const allowed = () => !!opts.getMemoryReference && (opts.canReadMemory?.() ?? true);
+        const readSnapshot=async():Promise<Snapshot|undefined>=>{
+          const content=await opts.getMemoryReference?.("");
+          if(!content || !allowed())return;
+          return {revision:createHash("sha256").update(content).digest("hex"),content};
+        };
+        // Pi 1.11 folds all system deltas into the head if a plain context
+        // handler replaces a message. Resolve this slot after that pass, leaving
+        // every SDK system/tool message in its original position.
+        pi.on("context_with_system", async event => {
+          const slot=event.messages.find(m=>m.role==="custom"&&m.customType==="easymint_memory");
+          if(!slot || slot.role!=="custom")return;
+          const revision=(slot.details as {revision?:string}|undefined)?.revision;
+          try{
+            if(!allowed()){
+              snapshot=undefined;
+              checkedRevision=undefined;
+            }else if(revision && snapshot?.revision!==revision && checkedRevision!==revision){
+              checkedRevision=revision;
+              const restored=await readSnapshot();
+              snapshot=restored?.revision===revision?restored:undefined;
             }
-          }
-          return { messages };
+            const value=snapshot;
+            if(value && value.revision===revision && allowed()){
+              return {messages:event.messages.flatMap(m=>m.role!=="custom" || m.customType!=="easymint_memory"
+                ? [m] : m===slot ? [{...m,content:value.content}] : [])};
+            }
+          }catch(error){console.warn("[memory] 无法恢复初始参考",error);}
+          return {messages:withoutOldMemory(event.messages)};
+        });
+        pi.on("before_agent_start",async event=>{
+          if(event.messageType!=="user" || !allowed())return;
+          const projection=sessionManager.buildSessionProjection();
+          if(projection.messages.some(m=>m.role==="custom"&&m.customType==="easymint_memory"))return;
+          const branch=sessionManager.getBranch();
+          const epoch=[...branch].reverse().find(e=>e.type==="compaction")?.id??"initial";
+          if(branch.some(e=>e.type==="custom"&&e.customType==="easymint_memory_empty"&&e.data===epoch))return;
+          try{
+            snapshot=await readSnapshot();
+            if(!allowed())return;
+            if(snapshot)return {message:{customType:"easymint_memory",content:"",display:false,details:{revision:snapshot.revision}}};
+            pi.appendEntry("easymint_memory_empty",epoch);
+          }catch(error){console.warn("[memory] 初始参考未加载:",error);}
         });
         pi.on("session_before_compact", ({ preparation }) => {
           preparation.messagesToSummarize = withoutOldMemory(preparation.messagesToSummarize);
           preparation.turnPrefixMessages = withoutOldMemory(preparation.turnPrefixMessages);
         });
         pi.on("before_agent_start", async (event) => {
-          memoryPrompt = event.messageType === "user" ? event.prompt : undefined;
           // Reload the actual rule sources at turn boundaries, including external edits.
           readRules(false);
           event.systemPromptOptions.contextFiles=ruleFiles;

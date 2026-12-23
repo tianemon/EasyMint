@@ -1,3 +1,4 @@
+import { MiBoImport } from "./MiBoImport";
 import { SecretInput } from "./SecretInput";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { WEB_ACCESS_PROVIDERS, WEB_FETCH_PROVIDERS,
@@ -74,6 +75,33 @@ export function MintBotWebSettings() {
     <h3 className="font-medium text-sm">{uiText("mintbot.hostWeb.title")}</h3>
     <p className="text-xs text-text-secondary">{uiText("mintbot.hostWeb.hint")}</p>
     {saved ? <>
+      <MiBoImport key={saved.revision} disabled={busy} options={async()=>{
+        const web=await window.electronAPI.settings.webAccess.get();
+        const choices = WEB_ACCESS_PROVIDERS.filter(id => web.keys[id] && !saved.configured[id] && !drafts[id]).map(id => ({
+          value: String(id), label: uiText(`ui.WebCapabilityConfig.provider.${id}`) + " API Key",
+        }));
+        if (!routingChanged && (web.provider !== provider || web.fetchProvider !== fetchProvider)) {
+          const search = uiText(`ui.WebCapabilityConfig.provider.${web.provider}`);
+          const fetch = web.fetchProvider === "off" ? uiText("ui.WebCapabilityConfig.fetchOff")
+            : uiText(`ui.WebCapabilityConfig.provider.${web.fetchProvider}`);
+          choices.push({value:"routing",label:uiText(searchLabel)+" · "+search+" / "+uiText(fetchLabel)+" · "+fetch});
+        }
+        return choices;
+      }} apply={async id=>{
+        const source=await window.electronAPI.settings.webAccess.get();
+        if (id === "routing") {
+          if (routingChanged || (source.provider === provider && source.fetchProvider === fetchProvider))
+            throw new Error(uiText("mintbot.importChanged"));
+          setProvider(source.provider);
+          setFetch(source.fetchProvider);
+          setFeedback(undefined);
+          return;
+        }
+        const service=id as WebAccessProvider;
+        const key=source.keys[service];
+        if(!key || saved.configured[service] || drafts[service])throw new Error(uiText("mintbot.importChanged"));
+        setDrafts(previous=>previous[service] ? previous : {...previous,[service]:key});setFeedback(undefined);
+      }}/>
       <div className="mintbot-setting-field">
         <label htmlFor="mintbot-host-search">{uiText(searchLabel)}</label>
         <Select id="mintbot-host-search" block borderless menuClassName="mintbot-settings-options" value={provider} disabled={busy}

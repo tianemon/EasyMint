@@ -1,3 +1,4 @@
+import {estimateMemoryTokens} from "./context";
 import fs from "node:fs";
 import path from "node:path";
 import { MEMORY_DOCUMENT_FILES, type MemoryDocumentScope } from "../../../shared/memory";
@@ -180,12 +181,28 @@ export function readMemoryExcerpts(sources: {title: string; file: string; archiv
     validateMarkdown(body);
     return [{ ...item, body }];
   });
-  const perDocument = Math.floor(limit / Math.max(documents.length, 1));
+  const perDocument = Math.floor((automatic?Math.min(limit,3200):limit) / Math.max(documents.length, 1));
   return documents.flatMap(({ title, body }) => {
     const budget = Math.max(0, perDocument - title.length - 10);
-    const excerpt = automatic && body.length <= budget
-      ? body
-      : memoryExcerpt(body, budget, query) || (automatic ? memoryExcerpt(body, budget) : "");
+    if(automatic && estimateMemoryTokens(body)>budget){
+      const {headings,passages}=parseMemoryMarkdown(body);
+      const sections=[...new Set(headings.map(h=>h.title))];
+      const chosen:string[]=[];
+      let left=budget-80;
+      for(const note of passages){
+        if(!/^(常驻约定|always include)$/iu.test(note.section??note.title))continue;
+        const cost=estimateMemoryTokens(note.text)+2;
+        if(cost<=left){chosen.push(note.text);left-=cost;}
+      }
+      const index:string[]=[];
+      for(const name of sections){
+        const cost=estimateMemoryTokens(name)+2;
+        if(cost<=left){index.push(name);left-=cost;}
+      }
+      return [[`## ${title}（未载入全文，共 ${passages.length} 段、${sections.length} 个章节，原文可按需查询）`,
+        ...chosen,...(index.length?["章节索引："+index.join("、")]:[])].join("\n\n")];
+    }
+    const excerpt = automatic ? body : memoryExcerpt(body, budget, query);
     return excerpt ? ["## " + title + "\n\n" + excerpt] : [];
   }).join("\n\n");
 }

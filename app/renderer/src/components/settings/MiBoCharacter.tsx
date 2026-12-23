@@ -1,7 +1,7 @@
 import {Check,Eye,Minus,Plus,Sprout,RotateCcw} from "lucide-react";
 import { useState,type ReactNode } from "react";
 import {
-  characterAxes, personalityModes, newCharacter, descriptionLimit, noteLimit, growthTextLimit,growthNotesLimit, toggleTrait, axisTraits, traitGroups, portraitIds, selectedTraits, personalityMode, hasDetails,
+  characterAxes, personalityModes, newCharacter, descriptionLimit, noteLimit, toggleTrait, axisTraits, traitGroups, portraitIds, selectedTraits, personalityMode, hasDetails,
   type CharacterAxis, type CharacterSettings,
 } from "@shared/mibo-character";
 import { personalizationPreview } from "@shared/mibo-relationship";
@@ -90,14 +90,14 @@ function Growth({value,change,disabled}:{
       </div>
       <p className="text-xs text-text-secondary">{text("formedHint")}</p>
       {editing?<textarea aria-label={text("formed")} className="em-input w-full px-3 py-2" rows={4}
-        value={value.growthText??""} maxLength={growthTextLimit} disabled={disabled}
+        value={value.growthText??""} disabled={disabled}
         onChange={event=>change({growthText:event.target.value})}/>:<p className="whitespace-pre-wrap break-words">
         {value.growthText||text("emptyGrowth")}
       </p>}
       {(editing||!!value.growthNotes)&&<div className="grid gap-2 pt-2">
         <h5 className="font-medium">{text("reflections")}</h5>
         <p className="text-xs text-text-secondary">{text("notesHint")}</p>
-        {editing?<textarea aria-label={text("reflections")} maxLength={growthNotesLimit} value={value.growthNotes??""}
+        {editing?<textarea aria-label={text("reflections")} value={value.growthNotes??""}
           disabled={disabled} rows={4} className="em-input w-full px-3 py-2"
           onChange={event=>change({growthNotes:event.target.value})}/>:<p className="whitespace-pre-wrap break-words">
           {value.growthNotes||text("emptyNotes")}

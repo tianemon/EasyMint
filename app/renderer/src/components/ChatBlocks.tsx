@@ -73,7 +73,7 @@ export function ToolIcon({ name }: { name: string }): JSX.Element | null {
     case "bash": case "powershell": return <SquareTerminal {...props} />;
     case "edit": return <FilePen {...props} />;
     case "read": return <Eye {...props} />;
-    case "generate_image": return <ImageIcon {...props} />;
+    case "list_image_models": return <ImageIcon {...props} />;
     case "write": return <PenLine {...props} />;
     // 搜索文件(file-search-corner)
     case "grep": return <FileSearchCorner {...props} />;
@@ -111,7 +111,7 @@ export function ToolIcon({ name }: { name: string }): JSX.Element | null {
     case "ask_user": case "offer_domain_guidance":
       return <MessageCircleQuestionMark {...props} />;
     // 图片(photo-ai)
-    case "describe_image": case "inline_image":
+    case "generate_image": case "describe_image": case "inline_image":
       return <svg {...props} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d="M15 8h.01"/><path d="M10 21h-4a3 3 0 0 1-3-3V6a3 3 0 0 1 3-3h12a3 3 0 0 1 3 3v5"/><path d="M3 16l5-5c.928-.893 2.072-.893 3 0l1 1"/><path d="M14 21v-4a2 2 0 1 1 4 0v4"/><path d="M14 19h4"/><path d="M21 15v6"/></svg>;
     default: return null;
   }
@@ -147,6 +147,7 @@ interface ToolItem {
   nestedCalls?: NestedToolCalls;
   durationMs?: number;
   imagePath?: string;
+  imagePaths?: string[];
 }
 
 interface ToolGroupBlock {
@@ -164,6 +165,7 @@ interface ToolResultOnlyBlock {
   kind: "tool-result-only";
   durationMs?: number;
   imagePath?: string;
+  imagePaths?: string[];
   presentation?: ToolPresentation;
   content: string;
   isError?: boolean;
@@ -227,6 +229,7 @@ export function buildBlocks(
       // 按 toolUseId 关联结果到对应工具调用块;无匹配(工具调用被过滤/未显示)时单独渲染
       const target = toolItems.get(e.toolUseId);
       if (target) {
+        target.imagePaths=e.imagePaths;
         target.result = e.content;
         target.presentation = e.presentation ?? toolPresentation(e.content, undefined, e.isError);
         target.resultError = e.isError;
@@ -237,7 +240,7 @@ export function buildBlocks(
         const fp = inp ? (inp.file_path ?? inp.path) : undefined;
         blocks.push({
           kind: "tool-result-only",
-          durationMs: e.durationMs, imagePath: e.imagePath,
+          durationMs: e.durationMs, imagePath: e.imagePath, imagePaths:e.imagePaths,
           content: e.content,
           presentation: e.presentation ?? toolPresentation(e.content, undefined, e.isError),
           isError: e.isError,
@@ -1112,6 +1115,9 @@ function SingleToolCard({ item, streaming, initiallyExpanded = false }: { item: 
         {/* 折叠箭头在文字右侧(对齐思考块):展开常显 ▼(旋转朝下),折叠态 hover 才出现 > */}
         <ChevronRight className={`w-2.5 h-2.5 shrink-0 text-[var(--color-tool-title)] group-hover:text-text-primary transition-all duration-150 ${showInput ? "rotate-90 opacity-100" : "opacity-0 group-hover:opacity-100"}`} aria-hidden="true" />
       </div>
+      {item.name==="generate_image"&&Array.isArray(item.imagePaths)&&<div className="flex flex-wrap gap-2">
+        {item.imagePaths.slice(1).map(file=><button key={file} type="button" className="truncate text-xs text-accent hover:underline" onClick={()=>void useViewerStore.getState().openImageFile(file)}>{baseName(file)}</button>)}
+      </div>}
       {/* 展开动画:grid rows 0fr↔1fr 高度过渡;宽度不设 w-fit/grid-cols——块级自适应:
           气泡内其他内容(文本等)更宽则展开区铺满气泡,展开内容更宽则撑开气泡(max-w 75% 内)。
           折叠时 body 不渲染(bodyMounted)——隐藏内容不再撑开气泡宽度 */}
@@ -1219,6 +1225,7 @@ function ToolResultOnlyView({ block }: { block: ToolResultOnlyBlock }): JSX.Elem
     <div className={`mt-1.5 mb-1 rounded-[var(--radius-lg)] border overflow-hidden ${block.isError ? "border-danger-border" : "border-border"}`}>
       <div className="flex items-center justify-between gap-2 px-3 py-1.5 bg-surface-alt text-text-muted uppercase tracking-wider font-semibold border-b border-border" style={{ fontSize: "var(--text-caption)" }}>
         <span className="shrink-0">{label}{searchSource && <span className="normal-case"> · {searchSource}</span>}</span>
+        {block.imagePaths?.slice(1).map(file=><button type="button" key={file} className="text-accent hover:underline" onClick={()=>void useViewerStore.getState().openImageFile(file)}>{baseName(file)}</button>)}
         {block.imagePath && <button type="button" className="normal-case font-mono text-[var(--color-link)] hover:underline" data-em-tooltip={block.imagePath} onClick={() => { void useViewerStore.getState().openImageFile(block.imagePath!); }}>{baseName(block.imagePath)}</button>}
         {block.durationMs !== undefined && <span className="normal-case font-normal tabular-nums" data-em-tooltip={uiText("pi.toolDuration")}>{(block.durationMs / 1000).toFixed(1)}s</span>}
         {summary && (

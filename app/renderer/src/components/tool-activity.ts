@@ -28,6 +28,11 @@ export function knowledgeToolLabel(name: string, input: unknown): string | null 
 
 /** Shared wording for the live status and completed process, without dropping search terms. */
 export function toolActivity(name: string, input: unknown, state: ActivityState = "running") {
+  if (name === "generate_image") {
+    const label=uiText("pi.generateImage");
+    const text=state==="running"?uiText("pi.generatingImage"):state==="done"?uiText("pi.generatedImage"):uiText(`ui.ToolActivity.${state}`,{action:label});
+    return {text, fullText:text, icon:name, action:"image" as const,label};
+  }
   if (name === "create_scheduled_task") {
     const label = uiText("scheduledTasks.toolLabel");
     const verb = state === "done" ? uiText("scheduledTasks.toolDone") : state === "running" ? label : uiText(`ui.ToolActivity.${state}`, { action: label });

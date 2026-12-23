@@ -1,3 +1,5 @@
+import {backgroundBatch,backgroundInputBudget} from "./context";
+import {idleWatch} from "../model-inactivity";
 import {z} from "zod";
 import {experienceEdit,experienceField,experienceKind,recallField,ordinaryBotEdit,
   noteSearch,noteSearchFields,readNotes,standingNotes,userUnderstandingPrefix} from "./bot-notes";
@@ -22,21 +24,21 @@ const portraitGoal=`结合已有记忆和新交流更新对用户的整体理解
 const memoryGoal=`整理具体事实、决定和经历。只把有证据表明是 MiBo 自己的判断或执行失误、且以后能避免重犯的事写为教训。写清自己的选择、影响和下次怎么做，不把软件缺陷、通道异常或用户正在验收的产品功能算成 MiBo 行为过失。产品反馈、诊断细节、版本、临时权限状态和项目进度留在对应项目、任务或聊天记录，不转为长期记忆或画像。一个产品测试可以揭示可复用的协作教训，只提炼实际做错的判断，不复写整个故障。道歉或补救后也保留重要教训。分清责任与用户实际表达的感受，不把一次挫折写成用户性格。也珍惜一起做成的事和开心的片段。保留便于回查的日期或线索，遇到新证据时修正或合并。`;
 
 const memoryRead:Tool={
-  name:"memory",description:"按需查阅当前草稿和只读全局资料，支持关键词、经历分类和续读。",
+  name:"memory",description:"按需查阅当前草稿和只读全局资料，默认读取完整内容，可按关键词、经历分类或起点筛选。",
   parameters:{type:"object",properties:noteSearchFields,additionalProperties:false},
 };
 const historyRead:Tool={
-  name:"read_bot_history",description:"回查获准的交流和工具状态。query 搜原话或回执，cursor 续查其他轮次，ref 定位一轮，offset 按 nextOffset 续读该轮。includeContext 附带主题与交付状态。",
+  name:"read_bot_history",description:"回查获准的交流和工具状态。query 搜原话或回执，ref 定位一轮，默认读取匹配正文，offset 指定起点。includeContext 附带主题与交付状态。",
   parameters:{type:"object",properties:{query:{type:"string"},ref:{type:"string"},cursor:{type:"integer",minimum:0},offset:{type:"integer",minimum:0},includeContext:{type:"boolean"}},additionalProperties:false},
 };
 const checkpointTool:Tool={
   name:"maintenance_note",description:"接续这个维护会话。用简短的工作笔记替换上次的未决线索、资料引用或待查问题，留空清除。不写用户画像、原话或私密细节，不安排任务。",
-  parameters:{type:"object",properties:{text:{type:"string",maxLength:1200}},required:["text"],additionalProperties:false},
+  parameters:{type:"object",properties:{text:{type:"string"}},required:["text"],additionalProperties:false},
 };
 function memoryWriter({memory,portrait}:MaintenanceGrants):Tool{
   if(!memory)return {
     name:"edit_memory",description:"仅更新 MiBo 对用户的理解。markdown 提交完整的一段用户画像，留空撤销。本工具只修订自动维护的内容。",
-    parameters:{type:"object",properties:{markdown:{type:"string",maxLength:420}},required:["markdown"],additionalProperties:false},
+    parameters:{type:"object",properties:{markdown:{type:"string"}},required:["markdown"],additionalProperties:false},
   };
   return {
     name:"edit_memory",description:"维护 MiBo 专属记忆。追加独立段落，或用 replace 精确修订先前由你写的整段。替换成空串可撤销。不可改用户手写的内容。"+
@@ -66,11 +68,11 @@ interface Options {
   remaining:()=>number;
 }
 
-const recallRequest=z.object({query:z.string().max(500).optional(),ref:z.string().max(200).optional(),
+const recallRequest=z.object({query:z.string().optional(),ref:z.string().max(200).optional(),
   cursor:z.number().int().nonnegative().default(0),offset:z.number().int().nonnegative().optional(),includeContext:z.boolean().optional()}).strict();
-const writeRequest=z.object({markdown:z.string().max(5000),replace:z.string().max(5000).optional(),overview:z.boolean().optional(),experience:experienceKind.optional(),recall:z.string().max(120).optional()}).strict();
+const writeRequest=z.object({markdown:z.string(),replace:z.string().optional(),overview:z.boolean().optional(),experience:experienceKind.optional(),recall:z.string().optional()}).strict();
 
-async function recall(options: Options, sources: QueuedRound[], raw: unknown, capacity: number) {
+async function recall(options: Options, sources: QueuedRound[], raw: unknown) {
   const {query,ref,offset,includeContext,cursor:start}=recallRequest.parse(raw);
   if(offset!==undefined&&!ref)throw new Error("续读单轮正文需要 ref");
   const rows=[];
@@ -92,19 +94,11 @@ async function recall(options: Options, sources: QueuedRound[], raw: unknown, ca
     ].join("\n\n");
     const hit=key?body.toLowerCase().indexOf(key):0;
     if(hit<0)continue;
-    const limit=Math.min(ref?2600:800,capacity-180);
-    const from=offset??Math.max(0,hit-Math.floor(limit/3));
+    const from=offset??0;
     if(from>=body.length)throw new Error("超出这轮交流的可读范围");
-    const content=body.slice(from,from+limit);
-    const end=from+content.length;
-    const row={ref:turn.entryId,at:new Date(round.startedAt).toISOString(),avatar:turn.growth?.avatar,
-      offset:from,content,nextOffset:end<body.length?end:undefined};
-    const cost=JSON.stringify(row).length;
-    if(rows.length&&cost>capacity)break;
-    rows.push(row);capacity-=cost;
-    if(capacity<300){cursor++;break;}
+    rows.push({ref:turn.entryId,at:new Date(round.startedAt).toISOString(),avatar:turn.growth?.avatar,offset:from,content:body.slice(from)});
   }
-  return {rows,nextCursor:cursor<candidates.length?cursor:undefined};
+  return {rows};
 }
 
 function researchTool():Tool{
@@ -121,8 +115,6 @@ export async function runBotMaintenance(options:Options){
   if(!memory&&!portrait)throw new Error("没有维护授权");
   const role=[memoryRole,...(memory?[memoryGoal]:[]),...(portrait?[portraitGoal]:[])].join("\n\n");
   if(!backend.model)throw new Error("当前未配置可用于记忆维护的模型");
-  const maxTokens=Math.min(2200,backend.model.maxTokens||2200);
-  const budget=Math.min(12000,backend.model.contextWindow-maxTokens-512);
   const stream=backend.runtime.streamSimple?.bind(backend.runtime);
   if(!stream)throw new Error("当前主机不支持 Pi 记忆维护会话");
   const Agent=await getPiAgentClass();
@@ -153,7 +145,7 @@ export async function runBotMaintenance(options:Options){
     if(input.overview&&input.experience)throw new Error("整体认识和具体经历需分开保存");
     if(input.recall&&!input.experience)throw new Error("回想线索需要指定经历类型");
     if(input.overview){
-      if(markdown.length>420||/[\r\n]/u.test(markdown))throw new Error("整体认识应为 420 字符以内的一个段落");
+      if(/[\r\n]/u.test(markdown))throw new Error("整体认识应为 一个段落");
       replace=blocks(draft).find(text=>text.startsWith(userUnderstandingPrefix));
       if(markdown)markdown=userUnderstandingPrefix+markdown;
     }
@@ -193,8 +185,6 @@ export async function runBotMaintenance(options:Options){
 
   // Only the input material and tool outputs belong to MiBo. Pi owns the
   // conversation, tool schema validation, execution and subsequent turns.
-  // Bound this tool's own page, not the SDK's running conversation.
-  const readLimit=Math.min(1500, Math.max(300, Math.floor(budget/4)-150));
   function register(tool:Tool, terminate:boolean, run:(input:unknown)=>unknown){
     tools.push({...tool,label:tool.name,async execute(_id,args,abort){
       abort?.throwIfAborted();
@@ -203,7 +193,7 @@ export async function runBotMaintenance(options:Options){
       return {content:[{type:"text",text:JSON.stringify(result)+(terminate?"":meter())}],details:undefined,terminate};
     }});
   }
-  register(memoryRead,false,args=>readNotes({bot:draft,global:inherited},noteSearch.parse(args),readLimit));
+  register(memoryRead,false,args=>readNotes({bot:draft,global:inherited},noteSearch.parse(args)));
   register(memoryWriter(options.grants),true,args=>{
     const original=draft;
     apply(args);
@@ -211,23 +201,19 @@ export async function runBotMaintenance(options:Options){
   });
   if(memory){
     register(checkpointTool,true,args=>{
-      checkpoint=z.object({text:z.string().max(1200)}).strict().parse(args).text.trim()||undefined;
+      checkpoint=z.object({text:z.string()}).strict().parse(args).text.trim()||undefined;
       return {staged:true};
     });
   }
-  register(historyRead,false,args=>recall(options,sources,args,readLimit));
+  register(historyRead,false,args=>recall(options,sources,args));
 
-  const estimate=()=>cost(role+JSON.stringify(tools)+initial.join("\n\n"))+120;
-  // Budget the next tool response before selecting any rows. A short window
-  // receives references and excerpts, not a full first turn it cannot follow up.
-  const available=budget-Math.min(2000,Math.floor(budget/4));
-  const standing=standingNotes({bot:before,global:inherited},Math.min(1000,Math.max(0,available-estimate()-400)));
+  const standing=standingNotes({bot:before,global:inherited},Math.floor(backgroundInputBudget(backend.model)/4));
   if(standing)initial.push("# 常驻参考（其他内容可用 memory 查询）",standing);
   let growth:GrowthAccess|undefined;
   if(options.growth){
     const context=options.growth.context();
     const extra="# 本批交流的人格成长资料\n"+JSON.stringify(context);
-    if(estimate()+cost(extra+JSON.stringify(growthUpdateTool))+400<=available){
+    {
       growth=options.growth;
       initial.push(extra);
       register(growthUpdateTool,true,args=>{
@@ -238,28 +224,24 @@ export async function runBotMaintenance(options:Options){
   }
   if(options.research){
     const tool=researchTool();
-    const extra="# 现有关注（用户委托不可修改）\n"+JSON.stringify(notebook.slice(0,8)).slice(0,1500);
-    if(estimate()+cost(extra+JSON.stringify(tool))+400<=available){
+    const extra="# 现有关注（用户委托不可修改）\n"+JSON.stringify(notebook);
+    {
       initial.push(extra);
       register(tool,true,track);
     }
   }
-  for(const row of rows){
+  const fixed=role+initial.join("\n\n")+meter()+JSON.stringify(tools);
+  for(const row of backgroundBatch(rows,backend.model,fixed,row=>row.text+row.turn.entryId+"来源 · 形象 "+(row.turn.growth?.avatar??""))){
     const label="来源 "+row.turn.entryId+(row.turn.growth?" · 形象 "+row.turn.growth.avatar:"");
-    const room=available-estimate()-cost(label)-80;
-    if(room<=0)break;
-    let text=row.text;
-    if(cost(text)>room){
-      if(chosen.length)break;
-      text=text.slice(0,room)+"\n（节选，按来源 ref 回查原话及回执）";
-    }
+    const text=row.text;
     chosen.push(row);
     initial.push(label+"\n"+text);
   }
   if(!chosen.length)throw new Error("记忆维护上下文不足，本次材料已保留");
   const sources=[...chosen.map(item=>item.turn).reverse(),...references];
 
-  const timeout=AbortSignal.any([signal,AbortSignal.timeout(90_000)]);
+  signal.throwIfAborted();
+  const watch=idleWatch(signal,90_000),timeout=watch.signal;
   let last:import("@earendil-works/pi-ai").AssistantMessage|undefined;
   const agent=new Agent({
     sessionId:session.id,
@@ -272,7 +254,7 @@ export async function runBotMaintenance(options:Options){
       if(backend.isCurrent?.(true)===false)throw new Error("维护模型已更改");
       options.reserve();
       // The host counts each paid attempt. Retries return through this budget.
-      return stream(model,transcript,{...settings,maxTokens,maxRetries:0});
+      return stream(model,transcript,{...settings,maxRetries:0});
     },
     finishTurn({message}){
       if(message.stopReason!=="stop"&&message.stopReason!=="toolUse")return {action:"end"};
@@ -280,6 +262,7 @@ export async function runBotMaintenance(options:Options){
   });
   const abort=()=>agent.abort();
   const unsubscribe=agent.subscribe(event=>{
+    watch.progress();
     if(event.type!=="message_end" || event.message.role!=="assistant")return;
     last=event.message;
     if(last.usage.totalTokens)options.usage?.(session.id,last);
@@ -292,6 +275,7 @@ export async function runBotMaintenance(options:Options){
     if(!last||last.stopReason!=="stop"&&last.stopReason!=="toolUse")
       throw new Error(last?.errorMessage||"记忆维护没有完成");
   }finally{
+    watch.close();
     timeout.removeEventListener("abort",abort);
     unsubscribe();
   }

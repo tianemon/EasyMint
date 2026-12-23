@@ -1,5 +1,5 @@
 import {z} from "zod";
-import {growthNotesLimit,growthTextLimit} from "../../shared/mibo-character";
+import {growthTextTarget} from "../../shared/mibo-character";
 import {petAvatars} from "../../shared/mibo-pet";
 import type {InteractionStore} from "./mibo-persona";
 import type {ToolDefinition} from "./pi-sdk";
@@ -18,13 +18,13 @@ const fields={
     type:"object",properties:{field:{type:"string",enum:["portrait","notes"]},before:{type:"string"},after:{type:"string"}},
     required:["field","before","after"],additionalProperties:false}},
 
-  portrait:{type:"string",maxLength:growthTextLimit,description:"这位角色现在形成的个性与相处方式。自由撰写精炼完整的新版，后续和用户交流时会带入。"},
-  notes:{type:"string",maxLength:growthNotesLimit,description:"可选的成长札记，留给以后反思的共同经历、变化缘由和未定的认识。按需读取，不常驻。"},
+  portrait:{type:"string",description:`这位角色现在形成的个性与相处方式。建议在 ${growthTextTarget} 字内写出精炼完整的新版，后续和用户交流时会带入。`},
+  notes:{type:"string",description:"可选的成长札记，留给以后反思的共同经历、变化缘由和未定的认识。按需读取，不常驻。"},
 };
 export const growthChange=z.object({
   edits:z.array(z.object({field:z.enum(["portrait","notes"]),before:z.string().min(1),after:z.string()}).strict()).min(1).optional(),
-  portrait:z.string().max(growthTextLimit).optional(),
-  notes:z.string().max(growthNotesLimit).optional(),
+  portrait:z.string().optional(),
+  notes:z.string().optional(),
 }).strict().refine(row=>row.edits!==undefined||row.portrait!==undefined||row.notes!==undefined,"没有提供成长内容");
 
 export function resolveGrowth(raw:unknown,read:()=>{portrait:string;notes:string}){

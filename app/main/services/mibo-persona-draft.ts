@@ -32,6 +32,6 @@ export function trialPrompt(draft:InteractionPreview,name:string,rules:string,ba
   return {systemPrompt:maskSecrets(renderPrompt([
     {source:"trial",text:"你是"+JSON.stringify(name)+"，正在进行独立试聊。结合当前性格和话题自然回应。这次试聊没有执行工具，不声称已经做事。"},
     {source:"character",text:character},{source:"preferences",text:summary},
-    {source:"rules",text:rules.slice(0,1200)},
+    {source:"rules",text:rules},
   ])),text:draft.text};
 }

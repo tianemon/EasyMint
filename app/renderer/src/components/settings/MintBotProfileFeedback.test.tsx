@@ -205,3 +205,46 @@ it("puts the MiBo version after all host and connection controls", async () => {
   expect(content.lastElementChild?.querySelector("label")?.textContent).toBe(uiText("mibo.update.heading"));
   expect(content.lastElementChild?.textContent).toContain("0.2.2");
 });
+
+it.each(["MIBO_IMAGE_UNSUPPORTED", 'Error invoking remote method mintbot:image-settings: [{"code":"invalid_value","values":["availability","configure"],"path":["method"]}]'])("shows a short upgrade hint for an older image host (%#)",async message=>{
+  Object.assign(window.electronAPI.mintBot,{imageSettings:async()=>{throw new Error(message)}});
+  await act(async()=>root.render(<MintBotSettings profile={profile} reachable canManage instanceId="old-host"/>));
+  await models();
+  expect(host.textContent).toContain(uiText("mintbot.imageUpgrade"));
+  expect(host.textContent).not.toContain(message);
+});
+
+it("does not fall back to desktop settings when the MiBo host lacks image support",async()=>{
+  Object.assign(window.electronAPI.mintBot,{imageSettings:async()=>null});
+  await act(async()=>root.render(<MintBotSettings profile={profile} reachable canManage instanceId="old-host"/>));
+  await models();
+  expect(host.textContent).toContain(uiText("mintbot.imageUpgrade"));
+});
+
+it("adds an image endpoint and prompt without selecting either, even on an empty host",async()=>{
+  const desktop={
+    nativeAi:{customImages:[{id:"em-image-sample",protocol:"openai",name:"Example",model:"gpt-image-2",baseUrl:"https://api.openai.com/v1",keySource:"openai",apiKey:""}],
+      imagePrompts:[{id:"example",title:"Example",prompt:"test prompt",isDefault:true}]},
+    apiProviders:{configs:{openai:{id:"openai",apiKey:"test-only"}}}
+  };
+  const remote={enabled:true,source:"own",nativeAi:{},apiProviders:{configs:{}},catalog:{image:[],chat:[],relay:[]}};
+  const saveImageSettings=vi.fn(async({changes})=>{remote.nativeAi={...remote.nativeAi,...changes};});
+  Object.assign(window.electronAPI,{settings:{get:async()=>desktop}});
+  Object.assign(window.electronAPI.mintBot,{imageSettings:async()=>remote,saveImageSettings});
+  await act(async()=>root.render(<MintBotSettings profile={profile} reachable canManage instanceId="test-host"/>));
+  await models();
+  for(let i=0;i<2;i++) {
+    for(const label of ["mintbot.importFrom","mintbot.importConfirm"] as const)
+      await act(async()=>[...host.querySelectorAll("button")].find(el=>el.textContent===uiText(label))!.click());
+  }
+  expect(saveImageSettings).toHaveBeenCalledTimes(2);
+  expect(remote.nativeAi).toEqual({
+    customImages:[{id:"em-image-sample",protocol:"openai",name:"Example",model:"gpt-image-2",baseUrl:"https://api.openai.com/v1",apiKey:"test-only"}],
+    imagePrompts:[{id:"example",title:"Example",prompt:"test prompt",isDefault:false}],
+  });
+  expect(desktop.nativeAi.imagePrompts[0]?.isDefault).toBe(true);
+  desktop.nativeAi.imagePrompts[0]!.id="different-id";
+  await act(async()=>[...host.querySelectorAll("button")].find(el=>el.textContent===uiText("mintbot.importFrom"))!.click());
+  expect(host.textContent).toContain(uiText("mintbot.importEmpty"));
+  expect(saveImageSettings).toHaveBeenCalledTimes(2);
+});

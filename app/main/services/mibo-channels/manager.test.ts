@@ -28,6 +28,10 @@ function message(id: string, senderId = "alice", peerId = "room1") {
   return { externalId: id, text: "text-" + id, senderId, peerId, reply: vi.fn<ChannelMessage["reply"]>().mockResolvedValue() };
 }
 
+function roomMessage(id:string,sender="alice",groupId="room1"){
+  return {...message(id,sender,"groups:"+groupId),direct:false,groupId};
+}
+
 function fixture(trafficAlert?: ConstructorParameters<typeof MiBoChannelManager>[7], extra: ChannelTransport[] = [], chatGeneration?:()=>string|undefined) {
   const root = mkdtempSync(join(tmpdir(), "mibo-test-channels-"));
   roots.push(root);
@@ -90,7 +94,7 @@ describe("channel host configuration", () => {
     expect(row(reopened.read(owner))).toEqual(connected);
 
     const unlink = { ...base, revision:3, enabled:false, clearSecrets, values:Object.fromEntries(publicFields.map(key => [key, ""])) };
-    expect(() => reopened.save(unlink, owner)).toThrow();
+    expect(() => reopened.save({...unlink,ownerSenderId:"alice"}, owner)).toThrow("重新绑定");
     expect(row(reopened.read(owner))).toEqual(connected);
     expect(active.signal.aborted).toBe(false);
     const removed = row(reopened.save({ ...unlink, allowedSenders:[], ownerSenderId:"" }, owner));
@@ -130,7 +134,7 @@ describe("channel host configuration", () => {
     manager.save(draft, owner);
     expect(() => manager.save(draft, other)).toThrow("已被修改");
     expect(() => manager.save({ ...draft, revision: 1, values: { appId: "new-id" } }, owner)).toThrow("更新或清除");
-    expect(() => manager.save({ ...draft, revision: 1, values: { appId: "new-id", appSecret: "new" } }, owner)).toThrow("清空");
+    expect(() => manager.save({ ...draft, revision: 1, values: { appId: "new-id", appSecret: "new" },ownerSenderId:"alice" }, owner)).toThrow("重新绑定");
     expect(qq).toHaveBeenCalledTimes(1);
   });
 
@@ -245,37 +249,41 @@ describe("incoming text boundaries", () => {
     expect(probe.reply).not.toHaveBeenCalled();
   });
 
-  it("serializes per conversation and isolates participants, rooms and independent channels", async () => {
-    const { manager, qq, weixin, answer } = fixture();
-    manager.save({ ...draft, allowedSenders: ["alice", "bob"] }, owner);
-    manager.save({ ...draft, id: "weixin", values: { botToken: "token" } }, owner);
-    const { receive } = qq.mock.lastCall![0];
-    const first = message("1"), second = message("2"), anotherRoom = message("1", "alice", "room2");
-    await Promise.all([receive(first), receive(second), receive(first), receive(anotherRoom),
-      receive(message("1", "bob")), weixin.mock.lastCall![0].receive(message("1"))]);
-    expect(answer).toHaveBeenCalledTimes(5);
-    expect(answer.mock.calls.filter(([, , history]) => history.length > 0)).toEqual([
-      [{ channelId: "qq", platform: "QQ", direct: undefined }, "text-2", [{ user: "text-1", assistant: "response for text-1" }], expect.any(AbortSignal)],
-    ]);
-    expect(first.reply).toHaveBeenCalledExactlyOnceWith("response for text-1", expect.any(AbortSignal));
-    expect(second.reply).toHaveBeenCalledExactlyOnceWith("response for text-2", expect.any(AbortSignal));
-    expect(manager.read(owner).channels[0]?.lastReplyAt).toEqual(expect.any(Number));
+  it("never promotes legacy members or a group mention to private access, including after restart",async()=>{
+    const {manager,create,qq,weixin,answer}=fixture();
+    manager.save({...draft,allowedSenders:["alice","bob"]},owner);
+    manager.save({...draft,id:"weixin",values:{botToken:"token"}},owner);
+    const first=roomMessage("1"),second=roomMessage("2","bob"),another=roomMessage("1","alice","room2");
+    const {receive}=qq.mock.lastCall![0];
+    await Promise.all([receive(first),receive(second),receive(first),receive(another)]);
+    expect(answer).toHaveBeenCalledTimes(3);
+    expect(answer.mock.calls.find(([,text])=>text==="text-2")?.[2]).toMatchObject([{user:"text-1"}]);
+    await manager.close();
+    const next=create();
+    for(const transport of [qq,weixin]){
+      const incoming={...message("new-private","alice","users:alice"),direct:true};
+      await transport.mock.lastCall![0].receive(incoming);
+      expect(incoming.reply).not.toHaveBeenCalled();
+    }
+    expect(next.claim()).toBeUndefined();
+    expect(answer).toHaveBeenCalledTimes(3);
+    expect(next.read(owner).channels.every(c=>c.allowedSenders.length===0)).toBe(true);
   });
 
-  it("keeps full isolated turns rather than clipping old text or retaining only five turns", async () => {
+  it("keeps full group turns rather than clipping old text or retaining only five turns", async () => {
     const {manager,qq,answer} = fixture();
     manager.save(draft,owner);
     const {receive} = qq.mock.lastCall![0];
     const text = "字".repeat(2400) + "完整问题的尾部";
     const long = "文".repeat(9000) + "完整答复的尾部";
     answer.mockResolvedValueOnce(long);
-    const first = {...message("full-start"),text};
+    const first = {...roomMessage("full-start"),text};
     await receive(first);
-    for(let i=0;i<6;i++) await receive(message("middle-"+i));
-    await receive(message("read-back"));
+    for(let i=0;i<6;i++) await receive(roomMessage("middle-"+i));
+    await receive(roomMessage("read-back"));
     expect(first.reply).toHaveBeenCalledExactlyOnceWith(long,expect.any(AbortSignal));
     expect(answer.mock.lastCall?.[2]).toHaveLength(7);
-    expect(answer.mock.lastCall?.[2][0]).toEqual({user:text,assistant:long});
+    expect(answer.mock.lastCall?.[2][0]).toMatchObject({user:text,assistant:long});
   });
 
   it("does not cancel a slow valid model reply after an app-defined budget", async () => {
@@ -288,7 +296,7 @@ describe("incoming text boundaries", () => {
         active=signal;
         return new Promise<string>(resolve=>setTimeout(()=>resolve("完整回复"),100_000));
       });
-      const incoming=message("slow");
+      const incoming=roomMessage("slow");
       const pending=qq.mock.lastCall![0].receive(incoming);
       await vi.advanceTimersByTimeAsync(80_000);
       expect(active?.aborted).toBe(false);
@@ -298,21 +306,21 @@ describe("incoming text boundaries", () => {
     } finally {vi.useRealTimers();}
   });
 
-  it("persists cursor and bounded fingerprints across restarts without replaying or restoring history", async () => {
+  it("persists cursor and bounded fingerprints across restarts without replaying group messages", async () => {
     const { manager, qq, create, answer } = fixture();
     manager.save(draft, owner);
     const old = qq.mock.lastCall![0];
-    await old.receive(message("1"));
+    await old.receive(roomMessage("1"));
     old.saveCursor!("cursor-one");
     await manager.close();
     old.saveCursor!("cursor-after-close");
     const second = create();
     const active = qq.mock.lastCall![0];
     expect(active.cursor).toBe("cursor-one");
-    await active.receive(message("1"));
-    await active.receive(message("2"));
+    await active.receive(roomMessage("1"));
+    await active.receive(roomMessage("2"));
     expect(answer).toHaveBeenCalledTimes(2);
-    expect(answer.mock.lastCall![2]).toEqual([]);
+    expect(answer.mock.lastCall![2]).toMatchObject([{user:"text-1"}]);
     second.save({ ...draft, revision: 1, values: { appId: "new", appSecret: "secret" }, allowedSenders: [] }, owner);
     expect(qq.mock.lastCall![0].cursor).toBeUndefined();
   });
@@ -322,7 +330,7 @@ describe("incoming text boundaries", () => {
     manager.save(draft, owner);
     const old = qq.mock.lastCall![0];
     answer.mockImplementationOnce(() => new Promise(() => {}));
-    const pending = message("1");
+    const pending = roomMessage("1");
     const processing = old.receive(pending);
     await Promise.resolve();
     expect(answer).toHaveBeenCalledOnce();
@@ -331,7 +339,7 @@ describe("incoming text boundaries", () => {
     expect(answer.mock.lastCall![3].aborted).toBe(true);
     expect(pending.reply).not.toHaveBeenCalled();
     old.status("error", "private-secret");
-    await old.receive(message("2"));
+    await old.receive(roomMessage("2"));
     expect(answer).toHaveBeenCalledOnce();
     expect(manager.read(owner).channels[0]?.status).toBe("disabled");
   });
@@ -344,18 +352,18 @@ describe("incoming text boundaries", () => {
     expect(JSON.stringify(manager.read(owner))).not.toContain("private-secret");
     current.status("connected");
     answer.mockRejectedValueOnce(new Error("private-secret"));
-    const failed = message("failed");
+    const failed = roomMessage("failed");
     await current.receive(failed);
     expect(failed.reply).not.toHaveBeenCalled();
     expect(manager.read(owner).channels[0]?.error).toMatch(/模型/);
-    const replyFailure = message("no-confirm");
+    const replyFailure = roomMessage("no-confirm");
     replyFailure.reply.mockRejectedValueOnce(new Error("private-secret"));
     await current.receive(replyFailure);
     await current.receive(replyFailure);
     expect(replyFailure.reply).toHaveBeenCalledOnce();
     expect(manager.read(owner).channels[0]?.error).toMatch(/送达/);
-    await current.receive({ ...message("long"), text: "a".repeat(8001) });
-    for (let i = 0; i < 20; i++) await current.receive(message(String(i)));
+    await current.receive({ ...roomMessage("long"), text: "a".repeat(8001) });
+    for (let i = 0; i < 20; i++) await current.receive(roomMessage(String(i)));
     expect(answer).toHaveBeenCalledTimes(16);
     expect(manager.read(owner).channels[0]?.error).toMatch(/频繁/);
     expect(JSON.stringify(manager.read(owner))).not.toContain("private-secret");
@@ -520,7 +528,7 @@ describe("public QQ group settings", () => {
     const { manager, create, qq, answer, folder } = fixture(alert);
     manager.save(draft, owner);
     const { receive } = qq.mock.lastCall![0];
-    const blocked = (id: string) => ({ ...group(id, "room_A", "privateSender"), text: "privateBody".repeat(900) });
+    const blocked = (id: string) => ({ ...group(id, "room_A", "privateSender"), text: "" });
     await receive({ ...message("dm", "stranger"), direct: true });
     await receive({ ...group("unknown"), groupId: undefined });
     for (let i = 0; i < 7; i++) await receive(blocked("event" + i));
@@ -612,7 +620,7 @@ describe("public QQ group settings", () => {
     expect(answer.mock.lastCall![2].map(turn=>turn.user)).toEqual(["text-FIRST","text-SECOND","text-third"]);
   });
 
-  it("keeps inactive group text and DMs beyond the old TTL", async () => {
+  it("keeps group history beyond the old TTL and ignores unbound DMs", async () => {
     vi.useFakeTimers();
     const { manager, qq, folder } = fixture();
     try {
@@ -621,12 +629,12 @@ describe("public QQ group settings", () => {
       const {receive} = qq.mock.lastCall![0];
       await receive(group("expired-data"));
       await receive({...message("retained-dm","alice","users:alice"),direct:true});
-      expect(manager.read(owner).channels[0]!.historyCount).toBe(2);
-      await vi.advanceTimersByTimeAsync(61_000);
-      expect(manager.read(owner).channels[0]!.historyCount).toBe(2);
+      expect(manager.read(owner).channels[0]!.historyCount).toBe(1);
+      await vi.advanceTimersByTimeAsync(31*60_000);
+      expect(manager.read(owner).channels[0]!.historyCount).toBe(1);
       const bytes=readFileSync(join(folder,"history.sqlite"));
       expect(bytes.includes(Buffer.from("expired-data"))).toBe(true);
-      expect(bytes.includes(Buffer.from("retained-dm"))).toBe(true);
+      expect(bytes.includes(Buffer.from("retained-dm"))).toBe(false);
     } finally { vi.useRealTimers(); }
   });
 
@@ -752,7 +760,7 @@ describe("public QQ group settings", () => {
     await receive({ ...message("6", "alice", "users:alice"), direct: true });
     expect(answer.mock.calls.map(([source]) => source.group)).toEqual([
       { duties: profile.duties, style: profile.style },
-      { duties: "答数学问题" }, {duties:""}, undefined,
+      { duties: "答数学问题" }, {duties:""},
     ]);
     restarted.save({ ...draft, revision: 3, groupChat: {groups: []} }, owner);
     expect(restarted.read(owner).channels[0]?.groupChat?.groups).toEqual([]);
@@ -809,6 +817,9 @@ describe("bound owner inbox", () => {
     expect(restarted.read(owner).channels[0]).not.toHaveProperty("ownerAddress");
     await receive({ ...message("group", "alice", "groups:room"), direct:false, groupId:"room" });
     await receive({ ...message("guest", "bob", "users:bob"), direct:true });
+    expect(restarted.read(owner).channels[0]?.allowedSenders).toEqual(["alice"]);
+    expect(answer).toHaveBeenCalledOnce();
+    expect(answer.mock.calls[0]![0].direct).toBe(false);
     expect(JSON.stringify(answer.mock.calls)).not.toContain(retired);
     await receive(direct("owner"));
     const job = restarted.claim()!;
@@ -853,7 +864,7 @@ describe("bound owner inbox", () => {
     const two=manager.claim()!;
     manager.bindChatGeneration(two.notice.id,gen);
     await expect(two.reply("unconfirmed reply",signal)).rejects.toThrow();two.finish(false);
-    await online.receive(message("group"));
+    await online.receive(roomMessage("group"));
     await online.receive({...message("guest","bob"),direct:true});
     expect(page()).toEqual({});
     expect(()=>manager.saveFromClient(display(true,0),guest)).toThrow();
@@ -884,19 +895,19 @@ describe("bound owner inbox", () => {
     vi.restoreAllMocks();
   });
 
-  it("keeps guest/group answers separate, exposes only owner history and scopes management to a paired manager", async () => {
+  it("blocks non-owner DMs, exposes only owner history and scopes management to a paired manager", async () => {
     const { manager, qq, answer, folder } = fixture();
-    expect(() => manager.save({ ...bound, ownerSenderId:"unknown" }, owner)).toThrow("允许名单");
+    expect(() => manager.saveFromClient({ ...bound, ownerSenderId:"unknown" }, owner)).toThrow("验证码");
     manager.save(bound,owner);
     const incoming = direct("first");
     const online = qq.mock.lastCall![0];
     await online.receive(incoming);
     await online.receive(incoming);
-    await online.receive(message("group"));
+    await online.receive(roomMessage("group"));
     await online.receive({ ...message("guest","bob"), direct:true });
     await online.receive({ ...message("bystander","mallory"), direct:true });
-    expect(answer).toHaveBeenCalledTimes(2);
-    expect(manager.read(owner).channels[0]).toMatchObject({ ownerSenderId:"alice", historyCount:3, autoWake:true });
+    expect(answer).toHaveBeenCalledOnce();
+    expect(manager.read(owner).channels[0]).toMatchObject({ ownerSenderId:"alice", historyCount:2, autoWake:true });
     const status = manager.toolAccess("qq",owner,"status","",4);
     expect(status).toMatchObject({channel:"qq", enabled:true, status:"connected", ownerLinked:true,
       privateSenderAvailable:true, mode:"credentials", credentialsReady:true, missingRequiredFields:[]});
@@ -1023,7 +1034,7 @@ describe("bound owner inbox", () => {
   it("aborts independent multipart delivery when the channel is disabled", async () => {
     const {manager,qq,folder}=fixture();
     manager.save(draft,owner);
-    const incoming=message("independent");
+    const incoming=roomMessage("independent");
     const pieces:string[]=[];
     let active:AbortSignal|undefined;
     incoming.reply.mockImplementation(async (_text,signal)=>{
@@ -1067,7 +1078,7 @@ describe("bound owner inbox", () => {
       const { manager, qq, answer } = fixture();
       manager.save(draft,owner);
       await qq.mock.lastCall![0].receive(direct("legacy"));
-      expect(answer).toHaveBeenCalledOnce();
+      expect(answer).not.toHaveBeenCalled();
       expect(manager.claim()).toBeUndefined();
       manager.save({ ...bound, revision:1, autoWake:false },owner);
       await qq.mock.lastCall![0].receive(direct("poll"));
@@ -1334,4 +1345,44 @@ it("does not insert a later passive group message into an earlier queued mention
   expect(answer.mock.lastCall![2].map(turn=>turn.user)).toEqual(["text-probe", "text-first"]);
   await bot.receive(target("third"));
   expect(answer.mock.lastCall![2].map(turn=>turn.user)).toContain("text-later");
+});
+
+it.each([...personalTransports,...enterpriseTransports])("$name: only verified owner DMs reach main, and group @ cannot authorize DMs",async({id,fields,supportsGroups})=>{
+  const {manager,starts,answer}=fixture(undefined,enterpriseTransports);
+  const config={...loginRequest,id,enabled:true,values:Object.fromEntries(fields.map(field=>[field.key,"fixture-"+field.key])),
+    allowedSenders:["member","legacy"]};
+  const current=()=>manager.read(owner).channels.find(channel=>channel.id===id)!;
+  const receive=(event:ChannelMessage)=>starts.get(id)!.mock.lastCall![0].receive(event);
+  const dm=(key:string,user:string)=>({...message(key,user,"users:"+user),direct:true,route:"test-route"});
+  manager.saveFromClient(config,owner);
+  expect(current().allowedSenders).toEqual([]);
+  if(supportsGroups){
+    await receive(roomMessage("mention","member"));
+    expect(answer).toHaveBeenCalledOnce();
+    expect(current().ownerSenderId).toBe("");
+  }
+  answer.mockClear();
+  const load=vi.fn();
+  await receive({...dm("stranger","member"),images:[{load}]});
+  expect(load).not.toHaveBeenCalled();
+  expect(answer).not.toHaveBeenCalled();
+  expect(manager.claim()).toBeUndefined();
+  if(id==="qq"){
+    await receive({...dm("pair","alice"),text:current().qqPairing!.code});
+  }else{
+    await receive(dm("probe","alice"));
+    const change={...config,revision:current().revision,values:{}};
+    expect(()=>manager.saveFromClient({...change,ownerSenderId:"legacy"},owner)).toThrow("核对");
+    manager.saveFromClient({...change,ownerSenderId:"alice"},owner);
+  }
+  expect(current()).toMatchObject({ownerSenderId:"alice",allowedSenders:["alice"]});
+  await receive(dm("ignored","legacy"));
+  await receive(dm("mine","alice"));
+  expect(answer).not.toHaveBeenCalled();
+  await receive(dm("ignored-again","legacy"));
+  expect(current().lastSenderId).toBe("alice");
+  const job=manager.claim()!;
+  expect(job.notice.text).toBe("text-mine");
+  job.finish(true);
+  expect(manager.claim()).toBeUndefined();
 });

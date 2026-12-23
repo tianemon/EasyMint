@@ -107,7 +107,7 @@ const readCheck = z.object({
   }).optional(),
 });
 const decision = z.object({
-  pinReply:z.literal(true).optional(),pinReplyEdge:z.enum(["left","right"]).optional(),checklistEdge:z.enum(["left","right"]).optional(),checklist:z.array(z.string().min(1).max(480)).min(1).max(32).optional(),
+  pinReply:z.literal(true).optional(),pinReplyEdge:z.enum(["left","right"]).optional(),checklistEdge:z.enum(["left","right"]).optional(),checklist:z.array(z.string().min(1)).min(1).max(32).optional(),
   outcome: z.enum(["delivered", "partial", "needs_user", "continued", "noted"]),
   text: z.string().optional(), observation: readCheck.optional(),
   projects: z.array(z.string().min(1).nullable()).optional(),
@@ -194,10 +194,7 @@ export function storedMainReply(branch: readonly SessionEntry[], kind:"user"|"ta
   }
 }
 
-function excerpt(text: string, bytes: number) {
-  const encoded = Buffer.from(text);
-  return encoded.length <= bytes ? text : encoded.subarray(0, bytes).toString("utf8").replace(/�$/u, "");
-}
+
 
 export function taskReplyOutcome(event: Pick<MintBotMainEvent, "kind" | "recheck">) {
   if (event.recheck) return;
@@ -209,12 +206,9 @@ export function mintBotTaskEventMessage(event: MintBotMainEvent, original?: {ref
   userLocalDate: string;
   taskProjects: {taskId: string; projectId?: string; sessionId?: string}[];
 }) {
-  const perReport = Math.floor(3600 / Math.max(1, event.evidence.length));
-  const request = original && excerpt(original.text, 2400);
   const response = taskReplyOutcome(event)
     ? "直接答复用户，交代本次结果。已有部分成果时，说明可用的内容及缺项。需要继续处理或请用户决定时，用本轮任务处置工具登记。"
     : "核对要求、证据和后续安排后，用本轮工具登记处置。要让用户知道的结论、缺口或问题，直接写在聊天答复里。";
-  const singleReport = event.evidence.length === 1 && (event.kind === "final" || event.kind === "incomplete");
   return {
     customType: eventType,
     display: false,
@@ -224,11 +218,8 @@ export function mintBotTaskEventMessage(event: MintBotMainEvent, original?: {ref
         taskId: event.taskId, runId: event.runId, kind: event.kind, title: event.title,
         instruction: event.instruction, sources: event.sources, notify: event.notify, recheck: event.recheck,
         ...context,
-        userRequest: original && { ref: original.ref, text: request, truncated: request !== original.text },
-        evidence: event.evidence.map(item => {
-          const text = singleReport ? item.text : excerpt(item.text, perReport);
-          return {title: item.title, text, truncated: text.length < item.text.length};
-        }),
+        userRequest: original && { ref: original.ref, text: original.text, truncated: false },
+        evidence: event.evidence.map(({title,text}) => ({title,text,truncated:false})),
       }),
   };
 }
@@ -311,8 +302,8 @@ export function projectMintBotEventMessages(messages: Message[], generation: str
     if (!notice || notice.sequence > cutoff || selectedSequence !== notice.sequence || seen.has(notice.id)) return [];
     seen.add(notice.id);
     const ref = { noticeId: notice.id, sequence: notice.sequence };
-    const text = excerpt(notice.text, 2400);
+    const text = notice.text;
     return [{...message, content:"主会话已经向用户发布的答复（历史资料）。需要完整原文时按 noticeId 回查。\n" +
-      JSON.stringify({ ...ref, sources: notice.sources, text, truncated: text.length < notice.text.length })}];
+      JSON.stringify({ ...ref, sources: notice.sources, text, truncated: false })}];
   }).reverse();
 }

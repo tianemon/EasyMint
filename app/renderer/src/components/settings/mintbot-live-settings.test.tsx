@@ -98,7 +98,7 @@ it("switches models without transferring a secret draft, scopes save/remove inde
     await f.pick("#mibo-live-api",/OpenAI/);
     expect(f.button("#mibo-live-voice").textContent).toMatch(/Marin/);
     expect(f.input("#mibo-live-workspace")).toBeNull();
-    await act(async()=>f.button("button.settings-action[type=button]").click());
+    await act(async()=>f.button("button[data-action=clear-key]").click());
     expect(f.saveSettings).toHaveBeenLastCalledWith({provider:"openai",action:"clear",instanceId:"one"});
     await f.pick("#mibo-live-api",/Qwen/);
     expect(f.button("#mibo-live-voice").textContent).toMatch(/青柚/);
@@ -175,4 +175,24 @@ it("adds a custom voice by name and pasted ID, and keeps it out of the Qwen menu
     await f.pick("#mibo-live-api",/Qwen/);
     expect(document.querySelector("summary")).toBeNull();
   }finally{await f.cleanup();}
+});
+
+it("imports an official voice key as an unsaved draft and drops it on provider change",async()=>{
+  const f=await setup();
+  expect(document.body.textContent).not.toContain(uiText("mintbot.importFrom"));
+  await act(async()=>f.button("button[data-action=clear-key]").click());
+  f.saveSettings.mockClear();
+  const previous=window.electronAPI;
+  Object.assign(window,{electronAPI:{settings:{get:async()=>({apiProviders:{configs:{
+    relay:{id:"other",baseUrl:"https://relay.invalid",apiKey:"wrong-key"},
+    openai:{id:"openai",name:"OpenAI",apiKey:"test-only"}
+  }}})}}});
+  try {
+    for(const label of ["mintbot.importFrom","mintbot.importConfirm"] as const)
+      await act(async()=>[...document.querySelectorAll("button")].find(el=>el.textContent===uiText(label))!.click());
+    expect(f.input("#mibo-live-key").value).toBe("test-only");
+    expect(f.saveSettings).not.toHaveBeenCalled();
+    await f.pick("#mibo-live-api",/Qwen/);
+    expect(f.input("#mibo-live-key").value).toBe("");
+  } finally {Object.assign(window,{electronAPI:previous});await f.cleanup();}
 });

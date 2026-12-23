@@ -5,7 +5,7 @@ import { MemoryService } from "./memory/service";
 
 /**
  * 供应商与模型的归属规则（用户 2026-10-29 定）：
- * 1. **切换供应商 → 全部会话生效**：活跃会话重绑到新供应商（原模型名在新供应商下不存在时用它的默认模型）
+ * 1. **切换供应商 → 全部会话生效**：活跃会话重绑到新供应商（即使有同名模型也使用新默认值）
  * 2. **只切模型 → 只影响该会话**，不动全局默认模型
  * 3. 解析不到模型时**抛错**而不是静默保留旧模型——静默会让界面显示与真实请求不一致
  *
@@ -85,13 +85,13 @@ describe("provider switch and per-session model", () => {
   it("re-binds an active chat to the new provider's default model on provider switch", async () => {
     mocks.models.set("deepseek:deepseek-chat", DEEPSEEK);
     mocks.models.set("openai-codex:gpt", CODEX);
-    // 会话原来绑 codex、用 gpt；全局已经切到 deepseek
+    mocks.models.set("deepseek:gpt", {...DEEPSEEK,id:"gpt"});
     const chat = chatOf("openai-codex", "gpt");
     const service = serviceWith("deepseek", chat);
 
     await service.refreshActiveSessionsModel();
 
-    // gpt 在 deepseek 下不存在 → 用 deepseek 的默认模型，而不是继续 requests 到 codex
+    // 同名模型仍可用，也应切换到新默认模型。
     expect(chat.provider).toBe("deepseek");
     expect(chat.currentModel).toBe("deepseek-chat");
     expect(mocks.writeCache).toHaveBeenCalledWith("session-1", { model: "deepseek-chat" });
@@ -154,14 +154,15 @@ describe("provider binding at the real sendMessage entry", () => {
     expect(chat.session.setModel).toHaveBeenCalledWith(DEEPSEEK);
   });
 
-  it("uses the current provider even when both providers have the same model id",async()=>{
+  it("uses the new default even when both providers have the same model id",async()=>{
+    mocks.models.set("deepseek:deepseek-chat",DEEPSEEK);
     const next={...DEEPSEEK,id:"shared"};
     mocks.models.set("deepseek:shared",next);
     mocks.models.set("openai-codex:shared",{...CODEX,id:"shared"});
     const chat=chatOf("openai-codex","shared"),service=serviceWith("deepseek",chat);
     const start=interceptPrompt(service);
     await send(service);
-    expect(start.mock.calls[0]![0].model).toBe(next);
+    expect(start.mock.calls[0]![0].model).toBe(DEEPSEEK);
   });
 
   it("rebinds a session skipped during an active run before its next send",async()=>{
@@ -177,6 +178,24 @@ describe("provider binding at the real sendMessage entry", () => {
     expect(start.mock.calls[0]![0].model.provider).toBe("deepseek");
   });
 
+  it("resets even when switching away and back during one prompt", async () => {
+    mocks.models.set("deepseek:deepseek-chat", DEEPSEEK);
+    mocks.models.set("openai-codex:gpt", CODEX);
+    mocks.models.set("openai-codex:other", {...CODEX, id:"other"});
+    const chat = chatOf("openai-codex", "other");
+    const service = serviceWith("deepseek", chat);
+    const state = service as unknown as {activePromptSessions:Set<string>; store:Store};
+    state.activePromptSessions.add(chat.sessionId);
+    await service.refreshActiveSessionsModel();
+    state.store = store("openai-codex");
+    await service.refreshActiveSessionsModel();
+    expect(chat.session.setModel).not.toHaveBeenCalled();
+    state.activePromptSessions.delete(chat.sessionId);
+    const start = interceptPrompt(service);
+    await send(service);
+    expect(start.mock.calls[0]![0].model).toBe(CODEX);
+  });
+
   it("refreshes multiple old sessions without changing the global default on a per-session model choice",async()=>{
     mocks.models.set("deepseek:deepseek-chat",DEEPSEEK);
     const alternative={...DEEPSEEK,id:"deepseek-reasoner"};mocks.models.set("deepseek:deepseek-reasoner",alternative);
@@ -185,6 +204,7 @@ describe("provider binding at the real sendMessage entry", () => {
     (service as unknown as {activeChats:Map<string,unknown>}).activeChats.set(two.chatId,two);
     await service.refreshActiveSessionsModel();
     await service.setModel(one.sessionId,"deepseek-reasoner");
+    await service.refreshActiveSessionsModel();
     const start=interceptPrompt(service);
     await send(service,one.sessionId);await send(service,two.sessionId);
     expect(one.session.model).toBe(alternative);expect(two.session.model).toBe(DEEPSEEK);

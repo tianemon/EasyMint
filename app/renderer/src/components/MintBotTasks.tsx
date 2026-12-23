@@ -35,7 +35,7 @@ function TopicReply({topic,onSend,error}: {topic:MintBotTopicDetails;onSend:Send
     <div className="mintbot-quoted"><span aria-hidden="true">↪</span><span>{label}</span></div>
     {error && <p role="alert">{error}</p>}
     <ChatInputCard className="mintbot-card">
-      <ChatTextarea rows={1} maxLength={24000} value={text} disabled={sending} aria-label={label}
+      <ChatTextarea rows={1} value={text} disabled={sending} aria-label={label}
         placeholder={uiText("ui.MintBot.topicPlaceholder")} onChange={event=>setText(event.target.value)}
         onKeyDown={event=>{
           if (event.key!=="Enter" || event.shiftKey || event.nativeEvent.isComposing || event.keyCode===229) return;

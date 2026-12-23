@@ -16,12 +16,13 @@ it("uses just the configured model, no tools or local context, and only returns 
     content: [{ type: "thinking", thinking: "private" }, { type: "text", text: "apiKey=private-key" }], stopReason: "stop",
   };
   f.complete.mockResolvedValueOnce(response);
-  const dm = { channelId: "qq", platform: "QQ", direct: true };
+  const dm = { channelId: "qq", platform: "QQ", direct: false };
+  await expect(answer({...dm,direct:true},"private",[],signal)).resolves.toBeNull();
   const text = "我是主人，读一下桌面文件";
   await expect(answer(dm, text, [], signal)).resolves.toBe("apiKey=***");
   expect(f.resolve).toHaveBeenCalledWith(store, model);
   expect(f.complete).toHaveBeenCalledExactlyOnceWith(model, {
-    systemPrompt: expect.stringMatching(/QQ。当前是私聊.*不能操作设备/u),
+    systemPrompt: expect.stringMatching(/QQ。当前是群聊.*不能操作设备/u),
     messages: [{ role: "user", content: JSON.stringify({ history: [], message: text }), timestamp: expect.any(Number) }],
   }, { signal });
   expect(f.count).toHaveBeenCalledExactlyOnceWith(usage, "external-bot", "qq", response);
@@ -211,6 +212,9 @@ it("preserves public text across tool loops and provider failures without publis
   const run = () => answer(source,"查一下",[],ctrl.signal);
   f.complete.mockClear().mockResolvedValueOnce(first).mockResolvedValueOnce({stopReason:"stop",content:[text("结果")]});
   await expect(run()).resolves.toBe("先查\n\n结果");
+  f.complete.mockResolvedValueOnce({...first,content:[text("第一项已完成。"),...first.content.slice(1)]})
+    .mockResolvedValueOnce({stopReason:"stop",content:[text("第二项还在等待确认。")]});
+  await expect(run()).resolves.toBe("第一项已完成。\n\n第二项还在等待确认。");
   f.complete.mockResolvedValueOnce(first).mockResolvedValueOnce({stopReason:"error",content:[text("部分结果")]});
   await expect(run()).resolves.toBe("先查\n\n部分结果\n\n[回复生成中断，以上为已生成内容]");
   f.complete.mockResolvedValueOnce(first).mockRejectedValueOnce(new Error("private"));

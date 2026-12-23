@@ -26,7 +26,7 @@ interface Workspace {
     item: Selection | null,
     options?: { focusComposer?: boolean; expectedRevision?: number },
   ) => void;
-  show: (item: Selection) => void;
+  show: (item: Selection, origin?: "chat") => void;
   jump: AssetVersion | null;
   clearJump: () => void;
   close: () => void;

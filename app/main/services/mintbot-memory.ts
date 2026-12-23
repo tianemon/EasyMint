@@ -46,13 +46,11 @@ export async function createMintBotMemoryTools(memory: MemoryService, context: (
   return [
     define({
       name:"memory",label:"读取 MiBo 专属记忆",
-      description:"只读 BOT_MEMORY.md。不传 keyword 返回完整 Markdown 及 revision，传 keyword 返回含此字面的原文列表及 revision，不是摘要。空间不足明确报错；聊天原话用 read_bot_history。",
+      description:"只读 BOT_MEMORY.md。不传 keyword 返回完整 Markdown 及 revision，传 keyword 返回含此字面的原文列表及 revision，不是摘要。聊天原话用 read_bot_history。",
       parameters:{type:"object",additionalProperties:false,properties:{keyword:{type:"string",description:"查找所需原文的非空字面关键词。"}}},
       async execute(_id,raw,signal){
-        const ctx=current(signal),input=botMemoryReadArgs.parse(raw);
+        current(signal);const input=botMemoryReadArgs.parse(raw);
         const result=readBotMemory(snapshot(),input.keyword),text=JSON.stringify(result);
-        if(!ctx.usage||ctx.usage.tokens===null||Buffer.byteLength(text)>memoryAllowance(ctx.usage,ctx.usage.contextWindow)*2)
-          throw new Error("上下文空间不足，无法完整返回 MiBo 记忆；可指定 keyword 缩小查找范围。");
         return {content:[{type:"text" as const,text}],details:readEvidence?.("matches" in result?!!result.matches.length:!!result.content)};
       },
     }),

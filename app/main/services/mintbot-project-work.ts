@@ -109,7 +109,7 @@ export async function openProjectWorker(opts: {
       const failed = !!interrupted || exitCode !== 0;
       ledger.report(task.runId, op.version, (failed ? "shell-failed:" : "shell-exit:") + shell.id,
         interrupted ? "operation" : "command_exit",
-        maskSecrets(shell.command + "\n" + (interrupted ?? "退出码 " + exitCode) + "\n" + shell.output.slice(-1500)),
+        maskSecrets(shell.command + "\n" + (interrupted ?? "退出码 " + exitCode) + "\n" + shell.output),
         undefined, op.command && { ...op.command, processId: shell.id, exitCode, interrupted });
     }
     const waitForShells = () => backgroundShellRegistry.waitForSession(owner);
@@ -155,7 +155,7 @@ export async function openProjectWorker(opts: {
       if (!("toolName" in event) || event.toolName === "report_to_parent") return;
       if (event.type === "tool_execution_start") {
         const args = (event.args ?? {}) as { command?: string; path?: string; file_path?: string };
-        const op: Operation = { subject: String(args.command ?? args.path ?? args.file_path ?? "").slice(0, 500), version: inbox.requestVersion };
+        const op: Operation = { subject: String(args.command ?? args.path ?? args.file_path ?? ""), version: inbox.requestVersion };
         if ((event.toolName === "bash" || event.toolName === "powershell") && typeof args.command === "string") {
           const command = args.command.trim();
           const target = ledger.verification(task.runId, op.version).targets?.find(item => item.command === command)?.id;
@@ -179,7 +179,7 @@ export async function openProjectWorker(opts: {
         const state = exited ? "退出码 " + exitCode : backgroundId ? "已启动，尚无退出回执" : interrupted ?? (event.isError ? "工具返回错误" : "工具返回");
         const key = backgroundId ? "shell-start:" + backgroundId
           : (exited ? (exitCode === 0 ? "command-exit:" : "command-failed:") : (event.isError || op.command ? "unconfirmed:" : "performed:" + event.toolName + ":")) + event.toolCallId;
-        const excerpt = event.isError || op.command ? messageText(r?.content).slice(-1500) : "";
+        const excerpt = event.isError || op.command ? messageText(r?.content) : "";
         ledger.report(task.runId, op.version, key, exited ? "command_exit" : "operation",
           maskSecrets([event.toolName + " " + op.subject, state, excerpt].filter(Boolean).join("\n")),
           undefined, op.command && { ...op.command, ...(backgroundId ? {processId: backgroundId} : {exitCode, interrupted}) });

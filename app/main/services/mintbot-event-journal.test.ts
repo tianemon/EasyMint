@@ -43,14 +43,13 @@ function seedOriginal(manager: SessionManager) {
   return owner;
 }
 
-it("records the true user source as optional bounded evidence; recovery accepts the last valid host choice on the same branch and turn", () => {
+it("records the true user source as complete evidence; recovery accepts the last valid host choice on the same branch and turn", () => {
   const event = claim(), manager = SessionManager.inMemory(dir);
   const original = "请在相同的项目核对。".repeat(300);
   const input = mintBotTaskEventMessage(event, {ref:generation + ":input/original",text:original});
   const payload = JSON.parse(input.content.slice(input.content.indexOf("\n")+1));
-  expect(payload.userRequest).toMatchObject({ref:generation + ":input/original", truncated:true});
-  expect(original.startsWith(payload.userRequest.text)).toBe(true);
-  expect(Buffer.byteLength(payload.userRequest.text)).toBeLessThanOrEqual(2400);
+  expect(payload.userRequest).toMatchObject({ref:generation + ":input/original", text:original,truncated:false});
+  expect(payload.userRequest.text).toBe(original);
   expect(mintBotTaskEventMessage(event).content).not.toContain("userRequest");
 
   beginMintBotEvent(manager,event.id);

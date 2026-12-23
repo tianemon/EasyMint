@@ -50,7 +50,7 @@ export async function workerMemoryTools(store: Store, memory: PreparedRole["memo
       if (!sessionCanReadMemory(store, memory.parentSessionId)) throw new Error("委派会话已关闭记忆。");
       const { scope, query, history } = z.object({
         action: z.literal("read"), scope: z.enum(WORKER_MEMORY_SCOPES).optional(),
-        query: z.string().trim().max(500).optional(), history: z.boolean().optional(),
+        query: z.string().trim().optional(), history: z.boolean().optional(),
       }).strict().parse(raw);
       if (scope && !scopes.includes(scope)) throw new Error("该记忆范围未在本次派单中指定。");
       const selected = scope ? [scope] : scopes;
@@ -60,8 +60,7 @@ export async function workerMemoryTools(store: Store, memory: PreparedRole["memo
           throw new Error("任务绑定的记忆项目已变化，请重新确认。");
         }
       }
-      const budget = memoryAllowance(ctx.getContextUsage?.());
-      if (budget < 120) throw new Error("当前上下文空间不足，无法读取记忆。");
+      const budget = Infinity;
       const home = store.getDataDir();
       const sources = selected.flatMap(item => {
         const id = item === "project" ? memory.projectId : undefined;

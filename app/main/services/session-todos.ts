@@ -26,7 +26,6 @@ interface SessionTodosFile {
 }
 
 const MAX_ITEMS = 20;
-const MAX_CONTENT = 200;
 
 const STATUS_CN: Record<SessionTodoStatus, string> = { pending: "待办", in_progress: "进行中", completed: "完成" };
 
@@ -76,7 +75,6 @@ export function validateSessionTodos(todos: SessionTodo[]): string | null {
   if (todos.length > MAX_ITEMS) return `待办最多 ${MAX_ITEMS} 项（当前 ${todos.length}）`;
   for (const t of todos) {
     if (!t || typeof t.content !== "string" || !t.content.trim()) return "每项 content 不能为空";
-    if (t.content.length > MAX_CONTENT) return `content 超长（≤${MAX_CONTENT} 字符）`;
     if (!["pending", "in_progress", "completed"].includes(t.status)) return `status 非法：${t.status}`;
   }
   const inProgress = todos.filter((t) => t.status === "in_progress").length;

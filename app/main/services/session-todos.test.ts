@@ -32,8 +32,8 @@ describe("validateSessionTodos（todo_write 校验）", () => {
   it("空 content 拒绝", () => {
     expect(validateSessionTodos([{ content: "  ", status: "pending" }])).toContain("不能为空");
   });
-  it("content 超长（>200）拒绝", () => {
-    expect(validateSessionTodos([{ content: "长".repeat(201), status: "pending" }])).toContain("超长");
+  it("长步骤正文不按字符数拒绝", () => {
+    expect(validateSessionTodos([{ content: "长".repeat(20001), status: "pending" }])).toBeNull();
   });
   it("非法 status 拒绝", () => {
     expect(validateSessionTodos([{ content: "x", status: "doing" as never }])).toContain("status 非法");

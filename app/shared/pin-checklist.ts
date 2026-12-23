@@ -1,6 +1,6 @@
 import {z} from "zod";
 
-export const pinChecklistItemInputSchema=z.string().trim().min(1).max(480);
+export const pinChecklistItemInputSchema=z.string().trim().min(1);
 export const pinChecklistItemSchema=z.object({
   id:z.string().min(1).max(80),
   text:pinChecklistItemInputSchema,

@@ -2,6 +2,7 @@ import { useEffect, useLayoutEffect, useState, useRef, type ReactNode, type Mous
 import type { AssetOpener, AssetVersion, FileAction } from "@shared/chat-assets";
 import { assetFormat, assetRef, browserAssetMime, localAssetPath } from "@shared/chat-assets";
 import { parsePageState } from "@shared/page-state";
+import { useViewerStore } from "../../stores/viewer-store";
 import { AssetGlyph } from "../../lib/asset-glyph";
 import { AssetIcon } from "./AssetIcon";
 import { ContextMenu, type ContextMenuData, type ContextMenuItem } from "../ContextMenu";
@@ -118,8 +119,13 @@ export function AssetWorkspace({
     return true;
   };
   const preview = (item: Selection) => setPanel({ scope, item });
-  const show = (item: Selection) => {
+  const show = (item: Selection, origin?: "chat") => {
     const mime = browserFile(item);
+    if (origin==="chat" && mime?.startsWith("image/") && mime!=="image/svg+xml") {
+      const generation=sourceGeneration.current;
+      void useViewerStore.getState().openAssetImage(root,item.target,()=>generation===sourceGeneration.current).catch(showAssetError);
+      return;
+    }
     if (window.electronAPI.linkBrowser && (mime === "text/html" || mime === "image/svg+xml")) act(item, "open");
     else preview(item);
   };
@@ -309,13 +315,13 @@ export function AssetWorkspace({
         name: path || anchor.dataset.emFilename || anchor.textContent || "",
       };
       if (right) menu(e, item);
-      else if (version && window.electronAPI.linkBrowser && !browserFile(item)) {
+      else if (version && !browserFile(item)) {
         // Historical links may carry only an opaque delivery reference and a human label.
         const generation = sourceGeneration.current;
         void window.electronAPI.assets.versions(root, version.assetId).then(versions => {
-          if (generation === sourceGeneration.current) show({...item, stamp: versions.find(v => v.version === version.version)});
+          if (generation === sourceGeneration.current) show({...item, stamp: versions.find(v => v.version === version.version)},"chat");
         }).catch(showAssetError);
-      } else show(item);
+      } else show(item,"chat");
     } else if (right && /^https?:\/\//i.test(anchor.href)) {
       e.preventDefault();
       e.stopPropagation();
@@ -424,7 +430,7 @@ export function AssetCard({ item }: { item: Selection }) {
         type="button"
         className="em-asset-card-name"
         data-em-tooltip={name}
-        onClick={() => ctx.show(cardItem)}
+        onClick={() => ctx.show(cardItem,"chat")}
       >
         <span className="em-asset-file-icon" aria-hidden="true">
           <AssetGlyph filename={name} kind={item.stamp?.kind} />

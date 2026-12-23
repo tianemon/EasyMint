@@ -75,7 +75,7 @@ import { armSessionDirReady, primeSessionManagerClass } from "./services/pi-sess
 import { cleanupOrphanCaches } from "./services/session-cache";
 import { startTurnFileChangeMaintenance } from "./services/turn-file-change-maintenance";
 import { registerMiBoChatAvatar } from "./services/mibo-chat-avatar";
-import { isMiBoWorkspace, registerMiBoWorkspace } from "./services/mibo-workspace";
+import { isMiBoWorkspace, isPrimaryMiBoWorkspace, registerMiBoWorkspace } from "./services/mibo-workspace";
 import { MiBoDesktopCompanion } from "./services/mibo-desktop-companion";
 import { getWindowProjectId, listOpenProjectIds, waitForProjectWindow, watchProjectWindow } from "./services/window-manager";
 import { setDesktopSessions, removeDesktopSessions } from "./services/session-visibility";
@@ -125,7 +125,7 @@ async function openCompanionWorkspace():Promise<void> {
   window.show();window.focus();
   window.webContents.send("mintbot:companion-activate");
 }
-app.on("second-instance",()=>{void desktopTray?.showWindows().catch(error=>console.error("[tray] Restore failed:",error));});
+app.on("second-instance",()=>{void desktopTray?.activateWorkspace().catch(error=>console.error("[tray] Restore failed:",error));});
 electronAutoUpdater.on("before-quit-for-update",()=>{desktopTray?.beginQuit();desktopCompanion?.beginQuit();});
 app.on("will-quit",()=>{desktopTray?.dispose();desktopCompanion?.dispose();});
 
@@ -206,7 +206,14 @@ export async function createWindow(hash?: string, isMain = false): Promise<Brows
       sandbox: false,
     },
   });
-  registerMiBoWorkspace(window.webContents,isMain);
+  const workspaceContents=window.webContents;
+  registerMiBoWorkspace(workspaceContents,isMain);
+  window.once("closed",()=>{
+    if(!isPrimaryMiBoWorkspace(workspaceContents))return;
+    const remaining=BrowserWindow.getAllWindows().find(candidate=>
+      !candidate.isDestroyed() && !candidate.webContents.isDestroyed() && isMiBoWorkspace(candidate.webContents));
+    if(remaining)registerMiBoWorkspace(remaining.webContents,true);
+  });
   window.on("focus",()=>{lastCompanionWorkspace=window;});
   window.once("closed",()=>{if(lastCompanionWorkspace===window)lastCompanionWorkspace=undefined;});
   watchProjectWindow(window);
@@ -293,7 +300,7 @@ export async function createWindow(hash?: string, isMain = false): Promise<Brows
     registerIpcHandlers({ mainWindow: window, ...sharedServices });
     registerVoiceInput(store, window.webContents.session, rendererEntry);
     registerMintRules(store, agentService, rendererEntry);
-    registerWebAccessSettings(store, rendererEntry, () => agentService.scheduleWebToolRebuild());
+    registerWebAccessSettings(store, rendererEntry, () => agentService.scheduleToolRebuild());
     registerMiBoChatAvatar(store,rendererEntry);
     const mintBotUrl = rendererEntry;
     try {
@@ -700,7 +707,7 @@ process.on("uncaughtException", (err) => reportGlobalErr("uncaughtException", er
 process.on("unhandledRejection", (reason) => reportGlobalErr("unhandledRejection", reason));
 
 app.on("activate", () => {
-  if(desktopTray){void desktopTray.showWindows().catch(error=>console.error("[tray] Restore failed:",error));return;}
+  if(desktopTray){void desktopTray.activateWorkspace().catch(error=>console.error("[tray] Restore failed:",error));return;}
   // 关光窗口后从 Dock 重开：按主窗口处理，恢复上次的几何状态
   if (BrowserWindow.getAllWindows().length === 0) createWindow(undefined, true);
 });

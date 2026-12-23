@@ -28,6 +28,9 @@ export function responses(scene, demo) {
   const settings = {
     setupComplete: scene !== "start",
     uiLanguage: "zh-CN",
+    ...(new URLSearchParams(location.search).get("sample")==="image" ? {nativeAi:{
+      customImages:[{id:"em-image-example",name:"示例生图",protocol:"openai",baseUrl:"https://example.invalid/v1",model:"gpt-image-2",apiKey:"demo-only"}],
+    }} : {}),
     mobileConnectionGuideDismissed: true,
     projectCreationGuideDismissed: true,
     defaultProjectDir: "/demo",

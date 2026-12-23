@@ -34,7 +34,7 @@ export async function createTodoWriteTool(
       "全量替换本会话的步骤清单（Mint 执行追踪——给用户看的当前进度承诺）。"
       + "用户要求展示进度，或工作复杂到需要持续跟踪时使用；简单工作直接执行，不按读、改、测、提交等操作次数凑阶段。"
       + "传完整清单（含已完成项，用 status 标记），不是增量 patch。"
-      + "校验：1-20 项、content ≤200 字符、至多 1 项 in_progress（当前焦点唯一）；waiting 只能标在 in_progress 项上。"
+      + "校验：1-20 项、至多 1 项 in_progress（当前焦点唯一）；waiting 只能标在 in_progress 项上。"
       + "调用后前端即时展示：条上显示当前项耗时与等待状态。"
       + "清单按有目标的执行阶段展示：开始、切换/完成阶段、阻塞或等待用户、整体结束时同步更新，同一阶段内的工具操作不反复回填。"
       + "清单不能停在已完成阶段；确实在等用户时，把当前项标 waiting: true，content 写明等什么，恢复执行时清除 waiting。"
@@ -58,7 +58,7 @@ export async function createTodoWriteTool(
           items: {
             type: "object" as const,
             properties: {
-              content: { type: "string" as const, description: "步骤描述（祈使句，≤200 字符）" },
+              content: { type: "string" as const, description: "步骤描述（祈使句）" },
               status: { type: "string" as const, description: "pending / in_progress / completed（至多一项 in_progress）" },
               waiting: { type: "boolean" as const, description: "该项正在等用户输入（仅 in_progress 项可标，条上显示「等待你」）" },
             },

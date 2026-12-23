@@ -1,5 +1,6 @@
 import { codexContextWindows } from "../../shared/codex-context";
-import { AUTO_MODEL_ID, CUSTOM_IMAGE_PREFIX, parseNativeAiSettings } from "../../shared/native-ai";
+import {sharedImageUrl} from "../../shared/image-providers";
+import { type NativeAiEdit, sameImagePrompt, mergeNativeAiEdit, type CustomImageEndpoint, AUTO_MODEL_ID, CUSTOM_IMAGE_PREFIX, parseNativeAiSettings } from "../../shared/native-ai";
 import { configureAutoModelRouting, hasBusyRoutingSession } from "./auto-model-routing";
 import { syncCustomImageProviders } from "./custom-image-provider";
 /** Pi files are the configuration source. ProviderConfig is only an EM view model. */
@@ -20,6 +21,7 @@ import { NativeConfigStorage, readText, type JsonObject } from "./native-config-
 import { EM_PATH, EM_SCHEMA_VERSION, getPath, setPath } from "./em-settings-schema";
 
 const repositories = new Map<string, Promise<NativeConfig>>();
+const chatEntry = (entry: JsonObject) => !entry?.type || entry.type === "chat";
 const PARAM_FIELDS = ["name", "contextWindow", "maxTokens", "reasoning", "input", "thinkingLevelMap"];
 function validateDefaults(settings: JsonObject): void {
   for (const key of ["defaultProvider", "defaultModel"]) {
@@ -27,6 +29,12 @@ function validateDefaults(settings: JsonObject): void {
   }
   if (settings.defaultThinkingLevel !== undefined && !(THINKING_ORDER as readonly unknown[]).includes(settings.defaultThinkingLevel)) throw new Error("原生默认思考等级无效");
 }
+function endpointAddress(raw?: string) {
+  if (!raw) return;
+  try { return new URL(raw).href.replace(/\/+$/, ""); }
+  catch { return raw; }
+}
+
 const same = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b);
 // pi 0.86 permits provider.name in its schema but its composer rejects name alone.
 // Empty headers are a neutral native override; no catalog values are copied.
@@ -117,15 +125,30 @@ export class NativeConfig {
       return value && typeof value === "object" && !Array.isArray(value) && Object.keys(value).length === 0
         ? "" : value;
     };
+    const em = this.storage.read(this.files.em);
     return createHash("sha256").update(JSON.stringify([
       readText(this.files.models), includeCredentials ? readText(this.files.auth) : null, readText(this.files.settings),
-      getPath(this.storage.read(this.files.em), EM_PATH.providerPreferences),
-      getPath(this.storage.read(this.files.em), EM_PATH.capabilityNativeAi),
+      em.miboAwaitingProvider,
+      getPath(em, EM_PATH.providerPreferences),
+      getPath(em, EM_PATH.capabilityNativeAi),
     ].map(sameState))).digest("hex");
   }
   /** An in-flight request may refresh its OAuth token without changing the model route. */
   modelConfigRevision(includeCredentials = true): string { return this.revision(includeCredentials); }
   private originals() { return new Map(Object.values(this.files).map(file => [file, readText(file)])); }
+  // Resolve a shared key only for its original provider and address. Never persist the copy.
+  private imageEndpoints(items: CustomImageEndpoint[] = []) {
+    return items.map(item => {
+      const id = item.keySource;
+      if (!id || item.protocol==="template") return item;
+      const provider = this.storage.read(this.files.models).providers?.[id];
+      const auth = this.storage.read(this.files.auth)[id];
+      const url = sharedImageUrl(item.protocol,id,provider?.baseUrl);
+      const apiKey = auth?.type === "api_key" ? auth.key : provider?.apiKey;
+      return { ...item, apiKey: url === item.baseUrl && typeof apiKey === "string" ? apiKey : "" };
+    });
+  }
+
   async refresh(): Promise<ModelRuntime> {
     this.storage.assertReady();
     const revision = this.revision();
@@ -143,12 +166,12 @@ export class NativeConfig {
     const error = runtime.getError();
     if (error) throw new Error(`无法读取 pi 模型配置：${error}`);
     const nativeAi = parseNativeAiSettings(getPath(this.storage.read(this.files.em), EM_PATH.capabilityNativeAi));
-    syncCustomImageProviders(runtime, nativeAi.customImages);
+    syncCustomImageProviders(runtime, this.imageEndpoints(nativeAi.customImages));
     configureAutoModelRouting(runtime, nativeAi);
     const settings = this.storage.read(this.files.settings);
     validateDefaults(settings);
     const sdk = await getPiConfigSdk();
-    this.initialModel = (await sdk.findInitialModel({ scopedModels: [], isContinuing: false,
+    this.initialModel = this.storage.read(this.files.em).miboAwaitingProvider === true ? undefined : (await sdk.findInitialModel({ scopedModels: [], isContinuing: false,
       defaultProvider: settings.defaultProvider, defaultModelId: settings.defaultModel,
       defaultThinkingLevel: settings.defaultThinkingLevel, modelThinkingLevels: settings.modelThinkingLevels, modelRuntime: runtime })).model;
     this.runtime = runtime;
@@ -172,7 +195,8 @@ export class NativeConfig {
     const models = this.storage.read(this.files.models).providers ?? {};
     const auth = this.storage.read(this.files.auth);
     const settings = this.storage.read(this.files.settings);
-    const preferences = (getPath(this.storage.read(this.files.em), EM_PATH.providerPreferences) ?? {}) as JsonObject;
+    const em = this.storage.read(this.files.em);
+    const preferences = (getPath(em, EM_PATH.providerPreferences) ?? {}) as JsonObject;
     // 模型运行时可能还没建（启动首屏就不再等 SDK）。此时按「文件里的真源 + 内置静态目录」降级：
     // 少的只是运行时才发现的那一层（凭环境变量注入凭据的内置 provider、运行时合并出的动态模型）。
     // 这不是落盘数据：投影字段（apiProviders/model/availableModels）本来就不写盘，
@@ -210,7 +234,7 @@ export class NativeConfig {
         model: this.initialModel?.provider === id ? this.initialModel.id : settings.defaultProvider === id ? settings.defaultModel ?? "" : pref.lastModel ?? list[0]?.id ?? "",
         models: list.map(m => m.id), createdAt: pref.createdAt ?? 0,
         baseUrl: raw.baseUrl, apiType: raw.api,
-        extraModels: (raw.models ?? []).map((m: JsonObject) => {
+        extraModels: (raw.models ?? []).filter(chatEntry).map((m: JsonObject) => {
           const effective = list.find(item => item.id === m.id);
           return Object.fromEntries(["id", ...PARAM_FIELDS].map(key => [key, m[key] ?? (effective as any)?.[key]]));
         }),
@@ -220,7 +244,7 @@ export class NativeConfig {
     // 运行时未就绪时没有 findInitialModel 的「挑一个真实可用供应商」结论，这里按
     // 「第一个有模型的供应商」顶上——否则首屏会显示「无可用供应商」，比实际状态更糟。
     // 运行时建好后该结论会被 findInitialModel 覆盖（见 refresh + nativeReady 重取）。
-    const current = effectiveProvider && configs[effectiveProvider]
+    const current = em.miboAwaitingProvider === true ? null : effectiveProvider && configs[effectiveProvider]
       ? effectiveProvider
       : Object.keys(configs).find(id => (configs[id]?.models.length ?? 0) > 0) ?? null;
     return {
@@ -235,7 +259,7 @@ export class NativeConfig {
     const seen = new Set<string>();
     const out: Array<{ id: string }> = [];
     const extra = Array.isArray(raw.models) ? raw.models : [];
-    for (const candidate of [...getProviderStaticModels(id).keys(), ...extra.map(m => (m as JsonObject | undefined)?.id)]) {
+    for (const candidate of [...getProviderStaticModels(id).keys(), ...extra.filter(chatEntry).map(m => (m as JsonObject | undefined)?.id)]) {
       if (typeof candidate !== "string" || !candidate || seen.has(candidate)) continue;
       seen.add(candidate);
       out.push({ id: candidate });
@@ -309,7 +333,7 @@ export class NativeConfig {
   /**
    * 把会话缓存里「解析不出来」的模型绑定清掉。
    *
-   * 两种判定：
+   * 切换供应商时固定当时的默认模型。其他保存只清理悬挂引用：
    * - 缓存里有 `provider`（旧格式）且该供应商已不存在 → 清 `provider` 与 `model`；
    * - 缓存里只有 `model`（现格式，供应商恒为全局 current）→ 该模型名在所有已知供应商名下都
    *   不存在时清掉。只剩一个谁都不认的名字，恢复会话时 `setModel` 必然失败。
@@ -319,6 +343,7 @@ export class NativeConfig {
    */
   private pruneSessionCacheRefs(
     models: JsonObject, auth: JsonObject, preferences: JsonObject, originals: Map<string, string | null>,
+    resetModel?: string,
   ): Map<string, JsonObject> {
     const changes = new Map<string, JsonObject>();
     const known = new Set([...Object.keys(models.providers ?? {}), ...Object.keys(auth), ...Object.keys(preferences)]);
@@ -333,7 +358,11 @@ export class NativeConfig {
       let cache: JsonObject;
       try { cache = this.storage.read(file); } catch { continue; }   // 已损坏的缓存不碰
       const next: JsonObject = { ...cache };
-      if (typeof cache.provider === "string") {
+      if (resetModel) {
+        if (cache.model === resetModel && cache.provider === undefined) continue;
+        delete next.provider;
+        next.model = resetModel;
+      } else if (typeof cache.provider === "string") {
         if (known.has(cache.provider)) continue;
         delete next.provider;
         delete next.model;   // 模型名脱离供应商就没有意义了（同名模型可能属于别的供应商）
@@ -383,7 +412,7 @@ export class NativeConfig {
     const available = this.providersForCopy();
     const id = providerId ?? available.defaultProvider;
     const selected = available.providers.find(provider => provider.id === id);
-    if (!id || !selected) throw new Error("请选择要复用的本机供应商。");
+    if (!id || !selected) throw new Error("请选择要导入的本机供应商。");
     const sourceProviders = this.storage.read(this.files.models).providers ?? {};
     const sourceAuth = this.storage.read(this.files.auth);
     const provider = Object.hasOwn(sourceProviders, id) ? sourceProviders[id] as JsonObject : undefined;
@@ -394,17 +423,31 @@ export class NativeConfig {
 
   async applyProviderCopy({ id, provider, apiKey, model }: ReturnType<NativeConfig["providerCopy"]>) {
     return this.serial(async () => {
+      await this.refresh();
       const before = this.originals();
+      const previous = this.view().apiProviders;
+      if (Object.hasOwn(previous.configs, id) || Object.hasOwn(this.storage.read(this.files.auth), id)) throw new Error("该供应商已存在，未覆盖。");
       const models = this.storage.read(this.files.models);
+      const key = apiKey ?? provider?.apiKey;
+      if (provider?.baseUrl && key && Object.values(previous.configs).some(row =>
+        row.apiKey === key && row.model === model && row.apiType === provider.api &&
+        endpointAddress(row.baseUrl) === endpointAddress(provider.baseUrl)))
+        throw new Error("该供应商已存在，未重复导入。");
       if (provider) models.providers = { ...models.providers, [id]: provider };
       let auth = this.storage.read(this.files.auth);
       if (apiKey !== undefined) auth = { ...auth, [id]: { type: "api_key", key: apiKey } };
       const settings = this.storage.read(this.files.settings);
-      settings.defaultProvider = id;
-      if (model) settings.defaultModel = model;
-      else delete settings.defaultModel;
+      const em = this.storage.read(this.files.em);
+      const prefs = getPath(em, EM_PATH.providerPreferences) ?? {};
+      setPath(em, EM_PATH.providerPreferences, { ...prefs, [id]: { createdAt: Date.now(), lastModel: model } });
+      // Keep Pi's initial-model fallback from activating the first imported provider.
+      if (!previous.current) em.miboAwaitingProvider = true;
+      else if (settings.defaultProvider !== previous.current) {
+        settings.defaultProvider = previous.current;
+        settings.defaultModel = previous.configs[previous.current].model;
+      }
       await this.storage.validateModels(models);
-      await this.storage.commit(new Map([[this.files.models, models], [this.files.auth, auth], [this.files.settings, settings]]), "provider-copy", before);
+      await this.storage.commit(new Map([[this.files.models, models], [this.files.auth, auth], [this.files.settings, settings], [this.files.em, em]]), "provider-copy", before);
       await this.refresh();
       return { provider: id, copiedApiKey: apiKey !== undefined };
     });
@@ -424,27 +467,52 @@ export class NativeConfig {
     });
   }
   async setNativeAi(value: unknown, assertIdle?: () => void): Promise<void> {
-    const config = parseNativeAiSettings(value);
+    const edit = value && typeof value === "object" && "changes" in value ? value as NativeAiEdit : undefined;
     return this.serial(async () => {
       await this.refresh();
       const em = this.storage.read(this.files.em);
       const previous = parseNativeAiSettings(getPath(em, EM_PATH.capabilityNativeAi));
+      const config = edit ? mergeNativeAiEdit(previous, edit) : parseNativeAiSettings(value);
+      // Compare credentials only on the host. A masked client cannot distinguish two accounts.
+      if (edit?.importedId) {
+        const prompt = edit.changes.imagePrompts && config.imagePrompts?.find(p => p.id === edit.importedId);
+        if (prompt && previous.imagePrompts?.some(p => sameImagePrompt(p, prompt)))
+          throw new Error("该提示词已存在，未重复导入。");
+        const item = edit.changes.customImages && config.customImages?.find(e => e.id === edit.importedId);
+        if (item && this.imageEndpoints(previous.customImages).some(old => old.id === item.id ||
+          (old.protocol === item.protocol && old.model === item.model && old.apiKey === item.apiKey &&
+           endpointAddress(old.baseUrl) === endpointAddress(item.baseUrl) &&
+           old.path === item.path && old.body === item.body && old.imagePath === item.imagePath &&
+           old.auth === item.auth && old.headerName === item.headerName && old.customModel === item.customModel)))
+          throw new Error("该生图供应商已存在，未重复导入。");
+      }
       // 先按**新配置**注册端点：refresh 注册的是磁盘上的旧配置，新增端点后立刻选它会被判「不可用」。
       // 但这次同步发生在落盘之前，任何失败都必须回滚：runtime 残留的未落盘状态不会被
       // getRuntime 的 fingerprint 短路纠正（磁盘没变就不会重跑 refresh），会一直泄漏到下次保存。
-      syncCustomImageProviders(this.runtime!, config.customImages);
+      syncCustomImageProviders(this.runtime!, this.imageEndpoints(config.customImages));
       try {
-        if (config.imageModel && !this.runtime!.getModelOfType("image", config.imageModel.provider, config.imageModel.model)) throw new Error("Image model is unavailable");
-        if (config.autoRouting) for (const ref of [config.autoRouting.planning, config.autoRouting.execution]) {
+        if (config.imageEnabled !== false && config.imageModel) {
+          const { provider, model } = config.imageModel;
+          if (!this.runtime!.getModelOfType("image", provider, model)) {
+            // A retired default must not lock the user out of the provider editor.
+            // Never silently substitute a different paid model.
+            if (!same(previous.imageModel, config.imageModel)) throw new Error("Image model is unavailable");
+            config.imageEnabled = true;
+            delete config.imageModel;
+          }
+        }
+        // An unrelated, retired routing model must not prevent disabling image generation.
+        const routingChanged = !same(previous.autoRouting, config.autoRouting);
+        if (config.autoRouting && (!edit || routingChanged)) for (const ref of [config.autoRouting.planning, config.autoRouting.execution]) {
           if (!this.runtime!.getPhysicalModel(ref.provider, ref.model)) throw new Error("Routing model is unavailable");
         }
-        if (config.autoRouting && this.runtime!.getPhysicalModel(config.autoRouting.planning.provider, AUTO_MODEL_ID)) throw new Error("The automatic model ID conflicts with a physical model");
-        if (!same(previous.autoRouting, config.autoRouting)) {
+        if (config.autoRouting && (!edit || routingChanged) && this.runtime!.getPhysicalModel(config.autoRouting.planning.provider, AUTO_MODEL_ID)) throw new Error("The automatic model ID conflicts with a physical model");
+        if (routingChanged) {
           assertIdle?.();
           if (hasBusyRoutingSession(this.runtime!)) throw new Error("Wait until the automatic-model run finishes before changing routing");
         }
       } catch (error) {
-        syncCustomImageProviders(this.runtime!, previous.customImages);
+        syncCustomImageProviders(this.runtime!, this.imageEndpoints(previous.customImages));
         throw error;
       }
       const originals = this.originals();
@@ -452,7 +520,7 @@ export class NativeConfig {
       try {
         await this.storage.commit(new Map([[this.files.em, em]]), "native-ai", originals, undefined, () => configureAutoModelRouting(this.runtime!, config));
       } catch (error) {
-        syncCustomImageProviders(this.runtime!, previous.customImages);
+        syncCustomImageProviders(this.runtime!, this.imageEndpoints(previous.customImages));
         configureAutoModelRouting(this.runtime!, previous);
         throw error;
       }
@@ -519,7 +587,8 @@ export class NativeConfig {
           }
         }
         if (!same(cfg.extraModels, previous?.extraModels)) {
-          const existing = new Map<string, JsonObject>((raw.models ?? []).map((m: JsonObject) => [m.id, m]));
+          const otherTypes = (raw.models ?? []).filter((m: JsonObject) => !chatEntry(m));
+          const existing = new Map<string, JsonObject>((raw.models ?? []).filter(chatEntry).map((m: JsonObject) => [m.id, m]));
           const prior = new Map(normalizeExtraModels(previous?.extraModels).map(e => [e.id, e.entry]));
           const next = normalizeExtraModels(cfg.extraModels).map(e => {
             const model: JsonObject = { ...(existing.get(e.id) ?? {}), id: e.id };
@@ -531,7 +600,7 @@ export class NativeConfig {
             }
             return model;
           });
-          if (next.length) raw.models = next; else delete raw.models;
+          if (next.length || otherTypes.length) raw.models = [...next, ...otherTypes]; else delete raw.models;
         }
         // Only stock Codex GPT window options are editable. Preserve every other Pi override.
         if (this.store.useMintModelDefaults && id === "openai-codex" && cfg.modelOverrides !== undefined) {
@@ -567,6 +636,7 @@ export class NativeConfig {
       for (const id of Object.keys(before.configs)) if (!data.configs[id]) {
         delete models.providers[id]; delete auth[id]; delete preferences[id];
       }
+      if (data.current || !seen.size) delete em.miboAwaitingProvider;
       if (data.current && (data.current !== before.current || data.configs[data.current]?.model !== before.configs[data.current]?.model)) {
         const current = data.configs[data.current];
         if (!current) throw new Error("默认供应商不存在");
@@ -581,7 +651,8 @@ export class NativeConfig {
       // 删供应商的**源头清理**：会话缓存里指向它的绑定要一起清掉，否则那些会话今后每次打开
       // 都会走「模型不可用 → 回落全局默认」（见 pruneSessionCacheRefs）。并入同一事务 →
       // 与供应商删除同生共死，不会出现「配置删了、缓存没清」的半截状态。
-      for (const [file, value] of this.pruneSessionCacheRefs(models, auth, preferences, originals)) values.set(file, value);
+      const resetModel = data.current && data.current !== before.current ? settings.defaultModel : undefined;
+      for (const [file, value] of this.pruneSessionCacheRefs(models, auth, preferences, originals, resetModel)) values.set(file, value);
       await this.storage.commit(values, "provider-edit", originals);
       await this.refresh();
     });

@@ -120,7 +120,7 @@ export async function completedMemoryRounds(entries: SessionEntry[], mintBot = f
       }else if(mintBot && sourceTurn && message.role==="toolResult"){
         // Never copy returned files, private tool arguments or full stdout.
         // isError=false only means that this particular call didn't signal an error.
-        const error=message.isError?maskSecrets(messageText(message.content)).slice(0,360):undefined;
+        const error=message.isError?maskSecrets(messageText(message.content)):undefined;
         receipts.push({id:sourceEntry.id,tool:message.toolName,isError:message.isError,...(error?{error}:{})});
       }else if(message.role==="assistant" && message.stopReason!=="toolUse"){
         finish(sourceEntry.id,message.stopReason,messageText(message.content).trim());

@@ -166,8 +166,19 @@ describe("Pi session 创建期间切档的扩展门禁", () => {
         const reader=session.agent.state.tools.find(t=>t.name==="read")!;
         const result=await reader.execute("ok",{path:"inside.txt"},undefined);
         expect(JSON.stringify(result.content)).toContain("bound project");
+        const list = session.agent.state.tools.find(t => t.name === "ls")!;
+        const folder = path.join(cwd, "@local files");
+        fs.mkdirSync(folder);
+        fs.writeFileSync(path.join(folder, "note.txt"), "fallback file");
+        const listing = await list.execute("list", {path:"@local　files"}, undefined);
+        expect(JSON.stringify(listing.content)).toContain("note.txt");
+        const readNote = () => reader.execute("note", {path:"@local　files/note.txt"}, undefined);
+        expect(JSON.stringify((await readNote()).content)).toContain("fallback file");
         await expect(reader.execute("outside",{path:externalDoc},undefined)).rejects.toThrow("绑定的项目");
         if(process.platform!=="win32") {
+          // The exact spelling wins even when the fallback is a permitted directory.
+          fs.symlinkSync(path.dirname(cwd), path.join(cwd, "@local　files"));
+          await expect(list.execute("outside-list", {path:"@local　files"}, undefined)).rejects.toThrow("绑定的项目");
           fs.symlinkSync(externalDoc,path.join(cwd,"linked.txt"));
           await expect(reader.execute("link",{path:"linked.txt"},undefined)).rejects.toThrow("绑定的项目");
         }

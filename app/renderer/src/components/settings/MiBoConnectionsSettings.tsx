@@ -22,7 +22,7 @@ const action = "settings-action settings-action--compact";
 const statusColors = { connected: "text-success", connecting: "text-warning", error: "text-danger", disabled: "text-text-muted" };
 const waiting = (row: MiBoChannelView) => !!row.login && row.login.state !== "error";
 
-type Draft = Pick<MiBoSaveHostConnection, "revision" | "enabled" | "values" | "autoWake" | "groupForwarding"> & { senders: string; clearSecrets: string[]; groups?: MiBoGroupChatSettings[] };
+type Draft = Pick<MiBoSaveHostConnection, "revision" | "enabled" | "values" | "autoWake" | "groupForwarding"> & { clearSecrets: string[]; groups?: MiBoGroupChatSettings[] };
 type Write = (operation: () => Promise<MiBoHostConnections>) => Promise<boolean>;
 type ConnectionAction = "stop" | "retry" | "unlink";
 
@@ -33,7 +33,7 @@ async function applyConnectionAction(row: MiBoChannelView, instanceId: string, w
     const next = await window.electronAPI.mintBot.saveHostConnection({
       id: row.id, instanceId, revision: row.revision, enabled,
       values: unlink ? Object.fromEntries(row.fields.filter(field => !field.secret).map(field => [field.key, ""])) : {},
-      allowedSenders: unlink ? [] : row.allowedSenders,
+      allowedSenders: !unlink && row.ownerSenderId ? [row.ownerSenderId] : [],
       ...(unlink && { ownerSenderId: "", clearSecrets: row.configuredSecrets }),
     });
     const updated = next.channels.find(item => item.id === row.id);
@@ -50,7 +50,7 @@ async function applyConnectionAction(row: MiBoChannelView, instanceId: string, w
 function startDraft(row: MiBoChannelView): Draft {
   const values: Record<string, string> = {};
   for (const field of row.fields) if (!field.secret) values[field.key] = row.values[field.key] ?? "";
-  return { revision: row.revision, enabled: row.enabled, autoWake: row.autoWake, values, senders: row.allowedSenders.join("\n"), clearSecrets: [] };
+  return { revision: row.revision, enabled: row.enabled, autoWake: row.autoWake, values, clearSecrets: [] };
 }
 
 type Defaults = NonNullable<MiBoHostConnections["groupDefaults"]>;
@@ -63,7 +63,6 @@ function samePolicy(a: GroupFieldsValue, b: GroupFieldsValue) {
 const hasOwnerBinding = (row: MiBoChannelView) => row.id === "qq" || row.autoWake !== undefined;
 
 function prepare(row: MiBoChannelView, draft: Draft) {
-  let allowedSenders = [...new Set(draft.senders.split(/\r?\n/).map(id => id.trim()).filter(Boolean))];
   const values: Record<string, string> = {};
   let missing = false, newApp = false, reusingSecret = false;
   for (const field of row.fields) {
@@ -75,8 +74,7 @@ function prepare(row: MiBoChannelView, draft: Draft) {
     if (field.required && !retained && !value) missing = true;
   }
   const changingBot = newApp || draft.clearSecrets.length > 0 || (row.id === "weixin" && !!values.botToken);
-  if (changingBot && (hasOwnerBinding(row) || row.fields.some(field => field.required && draft.clearSecrets.includes(field.key)))) allowedSenders = [];
-  const wasConfigured = row.configuredSecrets.length > 0 || Object.values(row.values).some(Boolean);
+  const allowedSenders = !changingBot && row.ownerSenderId ? [row.ownerSenderId] : [];
   const groups = draft.groups?.map(group => ({ ...group, duties: group.duties.trim() }))
     .filter(group => group.tools !== undefined || group.duties || group.style || group.receiveMode === "all" || group.replyMode === "model");
   const groupForwarding = draft.groupForwarding && {
@@ -86,9 +84,6 @@ function prepare(row: MiBoChannelView, draft: Draft) {
     : groupForwarding && (!row.groupChat || !row.groupForwarding || changingBot) ? label("groupConflict")
     : groups && (!row.groupChat || changingBot) ? label("groupConflict")
     : groups && groups.length > limits.groups ? label("groupLimit")
-    : allowedSenders.length > limits.senders || !allowedSenders.every(validMiBoSenderId)
-      ? uiText("mintbot.connections.senderError", { count: limits.senders, max: limits.sender })
-      : wasConfigured && changingBot && row.allowedSenders.length && allowedSenders.length ? label("resetSenders")
       : newApp && reusingSecret ? label("updateKey")
       : draft.enabled && missing ? label("required") : "";
   return { allowedSenders, values, issue, changingBot, groups, groupForwarding };
@@ -538,7 +533,6 @@ function ChannelSettings({ row, instanceId, busy, write, unavailable, target, de
 }) {
   const locale = useUiLocale();
   const id = useId();
-  const senderList = useRef<HTMLDetailsElement>(null);
   const credentialFields = useRef<HTMLDivElement>(null);
   const handledTarget = useRef<ConnectionTarget | undefined>(undefined);
   const [clearRevision, setClearRevision] = useState<number>();
@@ -567,12 +561,8 @@ function ChannelSettings({ row, instanceId, busy, write, unavailable, target, de
   // Removing a required credential has a valid save path: stop the connection in the same write.
   const stoppingForCredential = staged.clearSecrets.some(key => row.fields.some(field => field.key === key && field.required));
   const current = stoppingForCredential && staged.enabled ? { ...staged, enabled: false } : staged;
-  const { allowedSenders, issue, changingBot } = prepare(row, draft && stale ? draft : current);
-  useEffect(() => {
-    if (senderList.current && changingBot && row.allowedSenders.length) senderList.current.open = true;
-  }, [changingBot, row.allowedSenders.length, active]);
-  const ownerPrompt = useOwnerPrompt(row, active && !unavailable && !busy && !draft &&
-    (row.allowedSenders.length < limits.senders || row.allowedSenders.includes(ownerCandidate(row) ?? "")));
+  const { issue, changingBot } = prepare(row, draft && stale ? draft : current);
+  const ownerPrompt = useOwnerPrompt(row, active && !unavailable && !busy && !draft);
   // A failed read hides stale account and QR data without discarding another channel’s edits.
   if (unavailable) return null;
   const locked = busy || waiting(row) || stale;
@@ -589,7 +579,6 @@ function ChannelSettings({ row, instanceId, busy, write, unavailable, target, de
   const connectionResult = connectionFeedback?.phase === "pending" || connectionFeedback?.revision === row.revision
     ? connectionFeedback : undefined;
   const hint = provider ? label((row.id === "lark" ? "feishu" : row.id) + "Hint") : row.description;
-  const lastSender = changingBot || draft && draft.revision !== row.revision ? undefined : row.lastSenderId;
   const ownerOnly = hasOwnerBinding(row);
   const candidate = changingBot ? undefined : ownerCandidate(row);
   const paired = changingBot || row.login || row.ownerSenderId ? undefined : row.pairingSenderId;
@@ -658,9 +647,7 @@ function ChannelSettings({ row, instanceId, busy, write, unavailable, target, de
     if (row.id === "qq" || locked || draft || row.autoWake === undefined) return;
     const enabled = row.enabled || (row.id === "weixin" && !!ownerSenderId && ownerSenderId === paired);
     if (ownerOnly && ownerSenderId && (ownerSenderId !== candidate || row.ownerSenderId)) return;
-    const previous = ownerOnly && !ownerSenderId ? row.allowedSenders.filter(id => id !== row.ownerSenderId) : row.allowedSenders;
-    const senders = [...new Set([...previous, ...(ownerSenderId ? [ownerSenderId] : [])])];
-    if (senders.length > limits.senders || !senders.every(validMiBoSenderId)) return;
+    const senders = ownerSenderId ? [ownerSenderId] : [];
     setFeedback("saving");
     const ok = await write(async () => {
       const next = await window.electronAPI.mintBot.saveHostConnection({
@@ -810,47 +797,10 @@ function ChannelSettings({ row, instanceId, busy, write, unavailable, target, de
             </div>
             : candidate ? <div className="flex flex-wrap items-center justify-between gap-2">
               <span className="text-xs text-text-secondary">{label("pairedAccount")} <code className="break-all">{candidate}</code></span>
-              <button type="button" className={action} disabled={locked || !!draft ||
-                (!allowedSenders.includes(candidate) && allowedSenders.length >= limits.senders)}
+              <button type="button" className={action} disabled={locked || !!draft}
                 onClick={() => void bindOwner(candidate)}>{label("confirmOwner")}</button>
             </div> : <small>{label(row.id === "weixin" ? "weixinOwnerPending" : "ownerPending")}</small>}
-        </div> : <div className="mintbot-setting-field">
-          {!allowedSenders.length && !lastSender && !paired && <small>{label("discover")}</small>}
-          {paired && row.autoWake !== undefined && validMiBoSenderId(paired) && paired !== lastSender &&
-            <div className="flex flex-wrap items-center gap-2 text-xs text-text-secondary">
-              <span>{label("pairedAccount")}</span><code className="select-text break-all">{paired}</code>
-              <button type="button" className={action + " btn-accent"}
-                disabled={locked || !!draft || (!allowedSenders.includes(paired) && allowedSenders.length >= limits.senders)}
-                onClick={() => void bindOwner(paired)}>{label("asOwner")}</button>
-            </div>}
-          {row.ownerSenderId && <div className="flex flex-wrap items-center gap-2 text-xs text-success">
-            <span>{label("owner")}</span><code className="select-text break-all">{row.ownerSenderId}</code>
-            {row.id !== "weixin" && <button type="button" className={action} disabled={locked || !!draft}
-              onClick={() => void bindOwner("")}>{label("unlink")}</button>}
-          </div>}
-          {lastSender && lastSender !== row.ownerSenderId && <div key={lastSender} className="flex flex-wrap items-center gap-2 text-xs text-text-secondary">
-            <span>{label("latest")}</span><code className="select-text break-all">{lastSender}</code>
-            {row.autoWake !== undefined && !row.ownerSenderId && validMiBoSenderId(lastSender) &&
-              (lastSender === paired || (row.lastSenderDirect ?? !row.groupChat)) &&
-              <button type="button" className={action + " btn-accent"}
-                disabled={locked || !!draft || (!allowedSenders.includes(lastSender) && allowedSenders.length >= limits.senders)}
-                onClick={() => void bindOwner(lastSender)}>{label("asOwner")}</button>}
-            {validMiBoSenderId(lastSender) && !allowedSenders.includes(lastSender) && <button type="button" className={action}
-              disabled={locked || allowedSenders.length >= limits.senders} onClick={() => change({ senders: [...allowedSenders, lastSender].join("\n") })}>
-              {row.autoWake !== undefined ? label("regular") : uiText("ui.TodoButton.add")}
-            </button>}
-          </div>}
-          {row.autoWake !== undefined && !row.ownerSenderId && (paired || (lastSender && (row.lastSenderDirect ?? !row.groupChat))) && <small>{label("ownerHint")}</small>}
-          <details className="min-w-0 space-y-2" ref={senderList}>
-            <SettingsSummary className="text-text-secondary">{label("senders")} · {allowedSenders.length}</SettingsSummary>
-            <textarea rows={2} id={id + "-senders"} aria-label={label("senders")} className="em-input w-full min-w-0 resize-y px-3 py-2" value={current.senders}
-              disabled={locked} spellCheck={false} placeholder={label("senderHint")} onChange={e => change({ senders: e.target.value })} />
-            {(row.lastReceivedAt || row.lastReplyAt) ? <small className="flex flex-wrap gap-x-4">
-              {row.lastReceivedAt && <span>{label("received")} {stamp(row.lastReceivedAt)}</span>}
-              {row.lastReplyAt && <span>{label("replied")} {stamp(row.lastReplyAt)}</span>}
-            </small> : null}
-          </details>
-        </div>}
+        </div> : null}
         {row.id !== "weixin" && row.groupChat && !changingBot && <GroupSettings defaults={defaults} row={row} write={write} instanceId={instanceId} chat={row.groupChat} groups={current.groups ?? row.groupChat.groups}
           selection={groupSelection} select={setGroupSelection} locked={locked} onChange={groups => change({ groups })} />}
         {row.id !== "weixin" && row.groupChat && row.groupForwarding && !changingBot && <GroupForwarding
@@ -999,7 +949,7 @@ function BoundConnections({ instanceId, target, onGuidedChat }: SettingsProps) {
   }, [read]);
   useEffect(() => {
     if (busy || !host) return;
-    const fast = host.channels.some(c => waiting(c) || c.status === "connecting" || (c.enabled && (hasOwnerBinding(c) ? !c.ownerSenderId && !ownerCandidate(c) : !c.allowedSenders.length && !c.lastSenderId)));
+    const fast = host.channels.some(c => waiting(c) || c.status === "connecting" || (c.enabled && hasOwnerBinding(c) && !c.ownerSenderId && !ownerCandidate(c)));
     if (!fast && !host.channels.some(c => c.enabled)) return;
     const timer = window.setInterval(() => { if (!document.hidden && !reading.current) void read(); }, failed ? 15000 : fast ? 2000 : 12000);
     return () => window.clearInterval(timer);

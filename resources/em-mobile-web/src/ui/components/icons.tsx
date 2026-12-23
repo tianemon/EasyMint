@@ -79,7 +79,7 @@ export function ToolIcon({ name, size = iconSize.tool }: { name: string; size?: 
     case 'bash': case 'powershell': return <SquareTerminal {...props} />;
     case 'edit': return <FilePen {...props} />;
     case 'read': return <Eye {...props} />;
-    case 'generate_image': return <Image {...props} />;
+    case 'list_image_models': return <Image {...props} />;
     case 'write': return <PenLine {...props} />;
     case 'grep': return <FileSearchCorner {...props} />;
     case 'find': return <FolderOpen {...props} />;
@@ -117,7 +117,7 @@ export function ToolIcon({ name, size = iconSize.tool }: { name: string; size?: 
         <path d="M18 14v7m-3 -3l3 3l3 -3" />
       </svg>
     );
-    case 'describe_image': case 'inline_image': return (
+    case 'generate_image': case 'describe_image': case 'inline_image': return (
       <svg {...tabler}>
         <path d="M15 8h.01" />
         <path d="M10 21h-4a3 3 0 0 1-3-3V6a3 3 0 0 1 3-3h12a3 3 0 0 1 3 3v5" />

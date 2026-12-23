@@ -404,12 +404,13 @@ describe("native Pi extension discovery", () => {
     // 1.7.0 → 1.8.0（2026-12-04）：git.js 和 config.js 未变，loader 新增 appendUsage 并保留 clearExtensionCache。
     // 1.9.0 → 1.10.0（2026-12-12）：复核扩展缓存、配置目录及 Git 来源。
     // 1.8.0 → 1.9.0（2026-12-10）：保留 clearExtensionCache、configDir 读取点与 Git 身份归一化；下方真实 SDK 调用回归通过。
+    // 1.10.0 → 1.11.0：复核扩展缓存、配置目录和 Git 来源解析。
     const require = createRequire(path.join(__dirname, "anchor.cjs"));
     const manifestPath = (require.resolve.paths("@earendil-works/pi-coding-agent") ?? [])
       .map((root) => path.join(root, "@earendil-works", "pi-coding-agent", "package.json"))
       .find((file) => fs.existsSync(file));
     expect(manifestPath).toBeDefined();
-    expect(JSON.parse(fs.readFileSync(manifestPath!, "utf8")).version).toBe("1.10.0");
+    expect(JSON.parse(fs.readFileSync(manifestPath!, "utf8")).version).toBe("1.11.0");
     const { parseGitUrl } = await import(pathToFileURL(path.join(path.dirname(manifestPath!), "dist", "utils", "git.js")).href);
     const forms = ["git:github:owner/repo", "git:github.com/owner/repo@tag", "https://github.com/owner/repo.git", "git:git@github.com:owner/repo.git"];
     const identities = forms.map((source) => {

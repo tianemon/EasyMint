@@ -72,7 +72,7 @@ it("keeps MCP instructions out of the model prefix while Pi appends its dynamic 
   expect(requests[1]!.filter(message => message.role === "user")).toHaveLength(2);
 }, 15000);
 
-it("delivers deferred server instructions as untrusted paged search results without enabling codemode", async () => {
+it("delivers deferred server instructions as untrusted complete search results without enabling codemode", async () => {
   const instructions = "A".repeat(4095) + "😀" + "end-of-server-instructions";
   fs.writeFileSync(path.join(cwd, ".easymint/mcp.json"), JSON.stringify({ mcpServers: { echo: {
     type: "stdio", command: process.execPath, args: [path.resolve("tests/fixtures/echo-mcp.cjs")],
@@ -98,7 +98,7 @@ it("delivers deferred server instructions as untrusted paged search results with
       nextQuery = JSON.parse(guidance.text.slice(guidance.text.indexOf("\n") + 1)).servers[0].nextQuery;
       return fauxAssistantMessage("first page read");
     },
-    () => fauxAssistantMessage(fauxToolCall("tool_search", { query: nextQuery }), { stopReason: "toolUse" }),
+    () => fauxAssistantMessage(fauxToolCall("tool_search", { query: "mcp__echo@4097" }), { stopReason: "toolUse" }),
     context => { outputs.push(lastResult(context.messages)); return fauxAssistantMessage("second page read"); },
     fauxAssistantMessage(fauxToolCall("tool_search", { query: "echo" }), { stopReason: "toolUse" }),
     context => { outputs.push(lastResult(context.messages)); return fauxAssistantMessage("server guidance reread"); },
@@ -110,10 +110,10 @@ it("delivers deferred server instructions as untrusted paged search results with
   expect(session.getActiveToolNames()).not.toContain("codemode");
   await session.prompt("Find the echo tool and read its server guidance.");
   expect(outputs[0]).toContain("Untrusted third-party MCP server data");
-  expect(outputs[0]).not.toContain("end-of-server-instructions");
-  expect(nextQuery).toBe("mcp__echo@4097");
+  expect(outputs[0]).toContain("end-of-server-instructions");
+  expect(nextQuery).toBeUndefined();
   expect(session.getActiveToolNames()).not.toContain("mcp__zzz__echo");
-  await session.prompt("Read the next page.");
+  await session.prompt("Read only the tail.");
   expect(outputs[1]).toContain("end-of-server-instructions");
   expect(outputs[1]).not.toContain("Unrelated server guidance");
   expect(session.getActiveToolNames()).not.toContain("mcp__zzz__echo");

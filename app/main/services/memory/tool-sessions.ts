@@ -18,6 +18,7 @@ export interface ToolSessionHit {
   tool: ToolName;
   file: string;
   mtime: number;
+  title?: string;
 }
 
 export interface ToolScanDeps {
@@ -31,7 +32,7 @@ export interface ToolScanDeps {
 export interface ToolScanOptions {
   home: string;
   projectPath: string;
-  /** 只看最近多少天，默认 14。 */
+  /** 可选的最近天数，省略时不设时间范围。 */
   days?: number;
   now?: number;
   agentDir?:string;
@@ -46,6 +47,18 @@ export function claudeProjectDir(home: string, projectPath: string): string {
 function recentDayDirs(deps: ToolScanDeps, home: string, days: number, now: number): string[] {
   const out: string[] = [];
   const base = path.join(home, ".codex", "sessions");
+  if(days>90){
+    for(const year of deps.listDir(base)??[]){
+      if(!year.isDir||!/^\d{4}$/.test(year.name))continue;
+      const y=path.join(base,year.name);
+      for(const month of deps.listDir(y)??[]){
+        if(!month.isDir||!/^\d{2}$/.test(month.name))continue;
+        const m=path.join(y,month.name);
+        for(const day of deps.listDir(m)??[])if(day.isDir&&/^\d{2}$/.test(day.name))out.push(path.join(m,day.name));
+      }
+    }
+    return out;
+  }
   const day = 86_400_000;
   for (let offset = -1; offset <= days+1; offset += 1) {
     const date = new Date(now - offset * day);
@@ -60,9 +73,9 @@ function recentDayDirs(deps: ToolScanDeps, home: string, days: number, now: numb
   return out;
 }
 
-/** 列出某项目在 codex/claude 里最近的活动（按 mtime 倒序，最多 5 条）。 */
+/** 列出某项目在 codex/claude 里最近的活动（按 mtime 倒序，可按天数筛选）。 */
 export function listToolSessions(options: ToolScanOptions, deps: ToolScanDeps): ToolSessionHit[] {
-  const days = Math.max(0,Math.min(90,Math.floor(options.days ?? 14)));
+  const days = Math.max(0,Math.floor(options.days ?? Infinity));
   const now = options.now ?? Date.now();
   const hits: ToolSessionHit[] = [];
 
@@ -99,20 +112,30 @@ export function sameProject(left:string|null,right:string):boolean {
  if(!left)return false;const canonical=(value:string)=>{try{return fs.realpathSync(value);}catch{return path.resolve(value);}};
  const a=canonical(left),b=canonical(right);return process.platform==="win32"?a.toLowerCase()===b.toLowerCase():a===b;
 }
-export function sessionProject(file:string,opened?:number):string|null {
+export function sessionProject(file:string,opened?:number,onTitle?:(title:string)=>void):string|null {
  if(pathHitsAny(file,protectedCredentialPaths(),path.dirname(file)))return null;
  const stat=opened===undefined?fs.lstatSync(file):fs.fstatSync(opened);if(!stat.isFile() || stat.isSymbolicLink())return null;
  const fd=opened ?? fs.openSync(file,"r");try{
   const bytes=Buffer.alloc(Math.min(65536,stat.size)),count=fs.readSync(fd,bytes,0,bytes.length,0);
   // Claude may begin with a queue entry; inspect only bounded metadata until cwd.
   for(const line of bytes.subarray(0,count).toString("utf8").split("\n")){
-    try{const row=JSON.parse(line) as {cwd?:unknown;payload?:{cwd?:unknown}};const cwd=row.payload?.cwd ?? row.cwd;if(typeof cwd==="string")return cwd;}catch{/* incomplete or non-metadata line */}
+    try{
+      const row=JSON.parse(line) as {type?:string;title?:unknown;cwd?:unknown;payload?:{cwd?:unknown;title?:unknown}};
+      const cwd=row.payload?.cwd ?? row.cwd;
+      if(typeof cwd==="string"){
+        const title=row.type==="session_meta"?row.payload?.title:row.type==="session"?row.title:undefined;
+        if(typeof title==="string"&&title.trim())onTitle?.(title.trim());
+        return cwd;
+      }
+    }catch{/* incomplete or non-metadata line */}
   }return null;
  }finally{if(opened===undefined)fs.closeSync(fd);}
 
 }
 export function discoverSessions(home:string,projectPath:string,options:{days?:number;now?:number;agentDir?:string}={}):ToolSessionHit[]{
- return listToolSessions({home,projectPath,...options},{listDir:dir=>{try{return fs.readdirSync(dir,{withFileTypes:true}).map(entry=>({name:entry.name,isDir:entry.isDirectory()}));}catch{return null;}},mtime:file=>{try{const stat=fs.lstatSync(file);return stat.isFile()&&!stat.isSymbolicLink()?stat.mtimeMs:null;}catch{return null;}},projectOf:sessionProject});
+ const titles=new Map<string,string>();
+ const projectOf=(file:string)=>sessionProject(file,undefined,title=>titles.set(file,title));
+ return listToolSessions({home,projectPath,...options},{listDir:dir=>{try{return fs.readdirSync(dir,{withFileTypes:true}).map(entry=>({name:entry.name,isDir:entry.isDirectory()}));}catch{return null;}},mtime:file=>{try{const stat=fs.lstatSync(file);return stat.isFile()&&!stat.isSymbolicLink()?stat.mtimeMs:null;}catch{return null;}},projectOf}).map(hit=>titles.has(hit.file)?{...hit,title:titles.get(hit.file)}:hit);
 }
 
 /** 一句话路标，用于注入；没有任何活动返回 undefined。 */
@@ -124,7 +147,7 @@ export function describeToolSessions(hits: ToolSessionHit[]): string | undefined
 }
 
 /** 从一行 JSON 里取出"助手说了什么"；结构不匹配返回 undefined。 */
-function assistantText(row: unknown, includeNonfinal = false): string | undefined {
+export function assistantText(row: unknown, includeNonfinal = false): string | undefined {
   const record = row as { role?: string; content?: unknown; message?: { role?: string; content?: unknown;stopReason?:string }; payload?: { role?: string; content?: unknown;stopReason?:string } };
   const holder = record.message ?? record.payload ?? record;
   if (holder?.role !== "assistant") return undefined;

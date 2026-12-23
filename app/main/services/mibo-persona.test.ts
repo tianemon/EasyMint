@@ -108,22 +108,22 @@ it("saves and reloads a full 2000-character freeform personality and allows poli
   expect(()=>store.save({action:"save",revision:saved.revision,settings:{...settings,characters:{maid:{...newCharacter(),enabled:true,description:description+"超"}}}})).toThrow();
 });
 
-it("validates custom input as a whole, keeps the growth and voice budgets bounded",async()=>{
-  const {newCharacter,traitIds,toggleTrait,characterPrompt,noteLimit,rapportLimit,descriptionLimit,growthTextLimit,growthNotesLimit}=await import("../../shared/mibo-character");
+it("validates custom input as a whole, preserves long growth and voice content",async()=>{
+  const {newCharacter,traitIds,toggleTrait,characterPrompt,noteLimit,rapportLimit,descriptionLimit,growthTextTarget}=await import("../../shared/mibo-character");
   const profile=mintBotProfileStore(base),store=profile.interaction;
   const {revision,settings}=store.get();
   const full={...newCharacter(),mode:"detailed" as const,enabled:true,growing:true,description:"创".repeat(descriptionLimit),traits:traitIds.reduce(toggleTrait,[] as string[]),
-    notes:{values:"创".repeat(noteLimit)},rapport:"梦".repeat(rapportLimit),growthText:"沉".repeat(growthTextLimit),growthNotes:"不".repeat(growthNotesLimit)};
+    notes:{values:"创".repeat(noteLimit)},rapport:"梦".repeat(rapportLimit),growthText:"沉".repeat(growthTextTarget+1),growthNotes:"不".repeat(2401)};
   const save=(patch:unknown)=>store.save({action:"save",revision,settings:{...settings,characters:{maid:patch}}});
-  for(const bad of [{traits:["typo"]},{traits:["calm","calm"]},{growthText:"长".repeat(growthTextLimit+1)},{growthNotes:"长".repeat(growthNotesLimit+1)},
+  for(const bad of [{traits:["typo"]},{traits:["calm","calm"]},
     {description:"一".repeat(descriptionLimit+1)},{notes:{...full.notes,speech:"x"}},{dismissed:["space"]},{rapport:"长".repeat(rapportLimit+1)},{rules:"arbitrary"}]){
     expect(()=>save({...full,...bad})).toThrow();
   }
   const saved=save(full);
   const character=characterPrompt(saved.settings.characters?.maid,saved.bases.maid);
-  expect(Buffer.byteLength(character)).toBeLessThan(6500);
+  expect(saved.settings.characters?.maid).toMatchObject({growthText:full.growthText,growthNotes:full.growthNotes});
   const live=buildLiveSeed([],{identity:{...profile.identity(),personality:"角色".repeat(8000),rules:"指令".repeat(8000)},rows:[]});
-  expect(Buffer.byteLength(live.instructions)).toBeLessThanOrEqual(12000);
+  expect(live.instructions).toContain("角色".repeat(8000));expect(live.instructions).toContain("指令".repeat(8000));
   expect(live.instructions).toContain(character);
 });
 

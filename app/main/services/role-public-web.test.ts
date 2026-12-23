@@ -183,20 +183,13 @@ it("can retrieve the tail beyond the old web fetch cutoff and refuses mixing cha
   vi.stubGlobal("fetch", vi.fn(async () => Response.json({ results: [{raw_content:content}] })));
   try {
     writeFileSync(path.join(dir,"em-settings.json"), JSON.stringify({capabilities:{web:{apiKey:"fixture"}}}));
-    const texts: string[] = [];
-    let offset: number | undefined;
-    let revision: string | undefined;
-    do {
-      const page: string = await webFetch({url,offset,revision},undefined,true);
-      const marker = /\n\n\[还有正文：使用 offset=(\d+)、revision=(\w+) 继续。\]$/.exec(page);
-      texts.push(page.slice(page.indexOf("\n") + 1, marker?.index ?? page.length));
-      offset = marker ? Number(marker[1]) : undefined;
-      revision = marker?.[2];
-    } while (offset !== undefined);
-    expect(texts.join("")).toBe(raw);
-    const page = await webFetch({url},undefined,true);
-    const match = /offset=(\d+)、revision=(\w+)/.exec(page)!;
+    const full = await webFetch({url},undefined,true);
+    expect(full.slice(full.indexOf("\n")+1)).toBe(raw);
+    expect(fetch).toHaveBeenCalledOnce();
+    const page = await webFetch({url,maxChars:200},undefined,true);
+    expect(page).toContain(raw.slice(0,200)+"\n\n[正文范围 0–200");
+    const revision = /revision=(\w+)/.exec(page)![1];
     content += "changed";
-    await expect(webFetch({url,offset:Number(match[1]),revision:match[2]},undefined,true)).rejects.toThrow("已经变化");
+    await expect(webFetch({url,offset:200,revision},undefined,true)).rejects.toThrow("已经变化");
   } finally { vi.unstubAllEnvs(); vi.unstubAllGlobals(); rmSync(dir, { recursive: true, force: true }); }
 });

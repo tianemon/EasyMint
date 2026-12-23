@@ -152,3 +152,20 @@ test('snapshotMessagesWithBuffer：对端不带 bufferedEvents 时不白屏', ()
   assert.deepEqual(messages, []);
   assert.equal(running, false);
 });
+
+test('切供应商立即重置会话模型，早先的目录回包不覆盖新供应商或手动选择',async()=>{
+  let emit;
+  const pending=[],models=[],resets=[];
+  const client={onEvent:cb=>{emit=cb;return ()=>{};},command:name=>{
+    assert.equal(name,'capability.models');
+    return new Promise(resolve=>pending.push(resolve));
+  }};
+  const store={resetSessionModels:m=>resets.push(m),setModels:catalog=>models.push(catalog?.currentProvider??null)};
+  useRemoteEvents({client,page:'chat',session:{sessionId:'inactive'},store,activeTurn:{current:{}},streamMessageIds:{current:{}}});
+  for(const model of ['first','second'])emit({channel:'agent:provider-changed',data:{model}},{});
+  pending[1]({currentProvider:'new'});
+  pending[0]({currentProvider:'old'});
+  await Promise.resolve();
+  assert.deepEqual(resets,['first','second']);
+  assert.deepEqual(models,[null,null,'new']);
+});

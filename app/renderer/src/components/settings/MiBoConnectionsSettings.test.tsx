@@ -228,7 +228,7 @@ it("reauthorizes an errored WeChat row only after confirming it is stopped", asy
   expect(begin).toHaveBeenCalledExactlyOnceWith({ instanceId: "host", revision: 3 });
 });
 
-it("never prefills a secret, admits a discovered sender only on save and keeps other drafts separate", async () => {
+it("never prefills a secret, never offers a sender list and keeps other drafts separate", async () => {
   read.mockResolvedValueOnce(snapshot({ ...legacy, values: { appId: "123", appSecret: "never-render" } }, weixin));
   await render(); await open("feishu");
   expect(password().value).toBe("");
@@ -236,8 +236,8 @@ it("never prefills a secret, admits a discovered sender only on save and keeps o
   expect(password().placeholder).toBe("••••••••");
   expect(password().parentElement!.querySelector("button")).toBeNull();
   expect(container.querySelector<HTMLInputElement>('input[id$="-appId"]')!.value).toBe("123");
-  await click("ui.TodoButton.add");
-  expect(senders().value).toBe("ABC\nXYZ");
+  expect(senders()).toBeNull();
+  await enter(password(),"new-secret");
   expect(save).not.toHaveBeenCalled();
   await open("weixin");
   expect(container.querySelectorAll("form")).toHaveLength(1);
@@ -248,7 +248,7 @@ it("never prefills a secret, admits a discovered sender only on save and keeps o
   save.mockResolvedValue(snapshot({ ...legacy, allowedSenders: ["ABC", "XYZ"], revision: 8 }, weixin));
   await act(async () => submit().click());
   expect(save).toHaveBeenCalledWith({ instanceId: "host", id: "feishu", revision: 7, enabled: true,
-    values: { appId: "123" }, allowedSenders: ["ABC", "XYZ"] });
+    values: { appId: "123", appSecret:"new-secret" }, allowedSenders: [] });
   expect(submit().disabled).toBe(true);
   await open("weixin");
   await unfold(activePanel(), "manualToken");
@@ -289,16 +289,14 @@ it("requires explicit removal, stops in the same write and does not inherit acce
   expect(password().value).toBe("");
 });
 
-it("validates sender IDs and keeps a failed write private, then rejects stale draft revisions", async () => {
+it("ignores old sender lists and keeps a failed write private, then rejects stale draft revisions", async () => {
   read.mockResolvedValue(snapshot(legacy));
   await render(); await open("feishu");
-  await enter(senders(), "bad id");
-  expect(submit().disabled).toBe(true);
-  await enter(senders(), "ABC\nABC");
+  expect(senders()).toBeNull();
   await enter(password(), "private-draft");
   save.mockRejectedValueOnce(new Error("do-not-echo"));
   await act(async () => submit().click());
-  expect(save).toHaveBeenCalledWith(expect.objectContaining({ values: { appId: "123", appSecret: "private-draft" }, allowedSenders: ["ABC"] }));
+  expect(save).toHaveBeenCalledWith(expect.objectContaining({ values: { appId: "123", appSecret: "private-draft" }, allowedSenders: [] }));
   expect(container.textContent).not.toContain("do-not-echo");
   expect(password().value).toBe("private-draft");
   read.mockResolvedValue(snapshot({ ...legacy, revision: 8, allowedSenders: ["other"] }));
@@ -307,7 +305,7 @@ it("validates sender IDs and keeps a failed write private, then rejects stale dr
   expect(container.textContent).toContain(uiText("mintbot.connections.conflict"));
   await click("mintbot.connections.discard");
   expect(password().value).toBe("");
-  expect(senders().value).toBe("other");
+  expect(senders()).toBeNull();
 });
 
 it("discards late reads after saving and does not accept a different host's response", async () => {
@@ -316,11 +314,12 @@ it("discards late reads after saving and does not accept a different host's resp
   let deliver!:(next: MiBoHostConnections) => void;
   read.mockImplementationOnce(() => new Promise(resolve => { deliver = resolve; }));
   await click("mintbot.refreshDevices");
-  await enter(senders(), "new");
+  await enter(password(), "new");
   save.mockResolvedValue(snapshot({ ...legacy, revision: 8, allowedSenders: ["new"] }));
   await act(async () => submit().click());
   await act(async () => deliver(snapshot(legacy)));
-  expect(senders().value).toBe("new");
+  expect(password().value).toBe("");
+  expect(submit().disabled).toBe(true);
   read.mockResolvedValueOnce({ instanceId: "other", channels: [legacy] });
   await click("mintbot.refreshDevices");
   expect(container.querySelector("form")).toBeNull();
@@ -440,14 +439,12 @@ it("never offers to approve a sender observed by a previous bot", async () => {
   await render(); await open("feishu");
   await enter(container.querySelector<HTMLInputElement>('input[type="text"]')!, "456");
   expect(byText("ui.TodoButton.add")).toBeUndefined();
-  expect(container.textContent).toContain(uiText("mintbot.connections.resetSenders"));
-  expect(submit().disabled).toBe(true);
-  await enter(senders(), "");
+  expect(senders()).toBeNull();
   expect(submit().disabled).toBe(true);
   expect(container.textContent).toContain(uiText("mintbot.connections.updateKey"));
   await enter(password(), "new-key");
   expect(submit().disabled).toBe(false);
-  expect(container.textContent).toContain(uiText("mintbot.connections.discover"));
+  expect(container.textContent).not.toContain("XYZ");
 });
 
 it("drops an entered PIN on a new challenge or login and refuses a missing challenge ID", async () => {
@@ -599,7 +596,7 @@ it("keeps public QQ group settings distinct from owner binding and targets the s
   save.mockResolvedValue(snapshot({ ...next, revision: 8, groupChat: { ...next.groupChat, groups } }));
   await act(async () => submit().click());
   expect(save).toHaveBeenCalledExactlyOnceWith({ instanceId: "host", id: "qq", revision: 7, enabled: true, autoWake: true,
-    values: { appId: "123" }, allowedSenders: ["ABC"], groupChat: { groups } });
+    values: { appId: "123" }, allowedSenders: [], groupChat: { groups } });
   expect(submit().disabled).toBe(true);
   await openDialog("groupAdvanced");
   await click("mintbot.connections.groupReset");
@@ -696,7 +693,7 @@ it.each(["qq", "feishu", "lark", "dingtalk", "wecom"])("supports %s overrides wi
   save.mockResolvedValue({ ...snapshot({ ...row, revision: 8, groupChat: { ...row.groupChat, groups } }, weixin), groupDefaults: defaults });
   await act(async () => submit().click());
   expect(save).toHaveBeenCalledExactlyOnceWith({ instanceId: "host", id, revision: 7, enabled: true,
-    values: { appId: "123" }, autoWake: true, allowedSenders: ["ABC"], groupChat: { groups } });
+    values: { appId: "123" }, autoWake: true, allowedSenders: [], groupChat: { groups } });
   expect(platform!.textContent).toContain(uiText("ui.EditorPanel.saved"));
 });
 const forwardingSwitch = (scope: Element = container) =>
@@ -735,7 +732,7 @@ it.each(["qq", "feishu", "lark", "dingtalk", "wecom"])("edits %s forwarding per 
   save.mockResolvedValue(snapshot({ ...row, revision: 8, groupForwarding }, weixin, old));
   await act(async () => submit().click());
   expect(save).toHaveBeenCalledExactlyOnceWith({ instanceId: "host", id, revision: 7, enabled: true,
-    values: { appId: "123" }, autoWake: true, allowedSenders: ["ABC"], groupForwarding });
+    values: { appId: "123" }, autoWake: true, allowedSenders: [], groupForwarding });
   expect(platform!.textContent).toContain(uiText("ui.EditorPanel.saved"));
   expect(forwardingInputs().map(item => item.value)).toEqual(groupForwarding.rules);
 });

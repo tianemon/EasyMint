@@ -1,4 +1,4 @@
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import type { DatabaseSync } from "node:sqlite";
 import { z } from "zod";
 import { getDefineToolFn } from "./pi-sdk";
@@ -12,16 +12,28 @@ const noticeRetryDelays = [5_000, 30_000];
 const minute = 60_000;
 const consecutiveFailureThreshold = 3;
 const suggestionCooldown = 2 * day;
-const automaticLifetime = 7 * day;
-const automaticExpiry = "json_extract(data, '$.automatic.expiresAt')";
+const automaticWatch = "json_type(data, '$.automatic') = 'object'";
 const adoptedDiscovery = "COALESCE(json_extract(data, '$.automatic.adopted'), 0)=1";
-const eligibleCheck = `(${automaticExpiry} IS NULL OR ((? OR (? AND ${adoptedDiscovery})) AND ${automaticExpiry} > MAX(due_at, ?)))`;
+const eligibleCheck = `(json_type(data, '$.automatic') IS NULL OR ? OR (? AND ${adoptedDiscovery}))`;
 
 export const mintBotFollowUpsSchema = `
 CREATE TABLE IF NOT EXISTS mintbot_follow_ups (
   generation TEXT NOT NULL, id TEXT NOT NULL, due_at INTEGER, data TEXT NOT NULL,
   PRIMARY KEY(generation,id)
 );
+CREATE TABLE IF NOT EXISTS mintbot_watch_context (
+  generation TEXT NOT NULL, watch_id TEXT NOT NULL, revision TEXT NOT NULL, body TEXT NOT NULL,
+  PRIMARY KEY(generation,watch_id,revision)
+);
+CREATE TRIGGER IF NOT EXISTS mintbot_watch_context_delete AFTER DELETE ON mintbot_follow_ups
+BEGIN
+  DELETE FROM mintbot_watch_context WHERE generation=OLD.generation AND watch_id=OLD.id;
+END;
+CREATE TRIGGER IF NOT EXISTS mintbot_watch_context_reset AFTER UPDATE OF data ON mintbot_follow_ups
+WHEN json_extract(OLD.data,'$.checked') IS NOT NULL AND json_extract(NEW.data,'$.checked') IS NULL
+BEGIN
+  DELETE FROM mintbot_watch_context WHERE generation=OLD.generation AND watch_id=OLD.id;
+END;
 CREATE INDEX IF NOT EXISTS mintbot_follow_up_due ON mintbot_follow_ups(generation,due_at);
 CREATE TABLE IF NOT EXISTS mintbot_research_window (
   generation TEXT PRIMARY KEY, day TEXT NOT NULL, runs INTEGER NOT NULL, cycle TEXT NOT NULL, started_at INTEGER NOT NULL
@@ -42,7 +54,7 @@ export type FollowUp = PublicQuestion & {
   origin: { requestId: string; operation: string };
   sourceRef?: string;
   topicId?: string;
-  automatic?: { decision: string; expiresAt: number; adopted?:true; reportWhen?:string; stopWhen?:string };
+  automatic?: { decision: string; adopted?:true; reportWhen?:string; stopWhen?:string };
   version: number;
   closed: boolean;
   nextAt: number | null;
@@ -102,9 +114,9 @@ function settleNotice(item: FollowUp, notice: Notice, outcome: "reported" | "not
   delete item.notice;
 }
 
-function watchRow(item: FollowUp, now: number, automaticEnabled: boolean): WatchListRow {
+function watchRow(item: FollowUp, automaticEnabled: boolean): WatchListRow {
   return { id: item.id, version: item.version, title: item.title, automatic: !!item.automatic,
-    closed: item.closed || automaticExpired(item, now),
+    closed: item.closed,
     nextAt: item.automatic && !automaticEnabled ? null : item.nextAt,
     settings: watchSettings(item), locks: item.locks ?? [], suggestions: item.suggestions ?? [],
     checked: item.checked && { at: item.checked.at, kind: item.checked.kind }, consecutiveFailures: item.failureCount ?? 0 };
@@ -112,12 +124,8 @@ function watchRow(item: FollowUp, now: number, automaticEnabled: boolean): Watch
 
 function normalized(text: string) { return text.normalize("NFKC").trim().replace(/\s+/gu, " ").toLocaleLowerCase(); }
 
-function automaticExpired(item: FollowUp, now: number) {
-  return !!item.automatic && item.automatic.expiresAt <= now;
-}
-
-function eligibleToReport(item: FollowUp, automaticEnabled: boolean, now: number) {
-  return !item.closed && (!item.automatic || automaticEnabled && !automaticExpired(item, now));
+function eligibleToReport(item: FollowUp, automaticEnabled: boolean) {
+  return !item.closed && (!item.automatic || automaticEnabled);
 }
 
 /** The Bot host owns writes. Each row update commits the check and any notification together. */
@@ -149,14 +157,14 @@ export class MintBotFollowUps {
   read(id: string) { return this.use(db => this.get(db, id)); }
 
   settingsList(automaticEnabled: boolean, now = Date.now()) {
-    return this.list().map(item => watchRow(item, now, automaticEnabled));
+    return this.list().map(item => watchRow(item, automaticEnabled));
   }
 
   editSettings(request: WatchChange, automaticEnabled: boolean, now = Date.now()) {
     return this.use(db => {
       const current = this.get(db, request.id);
       if (!current || current.version !== request.version) throw new Error("关注事项已更新，请重开列表核对。");
-      if (current.closed || automaticExpired(current, now)) throw new Error("这项关注已经结束。");
+      if (current.closed) throw new Error("这项关注已经结束。");
       let changes: Partial<WatchSettings>;
       if (request.action === "edit") changes = watchSettingsPatch.parse(request.changes);
       else {
@@ -166,12 +174,12 @@ export class MintBotFollowUps {
         if (request.action === "dismiss") {
           current.settingsChangedAt = { ...current.settingsChangedAt, [suggestion.field]: now };
           advanceSettingsRevision(current, now);
-          return watchRow(this.save(db, current), now, automaticEnabled);
+          return watchRow(this.save(db, current), automaticEnabled);
         }
         changes = { [suggestion.field]: suggestion.value };
       }
       const fields = Object.keys(changes) as WatchField[];
-      if (!fields.length) return watchRow(current, now, automaticEnabled);
+      if (!fields.length) return watchRow(current, automaticEnabled);
       if (changes.intervalMinutes !== undefined && current.automatic) {
         // Automatically discovered items remain subject to the bounded research budget.
         if (changes.intervalMinutes < retryDelay / minute) throw new Error("自动发现的事项最短间隔为 360 分钟。");
@@ -187,12 +195,12 @@ export class MintBotFollowUps {
         settleNotice(current, current.notice, "noted", now);
       } else if (!current.notice && changes.intervalMinutes !== undefined && previous.intervalMinutes !== changes.intervalMinutes)
         current.nextAt = nextCheck(current, now);
-      return watchRow(this.save(db, current), now, automaticEnabled);
+      return watchRow(this.save(db, current), automaticEnabled);
     });
   }
 
   private propose(item: FollowUp, field: WatchField, value: number | string, reason: string, now: number) {
-    if (item.closed || automaticExpired(item, now)) return;
+    if (item.closed) return;
     if (item.suggestions?.some(candidate => candidate.field === field) ||
       now - (item.settingsChangedAt?.[field] ?? -Infinity) < suggestionCooldown ||
       watchSettings(item)[field] === value) return;
@@ -223,7 +231,7 @@ export class MintBotFollowUps {
       const replay=rows.find(item=>item.origin.requestId===origin.requestId&&item.origin.operation===origin.operation);
       if(replay)return replay;
       const key=concernKey(question.title,question.condition),now=Date.now();
-      const automatic=rows.find(item=>item.automatic&&!item.closed&&!automaticExpired(item,now)&&concernKey(item.title,item.condition)===key);
+      const automatic=rows.find(item=>item.automatic&&!item.closed&&concernKey(item.title,item.condition)===key);
       return automatic??this.save(db,{...question,id:randomUUID(),origin,topicId,version:1,closed:false,nextAt:now});
     });
   }
@@ -236,30 +244,29 @@ export class MintBotFollowUps {
       if (replay) return { item: replay, created: false };
       const existing = rows.find(item => normalized(item.condition) === condition &&
         (normalized(item.title) === title || (!!topicId && item.topicId === topicId)));
-      if (existing && (existing.closed || !sourceRef || !automaticExpired(existing, now))) return { item: existing, created: false };
+      if (existing) return { item: existing, created: false };
       const item = this.save(db, { ...question, id: randomUUID(), origin, topicId, sourceRef, version: 1, closed: false,
-        automatic: { decision, expiresAt: now + automaticLifetime }, nextAt: sourceRef ? now : now + day,
-        handledFact: existing?.handledFact, lastReported: existing?.lastReported });
+        automatic: { decision }, nextAt: sourceRef ? now : now + day });
       return { item, created: true };
     });
   }
 
-  existingForDiscovery(now:number):ExistingConcern[]{
-    return this.list().filter(row=>row.closed||!automaticExpired(row,now)).slice(0,32)
-      .map(row=>({id:row.id,title:row.title.slice(0,120),condition:row.condition.slice(0,360),closed:row.closed}));
+  existingForDiscovery():ExistingConcern[]{
+    return this.list()
+      .map(row=>({id:row.id,title:row.title,condition:row.condition,closed:row.closed}));
   }
 
   /** Called only from the proposal-resolution transaction. No change to an
    * existing explicit, scheduled, stopped or adopted concern on a match. */
   adoptDiscovery(db:DatabaseSync,candidate:DiscoveryCandidate,question:AdoptedQuestion,now:number){
-    const {decision,firstCheckInHours=0,deadlineInHours=168,reportWhen,stopWhen,...details}=question;
+    const {decision,firstCheckInHours=0,reportWhen,stopWhen,...details}=question;
     const key=concernKey(details.title,details.condition);
     const duplicate=this.rows(db).find(item=>item.origin.operation==="discovery:"+candidate.id||
       concernKey(item.title,item.condition)===key);
     if(duplicate)return;
     const item=this.save(db,{...details,id:randomUUID(),version:1,closed:false,
       origin:{requestId:candidate.origin.requestId,operation:"discovery:"+candidate.id},
-      automatic:{decision,adopted:true,expiresAt:now+deadlineInHours*3_600_000,reportWhen,stopWhen},
+      automatic:{decision,adopted:true,reportWhen,stopWhen},
       settings:{intervalMinutes:day/minute,notification:"changes"},nextAt:now+firstCheckInHours*3_600_000});
     return item.id;
   }
@@ -276,8 +283,7 @@ export class MintBotFollowUps {
   }
 
   researchNotes(): BotResearchNote[] {
-    const now = Date.now();
-    return this.list().flatMap(item => !item.closed && !automaticExpired(item, now)
+    return this.list().flatMap(item => !item.closed
       ? [{ id: item.id, version: item.version, title: item.title, condition: item.condition,
         sources: item.sources, baseline: item.verified?.summary ?? item.baseline ?? "", decision: item.automatic?.decision ?? "",
         automatic: !!item.automatic }]
@@ -297,7 +303,7 @@ export class MintBotFollowUps {
       }
       const { id, version } = edit.existing;
       const current = this.read(id);
-      if (!current?.automatic || current.closed || current.version !== version || automaticExpired(current, Date.now())) continue;
+      if (!current?.automatic || current.closed || current.version !== version) continue;
       if (edit.action === "close") this.manage(id, version, "close");
       else {
         const { decision, ...question } = edit.subject;
@@ -330,8 +336,8 @@ export class MintBotFollowUps {
 
   nextResearchAt(now: number, cycle: string) {
     return this.use(db => {
-      const due = db.prepare(`SELECT MIN(due_at) AS at FROM mintbot_follow_ups WHERE generation=? AND NOT (${adoptedDiscovery}) AND ${automaticExpiry} > MAX(due_at, ?)`)
-        .get(this.generation, now)?.at as number | null;
+      const due = db.prepare(`SELECT MIN(due_at) AS at FROM mintbot_follow_ups WHERE generation=? AND NOT (${adoptedDiscovery}) AND ${automaticWatch}`)
+        .get(this.generation)?.at as number | null;
       return due == null ? undefined : Math.max(due, this.researchWindow(db, now, cycle).next);
     });
   }
@@ -341,8 +347,8 @@ export class MintBotFollowUps {
       db.exec("BEGIN IMMEDIATE");
       try {
         const { dayKey, runs, next } = this.researchWindow(db, now, cycle);
-        const rows = next > now ? [] : db.prepare(`SELECT data FROM mintbot_follow_ups WHERE generation=? AND due_at<=? AND NOT (${adoptedDiscovery}) AND ${automaticExpiry}>? ORDER BY due_at,rowid LIMIT 2`)
-          .all(this.generation, now, now);
+        const rows = next > now ? [] : db.prepare(`SELECT data FROM mintbot_follow_ups WHERE generation=? AND due_at<=? AND NOT (${adoptedDiscovery}) AND ${automaticWatch} ORDER BY due_at,rowid LIMIT 2`)
+          .all(this.generation, now);
         const checks = rows.map(row => {
           const item = JSON.parse(String(row.data)) as FollowUp;
           const claimed = { ...item, checkId: randomUUID(), nextAt: null };
@@ -370,7 +376,7 @@ export class MintBotFollowUps {
         db.prepare("DELETE FROM mintbot_follow_ups WHERE generation=? AND id=?").run(this.generation, id);
         return;
       }
-      if ((action === "close" && current.closed) || (action === "resume" && !current.closed && !automaticExpired(current, Date.now()))) return current;
+      if ((action === "close" && current.closed) || (action === "resume" && !current.closed)) return current;
       const candidate = { ...current, ...question };
       const changedScope = candidate.condition !== current.condition || candidate.baseline !== current.baseline ||
         JSON.stringify(candidate.sources) !== JSON.stringify(current.sources);
@@ -378,9 +384,6 @@ export class MintBotFollowUps {
       const closed = action === "close" || (action === "update" && current.closed);
       const updated = { ...current, ...question, version: current.version + 1, closed,
         nextAt: closed ? null : Date.now(), checkId: undefined, notice: undefined };
-      if (action === "resume" && current.automatic) {
-        updated.automatic = { ...current.automatic, expiresAt: Date.now() + automaticLifetime };
-      }
       if (action === "update" && changedScope) {
         updated.checked = updated.verified = updated.handledFact = updated.lastReported = undefined;
         updated.checks = updated.failureCount = updated.suggestions = undefined;
@@ -389,15 +392,15 @@ export class MintBotFollowUps {
     });
   }
 
-  nextCheckAt(automaticEnabled = false, now = Date.now(),includeAdopted=false): number | undefined {
+  nextCheckAt(automaticEnabled = false, _now = Date.now(),includeAdopted=false): number | undefined {
     return this.use(db => db.prepare(`SELECT MIN(due_at) AS at FROM mintbot_follow_ups WHERE generation=? AND ${eligibleCheck}`)
-      .get(this.generation, Number(automaticEnabled), Number(includeAdopted), now)?.at as number | null) ?? undefined;
+      .get(this.generation, Number(automaticEnabled), Number(includeAdopted))?.at as number | null) ?? undefined;
   }
 
   claimCheck(now: number, automaticEnabled = false,includeAdopted=false): FollowUpCheck | undefined {
     return this.use(db => {
       const row = db.prepare(`SELECT data FROM mintbot_follow_ups WHERE generation=? AND due_at<=? AND ${eligibleCheck} ORDER BY due_at,rowid LIMIT 1`)
-        .get(this.generation, now, Number(automaticEnabled), Number(includeAdopted), now);
+        .get(this.generation, now, Number(automaticEnabled), Number(includeAdopted));
       if (!row) return;
       const item = JSON.parse(String(row.data)) as FollowUp;
       const claimed = { ...item, checkId: randomUUID(), nextAt: null };
@@ -411,11 +414,6 @@ export class MintBotFollowUps {
       const item = this.get(db, check.id);
       if (!item || item.version !== check.version || item.checkId !== check.checkId) return false;
       delete item.checkId;
-      if (automaticExpired(item, now)) {
-        item.nextAt = null;
-        this.save(db, item);
-        return false;
-      }
       item.nextAt = result ? nextCheck(item, now, result.kind) : now;
       if (result) {
         item.checks = [...(item.checks ?? []).slice(-4), { at: now, kind: result.kind }];
@@ -466,7 +464,7 @@ export class MintBotFollowUps {
 
   claimNotice(automaticEnabled = false, now = Date.now()): FollowUpNotice | undefined {
     return this.use(db => {
-      const ready = this.rows(db).filter(item => item.notice?.state === "ready" && (item.notice.retryAt ?? 0) <= now && eligibleToReport(item, automaticEnabled, now))
+      const ready = this.rows(db).filter(item => item.notice?.state === "ready" && (item.notice.retryAt ?? 0) <= now && eligibleToReport(item, automaticEnabled))
         .sort((a, b) => (a.checked?.at ?? 0) - (b.checked?.at ?? 0))[0];
       const item = ready && asNotice(ready);
       if (!item) return;
@@ -479,7 +477,7 @@ export class MintBotFollowUps {
   noticeRetrySchedule(automaticEnabled: boolean, now: number) {
     const times = this.use(db => this.rows(db)).flatMap(item => {
       const retryAt = item.notice?.retryAt;
-      return item.notice?.state === "ready" && retryAt !== undefined && eligibleToReport(item, automaticEnabled, Math.max(now, retryAt))
+      return item.notice?.state === "ready" && retryAt !== undefined && eligibleToReport(item, automaticEnabled)
         ? [retryAt] : [];
     });
     return { due: times.some(at => at <= now), next: Math.min(...times.filter(at => at > now)) };
@@ -504,7 +502,7 @@ export class MintBotFollowUps {
 
   currentNotice(item: FollowUpNotice, automaticEnabled = false) {
     const current = this.read(item.id);
-    return !!current && current.version === item.version && current.notice?.id === item.notice.id && eligibleToReport(current, automaticEnabled, Date.now());
+    return !!current && current.version === item.version && current.notice?.id === item.notice.id && eligibleToReport(current, automaticEnabled);
   }
 
   releaseNotice(item: FollowUpNotice) {
@@ -528,6 +526,12 @@ export class MintBotFollowUps {
   recover(completed: ReadonlyMap<string, { replyId?: string; publishedAt?: number }> | undefined) {
     const items = this.list();
     for (const item of items) {
+      // Old builds could leave expired, otherwise open watches without a due date.
+      if(item.automatic && "expiresAt" in item.automatic){
+        delete item.automatic.expiresAt;
+        if(!item.closed && !item.checkId && !item.notice && item.nextAt===null)item.nextAt=Date.now();
+        this.use(db=>this.save(db,item));
+      }
       if (item.checkId) this.finishCheck({ ...item, checkId: item.checkId }, undefined, Date.now());
       const notice = asNotice(item);
       if (!notice || !completed) continue;
@@ -541,13 +545,30 @@ export class MintBotFollowUps {
     }
   }
 
-  relatedContext(topicId: string, cutoff: number): string | undefined {
-    const notes = this.list().filter(item => item.topicId === topicId && item.checked && item.checked.at <= cutoff).slice(0, 2);
+  relatedContext(topicId: string, cutoff: number) {
+    const notes = this.list().filter(item => item.topicId === topicId && item.checked && item.checked.at <= cutoff);
     if (!notes.length) return;
-    return "后台关注核查（供本轮参考）\n" + JSON.stringify(notes.map(item => ({
-      id: item.id, title: item.title, checked: { ...item.checked, detail: item.checked?.detail?.slice(0, 180) },
-      summary: item.verified?.summary.slice(0, 360),
-    })));
+    const latest = notes.map(item => ({
+      id: item.id, title: item.title, checked: item.checked, summary: item.verified?.summary,
+    }));
+    const current=this.use(db=>{
+      const insert=db.prepare("INSERT OR IGNORE INTO mintbot_watch_context VALUES (?,?,?,?)");
+      return latest.map(note=>{
+        const body=JSON.stringify(note);
+        const revision=createHash("sha256").update(body).digest("hex");
+        insert.run(this.generation,note.id,revision,body);
+        return revision;
+      });
+    });
+    return {
+      text:"后台关注核查（供本轮参考）\n"+JSON.stringify(latest), current,
+      resolve:()=>this.use(db=>{
+        const rows=db.prepare(`SELECT c.revision,c.body FROM mintbot_watch_context c
+          JOIN mintbot_follow_ups w ON w.generation=c.generation AND w.id=c.watch_id
+          WHERE c.generation=? AND json_extract(w.data,'$.topicId')=?`).all(this.generation,topicId);
+        return new Map(rows.map(row=>[String(row.revision),String(row.body)]));
+      }),
+    };
   }
 }
 
@@ -555,10 +576,10 @@ const actions = ["record", "read", "update", "close", "resume", "delete", "propo
 const toolsInput = z.object({
   action: z.enum(actions),
   id: z.union([z.uuid(),z.string().regex(/^[a-f0-9]{64}$/u)]).optional(), version: z.number().int().positive().optional(),
-  title: z.string().trim().min(1).max(120).optional(), condition: z.string().trim().min(1).max(1200).optional(),
-  baseline: z.string().trim().max(1200).optional(), sources: z.array(z.url({ protocol: /^https?$/ })).max(3).optional(),
-  query: z.string().trim().max(200).optional(),
-  settings: watchSettingsPatch.optional(), reason: z.string().trim().min(1).max(500).optional(),
+  title: z.string().trim().min(1).optional(), condition: z.string().trim().min(1).optional(),
+  baseline: z.string().trim().optional(), sources: z.array(z.url({ protocol: /^https?$/ })).optional(),
+  query: z.string().trim().optional(),
+  settings: watchSettingsPatch.optional(), reason: z.string().trim().min(1).optional(),
 }).strict();
 
 export async function createFollowUpTool(store: MintBotFollowUps, requestId: string, topic: () => string | undefined,
@@ -581,11 +602,10 @@ export async function createFollowUpTool(store: MintBotFollowUps, requestId: str
       signal.throwIfAborted();
       const { action, id, version, title, condition, baseline, sources, query, settings, reason } = toolsInput.parse(raw);
       const reply = (value: unknown) => ({ content: [{ type: "text" as const, text: JSON.stringify(value) }], details: undefined });
-      const paused = !automaticEnabled(), now = Date.now();
+      const paused = !automaticEnabled();
       const timing = (item: FollowUp) => {
         if (!item.automatic) return { nextAt: item.nextAt };
-        const expired = automaticExpired(item, now);
-        return { automaticPaused: paused, expired, nextAt: paused || expired ? null : item.nextAt };
+        return { automaticPaused: paused, nextAt: paused ? null : item.nextAt };
       };
       const pending=discovery?.allowed()?discovery:undefined;
       const proposalId=id&&id.length===64?id:undefined;
@@ -605,9 +625,9 @@ export async function createFollowUpTool(store: MintBotFollowUps, requestId: str
           const { origin: _origin, checkId, notice, ...record } = item;
           return reply({ ...record, checking: !!checkId, pendingReport: notice && { state: notice.state, retryAt: notice.retryAt }, ...timing(item) });
         }
-        return reply([...store.list(query).slice(0,12).map(item=>({id:item.id,version:item.version,title:item.title,
+        return reply([...store.list(query).map(item=>({id:item.id,version:item.version,title:item.title,
           condition:item.condition,closed:item.closed,checked:item.checked,automatic:!!item.automatic,...timing(item)})),
-          ...(pending?.list(query).slice(0,6)??[])]);
+          ...(pending?.list(query)??[])]);
       }
       if (action === "record") {
         if (!title || !condition) throw new Error("请填写关注事项的标题和可以核查的条件。");

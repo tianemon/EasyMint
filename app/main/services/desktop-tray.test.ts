@@ -35,7 +35,7 @@ class FakeWindow extends EventEmitter {
   owner:this,isDestroyed:()=>false,isCrashed:()=>false,send:vi.fn(),getURL:()=>this.url,
  });
  hide=vi.fn(()=>{this.hidden=true;});show=vi.fn(()=>{this.hidden=false;});focus=vi.fn();restore=vi.fn(()=>{this.minimized=false;});minimize=vi.fn(()=>{this.minimized=true;});
- isMinimized(){return this.minimized;}isDestroyed(){return this.destroyed;}
+ isVisible(){return !this.hidden;}isMinimized(){return this.minimized;}isDestroyed(){return this.destroyed;}
  asWindow(){return this as unknown as BrowserWindow;}
  close(){const event={preventDefault:vi.fn()};this.emit("close",event);return event;}
 }
@@ -164,7 +164,7 @@ describe("tray window selection",()=>{
   usePlatform("win32");dismissed=true;
   names.set("one","研发");names.set("two","文档");
   const first=track("one"),second=track("two");
-  first.close();second.close();second.minimized=true;
+  first.hide();second.hide();second.minimized=true;
   nativeTray().emit("click",{}, {},{x:100,y:50});
   expect(nativeTray().popUpContextMenu).not.toHaveBeenCalled();
   expect(windowsMenu().slice(0,3)).toEqual([options.renderer,{x:100,y:50},["研发","文档","tray.showAll","tray.quit"]]);
@@ -189,11 +189,35 @@ describe("tray window selection",()=>{
   tray.beginQuit();
   expect(mocks.closeWindowsTrayMenu).toHaveBeenCalledOnce();
  });
+ it.each(["darwin","win32"] as const)("closes extra workspaces and activates just one on %s",async platform=>{
+  usePlatform(platform);
+  dismissed=false;
+  const first=track("one"),second=track("two");
+  first.emit("focus");second.emit("focus");
+  await tray.activateWorkspace();
+  expect(second.focus).toHaveBeenCalledOnce();
+  expect(first.show).not.toHaveBeenCalled();
+  second.minimized=true;
+  await tray.activateWorkspace();
+  expect(first.focus).toHaveBeenCalledOnce();
+  expect(second.restore).not.toHaveBeenCalled();
+  ready(second);
+  expect(second.close().preventDefault).not.toHaveBeenCalled();
+  expect(second.webContents.send).not.toHaveBeenCalled();
+  second.destroyed=true;second.emit("closed");
+  dismissed=true;
+  first.close();
+  expect(first.hidden).toBe(true);
+  await tray.activateWorkspace();
+  expect(first.hidden).toBe(false);
+  expect(second.show).toHaveBeenCalledTimes(1);
+  expect(createWindow).not.toHaveBeenCalled();
+ });
  it("opens the styled Mac tray menu without automatically restoring all windows",()=>{
   usePlatform("darwin");dismissed=true;
   names.set("one","原名称");names.set("two","其他项目");
   const first=track("one"),second=track("two");
-  first.close();second.close();
+  first.hide();second.hide();
   names.set("one","研发 R&D");
   nativeTray().emit("click");
   expect(nativeTray().menu).toEqual([]);

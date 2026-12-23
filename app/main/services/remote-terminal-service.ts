@@ -180,6 +180,7 @@ const FORWARDED_APP_EVENTS = new Set([
   "agent:ask-request",
   "agent:ask-closed",
   "agent:model-changed",
+  "agent:provider-changed",
   "agent:thinking-level-changed",
   "agent:context-usage",
   "agent:context-summarizing",
@@ -437,7 +438,8 @@ export class RemoteTerminalService extends EventEmitter {
     const runningData = runningOnly ? sessionRunningData(raw) : undefined;
     if (runningOnly && !runningData) return;
     // chat-session 带有本机绝对 projectPath；远程端只需要 projectId/sessionId，明确移除路径。
-    const baseData = runningData ?? (event.channel === "agent:chat-session"
+    const providerChanged = event.channel === "agent:provider-changed";
+    const baseData = providerChanged ? {model: typeof raw.model === "string" ? raw.model : ""} : runningData ?? (event.channel === "agent:chat-session"
       ? Object.fromEntries(Object.entries(raw).filter(([key]) => key !== "projectPath"))
       : event.data);
     // 以下脱敏与「哪台设备」无关，提到连接循环外只算一次；但原实现是在循环体内算的，
@@ -487,7 +489,7 @@ export class RemoteTerminalService extends EventEmitter {
       }
       const sessionAllowed = sessionId && this.sessionSubscriptions.get(connection.deviceId)?.has(sessionId);
       const projectAllowed = projectId && this.projectSubscriptions.get(connection.deviceId)?.has(projectId);
-      const globalEvent = event.channel === "project:open-windows-changed";
+      const globalEvent = providerChanged || event.channel === "project:open-windows-changed";
       const filteredTaskEvent = event.channel === "agent:shell-count" || event.channel === "agent:delegation-count";
       // 流式正文与后台命令输出是高频大载荷（每帧带全量累计正文）：只认「会话订阅」，**项目订阅不放行**。
       // 手机端在首页拉一次会话列表（带 projectId）就会拿到项目订阅；若这里按项目放行，PC 一边输出

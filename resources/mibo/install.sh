@@ -98,6 +98,7 @@ mv -Tf "$base/.current-$$" "$base/current"
 if ! (
     if [ -n "$deployment_mode" ]; then mv -Tf "$deployment_file.new-$$" "$deployment_file" || exit 1; fi
     if [ "$update_only" != 1 ]; then systemctl --user daemon-reload && systemctl --user enable easymint-mibo.service || exit 1; fi
+    echo MIBO_STAGE=restarting >&2
     systemctl --user restart easymint-mibo.service && systemctl --user is-active --quiet easymint-mibo.service); then
   if [ -n "$deployment_mode" ]; then
     rm -f "$deployment_file.new-$$"

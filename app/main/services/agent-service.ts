@@ -6,7 +6,8 @@ import { visualMarker } from "../../shared/reply-parts";
 import { publishAsset } from "./chat-asset-store";
 import os from "node:os";
 import { AUTO_MODEL_ID } from "../../shared/native-ai";
-import { createImageGenerationTool } from "./tools/image-generation-tool";
+import { imageToolsAvailable } from "../../shared/native-ai";
+import { createImageCatalogTool, createImageGenerationTool } from "./tools/image-generation-tool";
 /**
  * Agent Service — Pi SDK 驱动
  *
@@ -139,6 +140,8 @@ interface ActiveChat {
   abortController: AbortController;
   projectPath: string;
   currentModel?: string;
+  /** 输出期间切换供应商，保留下一轮的目标，即使中途又切回原供应商。 */
+  pendingModel?: { provider: string; id: string };
   /** 本轮提示发出前的分支 leaf id——用户打断且本轮无产出时用它把分支退回（撤回这条消息，见 abort） */
   leafBeforePrompt?: string | null;
   /** 本轮 prompt 的完整生命周期；停止须等预处理和落盘结束，才能判定是否撤回用户消息。 */
@@ -334,14 +337,15 @@ export async function createReadAgentLogTool(sessionId: string, projectPath: str
   return defineTool({
     name: "read_agent_log",
     label: "查看子 Agent 执行过程",
-    description: "查看当前会话委派的子 Agent。level=1 最新文字，level=2 工具执行索引或用 tool_index 读某次调用，level=3 已记录的执行过程。长结果用返回的 offset 继续读取。",
+    description: "查看当前会话委派的子 Agent。level=1 最新文字，level=2 工具执行索引或用 tool_index 读某次调用，level=3 已记录的执行过程。默认完整返回，可用 offset、maxChars 指定正文范围。",
     parameters: {
       type: "object" as const,
       properties: {
         delegation_id: { type: "string" as const, description: "委派 ID(list_agents 返回)" },
         index: { type: "number" as const, description: "任务序号(list_agents 返回)" },
         level: { type: "number" as const, description: "可选:1=最新输出总结(默认) 2=工具执行清单 3=全量过程" },
-        offset: { type: "integer" as const, minimum: 0, description: "续读：上一次返回的 nextOffset" },
+        offset: { type: "integer" as const, minimum: 0, description: "起始字符偏移" },
+        maxChars:{type:"integer" as const, minimum:1 },
         tool_index: { type: "number" as const, description: "可选:与 level=2 搭配,查看第 N 次工具调用的输入输出(1 起)" },
       },
       required: ["delegation_id", "index"],
@@ -370,9 +374,8 @@ export async function createReadAgentLogTool(sessionId: string, projectPath: str
         return parent.history(child.id);
       })();
       const page = (prefix: string, text: string) => {
-        const { text: part, nextOffset, total } = pageToolText(text, Number(params.offset ?? 0));
-        return { content: [{ type: "text" as const, text: prefix + "\n" + part +
-          (nextOffset === undefined ? "" : `\n\n[更多内容：offset=${nextOffset}]`) }], details: { nextOffset, total } };
+        const { text: part, nextOffset, total } = pageToolText(text, Number(params.offset ?? 0), params.maxChars===undefined?undefined:Number(params.maxChars));
+        return { content: [{ type: "text" as const, text: prefix + "\n" + part }], details: { nextOffset, total } };
       };
       if (msgs.length === 0) return { content: [{ type: "text" as const, text: "暂无已落盘的执行内容" }], details: undefined };
 
@@ -413,7 +416,7 @@ export async function createReadAgentLogTool(sessionId: string, projectPath: str
           const t = tools[i - 1]!;
           return page(`第 ${i} 次工具调用:`, `[${t.name ?? "?"}] 输入: ${input(t)}\n输出: ${output(t)}`);
         }
-        return page("工具调用索引（用 tool_index 分页读取输入和输出）:",
+        return page("工具调用索引（用 tool_index 指定要读取的调用）:",
           tools.map((t,i) => `${i + 1}. [${t.name ?? "?"}]${t.outputs?.length ? "" : "（尚无已落盘结果）"}`).join("\n") || "(暂无工具调用)");
       }
       const lines = blocks.flatMap(b => {
@@ -833,10 +836,11 @@ export class AgentService {
     await load("read_agent_log", () => createReadAgentLogTool(sessionId, projectPath));
     const ownsProject = () => !!assetProject && this.store.getProjects()
       .some(project => project.id === assetProject.id && project.path === assetProject.path);
-    if (this.store.getSettings().nativeAi?.imageModel) {
+    if (imageToolsAvailable(this.store.getSettings().nativeAi)) {
       await load("图片生成", () => createImageGenerationTool(projectPath, this.store, canUseTool, assetProject
-        ? async (file, id, ctx, signal) => {
-          const stamp = await publishAsset(assetProject, toolAssetSource(ctx.sessionManager, id), { path: file, referenceOnly: true }, async () => {
+        ? async (file, id, ctx, signal, index) => {
+          const source=toolAssetSource(ctx.sessionManager, id);
+          const stamp = await publishAsset(assetProject, index ? {...source,callId:id+"-"+(index+1)} : source, { path: file, referenceOnly: true }, async () => {
             signal.throwIfAborted();
             if (!ownsProject()) throw new Error("Project changed");
             const permission = await canUseTool("write", { path: file }, { signal, toolUseID: id });
@@ -844,14 +848,8 @@ export class AgentService {
           });
           rememberReplyPublication(ctx.sessionManager, stamp);
           broadcast("assets:changed", projectPath);
-        } : undefined, opts?.worker ? undefined : ()=>{
-          if(!this.memory.canRead(sessionId))return;
-          const chat=this.findActiveChat(sessionId);
-          if(!chat?.session||chat.projectPath!==projectPath)return;
-          const recent=chat.session.messages.filter(row=>row.role==="user").slice(-2)
-            .map(row=>typeof row.content==="string"?row.content:row.content.flatMap(part=>part.type==="text"?[part.text]:[]).join(" "));
-          return {document:this.memory.readDocument("global").content,context:recent.reverse().join(" ").slice(0,384)};
-        }));
+        } : undefined));
+      await load("生图模型", () => createImageCatalogTool(this.store));
     }
     // 粘贴导入工具（用户明确意图驱动，恒装——见 import-tools.ts 头注释）
     await load("文档导入", () => createImportTools());
@@ -899,7 +897,7 @@ export class AgentService {
           await question.execute(randomUUID(), { allow_custom: false, questions: [{
             id: "mibo_provider", question: "你想怎样配置 MiBo 的模型供应商？",
             options: [
-              { value: "copy_provider", label: "复用本机配置", description: `将 ${providerName} 的参数和 API Key 复制到 ${destination ?? "本机 MiBo"}` },
+              { value: "copy_provider", label: "从 EasyMint 导入", description: `将 ${providerName} 的参数和 API Key 添加到 ${destination ?? "本机 MiBo"}，不自动启用` },
               { value: "new_provider", label: "新配置", description: "在 MiBo 的模型设置中配置供应商" },
             ],
           }] }, signal, undefined, undefined as never);
@@ -2341,7 +2339,7 @@ export class AgentService {
       // 没有记录就用当前供应商的默认模型——供应商始终跟随全局，见 getModel 注释
       const cachedModel = resumeSessionId ? readCache(resumeSessionId)?.model : undefined;
       this.assertAcceptingWork();
-      const piModel = await this.getModel(this.store, model ?? cachedModel);
+      const piModel = await this.getModel(this.store, cachedModel ?? model);
       this.assertAcceptingWork();
       // 恢复旧会话也一样要解析到模型：解析不到就不能拿 JSONL 里的旧模型顶上——
       // 那是旧供应商的模型，会把请求发回去（供应商已统一为全局 current）
@@ -2445,6 +2443,7 @@ export class AgentService {
                 resumeSessionFile: info.path,
                 systemPrompt: this.buildSystemPrompt(resolvedPath),
                 getConversationSettings,
+                canReadMemory: () => this.memory.canRead(resumeSessionId),
                 getMemoryReference: prompt => this.memory.reference(this.memoryContext(resumeSessionId, resolvedPath), prompt),
                 deliveryMode: "conversation",
                 inlineChatPages,
@@ -2476,6 +2475,7 @@ export class AgentService {
             registeredEmpty,
             systemPrompt: this.buildSystemPrompt(resolvedPath),
             getConversationSettings,
+            canReadMemory: () => this.memory.canRead(registeredEmpty?.id ?? newSessionId),
             getMemoryReference: prompt => this.memory.reference(this.memoryContext(registeredEmpty?.id ?? newSessionId, resolvedPath), prompt),
             deliveryMode: "conversation",
             inlineChatPages,
@@ -2520,6 +2520,7 @@ export class AgentService {
           // 而 canUseTool 解析到真实 sid 后、前端补写前读的是真实 key——这里同步迁移，消除竞态窗口
           const tmp = readCreationCache();
           const migrate: Record<string, unknown> = {collaborationModeIds:modeIds,collaborationModesLocked:true};
+          if (session.model) migrate.model = session.model.id;
           if (tmp?.permissionMode !== undefined) migrate.permissionMode = tmp.permissionMode;
           if (tmp?.thinkingLevel !== undefined) migrate.thinkingLevel = tmp.thinkingLevel;
           if (tmp?.memoryMode !== undefined) migrate.memoryMode = tmp.memoryMode;
@@ -2760,6 +2761,7 @@ export class AgentService {
   private async applySessionModel(chat: ActiveChat, model: Model<any>, modelName: string, thinkingLevel?: string): Promise<void> {
     await chat.session!.setModel(model as any);
     this.memory.frontActivity();
+    chat.pendingModel = undefined;
     chat.currentModel = modelName;
     chat.provider = model.provider;
     writeCache(chat.sessionId, { model: modelName, ...(thinkingLevel ? { thinkingLevel } : {}) });
@@ -2816,7 +2818,9 @@ export class AgentService {
     const fallbackModel = activeCfg?.model ?? "";
 
     for (const [, chat] of this.activeChats) {
-      const modelName = chat.currentModel || fallbackModel;
+      const bound = chat.pendingModel?.provider ?? chat.session?.model?.provider ?? chat.provider;
+      const modelName = bound && bound !== activeId ? fallbackModel
+        : chat.pendingModel?.id || chat.currentModel || fallbackModel;
       // 供应商恒为全局 current：切供应商要让**全部会话**跟着走（2026-10-29 定），
       // 不再用会话自己绑定的 provider（那会让旧会话继续打旧供应商）
       const providerId = activeId ?? undefined;
@@ -2841,6 +2845,9 @@ export class AgentService {
       if (this.activePromptSessions.has(chat.sessionId)) {
         console.log(`[agent] 刷新会话模型跳过 chat=${chat.chatId}（正在输出中），仅上报窗口`);
         this.broadcastContextUsage(chat, model.contextWindow, true);
+        if (activeId && (chat.pendingModel || bound !== activeId)) {
+          chat.pendingModel = { provider: activeId, id: model.id };
+        }
         // 标记待补刷新:该会话回合结束后会自动重绑(见 promptAndBridge finally)
         this._deferredRefreshNeeded = true;
         continue;
@@ -2965,8 +2972,10 @@ export class AgentService {
   private async rebindToCurrentProvider(chat: ActiveChat): Promise<void> {
     const current = this.store.getSettings().apiProviders?.current ?? undefined;
     const bound = (chat.session as unknown as { model?: { provider?: string } } | null)?.model?.provider;
-    if (!current || !bound || bound === current) return;
-    const model = await this.getModel(this.store, chat.currentModel);
+    if (!current || !bound || (bound === current && !chat.pendingModel)) return;
+    const target = chat.pendingModel?.provider === current ? chat.pendingModel.id
+      : this.store.getSettings().apiProviders?.configs[current]?.model;
+    const model = await this.getModel(this.store, target);
     if (!model) throw new Error(`当前供应商 ${current} 没有可用模型，请先在设置里配置`);
     await this.applySessionModel(chat, model, model.id);
     console.log(`[agent] 重绑会话 ${chat.chatId}：${bound} → ${current}/${model.id}`);
@@ -3709,7 +3718,7 @@ export class AgentService {
     chat?.session?.setActiveToolsByName(toolNames);
   }
 
-  scheduleWebToolRebuild(): void {
+  scheduleToolRebuild(): void {
     for (const chat of this.activeChats.values()) chat.rebuildToolsOnNextMessage = true;
   }
 

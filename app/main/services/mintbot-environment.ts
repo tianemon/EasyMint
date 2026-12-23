@@ -158,7 +158,7 @@ async function projectDeclarations(project: ProjectDirectory, signal?:AbortSigna
   return rows;
 }
 
-const scanDepth = 2, scanLimit = 1200, folderLimit = 180, pageSize = 20;
+const scanDepth = 2, scanLimit = 1200, folderLimit = 180;
 const skippedFolders = new Set(["node_modules","vendor","dist","build","out","target","coverage","pods","bower_components"]);
 const projectMarkers = new Set([".git","package.json","pyproject.toml","requirements.txt","cargo.toml","go.mod","pom.xml","build.gradle","build.gradle.kts","cmakelists.txt","package.swift","pubspec.yaml","composer.json"]);
 type RegisteredProject = {id:string;name:string;path:string;exists:boolean};
@@ -228,15 +228,14 @@ export async function createMintBotEnvironmentTool(options: {
   runtime?: ReturnType<typeof createRuntimeReader>;
 }) {
   const define = await getDefineToolFn();
-  const scanCache = new Map<string,Awaited<ReturnType<typeof discoverProjects>>>();
   const inputSchema = z.discriminatedUnion("action",[
     z.object({action:z.literal("query"),project:z.string().trim().min(1).max(300).optional(),refresh:z.boolean().optional()}).strict(),
-    z.object({action:z.literal("find_projects"),root:z.string().trim().min(1).max(1024).optional(),query:z.string().trim().max(200).optional(),offset:z.number().int().min(0).max(folderLimit).default(0)}).strict(),
+    z.object({action:z.literal("find_projects"),root:z.string().trim().min(1).max(1024).optional(),query:z.string().trim().optional()}).strict(),
   ]);
   return define({
     name:"local_environment",label:"查看本机环境",
-    description:"按需只读查询 MiBo 运行主机的工具与版本，或浅层查找该主机上未登记的工程。query 可指定主机的登记项目以查看运行区和版本声明，用户明确询问现状时设 refresh 跳过旧缓存；find_projects 默认使用设置中的项目路径，可选择范围内的子目录；扩大范围仅限直接用户回合中指定的绝对目录。返回采样时间和可见范围。",
-    parameters:{type:"object",properties:{action:{type:"string",enum:["query","find_projects"]},project:{type:"string"},refresh:{type:"boolean"},root:{type:"string"},query:{type:"string"},offset:{type:"integer",minimum:0}},required:["action"]},
+    description:"按需只读查询 MiBo 运行主机的工具与版本，或浅层查找该主机上未登记的工程。query 可指定主机的登记项目以查看运行区和版本声明，用户明确询问现状时设 refresh 跳过旧缓存；find_projects 可用 query 按工程名筛选，默认使用设置中的项目路径，可选择范围内的子目录；扩大范围仅限直接用户回合中指定的绝对目录。返回采样时间和可见范围。",
+    parameters:{type:"object",properties:{action:{type:"string",enum:["query","find_projects"]},project:{type:"string"},refresh:{type:"boolean"},root:{type:"string"},query:{type:"string"}},required:["action"]},
     async execute(_id,raw,signal) {
       const stop = signal ? AbortSignal.any([signal,options.signal]) : options.signal;
       stop.throwIfAborted();
@@ -268,12 +267,8 @@ export async function createMintBotEnvironmentTool(options: {
           if (!withinConfigured && (options.background || !rootPermission(options.user,input.root)))
             throw new Error("查找范围超出默认项目目录，请在本轮用户明确指定另一个绝对目录。");
         }
-        const key = JSON.stringify([root,input.query,authorizedRoot]);
-        const scan = (input.offset>0 ? scanCache.get(key) : undefined) ?? await discoverProjects(root,options.projects(),input.query?.toLowerCase(),stop,authorizedRoot);
-        scanCache.set(key,scan);
-        const {candidates,...info} = scan;
-        const end = input.offset+pageSize;
-        result = {scope:input.root?"user_selected_directory":"configured_project_root",...info,candidates:candidates.slice(input.offset,end),nextOffset:end<candidates.length?end:undefined};
+        const scan = await discoverProjects(root,options.projects(),input.query?.toLowerCase(),stop,authorizedRoot);
+        result = {scope:input.root?"user_selected_directory":"configured_project_root",...scan};
       }
       stop.throwIfAborted();
       return {content:[{type:"text" as const,text:JSON.stringify(result)}],details:options.noteLocalEvidence?.(projectEvidence) ?? {}};

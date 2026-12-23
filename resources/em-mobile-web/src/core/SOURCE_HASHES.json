@@ -1,8 +1,8 @@
 {
   "protocol/types.ts": {
     "source": "protocol/types.ts",
-    "sha256": "e027bb16b9434e1cd41c6015043bb736b363d76ea68c16ae36d037f02cc52294",
-    "localSha256": "ff7bc08ae758216b795a0ce2502f8869e6a8bfcc9a1c3fb4ebf9a638063cb2be",
+    "sha256": "c33e09b64bb36be6fe66cfa3a4b2a077c443851670449e07f5007ebd11870794",
+    "localSha256": "34dca2ec18dc81f39d844bc27b3ad95a4313dadafdbc0d0f76e91aae55c18641",
     "adaptation": "Shared project commands, timestamp, and activity fields; excludes native MiBo pairing."
   },
   "protocol/crypto.ts": {
@@ -58,8 +58,8 @@
   },
   "core/messages.ts": {
     "source": "session/messages.ts",
-    "sha256": "6a640c6585f4ff38509a892f1507eaf544ed534cebd713a7a7ed4cf43c7ee294",
-    "localSha256": "cfc3edbdd10f33d8e95ec4116c042840416c416d5d6547ae4ebcca65b134c933",
+    "sha256": "628d88a345aa9737f3cb230d0d7a13026104ff2f01bd8abd065aaafe40138820",
+    "localSha256": "16934b30a3a0537cd8c682fda1ea9ec6889baa7debbfdb63f99c0df715ebf18f",
     "adaptation": "Browser project chat consumes sanitized history timestamps and authorized user/tool image blocks; attachment presentation follows browser controls."
   },
   "core/runtime.ts": {
@@ -111,13 +111,13 @@
   },
   "core/useRemoteEvents.ts": {
     "source": "session/useRemoteEvents.ts",
-    "sha256": "0c3c439c88fbbf43d5695f4fdb2fd71cf9bab5d471975f9e13c7153a279b25d3",
-    "localSha256": "6294c67c460f2bab9ba701bd3c724f3063aa75dfdb76ef200e07329c2383af73",
+    "sha256": "009eac1346cad7b823eab752d033bc5b94bfa94a883cdb26470e502c15cd85ba",
+    "localSha256": "22b9ec9463bc9e8b61030723c0bf1f592c3876209f949783127b36fc1f639078",
     "adaptation": "Browser retains worker stream coalescing, honors active stream kind, and uses authorized project image counts/bytes."
   },
   "core/useSessionActions.ts": {
     "source": "session/useSessionActions.ts",
-    "sha256": "4bbe2aa06966c48a9ffbbf62376c64dc002c03f5c5c9e2ad6afb0ce7c08978e5",
+    "sha256": "1e4ba07e7886835f9cc7696f8199e2cfbf53c4de21ed0ed3e7d2cc676fd00435",
     "localSha256": "d7efb764207cb384a2b24b2ebda5ac9fb6bb620dc259ce5e25e93ea16e4cb27a"
   },
   "core/attachments.ts": {
@@ -152,5 +152,10 @@
     "source": "session/useProjectSessionActivity.ts",
     "sha256": "f8d3bc6c17c2ceeab260bb8322b024c62b9cd9369a23043401948767f1d74cf9",
     "localSha256": "c131906ac94bdc579f877ea5dbb601f82342a5040fcc91b9c4a255ce2a0eb900"
+  },
+  "core/generated-images.ts": {
+    "source": "session/generated-images.ts",
+    "localSha256": "a70aeb8507770c19864f0b709ce0b9263d7a7556269c8f49ef07c9e8350a98fb",
+    "sha256": "a70aeb8507770c19864f0b709ce0b9263d7a7556269c8f49ef07c9e8350a98fb"
   }
 }

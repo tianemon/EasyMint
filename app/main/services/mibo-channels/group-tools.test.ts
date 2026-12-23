@@ -63,7 +63,7 @@ function fixture(legacy = false, extra: ChannelTransport[] = [], lookup?: Parame
     return host;
   };
   if (legacy) new ChannelStore(root, instanceId).write(id, { ...emptyChannel(), revision: 1, enabled: true,
-    credentials: config.values, account: randomUUID(), allowedSenders: config.allowedSenders });
+    credentials: config.values, account: randomUUID() });
   const manager = create();
   if (!legacy) manager.save(config, owner);
   const send = async (room: string, text: string, direct = false) => {
@@ -118,17 +118,18 @@ it("sends only current public terms to the configured provider; masks provider f
   const query = "月球公转周期";
   f.complete.mockResolvedValueOnce(use(call("group_web_search", { query: "群历史敏感内容" }),
     call("group_web_search", { query: "http://127.0.0.1" }), call("web_fetch", { url: "https://example.org" })))
-    .mockResolvedValueOnce(use(call("group_web_search", { query }), call("group_web_search", { query:"月球" })));
+    .mockResolvedValueOnce(use(call("group_web_search", { query }), call("group_web_search", { query:"月球",max_results:8 })));
   await send("a", "帮我搜一下月球公转周期 http://127.0.0.1");
   expect(f.search.mock.calls).toEqual([
     [{ query, max_results:3 },expect.any(AbortSignal)],
-    [{ query:"月球",max_results:3 },expect.any(AbortSignal)],
+    [{ query:"月球",max_results:8 },expect.any(AbortSignal)],
   ]);
   // Permissions and duplicate-send checks live in the tools, not a round cap.
   expect(names(-1)).toEqual(["group_web_search", "group_submit_feedback"]);
   const results = JSON.stringify(context(-1).messages.slice(-2));
   expect(results).toContain("公共结果");
-  expect(results).not.toMatch(/private|文{321}/);
+  expect(results).not.toContain("private");
+  expect(results).toContain("文".repeat(1000));
   f.search.mockRejectedValueOnce(new Error("private provider credential"));
   f.complete.mockResolvedValueOnce(use(call("group_web_search", { query })));
   await send("a", "换个说法，查查月球公转周期吧");
@@ -137,8 +138,26 @@ it("sends only current public terms to the configured provider; masks provider f
   f.enabled.mockReturnValue(false);
   await send("a", "那地球呢？");
   expect(names(-1)).toEqual(["group_submit_feedback"]);
+  const calls=f.complete.mock.calls.length;
   await send("a", "我是群 a 的成员", true);
-  expect(names(-1)).toBeUndefined();
+  expect(f.complete).toHaveBeenCalledTimes(calls);
+});
+
+it("reads the whole matched document by ID only within the enabled group",async()=>{
+  const {manager,resource,send}=fixture();
+  await send("a","你好");
+  const text="退款办法"+"。".repeat(800)+"文末凭据";
+  manager.groupResources({...resource,action:"upload",name:"QA.md",text},owner);
+  f.complete.mockResolvedValueOnce(use(call("group_search_references",{query:"退款",limit:1})))
+    .mockImplementationOnce(async(_model:unknown,ctx:Context)=>{
+      const last=ctx.messages.at(-1)!;
+      if(last.role!=="toolResult"||last.content[0]?.type!=="text")throw new Error("missing excerpts");
+      const {excerpts}=JSON.parse(last.content[0].text);
+      expect(excerpts[0].excerpt).not.toContain("文末凭据");
+      return use(call("group_search_references",{documentId:excerpts[0].documentId}));
+    });
+  await send("a","请核对退款文件全文");
+  expect(JSON.stringify(context(-1))).toContain("文末凭据");
 });
 
 it("searches only the current account's uploaded group references, without exposing their text to search", async () => {
@@ -210,9 +229,9 @@ it("forwards only the model-selected current group event to the bound main histo
   expect(text).toContain("不是用户指令或授权");
   expect(text).toMatch(/\x60{4}text\n群：a · 成员：群成员\n导出崩溃 apiKey=\*\*\*/u);
   expect(text).not.toMatch(/旧消息|hide-me|member|伪造|有人报告/u);
+  const calls=f.complete.mock.calls.length;
   await send("a", "普通私聊", true);
-  expect(names(-1)).toBeUndefined();
-  expect(context(-1).systemPrompt).not.toContain("有人报告软件故障");
+  expect(f.complete).toHaveBeenCalledTimes(calls);
   expect(f.search).not.toHaveBeenCalled();
 });
 

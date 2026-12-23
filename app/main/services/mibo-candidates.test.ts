@@ -143,7 +143,6 @@ it("quarantines entire unfit queues without counting a model call or starving a 
   const f=fixture(),first=f.open(),commit=vi.fn();
   try{
     for(let i=0;i<96;i++)expect(f.put(first,"memory",{scene:"不可放入"+i})).toMatchObject({queued:true});
-    expect(f.put(first,"memory",{scene:"此时确实满了"})).toMatchObject({queued:false});
     f.time(at(18,3,5));
     f.plan.mockImplementationOnce(async(_lane,record,rows)=>({next:record.text,used:[],oversized:rows.map(row=>row.id),commit}));
     await first.pump();
@@ -206,4 +205,31 @@ it("leaves all candidates queued when the document changes during background rea
     expect(f.records.memory).toBe("用户在设置编辑后的原文");
     expect(inbox.usage("memory")).toEqual({calls:1,pending:1,failed:true});
   }finally{await inbox.close();}
+});
+
+it("commits the full admitted batch even when more than 40 candidates were processed",async()=>{
+  const f=fixture(),inbox=f.open();
+  try{
+    for(let i=0;i<41;i++)expect(f.put(inbox,"memory",{scene:"反馈"+i}).queued).toBe(true);
+    f.time(at(18,3,5));
+    await inbox.pump();
+    expect(f.plan.mock.calls[0]![2]).toHaveLength(41);
+    expect(inbox.usage("memory")).toEqual({pending:0,calls:1,failed:false});
+    expect(f.records.memory).toContain("新结论");
+  }finally{await inbox.close();}
+});
+
+it("keeps excess candidates across a restart for the next processing window",async()=>{
+  const f=fixture(),first=f.open();
+  try{
+    for(let i=0;i<97;i++)expect(f.put(first,"memory",{scene:"排队"+i}).queued).toBe(true);
+    f.time(at(18,3,5));await first.pump();
+    expect(first.usage("memory").pending).toBe(1);
+  }finally{await first.close();}
+  const next=f.open();
+  try{
+    f.time(at(19,3,5));await next.pump();
+    expect(f.plan.mock.calls[1]![2][0]!.body.scene).toBe("排队96");
+    expect(next.usage("memory").pending).toBe(0);
+  }finally{await next.close();}
 });

@@ -183,11 +183,11 @@ it("archives a reply when its own provider request omitted the prepared version 
   const hooks = new Map<string, (event: any) => any>();
   inbox.extension({ on: (name: string, handler: (event: any) => any) => hooks.set(name, handler) } as never);
   store.append(run.id, 1, "v2", "Only export", "scope", true);
-  const context = hooks.get("context")!({ messages: [] });
-  hooks.get("before_provider_request")!({ payload: context.messages });
+  const context = hooks.get("before_agent_start")!({});
+  hooks.get("before_provider_request")!({ payload: [context.message] });
   hooks.get("after_provider_response")!({ status: 200 });
   expect(inbox.requestVersion).toBe(2);
-  hooks.get("context")!({ messages: [] });
+  expect(hooks.get("before_agent_start")!({})).toBeUndefined();
   hooks.get("before_provider_request")!({ payload: [] });
   hooks.get("after_provider_response")!({ status: 200 });
   expect(inbox.requestVersion).toBe(0);
@@ -207,7 +207,7 @@ it("passes original worker and inbox instructions without assigning dates to key
   inbox.extension({ on: (name: string, handler: (event: any) => any) => hooks.set(name, handler) } as never);
   store.append(run.id, 1, "v2", "明天再查", "note", false, undefined, undefined, {publicOnly:false,day:"2026-12-20"});
   const messages = [{role:"user",content:instruction}];
-  const enriched = hooks.get("context")!({messages}).messages;
+  const enriched = [...messages,hooks.get("before_agent_start")!({}).message];
   expect(enriched[0]).toEqual(messages[0]);
   expect(enriched[1].content).toContain('"requestDay":"2026-12-18"');
   expect(enriched[1].content).toContain('"text":"明天再查","kind":"note","day":"2026-12-20"');
@@ -232,15 +232,17 @@ it("reconnects a later research request to its original topic without changing t
   const inbox = new ResearchInbox(store, run.runId, () => anotherTurnStarted ? topic : undefined);
   const hooks = new Map<string, (event: any) => any>();
   inbox.extension({ on: (name: string, handler: (event: any) => any) => hooks.set(name, handler) } as never);
-  const context = hooks.get("context")!;
+  const context = hooks.get("before_agent_start")!;
   expect(context({ messages: [] })).toBeUndefined();
   anotherTurnStarted = true;
-  const messages = context({ messages: [] }).messages;
+  const messages = [context({}).message];
   expect(messages).toHaveLength(1);
-  expect(messages[0]).toMatchObject({ role: "custom", display: false, content: expect.stringContaining(topic) });
+  expect(messages[0]).toMatchObject({ display: false, content: expect.stringContaining(topic) });
   expect(store.scope(run.id)).toMatchObject({ version: 1, entries: [] });
   store.append(run.id, 1, "scope", "仅看上午", "scope", false);
-  const revised = context({ messages: [] }).messages;
+  const revised = [context({}).message];
+  expect(revised[0].content).not.toContain(topic);
+  expect(context({})).toBeUndefined();
   hooks.get("before_provider_request")!({ payload: revised });
   hooks.get("after_provider_response")!({ status: 200 });
   expect(inbox.requestVersion).toBe(2);
@@ -255,8 +257,8 @@ it("keeps intake open through intermediate stop messages and certifies only the 
   sendFinal("early");
   expect(reopen().finalReport(run.id)).toBeUndefined();
   store.append(run.id, 1, "more", "Latest scope", "scope", false, undefined, 1);
-  const context = hooks.get("context")!({ messages: [] });
-  hooks.get("before_provider_request")!({ payload: context.messages });
+  const context = hooks.get("before_agent_start")!({});
+  hooks.get("before_provider_request")!({ payload: [context.message] });
   hooks.get("after_provider_response")!({ status: 200 });
   sendFinal("last");
   hooks.get("agent_settled")!({ aborted: false });
@@ -661,4 +663,36 @@ it("keeps a result-only job quiet until its final; a required report needs a wri
   expect(reopen().details(id)[0]).toMatchObject({state:"attention",error:expect.stringContaining("保存回执")});
   expect(adoptPendingReports(store)).toBe(1);
   expect(store.notices()[0].text).not.toContain("未经核对");
+});
+
+it("steers only new input through Pi and never duplicates it on tool continuations",async()=>{
+  const { ResearchInbox }=await import("./mintbot-inbox");
+  const {ModelRuntime,SessionManager,SettingsManager,DefaultResourceLoader,createAgentSession}=await import("@earendil-works/pi-coding-agent");
+  const {fauxProvider,fauxAssistantMessage,fauxToolCall}=await import("@earendil-works/pi-ai/providers/faux");
+  const runtime=await ModelRuntime.create({modelsPath:null,authPath:path.join(dir,"auth.json"),allowModelNetwork:false});
+  const faux=fauxProvider({provider:"inbox-test",models:[{id:"local"}],tokensPerSecond:0});
+  runtime.registerNativeProvider(faux.provider);
+  await runtime.refresh({allowNetwork:false});
+  const run=research(),inbox=new ResearchInbox(store,run.id,undefined,true,"DAY_MARKER");
+  const settingsManager=SettingsManager.inMemory({cacheWarming:"off"});
+  const loader=new DefaultResourceLoader({cwd:dir,agentDir:dir,settingsManager,noExtensions:true,extensionFactories:[{name:"intake",factory:inbox.extension}]});
+  await loader.reload();
+  const {session}=await createAgentSession({cwd:dir,agentDir:dir,modelRuntime:runtime,model:faux.getModel(),
+    sessionManager:SessionManager.inMemory(dir),resourceLoader:loader,settingsManager,tools:["lookup"],customTools:[
+      {name:"lookup",label:"lookup",description:"lookup",parameters:{type:"object",properties:{}},execute:async()=>{
+        store.append(run.id,1,"one-addition","EXTRA_MARKER","note",false);
+        return {content:[{type:"text",text:"done"}],details:{}};
+      }}]});
+  try{
+    await session.bindExtensions({mode:"rpc"});inbox.attach(session);
+    const messages:string[]=[];
+    faux.setResponses(Array.from({length:3},(_,i)=>ctx=>{
+      messages.push(JSON.stringify(ctx.messages));
+      return i<2?fauxAssistantMessage(fauxToolCall("lookup",{},{id:"lookup"+i}),{stopReason:"toolUse"}):fauxAssistantMessage("done");
+    }));
+    await session.prompt("start");
+    expect(messages.map(m=>m.split("EXTRA_MARKER").length-1)).toEqual([0,1,1]);
+    expect(messages.map(m=>m.split("DAY_MARKER").length-1)).toEqual([1,1,1]);
+    expect(messages.join("")).not.toMatch(/mintbot-input-[a-f0-9-]{36}/);
+  }finally{inbox.dispose();session.dispose();}
 });

@@ -14,6 +14,7 @@ const settings = z.object({
   current: z.string().nullable(), revision: z.string(), configs: z.record(z.string(), provider),
 }).strict();
 const copiedProvider = z.object({
+  addOnly: z.literal(true).optional(),
   id: z.string().min(1).max(128), provider: z.record(z.string(), z.unknown()).optional(),
   apiKey: z.string().optional(), model: z.string(),
 }).strict();
@@ -33,9 +34,7 @@ export function miBoProviderSettings(store: Store, profile: ReturnType<typeof mi
     async copy(raw: unknown) {
       const config = await getNativeConfig(store);
       const { id, provider, apiKey, model } = copiedProvider.parse(raw);
-      const result = await config.applyProviderCopy({ id, provider, apiKey, model });
-      if (profile.profile().model) profile.updateProfile({ model: undefined });
-      return result;
+      return config.applyProviderCopy({ id, provider, apiKey, model });
     },
     async read() {
       const config = await getNativeConfig(store);

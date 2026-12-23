@@ -1,3 +1,4 @@
+import {BackgroundCapacityError} from "./memory/context";
 import { createHash, randomUUID } from "node:crypto";
 import { lstatSync } from "node:fs";
 import path from "node:path";
@@ -8,9 +9,8 @@ import { atomicWrite, readText } from "./native-config-storage";
 export const candidateLanes=["memory","growth"] as const;
 export type CandidateLane=typeof candidateLanes[number];
 export const candidateFile=(lane:CandidateLane)=>"personalization-"+lane+"-candidates.json";
-const capacity=96;
-export const candidateBatchSize=40;
-const short=z.string().trim().min(1).max(260).refine(value=>!/[\p{Cc}\p{Cf}]/u.test(value));
+const batchSize=96, recentLimit=192;
+const short=z.string().trim().min(1).refine(value=>!/[\p{Cc}\p{Cf}]/u.test(value));
 export const candidateBody=z.object({
   scene:short,action:short,response:short,reason:short,
 }).strict().refine(value=>Object.values(value).every(text=>maskSecrets(text)===text&&!/-----BEGIN .*PRIVATE KEY-----/u.test(text)),"请勿记录凭据");
@@ -21,8 +21,8 @@ const attemptSchema=z.object({
   id:z.uuid(),day:z.string(),ids:z.array(z.string().length(64)),digest:z.string().length(64).optional(),
 }).strict();
 const stateSchema=z.object({
-  scope:z.string(),fence:z.string().default(""),pending:z.array(candidate).max(capacity),recent:z.array(z.string().length(64)).max(capacity*2),
-  oversized:z.array(candidate).max(capacity).default([]),
+  scope:z.string(),fence:z.string().default(""),pending:z.array(candidate),recent:z.array(z.string().length(64)).max(recentLimit),
+  oversized:z.array(candidate).max(batchSize).default([]),
   attempt:attemptSchema.optional(),day:z.string().optional(),
 }).strict();
 export type CandidateBody=z.infer<typeof candidateBody>;
@@ -150,7 +150,6 @@ export class MiBoCandidates {
     const id=candidateDigest(JSON.stringify([state.scope,authority.requestId,body]));
     if(state.oversized.some(row=>row.id===id))return {queued:false,id,duplicate:true,reason:"此候选超过当前模型窗口，已隔离。"};
     if(state.recent.includes(id)||state.pending.some(row=>row.id===id))return {queued:true,id,duplicate:true};
-    if(state.pending.length>=capacity)return {queued:false,reason:"候选已满，整理后可继续记录。"};
     const row=candidate.parse({...authority,id,at:this.now(),body});
     this.write(lane,{...state,pending:[...state.pending,row]});
     this.wake();
@@ -186,7 +185,7 @@ export class MiBoCandidates {
             const state=this.read(lane),today=day(this.now());
             if(state.pending.length&&state.day!==today)this.write(lane,{...state,day:today});
           }catch{/* A malformed queue remains blocked rather than replayed. */}
-          console.warn("[mintbot] "+lane+" 候选未完成，本日不再请求。"+(error instanceof CandidateFidelityError?" "+error.message:""));
+          console.warn("[mintbot] "+lane+" 候选未完成，本日不再请求。"+(error instanceof CandidateFidelityError||error instanceof BackgroundCapacityError?" "+error.message:""));
         }
       }finally{this.runningLane=undefined;}
     }
@@ -198,7 +197,7 @@ export class MiBoCandidates {
     if(state.attempt?.digest&&candidateDigest(this.options.record(lane).text)===state.attempt.digest){
       const ids=new Set(state.attempt.ids);
       state={...state,pending:state.pending.filter(row=>!ids.has(row.id)),
-        recent:[...state.recent,...ids].slice(-capacity*2),attempt:undefined};
+        recent:[...state.recent,...ids].slice(-recentLimit),attempt:undefined};
       this.write(lane,state);
     }
     const permitted=state.pending.filter(row=>this.options.source(row,"process"));
@@ -206,7 +205,7 @@ export class MiBoCandidates {
     const now=this.now();
     if(this.due(state,now)>now)return;
     const latest=now<windowAt(now)?windowAt(now,-1):windowAt(now);
-    const selected=permitted.filter(row=>row.at<=latest);
+    const selected=permitted.filter(row=>row.at<=latest).slice(0,batchSize);
     if(!selected.length)return;
     const record=this.options.record(lane);
     const attempt={id:randomUUID(),day:day(now),ids:selected.map(row=>row.id)};
@@ -220,7 +219,7 @@ export class MiBoCandidates {
        this.options.record(lane).revision!==record.revision)
       throw new Error("候选授权或目标内容已变化");
     const ids=new Set(plan.used),oversized=new Set(plan.oversized??[]),admitted=new Set(attempt.ids);
-    if((!ids.size&&!oversized.size)||ids.size!==plan.used.length||ids.size>candidateBatchSize||
+    if((!ids.size&&!oversized.size)||ids.size!==plan.used.length||
        oversized.size!==(plan.oversized?.length??0)||plan.used.some(id=>!admitted.has(id)||oversized.has(id))||
        [...oversized].some(id=>!admitted.has(id)))throw new Error("候选回执范围无效");
     const settled=new Set(plan.settled??ids);
@@ -229,7 +228,7 @@ export class MiBoCandidates {
     if(selected.some(row=>ids.has(row.id)&&!this.options.source(row,"process")))
       throw new Error("已发送候选的授权已变化");
     const quarantined={...current,pending:current.pending.filter(row=>!oversized.has(row.id)),
-      oversized:[...current.oversized,...selected.filter(row=>oversized.has(row.id)&&this.options.source(row,"process"))].slice(-capacity)};
+      oversized:[...current.oversized,...selected.filter(row=>oversized.has(row.id)&&this.options.source(row,"process"))].slice(-batchSize)};
     // Nothing was sent: keep an empty batch from consuming the daily model
     // allowance, never write the target record, and free the pending slots.
     if(!ids.size){
@@ -239,7 +238,8 @@ export class MiBoCandidates {
     }
     this.write(lane,{...quarantined,attempt:{...attempt,ids:[...settled],digest:candidateDigest(plan.next)}});
     plan.commit();
-    this.write(lane,{...quarantined,pending:quarantined.pending.filter(row=>!settled.has(row.id)),
-      recent:[...current.recent,...settled].slice(-capacity*2),attempt:undefined});
+    this.write(lane,{...quarantined,pending:[...quarantined.pending.filter(row=>!admitted.has(row.id)),
+        ...quarantined.pending.filter(row=>admitted.has(row.id)&&!settled.has(row.id))],
+      recent:[...current.recent,...settled].slice(-recentLimit),attempt:undefined});
   }
 }

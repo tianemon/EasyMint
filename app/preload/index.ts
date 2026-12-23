@@ -131,6 +131,9 @@ const mintBot: MintBotApi = {
   cachedHistory: (instanceId, historyLimit) => ipcRenderer.invoke("mintbot:cached-history", instanceId, historyLimit),
   models: () => ipcRenderer.invoke("mintbot:models"),
   providers: () => ipcRenderer.invoke("mintbot:providers"),
+  importProvider: (instanceId, provider) => ipcRenderer.invoke("mintbot:import-provider",instanceId,provider),
+  imageSettings: instanceId => ipcRenderer.invoke("mintbot:image-settings",null,instanceId),
+  saveImageSettings: (input,instanceId) => ipcRenderer.invoke("mintbot:save-image-settings",input,instanceId),
   saveProviders: (data, instanceId) => ipcRenderer.invoke("mintbot:save-providers", data, instanceId),
   onProviderSettingsChanged: listener => {
     ipcRenderer.on("mintbot:settings-changed", listener);

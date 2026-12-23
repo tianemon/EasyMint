@@ -74,9 +74,8 @@ export function hasCustomPersonality(c?:CharacterSettings){
   return !!(c?.enabled&&!c.baseOnly&&(personalityMode(c)==="simple"?c.description?.trim():hasDetails(c)));
 }
 
-// Storage and channel budgets, not a taxonomy. The model owns the prose.
-export const growthTextLimit=720;
-export const growthNotesLimit=2400;
+// Suggested length for the standing portrait. Neither field is truncated.
+export const growthTextTarget=720;
 export interface CharacterSettings {
   enabled: boolean;
   baseOnly?: boolean;

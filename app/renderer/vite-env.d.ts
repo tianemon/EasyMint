@@ -124,6 +124,7 @@ interface StreamEvent {
   partial?: boolean;
   activity?: "thinking" | "text" | "tool";
   imagePath?: string;
+  imagePaths?: string[];
   images?: import("../shared/inline-images").InlineImage[];
   imageCount?: number;
   durationMs?: number;
@@ -294,7 +295,7 @@ interface ElectronAPI {
     optimizePrompt: (request: import("@shared/prompt-optimization").PromptOptimizationRequest) => Promise<string>;
     cancelPromptOptimization: (requestId: string) => Promise<void>;
     cancelFormAssist: (requestId: string) => Promise<void>;
-    nativeAiModels: () => Promise<{ chat: Array<import("@shared/native-ai").ModelReference & { name: string; custom: boolean }>; image: Array<import("@shared/native-ai").ModelReference & { name: string; custom: boolean }> }>;
+    nativeAiModels: () => Promise<{ relay?: Array<import("@shared/native-ai").ModelReference & { name:string; custom:boolean }>; chat: Array<import("@shared/native-ai").ModelReference & { name: string; custom: boolean }>; image: Array<import("@shared/native-ai").ModelReference & { name: string; custom: boolean }> }>;
     runWorker: (projectPath: string, prompt: string) => Promise<{ runId: string }>;
     sendMessage: (projectPath: string, message: string, opts?: { sessionId?: string | null; permissionMode?: string; model?: string; isDesigner?: boolean; draftOutputMode?: import("../shared/collaboration").OutputMode; collaborationModeIds?: string[]; memoryMode?: import("../shared/memory").MemoryMode; images?: Array<{ type: "image"; data: string; mimeType: string }>; thinkingLevel?: string; systemPayload?: { customType: string; content: string; display: boolean; details: Record<string, unknown> }; tabId?: string }) => Promise<{ chatId: string; sessionId: string }>;
     steer: (sessionId: string, text: string, images?: Array<{ type: "image"; data: string; mimeType: string }>, tabId?: string) => Promise<void>;
@@ -639,6 +640,7 @@ interface ElectronAPI {
       sandboxDisabled?: boolean;
       chatFontLevel?: number;
       chatFontScale?: number;
+      showProjectChatIdentity?: boolean;
       uiFontScale?: number;
       glowEffect?: "orbit" | "slide" | "breathe" | "off";
       miboComposerGlow?: import("../shared/mibo-composer-appearance").MiBoComposerGlow;

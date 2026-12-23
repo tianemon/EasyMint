@@ -20,13 +20,13 @@ describe("on-demand MCP search guidance", () => {
     expect(result.servers).toEqual([{ server: "mcp__alpha", offset: 0, totalChars: text.length, instructions: text }]);
   });
 
-  it("pages long instructions without splitting a surrogate pair and allows rereading by alias", () => {
+  it("reads long instructions without splitting a surrogate pair and allows rereading by alias", () => {
     const instructions = "A".repeat(4095) + "😀" + "the rest";
     const items = [tool("alpha", instructions)];
     const first = payload(mcpSearchGuidance(items, [], "alpha", () => true)).servers[0]!;
-    expect(first.nextQuery).toBe("mcp__alpha@4097");
-    const next = payload(mcpSearchGuidance(items, [], first.nextQuery!, () => true)).servers[0]!;
-    expect(first.instructions + next.instructions).toBe(instructions);
+    expect(first.nextQuery).toBeUndefined();
+    const next = payload(mcpSearchGuidance(items, [], "mcp__alpha@4097", () => true)).servers[0]!;
+    expect(first.instructions).toBe(instructions);expect(next.instructions).toBe("the rest");
     expect(next.nextQuery).toBeUndefined();
   });
 
@@ -42,11 +42,11 @@ describe("on-demand MCP search guidance", () => {
     expect(mcpSearchGuidance([allowed], [], "unknown", () => true)).toBeUndefined();
   });
 
-  it("bounds the number of namespaces and makes omitted servers individually reachable", () => {
+  it("keeps all authorized matching namespaces", () => {
     const tools = Array.from({ length: 6 }, (_, i) => tool(`server${i}`, `data${i}`));
     const result = payload(mcpSearchGuidance(tools, tools.map(t => t.name), "search", () => true));
-    expect(result.servers).toHaveLength(4);
-    expect(result.omittedServers).toEqual(["mcp__server4", "mcp__server5"]);
+    expect(result.servers).toHaveLength(6);
+    expect(result.omittedServers).toBeUndefined();
     expect(payload(mcpSearchGuidance(tools, [], "mcp__server5", () => true)).servers[0]?.instructions).toBe("data5");
   });
 
@@ -60,12 +60,12 @@ describe("on-demand MCP search guidance", () => {
     expect(allow).toHaveBeenCalledTimes(1);
   });
 
-  it("can page explicitly selected resource-only server metadata", () => {
+  it("reads complete resource-only server metadata", () => {
     const resources = [{ name: "mcp__data", aliases: ["data"], instructions: "R".repeat(4100) }];
     const first = payload(mcpSearchGuidance([], [], "data", () => false, resources)).servers[0]!;
-    expect(first.nextQuery).toBe("mcp__data@4096");
-    const second = payload(mcpSearchGuidance([], [], first.nextQuery!, () => false, resources)).servers[0]!;
-    expect(first.instructions + second.instructions).toBe(resources[0]!.instructions);
+    expect(first.nextQuery).toBeUndefined();
+    const second = payload(mcpSearchGuidance([], [], "mcp__data@4096", () => false, resources)).servers[0]!;
+    expect(first.instructions).toBe(resources[0]!.instructions);expect(second.instructions).toBe("RRRR");
     expect(mcpSearchGuidance([], [], "other", () => false, resources)).toBeUndefined();
   });
 

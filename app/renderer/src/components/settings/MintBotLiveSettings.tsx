@@ -1,3 +1,4 @@
+import { MiBoImport, voiceKeyMatches } from "./MiBoImport";
 import { SecretInput } from "./SecretInput";
 import { useEffect, useState } from "react";
 import { miBoCustomVoiceIdPattern, miBoLiveModels, miBoOpenAiLiveModels, type MiBoLiveSettings, type MiBoLiveSettingsChange, type MintBotVoiceAlpha } from "@shared/mibo-voice";
@@ -38,6 +39,7 @@ export function MintBotLiveSettings({api}:{api:Pick<MintBotVoiceAlpha,"settings"
   ];
   const [current,setCurrent]=useState<MiBoLiveSettings>();
   const [key,setKey]=useState("");
+  const [imported,setImported]=useState(false);
   const [workspace,setWorkspace]=useState("");
   const [busy,setBusy]=useState(false);
   const [error,setError]=useState("");
@@ -63,7 +65,7 @@ export function MintBotLiveSettings({api}:{api:Pick<MintBotVoiceAlpha,"settings"
       const next=await api.saveSettings(change);
       setCurrent(next);
       if(change.action==="select"||change.action==="save"||change.action==="clear"){
-        setKey("");setWorkspace(next.profiles?.qwen.workspaceId??"");
+        setImported(false);setKey("");setWorkspace(next.profiles?.qwen.workspaceId??"");
       }
       if(change.action==="add-custom-voice"){setCustomName("");setCustomId("");}
       setSaved(uiText({select:"miboLive.modelSaved",voice:"miboLive.voiceSaved",save:"miboLive.saved",clear:"miboLive.cleared",
@@ -88,7 +90,7 @@ export function MintBotLiveSettings({api}:{api:Pick<MintBotVoiceAlpha,"settings"
   }
   return <form className="mintbot-setting-field" onSubmit={event=>{
     event.preventDefault();
-    if(maySave&&instanceId)void change({provider,instanceId,action:"save",apiKey:key.trim(),...(provider==="qwen"?{workspaceId:workspace.trim()}:{})});
+    if(maySave&&instanceId)void change({provider,instanceId,action:"save",apiKey:key.trim(),...(imported?{addOnly:true as const}:{}),...(provider==="qwen"?{workspaceId:workspace.trim()}:{})});
   }}>
     <h3>{uiText("miboLive.settingsSection")}</h3>
     <p role="status">{uiText("miboLive.settingsLocal")}</p>
@@ -104,15 +106,23 @@ export function MintBotLiveSettings({api}:{api:Pick<MintBotVoiceAlpha,"settings"
       <input id="mibo-live-workspace" className="em-input" disabled={disabled} maxLength={128} autoCapitalize="none" spellCheck={false}
         value={workspace} onChange={event=>{setWorkspace(event.target.value);setSaved("");}}/>
     </>}
+    {!(current?.profiles?.[provider].configured ?? current?.configured) && <MiBoImport key={instanceId+":"+provider} disabled={disabled || !!key}
+      options={async()=>Object.values((await window.electronAPI.settings.get()).apiProviders?.configs??{})
+        .filter(row=>voiceKeyMatches(row,provider)).map(row=>({value:row.id,label:row.name}))}
+      apply={async id=>{
+        const row=(await window.electronAPI.settings.get()).apiProviders?.configs[id];
+        if(!row || !voiceKeyMatches(row,provider))throw new Error(uiText("mintbot.importChanged"));
+        setKey(row.apiKey);setImported(true);setSaved("");
+      }}/> }
     <label htmlFor="mibo-live-key">{uiText(provider==="qwen"?"miboLive.qwenApiKey":"miboLive.apiKey")}</label>
     <div className="mintbot-profile-row flex-wrap">
       <SecretInput key={instanceId+":"+provider} id="mibo-live-key" className="em-input w-full" containerClass="flex-[1_0_8rem] max-w-full"
         configured={current?.profiles?.[provider].configured ?? current?.configured}
         revealSaved={instanceId && api.revealKey ? () => api.revealKey!(instanceId,provider) : undefined}
         disabled={disabled} maxLength={512} value={key}
-        onChange={event=>{setKey(event.target.value);setSaved("");}}/>
+        onChange={event=>{setImported(false);setKey(event.target.value);setSaved("");}}/>
       <button type="submit" className="settings-action btn-accent" disabled={!maySave}>{uiText("ui.MintBot.save")}</button>
-      {current?.configured&&<button type="button" className="settings-action" disabled={disabled} onClick={()=>instanceId&&void change({provider,instanceId,action:"clear"})}>{uiText("voiceInput.removeKey")}</button>}
+      {current?.configured&&<button type="button" className="settings-action" data-action="clear-key" disabled={disabled} onClick={()=>instanceId&&void change({provider,instanceId,action:"clear"})}>{uiText("voiceInput.removeKey")}</button>}
     </div>
     <label htmlFor="mibo-live-voice">{uiText("miboLive.voice")}</label>
     <Select id="mibo-live-voice" block borderless menuClassName="mintbot-settings-options" disabled={disabled}

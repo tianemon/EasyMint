@@ -171,7 +171,7 @@ function toolNames(context: Parameters<FauxResponseFactory>[0]) {
   return getCurrentTools(context.messages).map(tool => tool.name).sort();
 }
 
-async function openTopicFixture(home:string, schedules?: ScheduledTasks, completeMemory?: MemoryBackend["runtime"]["completeSimple"], notifyMessage?: (id: string) => void,voiceOwner?:string,remotePeer?:string,channels?:MiBoChannelManager,maintenance?:{window:number; enabled:boolean},ownerProjects=false,features?:Record<string,boolean>) {
+async function openTopicFixture(home:string, schedules?: ScheduledTasks, completeMemory?: MemoryBackend["runtime"]["completeSimple"], notifyMessage?: (id: string) => void,voiceOwner?:string,remotePeer?:string,channels?:MiBoChannelManager,maintenance?:{window:number; enabled:boolean},ownerProjects=false,features?:Record<string,boolean>,imageStore?:()=>import("./store").Store|undefined) {
   vi.stubEnv("EASYMINT_HOME",home);
   vi.stubEnv("PI_CODING_AGENT_DIR",path.join(home,"agent"));
   const runtime=await ModelRuntime.create({modelsPath:null,authPath:path.join(home,"auth.json"),allowModelNetwork:false});
@@ -187,7 +187,7 @@ async function openTopicFixture(home:string, schedules?: ScheduledTasks, complet
   const runScheduled = registerMintBot(store,
     {} as Parameters<typeof registerMintBot>[1],{list:()=>[],get:()=>undefined} as unknown as Parameters<typeof registerMintBot>[2],
     { memory } as Parameters<typeof registerMintBot>[3],"http://localhost:5173","/preload", undefined, schedules, voiceOwner ? {
-      channels,emit(){},enabled:capability=>features?.[capability]??(capability==="memory"||capability==="memory-maintenance"?!!completeMemory:capability==="idle-compaction" && maintenance?.enabled===true),hostRuntime:remotePeer?{hosting:"standalone",listenScope:"network",platform:"linux"}:{hosting:"easymint",listenScope:"loopback",platform:"darwin"},
+      imageStore,channels,emit(){},enabled:capability=>features?.[capability]??(capability==="memory"||capability==="memory-maintenance"?!!completeMemory:capability==="idle-compaction" && maintenance?.enabled===true),hostRuntime:remotePeer?{hosting:"standalone",listenScope:"network",platform:"linux"}:{hosting:"easymint",listenScope:"loopback",platform:"darwin"},
       devices:{list:()=>[],get:id=>id===voiceOwner||id===remotePeer?{id,label:"Fixture",online:true,access:{manage:id===voiceOwner,projects:ownerProjects&&id===voiceOwner}}:undefined,sameHost:id=>!remotePeer&&id===voiceOwner},
     } : notifyMessage && {
       notifyMessage, emit() {}, enabled: (capability: string) => capability !== "automatic-discovery",
@@ -568,7 +568,8 @@ it("keeps explicit follow-up checks quiet until there is progress, and delivers 
   const url = "https://example.test/releases", unchanged = "当前发行说明仍未列出目标量化。", progress = "新版支持导入目标量化的两个分片。";
   const call = (name: string, args: Parameters<typeof fauxToolCall>[1]) => fauxAssistantMessage(fauxToolCall(name, args), { stopReason: "toolUse" });
   vi.useFakeTimers({ toFake: ["Date"] });
-  fixture.fetchPage = async () => unchanged;
+  const readings=[unchanged,"第二段 第三段 第四段"];
+  fixture.fetchPage = async () => readings.shift()!;
   try {
     const { ipc, faux, base, inputs } = await openTopicFixture(home, undefined, undefined, notified);
     const view = async () => await ipc("view") as MintBotView;
@@ -577,16 +578,20 @@ it("keeps explicit follow-up checks quiet until there is progress, and delivers 
     const boundary = { generation: (await view()).generation, sequence: 0, topicId };
     const ack = "我会留意 Strata 对这份量化的支持。";
     faux.setResponses([
-      call("mintbot_follow_up", { action: "record", title: "Strata 格式支持", condition: "确认能否直接导入现有量化分片。", sources: [url] }),
+      call("mintbot_follow_up", { action: "record", title: "Strata 格式支持", condition: "确认能否直接导入现有量化分片。", sources: [url,url+"/2",url+"/3",url+"/4"] }),
       fauxAssistantMessage(ack),
       call("web_fetch", { url }),
-      call("record_follow_up_check", { kind: "unchanged", summary: unchanged, evidence: [{ url, excerpt: unchanged }] }),
+      call("web_fetch", { url }),
+      call("record_follow_up_check", { kind: "unchanged", summary: unchanged,
+        evidence: [unchanged,"第二段","第三段","第四段"].map(excerpt=>({url,excerpt})) }),
     ]);
     await ipc("send", { text: "等 Strata 确定支持我已有的量化时告诉我。", boundary });
     await vi.waitFor(async () => expect((await view()).messages.at(-1)?.text).toBe(ack));
     await vi.waitFor(() => expect(inputs.followUps.list()[0]?.verified?.summary).toBe(unchanged));
     const watch = inputs.followUps.list()[0]!;
-    expect(faux.state.callCount).toBe(4);
+    expect(watch.verified?.evidence).toHaveLength(4);
+    expect(watch.sources).toHaveLength(4);
+    expect(faux.state.callCount).toBe(5);
     expect(notified.mock.calls.map(([id]) => id.split("/")[1])).toEqual(["reply"]);
     expect((await view()).messages.filter(message => message.role === "assistant").map(message => message.text)).toEqual([ack]);
     expect(readFileSync(botSessionFile(base, fixtureGeneration), "utf8")).not.toContain(unchanged);
@@ -738,7 +743,8 @@ it("reviews discovery candidates before daily follow-up, without memory, growth 
     expect(faux.state.callCount).toBe(beforeReview);
     expect(inputs.followUps.list()).toEqual([]);
 
-    fixture.fetchPage = async () => unchanged;
+    const readings=[unchanged,"第二段 第三段 第四段"];
+  fixture.fetchPage = async () => readings.shift()!;
     faux.setResponses([ctx=>{
       const request=JSON.stringify(ctx.messages);
       expect(request).not.toContain("我想试 Strata");
@@ -966,6 +972,41 @@ it("retries a failed follow-up in the same process and leaves a user-stopped rep
 const topicCall = (id:string,args:Parameters<typeof fauxToolCall>[1]) =>
   fauxAssistantMessage(fauxToolCall("mintbot_topic",args,{id}),{stopReason:"toolUse"});
 
+it("accepts 17 visible topic references and rejects an unrelated reference",async()=>{
+  const home=mkdtempSync(path.join(os.tmpdir(),"mibo-many-topic-refs-"));
+  try{
+    const {ipc,faux,inputs}=await openTopicFixture(home);
+    const ids=Array.from({length:17},()=>randomUUID());
+    for(const id of ids){
+      inputs.accept({id,text:"原始资料 "+id,files:[]});
+      inputs.claimNext();
+      inputs.finish(id,"done");
+    }
+    const refs=ids.map(id=>fixtureGeneration+":input/"+id);
+    faux.setResponses([
+      topicCall("outside",{action:"record",title:"越界",refs:[...refs,"unrelated:input/"+ids[0]]}),
+      context=>{
+        expect(context.messages.at(-1)).toMatchObject({role:"toolResult",isError:true});
+        return topicCall("valid",{action:"record",title:"汇总",refs});
+      },
+      context=>{
+        expect(context.messages.at(-1)).toMatchObject({role:"toolResult",isError:false});
+        return fauxAssistantMessage("关联完成");
+      },
+    ]);
+    await ipc("send",{text:"把之前的资料关联到同一个主题。"});
+    await vi.waitFor(async()=>expect((await ipc("view") as MintBotView).messages.at(-1)?.text).toBe("关联完成"));
+    const topics=await ipc("topics") as MintBotTopicSummary[];
+    expect(topics).toMatchObject([{title:"汇总"}]);
+    expect(inputs.topics.references(topics[0]!.id)).toEqual(expect.arrayContaining(ids.map(ref=>({kind:"request",ref}))));
+  }finally{
+    await fixture.pause?.(true);
+    fixture.handlers.clear();
+    vi.unstubAllEnvs();
+    rmSync(home,{recursive:true,force:true});
+  }
+});
+
 it("links topic replies to the real main chat, deduplicates retries and recovers a read after compaction", async () => {
   const home=mkdtempSync(path.join(os.tmpdir(),"mibo-topic-roundtrip-"));
   try {
@@ -998,7 +1039,14 @@ it("links topic replies to the real main chat, deduplicates retries and recovers
         const system=getCurrentSystemMessage(context.messages);
         expect(system && getSystemMessageText(system)).toContain(topic.id);
         expect(JSON.stringify(context.messages)).not.toContain("8197");
-        return topicCall("lookup",{action:"read",query:"端口"});
+        return topicCall("titles",{action:"find"});
+      },
+      context=>{
+        const directory=JSON.stringify(context.messages.at(-1)?.content);
+        expect(directory).toContain("接口选型");
+        expect(directory).toContain("另一件事");
+        expect(directory).not.toContain("已确定接口方案");
+        return topicCall("lookup",{action:"read",topicId:topic.id,query:"端口"});
       },
       context=>{
         expect(JSON.stringify(context.messages.at(-1)?.content)).toContain("8197");
@@ -1115,7 +1163,7 @@ it("settles an explicit emoji action without a chat bubble and reopens it on the
         const reactionTool=getCurrentTools(context.messages).find(tool=>tool.name==="react_to_message");
         expect(JSON.stringify(reactionTool)).toContain("没有新信息要交代时，优先用一个表情");
         expect(JSON.stringify(reactionTool)).toContain("要步骤、要解释");
-        expect(getSystemMessageText(getCurrentSystemMessage(context.messages)!)).toContain("当一个表情就能接住这句话时");
+        expect(getSystemMessageText(getCurrentSystemMessage(context.messages)!)).not.toContain("当一个表情就能接住这句话时");
         return fauxAssistantMessage(fauxToolCall("react_to_message",{emoji:"👩‍💻"},{id:"emoji"}),{stopReason:"toolUse"});
       },
       context=>{
@@ -2923,7 +2971,9 @@ it("persists one user reaction per exact assistant reply, shared across paired c
     reopened.faux.setResponses([context=>{afterRemove=JSON.stringify(context.messages);return fauxAssistantMessage("当前没有表情了。");}]);
     await reopened.ipc("send",{text:"现在还有吗？"});
     await vi.waitFor(async()=>expect((await reopened.ipc("view",30) as MintBotView).messages.at(-1)?.text).toBe("当前没有表情了。"));
-    expect(afterRemove).not.toContain("assistantReplyExcerpt");
+    expect(afterRemove.match(/assistantReplyExcerpt/g)).toHaveLength(1);
+    expect(afterRemove).toContain("removed");
+    expect(afterRemove).toContain(first!.ref);
   }finally{await fixture.pause?.(true);fixture.pause=undefined;fixture.handlers.clear();vi.unstubAllEnvs();rmSync(home,{recursive:true,force:true});}
 });
 
@@ -3418,7 +3468,7 @@ it("passes the saved address only to paired-owner typed input and private voice 
   const owner=randomUUID(),peer=randomUUID(),instanceId=randomUUID(),generation=fixtureGeneration;
   const savedName='阁下 "A"';
   let online!:ChannelOptions;
-  const qq=new MiBoChannelManager(home,instanceId,[{id:"qq",name:"QQ",description:"",fields:[],async start(options){
+  const qq=new MiBoChannelManager(home,instanceId,[{id:"qq",supportsGroups:true,name:"QQ",description:"",fields:[],async start(options){
     online=options;options.status("connected");await new Promise<void>(done=>options.signal.addEventListener("abort",()=>done(),{once:true}));
   }}],channelAnswer({} as Store,()=>undefined,()=>{}),async()=>({}),()=>{},()=>fixture.wakeConnections?.());
   try{
@@ -3469,6 +3519,28 @@ it("passes the saved address only to paired-owner typed input and private voice 
     const file=botSessionFile(base,generation);
     expect(readFileSync(file,"utf8")).not.toMatch(/阁下|mintbot-private-address/u);
     expect(JSON.stringify(await view())).not.toContain("阁下");
+    const count=faux.state.callCount;
+    const offline=vi.spyOn(globalThis,"fetch").mockRejectedValue(new Error("offline host"));
+    const resumed=await ipc("voice-alpha-history",{kind:"seed",generation,format:"openai"}) as Parameters<typeof buildLiveSeed>[1];
+    expect(offline).not.toHaveBeenCalled();
+    offline.mockRestore();
+    expect(resumed.continuation?.input.map(row=>row.content[0]?.text)).toEqual(["owner question","owner answer"]);
+    expect(resumed.rows).toEqual([]);
+    expect(JSON.stringify(resumed.continuation)).not.toContain("阁下");
+    expect(faux.state.callCount).toBe(count);
+    const guestSeed=await fixtureIpc(peer)("voice-alpha-history",{kind:"seed",generation,format:"qwen"});
+    expect(JSON.stringify(guestSeed)).not.toContain("阁下");
+    await expect(ipc("voice-alpha-history",{kind:"seed",generation,format:"openai",apiKey:"must-never-cross"})).rejects.toThrow();
+    const positions:number[]=[];
+    faux.setResponses(["second private","third private"].map(text=>ctx=>{
+      check(true)(ctx);
+      positions.push(ctx.messages.findIndex(m=>JSON.stringify(m).includes("阁下")));
+      return fauxAssistantMessage(text);
+    }));
+    await send("owner again","second private");
+    await send("owner follow-up","third private");
+    expect(positions[0]).toBeGreaterThanOrEqual(0);
+    expect(positions[0]).toBe(positions[1]);
 
     faux.setResponses([ctx=>{check(false)(ctx);return fauxAssistantMessage("peer answer");}]);
     await send("paired non-owner question","peer answer",fixtureIpc(peer));
@@ -3676,7 +3748,7 @@ it("continues one owner conversation across QQ, Weixin and paired chat with scop
   const online = new Map<string, ChannelOptions>();
   const isolated = vi.fn(async () => "群里的答复");
   const channels = new MiBoChannelManager(home, instanceId, ["qq", "weixin"].map(id => ({
-    id, name: id, description: "", fields: [],
+    id, supportsGroups:id==="qq", name: id, description: "", fields: [],
     async start(options: ChannelOptions) {
       online.set(id, options);
       options.status("connected");
@@ -3715,7 +3787,7 @@ it("continues one owner conversation across QQ, Weixin and paired chat with scop
     channels.start();
     const incoming = async (channel: string, externalId: string, text: string, direct = true) => {
       const reply = vi.fn(async (_text: string) => {});
-      await online.get(channel)!.receive({ direct, externalId, peerId: direct ? "private-peer" : "public-group",
+      await online.get(channel)!.receive({ direct, externalId, groupId:direct?undefined:"public-group",peerId: direct ? "private-peer" : "public-group",
         senderId: "alice", text, route: "opaque-route", reply });
       return reply;
     };
@@ -4047,10 +4119,15 @@ it("launches a summary with another turn queued and applies it before the next q
   }
 },18_000);
 
-it("still refuses a foreground request that cannot fit the actual model window",async()=>{
+it("lets Pi compact and retry on provider overflow with idle compaction disabled",async()=>{
   const home=mkdtempSync(path.join(os.tmpdir(),"mibo-hard-window-"));
   try{
     const f=await openTopicFixture(home,undefined,undefined,undefined,randomUUID(),undefined,undefined,{window:64_000,enabled:false});
+    const {voiceHistory}=await import("./mintbot-voice-history");
+    const voiceId=randomUUID();
+    voiceHistory(f.base,fixtureGeneration).append({id:voiceId,generation:fixtureGeneration,completed:true,complete:true,
+      mediaStarted:Date.now()-5000,fragments:[{id:"voice-before-overflow",role:"assistant",start:0,end:22,text:"VOICE_BEFORE_OVERFLOW"}]});
+    await new Promise(resolve=>setTimeout(resolve,5));
     const {tokens,turns,samples}=await fillForegroundBudget(f,61_000);
     expect(tokens).toBeLessThan(63_200);
     const requestId=randomUUID(),text="Another synthetic document:\n"+"context pressure example\n".repeat(800).trimEnd();
@@ -4059,16 +4136,25 @@ it("still refuses a foreground request that cannot fit the actual model window",
     const projected=SessionManager.open(botSessionFile(f.base,fixtureGeneration),f.base).buildSessionProjection().messages;
     const measured=(await projectionMeasure(estimateTokens))(projected);
     expect(measured+estimateTokens({role:"user",content:text,timestamp:Date.now()})).toBeGreaterThan(64_000);
-    f.faux.setResponses([fauxAssistantMessage("This must not reach the provider.")]);
+    const attempts:string[]=[],summaries:string[]=[];
+    f.faux.setResponses([ctx=>{
+      attempts.push(JSON.stringify(ctx.messages));
+      return fauxAssistantMessage("",{stopReason:"error",errorMessage:"Your input exceeds the context window of this model"});
+    },...Array.from({length:4},()=> (ctx:Parameters<FauxResponseFactory>[0])=>{
+      const value=JSON.stringify(ctx.messages);
+      if(value.includes("context summarization assistant")) {summaries.push(value);return fauxAssistantMessage("older exchanges summarized");}
+      attempts.push(value);return fauxAssistantMessage("recovered reply");
+    })]);
     expect(await f.ipc("send",{requestId,text})).toBe("accepted");
-    await vi.waitFor(async()=>{
-      const view=await f.ipc("view") as MintBotView;
-      expect(view.busy).toBe(false);
-      expect(view.messages.find(m=>m.requestId===requestId)?.issue).toContain("超过模型上下文预算");
-      expect(view.messages.some(m=>m.replyToRequestId===requestId)).toBe(false);
-    }, { timeout: 5000 });
-    expect(f.faux.state.callCount).toBe(turns);
-    expect(samples()).toHaveLength(turns);
+    await vi.waitFor(async()=>expect((await f.ipc("view") as MintBotView).busy).toBe(false),{timeout:6000});
+    const view=await f.ipc("view") as MintBotView;
+    expect(attempts.map(a=>a.includes("Another synthetic document"))).toEqual([true,true]);
+    expect(attempts[1]).toContain("older exchanges summarized");
+    expect(attempts[0]?.match(/VOICE_BEFORE_OVERFLOW/g)).toHaveLength(1);
+    expect(summaries.join("").match(/VOICE_BEFORE_OVERFLOW/g)).toHaveLength(1);
+    expect(attempts[1]).not.toContain("VOICE_BEFORE_OVERFLOW");
+    expect(view.messages.filter(m=>m.replyToRequestId===requestId).map(m=>m.text)).toEqual(["recovered reply"]);
+    expect(f.faux.state.callCount).toBeGreaterThanOrEqual(turns+3);
   }finally{
     await fixture.pause?.(true);fixture.handlers.clear();vi.unstubAllEnvs();
     rmSync(home,{recursive:true,force:true});
@@ -4687,3 +4773,127 @@ it("retains queued private candidates across ordinary editor saves and withdraws
     vi.useRealTimers();vi.unstubAllEnvs();rmSync(home,{recursive:true,force:true});
   }
 });
+
+it("preserves long user messages and assistant replies through the private chat and Pi journal",async()=>{
+  const home=mkdtempSync(path.join(os.tmpdir(),"mibo-long-body-"));
+  try{
+    const {ipc,faux}=await openTopicFixture(home);
+    const text="开头"+"材料".repeat(13000)+"中间要求🌙"+"资料".repeat(3000)+"最后一行";
+    const reply="答复"+"完整".repeat(14000)+"末尾结论";
+    let received=false;
+    faux.setResponses([ctx=>{
+      received=JSON.stringify(ctx.messages).includes(text);
+      return fauxAssistantMessage(reply);
+    }]);
+    expect(await ipc("send",{text})).toBe("accepted");
+    await vi.waitFor(async()=>{
+      const view=await ipc("view") as MintBotView;
+      expect(view.busy).toBe(false);
+      expect(view.messages.some(m=>m.role==="user"&&m.text===text)).toBe(true);
+      expect(view.messages.at(-1)?.text===reply).toBe(true);
+    },{timeout:5000});
+    expect(received).toBe(true);
+  }finally{await fixture.pause?.(true);fixture.handlers.clear();vi.unstubAllEnvs();rmSync(home,{recursive:true,force:true});}
+});
+
+it("keeps authorized name and watch positions across host reconstruction and appends only fresh watch evidence",async()=>{
+  const home=mkdtempSync(path.join(os.tmpdir(),"mibo-slot-wire-"));
+  const directory=path.join(home,"mintbot"),file=botSessionFile(directory,fixtureGeneration);
+  mkdirSync(directory);vi.stubEnv("EASYMINT_HOME",home);vi.stubEnv("PI_CODING_AGENT_DIR",path.join(home,"agent"));
+  const signal=new AbortController().signal;
+  try{
+    const {botSessionFactory}=await import("./mintbot-session");
+    const runtime=await ModelRuntime.create({modelsPath:null,authPath:path.join(home,"auth.json"),allowModelNetwork:false});
+    const faux=fauxProvider({provider:"mibo-slot-wire",models:[{id:"fixture",contextWindow:64000,maxTokens:800}],tokensPerSecond:0});
+    runtime.registerNativeProvider(faux.provider);await runtime.refresh({allowNetwork:false});
+    fixture.models=runtime;fixture.model=faux.getModel();
+    const host={base:home,generation:fixtureGeneration,active:()=>true,cycle:()=>0};
+    const create=()=>botSessionFactory(host,{getSettings:()=>({})} as Parameters<typeof botSessionFactory>[1],directory,file,
+      ()=>({name:"MiBo",style:"maid"}),()=>true).openAgent;
+    const {mintBotProfileStore}=await import('./mintbot-profile');
+    const profile=mintBotProfileStore(directory).interaction;
+    const settings=profile.get();
+    profile.save({action:"save",revision:settings.revision,settings:{...settings.settings,privateName:"NAME_FIXTURE"}});
+    const watches=new MintBotInputs(directory,fixtureGeneration).followUps;
+    const topic=randomUUID(),url="https://example.test/fixture";
+    const item=watches.add({title:"版本",condition:"更新",sources:[url]},{requestId:"input",operation:"test"},topic);
+    const check=(at:number,summary:string)=>watches.finishCheck(watches.claimCheck(at)!,{kind:"unchanged",summary,evidence:[{url,excerpt:summary}]},at);
+    check(item.nextAt!,"NOTE_OLD");
+    let open=create(),previous:unknown[]=[];
+    for(let i=0;i<5;i++){
+      if(i===1)open=create();
+      if(i===2)check(watches.nextCheckAt()!,"NOTE_NEW");
+      if(i===4)watches.manage(item.id,undefined,"delete");
+      const saved=mintBotProfileStore(directory).interaction;
+      const followUpContext=watches.relatedContext(topic,Infinity);
+      let packet:Parameters<FauxResponseFactory>[0]|undefined;
+      faux.setResponses([ctx=>{packet=ctx;return fauxAssistantMessage("reply_"+i);}]);
+      const session=await open({systemPrompt:"stable",file,customTools:[],foregroundPolicy:{signal,voiceRows:[],followUpContext,
+        privateAddress:()=>saved.privateAddress(),addressRevision:saved.addressRevision()}});
+      try{await session.prompt("question_"+i);}finally{session.dispose();}
+      const {messages}=await wireRequest(packet!);
+      const body=JSON.stringify(messages);
+      expect(body.match(/NAME_FIXTURE/g)).toHaveLength(1);
+      expect(body.match(/NOTE_OLD/g)??[]).toHaveLength(i===4?0:1);
+      expect(body.match(/NOTE_NEW/g)??[]).toHaveLength(i>=2&&i<4?1:0);
+      if(i<4)expect(messages.slice(0,previous.length)).toEqual(previous);
+      previous=messages;
+    }
+    expect(readFileSync(file,"utf8")).not.toMatch(/NAME_FIXTURE|NOTE_OLD|NOTE_NEW/);
+  }finally{vi.unstubAllEnvs();rmSync(home,{recursive:true,force:true});}
+});
+
+it("syncs independent MiBo image settings to the next private provider request in an existing journal",async()=>{
+  const home=mkdtempSync(path.join(os.tmpdir(),"mibo-image-wire-"));
+  const owner=randomUUID(),instanceId=randomUUID();
+  let online!:ChannelOptions;
+  const channels=new MiBoChannelManager(home,instanceId,[{
+    id:"qq",name:"QQ",description:"",fields:[],
+    async start(options){
+      online=options;options.status("connected");
+      await new Promise<void>(done=>options.signal.addEventListener("abort",()=>done(),{once:true}));
+    }
+  }],async()=>null,async()=>({}),()=>{},()=>fixture.wakeConnections?.());
+  try{
+    vi.stubEnv("EASYMINT_HOME",home);
+    const {Store}=await import("./store");
+    const {miBoImageSettings}=await import("./mibo-image-settings");
+    const store=new Store(home);
+    const config=miBoImageSettings(store,false);
+    const {ipc,faux}=await openTopicFixture(home,undefined,undefined,undefined,owner,randomUUID(),channels,undefined,false,{},config.current);
+    const seen:Parameters<FauxResponseFactory>[0][]=[];
+    const send=async(text:string)=>{
+      faux.setResponses([ctx=>{seen.push(ctx);return fauxAssistantMessage("done "+text);}]);
+      await ipc("send",{text});
+      await vi.waitFor(async()=>expect((await ipc("view") as MintBotView).messages.at(-1)?.text).toContain("done "+text),{timeout:4000});
+    };
+    await send("before");
+    await config.save({source:"own",enabled:true},()=>true);
+    const endpoint={id:"em-image-test",model:"gpt-image-2.6-sunburst",protocol:"openai",name:"test",apiKey:"fixture-only",baseUrl:"https://fixture.invalid/v1"};
+    await config.save({base:(await config.read()).nativeAi,changes:{customImages:[endpoint],imageModel:{provider:endpoint.id,model:endpoint.model}}},()=>true);
+    expect((await config.read()).enabled).toBe(true);
+    expect(config.current()).toBeDefined();
+    await send("帮我画一张图");
+    await send("能做一张壁纸吗");
+    await config.save({source:"own",enabled:false},()=>true);
+    await send("after");
+    await config.save({source:"own",enabled:true},()=>true);
+    await send("重新开启");
+    channels.save({instanceId,id:"qq",revision:0,enabled:true,ownerSenderId:"alice",values:{}},{clientId:owner,canManage:()=>true});
+    channels.start();
+    const reply=vi.fn(async()=>{});
+    faux.setResponses([ctx=>{
+      seen.push(ctx);
+      return fauxAssistantMessage(fauxToolCall("mibo_channel_reply",{action:"reply",text:"已收到"}),{stopReason:"toolUse"});
+    }]);
+    await online.receive({direct:true,externalId:"dm",peerId:"users:alice",senderId:"alice",text:"私聊",route:"fixture",reply});
+    await vi.waitFor(()=>expect(reply).toHaveBeenCalledOnce());
+    await send("回到桌面");
+    for(const mid of [true,false]){
+      const requests=await Promise.all(seen.map(ctx=>wireRequest(ctx,mid)));
+      for(const name of ["generate_image","list_image_models"]){
+        expect(requests.map(r=>JSON.stringify(r.tools).includes('"'+name+'"'))).toEqual([false,true,true,false,true,false,true]);
+      }
+    }
+  }finally{await channels.close();await fixture.pause?.(true);fixture.handlers.clear();vi.unstubAllEnvs();rmSync(home,{recursive:true,force:true});}
+},20000);

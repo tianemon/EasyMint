@@ -136,7 +136,7 @@ export function machineChanged(previous: string | undefined, next: MachineProfil
   return previous !== next.fingerprint;
 }
 
-/** 渲染为带自动块标记的一节正文，硬上限 600 字符。 */
+/** 渲染为带自动块标记的一节正文。 */
 export function renderMachineSection(profile: MachineProfile): string {
   const spec = [
     profile.cpu,
@@ -153,5 +153,5 @@ export function renderMachineSection(profile: MachineProfile): string {
   if (tools) lines.push(`- 工具链 ${tools}`);
   if (profile.shell) lines.push(`- shell ${profile.shell}`);
   const text = lines.join("\n");
-  return text.length > 600 ? text.slice(0, 597).trimEnd() + "…" : text;
+  return text;
 }

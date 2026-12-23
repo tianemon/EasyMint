@@ -80,7 +80,7 @@ it("reports project declarations separately from sampled binaries and omits othe
   expect(noteLocalEvidence).toHaveBeenCalledWith("fixed-project");
 });
 
-it("paginates only candidate projects inside the configured shallow scope",async()=>{
+it("returns all or matching candidate projects inside the configured shallow scope",async()=>{
   const registered=project("already-registered");
   for(let i=0;i<23;i++)project(`candidate-${String(i).padStart(2,"0")}`);
   project("hidden",path.join(root,".hidden"));project("dependency",path.join(root,"node_modules"));
@@ -91,12 +91,12 @@ it("paginates only candidate projects inside the configured shallow scope",async
   const noteLocalEvidence=vi.fn();
   const get=await callTool("查找未登记的工程",{projects:()=>[{id:"registered",name:"Already",path:registered,exists:true}],noteLocalEvidence});
   const first=await get({action:"find_projects"});
-  expect(first).toMatchObject({scope:"configured_project_root",root:fs.realpathSync.native(root),nextOffset:20,limits:{depth:2}});
-  expect(first.candidates).toHaveLength(20);
-  const next=await get({action:"find_projects",offset:first.nextOffset});
-  expect(next.candidates).toHaveLength(3);
-  expect(next.sampledAt).toBe(first.sampledAt);
-  expect([...first.candidates,...next.candidates].every((item:{name:string;markers:string[]})=>item.name.startsWith("candidate-")&&item.markers.includes("package.json"))).toBe(true);
+  expect(first).toMatchObject({scope:"configured_project_root",root:fs.realpathSync.native(root),limits:{depth:2}});
+  expect(first.candidates).toHaveLength(23);
+  expect(first).not.toHaveProperty("nextOffset");
+  const filtered=await get({action:"find_projects",query:"candidate-22"});
+  expect(filtered.candidates).toEqual([expect.objectContaining({name:"candidate-22"})]);
+  expect(first.candidates.every((item:{name:string;markers:string[]})=>item.name.startsWith("candidate-")&&item.markers.includes("package.json"))).toBe(true);
   expect(noteLocalEvidence.mock.calls).toEqual([[undefined],[undefined]]);
 });
 

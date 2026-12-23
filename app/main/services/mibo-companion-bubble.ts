@@ -33,7 +33,7 @@ export class CompanionBubble {
     ipcMain.handle(dismiss,event=>{const current=this.assert(event);this.finish(current);});
     ipcMain.handle(reply,async(event,text:unknown)=>{
       const current=this.assert(event);
-      if(current.sending||typeof text!=="string"||!text.trim()||text.length>480)return false;
+      if(current.sending||typeof text!=="string"||!text.trim())return false;
       const value=text.trim();
       if(current.attempt?.text!==value)current.attempt={text:value,id:randomUUID()};
       current.sending=true;

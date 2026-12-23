@@ -41,6 +41,7 @@
 | Devices | Ask MiBo to delegate work to authorized computers, retrieve files and report progress on your phone |
 | Messaging | Continue private chats on [Weixin, QQ, Feishu and more](resources/prompts/mibo-handbook/channels.md). Set separate histories and roles for [groups](resources/prompts/mibo-handbook/groups.md) (Chinese) |
 | Voice and characters | Interrupt [full-duplex calls](PRIVACY.md#28-mibo-语音通话可选) and install [custom desktop animations](docs/mibo-pet-packs.md) |
+| Images | Enable image generation in Settings → Models and choose a provider. Describe an image, attach references or refine a previous result. Mint saves the files in your project. |
 | Extensions | Choose providers, search the web, use Skills and MCP, manage memory and permissions |
 
 ## Quick start

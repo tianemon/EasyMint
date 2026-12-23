@@ -1,4 +1,8 @@
-export interface ModelReference { provider: string; model: string }
+import { IMAGE_PRESETS, isImageProvider, type ImageProvider } from "./image-providers";
+export interface ModelReference {
+  provider: string;
+  model: string;
+}
 
 /**
  * 自定义生图端点的内部 provider 前缀。
@@ -8,13 +12,28 @@ export interface ModelReference { provider: string; model: string }
  */
 export const CUSTOM_IMAGE_PREFIX = "em-image-";
 
-/** 一个端点 = 一个 SDK provider + 一个 image 模型（各自独立 baseUrl 与 key）。 */
+export const imageEnabled = (settings?: NativeAiSettings) => settings?.imageEnabled ?? !!settings?.imageModel;
+export const imageToolsAvailable = (settings?: NativeAiSettings) => imageEnabled(settings) && !!settings?.imageModel;
+
+export function imageModelIds(endpoint: CustomImageEndpoint) {
+  return [
+    ...new Set([
+      endpoint.model,
+      ...(endpoint.customModel ? [endpoint.customModel] : []),
+      ...(endpoint.protocol === "template" ? [] : IMAGE_PRESETS[endpoint.protocol].models),
+    ]),
+  ];
+}
+
 export interface CustomImageEndpoint {
   /** 稳定的内部 provider id；用下标当 id 会让删除中间项后的引用全部漂移。 */
   id: string;
   name: string;
   /** `openai` = 内置的 OpenAI images 协议；`template` = 用户自填请求映射。 */
-  protocol: "openai" | "template";
+  protocol: ImageProvider | "template";
+  keySource?: string;
+  /** Keep a manually entered ID available after selecting a built-in default. */
+  customModel?: string;
   baseUrl: string;
   model: string;
   /**
@@ -31,10 +50,22 @@ export interface CustomImageEndpoint {
   headerName?: string;
 }
 
+export interface ImagePrompt {
+  id: string;
+  title: string;
+  prompt: string;
+  isDefault?: boolean;
+}
+
+export function sameImagePrompt(a: ImagePrompt, b: ImagePrompt) {
+  return a.id === b.id || a.prompt.trim().replace(/\r\n/g, "\n") === b.prompt.trim().replace(/\r\n/g, "\n");
+}
+
 export interface NativeAiSettings {
+  imageEnabled?: boolean;
+  imageDefaults?: ModelReference[];
   imageModel?: ModelReference;
-  /** SHA-256 of the selected image destination and a user-approved global note. */
-  imageMemoryKeys?: string[];
+  imagePrompts?: ImagePrompt[];
   autoRouting?: { planning: ModelReference; execution: ModelReference };
   customImages?: CustomImageEndpoint[];
 }
@@ -56,16 +87,29 @@ function parseEndpoint(input: unknown): CustomImageEndpoint {
   const id = text("id");
   if (!ENDPOINT_ID.test(id)) throw new Error("自定义生图端点 id 无效");
   const protocol = text("protocol");
-  if (protocol !== "openai" && protocol !== "template") throw new Error("自定义生图端点协议无效");
+  if (!isImageProvider(protocol) && protocol !== "template") throw new Error("自定义生图端点协议无效");
   const baseUrl = text("baseUrl");
   let url: URL;
-  try { url = new URL(baseUrl); } catch { throw new Error("自定义生图端点地址无效"); }
+  try {
+    url = new URL(baseUrl);
+  } catch {
+    throw new Error("自定义生图端点地址无效");
+  }
   // 主进程会直接请求这个地址，非 http(s) 一律拒绝。
   if (url.protocol !== "http:" && url.protocol !== "https:") throw new Error("自定义生图端点只支持 http(s)");
   const model = text("model");
   const endpoint: CustomImageEndpoint = {
-    id, protocol, baseUrl, model, apiKey: text("apiKey", false), name: text("name", false) || model,
+    id,
+    protocol,
+    baseUrl,
+    model,
+    apiKey: text("apiKey", false),
+    name: text("name", false) || model,
   };
+  if (protocol !== "template" && typeof raw.keySource === "string" && raw.keySource && !endpoint.apiKey)
+    endpoint.keySource = raw.keySource;
+  if (protocol !== "template" && protocol !== "openrouter" && typeof raw.customModel === "string" && raw.customModel.trim())
+    endpoint.customModel = raw.customModel.trim();
   if (protocol === "template") {
     endpoint.path = text("path");
     endpoint.body = text("body");
@@ -89,26 +133,70 @@ export function parseNativeAiSettings(value: unknown): NativeAiSettings {
     if (v.model === AUTO_MODEL_ID) throw new Error("Select a physical model");
     return { provider: v.provider, model: v.model };
   };
-  const v = value as { imageMemoryKeys?:unknown; imageModel?: unknown; autoRouting?: { planning?: unknown; execution?: unknown }; customImages?: unknown };
-  const result: NativeAiSettings = {
-    ...(v.imageModel ? { imageModel: ref(v.imageModel) } : {}),
-    ...(v.autoRouting ? { autoRouting: { planning: ref(v.autoRouting.planning), execution: ref(v.autoRouting.execution) } } : {}),
+  const v = value as {
+    imageEnabled?: unknown;
+    imageDefaults?: unknown;
+    imagePrompts?: unknown;
+    imageModel?: unknown;
+    autoRouting?: { planning?: unknown; execution?: unknown };
+    customImages?: unknown;
   };
-  if(result.imageModel&&Array.isArray(v.imageMemoryKeys)&&v.imageMemoryKeys.length<=12&&
-      v.imageMemoryKeys.every(key=>typeof key==="string"&&/^[0-9a-f]{64}$/u.test(key))){
-    result.imageMemoryKeys=[...new Set<string>(v.imageMemoryKeys)];
+  const result: NativeAiSettings = {
+    ...(typeof v.imageEnabled === "boolean" ? { imageEnabled: v.imageEnabled } : {}),
+    ...(Array.isArray(v.imageDefaults) ? { imageDefaults: v.imageDefaults.map(ref) } : {}),
+    ...(v.imageModel ? { imageModel: ref(v.imageModel) } : {}),
+    ...(v.autoRouting
+      ? { autoRouting: { planning: ref(v.autoRouting.planning), execution: ref(v.autoRouting.execution) } }
+      : {}),
+  };
+  if (v.imagePrompts !== undefined) {
+    if (!Array.isArray(v.imagePrompts)) throw new Error("Invalid image prompt list");
+    const ids = new Set<string>();
+    let hasDefault = false;
+    result.imagePrompts = v.imagePrompts.map((item) => {
+      if (
+        !item ||
+        typeof item.id !== "string" ||
+        !item.id.trim() ||
+        ids.has(item.id) ||
+        typeof item.title !== "string" ||
+        !item.title.trim() ||
+        typeof item.prompt !== "string" ||
+        !item.prompt.trim()
+      )
+        throw new Error("Invalid image prompt");
+      ids.add(item.id);
+      const isDefault = item.isDefault === true;
+      if (isDefault && hasDefault) throw new Error("Only one default image prompt is allowed");
+      hasDefault ||= isDefault;
+      return { id: item.id, title: item.title.trim(), prompt: item.prompt.trim(), ...(isDefault ? { isDefault } : {}) };
+    });
   }
   if (v.customImages !== undefined) {
     if (!Array.isArray(v.customImages)) throw new Error("自定义生图端点必须是数组");
     const endpoints = v.customImages.map(parseEndpoint);
-    if (new Set(endpoints.map(endpoint => endpoint.id)).size !== endpoints.length) throw new Error("自定义生图端点 id 重复");
+    if (new Set(endpoints.map((endpoint) => endpoint.id)).size !== endpoints.length)
+      throw new Error("自定义生图端点 id 重复");
     result.customImages = endpoints;
   }
   return result;
 }
 
-export function imageMemoryScope(model:ModelReference,custom:CustomImageEndpoint[]=[]){
-  const target=custom.find(item=>item.id===model.provider);
-  return JSON.stringify([model.provider,model.model,target?.baseUrl,target?.protocol,target?.path]);
+/** Each window writes just its edited fields. Explicit null clears a selection. */
+export type NativeAiEdit = {
+  importedId?: string;
+  base: NativeAiSettings;
+  changes: { [K in keyof NativeAiSettings]?: NativeAiSettings[K] | null };
+};
+
+export function mergeNativeAiEdit(current: NativeAiSettings, edit: NativeAiEdit): NativeAiSettings {
+  const base = parseNativeAiSettings(edit.base);
+  const next = parseNativeAiSettings({ ...current, ...edit.changes });
+  for (const key of Object.keys(edit.changes) as (keyof NativeAiSettings)[]) {
+    const live = JSON.stringify(current[key]);
+    if (live !== JSON.stringify(base[key]) && live !== JSON.stringify(next[key])) {
+      throw new Error("Native AI settings changed in another window");
+    }
+  }
+  return next;
 }
-export const imageMemoryKeyInput=(scope:string,text:string)=>JSON.stringify([scope,text]);

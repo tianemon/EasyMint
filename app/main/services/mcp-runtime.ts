@@ -205,7 +205,7 @@ export async function createMcpSessionExtensions(options: {
       // This factory is Pi's tool_search; its result details are { loaded: string[] }.
       const search = definition as unknown as ToolDefinition;
       pi.registerTool({ ...search,
-        description: `${search.description}\nTo read MCP server guidance, search its exact server name; use the returned nextQuery to read further parts.`,
+        description: `${search.description}\nTo read MCP server guidance, search its exact server name.`,
         execute: async (...args) => {
           const input = args[1] as Record<string, unknown>;
           const query = typeof input.query === "string" ? input.query : "";

@@ -57,11 +57,11 @@ export function MiBoTodoButton({api,active,scope,availability,onOpenHostSettings
     remove:row=>api.mutateTodo({action:"remove",id:String(row.id),revision:row.revision!},scope)
   }),[api,scope]);
   return <TodoPanel key={scope} store={store} active={active} placement="toolbar"
-    maxLength={2000} title={uiText("mibo.todos.title")}
+    title={uiText("mibo.todos.title")}
     unavailableReason={availability==="ready"?undefined:uiText(`mibo.todos.${availability}`)}
     unavailableAction={canUpdate?onOpenHostSettings:undefined}/>;
 }
-const TodoPanel = memo(function TodoPanel({store,active,title=uiText("ui.ChatBlocks.userToDos"),maxLength=200,placement="composer",unavailableReason,unavailableAction}:{store:Store;active:boolean;title?:string;maxLength?:number;placement?:"composer"|"toolbar";unavailableReason?:string;unavailableAction?:()=>void}):JSX.Element {
+const TodoPanel = memo(function TodoPanel({store,active,title=uiText("ui.ChatBlocks.userToDos"),placement="composer",unavailableReason,unavailableAction}:{store:Store;active:boolean;title?:string;placement?:"composer"|"toolbar";unavailableReason?:string;unavailableAction?:()=>void}):JSX.Element {
   useUiLocale();
   const canUse=active&&!unavailableReason;
   const [expanded,setOpen]=useState(false),open=active&&expanded;
@@ -165,7 +165,7 @@ const TodoPanel = memo(function TodoPanel({store,active,title=uiText("ui.ChatBlo
                   </button>
                   {editing?.item.id === t.id ? (
                     <div className="flex-1 min-w-0 space-y-1.5">
-                      <input autoFocus aria-label={uiText("menu.edit")} maxLength={maxLength}
+                      <input autoFocus aria-label={uiText("menu.edit")}
                         className="em-input w-full px-2 py-1 text-xs" value={editing.title} disabled={saving}
                         onChange={event => setEditing({ ...editing, title: event.target.value })}
                         onKeyDown={event => {

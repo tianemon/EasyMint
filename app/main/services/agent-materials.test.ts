@@ -30,17 +30,18 @@ async function reader(root = project) {
   };
 }
 
-it("reads complete UTF-8 characters across page boundaries and rejects invalid binary bytes", async () => {
+it("reads entire UTF-8 text and explicit ranges and rejects invalid binary bytes", async () => {
   const body = "a".repeat(15999) + "中文🙂末尾";
   fs.writeFileSync(path.join(project.cwd,"materials.md"),body);
   fs.writeFileSync(path.join(project.cwd,"bad.txt"),Buffer.from([0xff,0x81]));
   const read = await reader();
   const first = await read({action:"read",path:"materials.md"});
-  expect(first.nextOffset).toBe(15999);
-  const second = await read({action:"read",path:"materials.md",offset:first.nextOffset});
-  expect(first.text + second.text).toBe(body);
+  expect(first.text).toBe(body);
+  expect(first.nextOffset).toBeUndefined();
+  const second = await read({action:"read",path:"materials.md",offset:15999});
+  expect(second.text).toBe("中文🙂末尾");
   expect(second.nextOffset).toBeUndefined();
-  await expect(read({action:"read",path:"bad.txt"})).rejects.toThrow("UTF-8");
+  await expect(read({action:"read",path:"bad.txt"})).rejects.toThrow(/utf-8|UTF-8/);
 });
 
 it("checks the root itself and lets the foreground cancel an asynchronous scan", async () => {
@@ -58,7 +59,7 @@ it("checks the root itself and lets the foreground cancel an asynchronous scan",
   await expect(scan).rejects.toThrow("fixture canceled");
 });
 
-it("paginates matching files and skips dependencies", async () => {
+it("returns all matching files across requested ranges and skips dependencies", async () => {
   fs.mkdirSync(path.join(project.cwd,"sources"));
   fs.mkdirSync(path.join(project.cwd,"node_modules"));
   fs.writeFileSync(path.join(project.cwd,"node_modules","fixture.txt"),"fixture");
@@ -66,7 +67,8 @@ it("paginates matching files and skips dependencies", async () => {
   const read = await reader();
   const first = await read({action:"find",query:"fixture"});
   expect(first.paths).toHaveLength(100);
-  const second = await read({action:"find",query:"fixture",offset:first.nextOffset});
+  expect(first).toMatchObject({total:103,nextOffset:100,limited:true});
+  const second = await read({action:"find",query:"fixture",offset:100});
   expect(second.paths).toHaveLength(3);
   expect(new Set([...first.paths,...second.paths]).size).toBe(103);
   expect(second.nextOffset).toBeUndefined();

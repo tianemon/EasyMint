@@ -109,6 +109,7 @@ interface SettingsState {
   /** 手机浏览器访问端口（默认 47779，C5） */
   mobileWebPort: number;
   /** 聊天字号缩放系数(0.9~1.3,默认 1):控制消息内容(正文/代码/思考/工具折叠)字号 */
+  showProjectChatIdentity: boolean;
   chatFontScale: number;
   /** 界面字号缩放系数(0.9~1.3,默认 1):统一控制 UI 骨架(文件列表/侧边栏/状态栏/设置页/会话列表等)文字 */
   uiFontScale: number;
@@ -174,6 +175,7 @@ interface SettingsState {
 }
 
 let miBoGlowSaveRevision = 0;
+let settingsReadRevision = 0;
 
 export const useSettingsStore = create<SettingsState>((set, get) => ({
   uiLanguage: "system",
@@ -197,6 +199,7 @@ export const useSettingsStore = create<SettingsState>((set, get) => ({
   sandboxDisabled: false,
   mobileWebEnabled: false,
   mobileWebPort: 47779,
+  showProjectChatIdentity: true,
   chatFontScale: 1,
   uiFontScale: 1,
   glowEffect: "orbit",
@@ -307,7 +310,9 @@ export const useSettingsStore = create<SettingsState>((set, get) => ({
     try {
       if (window.electronAPI?.settings?.get) {
         const glowRevision = miBoGlowSaveRevision;
+        const revision = ++settingsReadRevision;
         const settings = await window.electronAPI.settings.get();
+        if (revision !== settingsReadRevision) return;
         const providers = (settings.apiProviders as ApiProvidersData | undefined) ?? null;
         set({
           defaultProjectDir: settings.defaultProjectDir || "~/EasyMintProject",
@@ -319,6 +324,7 @@ export const useSettingsStore = create<SettingsState>((set, get) => ({
           sandboxDisabled: Boolean(settings.sandboxDisabled),
           mobileWebEnabled: Boolean(settings.mobileWebEnabled),
           mobileWebPort: settings.mobileWebPort ?? 47779,
+          showProjectChatIdentity: settings.showProjectChatIdentity !== false,
           chatFontScale: settings.chatFontScale ?? LEGACY_CHAT_FONT_SCALE[settings.chatFontLevel ?? 3] ?? 1,
           uiFontScale: settings.uiFontScale ?? 1,
           ...(glowRevision === miBoGlowSaveRevision ? {miboComposerGlow:readMiBoComposerGlow(settings.miboComposerGlow)} : {}),
@@ -347,7 +353,7 @@ export const useSettingsStore = create<SettingsState>((set, get) => ({
         const activeCfg = providers?.current ? providers.configs?.[providers.current] : undefined;
         if (activeCfg) {
           void officialModelLabels(activeCfg).then((official) => {
-            if (Object.keys(official).length === 0) return;
+            if (revision !== settingsReadRevision || Object.keys(official).length === 0) return;
             set({ modelLabels: { ...official, ...get().modelLabels } });
           });
         }

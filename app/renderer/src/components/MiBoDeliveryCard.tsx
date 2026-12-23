@@ -54,6 +54,28 @@ export function MiBoDeliveryCard({file,live,relay}:{relay?:Omit<ThrowCard,"fileI
   const name=file.path.split(/[/\\]/u).at(-1)||file.path;
   const format=assetFormat(name);
   const saveOnly=!format;
+  const generated=/^mibo-image-[a-f0-9-]{36}\.(png|jpg|webp|gif)$/i.test(name);
+  const [inline,setInline]=useState<string>();
+  const [unavailable,setUnavailable]=useState(false);
+  const inlineNode=useRef<HTMLButtonElement>(null);
+  useEffect(()=>{
+    if(!generated||!live||!inlineNode.current)return;
+    let disposed=false, acquired:string|undefined;
+    const api=window.electronAPI.mintBot;
+    const releaseInline=()=>{if(acquired)void api.releaseDeliveryPreview(acquired).catch(()=>{});};
+    const observer=new IntersectionObserver(entries=>{
+      if(!entries.some(e=>e.isIntersecting))return;
+      observer.disconnect();
+      void api.previewDelivery(file.id).then(item=>{
+        acquired=item.url;
+        if(disposed){releaseInline();return;}
+        if(item.kind==="image")setInline(item.url);
+        else setUnavailable(true);
+      }).catch(()=>{if(!disposed)setUnavailable(true);});
+    },{rootMargin:"240px"});
+    observer.observe(inlineNode.current);
+    return ()=>{disposed=true;observer.disconnect();releaseInline();setInline(undefined);};
+  },[generated,live,file.id]);
   function closeMenu(){setMenu(null); menuOrigin.current?.focus();}
   async function browse() {
     setLoading(true);
@@ -119,6 +141,12 @@ export function MiBoDeliveryCard({file,live,relay}:{relay?:Omit<ThrowCard,"fileI
     {uiText("mintbot.delivery.save")}
   </button>;
   return <>
+    {generated && live && !unavailable ?
+      <button type="button" ref={inlineNode} aria-label={name} className="block max-w-full rounded-[var(--radius-lg)] overflow-hidden"
+        onClick={e=>void open(e.currentTarget)} onContextMenu={e=>{e.preventDefault();showMenu(e.clientX,e.clientY,e.currentTarget);}}>
+        {inline ? <img className="block max-w-full max-h-[420px] object-contain" src={inline} alt={name} onError={()=>setUnavailable(true)}/> :
+          <div className="w-[280px] max-w-full aspect-video bg-surface-alt" />}
+      </button> :
     <div className="mibo-delivery-card" aria-busy={busy} onContextMenu={e=>{
       e.preventDefault();showMenu(e.clientX,e.clientY,menuTrigger.current!);
     }} onKeyDown={e=>{
@@ -139,7 +167,7 @@ export function MiBoDeliveryCard({file,live,relay}:{relay?:Omit<ThrowCard,"fileI
       <button type="button" ref={menuTrigger} className="mibo-delivery-card-menu" disabled={!live||loading} aria-label={uiText("mintbot.delivery.options",{name})} aria-haspopup="menu" aria-expanded={!!menu} onClick={e=>{
         if(menu){closeMenu();return;} const rect=e.currentTarget.getBoundingClientRect();showMenu(rect.right,rect.bottom,e.currentTarget,e.currentTarget);
       }}><EllipsisVertical size={18} aria-hidden="true" /></button>
-    </div>
+    </div>}
     {live&&relay&&relayStatus&&<div role="status" className={relayStatus==="pending"?"sr-only":"mibo-throw-status"}>{uiText("mintbot.throw."+relayStatus)}</div>}
     {saveError&&!visible&&<div className="mibo-delivery-save-error"><p role="alert">{saveError}</p><button className="settings-action" disabled={saving||!live} onClick={()=>void save()}>{uiText("environment.retry")}</button></div>}
     {menu&&createPortal(<ContextMenu keyboard borderless menu={menu} onClose={closeMenu}/>,document.body)}

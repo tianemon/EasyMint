@@ -59,9 +59,9 @@ export interface MiBoChannelView {
   configuredSecrets: string[];
   enabled: boolean;
   revision: number;
-  /** 空名单只显示最近发信人，不调用模型、不回复。 */
+  /** 旧版协议兼容字段，仅回显已绑定本人的 ID 或空数组，不参与授权。 */
   allowedSenders: string[];
-  /** 缺省保留，空串解绑；只有已允许且显式绑定的本人私聊接入主上下文。 */
+  /** 缺省保留，空串解绑；只有显式绑定的本人私聊接入主上下文。 */
   ownerSenderId?: string;
   /** 默认即时唤醒；关闭后每分钟轮询。 */
   autoWake?: boolean;
@@ -74,7 +74,7 @@ export interface MiBoChannelView {
   pairingSenderId?: string;
   /** QQ setup only: ephemeral and visible only to management clients, never model tools. */
   qqPairing?: { code: string; expiresAt: number };
-  /** The QQ private allowlist does not apply to verified group-mention events. */
+  /** Verified QQ group mentions do not require member approval. */
   groupMentionsOpen?: true;
   lastSenderId?: string;
   lastSenderDirect?: boolean;
@@ -115,13 +115,14 @@ export interface MiBoSaveHostConnection {
   enabled: boolean;
   /** 密钥留空或缺省保留旧值；明确删除用 clearSecrets。 */
   values: Record<string, string>;
-  allowedSenders: string[];
-  /** 缺省保留，空串解绑；只有已允许且显式绑定的本人私聊接入主上下文。 */
+  /** 仅供旧主机识别。当前主机忽略此字段。 */
+  allowedSenders?: string[];
+  /** 缺省保留，空串解绑；只有显式绑定的本人私聊接入主上下文。 */
   ownerSenderId?: string;
   /** 默认即时唤醒；关闭后每分钟轮询。 */
   autoWake?: boolean;
   clearSecrets?: string[];
-  /** 缺省保留，传空数组清除群设置，不影响允许名单或本人账号。 */
+  /** 缺省保留，传空数组清除群设置，不影响本人账号。 */
   groupForwarding?: MiBoGroupForwarding;
   groupChat?: { groups: MiBoGroupChatSettings[]; toolsEdited?: true };
 }

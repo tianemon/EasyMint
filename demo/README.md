@@ -10,6 +10,12 @@ npm --prefix demo run serve
 
 访问 [本地工作台](http://127.0.0.1:8794/#tour)、[新手片](http://127.0.0.1:8794/#demo-video) 和 [只读样板](http://127.0.0.1:8794/demo/reference.html)。`npm --prefix demo test` 会单独启动随机端口的本地预览，结束后关闭。旧命令 `node scripts/site-demo/build.mjs` 仍可使用。
 
+生图设置使用 `demo/index.html?scene=window&reference=image-models` 加载完整模型设置页。示例凭据无效，操作只写内存。用包含生图开关的桌面版本取景时，`verify-image-models.cjs` 检查国内外供应商预设、密钥复用、开关与中转模型搜索。
+
+MiBo 私聊生图演示使用 `demo/guide.html?scene=dispatch&sample=image`，可查看等待动效、成图预览，并在设置里切换独立配置和 EasyMint 配置。
+
+生图过程演示使用 `demo/guide.html?scene=compose&sample=image`，在完整对话里发送消息，查看随机点阵、成图和全屏预览。等待画布固定为桌面 320×180、手机 108×192，空间不足时等比缩小。每次调用随机选择椭圆、扫光、扇面或轻弧，同一次等待不换样式。只返回本地品牌示例图，不请求模型。`verify-image-generation.cjs` 检查普通动画与减少动态效果两种状态。
+
 ## 从哪里改
 
 | 内容 | 唯一维护入口 |

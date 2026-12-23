@@ -17,7 +17,7 @@ import { ordinaryExportPathInput, type OrdinaryExportPath } from "../../shared/m
 import { z } from "zod";
 import { deviceRequest, miboConnectionData, miboConnectionMethods, miboRequest, miBoDevicePlatform,
   miBoPairingInput, type MiBoConnection, type MiBoDeviceAccess, type MiBoDeviceAction, type MiBoDeviceInfo } from "../../shared/mibo-runtime";
-import { deviceCommandInput, deviceCommandResult } from "../../shared/mibo-device-command";
+import { deviceCommandRequest, deviceCommandResult } from "../../shared/mibo-device-command";
 import { miBoDeviceStatus, miBoDeviceStatusInput } from "../../shared/mibo-device-status";
 import type { MiBoGroupTraffic } from "../../shared/mibo-connections";
 import { atomicWrite } from "./native-config-storage";
@@ -353,19 +353,20 @@ export class MiBoLink {
     return owner;
   }
 
-  private readonly ordinaryNames=new WeakMap<Peer,Map<string,string>>();
-  async ordinarySearch(deviceId:string,query:string,location?:string,signal?:AbortSignal,dir?:string,sort?:"size-asc"|"size-desc"){
+  private readonly ordinaryNames=new WeakMap<Peer,Map<string,{name:string;until:number}>>();
+  async ordinarySearch(deviceId:string,query:string,location?:string,signal?:AbortSignal,dir?:string,sort?:"size-asc"|"size-desc",offset?:number,limit?:number){
     const peer=this.peers.get(deviceId);
-    const result=ordinaryMatches.parse(await this.request(deviceId,"ordinary-file-search",{query,location,dir,sort},signal));
+    const result=ordinaryMatches.parse(await this.request(deviceId,"ordinary-file-search",{query,location,dir,sort,offset,limit},signal));
     if(!peer || this.peers.get(deviceId)!==peer)throw new Error("设备连接已变化。");
-    const names=this.ordinaryNames.get(peer)??new Map<string,string>();
-    for(const file of result.files)names.set(file.ref,file.name);
-    while(names.size>4096)names.delete(names.keys().next().value!);
+    const names=this.ordinaryNames.get(peer)??new Map<string,{name:string;until:number}>();
+    const now=Date.now();
+    for(const [key,row] of names)if(row.until<=now)names.delete(key);
+    for(const file of result.files)names.set(file.ref,{name:file.name,until:now+900_000});
     this.ordinaryNames.set(peer,names);
     return result;
   }
   async ordinaryExport(deviceId:string,ref:string,id:string,owner:string,signal?:AbortSignal){
-    const peer=this.peers.get(deviceId),name=peer&&this.ordinaryNames.get(peer)?.get(ref);
+    const peer=this.peers.get(deviceId),name=peer&&this.ordinaryNames.get(peer)?.get(ref)?.name;
     if(!name)throw new Error("文件引用无效，请在目标设备重新查找。");
     return this.exportFile(deviceId,{id,owner,name,ref},signal);
   }
@@ -553,7 +554,8 @@ export class MiBoLink {
       }
       const connections = miboConnectionMethods.some(method => method === request.method);
       const displayRequested=request.method==="view" && request.args[1]===true;
-      if ((connections || displayRequested || request.method === "save-host-web-settings" || request.method === "save-providers") && !this.tls) {
+      const images = request.method==="image-settings" || request.method==="save-image-settings";
+      if ((images || connections || displayRequested || request.method === "save-host-web-settings" || request.method === "save-providers") && !this.tls) {
         const bound = this.http.address();
         const local = bound && typeof bound !== "string" && loopback(bound.address) && loopback(req.socket.remoteAddress ?? "");
         const forwarded = req.headers["x-forwarded-for"] !== undefined || req.headers["x-forwarded-proto"] !== undefined || req.headers.forwarded !== undefined;
@@ -563,7 +565,7 @@ export class MiBoLink {
           else return response(res, 403, { error: connections ? "管理机器人需要加密的 MiBo 连接。" : "保存主机 API Key 需要加密的 MiBo 连接。" });
         }
       }
-      const managesHost = connections || ["persona-settings", "save-persona-settings", "reset-personalization", "preview-persona", "configure", "save-profile", "save-providers", "copy-provider", "follow-ups", "follow-up-settings", "voice-mobile", "host-web-settings", "save-host-web-settings"].includes(request.method);
+      const managesHost = images || connections || ["persona-settings", "save-persona-settings", "reset-personalization", "preview-persona", "configure", "save-profile", "save-providers", "copy-provider", "follow-ups", "follow-up-settings", "voice-mobile", "host-web-settings", "save-host-web-settings"].includes(request.method);
       if (managesHost && !access.manage) return response(res, 403, { error: "请从管理设备修改 MiBo 设置。" });
       return response(res, 200, { result: await this.invoke(request.method, request.args, client.device) });
     }
@@ -696,7 +698,7 @@ export class MiBoLink {
   }
 
   async deviceCommand(deviceId: string, payload: unknown, signal?: AbortSignal) {
-    const input = deviceCommandInput.parse(payload);
+    const input = deviceCommandRequest.parse(payload);
     const peer = this.peers.get(deviceId);
     if (!this.access(deviceId)) throw new Error("设备配对已解除。");
     const result = await this.request(deviceId, "device-command", input, signal);
@@ -730,7 +732,8 @@ export class MiBoLink {
     if (approval && !peer.projectApproval) return Promise.reject(new Error("目标设备的 EM 尚不支持弹出项目授权申请，请更新该设备或用它的 Mint 办理。"));
     signal?.throwIfAborted();
     const id = randomUUID();
-    const timeoutMs = action === "device-command" ? deviceCommandInput.parse(payload).timeoutMs + 7000 : approval ? projectApprovalTimeout : (action === "export-file" || action === "ordinary-file-export") ? 60_000 : 15_000;
+    const command = action === "device-command" ? deviceCommandRequest.parse(payload) : undefined;
+    const timeoutMs = command && "timeoutMs" in command ? command.timeoutMs + 7000 : approval ? projectApprovalTimeout : (action === "export-file" || action === "ordinary-file-export") ? 60_000 : 15_000;
     const expiresAt = Date.now() + timeoutMs;
     return new Promise<unknown>((resolve, reject) => {
       const cancelApproval = () => {
@@ -891,11 +894,11 @@ export function watchMiBoDevice(connection: MiBoConnection,
 }
 
 export function watchMiBoEvents(connection: MiBoConnection, onEvent: (channel: EventName, value?: unknown) => void, onState: (open: boolean) => void,
-  onGroupTrafficAlert?: (group: MiBoGroupTraffic) => void) {
-  let socket: WebSocket | undefined, closed = false, after = 0;
+  onGroupTrafficAlert?: (group: MiBoGroupTraffic) => void, cursor = { after: 0 }) {
+  let socket: WebSocket | undefined, closed = false;
   let retry: ReturnType<typeof setTimeout> | undefined;
   function connect() {
-    const stream = socket = miboSocket(connection, "/events?after=" + after, "desktop",false,undefined,!!onGroupTrafficAlert);
+    const stream = socket = miboSocket(connection, "/events?after=" + cursor.after, "desktop",false,undefined,!!onGroupTrafficAlert);
     stream.on("open", () => { if (!closed) onState(true); });
     stream.on("message", data => {
       try {
@@ -903,7 +906,7 @@ export function watchMiBoEvents(connection: MiBoConnection, onEvent: (channel: E
         const alert=groupTrafficAlertFrame.safeParse(raw);
         if (alert.success) { if (!closed) onGroupTrafficAlert?.(alert.data.group); return; }
         const event = eventMessage.parse(raw);
-        if (event.id > after) { after = event.id; onEvent(event.channel, event.value); }
+        if (!closed && stream === socket && event.id > cursor.after) { cursor.after = event.id; onEvent(event.channel, event.value); }
       } catch { stream.close(1003, "invalid event"); }
     });
     stream.on("error", () => stream.close());

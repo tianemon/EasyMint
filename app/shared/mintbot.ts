@@ -53,6 +53,14 @@ export interface MintBotSource {
   sessionId?: string;
 }
 
+export interface MiBoImageSettings {
+  enabled:boolean;
+  source:"easymint"|"own";
+
+  nativeAi:import("./native-ai").NativeAiSettings;
+  apiProviders:import("./platform-presets").ApiProvidersData;
+  catalog:Record<"image"|"relay"|"chat",Array<{provider:string;model:string;name:string;custom:boolean}>>;
+}
 export interface MintBotAvailability {hostUpdate?:import("./mibo-runtime").MiBoHostUpdate;enabled:boolean;generation:string;revision:number;link?:import("./mibo-runtime").MiBoLinkStatus}
 export interface MintBotCompanionState {
   generation:string;
@@ -117,6 +125,7 @@ export interface MintBotView extends MintBotBoundary, MintBotHistoryPage {
   supportsUserReactions?:true;
   supportsPinCheckReceipt?:true;
   /** The host durably accepts more input without interrupting the current reply. */
+  supportsVoiceContinuation?: boolean;
   supportsVoiceHandoff?: boolean;
   supportsContinuousChat?: boolean;
   /** Accepted inputs visible in this view which have not yet been claimed. */
@@ -126,6 +135,7 @@ export interface MintBotView extends MintBotBoundary, MintBotHistoryPage {
   target: MintBotSource | null;
   inputError?: string;
   busy: boolean;
+  generatingImage?:string;
   turnId?: string;
   replyCount: number;
   draftAttachments: MintBotAttachment[];
@@ -187,6 +197,9 @@ export interface MintBotApi {
   saveHostConnection(input: import("./mibo-connections").MiBoSaveHostConnection | import("./mibo-connections").MiBoSaveGroupDefaults | import("./mibo-connections").MiBoSaveDisplayPreference): Promise<import("./mibo-connections").MiBoHostConnections>;
   recognizeConnectionImage?(png: ArrayBuffer): Promise<Array<{ text: string; confidence: number; x: number; y: number; width: number; height: number }> | null>;
   clearHostConnectionHistory(input: import("./mibo-connections").MiBoClearHostConnectionHistory): Promise<import("./mibo-connections").MiBoHostConnections>;
+  importProvider(instanceId:string, provider:string):Promise<void>;
+  imageSettings(instanceId:string):Promise<MiBoImageSettings | null>;
+  saveImageSettings(data:Pick<MiBoImageSettings,"enabled"|"source">|import("./native-ai").NativeAiEdit, instanceId:string):Promise<void>;
   hostWebSettings(): Promise<import("./web-access").MiBoWebStatus>;
   saveHostWebSettings(data: import("./web-access").MiBoWebUpdate): Promise<import("./web-access").MiBoWebStatus>;
   providerCatalog(provider: string): Promise<import("./mibo-runtime").MiBoProviderCatalog>;

@@ -25,7 +25,7 @@ const desktopPetCues: Record<PetAvatar, string> = {
 };
 export const petTurnPrompt=(ticket:PetTicket,avatar:PetAvatar="maid")=> (ticket.phone
   ?"\n本次对话可在当前手机上演出。"+guidance[ticket.persona]
-  :"\n本机桌宠已开启，演出动作随当前形象。"+desktopPetCues[avatar])+" 当前形象："+avatar+"。用户想看你表演时，直接用 mibo_perform 在发消息的设备上演出，多个动作合成一次，不必建任务或只用文字描述。可用动作以本轮工具为准，需查组合时用 mibo_pet_capabilities。实际任务照常处理。";
+  :"\n本机桌宠已开启，演出动作随当前形象。"+desktopPetCues[avatar])+" 当前形象："+avatar+"。";
 
 export type SendPet=(clientId:string,payload:{ticket:PetTicket;performance:PetPerformance},signal?:AbortSignal)=>Promise<unknown>;
 export function petTools(ticket:PetTicket,clientId:string,send:SendPet,avatar:PetAvatar,mount?:PetMount,persona=ticket.persona):ToolDefinition[] {
@@ -56,7 +56,7 @@ export async function directPet(runtime:Pick<ModelRuntime,"completeSimple">, mod
     systemPrompt:"你是桌面上的 MiBo。用 mibo_perform 一次回应触碰。触碰不是工作指令。气泡可省略，用用户语言，避免重复上一动作。"+
       desktopPetCues[avatar]+" 当前形象："+avatar+"。",
     tools:[describePerformance(stage)],messages:[{role:"user",content:JSON.stringify({...touch,persona}),timestamp:Date.now()}],
-  },{maxTokens:380,signal});
+  },{signal});
   countMiBoUsage(usage,"pet-interaction",randomUUID(),message);
   signal.throwIfAborted();
   const calls=message.content.filter(item=>item.type==="toolCall");

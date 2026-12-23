@@ -105,31 +105,113 @@ describe("image generation assets", () => {
   });
 });
 
-it("composes the image request from authorized matching notes only and respects revocation, edits and a fresh-style request",async()=>{
-  const {hashText}=await import("../memory/codec");
-  const {imageMemoryKeyInput,imageMemoryScope}=await import("../../../shared/native-ai");
-  const {root,store,permission}=setup();
-  const imageModel={provider:"fixture",model:"image"};
-  const key=(text:string)=>hashText(imageMemoryKeyInput(imageMemoryScope(imageModel),text));
-  const approved="- 书店招贴偏爱米色留白。",other="- 乐谱使用蓝色。";
-  const nativeAi={imageModel,imageMemoryKeys:[key(approved),key(other)]};
-  store.saveSettings({...store.getSettings(),nativeAi});
-  let document="# MEMORY\n\n"+approved+"\n"+other+"\n- 书店内部采购预算。";
-  const use=vi.fn(()=>({document,context:"书店。仅本机的对话信息"}));
-  const tool=createImageGenerationTool(root,store,permission,undefined,use);
-  const run=async(id:string,use_style=true)=>{
-    runtime.generateImages.mockResolvedValueOnce(response());
-    await tool.execute(id,{output_path:id,prompt:"绘制暖色封面",use_style},undefined,undefined,{} as never);
-    return JSON.stringify(runtime.generateImages.mock.calls.at(-1)?.[1]);
+it("uses only a selected manual preset, allows one-shot overrides and ignores legacy note keys",async()=>{
+  const {store,tool}=setup();
+  const items=Array.from({length:25},(_,i)=>({id:String(i),title:"风格"+i,prompt:"手绘要求"+i+"。"}));
+  const configure=(imagePrompts:typeof items)=>{
+    const nativeAi={imageModel:{provider:"fixture",model:"image"},imagePrompts,imageMemoryKeys:["a".repeat(64)]};
+    store.saveSettings({...store.getSettings(),nativeAi});
   };
-  const body=await run("first");
-  expect(body).toContain("米色留白");
-  expect(body).not.toMatch(/蓝色|采购预算|仅本机/u);
-  expect(await run("bypass",false)).not.toContain("米色留白");
-  document=approved+"改过";
-  expect(await run("modified")).not.toContain("米色留白");
-  document=approved;
-  store.saveSettings({...store.getSettings(),nativeAi:{imageModel}});
-  expect(await run("revoked")).not.toContain("米色留白");
-  expect(use).toHaveBeenCalledTimes(2);
+  const run=async(preset?:string)=>{
+    runtime.generateImages.mockResolvedValueOnce(response());
+    await tool.execute("call",{prompt:"画一间书店",preset},undefined,undefined,{} as never);
+    return runtime.generateImages.mock.calls.at(-1)?.[1].input[0].text;
+  };
+  configure(items);
+  expect(await run()).toBe("画一间书店");
+  expect(store.getSettings().nativeAi).not.toHaveProperty("imageMemoryKeys");
+  configure(items.map((p,i)=>({...p,isDefault:i===20})));
+  expect(await run()).toMatch(/^手绘要求20。.*画一间书店$/s);
+  expect(await run("24")).toMatch(/^手绘要求24。.*画一间书店$/s);
+  expect(await run("")).toBe("画一间书店");
+  expect(await run()).toContain("手绘要求20。");
+  await expect(tool.execute("missing",{prompt:"test",preset:"removed"},undefined,undefined,{} as never)).rejects.toThrow("Unknown image prompt");
+  expect(runtime.generateImages).toHaveBeenCalledTimes(5);
+});
+
+describe("configured image routes",()=>{
+ const openai={id:"em-image-direct",name:"OpenAI",model:"gpt-image-2.6-flare",protocol:"openai" as const,baseUrl:"https://api.openai.com/v1",apiKey:"fixture-only"};
+ const active={imageEnabled:true,imageModel:{provider:openai.id,model:openai.model},customImages:[openai]};
+ const run=(tool:ReturnType<typeof createImageGenerationTool>,options:Record<string,unknown>)=>tool.execute("call",{prompt:"draw",...options},undefined,undefined,{} as never);
+ it.each(["帮我生成一张海边日落的壁纸","画一张黄昏的海边"])("uses the configured default directly for %s", async prompt=>{
+   const {store,tool}=setup();
+   store.saveSettings({...store.getSettings(),nativeAi:active});
+   runtime.generateImages.mockResolvedValueOnce(response());
+   const update=vi.fn();
+   const result=await tool.execute("draw",{prompt,size:"1920×1080"},undefined,update,{} as never);
+   expect(runtime.getModelOfType).toHaveBeenCalledWith("image",openai.id,openai.model);
+   expect(runtime.generateImages).toHaveBeenCalledOnce();
+   expect(runtime.generateImages.mock.calls[0]?.[2].metadata.openaiImages.size).toBe("1920x1088");
+   expect(JSON.stringify(result.content)).toContain("1920x1088");
+   expect(update).not.toHaveBeenCalled();
+ });
+ it("supports asking for a batch then referring to the second output",async()=>{
+   const publish=vi.fn(async()=>{});
+   const {tool,store,root}=setup(publish);
+   store.saveSettings({...store.getSettings(),nativeAi:active});
+   runtime.generateImages.mockResolvedValueOnce({...response(),output:[...response().output,...response().output]}).mockResolvedValueOnce(response());
+   const result=await run(tool,{aspect_ratio:"16:9",count:2,output_path:"seaside"});
+   expect(publish.mock.calls).toMatchObject([[expect.any(String),"call",expect.anything(),expect.anything(),0],[expect.any(String),"call",expect.anything(),expect.anything(),1]]);
+   expect(result.details).toMatchObject({generatedImagePaths:["seaside.png","seaside-2.png"].map(f=>path.join(fs.realpathSync(root),f))});
+   expect(runtime.generateImages.mock.calls[0]?.[2].metadata.openaiImages).toMatchObject({size:"1536x864",n:2});
+   await run(tool,{prompt:"change the second to sunset",reference_paths:["seaside-2.png"],model:"gpt-image-2.6-sunburst"});
+   expect(runtime.getModelOfType).toHaveBeenLastCalledWith("image",openai.id,"gpt-image-2.6-sunburst");
+   expect(runtime.generateImages.mock.calls[1]?.[1].input[1].data).toBe(png.toString("base64"));
+ });
+ it("keeps partial results visible and identifies exactly how many files were saved",async()=>{
+   const {tool,store,root}=setup();
+   store.saveSettings({...store.getSettings(),nativeAi:active});
+   runtime.generateImages.mockResolvedValueOnce(response());
+   const result=await run(tool,{count:2,output_path:"pair"});
+   expect(result.isError).toBe(true);
+   expect(result.details).toMatchObject({generatedImagePaths:[path.join(fs.realpathSync(root),"pair.png")]});
+   expect(result.content[0]).toMatchObject({text:expect.stringContaining("Saved 1 of 2")});
+   expect(runtime.generateImages).toHaveBeenCalledOnce();
+   expect(result.usage).toEqual(response().usage);
+ });
+ it("blocks disabled stale tools and unsupported combinations before a charge",async()=>{
+   const {tool,store}=setup();
+   store.saveSettings({...store.getSettings(),nativeAi:active});
+   for(const opts of [{size:"1920x1080",aspect_ratio:"9:16"},{aspect_ratio:"0:1"},{format:"jpeg",background:"transparent"},{compression:80},{size:"100x200"},{mask_path:"no-file"},{format:"svg"},{provider:"missing"},{count:11},{frame_count:2},{mask_path:"a",markup_path:"b",reference_paths:["c"]}]){
+     await expect(run(tool,opts)).rejects.toThrow();
+   }
+   store.saveSettings({...store.getSettings(),nativeAi:{...active,imageEnabled:false}});
+   await expect(run(tool,{})).rejects.toThrow("disabled");
+   expect(runtime.generateImages).not.toHaveBeenCalled();
+ });
+ it("validates a transparent overlay and keeps it separate from the reference array",async()=>{
+   const {tool,store,root}=setup();
+   store.saveSettings({...store.getSettings(),nativeAi:active});
+   const {createCanvas}=await import("@napi-rs/canvas");
+   const canvas=createCanvas(8,8);
+   fs.writeFileSync(path.join(root,"overlay.png"),canvas.toBuffer("image/png"));
+   runtime.generateImages.mockResolvedValueOnce(response());
+   await run(tool,{reference_paths:["overlay.png"],markup_path:"overlay.png"});
+   const [,context,options]=runtime.generateImages.mock.calls[0]!;
+   expect(context.input).toHaveLength(2);
+   expect(options.metadata.openaiImages.markup.image_url).toMatch(/^data:image\/png/);
+ });
+});
+
+it("lists the default and alternate routes and looks up manual presets without exposing credentials",async()=>{
+ const {createImageCatalogTool}=await import("./image-generation-tool");
+ const {store,permission,root}=setup();
+ const custom={id:"em-image-example",name:"OpenAI",protocol:"openai" as const,model:"gpt-image-2.6-flare",baseUrl:"https://example.invalid",apiKey:"fixture-private-key"};
+ const settings={imageModel:{provider:"fixture",model:"image"},customImages:[custom],imagePrompts:[{id:"art",title:"水彩",prompt:"淡彩纸纹",isDefault:true}]};
+ store.saveSettings({...store.getSettings(),nativeAi:settings});
+
+ const tool=createImageGenerationTool(root,store,permission);
+ const api=Object.assign(runtime,{getAvailableOfType:vi.fn(async(_type:string,provider:string)=>[{id:provider==="fixture"?"image":custom.model,input:["text","image"]}])});
+ const result=await createImageCatalogTool(store).execute("list",{},undefined,undefined,{} as never);
+ expect(JSON.stringify(result.content)).toContain(custom.model);
+ expect(JSON.stringify(result.content)).not.toContain(custom.apiKey);
+ expect(api.getAvailableOfType).toHaveBeenCalledTimes(2);
+ runtime.generateImages.mockResolvedValueOnce(response());
+ await tool.execute("render",{provider:"openai",prompt:"draw"},undefined,undefined,{} as never);
+ expect(runtime.getModelOfType).toHaveBeenCalledWith("image",custom.id,custom.model);
+ expect(JSON.stringify(result.content)).toContain("水彩");
+ expect(JSON.stringify(result.content)).not.toContain("淡彩纸纹");
+ const detail=await createImageCatalogTool(store).execute("detail",{preset:"art"},undefined,undefined,{} as never);
+ expect(JSON.stringify(detail.content)).toContain("淡彩纸纹");
+ expect(runtime.generateImages.mock.calls[0]?.[1].input[0].text).toContain("淡彩纸纹");
 });

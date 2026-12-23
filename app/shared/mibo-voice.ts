@@ -67,7 +67,7 @@ export interface MiBoLiveSettings extends MiBoLiveProviderSettings {
   customVoices?:MiBoCustomVoice[];
 }
 export type MiBoLiveSettingsChange = {provider:MiBoLiveProvider;instanceId:string}&(
-  | {action:"save";apiKey:string;workspaceId?:string}
+  | {action:"save";apiKey:string;workspaceId?:string;addOnly?:true}
   | {action:"clear"}
   | {action:"select";model?:MiBoOpenAiLiveModel}
   | {action:"voice";voice:MiBoLiveVoice}

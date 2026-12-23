@@ -820,6 +820,13 @@ export class MintBotHandoff {
     return entry && {version:entry.version, status:entry.status};
   }
 
+  // Only the live execution can consume a newly committed instruction.
+  private readonly intakeListeners = new Map<string, () => void>();
+  watchIntake(runId: string, listener: () => void) {
+    this.intakeListeners.set(runId, listener);
+    return () => { if (this.intakeListeners.get(runId) === listener) this.intakeListeners.delete(runId); };
+  }
+
   append(id: string, execution: number, key: string, text: string, kind: Entry["kind"], disableWeb: boolean, requiredQuote?: string, expected?: number,
     source?: { projectId?: string; publicOnly: boolean; isolated?: boolean; day?: string; requiresReport?:boolean;reportPath?:string;materials?:string; answerTo?:string; originRequestId?:string; verificationTargets?:MintBotTaskRun["verificationTargets"]; sender?: "mibo" | "user" }) {
     const rows = this.rows();
@@ -848,6 +855,7 @@ export class MintBotHandoff {
     const origin = messageOrigin(row, source?.sender);
     (row.entries ??= []).push({ key, text, kind, disableWeb, requiredQuote, originRequestId:userOrigin(rows,source?.originRequestId), answerTo:source?.answerTo, verificationTargets:source?.verificationTargets, day: source?.day, materials: source?.materials, version: v, status: "pending", ...origin });
     this.commit(rows);
+    this.intakeListeners.get(run.runId)?.();
     return { version: v, status: "pending" as const };
   }
 

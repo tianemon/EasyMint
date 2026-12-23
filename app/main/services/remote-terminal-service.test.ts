@@ -234,6 +234,10 @@ describe("RemoteTerminalService", () => {
     const envelope = await receiveEvent(connection);
     expect(envelope.kind).toBe("event");
     expect(envelope.payload.channel).toBe("agent:context-summarizing");
+    service.forwardAppEvent({sequence:8,channel:"agent:provider-changed",data:{model:"new-default",apiKey:"never-forward"},emittedAt:Date.now()});
+    const changed = await receiveEvent(connection);
+    expect(changed.payload.channel).toBe("agent:provider-changed");
+    expect(changed.payload.data).toEqual({model:"new-default"});
     expect(envelope.payload.data).toMatchObject({ chatId: "chat-1", sessionId: "session-1", type: "compact" });
     connection.socket.close();
   });

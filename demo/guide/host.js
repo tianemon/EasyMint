@@ -9,6 +9,8 @@ export function install(scene, demo) {
   const { vals, settings, project, sessions, conv, start, model, sessionId } =
     responses(scene, demo);
   const studio = !!demo.prelude;
+  const imageSample = new URLSearchParams(location.search).get("sample")==="image";
+  const imagePath = "/demo/generated.png";
   const events = new Map();
   const fire = (key, ...data) => events.get(key)?.forEach((fn) => fn(...data));
   const paired = ![
@@ -114,6 +116,7 @@ export function install(scene, demo) {
       }
     },
   };
+  const botImages={enabled:true,source:"own",nativeAi:{},apiProviders:{current:null,configs:{}},catalog:{chat:[],image:[],relay:[]}};
   const profile = vals["mintBot.profile"];
   const appearance=chatAppearanceFixture(profile.style);
   let view = {
@@ -276,7 +279,18 @@ export function install(scene, demo) {
       "你连上哪台电脑了？",
       "烘焙室电脑在线。开启「操作项目」后，我就可以把工作交给这个项目的 Mint。",
     );
-  if (scene === "dispatch") reply(demo.request, demo.result);
+  if (scene === "dispatch" && imageSample) {
+    view.busy=true;
+    view.generatingImage="demo-image";
+    view.messages.push({role:"user",text:"画一张应用图标",ref:"q1",timestamp:start});
+    setTimeout(()=>{
+      view.busy=false;
+      delete view.generatingImage;
+      view.messages.push({role:"assistant",ref:"r1",timestamp:start+3000,text:"画好了。",files:[{id:"sample",path:"mibo-image-11111111-1111-4111-8111-111111111111.png"}]});
+      view.sequence++;
+      fire("mintBot.onChange");
+    },3600);
+  } else if (scene === "dispatch") reply(demo.request, demo.result);
   function pair(kind) {
     const bot = kind === "mibo";
     const key = bot
@@ -316,6 +330,34 @@ export function install(scene, demo) {
         type,
         ...payload,
       });
+    if(imageSample){
+      const event={toolName:"generate_image",toolCallId:"sample-image-"+nextSeq};
+      const input={prompt:text,size:"1080p",aspect_ratio:"9:16"};
+      let step=0;
+      const current={text,step(){
+        if(pending!==current)return false;
+        if(step===0){
+          stream("turn_start");stream("message_start",{timestamp:Date.now()});
+          stream("message",{blocks:[{type:"tool_use",id:event.toolCallId,name:event.toolName,input}],partial:false,stopReason:"toolUse"});
+          stream("tool_progress",{...event,toolArgs:input});
+        }else if(step===1){
+          stream("tool_done",event);
+          stream("tool_result",{...event,imagePath,content:"Saved image: "+imagePath,isError:false});
+        }else{
+          stream("message_start",{timestamp:Date.now()});
+          stream("message",{blocks:[{type:"text",text:"已生成示例图片。"}],partial:false,stopReason:"stop"});
+          stream("turn_end",{outcome:"completed",timestamp:Date.now()});
+          fire("agent.onExit",{runId:id.chatId});pending=undefined;
+          return false;
+        }
+        step++;
+        if(!turn.manual)setTimeout(current.step,step===1?5600:400);
+        return true;
+      }};
+      pending=current;
+      if(!turn.manual)setTimeout(current.step,150);
+      return id;
+    }
     if (studio && turn.manual) {
       const run = development({
         stream,
@@ -380,10 +422,20 @@ export function install(scene, demo) {
     return id;
   }
   const handlers = {
+    "assets.preview":(_,target)=>imageSample&&target.path===imagePath?{kind:"image",mime:"image/png",name:"generated.png",path:imagePath,url:"./appicon-light.png"}:null,
+    "agent.nativeAiModels":()=>({chat:[],image:[],relay:[]}),
     "settings.set": (key, value) => {
+      if(key==="nativeAi")settings.nativeAi={...settings.nativeAi,...value.changes};
       if (key === "apiProviders") settings.apiProviders = value;
       if (key === "setupComplete") settings.setupComplete = value;
     },
+    "mintBot.providers":()=>botImages.apiProviders,
+    "mintBot.importProvider":(_,id)=>{botImages.apiProviders.configs[id]={...settings.apiProviders.configs[id],apiKey:"",keyConfigured:true};},
+    "mintBot.hostWebSettings":()=>({instanceId,provider:"tavily",fetchProvider:"tavily",configured:{}}),
+    "mintBot.imageSettings":()=>structuredClone(botImages),
+    "mintBot.saveImageSettings":input=>Object.assign(input.changes?botImages.nativeAi:botImages,input.changes??input),
+    "mintBot.previewDelivery":()=>({kind:"image",mime:"image/png",name:"generated.png",url:"./appicon-light.png"}),
+    "mintBot.releaseDeliveryPreview":()=>true,
     "mintBot.saveAppearance":style=>{profile.style=style;fire("mintBot.onChange");return style;},
     "mintBot.open": () => fire("mintBot.onWorkspaceView", true),
     "mintBot.openSetupChat": () => {

@@ -39,7 +39,7 @@ export class FormAssistService {
       const reply = await runtime.completeSimple(model, {
         systemPrompt: FORM_ASSIST_SYSTEM_PROMPT,
         messages: [{ role: "user", content: request.prompt, timestamp: Date.now() }],
-      }, { signal: controller.signal, maxTokens: request.kind === "directory-name" ? 256 : 2048 });
+      }, { signal: controller.signal });
       controller.signal.throwIfAborted();
       if (reply.stopReason !== "stop") throw new Error(reply.errorMessage || `Form request ended: ${reply.stopReason}`);
       const text = reply.content.filter(block => block.type === "text").map(block => block.text).join("").trim();

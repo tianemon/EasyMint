@@ -298,7 +298,7 @@ export class MintBotInputs {
       .all(this.generation,owner).map(row => ({id:String(row.id),name:String(row.name),sha256:String(row.digest),owner})));
   }
 
-  registerFile(receipt: {id:string;owner:string;name:string;size:number;sha256:string}, sourceReceiptId?:string) {
+  registerFile(receipt: {id:string;owner:string;name:string;size:number;sha256:string}, sourceReceiptId?:string, generatedImage=false) {
     return this.use(db => {
       const prior=db.prepare("SELECT owner,path,digest FROM file_receipts WHERE id=?").get(receipt.id);
       if(prior && (prior.owner!==receipt.owner || prior.path!==receipt.name || prior.digest!==receipt.sha256)) throw new Error("文件回执冲突。");
@@ -315,6 +315,7 @@ export class MintBotInputs {
         db.prepare(`INSERT OR IGNORE INTO private_chat_file_content(id,generation,sha256)
           SELECT ?,generation,digest FROM office_publications WHERE id=? AND generation=? AND owner=? AND name=? AND digest=?`)
           .run(id,receipt.id,this.generation,receipt.owner,receipt.name,receipt.sha256);
+        if(generatedImage) db.prepare("INSERT OR IGNORE INTO private_chat_file_content(id,generation,sha256) VALUES (?,?,?)").run(id,this.generation,receipt.sha256);
         if(sourceReceiptId) db.prepare("INSERT OR IGNORE INTO private_chat_file_content(id,generation,sha256) SELECT ?,generation,sha256 FROM private_chat_file_content WHERE id=? AND generation=? AND sha256=?").run(id,sourceReceiptId,this.generation,receipt.sha256);
         // Only supersede the precise local receipt provided to send_file, in this very message.
         if(sourceReceiptId) db.prepare(`INSERT OR IGNORE INTO file_publication_sources(source_id,blob_id)

@@ -29,8 +29,9 @@ export async function createEnhancedReadTool(
     parameters: {
       ...native.parameters,
       properties: { ...native.parameters.properties,
-        documentOffset: { ...native.parameters.properties.offset, description: "Extracted document character offset. Reuse documentOffset from the previous result." },
-        pasteOffset: { ...native.parameters.properties.offset, description: "For an EM pasted-text attachment, resume from the previous nextOffset (UTF-16 index)." },
+        documentOffset: { ...native.parameters.properties.offset, description: "Zero-based character offset within an extracted document." },
+        maxChars: { type:"integer" as const,minimum:1,description:"Optional character count for pasted text or extracted documents." },
+        pasteOffset: { ...native.parameters.properties.offset, description: "Zero-based character offset for pasted text." },
       },
     },
     // 描述即能力契约：模型 100% 按描述判断工具边界。原生描述只写 text+images，
@@ -44,8 +45,8 @@ export async function createEnhancedReadTool(
       + `a clear error message and never produce garbled content. `
       + `For text files, output is truncated to 2000 lines or 50KB (whichever is hit first). `
       + `Use offset/limit for large files. When you need the full file, continue with offset until complete. `
-      + `For extracted documents, offset/limit select lines (offset starts at 1); for full text use documentOffset and continue with the returned documentOffset. `
-      + `For EM pasted-text attachments, the first read returns a chunk and nextOffset; continue using pasteOffset, even for a single long line.`,
+      + `For extracted documents, offset/limit select lines (offset starts at 1); omit range parameters for the full text. `
+      + `For EM pasted-text attachments, omit bounds for the full text or select a range with pasteOffset and maxChars.`,
     async execute(toolCallId: string, args: any, signal?: AbortSignal, onUpdate?: any, ctx?: any) {
       // 文档格式 → 抽取文本返回（路径可能是相对 cwd 的）
       const rawPath = typeof args?.path === "string" ? args.path : "";
@@ -56,7 +57,7 @@ export async function createEnhancedReadTool(
           : require("node:path").resolve(cwd, rawPath);
         pastedId = pastedTextIdForPath(absolute);
         if (pastedId && (args.pasteOffset !== undefined || (args.offset === undefined && args.limit === undefined))) {
-          const result = await pastedTextStore().read(pastedId, args.pasteOffset ?? 0);
+          const result = await pastedTextStore().read(pastedId, args.pasteOffset ?? 0,args.maxChars);
           return { content: [{ type: "text" as const, text: JSON.stringify(result) }] };
         }
         const result = await extractDocumentText(absolute, { fullText: true });
@@ -67,7 +68,7 @@ export async function createEnhancedReadTool(
             ? "\n(注:仅抽取到文字内容——图片/图表/版式等视觉信息不在其中;如需看图可让用户把相关页导出为图片或 PDF)"
             : "";
           let start = args.documentOffset ?? 0;
-          let size = 20_000;
+          let size = args.maxChars ?? Math.max(1,result.text.length);
           if (args.documentOffset === undefined && (args.offset !== undefined || args.limit !== undefined)) {
             const first = args.offset ?? 1;
             if (!Number.isSafeInteger(first) || first < 1 || (args.limit !== undefined && (!Number.isSafeInteger(args.limit) || args.limit < 1))) {
@@ -85,12 +86,11 @@ export async function createEnhancedReadTool(
                 const newline = result.text.indexOf("\n", end);
                 end = newline === -1 ? result.text.length : newline + 1;
               }
-              size = Math.min(size, end - start);
+              size = Math.max(1,Math.min(size, end - start));
             }
           }
           const page = pageToolText(result.text, start, size);
-          const more = page.nextOffset === undefined ? "" : `\n\n[后续正文可用 documentOffset=${page.nextOffset} 读取。]`;
-          return { content: [{ type: "text" as const, text: `Read document [${result.format}]\n` + page.text + visualNote + more }], details: { documentOffset: page.nextOffset, total: page.total } };
+          return { content: [{ type: "text" as const, text: `Read document [${result.format}]\n` + page.text + visualNote }], details: { documentOffset: page.nextOffset, total: page.total } };
         }
         if (result && !result.ok) {
           // 格式已知但解析失败 → 明确报错，让模型如实告知用户（不静默）

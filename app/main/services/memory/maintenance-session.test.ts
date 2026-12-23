@@ -258,20 +258,17 @@ it("rejects a stale provider response and an old generation without resending ch
   expect(restored.id).toBe(first.id);
 });
 
-it("batches by actual context size and carries excess across days without an extra wake-up or a second queue",async()=>{
+it("splits large batches without losing or duplicating rounds",async()=>{
   const f=await fixture();
   for(let i=0;i<15;i++)await f.capture("轮次 "+i+" "+("长对话".repeat(660)));
   vi.setSystemTime(clock(10,7));
   await f.service.pump();
-  expect(f.complete).toHaveBeenCalledTimes(4);
-  const pending=f.service.state().status.pending;
-  expect(pending).toBeGreaterThan(0);expect(pending).toBeLessThan(15);
-  expect(state().calls).toBe(4);
-  await f.service.pump();
-  expect(f.complete).toHaveBeenCalledTimes(4);
-  vi.setSystemTime(clock(11,7));
-  await f.service.pump();
+  expect(f.complete).toHaveBeenCalledTimes(2);
   expect(f.service.state().status.pending).toBe(0);
+  const body=JSON.stringify(f.complete.mock.calls.map(call=>call[1]));
+  for(let i=0;i<15;i++)expect(body.split("轮次 "+i+" "+("长对话".repeat(660)))).toHaveLength(2);
+  await f.service.pump();
+  expect(f.complete).toHaveBeenCalledTimes(2);
   expect(f.complete.mock.calls.every(row=>row[2]?.sessionId===state().id)).toBe(true);
 });
 
@@ -496,7 +493,7 @@ it("preserves chronology across switches and binds each reflection to its origin
 it("tracks committed growth and never reports a refused or invalid proposal as an update",async()=>{
   const f=await avatarFixture();
   await f.chat("maid","第一次聊天");
-  f.complete.mockResolvedValueOnce(call("update_personality",{portrait:"长".repeat(721)})).mockResolvedValueOnce(say("不修改"));
+  f.complete.mockResolvedValueOnce(call("update_personality",{edits:[{field:"portrait",before:"未存在的旧文字",after:"不要写入"}]})).mockResolvedValueOnce(say("不修改"));
   vi.setSystemTime(clock(10,5));await f.service.pump();
   expect(f.complete.mock.calls[1]![1].messages.at(-1)).toMatchObject({role:"toolResult",isError:true});
   expect(state().status).toBe("unchanged");
@@ -526,17 +523,18 @@ it("leaves room for a real lookup on a small model and appends the budget with t
   expect(getCurrentSystemPrompt(first!.messages)).toBe(getCurrentSystemPrompt(second!.messages));
   expect(getCurrentTools(first!.messages)).toEqual(getCurrentTools(second!.messages));
   expect(second!.messages.slice(0,first!.messages.length)).toEqual(first!.messages);
-  expect(JSON.stringify(second!.messages.at(-1))).toContain("nextOffset");
+  expect(JSON.stringify(second!.messages.at(-1))).not.toContain("nextOffset");
+  expect(JSON.stringify(second!.messages.at(-1))).toContain("11重写");
   expect(JSON.stringify(second!.messages.at(-1))).toContain("剩余 3 次");
   expect(f.service.state().status.pending).toBe(0);
 });
 
-it("can follow a reference into the omitted middle of a long message",async()=>{
+it("preserves the middle of a long message both in initial input and on explicit lookup",async()=>{
   const f=await fixture();
   await f.capture("开头"+"背景".repeat(840)+"蓝莓夹心的薄饼"+"背景".repeat(900));
   vi.setSystemTime(clock(10,5));await f.service.pump();
   const ref=state().sources[0]!.entryId;
-  expect(JSON.stringify(f.complete.mock.calls[0]![1].messages)).not.toContain("蓝莓夹心");
+  expect(JSON.stringify(f.complete.mock.calls[0]![1].messages)).toContain("蓝莓夹心");
   await f.capture("先读那次聊天的中间");
   f.complete.mockResolvedValueOnce(call("read_bot_history",{ref,offset:1400})).mockResolvedValueOnce(say("明白"));
   vi.setSystemTime(clock(11,5));await f.service.pump();
@@ -616,7 +614,7 @@ it("uses the same overview in portrait-only mode and never grants memory, discov
   const sent=f.complete.mock.calls[0]![1].messages;
   const tools=getCurrentTools(sent);
   expect(tools.map(tool=>tool.name)).toEqual(["memory","edit_memory","read_bot_history"]);
-  expect(tools[1]!.parameters).toHaveProperty("properties",{markdown:{type:"string",maxLength:420}});
+  expect(tools[1]!.parameters).toHaveProperty("properties",{markdown:{type:"string"}});
   expect(getCurrentSystemPrompt(sent)).toContain("结合已有记忆和新交流");
   expect(JSON.stringify(sent)).not.toContain("仅角色");
   expect(research).not.toHaveBeenCalled();

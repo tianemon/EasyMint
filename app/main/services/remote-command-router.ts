@@ -30,7 +30,7 @@ import { mobileUsageResult } from "./mobile-account-usage";
 import { THINKING_ORDER } from "../../shared/thinking-levels";
 import { cancellable } from "./form-assist-service";
 
-const textSchema = z.string().trim().max(100_000).default("");
+const textSchema = z.string().trim().default("");
 const permissionSchema = z.enum(["readonly", "standard", "full"]);
 const attachmentSchema = z.object({
   name: z.string().min(1).max(255),
@@ -120,6 +120,13 @@ export class RemoteCommandRouter {
       return { ok: true, projectId };
     }
     if (name === "session.list") return this.coordinator.listProjectSessions(requireProjectId(command));
+    if (name === "session.generatedImages") {
+      const projectId=requireProjectId(command),sessionId=requireSessionId(command);
+      const {callId}=z.object({callId:z.string().min(1).max(512)}).strict().parse(command.payload.data);
+      const {project}=await this.coordinator.requireSession(projectId,sessionId);
+      const {generatedImagePreviews}=await import("./remote-image-preview");
+      return generatedImagePreviews(project,sessionId,callId,()=>this.coordinator.getOpenProject(projectId).path===project.path);
+    }
     if (name === "session.snapshot") {
       return this.coordinator.getSessionSnapshot(requireProjectId(command), requireSessionId(command));
     }
@@ -188,7 +195,9 @@ export class RemoteCommandRouter {
       command.sessionId ?? null,
       permission,
       this.mainWindow,
-      typeof data.model === "string" ? data.model : undefined,
+      // An open phone view can predate a provider switch. Existing sessions use
+      // the host binding/cache. Explicit changes arrive via session.setModel.
+      !command.sessionId && typeof data.model === "string" ? data.model : undefined,
       false,
       attached.images.length ? attached.images : undefined,
       typeof data.thinkingLevel === "string" ? data.thinkingLevel : undefined,
@@ -365,7 +374,7 @@ export class RemoteCommandRouter {
     const projectId = requireProjectId(command);
     const sessionId = requireSessionId(command);
     const { project } = await this.coordinator.requireSession(projectId, sessionId);
-    const title = z.string().trim().min(1).max(200).parse(dataObject(command).title);
+    const title = z.string().trim().min(1).parse(dataObject(command).title);
     await renameSession(sessionId, title, project.path);
     broadcast("session:list-changed", { projectId, sessionId, action: "renamed" });
     return { ok: true };
@@ -400,7 +409,7 @@ export class RemoteCommandRouter {
     const projectId = requireProjectId(command);
     this.coordinator.getOpenProject(projectId);
     const request = z.object({
-      requestId:z.uuid(), prompt:z.string().max(100_000).refine(value=>!!value.trim()),
+      requestId:z.uuid(), prompt:z.string().refine(value=>!!value.trim()),
       model:z.string().min(1).max(256).optional(), thinkingLevel:z.enum(THINKING_ORDER),
     }).strict().parse(command.payload.data);
     if (this.promptRuns.has(deviceId)) throw new Error("已有提示词正在优化");

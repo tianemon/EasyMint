@@ -25,8 +25,10 @@ import { MintBotLayoutControls } from "./MintBotLayoutControls";
 import {MiBoBackgroundPersonalization} from "./MiBoBackgroundPersonalization";
 import {MiBoPersonalizationSettings} from "./MiBoInteraction";
 import { MintBotRoleButton } from "./MintBotRoleButton";
+import { MiBoImport, portableKey } from "./MiBoImport";
 import { MintBotLiveSettings } from "./MintBotLiveSettings";
 import { MiBoConnectionsSettings } from "./MiBoConnectionsSettings";
+import { NativeAiSettings } from "./NativeAiSettings";
 import { MintBotWebSettings } from "./MintBotWebSettings";
 import { ProviderList } from "./ProviderSettings";
 
@@ -301,6 +303,13 @@ function ModelSettings({ profile, instanceId }: { profile: MintBotProfile; insta
 
   return <>
     {error && <p role="alert">{error}</p>}
+    {instanceId && providers && api.importProvider && <MiBoImport target={instanceId} disabled={saving}
+      options={async()=>{
+        const source=(await window.electronAPI.settings.get()).apiProviders;
+        return Object.values(source?.configs ?? {}).filter(row=> !Object.hasOwn(providers.configs,row.id)
+          && row.authType!=="oauth" && portableKey(row.apiKey)).map(row=>({value:row.id,label:row.name+" · "+row.model}));
+      }}
+      apply={async id=>{await api.importProvider(instanceId,id);await reload();}}/>}
     <ProviderList apiProviders={providers} readSaved={api.providers} persist={persist} reload={reload} loadCatalog={api.providerCatalog} />
     <div className="mintbot-setting-field">
       <div className="em-setting-status-row"><label htmlFor="mintbot-settings-model">{uiText("ui.MintBot.model")}</label>{fieldStatus("model")}</div>
@@ -360,6 +369,7 @@ function SectionContent({section,profile,chooseStyle=false,reachable,canManage,c
       {section === "glow" && <MiBoComposerGlowSettings />}
       {section === "models" && (reachable && canManage ? <>
           <ModelSettings profile={profile} instanceId={instanceId} />
+          {instanceId && typeof window.electronAPI.mintBot.imageSettings==="function" && <NativeAiSettings key={instanceId} miBoInstance={instanceId} />}
           <MintBotWebSettings />
         </>
         : <p role="status">{uiText(reachable ? "mintbot.settingsNeedsManager" : "mintbot.linkOffline")}</p>)}

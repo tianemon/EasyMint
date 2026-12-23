@@ -1530,8 +1530,9 @@ it("recalls a delivered passage outside the recent-notice window by task and pag
       };
       const record = await read({ taskId: ids[0] });
       const first = await read({ noticeId: record.notices[0].noticeId });
-      const rest = await read({ noticeId: record.notices[0].noticeId, resultOffset: first.nextResultOffset });
-      recovered = first.result + rest.result;
+      const rest = await read({ noticeId: record.notices[0].noticeId, resultOffset: 14000 });
+      expect(rest.result).toBe(fullText.slice(14000));
+      recovered = first.result;
     } },
   }));
   await call("send", { text: "之前第一份调查的限制是什么？" });
@@ -2530,7 +2531,9 @@ it("reuses a research journal after multiple reads when only its own evidence is
           try { await dispatch.execute("rejected", {...args,materialRefs},undefined,undefined,{} as never); }
           catch (error) { rejected.push(String(error)); }
         }
-        await dispatch.execute("reuse", {...args,materialRefs:["read-a"]},undefined,undefined,{} as never);
+        const refs=Array.from({length:9},(_,i)=>"verified-read-"+i);
+        for (const ref of refs) await read.execute(ref,{noticeId:first.id},undefined,undefined,{} as never);
+        await dispatch.execute("reuse", {...args,materialRefs:refs},undefined,undefined,{} as never);
       } else workerInput = input;
       messages.push({role:"assistant", content:"已经核对。", stopReason:"stop"});
     }}};
@@ -3457,7 +3460,7 @@ it("exposes a direct chat performance on each capable turn, including a changed 
       const ticket={id:randomUUID(),persona:"free",protocol:2,emotions:true,props:true};
       await call("send",{text,petTicket:ticket},undefined,client.id);
       await vi.waitFor(()=>expect(observed).toHaveLength(i+1));
-      expect(observed[i]).toMatchObject({text:expect.stringContaining(text),prompt:expect.stringContaining("直接用 mibo_perform"),
+      expect(observed[i]).toMatchObject({text:expect.stringContaining(text),prompt:expect.not.stringContaining("直接用 mibo_perform"),
         description:expect.stringContaining(action),accepted:{accepted:true}});
       expect(sendPet).toHaveBeenNthCalledWith(i+1,client.id,{ticket,performance:{steps:[{action}]}},expect.any(AbortSignal));
       await vi.waitFor(async()=>expect((await call("view",undefined,undefined,client.id) as MintBotView).busy).toBe(false));
@@ -3561,4 +3564,36 @@ it("routes device_exec and rejects silent save_file redirection using the authen
     expect(readdirSync(fixture.documents)).toEqual([]);
     expect(sendMessage).not.toHaveBeenCalled();
   } finally {fixture.directory=previous;fixture.documents=previousDocs;}
+});
+
+it("offers MiBo image generation on the private turn and withdraws access independently of project tools", async () => {
+  const client = { id: randomUUID(), label:"image test", online:true };
+  const imageStore = {getSettings:()=>({nativeAi:{imageModel:{provider:"image",model:"image"}}})} as unknown as import("./store").Store;
+  let available = true;
+  const seen: ToolDefinition[][] = [];
+  const prompts:string[]=[];
+  fixture.create.mockImplementation(async ({ customTools,resourceLoader }: {customTools:ToolDefinition[];resourceLoader:{turnPrompt:string}}) => ({
+    session:{messages:[], async prompt(){seen.push(customTools);prompts.push(resourceLoader.turnPrompt);}},
+  }));
+  const home=fixture.directory;
+  fixture.directory=path.join(home,"image-host");
+  mkdirSync(botRoot(),{recursive:true});
+  try{
+    await startHost(undefined,undefined,{hostRuntime:{hosting:"standalone",listenScope:"network",platform:"linux"},
+      enabled:()=>false, emit:()=>{}, imageStore:()=>available?imageStore:undefined,
+      devices:{list:()=>[client],get:id=>id===client.id?client:undefined}});
+    await call("send",{text:"画一张夜景"},undefined,client.id);
+    await vi.waitFor(()=>expect(seen).toHaveLength(1));
+    expect(prompts[0]).not.toContain("generate_image");
+    const tool=seen[0]!.find(t=>t.name==="generate_image")!;
+    expect(tool.parameters).toHaveProperty("properties.reference_ids");
+    expect(tool.parameters).not.toHaveProperty("properties.reference_paths");
+    expect(seen[0]!.some(t=>t.name==="list_image_models")).toBe(true);
+    available=false;
+    await expect(tool.execute("late",{prompt:"夜景"},undefined,undefined,{} as never)).rejects.toThrow();
+    await call("send",{text:"换成日出"},undefined,client.id);
+    await vi.waitFor(()=>expect(seen).toHaveLength(2));
+    expect(prompts[1]).not.toContain("generate_image");
+    expect(seen[1]!.some(t=>t.name==="generate_image"||t.name==="list_image_models")).toBe(false);
+  }finally{fixture.directory=home;}
 });

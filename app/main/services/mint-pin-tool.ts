@@ -24,11 +24,11 @@ export function createMintPinTool(manager: SessionManager, cwd: string) {
   }
   const tool: ToolDefinition = {
     name:"conversation_pin",label:"会话钉住",
-    description:"仅在本 Mint 会话内操作便签。需要用户决定的内容、应持续关注的报告可主动钉住；用户要求时也可使用。list 返回本会话助手回复和所有已有便签的 ID、标题与贴边状态；reply 钉住指定助手回复；next_reply 预约钉住本轮即将写出的最终答复，不另发一条；checklist 创建独立的可勾选清单，只列必须由用户确认或实测的短条目；贴合实际功能的实测步骤和通过标准放在本轮正文。reply、next_reply 或 checklist 可选 edge=left/right，新便签直接收成左侧或右侧贴边标签；省略则展开。dock 使用 pinId 收起或移动已有便签，可选 edge 指定方向（默认沿用已有方向，否则靠右），无需重新钉住。read 用 pinId 读取独立副本；edit 用 pinId、revision 修改已有便签的 title、content 或清单 rows，不改原消息。rows 是完整有序列表，保留项传原 id 和 text，新增只传 text，省略的项会移除；不改变留存项的勾选。check 设置单项状态，不代替实际操作或授权。",
+    description:"仅在本 Mint 会话内操作便签。需要用户决定的内容、应持续关注的报告可主动钉住；用户要求时也可使用。list 可用 query 检索助手回复全文，limit 指定预览条数（默认最近 25 条），返回匹配的回复预览和所有已有便签的 ID、标题与贴边状态；reply 钉住指定助手回复；next_reply 预约钉住本轮即将写出的最终答复，不另发一条；checklist 创建独立的可勾选清单，只列必须由用户确认或实测的短条目；贴合实际功能的实测步骤和通过标准放在本轮正文。reply、next_reply 或 checklist 可选 edge=left/right，新便签直接收成左侧或右侧贴边标签；省略则展开。dock 使用 pinId 收起或移动已有便签，可选 edge 指定方向（默认沿用已有方向，否则靠右），无需重新钉住。read 用 pinId 读取独立副本；edit 用 pinId、revision 修改已有便签的 title、content 或清单 rows，不改原消息。rows 是完整有序列表，保留项传原 id 和 text，新增只传 text，省略的项会移除；不改变留存项的勾选。check 设置单项状态，不代替实际操作或授权。",
     parameters:{type:"object",properties:{action:{type:"string",enum:["list","reply","next_reply","checklist","check","dock","read","edit"]},entryId:{type:"string"},pinId:{type:"string"},
       revision:{type:"integer",minimum:0},content:{type:"string"},
       rows:{type:"array",items:{type:"object",properties:{id:{type:"string"},text:{type:"string"}},required:["text"],additionalProperties:false}},
-      itemId:{type:"string"},checked:{type:"boolean"},title:{type:"string"},edge:{type:"string",enum:["left","right"],description:"新建时贴边，或 dock 时指定目标边缘"},items:{type:"array",items:{type:"string"}},before:{type:"string",description:"list 翻页，以此助手回复 ID 为上界"}},required:["action"],additionalProperties:false} as ToolDefinition["parameters"],
+      itemId:{type:"string"},checked:{type:"boolean"},title:{type:"string"},edge:{type:"string",enum:["left","right"],description:"新建时贴边，或 dock 时指定目标边缘"},items:{type:"array",items:{type:"string"}},query:{type:"string"},limit:{type:"integer",minimum:1},before:{type:"string",description:"list 翻页，以此助手回复 ID 为上界"}},required:["action"],additionalProperties:false} as ToolDefinition["parameters"],
     async execute(_id, args:Record<string,unknown>) {
       assertOwner();
       const edge=args.edge;
@@ -38,9 +38,15 @@ export function createMintPinTool(manager: SessionManager, cwd: string) {
         case "list": {
           const all=replies(); const end = args.before === undefined ? all.length : all.findIndex(r=>r.id===args.before);
           if(end<0) throw new Error("未找到本会话回复");
-          const start=Math.max(0,end-25), page=all.slice(start,end);
+          const term=String(args.query??"").trim().toLowerCase();
+          const matches=all.slice(0,end).filter(r=>!term||r.text.toLowerCase().includes(term));
+          const start=Math.max(0,matches.length-Number(args.limit??25)), page=matches.slice(start);
           const pins=getPins(owner);
-          result={replies:page.map(r=>({entryId:r.id,preview:r.text.slice(0,220)})),before:start? page[0]?.id:undefined,pins:pins.map(p=>({pinId:p.id,revision:p.revision??0,title:p.title,minimized:!!p.minimized,edge:p.edge})),checklists:pins.filter(p=>p.checklist).map(p=>({pinId:p.id,title:p.title,items:p.checklist!.items}))};break;
+          const previews=page.map(r=>{
+            const from=Math.max(0,r.text.toLowerCase().indexOf(term)-60);
+            return {entryId:r.id,preview:r.text.slice(from,from+Math.max(220,term.length+60))};
+          });
+          result={replies:previews,before:start? page[0]?.id:undefined,pins:pins.map(p=>({pinId:p.id,revision:p.revision??0,title:p.title,minimized:!!p.minimized,edge:p.edge})),checklists:pins.filter(p=>p.checklist).map(p=>({pinId:p.id,title:p.title,items:p.checklist!.items}))};break;
         }
         case "read": {
           const p = getPins(owner).find(pin=>pin.id===args.pinId);

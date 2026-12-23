@@ -83,7 +83,7 @@ export function bindWorkerToolset(host: {
       if (name !== returnTool && effectiveProfile(host.role, host.getMode()) === "project-read") {
         if (name === "read" || name === "ls") {
           const requested = typeof input.path === "string" ? input.path : ".";
-          const target = await realpath(await resolvePiReadTarget(name, requested, host.cwd));
+          const target = await realpath(await resolvePiReadTarget(requested, host.cwd, context.signal));
           if (!directory || !isWithin(directory.cwd, target)) return { behavior: "deny", message: "只读角色只能检查本次绑定的项目。" };
           boundPath = target;
           input = { ...input, path: target };

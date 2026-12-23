@@ -36,7 +36,7 @@ export const miboChatMethods = [
   "list-todos", "mutate-todo", "mark-read", "set-user-reaction", "set-pin", "set-pin-checklist", "set-pin-check-item", "save-appearance", "save-profile", "view", "history-page", "models", "add-attachments", "attachment-image", "sent-attachment-images",
   "remove-attachment", "send", "stop-reply", "topics", "topic", "follow-ups", "follow-up-settings", "refresh-tasks", "open-delivery", "delivery-info", "tasks", "session-directory",
   "follow-session", "task-hold", "task-conversation", "task-input", "task-runs", "stop-task", "read-memory", "save-memory",
-  "providers", "save-providers", "provider-catalog", "copy-provider", "host-web-settings", "save-host-web-settings",
+  "image-settings","save-image-settings","providers", "save-providers", "provider-catalog", "copy-provider", "host-web-settings", "save-host-web-settings",
   ...miboConnectionMethods,
   "voice-alpha-history", "voice-alpha-mode", "voice-alpha-input", "voice-alpha-reply", "voice-mobile",
 ] as const;

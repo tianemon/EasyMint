@@ -22,7 +22,7 @@ export async function sendProjectInput(client: RemoteClientLike, input: {
   }
   const result = await client.command<{ sessionId: string }>('session.send', {
     projectId, sessionId,
-    data: { text, attachments, permissionMode: permission, thinkingLevel: thinking, ...(model ? { model } : {}) },
+    data: { text, attachments, permissionMode: permission, thinkingLevel: thinking, ...(!sessionId && model ? { model } : {}) },
   });
   return result.sessionId;
 }

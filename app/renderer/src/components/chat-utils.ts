@@ -8,7 +8,7 @@ import { toolPresentation } from "@shared/tool-presentation";
 import { uiText, appMessage } from "../lib/i18n";
 import type { StreamEntry, TextEntry } from "./StreamPanel";
 import { IMAGE_PARTIAL_PATH_NOTE, IMAGE_PATH_ONLY_NOTE } from "@shared/image-context";
-import { isPastedTextPath, LEGACY_PASTED_TEXT_NOTE, PASTED_TEXT_NOTE } from "@shared/pasted-text";
+import { isPastedTextPath, LEGACY_PASTED_TEXT_NOTE, PRIOR_PASTED_TEXT_NOTE, PASTED_TEXT_NOTE } from "@shared/pasted-text";
 import { inlineImages, inlineImageSrc, viewedInlineImages, type InlineImage } from "@shared/inline-images";
 import { updateNestedCalls, type NestedToolCalls, type NestedToolEvent } from "@shared/nested-calls";
 
@@ -32,7 +32,7 @@ export function toolResultEntry(
     toolCallId?: string; toolName?: string; content?: string; isError?: boolean;
     nestedCalls?: NestedToolCalls;
     presentation?: Extract<StreamEntry, { kind: "tool_result" }>["presentation"];
-    durationMs?: number; imagePath?: string; timestamp?: number;
+    durationMs?: number; imagePath?: string; imagePaths?: string[]; timestamp?: number;
     images?: InlineImage[]; imageCount?: number;
   },
   source?: string,
@@ -47,6 +47,7 @@ export function toolResultEntry(
     presentation: event.presentation,
     durationMs: event.durationMs,
     imagePath: event.imagePath,
+    ...(event.imagePaths?.length?{imagePaths:event.imagePaths}:{}),
     ...(event.images?.length ? { images: event.images } : {}),
     ...(event.imageCount ? { imageCount: event.imageCount } : {}),
     timestamp: event.timestamp ?? Date.now(),
@@ -223,7 +224,7 @@ export function projectUserChatText(source: string) {
   const { attaches, cleanText } = parseAttachMarkers(visible);
   const withoutImageNotes = cleanText.replace(IMAGE_PATH_ONLY_NOTE, "").replace(IMAGE_PARTIAL_PATH_NOTE, "");
   const text = attaches.some(file => isPastedTextPath(file.path))
-    ? withoutImageNotes.replace(PASTED_TEXT_NOTE, "").replace(LEGACY_PASTED_TEXT_NOTE, "") : withoutImageNotes;
+    ? withoutImageNotes.replace(PASTED_TEXT_NOTE, "").replace(PRIOR_PASTED_TEXT_NOTE, "").replace(LEGACY_PASTED_TEXT_NOTE, "") : withoutImageNotes;
   return {
     attaches,
     text: text.trim(),
@@ -354,6 +355,7 @@ export function mapSessionMessages(msgs: Array<{ type: string; uuid?: string; me
         kind: "tool_result", toolUseId: tm.toolCallId || "", name: tm.toolName, content, isError: !!tm.isError, timestamp: ts, source: "chat",
         nestedCalls: tm.nestedCalls, durationMs: tm.durationMs,
         presentation: toolPresentation(content, tm.details, !!tm.isError),
+        imagePaths: (tm.details as {generatedImagePaths?:string[]}|undefined)?.generatedImagePaths,
         imagePath: (tm.details as { generatedImagePath?: string } | undefined)?.generatedImagePath,
         ...(images.length ? { images, imageCount: images.length } : {}),
       };

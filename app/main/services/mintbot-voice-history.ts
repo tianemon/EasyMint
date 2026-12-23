@@ -104,7 +104,7 @@ export function voiceHistory(directory:string,generation:string) {
     if(!existsSync(file))return false;
     const record=read(file);
     if(!record.completed||!record.fragments.length||record.summary||!summary.trim())return false;
-    save(file,{...record,summary:summary.trim().slice(0,650)});
+    save(file,{...record,summary:summary.trim()});
     return true;
   }
   function filenames(){
@@ -130,8 +130,7 @@ export function voiceHistory(directory:string,generation:string) {
   function rows(until:number,hasCanonical:(requestId:string)=>boolean=()=>false,closedOnly=false,calls=records()) {
     return calls.flatMap(call=>callRows(call,until,hasCanonical,closedOnly)).sort(chronological);
   }
-  function recentRowsFor(owner:string|undefined,until:number,hasCanonical:(requestId:string)=>boolean,limit:number) {
-    if(limit<=0)return [];
+  function* closedCalls(owner:string|undefined,until:number,oldest:()=>number) {
     const names=filenames(), present=new Set(names);
     for(const name of seedBounds.keys())if(!present.has(name))seedBounds.delete(name);
     const candidates:SeedFile[]=[];
@@ -152,19 +151,38 @@ export function voiceHistory(directory:string,generation:string) {
     // the original end-time and traversal-order tiebreakers still apply.
     const upper=(file:SeedFile)=>Math.min(until,file.bounds?.last??Infinity);
     candidates.sort((a,b)=>upper(b)-upper(a));
-    let latest:{row:SeedRow;position:number}[]=[];
     for(const file of candidates){
-      if(latest.length===limit&&upper(file)<latest[0]!.row.timestamp)break;
+      if(upper(file)<oldest())break;
       let call:Stored;
       try{call=read(path.join(root,file.filename));}catch{continue;}
       const actual=bounds(call);
       seedBounds.set(file.filename,{key:file.key,bounds:actual});
       if(!actual || owner&&owner!==actual.owner || actual.first>until ||
-        latest.length===limit&&actual.last<latest[0]!.row.timestamp)continue;
+        actual.last<oldest())continue;
+      yield {call,file};
+    }
+  }
+  function recentRowsFor(owner:string|undefined,until:number,hasCanonical:(requestId:string)=>boolean,limit:number) {
+    if(limit<=0)return [];
+    let latest:{row:SeedRow;position:number}[]=[];
+    for(const {call,file} of closedCalls(owner,until,()=>latest.length===limit?latest[0]!.row.timestamp:-Infinity)){
       const added=callRows(call,until,hasCanonical,true).map(row=>({row,position:file.position}));
       if(added.length)latest=[...latest,...added].sort((a,b)=>chronological(a.row,b.row)||a.position-b.position).slice(-limit);
     }
     return latest.map(({row})=>row);
+  }
+  // The cutoff is supplied by the merged conversation, never by file or fragment count.
+  function conversationRows(owner:string|undefined,until:number,hasCanonical:(requestId:string)=>boolean,
+    covered:ReadonlySet<string>,windowStart:(rows:SeedRow[])=>number){
+    const rows:SeedRow[]=[];
+    let from=windowStart(rows);
+    for(const {call,file} of closedCalls(owner,until,()=>from)){
+      const added=callRows(call,until,hasCanonical,true).filter(row=>!covered.has(voiceRowKey(row)));
+      if(!added.length)continue;
+      rows.push(...added);
+      if(file.bounds)from=windowStart(rows.sort(chronological));
+    }
+    return rows.sort(chronological);
   }
   function calls(owner?:string) {
     return records().filter(call=>(!owner||call.owner===owner)&&(call.fragments.length||(call.completed&&call.mediaStarted!==undefined))).map(call=>{
@@ -204,7 +222,7 @@ export function voiceHistory(directory:string,generation:string) {
           // Old archives already have durable first-arrival stamps. Treat fragments
           // received strictly after finalization as legacy supplements, without migrating files.
           supplementAt:row.supplementAt??(row.ingestedAt!==undefined&&row.ingestedAt>end?row.ingestedAt:undefined)}:{...row,liveSuffix:true as const})
-        .filter(row=>voiceProjectionTime(row)<=until).slice(ready?0:-24);
+        .filter(row=>voiceProjectionTime(row)<=until);
     }).sort(chronological);
   }
   function requestContext(requestId:string,until:number,hasCanonical:(id:string)=>boolean,owner?:string,boundCall?:BoundCall) {
@@ -216,13 +234,13 @@ export function voiceHistory(directory:string,generation:string) {
   function rowsFor(owner:string|undefined,until:number,hasCanonical:(requestId:string)=>boolean){
     return rows(until,hasCanonical,true,owner?records().filter(call=>call.owner===owner):undefined);
   }
-  return {append,rows,rowsFor,recentRowsFor,calls,call,completeSummary,requestContext,modelRows,isHandoff,callHandoff};
+  return {append,rows,rowsFor,recentRowsFor,conversationRows,calls,call,completeSummary,requestContext,modelRows,isHandoff,callHandoff};
 }
 type Row=ReturnType<ReturnType<typeof voiceHistory>["rows"]>[number] & {writtenReceipt?:true};
 export function withVoiceReceipts(rows:Row[],published:{operation:string;callId:string;lineId:string;text:string;timestamp:number}[]):Row[]{
   if(!published.length)return rows;
   return [...rows,...published.map(p=>({id:"written/"+p.operation,callId:p.callId,role:"assistant" as const,mirrored:false,
-    writtenReceipt:true as const,start:0,end:0,timestamp:p.timestamp,text:JSON.stringify(p.lineId==="pi/"+p.operation?{speaker:"assistant",channel:"text",purpose:"new-written-deliverable",excerpt:p.text.slice(0,160)}:{speaker:"assistant",channel:"voice",purpose:"publish-spoken-quote",sourceLine:p.lineId,excerpt:p.text.slice(0,160)})}))]
+    writtenReceipt:true as const,start:0,end:0,timestamp:p.timestamp,text:JSON.stringify(p.lineId==="pi/"+p.operation?{speaker:"assistant",channel:"text",purpose:"new-written-deliverable",excerpt:p.text}:{speaker:"assistant",channel:"voice",purpose:"publish-spoken-quote",sourceLine:p.lineId,excerpt:p.text})}))]
     .sort((a,b)=>a.timestamp-b.timestamp);
 }
 /** Preserve who spoke and on which channel; archived speech never becomes a fresh request or a tool receipt. */
@@ -294,4 +312,13 @@ export function mergeVoiceChronology(messages:Context, rows:readonly Row[], befo
   }
   if(before!==undefined)emitBefore(before);
   return result;
+}
+
+export function coveredVoiceRows(branch:ReturnType<AgentSession["sessionManager"]["getBranch"]>){
+  return new Set(branch.flatMap(entry=>{
+      if(entry.type==="custom" && entry.customType==="mibo-voice-coverage" && Array.isArray(entry.data))return entry.data.filter((v):v is string=>typeof v==="string");
+      if(entry.type!=="compaction" || !entry.details || typeof entry.details!=="object")return [];
+      const refs=(entry.details as {miboVoiceCoverage?:unknown}).miboVoiceCoverage;
+      return Array.isArray(refs)?refs.filter((id):id is string=>typeof id==="string"):[];
+    }));
 }

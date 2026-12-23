@@ -41,6 +41,23 @@ const message=(id:string,parentId:string|null,role:string,text:string,timestamp:
   type:"message",id,parentId,timestamp:iso(timestamp),message:{role,content:text,stopReason:"stop",timestamp}});
 const marker=(id:string,parentId:string|null,request:string,timestamp:number)=>({type:"custom",customType:"mintbot-input",data:request,id,parentId,timestamp:iso(timestamp)});
 
+it("previews common hits and recovers every full message through its ref",async()=>{
+  const f=fixture();
+  for(let i=0;i<25;i++)f.add("p"+i,"x".repeat(3000)+"项目"+i,instant-100+i);
+  f.add("now","查找",instant);
+  const ask=await f.tool();
+  const first=await ask({action:"search",query:"项目"});
+  expect(first.matches).toHaveLength(10);
+  expect(first.hasMore).toBe(true);
+  const hit=first.matches[0];
+  expect(hit.text).toContain("项目24");
+  expect(hit.truncated).toBe(true);
+  expect((await ask({action:"read",ref:hit.ref,around:0})).match.text).toBe("x".repeat(3000)+"项目24");
+  const more=await ask({action:"search",query:"项目",cursor:first.nextCursor,limit:20});
+  expect(more.matches).toHaveLength(15);
+  expect(more.hasMore).toBe(false);
+});
+
 it("pages through a search budget without reading the full inputs table and freezes its boundary across later requests",async()=>{
   const f=fixture();
   f.add("seed","needle",instant-1000);
@@ -50,14 +67,11 @@ it("pages through a search budget without reading the full inputs table and free
   f.add("now","search",instant);
   const windows=vi.spyOn(f.inputs,"historyWindow");
   const ask=await f.tool(), first=await ask({action:"search",query:"needle"});
-  expect(first).toMatchObject({matches:[],scanned:500,hasMore:true});
+  expect(first.matches.map((m:{text:string})=>m.text)).toEqual(["needle"]);
+  expect(first.scanned).toBeGreaterThan(500);
+  expect(first.hasMore).toBe(false);
   f.add("late","needle later",instant);
-  f.add("second","next page",instant+1);
-  const later=await f.tool("second",instant+1);
-  const rest=await later({action:"search",query:"needle",cursor:first.nextCursor});
-  expect(rest.matches.map((m:{text:string})=>m.text)).toEqual(["needle"]);
-  expect(rest.hasMore).toBe(false);
-  await expect(later({action:"search",query:"different",cursor:first.nextCursor})).rejects.toThrow("当前可见查询");
+  expect((await ask({action:"search",query:"needle"})).matches).toEqual(first.matches);
   expect(windows).toHaveBeenCalled();expect(windows.mock.calls.every(([limit])=>limit<=501)).toBe(true);
 });
 
@@ -96,7 +110,7 @@ it("reads legacy turns without writing their journal; supports local calendar da
   f.writeJournal([message("old",null,"user","legacy question",before),message("r","old","assistant","answer legacy "+ "长".repeat(6500),before+1)],1);
   const bytes=readFileSync(f.journal);f.add("now","query",instant);const ask=await f.tool();
   const first=await ask({action:"latest"});expect(first.answered).toBe(true);expect(first.messages).toHaveLength(2);
-  expect(first.messages[1]).toMatchObject({truncated:true,charOffset:0,nextCharOffset:800});
+  expect(first.messages[1]).toMatchObject({truncated:false,charOffset:0});
   const hit=await ask({action:"read",ref:first.messages[1].ref,charOffset:6000});expect(hit.match.text).toHaveLength(514);
   expect(hit.before[0].text).toBe("legacy question");expect(hit.match.truncated).toBe(true);
   expect((await ask({action:"search",day:"2026-11-30",query:"legacy"})).matches).toHaveLength(2);
@@ -118,7 +132,8 @@ it("uses receipt names and keeps unindexed legacy Pi messages on the active bran
 
 it("enumerates more than one delivery page and enforces the original persisted cutoff",async()=>{
   const f=fixture();f.published(14);f.add("now","look up",instant,"done",undefined,11);const ask=await f.tool();
-  const one=await ask({action:"deliveries"}),two=await ask({action:"deliveries",cursor:one.nextCursor});
+  const all=await ask({action:"deliveries"});expect(all.matches).toHaveLength(11);
+  const one=await ask({action:"deliveries",limit:8}),two=await ask({action:"deliveries",cursor:one.nextCursor});
   expect([...one.matches,...two.matches].map(m=>m.sequence)).toEqual([11,10,9,8,7,6,5,4,3,2,1]);
   expect(two.hasMore).toBe(false);expect((await ask({action:"read",ref:two.matches[2].ref})).match.text).toBe("report 1");
   f.inputs.clearHistory();expect(f.inputs.getHistoryInput("now",{at:instant,throughRow:Number.MAX_SAFE_INTEGER})).toBeUndefined();
@@ -335,7 +350,7 @@ it("keeps exact published blocks, references, quotes, receipts and pins after tw
   expect(await t.replyCount()).toBe(3);
   expect((await t.pinnedReplies())[0]).toEqual(prior.messages[1]);
   expect(await t.hasDelivery(oldRef,receipt.id)).toBe(true);
-  expect(await t.quoteTarget(oldRef,999)).toMatchObject({ref:oldRef,originalRequestId:request,truncated:true});
+  expect(await t.quoteTarget(oldRef,999)).toMatchObject({ref:oldRef,originalRequestId:request,text:expect.stringContaining("原文末尾")});
   expect((await t.topicPage([{kind:"request",ref:request}],{limit:5})).messages).toEqual(prior.messages.slice(0,2));
   const last=await t.page(1);
   const mid=await t.pageBefore(last.messages[0].ref,2);
@@ -345,8 +360,7 @@ it("keeps exact published blocks, references, quotes, receipts and pins after tw
   const hit=(await ask({action:"search",query:"原文末尾"})).matches[0];
   expect(hit.ref).toBe(oldRef);
   const read=await ask({action:"read",ref:oldRef,around:2});
-  const rest=await ask({action:"read",ref:oldRef,charOffset:read.match.nextCharOffset});
-  expect(read.match.text+rest.match.text).toBe(blocks.join("\n"));
+  expect(read.match.text).toBe(blocks.join("\n"));
   expect(read.after.map((m:{text:string})=>m.text)).toEqual(["第二条","中间卷"]);
   expect(read.before[0].text).toBe("原始问题");
   expect((await ask({action:"search",query:"private-"})).matches).toEqual([]);
@@ -360,7 +374,7 @@ it("does not activate abandoned stages and keeps a frozen search cursor across t
   f.writeJournal([...rows,message("abandoned","r15","assistant","abandoned text",instant-1)]);
   await f.timeline.prepareArchive({volumeId:"aborted",originalFile:f.journal,retainedIds:[]});
   f.writeJournal(rows);
-  const ask=await f.tool(), first=await ask({action:"search",query:"needle"});
+  const ask=await f.tool(), first=await ask({action:"search",query:"needle",limit:8});
   await f.timeline.prepareArchive({volumeId:"committed",originalFile:f.journal,retainedIds:rows.slice(11).map(row=>row.id)});
   f.writeJournal([volume("start","committed","committed"),{...rows[11],parentId:"start"},...rows.slice(12)]);
   const rest=await ask({action:"search",query:"needle",cursor:first.nextCursor});
@@ -415,6 +429,7 @@ it("keeps an older fixed reminder visible and searchable when its journal volume
   expect(appendMintBotFixedReminder(manager, {runId:"fixed",scheduledAt:instant,text})).toBe(id);
   const before = await f.timeline.page();
   expect(before.messages.map(message=>message.text)).toEqual(["稍后提醒我。",text]);
+  expect((await f.timeline.voiceTail(Date.now()+500)).messages.map(m=>m.text)).toEqual(["稍后提醒我。"]);
   expect(await f.timeline.channelReceiptIds()).toEqual(["channel"]);
 
   await f.timeline.prepareArchive({volumeId:"fixed-reminder",originalFile:f.journal,retainedIds:[]});
@@ -451,9 +466,7 @@ it("searches multiple archived pages within one bounded tool call, resumes and h
   f.writeJournal([volume("start","multi")]);
   const ask=await f.tool();
   const first=await ask({action:"search",query:"finding"});
-  expect(first).toMatchObject({scanned:4000,hasMore:true,matches:[{text:"middle finding"}]});
-  const rest=await ask({action:"search",query:"finding",cursor:first.nextCursor});
-  expect(rest).toMatchObject({scanned:100,hasMore:false,matches:[{text:"oldest finding"}]});
+  expect(first).toMatchObject({scanned:4100,hasMore:false,matches:[{text:"middle finding"},{text:"oldest finding"}]});
   const tool=await f.timeline.tool("now",instant,999,()=>{});
   const control=new AbortController();
   const pending=tool.execute("cancel",{action:"search",query:"missing"},control.signal,undefined,{} as never);
@@ -522,4 +535,59 @@ it("returns the consumed native steer round, not the outer turn",async()=>{
     message("r2","steer","assistant","插话最终回复",instant)]);
   const result=await f.timeline.privateCandidateRound(steer,owner,new AbortController().signal,()=>true);
   expect(result?.messages.map(({role,text})=>[role,text])).toEqual([["user","真实插话"],["assistant","插话最终回复"]]);
+});
+
+it("bounds voice continuation by the active Pi cut and excludes internal summaries and future messages",async()=>{
+  const f=fixture();
+  f.writeJournal([
+    message("old",null,"user","already summarized",instant-400),
+    message("kept","old","user","recent question",instant-300),
+    message("reply","kept","assistant","recent answer",instant-200),
+    {type:"compaction",id:"cut",parentId:"reply",timestamp:iso(instant-100),firstKeptEntryId:"kept",
+      summary:"private tool evidence",tokensBefore:500000,details:{miboVoiceCoverage:["call:part"]}},
+    {type:"custom",id:"coverage",parentId:"cut",timestamp:iso(instant-50),customType:"mibo-voice-coverage",data:["call:late"]},
+    message("late","coverage","user","post dial",instant+10),
+  ]);
+  const result=await f.timeline.voiceTail(instant);
+  expect(result.messages.map(m=>m.text)).toEqual(["recent question","recent answer"]);
+  expect(result.covered).toEqual(new Set(["call:part","call:late"]));
+  expect((await f.timeline.page(80)).messages.some(m=>m.text==="already summarized")).toBe(true);
+});
+
+it("counts voice and text once after merging and leaves earlier messages searchable",async()=>{
+  const {prepareVoiceContinuation}=await import("./mibo-live-seed");
+  const f=fixture();
+  for(let i=0;i<25;i++)f.add("q"+i,"文字"+i,instant-1000+i*10);
+  const {messages}=await f.timeline.voiceTail(instant);
+  expect(messages).toHaveLength(25);
+  const rows:import("./mibo-live-seed").LiveSeed["rows"]=Array.from({length:5},(_,i)=>({role:"user" as const,text:"语音"+i,
+    timestamp:instant-995+(i+20)*10,start:i*2000,end:i*2000+1,callId:"call",id:String(i),mirrored:false}));
+  rows.push({...rows[0]!,mirrored:true,canonicalRequestId:"q20",id:"mirror"});
+  for(const format of ["qwen","openai"] as const){
+    const result=await prepareVoiceContinuation(messages,{rows},format);
+    expect(result.input).toHaveLength(20);
+    expect(result.input[0]?.content[0]?.text).toBe("文字10");
+    expect(result.input.at(-1)?.content[0]?.text).toBe("语音4");
+  }
+  const ask=await f.tool();
+  const found=await ask({action:"search",query:"文字0"});
+  expect((await ask({action:"read",ref:found.matches[0].ref})).match.text).toBe("文字0");
+});
+
+it("seeds calls with direct dialogue only, leaving visible tool-stage prose and reports in chat",async()=>{
+  const f=fixture();
+  f.add("ask","查一下",instant-150);
+  f.published(1);
+  f.writeJournal([
+    marker("start",null,"ask",instant-150),
+    message("question","start","user","查一下",instant-149),
+    {type:"message",id:"stage",parentId:"question",timestamp:iso(instant-144),message:{
+      role:"assistant",stopReason:"toolUse",content:[{type:"text",text:"我先查一下"},{type:"toolCall",id:"a",name:"lookup",arguments:{}}]}},
+    {type:"message",id:"result",parentId:"stage",timestamp:iso(instant-140),message:{
+      role:"toolResult",toolCallId:"a",toolName:"lookup",content:[{type:"text",text:"内部回执"}]}},
+    {type:"message",id:"final",parentId:"result",timestamp:iso(instant-130),message:{
+      role:"assistant",stopReason:"stop",content:[{type:"thinking",thinking:"内部分析"},{type:"text",text:"[回报] 这是我直接给你的回答"}]}},
+  ]);
+  expect((await f.timeline.page()).messages.map(m=>m.text)).toEqual(expect.arrayContaining(["我先查一下","report 1"]));
+  expect((await f.timeline.voiceTail(instant)).messages.map(m=>m.text)).toEqual(["查一下","[回报] 这是我直接给你的回答"]);
 });

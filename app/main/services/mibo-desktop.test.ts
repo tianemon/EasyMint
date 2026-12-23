@@ -281,7 +281,7 @@ it("keeps the running embedded host and its LAN configuration when switching awa
   expect(f.rpc.mock.calls.some(([,route])=>route==="/revoke")).toBe(false);
 });
 
-it.each([true, false])("uses one local host when sharing is enabled (automatic provider copy: %s)", async reuseProvider => {
+it.each([true, false])("uses one local host when sharing is enabled (explicit provider import: %s)", async reuseProvider => {
   writeFileSync(file(), JSON.stringify({ enabled: true }));
   f.localEntry = true;
   f.providerOptions.mockReturnValue({ providers: [{ id:"fixture-provider", name:"Fixture", model:"default-model" }], defaultProvider:"fixture-provider" });
@@ -294,8 +294,7 @@ it.each([true, false])("uses one local host when sharing is enabled (automatic p
   });
   let configured = false;
   f.rpc.mockImplementation(async (url, route, _credential, request) => {
-    if (route === "/status") return { ...status, state:configured ? "connected" : "needs-model", providerConfigured:configured,
-      model:configured ? { provider:"fixture-provider", id:"default-model" } : null,
+    if (route === "/status") return { ...status, state:"needs-model", providerConfigured:configured, model:null,
       hostRuntime:{ hosting:"easymint", listenScope:url.startsWith("https:") ? "network" : "loopback", platform:process.platform } };
     if (route === "/chat" && request.method === "copy-provider") {
       configured = true;
@@ -307,8 +306,9 @@ it.each([true, false])("uses one local host when sharing is enabled (automatic p
   const choose = vi.fn(async () => "copy_provider" as const);
   const run = await setupRunner(choose);
   try {
-    await run(reuseProvider ? { action:"local" } : { action:"local", reuseProvider:false });
-    const expected = reuseProvider ? "connected" : "needs-model";
+    await run(reuseProvider ? { action:"local", reuseProvider:true } : { action:"local" });
+    const expected = "needs-model";
+    expect(configured).toBe(reuseProvider);
     expect(await controller.verify()).toMatchObject({ connection:{instanceId, state:expected}, service:{hostRuntime:{listenScope:"loopback"}} });
     await expect(callDeviceSettings({ action:"connection" })).resolves.toMatchObject({ canInvite:false, lan:{addresses:["192.168.1.20"]} });
     await expect(callDeviceSettings({ action:"set-lan", host:"192.168.1.20" })).resolves.toEqual({ status:"done" });
@@ -628,21 +628,23 @@ it("retains a failed pairing across restart and uses a fresh invitation only on 
   expect(f.deploy).toHaveBeenCalledOnce();
 });
 
-it("applies the selected model after the provider copy", async () => {
+it("requires a separate activation after a provider import", async () => {
   const { run } = await setupFixture(async () => "copy_provider");
   const requested = {provider:"fixture-provider",id:"selected-model"};
   f.providerOptions.mockReturnValue({ providers:[{id:"fixture-provider",name:"Fixture",model:"default-model"}], defaultProvider:"fixture-provider" });
-  let model: typeof requested | undefined;
+  let model: typeof requested | undefined, imported=false;
   f.rpc.mockImplementation(async (_url, route, _key, data) => {
-    if (route === "/status") return { ...status, state:model ? "connected" : "needs-model", providerConfigured:!!model, model:model ?? null };
+    if (route === "/status") return { ...status, state:model ? "connected" : "needs-model", providerConfigured:imported, model:model ?? null };
     if (route === "/chat" && data.method === "copy-provider") {
-      model = {provider:"fixture-provider",id:"default-model"};
+      imported=true;
       return {provider:"fixture-provider",copiedApiKey:false};
     }
     if (route === "/config") model = data.model;
     return {};
   });
-  expect(await run({ action:"model", model:requested })).toMatchObject({ choice:"copy_provider", setup:{ service:{ model:requested } } });
+  expect(await run({ action:"model", model:requested })).toMatchObject({ choice:"copy_provider" });
+  expect(model).toBeUndefined();
+  await run({action:"model",model:requested});
   expect(f.rpc).toHaveBeenCalledWith(target.url,"/config",target.credential,{model:requested},undefined);
 });
 
@@ -1105,7 +1107,12 @@ it("offers the bundled 0.2.2 and crosses the old 0.2.1 host once through its tru
   let finish!:()=>void;
   f.deploy.mockImplementation(async()=>{await new Promise<void>(resolve=>{finish=resolve;});promote();});
   const updating=callDeviceSettings({action:"update-host",instanceId,version});
-  await vi.waitFor(()=>expect(f.deploy).toHaveBeenCalledWith(server,version,archive,sha));
+  await vi.waitFor(()=>expect(f.deploy).toHaveBeenCalledWith(server,version,archive,sha,undefined,expect.any(Function)));
+  const progress=f.deploy.mock.calls.at(-1)![5];
+  for(const step of ["sending","receiving","unpacking","installing","restarting"]) {
+    progress(step);
+    expect(await call("availability")).toMatchObject({hostUpdate:{target:version,liveProgress:true,progress:{step,live:true}}});
+  }
   expect(await call("availability")).toMatchObject({hostUpdate:{current:"0.2.1",target:version,actionable:false,detail:"mibo.update.preparing"}});
   await expect(callDeviceSettings({action:"update-host",instanceId,version})).rejects.toThrow("状态已变化");
   finish();
@@ -1180,7 +1187,7 @@ it.each(["ready","probe-migration","public","same-worker","missing-receipt","bus
       await expect(update()).resolves.toEqual({status:"declined"});
       expect(f.deploy).not.toHaveBeenCalled();
       await expect(update()).resolves.toEqual({status:"done"});
-      expect(f.deploy).toHaveBeenCalledExactlyOnceWith(server,version,archive,sha256);
+      expect(f.deploy).toHaveBeenCalledExactlyOnceWith(server,version,archive,sha256,undefined,expect.any(Function));
       expect(f.witnessGuard).toHaveBeenCalledWith(expect.objectContaining({url:target.url,instanceId}),{protocol:1},version,guardVersion,expect.any(Function));
       expect(f.rpc).toHaveBeenCalledWith(target.url,"/host-update/status",target.credential,{instanceId,components:true},undefined,6000,target.deviceCredential);
       expect(await call("availability")).toMatchObject({hostUpdate:{current:version,actionable:false,detail:"mibo.update.succeeded"}});
@@ -1617,6 +1624,8 @@ it("offers service recovery only for an authenticated reachable guard and reconn
   await expect(callDeviceSettings({action:"restart-service",instanceId})).resolves.toEqual({status:"done"});
   expect(start).toHaveBeenCalledTimes(1);
   expect(f.watch).toHaveBeenCalledTimes(2);
+  expect(f.watch.mock.calls[0][4]).toBeDefined();
+  expect(f.watch.mock.calls[1][4]).toBe(f.watch.mock.calls[0][4]);
   f.watch.mock.calls[0][2](false);
   expect(await callDeviceSettings({action:"connection"})).toMatchObject({connection:{state:"connected",instanceId}});
 });

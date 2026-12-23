@@ -19,6 +19,7 @@ const status=z.object({protocol:z.literal(miboProtocol),instanceId:z.uuid(),
 // target, never opens a second device session and never fetches conversations.
 export async function applyMiBoHostUpdate(input:{
   target:MiBoConnection; receipt:MiBoDeployment; bundleDirectory:string; version:string;
+  onStep?:(step:import("../../shared/mibo-runtime").MiBoUpdateStep)=>void;
   expectedInstanceId:string; preview?:boolean; bootstrapGuard?:string; refreshLauncher?:boolean; stillCurrent:()=>boolean; stillSelected?:()=>boolean;
 }) {
   const {target,receipt,bundleDirectory,version,expectedInstanceId,preview=false,bootstrapGuard,refreshLauncher=false,stillCurrent,stillSelected=stillCurrent}=input;
@@ -66,7 +67,8 @@ export async function applyMiBoHostUpdate(input:{
   assertCurrent();
   if(receipt.server.platform==="windows")
     await deployMiBoBySsh({...receipt.server,url:target.url},version,archive,release.sha256,{instanceId:expectedInstanceId,currentVersion:worker});
-  else await deployMiBoBySsh(receipt.server,version,archive,release.sha256);
+  else await deployMiBoBySsh(receipt.server,version,archive,release.sha256,undefined,input.onStep);
+  input.onStep?.("verifying");
   const after=receipt.server.platform==="windows"?version:await currentLinuxMiBoVersion(receipt.server,expectedInstanceId);
   if(after!==version) throw new Error("服务已重启，但运行版本不匹配。");
   // Do not mark success merely because the installer closed successfully.

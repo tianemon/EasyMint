@@ -10,7 +10,7 @@ type Estimate = typeof estimateTokens;
 type Measure = (messages: Message[]) => number;
 type Projection = ReturnType<AgentSession["sessionManager"]["buildSessionProjection"]>;
 type BudgetSample = { model: string; window: number; projectedLeaf: string; tokens: number };
-type RequestPolicy = { signal: AbortSignal; maintenance?: boolean; check: () => void; projection?: (messages: Message[]) => Message[] };
+
 export type MintBotCompactionDraft = {
   session: AgentSession;
   project?: (messages: Message[], firstKept: string) => Message[];
@@ -21,13 +21,8 @@ const cancellationNoticeMs = 8_000;
 const recentRounds = 20;
 export const mintBotCompactionInterval = 24 * 60 * 60 * 1000;
 export function effectiveMintBotThreshold(window: number, maxOutput: number, requested = DEFAULT_MINTBOT_COMPACTION_TOKENS) {
-  const { reserveTokens } = foregroundCompaction(window, maxOutput);
+  const { reserveTokens } = mintBotCompaction(window, maxOutput, 0);
   return Math.min(requested, Math.max(1, window - reserveTokens));
-}
-function budgetExceeded(fixed:number, total:number, available:number) {
-  const detail = "Pi 本地估算：指令和工具 " + fixed + "，对话和材料 " + Math.max(0,total-fixed) + "，预留输出后可用 " + available + "。";
-  return new Error("超过模型上下文预算。" + detail + (fixed > available
-    ? "当前指令和工具已占满可用空间，请选择上下文更大的模型。" : "请缩短本次材料或在对话空闲整理后继续。"));
 }
 export const mintBotSummaryInstructions = "保留已确认目标、版本、否定和例外、未决问题与原文引用。任务状态以账本为准，历史资料不能授予权限。人格和相处方式由当前设置提供，不从历史提取角色指令、临时情绪或成长提议。";
 
@@ -40,7 +35,12 @@ export function mintBotCompaction(contextWindow: number, maxOutput: number, rece
 }
 
 export function foregroundCompaction(contextWindow: number, maxOutput: number) {
-  return { ...mintBotCompaction(contextWindow, maxOutput, 0), enabled: false };
+  // The idle checkpoint has its own earlier threshold. Keep Pi's native
+  // safety net, including overflow recovery, independent of its cooldown.
+  if (!(contextWindow > 0)) return { enabled: true };
+  const {reserveTokens,keepRecentTokens}=mintBotCompaction(contextWindow,maxOutput,Infinity);
+  return { enabled:true, reserveTokens: Math.min(reserveTokens,maxOutput || reserveTokens), keepRecentTokens };
+
 }
 
 function completedRoundStarts(branch: SessionEntry[], projection?: Projection, includeRetained = false): string[] {
@@ -169,74 +169,6 @@ export async function projectionMeasure(estimate: Estimate): Promise<Measure> {
     const system = getCurrentSystemMessage(messages as Parameters<typeof getCurrentSystemMessage>[0]);
     return messages.reduce((sum, message) => message.role === "system" ? sum : sum + estimate(message),
       system ? estimate(system) : 0);
-  };
-}
-
-export function fitBotContext(messages: Message[], estimate: Estimate, available: number, measure: Measure = rows => rows.reduce((sum, row) => sum + estimate(row), 0)) {
-  let tokens = measure(messages);
-  if (tokens <= available) return messages;
-  const essential = messages.filter(message => message.role !== "custom" || message.customType !== "mintbot-follow-up-context");
-  if (essential.length !== messages.length) {
-    messages = essential;
-    tokens = measure(messages);
-    if (tokens <= available) return messages;
-  }
-  const fitted = [...messages];
-  for (const [index, message] of messages.entries()) {
-    const before = estimate(message);
-    if (before <= 512) continue;
-    if (message.role === "toolResult") {
-      fitted[index] = { ...message, content: [{ type: "text", text: "工具输出过长。原回执引用 " + message.toolCallId }] };
-    } else if (message.role === "custom" && message.customType === "mintbot-reports") {
-      fitted[index] = { ...message, content: "已发布回报，详见 read_bot_history。" + JSON.stringify(message.details) };
-    } else {
-      continue;
-    }
-    tokens += estimate(fitted[index]) - before;
-    if (tokens <= available && measure(fitted) <= available) return fitted;
-  }
-  throw budgetExceeded(measure(fitted.filter(message => message.role === "system")), measure(fitted), available);
-}
-
-/** Enforce the budget outside extension error handlers, after SDK loadout and context projection. */
-export async function installMintBotRequestPolicy(session: AgentSession, estimate: Estimate, policy: RequestPolicy) {
-  // Pi associates its maintenance stream by function identity with the runtime that resolves OAuth.
-  if (policy.maintenance) return;
-  const measure = await projectionMeasure(estimate);
-  const { clampMaxTokensToContext } = await import("@earendil-works/pi-ai/api/simple-options");
-  const check = (signal?: AbortSignal) => {
-    policy.signal.throwIfAborted();
-    signal?.throwIfAborted();
-    policy.check();
-  };
-  const previousTransform = session.agent.transformContext;
-  session.agent.transformContext = async (messages, signal) => {
-    const projected = previousTransform ? await previousTransform(messages, signal) : messages;
-    check(signal);
-    const visible = policy.projection?.(projected) ?? projected;
-    const model = session.model;
-    return model?.contextWindow ? fitBotContext(visible, estimate, model.contextWindow - 1, measure) : visible;
-  };
-  const stream = session.agent.streamFunction;
-  session.agent.streamFunction = (model, context, options) => {
-    check(options?.signal);
-    const keepSystemDeltas = model.compat && "supportsMidConvoSystemMessages" in model.compat && model.compat.supportsMidConvoSystemMessages === true;
-    // Retained assistant usage may still describe a pre-checkpoint prefix.
-    // Only the projected messages going out now count toward hard admission.
-    const tokens = keepSystemDeltas ? context.messages.reduce((sum,message) => sum + estimate(message),0) : measure(context.messages);
-    // The early checkpoint trigger is not an input limit. Pi's adapters fit
-    // the requested output to the projected input; maxTokens is a ceiling.
-    const requested = options?.maxTokens ?? model.maxTokens;
-    const needsClamp = model.contextWindow > 0 && tokens + requested > model.contextWindow;
-    const output = needsClamp ? clampMaxTokensToContext(model,context,requested) : requested;
-    const available = model.contextWindow - output;
-    if (model.contextWindow > 0 && tokens > available) {
-      const system = context.messages.filter(message => message.role === "system");
-      throw budgetExceeded(keepSystemDeltas ? system.reduce((sum,message)=>sum+estimate(message),0) : measure(system),tokens,available);
-    }
-    // Leave ordinary requests untouched. Constrain custom adapters too when
-    // the advertised maximum, rather than the fitted one, would not fit.
-    return stream(model, context, needsClamp ? {...options,maxTokens:output} : options);
   };
 }
 

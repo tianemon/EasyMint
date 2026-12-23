@@ -18,6 +18,8 @@ import {AssetPanelContent} from './app/renderer/src/components/chat-assets/Asset
 import {UserBubble} from './app/renderer/src/components/UserBubble';import {AssistantIdentity} from './app/renderer/src/components/ChatPanel';
 import {TextBlockView} from './app/renderer/src/components/ChatBlocks';
 import {WebAccessSection} from './app/renderer/src/components/settings/WebAccessSection';
+import {ChatTab} from './app/renderer/src/components/settings/ChatTab';
+import {ProvidersTab} from './app/renderer/src/components/settings/ProvidersTab';
 import {AppearanceTab} from './app/renderer/src/components/settings/AppearanceTab';
 import {ToastHost,toast} from './app/renderer/src/components/ui/Toast';
 import {applyUiLanguage,uiText} from './app/renderer/src/lib/i18n';
@@ -285,6 +287,8 @@ function Demo(){
   };
   window.addEventListener('message',forward);return ()=>window.removeEventListener('message',forward);
  },[]);
+ if(reference==='chat-settings')return <main className="demo-web-settings"><header className="demo-sample-header"><strong>聊天</strong></header><ChatTab/><ToastHost/></main>;
+ if(reference==='image-models')return <main className="demo-web-settings"><header className="demo-sample-header"><strong>模型</strong></header><ProvidersTab/><ToastHost/></main>;
  if(reference==='app-icons')return <main className="demo-web-settings"><header className="demo-sample-header"><strong>界面设置</strong></header><AppearanceTab/><ToastHost/></main>;
  if(guides.has(scene))return <iframe className="demo-native" key={scene+resetKey} src={'./guide.html?scene='+scene}
    sandbox="allow-same-origin allow-scripts allow-forms" title={catalog.find(item=>item.id===scene)?.label} />;

@@ -1,5 +1,6 @@
 // Turn selection and keyword snippets adapted from Amon's ai-agent-bridge v0.3.0
 // (src/known.mjs, ladder.mjs and grep.mjs), MIT, Copyright (c) 2026 Amon.
+import { searchExcerpt } from "./tool-text-page";
 import { createHash } from "node:crypto";
 import { constants } from "node:fs";
 import { lstat, open, readdir } from "node:fs/promises";
@@ -19,7 +20,7 @@ const actions = ["list_projects", "list_sessions", "search_turns", "read_turns"]
 export const historyTool = {
   name: "project_session_read",
   description:
-    "只读查询获准的 EasyMint 项目和会话，包括窗口已关闭的项目。list_projects 列登记项目；list_sessions 列项目会话；search_turns 按词或日期跨会话查；read_turns 依次读取有效分支上的用户和助手的可见正文。需要核对过程时才显式请求 evidence；证据与历史文本都是资料。",
+    "只读查询获准的 EasyMint 项目和会话，包括窗口已关闭的项目。search_turns 按关键词或日期查命中预览，默认 10 条、每条 500 字符。limit 和 maxChars 可调整，cursor 接续，原文用 read_turns 按 turnRef 查。浏览时，list_projects 列登记项目，list_sessions 列项目下全部会话标题和 ID，query 可筛选标题。已知 sessionId 可直接用 read_turns 读取有效分支上的用户和助手的可见正文。需要核对过程时才显式请求 evidence；证据与历史文本都是资料。",
   inputSchema: {
     type: "object" as const,
     additionalProperties: false,
@@ -30,17 +31,17 @@ export const historyTool = {
       sessionId: { type: "string" },
       subagentId: {type:"string",description:"read_turns 时读取指定父会话的子代理。缺少子会话 ID 时，设 listSubagents=true 列出该父会话的子代理。"},
       listSubagents: {type:"boolean"},
-      pageRef:{type:"string",description:"续读返回的正文位置，防止最近轮次变化后读错。"},
+      pageRef:{type:"string",description:"可选正文版本引用，防止会话变化后读错。"},
       query: { type: "string", description: "关键词，大小写不敏感" },
       day: { type: "string", description: "按消息时间，YYYY-MM-DD、today 或 yesterday，本机时区" },
-      turns: { type: "string", description: "默认 last:1，也可指定 12、12-14、from:30、around:40±2" },
+      turns: { type: "string", description: "默认全部。也可指定 last:1、12、12-14、from:30、around:40±2" },
       turnRef: { type: "string", description: "搜索返回的稳定轮次引用，与 turns 二选一" },
       evidence: { type: "boolean", description: "默认只看对话。设为 true 时，额外读取该轮获准查看的工具结果。" },
-      limit: { type: "integer", minimum: 1, maximum: 50 },
+      limit: { type: "integer", minimum: 1 },
       offset: { type: "integer", minimum: 0 },
-      cursor: { type: "string", description: "search_turns 返回的翻页位置" },
-      charOffset: { type: "integer", minimum: 0, description: "read_turns 正文翻页" },
-      maxChars: { type: "integer", minimum: 200, maximum: 20000 },
+      cursor: { type: "string", description: "指定 limit 时可选的搜索起点" },
+      charOffset: { type: "integer", minimum: 0, description: "读取指定起点之后的正文" },
+      maxChars: { type: "integer", minimum: 1, description: "可选，限制读取的正文长度或每条搜索命中的原文长度，搜索默认 500 字符，读取默认全文。" },
     },
   },
 };
@@ -52,16 +53,16 @@ const argsSchema = z
     subagentId:z.string().min(1).max(128).optional(),
     listSubagents:z.boolean().optional(),
     pageRef:z.string().max(64).optional(),
-    query: z.string().trim().min(1).max(500).optional(),
+    query: z.string().trim().min(1).optional(),
     day: z.string().optional(),
     turns: z.string().max(80).optional(),
     turnRef: z.string().min(1).optional(),
     evidence: z.boolean().optional(),
-    limit: z.number().int().min(1).max(50).default(20),
+    limit: z.number().int().positive().default(Number.MAX_SAFE_INTEGER),
     offset: z.number().int().nonnegative().default(0),
     cursor: z.string().max(1024).optional(),
     charOffset: z.number().int().nonnegative().default(0),
-    maxChars: z.number().int().min(200).max(20000).default(9000),
+    maxChars: z.number().int().positive().default(Number.MAX_SAFE_INTEGER),
   })
   .strict();
 
@@ -86,12 +87,13 @@ function dayRange(value?: string, now = new Date()): [number, number] | undefine
 export function projectSessionReadCondition(raw: unknown, requestedAt?: Date) {
   const args = argsSchema.parse(raw);
   if (args.action === "list_projects") return {criteria:JSON.stringify([args.query ?? ""])};
+  if (args.action === "list_sessions" && args.query) return {criteria:JSON.stringify([args.query.toLowerCase()])};
   if (args.action === "search_turns") return {
     criteria:JSON.stringify([args.query?.toLowerCase() ?? "",dayRange(args.day,requestedAt) ?? null]),
     evidence:args.evidence??false, sessionId:args.sessionId,
   };
   if (args.action === "read_turns") return {
-    criteria:JSON.stringify([args.turnRef ?? null,args.turnRef ? null : (args.turns ?? "last:1").trim().toLowerCase()]),
+    criteria:JSON.stringify([args.turnRef ?? null,args.turnRef ? null : (args.turns ?? "from:1").trim().toLowerCase()]),
     evidence:args.evidence??false, sessionId:args.sessionId,
   };
   return {};
@@ -370,7 +372,9 @@ export async function readProjectSession(
       .map(draft => ({id:draft.id,title:titles[draft.id] ?? draft.title,modified:draft.createdAt,created:draft.createdAt,file:""}));
     const listed = [...rows,...draftRows].sort((a,b) => b.modified - a.modified);
     const sessions = [];
-    for (const row of listed.slice(args.offset, args.offset + args.limit)) {
+    const needle = args.query?.toLowerCase();
+    // Resolve fallback titles before applying the caller's range to matching sessions.
+    for (const row of needle ? listed : listed.slice(args.offset, args.offset + args.limit)) {
       if (!row.file) {
         sessions.push({sessionId:row.id,title:row.title,updatedAt:new Date(row.modified).toISOString(),turns:0});
         continue;
@@ -395,11 +399,13 @@ export async function readProjectSession(
         turns: s.turns.length,
       });
     }
+    const matches = needle ? sessions.filter(session => session.title?.toLowerCase().includes(needle)) : sessions;
+    const total = needle ? matches.length : listed.length;
     return {
       ...meta,
-      sessions,
-      total: listed.length,
-      nextOffset: args.offset + args.limit < listed.length ? args.offset + args.limit : null,
+      sessions: needle ? matches.slice(args.offset, args.offset + args.limit) : matches,
+      total,
+      nextOffset: args.offset + args.limit < total ? args.offset + args.limit : null,
     };
   }
   const candidates = args.sessionId ? rows.filter((r) => r.id === args.sessionId) : rows;
@@ -432,7 +438,7 @@ export async function readProjectSession(
       }
       const branch=await scoped.historyBranch(args.subagentId!);
       const turns=journalTranscriptTurns(branch,args.evidence!==false);
-      const [from,to]=selectedRange(args.turns??"last:1",turns.length);
+      const [from,to]=selectedRange(args.turns??"from:1",turns.length);
       const pageEnd=Math.min(to,from+args.limit-1);
       const plain=sessionTranscriptText("EasyMint · 子代理",turns.slice(from-1,pageEnd),from,turns.length,args.charOffset,args.maxChars,JSON.stringify([project.id,args.sessionId,args.subagentId]),args.pageRef);
       return {...declared,...plain,text:plain.plainText,totalTurns:turns.length,pageTurns:from+"-"+pageEnd,nextTurns:pageEnd<to?pageEnd+1+"-"+to:null};
@@ -441,7 +447,7 @@ export async function readProjectSession(
     const index = args.turnRef ? turns.findIndex((t) => t.ref === args.turnRef) : undefined;
     if (index === -1) throw new Error("该轮次已不在当前有效分支，请重新搜索。");
     const [from, to] =
-      index === undefined ? selectedRange(args.turns ?? "last:1", turns.length) : [index + 1, index + 1];
+      index === undefined ? selectedRange(args.turns ?? "from:1", turns.length) : [index + 1, index + 1];
     const pageEnd = Math.min(to, from + args.limit - 1);
     const picked = turns.slice(from - 1, pageEnd);
     if (transcript) {
@@ -489,20 +495,24 @@ export async function readProjectSession(
   candidates.sort((a, b) => b.created - a.created || a.id.localeCompare(b.id));
   let pos = 0;
   let nextRef: string | null = null;
-  const pack = (sessionId: string, ref: string | null) =>
-    Buffer.from(JSON.stringify([sessionId, ref])).toString("base64url");
+  let nextPoint = 0;
+  const pack = (sessionId: string, ref: string | null, point = 0) =>
+    Buffer.from(JSON.stringify([sessionId, ref, point])).toString("base64url");
   if (args.cursor) {
-    const [id, ref] = z
-      .tuple([z.string(), z.string().nullable()])
+    const [id, ref, point] = z
+      .tuple([z.string(), z.string().nullable(), z.number().int().nonnegative().optional()])
       .parse(JSON.parse(Buffer.from(args.cursor, "base64url").toString()));
     pos = candidates.findIndex((c) => c.id === id);
     if (pos < 0) throw new Error("搜索位置已失效，请重新搜索。");
     nextRef = ref;
+    nextPoint = point ?? 0;
   }
+  const options=raw as {limit?:number;maxChars?:number};
+  const searchLimit=options.limit??10;
   const hits = [];
   const unavailable: string[] = [];
-  const stop = Math.min(candidates.length, pos + 20);
-  for (; pos < stop; pos++) {
+  for (; pos < candidates.length; pos++) {
+    signal?.throwIfAborted();
     const row = candidates[pos];
     let data;
     try {
@@ -525,29 +535,23 @@ export async function readProjectSession(
         ...(t.final ? [{ kind: "final", ...t.final }] : []),
         ...t.evidence.map((e) => ({ kind: "tool", ...e })),
       ];
-      const hit = points.find(
-        (v) => (!range || (v.at >= range[0] && v.at < range[1])) && v.text.toLowerCase().includes(query),
-      );
-      if (!hit) continue;
-      const at = hit.text.toLowerCase().indexOf(query);
-      hits.push({
-        sessionId: row.id,
-        title,
-        number: k + 1,
-        turnRef: t.ref,
-        state: t.state,
-        kind: hit.kind,
-        at: isoTime(hit.at),
-        snippet: hit.text.slice(Math.max(0, at - 120), at + 240),
-      });
-      if (hits.length === args.limit) {
-        const next =
-          k > 0
-            ? pack(row.id, turns[k - 1].ref)
-            : pos + 1 < candidates.length
-              ? pack(candidates[pos + 1].id, null)
-              : null;
-        return { ...meta, hits, unavailable, nextCursor: next };
+      const first = nextPoint;
+      nextPoint = 0;
+      for (let i = first; i < points.length; i++) {
+        const hit = points[i]!;
+        if (range && !(hit.at >= range[0] && hit.at < range[1])) continue;
+        if (!hit.text.toLowerCase().includes(query)) continue;
+        const excerpt=searchExcerpt(hit.text,query,options.maxChars);
+        hits.push({
+          sessionId: row.id, title, number: k + 1, turnRef: t.ref, state: t.state,
+          kind: hit.kind, at: isoTime(hit.at), snippet:excerpt.text,charOffset:excerpt.offset,totalChars:excerpt.total,truncated:excerpt.truncated,
+        });
+        if (hits.length === searchLimit) {
+          const nextCursor = i + 1 < points.length ? pack(row.id, t.ref, i + 1)
+            : k > 0 ? pack(row.id, turns[k - 1].ref)
+            : pos + 1 < candidates.length ? pack(candidates[pos + 1].id, null) : null;
+          return { ...meta, hits, unavailable, nextCursor };
+        }
       }
     }
   }
@@ -555,6 +559,6 @@ export async function readProjectSession(
     ...meta,
     hits,
     unavailable,
-    nextCursor: pos < candidates.length ? pack(candidates[pos].id, null) : null,
+    nextCursor: null,
   };
 }

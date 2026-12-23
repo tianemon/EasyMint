@@ -11,11 +11,11 @@ describe("native response metadata in history", () => {
   it("keeps physical models, zero timings and image preview paths after reopening", () => {
     const messages = mapSessionMessages([
       { type: "assistant", message: { role: "assistant", content: [{ type: "tool_use", id: "image", name: "generate_image", input: {} }], timestamp: 1, durationMs: 0, provider: "physical", model: "fast" } },
-      { type: "toolResult", message: { toolCallId: "image", content: [{ type: "text", text: "saved" }], durationMs: 1250, details: { generatedImagePath: "/project/asset.png" }, timestamp: 2 } },
+      { type: "toolResult", message: { toolCallId: "image", content: [{ type: "text", text: "saved" }], durationMs: 1250, details: { generatedImagePath: "/project/asset.png", generatedImagePaths:["/project/asset.png","/project/asset-2.png"] }, timestamp: 2 } },
     ]);
     expect(messages[0]).toMatchObject({ provider: "physical", model: "fast", durationMs: 0 });
     const blocks = buildBlocks(messages[0]!.entries!);
-    expect(blocks[0]).toMatchObject({ kind: "tool-group", items: [{ durationMs: 1250, imagePath: "/project/asset.png", pending: false }] });
+    expect(blocks[0]).toMatchObject({ kind: "tool-group", items: [{ durationMs: 1250, imagePath: "/project/asset.png", imagePaths:["/project/asset.png","/project/asset-2.png"], pending: false }] });
   });
   it("renders zero durations on read cards and standalone results", () => {
     const [read] = buildBlocks([{ kind: "tool_use", id: "read", name: "read", input: { path: "/project/file.txt" }, timestamp: 1, collapsed: false },

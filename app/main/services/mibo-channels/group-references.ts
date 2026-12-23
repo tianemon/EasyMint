@@ -50,37 +50,54 @@ export function deleteGroupReference(store: ChannelStore, ref: GroupRef, id: str
   if (!removed) throw new Error("该群没有此文档");
 }
 
-// Query terms plus adjacent Han pairs allow natural Chinese questions without a word dictionary.
-// Overlapping windows keep a question and its answer together even in long Markdown paragraphs.
-export function searchGroupReferences(store: ChannelStore, ref: GroupRef, query: string) {
+/** Document IDs are scoped again at read time, including after removal or account changes. */
+export function readGroupReference(store: ChannelStore, ref: GroupRef, documentId: string) {
+  return withReferences(store, false, db => db.prepare(
+    `SELECT id AS documentId,name,body AS text FROM group_references WHERE ${scope} AND id=?`
+  ).get(...args(ref),documentId) as {documentId:string;name:string;text:string}|undefined);
+}
+
+// Keep snippets for discovery. Whole phrases take precedence over partial matches.
+export function groupReferencePage(store: ChannelStore, ref: GroupRef, query: string, limit=6,offset=0) {
   const phrase = query.trim().toLowerCase();
-  if (!phrase || phrase.length > 256) return [];
+  if (!phrase) return {excerpts:[],total:0};
   const terms = new Set(phrase.match(/[\p{L}\p{N}]+/gu));
   for (const run of phrase.match(/\p{Script=Han}{3,}/gu) ?? []) {
     const chars = [...run];
     for (let i = 1; i < chars.length; i++) terms.add(chars[i - 1] + chars[i]);
   }
-  if (!terms.size) return [];
-  const keywords = [...terms].slice(0, 24);
   return withReferences(store, false, db => {
-    const hits: { name: string; excerpt: string; score: number; start: number }[] = [];
-    for (const row of db.prepare(`SELECT name,body FROM group_references WHERE ${scope} ORDER BY rowid DESC`).iterate(...args(ref))) {
-      const body = String(row.body);
-      for (let start = 0; start < body.length; start += 360) {
-        const excerpt = body.slice(start, start + 520).replace(/\p{Cs}/gu, "").trim();
-        const window = excerpt.toLowerCase();
-        let score = window.includes(phrase) ? 50 : 0;
-        for (const term of keywords) if (window.includes(term)) score += Math.min(term.length, 12);
-        if (score) hits.push({ name: String(row.name), excerpt, score, start });
-        if (start + 520 >= body.length) break;
+    const hits: { documentId:string; name:string; excerpt:string; score:number; start:number; exact:boolean }[] = [];
+    for (const row of db.prepare(`SELECT id,name,body FROM group_references WHERE ${scope} ORDER BY rowid DESC`).iterate(...args(ref))) {
+      const body = String(row.body), lower = body.toLowerCase();
+      const documentId=String(row.id),name=String(row.name);
+      // Include an exact match even when the phrase crosses a snippet boundary.
+      const starts=new Map<number,number>();
+      for(let at=0;at<body.length;at+=360){
+        starts.set(at,520);
+        if(at+520>=body.length)break;
+      }
+      const width=Math.max(520,phrase.length);
+      for(let at=lower.indexOf(phrase);at>=0;at=lower.indexOf(phrase,at+width)){
+        starts.set(Math.max(0,at-Math.floor((width-phrase.length)/2)),width);
+      }
+      for(const [start,size] of starts){
+        const excerpt=body.slice(start,start+size).replace(/\p{Cs}/gu,"").trim();
+        const window=excerpt.toLowerCase(),exact=window.includes(phrase);
+        let score=0;
+        for(const term of terms)if(window.includes(term))score+=Math.min(term.length,12);
+        if(exact||score)hits.push({documentId,name,excerpt,score,start,exact});
       }
     }
     const chosen: typeof hits = [];
-    for (const hit of hits.sort((a, b) => b.score - a.score)) {
-      if (chosen.some(other => other.name === hit.name && Math.abs(other.start - hit.start) < 520)) continue;
+    for(const hit of hits.sort((a,b)=>Number(b.exact)-Number(a.exact)||b.score-a.score)){
+      if(chosen.some(other=>other.documentId===hit.documentId&&Math.abs(other.start-hit.start)<520))continue;
       chosen.push(hit);
-      if (chosen.length === 4) break;
+
     }
-    return chosen.map(({ name, excerpt }) => ({ name, excerpt }));
-  }) ?? [];
+    const excerpts=chosen.slice(offset,offset+limit).map(({documentId,name,excerpt})=>({documentId,name,excerpt}));
+    return {excerpts,total:chosen.length,nextOffset:offset+limit<chosen.length?offset+limit:undefined};
+  }) ?? {excerpts:[],total:0};
 }
+
+export function searchGroupReferences(store:ChannelStore,ref:GroupRef,query:string,limit?:number){return groupReferencePage(store,ref,query,limit).excerpts;}

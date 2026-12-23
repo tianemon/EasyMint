@@ -86,6 +86,9 @@ export function deliveryRows(
     if (records && !turns.get(i)?.active) result.set(i, [...(result.get(i) ?? []), ...records]);
     for (const entry of msg.entries ?? []) {
       if (entry.kind !== "tool_use" || !entry.id) continue;
+      // The generated image is already an interactive canvas in its own message row.
+      if (entry.name === "generate_image" && msg.entries?.some(e =>
+        e.kind === "tool_result" && e.toolUseId === entry.id && (e.imagePath || e.imagePaths?.length))) continue;
       const owners = byCall.get(entry.id);
       const version = msg.entryId
         ? owners?.find((v) => v.entryId === msg.entryId)

@@ -30,7 +30,7 @@ export function groupFeedbackIds(store: ChannelStore, channel: string, account: 
 
 // One host-generated incoming row ID can produce at most one receipt. Never evict unread feedback.
 export function submitGroupFeedback(store: ChannelStore, ref: GroupRef, entry: MiBoGroupFeedback) {
-  if (!entry.text.trim() || entry.text.length > 8000) throw new Error("反馈内容无效");
+  if (!entry.text.trim()) throw new Error("反馈内容无效");
   return !!withFeedback(store, true, db => db.prepare(`
     INSERT OR IGNORE INTO group_feedback(id,channel,account,group_id,sender,text,createdAt)
     SELECT ?,?,?,?,?,?,? WHERE (SELECT count(*) FROM group_feedback WHERE ${scope}) < 100

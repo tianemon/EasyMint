@@ -1,3 +1,4 @@
+import { DatabaseSync } from "node:sqlite";
 import { mkdtempSync, rmSync } from "node:fs";
 import { randomUUID } from "node:crypto";
 import os from "node:os";
@@ -161,7 +162,7 @@ it("deduplicates automatic observations against existing and closed items", () =
   expect(later).toMatchObject({ created: false, item: { id: first.item.id, closed: true, nextAt: null } });
 });
 
-it("accepts a fresh source for an expired lead and preserves the already reported fact", () => {
+it("deduplicates a new source for a long-running lead and preserves the already reported fact", () => {
   const now = new Date(2026, 11, 6, 8).getTime();
   const observation = { ...question, baseline: "尚待核实支持。", decision: "能导入就使用现有文件。" };
   const original = { requestId: "one", operation: "discovery" };
@@ -170,38 +171,37 @@ it("accepts a fresh source for an expired lead and preserves the already reporte
   expect(store.finishCheck(running, { ...progress, complete: false }, now)).toBe(true);
   store.finishNotice(store.claimNotice(true, now)!, "reported", now);
 
-  const later = first.automatic!.expiresAt + 1;
+  const later = now + 30 * 86_400_000;
   const next = store.observe(observation, { requestId: "two", operation: "discovery" }, undefined, later, "pi/chat/two");
-  expect(next.created).toBe(true);
+  expect(next.created).toBe(false);
+  expect(next.item.id).toBe(first.id);
   expect(store.observe(observation, original, undefined, later, "pi/chat/one").item.id).toBe(first.id);
   expect(store.finishCheck(store.claimResearch(later, "another-launch")[0]!, progress, later)).toBe(false);
   expect(store.claimNotice(true, later)).toBeUndefined();
 });
 
-it("gates automatic checks and notices without affecting explicit work, and retires expired observations", () => {
+it("gates automatic checks and notices without affecting explicit work, and keeps checks and notices eligible after a long pause", () => {
   const now = Date.now();
   const automatic = store.observe({ ...question, baseline: "目前没有导入证据。", decision: "确定能否复用本机分片。" },
     { requestId: "auto", operation: "tool-1" }, undefined, now).item;
   const due = automatic.nextAt!;
-  const expiry = automatic.automatic!.expiresAt;
+  const later = now+30*86_400_000;
   expect(due - now).toBe(86_400_000);
-  expect(expiry - now).toBe(7 * 86_400_000);
+  expect(automatic.automatic).not.toHaveProperty("expiresAt");
   expect(store.nextCheckAt(false, now)).toBeUndefined();
   expect(store.nextCheckAt(true, now)).toBe(due);
   expect(store.claimCheck(due, false)).toBeUndefined();
-  expect(store.claimCheck(expiry, true)).toBeUndefined();
 
   const explicit = store.add({ ...question, condition: "核对实机数据。" }, { requestId: "user-asked", operation: "tool-2" });
   const ordinary = store.claimCheck(due, false)!;
   expect(ordinary.id).toBe(explicit.id);
   store.manage(explicit.id, explicit.version, "close");
 
-  const check = store.claimCheck(due, true)!;
+  const check = store.claimCheck(later, true)!;
   expect(check.id).toBe(automatic.id);
-  expect(store.finishCheck(check, progress, due)).toBe(true);
+  expect(store.finishCheck(check, progress, later)).toBe(true);
   expect(store.claimNotice(false, due)).toBeUndefined();
-  expect(store.claimNotice(true, expiry)).toBeUndefined();
-  expect(store.claimNotice(true, due)?.id).toBe(automatic.id);
+  expect(store.claimNotice(true, later+30*86_400_000)?.id).toBe(automatic.id);
 });
 
 it("queues a frequency suggestion based on verified outcomes without changing user-owned fields", () => {
@@ -296,4 +296,20 @@ it("settles a terminal fact silently when the user mutes an already claimed noti
   expect(reopened.read(item.id)?.lastReported).toBeUndefined();
   expect(reopened.claimNotice()).toBeUndefined();
   expect(reopened.claimCheck(at + 86_400_000)).toBeUndefined();
+});
+
+it("recovers only open legacy watches that lost their schedule to expiry",()=>{
+  const active=store.observe({...question,decision:"核对",baseline:"未知"},{requestId:"legacy",operation:"one"}).item;
+  const stopped=store.observe({...question,title:"旧事项",condition:"另一条件",decision:"另一个决定",baseline:"未知"},{requestId:"legacy",operation:"two"}).item;
+  store.manage(stopped.id,stopped.version,"close");
+  const db=new DatabaseSync(path.join(home,"inputs.sqlite"));
+  try{
+    db.prepare("UPDATE mintbot_follow_ups SET due_at=NULL,data=json_set(data,'$.automatic.expiresAt',1,'$.nextAt',NULL) WHERE generation=?").run(generation);
+  }finally{db.close();}
+  const reopened=new MintBotInputs(home,generation).followUps;
+  reopened.recover(undefined);
+  expect(reopened.read(active.id)?.automatic).not.toHaveProperty("expiresAt");
+  expect(reopened.claimCheck(Date.now(),true)?.id).toBe(active.id);
+  expect(reopened.read(stopped.id)).toMatchObject({closed:true,nextAt:null});
+  expect(reopened.claimCheck(Date.now(),true)).toBeUndefined();
 });

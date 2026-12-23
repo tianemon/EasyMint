@@ -318,6 +318,7 @@ export const ChatInput = memo(function ChatInput({
   useEffect(() => {
     if (reference && assets?.focusComposer) textareaRef.current?.focus({ preventScroll: true });
   }, [reference, assets?.focusComposer]);
+  const providerId = useSettingsStore(s => s.apiProviders?.current);
   // 上下文窗口是模型静态属性(无需会话/网络):打开页面或切模型时主动查一次并填上,
   // 这样即使没有会话、也没有 usage 广播,圆环 hover 也能显示窗口
   useEffect(() => {
@@ -331,7 +332,7 @@ export const ChatInput = memo(function ChatInput({
       })
       .catch(() => {});
     return () => { alive = false; };
-  }, [chatModel, sessionId]);
+  }, [chatModel, sessionId, providerId]);
   // 附件菜单（回形针按钮弹出：图片/文档二选一）
   const [attachExpanded, setAttachMenuOpen] = useState(false);
   const attachMenuOpen = active && attachExpanded;
@@ -588,7 +589,7 @@ export const ChatInput = memo(function ChatInput({
                 </svg>
               </button>
             </Tooltip>
-            <ChatModelPicker active={active} model={chatModel} models={availableModels} labels={modelLabels}
+            <ChatModelPicker key={providerId} active={active} model={chatModel} models={availableModels} labels={modelLabels}
               thinkingLevel={thinkingLevel} thinkingLevels={thinkingLevels} onSelect={onModelChange}
               outputMode={outputMode} onOutputModeChange={onOutputModeChange} />
           </div>

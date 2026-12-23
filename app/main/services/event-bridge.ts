@@ -21,6 +21,7 @@ export interface PiChatEvent {
   /** Actual SDK delta kind; cumulative content cannot identify the current activity. */
   activity?: "thinking" | "text" | "tool";
   imagePath?: string;
+  imagePaths?: string[];
   stopReason?: string;
   durationMs?: number;
   provider?: string;
@@ -373,6 +374,7 @@ export function bridgeSessionEvents(
             isError: !!(msg as { isError?: boolean }).isError,
             nestedCalls: (msg as { nestedCalls?: NestedToolCalls }).nestedCalls,
             durationMs: (msg as { durationMs?: number }).durationMs,
+            imagePaths: (msg as { details?: { generatedImagePaths?: string[] } }).details?.generatedImagePaths,
             imagePath: (msg as { details?: { generatedImagePath?: string } }).details?.generatedImagePath,
           });
         } else {

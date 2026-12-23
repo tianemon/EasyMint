@@ -39,7 +39,7 @@ export type DisplayBlock =
     presentation?: DisplayPresentation;
     /** 子 Agent 展开后的内部调用；`complete === false` 表示还有调用没落盘 */
     nested?: { calls: DisplayNestedCall[]; complete: boolean };
-    /** `generate_image` 的成品图路径（只在 PC 本机，手机端只显示文件名） */
+    /** `generate_image` 的成品图路径（仅表示产物存在，预览按调用 ID 请求） */
     imagePath?: string;
     processImages?: ProcessImages;
   };

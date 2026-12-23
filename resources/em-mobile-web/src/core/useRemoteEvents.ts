@@ -2,7 +2,7 @@ import { useEffect, useLayoutEffect, useRef } from 'react';
 import type { RefObject } from 'react';
 import type { RemoteClientLike as RemoteClient } from '../transport/client-types';
 import type {
-  BackgroundAgent, BackgroundShell, OpenProject, PendingAsk, RemoteEvent, SessionListItem,
+  BackgroundAgent, BackgroundShell, ModelCapabilities, OpenProject, PendingAsk, RemoteEvent, SessionListItem,
 } from '../protocol/types';
 import type { Page } from './types';
 import { contentBlocks, contentText, eventProjectAttachments, eventTimestamp, insertMessageByTime, markToolDone, mergeProcessImages, nestedCalls, object, PERMISSION_MARKER, prependMessage, presentationFrom, readProcessImages, toolPresentation, upsertMessage } from './messages';
@@ -25,6 +25,8 @@ import { toolActivityIcon, toolStatusTargeted } from './tools';
  */
 export type RemoteEventsStore = {
   patchRuntime: PatchRuntime;
+  setModels: (value: ModelCapabilities | null) => void;
+  resetSessionModels: (model: string) => void;
   /** 状态文案带按会话去重 */
   setMintStatus: (sessionId: string, value: string, icon?: string) => void;
   /** 后台任务清单是全量的，按会话分组写回 */
@@ -145,8 +147,21 @@ export function useRemoteEvents(options: RemoteEventsOptions): void {
       applyStreamMessage(pending.sessionId, pending.frame, true);
     }, scheduleOnNextFrame);
 
+    let catalogRequest = 0;
     const off = client.onEvent((event: RemoteEvent, envelope) => {
       const data = object(event.data);
+      if (event.channel === 'agent:provider-changed') {
+        if (typeof data.model !== 'string') return;
+        store.resetSessionModels(data.model);
+        // Old capabilities belong to the previous provider. A late response
+        // must not reset the model the user selected after switching.
+        store.setModels(null);
+        const request = ++catalogRequest;
+        void client.command<ModelCapabilities>('capability.models').then(result => {
+          if (request === catalogRequest) store.setModels(result);
+        }).catch(() => {});
+        return;
+      }
       if (event.channel === 'project:open-windows-changed') {
         if (viewRef.current.page === 'home') refreshHome();
         else if (viewRef.current.page === 'projects') refreshProjects();
@@ -466,6 +481,7 @@ export function useRemoteEvents(options: RemoteEventsOptions): void {
     });
 
     return () => {
+      ++catalogRequest;
       off();
       // 订阅重建/卸载时丢弃待应用帧，避免把上一个会话的帧写进新会话（后续帧仍是全量快照，内容会收敛）
       frames.clear();

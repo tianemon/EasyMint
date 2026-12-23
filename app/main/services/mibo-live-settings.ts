@@ -17,7 +17,7 @@ const customVoice=z.object({id:customId,name:customName}).strict();
 const storedOpenAiVoice=z.string().max(128).refine(v=>isMiBoLiveVoice("openai",v)||miBoCustomVoiceIdPattern.test(v)||v==="gentle"||v==="cool");
 class CustomVoiceIssue extends Error {}
 export const miBoVoiceSettingsChange=z.discriminatedUnion("action",[
-  z.object({provider,action:z.literal("save"),instanceId,apiKey:key,workspaceId:workspaceId.optional()}).strict(),
+  z.object({provider,action:z.literal("save"),instanceId,apiKey:key,workspaceId:workspaceId.optional(),addOnly:z.literal(true).optional()}).strict(),
   z.object({provider,action:z.literal("clear"),instanceId}).strict(),
   z.object({provider,action:z.literal("select"),instanceId,model:openAiModel.optional()}).strict(),
   z.object({provider,action:z.literal("voice"),instanceId,voice:z.string().max(128)}).strict(),
@@ -113,6 +113,7 @@ export function miBoLiveCredentials(root:string,createBackend:(file:string)=>Bac
           if(change.provider==="openai"&&change.model)next.openai.model=change.model;
         }
         else if(change.action==="save"){
+          if (change.addOnly && profile.apiKey) throw new CustomVoiceIssue("此语音服务已配置密钥，未覆盖。");
           profile.apiKey=change.apiKey;
           if(change.workspaceId)next.qwen.workspaceId=change.workspaceId;
         }else if(change.action==="clear")delete profile.apiKey;

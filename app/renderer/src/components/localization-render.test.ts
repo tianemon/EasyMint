@@ -6,6 +6,7 @@ import { uiI18n } from "../lib/i18n";
 vi.mock("../stores/theme-store", () => ({ useThemeStore: (selector: (value: { mode: string; effective: string }) => unknown) => selector({ mode: "light", effective: "light" }) }));
 vi.stubGlobal("window", { electronAPI: { platform: "darwin", settings: { get: async () => ({}), set: async () => {} } } });
 
+const { ChatTab } = await import("./settings/ChatTab");
 const { ProvidersTab } = await import("./settings/ProvidersTab");
 const { PluginsTab } = await import("./settings/PluginsTab");
 const { AppearanceTab } = await import("./settings/AppearanceTab");
@@ -21,8 +22,11 @@ describe("English interface coverage", () => {
   it("renders provider and plugin settings in English", async () => {
     await uiI18n.changeLanguage("en");
     const providers = renderToStaticMarkup(createElement(ProvidersTab));
-    expect(providers).toContain("Default thinking level (chat)");
-    expect(providers).toContain("Default permission mode (chat)");
+    const chat = renderToStaticMarkup(createElement(ChatTab));
+    for (const title of ["Default thinking level", "Default permission mode"]) {
+      expect(chat).toContain(title + "</h3>");
+      expect(providers).not.toContain(title);
+    }
     expect(providers).toContain("Web access");
     expect(providers).not.toContain("模型能力增强");
     const plugins = renderToStaticMarkup(createElement(PluginsTab));
