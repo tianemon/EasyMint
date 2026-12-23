@@ -30,7 +30,7 @@ MiBo 私聊生图演示使用 `demo/guide.html?scene=dispatch&sample=image`，�
 | 完整工作区 | [guide/start.js](guide/start.js) 启动对应版本的桌面 main 入口。[host.js](guide/host.js) 和 [responses.js](guide/responses.js) 提供内存状态和回执 |
 | 取景 | [steps.mjs](studio/steps.mjs) 驱动场景，[perform.mjs](studio/perform.mjs) 处理连续输入、发送动画、回复和菜单操作。[capture.mjs](studio/capture.mjs) 输出完整 PNG、位置、文本及来源信息 |
 | 手机 | [mobile/](mobile/) 的离线传输层和 Android 完整原帧。[phone.js](guide/phone.js) 在官网按步骤展示这些原帧 |
-| 视频与配乐 | [guide.cjs](film/guide.cjs) 保留面包摊时间线。两片共用 [编码入口](film/encode.cjs)、[输入节奏](film/timing.cjs) 和 [字幕](film/subtitles.cjs)。[stage.cjs](film/stage.cjs) 处理镜头、蒙版及插值，[guide-render.cjs](film/guide-render.cjs) 编排画面，面包摊使用 [saturday.cjs](film/saturday.cjs) 的原配乐，古法使用 [已定稿的纯音乐](film/assets/gufa-soundtrack.m4a)。原画取自 [2D MiBo](characters/) 及[品牌目录](../assets/icon/) |
+| 视频与配乐 | [guide.cjs](film/guide.cjs) 保留面包摊时间线。两片共用 [编码入口](film/encode.cjs)、[输入节奏](film/timing.cjs) 和 [字幕](film/subtitles.cjs)。[stage.cjs](film/stage.cjs) 处理镜头、蒙版及插值，[guide-render.cjs](film/guide-render.cjs) 编排画面，面包摊使用 [saturday.cjs](film/saturday.cjs) 的原配乐，古法使用 [含配乐、输入、点击和转场音效的完整混音](film/assets/gufa-soundtrack.m4a)。更换配乐时保留交互音效分轨，按 gufa.cjs 的输入、点击和点按时间复核成片。原画取自 [2D MiBo](characters/) 及[品牌目录](../assets/icon/) |
 | 官网播放器、章节与 README | [首页](../docs/index.html) 的 demo-video、[脚本](../docs/assets/site.js)、[中文](../README.md)及[英文](../README.en.md)说明 |
 
 ## 更新和复用
