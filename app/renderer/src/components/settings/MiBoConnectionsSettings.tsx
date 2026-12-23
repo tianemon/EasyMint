@@ -868,7 +868,7 @@ function GroupTraffic({ rows, names }: { rows: NonNullable<MiBoHostConnections["
       <p className="text-text-secondary">{label("trafficHint")}</p>
       <ul className="grid max-h-64 min-w-0 gap-1 overflow-y-auto">
         {ordered.map(({ groupId, received, blocked, lastAt, alert }) => <li key={groupId}
-          className={"grid min-w-0 gap-1 rounded-[var(--radius-lg)] p-2 " + (alert ? "bg-warning-soft" : "bg-surface")}>
+          className={"grid min-w-0 gap-1 rounded-[var(--radius-lg)] p-2 " + (alert ? "bg-warning-soft" : "bg-surface-alt")}>
           <div className="flex flex-wrap justify-between gap-x-2">
             <bdi className="min-w-0 break-words">{knownGroupName(names, groupId) ?? uiText("mintbot.connections.trafficRoom", { id: groupId })}</bdi>
             <span className="tabular-nums">{uiText("mintbot.connections.trafficTotal", { received, blocked })}</span>
@@ -1054,7 +1054,7 @@ function BoundConnections({ instanceId, target, onGuidedChat }: SettingsProps) {
           {orderedChannels.map(row => <button type="button" key={row.id}
             aria-current={selected?.id === row.id ? "true" : undefined} aria-controls={panel + "-" + row.id}
             onClick={() => setSelection(row.id)}
-            className="mibo-platform-tab flex min-w-0 items-center gap-1.5 rounded-lg px-2 py-2 text-left text-xs text-text-secondary hover:bg-surface-hover focus-visible:bg-surface-hover aria-[current=true]:bg-surface-alt aria-[current=true]:font-semibold aria-[current=true]:text-text-primary">
+            className="mibo-platform-tab flex min-w-0 items-center gap-1.5 rounded-lg px-2 py-2 text-left text-xs text-text-secondary hover:bg-surface-hover focus-visible:bg-surface-hover aria-[current=true]:font-semibold aria-[current=true]:text-text-primary">
             <span className={"size-1.5 shrink-0 rounded-full bg-current " + statusColors[row.status]} aria-hidden />
             <span className="min-w-0 flex-1 break-words">{channelName(row)}</span>
             <span className="sr-only">{channelStatus(row)}</span>

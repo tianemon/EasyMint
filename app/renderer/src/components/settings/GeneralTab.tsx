@@ -6,7 +6,6 @@ import { EnvPanel } from "../env/EnvPanel";
 import { LinkBrowserSetting } from "./LinkBrowserSetting";
 import { WindowCloseNoticeSetting } from "./WindowCloseNoticeSetting";
 import { PiImportSection } from "./PiImport";
-import { VoiceInputSettingsSection } from "./VoiceInputSettings";
 import { AttachmentCacheRow, BrowserCacheRow } from "./CacheMaintenanceRows";
 
 // ── Cache Management ──────────────────────────────────────────────────────────
@@ -78,8 +77,6 @@ export function GeneralTab({ environmentTarget }: { environmentTarget?: string }
           <p className="text-[length:var(--text-11)] text-text-secondary mt-1">{t("settings.contextThresholdHint")}</p>
         </div>
       </section>
-
-      <VoiceInputSettingsSection />
 
       {/* 更新缓存 */}
       <CacheManagementSection />

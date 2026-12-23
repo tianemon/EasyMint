@@ -14,7 +14,6 @@ const h = vi.hoisted(() => ({ calls: [] as Array<Record<string, unknown>> }));
 
 vi.mock("electron", () => ({ app: { isPackaged: false } }));
 vi.mock("./ipc-broadcast", () => ({ broadcast: () => {} }));
-vi.mock("./hooks", () => ({ validateTaskStatus: () => undefined }));
 // defineTool 原样返回：被测的是我们拼的工具定义本身，不需要 pi 的真实包装
 vi.mock("./pi-sdk", () => ({ getDefineToolFn: async () => (t: unknown) => t }));
 vi.mock("./api-clients", () => ({

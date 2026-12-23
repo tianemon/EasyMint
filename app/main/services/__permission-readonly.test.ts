@@ -97,7 +97,7 @@ describe("只读档纯读白名单", () => {
   });
 
   it("明确审查过的纯读工具放行", () => {
-    for (const name of ["read", "ls", "list_issues", "list_agents", "read_agent_log", "ask_user"]) {
+    for (const name of ["read", "ls", "list_agents", "read_agent_log", "ask_user"]) {
       expect(readonlyDenyReason(name), name).toBeNull();
     }
   });
@@ -116,7 +116,7 @@ describe("只读档纯读白名单", () => {
   });
 
   it("所有未知工具默认拒绝，写状态的产品工具不能漏过", () => {
-    for (const name of ["unknown_future_tool", "task", "use_skill", "todo_write", "todo_user", "set_task_status", "set_issue_status", "manage_skill", "import_skill", "import_mcp_server", "set_environment", "learn", "retire_experiences"]) {
+    for (const name of ["unknown_future_tool", "task", "use_skill", "todo_write", "todo_user", "manage_skill", "import_skill", "import_mcp_server", "set_environment", "learn", "retire_experiences"]) {
       expect(readonlyDenyReason(name), name).not.toBeNull();
     }
   });

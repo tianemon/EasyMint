@@ -110,10 +110,7 @@ import {
   setLiveSessionLookup,
 } from "./services/session-service";
 import { readCache, writeCache, writeClientCache, deleteCache } from "./services/session-cache";
-import { listIssues, addIssue, setStatus, updateIssue, deleteIssue } from "./services/issue-service";
 import { getPins, savePinLayout, removePin, pinAssistantReply, onPinChange, checkPinItem } from "./services/pin-service";
-import type { IssueStatus } from "./services/issue-service";
-import { detectRunnable, startProcess, stopProcess, restartProcess, getStatus, getRunningIds, hasRunningProjectProcess, checkPort, killPort, ensureRunJsonWatch, saveRunJson } from "./services/process-service";
 import { networkService } from "./services/network-service";
 import { migrationService, readIgnoreFileRaw, saveIgnoreFileRaw, DEFAULT_IGNORE_CONTENT } from "./services/migration-service";
 import { listTodos, addTodo, updateTodo, toggleTodo, removeTodo } from "./services/todo-service";
@@ -358,7 +355,7 @@ export function registerIpcHandlers({ mainWindow, projectService, fileService, a
       return await projectService.relocate(id, project.path, directory, (oldPath, newPath) => {
         const matches = (candidate: string) => pathHitsAny(candidate, [oldPath, newPath], oldPath);
         if (isProjectOpenInAnotherWindow(id, window.id)) throw new Error(t("messages.projectRelocationOpenElsewhere"));
-        if (agentService.hasProjectWork(matches) || hasRunningProjectProcess(matches)) {
+        if (agentService.hasProjectWork(matches)) {
           throw new Error(t("messages.projectRelocationBusy"));
         }
         agentService.memory.frontActivity();
@@ -856,24 +853,7 @@ export function registerIpcHandlers({ mainWindow, projectService, fileService, a
   });
 
   // conversation:* — backed by SDK session APIs
-  // issue:* - 本地问题记录
-  ipcMain.handle("issue:list", (_e, { projectPath }) => listIssues(projectPath));
-  ipcMain.handle("issue:add", (_e, { projectPath, title, module }) => addIssue(projectPath, title, module));
-  ipcMain.handle("issue:set-status", (_e, { projectPath, id, status }) => setStatus(projectPath, id, status as IssueStatus));
-  ipcMain.handle("issue:update", (_e, { projectPath, id, patch }) => updateIssue(projectPath, id, patch));
-  ipcMain.handle("issue:delete", (_e, { projectPath, id }) => deleteIssue(projectPath, id));
 
-  // process:* - 项目运行进程管理（按 commandId）
-  ipcMain.handle("process:detect", (_e, { projectPath }) => { ensureRunJsonWatch(projectPath); return detectRunnable(projectPath); });
-  ipcMain.handle("process:save-run-json", (_e, { projectPath, runnables }) => { saveRunJson(projectPath, runnables); });
-  ipcMain.handle("process:ask-repair", (_e, { projectPath, summary }) => agentService.steerProjectRepair(projectPath, summary));
-  ipcMain.handle("process:start", (_e, { projectPath, commandId, port }) => startProcess(projectPath, commandId, port));
-  ipcMain.handle("process:stop", (_e, { commandId, projectPath }) => stopProcess(commandId, projectPath));
-  ipcMain.handle("process:restart", (_e, { projectPath, commandId }) => restartProcess(projectPath, commandId));
-  ipcMain.handle("process:status", (_e, { commandId, projectPath }) => getStatus(commandId, projectPath));
-  ipcMain.handle("process:running-ids", (_e, { projectPath } = {}) => getRunningIds(projectPath));
-  ipcMain.handle("process:checkPort", (_e, { port }) => checkPort(port));
-  ipcMain.handle("process:killPort", (_e, { port }) => killPort(port));
   ipcMain.handle("conv:list", (_e, { projectPath }) => listSessions(projectPath));
   ipcMain.handle("conv:listDesign", (_e, { projectPath }) => listDesignSessions(projectPath));
   ipcMain.handle("conv:get", (_e, { id, projectPath }) => getSessionInfo(id, projectPath));
@@ -1214,22 +1194,6 @@ export function registerIpcHandlers({ mainWindow, projectService, fileService, a
     } catch (e) {
       return { ok: false, error: (e as Error).message };
     }
-  });
-
-  // task:read — read task.json and return tasks
-  ipcMain.handle("task:read", (_e, { projectPath }) => {
-
-const filePath = p.join(projectPath, "task.json");
-      if (!fs.existsSync(filePath)) return { tasks: [] };
-      const data = JSON.parse(fs.readFileSync(filePath, "utf-8"));
-      return { tasks: (data.tasks || []).map((t: { id: number; title: string; description?: string; steps?: string[]; status?: string; attempts?: number }) => ({
-        id: String(t.id),
-        title: t.title,
-        description: t.description || (t.steps ? t.steps.join("; ") : ""),
-        command: "",
-        status: t.status || "pending",
-        attempts: t.attempts ?? 0,
-      })) };
   });
 
   ipcMain.handle("file:savePastedText", (_event, value: unknown) => {

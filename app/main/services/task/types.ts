@@ -12,8 +12,6 @@ export interface SingleResult {
   task: string;
   /** 任务标题(description 摘要,UI 显示用) */
   title?: string;
-  /** 关联的 task.json 任务 id(完成/中止自动回写状态) */
-  taskId?: string;
   assignment?: string;
   exitCode: number;
   output: string;
@@ -52,8 +50,6 @@ export interface AgentProgress {
   description?: string;
   /** 委派任务详情(原始 prompt,前端展开显示用) */
   prompt?: string;
-  /** 关联的 task.json 任务 id(TaskPanel 实时执行视图用) */
-  taskId?: string;
   currentTool?: string;
   toolCount: number;
   durationMs: number;
@@ -92,8 +88,6 @@ export interface TaskItem {
   description?: string;
   /** 委派任务详情(原始 prompt 参数,前端展开显示用) */
   prompt?: string;
-  /** 关联的 task.json 任务 id:委派完成/中止时自动回写状态(done/failed) */
-  taskId?: string;
   readOnly?: boolean;
   outputSchema?: unknown;
   isolated?: boolean;

@@ -224,15 +224,15 @@ export function App(): JSX.Element {
 
 本项目已经迁移到另一台电脑，会话记录${migrateDone.sessionRestoredCount > 0 ? "（" + migrateDone.sessionRestoredCount + " 个）" : ""}与项目文件已完整迁移。
 
-原开发设备的会话历史、任务状态（task.json）、项目文件（docs/源码/配置）
+原开发设备的会话历史、项目文件（docs/源码/配置）
 都已同步到当前这台电脑。你现在所在的这台电脑，就是迁移的目标设备。
 
 注意事项：
 1. 项目路径已变更为 ${migrateDone.projectPath}——记忆中旧路径（${migrateDone.originPath}）已失效，读写以新路径为准
 2. 原 git 仓库未迁移，需重新 git init；如有远程仓库（GitHub 等），重新配置 remote origin
-3. 任务进度以 task.json 为唯一真相，重新核对（历史对话中的进度快照仅供参考）
+3. 结合项目文件和实际运行结果核对进度
 4. 平台差异：换行符/可执行权限/包管理器/工具链按本机环境
-5. 建议先读一遍项目结构（README/task.json/docs），确认环境后再继续`}
+5. 建议先读一遍项目结构（README/docs），确认环境后再继续`}
                 </div>
               </div>
               <div className="flex items-center justify-end gap-2 px-5 py-3 border-t border-border shrink-0">
@@ -245,15 +245,15 @@ export function App(): JSX.Element {
 
 本项目已经迁移到另一台电脑，会话记录${migrateDone.sessionRestoredCount > 0 ? "（" + migrateDone.sessionRestoredCount + " 个）" : ""}与项目文件已完整迁移。
 
-原开发设备的会话历史、任务状态（task.json）、项目文件（docs/源码/配置）
+原开发设备的会话历史、项目文件（docs/源码/配置）
 都已同步到当前这台电脑。你现在所在的这台电脑，就是迁移的目标设备。
 
 注意事项：
 1. 项目路径已变更为 ${migrateDone.projectPath}——记忆中旧路径（${migrateDone.originPath}）已失效，读写以新路径为准
 2. 原 git 仓库未迁移，需重新 git init；如有远程仓库（GitHub 等），重新配置 remote origin
-3. 任务进度以 task.json 为唯一真相，重新核对（历史对话中的进度快照仅供参考）
+3. 结合项目文件和实际运行结果核对进度
 4. 平台差异：换行符/可执行权限/包管理器/工具链按本机环境
-5. 建议先读一遍项目结构（README/task.json/docs），确认环境后再继续`;
+5. 建议先读一遍项目结构（README/docs），确认环境后再继续`;
                     await navigator.clipboard.writeText(text).catch(() => {});
                     setMigrateDone(null);
                   }}

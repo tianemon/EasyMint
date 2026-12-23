@@ -69,7 +69,6 @@ interface DelegationProgressEvent {
     task: string;
     description?: string;
     prompt?: string;
-    taskId?: string;
     currentTool?: string;
     toolCount: number;
     durationMs: number;
@@ -320,7 +319,6 @@ interface ElectronAPI {
     respondAsk: (requestId: string, answers: Array<{ questionId: string; values: string[] }> | null) => Promise<unknown>;
     onAskRequest: (callback: (data: any) => void) => () => void;
     onAskClosed: (callback: (data: { requestId: string }) => void) => () => void;
-    onTodos: (callback: (data: { sessionId: string; todos: Array<{ content: string; status: "pending" | "in_progress" | "completed"; startedAt?: number; waiting?: boolean }> }) => void) => () => void;
     abort: (runId: string, opts?: { clearQueue?: boolean; rewind?: boolean }) => Promise<{ rewound: boolean; stopTimedOut?: boolean }>;
     /** 按节点撤回（编辑消息/重新生成用）：不依赖运行中的回合；失败返回可读 error（目标非法/回合中/压缩中）
      *  target="prompt"：把 entryId 当「某条回答」，主进程沿 parentId 定位所属提问并撤回它，
@@ -377,7 +375,6 @@ interface ElectronAPI {
     onSandboxPreparation: (callback: (data: { sessionId: string; tabId?: string; preparationId: string; state: "preparing" | "ready" | "failed" | "stopping" | "stopped"; error?: string }) => void) => () => void;
     onContextSummarizing: (callback: (data: { chatId: string; sessionId?: string; type?: string }) => void) => () => void;
     onContextUsage: (callback: (data: { chatId: string; percentage: number | null; totalTokens: number; maxTokens: number }) => void) => () => void;
-    onTaskStatus: (callback: (data: { taskId: string; status: string; projectPath: string }) => void) => () => void;
     onCommandsChanged: (callback: (data: { commands: Array<{ name: string; description: string; argumentHint: string; aliases?: string[] }> }) => void) => () => void;
     onRenameProgress: (callback: (data: { phase: string }) => void) => () => void;
     onSessionRenamed: (callback: (data: { sessionId: string; title: string }) => void) => () => void;
@@ -481,7 +478,6 @@ interface ElectronAPI {
   };
   onFirewallHint: (cb: (d: { port: number }) => void) => () => void;
   task: {
-    read: (projectPath: string) => Promise<{ tasks: { id: string; title: string; description: string; command: string; status: string; attempts: number }[] }>;
     listSubagents: (sessionId: string) => Promise<import("../shared/subagent-history").SubagentRecord[]>;
     getSubagentHistory: (sessionId: string, id: string) => Promise<{ type: string; message: unknown }[]>;
     followUpSubagent: (sessionId: string, id: string, text: string, files?: import("../shared/subagent-history").SubagentUpload[], delivery?: "steer" | "followUp") => Promise<void>;
@@ -528,31 +524,9 @@ interface ElectronAPI {
     cleanAll: () => Promise<number>;
     openDir: () => Promise<void>;
   },
-  issue: {
-    list: (projectPath: string) => Promise<Array<{ id: string; title: string; module: string; status: "open" | "fixed"; createdAt: number }>>;
-    add: (projectPath: string, title: string, module: string) => Promise<{ id: string; title: string; module: string; status: "open" | "fixed"; createdAt: number }>;
-    setStatus: (projectPath: string, id: string, status: "open" | "fixed") => Promise<void>;
-    update: (projectPath: string, id: string, patch: { title?: string; module?: string }) => Promise<void>;
-    delete: (projectPath: string, id: string) => Promise<void>;
-  };
   tab: {
     save: (data: { tabs: Array<{ id: string; type: string; title: string; titleKey?: string; filePath?: string; sessionId?: string; groupId?: string }>; activeTabId: string | null }) => Promise<void>;
     restore: () => Promise<{ tabs: Array<{ id: string; type: string; title: string; titleKey?: string; filePath?: string; sessionId?: string; groupId?: string }>; activeTabId: string | null } | null>;
-  };
-  process: {
-    detect: (projectPath: string) => Promise<Array<{ id: string; platform: string; label: string; run_command: string; cwd?: string; install_command?: string; url?: string }>>;
-    saveRunJson: (projectPath: string, runnables: Array<{ id?: string; platform: string; label: string; run_command: string; cwd?: string; install_command?: string; url?: string }>) => Promise<void>;
-    start: (projectPath: string, commandId: string, port?: number) => Promise<void>;
-    stop: (commandId: string, projectPath?: string) => Promise<void>;
-    restart: (projectPath: string, commandId: string) => Promise<void>;
-    status: (commandId: string, projectPath?: string) => Promise<{ running: boolean; pid?: number; run_command?: string; output: string[]; ready?: boolean; starting?: boolean; previewUrl?: string }>;
-    askRepair: (projectPath: string, summary: string) => Promise<boolean>;
-    runningIds: (projectPath?: string) => Promise<string[]>;
-    checkPort: (port: number) => Promise<{ free: boolean; pid?: number; name?: string }>;
-    killPort: (port: number) => Promise<boolean>;
-    onOutput: (callback: (data: { commandId: string; line: string; stream: string; projectPath?: string }) => void) => () => void;
-    onStatusChanged: (callback: (data: { commandId: string; running: boolean; ready?: boolean; projectPath?: string; starting?: boolean; previewUrl?: string }) => void) => () => void;
-    onRunJsonChanged: (callback: () => void) => () => void;
   };
   evaluator: {
     isEnabled: () => Promise<boolean>;

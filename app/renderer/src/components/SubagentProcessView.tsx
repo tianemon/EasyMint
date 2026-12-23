@@ -229,7 +229,7 @@ export function SubagentProcessView({
   }, [msgs, running]);
 
   // Modal 经 createPortal 挂 body:弹窗渲染在输入卡片内,空态时气泡锚点容器有 transform
-  // (translateY(-200px)) 会劫持 fixed 定位——弹窗被推到窗口底部被遮挡(对齐 LogOverlay 的处理)
+  // (translateY(-200px)) 会劫持 fixed 定位——弹窗被推到窗口底部被遮挡
   return (
     <Modal overlayClassName="bg-black/20" onClose={onClose}>
       <div role="dialog" aria-modal="true" aria-label={title || uiText("ui.SubagentProcessView.aiAssistant")}

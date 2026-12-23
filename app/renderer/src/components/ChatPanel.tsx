@@ -1282,13 +1282,6 @@ export function ChatPanel({ projectPath, projectId, active = true, deferSandboxP
       } else if (hadRunning && !anyRunning) {
         useStatusStore.getState().popSignal(sidRef.current, "agent");
       }
-      // taskId 关联:委派实时状态写 delegation-store(TaskPanel 行实时视图)
-      if (data.progress.taskId) {
-        useDelegationStore.getState().setTaskExecution(data.progress.taskId, {
-          status: data.progress.status,
-          durationMs: data.progress.durationMs,
-        });
-      }
       // 子会话 jsonl 路径回填(AgentBar 查看过程弹层定位;onDelegationCount 广播不含此字段)
       if (data.progress.sessionFile) {
         useDelegationStore.getState().setSessionFile(data.delegationId, data.progress.index, data.progress.sessionFile);

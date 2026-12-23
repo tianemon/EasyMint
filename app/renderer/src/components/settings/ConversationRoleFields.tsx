@@ -12,12 +12,12 @@ export function ConversationRoleFields({ value, disabled, onChange, personalityP
 }) {
   return <>
     <label className="block shrink-0"><span className={roleLabelClass}>{uiText("collaboration.personality")}</span>
-      <textarea className={`${roleInputClass} em-content-input h-28 resize-none`} disabled={disabled}
+      <textarea className={`${roleInputClass} em-content-input em-agent-personality h-28 resize-none`} disabled={disabled}
         placeholder={personalityPlaceholder ?? uiText("collaboration.personalityPlaceholder")} value={value.personality}
         onChange={event => onChange({ personality: event.target.value })} /></label>
     {personalityAction}
-    <label className="block"><span className={roleLabelClass}>{uiText("collaboration.mainRules")}</span>
-      <textarea className={`${roleInputClass} em-content-input h-40 resize-none`} disabled={disabled}
+    <label className="em-agent-rules flex flex-col"><span className={roleLabelClass}>{uiText("collaboration.mainRules")}</span>
+      <textarea className={`${roleInputClass} em-content-input h-[17.5rem] min-h-16 resize-none`} disabled={disabled}
         placeholder={rulesPlaceholder ?? uiText("collaboration.instructionsPlaceholder")} value={value.rules}
         onChange={event => onChange({ rules: event.target.value })} /></label>
   </>;

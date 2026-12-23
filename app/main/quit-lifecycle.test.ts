@@ -17,7 +17,7 @@ it("sends every cancellation and frozen-PID TERM/KILL before a slow memory close
  const gate=new Promise<void>(resolve=>{release=resolve;});
  const memory={close:vi.fn(async()=>{note("memory-close-start");await gate;note("memory-close-finished");})};
  const chatController=new AbortController(),workerController=new AbortController();
- let liveProcesses=[102],liveTracked=[103];
+ let liveTracked=[103];
  const delegation=createDelegation("detached-parent",[{task:"MOCK_TASK"}]);
  delegation.taskAbortControllers[0]!.signal.addEventListener("abort",()=>{note("delegated-task-abort");finishDelegation(delegation,"aborted");});
  chatController.signal.addEventListener("abort",()=>note("chat-controller-abort"));workerController.signal.addEventListener("abort",()=>note("worker-controller-abort"));
@@ -28,7 +28,7 @@ it("sends every cancellation and frozen-PID TERM/KILL before a slow memory close
   childTurns:new Map(),
   pendingDelegatedChanges:new Map(),
   activationPromises:new Map(),
-  activeChats:new Map([["chat",{sessionId:"fixture-main",abortController:chatController,session:{abort:vi.fn(async()=>{note("chat-sdk-abort");liveProcesses=[];liveTracked=[];})}}]]),
+  activeChats:new Map([["chat",{sessionId:"fixture-main",abortController:chatController,session:{abort:vi.fn(async()=>{note("chat-sdk-abort");liveTracked=[];})}}]]),
   activeRuns:new Map([["worker",{abortController:workerController,session:{abort:vi.fn(async()=>note("worker-sdk-abort"))}}]]),
   streamBuffer:new Map(),
  });
@@ -43,19 +43,19 @@ it("sends every cancellation and frozen-PID TERM/KILL before a slow memory close
  const source=fs.readFileSync("app/main/index.ts","utf8"),start=source.indexOf("const QUIT_CLEANUP_TIMEOUT_MS ="),end=source.indexOf("// 异常退出兜底:",start);
  expect(start).toBeGreaterThan(0);expect(end).toBeGreaterThan(start);
  const cleanup=ts.transpileModule(source.slice(start,end),{compilerOptions:{target:ts.ScriptTarget.ES2022,module:ts.ModuleKind.CommonJS}}).outputText;
- const stopProcesses=vi.fn((signal:string)=>note("process-"+signal)),stopTracked=vi.fn((signal:string)=>note("tracked-"+signal));
- const bindings={app,desktopTray:undefined,desktopCompanion:{beginQuit:()=>note("companion-quit")},backgroundShellRegistry,snapshotProcessPids:()=>[...liveProcesses],snapshotTrackedChildren:()=>[...liveTracked],closeAllMcpClients:async()=>note("mcp-close"),shutdownWindowsExecutionWorkers:async()=>note("windows-worker-shutdown"),cancelAllWindowsDrafts:async()=>note("windows-drafts-cancel"),sharedServices:{agentService:service,scheduledTasks:{close:()=>note("schedule-close")},remoteTerminalService:{close:()=>note("remote-close")}},closeAssetPreviews:async()=>note("asset-close"),stopMobileWebService:async()=>note("mobile-close"),stopAllProcesses:stopProcesses,signalTrackedChildren:stopTracked,releaseSandbox:async()=>note("sandbox-release")};
+ const stopTracked=vi.fn((signal:string)=>note("tracked-"+signal));
+ const bindings={app,desktopTray:undefined,desktopCompanion:{beginQuit:()=>note("companion-quit")},backgroundShellRegistry,snapshotTrackedChildren:()=>[...liveTracked],closeAllMcpClients:async()=>note("mcp-close"),shutdownWindowsExecutionWorkers:async()=>note("windows-worker-shutdown"),cancelAllWindowsDrafts:async()=>note("windows-drafts-cancel"),sharedServices:{agentService:service,scheduledTasks:{close:()=>note("schedule-close")},remoteTerminalService:{close:()=>note("remote-close")}},closeAssetPreviews:async()=>note("asset-close"),stopMobileWebService:async()=>note("mobile-close"),signalTrackedChildren:stopTracked,releaseSandbox:async()=>note("sandbox-release")};
  new Function(...Object.keys(bindings),cleanup)(...Object.values(bindings));
  app.quit();expect(events).toContainEqual({name:"companion-quit",at:0});const shutdown=service.shutdown();expect(service.shutdown()).toBe(shutdown);
  expect(chatController.signal.aborted).toBe(true);expect(workerController.signal.aborted).toBe(true);expect(delegation.taskAbortControllers[0]!.signal.aborted).toBe(true);expect(stopShells).toHaveBeenCalledOnce();
  let settled=false;void shutdown.then(()=>{settled=true;});
  await vi.advanceTimersByTimeAsync(300);
- expect(stopProcesses).toHaveBeenCalledWith("SIGTERM",[102]);expect(stopTracked).toHaveBeenCalledWith("SIGTERM",[103]);
- expect(killShells).toHaveBeenCalledWith([101]);expect(stopProcesses).toHaveBeenCalledWith("SIGKILL",[102]);expect(stopTracked).toHaveBeenCalledWith("SIGKILL",[103]);
+ expect(stopTracked).toHaveBeenCalledWith("SIGTERM",[103]);
+ expect(killShells).toHaveBeenCalledWith([101]);expect(stopTracked).toHaveBeenCalledWith("SIGKILL",[103]);
  expect(events).toContainEqual({name:"shell-KILL",at:300});expect(settled).toBe(false);
  await vi.advanceTimersByTimeAsync(2699);expect(events.some(event=>event.name==="app-exit")).toBe(false);
  await vi.advanceTimersByTimeAsync(1);expect(events).toContainEqual({name:"app-exit",at:3000});expect(settled).toBe(false);
- for(const name of ["chat-sdk-abort","worker-sdk-abort","delegated-task-abort","shell-TERM","process-SIGTERM","tracked-SIGTERM"])expect(events).toContainEqual({name,at:0});
+ for(const name of ["chat-sdk-abort","worker-sdk-abort","delegated-task-abort","shell-TERM","tracked-SIGTERM"])expect(events).toContainEqual({name,at:0});
  expect(memory.close).toHaveBeenCalledOnce();release();await shutdown;
  expect(settled).toBe(true);expect(events).toContainEqual({name:"memory-close-finished",at:3000});vi.clearAllTimers();
 });

@@ -25,7 +25,7 @@ describe("取意图", () => {
   it("没有 _intent 时回退到参数摘要（老会话/模型漏填）", () => {
     expect(intentFromInput({ query: "流式输出 渐隐" })).toBe("流式输出 渐隐");
     expect(intentFromInput({ url: "https://example.com/a" })).toBe("https://example.com/a");
-    expect(intentFromInput({ name: "ui-sync" })).toBe("ui-sync");
+    expect(intentFromInput({ name: "example-skill" })).toBe("example-skill");
   });
 
   it("两者都没有 → undefined：调用方该不显示，而不是显示占位", () => {

@@ -11,6 +11,19 @@ import "./index.css";
 // Apply stored theme before first paint to avoid flash
 initTheme();
 
+// Keep native label semantics for accessibility, but only activate fields from inside
+// the control itself. Includes portal dialogs and both nested and htmlFor labels.
+document.addEventListener("click", (event) => {
+  if (!(event.target instanceof Element)) return;
+  const label = event.target.closest("label");
+  const control = label?.control;
+  if (!control || control.contains(event.target)) return;
+  if (event.target.closest("button, input, textarea, select, a, [contenteditable=true]")) return;
+  if (control.matches('textarea, select, button[aria-haspopup="listbox"], input:not([type="radio"],[type="checkbox"],[type="file"],[type="range"],[type="color"],[type="button"],[type="submit"])')) {
+    event.preventDefault();
+  }
+}, true);
+
 // 平台标记：Windows 无红绿灯/系统标题栏，用于压缩拖拽区高度
 document.documentElement.dataset.platform = window.electronAPI?.platform || "darwin";
 

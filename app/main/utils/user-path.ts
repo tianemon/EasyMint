@@ -3,7 +3,7 @@
  * 只继承最小环境(/usr/bin:/bin:/usr/sbin:/sbin 等),
  * 不含用户 shell 配置(.zprofile/.zshrc/.bashrc)里的 flutter/node/java/android 等工具链路径。
  * 启动早期调用一次,把用户完整环境注入主进程,之后所有子进程
- * (bash / init.sh / 运行面板命令 / 环境检查)自动继承。
+ * (bash / init.sh / 环境检查)自动继承。
  *
  * 全量导入:所有工具链变量一次到位(JAVA_HOME/ANDROID_HOME/NODE_PATH 等),
  * 不用为每个新工具链手动补变量。

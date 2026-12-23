@@ -295,6 +295,14 @@ html[data-platform="win32"] {
   --msg-user-text: var(--color-text-primary);
   --color-input-card: var(--color-elevated);
 
+  /* EasyMint 和 MiBo 设置页、设置弹窗及其下拉菜单共用。 */
+  --settings-card: var(--color-surface-alt);
+  --settings-field: var(--color-input-card);
+  --settings-selected: #dededb;
+  --settings-hover: #e7e7e4;
+  --settings-focus: #d5d5d2;
+  --settings-pressed: #cececb;
+
   /* ── Font ────────────────────────── */
   --font-sans: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei UI", "Microsoft YaHei", Roboto, sans-serif;
   --font-mono: ui-monospace, 'SF Mono', 'JetBrains Mono', Menlo, monospace;
@@ -352,7 +360,7 @@ html[data-platform="win32"] {
 [data-theme="dark"] {
   /* ── Surface — 外深内浅，4 级嵌套 ── */
   --color-surface: #1b1b1b;            /* 最外层底色（标题栏、工具栏） */
-  --color-surface-alt: #252525;        /* 面板背景（聊天区、文件、任务面板） */
+  --color-surface-alt: #252525;        /* 面板背景（聊天区、文件面板） */
   --color-surface-hover: #2e2e2e;      /* hover 态 */
   --color-surface-elevated: #1e1e1e;   /* 弹窗/菜单/浮层 */
 
@@ -508,12 +516,19 @@ html[data-platform="win32"] {
   --msg-user-text: #f6fafe;
   /* 输入卡片用冷灰与内容区拉开层次，文字亮度不变。 */
   --color-input-card: #252628;
+
+  /* EasyMint 和 MiBo 设置页、设置弹窗及其下拉菜单共用。 */
+  --settings-card: #212121;
+  --settings-selected: #343434;
+  --settings-hover: #2b2b2b;
+  --settings-focus: #3b3b3b;
+  --settings-pressed: #424242;
 }
 
 /* ── Dark mode overrides ──────────────────────────────── */
 [data-theme="dark"] .mobile-connection-guide,
 [data-theme="dark"] .creation-welcome .creation-welcome-action:hover { box-shadow: none; }
-[data-theme="dark"] :is(.sb-seg-btn, .tab-v3):not(:disabled) { color: var(--color-text-primary); }
+[data-theme="dark"] .tab-v3:not(:disabled) { color: var(--color-text-primary); }
 
 
 /* ═══════════════════════════════════════════════════════
@@ -863,6 +878,25 @@ html[data-platform="win32"] .sb-drag-strip { height: 35px; }
 .sb-dropdown-div { margin: var(--s1) 0; height: 1px; background: var(--color-divider); }
 
 .sb-content { flex: 1; overflow-y: auto; scrollbar-gutter: stable; padding: 0 6px 0 var(--s3); -webkit-app-region: no-drag; }
+/* Only fade the scrollable list. Release the last row as it reaches the footer. */
+@property --sb-bottom-fade {
+  syntax: "<length>";
+  inherits: false;
+  initial-value: 0px;
+}
+@keyframes sb-bottom-fade {
+  from { --sb-bottom-fade: 32px; }
+  to { --sb-bottom-fade: 0px; }
+}
+@supports (animation-timeline: scroll(self)) {
+  .sidebar .sb-content, .sidebar .sb-session-lists .overflow-y-auto {
+    mask-image: linear-gradient(to bottom, black calc(100% - var(--sb-bottom-fade)), transparent 100%);
+    animation: sb-bottom-fade linear both;
+    animation-timeline: scroll(self);
+    animation-range: calc(100% - 32px) 100%;
+  }
+}
+
 
 /* 会话列表分组标题（今天/之前）：仍比条目轻，但比 --color-text-secondary 高一档。
    用 color-mix 朝 primary 混，而不是加透明度——半透明白字在深色主题下会变暗，
@@ -884,47 +918,8 @@ html[data-platform="win32"] .sb-drag-strip { height: 35px; }
 [data-theme="dark"] .sb-session-completed { background: var(--color-link); }
 .sb-item-meta { font-size: calc(var(--chat-list-size) - 4px); color: var(--color-text-muted); margin-left: auto; flex-shrink: 0; }
 
-/* ── Drawer ───────────────────────────────────── */
-.sb-drawer {
-  position: absolute; left: var(--s2); right: var(--s2); bottom: 86px;
-  z-index: var(--z-index-dialog);
-  /* 玻璃基色**不在此覆盖**：本抽屉曾按主题各取一档（亮色 --color-surface / 暗色 --color-surface-alt），
-     为的是与侧栏、与抽屉内卡片（--color-drawer-card）都拉开层次。2026-09-15 复算后统一改用
-     .em-glass 的默认基色——暗色那档的收益实测只有 ΔL* 2.47（本就处于"勉强能分"的边缘，用户看不出
-     差别）；浅色那档确实有效（与卡片的 ΔL* 由 5.92 掉到 0.42）。若日后浅色主题下觉得抽屉内卡片
-     边界不够，按上面这两档恢复即可。复核脚本：temp/glass-check/verify-base.py */
-  transform-origin: bottom center;
-  transform: scaleY(0);
-  pointer-events: none;
-  opacity: 0;
-  transition: transform 0.35s cubic-bezier(0.4,0,0.2,1),
-              opacity 0.2s cubic-bezier(0.4,0,0.2,1);
-}
-.sb-drawer.open { transform: scaleY(1); pointer-events: auto; opacity: 1; }
-/* 外框材质 = 毛玻璃（.em-glass，与右侧滑出抽屉同一观感）——不再实色，透出后面的会话列表 */
-.sb-drawer-body-wrap { border-radius: var(--radius-lg); box-shadow: var(--shadow-lg); overflow: hidden; }
-.sb-drawer-arrow {
-  position: absolute; bottom: -6px;
-  width: 12px; height: 6px;
-  /* 箭头须与外框同材质，否则玻璃面上会留一块实色 */
-  clip-path: polygon(0 0,100% 0,50% 100%);
-  transition: left 0.25s var(--ease-smooth);
-}
-.sb-drawer.ptr-left .sb-drawer-arrow { left: 12%; }
-.sb-drawer.ptr-mid .sb-drawer-arrow { left: 46%; }
-.sb-drawer.ptr-right .sb-drawer-arrow { left: 80%; }
-.sb-drawer-body { height: 510px; overflow: hidden; }
-
-/* 运行面板标题 hover 滚动：文本溢出时鼠标悬停滚动到末尾完整显示（滚动距离由 JS 注入 --scroll-dist） */
-.run-title-scroll { animation: run-title-scroll 5s linear infinite; }
-@keyframes run-title-scroll {
-  0% { transform: translateX(0); }
-  100% { transform: translateX(calc(var(--scroll-dist, 0px) * -1)); }
-}
-
 /* ── Footer ───────────────────────────────────── */
-.sb-foot { padding: var(--s2) var(--s4); display: flex; flex-direction: column; gap: var(--s1); -webkit-app-region: no-drag; }
-.sb-foot-row { display: flex; gap: var(--s1); }
+.sb-foot { padding: 6px var(--s4) var(--s2); display: flex; flex-direction: column; gap: var(--s1); -webkit-app-region: no-drag; }
 .sb-foot-bottom { display: flex; gap: var(--s1); align-items: center; }
 .sb-foot-btn {
   display: flex; align-items: center; justify-content: center;
@@ -951,30 +946,6 @@ html[data-platform="win32"] .sb-drag-strip { height: 35px; }
   transition: all 120ms var(--ease-smooth);
 }
 .update-install-btn:hover { background: var(--color-sidebar-active); color: var(--color-text-primary); }
-
-.sb-seg-control {
-  display: flex; flex: 1;
-  background: var(--color-sidebar-hover); border-radius: var(--radius-lg);
-  overflow: hidden;
-}
-[data-theme="dark"] .sb-seg-control { background: #242526; }
-.sb-seg-btn {
-  flex: 1; padding: var(--s2) 0;
-  font-size: var(--text-xs); font-weight: 500; color: var(--color-text-muted);
-  cursor: pointer; border: none; background: transparent;
-  transition: all 120ms var(--ease-smooth);
-  display: flex; align-items: center; justify-content: center; gap: 4px;
-}
-/* hover:整块亮起(与选中同色),图标放大 */
-.sb-seg-btn:hover { color: var(--color-text-primary); background: var(--color-sidebar-active); }
-.sb-seg-btn:hover svg { transform: scale(1.15); }
-.sb-seg-btn svg { transition: transform 120ms var(--ease-smooth); }
-/* active:同色 + 阴影与加粗图标区分选中态 */
-.sb-seg-btn.active { color: var(--color-text-primary); background: var(--color-sidebar-active); box-shadow: var(--shadow-xs); }
-.sb-seg-btn.active svg { stroke-width: 2.4; } /* 选中态图标加粗 */
-.sb-seg-label { font-size: var(--text-11); }
-
-/* ── Divider line ─────────────────────────────── */
 
 /* ── Main Area ────────────────────────────────── */
 .main-area { flex: 1; display: flex; flex-direction: column; min-width: 0; background: var(--workspace-chat-fill, var(--color-content)); }
@@ -1662,11 +1633,6 @@ html.theme-vt-freeze[data-theme="light"]::view-transition-new(root) {
 }
 
 /* 模型和聊天设置共用无边框控件。下拉菜单通过 Portal 挂到 body，独立标记。 */
-.em-flat-settings :is(.em-input, .em-select-trigger) {
-  border: 0;
-  background-color: var(--color-input-card);
-}
-.em-flat-settings :is(.em-input, .em-select-trigger):is(:focus, :focus-visible),
 .em-flat-menu input:focus-visible {
   outline: none;
   box-shadow: none;
@@ -2461,8 +2427,6 @@ body:has(:is([class*="z-dialog"], [class*="z-modal"]):not([class*="pointer-event
 /* ══ 毛玻璃面板（2026-09-10 提取为语义类）══════════════════════
    半透明底(基色 65%) + 背景模糊 20px：背景内容模糊但轮廓可辨，前景文字保持干净。
    基色由 --glass-base 覆盖（默认 surface-elevated 的白色薄纱）。目前**没有使用方覆盖它**：
-   侧栏抽屉曾按主题各取一档，2026-09-15 复算后统一回默认（原因与恢复方式见 .sb-drawer 的注释）。
-   引用：右侧滑出抽屉（项目迁移 DevicePanel / 历史输入 QuestionHistory）+ 侧栏抽屉（.sb-drawer-body-wrap / -arrow）。
    提取原因：同一材质多处引用，改一处生效——此前两处各写一份内联 style。 */
 .em-glass {
   background: color-mix(in oklab, var(--glass-base, var(--color-surface-elevated)) 65%, transparent);

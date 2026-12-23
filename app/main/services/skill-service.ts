@@ -4,9 +4,9 @@
  * Skills are stored as folders with SKILL.md inside (four sources):
  *   Builtin:  resources/skills/                (EM 打包内置)
  *   Authored: ~/.easymint/skills/、<project>/.easymint/skills/  (用户手写/导入)
- *   Managed:  ~/.easymint/managed-skills/      (AI 产物，manage_skill/learn 写入)
+ *   Managed:  ~/.easymint/managed-skills/      (AI 产物，manage_skill 写入)
  *
- * 与 Claude Code 解耦:EM 用独立目录,不再读写 ~/.claude/skills/。
+ * 外部技能按用户设置只读发现，EasyMint 自有技能保存在独立目录。
  * EasyMint maintains its own disabled-skills list in em-settings.json (`skills.hidden`).
  */
 
@@ -56,7 +56,7 @@ export interface ManagedSkillResult {
 
 const GLOBAL_SKILLS_DIR = path.join(emHome(), "skills");
 
-// AI 产物区（manage_skill/learn 工具写入），与用户手写区物理隔离
+// AI 产物区（manage_skill 工具写入），与用户手写区物理隔离
 const MANAGED_SKILLS_DIR = path.join(emHome(), "managed-skills");
 
 function projectSkillsDir(projectPath: string): string {
@@ -592,7 +592,7 @@ function getBuiltinSkillsDir(): string {
 
 /** Skills owned by EM — only injected as builtin, never installed to global. CC cannot see them.
  *  导出供测试断言（含各名字必须有对应资源目录）。 */
-export const EM_SKILLS = ["easymint-guide", "mibo-setup", "ui-sync", "creation-guide", "creation-flow-intent", "creation-flow-features", "creation-flow-cost", "creation-flow-prototype", "creation-flow-techspec", "project-run", "dev-docs", "ui-aesthetic", "ui-ux-pro-max", "untrusted-source-check", "brand-tokens"];
+export const EM_SKILLS = ["easymint-guide", "mibo-setup", "creation-guide", "creation-flow-intent", "creation-flow-features", "creation-flow-cost", "creation-flow-prototype", "creation-flow-techspec", "dev-docs", "ui-aesthetic", "ui-ux-pro-max", "untrusted-source-check", "brand-tokens"];
 
 // buildSkillsPrompt 已退役（期 1b）：skill 注入收敛到 Pi 原生 <available_skills>，
 // 四来源经 pi-session 的 skillsOverride 并入（authored/managed 不在 Pi 扫描路径）。

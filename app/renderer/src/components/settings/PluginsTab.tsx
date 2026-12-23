@@ -325,14 +325,10 @@ function SkillsTab({ projectPath }: { projectPath?: string }): JSX.Element {
 
       {/* Tab buttons — pill style */}
       <div className="inline-flex rounded-[var(--radius-lg)] overflow-hidden">
-        {(["builtin", "global", "managed"] as const).map((t, i) => (
+        {(["builtin", "global", "managed"] as const).map((t) => (
           <button
             key={t}
-            className={`px-4 py-1.5 text-xs font-medium transition-colors ${
-              i > 0 ? "" : ""
-            } ${
-              tab === t ? "bg-[color-mix(in_oklab,var(--color-accent)_15%,transparent)] text-accent" : "text-text-secondary hover:bg-surface-hover"
-            }`}
+            aria-pressed={tab === t} className="em-settings-choice px-4 py-1.5 text-xs font-medium"
             onClick={() => setTab(t)}
           >
             {t === "builtin" ? uiText("ui.PluginsTab.builtIn") : t === "global" ? uiText("settings.general") : uiText("ui.PluginsTab.aiManaged")}
@@ -466,7 +462,7 @@ function SkillsTab({ projectPath }: { projectPath?: string }): JSX.Element {
       )}
 
       {/* Skill list */}
-      <div className="bg-surface-alt rounded-[var(--radius-lg)] overflow-hidden max-h-[220px] overflow-y-auto">
+      <div className="bg-surface-alt rounded-[var(--radius-lg)] overflow-hidden max-h-[min(385px,50dvh)] overflow-y-auto">
         {visibleSkills.length > 0 ? (
           visibleSkills.map((s) => (
             <SkillRow
@@ -503,7 +499,7 @@ function SkillsTab({ projectPath }: { projectPath?: string }): JSX.Element {
       {projectSkills.length > 0 && (
         <div>
           <h4 className="text-xs font-medium text-text-secondary mb-2">{uiText("ui.PluginsTab.projectScope")}</h4>
-          <div className="bg-surface-alt rounded-[var(--radius-lg)] overflow-hidden max-h-[220px] overflow-y-auto">
+          <div className="bg-surface-alt rounded-[var(--radius-lg)] overflow-hidden max-h-[min(385px,50dvh)] overflow-y-auto">
             {projectSkills.map((s) => (
               <SkillRow
                 key={s.path}
@@ -657,9 +653,7 @@ function McpServerForm({
               key={t}
               type="button"
               onClick={() => setType(t)}
-              className={`px-2 py-1 text-[length:var(--text-11)] transition-colors ${
-                type === t ? "bg-accent text-text-inverse" : "text-text-secondary hover:bg-surface-hover"
-              }`}
+              aria-pressed={type === t} className="em-settings-choice px-2 py-1 text-[length:var(--text-11)]"
             >
               {t === "stdio" ? uiText("ui.PluginsTab.localProcess") : t.toUpperCase()}
             </button>
@@ -721,7 +715,7 @@ function McpServerForm({
               onChange={(e) => setHeadersText(e.target.value)}
             />
           </label>
-          <div className="flex items-center justify-between gap-3 bg-surface rounded-[var(--radius-lg)] px-2.5 py-2">
+          <div className="flex items-center justify-between gap-3 bg-surface-alt rounded-[var(--radius-lg)] px-2.5 py-2">
             <div className="min-w-0">
               <p className="text-[length:var(--text-11)] text-text-primary">{uiText("ui.PluginsTab.thisServerRequiresOauthLogin")}</p>
               <p className="text-[length:var(--text-11)] text-text-secondary mt-0.5">
@@ -1004,7 +998,7 @@ function McpTab({ projectPath: projectPathProp }: { projectPath?: string }): JSX
           <p className="text-text-secondary text-xs text-center py-8">
             {uiText("ui.PluginsTab.noMcpServersAddOneUsingThe")}</p>
         ) : (
-          <div className="bg-surface-alt rounded-[var(--radius-lg)] overflow-hidden max-h-[260px] overflow-y-auto">
+          <div className="bg-surface-alt rounded-[var(--radius-lg)] overflow-hidden max-h-[min(455px,50dvh)] overflow-y-auto">
             {servers.map((s) => {
               const badge = statusBadge(s.name, s.enabled);
               return (
@@ -1111,7 +1105,7 @@ function ExtensionsTab({ projectPath }: { projectPath?: string }): JSX.Element {
       {error && <p className="text-xs text-danger">{appText(error)}</p>}
       {!busy && items.length === 0 && <p className="text-xs text-text-muted py-4">{uiText("ui.PluginsTab.noPiOrEasymintExtensionsFound")}</p>}
       {items.map((item) => (
-        <div key={item.id} className="flex items-center justify-between gap-3 rounded-[var(--radius-lg)] bg-surface px-3 py-2">
+        <div key={item.id} className="flex items-center justify-between gap-3 rounded-[var(--radius-lg)] bg-surface-alt px-3 py-2">
           <div className="min-w-0">
             <div className="flex items-center gap-2">
               <span className="text-xs text-text-primary font-medium truncate">{item.name}</span>
@@ -1163,16 +1157,12 @@ export function PluginsTab({ projectPath }: { projectPath?: string }): JSX.Eleme
     <div className="space-y-1.5">
       <div className="flex justify-center px-6">
         <div className="inline-flex rounded-[var(--radius-lg)] overflow-hidden">
-          {([["skills", "Skills"], ["mcp", "MCP"], ["extensions", uiText("ui.PluginsTab.extensions")]] as const).map(([id, label], i) => (
+          {([["skills", "Skills"], ["mcp", "MCP"], ["extensions", uiText("ui.PluginsTab.extensions")]] as const).map(([id, label]) => (
             <button
               key={id}
               type="button"
               onClick={() => setTab(id)}
-              className={`px-4 py-1.5 text-xs font-medium transition-colors ${i > 0 ? "" : ""} ${
-                tab === id
-                  ? "bg-[color-mix(in_oklab,var(--color-accent)_15%,transparent)] text-accent"
-                  : "text-text-secondary hover:bg-surface-hover"
-              }`}
+              aria-pressed={tab === id} className="em-settings-choice px-4 py-1.5 text-xs font-medium"
             >
               {label}
             </button>

@@ -30,9 +30,18 @@ const openai:LiveVoiceEntry[] = [
   voice("yomna","Yomna","ar","EG","feminine"),voice("nader","Nader","ar","EG","masculine"),
 ];
 // https://help.aliyun.com/zh/model-studio/qwen-audio-live-client-events#session-update
-// The Live guide publishes these nine ID/name pairs but no per-voice region or gender.
-const qwen = [voice("zhixia","知夏"),voice("yunshu","云舒"),voice("xiaoman","小满"),voice("wanfeng","晚风"),voice("qingyou","青柚"),
-  voice("poxiao","破晓"),voice("maiya","麦芽"),voice("wulong","乌龙"),voice("xuesong","雪松")];
+// Presentation labels reflect listening feedback, not provider-supplied metadata.
+const qwen = [
+  voice("zhixia","知夏",undefined,undefined,"feminine"),
+  voice("yunshu","云舒",undefined,undefined,"feminine"),
+  voice("xiaoman","小满",undefined,undefined,"feminine"),
+  voice("wanfeng","晚风",undefined,undefined,"feminine"),
+  voice("qingyou","青柚",undefined,undefined,"feminine"),
+  voice("poxiao","破晓",undefined,undefined,"masculine"),
+  voice("maiya","麦芽",undefined,undefined,"feminine"),
+  voice("wulong","乌龙",undefined,undefined,"masculine"),
+  voice("xuesong","雪松",undefined,undefined,"masculine"),
+];
 export const liveVoiceCatalog:Readonly<Record<"openai"|"qwen",readonly LiveVoiceEntry[]>> = {openai,qwen};
 export function isMiBoLiveVoice(provider:string,value:string):boolean {
   if(provider!=="openai"&&provider!=="qwen")return false;

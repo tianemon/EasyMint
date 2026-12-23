@@ -99,8 +99,8 @@
   },
   "core/tools.ts": {
     "source": "session/tools.ts",
-    "sha256": "c9688c46f89a63b8f1718d0b03db7e227447871ba390d517c7547e007197a61b",
-    "localSha256": "2793b9f9c1ec5439458133fdb1a17eac63077acf3cbaa739fc3a9ab58397b3f8",
+    "sha256": "ab1003ceae26fb90363169af94934c19a9a7fe8d1f92db004fcd82cedf254085",
+    "localSha256": "24c49e154a8a2229179bed923f7ae0c1890c195f27bdf4b16fc5ec87344e5caf",
     "adaptation": "Browser matches desktop project scheduling and historical tool labels; retains existing knowledge/activity wording and browser image summaries."
   },
   "core/turns.ts": {

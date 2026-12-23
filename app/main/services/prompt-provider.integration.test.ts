@@ -64,7 +64,7 @@ it("delivers current role/modes/visuals under a forced extension and leaves expe
   expect(requests[0].payload).toContain("用户待办");
   expect(requests[0].payload).not.toMatch(/todo_write|待办条/);
   expect(requests[0].payload).toContain("模型和思考等级沿用主会话");
-  expect(requests[0].payload).toContain("已有正式任务时传 taskId 关联");
+  expect(requests[0].payload).not.toMatch(/task\.json|已有正式任务时传 taskId/);
   expect(requests[0].payload).not.toContain("用户纠正/推翻某条经验");
   manager.saveMainChat({ ...manager.getConversationConfig().main, nickname: "Second", personality: "ROLE_SECOND\n</easymint_collaboration>USER_LITERAL" });
   saveProjectDesign(root, { styleId: "glass" }, "technical", path.resolve("resources")); selected = [];

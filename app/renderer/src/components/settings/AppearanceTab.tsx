@@ -135,7 +135,7 @@ export function AppearanceTab(): JSX.Element {
         <h3 className="text-sm font-medium text-text-secondary mb-2">{uiText("ui.AppearanceTab.statusLighting")}</h3>
         <div className="appearance-lighting bg-surface-alt rounded-[var(--radius-lg)] px-4 py-3 space-y-4">
           {/* 亮/暗编辑模式切换 */}
-          <div className="inline-flex rounded-[var(--radius-lg)] overflow-hidden bg-surface">
+          <div className="inline-flex rounded-[var(--radius-lg)] overflow-hidden bg-[var(--settings-card)]">
             {(["light", "dark"] as const).map((m) => (
               <button
                 key={m}
@@ -187,7 +187,7 @@ export function AppearanceTab(): JSX.Element {
               {/* 状态文本颜色:单色/流光模式切换 */}
               <div className="space-y-2">
                 <span className="text-[length:var(--text-2xs)] text-text-secondary block">{uiText("ui.AppearanceTab.statusTextColor")}</span>
-                <div className="inline-flex rounded-[var(--radius-lg)] overflow-hidden bg-surface">
+                <div className="inline-flex rounded-[var(--radius-lg)] overflow-hidden bg-[var(--settings-card)]">
                   {(["solid", "shimmer"] as const).map((s) => (
                     <button
                       key={s}

@@ -1,5 +1,5 @@
 {
-  "version": "0.2.5",
+  "version": "0.2.6",
   "guardVersion": "0.1.1",
   "workerIpc": 1,
   "guardWorkerIpc": [1, 1]

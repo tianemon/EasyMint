@@ -91,7 +91,7 @@ export function MiBoImport({
     }
   }
   return (
-    <div className="flex flex-wrap items-center gap-2 text-xs">
+    <div className="mibo-import flex flex-wrap items-center gap-2 text-xs" data-expanded={!!items || !!error || done}>
       {items && (
         <>
           <div className="min-w-0 flex-[1_0_10rem] max-w-full">

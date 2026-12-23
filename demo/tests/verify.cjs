@@ -154,7 +154,7 @@ try{
  await f.getByRole('checkbox',{name:'核对打包记录',exact:true}).click();
  await f.getByRole('checkbox',{name:'核对打包记录',exact:true,checked:true}).waitFor();
  await p.keyboard.press('Escape');
- for(const label of ['任务','运行','问题','工具箱','项目菜单']){
+ for(const label of ['工具箱','项目菜单']){
   const trigger=f.getByRole('button',{name:label,exact:true});
   await trigger.click();
   if(label==='工具箱'){

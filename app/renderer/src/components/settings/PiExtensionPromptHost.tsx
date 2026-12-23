@@ -25,14 +25,14 @@ export function PiExtensionPromptHost(): JSX.Element | null {
 
   return (
     <Modal tier="modal" overlayClassName="bg-black/40 flex items-center justify-center" onClose={() => answer()}>
-      <div className="modal-card bg-surface-elevated shadow-xl rounded-[var(--radius-xl)] w-[min(420px,calc(100vw-32px))] p-5 space-y-4">
+      <div className="modal-card em-flat-settings bg-surface-elevated shadow-xl rounded-[var(--radius-xl)] w-[min(420px,calc(100vw-32px))] p-5 space-y-4">
         <div>
           <h3 className="text-sm font-medium text-text-primary">{request.title}</h3>
           {request.kind === "confirm" && <p className="text-xs text-text-secondary mt-2 whitespace-pre-wrap">{request.message}</p>}
           <p className="text-[length:var(--text-3xs)] text-text-muted mt-2">{uiText("ui.PiExtensionPromptHost.piExtensionInteractionRequest")}</p>
         </div>
         {request.kind === "input" && (
-          <input autoFocus className="w-full rounded-[var(--radius-lg)] bg-surface px-3 py-2 text-sm text-text-primary outline-none" placeholder={request.message} value={value} onChange={(event) => setValue(event.target.value)} onKeyDown={(event) => { if (event.key === "Enter") answer(value); }} />
+          <input autoFocus className="em-input w-full rounded-[var(--radius-lg)] px-3 py-2 text-sm text-text-primary outline-none" placeholder={request.message} value={value} onChange={(event) => setValue(event.target.value)} onKeyDown={(event) => { if (event.key === "Enter") answer(value); }} />
         )}
         {request.kind === "select" && (
           <div className="space-y-1 max-h-56 overflow-y-auto">

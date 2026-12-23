@@ -12,6 +12,7 @@ export interface SelectOption {
   disabled?: boolean;
   group?: string;
   menuLabel?: string;
+  menuAction?: ReactNode;
 }
 
 interface SelectProps {
@@ -43,6 +44,7 @@ const MAX_PANEL_H = 280;
 /** 自绘下拉选择：触发器 + fixed 面板（与 ContextMenu 同风格），点击外部/Escape/失焦关闭 */
 export function Select({ id, "aria-label": label, "aria-describedby": describedBy, value, onChange, options, search, className, triggerLeading, menuClassName, block, placeholder, disabled, align = "left", borderless = false }: SelectProps): JSX.Element {
   const [open, setOpen] = useState(false);
+  const [settingsMenu, setSettingsMenu] = useState(false);
   const [query, setQuery] = useState("");
   const term = query.trim();
   const filtered = search && term ? options.filter(o =>
@@ -70,6 +72,8 @@ export function Select({ id, "aria-label": label, "aria-describedby": describedB
     // 无选项时不展开:空面板只剩上下边框,渲染成一条横线(如自定义供应商未添加模型时)
     if (open) { close(); return; }
     if (options.length === 0 && !search?.customLabel) return;
+    // The portal loses the field's settings ancestors.
+    setSettingsMenu(!!ref.current?.closest(".em-settings-main, .mintbot-settings, .mintbot-settings-dialog, .em-flat-settings"));
     setOpen((o) => {
       if (!o && ref.current) {
         const r = ref.current.getBoundingClientRect();
@@ -192,27 +196,25 @@ export function Select({ id, "aria-label": label, "aria-describedby": describedB
             }
             const buttons = Array.from(panelRef.current?.querySelectorAll<HTMLButtonElement>('[role="option"]:not(:disabled)') ?? []);
             if (!buttons.length) return;
-            const index = buttons.indexOf(document.activeElement as HTMLButtonElement);
+            const index = buttons.indexOf((document.activeElement?.closest("[role=option]") ?? document.activeElement?.previousElementSibling) as HTMLButtonElement);
             const next = event.key === "ArrowDown" ? (index + 1) % buttons.length
               : event.key === "ArrowUp" ? (index < 0 ? buttons.length - 1 : (index - 1 + buttons.length) % buttons.length)
               : event.key === "Home" ? 0 : event.key === "End" ? buttons.length - 1 : -1;
             if (next >= 0) { event.preventDefault(); buttons[next]?.focus(); }
           }}
-          className={`em-menu-enter fixed z-dropdown w-max py-0 overflow-hidden rounded-[var(--radius-lg)] bg-surface-elevated shadow-xl ${borderless ? "em-flat-menu" : "border border-border"} ${menuClassName ?? ""}`}
+          className={`em-menu-enter fixed z-dropdown w-max py-0 overflow-hidden rounded-[var(--radius-lg)] bg-surface-elevated shadow-xl ${settingsMenu ? "em-settings-options" : borderless ? "em-flat-menu" : "border border-border"} ${menuClassName ?? ""}`}
           style={{ left: pos.left, top: pos.top, minWidth: pos.minWidth, width: block && (borderless || search) ? pos.minWidth : undefined, maxHeight: MAX_PANEL_H, transform: align === "center" ? "translateX(-50%)" : undefined }}
         >
           {search && <div className="flex items-center gap-2 h-10 px-3 text-text-secondary">
             <Search size={14} className="shrink-0" />
-            <input className="w-full min-w-0 bg-transparent text-sm text-text-primary outline-none"
+            <input className={`w-full min-w-0 text-sm text-text-primary outline-none ${settingsMenu ? "em-input px-2 py-1" : "bg-transparent"}`}
               placeholder={search.placeholder} aria-label={search.placeholder}
               value={query} onChange={event => setQuery(event.target.value)} />
           </div>}
           <div className="overflow-y-auto" style={{ maxHeight: search ? MAX_PANEL_H - 42 : MAX_PANEL_H }}>
             {search && !visible.length && <div className="p-2 text-xs text-text-secondary">{search.empty}</div>}
-            {visible.map((o,index) => (
-              <Fragment key={o.value}>
-              {o.group && visible[index-1]?.group !== o.group && <div className="px-3 pt-2 pb-1 text-xs font-medium text-text-secondary">{o.group}</div>}
-              <button
+            {visible.map((o,index) => {
+              const option = <button
                 type="button"
                 role="option"
                 aria-selected={o.value === value}
@@ -227,9 +229,12 @@ export function Select({ id, "aria-label": label, "aria-describedby": describedB
                 {o.icon && <img src={o.icon} className="w-3.5 h-3.5 shrink-0 object-contain" alt="" />}
                 {o.prefix && <span className="shrink-0 text-text-secondary">{o.prefix} ·</span>}
                 <span className="min-w-0 truncate">{o.menuLabel ?? o.label}</span>
-              </button>
-              </Fragment>
-            ))}
+              </button>;
+              return <Fragment key={o.value}>
+                {o.group && visible[index-1]?.group !== o.group && <div className="px-3 pt-2 pb-1 text-xs font-medium text-text-secondary">{o.group}</div>}
+                {o.menuAction ? <div className="flex items-center [&>button:first-child]:min-w-0">{option}{o.menuAction}</div> : option}
+              </Fragment>;
+            })}
           </div>
         </div>,
         document.body

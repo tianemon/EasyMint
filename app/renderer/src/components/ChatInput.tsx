@@ -567,7 +567,7 @@ export const ChatInput = memo(function ChatInput({
               onChoose={kind => (kind === "image" ? imgInputRef : docInputRef).current?.click()} />
           )}
         </div>
-        {/* 用户待办：想法与计划清单（.easymint/todos.json）——与 Mint 执行追踪(session-todos)是两套 */}
+        {/* 用户待办：想法与计划清单（.easymint/todos.json） */}
         <TodoButton projectPath={projectPath} active={active} />
         <div className="shrink-0 ps-1.5"><PermissionModePicker value={permissionMode} onChange={onPermissionModeChange} /></div>
         {/* 后台指示器胶囊:agent/shell 按出现顺序排列,谁先出现谁靠左;按会话过滤(委派是主会话发起的) */}

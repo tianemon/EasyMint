@@ -4,14 +4,15 @@ import {expect,it} from "vitest";
 
 const skill = (name:string) => fs.readFileSync(path.resolve("resources/skills",name,"SKILL.md"),"utf8");
 
-it("keeps simple creation tasks distinct from minimal creation and ordinary maintenance", () => {
+it("keeps project creation and maintenance independent of retired panel files", () => {
   const guide = skill("creation-guide"), techspec = skill("creation-flow-techspec");
   const simpleRow = guide.split("\n").find(line => /^\| 简单 \|/u.test(line));
-  expect(simpleRow).toMatch(/需求文档\s*\+\s*task\.json/u);
-  expect(techspec).toMatch(/简单新建准备需求文档和task\.json/u);
-  expect(techspec).toMatch(/极简新建不为流程补建任务文件/u);
-  expect(techspec).toMatch(/接手或维护已有项目时，无task\.json也完成适用实现与验证/u);
-  expect(techspec).not.toMatch(/简单项目不为流程补建任务文件/u);
+  expect(simpleRow).toContain("需求文档");
+  expect(guide).toContain("沿用现有文档和脚本，完成适用实现与验证");
+  expect(techspec).toContain("提供实际可用的启动方法");
+  for (const source of [guide,techspec,skill("creation-flow-features"),skill("creation-flow-prototype"),skill("dev-docs"),skill("easymint-guide")]) {
+    expect(source).not.toMatch(/task\.json|run\.json|ui-sync|project-run|正式任务/u);
+  }
 });
 
 it("preserves design decisions in prototype handoffs without requiring a retired agent template", () => {

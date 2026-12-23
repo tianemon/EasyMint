@@ -1,3 +1,4 @@
+import { VoiceInputSettingsSection } from "./VoiceInputSettings";
 import { thinkingLevelOptions } from "../../lib/thinking-options";
 import { Select } from "../Select";
 import { confirmFullAccess } from "../permission-confirmation";
@@ -129,6 +130,7 @@ export function ChatTab(props: ChatTabProps): JSX.Element {
     <div className="em-flat-settings space-y-4">
       <ChatThinkingLevelSection />
       <ChatPermissionModeSection />
+      <VoiceInputSettingsSection />
       <div className="flex items-center justify-between gap-3 text-sm text-text-primary">
         <span>{identityLabel}</span>
         <Toggle ariaLabel={identityLabel} checked={showIdentity} disabled={saving} onChange={changeIdentity} />

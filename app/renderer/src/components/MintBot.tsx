@@ -1043,7 +1043,7 @@ export function MintBotWindow({visible=true,embedded=false}:{visible?:boolean;em
                     <div className="msg-bubble-user rounded-[var(--radius-lg)] rounded-br-[4px] px-[14px] py-1.5 leading-[1.55] min-w-0">
                       {row.quote&&<div className="mintbot-quote-source">{plainMarkdownPreview(row.quote.text)}</div>}{row.files.map(f => <div key={f.id}>{f.name}</div>)}{row.text && <UserMessageText text={row.text}/>}
                     </div>
-                    {!row.error && !row.accepted && <small className="text-text-muted" role="status">{uiText("ui.LogOverlay.sending")}</small>}
+                    {!row.error && !row.accepted && <small className="text-text-muted" role="status">{uiText("mintbot.sendingMessage")}</small>}
                     {row.error && <small><span role="alert">{row.error}</span>{" "}
                       <button type="button" className="settings-action" disabled={sending || link?.state !== "connected" ||
                         view?.target?.projectId !== row.target?.projectId || view?.target?.sessionId !== row.target?.sessionId}

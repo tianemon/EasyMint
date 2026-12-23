@@ -71,11 +71,10 @@ export function MintBotWebSettings() {
     </p>;
   }
 
-  return <section className="space-y-3" aria-label={uiText("mintbot.hostWeb.title")}>
-    <h3 className="font-medium text-sm">{uiText("mintbot.hostWeb.title")}</h3>
-    <p className="text-xs text-text-secondary">{uiText("mintbot.hostWeb.hint")}</p>
-    {saved ? <>
-      <MiBoImport key={saved.revision} disabled={busy} options={async()=>{
+  return <section className="mibo-tool-group" aria-label={uiText("mintbot.hostWeb.title")}>
+    <div className="mibo-tool-heading">
+      <h3>{uiText("mintbot.hostWeb.title")}</h3>
+      {saved && <MiBoImport key={saved.revision} disabled={busy} options={async()=>{
         const web=await window.electronAPI.settings.webAccess.get();
         const choices = WEB_ACCESS_PROVIDERS.filter(id => web.keys[id] && !saved.configured[id] && !drafts[id]).map(id => ({
           value: String(id), label: uiText(`ui.WebCapabilityConfig.provider.${id}`) + " API Key",
@@ -101,7 +100,9 @@ export function MintBotWebSettings() {
         const key=source.keys[service];
         if(!key || saved.configured[service] || drafts[service])throw new Error(uiText("mintbot.importChanged"));
         setDrafts(previous=>previous[service] ? previous : {...previous,[service]:key});setFeedback(undefined);
-      }}/>
+      }}/>}
+    </div>
+    {saved ? <>
       <div className="mintbot-setting-field">
         <label htmlFor="mintbot-host-search">{uiText(searchLabel)}</label>
         <Select id="mintbot-host-search" block borderless menuClassName="mintbot-settings-options" value={provider} disabled={busy}

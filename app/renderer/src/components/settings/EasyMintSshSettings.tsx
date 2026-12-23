@@ -60,6 +60,11 @@ export function EasyMintSshSettings(){
   return <section className="mintbot-setting-field">
     <div className="em-setting-status-row"><label>{label("enable")}</label>
       <Toggle checked={state?.enabled??false} ariaLabel={label("enable")} disabled={busy||!state} onChange={enabled=>void update({action:"enable",enabled})}/></div>
+    <div className="em-settings-note-card rounded-[var(--radius-lg)] bg-surface-alt px-4 py-3 text-xs leading-relaxed text-text-secondary">
+      <ol className="list-decimal space-y-1.5 ps-4">
+        {["manage","inspect","deploy","disable"].map(key=><li key={key}>{label("help."+key)}</li>)}
+      </ol>
+    </div>
     {state?.enabled&&<>
       <ul className="mintbot-device-list">{state.profiles.map(server=><li key={server.id}>
         <span>{server.label}</span><small>{server.user?`${server.user}@`:""}{server.host}{server.port?`:${server.port}`:""}</small>

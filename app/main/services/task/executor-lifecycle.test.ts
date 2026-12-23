@@ -164,16 +164,12 @@ it("pins the execution permission ceiling while allowing later tightening", asyn
   live="readonly";expect(options.getPermissionMode()).toBe("readonly");
 });
 
-it("stopping one active task notifies once and cannot overwrite its next run", async () => {
+it("stopping one active task notifies once", async () => {
   const { createTaskTool } = await import("./tool");
   const { abortTask } = await import("./registry");
   const cwd = fs.mkdtempSync(path.join(os.tmpdir(), "em-role-notice-"));
   vi.stubEnv("EASYMINT_HOME", cwd);
   try {
-    const taskFile = path.join(cwd, "task.json");
-    const setBuilding = () => fs.writeFileSync(taskFile, JSON.stringify({ tasks: [{ id: "T1", status: "building" }] }));
-    const taskStatus = () => JSON.parse(fs.readFileSync(taskFile, "utf8")).tasks[0].status;
-    setBuilding();
     let release!: () => void;
     let onEvent!: (event: unknown) => void;
     const prompt = vi.fn(() => new Promise<void>(resolve => {
@@ -188,14 +184,11 @@ it("stopping one active task notifies once and cannot overwrite its next run", a
     const tool = await createTaskTool({ cwd, agentDir: cwd, store: {} as Store, parentSessionId: "parent", onTaskAborted, onComplete });
     expect(tool.name).toBe("subAgent");
     expect(tool.parameters).not.toHaveProperty("properties.agent");
-    const ack = await tool.execute("fixture", { description: "核对", taskId: "T1", readOnly: true }, undefined, undefined, {} as never);
+    const ack = await tool.execute("fixture", { description: "核对", readOnly: true }, undefined, undefined, {} as never);
     await vi.waitFor(() => expect(prompt).toHaveBeenCalledOnce());
     abortTask((ack.details as {delegationId:string}).delegationId, 0);
     await vi.waitFor(() => expect(onTaskAborted).toHaveBeenCalledWith("parent", expect.stringContaining("中止"), true, [expect.objectContaining({ index: 0, sessionFile: "parent/subagents/child.jsonl" })]));
-    expect(taskStatus()).toBe("failed");
-    setBuilding();
     await new Promise(resolve => setTimeout(resolve, 250));
-    expect(taskStatus()).toBe("building");
     expect(onTaskAborted).toHaveBeenCalledOnce();
     expect(onComplete).not.toHaveBeenCalled();
   } finally { fs.rmSync(cwd, { recursive: true, force: true }); }

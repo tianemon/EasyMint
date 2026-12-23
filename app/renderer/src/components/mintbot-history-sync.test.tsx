@@ -775,7 +775,7 @@ it("distinguishes delivery from the host actually working, including simultaneou
   try {
     await ui.open();
     await act(async()=>{ui.host.querySelector<HTMLButtonElement>(".send-btn")!.click();await vi.waitFor(()=>expect(ui.send).toHaveBeenCalledOnce());});
-    const sending=()=>Array.from(ui.host.querySelectorAll('.mintbot-user-row [role="status"]')).find(el=>el.textContent===uiText("ui.LogOverlay.sending"));
+    const sending=()=>Array.from(ui.host.querySelectorAll('.mintbot-user-row [role="status"]')).find(el=>el.textContent===uiText("mintbot.sendingMessage"));
     expect(sending()).toBeDefined();expect(ui.host.querySelector(".mintbot-foreground-status")).toBeNull();
     ui.view.mockResolvedValue({...liveView("initial"),busy:true,turnId:"foreground"});await act(async()=>ui.refresh());
     expect(sending()).toBeDefined();expect(ui.host.querySelector(".mintbot-foreground-status")).not.toBeNull();

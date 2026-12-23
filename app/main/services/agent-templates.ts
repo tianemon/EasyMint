@@ -19,32 +19,3 @@ export function sameTemplateHistory(a: PreparedRole, b: PreparedRole) {
   try { assertBundledRole(a); assertBundledRole(b); } catch { return false; }
   return a.profile === b.profile && a.readOnly === b.readOnly && (!a.disableWeb || b.disableWeb);
 }
-
-// ═══════════════════════════════════════════════════════════════════════════════
-// Escalation protocol — cross-Agent communication
-// ═══════════════════════════════════════════════════════════════════════════════
-
-/**
- * Escalation file format (.easymint/escalation.json).
- * A worker writes this when blocked. Mint reads it and reports to the user.
- */
-export interface Escalation {
-  type: "escalation";
-  from: string;        // Agent name
-  taskId: string;       // task.json task id
-  reason: string;       // human-readable reason
-  details: string;      // detailed error / context
-  options: string[];    // suggested actions, e.g. ["重试", "跳过", "人工介入"]
-  timestamp: number;
-}
-
-/**
- * Decision file format (.easymint/decision.json).
- * Mint writes this after user makes a decision, then Mint continues task execution.
- */
-export interface Decision {
-  taskId: string;
-  action: "retry" | "skip" | "abort";
-  reason?: string;
-  timestamp: number;
-}

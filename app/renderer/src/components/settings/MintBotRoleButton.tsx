@@ -74,7 +74,7 @@ function RoleEditor({ onClose,instanceId,disabled=false }: { instanceId?:string;
     finally { pending.current = false; setSaving(false); }
   }
   const form = <form className={inline ? "grid gap-2 pt-2" : "flex flex-col flex-1 min-h-0"} onSubmit={event => { event.preventDefault(); event.stopPropagation(); void save(); }}>
-    <div className={inline ? "grid gap-2" : "settings-body flex flex-col flex-1 min-h-0 overflow-y-auto px-6 py-4 gap-4 [&>label]:flex [&>label]:flex-col [&>label]:flex-1 [&_textarea]:grow"}>
+    <div className={inline ? "grid gap-2" : "settings-body em-flat-settings flex flex-col flex-1 min-h-0 overflow-y-auto px-6 py-4 gap-4 [&>label]:flex [&>label]:flex-col [&>label]:flex-1 [&_textarea]:grow"}>
       {error && <p role="alert" className="text-sm text-danger">{error}</p>}
       {conflict && <button type="button" disabled={saving||disabled} className="settings-action justify-self-start"
         onClick={() => { edited.current=false; setDraft(undefined); setConflict(false); setError(""); setReload(n=>n+1); }}>

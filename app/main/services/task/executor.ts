@@ -74,8 +74,6 @@ export interface SubagentOptions {
   description?: string;
   /** 委派任务详情(原始 prompt,进度广播带往前端) */
   prompt?: string;
-  /** 关联的 task.json 任务 id(完成/中止自动回写) */
-  taskId?: string;
   /** 委派 ID(实时流广播 agent:subagent-stream 标识,前端按 delegationId+index 过滤) */
   delegationId: string;
   /** 子会话 jsonl 路径记录(按 index 写入;前端查看 Agent 过程定位文件) */
@@ -164,7 +162,6 @@ export async function runSingleSubagent(opts: SubagentOptions): Promise<SingleRe
     task: opts.task.slice(0, 100),
     description: opts.description,
     prompt: opts.prompt,
-    taskId: opts.taskId,
     toolCount: 0,
     durationMs: 0,
     requests: 0,
@@ -178,7 +175,7 @@ export async function runSingleSubagent(opts: SubagentOptions): Promise<SingleRe
     // Formal task status is written from progress, even when no SDK session was created.
     opts.onProgress?.({ ...progress, status: aborted ? "aborted" : "failed", durationMs });
     return {
-      index: opts.index, id, agent: agentLabel, task: opts.task, taskId: opts.taskId,
+      index: opts.index, id, agent: agentLabel, task: opts.task,
       exitCode: 1, output: aborted ? message : "", stderr: message, truncated: false, durationMs, aborted, error: aborted ? undefined : message, tokens: 0, requests: 0,
     };
   };
@@ -311,7 +308,7 @@ export async function runSingleSubagent(opts: SubagentOptions): Promise<SingleRe
     progress.durationMs = Date.now() - startMs;
     opts.onProgress?.(progress);
     return {
-      index: opts.index, id, agent: agentLabel, task: opts.task, taskId: opts.taskId,
+      index: opts.index, id, agent: agentLabel, task: opts.task,
       exitCode: 1, output: "", stderr: msg, truncated: false,
       durationMs: progress.durationMs, error: msg,
       tokens: progress.tokens, requests: progress.requests,
@@ -522,7 +519,7 @@ async function executeAndCollect(
   opts.onProgress?.(progress);
 
   return {
-    index: progress.index, id, agent: agentLabel, task, title: opts.title, taskId: opts.taskId,
+    index: progress.index, id, agent: agentLabel, task, title: opts.title,
     exitCode: status === "completed" ? 0 : 1,
     output: text,
     stderr: verdict.error ?? "", truncated: false,
@@ -590,7 +587,6 @@ export async function runSubagents(
       title: task.title,
       description: task.description,
       prompt: task.prompt,
-      taskId: task.taskId,
       index,
       // 单任务独立中止控制器(ProcessBar 单独停止);整体 abort 时 record.abort 会 abort 全部
       signal: record.taskAbortControllers[index]?.signal ?? record.abortController.signal,
@@ -641,8 +637,6 @@ export async function runSubagents(
 
   const results = parallelResult.results.filter((r): r is SingleResult => r !== undefined);
 
-  // (task.json 回写已下沉到单任务终态——见 tool.ts broadcastProgress,
-  // 逐任务即时 done/failed,不再等委派整体收尾)
 
   if (record.abortController.signal.aborted) {
     finishDelegation(record, "aborted", {

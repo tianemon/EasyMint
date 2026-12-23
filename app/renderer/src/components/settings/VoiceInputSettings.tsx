@@ -60,7 +60,7 @@ export function VoiceInputSettingsDialog({ configured, onClose }: { configured: 
   return (
     <Modal tier="modal" overlayClassName="bg-black/40" onClose={close}>
       <form role="dialog" aria-modal="true" aria-labelledby={`${id}-title`} onSubmit={submit}
-        className="modal-card flex flex-col rounded-[var(--radius-lg)] bg-[var(--modal-fill)] shadow-2xl" style={{ width: 400, maxWidth: "calc(100% - 32px)" }}>
+        className="modal-card em-flat-settings flex flex-col rounded-[var(--radius-lg)] bg-[var(--modal-fill)] shadow-2xl" style={{ width: 400, maxWidth: "calc(100% - 32px)" }}>
         <div className="flex items-center justify-between px-5 pt-3">
           <h2 id={`${id}-title`} className="text-sm font-medium text-text-secondary">{uiText("voiceInput.title")}</h2>
           <DialogCloseButton disabled={saving} onClick={close} />

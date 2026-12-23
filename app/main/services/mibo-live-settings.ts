@@ -8,7 +8,7 @@ import { isMiBoLiveVoice } from "../../shared/mibo-live-voice-catalog";
 const provider=z.enum(miBoLiveProviders);
 const openAiModel=z.enum(miBoOpenAiLiveModels);
 const instanceId=z.string().min(1).max(128);
-// 工作空间标识会用作官方固定域名的子域名，不接收 URL 或任意域名。
+// 业务空间标识会用作官方固定域名的子域名，不接收 URL 或任意域名。
 const workspaceId=z.string().trim().min(1).max(63).regex(/^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?$/u);
 const key=z.string().trim().min(10).max(512).regex(/^sk-[A-Za-z0-9_-]+$/u);
 const customId=z.string().trim().regex(miBoCustomVoiceIdPattern);
@@ -101,7 +101,7 @@ export function miBoLiveCredentials(root:string,createBackend:(file:string)=>Bac
   const status=(hostId?:string)=>toStatus(hostId?stored(hostId):read(),hostId);
   function change(hostId:string,raw:unknown):MiBoLiveSettings{
     const candidate=miBoVoiceSettingsChange.safeParse(raw);
-    if(!candidate.success)throw new Error("请检查全双工模型、音色和凭据；阿里模型需填写北京工作空间 ID。");
+    if(!candidate.success)throw new Error("请检查全双工模型、音色和凭据；阿里模型需填写北京业务空间 ID。");
     const change=candidate.data;
     if(change.instanceId!==hostId)throw new Error("MiBo 主机已切换，请重新打开语音设置。");
     try{

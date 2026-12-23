@@ -205,7 +205,7 @@ export async function parentSubagents(cwd: string, parentId: string, checkProjec
       try {
         const prompt = await subagentPrompt(text,files,controller.signal);
         check();
-        // No delegation registration, taskId, progress callback or parent completion.
+        // No delegation registration, progress callback or parent completion.
         const inherited = parentSettings?.();
         const result = await runSingleSubagent({ cwd, directory, store, agentDir: path.join(emHome(), "agent"),
           task: prompt.text, followUp: { manager, parentId, check, images: prompt.images, documents: prompt.documents, stream }, sessionDir: path.dirname(source.file),

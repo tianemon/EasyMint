@@ -200,7 +200,6 @@ it("receives private follow-up events only for the selected child and parent; ke
   expect(bot?.getAttribute("stroke-width")).toBe("2");
   await click(".msg-system-flow > button");
   expect(dialog()?.textContent).toContain("saved");
-  expect(dialog()?.textContent).not.toContain(uiText("ui.RunPanel.details"));
   expect(dialog()?.querySelector(`${back} .lucide-chevron-left`)).toBeTruthy();
   const push = (parentId:string, recordId:string, text:string) => act(async()=>listener?.({
     parentId,recordId,delegationId:"",index:0,sessionFile:"",ev:{type:"user_message",seq:1,runId:"fixture",timestamp:2000,text},

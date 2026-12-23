@@ -1,4 +1,4 @@
-import { Bot, Bug, Check, ChevronRight, Clock, Compass, Eye, FilePen, FileSearchCorner, Folder, FolderKanban, FolderOpen, Image as ImageIcon, ListClock, LoaderCircle, MessageCircleQuestionMark, PenLine, Plug, SquareTerminal, Wrench, X } from "lucide-react";
+import { Bot, Check, ChevronRight, Clock, Compass, Eye, FilePen, FileSearchCorner, Folder, FolderKanban, FolderOpen, Image as ImageIcon, ListClock, LoaderCircle, MessageCircleQuestionMark, PenLine, Plug, SquareTerminal, Wrench, X } from "lucide-react";
 import { replyParts, openingFence, closesFence, type ReplyPart, type PagePlacement } from "../../../shared/reply-parts";
 import { assetRef } from "@shared/chat-assets";
 import { ReplyAssetLinks } from "./chat-assets/asset-context";
@@ -50,10 +50,9 @@ const TOOL_LABELS: Record<string, string> = {
   get use_skill() { return uiText("ui.ChatBlocks.loadSkill"); }, get manage_skill() { return uiText("ui.ChatBlocks.manageSkills"); }, get learn() { return uiText("ui.ChatBlocks.saveExperience"); },
   get import_skill() { return uiText("ui.ChatBlocks.import"); }, get import_mcp_server() { return uiText("ui.ChatBlocks.import"); },
   // Retired tool calls remain readable in existing chat history.
-  get show_confirm_dev() { return uiText("ui.ChatBlocks.confirmDevelopment"); }, get refresh_tasks() { return uiText("ui.ChatBlocks.refreshTasks"); },
+  get show_confirm_dev() { return uiText("ui.ChatBlocks.confirmDevelopment"); },
   get browser() { return uiText("ui.LinkBrowser.name"); },
-  get set_task_status() { return uiText("ui.ChatBlocks.updateTask"); }, get show_prototype() { return uiText("ui.ChatBlocks.previewPrototype"); },
-  get list_issues() { return uiText("ui.ChatBlocks.viewIssues"); }, get set_issue_status() { return uiText("ui.ChatBlocks.updateIssue"); },
+  get show_prototype() { return uiText("ui.ChatBlocks.previewPrototype"); },
   get web_fetch() { return uiText("ui.ChatBlocks.fetchPage"); }, get web_search() { return uiText("ui.ChatBlocks.searchWeb"); },
   get todo_write() { return uiText("ui.ChatBlocks.updateSteps"); }, get todo_user() { return uiText("ui.ChatBlocks.userToDos"); },
   get ask_user() { return uiText("ui.ChatBlocks.askQuestion"); }, get describe_image() { return uiText("ui.ChatBlocks.viewImage"); },
@@ -91,12 +90,9 @@ export function ToolIcon({ name }: { name: string }): JSX.Element | null {
     case "mcp":
       return <Plug {...props} />;
     // 项目类(folder-kanban)
-    case "show_confirm_dev": case "refresh_tasks": case "set_task_status":
+    case "show_confirm_dev":
     case "show_prototype":
       return <FolderKanban {...props} />;
-    // issue(bug)
-    case "list_issues": case "set_issue_status":
-      return <Bug {...props} />;
     case "browser": return <Compass {...props} />;
     // 联网搜索(world-search:地球 + 放大镜)
     case "web_search":

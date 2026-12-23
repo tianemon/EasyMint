@@ -357,11 +357,8 @@ export const ProviderForm = forwardRef<ProviderFormHandle, ProviderFormProps>(
                 key={m.id}
                 type="button"
                 onClick={() => setAuthType(m.id)}
-                className={`flex-1 h-8 rounded-[var(--radius-lg)] text-xs transition-all ${
-                  effectiveAuthType === m.id
-                    ? "bg-[var(--preset-active)] text-text-primary"
-                    : "bg-[var(--preset-idle)] hover:shadow-[inset_0_0_0_999px_var(--preset-hover)] text-text-secondary"
-                }`}
+                aria-pressed={effectiveAuthType === m.id}
+                className="em-settings-choice flex-1 h-8 rounded-[var(--radius-lg)] text-xs"
               >
                 {m.label}
               </button>
@@ -573,7 +570,8 @@ export function ProvidersManager() {
     readSaved={async () => (await window.electronAPI.settings.get()).apiProviders} reload={loadFromElectron} />;
 }
 
-export function ProviderList({ apiProviders, persist, readSaved, reload, loadCatalog }: ProviderSaveDeps & {
+export function ProviderList({ compactHeader, apiProviders, persist, readSaved, reload, loadCatalog }: ProviderSaveDeps & {
+  compactHeader?: boolean;
   apiProviders?: ApiProvidersData;
   reload: () => Promise<void>;
   loadCatalog?: ProviderFormProps["loadCatalog"];
@@ -613,20 +611,20 @@ export function ProviderList({ apiProviders, persist, readSaved, reload, loadCat
 
   return (
     <div className="space-y-3">
-      <div className="flex items-center justify-between">
+      {!compactHeader && <div className="flex items-center justify-between">
         <h3 className="text-sm font-medium text-text-secondary">{uiText("ui.ProviderSettings.apiProviders")}</h3>
         <button onClick={() => setDialog({ mode: "add" })}
           className="settings-action" data-tone="accent">
           {uiText("ui.ProviderSettings.addProvider2")}</button>
-      </div>
-      {configs.length === 0 ? (
+      </div>}
+      {configs.length === 0 ? compactHeader ? null : (
         <p className="text-xs text-text-secondary">{uiText("ui.ProviderSettings.noProvidersUseTheButtonAboveTo")}</p>
       ) : (
         configs.map((cfg) => {
           const isActive = apiProviders?.current === cfg.id;
           const brand = BRAND_BY_PI_ID.get(cfg.presetId);
           return (
-            <div key={cfg.id} data-provider-active={isActive} className={`em-settings-provider-card group flex flex-wrap items-center gap-3 p-3 rounded-[var(--radius-lg)] transition-all ${isActive ? "bg-accent-soft" : "bg-surface-alt em-hover-control"}`}>
+            <div key={cfg.id} data-provider-active={isActive} className={`em-settings-provider-card group flex flex-wrap items-center gap-3 p-3 rounded-[var(--radius-lg)] transition-colors ${isActive ? "bg-accent-soft" : "bg-surface-alt"}`}>
               {/* 品牌图标 */}
               {brand?.icon && <img src={brand.icon} className="w-5 h-5 rounded-[var(--radius-lg)] shrink-0 object-contain" alt="" />}
               <div className="flex-1 min-w-0">
@@ -653,6 +651,9 @@ export function ProviderList({ apiProviders, persist, readSaved, reload, loadCat
           );
         })
       )}
+      {compactHeader && <button type="button" className="settings-action settings-action--compact" onClick={()=>setDialog({mode:"add"})}>
+        {uiText("ui.ProviderSettings.addProvider2")}
+      </button>}
       {/* 添加/编辑供应商:独立弹窗(悬浮于设置弹窗之上) */}
       {dialog && (
         <ProviderFormDialog

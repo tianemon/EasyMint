@@ -1,6 +1,7 @@
 import { MiBoImport, voiceKeyMatches } from "./MiBoImport";
 import { SecretInput } from "./SecretInput";
-import { useEffect, useState } from "react";
+import { Play, Square } from "lucide-react";
+import { useEffect, useState, useRef } from "react";
 import { miBoCustomVoiceIdPattern, miBoLiveModels, miBoOpenAiLiveModels, type MiBoLiveSettings, type MiBoLiveSettingsChange, type MintBotVoiceAlpha } from "@shared/mibo-voice";
 import { liveVoiceCatalog, type LiveVoiceEntry } from "@shared/mibo-live-voice-catalog";
 import { appText, uiText, useUiLocale } from "../../lib/i18n";
@@ -13,8 +14,7 @@ function voiceOptions(provider:Provider,locale:string) {
   const regions=new Intl.DisplayNames([locale],{type:"region"});
   function label(v:LiveVoiceEntry) {
     const name=provider==="qwen"&&!locale.startsWith("zh") ? v.name+" ("+v.id+")" : v.name;
-    if(!v.language&&!v.region&&!v.presentation)return name+" · "+uiText("miboLive.voice.undocumented");
-    const region=!v.region?uiText("miboLive.voice.regionUnknown"):
+    const region=!v.region?undefined:
       v.region==="northAmerica"||v.region==="usSouth"?uiText("miboLive.voice."+v.region):regions.of(v.region);
     return [name,v.language&&languages.of(v.language),region,v.presentation&&uiText("miboLive.voice."+v.presentation)].filter(Boolean).join(" · ");
   }
@@ -31,8 +31,39 @@ function voiceOptions(provider:Provider,locale:string) {
   ];
 }
 
+const samples = import.meta.glob<string>("./voice-samples/*.wav", { eager:true, query:"?url", import:"default" });
+
+function VoicePreview({src,name,player}:{src:string;name:string;player:{current:HTMLAudioElement|null}}) {
+  const [playing,setPlaying]=useState(false);
+  const [failed,setFailed]=useState(false);
+  const own=useRef<HTMLAudioElement|null>(null);
+  useEffect(()=>()=>{own.current?.pause();},[]);
+  function toggle(){
+    const previous=player.current;
+    previous?.pause();
+    if (previous && previous===own.current && playing) return;
+    const audio=new Audio(src);
+    player.current=own.current=audio;
+    setFailed(false);
+    setPlaying(true);
+    const finish=()=>{
+      if (player.current===audio) player.current=null;
+      if (own.current===audio) {own.current=null;setPlaying(false);}
+    };
+    audio.onpause=audio.onended=finish;
+    void audio.play().catch(()=>{if(own.current===audio){finish();setFailed(true);}});
+  }
+  const label=uiText(playing?"miboLive.voice.stop":"miboLive.voice.preview",{name});
+  return <button type="button" aria-label={label} title={failed?uiText("miboLive.voice.playFailed"):label}
+    className="flex h-8 w-8 mr-1 shrink-0 items-center justify-center rounded-full hover:bg-surface-hover focus-visible:bg-accent-bg text-text-secondary"
+    onClick={toggle}>
+    {playing?<Square size={14} className="text-accent" fill="currentColor"/>:<Play size={15} className={failed?"text-danger":""}/>}
+  </button>;
+}
+
 export function MintBotLiveSettings({api}:{api:Pick<MintBotVoiceAlpha,"settings"|"saveSettings"|"revealKey">}){
   const locale=useUiLocale();
+  const player=useRef<HTMLAudioElement|null>(null);
   const models=[
     {value:"qwen",label:uiText("miboLive.qwenModel")},
     ...miBoOpenAiLiveModels.map(value=>({value,label:"OpenAI · "+value.replace("gpt-live","GPT-Live")})),
@@ -103,10 +134,12 @@ export function MintBotLiveSettings({api}:{api:Pick<MintBotVoiceAlpha,"settings"
       }}/>
     {provider==="qwen"&&<>
       <label htmlFor="mibo-live-workspace">{uiText("miboLive.workspace")}</label>
-      <input id="mibo-live-workspace" className="em-input" disabled={disabled} maxLength={128} autoCapitalize="none" spellCheck={false}
+      <input id="mibo-live-workspace" className="em-input px-3" disabled={disabled} maxLength={128} autoCapitalize="none" spellCheck={false}
         value={workspace} onChange={event=>{setWorkspace(event.target.value);setSaved("");}}/>
     </>}
-    {!(current?.profiles?.[provider].configured ?? current?.configured) && <MiBoImport key={instanceId+":"+provider} disabled={disabled || !!key}
+    <div className="mibo-tool-heading">
+      <label htmlFor="mibo-live-key">{uiText(provider==="qwen"?"miboLive.qwenApiKey":"miboLive.apiKey")}</label>
+      {!(current?.profiles?.[provider].configured ?? current?.configured) && <MiBoImport key={instanceId+":"+provider} disabled={disabled || !!key}
       options={async()=>Object.values((await window.electronAPI.settings.get()).apiProviders?.configs??{})
         .filter(row=>voiceKeyMatches(row,provider)).map(row=>({value:row.id,label:row.name}))}
       apply={async id=>{
@@ -114,7 +147,7 @@ export function MintBotLiveSettings({api}:{api:Pick<MintBotVoiceAlpha,"settings"
         if(!row || !voiceKeyMatches(row,provider))throw new Error(uiText("mintbot.importChanged"));
         setKey(row.apiKey);setImported(true);setSaved("");
       }}/> }
-    <label htmlFor="mibo-live-key">{uiText(provider==="qwen"?"miboLive.qwenApiKey":"miboLive.apiKey")}</label>
+    </div>
     <div className="mintbot-profile-row flex-wrap">
       <SecretInput key={instanceId+":"+provider} id="mibo-live-key" className="em-input w-full" containerClass="flex-[1_0_8rem] max-w-full"
         configured={current?.profiles?.[provider].configured ?? current?.configured}
@@ -126,7 +159,11 @@ export function MintBotLiveSettings({api}:{api:Pick<MintBotVoiceAlpha,"settings"
     </div>
     <label htmlFor="mibo-live-voice">{uiText("miboLive.voice")}</label>
     <Select id="mibo-live-voice" block borderless menuClassName="mintbot-settings-options" disabled={disabled}
-      value={current?.voice??(provider==="qwen"?"yunshu":"default")} options={[...voiceOptions(provider,locale),...customVoices.map(({id,name})=>({value:id,label:name}))]}
+      value={current?.voice??(provider==="qwen"?"yunshu":"default")} options={[...voiceOptions(provider,locale).map(option=>{
+        const id=option.value==="default"?"marin":option.value;
+        const src=samples[`./voice-samples/${provider}-${id}.wav`];
+        return {...option,menuAction:src?<VoicePreview key={src} src={src} player={player} name={option.label.split(" · ")[0]!}/>:undefined};
+      }),...customVoices.map(({id,name})=>({value:id,label:name}))]}
       onChange={voice=>{if(instanceId&&voice!==current?.voice)void change({provider,instanceId,action:"voice",voice});}} />
     {provider==="openai"&&<details key={instanceId} className="grid gap-2">
       <SettingsSummary className="text-sm">{uiText("miboLive.customVoices")}</SettingsSummary>

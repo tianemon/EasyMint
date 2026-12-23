@@ -562,8 +562,6 @@ export class ProjectService {
         const warning=initializeProjectRules(targetDir,fs.readFileSync(src,"utf8"),projectName,false);if(warning)console.warn(warning);
       } else if (entry === "README.md") {
         fs.writeFileSync(dest, fs.readFileSync(src, "utf8").replaceAll("{{PROJECT_NAME}}", () => projectName), "utf8");
-      } else if (entry === "task.json") {
-        fs.writeFileSync(dest, JSON.stringify({ project: projectName, description: "", tasks: [] }, null, 2) + "\n");
       } else if (fs.statSync(src).isDirectory()) {
         fs.cpSync(src, dest, { recursive: true });
       } else {

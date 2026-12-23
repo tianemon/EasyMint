@@ -42,7 +42,7 @@
 }
 .mibo-tuning-nav [aria-pressed=true], .mibo-tuning-avatar[aria-pressed=true] {
   color: var(--color-text-primary);
-  background: var(--color-accent-soft);
+  background: var(--settings-selected);
   font-weight: 600;
 }
 .mibo-tuning-nav [aria-pressed=true] svg, .mibo-tuning-avatar[aria-pressed=true] svg {
@@ -57,7 +57,7 @@
 }
 .mibo-tuning-avatars {
   padding: 18px 12px;
-  background: var(--color-surface-alt);
+  background: var(--settings-card);
   overflow-y: auto;
   display: flex;
   flex-direction: column;
@@ -89,26 +89,16 @@
   padding: 5px 11px;
   gap: 4px;
 }
-.mibo-tuning .mibo-tuning-chips button[aria-pressed=true] {
-  color: var(--color-text-primary);
-  background: var(--color-accent-soft);
-}
 .mibo-tuning-chips button[aria-pressed=true] svg { color: var(--color-accent); }
 .mibo-tuning-axes {
   display: flex;
   flex-wrap: wrap;
   gap: 3px;
   padding: 4px;
-  background: var(--color-surface-alt);
+  background: var(--settings-card);
   border-radius: var(--radius-lg);
 }
 .mibo-tuning-axes button { flex: 1 0 auto; padding: 6px 8px; gap: 4px; }
-.mibo-tuning-axes [aria-pressed=true] {
-  color: var(--color-text-primary);
-  background: var(--color-surface-elevated);
-  box-shadow: 0 1px 4px var(--color-border);
-}
-[data-theme="dark"] .mibo-tuning-axes [aria-pressed=true] { box-shadow: none; }
 .mibo-tuning-content .mibo-tuning-section { color: var(--color-text-primary); font-weight: 600; font-size: var(--text-base); }
 .mibo-tuning-footer {
   display: flex;

@@ -577,7 +577,6 @@ const desktopApi = {
     },
   },
   task: {
-    read: (projectPath: string) => ipcRenderer.invoke("task:read", { projectPath }),
     listSubagents: (sessionId: string) => ipcRenderer.invoke("task:list-subagents", { sessionId }),
     getSubagentHistory: (sessionId: string, id: string) => ipcRenderer.invoke("task:get-subagent-history", { sessionId, id }),
     followUpSubagent: (sessionId: string, id: string, text: string, files?: import("../shared/subagent-history").SubagentUpload[], delivery?: "steer" | "followUp") => ipcRenderer.invoke("task:follow-up-subagent", { sessionId, id, text, files, delivery }),
@@ -666,40 +665,6 @@ const desktopApi = {
     clean: (filenames: string[]) => ipcRenderer.invoke("upload:clean", { filenames }),
     cleanAll: () => ipcRenderer.invoke("upload:cleanAll"),
     openDir: () => ipcRenderer.invoke("upload:openDir"),
-  },
-  issue: {
-    list: (projectPath: string) => ipcRenderer.invoke("issue:list", { projectPath }),
-    add: (projectPath: string, title: string, module: string) => ipcRenderer.invoke("issue:add", { projectPath, title, module }),
-    setStatus: (projectPath: string, id: string, status: string) => ipcRenderer.invoke("issue:set-status", { projectPath, id, status }),
-    update: (projectPath: string, id: string, patch: { title?: string; module?: string }) => ipcRenderer.invoke("issue:update", { projectPath, id, patch }),
-    delete: (projectPath: string, id: string) => ipcRenderer.invoke("issue:delete", { projectPath, id }),
-  },
-  process: {
-    detect: (projectPath: string) => ipcRenderer.invoke("process:detect", { projectPath }),
-    saveRunJson: (projectPath: string, runnables: unknown[]) => ipcRenderer.invoke("process:save-run-json", { projectPath, runnables }),
-    askRepair: (projectPath: string, summary: string) => ipcRenderer.invoke("process:ask-repair", { projectPath, summary }) as Promise<boolean>,
-    start: (projectPath: string, commandId: string, port?: number) => ipcRenderer.invoke("process:start", { projectPath, commandId, port }),
-    stop: (commandId: string, projectPath?: string) => ipcRenderer.invoke("process:stop", { commandId, projectPath }),
-    restart: (projectPath: string, commandId: string) => ipcRenderer.invoke("process:restart", { projectPath, commandId }),
-    status: (commandId: string, projectPath?: string) => ipcRenderer.invoke("process:status", { commandId, projectPath }),
-    runningIds: (projectPath?: string) => ipcRenderer.invoke("process:running-ids", { projectPath }),
-    checkPort: (port: number) => ipcRenderer.invoke("process:checkPort", { port }),
-    killPort: (port: number) => ipcRenderer.invoke("process:killPort", { port }),
-    onOutput: (callback: (data: { commandId: string; line: string; stream: string; projectPath?: string }) => void) => {
-      const handler = (_e: Electron.IpcRendererEvent, data: { commandId: string; line: string; stream: string; projectPath?: string }) => callback(data);
-      ipcRenderer.on("process:output", handler);
-      return () => ipcRenderer.removeListener("process:output", handler);
-    },
-    onStatusChanged: (callback: (data: { commandId: string; running: boolean; ready?: boolean; projectPath?: string; starting?: boolean; previewUrl?: string }) => void) => {
-      const handler = (_e: Electron.IpcRendererEvent, data: { commandId: string; running: boolean; ready?: boolean; projectPath?: string; starting?: boolean; previewUrl?: string }) => callback(data);
-      ipcRenderer.on("process:status-changed", handler);
-      return () => ipcRenderer.removeListener("process:status-changed", handler);
-    },
-    onRunJsonChanged: (callback: () => void) => {
-      const handler = () => callback();
-      ipcRenderer.on("process:run-json-changed", handler);
-      return () => ipcRenderer.removeListener("process:run-json-changed", handler);
-    },
   },
   app: {
     icon: {
@@ -804,11 +769,6 @@ const desktopApi = {
       ipcRenderer.on("agent:ask-closed", handler);
       return () => ipcRenderer.removeListener("agent:ask-closed", handler);
     },
-    onTodos: (callback: (data: { sessionId: string; todos: Array<{ content: string; status: "pending" | "in_progress" | "completed"; startedAt?: number; waiting?: boolean }> }) => void) => {
-      const handler = (_event: Electron.IpcRendererEvent, data: { sessionId: string; todos: Array<{ content: string; status: "pending" | "in_progress" | "completed"; startedAt?: number; waiting?: boolean }> }) => callback(data);
-      ipcRenderer.on("agent:todos", handler);
-      return () => ipcRenderer.removeListener("agent:todos", handler);
-    },
     abort: (runId: string, opts?: { clearQueue?: boolean; rewind?: boolean }) => ipcRenderer.invoke("agent:abort", { runId, ...opts }) as Promise<{ rewound: boolean; stopTimedOut?: boolean }>,
     rewindToNode: (sessionId: string, entryId: string, target?: "entry" | "prompt", projectPath?: string) => ipcRenderer.invoke("agent:rewindToNode", { sessionId, entryId, target, projectPath }) as Promise<{ ok: boolean; error?: string; promptEntryId?: string }>,
     setEntryInContext: (sessionId: string, entryId: string, inContext: boolean, projectPath?: string) => ipcRenderer.invoke("agent:setEntryInContext", { sessionId, entryId, inContext, projectPath }) as Promise<{ ok: boolean; error?: string }>,
@@ -903,11 +863,6 @@ const desktopApi = {
       const handler = (_event: Electron.IpcRendererEvent, data: { chatId: string; percentage: number; totalTokens: number; maxTokens: number }) => callback(data);
       ipcRenderer.on("agent:context-usage", handler);
       return () => ipcRenderer.removeListener("agent:context-usage", handler);
-    },
-    onTaskStatus: (callback: (data: { taskId: string; status: string; projectPath: string }) => void) => {
-      const handler = (_event: Electron.IpcRendererEvent, data: { taskId: string; status: string; projectPath: string }) => callback(data);
-      ipcRenderer.on("agent:task-status", handler);
-      return () => ipcRenderer.removeListener("agent:task-status", handler);
     },
     onCommandsChanged: (callback: (data: { commands: Array<{ name: string; description: string; argumentHint: string; aliases?: string[] }> }) => void) => {
       const handler = (_event: Electron.IpcRendererEvent, data: { commands: Array<{ name: string; description: string; argumentHint: string; aliases?: string[] }> }) => callback(data);

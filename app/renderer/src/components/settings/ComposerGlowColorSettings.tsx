@@ -12,10 +12,9 @@ type Props=ComponentProps<typeof GlowGroupManager>&{
 /** Project and MiBo use the same controls but pass their own persisted values. */
 export function ComposerGlowColorSettings({mode,onChangeMode,color,onChangeColor,leadingControl,...groupProps}:Props) {
   useUiLocale();
-  const modeControl=<div className="inline-flex rounded-[var(--radius-lg)] overflow-hidden bg-surface">
+  const modeControl=<div className="inline-flex rounded-[var(--radius-lg)] overflow-hidden bg-[var(--settings-card)]">
       {(["solid","multi"] as const).map(choice=><button key={choice} type="button" aria-pressed={mode===choice}
-        onClick={()=>onChangeMode(choice)} className={`px-3 py-1 text-xs transition-all ${mode===choice
-          ?"bg-accent-soft text-accent font-medium":"text-text-secondary em-hover-control"}`}>
+        onClick={()=>onChangeMode(choice)} className="em-settings-choice px-3 py-1 text-xs font-medium">
         {uiText(choice==="solid"?"ui.AppearanceTab.singleColor":"ui.AppearanceTab.multipleColors")}
       </button>)}
     </div>;

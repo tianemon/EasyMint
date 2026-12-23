@@ -14,6 +14,7 @@ const types = {
   ".webp": "image/webp",
   ".glb": "model/gltf-binary",
   ".woff2": "font/woff2",
+  ".wav": "audio/wav",
   ".mp4": "video/mp4",
   ".vtt": "text/vtt",
 };

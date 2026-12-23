@@ -284,22 +284,10 @@ export function NativeAiSettings({
   const label = uiText("pi.imageEnabled");
   return (
     <>
-      <div className="bg-surface-alt rounded-[var(--radius-lg)] px-4 py-3 space-y-3">
-        <div className="flex items-center justify-between text-sm font-medium text-text-primary">
-          {label}
-          <Toggle
-            ariaLabel={label}
-            checked={enabled}
-            disabled={!loaded || saving}
-            onChange={(value) => {
-              void persist({ enabled: value }).catch(() => {});
-            }}
-          />
-        </div>
-        <div className="w-fit max-w-full rounded-full bg-text-primary/5 px-3 py-1 text-xs leading-relaxed text-text-secondary">
-          {uiText("pi.imageExample")}
-        </div>
-        {miBoInstance && host && enabled && <MiBoImport target={miBoInstance} disabled={saving}
+      <div className={miBoInstance ? "mibo-tool-group" : "bg-surface-alt rounded-[var(--radius-lg)] px-4 py-3 space-y-3"}>
+        {miBoInstance && <div className="mibo-tool-heading">
+          <h3>{uiText("mintbot.imageGeneration")}</h3>
+        {miBoInstance && host && <MiBoImport target={miBoInstance} disabled={saving}
           options={async()=>{
             const data=await window.electronAPI.settings.get();
             const source=data.nativeAi;
@@ -321,6 +309,21 @@ export function NativeAiSettings({
               return persist({importedId:prompt.id,prompts:[...prompts,{...prompt,isDefault:false}]});
             throw new Error(uiText("mintbot.importChanged"));
           }}/>}
+        </div>}
+        <div className="flex items-center justify-between text-sm font-medium text-text-primary">
+          {label}
+          <Toggle
+            ariaLabel={label}
+            checked={enabled}
+            disabled={!loaded || saving}
+            onChange={(value) => {
+              void persist({ enabled: value }).catch(() => {});
+            }}
+          />
+        </div>
+        <div className="w-fit max-w-full rounded-full bg-text-primary/5 px-3 py-1 text-xs leading-relaxed text-text-secondary">
+          {uiText("pi.imageExample")}
+        </div>
         {miBoInstance && error && (
           <p role="alert" className="text-xs text-danger">
             {error}

@@ -98,7 +98,7 @@ export function MemoryTab({ scope = "global" }: { scope?: MemoryDocumentScope })
 
   const settings = view?.settings;
   return (
-    <div className="flex h-full min-h-0 flex-col gap-4 text-xs">
+    <div className={`flex min-h-0 flex-col gap-4 text-xs ${scope === "global" ? "em-global-memory" : "h-full"}`}>
       {scope === "global" && <>
       <div className="flex shrink-0 items-center justify-between gap-3">
         <p className="text-text-primary">{uiText("memory.enabled")}</p>
@@ -121,12 +121,12 @@ export function MemoryTab({ scope = "global" }: { scope?: MemoryDocumentScope })
       {stateError && <p role="alert" className="text-danger">{uiText("memory.stateFailed")} {stateError}</p>}
       </>}
       {scope==="bot"&&<p className="text-text-secondary leading-relaxed">{uiText("mintbot.tone.recallHint")}</p>}
-      <label className="flex flex-1 min-h-40 flex-col gap-2">
+      <label className={`flex flex-col gap-2 min-h-40 ${scope === "global" ? "" : "flex-1"}`}>
         <span className="text-text-primary">{MEMORY_DOCUMENT_FILES[scope]}</span>
         <textarea aria-label={MEMORY_DOCUMENT_FILES[scope]} aria-busy={!document && !documentError}
           spellCheck={false} disabled={!document || busy === "document"}
           value={draft ?? document?.content ?? ""} onChange={event => edit(event.target.value === document?.content ? null : event.target.value)}
-          className="em-input em-content-input min-h-0 flex-1 w-full resize-none px-3 py-2 text-text-primary" />
+          className={`em-input em-content-input min-h-0 w-full resize-none px-3 py-2 text-text-primary ${scope === "global" ? "h-[25.5rem]" : "flex-1"}`} />
       </label>
       {documentError && <p role="alert" className="text-danger break-words">{documentError}</p>}
       {actionError && <p role="alert" className="text-danger break-words">{actionError}</p>}

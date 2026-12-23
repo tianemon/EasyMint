@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 
@@ -20,6 +20,29 @@ function m(name: string, level: SkillManifest["level"]): SkillManifest {
 }
 
 const live = (list: SkillManifest[]): SkillManifest[] => list.filter((s) => !s.shadowed);
+
+it("keeps retired panel instructions out of the active Pi skill catalog", async () => {
+  const home = mkdtempSync(path.join(os.tmpdir(), "em-skills-current-"));
+  vi.stubEnv("EASYMINT_HOME", home);
+  vi.resetModules();
+  try {
+    writeFileSync(path.join(home, "em-settings.json"), JSON.stringify({ importExternalSkills: false }));
+    const {scanSkills, mergeIntoPiSkills} = await import("./skill-service");
+    const builtins = scanSkills().filter(s => s.source === "builtin");
+    const catalog = mergeIntoPiSkills(undefined, []);
+    const activeNames = catalog.map(s => s.name);
+    expect(activeNames).toEqual(expect.arrayContaining(["easymint-guide","mibo-setup","ui-aesthetic","creation-guide"]));
+    for (const retired of ["ui-sync","project-run"]) expect(activeNames).not.toContain(retired);
+    for (const skill of builtins) {
+      const body = readFileSync(path.join(skill.path,"SKILL.md"),"utf8");
+      expect(body,skill.name).not.toMatch(/task\.json|issues\.json|run\.json|set_task_status|refresh_tasks|list_issues|set_issue_status|todo_write|复用本机配置|默认复制本机/);
+    }
+  } finally {
+    vi.unstubAllEnvs();
+    vi.resetModules();
+    rmSync(home,{recursive:true,force:true});
+  }
+});
 
 it("scans Ponytail only when it is installed in the user's skill directory", async () => {
   const home = mkdtempSync(path.join(os.tmpdir(), "em-skills-no-ponytail-preset-"));
@@ -77,8 +100,8 @@ describe("dedupeSelfSkills", () => {
   });
 
   it("受保护的内置名恒优先（不被项目级顶替）", () => {
-    const list = [m("ui-sync", "builtin"), m("ui-sync", "project")];
-    dedupeSelfSkills(list, new Set(["ui-sync"]));
+    const list = [m("example-skill", "builtin"), m("example-skill", "project")];
+    dedupeSelfSkills(list, new Set(["example-skill"]));
     expect(live(list).map((s) => s.level)).toEqual(["builtin"]);
   });
 

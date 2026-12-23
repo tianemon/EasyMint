@@ -5,7 +5,6 @@ import { MiBoSettingsPageContent } from "./settings/MintBotSettings";
 import { onOpenEasyMintSshSettings,onOpenMiBoSettings, type ConnectionTarget, type MiBoSettingsSection } from "../lib/settings-navigation";
 import "./settings/settings-workspace.css";
 import { MemoryTab } from "./settings/MemoryTab";
-import { ScheduledTasksTab } from "./settings/ScheduledTasksTab";
 import { useTranslation } from "react-i18next";
 import "../lib/i18n";
 import { useEffect, useLayoutEffect, useState, useRef } from "react";
@@ -20,7 +19,7 @@ import { ProvidersTab } from "./settings/ProvidersTab";
 import { AboutTab } from "./settings/AboutTab";
 import {EasyMintSshSettings} from "./settings/EasyMintSshSettings";
 
-export type SettingsTab = "general" | "appearance" | "chat" | "plugins" | "providers" | "agent" | "memory" | "scheduled" | "ssh" | "about";
+export type SettingsTab = "general" | "appearance" | "chat" | "plugins" | "providers" | "agent" | "memory" | "ssh" | "about";
 
 interface SettingsDialogProps {
   open: boolean;
@@ -43,7 +42,6 @@ const TABS: Array<{ id: SettingsTab; label: string }> = [
   { id: "plugins", label: "settings.plugins" },
   { id: "agent", label: "settings.agent" },
   { id: "memory", label: "memory.title" },
-  { id: "scheduled", label: "scheduledTasks.title" },
   { id: "ssh", label: "settings.ssh.title" },
   { id: "about", label: "settings.about" },
 ];
@@ -207,8 +205,6 @@ export function SettingsDialog({
             <AgentTab onSavingChange={setRoleSaving} roleFooter={{ restore: roleRestore, save: roleSave }} />
           ) : activeTab === "memory" ? (
             <MemoryTab />
-          ) : activeTab === "scheduled" ? (
-            <ScheduledTasksTab projectPath={projectPath} />
           ) : activeTab === "providers" ? (
             <ProvidersTab />
           ) : activeTab === "ssh" ? (

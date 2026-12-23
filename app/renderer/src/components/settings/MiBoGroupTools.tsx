@@ -137,7 +137,7 @@ export function GroupResourcesPanel({ target, locked, active }: {
         {!active.includes("feedback") && <small className="ml-2">{label("toolInactive")}</small>}
         <p className="text-xs text-text-secondary">{label("feedbackScope")}</p>
         <div className="max-h-72 space-y-2 overflow-y-auto">
-          {data.feedback.map(item => <div key={item.id} className="rounded-lg bg-surface p-2 text-xs">
+          {data.feedback.map(item => <div key={item.id} className="rounded-lg bg-surface-alt p-2 text-xs">
             <div className="flex flex-wrap items-center gap-2">
               <span className="mr-auto text-text-secondary">{formatDate(item.createdAt, {
                 year: "numeric", month: "short", day: "numeric", hour: "2-digit", minute: "2-digit",

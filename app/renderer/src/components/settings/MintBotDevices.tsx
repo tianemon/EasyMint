@@ -121,7 +121,7 @@ function MiBoMobilePairing() {
     </button>
     {error && <p role="alert">{error}</p>}
     {link && <Modal onClose={() => setLink(undefined)} overlayClassName="bg-black/40">
-      <div className="mintbot-panel p-5 gap-3">
+      <div className="mintbot-panel mintbot-settings-dialog p-5 gap-3">
         <h3>{uiText("mintbot.connectMobile")}</h3>
         <img src={link.qr} alt={uiText("mintbot.connectMobile")} className="w-[240px] h-[240px] rounded-md self-center" />
         <small className="text-text-muted text-center">{uiText("mintbot.mobilePairingHint")}</small>
@@ -133,7 +133,7 @@ function MiBoMobilePairing() {
           <div className="flex flex-wrap justify-center gap-1.5">
             {link.hosts.map((host) => (
               <button key={host} type="button" onClick={() => void show(host, link.hosts, link.port)}
-                className={`settings-action font-mono text-xs ${host === link.host ? "btn-accent" : ""}`}>{host}</button>
+                className="settings-action font-mono text-xs" aria-pressed={host === link.host}>{host}</button>
             ))}
           </div>
         )}

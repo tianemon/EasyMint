@@ -63,7 +63,7 @@ function MainChatForm({ initial, initialRevision, warning, onSaved, onSavingChan
   const restoreAction = <button type="button" disabled={saving} onClick={() => void save(true)} className="settings-action mr-auto" data-tone="quiet">{uiText("collaboration.restore")}</button>;
   const saveAction = <button type="submit" form={formId} disabled={saving || !profile.nickname.trim()} className="btn-accent rounded-[var(--radius-lg)] px-5 py-1.5 text-sm font-medium disabled:opacity-50">{uiText("ui.AgentTemplateSettings.save")}</button>;
   return <form id={formId} noValidate aria-label={uiText("collaboration.developmentChat")} className="flex flex-col gap-3" onSubmit={event => { event.preventDefault(); event.stopPropagation(); void save(); }}>
-    <div className="settings-body flex flex-col gap-3">
+    <div className="settings-body em-flat-settings flex flex-col gap-3">
     {warning && <p role="alert" className="text-sm text-warning break-words">{appText(warning)}</p>}
     <div className="flex items-center gap-4 shrink-0 pb-1">
       <button type="button" disabled={saving} aria-label={uiText("collaboration.changeAvatar")} data-em-tooltip={uiText("collaboration.changeAvatar")}
@@ -119,7 +119,7 @@ export function CollaborationSettings(): JSX.Element {
   const closeEditor = () => { setAdding(false); setEditing(null); };
   const editor = (adding || editing) && <PromptEditorDialog title={editing?.id ? modeDisplay(editing, "name") : uiText("collaboration.addMode")} onClose={closeEditor} busy={saving}>
     <form noValidate className="flex flex-col flex-1 min-h-0" onSubmit={event => { event.preventDefault(); event.stopPropagation(); void submit("save"); }}>
-    <div className="settings-body flex flex-col flex-1 min-h-0 overflow-y-auto px-6 py-4 gap-4">
+    <div className="settings-body em-flat-settings flex flex-col flex-1 min-h-0 overflow-y-auto px-6 py-4 gap-4">
     <label className="block shrink-0"><span className={labelClass}>{uiText("ui.AgentTemplateSettings.name")}</span><input disabled={saving} required maxLength={40} className={inputClass} placeholder={uiText("collaboration.modeNamePlaceholder")} value={modeDisplay(draft, "name")} onChange={event => editField({ name: event.target.value })} /></label>
     <label className="block shrink-0"><span className={labelClass}>{uiText("collaboration.scenario")}</span><input disabled={saving} maxLength={200} className={inputClass} placeholder={uiText("collaboration.scenarioPlaceholder")} value={modeDisplay(draft, "scenario")} onChange={event => editField({ scenario: event.target.value })} /></label>
     <label className="flex flex-col flex-1 min-h-40"><span className={labelClass}>{uiText("collaboration.rules")}</span><textarea disabled={saving} required className={`${inputClass} em-content-input flex-1 min-h-0`} placeholder={uiText("collaboration.modeRulesPlaceholder")} value={draft.prompt} onChange={event => editField({ prompt: event.target.value })} /></label>

@@ -1,6 +1,6 @@
 import type { CSSProperties } from 'react';
 import {
-  Bot, Brain, Bug, Check, ChevronDown, ChevronLeft, ChevronRight, Clock, Compass, Contrast, Copy,
+  Bot, Brain, Check, ChevronDown, ChevronLeft, ChevronRight, Clock, Compass, Contrast, Copy,
   Eye, FilePen, FileSearchCorner, FileText, Folder, FolderKanban, FolderOpen, Image, Info,
   Link, ListClock, LoaderCircle, MessageCirclePlus, MessageCircleQuestionMark, Moon, Paperclip,
   PenLine, Plug, Plus, RefreshCw, Settings, Share2, ShieldAlert, ShieldCheck,
@@ -90,9 +90,8 @@ export function ToolIcon({ name, size = iconSize.tool }: { name: string; size?: 
     case 'import_skill': case 'import_mcp_server':
       return <Wrench {...props} />;
     case 'mcp': return <Plug {...props} />;
-    case 'show_confirm_dev': case 'refresh_tasks': case 'set_task_status': case 'show_prototype':
+    case 'show_confirm_dev': case 'show_prototype':
       return <FolderKanban {...props} />;
-    case 'list_issues': case 'set_issue_status': return <Bug {...props} />;
     case 'todo_write': case 'todo_user': return <ListClock {...props} />;
     case 'ask_user': case 'offer_domain_guidance': return <MessageCircleQuestionMark {...props} />;
     case 'browser': return <Compass {...props} />;

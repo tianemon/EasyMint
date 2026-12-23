@@ -1,136 +1,22 @@
 /**
- * EM 产品工具 — set_task_status / 项目预览等
+ * EM 产品工具 — 项目预览、设计与联网
  *
  * 工具执行逻辑在此定义，API 客户端在 api-clients.ts。
  */
 
-import { existsSync, readFileSync, writeFileSync, renameSync } from "node:fs";
-import { join } from "node:path";
 import { createProjectDesignTool } from "./project-design-tool";
 import { createBrowserTools } from "./browser-tools";
-import { broadcast } from "./ipc-broadcast";
 import { webFetch, webSearch, isToolEnabled } from "./api-clients";
-import { validateTaskStatus } from "./hooks";
 import type { ToolDefinition } from "./pi-sdk";
 import { getDefineToolFn } from "./pi-sdk";
 // 主进程 tsconfig 无 @shared 路径别名（只有 renderer 配了），这里走相对路径
 import { INTENT_REQUIREMENT, stripIntentParams, withIntentParam } from "../../shared/tool-intent";
 
-type TaskRec = { id: number | string; status?: string; title?: string };
-
-// ── 无参工具工厂 ────────────────────────────────────
-
-function noArgTool(name: string, label: string, desc: string, fn: () => void | string | { content: Array<{ type: "text"; text: string }> }): any {
-  return {
-    name, label, description: desc,
-    // 默认 snippet = 描述首句（去掉句号），让工具出现在提示词 Available tools 清单
-    promptSnippet: desc.split("。")[0],
-    parameters: { type: "object" as const, properties: {} },
-    async execute() {
-      const r = fn();
-      if (typeof r === "string") return { content: [{ type: "text" as const, text: r }], details: {} };
-      if (r && typeof r === "object" && "content" in r) return { ...r, details: (r as any).details ?? {} };
-      return { content: [{ type: "text" as const, text: "ok" }], details: {} };
-    },
-  };
-}
-
-// ── 产品工具列表 ────────────────────────────────────
-
 export async function createProductTools(projectPath?: string, options?: { cancellableWeb?: boolean }): Promise<ToolDefinition[]> {
-  const defineTool = await getDefineToolFn();
   const tools: ToolDefinition[] = [];
-
-  // UI 控制工具（始终注册）
-  tools.push(defineTool(noArgTool("refresh_tasks", "刷新任务列表", "新增／删除／修改 task.json 任务后通知前端重新加载；不替代实际任务验收。", () => {
-    if (!projectPath) return "当前无项目路径";
-    broadcast("agent:task-status", { taskId: "", status: "pending", projectPath });
-    return "已通知前端刷新任务列表";
-  })) as any);
   tools.push(...createBrowserTools(projectPath));
 
   tools.push(await createProjectDesignTool(projectPath));
-
-  // set_task_status
-  tools.push(defineTool({
-    name: "set_task_status", label: "更新任务状态",
-    description: "标记 task.json 任务状态并实时刷新 UI。调用时机：① 开始正式任务（亲自或委派）→ building；② 关联独立复核 → evaluating（仅从 building 进入）；③ **你亲自实现并自验通过 → done**（亲自做的没有委派结果可回写，不标记进度条会停在 building）。委派实现的 done / failed 由系统自动回写，不要手动标记。",
-    promptSnippet: "更新 task.json 任务状态并刷新 UI（building/evaluating）",
-    parameters: {
-      type: "object" as const,
-      properties: {
-        taskId: { type: "string" as const },
-        status: { type: "string" as const, enum: ["pending", "building", "evaluating", "done", "failed"] },
-      },
-      required: ["taskId", "status"],
-    },
-    async execute(_tid: any, params: any) {
-      if (!projectPath) return { content: [{ type: "text" as const, text: "当前无项目路径" }] };
-      const err = validateTaskStatus(projectPath, params.taskId, params.status);
-      if (err) return { content: [{ type: "text" as const, text: err }] };
-      const fp = join(projectPath, "task.json");
-      if (!existsSync(fp)) return { content: [{ type: "text" as const, text: "task.json 不存在" }] };
-      try {
-        const data = JSON.parse(readFileSync(fp, "utf-8"));
-        const task = (data.tasks || []).find((t: TaskRec) => String(t.id) === String(params.taskId));
-        if (!task) return { content: [{ type: "text" as const, text: `未找到 id=${params.taskId} 的任务` }] };
-        task.status = params.status;
-        const tmp = fp + ".tmp";
-        writeFileSync(tmp, JSON.stringify(data, null, 2), "utf-8");
-        renameSync(tmp, fp);
-        broadcast("agent:task-status", { taskId: String(params.taskId), status: params.status, projectPath });
-        return { content: [{ type: "text" as const, text: `任务 ${params.taskId} 状态已更新为 ${params.status}` }] };
-      } catch (e) { return { content: [{ type: "text" as const, text: `更新失败: ${(e as Error).message}` }] }; }
-    },
-  } as any) as any);
-
-  // list_issues
-  tools.push(defineTool(noArgTool("list_issues", "列出 Issue", "读取项目 Issue 面板记录的问题清单。", () => {
-    if (!projectPath) return "当前无项目路径";
-    const p = join(projectPath, ".easymint", "issues.json");
-    if (!existsSync(p)) return "暂无记录的 Issue";
-    try {
-      const data = JSON.parse(readFileSync(p, "utf-8"));
-      const raw = (data.issues as Array<Record<string, unknown>>) || [];
-      if (raw.length === 0) return "暂无记录的 Issue";
-      const lines = raw.map((i, idx) => {
-        const st = i.status === "fixed" ? "已修复" : (i.resolved ? "已修复" : "未修复");
-        const mod = i.module ? `（${i.module as string}）` : "";
-        return `${idx + 1}. [${st}] ${i.title as string}${mod}`;
-      });
-      const open = raw.filter((i) => !(i.status === "fixed" || i.resolved)).length;
-      return `共 ${raw.length} 条，${open} 条未修复：\n\n${lines.join("\n")}`;
-    } catch (e) { return `读取失败: ${(e as Error).message}`; }
-  })) as any);
-
-  // set_issue_status
-  tools.push(defineTool({
-    name: "set_issue_status", label: "更新问题状态",
-    description: "标记 Issue 面板问题的状态（未修复/已修复）。用户确认问题已解决后调用 → fixed；需要重新打开时 → open。序号与 list_issues 输出一致。",
-    promptSnippet: "更新问题记录的状态（open/fixed）",
-    parameters: {
-      type: "object" as const,
-      properties: {
-        index: { type: "number" as const, description: "list_issues 输出中的序号（从 1 开始）" },
-        status: { type: "string" as const, enum: ["open", "fixed"] },
-      },
-      required: ["index", "status"],
-    },
-    async execute(_tid: any, params: any) {
-      if (!projectPath) return { content: [{ type: "text" as const, text: "当前无项目路径" }] };
-      const p = join(projectPath, ".easymint", "issues.json");
-      if (!existsSync(p)) return { content: [{ type: "text" as const, text: "暂无记录的 Issue" }] };
-      try {
-        const data = JSON.parse(readFileSync(p, "utf-8"));
-        const issues = (data.issues as Array<Record<string, unknown>>) || [];
-        const issue = issues[Number(params.index) - 1];
-        if (!issue) return { content: [{ type: "text" as const, text: `序号 ${params.index} 不存在（共 ${issues.length} 条）` }] };
-        issue.status = params.status === "fixed" ? "fixed" : "open";
-        writeFileSync(p, JSON.stringify(data, null, 2), "utf-8");
-        return { content: [{ type: "text" as const, text: `已更新：[${params.status === "fixed" ? "已修复" : "未修复"}] ${issue.title}` }] };
-      } catch (e) { return { content: [{ type: "text" as const, text: `更新失败: ${(e as Error).message}` }] }; }
-    },
-  } as any) as any);
 
   tools.push(...await createWebTools(options));
   return tools.filter(Boolean) as ToolDefinition[];

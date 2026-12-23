@@ -102,7 +102,6 @@ import { startShellLogMaintenance } from "./services/background-shell/log-retent
 import { DesktopTray } from "./services/desktop-tray";
 import { saveCloseToTrayNoticeDismissed } from "./services/close-to-tray-notice";
 import { closeAllMcpClients } from "./services/mcp-runtime";
-import { snapshotProcessPids, stopAllProcesses } from "./services/process-service";
 import { signalTrackedChildren, snapshotTrackedChildren } from "./services/process-registry";
 
 const isDev = !app.isPackaged;
@@ -464,7 +463,7 @@ app.whenReady().then(async () => {
   installAssetProtocol();
   registerDesktopAppIcon(rendererEntry, icon=>desktopTray?.setAppIcon(icon));
   // GUI 环境引导:提取用户完整环境(zsh -lic env,含 PATH/JAVA_HOME 等),
-  // 供 bash/init.sh/运行面板/环境检查继承
+  // 供 bash/init.sh/环境检查继承
   loadUserEnv();
   // 让主进程的 HTTP 跟随系统代理：Node 原生 fetch 不读系统代理、也不读 HTTPS_PROXY（运行期设也无效），
   // 于是会出现"浏览器授权页成功、程序内换 token 被地区拦截"的错位——详见 services/system-proxy.ts。
@@ -582,11 +581,11 @@ app.on("window-all-closed", () => {
 });
 
 // ── 退出清场 ──
-// Electron 主进程退出**不会**带走自己 spawn 的子进程。EM 的常驻子进程有五类：
-// ① 后台 shell 注册表（Mint 的 background:true）② 运行面板进程组（run.json 里的 dev server）
-// ③ 前台命令通道（bash / install_dependency / shell:exec）④ stdio MCP server
-// ⑤ **沙盒的 macOS 日志监控**——srt 内部 spawn 的常驻 log stream。前四类由本函数直接杀；
-//    第五类只能经 srt 的 reset 释放（见 sandbox/manager 的 releaseSandbox）。漏掉它时主进程照样
+// Electron 主进程退出**不会**带走自己 spawn 的子进程。EM 的常驻子进程有四类：
+// ① 后台 shell 注册表（Mint 的 background:true）
+// ② 前台命令通道（bash / install_dependency / shell:exec）③ stdio MCP server
+// ④ **沙盒的 macOS 日志监控**——srt 内部 spawn 的常驻 log stream。前三类由本函数直接杀；
+//    第四类只能经 srt 的 reset 释放（见 sandbox/manager 的 releaseSandbox）。漏掉它时主进程照样
 //    干净退出，但监控进程会变孤儿（PPID=1）→ LaunchServices 把 EasyMint 记为
 //    exited-with-subordinates，macOS 26+ 据此在 Dock 上持续提示「仍在后台运行」（2026-09-24 实测）。
 // 不收尾的后果：进程成孤儿——占着端口/内存而 EM 再也管不到（下次启动面板显示「未运行」、
@@ -612,7 +611,6 @@ async function runQuitCleanup(): Promise<void> {
   };
   // 第一轮信号后父进程可能先退出、登记表随之删项；先冻结进程组，第二轮仍能杀存活的子进程。
   const shellPids = backgroundShellRegistry.list().map((shell) => shell.child?.pid).filter((pid): pid is number => !!pid);
-  const processPids = snapshotProcessPids();
   const trackedChildren = snapshotTrackedChildren();
 
   // 远端、会话与 worker 关闭可并行等待；本地 TERM/KILL 不被它们阻塞。
@@ -627,14 +625,12 @@ async function runQuitCleanup(): Promise<void> {
   });
   const assetCleanup = step("资产预览服务", () => closeAssetPreviews());
   const mobileCleanup = step("手机网页静态服务", () => stopMobileWebService());
-  await step("运行面板进程", () => { stopAllProcesses("SIGTERM", processPids); });
   await step("命令通道进程", () => { signalTrackedChildren("SIGTERM", trackedChildren); });
 
   // 宽限后仍活着的补 SIGKILL：后台 shell 的「5s 未退出就强杀」兜底此刻不会执行
   // （主进程马上退出，那个定时器永不触发），所以由清场直接补刀。
   await new Promise((resolve) => setTimeout(resolve, QUIT_KILL_GRACE_MS));
   await step("后台命令强制收尾", () => backgroundShellRegistry.forceKillAll(shellPids));
-  await step("运行面板进程强制收尾", () => { stopAllProcesses("SIGKILL", processPids); });
   await step("命令通道进程强制收尾", () => { signalTrackedChildren("SIGKILL", trackedChildren); });
   // 沙盒的常驻监控：位置有两处讲究——必须在进程收尾之后（Linux 侧 reset 会强清 bwrap 挂载点，
   // 子进程还活着时清不安全），又必须排在 MCP 关闭之前（MCP 关闭可能等远端超时，排它后面会被

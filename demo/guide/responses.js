@@ -109,7 +109,6 @@ export function responses(scene, demo) {
       available: ["low", "medium", "high"],
     },
     "agent.contextImageStats": { ok: true, candidates: [], encodedBytes: 0 },
-    "process.detect": [],
     "env.state": {
       revision: 1,
       report: null,
@@ -119,7 +118,11 @@ export function responses(scene, demo) {
       failures: [],
     },
     "app.hasUpdate": false,
-    "task.read": { tasks: [] },
+    // Only the public renderer snapshots predating the sidebar cleanup request these responses.
+    ...(["1.10.2","1.10.3","1.10.4","1.11.0"].includes(__DEMO_RELEASE__) ? {
+      "task.read": { tasks: [] },
+      "process.detect": [],
+    } : {}),
     "memory.sessionMode": "record",
     "pin.get": [],
     "conversation.get": {

@@ -74,8 +74,7 @@ export function signalTrackedChildren(signal: NodeJS.Signals, snapshot: readonly
     // detached 则要保留旧组号：父进程可能已退、组内子进程仍在。
     if (signal === "SIGKILL" && !item.detached && !tracked.has(item.pid)) continue;
     if (process.platform === "win32") {
-      // Windows 没有进程组概念：用 taskkill /T 连子树一起收（与 background-shell、
-      // process-service 同策略）。taskkill 只能强杀，忽略 signal 参数。
+      // Windows 没有进程组概念：用 taskkill /T 连子树一起收（与 background-shell 同策略）。taskkill 只能强杀，忽略 signal 参数。
       try {
         spawn("taskkill", ["/pid", String(item.pid), "/T", "/F"]).on("error", () => {});
         sent++;

@@ -182,7 +182,7 @@ Pods
 DerivedData
 *.ipa
 
-# ── EasyMint 运行时数据（本机特有/可重建，不随项目迁移；run.json/issues.json/escalation.json 等项目资产保留） ──
+# ── EasyMint 运行时数据（本机特有/可重建，不随项目迁移；项目资产保留） ──
 .easymint/shell-logs
 .easymint/templates
 .easymint/brand-tokens

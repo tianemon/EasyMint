@@ -16,9 +16,7 @@ export function AgentTab({onSavingChange, roleFooter}:{onSavingChange?:(saving:b
       <div className="flex justify-center px-6">
         <div className="inline-flex rounded-[var(--radius-lg)] overflow-hidden">
           {(["chat", "modes", "rules"] as const).filter(value => value !== "rules" || rules).map(value => <button key={value} type="button" aria-pressed={tab === value} disabled={saving}
-            onClick={() => setTab(value)} className={`px-4 py-1.5 text-xs font-medium transition-colors ${tab === value
-              ? "bg-[color-mix(in_oklab,var(--color-accent)_15%,transparent)] text-accent"
-              : "text-text-secondary hover:bg-surface-hover"}`}>
+            onClick={() => setTab(value)} className="em-settings-choice px-4 py-1.5 text-xs font-medium">
             {uiText(value === "chat" ? "collaboration.chatSettings" : value === "rules" ? "mintRules.tab" : "collaboration.title")}
           </button>)}
         </div>

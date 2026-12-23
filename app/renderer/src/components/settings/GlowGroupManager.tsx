@@ -53,11 +53,7 @@ export function GlowGroupManager({ groups, activeId, onChangeGroups, onChangeAct
             data-glow-group={g.id}
             data-selected={activeGroup?.id === g.id}
             onClick={() => onChangeActive(g.id)}
-            className={`group/g relative px-1.5 py-0.5 rounded-[var(--radius-lg)] text-[length:var(--text-11)] cursor-pointer transition-all ${
-              activeGroup?.id === g.id
-                ? "bg-accent-soft text-accent font-medium"
-                : "bg-surface text-text-secondary em-hover-control"
-            }`}
+            className="em-settings-choice group/g relative px-1.5 py-0.5 rounded-[var(--radius-lg)] text-[length:var(--text-11)] cursor-pointer"
             
           >
             {groupLabel?.(g) ?? (g.isBuiltin ? uiText("ui.AgentTemplateSettings.default") : (["glow-custom-v1", "glow-custom-v1-dark"].includes(g.id) && g.name === "自定义 1") ? uiText("ui.GlowGroupManager.custom", { v0: 1 }) : g.name)}

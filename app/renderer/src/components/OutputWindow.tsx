@@ -1,23 +1,9 @@
 import { ArrowDown, Folder, LoaderCircle } from "lucide-react";
 import { uiText, useUiLocale } from "../lib/i18n";
-import { memo, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { memo, useEffect, useMemo, useRef, useState } from "react";
 import { ansiToHtml } from "../lib/ansi-colors";
-import type { LogLine } from "../stores/process-store";
 import { Modal } from "./ui/Modal";
 import { DialogCloseButton } from "./ui/DialogCloseButton";
-
-/**
- * 单行日志 — memo + 稳定 key：store 追加只改数组引用、已存行对象不变，
- * memo 浅比较命中跳过重渲染 → ansiToHtml 每行只算一次；
- * 头部裁剪(>500 行)只卸载裁掉的行，其余行 key(id)不变不位移不重算
- */
-const LogRow = memo(function LogRow({ line }: { line: LogLine }): JSX.Element {
-  const html = useMemo(() => ansiToHtml(line.text), [line]);
-  // 对象必须 memo：React 比的是对象身份而非 __html 字符串，字面量每次渲染都换新对象 → 每次都重写
-  // innerHTML → 整行 DOM 重建（行渲染缓存全废）
-  const inner = useMemo(() => ({ __html: html }), [html]);
-  return <div className="text-text-primary whitespace-pre-wrap break-all" dangerouslySetInnerHTML={inner} />;
-});
 
 /** 整块输出（后台 shell 的 content 模式）——ANSI 解析按内容缓存：
  *  这个串每帧都在增长，内联写 ansiToHtml(content) 会让整块内容每帧重解析一遍 */
@@ -27,36 +13,16 @@ const ShellOutputBody = memo(function ShellOutputBody({ content }: { content: st
   return <pre className="whitespace-pre-wrap break-words text-text-primary leading-relaxed" dangerouslySetInnerHTML={inner} />;
 });
 
-/**
- * 统一输出窗口 — 运行日志 / 后台 shell 共用（此前两套独立窗口，维护双份）。
- * 功能并集：自动滚动/回底、Cmd+A 只全选窗口内容、遮罩按下+松开双判断关闭、ANSI 彩色渲染；
- * 头部按数据渲染：停止按钮(onStop)、日志路径跳转(logPath)、截断提示(truncated)。
- * 数据模式二选一：logs（逐行数组，运行日志）或 content（整块字符串，后台 shell）。
- */
-
 interface OutputWindowProps {
-  /** 命令文本（头部显示；label 存在时降为次要） */
   command: string;
-  /** 友好名称（运行日志的 label；后台 shell 无则显示 command） */
-  label?: string;
-  /** 运行中状态（头部 spinner + 状态文字） */
   running: boolean;
-  /** 逐行日志模式（运行日志——元素为带稳定 id 的日志行） */
-  logs?: LogLine[];
-  /** 整块内容模式（后台 shell） */
   content?: string;
-  /** 提供则显示「停止」按钮（运行日志可停止进程） */
-  onStop?: () => void;
-  /** 提供则显示日志文件路径（点击在文件夹中显示） */
   logPath?: string;
-  /** 内容被截断提示 */
   truncated?: boolean;
-  /** 底部附加区（如「让 Mint 修复」按钮——共用组件向后兼容的可选扩展） */
-  footer?: ReactNode;
   onClose: () => void;
 }
 
-export function OutputWindow({ command, label, running, logs, content, onStop, logPath, truncated, footer, onClose }: OutputWindowProps): JSX.Element {
+export function OutputWindow({ command, running, content, logPath, truncated, onClose }: OutputWindowProps): JSX.Element {
   useUiLocale();
   const outputRef = useRef<HTMLDivElement>(null);
   // 自动贴底跟随:用户滚离底部(dist>8)停止,回底按钮恢复
@@ -85,7 +51,7 @@ export function OutputWindow({ command, label, running, logs, content, onStop, l
   useEffect(() => {
     if (!autoScrollRef.current) return;
     if (outputRef.current) outputRef.current.scrollTop = outputRef.current.scrollHeight;
-  }, [logs, content]);
+  }, [content]);
 
   // Ctrl+A 接管:焦点或选择锚点在窗口内时只全选输出区。聊天页有 document 级全局 Ctrl+A
   // 拦截(只认消息气泡),焦点在窗口外时事件到不了窗口 div 的 onKeyDown,输出区无法全选;
@@ -136,15 +102,12 @@ export function OutputWindow({ command, label, running, logs, content, onStop, l
           }
         }}
       >
-        {/* 头部:命令 + 状态 + 停止(onStop) + 日志路径(logPath) + 关闭 */}
+        {/* 头部:命令 + 状态 + 日志路径(logPath) + 关闭 */}
         <div className="flex items-center gap-2 px-4 py-2.5 shrink-0 bg-[var(--color-surface-alt)]">
           {running && (
             <LoaderCircle size={13} className="animate-spin text-accent shrink-0" aria-hidden="true" />
           )}
-          <span className="text-sm font-medium text-text-primary truncate flex-1" >{label || command}</span>
-          {label && (
-            <span className="text-[length:var(--text-2xs)] text-text-muted font-mono truncate min-w-0 max-w-[25%] shrink-0">{command}</span>
-          )}
+          <span className="text-sm font-medium text-text-primary truncate flex-1" >{command}</span>
           {logPath && (
             <button
               type="button"
@@ -159,13 +122,6 @@ export function OutputWindow({ command, label, running, logs, content, onStop, l
           <span className="text-[length:var(--text-11)] text-text-secondary shrink-0">
             {running ? uiText("ui.OutputWindow.running") : uiText("ui.OutputWindow.finished")}
           </span>
-          {onStop && running && (
-            <button
-              type="button"
-              onClick={onStop}
-              className="shrink-0 px-2.5 py-1 rounded-[var(--radius-lg)] bg-danger-soft text-danger text-xs hover:bg-danger-bg transition-colors whitespace-nowrap"
-            >{uiText("ui.OutputWindow.stopProcess")}</button>
-          )}
           <DialogCloseButton onClick={onClose} />
         </div>
 
@@ -183,25 +139,12 @@ export function OutputWindow({ command, label, running, logs, content, onStop, l
               {uiText("ui.OutputWindow.largeLogShowingRecentOutputOnlyFull")}{logPath})
             </div>
           )}
-          {logs ? (
-            logs.length === 0 ? (
-              <span className="text-text-secondary">{uiText("ui.OutputWindow.waitingForOutput")}</span>
-            ) : (
-              logs.map((line) => (
-                <LogRow key={line.id} line={line} />
-              ))
-            )
-          ) : content ? (
+          {content ? (
             <ShellOutputBody content={content} />
           ) : (
             <span className="text-text-secondary">{running ? uiText("ui.OutputWindow.waitingForOutput2") : uiText("ui.OutputWindow.noOutput")}</span>
           )}
         </div>
-
-        {/* 底部附加区（可选——LogOverlay 的修复按钮等） */}
-        {footer && (
-          <div className="shrink-0 px-4 py-2">{footer}</div>
-        )}
 
         {/* 回底按钮:滚离底部时显示,点击贴底并恢复自动跟随 */}
         {awayFromBottom && (

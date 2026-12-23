@@ -288,7 +288,7 @@ function ModelSettings({ profile, instanceId }: { profile: MintBotProfile; insta
 
   function fieldStatus(field:Field){
     const result=feedback?.field===field?feedback:undefined;
-    return <small id={"mintbot-pref-status-"+field} role={result?.phase==="error"?"alert":"status"}>
+    return <small className={result ? undefined : "sr-only"} id={"mintbot-pref-status-"+field} role={result?.phase==="error"?"alert":"status"}>
       {result?.message || uiText(result?.phase==="saving"?"pi.saving":result?.phase==="saved"?"ui.EditorPanel.saved":"settings.workspace.autosave")}
     </small>;
   }
@@ -301,8 +301,9 @@ function ModelSettings({ profile, instanceId }: { profile: MintBotProfile; insta
   const level = currentLevel ?? DEFAULT_MINTBOT_THINKING;
   const effective = resolveThinkingLevel(level, active?.thinking);
 
-  return <>
-    {error && <p role="alert">{error}</p>}
+  return <section className="mibo-tool-group">
+    <div className="mibo-tool-heading">
+      <h3>{uiText("mintbot.chatProviders")}</h3>
     {instanceId && providers && api.importProvider && <MiBoImport target={instanceId} disabled={saving}
       options={async()=>{
         const source=(await window.electronAPI.settings.get()).apiProviders;
@@ -310,7 +311,10 @@ function ModelSettings({ profile, instanceId }: { profile: MintBotProfile; insta
           && row.authType!=="oauth" && portableKey(row.apiKey)).map(row=>({value:row.id,label:row.name+" · "+row.model}));
       }}
       apply={async id=>{await api.importProvider(instanceId,id);await reload();}}/>}
-    <ProviderList apiProviders={providers} readSaved={api.providers} persist={persist} reload={reload} loadCatalog={api.providerCatalog} />
+    </div>
+    {error && <p role="alert">{error}</p>}
+    <ProviderList compactHeader apiProviders={providers} readSaved={api.providers} persist={persist} reload={reload} loadCatalog={api.providerCatalog} />
+    <div className="mibo-model-fields">
     <div className="mintbot-setting-field">
       <div className="em-setting-status-row"><label htmlFor="mintbot-settings-model">{uiText("ui.MintBot.model")}</label>{fieldStatus("model")}</div>
       <Select id="mintbot-settings-model" aria-describedby="mintbot-pref-status-model" block borderless menuClassName="mintbot-settings-options"
@@ -325,7 +329,8 @@ function ModelSettings({ profile, instanceId }: { profile: MintBotProfile; insta
         onChange={value => void savePreferences("chatThinking",{ chatThinking: value as MintBotChatThinking })} />
       {active?.thinking && effective !== level && <small>{uiText("ui.MintBot.effectiveThinking", { level: thinkingLevelLabel(effective) })}</small>}
     </div>
-  </>;
+    </div>
+  </section>;
 }
 
 export function MintBotSettings({ profile, chooseStyle = false, reachable, canManage = true, canEditRole = false, openVoice = false, openHost = false, instanceId }: {

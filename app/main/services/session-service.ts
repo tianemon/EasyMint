@@ -532,7 +532,7 @@ export async function deleteSession(
     writeTitles(titles);
     // 清理缓存
     deleteCache(sessionId);
-    // 清理本会话的执行步骤清单（.easymint/session-todos/<id>.json）——否则会话删了、清单永远留着
+    // 删除会话时一并回收该会话在旧版留下的步骤清单。
     deleteSessionTodos(resolved, sessionId);
   }
 }

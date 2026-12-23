@@ -421,7 +421,29 @@ export function install(scene, demo) {
     if (!turn.manual) setTimeout(current.step, 100);
     return id;
   }
+  const voiceSettings = {instanceId,scope:"local",provider:"qwen",voice:"yunshu",configured:false,
+    profiles:{openai:{configured:false,voice:"marin"},qwen:{configured:false,voice:"yunshu"}}};
+  const ssh={enabled:false,profiles:[]};
+  const schedules=[];
   const handlers = {
+    "scheduledTasks.list":()=>schedules,
+    "scheduledTasks.options":()=>({projects:[{id:project.id,path:project.path,name:project.name}],models:[]}),
+    "scheduledTasks.update":({action,id,input})=>{
+      const task=schedules.find(row=>row.task.id===id)?.task;
+      if(action==="create") schedules.push({task:{...input,id:crypto.randomUUID(),revision:1,nextAt:null,state:"active"},runs:[]});
+      else if(task) {
+        if(action==="edit")Object.assign(task,input);
+        if(action==="pause"||action==="resume"||action==="end") task.state=action==="pause"?"paused":action==="end"?"ended":"active";
+        task.revision++;
+      }
+      fire("scheduledTasks.onChanged");
+    },
+    "mintBot.voiceAlpha.settings":()=>voiceSettings,
+    "mintBot.voiceAlpha.saveSettings":({action,provider,model,voice})=>{
+      if(action==="select") Object.assign(voiceSettings,{provider,model,voice:voiceSettings.profiles[provider].voice});
+      if(action==="voice") voiceSettings.voice=voiceSettings.profiles[provider].voice=voice;
+      return voiceSettings;
+    },
     "assets.preview":(_,target)=>imageSample&&target.path===imagePath?{kind:"image",mime:"image/png",name:"generated.png",path:imagePath,url:"./appicon-light.png"}:null,
     "agent.nativeAiModels":()=>({chat:[],image:[],relay:[]}),
     "settings.set": (key, value) => {
@@ -461,6 +483,20 @@ export function install(scene, demo) {
       return app;
     },
     "mintBot.deviceSettings": (action) => {
+      if(action.action==="ssh-config"){
+        const request=action.request;
+        const entry=ssh.profiles.find(item=>item.id===request.id);
+        if(request.action==="enable") ssh.enabled=request.enabled;
+        if(request.action==="read") return {ssh:{server:entry}};
+        if(request.action==="save"){
+          const server={...request.server,id:request.id??crypto.randomUUID()};
+          if(entry) Object.assign(entry,server); else ssh.profiles.push(server);
+          return {ssh:{server}};
+        }
+        if(request.action==="remove") ssh.profiles=ssh.profiles.filter(item=>item.id!==request.id);
+        if(request.action==="test") throw new Error("离线演示无法连接服务器");
+        return {ssh:ssh.enabled?ssh:{enabled:false,profiles:[]}};
+      }
       if (action.action === "connection") return vals["mintBot.deviceSettings"];
       if (action.action === "manage-projects")
         local.enabled = device.access.projects = action.enabled;

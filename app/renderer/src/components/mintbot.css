@@ -212,7 +212,7 @@ html[data-platform="win32"] .mintbot-header.tabbar-v3 { padding-inline-end: var(
   text-align: start; padding: var(--s2); border-radius: var(--radius-lg);
   font-size: var(--text-sm); color: var(--color-text-secondary);
 }
-.mintbot-settings-nav button[aria-current="page"] { background: var(--color-surface-alt); color: var(--color-text-primary); font-weight: 600; }
+.mintbot-settings-nav button[aria-current="page"] { font-weight: 600; }
 .mintbot-settings-body {
   display: grid; align-content: start; gap: var(--s4); min-height: 0;
   overflow-y: auto; padding: var(--s3) clamp(var(--s2), 3vw, var(--s6)) var(--s6);
@@ -227,28 +227,6 @@ html[data-platform="win32"] .mintbot-header.tabbar-v3 { padding-inline-end: var(
 .mintbot-appearance-grid { display: grid; grid-template-columns: repeat(3, minmax(0,1fr)); gap: var(--s2); }
 .mintbot-appearance-grid button { min-width: 0; display: flex; flex-direction: column; height: auto; white-space: normal; }
 .mintbot-style-preview { width: min(100%, 168px); aspect-ratio: 1; }
-/* Settings menus are portaled to body and have their own neutral palette. */
-.mintbot-settings-options {
-  --settings-option-selected: var(--color-canvas);
-  --settings-option-hover: var(--color-surface-hover);
-  max-width: calc(100vw - var(--s4));
-  background-color: var(--modal-fill);
-}
-[data-theme="dark"] .mintbot-settings-options {
-  --settings-option-selected: #272727;
-  --settings-option-hover: #242424;
-  background-color: #212121;
-}
-.mintbot-settings-options [role="option"][aria-selected="false"]:hover:not(:disabled) {
-  background-color: var(--settings-option-hover);
-}
-.mintbot-settings-options [role="option"][aria-selected="true"] {
-  background-color: var(--settings-option-selected);
-  color: var(--color-text-primary);
-}
-.mintbot-settings-options [role="option"]:focus-visible {
-  outline: 1px solid var(--color-border); outline-offset: -1px;
-}
 :is(.mintbot-settings, .mintbot-settings-dialog) :is(.dialog-close-button, .settings-action):focus-visible {
   outline: none; box-shadow: inset 0 0 0 999px var(--hover-2);
 }
@@ -276,7 +254,7 @@ html[data-platform="win32"] .mintbot-header.tabbar-v3 { padding-inline-end: var(
 .mintbot-device-list { display: grid; gap: var(--s2); }
 .mintbot-device-list li {
   display: flex; align-items: center; flex-wrap: wrap; gap: var(--s2); border-radius: var(--radius-lg);
-  padding: var(--s2) var(--s3); font-size: var(--text-sm); background: var(--color-surface-alt);
+  padding: var(--s2) var(--s3); font-size: var(--text-sm); background: var(--settings-card);
 }
 .mintbot-device-list span { flex: 1; min-width: 0; overflow-wrap: anywhere; }
 .mintbot-device-list small { flex: none; font-size: var(--text-xs); color: var(--color-text-muted); }
@@ -394,3 +372,22 @@ html[data-platform="win32"] .mibo-embedded-slot .mintbot-header-actions {
 .mibo-reaction-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(34px,1fr));justify-items:center;gap:2px;padding-bottom:4px}
 .mibo-reaction-grid p{grid-column:1/-1;font-size:var(--text-xs);padding:8px;color:var(--color-text-secondary)}
 /* Match the opposite-direction badge pinned to the user's bubble. */
+
+.mibo-tool-group {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: var(--s3);
+  padding: clamp(14px, 2vw, 22px);
+  border-radius: 14px;
+  background: var(--settings-card);
+  container-type: inline-size;
+}
+.mibo-tool-heading {display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:var(--s2);}
+.mibo-tool-heading h3 {font-size:var(--text-sm);font-weight:600;color:var(--color-text-primary);}
+.mibo-tool-heading .mibo-import {min-width:0;max-width:100%;}
+.mibo-tool-heading .mibo-import[data-expanded="true"] {flex-basis:100%;justify-content:flex-end;}
+.mibo-model-fields {display:grid;gap:var(--s3);}
+@container (min-width: 440px) {
+  .mibo-model-fields {grid-template-columns:minmax(0, 3fr) minmax(0, 2fr);}
+}
+#mibo-live-workspace {padding-inline:var(--s3);}

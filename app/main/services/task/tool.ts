@@ -10,7 +10,6 @@ import { prepareWorkScope } from "../agent-templates";
 import { bindWorkerMemory, workerMemoryParameter, workerMemoryScopes } from "../memory/worker-read";
 import { runSubagents } from "./executor";
 import { createDelegation, resolveParentSessionId, getRunningSummary, setTaskStatus } from "./registry";
-import { writeTaskStatus } from "./task-file";
 import { broadcast } from "../ipc-broadcast";
 import { beginDelegatedFileChanges, finishDelegatedFileChanges, type TurnFileChangeRun } from "../turn-file-changes";
 import type { TaskItem, BatchResult, AgentProgress, TaskStopSource } from "./types";
@@ -105,8 +104,7 @@ export async function createTaskTool(ctx: TaskToolContext): Promise<ToolDefiniti
       + "适用于有互不依赖、可以同时推进的工作，且委派有望缩短整体用时的场景。工作可以是同一目标下的不同部分，也可以是几件独立的任务。"
       + "用 description 或 prompt 委派单项工作，主会话可以同时推进另一项；用 tasks 一次并行委派多项工作。每项派单都要写清目标、必要背景、范围，以及要子 Agent 向主会话交回什么；需要时写明验证证据或返回格式。"
       + "联网使用当前环境中已配置并获准的能力；模型和思考等级沿用主会话。"
-      + "调用立即返回启动回执（委派 ID、启动数量和受理状态），子 Agent 的结果随后异步返回主会话，不直接回复用户；由主会话核实和汇总。"
-      + "已有正式任务时传 taskId 关联，由宿主维护正式任务状态。",
+      + "调用立即返回启动回执（委派 ID、启动数量和受理状态），子 Agent 的结果随后异步返回主会话，不直接回复用户；由主会话核实和汇总。",
     parameters: {
       type: "object" as const,
       additionalProperties: false,
@@ -119,10 +117,6 @@ export async function createTaskTool(ctx: TaskToolContext): Promise<ToolDefiniti
         prompt: {
           type: "string" as const,
           description: "单项任务的详细指令，包含目标、必要背景、范围和必须交回主会话的结果；按需写明证据和格式。",
-        },
-        taskId: {
-          type: "string" as const,
-          description: "关联已有正式任务的 ID。宿主根据执行结果自动回写状态（done/failed）。",
         },
         outputSchema: {
           type: "object" as const,
@@ -137,12 +131,11 @@ export async function createTaskTool(ctx: TaskToolContext): Promise<ToolDefiniti
               description: { type: "string" as const },
               prompt: { type: "string" as const },
               memoryScopes: workerMemoryParameter,
-              taskId: { type: "string" as const, description: "关联已有正式任务的 ID，宿主自动回写状态。" },
               outputSchema: { type: "object" as const },
             },
             required: ["description"],
           },
-          description: "并行委派的工作列表。每项填写 description，可单独指定详细指令、记忆范围、正式任务 ID 和输出格式。",
+          description: "并行委派的工作列表。每项填写 description，可单独指定详细指令、记忆范围、输出格式。",
         },
         readOnly: {
           type: "boolean" as const,
@@ -178,7 +171,6 @@ export async function createTaskTool(ctx: TaskToolContext): Promise<ToolDefiniti
             title: (t.description as string) || undefined,
             description: (t.description as string) || undefined,
             prompt: (t.prompt as string) || undefined,
-            taskId: (t.taskId as string) || undefined,
             readOnly,
             outputSchema: (t.outputSchema as unknown) || undefined,
           });
@@ -193,7 +185,6 @@ export async function createTaskTool(ctx: TaskToolContext): Promise<ToolDefiniti
           title: desc,
           description: desc,
           prompt: (params.prompt as string) || undefined,
-          taskId: (params.taskId as string) || undefined,
           readOnly,
           outputSchema: (params.outputSchema as unknown) || undefined,
         });
@@ -204,12 +195,11 @@ export async function createTaskTool(ctx: TaskToolContext): Promise<ToolDefiniti
       const projectId = registered.length === 1 ? registered[0].id : undefined;
       for (const [index, task] of tasks.entries()) {
         try {
-          if (task.taskId) task.directory = bindProjectDirectory(ctx.cwd);
           const role = prepareWorkScope("project-work", { readOnly, disableWeb: params.disableWeb === true });
           const override = batch[index]?.memoryScopes;
           task.preparedRole = bindWorkerMemory(role, override === undefined ? memoryScopes : workerMemoryScopes.parse(override),
             resolveParentSessionId(ctx.parentSessionId), projectId);
-          if (!task.directory) task.directory = bindProjectDirectory(ctx.cwd);
+          task.directory = bindProjectDirectory(ctx.cwd);
         } catch (error) {
           task.preparationError = error instanceof Error ? error.message : String(error);
         }
@@ -279,13 +269,6 @@ export async function createTaskTool(ctx: TaskToolContext): Promise<ToolDefiniti
         // 回写任务状态(AgentBar 列表按 running 过滤——停止后立即消失);
         // currentTool/toolCount 实时回写(list_agents 运行中显示"当前工具")
         setTaskStatus(record.delegationId, progress.index, progress.status, progress.currentTool, progress.toolCount);
-        // 逐任务即时回写 task.json:任务一进入终态立即 done/failed,
-        // 不等委派整体收尾(TaskPanel 单行即时变绿)
-        if (progress.taskId && progress.status !== "running" && progress.status !== "pending") {
-          const ok = progress.status === "completed" && !progress.retryFailure;
-          const directory = record.tasks[progress.index]?.directory;
-          if (directory) writeTaskStatus(ctx.cwd, progress.taskId, ok ? "done" : "failed", directory);
-        }
         // 任务离开 running(完成/中止/失败)→ 同步刷新 AgentBar 运行中列表
         if (progress.status !== "running") broadcastCount();
         // 单任务被用户停止(非整体中止)→ 立即注入中止通知,不等委派收尾

@@ -16,12 +16,9 @@ import { NewProjectDialog } from "../components/NewProjectDialog";
 import { confirmDialog } from "../components/ui/ConfirmDialog";
 import { Modal } from "../components/ui/Modal";
 import { toast } from "../components/ui/Toast";
-import { useProcessStore } from "../stores/process-store";
 import { useTabStore } from "../stores/tab-store";
 import { sessionListActions } from "../stores/session-list-actions";
 import { useViewerStore, baseName } from "../stores/viewer-store";
-import { useTaskStore, type TaskStatus } from "../stores/task-store";
-import { useProjectStatusStore } from "../stores/project-status-store";
 import { getWorkspaceDir } from "../lib/getWorkspaceDir";
 
 /**
@@ -147,8 +144,6 @@ export function ProjectPage(): JSX.Element {
     useTabStore.getState().clearTabs();
     // 补建空会话 tab(与打开 EM 初始态一致):切换项目后内容区不空白、新建会话按钮保持可用
     useTabStore.getState().openTab({ id: `new-${Date.now()}`, type: "chat", title: uiText("ui.App.newSession"), titleKey: "ui.App.newSession" });
-    useTaskStore.getState().clearTasks();
-    useProjectStatusStore.getState().reset();
     if (projectId) {
       window.electronAPI.project.get(projectId).then((p) => {
         if (!current) return;
@@ -166,7 +161,6 @@ export function ProjectPage(): JSX.Element {
           document.title = `${p.name} — EasyMint`;
           if (shouldRememberProject(location.search)) window.electronAPI.settings.setLastProject(projectId);
           // 加载项目开发状态 + 同步任务（集中式 refreshAll）
-          refreshAll(p.path);
           // 如果 URL 带有 session 参数，自动打开该会话
           const params = new URLSearchParams(location.search);
           const urlSessionId = params.get("session");
@@ -201,29 +195,6 @@ export function ProjectPage(): JSX.Element {
     }
   }, [activeTabId]);
 
-  // Listen for real-time task status updates from set_task_status MCP tool
-  useEffect(() => {
-    const unsub = window.electronAPI.agent.onTaskStatus(({ status, projectPath: eventPath }) => {
-      if (eventPath && projectPath && eventPath !== projectPath) return;
-      if (projectPath) {
-        window.electronAPI.task.read(projectPath).then(function(r) {
-          const ts = useTaskStore.getState();
-          ts.clearTasks();
-          r.tasks.filter(function(t) { return !t.title.includes("{{"); }).forEach(function(t) {
-            ts.addTask({ id: t.id, title: t.title, description: t.description, command: t.command, status: (t.status || "pending") as TaskStatus });
-          });
-          useProjectStatusStore.getState().refreshAll(projectPath);
-          if (status === "done") useProcessStore.getState().detect(projectPath);
-        });
-      }
-    });
-    return () => unsub();
-  }, [projectPath]);
-
-  // 项目切换时检测可运行程序（开启软件/打开项目自动检测）
-  useEffect(() => {
-    if (projectPath) useProcessStore.getState().detect(projectPath);
-  }, [projectPath]);
 
   // 会话点击序号:conv.get 异步期间点击了其他会话/新建 → 解析结果作废(防乱序激活)
   const clickSeqRef = useRef(0);
@@ -270,29 +241,6 @@ export function ProjectPage(): JSX.Element {
     setEnvironmentTarget(undefined);
     setSettingsTab(undefined);
   }, []);
-
-  // Sync tasks from task.json → taskStore, then refresh button states
-  const refreshAll = useCallback((path?: string) => {
-    const p = path || projectPath;
-    if (!p) return;
-    window.electronAPI.task.read(p).then((r) => {
-      const ts = useTaskStore.getState();
-      const jsonIds = new Set(r.tasks.map((t) => t.id));
-      ts.tasks.forEach((t) => { if (!jsonIds.has(t.id)) ts.updateTask(t.id, { status: "pending" }); });
-      const realTasks = r.tasks.filter((t) => !t.title.includes("{{"));
-      realTasks.forEach((t) => {
-        const existing = ts.tasks.find((x) => x.id === t.id);
-        const newStatus = (t.status || "pending") as TaskStatus;
-        if (existing) {
-          if (existing.status !== newStatus) ts.updateTask(t.id, { status: newStatus });
-        } else {
-          ts.addTask({ id: t.id, title: t.title, description: t.description, command: t.command, status: newStatus });
-        }
-      });
-      // Refresh button states after task sync
-      useProjectStatusStore.getState().refreshAll(p);
-    }).catch((e: unknown) => { console.error("[refreshAll]", e); });
-  }, [projectPath]);
 
   const handleOpenProject = useCallback(async () => {
     const projects = await window.electronAPI.project.list();
