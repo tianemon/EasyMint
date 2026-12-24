@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { ChevronDown, ChevronRight, RefreshCw, Search } from "lucide-react";
+import { Square,SquareCheck,ChevronDown, ChevronRight, RefreshCw, Search } from "lucide-react";
 import type { PluginSettings, PluginGroup, PluginTool, ModeChoice, PluginEdit } from "@shared/mibo-plugins";
 import { useUiLocale, uiText } from "../../lib/i18n";
 import { Select } from "../Select";
@@ -277,7 +277,8 @@ export function MiBoPlugins({ instanceId }: { instanceId: string }) {
               />
             </label>
             <label className="mp-check">
-              <input type="checkbox" checked={show} onChange={(e) => setShow(e.target.checked)} />
+              <input className="sr-only" type="checkbox" checked={show} onChange={(e) => setShow(e.target.checked)} />
+              {show?<SquareCheck size={17} aria-hidden/>:<Square size={17} aria-hidden/>}
               {label("builtins")}
             </label>
           </div>

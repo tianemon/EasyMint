@@ -80,8 +80,21 @@
   border: none;
   outline: none;
 }
-.mp-check input {
-  accent-color: var(--color-accent);
+.mp-check {
+  padding: 6px;
+  cursor: pointer;
+  border-radius: var(--radius-lg);
+}
+.mp-check:focus-within,.mp-check:hover { background:var(--color-surface-hover) }
+.mp-check:has(input:checked) svg { color:var(--color-accent) }
+.mp-item { container-type:inline-size }
+@container (max-width: 380px) {
+  .mp-item > .mp-row > .relative {
+    order:3;
+    flex-basis:100%;
+    padding-left:28px;
+  }
+  .mp-item .mp-name { flex-basis:60% }
 }
 .mp-item > p {
   margin: 5px 0 0 28px;
