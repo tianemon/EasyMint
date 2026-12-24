@@ -1,0 +1,91 @@
+.lg-page,
+.lg-form {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  min-width: 0;
+  overflow-wrap: anywhere;
+  font-variant-numeric: tabular-nums;
+}
+.lg-page {
+  overflow: auto;
+  padding: 14px;
+  max-width: 840px;
+  width: 100%;
+  margin-inline: auto;
+}
+.lg-page > *,
+.lg-form > * {
+  flex-shrink: 0;
+}
+.lg-page small,
+.lg-form small {
+  display: block;
+  color: var(--pp-sub);
+}
+.lg-total {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  background: var(--pp-soft);
+  border-radius: var(--pp-radius);
+  padding: 5px;
+}
+.pp-root .lg-total button,
+.pp-root .lg-row,
+.pp-root .lg-page input,
+.pp-root .lg-form input {
+  padding: 11px 10px;
+  border-radius: var(--pp-radius);
+  text-align: left;
+}
+.lg-total strong {
+  font-size: clamp(15px, 4cqw, 23px);
+  display: block;
+}
+.lg-total button:first-child strong {
+  color: var(--pp-tone);
+}
+.pp-root .lg-row,
+.pp-root .lg-page input,
+.pp-root .lg-form input {
+  background: var(--pp-soft);
+  width: 100%;
+}
+.pp-root .lg-row {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 8px;
+  margin-top: 4px;
+}
+.lg-row strong {
+  text-align: right;
+}
+.pp-root .lg-total button:is(:hover, :focus-visible, [aria-pressed="true"]),
+.pp-root .lg-row:is(:hover, :focus-visible),
+.pp-root .lg-page input:focus,
+.pp-root .lg-form input:focus {
+  background: var(--pp-tint);
+}
+.lg-form label {
+  display: grid;
+  grid-template-columns: 6em 1fr;
+  align-items: center;
+  gap: 5px;
+}
+.lg-page [role="alert"] {
+  color: var(--color-danger);
+}
+@container pages (max-width:380px) {
+  .lg-page {
+    padding: 8px;
+  }
+  .lg-page .pp-row,
+  .lg-form .pp-row {
+    gap: 4px;
+    flex-wrap: wrap;
+  }
+  .pp-root .lg-total button {
+    padding: 8px 4px;
+  }
+}
