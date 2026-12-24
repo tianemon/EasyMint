@@ -11,7 +11,7 @@ interface Props {
   mode: Mode;
   ink: string;
   thickness: number;
-  change: (layers: Layer[]) => void;
+  change: (layers: Layer[], from: Sheet) => void;
   selection: string[];
   select: (ids: string[]) => void;
   multi: boolean;
@@ -113,11 +113,10 @@ export function Canvas({
       window.removeEventListener("blur", reset);
     };
   }, [sheet.width, sheet.height]);
-  function point(event: PointerEvent) {
-    const r = gesture.current?.frame ?? art.current!.getBoundingClientRect();
+  function point(event: PointerEvent, r: DOMRect, page: Sheet) {
     return {
-      x: ((event.clientX - r.left) * sheet.width) / r.width,
-      y: ((event.clientY - r.top) * sheet.height) / r.height,
+      x: ((event.clientX - r.left) * page.width) / r.width,
+      y: ((event.clientY - r.top) * page.height) / r.height,
     };
   }
   const current = preview ? [...sheet.layers.filter((l) => l.id !== replace), preview] : sheet.layers;
@@ -143,7 +142,10 @@ export function Canvas({
       setOutline(undefined);
       return;
     }
-    const p = point(event);
+    // Keep one coordinate system through pointerup, even if the toolbar or
+    // the device viewport resizes the artwork in the middle of a gesture.
+    const rect = art.current!.getBoundingClientRect();
+    const p = point(event, rect, sheet);
     const g: Gesture = {
       id: event.pointerId,
       start: p,
@@ -152,7 +154,7 @@ export function Canvas({
       intent: mode,
       pan,
       sheet,
-      frame: art.current!.getBoundingClientRect(),
+      frame: rect,
     };
     gesture.current = g;
     if (space.current || p.x < 0 || p.y < 0 || p.x > sheet.width || p.y > sheet.height) {
@@ -170,7 +172,7 @@ export function Canvas({
       return;
     }
     if (g.intent === "eraser") {
-      if (target && !target.locked) change(sheet.layers.filter((l) => l.id !== target.id));
+      if (target && !target.locked) change(sheet.layers.filter((l) => l.id !== target.id), sheet);
       gesture.current = undefined;
       return;
     }
@@ -193,8 +195,8 @@ export function Canvas({
       return;
     }
     g.items = selected.includes(target) ? selected : [target];
-    if (!preview) select(g.items.map((item) => item.id));
     if (target.locked) {
+      if (!preview) select(g.items.map((item) => item.id));
       gesture.current = undefined;
       return;
     }
@@ -216,7 +218,7 @@ export function Canvas({
       setPan({ x: g.pan.x + event.clientX - g.start.x, y: g.pan.y + event.clientY - g.start.y });
       return;
     }
-    const p = point(event);
+    const p = point(event, g.frame, g.sheet);
     if (distance(p, g.points[g.points.length - 1]!) >= u) g.points.push(p);
     if (g.intent === "box" || g.intent === "circle") {
       setOutline({
@@ -261,12 +263,13 @@ export function Canvas({
     setDraft([]);
     setOutline(undefined);
     if (event.type !== "pointerup" || g.intent === "pan") return;
-    const p = point(event);
+    const p = point(event, g.frame, g.sheet);
     if (g.items.length) {
+      if (!preview && g.intent === "move") select(g.items.map((item) => item.id));
       if (distance(g.start, p) < 2 * u) return;
       const list = changed(g, p);
       if (preview) moveProof(list[0]!);
-      else change(g.sheet.layers.map((l) => list.find((d) => l.id === d.id) ?? l));
+      else change(g.sheet.layers.map((l) => list.find((d) => l.id === d.id) ?? l), g.sheet);
     } else if (g.intent === "box" || g.intent === "circle") {
       const raw = bounds([...g.points, p]);
       const tap = raw.w < 12 * u && raw.h < 12 * u;
@@ -275,7 +278,7 @@ export function Canvas({
       annotate({ ...area, id: uid(), message: "", trace });
     } else if (g.intent === "pen" || g.intent === "marker" || g.intent === "line") {
       const item = { ...strokeLayer([...g.points, p], g.intent, ink, thickness), id: uid() };
-      change([...g.sheet.layers, item]);
+      change([...g.sheet.layers, item], g.sheet);
     }
   }
   return (
@@ -309,7 +312,15 @@ export function Canvas({
                 (outline.trace ? (
                   <path d={outline.trace} fill="#27ac7630" stroke="#138156" strokeWidth={u * 2} />
                 ) : (
-                  <rect {...outline.rect} stroke="#138156" strokeWidth={u * 2} fill="#27ac7630" />
+                  <rect
+                    x={outline.rect.x}
+                    y={outline.rect.y}
+                    width={outline.rect.w}
+                    height={outline.rect.h}
+                    stroke="#138156"
+                    strokeWidth={u * 2}
+                    fill="#27ac7630"
+                  />
                 ))}
               {selected.map((item) => (
                 <g transform={transform(item)} key={item.id}>

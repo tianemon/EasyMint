@@ -31,7 +31,7 @@ import {
   Ungroup,
   X,
 } from "lucide-react";
-import { same, type Annotation, type Job, type Layer, type Proof, type Sheet } from "@shared/paper/model";
+import { reconcile, same, type Annotation, type Job, type Layer, type Proof, type Sheet } from "@shared/paper/model";
 import type { PaperItem } from "@shared/paper/client";
 import {
   Btn,
@@ -124,8 +124,12 @@ export function SheetEditor({
     known.current = next;
     update(next);
   }
-  function change(layers: Layer[]) {
-    commit({ ...current.current, layers });
+  function change(layers: Layer[], from = sheet) {
+    const next = { ...from, layers };
+    // A remote revision can arrive while a finger is still on the page.
+    const merged = from === current.current ? next : reconcile(from, next, current.current);
+    if (merged?.kind === "sheet") commit(merged);
+    else showError(w.stale);
   }
   function history(redo = false) {
     const original = redo ? future : past,
