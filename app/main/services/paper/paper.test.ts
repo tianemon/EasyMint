@@ -340,3 +340,23 @@ it("round-trips proposal units, text ink and texture seeds across two re-edits",
     prior={id:uuid(),page,created:Date.now(),status:"ready",kind:"draw",proofs:[proof]};
   }
 });
+
+it("does not acknowledge a filtered page if an extension was toggled after hello", async () => {
+  store.save({ id: page, base: 0, op: uuid(), doc: note("不能漏掉") });
+  const phone = paired();
+  const cursors: number[] = [];
+  phone.connect(async (request) => {
+    if (request.action !== "pull") return service.handle(request, scope);
+    cursors.push(request.since);
+    if (cursors.length === 1) enabled.notes = false;
+    try {
+      return await service.handle(request, scope);
+    } finally {
+      enabled.notes = true;
+    }
+  }, generation);
+  await phone.sync();
+  await phone.sync();
+  expect(cursors).toEqual([0, 0]);
+  expect(phone.view().items.map(item => item.doc.title)).toEqual(["不能漏掉"]);
+});
