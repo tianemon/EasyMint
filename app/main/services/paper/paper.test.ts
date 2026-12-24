@@ -1,0 +1,283 @@
+import { createHash, randomUUID as uuid } from "node:crypto";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import {
+  checkTask,
+  partSize,
+  plain,
+  reconcile,
+  tasks,
+  type Note,
+  type Sheet,
+  type Edit,
+  type AssetRef,
+} from "../../../shared/paper/model";
+import { PaperClient, type LocalPages } from "../../../shared/paper/client";
+import { PaperStore } from "./store";
+import { journalTools, noteTool } from "./tools";
+import { PaperService } from "./service";
+import { MintBotInputs } from "../mintbot-inputs";
+
+let folder: string, store: PaperStore, service: PaperService, generation: string;
+const device = uuid(),
+  page = uuid(),
+  task = uuid(),
+  other = uuid();
+const scope = { device, guard: vi.fn(), send: vi.fn() };
+const note = (title = "记录", body = "买橘子"): Note => ({
+  kind: "note",
+  title,
+  body: {
+    type: "doc",
+    content: [
+      {
+        type: "taskList",
+        content: [task, other].map((id) => ({
+          type: "taskItem",
+          attrs: { id, checked: false },
+          content: [{ type: "paragraph", attrs: { id: uuid() }, content: [{ type: "text", text: body }] }],
+        })),
+      },
+    ],
+  },
+});
+const clients: PaperClient[] = [];
+function cache(): LocalPages {
+  let contents: Parameters<LocalPages["save"]>[0] | undefined;
+  const parts = new Map<string, string>();
+  return {
+    async load() {
+      return structuredClone(contents);
+    },
+    async save(state) {
+      if ((contents?.version ?? 0) + 1 !== state.version) return false;
+      contents = structuredClone(state);
+      return true;
+    },
+    async readPart(id, offset) {
+      return parts.get(id + "/" + offset);
+    },
+    async writePart(id, offset, data) {
+      parts.set(id + "/" + offset, data);
+    },
+  };
+}
+function paired(local = cache()) {
+  const client = new PaperClient(local, uuid);
+  clients.push(client);
+  client.connect((q) => service.handle(q, scope), generation);
+  return client;
+}
+beforeEach(() => {
+  folder = mkdtempSync(path.join(os.tmpdir(), "paper-store-"));
+  generation = uuid();
+  store = new PaperStore(folder);
+  service = new PaperService({
+    store,
+    generation,
+    inputs: new MintBotInputs(folder, generation),
+    changed: vi.fn(),
+    scheduling: () => false,
+    paint: vi.fn(),
+  });
+});
+afterEach(() => {
+  for (const c of clients) c.connect(undefined, "");
+  clients.length = 0;
+  rmSync(folder, { recursive: true, force: true });
+});
+
+it("recovers exactly once after a missing receipt and a later edit, without advancing over other devices", async () => {
+  const persisted = cache(),
+    phone = paired(persisted);
+  await phone.sync();
+  const first = note();
+  await phone.command({ type: "edit", id: page, doc: first });
+  phone.connect(async (q) => {
+    const receipt = await service.handle(q, scope);
+    if (q.action === "save") throw Error("disconnected");
+    return receipt;
+  }, generation);
+  await phone.sync();
+  expect(phone.view().error).toContain("disconnected");
+  phone.connect(undefined, generation);
+  await phone.command({ type: "edit", id: page, doc: { ...first, title: "二版" }, from: first });
+  store.save({ id: uuid(), op: uuid(), base: 0, doc: note("来自桌面") });
+  const restarted = paired(persisted);
+  await restarted.sync();
+  await restarted.sync();
+  expect(restarted.view().items).toHaveLength(2);
+  expect(store.read(page)).toMatchObject({ rev: 2, doc: { title: "二版" } });
+  expect(restarted.view().items.every((i) => !i.pending)).toBe(true);
+});
+
+it("reconciles an offline title and one of two identically named tasks, retaining both competing texts", async () => {
+  const first = note();
+  store.save({ id: page, op: uuid(), base: 0, doc: first });
+  const phone = paired(),
+    desktop = paired();
+  await phone.sync();
+  await desktop.sync();
+  phone.connect(undefined, generation);
+  await phone.command({ type: "edit", id: page, doc: { ...first, title: "街角水果" }, from: first });
+  await desktop.toggle(page, other, true);
+  await desktop.sync();
+  phone.connect((q) => service.handle(q, scope), generation);
+  await phone.sync();
+  await phone.sync();
+  const merged = store.read(page)!.doc as Note;
+  expect(merged.title).toBe("街角水果");
+  expect(tasks(merged.body).map((t) => t.checked)).toEqual([false, true]);
+  await desktop.sync();
+  const mine = note("手机", "周一"),
+    theirs = note("电脑", "周二");
+  await phone.command({ type: "edit", id: page, doc: mine, from: merged });
+  await desktop.command({ type: "edit", id: page, doc: theirs, from: merged });
+  await desktop.sync();
+  await phone.sync();
+  expect(phone.view().items[0]).toMatchObject({ doc: mine, conflict: theirs });
+  await phone.command({ type: "resolve", id: page, expected: theirs, choice: "both" });
+  await phone.sync();
+  expect(store.pull(0).entries.map((i) => plain((i.doc as Note).body))).toEqual(["周二\n周二", "周一\n周一"]);
+});
+
+it("freezes a paged snapshot, rejects a reused operation and replays a deletion after the high-water mark", () => {
+  const initial: Edit = { id: page, op: uuid(), base: 0, doc: note() };
+  store.save(initial);
+  for (let i = 0; i < 65; i++) store.save({ ...initial, id: uuid(), op: uuid() });
+  const first = store.pull(0);
+  expect(first.more).toBe(true);
+  const last = store.pull(first.next, first.until).entries.at(-1)!;
+  store.save({ id: last.id, base: 1, op: uuid(), doc: { ...last.doc, trashed: true } });
+  expect(store.pull(first.next, first.until).entries.at(-1)).toEqual(last);
+  expect(store.pull(first.until).entries).toMatchObject([{ id: last.id, doc: { trashed: true } }]);
+  expect(() => store.save({ ...initial, doc: note("变更") })).toThrow("内容已改变");
+  expect(new PaperStore(folder).hello()).toEqual(store.hello());
+});
+
+it("allows only complete assets and never replaces an acknowledged chunk", async () => {
+  const asset: AssetRef = { id: uuid(), size: partSize + 1, mime: "image/png", name: "日记.png" };
+  const body = {
+    type: "doc",
+    content: [{ type: "image", attrs: { assetId: asset.id, name: asset.name, mime: asset.mime, size: asset.size } }],
+  };
+  const input: Edit = { id: page, op: uuid(), base: 0, doc: { kind: "note", title: "图", body } };
+  const chunk = Buffer.alloc(partSize).toString("base64");
+  store.putAsset(asset, 0, chunk);
+  expect(() => store.save(input)).toThrow("完整");
+  expect(() => store.putAsset(asset, 0, Buffer.alloc(partSize, 2).toString("base64"))).toThrow("改变");
+  store.putAsset(asset, partSize, "eA==");
+  expect(store.save(input).ok).toBe(true);
+  expect(store.getAsset(asset.id, partSize)).toEqual({ asset, data: "eA==" });
+  await expect(service.handle({ action: "pull", since: 0, library: uuid() }, scope)).rejects.toThrow("切换");
+});
+
+it("imports a verified attachment independently of the chat archive and rechecks permission", async () => {
+  const file = path.join(folder, "original");
+  const bytes = Buffer.alloc(partSize + 1, 7);
+  writeFileSync(file, bytes);
+  const library = store.hello().library;
+  const original = vi.fn(async () => ({
+    path: file,
+    id: other,
+    owner: page,
+    name: "照片.png",
+    size: bytes.length,
+    sha256: createHash("sha256").update(bytes).digest("hex"),
+  }));
+  const command = { action: "import", id: other, library };
+  const received = (await service.handle(command, { ...scope, original })) as AssetRef;
+  expect(received).toMatchObject({ name: "照片.png", mime: "image/png", size: bytes.length });
+  expect(original).toHaveBeenCalledTimes(2);
+  rmSync(file);
+  expect(store.getAsset(received.id, partSize).data).toBe("Bw==");
+  original.mockRejectedValueOnce(new Error("权限已收回"));
+  await expect(service.handle(command, { ...scope, original })).rejects.toThrow("权限已收回");
+});
+
+it("keeps a confirmed offline submission through cold start and pins it to its conversation", async () => {
+  const saved = cache(),
+    phone = paired(saved);
+  await phone.sync();
+  const first = note();
+  await phone.command({ type: "edit", id: page, doc: first });
+  await phone.sync();
+  phone.connect(undefined, "");
+  const request = { id: uuid(), page, generation, data: { kind: "message" as const, text: "只提交第二条" } };
+  await phone.command({ type: "submit", request });
+  const send = vi.fn(async () => true);
+  const resumed = new PaperClient(saved, uuid);
+  clients.push(resumed);
+  resumed.connect((q) => service.handle(q, { ...scope, send }), uuid());
+  await resumed.sync();
+  expect(send).not.toHaveBeenCalled();
+  expect(resumed.view().pending).toHaveLength(1);
+  resumed.connect((q) => service.handle(q, { ...scope, send }), generation);
+  await resumed.sync();
+  expect(send).toHaveBeenCalledWith(request.id, request.data.text);
+  expect(resumed.view().pending).toHaveLength(0);
+  await service.handle({ action: "submit", request, library: store.hello().library }, { ...scope, send });
+  expect(send).toHaveBeenCalledTimes(1);
+});
+
+it("rechecks MiBo access, never exposes a personal title, updates the selected task and rejects stale writes", async () => {
+  const first = note();
+  store.save({ id: page, op: uuid(), base: 0, doc: first });
+  store.save({ id: uuid(), op: uuid(), base: 0, doc: { ...note("家庭地址"), personal: true } });
+  const tool = noteTool(
+    store,
+    uuid(),
+    () => {},
+    () => {},
+  );
+  const run = (input: object) => tool.execute(uuid(), input, undefined, undefined, {} as never);
+  await expect(run({ action: "list" })).rejects.toThrow("允许");
+  store.preferences(true, 0);
+  expect(JSON.stringify(await run({ action: "list" }))).not.toContain("家庭地址");
+  const change = { action: "check", id: page, itemId: other, checked: true, revision: 1 };
+  await run(change);
+  expect(store.read(page)?.doc).toEqual(checkTask(first, other, true));
+  expect(JSON.stringify(await run(change))).toContain("conflict");
+  store.preferences(false, 1);
+  await expect(run({ action: "read", id: page })).rejects.toThrow("允许");
+  await expect(run({ ...change, revision: 2 })).rejects.toThrow("允许");
+});
+
+it("limits the drawing input to authorized context, returns reviewable objects, and preserves unrelated edits", async () => {
+  const mark = { id: uuid(), x: 15, y: 25, w: 70, h: 80, message: "车票" };
+  const original: Sheet = {
+    kind: "sheet",
+    book: uuid(),
+    order: 0,
+    title: "私人标题",
+    date: "2026-12-24",
+    color: "#fffffe",
+    width: 900,
+    height: 1200,
+    paper: "dots",
+    layers: [
+      { id: uuid(), kind: "text", text: "私人文字", x: 40, y: 40, w: 60, h: 20 },
+      { id: uuid(), kind: "sun", x: 30, y: 40, w: 50, h: 50 },
+    ],
+    annotations: [mark],
+    applied: [],
+  };
+  const draft = journalTools(original, { kind: "draw", marks: [mark], shareWords: false }, undefined, () => {});
+  expect(draft.prompt).not.toMatch(/私人文字|私人标题/);
+  const part = { kind: "ticket", x: 50, y: 50, w: 800, h: 500 };
+  const send = (data: object) => draft.tool.execute("paint", data, undefined, undefined, {} as never);
+  await expect(send({ index: 0, parts: [{ ...part, x: 750 }] })).rejects.toThrow();
+  await expect(send({ index: 0, parts: [{ ...part, kind: "path", path: "<script>" }] })).rejects.toThrow();
+  await send({ index: 0, parts: [part] });
+  expect(draft.proofs.get(0)?.layers[0].kind).toBe("ticket");
+  const [a, b] = original.layers;
+  expect(
+    reconcile(
+      original,
+      { ...original, layers: [{ ...a, x: 100 }, b] },
+      { ...original, layers: [a, { ...b, y: 500 }] },
+    ),
+  ).toMatchObject({ layers: [{ x: 100 }, { y: 500 }] });
+});

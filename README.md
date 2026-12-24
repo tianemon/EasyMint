@@ -39,6 +39,7 @@
 | 项目开发 | 让 Mint 先做原型，在内置浏览器里试用，再逐个文件检查改动，保留或撤销 |
 | 任务协作 | 排队发送消息、引导运行中的任务、钉住报告、逐项确认验收清单 |
 | 跨设备工作 | 让 MiBo 向已授权的电脑派单、取回原文件，在手机上接收进度和成果 |
+| 笔记与手账 | 打开 MiBo 右上角「更多」，在[笔记](resources/prompts/mibo-handbook/notes.md)里写文档、勾选待办和设提醒，在[手账](resources/prompts/mibo-handbook/journal.md)里圈选位置请 MiBo 画图，试贴后再采用 |
 | 消息接入 | [微信、QQ、飞书等](resources/prompts/mibo-handbook/channels.md)私聊接续，[群聊](resources/prompts/mibo-handbook/groups.md)独立设置上下文和职责 |
 | 语音与角色 | [全双工语音](PRIVACY.md#28-mibo-语音通话可选)、通话中打断、桌面角色与[自定义动作](docs/mibo-pet-packs.md) |
 | 图像生成 | 在「设置 → 模型」开启图像生成，选择生图供应商。可以直接描述画面、附上参考图或继续修改上一张，结果保存在项目中 |

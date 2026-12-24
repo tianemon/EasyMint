@@ -121,6 +121,8 @@ export interface MintBotView extends MintBotBoundary, MintBotHistoryPage {
   profile: MintBotProfile;
   /** Absent on hosts predating conversation pins. */
   supportsTodos?:true;
+  paperVersion?:1;
+  paperChange?:string;
   supportsMessageReply?:true;
   supportsUserReactions?:true;
   supportsPinCheckReceipt?:true;
@@ -161,6 +163,7 @@ export interface MintBotApi {
   onCompanionChanged(listener: (state:MintBotCompanionState) => void): () => void;
   petPacks?(request:import("./mibo-pet-packs").PackRequest,instanceId:string):Promise<import("./mibo-pet-packs").PackView>;
   listTodos():Promise<import("./mintbot-todo").MintBotTodo[]>;
+  paper?(request:import("./paper/model").PaperRequest, instanceId:string, deviceId?:string):Promise<unknown>;
   mutateTodo(change:import("./mintbot-todo").MintBotTodoChange,instanceId?:string):Promise<import("./mintbot-todo").MintBotTodo|null>;
   setPinChecklist(change:{generation:string;ref:string;items:string[]}|{generation:string;id:string;remove:true}):Promise<boolean>;
   setPinCheckItem(change:{generation:string;id:string;itemId:string;checked:boolean;returnReceipt?:true}):Promise<boolean|{changed:boolean;checklist:import("./pin-checklist").PinChecklist}>;

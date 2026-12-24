@@ -1,4 +1,6 @@
 import { Check, ListTodo, SquarePen, X } from "lucide-react";
+import { tasks } from "@shared/paper/model";
+import type { PaperClient } from "@shared/paper/client";
 import type {MintBotApi} from "@shared/mintbot";
 import { appText } from "../lib/i18n";
 import { uiText, useUiLocale } from "../lib/i18n";
@@ -15,6 +17,7 @@ interface UserTodo {
   revision?:number;
   title: string;
   note?: string;
+  source?: {page:string; item:string; title:string; open:()=>void};
   status: "open" | "done";
   createdAt: number;
   doneAt: number | null;
@@ -44,23 +47,39 @@ export const TodoButton = memo(function TodoButton({ projectPath, active = true 
   return <TodoPanel key={projectPath} store={store} active={active}/>;
 });
 
-export function MiBoTodoButton({api,active,scope,availability,onOpenHostSettings}:{api:MintBotApi;active:boolean;scope?:string;availability:"offline"|"loading"|"unsupported"|"client"|"ready";onOpenHostSettings?:()=>void}){
+export function MiBoTodoButton({api,active,scope,availability,onOpenHostSettings,papers,onOpenNote}:{papers?:PaperClient;onOpenNote?:(id:string,item:string)=>void;api:MintBotApi;active:boolean;scope?:string;availability:"offline"|"loading"|"unsupported"|"client"|"ready";onOpenHostSettings?:()=>void}){
   const offer=useMiBoHostUpdate(active&&availability==="unsupported");
   const canUpdate=availability==="unsupported"&&!!scope&&offer?.instanceId===scope&&!!offer.available&&offer.actionable;
+  const offline=availability==="offline" && !!papers;
   const store=useMemo<Store>(()=>({
-    list:async()=>({todos:(await api.listTodos()).map(row=>({id:row.id,title:row.text,status:row.completed?"done":"open",createdAt:row.createdAt,doneAt:null,revision:row.revision}))}),
-    subscribe:fn=>api.onChange(fn),
+    list:async()=>{
+      const rows=offline?[]:await api.listTodos();
+      const todos:UserTodo[]=rows.map(row=>({id:row.id,title:row.text,status:row.completed?"done":"open",createdAt:row.createdAt,doneAt:null,revision:row.revision}));
+      for(const page of papers?.view().items??[]){
+        if(page.doc.kind!=="note" || page.doc.trashed)continue;
+        for(const item of tasks(page.doc.body))todos.push({
+          id:page.id+"/"+item.id,title:item.text,status:item.checked?"done":"open",createdAt:page.modified,doneAt:null,
+          source:{page:page.id,item:item.id,title:page.doc.title||uiText("mibo.paper.notes"),open:()=>onOpenNote?.(page.id,item.id)},
+        });
+      }
+      return {todos};
+    },
+    subscribe:fn=>{
+      const off=api.onChange(fn),offPapers=papers?.subscribe(fn);
+      return ()=>{off();offPapers?.();};
+    },
     add:text=>api.mutateTodo({action:"create",text},scope),
     update:(row,text)=>api.mutateTodo({action:"update",id:String(row.id),revision:row.revision!,text},scope),
-    toggle:row=>api.mutateTodo({action:"update",id:String(row.id),revision:row.revision!,completed:row.status!=="done"},scope),
+    toggle:row=>row.source && papers ? papers.toggle(row.source.page,row.source.item,row.status!=="done")
+      :api.mutateTodo({action:"update",id:String(row.id),revision:row.revision!,completed:row.status!=="done"},scope),
     remove:row=>api.mutateTodo({action:"remove",id:String(row.id),revision:row.revision!},scope)
-  }),[api,scope]);
+  }),[api,scope,papers,onOpenNote,offline]);
   return <TodoPanel key={scope} store={store} active={active} placement="toolbar"
     title={uiText("mibo.todos.title")}
-    unavailableReason={availability==="ready"?undefined:uiText(`mibo.todos.${availability}`)}
+    readOnlyList={offline} unavailableReason={availability==="ready"||offline?undefined:uiText(`mibo.todos.${availability}`)}
     unavailableAction={canUpdate?onOpenHostSettings:undefined}/>;
 }
-const TodoPanel = memo(function TodoPanel({store,active,title=uiText("ui.ChatBlocks.userToDos"),placement="composer",unavailableReason,unavailableAction}:{store:Store;active:boolean;title?:string;placement?:"composer"|"toolbar";unavailableReason?:string;unavailableAction?:()=>void}):JSX.Element {
+const TodoPanel = memo(function TodoPanel({store,active,title=uiText("ui.ChatBlocks.userToDos"),placement="composer",unavailableReason,unavailableAction,readOnlyList}:{readOnlyList?:boolean;store:Store;active:boolean;title?:string;placement?:"composer"|"toolbar";unavailableReason?:string;unavailableAction?:()=>void}):JSX.Element {
   useUiLocale();
   const canUse=active&&!unavailableReason;
   const [expanded,setOpen]=useState(false),open=active&&expanded;
@@ -180,9 +199,12 @@ const TodoPanel = memo(function TodoPanel({store,active,title=uiText("ui.ChatBlo
                   ) : (
                     <button type="button"
                       className={`flex-1 min-w-0 text-left text-xs leading-relaxed break-words ${t.status === "done" ? "text-text-muted line-through" : "text-text-primary"}`}
-                      onClick={() => setExpandedId(value => value === t.id ? null : t.id)}>{t.title}</button>
+                      onClick={() => {if(t.source){setOpen(false);t.source.open();}else setExpandedId(value => value === t.id ? null : t.id);}}>
+                      {t.title}
+                      {t.source && <span className="block text-text-muted text-xs">{t.source.title}</span>}
+                    </button>
                   )}
-                  <button type="button" aria-label={uiText("menu.edit")} data-em-tooltip={uiText("menu.edit")}
+                  {!t.source && <><button type="button" aria-label={uiText("menu.edit")} data-em-tooltip={uiText("menu.edit")}
                     disabled={saving} className="text-text-muted hover:text-text-primary shrink-0 mt-0.5 disabled:opacity-40"
                     onClick={() => { setEditing({ item:t, title:t.title }); setErr(null); }}>
                     {/* User supplied Lucide square-pen, scaled to match the row controls. */}
@@ -197,7 +219,7 @@ const TodoPanel = memo(function TodoPanel({store,active,title=uiText("ui.ChatBlo
                     onClick={() => { void change(()=>store.remove(t),()=>{if(editing?.item.id===t.id)setEditing(null);}); }}
                   >
                     <X size={11} aria-hidden="true" />
-                  </button>
+                  </button></>}
                 </div>
                 {expandedId === t.id && t.note && (
                   <div className="px-3 pb-2 pl-[26px] text-[length:var(--text-3xs)] text-text-secondary whitespace-pre-wrap max-h-40 overflow-y-auto">{t.note}</div>
@@ -207,7 +229,7 @@ const TodoPanel = memo(function TodoPanel({store,active,title=uiText("ui.ChatBlo
           </div>
 
           {/* 添加 */}
-          <div className="flex shrink-0 items-center gap-1.5 px-3 py-2.5">
+          {!readOnlyList && <div className="flex shrink-0 items-center gap-1.5 px-3 py-2.5">
             <input
               disabled={saving||todos===null} value={draft}
               onChange={(e) => setDraft(e.target.value)}
@@ -216,7 +238,7 @@ const TodoPanel = memo(function TodoPanel({store,active,title=uiText("ui.ChatBlo
               className="em-input flex-1 min-w-0 h-8 px-2.5 text-xs"
             />
             <button type="button" onClick={add} disabled={saving||todos===null||!draft.trim()} className="btn-accent h-8 px-3 rounded-[var(--radius-lg)] text-xs disabled:opacity-40 disabled:cursor-not-allowed shrink-0">{uiText("ui.TodoButton.add")}</button>
-          </div>
+          </div>}
           </>}
         </ComposerPopover>
       )}

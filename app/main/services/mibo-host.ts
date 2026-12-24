@@ -474,10 +474,11 @@ export async function startMiBoHost(root: string, options: HostOptions) {
       changed() { gateway.emit("mintbot:changed"); },
     });
     if (!lifecycle) throw new Error("MiBo 本机数据尚未就绪。");
-    if (!hasSettings && timer.list(undefined,"status").some(entry => entry.task.state === "active")) {
-      // An existing desktop plan is retained while Mint presents the saved plans to the user.
-      configured.schedule = false;
-      atomicWrite(settings,JSON.stringify(configured));
+    if (!hasSettings) {
+      // Pause pre-existing plans only on first adoption. Remember that decision
+      // even on an empty host so its first note reminder survives a restart.
+      if (timer.list(undefined,"status").some(entry => entry.task.state === "active")) configured.schedule = false;
+      atomicWrite(settings,JSON.stringify({schedule:configured.schedule}));
     }
     timer.start(!enabled("schedule"));
 

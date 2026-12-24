@@ -31,6 +31,7 @@ export const miboConnectionMethods = [
 ] as const;
 
 export const miboChatMethods = [
+  "paper",
   "availability", "configure", "activity", "profile", "role-settings", "save-role-settings", "persona-settings", "save-persona-settings", "reset-personalization", "preview-persona", "unread", "companion-state", "pet-direct", "pet-throw",
   "pet-packs",
   "list-todos", "mutate-todo", "mark-read", "set-user-reaction", "set-pin", "set-pin-checklist", "set-pin-check-item", "save-appearance", "save-profile", "view", "history-page", "models", "add-attachments", "attachment-image", "sent-attachment-images",
@@ -51,7 +52,7 @@ export const miboConnectionData = z.object({
 });
 export type MiBoLinkState = "unconfigured" | "offline" | "needs-model" | "connected";
 export type MiBoRecovery = "network-offline" | "lan-unreachable" | "starting" | "guard-starting" | "worker-starting" | "updating" | "restarting" | "recovering" | "reconnecting" | "stopped" | "failed";
-export type MiBoLinkStatus = { recovery?: MiBoRecovery; state: MiBoLinkState; mode?: "local" | "remote"; instanceId?: string; address?: string; access?: MiBoDeviceAccess; paused?: boolean; canRestartService?: true };
+export type MiBoLinkStatus = { recovery?: MiBoRecovery; state: MiBoLinkState; mode?: "local" | "remote"; instanceId?: string; deviceId?: string; address?: string; access?: MiBoDeviceAccess; paused?: boolean; canRestartService?: true };
 export const miBoDeploymentMode = z.enum(["cloud", "lan", "local"]);
 export const miBoClientDeviceRuntime = z.object({ sameHost: z.boolean().nullable() });
 // Old clients accept a string here, but only compare bare SemVer. The prefix

@@ -199,6 +199,47 @@ async function openTopicFixture(home:string, schedules?: ScheduledTasks, complet
   return {ipc,faux,base,memory,runScheduled,inputs:new MintBotInputs(base, fixtureGeneration),ledger:new MintBotHandoff(botTaskFile(base, fixtureGeneration),()=>{})};
 }
 
+it("uses the same Pi tools for note follow-ups and enforces live access before writes",async()=>{
+  const home=mkdtempSync(path.join(os.tmpdir(),"mibo-note-turn-"));
+  try{
+    const {ipc,faux,inputs}=await openTopicFixture(home,undefined,undefined,undefined,randomUUID());
+    const {library}=await ipc("paper",{action:"hello"}) as {library:string};
+    await ipc("paper",{action:"preferences",library,agent:true,rev:0});
+    const id=randomUUID(),itemId=randomUUID();
+    await ipc("paper",{action:"save",library,edit:{id,op:randomUUID(),base:0,doc:{kind:"note",title:"试吃",
+      body:{type:"doc",content:[{type:"taskList",content:[{type:"taskItem",attrs:{id:itemId,checked:false},
+        content:[{type:"paragraph",content:[{type:"text",text:"分橘子"}]}]}]}]}}}});
+    const schemas:string[]=[],results:boolean[]=[];
+    for(const [index,text] of ["把分橘子这件事勾掉","分橘子做完了，帮我记上","改一下，刚才那个还没做完","那就再勾上吧"].entries()){
+      const requestId=randomUUID();
+      const version=[1,2,3,4][index];
+      faux.setResponses([
+        async context=>{
+          schemas.push(await wireToolPrefix(context));
+          if(index===3)await ipc("paper",{action:"preferences",library,agent:false,rev:1});
+          return fauxAssistantMessage(fauxToolCall("mibo_notes",{action:"check",id,revision:version,itemId,checked:index!==2},
+            {id:"set-"+index}),{stopReason:"toolUse"});
+        },
+        context=>{
+          const last=context.messages.at(-1);
+          results.push(last?.role==="toolResult"&&!last.isError);
+          return fauxAssistantMessage("已核对回执");
+        },
+      ]);
+      await ipc("send",{requestId,text});
+      await vi.waitFor(()=>expect(inputs.pending()).toBe(false));
+    }
+    expect(results).toEqual([true,true,true,false]);
+    expect(schemas[0]).toContain("mibo_notes");
+    expect(new Set(schemas).size).toBe(1);
+    expect(await ipc("paper",{action:"pull",library,since:0})).toMatchObject({entries:[{rev:4,
+      doc:{body:{content:[{content:[{attrs:{checked:false}}]}]}}}]});
+  }finally{
+    await fixture.pause?.(true);fixture.handlers.clear();vi.unstubAllEnvs();
+    rmSync(home,{recursive:true,force:true});
+  }
+});
+
 it("returns full bot Markdown in one Pi tool result after an actual MiBo IPC send", async () => {
   const home = mkdtempSync(path.join(os.tmpdir(), "mibo-memory-full-"));
   let memory: MemoryService | undefined;

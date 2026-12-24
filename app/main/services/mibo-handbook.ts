@@ -5,7 +5,7 @@ import { getResourcesDir } from "../utils/paths";
 import type { ToolDefinition } from "./pi-sdk";
 
 // Only shipped articles, never a path supplied by the model. No filesystem scan on startup.
-const topic = z.enum(["index", "start", "devices", "projects", "files", "research", "reminders", "memory", "personality",
+const topic = z.enum(["index", "start", "devices", "projects", "files", "notes", "journal", "research", "reminders", "memory", "personality",
   "voice", "channels", "weixin", "qq", "feishu", "lark", "dingtalk", "wecom", "groups"]);
 const request = z.object({ topic: topic.optional() }).strict();
 

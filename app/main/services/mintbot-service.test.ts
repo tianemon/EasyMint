@@ -383,6 +383,62 @@ async function scheduledFixture(device?: Parameters<Register>[6],headless?:Param
   return { journal, schedules, generation, notify, inputs };
 }
 
+it("delivers the first note reminder once through the real scheduler without a chat or a model",async()=>{
+  const {schedules,generation}=await scheduledFixture();
+  const {library}=await call("paper",{action:"hello"}) as {library:string};
+  const page=randomUUID();
+  const text="把票根贴到手帐上";
+  await call("paper",{action:"save",library,edit:{id:page,op:randomUUID(),base:0,
+    doc:{kind:"note",title:"周末",body:{type:"doc",content:[{type:"paragraph",content:[{type:"text",text}]}]}}}});
+  vi.useFakeTimers({toFake:["Date"]});
+  try{
+    vi.setSystemTime(new Date("2026-12-06T01:00:00Z"));
+    schedules.start();
+    const request={id:randomUUID(),generation,page,data:{kind:"reminder",text,
+      timing:{repeat:"once",timeZone:"Asia/Shanghai",time:"09:01",date:"2026-12-06"}}};
+    const submit=()=>call("paper",{action:"submit",library,request});
+    const planned=await submit() as import("../../shared/paper/model").Job;
+    expect(planned).toMatchObject({status:"sent",plan:{state:"active",text}});
+    expect(await submit()).toEqual(planned);
+    expect(schedules.list(generation)).toHaveLength(1);
+    vi.setSystemTime(planned.plan!.nextAt!);
+    schedules.wake();
+    await vi.waitFor(()=>expect(schedules.read(planned.plan!.id,generation)?.runs).toMatchObject([{state:"completed",result:text}]));
+    expect(SessionManager.open(botSessionFile(botRoot(),generation),botRoot()).getBranch()
+      .filter(event=>event.type==="custom_message" && event.customType==="mintbot-fixed-reminder")).toHaveLength(1);
+    expect(fixture.create).not.toHaveBeenCalled();
+  }finally{vi.useRealTimers();await schedules.close();}
+});
+
+it("isolates journal annotations from ordinary tools and holds the drawing for the owner to apply",async()=>{
+  const {library}=await call("paper",{action:"hello"}) as {library:string};
+  const page=randomUUID(),book=randomUUID();
+  const save=(id:string,doc:object)=>call("paper",{action:"save",library,edit:{id,op:randomUUID(),base:0,doc}});
+  await save(book,{kind:"book",title:"日记",color:"#698775"});
+  const mark={id:randomUUID(),message:"贴一颗小太阳",x:40,y:50,w:150,h:150};
+  const sheet={kind:"sheet",title:"测试日记",book,date:"2026-12-24",order:1,width:900,height:1200,
+    color:"#fff9ed",paper:"grid",layers:[{id:randomUUID(),kind:"text",text:"未勾选的正文",x:50,y:400,w:100,h:60}],
+    annotations:[mark],applied:[]};
+  await save(page,sheet);
+  const tools:string[]=[];
+  let prompt="";
+  fixture.create.mockImplementation(async({customTools}:{customTools:ToolDefinition[]})=>({
+    session:{messages:[],async prompt(text:string){
+      prompt=text;tools.push(...customTools.map(t=>t.name));
+      await customTools[0]!.execute("draw",{index:0,parts:[{kind:"sun",x:10,y:10,w:980,h:980}]},undefined,undefined,{} as never);
+    }},
+  }));
+  const request={page,id:randomUUID(),generation:botGeneration(),data:{kind:"draw",marks:[mark],shareWords:false}};
+  await call("paper",{action:"submit",library,request});
+  await vi.waitFor(async()=>expect(await call("paper",{action:"jobs",page,library})).toMatchObject([
+    {status:"ready",proofs:[{layers:[{kind:"sun"}]}]},
+  ]));
+  expect(tools).toEqual(["journal_propose"]);
+  expect(prompt).toContain(mark.message);
+  expect(prompt).not.toContain("未勾选的正文");
+  expect(await call("paper",{action:"pull",library,since:1})).toMatchObject({entries:[{rev:1,doc:sheet}]});
+});
+
 it("appends a fixed reminder without devices or a model and keeps it on a fresh history read", async () => {
   const { journal, schedules, generation, notify } = await scheduledFixture();
   const requestId = randomUUID();

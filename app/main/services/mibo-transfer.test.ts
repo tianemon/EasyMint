@@ -10,6 +10,7 @@ import { botChildSessionFile, botConfiguration, botSessionFile, botTaskFile } fr
 import { MintBotHandoff } from "./mintbot-handoff";
 import { MintBotInputs } from "./mintbot-inputs";
 import { MintBotTodos } from "./mintbot-todos";
+import { PaperStore } from "./paper/store";
 
 it("hands off the UUID conversation and its records without importing obsolete layouts", () => {
   const home = mkdtempSync(path.join(tmpdir(), "em-mibo-transfer-"));
@@ -54,6 +55,13 @@ it("hands off the UUID conversation and its records without importing obsolete l
     addOldFiles(bot);
 
     const savedTodo=new MintBotTodos(bot).mutate({action:"create",text:"迁移后继续核对项目"});
+    const library=new PaperStore(bot);
+    const cover={id:randomUUID(),name:"cover.png",mime:"image/png",size:3};
+    library.putAsset(cover,0,"YWJj");
+    library.save({id:randomUUID(),base:0,op:randomUUID(),doc:{kind:"book",title:"我的周末",color:"#abcdef"}});
+    library.save({id:randomUUID(),base:0,op:randomUUID(),doc:{kind:"note",title:"散步",
+      body:{type:"doc",content:[{type:"image",attrs:{assetId:cover.id,mime:cover.mime,name:cover.name,size:3}}]}}});
+    const before=library.pull(0);
     const exported = transferMiBoOut(source, bundle);
     const packagedBot = path.join(bundle, "mintbot");
     expect(existsSync(path.join(packagedBot, "conversation.jsonl"))).toBe(false);
@@ -68,6 +76,8 @@ it("hands off the UUID conversation and its records without importing obsolete l
     expect(readFileSync(path.join(imported,"preferences.json"),"utf8")).toBe("persona fixture");
     expect(botConfiguration(imported)).toEqual({ enabled: true, generation });
     expect(new MintBotTodos(imported).list()).toEqual([savedTodo]);
+    expect(new PaperStore(imported).pull(0)).toEqual(before);
+    expect(new PaperStore(imported).getAsset(cover.id,0)).toEqual({asset:cover,data:"YWJj"});
     const branch = SessionManager.open(botSessionFile(imported, generation)).getBranch();
     expect(JSON.stringify(branch)).toContain(response);
     expect(new MintBotInputs(imported, generation).originalRequest(requestId)?.text).toBe(question);

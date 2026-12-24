@@ -1,0 +1,225 @@
+import { z } from "zod";
+import { createHash, randomUUID } from "node:crypto";
+import { open } from "node:fs/promises";
+import type { MiBoFileReceipt } from "../mibo-file-store";
+import { partSize } from "../../../shared/paper/model";
+import type { Job, Submission, Timing } from "../../../shared/paper/model";
+import type { ScheduledTask } from "../../../shared/scheduled-tasks";
+import type { ScheduledTasks } from "../schedule/service";
+import type { MintBotInputs } from "../mintbot-inputs";
+import type { ToolDefinition } from "../pi-sdk";
+import { PaperStore } from "./store";
+import { journalTools } from "./tools";
+import { parsePaperRequest } from "./schema";
+
+interface Scope {
+  device: string;
+  guard: () => void;
+  send: (id: string, text: string) => Promise<unknown>;
+  deliveries?: (limit: number) => Promise<unknown>;
+  original?: (id: string) => Promise<MiBoFileReceipt>;
+}
+interface Options {
+  store: PaperStore;
+  inputs: MintBotInputs;
+  generation: string;
+  schedules?: ScheduledTasks;
+  scheduling: () => boolean;
+  changed: () => void;
+  paint: (id: string, prompt: string, tool: ToolDefinition, signal: AbortSignal) => Promise<void>;
+}
+function scheduleInfo(task: ScheduledTask): Job["plan"] {
+  const { id, revision, nextAt, state, schedule, instructions } = task;
+  if (schedule.repeat === "interval") return undefined;
+  return { id, revision, state, nextAt, timing: schedule as Timing, text: instructions };
+}
+
+export class PaperService {
+  private readonly running = new Map<string, AbortController>();
+  private initialized = false;
+  constructor(private readonly options: Options) {}
+
+  private withPlan(job: Job): Job {
+    if (!job.plan) return job;
+    const task = this.options.schedules?.read(job.plan.id, this.options.generation, 0, "status")?.task;
+    return task
+      ? { ...job, plan: scheduleInfo(task) }
+      : { ...job, status: "failed", plan: undefined, error: "原计划已停止或会话已清空。" };
+  }
+  private finish(job: Job) {
+    const result = this.options.store.finish(job);
+    this.options.changed();
+    return result;
+  }
+  private async importFile(id: string, scope: Scope) {
+    if (!scope.original) throw new Error("当前主机不支持导入聊天附件。");
+    const file = await scope.original(id);
+    const types: Record<string, string> = {
+      png: "image/png",
+      jpg: "image/jpeg",
+      jpeg: "image/jpeg",
+      webp: "image/webp",
+      gif: "image/gif",
+      avif: "image/avif",
+    };
+    const ext = file.name.split(".").pop()?.toLowerCase() ?? "";
+    const asset = {
+      id: randomUUID(),
+      size: file.size,
+      name: file.name,
+      mime: Object.hasOwn(types, ext) ? types[ext] : "application/octet-stream",
+    };
+    const handle = await open(file.path, "r");
+    try {
+      const hash = createHash("sha256");
+      const buffer = Buffer.alloc(partSize);
+      for (let offset = 0; offset < file.size || offset === 0; offset += partSize) {
+        const length = Math.min(partSize, file.size - offset);
+        let filled = 0;
+        while (filled < length) {
+          const { bytesRead } = await handle.read(buffer, filled, length - filled, offset + filled);
+          if (!bytesRead) throw new Error("聊天附件不完整。");
+          filled += bytesRead;
+        }
+        scope.guard();
+        hash.update(buffer.subarray(0, length));
+        this.options.store.putAsset(asset, offset, buffer.toString("base64", 0, length));
+      }
+      if (hash.digest("hex") !== file.sha256 || (await scope.original(id)).sha256 !== file.sha256)
+        throw new Error("原附件内容已变化。");
+      return asset;
+    } catch (error) {
+      this.options.store.discardAsset(asset.id);
+      throw error;
+    } finally {
+      await handle.close();
+    }
+  }
+  private async submit(scope: Scope, request: Submission) {
+    const { store, generation, schedules, inputs } = this.options;
+    if (request.generation !== generation) throw new Error("MiBo 会话已切换，请重新提交。");
+    const current = store.read(request.page);
+    if (!current || current.doc.trashed) throw new Error("来源已移除。");
+    const { data, id } = request;
+    const { job, fresh } = store.reserve(request, scope.device);
+    if (!fresh && (job.status !== "running" || data.kind === "draw")) return this.withPlan(job);
+    try {
+      if (data.kind === "draw") {
+        if (current.doc.kind !== "sheet") throw new Error("请从手账页提交留言。");
+        const last = data.previous ? store.job(data.previous)?.job : undefined;
+        if (last && last.page !== job.page) throw new Error("这份候选属于另一页。");
+        const controller = new AbortController();
+        const check = () => {
+          controller.signal.throwIfAborted();
+          scope.guard();
+          const row = store.read(job.page);
+          if (!row || row.doc.trashed || row.doc.kind !== "sheet") throw new Error("手账页已移除。");
+          const book = store.read(row.doc.book);
+          if (!book || book.doc.trashed) throw new Error("手账已移除。");
+        };
+        const draft = journalTools(current.doc, data, last, check);
+        check();
+        this.running.set(id, controller);
+        void this.options
+          .paint(id, draft.prompt, draft.tool, controller.signal)
+          .then(() => {
+            check();
+            if (!draft.proofs.size) throw new Error("模型没有返回可试贴的图层，请修改留言后重试。");
+            this.finish({ ...job, status: "ready", proofs: [...draft.proofs.values()] });
+          })
+          .catch((error) => {
+            this.finish({
+              ...job,
+              status: controller.signal.aborted ? "cancelled" : "failed",
+              error: error instanceof Error ? error.message : String(error),
+            });
+          })
+          .finally(() => this.running.delete(id));
+        return job;
+      }
+      if (current.doc.kind !== "note") throw new Error("请从笔记提交。");
+      if (data.kind === "message") {
+        await scope.send(id, data.text);
+        return this.finish({ ...job, status: "sent" });
+      }
+      if (!data.timing || !schedules || !this.options.scheduling())
+        throw new Error("请开启 MiBo 定时任务并选择有效的触发时间。");
+      inputs.rememberTaskRequest({ id, taskId: id, runId: id, clientId: scope.device, text: data.text });
+      const plan = schedules.createForBot(
+        {
+          kind: data.kind,
+          title: data.text.split("\n")[0],
+          instructions: data.text,
+          schedule: data.timing,
+          notification: "all",
+          ...(data.kind === "reminder" ? { reminderDelivery: "notification" } : {}),
+        },
+        { kind: "mintbot", generation, requestId: id },
+        id,
+      );
+      return this.finish({ ...job, status: "sent", plan: scheduleInfo(plan) });
+    } catch (error) {
+      return this.finish({ ...job, status: "failed", error: error instanceof Error ? error.message : String(error) });
+    }
+  }
+  async handle(raw: unknown, scope: Scope) {
+    scope.guard();
+    const { store, generation, schedules, changed } = this.options;
+    const query = parsePaperRequest(raw);
+    if (!this.initialized) {
+      store.interruptDrawing();
+      this.initialized = true;
+    }
+    const hello = store.hello();
+    if (query.action === "hello") return hello;
+    if (z.object({ library: z.uuid() }).parse(raw).library !== hello.library) throw new Error("原资料库已切换。");
+    switch (query.action) {
+      case "pull":
+        return store.pull(query.since, query.until);
+      case "save": {
+        const result = store.save(query.edit);
+        if (result.ok) changed();
+        return result;
+      }
+      case "preferences": {
+        const next = store.preferences(query.agent, query.rev);
+        changed();
+        return next;
+      }
+      case "asset-get":
+        return store.getAsset(query.id, query.offset);
+      case "asset-put":
+        return store.putAsset(query.asset, query.offset, query.data);
+      case "deliveries":
+        return scope.deliveries?.(query.limit);
+      case "import":
+        return this.importFile(query.id, scope);
+      case "previous":
+        return store.previous(query.id, query.rev);
+      case "jobs":
+        return store.jobs(query.page).map((job) => this.withPlan(job));
+      case "submit":
+        return this.submit(scope, query.request);
+      case "cancel": {
+        const current = store.job(query.id)?.job;
+        if (!current || current.kind !== "draw") throw new Error("找不到绘制请求。");
+        this.running.get(query.id)?.abort();
+        return this.finish({ ...current, status: "cancelled" });
+      }
+      case "plan": {
+        const job = store.job(query.id)?.job;
+        if (!job?.plan || !schedules || schedules.originRequest(job.plan.id, generation) !== job.id)
+          throw new Error("找不到这篇笔记的计划。");
+        if (query.change === "reschedule") {
+          if (!query.timing) throw new Error("请设置新时间。");
+          schedules.patch(job.plan.id, { schedule: query.timing }, generation, query.rev);
+        } else schedules.setState(job.plan.id, query.rev, query.change, generation);
+        changed();
+        return this.withPlan(job);
+      }
+    }
+  }
+  stop() {
+    for (const controller of this.running.values()) controller.abort();
+  }
+}

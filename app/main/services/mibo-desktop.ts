@@ -501,7 +501,9 @@ export function registerMiBoDesktop(store: Store, projects: ProjectService, agen
   }
   function shownLink():MiBoLinkStatus {
     const recovery=currentRecovery();
-    return {...state,...(recovery?{recovery}:{}),...(canRestartService()?{canRestartService:true as const}:{})};
+    const pairing=connection??(configuration.target?.mode==="remote"?configuration.target:localHost);
+    return {...state,...(pairing?.instanceId===state.instanceId && pairing?{deviceId:pairing.deviceId}:{}),
+      ...(recovery?{recovery}:{}),...(canRestartService()?{canRestartService:true as const}:{})};
   }
   let lastHostNotice: string | undefined;
   function announce(channel: string|null = "mintbot:changed", value?: unknown) {
@@ -1364,6 +1366,14 @@ export function registerMiBoDesktop(store: Store, projects: ProjectService, agen
         check();
         const result=await rpc(method,[]);
         check();
+        return result;
+      }
+      if(method==="paper"){
+        const current=connection;
+        if(!current || state.state==="offline" || current.instanceId!==args[1] || current.deviceId!==args[2])
+          throw new Error("MiBo 配对已切换，请重新打开。");
+        const result=await rpc(method,[args[0]]);
+        if(connection!==current)throw new Error("MiBo 配对已切换。");
         return result;
       }
       if(method==="mutate-todo"&&args[1]!==undefined){

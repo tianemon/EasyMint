@@ -31,7 +31,7 @@ EasyMint 资源目录中的 `mibo-deploy/mibo-deploy.tar.gz` 是通用部署包�
 
 先让原 MiBo 的任务收尾，再退出原服务。在原机器运行 `./mibo transfer-out --root <原数据目录> --output <交接目录>`。导出后原实例进入已交接状态，保留其数据供核对。将完整交接目录复制到目标机器，在目标服务启动前运行 `./mibo transfer-in --root <新的数据目录> --source <交接目录>`，然后用该数据目录启动。当前会话、人格、基础记忆、任务记录和 MiBo 的计划可接续。计划按暂停状态接续，设备配对、模型和渠道凭据需在新实例设置。交接包当前不包含已分卷的历史归档；若需要完整旧记录，请保留原数据，不要把这个命令当成全量迁移或一键回退。
 
-交接使用 `mintbot/mintbot_<对话UUID>.jsonl` 和同名目录中的任务账本、子 Agent 日志。从仍用 `initial` 会话的开发构建切换时，请在新的数据目录初始化 MiBo。
+交接使用 `mintbot/mintbot_<对话UUID>.jsonl` 和同名目录中的任务账本、子 Agent 日志。已同步的笔记、手账和关联素材随 `mintbot/personal-pages.sqlite` 一起交接。交接前请在各端确认待同步的修改已提交。从仍用 `initial` 会话的开发构建切换时，请在新的数据目录初始化 MiBo。
 
 ### Android 连接 MiBo
 

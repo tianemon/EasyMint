@@ -35,11 +35,15 @@ import { ChatAttachmentMenu } from "./ui/ChatAttachmentMenu";
 import { WindowControls } from "./WindowControls";
 import type {ChecklistDispatch} from "./PinChecklist";
 import {MiBoTodoButton} from "./TodoButton";
+import { lazy, Suspense } from "react";
+import { MiBoMore } from "./paper/More";
+import { useDesktopPapers } from "./paper/desktop";
 import {MiBoAgentButton} from "./MiBoAgentPanel";
 import { MintBotTasks } from "./MintBotTasks";
 import { MintBotSetup } from "./MintBotSetup";
 import { toast } from "./ui/Toast";
 import "./mintbot.css";
+const PaperWorkspace=lazy(()=>import("./paper/Workspace"));
 
 export function MintBotLauncher({ sessionId,active=false }: { sessionId?: string;active?:boolean }): JSX.Element | null {
   useUiLocale();
@@ -329,12 +333,13 @@ function DraftAttachment({file,disabled,onRemove,onPreview,onError}:{
 }
 
 export function MintBotWindow({visible=true,embedded=false}:{visible?:boolean;embedded?:boolean}={}): JSX.Element {
-  useUiLocale();
+  const locale=useUiLocale();
   const api = window.electronAPI.mintBot;
   const [view, setView] = useState<MintBotView>();
   const [cached, setCached] = useState<MintBotCachedHistory>();
   const displayed = view ?? cached;
   const [link, setLink] = useState<import("@shared/mibo-runtime").MiBoLinkStatus>();
+  const papers=useDesktopPapers(api,link,displayed?.generation,view?.paperVersion,view?.paperChange);
   const companion=useDesktopCompanion();
   const {prefs:avatarPrefs}=useMiBoChatAvatar();
   const portrait=useMemo(()=>resolveChatPortrait(avatarPrefs,companion,displayed?.profile.style),
@@ -418,10 +423,14 @@ export function MintBotWindow({visible=true,embedded=false}:{visible?:boolean;em
     return true;
   }, []);
   const [voiceToolbar,setVoiceToolbar]=useState<HTMLSpanElement|null>(null);
-  const [panel, setPanel] = useState<"settings" | "host-settings" | "voice-settings" | "styles" | "tasks" | "agents" | undefined>(() =>
+  const [panel, setPanel] = useState<"settings" | "host-settings" | "voice-settings" | "styles" | "tasks" | "agents" | "notes" | "journal" | undefined>(() =>
     new URLSearchParams(window.location.hash.split("?")[1]).has("settings") ? "settings" : undefined);
   useEffect(() => embedded ? undefined : api.onOpenSettings?.(() => setPanel("settings")), [api,embedded]);
   const [topicJump,setTopicJump]=useState<string>();
+  const [noteJump,setNoteJump]=useState<{id:string;item?:string}>();
+  const paperPanel=panel==="notes"||panel==="journal"?panel:undefined;
+  const paperBack=useRef<(()=>boolean)|null>(null);
+  const openNote=useCallback((id:string,item?:string)=>{setNoteJump({id,item});setPanel("notes");},[]);
   const taskAnchor = useRef<HTMLButtonElement>(null);
   const openTopic=useCallback((id:string)=>{setTopicJump(id);setPanel("tasks");},[]);
   const chooseStyle = useCallback(() => embedded ? openMiBoSettings("general",true) : setPanel("styles"), [embedded]);
@@ -502,7 +511,7 @@ export function MintBotWindow({visible=true,embedded=false}:{visible?:boolean;em
   const dictationPending = voicePhase !== "idle";
   const sendComposer=()=>{ if(!dictationControl.current?.finishForSend())void send(); };
   const canSend = link?.state === "connected" && !sending && !changingAttachments && (dictationPending || input.trim().length > 0 || files.length > 0);
-  const showSetup = link?.state === "unconfigured" || (!displayed && link?.state === "offline");
+  const showSetup = link?.state === "unconfigured" || (!displayed && link?.state === "offline" && !paperPanel);
   const voiceCards = useMintBotVoiceCards(api.voiceAlpha, view?.generation, link?.state==="connected"||link?.state==="needs-model"?link.instanceId:undefined,api.onChange);
   const showingSettings = (panel === "settings" || panel === "host-settings" || panel === "voice-settings" || panel === "styles") && !!displayed;
   useEffect(() => {
@@ -941,7 +950,12 @@ export function MintBotWindow({visible=true,embedded=false}:{visible?:boolean;em
           </button>;
   if (showSetup) {
     return <main className="mintbot-window" aria-label={name}>
-      <header className="tabbar-v3 mintbot-header"><WindowControls includeLinux={!embedded} /></header>
+      <header className="tabbar-v3 mintbot-header">
+        {link?.state==="offline" && papers && <div className="mintbot-header-actions no-drag">
+          <MiBoMore active={visible} onOpen={setPanel}/>
+        </div>}
+        <WindowControls includeLinux={!embedded} />
+      </header>
       <MintBotSetup style={displayProfile?.style ?? companion?.style} onOpenConnection={embedded ? ()=>openMiBoSettings("host") : undefined} offline={link.state === "offline"} paused={link.paused} recovery={link.recovery} canRestartService={link.canRestartService} />
     </main>;
   }
@@ -952,9 +966,15 @@ export function MintBotWindow({visible=true,embedded=false}:{visible?:boolean;em
           data-em-tooltip={uiText("ui.MintBot.back")} aria-label={uiText("ui.MintBot.back")} onClick={() => setPanel(undefined)}>
           <ChevronLeft size={18} aria-hidden="true" />
         </button>}
+        {paperPanel && <div className="mintbot-paper-navigation no-drag">
+          <button type="button" className="sb-menu-btn" aria-label={uiText("ui.MintBot.back")}
+            onClick={()=>{if(!paperBack.current?.())setPanel(undefined);}}><ChevronLeft size={18}/></button>
+          {uiText(paperPanel==="notes"?"mibo.paper.notes":"mibo.paper.journal")}
+        </div>}
         {!showingSettings && <div className="mintbot-header-actions no-drag">
+          {!paperPanel && <>
           {api.voiceAlpha&&<span className="mintbot-voice-toolbar-anchor" ref={setVoiceToolbar}/>}
-          <MiBoTodoButton scope={link?.instanceId} api={api} active={visible}
+          <MiBoTodoButton scope={link?.instanceId} api={api} active={visible} papers={papers} onOpenNote={openNote}
             onOpenHostSettings={()=>embedded ? openMiBoSettings("host") : setPanel("host-settings")}
             availability={link?.state!=="connected"&&link?.state!=="needs-model"?"offline":!view?"loading":!view.supportsTodos?"unsupported":
               typeof api.listTodos!=="function"||typeof api.mutateTodo!=="function"?"client":"ready"}/>
@@ -980,17 +1000,25 @@ export function MintBotWindow({visible=true,embedded=false}:{visible?:boolean;em
               </g>
             </svg>
           </button>
+          </>}
+          <MiBoMore active={visible} onOpen={which=>{setNoteJump(undefined);setPanel(which);}}/>
         </div>}
         <WindowControls includeLinux={!embedded} />
       </header>
       <div className="mintbot-workspace">
-        {!embedded && <aside className="mintbot-sidebar" aria-label={name}>
+        {!embedded && !paperPanel && <aside className="mintbot-sidebar" aria-label={name}>
           {settingsButton}
         </aside>}
         <div className="mintbot-main">
           {showingSettings && displayProfile && <MintBotSettings key={`${link?.instanceId ?? ""}:${panel === "voice-settings" ? "voice" : panel === "host-settings" ? "host" : "standard"}`} profile={displayProfile} instanceId={link?.instanceId} openVoice={panel === "voice-settings"} openHost={panel === "host-settings"} chooseStyle={panel === "styles"}
             reachable={link?.state === "connected" || link?.state === "needs-model"} canManage={link?.access?.manage !== false} canEditRole={link ? link.access?.editRole === true : true} />}
-          <div className="mintbot-chat" hidden={showingSettings}>
+          {paperPanel && (view && view.paperVersion!==1
+            ? <div role="status" className="mintbot-link-hint">{uiText("mibo.paper.upgrade")}</div>
+            : papers ? <Suspense fallback={<div className="mintbot-link-hint">{uiText("mibo.paper.loading")}</div>}>
+              <PaperWorkspace key={[link?.instanceId,link?.deviceId,paperPanel].join(":")} port={papers} section={paperPanel}
+                locale={locale} back={paperBack} jump={noteJump} onChat={()=>setPanel(undefined)}/>
+            </Suspense> : <div role="status" className="mintbot-link-hint">{uiText("mibo.paper.noCopy")}</div>)}
+          <div className="mintbot-chat" hidden={showingSettings || !!paperPanel}>
             {link && link.state !== "connected" && <div className="mintbot-link-hint" role="status">
               {miBoLinkText(link)}
               {link.canRestartService && <button type="button" className="settings-action ms-2"
@@ -1056,7 +1084,7 @@ export function MintBotWindow({visible=true,embedded=false}:{visible?:boolean;em
               checklists={view.checklists??[]} check={confirmChecklistItem}
               removeChecklist={id=>void checklistAction(()=>api.setPinChecklist({generation:view.generation,id,remove:true}))}/>}
             <ImageViewer view={visible ? preview : null} onClose={closePreview}/>
-            {api.voiceAlpha&&<MintBotLiveVoice api={api.voiceAlpha} onSettings={()=>embedded ? openMiBoSettings("voice") : setPanel("voice-settings")} toolbar={voiceToolbar} showingSettings={showingSettings || !visible}
+            {api.voiceAlpha&&<MintBotLiveVoice api={api.voiceAlpha} onSettings={()=>embedded ? openMiBoSettings("voice") : setPanel("voice-settings")} toolbar={voiceToolbar} showingSettings={showingSettings || !!paperPanel || !visible}
               statusKey={JSON.stringify([link?.mode,link?.state,link?.instanceId,view?.generation])}/>}
             <div className="mintbot-compose" onDragOver={event => {
               if (Array.from(event.dataTransfer.types).includes("Files")) event.preventDefault();
