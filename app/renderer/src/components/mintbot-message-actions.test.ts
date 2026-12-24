@@ -236,7 +236,7 @@ it.each(["accepted","history","partial-then-history"])("late checklist %s receip
     const draft=host.querySelector<HTMLTextAreaElement>("textarea")!;
     await act(async()=>{Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype,"value")!.set!.call(draft,"自己的草稿");draft.dispatchEvent(new Event("input",{bubbles:true}));});
     await act(async()=>host.querySelector<HTMLButtonElement>('[role="checkbox"]')!.click());
-    expect(send).toHaveBeenCalledTimes(1);
+    await act(async()=>{await vi.waitFor(()=>expect(send).toHaveBeenCalledOnce());});
     await act(async()=>vi.advanceTimersByTimeAsync(10001));
     expect(host.querySelector("[data-pin-checklist] [role=alert]")).not.toBeNull();
     if(via==="partial-then-history")await act(async()=>ack("recorded"));

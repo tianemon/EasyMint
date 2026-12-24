@@ -3356,13 +3356,23 @@ it("resets all MiBo personalization and exclusive collection, preserves chat and
     const oldId=randomUUID();
     const {candidateFile}=await import("./mibo-candidates");
     const queue=()=>JSON.parse(readFileSync(path.join(base,candidateFile("memory")),"utf8"));
+    async function sendAndWaitForCompletion(requestId: string, text: string) {
+      const position = inputs.frontier().accepted + 1;
+      expect(await ipc("send", { requestId, text })).toBe("accepted");
+      await vi.waitFor(() => {
+        expect(inputs.frontier()).toEqual({ accepted: position, finished: position });
+      }, { timeout: 5000 });
+      const view = await ipc("view") as MintBotView;
+      expect(view.busy).toBe(false);
+      expect(view.messages.find(message => message.requestId === requestId)?.issue).toBeUndefined();
+      return view;
+    }
     faux.setResponses([
       fauxAssistantMessage(fauxToolCall("record_memory_candidate",{scene:"旧情境",action:"确认旧做法",response:"赞成记录",reason:"以后可能复用"},{id:"old_candidate"}),{stopReason:"toolUse"}),
       fauxAssistantMessage("这条旧聊天答复保留"),
     ]);
-    await ipc("send",{requestId:oldId,text:"这条旧聊天问题保留"});
-    await vi.waitFor(async()=>{const view=await ipc("view") as MintBotView;
-      expect(view.busy).toBe(false);expect(view.messages.at(-1)?.text).toBe("这条旧聊天答复保留");});
+    const oldView=await sendAndWaitForCompletion(oldId,"这条旧聊天问题保留");
+    expect(oldView.messages.at(-1)?.text).toBe("这条旧聊天答复保留");
     expect(queue().pending).toHaveLength(1);
 
     await expect(fixtureIpc(peer)("reset-personalization")).rejects.toThrow("管理设备");
@@ -3397,18 +3407,16 @@ it("resets all MiBo personalization and exclusive collection, preserves chat and
     expect(readFileSync(file,"utf8")).toMatch(/之前的手写人格|之前的规则/u);
     await memory.capture({sessionId:saved.getSessionId(),projectPath:base,entries:saved.getBranch()},file,true,undefined,oldId);
     expect(memory.state().status.pending).toBe(0);
-    const next=vi.fn((ctx:Parameters<FauxResponseFactory>[0])=>{
-      const text=JSON.stringify(ctx.messages);
-      expect(text).toContain("这条旧聊天问题保留");
-      expect(text).not.toMatch(/之前的手写人格|之前的规则|之前的成长|独有约定|私人画像原稿|旧材料/u);
-      expect(toolNames(ctx)).not.toContain("mibo_interaction");
-      return fauxAssistantMessage("新聊天仍然可用");
-    });
+    const next=vi.fn<FauxResponseFactory>(()=>fauxAssistantMessage("新聊天仍然可用"));
     faux.setResponses([next]);
-    await ipc("send",{text:"这是重置后的新消息"});
-    await vi.waitFor(async()=>{const view=await ipc("view") as MintBotView;
-      expect(view.messages.at(-1)?.text).toBe("新聊天仍然可用");expect(view.busy).toBe(false);});
+    const view=await sendAndWaitForCompletion(randomUUID(),"这是重置后的新消息");
     expect(next).toHaveBeenCalledOnce();
+    const [context]=next.mock.calls[0]!;
+    const text=JSON.stringify(context.messages);
+    expect(text).toContain("这条旧聊天问题保留");
+    expect(text).not.toMatch(/之前的手写人格|之前的规则|之前的成长|独有约定|私人画像原稿|旧材料/u);
+    expect(toolNames(context)).not.toContain("mibo_interaction");
+    expect(view.messages.at(-1)?.text).toBe("新聊天仍然可用");
     const page=await ipc("history-page",{limit:30}) as MintBotView;
     expect(page.messages.map(row=>row.text)).toEqual(["这条旧聊天问题保留","这条旧聊天答复保留","这是重置后的新消息","新聊天仍然可用"]);
     expect(queue().pending).toHaveLength(0);
