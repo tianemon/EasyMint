@@ -6,8 +6,6 @@ export function paperSample(changed, post, extensions) {
     revisions = [],
     jobs = new Map(),
     files = new Map();
-  let agent = false,
-    settingsRev = 0;
   const write = (id, doc, rev) => {
     const now = Date.now();
     const row = { id, doc, rev, seq: revisions.length + 1, created: now, modified: now, by: "user" };
@@ -124,7 +122,7 @@ export function paperSample(changed, post, extensions) {
   return (input) => {
     switch (input.action) {
       case "hello":
-        return { library, cursor: revisions.length, extensions: extensions && { ...extensions }, agent, settingsRev };
+        return { library, cursor: revisions.length, extensions: extensions && { ...extensions } };
       case "pull":
         return {
           entries: revisions.slice(input.since),
@@ -132,9 +130,6 @@ export function paperSample(changed, post, extensions) {
           until: revisions.length,
           more: false,
         };
-      case "preferences":
-        agent = input.agent;
-        return { library, cursor: revisions.length, extensions: extensions && { ...extensions }, agent, settingsRev: ++settingsRev };
       case "save": {
         const { id, base, doc } = input.edit;
         const entry = write(id, doc, base + 1);
