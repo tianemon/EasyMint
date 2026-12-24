@@ -89,7 +89,7 @@ button.mp-name:hover,
 .mp-check:has(input:checked) svg { color:var(--color-accent) }
 .mp-item { container-type:inline-size }
 @container (max-width: 380px) {
-  .mp-item > .mp-row > .relative {
+  .mp-item > .mp-row > .relative.inline-block {
     order:3;
     flex-basis:100%;
     padding-left:28px;
