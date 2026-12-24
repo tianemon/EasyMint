@@ -14,13 +14,23 @@ export interface PluginTool {
 export interface PluginGroup {
   id: string;
   title: string;
-  source: "builtin" | "local" | "extension";
+  source: "builtin" | "local" | "extension" | "package";
+  pack?: {
+    revision: number;
+    installId: string;
+    version: string;
+    versions: { version: string; revision: number; digest: string }[];
+    running: boolean;
+    views: number;
+  };
   enabled: boolean;
   available: boolean;
   mode: ModeChoice;
   tools: PluginTool[];
 }
 export interface PluginSettings {
+  packageRevision?: number;
+  directory?: import("./mibo-package").PackageDirectory;
   generation: string;
   revision: number;
   defaultMode: LoadingMode;
@@ -32,4 +42,10 @@ export type PluginEdit =
   | { scope: "settings"; defaultMode?: LoadingMode; search?: boolean; code?: boolean }
   | { scope: "plugin" | "tool"; plugin: string; name?: string; enabled?: boolean; mode?: ModeChoice }
   | { scope: "remove" | "rollback"; name: string; revision: number; version?: number };
-export type PluginRequest = { instanceId: string; generation?: string; revision?: number; change?: PluginEdit };
+export type PluginRequest = {
+  instanceId: string;
+  generation?: string;
+  revision?: number;
+  packageRevision?: number;
+  change?: PluginEdit;
+};

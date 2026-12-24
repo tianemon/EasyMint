@@ -4,6 +4,9 @@ import type { PluginSettings, PluginGroup, PluginTool, ModeChoice, PluginEdit } 
 import { useUiLocale, uiText } from "../../lib/i18n";
 import { Select } from "../Select";
 import { Toggle } from "../ui/Toggle";
+import type { MiBoLinkStatus } from "@shared/mibo-runtime";
+import { PackageHost } from "../mibo-plugins/Host";
+import { ManagePackage, PackageImport } from "../mibo-plugins/Manage";
 import "./mibo-plugins.css";
 
 const label = (id: string) => uiText("mibo.plugins." + id);
@@ -173,7 +176,7 @@ function Row({
     </div>
   );
 }
-export function MiBoPlugins({ instanceId }: { instanceId: string }) {
+export function MiBoPlugins({ instanceId, link }: { instanceId: string; link?: MiBoLinkStatus }) {
   useUiLocale();
   const [data, setData] = useState<PluginSettings>(),
     [busy, setBusy] = useState(false),
@@ -198,7 +201,14 @@ export function MiBoPlugins({ instanceId }: { instanceId: string }) {
       try {
         const response = await api.plugins?.({
           instanceId,
-          ...(state ? { generation: state.generation, revision: state.revision, change } : {}),
+          ...(state
+            ? {
+                generation: state.generation,
+                revision: state.revision,
+                ...(state.packageRevision === undefined ? {} : { packageRevision: state.packageRevision }),
+                change,
+              }
+            : {}),
         });
         if (!response) throw Error(label("unavailable"));
         if (id === seq.current) {
@@ -232,8 +242,10 @@ export function MiBoPlugins({ instanceId }: { instanceId: string }) {
         [g.title, t.name, t.description, t.title].some((v) => v.toLowerCase().includes(query)),
       ),
     }))
-    .filter((g) => g.tools.length || !query);
-  return (
+    .filter(
+      (g) => g.tools.length || !query || (!!g.pack && [g.id, g.title].some((v) => v.toLowerCase().includes(query))),
+    );
+  const panel = (
     <section className="mp-panel" aria-busy={busy}>
       <div className="mp-row">
         <button type="button" className="mp-check" aria-expanded={advanced} onClick={() => setAdvanced(!advanced)}>
@@ -254,6 +266,7 @@ export function MiBoPlugins({ instanceId }: { instanceId: string }) {
       {!data && !error && <p role="status">{label("pending")}</p>}
       {data && (
         <>
+          {data.packageRevision !== undefined && <PackageImport groups={data.groups} changed={() => void perform()} />}
           {advanced && (
             <div className="mp-block">
               <div className="mp-row">
@@ -302,12 +315,18 @@ export function MiBoPlugins({ instanceId }: { instanceId: string }) {
           </div>
           {!groups.length && <p>{label("none")}</p>}
           {groups.map((g) => {
-            const title = g.source === "builtin" ? label("readonly") : g.source === "local" ? label("mine") : g.title;
+            const title = g.pack
+              ? g.title
+              : g.source === "builtin"
+                ? label("readonly")
+                : g.source === "local"
+                  ? label("mine")
+                  : g.title;
             return (
               <section key={g.id} className="mp-block">
                 <div className="mp-row">
                   <strong>
-                    {title} · {g.tools.length}
+                    {title} · {g.pack ? g.pack.version : g.tools.length}
                   </strong>
                   {g.source !== "builtin" && (
                     <Toggle
@@ -318,7 +337,16 @@ export function MiBoPlugins({ instanceId }: { instanceId: string }) {
                     />
                   )}
                 </div>
-                {advanced && g.source !== "builtin" && (
+                {g.pack && (
+                  <small>
+                    {uiText("mibo.plugins.summary", { tools: g.tools.length, views: g.pack.views })}{" "}
+                    {g.source === "builtin" && label("readonly")}
+                  </small>
+                )}
+                {g.pack && (
+                  <ManagePackage key={g.pack.revision} group={g} advanced={advanced} changed={() => void perform()} />
+                )}
+                {advanced && (!g.pack || g.tools.length > 0) && g.source !== "builtin" && (
                   <div className="mp-row">
                     <small>{label("groupMode")}</small>
                     <Mode
@@ -330,7 +358,7 @@ export function MiBoPlugins({ instanceId }: { instanceId: string }) {
                     />
                   </div>
                 )}
-                {!g.tools.length && <p>{label("empty")}</p>}
+                {!g.tools.length && !g.pack && <p>{label("empty")}</p>}
                 {g.tools.map((item) => (
                   <Row
                     key={item.name}
@@ -348,5 +376,12 @@ export function MiBoPlugins({ instanceId }: { instanceId: string }) {
         </>
       )}
     </section>
+  );
+  return link ? (
+    <PackageHost link={link} live={!!data} directory={data?.directory} visible>
+      {panel}
+    </PackageHost>
+  ) : (
+    panel
   );
 }

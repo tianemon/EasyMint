@@ -85,16 +85,25 @@ button.mp-name:hover,
   cursor: pointer;
   border-radius: var(--radius-lg);
 }
-.mp-check:focus-within,.mp-check:hover { background:var(--color-surface-hover) }
-.mp-check:has(input:checked) svg { color:var(--color-accent) }
-.mp-item { container-type:inline-size }
+.mp-check:focus-within,
+.mp-check:hover {
+  background: var(--color-surface-hover);
+}
+.mp-check:has(input:checked) svg {
+  color: var(--color-accent);
+}
+.mp-item {
+  container-type: inline-size;
+}
 @container (max-width: 380px) {
   .mp-item > .mp-row > .relative.inline-block {
-    order:3;
-    flex-basis:100%;
-    padding-left:28px;
+    order: 3;
+    flex-basis: 100%;
+    padding-left: 28px;
   }
-  .mp-item .mp-name { flex-basis:60% }
+  .mp-item .mp-name {
+    flex-basis: 60%;
+  }
 }
 .mp-item > p {
   margin: 5px 0 0 5px;
@@ -114,4 +123,21 @@ button.mp-name:hover,
 }
 .mp-panel [role="status"]:empty {
   display: none;
+}
+
+.mp-panel .mp-pack-controls {
+  justify-content: flex-start;
+  gap: 6px;
+}
+.mp-pack-controls .mp-check {
+  padding-inline: 8px;
+  overflow-wrap: anywhere;
+}
+.mp-panel .mp-warning {
+  color: var(--color-warning);
+  margin-block: var(--s2);
+}
+.mp-panel .mp-check:is(:disabled) {
+  opacity: 0.55;
+  cursor: default;
 }

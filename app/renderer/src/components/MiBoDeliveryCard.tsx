@@ -1,3 +1,4 @@
+import { usePackageSlot, PluginIcon } from "./mibo-plugins/Host";
 import { Download, EllipsisVertical, FileText, Redo2, X } from "lucide-react";
 import type {ThrowCard,ThrowStatus} from "@shared/mibo-file-throw";
 import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
@@ -53,6 +54,7 @@ export function MiBoDeliveryCard({file,live,relay}:{relay?:Omit<ThrowCard,"fileI
   const active=useRef(true);
   const current=useRef<AssetPreview | undefined>(undefined);
   const name=file.path.split(/[/\\]/u).at(-1)||file.path;
+  const actions=usePackageSlot("mibo.file.actions",{file:{id:file.id,name}});
   const format=assetFormat(name);
   const saveOnly=!format;
   const rasterImage = format?.[0] === "image" && format[1] !== "image/svg+xml";
@@ -88,7 +90,8 @@ export function MiBoDeliveryCard({file,live,relay}:{relay?:Omit<ThrowCard,"fileI
   function showMenu(x:number,y:number,origin:HTMLElement,anchor?:HTMLElement){
     if(!live||loading)return;
     menuOrigin.current=origin;
-    setMenu({x,y,anchor,items:[...(!saveOnly?[{label:uiText("mintbot.delivery.preview"),onClick:()=>void open(origin)}]:[]),{label:uiText("mintbot.delivery.save"),onClick:()=>void save()},...(browserAssetMime(name) ? [{label:uiText("assets.internalBrowser"),onClick:()=>void browse()}]:[])]});
+    setMenu({x,y,anchor,items:[...(!saveOnly?[{label:uiText("mintbot.delivery.preview"),onClick:()=>void open(origin)}]:[]),{label:uiText("mintbot.delivery.save"),onClick:()=>void save()},...(browserAssetMime(name) ? [{label:uiText("assets.internalBrowser"),onClick:()=>void browse()}]:[]),
+      ...actions.map(a=>({id:a.key,label:a.title,icon:<PluginIcon name={a.icon} size={16}/>,onClick:a.click}))]});
   }
   const release = useCallback(() => {
     const old=current.current;current.current=undefined;

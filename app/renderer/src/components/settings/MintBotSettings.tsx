@@ -355,8 +355,8 @@ export function MintBotSettings({ profile, chooseStyle = false, reachable, canMa
 }
 
 
-function SectionContent({section,profile,chooseStyle=false,reachable,canManage,canEditRole,instanceId,connection,onGuidedChat,initialHostAdd,onHostAddOpened,legacy=false}: {
-  section: MiBoSettingsSection; profile: MintBotProfile; chooseStyle?: boolean; reachable: boolean; canManage: boolean; canEditRole: boolean; instanceId?: string; connection?: ConnectionTarget; onGuidedChat?: () => void; initialHostAdd?: "ssh"; onHostAddOpened?: () => void; legacy?: boolean;
+function SectionContent({section,pluginLink,profile,chooseStyle=false,reachable,canManage,canEditRole,instanceId,connection,onGuidedChat,initialHostAdd,onHostAddOpened,legacy=false}: {
+  section: MiBoSettingsSection; pluginLink?:MintBotAvailability["link"]; profile: MintBotProfile; chooseStyle?: boolean; reachable: boolean; canManage: boolean; canEditRole: boolean; instanceId?: string; connection?: ConnectionTarget; onGuidedChat?: () => void; initialHostAdd?: "ssh"; onHostAddOpened?: () => void; legacy?: boolean;
 }) {
   const voiceApi=window.electronAPI.mintBot.voiceAlpha;
   return <>
@@ -380,7 +380,7 @@ function SectionContent({section,profile,chooseStyle=false,reachable,canManage,c
         </>
         : <p role="status">{uiText(reachable ? "mintbot.settingsNeedsManager" : "mintbot.linkOffline")}</p>)}
       {section === "voice" && (voiceApi ? <MintBotLiveSettings api={voiceApi} /> : <p role="status">{uiText("miboLive.settingsLocal")}</p>)}
-      {section==="plugins"&&(reachable&&canManage&&instanceId?<MiBoPlugins key={instanceId} instanceId={instanceId}/>:<p role="status">{uiText(reachable?"mintbot.settingsNeedsManager":"mintbot.linkOffline")}</p>)}
+      {section==="plugins"&&(reachable&&canManage&&instanceId?<MiBoPlugins key={JSON.stringify([instanceId,pluginLink?.deviceId])} link={pluginLink} instanceId={instanceId}/>:<p role="status">{uiText(reachable?"mintbot.settingsNeedsManager":"mintbot.linkOffline")}</p>)}
       {section === "connections" && (reachable && canManage
         ? <MiBoConnectionsSettings onGuidedChat={onGuidedChat} target={connection} instanceId={instanceId} />
         : <p role="status">{uiText(reachable ? "mintbot.settingsNeedsManager" : "mintbot.linkOffline")}</p>)}
@@ -427,7 +427,7 @@ export function MiBoSettingsPageContent({section,chooseStyle,connection,onGuided
   return <div className="em-flat-fields em-settings-mibo-content">
     {section==="connections" && canManage && link?.state==="needs-model" &&
       <p role="status" className="px-3 text-xs text-text-secondary">{uiText("mintbot.linkNeedsModel")}</p>}
-    <SectionContent initialHostAdd={initialHostAdd} onHostAddOpened={onHostAddOpened} onGuidedChat={link?.state==="connected"?onGuidedChat:undefined} connection={connection} key={link?.instanceId ?? "local"} section={section} profile={profile}
+    <SectionContent pluginLink={link} initialHostAdd={initialHostAdd} onHostAddOpened={onHostAddOpened} onGuidedChat={link?.state==="connected"?onGuidedChat:undefined} connection={connection} key={link?.instanceId ?? "local"} section={section} profile={profile}
       reachable={reachable} canManage={canManage} canEditRole={link ? link.access?.editRole===true : true} instanceId={link?.instanceId} chooseStyle={chooseStyle}/>
   </div>;
 }

@@ -1,3 +1,4 @@
+import {usePackageSlot, PluginIcon} from "../mibo-plugins/Host";
 import { useEffect, useId, useRef, useState } from "react";
 import { BookHeart, Ellipsis, FolderOpen, Wallet, NotebookPen, SlidersHorizontal, ToggleLeft, ToggleRight, ArrowLeft } from "lucide-react";
 import { miBoFeatures, type FeatureId } from "@shared/mibo-features";
@@ -16,7 +17,9 @@ export function MiBoMore({ active, onOpen, state, toggle }: {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const visible = miBoFeatures.filter(item => state[item.id]);
-  const editing = managing || !visible.length;
+  const actions=usePackageSlot("mibo.features");
+  const empty=!visible.length&&!actions.length;
+  const editing = managing || empty;
   async function change(id: FeatureId) {
     if (busy || !toggle) return;
     setBusy(true);
@@ -46,7 +49,7 @@ export function MiBoMore({ active, onOpen, state, toggle }: {
         aria-haspopup="dialog"
         aria-controls={open ? id : undefined}
         onClick={(event) => {
-          if (!open && !visible.length) manage(true);
+          if (!open && empty) manage(true);
           setOpen((value) => !value);
           if (event.detail === 0) requestAnimationFrame(() => panel.current?.querySelector("button")?.focus());
         }}
@@ -101,7 +104,13 @@ export function MiBoMore({ active, onOpen, state, toggle }: {
               </button>
             );
           })}
-          {!!visible.length && toggle && (
+          {!editing && actions.map(action=>
+            <button className="mibo-feature-tile" data-tone="accent" key={action.key} type="button"
+              onClick={()=>{setOpen(false);action.click()}}>
+              <PluginIcon name={action.icon} size={22}/>{action.title}
+            </button>
+          )}
+          {!empty && toggle && (
             <button className="mibo-ext-action" onClick={() => {
               manage(!managing);
               requestAnimationFrame(() => panel.current?.querySelector("button")?.focus());

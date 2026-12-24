@@ -122,6 +122,7 @@ export interface MintBotView extends MintBotBoundary, MintBotHistoryPage {
   /** Absent on hosts predating conversation pins. */
   supportsTodos?:true;
   paperVersion?:1;
+  pluginDirectory?:import("./mibo-package").PackageDirectory;
   extensions?:Record<import("./mibo-features").FeatureId,boolean>;
   paperChange?:string;
   supportsMessageReply?:true;
@@ -166,6 +167,8 @@ export interface MintBotApi {
   listTodos():Promise<import("./mintbot-todo").MintBotTodo[]>;
   plugins?(request:import("./mibo-plugins").PluginRequest):Promise<import("./mibo-plugins").PluginSettings>;
   setExtension?(change:{instanceId:string;id:import("./mibo-features").FeatureId;enabled:boolean}):Promise<boolean>;
+  pluginRuntime?<T>(request:import("./mibo-package").PackageRequest, instanceId:string, deviceId:string):Promise<T>;
+  pluginFrame?(html:string, digest:string, instanceId:string, deviceId:string):Promise<import("./chat-assets").AssetPreview>;
   paper?(request:import("./paper/model").PaperRequest, instanceId:string, deviceId?:string):Promise<unknown>;
   mutateTodo(change:import("./mintbot-todo").MintBotTodoChange,instanceId?:string):Promise<import("./mintbot-todo").MintBotTodo|null>;
   setPinChecklist(change:{generation:string;ref:string;items:string[]}|{generation:string;id:string;remove:true}):Promise<boolean>;

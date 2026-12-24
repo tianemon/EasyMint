@@ -14,6 +14,7 @@ import { MintBotSettings } from "./settings/MintBotSettings";
 import { ContextMenu, type ContextMenuData } from "./ContextMenu";
 import { memo, useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent, type MouseEvent } from "react";
 import { DEFAULT_MINTBOT_NAME, type MintBotAttachment, type MintBotCachedHistory, type MintBotProfile, type MintBotView } from "@shared/mintbot";
+import { PackageActions, PackageHost } from "./mibo-plugins/Host";
 import { appText, uiText, useUiLocale } from "../lib/i18n";
 import { attachmentFormat, checkAttachmentCount, checkAttachmentSize } from "@shared/mintbot-attachments";
 import { clipboardFiles } from "../lib/clipboard-files";
@@ -247,6 +248,7 @@ const ChatLine = memo(function ChatLine({ portrait,throwTo,role, platform, text,
   }
   const deliveredFiles = role === "assistant" ? files : undefined;
   const deliveries = deliveredFiles && uniqueDeliveries(deliveredFiles).map(file => <MiBoDeliveryCard key={file.id} file={file} live={live} relay={throwTo?{...throwTo,messageRef}:undefined}/>);
+  const pluginAction=live&&text&&<PackageActions slot="mibo.message.actions" context={{text,messageRef}}/>;
   const quotedAction=onQuote && <button type="button" className="mintbot-quote-action" data-em-tooltip={uiText("mibo.replyToMessage")} aria-label={uiText("mibo.replyToMessage")}
     onClick={()=>onQuote(role,messageRef,text||attachments||attachedFileNames?.join("、")||deliveredFiles?.map(f=>f.path.split(/[/\\]/).at(-1)).join("、")||(imageCount?uiText("mibo.quoteImage"):uiText("mibo.quoteAttachment")))}>
     <CornerDownLeft size={15} strokeWidth={1.6} aria-hidden="true" /></button>;
@@ -264,7 +266,7 @@ const ChatLine = memo(function ChatLine({ portrait,throwTo,role, platform, text,
         imageCount={imageCount} fileNames={fileNames} reaction={showBubble ? undefined : reaction} onPreview={onPreview} available={live} />}
       {showBubble && (
         <div className="msg-bubble-user rounded-[var(--radius-lg)] rounded-br-[4px] px-[14px] py-1.5 leading-[1.55] min-w-0">
-          {quotedAction}
+          {quotedAction}{pluginAction}
           {reaction && <MessageReaction emoji={reaction}/>}
           {text && <UserMessageText text={text} />}
           {issue && <p role="alert">{appText(issue)}</p>}
@@ -307,7 +309,7 @@ const ChatLine = memo(function ChatLine({ portrait,throwTo,role, platform, text,
           {onPin && <button type="button" className="mintbot-note-action" aria-pressed={!!pinned} data-em-tooltip={uiText(pinned?"ui.SessionHistory.unpin":"ui.ChatPanel.pin")} aria-label={uiText(pinned?"ui.SessionHistory.unpin":"ui.ChatPanel.pin")} onClick={onPin}>
             {pinned ? <BubbleActionCheck /> : <PinIcon className="w-[11px] h-[11px]"/>}
           </button>}
-          {quotedAction}
+          {quotedAction}{pluginAction}
           {onUserReaction&&<MiBoReplyReaction value={userReaction} onChange={onUserReaction}/>}
         </div>
         {noticeId && onReply && <button type="button" className="settings-action" onClick={()=>onReply(noticeId,text)}>{uiText("ui.MintBot.replyToReport")}</button>}
@@ -336,6 +338,7 @@ function DraftAttachment({file,disabled,onRemove,onPreview,onError}:{
 export function MintBotWindow({visible=true,embedded=false}:{visible?:boolean;embedded?:boolean}={}): JSX.Element {
   const locale=useUiLocale();
   const api = window.electronAPI.mintBot;
+  const [packageOpen, setPackageOpen] = useState(false);
   const [view, setView] = useState<MintBotView>();
   const [cached, setCached] = useState<MintBotCachedHistory>();
   const displayed = view ?? cached;
@@ -491,12 +494,12 @@ export function MintBotWindow({visible=true,embedded=false}:{visible?:boolean;em
   const replyCount = view?.replyCount;
   useEffect(()=>{
     const update=(shown:boolean)=>{void api.desktopCompanion?.chatVisible?.(shown).catch(()=>{});};
-    const sync=()=>update(visible&&!panel&&document.hasFocus()&&!document.hidden);
+    const sync=()=>update(visible&&!panel&&!packageOpen&&document.hasFocus()&&!document.hidden);
     sync();window.addEventListener("focus",sync);window.addEventListener("blur",sync);document.addEventListener("visibilitychange",sync);
     return ()=>{window.removeEventListener("focus",sync);window.removeEventListener("blur",sync);document.removeEventListener("visibilitychange",sync);update(false);};
-  },[api,visible,panel]);
+  },[api,visible,panel,packageOpen]);
   const markVisibleReplies = useCallback(() => {
-    if (!visible || !generation || !replyCount || panel || !followLatest.current || !document.hasFocus() || document.hidden) return;
+    if (!visible || !generation || !replyCount || panel || packageOpen || !followLatest.current || !document.hasFocus() || document.hidden) return;
     const list = messages.current;
     if (!list || list.scrollHeight - list.scrollTop - list.clientHeight >= 48) return;
     if (acknowledged.current?.generation === generation && acknowledged.current.count >= replyCount) return;
@@ -505,7 +508,7 @@ export function MintBotWindow({visible=true,embedded=false}:{visible?:boolean;em
         acknowledged.current = { generation, count: replyCount };
       }
     }).catch(console.error);
-  },[api,generation,panel,replyCount,visible]);
+  },[api,generation,panel,replyCount,visible,packageOpen]);
   // Sending is a delivery status on the outgoing bubble. Only the host knows
   // whether MiBo has actually started work (including work from another device).
   const continuousChat = view?.supportsContinuousChat === true;
@@ -963,17 +966,18 @@ export function MintBotWindow({visible=true,embedded=false}:{visible?:boolean;em
         await refreshView.current?.(true);
       } : undefined;
   if (showSetup) {
-    return <main className="mintbot-window" aria-label={name}>
+    return <PackageHost link={link} live={false} visible={visible} onOpenChange={setPackageOpen}><main className="mintbot-window" aria-label={name}>
       <header className="tabbar-v3 mintbot-header">
-        {link?.state==="offline" && papers && <div className="mintbot-header-actions no-drag">
+        {link?.state==="offline" && (papers||link.deviceId) && <div className="mintbot-header-actions no-drag">
           <MiBoMore active={visible} state={extensions} onOpen={setPanel}/>
         </div>}
         <WindowControls includeLinux={!embedded} />
       </header>
       <MintBotSetup style={displayProfile?.style ?? companion?.style} onOpenConnection={embedded ? ()=>openMiBoSettings("host") : undefined} offline={link.state === "offline"} paused={link.paused} recovery={link.recovery} canRestartService={link.canRestartService} />
-    </main>;
+    </main></PackageHost>;
   }
   return (
+    <PackageHost link={link} live={!!view} directory={view?.pluginDirectory} visible={visible} onOpenChange={setPackageOpen}>
     <main className="mintbot-window" aria-label={name} onFocus={noteActivity} onPointerDown={noteActivity} onWheel={noteActivity}>
       <header className="tabbar-v3 mintbot-header">
         {showingSettings && <button type="button" className="sb-menu-btn mintbot-settings-back no-drag"
@@ -1173,7 +1177,8 @@ export function MintBotWindow({visible=true,embedded=false}:{visible?:boolean;em
                   }}
                 />
                 <div className="composer-send-controls flex shrink-0 items-center gap-1 self-end">
-                  <VoiceInputButton active={!!view && !panel} owner={miboDraftKey+":"+(generation??"")} control={dictationControl} onPhaseChange={setVoicePhase} onReadyToSend={()=>void send()} onStart={voiceInsertion.begin} onText={(text) => {
+                  <PackageActions slot="mibo.composer.actions" context={{text:input}}/>
+                  <VoiceInputButton active={!!view && !panel && !packageOpen} owner={miboDraftKey+":"+(generation??"")} control={dictationControl} onPhaseChange={setVoicePhase} onReadyToSend={()=>void send()} onStart={voiceInsertion.begin} onText={(text) => {
                     voiceInsertion.insert(text);
                     noteActivity();
                   }} />
@@ -1198,5 +1203,6 @@ export function MintBotWindow({visible=true,embedded=false}:{visible?:boolean;em
             onChooseStyle={chooseStyle} onPreview={openSentImage}/>}/>}
       </div>
     </main>
+    </PackageHost>
   );
 }
