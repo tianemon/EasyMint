@@ -38,6 +38,7 @@ export function installBridge(platform,screen, goSetup, onPaired) {
   const sshProfiles=[];
   const savedHosts=new Map(connected?[[link.instanceId,{instanceId:link.instanceId,address:host}]]:[]);
   const local={enabled:false,instanceId:link.instanceId,deviceId:current};
+  const extensions={notes:true,journal:true};
   let view={profile,generation:'demo-generation',sequence:1,replyCount:0,hasOlder:false,busy:false,messages:[],target:null,draftAttachments:[]};
   function changeView(data) {view={...view,...data,sequence:view.sequence+1};show(changes);}
   let topic, topicMessages=[], serial=0, taskMode=false, taskTimer=0, taskProgressTimer=0, changeState='applied';
@@ -63,10 +64,11 @@ export function installBridge(platform,screen, goSetup, onPaired) {
       return {...appIcon};
     },onChange:listener=>on(iconChanges,listener)}},
     mintBot:{petPreviewAsset,...chatAppearanceFixture(profile.style),
-      paper:paperSample(()=>show(changes),text=>append(addMessage('user',text))),
+      paper:paperSample(()=>show(changes),text=>append(addMessage('user',text)),extensions),
+      setExtension:async({id,enabled})=>{extensions[id]=enabled;changeView({paperChange:String(view.sequence+1)});return enabled;},
       saveAppearance:async style=>{profile.style=style;changeView({profile});return style;},
       availability:async()=>({enabled:true,generation:view.generation,revision:view.sequence,link:connected?link:{state:'unconfigured'}}), profile:async()=>profile, open:async()=>window.dispatchEvent(new CustomEvent('em-demo',{detail:'mibo'})),
-      view:async()=>({...view,paperVersion:1}), onChange:listener=>on(changes,listener), onDevicesChanged:listener=>on(deviceChanges,listener),
+      view:async()=>({...view,paperVersion:1,extensions:{...extensions}}), onChange:listener=>on(changes,listener), onDevicesChanged:listener=>on(deviceChanges,listener),
       markRead:async()=>true, unread:async()=>0,
       // MintBotSetup 用它判断「让 Mint 帮我配置 MiBo」主按钮是否出现（typeof === "function"）
       openSetupChat:async()=>goSetup?.(),

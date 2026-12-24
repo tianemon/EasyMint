@@ -133,6 +133,7 @@ export function install(scene, demo) {
     supportsMessageReply: true,
     supportsTodos: true,
     paperVersion: 1,
+    extensions: { notes: true, journal: true },
   };
   const status = {
     enabled: true,
@@ -429,7 +430,13 @@ export function install(scene, demo) {
   const ssh={enabled:false,profiles:[]};
   const schedules=[];
   const handlers = {
-    "mintBot.paper": paperSample(()=>fire("mintBot.onChange"),text=>reply(text,"已收到这段笔记。这是离线示例。")),
+    "mintBot.paper": paperSample(()=>fire("mintBot.onChange"),text=>reply(text,"已收到这段笔记。这是离线示例。"),view.extensions),
+    "mintBot.setExtension":({id, enabled})=>{
+      view.extensions[id] = enabled;
+      view.paperChange = String(++view.sequence);
+      fire("mintBot.onChange");
+      return enabled;
+    },
     "mintBot.listTodos":()=>[],
     "scheduledTasks.list":()=>schedules,
     "scheduledTasks.options":()=>({projects:[{id:project.id,path:project.path,name:project.name}],models:[]}),

@@ -31,6 +31,7 @@ const sources = [
   "assets/mibo-line-avatars",
   "app/renderer",
   "app/shared",
+  "app/extensions",
   "resources/visual-design",
   "app/main/services/chat-diagram-renderer.ts",
 ];

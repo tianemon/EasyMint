@@ -85,9 +85,10 @@ export async function pairWithMiBo() {
     fingerprint: "example",
   };
 }
+const extensions={notes:true,journal:true};
 const paper=paperSample(()=>event?.onEvent({channel:"mintbot:changed"}),text=>{
   messages.push({role:"user",text,ref:"q"+sequence++,timestamp:Date.now()});
-});
+},extensions);
 export class MiBoLink {
   constructor(pairing) {
     this.pairing = pairing;
@@ -118,6 +119,13 @@ export class MiBoLink {
     };
   }
   async rpc(method, args) {
+    if (method === "set-extension") {
+      const {id,enabled}=args[0];
+      extensions[id]=enabled;
+      sequence++;
+      event?.onEvent({channel:"mintbot:changed"});
+      return enabled;
+    }
     if (method === "paper") return paper(args[0]);
     if (method === "list-todos") return [];
     if (method === "unread") return 0;
@@ -143,7 +151,7 @@ export class MiBoLink {
         target: null,
         busy: false,
         supportsTodos: true,
-        paperVersion: 1,
+        paperVersion: 1, extensions: {...extensions}, paperChange:String(sequence),
         supportsMessageReply: true,
         supportsContinuousChat: true,
         messages: [...messages],

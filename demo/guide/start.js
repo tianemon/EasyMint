@@ -114,7 +114,7 @@ async function ready() {
     controller.fire("mintBot.onWorkspaceView", true);
   if (scene === "notes" || scene === "journal") {
     (await wait(".mintbot-header button[aria-label='更多']")).click();
-    (await wait(".mibo-more-grid button:"+(scene==="notes"?"first":"last")+"-child")).click();
+    (await wait(".mibo-more-grid .mibo-feature-tile:nth-child("+(scene==="notes"?1:2)+")")).click();
     if(scene==="notes") (await wait(".pp-list-row")).click();
     else {
       (await wait(".pp-books article button")).click();

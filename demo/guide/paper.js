@@ -1,5 +1,5 @@
 // Transport-only fixture for the desktop tour and the Android stage.
-export function paperSample(changed, post) {
+export function paperSample(changed, post, extensions) {
   let ordinal = 0;
   const key = () => "1e1e8b0d-121e-4368-8ed0-" + String(++ordinal).padStart(12, "0");
   const library = key(),
@@ -124,7 +124,7 @@ export function paperSample(changed, post) {
   return (input) => {
     switch (input.action) {
       case "hello":
-        return { library, cursor: revisions.length, agent, settingsRev };
+        return { library, cursor: revisions.length, extensions: extensions && { ...extensions }, agent, settingsRev };
       case "pull":
         return {
           entries: revisions.slice(input.since),
@@ -134,7 +134,7 @@ export function paperSample(changed, post) {
         };
       case "preferences":
         agent = input.agent;
-        return { library, cursor: revisions.length, agent, settingsRev: ++settingsRev };
+        return { library, cursor: revisions.length, extensions: extensions && { ...extensions }, agent, settingsRev: ++settingsRev };
       case "save": {
         const { id, base, doc } = input.edit;
         const entry = write(id, doc, base + 1);
