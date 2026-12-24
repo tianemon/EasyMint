@@ -46,6 +46,7 @@ export function MiBoMore({ active, onOpen, state, toggle }: {
         aria-haspopup="dialog"
         aria-controls={open ? id : undefined}
         onClick={(event) => {
+          if (!open && !visible.length) manage(true);
           setOpen((value) => !value);
           if (event.detail === 0) requestAnimationFrame(() => panel.current?.querySelector("button")?.focus());
         }}
