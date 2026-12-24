@@ -177,7 +177,7 @@ try {
   writeFileSync(
     path.join(out, "sources.json"),
     JSON.stringify(
-      { desktop: "v" + release, revision, android: versions.android },
+      { desktop: "v" + release, rendererRef: version, revision, android: versions.android },
       null,
       2,
     ) + "\n",

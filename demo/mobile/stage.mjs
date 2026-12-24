@@ -29,7 +29,7 @@ if (existsSync(src)) throw Error("Staging directory already exists");
 const modules = path.join(mobile, "node_modules"),
   exe = path.join(modules, "expo/bin/cli");
 if (!existsSync(exe)) throw Error("Install EasyMintMobile dependencies first");
-const ref = process.env.EM_MOBILE_REF || versions.android;
+const ref = process.env.EM_MOBILE_REF || (process.argv.includes("--paper") ? versions.androidPaper : versions.android);
 const git = (args) =>
   execFileSync("git", args, { cwd: mobile, maxBuffer: 96 * 1024 * 1024 });
 const sha = git([
@@ -62,6 +62,7 @@ for (const f of ["fixture.js", "sensor.js", "metro.config.cjs"])
     path.join(import.meta.dirname, f),
     path.join(src, path.basename(f)),
   );
+copyFileSync(path.join(import.meta.dirname,"../guide/paper.js"),path.join(src,"paper.js"));
 const scenario = process.argv.includes("--gufa") ? "gufa" : "bakery";
 const sample = JSON.parse(
   readFileSync(

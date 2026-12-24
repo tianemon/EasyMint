@@ -1,5 +1,6 @@
 {
   "desktop": "v1.11.1",
-  "revision": "a09f465f6035cbd545ab997c8773f7e88e107cbe",
+  "rendererRef": "7da347b60f11f803d174ce4129a03f87892fb8b5",
+  "revision": "7da347b60f11f803d174ce4129a03f87892fb8b5",
   "android": "v0.4.3"
 }

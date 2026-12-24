@@ -14,7 +14,8 @@ export default defineConfig({
       const patched=code.replace(/(<ChatTextarea\b[^>]*?)\sautoFocus(?=\s|\/?>)/u,'$1');
       if (patched!==code) return {code:patched,map:null};
     },
-    resolveId(id) {
+    resolveId(id,importer) {
+      if(id==='./replica' && importer?.endsWith('/components/paper/desktop.ts'))return path.join(root,'guide/paper-replica.js');
       if (/\/voice-capture$/.test(id)) return path.join(root,'voice-source.ts');
       if (/\/diff-highlight$/.test(id)) return '\0demo-diff-highlight';
       if (/\/PdfReader$/.test(id)) return '\0demo-pdf';

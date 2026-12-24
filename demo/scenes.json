@@ -24,6 +24,24 @@
     "duration": 14500
   },
   {
+    "id": "notes",
+    "label": "云笔记",
+    "icon": "NotebookPen",
+    "group": "可互动",
+    "hint": "打开周末采购清单，勾掉一项，或把一段文字交给 MiBo。演示只保存在当前页面。",
+    "duration": 15500,
+    "guide": true
+  },
+  {
+    "id": "journal",
+    "label": "手账",
+    "icon": "BookHeart",
+    "group": "可互动",
+    "hint": "试贴一张留言里的小太阳，拖动、拆开或撤销。这里使用离线示例图层。",
+    "duration": 16000,
+    "guide": true
+  },
+  {
     "id": "report",
     "label": "古法改版",
     "icon": "Columns2",

@@ -2,7 +2,7 @@ const assert = require("node:assert/strict");
 const { chromium } = require(process.env.EM_PLAYWRIGHT_MODULE || "playwright-core");
 (async () => {
   const base = process.env.EM_DEMO_URL;
-  const { desktop } = await fetch(new URL("demo/sources.json", base)).then((res) => res.json());
+  const { desktop, rendererRef = desktop } = await fetch(new URL("demo/sources.json", base)).then((res) => res.json());
   if (!process.env.EM_TEST_IMAGE_MODELS && ["v1.10.2", "v1.10.3", "v1.10.4","v1.11.0"].includes(desktop)) return;
   const browser = await chromium.launch({ executablePath: process.env.EM_CHROME });
   try {
@@ -16,7 +16,7 @@ const { chromium } = require(process.env.EM_PLAYWRIGHT_MODULE || "playwright-cor
     assert.equal(await page.locator("canvas.generation-dots").count(), 0);
     assert.equal(await page.locator(".mibo-delivery-card").count(), 0);
     await photo.click();
-    if (desktop === "v1.11.1" && !process.env.EM_TEST_IMAGE_MODELS) {
+    if (rendererRef === "v1.11.1" && !process.env.EM_TEST_IMAGE_MODELS) {
       await page.locator("[role=dialog] img.em-asset-image").waitFor();
     } else {
       const viewer = page.locator('[role="dialog"].modal-overlay');

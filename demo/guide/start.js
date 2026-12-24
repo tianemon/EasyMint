@@ -110,8 +110,17 @@ async function ready() {
     await wait(".session-item").then((b) => b.click());
     await wait(".msg-bubble-user");
   }
-  if (["setup", "connected", "dispatch"].includes(scene))
+  if (["setup", "connected", "dispatch", "notes", "journal"].includes(scene))
     controller.fire("mintBot.onWorkspaceView", true);
+  if (scene === "notes" || scene === "journal") {
+    (await wait(".mintbot-header button[aria-label='更多']")).click();
+    (await wait(".mibo-more-grid button:"+(scene==="notes"?"first":"last")+"-child")).click();
+    if(scene==="notes") (await wait(".pp-list-row")).click();
+    else {
+      (await wait(".pp-books article button")).click();
+      (await wait(".pp-books article button[aria-label='冬日阳光']")).click();
+    }
+  }
   if (["devices", "host", "botpair"].includes(scene))
     window.dispatchEvent(
       new CustomEvent("em:open-mibo-settings", {

@@ -2,7 +2,7 @@ const assert = require("node:assert/strict");
 const { chromium } = require(process.env.EM_PLAYWRIGHT_MODULE || "playwright-core");
 (async () => {
   const base = process.env.EM_DEMO_URL || "http://127.0.0.1:8794/";
-  const { desktop } = await fetch(new URL("demo/sources.json", base)).then((r) => r.json());
+  const { desktop, rendererRef = desktop } = await fetch(new URL("demo/sources.json", base)).then((r) => r.json());
   if (!process.env.EM_TEST_IMAGE_MODELS && ["v1.10.2", "v1.10.3", "v1.10.4"].includes(desktop)) {
     console.log("SKIP image provider settings on the previous public renderer");
     return;
@@ -221,7 +221,7 @@ const { chromium } = require(process.env.EM_PLAYWRIGHT_MODULE || "playwright-cor
           width === 390 ? "dark" : "light",
         );
         assert.ok(contrast >= 4.5, "user bubble contrast " + contrast);
-        if (desktop !== "v1.11.1" || process.env.EM_TEST_IMAGE_MODELS) {
+        if (rendererRef !== "v1.11.1" || process.env.EM_TEST_IMAGE_MODELS) {
           const background = await bubble.evaluate(element => getComputedStyle(element).backgroundColor);
           assert.equal(background, width === 390 ? "rgb(2, 37, 59)" : "rgb(227, 241, 251)");
         }

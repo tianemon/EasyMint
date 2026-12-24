@@ -1,3 +1,4 @@
+import { paperSample } from "./paper";
 import { petPreviewAsset } from "./pet";
 import { chatAppearanceFixture } from "./chat-appearance";
 import { responses } from "./responses.js";
@@ -130,6 +131,8 @@ export function install(scene, demo) {
     target: null,
     draftAttachments: [],
     supportsMessageReply: true,
+    supportsTodos: true,
+    paperVersion: 1,
   };
   const status = {
     enabled: true,
@@ -426,6 +429,8 @@ export function install(scene, demo) {
   const ssh={enabled:false,profiles:[]};
   const schedules=[];
   const handlers = {
+    "mintBot.paper": paperSample(()=>fire("mintBot.onChange"),text=>reply(text,"已收到这段笔记。这是离线示例。")),
+    "mintBot.listTodos":()=>[],
     "scheduledTasks.list":()=>schedules,
     "scheduledTasks.options":()=>({projects:[{id:project.id,path:project.path,name:project.name}],models:[]}),
     "scheduledTasks.update":({action,id,input})=>{

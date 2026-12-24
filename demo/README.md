@@ -14,6 +14,8 @@ npm --prefix demo run serve
 
 MiBo 私聊生图演示使用 `demo/guide.html?scene=dispatch&sample=image`，可查看等待动效、成图预览，并在设置里切换独立配置和 EasyMint 配置。
 
+MiBo 的「更多」提供 `demo/guide.html?scene=notes` 和 `demo/guide.html?scene=journal`。两页从实际聊天顶部进入，使用[同一份演示回执](guide/paper.js)和内存副本，可演示清单、提醒、局部留言、试贴与撤销。手机离线编辑器由桌面仓库的 `node scripts/build-mibo-paper.mjs` 生成，默认输出到同级 EasyMintMobile，传 `--check` 校验编辑器和同步代码。桌面取材锁定到引入手账的源码提交，手机用 `mobile:stage -- --paper` 选择 `androidPaper` 对应提交，沿用离线配对流程。旧手机原帧仍按原取材版本复现。
+
 生图过程演示使用 `demo/guide.html?scene=compose&sample=image`，在完整对话里发送消息，查看随机点阵、成图和全屏预览。等待画布固定为桌面 320×180、手机 108×192，空间不足时等比缩小。每次调用随机选择椭圆、扫光、扇面或轻弧，同一次等待不换样式。只返回本地品牌示例图，不请求模型。`verify-image-generation.cjs` 检查普通动画与减少动态效果两种状态。
 
 当前手机接力示例使用 Android 0.4.3 的整页原帧。古法对比属于已交付成片的历史素材，使用当时的 Android 0.4.1 原帧。桌面场景支持 `theme=light`、`theme=dark` 或 `theme=auto`，复用产品自身主题状态和配色。只读样板也包含当前设置页面。

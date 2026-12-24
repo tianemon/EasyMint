@@ -1,3 +1,4 @@
+import {paperSample} from "./guide/paper";
 import {petPreviewAsset} from './guide/pet';
 import {chatAppearanceFixture} from './guide/chat-appearance';
 import energyImage from './app/renderer/src/assets/mibo/energy-idle.png';
@@ -62,9 +63,10 @@ export function installBridge(platform,screen, goSetup, onPaired) {
       return {...appIcon};
     },onChange:listener=>on(iconChanges,listener)}},
     mintBot:{petPreviewAsset,...chatAppearanceFixture(profile.style),
+      paper:paperSample(()=>show(changes),text=>append(addMessage('user',text))),
       saveAppearance:async style=>{profile.style=style;changeView({profile});return style;},
       availability:async()=>({enabled:true,generation:view.generation,revision:view.sequence,link:connected?link:{state:'unconfigured'}}), profile:async()=>profile, open:async()=>window.dispatchEvent(new CustomEvent('em-demo',{detail:'mibo'})),
-      view:async()=>view, onChange:listener=>on(changes,listener), onDevicesChanged:listener=>on(deviceChanges,listener),
+      view:async()=>({...view,paperVersion:1}), onChange:listener=>on(changes,listener), onDevicesChanged:listener=>on(deviceChanges,listener),
       markRead:async()=>true, unread:async()=>0,
       // MintBotSetup 用它判断「让 Mint 帮我配置 MiBo」主按钮是否出现（typeof === "function"）
       openSetupChat:async()=>goSetup?.(),

@@ -1,3 +1,4 @@
+import { paperSample } from "./paper";
 // Only the test transport and scan event are replaced. The Expo entry, App, screens,
 // view models, navigation, UI resources and typography all come from the mobile tag.
 const demo = require("./sample.json");
@@ -84,6 +85,9 @@ export async function pairWithMiBo() {
     fingerprint: "example",
   };
 }
+const paper=paperSample(()=>event?.onEvent({channel:"mintbot:changed"}),text=>{
+  messages.push({role:"user",text,ref:"q"+sequence++,timestamp:Date.now()});
+});
 export class MiBoLink {
   constructor(pairing) {
     this.pairing = pairing;
@@ -114,6 +118,8 @@ export class MiBoLink {
     };
   }
   async rpc(method, args) {
+    if (method === "paper") return paper(args[0]);
+    if (method === "list-todos") return [];
     if (method === "unread") return 0;
     if (method === "add-attachments" && demo.delivery) {
       const [{ name, type, data }] = args[0];
@@ -137,6 +143,7 @@ export class MiBoLink {
         target: null,
         busy: false,
         supportsTodos: true,
+        paperVersion: 1,
         supportsMessageReply: true,
         supportsContinuousChat: true,
         messages: [...messages],
