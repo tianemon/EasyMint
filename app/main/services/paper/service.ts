@@ -2,7 +2,8 @@ import { z } from "zod";
 import { createHash, randomUUID } from "node:crypto";
 import { open } from "node:fs/promises";
 import type { MiBoFileReceipt } from "../mibo-file-store";
-import { partSize } from "../../../shared/paper/model";
+import { featureState, type FeatureId } from "../../../shared/mibo-features";
+import { paperSection, partSize } from "../../../shared/paper/model";
 import type { Job, Submission, Timing } from "../../../shared/paper/model";
 import type { ScheduledTask } from "../../../shared/scheduled-tasks";
 import type { ScheduledTasks } from "../schedule/service";
@@ -24,6 +25,7 @@ interface Options {
   inputs: MintBotInputs;
   generation: string;
   schedules?: ScheduledTasks;
+  enabled?: (id: FeatureId) => boolean;
   scheduling: () => boolean;
   changed: () => void;
   paint: (id: string, prompt: string, tool: ToolDefinition, signal: AbortSignal) => Promise<void>;
@@ -39,6 +41,9 @@ export class PaperService {
   private initialized = false;
   constructor(private readonly options: Options) {}
 
+  private requireExtension(id: FeatureId) {
+    if (this.options.enabled?.(id) === false) throw new Error(id === "notes" ? "笔记扩展已关闭。" : "手账扩展已关闭。");
+  }
   private withPlan(job: Job): Job {
     if (!job.plan) return job;
     const task = this.options.schedules?.read(job.plan.id, this.options.generation, 0, "status")?.task;
@@ -100,6 +105,7 @@ export class PaperService {
     if (request.generation !== generation) throw new Error("MiBo 会话已切换，请重新提交。");
     const current = store.read(request.page);
     if (!current || current.doc.trashed) throw new Error("来源已移除。");
+    this.requireExtension(paperSection(current.doc));
     const { data, id } = request;
     const { job, fresh } = store.reserve(request, scope.device);
     if (!fresh && (job.status !== "running" || data.kind === "draw")) return this.withPlan(job);
@@ -111,6 +117,7 @@ export class PaperService {
         const controller = new AbortController();
         const check = () => {
           controller.signal.throwIfAborted();
+          this.requireExtension("journal");
           scope.guard();
           const row = store.read(job.page);
           if (!row || row.doc.trashed || row.doc.kind !== "sheet") throw new Error("手账页已移除。");
@@ -170,21 +177,33 @@ export class PaperService {
       store.interruptDrawing();
       this.initialized = true;
     }
-    const hello = store.hello();
+    const extensions = featureState(this.options.enabled ?? (() => true));
+    const hello = { ...store.hello(), extensions };
     if (query.action === "hello") return hello;
     if (z.object({ library: z.uuid() }).parse(raw).library !== hello.library) throw new Error("原资料库已切换。");
+    if (query.action === "jobs" || query.action === "previous") {
+      const row = store.read(query.action === "jobs" ? query.page : query.id);
+      if (row) this.requireExtension(paperSection(row.doc));
+    }
+    if (!extensions.notes && !extensions.journal && query.action !== "pull" && query.action !== "cancel") {
+      throw new Error("笔记与手账扩展已关闭。");
+    }
     switch (query.action) {
-      case "pull":
-        return store.pull(query.since, query.until);
+      case "pull": {
+        const feed = store.pull(query.since, query.until);
+        return { ...feed, extensions, entries: feed.entries.filter(entry => extensions[paperSection(entry.doc)]) };
+      }
       case "save": {
+        this.requireExtension(paperSection(query.edit.doc));
         const result = store.save(query.edit);
         if (result.ok) changed();
         return result;
       }
       case "preferences": {
+        this.requireExtension("notes");
         const next = store.preferences(query.agent, query.rev);
         changed();
-        return next;
+        return { ...next, extensions };
       }
       case "asset-get":
         return store.getAsset(query.id, query.offset);
@@ -207,6 +226,7 @@ export class PaperService {
         return this.finish({ ...current, status: "cancelled" });
       }
       case "plan": {
+        this.requireExtension("notes");
         const job = store.job(query.id)?.job;
         if (!job?.plan || !schedules || schedules.originRequest(job.plan.id, generation) !== job.id)
           throw new Error("找不到这篇笔记的计划。");

@@ -1,12 +1,12 @@
 import { useEffect, useId, useMemo, useState, type ReactNode, type Ref } from "react";
 import type { Box, Layer, Sheet } from "@shared/paper/model";
-import { fetchFile, usePaper } from "./common";
-import maid from "../../../../../assets/mibo-line-avatars/maid-open.svg?raw";
-import teacher from "../../../../../assets/mibo-line-avatars/teacher-open.svg?raw";
-import builder from "../../../../../assets/mibo-line-avatars/builder-open.svg?raw";
-import catgirl from "../../../../../assets/mibo-line-avatars/catgirl-open.svg?raw";
-import energy from "../../../../../assets/mibo-line-avatars/energy-open.svg?raw";
-import overtime from "../../../../../assets/mibo-line-avatars/overtime-open.svg?raw";
+import { fetchFile, usePaper } from "../../../renderer/src/components/paper/common";
+import maid from "../../../../assets/mibo-line-avatars/maid-open.svg?raw";
+import teacher from "../../../../assets/mibo-line-avatars/teacher-open.svg?raw";
+import builder from "../../../../assets/mibo-line-avatars/builder-open.svg?raw";
+import catgirl from "../../../../assets/mibo-line-avatars/catgirl-open.svg?raw";
+import energy from "../../../../assets/mibo-line-avatars/energy-open.svg?raw";
+import overtime from "../../../../assets/mibo-line-avatars/overtime-open.svg?raw";
 
 export const avatars = { maid, teacher, builder, catgirl, energy, overtime };
 const portrait = (key?: string) =>
@@ -96,15 +96,29 @@ const fonts = {
   mono: "ui-monospace,monospace",
 };
 function Writing({ layer, box }: { layer: Layer; box: Box }) {
-  const size = layer.size ?? Math.min(box.h * 0.67, Math.max(17, box.w / 9));
+  const requested = layer.size ?? Math.min(box.h * 0.67, Math.max(17, box.w / 9));
   const font = fonts[layer.font ?? "pen"];
-  const lines = useMemo(() => wrap(layer.text ?? "", box.w, size + "px " + font), [layer.text, box.w, size, font]);
+  const { size, lines } = useMemo(() => {
+    const fit = (size: number) => ({ size, lines: wrap(layer.text ?? "", box.w, size + "px " + font) });
+    const initial = fit(requested);
+    // Keep the chosen size in the document. Only fit the caption within a
+    // fixed decoration. Free text can be resized explicitly by the author.
+    if (layer.kind === "text" || initial.lines.length * requested * 1.25 <= box.h + 1) return initial;
+    let best = fit(requested * 0.6);
+    let high = requested;
+    for (let i = 0; i < 7; i++) {
+      const candidate = fit((best.size + high) / 2);
+      if (candidate.lines.length * candidate.size * 1.25 <= box.h) best = candidate;
+      else high = candidate.size;
+    }
+    return best;
+  }, [layer.kind, layer.text, box.w, box.h, requested, font]);
   const align = layer.align ?? (layer.kind === "text" ? "left" : "center");
   const x = box.x + (align === "left" ? 0 : align === "right" ? box.w : box.w / 2);
   return (
     <text
-      data-overflow={lines.length * size * 1.25 > box.h + 1 || undefined}
-      fill={layer.ink ?? "#46382e"}
+      data-overflow={((lines.length - 1) * 1.25 + 1.12) * size > box.h + 1 || undefined}
+      fill={layer.ink ?? (layer.kind === "text" ? layer.color : undefined) ?? "#46382e"}
       fontSize={size}
       fontFamily={font}
       textAnchor={align === "left" ? "start" : align === "center" ? "middle" : "end"}

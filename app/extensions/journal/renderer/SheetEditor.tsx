@@ -46,7 +46,7 @@ import {
   useDraft,
   useJobs,
   usePaper,
-} from "./common";
+} from "../../../renderer/src/components/paper/common";
 import { exportArt } from "./Artwork";
 import { Canvas, type Mode } from "./Canvas";
 import { Background, DrawBar, Layers, MarkEditor, Materials, Properties } from "./JournalTools";
@@ -375,9 +375,10 @@ export function SheetEditor({
               ))}
             </div>
           )}
-          {overflow && <small className="pp-message">{w.overflow}</small>}
+
         </>
       )}
+      {!clean && !before && overflow && <small className="pp-message">{w.overflow}</small>}
       <Canvas
         sheet={sheet}
         mode={mode}

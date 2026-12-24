@@ -202,7 +202,9 @@ async function openTopicFixture(home:string, schedules?: ScheduledTasks, complet
 it("uses the same Pi tools for note follow-ups and enforces live access before writes",async()=>{
   const home=mkdtempSync(path.join(os.tmpdir(),"mibo-note-turn-"));
   try{
-    const {ipc,faux,inputs}=await openTopicFixture(home,undefined,undefined,undefined,randomUUID());
+    const features = { notes: true, journal: false };
+    const {ipc,faux,inputs}=await openTopicFixture(home,undefined,undefined,undefined,randomUUID(),
+      undefined,undefined,undefined,false,features);
     const {library}=await ipc("paper",{action:"hello"}) as {library:string};
     await ipc("paper",{action:"preferences",library,agent:true,rev:0});
     const id=randomUUID(),itemId=randomUUID();
@@ -234,6 +236,16 @@ it("uses the same Pi tools for note follow-ups and enforces live access before w
     expect(new Set(schemas).size).toBe(1);
     expect(await ipc("paper",{action:"pull",library,since:0})).toMatchObject({entries:[{rev:4,
       doc:{body:{content:[{content:[{attrs:{checked:false}}]}]}}}]});
+    features.notes = false;
+    let after = "";
+    faux.setResponses([async context => {
+      after = await wireToolPrefix(context);
+      return fauxAssistantMessage("笔记已关闭");
+    }]);
+    await ipc("send",{requestId:randomUUID(),text:"翻翻上回的清单"});
+    await vi.waitFor(()=>expect(inputs.pending()).toBe(false));
+    expect(after).not.toBe("");
+    expect(after).not.toContain("mibo_notes");
   }finally{
     await fixture.pause?.(true);fixture.handlers.clear();vi.unstubAllEnvs();
     rmSync(home,{recursive:true,force:true});

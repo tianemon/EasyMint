@@ -42,7 +42,7 @@ import {
   useDraft,
   usePaper,
   type Jump,
-} from "./common";
+} from "../../../renderer/src/components/paper/common";
 import { fileNode, RichEditor, selectedText } from "./RichEditor";
 import { NoteActions } from "./NoteActions";
 

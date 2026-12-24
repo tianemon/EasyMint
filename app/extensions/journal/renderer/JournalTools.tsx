@@ -29,8 +29,8 @@ import {
 } from "lucide-react";
 import type { Annotation, Layer, Motif, Sheet } from "@shared/paper/model";
 import { papers } from "@shared/paper/model";
-import { avatars } from "./Artwork";
-import { Btn, Dialog, Picker, Toggle, storeFile, uid, usePaper } from "./common";
+import { avatars, LayerArt } from "./Artwork";
+import { Btn, Dialog, Picker, Toggle, storeFile, uid, usePaper } from "../../../renderer/src/components/paper/common";
 import type { Mode } from "./Canvas";
 import { copyLayer, readyLayer } from "./geometry";
 
@@ -152,9 +152,14 @@ export function DrawBar({
 export function Properties({ item, save, close }: { item: Layer; save: (layer: Layer) => void; close: () => void }) {
   const { words: w } = usePaper();
   const [draft, set] = useState(item);
-  const [tone, setTone] = useState<"color" | "ink" | "accent">(
-    item.kind === "text" || item.kind === "path" ? "ink" : "color",
-  );
+  const tones = (["color", "ink", "accent"] as const).filter(tone => {
+    if (tone === "ink") return item.kind !== "tape";
+    if (tone === "accent") return ["sun", "flower", "memo", "frame", "tape", "ticket"].includes(item.kind);
+    return !["text", "stamp", "rain", "dots"].includes(item.kind);
+  });
+  const [tone, setTone] = useState<"color" | "ink" | "accent">(item.kind === "path" ? "ink" : tones[0]!);
+  const outline = ["path", "rect", "ellipse", "stamp", "star", "moon", "sun", "heart", "leaf", "flower"].includes(item.kind);
+  const pad = Math.hypot(draft.w, draft.h) * 0.55;
   const put = (patch: Partial<Layer>) => set((d) => ({ ...d, ...patch }));
   const text = ["text", "stamp", "ticket", "memo", "frame"].includes(item.kind);
   const step = (
@@ -182,6 +187,10 @@ export function Properties({ item, save, close }: { item: Layer; save: (layer: L
   return (
     <Dialog title={w.edit} close={close}>
       <div className="pp-stack">
+        <svg className="pp-prop-preview" aria-hidden="true"
+          viewBox={[draft.w/2-pad,draft.h/2-pad,2*pad,2*pad].join(" ")}>
+          <LayerArt item={{ ...draft, x: 0, y: 0 }} />
+        </svg>
         {text && (
           <>
             <textarea
@@ -258,15 +267,15 @@ export function Properties({ item, save, close }: { item: Layer; save: (layer: L
         {!["photo", "mibo", "group"].includes(draft.kind) && (
           <>
             <div className="pp-row">
-              {(["color", "ink", "accent"] as const).map((key) => (
-                <Btn key={key} small label={w[key]} active={tone === key} onClick={() => setTone(key)} />
+              {tones.map((key) => (
+                <Btn key={key} small label={key === "ink" && text ? w.textColor : w[key]} active={tone === key} onClick={() => setTone(key)} />
               ))}
             </div>
             <Swatches value={draft[tone] ?? "#533a2e"} change={(color) => put({ [tone]: color })} />
           </>
         )}
         {["rain", "dots"].includes(item.kind) && step(w.density, "amount", 0.45, 0, 1, 0.01)}
-        {item.kind === "path" && step(w.weight, "weight", 3, 0, 64)}
+        {outline && step(w.weight, "weight", item.kind === "path" ? 3 : Math.min(item.w,item.h)*0.025, 0, Math.max(64, item.weight ?? 0), 0.5)}
         {step(w.rotate, "angle", 0, -180, 180)}
         {step(w.opacity, "alpha", 1, 0.05, 1, 0.01)}
         <Btn

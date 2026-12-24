@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState, type PointerEvent, type RefObject } from "react";
 import { Maximize, Minus, Plus } from "lucide-react";
 import type { Annotation, Box, Layer, Sheet } from "@shared/paper/model";
-import { Btn, uid, usePaper } from "./common";
+import { Btn, uid, usePaper } from "../../../renderer/src/components/paper/common";
 import { Art, LayerArt, transform } from "./Artwork";
 import { bounds, inside, markAt, middle, pathFor, type Point } from "./geometry";
 

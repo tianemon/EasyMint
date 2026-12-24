@@ -46,7 +46,7 @@ const port: PaperPort = {
   },
   command: request,
 };
-const onChat = () => send({ type: "close" });
+const onChat = () => send({ type: "chat" });
 const saveFile = async (name: string, blob: Blob) => {
   const data = await new Promise<string>((resolve, reject) => {
     const reader = new FileReader();
@@ -90,7 +90,7 @@ window.receivePaper = (message) => {
       theme(message.appearance);
       break;
     case "back":
-      if (!back.current?.()) onChat();
+      if (!back.current?.()) send({ type: "close" });
       break;
     case "result": {
       const handler = pending.get(message.id);

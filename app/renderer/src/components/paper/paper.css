@@ -749,6 +749,13 @@
   height: 45px;
   display: block;
 }
+.pp-prop-preview {
+  display: block;
+  width: 100%;
+  height: clamp(76px, 16dvh, 154px);
+  background: var(--pp-soft);
+  border-radius: var(--pp-radius);
+}
 .pp-range > span {
   font-size: 12px;
   min-width: 3em;

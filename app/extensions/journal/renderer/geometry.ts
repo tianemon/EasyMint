@@ -1,6 +1,6 @@
 import type { Annotation, Box, Layer, Motif, Proof, Sheet } from "@shared/paper/model";
 import { same } from "@shared/paper/model";
-import { localDay, uid, type Words } from "./common";
+import { localDay, uid, type Words } from "../../../renderer/src/components/paper/common";
 
 export type Point = { x: number; y: number };
 export function bounds(points: Point[]): Box {

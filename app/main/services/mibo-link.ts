@@ -565,7 +565,7 @@ export class MiBoLink {
           else return response(res, 403, { error: connections ? "管理机器人需要加密的 MiBo 连接。" : "保存主机 API Key 需要加密的 MiBo 连接。" });
         }
       }
-      const managesHost = images || connections || ["persona-settings", "save-persona-settings", "reset-personalization", "preview-persona", "configure", "save-profile", "save-providers", "copy-provider", "follow-ups", "follow-up-settings", "voice-mobile", "host-web-settings", "save-host-web-settings"].includes(request.method);
+      const managesHost = request.method === "set-extension" || images || connections || ["persona-settings", "save-persona-settings", "reset-personalization", "preview-persona", "configure", "save-profile", "save-providers", "copy-provider", "follow-ups", "follow-up-settings", "voice-mobile", "host-web-settings", "save-host-web-settings"].includes(request.method);
       if (managesHost && !access.manage) return response(res, 403, { error: "请从管理设备修改 MiBo 设置。" });
       return response(res, 200, { result: await this.invoke(request.method, request.args, client.device) });
     }

@@ -6,6 +6,7 @@ import path from "node:path";
 import { hostname } from "node:os";
 import { setTimeout as delay } from "node:timers/promises";
 import { z } from "zod";
+import { featureIds } from "../../shared/mibo-features";
 import { capabilityId, defaultMiBoCapabilities, miboCapabilities, miboProtocol, miBoVersionPrefix, qualifyMiBoProject, splitMiBoProject,
   type MiBoCapability, type MiBoHostRuntime } from "../../shared/mibo-runtime";
 import type { MintBotProjectSessions, ProjectSessionCreated } from "../../shared/mintbot-project-sessions";
@@ -148,7 +149,14 @@ export async function startMiBoHost(root: string, options: HostOptions) {
   };
   const routes = new Map<string, (event: Electron.IpcMainInvokeEvent, ...args: unknown[]) => unknown>();
 
-  async function invoke(method: string, args: unknown[], clientId?: string) {
+  async function invoke(method: string, args: unknown[], clientId?: string): Promise<unknown> {
+    if (method === "set-extension") {
+      const input = z.object({ instanceId: z.uuid(), id: z.enum(featureIds), enabled: z.boolean() }).strict().parse(args[0]);
+      if (!clientId || !link || input.instanceId !== link.instanceId || !link.access(clientId)?.manage)
+        throw new Error("请从当前 MiBo 的管理设备修改扩展。");
+      await invoke("config", [{ capabilities: { [input.id]: input.enabled } }], clientId);
+      return enabled(input.id);
+    }
     if (method === "config") {
       const config = settingsPatch.parse(args[0]);
       if (config.usage) return { usage: link?.usage() ?? [] };

@@ -1,5 +1,6 @@
 import {
   assets,
+  paperSection,
   checkTask,
   reconcile,
   same,
@@ -52,6 +53,7 @@ export interface PaperItem {
   conflict?: PaperDoc;
 }
 export interface PaperView {
+  extensions?: Manifest["extensions"];
   items: PaperItem[];
   agent: boolean;
   ready: boolean;
@@ -137,9 +139,13 @@ export class PaperClient implements PaperPort {
     };
   };
   view = () => this.snapshot;
+  private active(doc: PaperDoc) {
+    return this.state.manifest?.extensions?.[paperSection(doc)] !== false;
+  }
   private publish() {
     this.snapshot = {
-      items: Object.values(this.state.copies).map((c) => ({
+      extensions: this.state.manifest?.extensions,
+      items: Object.values(this.state.copies).filter(c => this.active(c.doc)).map((c) => ({
         id: c.id,
         doc: c.doc,
         modified: c.modified,
@@ -254,8 +260,12 @@ export class PaperClient implements PaperPort {
       if (state.manifest && state.manifest.library !== hello.library)
         throw new Error("主机资料库已更换。本机原稿已保留，请重新核对配对。");
       if (state.cursor > hello.cursor) throw new Error("主机版本回退，本机修改已保留。");
-      if (state.manifest && state.manifest.settingsRev >= hello.settingsRev && state.generation === this.generation)
+      if (state.manifest && state.manifest.settingsRev >= hello.settingsRev && state.generation === this.generation && same(state.manifest.extensions, hello.extensions))
         return;
+      // Re-read the snapshot when a previously excluded collection reopens.
+      const prior = state.manifest?.extensions;
+      if (prior && ((!prior.notes && hello.extensions?.notes !== false) ||
+          (!prior.journal && hello.extensions?.journal !== false))) state.cursor = 0;
       state.generation = this.generation;
       if (!state.manifest || state.manifest.settingsRev <= hello.settingsRev) state.manifest = hello;
       return [];
@@ -263,7 +273,7 @@ export class PaperClient implements PaperPort {
     // A folder/book must arrive before its contents.
     const priority = (c: Copy) => (c.doc.kind === "folder" || c.doc.kind === "book" ? 0 : 1);
     const queue = Object.values(this.state.copies)
-      .filter((c) => !c.conflict && dirty(c))
+      .filter((c) => this.active(c.doc) && !c.conflict && dirty(c))
       .sort((a, b) => priority(a) - priority(b));
     const errors: unknown[] = [];
     for (const item of queue) {
@@ -281,6 +291,12 @@ export class PaperClient implements PaperPort {
       const page = await this.call<Feed>({ action: "pull", since, until }, rpc);
       if (!page || page.next < since || page.next > page.until || (page.more && page.next === since))
         throw new Error("同步进度无效，请重试。");
+      // A capability toggle between hello and pull can hide rows in this page.
+      // Restart with the current activation state before advancing the cursor.
+      if (page.extensions && !same(page.extensions, this.state.manifest?.extensions)) {
+        this.runAgain = true;
+        return;
+      }
       until = page.until;
       await this.change((state) => {
         if (state.cursor !== since || page.next === since) return;
@@ -292,7 +308,7 @@ export class PaperClient implements PaperPort {
     }
     for (const req of this.state.outbox) {
       const item = this.state.copies[req.page];
-      if (!item || item.conflict || dirty(item) || item.doc.trashed) continue;
+      if (!item || !this.active(item.doc) || item.conflict || dirty(item) || item.doc.trashed) continue;
       try {
         await this.dispatch(req, rpc);
       } catch (error) {

@@ -1,8 +1,13 @@
+import { featureDefaults, miBoFeatures, type FeatureId } from "./mibo-features";
 import { z } from "zod";
 import {easyMintSshAction,type EasyMintSshResult} from "./easymint-ssh";
 
 export const miboProtocol = 1;
+const extensionCapabilities = Object.fromEntries(miBoFeatures.map(({id,title}) => [id, {
+  name: title, trigger: "个人扩展", cost: "本地编辑无需模型，委托 MiBo 时按所用模型计量。",
+}])) as Record<FeatureId, { name: string; trigger: string; cost: string }>;
 export const miboCapabilities = {
+  ...extensionCapabilities,
   "project-read": { name: "项目和会话查询", trigger: "按需", cost: "读取本身无需模型，读出的内容进入聊天时计入输入。" },
   "project-work": { name: "普通开发会话", trigger: "按需，需要设备和项目授权", cost: "代发后由目标会话使用其模型执行。" },
   dispatch: { name: "子 Agent", trigger: "按需", cost: "每次子 Agent 执行有独立模型调用，回报也可能唤起 MiBo。" },
@@ -22,7 +27,7 @@ export const capabilityId = z.enum(capabilityIds);
 export const defaultMiBoCapabilities: Record<MiBoCapability, boolean> = {
   "project-read": true, "project-work": false, dispatch: false, web: false, memory: true, schedule: true,
   "memory-maintenance": false, "follow-up": false, "automatic-discovery": false, "idle-compaction": false,
-  "host-info": false,
+  "host-info": false, ...featureDefaults,
 };
 
 /** All channel settings methods, including QR reads, require a manager and secure transport. */
@@ -31,7 +36,7 @@ export const miboConnectionMethods = [
 ] as const;
 
 export const miboChatMethods = [
-  "paper",
+  "paper", "set-extension",
   "availability", "configure", "activity", "profile", "role-settings", "save-role-settings", "persona-settings", "save-persona-settings", "reset-personalization", "preview-persona", "unread", "companion-state", "pet-direct", "pet-throw",
   "pet-packs",
   "list-todos", "mutate-todo", "mark-read", "set-user-reaction", "set-pin", "set-pin-checklist", "set-pin-check-item", "save-appearance", "save-profile", "view", "history-page", "models", "add-attachments", "attachment-image", "sent-attachment-images",

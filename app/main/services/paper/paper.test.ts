@@ -13,6 +13,7 @@ import {
   type Sheet,
   type Edit,
   type AssetRef,
+  type Job,
 } from "../../../shared/paper/model";
 import { PaperClient, type LocalPages } from "../../../shared/paper/client";
 import { PaperStore } from "./store";
@@ -44,6 +45,7 @@ const note = (title = "记录", body = "买橘子"): Note => ({
   },
 });
 const clients: PaperClient[] = [];
+let enabled = { notes: true, journal: true };
 function cache(): LocalPages {
   let contents: Parameters<LocalPages["save"]>[0] | undefined;
   const parts = new Map<string, string>();
@@ -74,7 +76,9 @@ beforeEach(() => {
   folder = mkdtempSync(path.join(os.tmpdir(), "paper-store-"));
   generation = uuid();
   store = new PaperStore(folder);
+  enabled = { notes: true, journal: true };
   service = new PaperService({
+    enabled: (id) => enabled[id],
     store,
     generation,
     inputs: new MintBotInputs(folder, generation),
@@ -280,4 +284,59 @@ it("limits the drawing input to authorized context, returns reviewable objects, 
       { ...original, layers: [a, { ...b, y: 500 }] },
     ),
   ).toMatchObject({ layers: [{ x: 100 }, { y: 500 }] });
+});
+
+it("resumes drafts and restores skipped pages when the two extensions are reactivated independently", async () => {
+  const phone = paired();
+  const original = note("周末");
+  store.save({ id: page, base: 0, op: uuid(), doc: original });
+  await phone.sync();
+  phone.connect(undefined, generation);
+  await phone.command({ type: "edit", id: page, from: original, doc: { ...original, title: "离线改名" } });
+  enabled.notes = false;
+  const book = { kind: "book" as const, title: "旅行", color: "#f1e6cd" };
+  const bookId = uuid();
+  store.save({ id: bookId, base: 0, op: uuid(), doc: book });
+  phone.connect(q => service.handle(q, scope), generation);
+  await phone.sync();
+  expect(phone.view().items.map(i=>i.id)).toEqual([bookId]);
+  expect(store.read(page)?.doc.title).toBe("周末");
+  const fresh = paired();
+  await fresh.sync();
+  expect(fresh.view().items.map(i=>i.id)).toEqual([bookId]);
+  const send = (action:object) => service.handle({ ...action, library:store.hello().library },scope);
+  await expect(send({ action:"save",edit:{id:uuid(),base:0,op:uuid(),doc:original} })).rejects.toThrow("笔记扩展");
+  await expect(send({ action:"preferences",agent:true,rev:0 })).rejects.toThrow("笔记扩展");
+  enabled.journal = false;
+  await phone.sync();
+  expect(phone.view().items).toHaveLength(0);
+  enabled.notes = true;
+  await phone.sync();
+  await fresh.sync();
+  expect(fresh.view().items.map(i=>i.doc.title)).toEqual(["离线改名"]);
+  await expect(send({ action:"save",edit:{id:uuid(),base:0,op:uuid(),doc:book} })).rejects.toThrow("手账扩展");
+  enabled.journal = true;
+  await fresh.sync();
+  expect(fresh.view().items.map(i=>i.doc.title).sort()).toEqual(["旅行","离线改名"].sort());
+});
+
+it("round-trips proposal units, text ink and texture seeds across two re-edits", async () => {
+  const mark = { id:uuid(), x:0,y:0,w:900,h:1200,message:"只改背景，标题原样保留" };
+  const sheet:Sheet = {kind:"sheet",title:"测试",book:uuid(),width:900,height:1200,order:0,date:"2026-12-24",
+    paper:"plain",color:"#101111",layers:[],annotations:[mark],applied:[]};
+  let prior:Job|undefined;
+  for (let n=0;n<3;n++) {
+    const draft=journalTools(sheet,{kind:"draw",marks:[mark],shareWords:false},prior,()=>{});
+    const parts=JSON.parse(draft.prompt).requests[0].previous ?? [
+      { kind:"text",x:10,y:20,w:650,h:86,size:730,text:"橘子",color:"#ffccaa" },
+      { kind:"rain",x:0,y:135,w:300,h:360,amount:0.6 },
+      { kind:"ellipse",label:"眼睛",x:40,y:50,w:26,h:19.5,weight:60 },
+    ];
+    const result=await draft.tool.execute("retry",{index:0,parts},undefined,undefined,{} as never);
+    expect(result.content[0]).toMatchObject({type:"text",text:expect.stringContaining("眼睛")});
+    const proof=draft.proofs.get(0)!;
+    expect(proof.layers[0]).toMatchObject({size:62.78,ink:"#ffccaa"});
+    if(prior) expect(proof.layers[1].seed).toBe(prior.proofs![0].layers[1].seed);
+    prior={id:uuid(),page,created:Date.now(),status:"ready",kind:"draw",proofs:[proof]};
+  }
 });

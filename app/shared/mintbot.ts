@@ -122,6 +122,7 @@ export interface MintBotView extends MintBotBoundary, MintBotHistoryPage {
   /** Absent on hosts predating conversation pins. */
   supportsTodos?:true;
   paperVersion?:1;
+  extensions?:Record<import("./mibo-features").FeatureId,boolean>;
   paperChange?:string;
   supportsMessageReply?:true;
   supportsUserReactions?:true;
@@ -163,6 +164,7 @@ export interface MintBotApi {
   onCompanionChanged(listener: (state:MintBotCompanionState) => void): () => void;
   petPacks?(request:import("./mibo-pet-packs").PackRequest,instanceId:string):Promise<import("./mibo-pet-packs").PackView>;
   listTodos():Promise<import("./mintbot-todo").MintBotTodo[]>;
+  setExtension?(change:{instanceId:string;id:import("./mibo-features").FeatureId;enabled:boolean}):Promise<boolean>;
   paper?(request:import("./paper/model").PaperRequest, instanceId:string, deviceId?:string):Promise<unknown>;
   mutateTodo(change:import("./mintbot-todo").MintBotTodoChange,instanceId?:string):Promise<import("./mintbot-todo").MintBotTodo|null>;
   setPinChecklist(change:{generation:string;ref:string;items:string[]}|{generation:string;id:string;remove:true}):Promise<boolean>;

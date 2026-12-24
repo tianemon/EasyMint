@@ -37,7 +37,7 @@ import {
 import { useEffect, useLayoutEffect, useRef, useState, type RefObject } from "react";
 import { same, type AssetRef, type RichNode } from "@shared/paper/model";
 import type { PaperPort } from "@shared/paper/client";
-import { Btn, Dialog, EditField, fetchFile, isPhoto, storeFile, uid, usePaper, type Words } from "./common";
+import { Btn, Dialog, EditField, fetchFile, isPhoto, storeFile, uid, usePaper, type Words } from "../../../renderer/src/components/paper/common";
 
 function attachmentNode(
   name: "attachment" | "image",

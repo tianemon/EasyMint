@@ -13,9 +13,9 @@ import { plain, type PaperDoc, type Section } from "@shared/paper/model";
 import type { PaperItem, PaperPort } from "@shared/paper/client";
 import copy from "./copy.json";
 import { Btn, Dialog, PaperContext, safeName, usePaper, type Jump, type SaveFile } from "./common";
-import { Notes } from "./Notes";
-import { Journals } from "./Journals";
-import { Art } from "./Artwork";
+import { Notes } from "../../../../extensions/notes/renderer/Notes";
+import { Journals } from "../../../../extensions/journal/renderer/Journals";
+import { Art } from "../../../../extensions/journal/renderer/Artwork";
 import "./paper.css";
 
 async function download(name: string, blob: Blob) {
@@ -97,9 +97,13 @@ function Conflicts({ items }: { items: PaperItem[] }) {
   );
 }
 
+const pages = { notes: Notes, journal: Journals } satisfies Record<Section, React.ComponentType<{ jump?: Jump }>>;
+
 function Content({ section, jump }: { section: Section; jump?: Jump }) {
   const { port, view, words } = usePaper();
+  const Page = pages[section];
   const [hiddenError, setHiddenError] = useState<string>();
+  if (view.extensions?.[section] === false) return <div role="status" className="pp-empty">{words.disabledExtension}</div>;
   if (!view.ready)
     return (
       <div className="pp-empty" role="status">
@@ -126,7 +130,7 @@ function Content({ section, jump }: { section: Section; jump?: Jump }) {
           (i) => i.conflict && (i.doc.kind === "note" || i.doc.kind === "folder") === (section === "notes"),
         )}
       />
-      {section === "notes" ? <Notes jump={jump} /> : <Journals />}
+      <Page jump={jump} />
     </>
   );
 }

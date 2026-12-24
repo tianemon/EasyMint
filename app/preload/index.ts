@@ -94,6 +94,7 @@ const mintBot: MintBotApi = {
   },
   petPacks:(request,instanceId)=>ipcRenderer.invoke("mintbot:pet-packs",request,instanceId),
   listTodos:()=>ipcRenderer.invoke("mintbot:list-todos"),
+  setExtension:change=>ipcRenderer.invoke("mintbot:set-extension",change),
   paper:(request,instanceId,deviceId)=>ipcRenderer.invoke("mintbot:paper",request,instanceId,deviceId),
   mutateTodo:(change,instanceId)=>ipcRenderer.invoke("mintbot:mutate-todo",change,...(instanceId?[instanceId]:[])),
   setPinChecklist:change=>ipcRenderer.invoke("mintbot:set-pin-checklist",change),

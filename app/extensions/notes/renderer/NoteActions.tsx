@@ -1,7 +1,7 @@
 import { useState } from "react";
 import { AlarmClock, ArrowUpRight, CalendarClock, CalendarDays, Clock3, Pause, Pencil, Play, Send, X } from "lucide-react";
 import type { Job, NoteAction, Timing } from "@shared/paper/model";
-import { Btn, Dialog, Pending, Picker, localDay, useJobs, usePaper } from "./common";
+import { Btn, Dialog, Pending, Picker, localDay, useJobs, usePaper } from "../../../renderer/src/components/paper/common";
 
 const later = () => new Date(Date.now() + 3600000);
 function defaults(): Timing {

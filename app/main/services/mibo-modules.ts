@@ -38,6 +38,7 @@ const policy:Readonly<Record<string,ToolPolicy>>={
   pin_chat_reply:{event:true},
   chat_confirmation_checklist:{event:true},
   mibo_todo:{event:true},
+  mibo_notes:{capability:"notes"},
   mintbot_topic:{event:true},
 };
 

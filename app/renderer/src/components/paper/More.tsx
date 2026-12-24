@@ -1,17 +1,38 @@
 import { useEffect, useId, useRef, useState } from "react";
-import { BookHeart, Ellipsis, NotebookPen } from "lucide-react";
-import type { Section } from "@shared/paper/model";
+import { BookHeart, Ellipsis, NotebookPen, SlidersHorizontal, ToggleLeft, ToggleRight, ArrowLeft } from "lucide-react";
+import { miBoFeatures, type FeatureId } from "@shared/mibo-features";
 import { uiText } from "../../lib/i18n";
 import { ComposerPopover } from "../ui/ComposerPopover";
 
-export function MiBoMore({ active, onOpen }: { active: boolean; onOpen: (which: Section) => void }) {
+const icons = { NotebookPen, BookHeart };
+
+export function MiBoMore({ active, onOpen, state, toggle }: {
+  active: boolean;
+  onOpen: (which: FeatureId) => void;
+  state: Record<FeatureId, boolean>;
+  toggle?: (id: FeatureId, enabled: boolean) => Promise<void>;
+}) {
+  const [managing, manage] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+  const visible = miBoFeatures.filter(item => state[item.id]);
+  const editing = managing || !visible.length;
+  async function change(id: FeatureId) {
+    if (busy || !toggle) return;
+    setBusy(true);
+    setError("");
+    try { await toggle(id, !state[id]); }
+    catch (e) { setError(e instanceof Error ? e.message : String(e)); }
+    finally { setBusy(false); }
+  }
   const [open, setOpen] = useState(false);
   const anchor = useRef<HTMLButtonElement>(null);
   const panel = useRef<HTMLDivElement>(null);
   const id = useId();
   useEffect(() => {
     if (!active) setOpen(false);
-  }, [active]);
+    if (!open) { manage(false); setError(""); }
+  }, [active, open]);
   const label = uiText("mibo.paper.more");
   return (
     <>
@@ -47,16 +68,27 @@ export function MiBoMore({ active, onOpen }: { active: boolean; onOpen: (which: 
           onKeyDown={(e) => {
             if (["ArrowLeft", "ArrowRight", "ArrowUp", "ArrowDown"].includes(e.key)) {
               e.preventDefault();
-              const buttons = panel.current!.querySelectorAll("button");
-              buttons[document.activeElement === buttons[0] ? 1 : 0]?.focus();
+              const buttons = panel.current!.querySelectorAll<HTMLButtonElement>("button:not(:disabled)");
+              const at = Array.from(buttons).findIndex((b) => b === document.activeElement);
+              const step = e.key === "ArrowLeft" || e.key === "ArrowUp" ? -1 : 1;
+              buttons[at < 0 ? 0 : (at + step + buttons.length) % buttons.length]?.focus();
             }
           }}
         >
-          {(["notes", "journal"] as const).map((key) => {
-            const Icon = key === "notes" ? NotebookPen : BookHeart;
+          {editing && <strong className="mibo-ext-title">{uiText("mibo.paper.manage")}</strong>}
+          {editing && miBoFeatures.map(({ id, label }) => {
+            const Switch = state[id] ? ToggleRight : ToggleLeft;
+            return <button key={id} role="switch" className="mibo-ext-action" disabled={!toggle || busy}
+              aria-checked={state[id]} onClick={() => void change(id)}>
+              {uiText(label)}<Switch size={22} aria-hidden="true" />
+            </button>;
+          })}
+          {editing && <small className="mibo-ext-help">{error || uiText(toggle ? "mibo.paper.effect" : "mibo.paper.manager")}</small>}
+          {!editing && visible.map(({ id: key, label, icon, tone }) => {
+            const Icon = icons[icon];
             return (
               <button
-                key={key}
+                className="mibo-feature-tile" data-tone={tone} key={key}
                 type="button"
                 onClick={() => {
                   setOpen(false);
@@ -64,10 +96,19 @@ export function MiBoMore({ active, onOpen }: { active: boolean; onOpen: (which: 
                 }}
               >
                 <Icon size={22} strokeWidth={1.75} aria-hidden="true" />
-                {uiText(key === "notes" ? "mibo.paper.notes" : "mibo.paper.journal")}
+                {uiText(label)}
               </button>
             );
           })}
+          {!!visible.length && toggle && (
+            <button className="mibo-ext-action" onClick={() => {
+              manage(!managing);
+              requestAnimationFrame(() => panel.current?.querySelector("button")?.focus());
+            }}>
+              {editing ? <ArrowLeft size={16} /> : <SlidersHorizontal size={16} />}
+              {uiText(editing ? "ui.MintBot.back" : "mibo.paper.manage")}
+            </button>
+          )}
         </ComposerPopover>
       )}
     </>

@@ -2,6 +2,7 @@
   "zh": {
     "notes": "笔记",
     "journal": "手账",
+    "disabledExtension": "扩展已关闭，原有内容已保留。",
     "menu": "更多",
     "back": "返回",
     "close": "关闭",
@@ -188,6 +189,7 @@
     "serif": "宋体",
     "sans": "黑体",
     "mono": "等宽",
+    "textColor": "字色",
     "ink": "线条",
     "size": "大小",
     "rotate": "旋转",
@@ -283,6 +285,7 @@
   "en": {
     "notes": "Notes",
     "journal": "Journal",
+    "disabledExtension": "Extension disabled. Your content has been kept.",
     "menu": "More",
     "back": "Back",
     "close": "Close",
@@ -469,6 +472,7 @@
     "serif": "Serif",
     "sans": "Sans",
     "mono": "Monospace",
+    "textColor": "Text color",
     "ink": "Ink",
     "size": "Size",
     "rotate": "Rotate",

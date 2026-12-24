@@ -2,7 +2,7 @@ import { ArrowDown, ArrowUp, BookHeart, Copy, Ellipsis, Pencil, Plus, RotateCcw,
 import { useState } from "react";
 import { papers, type Book, type Paper, type PaperDoc, type Sheet } from "@shared/paper/model";
 import type { PaperItem } from "@shared/paper/client";
-import { Btn, Dialog, Sync, localDay, uid, useBack, usePaper } from "./common";
+import { Btn, Dialog, Sync, localDay, uid, useBack, usePaper } from "../../../renderer/src/components/paper/common";
 import { Art } from "./Artwork";
 import { copyLayer } from "./geometry";
 import { SheetEditor } from "./SheetEditor";

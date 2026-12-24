@@ -1,5 +1,5 @@
 /** Data exchanged by MiBo, the desktop and the bundled phone editor. */
-export type Section = "notes" | "journal";
+export type { PaperSection as Section } from "../mibo-features";
 export interface AssetRef {
   id: string;
   name: string;
@@ -129,13 +129,18 @@ export interface Edit {
   op: string;
   doc: PaperDoc;
 }
+export function paperSection(doc: PaperDoc) {
+  return doc.kind === "note" || doc.kind === "folder" ? "notes" : "journal";
+}
 export interface Manifest {
+  extensions?: Record<import("../mibo-features").FeatureId, boolean>;
   library: string;
   cursor: number;
   agent: boolean;
   settingsRev: number;
 }
 export interface Feed {
+  extensions?: Manifest["extensions"];
   until: number;
   next: number;
   more: boolean;
