@@ -358,12 +358,8 @@ export function localDay(date = new Date()) {
   return new Date(date.getTime() - date.getTimezoneOffset() * 60000).toISOString().slice(0, 10);
 }
 export function safeName(value: string) {
-  return (
-    value
-      .replace(/[\\/:*?"<>|\x00-\x1f]/g, "_")
-      .trim()
-      .slice(0, 120) || "MiBo"
-  );
+  const clean = value.replace(/[\\/:*?"<>|\x00-\x1f]/g, "_").trim();
+  return !clean || clean === "." || clean === ".." ? "MiBo" : clean;
 }
 
 export async function storeFile(port: PaperPort, file: File): Promise<AssetRef> {
