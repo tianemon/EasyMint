@@ -52,6 +52,9 @@ export interface PackagePlacement {
   view?: { id: string; digest: string; dialog: boolean; offline: boolean };
 }
 export interface PackageEntry extends PackageRef {
+  // Individual tool settings have their own revision. A running page can
+  // keep its draft while the same installed release remains enabled.
+  activeSince?: number;
   title: string;
   version: string;
   enabled: boolean;
@@ -182,7 +185,13 @@ export type PackagePreview = {
   executesOnHost: boolean;
 };
 export function launchKey({ entry, placement }: PackageLaunch) {
-  return JSON.stringify([entry.installId, entry.revision, entry.digest, placement.slot, placement.command]);
+  return JSON.stringify([
+    entry.installId,
+    entry.activeSince ?? entry.revision,
+    entry.digest,
+    placement.slot,
+    placement.command,
+  ]);
 }
 export function launchAvailable(directory: PackageDirectory | undefined, launch: PackageLaunch) {
   const key = launchKey(launch);

@@ -1,4 +1,4 @@
-import {usePackageSlot, PluginIcon} from "../mibo-plugins/Host";
+import {usePackageHost, usePackageSlot, PluginIcon} from "../mibo-plugins/Host";
 import { useEffect, useId, useRef, useState } from "react";
 import { BookHeart, Ellipsis, FolderOpen, Wallet, NotebookPen, SlidersHorizontal, ToggleLeft, ToggleRight, ArrowLeft } from "lucide-react";
 import { miBoFeatures, type FeatureId } from "@shared/mibo-features";
@@ -18,13 +18,15 @@ export function MiBoMore({ active, onOpen, state, toggle }: {
   const [error, setError] = useState("");
   const visible = miBoFeatures.filter(item => state[item.id]);
   const actions=usePackageSlot("mibo.features");
+  const {rpc,directory,canManage}=usePackageHost();
+  const packaged=directory?.items.filter(item=>item.builtin)??[];
   const empty=!visible.length&&!actions.length;
   const editing = managing || empty;
-  async function change(id: FeatureId) {
+  async function change(run:()=>Promise<unknown>) {
     if (busy || !toggle) return;
     setBusy(true);
     setError("");
-    try { await toggle(id, !state[id]); }
+    try { await run(); }
     catch (e) { setError(e instanceof Error ? e.message : String(e)); }
     finally { setBusy(false); }
   }
@@ -83,9 +85,17 @@ export function MiBoMore({ active, onOpen, state, toggle }: {
           {editing && miBoFeatures.map(({ id, label }) => {
             const Switch = state[id] ? ToggleRight : ToggleLeft;
             return <button key={id} role="switch" className="mibo-ext-action" disabled={!toggle || busy}
-              aria-checked={state[id]} onClick={() => void change(id)}>
+              aria-checked={state[id]} onClick={() => void change(()=>toggle!(id,!state[id]))}>
               {uiText(label)}<Switch size={22} aria-hidden="true" />
             </button>;
+          })}
+          {editing && packaged.map(item=>{
+            const Switch=item.enabled?ToggleRight:ToggleLeft;
+            return <button key={item.installId} role="switch" className="mibo-ext-action" disabled={!canManage||!rpc||!toggle||busy}
+              aria-checked={item.enabled} onClick={()=>void change(()=>rpc!({action:"admin",request:{action:"configure",
+                id:item.id,revision:item.revision,enabled:!item.enabled}}))}>
+              {item.title}<Switch size={22} aria-hidden="true" />
+            </button>
           })}
           {editing && <small className="mibo-ext-help">{error || uiText(toggle ? "mibo.paper.effect" : "mibo.paper.manager")}</small>}
           {!editing && visible.map(({ id: key, label, icon, tone }) => {

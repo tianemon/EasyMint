@@ -118,3 +118,34 @@ it("drops results after switching the paired device", async () => {
   expect(document.querySelector("dialog")).toBeNull();
   expect(document.body.textContent).not.toContain("old pairing");
 });
+
+it("controls packaged built-in features only through the original extension manager", async () => {
+  const d = listing();
+  d.items[0]!.builtin = true;
+  const toggle = vi.fn(async () => {});
+  rpc.mockResolvedValue({ enabled: false });
+  await act(async () =>
+    root.render(
+      <PackageHost link={link} live visible directory={d}>
+        <MiBoMore
+          active
+          state={{ notes: true, journal: true, ledger: true, library: true }}
+          toggle={toggle}
+          onOpen={() => {}}
+        />
+      </PackageHost>,
+    ),
+  );
+  await act(() => btn("更多")!.click());
+  const manage = document.querySelector<HTMLButtonElement>(".mibo-more-grid .mibo-ext-action")!;
+  await act(() => manage.click());
+  const items = document.querySelectorAll<HTMLButtonElement>(".mibo-more-grid [role=switch]");
+  expect(items).toHaveLength(5);
+  await act(async () => items[4]!.click());
+  expect(toggle).not.toHaveBeenCalled();
+  expect(rpc).toHaveBeenCalledExactlyOnceWith(
+    { action: "admin", request: { action: "configure", id: "count", revision: 1, enabled: false } },
+    "test",
+    "device",
+  );
+});
