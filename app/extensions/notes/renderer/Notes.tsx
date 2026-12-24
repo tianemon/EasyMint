@@ -10,7 +10,6 @@ import {
   FolderPlus,
   History,
   ListFilter,
-  Lock,
   NotebookPen,
   Pin,
   PinOff,
@@ -18,7 +17,6 @@ import {
   RotateCcw,
   Search,
   Send,
-  Settings2,
   SquarePen,
   Trash2,
   X,
@@ -32,7 +30,6 @@ import {
   EditField,
   Picker,
   Sync,
-  Toggle,
   fetchFile,
   isPhoto,
   newNoteBody,
@@ -140,7 +137,6 @@ function NoteEditor({
       <div className="pp-row pp-nav">
         <Sync item={entry} />
         <div className="pp-grow" />
-        {note.personal && <Lock size={14} aria-label={w.private} />}
         <Btn
           icon={note.pinned ? PinOff : Pin}
           label={note.pinned ? w.unpin : w.pin}
@@ -198,11 +194,6 @@ function NoteEditor({
               {w.tags}
               <input value={tag} placeholder={w.tagTip} onChange={(e) => setTag(e.target.value)} />
             </label>
-            <Toggle
-              label={w.private}
-              checked={!!note.personal}
-              change={(personal) => update({ ...current.current, personal })}
-            />
             <div className="pp-row pp-wrap">
               <Btn
                 icon={History}
@@ -293,7 +284,6 @@ export function Notes({ jump }: { jump?: Jump }) {
   const [tag, setTag] = useState("");
   const [todo, setTodo] = useState(false);
   const [trash, setTrash] = useState(false);
-  const [settings, setSettings] = useState(false);
   const [editFolder, setEditFolder] = useState<string>();
   const creating = useRef(false);
   const folders = view.items.filter((item) => item.doc.kind === "folder" && !item.doc.trashed);
@@ -373,7 +363,6 @@ export function Notes({ jump }: { jump?: Jump }) {
       <aside className="pp-list">
         <header className="pp-row pp-nav">
           <strong className="pp-grow">{trash ? w.recycle : w.allNotes}</strong>
-          {!trash && <Btn icon={Settings2} label={w.settings} quiet onClick={() => setSettings(true)} />}
           <Btn
             icon={trash ? ArrowLeft : Trash2}
             label={trash ? w.back : w.recycle}
@@ -501,17 +490,6 @@ export function Notes({ jump }: { jump?: Jump }) {
       </aside>
       {current && (
         <NoteEditor key={current.id} entry={current} focus={current.id === newId} exit={exit} jump={jump} />
-      )}
-      {settings && (
-        <Dialog title={w.settings} close={() => setSettings(false)}>
-          <Toggle
-            label={w.agent}
-            checked={view.agent}
-            disabled={!view.connected}
-            change={(agent) => void port.command({ type: "preferences", agent }).catch(showError)}
-          />
-          <p>{w.scopeTip}</p>
-        </Dialog>
       )}
       {editFolder !== undefined && (
         <EditField

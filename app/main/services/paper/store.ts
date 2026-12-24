@@ -35,21 +35,19 @@ function signature(value: unknown) {
 }
 function manifest(db: DatabaseSync): Manifest {
   const row = db
-    .prepare("SELECT library, agent, rev, (SELECT IFNULL(MAX(seq),0) FROM revisions) AS cursor FROM settings")
+    .prepare("SELECT library, (SELECT IFNULL(MAX(seq),0) FROM revisions) AS cursor FROM settings")
     .get()!;
   return {
     library: String(row.library),
     cursor: Number(row.cursor),
-    agent: !!row.agent,
-    settingsRev: Number(row.rev),
   };
 }
 function head(db: DatabaseSync, id: string) {
   const row = db.prepare("SELECT * FROM revisions WHERE id=? ORDER BY rev DESC LIMIT 1").get(id);
   return row && decode(row);
 }
-function accessible(db: DatabaseSync, doc: PaperDoc) {
-  return doc.kind === "note" && !doc.personal && !doc.trashed && manifest(db).agent;
+function activeNote(doc: PaperDoc) {
+  return doc.kind === "note" && !doc.trashed;
 }
 
 /** One library per MiBo instance. Its rows never belong to a chat generation. */
@@ -65,9 +63,9 @@ export class PaperStore {
         db.exec("BEGIN IMMEDIATE");
         try {
           db.exec(
-            "CREATE TABLE IF NOT EXISTS settings (singleton INTEGER PRIMARY KEY,library TEXT,agent INTEGER,rev INTEGER)",
+            "CREATE TABLE IF NOT EXISTS settings (singleton INTEGER PRIMARY KEY,library TEXT)",
           );
-          db.prepare("INSERT OR IGNORE INTO settings VALUES(1,?,0,0)").run(randomUUID());
+          db.prepare("INSERT OR IGNORE INTO settings(singleton,library) VALUES(1,?)").run(randomUUID());
           db.exec(
             "CREATE TABLE IF NOT EXISTS revisions(seq INTEGER PRIMARY KEY AUTOINCREMENT,id TEXT,rev INTEGER,created INTEGER,modified INTEGER," +
               "by TEXT,doc TEXT,op TEXT UNIQUE,digest TEXT,UNIQUE(id,rev));" +
@@ -98,15 +96,6 @@ export class PaperStore {
   }
   hello() {
     return this.use(manifest);
-  }
-  preferences(agent: boolean, rev: number) {
-    return this.use((db) => {
-      const current = manifest(db);
-      if (current.agent === agent) return current;
-      if (current.settingsRev !== rev) throw new Error("笔记访问权限已在另一台设备更新，请刷新后再试。");
-      db.prepare("UPDATE settings SET agent=?,rev=rev+1").run(Number(agent));
-      return manifest(db);
-    }, true);
   }
   read(id: string) {
     return this.use((db) => head(db, id));
@@ -149,7 +138,7 @@ export class PaperStore {
     const edit = editSchema.parse(raw);
     return this.use((db) => {
       const current = head(db, edit.id);
-      if (by === "mibo" && (!accessible(db, edit.doc) || (current && !accessible(db, current.doc))))
+      if (by === "mibo" && (!activeNote(edit.doc) || (current && !activeNote(current.doc))))
         throw new Error("没有访问这篇笔记的权限。");
       const fingerprint = signature([by, edit]);
       const prior = db.prepare("SELECT * FROM revisions WHERE op=?").get(edit.op);
@@ -183,14 +172,12 @@ export class PaperStore {
       return { ok: true, entry: head(db, edit.id)! };
     }, true);
   }
-  /** Select at source so the agent cannot infer private notes from search counts or snippets. */
   visibleNotes() {
     return this.use((db) => {
-      if (!manifest(db).agent) throw new Error("请在笔记设置中开启「允许 MiBo 访问笔记」。");
       const rows = db
         .prepare(
           "SELECT * FROM revisions WHERE seq IN (SELECT MAX(seq) FROM revisions GROUP BY id) " +
-            "AND json_extract(doc,'$.kind')='note' AND NOT coalesce(json_extract(doc,'$.personal'),0) " +
+            "AND json_extract(doc,'$.kind')='note' " +
             "AND NOT coalesce(json_extract(doc,'$.trashed'),0) ORDER BY seq DESC",
         )
         .all();

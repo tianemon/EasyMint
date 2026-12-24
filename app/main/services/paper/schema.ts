@@ -194,6 +194,7 @@ const documentSchema: z.ZodType<PaperDoc> = z
         ...common,
         kind: z.literal("note"),
         folder: id.optional(),
+        // Accepted only for round-tripping offline edits from older clients. No access semantics.
         personal: z.boolean().optional(),
         tags: z.array(z.string()).optional(),
         body: node.refine(validDocument, "无法保存不完整或含重复标识的笔记。"),
@@ -280,7 +281,6 @@ const requestSchema = z.discriminatedUnion("action", [
   z.object({ action: z.literal("hello") }),
   z.object({ action: z.literal("pull"), since: natural, until: natural.optional() }),
   z.object({ action: z.literal("save"), edit: editSchema }),
-  z.object({ action: z.literal("preferences"), agent: z.boolean(), rev: natural }),
   z.object({ action: z.literal("previous"), id, rev: natural }),
   z.object({
     action: z.literal("asset-put"),

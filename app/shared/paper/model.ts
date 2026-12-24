@@ -86,7 +86,6 @@ export interface Note extends BaseDoc {
   body: RichNode;
   folder?: string;
   tags?: string[];
-  personal?: boolean;
 }
 export interface Book extends BaseDoc {
   kind: "book";
@@ -136,8 +135,6 @@ export interface Manifest {
   extensions?: Record<import("../mibo-features").FeatureId, boolean>;
   library: string;
   cursor: number;
-  agent: boolean;
-  settingsRev: number;
 }
 export interface Feed {
   extensions?: Manifest["extensions"];
@@ -194,7 +191,6 @@ export type PaperRequest =
   | { action: "hello" }
   | { action: "pull"; since: number; until?: number }
   | { action: "save"; edit: Edit }
-  | { action: "preferences"; agent: boolean; rev: number }
   | { action: "previous"; id: string; rev: number }
   | { action: "asset-put"; asset: AssetRef; offset: number; data: string }
   | { action: "asset-get"; id: string; offset: number }

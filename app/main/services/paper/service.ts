@@ -199,12 +199,6 @@ export class PaperService {
         if (result.ok) changed();
         return result;
       }
-      case "preferences": {
-        this.requireExtension("notes");
-        const next = store.preferences(query.agent, query.rev);
-        changed();
-        return { ...next, extensions };
-      }
       case "asset-get":
         return store.getAsset(query.id, query.offset);
       case "asset-put":

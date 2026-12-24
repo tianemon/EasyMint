@@ -94,7 +94,7 @@ local provider, its settings and API key are copied to the host. Paired computer
 The Android app connects to the selected MiBo host after pairing; it does not route its MiBo chats through
 the desktop computer. Files you choose to download for preview may be cached on your phone.
 
-The selected MiBo host stores notes, journals, revisions and related files. Paired personal clients keep local copies for offline editing and fetch file contents on demand. Clearing chat history keeps this library. MiBo's note tool starts with access off. Enabling it allows the configured model to read and modify eligible notes. Text you explicitly submit goes to the chosen chat or schedule. A journal drawing request sends the selected annotations, layout and colors to the text model, along with page text if selected.
+The selected MiBo host stores notes, journals, revisions and related files. Paired personal clients keep local copies for offline editing and fetch file contents on demand. Clearing chat history keeps this library. While the Notes extension is enabled, MiBo can use the configured model to read and edit all notes outside the trash. Text you explicitly submit goes to the chosen chat or schedule. A journal drawing request sends the selected annotations, layout and colors to the text model, along with page text if selected.
 
 When you connect a messaging platform, messages and supported attachments delivered by that platform can reach your MiBo host. Owner direct messages can share your private MiBo context; groups have separate histories. If you enable forwarding, matching group messages may appear in your private conversation. Enabling model-decided replies can send ordinary group messages to your configured model provider even when MiBo does not reply in the group.
 
@@ -230,7 +230,7 @@ AES-256-GCM 加密，电脑不会把项目绝对路径或 API 密钥发给手机
 
 #### 2.7 MiBo 主机与配对设备（可选）
 
-笔记、手账、修订和关联文件保存在所选 MiBo 主机。个人配对客户端会保存离线编辑副本，按需下载文件原件。清空聊天后，笔记和手账仍会保留。MiBo 的笔记访问默认关闭，开启后模型可以查阅和修改允许访问的笔记。主动提交的文字按选择进入私聊或定时计划。请 MiBo 绘制手账时，文字模型会收到所选留言、页面布局和配色，勾选附上纸面文字后也会收到对应文字。
+笔记、手账、修订和关联文件保存在所选 MiBo 主机。个人配对客户端会保存离线编辑副本，按需下载文件原件。清空聊天后，笔记和手账仍会保留。启用笔记扩展后，MiBo 可通过配置的模型查阅和修改回收站外的所有笔记。主动提交的文字按选择进入私聊或定时计划。请 MiBo 绘制手账时，文字模型会收到所选留言、页面布局和配色，勾选附上纸面文字后也会收到对应文字。
 
 MiBo 运行在另一台电脑或服务器上时，你发送的消息与附件会到达该主机。MiBo 由主机向配置的供应商发起模型请求。选择复用本机供应商时，其配置和 API Key 会复制到主机。配对电脑分别授权「操作项目」和「操作电脑」。开启「操作电脑」后，MiBo 能在这台电脑上运行沙盒命令；命令可读取环境变量和普通文件，不限于允许传回聊天的文件目录。Android 完成配对后连接所选 MiBo 主机，MiBo 聊天不经过桌面电脑转发。用户点开下载的预览文件可能缓存在手机上。
 

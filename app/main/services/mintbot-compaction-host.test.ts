@@ -206,7 +206,6 @@ it("uses the same Pi tools for note follow-ups and enforces live access before w
     const {ipc,faux,inputs}=await openTopicFixture(home,undefined,undefined,undefined,randomUUID(),
       undefined,undefined,undefined,false,features);
     const {library}=await ipc("paper",{action:"hello"}) as {library:string};
-    await ipc("paper",{action:"preferences",library,agent:true,rev:0});
     const id=randomUUID(),itemId=randomUUID();
     await ipc("paper",{action:"save",library,edit:{id,op:randomUUID(),base:0,doc:{kind:"note",title:"试吃",
       body:{type:"doc",content:[{type:"taskList",content:[{type:"taskItem",attrs:{id:itemId,checked:false},
@@ -218,7 +217,7 @@ it("uses the same Pi tools for note follow-ups and enforces live access before w
       faux.setResponses([
         async context=>{
           schemas.push(await wireToolPrefix(context));
-          if(index===3)await ipc("paper",{action:"preferences",library,agent:false,rev:1});
+          if(index===3) features.notes = false;
           return fauxAssistantMessage(fauxToolCall("mibo_notes",{action:"check",id,revision:version,itemId,checked:index!==2},
             {id:"set-"+index}),{stopReason:"toolUse"});
         },
@@ -234,6 +233,7 @@ it("uses the same Pi tools for note follow-ups and enforces live access before w
     expect(results).toEqual([true,true,true,false]);
     expect(schemas[0]).toContain("mibo_notes");
     expect(new Set(schemas).size).toBe(1);
+    features.notes = true;
     expect(await ipc("paper",{action:"pull",library,since:0})).toMatchObject({entries:[{rev:4,
       doc:{body:{content:[{content:[{attrs:{checked:false}}]}]}}}]});
     features.notes = false;

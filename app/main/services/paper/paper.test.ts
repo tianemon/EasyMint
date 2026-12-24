@@ -1,4 +1,5 @@
 import { createHash, randomUUID as uuid } from "node:crypto";
+import { DatabaseSync } from "node:sqlite";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -226,10 +227,21 @@ it("keeps a confirmed offline submission through cold start and pins it to its c
   expect(send).toHaveBeenCalledTimes(1);
 });
 
-it("rechecks MiBo access, never exposes a personal title, updates the selected task and rejects stale writes", async () => {
+it("uses the entire active notebook including legacy rows and rejects stale writes", async () => {
   const first = note();
   store.save({ id: page, op: uuid(), base: 0, doc: first });
-  store.save({ id: uuid(), op: uuid(), base: 0, doc: { ...note("家庭地址"), personal: true } });
+  const initial = store.hello();
+  const old = new DatabaseSync(path.join(folder, "personal-pages.sqlite"));
+  try {
+    old.exec("ALTER TABLE settings ADD COLUMN agent INTEGER DEFAULT 0; ALTER TABLE settings ADD COLUMN rev INTEGER DEFAULT 4");
+  } finally {
+    old.close();
+  }
+  expect(store.hello().library).toBe(initial.library);
+  const legacyId = uuid();
+  const legacy = { ...note("旧版笔记"), personal: true };
+  store.save({ id: legacyId, op: uuid(), base: 0, doc: legacy });
+  store.save({ id: uuid(), op: uuid(), base: 0, doc: { ...note("回收站记录"), trashed: true } });
   const tool = noteTool(
     store,
     uuid(),
@@ -237,16 +249,17 @@ it("rechecks MiBo access, never exposes a personal title, updates the selected t
     () => {},
   );
   const run = (input: object) => tool.execute(uuid(), input, undefined, undefined, {} as never);
-  await expect(run({ action: "list" })).rejects.toThrow("允许");
-  store.preferences(true, 0);
-  expect(JSON.stringify(await run({ action: "list" }))).not.toContain("家庭地址");
+  const list = JSON.stringify(await run({ action: "list" }));
+  expect(list).toContain("旧版笔记");
+  expect(list).not.toContain("回收站记录");
+  expect(JSON.stringify(await run({ action: "read", id: legacyId }))).toContain("旧版笔记");
+  await run({ action: "append", id: legacyId, revision: 1, text: "追加内容" });
+  expect(store.read(legacyId)?.rev).toBe(2);
+  expect(JSON.stringify(await run({ action: "list", query: "追加内容" }))).toContain("旧版笔记");
   const change = { action: "check", id: page, itemId: other, checked: true, revision: 1 };
   await run(change);
   expect(store.read(page)?.doc).toEqual(checkTask(first, other, true));
   expect(JSON.stringify(await run(change))).toContain("conflict");
-  store.preferences(false, 1);
-  await expect(run({ action: "read", id: page })).rejects.toThrow("允许");
-  await expect(run({ ...change, revision: 2 })).rejects.toThrow("允许");
 });
 
 it("limits the drawing input to authorized context, returns reviewable objects, and preserves unrelated edits", async () => {
@@ -306,7 +319,6 @@ it("resumes drafts and restores skipped pages when the two extensions are reacti
   expect(fresh.view().items.map(i=>i.id)).toEqual([bookId]);
   const send = (action:object) => service.handle({ ...action, library:store.hello().library },scope);
   await expect(send({ action:"save",edit:{id:uuid(),base:0,op:uuid(),doc:original} })).rejects.toThrow("笔记扩展");
-  await expect(send({ action:"preferences",agent:true,rev:0 })).rejects.toThrow("笔记扩展");
   enabled.journal = false;
   await phone.sync();
   expect(phone.view().items).toHaveLength(0);
