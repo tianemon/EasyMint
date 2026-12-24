@@ -32,6 +32,7 @@
   "mibo.paper.failed": "The host did not confirm the change.",
   "mibo.paper.more": "More",
   "mibo.paper.notes": "Notes",
+  "mibo.paper.library": "Library",
   "mibo.paper.ledger": "Ledger",
   "mibo.paper.journal": "Journal",
   "mibo.paper.upgrade": "Update your MiBo host to use Notes and Journal.",

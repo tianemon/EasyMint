@@ -1,0 +1,78 @@
+.lib-page,
+.lib-form {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.lib-page {
+  padding: 12px;
+  overflow: auto;
+  flex: 1;
+}
+.lib-page > * {
+  flex-shrink: 0;
+}
+.lib-entry,
+.lib-search,
+.pp-root .lib-entry > button:first-child {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+}
+.lib-entry,
+.lib-search,
+.pp-root .lib-form input {
+  background: var(--pp-soft);
+  border-radius: var(--pp-radius);
+  padding: 10px;
+}
+.pp-root .lib-entry > button:first-child {
+  flex: 1;
+  text-align: start;
+  min-height: 44px;
+}
+.lib-entry svg,
+.lib-search svg {
+  flex: none;
+  color: var(--pp-tone);
+}
+.lib-entry small {
+  display: block;
+}
+.lib-entry:focus-within,
+.lib-entry:hover,
+.lib-search:focus-within,
+.pp-root .lib-form input:focus {
+  background: var(--pp-tint);
+}
+.pp-root .lib-form input,
+.lib-search input {
+  width: 100%;
+}
+.lib-form img {
+  max-width: 100%;
+  object-fit: contain;
+  max-height: 50vh;
+}
+.lib-form pre {
+  max-height: 45vh;
+  overflow: auto;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.lib-page .pp-row {
+  gap: 5px;
+}
+.lib-page strong {
+  overflow-wrap: anywhere;
+}
+.lib-page [role="status"] {
+  color: var(--pp-sub);
+}
+.lib-form label {
+  display: grid;
+  gap: 8px;
+}

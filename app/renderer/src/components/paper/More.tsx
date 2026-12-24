@@ -1,10 +1,10 @@
 import { useEffect, useId, useRef, useState } from "react";
-import { BookHeart, Ellipsis, Wallet, NotebookPen, SlidersHorizontal, ToggleLeft, ToggleRight, ArrowLeft } from "lucide-react";
+import { BookHeart, Ellipsis, FolderOpen, Wallet, NotebookPen, SlidersHorizontal, ToggleLeft, ToggleRight, ArrowLeft } from "lucide-react";
 import { miBoFeatures, type FeatureId } from "@shared/mibo-features";
 import { uiText } from "../../lib/i18n";
 import { ComposerPopover } from "../ui/ComposerPopover";
 
-const icons = { Wallet, NotebookPen, BookHeart };
+const icons = { FolderOpen, Wallet, NotebookPen, BookHeart };
 
 export function MiBoMore({ active, onOpen, state, toggle }: {
   active: boolean;

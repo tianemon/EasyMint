@@ -188,6 +188,7 @@ export interface Job {
   };
 }
 export type PaperRequest =
+  | {action:"library"; input:Record<string,unknown>}
   | {action:"ledger"; method:"query"|"add"|"update"|"void"|"restore"|"summary"; input:Record<string,unknown>; op:string}
   | { action: "hello" }
   | { action: "pull"; since: number; until?: number }

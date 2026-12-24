@@ -13,6 +13,7 @@ import { plain, type PaperDoc, type Section } from "@shared/paper/model";
 import type { PaperItem, PaperPort } from "@shared/paper/client";
 import copy from "./copy.json";
 import { Btn, Dialog, PaperContext, safeName, usePaper, type Jump, type SaveFile } from "./common";
+import { Library } from "../../../../extensions/library/renderer/Library";
 import { Ledger } from "../../../../extensions/ledger/renderer/Ledger";
 import { Notes } from "../../../../extensions/notes/renderer/Notes";
 import { Journals } from "../../../../extensions/journal/renderer/Journals";
@@ -98,7 +99,7 @@ function Conflicts({ items }: { items: PaperItem[] }) {
   );
 }
 
-const pages = { notes: Notes, journal: Journals, ledger: Ledger } satisfies Record<Section, React.ComponentType<{ jump?: Jump }>>;
+const pages = { notes: Notes, journal: Journals, ledger: Ledger, library: Library } satisfies Record<Section, React.ComponentType<{ jump?: Jump }>>;
 
 function Content({ section, jump }: { section: Section; jump?: Jump }) {
   const { port, view, words } = usePaper();
@@ -128,7 +129,7 @@ function Content({ section, jump }: { section: Section; jump?: Jump }) {
       )}
       <Conflicts
         items={view.items.filter(
-          (i) => section !== "ledger" && i.conflict && (i.doc.kind === "note" || i.doc.kind === "folder") === (section === "notes"),
+          (i) => section !== "ledger" && section !== "library" && i.conflict && (i.doc.kind === "note" || i.doc.kind === "folder") === (section === "notes"),
         )}
       />
       <Page jump={jump} />
