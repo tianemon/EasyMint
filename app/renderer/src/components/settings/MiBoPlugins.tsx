@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { Square,SquareCheck,ChevronDown, ChevronRight, RefreshCw, Search } from "lucide-react";
+import { Square, SquareCheck, ChevronDown, ChevronRight, RefreshCw, Search } from "lucide-react";
 import type { PluginSettings, PluginGroup, PluginTool, ModeChoice, PluginEdit } from "@shared/mibo-plugins";
 import { useUiLocale, uiText } from "../../lib/i18n";
 import { Select } from "../Select";
@@ -39,12 +39,14 @@ function Mode({
 function Row({
   group,
   item,
+  advanced,
   parent,
   busy,
   edit,
 }: {
   group: PluginGroup;
   item: PluginTool;
+  advanced: boolean;
   parent: string;
   busy: boolean;
   edit: Change;
@@ -59,31 +61,37 @@ function Row({
   return (
     <div className="mp-item">
       <div className="mp-row">
-        <button
-          className="mp-name"
-          aria-expanded={open}
-          onClick={() => {
-            setOpen(!open);
-            setConfirm(false);
-          }}
-        >
-          {open ? <ChevronDown size={16} /> : <ChevronRight size={16} />}
-          <span>
-            {title}
-            {item.name !== title && <small>{item.name}</small>}
-          </span>
-        </button>
+        {advanced || (group.source === "local" && item.revision) ? (
+          <button
+            className="mp-name"
+            aria-expanded={open}
+            onClick={() => {
+              setOpen(!open);
+              setConfirm(false);
+            }}
+          >
+            {open ? <ChevronDown size={16} /> : <ChevronRight size={16} />}
+            <span>
+              {title}
+              {advanced && item.name !== title && <small>{item.name}</small>}
+            </span>
+          </button>
+        ) : (
+          <span className="mp-name">{title}</span>
+        )}
         {builtin ? (
-          <small>{label(item.effective)}</small>
+          advanced && <small>{label(item.effective)}</small>
         ) : (
           <>
-            <Mode
-              disabled={busy || !active}
-              value={item.mode}
-              title={title + " · " + label("mode")}
-              inherit={parent}
-              change={(mode) => edit({ ...base, mode })}
-            />
+            {advanced && (
+              <Mode
+                disabled={busy || !active}
+                value={item.mode}
+                title={title + " · " + label("mode")}
+                inherit={parent}
+                change={(mode) => edit({ ...base, mode })}
+              />
+            )}
             <Toggle
               ariaLabel={title}
               checked={item.enabled}
@@ -95,10 +103,14 @@ function Row({
       </div>
       <p>{item.description}</p>
       {active && item.effective === "hidden" && <small role="status">{label("blocked")}</small>}
-      {open && (
+      {open && (advanced || (group.source === "local" && item.revision)) && (
         <div className="mp-details">
-          <small>{label("params")}</small>
-          <pre>{JSON.stringify(item.parameters, null, 2)}</pre>
+          {advanced && (
+            <>
+              <small>{label("params")}</small>
+              <pre>{JSON.stringify(item.parameters, null, 2)}</pre>
+            </>
+          )}
           {group.source === "local" && item.revision && (
             <div className="mp-row">
               <small>
@@ -167,6 +179,7 @@ export function MiBoPlugins({ instanceId }: { instanceId: string }) {
     [busy, setBusy] = useState(false),
     [error, setError] = useState(""),
     [saved, setSaved] = useState(false);
+  const [advanced, setAdvanced] = useState(false);
   const [show, setShow] = useState(false),
     [filter, setFilter] = useState("");
   const seq = useRef(0),
@@ -223,7 +236,10 @@ export function MiBoPlugins({ instanceId }: { instanceId: string }) {
   return (
     <section className="mp-panel" aria-busy={busy}>
       <div className="mp-row">
-        <strong>{label("settings")}</strong>
+        <button type="button" className="mp-check" aria-expanded={advanced} onClick={() => setAdvanced(!advanced)}>
+          {advanced ? <ChevronDown size={16} /> : <ChevronRight size={16} />}
+          {label("settings")}
+        </button>
         <button
           className="settings-action"
           disabled={busy}
@@ -238,33 +254,35 @@ export function MiBoPlugins({ instanceId }: { instanceId: string }) {
       {!data && !error && <p role="status">{label("pending")}</p>}
       {data && (
         <>
-          <div className="mp-block">
-            <div className="mp-row">
-              {label("default")}
-              <Mode
-                title={label("default")}
-                disabled={busy}
-                value={data.defaultMode}
-                change={(m) => {
-                  if (m !== "inherit") edit({ scope: "settings", defaultMode: m });
-                }}
-              />
-            </div>
-            {(["search", "code"] as const).map((k) => (
-              <div key={k} className="mp-row">
-                {label(k)}
-                <Toggle
-                  ariaLabel={label(k)}
-                  checked={data[k]}
+          {advanced && (
+            <div className="mp-block">
+              <div className="mp-row">
+                {label("default")}
+                <Mode
+                  title={label("default")}
                   disabled={busy}
-                  onChange={(value) => edit({ scope: "settings", [k]: value })}
+                  value={data.defaultMode}
+                  change={(m) => {
+                    if (m !== "inherit") edit({ scope: "settings", defaultMode: m });
+                  }}
                 />
               </div>
-            ))}
-            <p>
-              {label("hint")} {data.code && label("scripts")}
-            </p>
-          </div>
+              {(["search", "code"] as const).map((k) => (
+                <div key={k} className="mp-row">
+                  {label(k)}
+                  <Toggle
+                    ariaLabel={label(k)}
+                    checked={data[k]}
+                    disabled={busy}
+                    onChange={(value) => edit({ scope: "settings", [k]: value })}
+                  />
+                </div>
+              ))}
+              <p>
+                {label("hint")} {data.code && label("scripts")}
+              </p>
+            </div>
+          )}
           <small role="status">{busy ? label("saving") : saved ? label("sync") : ""}</small>
           <div className="mp-row">
             <label className="mp-filter">
@@ -278,7 +296,7 @@ export function MiBoPlugins({ instanceId }: { instanceId: string }) {
             </label>
             <label className="mp-check">
               <input className="sr-only" type="checkbox" checked={show} onChange={(e) => setShow(e.target.checked)} />
-              {show?<SquareCheck size={17} aria-hidden/>:<Square size={17} aria-hidden/>}
+              {show ? <SquareCheck size={17} aria-hidden /> : <Square size={17} aria-hidden />}
               {label("builtins")}
             </label>
           </div>
@@ -300,7 +318,7 @@ export function MiBoPlugins({ instanceId }: { instanceId: string }) {
                     />
                   )}
                 </div>
-                {g.source !== "builtin" && (
+                {advanced && g.source !== "builtin" && (
                   <div className="mp-row">
                     <small>{label("groupMode")}</small>
                     <Mode
@@ -318,6 +336,7 @@ export function MiBoPlugins({ instanceId }: { instanceId: string }) {
                     key={item.name}
                     item={item}
                     group={g}
+                    advanced={advanced}
                     parent={g.mode === "inherit" ? data.defaultMode : g.mode}
                     edit={edit}
                     busy={busy}

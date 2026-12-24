@@ -58,7 +58,7 @@
   border-radius: 8px;
   font-weight: 500;
 }
-.mp-name:hover,
+button.mp-name:hover,
 .mp-name:focus-visible,
 .mp-filter:focus-within {
   background: var(--color-surface-hover);
@@ -97,7 +97,10 @@
   .mp-item .mp-name { flex-basis:60% }
 }
 .mp-item > p {
-  margin: 5px 0 0 28px;
+  margin: 5px 0 0 5px;
+}
+.mp-item:has(button.mp-name) > p {
+  margin-left: 28px;
 }
 .mp-details {
   margin-top: 10px;

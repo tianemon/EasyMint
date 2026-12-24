@@ -222,7 +222,7 @@
   "mibo.plugins.mode": "调用方式",
   "mibo.plugins.pending": "正在读取插件…",
   "mibo.plugins.groupMode": "插件默认方式",
-  "mibo.plugins.settings": "工具加载",
+  "mibo.plugins.settings": "高级设置",
   "mibo.plugins.scripts": "开启后允许脚本调用支持组合的工具，包括已注册的延迟工具。",
   "settings.workspace.connections": "连接",
   "settings.workspace.devices": "设备与权限",

@@ -222,7 +222,7 @@
   "mibo.plugins.mode": "Mode",
   "mibo.plugins.pending": "Loading plugins…",
   "mibo.plugins.groupMode": "Plugin default",
-  "mibo.plugins.settings": "Tool loading",
+  "mibo.plugins.settings": "Advanced settings",
   "mibo.plugins.scripts": "Scripts can call compatible tools including registered deferred tools.",
   "settings.workspace.connections": "Connections",
   "settings.workspace.devices": "Devices & permissions",
