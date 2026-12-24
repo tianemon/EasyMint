@@ -1,6 +1,6 @@
 /** A route in this renderer only. Settings navigation must never open another window
  * or broadcast a UI action to other clients of the same MiBo host. */
-export type MiBoSettingsSection = "general" | "personalization" | "desktop" | "glow" | "host" | "models" | "voice" | "connections" | "devices";
+export type MiBoSettingsSection = "general" | "personalization" | "desktop" | "glow" | "host" | "models" | "plugins" | "voice" | "connections" | "devices";
 export type ConnectionTarget = { id: string; clear: boolean };
 
 // Never pass assistant-provided URLs to the OS or execute an operation from a link.

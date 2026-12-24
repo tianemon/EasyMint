@@ -164,6 +164,7 @@ export interface MintBotApi {
   onCompanionChanged(listener: (state:MintBotCompanionState) => void): () => void;
   petPacks?(request:import("./mibo-pet-packs").PackRequest,instanceId:string):Promise<import("./mibo-pet-packs").PackView>;
   listTodos():Promise<import("./mintbot-todo").MintBotTodo[]>;
+  plugins?(request:import("./mibo-plugins").PluginRequest):Promise<import("./mibo-plugins").PluginSettings>;
   setExtension?(change:{instanceId:string;id:import("./mibo-features").FeatureId;enabled:boolean}):Promise<boolean>;
   paper?(request:import("./paper/model").PaperRequest, instanceId:string, deviceId?:string):Promise<unknown>;
   mutateTodo(change:import("./mintbot-todo").MintBotTodoChange,instanceId?:string):Promise<import("./mintbot-todo").MintBotTodo|null>;

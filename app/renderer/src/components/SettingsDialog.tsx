@@ -46,7 +46,7 @@ const TABS: Array<{ id: SettingsTab; label: string }> = [
   { id: "about", label: "settings.about" },
 ];
 
-const MIBO_SECTIONS: MiBoSettingsSection[] = ["general","personalization","desktop","glow","host","models","voice","connections","devices"];
+const MIBO_SECTIONS: MiBoSettingsSection[] = ["general","personalization","desktop","glow","host","models","plugins","voice","connections","devices"];
 
 export function SettingsDialog({
   open, onClose, onRequestOpen, initialTab, projectPath, environmentTarget,

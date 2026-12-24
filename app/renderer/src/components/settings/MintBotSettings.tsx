@@ -1,3 +1,4 @@
+import { MiBoPlugins } from "./MiBoPlugins";
 import {MIBO_COMPOSER_GLOW_EFFECTS,MIBO_DEFAULT_GLOW_GROUP,MIBO_PROJECT_GRAY_GLOW_GROUP,readMiBoComposerGlow,type MiBoComposerGlow,type MiBoComposerGlowEffect} from "@shared/mibo-composer-appearance";
 import {BUILTIN_GLOW_GROUPS,useSettingsStore,type GlowColorGroup} from "../../stores/settings-store";
 import {ComposerGlowColorSettings} from "./ComposerGlowColorSettings";
@@ -33,7 +34,7 @@ import { MintBotWebSettings } from "./MintBotWebSettings";
 import { ProviderList } from "./ProviderSettings";
 
 type Section = MiBoSettingsSection;
-const sections: Section[] = ["general", "personalization", "desktop", "glow", "models", "voice", "connections", "host", "devices"];
+const sections: Section[] = ["general", "personalization", "desktop", "glow", "models", "plugins", "voice", "connections", "host", "devices"];
 
 function MiBoComposerGlowSettings() {
   const saved=useSettingsStore(s=>s.miboComposerGlow);
@@ -379,6 +380,7 @@ function SectionContent({section,profile,chooseStyle=false,reachable,canManage,c
         </>
         : <p role="status">{uiText(reachable ? "mintbot.settingsNeedsManager" : "mintbot.linkOffline")}</p>)}
       {section === "voice" && (voiceApi ? <MintBotLiveSettings api={voiceApi} /> : <p role="status">{uiText("miboLive.settingsLocal")}</p>)}
+      {section==="plugins"&&(reachable&&canManage&&instanceId?<MiBoPlugins key={instanceId} instanceId={instanceId}/>:<p role="status">{uiText(reachable?"mintbot.settingsNeedsManager":"mintbot.linkOffline")}</p>)}
       {section === "connections" && (reachable && canManage
         ? <MiBoConnectionsSettings onGuidedChat={onGuidedChat} target={connection} instanceId={instanceId} />
         : <p role="status">{uiText(reachable ? "mintbot.settingsNeedsManager" : "mintbot.linkOffline")}</p>)}
@@ -421,7 +423,7 @@ export function MiBoSettingsPageContent({section,chooseStyle,connection,onGuided
   const link=state?.availability.link;
   const reachable=!!state?.availability.enabled && (!link || link.state==="connected" || link.state==="needs-model");
   const profile=state?.profile ?? fallbackProfile;
-  const canManage=section==="connections" && link ? link.access?.manage===true : link?.access?.manage!==false;
+  const canManage=(section==="connections"||section==="plugins") && link ? link.access?.manage===true : link?.access?.manage!==false;
   return <div className="em-flat-fields em-settings-mibo-content">
     {section==="connections" && canManage && link?.state==="needs-model" &&
       <p role="status" className="px-3 text-xs text-text-secondary">{uiText("mintbot.linkNeedsModel")}</p>}

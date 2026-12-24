@@ -369,11 +369,14 @@ it("opens MiBo settings in this workspace, remembers independent categories, and
   expect(host.querySelector('nav [aria-current="page"]')?.textContent).toBe(title());
   expect(host.querySelector('form[aria-label="开发对话"]')).not.toBeNull();
   await clickText("MiBo");
-  expect(title()).toBe("本机语音"); expect(host.querySelectorAll("nav button")).toHaveLength(9);
+  expect(title()).toBe("本机语音"); expect(host.querySelectorAll("nav button")).toHaveLength(10);
   await clickText("界面");
   expect(title()).toBe("界面");
   expect(host.querySelector('[role="switch"][aria-label="输入框光效"]')).not.toBeNull();
   expect(availability).not.toHaveBeenCalled();
+  await clickText("插件");
+  expect(title()).toBe("插件");
+  expect(host.querySelector('[role="status"]')?.textContent).toContain("MiBo");
   await clickText("连接");
   expect(title()).toBe("连接");
   expect(host.querySelector('nav [aria-current="page"]')?.textContent).toBe(title());
