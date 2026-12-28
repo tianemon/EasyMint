@@ -58,13 +58,7 @@ jobs:
         run: |
           set -euo pipefail
           TAG="${GITHUB_REF_NAME}"
-          VERSION="${TAG#v}"
-          NOTES=$(awk -v v="$VERSION" '
-            $0 ~ "^## v" v " " || $0 ~ "^## [[]v" v "[]] " { found=1; next }
-            found && ($0 ~ "^## v" || $0 ~ "^## [[]v") { exit }
-            found { print }
-          ' CHANGELOG.md)
-          if [ -z "$NOTES" ]; then NOTES="Release ${TAG}"; fi
+          NOTES=$(node scripts/check-release-tag.cjs "$TAG")
 
           jq -n --arg t "$TAG" --arg n "$TAG" --arg b "$NOTES" \
             '{tag_name:$t,name:$n,body:$b,target_commitish:"main",prerelease:false}' \

@@ -259,3 +259,17 @@ it("preserves an explicitly selected legacy custom prompt even when its body equ
  const config=manager.getConversationConfig(),saved=manager.saveMainChat({...config.main,nickname:"仍保留选择"},config.mainRevision);expect(saved.main.rules).toBe(beforeFocus.rules);
  vi.resetModules();expect((await import("./system-prompt-manager")).getConversationConfig().main.rules).toBe(beforeFocus.rules);
 });
+
+it("clears a legacy execution template only in its active branch and only once", async () => {
+  const {conversationSettingsUpdate:update}=await import("./system-prompt-manager");
+  const entry=(message:NonNullable<ReturnType<typeof update>>)=>({
+    sourceEntry:{...message,type:"custom_message"},messages:[{role:"custom",content:message.content}],
+  }) as never;
+  const initial=update({role:"Mint"},[])!;
+  expect(initial.details.settingsRevisions).not.toHaveProperty("executionTemplates");
+  const old=entry(update({role:"Mint",executionTemplates:"legacy"},[])!);
+  const clean=update({role:"Mint"},[old])!;
+  expect(JSON.parse(clean.content.slice(clean.content.indexOf("{")))).toEqual({executionTemplates:""});
+  expect(update({role:"Mint"},[old,entry(clean)])).toBeUndefined();
+  expect(update({role:"Mint"},[entry(initial)])).toBeUndefined();
+});

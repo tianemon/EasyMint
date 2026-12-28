@@ -11,6 +11,7 @@ import { MintBotHandoff } from "./mintbot-handoff";
 import { MintBotInputs } from "./mintbot-inputs";
 import { MintBotTodos } from "./mintbot-todos";
 import { PaperStore } from "./paper/store";
+import { DialogueStore } from "./mibo-agents/store";
 
 it("hands off the UUID conversation and its records without importing obsolete layouts", () => {
   const home = mkdtempSync(path.join(tmpdir(), "em-mibo-transfer-"));
@@ -61,6 +62,11 @@ it("hands off the UUID conversation and its records without importing obsolete l
     library.save({id:randomUUID(),base:0,op:randomUUID(),doc:{kind:"book",title:"我的周末",color:"#abcdef"}});
     library.save({id:randomUUID(),base:0,op:randomUUID(),doc:{kind:"note",title:"散步",
       body:{type:"doc",content:[{type:"image",attrs:{assetId:cover.id,mime:cover.mime,name:cover.name,size:3}}]}}});
+    const rooms=new DialogueStore(bot,generation);
+    const actor={sessionId:generation,requestId,settings:{}};
+    const peer=rooms.create("register",actor,"旅行",{},"整理照片");
+    rooms.setModule("fixture",false);
+    journal(rooms.journal(peer.sessionId));
     const before=library.pull(0);
     const exported = transferMiBoOut(source, bundle);
     const packagedBot = path.join(bundle, "mintbot");
@@ -75,6 +81,10 @@ it("hands off the UUID conversation and its records without importing obsolete l
     expect(readFileSync(path.join(imported,"characters","teacher","GROWTH.md"),"utf8")).toBe("teacher notes");
     expect(readFileSync(path.join(imported,"preferences.json"),"utf8")).toBe("persona fixture");
     expect(botConfiguration(imported)).toEqual({ enabled: true, generation });
+    const resumed=new DialogueStore(imported,generation);
+    expect(resumed.peer(peer.sessionId)).toEqual(peer);
+    expect(resumed.moduleEnabled("fixture")).toBe(false);
+    expect(JSON.stringify(SessionManager.open(resumed.journal(peer.sessionId)).getBranch())).toContain(response);
     expect(new MintBotTodos(imported).list()).toEqual([savedTodo]);
     expect(new PaperStore(imported).pull(0)).toEqual(before);
     expect(new PaperStore(imported).getAsset(cover.id,0)).toEqual({asset:cover,data:"YWJj"});

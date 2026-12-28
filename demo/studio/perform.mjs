@@ -28,9 +28,10 @@ export async function perform(page, save, data, sale) {
   if (!sale) {
     await snap("desk");
     await button("新建项目").click();
+    await page.getByRole("button", {name:/直接新建/}).click();
     await settle(300);
     await type(page.getByPlaceholder("例如：个人记账本"), "name", data.project);
-    await button("创建白板项目").click();
+    await button("创建项目").click();
     await settle(380);
     await type(
       page.locator("textarea.chat-input").first(),

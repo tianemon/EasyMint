@@ -13,8 +13,14 @@ export type Entry = {
   refs?: string[];
 };
 export type Row = Entry & { id: string; revision: number; voided: boolean; modified: number; source: string };
+const currencyDigits = new Map<string, number>();
 export function precision(currency: string) {
-  return new Intl.NumberFormat("en", { style: "currency", currency }).resolvedOptions().maximumFractionDigits ?? 2;
+  let digits = currencyDigits.get(currency);
+  if (digits === undefined) {
+    digits = new Intl.NumberFormat("en", { style: "currency", currency }).resolvedOptions().maximumFractionDigits ?? 2;
+    currencyDigits.set(currency, digits);
+  }
+  return digits;
 }
 export function minor(value: string, currency: string) {
   const [whole, frac = ""] = value.split("."),
@@ -31,7 +37,8 @@ export function format(n: bigint, currency: string) {
   return (n < 0n ? "-" : "") + (digits ? s.slice(0, -digits) + "." + s.slice(-digits) : s);
 }
 export type Dimension = "category" | "month" | "date" | "account" | "kind" | "tag";
-export function summary(rows: Row[], by?: Dimension) {
+export type SummaryRow = Pick<Row, "kind" | "currency" | "amount" | "date" | "category" | "account" | "tags">;
+export function summary(rows: readonly SummaryRow[], by?: Dimension) {
   const buckets = new Map<
     string,
     {

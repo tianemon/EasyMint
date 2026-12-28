@@ -13,7 +13,7 @@ import {watchProjectWindow} from "./window-manager";
 import os from "node:os";
 import path from "node:path";
 
-vi.mock("electron", () => ({ BrowserWindow:{},shell: { trashItem: vi.fn() } }));
+vi.mock("electron", () => ({ app:{isPackaged:false}, BrowserWindow:{},shell: { trashItem: vi.fn() } }));
 
 import { Store } from "./store";
 import { ProjectService } from "./project-service";
@@ -108,6 +108,45 @@ describe("会话目录就绪性 —— 同步入口的兜底与搬迁（回归�
     } catch { /* 等待失败不掩盖用例结论 */ }
     if (prevAgentDir === undefined) delete process.env.PI_CODING_AGENT_DIR;
     else process.env.PI_CODING_AGENT_DIR = prevAgentDir;
+  }, SDK_IMPORT_TIMEOUT_MS);
+
+  it("publishes renamed project, history, skill choices and workspaces together", async () => {
+    const { ensureSessionManagerClass, getPiSessionDir } = await import("./pi-session-dir");
+    const { ProjectWorkspaces } = await import("./project-workspaces");
+    const { canCleanRenamedDirectory } = await import("./project-rename");
+    const { bindProjectDirectory } = await import("./project-directory");
+    await ensureSessionManagerClass();
+    const home = path.join(tmpDir,"profile");
+    const profile = new Store(home);
+    const service = new ProjectService(profile,tmpDir);
+    const old = fs.realpathSync.native(fs.mkdtempSync(path.join(tmpDir,"desktop-")));
+    const mobile = fs.realpathSync.native(fs.mkdtempSync(path.join(tmpDir,"mobile-")));
+    const project = service.import_(old);
+    const workspaces = new ProjectWorkspaces(home, () => profile.getProjects());
+    workspaces.change(project, bindProjectDirectory(old), { add:[mobile] });
+    const grant = workspaces.list(project)[0]!;
+    const settings = path.join(home,"em-settings.json");
+    const key = (root:string) => "imported:"+path.join(root,".codex","skills","sample");
+    fs.writeFileSync(settings,JSON.stringify({keep:1,skills:{choices:{[key(old)]:true,[key(mobile)]:false}}}));
+    fs.writeFileSync(path.join(getPiSessionDir(old),"old.jsonl"),"kept");
+    const renamed = path.join(path.dirname(old),"renamed");
+    const history = getPiSessionDir(renamed);
+    fs.writeFileSync(path.join(history,"other.jsonl"),"original");
+    expect((await service.rename(old,"renamed")).ok).toBe(false);
+    expect(fs.readFileSync(path.join(history,"other.jsonl"),"utf8")).toBe("original");
+    expect(fs.existsSync(path.join(home,".cleanup-pending.json"))).toBe(false);
+    expect(workspaces.paths(old)).toEqual([mobile]);
+    fs.unlinkSync(path.join(history,"other.jsonl"));
+    expect(await service.rename(old,"renamed")).toEqual({ok:true});
+    expect(workspaces.list(service.get(project.id)!)).toEqual([grant]);
+    expect(workspaces.paths(old)).toEqual([]);
+    expect(fs.readFileSync(path.join(history,"old.jsonl"),"utf8")).toBe("kept");
+    expect(JSON.parse(fs.readFileSync(settings,"utf8"))).toEqual({keep:1,skills:{choices:{[key(renamed)]:true,[key(mobile)]:false}}});
+    const [task] = JSON.parse(fs.readFileSync(path.join(home,".cleanup-pending.json"),"utf8"));
+    expect(canCleanRenamedDirectory(task,old)).toBe(true);
+    fs.renameSync(old,old+"-moved");
+    fs.mkdirSync(old);
+    expect(canCleanRenamedDirectory(task,old)).toBe(false);
   }, SDK_IMPORT_TIMEOUT_MS);
 
   it("改项目路径：会话目录整体搬到新编码目录（此前被「算路径即 mkdir」挡住，整段静默跳过）", async () => {

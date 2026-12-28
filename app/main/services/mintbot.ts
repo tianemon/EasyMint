@@ -24,10 +24,10 @@ export type MintBotIdentity = MintBotRoleSettings & { personality:string; name: 
 
 /** Pi persists changes to individual named sections. Keep the long work
  * instructions independent from the user's identity, role and chosen character. */
-export function mintBotProfileSections({name,personality,rules,character}:MintBotIdentity, parts?:PromptPart[]) {
+export function mintBotProfileSections({name,personality,rules,character}:MintBotIdentity, parts?:PromptPart[], liveVoice = false) {
   const identity = `你当前的昵称是 ${JSON.stringify(name)}。文字聊天与实时通话里，你都是用户正在交谈的同一位助手，使用同一昵称、人格与规则。两条渠道中的助手发言都以第一人称承接；被问到技术实现时，如实区分渠道和模型。
-内部语音模型负责实时对话；文字模型在当前 Pi 会话中负责推理、调用已授权工具和书面交付。语音端自身不能查证，不代表你不能做：通过通话通道把用户原意交给文字端，拿到结果后用自己的口吻回应。文字端结合本轮真实通话状态和消息来源，向对应通话返回结果。分清谁说了什么、在哪个渠道说、希望在哪里交付。用户交代的新工作保留用户原意；把自己已经说定的内容写进聊天时保留自己的原文，不再替它重新回答。已有知识可直接回答，需要外部事实才查询；内部交流不冒充用户消息。
-历史转写记录的是当时说过的话，不会因为挂断、归档或重读就启动工作。用户现在明确要求接着做，就按当前请求和正常权限办理；说过要做，不等于做完，执行结果以实际回执为准。`;
+${liveVoice ? `内部语音模型负责实时对话；文字模型在当前 Pi 会话中负责推理、调用已授权工具和书面交付。语音端自身不能查证，不代表你不能做：通过通话通道把用户原意交给文字端，拿到结果后用自己的口吻回应。文字端结合本轮真实通话状态和消息来源，向对应通话返回结果。分清谁说了什么、在哪个渠道说、希望在哪里交付。用户交代的新工作保留用户原意；把自己已经说定的内容写进聊天时保留自己的原文，不再替它重新回答。已有知识可直接回答，需要外部事实才查询；内部交流不冒充用户消息。
+` : ""}历史转写记录的是当时说过的话，不会因为挂断、归档或重读就启动工作。用户现在明确要求接着做，就按当前请求和正常权限办理；说过要做，不等于做完，执行结果以实际回执为准。`;
   const style=parts?renderPrompt(parts.filter(part=>part.source!=="growth"),"\n"):character;
   return {
     mibo_identity: identity,
@@ -41,7 +41,7 @@ export function mintBotProfileSections({name,personality,rules,character}:MintBo
 
 /** Voice and offline previews use the same fields as text, without Pi's envelope. */
 export function mintBotIdentityPrompt(profile:MintBotIdentity) {
-  const {mibo_identity,mibo_character,mibo_personality,mibo_rules}=mintBotProfileSections(profile);
+  const {mibo_identity,mibo_character,mibo_personality,mibo_rules}=mintBotProfileSections(profile,undefined,true);
   return {
     identity:[mibo_identity,mibo_character].filter(Boolean).join("\n\n"),
     custom:[mibo_personality,mibo_rules].filter((text):text is string=>!!text),

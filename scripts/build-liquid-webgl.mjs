@@ -9,20 +9,80 @@ function emit(file, content) {
     if (!fs.existsSync(file) || fs.readFileSync(file, 'utf8') !== content) stale.push(path.relative(root, file));
   } else fs.writeFileSync(file, content);
 }
-const source = fs.readFileSync(path.join(root, 'resources/visual-design/liquid-material.agsl'), 'utf8');
-const core = source.replace('uniform shader backdrop;', '')
-  .replace(/\bhalf4\b|\bfloat4\b/g, 'vec4').replace(/\bhalf3\b|\bfloat3\b/g, 'vec3')
-  .replace(/\bfloat2\b/g, 'vec2').replace(/\bhalf\b/g, 'float')
-  .replaceAll('backdrop.eval(', 'sampleCapture(').replace('vec4 main(vec2 sourcePoint)', 'vec4 shadeGlass(vec2 sourcePoint)');
-emit(path.join(root, 'app/shared/visual-design/liquid-material-source.ts'), '// Generated from resources/visual-design/liquid-material.agsl.\nexport const LIQUID_MATERIAL_CORE = '+JSON.stringify(core)+';\n');
-emit(path.join(root, 'resources/visual-design/liquid-material-source.txt'), '// Shared GLSL core generated from liquid-material.agsl.\nexport const LIQUID_MATERIAL_CORE = '+JSON.stringify(core)+';\n');
-const portableSource = fs.readFileSync(path.join(root, 'app/shared/visual-design/liquid-webgl.ts'), 'utf8')
+const resource = (name) => path.join(root, 'resources/visual-design', name);
+const source = fs.readFileSync(resource('liquid-material.agsl'), 'utf8');
+// Android modifies the JSON baseline when creating a shared RuntimeShader.
+// Read those specific Kotlin rules instead of maintaining a parallel preset.
+const kotlin = fs.readFileSync(resource('liquid-android-reference.kt'), 'utf8');
+const app = JSON.parse(fs.readFileSync(resource('liquid-app-preset.json'), 'utf8')).parameters;
+const web = JSON.parse(fs.readFileSync(resource('liquid-template-preset.json'), 'utf8')).parameters;
+for (const [name, value] of Object.entries(app)) {
+  if (name !== 'blur' && web[name] !== value) throw Error('Preset drift from Android: ' + name);
+}
+const block = kotlin.match(/if \(!sharedOptics\) base else when \(name\) \{([\s\S]*?)else -> base/);
+if (!block) throw Error('Missing Android runtime optics. Review Optics.makeShader.');
+const adjusted = {};
+for (const line of block[1].trim().split('\n')) {
+  const rule = line.trim().match(/^"(\w+)" -> (?:base \* ([\d.]+)f|maxOf\(base, ([\d.]+)f\))$/);
+  if (!rule || typeof app[rule[1]] !== 'number') throw Error('Unrecognized Android override: ' + line);
+  const [, key, scale, floor] = rule;
+  adjusted[key] = Number((scale ? app[key] * Number(scale) : Math.max(app[key], Number(floor))).toFixed(9));
+}
+if (
+  !['travel', 'rimStrength', 'dispersion', 'rimDispersion', 'darkEdge', 'brightEdge'].every((k) =>
+    Object.hasOwn(adjusted, k),
+  )
+)
+  throw Error('Incomplete Android lens profile');
+const uniforms = Array.from(source.matchAll(/uniform float u_(\w+);/g), (m) => m[1]);
+if (!uniforms.every((name) => Number.isFinite(app[name]) && kotlin.includes('"' + name + '"')))
+  throw Error('Missing lens uniform');
+const profile = { source: 'EasyMintMobile / MintLens / Optics.makeShader', uniforms, sharedOptics: adjusted };
+emit(resource('liquid-optics.json'), JSON.stringify(profile, null, 2) + '\n');
+const core = source
+  .replace('uniform shader backdrop;', '')
+  .replace(/\bhalf4\b|\bfloat4\b/g, 'vec4')
+  .replace(/\bhalf3\b|\bfloat3\b/g, 'vec3')
+  .replace(/\bfloat2\b/g, 'vec2')
+  .replace(/\bhalf\b/g, 'float')
+  .replaceAll('backdrop.eval(', 'sampleCapture(')
+  .replace('vec4 main(vec2 sourcePoint)', 'vec4 shadeGlass(vec2 sourcePoint)');
+emit(
+  path.join(root, 'app/shared/visual-design/liquid-material-source.ts'),
+  '// Generated from resources/visual-design/liquid-material.agsl.\nexport const LIQUID_MATERIAL_CORE = ' +
+    JSON.stringify(core) +
+    ';\n',
+);
+emit(
+  path.join(root, 'resources/visual-design/liquid-material-source.txt'),
+  '// Shared GLSL core generated from liquid-material.agsl.\nexport const LIQUID_MATERIAL_CORE = ' +
+    JSON.stringify(core) +
+    ';\n',
+);
+const portableSource = fs
+  .readFileSync(path.join(root, 'app/shared/visual-design/liquid-webgl.ts'), 'utf8')
   .replace("'../../../resources/visual-design/liquid-template-preset.json'", "'./liquid-template-preset.json'")
-  .replace("import { freezeCaptureScroll } from './liquid-capture-scroll';", fs.readFileSync(path.join(root, 'app/shared/visual-design/liquid-capture-scroll.ts'), 'utf8'));
+  .replace("'../../../resources/visual-design/liquid-optics.json'", "'./liquid-optics.json'")
+  .replace(
+    "import { freezeCaptureScroll } from './liquid-capture-scroll';",
+    fs.readFileSync(path.join(root, 'app/shared/visual-design/liquid-capture-scroll.ts'), 'utf8'),
+  );
 emit(path.join(root, 'resources/visual-design/liquid-webgl-source.txt'), portableSource);
-const result = await build({ entryPoints: [path.join(root, 'app/shared/visual-design/liquid-webgl.ts')], bundle: true,
-  write: false, platform: 'browser', format: 'iife', globalName: 'EmLiquidWebGL', minify: true, legalComments: 'inline' });
-emit(path.join(root, 'app/shared/visual-design/liquid-webgl-runtime-source.ts'),
-  '// Generated by scripts/build-liquid-webgl.mjs.\nexport const LIQUID_WEBGL_RUNTIME = '+JSON.stringify(result.outputFiles[0].text)+';\n');
+const result = await build({
+  entryPoints: [path.join(root, 'app/shared/visual-design/liquid-webgl.ts')],
+  bundle: true,
+  write: false,
+  platform: 'browser',
+  format: 'iife',
+  globalName: 'EmLiquidWebGL',
+  minify: true,
+  legalComments: 'inline',
+});
+emit(
+  path.join(root, 'app/shared/visual-design/liquid-webgl-runtime-source.ts'),
+  '// Generated by scripts/build-liquid-webgl.mjs.\nexport const LIQUID_WEBGL_RUNTIME = ' +
+    JSON.stringify(result.outputFiles[0].text) +
+    ';\n',
+);
 if (stale.length) throw new Error('Regenerate liquid material: ' + stale.join(', '));
 console.log('Shared liquid material and standalone WebGL runtime generated.');

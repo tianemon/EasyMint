@@ -27,7 +27,7 @@ const scheduledOperations = z.array(z.union([
 ])).min(1).max(32);
 const sessionOperationsParameter = {
   type:"array", minItems:1, maxItems:32,
-  description:"计划唤醒 MiBo 后，若用户委托它操作普通开发会话，保存操作与实际目标。create 只建空会话；create_and_send 还可发首条消息；两者须附上当前用户明确授权新建的原话 userAuthorization；send 或 follow 仅针对指定已有会话。无需操作则省略。",
+  description:"计划获准执行的普通开发会话操作。create 建空会话，create_and_send 同时提交首条消息，均需 userAuthorization。send 和 follow 需指定已有 sessionId。",
   items:{type:"object",additionalProperties:false,required:["action","projectId"],properties:{
     action:{type:"string",enum:["create","create_and_send","send","follow"]}, projectId:{type:"string"}, sessionId:{type:"string"}, userAuthorization:{type:"string",description:"本条用户消息中明确授权按计划新建普通开发会话的原话。"},
   }},
@@ -39,6 +39,7 @@ function modelPlan(task: ScheduledTask) {
     timeZone: schedule.timeZone, dateStyle: "short", timeStyle: "short",
   });
   const target = kind === "agent" && (newSession || !sessionTarget) ? { kind: "independent" }
+    : sessionTarget?.kind === "mintbot" && sessionTarget.agentSessionId ? {kind:"session",sessionId:sessionTarget.agentSessionId}
     : sessionTarget?.kind === "development" ? { kind: "development", projectId: sessionTarget.projectId, sessionId: sessionTarget.sessionId }
     : { kind: sessionTarget?.kind ?? "desktop", ...(sessionTarget?.kind === "mintbot" && sessionTarget.sessionOperations ? {sessionOperations:sessionTarget.sessionOperations.map(({workspaceId: _,...scope}) => scope)} : {}) };
   return { id, revision, kind, title, state, schedule, nextAt, nextLocal, notification, newSession, target };
@@ -47,6 +48,8 @@ function modelPlan(task: ScheduledTask) {
 export async function createScheduleTool(service: ScheduledTasks, getOrigin: () => ScheduledSessionTarget, bot?: {
   saved: (id: string) => void;
   runId?: string;
+  currentAgent?:string;
+  resolveAgent?(sessionId:string):string;
   bindSessionOperation?(scope:ScheduledSessionOperation,userAuthorization?:string): Promise<BoundScheduledSessionOperation>;
   resolveTarget(input: z.infer<typeof targetInput>): Promise<Extract<ScheduledSessionTarget, { kind: "development" }>>;
 }) {
@@ -56,27 +59,27 @@ export async function createScheduleTool(service: ScheduledTasks, getOrigin: () 
     label: "创建定时任务",
     executionMode: "sequential",
     description: bot
-      ? "保存用户交代的定时提醒或执行计划。默认到点唤醒当前对话；用户指定已有开发会话时用 target，指定独立新会话时用 newSession。按回执在聊天中说明安排。已有计划 ID 时用 update_scheduled_task。"
+      ? "创建定时提醒或执行计划，返回计划 ID、目标和下次触发时间。执行目标创建后不可更换。"
       : "用户明确要求以后提醒或定时执行时，准备本机计划以供用户确认。收到 awaiting_confirmation 时，告诉用户已拟好计划，确认后才开始生效。定时执行默认在发起计划的会话里接着做。",
     parameters: {
       type: "object",
       properties: {
         title: { type: "string", description: "用户能识别的简短标题。" },
-        instructions: { type: "string", description: bot ? "提醒正文，或 Agent 到时需要执行的完整说明。需要私下交付文件时在说明中保留原要求，不必预先取文件名。" : "提醒正文，或 Agent 到时需要执行的完整说明。" },
+        instructions: { type: "string", description: bot ? "reminder 填提醒正文，agent 填到时执行的完整要求。跨渠道交付用 agent，写明目标渠道和内容。" : "提醒正文，或 Agent 到时需要执行的完整说明。" },
         kind: { type: "string", enum: ["reminder", "agent"] },
         ...timing,
         notification: bot ? { ...notificationPolicy,
           description: "默认 important。执行结果只报重要变化，all 每次交付，none 只保留结果记录。固定文字提醒总发原 MiBo 对话，设为 none 时不额外发通知。" }
           : notificationPolicy,
         ...(bot ? { reminderDelivery: { type: "string", enum: ["notification", "conversation"],
-          description: "固定文字提醒用 notification，由主机直接写入原 MiBo 对话，无需模型或设备在线。需要 MiBo 到时回话、发表情或操作时用 conversation。" } } : {}),
+          description: "notification 直接将固定提醒写入主对话。conversation 在原对话唤醒 MiBo 回应或操作。" } } : {}),
         newSession: { type: "boolean", description: "执行计划默认唤醒当前会话，明确要每次开独立会话时设为 true。" },
         ...(bot?.bindSessionOperation ? {sessionOperations:sessionOperationsParameter} : {}),
         ...(bot ? { target: {
           type: "object",
-          description: "用户指定的已有开发会话。用已知的项目和会话 ID，或通过 project_session_read 定位。到点直接唤醒该会话，与 newSession 互斥。",
+          description: bot.resolveAgent ? "指定 MiBo 会话只填 sessionId，定时执行时启动该会话的一轮工作。普通开发会话另需 projectId。与 newSession 互斥。" : "指定已有开发会话的项目 ID 和会话 ID。到点直接唤醒该会话，与 newSession 互斥。",
           properties: { projectId: { type: "string" }, sessionId: { type: "string" } },
-          required: ["projectId", "sessionId"], additionalProperties: false,
+          required: bot.resolveAgent ? ["sessionId"] : ["projectId", "sessionId"], additionalProperties: false,
         } } : {}),
       },
       required: ["title", "instructions", "kind", "repeat"], additionalProperties: false,
@@ -104,7 +107,16 @@ export async function createScheduleTool(service: ScheduledTasks, getOrigin: () 
           }));
           origin = {...origin, sessionOperations:bound};
         }
-        const target = bot && params.target !== undefined ? await bot.resolveTarget(targetInput.parse(params.target)) : undefined;
+        if(bot?.currentAgent&&kind==="agent"&&params.target===undefined&&!newSession&&bot.currentAgent!==origin.generation)
+          origin={...origin,agentSessionId:bot.currentAgent};
+        const peer = bot?.resolveAgent && params.target !== undefined
+          ? z.object({sessionId:z.uuid()}).strict().safeParse(params.target) : undefined;
+        if(peer?.success && bot?.resolveAgent){
+          if(kind!=="agent") throw new Error("指定 MiBo 会话请使用 agent 执行计划。");
+          const agentSessionId=bot.resolveAgent(peer.data.sessionId);
+          if(agentSessionId!==origin.generation)origin={...origin,agentSessionId};
+        }
+        const target = bot && params.target !== undefined && !peer?.success ? await bot.resolveTarget(targetInput.parse(params.target)) : undefined;
         signal?.throwIfAborted();
         const operation = bot?.runId ? JSON.stringify([bot.runId, callId]) : callId;
         const task = service.createForBot(input, origin, operation, target);
@@ -132,18 +144,18 @@ export async function createAssistantScheduleUpdateTool(service: ScheduledTasks,
     rearm: z.boolean().optional() }).strict();
   return define({
     name: "update_scheduled_task", label: "修改定时计划或停止执行",
-    description: "已有 ID 直接调用。edit 只改 changes 里的字段；重新安排已结束的计划时可用 rearm。pause、cancel 撤下未开始的执行和后续触发，已经开跑的轮次继续。stop_run 只停止 runId 所指的一轮。两者都要停止时分别操作。expectedRevision 可选，用于必须基于指定版本的修改。",
+    description: "管理定时计划，不能更换创建时的会话目标。pause 暂停，resume 恢复，cancel 结束计划，run_now 立即触发。暂停和结束会撤下未开始的执行及后续触发，已开始的轮次继续。stop_run 只停止指定一轮。",
     executionMode: "sequential",
     parameters: { type: "object", properties: {
       action: { type: "string", enum: [...actions] },
       id: { type: "string", description: "计划 ID，stop_run 使用 runId。" },
       runId: { type: "string", description: "要停止的单次执行 ID。" },
-      expectedRevision: { type: "integer", minimum: 1 },
-      changes: { type: "object", properties: {
+      expectedRevision: { type: "integer", minimum: 1, description:"限定操作所基于的计划版本" },
+      changes: { type: "object", description:"edit 只修改提供的字段", properties: {
         title: { type: "string" }, instructions: { type: "string" }, notification: notificationPolicy,
         schedule: { type: "object", properties: timing, additionalProperties: false },
       }, additionalProperties: false },
-      rearm: { type: "boolean" },
+      rearm: { type: "boolean", description:"edit 时重新安排已结束的计划" },
     }, required: ["action"], additionalProperties: false },
     async execute(callId, raw, signal) {
       signal?.throwIfAborted();
@@ -179,7 +191,7 @@ export async function createImportantUpdateTool(mark: () => void) {
   return define({
     name: "mark_important_update",
     label: "标记重要更新",
-    description: "本次定时执行发现新的关键结果、变化或需要用户处理的阻塞时调用。实际报告写进最终答复。",
+    description: "将本轮定时执行标为重要更新，适合关键变化或需用户处理的阻塞。标记本身不含报告正文。",
     parameters: { type: "object", properties: {}, additionalProperties: false },
     execute: async () => {
       mark();
@@ -188,14 +200,15 @@ export async function createImportantUpdateTool(mark: () => void) {
   });
 }
 
-export async function createAssistantScheduleReadTool(service: ScheduledTasks, generation: string) {
+export async function createAssistantScheduleReadTool(service: ScheduledTasks, generation: string,
+  trace?:(scheduleId:string,ids:string[])=>{occurrenceId:string;runId?:string;sessionId:string;messageId:string}[]) {
   const define = await getDefineToolFn();
   return define({
     name: "read_scheduled_tasks",
     label: "查看本对话的定时任务",
     description: "列出本对话全部定时计划，query 可按标题筛选。传 id 查计划和运行记录，默认最近 3 次。可按 runId 精确查询，或用 from、until 按计划执行时间筛选，指定时间范围默认返回全部匹配。limit 选最近几次，all=true 读取全部历史。",
     parameters: { type: "object", properties: {
-      id: { type: "string" }, query: { type: "string" }, runId:{type:"string"},
+      id: { type: "string" }, query: { type: "string" }, runId:{type:"string"},targetSessionId:{type:"string",description:"按绑定的会话 ID 筛选计划列表。"},
       from: {type:"string",description:"起点（含），ISO 8601 时间，须带时区"},
       until: {type:"string",description:"终点（不含），ISO 8601 时间，须带时区"},
       limit:{type:"integer",minimum:1}, all:{type:"boolean"},
@@ -203,7 +216,7 @@ export async function createAssistantScheduleReadTool(service: ScheduledTasks, g
     execute: async (_id: string, raw: unknown, signal?: AbortSignal) => {
       signal?.throwIfAborted();
       const time = z.iso.datetime({offset:true}).transform(value=>Date.parse(value)).optional();
-      const params=z.object({id:z.string().min(1).optional(),query:z.string().trim().optional(),
+      const params=z.object({id:z.string().min(1).optional(),query:z.string().trim().optional(),targetSessionId:z.uuid().optional(),
         runId:z.string().min(1).optional(),from:time,until:time,all:z.boolean().optional(),limit:z.number().int().positive().optional()}).strict().parse(raw);
       const {id,runId,from,until,limit,all}=params;
       const ranged = from!==undefined || until!==undefined;
@@ -215,7 +228,8 @@ export async function createAssistantScheduleReadTool(service: ScheduledTasks, g
         ...modelPlan(task), latest: runs[0] && { id: runs[0].id, state: runs[0].state, at: runs[0].scheduledAt },
       });
       if (!id) return receipt(service.list(generation, "status").filter(({task}) =>
-        !params.query || task.title.toLowerCase().includes(params.query.toLowerCase())).map(summarize));
+        (!params.query || task.title.toLowerCase().includes(params.query.toLowerCase()))&&(!params.targetSessionId||(
+          !task.newSession&&task.sessionTarget?.kind==="mintbot"&&(task.sessionTarget.agentSessionId??generation)===params.targetSessionId))).map(summarize));
       const entry = service.read(id,generation,1,"status");
       if (!entry) throw new Error("当前对话找不到这项定时计划。");
       const run = runId ? service.readRun(id,runId,generation) : undefined;
@@ -223,7 +237,9 @@ export async function createAssistantScheduleReadTool(service: ScheduledTasks, g
       const history = run ? {runs:[run],hasMore:false} :
         service.readRuns(id,generation,{from,until,limit:limit ?? (all || ranged ? undefined : 3)});
       if (!history) throw new Error("当前对话找不到这项定时计划。");
-      return receipt({...summarize(entry), instructions:entry.task.instructions, ...history});
+      const links=new Map(trace?.(id,history.runs.map(r=>r.id)).map(link=>[link.occurrenceId,link]));
+      return receipt({...summarize(entry),instructions:entry.task.instructions,...history,
+        runs:history.runs.map(r=>links.has(r.id)?{...r,execution:links.get(r.id)}:r)});
     },
   });
 }

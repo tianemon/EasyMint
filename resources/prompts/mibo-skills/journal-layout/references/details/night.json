@@ -1,0 +1,9 @@
+{
+  "parts": [
+    {"x":737,"y":317,"w":126,"h":66,"kind":"path","label":"店门小灯支架","ink":"#081A2B","path":"M39.7 75.8L960.3 75.8L960.3 924.2M595.2 75.8L103.2 560.6","weight":10},
+    {"x":737,"y":284,"w":242,"h":242,"kind":"ellipse","label":"外灯暖雾","alpha":0.11,"color":"#F5A94B","weight":0},
+    {"x":792,"y":339,"w":132,"h":132,"kind":"ellipse","label":"外灯光环","alpha":0.21,"color":"#F5A94B","weight":0},
+    {"x":827,"y":374,"w":62,"h":62,"kind":"ellipse","label":"外灯灯芯","color":"#FFEDAC","weight":0},
+    {"x":810,"y":355,"w":98,"h":42,"kind":"path","label":"灯罩","color":"#112936","path":"M51 881Q326.5 -452.4 775.5 547.6L949 881L51 881Z","weight":0}
+  ]
+}

@@ -26,7 +26,8 @@ const code = await build({ stdin: { resolveDir: root, contents: `
 import {createVisualSpec} from './app/shared/visual-design/spec';
 import {renderVisualDocument,VISUAL_STYLE_FILES} from './app/shared/visual-design/document';
 export {VISUAL_STYLE_FILES};
-export function page(css,device){return renderVisualDocument(createVisualSpec({styleId:'liquid-glass',effect:'subtle',locale:'zh-CN'}),{css,runtime:''},{layout:'showcase',device,title:'Em 液态玻璃正式模板'});}
+import {showcaseRuntimeSource} from './app/shared/visual-design/showcase-runtime';
+export function page(css,device){return renderVisualDocument(createVisualSpec({styleId:'liquid-glass',effect:'subtle',locale:'zh-CN'}),{css,runtime:showcaseRuntimeSource()},{layout:'showcase',device,title:'Em 液态玻璃正式模板'});}
 ` }, bundle: true, platform: 'node', format: 'esm', write: false });
 const template = await import('data:text/javascript;base64,' + Buffer.from(code.outputFiles[0].text).toString('base64'));
 const css = template.VISUAL_STYLE_FILES.map(file => fs.readFileSync(path.join(root, 'resources/visual-design', file), 'utf8')).join('\n');

@@ -49,3 +49,35 @@ it("exposes exactly one follow-up handler and rejects collisions across groups",
   await expect(invoke(isolated,"note_follow_up")).rejects.toThrow("授权");
   expect(()=>assembleMiBoMainTools({...parts,pet:parts.images},{...scope,review:undefined})).toThrow("重复注册");
 });
+
+it("allows verified report turns to decide on owner notifications without access to other platform actions",async()=>{
+ const {parts,scope}=fixture()
+ parts.platforms=[{...parts.note,name:"mibo_owner_delivery"},{...parts.note,name:"mibo_channel_reply"}]
+ for(const automatic of [true,false]){
+  scope.review={automatic,canNote:true}
+  const available=assembleMiBoMainTools(parts,scope)
+  expect(available.map(t=>t.name)).not.toContain("mibo_channel_reply")
+  await expect(invoke(available,"mibo_owner_delivery")).resolves.toBeDefined()
+ }
+})
+
+it("enables notes and the library by default, with journals and bookkeeping opt-in",async()=>{
+  const {featureDefaults}=await import("../../shared/mibo-features");
+  expect(featureDefaults).toMatchObject({ notes:true, ledger:false, journal:false, library:true });
+});
+
+it("drops switched-off capabilities without coupling per-client permissions to tool lists",async()=>{
+  const {parts,scope,execute}=fixture();
+  const off=new Set(["host-info","project-work"]);
+  scope.enabled=id=>!off.has(id);
+  const read=assembleMiBoMainTools(parts,scope);
+  expect(read.map(t=>t.name)).not.toContain("mibo_host_info");
+  expect(read.map(t=>t.name)).not.toContain("create_project_session");
+  off.clear();
+  const full=assembleMiBoMainTools(parts,scope);
+  expect(full.map(t=>t.name)).toContain("mibo_host_info");
+  await invoke(full,"create_project_session");
+  off.add("project-work");
+  await expect(invoke(full,"create_project_session")).rejects.toThrow("停用");
+  expect(execute).toHaveBeenCalledOnce();
+});

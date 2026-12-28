@@ -15,6 +15,7 @@ try{
  await f.getByRole('button',{name:'新建项目',exact:true}).waitFor();
  await f.getByRole('button',{name:'新建项目',exact:true}).click();
  const dlg=f.getByRole('dialog',{name:'新建项目'});
+  await dlg.getByRole("button",{name:/详细指引/}).click();
  await dlg.getByPlaceholder('例如：个人记账本').fill('已存在的示例');
  await dlg.getByText(/已存在/).first().waitFor();
  assert(await dlg.getByRole('button',{name:'下一步',exact:true}).isDisabled());
@@ -22,6 +23,20 @@ try{
  await dlg.getByRole('button',{name:'下一步',exact:true}).click();
  await dlg.getByRole('button',{name:'下一步',exact:true}).click();
  await dlg.locator('.creation-wizard-pane[aria-hidden=false]').waitFor();
+ const porcelain=dlg.locator('.sc-page[data-style=porcelain]');
+ await dlg.getByRole('button',{name:'白瓷浮雕',exact:true}).click();
+ await porcelain.locator('.pc-grid button').first().waitFor();
+ await porcelain.locator('input').fill('读一页书');
+ await porcelain.getByRole('button',{name:'星期',exact:true}).click();
+ await porcelain.locator('.pc-grid button').nth(3).click();
+ assert.equal(await porcelain.locator('.pc-grid button').count(),7);
+ await porcelain.getByRole('button',{name:'日',exact:true}).click();
+ await porcelain.locator('.pc-day').waitFor();
+ await porcelain.locator('button[type=submit]').click();
+ assert.equal(await porcelain.locator('.pc-result b').innerText(),'读一页书');
+ await porcelain.getByRole('button',{name:'关闭',exact:true}).click();
+ await porcelain.locator('.pc-reopen').click();
+ console.log('PASS porcelain calendar and task preview');
  await dlg.getByRole('button',{name:'下一步',exact:true}).click();
  await dlg.getByRole('button',{name:'创建项目',exact:true}).click();
  await f.getByText(/已记录项目设置/).waitFor();

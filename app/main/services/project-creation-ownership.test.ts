@@ -19,6 +19,9 @@ function fixture(){
 }
 it("registers a blank project with only local rules and never reuses guided creation", () => {
  const f = fixture();
+ vi.spyOn(f.store, "getSettings").mockReturnValue({ ...f.store.getSettings(), defaultProjectDir: f.root });
+ expect(() => f.service.create({name: "workspace", path: f.root, kind: "blank"})).toThrow("默认工作区");
+ expect(fs.existsSync(path.join(f.root, "workspace"))).toBe(false);
  const existing = fs.readdirSync(f.project.path);
  const blank = f.service.create({ name: "白板 $&", path: f.root, kind: "blank" });
  expect(fs.readdirSync(blank.path)).toEqual(["AGENTS.md"]);
@@ -159,4 +162,21 @@ it("returns a receipt after a durable final registry save with a lost acknowledg
 });
 it("accepts a byte-identical atomic replacement without depending on its historical inode",()=>{
  const f=fixture();f.save("CLI_PROFILE");const content=fs.readFileSync(f.rules);fs.renameSync(f.rules,`${f.rules}.old`);fs.writeFileSync(f.rules,content);expect(()=>f.save("WEB_PROFILE")).not.toThrow();expect(fs.readFileSync(f.rules,"utf8")).toContain("WEB_PROFILE");
+});
+
+it("rejects duplicate or linked empty locations in both routes, including a linked scratch parent", () => {
+  const f = fixture();
+  const empty = path.join(f.root, "empty");
+  fs.mkdirSync(empty);
+  const alias = path.join(f.root, "alias");
+  fs.symlinkSync(empty, alias, "junction");
+  vi.spyOn(f.store, "getSettings").mockReturnValue({ ...f.store.getSettings(), defaultProjectDir: empty });
+  for (const kind of [undefined, "blank" as const]) {
+    expect(() => f.service.create({name:"alias",path:f.root,kind})).toThrow("链接");
+    expect(() => f.service.create({name:"workspace",path:alias,kind})).toThrow("默认工作区");
+  }
+  f.store.saveProjects([...f.store.getProjects(), {...f.project,id:"other",path:empty}]);
+  expect(f.service.checkTargetDir(f.root,"empty").conflict).toBe(true);
+  expect(() => f.service.create({name:"empty",path:f.root})).toThrow("已登记");
+  expect(fs.readdirSync(empty)).toEqual([]);
 });

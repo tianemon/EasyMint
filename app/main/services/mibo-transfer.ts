@@ -13,7 +13,7 @@ import { atomicWrite, lockConfigDirectory } from "./native-config-storage";
 export const transferredMiBo = "mibo-transferred.json";
 const botFile = /^(?:mintbot_[0-9a-f-]{36}\.jsonl|control\.json|profile\.json|preferences\.json|inputs\.sqlite(?:-wal)?|personal-(?:todos|pages)\.sqlite)$/iu;
 const botGroup = /^mintbot_[0-9a-f-]{36}$/iu;
-const botChild = /^(?:(?:research|work|parent)-[0-9a-f-]{36}\.jsonl|tasks\.json)$/iu;
+const botChild = /^(?:(?:research|work|parent|peer)-[0-9a-f-]{36}\.jsonl|tasks\.json|dialogues\.sqlite)$/iu;
 const memoryName = "BOT_MEMORY.md";
 const scheduleLocation = path.join("scheduled-tasks","schedules.sqlite");
 
@@ -47,6 +47,14 @@ function copyBot(source: string, target: string) {
       mkdirSync(to);
       for (const child of readdirSync(from)) {
         if (botChild.test(child)) copyFile(path.join(from, child), path.join(to, child));
+        if(child==="agents"){
+          const agents=path.join(from,child), dest=path.join(to,child);
+          if(!lstatSync(agents).isDirectory())throw Error("MiBo 会话目录已被替换。");
+          mkdirSync(dest,{mode:0o700});
+          for(const file of readdirSync(agents)){
+            if(file==="index.sqlite"||/^[a-f0-9-]{36}\.jsonl$/iu.test(file))copyFile(path.join(agents,file),path.join(dest,file));
+          }
+        }
       }
     }
   }

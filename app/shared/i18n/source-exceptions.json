@@ -91,22 +91,7 @@
   },
   {
     "file": "app/renderer/src/components/NewProjectDialog.tsx",
-    "text": "UI 风格「{{v0}}」",
-    "reason": "Internal structured project context for the agent"
-  },
-  {
-    "file": "app/renderer/src/components/NewProjectDialog.tsx",
-    "text": "未指定",
-    "reason": "Internal structured project context for the agent"
-  },
-  {
-    "file": "app/renderer/src/components/NewProjectDialog.tsx",
     "text": "项目信息：{{v0}}。",
-    "reason": "Internal structured project context for the agent"
-  },
-  {
-    "file": "app/renderer/src/components/NewProjectDialog.tsx",
-    "text": "项目名称：{{v0}}，{{v1}}",
     "reason": "Internal structured project context for the agent"
   },
   {

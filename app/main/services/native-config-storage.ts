@@ -68,7 +68,21 @@ export function atomicWrite(file: string, content: string, existingMode?: number
 const KEEP_BACKUPS = 20;
 
 interface Change { file: string; before: string | null; after: string }
-interface Journal { version: 1; changes: Change[]; backup: string }
+export interface StagedImport { file: string; staged: string; hash: string }
+interface Journal { version: 1; changes: Change[]; backup: string; additions?: StagedImport[] }
+
+// New transcripts and plugin assets are staged on the same volume, never put
+// into the JSON journal. Exclusive links cannot overwrite an independent edit.
+function checkImportTarget(root: string, file: string) {
+  const rel = path.relative(root, file);
+  if (!rel || rel.startsWith("..") || path.isAbsolute(rel)) throw Error("无效的导入路径");
+  let dir = root;
+  for (const part of rel.split(path.sep).slice(0,-1)) {
+    dir = path.join(dir, part);
+    const stat = fs.lstatSync(dir, {throwIfNoEntry:false});
+    if (stat && !stat.isDirectory()) throw Error("导入目录已变化，请重新预览");
+  }
+}
 
 /** Multi-file writes are recoverable. The journal is durable before the first change;
  * completion is durable before it is removed. Interrupted writes roll back on startup.
@@ -82,7 +96,11 @@ export class NativeConfigStorage {
     const release = lockConfigDirectory(this.dataDir);
     try {
       const journal = readText(this.journalPath);
-      if (journal) await this.rollback(JSON.parse(journal));
+      if (journal) {
+        const recovery: Journal = JSON.parse(journal);
+        await this.rollback(recovery);
+        for (const item of recovery.additions ?? []) fs.rmSync(item.staged,{force:true});
+      }
     } finally { release(); }
   }
   assertReady(): void {
@@ -98,7 +116,8 @@ export class NativeConfigStorage {
     } catch (error) {
       // 裸 SyntaxError 只有「Unexpected token … in JSON at position N」——EM 有 4 个配置文件，
       // 用户拿到这句无从知道坏的是哪个。补上路径；**不带文件原文**，否则凭据会进错误信息与日志。
-      throw new Error(`配置文件不是合法 JSON：${file}（${(error as Error).message}）`);
+      const at = /(?:position|column) (\d+)/.exec(String(error))?.[1];
+      throw new Error(`配置文件不是合法 JSON：${file}` + (at ? "（位置 " + at + "）" : ""));
     }
     if (!value || typeof value !== "object" || Array.isArray(value)) throw new Error(`配置必须是对象：${file}`);
     return value;
@@ -149,15 +168,30 @@ export class NativeConfigStorage {
     if (journal.version !== 1 || !Array.isArray(journal.changes) || journal.changes.some(c =>
       typeof c.file !== "string" || path.relative(this.dataDir, c.file).startsWith("..") || path.isAbsolute(path.relative(this.dataDir, c.file)) ||
       (c.before !== null && typeof c.before !== "string") || typeof c.after !== "string")) throw new Error("无效的配置恢复日志，请保留日志和备份后检查");
+    const remove: string[] = [];
+    for (const item of journal.additions ?? []) {
+      checkImportTarget(this.dataDir, item.file);
+      checkImportTarget(this.dataDir, item.staged);
+      if (!/^\.pi-import-[\w-]+[\\/][0-9]+$/.test(path.relative(this.dataDir,item.staged))) throw Error("无效的导入暂存记录");
+      const live = fs.lstatSync(item.file,{throwIfNoEntry:false});
+      if (!live) continue;
+      const stage = fs.lstatSync(item.staged,{throwIfNoEntry:false});
+      // A competing creator owns the path if it does not point to our inode.
+      if (!stage || stage.dev !== live.dev || stage.ino !== live.ino) continue;
+      if (!live.isFile() || createHash("sha256").update(fs.readFileSync(item.file)).digest("hex") !== item.hash)
+        throw Error("导入文件已被外部修改，保留恢复记录");
+      remove.push(item.file);
+    }
     // Validate the whole recovery set first; a conflict leaves the journal + backup intact.
     for (const c of journal.changes) {
       const current = readText(c.file);
       if (current !== c.before && current !== c.after && !(c.before === null && current === "{}" && path.basename(c.file) === "auth.json")) throw new Error(`迁移恢复遇到外部修改：${c.file}；备份：${journal.backup}`);
     }
+    for (const file of remove) fs.unlinkSync(file);
     for (const c of [...journal.changes].reverse()) if (readText(c.file) !== c.before) this.replace(c, true);
     fs.rmSync(this.journalPath, { force: true });
   }
-  async commit(values: Map<string, JsonObject>, label: string, originals?: Map<string, string | null>, textFiles = new Map<string, string>(), afterWrite?: () => void): Promise<string | undefined> {
+  async commit(values: Map<string, JsonObject>, label: string, originals?: Map<string, string | null>, textFiles = new Map<string, string>(), afterWrite?: () => void, additions: StagedImport[] = []): Promise<string | undefined> {
     const release = lockConfigDirectory(this.dataDir);
     try {
       this.assertReady();
@@ -172,19 +206,30 @@ export class NativeConfigStorage {
         const before = originals?.has(file) ? originals.get(file)! : readText(file);
         if (before !== after) changes.push({ file, before, after });
       }
-      if (!changes.length) return;
+      if (!changes.length && !additions.length) return;
+      if(label==="pi-import")for(const c of changes)checkImportTarget(this.dataDir,c.file);
+      for (const item of additions) {
+        checkImportTarget(this.dataDir,item.file);
+        if (fs.lstatSync(item.file,{throwIfNoEntry:false})) throw Error("目标已存在，请重新预览");
+      }
       for (const c of changes) if (readText(c.file) !== c.before) throw new Error("配置已更新，请重新加载后再保存");
       const backup = path.join(this.dataDir, "config-backups", `${label}-${Date.now()}-${randomUUID().slice(0, 8)}`);
       fs.mkdirSync(backup, { recursive: true, mode: 0o700 });
       for (const c of changes) if (c.before !== null) atomicWrite(path.join(backup, path.relative(this.dataDir, c.file)), c.before);
       atomicWrite(path.join(backup, "manifest.json"), encode({
         version: 1, createdAt: new Date().toISOString(),
-        files: changes.map(c => ({ path: path.relative(this.dataDir, c.file), existed: c.before !== null,
-          afterSha256: createHash("sha256").update(c.after).digest("hex") })),
+        files: [...additions.map(item=>({path:path.relative(this.dataDir,item.file),existed:false,afterSha256:item.hash})), ...changes.map(c => ({ path: path.relative(this.dataDir, c.file), existed: c.before !== null,
+          afterSha256: createHash("sha256").update(c.after).digest("hex") }))],
       }));
-      const journal: Journal = { version: 1, changes, backup };
+      const journal: Journal = { version: 1, changes, backup, ...(additions.length?{ additions }:{}) };
       atomicWrite(this.journalPath, encode(journal));
       try {
+        if(label==="pi-import")for(const c of changes)checkImportTarget(this.dataDir,c.file);
+      for (const item of additions) {
+          checkImportTarget(this.dataDir, item.file);
+          fs.mkdirSync(path.dirname(item.file),{recursive:true,mode:0o700});
+          fs.linkSync(item.staged,item.file);
+        }
         for (const c of changes) this.replace(c);
         // Synchronous host projections can change with the files before other work resumes.
         afterWrite?.();

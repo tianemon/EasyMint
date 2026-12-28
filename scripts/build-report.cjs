@@ -57,4 +57,68 @@ function reportBundle(results, { detail = false } = {}) {
     }
   }
 }
-module.exports = { reportBundle, analyzeOutput, size };
+
+// Keep paths relative to the checkout. A shared input is a lead for review,
+// not a claim that its bytes are identical or removable in every entry.
+function bundleSnapshot(results) {
+  const entries = {};
+  for (const item of results) {
+    for (const [out, info] of Object.entries(item?.metafile?.outputs ?? {})) {
+      const inputs = {};
+      for (const [file, input] of Object.entries(info.inputs)) {
+        if (input.bytesInOutput) inputs[file.replaceAll("\\", "/")] = input.bytesInOutput;
+      }
+      entries[path.basename(out)] = { bytes: info.bytes, inputs };
+    }
+  }
+  return { schema: 1, entries };
+}
+
+function sharedInputs(snapshot) {
+  const files = new Map();
+  for (const [name, { inputs }] of Object.entries(snapshot.entries)) {
+    for (const [file, bytes] of Object.entries(inputs)) {
+      if (bytes < 32 * KiB) continue;
+      if (!files.has(file)) files.set(file, []);
+      files.get(file).push({ name, bytes });
+    }
+  }
+  return [...files].filter(([, entries]) => entries.length > 1)
+    .sort(([, a], [, b]) => Math.min(...b.map(e => e.bytes)) - Math.min(...a.map(e => e.bytes)));
+}
+
+function bundleChanges(before, after) {
+  if (before?.schema !== 1 || !before.entries) throw Error("无法识别的构建分析快照");
+  const names = new Set([...Object.keys(after.entries), ...Object.keys(before.entries)]);
+  return [...names].map(name => {
+    const a = before.entries[name], b = after.entries[name];
+    const files = new Set([...Object.keys(a?.inputs ?? {}), ...Object.keys(b?.inputs ?? {})]);
+    const changes = [...files].map(file => ({ file, bytes: (b?.inputs[file] ?? 0) - (a?.inputs[file] ?? 0) }))
+      .filter(c => c.bytes).sort((x, y) => Math.abs(y.bytes) - Math.abs(x.bytes));
+    return { name, bytes: (b?.bytes ?? 0) - (a?.bytes ?? 0), changes };
+  });
+}
+
+function reportAnalysis(results, { snapshot, compare } = {}) {
+  const fs = require("node:fs");
+  const current = bundleSnapshot(results);
+  console.log("\n跨入口大文件（每个入口至少 32 KiB，按各自内联量统计）");
+  for (const [file, entries] of sharedInputs(current)) {
+    console.log("  " + file + "  " + entries.map(e => e.name + " " + size(e.bytes)).join("、"));
+  }
+  if (compare) {
+    const previous = JSON.parse(fs.readFileSync(compare, "utf8"));
+    const delta = n => (n > 0 ? "+" : n < 0 ? "-" : "") + size(Math.abs(n));
+    console.log("\n相比 " + compare + " 的入口增量及主要来源");
+    for (const { name, bytes, changes } of bundleChanges(previous, current)) {
+      console.log("  " + name + " " + delta(bytes));
+      for (const change of changes.slice(0, 5)) console.log("    " + delta(change.bytes) + "  " + change.file);
+    }
+  }
+  if (snapshot) {
+    fs.writeFileSync(snapshot, JSON.stringify(current) + "\n", { flag: "wx" });
+    console.log("[build] 已保存分析快照 " + snapshot);
+  }
+}
+
+module.exports = { reportBundle, analyzeOutput, size, bundleSnapshot, sharedInputs, bundleChanges, reportAnalysis };

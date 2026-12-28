@@ -51,6 +51,13 @@ export interface PaperItem {
   by?: Revision["by"];
   pending: boolean;
   conflict?: PaperDoc;
+  /** Volatile editor state. Never part of a replica, upload or commit receipt. */
+  draft?: { doc: PaperDoc; error?: string };
+}
+interface DraftWrite {
+  base: PaperDoc;
+  target: string;
+  latest: NonNullable<PaperItem["draft"]>;
 }
 export interface PaperView {
   extensions?: Manifest["extensions"];
@@ -65,6 +72,8 @@ export interface PaperView {
 }
 export type Command =
   | { type: "edit"; id: string; doc: PaperDoc; from?: PaperDoc }
+  | { type: "draft"; id: string; doc: PaperDoc; from: PaperDoc }
+  | { type: "retry-draft"; id: string }
   | { type: "resolve"; id: string; choice: "mine" | "theirs" | "both"; expected: PaperDoc }
   | { type: "asset-add"; id: string; offset: number; data: string }
   | { type: "asset-read"; asset: AssetRef; offset: number }
@@ -115,6 +124,7 @@ export class PaperClient implements PaperPort {
   private refreshed = 0;
   private inFlight = new Set<string>();
   private retry = 0;
+  private drafts = new Map<string, DraftWrite>();
 
   constructor(
     private store: LocalPages,
@@ -150,6 +160,7 @@ export class PaperClient implements PaperPort {
         by: c.base?.by,
         pending: dirty(c),
         conflict: c.conflict?.doc,
+        draft: this.drafts.get(c.id)?.latest,
       })),
       ready: !!this.state.manifest,
       connected: !!this.rpc,
@@ -167,14 +178,24 @@ export class PaperClient implements PaperPort {
   }
   /** Serialize persistence, never network waits, behind this queue. Re-evaluate
    * each edit against the other window's state if its commit won the race. */
-  private change(fn: (state: Library) => string[] | undefined) {
+  private change(
+    fn: (state: Library) => string[] | undefined,
+    draft?: { saved(): void; failed(error: unknown): void },
+  ) {
     const next = this.local.then(async () => {
       for (;;) {
         const state = { ...this.state, copies: { ...this.state.copies }, version: this.state.version + 1 };
         const touched = fn(state);
-        if (!touched) return;
+        if (!touched) {
+          if (draft) {
+            draft.saved();
+            this.publish();
+          }
+          return;
+        }
         if (await this.store.save(state, touched)) {
           this.state = state;
+          draft?.saved();
           this.publish();
           this.broadcast?.();
           return;
@@ -185,8 +206,56 @@ export class PaperClient implements PaperPort {
         this.publish();
       }
     });
-    this.local = next.catch((error) => this.failed(error));
+    this.local = next.catch((error) => {
+      if (draft) draft.failed(error);
+      else this.failed(error);
+    });
     return next;
+  }
+  // Keep unsaved input with this pairing, not with a mounted editor. A failed
+  // write is never the base for the next three-way merge. Run the completion
+  // inside the local queue, before the next keystroke can acquire the replica.
+  private async edit(id: string, doc: PaperDoc, from?: PaperDoc, autosave = false) {
+    const modified = Date.now();
+    const attempt = { doc };
+    const draft: DraftWrite | undefined =
+      autosave && from ? this.drafts.get(id) ?? { base: from, target: id, latest: attempt } : undefined;
+    if (draft) {
+      draft.latest = attempt;
+      this.drafts.set(id, draft);
+      this.publish();
+    }
+    let writtenTo = id;
+    await this.change((state) => {
+      const key = draft?.target ?? id;
+      const base = draft?.base ?? from;
+      const next = key === id ? doc : { ...doc, title: doc.title + " (副本)" };
+      writtenTo = key;
+      const old = state.copies[key];
+      if (old && same(next, old.doc)) return;
+      if (old && !base) throw new Error("这篇内容已经存在。");
+      if (!old && base) throw new Error("找不到原稿。");
+      const merged = old && !same(base, old.doc) ? reconcile(base, next, old.doc) : next;
+      if (!merged) {
+        // Another editor committed a conflicting change. Keep its revision
+        // intact and route any already queued keystrokes to the same copy.
+        writtenTo = this.uuid();
+        state.copies[writtenTo] = { id: writtenTo, modified, doc: { ...doc, title: doc.title + " (副本)" } };
+      } else state.copies[key] = { ...old, id: key, doc: merged, modified };
+      return [writtenTo];
+    }, draft && {
+      saved: () => {
+        draft.target = writtenTo;
+        draft.base = writtenTo === id ? doc : { ...doc, title: doc.title + " (副本)" };
+        if (draft.latest === attempt) this.drafts.delete(id);
+      },
+      failed: (error) => {
+        if (draft.latest !== attempt) return;
+        draft.latest = { doc, error: String(error) || "保存失败" };
+        this.publish();
+      },
+    });
+    this.requestSync();
   }
   refreshLocal() {
     this.local = this.local
@@ -387,32 +456,19 @@ export class PaperClient implements PaperPort {
       case "sync":
         await this.sync();
         break;
-      case "edit": {
-        const modified = Date.now();
-        await this.change((state) => {
-          const old = state.copies[cmd.id];
-          if (old && same(cmd.doc, old.doc)) return;
-          if (old && !cmd.from) throw new Error("这篇内容已经存在。");
-          if (!old && cmd.from) throw new Error("找不到原稿。");
-          if (old && !same(cmd.from, old.doc)) {
-            const merged = reconcile(cmd.from, cmd.doc, old.doc);
-            if (!merged) {
-              // A simultaneous editor holds the newest copy. Preserve both.
-              const id = this.uuid();
-              state.copies[id] = { id, modified, doc: { ...cmd.doc, title: cmd.doc.title + " (副本)" } };
-              return [id];
-            }
-            state.copies[cmd.id] = { ...old, doc: merged, modified };
-          } else state.copies[cmd.id] = { ...old, id: cmd.id, doc: cmd.doc, modified };
-          return [cmd.id];
-        });
-        this.requestSync();
+      case "edit":
+      case "draft":
+        await this.edit(cmd.id, cmd.doc, cmd.from, cmd.type === "draft");
+        break;
+      case "retry-draft": {
+        const draft = this.drafts.get(cmd.id);
+        if (draft?.latest.error) await this.edit(cmd.id, draft.latest.doc, draft.base, true);
         break;
       }
       case "resolve":
         await this.change((state) => {
           const c = state.copies[cmd.id];
-          if (!c?.conflict || !same(c.conflict.doc, cmd.expected)) throw new Error("云端已变化，请重新比较。");
+          if (this.drafts.has(cmd.id) || !c?.conflict || !same(c.conflict.doc, cmd.expected)) throw new Error("版本已变化，请重新比较。");
           const touched = [cmd.id];
           if (cmd.choice === "both") {
             const id = this.uuid();
@@ -458,7 +514,7 @@ export class PaperClient implements PaperPort {
       case "submit":
         await this.change((state) => {
           const item = state.copies[cmd.request.page];
-          if (!item || item.conflict || item.doc.trashed) throw new Error("请先确认要提交的版本。");
+          if (!item || item.conflict || item.doc.trashed || this.drafts.get(item.id)?.latest.error) throw new Error("请先确认要提交的版本。");
           if (state.outbox.some((r) => r.id === cmd.request.id)) return;
           state.outbox = [...state.outbox, cmd.request];
           return [];

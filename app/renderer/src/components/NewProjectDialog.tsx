@@ -1,19 +1,20 @@
+import { FolderOpen, FolderPlus, Route } from "lucide-react";
 import { DialogCloseButton } from "./ui/DialogCloseButton";
 import { applyFeatureRecommendations } from "./new-project/feature-recommendations";
 import { CreationStepViewport } from "./new-project/CreationStepViewport";
 import { appText } from "../lib/i18n";
 import { uiText, useUiLocale } from "../lib/i18n";
 import { useState, useRef, useEffect, useCallback } from "react";
-import { buildFeatureRecommendPrompt, buildInitTriggerPrompt, buildInitInstruction, systemMessage } from "../../../shared/prompts";
+import { buildFeatureRecommendPrompt, buildInitTriggerPrompt, systemMessage } from "../../../shared/prompts";
 import type { SystemMessagePayload } from "../../../shared/prompts";
 import { StepNavigation, Step1Form, Step2Form, Step3Form, Step4Form } from "./new-project/StepComponents";
-import { ALL_STEPS, DEFAULT_DATA, SCENE_OPTIONS, TARGET_OPTIONS, UI_STYLE_OPTIONS, type ProjectFormData, type FeatureItem } from "./new-project/ProjectFormTypes";
+import { ALL_STEPS, DEFAULT_DATA, SCENE_OPTIONS, TARGET_OPTIONS, type ProjectFormData, type FeatureItem } from "./new-project/ProjectFormTypes";
 import { useMintChat } from "./new-project/useMintChat";
 import { useSettingsStore } from "../stores/settings-store";
 import { Modal } from "./ui/Modal";
-import { createVisualSpec, visualSpecPrompt, type VisualSelection } from "../../../shared/visual-design/spec";
+import type { VisualSelection } from "../../../shared/visual-design/spec";
 function visualSelection(data: ProjectFormData): VisualSelection { return {projectName:data.name,projectDescription:data.description,styleId:data.uiStyle,palette:"default",effect:data.uiEffect,brandId:"",layout:data.uiLayout,targets:data.targets}; }
-import { deliveryContext, projectProfile } from "./new-project/project-requirements";
+import { creationRulesText } from "./new-project/project-requirements";
 import { deploymentChoices, freshCreationData, updateCreationData } from "./new-project/creation-rules";
 import { isRecoverableProject, matchesCreationInput, prepareCreationProject, recommendationContextChanged, type PendingCreation } from "./new-project/project-creation";
 import { PROJECT_DRAFT_KEY, parseProjectDraft } from "./new-project/project-draft";
@@ -49,17 +50,7 @@ function buildContext(data: ProjectFormData, step?: number): string {
     push(`功能清单：「${features || "待补充"}」`);
   }
 
-  // Step 3+: UI style
-  if ((!step || step >= 3) && data.targets.some((target) => target !== "cli")) {
-    const uiLabel = UI_STYLE_OPTIONS.find((o) => o.value === data.uiStyle)?.label || data.uiStyle;
-    push(`UI 风格「${uiLabel || "未指定"}」`);
-    const designContext = visualSpecPrompt(createVisualSpec(visualSelection(data)));
-    if (designContext) push(designContext);
-  }
-
-  // Step 4+: delivery preferences use the same resolved values as initialization.
-  if (!step || step >= 4) parts.push(...deliveryContext(data));
-
+  // The SDK already includes the saved design and project rules.
   return `项目信息：${parts.join("。")}。`;
 }
 
@@ -79,7 +70,72 @@ interface NewProjectDialogProps {
   onCreated: (project: Project, sessionId?: string | null) => void;
 }
 
-export function NewProjectDialog({ onClose, onCreated }: NewProjectDialogProps): JSX.Element {
+export function NewProjectDialog(props: NewProjectDialogProps): JSX.Element {
+  useUiLocale();
+  const [mode, setMode] = useState<"direct" | "guided">();
+  if (mode === "guided") return <GuidedProjectDialog {...props} />;
+  if (mode === "direct") return <DirectProjectDialog {...props} />;
+  return <Modal overlayClassName="creation-dialog-overlay modal-overlay" onClose={props.onClose}>
+    <section className="modal-card project-mini" role="dialog" aria-modal="true" aria-labelledby="project-choice">
+      <header><h2 id="project-choice">{uiText("nav.newProject")}</h2><DialogCloseButton onClick={props.onClose} /></header>
+      <div className="project-choices">
+        <button type="button" onClick={() => setMode("direct")}>
+          <FolderPlus size={35} strokeWidth={1.6} /><strong>{uiText("creation.direct")}</strong>
+          <small>{uiText("creation.directCaption")}</small>
+        </button>
+        <button type="button" onClick={() => setMode("guided")}>
+          <Route size={35} strokeWidth={1.6} /><strong>{uiText("creation.guided")}</strong>
+          <small>{uiText("creation.guidedCaption")}</small>
+        </button>
+      </div>
+    </section>
+  </Modal>;
+}
+
+function DirectProjectDialog({ onClose, onCreated }: NewProjectDialogProps) {
+  const [name, setName] = useState("");
+  const [dir, setDir] = useState(() => useSettingsStore.getState().defaultProjectDir || DEFAULT_DATA.dir);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+  const title = name.trim();
+  const preview = title ? dir.replace(/[\\/]+$/, "") + (dir.includes("\\") ? "\\" : "/") + title : dir;
+  async function create() {
+    if (!title || !dir || busy) return;
+    setBusy(true);
+    setError("");
+    try {
+      onCreated(await window.electronAPI.project.create({ name: title, path: dir, kind: "blank" }));
+    } catch (e) {
+      setError(cleanIpcError(e));
+      setBusy(false);
+    }
+  }
+  return <Modal overlayClassName="creation-dialog-overlay modal-overlay" overlayClose={false} onClose={() => { if (!busy) onClose(); }}>
+    <form className="modal-card project-mini" role="dialog" aria-modal="true" aria-labelledby="direct-title"
+      onSubmit={event => { event.preventDefault(); void create(); }}>
+      <header><h2 id="direct-title">{uiText("creation.directCaption")}</h2><DialogCloseButton onClick={onClose} disabled={busy} /></header>
+      <label>{uiText("ui.StepComponents.projectName")}
+        <input autoFocus className="project-field" value={name} disabled={busy} placeholder={uiText("creation.namePlaceholder")}
+          onChange={event => { setName(event.target.value); setError(""); }} />
+      </label>
+      <div>{uiText("ui.StepComponents.projectDirectory")}
+        <button type="button" className="project-field" disabled={busy} aria-label={uiText("ui.StepComponents.projectDirectory")}
+          onClick={async () => {
+            try {
+              const selected = await window.electronAPI.dialog.openDirectory();
+              if (selected) { setDir(selected); setError(""); }
+            } catch (e) { setError(cleanIpcError(e)); }
+          }}><span>{preview}</span><FolderOpen size={17} className="shrink-0" /></button>
+      </div>
+      {error && <p className="text-danger break-all" role="alert">{appText(error)}</p>}
+      <footer><button className="btn-accent" type="submit" disabled={!title || !dir || busy}>
+        {uiText(busy ? "ui.NewProjectDialog.creating" : "ui.NewProjectDialog.createProject")}
+      </button></footer>
+    </form>
+  </Modal>;
+}
+
+function GuidedProjectDialog({ onClose, onCreated }: NewProjectDialogProps): JSX.Element {
   useUiLocale();
   const [draft] = useState(() => parseProjectDraft(sessionStorage.getItem(PROJECT_DRAFT_KEY)));
   const [currentStep, setCurrentStep] = useState(() => Math.min(draft?.step ?? 0, draft?.data.targets.every((target) => target === "cli") ? 2 : 3));
@@ -186,7 +242,7 @@ export function NewProjectDialog({ onClose, onCreated }: NewProjectDialogProps):
     const generation = ++recommendationGenerationRef.current;
     setLoadingRec("features");
     setRecommendationFailed(false);
-    const ctx = `项目名称：${data.name}，${buildContext(data, 1)}`;
+    const ctx = buildContext(data, 1);
     const featurePrompt = buildFeatureRecommendPrompt(ctx);
     // 表单辅助仅请求文本，沿用当前默认模型。
     const resp = await askForm(featurePrompt, "features");
@@ -255,37 +311,12 @@ export function NewProjectDialog({ onClose, onCreated }: NewProjectDialogProps):
       const project = await prepareProject();
       setCreateError(null);
 
-      // 流程深度（原型/文档/编码）的判定权在 Mint（creation-guide skill），前端不参与——
-      // 这里只按 产品形态 / 部署 / AI / 存储 四个维度生成技术规范 platformSpec
-      const profile = projectProfile(data);
-      // 初始化/重试时同步宿主仍拥有的项目规则，后续按项目规则的既有流程加载。
-      const creationRevision=await saveProjectProfile(project.path, [profile.platformSpec, profile.initSteps, ...deliveryContext(data)].join("\n"), hasUi ? visualSelection(data) : undefined);
-      const initPrompt = buildInitTriggerPrompt(project.path, buildContext(data), buildInitInstruction(profile), data.targets, profile);
+      const creationRevision = await saveProjectProfile(project.path, creationRulesText(data), hasUi ? visualSelection(data) : undefined);
+      const initPrompt = buildInitTriggerPrompt(project.path, buildContext(data));
       await launchSession(project, initPrompt, systemMessage("project-created", initPrompt),creationRevision);
     } catch (e: unknown) {
       setCreateError(cleanIpcError(e));
       console.error("[NewProjectDialog] create failed:", e);
-    } finally {
-      setInitializing(false);
-      creatingRef.current = false;
-    }
-  };
-
-  const handleCreateBlank = async () => {
-    if (!canNext() || creatingRef.current || stepTransitioning || continuingCreation) return;
-    creatingRef.current = true;
-    setInitializing(true);
-    recommendationGenerationRef.current++;
-    setLoadingRec(null);
-    disposeFormRequests();
-    try {
-      const project = await window.electronAPI.project.create({ name: data.name.trim(), path: data.dir.trim(), kind: "blank" });
-      creationCompleteRef.current = true;
-      sessionStorage.removeItem(PROJECT_DRAFT_KEY);
-      onCreated(project);
-    } catch (e: unknown) {
-      setCreateError(cleanIpcError(e));
-      console.error("[NewProjectDialog] blank create failed:", e);
     } finally {
       setInitializing(false);
       creatingRef.current = false;
@@ -341,7 +372,6 @@ export function NewProjectDialog({ onClose, onCreated }: NewProjectDialogProps):
           <footer className="creation-wizard-footer">
             <button type="button" className="creation-wizard-previous" disabled={currentStep === 0 || initializing} onClick={goPrev}>{uiText("ui.NewProjectDialog.previousStep")}</button>
             <div>
-              <button type="button" className="creation-wizard-direct" disabled={!canNext() || stepTransitioning || continuingCreation} onClick={handleCreateBlank} data-em-tooltip={uiText("creation.directHint")}>{uiText("creation.blankProject")}</button>
               {!isLastStep ? <button type="button" className="btn-accent creation-wizard-next" disabled={!canNext()} onClick={goNext}>{uiText("common.next")}</button>
                 : <button type="button" className="btn-accent creation-wizard-next" disabled={!canNext() || stepTransitioning} onClick={handleCreate}>{uiText(initializing ? "ui.NewProjectDialog.creating" : "ui.NewProjectDialog.createProject")}</button>}
             </div>

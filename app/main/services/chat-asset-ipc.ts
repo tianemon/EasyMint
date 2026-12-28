@@ -1,3 +1,4 @@
+import { workspaceGrants } from "./workspace-paths";
 import { isPagePlacement } from "./reply-pages";
 import { pageStateFile, readPageState } from "./page-state-store";
 import { saveLeasedPageState } from "./chat-asset-stream";
@@ -28,6 +29,7 @@ import { archiveCurrentAsset } from "./chat-asset-archive";
 import { broadcast } from "./ipc-broadcast";
 import {
   canonicalPolicyPath,
+  isWithin,
   pathHitsAny,
   protectedControlPaths,
   protectedCredentialPaths,
@@ -152,14 +154,18 @@ export function registerChatAssetIpc(store: Store): void {
           stamp,
           name: stamp.filename,
           inside: false,
+          workspace: undefined,
           format: assetFormat(stamp.filename)!,
         };
       }
     }
-    const { file, inside } = await resolveAssetFile(
+    const { file, inside: primary } = await resolveAssetFile(
       ctx.project.path,
       "path" in target ? target.path : stamp!.sourcePath,
     );
+    const grant = primary ? undefined : workspaceGrants(ctx.project.path).find(folder => isWithin(folder.cwd, file));
+    const inside = primary || !!grant;
+    const valid = () => ctx.valid() && (!grant || workspaceGrants(ctx.project.path).some(folder => folder.id === grant.id));
     if (stamp?.referenceOnly && !inside) throw new Error("File is unavailable");
     // The standalone reader is opened by the user's click. Grant neither
     // background inline reads nor any later native action from that click.
@@ -179,6 +185,8 @@ export function registerChatAssetIpc(store: Store): void {
     if (!ctx.valid()) throw new Error("Project changed");
     return {
       ...ctx,
+      valid,
+      workspace: grant?.cwd,
       file,
       stamp,
       name: path.basename(file),
@@ -245,11 +253,13 @@ export function registerChatAssetIpc(store: Store): void {
         const ctx = owner(event, root, store);
         const item = targetSchema.parse(target);
         if (!("path" in item)) throw new Error("Select a project page");
-        const page = await projectPagePreview(ctx.project.path, item.path);
-        if (!ctx.valid()) throw new Error("Project changed");
+        const grant = workspaceGrants(ctx.project.path).find(folder => isWithin(folder.cwd, path.resolve(ctx.project.path, item.path)));
+        const valid = () => ctx.valid() && (!grant || workspaceGrants(ctx.project.path).some(folder => folder.id === grant.id));
+        const page = await projectPagePreview(grant?.cwd ?? ctx.project.path, item.path);
+        if (!valid()) throw new Error("Project changed");
         return {
           kind: "page", mime: "text/html", name: path.basename(item.path), path: item.path, standalone: true,
-          url: leaseProjectPage(page, { owner: event.sender.id, valid: ctx.valid }),
+          url: leaseProjectPage(page, { owner: event.sender.id, valid }),
         };
       }
       const item = await resolve(event, root, target, interactive === true ? "preview-click" : "existing");
@@ -340,7 +350,7 @@ export function registerChatAssetIpc(store: Store): void {
     const item = await resolve(event, root, target, "select");
     if (!item) return;
     if (action === "open" && browserAssetMime(item.file)) {
-      const projectRoot = item.inside ? await realpath(item.project.path) : undefined;
+      const projectRoot = item.inside ? item.workspace ?? await realpath(item.project.path) : undefined;
       await openBrowserAsset(event.sender, projectRoot, item.file, item.valid);
       return;
     }

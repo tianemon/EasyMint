@@ -49,13 +49,73 @@ describe('project visual pipeline', () => {
         expect(fs.readFileSync(path.join(dir,'liquid-webgl.ts'),'utf8')).toContain("'./liquid-template-preset.json'");
     });
 
-    it.each(STYLE_PRESETS.map(style=>style.id))('persists the actual %s preview theme, optional standalone layout, controls and native projection', styleId => { const r = root(), spec = saveProjectDesign(r, { styleId, targets: ['web', 'ios-mobile'] }, 'technical', resources); const dir = path.join(r, '.easymint/design'); expect(readProjectDesign(r)).toEqual(spec); expect(fs.readFileSync(path.join(dir, 'theme.css'), 'utf8')).toBe(deriveThemeCss(spec)); expect(fs.existsSync(path.join(dir,'templates'))).toBe(false); {
+    it('selects the native Android implementation before export and ships a self-contained MintLens module', () => {
+        const r=root(),dir=path.join(r,'.easymint/design');
+        const file=(name:string)=>fs.readFileSync(path.join(dir,name),'utf8');
+        saveProjectDesign(r,{styleId:'liquid-glass',effect:'standard',targets:['android-mobile']},undefined,resources);
+        expect(projectDesignSection(r)).toContain('Android MintLens');
+        for(const name of ['DESIGN.md','PORTING.md']){
+            expect(file(name)).toContain('EasyMint Android / MintLens');
+            expect(file(name)).toContain('mint-lens/android/src/main/java/em/lens/LensModule.kt');
+        }
+        const native=JSON.parse(file('native-tokens.json')).material;
+        expect(native.blur).toBe(2.5);
+        expect(native.liquidGlass.travel).toBe(2.15);
+        expect(native.android.frostOpacity).toBe(.5);
+        const optical=JSON.parse(file('scene-contract.json')).opticalMaterial;
+        expect(optical.platforms.web.mobileHtmlIsNative).toBe(false);
+        expect(optical.platforms.android.minimumOpticalApi).toBe(33);
+        expect(JSON.parse(file('scene-contract.json')).workflow.join(' ')).toContain('Use native MintLens for Android');
+        expect(file('DESIGN.md')).toContain('Use platform-native motion');
+        expect(optical.platforms.android.resolvedOverrides).toEqual(native.android.resolvedOverrides);
+        expect(fs.existsSync(path.join(dir,'mint-lens'))).toBe(false);
+        emit(r,'liquid-kit');
+        const module=file(native.android.source);
+        expect(module).not.toContain('ChatImeDockView');
+        expect(module).not.toContain('ContentEdgeView');
+        expect(module).toContain('RenderEffect.createChainEffect(lens, blur)');
+        expect(module).toContain('selectionShader');
+        expect(JSON.parse(file('mint-lens/expo-module.config.json')).android.modules).toEqual(['em.lens.LensModule']);
+        const inputAssets = [...module.matchAll(/context\.assets\.open\("([^"]+)"\)/g)];
+        expect(inputAssets.map(asset=>asset[1]).sort()).toEqual(['em-liquid-app.json','em-liquid-material.agsl']);
+        for(const asset of inputAssets){
+            expect(file('mint-lens/android/src/main/assets/'+asset[1])).not.toEqual('');
+        }
+        expect(file(native.android.rawPreset)).toEqual(file('liquid-app-preset.json'));
+        expect(JSON.parse(file(native.android.rawPreset)).parameters.travel).toBe(.86);
+        expect(file(native.android.shader)).toEqual(file('liquid-material.agsl'));
+        expect(file('liquid-webgl.ts')).toContain("'./liquid-optics.json'");
+        expect(file('mint-lens/LICENSE')).toContain('MIT License');
+        expect(file('mint-lens/LiquidSurface.tsx')).toContain('LensBackdrop');
+        expect(file(native.android.binding)).toContain('requireNativeViewManager');
+        fs.appendFileSync(path.join(dir,native.android.source),'\n// custom adapter');
+        expect(()=>emit(r,'liquid-kit')).toThrow('user changes');
+        expect(file(native.android.source)).toContain('custom adapter');
+    });
+    it.each(STYLE_PRESETS.map(style=>style.id))('persists the actual %s preview theme, optional standalone layout, controls and native projection', styleId => {
+        const r = root(), spec = saveProjectDesign(r, { styleId, targets: ['web', 'ios-mobile'] }, 'technical', resources);
+        const dir = path.join(r, '.easymint/design');
+        expect(readProjectDesign(r)).toEqual(spec);
+        const theme = deriveThemeCss(spec, loadVisualAssets(resources).photo);
+        expect(fs.readFileSync(path.join(dir, 'theme.css'), 'utf8')).toBe(theme);
+        if (styleId === 'luxury' || styleId === 'editorial') {
+            const sheet = styleId === 'luxury' ? 'atelier' : 'architecture';
+            const photo = fs.readFileSync(path.resolve('assets/visual-photos', sheet + '.webp'), 'base64');
+            expect(() => deriveThemeCss(spec)).toThrow('Missing scene photo provider');
+            expect(theme).toContain('data:image/webp;base64,' + photo);
+            expect(fs.readFileSync(emit(r, 'export-web'), 'utf8')).toContain(theme);
+        } else expect(theme).not.toContain('data:image/webp');
+        expect(fs.existsSync(path.join(dir,'templates'))).toBe(false);
         const html = fs.readFileSync(emit(r,'form'), 'utf8');
         expect(fs.readdirSync(path.join(dir,'templates'))).toEqual(['template-form.html']);
-        expect(html).toContain(deriveThemeCss(spec));
+        expect(html).toContain(theme);
         expect(html).toContain(`data-style="${styleId}"`);
         expect(html).toContain('sample-button');
-    } expect(JSON.parse(fs.readFileSync(path.join(dir, 'native-tokens.json'), 'utf8')).components).toEqual(presetFromVisualSpec(spec).recipes); expect(ensureProjectDesign(r)).toBe(true); expect(projectDesignSection(r)).toContain('visual-spec.json'); expect(JSON.parse(fs.readFileSync(path.join(r, '.easymint/project-profile.json'), 'utf8')).platformSpec).toBe('technical'); });
+        expect(JSON.parse(fs.readFileSync(path.join(dir, 'native-tokens.json'), 'utf8')).components).toEqual(presetFromVisualSpec(spec).recipes);
+        expect(ensureProjectDesign(r)).toBe(true);
+        expect(projectDesignSection(r)).toContain('visual-spec.json');
+        expect(JSON.parse(fs.readFileSync(path.join(r, '.easymint/project-profile.json'), 'utf8')).platformSpec).toBe('technical');
+    });
     it('does not convert a historical standalone showcase into a file that needs external assets', () => {
         const r=root(), spec=saveProjectDesign(r,{styleId:'flat'},undefined,resources);
         const dir=path.join(r,'.easymint/design'), key='.easymint/design/showcase.html';

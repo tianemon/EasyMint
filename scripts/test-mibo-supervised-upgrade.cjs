@@ -4,9 +4,9 @@
 // any external fetch by the host fails this rehearsal. No published asset is needed.
 const assert=require("node:assert/strict");
 const fs=require("node:fs"),p=require("node:path"),os=require("node:os"),child=require("node:child_process");
-const {createHash}=require("node:crypto"),{createInterface}=require("node:readline"),http=require("node:http");
+const {createInterface}=require("node:readline"),http=require("node:http");
 const {setTimeout:delay}=require("node:timers/promises");
-const {miboHostOptions}=require("./build.cjs"),{packageMiBo}=require("./package-mibo.cjs");
+const { buildHost, invitation, pair: pairClient, stopHost, runRehearsal } = require("./test-support/mibo-upgrade.cjs");
 const root=p.resolve(__dirname,".."),stable=require("../resources/mibo/release.json").version;
 async function main(){
   const manual=process.argv.includes("--manual");
@@ -21,18 +21,9 @@ async function main(){
   const embedded=process.argv.includes("--embedded"), runtime=process.env.MIBO_TEST_RUNTIME||process.execPath;
   try{
     const fixture=p.join(temp,"local-fixture.cjs");
-    const stableBuild=p.join(temp,"candidate","mibo-host.cjs");
-    const bootstrap=p.join(temp,"bootstrap","mibo-host.cjs"),from=stable+"-dev.9999";
-    for(const [outfile,version] of [[bootstrap,from],[stableBuild,stable]]){
-      fs.mkdirSync(p.dirname(outfile));
-      const opts=miboHostOptions({outfile});opts.define.__MIBO_BUILD_VERSION__=JSON.stringify(version);
-      await require("esbuild").build(opts);
-    }
-    // The bootstrap represents an existing installation; candidate gets its OWN dependencies via install-runtime.
-    fs.symlinkSync(p.join(root,"node_modules"),p.join(p.dirname(bootstrap),"node_modules"),"junction");
-    const archive=await packageMiBo(stableBuild,stable),a=fs.readFileSync(archive);
-    const bundle={...JSON.parse(fs.readFileSync(p.join(p.dirname(archive),"mibo-release.json"),"utf8")),size:a.length};
-    assert.equal(bundle.sha256,createHash("sha256").update(a).digest("hex"));
+    const from = stable + "-dev.9999";
+    const bootstrap = await buildHost(p.join(temp, "bootstrap"), from, { installed: true });
+    const { archive, bytes: a, manifest: bundle } = await buildHost(p.join(temp, "candidate"), stable);
     const holdCandidate=p.join(temp,"hold-candidate"),holdRecovery=p.join(temp,"hold-recovery");
     const marker=p.join(temp,"install.count"),rejectCandidate=p.join(temp,"reject-candidate-once"),commitFailure=p.join(temp,"fail-next-pointer-write"),
       networkAccess=p.join(temp,"unexpected-network-request"),unpackHold=p.join(temp,"hold-unpack");
@@ -106,16 +97,14 @@ globalThis.fetch=async (...args)=>{
       const res=await fetch(url+route,{headers:h,method:body!==undefined?"POST":"GET",body:body!==undefined?JSON.stringify(body):undefined});
       const v=await res.json();return {...v,status:res.status};
     }
-    function invite(){
-      return child.execFileSync(process.execPath,[bootstrap,"invite","--root",data],{encoding:"utf8",env}).trim();
-    }
+    const invite = () => invitation(bootstrap, data, env);
     if(operator){
       await operator.run({temp,data,from,stable,url,instanceId,invite,hostClosed:one.closed});
       return;
     }
-    async function pair(platform,label){
-      const {result,status}=await rpc("/pair",{invite:invite(),label},null,null,platform?{"x-easymint-platform":platform}:{});assert.equal(status,200);return result;
-    }
+    const pair = (platform, label) => pairClient(
+      (route, body, headers) => rpc(route, body, null, null, headers), invite(), label, platform,
+    );
     const b=await pair("win32","second independent PC"),a1=await pair("darwin","first PC"),phone=await pair(null,"phone");
     assert.notEqual(b.deviceId,a1.deviceId);assert.equal(phone.deviceCredential,undefined);
     const service=(await rpc("/status",undefined,b)).result;
@@ -144,8 +133,29 @@ globalThis.fetch=async (...args)=>{
         "x-easymint-mibo-bundle":Buffer.from(JSON.stringify(offer)).toString("base64url"),...extra};
       if(who)h.authorization="Bearer "+who.credential;
       if(asDevice?.deviceCredential)h["x-easymint-update-device"]=asDevice.deviceCredential;
-      const r=await fetch(url+"/host-update/bundle",{method:"PUT",headers:h,body:bytes});
-      return {...await r.json(),status:r.status};
+      // The ingress forwards headers with the first bytes. Start with one small
+      // chunk so an early rejection can return its actual status rather than a
+      // client-side EPIPE while a multi-MiB request is still being written.
+      return new Promise((resolve,reject)=>{
+        const request=http.request(url+"/host-update/bundle",{
+          method:"PUT",headers:{...h,"content-length":bytes.length,connection:"close"},
+          signal:AbortSignal.timeout(60_000),
+        },response=>{
+          const chunks=[];
+          response.on("data",part=>chunks.push(part));
+          response.on("error",reject);
+          response.on("end",()=>{
+            try{resolve({...JSON.parse(Buffer.concat(chunks).toString()),status:response.statusCode});}
+            catch(error){reject(error);}
+          });
+        });
+        request.on("error",reject);
+        const first=bytes.subarray(0,16_384);
+        request.write(first);
+        const send=setTimeout(()=>request.end(bytes.subarray(first.length)),100);
+        request.once("response",()=>clearTimeout(send));
+        request.once("close",()=>clearTimeout(send));
+      });
     }
     const waitFor=async(phase,who=b,step,expectedId)=>{
       const until=Date.now()+(step?20_000:14*60_000);
@@ -296,17 +306,9 @@ globalThis.fetch=async (...args)=>{
   }finally{
     try{
       for(const file of ["hold-candidate","hold-recovery","hold-unpack"])fs.rmSync(p.join(temp,file),{force:true});
-      if(host && host.exitCode===null && host.signalCode===null){
-        const proc=host,done=new Promise(r=>proc.once("close",r));
-        proc.kill("SIGTERM");
-        const limit=manual?setTimeout(()=>{
-          // Only the detached process group that this disposable macOS run created.
-          if(proc.pid && proc.exitCode===null && proc.signalCode===null)try{process.kill(-proc.pid,"SIGKILL");}catch{}
-        },25_000):undefined;
-        try{await done;}finally{clearTimeout(limit);}
-      }
+      await stopHost(host, manual || crash || crashPending);
       fs.rmSync(temp,{recursive:true,force:true,maxRetries:3});
     }finally{operator?.dispose();}
   }
 }
-if(require.main===module)main().catch(()=>{process.exitCode=1;});
+if (require.main === module) runRehearsal(main);

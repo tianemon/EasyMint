@@ -4,12 +4,29 @@ const os = require("node:os");
 const path = require("node:path");
 const { execFileSync } = require("node:child_process");
 
+// Resolving from an ASAR can fall through to node_modules above TMPDIR.
+// Use an independent directory, or diagnose the fixture instead of passing a broken package.
+function isolatedPackageDir(prefix, candidates = [os.tmpdir(), process.env.RUNNER_TEMP]) {
+  const bases = new Set(candidates.filter(Boolean));
+  for (const base of bases) {
+    if (!fs.existsSync(base)) continue;
+    const real = fs.realpathSync(base);
+    let parent = real;
+    while (!fs.existsSync(path.join(parent, "node_modules"))) {
+      const next = path.dirname(parent);
+      if (parent === next) return fs.mkdtempSync(path.join(real, prefix));
+      parent = next;
+    }
+  }
+  throw Error("Select a TMPDIR outside a dependency tree to verify the packaged runtime");
+}
+
 function verifyPackagedMiBo(resources, electron) {
   const archive = path.join(resources, "app.asar");
   const unpacked = archive + ".unpacked";
   // Build outputs usually live below the checkout. Isolate the ASAR from its
   // ancestor node_modules; otherwise a missing production dependency can pass.
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "em-packed-mibo-"));
+  const dir = isolatedPackageDir("em-packed-mibo-");
   try {
     const isolated = path.join(dir, "app.asar");
     try { fs.linkSync(archive, isolated); } catch { fs.copyFileSync(archive, isolated, fs.constants.COPYFILE_FICLONE); }
@@ -26,4 +43,4 @@ function verifyPackagedMiBo(resources, electron) {
     fs.rmSync(dir, { recursive: true, force: true });
   }
 }
-module.exports = { verifyPackagedMiBo };
+module.exports = { verifyPackagedMiBo, isolatedPackageDir };

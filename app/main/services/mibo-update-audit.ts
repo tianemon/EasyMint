@@ -60,11 +60,11 @@ export class MiBoUpdateAudit {
   rolledBack(rollback:MiBoHostUpdateRollback){
     if(this.last && this.last.rollback!==rollback)this.record({...this.last,rollback},"rollback");
   }
-  finish(event:"succeeded"|"failed",failure?:string){
+  finish(event:"succeeded"|"failed"){
     if(!this.last)return;
-    this.record({...this.last,outcome:event,failedStep:event==="failed"?this.last.step:undefined},event,failure);
+    this.record({...this.last,outcome:event,failedStep:event==="failed"?this.last.step:undefined},event);
   }
-  private record(last:Attempt,event:z.infer<typeof entry>["event"],failure?:string){
+  private record(last:Attempt,event:z.infer<typeof entry>["event"]){
     // Only the latest transaction is necessary for reconnect/resume. Preserve
     // the empty legacy array for older readers; do not append a second event log.
     const next:Audit={schema:1,last,events:[]};

@@ -1,0 +1,111 @@
+{
+  "manifest": {
+    "schema": 1,
+    "id": "list-kit",
+    "version": "1.0.0",
+    "title": "清单整理",
+    "targets": [
+      "mibo.personal"
+    ],
+    "operations": [
+      {
+        "id": "unique",
+        "entry": "host/lines.ts#unique",
+        "input": {
+          "type": "object",
+          "properties": {
+            "text": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "text"
+          ]
+        },
+        "tool": {
+          "name": "ext_list_kit_unique",
+          "title": "清单去重",
+          "description": "按行去重，保留顺序。unique lines"
+        }
+      },
+      {
+        "id": "count",
+        "entry": "host/lines.ts#count",
+        "input": {
+          "type": "object",
+          "properties": {
+            "text": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "text"
+          ]
+        },
+        "tool": {
+          "name": "ext_list_kit_count",
+          "description": "统计非空行数。countlines"
+        }
+      }
+    ],
+    "views": [
+      {
+        "id": "main",
+        "entry": "ui/index.tsx",
+        "operations": [
+          "unique",
+          "count"
+        ]
+      }
+    ],
+    "commands": [
+      {
+        "id": "open",
+        "openView": "main"
+      }
+    ],
+    "placements": [
+      {
+        "slot": "mibo.features",
+        "command": "open",
+        "icon": "ListChecks"
+      },
+      {
+        "slot": "mibo.composer.actions",
+        "command": "open",
+        "icon": "ListChecks"
+      },
+      {
+        "slot": "mibo.message.actions",
+        "command": "open",
+        "icon": "ListChecks"
+      }
+    ],
+    "skills": [
+      {
+        "id": "lines",
+        "entry": "skills/lines/SKILL.md"
+      }
+    ],
+    "tests": [
+      {
+        "operation": "unique",
+        "input": {
+          "text": "a\nb\na"
+        },
+        "expected": {
+          "text": "a\nb",
+          "removed": 1
+        }
+      }
+    ]
+  },
+  "files": {
+    "host/split.ts": "export const split = (v:string)=>v.split(/\\r?\\n/).filter(Boolean);",
+    "host/lines.ts": "import {split} from \"./split\"; export function unique({text}:{text:string}){const all=split(text),rows=Array.from(new Set(all)); return {text:rows.join(\"\\n\"),removed:all.length-rows.length}}; export function count({text}){return split(text).length}",
+    "ui/index.tsx": "import \"./style.css\"\nmibo.ready().then(({context})=>{\n const field=<textarea rows={6} aria-label=\"待整理的清单\" placeholder=\"每行一项\" value={context.text||\"\"}/>\n const output=<output aria-live=\"polite\"/>\n const result=<pre/>\n async function run(op){\n  try{\n   const r=await mibo.call(op,{text:field.value})\n   if(op===\"unique\"){result.textContent=r.text;output.textContent=\"已移除 \"+r.removed+\" 行\"}\n   else{output.textContent=\"共 \"+r+\" 行\";result.textContent=\"\"}\n  }catch(e){output.textContent=e.message}\n }\n mibo.ui.mount(<section><h2>清单整理</h2><p>每行一项，去重后保留第一次出现的顺序。</p>\n  {field}<div><button onClick={()=>run(\"unique\")}>去重</button><button onClick={()=>run(\"count\")}>计数</button></div>{output}{result}</section>)\n})",
+    "ui/style.css": "section{max-width:600px;margin:24px auto;padding:0 8px}h2{font-size:1.25rem;margin:0}p{margin:6px 0 16px;opacity:.74}textarea{display:block;width:100%;resize:vertical}div{display:flex;gap:8px;margin:16px 0}button:first-child{background:#26685b;color:white}button:first-child:is(:hover,:focus-visible){background:#1e554b}pre{white-space:pre-wrap;overflow-wrap:anywhere;font:inherit}",
+    "skills/lines/SKILL.md": "---\nname: 名单整理\ndescription: 名单清理经验\n---\n保留首次出现的顺序。",
+    "skills/lines/references/example.md": "A B A → A B"
+  }
+}

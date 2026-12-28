@@ -166,7 +166,7 @@ export function NoteActions({ id, initial, close }: { id: string; initial: strin
         {result?.status === "sent" && (
           <div className="pp-row">
             <span>{kind === "message" ? w.sent : w.scheduled}</span>
-            <Btn label={w.openChat} icon={ArrowUpRight} onClick={onChat}>
+            <Btn label={w.openChat} icon={ArrowUpRight} onClick={()=>onChat()}>
               {w.openChat}
             </Btn>
           </div>

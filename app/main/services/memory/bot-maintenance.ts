@@ -10,7 +10,6 @@ import {cancellable} from "../form-assist-service";
 import {resolveGrowth,growthChange,growthUpdateTool,type GrowthAccess} from "../mibo-growth";
 import type {MemoryBackend} from "./background";
 import {botResearchSubject,type BotResearchEdit,type BotResearchNotebook} from "./bot-research";
-import {estimateMemoryTokens} from "./context";
 import {DOCUMENT_SEED} from "./document-store";
 import {blockId as hashBlock,memoryBlocks as blocks,type MaintenanceGrants,type MaintenanceHost,type MaintenanceSession,type QueuedRound} from "./maintenance-session";
 import {applyMemoryEdits,containsMemory,memoryEditParameters,type MemoryEdit} from "./markdown";
@@ -121,7 +120,6 @@ export async function runBotMaintenance(options:Options){
   const notebook=options.research?.notes()??[];
   const references=session.sources.slice().reverse();
   const tools:AgentTool[]=[];
-  const cost=estimateMemoryTokens;
   const meter=()=>{
     const remaining=options.remaining();
     return "\n主机剩余 "+remaining+" 次维护请求（含下一次）。工具返回后继续判断也消耗一次。";

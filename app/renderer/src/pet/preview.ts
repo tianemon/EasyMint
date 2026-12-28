@@ -1,3 +1,4 @@
+import {petFrames} from "./frame-loop";
 import {DirectionalLight,HemisphereLight,OrthographicCamera,Scene,WebGLRenderer} from "three";
 import {petAvatar,type PetPerformance} from "@shared/mibo-pet";
 import type {MintBotCompanionState} from "@shared/mintbot";
@@ -11,24 +12,24 @@ export function mountPetPreview(container:HTMLElement,style:string,state?:MintBo
   const activity=new PetActivity(avatar);
   const head=container.dataset.framing==="head";
   const reduced=matchMedia("(prefers-reduced-motion: reduce)");
-  let disposed=false,last=-Infinity,frame=0;
+  let disposed=false;
+  let frames:ReturnType<typeof petFrames>|undefined;
   let release:(()=>void)|undefined;
   function update(value:MintBotCompanionState,snapshot=false){
     if(disposed)return;
-    activity.update(value,performance.now(),snapshot);
-    last=-Infinity;
+    if(activity.update(value,performance.now(),snapshot))frames?.wake();
   }
   let queued:PetPerformance|undefined;
   function play(plan:PetPerformance){
     if(disposed)return;
     if(container.dataset.pet!=="ready"){queued=plan;return;}
     activity.perform(plan,performance.now());
-    last=-Infinity;
+    frames?.wake();
   }
   function close(){
     if(disposed)return;
     disposed=true;
-    cancelAnimationFrame(frame);
+    frames?.dispose();
     release?.();
     container.replaceChildren();
     delete container.dataset.pet;
@@ -67,7 +68,7 @@ export function mountPetPreview(container:HTMLElement,style:string,state?:MintBo
       const span=head?(avatar==="energy"?3.42:2.82):5.3;
       camera.right=span*Math.max(1,w/h);camera.top=span*Math.max(1,h/w);
       camera.bottom=-camera.top;camera.left=-camera.right;camera.updateProjectionMatrix();
-      last=-Infinity;
+      frames?.wake();
     }
     const observer=new ResizeObserver(resize);
     release=()=>{
@@ -82,17 +83,13 @@ export function mountPetPreview(container:HTMLElement,style:string,state?:MintBo
     container.dataset.pet="ready";
     resize();observer.observe(container);
     if(queued){play(queued);queued=undefined;}
-    function tick(now:number){
-      if(disposed)return;
-      const fps=reduced.matches?1:activity.active(now)?30:8;
-      if(!document.hidden&&now-last>=1000/fps-1){
-        rig.animate(activity.sample(now),reduced.matches?0:now);
-        renderer.render(scene,camera);
-        last=now;
-      }
-      frame=requestAnimationFrame(tick);
+    function paint(now:number){
+      rig.animate(activity.sample(now),reduced.matches?0:now);
+      renderer.render(scene,camera);
     }
-    tick(performance.now());
+    frames=petFrames(reduced,now=>activity.active(now),paint,()=>30);
+    paint(performance.now());
+    frames.wake();
   }
   if(state)update(state,true);
   void start().catch(lost);

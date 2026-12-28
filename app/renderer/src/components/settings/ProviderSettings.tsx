@@ -565,13 +565,14 @@ export async function saveProviderConfig(
 }
 
 export function ProvidersManager() {
-  const { apiProviders, setApiProviders, loadFromElectron } = useSettingsStore();
-  return <ProviderList apiProviders={apiProviders ?? undefined} persist={setApiProviders}
+  const { apiProviders, setApiProviders, activateProvider, loadFromElectron } = useSettingsStore();
+  return <ProviderList apiProviders={apiProviders ?? undefined} persist={setApiProviders} activate={activateProvider}
     readSaved={async () => (await window.electronAPI.settings.get()).apiProviders} reload={loadFromElectron} />;
 }
 
-export function ProviderList({ compactHeader, apiProviders, persist, readSaved, reload, loadCatalog }: ProviderSaveDeps & {
+export function ProviderList({ compactHeader, apiProviders, persist, readSaved, reload, loadCatalog, activate }: ProviderSaveDeps & {
   compactHeader?: boolean;
+  activate?: (providerId: string) => Promise<boolean>;
   apiProviders?: ApiProvidersData;
   reload: () => Promise<void>;
   loadCatalog?: ProviderFormProps["loadCatalog"];
@@ -639,7 +640,7 @@ export function ProviderList({ compactHeader, apiProviders, persist, readSaved, 
               </div>
               <div className="flex items-center gap-1.5 shrink-0">
                 {!isActive && (
-                  <button onClick={() => void persist({ ...apiProviders!, current: cfg.id, configs: apiProviders!.configs })}
+                  <button onClick={() => void (activate ? activate(cfg.id) : persist({ ...apiProviders!, current: cfg.id, configs: apiProviders!.configs }))}
                     className="settings-action settings-action--compact" data-tone="accent">{uiText("ui.ProviderSettings.enable")}</button>
                 )}
                 <button onClick={() => setDialog({ mode: "edit", cfg })}

@@ -71,6 +71,6 @@ export const units = {
   },
   files: {
     "ui.html":
-      '<style>body{font:16px/1.6 system-ui;color:CanvasText;background:Canvas;margin:24px}h2{font-size:1.2rem}input{width:100%;box-sizing:border-box;padding:12px;background:color-mix(in srgb,CanvasText 7%,Canvas);color:inherit;border:0;border-radius:10px;font:inherit}output{font-size:1.75rem}input:focus-visible{background:color-mix(in srgb,Highlight 14%,Canvas)}</style><h2>厘米换算</h2><label>厘米 <input type="number" inputmode="decimal" oninput="document.getElementById(\'result\').value=this.value/100"></label><p><output id="result">0</output> 米</p>',
+      '<style>body{font:16px/1.6 system-ui;color:CanvasText;background:Canvas;margin:24px}h2{font-size:1.2rem}input{width:100%;box-sizing:border-box;padding:12px;background:color-mix(in srgb,CanvasText 7%,Canvas);color:inherit;border:0;border-radius:8px;font:inherit}output{font-size:1.75rem}input:focus-visible{outline:none;background:color-mix(in srgb,Highlight 14%,Canvas)}</style><h2>厘米换算</h2><label>厘米 <input type="number" inputmode="decimal" oninput="document.getElementById(\'result\').value=this.value/100"></label><p><output id="result">0</output> 米</p>',
   },
 };

@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState, type PointerEvent, type RefObject } from "react";
+import { createPortal } from "react-dom";
 import { Maximize, Minus, Plus } from "lucide-react";
 import type { Annotation, Box, Layer, Sheet } from "@shared/paper/model";
 import { Btn, uid, usePaper } from "../../../renderer/src/components/paper/common";
@@ -22,6 +23,8 @@ interface Props {
   moveProof: (draft: Layer) => void;
   art: RefObject<SVGSVGElement | null>;
   clean: boolean;
+  zoomTarget: HTMLElement | null;
+  turnPage: (step: number) => void;
 }
 type Gesture = {
   id: number;
@@ -64,6 +67,8 @@ export function Canvas({
   moveProof,
   art,
   clean,
+  zoomTarget,
+  turnPage,
 }: Props) {
   const { words: w } = usePaper();
   const frame = useRef<HTMLDivElement>(null);
@@ -81,9 +86,7 @@ export function Canvas({
   useEffect(() => {
     const host = frame.current!;
     const observer = new ResizeObserver(() => {
-      setFit(
-        Math.max(0.04, Math.min((host.clientWidth - 32) / sheet.width, (host.clientHeight - 32) / sheet.height)),
-      );
+      setFit(Math.max(0.04, Math.min((host.clientWidth - 32) / sheet.width, (host.clientHeight - 32) / sheet.height)));
     });
     observer.observe(host);
     const onWheel = (event: WheelEvent) => {
@@ -172,7 +175,11 @@ export function Canvas({
       return;
     }
     if (g.intent === "eraser") {
-      if (target && !target.locked) change(sheet.layers.filter((l) => l.id !== target.id), sheet);
+      if (target && !target.locked)
+        change(
+          sheet.layers.filter((l) => l.id !== target.id),
+          sheet,
+        );
       gesture.current = undefined;
       return;
     }
@@ -262,14 +269,31 @@ export function Canvas({
     gesture.current = undefined;
     setDraft([]);
     setOutline(undefined);
-    if (event.type !== "pointerup" || g.intent === "pan") return;
+    if (g.intent === "pan") {
+      // Only turn pages from empty space at fit zoom. Editing an object,
+      // drawing and pinch-to-zoom retain their normal gesture ownership.
+      if (event.pointerType === "touch" && mode === "pick" && !preview && zoom === 1 && !space.current) {
+        const dx = event.clientX - g.start.x,
+          dy = event.clientY - g.start.y;
+        if (event.type === "pointerup" && Math.abs(dx) > 58 && Math.abs(dx) > 1.6 * Math.abs(dy)) {
+          setPan(g.pan);
+          turnPage(dx > 0 ? -1 : 1);
+        }
+      }
+      return;
+    }
+    if (event.type !== "pointerup") return;
     const p = point(event, g.frame, g.sheet);
     if (g.items.length) {
       if (!preview && g.intent === "move") select(g.items.map((item) => item.id));
       if (distance(g.start, p) < 2 * u) return;
       const list = changed(g, p);
       if (preview) moveProof(list[0]!);
-      else change(g.sheet.layers.map((l) => list.find((d) => l.id === d.id) ?? l), g.sheet);
+      else
+        change(
+          g.sheet.layers.map((l) => list.find((d) => l.id === d.id) ?? l),
+          g.sheet,
+        );
     } else if (g.intent === "box" || g.intent === "circle") {
       const raw = bounds([...g.points, p]);
       const tap = raw.w < 12 * u && raw.h < 12 * u;
@@ -389,22 +413,25 @@ export function Canvas({
           )}
         </Art>
       </div>
-      {!clean && (
-        <div className="pp-row pp-zoom">
-          <Btn icon={Minus} label={w.sizeDown} quiet small onClick={() => setZoom((z) => Math.max(0.4, z / 1.2))} />
-          <Btn
-            icon={Maximize}
-            label={w.fit}
-            quiet
-            small
-            onClick={() => {
-              setZoom(1);
-              setPan({ x: 0, y: 0 });
-            }}
-          />
-          <Btn icon={Plus} label={w.sizeUp} quiet small onClick={() => setZoom((z) => Math.min(6, z * 1.2))} />
-        </div>
-      )}
+      {!clean &&
+        zoomTarget &&
+        createPortal(
+          <div className="pp-row pp-zoom">
+            <Btn icon={Minus} label={w.sizeDown} quiet small onClick={() => setZoom((z) => Math.max(0.4, z / 1.2))} />
+            <Btn
+              icon={Maximize}
+              label={w.fit}
+              quiet
+              small
+              onClick={() => {
+                setZoom(1);
+                setPan({ x: 0, y: 0 });
+              }}
+            />
+            <Btn icon={Plus} label={w.sizeUp} quiet small onClick={() => setZoom((z) => Math.min(6, z * 1.2))} />
+          </div>,
+          zoomTarget,
+        )}
     </div>
   );
 }

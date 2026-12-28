@@ -126,13 +126,15 @@ export function abortDelegations(parentSessionId: string, source?: TaskStopSourc
 }
 
 /** 中止委派中的单个任务(ProcessBar 单任务停止 / stop_agent 精确停止)；source 记录停止来源 */
-export function abortTask(delegationId: string, taskIndex: number, source: TaskStopSource = "user"): void {
+export function abortTask(delegationId: string, taskIndex: number, source: TaskStopSource = "user"): boolean {
   const record = delegations.get(delegationId);
-  if (!record) { console.warn(`[task] abortTask: delegation not found ${delegationId} idx=${taskIndex}`); return; }
-  if (record.status !== "running") { console.warn(`[task] abortTask: delegation not running ${delegationId} idx=${taskIndex} status=${record.status}`); return; }
-  console.log(`[task] abortTask ${delegationId} idx=${taskIndex} source=${source} controllers=${record.taskAbortControllers.length} tasks=${record.tasks.length}`);
-  if (taskIndex >= 0 && taskIndex < record.taskStopSources.length) record.taskStopSources[taskIndex] = source;
-  record.taskAbortControllers[taskIndex]?.abort();
+  if (!record || record.status !== "running" || !Number.isSafeInteger(taskIndex)) return false;
+  const controller = record.taskAbortControllers[taskIndex];
+  const status = record.taskStatuses[taskIndex];
+  if (!controller || controller.signal.aborted || (status !== "running" && status !== "pending")) return false;
+  record.taskStopSources[taskIndex] = source;
+  controller.abort();
+  return true;
 }
 
 /** 运行中委派摘要(ProcessBar 显示 + 停止用) */

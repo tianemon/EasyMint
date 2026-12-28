@@ -181,8 +181,8 @@ export class MintBotHistoryArchive {
   }
   finals(bound:HistoryBound,refs:string[]) {
     if (!refs.length) return new Set<string>();
-    return this.read(db=>new Set(db.prepare("SELECT reply FROM messages WHERE "+visible+" AND final=1 AND reply IN (SELECT value FROM json_each(?))")
-      .all(this.ids,bound.at,bound.throughRow,JSON.stringify(refs)).map(row=>String(row.reply))));
+    return this.read(db=>new Set(db.prepare("SELECT COALESCE(json_extract(body,'$.fileRefs[0].owner'),substr(reply,7)) AS delivery FROM messages WHERE "+visible+" AND final=1 AND reply IN (SELECT value FROM json_each(?))")
+      .all(this.ids,bound.at,bound.throughRow,JSON.stringify(refs)).map(row=>String(row.delivery))));
   }
   replyCount(bound:HistoryBound) {
     if (bound.at===max && this.extras.every(v=>v.maxOwnerRow<=bound.throughRow))

@@ -24,9 +24,9 @@ export function scheduledReply(session: AgentSession, previous: string | null): 
   if (last?.role !== "assistant" || !("stopReason" in last)) return { text: "本次定时执行没有返回结论。", failed: true };
   if (last.stopReason !== "stop") {
     const partial=channelModelOutput(session,previous,true);
-    return {text:maskSecrets(partial || last.errorMessage || "本次定时执行未正常完成。"),failed:true};
+    return {text:partial || maskSecrets(last.errorMessage || "本次定时执行未正常完成。"),failed:true};
   }
-  const text = maskSecrets(last.content.flatMap(block => block.type === "text" ? [block.text] : []).join("\n").trim());
+  const text = last.content.flatMap(block => block.type === "text" ? [block.text] : []).join("\n").trim();
   return text ? { text, replyId: reply?.id } : { text: "本次定时执行没有返回结论。", failed: true };
 }
 

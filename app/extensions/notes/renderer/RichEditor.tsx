@@ -9,6 +9,8 @@ import {
   CalendarDays,
   CheckCheck,
   ChevronDown,
+  ChevronLeft,
+  ChevronRight,
   ChevronUp,
   CodeXml,
   Heading1,
@@ -34,7 +36,7 @@ import {
   Undo2,
   X,
 } from "lucide-react";
-import { useEffect, useLayoutEffect, useRef, useState, type RefObject } from "react";
+import { useEffect, useLayoutEffect, useRef, useState, type ReactNode, type RefObject } from "react";
 import { same, type AssetRef, type RichNode } from "@shared/paper/model";
 import type { PaperPort } from "@shared/paper/client";
 import { Btn, Dialog, EditField, fetchFile, isPhoto, storeFile, uid, usePaper, type Words } from "../../../renderer/src/components/paper/common";
@@ -192,6 +194,44 @@ function moveItem(editor: Editor, direction: number) {
   }
 }
 
+function FormatBar({ children }: { children: ReactNode }) {
+  const { words, mobile } = usePaper();
+  const bar = useRef<HTMLDivElement>(null);
+  const [left, showLeft] = useState(false);
+  const [right, showRight] = useState(false);
+  useLayoutEffect(() => {
+    const node = bar.current;
+    if (!node || mobile) return;
+    const measure = () => {
+      showLeft(node.scrollLeft > 1);
+      showRight(node.scrollLeft + node.clientWidth < node.scrollWidth - 1);
+    };
+    const observer = new ResizeObserver(measure);
+    observer.observe(node);
+    observer.observe(node.firstElementChild!);
+    node.addEventListener("scroll", measure);
+    measure();
+    return () => {
+      observer.disconnect();
+      node.removeEventListener("scroll", measure);
+    };
+  }, [mobile]);
+  const move = (direction: number) => {
+    const node = bar.current;
+    if (node) node.scrollBy({ left: direction * Math.max(1, node.clientWidth - 33) });
+  };
+  if (mobile) return <div className="pp-toolbar pp-scroller" role="toolbar" aria-label={words.format}>{children}</div>;
+  return (
+    <div className="note-format">
+      <Btn quiet retainFocus icon={ChevronLeft} label={words.previousTools} disabled={!left} onClick={() => move(-1)} />
+      <div className="pp-toolbar pp-scroller" role="toolbar" aria-label={words.format} ref={bar}>
+        <div className="note-format-track">{children}</div>
+      </div>
+      <Btn quiet retainFocus icon={ChevronRight} label={words.moreTools} disabled={!right} onClick={() => move(1)} />
+    </div>
+  );
+}
+
 export function RichEditor({
   body,
   write,
@@ -332,7 +372,7 @@ export function RichEditor({
   const list = ed?.isActive("taskItem") ? "taskItem" : "listItem";
   return (
     <>
-      <div className="pp-toolbar pp-scroller" role="toolbar" aria-label={w.format}>
+      <FormatBar>
         {ed && (
           <>
             <Btn
@@ -488,7 +528,7 @@ export function RichEditor({
             />
           </>
         )}
-      </div>
+      </FormatBar>
       {choosingFiles && ed && (
         <ChatFiles
           close={() => setChoosingFiles(false)}

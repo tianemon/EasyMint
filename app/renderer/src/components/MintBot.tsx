@@ -45,7 +45,7 @@ import { MintBotTasks } from "./MintBotTasks";
 import { MintBotSetup } from "./MintBotSetup";
 import { toast } from "./ui/Toast";
 import "./mintbot.css";
-const PaperWorkspace=lazy(()=>import("./paper/Workspace"));
+const PaperWorkspace=lazy(()=>import("./paper/DesktopWorkspace"));
 
 export function MintBotLauncher({ sessionId,active=false }: { sessionId?: string;active?:boolean }): JSX.Element | null {
   useUiLocale();
@@ -986,8 +986,10 @@ export function MintBotWindow({visible=true,embedded=false}:{visible?:boolean;em
         </button>}
         {paperPanel && <div className="mintbot-paper-navigation no-drag">
           <button type="button" className="sb-menu-btn" aria-label={uiText("ui.MintBot.back")}
-            onClick={()=>{if(!paperBack.current?.())setPanel(undefined);}}><ChevronLeft size={18}/></button>
-          {feature && uiText(feature.label)}
+            onClick={()=>{if(!paperBack.current?.())setPanel(undefined);}}>
+            <ChevronLeft size={18}/>
+            {feature && (paperPanel === "library" ? uiText(feature.label) : uiText("ui.MintBot.back"))}
+          </button>
         </div>}
         {!showingSettings && <div className="mintbot-header-actions no-drag">
           {!paperPanel && <>
@@ -1034,7 +1036,13 @@ export function MintBotWindow({visible=true,embedded=false}:{visible?:boolean;em
             ? <div role="status" className="mintbot-link-hint">{uiText("mibo.paper.upgrade")}</div>
             : papers ? <Suspense fallback={<div className="mintbot-link-hint">{uiText("mibo.paper.loading")}</div>}>
               <PaperWorkspace key={[link?.instanceId,link?.deviceId,paperPanel].join(":")} port={papers} section={paperPanel}
-                locale={locale} back={paperBack} jump={noteJump} onChat={()=>setPanel(undefined)}/>
+                locale={locale} back={paperBack} jump={noteJump} onChat={(draft)=>{
+                  setPanel(undefined);
+                  if (draft) {
+                    setInput(before => before ? before+"\n"+draft : draft);
+                    requestAnimationFrame(()=>textarea.current?.focus({preventScroll:true}));
+                  }
+                }}/>
             </Suspense> : <div role="status" className="mintbot-link-hint">{uiText("mibo.paper.noCopy")}</div>)}
           <div className="mintbot-chat" hidden={showingSettings || !!paperPanel}>
             {link && link.state !== "connected" && <div className="mintbot-link-hint" role="status">

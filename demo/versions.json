@@ -1,5 +1,7 @@
 {
-  "desktop": "a5ce3c1963ee4c66dd629f5127a8616adb97444e",
+  "desktop": "worktree",
   "android": "v0.4.3",
-  "androidPaper": "fd81a8649fe498b6e91298defcea3e975e00c1bf"
+  "androidPaper": "921d6da6fa364a92b557c0e15fa3352cc6901230",
+  "androidPlugins": "ebb5255cdcd1224b44ba71796c23afac7a9b7d9c",
+  "androidHtml": "ebb5255cdcd1224b44ba71796c23afac7a9b7d9c"
 }

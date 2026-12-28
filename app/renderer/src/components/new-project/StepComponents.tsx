@@ -1,4 +1,6 @@
-import { ChevronDown, X } from "lucide-react";
+import { Check, ChevronDown, X } from "lucide-react";
+import { defaultStyleEffect } from "./style-appearance";
+import { STYLE_PRESETS } from "./style-presets";
 import { isMobileTarget } from "@shared/project-targets";
 import { uiText, useUiLocale } from "../../lib/i18n";
 import { useState, useRef, useEffect } from "react";
@@ -22,7 +24,7 @@ function StepNavigation({ current, steps, onSelect, disabled, canAdvance }: {
       className={`creation-wizard-nav-step${index < current ? " is-complete" : ""}`}
       aria-current={index === current ? "step" : undefined}
       disabled={disabled || (index > current && !canAdvance)} onClick={() => onSelect(index)}>
-      <span className="creation-wizard-number" aria-hidden="true">{index < current ? "✓" : index + 1}</span>
+      <span className="creation-wizard-number" aria-hidden="true">{index < current ? <Check size={13} strokeWidth={2} /> : index + 1}</span>
       <span><strong>{step.title}</strong></span>
     </button>)}
   </nav>;
@@ -222,7 +224,15 @@ function Step2Form({
 // ---- Step 3: UI 风格 ----
 
 function Step3Form({ data, onChange, active = true }: { data: ProjectFormData; onChange: (p: Partial<ProjectFormData>) => void; active?: boolean }): JSX.Element {
-  return <StylePicker active={active} layout={data.uiLayout} targets={data.targets} projectName={data.name} projectDescription={data.description} appearance={{ palette: "default", effect: data.uiEffect }} onAppearanceChange={(value) => onChange({ uiPalette: "default", uiEffect: value.effect, uiBrand: "" })} value={data.uiStyle} onChange={(uiStyle) => onChange({ uiStyle, ...(uiStyle === "liquid-glass" && data.uiStyle !== uiStyle ? { uiEffect: "subtle" } : {}) })} defaultDevice={!data.targets.includes("web") && data.targets.some((target) => isMobileTarget(target) || target === "wechat-miniprogram") ? "mobile" : "web"} />;
+  const effects = useRef(new Map<string, ProjectFormData["uiEffect"]>());
+  const selectStyle = (uiStyle: string) => {
+    if (uiStyle === data.uiStyle) return;
+    const key = (value: string) => STYLE_PRESETS.find(item => item.id === value)?.id ?? "custom";
+    effects.current.set(key(data.uiStyle), data.uiEffect);
+    const uiEffect = effects.current.get(key(uiStyle)) ?? defaultStyleEffect(uiStyle);
+    onChange({ uiStyle, uiEffect });
+  };
+  return <StylePicker active={active} layout={data.uiLayout} targets={data.targets} projectName={data.name} projectDescription={data.description} appearance={{ palette: "default", effect: data.uiEffect }} onAppearanceChange={(value) => onChange({ uiPalette: "default", uiEffect: value.effect, uiBrand: "" })} value={data.uiStyle} onChange={selectStyle} defaultDevice={!data.targets.includes("web") && data.targets.some((target) => isMobileTarget(target) || target === "wechat-miniprogram") ? "mobile" : "web"} />;
 }
 
 // ---- Step 4: 交付方式 ----

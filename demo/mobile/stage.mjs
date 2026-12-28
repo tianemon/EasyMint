@@ -1,3 +1,4 @@
+import { makeSamples } from "../plugin-samples.mjs";
 import { execFileSync } from "node:child_process";
 import {
   copyFileSync,
@@ -29,7 +30,8 @@ if (existsSync(src)) throw Error("Staging directory already exists");
 const modules = path.join(mobile, "node_modules"),
   exe = path.join(modules, "expo/bin/cli");
 if (!existsSync(exe)) throw Error("Install EasyMintMobile dependencies first");
-const ref = process.env.EM_MOBILE_REF || (process.argv.includes("--paper") ? versions.androidPaper : versions.android);
+const htmlPreview = process.argv.includes("--html");
+const ref = process.env.EM_MOBILE_REF || (htmlPreview ? versions.androidHtml : process.argv.includes("--plugins") ? versions.androidPlugins : process.argv.includes("--paper") ? versions.androidPaper : versions.android);
 const git = (args) =>
   execFileSync("git", args, { cwd: mobile, maxBuffer: 96 * 1024 * 1024 });
 const sha = git([
@@ -62,6 +64,8 @@ for (const f of ["fixture.js", "sensor.js", "metro.config.cjs"])
     path.join(import.meta.dirname, f),
     path.join(src, path.basename(f)),
   );
+await makeSamples(src,path.resolve(import.meta.dirname,"../../app/main/services/mibo-packages/examples.ts"));
+copyFileSync(path.join(import.meta.dirname,"../guide/plugins.js"),path.join(src,"plugins.js"));
 copyFileSync(path.join(import.meta.dirname,"../guide/paper.js"),path.join(src,"paper.js"));
 const scenario = process.argv.includes("--gufa") ? "gufa" : "bakery";
 const sample = JSON.parse(
@@ -70,7 +74,14 @@ const sample = JSON.parse(
     "utf8",
   ),
 );
-if (scenario === "gufa") {
+if(process.argv.includes("--plugins"))sample.plugins=true;
+if (htmlPreview) {
+  if (scenario === "gufa") throw Error("Choose --html or --gufa.");
+  const bytes=readFileSync(path.join(import.meta.dirname,"../../docs/demo/menu.html"));
+  sample.delivery={name:sample.file,size:bytes.length,base64:bytes.toString("base64")};
+  sample.receipt="正在整理菜单。";
+  sample.result="菜单做好了，点开附件就能选面包并计算总价。";
+} else if (scenario === "gufa") {
   // The demonstration package stays in the disposable Metro staging directory.
   const apk = process.env.EM_DEMO_PACKAGE;
   if (!apk || !apk.endsWith(".apk") || statSync(apk).size > 20 * 1024 * 1024)

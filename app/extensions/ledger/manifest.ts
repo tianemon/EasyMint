@@ -7,5 +7,5 @@ export const ledger = {
   icon: "Wallet",
   tone: "accent",
   surface: "paper",
-  defaultEnabled: true,
+  defaultEnabled: false,
 } as const;

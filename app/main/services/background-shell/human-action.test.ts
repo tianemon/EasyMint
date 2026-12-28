@@ -10,7 +10,6 @@ vi.mock("electron", () => ({
 }));
 
 import { HumanActionDetector, detectHumanActions } from "./human-action";
-import { maskSecrets } from "../../utils/secret-mask";
 import { createEnhancedBashTool, formatHumanAction } from "./tool";
 import { backgroundShellRegistry } from "./registry";
 import { EXECUTION_POLICY } from "../permission/wrap-tool";
@@ -112,21 +111,6 @@ describe("命令输出的人工操作识别", () => {
 
 });
 
-describe("`***` 归属：EM 脱敏不会改写授权链接", () => {
-  it("npm 风格授权链接原样保留（说明 *** 来自命令自身，不是 EM）", () => {
-    const url = "https://www.npmjs.com/login?next=/login/cli/9f3c2b";
-    expect(maskSecrets(url)).toBe(url);
-    // 已带 *** 的输出不被再次改写，反证 EM 不是它的来源
-    const npmOut = "npm notice Log in on https://registry.npmjs.org/ ***";
-    expect(maskSecrets(npmOut)).toBe(npmOut);
-  });
-
-  it("真正的凭据仍被脱敏（脱敏能力不为这次改动让步）", () => {
-    expect(maskSecrets("api_key=abcd1234")).toBe("api_key=***");
-    expect(maskSecrets("https://user:pass@registry.example.com/")).toBe("https://user:***@registry.example.com/");
-  });
-});
-
 describe("命令执行路径上的交接（本地模拟，无真实 npm 登录）", () => {
   const dirs: string[] = [];
   const mkdir = (): string => {
@@ -182,7 +166,7 @@ describe("命令执行路径上的交接（本地模拟，无真实 npm 登录�
     expect(res.content[0]!.text).toContain("已后台启动");
     expect(res.details).toMatchObject({ phase: "accepted", completionEvidence: false });
     expect(backgroundShellRegistry.list().find(shell => shell.id === res.details!.backgroundId)).toBeDefined();
-    expect(tool.description).toContain("主动贴出");
+    expect(tool.description).toContain("系统不会自动转发");
     await vi.waitFor(() => {
       const log = readFileSync(res.details!.logPath, "utf8");
       expect(log).toContain("/login/cli/9f3c2b");

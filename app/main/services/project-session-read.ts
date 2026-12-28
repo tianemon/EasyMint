@@ -2,6 +2,7 @@
 // (src/known.mjs, ladder.mjs and grep.mjs), MIT, Copyright (c) 2026 Amon.
 import { searchExcerpt } from "./tool-text-page";
 import { createHash } from "node:crypto";
+import { sessionRevision } from "./session-revision";
 import { constants } from "node:fs";
 import { lstat, open, readdir } from "node:fs/promises";
 import path from "node:path";
@@ -126,7 +127,10 @@ type Project = { id: string; name: string; path: string; exists: boolean };
 const missing = (error: unknown) => (error as NodeJS.ErrnoException).code === "ENOENT";
 const flags = constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0) | (constants.O_NONBLOCK ?? 0);
 
-async function catalog(project: Pick<Project,"path">, home: string, signal?: AbortSignal) {
+export type JournalInfo = Journal & { revision: string };
+
+async function catalog(project: Pick<Project,"path">, home: string, signal?: AbortSignal,
+  previous?: ReadonlyMap<string, JournalInfo>) {
   const cwd = path.resolve(resolveHome(project.path));
   // Same directory convention as Pi and EM's read-only memory discovery. The
   // encoded directory alone is ambiguous (e.g. a/b and a-b). Verify every header.
@@ -136,7 +140,7 @@ async function catalog(project: Pick<Project,"path">, home: string, signal?: Abo
     "sessions",
     "--" + cwd.replace(/^[/\\]/u, "").replace(/[/\\:]/gu, "-") + "--",
   );
-  const rows: Journal[] = [];
+  const rows: JournalInfo[] = [];
   try {
     if (!(await lstat(dir)).isDirectory()) throw new Error("会话目录无效。");
   } catch (error) {
@@ -145,20 +149,28 @@ async function catalog(project: Pick<Project,"path">, home: string, signal?: Abo
   }
   const titles = readTitles(home);
   const files = await readdir(dir, { withFileTypes: true });
-  for (const item of files) {
+  const inspect = async (item: typeof files[number]) => {
     signal?.throwIfAborted();
-    if (!item.isFile() || !item.name.endsWith(".jsonl")) continue;
+    if (!item.isFile() || !item.name.endsWith(".jsonl")) return;
     const file = path.join(dir, item.name);
     let handle;
     try {
+      const cached = previous?.get(file);
+      if (cached) {
+        const stat = await lstat(file, {bigint:true});
+        if (!stat.isFile()) return;
+        if (sessionRevision(stat) === cached.revision) {
+          rows.push({...cached, title: typeof titles[cached.id] === "string" ? titles[cached.id] : undefined});
+          return;
+        }
+      }
       handle = await open(file, flags);
-      const stat = await handle.stat();
-      if (!stat.isFile()) continue;
+      const stat = await handle.stat({bigint:true});
+      if (!stat.isFile()) return;
       let h;
-      // Normal Pi headers fit in one small read. Long headers can use the
-      // same 1 MiB upper bound as Pi's native session discovery.
+      // Normal Pi headers fit in one small read. Keep the SDK discovery bound.
       for (let size = 2048; size <= 1024 * 1024; size *= 2) {
-        const head = Buffer.alloc(Math.min(size, stat.size));
+        const head = Buffer.alloc(Math.min(size, Number(stat.size)));
         const { bytesRead } = await handle.read(head, 0, head.length, 0);
         const bytes = head.subarray(0, bytesRead);
         const end = bytes.indexOf(10);
@@ -170,17 +182,10 @@ async function catalog(project: Pick<Project,"path">, home: string, signal?: Abo
         }
         break;
       }
-      if (
-        h?.type === "session" &&
-        typeof h.id === "string" &&
-        typeof h.cwd === "string" &&
-        path.isAbsolute(h.cwd) &&
-        !path.relative(cwd, h.cwd)
-      ) {
+      if (h?.type === "session" && typeof h.id === "string" && typeof h.cwd === "string" &&
+          path.isAbsolute(h.cwd) && !path.relative(cwd, h.cwd)) {
         rows.push({
-          file,
-          id: h.id,
-          modified: stat.mtimeMs,
+          file, id:h.id, modified:Number(stat.mtimeNs) / 1e6, revision:sessionRevision(stat),
           created: Date.parse(h.timestamp) || 0,
           title: typeof titles[h.id] === "string" ? titles[h.id] : undefined,
         });
@@ -190,7 +195,15 @@ async function catalog(project: Pick<Project,"path">, home: string, signal?: Abo
     } finally {
       await handle?.close();
     }
-  }
+  };
+  // Bounded I/O, no pagination or result cap. Only search passes an index
+  // scoped to its own window and verified project root.
+  let next = 0;
+  const worker = async () => {
+    while (next < files.length) await inspect(files[next++]);
+  };
+  await Promise.all(Array.from({length:Math.min(12,files.length)},worker));
+  signal?.throwIfAborted();
   return rows.sort((a, b) => b.modified - a.modified || a.id.localeCompare(b.id));
 }
 
@@ -246,6 +259,10 @@ async function readJournalEntries(project: Pick<Project,"path">, journal: Journa
     await handle.close();
   }
 }
+
+// The desktop window also reads these snapshots. Its caller supplies a single
+// window-bound directory, independent of the cross-project tool's own scope.
+export { catalog as listProjectSessionJournals, readJournalEntries };
 
 /** An action may only address a unique, regular journal whose stored cwd matches this registered project. */
 export async function findProjectSessionJournal(sessionId:string, projectPath:string, home=emHome()): Promise<Journal | undefined> {

@@ -60,13 +60,15 @@ it("DingTalk delivers explicit picture and rich-text quotes without following me
   expect(http).toHaveBeenCalledTimes(1);
   http.mockResolvedValueOnce(Response.json({accessToken:"token",expireIn:7200}));
   const mediaUrl = "https://bucket.oss-cn-hangzhou.aliyuncs.com/a";
-  for (const code of ["quoted","inline","previous"]) {
-    http.mockResolvedValueOnce(Response.json({downloadUrl:mediaUrl})).mockResolvedValueOnce(new Response(Uint8Array.from(png)));
+  const codes = ["quoted", "inline", "previous"];
+  for (const code of codes) {
+    http.mockResolvedValueOnce(Response.json({downloadUrl:mediaUrl + "/" + code})).mockResolvedValueOnce(new Response(Uint8Array.from(png)));
   }
   expect(await load(0)).toEqual([image]);
   expect(await load(1)).toEqual([image,image]);
   expect(await load(3)).toBeUndefined();
-  expect(http.mock.calls.filter(([url])=>String(url).endsWith("/robot/messageFiles/download")).map(([,opts])=>JSON.parse(String(opts?.body)).downloadCode)).toEqual(["quoted","inline","previous"]);
+  expect(http.mock.calls.filter(([url])=>String(url).endsWith("/robot/messageFiles/download")).map(([,opts])=>JSON.parse(String(opts?.body)).downloadCode)).toEqual(codes);
+  expect(http.mock.calls.map(([url]) => String(url)).filter(url => url.startsWith(mediaUrl + "/"))).toEqual(codes.map(code => mediaUrl + "/" + code));
   expect(http.mock.calls.every(([url])=>!String(url).includes("evil.invalid"))).toBe(true);
   controller.abort(); await task;
 });

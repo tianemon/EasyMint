@@ -66,6 +66,7 @@ export const UI_STYLE_OPTIONS = [
   { value: "glass", get label() { return uiText("ui.ProjectFormTypes.glassmorphism"); }, get desc() { return uiText("ui.ProjectFormTypes.frostedTranslucentSurfacesForOverlaysAndDialogs"); } },
   { value: "liquid-glass", get label() { return uiText("ui.ProjectFormTypes.liquidGlass"); }, get desc() { return uiText("ui.ProjectFormTypes.dynamicRefractionAndLightingInspiredByIos"); } },
   { value: "material", label: "Material Design", get desc() { return uiText("ui.ProjectFormTypes.googleSDesignLanguageWithLayeredSurfaces"); } },
+  { value: "porcelain", get label() { return uiText("creation.style.porcelain.name"); }, get desc() { return uiText("creation.style.porcelain.hint"); } },
   { value: "neumorphism", get label() { return uiText("ui.ProjectFormTypes.neumorphism"); }, get desc() { return uiText("ui.ProjectFormTypes.softDimensionalSurfacesForSwitchesAndCards"); } },
   { value: "claymorphism", get label() { return uiText("ui.ProjectFormTypes.claymorphism"); }, get desc() { return uiText("ui.ProjectFormTypes.roundedJellyLikeFormsInPlayfulPastel"); } },
   { value: "skeuomorphism", get label() { return uiText("ui.ProjectFormTypes.skeuomorphism"); }, get desc() { return uiText("ui.ProjectFormTypes.familiarRealWorldTexturesLeatherMetalAnd"); } },

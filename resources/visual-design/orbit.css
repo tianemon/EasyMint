@@ -1,0 +1,913 @@
+/* NEXUS — orbit desk. The middle is a continuous projection surface. */
+.sc-page.nxs {
+  padding: 0;
+  background: #020a13;
+  color: #e5fbff;
+  --nx-accent: #60e9ff;
+  --nx-muted: #93b6c9;
+  --nx-fill: #123347;
+  --nx-panel: #062032;
+  --nx-face: ui-monospace, 'SFMono-Regular', Menlo, monospace;
+  font:
+    14px/1.4 system-ui,
+    sans-serif;
+  font-variant-numeric: tabular-nums;
+  color-scheme: dark;
+  container-type: inline-size;
+}
+.nxs[data-effect='subtle'] {
+  --nx-accent: #57edff;
+  --nx-fill: #292051;
+  --nx-panel: #161031;
+  --nx-muted: #b8b4d8;
+  --signal: #ffce7b;
+  --route: #ff6db7;
+  color: #faf8ff;
+  background: #090719;
+}
+.nxs .nx-shell {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  width: 100%;
+  height: var(--scene-preview-height, 100dvh);
+  min-height: 365px;
+  --pad: clamp(18px, 3.1cqw, 60px);
+  background: linear-gradient(105deg, #03111c, transparent 61%), #020a13;
+  overflow: hidden;
+}
+.nxs
+  :where(
+    .nx-head,
+    .nx-head h1,
+    .nx-tag,
+    .nx-tabs,
+    .nx-sim,
+    .nx-actions,
+    .nx-lens,
+    .nx-stats,
+    .nx-values,
+    .nx-stations button
+  ) {
+  display: flex;
+  align-items: center;
+}
+.nxs .nx-shell button {
+  font: inherit;
+  line-height: 1.3;
+  min-width: 0;
+  padding: 0;
+  margin: 0;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  outline: none;
+  transition:
+    background 0.2s,
+    color 0.2s,
+    translate 0.2s,
+    filter 0.2s;
+  cursor: pointer;
+}
+.nxs .nx-shell button:hover {
+  background: #5cdffa19;
+  color: #fff;
+}
+.nxs .nx-shell button:active {
+  translate: 0 1px;
+}
+.nxs .nx-shell button:focus-visible {
+  background: var(--nx-fill);
+  color: white;
+  text-decoration: underline;
+  text-underline-offset: 4px;
+}
+.nxs svg {
+  width: 18px;
+  height: 18px;
+  flex: none;
+}
+.nxs .nx-head {
+  height: clamp(56px, 5.4cqw, 82px);
+  padding-inline: var(--pad);
+  justify-content: space-between;
+  gap: 14px;
+  background: #020f19;
+  flex: none;
+}
+.nxs .nx-head h1 {
+  font: 730 clamp(16px, 1.55cqw, 26px)/1.1 var(--nx-face);
+  letter-spacing: 0.08em;
+  gap: 10px;
+}
+.nx-head h1 svg {
+  color: var(--nx-accent);
+  width: 1.36em;
+  height: 1.36em;
+}
+.nxs .nx-head h1 small {
+  color: var(--nx-accent);
+  font-size: 0.86em;
+  margin-left: -7px;
+}
+.nx-tabs {
+  gap: 4px;
+}
+.nxs .nx-tabs button,
+.nxs .nx-lens button,
+.nxs .nx-report button {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  color: var(--nx-muted);
+  padding: 0 clamp(10px, 1.5cqw, 28px);
+  height: 38px;
+  font-weight: 530;
+  border-radius: 5px;
+}
+.nxs .nx-tabs button[aria-pressed='true'] {
+  color: var(--nx-accent);
+  background: var(--nx-fill);
+}
+.nx-sim,
+.nx-tag,
+.nx-caption,
+.nxs [data-nx-coords] {
+  font: 550 12px/1.5 var(--nx-face);
+  letter-spacing: 0.05em;
+  color: var(--nx-muted);
+  gap: 8px;
+}
+.nx-sim i {
+  width: 6px;
+  height: 6px;
+  display: inline-block;
+  background: var(--nx-accent);
+  box-shadow: 0 0 10px var(--nx-accent);
+  border-radius: 50%;
+}
+.nx-deck {
+  position: relative;
+  min-height: 0;
+  flex: 1;
+  isolation: isolate;
+}
+.nxs .nx-space {
+  padding: 0;
+  background: none;
+  position: absolute;
+  inset: 0;
+  isolation: isolate;
+  overflow: hidden;
+}
+.nx-space canvas {
+  display: block;
+  width: 100%;
+  height: 100%;
+  cursor: grab;
+  touch-action: pan-y;
+  user-select: none;
+}
+.nx-space canvas:active {
+  cursor: grabbing;
+}
+.nx-space:after {
+  position: absolute;
+  content: '';
+  inset: 0;
+  background: linear-gradient(90deg, #010c15aa, transparent 26%, transparent 74%, #010c15ae);
+  pointer-events: none;
+}
+.nx-caption,
+.nx-lens {
+  position: absolute;
+  bottom: 4%;
+  z-index: 1;
+}
+.nx-caption {
+  right: 53%;
+  font-size: 10px;
+  pointer-events: none;
+}
+.nx-lens {
+  left: 53%;
+  gap: 6px;
+  bottom: calc(4% - 11px);
+}
+.nxs .nx-lens button,
+.nxs .nx-report button {
+  width: 37px;
+  height: 37px;
+  padding: 0;
+  color: #c0f5ff;
+  background: #112d40c9;
+  border-radius: 50%;
+}
+.nxs [data-cyber-motion-toggle][aria-pressed='false'] svg + svg,
+.nxs [data-cyber-motion-toggle][aria-pressed='true'] svg:first-child {
+  display: none;
+}
+.nx-nodes,
+.nx-readout,
+.nx-stats,
+.nx-actions {
+  position: absolute;
+  z-index: 2;
+}
+.nx-readout,
+.nx-nodes {
+  left: var(--pad);
+  width: 18%;
+}
+.nx-readout {
+  top: 9%;
+  pointer-events: none;
+}
+.nx-tag {
+  color: var(--nx-accent);
+  text-transform: uppercase;
+}
+.nxs .nx-readout h2 {
+  font-size: clamp(22px, 3.1cqw, 57px);
+  line-height: 1.2;
+  font-weight: 520;
+  letter-spacing: 0.005em;
+  margin: 9px 0;
+}
+.nxs [data-nx-coords] {
+  letter-spacing: 0;
+}
+.nx-rate {
+  margin-top: clamp(22px, 4dvh, 74px);
+  font: 12px var(--nx-face);
+  color: var(--nx-accent);
+}
+.nx-rate span {
+  display: block;
+  margin-bottom: 6px;
+  color: var(--nx-muted);
+}
+.nx-rate strong {
+  font-size: clamp(20px, 2.3cqw, 44px);
+  letter-spacing: -0.045em;
+  line-height: 1.25;
+  color: #e4fbff;
+  font-weight: 500;
+}
+.nxs .nx-scope {
+  width: 90%;
+  height: 40px;
+  margin-top: 6px;
+  stroke: var(--nx-accent);
+  stroke-width: 1.5;
+  fill: none;
+}
+.nx-nodes {
+  bottom: 8%;
+  display: grid;
+  gap: 6px;
+}
+.nx-nodes .nx-tag {
+  margin-bottom: 8px;
+  color: var(--nx-muted);
+}
+.nxs .nx-nodes button {
+  position: relative;
+  text-align: left;
+  display: grid;
+  align-items: center;
+  grid-template-columns: 1fr auto;
+  gap: 2px 7px;
+  padding: 10px 13px;
+  background: #10324266;
+  color: #cde6ed;
+  clip-path: polygon(0 0, calc(100% - 10px) 0, 100% 10px, 100% 100%, 0 100%);
+}
+.nx-nodes span {
+  font-size: clamp(13px, 1.1cqw, 18px);
+}
+.nx-nodes b {
+  font: 520 11px/1.3 var(--nx-face);
+  letter-spacing: 0.1em;
+  opacity: 0.85;
+}
+.nxs .nx-nodes small {
+  font: 12px var(--nx-face);
+  grid-column: 2;
+  grid-row: 1/3;
+}
+.nxs .nx-nodes button[aria-pressed='true'] {
+  background: linear-gradient(100deg, var(--nx-fill), #1a4b6059);
+  color: var(--nx-accent);
+}
+.nx-nodes button[aria-pressed='true']:before {
+  content: '';
+  position: absolute;
+  inset: 15% auto 15% 0;
+  width: 3px;
+  background: var(--nx-accent);
+  box-shadow: 0 0 14px var(--nx-accent);
+}
+.nxs .nx-stats,
+.nxs .nx-actions {
+  width: 16%;
+  right: var(--pad);
+  align-items: stretch;
+  flex-direction: column;
+}
+.nxs .nx-stats {
+  top: 12%;
+  gap: clamp(18px, 5dvh, 64px);
+}
+.nx-stats div {
+  font: 13px var(--nx-face);
+  color: var(--nx-muted);
+}
+.nx-stats span {
+  display: block;
+  margin-bottom: 5px;
+}
+.nx-stats strong {
+  font-size: clamp(22px, 2.7cqw, 52px);
+  font-weight: 470;
+  color: #e0fbff;
+  letter-spacing: -0.025em;
+}
+.nxs .nx-stats small {
+  font: 14px var(--nx-face);
+  color: var(--nx-accent);
+  margin-left: 7px;
+}
+.nx-actions {
+  bottom: 8%;
+  gap: 10px;
+}
+.nx-actions [role='status'] {
+  font: 12px var(--nx-face);
+  color: var(--nx-accent);
+}
+.nxs .nx-actions button {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 9px;
+  min-height: 44px;
+  line-height: 1.35;
+  padding: 8px;
+  font-weight: 620;
+  font-size: 14px;
+  clip-path: polygon(0 8px, 8px 0, 100% 0, 100% calc(100% - 8px), calc(100% - 8px) 100%, 0 100%);
+}
+.nxs .nx-actions .nx-command {
+  background: var(--nx-accent);
+  color: #042631;
+}
+.nxs .nx-actions .nx-command:is(:focus-visible, :hover) {
+  background: #e5faff;
+  color: #042631;
+}
+.nxs .nx-actions .nx-command[aria-busy='true'] {
+  color: #c6f8ff;
+  background: var(--nx-fill);
+  cursor: progress;
+}
+.nxs .nx-actions .nx-receipt {
+  background: var(--nx-fill);
+  color: #e3fcff;
+}
+.nxs .nx-actions .nx-receipt:hover {
+  filter: brightness(1.3);
+}
+.nxs .nx-view {
+  padding: clamp(18px, 3cqw, 58px) var(--pad);
+  overflow: auto;
+  scrollbar-width: thin;
+  animation: nx-arrive 0.3s ease-out;
+}
+.nxs .nx-view h2,
+.nxs .nx-report h2 {
+  font-size: clamp(22px, 2.6cqw, 44px);
+  font-weight: 530;
+  letter-spacing: 0.02em;
+}
+.nxs .nx-view h2 small {
+  font: 15px var(--nx-face);
+  color: var(--nx-accent);
+}
+.nxs .nx-values {
+  margin-block: 2.1em;
+  gap: 10px;
+}
+.nxs .nx-values > div {
+  flex: 1;
+  color: var(--nx-muted);
+  font-size: 13px;
+}
+.nxs .nx-values strong {
+  display: block;
+  color: #e1faff;
+  font: 500 clamp(17px, 2cqw, 34px)/1.6 var(--nx-face);
+}
+.nx-history {
+  margin: 10px 0 26px;
+  height: clamp(86px, 18vh, 230px);
+  display: flex;
+  gap: 0.9%;
+  align-items: stretch;
+}
+.nx-history div {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  justify-content: end;
+  align-items: center;
+}
+.nx-history i {
+  width: 100%;
+  background: linear-gradient(var(--nx-accent), #074a65 80%, transparent);
+}
+.nx-history span {
+  font: 11px/2 var(--nx-face);
+  color: var(--nx-muted);
+}
+.nxs .nx-stations button,
+.nx-log > * {
+  display: grid;
+  grid-template-columns: 1fr 1fr 1fr 1fr auto;
+  align-items: center;
+  text-align: left;
+  gap: 8px;
+  background: #0e28398c;
+  padding: 14px 18px;
+  margin-block: 5px;
+  width: 100%;
+  font: 14px/1.5 var(--nx-face);
+}
+.nxs .nx-stations [aria-pressed='true'] {
+  color: var(--nx-accent);
+  background: var(--nx-fill);
+}
+.nxs .nx-log > * {
+  grid-template-columns: 88px 54px 1fr;
+  margin-top: 10px;
+}
+.nxs .nx-log button {
+  background: var(--nx-fill);
+  color: var(--nx-accent);
+  padding: 14px 18px;
+  width: 100%;
+  text-align: left;
+}
+.nxs .nx-report {
+  position: absolute;
+  z-index: 4;
+  right: var(--pad);
+  bottom: 6%;
+  width: min(460px, calc(100% - 2 * var(--pad)));
+  padding: 24px;
+  background: var(--nx-panel);
+  box-shadow: 0 30px 90px #0007;
+  animation: nx-arrive 0.3s ease-out;
+  border-radius: 12px;
+}
+.nxs .nx-report h2 {
+  margin: 20px 0 6px;
+}
+.nxs .nx-report p {
+  color: var(--nx-muted);
+  font-size: 13px;
+}
+.nxs .nx-report button {
+  margin-left: auto;
+}
+.nx-report .nx-values strong {
+  font-size: 20px;
+}
+@keyframes nx-arrive {
+  from {
+    opacity: 0.3;
+    transform: translateY(10px);
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .nxs * {
+    animation: none !important;
+    transition: none !important;
+  }
+}
+
+/* Console keeps the projection in frame even inside the short creation wizard. */
+.nxs[data-scene-compact='true'] .nx-shell {
+  min-height: 326px;
+}
+.nxs[data-scene-compact='true'] .nx-head {
+  height: 45px;
+}
+.nxs[data-scene-compact='true'] .nx-scope,
+.nxs[data-scene-compact='true'] .nx-caption,
+.nxs[data-scene-compact='true'] .nx-nodes .nx-tag {
+  display: none;
+}
+.nxs[data-scene-compact='true'] .nx-readout {
+  top: 7%;
+  width: 23%;
+}
+.nxs[data-scene-compact='true'] .nx-readout h2 {
+  margin: 3px 0;
+  font-size: 21px;
+}
+.nxs[data-scene-compact='true'] .nx-rate {
+  margin-top: 10px;
+}
+.nxs[data-scene-compact='true'] .nx-rate span {
+  margin-bottom: 0;
+}
+.nxs[data-scene-compact='true'] [data-nx-coords] {
+  font-size: 10px;
+}
+.nxs[data-scene-compact='true'] .nx-nodes {
+  bottom: 5%;
+  width: 21%;
+  gap: 4px;
+}
+.nxs[data-scene-compact='true'] .nx-nodes button {
+  padding: 6px 9px;
+  min-height: 37px;
+}
+.nxs[data-scene-compact='true'] .nx-nodes b {
+  display: none;
+}
+.nxs[data-scene-compact='true'] .nx-nodes small {
+  font-size: 10px;
+}
+.nxs[data-scene-compact='true'] .nx-stats {
+  top: 7%;
+  gap: 12px;
+  width: 18%;
+}
+.nxs[data-scene-compact='true'] .nx-stats span {
+  margin-bottom: 2px;
+  font-size: 11px;
+}
+.nxs[data-scene-compact='true'] .nx-stats strong {
+  font-size: 20px;
+}
+.nxs[data-scene-compact='true'] .nx-actions {
+  bottom: 5%;
+  width: 20%;
+  gap: 5px;
+}
+.nxs[data-scene-compact='true'] .nx-actions button {
+  min-height: 36px;
+  font-size: 12px;
+  padding: 5px;
+}
+.nxs[data-scene-compact='true'] .nx-lens {
+  left: 24%;
+  bottom: 4%;
+}
+.nxs[data-scene-compact='true'] .nx-lens button {
+  height: 28px;
+  width: 28px;
+}
+.nxs[data-scene-compact='true'] .nx-actions [role='status'] {
+  font-size: 11px;
+}
+@container (max-width:900px) {
+  .nxs .nx-tabs button {
+    gap: 5px;
+    font-size: 13px;
+    padding-inline: 10px;
+  }
+  .nxs .nx-tabs button svg {
+    display: none;
+  }
+  .nxs .nx-readout {
+    width: 23%;
+  }
+  .nxs .nx-readout h2 {
+    font-size: 21px;
+  }
+  .nxs .nx-nodes {
+    width: 21%;
+  }
+  .nxs .nx-nodes button {
+    padding: 10px;
+  }
+  .nxs .nx-nodes small {
+    font-size: 10px;
+  }
+  .nxs .nx-actions,
+  .nxs .nx-stats {
+    width: 20%;
+  }
+  .nxs .nx-command {
+    font-size: 12px;
+  }
+  .nxs .nx-stats span,
+  .nxs .nx-actions [role='status'],
+  .nxs .nx-tag,
+  .nxs [data-nx-coords] {
+    font-size: 11px;
+  }
+}
+@container (max-width:600px) {
+  .nxs .nx-shell {
+    --pad: 16px;
+    height: auto;
+    min-height: var(--scene-preview-height, 100dvh);
+  }
+  .nxs .nx-head {
+    height: auto;
+    padding: 15px var(--pad) 0;
+    flex-wrap: wrap;
+    gap: 11px;
+  }
+  .nxs .nx-tabs {
+    order: 3;
+    width: 100%;
+    gap: 0;
+  }
+  .nxs .nx-tabs button {
+    flex: 1;
+    min-height: 39px;
+    padding: 0;
+  }
+  .nxs .nx-tabs button svg {
+    display: block;
+    width: 15px;
+    height: 15px;
+  }
+  .nxs .nx-deck {
+    display: flex;
+    flex-direction: column;
+  }
+  .nxs .nx-space {
+    position: relative;
+    order: 2;
+    flex: auto;
+    height: clamp(225px, calc(var(--scene-preview-height, 100dvh) - 387px), 116cqw);
+    min-height: 71cqw;
+  }
+  .nxs .nx-space:after {
+    background: linear-gradient(0deg, #020a13, transparent 11%, transparent 90%, #020a13);
+  }
+  .nxs .nx-readout,
+  .nxs .nx-stats,
+  .nxs .nx-actions,
+  .nxs .nx-nodes {
+    position: static;
+    width: auto;
+    inset: auto;
+    margin-inline: var(--pad);
+  }
+  .nxs .nx-readout {
+    order: 1;
+    display: grid;
+    grid-template-columns: 1fr auto;
+    align-items: end;
+    margin-top: 14px;
+  }
+  .nxs .nx-readout h2 {
+    grid-column: 1;
+    margin: 1px 0;
+    font-size: 23px;
+  }
+  .nxs [data-nx-coords],
+  .nxs .nx-scope,
+  .nxs .nx-caption,
+  .nxs .nx-nodes .nx-tag {
+    display: none;
+  }
+  .nxs .nx-rate {
+    grid-area: 1/2/3/3;
+    text-align: right;
+    margin: 0;
+  }
+  .nxs .nx-rate span {
+    margin-bottom: 2px;
+  }
+  .nxs .nx-lens {
+    left: auto;
+    right: 12px;
+    bottom: 0;
+  }
+  .nxs .nx-nodes {
+    order: 3;
+    display: flex;
+    gap: 6px;
+    margin-top: 8px;
+  }
+  .nxs .nx-nodes button {
+    display: flex;
+    align-items: center;
+    flex: 1;
+    justify-content: center;
+    min-height: 44px;
+    padding: 6px;
+    text-align: center;
+  }
+  .nxs .nx-nodes small,
+  .nxs .nx-nodes b {
+    display: none;
+  }
+  .nxs .nx-stats {
+    order: 4;
+    flex-direction: row;
+    justify-content: space-between;
+    margin-block: 18px;
+  }
+  .nxs .nx-stats span {
+    font-size: 11px;
+    margin-bottom: 4px;
+  }
+  .nxs .nx-stats strong {
+    font-size: 21px;
+  }
+  .nxs .nx-stats small {
+    font-size: 12px;
+    margin-left: 4px;
+  }
+  .nxs .nx-actions {
+    order: 5;
+    display: grid;
+    grid-template-columns: 1fr auto;
+    gap: 7px;
+    margin-bottom: 18px;
+  }
+  .nxs .nx-actions [role='status'] {
+    grid-column: 1/-1;
+  }
+  .nxs .nx-actions button {
+    padding-inline: 15px;
+  }
+  .nxs .nx-actions button:only-of-type,
+  .nxs .nx-actions button:has(+ [hidden]) {
+    grid-column: 1/-1;
+  }
+  .nxs .nx-history div:nth-child(even) span {
+    visibility: hidden;
+  }
+  .nxs .nx-history span {
+    font-size: 9px;
+  }
+  .nxs .nx-values strong,
+  .nxs .nx-report .nx-values strong {
+    font-size: 14px;
+  }
+  .nxs .nx-values > div {
+    font-size: 11px;
+  }
+  .nxs .nx-view {
+    padding-top: 25px;
+  }
+  .nxs .nx-stations button {
+    grid-template-columns: 1fr 1fr 1fr auto;
+    font-size: 12px;
+    gap: 3px;
+    padding: 14px 10px;
+  }
+  .nxs .nx-stations button b {
+    display: none;
+  }
+  .nxs .nx-log > * {
+    padding: 12px 8px !important;
+    font-size: 12px !important;
+    grid-template-columns: 62px 32px 1fr;
+  }
+  .nxs .nx-report {
+    bottom: 3%;
+    padding: 15px;
+  }
+}
+
+.nx-scale {
+  display: block;
+  height: 5px;
+  margin-top: 9px;
+  background: linear-gradient(90deg, var(--nx-accent) var(--nx-level), #4e9faf40 var(--nx-level));
+  mask: repeating-linear-gradient(90deg, #000 0 3px, transparent 3px 6px);
+  width: min(150px, 90%);
+}
+.nxs .nx-head h1 small {
+  font-family: inherit;
+}
+.nxs .nx-shell[data-compact] .nx-scale,
+.nxs[data-scene-compact='true'] .nx-scale {
+  display: none;
+}
+@container (max-width:600px) {
+  .nx-scale {
+    display: none;
+  }
+  .nxs .nx-actions .nx-command {
+    width: 100%;
+  }
+}
+@container (min-width:601px) {
+  .nxs .nx-actions button {
+    width: 100%;
+  }
+  .nxs .nx-actions {
+    text-align: left;
+  }
+}
+@media (prefers-reduced-motion: no-preference) {
+  .nxs[data-diagnosing='true'] .nx-command svg {
+    animation: nx-search 1.7s linear infinite;
+  }
+}
+@keyframes nx-search {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+/* Neon edition. Colour follows the projection, the data and its operating controls. */
+.nxs[data-effect='subtle'] .nx-shell {
+  background: radial-gradient(ellipse at 55% 68%, #301642, transparent 70%), #090719;
+}
+.nxs[data-effect='subtle'] .nx-head {
+  background: #090719;
+}
+.nxs[data-effect='subtle'] .nx-head h1 svg {
+  filter: drop-shadow(0 0 5px #13e6f764);
+}
+.nxs[data-effect='subtle'] .nx-head h1 small {
+  color: var(--route);
+}
+.nxs[data-effect='subtle'] .nx-tabs button[aria-pressed='true'] {
+  background: #481535;
+  color: #ff99cb;
+}
+.nxs[data-effect='subtle'] .nx-sim i {
+  background: var(--signal);
+  box-shadow: 0 0 11px #ffab2d;
+}
+.nxs[data-effect='subtle'] .nx-lens button {
+  background: #231944e3;
+  color: #ddd4ff;
+}
+.nxs[data-effect='subtle'] .nx-scope {
+  stroke: var(--route);
+  filter: drop-shadow(0 1px 4px #f338a8aa);
+}
+.nxs[data-effect='subtle'] .nx-nodes button {
+  background: #23163cce;
+  color: #ece0ff;
+}
+.nxs[data-effect='subtle'] .nx-nodes button[aria-pressed='true'] {
+  background: linear-gradient(100deg, #104058, #302253bb);
+  color: var(--nx-accent);
+}
+.nxs[data-effect='subtle'] .nx-stats > div:nth-child(2),
+.nxs[data-effect='subtle'] .nx-values > div:nth-child(2) {
+  --nx-accent: var(--route);
+}
+.nxs[data-effect='subtle'] .nx-stats > div:nth-child(3),
+.nxs[data-effect='subtle'] .nx-values > div:nth-child(3) {
+  --nx-accent: var(--signal);
+}
+.nxs[data-effect='subtle'] .nx-stats strong,
+.nxs[data-effect='subtle'] .nx-values strong {
+  color: var(--nx-accent);
+}
+.nxs[data-effect='subtle'] .nx-scale {
+  background: linear-gradient(90deg, var(--nx-accent) var(--nx-level), #be9cff45 var(--nx-level));
+}
+.nxs[data-effect='subtle'] .nx-actions [role='status'] {
+  color: var(--signal);
+}
+.nxs[data-effect='subtle'] .nx-actions .nx-command {
+  background: linear-gradient(108deg, #ff5cac 12%, #ff8b9d);
+  color: #220a24;
+}
+.nxs[data-effect='subtle'] .nx-actions .nx-command[aria-busy='true'] {
+  background: #431d51;
+  color: #ffb1dd;
+}
+.nxs[data-effect='subtle'] .nx-history i {
+  background: linear-gradient(#ff7cb7, #9a52fc 48%, #39256033);
+}
+.nxs[data-effect='subtle'] .nx-history div:nth-child(4n) i {
+  background: linear-gradient(#54fff8, #3c71ff 60%, #39256033);
+}
+.nxs[data-effect='subtle'] .nx-stations button:not([aria-pressed='true']),
+.nxs[data-effect='subtle'] .nx-log > div {
+  background: #23173ead;
+}
+.nxs[data-effect='subtle'] .nx-log > button {
+  background: #411c47;
+  color: #ffa1d2;
+}
+.nxs[data-effect='subtle'] .nx-shell button:focus-visible {
+  background: #f9deff;
+  color: #27082a;
+}
+@media (hover: hover) {
+  .nxs[data-effect='subtle'] .nx-shell button:hover {
+    filter: brightness(1.23);
+  }
+}

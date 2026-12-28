@@ -1,5 +1,7 @@
 /** Run with Electron, passing an app.asar path. No user files, accounts or network are used. */
 const { app } = require("electron");
+// This check only needs the packaged runtime, its workers and local IPC.
+if (process.platform === "darwin") app.setActivationPolicy("prohibited");
 const fs = require("node:fs");
 const os = require("node:os");
 const path = require("node:path");

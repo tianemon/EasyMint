@@ -28,23 +28,15 @@ export async function createUserTodoTool(projectPath: string): Promise<ToolDefin
   return defineTool({
     name: "todo_user",
     label: "管理用户待办",
-    description:
-      "操作项目的用户待办清单（.easymint/todos.json——UI「待办」面板同源，用户跨会话的想法/计划）。"
-      + "动作：list（查看）/ add（记录新想法或计划，title 必填、note 补详情）/ toggle（按 id 勾选完成或取消）"
-      + "/ remove（按 id 删除）/ update（按 id 改 title/note）。"
-      + "一次调用一个动作，单条增量修改——这是用户的清单，禁止全量替换或批量删除。"
-      + "调用后前端面板即时同步。",
-    promptSnippet: "按项目查询和逐条维护用户待办",
-    promptGuidelines: [
-      "用户待办跨会话保存，与本次执行进度分开。关闭面板不改变清单内容。",
-      "可用 list 按关键词查重或定位条目，增删改以用户指定的内容为准。",
-    ],
+    description:"查询或逐条维护项目的用户待办清单。与待办面板同步，跨会话保存，只记录用户想保留的事项。",
+    promptSnippet:"按项目查询和逐条维护用户待办",
     parameters: {
       type: "object" as const,
       properties: {
         action: {
           type: "string" as const,
-          description: "list：查看全部（含 id，toggle/remove 前先查）；add：新增（title 必填，note 可选）；toggle：按 id 切换完成状态；remove：按 id 删除；update：按 id 修改 title/note",
+          enum:["list","add","toggle","remove","update"],
+          description: "list 返回条目和 id；add 新增，需 title；toggle 切换完成状态；remove 删除；update 修改 title 或 note。后三项使用已知 id",
         },
         query: { type: "string" as const, description: "list 时按标题或备注筛选，不区分大小写；省略返回全部" },
         title: { type: "string" as const, description: "add/update 用：待办内容" },

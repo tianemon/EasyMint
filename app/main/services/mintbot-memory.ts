@@ -1,7 +1,6 @@
 import { z } from "zod";
 import type { MemoryService, MemorySessionContext } from "./memory/service";
 import { getDefineToolFn } from "./pi-sdk";
-import { memoryAllowance } from "./memory/context";
 
 export type MintBotMemoryContext = Pick<MemorySessionContext,"sessionId"|"usage"> & { readOnly: boolean; signal?: AbortSignal };
 export type BotMemorySnapshot = {content:string;revision:string};
@@ -46,7 +45,7 @@ export async function createMintBotMemoryTools(memory: MemoryService, context: (
   return [
     define({
       name:"memory",label:"读取 MiBo 专属记忆",
-      description:"只读 BOT_MEMORY.md。不传 keyword 返回完整 Markdown 及 revision，传 keyword 返回含此字面的原文列表及 revision，不是摘要。聊天原话用 read_bot_history。",
+      description:"只读 BOT_MEMORY.md。不传 keyword 返回完整 Markdown 及 revision，传 keyword 返回含此字面的原文列表及 revision，不包含聊天原始记录。",
       parameters:{type:"object",additionalProperties:false,properties:{keyword:{type:"string",description:"查找所需原文的非空字面关键词。"}}},
       async execute(_id,raw,signal){
         current(signal);const input=botMemoryReadArgs.parse(raw);
@@ -56,9 +55,9 @@ export async function createMintBotMemoryTools(memory: MemoryService, context: (
     }),
     define({
       name:"write_memory",label:"编辑 MiBo 专属记忆",
-      description:"只编辑 BOT_MEMORY.md。用户明确要求记住、更正或忘记时，当轮读取原文和 revision 后直接编辑，不用候选。replace 精确替换唯一连续原文 before（短词、整句或多段）；after 空串删除，也可把原文和新内容合为 after 来增加。replace_all 只在明确选择全文替换时传完整 content；不因缺少参数自动覆盖。",
+      description:"直接编辑 MiBo 专属 BOT_MEMORY.md。用户明确要求记住、更正或忘记时，当轮读取原文和 revision 后直接编辑。通知偏好可写在「## 通知偏好」小节。",
       parameters:{type:"object",additionalProperties:false,properties:{
-        mode:{type:"string",enum:["replace","replace_all"]},revision:{type:"string"},before:{type:"string"},after:{type:"string"},content:{type:"string"},
+        mode:{type:"string",enum:["replace","replace_all"]},revision:{description:"当前文档版本",type:"string"},before:{description:"replace 要匹配的唯一连续原文",type:"string"},after:{description:"替换后的正文，空串删除，保留原文再附新内容可追加",type:"string"},content:{description:"replace_all 的完整新文档",type:"string"},
       },required:["mode","revision"]},
       async execute(_id,raw,signal){
         const ctx=current(signal),input=botMemoryEditArgs.parse(raw);

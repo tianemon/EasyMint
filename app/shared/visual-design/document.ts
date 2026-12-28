@@ -1,14 +1,35 @@
 import { renderShowcase } from "./showcase";
-import { showcaseRuntimeSource } from "./showcase-runtime";
 import { additionalArtwork } from "./additional-artwork";
-import { visualVariables, type VisualSpec, type VisualLayout } from "./spec";
-export const VISUAL_STYLE_FILES = ["style-preview.css","component-gallery.css","layouts.css","additional-styles.css","showcase.css","scene-showcase.css","glass-showcase.css","liquid-showcase.css"] as const;
+import { visualVariables, type ScenePhoto, type VisualSpec, type VisualLayout } from "./spec";
+export const VISUAL_STYLE_FILES = [
+    "style-preview.css",
+    "component-gallery.css",
+    "layouts.css",
+    "additional-styles.css",
+    "showcase.css",
+    "scene-showcase.css",
+    "glass-showcase.css",
+    "liquid-showcase.css",
+    "porcelain.css",
+    "orbit.css",
+    "scene-layouts.css",
+    "print-scenes.css",
+    "workbench.css",
+    "tactile.css",
+    "community.css",
+] as const;
 export interface VisualAssets {
     css: string;
+    /** Complete runtime produced by gen-visual-templates.mjs. */
     runtime: string;
+    photo?: ScenePhoto;
 }
 export const escapeHtml = (value: unknown) => String(value ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]!));
-export function deriveThemeCss(spec: VisualSpec): string { return `/* EasyMint visual spec ${spec.schemaVersion}; style pack ${spec.packVersion}. Edit visual-spec.json through the project design controls. */\n:root {\n${Object.entries(visualVariables(spec)).map(([k, v]) => `  ${k}: ${v};`).join('\n')}\n}\n`; }
+export function deriveThemeCss(spec: VisualSpec, photo?: ScenePhoto): string {
+    // Portable CSS must never silently reference the desktop installation.
+    const variables = visualVariables(spec, photo ?? (() => { throw new Error("Missing scene photo provider"); }));
+    return `/* EasyMint visual spec ${spec.schemaVersion}; style pack ${spec.packVersion}. Edit visual-spec.json through the project design controls. */\n:root {\n${Object.entries(variables).map(([k, v]) => `  ${k}: ${v};`).join('\n')}\n}\n`;
+}
 const button = (text: string, primary = true, action = '✓') => `<button type="button" class="sample-button ${primary ? 'sample-primary' : 'sample-secondary'}" data-action="${escapeHtml(action)}">${escapeHtml(text)}</button>`;
 function select(id: string): string { return `<div class="sample-field visual-select"><button type="button" class="sample-select-trigger" data-select-toggle aria-expanded="false" aria-haspopup="listbox" aria-controls="${id}"><span data-select-label>Design</span><span aria-hidden="true">⌄</span></button><div id="${id}" class="sample-select-menu" role="listbox" aria-label="Category" hidden>${['Design', 'Development', 'Documents'].map((x, i) => `<button type="button" role="option" aria-selected="${i === 0}">${x}</button>`).join('')}</div></div>`; }
 function artwork(spec: VisualSpec): string {
@@ -57,13 +78,13 @@ export function renderVisualDocument(spec: VisualSpec, assets: VisualAssets, opt
 </html>
 `;
         }
-        const runtime = assets.runtime.includes('/* EasyMint scene runtime */') ? assets.runtime : `${assets.runtime}\n${showcaseRuntimeSource()}`;
-        return `<!DOCTYPE html><html lang="${localized.selection.locale}"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${escapeHtml(options.title || 'Design showcase')}</title><style data-easymint-theme>${deriveThemeCss(spec)}</style><style data-easymint-components>${assets.css.replace(/<\/style/gi, '<\\/style')}</style></head><body><div class="visual-project visual-showcase-project" data-easymint-root data-layout="${spec.selection.layout}" data-style="${spec.selection.styleId}" data-effect="${spec.selection.effect}"><main class="sample-main">${page}</main></div><script data-easymint-runtime>${runtime.replace(/<\/script/gi, '<\\/script')}</script></body></html>`;
+        const runtime = assets.runtime;
+        return `<!DOCTYPE html><html lang="${localized.selection.locale}"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${escapeHtml(options.title || 'Design showcase')}</title><style data-easymint-theme>${deriveThemeCss(spec, assets.photo)}</style><style data-easymint-components>${assets.css.replace(/<\/style/gi, '<\\/style')}</style></head><body><div class="visual-project visual-showcase-project" data-easymint-root data-layout="${spec.selection.layout}" data-style="${spec.selection.styleId}" data-effect="${spec.selection.effect}"><main class="sample-main">${page}</main></div><script data-easymint-runtime>${runtime.replace(/<\/script/gi, '<\\/script')}</script></body></html>`;
     }
     const top = `<header class="visual-top"><strong>${title}</strong><div class="visual-actions">${button('Overview', false)}${button('Create project', true)}</div></header>`;
     const body = layout === 'gallery' ? gallery() : layout === 'landing' ? `<div class="visual-split"><section><span class="visual-eyebrow">DESIGNED FOR EVERYDAY</span><h1>${title}</h1><p>${description}</p><div class="visual-actions">${button('Get started')}${button('Explore', false)}</div></section>${artwork(spec)}</div>${cards()}<section class="sample-card"><h2>Room for what matters.</h2><p>${description}</p>${button('Start creating')}</section>` : layout === 'form' ? `<h1>${title}</h1><p>${description}</p>${form()}` : layout === 'detail' ? `<div class="visual-split">${artwork(spec)}<section class="sample-card"><span class="visual-eyebrow">PROJECT / 01</span><h1>${title}</h1><p>${description}</p><div class="visual-progress"><i></i></div><div class="visual-actions" style="margin-top:24px">${button('Continue')}${button('Details', false)}</div></section></div>${cards()}` : `<div class="visual-split"><section><span class="visual-eyebrow">YOUR WORKSPACE</span><h1>${title}</h1><p>${description}</p>${select('dashboard-category')}</section>${artwork(spec)}</div>${cards()}${table()}`;
     const sidebar = layout === 'dashboard' ? `<aside class="visual-sidebar"><strong>${title}</strong>${['Overview', 'Projects', 'Assets', 'Settings'].map((n, i) => `<button class="visual-nav" ${i ? '' : 'aria-current="page"'}>${n}</button>`).join('')}</aside>` : '';
-    const css = `<style data-easymint-theme>${deriveThemeCss(spec)}</style><style data-easymint-components>${assets.css.replace(/<\/style/gi, '<\\/style')}</style>`;
+    const css = `<style data-easymint-theme>${deriveThemeCss(spec, assets.photo)}</style><style data-easymint-components>${assets.css.replace(/<\/style/gi, '<\\/style')}</style>`;
     const runtime = `<script data-easymint-runtime>${assets.runtime.replace(/<\/script/gi, '<\\/script')}</script>`;
     let html = `<!DOCTYPE html><html lang="${options.locale ?? spec.selection.locale}"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${title}</title>__EM_VISUAL_CSS__</head><body><div class="sample-app sample-gallery visual-project" data-easymint-root data-layout="${layout}" data-device-policy="${options.device ?? 'auto'}" data-style="${spec.selection.styleId}" data-device="${options.device ?? 'web'}" data-effect="${spec.selection.effect}" data-palette="${spec.selection.palette}">${sidebar}<main class="sample-main"><div class="visual-content">${top}${body}<p class="visual-status" role="status" aria-live="polite"></p></div></main><dialog class="gallery-modal-card"><h2>Ready to continue?</h2><p>${description}</p><div class="visual-actions"><button class="sample-button sample-primary" data-close-dialog>Continue</button><button class="sample-button sample-secondary" data-close-dialog>Cancel</button></div></dialog></div>__EM_VISUAL_RUNTIME__</body></html>`;
     if ((options.locale ?? spec.selection.locale) !== 'en') {

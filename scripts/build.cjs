@@ -16,7 +16,7 @@ const esbuild = require("esbuild");
 const { packageMiBo, resolveMiBoVersion, resolveMiBoGuardVersion } = require("./package-mibo.cjs");
 
 const { filesHash, createCache } = require("./build-cache.cjs");
-const { reportBundle, size } = require("./build-report.cjs");
+const { reportBundle, reportAnalysis, size } = require("./build-report.cjs");
 const ROOT = path.join(__dirname, "..");
 
 /**
@@ -26,6 +26,7 @@ const ROOT = path.join(__dirname, "..");
  * 约束：external 化的包必须存在于生产包的 node_modules（electron-builder 按 dependencies 打包）。
  */
 const EXTERNALS = [
+  "yaml", // Shared with the pinned Pi SDK; use one installed parser for skill metadata.
   "js-tiktoken", // Lazy, offline voice history accounting; keep rank tables out of startup bundles.
   "electron",
   "@anthropic-ai/sandbox-runtime",
@@ -36,6 +37,7 @@ const EXTERNALS = [
   "@modelcontextprotocol/sdk",
   "@earendil-works/pi-codemode",
   "electron-updater",
+  "esbuild",
   "archiver",
   "tar-stream",
   "unzipper",
@@ -249,7 +251,11 @@ async function archiveMiBo(options, reuse) {
   return { cached, bytes: fs.statSync(file).size };
 }
 
+function generateMiBoIndex(check=false) {
+  execFileSync(process.execPath,[path.join(ROOT,"scripts/mibo-index.mjs"),...(check?["--check"]:[])],{cwd:ROOT});
+}
 async function buildMiBoHost(overrides = {}) {
+  generateMiBoIndex();
   const options = miboHostOptions(overrides);
   const result = await esbuild.build(options);
   await archiveMiBo(options);
@@ -278,12 +284,13 @@ const labels = {
 
 // Only dev can reuse work. Analysis compiles in memory without changing an
 // installed runtime, development receipts or production files.
-async function runBuild(target, { fresh = false } = {}) {
+async function runBuild(target, { fresh = false, snapshot, compare } = {}) {
   if (!["dev", "main", "mibo", "preload", "analyze"].includes(target))
     throw new Error("用法: node scripts/build.cjs <dev|main|preload|mibo|analyze>");
   const start = performance.now();
   const dev = target === "dev",
     detail = target === "analyze";
+  if(target!=="preload")generateMiBoIndex(detail);
   const reuse = dev
     ? createCache(path.join(ROOT, "temp/dev-build", process.platform + "-" + process.arch), fresh)
     : undefined;
@@ -344,10 +351,9 @@ async function runBuild(target, { fresh = false } = {}) {
       `[build] ${label}  ${item.bytes ? size(item.bytes) + "  " : ""}${item.cached ? "已复用" : "构建"} ${item.ms} ms`,
     );
   }
-  reportBundle(
-    Object.keys(labels).map((key) => results[key]),
-    { detail },
-  );
+  const ordered = Object.keys(labels).map(key => results[key]);
+  reportBundle(ordered, { detail });
+  if (detail) reportAnalysis(ordered, { snapshot, compare });
   const ms = Math.round(performance.now() - start);
   console.log(`[build] ${detail ? "分析" : "构建"}完成，耗时 ${ms} ms`);
   return { ms, results };
@@ -368,7 +374,10 @@ module.exports = {
 };
 
 if (require.main === module) {
-  runBuild(process.argv[2], { fresh: process.argv.includes("--fresh") }).catch((error) => {
+  const option = name => process.argv.slice(3).find(arg => arg.startsWith(name + "="))?.slice(name.length + 1);
+  runBuild(process.argv[2], {
+    fresh: process.argv.includes("--fresh"), snapshot: option("--snapshot"), compare: option("--compare"),
+  }).catch((error) => {
     console.error("[build] 构建失败:", error.message);
     process.exitCode = 1;
   });

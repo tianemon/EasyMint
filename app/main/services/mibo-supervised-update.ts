@@ -54,7 +54,7 @@ export class MiBoUpdateTransaction {
       const error="上次更新在确认前中断，未提交新版本。";
       if(this.state.phase==="restarting" && matching)this.audit.step("restarting");
       this.change({...this.state,phase:"failed",target:last&&!last.outcome?last.target:this.state.target,error});
-      if(matching)this.audit.finish("failed",error);
+      if(matching)this.audit.finish("failed");
     }
     if(!guardTransition && this.state.active && !newerMiBoUpdate(this.state.active.version,baseVersion)){
       // An in-place installer can still roll its launcher back if the new
@@ -115,7 +115,7 @@ export class MiBoUpdateTransaction {
     const error="新版本未能启动或确认，已保留原版本";
     this.change({...this.state,active:plan.beforeWorker,previous:plan.previousWorker,phase:"failed",target:plan.workerVersion,
       targetGuard:plan.guardVersion,updateId:plan.updateId,error});
-    if(this.audit.last?.updateId===plan.updateId)this.audit.finish("failed",error);
+    if(this.audit.last?.updateId===plan.updateId)this.audit.finish("failed");
   }
   finishSplitGuard(updateId:string,retainPreviousWorker:boolean){
     const last=this.audit.last,alive=this.witness();
@@ -139,7 +139,7 @@ export class MiBoUpdateTransaction {
     const updateId=randomUUID();
     this.audit.start(updateId,bundle.version,this.actor(device,instanceId)??{deviceId:device,label:"已配对的桌面"},bundle.size,offer.guard);
     try{this.change({...this.state,target:bundle.version,targetGuard:offer.guard,updateId,phase:"preparing",error:undefined});}
-    catch(error){this.audit.finish("failed",miboReceiveErrors.storage);throw error;}
+    catch(error){this.audit.finish("failed");throw error;}
     this.receiving={deviceId:device,updateId,bundle};
     return this.view(instanceId,undefined,true,!!bundle.guardVersion);
   }
@@ -165,7 +165,7 @@ export class MiBoUpdateTransaction {
   private fail(error:string){
     const failed:Saved={...this.state,phase:"failed",error};
     try{this.change(failed);}catch{this.state=failed;}
-    this.audit.finish("failed",error);
+    this.audit.finish("failed");
   }
   async handle(device:string,instanceId:string,bundle?:MiBoBundledRelease,uploadId?:string,progress=false,components=false):Promise<MiBoHostUpdateState>{
     this.checked(device,instanceId);
@@ -209,7 +209,7 @@ export class MiBoUpdateTransaction {
       this.audit.step("received");
     }catch(e){
       await rm(claimed,{force:true}).catch(()=>{});
-      if(!this.receiving&&this.audit.last?.updateId===uploadId)this.audit.finish("failed",miboReceiveErrors.storage);
+      if(!this.receiving&&this.audit.last?.updateId===uploadId)this.audit.finish("failed");
       throw e;
     }
     const accepted=this.view(instanceId,version,false,!!bundle.guardVersion,offer.guard);

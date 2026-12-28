@@ -156,7 +156,7 @@ export class MintBotFollowUps {
 
   read(id: string) { return this.use(db => this.get(db, id)); }
 
-  settingsList(automaticEnabled: boolean, now = Date.now()) {
+  settingsList(automaticEnabled: boolean) {
     return this.list().map(item => watchRow(item, automaticEnabled));
   }
 
@@ -588,14 +588,14 @@ export async function createFollowUpTool(store: MintBotFollowUps, requestId: str
   const define = await getDefineToolFn();
   return define({
     name: "mintbot_follow_up", label: "管理关注事项", executionMode: "sequential",
-    description: "record 保存用户交代的持续关注。read 按 id 读最近核查和证据，或按标题查找。已有 id 可直接 update、close、resume 或 delete，version 仅在必须基于指定版本时填写。用户不想再关注时按标题 read，确认具体对象后 close；私人对话也能看到待审核的候选编号，可用编号 close，在审核期间或刚采用也只停止该项。调整频率或通知只能用 propose_settings，必须提供 id、version、settings 与理由；只有用户确认后才生效。不要把查不到当无变化。固定时间的提醒用定时任务。保存后在聊天里回复已安排的内容。",
+    description:"管理用户委托的持续关注。record 新建，read 查最近核实结果和证据，已有 id 可直接 update、close、resume 或 delete。私人对话可按候选编号 close，审核中或刚采用时也只停止该项。propose_settings 提议调整频率或通知，需 id、version、settings 和 reason，用户确认后生效。",
     parameters: { type: "object", additionalProperties: false, required: ["action"], properties: {
       action: { type: "string", enum: [...actions] },
-      id: { type: "string" }, version: { type: "integer" }, query: { type: "string" },
-      title: { type: "string" }, condition: { type: "string" }, baseline: { type: "string" },
+      id: { type: "string" }, version: {description:"指定修订号，普通修改省略则不限版本", type: "integer" }, query: {description:"按关注标题查找", type: "string" },
+      title: { type: "string" }, condition: {description:"要持续核实的变化或结果", type: "string" }, baseline: {description:"已知状态，供后续比较", type: "string" },
       sources: { type: "array", items: { type: "string" } },
       settings: { type: "object", properties: { intervalMinutes: { type: "integer", minimum: 1, maximum: 10_080 },
-        notification: { type: "string", enum: ["changes", "all", "none"] } }, additionalProperties: false },
+        notification: {description:"changes 仅变化时通知，all 每次通知，none 不通知", type: "string", enum: ["changes", "all", "none"] } }, additionalProperties: false },
       reason: { type: "string" },
     } },
     async execute(callId, raw) {

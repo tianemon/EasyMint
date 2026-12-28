@@ -504,3 +504,199 @@ describe("delivery rules in production sessions", () => {
   });
 
 });
+
+it("registers project CLI tools during a real Pi turn, restores discoveries and isolates the project UI",async()=>{
+ const env=await setup();
+ const {projectPlugins,closeProjectPlugins}=await import("./project-plugins/host");
+ env.opts.store.saveProjects([{id:"x",path:env.cwd,name:"x"} as never]);
+ let mode="full";
+ const options={...env.opts,deliveryMode:"conversation" as const,projectInteractive:()=>true,
+  permissionMode:"full",getPermissionMode:()=>mode,canUseTool:async()=>({behavior:"allow" as const})};
+ const call=(name:string,args:Parameters<typeof fauxToolCall>[1])=>fauxAssistantMessage(fauxToolCall(name,args,{id:crypto.randomUUID()}),{stopReason:"toolUse"});
+ const receipts:string[]=[];
+ try{
+  const session=await createPiSession(options);
+  sessions.push(session);
+  const read=(ctx:Parameters<import("@earendil-works/pi-ai/providers/faux").FauxResponseFactory>[0])=>{
+    const m=ctx.messages.filter(m=>m.role==="toolResult").at(-1);
+    receipts.push(m?.role==="toolResult"?m.content.flatMap(block=>block.type==="text"?[block.text]:[]).join("\n"):"missing");
+  };
+  const input={id:"probe",title:"测试",description:"count_tag",mode:"deferred",cli:{command:"node",source:"console.log('fixture:'+process.argv[2])",args:["{script}","{text}"],stdin:"none"}};
+  env.faux.setResponses([
+    call("plugin_project",{action:"register_cli",input}),
+    ctx=>{read(ctx);return call("plugin_project",{action:"tools",input:{name:"ext_probe"}});},
+    ctx=>{
+      read(ctx);
+      expect(receipts.pop()).toContain('"active":false');
+      expect(session.getActiveToolNames()).not.toContain("ext_probe");
+      return call("codemode",{code:'text(JSON.parse(await tools.ext_probe({text:"inline"})).stdout)'});
+    },
+    ctx=>{
+      read(ctx);
+      expect(receipts.pop()).toContain("fixture:inline");
+      expect(session.getActiveToolNames()).not.toContain("ext_probe");
+      return call("tool_search",{query:"ext_probe"});
+    },
+    ctx=>{read(ctx);return call("ext_probe",{text:"first"});},
+    ctx=>{read(ctx);return call("render_ui",{root:{type:"text",text:"验收"},fallback:"验收"});},
+    ctx=>{read(ctx);return fauxAssistantMessage("ok");},
+  ]);
+  await session.prompt("添加一个工具，并用它检查数据");
+  expect(receipts[0]).toContain("ext_probe");
+  expect(receipts[1]).toContain("ext_probe");
+  expect(receipts[2]).toContain("fixture:first");
+  expect(receipts[3]).toContain("uiId");
+  expect(session.getActiveToolNames().filter(n=>n==="tool_search")).toHaveLength(1);
+  const file=session.sessionFile!;
+  await disposePiSession(sessions.pop()!);
+  expect(projectPlugins(env.opts.store,env.cwd).sessions.size).toBe(0);
+  const restored=await resumePiSession({...options,resumeSessionFile:file});
+  sessions.push(restored);
+  expect(restored.getActiveToolNames()).toContain("ext_probe");
+  const host=projectPlugins(env.opts.store,env.cwd);
+  const current=host.packages.store.get("probe")!;
+  const {projectTurnDisplay}=await import("./project-plugins/session");
+  const original=restored.getActiveToolNames();
+  projectTurnDisplay(restored,true);
+  expect(restored.getActiveToolNames()).toEqual(original);
+  const declarations:string[][]=[];
+  const capture:import("@earendil-works/pi-ai/providers/faux").FauxResponseFactory=async ctx=>{
+    const {getCurrentTools}=await import("@earendil-works/pi-ai");
+    declarations.push(getCurrentTools(ctx.messages.filter(m=>m.role==="system")).map(t=>t.name));return fauxAssistantMessage("收到");
+  };
+  env.faux.setResponses([capture,capture]);
+  await restored.prompt("处理计划");
+  projectTurnDisplay(restored,false);
+  expect(restored.getActiveToolNames()).toEqual(original);
+  await restored.prompt("现在我来挑选");
+  expect(declarations[0]).not.toContain("ui_catalog");
+  expect(declarations[0]).not.toContain("render_ui");
+  expect(declarations[1]).toContain("render_ui");
+  expect(declarations.every(names=>names.includes("ext_probe"))).toBe(true);
+  mode="standard";
+  env.faux.setResponses([call("ext_probe",{text:"second"}),ctx=>{read(ctx);return fauxAssistantMessage("ok");}]);
+  await restored.prompt("再跑一次");
+  expect(receipts.at(-1)).toContain("完全访问");
+  const edit=(change:Parameters<typeof host.packages.store.edit>[2])=>
+     host.packages.store.edit("probe",host.packages.store.get("probe")!.revision,change);
+  expect(current.enabled).toBe(true);
+  edit({mode:"direct"});
+  expect(restored.getActiveToolNames()).toContain("ext_probe");
+  expect(restored.getCallableToolNames()).toContain("ext_probe");
+  edit({name:"ext_probe",mode:"model-only"});
+  expect(restored.getActiveToolNames()).toContain("ext_probe");
+  expect(restored.getCallableToolNames()).not.toContain("ext_probe");
+  edit({name:"ext_probe",mode:"codemode"});
+  expect(restored.getActiveToolNames()).not.toContain("ext_probe");
+  expect(restored.getActiveToolNames()).toContain("codemode");
+  expect(restored.getCallableToolNames()).toContain("ext_probe");
+  // Pi exposes tools without an outputSchema to code as text, not as MCP result blocks.
+  const script=call("codemode",{code:'const r=await tools.ext_probe({text:"batch"});text(JSON.parse(r).stdout)'});
+  mode="full";
+  env.faux.setResponses([script,ctx=>{read(ctx);return fauxAssistantMessage("ok");}]);
+  await restored.prompt("在代码模式里处理这个样例");
+  expect(receipts.at(-1)).toContain("fixture:batch");
+  edit({enabled:false});
+  expect(restored.getActiveToolNames()).not.toContain("ext_probe");
+  expect(restored.getCallableToolNames()).not.toContain("ext_probe");
+  edit({enabled:true});
+  edit({name:"ext_probe",mode:"deferred"});
+  expect(restored.getActiveToolNames()).not.toContain("ext_probe");
+  await disposePiSession(sessions.pop()!);
+  const reopened=await resumePiSession({...options,resumeSessionFile:file});
+  sessions.push(reopened);
+  expect(reopened.getActiveToolNames()).not.toContain("ext_probe");
+  expect(reopened.getActiveToolNames().filter(n=>n==="tool_search")).toHaveLength(1);
+  const worker=await createPiSession({...options,deliveryMode:"task"});
+  sessions.push(worker);
+  expect(worker.getAllTools().map(t=>t.name)).not.toContain("render_ui");
+ }finally{
+  await Promise.all(sessions.splice(0).map(disposePiSession));await closeProjectPlugins();
+ }
+},20000);
+
+it("keeps actual DeepSeek adapter tools and system prefix stable as the private UI catalog grows",async()=>{
+ const env=await setup();
+ const {projectPlugins,closeProjectPlugins}=await import("./project-plugins/host");
+ const {createImageCatalogTool,createImageGenerationTool}=await import("./tools/image-generation-tool");
+ const {stream}=await import("@earendil-works/pi-ai/api/openai-completions");
+ const {DEEPSEEK_MODELS}=await import("@earendil-works/pi-ai/providers/deepseek.models");
+ env.opts.store.saveProjects([{id:"budget",name:"Budget",path:env.cwd} as never]);
+ const host=projectPlugins(env.opts.store,env.cwd);
+ const canUseTool=async()=>({behavior:"allow" as const});
+ const imageTools=[createImageCatalogTool(env.opts.store),createImageGenerationTool(env.cwd,env.opts.store,canUseTool)];
+ const capture=async(interactive:boolean)=>{
+   const session=await createPiSession({...env.opts,permissionMode:"standard",canUseTool,
+     deliveryMode:"conversation",projectInteractive:()=>interactive,extraTools:imageTools});
+   sessions.push(session);
+   let wire:{tools:{function:{name:string}}[];messages:{role:string;content:unknown}[]}|undefined;
+   const reply:import("@earendil-works/pi-ai/providers/faux").FauxResponseFactory=async ctx=>{
+     await stream(DEEPSEEK_MODELS["deepseek-flash"],ctx,{apiKey:"offline",fetch:async(_,init)=>{
+       wire=JSON.parse(String(init?.body));
+       return new Response('data: {"choices":[{"index":0,"delta":{"content":"ok"},"finish_reason":"stop"}]}\n\ndata: [DONE]\n\n',{headers:{"Content-Type":"text/event-stream"}});
+     }}).result();
+     return fauxAssistantMessage("ok");
+   };
+   env.faux.setResponses([reply]);
+   await session.prompt("查看界面能力");
+   const start=wire!;
+   expect(start).toBeDefined();
+   if(interactive){
+     const {projectTurnDisplay}=await import("./project-plugins/session");
+     const {systemMessage}=await import("../../shared/prompts");
+     projectTurnDisplay(session,true);
+     env.faux.setResponses([reply]);
+     await session.sendCustomMessage(systemMessage("scheduled","定时核对"),{triggerTurn:true});
+     expect(wire!.tools).toEqual(start.tools.filter(t=>!["render_ui","ui_catalog"].includes(t.function.name)));
+     projectTurnDisplay(session,false);
+     env.faux.setResponses([reply]);
+     await session.prompt("继续看看");
+     expect(wire!.tools).toEqual(start.tools);
+   }
+   await disposePiSession(sessions.pop()!);
+   return start;
+ };
+ try{
+   const baseline=await capture(false);
+   const initial=await capture(true);
+   expect(initial.tools.filter(t=>t.function.name==="tool_search")).toHaveLength(1);
+   expect(initial.tools.some(t=>t.function.name==="generate_image")).toBe(false);
+   expect(initial.tools.some(t=>t.function.name==="ui_catalog")).toBe(true);
+   expect(baseline.tools.some(t=>t.function.name==="generate_image")).toBe(true);
+   const auth={check(){},manage(){}};
+   const bundle={manifest:{schema:1,id:"scale",version:"1.0.0",title:"scale",targets:["easymint.project"],
+     components:Array.from({length:1000},(_,i)=>({id:"widget"+i,version:"1.0.0",summary:"never-in-the-prefix",title:"element"+i,entry:"node.json"}))},files:{"node.json":'{"type":"text","text":"ok"}'}};
+   const built=await host.packages.admin({action:"import",bundle},auth) as {digest:string};
+   await host.packages.admin({action:"install",digest:built.digest},auth);
+   expect(host.cards.catalog({query:"widget999"}).total).toBe(1);
+   const many=await capture(true);
+   expect(many.tools).toEqual(initial.tools);
+   expect(many.messages.filter(m=>m.role==="system")).toEqual(initial.messages.filter(m=>m.role==="system"));
+   expect(JSON.stringify(many)).not.toContain("never-in-the-prefix");
+   const {getEncoding}=await import("js-tiktoken");
+   const enc=getEncoding("o200k_base");
+   console.info("[project-tool-budget]",[baseline,initial,many].map(x=>({tools:x.tools.length,estimatedTokens:enc.encode(JSON.stringify(x.tools)).length})));
+ }finally{await closeProjectPlugins();}
+},20000);
+
+it("cannot widen an invalid single stop to a batch or report success without a target", async()=>{
+  const {createStopAgentTool}=await import("./agent-service");
+  const {createDelegation}=await import("./task/registry");
+  const tool=await createStopAgentTool("stop-test");
+  const a=createDelegation("stop-test",[{task:"one"},{task:"two"}]);
+  const b=createDelegation("stop-test",[{task:"other"}]);
+  const stop=(args:object)=>tool.execute("test",args as never,undefined,undefined,{} as never);
+  try{
+    for(const input of [{index:0},{delegation_id:""},{delegation_id:a.delegationId,index:99},
+      {delegation_id:a.delegationId,index:0.1},{delegationId:a.delegationId}]){
+      await expect(stop(input)).rejects.toThrow();
+    }
+    expect([...a.taskAbortControllers,...b.taskAbortControllers].some(c=>c.signal.aborted)).toBe(false);
+    await stop({delegation_id:a.delegationId,index:1});
+    expect(a.taskAbortControllers.map(c=>c.signal.aborted)).toEqual([false,true]);
+    await expect(stop({delegation_id:a.delegationId,index:1})).rejects.toThrow();
+    expect(b.abortController.signal.aborted).toBe(false);
+    await stop({});
+    expect(b.abortController.signal.aborted).toBe(true);
+  } finally { a.status="aborted";b.status="aborted"; }
+});

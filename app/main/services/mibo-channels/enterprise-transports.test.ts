@@ -528,3 +528,100 @@ it("never downloads media for disabled accounts, denied users, or stale sockets 
     rmSync(root, { recursive: true, force: true });
   }
 });
+
+it.each([["feishu","feishu.cn"],["lark","larksuite.com"]])("%s handles direct files via exact tenant endpoints and the original reply ID",async(id,domain)=>{
+  mockFeishu(domain);
+  const task=start(id);
+  try{
+    await vi.waitFor(()=>expect(sockets).toHaveLength(1));
+    const socket=sockets[0],bytes=Buffer.from("校对原稿");
+    socket.emit("open");
+    const envelope=JSON.parse(feishuEvent("user","bot","p2p").toString());
+    envelope.event.message.message_type="file";
+    envelope.event.message.content=JSON.stringify({file_key:"file_v2_demo",file_name:"行程.md",file_size:bytes.length});
+    socket.emit("message",encodeFrame(eventFrame(Buffer.from(JSON.stringify(envelope)))));
+    const dm=messages[0];
+    expect(dm.direct).toBe(true);
+    expect(http).toHaveBeenCalledTimes(3);
+    http.mockResolvedValueOnce(new Response(Uint8Array.from(bytes)));
+    const original=await dm.files![0].load(controller.signal);
+    expect(original).toEqual(bytes);
+    const api="https://open."+domain+"/open-apis/im/v1/";
+    expect(http.mock.lastCall?.[0]).toBe(api+"messages/om_42/resources/file_v2_demo?type=file");
+    mockResponse({code:0,data:{file_key:"file_v2_uploaded"}});
+    mockResponse({code:0,data:{message_id:"om_delivered"}});
+    await dm.reply("",controller.signal,{name:"行程.md",bytes:original});
+    expect(http.mock.calls[4][0]).toBe(api+"files");
+    const form=http.mock.calls[4][1]?.body as FormData;
+    expect(form.get("file_name")).toBe("行程.md");
+    expect(form.get("file_type")).toBe("stream");
+    expect(Buffer.from(await (form.get("file") as Blob).arrayBuffer())).toEqual(bytes);
+    expect(http.mock.lastCall?.[0]).toBe(api+"messages/om_42/reply");
+    expect(JSON.parse(String(http.mock.lastCall?.[1]?.body))).toMatchObject({msg_type:"file",content:JSON.stringify({file_key:"file_v2_uploaded"})});
+    mockResponse({code:1234});
+    await expect(dm.reply("",controller.signal,{name:"失败.md",bytes})).rejects.toThrow("CHANNEL_FILE_FAILED");
+    expect(http.mock.calls).toHaveLength(7);
+  }finally{controller.abort();await task}
+});
+
+it("WeCom downloads a direct document and confirms multipart media on the callback, not the upload",async()=>{
+ const task=start("wecom");
+ try{
+  await vi.waitFor(()=>expect(sockets).toHaveLength(1));
+  const socket=sockets[0];
+  socket.emit("open");
+  socket.sendEvent({headers:socket.json(0).headers,errcode:0});
+  const key=Buffer.alloc(32,15),data=Buffer.alloc(512*1024+14,7),padding=32-data.length%32;
+  const enc=createCipheriv("aes-256-cbc",key,key.subarray(0,16));enc.setAutoPadding(false);
+  const encrypted=Buffer.concat([enc.update(Buffer.concat([data,Buffer.alloc(padding,padding)])),enc.final()]);
+  socket.sendEvent({cmd:"aibot_msg_callback",headers:{req_id:"work-file"},body:{
+    msgtype:"file",file:{url:"https://wwfile.work.weixin.qq.com/doc",aeskey:key.toString("base64")},
+    msgid:"id",chattype:"single",from:{userid:"alice"}
+  }});
+  const dm=messages[0],ref=dm.files![0];
+  expect(http).not.toHaveBeenCalled();
+  http.mockResolvedValueOnce(new Response(Uint8Array.from(encrypted),{headers:{"Content-Disposition":"attachment; filename*=UTF-8''"+encodeURIComponent("草稿.md")}}));
+  const bytes=await ref.load(controller.signal);
+  expect(ref.name).toBe("草稿.md");
+  expect(Buffer.compare(data,bytes)).toBe(0);
+  const send=dm.reply("",controller.signal,{name:ref.name,bytes});
+  let index=socket.sent.length-1;
+  function ack(cmd:string,body:object){
+    const frame=socket.json(index++);
+    expect(frame.cmd).toBe(cmd);
+    socket.sendEvent({headers:frame.headers,errcode:0,body});
+    return frame;
+  }
+  expect(ack("aibot_upload_media_init",{upload_id:"upload"}).body).toMatchObject({filename:ref.name,total_size:bytes.length,total_chunks:2});
+  const chunks:Buffer[]=[];
+  for(let n=0;n<2;n++){
+    await Promise.resolve();
+    const frame=ack("aibot_upload_media_chunk",{});
+    expect(frame.body.chunk_index).toBe(n);
+    chunks.push(Buffer.from(frame.body.base64_data,"base64"));
+  }
+  expect(Buffer.compare(Buffer.concat(chunks),data)).toBe(0);
+  await Promise.resolve();
+  ack("aibot_upload_media_finish",{media_id:"result"});
+  await Promise.resolve();
+  expect(ack("aibot_respond_msg",{})).toMatchObject({headers:{req_id:"work-file"},body:{msgtype:"file",file:{media_id:"result"}}});
+  await send;
+ }finally{controller.abort();await task}
+});
+
+it("only resolves a DingTalk file download through a private authorized download code",async()=>{
+ const {dingContent}=await import("./enterprise-images");
+ const body={conversationType:"1",msgtype:"file",content:{downloadCode:"not-for-the-model",fileName:"行程.md"}};
+ const token=vi.fn(async()=>"test-token");
+ const msg=dingContent(body,"client",token);
+ expect(dingContent({...body,conversationType:"2"},"client",token).files).toBeUndefined();
+ expect(token).not.toHaveBeenCalled();
+ expect(JSON.stringify(msg)).not.toContain("not-for-the-model");
+ mockResponse({downloadUrl:"https://bucket.oss-cn-hangzhou.aliyuncs.com/temporary"});
+ http.mockResolvedValueOnce(new Response("sample"));
+ expect(Buffer.from(await msg.files![0].load(controller.signal)).toString()).toBe("sample");
+ expect(http.mock.lastCall?.[1]?.headers).toEqual({});
+ mockResponse({downloadUrl:"https://not.example.com/redirect"});
+ await expect(msg.files![0].load(controller.signal)).rejects.toThrow();
+ expect(http).toHaveBeenCalledTimes(3);
+});

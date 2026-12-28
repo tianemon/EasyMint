@@ -41,6 +41,7 @@ const STREAM_THROTTLE_MS = 100;
 export type ShellStopSource = "user" | "mint" | "revoke";
 
 export interface BackgroundShell {
+  cwd?: string;
   id: string;
   command: string;
   startedAt: number;
@@ -206,7 +207,7 @@ class BackgroundShellRegistry {
       // 构造已失败 shell:输出=错误信息,立即走退出注销路径(结果注入主会话,Mint 读到后自行调整)
       logStream?.write(error);
       const shell: BackgroundShell = {
-        id, command: display, startedAt: Date.now(), child: null as unknown as ChildProcess, output: error, logPath,
+        id, cwd, command: display, startedAt: Date.now(), child: null as unknown as ChildProcess, output: error, logPath,
         exitCode: -1, stopped: false, status: "running", streamBuf: "", flushTimer: null, onExit,
         sessionId, releaseSandboxLease: typeof command === "string" ? undefined : command.release,
         onHumanAction,
@@ -231,7 +232,7 @@ class BackgroundShellRegistry {
     // shell 父进程退出后可能仍有组内子进程；登记表按进程组存活期保留它，退出清场才能找到。
     if ((opts as { detached?: boolean } | undefined)?.detached) trackChild(child, { detached: true });
     const shell: BackgroundShell = {
-      id, command: display, startedAt: Date.now(), child, output: "", logPath,
+      id, cwd, command: display, startedAt: Date.now(), child, output: "", logPath,
       exitCode: null, stopped: false, status: "running", streamBuf: "", flushTimer: null, onExit,
       sessionId, releaseSandboxLease: typeof command === "string" ? undefined : command.release,
       onHumanAction,

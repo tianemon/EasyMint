@@ -5,8 +5,52 @@ import { expect, it, vi } from "vitest";
 import { useTabStore } from "../stores/tab-store";
 import { useDelegationStore } from "../stores/delegation-store";
 import { SessionHistory } from "./SessionHistory";
+import { formatDate } from "../lib/locale-format";
 
 vi.hoisted(() => vi.stubGlobal("localStorage", {getItem:()=>null,setItem:()=>{},removeItem:()=>{}}));
+
+it("keeps the local day boundary and pinned dates when formatting a large session list", async () => {
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  vi.useFakeTimers({toFake:["Date"]});
+  vi.setSystemTime(new Date(2026, 2, 8, 15));
+  const midnight = new Date(2026, 2, 8).getTime();
+  const previous = midnight - 1;
+  const rows = Array.from({length: 260}, (_, i) => ({
+    sessionId: String(i), title: String(i), createdAt: previous,
+    updatedAt: i % 2 ? midnight : previous, pinnedAt: i < 2 ? midnight : undefined,
+  }));
+  const old = window.electronAPI;
+  Object.assign(window, {electronAPI:{conv:{list:async () => rows}}});
+  const host = document.body.appendChild(document.createElement("div"));
+  const root = createRoot(host);
+  const original = Intl.DateTimeFormat;
+  try {
+    const day = formatDate(previous, {month:"short", day:"numeric"});
+    const clock = formatDate(midnight, {hour:"2-digit", minute:"2-digit"});
+    let constructors = 0;
+    Intl.DateTimeFormat = new Proxy(original, {
+      construct(target, args) {
+        constructors++;
+        return Reflect.construct(target, args);
+      },
+    });
+    await act(async () => root.render(createElement(SessionHistory, {projectPath:"/dates"})));
+    const items = host.querySelectorAll(".session-item");
+    expect(items).toHaveLength(rows.length);
+    expect(constructors).toBeLessThan(rows.length);
+    for (const item of items) {
+      const index = Number(item.querySelector(".truncate")?.textContent);
+      expect(item.querySelector(".sb-item-meta")?.textContent).toBe(index % 2 ? clock : day);
+    }
+  } finally {
+    await act(async () => root.unmount());
+    host.remove();
+    Object.assign(window, {electronAPI:old});
+    Intl.DateTimeFormat = original;
+    vi.useRealTimers();
+    vi.unstubAllGlobals();
+  }
+});
 
 it("keeps the freshly created ordinary session when an older list read returns last", async () => {
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);

@@ -11,12 +11,12 @@ const result=(value:unknown)=>({content:[{type:"text" as const,text:JSON.stringi
 export function miboTodoTool(todos:TodoPort,guard:()=>void,onChanged:()=>void):ToolDefinition {
   return {
     name:"mibo_todo",label:"MiBo 待办",
-    description:"持久查看和编辑当前 MiBo 主机的待办，用户在各配对设备的待办页可以查看和编辑。用户说先记下、以后再做，未指定提醒或执行时间时用此处；也可主动记下需要用户处理或确认的具体事项。list 查看（默认列出全部未完成项，可按状态和 query 关键词筛选）；创建前先看有没有同一件事，已有就 update。create 填 text；update 或 remove 用列表的 id 和 revision，更新可改 text 或 completed；只在用户明确要移除时使用 remove。条目冲突就重读，不覆盖新版本。这里只记录，不发通知、不触发任务、不创建定时；明确要求何时提醒或执行时用定时工具。",
+    description:"管理配对设备共享的 MiBo 待办，适合记录尚待处理或确认的事项。只记录，不发通知、不触发任务、不创建定时。修改或移除需匹配当前版本，冲突时不会覆盖。",
     parameters:{type:"object",additionalProperties:false,properties:{
       action:{type:"string",enum:["list","create","update","remove"]},
-      state:{type:"string",enum:["open","completed","all"]},query:{type:"string",description:"list 时按待办正文筛选，不区分大小写"},
-      id:{type:"string"},revision:{type:"integer",minimum:1},text:{type:"string"},
-      completed:{type:"boolean"},
+      state:{description:"list 默认列出全部未完成项",type:"string",enum:["open","completed","all"]},query:{type:"string",description:"list 时按待办正文筛选，不区分大小写"},
+      id:{description:"update 或 remove 的条目 ID",type:"string"},revision:{description:"目标条目的当前版本",type:"integer",minimum:1},text:{description:"新建必填，更新时可修改正文",type:"string"},
+      completed:{description:"true 标为完成，false 恢复未完成",type:"boolean"},
     },required:["action"]},
     async execute(_id,raw,signal){
       signal?.throwIfAborted();guard();

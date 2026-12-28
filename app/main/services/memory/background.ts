@@ -10,7 +10,7 @@ import type { SessionEntry } from "@earendil-works/pi-coding-agent";
 import { cancellable } from "../form-assist-service";
 import { ensureSessionManagerClass, getPiSessionDir } from "../pi-session-dir";
 import { hashText } from "./codec";
-import { backgroundBatch,estimateMemoryTokens } from "./context";
+import { backgroundBatch } from "./context";
 import { DOCUMENT_SEED, readDocument, writeDocument } from "./document-store";
 import { containsMemory, editMemory, memoryDocumentFile, memoryEditParameters, memoryFile, memoryPath, type MemoryEdit } from "./markdown";
 import { completedMemoryRounds, type MemoryRound, type RoundPointer } from "./source";

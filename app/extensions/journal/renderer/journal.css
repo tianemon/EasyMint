@@ -1,0 +1,61 @@
+.pp-root[data-section=journal] .pp-sheet,.pp-root[data-section=journal] .pp-shelf {width:100%;max-width:960px;margin:0 auto}
+.pp-root .journal-detail,.pp-root .js-shelf-info {padding:0 var(--page-inset) 8px;min-height:36px}
+.pp-root .journal-detail>button:first-child {display:inline-flex;align-items:center;gap:5px;min-height:32px;max-width:65%;padding:4px 7px;margin-left:-6px;border-radius:8px;font-weight:540;font-size:14px}
+.journal-detail>button span {display:block;overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
+.pp-root .journal-detail>button:is(:focus-visible,:hover){background:var(--pp-tint)}
+.pp-sheet .pp-stage {background:transparent;min-height:0;border-radius:0}
+.pp-sheet .pp-page {box-shadow:0 10px 24px #29202316}
+.pp-root:is([data-look=air],[data-look=cream],[data-look=mono]) .pp-sheet .pp-page>.pp-art{border-radius:var(--pp-radius)}
+.pp-sheet .pp-zoom{background:var(--pp-paper);opacity:.86;right:10px;bottom:6px;gap:0}
+.pp-root[data-mobile=true] .pp-zoom {opacity:.78}
+.pp-sheet .pp-zoom button.pp-btn {min-width:28px;min-height:28px}
+.pp-root[data-look=mono] .pp-sheet .pp-page {box-shadow:none}
+.journal-pager,.journal-pager>div,.journal-rack {display:flex;align-items:center;justify-content:space-between;flex-shrink:0}
+.journal-pager{padding:0 var(--page-inset);gap:4px}
+.journal-pager>div{justify-content:center;flex-wrap:nowrap}
+.pp-root .journal-pager>div button{padding:10px 4px;display:grid;place-items:center;height:34px}
+.journal-pager i{width:6px;height:6px;background:var(--pp-sub);opacity:.33;border-radius:20px}
+.journal-pager button[aria-current] i{width:17px;background:var(--pp-tone);opacity:1}
+.journal-pager button:is(:hover,:focus-visible) i{opacity:1}
+.pp-root[data-look] .pp-sheet .journal-rack {margin:0 var(--page-inset) 10px;gap:0;align-items:stretch;flex-shrink:0;background:transparent;border-radius:26px;padding:4px;overflow:auto}
+.pp-root[data-look=cream] .pp-sheet .journal-rack,.pp-root[data-look=air] .pp-sheet .journal-rack {background:var(--pp-panel);box-shadow:0 7px 24px #16223e0a}
+.pp-root[data-look] .pp-sheet .journal-rack .pp-btn {min-width:44px;flex:1 0 auto;padding:6px;gap:4px;flex-direction:column;color:var(--pp-fg);font-size:12px;border-radius:20px}
+.pp-root[data-look=air] .pp-sheet .journal-rack .pp-btn {color:var(--pp-tone)}
+.pp-root[data-look] .pp-sheet .journal-rack .pp-btn:enabled:is(:focus-visible,:hover){background:var(--pp-tint)}
+.pp-sheet .life-dock{padding-top:6px}
+.journal-studio-actions,.journal-layout-options {display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:9px}
+.pp-root .journal-studio-actions .pp-btn{flex-direction:column;padding:13px 6px}
+.pp-root .journal-layout-options button {display:grid;align-content:start;gap:9px;font-weight:600;padding:8px;min-width:0;background:var(--pp-soft);border-radius:var(--pp-radius);font-size:13px}
+.pp-root .journal-layout-options button:is(:focus-visible,:hover){background:var(--pp-tint);color:var(--pp-tone)}
+.pp-root .journal-idea {display:flex;align-items:center;gap:13px;min-height:52px;padding:10px;text-align:left;border-radius:var(--pp-radius)}
+.pp-root .journal-idea:is(:focus-visible,:hover){background:var(--pp-tint)}
+.journal-idea svg{color:var(--pp-tone)}
+.journal-idea small{display:block;margin-top:4px}
+.pp-root .journal-studio {gap:8px}
+.pp-root .journal-studio>strong {margin-top:10px}
+@container pages (max-width:480px){
+  .pp-root .journal-detail,.pp-root .js-shelf-info{padding:0 16px 2px}
+  .pp-root .pp-sheet .pp-page {box-shadow:0 6px 18px #30251616}
+  .pp-root[data-look] .pp-sheet .journal-rack {margin-inline:14px}
+  .pp-root .pp-sheet .pp-zoom {top:4px;right:6px;bottom:auto}
+}
+@media(max-width:420px) {
+  .journal-layout-options{gap:5px}
+  .pp-root .journal-layout-options button{padding:5px;font-size:12px}
+}
+
+.pp-root .pp-sheet .pp-zoom { position:static; background:transparent; opacity:1; gap:1px; }
+.pp-sheet .journal-detail{padding-bottom:0}
+.pp-sheet .journal-detail small{white-space:nowrap}
+.pp-root .journal-detail>button:first-child {min-width:0}
+.pp-sheet .journal-detail .pp-sync {max-width:80px;overflow:hidden; text-overflow:ellipsis}
+
+.journal-actions {flex:none}
+@container pages (min-width:740px) {
+ .pp-sheet .journal-actions {display:flex;gap:22px;align-items:center;padding:6px var(--page-inset) 17px}
+ .pp-root[data-look] .pp-sheet .journal-rack {margin:0;flex:1;min-width:0}
+ .journal-actions .life-dock{padding:0;flex:0 0 40%;max-width:345px}
+ .journal-pager{width:min(100%,590px);align-self:center}
+ .pp-root[data-look] .pp-sheet .life-heading {padding-block:10px 4px;min-height:50px}
+ .pp-root .pp-sheet .journal-detail {min-height:32px}
+}

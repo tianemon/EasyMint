@@ -1,20 +1,17 @@
 import { describe, expect, it } from "vitest";
 import path from "node:path";
-import fs from "node:fs";
+import { loadVisualAssets } from "./project-design";
 import { STYLE_PRESETS } from "../../shared/visual-design/presets";
 import { createVisualSpec } from "../../shared/visual-design/spec";
-import { deriveThemeCss, renderVisualDocument, type VisualAssets, VISUAL_STYLE_FILES } from "../../shared/visual-design/document";
+import { deriveThemeCss, renderVisualDocument } from "../../shared/visual-design/document";
 import { updatePrototypeHtml } from "./project-design-html";
 import { parse, serialize, serializeOuter, type DefaultTreeAdapterTypes as Html } from "parse5";
-const assets: VisualAssets = {
-  css: VISUAL_STYLE_FILES.map(file => fs.readFileSync(path.resolve('resources/visual-design',file),'utf8')).join('\n'),
-  runtime: fs.readFileSync(path.resolve('resources/visual-design/runtime.js'),'utf8'),
-};
+const assets = loadVisualAssets(path.resolve("resources"));
 function fixture(styleId = 'flat', nextStyle = 'glass') {
   const previous = createVisualSpec({styleId}), next = createVisualSpec({styleId:nextStyle});
   const before = renderVisualDocument(previous,assets), after = renderVisualDocument(next,assets);
   return { before, after, update: {root:path.resolve('fixture-project'),previous,next,
-    resources:[{marker:'theme',tag:'style',file:'theme.css',before:deriveThemeCss(previous),after:deriveThemeCss(next)},
+    resources:[{marker:'theme',tag:'style',file:'theme.css',before:deriveThemeCss(previous, assets.photo),after:deriveThemeCss(next, assets.photo)},
       {marker:'components',tag:'style',file:'components.css',before:assets.css,after:assets.css},
       {marker:'runtime',tag:'script',file:'runtime.js',before:assets.runtime,after:assets.runtime}],templates:[{before,after}]}};
 }

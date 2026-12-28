@@ -6,6 +6,8 @@ import { syncCustomImageProviders } from "./custom-image-provider";
 /** Pi files are the configuration source. ProviderConfig is only an EM view model. */
 import path from "node:path";
 import fs from "node:fs";
+import type { PiChoices } from "../../shared/pi-config-import";
+import type { ImportControl } from "./pi-import-plan";
 import { buildPiImport, probePiImport } from "./pi-config-import";
 import { createHash } from "node:crypto";
 import type { Model, Api } from "@earendil-works/pi-ai";
@@ -225,13 +227,20 @@ export class NativeConfig {
       const pref = preferences[id] ?? {};
       const list: ReadonlyArray<{ id: string }> = runtime?.getModels(id) ?? this.staticModels(id, raw);
       const isBuiltin = getProviderStaticModels(id).size > 0;
+      // 保存过的新默认模型可能已经在该供应商的偏好里，但旧 settings 默认模型仍悬挂。
+      // 仅对未实际启用的旧默认供应商恢复明确保存且仍存在的模型，不随意选其他模型。
+      const defaultModel = settings.defaultProvider === id
+        ? (this.store.useMintModelDefaults && runtime && this.initialModel?.provider !== id
+          && !list.some(item => item.id === settings.defaultModel)
+          && list.some(item => item.id === pref.lastModel) ? pref.lastModel : settings.defaultModel ?? "")
+        : pref.lastModel ?? list[0]?.id ?? "";
       configs[id] = {
         id, nativeRevision: revision, presetId: isBuiltin ? id : "custom",
         name: raw.name ?? provider?.name ?? id,
         // Preserve references (!command / ENV_VAR) as references; never resolve them in the UI.
         apiKey: auth[id]?.type === "api_key" ? auth[id].key : raw.apiKey ?? "",
         authType: auth[id]?.type === "oauth" ? "oauth" : "api_key",
-        model: this.initialModel?.provider === id ? this.initialModel.id : settings.defaultProvider === id ? settings.defaultModel ?? "" : pref.lastModel ?? list[0]?.id ?? "",
+        model: this.initialModel?.provider === id ? this.initialModel.id : defaultModel,
         models: list.map(m => m.id), createdAt: pref.createdAt ?? 0,
         baseUrl: raw.baseUrl, apiType: raw.api,
         extraModels: (raw.models ?? []).filter(chatEntry).map((m: JsonObject) => {
@@ -452,18 +461,28 @@ export class NativeConfig {
       return { provider: id, copiedApiKey: apiKey !== undefined };
     });
   }
-  async importPi(sourceDir: string, apply = false, probe = false) {
-    // probe 是零 IO 的目录存在性检查（不碰本实例状态、不读文件内容），
-    // 不进 serial 队列——挂在引导页/设置页挂载时机，若与导入等重事务互斥排队，
-    // 探测会被无关事务拖延。
-    if (probe) return probePiImport(sourceDir);
-    return this.serial(async () => {
+  async importPi(sourceDir:string,apply=false,probe=false,choices:PiChoices={},revision?:string,control:ImportControl={}) {
+    if(probe)return probePiImport(sourceDir);
+    return this.serial(async()=>{
       await this.refresh();
-      const plan = await buildPiImport(this, sourceDir);
-      if (!apply || !plan.summary.found) return plan.summary;
-      const backup = await this.storage.commit(plan.values, "pi-import", plan.originals, plan.sessions);
-      await this.refresh();
-      return { ...plan.summary, backup };
+      const plan=await buildPiImport(this,sourceDir,choices,control);
+      if(!apply)return plan.summary;
+      if(revision!==undefined&&revision!==plan.summary.revision)throw Error("来源或本地配置已变化，请重新预览后确认。");
+      if(!plan.summary.found)return plan.summary;
+      await plan.apply();
+      try{
+        const runtime=await this.refresh();
+        const active=this.getDefaultModel();
+        if(active)plan.summary.activeModel=active.provider+"/"+active.id;
+        const selected=plan.entries.find(e=>e.group==="preference"&&e.label==="defaultModel"&&e.action!=="skip");
+        if(selected && selected.note!==active?.provider+" / "+active?.id)plan.warnings.push("默认模型已保存，但运行时没有选中该模型。");
+        for(const item of plan.entries){
+          if(item.group!=="provider"||item.action==="skip")continue;
+          const id=item.action==="copy"?item.target!:item.label;
+          if(!runtime.hasConfiguredAuth(id))plan.warnings.push(id+" · 凭据尚不可用");
+        }
+      }catch{plan.warnings.push("文件已保存，但模型运行时刷新失败，请检查供应商设置。")}
+      return plan.summary;
     });
   }
   async setNativeAi(value: unknown, assertIdle?: () => void): Promise<void> {
@@ -555,11 +574,26 @@ export class NativeConfig {
       await this.refresh();
     });
   }
-  async saveProviders(data: ApiProvidersData): Promise<void> {
+  async saveProviders(data: ApiProvidersData, explicitActivation = false): Promise<void> {
     return this.serial(async () => {
-      await this.refresh();
+      const runtime = await this.refresh();
       const before = this.view().apiProviders;
       if (!data.revision || data.revision !== before.revision) throw new Error("供应商配置已更新，请重新打开设置后保存");
+      // 「启用」只是切换已保存的供应商，不是编辑配置。先验证 SDK 能精确
+      // 解析目标，再进入原有事务；启动/恢复、增删改仍保留 SDK 的回落机制。
+      if (explicitActivation) {
+        const provider = data.current && before.configs[data.current];
+        if (!provider) throw new Error("默认供应商不存在");
+        if (!same(data.configs, before.configs)) throw new Error("供应商配置已更新，请重新打开设置后保存");
+        const sdk = await getPiConfigSdk();
+        const { model } = await sdk.findInitialModel({
+          scopedModels: [], isContinuing: false,
+          defaultProvider: provider.id, defaultModelId: provider.model, modelRuntime: runtime,
+        });
+        if (model?.provider !== provider.id || model.id !== provider.model) {
+          throw new Error("无法启用该供应商：请检查凭据及默认模型配置");
+        }
+      }
       const originals = this.originals();
       const models = this.storage.read(this.files.models);
       models.providers ??= {};
@@ -637,7 +671,7 @@ export class NativeConfig {
         delete models.providers[id]; delete auth[id]; delete preferences[id];
       }
       if (data.current || !seen.size) delete em.miboAwaitingProvider;
-      if (data.current && (data.current !== before.current || data.configs[data.current]?.model !== before.configs[data.current]?.model)) {
+      if (data.current && (explicitActivation || data.current !== before.current || data.configs[data.current]?.model !== before.configs[data.current]?.model)) {
         const current = data.configs[data.current];
         if (!current) throw new Error("默认供应商不存在");
         settings.defaultProvider = data.current;

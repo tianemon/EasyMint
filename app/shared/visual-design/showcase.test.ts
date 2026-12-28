@@ -5,6 +5,7 @@ import { createVisualSpec } from './spec';
 import { renderShowcase, SHOWCASE_SCENES } from './showcase';
 import { renderVisualDocument, VISUAL_STYLE_FILES } from './document';
 import fs from 'node:fs';
+import { withShowcaseRuntime } from './showcase-runtime';
 
 interface Tree { tagName?: string; attrs?: Array<{name:string;value:string}>; childNodes?: Tree[] }
 function elements(node: Tree): Tree[] { return [node, ...(node.childNodes ?? []).flatMap(elements)]; }
@@ -28,6 +29,20 @@ describe('product showcases', () => {
       expect(html).toContain(`data-sc-scene="${SHOWCASE_SCENES[styleId]}"`);
       if (locale === 'en') expect(html).not.toMatch(/\p{Script=Han}/u);
     }
+  });
+  it('exports a single working porcelain runtime even with a pre-bundled scene', () => {
+    const spec = createVisualSpec({styleId:'porcelain'});
+    const html = renderVisualDocument(spec, {
+      css:'', runtime:withShowcaseRuntime('/* base controls */\n/* EasyMint scene runtime */\n/* obsolete bundle */'),
+    }, {layout:'showcase'});
+    expect(html).toContain('/* base controls */');
+    expect(html).not.toContain('obsolete bundle');
+    expect(html.split('/* EasyMint scene runtime */')).toHaveLength(2);
+    expect(html).toContain('pc-calendar');
+    expect(html).toContain('createBufferSource');
+    expect(spec.primitive.shadow.input).toContain('inset');
+    expect(spec.primitive.shadow.primary).not.toEqual(spec.primitive.shadow.input);
+    expect(VISUAL_STYLE_FILES).toContain('porcelain.css');
   });
   it('gives the three priority styles different page structures and actual actions', () => {
     const tech = renderShowcase(createVisualSpec({styleId:'tech'}));
@@ -53,7 +68,7 @@ describe('product showcases', () => {
   });
   it('exports the same composition and interaction code as the picker', () => {
     const spec=createVisualSpec({styleId:'flat',locale:'en'});
-    const html=renderVisualDocument(spec,{css:'',runtime:''},{layout:'showcase',device:'mobile',title:'<script>unsafe</script>'});
+    const html=renderVisualDocument(spec,{css:'',runtime:fs.readFileSync('resources/visual-design/runtime.js','utf8')},{layout:'showcase',device:'mobile',title:'<script>unsafe</script>'});
     expect(html).toContain(renderShowcase(spec).replace(/class="sc-page[^"]*"/,match=>`${match} data-device="mobile"`));
     expect(html).toContain('data-easymint-root'); expect(html).toContain('data-easymint-runtime');
     expect(html).toContain('data-easymint-theme');
@@ -71,18 +86,21 @@ describe('product showcases', () => {
     expect(renderShowcase(frosted)).not.toContain('>32</button>');
     expect(renderShowcase(frosted)).not.toBe(renderShowcase(clear));
   });
-  it('uses regular/clear variants and an iOS control layer over scrollable content', () => {
+  it('shares optical settings and component recipes across the two SONORA finishes', () => {
     expect(createVisualSpec({styleId:'liquid-glass'}).selection.effect).toBe('subtle');
     const regular=createVisualSpec({styleId:'liquid-glass',effect:'standard'});
     const clear=createVisualSpec({styleId:'liquid-glass',effect:'subtle'});
-    expect(regular.material.blur).toBe(3); expect(clear.material.blur).toBe(0.2);
+    expect(clear.material.blur).toBe(0.2);
+    expect(regular.material).toEqual(clear.material);
+    expect(regular.components).toEqual(clear.components);
+    expect(renderShowcase(regular).replace('data-effect="standard"','data-effect="subtle"')).toEqual(renderShowcase(clear));
     const html=renderShowcase(regular);
     expect(html).toContain('data-ios-root'); expect(html).toContain('data-ios-filters');
     expect(html).toContain('data-ios-scroll'); expect(html).toContain('data-ios-expand');
     expect(html).toContain('data-ios-tabs'); expect(html).toContain('data-ios-progress');
     expect(html).toContain('data-ios-search-form');
     expect(html).not.toContain('feTurbulence');
-    const exported=renderVisualDocument(regular,{css:'',runtime:''},{layout:'showcase'});
+    const exported=renderVisualDocument(regular,{css:'',runtime:fs.readFileSync('resources/visual-design/runtime.js','utf8')},{layout:'showcase'});
     expect(exported).toContain('EmLiquidWebGL.mountLiquidWebGL'); expect(exported).toContain('#version 300 es');
     expect(exported).not.toContain('feDisplacementMap');
     expect(exported).not.toContain('feTurbulence');

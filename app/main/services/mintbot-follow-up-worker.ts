@@ -2,6 +2,7 @@ import {idleWatch} from "./model-inactivity";
 import { randomUUID } from "node:crypto";
 import { z } from "zod";
 import { createWebTools } from "./builtin-mcp";
+import { describeMiBoWebTool } from "./mibo-web-descriptions";
 import type { FollowUpCheck, FollowUpResult, MintBotFollowUps } from "./mintbot-follow-ups";
 import { messageText, promptWithStop } from "./mintbot-tasks";
 import { disposePiSession } from "./pi-session";
@@ -26,7 +27,7 @@ unchanged 和 progress 都要给出本次实际抓取的 URL 和支撑结论的�
 
 export async function checkMintBotFollowUp(item: FollowUpCheck, control: AbortSignal, open: ReturnType<typeof botSessionFactory>["openAgent"]): Promise<FollowUpResult> {
   const signal = control;
-  const tools = await createWebTools({ cancellableWeb: true, publicSourcesOnly: true });
+  const tools = (await createWebTools({ cancellableWeb: true, publicSourcesOnly: true })).map(describeMiBoWebTool);
   signal.throwIfAborted();
   if (!tools.some(tool => tool.name === "web_fetch")) return { kind: "failed", summary: "当前没有可用的公开网页抓取工具。" };
   const fetched = new Map<string, Set<string>>();

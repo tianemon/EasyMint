@@ -4,6 +4,7 @@ import path from "node:path";
 import type { WebContents } from "electron";
 import { openBrowserAsset } from "./asset-preview-service";
 import { assetFormat, type AssetPreview } from "../../shared/chat-assets";
+import { maxMiBoInlineBytes } from "./mibo-file-store";
 import { leaseAsset, releaseAsset } from "./chat-asset-stream";
 
 const previews = new Map<string, {owner:number; directory:string; detach:()=>void}>();
@@ -32,7 +33,7 @@ export async function previewMiBoDelivery(...[owner,name,write,valid,browser]: [
     await write(file);
     if(owner.isDestroyed()||!valid())throw new Error("文件来源连接已变化，请重新打开。");
     const identity=await stat(file);
-    if(!identity.isFile()||identity.size>20*1024*1024)throw new Error("文件超过预览限制。");
+    if(!identity.isFile()||identity.size>maxMiBoInlineBytes)throw new Error("文件超过预览限制，请使用保存按钮下载原件。");
     if (browser) {
       const tab = await openBrowserAsset(owner, undefined, file, () => !owner.isDestroyed() && valid(), true);
       if (!tab) throw new Error("内置浏览器不可用");

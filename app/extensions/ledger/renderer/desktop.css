@@ -1,0 +1,131 @@
+.pp-root[data-mobile="false"][data-section="ledger"] {
+  & .lg-scroll > .life-tabs,
+  & .lg-form .lg-quick-categories {
+    flex-wrap: wrap;
+    white-space: normal;
+  }
+  & .lg-form .lg-quick-categories {
+    max-height: 104px;
+    overflow-y: auto;
+    scrollbar-width: thin;
+  }
+  & .lg-form .lg-quick-categories button {
+    white-space: normal;
+  }
+  & .lg-form > .pp-btn[aria-pressed="false"] + small {
+    display: none;
+  }
+  & .lg-form > .pp-btn + small {
+    user-select: text;
+  }
+  & .lg-page .lg-list-head {
+    margin-block: 0 8px;
+  }
+  & .lg-page .lg-row {
+    padding: 10px;
+    min-height: 52px;
+    border-radius: 12px;
+  }
+  & .lg-glyph {
+    width: 35px;
+    height: 35px;
+  }
+  & .lg-hero-body {
+    flex-wrap: wrap;
+  }
+  & .lg-amounts {
+    flex-basis: max-content;
+    max-width: 100%;
+  }
+  & .lg-pie {
+    margin-inline: auto;
+  }
+  & .lg-page .lg-date {
+    padding: 12px 10px 6px;
+  }
+  & .lg-page .lg-scroll > .pp-message {
+    margin-bottom: 12px;
+    border-radius: 10px;
+  }
+}
+
+@container pages (min-width: 740px) {
+  .pp-root[data-mobile="false"][data-section="ledger"] .lg-page {
+    width: min(100%, 1160px);
+
+    &:has(> .life-heading) {
+      display: grid;
+      grid-template-columns: minmax(0, 1fr) auto;
+      grid-template-rows: auto minmax(0, 1fr);
+    }
+    & > .life-heading {
+      padding-right: 16px;
+    }
+    & > .life-dock {
+      grid-area: 1 / 2;
+      padding: 0 var(--page-inset) 0 0;
+    }
+    & > .lg-scroll {
+      grid-area: 2 / 1 / 3 / -1;
+    }
+    & .lg-scroll {
+      --overview: clamp(288px, 39%, 400px);
+      padding-block: 12px 24px;
+    }
+    & .lg-scroll > .life-tabs {
+      margin-bottom: 16px;
+    }
+    /* The list keeps its own flow. Long category lists scroll independently. */
+    & .lg-total {
+      float: left;
+      position: sticky;
+      top: 0;
+      width: var(--overview);
+      max-height: 100%;
+      overflow-y: auto;
+      scrollbar-width: thin;
+      padding: 20px 22px 22px;
+      margin: 0;
+      border-radius: 19px;
+      background: var(--pp-panel);
+      box-shadow: none;
+    }
+    & .lg-total ~ * {
+      margin-left: calc(var(--overview) + clamp(20px, 3.5cqw, 44px));
+      width: auto;
+    }
+    & .lg-primary {
+      font-size: clamp(32px, 4.25cqw, 44px);
+      margin-block: 14px 20px;
+    }
+    & .lg-secondary {
+      gap: 10px 28px;
+    }
+    & .lg-secondary button {
+      flex-direction: column;
+      gap: 3px;
+      align-items: flex-start;
+    }
+    & .lg-secondary strong {
+      font-size: 16px;
+    }
+    & .lg-hero-body {
+      align-items: flex-start;
+    }
+    & .lg-pie {
+      width: 34%;
+      margin-top: 16px;
+    }
+    & .lg-legend,
+    & .lg-week-title {
+      margin-top: 18px;
+    }
+    & .lg-row-copy small {
+      display: inline;
+      margin-left: 12px;
+    }
+    & .lg-stat-title {
+      font-size: 15px;
+    }
+  }
+}

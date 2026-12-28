@@ -43,7 +43,7 @@ export async function downloadMiBoFile(connection:MiBoConnection, file:{id:strin
     });
     await pipeline(response,new Transform({transform(chunk:Buffer,_encoding,callback){
       size+=chunk.length;
-      if(size>file.size||size>20*1024*1024)return callback(new Error('文件超过大小限制。'));
+      if(size>file.size)return callback(new Error('下载内容超过文件回执声明的大小。'));
       hash.update(chunk);callback(null,chunk);
     }}),createWriteStream(temp,{flags:'wx',mode:0o600}));
     if(size!==file.size||hash.digest('hex')!==file.sha256)throw new Error('文件下载不完整，请重试。');

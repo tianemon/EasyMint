@@ -29,6 +29,7 @@ interface SettingsDialogProps {
   environmentTarget?: string;
   /** 窗口内当前打开的项目路径，用于查询当前项目的插件与归档聊天。 */
   projectPath?: string;
+  projectSessionId?: string;
   sessionRefreshKey?: number;
   onOpenArchivedChat?: (sessionId: string) => void;
   onArchivedChatRestored?: () => void;
@@ -49,7 +50,7 @@ const TABS: Array<{ id: SettingsTab; label: string }> = [
 const MIBO_SECTIONS: MiBoSettingsSection[] = ["general","personalization","desktop","glow","host","models","plugins","voice","connections","devices"];
 
 export function SettingsDialog({
-  open, onClose, onRequestOpen, initialTab, projectPath, environmentTarget,
+  open, onClose, onRequestOpen, initialTab, projectPath, projectSessionId, environmentTarget,
   sessionRefreshKey, onOpenArchivedChat, onArchivedChatRestored,
 }: SettingsDialogProps): JSX.Element | null {
   const { t } = useTranslation();
@@ -65,8 +66,6 @@ export function SettingsDialog({
   const returnToMiBo = useRef(false);
   const [activeTab, setActiveTab] = useState<SettingsTab>(initialTab || "general");
   const [roleSaving,setRoleSaving]=useState(false);
-  const [roleRestore, setRoleRestore] = useState<HTMLDivElement | null>(null);
-  const [roleSave, setRoleSave] = useState<HTMLDivElement | null>(null);
   // 可更新版本(订阅广播):「关于」标题红点,进入关于页即已读
   const [updateVersion, setUpdateVersion] = useState<string | null>(null);
 
@@ -200,9 +199,9 @@ export function SettingsDialog({
               onRestored={onArchivedChatRestored}
             />
           ) : activeTab === "plugins" ? (
-            <PluginsTab projectPath={projectPath} />
+            <PluginsTab projectPath={projectPath} sessionId={projectSessionId} />
           ) : activeTab === "agent" ? (
-            <AgentTab onSavingChange={setRoleSaving} roleFooter={{ restore: roleRestore, save: roleSave }} />
+            <AgentTab onSavingChange={setRoleSaving} />
           ) : activeTab === "memory" ? (
             <MemoryTab />
           ) : activeTab === "providers" ? (
@@ -224,10 +223,6 @@ export function SettingsDialog({
         </div>
       </div>
 
-      <div className="em-settings-footer">
-        <div ref={setRoleRestore} className="contents" />
-        <div ref={setRoleSave} className="agent-role-actions contents" />
-      </div>
     </main>
   </div>;
 }

@@ -1,8 +1,10 @@
+import {pluginSample} from "./plugins";
 import { paperSample } from "./paper";
 // Only the test transport and scan event are replaced. The Expo entry, App, screens,
 // view models, navigation, UI resources and typography all come from the mobile tag.
 const demo = require("./sample.json");
-const demoId = demo.delivery ? "gufa" : "bakery";
+const plugins=pluginSample({samples:!!demo.plugins,changed:()=>event?.onEvent({channel:"mintbot:changed"})});
+const demoId = demo.delivery?.name?.endsWith(".html") ? "html" : demo.delivery ? "gufa" : "bakery";
 let draft = null;
 const sentImages = new Map();
 const sleep = (ms) => new Promise((done) => setTimeout(done, ms));
@@ -85,7 +87,7 @@ export async function pairWithMiBo() {
     fingerprint: "example",
   };
 }
-const extensions={notes:true,journal:true};
+const extensions={notes:true,journal:true,ledger:true,library:true};
 const paper=paperSample(()=>event?.onEvent({channel:"mintbot:changed"}),text=>{
   messages.push({role:"user",text,ref:"q"+sequence++,timestamp:Date.now()});
 },extensions);
@@ -119,6 +121,8 @@ export class MiBoLink {
     };
   }
   async rpc(method, args) {
+    if(method==="plugins")return plugins(args[0]);
+    if(method==="plugin-runtime")return plugins.runtime(args[0]);
     if (method === "set-extension") {
       const {id,enabled}=args[0];
       extensions[id]=enabled;
@@ -129,7 +133,7 @@ export class MiBoLink {
     if (method === "paper") return paper(args[0]);
     if (method === "list-todos") return [];
     if (method === "unread") return 0;
-    if (method === "add-attachments" && demo.delivery) {
+    if (method === "add-attachments" && demoId === "gufa") {
       const [{ name, type, data }] = args[0];
       if (!type?.startsWith("image/")) throw Error("演示使用一张截图。");
       draft = { name, url: "data:" + type + ";base64," + data };
@@ -151,7 +155,7 @@ export class MiBoLink {
         target: null,
         busy: false,
         supportsTodos: true,
-        paperVersion: 1, extensions: {...extensions}, paperChange:String(sequence),
+        pluginDirectory:plugins.directory, paperVersion: 1, extensions: {...extensions}, paperChange:String(sequence),
         supportsMessageReply: true,
         supportsContinuousChat: true,
         messages: [...messages],

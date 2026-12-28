@@ -278,7 +278,7 @@ export interface MintBotTaskSummary {
   id: string;
   runId: string;
   revision: number;
-  kind: "research" | "work" | "session" | "parent";
+  kind: "research" | "work" | "session" | "parent" | "dialogue";
   title: string;
   instruction: string;
   state: MintBotTaskState;
@@ -381,6 +381,9 @@ export interface MintBotTaskRun extends MintBotTaskSummary {
   })[];
   reports?: (MintBotTaskMessageOrigin & {
     id?: string;
+    sessionId?: string;
+    executionId?: string;
+    refs?: string[];
     text: string;
     kind: "progress" | "finding" | "decision" | "incomplete" | "final" | "operation" | "command_exit";
     version: number;

@@ -1,4 +1,5 @@
-import { randomUUID } from "node:crypto";
+import { channelFileMaxBytes,channelFileName,type ChannelFileRef,type ChannelAttachment } from "./types";
+import { createHash,randomUUID } from "node:crypto";
 import { DatabaseSync } from "node:sqlite";
 import type { ImageContent } from "@earendil-works/pi-ai";
 import { miboConnectionLimits, type MiBoGroupTraffic } from "../../../shared/mibo-connections";
@@ -12,6 +13,8 @@ const trafficAlertCap = 128;
 export interface InboxRow {
   id: string; channel: string; sender: string; peer: string; text: string; received: number;
   imageCount?: number;
+  fileCount?:number;
+  files?: ChannelFileRef[];
 }
 export type GroupRef = { channel: string; account: string; groupId: string };
 interface Incoming extends Omit<InboxRow,"id"> {
@@ -22,6 +25,23 @@ interface Incoming extends Omit<InboxRow,"id"> {
 export class ChannelHistory {
   private db?: DatabaseSync;
   constructor(private readonly store: ChannelStore) {}
+
+  // A crash between submission and confirmation leaves an unknown receipt, never an automatic replay.
+  async deliverOwner(op:string,digest:string,send:()=>Promise<void>){
+    const db=this.open(true)!;
+    db.exec("CREATE TABLE IF NOT EXISTS owner_outbox(op TEXT PRIMARY KEY,digest TEXT NOT NULL,state TEXT NOT NULL)");
+    const prior=db.prepare("SELECT digest,state FROM owner_outbox WHERE op=?").get(op);
+    if(prior){
+      if(prior.digest!==digest)throw Error("投递编号已用于另一份内容或绑定。");
+      return {state:String(prior.state),replayed:true};
+    }
+    db.prepare("INSERT INTO owner_outbox VALUES(?,?,'unknown')").run(op,digest);
+    let state="accepted";
+    try{await send();}
+    catch(e){state=e instanceof Error&&e.message==="CHANNEL_FILE_FAILED"?"rejected":"unknown";}
+    db.prepare("UPDATE owner_outbox SET state=? WHERE op=?").run(state,op);
+    return {state,replayed:false};
+  }
 
   private open(create = false) {
     if (this.db) return this.db;
@@ -72,6 +92,13 @@ export class ChannelHistory {
           COMMIT;`);
       }
       const columns = db.prepare("PRAGMA table_info(messages)").all();
+      if(!columns.some(column=>column.name==="file_count"))db.exec("ALTER TABLE messages ADD COLUMN file_count INTEGER NOT NULL DEFAULT 0");
+      db.exec(`CREATE TABLE IF NOT EXISTS owner_files(
+        id TEXT PRIMARY KEY, message_id TEXT NOT NULL, name TEXT NOT NULL, sha256 TEXT NOT NULL, data BLOB NOT NULL
+      );
+      CREATE INDEX IF NOT EXISTS owner_files_message ON owner_files(message_id);
+      CREATE TRIGGER IF NOT EXISTS remove_owner_files AFTER DELETE ON messages
+       BEGIN DELETE FROM owner_files WHERE message_id=OLD.id; END;`);
       if (!columns.some(column => column.name === "image_count")) db.exec("ALTER TABLE messages ADD COLUMN image_count INTEGER NOT NULL DEFAULT 0");
       if (!columns.some(column => column.name === "images")) db.exec("ALTER TABLE messages ADD COLUMN images TEXT");
       if (!columns.some(column => column.name === "delivery_error")) db.exec("ALTER TABLE messages ADD COLUMN delivery_error TEXT");
@@ -230,27 +257,51 @@ export class ChannelHistory {
     const id = randomUUID();
     const { channel, account, fingerprint, legacyFingerprint, sender, peer, owner, text, received, route } = input;
     const result = this.open(true)!.prepare(`
-      INSERT INTO messages(id,channel,account,fingerprint,sender,peer,owner,text,received,state,route,group_id,image_count,chat_generation)
-      SELECT ?,?,?,?,?,?,?,?,?,?,?,?,?,? WHERE NOT EXISTS(
+      INSERT INTO messages(id,channel,account,fingerprint,sender,peer,owner,text,received,state,route,group_id,image_count,chat_generation,file_count)
+      SELECT ?,?,?,?,?,?,?,?,?,?,?,?,?,?,? WHERE NOT EXISTS(
         SELECT 1 FROM cleared WHERE channel=? AND account=? AND fingerprint IN (?,?)
       ) AND NOT EXISTS(
         SELECT 1 FROM messages WHERE channel=? AND account=? AND fingerprint=?
       ) ON CONFLICT(channel,account,fingerprint) DO NOTHING
     `).run(id, channel, account, fingerprint, sender, peer, Number(owner), text, received,
-      owner ? input.imageCount ? "media" : "pending" : "isolated", owner && route ? this.store.sealRoute(id, route) : null, input.groupId ?? null,
-      input.imageCount ?? 0, input.chatGeneration ?? null,
+      owner ? input.imageCount||input.fileCount ? "media" : "pending" : "isolated", owner && route ? this.store.sealRoute(id, route) : null, input.groupId ?? null,
+      input.imageCount ?? 0, input.chatGeneration ?? null, input.fileCount??0,
       channel, account, fingerprint, legacyFingerprint ?? null, channel, account, legacyFingerprint ?? null);
     return result.changes ? id : undefined;
   }
 
   next(channel: string, account: string, sender: string, until: number) {
-    const row = this.open()?.prepare(`SELECT id,channel,sender,peer,text,received,state,image_count FROM messages
+    const row = this.open()?.prepare(`SELECT id,channel,sender,peer,text,received,state,image_count,file_count FROM messages
       WHERE state IN ('pending','media') AND channel=? AND account=? AND sender=? AND owner=1 AND received<=?
-      ORDER BY received,rowid LIMIT 1`).get(channel,account,sender,until) as (InboxRow & {state:string;image_count:number}) | undefined;
+      ORDER BY received,rowid LIMIT 1`).get(channel,account,sender,until) as (InboxRow & {state:string;image_count:number;file_count:number}) | undefined;
     if (row?.state === "pending") {
-      const {state:_state,image_count:imageCount,...notice} = row;
-      return { ...notice, ...(imageCount ? {imageCount} : {}) };
+      const {state:_state,image_count:imageCount,file_count:fileCount,...notice} = row;
+      return { ...notice, ...(imageCount ? {imageCount} : {}),...(fileCount?{fileCount,files:this.fileRefs(row.id)}:{}) };
     }
+  }
+
+  saveFile(messageId:string,file:ChannelAttachment) {
+    const name=channelFileName(file.name);
+    if(!(file.bytes instanceof Uint8Array)||file.bytes.length>channelFileMaxBytes)throw Error("无法读取平台文件。");
+    const sha256=createHash("sha256").update(file.bytes).digest("hex");
+    // A cleared or unbound message cannot acquire new data after a slow download.
+    const stored=this.open()!.prepare(`INSERT INTO owner_files(id,message_id,name,sha256,data)
+      SELECT ?,id,?,?,? FROM messages WHERE id=? AND state='media' AND owner=1 AND group_id IS NULL`)
+      .run(randomUUID(),name,sha256,file.bytes,messageId);
+    if(!stored.changes)throw Error("附件所属消息已失效。");
+  }
+  fileRefs(id:string):ChannelFileRef[]{
+    return (this.open()?.prepare("SELECT id AS fileId,name,length(data) AS size,sha256 FROM owner_files WHERE message_id=? ORDER BY rowid")
+      .all(id)??[]) as unknown as ChannelFileRef[];
+  }
+  file(id:string,generation:string,allowed:(channel:string,account:string,sender:string)=>boolean){
+    const db=this.open();
+    const row=db?.prepare(`SELECT m.channel,m.account,m.sender,f.name,f.sha256 FROM owner_files f JOIN messages m ON m.id=f.message_id
+      WHERE f.id=? AND m.chat_generation=? AND m.owner=1 AND m.group_id IS NULL AND m.state NOT IN ('cancelled','pending','media')`).get(id,generation);
+    if(!row||!allowed(String(row.channel),String(row.account),String(row.sender)))return;
+    const bytes=db!.prepare("SELECT data FROM owner_files WHERE id=?").get(id)?.data;
+    if(!(bytes instanceof Uint8Array)||createHash("sha256").update(bytes).digest("hex")!==row.sha256)throw Error("平台附件内容已变化。");
+    return {name:channelFileName(row.name),bytes};
   }
 
   saveImages(id: string, images?: readonly ImageContent[]) {
@@ -318,6 +369,15 @@ export class ChannelHistory {
       WHERE id=? AND state IN ('processing','isolated')`).run(reply,id).changes;
   }
 
+  appendContinuation(id:string,generation:string,text:string) {
+    // A continuation is local output, never another platform reply. Do not
+    // recreate a cleared message or replace a previous local result.
+    this.open()?.prepare(`UPDATE messages SET local_output=CASE WHEN coalesce(local_output,'')=''
+      THEN ? ELSE local_output||char(10,10)||? END
+      WHERE id=? AND chat_generation=? AND owner=1 AND group_id IS NULL AND state!='cancelled'`)
+      .run(text,text,id,generation);
+  }
+
   saveLocalOutput(id:string,text:string) {
     this.db?.prepare(`UPDATE messages SET local_output=? WHERE id=? AND owner=1 AND group_id IS NULL
       AND state IN ('processing','sent','unknown','failed')`).run(text,id);
@@ -332,13 +392,13 @@ export class ChannelHistory {
   read(channel: string, account: string, sender: string, query: string, limit: number, peer?: string, except?: string) {
     // A turn must not consume a later queued message as if it were already part of history.
     const rows = this.open()?.prepare(`
-      SELECT id,channel,sender,peer,received,text,reply,replied,state,delivery_error AS deliveryError,local_output AS localOutput FROM messages
+      SELECT id,channel,sender,peer,received,text,reply,replied,state,delivery_error AS deliveryError,local_output AS localOutput,file_count AS fileCount FROM messages
       WHERE channel=? AND account=? AND sender=? AND owner=1
         AND (? IS NULL OR rowid < (SELECT rowid FROM messages WHERE id=?))
         AND (? IS NULL OR peer=?) AND (instr(lower(text),lower(?)) OR instr(lower(reply),lower(?)) OR instr(lower(local_output),lower(?)))
       ORDER BY received DESC,rowid DESC LIMIT ?
     `).all(channel,account,sender,except ?? null,except ?? null,peer ?? null,peer ?? null,query,query,query,limit) ?? [];
-    return rows.map(row => ({ ...row, text: String(row.text),
+    return rows.map(({fileCount,...row}) => ({ ...row, ...(fileCount?{files:this.fileRefs(String(row.id)),fileCount}:{}),text: String(row.text),
       reply: typeof row.reply === "string" ? row.reply : undefined, truncated:false })).reverse();
   }
 }

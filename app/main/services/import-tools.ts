@@ -6,7 +6,7 @@
  *
  * 开关策略：恒装（不进 D8）——导入是用户明确意图驱动的写入（粘贴即指令），
  * 与 manage_skill 的「AI 自主创建」性质不同；风险兜底：MCP 工具执行仍走 canUseTool 审批，
- * 导入本身只写配置/拷文件，不执行任何下载内容。
+ * MCP 配置写入后会通知已绑定的控制器重载，具体连接结果由运行时提供。
  */
 
 import type { ToolDefinition } from "./pi-sdk";
@@ -25,7 +25,7 @@ export async function createImportTools(): Promise<ToolDefinition[]> {
     description:
       "从用户粘贴的配置文本安装 MCP 服务器。支持：完整 {\"mcpServers\":{...}} JSON、单个 server JSON、" +
       "claude mcp add/add-json 命令行、裸启动命令（npx/uvx/node 等）。解析并校验后写入用户级配置，" +
-      "新会话生效（进行中的会话保持原工具集）。**仅在用户提供 MCP 配置或命令时调用**；写入后告知用户已装好、可在设置→插件→MCP 查看",
+      "同名配置可能被覆盖。返回各项保存结果，并通知已有 MCP 会话重载，写入成功不代表连接成功。",
     promptSnippet: "从粘贴的配置/命令安装 MCP 服务器",
     parameters: {
       type: "object" as const,
@@ -51,7 +51,7 @@ export async function createImportTools(): Promise<ToolDefinition[]> {
       if (results.some((r) => r.startsWith("✅"))) reloadMcpTools();
       const notes = parsed.parsed.notes.length ? "\n提示：" + parsed.parsed.notes.join("；") : "";
       const text = results.join("\n") + notes
-        + (results.some((r) => r.startsWith("✅")) ? "\n已写入用户级配置，新会话中可用（进行中的会话保持原工具集）。" + (anyOverwrite ? "注意：有同名服务器被覆盖。" : "") : "");
+        + (results.some((r) => r.startsWith("✅")) ? "\n已写入用户级配置并请求重载，连接状态以运行时为准。" + (anyOverwrite ? "注意：有同名服务器被覆盖。" : "") : "");
       return { content: [{ type: "text" as const, text }], details: {} };
     },
   }));
@@ -62,7 +62,7 @@ export async function createImportTools(): Promise<ToolDefinition[]> {
     description:
       "从用户提供的来源安装 skill 到手写 skill 区（~/.easymint/skills/）。支持：GitHub/GitLab/Gitee 仓库链接、" +
       "本地目录路径。导入前校验「目录/SKILL.md」结构；只拷贝文件，不执行仓库内任何脚本。" +
-      "**仅在用户提供 skill 链接或目录时调用**；成功后告知用户：当前会话即可用 use_skill 加载，重启后进入技能列表",
+      "返回技能名称和安装路径，同名时默认不覆盖。",
     promptSnippet: "从链接/目录安装 skill",
     parameters: {
       type: "object" as const,
@@ -79,7 +79,7 @@ export async function createImportTools(): Promise<ToolDefinition[]> {
         ? importSkillFromUrl(params.source, { name: params.name, overwrite: params.overwrite })
         : importSkillFromDir(params.source, { name: params.name, overwrite: params.overwrite });
       const text = r.ok
-        ? `✅ skill「${r.name}」已安装到 ${r.path}。当前会话即可用 use_skill 加载；重启后进入技能列表。`
+        ? `✅ skill「${r.name}」已安装到 ${r.path}。`
         : `导入失败：${r.error}`;
       return { content: [{ type: "text" as const, text }], details: {} };
     },

@@ -35,14 +35,16 @@ interface SelectProps {
   disabled?: boolean;
   /** 菜单与触发器左缘或中心对齐（输入栏的紧凑选择器使用中心对齐） */
   align?: "left" | "center";
-  /** 去掉菜单描边，表单 (block) 菜单与字段等宽。 */
+  /** 所有菜单都无边框。原有表单 (block) 使用该选项时保持与字段等宽。 */
   borderless?: boolean;
+  /** Allow a host with a hardware Back button to dismiss the popup first. */
+  registerDismiss?: (dismiss: () => void) => () => void;
 }
 
 const MAX_PANEL_H = 280;
 
 /** 自绘下拉选择：触发器 + fixed 面板（与 ContextMenu 同风格），点击外部/Escape/失焦关闭 */
-export function Select({ id, "aria-label": label, "aria-describedby": describedBy, value, onChange, options, search, className, triggerLeading, menuClassName, block, placeholder, disabled, align = "left", borderless = false }: SelectProps): JSX.Element {
+export function Select({ id, "aria-label": label, "aria-describedby": describedBy, value, onChange, options, search, className, triggerLeading, menuClassName, block, placeholder, disabled, align = "left", borderless = false, registerDismiss }: SelectProps): JSX.Element {
   const [open, setOpen] = useState(false);
   const [settingsMenu, setSettingsMenu] = useState(false);
   const [query, setQuery] = useState("");
@@ -57,6 +59,9 @@ export function Select({ id, "aria-label": label, "aria-describedby": describedB
 
   const close = () => { setOpen(false); setPos(null); setQuery(""); };
   const focusTrigger = () => ref.current?.querySelector("button")?.focus({preventScroll:true});
+  useLayoutEffect(() => {
+    if (open && registerDismiss) return registerDismiss(() => { close(); focusTrigger(); });
+  }, [open, registerDismiss]);
 
   useEffect(() => {
     if (open) {
@@ -69,7 +74,7 @@ export function Select({ id, "aria-label": label, "aria-describedby": describedB
 
   // 打开时计算 fixed 坐标：先按触发器左缘定位；minWidth 用触发器宽度（fixed 元素 min-w-full 会解析为视口宽度）
   const toggle = () => {
-    // 无选项时不展开:空面板只剩上下边框,渲染成一条横线(如自定义供应商未添加模型时)
+    // 没有可选项目时不展开空菜单。
     if (open) { close(); return; }
     if (options.length === 0 && !search?.customLabel) return;
     // The portal loses the field's settings ancestors.
@@ -110,7 +115,7 @@ export function Select({ id, "aria-label": label, "aria-describedby": describedB
 
   // Long searchable lists must not detach from the trigger when the settings page scrolls.
   useEffect(() => {
-    if (!open || !search) return;
+    if (!open || (!search && !registerDismiss)) return;
     const dismiss = (event: Event) => {
       if (event.target instanceof Node && panelRef.current?.contains(event.target)) return;
       close();
@@ -121,7 +126,7 @@ export function Select({ id, "aria-label": label, "aria-describedby": describedB
       window.removeEventListener("scroll", dismiss, true);
       window.removeEventListener("resize", dismiss);
     };
-  }, [open, !!search]);
+  }, [open, !!search, registerDismiss]);
 
   // 点击外部 / Escape / 失焦关闭
   // 注意:面板 Portal 到 body,须把 panelRef 也视为内部——否则点击面板 option 会先触发
@@ -133,7 +138,12 @@ export function Select({ id, "aria-label": label, "aria-describedby": describedB
       const inPanel = panelRef.current?.contains(e.target as Node);
       if (!inTrigger && !inPanel) close();
     };
-    const onKey = (e: KeyboardEvent) => { if (e.key === "Escape") { close(); focusTrigger(); } };
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key !== "Escape" || e.isComposing) return;
+      if (ref.current?.closest("dialog[open]")) e.preventDefault();
+      close();
+      focusTrigger();
+    };
     const onBlur = () => close();
     document.addEventListener("mousedown", onDown);
     document.addEventListener("keydown", onKey);
@@ -155,10 +165,11 @@ export function Select({ id, "aria-label": label, "aria-describedby": describedB
         aria-label={label}
         aria-describedby={describedBy}
         aria-haspopup="listbox"
+        aria-controls={open && id ? id + "-options" : undefined}
         aria-expanded={open}
         disabled={disabled}
         className={block
-          ? `em-select-trigger w-full flex items-center justify-between px-3 py-2 rounded-[var(--radius-lg)] bg-surface ${borderless ? "border-0" : "border border-border"} text-text-primary text-sm outline-none ${disabled ? "opacity-50 cursor-not-allowed" : "cursor-pointer"}`
+          ? `em-select-trigger w-full flex items-center justify-between px-3 py-2 rounded-[var(--radius-lg)] bg-surface border-0 text-text-primary text-sm outline-none ${disabled ? "opacity-50 cursor-not-allowed" : "cursor-pointer"}`
           : `inp-sel flex items-center gap-1 ${disabled ? "opacity-50 cursor-not-allowed" : "cursor-pointer"}`}
         onClick={toggle}
         onKeyDown={(event) => {
@@ -179,11 +190,17 @@ export function Select({ id, "aria-label": label, "aria-describedby": describedB
       {open && pos && createPortal(
         <div
           ref={panelRef}
+          id={id ? id + "-options" : undefined}
           role="listbox"
           aria-labelledby={id}
+          aria-label={!id ? label : undefined}
           onKeyDown={(event) => {
-            if (search && event.key === "Escape") {
-              event.stopPropagation(); close(); focusTrigger(); return;
+            if (event.nativeEvent.isComposing) return;
+            if ((search || registerDismiss) && event.key === "Escape") {
+              event.preventDefault(); event.stopPropagation(); close(); focusTrigger(); return;
+            }
+            if (registerDismiss && event.key === "Tab") {
+              close(); focusTrigger(); return;
             }
             if (event.target instanceof HTMLInputElement) {
               if (event.nativeEvent.isComposing || event.key === "Home" || event.key === "End") return;
@@ -202,7 +219,7 @@ export function Select({ id, "aria-label": label, "aria-describedby": describedB
               : event.key === "Home" ? 0 : event.key === "End" ? buttons.length - 1 : -1;
             if (next >= 0) { event.preventDefault(); buttons[next]?.focus(); }
           }}
-          className={`em-menu-enter fixed z-dropdown w-max py-0 overflow-hidden rounded-[var(--radius-lg)] bg-surface-elevated shadow-xl ${settingsMenu ? "em-settings-options" : borderless ? "em-flat-menu" : "border border-border"} ${menuClassName ?? ""}`}
+          className={`em-menu-enter fixed z-dropdown w-max py-0 overflow-hidden rounded-[var(--radius-lg)] bg-surface-elevated shadow-xl ${settingsMenu ? "em-settings-options" : "em-flat-menu"} ${menuClassName ?? ""}`}
           style={{ left: pos.left, top: pos.top, minWidth: pos.minWidth, width: block && (borderless || search) ? pos.minWidth : undefined, maxHeight: MAX_PANEL_H, transform: align === "center" ? "translateX(-50%)" : undefined }}
         >
           {search && <div className="flex items-center gap-2 h-10 px-3 text-text-secondary">
@@ -237,7 +254,9 @@ export function Select({ id, "aria-label": label, "aria-describedby": describedB
             })}
           </div>
         </div>,
-        document.body
+        // A modal dialog makes the rest of the document inert, including
+        // listboxes mounted on body. Stay inside its native top layer.
+        ref.current?.closest("dialog[open]") ?? document.body
       )}
     </div>
   );

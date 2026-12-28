@@ -696,3 +696,30 @@ it("steers only new input through Pi and never duplicates it on tool continuatio
     expect(messages.join("")).not.toMatch(/mintbot-input-[a-f0-9-]{36}/);
   }finally{inbox.dispose();session.dispose();}
 });
+
+it("records handovers in one task, notifies once after durable completion, and keeps old runs",()=>{
+ const main=randomUUID(),other=randomUUID(),taskId=randomUUID();
+ const source={sessionId:main,main,requestId:randomUUID(),executionId:randomUUID(),taskId};
+ const first=store.dialogueTask({...source,operation:randomUUID(),action:"create",title:"校对",text:"完成校对"});
+ expect(first.state).toBe("recorded");
+ store.dialogueTask({...source,operation:randomUUID(),action:"progress",text:"检查封面"});
+ expect(store.claimMainEvent()).toBeUndefined();
+ const finish={...source,operation:randomUUID(),sessionId:other,executionId:randomUUID(),action:"complete" as const,text:"校对完成",refs:["/library/封面.svg"]};
+ store.dialogueTask(finish);
+ store=reopen();
+ expect(store.dialogueTask(finish).state).toBe("result");
+ expect(()=>store.dialogueTask({...finish,text:"伪造的重放"})).toThrow();
+ const event=store.claimMainEvent()!;
+ expect(event).toMatchObject({taskId,dialogue:true,kind:"final",requestId:source.requestId,evidence:[{title:"校对",text:"校对完成"}]});
+ expect(store.settleMainEvent(event.id,{outcome:"noted"})).toBe(true);
+ expect(reopen().claimMainEvent()).toBeUndefined();
+ expect(store.notices()).toHaveLength(0);
+ const next=store.dialogueTask({...source,action:"continue",operation:randomUUID(),text:"改字号"});
+ expect(next.revision).toBe(2);
+ expect(()=>store.dialogueTask({...finish,operation:randomUUID(),runId:first.runId})).toThrow();
+ store.dialogueTask({...source,action:"complete",operation:randomUUID(),text:"改好了",runId:next.runId});
+ expect(store.claimMainEvent()).toBeUndefined();
+ const runs=reopen().details(taskId);
+ expect(runs.map(r=>r.sessionId)).toEqual([main,other]);
+ expect(runs[1].reports?.at(-1)).toMatchObject({refs:finish.refs,sessionId:other,executionId:finish.executionId});
+});

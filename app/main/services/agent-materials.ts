@@ -1,5 +1,4 @@
 import {streamText} from "./stream-text";
-import { maxMiBoFileBytes } from "./mibo-file-store";
 import { createHash } from "node:crypto";
 import { constants, closeSync, fstatSync, fsyncSync, lstatSync, mkdirSync, openSync, realpathSync, unlinkSync, readSync, writeFileSync } from "node:fs";
 import { open, opendir } from "node:fs/promises";
@@ -77,15 +76,22 @@ export class FileNotWrittenError extends Error {
   }
 }
 
-export function writeTextFile(root: ProjectDirectory, relative: string, mode: "create"|"append", body: string, privateBase?: {identity:string;sha256:string}) {
+export function writeTextFile(root: ProjectDirectory, relative: string, mode: "create"|"append", body: string,
+  { privateCreate, privateBase }: { privateCreate?: boolean; privateBase?: {identity:string;sha256:string} } = {}) {
   const flags = (privateBase ? constants.O_RDWR : constants.O_WRONLY) | (constants.O_NOFOLLOW ?? 0) | (constants.O_NONBLOCK ?? 0) |
     (mode === "create" ? constants.O_CREAT | constants.O_EXCL : constants.O_APPEND);
   let target: string;
   let fd: number;
   try {
-    checkText(body);
-    const ext = path.extname(relative).toLowerCase();
-    if (!noteExtensions.includes(ext) && !(mode === "create" && scriptExtensions.includes(ext))) throw new Error("支持新建文本笔记、表格或脚本草稿；追加仅用于文档。");
+    // Private attachments are inert UTF-8 bytes, never opened here. Appending to
+    // one requires the generation-bound identity and digest checked below.
+    if (mode === "create" ? privateCreate : privateBase) {
+      if (!body || body.includes("\0")) throw new Error("聊天附件需要非空的 UTF-8 文本，二进制原文件可直接发送。");
+    } else {
+      checkText(body);
+      const ext = path.extname(relative).toLowerCase();
+      if (!noteExtensions.includes(ext) && !(mode === "create" && scriptExtensions.includes(ext))) throw new Error("此位置支持新建文本笔记、表格或脚本草稿；追加仅用于文档。");
+    }
     target = checkedFile(root,relative,true);
     const existing = lstatSync(target,{throwIfNoEntry:false});
     if (mode === "create" && existing) throw new Error("文件已存在，请使用新文件名。");
@@ -104,7 +110,6 @@ export function writeTextFile(root: ProjectDirectory, relative: string, mode: "c
     let contentDigest: string | undefined;
     if(privateBase) {
       if(privateBase.identity!==actual.dev+":"+actual.ino || mode!=="append") throw new Error("原私人交付已被替换。");
-      if(actual.size + BigInt(Buffer.byteLength(body)) > BigInt(maxMiBoFileBytes)) throw new Error("交付文件超过 20 MB。");
       const hash=createHash("sha256"),buffer=Buffer.alloc(64*1024);
       for(let at=0;at<Number(actual.size);) {
         const read=readSync(fd,buffer,0,Math.min(buffer.length,Number(actual.size)-at),at);

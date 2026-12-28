@@ -41,7 +41,7 @@ export function reportStoppedMiBoGuardTrial(folder:string,plan:MiBoGuardSwitch){
   atomicWrite(file,JSON.stringify({...state,active:plan.beforeWorker,previous:plan.previousWorker,
     phase:"failed",error}));
   const audit=new MiBoUpdateAudit(folder);
-  if(audit.last?.updateId===plan.updateId&&audit.last.outcome!=="failed")audit.finish("failed",error);
+  if(audit.last?.updateId===plan.updateId&&audit.last.outcome!=="failed")audit.finish("failed");
 }
 
 
@@ -53,7 +53,7 @@ export function reportStoppedMiBoWorkerTrial(folder:string,updateId:string){
   const error="更新监控中断，未确认新版本";
   atomicWrite(path.join(folder,"state.json"),JSON.stringify({...state,phase:"failed",error}));
   const receipt=new MiBoUpdateAudit(folder);
-  if(receipt.last?.updateId===updateId)receipt.finish("failed",error);
+  if(receipt.last?.updateId===updateId)receipt.finish("failed");
 }
 
 
@@ -63,5 +63,5 @@ export function reportStoppedMiBoSplitGuard(folder:string,updateId:string){
   const error="未确认更新监控，已保留原运行件";
   atomicWrite(path.join(folder,"state.json"),JSON.stringify({...saved,phase:"failed",error}));
   const audit=new MiBoUpdateAudit(folder);
-  if(audit.last?.updateId===updateId)audit.finish("failed",error);
+  if(audit.last?.updateId===updateId)audit.finish("failed");
 }

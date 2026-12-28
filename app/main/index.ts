@@ -291,7 +291,10 @@ export async function createWindow(hash?: string, isMain = false): Promise<Brows
     // 冷启动预热(后台,首屏之后):预加载 Pi SDK/model runtime,让首条消息发送不现场初始化
     // (仅首次进程执行一次)。**必须晚于首屏**：它要 import 近千个模块，跑在前面会把首帧吃掉。
     const { prewarm } = require("./services/prewarm");
-    runAfterFirstPaint(window, () => { prewarm(store).catch(() => {}); });
+    runAfterFirstPaint(window, () => {
+      prewarm(store).catch(() => {});
+      agentService.memory.warmEnvironment();
+    });
     // NOTE: Orphan session cleanup — Pi SDK manages sessions via its own SessionManager
     // No automatic cleanup needed; old Claude SDK cache cleanup removed
     // Cleanup is best effort, after the renderer is interactive; it cannot block IPC registration.
@@ -374,20 +377,22 @@ export async function createWindow(hash?: string, isMain = false): Promise<Brows
 
     // Process pending rename cleanup tasks (from project:rename-exec)
     const cleanFile = path.join(emHome(), ".cleanup-pending.json");
-    if (fs.existsSync(cleanFile)) {
+    if (fs.existsSync(cleanFile) && !fs.existsSync(path.join(emHome(), "native-config-transaction.json"))) {
       try {
+        const { canCleanRenamedDirectory } = await import("./services/project-rename");
         const tasks = JSON.parse(fs.readFileSync(cleanFile, "utf-8")) as Array<{
+          identities?: Array<import("./services/project-directory").ProjectDirectory & { dir: string }>;
           oldDir: string; oldSessionDir: string; oldPiSessionDir?: string; timestamp: number;
         }>;
         for (const task of tasks) {
           try {
-            if (task.oldDir && fs.existsSync(task.oldDir)) {
+            if (task.oldDir && fs.existsSync(task.oldDir) && canCleanRenamedDirectory(task, task.oldDir)) {
               fs.rmSync(task.oldDir, { recursive: true, force: true });
             }
-            if (task.oldSessionDir && fs.existsSync(task.oldSessionDir)) {
+            if (task.oldSessionDir && fs.existsSync(task.oldSessionDir) && canCleanRenamedDirectory(task, task.oldSessionDir)) {
               fs.rmSync(task.oldSessionDir, { recursive: true, force: true });
             }
-            if (task.oldPiSessionDir && fs.existsSync(task.oldPiSessionDir)) {
+            if (task.oldPiSessionDir && fs.existsSync(task.oldPiSessionDir) && canCleanRenamedDirectory(task, task.oldPiSessionDir)) {
               fs.rmSync(task.oldPiSessionDir, { recursive: true, force: true });
             }
           } catch { /* skip broken tasks */ }

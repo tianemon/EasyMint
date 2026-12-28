@@ -6,7 +6,7 @@ import { afterEach, expect, it, vi } from "vitest";
 
 const load = createRequire(path.resolve("package.json"));
 const { createCache } = load("./scripts/build-cache.cjs");
-const { analyzeOutput } = load("./scripts/build-report.cjs");
+const { analyzeOutput, bundleSnapshot, sharedInputs, bundleChanges, reportAnalysis } = load("./scripts/build-report.cjs");
 const { packageMiBo } = load("./scripts/package-mibo.cjs");
 const roots: string[] = [];
 function fixture() {
@@ -89,4 +89,35 @@ it("reports only unexpected size or dependency growth, including scoped packages
     "node_modules\\@vendor\\large\\a.js": {bytesInOutput:16000},
     "node_modules/@vendor/large/b.js": {bytesInOutput:17000},
   }}).warnings).toEqual([expect.stringContaining("parse5"),expect.stringContaining("@vendor/large")]);
+});
+
+it("compares build snapshots and distinguishes shared inputs from identical output bytes", () => {
+  const output = (bytes: number, file: string, contribution: number) => ({
+    bytes, inputs: { [file]: { bytesInOutput: contribution } },
+  });
+  const entries = [{ metafile: { outputs: {
+    "dist/main.cjs": output(51000, "shared\\photo.json", 50000),
+    "dist/mibo-host.cjs": output(42000, "shared/photo.json", 40000),
+    "dist/worker.cjs": output(500, "shared/photo.json", 300),
+  } } }];
+  const snapshot = path.join(fixture(), "baseline.json");
+  const log = vi.spyOn(console, "log").mockImplementation(() => {});
+  try {
+    reportAnalysis(entries, { snapshot });
+    expect(() => reportAnalysis(entries, { snapshot })).toThrow(/EEXIST/);
+  } finally { log.mockRestore(); }
+  const before = JSON.parse(readFileSync(snapshot, "utf8"));
+  expect(sharedInputs(before)).toEqual([["shared/photo.json", [
+    { name: "main.cjs", bytes: 50000 }, { name: "mibo-host.cjs", bytes: 40000 },
+  ]]]);
+  const after = bundleSnapshot([{ metafile: { outputs: {
+    "dist/main.cjs": output(1300, "new.ts", 300),
+  } } }]);
+  expect(bundleChanges(before, after)).toMatchObject([
+    { name: "main.cjs", bytes: -49700, changes: [
+      { file: "shared/photo.json", bytes: -50000 }, { file: "new.ts", bytes: 300 },
+    ] },
+    { name: "mibo-host.cjs", bytes: -42000 },
+    { name: "worker.cjs", bytes: -500 },
+  ]);
 });

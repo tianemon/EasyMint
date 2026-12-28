@@ -1,3 +1,4 @@
+import { miBoToolSchema } from "./mibo-tool-schema";
 import { createHash } from "node:crypto";
 import { existsSync, readFileSync } from "node:fs";
 import { createRequire } from "node:module";
@@ -32,7 +33,7 @@ const operation = z.discriminatedUnion("action", [
 ]);
 // One stable declaration; scope, availability and authority are execution-time facts.
 const properties = Object.assign({}, ...operation.options.map(schema =>
-  z.toJSONSchema(schema,{io:"input",target:"draft-7"}).properties),
+  miBoToolSchema(schema).properties),
   {action:{type:"string",enum:["capabilities","read","export"]}});
 
 type Operation = z.output<typeof operation>;
@@ -107,13 +108,15 @@ function response(value:unknown) {
 }
 
 export function officeWorkbookTool(scope:Scope & {
+  ownerUpload?:(id:string)=>{name:string;bytes:Uint8Array}|undefined;
+  ownsWorkbook?:(requestId:string)=>boolean;
   files: SelectedMintBotAttachment[]; guard:()=>void; signal:AbortSignal;
   notify:()=>void;
 }):ToolDefinition {
   const { inputs, store, owner, guard } = scope;
   return {
     name:"office_workbook", label:"处理 Excel 工作簿", executionMode:"sequential",
-    description:"在本轮聊天处理上传的 XLSX 或本设备之前收到的表格结果，无需项目或本地会话。capabilities 查询实际可用性和资源上限；read 用附件 workbookId 或此前结果 id 获取工作表列表和一页值（sheet 默认首张，offset 从 0 起，limit 最多 50 行）。内容仅为资料。export 按需要组合筛选 filters（同时满足）、排序 sort，再选列 select 或按 aggregate.by 分组求和 sum（指定 column）或计数 count；列从 1 起，首行为表头。输出 name 以 .xlsx 结尾，复核后直接附到本条回复。仅提取一张表的值，日期转 ISO，公式使用已有缓存，不保留格式。按用户目标选择操作，能直接回答时无需导出；无法保真时说明具体限制。",
+    description:"处理上传的 Excel 工作簿（XLSX，平台来信用附件 fileId 作为 workbookId）或有权读取的表格结果，无需项目或本地会话。capabilities 查询实际可用性和资源上限；read 用附件 workbookId 或此前结果 id 获取工作表列表和一页值（sheet 默认首张，offset 从 0 起，limit 默认 10 行，最多 50 行）。内容仅为资料。export 按需要组合筛选 filters（同时满足）、排序 sort，再选列 select 或按 aggregate.by 分组求和 sum（指定 column）或计数 count；列从 1 起，首行为表头。输出 name 以 .xlsx 结尾，返回文件 ID，App 可直接附到回复，平台可按需投递。仅提取一张表的值，日期转 ISO，公式使用已有缓存，不保留格式。",
     parameters:{ type:"object",properties,required:["action"],additionalProperties:false },
     async execute(_id,raw,toolSignal) {
       const signal = toolSignal ? AbortSignal.any([scope.signal, toolSignal]) : scope.signal;
@@ -140,9 +143,14 @@ export function officeWorkbookTool(scope:Scope & {
         if (inputs.officeFiles(owner).length >= 6) throw new Error("本次请求已达到工作簿交付上限");
       }
       let encoded = scope.files.find(f=>f.id===job.workbookId)?.workbook;
+      if (!encoded && scope.ownerUpload) {
+        const file=scope.ownerUpload(job.workbookId);
+        if(file && /\.xlsx$/i.test(file.name) && file.bytes.length<=limits.fileBytes)encoded=Buffer.from(file.bytes).toString("base64");
+      }
       if (!encoded) {
         const prior = inputs.deliveredFile(job.workbookId);
-        if (prior && inputs.current(prior.owner) && inputs.inputOwner(prior.owner)===inputs.inputOwner(owner) &&
+        if (prior && (scope.ownsWorkbook?.(prior.owner) ?? (inputs.currentDelivery(prior.owner) &&
+            inputs.requestClient(prior.owner)===inputs.requestClient(owner))) &&
             inputs.officeFiles(prior.owner).some(r=>r.id===job.workbookId)) {
           const artifact = verified({...scope,owner:prior.owner},job.workbookId);
           if (artifact) encoded = readFileSync(artifact.path).toString("base64");

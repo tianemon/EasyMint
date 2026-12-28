@@ -215,6 +215,9 @@ export async function checkWindowsMxc(): Promise<{
       throw error;
     });
     const shellVersion = output.match(/^EM_POWERSHELL=([^\r\n]+)$/m)?.[1];
+    if (!shellVersion && code !== null && (code >>> 0) === 0xc0000142) {
+      return { ok: false, reason: "Windows 未能初始化沙箱中的 PowerShell（0xC0000142）。如果当前通过 SSH 或服务启动，请在已登录的 Windows 桌面中重新检测。" };
+    }
     if (!shellVersion) return { ok: false, reason: signal.aborted ? "标准模式 PowerShell 测试超时。" : stderr.trim() || `标准模式 PowerShell 启动失败（${code}）。` };
     const matched = [...output.matchAll(/^EM_TOOL=([^|]+)\|([^|]+)\|([^\r\n]+)$/gm)];
     const tools = context.windowsToolchainRoot ? windowsToolchainAt(context.windowsToolchainRoot) : undefined;

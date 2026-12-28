@@ -46,7 +46,7 @@ const note = (title = "记录", body = "买橘子"): Note => ({
   },
 });
 const clients: PaperClient[] = [];
-let enabled = { notes: true, journal: true };
+let enabled = { notes: true, journal: true, ledger:true, library:true };
 function cache(): LocalPages {
   let contents: Parameters<LocalPages["save"]>[0] | undefined;
   const parts = new Map<string, string>();
@@ -77,7 +77,7 @@ beforeEach(() => {
   folder = mkdtempSync(path.join(os.tmpdir(), "paper-store-"));
   generation = uuid();
   store = new PaperStore(folder);
-  enabled = { notes: true, journal: true };
+  enabled = { notes: true, journal: true, ledger:true, library:true };
   service = new PaperService({
     enabled: (id) => enabled[id],
     store,
@@ -146,6 +146,84 @@ it("reconciles an offline title and one of two identically named tasks, retainin
   await phone.command({ type: "resolve", id: page, expected: theirs, choice: "both" });
   await phone.sync();
   expect(store.pull(0).entries.map((i) => plain((i.doc as Note).body))).toEqual(["周二\n周二", "周一\n周一"]);
+});
+
+it("retains a failed draft outside the durable copy and retries against the original base", async () => {
+  const first = note();
+  store.save({ id: page, op: uuid(), base: 0, doc: first });
+  const disk = cache(), client = paired(disk);
+  await client.sync();
+  client.connect(undefined, generation);
+  const change = { ...first, title: "未保存的标题" };
+  vi.spyOn(disk, "save").mockRejectedValueOnce(new Error("disk full"));
+  await expect(client.command({ type: "draft", id: page, from: first, doc: change })).rejects.toThrow("disk full");
+  expect(client.view().items[0]).toMatchObject({ doc: first, draft: { doc: change, error: "Error: disk full" }, pending: false });
+  expect((await disk.load())!.copies[page]!.doc).toEqual(first);
+  const second = paired(disk);
+  await second.sync();
+  expect(second.view().items[0]!.draft).toBeUndefined();
+  await second.toggle(page, other, true);
+  await second.sync();
+  await client.command({ type: "retry-draft", id: page });
+  expect(client.view().items[0]!.draft).toBeUndefined();
+  expect(client.view().items[0]!.doc).toEqual(checkTask(change, other, true));
+  client.connect((q) => service.handle(q, scope), generation);
+  await client.sync();
+  expect(store.read(page)!.doc).toEqual(checkTask(change, other, true));
+});
+
+it("does not lose a journal edit when writes finish late or another page is changed", async () => {
+  const book = uuid();
+  const sheet: Sheet = {
+    kind: "sheet", title: "第一页", book, order: 0, date: "2026-12-24", color: "#fffffe",
+    width: 900, height: 1200, paper: "dots", annotations: [], layers: [], applied: [],
+  };
+  store.save({ id: book, op: uuid(), base: 0, doc: { kind: "book", title: "旅行", color: "#f1e6cd" } });
+  store.save({ id: page, op: uuid(), base: 0, doc: sheet });
+  const disk = cache(), client = paired(disk);
+  await client.sync();
+  client.connect(undefined, generation);
+  const read = () => client.view().items.find((i) => i.id === page)!;
+  let fail!: (error: Error) => void;
+  const wait = new Promise<boolean>((_, reject) => { fail = reject; });
+  vi.spyOn(disk, "save").mockReturnValueOnce(wait).mockRejectedValueOnce(new Error("again"));
+  const one = { ...sheet, title: "早晨" }, two = { ...one, title: "早晨的云" };
+  const first = client.command({ type: "draft", id: page, from: sheet, doc: one });
+  expect(read().draft?.doc).toEqual(one);
+  const second = client.command({ type: "draft", id: page, from: one, doc: two });
+  expect(read().draft?.doc).toEqual(two);
+  fail(new Error("late"));
+  await expect(first).rejects.toThrow("late");
+  await expect(second).rejects.toThrow("again");
+  await client.command({ type: "edit", id: uuid(), doc: note() });
+  expect(read().draft).toEqual({ doc: two, error: "Error: again" });
+  await client.command({ type: "retry-draft", id: page });
+  expect(read().doc).toEqual(two);
+  expect(read().draft).toBeUndefined();
+  expect(client.view().items.filter((i) => i.doc.kind === "sheet")).toHaveLength(1);
+  const restarted = paired(disk);
+  await restarted.sync();
+  expect(store.read(page)!.doc).toEqual(two);
+});
+
+it("forks competing same-field edits once even while the user keeps typing during retry", async () => {
+  const first = note();
+  store.save({ id: page, op: uuid(), base: 0, doc: first });
+  const disk = cache(), client = paired(disk);
+  await client.sync();
+  client.connect(undefined, generation);
+  const one = { ...first, title: "猫" }, two = { ...one, title: "猫咪" };
+  vi.spyOn(disk, "save").mockRejectedValueOnce(new Error("busy"));
+  await expect(client.command({ type: "draft", id: page, doc: one, from: first })).rejects.toThrow();
+  const otherClient = paired(disk);
+  await otherClient.sync();
+  await otherClient.command({ type: "edit", id: page, doc: { ...first, title: "另一窗口" }, from: first });
+  await Promise.all([
+    client.command({ type: "retry-draft", id: page }),
+    client.command({ type: "draft", id: page, doc: two, from: one }),
+  ]);
+  expect(client.view().items.map((i) => i.doc.title)).toEqual(["另一窗口", "猫咪 (副本)"]);
+  expect(client.view().items.every((i) => !i.draft)).toBe(true);
 });
 
 it("freezes a paged snapshot, rejects a reused operation and replays a deletion after the high-water mark", () => {
@@ -372,3 +450,67 @@ it("does not acknowledge a filtered page if an extension was toggled after hello
   expect(cursors).toEqual([0, 0]);
   expect(phone.view().items.map(item => item.doc.title)).toEqual(["不能漏掉"]);
 });
+
+it("creates a chat proposal without changing the page or disclosing its writing",async()=>{
+ const {journalAccess}=await import("../mibo-agents/journal");
+ const book=uuid();
+ store.save({id:book,base:0,op:uuid(),doc:{kind:"book",title:"旅行",color:"#f1e6cd"}});
+ const sheet:Sheet={kind:"sheet",title:"第一页",book,width:900,height:1200,order:0,date:"2026-12-24",
+   paper:"plain",color:"#101111",layers:[{id:uuid(),kind:"text",text:"私人文字",x:40,y:40,w:60,h:20}],annotations:[],applied:[]};
+ store.save({id:page,base:0,op:uuid(),doc:sheet});
+ const tools=journalAccess(store,generation,uuid(),()=>{},()=>{});
+ async function call(name:string,args:object,key:string=uuid()){
+  const r=await tools.find(t=>t.name===name)!.execute(key,args,undefined,undefined,{} as never);
+  const item=r.content[0];
+  if(item.type!=="text")throw Error("Missing response");
+  return JSON.parse(item.text);
+ }
+ expect((await call("list_journals",{})).items).toContainEqual(expect.objectContaining({pageId:page}));
+ const layout=await call("read_journal",{pageId:page});
+ expect(JSON.stringify(layout)).not.toContain("私人文字");
+ const args={pageId:page,revision:layout.revision,parts:[{kind:"ticket",x:50,y:50,w:800,h:500}]};
+ const key=uuid(),proposal=await call("journal_propose",args,key);
+ expect(proposal).toMatchObject({state:"ready",applied:false});
+ expect((await call("journal_propose",args,key)).proposalId).toBe(proposal.proposalId);
+ await expect(call("journal_propose",{...args,parts:[{...args.parts[0],x:60}]},key)).rejects.toThrow();
+ expect((await call("read_proposal",{proposalId:proposal.proposalId})).proofs[0].parts[0]).toMatchObject(args.parts[0]);
+ expect(store.read(page)?.rev).toBe(layout.revision);
+ const phone=paired();await phone.sync();
+ expect(await service.handle({action:"jobs",page,library:store.hello().library},scope)).toContainEqual(expect.objectContaining({id:proposal.proposalId}));
+ store.save({id:page,base:layout.revision,op:uuid(),doc:{...sheet,title:"新版"}});
+ await expect(call("journal_propose",args)).rejects.toThrow(/核对新版/);
+});
+
+it("shares ledger receipts between devices and tools independently of document extensions", async () => {
+  enabled.notes = enabled.journal = false;
+  const phone = paired();
+  await phone.sync();
+  const query = {action:"ledger",method:"add",op:uuid(),input:{entries:[{date:"2026-12-24",amount:"19.90",kind:"expense"}]}} as const;
+  await phone.command({type:"remote",query});
+  expect(await phone.command({type:"remote",query})).toMatchObject({replayed:true});
+  expect(store.ledger.run("query",{},uuid(),"agent")).toMatchObject({total:1});
+  const other = paired();
+  await other.sync();
+  const read={...query,method:"query",input:{}} as const;
+  expect(await other.command({type:"remote",query:read})).toMatchObject({total:1});
+  await expect(service.handle({...read,library:uuid()},scope)).rejects.toThrow(/切换/);
+  enabled.ledger=false;
+  await expect(phone.command({type:"remote",query:read})).rejects.toThrow(/关闭/);
+  enabled.ledger=true;
+  expect(await other.command({type:"remote",query:read})).toMatchObject({total:1});
+});
+
+it("shares the library across paired devices without notes, ledger or journal and rechecks activation",async()=>{
+ enabled.notes=enabled.journal=enabled.ledger=false;
+ const a=paired(),b=paired();
+ await a.sync();await b.sync();
+ const query=(client:PaperClient,input:Record<string,unknown>)=>client.command({type:"remote",query:{action:"library",input}})
+ await query(a,{method:"upload",id:uuid(),path:"收据/三月.txt",data:"YWJj",size:3,offset:0});
+ expect(await query(b,{method:"list",recursive:true,query:"三月"})).toMatchObject({total:1})
+ expect(await query(b,{method:"read",path:"收据/三月.txt",offset:0})).toMatchObject({data:"YWJj"})
+ enabled.library=false;
+ await expect(query(a,{method:"list"})).rejects.toThrow(/关闭/);
+ enabled.library=true;
+ await expect(service.handle({action:"library",library:uuid(),input:{method:"list"}},scope)).rejects.toThrow(/切换/)
+ expect(await query(b,{method:"list"})).toMatchObject({total:1})
+})

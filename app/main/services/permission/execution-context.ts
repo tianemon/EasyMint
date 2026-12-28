@@ -47,6 +47,7 @@ export function isPermissionModeTightening(previous: string | undefined, next: s
 export interface ExecutionContext {
   mode: PermissionMode;
   workspaceRealPath: string;
+  workspaceRoots?: string[];
   runtimeRoot: string;
   environment: NodeJS.ProcessEnv;
   policyVersion: "2";

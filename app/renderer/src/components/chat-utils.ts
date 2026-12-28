@@ -1,5 +1,6 @@
+import { projectUserChatText, type AttachItem } from "@shared/chat-user-text";
+export { projectUserChatText, type AttachItem } from "@shared/chat-user-text";
 import { copyReplyPages } from "@shared/reply-parts";
-import { stripSelectionContext } from "@shared/page-state";
 import { copyChatAssets } from "@shared/chat-assets";
 import { toolActivity } from "./tool-activity";
 import { responsePhase, type ResponsePhase } from "@shared/response-phase";
@@ -7,8 +8,6 @@ import { compactionSummaryBody } from "@shared/prompts";
 import { toolPresentation } from "@shared/tool-presentation";
 import { uiText, appMessage } from "../lib/i18n";
 import type { StreamEntry, TextEntry } from "./StreamPanel";
-import { IMAGE_PARTIAL_PATH_NOTE, IMAGE_PATH_ONLY_NOTE } from "@shared/image-context";
-import { isPastedTextPath, LEGACY_PASTED_TEXT_NOTE, PRIOR_PASTED_TEXT_NOTE, PASTED_TEXT_NOTE } from "@shared/pasted-text";
 import { inlineImages, inlineImageSrc, viewedInlineImages, type InlineImage } from "@shared/inline-images";
 import { updateNestedCalls, type NestedToolCalls, type NestedToolEvent } from "@shared/nested-calls";
 
@@ -79,14 +78,6 @@ function toolContentText(content: unknown): string {
   return Array.isArray(content)
     ? content.map((block: unknown) => (block as { type?: string; text?: string })?.type === "text" ? (block as { text?: string }).text ?? "" : "").join("")
     : String(content ?? "");
-}
-
-/** 附件项（图片或文档） */
-export interface AttachItem {
-  name: string;
-  path: string;
-  dataUrl?: string;
-  kind: "image" | "doc";
 }
 
 export interface ChatMessage {
@@ -202,35 +193,6 @@ export function piEventToEntries(ev: { type: string; blocks?: Array<{ type: stri
 /** Status shows the concrete command/tool; CSS owns single-line truncation. */
 export function displayToolAction(name: string, args?: Record<string, unknown>): string {
   return toolActivity(name, args).text;
-}
-
-/** 解析消息文本中的附件标记 [Image #1: path] / [File #1: path] */
-function parseAttachMarkers(text: string): { attaches: AttachItem[]; cleanText: string } {
-  const attaches: AttachItem[] = [];
-  const re = /\[(Image|File)\s+#(\d+):\s*([^\]]+)\]/g;
-  let clean = text;
-  let m: RegExpExecArray | null;
-  while ((m = re.exec(text)) !== null) {
-    const kind = m[1] === "Image" ? "image" : "doc";
-    const path = m[3]!;
-    attaches.push({ kind, name: path.split(/[/\\]/u).pop() || path, path });
-    clean = clean.replace(m[0], "");
-  }
-  return { attaches, cleanText: clean.trim() };
-}
-
-export function projectUserChatText(source: string) {
-  const visible = stripSelectionContext(source);
-  const { attaches, cleanText } = parseAttachMarkers(visible);
-  const withoutImageNotes = cleanText.replace(IMAGE_PATH_ONLY_NOTE, "").replace(IMAGE_PARTIAL_PATH_NOTE, "");
-  const text = attaches.some(file => isPastedTextPath(file.path))
-    ? withoutImageNotes.replace(PASTED_TEXT_NOTE, "").replace(PRIOR_PASTED_TEXT_NOTE, "").replace(LEGACY_PASTED_TEXT_NOTE, "") : withoutImageNotes;
-  return {
-    attaches,
-    text: text.trim(),
-    imagesPathOnly: cleanText.includes(IMAGE_PATH_ONLY_NOTE),
-    assetContext: visible === source ? undefined : source.slice(visible.length + 1),
-  };
 }
 
 export async function readChatAttachmentImage(path: string): Promise<string | null> {

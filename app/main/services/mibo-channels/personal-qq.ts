@@ -2,7 +2,7 @@ import WebSocket from "ws";
 import { packet, request, string, type Packet } from "./personal-http";
 import { channelPlainText,hasNativeMarkdown } from "./reply-text";
 import { planChannelFormulaReply,type ChannelFormulaReply } from "./formula-reply";
-import { groupDisplayName, channelImageLimit, channelImageMaxBytes, type ChannelImage, type ChannelMessage,
+import { channelFileName,channelFileMaxBytes,channelImageFile,type ChannelAttachment,groupDisplayName, channelImageLimit, channelImageMaxBytes, type ChannelImage, type ChannelMessage,
   type ChannelOptions, type ChannelTransport } from "./types";
 
 // 对照腾讯 @tencent-connect/qqbot-nodejs 的 TokenManager、GatewayConnection 和 Messages。
@@ -115,12 +115,25 @@ function client({ credentials, signal }: ChannelOptions) {
     // Same original authorized passive reply and sequence; never send proactively.
     return plain();
   }
-  async function reply(path:string,content:string,id:string,sequence:ReplySequence,expiresAt:number|undefined,caller?:AbortSignal) {
+  async function reply(path:string,content:string,id:string,sequence:ReplySequence,expiresAt:number|undefined,caller?:AbortSignal,file?:ChannelAttachment) {
     const active=caller?AbortSignal.any([signal,caller]):signal;
     const current=()=>{active.throwIfAborted();if(expiresAt!==undefined&&Date.now()>=expiresAt)throw new Error("QQ_SEND_FAILED");};
     current();
     const available=sequence.remaining();
     if(!available)throw new Error("QQ_SEND_FAILED");
+    if(file){
+      if(!path.startsWith("/v2/users/")||!file.bytes.length||file.bytes.length>channelFileMaxBytes)throw Error("CHANNEL_FILE_FAILED");
+      const token=await access();
+      current();
+      const media=await request(botApi+path.replace(/\/messages$/u,"/files"),active,{Authorization:"QQBot "+token},{
+        file_type:channelImageFile(file)?1:4,file_name:channelFileName(file.name),
+        file_data:Buffer.from(file.bytes).toString("base64"),srv_send_msg:false
+      },15000).catch(()=>{throw Error("CHANNEL_FILE_FAILED")});
+      const fileInfo=string(media.file_info);
+      if(Number(media.code??0)!==0||!fileInfo||fileInfo.length>8192)throw Error("CHANNEL_FILE_FAILED");
+      current();
+      return send(path,{content:" ",msg_type:7,media:{file_info:fileInfo},msg_id:id,msg_seq:sequence.next()},active,expiresAt);
+    }
     if(expiresAt===undefined||available===1)
       return sendText(path,content,id,sequence.next(),active,expiresAt);
     // The unavoidable reply is the original text. Every other passive slot
@@ -211,17 +224,18 @@ function imageUrl(value: unknown): string | undefined {
   } catch { /* invalid provider reference */ }
 }
 
-async function downloadImage(url: string | undefined, announcedSize: unknown, signal: AbortSignal): Promise<Uint8Array> {
+async function downloadImage(url: string | undefined, announcedSize: unknown, signal: AbortSignal,file=false): Promise<Uint8Array> {
+  const limit=file?channelFileMaxBytes:channelImageMaxBytes;
   try {
-    if (!url || (typeof announcedSize === "number" && announcedSize > channelImageMaxBytes)) throw new Error();
+    if (!url || (typeof announcedSize === "number" && announcedSize > limit)) throw new Error();
     const active = AbortSignal.any([signal, AbortSignal.timeout(12_000)]);
     active.throwIfAborted();
     // No credentials to the CDN; signed URLs are only used by this local fetch.
     const response = await fetch(url, { redirect: "error", signal: active });
     const type = response.headers.get("content-type")?.split(";")[0]?.trim().toLowerCase();
     const size = Number(response.headers.get("content-length"));
-    if (!response.ok || !response.body || size > channelImageMaxBytes ||
-        (type && !type.startsWith("image/") && type !== "application/octet-stream")) {
+    if (!response.ok || !response.body || size > limit ||
+        (!file&&type && !type.startsWith("image/") && type !== "application/octet-stream")) {
       await response.body?.cancel();
       throw new Error();
     }
@@ -232,14 +246,14 @@ async function downloadImage(url: string | undefined, announcedSize: unknown, si
       const { value, done } = await reader.read();
       if (done) break;
       count += value.byteLength;
-      if (count > channelImageMaxBytes) {
+      if (count > limit) {
         await reader.cancel();
         throw new Error();
       }
       chunks.push(value);
     }
     active.throwIfAborted();
-    if (!count) throw new Error();
+    if (!count||file&&typeof announcedSize==="number"&&announcedSize!==count) throw new Error();
     return Buffer.concat(chunks, count);
   } catch {
     throw new Error("QQ_IMAGE_UNAVAILABLE");
@@ -278,6 +292,9 @@ function quotedElement(data: Packet): Packet | undefined {
   return type === undefined || type === 0 || type === 3 || type === quoteMessageType ? quote : undefined;
 }
 
+function vectorFile(item:Packet){
+  return /\.svg$/iu.test(string(item.filename))||string(item.content_type).split(";")[0].toLowerCase()==="image/svg+xml";
+}
 function messageImages(data: Packet): ChannelImage[] {
   const images: ChannelImage[] = [];
   const seen = new Set<string>();
@@ -286,7 +303,7 @@ function messageImages(data: Packet): ChannelImage[] {
   for (const source of quote ? [data, quote] : [data]) {
     for (const raw of Array.isArray(source.attachments) ? source.attachments.slice(0, maxImageAttachments) : []) {
       const image = packet(raw);
-      if (!string(image.content_type).toLowerCase().startsWith("image/")) continue;
+      if (vectorFile(image)||!string(image.content_type).toLowerCase().startsWith("image/")) continue;
       const url = imageUrl(image.url);
       const size = image.size;
       if (!url || (typeof size === "number" && size > channelImageMaxBytes)) {
@@ -331,7 +348,12 @@ function asMessage(event: string, data: Packet, self: string, botDisplayName: st
     : group ? content.replace(/^<@!?\d+>\s*/u, "").trim() : content;
   const images = messageImages(data);
   // Empty @s are still inbound traffic. The runtime counts but never answers them.
-  if (!externalId || (!group && !text && !images.length)) return;
+  const files=group||!Array.isArray(data.attachments)?[]:data.attachments.map(packet).flatMap(item=>{
+    const type=string(item.content_type).toLowerCase();
+    if(!string(item.filename)||type.startsWith("image/")&&!vectorFile(item)||type.startsWith("audio/")||type.startsWith("video/"))return [];
+    return [{name:string(item.filename),load:(signal:AbortSignal)=>downloadImage(imageUrl(item.url),item.size,signal,true)}];
+  });
+  if (!externalId || (!group && !text && !images.length&&!files.length)) return;
   const scope = group ? "groups" : "users";
   const path = "/v2/" + scope + "/" + destination + "/messages";
   const expiresAt=passiveDeadline(data.timestamp);
@@ -345,8 +367,9 @@ function asMessage(event: string, data: Packet, self: string, botDisplayName: st
     botDisplayName: group ? botDisplayName : undefined,
     direct: !group, route: group ? undefined : JSON.stringify({senderId,externalId}),
     externalId, peerId: scope + ":" + destination, senderId, text, images: images.length ? images : undefined,
-    reply: (content,caller) => {
-      const task=pendingReply.then(()=>reply(path,content,externalId,sequence,expiresAt,caller));
+    ...(files.length?{files}:{}),
+    reply: (content,caller,file) => {
+      const task=pendingReply.then(()=>reply(path,content,externalId,sequence,expiresAt,caller,file));
       pendingReply=task.catch(()=>{});
       return task;
     },
@@ -372,11 +395,12 @@ async function listen(options: ChannelOptions) {
   const { signal, status, receive } = options;
   const { access, send, reply, groupName } = client(options);
   options.resolveGroupName?.(groupName);
-  options.restoreReply?.(async (route, content, caller) => {
+  options.restoreReply?.(async (route, content, caller,file) => {
     const { senderId, externalId } = JSON.parse(route);
     if (!address(senderId) || !externalId) throw new Error("Invalid QQ reply route");
     // Restored routes from the existing format do not prove the original timestamp.
     const active=caller?AbortSignal.any([signal,caller]):signal;
+    if(file)return reply("/v2/users/"+senderId+"/messages",content,externalId,{remaining:()=>1,next:()=>1},undefined,active,file);
     await send("/v2/users/" + senderId + "/messages", { content:channelPlainText(content),msg_type:0,msg_id:externalId,msg_seq:1 },active);
   });
   const token = "QQBot " + await access();
@@ -495,6 +519,7 @@ async function listen(options: ChannelOptions) {
 }
 
 export const qq: ChannelTransport = {
+  fileReplies:true,
   id: "qq", name: "QQ", supportsGroups: true, supportsOrdinaryGroups: true, description: "接收 QQ 机器人私聊和群内 @ 消息",
   fields: [
     { key: "appId", label: "App ID", required: true, secret: false, hint: "在 QQ 开放平台的机器人开发设置中获取" },

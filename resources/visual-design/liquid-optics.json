@@ -1,0 +1,31 @@
+{
+  "source": "EasyMintMobile / MintLens / Optics.makeShader",
+  "uniforms": [
+    "heightRatio",
+    "normalStep",
+    "sideWidth",
+    "sideRim",
+    "sideTravel",
+    "travel",
+    "rimStrength",
+    "rimRange",
+    "faceScale",
+    "dispersion",
+    "rimDispersion",
+    "darkEdge",
+    "brightEdge",
+    "edgeCenter",
+    "edgeWidth",
+    "ior",
+    "adaptation",
+    "environmentMix"
+  ],
+  "sharedOptics": {
+    "travel": 2.15,
+    "rimStrength": 0.575,
+    "dispersion": 0.03,
+    "rimDispersion": 0.016,
+    "darkEdge": 0.72,
+    "brightEdge": 0.82
+  }
+}

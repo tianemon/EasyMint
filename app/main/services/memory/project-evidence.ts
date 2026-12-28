@@ -9,12 +9,13 @@
  * 未提交改动数变化频繁，只作为证据内容，不参与"是否需要重算"的判断。
  */
 import { createHash } from "node:crypto";
-import fs from "node:fs";
+import fs from "node:fs/promises";
+import type { Dirent } from "node:fs";
 import path from "node:path";
 
 export interface EvidenceProbe {
   /** 直接用参数执行只读 Git 命令，失败返回 null。 */
-  runGit(args: string[]): string | null;
+  runGit(args: string[]): string | null | Promise<string | null>;
   /** 走目录树，返回最新修改时间与文件数（可按实现限制深度与数量）。 */
   walk?(root: string): { latestMtime: number; count: number; topDirs: Array<{ dir: string; count: number }> } | null;
   now?(): number;
@@ -45,29 +46,43 @@ export interface ProjectEvidence {
 }
 
 const SKIP_DIRS = new Set([
-  "node_modules", ".git", "dist", "build", "out", "target", "vendor",
-  ".next", ".nuxt", ".cache", ".venv", "__pycache__", "coverage", ".turbo",
+  "node_modules",
+  ".git",
+  "dist",
+  "build",
+  "out",
+  "target",
+  "vendor",
+  ".next",
+  ".nuxt",
+  ".cache",
+  ".venv",
+  "__pycache__",
+  "coverage",
+  ".turbo",
 ]);
 const WALK_DEPTH = 3;
 const WALK_MAX_ENTRIES = 20_000;
 
 /** 默认目录树遍历：限制深度与条目数，跳过构建产物与依赖目录。 */
-export function walkTree(root: string): FileEvidence | null {
+export async function walkTree(root: string, signal?: AbortSignal): Promise<FileEvidence | null> {
   let latestMtime = 0;
   let count = 0;
   let seen = 0;
   const byTop = new Map<string, number>();
   const stack: Array<{ dir: string; depth: number; top: string }> = [{ dir: root, depth: 0, top: "" }];
-  while (stack.length) {
+  while (stack.length && seen < WALK_MAX_ENTRIES) {
+    signal?.throwIfAborted();
     const current = stack.pop()!;
-    let entries: fs.Dirent[];
+    let entries: Dirent[];
     try {
-      entries = fs.readdirSync(current.dir, { withFileTypes: true });
+      entries = await fs.readdir(current.dir, { withFileTypes: true });
     } catch {
       continue;
     }
+    const files: string[] = [];
     for (const entry of entries) {
-      if (seen++ > WALK_MAX_ENTRIES) break;
+      if (seen++ >= WALK_MAX_ENTRIES) break;
       if (entry.isSymbolicLink()) continue;
       const full = path.join(current.dir, entry.name);
       const top = current.top || (entry.isDirectory() ? entry.name : "");
@@ -79,12 +94,21 @@ export function walkTree(root: string): FileEvidence | null {
       if (!entry.isFile()) continue;
       count += 1;
       if (top) byTop.set(top, (byTop.get(top) ?? 0) + 1);
-      try {
-        const mtime = fs.statSync(full).mtimeMs;
-        if (mtime > latestMtime) latestMtime = mtime;
-      } catch {
-        /* 单个文件读不到不影响整体证据 */
-      }
+      files.push(full);
+    }
+    // Yield between batches instead of keeping the main thread in statSync.
+    for (let i = 0; i < files.length; i += 32) {
+      signal?.throwIfAborted();
+      const times = await Promise.all(
+        files.slice(i, i + 32).map(async (file) => {
+          try {
+            return (await fs.stat(file)).mtimeMs;
+          } catch {
+            return 0;
+          }
+        }),
+      );
+      latestMtime = Math.max(latestMtime, ...times);
     }
   }
   if (!count) return null;
@@ -96,20 +120,28 @@ export function walkTree(root: string): FileEvidence | null {
 }
 
 function lines(value: string | null): string[] {
-  return (value ?? "").split("\n").map((line) => line.trim()).filter(Boolean);
+  return (value ?? "")
+    .split("\n")
+    .map((line) => line.trim())
+    .filter(Boolean);
 }
 
-function readGit(probe: EvidenceProbe): GitEvidence | undefined {
-  const head = probe.runGit(["rev-parse", "--short", "HEAD"]);
+async function readGit(probe: EvidenceProbe): Promise<GitEvidence | undefined> {
+  const head = await probe.runGit(["rev-parse", "--short", "HEAD"]);
   if (!head || !/^[0-9a-f]{4,}$/iu.test(head)) return undefined;
-  const count = probe.runGit(["rev-list", "--count", "HEAD"]);
+  const [count, log, changes, last] = await Promise.all([
+    probe.runGit(["rev-list", "--count", "HEAD"]),
+    probe.runGit(["log", "-5", "--pretty=%ad|%s", "--date=short"]),
+    probe.runGit(["status", "--porcelain"]),
+    probe.runGit(["log", "-1", "--format=%ct"]),
+  ]);
   if (!count || !/^\d+$/u.test(count)) return undefined;
-  const recent = lines(probe.runGit(["log", "-5", "--pretty=%ad|%s", "--date=short"])).flatMap((line) => {
+  const recent = lines(log).flatMap((line) => {
     const index = line.indexOf("|");
     return index > 0 ? [{ date: line.slice(0, index), subject: line.slice(index + 1) }] : [];
   });
-  const dirty = lines(probe.runGit(["status", "--porcelain"])).length;
-  const seconds = Number(probe.runGit(["log", "-1", "--format=%ct"]) ?? "");
+  const dirty = lines(changes).length;
+  const seconds = Number(last ?? "");
   return {
     head,
     commits: Number(count),
@@ -120,8 +152,8 @@ function readGit(probe: EvidenceProbe): GitEvidence | undefined {
 }
 
 /** 用 git 跟踪的文件清单统计改动集中目录：自动排除被 ignore 的临时目录与依赖。 */
-function trackedFiles(probe: EvidenceProbe, git: GitEvidence): FileEvidence | undefined {
-  const list = lines(probe.runGit(["-c", "core.quotePath=false", "ls-files"]));
+async function trackedFiles(probe: EvidenceProbe, git: GitEvidence): Promise<FileEvidence | undefined> {
+  const list = lines(await probe.runGit(["-c", "core.quotePath=false", "ls-files"]));
   if (!list.length) return undefined;
   const byTop = new Map<string, number>();
   for (const file of list) {
@@ -138,16 +170,24 @@ function trackedFiles(probe: EvidenceProbe, git: GitEvidence): FileEvidence | un
   };
 }
 
-export function collectEvidence(root: string, probe: EvidenceProbe): ProjectEvidence {
-  const git = readGit(probe);
+export async function collectEvidence(
+  root: string,
+  probe: EvidenceProbe,
+  signal?: AbortSignal,
+): Promise<ProjectEvidence> {
+  const git = await readGit(probe);
+  signal?.throwIfAborted();
   // 有 git 时用跟踪文件清单，避免把 temp / node_modules / 浏览器缓存算成"改动集中"。
-  const files = (git ? trackedFiles(probe, git) : undefined) ?? (probe.walk ?? walkTree)(root) ?? undefined;
-  const signal = git
+  const files =
+    (git ? await trackedFiles(probe, git) : undefined) ??
+    (probe.walk ? probe.walk(root) : await walkTree(root, signal)) ??
+    undefined;
+  const revision = git
     ? createHash("sha1").update(`git:${git.head}:${git.commits}`).digest("hex").slice(0, 16)
     : files
       ? createHash("sha1").update(`fs:${files.count}:${files.latestMtime}`).digest("hex").slice(0, 16)
       : createHash("sha1").update("empty").digest("hex").slice(0, 16);
-  return { git, files, signal, hasContent: Boolean(git || files) };
+  return { git, files, signal: revision, hasContent: Boolean(git || files) };
 }
 
 /** 压缩成给模型看的证据摘要（不含代码正文，只有指针）。 */

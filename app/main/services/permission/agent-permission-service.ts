@@ -25,6 +25,7 @@ import {
 import runtimeManifest from "../../../shared/windows-runtime.json";
 import { usesWindowsMxc } from "../sandbox/windows-mxc-mode";
 import { emHome } from "../../utils/paths";
+import { workspaceGrants } from "../workspace-paths";
 import { bindExecutionOwner, createExecutionContext, isPermissionModeTightening, normalizePermissionMode, type ExecutionContext } from "./execution-context";
 
 type PermissionBehavior = "allow" | "deny";
@@ -87,11 +88,16 @@ export class AgentPermissionService {
     return async (toolName, input) => {
       const sid = resolveSessionId ? resolveSessionId(sessionId) : sessionId;
       const mode = normalizeMode(getPermissionMode?.() ?? readCache(sid)?.permissionMode);
+      const grants = isShellTool(toolName.toLowerCase()) || toolName.toLowerCase() === "install_dependency" ? workspaceGrants(cwd) : [];
       const allow = (executionPolicy?: ExecutionContext): PermissionResult => ({
         behavior: "allow",
         updatedInput: input,
         executionPolicy,
         assertExecutionCanStart: executionPolicy && (() => {
+          if (executionPolicy.workspaceRoots?.length) {
+            const live = workspaceGrants(cwd);
+            if (grants.some(old => !live.some(item => item.id === old.id && item.cwd === old.cwd))) throw new Error("工作目录已变化，未启动命令");
+          }
           const currentSid = resolveSessionId?.(sessionId) ?? sessionId;
           const currentMode = normalizeMode(getPermissionMode?.() ?? readCache(currentSid)?.permissionMode);
           if (isPermissionModeTightening(mode, currentMode)) throw new Error("命令准备期间会话权限已收紧，未启动命令");
@@ -165,7 +171,7 @@ export class AgentPermissionService {
             return deny("backend.sandbox_unavailable", "execute", "install_dependency", `安全执行后端不可用：${sandbox.reason}`);
           }
         }
-        return allow(bindExecutionOwner(createExecutionContext(cwd, mode), sid));
+        return allow(bindExecutionOwner({ ...createExecutionContext(cwd, mode), workspaceRoots: grants.map(item => item.cwd) }, sid));
       }
 
       if (isShellTool(name)) {
@@ -203,7 +209,7 @@ export class AgentPermissionService {
             return deny("backend.sandbox_unavailable", "execute", firstCommand(command), `安全执行后端不可用：${sandbox.reason}`);
           }
         }
-        return allow(bindExecutionOwner(createExecutionContext(cwd, mode), sid));
+        return allow(bindExecutionOwner({ ...createExecutionContext(cwd, mode), workspaceRoots: grants.map(item => item.cwd) }, sid));
       }
 
       if ((name.startsWith("mcp__") || name === "read_mcp_resource") && explicitPaths.length > 0) {
@@ -259,9 +265,9 @@ function isShellTool(name: string): boolean {
 const READONLY_ALLOWED_TOOLS = new Set([
   // 这些工具只走 Node 文件系统 API。grep / find / glob 在 Pi SDK 中可能按需下载 rg / fd，
   // 不属于只读档可承诺的无写入、无联网路径。
-  "read", "ls", "other_sessions",
+  "read", "ls", "other_sessions", "ui_catalog", "render_ui",
   // EasyMint 自身的纯查询工具；它们不启动进程、不写持久状态、不访问网络。
-  "list_agents", "read_agent_log", "read_subagent_document", "ask_user",
+  "easymint_handbook", "list_agents", "read_agent_log", "read_subagent_document", "ask_user",
   // 子 Agent 结构化返回工具；只在已存在的只读 worker 中出现。
   "yield", "mark_important_update",
 ]);

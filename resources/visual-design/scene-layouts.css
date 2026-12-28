@@ -1,0 +1,375 @@
+/* A standalone phone preview keeps a phone reading measure, even in a wide browser. */
+.visual-showcase-project > .sample-main:has(> .sc-page[data-device='mobile']) {
+  width: min(100%, 430px);
+  margin-inline: auto;
+  flex: none;
+  height: 100dvh;
+}
+
+/* The embedded view is a live page with a short viewport. Keep controls reachable. */
+.sc-page.sc-curated {
+  --gutter: clamp(17px, 4.6cqw, 70px);
+  --measure: var(--scene-preview-height, 100dvh);
+  font:
+    14px/1.5 system-ui,
+    'PingFang SC',
+    sans-serif;
+}
+.sc-curated.sc-page .scene-header {
+  min-height: clamp(54px, 5.8cqw, 80px);
+  padding: 10px 0;
+  gap: 18px;
+  align-items: center;
+  border: 0;
+  flex-direction: row;
+  flex-wrap: wrap;
+}
+.sc-curated.sc-page .scene-header nav {
+  flex: 0 1 auto;
+  font-size: 13px;
+  gap: 18px;
+  align-items: center;
+  display: flex;
+  flex-direction: row;
+  width: auto;
+  margin-left: auto;
+  order: 0;
+}
+.sc-curated.sc-page .scene-header .scene-brand {
+  font-size: 16px;
+  font-weight: 680;
+  line-height: 1.3;
+}
+.sc-curated.sc-page .scene-header nav a {
+  min-height: 34px;
+  display: grid;
+  place-items: center;
+  padding: 5px 9px;
+  border: 0;
+  border-radius: 10px;
+  color: var(--sample-muted);
+  outline: none;
+}
+.sc-curated .scene-header nav a:is(:hover, [aria-current='page']) {
+  background: color-mix(in srgb, currentColor 7%, transparent);
+  color: var(--sample-ink);
+}
+.sc-page.sc-curated .scene-header nav [aria-current='page'] {
+  color: var(--sample-ink);
+  font-weight: 620;
+  text-decoration: none;
+}
+.sc-curated .scene-header nav [aria-current='page']:after {
+  display: none;
+}
+.sc-page.sc-curated .scene-footer {
+  border: 0;
+  display: none;
+}
+.sc-page.sc-curated :is(.scene-journey, .scene-route-heading) {
+  animation: none;
+  min-width: 0;
+}
+.sc-page.sc-curated .scene-journey .journey-breadcrumb {
+  margin-bottom: 15px;
+  gap: 12px;
+  font-size: 12px;
+  color: var(--sample-muted);
+}
+.sc-page.sc-curated .scene-journey .journey-breadcrumb > span {
+  display: none;
+}
+.sc-curated .scene-journey .journey-heading h1 {
+  font-size: clamp(26px, 3.3cqw, 46px);
+  letter-spacing: -0.015em;
+}
+.sc-curated .scene-journey :is(input, textarea) {
+  font: inherit;
+  outline: none;
+  border: 0;
+}
+.sc-curated .scene-journey input:focus,
+.sc-curated .scene-journey textarea:focus {
+  background: var(--sample-accent-soft);
+  color: var(--sample-on-accent-soft);
+}
+.sc-curated .scene-journey .sc-button:not(.sc-secondary),
+.sc-curated .scene-header > .sc-button:not(.sc-secondary) {
+  background: var(--sample-primary-background);
+  color: var(--sample-primary-color);
+  border: 0;
+}
+.sc-curated .scene-journey .sc-button.sc-secondary {
+  color: var(--sample-ink);
+  background: color-mix(in srgb, var(--sample-ink) 9%, transparent);
+  border: 0;
+}
+.sc-page.sc-curated .scene-journey .sc-button {
+  font-size: 13px !important;
+  min-height: 38px;
+  letter-spacing: 0;
+}
+.sc-page.sc-curated .scene-journey .journey-reader {
+  max-width: 720px;
+}
+.sc-curated.sc-page .scene-journey .journey-reader p {
+  font: 400 clamp(16px, 1.45cqw, 19px)/1.95 var(--sample-font);
+  color: var(--sample-ink);
+  margin-block: 1em;
+}
+.sc-page.sc-curated .journey-caption {
+  font-size: 12px;
+  line-height: 1.6;
+}
+.sc-curated .scene-tabs .sc-button {
+  min-height: 34px;
+  font-size: 12px !important;
+}
+.sc-page.sc-curated :is(button, a, input, textarea):focus-visible {
+  outline: 0;
+  text-decoration: underline;
+  text-underline-offset: 4px;
+}
+.sc-page.sc-curated :is(button, a):focus-visible {
+  filter: contrast(1.3);
+  background-color: var(--sample-accent-soft);
+  color: var(--sample-on-accent-soft);
+}
+.sc-page.sc-curated .scene-journey button:focus-visible {
+  background: var(--sample-ink);
+  color: var(--sample-bg);
+}
+.sc-curated.sc-page[data-scene-compact='true'] .scene-header {
+  min-height: 46px;
+  padding-block: 5px;
+}
+.sc-curated:is([data-scene-compact='true'], [data-device='mobile']) .scene-icon-button {
+  min-height: 35px;
+  min-width: 35px;
+}
+@container (max-width:600px) {
+  .sc-page.sc-curated .scene-header {
+    gap: 6px;
+    min-height: 51px;
+    padding-block: 9px;
+  }
+  .sc-page.sc-curated .scene-header nav {
+    gap: 2px;
+    font-size: 12px;
+  }
+  .sc-page.sc-curated .scene-header nav a {
+    padding: 4px 6px;
+  }
+  .sc-page.sc-curated .scene-header > span:not(.scene-brand),
+  .sc-page.sc-curated .scene-issue {
+    display: none;
+  }
+  .sc-page.sc-curated .scene-header > button span {
+    display: inline;
+  }
+  .sc-page.sc-curated .scene-header .scene-brand {
+    font-size: 14px;
+  }
+  .sc-page.sc-curated .scene-journey .journey-breadcrumb {
+    padding-top: 0;
+  }
+  .sc-page.sc-curated .scene-journey .journey-heading {
+    margin-block: 12px 20px;
+  }
+  .sc-page.sc-curated :is(.journey-breadcrumb, .journey-reader, .journey-heading, .scene-journey) {
+    max-width: 100%;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .sc-page.sc-curated * {
+    animation: none !important;
+    transition: none !important;
+  }
+}
+
+.sc-page.sc-curated [hidden] {
+  display: none !important;
+}
+
+.sc-page.sc-curated[data-device='mobile'] .scene-header {
+  justify-content: space-between;
+  gap: 6px;
+}
+.sc-page.sc-curated[data-device='mobile'] .scene-header > *:last-child:not(.scene-brand) {
+  margin-left: 0;
+}
+.sc-page.sc-curated .scene-header .scene-brand {
+  margin-right: auto;
+}
+@container (max-width:440px) {
+  .sc-page.sc-curated .scene-header {
+    flex-wrap: nowrap;
+    letter-spacing: 0;
+  }
+  .sc-page.sc-curated .scene-header .scene-brand {
+    font-size: 13px;
+    letter-spacing: -0.04em;
+  }
+  .sc-page.sc-curated .scene-header nav a {
+    font-size: 11px;
+    padding-inline: 4px;
+  }
+  .sc-page.sc-curated .scene-header nav a[aria-current='page'] {
+    white-space: nowrap;
+  }
+}
+
+/* Secondary screens share the type, light and feedback of their original surface. */
+.sc-page.sc-curated
+  .scene-journey
+  :is(
+    .journey-cart-row,
+    .journey-receipt,
+    .journey-subscription,
+    .journey-receipt > p,
+    .journey-reply,
+    .journey-reader-end,
+    .journey-atelier dl,
+    .journey-festival dl,
+    .journey-habit-line,
+    .journey-paper-archive > article,
+    .journey-task,
+    .journey-canvas,
+    .journey-project-meta,
+    .journey-queue button,
+    .journey-saved-objects > article
+  ) {
+  border: 0;
+}
+.sc-page.sc-curated .scene-journey .journey-paints button[aria-pressed='true'] {
+  outline: none;
+  box-shadow: none;
+}
+.sc-page.sc-curated .scene-journey .journey-queue button[aria-pressed='true'] {
+  box-shadow: none;
+  background: var(--sample-accent-soft);
+  color: var(--sample-on-accent-soft);
+}
+.sc-page.sc-curated
+  .scene-journey
+  :is(
+    .journey-field,
+    .journey-project-meta,
+    .journey-reply,
+    .journey-habit-line,
+    .journey-reader,
+    .journey-project-detail,
+    .journey-queue,
+    .journey-note-paper
+  ) {
+  overflow-wrap: anywhere;
+}
+.sc-curated .scene-journey .journey-habit-line span {
+  display: inline-flex;
+  vertical-align: middle;
+}
+.sc-curated .scene-journey .journey-habit-line svg {
+  width: 17px;
+  height: 17px;
+}
+.sc-page.sc-curated .scene-journey .journey-project-meta {
+  padding: 18px;
+  background: #f0f4fb;
+  border-radius: 12px;
+}
+.sc-page.sc-curated .scene-journey .journey-reply {
+  background: var(--paper);
+  border-radius: 18px;
+  padding: 16px 19px;
+  margin: 12px 0;
+}
+.sc-page.sc-curated .scene-journey .journey-reply p {
+  font-size: 14px;
+}
+.sc-page.sc-curated .scene-journey .journey-field span {
+  font-size: 13px;
+}
+.sc-page.sc-curated .scene-journey .journey-reader-end {
+  margin-top: 30px;
+}
+.sc-page.sc-curated[data-scene-compact='true'] .scene-journey {
+  padding-block: 7px 26px;
+}
+.sc-page.sc-curated[data-scene-compact='true'] .scene-journey .journey-heading {
+  margin: 7px 0 14px;
+}
+.sc-page.sc-curated[data-scene-compact='true'] .scene-journey .journey-heading h1 {
+  font-size: 23px;
+  margin: 0;
+}
+.sc-page.sc-curated[data-scene-compact='true'] .journey-breadcrumb .sc-button {
+  min-height: 32px;
+}
+.sc-page.sc-curated[data-scene-compact='true'] .scene-view-lesson {
+  display: grid;
+  grid-template-columns: max-content 1fr;
+  gap: 0 16px;
+}
+.sc-page.sc-curated[data-scene-compact='true'] .scene-view-lesson .journey-lesson {
+  grid-column: 1/-1;
+  gap: 18px;
+  align-items: start;
+  margin-top: 0;
+}
+.sc-page.sc-curated[data-scene-compact='true']
+  .scene-view-lesson
+  :is(.journey-canvas, .journey-observation, .journey-palette-board) {
+  height: clamp(142px, calc(var(--measure) * 0.45), 208px);
+  border-radius: 15px;
+}
+.sc-page.sc-curated[data-scene-compact='true'] .scene-view-lesson .journey-lesson aside {
+  padding: 17px;
+}
+.sc-page.sc-curated[data-scene-compact='true'] .scene-view-lesson .journey-lesson ol {
+  display: none;
+}
+.sc-page.sc-curated[data-scene-compact='true'] .scene-view-lesson .journey-shape-tools {
+  margin: 8px 0;
+}
+.sc-page.sc-curated[data-scene-compact='true'] .scene-view-lesson .journey-lesson > section > .scene-eyebrow {
+  display: none;
+}
+.sc-page.sc-curated[data-scene-compact='true'] .journey-lesson .journey-shape-tools button {
+  min-height: 34px;
+}
+.sc-page.sc-curated[data-scene-compact='true'] .journey-lesson .journey-paints button {
+  width: 28px;
+  height: 28px;
+  min-width: 28px;
+  min-height: 28px;
+}
+.sc-page.sc-curated[data-scene-compact='true'] .journey-lesson .journey-paints {
+  margin-top: 12px;
+}
+
+.sc-page.sc-curated .scene-view-lesson .journey-canvas {
+  width: 100%;
+  aspect-ratio: auto;
+  height: clamp(200px, 30cqw, 425px);
+  border-radius: 18px;
+}
+.sc-page.sc-curated[data-scene-compact='true'] .scene-view-lesson .journey-breadcrumb,
+.sc-page.sc-curated[data-scene-compact='true'] .scene-view-lesson .journey-heading {
+  margin: 1px 0 10px;
+  align-self: center;
+}
+.sc-page.sc-curated .scene-journey .journey-paints button:focus-visible {
+  filter: brightness(0.75);
+}
+.sc-page.sc-curated .scene-view-lesson .journey-shape:focus-visible {
+  outline: 0;
+  filter: brightness(0.81);
+}
+.sc-page.sc-curated .scene-view-lesson .journey-paints button[aria-pressed='true'] {
+  outline: none;
+}
+.sc-page.sc-curated .scene-journey :is(.journey-stepper, .journey-paper-archive) svg {
+  width: 17px;
+  height: 17px;
+  display: block;
+}

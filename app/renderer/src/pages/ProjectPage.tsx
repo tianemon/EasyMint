@@ -7,6 +7,7 @@ import { appText,uiText, useUiLocale } from "../lib/i18n";
 import React, { useState, useEffect, useCallback, useRef } from "react";
 import { useParams, useNavigate, useLocation } from "react-router-dom";
 import { Sidebar } from "../components/Sidebar";
+import type { OpenSession } from "../components/SessionSearchDialog";
 import { TabBar } from "../components/TabBar";
 import { ChatPanel } from "../components/ChatPanel";
 import { ImageViewer } from "../components/ImageViewer";
@@ -31,10 +32,16 @@ const EditorPanel = React.lazy(() =>
 );
 
 export function ProjectPage(): JSX.Element {
+  const { projectId } = useParams<{ projectId: string }>();
+  // Router navigation can reuse the page before project.get resolves. Never
+  // mount the next project's subscriptions with the previous directory.
+  return <ProjectWorkspace key={projectId ?? ""} projectId={projectId} />;
+}
+
+function ProjectWorkspace({ projectId }: { projectId?: string }): JSX.Element {
   const locale = useUiLocale();
   // 重命名弹窗遮罩完整点击:仅 mousedown 也在遮罩上才关闭(拖选输入文字移出遮罩松开不误关)
   const renameOverlayDownRef = useRef(false);
-  const { projectId } = useParams<{ projectId: string }>();
   const navigate = useNavigate();
   const location = useLocation();
   const [showSettings, setShowSettings] = useState(false);
@@ -198,10 +205,22 @@ export function ProjectPage(): JSX.Element {
 
   // 会话点击序号:conv.get 异步期间点击了其他会话/新建 → 解析结果作废(防乱序激活)
   const clickSeqRef = useRef(0);
-  const handleSessionClick = useCallback(
-    (sessionId: string) => {
+  const [searchJump, setSearchJump] = useState<{ sessionId: string; entryId: string }>();
+  useEffect(() => {
+    clickSeqRef.current++;
+    setSearchJump(undefined);
+  }, [projectId]);
+  const handleSessionClick = useCallback<OpenSession>(
+    (sessionId, match) => {
       setActiveSessionId(sessionId);
       const seq = ++clickSeqRef.current;
+      // A search result already has the title and a stable journal entry.
+      // Open immediately without scanning the whole session list a second time.
+      setSearchJump(match?.entryId ? { sessionId, entryId: match.entryId } : undefined);
+      if (match) {
+        useTabStore.getState().openSession(sessionId, match.title);
+        return;
+      }
       // 先取标题再打开(openSession 统一:关闭空 tab + 激活/新建),避免"对话"占位
       window.electronAPI.conv.get(sessionId, projectPath || getWorkspaceDir()).then((info) => {
         if (seq !== clickSeqRef.current) return;
@@ -215,6 +234,8 @@ export function ProjectPage(): JSX.Element {
   );
 
   const handleNewSession = useCallback(() => {
+    clickSeqRef.current++;
+    setSearchJump(undefined);
     const ts = useTabStore.getState();
     // 默认页面(无真实 tab:刚打开 EM 或全关 tab)时已是新会话空 tab,再点新建无操作
     if (!ts.hasRealTabs()) return;
@@ -364,6 +385,8 @@ export function ProjectPage(): JSX.Element {
                   projectId={projectId}
                   deferSandboxPrewarm={deferSandboxPrewarm}
                   sessionId={tab.sessionId}
+                  searchJump={isActive && searchJump?.sessionId === tab.sessionId ? searchJump : undefined}
+                  onSearchJumpHandled={() => setSearchJump(undefined)}
                   tabId={tab.id}
                   isDesigner={tab.isDesigner}
                   initialPrompt={setupPrompts[tab.id]}
@@ -409,7 +432,7 @@ export function ProjectPage(): JSX.Element {
         mintBotSessionId={tabs.find(tab => tab.id === activeTabId && tab.type === "chat")?.sessionId}
         sessionRefreshKey={sessionRefreshKey}
         onNewSession={()=>{closeMiBo();handleNewSession();}}
-        onSessionClick={id=>{closeMiBo();handleSessionClick(id);}}
+        onSessionClick={(id, match)=>{closeMiBo();handleSessionClick(id, match);}}
         onSessionDelete={handleSessionDelete}
         onNewProject={() => setShowNewProject(true)}
         onOpenProject={handleOpenProject}
@@ -469,6 +492,7 @@ export function ProjectPage(): JSX.Element {
         initialTab={settingsTab}
         environmentTarget={environmentTarget}
         projectPath={projectPath}
+        projectSessionId={tabs.find(tab => tab.id === activeTabId)?.sessionId}
         sessionRefreshKey={sessionRefreshKey}
         onOpenArchivedChat={(sessionId) => { closeMiBo(); handleSessionClick(sessionId); closeSettings(); }}
         onArchivedChatRestored={() => setSessionRefreshKey((key) => key + 1)}

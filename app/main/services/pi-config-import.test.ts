@@ -1,13 +1,32 @@
+import { SessionManager } from "@earendil-works/pi-coding-agent";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { NativeConfig } from "./native-config";
 import { Store } from "./store";
 import { atomicWrite, encode } from "./native-config-storage";
 vi.mock("electron", () => ({ app: { isPackaged: false, getPath: () => os.tmpdir() } }));
 const roots: string[] = [];
-afterEach(() => { for (const root of roots.splice(0)) fs.rmSync(root, { recursive: true, force: true }); });
+// Pi may still be settling its credential store when an import finishes.
+// Retire only the runtimes created by this fixture before removing its directories.
+const runtimes = new Set<Awaited<ReturnType<NativeConfig["refresh"]>>>();
+beforeEach(() => {
+  const refresh = NativeConfig.prototype.refresh;
+  const tracker = vi.spyOn(NativeConfig.prototype, "refresh").mockImplementation(async function (this: NativeConfig) {
+    const runtime = await refresh.call(this);
+    runtimes.add(runtime);
+    return runtime;
+  });
+  return () => { tracker.mockRestore(); };
+});
+afterEach(async () => {
+  try { await Promise.all([...runtimes].map(runtime => runtime.dispose())); }
+  finally {
+    runtimes.clear();
+    for (const root of roots.splice(0)) fs.rmSync(root, { recursive: true, force: true, maxRetries: 3 });
+  }
+});
 const read = (file: string) => JSON.parse(fs.readFileSync(file, "utf8"));
 describe("pi import", () => {
   it("detects and imports MCP-only configurations without changing pi; converts Pi semantics and preserves disabled servers", async () => {
@@ -33,7 +52,7 @@ describe("pi import", () => {
     expect(read(target).mcpServers.bearer.oauth).toBe(false);
     expect(read(repo.files.em).mcp.hidden).toContain("echo");
     expect(fs.readFileSync(path.join(source, "mcp.json"), "utf8")).toBe(original);
-    expect(await repo.importPi(source, true)).toMatchObject({ mcpServers: 0, conflicts: 3 });
+    expect(await repo.importPi(source, true)).toMatchObject({ mcpServers: 0, conflicts: 0 });
   });
 
   it("merges MCP alongside providers using the existing target path and keeps colliding definitions and target metadata", async () => {
@@ -62,7 +81,7 @@ describe("pi import", () => {
     } }));
     atomicWrite(path.join(source, "mcp-auth.json"), encode({ secret: "do-not-copy" }));
     const result = await repo.importPi(source, true);
-    expect(result).toMatchObject({ found: false, mcpServers: 0, skippedSettings: ["mcp.autoEnableCodemode"] });
+    expect(result).toMatchObject({ found: true, mcpServers: 0, skippedSettings: ["mcp.autoEnableCodemode"] });
     expect(result.skippedMcpServers).toHaveLength(4);
     expect(result.skippedMcpServers.join("\n")).toContain("provider_auth");
     expect(result.skippedMcpServers.join("\n")).not.toContain("registered-client");
@@ -85,7 +104,7 @@ describe("pi import", () => {
       { type: "thinking_level_change", id: "b", parentId: "a", thinkingLevel: "low", timestamp: new Date().toISOString() },
       { type: "session_info", id: "c", parentId: "b", name: "Imported", timestamp: new Date().toISOString() },
     ].map(x => JSON.stringify(x)).join("\n") + "\n";
-    const relative = path.join(`--${cwd.slice(1).replaceAll("/", "-")}--`, "session-one.jsonl");
+    const relative = path.join(path.basename(SessionManager.create(cwd).getSessionDir()), "session-one.jsonl");
     atomicWrite(path.join(source, "sessions", relative), transcript);
     const preview = await repo.importPi(source);
     expect(preview).toMatchObject({ providers: 1, sessions: 1, projects: 1, providerConflictSessions: 0, skippedSettings: ["extensions", "sessionDir"] });
@@ -97,7 +116,7 @@ describe("pi import", () => {
     expect(fs.readFileSync(path.join(target, "agent", "sessions", relative), "utf8")).toBe(transcript);
     expect(fs.readFileSync(path.join(source, "sessions", relative), "utf8")).toBe(transcript);
     const again = await repo.importPi(source, true);
-    expect(again).toMatchObject({ providers: 0, sessions: 0, projects: 0, conflicts: 1, duplicates: 1 });
+    expect(again).toMatchObject({ providers: 0, sessions: 0, projects: 0, conflicts: 0, duplicates: 1 });
     expect(read(repo.files.auth).local.key).toBe("source-test");
     expect(read(path.join(target, "projects.json")).projects).toHaveLength(1);
   }, 60000);
@@ -134,7 +153,7 @@ describe("pi import", () => {
     const source = path.join(root, "pi", "agent"); const target = path.join(root, "em");
     const store = new Store(target); const repo = await NativeConfig.create(store);
     const cwd = path.join(root, "project");
-    const dirName = `--${cwd.slice(1).replaceAll("/", "-")}--`;
+    const dirName = path.basename(SessionManager.create(cwd).getSessionDir());
     const transcript = [
       { type: "session", version: 3, id: "dup-one", cwd, timestamp: new Date().toISOString() },
       { type: "model_change", id: "a", parentId: null, provider: "local", modelId: "m", timestamp: new Date().toISOString() },
@@ -172,8 +191,10 @@ describe("pi import", () => {
     expect(await repo.importPi(source)).toMatchObject(expected);
     expect(fs.existsSync(path.join(target, "agent", "sessions"))).toBe(false);
     expect(await repo.importPi(source, true)).toMatchObject(expected);
-    expect(fs.readFileSync(path.join(target, "agent", "sessions", "--project--", "a.jsonl"), "utf8")).toBe(first);
-    expect(fs.existsSync(path.join(target, "agent", "sessions", "--project--", "b.jsonl"))).toBe(false);
+    const {SessionManager} = await import("@earendil-works/pi-coding-agent");
+    const expectedDir = path.basename(SessionManager.create(root).getSessionDir());
+    expect(fs.readFileSync(path.join(target, "agent", "sessions", expectedDir, "a.jsonl"), "utf8")).toBe(first);
+    expect(fs.existsSync(path.join(target, "agent", "sessions", expectedDir, "b.jsonl"))).toBe(false);
     expect(read(path.join(target, "session-cache", "same-id.json")).thinkingLevel).toBe("low");
     expect(fs.readFileSync(path.join(source, "sessions", "--project--", "b.jsonl"), "utf8")).toBe(second);
   }, 60000);
@@ -187,4 +208,168 @@ describe("pi import", () => {
     const probe = await repo.importPi(source, false, true);
     expect(probe).toMatchObject({ found: true, providers: 0, sessions: 0 });
   });
+});
+
+describe("reviewed Pi imports",()=>{
+ async function fixture(){
+   const root=fs.mkdtempSync(path.join(os.tmpdir(),"em-pi-review-"));roots.push(root);
+   const source=path.join(root,"pi","agent"),home=path.join(root,"home"),cwd=path.join(root,"project");
+   fs.mkdirSync(cwd);
+   const repo=await NativeConfig.create(new Store(home));
+   const put=(file:string,data:unknown)=>atomicWrite(path.join(source,file),encode(data));
+   const session=(name:string,text="hello",where=cwd,provider="local")=>{
+     const transcript=[
+       {type:"session",id:name,version:3,cwd:where,timestamp:"2026-01-12T12:00:00.000Z"},
+       {type:"model_change",id:"a",parentId:null,provider,modelId:"m"},
+       {type:"message",id:"b",parentId:"a",message:{role:"user",content:text,timestamp:1}},
+     ].map(v=>JSON.stringify(v)).join("\n")+"\n";
+     const file=path.join(source,"sessions","--old--",name+".jsonl");atomicWrite(file,transcript);return file;
+   };
+   const model={api:"openai-completions",baseUrl:"http://localhost:1234/v1",models:[{id:"m",name:"M",contextWindow:30000,maxTokens:4000}]};
+   return {source,home,cwd,repo,put,session,model};
+ }
+ it("rejects changed sources, changed decisions, and cross-window confirmations",async()=>{
+   const {source,repo,put}=await fixture();
+   put("settings.json",{defaultThinkingLevel:"low"});
+   const plan=await repo.importPi(source,false,false,{},undefined,{owner:"one"});
+   await expect(repo.importPi(source,true,false,{},plan.revision,{owner:"two"})).rejects.toThrow("重新预览");
+   await expect(repo.importPi(source,true,false,{decisions:{k:"skip"}},plan.revision,{owner:"one"})).rejects.toThrow("重新预览");
+   put("mcp.json",{mcpServers:{added:{command:"node",enabled:false}}});
+   await expect(repo.importPi(source,true,false,{},plan.revision,{owner:"one"})).rejects.toThrow("重新预览");
+   expect(fs.existsSync(path.join(repo.storage.agentDir,"mcp.json"))).toBe(false);
+ });
+ it("reuses an identical provider for later sessions and preserves original branches",async()=>{
+   const {source,repo,put,session,cwd,model}=await fixture();
+   put("models.json",{providers:{local:model}});
+   put("auth.json",{local:{type:"api_key",key:"PRIVATE_FIXTURE"}});
+   const file=session("one");
+   const preview=await repo.importPi(source);
+   expect(JSON.stringify(preview)).not.toContain("PRIVATE_FIXTURE");
+   await repo.importPi(source,true,false,{},preview.revision);
+   session("two");
+   const next=await repo.importPi(source);
+   expect(next).toMatchObject({sessions:1,providers:0,providerConflictSessions:0,duplicates:1});
+   await repo.importPi(source,true,false,{},next.revision);
+   const {SessionManager}=await import("@earendil-works/pi-coding-agent");
+   const folder=path.join(repo.storage.agentDir,"sessions",path.basename(SessionManager.create(cwd).getSessionDir()));
+   expect((await SessionManager.list(cwd,folder)).map(s=>s.id).sort()).toEqual(["one","two"]);
+   const before=fs.readFileSync(file,"utf8");
+   fs.appendFileSync(file,JSON.stringify({type:"message",id:"c",parentId:"b",message:{role:"user",content:"extra",timestamp:3}})+"\n");
+   const changed=await repo.importPi(source);
+   const row=changed.entries!.find(v=>v.status==="updated")!;
+   const selection={decisions:{[row.key]:"copy" as const}};
+   const copy=await repo.importPi(source,false,false,selection);
+   await repo.importPi(source,true,false,selection,copy.revision);
+   expect(fs.readFileSync(path.join(folder,"one.jsonl"),"utf8")).toBe(before);
+   expect(await SessionManager.list(cwd,folder)).toHaveLength(3);
+   expect((await repo.importPi(source)).duplicates).toBe(2);
+ });
+ it("keeps invalid credentials and incomplete defaults out of independent MCP imports",async()=>{
+   const {source,repo,put}=await fixture();
+   put("auth.json",{bad:{type:"other"},deepseek:{type:"api_key",key:"sample"}});
+   put("settings.json",{defaultProvider:"deepseek",defaultModel:"not-a-real-model",defaultThinkingLevel:"medium"});
+   put("mcp.json",{mcpServers:{fixture:{command:"node",enabled:false,exposure:"deferred",toolExposure:{"read*":"codemode"}}}});
+   const result=await repo.importPi(source,true);
+   expect(result).toMatchObject({providers:1,mcpServers:1});
+   expect(read(repo.files.settings)).toEqual({defaultThinkingLevel:"medium"});
+   expect(read(repo.files.auth)).not.toHaveProperty("bad");
+   atomicWrite(path.join(source,"auth.json"),'{"key": PRIVATE_FIXTURE}');
+   expect(()=>repo.storage.read(path.join(source,"auth.json"))).toThrow(/^配置文件不是合法 JSON：[^(]*auth.json/);
+   expect(JSON.stringify(await repo.importPi(source))).not.toContain("PRIVATE");
+ });
+ it("supports explicit project mapping, opt-in resources and verified post-copy reads",async()=>{
+   const {source,repo,session,cwd,home}=await fixture();
+   const file=session("portable","hello","C:\\work\\old","deepseek");
+   atomicWrite(path.join(source,"skills","proof","SKILL.md"),"---\nname: proof\ndescription: testing\n---\nread me");
+   atomicWrite(path.join(source,"extensions","proof.ts"),"throw Error('should not run')");
+   atomicWrite(path.join(source,"prompts","review.md"),"Explain the changes.");
+   const first=await repo.importPi(source);
+   const resources=first.entries!.filter(e=>["skill","extension","prompt"].includes(e.group));
+   expect(resources).toHaveLength(3);
+   expect(resources.every(e=>e.action==="skip")).toBe(true);
+   const key=first.entries!.find(e=>e.group==="project")!.key;
+   const selection={paths:{[key]:cwd},decisions:Object.fromEntries(resources.map(e=>[e.key,"import" as const]))};
+   const preview=await repo.importPi(source,false,false,selection);
+   await repo.importPi(source,true,false,selection,preview.revision);
+   expect(fs.existsSync(path.join(home,"skills","proof","SKILL.md"))).toBe(true);
+   expect(fs.existsSync(path.join(home,"agent","extensions","proof.ts"))).toBe(true);
+   expect(read(path.join(home,"system-prompts-v2.json")).modes[0]).toMatchObject({defaultEnabled:false,prompt:"Explain the changes."});
+   const {SessionManager}=await import("@earendil-works/pi-coding-agent");
+   const dir=path.join(repo.storage.agentDir,"sessions",path.basename(SessionManager.create(cwd).getSessionDir()));
+   expect(SessionManager.open(path.join(dir,"portable.jsonl")).getHeader()?.cwd).toBe(cwd);
+   expect(JSON.parse(fs.readFileSync(file,"utf8").split("\n")[0]).cwd).toBe("C:\\work\\old");
+ });
+ it("cancels staging without publishing files or project records",async()=>{
+   const {source,repo,session,home}=await fixture();session("a");session("b");
+   const ctrl=new AbortController();
+   await expect(repo.importPi(source,true,false,{},undefined,{signal:ctrl.signal,progress:phase=>{if(phase==="stage")ctrl.abort()}})).rejects.toThrow();
+   expect(read(path.join(home,"projects.json")).projects).toEqual([]);
+   expect(fs.existsSync(path.join(repo.storage.agentDir,"sessions"))).toBe(false);
+   expect(fs.readdirSync(home).some(s=>s.startsWith(".pi-import-"))).toBe(false);
+ });
+});
+
+it("rolls back staged copies together with settings when the commit fails", async()=>{
+  const root=fs.mkdtempSync(path.join(os.tmpdir(),"pi-recovery-"));roots.push(root);
+  const source=path.join(root,"source"),home=path.join(root,"target");
+  const repo=await NativeConfig.create(new Store(home));
+  atomicWrite(path.join(source,"settings.json"),encode({defaultThinkingLevel:"low"}));
+  atomicWrite(path.join(source,"extensions","first.ts"),"export default function(){}");
+  atomicWrite(path.join(source,"extensions","second.ts"),"export default function(){}");
+  const plan=await repo.importPi(source);
+  const decisions=Object.fromEntries(plan.entries!.filter(i=>i.group==="extension").map(e=>[e.key,"import" as const]));
+  const review=await repo.importPi(source,false,false,{decisions});
+  const original=fs.linkSync;
+  let links=0;
+  const spy=vi.spyOn(fs,"linkSync").mockImplementation((from,to)=>{
+    if(++links===2)throw Error("simulated write error");
+    original(from,to);
+  });
+  try{await expect(repo.importPi(source,true,false,{decisions},review.revision)).rejects.toThrow("simulated write error")}
+  finally{spy.mockRestore()}
+  expect(fs.existsSync(path.join(repo.storage.agentDir,"extensions","first.ts"))).toBe(false);
+  expect(fs.existsSync(repo.files.settings)).toBe(false);
+  expect(fs.existsSync(path.join(home,"native-config-transaction.json"))).toBe(false);
+});
+
+it("separates same-name providers, checks review again, and maps selected models and preferences",async()=>{
+  const root=fs.mkdtempSync(path.join(os.tmpdir(),"em-pi-copy-"));roots.push(root);
+  const source=path.join(root,"pi"),repo=await NativeConfig.create(new Store(path.join(root,"home")));
+  const models=(port:number)=>({providers:{local:{api:"openai-completions",baseUrl:"http://localhost:"+port+"/v1",
+    models:["a","b"].map(id=>({id,name:id,contextWindow:30000,maxTokens:4000}))}}});
+  atomicWrite(repo.files.models,encode(models(1111)));
+  atomicWrite(repo.files.auth,encode({local:{type:"api_key",key:"old-token"}}));
+  atomicWrite(path.join(source,"models.json"),encode(models(2222)));
+  atomicWrite(path.join(source,"auth.json"),encode({local:{type:"api_key",key:"new-token"}}));
+  atomicWrite(path.join(source,"settings.json"),encode({defaultProvider:"local",defaultModel:"b",modelThinkingLevels:{"local/b":"high"},cacheWarming:"idle"}));
+  const first=await repo.importPi(source);
+  const key=first.entries!.find(e=>e.group==="provider")!.key;
+  const overrides={decisions:{[key]:"copy" as const},models:{[key]:["b"]}};
+  const mapped=await repo.importPi(source,false,false,overrides);
+  for(const e of mapped.entries!.filter(e=>e.group==="preference")) Object.assign(overrides.decisions,{[e.key]:"import"});
+  const review=await repo.importPi(source,false,false,overrides);
+  atomicWrite(repo.files.auth,encode({local:{type:"api_key",key:"rotated-token"}}));
+  await expect(repo.importPi(source,true,false,overrides,review.revision)).rejects.toThrow("重新预览");
+  const again=await repo.importPi(source,false,false,overrides);
+  await repo.importPi(source,true,false,overrides,again.revision);
+  const stored=read(repo.files.models).providers;
+  expect(stored.local.baseUrl).toContain("1111");
+  expect(stored["local-pi"].models.map((m:{id:string})=>m.id)).toEqual(["b"]);
+  expect(read(repo.files.auth)).toMatchObject({local:{key:"rotated-token"},"local-pi":{key:"new-token"}});
+  expect(read(repo.files.settings)).toMatchObject({defaultProvider:"local-pi",defaultModel:"b",modelThinkingLevels:{"local-pi/b":"high"},cacheWarming:"streaming"});
+});
+
+it("isolates an invalid model and skips executable credential references without invoking them", async()=>{
+  const root=fs.mkdtempSync(path.join(os.tmpdir(),"em-pi-invalid-provider-"));roots.push(root);
+  const source=path.join(root,"pi"),repo=await NativeConfig.create(new Store(path.join(root,"home")));
+  atomicWrite(path.join(source,"models.json"),encode({providers:{
+    custom:{api:"openai-completions",baseUrl:"http://127.0.0.1:1234",models:[{id:"m",name:"M",contextWindow:4096,maxTokens:1024}]},
+    invalid:{models:"bad"},dynamic:{apiKey:"!echo DEMO_SENTINEL"}
+  }}));
+  const review=await repo.importPi(source);
+  expect(review.providers).toBe(1);
+  expect(review.entries?.filter(e=>e.status==="invalid")).toHaveLength(2);
+  expect(JSON.stringify(review)).not.toContain("DEMO_SENTINEL");
+  await repo.importPi(source,true,false,{},review.revision);
+  expect(Object.keys(read(repo.files.models).providers)).toEqual(["custom"]);
 });

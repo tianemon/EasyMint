@@ -179,6 +179,8 @@ export function mergeGlowGroups(
 }
 
 const EM_DEFAULTS = {
+  // Existing installations without policy metadata retain their original defaults.
+  skills: { policy: "selective", importExternal: false },
   setupComplete: false,
   defaultProjectDir: "~/EasyMintProject",
   contextThreshold: DEFAULT_CONTEXT_THRESHOLD,

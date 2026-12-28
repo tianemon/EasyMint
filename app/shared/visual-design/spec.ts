@@ -1,7 +1,7 @@
 import liquidTemplatePreset from '../../../resources/visual-design/liquid-template-preset.json';
 import brands from "./brands.json";
 import { STYLE_PRESETS, resolveStylePreset, sampleStyle, type StylePreset } from "./presets";
-import { DEFAULT_APPEARANCE, STYLE_EFFECTS, STYLE_PALETTES, type StyleAppearance } from "./appearance";
+import { defaultStyleEffect, DEFAULT_APPEARANCE, STYLE_EFFECTS, STYLE_PALETTES, type StyleAppearance } from "./appearance";
 export const VISUAL_SPEC_VERSION = 1;
 export const STYLE_PACK_VERSION = 1;
 export const VISUAL_LAYOUTS = ["dashboard", "landing", "form", "detail"] as const;
@@ -84,7 +84,7 @@ function readableAccent(accent:string,background:string):string {
 }
 export function createVisualSpec(input: VisualSelection = {}): VisualSpec {
     const base = STYLE_PRESETS.find(p => p.id === input.styleId) ?? STYLE_PRESETS[0];
-    const appearance: StyleAppearance = { palette: STYLE_PALETTES.includes(input.palette as any) ? input.palette as any : DEFAULT_APPEARANCE.palette, effect: STYLE_EFFECTS.includes(input.effect as any) ? input.effect as any : base.id === 'liquid-glass' ? 'subtle' : DEFAULT_APPEARANCE.effect };
+    const appearance: StyleAppearance = { palette: STYLE_PALETTES.includes(input.palette as any) ? input.palette as any : DEFAULT_APPEARANCE.palette, effect: STYLE_EFFECTS.includes(input.effect as any) ? input.effect as any : defaultStyleEffect(base.id) };
     const preset = resolveStylePreset(base, appearance);
     const brand = brands.find(b => b.id === input.brandId);
     if (input.brandId && !brand)
@@ -105,14 +105,16 @@ export function createVisualSpec(input: VisualSelection = {}): VisualSpec {
         preset.colors.onAccentSoft = readableAccent(accent, preset.colors.accentSoft);
         preset.artwork.color = accent;
         preset.artwork.soft = mix(accent, .8);
-        if (preset.id === 'neumorphism')
-            preset.recipes.primary.color = readableAccent(accent, '#e9edf3');
+        if (preset.id === 'porcelain')
+            preset.recipes.primary.color = readableAccent(accent, '#eef3fb');
+        else if (preset.id === 'neumorphism')
+            preset.recipes.primary.color = readableAccent(accent, preset.background);
         else {
             preset.recipes.primary.background = preset.id === 'skeuomorphism' ? `linear-gradient(${mix(accent, .15)},${accent})` : accent;
             preset.recipes.primary.color = foreground(accent);
         }
         const secondarySurface=/^#[0-9a-f]{6}$/i.test(preset.recipes.secondary.background)?preset.recipes.secondary.background:/^#[0-9a-f]{6}$/i.test(preset.background)?preset.background:'#ffffff';
-        preset.recipes.secondary.color = preset.id === 'glass' || preset.tone === 'dark' ? mix(accent, .7) : readableAccent(accent, secondarySurface);
+        preset.recipes.secondary.color = (preset.id === 'glass' && preset.tone !== 'light') || preset.tone === 'dark' ? mix(accent, .7) : readableAccent(accent, secondarySurface);
     }
     if (brand && ['minimalism', 'flat', 'material'].includes(preset.id)) {
         const oldInk = preset.ink;
@@ -143,7 +145,7 @@ export function createVisualSpec(input: VisualSelection = {}): VisualSpec {
         provenance: brand ? { kind: 'brand-inspired', reference: brand.source, quality: brand.curated ? 'curated' : 'derived', traits: { typography: brand.typography, rounded: brand.rounded, ink: brand.ink, background: brand.background } } : { kind: 'builtin', quality: 'builtin' },
         primitive: { fontSize: { caption: 11, small: 12, body: Math.round(13 * bodyScale), label: Math.round(14 * bodyScale), title: Math.round(24 * displayScale), display: Math.round(40 * displayScale) }, spacing: { xs: 4, sm: 8, md: 12, lg: 16, xl: 24, section: 32 }, radius: Object.fromEntries(Object.entries(preset.recipes).map(([k, v]) => [k, v.radius])), shadow: Object.fromEntries(Object.entries(preset.recipes).map(([k, v]) => [k, v.shadow])) },
         semantic: { background: preset.background, surface: preset.surface, ink: preset.ink, muted: preset.muted, accent: preset.accent, border: preset.border, colors: preset.colors, controls }, components, states: preset.states,
-        material: { artwork: preset.artwork, font: preset.font, density: preset.density, sidebar: preset.sidebar, texture: preset.texture, layout: preset.layout, rules: preset.rules, radius: preset.radius, tone:preset.tone??(preset.id==='glass'?'dark':'light'), blur: preset.id === 'glass' ? (appearance.effect === 'subtle' ? 4 : 24) : preset.id==='liquid-glass'?(appearance.effect==='subtle'?liquidTemplatePreset.parameters.blur:3):0, saturation: preset.id==='liquid-glass'?1:1.12 } };
+        material: { artwork: preset.artwork, font: preset.font, density: preset.density, sidebar: preset.sidebar, texture: preset.texture, layout: preset.layout, rules: preset.rules, radius: preset.radius, tone:preset.tone??(preset.id==='glass'?'dark':'light'), blur: preset.id === 'glass' ? (appearance.effect === 'subtle' ? 4 : 24) : preset.id==='liquid-glass'?liquidTemplatePreset.parameters.blur:0, saturation: preset.id==='liquid-glass'?1:1.12 } };
 }
 export function resolveVisualValue(spec: VisualSpec, value: string, seen = new Set<string>()): string {
     const reference = value.match(/^\{([\w.]+)\}$/);
@@ -167,8 +169,19 @@ export function presetFromVisualSpec(spec: VisualSpec): StylePreset {
     const base = STYLE_PRESETS.find(p => p.id === spec.selection.styleId)!;
     return { ...base, ...spec.semantic, ...spec.material, recipes: resolvedComponents(spec), scales: spec.primitive, states: spec.states, appearance: { palette: spec.selection.palette, effect: spec.selection.effect } };
 }
-export function visualVariables(spec: VisualSpec): Record<string, string> {
-    return { ...sampleStyle(presetFromVisualSpec(spec)), "--visual-blur": `${spec.material.blur}px`, ...Object.fromEntries(Object.entries(spec.primitive.fontSize).map(([k, v]) => [`--visual-font-${k}`, `${v}px`])), ...Object.fromEntries(Object.entries(spec.primitive.spacing).map(([k, v]) => [`--visual-space-${k}`, `${v}px`])) };
+export type ScenePhoto = (file: "atelier.webp" | "architecture.webp") => string;
+// CSS resolves a custom property's relative url() against the stylesheet
+// consuming it (often assets/*.css), not the HTML page containing the picker.
+export function previewVisualVariables(spec: VisualSpec, page: string): Record<string, string> {
+    return visualVariables(spec, file => new URL("./visual-photos/" + file, page).href);
+}
+export function visualVariables(spec: VisualSpec, photo?: ScenePhoto): Record<string, string> {
+    // A single local sheet for the active photographic scene. Never serialize
+    // binary artwork into the semantic design spec or attach it to other styles.
+    const id = spec.selection.styleId;
+    const sheet = id === 'luxury' ? photo?.('atelier.webp') : id === 'editorial' ? photo?.('architecture.webp') : undefined;
+    const artwork: Record<string,string> = sheet ? { '--scene-photo': `url("${sheet}")` } : {};
+    return { ...artwork, ...sampleStyle(presetFromVisualSpec(spec)), "--visual-blur": `${spec.material.blur}px`, ...Object.fromEntries(Object.entries(spec.primitive.fontSize).map(([k, v]) => [`--visual-font-${k}`, `${v}px`])), ...Object.fromEntries(Object.entries(spec.primitive.spacing).map(([k, v]) => [`--visual-space-${k}`, `${v}px`])) };
 }
 export function parseVisualSpec(value: unknown): VisualSpec {
     const v = value as VisualSpec;
@@ -207,6 +220,8 @@ export function visualSpecPrompt(spec: VisualSpec): string {
         ? undescribed
             ? `The user selected a custom style without a description. Read .easymint/design/showcase.html AND showcase-mobile.html only as a neutral scaffold. Do not present the included ${spec.selection.styleId} scene as the chosen direction; confirm the intended direction before inventing a theme.`
             : `This is a brief-driven project. The user brief is the primary direction; the included ${spec.selection.styleId} scene is a neutral base for structure, component states and implementation patterns, not the user's selected style. Read .easymint/design/showcase.html AND showcase-mobile.html as that base, then adapt composition, typography, materials and controls to the brief. Never present the base scene as the chosen direction.`
+        : spec.selection.styleId === 'liquid-glass'
+            ? `For Liquid Glass, use the selected showcase.html and showcase-mobile.html as visual and interaction references. WebGL 2 is the browser implementation. For Android apps start with EasyMint Android MintLens in PORTING.md and native-tokens.json. Request set_project_design(output: liquid-kit) for the native source and the full guide. Keep browser capture code out of the native UI.`
         : `The primary reference is the actual selected scene in .easymint/design/showcase.html AND showcase-mobile.html. Inspect its body, relevant data-style/scene CSS in components.css and handlers in runtime.js before designing. For large files inspect relevant ranges; a truncated read is incomplete. Reuse this actual composition, characteristic materials and useful controls in prototype AND implementation. Adapt the functions to the user's task; do not build the demo's business unnecessarily, do not recreate a generic component catalogue, and do not reduce style selection to a palette swap.`;
-    return `Project visual contract v${spec.schemaVersion}, pack ${spec.packVersion}: ${spec.selection.styleId}; palette ${spec.selection.palette}; effect ${spec.selection.effect}. Read .easymint/design/visual-spec.json, .easymint/design/DESIGN.md and .easymint/design/scene-contract.json when present. ${reference} ${brief ? "Reuse only blocks and runtime needed by the brief; base composition, materials and motion are optional. Preserve licenses for reused source." : "Keep the marked theme/component/runtime blocks or import the provided files; preserve source licenses."} To export a self-contained scene use set_project_design(output: export-web or export-mobile). Request an individual compatibility layout or gallery via its output name only when needed; the old templates/ and gallery.html are compatibility starters only; use them as a fallback for older packs without a scene, not as the visual direction. For difficult effects, compare runnable licensed implementations on the same background, size and state; preserve the accepted baseline and verify the actual rendered result. For native targets read native-tokens.json and PORTING.md and implement the same visual roles in the real target toolkit. The HTML showcase is a visual and interaction reference, not a native implementation; do not claim parity without a real native preview. Change direction through set_project_design while preserving user content and edits.${brief && !undescribed ? ` User visual brief: ${brief}` : ''}`;
+    return `Project visual contract v${spec.schemaVersion}, pack ${spec.packVersion}: ${spec.selection.styleId}; palette ${spec.selection.palette}; effect ${spec.selection.effect}. Read .easymint/design/visual-spec.json, .easymint/design/DESIGN.md and .easymint/design/scene-contract.json when present. ${reference} ${brief ? "Reuse only blocks and runtime needed by the brief; base composition, materials and motion are optional. Preserve licenses for reused source." : spec.selection.styleId==='liquid-glass' ? "For HTML keep theme.css, components.css and runtime.js together. Retain source licenses on every platform." : "Keep the marked theme/component/runtime blocks or import the provided files; preserve source licenses."} To export a self-contained scene use set_project_design(output: export-web or export-mobile). Request an individual compatibility layout or gallery via its output name only when needed; the old templates/ and gallery.html are compatibility starters only; use them as a fallback for older packs without a scene, not as the visual direction. For difficult effects, compare runnable licensed implementations on the same background, size and state; preserve the accepted baseline and verify the actual rendered result. For native targets read native-tokens.json and PORTING.md and implement the same visual roles in the real target toolkit. The HTML showcase is a visual and interaction reference, not a native implementation; do not claim parity without a real native preview. Change direction through set_project_design while preserving user content and edits.${brief && !undescribed ? ` User visual brief: ${brief}` : ''}`;
 }

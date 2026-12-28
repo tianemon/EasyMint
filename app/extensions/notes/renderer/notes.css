@@ -1,0 +1,67 @@
+.pp-root[data-look] .pp-list {
+  container: note-list / inline-size;
+  gap: 0;
+  padding: 0;
+}
+.pp-root[data-look] .pp-list .life-heading { padding-inline: var(--page-inset); }
+.pp-root .note-tags { padding: 3px var(--page-inset) 9px; gap: 5px; }
+.pp-root .note-tags button { font-size: 13px; }
+.pp-root[data-look] .pp-list .pp-search {
+  margin: 3px var(--page-inset) 10px;
+  background: var(--pp-soft);
+  padding: 2px 7px 2px 13px;
+}
+.pp-root[data-look] .pp-list .pp-search input { padding:7px 0; background:transparent }
+.note-items { padding: 0 var(--page-inset) 12px; }
+.note-strip { flex: none; min-width: 0 }
+.note-strip h2 { display: flex; align-items: center; gap: 6px; color: var(--pp-sub); font-size: 12px; line-height: 1.5; font-weight: 620; padding: 12px 1px 6px }
+.note-strip:not(:first-child) h2 { margin-top: 8px }
+.pp-root[data-look] .note-strip .pp-list-row {
+  width: 100%; min-height: 66px; padding: 12px 4px; gap:14px; align-items:center;
+  display: flex; flex-direction:row; background:transparent;
+}
+.pp-root .note-strip .pp-list-row:focus-visible, .pp-root[data-look] .note-strip .pp-list-row[aria-current=true] {background: var(--pp-tint)}
+.note-copy {display:flex;flex-direction:column;min-width:0;flex:1;gap:6px;}
+.note-copy strong { display:block; font-size:16px; line-height:1.4; color:var(--pp-fg); font-weight:640;overflow:hidden;white-space:nowrap;text-overflow:ellipsis }
+.note-copy .pp-clamp {display:block;white-space:nowrap;text-overflow:ellipsis;line-height:1.55;font-size:14px;font-weight:400}
+.note-meta{display:flex;align-items:center;flex-wrap:wrap;gap:3px 12px;font-weight:400;color:var(--pp-sub)}
+.note-meta span {max-width:100%;display:inline-flex;align-items:center;gap:4px;overflow-wrap:anywhere}
+.note-meta span:first-of-type {max-width:55%;overflow:hidden;text-overflow:ellipsis;display:block;white-space:nowrap}
+.note-meta svg {vertical-align:middle;margin-inline-end:3px}
+.life-cover {display:block;flex:none;width:30%;max-width:144px}
+.life-cover img {width:100%;aspect-ratio:1.13;object-fit:cover;border-radius:var(--pp-radius);display:block}
+.life-cover:empty{width:0}
+.pp-root[data-look]:not([data-look=mono]) .note-strip[data-pinned=true] .pp-list-row {
+  padding:0;display:flex;gap:0;align-items:stretch;flex-direction:column-reverse;overflow:hidden;
+  background:var(--pp-panel);margin:4px 0;
+}
+.note-strip[data-pinned=true] .life-cover {order:0}
+.pp-root[data-look]:not([data-look=mono]) .note-strip[data-pinned=true] .note-copy {padding:13px 16px 14px}
+.pp-root[data-look]:not([data-look=mono]) .note-strip[data-pinned=true] .life-cover {width:100%;max-width:none}
+.pp-root[data-look]:not([data-look=mono]) .note-strip[data-pinned=true] .life-cover img{aspect-ratio:2.75;max-height:210px;border-radius:0}
+.pp-root[data-look=cream] .note-strip[data-pinned=true] button {box-shadow:0 6px 18px #6a431309}
+.pp-root[data-look=air] .note-strip:not([data-pinned=true]) .pp-list-row {padding-inline:13px;background:var(--pp-panel);margin-bottom:4px}
+.pp-root[data-look] .note-strip .pp-list-row:is(:focus-visible,[aria-current=true]) .note-copy strong{color:var(--pp-tone)}
+.pp-root[data-look] .note-strip .pp-list-row:is(:focus-visible,[aria-current=true]) {box-shadow:inset 0 0 0 999px color-mix(in srgb,var(--pp-tone) 9%,transparent)}
+@media(hover:hover) {
+  .pp-root[data-look] .note-strip .pp-list-row:hover {box-shadow:inset 0 0 0 999px color-mix(in srgb,var(--pp-tone) 7%,transparent)}
+}
+@container pages (min-width:700px) {
+  .pp-root[data-look] .pp-notes[data-open="true"] .pp-list{flex:0 0 clamp(302px,34%,400px)}
+  .pp-root[data-look] .pp-notes[data-open="false"] .pp-list{width:100%;max-width:810px}
+  .pp-root[data-look] .pp-notes .pp-editor { background:var(--pp-paper);margin:12px 16px 16px 2px;box-shadow:0 10px 32px #1828270c }
+}
+@container note-list (max-width:415px) {
+  .pp-root[data-look] .pp-list .life-heading { padding:12px 16px 8px;gap:2px }
+  .pp-list .life-heading h1{font-size:22px}
+  .pp-list .life-quick-mode {display:none}
+  .pp-list .note-items, .pp-root .pp-list .note-tags, .pp-list .life-dock {padding-inline:16px}
+  .pp-list .pp-search {margin-inline:16px}
+  .pp-root .pp-list .life-dock button {padding-inline:13px}
+  .pp-root .pp-list .note-tags button {padding-inline:10px}
+}
+@container note-list (max-width:335px) {
+  .pp-list .life-actions {gap:0}
+  .pp-list .life-heading h1{font-size:20px}
+  .pp-root .pp-list .life-dock button {padding-inline:11px;min-height:43px}
+}

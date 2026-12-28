@@ -12,7 +12,9 @@
 
 ## Projects, prototypes and collaboration
 
-Describe an idea, use the creation guide to set the scope, feature list, UI direction and delivery preferences, or open an existing folder. For UI work, try a clickable prototype before committing to an implementation. Static prototype URLs work locally while EasyMint is running; they are not deployment URLs.
+Choose **New project** in the project menu. Quick start needs only a name and location. Guided setup helps you describe features, design and delivery preferences. Its six references stay in the original setup conversation. Try a prototype, change your mind or rework any part whenever useful. Static prototype links work locally while EasyMint is running.
+
+Use **Working directories** in the project menu to add folders shared by all chats in this project. Commands start in the main folder. Removing a folder keeps its files.
 
 Mint can delegate implementation, verification or research to subagents. Open the subagent list at the top right of project chat to read a transcript, ask a follow-up or attach files. Old Builder, Evaluator and Research transcripts remain readable; delegate again from the original project conversation to continue their work. Review each turn's file diffs, open project files and preview HTML or diagrams in chat. The workspace supports multiple windows and conversations, archives, file browsing, project and conversation migration, and collapsible pinned notes. Ask Mint to run project scripts in chat. Open the background command indicator in the composer to view output or stop a command.
 
@@ -25,9 +27,20 @@ Both development conversations and MiBo support one-time or recurring reminders,
 - **Image generation and automatic routing:** Configure a native image model, or a planning and execution model pair, in settings. Image calls may be billed separately. Select `easymint-auto` after configuring routing; model switches can affect cache hits.
 - **Web search and page fetches:** Configure search and fetching separately in model settings. Search supports Tavily, DeepSeek, Baidu Qianfan and Volcengine Doubao; fetching can use Tavily, DeepSeek or Doubao, or be turned off. For fees and free allowances, see [Tavily](https://docs.tavily.com/documentation/api-credits), [DeepSeek](https://api-docs.deepseek.com/zh-cn/guides/search/), [Baidu Qianfan](https://cloud.baidu.com/doc/qianfan-api/s/Jmwbl4qxs), and [Volcengine Doubao](https://docs.volcengine.com/docs/networked-search/networked-search?lang=zh).
 
+## Import from Pi
+
+During onboarding or under **Settings → General → Native pi settings**, detect local Pi settings or choose a Pi `agent` folder. Select the items and review the plan before applying it. EasyMint copies data and leaves the source unchanged. Only import trusted settings. Enabled MCP servers may start local programs when reloaded.
+
+- Expand a provider to choose models. Identical configurations can be reused. Conflicts are skipped by default. Check the endpoint and account before replacing a provider. Some custom providers can be saved under another name. MCP sign-in requires separate authorization.
+- Relocate moved folders in **Projects**. If you use a custom session folder, select it separately. Filter sessions by project, name or date and select the matching new items. Identical sessions are skipped. An extended or divergent history can be saved as a separate copy.
+- Skills, Pi extensions and prompts are optional. Copying extension source does not grant execution approval or install dependencies. Prompts become inactive collaboration modes. EasyMint retains its own permissions and startup tools.
+- You can revise the selection before applying. Review the plan again if files change. Results include the backup location, current model and outstanding issues. File checks do not verify online sign-in or model requests.
+
 ## Skills, MCP and memory
 
-- EasyMint can discover Claude Code, Codex and project-level Agent Skills. Project skills take precedence when names match. Installing a skill copies its files without running repository scripts; check the source and instructions before using it.
+- Choose professional skills in **Settings → Plugins → Skills**. New installations start with presets and external discovery off. Upgrades keep previous preferences. Restoring defaults preserves skills you installed or created.
+- Discover Claude Code, Codex, Pi and GitHub skills and enable them by source. Check which version takes precedence when names match. Use `/skill:name` for manual skills. Installation copies files without running repository scripts.
+- Ask Mint how to use a feature or where to find it. Mint can consult the [built-in handbook](../resources/prompts/easymint-handbook/index.md).
 - MCP tools can be connected. Native Pi extensions run in-process and only load in explicitly authorized full-access sessions. They do not run in the ordinary tool sandbox.
 - Ask Mint to remember, correct or forget information. Global memory is stored in Markdown, and project memory stays with the project. MiBo has its own memory and follow-up settings.
 

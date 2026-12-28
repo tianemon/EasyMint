@@ -302,6 +302,21 @@ it("freezes a draft selection while creation is pending, unlocks on failure, and
  expect(current.editable).toBe(false);await act(async()=>current.cancelCreation());expect(current.editable).toBe(false);
 });
 
+it("keeps restore and save directly below the development rules inside the editable form", async () => {
+  const restoreMain = vi.fn(async () => config);
+  window.electronAPI.conversation.restoreMain = restoreMain;
+  await act(async () => root.render(createElement(SettingsDialog,{open:true,initialTab:"agent",onClose:()=>{}})));
+  const form=host.querySelector<HTMLFormElement>('form[aria-label="开发对话"]')!;
+  const rules=form.querySelector(".em-agent-rules")!;
+  const actions=form.querySelector(".em-agent-profile-actions")!;
+  expect(rules.nextElementSibling).toBe(actions);
+  expect(actions.closest("form")).toBe(form);
+  await act(async()=>actions.querySelector<HTMLButtonElement>('button[type="submit"]')!.click());
+  expect(saveMain).toHaveBeenCalledOnce();
+  await act(async()=>actions.querySelector<HTMLButtonElement>('button[type="button"]')!.click());
+  expect(restoreMain).toHaveBeenCalledOnce();
+});
+
 it("keeps the inline profile mounted while saving and releases settings navigation after failure",async()=>{
  let fail!:(error:Error)=>void;saveMain.mockImplementationOnce(()=>new Promise((_done,reject)=>{fail=reject;}));
  const close=vi.fn();await act(async()=>root.render(createElement(SettingsDialog,{open:true,initialTab:'agent',onClose:close})));

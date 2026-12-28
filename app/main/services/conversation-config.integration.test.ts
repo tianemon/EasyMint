@@ -127,7 +127,7 @@ it("refreshes role settings through the real SDK while retaining the creation-ti
   fs.mkdirSync(path.join(root, "agent"));
   const selected = [UI_DESIGN_MODE_ID, DOMAIN_GUIDANCE_MODE_ID];
   const requests: Context[] = [];
-  faux.setResponses(Array.from({ length: 5 }, () => context => {
+  faux.setResponses(Array.from({ length: 8 }, () => context => {
     requests.push(structuredClone(context));
     return fauxAssistantMessage("done");
   }));
@@ -184,6 +184,19 @@ it("refreshes role settings through the real SDK while retaining the creation-ti
   expect(session.sessionId).toBe(originalId);
   await session.prompt("fifth");
   expect(JSON.stringify(requests[4].messages.at(-1))).toContain("fifth");
+  const { setWorkspaceLookup } = await import("./workspace-paths");
+  try {
+    setWorkspaceLookup(() => [{ id: "extra", cwd: "/sample/mobile" }]);
+    await session.prompt("sixth");
+    expect(settings(5)).toEqual({ 附加工作目录: JSON.stringify(["/sample/mobile"]) });
+    await session.prompt("seventh");
+    expect(JSON.stringify(requests[6].messages.at(-1))).toContain("seventh");
+    setWorkspaceLookup(() => []);
+    await session.prompt("eighth");
+    expect(settings(7)).toEqual({ 附加工作目录: "[]" });
+    expect(requests[7].messages.slice(0, requests[4].messages.length)).toEqual(requests[4].messages);
+    expect(getCurrentSystemPrompt(requests[7].messages)).toBe(getCurrentSystemPrompt(requests[4].messages));
+  } finally { setWorkspaceLookup(() => []); }
   const { getSessionMessages } = await import("./session-service");
   const history = JSON.stringify(await getSessionMessages(originalId, root));
   expect(history).toContain("fifth");
@@ -262,3 +275,111 @@ it("journals one initial memory snapshot across tool calls, follow-ups and resum
   await session.prompt("five");
   expect(snapshots[5].join("")).not.toMatch(/DIFFERENT_REVISION|MEMORY_SNAPSHOT_TEST/);
 });
+
+it.each([false,true])("keeps the Pi memory slot at its original position across a different machine cache state (warm at creation: %s)",async warm=>{
+  const runtime=await ModelRuntime.create({modelsPath:null,authPath:path.join(root,"auth.json"),allowModelNetwork:false});
+  const fake=fauxProvider({provider:"memory-env-fixture",models:[{id:"local"}],tokensPerSecond:0});
+  runtime.registerNativeProvider(fake.provider);
+  await runtime.refresh({allowNetwork:false});
+  vi.mocked((await import("./pi-init")).getModelRuntime).mockResolvedValue(runtime);
+  const {createPiSession,resumePiSession,disposePiSession}=await import("./pi-session");
+  const {Store}=await import("./store");
+  const {MemoryService}=await import("./memory/service");
+  const {MachineEnvironment}=await import("./memory/machine-environment");
+  const store=new Store(root);
+  const cwd=path.join(root,"workspace");
+  fs.mkdirSync(cwd);
+  fs.writeFileSync(path.join(cwd,"notes.txt"),"project");
+  let finish!:()=>void;
+  const gate=new Promise<string>(resolve=>{finish=()=>resolve("23.42.17")});
+  const machine=()=>new MachineEnvironment(()=>({
+    platform:"darwin",arch:"arm64",run:command=>command==="pnpm -v"?gate:null,
+  }));
+  const make=(environment:InstanceType<typeof MachineEnvironment>)=>new MemoryService(store,{
+    owner:"desktop", environment, busy:()=>false, getBackend:async()=>{throw Error("offline");},
+  });
+  const captures:string[][]=[];
+  const env=machine();
+  let memory=make(env);
+  const options={cwd,store,model:fake.getModel(),permissionMode:"standard",agentDir:path.join(root,"agent"),
+    systemPrompt:"Environment test",canUseTool:async()=>({behavior:"allow" as const}),
+    getMemoryReference:(prompt:string,revision?:string)=>memory.reference({
+      sessionId:session!.sessionId, projectPath:cwd,entries:session!.sessionManager.getEntries(),
+    },prompt,revision)};
+  fake.setResponses(Array.from({length:3},()=>ctx=>{
+    captures.push(ctx.messages.map(m=>JSON.stringify(m)));return fauxAssistantMessage("ok");
+  }));
+  try{
+    const pending=env.read().pending;
+    if(warm){finish();await pending;}
+    session=await createPiSession(options);
+    await session.prompt("先检查现有的项目");
+    finish();await pending;
+    await session.prompt("还有一处也一起看看");
+    const file=session.sessionFile!;
+    expect(fs.readFileSync(file,"utf8")).not.toContain("23.42.17");
+    await disposePiSession(session);
+    await memory.close();
+    const replacement=machine();
+    memory=make(replacement);
+    if(!warm)await replacement.read().pending;
+    session=await resumePiSession({...options,resumeSessionFile:file});
+    await session.prompt("接着之前的工作");
+    const original=captures[0].findIndex(v=>v.includes("## 本机"));
+    expect(original).toBeGreaterThan(-1);
+    expect(captures[0][original].includes("23.42.17")).toBe(warm);
+    for(const ctx of captures){
+      expect(ctx.filter(v=>v.includes("## 本机"))).toHaveLength(1);
+      expect(ctx[original]).toBe(captures[0][original]);
+    }
+    expect(captures).toHaveLength(3);
+  }finally{finish();await memory.close()}
+});
+
+it("scopes creation references to the originating SDK branch and preserves user-only skills", async () => {
+  const runtime = await ModelRuntime.create({ modelsPath: null, authPath: path.join(root, "auth.json"), allowModelNetwork: false });
+  const faux = fauxProvider({ provider: "guidance-fixture", models: [{ id: "fixture" }], tokensPerSecond: 0 });
+  runtime.registerNativeProvider(faux.provider);
+  await runtime.refresh({allowNetwork:false});
+  vi.mocked((await import("./pi-init")).getModelRuntime).mockResolvedValue(runtime);
+  const { Store } = await import("./store");
+  const { createPiSession, disposePiSession, resumePiSession } = await import("./pi-session");
+  const { systemMessage, buildInitTriggerPrompt } = await import("../../shared/prompts");
+  const { createSkillTool } = await import("./tools/skill-tool");
+  const requests: Context[] = [];
+  faux.setResponses(Array.from({length:4},()=>ctx=>{
+    requests.push(structuredClone(ctx));
+    return fauxAssistantMessage("done");
+  }));
+  const manual = path.join(root, "skills", "manual");
+  fs.mkdirSync(manual,{recursive:true});
+  fs.writeFileSync(path.join(manual,"SKILL.md"),"---\nname: manual\ndescription: manual-only-test\ndisable-model-invocation: true\n---\nPRIVATE_MANUAL_BODY");
+  const tool=await createSkillTool(root);
+  const opts = {cwd:root, agentDir:path.join(root,"agent"),store:new Store(root),
+    model:runtime.getModel("guidance-fixture","fixture")!,systemPrompt:"MINT_FIXTURE", extraTools:[tool]};
+  const guides=()=>session!.resourceLoader.getSkills().skills.filter(s=>s.name.startsWith("creation-"));
+  session=await createPiSession({...opts,creationKind:"project-created"});
+  expect(guides()).toHaveLength(6);
+  await session.sendCustomMessage(systemMessage("project-created",buildInitTriggerPrompt(root,"做个菜单","")),{triggerTurn:true});
+  expect(JSON.stringify(requests[0].messages)).toContain("<name>creation-guide</name>");
+  expect(JSON.stringify(requests[0].messages)).not.toMatch(/manual-only-test|PRIVATE_MANUAL_BODY|七道 Gate/);
+  const resumeSessionFile=session.sessionManager.getSessionFile()!;
+  await disposePiSession(session);
+  session=await resumePiSession({...opts,resumeSessionFile});
+  expect(guides()).toHaveLength(6);
+  const restoredCtx = {sessionManager:session.sessionManager} as unknown as Parameters<typeof tool.execute>[4];
+  expect(JSON.stringify(await tool.execute("load",{name:"creation-guide"},undefined,undefined,restoredCtx))).toContain("一起尝试和调整");
+  await session.prompt("换个办法，把菜单改回上一版");
+  await disposePiSession(session);
+  session=await createPiSession(opts);
+  expect(guides()).toHaveLength(0);
+  await session.prompt("普通新会话，帮我做一个项目");
+  expect(JSON.stringify(requests[2].messages)).not.toMatch(/creation-guide|creation-flow-|PRIVATE_MANUAL_BODY/);
+  const ctx={sessionManager:session.sessionManager} as unknown as Parameters<typeof tool.execute>[4];
+  expect(JSON.stringify(await tool.execute("x",{name:"manual"},undefined,undefined,ctx))).not.toContain("PRIVATE_MANUAL_BODY");
+  expect(JSON.stringify(await tool.execute("old",{name:"easymint-guide"},undefined,undefined,ctx))).toContain("EasyMint 使用说明");
+  expect(JSON.stringify(await tool.execute("old",{name:"mibo-setup"},undefined,undefined,ctx))).toContain("配置 MiBo");
+  expect(JSON.stringify(await tool.execute("absent",{name:"creation-guide"},undefined,undefined,ctx))).not.toContain("一起尝试和调整");
+  await session.prompt("/skill:manual");
+  expect(JSON.stringify(requests[3].messages)).toContain("PRIVATE_MANUAL_BODY");
+},20000);

@@ -57,6 +57,19 @@ it("checks personal default delivery with no project and returns the saved path"
   expect(fs.readFileSync(saved.path,"utf8")).toBe("meeting fixture");
 });
 
+it.each(["poster.SVG","index.html","report.geojson","README"])("keeps the private attachment name and verifies appends for %s",async name=>{
+  const tool=await createBotFileTool({owner:"fixture",inputs,pairedHost:true,project:async()=>project,writable:vi.fn()});
+  const write=(action:string,content:string)=>tool.execute(randomUUID(),{action,content,path:name,destination:"host"},undefined,undefined,{} as never);
+  const first=await write("create","图层");
+  const {path:file}=JSON.parse((first.content[0] as {text:string}).text);
+  expect(path.basename(file)).toBe(name);
+  await write("append","一");
+  expect(fs.readFileSync(file,"utf8")).toBe("图层一");
+  fs.writeFileSync(file,"外部修改");
+  await expect(write("append","二")).rejects.toThrow("内容已变化");
+  expect(fs.readFileSync(file,"utf8")).toBe("外部修改");
+});
+
 it("allows a retry after a proved no-write failure and deduplicates the completed append", () => {
   const save = () => saveDelivery(inputs,"fixture",1,project,"notes.md","append"," addition");
   expect(save).toThrow(FileNotWrittenError);
@@ -92,17 +105,17 @@ it("uses the structured project target, never a project guessed from the latest 
 });
 
 it.each([
-  "给我一份能下载的会议要点",
-  "把刚才的内容做成附件发来",
-  "就按刚才说的办",
-  "这个 notes.md 就用前面的内容吧",
-])("creates a new delivery from model-resolved intent without latest-message keywords: %s", async user => {
+  ["会议要点.md", "# 会议要点\n周五回访。"],
+  ["notes.md", "context-resolved content"],
+  ["图案.svg", '<svg xmlns="http://www.w3.org/2000/svg"><circle r="8"/></svg>'],
+  ["清单.json", JSON.stringify({ items: ["🍊", "咖啡"] })],
+])("preserves the name and UTF-8 bytes of a private delivery through publication: %s", async (name, content) => {
   const locate = vi.fn(async () => project);
   const writable = vi.fn();
   const tool = await createBotFileTool({owner:"fixture",inputs,project:locate,writable});
-  const result = await tool.execute("fixture",{action:"create",path:"notes.md",content:"context-resolved content"},undefined,undefined,{} as never);
+  const result = await tool.execute("fixture",{action:"create",path:name,content},undefined,undefined,{} as never);
   const saved = JSON.parse((result.content[0] as {text:string}).text);
-  expect(fs.readFileSync(saved.path,"utf8")).toBe("context-resolved content");
+  expect(fs.readFileSync(saved.path,"utf8")).toBe(content);
   expect(inputs.deliveredFiles("fixture",1)).toHaveLength(1);
   expect(writable).toHaveBeenCalledWith(undefined,saved.path,true);
   expect(locate).not.toHaveBeenCalled();
@@ -110,10 +123,11 @@ it.each([
   // by send_file(fileId), so successful creation is also deliverable.
   const source = await openMiBoReceiptFile(inputs.deliveredFile(saved.id)!);
   const store = new MiBoFileStore(path.join(directory,"host-files"));
-  const receipt = await store.receive({id:randomUUID(),owner:"fixture",name:"notes.md"},source.handle.createReadStream());
+  const receipt = await store.receive({id:randomUUID(),owner:"fixture",name:path.basename(saved.path)},source.handle.createReadStream());
+  expect(receipt).toMatchObject({name, size:Buffer.byteLength(content)});
   const published = inputs.registerFile(receipt);
   expect(published).toBe(receipt.id);
-  expect(fs.readFileSync(store.get(receipt.id)!.path,"utf8")).toBe("context-resolved content");
+  expect(fs.readFileSync(store.get(receipt.id)!.path,"utf8")).toBe(content);
 });
 
 it("keeps write capability enforcement for contextual new deliveries", async () => {

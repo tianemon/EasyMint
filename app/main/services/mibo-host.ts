@@ -24,8 +24,8 @@ import { atomicWrite, lockMiBoRuntimeDirectory } from "./native-config-storage";
 import { resolveMintBotModel } from "./mintbot-model";
 import { mintBotProfileStore } from "./mintbot-profile";
 import { ScheduledTasks } from "./schedule/service";
-import { scheduledInstruction } from "./schedule/conversation";
 import { runIndependentScheduledSession } from "./schedule/agent";
+import { scheduledInstruction } from "./schedule/conversation";
 import { bindProjectDirectory } from "./project-directory";
 import { MiBoLink, loopback, miboError } from "./mibo-link";
 import { miBoDeviceGrants } from "./mibo-device-grants";
@@ -150,6 +150,7 @@ export async function startMiBoHost(root: string, options: HostOptions) {
   const routes = new Map<string, (event: Electron.IpcMainInvokeEvent, ...args: unknown[]) => unknown>();
 
   async function invoke(method: string, args: unknown[], clientId?: string): Promise<unknown> {
+    if(method==="plugins"&&(!clientId||!link||!link.access(clientId)?.manage||z.object({instanceId:z.uuid()}).parse(args[0]).instanceId!==link.instanceId))throw Error("请从当前主机管理设备操作。");
     if (method === "set-extension") {
       const input = z.object({ instanceId: z.uuid(), id: z.enum(featureIds), enabled: z.boolean() }).strict().parse(args[0]);
       if (!clientId || !link || input.instanceId !== link.instanceId || !link.access(clientId)?.manage)
@@ -242,6 +243,7 @@ export async function startMiBoHost(root: string, options: HostOptions) {
     const webStore = options.bootstrap === "true" ? new Store(botRoot) : store;
     (await import("./api-clients")).setMiBoWebSettingsRoot(webStore.getDataDir());
     const hostWeb = miBoWebSettings(webStore, gateway.instanceId);
+    const fileLinks=gateway.configureFileLinks(process.env.EASYMINT_MIBO_SHARE_ORIGIN,()=>runtime?.chatGeneration());
     routes.set("mintbot:host-web-settings", () => hostWeb.read());
     routes.set("mintbot:save-host-web-settings", async (event, input) => {
       const { miboClientId } = event as unknown as { miboClientId?: string };
@@ -348,6 +350,11 @@ export async function startMiBoHost(root: string, options: HostOptions) {
     };
     const device: MintBotDevice = {
       projectHistory, projectSessions,
+      projectControls(project,command,signal){
+        const target=splitMiBoProject(project)??(desktopOwner?{deviceId:desktopOwner.deviceId,projectId:project}:undefined);
+        if(!target)throw Error("请选择已配对电脑上的项目");
+        return gateway.request(target.deviceId,"project-controls",{projectId:target.projectId,command},signal);
+      },
       runCommand:(deviceId,payload,signal)=>gateway.deviceCommand(deviceId,payload,signal),
       readStatus:(deviceId,signal)=>gateway.deviceStatus(deviceId,{},signal),
       writeDocument:(deviceId,payload,signal)=>gateway.request(deviceId,"ordinary-file-write",payload,signal),
@@ -399,12 +406,12 @@ export async function startMiBoHost(root: string, options: HostOptions) {
     const timer = schedules = new ScheduledTasks({
       file: path.join(root, "scheduled-tasks", "schedules.sqlite"), owner: "mibo",
       workspace: (_project, target) => target?.kind === "development" && !splitMiBoProject(target.projectId ?? "")
-        ? bindProjectDirectory(target.cwd) : workspace,
+        ? bindProjectDirectory(target.cwd) : bindProjectDirectory(botRoot),
       interruption(origin) {
         const clientId = runtime?.requestClient(origin?.requestId);
         if (clientId && !gateway.access(clientId)?.projects) return "发起设备已解除配对或失去项目操作权限。";
       },
-      async execute(task, run, validate, previousSession) {
+      async execute(task, run, validate) {
         if (!enabled("schedule")) return { text: "定时任务能力已关闭。", interrupted: true };
         const target = task.sessionTarget;
         if (target?.kind === "mintbot") {
@@ -434,7 +441,11 @@ export async function startMiBoHost(root: string, options: HostOptions) {
           }
         }
         if (target?.kind === "development") return { text: "请在 MiBo 中重新绑定该计划的开发会话与设备。", failed: true };
-        return runIndependentScheduledSession(store,path.join(root,"scheduled-tasks"),task,run,validate,previousSession,()=>enabled("web"));
+        if (!target && task.kind === "agent" && task.newSession) {
+          // 旧计划每次独立运行，仍由 validate 核对原工作区身份。
+          return runIndependentScheduledSession(store, path.join(root, "scheduled-tasks"), task, run, validate, undefined, () => enabled("web"));
+        }
+        return {text:"计划缺少所属的 MiBo 会话，无法确认来源。",interrupted:true};
       },
       notify(notice, publication) {
         if (publication) gateway.notifyMessage(publication);
@@ -464,7 +475,13 @@ export async function startMiBoHost(root: string, options: HostOptions) {
     const coordinator = new SessionCoordinator(projects, serviceAgents);
     lifecycle = registerBotHost(botRoot, host => {
       runtime = createBotRuntime(host, store, coordinator, projects, serviceAgents, "", "", device, timer, {
-        imageStore: images.current, channels: connections, enabled, usage, hostRuntime, emit: (channel, value) => gateway.emit(channel, value),
+        // Internal owner turn only. Client RPC still requires its own paired-device grant.
+        async setExtension(id,active,check){
+          check();
+          await invoke("config",[{capabilities:{[id]:active}}]);
+          return enabled(id);
+        },
+        fileLinks,imageStore: images.current, channels: connections, enabled, usage, hostRuntime, emit: (channel, value) => gateway.emit(channel, value),
         notifyMessage: id => gateway.notifyMessage(id),
         sendPet: (client,payload,signal)=>payload.ticket.phone?gateway.performMobilePet(client,payload,signal):gateway.performDesktopPet(client,payload,signal),
         devices: {

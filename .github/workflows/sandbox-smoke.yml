@@ -1,11 +1,15 @@
 name: sandbox-smoke
 
-# srt 沙盒跨平台冒烟（手动触发）：验证 Linux/Windows 上沙盒能真实初始化并执行命令。
-# Linux job 先装系统依赖（bwrap/socat/rg）；Windows job 先跑一次性安装（runner 为管理员上下文）。
-# 本地（macOS）无法验证的平台行为以此为准。
-
 on:
   workflow_dispatch:
+    inputs:
+      legacy_acl:
+        description: Also exercise the retired Windows ACL backend on a disposable runner
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
 
 jobs:
   linux:
@@ -45,7 +49,22 @@ jobs:
         run: node scripts/ci-sandbox-smoke.mjs --expect-blocked
 
   windows:
-    name: Windows 沙盒冒烟
+    name: Windows standard mode (MXC)
+    runs-on: windows-latest
+    env:
+      npm_config_registry: https://registry.npmjs.org/
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-node@v6
+        with:
+          # MXC native stdio needs Node >=24.21 within 24.x. Match Electron.
+          node-version: '24.22.1'
+      - run: npm ci
+      - run: node scripts/ci-windows-mxc.cjs
+
+  windows-legacy:
+    if: inputs.legacy_acl
+    name: Legacy Windows SRT/ACL
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4

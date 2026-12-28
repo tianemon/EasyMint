@@ -1,7 +1,6 @@
 import { Archive, Clock, LoaderCircle, Pin } from "lucide-react";
 import { toast } from "./ui/Toast";
 import { appMessage } from "../lib/i18n";
-import { formatDate } from "../lib/locale-format";
 import { appText } from "../lib/i18n";
 import { uiText, useUiLocale } from "../lib/i18n";
 import { useState, useEffect, useCallback, useRef } from "react";
@@ -10,6 +9,7 @@ import { sessionListActions } from "../stores/session-list-actions";
 import { useDelegationStore } from "../stores/delegation-store";
 import { useTabStore } from "../stores/tab-store";
 import { Modal } from "./ui/Modal";
+import { SessionSearchDialog, type OpenSession } from "./SessionSearchDialog";
 
 
 interface SessionItem {
@@ -24,7 +24,8 @@ interface SessionItem {
 interface SessionHistoryProps {
   projectPath: string;
   activeSessionId?: string;
-  onSessionClick?: (sessionId: string) => void;
+  search?: { projectId: string; onClose: () => void };
+  onSessionClick?: OpenSession;
   onSessionDelete?: (sessionId: string) => void;
   /** 会话归档成功回调(触发归档列表刷新) */
   onArchived?: () => void;
@@ -43,12 +44,13 @@ interface ContextMenuState {
 export function SessionHistory({
   projectPath,
   activeSessionId,
+  search,
   onSessionClick,
   onSessionDelete,
   onArchived,
   refreshKey,
 }: SessionHistoryProps): JSX.Element {
-  useUiLocale();
+  const locale = useUiLocale();
   useEffect(() => {
     if (!activeSessionId) return;
     const acknowledge = () => useTabStore.getState().setSessionCompleted(activeSessionId, false);
@@ -113,7 +115,7 @@ export function SessionHistory({
 
   // Close context menu on click outside or Escape
   useEffect(() => {
-    const close = () => setMenu((m) => ({ ...m, visible: false }));
+    const close = () => setMenu((m) => m.visible ? { ...m, visible: false } : m);
     window.addEventListener("click", close);
     return () => window.removeEventListener("click", close);
   }, []);
@@ -212,8 +214,30 @@ export function SessionHistory({
   const recent = unpinned.filter((s) => s.updatedAt < todayStart && s.updatedAt >= weekAgo);
   const older = unpinned.filter((s) => s.updatedAt < weekAgo);
 
+  // Share the locale formatters across all groups, including pinned sessions.
+  const time = new Intl.DateTimeFormat(locale, { hour: "2-digit", minute: "2-digit" });
+  const date = new Intl.DateTimeFormat(locale, { month: "short", day: "numeric" });
+  const tomorrow = new Date(todayStart);
+  tomorrow.setDate(tomorrow.getDate() + 1);
+  const renderRow = (s: SessionItem) => (
+    <SessionItemRow
+      key={s.sessionId}
+      session={s}
+      stamp={(s.updatedAt >= todayStart && s.updatedAt < tomorrow.getTime() ? time : date).format(s.updatedAt)}
+      active={activeSessionId === s.sessionId}
+      editingId={editingId}
+      editTitle={editTitle}
+      onSelect={onSessionClick}
+      onContextMenu={handleContextMenu}
+      onEditTitle={setEditTitle}
+      onCommitRename={commitRename}
+      onCancelEdit={() => setEditingId(null)}
+    />
+  );
+
   return (
     <div className="flex flex-col h-full">
+      {search && <SessionSearchDialog {...search} sessions={sessions} onSelect={onSessionClick} />}
       {renameError && <p role="alert" className="px-3 py-2 text-danger text-xs">{appText(renameError)}</p>}
       {loading ? (
         <div className="flex-1 flex items-center justify-center text-text-secondary text-sm">{uiText("ui.AgentTemplateSettings.loading")}</div>
@@ -229,33 +253,25 @@ export function SessionHistory({
           {pinned.length > 0 && (
             <div>
               <div className="px-3 py-1.5 text-[length:var(--text-11)] sb-group-title font-medium">{uiText("ui.SessionHistory.pinned")}</div>
-              {pinned.map((s) => (
-                <SessionItemRow key={s.sessionId} session={s} active={activeSessionId === s.sessionId} editingId={editingId} editTitle={editTitle} onSelect={onSessionClick} onContextMenu={handleContextMenu} onEditTitle={setEditTitle} onCommitRename={commitRename} onCancelEdit={() => setEditingId(null)} />
-              ))}
+              {pinned.map(renderRow)}
             </div>
           )}
           {today.length > 0 && (
             <div>
               <div className="px-3 py-1.5 text-[length:var(--text-11)] sb-group-title font-medium">{uiText("ui.SessionHistory.today")}</div>
-              {today.map((s) => (
-                <SessionItemRow key={s.sessionId} session={s} active={activeSessionId === s.sessionId} editingId={editingId} editTitle={editTitle} onSelect={onSessionClick} onContextMenu={handleContextMenu} onEditTitle={setEditTitle} onCommitRename={commitRename} onCancelEdit={() => setEditingId(null)} />
-              ))}
+              {today.map(renderRow)}
             </div>
           )}
           {recent.length > 0 && (
             <div>
               <div className="px-3 py-1.5 text-[length:var(--text-11)] sb-group-title font-medium">{uiText("ui.SessionHistory.earlier")}</div>
-              {recent.map((s) => (
-                <SessionItemRow key={s.sessionId} session={s} active={activeSessionId === s.sessionId} editingId={editingId} editTitle={editTitle} onSelect={onSessionClick} onContextMenu={handleContextMenu} onEditTitle={setEditTitle} onCommitRename={commitRename} onCancelEdit={() => setEditingId(null)} />
-              ))}
+              {recent.map(renderRow)}
             </div>
           )}
           {older.length > 0 && (
             <div>
               <div className="px-3 py-1.5 text-[length:var(--text-11)] sb-group-title font-medium">{uiText("ui.SessionHistory.older")}</div>
-              {older.map((s) => (
-                <SessionItemRow key={s.sessionId} session={s} active={activeSessionId === s.sessionId} editingId={editingId} editTitle={editTitle} onSelect={onSessionClick} onContextMenu={handleContextMenu} onEditTitle={setEditTitle} onCommitRename={commitRename} onCancelEdit={() => setEditingId(null)} />
-              ))}
+              {older.map(renderRow)}
             </div>
           )}
         </div>
@@ -320,6 +336,7 @@ export function SessionHistory({
 
 interface RowProps {
   session: SessionItem;
+  stamp: string;
   active: boolean;
   editingId: string | null;
   editTitle: string;
@@ -330,7 +347,7 @@ interface RowProps {
   onCancelEdit: () => void;
 }
 
-function SessionItemRow({ session, active, editingId, editTitle, onSelect, onContextMenu, onEditTitle, onCommitRename, onCancelEdit }: RowProps): JSX.Element {
+function SessionItemRow({ session, stamp, active, editingId, editTitle, onSelect, onContextMenu, onEditTitle, onCommitRename, onCancelEdit }: RowProps): JSX.Element {
   const running = useTabStore(s => s.runningSessions.has(session.sessionId));
   const completed = useTabStore(s => s.completedSessions.has(session.sessionId));
   const background = useDelegationStore(s =>
@@ -372,19 +389,7 @@ function SessionItemRow({ session, active, editingId, editTitle, onSelect, onCon
           <span className="sb-session-completed" />
         </span>
       )}
-      <span className="sb-item-meta">{fmtDate(session.updatedAt)}</span>
+      <span className="sb-item-meta">{stamp}</span>
     </div>
   );
-}
-
-// ── Helpers ──
-
-function fmtDate(ts: number): string {
-  const d = new Date(ts);
-  const now = new Date();
-  if (d.toDateString() === now.toDateString()) {
-    // 今天组内直接显示时分
-    return formatDate(d, { hour: "2-digit", minute: "2-digit" });
-  }
-  return formatDate(d, { month: "short", day: "numeric" });
 }

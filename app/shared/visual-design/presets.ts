@@ -23,18 +23,18 @@ export const STYLE_PRESETS = [
     id: "minimalism", label: "ui.ProjectFormTypes.minimalism", description: "creation.style.minimalHint",
     colors: LIGHT_STYLE_COLORS,
     artwork: { color: "#e75b60", soft: "#f1f0f5", ink: "#29282f" },
-    layout: { web: "Quiet text sidebar; editorial heading; asymmetric featured project with a larger artwork column; thin rules around components rather than repeated raised cards.", mobile: "Compact branded header and concise main action; editorial project artwork before its summary; tasks then project properties; quiet persistent bottom navigation." },
+    layout: { web: "Use a narrow index in a generous margin. Align the featured text and short list on one reading axis.", mobile: "Place date and title above each entry. Keep the reading measure comfortable with a single quiet action." },
     background: "#ffffff", surface: "#ffffff", ink: "#171717", muted: "#626262", accent: LIGHT_STYLE_COLORS.accent, border: "#e5e5e5", radius: 3, font: "sans-serif", density: "spacious", sidebar: "#ffffff", texture: "none",
     recipes: { card: recipe("#ffffff", "#171717", "1px solid #e5e5e5", 4), primary: recipe("#171717", "#ffffff", "1px solid #171717", 4), secondary: recipe("#ffffff", "#171717", "1px solid #dcdcdc", 4), input: recipe("#ffffff", "#171717", "1px solid #dcdcdc", 4), menu: recipe("#f0f0f2", "#171717", "0 solid transparent", 4) },
     states: { hover: "brightness(0.94)", pressed: "none", focus: `2px solid ${LIGHT_STYLE_COLORS.focus}`, disabled: "1", error: LIGHT_STYLE_COLORS.danger },
-    rules: "Minimalism: generous whitespace, precise typography, thin rules and small corners. Editorial composition with a featured project preview, confident type scale and sparse artwork. No decorative gradients, textures or shadows in interface chrome; artwork stays flat too. Navigation uses typography and a thin indicator; inputs use quiet outlines; switches and checkboxes use simple neutral geometry and show accent only when focus needs emphasis.",
+    rules: "Use typographic contrast, a date margin and generous negative space. Keep chrome quiet, inputs lightly filled and primary actions precise. Use a brief arrival on opening a piece and leave reading text still.",
   },
   {
     summary: "creation.style.flatSummary",
     id: "flat", label: "ui.ProjectFormTypes.flatDesign", description: "creation.style.flatHint",
     colors: flatColors,
     artwork: { color: "#ed505b", soft: "#ffe4e6", ink: "#252b38" },
-    layout: { web: "Horizontal masthead navigation instead of a sidebar; bold split solid-color feature; square components and clearly aligned two-column content.", mobile: "Compact masthead, large geometric poster cover before the project summary, stacked solid-color blocks; square task rows and property fields; flat bottom navigation." },
+    layout: { web: "Pair a large flat illustration and a compact action in a solid two-colour field. Put filters next to the collection.", mobile: "Stack object, description and purchase action. Keep secondary items in a two-column shelf." },
     background: "#ffffff", surface: "#ffffff", ink: "#171717", muted: "#626262", accent: flatColors.accent, border: "#d9d9d9", radius: 0, font: "sans-serif", density: "comfortable", sidebar: "#ffffff", texture: "none",
     recipes: { card: recipe("#ffffff", "#171717", "0 solid transparent", 0), primary: recipe(flatColors.accent, "#ffffff", `2px solid ${flatColors.accent}`, 0), secondary: recipe("transparent", flatColors.accent, `2px solid ${flatColors.accent}`, 0), input: recipe("#ffffff", "#171717", "2px solid #cbcbcb", 0), menu: recipe("#e6ebff", "#2036a3", "0 solid transparent", 0) },
     states: { hover: "brightness(0.9)", pressed: "none", focus: `2px solid ${LIGHT_STYLE_COLORS.focus}`, disabled: "1", error: LIGHT_STYLE_COLORS.danger },
@@ -45,44 +45,44 @@ export const STYLE_PRESETS = [
     id: "material", label: "creation.style.material", description: "creation.style.materialHint",
     colors: materialColors,
     artwork: { color: "#4c9778", soft: "#dceee3", ink: "#194c39" },
-    layout: { web: "Compact labeled icon rail; tonal feature container with asymmetric rounded shapes; supporting surfaces grouped by role and generous pill actions.", mobile: "Compact app bar and action; artwork first in an asymmetric rounded tonal hero, then its concise summary; grouped rounded task and property containers; bottom navigation with pill selected indicators." },
+    layout: { web: "Anchor destinations in a tonal side rail. Keep topic selection close to the feed and the create action in the app bar.", mobile: "Prioritize the discussion. Place persistent navigation at the bottom. Keep filters near the feed and status visible after each tap." },
     background: "#f6f9f7", surface: "#ffffff", ink: "#262626", muted: "#626262", accent: materialColors.accent, border: "#d6e2da", radius: 20, font: "sans-serif", density: "comfortable", sidebar: "#edf4ef", texture: "none",
     recipes: { card: recipe("#ffffff", "#262626", "0 solid transparent", 20, "0 1px 3px #0000000a"), primary: recipe(materialColors.accent, "#ffffff", "0 solid transparent", 24, "0 2px 4px #2a2a2a30"), secondary: recipe(materialColors.accentSoft, materialColors.onAccentSoft, "0 solid transparent", 24), input: recipe("#e9f0eb", "#262626", "0 solid transparent", 4), menu: recipe("#edf4ef", "#194c39", "0 solid transparent", 16, "0 5px 18px #203a2929") },
     states: { hover: "brightness(0.94)", pressed: "none", focus: `2px solid ${LIGHT_STYLE_COLORS.focus}`, disabled: "1", error: LIGHT_STYLE_COLORS.danger },
-    rules: "Material Design: tonal surfaces, rounded containers, pill navigation and buttons, restrained elevation on primary content and temporary menus, a compact navigation rail with tonal selected indicators and clear state layers. Supporting settings use a tonal surface without competing elevation. Large asymmetric artwork shapes echo the pill and rounded-rectangle language. Use filled input fields with a two-pixel bottom indicator, small persistent labels, distinct filled switches and accessible focus outlines. A pressed button reduces elevation. Avoid skeuomorphic texture and glossy gradients.",
+    rules: "Use tonal layers, varied corner radii, persistent labels and selected indicators. Give a tapped destination immediate feedback, use a ripple from the touch point and keep only one creation action prominent. Match the rail and bottom destinations across widths.",
   },
   {
     summary: "creation.style.glassSummary",
     id: "glass", label: "ui.ProjectFormTypes.glassmorphism", description: "creation.style.glassHint",
     colors: DARK_STYLE_COLORS,
     artwork: { color: "#b4a3f0", soft: "#514969", ink: "#ffffff" },
-    layout: { web: "Narrow floating icon navigation; open background with a translucent project window and overlapping glass status; restrained lavender light visible behind major frosted panels.", mobile: "Compact top bar; artwork retains translucent layering; vertically stacked frosted content; stable translucent bottom navigation." },
+    layout: { web: "Set one frosted work panel and a small shortcut on a layered landscape with a separate floating rail.", mobile: "Move the rail above the workspace and fit calendar and task controls to full width. Keep the backdrop continuous." },
     background: "#1c2025", surface: "#ffffff12", ink: "#ffffff", muted: "#dedde9", accent: DARK_STYLE_COLORS.accent, border: "#ffffff38", radius: 22, font: "sans-serif", density: "comfortable", sidebar: "#ffffff0d", texture: "radial-gradient(ellipse at 88% 12%, #b4a3f07a 0%, transparent 48%), radial-gradient(ellipse at 8% 55%, #71cfbb40 0%, transparent 40%), radial-gradient(ellipse at 65% 100%, #b4a3f030 0%, transparent 48%)",
     recipes: { card: recipe("linear-gradient(145deg, #ffffff20, #ffffff08)", "#ffffff", "0 solid transparent", 22, "0 12px 28px #080c1824, inset 0 1px 0 #ffffff55, inset 1px 0 0 #ffffff20, inset 0 -1px 0 #ffffff0d"), primary: recipe("#ffffff", "#171717", "1px solid #ffffffa6", 12, "0 3px 10px #19191925"), secondary: recipe("linear-gradient(135deg, #ffffff24, #ffffff0a)", "#ffffff", "0 solid transparent", 12, "inset 0 1px 0 #ffffff65, inset 0 -1px 0 #ffffff18, 0 3px 8px #00000012"), input: recipe("#10141c35", "#ffffff", "0 solid transparent", 12, "inset 0 1px 3px #05091228, 0 1px 0 #ffffff25"), menu: recipe("linear-gradient(145deg, #ffffff12, transparent), #303647d9", "#ffffff", "0 solid transparent", 16, "0 12px 30px #080c1855, inset 0 1px 0 #ffffff80, inset 1px 0 0 #ffffff30, inset 0 -1px 0 #ffffff12") },
     states: { hover: "none", pressed: "inset 0 2px 6px #26262630", focus: `2px solid ${DARK_STYLE_COLORS.focus}`, disabled: "1", error: DARK_STYLE_COLORS.danger },
-    rules: "Glassmorphism: uniform stationary frosted panels, restrained translucent fill, fine cool edge highlights and broad soft shadows over a visible ambient composition. Frosted uses 24px backdrop blur; clear uses 4px and a lighter fill. Keep panel silhouettes stable and interaction subdued. This material does not refract or displace the background; reserve optical lenses and elastic controls for Liquid Glass. Text needs a dependable dark-tinted backing. Reuse the AURA workspace source in showcase.html and gx-* styles for this direction. Do not animate blur or blur every nested child.",
+    rules: "Glassmorphism: uniform stationary frosted panels, restrained translucent fill, fine cool edge highlights and broad soft shadows over a visible ambient composition. Dusk uses a dark tint with 24px backdrop blur. Daylight uses pale glass with 4px blur and dark ink. Keep panel silhouettes stable and interaction subdued. This material does not refract or displace the background; reserve optical lenses and elastic controls for Liquid Glass. Keep text legible against the local combination of sky and panel. Reuse the AURA workspace source in showcase.html and gx-* styles for this direction. Do not animate blur or blur every nested child.",
   },
   {
     summary: "creation.style.neumorphismSummary",
     id: "neumorphism", label: "ui.ProjectFormTypes.neumorphism", description: "creation.style.neumorphismHint",
     colors: reliefColors,
     artwork: { color: "#647fae", soft: "#e9edf3", ink: "#344667" },
-    layout: { web: "Continuous cool pale surface; recessed text navigation; broad feature paired with a raised circular progress instrument instead of a window thumbnail; tasks and fields share one light source.", mobile: "Compact header; circular progress instrument alongside concise project summary; full-width recessed fields and raised actions; anchored bottom navigation." },
+    layout: { web: "Build a control surface. Give the main rotary instrument and precise vertical sliders adjacent work areas.", mobile: "Keep the dial large. Place transport under it, then fine tuning controls, with labels for each frequency." },
     background: "#e9edf3", surface: "#e9edf3", ink: "#262626", muted: "#626262", accent: reliefColors.accent, border: "#cad2df", radius: 18, font: "sans-serif", density: "comfortable", sidebar: "#e9edf3", texture: "none",
     recipes: { card: recipe("#e9edf3", "#262626", "1px solid #ffffff40", 18, raised), primary: recipe("#e9edf3", reliefColors.accent, "1px solid #ffffff60", 12, raised), secondary: recipe("#e9edf3", "#425782", "0 solid transparent", 12, "2px 2px 5px #cbd2dd, -2px -2px 5px #ffffff"), input: recipe("#e9edf3", "#262626", "1px solid transparent", 10, inset), menu: recipe("#e9edf3", "#262626", "0 solid transparent", 12, raised) },
     states: { hover: "brightness(1.015)", pressed: inset, focus: `2px solid ${LIGHT_STYLE_COLORS.focus}`, disabled: "1", error: LIGHT_STYLE_COLORS.danger },
-    rules: "Neumorphism: one continuous cool pale surface, one top-left light source, paired neutral gray/white extrusion shadows on cards and buttons, paired inset shadows on fields and tracks. Button press and selected navigation become recessed, switch knob is raised above a recessed track. Use a raised circular progress dial as the feature visual; its center and track have distinct extrusion/inset. Preserve a visible focus ring and readable labels; no glossy gradients, leather or arbitrary colored cards.",
+    rules: "The silver or graphite control surface receives light from the upper left. Pair extrusion and inset shadows. A raised, planar control fits a recessed track. Drive the dial with the editable range and preserve a clear change in tint for keyboard focus.",
   },
   {
     summary: "creation.style.skeuomorphismSummary",
     id: "skeuomorphism", label: "ui.ProjectFormTypes.skeuomorphism", description: "creation.style.skeuomorphismHint",
     colors: paperColors,
     artwork: { color: "#b83d50", soft: "#f1f2f5", ink: "#303541" },
-    layout: { web: "Graphite bound spine with tabs, white paper content and small metal rings; serif editorial project heading, framed printed study, mechanical reminder switch, movable bookmark and tactile ink pencils.", mobile: "Pocket planner with small binder header, paper project cover before a concise summary and red index tab; ruled tasks, recessed form fields, physical bookmark and mechanical bottom navigation." },
+    layout: { web: "Bind the writing surface to a date margin. Put the reminder, ink and page controls along the edge of the paper.", mobile: "Fold the margin into a short tool strip above the page. Keep task entry and writing on one sheet." },
     background: "#f4f4f4", surface: "#ffffff", ink: "#262626", muted: "#626262", accent: paperColors.accent, border: "#b8b8b8", radius: 6, font: "Georgia, serif", density: "comfortable", sidebar: "#303030", texture: "repeating-linear-gradient(0deg, #69696907 0px, #69696907 1px, transparent 1px, transparent 4px)",
     recipes: { card: recipe("#ffffff", "#262626", "1px solid #c4c4c4", 6, "0 2px 0 #c5c5c5, 0 4px 9px #59595918, inset 0 1px 0 #ffffff"), primary: recipe("linear-gradient(#bd4354, #952c3e)", "#ffffff", "1px solid #892b3c", 6, "inset 0 1px 0 #ffffff65, 0 3px 0 #782334, 0 4px 5px #3a3a3a35"), secondary: recipe("linear-gradient(#fefefe, #d6d6d6)", "#4d4d4d", "1px solid #ababab", 6, "inset 0 1px 0 #ffffff, 0 2px 0 #ababab"), input: recipe("#fdfdfd", "#262626", "1px solid #a9a9a9", 4, "inset 0 2px 4px #59595926, 0 1px 0 #ffffff"), menu: recipe("linear-gradient(#ffffff, #edeff3)", "#303541", "0 solid transparent", 6, "0 2px 0 #b7bcc8, 0 6px 14px #30354130, inset 0 1px 0 #ffffff") },
     states: { hover: "brightness(1.04)", pressed: "inset 0 2px 5px #36363645, 0 1px 0 #444444", focus: `2px solid ${LIGHT_STYLE_COLORS.focus}`, disabled: "1", error: LIGHT_STYLE_COLORS.danger },
-    rules: "Skeuomorphism: a contemporary physical planner with restrained colored index tabs and a framed printed project preview, black fine-grain soft-touch navigation with fine stitched edges, cool white subtly ruled paper, serif headings and small metal binder details. Use beveled solid buttons with a top highlight and lower cast shadow, recessed white fields, tactile checkboxes and a mechanical sliding switch with a metallic knob. Maintain one consistent light source. The texture must remain subtle behind content; never substitute neumorphic monochrome puffs for these materials.",
+    rules: "Use warm paper, restrained grain, a visible binding, small metal rings and colored tabs. The second treatment pairs a black fine-grain soft-touch spine with a plain writing leaf and silver hardware. Line up physical functions with their location on the paper. Keep the upper edge highlighted and the lower cast shadow consistent. Reserve mechanical feedback for buttons and the reminder switch.",
   },
   ...EXTRA_STYLE_PRESETS,
 ] as const satisfies readonly StyleDefinition[];
@@ -141,12 +141,30 @@ export function resolveStylePreset(base: StylePreset, appearance: StyleAppearanc
       preset.recipes.primary.shadow = "none";
       preset.recipes.menu.shadow = "0 3px 10px #203a2918";
     }
-    if (base.id === "glass") preset.recipes.card.background = "#ffffff14";
-    if (base.id === "neumorphism") {
-      const lift = "3px 3px 7px #cbd2dd, -3px -3px 7px #ffffff";
-      const recess = "inset 2px 2px 4px #cbd2dd, inset -2px -2px 4px #ffffff";
-      for (const key of ["card", "primary", "menu"] as const) preset.recipes[key].shadow = lift;
-      preset.recipes.input.shadow = recess;
+    if (base.id === "glass" && !palette) {
+      Object.assign(preset, {tone:"light",background:"#bde5fa",surface:"#ffffff75",ink:"#163550",muted:"#34566c",accent:"#215774",sidebar:"#edf6f9"});
+      preset.colors={...LIGHT_STYLE_COLORS,accent:preset.accent,accentSoft:"#d6eef9",onAccentSoft:"#15354f"};
+      preset.artwork={color:"#70c5db",soft:"#ffdea8",ink:preset.ink};
+      preset.texture="linear-gradient(150deg,#8bc7ea66,#e1f9f5bd)";
+      preset.recipes.primary=recipe(preset.accent,"#ffffff","0 solid transparent",14);
+      for(const key of ["card","input","menu","secondary"] as const) {
+        preset.recipes[key].background=preset.surface;
+        preset.recipes[key].color=preset.ink;
+      }
+    }
+    if (base.id === "neumorphism" && !palette) {
+      const lift = "9px 10px 18px #101318b5, -7px -8px 16px #474b5478";
+      const recess = "inset 5px 6px 12px #0a0d13a8, inset -4px -4px 8px #4f535b80";
+      Object.assign(preset,{tone:"dark",background:"#292c32",surface:"#292c32",ink:"#f3f0eb",muted:"#b2b9c3",accent:"#ffbb76",sidebar:"#292c32"});
+      preset.colors={...DARK_STYLE_COLORS,accent:preset.accent,accentSoft:"#45392f",onAccentSoft:"#ffdaa2"};
+      preset.artwork={color:preset.accent,soft:"#45392f",ink:preset.ink};
+      for (const key of ["card", "primary","secondary","input","menu"] as const){
+        const item=preset.recipes[key];
+        item.shadow=key==="input"?recess:lift;
+        item.background=preset.surface;
+        item.color=key==="primary"?preset.accent:preset.ink;
+        item.border="0 solid transparent";
+      }
       preset.states.pressed = recess;
     }
     if (base.id === "skeuomorphism") {

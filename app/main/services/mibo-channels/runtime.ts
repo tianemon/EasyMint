@@ -10,7 +10,7 @@ import { groupReferenceIds } from "./group-references";
 import { groupTools, type GroupForward } from "./group-tools";
 import { loadChannelImages, unreadableChannelImage, unprocessedChannelImage } from "./images";
 import { groupId as groupIdSchema, groupPolicy, initialGroupDefaults, type ChannelConfig, type ChannelStore } from "./storage";
-import { channelImageLimit, ChannelSupersededError, type ChannelMessage, type ChannelTransport, type GroupNameLookup, type RestoreChannelReply } from "./types";
+import { channelFileName, type ChannelAttachment, channelImageLimit, ChannelSupersededError, type ChannelMessage, type ChannelTransport, type GroupNameLookup, type RestoreChannelReply } from "./types";
 
 export interface ChannelJob {
   notice: InboxRow;
@@ -18,7 +18,8 @@ export interface ChannelJob {
   images?: ImageContent[];
   signal: AbortSignal;
   history(query: string, limit: number): unknown;
-  reply(text: string, signal: AbortSignal): Promise<void>;
+  fileReplies?:boolean;
+  reply(text: string, signal: AbortSignal, file?:ChannelAttachment): Promise<void>;
   saveLocalOutput(text: string): void;
   finish(noted: boolean): void;
 }
@@ -39,6 +40,7 @@ function replyFailure(error:unknown, active:AbortSignal):string {
     case "CHANNEL_UNAVAILABLE": return "平台连接不可用，已保留原回复";
     case "WEIXIN_REPLY_BUSY": return "微信发送队列正忙，已保留原回复";
     case "WEIXIN_REPLY_UNCONFIRMED": return "微信未确认全部文字送达，已保留原回复";
+    case "CHANNEL_FILE_FAILED":return "平台未接受文件上传，请核对文件类型、大小和机器人权限。";
     case "QQ_REPLY_TOO_LONG": return "QQ 拒绝接收超过长度限制的回复，已保留完整原文";
     case "QQ_SEND_FAILED": return "QQ 未确认回复送达，已保留原回复";
     default: return "平台未确认送达，已保留原回复";
@@ -52,10 +54,30 @@ export class ChannelRuntime {
   private groupNameRequests = 0;
   private readonly groupNameCache = new Map<string, { name?: string; expires: number; pending?: true }>();
   private restore?: RestoreChannelReply;
+  private ownerSend?: (sender:string,text:string,signal:AbortSignal,file?:ChannelAttachment)=>Promise<void>;
+
+  ownerDelivery(){
+    const {enabled,ownerSenderId,account}=this.config;
+    const send=this.ownerSend;
+    if(!send||!enabled||!ownerSenderId||!account||this.activity.status!=="connected"||this.stop.signal.aborted)return;
+    return (op:string,text:string,signal:AbortSignal,file?:ChannelAttachment)=>{
+      if(send!==this.ownerSend||this.stop.signal.aborted||this.activity.status!=="connected"||
+        !this.config.enabled||this.config.ownerSenderId!==ownerSenderId||this.config.account!==account)
+        throw Error("原平台绑定或连接已变更，未发送。");
+      if(!op|| (file ? !!text || !file.bytes.length : !text.trim()))throw Error("投递需要有效操作号及一份文字或附件。");
+      if(file)channelFileName(file.name);
+      const active=AbortSignal.any([signal,this.stop.signal]);
+      active.throwIfAborted();
+      const digest=fingerprint(this.transport.id,account,ownerSenderId,text,file?.name??"",file?createHash("sha256").update(file.bytes).digest("hex"):"");
+      return this.history.deliverOwner(op,digest,()=>send(ownerSenderId,text,active,file));
+    }
+  }
   private current = new AbortController();
   private readonly stop = new AbortController();
   private readonly queues = new Map<string, Promise<void>>();
   private readonly media = new Set<Promise<void>>();
+  private readonly mediaSlots = new Array<Promise<void>|undefined>(8);
+  private nextMediaSlot=0;
   private readonly groupControllers = new Map<string, AbortController>();
 
   private readonly observed = new Set<string>();
@@ -109,7 +131,7 @@ export class ChannelRuntime {
     // QQ private routes are namespaced; the binding stores the raw sender ID.
     // Group codes never become chat prompts or pairing attempts.
     if (message.direct !== true || message.groupId || message.peerId !== "users:" + message.senderId ||
-        message.images?.length) return challenge?.code === text;
+        message.images?.length||message.files?.length) return challenge?.code === text;
     // Unbound direct verification input never reaches history, tools, or the model.
     if (!challenge || now >= challenge.expiresAt || challenge.failed >= qqPairingAttemptLimit) return true;
     if (challenge.code !== text) {
@@ -259,6 +281,7 @@ export class ChannelRuntime {
           credentials: { ...this.config.credentials }, signal, cursor: this.config.cursor,
           receiveOrdinaryGroup: id => !signal.aborted && !!this.receivesOrdinary(id),
           resolveGroupName: lookup => { if (!signal.aborted) this.groupNameLookup = lookup; },
+          registerOwnerSend: send => { if(!signal.aborted)this.ownerSend=send; },
           restoreReply: send => { if (!signal.aborted) this.restore = send; },
           saveCursor: cursor => {
             if (signal.aborted || this.config.cursor === cursor) return;
@@ -280,7 +303,7 @@ export class ChannelRuntime {
         }), signal);
       } catch (error) {
         displaced = error instanceof ChannelSupersededError;
-      } finally { attempt.abort(); this.groupNameLookup = undefined; this.restore = undefined; this.routes.clear(); }
+      } finally { attempt.abort(); this.ownerSend=undefined; this.groupNameLookup = undefined; this.restore = undefined; this.routes.clear(); }
       if (life.aborted) return;
       this.connectionState("error", displaced ? "此机器人已在其他设备连接，已停止重连。如需接管，请重新启用" : connectionError);
       if (displaced) return;
@@ -320,15 +343,17 @@ export class ChannelRuntime {
         signal.throwIfAborted();
         return this.history.read(channel, this.config.account!, sender, query, limit, peer, id);
       },
-      reply: async (text, turnSignal) => {
-        const active = AbortSignal.any([signal, turnSignal, AbortSignal.timeout(25_000)]);
+      fileReplies:this.transport.fileReplies,
+      reply: async (text, turnSignal, file) => {
+        if(file&&!this.transport.fileReplies)throw Error("当前平台不支持回复文件。");
+        const active = AbortSignal.any([signal, turnSignal, AbortSignal.timeout(file?180_000:25_000)]);
         active.throwIfAborted();
-        if (attempted || !text.trim()) throw new Error("回复无效或已尝试");
+        if (attempted || !file&&!text.trim()) throw new Error("回复无效或已尝试");
         const restore = this.restore;
         const original = adapter === restore ? live : undefined;
         const route = original ? undefined : this.history.route(id);
-        const send = original ?? (route && restore ? (body: string, budget?: AbortSignal) => restore(route,body,budget) : undefined);
-        if (!this.history.beginReply(id, text)) throw new Error("原消息回复通道已失效");
+        const send = original ?? (route && restore ? (body: string, budget?: AbortSignal) => file?restore(route,body,budget,file):restore(route,body,budget) : undefined);
+        if (!this.history.beginReply(id, file?[text,"[文件] "+channelFileName(file.name)].filter(Boolean).join("\n"):text)) throw new Error("原消息回复通道已失效");
         attempted = true;
         if(!send){
           this.activity.error="原消息通道已失效，已保留原回复";
@@ -337,13 +362,13 @@ export class ChannelRuntime {
           throw new Error(this.activity.error);
         }
         try {
-          await cancellable(send(text, active), active);
+          await cancellable(file?send(text,active,file):send(text, active), active);
           this.history.finish(id, "sent");
           this.activity.lastReplyAt = Date.now();
           delete this.activity.error;
         } catch(error) {
           this.activity.error=replyFailure(error,active);
-          this.history.finish(id,"unknown",this.activity.error);
+          this.history.finish(id,error instanceof Error&&error.message==="CHANNEL_FILE_FAILED"?"failed":"unknown",this.activity.error);
           throw new Error(this.activity.error);
         } finally { this.changed(); }
       },
@@ -377,7 +402,9 @@ export class ChannelRuntime {
     const text = message.text.trim();
     const images = message.images;
     const imageCount = images?.length ?? 0;
-    if (!text && !imageCount && !(this.transport.id === "qq" && this.transport.supportsGroups && message.direct === false)) return;
+    const attachments=message.direct===true&&!message.groupId?message.files??[]:[];
+    const fileCount=attachments.length;
+    if (!text && !imageCount && !fileCount && !(this.transport.id === "qq" && this.transport.supportsGroups && message.direct === false)) return;
     // Group-only mode comes from a registered authenticated adapter, never from message text.
     const groupId = this.transport.supportsGroups && message.direct === false
       ? groupIdSchema.safeParse(message.groupId).data : undefined;
@@ -421,7 +448,7 @@ export class ChannelRuntime {
     const owner = message.direct === true && !message.groupId && senderId === this.config.ownerSenderId;
     if (!owner && !groupId) return;
     this.rate = this.rate.filter(entry => entry.at > now - 60_000);
-    const blocked = (!text && !imageCount) || (!contextOnly &&
+    const blocked = (!text && !imageCount && !fileCount) || (!owner && !contextOnly &&
       (this.pending >= 8 || this.rate.length >= 60 || this.rate.filter(r => r.sender === senderId).length >= 16));
     if (qqGroup && !ordinary) {
       const account = this.config.account ?? "legacy";
@@ -433,18 +460,18 @@ export class ChannelRuntime {
         catch { this.activity.error = "群聊预警已记录，未能即时通知管理设备"; }
       }
     }
-    if (!text && !imageCount) return;
+    if (!text && !imageCount && !fileCount) return;
     if (blocked) {
       this.activity.error = "消息过于频繁，已跳过本条";
       return;
     }
-    const body = text || "[图片]";
+    const body = text || (fileCount?"[文件]":"[图片]");
     // Commit the incoming message before advancing a transport cursor. SQLite uniqueness also
     // covers the crash gap between this insert and the bounded config fingerprint cache.
     this.observed.delete(id);
     const row = this.history.add({ channel: this.transport.id, account: this.config.account ?? "legacy",
       chatGeneration:owner && (this.transport.id==="qq" || this.transport.id==="weixin") ? this.chatGeneration?.() : undefined,
-      text:body, peer: peerId, sender: senderId, fingerprint: id, legacyFingerprint: groupId ? legacyFingerprint : undefined, owner, groupId, received: now, route: message.route, imageCount:Math.min(imageCount,channelImageLimit) });
+      text:body, peer: peerId, sender: senderId, fingerprint: id, legacyFingerprint: groupId ? legacyFingerprint : undefined, owner, groupId, received: now, route: message.route, fileCount, imageCount:Math.min(imageCount,channelImageLimit) });
     if (!row) return;
     if (contextOnly) {
       // Context-only ingestion never invokes a model, resolves media, or sends anything.
@@ -452,24 +479,43 @@ export class ChannelRuntime {
       return;
     }
     this.checkpoint({ seen: [...this.config.seen.slice(-255), id] });
-    this.rate.push({ sender: senderId, at: now });
+    if(!owner)this.rate.push({ sender: senderId, at: now });
     if (owner) {
       // Never retain an unbounded list of sockets/callbacks. Persisted provider routes can
       // be reconstituted by the same authenticated adapter after a reconnect.
       this.routes.set(row, message.reply);
       if (this.routes.size > 256) this.routes.delete(this.routes.keys().next().value!);
-      if (imageCount && images) {
-        this.pending++;
-        // The accepted row exists before the transport advances its cursor. Only
-        // the private, short-lived queue keeps bytes; a reconnect can still
-        // reply through the encrypted original route, without persisting media URLs.
-        const storing = loadChannelImages(images,signal).then(loaded => {
-          if (!text && loaded?.length === 0) { this.history.discardEmptyQuote(row); return; }
+      if (fileCount||imageCount && images) {
+        // Queue bursts behind existing downloads without dropping owner input.
+        const slot=this.nextMediaSlot;
+        this.nextMediaSlot=(slot+1)%this.mediaSlots.length;
+        const predecessor=this.mediaSlots[slot];
+        // Persist an owner file with the accepted row. Never persist download
+        // URLs. A disconnect must release the media barrier even on failure,
+        // otherwise the oldest pending item blocks every later message.
+        const storing = (async()=>{
+          if(predecessor)await predecessor;
+          for(const ref of attachments){
+            if(signal.aborted)break;
+            try{
+              channelFileName(ref.name);
+              const budget=AbortSignal.any([signal,AbortSignal.timeout(90_000)]);
+              const bytes=await cancellable(ref.load(budget),budget);
+              budget.throwIfAborted();
+              this.history.saveFile(row,{name:channelFileName(ref.name),bytes});
+            }catch{
+              if(signal.aborted)break;
+              this.activity.error="部分文件未能读取，已保留原消息。";
+            }
+          }
+          const loaded=images?.length?await loadChannelImages(images,signal):undefined;
+          if (!text && !fileCount && loaded?.length === 0) { this.history.discardEmptyQuote(row); return; }
           this.history.saveImages(row,loaded);
           if (this.config.autoWake !== false) this.wake();
-        }).catch(() => {
+        })().catch(() => {
           this.activity.error = writeError;
-        }).finally(() => {this.pending--;this.media.delete(storing);this.changed();});
+        }).finally(() => {this.media.delete(storing);this.changed();});
+        this.mediaSlots[slot]=storing;
         this.media.add(storing);
         return storing;
       }

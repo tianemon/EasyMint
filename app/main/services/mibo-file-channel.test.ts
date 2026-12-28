@@ -1,4 +1,4 @@
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { mkdtempSync, readFileSync, readdirSync, rmSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -23,10 +23,12 @@ it("commits device bytes before receipt, deduplicates and downloads after produc
     const reader=host.pair("reader");
     const connection={...device,url};
     const bytes=Buffer.from("synthetic PDF result only\n");
+    const block=Buffer.alloc(1024*1024,7);
     peer=watchMiBoDevice(connection,async(action,raw)=>{
       expect(action).toBe("export-file");
-      const {ticket}=raw as {ticket:string};
-      await uploadMiBoFile(connection,ticket,Readable.from([bytes]),bytes.length);
+      const {ticket,relative}=raw as {ticket:string;relative:string};
+      if(relative==="large.zip") await uploadMiBoFile(connection,ticket,Readable.from(Array(21).fill(block)),21*block.length);
+      else await uploadMiBoFile(connection,ticket,Readable.from([bytes]),bytes.length);
       return {stored:true};
     });
     await expect.poll(()=>host.devices().some(item=>item.id===device.deviceId&&item.online)).toBe(true);
@@ -34,6 +36,15 @@ it("commits device bytes before receipt, deduplicates and downloads after produc
     const receipt=await host.exportFile(device.deviceId,request);
     expect(readFileSync(receipt.path)).toEqual(bytes);
     expect(await host.exportFile(device.deviceId,request)).toEqual(receipt);
+    const hash=createHash("sha256");
+    for(let i=0;i<21;i++)hash.update(block);
+    const large=await host.exportFile(device.deviceId,{...request,id:randomUUID(),name:"large.zip",relative:"large.zip"});
+    expect(large.size).toBe(21*block.length);
+    expect(large.sha256).toBe(hash.digest("hex"));
+    published.add(large.id);
+    const copy=path.join(root,"large.zip");
+    await downloadMiBoFile({...reader,url},large,copy);
+    expect(createHash("sha256").update(readFileSync(copy)).digest("hex")).toBe(large.sha256);
     expect((await fetch(url+"/files/"+receipt.id,{headers:{authorization:"Bearer "+reader.credential}})).status).toBeGreaterThanOrEqual(400);
     published.add(receipt.id);
     peer.close();peer=undefined;

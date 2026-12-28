@@ -115,8 +115,16 @@ export class MintBotInputs {
       );
       CREATE TABLE IF NOT EXISTS task_authorities (
         id TEXT PRIMARY KEY, generation TEXT NOT NULL, task_id TEXT NOT NULL, run_id TEXT NOT NULL,
-        text TEXT NOT NULL, source TEXT, timestamp INTEGER NOT NULL, origin_request_id TEXT, client_id TEXT
+        text TEXT NOT NULL, source TEXT, timestamp INTEGER NOT NULL, origin_request_id TEXT, client_id TEXT, main_work INTEGER
       );
+      CREATE TABLE IF NOT EXISTS owner_commissions (
+        id TEXT PRIMARY KEY REFERENCES task_authorities(id), generation TEXT NOT NULL, received INTEGER NOT NULL, completed INTEGER NOT NULL DEFAULT 0
+      );
+      CREATE TABLE IF NOT EXISTS owner_workbooks (
+        id TEXT PRIMARY KEY, generation TEXT NOT NULL, owner TEXT NOT NULL REFERENCES task_authorities(id),
+        name TEXT NOT NULL, digest TEXT NOT NULL
+      );
+      CREATE INDEX IF NOT EXISTS owner_workbooks_source ON owner_workbooks(generation,owner);
       CREATE TABLE IF NOT EXISTS chat_checklists (generation TEXT NOT NULL, id TEXT NOT NULL, ref TEXT NOT NULL, PRIMARY KEY(generation,id), UNIQUE(generation,ref));
       CREATE TABLE IF NOT EXISTS chat_checkitems (generation TEXT NOT NULL, checklist TEXT NOT NULL, id TEXT NOT NULL, text TEXT NOT NULL, checked INTEGER NOT NULL DEFAULT 0, PRIMARY KEY(generation,checklist,id));
       CREATE TABLE IF NOT EXISTS chat_user_reactions (generation TEXT NOT NULL, ref TEXT NOT NULL, emoji TEXT NOT NULL, updated_at INTEGER NOT NULL DEFAULT 0, PRIMARY KEY(generation,ref));
@@ -125,6 +133,7 @@ export class MintBotInputs {
       CREATE TABLE IF NOT EXISTS private_chat_file_content (id TEXT PRIMARY KEY, generation TEXT NOT NULL, sha256 TEXT NOT NULL);
       CREATE TABLE IF NOT EXISTS office_publications (
         id TEXT PRIMARY KEY, generation TEXT NOT NULL, owner TEXT NOT NULL, name TEXT NOT NULL, digest TEXT NOT NULL,
+        execution_id TEXT,
         FOREIGN KEY (owner) REFERENCES inputs(id)
       );
       CREATE INDEX IF NOT EXISTS office_publications_owner ON office_publications(generation,owner);
@@ -174,6 +183,9 @@ export class MintBotInputs {
     const authorities = db.prepare("PRAGMA table_info(task_authorities)").all();
     if (!authorities.some(c => c.name === "origin_request_id")) db.exec("ALTER TABLE task_authorities ADD COLUMN origin_request_id TEXT");
     if (!authorities.some(c => c.name === "client_id")) db.exec("ALTER TABLE task_authorities ADD COLUMN client_id TEXT");
+    if (!authorities.some(c => c.name === "main_work")) db.exec("ALTER TABLE task_authorities ADD COLUMN main_work INTEGER");
+    if (!db.prepare("PRAGMA table_info(office_publications)").all().some(c=>c.name==="execution_id"))
+      db.exec("ALTER TABLE office_publications ADD COLUMN execution_id TEXT");
   }
 
   publishVoice(owner:string,callId:string,operation:string,lineId:string,text:string,alsoSpeak=false){
@@ -285,17 +297,30 @@ export class MintBotInputs {
    * first; recovery is allowed to publish only that verified result to this input. */
   reserveOfficeFile(file:{id:string;owner:string;name:string;sha256:string}) {
     this.use(db => {
-      if (!db.prepare("SELECT 1 FROM inputs WHERE generation=? AND id=? AND state='running'").get(this.generation,file.owner)) throw new Error("请求已失效");
-      db.prepare("INSERT OR IGNORE INTO office_publications(id,generation,owner,name,digest) VALUES (?,?,?,?,?)")
-        .run(file.id,this.generation,file.owner,file.name,file.sha256);
-      if (!db.prepare("SELECT 1 FROM office_publications WHERE id=? AND generation=? AND owner=? AND name=? AND digest=?")
+      if (!this.executing(db,file.owner)) throw new Error("请求已失效");
+      // Platform requests have their own authenticated receipt. Never
+      // fabricate an inputs row, which would also publish a chat file card.
+      if(this.hasOwnerCommission(db,file.owner)){
+        db.prepare("INSERT OR IGNORE INTO owner_workbooks(id,generation,owner,name,digest) VALUES (?,?,?,?,?)")
+          .run(file.id,this.generation,file.owner,file.name,file.sha256);
+        if(!db.prepare("SELECT 1 FROM owner_workbooks WHERE id=? AND generation=? AND owner=? AND name=? AND digest=?")
+          .get(file.id,this.generation,file.owner,file.name,file.sha256))throw Error("表格交付标识冲突");
+        return;
+      }
+      // Keep the foreign key on the authenticated user input. A later
+      // continuation has a different delivery slot, not a second user row.
+      const origin=file.owner===this.activeWork?String(this.requestRow(db,file.owner)?.origin_request_id):file.owner;
+      db.prepare("INSERT OR IGNORE INTO office_publications(id,generation,owner,name,digest,execution_id) VALUES (?,?,?,?,?,?)")
+        .run(file.id,this.generation,origin,file.name,file.sha256,origin===file.owner?null:file.owner);
+      if (!db.prepare("SELECT 1 FROM office_publications WHERE id=? AND generation=? AND COALESCE(execution_id,owner)=? AND name=? AND digest=?")
         .get(file.id,this.generation,file.owner,file.name,file.sha256)) throw new Error("表格交付标识冲突");
     });
   }
 
   officeFiles(owner:string) {
-    return this.use(db => db.prepare("SELECT id,name,digest FROM office_publications WHERE generation=? AND owner=?")
-      .all(this.generation,owner).map(row => ({id:String(row.id),name:String(row.name),sha256:String(row.digest),owner})));
+    return this.use(db => db.prepare(`SELECT id,name,digest FROM office_publications WHERE generation=? AND COALESCE(execution_id,owner)=?
+      UNION ALL SELECT id,name,digest FROM owner_workbooks WHERE generation=? AND owner=?`)
+      .all(this.generation,owner,this.generation,owner).map(row => ({id:String(row.id),name:String(row.name),sha256:String(row.digest),owner})));
   }
 
   registerFile(receipt: {id:string;owner:string;name:string;size:number;sha256:string}, sourceReceiptId?:string, generatedImage=false) {
@@ -313,7 +338,10 @@ export class MintBotInputs {
           db.prepare("INSERT OR IGNORE INTO delivered_metadata(id,size) VALUES (?,?)").run(id,receipt.size);
         }
         db.prepare(`INSERT OR IGNORE INTO private_chat_file_content(id,generation,sha256)
-          SELECT ?,generation,digest FROM office_publications WHERE id=? AND generation=? AND owner=? AND name=? AND digest=?`)
+          SELECT ?,generation,digest FROM office_publications WHERE id=? AND generation=? AND COALESCE(execution_id,owner)=? AND name=? AND digest=?`)
+          .run(id,receipt.id,this.generation,receipt.owner,receipt.name,receipt.sha256);
+        db.prepare(`INSERT OR IGNORE INTO private_chat_file_content(id,generation,sha256)
+          SELECT ?,generation,digest FROM owner_workbooks WHERE id=? AND generation=? AND owner=? AND name=? AND digest=?`)
           .run(id,receipt.id,this.generation,receipt.owner,receipt.name,receipt.sha256);
         if(generatedImage) db.prepare("INSERT OR IGNORE INTO private_chat_file_content(id,generation,sha256) VALUES (?,?,?)").run(id,this.generation,receipt.sha256);
         if(sourceReceiptId) db.prepare("INSERT OR IGNORE INTO private_chat_file_content(id,generation,sha256) SELECT ?,generation,sha256 FROM private_chat_file_content WHERE id=? AND generation=? AND sha256=?").run(id,sourceReceiptId,this.generation,receipt.sha256);
@@ -391,6 +419,113 @@ export class MintBotInputs {
     return existsSync(this.file) && this.use(db => !!db.prepare("SELECT 1 FROM inputs WHERE id=? AND generation=? AND state!='cleared'").get(id,this.generation));
   }
 
+  /** A continuation owns its own attachments, never a second copy of the
+   * user's input. A durable alias is not permission to run another turn. */
+  private activeWork?: string;
+  // Only the host's verified owner-DM consumer can create this scope. A
+  // missing device ID, a group forward or a task receipt alone never can.
+  private ownerTurn?: { id:string; text:string; received:number; signal:AbortSignal; saved:boolean };
+
+  openOwnerTurn(id:string,text:string,received:number,signal:AbortSignal) {
+    if(this.ownerTurn)throw Error("主会话正在处理本人消息。");
+    const turn=this.ownerTurn={id,text,received,signal,saved:false};
+    return (completed:boolean)=>{
+      if(this.ownerTurn!==turn)return;
+      this.ownerTurn=undefined;
+      if(completed&&turn.saved&&!signal.aborted)this.use(db=>db.prepare(
+        "UPDATE owner_commissions SET completed=1 WHERE id=? AND generation=?").run(id,this.generation));
+    };
+  }
+
+  retainOwnerCommission(id:string) {
+    const turn=this.ownerTurn;
+    if(!turn||turn.id!==id||turn.saved)return;
+    turn.signal.throwIfAborted();
+    this.rememberTaskRequest({id,runId:id,taskId:id,text:turn.text});
+    this.use(db=>db.prepare("INSERT OR IGNORE INTO owner_commissions(id,generation,received) VALUES(?,?,?)").run(id,this.generation,turn.received));
+    turn.saved=true;
+  }
+
+  ownerCandidateAt(id:string,stage:"record"|"process"):number|undefined{
+    if(stage==="record")return this.ownerTurn?.id===id&&!this.ownerTurn.signal.aborted?this.ownerTurn.received:undefined;
+    if(!existsSync(this.file))return;
+    return this.use(db=>db.prepare("SELECT received FROM owner_commissions WHERE generation=? AND id=? AND completed=1")
+      .get(this.generation,id)?.received as number|undefined);
+  }
+
+  ownerCommission(id:string|undefined) {
+    if(!id||!existsSync(this.file))return false;
+    return this.use(db=>this.hasOwnerCommission(db,id));
+  }
+
+  private hasOwnerCommission(db:DatabaseSync,id:string) {
+    return !!db.prepare(`SELECT 1 FROM task_authorities t JOIN owner_commissions o
+      ON o.id=COALESCE(t.origin_request_id,t.id) AND o.generation=t.generation
+      WHERE t.id=? AND t.generation=?`).get(id,this.generation);
+  }
+
+  private heldUploads?: Set<string>;
+
+  mainWorkFiles(id:string):Attachment[] {
+    if(this.activeWork!==id)return [];
+    return this.use(db=>{
+      const row=db.prepare(`SELECT i.files FROM inputs i JOIN task_authorities a
+        ON a.generation=i.generation AND a.origin_request_id=i.id
+        WHERE a.id=? AND a.generation=? AND a.main_work=1 AND i.state='done'`).get(id,this.generation);
+      return typeof row?.files==="string"?JSON.parse(row.files):[];
+    });
+  }
+
+  /** Keep pending uploads in their existing input only while the foreground
+   * has work to resume. Reconcile orphaned holds after a restart, too. */
+  releaseWorkFiles(owners:ReadonlySet<string>) {
+    if(!this.heldUploads){
+      this.heldUploads=new Set(existsSync(this.file)?this.use(db=>db.prepare(
+        "SELECT id FROM inputs WHERE generation=? AND state='done' AND files IS NOT NULL"
+      ).all(this.generation).map(row=>String(row.id))):[]);
+    }
+    for(const id of this.heldUploads){
+      if(owners.has(id))continue;
+      this.use(db=>db.prepare("UPDATE inputs SET files=NULL WHERE generation=? AND id=? AND state='done'").run(this.generation,id));
+      this.heldUploads.delete(id);
+    }
+  }
+  beginMainWork(id:string, requestId:string, task:{taskId:string;runId:string}) {
+    if(this.activeWork)throw Error("主会话已有续做中的任务。");
+    const original=this.rememberTaskRequest({id,taskId:task.taskId,runId:task.runId,originRequestId:requestId});
+    if(!original)throw Error("原始委托已失效。");
+    this.use(db=>db.prepare("UPDATE task_authorities SET main_work=1 WHERE generation=? AND id=?").run(this.generation,id));
+    this.activeWork=id;
+    return original;
+  }
+
+  endMainWork(id:string) {
+    if(this.activeWork===id)this.activeWork=undefined;
+  }
+
+  currentDelivery(id:string) {
+    return existsSync(this.file) && this.use(db=>{
+      const owner=db.prepare("SELECT origin_request_id FROM task_authorities WHERE generation=? AND id=? AND main_work=1")
+        .get(this.generation,id);
+      return owner ? !!owner.origin_request_id && this.requestRow(db,String(owner.origin_request_id))?.origin==="chat" :
+        !!db.prepare("SELECT 1 FROM inputs WHERE generation=? AND id=? AND state!='cleared'").get(this.generation,id);
+    });
+  }
+
+  private executing(db:DatabaseSync,id:string) {
+    if(this.ownerTurn?.id===id)return !this.ownerTurn.signal.aborted;
+    if(id===this.activeWork){
+      if(this.hasOwnerCommission(db,id))return true;
+      const origin=this.requestRow(db,id)?.origin_request_id;
+      return !!origin && !!db.prepare("SELECT 1 FROM inputs WHERE generation=? AND id=? AND state='done'").get(this.generation,String(origin));
+    }
+    return !!db.prepare("SELECT 1 FROM inputs WHERE generation=? AND id=? AND state='running'").get(this.generation,id);
+  }
+
+  executingChat(id:string) {
+    return this.use(db=>this.executing(db,id));
+  }
+
   quotedRef(id:string):string|undefined {
     return this.use(db=>db.prepare("SELECT json_extract(reply_quote,'$.ref') AS ref FROM inputs WHERE id=? AND generation=? AND state!='cleared'").get(id,this.generation)?.ref as string|undefined)??undefined;
   }
@@ -465,10 +600,10 @@ export class MintBotInputs {
   // Destination only; on every call recheck the live peer and its current grant.
   bindExecutionDevice(id:string, deviceId:string, taskId="") {
     this.use(db=>{
-      const saved=db.prepare(`INSERT OR REPLACE INTO mintbot_execution_targets(generation,request_id,task_id,device_id)
-        SELECT generation,id,?,? FROM inputs WHERE id=? AND generation=? AND state='running'`)
-        .run(taskId,deviceId,id,this.generation);
-      if (!saved.changes) throw new Error("保存请求已过期。");
+      if(!this.executing(db,id))throw new Error("保存请求已过期。");
+      const owner=id===this.activeWork?String(this.requestRow(db,id)?.origin_request_id):id;
+      db.prepare("INSERT OR REPLACE INTO mintbot_execution_targets(generation,request_id,task_id,device_id) VALUES(?,?,?,?)")
+        .run(this.generation,owner,taskId,deviceId);
     });
   }
 
@@ -580,18 +715,21 @@ export class MintBotInputs {
   }
   deliveredInputRows(bound:HistoryBound){
     if(!existsSync(this.file))return [];
-    return this.use(db=>db.prepare(`SELECT i.id,i.timestamp,i.rowid AS position,i.relay_delivery
-      FROM inputs i
-      JOIN (
+    return this.use(db=>db.prepare(`WITH delivered AS (
         SELECT f.owner FROM file_receipts f WHERE f.version=1 AND f.identity IS NOT NULL
           AND NOT EXISTS(SELECT 1 FROM file_publication_sources s WHERE s.source_id=f.id)
         UNION
         SELECT owner FROM file_reply_attachments WHERE generation=?
-      ) delivered ON delivered.owner=i.id
-      WHERE i.generation=? AND i.state!='cleared' AND i.timestamp<=? AND i.rowid<=?
+      )
+      SELECT i.id,delivered.owner,COALESCE(a.timestamp,i.timestamp) AS timestamp,i.rowid AS position,i.relay_delivery
+      FROM delivered
+      LEFT JOIN task_authorities a ON a.id=delivered.owner AND a.generation=? AND a.main_work=1
+      JOIN inputs i ON i.id=COALESCE(a.origin_request_id,delivered.owner)
+      WHERE i.generation=? AND i.state!='cleared' AND COALESCE(a.timestamp,i.timestamp)<=? AND i.rowid<=?
+        AND delivered.owner IS NOT ?
         AND (i.relay_delivery IS NOT NULL OR i.state NOT IN ('queued','running'))`)
-      .all(this.generation,this.generation,bound.at,bound.throughRow)
-      .map(r=>({requestId:String(r.id),timestamp:Number(r.timestamp),position:Number(r.position),voice:r.relay_delivery!=null})));
+      .all(this.generation,this.generation,this.generation,bound.at,bound.throughRow,this.activeWork??null)
+      .map(r=>({requestId:String(r.id),owner:String(r.owner),timestamp:Number(r.timestamp),position:Number(r.position),voice:r.relay_delivery!=null})));
   }
   inputOwner(requestId:string){
     if(!existsSync(this.file))return;
@@ -664,9 +802,11 @@ export class MintBotInputs {
       WHERE generation=? AND id=? AND state='queued'`).run(state,issue??null,state,Date.now(),this.generation,id).changes);
   }
 
-  finish(id: string, state: Exclude<InputState, "queued" | "running">, issue?: string): void {
-    this.use(db => db.prepare("UPDATE inputs SET state = ?, issue = ?, files = NULL WHERE id = ? AND generation = ? AND state = 'running'")
-      .run(state, issue ?? null, id, this.generation));
+  finish(id: string, state: Exclude<InputState, "queued" | "running">, issue?: string, holdUploads=false): void {
+    const hold=holdUploads&&state==="done";
+    this.use(db => db.prepare("UPDATE inputs SET state = ?, issue = ?, files = CASE WHEN ? THEN files ELSE NULL END WHERE id = ? AND generation = ? AND state = 'running'")
+      .run(state, issue ?? null, Number(hold),id, this.generation));
+    if(hold)this.heldUploads?.add(id);
   }
 
   // Inputs accepted before a publication boundary get to apply their instructions
@@ -799,6 +939,10 @@ export class MintBotInputs {
         db.prepare("DELETE FROM voice_relay_refs WHERE generation=?").run(this.generation);
         db.prepare("DELETE FROM voice_mode_events WHERE generation=?").run(this.generation);
         db.prepare("DELETE FROM mintbot_execution_targets WHERE generation=?").run(this.generation);
+        db.prepare(`DELETE FROM private_chat_file_content WHERE generation=? AND id IN
+          (SELECT id FROM owner_workbooks WHERE generation=?)`).run(this.generation,this.generation);
+        db.prepare("DELETE FROM owner_workbooks WHERE generation=?").run(this.generation);
+        db.prepare("DELETE FROM owner_commissions WHERE generation=?").run(this.generation);
         db.prepare("DELETE FROM task_authorities WHERE generation=?").run(this.generation);
         db.prepare(`UPDATE inputs SET text='',files=NULL,names=NULL,pasted_text_refs=NULL,source=NULL,client_id=NULL,issue=NULL,
           call_id=NULL,call_image_count=NULL,relay_delivery=NULL,reply_quote=NULL,cutoff=NULL,reply_to_notice=NULL,reply_topic_id=NULL,model_read_at=NULL,state='cleared' WHERE generation=?`).run(this.generation);

@@ -3,12 +3,15 @@ import {
   useCallback,
   useContext,
   useEffect,
+  useId,
   useLayoutEffect,
   useRef,
   useState,
   type ReactNode,
+  type RefObject,
 } from "react";
-import { ChevronDown, Check, Download, LoaderCircle, RefreshCw, X, type LucideIcon } from "lucide-react";
+import { Check, Download, LoaderCircle, RefreshCw, X, type LucideIcon } from "lucide-react";
+import { Select } from "../Select";
 import {
   partSize,
   same,
@@ -19,18 +22,24 @@ import {
   type Submission,
 } from "@shared/paper/model";
 import type { PaperItem, PaperPort, PaperView } from "@shared/paper/client";
+import type { PaperAppearance } from "@shared/paper/appearance";
 import copy from "./copy.json";
 
 export type Words = typeof copy.zh;
 export type SaveFile = (name: string, blob: Blob) => Promise<void>;
 export type Jump = { id: string; item?: string; asset?: AssetRef };
 interface Environment {
+  frame: RefObject<HTMLDivElement | null>;
   port: PaperPort;
   view: PaperView;
   words: Words;
   showError: (error: unknown) => void;
   saveFile: SaveFile;
-  onChat: () => void;
+  onChat: (draft?: string) => void;
+  goBack: () => void;
+  appearance: PaperAppearance;
+  setAppearance: (value: PaperAppearance) => void;
+  dark: boolean;
   backStack: Set<() => boolean>;
   mobile: boolean;
 }
@@ -156,7 +165,7 @@ export function Dialog({
         if (e.target === ref.current) close();
       }}
     >
-      <div>
+      <div className="pp-dialog-body">
         <header className="pp-row">
           <strong className="pp-grow">{title}</strong>
           <Btn icon={X} label={words.close} onClick={close} quiet />
@@ -220,37 +229,50 @@ export function Picker({
   label: string;
   onPick: (s: string) => void;
 }) {
+  const { backStack } = usePaper();
+  const id = useId();
+  const registerDismiss = useCallback((dismiss: () => void) => {
+    const onBack = () => { dismiss(); return true; };
+    backStack.add(onBack);
+    return () => backStack.delete(onBack);
+  }, [backStack]);
   return (
-    <label className="pp-picker">
-      <select aria-label={label} value={value} onChange={(e) => onPick(e.target.value)}>
-        {items.map(([id, name]) => (
-          <option key={id} value={id}>
-            {name}
-          </option>
-        ))}
-      </select>
-      <ChevronDown size={14} />
-    </label>
+    <Select
+      id={id}
+      borderless
+      className="pp-picker"
+      menuClassName="pp-options"
+      aria-label={label}
+      value={value}
+      options={items.map(([key, name]) => ({ value: key, label: name }))}
+      onChange={onPick}
+      registerDismiss={registerDismiss}
+    />
   );
 }
 
 export function Sync({ item }: { item?: PaperItem }) {
   const { view, words, port } = usePaper();
+  // Each failed draft has its own explicit retry action in the workspace.
+  if (item ? item.draft?.error : view.items.some((i) => i.draft?.error)) return null;
+  const writing = item ? !!item.draft : view.items.some((i) => i.draft);
   const pending = item?.pending ?? view.items.some((i) => i.pending);
   const label = view.error
     ? words.retry
-    : pending
-      ? words.pending
-      : view.busy
-        ? words.syncing
-        : view.connected
-          ? words.synced
-          : words.offline;
+    : writing
+      ? words.saving
+      : pending
+        ? words.pending
+        : view.busy
+          ? words.syncing
+          : view.connected
+            ? words.synced
+            : words.offline;
   return (
     <Btn
       small
       quiet
-      icon={view.busy ? LoaderCircle : pending || view.error || !view.connected ? RefreshCw : Check}
+      icon={writing || view.busy ? LoaderCircle : pending || view.error || !view.connected ? RefreshCw : Check}
       label={words.sync}
       onClick={() => void port.command({ type: "sync" })}
     >
@@ -306,49 +328,51 @@ export function Pending({ requests }: { requests: Submission[] }) {
   ));
 }
 
+function editorCopy(item: PaperItem) {
+  const draft = item.draft?.doc;
+  // Reopening a page after a failed delete must not turn the next keystroke
+  // into a second delete. Only the explicit retry repeats the original action.
+  if (draft?.trashed && !item.doc.trashed) return { ...draft, trashed: item.doc.trashed };
+  return draft ?? item.doc;
+}
+
 /** The UI can get ahead of the last committed IDB / SQLite transaction. Only
  * reconcile external edits when the newest local edit has been acknowledged. */
 export function useDraft<T extends PaperDoc>(item: PaperItem) {
   const { port, showError } = usePaper();
-  const [value, setValue] = useState(item.doc as T);
+  const [value, setValue] = useState(() => editorCopy(item) as T);
   const current = useRef(value);
   const pending = useRef(0);
-  const [failure, setFailure] = useState(false);
   const [written, setWritten] = useState(0);
-  const last = useRef(item.doc as T);
   useLayoutEffect(() => {
-    if (pending.current || failure) return;
-    const data = port.view().items.find((row) => row.id === item.id)?.doc as T | undefined;
+    if (pending.current) return;
+    const row = port.view().items.find((row) => row.id === item.id);
+    const data = row && (editorCopy(row) as T);
     if (data && !same(data, current.current)) {
       current.current = data;
-      last.current = data;
       setValue(data);
     }
-  }, [item.id, item.doc, port, written, failure]);
+  }, [item.id, item.doc, item.draft, port, written]);
   const update = useCallback(
-    (next: T, force = false) => {
-      const from = force || failure ? last.current : current.current;
-      if (!force && same(next, from)) return;
+    (next: T) => {
+      const from = current.current;
+      if (same(next, from)) return;
       pending.current++;
       current.current = next;
       setValue(next);
       void port
-        .command({ type: "edit", id: item.id, doc: next, from })
-        .then(() => {
-          last.current = next;
-          setFailure(false);
-        })
+        .command({ type: "draft", id: item.id, doc: next, from })
         .catch((error) => {
-          setFailure(true);
-          showError(error);
+          // Storage errors already have a per-document retry in the workspace.
+          if (!port.view().items.some((row) => row.id === item.id && row.draft)) showError(error);
         })
         .finally(() => {
           if (--pending.current === 0) setWritten((v) => v + 1);
         });
     },
-    [item.id, port, showError, failure],
+    [item.id, port, showError],
   );
-  return { value, current, update, failure, retry: () => update(current.current, true) };
+  return { value, current, update };
 }
 
 export function newNoteBody(): RichNode {

@@ -6,168 +6,97 @@ on:
       - 'v*'
 
 permissions:
-  contents: write
+  contents: read
 
 jobs:
-  prepare-notes:
+  prepare:
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      actions: read
     outputs:
       notes: ${{ steps.extract.outputs.notes }}
     steps:
       - uses: actions/checkout@v6
-      - name: Require a matching stable desktop release
-        run: node scripts/check-release-tag.cjs
-      - name: Extract changelog for tag
+      - uses: actions/setup-node@v6
+        with:
+          node-version: '22'
+      - name: Check release versions and extract notes
         id: extract
-        shell: bash
+        run: node scripts/check-release-tag.cjs
+      - name: Reuse branch CI for the release candidate
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: node scripts/check-release-ci.cjs
+      - name: Build the shared mobile Web and check its output once
+        working-directory: resources/em-mobile-web
+        env:
+          npm_config_registry: https://registry.npmjs.org/
         run: |
-          TAG="$GITHUB_REF_NAME"
-          # v0.6.1 → 0.6.1（CHANGELOG 标题兼容两种格式:## v0.6.1 与 ## [v0.6.1]。
-          # 字面 [ 用字符类 [[] 匹配——POSIX 写法,BSD/GNU awk 均支持）
-          VERSION="${TAG#v}"
-          NOTES=$(awk -v v="$VERSION" '
-            $0 ~ "^## v" v " " || $0 ~ "^## [[]v" v "[]] " { found=1; next }
-            found && ($0 ~ "^## v" || $0 ~ "^## [[]v") { exit }
-            found { print }
-          ' CHANGELOG.md)
-          if [ -z "$NOTES" ]; then
-            echo "::error::Missing changelog for $TAG"
-            exit 1
-          fi
-          echo "notes<<EOF" >> "$GITHUB_OUTPUT"
-          echo "$NOTES" >> "$GITHUB_OUTPUT"
-          echo "EOF" >> "$GITHUB_OUTPUT"
-
-  build-macos:
-    needs: prepare-notes
-    runs-on: macos-latest
-    steps:
-      - uses: actions/checkout@v6
-
-      - uses: actions/setup-node@v6
+          npm ci
+          npm run build
+          npm run test:dist
+      - uses: actions/upload-artifact@v4
         with:
-          node-version: '22'
-
-      # 项目 .npmrc 指向 npmmirror(国内本地安装加速),CI runner 在海外——环境变量覆盖回官方源
-      - run: npm ci
-        env:
-          npm_config_registry: https://registry.npmjs.org/
-          npm_config_electron_mirror: https://github.com/electron/electron/releases/download/
-
-      - name: Install mobile Web dependencies
-        run: npm ci --prefix resources/em-mobile-web
-        env:
-          npm_config_registry: https://registry.npmjs.org/
-
-      - name: Build
-        env:
-          CSC_IDENTITY_AUTO_DISCOVERY: false
-          ELECTRON_MIRROR: https://github.com/electron/electron/releases/download/
-          EASYMINT_VERIFY_PACKAGED_MIBO_INSTALL: '1'
-        # 未购买 Developer ID 证书时的分发签名：显式 ad-hoc。若不指定，electron-builder 在无证书的
-        # runner 上会直接跳过签名，产物没有 _CodeSignature，下载后 Gatekeeper 报「已损坏」（无法绕过）。
-        # 将来配了证书：删掉本行参数与上面的 CSC_IDENTITY_AUTO_DISCOVERY，改走正式签名 + 公证。
-        run: npm run build:ci -- -c.mac.identity=-
-
-      - name: Upload artifacts
-        uses: actions/upload-artifact@v4
-        with:
-          name: release-macos
+          name: mobile-web
+          path: resources/em-mobile-web/dist/
           if-no-files-found: error
-          compression-level: 0
-          path: |
-            dist-electron/*.dmg
-            dist-electron/*.zip
-            dist-electron/*.blockmap
-            dist-electron/latest-mac.yml
+          include-hidden-files: true
 
-  build-windows:
-    needs: prepare-notes
-    runs-on: windows-latest
+  build:
+    needs: prepare
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: macos, runner: macos-latest }
+          - { os: windows, runner: windows-latest }
+          - { os: linux, runner: ubuntu-latest }
+    runs-on: ${{ matrix.runner }}
+    env:
+      npm_config_registry: https://registry.npmjs.org/
+      npm_config_electron_mirror: https://github.com/electron/electron/releases/download/
+      ELECTRON_MIRROR: https://github.com/electron/electron/releases/download/
+      EASYMINT_VERIFY_PACKAGED_MIBO_INSTALL: '1'
+      CSC_IDENTITY_AUTO_DISCOVERY: 'false'
     steps:
       - uses: actions/checkout@v6
-
       - uses: actions/setup-node@v6
         with:
           node-version: '22'
-
-      # 项目 .npmrc 指向 npmmirror(国内本地安装加速),CI runner 在海外——环境变量覆盖回官方源
       - run: npm ci
-        env:
-          npm_config_registry: https://registry.npmjs.org/
-          npm_config_electron_mirror: https://github.com/electron/electron/releases/download/
-
-      - name: Install mobile Web dependencies
-        run: npm ci --prefix resources/em-mobile-web
-        env:
-          npm_config_registry: https://registry.npmjs.org/
-
+      - uses: actions/download-artifact@v4
+        with:
+          name: mobile-web
+          path: resources/em-mobile-web/dist
       - name: Verify the Windows legacy bridge without registering a service
+        if: matrix.os == 'windows'
         shell: powershell
         run: ./scripts/test-mibo-windows-bridge.ps1
-
-      - name: Build
-        env:
-          CSC_IDENTITY_AUTO_DISCOVERY: false
-          ELECTRON_MIRROR: https://github.com/electron/electron/releases/download/
-          EASYMINT_VERIFY_PACKAGED_MIBO_INSTALL: '1'
-        run: npm run build:ci
-
-      - name: Upload artifacts
-        uses: actions/upload-artifact@v4
+      - name: Package candidate with the verified Web output
+        shell: bash
+        run: |
+          if [[ "$RUNNER_OS" == macOS ]]; then
+            # Preserve ad-hoc signing until a Developer ID and notarization are configured.
+            npm run pack:ci -- -c.mac.identity=-
+          else
+            npm run pack:ci
+          fi
+      - name: Verify platform files, update sizes and SHA-512
+        id: assets
+        run: node scripts/verify-release-assets.cjs
+      - uses: actions/upload-artifact@v4
         with:
-          name: release-windows
+          name: release-${{ matrix.os }}
           if-no-files-found: error
           compression-level: 0
-          path: |
-            dist-electron/*.exe
-            dist-electron/*-windows-*.zip
-            dist-electron/*.blockmap
-            dist-electron/latest.yml
-
-  build-linux:
-    needs: prepare-notes
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v6
-
-      - uses: actions/setup-node@v6
-        with:
-          node-version: '22'
-
-      # 项目 .npmrc 指向 npmmirror(国内本地安装加速),CI runner 在海外——环境变量覆盖回官方源
-      - run: npm ci
-        env:
-          npm_config_registry: https://registry.npmjs.org/
-          npm_config_electron_mirror: https://github.com/electron/electron/releases/download/
-
-      - name: Install mobile Web dependencies
-        run: npm ci --prefix resources/em-mobile-web
-        env:
-          npm_config_registry: https://registry.npmjs.org/
-
-      - name: Build
-        env:
-          CSC_IDENTITY_AUTO_DISCOVERY: false
-          ELECTRON_MIRROR: https://github.com/electron/electron/releases/download/
-          EASYMINT_VERIFY_PACKAGED_MIBO_INSTALL: '1'
-        run: npm run build:ci
-
-      - name: Upload artifacts
-        uses: actions/upload-artifact@v4
-        with:
-          name: release-linux
-          if-no-files-found: error
-          compression-level: 0
-          path: |
-            dist-electron/*.AppImage
-            dist-electron/*.deb
-            dist-electron/*.tar.gz
-            dist-electron/*.blockmap
-            dist-electron/latest-linux.yml
+          path: ${{ steps.assets.outputs.files }}
 
   publish:
-    needs: [prepare-notes, build-macos, build-windows, build-linux]
+    permissions:
+      actions: read
+      contents: write
+    needs: [prepare, build]
     runs-on: ubuntu-latest
     steps:
       - uses: actions/download-artifact@v4
@@ -207,7 +136,7 @@ jobs:
         uses: softprops/action-gh-release@v2
         with:
           name: ${{ github.ref_name }}
-          body: ${{ needs.prepare-notes.outputs.notes }}
+          body: ${{ needs.prepare.outputs.notes }}
           files: dist-electron/*
           fail_on_unmatched_files: true
           draft: true

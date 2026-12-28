@@ -27,7 +27,7 @@ async function equalPrefix(file:string,source:string,expected:BigIntStats) {
     const local=await open(source,"r");try{
       const observed=await compare.stat({bigint:true}),ss=await local.stat({bigint:true});
       if(identity(observed)!==identity(expected)||observed.mtimeNs!==expected.mtimeNs||observed.size!==expected.size||
-          !ss.isFile()||observed.size>ss.size||ss.size>20n*1024n*1024n)return false;
+          !ss.isFile()||observed.size>ss.size||ss.size>BigInt(Number.MAX_SAFE_INTEGER))return false;
       const a=Buffer.allocUnsafe(64*1024),b=Buffer.allocUnsafe(a.length);
       for(let offset=0;offset<Number(observed.size);){
         const count=Math.min(a.length,Number(observed.size)-offset),x=await compare.read(a,0,count,offset);
@@ -55,7 +55,7 @@ async function pruneExternal(dir:string):Promise<boolean>{
     if(!s)return true;
     if(!s.isFile()||!s.ino||s.nlink!==1n||identity(s)!==data.file)return true;
     const source=path.join(dir,"source"),ss=await lstat(source,{bigint:true});
-    if(!ss.isFile()||s.size>ss.size||ss.size>20n*1024n*1024n)return false;
+    if(!ss.isFile()||s.size>ss.size||ss.size>BigInt(Number.MAX_SAFE_INTEGER))return false;
     if(!await equalPrefix(pending,source,s))return true;
     const now=await lstat(pending,{bigint:true});
     if(identity(now)!==data.file||now.mtimeNs!==s.mtimeNs||!now.isFile()||now.nlink!==1n)return true;

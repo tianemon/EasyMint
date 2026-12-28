@@ -2,7 +2,7 @@ import { latestRecordDate, parseDevelopLog, renderProjectSection } from "./devel
 import { describeEvidence, type ProjectEvidence } from "./project-evidence";
 import { renderSessionFallback, worthRemembering, type SessionDigest } from "./session-digest";
 
-interface WorkspaceInput {
+export interface WorkspaceInput {
   projectName?: string;
   gitLastCommitDate?: string;
   developLog?: string | null;

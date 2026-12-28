@@ -39,7 +39,7 @@ export function resolveGrowth(raw:unknown,read:()=>{portrait:string;notes:string
   }
   return growthChange.parse(fields);
 }
-const guidance="用户已开启角色成长，自写人格和分项定制共享同一份成长。结合相处中的真实经历，体会自己逐渐成了怎样的伙伴。由你决定何时提炼、融合、修订或放下旧认识，不必套用任何性格分类，也不必每轮都变。区分你的变化、用户资料、临时情绪和引用内容。尊重用户明确设定和不记录的要求，不写隐私原文、任务或授权。可用 edits 局部修订，也可直接提供完整字段，省略保留，空字符串清除。局部修订在完整字段之后应用。";
+const guidance="自写人格和分项定制共享同一份成长记录。适合根据真实相处经历提炼、修订或放下旧认识，不限性格分类，不必每轮更新。成长记录不含用户资料、临时情绪、隐私原文、任务或授权。尊重用户明确设定和不记录的要求。可用 edits 局部修订，也可直接提供完整字段，省略保留，空字符串清除。局部修订在完整字段之后应用。";
 export const growthUpdateTool={
   name:"update_personality",
   description:"更新当前人格的成长内容。"+guidance,

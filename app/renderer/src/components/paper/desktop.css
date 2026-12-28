@@ -1,0 +1,65 @@
+.pp-root[data-mobile="false"][data-look] {
+  --page-inset: clamp(18px, 3vw, 36px);
+
+  & .life-heading {
+    min-height: 66px;
+    padding-block: 15px;
+  }
+  & .life-heading h1 {
+    font-size: 21px;
+    letter-spacing: 0;
+  }
+  & .life-actions {
+    gap: 2px;
+  }
+  & .life-actions .pp-btn {
+    background: transparent;
+    color: var(--pp-sub);
+    border-radius: 10px;
+    min-width: 34px;
+    min-height: 34px;
+  }
+  & .life-actions .pp-btn:is(:hover, :focus-visible, [aria-pressed="true"]) {
+    color: var(--pp-fg);
+    background: var(--pp-over);
+  }
+  & .life-dock button {
+    min-height: 36px;
+    border-radius: 11px;
+    padding: 8px 14px;
+    font-size: 13px;
+  }
+  & .life-dock .life-mibo {
+    justify-content: center;
+  }
+  & .life-dock .life-mibo b {
+    font-size: 13px;
+  }
+  & .life-tabs button {
+    min-height: 31px;
+    border-radius: 9px;
+    padding: 5px 11px;
+  }
+  & .pp-dialog > .pp-dialog-body {
+    padding: 18px 22px 22px;
+  }
+  /* The dark desktop theme intentionally removes floating shadows. */
+  [data-theme="dark"] & .pp-dialog > .pp-options {
+    background-color: color-mix(in srgb, var(--pp-paper), var(--pp-fg) 6%);
+    --pp-over: color-mix(in srgb, var(--pp-paper), var(--pp-fg) 14%);
+  }
+  & .life-preferences > small,
+  & .life-dock .pp-stack > textarea + small {
+    display: none;
+  }
+  & .pp-dialog .life-tabs {
+    flex-wrap: wrap;
+  }
+  & .life-preferences .life-tabs button {
+    flex: 1 0 auto;
+  }
+  & .pp-dialog .pp-btn:enabled:focus-visible {
+    background: var(--pp-tint);
+    color: var(--pp-tone);
+  }
+}

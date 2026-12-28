@@ -10,6 +10,7 @@ import { grantMiBoDesktopProject, pairMiBoDesktopClient } from "./mibo-client-se
 import { registerMiBoWorkspace } from "./mibo-workspace";
 import { registerMiBoDesktop } from "./mibo-desktop";
 import { readMiBoDesktopSettings, saveMiBoDesktopSettings } from "./mibo-desktop-settings";
+import {closeProjectPlugins} from "./project-plugins/host";
 import { miBoDevice } from "./mibo-device";
 import {deviceReceipt,fullDeviceReceipt} from "./mibo-device-receipt";
 import { miBoDeviceGrants } from "./mibo-device-grants";
@@ -78,7 +79,19 @@ it.skipIf(process.platform === "win32")("pairs from the client settings path and
     await expect(host.request(identity.deviceId, "request-project-access", {})).rejects.toThrow("尚不支持");
     expect(await host.request(identity.deviceId, "projects", {})).toEqual([]);
     await expect(host.request(identity.deviceId, "create", create)).rejects.toThrow("未授权");
+    const projectControls=(command:unknown,projectId="fixture")=>host!.request(identity.deviceId,"project-controls",{projectId,command});
+    await expect(projectControls({action:"plugins"})).rejects.toThrow("未授权");
     await grantMiBoDesktopProject(deviceHome, { instanceId: identity.instanceId, enabled: true });
+    await expect(projectControls({action:"plugins"},"other")).rejects.toThrow("未授权");
+    const plugins=await projectControls({action:"plugins",query:"Vitest"}) as {id:string;installId:string;revision:number}[];
+    expect(plugins).toMatchObject([{id:"test-kit",enabled:false}]);
+    const {id,installId,revision}=plugins[0];
+    const edit={action:"configure",id,installId,revision,enabled:true};
+    await expect(projectControls({...edit,name:"ext_vitest_failures"})).rejects.toThrow("只读");
+    await expect(projectControls(edit)).resolves.toMatchObject({enabled:true});
+    await expect(projectControls(edit)).rejects.toThrow();
+    await expect(projectControls({action:"tools",query:"ext_vitest_failures"})).resolves.toMatchObject({plugins:[{enabled:true}]});
+    await expect(projectControls({action:"install",source:"untrusted"})).rejects.toThrow();
     expect(await host.request(identity.deviceId, "projects", {})).toMatchObject([{ id: "fixture" }]);
     await expect(host.request(identity.deviceId, "create", create)).resolves.toMatchObject({ sessionId: create.operationId });
     expect(findProjectSessionDraft(create.operationId, cwd, deviceHome)?.title).toBe(create.title);
@@ -129,6 +142,7 @@ it.skipIf(process.platform === "win32")("pairs from the client settings path and
     expect(miBoDeviceGrants(deviceHome, identity.instanceId, replacement.deviceId).read()).toBe(false);
   } finally {
     device?.close();
+    await closeProjectPlugins();
     await host?.close();
     vi.unstubAllEnvs();
     rmSync(home, { recursive: true, force: true });
@@ -527,3 +541,32 @@ it("resumes the event cursor after a worker restart without replaying delivered 
     await vi.waitFor(()=>expect(received).toEqual([notice("before"),notice("offline"),notice("after")]));
   }finally{close?.();await host.close();rmSync(home,{recursive:true,force:true});}
 });
+
+it("serves only explicit private file snapshots with expiration and revocation",async()=>{
+ const root=mkdtempSync(path.join(os.tmpdir(),"mibo-links-"));
+ const host=new MiBoLink(root,undefined,()=>({}),async()=>({}),()=>{});
+ try{
+  const base="http://127.0.0.1:"+await host.listen("127.0.0.1",0);
+  let generation=randomUUID();
+  expect(host.configureFileLinks(undefined,()=>generation)).toBeUndefined();
+  expect(()=>host.configureFileLinks("http://example.invalid",()=>generation)).toThrow();
+  const links=host.configureFileLinks("https://private.invalid",()=>generation)!;
+  const file={name:"收支.html",bytes:Buffer.from("<main>68.00</main>")};
+  const create=()=>links.create(generation,file,1);
+  const get=(link:{url:string})=>fetch(base+new URL(link.url).pathname);
+  const first=create();
+  const response=await get(first);
+  expect(await response.text()).toBe(file.bytes.toString());
+  expect(response.headers.get("Content-Security-Policy")).toContain("sandbox");
+  expect(response.headers.get("Cache-Control")).toContain("no-store");
+  expect(JSON.stringify(links.list(generation))).not.toContain(first.url);
+  expect(links.revoke(generation,first.id)).toEqual({revoked:true});
+  expect((await get(first)).status).toBe(404);
+  const next=create();
+  generation=randomUUID();
+  expect((await get(next)).status).toBe(404);
+  const expiring=create();
+  const clock=vi.spyOn(Date,"now").mockReturnValue(expiring.expires+1);
+  try{expect((await get(expiring)).status).toBe(404)}finally{clock.mockRestore()}
+ }finally{await host.close();rmSync(root,{recursive:true,force:true})}
+})

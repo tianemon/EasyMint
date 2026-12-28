@@ -105,9 +105,7 @@ async function run(args) {
   console.log("EasyMint %s / MiBo %s", options.config.extraMetadata.version, mibo);
   process.env.MIBO_BUILD_VERSION = mibo;
   // Only fixed npm targets, not arbitrary arguments that could re-enable publishing.
-  for (const step of ["build:mobile-web", "build:renderer", "build:main", "build:preload"]) {
-    execFileSync(process.execPath, [process.env.npm_execpath, "run", step], { cwd: projectDir, stdio: "inherit" });
-  }
+  execFileSync(process.execPath, [process.env.npm_execpath, "run", "build:sources"], { cwd: projectDir, stdio: "inherit" });
   await build(options);
 }
 

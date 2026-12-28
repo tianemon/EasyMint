@@ -1,0 +1,40 @@
+{
+  "manifest": {
+    "schema": 1,
+    "id": "units",
+    "version": "1.0.0",
+    "title": "单位换算",
+    "targets": [
+      "mibo.personal"
+    ],
+    "views": [
+      {
+        "id": "main",
+        "entry": "ui.html",
+        "offline": true,
+        "dialog": true
+      }
+    ],
+    "commands": [
+      {
+        "id": "open",
+        "openView": "main"
+      }
+    ],
+    "placements": [
+      {
+        "slot": "mibo.features",
+        "command": "open",
+        "icon": "Calculator"
+      },
+      {
+        "slot": "mibo.settings",
+        "command": "open",
+        "icon": "Calculator"
+      }
+    ]
+  },
+  "files": {
+    "ui.html": "<style>body{font:16px/1.6 system-ui;color:CanvasText;background:Canvas;margin:24px}h2{font-size:1.2rem}input{width:100%;box-sizing:border-box;padding:12px;background:color-mix(in srgb,CanvasText 7%,Canvas);color:inherit;border:0;border-radius:10px;font:inherit}output{font-size:1.75rem}input:focus-visible{background:color-mix(in srgb,Highlight 14%,Canvas)}</style><h2>厘米换算</h2><label>厘米 <input type=\"number\" inputmode=\"decimal\" oninput=\"document.getElementById('result').value=this.value/100\"></label><p><output id=\"result\">0</output> 米</p>"
+  }
+}

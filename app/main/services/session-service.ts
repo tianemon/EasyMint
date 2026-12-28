@@ -98,8 +98,8 @@ function writePinned(data: Record<string, number>): void {
   writeJson(PINNED_PATH, data);
 }
 
-function readArchived(): Record<string, number> {
-  return readJson(ARCHIVED_PATH, {});
+export function readArchived(home = DATA_DIR): Record<string, number> {
+  return readJson(path.join(home, "archived-sessions.json"), {});
 }
 
 function writeArchived(data: Record<string, number>): void {
@@ -136,7 +136,7 @@ function getDesignSessionIds(): Set<string> {
 
 /** Pi SessionInfo → SessionListItem，保留原有接口兼容 */
 function toListItem(
-  info: { id: string; path: string; name?: string; created: Date; modified: Date; messageCount: number; firstMessage: string; allMessagesText: string },
+  info: { id: string; path: string; name?: string; created: Date; modified: Date; messageCount: number; firstMessage: string },
   pinned: Record<string, number>,
   archived: Record<string, number>,
   titles: Record<string, string>,
@@ -178,7 +178,7 @@ function draftListItem(draft: ProjectSessionDraft, pinned: Record<string, number
 
 export async function listSessions(projectPath: string): Promise<SessionListItem[]> {
   const resolved = path.resolve(resolveHome(projectPath));
-  const sessions = await listPiSessions(resolved);
+  const sessions = await listPiSessions(resolved, { sidebar: true });
   const previews = await readSessionPreviews(sessions);
   const pinned = readPinned();
   const archived = readArchived();
@@ -192,7 +192,7 @@ export async function listSessions(projectPath: string): Promise<SessionListItem
 
 export async function listDesignSessions(projectPath: string): Promise<SessionListItem[]> {
   const resolved = path.resolve(resolveHome(projectPath));
-  const sessions = await listPiSessions(resolved);
+  const sessions = await listPiSessions(resolved, { sidebar: true });
   const previews = await readSessionPreviews(sessions);
   const pinned = readPinned();
   const archived = readArchived();
@@ -226,7 +226,7 @@ export async function getSessionMessages(
   projectPath: string,
 ): Promise<SessionMessage[]> {
   const resolved = path.resolve(resolveHome(projectPath));
-  const sessions = await listPiSessions(resolved);
+  const sessions = await listPiSessions(resolved, { sidebar: true, id: sessionId });
   const info = sessions.find((s) => s.id === sessionId);
   if (!info) return [];
   try {
@@ -422,7 +422,7 @@ export async function getSessionInfo(
   projectPath: string,
 ): Promise<SessionListItem | null> {
   const resolved = path.resolve(resolveHome(projectPath));
-  const sessions = await listPiSessions(resolved);
+  const sessions = await listPiSessions(resolved, { sidebar: true, id: sessionId });
   const info = sessions.find((s) => s.id === sessionId);
   const pinned = readPinned();
   const archived = readArchived();
@@ -431,7 +431,7 @@ export async function getSessionInfo(
     const draft = findProjectSessionDraft(sessionId,resolved);
     return draft ? draftListItem(draft,pinned,archived,titles) : null;
   }
-  return toListItem(info, pinned, archived, titles, await readSessionPreview(info.path));
+  return toListItem(info, pinned, archived, titles, info.preview ?? await readSessionPreview(info.path));
 }
 
 /**
@@ -500,6 +500,7 @@ export async function renameSession(
 export async function deleteSession(
   sessionId: string,
   projectPath: string,
+  onRemoved?: (root: string, sessionId: string) => Promise<void>,
 ): Promise<void> {
   // 缓存和子目录均使用该 ID，任何路径语法都必须在首次删除前拒绝。
   if (!isSafeSessionId(sessionId)) throw new Error("Invalid session identity");
@@ -534,6 +535,7 @@ export async function deleteSession(
     deleteCache(sessionId);
     // 删除会话时一并回收该会话在旧版留下的步骤清单。
     deleteSessionTodos(resolved, sessionId);
+    await onRemoved?.(resolved, sessionId);
   }
 }
 

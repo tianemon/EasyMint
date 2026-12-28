@@ -1,3 +1,4 @@
+import {MiBoSettingsPageContent} from "./app/renderer/src/components/settings/MintBotSettings";
 import catalog from './scenes.json';
 import React,{useEffect,useRef,useState} from 'react';
 import {createRoot} from 'react-dom/client';
@@ -292,6 +293,7 @@ function Demo(){
   window.addEventListener('message',forward);return ()=>window.removeEventListener('message',forward);
  },[]);
  if(reference==='chat-settings')return <main className="demo-web-settings"><header className="demo-sample-header"><strong>聊天</strong></header><ChatTab/><ToastHost/></main>;
+ if(reference==='mibo-plugins')return <main className="demo-web-settings em-flat-settings"><header className="demo-sample-header"><strong>MiBo · 插件</strong></header><MiBoSettingsPageContent section="plugins" chooseStyle={false}/></main>;
  if(reference==='image-models')return <main className="demo-web-settings"><header className="demo-sample-header"><strong>模型</strong></header><ProvidersTab/><ToastHost/></main>;
  if(reference==='app-icons')return <main className="demo-web-settings"><header className="demo-sample-header"><strong>界面设置</strong></header><AppearanceTab/><ToastHost/></main>;
  if(guides.has(scene))return <iframe className="demo-native" key={scene+resetKey} src={'./guide.html?'+new URLSearchParams({scene,...(requestedTheme?{theme:requestedTheme}:{}),...(reference?{reference}:{})})}

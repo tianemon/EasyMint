@@ -284,3 +284,24 @@ describe("QQ displayed formulas (ordered native reply)",()=>{
     expect(web.mock.calls.slice(2).map(([url])=>String(url).split("/").at(-1))).toEqual(["messages","messages","files"]);
   });
 });
+
+it("keeps the actual typeset equation on the native QQ media path after file support",async()=>{
+  const {renderChannelFormula}=await vi.importActual<typeof import("./formula-png")>("./formula-png");
+  render.mockImplementationOnce(async tex=>{
+    const png=await renderChannelFormula(tex,()=>true);
+    if(!png)throw Error("Missing equation");
+    return Buffer.from(png);
+  });
+  const {inbound}=await ready();
+  const raw="$$\\frac{a}{b}=c$$";
+  web.mockResolvedValueOnce(json({id:"source"})).mockResolvedValueOnce(json({file_info:"eq"}))
+    .mockResolvedValueOnce(json({id:"image"})).mockResolvedValueOnce(json({id:"suffix"}));
+  await inbound("private","math-file").reply(raw+"\n\n结论");
+  expect(body(2)).toMatchObject({msg_type:0,content:expect.stringContaining(raw)});
+  expect(body(3)).toMatchObject({file_type:1,file_name:"mibo-formula.png",srv_send_msg:false});
+  const png=Buffer.from(body(3).file_data,"base64");
+  expect(png.subarray(0,8).toString("hex")).toBe("89504e470d0a1a0a");
+  expect(png.readUInt32BE(16)).toBeGreaterThan(1);
+  expect(body(4)).toMatchObject({msg_type:7,media:{file_info:"eq"},msg_id:"math-file"});
+  expect(body(5).content).toContain("结论");
+});

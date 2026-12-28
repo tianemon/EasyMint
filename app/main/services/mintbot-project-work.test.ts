@@ -148,7 +148,7 @@ it.each([
   const emit = observeWorker();
   const {channel, task, ledger} = await worker(undefined, { requiresCommand, instruction });
   try {
-    writeFileSync(path.join(b, file), "console.error('REAL_CHECK_FAILED'); process.exit(3);\n");
+    writeFileSync(path.join(b, file), "console.error('REAL_CHECK_FAILED password: string'); process.exit(3);\n");
     emit({ type: "tool_execution_start", toolName: "bash", toolCallId: "actual", args: { command: "node " + file } });
     const run = spawnSync(process.execPath, [file], { cwd: b, encoding: "utf8" });
     expect(run.status).toBe(3);
@@ -156,7 +156,7 @@ it.each([
       result: { details: { phase: "exited", exitCode: run.status, interrupted: false }, content: [{ type: "text", text: run.stderr }] } });
     ledger.transition({ runId: task.runId, state: "result", result: "测试全通过。" }, 1);
     const detail = ledger.details(task.id)[0];
-    expect(detail).toMatchObject({ state: "attention", error: expect.stringContaining("REAL_CHECK_FAILED") });
+    expect(detail).toMatchObject({ state: "attention", error: expect.stringContaining("REAL_CHECK_FAILED password: string") });
     expect(detail.reports).toEqual(expect.arrayContaining([expect.objectContaining({ kind: "command_exit",
       command: expect.objectContaining({ attemptId: "actual", startedOrder: 1, exitCode: 3 }),
     })]));
@@ -167,7 +167,7 @@ it.each(["verify.js", "local-process.js"])("joins a fast background exit from %s
   const emit = observeWorker();
   const {channel, task, ledger, options} = await worker(undefined, { requiresCommand: file==="verify.js", instruction: "运行本地脚本" });
   try {
-    writeFileSync(path.join(b, file), "process.exit(2);\n");
+    writeFileSync(path.join(b, file), "console.log('secret: false'); process.exit(2);\n");
     const tool = { toolName: "bash", toolCallId: "background-check", args: { command: "node " + file } };
     emit({type:"tool_execution_start", ...tool});
     const background = backgroundShellRegistry.start({
@@ -176,6 +176,7 @@ it.each(["verify.js", "local-process.js"])("joins a fast background exit from %s
     await channel.waitForShells();
     emit({ type: "tool_execution_end", ...tool, result: { details: { phase: "accepted", backgroundId: background.id } } });
     const receipts = ledger.details(task.id)[0].reports?.filter(event => event.command?.processId === background.id);
+    expect(receipts?.at(-1)?.text).toContain("secret: false");
     expect(receipts?.map(event => [event.command?.attemptId,event.command?.exitCode])).toEqual([
       ["background-check",undefined],["background-check",2],
     ]);

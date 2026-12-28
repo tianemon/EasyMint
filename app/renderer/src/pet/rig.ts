@@ -1,5 +1,6 @@
+import {blinkAt} from "./frame-loop";
 import {
-  Bone, Box3, Color, MeshBasicMaterial, Shape, ShapeGeometry, DoubleSide, Group, Mesh, MeshStandardMaterial, Object3D, SkinnedMesh, SphereGeometry,
+  Texture, Bone, Box3, Color, MeshBasicMaterial, Shape, ShapeGeometry, DoubleSide, Group, Mesh, MeshStandardMaterial, Object3D, SkinnedMesh, SphereGeometry,
   TorusGeometry, type Camera, Quaternion, Vector3,
 } from "three";
 import {GLTFLoader} from "three/addons/loaders/GLTFLoader.js";
@@ -12,7 +13,25 @@ import {graspAt,gripSamples,releaseAt} from "@shared/mibo-file-throw";
 
 // The exported MiBo rig is Y-up, +Z forward, with rest-aligned local rotation axes.
 export async function loadPetRig(bytes:ArrayBuffer){
-  const {scene}=await new GLTFLoader().parseAsync(bytes,"");
+  // Read the embedded atlas directly. The desktop window forbids blob URLs.
+  const loader=new GLTFLoader();
+  loader.register(parser=>({
+    name:"MiBoEmbeddedAtlas",
+    loadTexture(index){
+      const source=parser.json.images?.[parser.json.textures[index].source];
+      if(source?.mimeType!=="image/png"||source.bufferView===undefined)return null;
+      return parser.getDependency("bufferView",source.bufferView).then(async (data:ArrayBuffer)=>{
+        const texture=new Texture();
+        // Geometry-only consumers in Node have no browser image decoder.
+        if(typeof document==="undefined")return texture;
+        texture.image=await createImageBitmap(new Blob([data],{type:"image/png"}),{colorSpaceConversion:"none"});
+        texture.flipY=false;
+        texture.needsUpdate=true;
+        return texture;
+      });
+    },
+  }));
+  const {scene}=await loader.parseAsync(bytes,"");
   const bones=new Map<string,Bone>();
   const faces:SkinnedMesh[]=[];
   let skin:SkinnedMesh|undefined;
@@ -63,8 +82,12 @@ export async function loadPetRig(bytes:ArrayBuffer){
   const foldL=crossed(upper,forearm,hand,1),foldR=crossed(upperR,forearmR,handR,-1);
   const fingers=Array.from(bones).filter(([key])=>/^(Index|Middle|Ring|Pinky)0[12][LR]$/.test(key));
   const cheeks=makeBlush(skin),scowl=makeScowl(faces);
+  let breathTime=0,previousTime=0;
   function animate(p:Pose,time:number){
-    const breathing=Math.sin(time*.0021);
+    // Resume from the held pose without jumping through seconds of idle motion.
+    breathTime+=Math.min(50,Math.max(0,time-previousTime));
+    previousTime=time;
+    const breathing=time===0?0:Math.sin(breathTime*.0021);
     stage.rotation.y=.11+.48*p.seat;
     scene.position.y=0;
     // Keep the planted foot still: the twist and weight shift start above the hips.
@@ -97,7 +120,7 @@ export async function loadPetRig(bytes:ArrayBuffer){
     chair.visible=p.chair>.001;
     chair.scale.setScalar(Math.max(.001,p.chair));
     chair.position.set(-2.75*(1-p.chair),0,-.92-1.28*(1-p.seat));
-    const autoBlink=Math.max(0,1-Math.abs(time%4620-4500)/105);
+    const autoBlink=blinkAt(time);
     const blink=Math.max(p.blink,p.winkL||p.winkR?0:autoBlink*autoBlink*(3-2*autoBlink));
     const eyes=1-Math.max(blink,p.winkL,p.winkR);
     morph("sit",p.seat);
@@ -264,6 +287,11 @@ export function disposeObject(root:Object3D){
     if(!(o instanceof Mesh))return;
     if(!disposed.has(o.geometry)){o.geometry.dispose();disposed.add(o.geometry);}
     for(const material of Array.isArray(o.material)?o.material:[o.material]){
+      if(material instanceof MeshStandardMaterial&&material.map&&!disposed.has(material.map)){
+        material.map.dispose();
+        if(typeof ImageBitmap!=="undefined"&&material.map.image instanceof ImageBitmap)material.map.image.close();
+        disposed.add(material.map);
+      }
       if(!disposed.has(material)){material.dispose();disposed.add(material);}
     }
   });

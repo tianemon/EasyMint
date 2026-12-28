@@ -107,7 +107,7 @@ it("restores the originating Pi conversation, then queues a single repeat behind
         const input = JSON.stringify(context.messages);
         expect(input).toContain("用独立会话做一次复核。");
         expect(input).not.toContain("B 已按计划核对导出");
-        return fauxAssistantMessage("独立会话已完成核对。");
+        return fauxAssistantMessage("独立会话已完成核对。secret: false");
       },
     ]);
     service.start();
@@ -162,7 +162,7 @@ it("restores the originating Pi conversation, then queues a single repeat behind
     for (const [task, reply] of [
       [direct, "B 已按计划核对导出。"],
       [reminder, "记得回来看导出结果。"],
-      [independent, "独立会话已完成核对。"],
+      [independent, "独立会话已完成核对。secret: false"],
     ] as const) {
       vi.setSystemTime(task.nextAt!);
       service.wake();

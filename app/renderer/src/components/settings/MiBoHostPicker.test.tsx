@@ -115,8 +115,13 @@ it("SSH configuration Settings starts disabled and exercises enable, read/test a
     const toggle=el.querySelector<HTMLButtonElement>("[role=switch]")!;
     expect(toggle.getAttribute("aria-checked")).toBe("false");
     expect(el.textContent).not.toContain(profile.label);
+    const help=el.querySelector(".em-ssh-help")!;
+    expect(help.parentElement?.lastElementChild).toBe(help);
     await act(async()=>toggle.click());
     expect(toggle.getAttribute("aria-checked")).toBe("true");
+    expect(help.parentElement?.lastElementChild).toBe(help);
+    const add=[...el.querySelectorAll("button")].find(button=>button.textContent===uiText("settings.ssh.add"))!;
+    expect(add.compareDocumentPosition(help)&Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
     await click("settings.ssh.test");expect(el.textContent).toContain(uiText("settings.ssh.connected"));
     await click("settings.ssh.edit");expect(el.querySelector<HTMLInputElement>("form input")?.value).toBe(profile.label);
     expect(el.querySelector("form [aria-haspopup=listbox]")).toBeNull();

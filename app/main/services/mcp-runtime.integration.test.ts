@@ -609,3 +609,28 @@ describe("Pi MCP host integration", () => {
     expect(fs.readFileSync(heartbeat, "utf8")).toBe(stopped);
   }, 15000);
 });
+
+it("respects an imported Pi autoEnableCodemode opt-out when the server connects",async()=>{
+  const {NativeConfig}=await import("./native-config");
+  const repo=await NativeConfig.create(new Store(root));
+  const source=path.join(root,"..",path.basename(root)+"-import");
+  fs.mkdirSync(source);
+  try{
+    fs.writeFileSync(path.join(source,"mcp.json"),JSON.stringify({autoEnableCodemode:false,mcpServers:{
+      echo:{command:process.execPath,args:[path.resolve("tests/fixtures/echo-mcp.cjs")],exposure:"codemode"},
+    }}));
+    const plan=await repo.importPi(source);
+    const key=plan.entries!.find(e=>e.label==="mcp.autoEnableCodemode")!.key;
+    const choices={decisions:{[key]:"import" as const}};
+    const review=await repo.importPi(source,false,false,choices);
+    await repo.importPi(source,true,false,choices,review.revision);
+    const session=await create();
+    await waitFor(()=>getMcpStatus(cwd).some(s=>s.name==="echo"&&s.state==="connected"));
+    expect(session.getActiveToolNames()).not.toContain("codemode");
+    // Pi's MCP adapter presents codemode server tools as deferred names in the SDK.
+    const saved=JSON.parse(fs.readFileSync(path.join(agentDir,"mcp.json"),"utf8"));
+    expect(saved).toMatchObject({autoEnableCodemode:false,mcpServers:{echo:{exposure:"codemode"}}});
+    expect(session.getAllTools().find(t=>t.name==="mcp__echo__echo")?.exposure).toBe("deferred");
+    expect(session.getActiveToolNames()).not.toContain("mcp__echo__echo");
+  }finally{fs.rmSync(source,{recursive:true,force:true})}
+},15000);

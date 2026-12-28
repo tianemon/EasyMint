@@ -16,21 +16,16 @@ export const DEVELOP_LOG_CANDIDATES = [
 ] as const;
 
 export interface FileProbe {
-  readFile(file: string): string | null;
+  readFile(file: string): string | null | Promise<string | null>;
 }
 
-export function findDevelopLogFile(projectPath: string, probe: FileProbe): string | null {
+export async function readDevelopLog(projectPath: string, probe: FileProbe): Promise<string | null> {
   const base = projectPath.replace(/[/\\]+$/u, "");
   for (const name of DEVELOP_LOG_CANDIDATES) {
-    const file = `${base}/${name}`;
-    if (probe.readFile(file) !== null) return file;
+    const content = await probe.readFile(base + "/" + name);
+    if (content !== null) return content;
   }
   return null;
-}
-
-export function readDevelopLog(projectPath: string, probe: FileProbe): string | null {
-  const file = findDevelopLogFile(projectPath, probe);
-  return file ? probe.readFile(file) : null;
 }
 
 export interface MachineSnapshot {
@@ -50,15 +45,15 @@ export const MACHINE_CACHE_MS = 5 * 60_000;
  * 本机档案：进程内缓存，指纹未变直接复用。
  * 缓存只在内存里，应用重启即重新采集，不产生第二份文件。
  */
-export function machineSnapshot(
+export async function machineSnapshot(
   probe: MachineProbe,
   cache: MachineCache,
   now = Date.now(),
-): { snapshot: MachineSnapshot; cache: MachineCache; collected: boolean } {
-  if (cache.snapshot && now - cache.at < MACHINE_CACHE_MS) {
+): Promise<{ snapshot: MachineSnapshot; cache: MachineCache; collected: boolean }> {
+  if (cache.snapshot && now >= cache.at && now - cache.at < MACHINE_CACHE_MS) {
     return { snapshot: cache.snapshot, cache, collected: false };
   }
-  const profile: MachineProfile = collectMachineProfile(probe);
+  const profile: MachineProfile = await collectMachineProfile(probe);
   if (cache.snapshot && !machineChanged(cache.snapshot.fingerprint, profile)) {
     return { snapshot: cache.snapshot, cache: { snapshot: cache.snapshot, at: now }, collected: false };
   }

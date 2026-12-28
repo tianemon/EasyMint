@@ -1,3 +1,4 @@
+import { makeSamples } from "./plugin-samples.mjs";
 import versions from "./versions.json" with { type: "json" };
 import { catalog, scenes } from "./catalog.mjs";
 import React from "react";
@@ -34,26 +35,43 @@ const sources = [
   "app/extensions",
   "resources/visual-design",
   "app/main/services/chat-diagram-renderer.ts",
+  "app/main/services/mibo-packages/examples.ts",
 ];
 const run = (cmd, args, options = {}) =>
   execFileSync(cmd, args, { cwd: repo, maxBuffer: 160e6, ...options });
 const version = process.env.EM_SITE_RENDERER_REF || versions.desktop;
+const workspace = version === "worktree";
 const revision = run("git", [
   "rev-parse",
   "--verify",
   "--end-of-options",
-  version + "^{commit}",
+  (workspace ? "HEAD" : version) + "^{commit}",
 ])
   .toString()
   .trim();
+// Older release trees predate the standalone preview photos.
+if (workspace || run("git", ["ls-tree", revision, "assets/visual-photos"]).length)
+  sources.push("assets/visual-photos");
 const release = JSON.parse(
   run("git", ["show", revision + ":package.json"]),
 ).version;
 const dir = mkdtempSync(path.join(tmpdir(), "em-site-fixture-"));
 try {
-  run("tar", ["-xf", "-", "-C", dir], {
-    input: run("git", ["archive", revision, ...sources]),
-  });
+  if (workspace) {
+    // Unreleased product changes can be previewed without committing them.
+    // Keep the same source roots and exclude caches, dist and ignored files.
+    const files = run("git", ["ls-files", "-z", "--cached", "--others", "--exclude-standard", "--", ...sources]);
+    for (const file of files.toString().split("\0")) {
+      if (!file || !existsSync(path.join(repo, file))) continue;
+      const target = path.join(dir, file);
+      mkdirSync(path.dirname(target), { recursive: true });
+      copyFileSync(path.join(repo, file), target);
+    }
+  } else {
+    run("tar", ["-xf", "-", "-C", dir], {
+      input: run("git", ["archive", revision, ...sources]),
+    });
+  }
   symlinkSync(
     path.join(repo, "node_modules"),
     path.join(dir, "node_modules"),
@@ -74,6 +92,7 @@ try {
   cpSync(path.join(import.meta.dirname, "guide"), path.join(dir, "guide"), {
     recursive: true,
   });
+  await makeSamples(path.join(dir,"guide"),path.join(dir,"app/main/services/mibo-packages/examples.ts"));
   copyFileSync(
     path.join(dir, "guide", "guide.html"),
     path.join(dir, "guide.html"),
@@ -119,6 +138,8 @@ try {
     mkdirSync(path.dirname(path.join(built, name)), { recursive: true });
     copyFileSync(path.join(dir, "assets", name), path.join(built, name));
   }
+  const photos = path.join(dir, "assets/visual-photos");
+  if (existsSync(photos)) cpSync(photos, path.join(built, "visual-photos"), { recursive: true });
   for (const sub of ["mibo-pet", "mibo-line-avatars"]) {
     const source = path.join(dir, "assets", sub);
     mkdirSync(path.join(built, sub), { recursive: true });
@@ -132,6 +153,8 @@ try {
     { recursive: true },
   );
   copyFileSync(path.join(dir, "menu.html"), path.join(built, "menu.html"));
+  for(const {entry,page} of JSON.parse(readFileSync(path.join(dir,"guide/plugin-samples.json"),"utf8")))
+    writeFileSync(path.join(built,"plugin-"+entry.id+".html"),page.html);
   const homePath = path.join(repo, "docs/index.html");
   const home = catalog(readFileSync(homePath, "utf8"));
   const references = scenes.map((s) => [s.id, s.label, ""]);
@@ -140,6 +163,7 @@ try {
     ["mibo", "MiBo · 设备授权", "devices"],
     ["mibo", "MiBo · 后台任务回报", "task"],
     ["mibo", "MiBo · 主机服务恢复", "host-recovery"],
+    ["window", "MiBo · 插件管理", "mibo-plugins"],
     ["window", "设置 · 聊天", "chat-settings"],
     ["window", "设置 · 模型与生图", "image-models"],
     ["window", "设置 · 界面与图标", "app-icons"],
@@ -165,11 +189,13 @@ try {
   writeFileSync(path.join(built, "reference.html"), gallery);
   mkdirSync(out, { recursive: true });
   cpSync(built, out, { recursive: true, force: true });
-  // All four subdirectories are generated. Remove obsolete bundles and
+  // These subdirectories are generated. Remove obsolete bundles and
   // portraits only after the new build has been copied successfully.
   if (!customOutput) {
-    for (const sub of ["assets", "mibo-pet", "mibo-line-avatars", "phone"]) {
-      const expected = new Set(readdirSync(path.join(built, sub)));
+    for (const sub of ["assets", "mibo-pet", "mibo-line-avatars", "phone", "visual-photos"]) {
+      if (!existsSync(path.join(out, sub))) continue;
+      const folder = path.join(built, sub);
+      const expected = new Set(existsSync(folder) ? readdirSync(folder) : []);
       for (const file of readdirSync(path.join(out, sub))) {
         if (!expected.has(file)) rmSync(path.join(out, sub, file), { recursive: true });
       }

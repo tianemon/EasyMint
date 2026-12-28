@@ -1,4 +1,5 @@
 import path from "node:path";
+import { readFileSync } from "node:fs";
 import { randomUUID } from "node:crypto";
 import type { ExtensionAPI, InlineExtension, LoadedMcpConfig, McpHostController, McpHostStatus, McpServerEntry, ToolDefinition, ToolInfo } from "@earendil-works/pi-coding-agent";
 import { scanMcpServers, getMcpServerConfig, expandServerConfig, definitionFingerprint, getMcpConfigPath, validateMcpServer, type McpServerConfig, type McpServerStatus } from "./mcp-service";
@@ -83,6 +84,10 @@ export async function createMcpSessionExtensions(options: {
   const loadConfig = (): LoadedMcpConfig => {
     loadedSignature = configSignature();
     const loaded: LoadedMcpConfig = { servers: [], errors: [] };
+    try {
+      const preference=JSON.parse(readFileSync(getMcpConfigPath(),"utf8")).autoEnableCodemode;
+      if(typeof preference==="boolean")loaded.autoEnableCodemode=preference;
+    }catch { /* Missing files use Pi defaults. Invalid definitions are handled below. */ }
     rawDefinitions.clear();
     if (record.disposed || record.mode() === "readonly") return loaded;
     const namespaces = new Set<string>();

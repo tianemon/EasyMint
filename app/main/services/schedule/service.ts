@@ -1,4 +1,5 @@
 import { createHash, randomUUID } from "node:crypto";
+import { isDeepStrictEqual } from "node:util";
 import { mkdirSync } from "node:fs";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
@@ -270,6 +271,13 @@ export class ScheduledTasks {
     creation?: { id: string; botOrigin: BotOrigin }): ScheduledTask {
     const parsed = scheduleInput.parse(input);
     const old = previous && this.requireCurrent(previous.id, previous.revision);
+    if(old&&(old.botOrigin||old.sessionTarget?.kind==="mintbot")){
+      // A plan's conversation is chosen once. Edits may omit the original mode.
+      if(parsed.newSession===undefined)parsed.newSession=old.newSession;
+      if(!!old.newSession!==!!parsed.newSession||old.kind!==parsed.kind||
+          initialTarget!==undefined&&!isDeepStrictEqual(initialTarget,old.sessionTarget))
+        throw Error("已创建的 MiBo 计划不能更换会话或执行方式。");
+    }
     const now = Date.now();
     setIntervalAnchor(parsed.schedule, old?.schedule, now);
     new Intl.DateTimeFormat(undefined, { timeZone: parsed.schedule.timeZone });
@@ -281,8 +289,11 @@ export class ScheduledTasks {
     }
     const target = conversationTarget({ ...parsed, sessionTarget, botOrigin });
     if (target?.kind === "development") parsed.projectId = target.projectId;
-    const needsWorkspace = target?.kind === "development" || parsed.kind === "agent" && target?.kind !== "mintbot";
-    const workspace = needsWorkspace ? this.options.workspace(parsed.projectId, target) : undefined;
+    const needsWorkspace = target?.kind === "development" || parsed.kind === "agent" && target?.kind !== "mintbot" && this.options.owner!=="mibo";
+    // 1.11.1 的 MiBo 独立计划已绑定工作区。普通编辑不能把它切换成新版 MiBo 会话。
+    const legacyWorkspace = this.options.owner === "mibo" && parsed.kind === "agent" && parsed.newSession
+      ? old?.workspace : undefined;
+    const workspace = needsWorkspace ? this.options.workspace(parsed.projectId, target) : legacyWorkspace;
     const sameTarget = old && sameExecutionTarget(old, { ...parsed, workspace });
     const keepSession = sameTarget && !parsed.newSession;
     const timingChanged = !old || !sameTiming(old.schedule, parsed.schedule);
@@ -523,14 +534,21 @@ export class ScheduledTasks {
       const workspace = () => {
         signal.throwIfAborted();
         const current = this.options.workspace(task.projectId, sessionTarget);
-        if (!task.workspace || !sameProjectDirectory(task.workspace, current)) throw new Error("目标项目目录已变化，请重新保存定时计划。");
+        if (!task.workspace || !sameProjectDirectory(task.workspace, current)) {
+          throw new Error(this.options.owner === "mibo" && task.newSession
+            ? "原计划的工作区目录已变化，请核对后重新创建定时计划。"
+            : "目标项目目录已变化，请重新保存定时计划。");
+        }
         return current;
       };
       const previous = task.kind === "agent" && sessionTarget?.kind === "mintbot"
         ? this.database.prepare(`SELECT r.scheduled_at AS at, ${scheduleResultText} AS text ${scheduleResultsFrom}
           WHERE r.task_id = ? AND r.state = 'completed' AND ${scheduleResultText} IS NOT NULL ORDER BY r.scheduled_at DESC LIMIT 1`).get(task.id)
         : undefined;
-      result = await this.options.execute({ ...this.view(task), sessionTarget }, {
+      // Only plans created without a workspace use the new MiBo dialogue runner.
+      const executionTarget = this.options.owner === "mibo" && task.kind === "agent" && task.newSession && !task.workspace
+        ? origin : sessionTarget;
+      result = await this.options.execute({ ...this.view(task), sessionTarget:executionTarget }, {
         ...run, signal,
         previous: previous ? { at: Number(previous.at), text: String(previous.text) } : undefined,
         started: () => {

@@ -9,7 +9,7 @@ import { latestTaskRuns, taskSummary } from "./mintbot-tasks";
 type Receipt = NonNullable<MintBotTaskRun["inbox"]>[number];
 type Report = NonNullable<MintBotTaskRun["reports"]>[number];
 type Entry = Receipt & { originRequestId?: string; verificationTargets?: MintBotTaskRun["verificationTargets"]; materials?: string; day?: string; key: string; kind: "note" | "scope"; disableWeb: boolean; requiredQuote?: string };
-type Event = Report & { key: string; request?: string; resolved?: { version: number; request: string } };
+type Event = Report & { operation?:string; key: string; request?: string; resolved?: { version: number; request: string } };
 function decisionState(row: Row, event: Event): NonNullable<Report["decision"]>["state"] {
   if (event.resolved) return "resolved";
   if (!coversCurrentScope(row, event.version)) return "superseded";
@@ -69,6 +69,7 @@ export interface MintBotMainEvent {
   title: string;
   instruction: string;
   notify: boolean;
+  dialogue?:boolean;
   sources: TaskRef[];
   evidence: {title: string; text: string}[];
   recheck?: MintBotReadCheck;
@@ -80,6 +81,21 @@ type MainReview = {
   interrupted?: string;
 };
 type InputFrontier = { accepted: number; finished: number };
+/** A foreground turn can yield to a newer input. The original commission,
+ * never the interruption, supplies the continuation's authority. */
+export type MainWorkSource = {
+  requestId: string;
+  bindings?: Record<string,string>;
+};
+export type MainWorkClaim = MainWorkSource & {
+  id: string;
+  tasks: {taskId:string; runId:string; title:string}[];
+};
+type MainWorkMarker = MainWorkSource & {
+  executionId?: string;
+  through: number;
+  phase: "foreground" | "pending" | "claimed" | "started";
+};
 type Delivery = {
   afterInput?: number;
   key: string;
@@ -130,6 +146,7 @@ type Row = Omit<MintBotTaskRun, "inbox" | "reports"> & {
   deliveries?: Delivery[];
   intakeClosed?: boolean;
   pendingContinuation?: boolean;
+  mainWork?: MainWorkMarker;
   continuationClaimed?: boolean;
   noWeb?: boolean;
 };
@@ -411,6 +428,7 @@ function visible(run: Row): MintBotTaskRun {
     })),
     reports: run.events?.map(event => ({ id: event.key, text: event.text, kind: event.kind, version: event.version,
       sender: event.sender, recordedAt: event.recordedAt, order: event.order,
+      ...(event.sessionId?{sessionId:event.sessionId,executionId:event.executionId,refs:event.refs}:{}),
       ...(event.kind === "decision" ? {decision: {id: event.key, state: decisionState(run,event)}} : {}),
       ...(event.command ? {command: event.command} : {}) })),
   };
@@ -423,6 +441,7 @@ export function taskLabel(run: MintBotTaskRun) {
 /** Single process owner. Every mutation commits before publishing or starting work. */
 export class MintBotHandoff {
   private readonly admissionListeners = new Set<() => void>();
+  private workOwners?: Set<string>;
   constructor(private file: string, private changed: () => void, private isScheduleRun: (requestId: string) => boolean = () => false) {}
 
   private scheduleOwner(rows: Row[], requestId?: string): string | undefined {
@@ -461,6 +480,7 @@ export class MintBotHandoff {
 
   private commit(rows: Row[]) {
     this.writeSnapshot(encodeMintBotLedger(rows));
+    this.indexMainWork(rows);
     for (const wake of this.admissionListeners) wake();
     this.changed();
   }
@@ -685,6 +705,142 @@ export class MintBotHandoff {
       ...(assignedBy ? { assignment: { sender: assignedBy, recordedAt: Date.now() } } : {}),
       followUp: run.followUp, receivedDay: run.receivedDay, followUpDay: run.followUpDay, instructionDays:run.instructionDays, noWeb: run.noWeb, reportPath:run.reportPath, requiresReport:run.requiresReport, finalOnly:run.finalOnly ?? previous?.finalOnly, muted: run.muted ?? previous?.muted, workspace: run.workspace, preparedRole: run.preparedRole, workerSettings: run.workerSettings,
       requiresCommand: run.requiresCommand, verificationTargets: run.verificationTargets, expectedVerificationExit: run.expectedVerificationExit, deliveries: ownedTask(run) || run.trackedSession ? [] : undefined }, undefined, rows);
+  }
+
+  /** The same durable row owns progress and terminal delivery. Conversation
+   * messages and SDK stops alone never assert completion of a user's task. */
+  dialogueTask(input:{
+    action:"create"|"progress"|"complete"|"fail"|"stop"|"continue"|"note"|"wait"|"pause"|"resume";
+    taskId:string;runId?:string;title?:string;text:string;refs?:string[];
+    operation:string;sessionId:string;executionId:string;requestId:string;main:string;
+    foreground?:MainWorkSource & {through:number};
+  }){
+    const rows=this.rows();
+    const prior=latestTaskRuns(rows).find(r=>r.id===input.taskId);
+    const key="dialogue:"+input.operation;
+    const replay=rows.find(r=>r.id===input.taskId&&r.events?.some(e=>e.key===key));
+    if(replay){
+      const receipt=replay.events!.find(e=>e.key===key)!;
+      if(receipt.operation!==input.action||receipt.text!==input.text||receipt.sessionId!==input.sessionId||
+         JSON.stringify(receipt.refs)!==JSON.stringify(input.refs)||input.title&&input.title!==replay.title)
+        throw Error("同一操作的任务内容已变化。");
+      return visible(replay);
+    }
+    if(input.action==="create"?!!prior:prior?.kind!=="dialogue")throw Error("任务编号已占用或任务不存在。");
+    if(input.runId&&input.runId!==prior?.runId)throw Error("任务已经续做，请查看最新执行。");
+    const fresh=input.action==="create"||input.action==="continue";
+    const unfinished=prior&&(openRun(prior.state)||prior.state==="waiting"||prior.state==="attention");
+    if(fresh&&unfinished)throw Error("任务仍在进行，可直接补充进展或恢复。");
+    if(prior&&!fresh&&!unfinished)throw Error("这次任务已结束，可续做新一轮。");
+    const isMain=input.sessionId===input.main;
+    const row:Row=fresh?{
+      kind:"dialogue",id:input.taskId,runId:input.operation,revision:(prior?.revision??0)+1,
+      title:input.title??prior!.title,instruction:input.text,state:"recorded",
+      requestId:input.requestId,originRequestId:userOrigin(rows,input.requestId),
+      parentRunId:prior?.runId,assignment:{sender:"mibo",recordedAt:Date.now()},
+      deliveries:[],
+    }:prior!;
+    if(fresh)rows.push(row);
+    const complete=input.action==="complete";
+    const failed=input.action==="fail";
+    const stopped=input.action==="stop";
+    if(input.action!=="note"&&input.action!=="pause"){
+      row.sessionId=input.sessionId;
+      row.agentId=input.sessionId;
+    }
+    recordReport(row,{key,operation:input.action,version:1,sessionId:input.sessionId,executionId:input.executionId,
+      sender:isMain?"mibo":"worker",kind:complete?"final":failed?"incomplete":fresh?"operation":"progress",
+      text:input.text,refs:input.refs});
+    if(input.action!=="note"){
+      // A pause suppresses further scheduling. A result already in flight
+      // can still arrive, and progress alone does not undo the user's pause.
+      if(input.action==="pause")row.paused=true;
+      else if(input.action==="resume"||complete||failed||stopped)delete row.paused;
+      if(!isMain||complete||failed||stopped||row.paused||input.action==="wait")delete row.mainWork;
+      else if(input.foreground && row.mainWork?.phase!=="pending" && row.mainWork?.executionId!==input.executionId)
+        row.mainWork={...input.foreground,executionId:input.executionId,phase:"foreground"};
+    }
+    if(complete||failed||stopped){
+      row.state=complete?"result":failed?"failed":"stopped";
+      if(complete)row.result=input.text;
+      else row.error=input.text;
+      this.close(row);
+      // The main conversation already observes its own tool result. A worker's
+      // terminal state wakes it via the durable event queue, not a synthetic reply.
+      if(!isMain)enqueueDelivery(row,rows,key,complete?"final":"status",input.text,1);
+    }else if(input.action==="wait")row.state="waiting";
+    else if(!fresh&&input.action!=="note"&&input.action!=="pause")row.state="running";
+    this.commit(rows);
+    return visible(row);
+  }
+
+  /** Only real overlapping input arms another turn. Merely remaining open or
+   * reporting progress during a review cannot turn into a polling loop. */
+  finishMainWork(executionId:string, accepted:number, options:{channelPending?:boolean; issue?:string; recovering?:boolean}={}) {
+    const rows=this.rows();
+    let changed=false;
+    for(const row of rows){
+      const marker=row.mainWork;
+      if(!marker||marker.executionId!==executionId)continue;
+      changed=true;
+      const interrupted=accepted>marker.through || options.channelPending;
+      const issue=options.issue ?? (options.recovering && marker.phase==="started"
+        ? "上次续做已经开始，未确认最终结果，请先核对已执行的操作。" : undefined);
+      if(!issue && (marker.phase==="claimed" || interrupted)){
+        delete marker.executionId;
+        marker.phase="pending";
+      }else{
+        delete row.mainWork;
+        if(issue){
+          row.state="attention";
+          recordReport(row,{key:"main-interrupted:"+executionId,kind:"progress",sender:"host",version:1,text:issue});
+        }
+      }
+    }
+    if(changed)this.commit(rows);
+  }
+
+  private indexMainWork(rows:Row[]){
+    this.workOwners=new Set(rows.flatMap(row=>row.mainWork?[row.mainWork.requestId]:[]));
+  }
+
+  mainWorkOwners():ReadonlySet<string>{
+    if(!this.workOwners)this.indexMainWork(this.rows());
+    return this.workOwners!;
+  }
+
+  activeMainWork(){
+    const rows=this.rows();
+    this.indexMainWork(rows);
+    return [...new Set(rows.flatMap(row=>row.mainWork?.executionId?[row.mainWork.executionId]:[]))];
+  }
+
+  claimMainWork(main:string, through:number, delegated:(taskId:string)=>boolean):MainWorkClaim|undefined {
+    if(this.workOwners?.size===0)return;
+    const rows=this.rows();
+    let claim:MainWorkClaim|undefined;
+    for(const row of latestTaskRuns(rows)){
+      const marker=row.mainWork;
+      if(marker?.phase!=="pending" || row.kind!=="dialogue" || row.sessionId!==main || row.paused ||
+          !openRun(row.state) || (claim && claim.requestId!==marker.requestId) || delegated(row.id))continue;
+      claim??={id:randomUUID(),requestId:marker.requestId,bindings:marker.bindings,tasks:[]};
+      claim.tasks.push({taskId:row.id,runId:row.runId,title:row.title});
+      row.mainWork={requestId:marker.requestId,bindings:marker.bindings,executionId:claim.id,through,phase:"claimed"};
+    }
+    if(claim)this.commit(rows);
+    return claim;
+  }
+
+  startMainWork(claim:MainWorkClaim,delegated:(taskId:string)=>boolean){
+    const rows=this.rows();
+    const current=claim.tasks.filter(task=>{
+      const marker=rows.find(row=>row.runId===task.runId&&row.id===task.taskId)?.mainWork;
+      if(marker?.phase!=="claimed"||marker.executionId!==claim.id||delegated(task.taskId))return false;
+      marker.phase="started";
+      return true;
+    });
+    if(current.length)this.commit(rows);
+    return current;
   }
 
   noteLoadout(runId: string, tools: string[], mode: string) {
@@ -1105,6 +1261,7 @@ export class MintBotHandoff {
         : item.kind as MintBotMainEvent["kind"],
       title:row.title, instruction:row.entries?.filter(entry => entry.kind==="scope").at(-1)?.text ?? row.instruction,
       sources, evidence, notify:row.wait ? willNotify(row.wait) : !row.muted,
+      ...(row.kind==="dialogue"?{dialogue:true}:{}),
       ...(row.wait?.recheck ? {recheck:row.wait.recheck} : {}),
     };
   }
@@ -1182,7 +1339,7 @@ export class MintBotHandoff {
       this.commit(rows);
       return false;
     }
-    if (disposition.outcome === "noted" && item.kind !== "finding") throw new Error("只有阶段发现能静默记为已阅。");
+    if (disposition.outcome === "noted" && row.kind!=="dialogue" && item.kind !== "finding") throw new Error("只有阶段发现能静默记为已阅。");
     if (disposition.outcome !== "continued" && disposition.outcome !== "noted" && !text && !(disposition.outcome === "delivered" && item.kind === "final")) {
       throw new Error("请提供面向用户的结论、部分结果或待决定的问题。");
     }

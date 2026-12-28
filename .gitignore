@@ -26,6 +26,7 @@ task-*.png
 !assets/screenshots/*.png
 !docs/**/*.png
 !demo/characters/*.png
+!demo/guide/note-cover.png
 .easymint/
 .workbuddy/
 prototype/

@@ -411,7 +411,18 @@ html[data-platform="win32"] .mibo-embedded-slot .mintbot-header-actions {
   font-size: var(--text-xs);
   color: var(--color-text-primary);
 }
-.mibo-more-grid button:is(:hover,:focus-visible),
+.mibo-more-grid button:enabled:is(:hover,:focus-visible) {
+  background: var(--color-surface-hover);
+  outline: none;
+}
+.mibo-more-grid button:enabled:active, .mintbot-paper-navigation button:active {
+  background: color-mix(in srgb, var(--color-text-primary) 17%, transparent);
+}
+@media (prefers-reduced-motion: no-preference) {
+  .mibo-more-grid button { transition: background-color 120ms var(--ease-smooth), scale 120ms var(--ease-smooth); }
+  .mibo-more-grid .mibo-feature-tile:enabled:active { scale: .96; }
+}
+.mintbot-header .mintbot-paper-navigation .sb-menu-btn {width:auto;padding-inline:5px 10px;gap:4px;color:var(--color-text-primary);font:inherit}
 .mintbot-paper-navigation button:focus-visible { background: var(--color-surface-hover); outline: none; }
 .mibo-feature-tile { aspect-ratio: 1; }
 .mibo-feature-tile[data-tone="accent"] svg, .mibo-more-grid [aria-checked="true"] svg { color: var(--color-accent); }

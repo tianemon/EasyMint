@@ -3,7 +3,7 @@ import { constants } from "node:fs";
 import { lstat, open } from "node:fs/promises";
 import { checkedFile } from "./agent-materials";
 import type { ProjectDirectory } from "./project-directory";
-import { maxMiBoFileBytes } from "./mibo-file-store";
+import { maxMiBoInlineBytes } from "./mibo-file-store";
 
 /** Open only a regular, single-link file in an already authorized project. */
 export async function openMiBoFile(root:ProjectDirectory, relative:string) {
@@ -11,7 +11,7 @@ export async function openMiBoFile(root:ProjectDirectory, relative:string) {
   const handle=await open(target,constants.O_RDONLY | (constants.O_NOFOLLOW??0) | (constants.O_NONBLOCK??0));
   try {
     const stat=await handle.stat();
-    if(!stat.isFile() || stat.nlink!==1 || stat.size>maxMiBoFileBytes) throw new Error("只能发送 20 MB 以内的普通文件。");
+    if(!stat.isFile() || stat.nlink!==1 || !Number.isSafeInteger(stat.size)) throw new Error("请选择大小有效的普通文件。");
     if(checkedFile(root,relative)!==target) throw new Error("文件位置发生变化。");
     const current=await lstat(target);
     if(current.dev!==stat.dev||current.ino!==stat.ino||!current.isFile())throw new Error("文件在打开期间已替换。");
@@ -24,7 +24,7 @@ export async function openMiBoReceiptFile(file:{path:string;identity:string}) {
   const handle=await open(file.path,constants.O_RDONLY | (constants.O_NOFOLLOW??0) | (constants.O_NONBLOCK??0));
   try {
     const stat=await handle.stat({bigint:true});
-    if(!stat.isFile()||stat.nlink!==1n||stat.dev+":"+stat.ino!==file.identity||stat.size>BigInt(maxMiBoFileBytes)) throw new Error("原交付文件已变化或超过20MB。");
+    if(!stat.isFile()||stat.nlink!==1n||stat.dev+":"+stat.ino!==file.identity||!Number.isSafeInteger(Number(stat.size))) throw new Error("原交付文件已变化。");
     return {handle,size:Number(stat.size)};
   } catch(error){await handle.close();throw error;}
 }
@@ -34,6 +34,7 @@ export async function openMiBoReceiptFile(file:{path:string;identity:string}) {
 export async function readMiBoReceiptBytes(file:{path:string;identity:string},digest?:string) {
   const source=await openMiBoReceiptFile(file);
   try {
+    if (source.size > maxMiBoInlineBytes) throw new Error("文件超过内联读取容量，请通过文件下载通道保存原件。");
     const bytes=Buffer.alloc(source.size);
     let at=0;
     while(at<bytes.length) {

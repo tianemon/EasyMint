@@ -3,7 +3,7 @@ import { mkdtemp, readFile, readdir, rm } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import { maxMiBoFileBytes, MiBoFileStore } from './mibo-file-store';
+import { MiBoFileStore } from './mibo-file-store';
 
 describe('MiBoFileStore', () => {
   let root: string;
@@ -49,10 +49,11 @@ describe('MiBoFileStore', () => {
     await store.receive(meta, checked());
     expect(store.get(meta.id)?.size).toBe(9);
   });
-  it('rejects oversized streaming data', async () => {
+  it('rejects a changed length or digest before committing any bytes', async () => {
     const meta = input();
-    async function* oversized() { yield Buffer.alloc(maxMiBoFileBytes); yield Buffer.from('x'); }
-    await expect(store.receive(meta, oversized())).rejects.toThrow('20 MiB');
+    for (const expected of [{size:2}, {size:4}, {size:3,sha256:'0'.repeat(64)}]) {
+      await expect(store.receive(meta,source('abc'),undefined,expected)).rejects.toThrow('内容已变化');
+    }
     expect(store.get(meta.id)).toBeUndefined();
     expect(await readdir(root)).toEqual([]);
   });

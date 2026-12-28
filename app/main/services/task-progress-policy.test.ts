@@ -5,7 +5,7 @@ const TASK_PROMPT = getAgentDeliveryRules("task");
 import { describe, expect, it, vi } from "vitest";
 import fs from "node:fs";
 import path from "node:path";
-import { createTaskTool } from "./task/tool";
+import { buildPrompt, createTaskTool } from "./task/tool";
 import type { Store } from "./store";
 
 vi.mock("electron",()=>({app:{isPackaged:false,getPath:()=>"/tmp"},BrowserWindow:{getAllWindows:()=>[]}}));
@@ -17,14 +17,14 @@ describe("delegation and progress policy consistency",()=>{
   const creation=read("resources/skills/creation-flow-techspec/SKILL.md");
   expect(creation).not.toContain("show_confirm_dev");
   expect(creation).toContain("沿用已有开发授权");
-  expect(creation).toContain("尚缺正式开发授权");
+  expect(creation).toContain("根据运行情况修改技术方案");
   expect(creation).toContain("不重复要求同一有效批准");
  });
  it("keeps dispatch criteria in the task tool rather than the core or skills",()=>{
   const sources=[AGENT_CORE,...[
    "resources/skills/creation-guide/SKILL.md",
    "resources/skills/creation-flow-techspec/SKILL.md",
-   "resources/skills/easymint-guide/SKILL.md",
+   "resources/prompts/easymint-handbook/start.md",
   ].map(read)];
   for(const source of sources) {
    expect(source).not.toMatch(/长(?:任务的?)?(?:中间)?上下文隔离|隔离大量中间上下文|执行方式沿用内置核心的协作原则/);
@@ -95,4 +95,11 @@ describe("delegation and progress policy consistency",()=>{
    expect(source).not.toMatch(/todo_write|待办条/);
   }
  });
+});
+
+it("keeps the complete instruction once for either delegation input form",()=>{
+ const text="核对原始数据".repeat(5000)+"最后一项";
+ expect(buildPrompt("",text)).toBe(text);
+ expect(buildPrompt(text,text).split(text)).toHaveLength(2);
+ expect(buildPrompt("检查",text)).toContain(text);
 });

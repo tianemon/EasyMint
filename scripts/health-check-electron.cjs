@@ -5,15 +5,19 @@ const path = require('node:path');
 const http = require('node:http');
 const { pathToFileURL } = require('node:url');
 const { app, BrowserWindow } = require('electron');
+const { hideTestWindows, windowState } = require('./test-support/electron-background.cjs');
+hideTestWindows({ app, BrowserWindow });
 const started = performance.now();
 const repo = path.resolve(__dirname, '..');
 const root = fs.mkdtempSync(path.join(os.tmpdir(), 'em-runtime-health-'));
 const project = path.join(root, 'project');
-const reportFile = process.argv[2] && path.resolve(process.argv[2]);
+const stress = process.argv.includes('--stress');
+const reportArg = process.argv.slice(2).find(arg => !arg.startsWith('--'));
+const reportFile = reportArg && path.resolve(reportArg);
 process.env.EASYMINT_HOME = root;
 process.env.PI_CODING_AGENT_DIR = path.join(root, 'agent');
 app.disableHardwareAcceleration();
-const report = { electron: process.versions.electron, node: process.versions.node, isolatedData: true, requests: 0, checks: [], timingsMs: {}, memoryMB: [] };
+const report = { electron: process.versions.electron, node: process.versions.node, isolatedData: true, stress, requests: 0, checks: [], timingsMs: {}, memoryMB: [] };
 let mainWindow;
 let server;
 const sockets = new Set();
@@ -42,7 +46,7 @@ BrowserWindow.prototype.loadURL = function(url, ...args) {
 };
 app.on('browser-window-created', (_event, win) => {
   if(mainWindow) return;
-  mainWindow=win; win.hide(); win.webContents.setBackgroundThrottling(false);
+  mainWindow=win;
   win.webContents.openDevTools=()=>{};
   win.webContents.on('render-process-gone', (_e,details)=>finish(new Error('Renderer exited: '+details.reason)));
   win.webContents.on('did-fail-load', (_e,code,description)=>finish(new Error('Renderer load failed: '+code+' '+description)));
@@ -89,6 +93,13 @@ async function run() {
   const resumed=await send('resume health',first.sessionId);
   check(resumed.sessionId===first.sessionId,'closed session resumes with the same ID');
   await js(`window.electronAPI.agent.killSession(${JSON.stringify(first.sessionId)})`);
+  if (stress) await exerciseRepeatedSessions(send);
+  await js('__healthUnsubs.forEach(fn=>fn())');
+  await finish();
+}
+
+// Explicit opt-in. Basic IPC and resume checks do not require ten extra sessions.
+async function exerciseRepeatedSessions(send) {
   const cycled=[];
   for(let i=0;i<10;i++) {
     const r=await send('cycle health '+i);
@@ -108,8 +119,6 @@ async function run() {
   report.timingsMs.history500Read=Math.round(performance.now()-historyStart);
   check(Array.isArray(messages)&&messages.length===500,'500-message history survives real disk parsing and renderer IPC');
   report.frameMs=await js('new Promise(resolve=>{const a=[];let last=performance.now();function step(t){a.push(t-last);last=t;if(a.length<90)requestAnimationFrame(step);else{a.sort((x,y)=>x-y);resolve({p50:Math.round(a[45]),p95:Math.round(a[85]),max:Math.round(a[89])});}}requestAnimationFrame(step);})');
-  await js('__healthUnsubs.forEach(fn=>fn())');
-  await finish();
 }
 server=http.createServer(async(req,res)=>{
   let raw='';for await(const part of req) raw+=part;
@@ -149,6 +158,7 @@ server=http.createServer(async(req,res)=>{
 server.on('connection',s=>{sockets.add(s);s.on('close',()=>sockets.delete(s));});
 server.listen(0,'127.0.0.1',()=>{
   fs.mkdirSync(project,{recursive:true});fs.writeFileSync(path.join(project,'fixture.txt'),'HEALTH_FILE_CONTENT');
+  write('electron/window-state.json', windowState);
   write('em-settings.json',{migration:{schemaVersion:1,nativeConfigVersion:1},project:{setupComplete:true,lastId:'health-project'},mcp:{hidden:['playwright']}});
   write('projects.json',{projects:[{id:'health-project',name:'Health Fixture',path:project,status:'development',createdAt:new Date().toISOString(),lastOpenedAt:new Date().toISOString()}]});
   write('agent/models.json',{providers:{'health-fixture':{api:'openai-completions',baseUrl:'http://127.0.0.1:'+server.address().port+'/v1',models:[{id:'health-model',name:'Health Model',reasoning:false,input:['text'],contextWindow:128000,maxTokens:4096}]}}});

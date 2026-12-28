@@ -3,7 +3,8 @@ import { lstatSync, readFileSync } from 'node:fs';
 import { mkdir, mkdtemp, open, rename, rm } from 'node:fs/promises';
 import path from 'node:path';
 
-export const maxMiBoFileBytes = 20 * 1024 * 1024;
+// Only for consumers that materialize the whole file (legacy RPC, previews and model inputs).
+export const maxMiBoInlineBytes = 20 * 1024 * 1024;
 export interface MiBoFileReceipt {
   id: string;
   owner: string;
@@ -36,7 +37,7 @@ export class MiBoFileStore {
       const stat = lstatSync(blob);
       if (data.id !== id.toLowerCase() || typeof data.owner !== 'string' || !data.owner
         || typeof data.name !== 'string' || !this.validName(data.name)
-        || !Number.isSafeInteger(data.size) || data.size < 0 || data.size > maxMiBoFileBytes
+        || !Number.isSafeInteger(data.size) || data.size < 0
         || !/^[0-9a-f]{64}$/.test(data.sha256) || !stat.isFile() || stat.size !== data.size) {
         throw new Error('Invalid MiBo file receipt');
       }
@@ -52,7 +53,8 @@ export class MiBoFileStore {
       && !/[\\/\x00-\x1f\x7f]/.test(name);
   }
 
-  async receive(input: MiBoFileInput, source: AsyncIterable<Uint8Array>, signal?: AbortSignal): Promise<MiBoFileReceipt> {
+  async receive(input: MiBoFileInput, source: AsyncIterable<Uint8Array>, signal?: AbortSignal,
+    expected?: {size:number;sha256?:string}): Promise<MiBoFileReceipt> {
     if (!uuid.test(input.id) || !input.owner || !this.validName(input.name)) {
       throw new Error('Invalid MiBo file metadata');
     }
@@ -68,7 +70,7 @@ export class MiBoFileStore {
         for await (const chunk of source) {
           signal?.throwIfAborted();
           size += chunk.byteLength;
-          if (size > maxMiBoFileBytes) throw new Error('MiBo file exceeds 20 MiB limit');
+          if (!Number.isSafeInteger(size) || (expected && size > expected.size)) throw new Error("交付文件内容已变化。");
           hash.update(chunk);
           // FileHandle.write may perform a short write.
           let offset = 0;
@@ -82,6 +84,9 @@ export class MiBoFileStore {
         await handle.sync();
       } finally { await handle.close(); }
       const data = { id, owner: input.owner, name: input.name, size, sha256: hash.digest('hex') };
+      if (expected && (data.size !== expected.size || (expected.sha256 && data.sha256 !== expected.sha256))) {
+        throw new Error("交付文件内容已变化。");
+      }
       const metadata = await open(path.join(staging, 'receipt.json'), 'wx', 0o600);
       try { await metadata.writeFile(JSON.stringify(data)); await metadata.sync(); }
       finally { await metadata.close(); }

@@ -12,11 +12,12 @@ export async function request(
 ): Promise<Record<string, unknown>> {
   try {
     signal.throwIfAborted();
+    const form=body instanceof FormData;
     const res = await fetch(url, {
       signal: AbortSignal.any([signal, AbortSignal.timeout(timeout)]),
       method: body ? "POST" : "GET",
-      headers: { Accept: "application/json", "Content-Type": "application/json", ...headers },
-      body: body ? JSON.stringify(body) : undefined,
+      headers: { Accept: "application/json", ...(!form?{"Content-Type":"application/json"}:{}), ...headers },
+      body: form ? body : body ? JSON.stringify(body) : undefined,
       redirect: "error",
     });
     if ((!res.ok && res.status !== acceptedErrorStatus) || !res.body) { await res.body?.cancel(); throw new Error(); }

@@ -1,5 +1,5 @@
 // Render the README cover from complete, archived product frames.
-import { chromium } from "playwright-core";
+import { launchHeadless } from "./headless.mjs";
 import { readFileSync, mkdirSync } from "node:fs";
 import path from "node:path";
 
@@ -17,10 +17,7 @@ const src = (id) =>
   "data:image/" + (id === "mark" ? "svg+xml" : "png") + ";base64," +
   readFileSync(files[id]).toString("base64");
 
-const browser = await chromium.launch({
-  executablePath: process.env.EM_CHROME,
-  headless: true,
-});
+const browser = await launchHeadless();
 try {
   const page = await browser.newPage({ viewport: { width: 1440, height: 810 } });
   await page.setContent(`<!doctype html><html><head><style>

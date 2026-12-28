@@ -1,10 +1,13 @@
-import { AppWindow, ChevronDown, ChevronLeft, Folder, FolderOpen, FolderPen, FolderPlus, LayoutGrid, MessageCirclePlus, Moon, Settings, Sun, SunMoon } from "lucide-react";
+import { useWorkspaceDirectories } from "./WorkspaceDirectories";
+import {ProjectDock} from "./project-plugins/Dock";
+import { AppWindow, ChevronDown, ChevronLeft, Folder, FolderOpen, FolderPen, Folders, FolderPlus, LayoutGrid, MessageCirclePlus, Moon, Search, Settings, Sun, SunMoon } from "lucide-react";
 import { useMiBoHostUpdate } from "./settings/MiBoHostUpdate";
 import { useTranslation } from "react-i18next";
 import { appText } from "../lib/i18n";
 import { FILE_READ_HINTS } from "@shared/file-read";
 import { useState, useCallback, useEffect, useRef } from "react";
 import { SessionHistory } from "./SessionHistory";
+import type { OpenSession } from "./SessionSearchDialog";
 import { useMiBoWorkspace } from "./MiBoWorkspace";
 import { openMiBoSettings } from "../lib/settings-navigation";
 import { MintBotLauncher } from "./MintBot";
@@ -34,7 +37,7 @@ interface SidebarProps {
   mintBotSessionId?: string;
   sessionRefreshKey?: number;
   onNewSession?: () => void;
-  onSessionClick?: (sessionId: string) => void;
+  onSessionClick?: OpenSession;
   onSessionDelete?: (sessionId: string) => void;
   onNewProject?: () => void;
   onOpenProject?: () => void;
@@ -60,6 +63,8 @@ export function Sidebar({
   const activeTabId = useTabStore((state) => state.activeTabId);
   const openFileRequest = useRef(0);
   const { t } = useTranslation();
+  const [searchOpen, setSearchOpen] = useState(false);
+  const workspace = useWorkspaceDirectories(projectExists ? projectId : "", projectPath);
   const [menuOpen, setMenuOpen] = useState(false);
   const [toolboxOpen, setToolboxOpen] = useState(false);
   const [schedulesOpen, setSchedulesOpen] = useState(false);
@@ -73,7 +78,7 @@ export function Sidebar({
   const newProjectRef = useRef<HTMLButtonElement>(null);
   const filesButtonRef = useRef<HTMLButtonElement>(null);
   const creationGuide = useProjectCreationGuide(projectId);
-  const mobileGuide = useMobileConnectionGuide(creationGuide.active || toolboxOpen || schedulesOpen || devicePanelOpen || mobilePanelOpen || menuOpen);
+  const mobileGuide = useMobileConnectionGuide(creationGuide.active || toolboxOpen || schedulesOpen || devicePanelOpen || mobilePanelOpen || menuOpen || searchOpen);
 
   // 检测是否有可用更新(挂载查询 + 广播实时订阅)
   // 消费式红点:有新版本显示红点(按版本记已读);下载完成升级为「重启升级」气泡
@@ -213,6 +218,18 @@ export function Sidebar({
           </span>
           <ChevronDown size={14} className="sb-project-switch-icon" aria-hidden="true" />
         </button>
+        <button
+          type="button"
+          className="sb-menu-btn sb-session-search"
+          data-em-tooltip={t("nav.sessionSearch")}
+          aria-label={t("nav.sessionSearch")}
+          aria-haspopup="dialog"
+          aria-expanded={searchOpen}
+          disabled={!!projectId && !projectPath}
+          onClick={() => { setMenuOpen(false); setSearchOpen(true); }}
+        >
+          <Search size={16} aria-hidden="true" />
+        </button>
         <div className="sb-menu-wrap" ref={menuWrapRef}>
           <button ref={menuButtonRef} type="button" className="sb-menu-btn" aria-label={t("creation.guide.menuLabel")} aria-expanded={menuOpen} onClick={() => setMenuOpen(!menuOpen)}>
             <ProjectMenuIcon />
@@ -226,6 +243,10 @@ export function Sidebar({
               <button className="sb-dropdown-item" onClick={() => { setMenuOpen(false); onOpenProject?.(); }}>
                 <FolderOpen size={15} strokeWidth={1.6} aria-hidden="true" />
                 {t("nav.openProject")}
+              </button>
+              <button className="sb-dropdown-item" disabled={!projectId || !projectExists || !projectPath} onClick={() => { setMenuOpen(false); workspace.open(); }}>
+                <Folders size={15} strokeWidth={1.6} aria-hidden="true" />
+                {t("nav.workspaces")}
               </button>
               <button className="sb-dropdown-item" onClick={() => { setMenuOpen(false); onRenameProject?.(); }}>
                 <FolderPen size={15} strokeWidth={1.6} aria-hidden="true" />
@@ -241,6 +262,7 @@ export function Sidebar({
         </div>
       </div>
 
+      {workspace.dialog}
       {creationGuide.active && <ProjectCreationGuide target={menuOpen ? newProjectRef : menuButtonRef} menuOpen={menuOpen} onClose={creationGuide.dismiss} />}
 
       <div className="sb-actions">
@@ -264,6 +286,7 @@ export function Sidebar({
         <div className="sb-session-lists flex flex-col min-h-0 flex-1">
           <SessionHistory
             projectPath={projectPath}
+            search={searchOpen ? { projectId: projectId ?? "", onClose: () => setSearchOpen(false) } : undefined}
             onSessionClick={onSessionClick}
             onSessionDelete={onSessionDelete}
             activeSessionId={activeSessionId}
@@ -287,6 +310,7 @@ export function Sidebar({
         </div>
         {showFiles && showAssets && <div className="sb-content"><AssetList scope="project" /></div>}
         <FileTreePanel
+          additionalRoots={workspace.roots}
           projectPath={projectPath}
           active={showFiles && !showAssets}
           onReferenceFile={referenceFile}
@@ -318,6 +342,7 @@ export function Sidebar({
             )}
           </div>
           <div className="flex-1" />
+          <ProjectDock project={projectPath} openSession={onSessionClick}/>
           <button
             type="button"
             className={`sb-foot-btn ${toolboxOpen ? "bg-surface-hover" : ""}`}

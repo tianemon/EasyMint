@@ -591,3 +591,26 @@ it("seeds calls with direct dialogue only, leaving visible tool-stage prose and 
   expect((await f.timeline.page()).messages.map(m=>m.text)).toEqual(expect.arrayContaining(["我先查一下","report 1"]));
   expect((await f.timeline.voiceTail(instant)).messages.map(m=>m.text)).toEqual(["查一下","[回报] 这是我直接给你的回答"]);
 });
+
+it.each([true,false])("keeps a resumed attachment on the right execution before and after archive (text reply: %s)",async text=>{
+  const f=fixture(),request=randomUUID(),work=randomUUID();
+  f.add(request,"导出表格",instant);
+  f.inputs.beginMainWork(work,request,{taskId:randomUUID(),runId:randomUUID()});
+  const id=f.inputs.registerFile({owner:work,id:randomUUID(),name:"汇总.xlsx",size:44,sha256:"abc"},undefined,true);
+  f.inputs.endMainWork(work);
+  const now=Date.now();
+  f.writeJournal([
+    marker("input",null,request,instant),message("user","input","user","导出表格",instant),
+    message("answer","user","assistant","我在核对数据。",instant+1),marker("resumed","answer",work,now),
+    {id:"wake",parentId:"resumed",type:"custom_message",customType:"mintbot-task-resume",details:{origin:request},
+      content:"未完任务",display:false,timestamp:iso(now)},
+    message("final","wake","assistant",text?"导出好了。":"",now+1),
+  ]);
+  const prior=await f.timeline.page();
+  expect(prior.messages.map(m=>m.text)).toEqual(["导出表格","我在核对数据。",text?"导出好了。":""]);
+  expect(prior.messages[1]?.files).toBeUndefined();
+  expect(prior.messages[2]).toMatchObject({replyToRequestId:request,files:[{id}]});
+  await f.timeline.prepareArchive({volumeId:"after",originalFile:f.journal,retainedIds:[]});
+  f.writeJournal([volume("new","after")]);
+  expect(await f.timeline.page()).toEqual(prior);
+});

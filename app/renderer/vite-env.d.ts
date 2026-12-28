@@ -205,6 +205,7 @@ interface MobileWebStatus {
 }
 
 interface ElectronAPI {
+  projectPlugins?: import("../shared/project-plugins").ProjectApi;
   workspaceConfirmation?: {
     onRequest: (callback: (request: import("../shared/workspace-confirmation").WorkspaceConfirmationRequest) => void) => () => void;
     onExpired: (callback: (id: string) => void) => () => void;
@@ -245,6 +246,8 @@ interface ElectronAPI {
     openDirectory: () => Promise<string | null>;
   };
   project: {
+    workspaces: (projectId: string, action: import("../shared/project-workspaces").WorkspaceAction) => Promise<import("../shared/project-workspaces").WorkspaceResult>;
+    onWorkspacesChanged: (callback: (projectId: string) => void) => () => void;
     list: () => Promise<Project[]>;
     create: (opts: { name: string; path: string; directoryName?: string; kind?: "blank" }) => Promise<Project>;
     checkDir: (dir: string, name: string, projectName?: string) => Promise<{
@@ -494,7 +497,8 @@ interface ElectronAPI {
   skill: {
     list: (projectPath?: string) => Promise<{ name: string; description: string; path: string; level: "builtin" | "global" | "project"; source: "builtin" | "authored" | "imported" | "managed"; enabled: boolean; managedRoot?: string; shadowed?: boolean }[]>;
     get: (skillPath: string) => Promise<{ name: string; description: string; path: string; level: "builtin" | "global" | "project"; source: "builtin" | "authored" | "imported" | "managed"; enabled: boolean; shadowed?: boolean; body: string } | null>;
-    toggle: (name: string, enabled: boolean) => Promise<void>;
+    toggle: (name: string, enabled: boolean, skillPath?: string, projectPath?: string) => Promise<void>;
+    restoreDefaults: () => Promise<void>;
     createManaged: (name: string, description: string, body: string, projectPath?: string) => Promise<{ ok: boolean; error?: string; shadowed?: boolean }>;
     updateManaged: (name: string, description?: string, body?: string) => Promise<{ ok: boolean; error?: string; shadowed?: boolean }>;
     deleteManaged: (name: string) => Promise<{ ok: boolean; error?: string; shadowed?: boolean }>;
@@ -548,6 +552,7 @@ interface ElectronAPI {
     onChanged: (callback: (state: import("../shared/environment").EnvironmentState) => void) => () => void;
   };
   conv: {
+    search: (projectId: string, query: string) => Promise<import("../shared/session-search").SessionSearchResult>;
     onCreated: (callback: (data: {projectPath:string;sessionId:string}) => void) => () => void;
     list: (projectPath: string) => Promise<{ sessionId: string; title: string; createdAt: number; updatedAt: number; pinnedAt?: number; archivedAt?: number }[]>;
 	    listDesign: (projectPath: string) => Promise<{ sessionId: string; title: string; createdAt: number; updatedAt: number; pinnedAt?: number }[]>;
@@ -598,7 +603,9 @@ interface ElectronAPI {
     onUiLanguageChanged: (callback: (state: import("../shared/i18n/locale").UiLanguageState) => void) => () => void;
     /** 原生设置首次投影完整（模型运行时已就绪）后触发一次：首屏 settings:get 拿到的是降级视图。 */
     onNativeReady: (callback: () => void) => () => void;
-    piImport: (input?: { sourceDir?: string; apply?: boolean; probe?: boolean }) => Promise<import("@shared/pi-config-import").PiImportSummary>;
+    cancelPiImport: (id:string)=>void;
+    onPiImportProgress: (callback:(p:import("@shared/pi-config-import").PiProgress)=>void)=>()=>void;
+    piImport: (input?: import("@shared/pi-config-import").PiImportRequest) => Promise<import("@shared/pi-config-import").PiImportSummary>;
     get: () => Promise<{
       uiLanguage?: import("../shared/i18n/locale").UiLanguage;
       nativeAi?: import("@shared/native-ai").NativeAiSettings;

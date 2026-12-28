@@ -49,6 +49,7 @@ export async function openProjectWorker(opts: {
   store: Store; projects: ProjectService; task: MintBotTaskRun; file: string;
   workCwd: string;
   inbox: ResearchInbox; ledger: MintBotHandoff; tools: ToolDefinition[]; control: AbortController;
+  shared?:ToolDefinition[];
   checkActive?: () => void;
   getWorkRules?: () => string;
 }) {
@@ -109,7 +110,7 @@ export async function openProjectWorker(opts: {
       const failed = !!interrupted || exitCode !== 0;
       ledger.report(task.runId, op.version, (failed ? "shell-failed:" : "shell-exit:") + shell.id,
         interrupted ? "operation" : "command_exit",
-        maskSecrets(shell.command + "\n" + (interrupted ?? "退出码 " + exitCode) + "\n" + shell.output),
+        shell.command + "\n" + (interrupted ?? "退出码 " + exitCode) + "\n" + shell.output,
         undefined, op.command && { ...op.command, processId: shell.id, exitCode, interrupted });
     }
     const waitForShells = () => backgroundShellRegistry.waitForSession(owner);
@@ -118,7 +119,7 @@ export async function openProjectWorker(opts: {
       cwd: target.cwd, agentDir: path.join(emHome(), "agent"), sessionDir: path.dirname(file), store, model,
       thinkingLevel: resolveThinkingLevel(task.workerSettings?.thinking ?? store.getSettings().chatThinkingLevel ?? "medium", supportedThinkingLevelsOfSpec(model)) as ThinkingLevelValue,
       workerRole: { caller: "mintbot", role, signal, checkTarget },
-      mintBotWorker: { manager, inbox: { name: "mintbot-handoff", factory: inbox.extension } },
+      mintBotWorker: { manager, shared:opts.shared?.map(tool=>({...tool,execute(...args:Parameters<ToolDefinition["execute"]>){checkScope();return tool.execute(...args)}})),inbox: { name: "mintbot-handoff", factory: inbox.extension } },
       systemPrompt: [buildProjectEnvSection(target.cwd), "在当前绑定的 EasyMint 项目执行任务。把结果交给 MiBo；有待决定事项时用 report_to_parent。",
         task.verificationTargets?.length ? "本次验证项：" + JSON.stringify(task.verificationTargets) : undefined].filter(Boolean).join("\n\n"),
       extraTools: opts.tools, deliveryMode: "task",
@@ -162,7 +163,7 @@ export async function openProjectWorker(opts: {
           op.command = { attemptId: event.toolCallId, startedOrder: ++commandOrder,
             commandKey: createHash("sha256").update(command).digest("hex"), verificationId: target };
           ledger.report(task.runId, op.version, "command-start:" + event.toolCallId, "operation",
-            maskSecrets(`${event.toolName} ${op.subject}\n等待退出回执`), undefined, op.command);
+            `${event.toolName} ${op.subject}\n等待退出回执`, undefined, op.command);
         }
         ops.set(event.toolCallId, op);
       } else if (event.type === "tool_execution_end") {
@@ -180,8 +181,9 @@ export async function openProjectWorker(opts: {
         const key = backgroundId ? "shell-start:" + backgroundId
           : (exited ? (exitCode === 0 ? "command-exit:" : "command-failed:") : (event.isError || op.command ? "unconfirmed:" : "performed:" + event.toolName + ":")) + event.toolCallId;
         const excerpt = event.isError || op.command ? messageText(r?.content) : "";
+        const receipt = [event.toolName + " " + op.subject, state, excerpt].filter(Boolean).join("\n");
         ledger.report(task.runId, op.version, key, exited ? "command_exit" : "operation",
-          maskSecrets([event.toolName + " " + op.subject, state, excerpt].filter(Boolean).join("\n")),
+          op.command ? receipt : maskSecrets(receipt),
           undefined, op.command && { ...op.command, ...(backgroundId ? {processId: backgroundId} : {exitCode, interrupted}) });
         if (backgroundId) {
           const early = earlyExits.get(backgroundId);

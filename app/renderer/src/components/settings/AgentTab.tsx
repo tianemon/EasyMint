@@ -1,10 +1,10 @@
 import { useId, useState } from "react";
-import { CollaborationSettings, MainChatSettings, type RoleFooterSlots } from "./ConversationSettings";
+import { CollaborationSettings, MainChatSettings } from "./ConversationSettings";
 import { MintRuleSettings } from "./MintRuleSettings";
 import { uiText, useUiLocale } from "../../lib/i18n";
 
 /** Agent 设置：聊天对话与协作模式 */
-export function AgentTab({onSavingChange, roleFooter}:{onSavingChange?:(saving:boolean)=>void; roleFooter?: RoleFooterSlots}={}): JSX.Element {
+export function AgentTab({onSavingChange}:{onSavingChange?:(saving:boolean)=>void}={}): JSX.Element {
   useUiLocale();
   const sectionId = useId();
   const rules = window.electronAPI.mintRules;
@@ -26,7 +26,7 @@ export function AgentTab({onSavingChange, roleFooter}:{onSavingChange?:(saving:b
           <section aria-labelledby={sectionId + "-development"}>
             <h3 id={sectionId + "-development"} className="text-sm font-medium text-text-secondary mb-2">{uiText("collaboration.developmentChat")}</h3>
             <div className="bg-surface-alt rounded-[var(--radius-lg)] px-4 py-3">
-              <MainChatSettings onSavingChange={savingChanged} roleFooter={roleFooter} />
+              <MainChatSettings onSavingChange={savingChanged} />
             </div>
           </section>
         </div>

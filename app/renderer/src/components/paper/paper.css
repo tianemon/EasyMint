@@ -28,6 +28,47 @@
   text-align: start;
   -webkit-tap-highlight-color: transparent;
 }
+/* Only the named card is captured. Never cross-fade the chat or sidebar. */
+html[data-pp-motion] {
+  view-transition-name: none;
+}
+html[data-pp-motion]::view-transition {
+  pointer-events: none;
+}
+html[data-pp-motion]::view-transition-group(paper-card) {
+  animation-duration: 245ms;
+  animation-timing-function: cubic-bezier(.28, .78, .26, 1);
+}
+html[data-pp-motion="return"]::view-transition-group(paper-card) {
+  animation-duration: 205ms;
+}
+html[data-pp-motion]::view-transition-image-pair(paper-card) {
+  overflow: clip;
+  border-radius: 14px;
+  animation: pp-card-fill 205ms linear both;
+}
+/* Move the clipping rectangle. Stretching a thumbnail to the size of a
+   document would briefly put giant, doubled text over the new content. */
+html[data-pp-motion]::view-transition-old(paper-card),
+html[data-pp-motion]::view-transition-new(paper-card) {
+  width: 100%;
+  height: 100%;
+  object-fit: none;
+  object-position: top left;
+  mix-blend-mode: normal;
+}
+html[data-pp-motion]::view-transition-old(paper-card) {
+  animation: pp-card-out 55ms ease-out both;
+}
+html[data-pp-motion]::view-transition-new(paper-card) {
+  animation: pp-card-in 140ms ease-out 32ms both;
+}
+@keyframes pp-card-fill {
+  0%, 55% { background-color: var(--pp-motion-fill); }
+  100% { background-color: transparent; }
+}
+@keyframes pp-card-out { from { opacity: 1; } to { opacity: 0; } }
+@keyframes pp-card-in { from { opacity: 0; } to { opacity: 1; } }
 .pp-root *,
 .pp-root *::before,
 .pp-root *::after {
@@ -65,6 +106,17 @@
 .pp-root button:disabled {
   opacity: 0.4;
   cursor: default;
+}
+.pp-root button:enabled:active {
+  opacity: .74;
+}
+@media (prefers-reduced-motion: no-preference) {
+  .pp-root button {
+    transition: background-color 120ms var(--ease-smooth, ease-out), color 120ms ease-out, opacity 120ms ease-out;
+  }
+  .pp-root button:enabled:active {
+    transition-duration: 55ms;
+  }
 }
 .pp-root button:focus-visible,
 .pp-root :is(input, textarea, select):focus-visible {
@@ -220,7 +272,12 @@
   justify-content: space-between;
   gap: 16px;
   text-align: left;
-  padding: 6px 0;
+  padding: 6px 8px;
+  border-radius: var(--pp-radius);
+}
+.pp-root .pp-toggle:enabled:is(:hover, :focus-visible),
+.pp-root .pp-body .pp-asset:enabled:is(:hover, :focus-visible) {
+  background: var(--pp-over);
 }
 .pp-toggle span {
   width: 36px;
@@ -254,9 +311,86 @@
   right: 8px;
   pointer-events: none;
 }
-.pp-root .pp-picker select {
-  appearance: none;
-  padding-right: 30px;
+.pp-root .pp-picker .inp-sel {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  min-height: 36px;
+  padding: 8px 12px;
+  border-radius: var(--pp-radius);
+  font-size: 14px;
+  color: var(--pp-fg);
+  background-color: var(--pp-soft);
+}
+.pp-picker .inp-sel > span {
+  min-width: 0;
+}
+.pp-picker .inp-sel .truncate {
+  display: block;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.pp-picker .inp-sel svg {
+  width: 15px;
+  height: 15px;
+  color: var(--pp-sub);
+}
+.pp-root .pp-picker .inp-sel:is(:hover, :focus-visible, [aria-expanded="true"]) {
+  background: var(--pp-tint);
+  color: var(--pp-tone);
+}
+.pp-root .pp-dialog > .pp-options {
+  position: fixed;
+  z-index: 1;
+  width: max-content;
+  max-width: calc(100vw - 16px);
+  padding: 0;
+  overflow: hidden;
+  border: 0;
+  border-radius: var(--radius-lg, 8px);
+  background: var(--pp-paper);
+  color: var(--pp-fg);
+  box-shadow: var(--shadow-menu, 0 8px 28px rgb(0 0 0 / .16));
+}
+.pp-options > div {
+  overflow-y: auto;
+  scrollbar-width: thin;
+  overscroll-behavior: contain;
+}
+.pp-root .pp-dialog .pp-options [role="option"] {
+  display: flex;
+  align-items: center;
+  width: 100%;
+  min-height: 34px;
+  padding: 7px 12px;
+  font-size: 13px;
+  text-align: start;
+  background: transparent;
+  color: var(--pp-fg);
+  border-radius: 0;
+}
+.pp-options [role="option"] > span {
+  min-width: 0;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+.pp-root[data-mobile="true"] .pp-picker .inp-sel,
+.pp-root[data-mobile="true"] .pp-options [role="option"] {
+  min-height: 42px;
+}
+.pp-root .pp-dialog .pp-options [aria-selected="true"] {
+  color: var(--pp-tone);
+  background: var(--pp-tint);
+  font-weight: 640;
+}
+.pp-root .pp-dialog .pp-options [role="option"]:is(:hover, :focus-visible) {
+  background: var(--pp-over);
+}
+.pp-root .pp-dialog .pp-options [role="option"]:active {
+  opacity: 1;
+  background: color-mix(in srgb, var(--pp-fg) 14%, var(--pp-over));
 }
 .pp-root .pp-picker input:is([type="date"], [type="time"]) {
   appearance: none;
@@ -306,7 +440,7 @@
 .pp-dialog::backdrop {
   background: rgb(0 0 0 / 0.28);
 }
-.pp-dialog > div {
+.pp-dialog > .pp-dialog-body {
   padding: 18px;
   overflow-wrap: anywhere;
 }
@@ -365,6 +499,13 @@
   color: var(--color-warning);
   font-size: 13px;
   padding: 8px 14px;
+}
+.pp-draft-errors {
+  max-height: 25%;
+  overflow-y: auto;
+}
+.pp-draft-errors .pp-row > span:nth-child(2) {
+  max-width: 65%;
 }
 .pp-nav {
   padding: 10px 16px;
@@ -460,7 +601,7 @@
   flex-shrink: 0;
 }
 .pp-editor .pp-title:not([type]):focus {
-  background: transparent;
+  color: var(--pp-tone);
 }
 .pp-toolbar {
   padding: 6px 10px;

@@ -110,16 +110,25 @@ async function ready() {
     await wait(".session-item").then((b) => b.click());
     await wait(".msg-bubble-user");
   }
-  if (["setup", "connected", "dispatch", "notes", "journal"].includes(scene))
+  if (["setup", "connected", "dispatch", "notes", "journal", "ledger", "library","plugins"].includes(scene))
     controller.fire("mintBot.onWorkspaceView", true);
-  if (scene === "notes" || scene === "journal") {
+  if (["notes", "journal", "ledger", "library", "plugins"].includes(scene)) {
+    // The host identity replaces the temporary toolbar. Wait for its live
+    // snapshot before clicking, otherwise the open popover is lost on mount.
+    await wait(".mibo-embedded-slot:not([hidden]) .mintbot-header button[aria-label='任务']:enabled");
+  }
+  if(scene==="plugins"){
     (await wait(".mintbot-header button[aria-label='更多']")).click();
-    (await wait(".mibo-more-grid .mibo-feature-tile:nth-child("+(scene==="notes"?1:2)+")")).click();
-    if(scene==="notes") (await wait(".pp-list-row")).click();
-    else {
-      (await wait(".pp-books article button")).click();
-      (await wait(".pp-books article button[aria-label='冬日阳光']")).click();
-    }
+    (await wait(".mibo-more-grid .mibo-feature-tile:nth-child(5)")).click();
+    await wait("dialog.mibo-plugin-surface iframe");
+  }
+  if (["notes","journal","ledger","library"].includes(scene)) {
+    (await wait(".mintbot-header button[aria-label='更多']")).click();
+    (await wait(".mibo-more-grid .mibo-feature-tile:nth-child("+(scene==="notes"?1:scene==="journal"?2:scene==="ledger"?3:4)+")")).click();
+    if (scene === "notes") {
+      (await wait(".pp-list-row")).click();
+      await wait(".pp-editor .tiptap");
+    } else if (scene === "journal") await wait(".pp-stage");
   }
   if (["devices", "host", "botpair"].includes(scene))
     window.dispatchEvent(
@@ -127,6 +136,27 @@ async function ready() {
         detail: { section: scene === "host" ? "host" : "devices" },
       }),
     );
+  if (scene === "skills") {
+    (await wait(".sb-foot button[aria-label='设置']")).click();
+    await wait("[data-settings-workspace] nav button");
+    const clickLabel = (selector, label) => [...document.querySelectorAll(selector)].find(el => el.textContent.trim() === label).click();
+    clickLabel("[data-settings-workspace] nav button", "插件");
+    await wait(".ep-settings");
+    clickLabel(".em-settings-main button", "Skills");
+    await wait(".em-skills-panel");
+  }
+  if (scene === "piimport") {
+    (await wait(".sb-foot button[aria-label='设置']")).click();
+    (await wait("[data-pi-detect]")).click();
+    await wait(".pi-transfer .pi-entry");
+  }
+  if (scene === "chatsearch") {
+    (await wait(".sb-session-search")).click();
+    const input = await wait(".session-search input");
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value").set.call(input, "海盐卷");
+    input.dispatchEvent(new Event("input", {bubbles: true}));
+    await wait(".session-search-row mark");
+  }
   if (scene === "choice") {
     controller.fire("agent.onAskRequest", {
       sessionId: controller.sessionId,

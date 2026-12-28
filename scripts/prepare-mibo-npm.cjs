@@ -1,5 +1,4 @@
 const fs = require("node:fs");
-const os = require("node:os");
 const path = require("node:path");
 const { createHash } = require("node:crypto");
 const { execFileSync, spawn } = require("node:child_process");
@@ -83,7 +82,7 @@ function runPortableInstall(electron, installer, options) {
 async function verifyPackagedMiBoNpm(resources, platform, electron, fullInstall = false) {
   const cli = platform === "win32" ? path.join(resources, "windows-runtime/node/node_modules/npm/bin/npm-cli.js")
     : path.join(resources, "mibo-npm/bin/npm-cli.js");
-  const scratch = fs.mkdtempSync(path.join(os.tmpdir(), "em-packaged-npm-"));
+  const scratch = require("./verify-packaged-mibo.cjs").isolatedPackageDir("em-packaged-npm-");
   let verificationError;
   try {
     const env = { ...process.env, ELECTRON_RUN_AS_NODE: "1", npm_config_userconfig: path.join(scratch, "npmrc"), npm_config_cache: scratch };

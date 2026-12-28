@@ -25,6 +25,7 @@ import type { MiBoUsage } from "./mibo-token-usage";
 
 import type {PetTicket,PetPerformance} from "../../shared/mibo-pet";
 import {ThrowSubscribers,throwSignal} from "./mibo-file-throw";
+import { FileLinks } from "./mibo-file-links";
 import { MiBoFileStore } from "./mibo-file-store";
 import { pipeline } from "node:stream/promises";
 
@@ -225,7 +226,14 @@ export class MiBoLink {
   private readonly pending = new Map<string, Pending>();
   private nextEvent?: ReturnType<typeof setTimeout>;
   private closing = false;
-  private readonly fileUploads = new Map<string,{deviceId:string;id:string;owner:string;name:string;expires:number;cancel:AbortController;peer?:Peer}>();
+  private readonly fileUploads = new Map<string,{
+    deviceId:string; id:string; owner:string; name:string; expires:number; cancel:AbortController; peer?:Peer;
+    started?:boolean; progress?:()=>void;
+  }>();
+  private fileLinks?:FileLinks;
+  configureFileLinks(origin:string|undefined,generation:()=>string|undefined){
+    return this.fileLinks=FileLinks.configured(this.db,origin,generation);
+  }
   private readonly fileStore:MiBoFileStore;
   private heartbeat: ReturnType<typeof setInterval>;
   private readonly http;
@@ -271,6 +279,7 @@ export class MiBoLink {
       socket.on("close", () => responding.delete(socket));
     });
     this.heartbeat = setInterval(() => {
+      try { this.fileLinks?.clearExpired(); } catch { /* Expiry is also checked at read time. */ }
       for (const socket of this.sockets.clients) {
         if (!responding.delete(socket)) socket.terminate();
         else socket.ping();
@@ -378,7 +387,7 @@ export class MiBoLink {
     return this.exportFile(deviceId,{id,owner,name,location,relative},signal);
   }
   async exportFile(deviceId:string, input:{id:string;owner:string;name:string}&({projectId:string;runId:string;relative:string}|{ref:string}|OrdinaryExportPath),signal?:AbortSignal) {
-    for(const [key,value] of this.fileUploads) if(value.expires<Date.now()) this.fileUploads.delete(key);
+    for(const [key,value] of this.fileUploads) if(!value.started && value.expires<Date.now()) this.fileUploads.delete(key);
     if(this.fileUploads.size>=32) throw new Error("正在传输的文件过多，请稍后重试。");
     const ticket=token();
     const cancel=new AbortController();
@@ -396,6 +405,7 @@ export class MiBoLink {
 
   private receivingUpdateBundle=false;
   private async handle(req: IncomingMessage, res: ServerResponse) {
+    if(this.fileLinks?.serve(req,res))return;
     if (req.url === "/health" && req.method === "GET") return response(res, 200, { result: true });
     if (req.url === "/pair" && req.method === "POST") {
       const input = z.object({ invite: z.string().max(128), label: z.string().min(1).max(128) }).strict().parse(await body(req, 4096));
@@ -416,18 +426,30 @@ export class MiBoLink {
     const client = this.client(req);
     if(req.url?.startsWith("/file-upload/") && req.method==="PUT") {
       const key=req.url.slice("/file-upload/".length),ticket=this.fileUploads.get(key);
-      if(client?.role!=="device" || !ticket || ticket.deviceId!==client.device || ticket.expires<Date.now()) return response(res,403,{error:"文件传输授权已失效。"});
+      if(client?.role!=="device" || !ticket || ticket.started || ticket.deviceId!==client.device || ticket.expires<Date.now()) return response(res,403,{error:"文件传输授权已失效。"});
+      const size=Number(req.headers["content-length"]);
+      if(!Number.isSafeInteger(size) || size<0) return response(res,400,{error:"缺少有效的文件长度。"});
+      ticket.started=true;
+      const progress=ticket.progress;
+      progress?.();
       const controller=new AbortController();
       req.once("aborted",()=>controller.abort());
-      const authorized=()=>this.client(req)?.device===ticket.deviceId && this.fileUploads.get(key)===ticket && this.peers.get(ticket.deviceId)===ticket.peer && ticket.expires>=Date.now();
+      const interrupt=()=>{if(!req.complete)req.destroy();};
+      ticket.cancel.signal.addEventListener("abort",interrupt,{once:true});
+      const authorized=()=>this.client(req)?.device===ticket.deviceId && this.fileUploads.get(key)===ticket && this.peers.get(ticket.deviceId)===ticket.peer;
       async function* bytes(){
         for await(const chunk of req){
-          if(!authorized() || ticket!.expires<Date.now()) throw new Error("文件传输授权已失效。");
+          if(!authorized()) throw new Error("文件传输授权已失效。");
+          progress?.();
           yield chunk as Buffer;
         }
         if(!authorized()) throw new Error("设备配对已解除。");
       }
-      await this.fileStore.receive(ticket,bytes(),AbortSignal.any([controller.signal,ticket.cancel.signal]));
+      try {
+        await this.fileStore.receive(ticket,bytes(),AbortSignal.any([controller.signal,ticket.cancel.signal]),{size});
+      } finally {
+        ticket.cancel.signal.removeEventListener("abort",interrupt);
+      }
       return response(res,200,{result:true});
     }
     if (client?.role !== "desktop") return response(res, 401, { error: "请先配对 MiBo。" });
@@ -555,17 +577,21 @@ export class MiBoLink {
       const connections = miboConnectionMethods.some(method => method === request.method);
       const displayRequested=request.method==="view" && request.args[1]===true;
       const images = request.method==="image-settings" || request.method==="save-image-settings";
-      if ((images || connections || displayRequested || request.method === "save-host-web-settings" || request.method === "save-providers") && !this.tls) {
+      // Plugin operations can run programs as the host service account. Use
+      // the existing local / TLS / explicitly trusted reverse-proxy boundary.
+      const packageRpc=request.method==="plugin-runtime";
+      if ((packageRpc || images || connections || displayRequested || request.method === "save-host-web-settings" || request.method === "save-providers") && !this.tls) {
         const bound = this.http.address();
         const local = bound && typeof bound !== "string" && loopback(bound.address) && loopback(req.socket.remoteAddress ?? "");
         const forwarded = req.headers["x-forwarded-for"] !== undefined || req.headers["x-forwarded-proto"] !== undefined || req.headers.forwarded !== undefined;
         const trustedProxy = process.env.EASYMINT_MIBO_MOBILE_TRUST_TLS_PROXY === "1" && req.headers["x-forwarded-proto"] === "https";
         if (!local || (forwarded && !trustedProxy)) {
+          if(packageRpc)return response(res,403,{error:"使用主机插件需要加密连接。"});
           if(displayRequested) request.args[1]=false; // Still serve the ordinary chat.
           else return response(res, 403, { error: connections ? "管理机器人需要加密的 MiBo 连接。" : "保存主机 API Key 需要加密的 MiBo 连接。" });
         }
       }
-      const managesHost = request.method === "set-extension" || images || connections || ["persona-settings", "save-persona-settings", "reset-personalization", "preview-persona", "configure", "save-profile", "save-providers", "copy-provider", "follow-ups", "follow-up-settings", "voice-mobile", "host-web-settings", "save-host-web-settings"].includes(request.method);
+      const managesHost = request.method === "plugins" || request.method === "set-extension" || images || connections || ["persona-settings", "save-persona-settings", "reset-personalization", "preview-persona", "configure", "save-profile", "save-providers", "copy-provider", "follow-ups", "follow-up-settings", "voice-mobile", "host-web-settings", "save-host-web-settings"].includes(request.method);
       if (managesHost && !access.manage) return response(res, 403, { error: "请从管理设备修改 MiBo 设置。" });
       return response(res, 200, { result: await this.invoke(request.method, request.args, client.device) });
     }
@@ -733,11 +759,12 @@ export class MiBoLink {
     signal?.throwIfAborted();
     const id = randomUUID();
     const command = action === "device-command" ? deviceCommandRequest.parse(payload) : undefined;
-    const timeoutMs = command && "timeoutMs" in command ? command.timeoutMs + 7000 : approval ? projectApprovalTimeout : (action === "export-file" || action === "ordinary-file-export") ? 60_000 : 15_000;
+    const transfer = action === "export-file" || action === "ordinary-file-export";
+    const timeoutMs = command && "timeoutMs" in command ? command.timeoutMs + 7000 : approval ? projectApprovalTimeout : transfer ? 60_000 : 15_000;
     const expiresAt = Date.now() + timeoutMs;
     return new Promise<unknown>((resolve, reject) => {
       const cancelApproval = () => {
-        if ((approval || action === "device-command") && peer.socket.readyState === WebSocket.OPEN) peer.socket.send(JSON.stringify({ cancel: id }), () => {});
+        if ((approval || transfer || action === "device-command") && peer.socket.readyState === WebSocket.OPEN) peer.socket.send(JSON.stringify({ cancel: id }), () => {});
       };
       const abort = () => {
         cancelApproval();
@@ -753,6 +780,12 @@ export class MiBoLink {
         cancelApproval();
         finish(new Error(approval ? "项目授权申请已超时。" : "目标设备未及时返回回执。"));
       }, timeoutMs);
+      // Expiry limits when the ticket can start. Once claimed, use inactivity
+      // rather than elapsed time while waiting for the device's final receipt.
+      if (transfer) {
+        const ticket = this.fileUploads.get((payload as {ticket:string}).ticket);
+        if (ticket?.peer === peer) ticket.progress = () => timeout.refresh();
+      }
       this.pending.set(id, { peer, finish });
       signal?.addEventListener("abort", abort, { once: true });
       peer.socket.send(JSON.stringify({ id, action, payload, expiresAt }), error => { if (error) finish(error); });
@@ -866,12 +899,13 @@ export function watchMiBoDevice(connection: MiBoConnection,
         }
         const request = deviceRequest.parse(frame);
         const finish = (value: unknown) => { if (peer.readyState === WebSocket.OPEN) peer.send(JSON.stringify(value)); };
-        const approval = request.action === "request-project-access" || request.action === "device-command" ? new AbortController() : undefined;
+        const transfer = request.action === "export-file" || request.action === "ordinary-file-export";
+        const approval = transfer || request.action === "request-project-access" || request.action === "device-command" ? new AbortController() : undefined;
         if (approval) approvals.set(request.id, approval);
         try {
           const remaining = request.expiresAt - Date.now();
           if (remaining <= 0) throw new Error("设备指令已过期。");
-          const signal = approval && AbortSignal.any([approval.signal, AbortSignal.timeout(Math.min(request.action === "device-command" ? 307000 : projectApprovalTimeout, remaining))]);
+          const signal = transfer ? approval?.signal : approval && AbortSignal.any([approval.signal, AbortSignal.timeout(Math.min(request.action === "device-command" ? 307000 : projectApprovalTimeout, remaining))]);
           finish({ id: request.id, ok: true, value: await execute(request.action, request.payload, request.expiresAt, signal) });
         } catch (error) { finish({ id: request.id, ok: false, error: miboError(error) }); }
         finally { if (approval) approvals.delete(request.id); }

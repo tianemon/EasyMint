@@ -1,0 +1,227 @@
+.pi-transfer {
+  width: min(800px, 95vw);
+  height: min(690px, 92vh);
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  background: var(--modal-fill, var(--color-surface));
+  color: var(--color-text-primary);
+  padding: 22px;
+  border-radius: 18px;
+  box-shadow: 0 16px 64px #0002;
+  font-size: 13px;
+  overflow: hidden;
+}
+.pi-transfer :is(header, footer, .pi-actions, .pi-options, .pi-row, .pi-note, .pi-filter, .pi-range, summary, button) {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+}
+.pi-transfer :is(header, .pi-actions) {
+  justify-content: space-between;
+}
+.pi-transfer header div,
+.pi-transfer .pi-row strong,
+.pi-transfer .pi-row span {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.pi-transfer h2 {
+  font-size: 18px;
+  font-weight: 600;
+}
+.pi-transfer p,
+.pi-transfer small,
+.pi-transfer summary,
+.pi-transfer .pi-actions,
+.pi-transfer footer span {
+  font-size: 12px;
+  color: var(--color-text-secondary);
+}
+.pi-transfer header p {
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  overflow: hidden;
+}
+.pi-transfer button:not([role="checkbox"]) {
+  border: none;
+  border-radius: 9px;
+  min-height: 32px;
+  padding: 6px 10px;
+  cursor: pointer;
+  white-space: nowrap;
+  justify-content: center;
+}
+.pi-transfer :is(button, input, summary):focus-visible {
+  outline: 0;
+  background: var(--color-accent-soft);
+  color: var(--color-accent);
+}
+.pi-transfer button:not(.btn-accent):not([role="checkbox"]):hover,
+.pi-transfer summary:hover {
+  background: var(--color-surface-hover);
+}
+.pi-transfer button[aria-pressed="true"] {
+  background: var(--color-accent-soft);
+  color: var(--color-accent);
+}
+.pi-transfer button:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+.pi-transfer nav,
+.pi-transfer .pi-filter,
+.pi-transfer .pi-range,
+.pi-transfer .pi-note {
+  background: var(--color-surface-alt);
+  border-radius: 12px;
+  padding: 9px;
+}
+.pi-transfer .pi-body {
+  display: flex;
+  min-height: 0;
+  gap: 18px;
+  flex: 1;
+}
+.pi-transfer nav {
+  width: 180px;
+  overflow: auto;
+  flex: none;
+}
+.pi-transfer nav button {
+  width: 100%;
+  justify-content: space-between !important;
+  margin-bottom: 3px;
+}
+.pi-transfer .pi-choices,
+.pi-transfer .pi-list {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+  gap: 8px;
+}
+.pi-transfer .pi-list {
+  overflow: auto;
+  overscroll-behavior: contain;
+  padding-right: 4px;
+}
+.pi-transfer .pi-entry {
+  padding: 10px;
+  overflow-wrap: anywhere;
+}
+.pi-transfer .pi-entry:hover {
+  background: var(--color-surface-alt);
+  border-radius: 10px;
+}
+.pi-transfer .pi-row small {
+  margin-left: auto;
+  white-space: nowrap;
+}
+.pi-transfer .pi-row small:not([data-choice="skip"]) {
+  color: var(--color-accent);
+}
+.pi-transfer .pi-entry :is(p, .pi-options, details, details .pi-row) {
+  margin-top: 6px;
+}
+.pi-transfer .pi-options {
+  flex-wrap: wrap;
+}
+.pi-transfer input {
+  flex: 1;
+  min-width: 0;
+  background: transparent;
+  border: 0;
+  padding: 3px;
+}
+.pi-transfer summary {
+  list-style: none;
+  cursor: pointer;
+  padding: 4px;
+  border-radius: 6px;
+}
+.pi-transfer summary::-webkit-details-marker {
+  display: none;
+}
+.pi-transfer details[open] > summary svg {
+  transform: rotate(180deg);
+}
+.pi-transfer .pi-notes,
+.pi-transfer .pi-note {
+  overflow: auto;
+  max-height: 17vh;
+  overflow-wrap: anywhere;
+  flex: none;
+}
+.pi-transfer .pi-note svg,
+.pi-transfer .pi-filter svg {
+  flex: none;
+}
+.pi-transfer .pi-wait {
+  flex: 1;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 12px;
+  flex-direction: column;
+}
+.pi-transfer progress {
+  accent-color: var(--color-accent);
+}
+.pi-transfer footer span {
+  flex: 1;
+}
+@media (max-width: 620px) {
+  .pi-transfer {
+    padding: 14px;
+    gap: 9px;
+  }
+  .pi-transfer .pi-body {
+    flex-direction: column;
+    gap: 8px;
+  }
+  .pi-transfer nav {
+    display: flex;
+    gap: 4px;
+    width: 100%;
+    padding: 5px;
+  }
+  .pi-transfer nav button {
+    width: auto;
+    margin: 0;
+  }
+  .pi-transfer .pi-actions {
+    flex-wrap: wrap;
+  }
+  .pi-transfer footer {
+    gap: 3px;
+    flex-wrap: wrap;
+  }
+}
+
+.pi-transfer .pi-only {
+  align-self: flex-start;
+  color: var(--color-accent);
+}
+.pi-transfer nav button small {
+  margin-left: auto;
+}
+.pi-transfer .pi-options button[aria-pressed="true"],
+.pi-transfer nav button[aria-pressed="true"] {
+  background: color-mix(in srgb, var(--color-accent) 14%, var(--modal-fill));
+  font-weight: 600;
+}
+.pi-transfer .pi-filter {
+  color: var(--color-text-secondary);
+}
+.pi-transfer .pi-options button[aria-pressed="true"]:focus-visible,
+.pi-transfer nav button[aria-pressed="true"]:focus-visible,
+.pi-transfer button[role="checkbox"]:focus-visible {
+  background: var(--color-text-primary);
+  color: var(--modal-fill);
+}
+.pi-transfer input:focus-visible {
+  background: var(--color-surface-hover);
+  color: var(--color-text-primary);
+}

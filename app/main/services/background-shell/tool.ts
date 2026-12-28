@@ -20,7 +20,6 @@ import { ensureSandbox, wrapForSandbox, annotateSandboxFailures, isSandboxBypass
 import { ownWindowsCommand, stopWindowsCommand, type CommandChild } from "../sandbox/windows-command";
 import { EXECUTION_POLICY, EXECUTION_START_CHECK } from "../permission/wrap-tool";
 import { createExecutionContext, type ExecutionContext } from "../permission/execution-context";
-import { maskSecrets } from "../../utils/secret-mask";
 import { getOwnedSessionIds } from "../task/registry";
 import { trackChild, untrackChild } from "../process-registry";
 
@@ -118,30 +117,37 @@ export async function executeForeground(
   onHumanAction?: (action: HumanAction) => void,
   includeExitReceipt = false,
 ): Promise<ToolResult> {
+  const spawnPlan = "argv" in command
+    ? { file: command.argv[0] ?? "", args: command.argv.slice(1), opts: { cwd, env: command.env, windowsHide: true }, error: undefined }
+    : "command" in command
+      ? resolveSpawn(command.command, cwd, command.env)
+      : { file: "Windows MXC", args: [], opts: { cwd, env: command.env }, error: undefined };
+  const { file, args, opts, error } = spawnPlan;
+  if (error) {
+    void command.release?.();
+    return { ...ok(error), isError: true };
+  }
+  // 注入 PI_* 环境变量(对齐 Pi resolveSpawnContext):脚本可读当前会话/模型信息。
+  // 基准是**已编译的执行环境**，不再回填 process.env —— 见 composeExecutionEnvironment。
+  if (ctx && !("start" in command)) {
+    (opts as { env?: Record<string, string> }).env = composeExecutionEnvironment(opts.env, ctx);
+  }
   const managed = "start" in command
     ? await command.start(composeExecutionEnvironment(command.env, ctx), cwd, signal, command.assertCanStart)
     : undefined;
   return new Promise((resolve, reject) => {
-    const spawnPlan = "argv" in command
-      ? { file: command.argv[0] ?? "", args: command.argv.slice(1), opts: { cwd, env: command.env, windowsHide: true }, error: undefined }
-      : "command" in command
-        ? resolveSpawn(command.command, cwd, command.env)
-        : { file: "Windows MXC", args: [], opts: { cwd, env: command.env }, error: undefined };
-    const { file, args, opts, error } = spawnPlan;
-    if (error) {
-      void command.release?.();
-      resolve({ ...ok(error), isError: true });
-      return;
-    }
-    // 注入 PI_* 环境变量(对齐 Pi resolveSpawnContext):脚本可读当前会话/模型信息。
-    // 基准是**已编译的执行环境**，不再回填 process.env —— 见 composeExecutionEnvironment。
-    if (ctx) {
-      (opts as { env?: Record<string, string> }).env = composeExecutionEnvironment(opts.env, ctx);
-    }
     if (!managed) assertExecutionCanStart(command, signal);
     const child: CommandChild = managed ?? ("argv" in command && command.windowsCommand
       ? crossSpawn(file, args, opts)
       : spawn(file, args, opts));
+    // 拿到子进程就开始计时，登记和解码器初始化也占用命令的超时预算。
+    let timedOut = false;
+    const timer = timeoutSec
+      ? setTimeout(() => {
+          timedOut = true;
+          killTree();
+        }, timeoutSec * 1000)
+      : null;
     ownWindowsCommand(command.ownerId, child);
     // 登记进退出清场：退出瞬间这条命令若还在跑（长命令/dev server），随 EM 一起收掉。
     // detached 取自 spawn 规格（Unix 下 resolveSpawn 给 shell:true + detached → 可整组杀）
@@ -151,13 +157,6 @@ export async function executeForeground(
     let output = "";
     let errOutput = "";
     let finished = false;
-    let timedOut = false;
-    const timer = timeoutSec
-      ? setTimeout(() => {
-          timedOut = true;
-          killTree();
-        }, timeoutSec * 1000)
-      : null;
     const killTree = () => {
       if (finished) return;
       try {
@@ -173,7 +172,6 @@ export async function executeForeground(
     const errAnsi = createAnsiStripper();
     // 实时输出节流推送:逐 chunk 推会让 UI 高频重渲染,合并 150ms 内的片段再发。
     // 推增量而非累积全文——长输出下不必每帧搬运全部内容。
-    // 不脱敏:只用于用户本机 UI 展示(不进模型上下文),增量切片也会破坏密钥匹配的完整性
     let pendingDelta = "";
     let deltaTimer: ReturnType<typeof setTimeout> | null = null;
     const flushDelta = (): void => {
@@ -220,9 +218,8 @@ export async function executeForeground(
       // 用**执行时那一个** violationKey——srt 的违规存储以 base64(commandId) 为键，
       // 传命令文本（或包装后的命令）都匹配不上，注解会静默失效（见 manager.annotateSandboxFailures）。
       if (command.violationKey) errOutput = annotateSandboxFailures(command.violationKey, errOutput);
-      // 凭据脱敏：agent 若违规内联密码/连接串，明文不进模型可见的输出
-      const text = maskSecrets([output, errOutput].filter(Boolean).join("\n") || "(无输出)");
-      const outputText = text;
+      // 保留命令实际输出，按字段名替换会破坏源码和配置（如 password: string）。
+      const outputText = [output, errOutput].filter(Boolean).join("\n") || "(无输出)";
       const status = timedOut ? "命令超时，已中止" : signal?.aborted ? "命令已中止"
         : code === null ? `命令已终止${exitSignal ? `（${exitSignal}）` : ""}` : "";
       const exitCode = typeof code === "number" && code !== 0 ? `退出码: ${code}` : "";
@@ -260,8 +257,7 @@ export function formatShellResult(shell: BackgroundShell): string {
   const dur = Math.max(0, Math.round((Date.now() - shell.startedAt) / 1000));
   const summary = `⏺ 后台命令 - ${status}${dur > 0 ? ` · ${dur}s` : ""}`;
   const head = `命令: ${shell.command}\n退出码: ${shell.exitCode ?? "?"}`;
-  // 注入主会话文本剥 ANSI + 凭据脱敏(shell.output 保留原始供面板彩色渲染;模型/消息区要干净文本)
-  const tail = maskSecrets(stripAnsi(shell.output.trim().split("\n").slice(-PREVIEW_TAIL_LINES).join("\n").trim()));
+  const tail = stripAnsi(shell.output.trim().split("\n").slice(-PREVIEW_TAIL_LINES).join("\n").trim());
   const output = tail
     ? `输出(尾部预览，最多 ${PREVIEW_TAIL_LINES} 行):\n${tail}`
     : "(无输出)";
@@ -297,22 +293,16 @@ export async function createEnhancedShellTool(
     name: shell,
     label: shell,
     description:
-      ("Execute a " + shell + " command in the current working directory. Returns stdout and stderr. ")
-      + "默认前台执行，命令结束后才能读到结果。持续服务、监听器或需要在退出前读取输出的交互命令可用 background: true。"
-      + "后台命令返回 logPath，运行中可用 read 查看输出，退出后结果自动注入会话。"
-      + "系统不会自动提取授权链接。需要用户操作时，根据真实输出在回复中主动贴出对应的可点击链接和简短说明，不转发无关链接、密钥或会话凭据。"
-      + "禁止在命令中手动重定向输出(如 `> file 2>&1`、`| tee`、`nohup ... &`)——重定向会绕过自动收集,"
-      + "输出面板和退出通知将无内容;需要读日志时,用 read 工具读系统返回的日志文件路径。"
-      + `每次调用都要填 description：${TOOL_DISPLAY_DESCRIPTION}。`,
+      "在当前工作目录执行 " + shell + " 命令。前台返回标准输出、错误输出和异常退出状态；background=true 适合服务或等待授权，返回后台 ID 和 logPath，结束后回报。"
+      + "只收集标准输出和错误输出。浏览器授权链接可能出现在命令输出中，系统不会自动转发。"
+      + "description 用于界面展示。"
+      + TOOL_DISPLAY_DESCRIPTION,
     promptSnippet: "执行 " + shell + " 命令(默认前台同步;可后台运行并读取日志)",
     promptGuidelines: [
       ...(Array.isArray(native.promptGuidelines) ? native.promptGuidelines : []),
       ...(process.platform === "win32" ? ["Windows 普通命令默认用 powershell。powershell 使用系统自带 Windows PowerShell 5.1。bash 只执行明确需要 Bash 的脚本。"] : []),
       ...(process.platform === "win32" ? ["Windows 标准模式使用 MXC，本地开发服务可以绑定 localhost 并从宿主浏览器预览。"] : []),
-      "一般命令前台等结果。登录、发布等若会等待浏览器授权，可在后台运行并读取 logPath，及时向用户贴出实际操作链接；不要等进程退出才交接。启动回执或用户点击不代表授权成功。",
-      "后台命令(background: true)的输出会被系统自动收集并落盘——不要在命令里手动重定向 `> file 2>&1` 或 `| tee`(会绕过自动收集,面板和退出通知无输出)",
-      "后台命令返回日志路径时可以用 read 分页读取；触发磁盘保护时退出通知会标明日志范围",
-      "事件等待：需要等某事件/任务完成才能继续(CI 构建、服务就绪、下载、长任务收尾等)时，命令里必须实际等待——用 sleep 轮询/条件循环/gh run watch 等，前后台均可、优先前台(配足 timeout，命令返回即拿到结果继续)；只剩「等一个较久的外部信号、期间还想推进别的事」才用后台。禁止只承诺「等完成再汇报」却不挂任何等待命令——没有命令退出事件就没有主动唤醒，承诺无法兑现",
+      "后台命令的日志可在运行中读取，触发磁盘保护时退出通知会标明日志范围。",
     ],
     parameters: {
       type: "object" as const,
@@ -445,19 +435,12 @@ export function createStopShellTool(): ToolDefinition {
   return {
     name: "stop_shell",
     label: "停止后台命令",
-    description:
-      "停止当前会话正在运行的后台命令(bash 工具 background: true 启动的)。"
-      + "指定 id 只停该条(后台 ID 由 bash 返回)；不传 id 则停止全部。"
-      + "使用场景:① 命令跑偏/报错刷屏要中止 ② 服务、监听类命令不再需要 ③ 用户要求停下。",
-    promptSnippet: "停止运行中的后台命令(可指定 id,缺省停全部)",
-    promptGuidelines: [
-      "后台命令方向不对、刷屏或用户要求停时用此工具，不要绕过它直接 kill 进程——kill 会让 EM 判定为意外失败(通知显示「失败」)",
-      "不传 id 会停止全部后台命令；只想停某一条时传 bash 返回的后台 ID",
-    ],
+    description: "请求停止本会话拥有的后台命令。传 id 仅停止该命令，省略则停止全部。返回请求范围，最终状态见退出回执。",
+    promptSnippet: "按 ID 或批量停止后台命令",
     parameters: {
       type: "object" as const,
       properties: {
-        id: { type: "string" as const, description: "可选:后台命令 ID(bash 工具返回)，不传则停止全部" },
+        id: { type: "string" as const, minLength: 1, description: "后台命令 ID，省略则停止全部" },
         reason: { type: "string" as const, description: "可选:停止原因(便于记录)" },
       },
     },
@@ -478,8 +461,9 @@ export function createStopShellTool(): ToolDefinition {
         return backgroundShellRegistry.list().filter((s) => !!s.sessionId && owned.has(s.sessionId));
       };
       const reason = params.reason ? `(${String(params.reason)})` : "";
-      if (params.id) {
-        const id = String(params.id);
+      if (params.id !== undefined) {
+        if (typeof params.id !== "string" || !params.id.trim()) throw Error("后台命令 ID 无效，未停止任何命令。");
+        const id = params.id;
         const target = mine().find((s) => s.id === id);
         if (!target) {
           const running = mine();
@@ -489,13 +473,14 @@ export function createStopShellTool(): ToolDefinition {
           return ok(`后台命令 ${id} 未在运行中。${hint}`);
         }
         backgroundShellRegistry.stop(id, "mint");
-        return ok(`已停止后台命令 ${id}: ${summarize(target)}${reason}`);
+        return ok(`已请求停止后台命令 ${id}: ${summarize(target)}${reason}`);
       }
+      if (Object.keys(params).some(k => k !== "reason")) throw Error("未识别的停止参数，未停止任何命令。");
       const running = mine();
       if (running.length === 0) return ok("当前会话没有运行中的后台命令");
       for (const s of running) backgroundShellRegistry.stop(s.id, "mint");
       const list = running.map((s) => `- ${s.id}: ${summarize(s)}`).join("\n");
-      return ok(`已停止 ${running.length} 个后台命令${reason}:\n${list}`);
+      return ok(`已请求停止 ${running.length} 个后台命令${reason}:\n${list}`);
     },
 
   // SDK 的 AgentToolResult = { content: (TextContent|ImageContent)[]; details: T }，

@@ -1221,6 +1221,13 @@ it("previews an authenticated archived attachment in cache and only saves on the
   f.saveDialog.mockResolvedValue({canceled:false,filePath:output});
   await f.handlers.get("mintbot:open-delivery")!(ctx,id);
   expect(readFileSync(output)).toEqual(bytes);
+  receipt.size=21*1024*1024;
+  const beforeLarge=f.download.mock.calls.length;
+  await expect(f.handlers.get("mintbot:preview-delivery")!(ctx,id)).rejects.toThrow("保存");
+  expect(f.download).toHaveBeenCalledTimes(beforeLarge);
+  await f.handlers.get("mintbot:open-delivery")!(ctx,id);
+  expect(f.download).toHaveBeenCalledTimes(beforeLarge+1);
+  expect(f.download.mock.calls.at(-1)![1]).toMatchObject({id,size:receipt.size});
   f.saveDialog.mockResolvedValue({canceled:true});
   const count=f.download.mock.calls.length;
   await f.handlers.get("mintbot:open-delivery")!(ctx,id);

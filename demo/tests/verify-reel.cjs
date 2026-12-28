@@ -21,6 +21,7 @@ const url=new URL('#tour',process.env.EM_DEMO_URL || 'http://127.0.0.1:8794/').h
   await frame.locator('html[data-demo-scene=create]').waitFor({timeout:19000});
   assert.equal(await frame.locator('html').getAttribute('data-verify-identity'),'same-page');
   const dlg=frame.getByRole('dialog',{name:'新建项目'});
+  await dlg.getByRole("button",{name:/详细指引/}).click();
   await dlg.getByPlaceholder('例如：个人记账本').click();
   await dlg.getByPlaceholder('例如：个人记账本').fill('切换后保留的草稿');
   await page.waitForFunction(()=>document.querySelector('[data-reel]').dataset.reelState==='paused');
@@ -64,6 +65,7 @@ const url=new URL('#tour',process.env.EM_DEMO_URL || 'http://127.0.0.1:8794/').h
   assert.equal(await mobile.locator('[data-reel]').getAttribute('data-reel-state'),'paused');
   await mobile.locator('[data-demo=create]').tap();
   const wizard=compact.getByRole('dialog',{name:'新建项目'});
+  await wizard.getByRole("button",{name:/详细指引/}).click();
   await wizard.getByPlaceholder('例如：个人记账本').fill('移动照片墙');
   const next=wizard.getByRole('button',{name:'下一步',exact:true});
   await next.tap();await next.tap();await next.tap();

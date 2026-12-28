@@ -1,3 +1,4 @@
+import { workspacePaths } from "../workspace-paths";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -83,6 +84,10 @@ export function protectedCredentialPaths(platform: NodeJS.Platform = process.pla
     path.join(emHome(), "mintbot"),
     path.join(emHome(), "memory"),
     path.join(emHome(), "scheduled-tasks"),
+    path.join(emHome(), "project-plugins"),
+    path.join(emHome(), "project-workspaces.json"),
+    path.join(emHome(), ".cleanup-pending.json"),
+    path.join(emHome(), "native-config-transaction.json"),
     path.join(emHome(), "experiences"),
     path.join(emHome(), "experiences.json"),
     path.join(emHome(), "experiences-archive.json"),
@@ -111,6 +116,23 @@ export function protectedCredentialPaths(platform: NodeJS.Platform = process.pla
  * 它们不是"系统核心"，但改一次就等于把整个判定层绕过去——所以归到"危险操作"一侧，
  * **完全访问也保留保护**（2026-09-16 用户口径：除系统核心与危险操作外全放开）。
  */
+function projectControlPaths(cwd: string) {
+  return [
+    path.join(cwd, ".easymint", "mcp.json"),
+    // 网络白名单（项目级）：改它 = 给后续所有沙盒命令放行新的出口域名。
+    // 它与 MCP 配置同属"**后续执行能力**的载体"——而标准档的沙盒进程自己能写工作区，
+    // 所以不保护它 = 沙盒里的进程可以自己把出口放宽（自审时发现的缺口，2026-09-17）。
+    path.join(cwd, ".easymint", "sandbox.json"),
+    // 兼容 Claude/OMP 的项目级 MCP 配置。EasyMint 只读它，但它会决定下次会话
+    // 可以启动哪些本地进程，因此不能由 Agent 通过普通文件工具持久化修改。
+    path.join(cwd, ".mcp.json"),
+    // 项目经验库与全局经验库同口径保护。
+    path.join(cwd, ".easymint", "experiences"),
+    path.join(cwd, ".easymint", "experiences.json"),
+    path.join(cwd, ".easymint", "experiences-archive.json"),
+  ];
+}
+
 export function protectedPersistencePaths(cwd: string, platform: NodeJS.Platform = process.platform): string[] {
   const home = os.homedir();
   const paths = [
@@ -147,6 +169,10 @@ export function protectedPersistencePaths(cwd: string, platform: NodeJS.Platform
     path.join(emHome(), "mintbot"),
     path.join(emHome(), "memory"),
     path.join(emHome(), "scheduled-tasks"),
+    path.join(emHome(), "project-plugins"),
+    path.join(emHome(), "project-workspaces.json"),
+    path.join(emHome(), ".cleanup-pending.json"),
+    path.join(emHome(), "native-config-transaction.json"),
     // 内置运行时、经验与 Agent 模板保留写保护；技能目录按普通路径处理。
     path.join(emHome(), "runtime-tools"),
     path.join(emHome(), "experiences"),
@@ -160,18 +186,7 @@ export function protectedPersistencePaths(cwd: string, platform: NodeJS.Platform
     path.join(home, ".pam_environment"),
     path.join(home, "Library", "LaunchAgents"),
     path.join(home, "Library", "LaunchDaemons"),
-    path.join(cwd, ".easymint", "mcp.json"),
-    // 网络白名单（项目级）：改它 = 给后续所有沙盒命令放行新的出口域名。
-    // 它与 MCP 配置同属"**后续执行能力**的载体"——而标准档的沙盒进程自己能写工作区，
-    // 所以不保护它 = 沙盒里的进程可以自己把出口放宽（自审时发现的缺口，2026-09-17）。
-    path.join(cwd, ".easymint", "sandbox.json"),
-    // 兼容 Claude/OMP 的项目级 MCP 配置。EasyMint 只读它，但它会决定下次会话
-    // 可以启动哪些本地进程，因此不能由 Agent 通过普通文件工具持久化修改。
-    path.join(cwd, ".mcp.json"),
-    // 项目经验库与全局经验库同口径保护。
-    path.join(cwd, ".easymint", "experiences"),
-    path.join(cwd, ".easymint", "experiences.json"),
-    path.join(cwd, ".easymint", "experiences-archive.json"),
+    ...[cwd, ...workspacePaths(cwd)].flatMap(projectControlPaths),
   ];
   if (platform === "win32") {
     const appData = process.env.APPDATA || path.win32.join(home, "AppData", "Roaming");
@@ -241,13 +256,13 @@ export function standardWriteRoots(
   return [...new Set([workspaceRealPath, runtimeRoot, "/tmp", "/var/tmp", "/private/tmp", "/private/var/tmp"])];
 }
 
-export function buildExecutionPolicy(context: Pick<ExecutionContext, "mode" | "workspaceRealPath" | "runtimeRoot" | "bundledRuntimeRoot" | "packagedInstallRoot" | "workspaceFileOperation">): SandboxRuntimeConfig {
+export function buildExecutionPolicy(context: Pick<ExecutionContext, "mode" | "workspaceRealPath" | "runtimeRoot" | "bundledRuntimeRoot" | "packagedInstallRoot" | "workspaceFileOperation" | "workspaceRoots">): SandboxRuntimeConfig {
   const { mode, workspaceRealPath, runtimeRoot } = context;
   const credentials = protectedCredentialPaths();
   const runtimesRoot = developmentRuntimesRoot();
   const allowWrite = mode === "full"
     ? filesystemRoots(workspaceRealPath)
-    : context.workspaceFileOperation ? [workspaceRealPath] : standardWriteRoots(workspaceRealPath, runtimeRoot);
+    : context.workspaceFileOperation ? [workspaceRealPath] : [...standardWriteRoots(workspaceRealPath, runtimeRoot), ...context.workspaceRoots ?? []];
   return {
     // 网络面（2026-09-17 补齐）。过去三平台的配置分别是：
     //   macOS  → `allowedDomains: undefined`：srt 视作"未配置网络限制" ⇒ seatbelt `allow network*` 全放；
@@ -416,7 +431,7 @@ export function isStandardWritableTarget(cwd: string, candidate: string): boolea
   const workspace = canonicalPolicyPath(cwd, cwd);
   const target = canonicalPolicyPath(candidate, cwd);
   const runtime = canonicalPolicyPath(developmentRuntimeFor(workspace).root, workspace);
-  return standardWriteRoots(workspace, runtime).some((root) => isWithin(canonicalPolicyPath(root, cwd), target));
+  return [...standardWriteRoots(workspace, runtime), ...workspacePaths(workspace)].some((root) => isWithin(canonicalPolicyPath(root, cwd), target));
 }
 
 export const accessPolicyInternals = { filesystemRoots, windowsDriveRoots, windowsVolumeMetadataPaths, windowsSandboxSystemWriteDenies };

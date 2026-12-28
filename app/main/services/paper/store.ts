@@ -1,3 +1,5 @@
+import { LibraryStore } from "../../../extensions/library/store";
+import { LedgerStore } from "../../../extensions/ledger/store";
 import { createHash, randomUUID } from "node:crypto";
 import { mkdirSync } from "node:fs";
 import path from "node:path";
@@ -52,7 +54,9 @@ function activeNote(doc: PaperDoc) {
 
 /** One library per MiBo instance. Its rows never belong to a chat generation. */
 export class PaperStore {
-  constructor(private readonly directory: string) {}
+  readonly library: LibraryStore;
+  readonly ledger: LedgerStore;
+  constructor(private readonly directory: string) { this.ledger=new LedgerStore(directory); this.library=new LibraryStore(directory); }
 
   private use<T>(run: (db: DatabaseSync) => T, write = false): T {
     mkdirSync(this.directory, { recursive: true, mode: 0o700 });
@@ -172,6 +176,12 @@ export class PaperStore {
       return { ok: true, entry: head(db, edit.id)! };
     }, true);
   }
+  journals() {
+    return this.use(db=>db.prepare(
+      "SELECT * FROM revisions WHERE seq IN (SELECT MAX(seq) FROM revisions GROUP BY id) " +
+      "AND json_extract(doc,'$.kind') IN ('book','sheet') AND NOT coalesce(json_extract(doc,'$.trashed'),0) ORDER BY seq DESC",
+    ).all().map(decode));
+  }
   visibleNotes() {
     return this.use((db) => {
       const rows = db
@@ -242,8 +252,8 @@ export class PaperStore {
         .map((row) => JSON.parse(String(row.result)) as Job),
     );
   }
-  reserve(request: Submission, device: string) {
-    const digest = signature(request);
+  reserve(request: Submission, device: string, parts?: unknown) {
+    const digest = signature(parts === undefined ? request : [request, parts]);
     const prev = this.job(request.id);
     if (prev) {
       if (prev.device !== device || prev.digest !== digest) throw new Error("不能重复使用另一次提交的编号。");

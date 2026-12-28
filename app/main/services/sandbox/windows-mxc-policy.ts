@@ -68,13 +68,13 @@ export function prepareWindowsMxcPolicy({ context, target, env, cwd }: WindowsMx
   if (runtime.root !== context.runtimeRoot) throw new Error("项目目录已变化，请重新打开项目。");
   const config = buildExecutionPolicy(context);
   const environment = environmentFor(context, env);
-  const writeRoots = (context.workspaceFileOperation ? [context.workspaceRealPath] : [context.workspaceRealPath, context.runtimeRoot])
+  const writeRoots = (context.workspaceFileOperation ? [context.workspaceRealPath] : [context.workspaceRealPath, context.runtimeRoot, ...context.workspaceRoots ?? []])
     .map(root => fs.realpathSync.native(root));
   if (writeRoots.some(root => root === path.win32.parse(root).root)) throw new Error("标准模式不能把整个磁盘设为可写。");
   const denied = [...(config.filesystem.denyRead ?? []), ...(config.filesystem.denyWrite ?? [])]
     .map(file => windowsDenyPath(typeof file === "string" ? file : file.path, actualCwd));
   // The current project runtime intentionally lives beneath the common runtime-root deny.
-  if (denied.some(file => isWithin(file, context.workspaceRealPath))) throw new Error("项目目录与受保护的系统或应用目录重叠。");
+  if (denied.some(file => [context.workspaceRealPath, ...context.workspaceRoots ?? []].some(root => isWithin(file, root)))) throw new Error("项目目录与受保护的系统或应用目录重叠。");
   const hostProfileRoots = [os.homedir(), process.env.APPDATA, process.env.LOCALAPPDATA].map(file => file && canonicalPolicyPath(file, actualCwd));
   const systemRoot = process.env.SystemRoot ?? "C:\\Windows";
   const toolsRoot = dirIfPresent(context.windowsToolchainRoot, actualCwd);

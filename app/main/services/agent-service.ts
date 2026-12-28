@@ -1,3 +1,5 @@
+import {projectTurnDisplay} from "./project-plugins/session";
+import { nativeRegistry,workspaceModules } from "./project-plugins/native";
 import { pageToolText } from "./tool-text-page";
 import { beginReplyFileWrites, rememberReplyPublication, toolAssetSource } from "./reply-file-writes";
 import { applyTurnFileChanges, beginTurnFileChanges, listTurnFileChanges, type TurnFileChangeRun } from "./turn-file-changes";
@@ -51,9 +53,6 @@ import { createImportantUpdateTool, createScheduleTool } from "./schedule/tool";
 import { ConversationBusyError } from "./schedule/conversation";
 import { cancellable } from "./form-assist-service";
 import { estimateMemoryTokens } from "./memory/context";
-import { createEnvironmentTool } from "./tools/environment-tool";
-import { createDependencyTool } from "./tools/dependency-tool";
-import { createImportTools } from "./import-tools";
 import { registerSessionIdMapping, abortDelegations, abortTask, getRunningSummary, getRunningDelegations, getOwnedSessionIds, resolveParentSessionId, hasRunningProjectDelegations } from "./task/registry";
 import type { TaskStatus } from "./task/types";
 import { formatShellResult, formatHumanAction } from "./background-shell/tool";
@@ -64,7 +63,6 @@ import { classifyApiError, normalizeApiError } from "../../shared/api-errors";
 import { contentWithoutImages, contextImageEntries, type ContextImageEntry } from "../../shared/image-context";
 import { inlineImages } from "../../shared/inline-images";
 import { rollbackImageContextBranch } from "./image-context-rollback";
-import { createProductTools } from "./builtin-mcp";
 import { closeMcpContexts } from "./mcp-runtime";
 import { revokeWindowsExecutionOwners } from "./sandbox/windows-execution-manager";
 import { stopOwnedWindowsCommands } from "./sandbox/windows-command";
@@ -235,75 +233,58 @@ export function removeSessionTypes(sids: string[]): void {
 
 // ── AgentService ────────────────────────────────────
 
-/** Mint 主动停止委派工具:停止当前会话运行中的子 Agent(委派)。
-    与用户点打断按钮等价,但由 Mint 自主决策(如发现子 Agent 方向错了/卡住)。
-    支持精确停止单个任务(delegation_id + index,配合 list_agents 查看),缺省停全部 */
-async function createStopAgentTool(sessionId: string): Promise<ToolDefinition> {
-  const defineTool = await getDefineToolFn(true);
+export async function createStopAgentTool(sessionId: string): Promise<ToolDefinition> {
+  const defineTool = await getDefineToolFn();
   return defineTool({
     name: "stop_agent",
     label: "停止子 Agent",
-    description:
-      "停止当前会话正在运行中的子 Agent(委派任务)。子 Agent 会被中止,任务状态回写 aborted。"
-      + "指定 delegation_id + index 只停止该任务(先用 list_agents 查看);不指定则停止全部。"
-      + "使用场景:① 发现子 Agent 方向错了,要重新委派 ② 子 Agent 卡住/超时 ③ 用户要求停下。",
-    promptGuidelines: [
-      "子 Agent 偏离任务方向、卡住或用户要求停时,用此工具停止而不是等待",
-      "批量委派时先 list_agents 查看,再用 delegation_id+index 精确停止跑偏的任务,保留正常的",
-      "停止后任务状态自动回写 aborted,可重新委派修正后的任务",
-    ],
+    description: "请求停止本会话的后台委派。传 delegation_id 停止该批，另传从 0 开始的 index 只停止其中一个任务。省略两个定位参数会停止本会话全部运行中的委派。返回发出的停止请求，已发生的操作不会撤销。",
     parameters: {
       type: "object" as const,
+      additionalProperties: false,
       properties: {
-        delegation_id: { type: "string" as const, description: "可选:委派 ID(list_agents 返回),指定后只停该委派" },
-        index: { type: "number" as const, description: "可选:任务序号(list_agents 返回),与 delegation_id 搭配精确停止单个任务" },
+        delegation_id: { type: "string", minLength: 1, description: "委派 ID 或唯一前缀" },
+        index: { type: "integer", minimum: 0, description: "批内任务序号，需要同时提供 delegation_id" },
         reason: { type: "string" as const, description: "可选:停止原因(便于记录)" },
       },
     },
     async execute(_tid: string, params: Record<string, unknown>) {
-      const { abortDelegations, abortTask } = await import("./task/registry");
-      const reason = params.reason ? String(params.reason) : "Mint 主动停止";
-      // 精确停止:delegation_id(+index) 指定单个
-      // 来源记 mint：本工具由 Mint 调用,停止通知文案按此显示「已中止」
-      if (params.delegation_id) {
-        const did = String(params.delegation_id);
-        const { getRunningDelegations } = await import("./task/registry");
-        const match = getRunningDelegations(sessionId).find((r) => r.delegationId === did || r.delegationId.startsWith(did));
-        if (!match) return { content: [{ type: "text" as const, text: `委派 ${did} 未在运行中` }], details: undefined };
-        if (typeof params.index === "number") {
-          abortTask(match.delegationId, params.index, "mint");
-          return { content: [{ type: "text" as const, text: `已停止任务 ${match.delegationId} 的 #${params.index}${reason ? `(${reason})` : ""}` }], details: undefined };
-        }
-        match.abort("mint");
-        return { content: [{ type: "text" as const, text: `已停止委派 ${match.delegationId}${reason ? `(${reason})` : ""}` }], details: undefined };
+      const { abortDelegations, abortTask, getRunningDelegations } = await import("./task/registry");
+      const reply = (text: string) => ({ content: [{ type: "text" as const, text }], details: undefined });
+      const reason = params.reason ? "(" + String(params.reason) + ")" : "";
+      const id = params.delegation_id;
+      const index = params.index;
+      if (Object.keys(params).some(k => !["index", "delegation_id", "reason"].includes(k)))
+        throw Error("未识别的停止参数，未停止任何委派。");
+      if (id === undefined) {
+        if (index !== undefined)
+          throw Error("指定单个任务需要 delegation_id 和 index，未停止任何委派。");
+        const count = abortDelegations(sessionId, "mint");
+        return reply(count ? "已向 " + count + " 个委派发出停止请求" + reason : "当前没有运行中的子 Agent");
       }
-      const count = abortDelegations(sessionId, "mint");
-      const text = count > 0
-        ? `已停止 ${count} 个运行中的子 Agent${reason ? `(${reason})` : ""}`
-        : "当前没有运行中的子 Agent";
-      return { content: [{ type: "text" as const, text }], details: undefined };
+      if (typeof id !== "string" || !id.trim()) throw Error("委派 ID 无效，未停止任何委派。");
+      const matches = getRunningDelegations(sessionId).filter(r => r.delegationId.startsWith(id));
+      if (!matches.length) throw Error("当前会话没有匹配的运行中委派。");
+      if (matches.length !== 1) throw Error("委派 ID 前缀不唯一，请提供完整 ID。");
+      const match = matches[0]!;
+      if (index !== undefined) {
+        if (typeof index !== "number" || !abortTask(match.delegationId, index, "mint"))
+          throw Error("任务序号无效或任务已结束，未发出停止请求。");
+        return reply("已向任务 " + match.delegationId + " #" + index + " 发出停止请求" + reason);
+      }
+      match.abort("mint");
+      return reply("已向委派 " + match.delegationId + " 发出停止请求" + reason);
     },
   });
 }
 
-/** Mint 查看委派进度工具:返回当前会话运行中的委派任务状态清单,
-    配合 stop_agent 精确停止用(先看再决定) */
 async function createListAgentsTool(sessionId: string): Promise<ToolDefinition> {
-  const defineTool = await getDefineToolFn(true);
+  const defineTool = await getDefineToolFn();
   return defineTool({
     name: "list_agents",
     label: "查看子 Agent",
-    description:
-      "查看当前会话正在运行中的子 Agent(委派任务)清单:每个委派的任务状态、已耗时、任务简述。"
-      + "用于判断:① 还有哪些任务在跑 ② 哪个任务跑偏了/卡住了(配合 stop_agent 精确停止)。",
-    promptGuidelines: [
-      "委派进行中想了解进度/决定是否停止时,先 list_agents 查看",
-      "返回的 delegation_id 和任务序号,可用于 stop_agent 精确停止",
-    ],
-    parameters: {
-      type: "object" as const,
-      properties: {},
-    },
+    description: "列出当前会话运行中的委派，返回委派 ID、耗时及各任务的序号、状态、简述和工具进度。任务序号从 0 开始。",
+    parameters: { type: "object" as const, properties: {} },
     async execute() {
       const { getRunningDelegations } = await import("./task/registry");
       const running = getRunningDelegations(sessionId);
@@ -513,20 +494,8 @@ export async function createAskUserTool(sessionId: string, onAnswer?: (selection
     // 挂起式工具（等用户回答）必须串行：SDK 默认同批工具并行，两张卡片会同时挂起，
     // 而前端一次只显示一条——后到者既看不见也无人回答，回合白等
     executionMode: "sequential",
-    description:
-      "向用户提出结构化选择题（可多个问题，每题单选，支持级联联动）。调用后回合暂停等待用户回答。"
-      + "仅用于先查证后仍缺的关键意图、必要访问／授权或未授权的业务／偏好／范围／成本取舍；先给推荐与影响。内部技术选择、工作顺序和已授权的准备验证自行推进，不为开始／继续或提供后续帮助而提问。"
-      + "选项结构（重要）：每个 option 必须同时含 value 与 label 两个字段，缺一会报参数校验错误——value 是机器标识、答案按它返回（简短英文小写下划线，如 keep_current，勿用中文）；label 是人看到的显示文本（简短，≤10 字）；补充说明放 description 字段（可空）。"
-      + "示例：{ value: \"opt_a\", label: \"方案A\", description: \"……\" }。每题 2-4 个选项为宜。"
-      + "推荐标记：你分析后若某个选项是当前情境下的最优解，给它加 recommended: true——用户会看到「推荐」徽章，但仍可自由选择；没有明显更优解时不要标，不要每题都标。",
-    promptSnippet: "向用户提问（选择题/级联）",
-    promptGuidelines: [
-      "先查证再判断：只对仍不明确的关键意图、必要访问/授权或未授权的视觉/交互/业务行为及范围/成本取舍提问；目标明确且已授权的任务、纯正面收益修复及内部技术选型直接推进，不问是否开始/继续",
-      "仅存在多种技术实现不触发提问；改变用户可感知行为且尚未获授权，或存在未决定的真实取舍才问。提问前给推荐理由，说明改/不改的预期效果与代价；选项互斥，级联问题用 depends_on 关联",
-      "调用后回合暂停等待用户回答，回答会作为工具结果返回，据此继续推进",
-      "用户跳过或取消不等于授权；待决定部分保持现状，继续不依赖该决定的已授权工作，不重复催问",
-      "有明确最优解时给该选项标 recommended: true（每题至多一个）——帮用户快速拍板；无更优解不标",
-    ],
+    description:"向用户提问并等待回答，支持单选、多选、自由输入与级联问题。适用于查证后仍缺少关键意图、必要授权或用户需决定的范围、成本、体验取舍。说明推荐理由和影响。内部技术选择、工作顺序和已获准的准备与验证自行推进。跳过或取消不授予权限，保留待定部分，继续不依赖该决定的工作。",
+    promptSnippet:"向用户提问并等待选择或输入",
     parameters: {
       type: "object" as const,
       properties: {
@@ -540,12 +509,12 @@ export async function createAskUserTool(sessionId: string, onAnswer?: (selection
               question: { type: "string" as const, description: "问题文本" },
               options: {
                 type: "array" as const,
-                description: "选项列表（省略则仅自定义输入模式）",
+                description: "选项宜互斥，建议 2–4 个。省略则自由输入",
                 items: {
                   type: "object" as const,
                   properties: {
-                    value: { type: "string" as const, description: "选项机器标识，答案按此返回（简短英文小写下划线，如 mode_a；强烈建议填——缺省时系统自动按 label 生成）" },
-                    label: { type: "string" as const, description: "选项显示文本，人看（简短，≤10 字；必填）" },
+                    value: { type: "string" as const, description: "答案标识，建议跨题唯一，如 mode_a。省略时使用 label，重复会追加序号" },
+                    label: { type: "string" as const, description: "简短的显示文本，建议不超过 10 字" },
                     description: { type: "string" as const, description: "选项补充说明，人看（一句；可空）" },
                     recommended: { type: "boolean" as const, description: "是否推荐选项——你分析后的当前情境最优解；每题至多一个，无明显更优解时不填" },
                   },
@@ -759,8 +728,10 @@ export class AgentService {
     return fallback;
   }
 
+  get desktopSchedules(){ return this.memoryOwner==="desktop"?this.scheduledTasks:undefined; }
+
   private chatAssetProject(projectPath: string) {
-    return this.store.getProjects().find(project => path.resolve(project.path) === path.resolve(projectPath));
+    return this.store.getProjects().find(project => path.resolve(resolveHome(project.path)) === path.resolve(resolveHome(projectPath)));
   }
 
   private async buildExtraTools(projectPath: string, sessionId: string, chatId?: string, opts?: { worker?: boolean }): Promise<{
@@ -779,18 +750,8 @@ export class AgentService {
     );
 
     const assetProject = opts?.worker ? undefined : this.chatAssetProject(projectPath);
-    const allTools: ToolDefinition[] = [];
-    const failures: string[] = [];
-    const load = async (name: string, create: () => ToolDefinition | ToolDefinition[] | null | undefined |
-      Promise<ToolDefinition | ToolDefinition[] | null | undefined>) => {
-      try {
-        const tools = await create();
-        if (tools) allTools.push(...(Array.isArray(tools) ? tools : [tools]));
-      } catch (error) {
-        failures.push(name);
-        console.error("[agent] tool creation failed:", name, error);
-      }
-    };
+    const {tools:allTools,failures,load,mount}=nativeRegistry();
+    const modules=workspaceModules(projectPath);
     await load("subAgent", () => createTaskTool({
       cwd: projectPath,
       agentDir: this.getAgentDir(),
@@ -830,7 +791,7 @@ export class AgentService {
       // 单任务提前完成 → 立即注入完成通知,Mint 输出判断继续等待(对齐 cc)
       onTaskCompleted: (sid, text, children) => this.injectSystemMessage(sid, text, "delegation", { children }),
     }));
-    await load("工作台工具", () => createProductTools(projectPath));
+    await mount(modules.workbench);
     await load("stop_agent", () => createStopAgentTool(sessionId));
     await load("list_agents", () => createListAgentsTool(sessionId));
     await load("read_agent_log", () => createReadAgentLogTool(sessionId, projectPath));
@@ -852,7 +813,7 @@ export class AgentService {
       await load("生图模型", () => createImageCatalogTool(this.store));
     }
     // 粘贴导入工具（用户明确意图驱动，恒装——见 import-tools.ts 头注释）
-    await load("文档导入", () => createImportTools());
+    await mount(modules.imports);
     // use_skill 非挂起类（读+统计），worker 也装——提示词多处「用 use_skill 加载」在 worker 同样成立；
     // 其 model 切换 hook 在 worker（无 chat）下降级为 false，无害
     await load("use_skill", () => createSkillTool(projectPath, {
@@ -860,8 +821,8 @@ export class AgentService {
     }));
     // ask_user 仅主会话装——worker（runWorker，无前端卡片）调用挂起交互工具会永久挂起（无 UI 可响应）
     if (!opts?.worker) {
-      await load("依赖管理", () => createDependencyTool(projectPath));
-      await load("环境管理", () => createEnvironmentTool(projectPath));
+      await load("easymint_handbook", async () => (await import("./mibo-handbook")).easymintHandbookTool);
+      await mount(...modules.environment);
       await load("ask_user", () => createAskUserTool(sessionId));
       // 用户待办（todo_user）：输入卡片「待办」面板同源清单，worker 无 UI 不装
       await load("todo_user", async () => (await import("./tools/user-todo-tool")).createUserTodoTool(projectPath));
@@ -879,7 +840,7 @@ export class AgentService {
       }
     }
     // manage_skill 受开关控制（D8：AI 写入能力默认关闭，设置→插件→Skills 一键开启；
-    // 活跃会话工具集固定于创建时——开关对新建/重启恢复的会话生效）
+    // 更改开关后在下条消息前刷新）
     if (this.store.getSettings().manageSkillEnabled) {
       await load("manage_skill", () => createManageSkillTool(projectPath));
     }
@@ -1084,7 +1045,7 @@ export class AgentService {
         entryTracker.flush();
         if (session.sessionManager.getSessionFile() && await current.run.commit(session.sessionManager, lastAssistantEntryId)) {
           broadcast("turn-file-changes:changed", { projectPath: project!.path, sessionId,
-            filePaths: current.run.changedPaths().map(file => path.join(project!.path, file)) });
+            filePaths: current.run.changedPaths().map(file => path.resolve(project!.path, file)) });
         }
       } catch (error) {
         console.warn("[turn-changes] 无法保存本轮文件变更:", error);
@@ -1163,6 +1124,7 @@ export class AgentService {
     try {
       // 不做超时限制——SDK/API 端自处理（长思考任务可能合法超过 10 分钟，EM 层超时
       // 会误掐断；且曾因只 reject 不取消底层导致会话卡死）。中断由用户主动打断触发。
+      projectTurnDisplay(session,systemPayload?.details.kind==="scheduled");
       const send = systemPayload
         ? session.sendCustomMessage({ ...systemPayload, details: { ...systemPayload.details, startsExecution: true } }, { triggerTurn: true })
         : session.prompt(text, {
@@ -1513,6 +1475,9 @@ export class AgentService {
     const closed = await Promise.allSettled([
       this.stopSandboxPrewarm(parentId),
       closeMcpContexts([...ownedIds]),
+      ...(process.env.EASYMINT_STANDALONE==="true"?[]:[
+        import("./project-plugins/host").then(({revokeProjectExecutions})=>revokeProjectExecutions(ownedIds)),
+      ]),
       stopOwnedWindowsCommands([...ownedIds]),
     ]);
     // 切档不中止主会话正在跑的回合——用户 2026-09-18 明确要求「切换权限不打断回答」。
@@ -1739,7 +1704,7 @@ export class AgentService {
           check();
           if (await changes.commit(manager, anchorEntryId, "delegated", check, detached)) {
             broadcast("turn-file-changes:changed", { projectPath, sessionId,
-              filePaths: changes.changedPaths().map(file => path.join(projectPath, file)) });
+              filePaths: changes.changedPaths().map(file => path.resolve(projectPath, file)) });
           }
           return;
         } catch (error) {
@@ -2361,7 +2326,7 @@ export class AgentService {
         lastPromptWarning = config.warning;
         const cached = readCache(resolveParentSessionId(resumeSessionId ?? newSessionId));
         const blocks = conversationPromptBlocks(cached?.collaborationModeIds ?? modeIds, config, cached?.outputMode);
-        return { ...blocks, executionTemplates: "" };
+        return blocks;
       };
 
       // 前端权限模式 → 写入会话缓存：canUseTool 每次调用实时读 readCache(sessionId)。
@@ -2377,6 +2342,9 @@ export class AgentService {
       }
 
       if (memoryMode && !resumeSessionId) writeCache(newSessionId, { memoryMode });
+      if (this.memoryOwner === "desktop" && !systemPayload) {
+        this.memory.prepareWorkspace(resumeSessionId ?? newSessionId, resolvedPath);
+      }
       // 创建期间的维护可能清掉尚无SDK日志的临时缓存，保留已接受的初始选择用于真实身份落盘。
       let creationCache = resumeSessionId ? null : readCache(newSessionId);
       const readCreationCache = () => {
@@ -2391,6 +2359,10 @@ export class AgentService {
         resumeSessionId ?? newSessionId,
         chatId,
       );
+
+      const projectInteractive = inlineChatPages && this.memoryOwner==="desktop"
+        ? ()=>!this.shuttingDown
+        : undefined;
 
       // 后台 shell 退出 → 结果注入主会话(临时 ID 解析为真实 ID,同 task 委派)
       // 每条 shell 通知都开回合让 Mint 回应:shell 命令是独立工作(无批次关联),
@@ -2434,6 +2406,7 @@ export class AgentService {
             }
             if (info) {
               return resumePiSession({
+                creationKind: systemPayload?.details.kind,
                 cwd: resolvedPath,
                 agentDir: this.getAgentDir(),
                 // 总是按当前供应商解析（JSONL 里记的是旧供应商/旧模型，直接沿用会把请求发回去）
@@ -2444,9 +2417,9 @@ export class AgentService {
                 systemPrompt: this.buildSystemPrompt(resolvedPath),
                 getConversationSettings,
                 canReadMemory: () => this.memory.canRead(resumeSessionId),
-                getMemoryReference: prompt => this.memory.reference(this.memoryContext(resumeSessionId, resolvedPath), prompt),
+                getMemoryReference: (prompt, revision) => this.memory.reference(this.memoryContext(resumeSessionId, resolvedPath), prompt, revision),
                 deliveryMode: "conversation",
-                inlineChatPages,
+                inlineChatPages, projectInteractive,
                 extraTools,
                 canUseTool,
                 permissionMode: modeForCreation,
@@ -2468,6 +2441,7 @@ export class AgentService {
             else console.warn(`[agent] resume NOT found: ${resumeSessionId} (共 ${sessions.length} 个会话)——将新建会话`);
           }
           return createPiSession({
+            creationKind: systemPayload?.details.kind,
             cwd: resolvedPath,
             agentDir: this.getAgentDir(),
             model: piModel ?? undefined,
@@ -2476,9 +2450,9 @@ export class AgentService {
             systemPrompt: this.buildSystemPrompt(resolvedPath),
             getConversationSettings,
             canReadMemory: () => this.memory.canRead(registeredEmpty?.id ?? newSessionId),
-            getMemoryReference: prompt => this.memory.reference(this.memoryContext(registeredEmpty?.id ?? newSessionId, resolvedPath), prompt),
+            getMemoryReference: (prompt, revision) => this.memory.reference(this.memoryContext(registeredEmpty?.id ?? newSessionId, resolvedPath), prompt, revision),
             deliveryMode: "conversation",
-            inlineChatPages,
+            inlineChatPages, projectInteractive,
             extraTools,
             canUseTool,
             permissionMode: modeForCreation,
@@ -3704,8 +3678,10 @@ export class AgentService {
     chat?.session?.setActiveToolsByName(toolNames);
   }
 
-  scheduleToolRebuild(): void {
-    for (const chat of this.activeChats.values()) chat.rebuildToolsOnNextMessage = true;
+  scheduleToolRebuild(projectPath?: string): void {
+    for (const chat of this.activeChats.values()) {
+      if (!projectPath || !path.relative(chat.projectPath, projectPath)) chat.rebuildToolsOnNextMessage = true;
+    }
   }
 
   /** 只读会话创建时不会连接 MCP；放宽后在下一条消息前重建会话工具集。 */
@@ -3740,14 +3716,14 @@ export class AgentService {
     if (this.shuttingDown) throw new Error("应用正在退出，无法启动新任务");
   }
 
-  hasProjectWork(matches: (directory: string) => boolean): boolean {
+  hasProjectWork(matches: (directory: string) => boolean, includeIdle = true): boolean {
     return this.shuttingDown
-      || [...this.activeChats.values()].some(chat => matches(chat.projectPath))
+      || [...this.activeChats.values()].some(chat => matches(chat.projectPath) && (includeIdle || this.isSessionRunning(chat.sessionId) || !!chat.promptDone))
       || [...this.activeRuns.values()].some(run => matches(run.projectPath))
       || [...this.pendingSends.values()].some(matches)
       || [...this.childTurns.values()].some(turn => matches(turn.cwd))
       || hasRunningProjectDelegations(matches)
-      || backgroundShellRegistry.list().some(shell => matches(path.dirname(path.dirname(path.dirname(shell.logPath)))));
+      || backgroundShellRegistry.list().some(shell => matches(shell.cwd ?? path.dirname(path.dirname(path.dirname(shell.logPath)))));
   }
 
   shutdown(): Promise<void> {
@@ -3810,6 +3786,8 @@ export class AgentService {
     try {
       const results = await Promise.allSettled(closing);
       await this.waitDelegatedFileChanges();
+      if(process.env.EASYMINT_STANDALONE!=="true"&&this.memoryOwner==="desktop")
+        await (await import("./project-plugins/host")).closeProjectPlugins();
       const failure = results.find(result => result.status === "rejected");
       if (failure?.status === "rejected") throw failure.reason;
     } finally {

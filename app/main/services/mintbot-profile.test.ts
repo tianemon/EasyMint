@@ -47,7 +47,8 @@ it("reads the current nickname for each reply and adds only user-authored sectio
   expect(initial.mibo_identity).toContain(JSON.stringify("MiBo"));
   const policy = mintbot.systemPrompt;
   expect([...policy.matchAll(/^## (\d+)\. /gm)].map(match => Number(match[1])))
-    .toEqual([1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12]);
+    .toEqual([1, 2, 3, 4, 5, 6, 7, 8]);
+  expect(policy).toContain("长期交流和交办事情的统一窗口");
   expect(policy).toContain("日常问题默认简短直接");
   expect(initial.mibo_personality).toBeUndefined();
   expect(initial.mibo_rules).toBeUndefined();
@@ -95,6 +96,8 @@ it("gives the text session and the Live startup the same trusted identity, witho
   store.saveRole({revision:store.role().revision,role:{rules:"先说结论"}});
   const pi=Object.values(store.sections()).join("\n");
   const live=buildLiveSeed([],{identity:store.identity(),rows:[{id:"speech",callId:"prior",role:"user",text:"把测试报告发给甲方",start:2,end:30,timestamp:10,mirrored:false}]});
+  expect(pi).not.toContain("内部语音模型负责");
+  expect(live.instructions).toContain("内部语音模型负责");
   for(const instructions of [pi,live.instructions]){
     expect(instructions).toContain('你当前的昵称是 "织星"');
     expect(instructions).toContain("沉静、直接");expect(instructions).toContain("先说结论");

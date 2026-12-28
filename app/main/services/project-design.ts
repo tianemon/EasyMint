@@ -1,6 +1,6 @@
-import { LIQUID_PRESETS } from '../../shared/visual-design/liquid-contract';
+import { LIQUID_KIT_FILES, liquidPortingGuide, nativeLiquidMaterial } from '../../shared/visual-design/liquid-contract';
 import { createSceneContract, sceneImplementationGuide } from "../../shared/visual-design/scene-contract";
-import { showcaseRuntimeSource } from "../../shared/visual-design/showcase-runtime";
+import { app } from "electron";
 import fs from "node:fs";
 import path from "node:path";
 import { createHash, randomUUID } from "node:crypto";
@@ -11,7 +11,9 @@ import { updatePrototypeHtml } from "./project-design-html";
 const DIR = '.easymint/design';
 const hash = (text: string) => createHash('sha256').update(text).digest('hex');
 const read = (file: string) => fs.existsSync(file) ? fs.readFileSync(file, 'utf8') : null;
-const allowed = (relative: string) => relative === 'prototype/index.html' || relative === '.easymint/project-profile.json' || /^\.easymint\/design\/(?:visual-spec\.json|theme\.css|components\.css|runtime\.js|native-tokens\.json|LIQUID-(?:GLASS|USAGE)\.md|liquid-material\.agsl|liquid-material-source\.ts|liquid-webgl\.ts|liquid-android-reference\.kt|liquid-(?:app|template)-preset\.json|PORTING\.md|gallery\.html|export-(?:web|mobile)\.html|showcase(?:-mobile)?\.html|scene-source\.html|scene-contract\.json|DESIGN\.md|motion\.html|manifest\.json|templates\/template-(?:landing|dashboard|form|detail)\.html)$/.test(relative);
+const allowed = (relative: string) =>
+    (relative.startsWith(DIR + '/') && Object.hasOwn(LIQUID_KIT_FILES,relative.slice(DIR.length+1))) ||
+    relative === 'prototype/index.html' || relative === '.easymint/project-profile.json' || /^\.easymint\/design\/(?:visual-spec\.json|theme\.css|components\.css|runtime\.js|native-tokens\.json|LIQUID-GLASS\.md|PORTING\.md|gallery\.html|export-(?:web|mobile)\.html|showcase(?:-mobile)?\.html|scene-source\.html|scene-contract\.json|DESIGN\.md|motion\.html|manifest\.json|templates\/template-(?:landing|dashboard|form|detail)\.html)$/.test(relative);
 function target(root: string, relative: string): string {
     if (!allowed(relative))
         throw new Error('Invalid managed design path');
@@ -76,7 +78,21 @@ export function recoverProjectDesign(root: string): void {
 }
 export function loadVisualAssets(resources = getResourcesDir()): VisualAssets {
     const dir = path.join(resources, 'visual-design');
-    return { css: VISUAL_STYLE_FILES.map(name => fs.readFileSync(path.join(dir, name), 'utf8')).join('\n'), runtime: fs.readFileSync(path.join(dir, 'runtime.js'), 'utf8') + '\n' + showcaseRuntimeSource() };
+    // Vite copies assets/ to the renderer root. Reuse that copy in packaged
+    // Electron and embed only the selected sheet in portable project files.
+    const sheets = new Map<string, string>();
+    return {
+        css: VISUAL_STYLE_FILES.map(name => fs.readFileSync(path.join(dir, name), 'utf8')).join('\n'),
+        runtime: fs.readFileSync(path.join(dir, 'runtime.js'), 'utf8'),
+        photo(file) {
+            const cached = sheets.get(file);
+            if (cached) return cached;
+            const images = app?.isPackaged ? path.join(app.getAppPath(), 'app/renderer/dist') : path.resolve(resources, '../assets');
+            const data = 'data:image/webp;base64,' + fs.readFileSync(path.join(images, 'visual-photos', file), 'base64');
+            sheets.set(file, data);
+            return data;
+        },
+    };
 }
 export function readProjectDesign(root: string, readOnly = false): VisualSpec | null {
     if (!readOnly) recoverProjectDesign(root);
@@ -134,11 +150,20 @@ export function saveProjectDesign(root: string, selection: VisualSelection, plat
         files: Record<string, string>;
     } : { files: {} };
     files.set(`${DIR}/visual-spec.json`, JSON.stringify(spec, null, 2) + '\n');
-    files.set(`${DIR}/theme.css`, deriveThemeCss(spec));
+    files.set(`${DIR}/theme.css`, deriveThemeCss(spec, assets.photo));
     files.set(`${DIR}/components.css`, assets.css);
     files.set(`${DIR}/runtime.js`, assets.runtime);
-    files.set(`${DIR}/native-tokens.json`, JSON.stringify({ schemaVersion: 1, source: 'visual-spec.json', platforms: spec.selection.targets, primitive: spec.primitive, semantic: spec.semantic, components: resolvedComponents(spec), states: spec.states, material: { ...spec.material, ...(spec.selection.styleId === 'liquid-glass' ? { liquidGlass: LIQUID_PRESETS.app.parameters } : {}) } }, null, 2) + '\n');
-    files.set(`${DIR}/PORTING.md`, '# Visual implementation contract\n\nWeb/Electron: reuse theme.css, components.css and runtime.js. Read DESIGN.md and scene-contract.json first. Read scene-source.html for the matching markup and use showcase.html and showcase-mobile.html to preview both sizes. In preset mode they are the selected complete product scene: reuse its defining layout, useful controls and material layers. In brief mode they are an optional neutral base; the user brief determines composition, materials and motion, including whether animation is needed. Templates and gallery are legacy compatibility starters, not the selected direction. There is no per-style motion destination. Link the project-relative files from a prototype, or request set_project_design(output: export-web or export-mobile) for a self-contained HTML file. Preserve the CSS classes, component states and material layers.\n\nNative Flutter/SwiftUI/Compose/React Native: the HTML showcase is a visual and interaction reference, not an implementation to copy. Use native-tokens.json as the decision source. Translate semantic colors, typography, spacing, radii, shadows and component states into the target toolkit; prefer platform navigation, controls and motion over reproducing DOM structure. Do not copy CSS strings into native properties. Declare unsupported effects instead of silently switching styles; provide the actual target preview before claiming parity.\n\n| Web effect | Native treatment |\n| --- | --- |\n| glass / liquid-glass blur and refraction | system material or blur+tint, with a declared fallback; refraction only when the target can draw it |\n| claymorphism / skeuomorphism layered shadows and texture | native elevation/shadow layers and asset textures |\n| retro print grain / halftone | static texture asset, not a runtime CSS filter |\n| tech canvas / 3D scan | simplified static or native-rendered equivalent; declare unsupported motion |\n\nTo change an existing prototype layout, request its layout via set_project_design(output) to generate only that standalone template, then merge its content, keeping data-easymint-root and data-layout, then call set_project_design with that layout. This adoption is checked before saving.\n\nUpdate appearance through set_project_design. It preserves edited managed files by reporting a conflict. User overrides belong in a separate project stylesheet, not in the generated theme. Brand references are inspirations; use the same available font stack in preview and implementation.\n');
+    const liquid = spec.selection.styleId === 'liquid-glass';
+    files.set(`${DIR}/native-tokens.json`, JSON.stringify({
+        schemaVersion: 1, source: 'visual-spec.json', platforms: spec.selection.targets,
+        primitive: spec.primitive, semantic: spec.semantic, components: resolvedComponents(spec), states: spec.states,
+        material: { ...spec.material, ...(liquid ? nativeLiquidMaterial(spec.selection.effect) : {}) },
+    }, null, 2) + '\n');
+    const platformIntroduction = liquid ? '\n' + liquidPortingGuide(spec.selection.effect) + '\n' : '';
+    const glassTreatment = liquid
+        ? '| Liquid Glass | Android MintLens on API 33+ with hardware acceleration. Keep WebGL in web previews. Refer to the platform notes above. |'
+        : '| glass / liquid-glass blur and refraction | system material or blur+tint, with a declared fallback; refraction only when the target can draw it |';
+    files.set(`${DIR}/PORTING.md`, '# Visual implementation contract\n' + platformIntroduction + '\nWeb/Electron: reuse theme.css, components.css and runtime.js. Read DESIGN.md and scene-contract.json first. Read scene-source.html for the matching markup and use showcase.html and showcase-mobile.html to preview both sizes. In preset mode they are the selected complete product scene: reuse its defining layout, useful controls and material layers. In brief mode they are an optional neutral base; the user brief determines composition, materials and motion, including whether animation is needed. Templates and gallery are legacy compatibility starters, not the selected direction. There is no per-style motion destination. Link the project-relative files from a prototype, or request set_project_design(output: export-web or export-mobile) for a self-contained HTML file. Preserve the CSS classes, component states and material layers.\n\nNative Flutter/SwiftUI/Compose/React Native: the HTML showcase is a visual and interaction reference, not an implementation to copy. Use native-tokens.json as the decision source. Translate semantic colors, typography, spacing, radii, shadows and component states into the target toolkit; prefer platform navigation, controls and motion over reproducing DOM structure. Do not copy CSS strings into native properties. Declare unsupported effects instead of silently switching styles; provide the actual target preview before claiming parity.\n\n| Web effect | Native treatment |\n| --- | --- |\n' + glassTreatment + '\n| claymorphism / skeuomorphism layered shadows and texture | native elevation/shadow layers and asset textures |\n| retro print grain / halftone | static texture asset, not a runtime CSS filter |\n| tech canvas / 3D scan | simplified static or native-rendered equivalent; declare unsupported motion |\n\nTo change an existing prototype layout, request its layout via set_project_design(output) to generate only that standalone template, then merge its content, keeping data-easymint-root and data-layout, then call set_project_design with that layout. This adoption is checked before saving.\n\nUpdate appearance through set_project_design. It preserves edited managed files by reporting a conflict. User overrides belong in a separate project stylesheet, not in the generated theme. Brand references are inspirations; use the same available font stack in preview and implementation.\n');
     const title = spec.selection.projectName || path.basename(root);
     // Old saves already promised these exact paths as standalone exports. Only compact
     // newly created/previously linked previews: existing consumers may copy a single file.
@@ -155,18 +180,9 @@ export function saveProjectDesign(root: string, selection: VisualSelection, plat
     if (output==='liquid-kit' && spec.selection.styleId!=='liquid-glass') throw new Error('Liquid Glass reference kit requires the liquid-glass visual style');
     if (spec.selection.styleId === 'liquid-glass' && wanted('liquid-kit')) {
         const materialRoot = path.join(resources, 'visual-design');
-        for (const [source, destination] of [
-            ['liquid-usage.md','LIQUID-USAGE.md'],
-            ['liquid-material.agsl','liquid-material.agsl'],
-            ['liquid-app-preset.json','liquid-app-preset.json'],
-            ['liquid-template-preset.json','liquid-template-preset.json'],
-            ['liquid-android-reference.kt','liquid-android-reference.kt'],
-        ]) files.set(`${DIR}/${destination}`, fs.readFileSync(path.join(materialRoot, source!), 'utf8'));
-        files.set(`${DIR}/liquid-material-source.ts`, fs.readFileSync(path.join(materialRoot, 'liquid-material-source.txt'), 'utf8'));
-        files.set(`${DIR}/liquid-webgl.ts`, fs.readFileSync(path.join(materialRoot, 'liquid-webgl-source.txt'), 'utf8'));
-    }
-    if (spec.selection.styleId === 'liquid-glass') {
-        files.set(`${DIR}/PORTING.md`, files.get(`${DIR}/PORTING.md`)! + '\nLiquid Glass: request set_project_design(output: liquid-kit) only when source integration needs the portable kit, then read LIQUID-USAGE.md before choosing an implementation. WebGL 2 suits directly rendered backgrounds; dynamic DOM capture can lag and may need a frosted fallback. Android AGSL source and the shared kernel are supplied; iOS 26+ can use native system glass with a declared fallback. Harmony native requires a separate platform implementation.\n');
+        for (const [destination,source] of Object.entries(LIQUID_KIT_FILES)) {
+            files.set(`${DIR}/${destination}`, fs.readFileSync(path.join(materialRoot, source), 'utf8'));
+        }
     }
     files.set(`${DIR}/scene-contract.json`, JSON.stringify(createSceneContract(spec), null, 2)+'\n');
     files.set(`${DIR}/DESIGN.md`, sceneImplementationGuide(spec));

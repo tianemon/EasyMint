@@ -320,6 +320,11 @@ export function conversationSettingsUpdate(blocks: Record<string, string>, entri
     if (!revisions || typeof revisions !== "object") continue;
     for (const [key, revision] of Object.entries(revisions)) if (typeof revision === "string") previous.set(key, revision);
   }
+  if (!("附加工作目录" in blocks) && previous.has("附加工作目录") && previous.get("附加工作目录") !== hash("[]"))
+    blocks = { ...blocks, "附加工作目录": "[]" };
+  // Clear a legacy catalogue once, without a permanent empty field on new sessions.
+  if (previous.has("executionTemplates") && previous.get("executionTemplates") !== hash(""))
+    blocks = { ...blocks, executionTemplates: "" };
   const changed = Object.entries(blocks).map(([key, value]) => ({ key, value, revision: hash(value) }))
     .filter(({ key, revision }) => previous.get(key) !== revision);
   if (!changed.length) return;

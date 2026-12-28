@@ -1,3 +1,4 @@
+import { setWorkspaceLookup } from "./workspace-paths";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -26,6 +27,30 @@ beforeEach(() => { root = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmp
 afterEach(() => { fs.rmSync(root, { recursive: true, force: true }); });
 
 describe("per-turn file changes", () => {
+  it("undo across folders requires the original grant even after re-adding the same path", async () => {
+    const primary = path.join(root, "desktop"), cwd = path.join(root, "mobile");
+    fs.mkdirSync(primary); fs.mkdirSync(cwd);
+    const manager = new Manager();
+    const running = beginTurnFileChanges(manager, primary);
+    try {
+      setWorkspaceLookup(() => [{ id: "initial", cwd }]);
+      const file = path.join(cwd, "index.txt");
+      const finish = running.run.observe(file)!;
+      fs.writeFileSync(file, "ok");
+      finish(true);
+      await running.run.commit(manager, "anchor");
+      const id = running.run.id;
+      await applyTurnFileChanges(manager, primary, id, "undo", () => {});
+      expect(fs.existsSync(file)).toBe(false);
+      await applyTurnFileChanges(manager, primary, id, "redo", () => {});
+      for (const grants of [[], [{ id: "second", cwd }]]) {
+        setWorkspaceLookup(() => grants);
+        await expect(applyTurnFileChanges(manager, primary, id, "undo", () => {})).rejects.toThrow();
+        expect(fs.readFileSync(file, "utf8")).toBe("ok");
+      }
+    } finally { running.release(); setWorkspaceLookup(() => []); }
+  });
+
   it("records net changes, and undoes and reapplies a new file", async () => {
     const manager = new Manager();
     const running = beginTurnFileChanges(manager, root);

@@ -3,10 +3,23 @@ import path from "node:path";
 import ts from "typescript";
 
 const root = path.resolve(import.meta.dirname, "..");
-const read = (language) => JSON.parse(fs.readFileSync(path.join(root, `app/shared/i18n/locales/${language}.json`), "utf8"));
+const errors = [];
+function read(language) {
+  const file = path.join(root, `app/shared/i18n/locales/${language}.json`);
+  const source = fs.readFileSync(file, "utf8");
+  const values = JSON.parse(source);
+  // JSON.parse silently keeps the last occurrence of a translation.
+  const tree = ts.parseJsonText(file, source);
+  const seen = new Set();
+  for (const property of tree.statements[0].expression.properties) {
+    const key = property.name.text;
+    if (seen.has(key)) errors.push(`${language}: duplicate translation key ${key}`);
+    seen.add(key);
+  }
+  return values;
+}
 const zh = read("zh-CN");
 const en = read("en");
-const errors = [];
 const exceptions = JSON.parse(fs.readFileSync(path.join(root, "app/shared/i18n/source-exceptions.json"), "utf8"));
 const seenExceptions = new Set();
 const parameters = (text) => [...new Set([...text.matchAll(/{{\s*([\w.]+)\s*}}/g)].map((match) => match[1]))].sort().join(",");

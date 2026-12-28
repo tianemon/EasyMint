@@ -57,7 +57,6 @@ function track(projectId?:string):FakeWindow {
 }
 const nativeTray=()=>mocks.trays.at(-1)!;
 const labels=()=>nativeTray().menu.flatMap(item=>item.label?[item.label]:[]);
-const select=(label:string)=>nativeTray().menu.find(item=>item.label===label)!.click!();
 const windowsMenu=()=>mocks.showDesktopTrayMenu.mock.calls.at(-1)! as [string,{x:number;y:number},string[],(index:number)=>void,()=>void];
 const invoke=(name:string,window:FakeWindow,payload:unknown)=>mocks.handlers.get(name)!({sender:window.webContents},payload);
 const ready=(window:FakeWindow)=>invoke("win:tray-ready",window,true);

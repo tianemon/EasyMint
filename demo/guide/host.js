@@ -1,4 +1,9 @@
+import { piImportExample } from "./pi-import";
+import {projectTools} from "./project-tools";
+import { searchSessions, searchExample } from "./session-search";
+import {pluginSample} from "./plugins";
 import { paperSample } from "./paper";
+import noteCover from "./note-cover.png?inline";
 import { petPreviewAsset } from "./pet";
 import { chatAppearanceFixture } from "./chat-appearance";
 import { responses } from "./responses.js";
@@ -28,6 +33,7 @@ export function install(scene, demo) {
     state: "connected",
     mode: "local",
     instanceId,
+    deviceId:"mac",
     access: { manage: true },
     address: "http://127.0.0.1:47779",
   };
@@ -133,7 +139,7 @@ export function install(scene, demo) {
     supportsMessageReply: true,
     supportsTodos: true,
     paperVersion: 1,
-    extensions: { notes: true, journal: true },
+    extensions: { notes:true,journal:true,ledger:true,library:true },
   };
   const status = {
     enabled: true,
@@ -429,8 +435,48 @@ export function install(scene, demo) {
     profiles:{openai:{configured:false,voice:"marin"},qwen:{configured:false,voice:"yunshu"}}};
   const ssh={enabled:false,profiles:[]};
   const schedules=[];
+  const plugins=pluginSample({samples:scene==="plugins",changed:()=>{
+     view.sequence++;
+     fire("mintBot.onChange");fire("mintBot.onProviderSettingsChanged");
+  }});
+  if(scene==="plugins")view.pluginDirectory=plugins.directory;
+  const search = scene === "chatsearch" ? searchExample(sessions, conv, demo) : undefined;
+  const projectExtensions=projectTools(project.path,scene==="projectplugins",sessionId);
+  if(scene==="projectplugins"){
+    const messages=conv(["把本轮改动列出来，我选几个文件让你复核。","这轮修改了菜单、样式和价格表。"]);
+    messages[1].message.content.push({type:"tool_use",name:"render_ui",id:"ui1",input:{}},
+      {type:"tool_result",name:"render_ui",tool_use_id:"ui1",content:JSON.stringify(projectExtensions.ref)});
+    vals["conv.messages"]=messages;
+  }
+  const workingFolders=new Map();
+  settings.importExternalSkills=false;
+  const presets=["brand-tokens","code-review","dev-docs","software-health","ui-aesthetic","ui-ux-pro-max","untrusted-source-check"];
+  const skillRows=presets.map(name=>({name,description:name,level:"builtin",source:"builtin",path:"/demo/skills/"+name,enabled:false}));
+  skillRows.push({name:"mobile-preview",level:"project",source:"imported",importedFrom:"codex",path:"/demo/project/.codex/skills/mobile-preview",
+    description:"核对手机上的布局和交互。",enabled:false,disableModelInvocation:true});
+
   const handlers = {
-    "mintBot.paper": paperSample(()=>fire("mintBot.onChange"),text=>reply(text,"已收到这段笔记。这是离线示例。"),view.extensions),
+    "skill.list":()=>structuredClone(skillRows.filter(row=>row.source!=="imported"||settings.importExternalSkills)),
+    "skill.getStats":()=>({}),
+    "skill.get":file=>({body:"示例技能 " + file.split("/").pop()}),
+    "skill.toggle":(_name,value,file)=>{skillRows.find(row=>row.path===file).enabled=value;},
+    "skill.restoreDefaults":()=>{settings.importExternalSkills=false;for(const row of skillRows)row.enabled=false;},
+    "project.workspaces":(id,action)=>{
+      let folders=workingFolders.get(id)??[];
+      if(action.type==="add"&&!folders.length) folders=[{id:"mobile",path:"/Demo/星舟移动端",available:true}];
+      if(action.type==="remove") folders=folders.filter(folder=>folder.id!==action.id);
+      workingFolders.set(id,folders);
+      return {folders};
+    },
+    ...(scene==="piimport"?{"settings.piImport":piImportExample,"dialog.openDirectory":()=>"/Demo/Relocated"}:{}),
+    "conv.search": (_projectId, query) => searchSessions(vals["conv.list"], id => search?.get(id) ?? vals["conv.messages"], query),
+    ...(search && {
+      "conv.get": id => sessions.find(s => s.sessionId === id),
+      "conv.messages": id => search.get(id) ?? [],
+    }),
+    "mintBot.plugins":plugins,"mintBot.pluginRuntime":plugins.runtime,"mintBot.pluginFrame":plugins.frame,
+    "mintBot.releaseDeliveryPreview":plugins.release,
+    "mintBot.paper": paperSample(()=>fire("mintBot.onChange"),text=>reply(text,"已收到这段笔记。这是离线示例。"),view.extensions,noteCover),
     "mintBot.setExtension":({id, enabled})=>{
       view.extensions[id] = enabled;
       view.paperChange = String(++view.sequence);
@@ -459,6 +505,7 @@ export function install(scene, demo) {
     "assets.preview":(_,target)=>imageSample&&target.path===imagePath?{kind:"image",mime:"image/png",name:"generated.png",path:imagePath,url:"./appicon-light.png"}:null,
     "agent.nativeAiModels":()=>({chat:[],image:[],relay:[]}),
     "settings.set": (key, value) => {
+      if(key==="importExternalSkills"||key==="manageSkillEnabled")settings[key]=value;
       if(key==="nativeAi")settings.nativeAi={...settings.nativeAi,...value.changes};
       if (key === "apiProviders") settings.apiProviders = value;
       if (key === "setupComplete") settings.setupComplete = value;
@@ -469,7 +516,6 @@ export function install(scene, demo) {
     "mintBot.imageSettings":()=>structuredClone(botImages),
     "mintBot.saveImageSettings":input=>Object.assign(input.changes?botImages.nativeAi:botImages,input.changes??input),
     "mintBot.previewDelivery":()=>({kind:"image",mime:"image/png",name:"generated.png",url:"./appicon-light.png"}),
-    "mintBot.releaseDeliveryPreview":()=>true,
     "mintBot.saveAppearance":style=>{profile.style=style;fire("mintBot.onChange");return style;},
     "mintBot.open": () => fire("mintBot.onWorkspaceView", true),
     "mintBot.openSetupChat": () => {
@@ -552,6 +598,7 @@ export function install(scene, demo) {
       get(_, key) {
         if (key === "then" || typeof key === "symbol") return;
         const id = base ? base + "." + key : key;
+        if (id === "projectPlugins")return projectExtensions;
         if (id === "platform") return "darwin";
         if (id === "mintBot.petPreviewAsset") return petPreviewAsset;
         if (id === "linkBrowser") return web;
@@ -568,7 +615,7 @@ export function install(scene, demo) {
         const value = Object.hasOwn(handlers, base)
           ? handlers[base](...args)
           : vals[base];
-        return Promise.resolve(structuredClone(value));
+        return value?.then?value.then(v=>structuredClone(v)):Promise.resolve(structuredClone(value));
       },
     });
   window.electronAPI = api();

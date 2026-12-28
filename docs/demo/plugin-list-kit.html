@@ -1,0 +1,114 @@
+<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data: blob:; media-src data: blob:; font-src data:; frame-src 'none'; connect-src 'none'; object-src 'none'; form-action 'none'; base-uri 'none'"><script>(()=>{
+ const channel='mibo.plugin.page.v1'
+ let serial=0,ready,back
+ const waiting=new Map(),listeners=new Set()
+ const started=new Promise(resolve=>{ready=resolve})
+ function send(v){ parent.postMessage({...v,channel},'*') }
+ function el(tag,attrs,...kids){
+   if(typeof tag==="function")return tag({...attrs,children:kids.flat(Infinity)})
+   const e=tag==="fragment"?document.createDocumentFragment():document.createElement(tag)
+   for(const [key,value] of Object.entries(attrs||{})){
+     if(key.startsWith("on")&&typeof value==="function")e.addEventListener(key.slice(2).toLowerCase(),value)
+     else if(key==="style"&&value&&typeof value==="object")Object.assign(e.style,value)
+     else if(key==="className")e.setAttribute("class",value)
+     else if(key==="ref"&&typeof value==="function")value(e)
+     else if(key in e)e[key]=value
+     else if(value!==false&&value!=null)e.setAttribute(key,String(value))
+   }
+   for(const child of kids.flat(Infinity))if(child!=null&&typeof child!=="boolean")e.append(child)
+   return e
+ }
+ const api={ready:()=>started,call(operation,input={}){return started.then(()=>new Promise((resolve,reject)=>{
+  const id=++serial;waiting.set(id,{resolve,reject});try{send({type:"call",operation,id,input})}catch(e){waiting.delete(id);reject(e)}
+ }))},close:()=>send({type:"close"}),onBack(fn){back=fn},onChange(fn){listeners.add(fn);return ()=>listeners.delete(fn)},
+ ui:{el,Fragment:"fragment",mount(...items){document.getElementById("app").replaceChildren(...items)}}}
+ Object.defineProperty(window,'mibo',{value:api})
+ addEventListener('message',async e=>{
+   const v=e.data
+   if(e.source!==parent||v?.channel!==channel)return
+   if(v.type==="init"){
+    api.context=v.context;api.online=v.online;api.locale=v.locale;api.dark=v.dark
+    document.documentElement.style.colorScheme=v.dark?"dark":"light"
+    document.documentElement.dataset.theme=v.dark?"dark":"light"
+    ready(api);for(const f of listeners)f(api)
+   }else if(v.type==="back"){
+    let handled=false;try{handled=!!(await back?.())}finally{if(!handled)api.close()}
+   }else if(v.type==="result"){
+    const p=waiting.get(v.id)
+    if(!p)return
+    waiting.delete(v.id)
+    if(v.error)p.reject(Error(v.error));else p.resolve(v.value)
+   }
+ })
+ const hello=()=>send({type:"ready"})
+ hello();addEventListener("DOMContentLoaded",hello,{once:true})
+})()</script><style>
+    html{font:15px/1.5 system-ui,sans-serif;color:CanvasText;background:Canvas}
+    body{margin:16px}
+    *{box-sizing:border-box}
+    button,input,select,textarea{font:inherit;color:inherit;background:color-mix(in srgb,CanvasText 7%,Canvas);padding:9px 12px;border-radius:8px;border:none;max-width:100%}
+    button:enabled{cursor:pointer}
+    button:enabled:hover{background:color-mix(in srgb,CanvasText 12%,Canvas)}
+    :where(button,input,select,textarea):focus-visible{outline:none;background:color-mix(in srgb,Highlight 16%,Canvas)}
+    button:enabled:active{opacity:.74}
+    @media(prefers-reduced-motion:no-preference){button,input,select,textarea{transition:background-color 120ms,opacity 85ms}}
+  /* ui/style.css */
+section {
+  max-width: 600px;
+  margin: 24px auto;
+  padding: 0 8px;
+}
+h2 {
+  font-size: 1.25rem;
+  margin: 0;
+}
+p {
+  margin: 6px 0 16px;
+  opacity: .74;
+}
+textarea {
+  display: block;
+  width: 100%;
+  resize: vertical;
+}
+div {
+  display: flex;
+  gap: 8px;
+  margin: 16px 0;
+}
+button:first-child {
+  background: #26685b;
+  color: white;
+}
+button:first-child:is(:hover, :focus-visible) {
+  background: #1e554b;
+}
+pre {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  font: inherit;
+}
+</style><body><main id="app"></main><script>(() => {
+  // ui/index.tsx
+  mibo.ready().then(({ context }) => {
+    const field = /* @__PURE__ */ mibo.ui.el("textarea", { rows: 6, "aria-label": "待整理的清单", placeholder: "每行一项", value: context.text || "" });
+    const output = /* @__PURE__ */ mibo.ui.el("output", { "aria-live": "polite" });
+    const result = /* @__PURE__ */ mibo.ui.el("pre", null);
+    async function run(op) {
+      try {
+        const r = await mibo.call(op, { text: field.value });
+        if (op === "unique") {
+          result.textContent = r.text;
+          output.textContent = "已移除 " + r.removed + " 行";
+        } else {
+          output.textContent = "共 " + r + " 行";
+          result.textContent = "";
+        }
+      } catch (e) {
+        output.textContent = e.message;
+      }
+    }
+    mibo.ui.mount(/* @__PURE__ */ mibo.ui.el("section", null, /* @__PURE__ */ mibo.ui.el("h2", null, "清单整理"), /* @__PURE__ */ mibo.ui.el("p", null, "每行一项，去重后保留第一次出现的顺序。"), field, /* @__PURE__ */ mibo.ui.el("div", null, /* @__PURE__ */ mibo.ui.el("button", { onClick: () => run("unique") }, "去重"), /* @__PURE__ */ mibo.ui.el("button", { onClick: () => run("count") }, "计数")), output, result));
+  });
+})();
+</script></body>

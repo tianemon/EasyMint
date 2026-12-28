@@ -1,3 +1,9 @@
+import { ProjectWorkspaces } from "./services/project-workspaces";
+import { setWorkspaceLookup } from "./services/workspace-paths";
+import { bindProjectDirectory } from "./services/project-directory";
+import type { WorkspaceResult } from "../shared/project-workspaces";
+import { forgetProjectChat } from "./services/project-plugins/host";
+import {registerProjectPluginIpc} from "./services/project-plugins/ipc";
 import { isMiBoWorkspace } from "./services/mibo-workspace";
 import { workspaceConfirmationChannels } from "../shared/workspace-confirmation";
 import { answerWorkspaceConfirmation, confirmInWorkspace } from "./services/workspace-confirmation";
@@ -66,7 +72,7 @@ import { OUTPUT_MODES, UI_DESIGN_MODE_ID } from "../shared/collaboration";
 import {
   scanSkills,
   readSkill,
-  toggleSkill,
+  toggleSkill, restoreSkillDefaults, onSkillCatalogChange,
   writeManagedSkill,
   deleteSkill,
   importSkillFromUrl,
@@ -110,6 +116,7 @@ import {
   setLiveSessionLookup,
 } from "./services/session-service";
 import { readCache, writeCache, writeClientCache, deleteCache } from "./services/session-cache";
+import { createSessionSearchHandler } from "./services/session-search-ipc";
 import { getPins, savePinLayout, removePin, pinAssistantReply, onPinChange, checkPinItem } from "./services/pin-service";
 import { networkService } from "./services/network-service";
 import { migrationService, readIgnoreFileRaw, saveIgnoreFileRaw, DEFAULT_IGNORE_CONTENT } from "./services/migration-service";
@@ -258,7 +265,7 @@ export function registerIpcHandlers({ mainWindow, projectService, fileService, a
     for (const controller of pendingOptimizations.values()) controller.abort();
   });
   /**
-   * file:* / shell 日志通道的可信根解析：目标路径必须落在某个已登记项目根之内
+   * 沙盒预热和 shell 日志的已登记项目根解析：目标路径必须落在某个已登记项目根之内
    * （`~/.ssh/id_rsa`、`/etc/passwd`、`~/Documents/../.ssh/id_rsa` 均无项目根包含 → 拒绝）。
    * 返回包含目标的项目根（baseDir），找不到返回 null。
    */
@@ -370,8 +377,10 @@ export function registerIpcHandlers({ mainWindow, projectService, fileService, a
   });
 
   // project:rename-exec — 委托 projectService.rename() + 进度事件 + relaunch
-  ipcMain.handle("project:rename-exec", async (_e, { oldPath, newName }: { oldPath: string; newName: string }) => {
+  ipcMain.handle("project:rename-exec", async (event, { oldPath, newName }: { oldPath: string; newName: string }) => {
     const oldDir = p.resolve(oldPath);
+    const project = openedProject(event);
+    if (!project || p.relative(project.path,oldDir)) return {ok:false,error:"当前项目已变化，请重新打开后重试"};
 
     BrowserWindow.getAllWindows().forEach((win) => {
       if (!win.isDestroyed()) win.webContents.send("agent:rename-progress", { phase: "copying" });
@@ -390,7 +399,7 @@ export function registerIpcHandlers({ mainWindow, projectService, fileService, a
     return { ok: true };
   });
 
-  // file:*（目标路径必须在项目根内——见 projectRootContaining；FileService 内部再做一次 baseDir 包含校验）
+  // Renderer file actions are scoped to the sending window, including queued saves.
   // 1.7：参数经 zod 运行时校验——畸形 payload（非字符串路径/缺字段）返回明确错误而非静默失败
   const directoryOwners = new WeakSet<Electron.WebContents>();
   const directoryCursor = z.string().uuid();
@@ -414,8 +423,12 @@ export function registerIpcHandlers({ mainWindow, projectService, fileService, a
       directoryOwners.add(contents);
       contents.once("destroyed", () => { void fileService.tree.releaseOwner(id); });
     }
-    const page = await fileService.readTree(projectRootContaining(data.dirPath) ?? "", data.dirPath, data.request, id);
-    if (page.cursor && contents.isDestroyed()) await fileService.tree.release(id, page.cursor);
+    const scope = fileScope(event, data.dirPath);
+    const page = await fileService.readTree(scope.root, data.dirPath, data.request, id);
+    if (contents.isDestroyed() || !scope.valid()) {
+      if (page.cursor) await fileService.tree.release(id, page.cursor);
+      return { nodes: [] };
+    }
     return page;
   });
   ipcMain.handle("file:releaseTreeCursor", (event, raw) => {
@@ -424,16 +437,66 @@ export function registerIpcHandlers({ mainWindow, projectService, fileService, a
   });
 
   const projectFilePayload = z.object({ filePath: pathString }).loose();
-  const openedProjectRoot = (event: Electron.IpcMainInvokeEvent): string => {
+  const openedProject = (event: Electron.IpcMainInvokeEvent) => {
     const win = BrowserWindow.fromWebContents(event.sender);
-    if (!win || win.isDestroyed() || !event.senderFrame || event.senderFrame !== event.sender.mainFrame) return "";
+    if (!win || win.isDestroyed() || !event.senderFrame || event.senderFrame !== event.sender.mainFrame) return;
     const id = getWindowProjectId(win.id);
-    return store.getProjects().find((project) => project.id === id)?.path ?? "";
+    return store.getProjects().find(project => project.id === id);
+  };
+  const openedProjectRoot = (event: Electron.IpcMainInvokeEvent) => openedProject(event)?.path ?? "";
+  const workspaces = new ProjectWorkspaces(store.getDataDir(), () => store.getProjects());
+  setWorkspaceLookup(cwd => workspaces.grants(cwd));
+  const workspaceRequest = z.object({
+    projectId: nonEmptyString,
+    action: z.union([
+      z.strictObject({ type: z.literal("list") }),
+      z.strictObject({ type: z.literal("add") }),
+      z.strictObject({ type: z.literal("remove"), id: z.string().uuid() }),
+    ]),
+  });
+  ipcMain.handle("project:workspaces", async (event, raw): Promise<WorkspaceResult> => {
+    const { projectId, action } = expectPayload(workspaceRequest, raw);
+    const win = BrowserWindow.fromWebContents(event.sender);
+    const project = store.getProjects().find(item => item.id === projectId);
+    const valid = () => win && !win.isDestroyed() && getWindowProjectId(win.id) === projectId &&
+      project?.path && openedProjectRoot(event) === project.path;
+    if (!win || !project || !valid()) return { error: "workspace.failed" };
+    try {
+      const main = bindProjectDirectory(project.path);
+      if (action.type === "add") {
+        const picked = await dialog.showOpenDialog(win, { properties: ["openDirectory", "multiSelections"] });
+        if (!valid()) return { error: "workspace.failed" };
+        if (!picked.canceled && picked.filePaths.length) {
+          if (!workspaces.change(project, main, { add: picked.filePaths })) return { error: "workspace.invalid" };
+          broadcast("project:workspaces-changed", projectId);
+        }
+      } else if (action.type === "remove") {
+        if (agentService.hasProjectWork(dir => {
+          try { return bindProjectDirectory(dir).directoryId === main.directoryId; }
+          catch { return !p.relative(project.path, dir); }
+        }, false)) return { error: "workspace.busy" };
+        workspaces.change(project, main, { remove: action.id });
+        broadcast("project:workspaces-changed", projectId);
+      }
+      return { folders: workspaces.list(project) };
+    } catch { return { error: "workspace.failed" }; }
+  });
+  const fileScope = (event: Electron.IpcMainInvokeEvent, target: string) => {
+    const resolve = () => workspaces.fileScope(openedProject(event), target);
+    const initial = resolve();
+    const valid = () => {
+      if (!initial || event.sender.isDestroyed()) return false;
+      const current = resolve();
+      return current?.projectId === initial.projectId && current.root === initial.root && current.grantId === initial.grantId;
+    };
+    return { root: initial?.root ?? "", valid, check() {
+      if (!valid()) throw new Error("项目目录已变更或不可用，请重新打开项目后重试");
+    } };
   };
   const changeSession = async (event: Electron.IpcMainInvokeEvent, project: string, sessionId: string) => {
     if (!project || openedProjectRoot(event) !== project || !isSafeSessionId(sessionId)) throw new Error("项目或会话已变化");
     const root = p.resolve(resolveHome(project));
-    const info = (await listPiSessions(root)).find(item => item.id === sessionId);
+    const info = (await listPiSessions(root, { sidebar: true, id: sessionId })).find(item => item.id === sessionId);
     if (!info || openedProjectRoot(event) !== project) throw new Error("找不到会话");
     const live = agentService.findActiveChat(sessionId);
     if (live?.session && p.resolve(live.projectPath) === root) return live.session.sessionManager;
@@ -441,6 +504,11 @@ export function registerIpcHandlers({ mainWindow, projectService, fileService, a
     if (openedProjectRoot(event) !== project) throw new Error("项目已变化");
     return Manager.open(info.path, getPiSessionDir(root), root);
   };
+  registerProjectPluginIpc(store,openedProjectRoot,async(event,project,sessionId)=>{
+    const live=agentService.findActiveChat(sessionId);
+    if(isSafeSessionId(sessionId)&&live?.session&&p.resolve(live.projectPath)===p.resolve(resolveHome(project)))return;
+    await changeSession(event,project,sessionId);
+  });
   ipcMain.handle("turn-file-changes:list", async (event, raw: unknown) => {
     const { project, sessionId } = expectPayload(z.object({ project: pathString, sessionId: nonEmptyString }), raw);
     return listTurnFileChanges(await changeSession(event, project, sessionId), p.resolve(resolveHome(project)));
@@ -462,50 +530,51 @@ export function registerIpcHandlers({ mainWindow, projectService, fileService, a
   });
   const inspectLocalFile = (root: string, filePath: string) =>
     inspectProjectFile(resolveHome(filePath), (candidate) => fileService.isPathSafe(candidate, root));
+  function fileGuard<T, R>(schema: z.ZodType<T>, fn: (data: T, event: Electron.IpcMainInvokeEvent) => R) {
+    return (event: Electron.IpcMainInvokeEvent, raw: unknown) => fn(expectPayload(schema, raw), event);
+  }
   ipcMain.handle("file:inspectProjectFile", (event, raw) => {
     const { filePath } = expectPayload(projectFilePayload, raw);
-    return inspectLocalFile(openedProjectRoot(event), filePath);
+    return inspectLocalFile(fileScope(event, filePath).root, filePath);
   });
   ipcMain.handle("file:openProjectMedia", async (event, raw) => {
     const { filePath } = expectPayload(projectFilePayload, raw);
-    const root = openedProjectRoot(event);
+    const { root, valid } = fileScope(event, filePath);
     const file = await inspectLocalFile(root, filePath);
     if (!file.ok) throw new Error(FILE_READ_HINTS[file.reason]);
     if (!["image", "audio", "video"].includes(file.kind)) throw new Error(FILE_READ_HINTS.unsupported);
-    if (openedProjectRoot(event) !== root) throw new Error(FILE_READ_HINTS["outside-project"]);
+    if (!valid()) throw new Error(FILE_READ_HINTS["outside-project"]);
     const error = await shell.openPath(file.path);
     if (error) throw new Error(error);
   });
   ipcMain.handle("file:openProjectPage", async (event, raw) => {
     const { filePath } = expectPayload(projectFilePayload, raw);
-    const root = openedProjectRoot(event);
+    const { root, valid } = fileScope(event, filePath);
     const file = await inspectLocalFile(root, filePath);
     if (!file.ok) throw new Error(FILE_READ_HINTS[file.reason]);
     if (file.kind !== "html" && file.kind !== "html-project") throw new Error(FILE_READ_HINTS.unsupported);
-    if (openedProjectRoot(event) !== root) throw new Error(FILE_READ_HINTS["outside-project"]);
-    await openBrowserAsset(event.sender, root, resolveHome(filePath), () => openedProjectRoot(event) === root);
+    if (!valid()) throw new Error(FILE_READ_HINTS["outside-project"]);
+    await openBrowserAsset(event.sender, root, resolveHome(filePath), valid);
   });
-  ipcMain.handle("file:readContent", guard(z.object({ filePath: pathString, textOnly: z.boolean().optional() }).loose(), (data) =>
+  ipcMain.handle("file:readContent", fileGuard(z.object({ filePath: pathString, textOnly: z.boolean().optional() }).loose(), (data, event) => {
+    const scope = fileScope(event, data.filePath);
     // 项目根可能为 null（路径不属于任何已登记项目）：不抛错也不返回空串，交给 FileService 出原因码，
     // 渲染层据此提示（原先把「越界」与「不存在」都压成 ""，界面是一片空白）
-    data.textOnly
+    return data.textOnly
       ? readProjectTextFile(resolveHome(data.filePath), (candidate) =>
-          fileService.isPathSafe(candidate, projectRootContaining(data.filePath) ?? ""))
-      : fileService.readContent(projectRootContaining(data.filePath), data.filePath)));
-  ipcMain.handle("file:writeContent", guard(z.object({ filePath: pathString, content: z.string(), expectedHash: z.string().regex(/^[a-f0-9]{64}$/) }).loose(), (data) => {
-    const baseDir = projectRootContaining(data.filePath) ?? "";
-    return fileService.writeContent(baseDir, data.filePath, data.content, data.expectedHash, () => {
-      if (!baseDir || projectRootContaining(data.filePath) !== baseDir) throw new Error("项目目录已变更或不可用，请重新打开项目后重试");
-    });
+          scope.valid() && fileService.isPathSafe(candidate, scope.root))
+      : fileService.readContent(scope.root || null, data.filePath);
   }));
-  ipcMain.handle("file:createFile", guard(z.object({ filePath: pathString, content: z.string().optional() }).loose(), (data) => {
-    const baseDir = projectRootContaining(data.filePath) ?? "";
-    return fileService.createFile(baseDir, data.filePath, data.content ?? "", () => {
-      if (!baseDir || projectRootContaining(data.filePath) !== baseDir) throw new Error("项目目录已变更或不可用，请重新打开项目后重试");
-    });
+  ipcMain.handle("file:writeContent", fileGuard(z.object({ filePath: pathString, content: z.string(), expectedHash: z.string().regex(/^[a-f0-9]{64}$/) }).loose(), (data, event) => {
+    const { root: baseDir, check } = fileScope(event, data.filePath);
+    return fileService.writeContent(baseDir, data.filePath, data.content, data.expectedHash, check);
   }));
-  ipcMain.handle("file:createFolder", guard(z.object({ dirPath: pathString }).loose(), (data) =>
-    fileService.createFolder(projectRootContaining(data.dirPath) ?? "", data.dirPath)));
+  ipcMain.handle("file:createFile", fileGuard(z.object({ filePath: pathString, content: z.string().optional() }).loose(), (data, event) => {
+    const { root: baseDir, check } = fileScope(event, data.filePath);
+    return fileService.createFile(baseDir, data.filePath, data.content ?? "", check);
+  }));
+  ipcMain.handle("file:createFolder", fileGuard(z.object({ dirPath: pathString }).loose(), (data, event) =>
+    fileService.createFolder(fileScope(event, data.dirPath).root, data.dirPath)));
 
   // todos:* 用户待办（.easymint/todos.json——见 services/todo-service.ts）
   ipcMain.handle("todos:list", (_e, { projectPath }: { projectPath: string }) => listTodos(projectPath));
@@ -775,9 +844,18 @@ export function registerIpcHandlers({ mainWindow, projectService, fileService, a
     if (!item || !fs.existsSync(item.path)) throw new Error("扩展文件不存在");
     shell.showItemInFolder(item.path);
   }));
+  onSkillCatalogChange(project => agentService.scheduleToolRebuild(project));
   ipcMain.handle("skill:list", (_e, { projectPath }: { projectPath?: string }) => scanSkills(projectPath));
   ipcMain.handle("skill:get", (_e, { skillPath }: { skillPath: string }) => readSkill(skillPath));
-  ipcMain.handle("skill:toggle", (_e, { name, enabled }: { name: string; enabled: boolean }) => { toggleSkill(name, enabled); });
+  ipcMain.handle("skill:toggle", (_e, raw) => {
+    const {name, enabled, skillPath, projectPath} = expectPayload(z.object({
+      name: nonEmptyString, enabled: z.boolean(), skillPath: pathString.optional(), projectPath: z.string().optional(),
+    }), raw);
+    toggleSkill(name, enabled, skillPath, projectPath);
+  });
+  ipcMain.handle("skill:restoreDefaults", () => {
+    restoreSkillDefaults();
+  });
   ipcMain.handle("skill:createManaged", (_e, { name, description, body, projectPath }: { name: string; description: string; body: string; projectPath?: string }) =>
     writeManagedSkill({ action: "create", name, description, body }, projectPath));
   ipcMain.handle("skill:updateManaged", (_e, { name, description, body }: { name: string; description?: string; body?: string }) =>
@@ -854,6 +932,7 @@ export function registerIpcHandlers({ mainWindow, projectService, fileService, a
 
   // conversation:* — backed by SDK session APIs
 
+  ipcMain.handle("conv:search", createSessionSearchHandler(store, id => agentService.isSessionRunning(id)));
   ipcMain.handle("conv:list", (_e, { projectPath }) => listSessions(projectPath));
   ipcMain.handle("conv:listDesign", (_e, { projectPath }) => listDesignSessions(projectPath));
   ipcMain.handle("conv:get", (_e, { id, projectPath }) => getSessionInfo(id, projectPath));
@@ -931,7 +1010,7 @@ export function registerIpcHandlers({ mainWindow, projectService, fileService, a
     //   delete the session file. Without the delay the SDK may
     //   recreate an empty file from a still-alive file descriptor.
     await new Promise((r) => setTimeout(r, 150));
-    return deleteSession(id, projectPath);
+    return deleteSession(id, projectPath, (root, sid) => forgetProjectChat(store, root, sid));
   });
   ipcMain.handle("conv:togglePin", (_e, { id }) => togglePin(id));
   ipcMain.handle("conv:archiveSession", (_e, { sessionId }) => { archiveSession(sessionId); });
@@ -998,15 +1077,45 @@ export function registerIpcHandlers({ mainWindow, projectService, fileService, a
   // Windows verifies isolation by launching a real command when Environment is opened.
   if (process.platform !== "win32" || WINDOWS_SANDBOX_ENABLED) setTimeout(() => { void environment.probe(); }, 1500);
 
-  ipcMain.handle("settings:piImport", async (_e, input: unknown) => {
-    const data = expectPayload(z.object({ sourceDir: z.string().optional(), apply: z.boolean().optional(), probe: z.boolean().optional() }), input);
-    const config = await getNativeConfig(store);
-    // 真导入要读原生视图做 provider 冲突判定，必须等运行时（否则只看到文件里的 provider）；
-    // probe 是零 IO 的目录存在性检查，别为它付一次 SDK 加载。
-    if (data.probe !== true) await config.getRuntime();
-    const result = await config.importPi(data.sourceDir ?? p.join(os.homedir(), ".pi", "agent"), data.apply === true, data.probe === true);
-    if (data.apply && !data.probe && result.mcpServers > 0) reloadMcpTools();
-    return result;
+  const piImports = new Map<string, AbortController>();
+  ipcMain.on("settings:cancelPiImport", (event, id: unknown) => {
+    if (typeof id === "string") piImports.get(event.sender.id + ":" + id)?.abort();
+  });
+  ipcMain.handle("settings:piImport", async (event, input: unknown) => {
+    const data = expectPayload(z.strictObject({
+      sourceDir:z.string().min(1).optional(),sessionDir:z.string().min(1).optional(),
+      apply:z.boolean().optional(),probe:z.boolean().optional(),revision:z.string().optional(),
+      requestId:z.uuid().optional(),paths:z.record(z.string(),z.string().min(1)).optional(),
+      models:z.record(z.string(),z.array(z.string())).optional(),
+      decisions:z.record(z.string(),z.enum(["import","copy","skip","replace"])).optional()
+    }),input);
+    if (data.apply && (!data.revision || data.probe)) throw Error("请先预览并确认导入内容。");
+    const {sourceDir,sessionDir,decisions,paths,models,requestId}=data;
+    const owner=String(event.sender.id);
+    const key=owner+":"+requestId;
+    const controller=new AbortController();
+    if(requestId && piImports.has(key))throw Error("该导入请求正在执行");
+    if(requestId)piImports.set(key,controller);
+    const stop=()=>controller.abort();
+    event.sender.once("destroyed",stop);
+    try {
+      const config=await getNativeConfig(store);
+      const result=await config.importPi(sourceDir??p.join(os.homedir(),".pi","agent"),!!data.apply,!!data.probe,
+        {sessionDir,decisions,paths,models},data.revision,{owner,signal:controller.signal,
+          progress:(phase,processed,total)=>{
+            if(requestId&&!event.sender.isDestroyed())event.sender.send("settings:piImportProgress",{requestId,phase,processed,total});
+          }});
+      if(data.apply && (result.mcpServers || result.entries?.some(row=>row.label==="mcp.autoEnableCodemode"&&row.action!=="skip")))reloadMcpTools();
+      if(data.apply){
+        broadcast("settings:nativeReady",true);
+        if(result.entries?.some(e=>e.group==="skill"&&e.action==="import"))agentService.scheduleToolRebuild();
+        if(result.entries?.some(e=>e.group==="prompt"&&e.action!=="skip"))conversationChanged(getConversationConfig());
+      }
+      return result;
+    } finally {
+      event.sender.removeListener("destroyed",stop);
+      if(requestId)piImports.delete(key);
+    }
   });
   ipcMain.handle("settings:getUiLanguage", () => getUiLanguageState(store));
 
@@ -1056,7 +1165,7 @@ export function registerIpcHandlers({ mainWindow, projectService, fileService, a
     }
     else if (key === "apiProviders") {
       const previous = store.getSettings().apiProviders?.current;
-      await config.saveProviders(value);
+      await config.saveProviders(value, value?.explicitActivation === true);
       const providers = store.getSettings().apiProviders;
       if (previous !== providers?.current) {
         const model = providers?.current ? providers.configs[providers.current]?.model : undefined;
@@ -1079,6 +1188,7 @@ export function registerIpcHandlers({ mainWindow, projectService, fileService, a
       (settings as unknown as Record<string, unknown>)[key] = value;
       store.saveSettings(settings);
     }
+    if (key === "importExternalSkills" || key === "manageSkillEnabled") agentService.scheduleToolRebuild();
     if (key === "apiProviders" || key === "nativeAi" || key === "model") broadcast("settings:nativeReady", true);
     // 原生配置已完成保存和重载，更新已开会话所引用的模型参数。
     if (key === "apiProviders" || key === "nativeAi" || key === "model") agentService.memory.frontActivity();

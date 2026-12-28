@@ -23,7 +23,7 @@ export function createProjectMemoryReadTool(define: Awaited<ReturnType<typeof ge
     projects: Registry, home: () => string, canRead: () => boolean, noteRead: (projectIds: string[]) => Record<string, unknown>) {
   return define({
     name: "project_memory_read", label: "查项目记忆",
-    description: "已有经验或以前的讨论会影响当前回答时，按对象或关键词查 MiBo 主机上登记项目的记忆与历史。不传参数列出登记项目名称和 ID。仅传 project 读取该项目的记忆与历史；query 可直接跨项目检索，也可限定项目。核对原话或查客户端的会话时，用 project_session_read。",
+    description:"只读查询 MiBo 主机登记项目的记忆和历史，无参数列项目名称和 ID。支持按项目查看或跨项目检索，范围不含配对客户端的会话原文。",
     parameters: { type: "object", additionalProperties: false, properties: {
       project: { type: "string", description: "项目 ID 或完整名称。单独填写可翻阅该项目的记忆。" },
       query: { type: "string", description: "对象、日期或关键词。多个关键词用空格分隔。" },

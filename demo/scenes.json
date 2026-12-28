@@ -12,8 +12,44 @@
     "label": "创建项目",
     "icon": "FolderPlus",
     "group": "可互动",
-    "hint": "填写名称，选好功能、界面风格和交付方式。",
+    "hint": "直接新建后可从项目菜单添加工作目录。选详细指引可体验功能规划与界面风格。",
     "duration": 13000
+  },
+  {
+    "id": "piimport",
+    "label": "导入 Pi 配置",
+    "icon": "FolderInput",
+    "group": "可互动",
+    "hint": "选择模型和会话，处理同名供应商，确认前查看计划。示例不会读取本机文件。",
+    "duration": 12500,
+    "guide": true
+  },
+  {
+    "id": "skills",
+    "label": "技能管理",
+    "icon": "BookOpen",
+    "group": "可互动",
+    "hint": "选择需要的专业技能，试试发现外部技能或恢复推荐配置。只修改演示数据。",
+    "duration": 11000,
+    "guide": true
+  },
+  {
+    "id": "projectplugins",
+    "label": "项目插件",
+    "icon": "Blocks",
+    "group": "可互动",
+    "hint": "勾选要复核的文件，交给 Mint，或把卡片固定到项目页面。",
+    "duration": 12500,
+    "guide": true
+  },
+  {
+    "id": "chatsearch",
+    "label": "会话搜索",
+    "icon": "Search",
+    "group": "可互动",
+    "hint": "搜索「海盐卷」，点击命中的提问或最终答复，直接回到原文。",
+    "duration": 12500,
+    "guide": true
   },
   {
     "id": "mibo",
@@ -22,6 +58,15 @@
     "group": "可互动",
     "hint": "试一次后台派单，聊天不用等；也可以体验部署、配对与设备授权。",
     "duration": 14500
+  },
+  {
+    "id": "plugins",
+    "label": "MiBo 插件",
+    "icon": "Blocks",
+    "group": "可互动",
+    "hint": "输入几行重复的清单，试试去重或计数。返回后在「更多」里还可以打开单位换算。",
+    "duration": 15000,
+    "guide": true
   },
   {
     "id": "notes",
@@ -39,6 +84,24 @@
     "group": "可互动",
     "hint": "试贴一张留言里的小太阳，拖动、拆开或撤销。这里使用离线示例图层。",
     "duration": 16000,
+    "guide": true
+  },
+  {
+    "id": "ledger",
+    "label": "记账",
+    "icon": "Wallet",
+    "group": "可互动",
+    "hint": "记一笔旅行开销，点开分类统计核对明细。数据仅保存在演示页面。",
+    "duration": 15000,
+    "guide": true
+  },
+  {
+    "id": "library",
+    "label": "资料库",
+    "icon": "FolderOpen",
+    "group": "可互动",
+    "hint": "在资料库查找行程单，试试建目录、移动和恢复。演示文件只保存在当前页面。",
+    "duration": 15000,
     "guide": true
   },
   {

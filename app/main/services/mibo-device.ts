@@ -147,6 +147,28 @@ export function miBoDevice(connection: MiBoConnection, store: Store, projects: P
         try { return await readMiBoDeviceStatus(payload, expiresAt, AbortSignal.any([signal, statusLifecycle.signal]), () => !stopped && grants.commands()); }
         finally { statusSampling = false; }
       }
+      case "project-controls": {
+        const grant=projectLifecycle.signal;
+        const {projectCommand,manageProject}=await import("./project-plugins/management");
+        const {projectId,command}=z.strictObject({projectId:projectKey,command:projectCommand}).parse(payload);
+        const project=allowed(projectId);
+        if(!project)throw Error("项目不可用或未授权。");
+        const check=()=>{
+          signal.throwIfAborted();grant.throwIfAborted();
+          requireWork(projectId);
+          if(allowed(projectId)?.path!==project.path)throw Error("项目目录已变化。");
+          if((command.action==="configure"||command.action==="schedule")&&store.getSettings().chatPermissionMode==="readonly")
+            throw Error("目标电脑为只读模式。");
+        };
+        check();
+        // Only a paired desktop owns project directories and the project plugin host.
+        const desktop=process.env.EASYMINT_STANDALONE==="true"?undefined:await import("./project-plugins/host");
+        if(!desktop)throw Error("目标设备未提供项目工作台。");
+        check();
+        const result=await manageProject(desktop.projectPlugins(store,project.path),projectId,command,check,agents.desktopSchedules);
+        check();
+        return result;
+      }
       case "projects": return listGranted().map(({ id, name, exists }) => ({ id, name, exists, path: "" }));
       case "request-project-access": {
         z.object({}).strict().parse(payload);
@@ -213,7 +235,7 @@ export function miBoDevice(connection: MiBoConnection, store: Store, projects: P
         const source=await openMiBoFile(bound,args.relative);
         try {
           requireWork(args.projectId);
-          await uploadMiBoFile(connection,args.ticket,source.handle.createReadStream({autoClose:false}),source.size,signal);
+          await uploadMiBoFile(connection,args.ticket,source.handle.createReadStream({autoClose:false}),source.size,AbortSignal.any([signal,projectLifecycle.signal]));
           requireWork(args.projectId);
           return {stored:true};
         } finally {await source.handle.close();}

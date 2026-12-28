@@ -1,3 +1,7 @@
+import {ProjectPluginSettings} from "../project-plugins/Settings";
+import {label as pluginLabel,modeLabel} from "../project-plugins/use-project-plugins";
+import {Select} from "../Select";
+import {ChevronRight} from "lucide-react";
 import { SecretInput } from "./SecretInput";
 import {Toggle} from "../ui/Toggle";
 import { appMessage } from "../../lib/i18n";
@@ -19,6 +23,9 @@ interface SkillRowData {
   enabled: boolean;
   shadowed?: boolean;
   importedFrom?: string;
+  native?: boolean;
+  nativeFile?: string;
+  disableModelInvocation?: boolean;
 }
 
 interface SkillStatData {
@@ -57,7 +64,7 @@ function SkillRow({ s, stat, onToggle, onDelete }: {
     setShowBody(true);
     if (body === null && !bodyError) {
       try {
-        const detail = await window.electronAPI.skill.get(s.path);
+        const detail = await window.electronAPI.skill.get(s.nativeFile ?? s.path);
         setBody(detail ? detail.body : "");
       } catch (e: unknown) {
         setBodyError(String(e));
@@ -66,7 +73,7 @@ function SkillRow({ s, stat, onToggle, onDelete }: {
   };
 
   // imported 徽章带来源平台（Claude / Codex / GitHub / Pi），便于区分外部生态导入
-  const sourceLabel = s.source === "managed"
+  const sourceLabel = s.native ? "Pi SDK" : s.source === "managed"
     ? "AI"
     : s.source === "builtin"
       ? uiText("ui.PluginsTab.builtIn")
@@ -96,6 +103,7 @@ function SkillRow({ s, stat, onToggle, onDelete }: {
           {s.level === "project" && (
             <span className="text-[length:var(--text-3xs)] px-1 py-0.5 rounded-[var(--radius-lg)] bg-surface text-text-muted shrink-0">{uiText("ui.PluginsTab.project")}</span>
           )}
+          {s.disableModelInvocation && <span className="text-xs text-text-secondary">{uiText("skills.manual")}</span>}
           {s.shadowed && (
             <span className="text-[length:var(--text-3xs)] px-1 py-0.5 rounded-[var(--radius-lg)] bg-warning-soft text-warning shrink-0">{uiText("ui.PluginsTab.shadowed")}</span>
           )}
@@ -130,7 +138,7 @@ function SkillRow({ s, stat, onToggle, onDelete }: {
             >
               {uiText("ui.AgentTemplateSettings.delete")}</button>
           )}
-          <Toggle checked={s.enabled} onChange={onToggle} />
+          <Toggle ariaLabel={s.name} checked={s.enabled} onChange={onToggle} />
         </div>
       </div>
       {showBody ? (
@@ -165,8 +173,8 @@ function SkillsTab({ projectPath }: { projectPath?: string }): JSX.Element {
 
   // AI 写入开关（D8：默认关闭，界面一键开启）
   const [manageSkillEnabled, setManageSkillEnabled] = useState(false);
-  // 外部生态目录发现（~/.claude/skills 等，只读发现，默认开启）
-  const [importExternal, setImportExternal] = useState(true);
+  // 外部目录只读发现，启用选择按来源保存。
+  const [importExternal, setImportExternal] = useState(false);
   // Skill 导入（粘贴链接/目录路径）
   const [skillImportOpen, setSkillImportOpen] = useState(false);
   const [skillSource, setSkillSource] = useState("");
@@ -198,6 +206,7 @@ function SkillsTab({ projectPath }: { projectPath?: string }): JSX.Element {
         window.electronAPI.skill.list(projectPath),
         window.electronAPI.skill.getStats(),
       ]);
+      setLoadError("");
       setSkills(list);
       setStats(st);
     } catch (e: unknown) {
@@ -214,9 +223,19 @@ function SkillsTab({ projectPath }: { projectPath?: string }): JSX.Element {
       .catch((e: unknown) => setLoadError(String(e)));
   }, [projectPath]);
 
-  const handleToggle = async (name: string, enabled: boolean) => {
-    await window.electronAPI.skill.toggle(name, enabled);
-    setSkills((prev) => prev.map((s) => (s.name === name ? { ...s, enabled } : s)));
+  const handleToggle = async (skill: SkillRowData) => {
+    try {
+      await window.electronAPI.skill.toggle(skill.name, !skill.enabled, skill.nativeFile ?? skill.path, projectPath);
+      await load();
+    } catch (e) { setLoadError(String(e)); }
+  };
+  const restore = async () => {
+    if (!await confirmDialog({title: uiText("skills.restore"), message: uiText("skills.defaultHint"), confirmText: uiText("skills.restore")})) return;
+    try {
+      await window.electronAPI.skill.restoreDefaults();
+      setImportExternal(false);
+      await load();
+    } catch (e) { setLoadError(String(e)); }
   };
 
   const handleDelete = async (s: SkillRowData) => {
@@ -320,7 +339,7 @@ function SkillsTab({ projectPath }: { projectPath?: string }): JSX.Element {
     .filter((x): x is { name: string; text: string } => x !== null);
 
   return (
-    <div className="px-6 py-4 overflow-y-auto space-y-4">
+    <div className="em-skills-panel px-6 py-4 space-y-4">
       {loadError && <p className="text-danger text-xs">{appText(loadError)}</p>}
 
       {/* Tab buttons — pill style */}
@@ -336,6 +355,10 @@ function SkillsTab({ projectPath }: { projectPath?: string }): JSX.Element {
         ))}
       </div>
 
+      <div className="flex items-center justify-between gap-3">
+        <p className="text-xs text-text-secondary">{uiText("skills.defaultHint")}</p>
+        <button type="button" className="settings-action shrink-0" onClick={restore}>{uiText("skills.restore")}</button>
+      </div>
       {/* 外部生态发现开关（对全部页签生效——只读发现，不改动任何文件） */}
       <div className="bg-surface-alt rounded-[var(--radius-lg)] px-3 py-2.5 flex items-center justify-between gap-3">
         <div className="min-w-0">
@@ -343,7 +366,7 @@ function SkillsTab({ projectPath }: { projectPath?: string }): JSX.Element {
           <p className="text-[length:var(--text-11)] text-text-secondary mt-0.5">
             {uiText("ui.PluginsTab.discoverSkillsFromClaudeCodeCodexGithub")}</p>
         </div>
-        <Toggle checked={importExternal} onChange={saveImportExternal} />
+        <Toggle ariaLabel={uiText("ui.PluginsTab.discoverExternalSkills")} checked={importExternal} onChange={saveImportExternal} />
       </div>
 
       {/* Skill 导入（粘贴 GitHub 链接或本地目录路径） */}
@@ -462,16 +485,16 @@ function SkillsTab({ projectPath }: { projectPath?: string }): JSX.Element {
       )}
 
       {/* Skill list */}
-      <div className="bg-surface-alt rounded-[var(--radius-lg)] overflow-hidden max-h-[min(385px,50dvh)] overflow-y-auto">
+      <div className="em-skills-list bg-surface-alt rounded-[var(--radius-lg)] overflow-y-auto">
         {visibleSkills.length > 0 ? (
           visibleSkills.map((s) => (
             <SkillRow
-              key={s.path}
+              key={s.nativeFile ?? s.path}
               s={s}
               stat={stats[s.name]}
-              onToggle={() => handleToggle(s.name, !s.enabled)}
+              onToggle={() => handleToggle(s)}
               // imported 为外部生态只读发现，deleteSkill 会拒绝——不给删除入口
-              onDelete={s.source === "builtin" || s.source === "imported" ? undefined : () => handleDelete(s)}
+              onDelete={s.native || s.source === "builtin" || s.source === "imported" ? undefined : () => handleDelete(s)}
             />
           ))
         ) : (
@@ -497,16 +520,16 @@ function SkillsTab({ projectPath }: { projectPath?: string }): JSX.Element {
 
       {/* Project skills */}
       {projectSkills.length > 0 && (
-        <div>
+        <div className="em-project-skills">
           <h4 className="text-xs font-medium text-text-secondary mb-2">{uiText("ui.PluginsTab.projectScope")}</h4>
-          <div className="bg-surface-alt rounded-[var(--radius-lg)] overflow-hidden max-h-[min(385px,50dvh)] overflow-y-auto">
+          <div className="em-skills-list bg-surface-alt rounded-[var(--radius-lg)] overflow-y-auto">
             {projectSkills.map((s) => (
               <SkillRow
-                key={s.path}
+                key={s.nativeFile ?? s.path}
                 s={s}
                 stat={stats[s.name]}
-                onToggle={() => handleToggle(s.name, !s.enabled)}
-                onDelete={s.source === "imported" ? undefined : () => handleDelete(s)}
+                onToggle={() => handleToggle(s)}
+                onDelete={s.native || s.source === "imported" ? undefined : () => handleDelete(s)}
               />
             ))}
           </div>
@@ -552,6 +575,11 @@ function McpServerForm({
     Object.entries(initial?.cfg.headers ?? {}).map(([k, v]) => `${k}: ${v}`).join("\n"),
   );
   const [oauth, setOauth] = useState(!!initial?.cfg.oauth);
+  const [advanced,expand] = useState(false);
+  const [exposure,expose] = useState(initial?.cfg.exposure);
+  const [perTool,configure] = useState(initial?.cfg.toolExposure??{});
+  const [toolName,rename] = useState("");
+  const choices=["direct","deferred","codemode","hidden"].map(value=>({value,label:modeLabel(value)}));
   const [desc, setDesc] = useState(initial?.cfg.description ?? "");
   const [err, setErr] = useState("");
   const [testResult, setTestResult] = useState<string>("");
@@ -579,12 +607,12 @@ function McpServerForm({
       callbackPort: initial?.cfg.callbackPort,
       cwd: initial?.cfg.cwd,
       requestTimeoutSeconds: initial?.cfg.requestTimeoutSeconds,
-      exposure: initial?.cfg.exposure,
-      toolExposure: initial?.cfg.toolExposure,
+      exposure,
+      toolExposure: Object.keys(perTool).length?perTool:undefined,
       protocol: initial?.cfg.protocol,
     };
     return type === "stdio"
-      ? { ...base, type, command: command.trim() || undefined, args: argsText.trim() ? argsText.trim().split(/\s+/) : undefined, env: Object.keys(env).length ? env : undefined }
+      ? { ...base, type, command: command.trim() || undefined, args: argsText === (initial?.cfg.args ?? []).join(" ") ? initial?.cfg.args : argsText.trim() ? argsText.trim().split(/\s+/) : undefined, env: Object.keys(env).length ? env : undefined }
       : { ...base, type, url: url.trim() || undefined, headers: Object.keys(headers).length ? headers : undefined, env: Object.keys(env).length ? env : undefined, oauth: oauth || undefined };
   };
 
@@ -738,6 +766,19 @@ function McpServerForm({
       </label>
 
       {err && <p className="text-danger text-[length:var(--text-11)]">{appText(err)}</p>}
+      <div className="ep">
+        <button className="settings-action" aria-expanded={advanced} onClick={()=>expand(!advanced)}><ChevronRight size={14} data-expanded={String(advanced)}/>{pluginLabel("advanced")}</button>
+        {advanced&&<div className="ep-stack">
+          <div className="ep-line">{pluginLabel("mode")}<Select borderless aria-label={pluginLabel("mode")} value={exposure??"inherit"}
+            options={[{value:"inherit",label:modeLabel("inherit")},...choices]}
+            onChange={value=>expose(value==="inherit"?undefined:value as McpServerCfg["exposure"])}/></div>
+          {Object.entries(perTool).map(([key,value])=><div className="ep-line" key={key}>{key}
+            <Select borderless aria-label={key} value={value} options={choices} onChange={v=>configure({...perTool,[key]:v as typeof value})}/>
+            <button onClick={()=>{const next={...perTool};delete next[key];configure(next);}}>{pluginLabel("delete")}</button></div>)}
+          <div className="ep-line"><input className="em-input px-3 py-2" placeholder={pluginLabel("toolName")} value={toolName} onChange={e=>rename(e.target.value)}/>
+            <button onClick={()=>{if(toolName.trim()){configure({...perTool,[toolName.trim()]:"deferred"});rename("");}}}>{pluginLabel("add")}</button></div>
+        </div>}
+      </div>
       {testResult && <p className="text-text-secondary text-[length:var(--text-11)]">{appText(testResult)}</p>}
 
       <div className="flex justify-end gap-2">
@@ -1150,14 +1191,14 @@ export function mcpIssueDetail(
   return "";
 }
 
-export function PluginsTab({ projectPath }: { projectPath?: string }): JSX.Element {
+export function PluginsTab({ projectPath, sessionId }: { projectPath?: string; sessionId?: string }): JSX.Element {
   useUiLocale();
-  const [tab, setTab] = useState<"skills" | "mcp" | "extensions">("skills");
+  const [tab, setTab] = useState<"project" | "skills" | "mcp" | "extensions">(projectPath&&window.electronAPI?.projectPlugins?"project":"skills");
   return (
     <div className="space-y-1.5">
       <div className="flex justify-center px-6">
         <div className="inline-flex rounded-[var(--radius-lg)] overflow-hidden">
-          {([["skills", "Skills"], ["mcp", "MCP"], ["extensions", uiText("ui.PluginsTab.extensions")]] as const).map(([id, label]) => (
+          {([["project", pluginLabel("project")],["skills", "Skills"], ["mcp", "MCP"], ["extensions", uiText("ui.PluginsTab.extensions")]] as const).map(([id, label]) => (
             <button
               key={id}
               type="button"
@@ -1169,7 +1210,7 @@ export function PluginsTab({ projectPath }: { projectPath?: string }): JSX.Eleme
           ))}
         </div>
       </div>
-      {tab === "skills" ? <SkillsTab projectPath={projectPath} /> : tab === "mcp" ? <McpTab projectPath={projectPath} /> : <ExtensionsTab projectPath={projectPath} />}
+      {tab === "project" ? <ProjectPluginSettings key={projectPath} project={projectPath ?? ""} sessionId={sessionId} /> : tab === "skills" ? <SkillsTab projectPath={projectPath} /> : tab === "mcp" ? <McpTab projectPath={projectPath} /> : <ExtensionsTab projectPath={projectPath} />}
     </div>
   );
 }

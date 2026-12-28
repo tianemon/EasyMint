@@ -18,8 +18,9 @@ export function systemPowerShell(): string {
 }
 
 export function powerShellArgs(command: string): string[] {
-  // EncodedCommand preserves the same script across CreateProcess and Windows PowerShell's argument parsing.
-  return ["-NoProfile", "-NonInteractive", "-EncodedCommand", Buffer.from(command, "utf16le").toString("base64")];
+  // Windows PowerShell 5.1 serializes stderr and progress as CLIXML for
+  // -EncodedCommand. Both launchers pass one Unicode argument without cmd.exe.
+  return ["-NoProfile", "-NonInteractive", "-Command", command];
 }
 
 export function windowsCommandLine(file: string, args: readonly string[]): string {

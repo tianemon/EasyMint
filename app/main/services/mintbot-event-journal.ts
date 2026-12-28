@@ -168,6 +168,12 @@ export function readMintBotEventDisposition(branch: readonly SessionEntry[], eve
 
 /** Read the SDK's actual final reply from the current marked turn. */
 export const mintBotSteerInput = "mintbot-steer-input";
+export const mintBotTaskResume = "mintbot-task-resume";
+export function resumedInputId(entry:SessionEntry) {
+  if(entry.type!=="custom_message" || entry.customType!==mintBotTaskResume)return;
+  const id=(entry.details as {origin?:unknown}|undefined)?.origin;
+  if(typeof id==="string" && /^[0-9a-f-]{36}$/i.test(id))return id;
+}
 export function steeredInputId(entry: SessionEntry): string | undefined {
   if (entry.type !== "custom_message" || entry.customType !== mintBotSteerInput) return;
   const id = (entry.details as {requestId?:unknown}|undefined)?.requestId;
@@ -206,7 +212,7 @@ export function mintBotTaskEventMessage(event: MintBotMainEvent, original?: {ref
   userLocalDate: string;
   taskProjects: {taskId: string; projectId?: string; sessionId?: string}[];
 }) {
-  const response = taskReplyOutcome(event)
+  const response = event.dialogue?"通用会话任务已更新，可静默记下、继续处理或答复用户。":taskReplyOutcome(event)
     ? "直接答复用户，交代本次结果。已有部分成果时，说明可用的内容及缺项。需要继续处理或请用户决定时，用本轮任务处置工具登记。"
     : "核对要求、证据和后续安排后，用本轮工具登记处置。要让用户知道的结论、缺口或问题，直接写在聊天答复里。";
   return {

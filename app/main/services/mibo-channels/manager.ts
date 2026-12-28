@@ -1,5 +1,5 @@
 import { validMiBoSenderId } from "../../../shared/mibo-connections";
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { z } from "zod";
 import type { MiBoGroupTraffic, MiBoHostConnections, MiBoChannelView } from "../../../shared/mibo-connections";
 import { groupReferenceLimits, type GroupResources } from "../../../shared/mibo-group-resources";
@@ -113,7 +113,7 @@ export class MiBoChannelManager {
     this.notification.unref();
   };
 
-  claim(): ChannelJob | undefined {
+  private nextMessage() {
     if (!this.active || this.closed) return;
     let first: { runtime: ChannelRuntime; row: InboxRow } | undefined;
     for (const { runtime } of this.channels.values()) {
@@ -122,6 +122,15 @@ export class MiBoChannelManager {
         if (row && (!first || row.received < first.row.received)) first = { runtime, row };
       } catch { runtime.activity.error = "无法读取平台消息记录"; }
     }
+    return first;
+  }
+
+  hasPending() {
+    return !!this.nextMessage();
+  }
+
+  claim(): ChannelJob | undefined {
+    const first = this.nextMessage();
     return first?.runtime.claim(first.row);
   }
 
@@ -283,9 +292,32 @@ export class MiBoChannelManager {
     return this.read(owner);
   }
 
+  toolChannels() {
+    return [...this.channels.values()].map(({transport})=>({id:transport.id,name:transport.name}));
+  }
+
   // No credentials, QR/PIN or mutable destination ever cross the model boundary.
+  ownerBindings():Record<string,string>{
+    const result:Record<string,string>={};
+    for(const [id,{config,unreadable}] of this.channels){
+      if(unreadable||!config.enabled||!config.ownerSenderId||!config.account)continue;
+      result[id]=createHash("sha256").update(JSON.stringify([this.instanceId,id,config.account,config.ownerSenderId])).digest("hex");
+    }
+    return result;
+  }
+  ownerRoutes(){
+    const routes=new Map<string,NonNullable<ReturnType<ChannelRuntime["ownerDelivery"]>>>();
+    if(this.active&&!this.closed)for(const [id,channel] of this.channels){
+      const deliver=!channel.unreadable&&channel.runtime.ownerDelivery();
+      if(deliver)routes.set(id,deliver);
+    }
+    return routes;
+  }
+
   toolAccess(id: string, owner: Owner, action: "status" | "history" | "configure" | "request_clear", query: string, limit: number) {
-    this.checkOwner(owner);
+    // These model tools only read owner state or return a settings link.
+    // Interactive configuration/login still uses checkOwner and a device ID.
+    if(this.closed||!owner.canManage())throw new Error(accessError);
     const channel = this.channels.get(id);
     if (!channel || channel.unreadable) throw new Error("未找到可用的平台连接");
     const { config, transport, runtime } = channel;
@@ -307,7 +339,17 @@ export class MiBoChannelManager {
       (clear ? "的主机记录" : "连接") + "](mibo://connections/" + id + (clear ? "/clear" : "") + ")" };
   }
 
+  ownerFile(id:string,generation:string){
+    if(this.closed||!this.active)return;
+    return this.history.file(id,generation,(channel,account,sender)=>{
+      const entry=this.channels.get(channel);
+      return !!entry&&!entry.unreadable&&entry.config.enabled&&entry.config.account===account&&entry.config.ownerSenderId===sender;
+    });
+  }
   bindChatGeneration(id:string,generation:string) { this.history.bindChatGeneration(id,generation); }
+  appendContinuation(id:string,generation:string,text:string) {
+    if(!this.closed)this.history.appendContinuation(id,generation,text);
+  }
   chatDisplayEnabled() { return !this.closed && this.display?.enabled===true; }
   chatDisplay(owner:Owner,generation:string,legacyIds:string[],limit:number) {
     if(!this.chatDisplayEnabled() || !owner.clientId || !owner.canManage()) return {};

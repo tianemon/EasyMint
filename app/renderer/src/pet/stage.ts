@@ -1,3 +1,4 @@
+import {petFrames} from "./frame-loop";
 import {DirectionalLight,HemisphereLight,OrthographicCamera,Scene,Vector3,WebGLRenderer} from "three";
 import type {CompanionActorAPI} from "@shared/mibo-desktop-companion";
 import {petAvatar,sequence,type PetPerformance,type PetPart,type PetReply} from "@shared/mibo-pet";
@@ -35,12 +36,11 @@ export async function mountPet(container:HTMLElement,bridge:CompanionActorAPI,pa
   const pixel=new Uint8Array(4);
   const gl=renderer.getContext();
   const reduced=matchMedia("(prefers-reduced-motion: reduce)");
-  let frame=0,last=-Infinity,rev=0,closed=false,pass=false;
+  let rev=0,closed=false,pass=false;
   const activity=new PetActivity(petAvatar(params.get("style")??undefined));
   let toss:number|undefined;
   const anchors=rig.throwAnchors(camera);
   let mouse:{x:number;y:number}|undefined;
-  let moved=false;
   let previousPoint:PetPart|undefined;
   let pendingTouch:number|undefined;
   function cancelTouch(){
@@ -95,7 +95,7 @@ export async function mountPet(container:HTMLElement,bridge:CompanionActorAPI,pa
   function play(plan:PetPerformance,source:PetReply["source"]="local",chairTap=false){
     if(closed||dragging()||toss!==undefined)return;
     modelPlaying=source==="model";
-    activity.perform(plan,performance.now(),chairTap);last=-Infinity;
+    activity.perform(plan,performance.now(),chairTap);frames.wake();
     playScreenEffects(plan,Date.now());
     window.clearTimeout(timer);
     bubble.textContent=plan.bubble??"";
@@ -122,7 +122,7 @@ export async function mountPet(container:HTMLElement,bridge:CompanionActorAPI,pa
     const width=Math.max(1,Math.min(container.clientWidth,container.clientHeight));
     renderer.setPixelRatio(Math.min(devicePixelRatio||1,2));
     renderer.setSize(width,width,false);
-    last=-Infinity;
+    frames.wake();
   }
   const observer=new ResizeObserver(size);
   function paint(now:number){
@@ -135,22 +135,16 @@ export async function mountPet(container:HTMLElement,bridge:CompanionActorAPI,pa
     if(age>=0&&toss!==undefined)rig.animate(throwPose(age),0);
     else rig.animate(activity.sample(now),reduced.matches?0:now);
     renderer.render(scene,camera);
-    last=now;
     if(mouse&&!dragging()){
-      moved=false;
       previousPoint=cursorPart(mouse.x,mouse.y);
       setPass(!previousPoint);
     }
   }
-  function tick(now:number){
-    if(closed)return;
-    const fps=toss!==undefined||(!reduced.matches&&activity.active(now))?60:moved||activity.active(now)?30:reduced.matches?1:10;
-    if(!document.hidden&&now-last>=1000/fps-1)paint(now);
-    frame=requestAnimationFrame(tick);
-  }
+  const frames=petFrames(reduced,now=>toss!==undefined||activity.active(now),paint,
+    ()=>toss!==undefined||!reduced.matches?60:30);
   function move(event:MouseEvent){
     mouse={x:event.clientX,y:event.clientY};
-    moved=true;
+    frames.wake();
   }
   function leave(){
     mouse=undefined;previousPoint=undefined;
@@ -185,27 +179,28 @@ export async function mountPet(container:HTMLElement,bridge:CompanionActorAPI,pa
     if(plan){play(plan,"model");return;}
     if(!modelPlaying)return;
     modelPlaying=false;
-    cancelScreenEffects();activity.interrupt();last=-Infinity;
+    cancelScreenEffects();activity.interrupt();frames.wake();
     window.clearTimeout(timer);bubble.hidden=true;bubble.textContent="";
   });
   const offFlight=bridge.onPetFlight(start=>{
-    toss=start??undefined;rev++;last=-Infinity;
+    toss=start??undefined;rev++;frames.wake();
     cancelScreenEffects();
     window.clearTimeout(timer);bubble.hidden=true;
     activity.interrupt();
   });
   let pushed=false;
   const offActivity=bridge.onCompanionChanged?.(state=>{
-    pushed=true;activity.update(state,performance.now());last=-Infinity;
+    pushed=true;
+    if(activity.update(state,performance.now()))frames.wake();
   });
   void bridge.companionState?.().then(state=>{
-    if(!pushed&&!closed){activity.update(state,performance.now(),true);last=-Infinity;}
+    if(!pushed&&!closed&&activity.update(state,performance.now(),true))frames.wake();
   }).catch(()=>{});
   let announcedReady=false;
   function dispose(){
     if(closed)return;
     closed=true;rev++;cancelTouch();cancelScreenEffects();
-    window.clearTimeout(timer);cancelAnimationFrame(frame);
+    window.clearTimeout(timer);frames.dispose();
     observer.disconnect();off();offFlight();offActivity?.();
     window.removeEventListener("mousemove",move);
     document.removeEventListener("mouseleave",leave);
@@ -230,7 +225,7 @@ export async function mountPet(container:HTMLElement,bridge:CompanionActorAPI,pa
     canvas.addEventListener("webglcontextlost",lost);
     window.addEventListener("pagehide",dispose,{once:true});
     setPass(true);
-    frame=requestAnimationFrame(tick);
+    frames.wake();
     return {touch,cancelTouch,dispose};
   }catch(error){dispose();throw error;}
 }

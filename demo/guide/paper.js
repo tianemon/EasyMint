@@ -1,5 +1,5 @@
 // Transport-only fixture for the desktop tour and the Android stage.
-export function paperSample(changed, post, extensions) {
+export function paperSample(changed, post, extensions, cover) {
   let ordinal = 0;
   const key = () => "1e1e8b0d-121e-4368-8ed0-" + String(++ordinal).padStart(12, "0");
   const library = key(),
@@ -38,6 +38,23 @@ export function paperSample(changed, post, extensions) {
     },
     1,
   );
+  if (cover) {
+    const data=cover.split(",")[1];
+    const asset={id:key(),name:"柑橘.png",mime:"image/png",size:atob(data).length};
+    files.set(asset.id+"/0",{asset,data});
+    const note=revisions[0].doc;
+    note.pinned=true;
+    note.body.content.push({type:"image",attrs:{assetId:asset.id,name:asset.name,size:asset.size,mime:asset.mime}});
+    for(const [title,tag,body] of [
+      ["沿海公路，冬天的风","旅行","灯塔亮起之前，风把云吹得很远。沿着海岸慢慢走，等傍晚的船。"],
+      ["每周例会","工作","试吃的反馈整理好了，周五前调整一下菜单。"],
+      ["冬日橘子茶","生活","两颗小橘子，一勺蜂蜜。洗净橘皮，和红茶一起泡三分钟。"],
+      ["一条散步的小路","随想","河沿在北，旧书店后面有一条铺满榆叶的小路。"]
+    ]){
+      const row=write(key(),{kind:"note",title,tags:[tag],body:{type:"doc",content:[paragraph(body)]}},1);
+      row.modified-=revisions.length*86400000;
+    }
+  }
   const book = key(),
     page = key(),
     mark = { id: key(), message: "这里贴一颗笑眯眯的小太阳", x: 615, y: 105, w: 190, h: 190 };
@@ -111,6 +128,18 @@ export function paperSample(changed, post, extensions) {
     },
     1,
   );
+  if(cover){
+    const current=revisions.at(-1);
+    for(const [order,title,paper,color,kind] of [[1,"橘子茶","dots","#fff2dc","leaf"],[2,"晚风","plain","#cce3e8","moon"]]){
+      const later=write(key(),{...current.doc,title,order,paper,color,
+        annotations:[],layers:[
+          {id:key(),kind:"text",text:title,x:115,y:130,w:680,h:116,size:84,ink:"#235052"},
+          {id:key(),kind,x:254,y:380,w:388,h:388,color:kind==="leaf"?"#729354":"#ffcb64",ink:"#34545c",weight:5},
+        ]
+      },1);
+      later.modified=current.modified-order*86400000;
+    }
+  }
   const candidate = (a) => ({
     mark: a,
     layers: [
@@ -119,8 +148,76 @@ export function paperSample(changed, post, extensions) {
   });
   const job = key();
   jobs.set(job, { id: job, page, created: Date.now(), status: "ready", kind: "draw", proofs: [candidate(mark)] });
+  const folders = new Map([["文档",null],["文档/杭州行程单.txt",new TextEncoder().encode("周六上午到西湖，下午去博物馆。")],["报表",null]]);
+  const bin = new Map(), pending = new Map();
+  function libraryRequest(q){
+    const p=q.path||"";
+    const row=([path,data])=>({path,name:path.split("/").at(-1),size:data?.length||0,kind:data===null?"folder":/\.(png|jpg|gif)$/i.test(path)?"image":"document",modified:Date.now(),version:"1"});
+    if(q.method==="list"){
+      const prefix=p?p+"/":"";
+      const rows=(q.trash?[...bin].map(([trashId,entries])=>({...row(entries[0]),trashId})):
+        [...folders].filter(([k])=>k.startsWith(prefix)&&(q.recursive||!k.slice(prefix.length).includes("/"))).map(row))
+        .filter(r=>(!q.kind||q.kind===r.kind)&&r.name.toLowerCase().includes(q.query.toLowerCase()))
+        .sort((a,b)=>q.sort==="name"?a.name.localeCompare(b.name):b[q.sort]-a[q.sort]);
+      return {rows,total:rows.length};
+    }
+    if(q.method==="read")return {data:btoa(Array.from(folders.get(p).slice(q.offset,q.offset+393216),b=>String.fromCharCode(b)).join(""))};
+    const to=q.to||p;
+    if(q.method!=="delete"&&folders.has(to))throw Error("目标已存在");
+    if(q.method==="mkdir")folders.set(p,null);
+    if(q.method==="upload"){
+      const bytes=pending.get(q.id)||new Uint8Array(q.size);
+      const part=Uint8Array.from(atob(q.data),c=>c.charCodeAt(0));
+      bytes.set(part,q.offset);
+      if(q.offset+part.length===q.size){folders.set(p,bytes);pending.delete(q.id)}
+      else pending.set(q.id,bytes);
+    }
+    if(q.method==="delete"||q.method==="move"){
+      const entries=[...folders].filter(([k])=>k===p||k.startsWith(p+"/"));
+      for(const [k,v] of entries){folders.delete(k);if(q.method==="move")folders.set(to+k.slice(p.length),v)}
+      if(q.method==="delete")bin.set(key(),entries);
+    }
+    if(q.method==="restore"){
+      const entries=bin.get(q.trashId);
+      for(const [k,v] of entries)folders.set(to+k.slice(entries[0][0].length),v);
+      bin.delete(q.trashId)
+    }
+    return {ok:true}
+  }
+  const day = new Date().toLocaleDateString("sv-SE");
+  const ledger = [
+    {date:day, kind:"expense", amount:"128.00",category:"交通",note:"杭州车票"},
+    {date:day, kind:"expense", amount:"68.00",category:"餐饮",note:"午饭"},
+    {date:day, kind:"expense", amount:"32.00",category:"交通",note:"打车"},
+  ].map(row=>({...row,id:key(),currency:"CNY",revision:1,voided:false}));
   return (input) => {
     switch (input.action) {
+      case "library": return libraryRequest(input.input);
+      case "ledger": {
+        const q=input.input;
+        if(input.method==="query") return {rows:ledger.filter(row=>row.date>=q.from && row.date<q.until && row.voided===(q.status==="void"))};
+        if(input.method==="summary") {
+          const groups=new Map();
+          for(const row of ledger){
+            if(row.voided||row.date<q.from||row.date>=q.until)continue;
+            const group=row.date.slice(0,7),id=group+row.currency;
+            const item=groups.get(id)??{group,currency:row.currency,net:"0.00"};
+            const sign=row.kind==="expense"?1:row.kind==="refund"?-1:0;
+            item.net=(Number(item.net)+sign*Number(row.amount)).toFixed(2);
+            groups.set(id,item);
+          }
+          return {groups:Array.from(groups.values())};
+        }
+        for(const entry of q.entries??[]) {
+          if(!(Number(entry.amount)>0))throw Error("请输入有效金额");
+          ledger.unshift({...entry,id:key(),revision:1,voided:false});
+        }
+        for(const target of q.changes??q.targets??[]){
+          const row=ledger.find(r=>r.id===target.id);
+          Object.assign(row,target.patch??{voided:input.method==="void"}); row.revision++;
+        }
+        return {ok:true};
+      }
       case "hello":
         return { library, cursor: revisions.length, extensions: extensions && { ...extensions } };
       case "pull":

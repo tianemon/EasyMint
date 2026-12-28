@@ -1,4 +1,7 @@
+import { searchSessions } from "./guide/session-search";
+import {pluginSample} from "./guide/plugins";
 import {paperSample} from "./guide/paper";
+import noteCover from "./guide/note-cover.png?inline";
 import {petPreviewAsset} from './guide/pet';
 import {chatAppearanceFixture} from './guide/chat-appearance';
 import energyImage from './app/renderer/src/assets/mibo/energy-idle.png';
@@ -12,7 +15,7 @@ const wait=ms=>new Promise(resolve=>setTimeout(resolve,ms));
 import {renderArchitecture} from './app/main/services/chat-diagram-renderer';
 
 export function installBridge(platform,screen, goSetup, onPaired) {
-  const current='win';
+  const current=new URLSearchParams(location.search).get('reference')==='mibo-plugins'?'mac':'win';
   const devices=[{id:'mac',label:'MacBook',platform:'darwin'},{id:'win',label:'Windows 工作站',platform:'win32'}];
   const fileChanges=new Set(), audio=new Set(),voiceChanges=new Set(),changes=new Set(),deviceChanges=new Set();
   const iconChanges=new Set();
@@ -31,14 +34,16 @@ export function installBridge(platform,screen, goSetup, onPaired) {
   let self={id:'demo-mac',name:'示例 MacBook',discoverable:false};
   const defaultIgnore='# 示例迁移忽略项\nnode_modules/\n.git/';let ignore=defaultIgnore;
   const drafts=new Map();
-  let connected=screen!=='mibo', projects=[];
+  let connected=screen!=='mibo'||new URLSearchParams(location.search).get('reference')==='mibo-plugins', projects=[];
+  const workspaceFolders = new Map();
   let allowed=false, epoch=0;
-  const link={state:'connected',mode:'remote',address:host,instanceId:'mibo-film',access:{manage:current==='mac'}};
+  const plugins=pluginSample({samples:new URLSearchParams(location.search).get("reference")==="mibo-plugins",changed:()=>changeView({})});
+  const link={deviceId:current,state:'connected',mode:'remote',address:host,instanceId:'mibo-film',access:{manage:current==='mac'}};
   let sshEnabled=false;
   const sshProfiles=[];
   const savedHosts=new Map(connected?[[link.instanceId,{instanceId:link.instanceId,address:host}]]:[]);
   const local={enabled:false,instanceId:link.instanceId,deviceId:current};
-  const extensions={notes:true,journal:true};
+  const extensions={notes:true,journal:true,ledger:true,library:true};
   let view={profile,generation:'demo-generation',sequence:1,replyCount:0,hasOlder:false,busy:false,messages:[],target:null,draftAttachments:[]};
   function changeView(data) {view={...view,...data,sequence:view.sequence+1};show(changes);}
   let topic, topicMessages=[], serial=0, taskMode=false, taskTimer=0, taskProgressTimer=0, changeState='applied';
@@ -63,8 +68,8 @@ export function installBridge(platform,screen, goSetup, onPaired) {
       iconChanges.forEach(listener=>listener({...appIcon}));
       return {...appIcon};
     },onChange:listener=>on(iconChanges,listener)}},
-    mintBot:{petPreviewAsset,...chatAppearanceFixture(profile.style),
-      paper:paperSample(()=>show(changes),text=>append(addMessage('user',text)),extensions),
+    mintBot:{plugins,pluginRuntime:plugins.runtime,pluginFrame:plugins.frame,releaseDeliveryPreview:plugins.release,petPreviewAsset,...chatAppearanceFixture(profile.style),
+      paper:paperSample(()=>show(changes),text=>append(addMessage('user',text)),extensions,noteCover),
       setExtension:async({id,enabled})=>{extensions[id]=enabled;changeView({paperChange:String(view.sequence+1)});return enabled;},
       saveAppearance:async style=>{profile.style=style;changeView({profile});return style;},
       availability:async()=>({enabled:true,generation:view.generation,revision:view.sequence,link:connected?link:{state:'unconfigured'}}), profile:async()=>profile, open:async()=>window.dispatchEvent(new CustomEvent('em-demo',{detail:'mibo'})),
@@ -193,6 +198,14 @@ export function installBridge(platform,screen, goSetup, onPaired) {
     pin:{get:async sid=>pins[sid]??[],set:async(sid,values)=>{pins[sid]=values;}},
 
     project:{
+      workspaces:async(id,action)=>{
+        let folders=workspaceFolders.get(id)??[];
+        if(action.type==='add'&&!folders.length) folders=[{id:'mobile',path:'/demo/项目/星舟移动端',available:true}];
+        if(action.type==='remove') folders=folders.filter(folder=>folder.id!==action.id);
+        workspaceFolders.set(id,folders);
+        return {folders};
+      },
+      onWorkspacesChanged:subscribe,
       list:async()=>projects, get:async id=>projects.find(p=>p.id===id),
       checkDir:async(_base,_dir,name)=>({conflict:name==='已存在的示例'}),
       create:async arg=>{
@@ -216,7 +229,11 @@ export function installBridge(platform,screen, goSetup, onPaired) {
     voiceInput:{configured:async()=>voiceEnabled,onConfigured:listener=>on(voiceChanges,listener),saveKey:async value=>{voiceEnabled=Boolean(value);voiceChanges.forEach(fn=>fn(voiceEnabled));},canReuseDeepSeekKey:async()=>true,useDeepSeekKey:async()=>{voiceEnabled=true;voiceChanges.forEach(fn=>fn(true));return true;},setHoldShortcutActive:asyncNoop,
       onHoldShortcut:listener=>on(audio,listener),transcribe:async()=>{await wait(480);return {ok:true,text:transcript};},cancel:asyncNoop},
     composerDrafts:{read:async key=>drafts.get(key)??'',save:async(key,text)=>{drafts.set(key,text);}},
-    conv:{list:async root=>root?scheduledSessions:[],togglePin:async(id)=>{const item=scheduledSessions.find(x=>x.sessionId===id);if(item)item.pinned=!item.pinned;return Boolean(item?.pinned);},
+    conv:{list:async root=>root?scheduledSessions:[],
+      search:async(_projectId,term)=>searchSessions(scheduledSessions,()=>[
+        {type:"user",uuid:"demo-question",message:{content:query}},
+        {type:"assistant",uuid:"demo-answer",message:{content:conclusion,stopReason:"stop"}}
+      ],term),togglePin:async(id)=>{const item=scheduledSessions.find(x=>x.sessionId===id);if(item)item.pinned=!item.pinned;return Boolean(item?.pinned);},
       rename:async(id,title)=>{scheduledSessions=scheduledSessions.map(x=>x.sessionId===id?{...x,title}:x);},
       delete:async id=>{scheduledSessions=scheduledSessions.filter(x=>x.sessionId!==id);},
       archiveSession:async id=>{scheduledSessions=scheduledSessions.filter(x=>x.sessionId!==id);},
@@ -273,7 +290,7 @@ export function installBridge(platform,screen, goSetup, onPaired) {
   };
   Object.assign(window,{
     filmFixture:{
-      reset:()=>{epoch++;clearTask();changeState='applied';connected=false;allowed=false;projects=[];pins={[pinSessionId]:examplePins()};drafts.clear();todos=[];scheduledSessions=[{...session}];web=makeWebConfig();voiceEnabled=true;mobileWeb=initialMobile(47778);mobileTerminal=initialMobile(47777);self={id:'demo-mac',name:'示例 MacBook',discoverable:false};ignore=defaultIgnore;local.enabled=false;link.mode='remote';link.address=host;link.state='connected';delete link.recovery;delete link.canRestartService;link.access.manage=current==='mac';
+      reset:()=>{epoch++;clearTask();changeState='applied';connected=false;allowed=false;projects=[];workspaceFolders.clear();pins={[pinSessionId]:examplePins()};drafts.clear();todos=[];scheduledSessions=[{...session}];web=makeWebConfig();voiceEnabled=true;mobileWeb=initialMobile(47778);mobileTerminal=initialMobile(47777);self={id:'demo-mac',name:'示例 MacBook',discoverable:false};ignore=defaultIgnore;local.enabled=false;link.mode='remote';link.address=host;link.state='connected';delete link.recovery;delete link.canRestartService;link.access.manage=current==='mac';
         changeView({generation:'demo-'+epoch,replyCount:0,busy:false,messages:[],turnId:undefined});show(deviceChanges);},
       attachLocal:()=>{connected=true;link.mode='local';link.address='http://127.0.0.1:47779';changeView({});},
       serviceRecovery:()=>{

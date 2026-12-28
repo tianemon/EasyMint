@@ -1,3 +1,4 @@
+import { workspaceGrants } from "./workspace-paths";
 import fs from "node:fs";
 import path from "node:path";
 import { createHash, randomUUID } from "node:crypto";
@@ -7,7 +8,7 @@ import type { TurnFileChange, TurnFileChangeDetail, TurnFileChangeState, TurnFil
 import { FileService } from "./file-service";
 import { getFileMutationQueueFn } from "./pi-sdk";
 import { markProjectRuleChanged } from "./project-rule-files";
-import { pathHitsAny, protectedControlPaths } from "./permission/access-policy";
+import { isWithin, pathHitsAny, protectedControlPaths } from "./permission/access-policy";
 import {
   LEGACY_TURN_CHANGE, LEGACY_TURN_STATE, MAX_TURN_PATCH_BYTES, TURN_CHANGE_RETENTION_MS,
   listTurnChangeLocations, readTurnChange, readTurnChangeJournal, saveTurnChange, writeTurnChangeJournal,
@@ -20,6 +21,7 @@ const MAX_DIFF_BYTES = 2 * 1024 * 1024;
 
 interface Version { content: string; mode: number }
 interface CapturedFile {
+  workspaceId?: string;
   path: string;
   before?: Version | null;
   after?: Version | null;
@@ -54,24 +56,32 @@ function matchesVersion(actual: Version | null, expected: StoredVersion | null |
     : expected !== null && contentHash(actual.content) === expected.hash && actual.mode === expected.mode);
 }
 
-function targetFor(root: string, relative: string): string {
-  if (!relative || path.isAbsolute(relative)) throw new Error("文件路径无效");
+// An outside path is usable only with the original local grant. Never let a
+// removed and re-added folder inherit the old undo history.
+function locate(root: string, relative: string, expected?: string | null) {
+  if (!relative) throw new Error("文件路径无效");
   const target = path.resolve(root, relative);
-  const inside = path.relative(root, target);
-  if (!inside || inside === ".." || inside.startsWith(`..${path.sep}`) || path.isAbsolute(inside)
-    || !fileService.isPathSafe(target, root)
-    || pathHitsAny(target, protectedControlPaths(root), root)) throw new Error("文件不在可操作的项目范围内");
-  return target;
+  const grant = isWithin(root, target) ? undefined : workspaceGrants(root).find(item => isWithin(item.cwd, target));
+  const base = grant?.cwd ?? root;
+  if ((expected !== undefined && (grant?.id ?? null) !== expected) ||
+      (!grant && path.isAbsolute(relative)) || !path.relative(base, target) || !isWithin(base, target)
+      || !fileService.isPathSafe(target, base)
+      || pathHitsAny(target, protectedControlPaths(root), root)) throw new Error("文件不在可操作的项目范围内");
+  return { target, base, workspaceId: grant?.id };
+}
+
+function targetFor(root: string, file: StoredFile) {
+  return locate(root, file.path, file.workspaceId ?? null).target;
 }
 
 /** A snapshot is usable only when it is a bounded UTF-8 ordinary file. */
-function snapshot(root: string, relative: string): Version | null {
-  const target = targetFor(root, relative);
+function snapshot(root: string, relative: string, expected?: string | null): Version | null {
+  const { target, base } = locate(root, relative, expected);
   const named = fs.lstatSync(target, { bigint: true, throwIfNoEntry: false });
   if (!named) return null;
   if (!named.isFile() || named.nlink !== 1n || named.size > BigInt(MAX_FILE_BYTES)) throw new Error("文件无法安全记录");
   const real = fs.realpathSync.native(target);
-  const rootReal = fs.realpathSync.native(root);
+  const rootReal = fs.realpathSync.native(base);
   const relativeReal = path.relative(rootReal, real);
   if (!relativeReal || relativeReal === ".." || relativeReal.startsWith(`..${path.sep}`) || path.isAbsolute(relativeReal)) {
     throw new Error("文件不在项目内");
@@ -143,7 +153,8 @@ export class TurnFileChangeRun {
 
   observe(file: string, expectedAfter?: string, verify?: (before: Version | null, after: Version | null) => boolean, unsafeRestore = false): ((succeeded?: boolean) => void) | undefined {
     const relative = path.relative(this.root, path.resolve(file));
-    try { targetFor(this.root, relative); } catch { return; }
+    let workspaceId: string | undefined;
+    try { workspaceId = locate(this.root, relative).workspaceId; } catch { return; }
     const before = trySnapshot(this.root, relative);
     const key = path.resolve(this.root, relative);
     const operation = { ambiguous: false };
@@ -172,7 +183,7 @@ export class TurnFileChangeRun {
       if (this.bytes - previousBytes + nextBytes > MAX_TURN_BYTES) unavailable = true;
       this.bytes += (unavailable ? 0 : nextBytes) - previousBytes;
       this.files.set(relative, unavailable ? { path: relative, unavailable: true } : {
-        path: relative, before: first, after,
+        path: relative, workspaceId, before: first, after,
         ...(unsafeRestore || previous?.unsafeRestore || (!!verify && succeeded === false) ? { unsafeRestore: true } : {}),
       });
     };
@@ -190,7 +201,7 @@ export class TurnFileChangeRun {
     for (const value of captured) {
       try {
         const item = await makeStoredFile(value, MAX_TURN_PATCH_BYTES - diffBytes);
-        files.push(item.file);
+        files.push(value.workspaceId ? { ...item.file, workspaceId: value.workspaceId } : item.file);
         diffBytes += item.bytes;
       } catch {
         files.push({ path: value.path, added: null, removed: null, unavailable: true });
@@ -220,7 +231,7 @@ export class TurnFileChangeRun {
       const previous = this.files.get(relative);
       let merged = incoming;
       if (previous) {
-        if (previous.unavailable || incoming.unavailable) merged = { path: relative, unavailable: true };
+        if (previous.unavailable || incoming.unavailable || previous.workspaceId !== incoming.workspaceId) merged = { path: relative, unavailable: true };
         else if (sameVersion(previous.after, incoming.before)) {
           merged = { path: relative, before: previous.before, after: incoming.after,
             ...(previous.unsafeRestore || incoming.unsafeRestore ? { unsafeRestore: true } : {}) };
@@ -234,7 +245,7 @@ export class TurnFileChangeRun {
       const nextBytes = this.bytes - size(previous) + size(merged);
       if (nextBytes > MAX_TURN_BYTES) merged = { path: relative, unavailable: true };
       this.bytes = this.bytes - size(previous) + size(merged);
-      this.files.set(relative, merged);
+      this.files.set(relative, { ...merged, workspaceId: incoming.workspaceId });
     }
   }
 
@@ -434,6 +445,10 @@ function storedTurns(manager: Manager, root?: string, id?: string): TurnChangeIt
       }
     }
   }
+  if (root) for (const item of result.values()) for (const file of item.turn.files) {
+    if (!file.workspaceId) continue;
+    try { targetFor(root, file); } catch { item.uncertain.add(file.path); }
+  }
   for (const item of result.values()) for (const [filePath, { state: next, phase }] of item.journal) {
     if (phase === "committed") { item.states.set(filePath, next); continue; }
     const file = item.turn.files.find(value => value.path === filePath);
@@ -477,7 +492,7 @@ export async function applyTurnFileChanges(manager: Manager, root: string, id: s
   const lock = async (index: number, operation: () => Promise<void>): Promise<void> => {
     if (index === ordered.length) return operation();
     const file = ordered[index]!;
-    await queue(targetFor(root, file.path), () => lock(index + 1, operation));
+    await queue(targetFor(root, file), () => lock(index + 1, operation));
   };
   await lock(0, async () => {
     check();
@@ -492,7 +507,7 @@ export async function applyTurnFileChanges(manager: Manager, root: string, id: s
     for (const file of ordered) {
       const expected = action === "undo" ? file.after : file.before;
       const desired = action === "undo" ? file.before : file.after;
-      const current = snapshot(root, file.path);
+      const current = snapshot(root, file.path, file.workspaceId ?? null);
       if (!matchesVersion(current, expected)) throw new Error(`文件已被修改，无法安全操作：${file.path}`);
       if (desired) {
         const patch = action === "undo" ? reversePatch(file.patch!) : file.patch!;
@@ -503,10 +518,10 @@ export async function applyTurnFileChanges(manager: Manager, root: string, id: s
     }
     for (const file of ordered) {
       check();
-      const target = targetFor(root, file.path);
+      const target = targetFor(root, file);
       const expected = action === "undo" ? file.after : file.before;
       const desired = action === "undo" ? file.before : file.after;
-      if (!matchesVersion(snapshot(root, file.path), expected)) throw new Error(`文件已被修改，无法安全操作：${file.path}`);
+      if (!matchesVersion(snapshot(root, file.path, file.workspaceId ?? null), expected)) throw new Error(`文件已被修改，无法安全操作：${file.path}`);
       saveState(file.path, "pending");
       if (desired === null) {
         fs.unlinkSync(target);
@@ -518,7 +533,7 @@ export async function applyTurnFileChanges(manager: Manager, root: string, id: s
           const stage = path.join(path.dirname(target), `.easymint-change-${randomUUID()}`);
           try {
             fs.writeFileSync(stage, restored.get(file.path)!, { encoding: "utf8", flag: "wx", mode: desired.mode });
-            if (!matchesVersion(snapshot(root, file.path), expected)) throw new Error(`文件已被修改，无法安全操作：${file.path}`);
+            if (!matchesVersion(snapshot(root, file.path, file.workspaceId ?? null), expected)) throw new Error(`文件已被修改，无法安全操作：${file.path}`);
             fs.renameSync(stage, target);
           } finally { fs.rmSync(stage, { force: true }); }
         }

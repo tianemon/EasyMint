@@ -10,21 +10,26 @@ import { canonicalPolicyPath, isWithin } from "./permission/access-policy";
 export function saveDelivery(inputs: MintBotInputs, owner:string, version:number, root:ProjectDirectory,
     relative:string, action:"create"|"append", content:string, privateCreate = false, privateBase?: {identity:string;sha256:string}) {
   const target = checkedFile(root, relative, true);
-  return inputs.saveFile(owner,version,target,action,content,() => writeTextFile(root,relative,action,content,privateBase),error => error instanceof FileNotWrittenError,privateCreate);
+  return inputs.saveFile(owner,version,target,action,content,
+    () => writeTextFile(root,relative,action,content,{privateCreate,privateBase}),
+    error => error instanceof FileNotWrittenError,privateCreate);
 }
 
 export async function createBotFileTool(options: {
   owner: string; inputs: MintBotInputs;
-  mode?: "foreground" | "scheduled" | "blocked";
+  mode?: "foreground" | "scheduled" | "private" | "blocked";
   pairedHost?:boolean;
+  pairedHostDescription?:boolean;
   project(name?:string): Promise<ProjectDirectory>;
   writable(project: ProjectDirectory | undefined, target: string, privateDelivery: boolean): void;
 }) {
   const define = await getDefineToolFn();
   return define({
     name:"save_file", label:"保存文件", executionMode:"sequential",
-    description:options.pairedHost?"在 MiBo 主机制作聊天附件时，新建小型文本文件并返回 fileId；请显式传 destination=host、文件名和内容，再用 send_file 交付。配对电脑文件用 device_exec 保存。":"新建笔记、报告或向已授权的主机文档追加。主机项目文件传 project 与相对路径。已授权的定时回合只能在主机的聊天附件目录新建相对路径文件，再用 send_file 交付，不可追加或写项目目录。以实际回执为准。",
-    parameters:{type:"object",properties:{action:{type:"string",enum:["create","append"]},project:{type:"string"},path:{type:"string"},content:{type:"string"},
+    description:"在 MiBo 主机用相对路径新建 UTF-8 聊天附件，保留指定文件名和后缀（如 .svg、.html、.json）。可追加到已核验的本对话私有文件。回执包含 id 与主机路径，保存本身不会发送文件。" +
+      (options.pairedHost || options.pairedHostDescription ? "配对模式下仅支持主机附件，需传 destination=host。"
+        : "主机项目文件传 project 与相对路径。已授权的定时回合只能在主机聊天附件目录新建文件。"),
+    parameters:{type:"object",properties:{action:{type:"string",enum:["create","append"]},project:{type:"string"},path:{type:"string"},content:{description:"要新建或追加的 UTF-8 正文",type:"string"},
       destination:{type:"string",enum:["host"]}},required:["action","path","content"],additionalProperties:false},
     async execute(callId,raw,signal) {
       const input=z.object({action:z.enum(["create","append"]),project:z.string().min(1).optional(),path:z.string().trim().min(1).max(1024),content:z.string().min(1),
@@ -34,6 +39,7 @@ export async function createBotFileTool(options: {
       const append = input.action === "append";
       const absolute = path.isAbsolute(input.path) || /^~[/\\]/u.test(input.path);
       signal?.throwIfAborted();
+      if(options.mode==="private"&&(absolute||input.project||/^(?:[a-z]:|[/\\])/iu.test(input.path)))throw Error("需要私有附件的相对路径。");
       if(options.mode==="blocked")throw new Error("这个后台回报没有新建或改写文件的授权。");
       if(options.mode==="scheduled"&&(append||absolute||input.project||/^(?:[a-z]:|[/\\])/iu.test(input.path)))
         throw new Error("定时交付只能在主机聊天附件目录新建相对路径文件。");

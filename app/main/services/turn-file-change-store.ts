@@ -21,6 +21,7 @@ const gzipPatch = promisify(gzip);
 
 export interface StoredVersion { hash: string; mode: number }
 export interface StoredFile {
+  workspaceId?: string;
   path: string;
   before?: StoredVersion | null;
   after?: StoredVersion | null;
@@ -230,6 +231,11 @@ export function restoreTransferredTurnChange(sessionFile: string, name: string, 
       ...version, mode: (version.mode & 0o200 ? 0o666 : 0o444) & receiverModeMask,
     };
     const files = turn.files.map(({ patch: _patch, ...file }) => {
+      // Workspace grants are local to this installation. Preserve the diff only.
+      if (file.workspaceId) {
+        paths.set(file.path, file.path);
+        return { ...file, unavailable: true };
+      }
       const portable = sourceWindows ? file.path.replaceAll("\\", "/") : file.path;
       const pathDialect = sourceWindows ? path.win32 : path.posix;
       if (!portable || pathDialect.parse(file.path).root || portable.split("/").some(part => !part || part === "." || part === "..")) {

@@ -33,7 +33,6 @@ const setup = (name: string) => {
     baseUrl: "https://" + name + ".invalid/v1",
   };
   return {
-    imageEnabled: true,
     customImages: [endpoint],
     imageModel: { provider: endpoint.id, model: endpoint.model },
     imagePrompts: [{ id: "style", title: "风格", prompt: name, isDefault: true }],
@@ -41,7 +40,7 @@ const setup = (name: string) => {
 };
 it("keeps MiBo independent and never activates a previous desktop binding", async () => {
   const { main, host } = fixture();
-  await (await getNativeConfig(main)).setNativeAi(setup("mint"));
+  await (await getNativeConfig(main)).setNativeAi({ ...setup("mint"), imageEnabled: true });
   const cfg = miBoImageSettings(host, true);
   const save = (input: unknown) => cfg.save(input, () => true);
   await expect(cfg.save({ source: "easymint", enabled: true }, () => false)).rejects.toThrow("管理权限");
@@ -49,7 +48,7 @@ it("keeps MiBo independent and never activates a previous desktop binding", asyn
   await expect(save({ source: "easymint", enabled: true })).rejects.toThrow();
   await save({ source: "own", enabled: true });
   expect(cfg.current()).toBeUndefined();
-  const { imageEnabled, ...changes } = setup("bot");
+  const changes = setup("bot");
   await save({ base: (await cfg.read()).nativeAi, changes });
   const read = await cfg.read();
   expect(JSON.stringify(read)).not.toMatch(/key-(mint|bot)/);
@@ -87,7 +86,7 @@ it("uses the real provider adapter for private attachments and follow-up edits w
   const save = (input: unknown) => cfg.save(input, () => true);
   await expect(save({ enabled: true, source: "easymint" })).rejects.toThrow();
   await save({ source: "own", enabled: true });
-  const { imageEnabled, ...changes } = setup("bot");
+  const changes = setup("bot");
   await save({ base: (await cfg.read()).nativeAi, changes });
   const png = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jRZkAAAAASUVORK5CYII=";
   const image = uploadedAttachment({

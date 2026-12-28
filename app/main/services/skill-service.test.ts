@@ -1,4 +1,4 @@
-import { describe, expect, it, vi } from "vitest";
+import { describe, expect, it, onTestFinished, vi } from "vitest";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -30,8 +30,14 @@ it("keeps retired panel instructions out of the active Pi skill catalog", async 
     const {scanSkills, mergeIntoPiSkills} = await import("./skill-service");
     const builtins = scanSkills().filter(s => s.source === "builtin");
     const catalog = mergeIntoPiSkills(undefined, []);
+    const direct = mergeIntoPiSkills(undefined, []).map(skill => skill.name);
+    expect(direct.filter(name => name === "creation-guide" || name.startsWith("creation-flow-"))).toEqual([]);
+    expect(direct).toContain("ui-ux-pro-max");
     const activeNames = catalog.map(s => s.name);
-    expect(activeNames).toEqual(expect.arrayContaining(["easymint-guide","mibo-setup","ui-aesthetic","creation-guide"]));
+    expect(activeNames).toContain("ui-aesthetic");
+    expect(activeNames).not.toContain("mibo-setup");
+    expect(activeNames).not.toContain("easymint-guide");
+    expect(mergeIntoPiSkills(undefined, [], true).filter(row => row.name.startsWith("creation-"))).toHaveLength(6);
     for (const retired of ["ui-sync","project-run"]) expect(activeNames).not.toContain(retired);
     for (const skill of builtins) {
       const body = readFileSync(path.join(skill.path,"SKILL.md"),"utf8");
@@ -165,6 +171,7 @@ function mkExternalSkill(root: string, platform: "claude" | "codex" | "pi"): str
 describe("readSkill 外部生态标注", () => {
   it("项目级外部目录(claude/codex/pi)与列表侧一致标 imported", () => {
     const root = mkdtempSync(path.join(os.tmpdir(), "em-readskill-"));
+    onTestFinished(() => rmSync(root, {recursive:true,force:true}));
     for (const platform of ["claude", "codex", "pi"] as const) {
       const d = readSkill(mkExternalSkill(root, platform));
       expect(d?.source).toBe("imported");

@@ -184,7 +184,7 @@ describe("pi-native configuration", () => {
     expect(repo.getDefaultModel()?.provider).toBe(one.id);
     expect(repo.getDefaultModel()?.baseUrl).toBe(one.baseUrl);
     const providers=repo.view().apiProviders;providers.current=two.id;
-    await repo.saveProviders(providers);
+    await repo.saveProviders(providers, true);
     expect(repo.view().apiProviders.current).toBe(two.id);
     expect(repo.getDefaultModel()?.provider).toBe(two.id);
     expect(repo.getDefaultModel()?.id).toBe("shared");
@@ -194,6 +194,69 @@ describe("pi-native configuration", () => {
 
 
 
+
+  it.each(["missing-model", "missing-auth"])("rejects explicit activation of an old provider with %s without changing settings or sessions", async (failure) => {
+    const { dir, store, file } = fixture();
+    const target = custom.id;
+    atomicWrite(file("models"), encode({providers: {
+      [target]: {api:custom.apiType, baseUrl:custom.baseUrl, models:[{id:custom.model, contextWindow:100000, maxTokens:8000}]},
+    }}));
+    atomicWrite(file("auth"), encode({
+      openai:{type:"api_key",key:"fixture"},
+      ...(failure === "missing-model" ? {[target]:{type:"api_key",key:"fixture"}} : {}),
+    }));
+    // Reproduce the old saved default pointing at an unavailable local model/provider.
+    atomicWrite(file("settings"), encode({defaultProvider:target,defaultModel:failure === "missing-model" ? "retired-model" : custom.model}));
+    const repo = await NativeConfig.create(store);
+    await repo.getRuntime();
+    expect(repo.getDefaultModel()?.provider).toBe("openai");
+    const data = repo.view().apiProviders;
+    expect(data.current).toBe("openai");
+    expect(data.configs[target]?.model).toBe(failure === "missing-model" ? "retired-model" : custom.model);
+    const cache = path.join(dir,"session-cache");
+    fs.mkdirSync(cache,{recursive:true});
+    const session = path.join(cache,"dormant.json");
+    atomicWrite(session,encode({model:repo.getDefaultModel()!.id,permissionMode:"readonly",thinkingLevel:"high"}));
+    const paths = [...Object.values(repo.files),session];
+    const snapshot = () => paths.map(p => fs.existsSync(p) ? fs.readFileSync(p,"utf8") : null);
+    const original = snapshot();
+    await expect(repo.saveProviders({...data,current:target},true)).rejects.toThrow("无法启用该供应商");
+    expect(snapshot()).toEqual(original);
+    expect(repo.view().apiProviders.current).toBe("openai");
+    expect(repo.getDefaultModel()?.provider).toBe("openai");
+
+    // Repair the old configuration through normal editing, then the same ID can be activated.
+    const current = repo.view().apiProviders;
+    current.configs[target] = {...current.configs[target]!,model:custom.model,apiKey:"fixture"};
+    await repo.saveProviders(current);
+    expect(repo.view().apiProviders.configs[target]?.model).toBe(custom.model);
+    // Restoring credentials may automatically restore the previously saved default.
+    // Explicitly switch away and back to also exercise the real session reset path.
+    await repo.saveProviders({...repo.view().apiProviders,current:"openai"},true);
+    await repo.saveProviders({...repo.view().apiProviders,current:target},true);
+    expect(repo.getDefaultModel()?.provider).toBe(target);
+    expect(repo.getDefaultModel()?.id).toBe(custom.model);
+    expect(read(session).model).toBe(custom.model);
+  },60000);
+
+  it("explicit activation preserves the built-in and OAuth provider paths", async () => {
+    const {store,file} = fixture();
+    atomicWrite(file("auth"),encode({
+      openai:{type:"api_key",key:"fixture"},
+      deepseek:{type:"api_key",key:"fixture"},
+      "openai-codex":{type:"oauth",access:"fixture",refresh:"fixture",expires:Date.now()+60000},
+    }));
+    const repo = await NativeConfig.create(store);
+    await repo.getRuntime();
+    for (const target of ["deepseek","openai-codex","openai"]) {
+      const data = repo.view().apiProviders;
+      expect(data.configs[target]?.model).toBeTruthy();
+      await repo.saveProviders({...data,current:target},true);
+      expect(repo.getDefaultModel()?.provider).toBe(target);
+      expect(repo.getDefaultModel()?.id).toBe(data.configs[target]!.model);
+      expect(read(file("settings"))).toMatchObject({defaultProvider:target,defaultModel:data.configs[target]!.model});
+    }
+  },60000);
 
   it("persists native AI routing without copying virtual models into models.json", async () => {
     const { store, file } = fixture();

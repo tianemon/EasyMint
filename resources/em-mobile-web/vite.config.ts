@@ -48,7 +48,9 @@ export default defineConfig({
     },
   },
   worker: { format: 'es' },
-  resolve: { alias },
+  // Shared desktop sources import KaTeX from outside this package. The release
+  // Web job installs only this package, so resolve it from the Web root.
+  resolve: { alias, dedupe: ['katex'] },
   server: { host: true },
   // 便于静态托管校验：dev 时 index.html 也用相对入口。
   root: here,

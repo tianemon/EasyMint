@@ -12,6 +12,7 @@ interface ToolPolicy {
   event?:boolean;
 }
 const policy:Readonly<Record<string,ToolPolicy>>={
+  em_project:{project:true},
   project_session_read:{capability:"project-read",project:true},
   project_memory_read:{capability:"project-read",project:true},
   local_environment:{capability:"project-read",project:true},
@@ -20,7 +21,7 @@ const policy:Readonly<Record<string,ToolPolicy>>={
   follow_project_session:{capability:"project-work",project:true},
   dispatch_agent:{capability:"dispatch",project:true},
   request_project_access:{project:true},
-  update_task:{project:true},
+
   wait_for_task_reports:{project:true},
   web_search:{capability:"web"},
   web_fetch:{capability:"web"},
@@ -73,7 +74,7 @@ export function miBoModuleTools(hostRuntime: MiBoHostRuntime, directory?: MiBoDe
   const requestProjectAccess = directory?.requestProjectAccess;
   if (requestProjectAccess) tools.push({
     name: "request_project_access", label: "申请管理本机项目", executionMode: "sequential",
-    description: "在目标设备的 EasyMint 申请开启「操作项目」。这是设备级权限，允许管理该设备在 EasyMint 登记的项目。省略设备时使用本轮发起设备。按回执确认后再查找本次要处理的项目。",
+    description: "在目标设备的 EasyMint 申请开启「操作项目」。这是设备级权限，允许管理该设备在 EasyMint 登记的项目。省略设备时使用本轮发起设备。返回设备的授权结果。",
     parameters: { type: "object", properties: {
       deviceId: { type: "string", description: "用户指明的目标设备 ID，使用设备目录中的 ID。" },
     }, additionalProperties: false },
@@ -108,6 +109,7 @@ type MainToolSet={
   handbook:ToolDefinition;
   note:ToolDefinition;
   connection?:ToolDefinition;
+  platforms?:ToolDefinition[];
 };
 
 interface MainToolScope {
@@ -115,6 +117,7 @@ interface MainToolScope {
   clientId?:string;
   review?:{automatic:boolean;canNote:boolean};
   userTurn:boolean;
+  unbound?:boolean;
   taskEvent:boolean;
   restrictedEvent:boolean;
   recheck?:string;
@@ -125,34 +128,43 @@ interface MainToolScope {
 }
 
 /** The only assembly point for MiBo's main conversation. Keep order stable.
- * Channel notifications and workers have separate, strictly scoped interfaces. */
+ * Source-specific authority affects execution, not the declarations sent to Pi. */
 export function assembleMiBoMainTools(parts:MainToolSet,scope:MainToolScope):ToolDefinition[]{
   const {host,enabled,canUseProjects}=scope;
   const note=scope.review?.canNote?parts.note:unavailable(parts.note);
-  if(scope.review?.automatic)return [note];
+  const reviewDelivery=(parts.platforms??[]).filter(t=>t.name==="mibo_owner_delivery");
+  if(scope.review?.automatic)return [note,...reviewDelivery];
   const main=[
     ...parts.core,parts.topic,...parts.projects,...parts.images,...parts.web,parts.pasted,
     ...parts.memory,...parts.schedules,...(parts.followUp?[parts.followUp]:[]),...parts.actions,
   ].map(scope.bind);
   const modules=host?miBoModuleTools(host.hostRuntime,host.devices,scope.clientId):[];
+  // A host-wide switch removes its tools on the next session assembly.
+  // Per-device authority stays at execution, so changing channels keeps the same catalog.
+  const capabilityOf = (name: string) => policy[name]?.capability ?? (name.startsWith("schedule_") ? "schedule" : undefined);
+  const switchedOff = (name: string) => {
+    if (!host) return false;
+    if (name === "request_project_access") return !enabled("project-read") && !enabled("project-work");
+    const capability = capabilityOf(name);
+    return !!capability && !enabled(capability);
+  };
   const active=[
     ...main.map(tool=>scope.restrictedEvent&&!policy[tool.name]?.event&&tool.name!==scope.recheck?unavailable(tool):tool),
-    ...modules.map(tool=>scope.taskEvent?unavailable(tool):tool),
+    ...modules.map(tool=>scope.taskEvent||scope.unbound?unavailable(tool):tool),
     ...parts.candidates,...parts.pet,
-  ].map(tool=>{
+  ].filter(tool=>!switchedOff(tool.name)).map(tool=>{
     const rule=policy[tool.name];
-    const capability=rule?.capability??(tool.name.startsWith("schedule_")?"schedule":undefined);
+    const capability=capabilityOf(tool.name);
     if(!scope.hasRequest&&rule?.request)return unavailable(tool);
     if(!host||(!capability&&!rule?.project))return tool;
     const denial=()=>{
+      if(scope.unbound&&rule?.project&&capability!=="schedule")return "本轮没有配对设备的项目授权。";
       if(rule?.project&&!canUseProjects())return "当前设备仅获准聊天。";
-      if((capability&&!enabled(capability))||
-         (tool.name==="request_project_access"&&!enabled("project-read")&&!enabled("project-work")))
-        return "此 MiBo 能力已停用。";
+      if(switchedOff(tool.name)) return "此 MiBo 能力已停用。";
     };
     const initialDenial=denial();
     const description=tool.name==="project_session_read"
-      ?tool.description+" 目录包含获准的已连接 EM 设备。读取和代发时使用目录给出的完整项目 ID。"
+      ?tool.description+" 目录包含已授权的在线设备，跨设备定位用完整项目 ID。"
       :tool.description;
     return {...tool,description,async execute(...args:Parameters<ToolDefinition["execute"]>){
       const blocked=initialDenial??denial();
@@ -161,8 +173,8 @@ export function assembleMiBoMainTools(parts:MainToolSet,scope:MainToolScope):Too
     }};
   });
   const catalog=[...active,scope.userTurn?parts.handbook:unavailable(parts.handbook)];
-  const tools=scope.review ? [...catalog.map(unavailable),note] : [
-    ...catalog,...(enabled("follow-up")?[note]:[]),...(parts.connection?[parts.connection]:[]),
+  const tools=scope.review ? [...catalog.map(unavailable),note,...reviewDelivery] : [
+    ...catalog,...(enabled("follow-up")?[note]:[]),...(parts.connection?[parts.connection]:[]),...(parts.platforms??[]),
   ];
   const names=new Set<string>();
   for(const tool of tools){

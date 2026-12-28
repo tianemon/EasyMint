@@ -481,3 +481,50 @@ it("lists every owned schedule and selects its history by count, interval or run
   expect((await read({id,from:new Date(runs[3].scheduledAt).toISOString(),until:new Date(runs[1].scheduledAt).toISOString()})).runs).toEqual(runs.slice(2));
   expect(service.readRuns(id,"foreign",{})).toBeUndefined();
 });
+
+it("keeps a MiBo destination fixed on partial edits, replacement saves and restarts",async()=>{
+ const f=setup(),s=f.open();
+ const origin={kind:"mintbot" as const,generation:"gen",requestId:"req",agentSessionId:"original"};
+ const input=agent({newSession:false});
+ const plan=s.createForBot(input,origin,"p");
+ for(const change of [{target:{sessionId:"other"}},{sessionTarget:{...origin,agentSessionId:"other"}},{newSession:true}]){
+  expect(()=>s.patch(plan.id,change,"gen",plan.revision)).toThrow();
+ }
+ expect(()=>s.save({...input,newSession:true},plan)).toThrow();
+ expect(()=>s.save(input,plan,{...origin,agentSessionId:"other"})).toThrow();
+ expect(s.read(plan.id,"gen")?.task).toEqual(plan);
+ const edit=s.patch(plan.id,{title:"新标题",instructions:"新工作",schedule:{time:"14:30"}},"gen",plan.revision);
+ await s.close();
+ expect(f.open().read(plan.id,"gen")?.task).toMatchObject({title:"新标题",instructions:"新工作",sessionTarget:origin,revision:edit.task.revision});
+});
+
+it("keeps the 1.11.1 MiBo workspace after edit and restart, separate from new plans", async () => {
+  const f = setup();
+  const origin = { kind: "mintbot", generation: "current", requestId: "origin" } as const;
+  const input = agent({ newSession: true });
+  // 1.11.1 wrote the same bound workspace as the desktop independent runner.
+  const old = f.open();
+  const legacy = old.createForBot(input, origin, "old");
+  await old.close();
+  const service = new ScheduledTasks({ ...f, owner: "mibo" });
+  services.push(service);
+  service.save({ ...input, title: "旧计划改名" }, legacy);
+  const fresh = service.createForBot(input, origin, "fresh");
+  await service.close();
+  f.execute.mockImplementation(async (task, run, validate) => {
+    if (!task.sessionTarget) validate();
+    run.started();
+    return { text: "secret: false" };
+  });
+  const reopened = new ScheduledTasks({ ...f, owner: "mibo" });
+  services.push(reopened);
+  reopened.start();
+  await vi.advanceTimersByTimeAsync(1000);
+  expect(f.execute.mock.calls.find(([t]) => t.id === legacy.id)?.[0]).toMatchObject({ sessionTarget: undefined });
+  expect(f.execute.mock.calls.find(([t]) => t.id === fresh.id)?.[0].sessionTarget).toEqual(origin);
+  expect(reopened.read(legacy.id, origin.generation)?.runs[0]).toMatchObject({ state: "completed", result: "secret: false" });
+  f.workspace.mockReturnValue({ cwd: "/changed", directoryId: "different" });
+  await vi.advanceTimersByTimeAsync(DAY);
+  expect(reopened.read(legacy.id, origin.generation)?.runs[0]).toMatchObject({ state: "failed", result: expect.stringContaining("目录已变化") });
+  expect(reopened.read(fresh.id, origin.generation)?.runs[0].state).toBe("completed");
+});

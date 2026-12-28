@@ -7,7 +7,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import type { BotAnswer } from "./answer";
 import { ChannelStore } from "./storage";
 import { ChannelHistory } from "./history";
-import { connectionTool, noticeTools } from "./tools";
+import { connectionTool, noticeTools, platformTools } from "./tools";
 import { MiBoChannelManager } from "./manager";
 import { enterpriseTransports } from "./enterprise-transports";
 import { personalTransports } from "./personal-transports";
@@ -1064,9 +1064,23 @@ describe("bound owner inbox", () => {
     const incoming = direct("long-tool-input");
     await qq.mock.lastCall![0].receive(incoming);
     const job = manager.claim()!;
-    const text = "合规长回复。".repeat(2200) + "\n收尾";
+    const text = "合规长回复。".repeat(2200) + "\npassword: string\n收尾";
     const deliver = noticeTools(job,signal);
+    const state=async(binding=deliver)=>{
+      const tool=binding.tools.find(t=>t.name==="mibo_channel_reply")!;
+      const part=(await tool.execute("status",{action:"status"},signal,undefined,{} as never)).content[0];
+      if(part.type!=="text")throw Error("expected reply status");
+      return JSON.parse(part.text);
+    };
+    expect(await state()).toMatchObject({available:true,attempted:false,text:true,attachment:true});
+    const textOnly=noticeTools({...job,fileReplies:false},signal);
+    expect(await state(textOnly)).toMatchObject({text:true,attachment:false});
+    await expect(textOnly.file({name:"账单.csv",bytes:Buffer.from("test")})).rejects.toThrow(/文件/);
+    expect(textOnly.attempted()).toBe(false);
+    expect(deliver.attempted()).toBe(false);
+    expect(incoming.reply).not.toHaveBeenCalled();
     await deliver.reply(text);
+    expect(await state()).toMatchObject({available:false,attempted:true,complete:true});
     expect(deliver.complete()).toBe(true);
     expect(incoming.reply).toHaveBeenCalledExactlyOnceWith(text,expect.any(AbortSignal));
     expect(manager.toolAccess("qq",owner,"history","",1)).toMatchObject([{reply:text,truncated:false}]);
@@ -1130,6 +1144,10 @@ it("MCP rejects model-supplied approval or recipient; links require a live manag
   await expect(invoke(tools.tools[0]!,{ channel:"weixin" })).rejects.toThrow();
   expect(dm.reply).not.toHaveBeenCalled();
   expect(tools.attempted()).toBe(false);
+  const qqTool=platformTools(manager,"desktop",()=>authorized).find(t=>t.name==="qq")!;
+  await expect(invoke(qqTool,{channel:"weixin",action:"status"})).rejects.toThrow();
+  expect(JSON.stringify(await invoke(qqTool,{action:"status"}))).toContain("qq");
+  expect(JSON.stringify(await invoke(qqTool,{action:"history",limit:25}))).toContain("mcp");
   const request = { channel:"qq",action:"request_clear" };
   await expect(invoke(admin,{ ...request,confirmed:true })).rejects.toThrow();
   const link = JSON.stringify(await invoke(admin,request));
@@ -1138,6 +1156,7 @@ it("MCP rejects model-supplied approval or recipient; links require a live manag
   expect(manager.read(owner).channels[0]?.historyCount).toBe(1);
   authorized = false;
   await expect(invoke(admin,{ channel:"qq",action:"history" })).rejects.toThrow();
+  await expect(invoke(qqTool,{action:"history"})).rejects.toThrow();
   await invoke(tools.tools[1]!,{ action:"note" });
   job.finish(tools.complete());
   expect(dm.reply).not.toHaveBeenCalled();
@@ -1384,5 +1403,80 @@ it.each([...personalTransports,...enterpriseTransports])("$name: only verified o
   const job=manager.claim()!;
   expect(job.notice.text).toBe("text-mine");
   job.finish(true);
+  expect(manager.claim()).toBeUndefined();
+});
+
+it("binds proactive delivery to the live owner, persists receipts and never guesses a passive route", async()=>{
+  const {manager,weixin,create}=fixture();
+  const send=vi.fn(async(_owner:string,_text:string)=>{});
+  weixin.mockImplementation(options=>{
+    options.registerOwnerSend?.(send);
+    options.status("connected");
+    return new Promise<void>(done=>options.signal.addEventListener("abort",()=>done(),{once:true}));
+  });
+  manager.save({...draft,ownerSenderId:"alice"},owner);
+  const cfg={...loginRequest,id:"weixin",enabled:true,ownerSenderId:"alice",allowedSenders:["alice"],values:{botToken:"private-token"}};
+  manager.save(cfg,owner);
+  const routes=manager.ownerRoutes();
+  expect(routes.has("qq")).toBe(false);
+  const emit=routes.get("weixin")!;
+  const signal=new AbortController().signal;
+  expect(await emit("a","文字",signal)).toMatchObject({state:"accepted"});
+  expect(send).toHaveBeenCalledWith("alice","文字",expect.any(AbortSignal),undefined);
+  await expect(emit("a","不同",signal)).rejects.toThrow(/编号/);
+  send.mockRejectedValueOnce(Error("connection lost"));
+  expect(await emit("b","投递结果不确定",signal)).toMatchObject({state:"unknown"});
+  await manager.close();
+  expect(()=>emit("c","文字",signal)).toThrow();
+  const next=create().ownerRoutes().get("weixin")!;
+  expect(await next("a","文字",signal)).toMatchObject({state:"accepted",replayed:true});
+  expect(await next("b","投递结果不确定",signal)).toMatchObject({state:"unknown",replayed:true});
+  expect(send).toHaveBeenCalledTimes(2);
+});
+
+it("reports notification preferences and device availability without sending; background text can reach the bound owner",async()=>{
+ const {ownerDeliveryTool,notificationPreferences}=await import("./owner-delivery")
+ const {manager,weixin}=fixture()
+ const send=vi.fn(async()=>{})
+ weixin.mockImplementation(options=>{
+  options.registerOwnerSend?.(send)
+  options.status("connected")
+  return new Promise<void>(done=>options.signal.addEventListener("abort",()=>done(),{once:true}))
+ })
+ manager.save({...loginRequest,id:"weixin",enabled:true,ownerSenderId:"alice",allowedSenders:["alice"],values:{botToken:"private-token"}},owner)
+ const signal=new AbortController().signal
+ const read=vi.fn(async()=>({name:"a",bytes:Buffer.from("a")}))
+ let live=true
+ const preferences=notificationPreferences("## 其他内容\n私人\n## 通知偏好\n必要时发微信\n## 家庭\n私密")
+ const tool=ownerDeliveryTool(manager,manager.ownerBindings(),read,()=>{if(!live)throw Error("expired")},signal,id=>id,()=>({onlineDevices:0,preferences}),true)
+ const run=(args:object)=>tool.execute(randomUUID(),args,signal,undefined,{} as never)
+ const value=JSON.stringify(await run({action:"status"}))
+ expect(value).toContain("必要时发微信")
+ expect(value).not.toMatch(/私密|私人/)
+ expect(value).toContain("onlineDevices")
+ expect(send).not.toHaveBeenCalled()
+ await expect(run({action:"send",channel:"weixin",fileId:"other"})).rejects.toThrow()
+ expect(read).not.toHaveBeenCalled()
+ const text="secret: false\napi_key=process.env.API_KEY"
+ await run({action:"send",channel:"weixin",text})
+ expect(send.mock.calls[0]).toContain(text)
+ expect(send).toHaveBeenCalledTimes(1)
+ live=false
+ await expect(run({action:"send",channel:"weixin",text:"迟到结果"})).rejects.toThrow(/expired/)
+ expect(send).toHaveBeenCalledTimes(1)
+})
+
+it("keeps bound owner instructions after a busy group and a burst of follow-ups",async()=>{
+  const {manager,qq,answer}=fixture();
+  manager.save({...draft,ownerSenderId:"alice"},owner);
+  const {receive}=qq.mock.lastCall![0];
+  for(let i=0;i<17;i++)await receive(roomMessage("group-"+i));
+  expect(answer).toHaveBeenCalledTimes(16);
+  for(let i=0;i<20;i++)await receive({...message("private-"+i),direct:true});
+  for(let i=0;i<20;i++){
+    const job=manager.claim();
+    expect(job?.notice.text).toBe("text-private-"+i);
+    job!.finish(true);
+  }
   expect(manager.claim()).toBeUndefined();
 });

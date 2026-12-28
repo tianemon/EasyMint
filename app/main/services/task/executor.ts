@@ -545,9 +545,9 @@ export interface DelegationRuntime {
   store: Store;
   parentSessionFile?: string;
   concurrency?: number;
-  /** 主会话当前生效的思考等级（子 Agent 兜底：模板未配时才跟随） */
+  /** 主会话当前生效的思考等级 */
   parentThinkingLevel?: string;
-  /** 主会话当前模型（子 Agent 兜底：委派/模板/子agent默认都没配时才跟随） */
+  /** 主会话当前模型，子会话继承 */
   parentModel?: string;
   /** 主会话当前模型所属供应商 */
   parentProvider?: string;

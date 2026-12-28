@@ -89,6 +89,9 @@ button.mp-name:hover,
 .mp-check:hover {
   background: var(--color-surface-hover);
 }
+.mp-panel :is(button.mp-name, button.mp-check, .settings-action):enabled:active {
+  background-color: var(--settings-pressed, var(--color-surface-hover));
+}
 .mp-check:has(input:checked) svg {
   color: var(--color-accent);
 }

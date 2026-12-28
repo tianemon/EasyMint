@@ -1,9 +1,10 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { usePageMotion } from "../../../renderer/src/components/paper/motion";
 import type { Editor } from "@tiptap/core";
 import {
   ArrowLeft,
   CheckSquare,
-  ChevronRight,
+  Share2,
   Download,
   Ellipsis,
   Folder,
@@ -13,7 +14,6 @@ import {
   NotebookPen,
   Pin,
   PinOff,
-  Plus,
   RotateCcw,
   Search,
   Send,
@@ -42,6 +42,74 @@ import {
 } from "../../../renderer/src/components/paper/common";
 import { fileNode, RichEditor, selectedText } from "./RichEditor";
 import { NoteActions } from "./NoteActions";
+import { LifeHeader, LifeDock, BackAction } from "../../../renderer/src/components/paper/Life";
+import "./notes.css";
+
+async function exportNote(
+  note: Note,
+  title: string,
+  { saveFile, port }: Pick<ReturnType<typeof usePaper>, "saveFile" | "port">,
+) {
+  const { markdown } = await import("./markdown");
+  const refs = assets(note);
+  const names = new Map(refs.map((file, i) => [file.id, "files/" + (i + 1) + "-" + safeName(file.name)]));
+  const name = safeName(title);
+  const text = (note.title ? "# " + note.title + "\n\n" : "") + markdown(note.body, names);
+  if (!refs.length) return saveFile(name + ".md", new Blob([text], { type: "text/markdown" }));
+  const JSZip = (await import("jszip")).default;
+  const zip = new JSZip();
+  zip.file(name + ".md", text);
+  for (const file of refs) zip.file(names.get(file.id)!, await fetchFile(port, file));
+  await saveFile(name + ".zip", await zip.generateAsync({ type: "blob" }));
+}
+function Cover({ asset }: { asset: AssetRef }) {
+  const { port, view } = usePaper();
+  const [source, setSource] = useState("");
+  const target = useRef<HTMLSpanElement>(null);
+  const [visible, setVisible] = useState(false);
+  useEffect(() => {
+    if (!target.current || typeof IntersectionObserver === "undefined") {
+      setVisible(true);
+      return;
+    }
+    const observer = new IntersectionObserver(
+      (entries) => {
+        if (entries.some((entry) => entry.isIntersecting)) {
+          setVisible(true);
+          observer.disconnect();
+        }
+      },
+      { rootMargin: "120px" },
+    );
+    observer.observe(target.current);
+    return () => observer.disconnect();
+  }, []);
+  const { id, mime, size, name } = asset;
+  useEffect(() => {
+    if (!visible) return;
+    let alive = true,
+      url: string | undefined;
+    void fetchFile(port, { id, mime, size, name })
+      .then((blob) => {
+        if (alive) {
+          url = URL.createObjectURL(blob);
+          setSource(url);
+        }
+      })
+      .catch(() => {
+        if (alive) setSource("");
+      });
+    return () => {
+      alive = false;
+      if (url) URL.revokeObjectURL(url);
+    };
+  }, [port, id, mime, size, name, view.connected, visible]);
+  return (
+    <span ref={target} className="life-cover">
+      {source && <img src={source} alt="" />}
+    </span>
+  );
+}
 
 function Original({ asset, close }: { asset: AssetRef; close: () => void }) {
   const { port, showError, view } = usePaper();
@@ -76,19 +144,9 @@ function Original({ asset, close }: { asset: AssetRef; close: () => void }) {
   );
 }
 
-function NoteEditor({
-  entry,
-  exit,
-  focus,
-  jump,
-}: {
-  entry: PaperItem;
-  exit: () => void;
-  focus: boolean;
-  jump?: Jump;
-}) {
+function NoteEditor({ entry, exit, focus, jump }: { entry: PaperItem; exit: () => void; focus: boolean; jump?: Jump }) {
   const { port, words: w, showError, view, saveFile } = usePaper();
-  const { value: note, current, update, failure, retry } = useDraft<Note>(entry);
+  const { value: note, current, update } = useDraft<Note>(entry);
   const [menu, setMenu] = useState<"options" | "action" | "history" | "trash">();
   const [previous, setPrevious] = useState<Revision | null>();
   const [asset, setAsset] = useState<AssetRef>();
@@ -119,22 +177,11 @@ function NoteEditor({
       showError(error);
     }
   }
-  async function download() {
-    const { markdown } = await import("./markdown");
-    const refs = assets(note);
-    const names = new Map(refs.map((file, i) => [file.id, "files/" + (i + 1) + "-" + safeName(file.name)]));
-    const name = safeName(title);
-    const text = (note.title ? "# " + note.title + "\n\n" : "") + markdown(note.body, names);
-    if (!refs.length) return saveFile(name + ".md", new Blob([text], { type: "text/markdown" }));
-    const JSZip = (await import("jszip")).default;
-    const zip = new JSZip();
-    zip.file(name + ".md", text);
-    for (const file of refs) zip.file(names.get(file.id)!, await fetchFile(port, file));
-    await saveFile(name + ".zip", await zip.generateAsync({ type: "blob" }));
-  }
+  const download = () => exportNote(note, title, { saveFile, port });
   return (
     <section className="pp-editor">
       <div className="pp-row pp-nav">
+        <BackAction />
         <Sync item={entry} />
         <div className="pp-grow" />
         <Btn
@@ -157,11 +204,6 @@ function NoteEditor({
         </Btn>
         <Btn icon={Ellipsis} label={w.organize} onClick={options} quiet />
       </div>
-      {failure && (
-        <Btn label={w.retry} onClick={retry}>
-          {w.unsaved}
-        </Btn>
-      )}
       <input
         className="pp-title"
         aria-label={w.title}
@@ -275,11 +317,17 @@ function NoteEditor({
 }
 
 export function Notes({ jump }: { jump?: Jump }) {
-  const { port, view, words: w, showError } = usePaper();
+  const { port, view, words: w, showError, saveFile } = usePaper();
+  const transition = usePageMotion();
+  const list = useRef<HTMLDivElement>(null);
+  const overview = useRef<{ scroll: number; id: string } | null>(null);
   const [id, setId] = useState(jump?.id);
   const [newId, setNewId] = useState("");
   const [query, setQuery] = useState("");
   const [filter, setFilter] = useState(false);
+  const [searching, setSearching] = useState(false);
+  const [sharing, setSharing] = useState(false);
+  const [exporting, setExporting] = useState(false);
   const [folder, setFolder] = useState("all");
   const [tag, setTag] = useState("");
   const [todo, setTodo] = useState(false);
@@ -289,6 +337,17 @@ export function Notes({ jump }: { jump?: Jump }) {
   const folders = view.items.filter((item) => item.doc.kind === "folder" && !item.doc.trashed);
   const validFolder = (value?: string) => (folders.some((i) => i.id === value) ? value : "");
   const current = view.items.find((i) => i.id === id && i.doc.kind === "note" && !i.doc.trashed);
+  useLayoutEffect(() => {
+    if (!list.current || !overview.current) return;
+    const { id: opened, scroll } = overview.current;
+    const card = list.current.querySelector<HTMLElement>(`[data-note-id="${CSS.escape(opened)}"]`);
+    if (current) card?.scrollIntoView({ block: "nearest" });
+    else {
+      list.current.scrollTop = scroll;
+      card?.focus({ preventScroll: true });
+      overview.current = null;
+    }
+  }, [current?.id]);
   const tagList = useMemo(
     () =>
       Array.from(
@@ -301,10 +360,12 @@ export function Notes({ jump }: { jump?: Jump }) {
   const search = query.trim().toLowerCase();
   const notes = view.items
     .flatMap((item) => {
-      const n = item.doc;
+      const draft = item.draft?.doc;
+      const n = draft?.kind === "note" && !draft.trashed && !item.doc.trashed ? draft : item.doc;
       if (n.kind !== "note" || !!n.trashed !== trash) return [];
       const content = plain(n.body);
-      const open = tasks(n.body).filter((t) => !t.checked).length;
+      const checklist = tasks(n.body);
+      const open = checklist.filter((t) => !t.checked).length;
       if (
         (!trash &&
           ((folder !== "all" && validFolder(n.folder) !== folder) ||
@@ -313,7 +374,7 @@ export function Notes({ jump }: { jump?: Jump }) {
         (search && ![n.title, content, ...(n.tags ?? [])].join(" ").toLowerCase().includes(search))
       )
         return [];
-      return [{ item, open, content }];
+      return [{ item, note: n, open, total: checklist.length, content }];
     })
     .sort((a, b) => Number(!!b.item.doc.pinned) - Number(!!a.item.doc.pinned) || b.item.modified - a.item.modified);
   const exit = () => {
@@ -322,7 +383,16 @@ export function Notes({ jump }: { jump?: Jump }) {
   };
   useBack(() => {
     if (id) {
-      exit();
+      transition(".pp-editor", exit, `[data-note-id="${CSS.escape(id)}"]`, true);
+      return true;
+    }
+    if (searching) {
+      setSearching(false);
+      setQuery("");
+      return true;
+    }
+    if (filter) {
+      setFilter(false);
       return true;
     }
     if (trash) {
@@ -361,136 +431,255 @@ export function Notes({ jump }: { jump?: Jump }) {
   return (
     <div className="pp-notes" data-open={!!current}>
       <aside className="pp-list">
-        <header className="pp-row pp-nav">
-          <strong className="pp-grow">{trash ? w.recycle : w.allNotes}</strong>
+        <LifeHeader title={trash ? w.recycle : w.notes}>
           <Btn
-            icon={trash ? ArrowLeft : Trash2}
-            label={trash ? w.back : w.recycle}
+            icon={Search}
+            label={w.search}
             quiet
+            active={searching}
             onClick={() => {
-              setTrash(!trash);
+              setSearching(!searching);
               setQuery("");
-              exit();
             }}
           />
-          {!trash && <Btn icon={SquarePen} label={w.newNote} primary onClick={() => void create()} />}
-        </header>
-        <div className="pp-row pp-search">
-          <Search size={16} />
-          <input
-            aria-label={w.search}
-            placeholder={w.searchTip}
-            className="pp-grow"
-            value={query}
-            onChange={(e) => setQuery(e.target.value)}
-          />
-          {query && <Btn icon={X} label={w.clear} quiet small onClick={() => setQuery("")} />}
+          {!trash && (
+            <Btn icon={Share2} label={w.life.share} quiet disabled={!notes.length} onClick={() => setSharing(true)} />
+          )}
           {!trash && (
             <Btn
-              label={w.filter}
               icon={ListFilter}
-              active={filter || !!tag || todo || folder !== "all"}
-              small
+              label={w.filter}
+              quiet
+              active={filter || folder !== "all"}
               onClick={() => setFilter(!filter)}
             />
           )}
-        </div>
-        {filter && !trash && (
-          <div className="pp-stack pp-filter">
-            <div className="pp-row">
-              <Picker
-                value={folder}
-                items={[["all", w.all], ["", w.none], ...folders.map((f) => [f.id, f.doc.title] as [string, string])]}
-                label={w.folder}
-                onPick={setFolder}
-              />
-              <Btn icon={FolderPlus} label={w.newFolder} onClick={() => setEditFolder("")} />
-              {validFolder(folder) && (
-                <Btn icon={Folder} label={w.renameFolder} onClick={() => setEditFolder(folder)} />
-              )}
-            </div>
-            <div className="pp-scroller">
-              <Btn label={w.openItems} active={todo} small onClick={() => setTodo(!todo)}>
-                {w.openItems}
-              </Btn>
-              {tagList.map((t) => (
-                <Btn key={t} label={t} active={tag === t} small onClick={() => setTag(t === tag ? "" : t)} />
-              ))}
-              {(!!tag || todo || folder !== "all") && (
-                <Btn
-                  label={w.clear}
-                  small
-                  onClick={() => {
-                    setFolder("all");
-                    setTag("");
-                    setTodo(false);
-                  }}
-                />
-              )}
-            </div>
+          {trash && (
+            <Btn
+              icon={ArrowLeft}
+              label={w.allNotes}
+              quiet
+              onClick={() => {
+                setTrash(false);
+                setQuery("");
+                setSearching(false);
+              }}
+            />
+          )}
+        </LifeHeader>
+        {searching && (
+          <div className="pp-row pp-search">
+            <Search size={16} />
+            <input
+              aria-label={w.search}
+              autoFocus
+              placeholder={w.searchTip}
+              className="pp-grow"
+              value={query}
+              onChange={(event) => setQuery(event.target.value)}
+            />
+            <Btn
+              icon={X}
+              quiet
+              label={w.clear}
+              small
+              onClick={() => {
+                setQuery("");
+                setSearching(false);
+              }}
+            />
           </div>
         )}
-        <div className="pp-scroll">
-          {notes.map(({ item, content, open }) => {
-            const name = item.doc.title || content.split("\n")[0] || w.untitled;
-            return (
+        {!trash && (
+          <div className="life-tabs note-tags">
+            <button
+              type="button"
+              aria-pressed={!todo && !tag}
+              onClick={() => {
+                setTag("");
+                setTodo(false);
+                setFolder("all");
+              }}
+            >
+              {w.all}
+            </button>
+            <button
+              type="button"
+              aria-pressed={todo}
+              onClick={() => {
+                setTodo(!todo);
+                setTag("");
+              }}
+            >
+              {w.life.unfinished}
+            </button>
+            {tagList.map((t) => (
               <button
-                key={item.id}
-                className="pp-list-row"
-                aria-current={item.id === id}
+                type="button"
+                key={t}
+                aria-pressed={tag === t}
                 onClick={() => {
-                  if (!trash) setId(item.id);
-                  else {
-                    void port
-                      .command({ type: "edit", id: item.id, from: item.doc, doc: { ...item.doc, trashed: false } })
-                      .catch(showError);
-                  }
+                  setTag(tag === t ? "" : t);
+                  setTodo(false);
                 }}
               >
-                <span className="pp-row">
-                  {item.doc.pinned && <Pin size={13} />}
-                  <strong className="pp-grow">{name}</strong>
-                  {trash ? <RotateCcw size={16} aria-label={w.restore} /> : <ChevronRight size={14} />}
-                </span>
-                <span className="pp-clamp">{item.doc.title ? content : content.split("\n").slice(1).join(" ")}</span>
-                <small className="pp-row">
-                  {new Date(item.modified).toLocaleDateString(document.documentElement.lang || undefined, {
-                    month: "short",
-                    day: "numeric",
-                  })}
-                  {item.pending && w.pending}
-                  {item.by === "mibo" && w.byMiBo}
-                  {open > 0 && (
-                    <>
-                      <CheckSquare size={13} />
-                      {open}
-                    </>
-                  )}
-                </small>
+                {t}
               </button>
+            ))}
+          </div>
+        )}
+        {filter && !trash && (
+          <Dialog title={w.life.organize} close={() => setFilter(false)}>
+            <div className="pp-stack">
+              <div className="pp-row pp-wrap">
+                <Picker
+                  value={folder}
+                  items={[["all", w.all], ["", w.none], ...folders.map((f) => [f.id, f.doc.title] as [string, string])]}
+                  label={w.folder}
+                  onPick={setFolder}
+                />
+                <Btn icon={FolderPlus} label={w.newFolder} onClick={() => setEditFolder("")} />
+                {validFolder(folder) && (
+                  <Btn icon={Folder} label={w.renameFolder} onClick={() => setEditFolder(folder)} />
+                )}
+              </div>
+              <Btn
+                icon={Trash2}
+                label={w.recycle}
+                onClick={() => {
+                  setFilter(false);
+                  setTrash(true);
+                  setQuery("");
+                  setSearching(false);
+                  exit();
+                }}
+              >
+                {w.recycle}
+              </Btn>
+              <Sync />
+              <Btn label={w.done} primary onClick={() => setFilter(false)} />
+            </div>
+          </Dialog>
+        )}
+        {!trash && folder !== "all" && (
+          <div className="pp-row">
+            <Btn label={w.clear} small icon={X} onClick={() => setFolder("all")}>
+              {folders.find((f) => f.id === folder)?.doc.title ?? w.none}
+            </Btn>
+          </div>
+        )}
+        <div className="pp-scroll note-items" ref={list}>
+          {notes.map(({ item, note, content, open, total }, index) => {
+            const name = note.title || content.split("\n")[0] || w.untitled;
+            const pinned = !!note.pinned && !trash;
+            const cover = !trash && assets(note).find(isPhoto);
+            const subtitle = note.title ? content : content.split("\n").slice(1).join(" ");
+            const folderName = folders.find((f) => f.id === note.folder)?.doc.title;
+            return (
+              <div className="note-strip" key={item.id} data-pinned={pinned}>
+                {(!index || pinned !== !!notes[index - 1]?.note.pinned) && !trash && (
+                  <h2>
+                    {pinned ? (
+                      <>
+                        <Pin size={13} />
+                        {w.pin}
+                      </>
+                    ) : (
+                      w.life.recent
+                    )}
+                  </h2>
+                )}
+                <button
+                  type="button"
+                  className="pp-list-row"
+                  data-note-id={item.id}
+                  aria-current={item.id === id}
+                  onClick={(event) => {
+                    if (!trash && !current) {
+                      overview.current = { scroll: list.current?.scrollTop ?? 0, id: item.id };
+                      transition(event.currentTarget, () => setId(item.id), ".pp-editor");
+                    } else if (!trash) {
+                      if (overview.current) overview.current.id = item.id;
+                      setId(item.id);
+                    }
+                    else
+                      void port
+                        .command({ type: "edit", id: item.id, from: item.doc, doc: { ...note, trashed: false } })
+                        .catch(showError);
+                  }}
+                >
+                  <span className="note-copy">
+                    <strong>{name}</strong>
+                    {subtitle.trim() && <span className="pp-clamp">{subtitle}</span>}
+                    <small className="note-meta">
+                      <time>
+                        {new Date(item.modified).toLocaleDateString(document.documentElement.lang || undefined, {
+                          month: "short",
+                          day: "numeric",
+                        })}
+                      </time>
+                      {(note.tags?.length || folderName) && <span>{note.tags?.join(" · ") || folderName}</span>}
+                      {total > 0 && (
+                        <span aria-label={w.life.progress}>
+                          <CheckSquare size={13} />
+                          {total - open}/{total}
+                        </span>
+                      )}
+                      {!item.draft && item.pending && <span>{w.pending}</span>}
+                      {item.by === "mibo" && <span>{w.byMiBo}</span>}
+                    </small>
+                  </span>
+                  {cover && <Cover key={cover.id} asset={cover} />}
+                  {trash && <RotateCcw size={16} aria-label={w.restore} />}
+                </button>
+              </div>
             );
           })}
           {!notes.length && (
             <div className="pp-empty">
               <NotebookPen size={32} strokeWidth={1.4} />
-              <p>{trash ? w.trashEmpty : search || tag || todo ? w.noMatch : w.noNote}</p>
-              {!trash && (
-                <Btn label={w.newNote} icon={Plus} onClick={() => void create()}>
-                  {w.newNote}
-                </Btn>
-              )}
+              <p>{trash ? w.trashEmpty : search || tag || todo || folder !== "all" ? w.noMatch : w.noNote}</p>
             </div>
           )}
         </div>
-        {!current && (
-          <div className="pp-row pp-foot">
-            <Sync />
-          </div>
+        {!view.connected && <Sync />}
+        {!trash && (
+          <LifeDock
+            hint={w.life.askNotes}
+            icon={SquarePen}
+            label={w.newNote}
+            text={w.life.new}
+            action={() => void create()}
+          />
+        )}
+        {sharing && (
+          <Dialog title={w.life.chooseNote} close={() => setSharing(false)}>
+            <div className="pp-stack">
+              {notes.map(({ item, note, content }) => {
+                const name = note.title || content.split("\n")[0] || w.untitled;
+                return (
+                  <Btn
+                    key={item.id}
+                    icon={Download}
+                    label={name}
+                    disabled={exporting}
+                    onClick={() => {
+                      setExporting(true);
+                      void exportNote(note, name, { port, saveFile })
+                        .then(() => setSharing(false))
+                        .catch(showError)
+                        .finally(() => setExporting(false));
+                    }}
+                  >
+                    <span className="pp-grow">{name}</span>
+                  </Btn>
+                );
+              })}
+            </div>
+          </Dialog>
         )}
       </aside>
-      {current && (
-        <NoteEditor key={current.id} entry={current} focus={current.id === newId} exit={exit} jump={jump} />
-      )}
+      {current && <NoteEditor key={current.id} entry={current} focus={current.id === newId} exit={exit} jump={jump} />}
       {editFolder !== undefined && (
         <EditField
           label={editFolder ? w.renameFolder : w.newFolder}

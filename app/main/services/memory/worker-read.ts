@@ -4,7 +4,6 @@ import { isSafeSessionId } from "../../../shared/session-id";
 import { getDefineToolFn, type ToolDefinition } from "../pi-sdk";
 import { bindProjectDirectory, sameProjectDirectory, type ProjectDirectory } from "../project-directory";
 import type { Store } from "../store";
-import { memoryAllowance } from "./context";
 import { memoryFile, readMemoryExcerpts } from "./markdown";
 import { sessionCanReadMemory } from "./service";
 
@@ -44,7 +43,7 @@ export async function workerMemoryTools(store: Store, memory: PreparedRole["memo
       query: { type: "string", description: "要查的主题或关键词" },
       history: { type: "boolean", description: "同时查询所选范围的记忆历史" },
     }, required: ["action"], additionalProperties: false },
-    async execute(_id, raw, signal, _update, ctx) {
+    async execute(_id, raw, signal) {
       check();
       signal?.throwIfAborted();
       if (!sessionCanReadMemory(store, memory.parentSessionId)) throw new Error("委派会话已关闭记忆。");

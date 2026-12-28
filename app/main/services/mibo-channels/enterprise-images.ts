@@ -1,10 +1,10 @@
 import { createDecipheriv } from "node:crypto";
-import { channelImageLimit, channelImageMaxBytes, type ChannelImage } from "./types";
+import { channelFileMaxBytes,channelFileName,type ChannelFile,channelImageLimit, channelImageMaxBytes, type ChannelImage } from "./types";
 import { packet, request, string } from "./enterprise-http";
 import { parseObject } from "./enterprise-connection";
 
 type Body = Record<string, unknown>;
-type Incoming = { text: string; images?: ChannelImage[] };
+type Incoming = { text: string; images?: ChannelImage[]; files?:ChannelFile[] };
 type Loader = ChannelImage["load"];
 const invalid = () => new Error("Channel image unavailable");
 function parts(text: string, images: ChannelImage[]): Incoming {
@@ -13,15 +13,16 @@ function parts(text: string, images: ChannelImage[]): Incoming {
 
 // Only the fixed Lark/Feishu API gets a bearer token. CDN requests have no credentials,
 // never follow redirects, and are bounded even on chunked or decompressed responses.
-async function readImage(url: URL, signal: AbortSignal, headers: Record<string, string> = {}, extra = 0) {
+async function readMedia(url: URL, signal: AbortSignal, headers: Record<string, string> = {}, extra = 0, file?:{limit:number;disposition?:(value:string)=>void}) {
   try {
     signal.throwIfAborted();
-    const limit = channelImageMaxBytes + extra;
+    const limit = (file?.limit??channelImageMaxBytes) + extra;
     const res = await fetch(url.href, { signal, headers, redirect: "error", credentials: "omit" });
     if (res.status !== 200 || !res.body || Number(res.headers.get("content-length")) > limit) {
       await res.body?.cancel();
       throw invalid();
     }
+    file?.disposition?.(res.headers.get("content-disposition")??"");
     const chunks: Uint8Array[] = [];
     let size = 0;
     for await (const chunk of res.body) {
@@ -51,6 +52,18 @@ function mediaUrl(raw: unknown, provider: "ding" | "wecom") {
 export function feishuContent(message: Body, origin: string, authorize: () => Promise<Record<string, string>>): Incoming {
   const body = parseObject(string(message.content));
   const id = string(message.message_id);
+  if(message.message_type==="file"&&message.chat_type==="p2p"){
+    const key=string(body.file_key);
+    if(!key||!string(body.file_name))return {text:""};
+    return {text:"",files:[{name:string(body.file_name),async load(signal){
+      signal.throwIfAborted();
+      if(!/^[a-zA-Z0-9_-]{1,256}$/u.test(id)||!/^file_[a-zA-Z0-9_-]{1,512}$/u.test(key))throw invalid();
+      const url=new URL(origin+"/open-apis/im/v1/messages/"+id+"/resources/"+key+"?type=file");
+      const bytes=await readMedia(url,signal,await authorize(),0,{limit:channelFileMaxBytes});
+      if(!bytes.length||typeof body.file_size==="number"&&bytes.length!==body.file_size)throw invalid();
+      return bytes;
+    }}]};
+  }
   const images: ChannelImage[] = [];
   const seen = new Set<string>();
   function image(key: string) {
@@ -60,7 +73,7 @@ export function feishuContent(message: Body, origin: string, authorize: () => Pr
       signal.throwIfAborted();
       if (!/^[a-zA-Z0-9_-]{1,256}$/.test(id) || !/^img_[a-zA-Z0-9_-]{1,512}$/.test(key)) throw invalid();
       const url = new URL(origin + "/open-apis/im/v1/messages/" + id + "/resources/" + key + "?type=image");
-      return readImage(url, signal, await authorize());
+      return readMedia(url, signal, await authorize());
     } });
   }
   function nativeMarkdown(value: string): string {
@@ -101,6 +114,16 @@ export function dingContent(body: Body, clientId: string, token: () => Promise<s
   const used = new Set<string>();
   const unpack = (raw: unknown) => typeof raw === "string" ? parseObject(raw) : packet(raw);
   const data = unpack(body.msgtype === "text" ? body.text : body.content);
+  if(body.msgtype==="file"&&body.conversationType==="1"&&string(data.fileName)){
+    const downloadCode=string(data.downloadCode);
+    return {text:"",files:[{name:string(data.fileName),async load(signal){
+      signal.throwIfAborted();
+      if(!downloadCode||downloadCode.length>8192)throw invalid();
+      const result=await request("https://api.dingtalk.com/v1.0/robot/messageFiles/download",signal,
+        {"x-acs-dingtalk-access-token":await token()},{downloadCode,robotCode:clientId},10_000);
+      return readMedia(mediaUrl(result.downloadUrl,"ding"),signal,{},0,{limit:channelFileMaxBytes});
+    }}]};
+  }
   function image(item: Body) {
     const downloadCode = string(item.downloadCode);
     if (images.length >= channelImageLimit || (downloadCode && used.has(downloadCode))) return;
@@ -111,7 +134,7 @@ export function dingContent(body: Body, clientId: string, token: () => Promise<s
       if (!downloadCode || downloadCode.length > 8192) throw invalid();
       const result = await request("https://api.dingtalk.com/v1.0/robot/messageFiles/download", signal,
         { "x-acs-dingtalk-access-token": await token() }, { downloadCode, robotCode: clientId }, 10_000);
-      return readImage(mediaUrl(result.downloadUrl, "ding"), signal);
+      return readMedia(mediaUrl(result.downloadUrl, "ding"), signal);
     } });
   }
   function richText(items: unknown, readText: boolean): string {
@@ -138,13 +161,13 @@ export function dingContent(body: Body, clientId: string, token: () => Promise<s
 }
 
 // https://github.com/WecomTeam/aibot-node-sdk/blob/main/src/crypto.ts
-function wecomImage(image: Body): Loader {
+function wecomMedia(image: Body,disposition?:(name:string)=>void): Loader {
   const { url, aeskey } = image;
   return async signal => {
     const encoded = string(aeskey);
     if (!/^[a-zA-Z0-9+/]{43}=?$/.test(encoded)) throw invalid();
     const key = Buffer.from(encoded, "base64");
-    const bytes = await readImage(mediaUrl(url, "wecom"), signal, {}, 32);
+    const bytes = await readMedia(mediaUrl(url, "wecom"), signal, {}, 32,disposition?{limit:channelFileMaxBytes,disposition}:undefined);
     if (!bytes.length || bytes.length % 32) throw invalid();
     const decipher = createDecipheriv("aes-256-cbc", key, key.subarray(0, 16));
     decipher.setAutoPadding(false);
@@ -157,6 +180,22 @@ function wecomImage(image: Body): Loader {
 
 // https://github.com/WecomTeam/aibot-node-sdk/blob/main/src/types/message.ts
 export function wecomContent(body: Body): Incoming {
+  if(body.msgtype==="file"&&body.chattype==="single"){
+    const data=packet(body.file);
+    if(!string(data.url))return {text:""};
+    let name=string(data.filename)||string(data.file_name)||"附件.bin";
+    const load=wecomMedia(data,header=>{
+      const encoded=/filename\*\s*=\s*UTF-8''([^;]+)/iu.exec(header)?.[1];
+      const original=/filename\s*=\s*(?:"([^"]+)"|([^;]+))/iu.exec(header);
+      const received=encoded?decodeURIComponent(encoded.trim()):original?.[1]??original?.[2]?.trim();
+      if(received)name=channelFileName(received);
+    });
+    return {text:"",files:[{get name(){return name},async load(signal){
+      const data=await load(signal);
+      if(!data)throw invalid();
+      return data;
+    }}]};
+  }
   const images: ChannelImage[] = [];
   const used = new Set<string>();
   const lines: string[] = [];
@@ -170,7 +209,7 @@ export function wecomContent(body: Body): Incoming {
       const url = string(image.url);
       if (url && used.has(url)) continue;
       if (url) used.add(url);
-      images.push({ load: wecomImage(image) });
+      images.push({ load: wecomMedia(image) });
     }
   }
   collect(body, true);

@@ -1,11 +1,12 @@
 import { createHash, randomUUID } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import { z } from "zod";
+import { miBoToolSchema } from "./mibo-tool-schema";
 import type { Store } from "./store";
 import type { ToolDefinition } from "./pi-sdk";
 import type { SelectedMintBotAttachment } from "./mintbot-attachments";
 import type { MintBotInputs } from "./mintbot-inputs";
-import { maxMiBoFileBytes, type MiBoFileStore } from "./mibo-file-store";
+import { maxMiBoInlineBytes, type MiBoFileStore } from "./mibo-file-store";
 import { createImageCatalogTool, createImageToolCore } from "./tools/image-generation-tool";
 import { imageInput } from "./tools/image-options";
 
@@ -54,6 +55,7 @@ export function miBoImageTools(scope: Scope): ToolDefinition[] {
           inputs.deliveredFile(ref)?.owner !== receipt.owner
         )
           throw new Error("请使用当前私聊的图片附件或已生成图片的 ID。");
+        if (receipt.size > maxMiBoInlineBytes) throw new Error("参考图超过 20 MiB，请缩小后再用于模型改图。原图仍可下载。");
         const data = await readFile(receipt.path, { signal });
         if (createHash("sha256").update(data).digest("hex") !== digest) throw new Error("图片内容已变化。");
         return data;
@@ -62,16 +64,6 @@ export function miBoImageTools(scope: Scope): ToolDefinition[] {
         guard();
       },
       async save(name, data) {
-        guard();
-        if (data.length > maxMiBoFileBytes) {
-          if (name.endsWith(".gif")) throw new Error("GIF 超过 MiBo 的 20 MiB 限制，请减少帧数或尺寸。");
-          const { loadImage, createCanvas } = await import("@napi-rs/canvas");
-          const image = await loadImage(data);
-          const canvas = createCanvas(image.width, image.height);
-          canvas.getContext("2d").drawImage(image, 0, 0);
-          data = await canvas.encode("webp", 92);
-          name = name.replace(/\.[^.]+$/, ".webp");
-        }
         guard();
         const receipt = await archive.receive(
           { id: randomUUID(), owner, name },
@@ -97,8 +89,8 @@ export function miBoImageTools(scope: Scope): ToolDefinition[] {
     {
       ...core,
       description:
-        "在 MiBo 私聊中生成或编辑图片。文生图只需 prompt，默认使用已选的生图供应商和模型。改图或参考创作还需 reference_ids，按顺序传附件 imageId 或已生成图片的 fileId。批量、画质、格式和蒙版等高级选项需 OpenAI 图像协议支持。提示词和选定图片会发给生图供应商，可能产生费用。成图自动附在回复中，回执按顺序返回可用于后续编辑的 fileId。",
-      parameters: z.toJSONSchema(chatInput, { target: "draft-7" }) as ToolDefinition["parameters"],
+        "在 MiBo 私聊中生成或编辑图片，支持画图和改图。文生图只需 prompt，默认使用已选的生图供应商和模型。改图或参考创作还需 reference_ids，按顺序传附件 imageId 或已生成图片的 fileId。批量、画质、格式和蒙版等高级选项需 OpenAI 图像协议支持。提示词和选定图片会发给生图供应商，可能产生费用。成图保存在主机，回执按顺序返回可用于后续编辑和交付的 fileId。原生聊天直接附图，外部平台以实际发送回执为准。",
+      parameters: miBoToolSchema(chatInput, "output") as ToolDefinition["parameters"],
       async execute(id, raw, toolSignal, update, ctx) {
         const { reference_ids, mask_id, markup_id, ...options } = chatInput.parse(raw);
         const signal = toolSignal ? AbortSignal.any([scope.signal, toolSignal]) : scope.signal;

@@ -169,8 +169,8 @@ interface SettingsState {
   setStatusTextGroupsDark: (v: GlowColorGroup[]) => void;
   setActiveStatusGroupLight: (v: string) => void;
   setActiveStatusGroupDark: (v: string) => void;
-  setApiProviders: (data: ApiProvidersData) => Promise<boolean>;
-  activateProvider: (providerId: string) => void;
+  setApiProviders: (data: ApiProvidersData, explicitActivation?: boolean) => Promise<boolean>;
+  activateProvider: (providerId: string) => Promise<boolean>;
   loadFromElectron: () => Promise<void>;
 }
 
@@ -289,9 +289,9 @@ export const useSettingsStore = create<SettingsState>((set, get) => ({
   setActiveStatusGroupLight: (v) => { set({ activeStatusGroupLight: v }); window.electronAPI?.settings?.set?.("activeStatusGroupLight", v); },
   setActiveStatusGroupDark: (v) => { set({ activeStatusGroupDark: v }); window.electronAPI?.settings?.set?.("activeStatusGroupDark", v); },
 
-  setApiProviders: async (data: ApiProvidersData) => {
+  setApiProviders: async (data: ApiProvidersData, explicitActivation = false) => {
     try {
-      await window.electronAPI.settings.set("apiProviders", data);
+      await window.electronAPI.settings.set("apiProviders", explicitActivation ? { ...data, explicitActivation: true } : data);
       await get().loadFromElectron();
       return true;
     } catch (error) {
@@ -301,9 +301,9 @@ export const useSettingsStore = create<SettingsState>((set, get) => ({
     }
   },
 
-  activateProvider: (providerId: string) => {
+  activateProvider: async (providerId: string) => {
     const current = get().apiProviders;
-    if (current) void get().setApiProviders({ ...current, current: providerId });
+    return current ? get().setApiProviders({ ...current, current: providerId }, true) : false;
   },
 
   loadFromElectron: async () => {

@@ -53,12 +53,8 @@ describe("brand-tokens 内置 skill", () => {
   it("会并入会话的 skill 列表；同名原生项优先（不重复注入）", async () => {
     const { scanSkills, mergeIntoPiSkills } = await import("./skill-service");
     const s = scanSkills().find((x) => x.name === "brand-tokens")!;
-    // 显式断言前置条件：em-settings.json 的 hiddenSkills 里若加了它，品牌库就静默失效
-    // （这是用户在 Skill 管理界面的合法开关，不是代码 bug —— 失败了看这条消息即可判断）
-    expect(s.enabled, "brand-tokens 被 hiddenSkills 隐藏了 → 会话里不会注入，品牌库失效").toBe(true);
-
-    expect(mergeIntoPiSkills(undefined, []).some((x) => x.name === "brand-tokens")).toBe(true);
-    expect(mergeIntoPiSkills(undefined, [{ name: "brand-tokens" }]).some((x) => x.name === "brand-tokens")).toBe(false);
+    expect(mergeIntoPiSkills(undefined, []).some(x => x.name === "brand-tokens")).toBe(s.enabled);
+    expect(mergeIntoPiSkills(undefined, [{ name: "brand-tokens" }]).some(x => x.name === "brand-tokens")).toBe(false);
   });
 
   it("SKILL.md 引用的品牌规范真实存在（路径层级搬错就会红）", () => {

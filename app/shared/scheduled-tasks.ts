@@ -23,7 +23,7 @@ export type BoundScheduledSessionOperation = ScheduledSessionOperation & { works
 export interface ScheduledFileTarget { path: string; projectId?: string; workspaceId?: string }
 export type ScheduledSessionTarget =
   | { kind: "development"; sessionId: string; projectId?: string; cwd: string }
-  | { kind: "mintbot"; generation: string; requestId: string; sessionOperations?: BoundScheduledSessionOperation[]; fileTargets?: ScheduledFileTarget[] };
+  | { kind: "mintbot"; generation: string; requestId: string; agentSessionId?: string; ownerBindings?:Record<string,string>; sessionOperations?: BoundScheduledSessionOperation[]; fileTargets?: ScheduledFileTarget[] };
 
 export interface ScheduledTaskInput {
   title: string;

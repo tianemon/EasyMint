@@ -1,10 +1,10 @@
 import { isMobileTarget } from "@shared/project-targets";
-import { composeProfilesForTargets, detectProfile, type ProjectDimensions } from "../../../../shared/prompts";
+import { PROJECT_PROFILE_INTRO, composeProfilesForTargets, detectProfile, type ProjectDimensions } from "../../../../shared/prompts";
 import { normalizeCreationData } from "./creation-rules";
 import { DEFAULT_DATA, type ProjectFormData } from "./ProjectFormTypes";
 
 export const DELIVERY_FIELDS = ["completeness", "deployPlatform", "aiIntegration", "techBudget"] as const;
-/** Direct creation preserves explicit choices without treating untouched defaults as requirements. */
+/** Guided creation preserves explicit choices without treating untouched defaults as requirements. */
 export function deliveryContext(data: ProjectFormData, explicitOnly = false): string[] {
   data = normalizeCreationData(data);
   const ai = { none: "无", assistant: "AI 辅助", agent: "Agent 自主决策", "multi-agent": "多 Agent 协作" };
@@ -32,4 +32,13 @@ export function projectProfile(data: ProjectFormData) {
     profile.suggestedStack = profile.suggestedStack.filter(stack => stack !== "Flutter" && stack !== "Dart");
   }
   return profile;
+}
+
+export function creationRulesText(data: ProjectFormData): string {
+  const profile = projectProfile(data);
+  const choices = deliveryContext(data, true);
+  return [
+    PROJECT_PROFILE_INTRO,
+    ...choices, profile.platformSpec, profile.initSteps,
+  ].join("\n");
 }

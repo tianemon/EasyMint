@@ -26,6 +26,10 @@ it("loads UI design guidance through the actual SDK skill location and read tool
   const project = path.join(root, "project"); fs.mkdirSync(project);
   saveProjectDesign(project, { styleId: "glass" }, "technical", path.resolve("resources"));
   const store = new Store(root);
+  const {scanSkills, toggleSkill} = await import("./skill-service");
+  const preset = scanSkills(project).find(row => row.name === "ui-aesthetic")!;
+  expect(preset.enabled).toBe(false);
+  toggleSkill(preset.name, true, preset.path, project);
   const manager = await import("./system-prompt-manager");
   const enhanced = manager.conversationPromptBlocks(["ui-design"])["协作模式"], standard = manager.conversationPromptBlocks([])["协作模式"];
   expect(enhanced).toContain(UI_DESIGN_PROMPT);

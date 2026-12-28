@@ -582,7 +582,6 @@ function ChannelSettings({ row, instanceId, busy, write, unavailable, target, de
   const ownerOnly = hasOwnerBinding(row);
   const candidate = changingBot ? undefined : ownerCandidate(row);
   const paired = changingBot || row.login || row.ownerSenderId ? undefined : row.pairingSenderId;
-  const stamp = (time: number) => formatDate(time, { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit" });
   function change(patch: Partial<Draft>) {
     setDraft({ ...staged, ...patch });
     setFeedback(undefined); setConnectionFeedback(undefined);

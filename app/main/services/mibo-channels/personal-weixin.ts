@@ -4,7 +4,7 @@ import { setTimeout as delay } from "node:timers/promises";
 import { cancellable } from "../form-assist-service";
 import { packet, request, string, type Packet } from "./personal-http";
 import { validMiBoSenderId } from "../../../shared/mibo-connections";
-import { channelImageLimit, channelImageMaxBytes, type ChannelImage, type ChannelMessage,
+import { channelFileName,channelFileMaxBytes,channelImageFile,type ChannelAttachment,channelImageLimit, channelImageMaxBytes, type ChannelImage, type ChannelMessage,
   type ChannelOptions, type ChannelTransport } from "./types";
 
 // https://github.com/Tencent/openclaw-weixin/blob/main/docs/protocol_zh_CN.md
@@ -135,11 +135,13 @@ function imageUploadUrl(full: unknown, query: unknown, fileKey: string): string 
   return cdnBase + "/upload?" + new URLSearchParams({ encrypted_query_param: query, filekey: fileKey });
 }
 
-async function imageItem(host: string, token: string, senderId: string, bytes: Buffer, active: AbortSignal): Promise<Packet | undefined> {
-  // Accept only locally planned PNG bytes, never a disk path, a model-supplied
-  // URL or an attachment from a different sender.
-  if (active.aborted || !Buffer.isBuffer(bytes) || bytes.length <= pngSignature.length ||
-    bytes.length > outgoingPngLimit || !bytes.subarray(0, pngSignature.length).equals(pngSignature)) return;
+async function uploadItem(host: string, token: string, senderId: string, bytes: Buffer, active: AbortSignal,file?:ChannelAttachment): Promise<Packet | undefined> {
+  if (active.aborted || !Buffer.isBuffer(bytes)) return;
+  if(file){
+    channelFileName(file.name);
+    if(!bytes.length||bytes.length>channelFileMaxBytes)return;
+  }else if(bytes.length<=pngSignature.length||bytes.length>outgoingPngLimit||!bytes.subarray(0,pngSignature.length).equals(pngSignature))return;
+  const asFile=file&&!channelImageFile(file);
   const key = randomBytes(aesBlockBytes);
   try {
     // Tencent documents the iLink wire format; use Node's cipher and a new
@@ -149,7 +151,7 @@ async function imageItem(host: string, token: string, senderId: string, bytes: B
     const cipher = createCipheriv("aes-128-ecb", key, null);
     const encrypted = Buffer.concat([cipher.update(bytes), cipher.final()]);
     const lease = await request(api(host) + "getuploadurl", active, headers(token), {
-      filekey: fileKey, media_type: 1, to_user_id: senderId, rawsize: bytes.length,
+      filekey: fileKey, media_type: asFile?3:1, to_user_id: senderId, rawsize: bytes.length,
       rawfilemd5: createHash("md5").update(bytes).digest("hex"), filesize: encrypted.length, no_need_thumb: true,
       aeskey: hex, base_info: baseInfo,
     }, 3500);
@@ -163,21 +165,22 @@ async function imageItem(host: string, token: string, senderId: string, bytes: B
     const download = response.headers.get("x-encrypted-param");
     await response.body?.cancel();
     if (response.status !== 200 || !opaque(download)) return;
-    return { type: 2, image_item: { media: { encrypt_query_param: download, aes_key: Buffer.from(hex, "ascii").toString("base64"),
-      encrypt_type: 1 }, mid_size: encrypted.length } };
+    const media={encrypt_query_param:download,aes_key:Buffer.from(hex,"ascii").toString("base64"),encrypt_type:1};
+    return asFile&&file?{type:4,file_item:{media,file_name:file.name,len:String(bytes.length)}}:
+      {type:2,image_item:{media,mid_size:encrypted.length}};
   } catch {
-    // No image message was sent. The source LaTeX is already in the previous text bubble.
+    // Upload failure cannot be presented as successful delivery.
     return;
   } finally { key.fill(0); }
 }
 
-type WeixinReply = (senderId: string, context: string, content: string, signal?: AbortSignal) => Promise<void>;
+type WeixinReply = (senderId: string, context: string, content: string, signal?: AbortSignal,file?:ChannelAttachment) => Promise<void>;
 type SendOutcome = "sent" | "rejected" | "unconfirmed";
 
 function replyQueue(host: string, token: string, connection: AbortSignal): WeixinReply {
   let tail: Promise<void> = Promise.resolve();
   let waiting = 0, lastSend = -Infinity;
-  return (senderId, context, content, cancel) => {
+  return (senderId, context, content, cancel,file) => {
     if (!validMiBoSenderId(senderId) || (context && !opaque(context))) return Promise.reject(new Error("WEIXIN_REPLY_ROUTE_INVALID"));
     if (waiting >= 16) return Promise.reject(new Error("WEIXIN_REPLY_BUSY"));
     const active = AbortSignal.any([connection, ...(cancel ? [cancel] : []), AbortSignal.timeout(replyTimeMs)]);
@@ -211,6 +214,13 @@ function replyQueue(host: string, token: string, connection: AbortSignal): Weixi
     waiting++;
     const work = tail.then(async () => {
       active.throwIfAborted();
+      if(file){
+        const item=await uploadItem(host,token,senderId,Buffer.from(file.bytes),active,file);
+        if(!item)throw Error("CHANNEL_FILE_FAILED");
+        const outcome=await send(item,remaining());
+        if(outcome!=="sent")throw Error(outcome==="rejected"?"CHANNEL_FILE_FAILED":"WEIXIN_REPLY_UNCONFIRMED");
+        return;
+      }
       let allConfirmed=true,pendingText="",consumed=0,allowMedia=true;
       // Reserve enough of the existing reply deadline for the remaining text.
       // This is a time budget, not a formula count. The caller's abort always
@@ -253,7 +263,7 @@ function replyQueue(host: string, token: string, connection: AbortSignal): Weixi
           if(!await primary(text,reserve))continue;
           // Optional images never downgrade a confirmed text receipt.
           const budget=Math.min(6500,remaining()-reserve-1800);
-          const upload=budget>700?await imageItem(host,token,senderId,part.png,AbortSignal.any([active,AbortSignal.timeout(budget)])):undefined;
+          const upload=budget>700?await uploadItem(host,token,senderId,part.png,AbortSignal.any([active,AbortSignal.timeout(budget)])):undefined;
           if(upload)await send(upload,Math.max(0,Math.min(3500,remaining()-reserve)));
         }
       }catch{
@@ -304,7 +314,7 @@ function imageKey(hex: unknown, base64: unknown) {
   return Buffer.from(value, "hex");
 }
 
-function weixinImage(raw: unknown, connection: AbortSignal): ChannelImage {
+function weixinImage(raw: unknown, connection: AbortSignal,maxBytes=channelImageMaxBytes): ChannelImage {
   const image = packet(raw);
   const { full_url, encrypt_query_param, aes_key } = packet(image.media);
   const { aeskey } = image;
@@ -315,7 +325,7 @@ function weixinImage(raw: unknown, connection: AbortSignal): ChannelImage {
         active.throwIfAborted();
         const url = imageDownloadUrl(full_url, encrypt_query_param);
         const key = imageKey(aeskey, aes_key);
-        const maxWireBytes = channelImageMaxBytes + (key ? aesBlockBytes : 0);
+        const maxWireBytes = maxBytes + (key ? aesBlockBytes : 0);
         // The signed CDN URL alone authorizes this download. The iLink login
         // token, context token and cookies must never go to a media endpoint.
         const response = await fetch(url, { method: "GET", credentials: "omit", redirect: "error", signal: active });
@@ -342,7 +352,7 @@ function weixinImage(raw: unknown, connection: AbortSignal): ChannelImage {
         if (!key) return raw;
         const decipher = createDecipheriv("aes-128-ecb", key, null);
         const clear = Buffer.concat([decipher.update(raw), decipher.final()]);
-        if (!clear.length || clear.length > channelImageMaxBytes) throw new Error();
+        if (!clear.length || clear.length > maxBytes) throw new Error();
         return clear;
       } catch {
         // Never expose the signed URL, encryption material, or lower-level messages.
@@ -436,12 +446,23 @@ function weixinMessage(raw: unknown, send: WeixinReply, signal: AbortSignal, pre
   const externalId = string(msg.message_id) || items.map(item => string(item.msg_id)).find(Boolean) || string(msg.client_id);
   const context = string(msg.context_token);
   const images = weixinImages(items, senderId, mediaIdentity(msg.message_id), signal, previous);
-  if (!externalId || (!text && !images.length)) return;
+  const files=items.filter(item=>item.type===4&&string(packet(item.file_item).file_name)).map(item=>{
+    const attachment=packet(item.file_item);
+    return {name:string(attachment.file_name),async load(active:AbortSignal){
+      const expected=attachment.len==null?undefined:Number(attachment.len);
+      if(expected!==undefined&&(!Number.isSafeInteger(expected)||expected<0||expected>channelFileMaxBytes))throw Error("WEIXIN_FILE_UNAVAILABLE");
+      const bytes=await weixinImage(attachment,signal,channelFileMaxBytes).load(active);
+      if(!bytes||expected!==undefined&&bytes.length!==expected)throw Error("WEIXIN_FILE_UNAVAILABLE");
+      return bytes;
+    }};
+  });
+  if (!externalId || (!text && !images.length&&!files.length)) return;
   return {
     direct: true, route: JSON.stringify({senderId,context}),
     externalId, peerId: senderId, senderId, text,
     ...(images.length ? { images } : {}),
-    reply: (content, abort) => send(senderId, context, content, abort),
+    ...(files.length?{files}:{}),
+    reply: (content, abort,file) => send(senderId, context, content, abort,file),
   };
 }
 
@@ -469,14 +490,15 @@ async function poll(options: ChannelOptions): Promise<void> {
   let timeouts = 0;
   let online = false;
   const send = replyQueue(host, token, signal);
-  options.restoreReply?.((route, content, abort) => {
+  options.registerOwnerSend?.((sender,text,active,file)=>send(sender,"",text,active,file));
+  options.restoreReply?.((route, content, abort,file) => {
     // Only accept the exact opaque sender/context shape saved by this adapter.
     let data: Packet;
     try { data = packet(JSON.parse(route)); }
     catch { return Promise.reject(new Error("WEIXIN_REPLY_ROUTE_INVALID")); }
     if (typeof data.senderId !== "string" || typeof data.context !== "string")
       return Promise.reject(new Error("WEIXIN_REPLY_ROUTE_INVALID"));
-    return send(data.senderId, data.context, content, abort);
+    return send(data.senderId, data.context, content, abort,file);
   });
   while (!signal.aborted) {
     const start = Date.now();
@@ -516,6 +538,7 @@ async function poll(options: ChannelOptions): Promise<void> {
 }
 
 export const weixin: ChannelTransport = {
+  fileReplies:true,
   id: "weixin", name: "个人微信", description: "接收个人微信发给机器人的私聊消息",
   fields: [
     { key: "botToken", label: "Bot Token", required: true, secret: true, hint: "使用微信 iLink 扫码授权获得的机器人令牌，勿填微信密码" },

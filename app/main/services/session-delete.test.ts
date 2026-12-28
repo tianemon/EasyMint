@@ -40,7 +40,11 @@ describe("deleteSession", () => {
     writeFileSync(path.join(subDir, "child.jsonl"), "{}");
     const sibling = path.join(sessionDir, "sibling.jsonl");
     writeFileSync(sibling, "unrelated");
-    await service.deleteSession(id, project);
+    const removed = vi.fn(async () => {});
+    await service.deleteSession(id, project, removed);
+    expect(removed).toHaveBeenCalledWith(path.resolve(project), id);
+    await service.deleteSession(id, project, removed);
+    expect(removed).toHaveBeenCalledOnce();
     expect(existsSync(main)).toBe(false);
     expect(existsSync(subDir)).toBe(false);
     expect(readFileSync(sibling, "utf-8")).toBe("unrelated");

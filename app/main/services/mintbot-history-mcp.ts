@@ -95,8 +95,8 @@ export function createMintBotHistoryTools(
     defineTool({
       name: historyTool.name,
       label: "EasyMint 项目与会话记录",
-      description: historyTool.description + " 若返回 project_access_denied、device_offline 或 localProjectAccess，请说明对应的权限或连接状态，不要把不可读范围说成没有项目。" + (live ? " 省略项目可使用来源项目。read_recent 读取来源项目的最近消息和实时状态。" : "") + (live?.conversation ? " read_conversation 读取 MiBo 主对话（kind=main, turnRef）、任务执行（kind=worker, taskId, runId）或计划运行（kind=schedule, taskId, runId）。ID 先从相应历史或任务目录取得。读取只返回记录，不会联系或唤醒会话；记录已经能回答时不必再问。" : "") +
-        (live?.directory ? " list_directory 查看各工作空间的会话类型、状态和跟进任务。project 可填工作空间 ID 或名称，省略则查全部。query 筛选标题。" : ""),
+      description: "只读查询已授权项目及会话，含已关闭窗口的历史。list_projects 列登记项目，list_sessions 列项目会话，search_turns 按关键词或日期查预览，默认 10 条。read_turns 读取有效分支的可见正文。权限不足或设备离线时结果可能不全。" + (live ? " 省略项目可使用来源项目。read_recent 读取来源项目的最近消息和实时状态。" : "") + (live?.conversation ? " read_conversation 读取 MiBo 主对话（kind=main, turnRef）、任务执行（kind=worker, taskId, runId）或计划运行（kind=schedule, taskId, runId）。读取不唤醒会话。" : "") +
+        (live?.directory ? " list_directory 查看各工作空间的会话类型、状态和跟进任务。project 可填工作空间 ID 或名称，省略则查全部。query 筛选标题，支持 limit 和 offset。" : ""),
       parameters: live ? { ...historyTool.inputSchema, properties: { ...historyTool.inputSchema.properties,
         ...(live.conversation ? {kind:{type:"string",enum:["main","worker","schedule"]},taskId:{type:"string"},runId:{type:"string"}} : {}),
         action: {type:"string", enum:[...historyTool.inputSchema.properties.action.enum, "read_recent", ...(live.conversation?["read_conversation"]:[]), ...(live.directory ? ["list_directory"] : [])]},

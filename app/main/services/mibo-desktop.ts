@@ -1,5 +1,6 @@
 import { confirmInWorkspace } from "./workspace-confirmation";
 import { isMiBoWorkspace, isPrimaryMiBoWorkspace } from "./mibo-workspace";
+import { maxMiBoInlineBytes } from "./mibo-file-store";
 import { downloadMiBoFile } from "./mibo-file-wire";
 import { MiBoSavedDownloads } from "./mibo-saved-download";
 import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
@@ -52,6 +53,10 @@ import { t } from "./ui-language";
 
 // The standalone host also imports setup-tool definitions through agent-service.
 // Its build removes this desktop-only dependency rather than emulating Electron protocol.
+const deliveryReceipt = z.object({
+  id: z.uuid(), name: z.string(), size: z.number().int().nonnegative(), sha256: z.string().regex(/^[0-9a-f]{64}$/u),
+});
+
 const desktopPreview = process.env.EASYMINT_STANDALONE === "true" ? undefined : () => import("./mibo-delivery-preview");
 
 const serviceStatus = z.object({ protocol: z.number(), hostUpdateProtocol:z.number().optional(), hostUpdateProgress:z.number().optional(), hostUpdateComponents:z.number().optional(),hostGuardVersion:z.string().optional(), hostGuardRestartAvailable:z.unknown().optional(), hostUpdateTopology:z.unknown().optional(), hostRecoveryProtocol:z.number().optional(),hostUpgradeProbe:z.number().optional(), hostUpdateEvents:z.unknown().optional().transform(value=>miBoHostUpdateEvents.safeParse(value).data), petProtocol:z.number().optional(), petEmotions:z.boolean().optional(), petProps:z.boolean().optional(), instanceId: z.uuid(), authPath: z.string(), modelsPath: z.string(),
@@ -1315,7 +1320,7 @@ export function registerMiBoDesktop(store: Store, projects: ProjectService, agen
         const selected=connection;
         if(!selected) throw new Error("MiBo 尚未连接。");
         let archived:{id:string;name:string;size:number;sha256:string}|undefined;
-        try {archived=z.object({id:z.uuid(),name:z.string(),size:z.number().int().nonnegative().max(20*1024*1024),sha256:z.string().regex(/^[0-9a-f]{64}$/u)}).parse(await rpc("delivery-info",args));}
+        try {archived=deliveryReceipt.parse(await rpc("delivery-info",args));}
         catch { /* Older generated text files still use their original receipt. */ }
         if(archived){
           const target=await dialog.showSaveDialog(senderWindow(event),{defaultPath:path.basename(archived.name)});
@@ -1335,7 +1340,7 @@ export function registerMiBoDesktop(store: Store, projects: ProjectService, agen
         }
         return rpc(method, [args[0]]);
       }
-      if (method === "save-host-web-settings" || (method !== "host-connections" && miboConnectionMethods.some(entry => entry === method))) {
+      if (method === "plugins" || method === "save-host-web-settings" || (method !== "host-connections" && miboConnectionMethods.some(entry => entry === method))) {
         const target = z.object({ instanceId: z.uuid() }).safeParse(args[0]);
         if (!target.success) throw new Error("未指定目标 MiBo 主机。");
         setupConnection(target.data.instanceId);
@@ -1368,11 +1373,11 @@ export function registerMiBoDesktop(store: Store, projects: ProjectService, agen
         check();
         return result;
       }
-      if(method==="paper"){
+      if(method==="paper"||method==="plugin-runtime"){
         const current=connection;
         if(!current || state.state==="offline" || current.instanceId!==args[1] || current.deviceId!==args[2])
           throw new Error("MiBo 配对已切换，请重新打开。");
-        const result=await rpc(method,[args[0]]);
+        const result=await rpc(method,[args[0]],method==="plugin-runtime"?180_000:undefined);
         if(connection!==current)throw new Error("MiBo 配对已切换。");
         return result;
       }
@@ -1386,6 +1391,22 @@ export function registerMiBoDesktop(store: Store, projects: ProjectService, agen
       return result;
     });
   }
+  // Reuse the isolated em-asset page protocol. A cached offline page also needs
+  // a live lease tied to the current pairing, never a file URL or preload API.
+  ipcMain.handle("mintbot:plugin-frame", async (event, raw:unknown, digest:unknown, instance:unknown, device:unknown) => {
+    assertWindow(event);
+    const valid=()=>{
+      const current=shownLink();
+      return configuration.enabled && current.instanceId===instance && current.deviceId===device && current.state!=="unconfigured";
+    };
+    if(!desktopPreview||!instance||!device||!valid())throw Error("MiBo 配对已切换，请重新打开。");
+    const html=z.string().min(1).parse(raw);
+    if(createHash("sha256").update(html).digest("hex")!==digest)throw Error("插件资源校验失败。");
+    const {previewMiBoDelivery}=await desktopPreview();
+    return previewMiBoDelivery(event.sender,"plugin.html",async target=>{
+      await (await import("node:fs/promises")).writeFile(target,html,{flag:"wx",mode:0o600});
+    },valid);
+  });
   ipcMain.handle("mintbot:preview-delivery", async (event, raw:unknown, browser?:unknown) => {
     assertWindow(event);
     if(!desktopPreview)throw new Error("文件预览仅在桌面客户端提供。");
@@ -1393,13 +1414,14 @@ export function registerMiBoDesktop(store: Store, projects: ProjectService, agen
     const id=z.uuid().parse(raw), selected=connection;
     if(!selected)throw new Error("MiBo 尚未连接。");
     let archived:{id:string;name:string;size:number;sha256:string}|undefined;
-    try {archived=z.object({id:z.uuid(),name:z.string(),size:z.number().int().nonnegative().max(20*1024*1024),sha256:z.string().regex(/^[0-9a-f]{64}$/u)}).parse(await rpc("delivery-info",[id]));}
+    try {archived=deliveryReceipt.parse(await rpc("delivery-info",[id]));}
     catch { /* Older receipts still require the authenticated open-delivery RPC. */ }
     const valid=()=>connection===selected && state.state!=="offline";
+    if(archived && archived.size>maxMiBoInlineBytes) throw new Error("文件较大，请使用保存按钮下载原件。");
     if(archived)return previewMiBoDelivery(event.sender,archived.name,target=>downloadMiBoFile(selected,archived!,target),valid,browser===true);
     const file=z.object({name:z.string(),base64:z.string().max(28*1024*1024)}).parse(await rpc("open-delivery",[id]));
     const bytes=Buffer.from(file.base64,"base64");
-    if(bytes.length>20*1024*1024)throw new Error("文件超过20 MB。");
+    if(bytes.length>maxMiBoInlineBytes)throw new Error("文件较大，请使用保存按钮下载原件。");
     return previewMiBoDelivery(event.sender,file.name,async target=>{await (await import("node:fs/promises")).writeFile(target,bytes,{flag:"wx"});},valid,browser===true);
   });
   ipcMain.handle("mintbot:release-delivery-preview", async (event,raw:unknown)=>{

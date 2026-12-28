@@ -24,8 +24,15 @@ uniform shader backdrop;
     uniform float refractionWidth;
     uniform float pixelScale;
     uniform float padding;
+    uniform float selection;
+    uniform float lightGlass;
+    uniform float sharedOptics;
+    uniform float castShadeOverlay;
+    uniform float composerContour;
+    uniform float2 origin;
 
     half4 sampleBackground(float2 uv) {
+      if (selection > 0.5) return backdrop.eval(uv + origin);
       return backdrop.eval(clamp(uv + padding, float2(0.5), size + padding * 2.0 - 0.5));
     }
 
@@ -54,13 +61,30 @@ uniform shader backdrop;
       return direction.x * direction.x;
     }
 
-    float localRefractionWidth(float2 p) {
+    float baseEdgeWidth(float2 p) {
       return refractionWidth * (1.0 + (u_sideWidth - 1.0) * lateralInfluence(p));
     }
 
-    float surfaceHeight(float2 p) {
-      float t = clamp(-surfaceDistance(p) / localRefractionWidth(p), 0.0, 1.0);
+    float localRefractionWidth(float2 p) {
+      return baseEdgeWidth(p) * (sharedOptics > 0.5 ? 1.30 : 1.0);
+    }
+
+    float surfaceHeight(float2 p, float widthScale) {
+      float t = clamp(-surfaceDistance(p) / (baseEdgeWidth(p) * widthScale), 0.0, 1.0);
       return refractionWidth * u_heightRatio * sqrt(max(0.0, 1.0 - (1.0 - t) * (1.0 - t)));
+    }
+
+    float3 surfaceNormal(float2 p, float widthScale) {
+      float stepSize = baseEdgeWidth(p) * widthScale * u_normalStep;
+      float2 gradient = float2(
+        surfaceHeight(p + float2(stepSize, 0), widthScale) - surfaceHeight(p - float2(stepSize, 0), widthScale),
+        surfaceHeight(p + float2(0, stepSize), widthScale) - surfaceHeight(p - float2(0, stepSize), widthScale)
+      ) / (2.0 * stepSize);
+      return normalize(float3(-gradient, 1.0));
+    }
+
+    float2 clampRay(float2 uv) {
+      return clamp(uv, float2(0.5 - padding), size + padding - 0.5);
     }
 
     float2 trace(float2 p, float3 normal, float height, float ior) {
@@ -74,12 +98,63 @@ uniform shader backdrop;
       float2 bendDirection = normal.xy / max(length(normal.xy), 0.001);
       float2 rimOffset = -bendDirection * bevel * u_rimStrength * (1.0 + (u_sideRim - 1.0) * lateral) *
                         rimLens * rimLens * ((ior - 1.0) / 0.46);
-      return clamp(back + outside.xy * (bevel * u_travel * (1.0 + (u_sideTravel - 1.0) * lateral)) / max(-outside.z, 0.025) + rimOffset,
-                   float2(0.5 - padding), size + padding - 0.5);
+      return clampRay(back + outside.xy * (bevel * u_travel * (1.0 + (u_sideTravel - 1.0) * lateral)) / max(-outside.z, 0.025) + rimOffset);
+    }
+
+    half4 tintLightGlass(half4 color) {
+      // A nearly clear smoke-teal tint on the whole face, including its flat center.
+      half tintOpacity = half(lightGlass * 0.055);
+      return color * (1.0 - tintOpacity) + half4(half3(0.31, 0.40, 0.42) * tintOpacity, tintOpacity);
+    }
+
+    // A single low-opacity field on the displaced silhouette. The wide shoulders
+    // avoid a narrow dark crest; both the width and opacity taper at the ends.
+    float castShadeOpacity(float distance, float verticalDirection) {
+      // Keep the bottom cast softer and tighter than the upper inner shade.
+      if (distance >= 0.0) {
+        float end = clamp((verticalDirection + 0.075) / 1.075, 0.0, 1.0);
+        float breadth = max(sqrt(end), 0.08);
+        float d = distance / (pixelScale * breadth);
+        float fadeIn = smoothstep(0.0, 1.35, d);
+        float fadeOut = 1.0 - smoothstep(2.9, 7.2, d);
+        return 0.030 * end * fadeIn * fadeOut;
+      }
+      float end = clamp((-verticalDirection + 0.075) / 1.075, 0.0, 1.0);
+      float breadth = max(sqrt(end), 0.08);
+      float d = -distance / (pixelScale * breadth);
+      float fadeIn = smoothstep(0.45, 2.8, d);
+      float fadeOut = 1.0 - smoothstep(3.1, 9.0, d);
+      return 0.040 * end * fadeIn * fadeOut;
+    }
+
+    half4 castShadeColor(float amount) {
+      half opacity = half(amount);
+      return half4(half3(0.0549, 0.1490, 0.1020) * opacity, opacity);
+    }
+
+    half4 applySelectionShade(half4 color, float amount) {
+      return color * (1.0 - half(amount)) + castShadeColor(amount);
+    }
+
+    float blackEdgeStrength(float normalizedDistance, float axisDirection) {
+      return exp(-normalizedDistance * normalizedDistance) *
+             pow(abs(axisDirection), 4.0) * u_darkEdge;
+    }
+
+    float composerRimEndFade(float axisOffset, float axisLength) {
+      // Each end fades across one quarter of its full projected axis.
+      // A short smooth shoulder makes the nearly linear ramp join cleanly.
+      float endDistance = axisLength * 0.5 - abs(axisOffset);
+      float t = clamp(endDistance / max(axisLength * 0.25, 1.0), 0.0, 1.0);
+      float k = 0.12;
+      float low = min(t, k);
+      float high = max(t - (1.0 - k), 0.0);
+      return (low * low / (2.0 * k) + max(t - k, 0.0) - high * high / (2.0 * k)) / (1.0 - k);
     }
 
     half4 main(float2 sourcePoint) {
-      float2 p = sourcePoint - padding;
+      float2 p = castShadeOverlay > 0.5 ? sourcePoint - origin :
+                 sourcePoint - (selection > 0.5 ? origin : float2(padding));
       // Radius zero is the frosted title/status bar, with no curved surface.
       if (radius < 0.1) return sampleBackground(p);
       float2 v = p - size * 0.5;
@@ -89,26 +164,55 @@ uniform shader backdrop;
       float distance = cornerLength + min(max(q.x, q.y), 0.0) - radius;
       float2 axis = q.x > q.y ? float2(1, 0) : float2(0, 1);
       float2 outward = sign(v) * (cornerLength > 0.001 ? corner / max(cornerLength, 0.001) : axis);
+      // The standalone composer layer only adds the same shadow pixels; it
+      // never samples or blurs anything outside the glass.
+      if (castShadeOverlay > 0.5) return castShadeColor(castShadeOpacity(distance, outward.y));
       float depth = max(-distance, 0.0);
       float t = clamp(depth / bevel, 0.0, 1.0);
-      // Broader lateral shoulders keep a common flat-face height, avoiding a
-      // center ridge while the side refraction rolls smoothly through corners.
       float localWidth = localRefractionWidth(p);
-      float height = surfaceHeight(p);
-      float stepSize = localWidth * u_normalStep;
-      float2 gradient = float2(
-        surfaceHeight(p + float2(stepSize, 0)) - surfaceHeight(p - float2(stepSize, 0)),
-        surfaceHeight(p + float2(0, stepSize)) - surfaceHeight(p - float2(0, stepSize))
-      ) / (2.0 * stepSize);
-      float3 normal = normalize(float3(-gradient, 1.0));
+      float dispersionWidth = sharedOptics > 0.5 ? baseEdgeWidth(p) * 1.50 : localWidth;
+      bool tunedChatGlass = composerContour > 0.5 || selection > 0.5;
+      bool tunedLightRim = lightGlass > 0.5 && tunedChatGlass;
+      float castShade = selection > 0.5 && lightGlass > 0.5 ? castShadeOpacity(distance, outward.y) : 0.0;
+      if (sharedOptics > 0.5 && distance > 0.75) {
+        return applySelectionShade(sampleBackground(p), castShade);
+      }
+      if (sharedOptics > 0.5 && depth >= max(localWidth, dispersionWidth)) {
+        return applySelectionShade(tintLightGlass(sampleBackground(p)), castShade);
+      }
+      float widthScale = sharedOptics > 0.5 ? 1.30 : 1.0;
+      float height = surfaceHeight(p, widthScale);
+      float3 normal = surfaceNormal(p, widthScale);
+      // Use the original IOR; only the inner optical footprint grows.
       float2 greenUV = trace(p, normal, height, u_ior);
-      float2 faceUV = size * 0.5 + (p - size * 0.5) * u_faceScale;
+      float2 faceUV = sharedOptics > 0.5 ? p : size * 0.5 + (p - size * 0.5) * u_faceScale;
       float refractionT = clamp(depth / localWidth, 0.0, 1.0);
       float edgeBlend = 1.0 - smoothstep(0.65, 1.0, refractionT);
-      half4 color = sampleBackground(mix(faceUV, greenUV, edgeBlend));
-      float edgeSupport = 1.0 - smoothstep(0.45, 1.0, refractionT);
-      float rimDispersion = 1.0 - smoothstep(0.0, 0.45, refractionT);
+      float2 neutral = mix(faceUV, greenUV, edgeBlend);
+      if (tunedChatGlass) {
+        // Increase only the bend inside the existing band. The extra
+        // displacement tapers to zero at both joins, and dispersion stays separate.
+        float inwardJoin = smoothstep(0.0, pixelScale * 1.5, depth);
+        neutral = clampRay(neutral + (greenUV - faceUV) * (0.25 * edgeBlend * inwardJoin));
+      }
+      half4 color = sampleBackground(neutral);
+      float dispersionT = clamp(depth / dispersionWidth, 0.0, 1.0);
+      float edgeSupport = 1.0 - smoothstep(0.45, 1.0, dispersionT);
+      float rimDispersion = 1.0 - smoothstep(0.0, 0.45, dispersionT);
       float dispersion = edgeSupport * u_dispersion + rimDispersion * u_rimDispersion;
+      if (sharedOptics > 0.5) {
+        // The chromatic shoulder has its own support, also measured inward.
+        if (dispersion > 0.0) {
+          float3 chromaNormal = surfaceNormal(p, 1.50);
+          float chromaHeight = surfaceHeight(p, 1.50);
+          float2 chromaCenter = trace(p, chromaNormal, chromaHeight, u_ior);
+          float2 redFringe = trace(p, chromaNormal, chromaHeight, u_ior - dispersion) - chromaCenter;
+          float2 blueFringe = trace(p, chromaNormal, chromaHeight, u_ior + dispersion) - chromaCenter;
+          half4 redSample = sampleBackground(clampRay(neutral + redFringe * 1.50));
+          half4 blueSample = sampleBackground(clampRay(neutral + blueFringe * 1.50));
+          color = half4(redSample.r, color.g, blueSample.b, max(color.a, max(redSample.a, blueSample.a)));
+        }
+      } else {
       color.r = mix(color.r, sampleBackground(trace(p, normal, height, u_ior - dispersion)).r, half(edgeBlend));
       color.b = mix(color.b, sampleBackground(trace(p, normal, height, u_ior + dispersion)).b, half(edgeBlend));
 
@@ -143,19 +247,79 @@ uniform shader backdrop;
                        0.035 * lightSide * edgeActivity;
       color.rgb += half(shoulder) * mix(half3(1.0), environment, half(0.55)) * color.a;
 
+      }
+
       // Sub-pixel dark contour on the two lateral edges, fading around the corners.
-      float lateralWeight = pow(abs(outward.x), 4.0);
+      color = tintLightGlass(color);
       float lateralDistance = (depth - pixelScale * u_edgeCenter) / max(pixelScale * u_edgeWidth, 0.75);
-      float lateralShadow = exp(-lateralDistance * lateralDistance) * lateralWeight * u_darkEdge;
-      color.rgb *= half(1.0 - lateralShadow);
+      float lateralShadow = blackEdgeStrength(lateralDistance, outward.x);
+      if (tunedLightRim) {
+        float sideFace = smoothstep(0.12, 0.40, abs(outward.x));
+        float sideFade = min(composerRimEndFade(v.y, size.y), sideFace);
+        float width = pixelScale * 0.13;
+        float offset = depth - pixelScale * u_edgeCenter;
+        // One soft gray rim rather than stacking two black darkenings.
+        float t = offset / width;
+        float lo = (offset - 0.25) / width;
+        float hi = (offset + 0.25) / width;
+        float core = 0.60 * exp(-t * t) + 0.20 * (exp(-lo * lo) + exp(-hi * hi));
+        float feather = t * 0.50;
+        float profile = mix(core, exp(-feather * feather), 0.14);
+        float level = luminance(backgroundColorAt(p));
+        float lightBackdrop = smoothstep(0.16, 0.92, level);
+        half3 gray = mix(half3(0.20, 0.23, 0.24), half3(0.34, 0.36, 0.37), half(lightBackdrop));
+        half opacity = half(profile * sideFade * (0.08 + 0.45 * lightBackdrop));
+        color = color * (1.0 - opacity) + half4(gray * opacity, opacity);
+        lateralShadow = 0.0;
+      } else {
+        color.rgb *= half(1.0 - lateralShadow);
+      }
       // The same fine contour profile lights the horizontal edges. Both contour
       // weights fade smoothly through each corner, without a full white frame.
       float horizontalWeight = pow(abs(outward.y), 4.0);
       float horizontalHighlight = exp(-lateralDistance * lateralDistance) *
                                   horizontalWeight * u_brightEdge;
-      color.rgb = mix(color.rgb, half3(color.a), half(horizontalHighlight));
+      if (sharedOptics > 0.5) {
+        // The track itself is translucent. Give the edge its own optical
+        // coverage so white/black contours remain visible over blank areas.
+        // Soften the lower white rim on the light slider and chat composers.
+        // The separate glow and cast shadow retain their original profiles.
+        float lowerRim = tunedLightRim ? smoothstep(0.0, 0.82, outward.y) : 0.0;
+        // The white highlights have no coverage on the outside of the
+        // real silhouette. Antialias only toward the inside.
+        float innerWhiteMask = tunedLightRim ? smoothstep(0.0, 0.65, -distance) : 1.0;
+        half whiteRim = half(min(horizontalHighlight * 0.72 * (1.0 - lowerRim * 0.34), 1.0) * innerWhiteMask);
+        half blackRim = half(min(lateralShadow * 0.45, 1.0));
+        color = color * (1.0 - blackRim) + half4(0.0, 0.0, 0.0, blackRim);
+        color = color * (1.0 - whiteRim) + half4(whiteRim);
+        // Start at the outer edge and fade inward without a second crest.
+        // Put more of the lower highlight into a soft inward band instead of the rim.
+        float glowRange = pixelScale * mix(4.5, 6.5, lowerRim);
+        float glowStrength = mix(0.045, 0.065, lowerRim);
+        float innerGlowFade = 1.0 - smoothstep(0.0, glowRange, depth);
+        half innerGlow = half(innerGlowFade * horizontalWeight * glowStrength * innerWhiteMask);
+        color = color * (1.0 - innerGlow) + half4(innerGlow);
+        if (tunedLightRim && outward.y < -0.01 && distance < 0.0) {
+          // A local top highlight: taper both band depth and intensity to zero
+          // along the straight segment before it reaches either rounded end.
+          float halfBand = max((size.x * 0.5 - radius) * 0.83, 0.0);
+          float taper = clamp(1.0 - abs(v.x) / max(halfBand, 1.0), 0.0, 1.0);
+          // Start behind the white rim, rise to a broad peak ahead of the
+          // inner shadow's crest, then blend under that shade. No second line.
+          float start = 0.42 * pixelScale;
+          float peak = start + max(0.50 * pixelScale * taper, 0.10);
+          float tail = peak + max(4.0 * pixelScale * taper, 0.10);
+          float reflection = smoothstep(start, peak, depth) * (1.0 - smoothstep(peak, tail, depth));
+          half band = half(0.23 * taper * reflection * horizontalWeight * innerWhiteMask *
+                            smoothstep(0.0, pixelScale * 2.0, halfBand));
+          color = color * (1.0 - band) + half4(band);
+        }
+      } else {
+        color.rgb = mix(color.rgb, half3(color.a), half(horizontalHighlight));
+      }
       // Match the web shader's SDF mask rather than relying on the RN clip.
       // Pixels outside the optical contour retain the unshaded background.
       float coverage = 1.0 - smoothstep(-0.75, 0.75, distance);
-      return mix(sampleBackground(p), color, half(coverage));
+      half4 result = mix(sampleBackground(p), color, half(coverage));
+      return applySelectionShade(result, castShade);
     }

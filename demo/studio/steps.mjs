@@ -89,13 +89,10 @@ export async function take(page, scene, save, options = {}) {
   if (scene === "workspace") {
     await capture("09-desk");
     await click(button("新建项目"));
+    await page.getByRole("button", {name:/直接新建/}).click();
     await focus(page.getByPlaceholder("例如：个人记账本"), data.project);
-    await focus(
-      page.locator("[role=dialog] textarea").first(),
-      "一张手机上好读的面包菜单，点一下就能算出总价。",
-    );
     await capture("10-name");
-    await click(button("创建白板项目"));
+    await click(button("创建项目"));
     await capture("11-created");
     return;
   }

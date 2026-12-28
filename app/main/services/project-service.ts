@@ -5,6 +5,7 @@ import path from "path";
 import { shell } from "electron";
 import { Store } from "./store";
 import {initializeProjectRules,discoverProjectRules,initialProjectRuleOwnership,applyInitialProjectProfile,assertInitialProjectRules,finishInitialProjectProfile,initialProjectProfileContent,restoreInitialProjectRules,type ProjectRuleOwnership} from "./project-rule-files";
+import {bindProjectDirectory, sameProjectDirectory} from "./project-directory";
 import {lockConfigDirectory} from "./native-config-storage";
 import {listOpenProjectIds} from "./window-manager";
 import { relocateProjectSessions } from "./project-session-relocation";
@@ -21,6 +22,25 @@ import {
   moveSessionDir,
   tryGetPiSessionDir,
 } from "./pi-session-dir";
+
+// Resolve existing ancestors as well as the last component so an alias of
+// the default parent cannot create an invisible project in the scratch space.
+function projectLocation(input: string): string {
+  let cursor = path.resolve(resolveHome(input));
+  const suffix: string[] = [];
+  while (!fs.existsSync(cursor) && cursor !== path.dirname(cursor)) {
+    suffix.unshift(path.basename(cursor));
+    cursor = path.dirname(cursor);
+  }
+  const resolved = path.join(fs.realpathSync.native(cursor), ...suffix);
+  return process.platform === "win32" ? resolved.toLowerCase() : resolved;
+}
+
+function sameLocation(a: string, b: string) {
+  if (!path.relative(a,b)) return true;
+  try { return projectLocation(a) === projectLocation(b); }
+  catch { return false; }
+}
 
 interface Project {
   id: string;
@@ -166,21 +186,20 @@ export class ProjectService {
       Array.from(directoryName).some(character => character.charCodeAt(0) < 32)
     )) throw new Error(`Windows 项目文件夹名称无效：${directoryName}`);
     const resolvedPath = path.resolve(basePath, directoryName);
-    const targetDir = resolvedPath;
-    if (opts.kind === "blank") {
-      const pathKey = (value: string) => process.platform === "win32" ? path.resolve(value).toLowerCase() : path.resolve(value);
-      if (projects.some(project => pathKey(project.path) === pathKey(targetDir))) {
-        throw new Error("该目录已登记为项目，请打开原项目或选择其他位置");
-      }
-      if (fs.lstatSync(targetDir, { throwIfNoEntry: false })?.isSymbolicLink()) {
-        throw new Error("白板项目不能创建在文件夹链接上");
-      }
+    const reserved = path.resolve(resolveHome(this.store.getSettings().defaultProjectDir || "~/EasyMintProject"), "workspace");
+    if (sameLocation(reserved, resolvedPath) || (process.platform === "darwin" && reserved.toLowerCase() === resolvedPath.toLowerCase())) {
+      throw new Error("该目录为默认工作区，请选择其他项目名称或位置");
     }
-    // 目录冲突防护：已存在且非空 = 拒绝创建——静默把模板合进既有目录会造成不可逆数据污染
-    //（曾发生：重复创建同名项目 → 旧内容混入模板；空目录已存在则允许（可复用预建目录））
-    if (fs.existsSync(targetDir) && fs.readdirSync(targetDir).length > 0) {
+    const targetDir = resolvedPath;
+    if (fs.lstatSync(targetDir, { throwIfNoEntry: false })?.isSymbolicLink()) {
+      throw new Error("新项目不能创建在文件夹链接上");
+    }
+    const registered = projects.some(project => sameLocation(project.path, targetDir));
+    if (registered && opts.kind === "blank") throw new Error("该目录已登记为项目，请打开原项目或选择其他位置");
+    if (fs.existsSync(targetDir) && (!fs.statSync(targetDir).isDirectory() || fs.readdirSync(targetDir).length > 0)) {
       throw new Error(`目标目录已存在且非空，创建已取消：${targetDir}——请换一个项目名称或目录`);
     }
+    if (registered) throw new Error("该目录已登记为项目，请打开原项目或选择其他位置");
     const project: Project = {
       id: randomUUID(),
       name: opts.name,
@@ -419,7 +438,9 @@ export class ProjectService {
         resumeProject: { id: pending.id, path: pending.path, directoryName: path.basename(pending.path) },
       };
     }
-    return { conflict: fs.existsSync(targetDir) && fs.readdirSync(targetDir).length > 0 };
+    const stat = fs.lstatSync(targetDir, { throwIfNoEntry: false });
+    return { conflict: !!(stat && (!stat.isDirectory() || fs.readdirSync(targetDir).length)) ||
+      this.store.getProjects().some(project => sameLocation(project.path, targetDir)) };
   }
 
   /** 导入已有目录为项目（不复制 template，目录已存在） */
@@ -428,7 +449,7 @@ export class ProjectService {
 
     // 已有记录的：更新 lastOpenedAt 并返回
     const existing = this.store.getProjects().find(
-      (p) => path.resolve(p.path) === resolved
+      (p) => sameLocation(p.path, resolved)
     );
     if (existing) {
       const updated = this.store.updateProject(existing.id, {});
@@ -457,75 +478,53 @@ export class ProjectService {
 
   /** 重命名项目：复制→更新记录→写清理任务。由调用方负责 app.relaunch/quit */
   async rename(oldDir: string, newName: string): Promise<{ ok: boolean; error?: string }> {
-    const parentDir = path.dirname(oldDir);
-    const newDir = path.join(parentDir, newName);
-
-    if (path.basename(oldDir) === newName) return { ok: false, error: "新名称与当前名称相同" };
-    if (fs.existsSync(newDir)) return { ok: false, error: `目标目录已存在: ${newDir}` };
-    if (!fs.existsSync(oldDir)) return { ok: false, error: `项目目录不存在: ${oldDir}` };
-
-    const newSessDir = path.join(emHome(), "projects",
-      newDir.replace(/[:\\/]/g, "-"));
-
-    // 失败时清理半成品
-    const cleanup = () => {
-      try { if (fs.existsSync(newDir)) fs.rmSync(newDir, { recursive: true, force: true }); } catch { /* best effort */ }
-      try { if (fs.existsSync(newSessDir)) fs.rmSync(newSessDir, { recursive: true, force: true }); } catch { /* best effort */ }
+    if (!newName.trim() || /[\/]/.test(newName) || newName === "." || newName === "..")
+      return { ok: false, error: "项目文件夹名称无效" };
+    const newDir = path.join(path.dirname(oldDir), newName);
+    const original = this.store.getProjects().find(item => !path.relative(item.path, oldDir));
+    if (!original || !fs.existsSync(oldDir)) return { ok: false, error: "原项目目录不可用" };
+    const reserved = path.resolve(resolveHome(this.store.getSettings().defaultProjectDir || "~/EasyMintProject"), "workspace");
+    if (sameLocation(newDir, reserved) || fs.lstatSync(newDir, { throwIfNoEntry: false }) ||
+        this.store.getProjects().some(item => sameLocation(item.path, newDir)))
+      return { ok: false, error: "目标目录已存在或已被占用" };
+    const dataDir = this.store.getDataDir();
+    const created: ReturnType<typeof bindProjectDirectory>[] = [];
+    const reserve = (dir: string) => {
+      fs.mkdirSync(dir);
+      const identity = bindProjectDirectory(dir);
+      created.push(identity);
+      return identity;
     };
-
     try {
+      const from = bindProjectDirectory(oldDir);
+      if (fs.lstatSync(oldDir).isSymbolicLink()) throw new Error("请从实际项目目录重命名");
       const { cp } = await import("node:fs/promises");
+      const copied = reserve(newDir);
+      await cp(oldDir, newDir, { recursive: true, verbatimSymlinks: true });
 
-      // 复制项目目录
-      await cp(oldDir, newDir, { recursive: true });
-
-      // 复制 SDK session
-      const oldSessDir = path.join(emHome(), "projects",
-        oldDir.replace(/[:\\/]/g, "-"));
+      const legacy = (dir: string) => path.join(dataDir, "projects", dir.replace(/[:\\/]/g, "-"));
+      const oldSessDir = legacy(oldDir);
       if (fs.existsSync(oldSessDir)) {
-        await cp(oldSessDir, newSessDir, { recursive: true });
+        reserve(legacy(newDir));
+        await cp(oldSessDir, legacy(newDir), { recursive: true, verbatimSymlinks: true });
       }
 
-      // Pi SDK 会话目录(v0.7.2 起会话落盘 ~/.easymint/agent/sessions/<路径编码>)
-      // ——必须一并复制，否则重命名后历史会话在新路径下不可见。
-      // 这里用「复制」而非搬迁：旧目录留给下面的清理任务删（源目录此时还在用）。
-      // ⚠️ 目标目录会被 getPiSessionDir 顺手 mkdir 出来 → 必须先清空壳再复制，
-      //    直接判 `!existsSync(新目录)` 恒为假、**根本不会复制**（实测踩过）。
-      // 这是 async 流程，先 await 就绪门再取目录（拿到确定结果）；取不到只跳过这一段，
-      // **不把整条重命名流程判失败**（目录已复制完成，会话目录问题不该回滚用户的重命名）。
-      let oldPiSessDir: string | undefined;
-      try {
-        await ensureSessionManagerClass();
-        oldPiSessDir = getPiSessionDir(oldDir);
-        const newPiSessDir = getPiSessionDir(newDir);
-        if (fs.existsSync(oldPiSessDir) && fs.readdirSync(oldPiSessDir).length > 0) {
-          if (isEmptyDirShell(newPiSessDir)) fs.rmdirSync(newPiSessDir);
-          await cp(oldPiSessDir, newPiSessDir, { recursive: true });
-        }
-      } catch (e) {
-        console.warn("[project] 重命名项目时会话目录未迁移（历史会话可能需重新指定路径）:", (e as Error).message);
+      // Never enqueue deletion of the original history after a failed copy.
+      await ensureSessionManagerClass();
+      const oldPiSessDir = getPiSessionDir(oldDir);
+      const newPiSessDir = getPiSessionDir(copied.cwd);
+      if (!path.relative(oldPiSessDir, newPiSessDir) || !isEmptyDirShell(newPiSessDir)) {
+        throw new Error("目标会话目录已存在，原项目与会话已保留");
       }
-
-      // 更新 projects.json
-      const projectsPath = path.join(emHome(), "projects.json");
-      if (fs.existsSync(projectsPath)) {
-        const data = JSON.parse(fs.readFileSync(projectsPath, "utf-8"));
-        const found = (data.projects as Array<Record<string, unknown>>).find((prj) => {
-          const p1 = String(prj.path || "").replace(/\/+$/, "");
-          const p2 = oldDir.replace(/\/+$/, "");
-          return p1 === p2 || p1 === oldDir;
-        });
-        if (found) {
-          found.name = newName;
-          found.path = newDir;
-          found.lastOpenedAt = new Date().toISOString();
-        }
-        fs.writeFileSync(projectsPath, JSON.stringify(data, null, 2));
+      if (fs.readdirSync(oldPiSessDir).length) {
+        fs.rmdirSync(newPiSessDir);
+        reserve(newPiSessDir);
+        await cp(oldPiSessDir, newPiSessDir, { recursive: true, verbatimSymlinks: true });
       }
 
       // 更新新目录下 package.json 的 name
       const newPkgPath = path.join(newDir, "package.json");
-      if (fs.existsSync(newPkgPath)) {
+      if (fs.lstatSync(newPkgPath, {throwIfNoEntry: false})?.isFile()) {
         try {
           const pkg = JSON.parse(fs.readFileSync(newPkgPath, "utf-8"));
           if (pkg.name && pkg.name !== newName) {
@@ -535,18 +534,17 @@ export class ProjectService {
         } catch { /* skip */ }
       }
 
-      // 写清理任务
-      const cleanFile = path.join(emHome(), ".cleanup-pending.json");
-      const cleanTask = { oldDir, oldSessionDir: oldSessDir, oldPiSessionDir: oldPiSessDir, timestamp: Date.now() };
-      const cleanTasks = fs.existsSync(cleanFile)
-        ? (() => { try { return JSON.parse(fs.readFileSync(cleanFile, "utf-8")); } catch { return []; } })()
-        : [];
-      cleanTasks.push(cleanTask);
-      fs.writeFileSync(cleanFile, JSON.stringify(cleanTasks, null, 2));
+      const { commitProjectRename } = await import("./project-rename");
+      await commitProjectRename(dataDir, original.id, from, copied, newName,
+        { oldDir, oldSessionDir: oldSessDir, oldPiSessionDir: oldPiSessDir, timestamp: Date.now() });
 
       return { ok: true };
     } catch (e) {
-      cleanup();
+      for (const dir of created.reverse()) {
+        try {
+          if (sameProjectDirectory(dir, bindProjectDirectory(dir.cwd))) fs.rmSync(dir.cwd, { recursive: true });
+        } catch { /* A replaced or unavailable destination is not ours to remove. */ }
+      }
       return { ok: false, error: `复制失败: ${(e as Error).message}` };
     }
   }

@@ -1,9 +1,11 @@
+import { emHome } from "../utils/paths";
 import os from "node:os";
 import path from "node:path";
 import { describe, expect, it, vi } from "vitest";
 import { AgentPermissionService } from "./permission/agent-permission-service";
 import type { CanUseToolOptions } from "./permission/agent-permission-service";
 
+vi.mock("electron", () => ({ app: { isPackaged: false } }));
 const CWD = path.join(os.homedir(), "dev", "myproj");
 
 vi.mock("./session-cache", () => ({ readCache: () => ({ permissionMode: "full" }) }));
@@ -60,15 +62,15 @@ describe("完全访问权限契约", () => {
     expect((await bash("gh auth status")).behavior).toBe("allow");
     expect((await bash("git push origin main")).behavior).toBe("allow");
     // 配对记录的读取按凭据档放开；持久改写仍被单独拦截（下一条用例）。
-    expect((await read(path.join(os.homedir(), ".easymint", "paired-devices.json"))).behavior).toBe("allow");
+    expect((await read(path.join(emHome(), "paired-devices.json"))).behavior).toBe("allow");
   });
 
   it("持久化执行载体与安全机制开关仍被拒（危险操作侧）", async () => {
     // 会自动执行代码的配置：改一次就等于把整个判定层绕过（下次会话 / 开机即生效）
     expect((await write(path.join(os.homedir(), "Library", "LaunchAgents", "x.plist"))).behavior).toBe("deny");
-    expect((await write(path.join(os.homedir(), ".easymint", "agent", "settings.json"))).behavior).toBe("deny");
+    expect((await write(path.join(emHome(), "agent", "settings.json"))).behavior).toBe("deny");
     for (const file of ["paired-devices.json", "paired-mobile-devices.json", "system-prompts.json", "system-prompts-v2.json"]) {
-      expect((await write(path.join(os.homedir(), ".easymint", file))).behavior, file).toBe("deny");
+      expect((await write(path.join(emHome(), file))).behavior, file).toBe("deny");
     }
     // 关闭安全机制 / 系统级变更：命令预检
     for (const command of [
@@ -91,13 +93,13 @@ describe("完全访问权限契约", () => {
       : "/etc/easymint.conf";
     expect((await write(systemFile)).behavior).toBe("deny");
     expect((await write(path.join(CWD, ".mcp.json"))).behavior).toBe("deny");
-    expect((await write(path.join(os.homedir(), ".easymint", "agent-templates.json"))).behavior).toBe("deny");
+    expect((await write(path.join(emHome(), "agent-templates.json"))).behavior).toBe("deny");
     expect((await bash("launchctl unload x")).behavior).toBe("deny");
     expect((await bash("sudo apt install x")).behavior).toBe("deny");
   });
 
   it("技能目录按普通路径处理", async () => {
-    for (const target of [path.join(os.homedir(), ".easymint", "skills"), path.join(os.homedir(), ".easymint", "agent", "skills"), path.join(os.homedir(), ".easymint", "managed-skills"), path.join(os.homedir(), ".codex", "skills"), ...[".claude", ".codex", ".pi", ".github", ".agents"].map(source => path.join(CWD, source, "skills"))]) {
+    for (const target of [path.join(emHome(), "skills"), path.join(emHome(), "agent", "skills"), path.join(emHome(), "managed-skills"), path.join(os.homedir(), ".codex", "skills"), ...[".claude", ".codex", ".pi", ".github", ".agents"].map(source => path.join(CWD, source, "skills"))]) {
       expect((await write(path.join(target, "x", "SKILL.md"))).behavior, target).toBe("allow");
       expect((await bash(`echo x > ${JSON.stringify(path.join(target, "x", "SKILL.md"))}`)).behavior, target).toBe("allow");
     }
@@ -120,10 +122,10 @@ describe("完全访问权限契约", () => {
       "tee -a /etc/hosts",
       "sed -i '' s/a/b/ /etc/hosts",
       "dd of=/dev/mem if=/dev/zero count=1",
-      "echo x >> ~/.easymint/mcp.json",
-      "echo x >> ~/.easymint/paired-mobile-devices.json",
-      "echo x >> ~/.easymint/system-prompts.json",
-      "echo x >> ~/.easymint/experiences/index.json",
+      `echo x >> "${emHome().replaceAll("\\", "/")}/mcp.json"`,
+      `echo x >> "${emHome().replaceAll("\\", "/")}/paired-mobile-devices.json"`,
+      `echo x >> "${emHome().replaceAll("\\", "/")}/system-prompts.json"`,
+      `echo x >> "${emHome().replaceAll("\\", "/")}/experiences/index.json"`,
       "rm -rf /",
       "rm -rf ~",
     ]) {

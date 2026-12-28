@@ -1,3 +1,4 @@
+import { setWorkspaceLookup } from "./workspace-paths";
 import { EventEmitter } from "node:events";
 import { registerWorkspaceLinks } from "./workspace-links";
 import { closeAssetPreviews } from "./asset-preview-service";
@@ -107,4 +108,16 @@ it.each([["原型 #1.html", "text/html"], ["logo.svg", "image/svg+xml"], ["photo
     expect(response.headers.get("content-type")).toContain(mime);
     expect(await response.text()).toBe("selected file");
   } finally { tab.emit("destroyed"); }
+});
+
+it("references an additional workspace only while the project has the grant", async () => {
+  const cwd = path.join(dir, "mobile");
+  await mkdir(cwd);
+  const file = path.join(cwd, "sample.md");
+  await writeFile(file, "shared");
+  try {
+    setWorkspaceLookup(() => [{ id: "mobile", cwd }]);
+    await expect(call("assets:reference-path", {path: file})).resolves.toBe(file);
+  } finally { setWorkspaceLookup(() => []); }
+  await expect(call("assets:reference-path", {path: file})).rejects.toThrow("Select the file");
 });

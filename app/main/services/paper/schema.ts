@@ -278,6 +278,8 @@ export const submission = z
   })
   .strict();
 const requestSchema = z.discriminatedUnion("action", [
+  z.object({action:z.literal("library"),input:z.record(z.string(),z.unknown())}),
+  z.object({action:z.literal("ledger"),method:z.enum(["query","add","update","void","restore","summary"]),input:z.record(z.string(),z.unknown()),op:z.uuid()}),
   z.object({ action: z.literal("hello") }),
   z.object({ action: z.literal("pull"), since: natural, until: natural.optional() }),
   z.object({ action: z.literal("save"), edit: editSchema }),

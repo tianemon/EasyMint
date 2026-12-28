@@ -1,5 +1,10 @@
 import { useEffect, useRef, useState } from "react";
 import {
+  BookOpen,
+  ChevronDown,
+  LayoutTemplate,
+  Share2,
+  Sticker,
   Check,
   ChevronLeft,
   ChevronRight,
@@ -22,7 +27,6 @@ import {
   Plus,
   Redo2,
   Scan,
-  Shapes,
   SquareDashed,
   SquareMousePointer,
   Trash2,
@@ -47,15 +51,30 @@ import {
   useJobs,
   usePaper,
 } from "../../../renderer/src/components/paper/common";
+import { BackAction, LifeHeader, LifeDock } from "../../../renderer/src/components/paper/Life";
+import { PageLayouts, Studio } from "./Studio";
 import { exportArt } from "./Artwork";
 import { Canvas, type Mode } from "./Canvas";
 import { Background, DrawBar, Layers, MarkEditor, Materials, Properties } from "./JournalTools";
 import { copyLayer, groupOf, overlaps, proofLayer, readyLayer, splitGroup, targetChanged } from "./geometry";
 
 type Review = { job: Job; proof: Proof; key: string; layer: Layer };
-type Panel = "paper" | "materials" | "layers" | "comments" | "options" | "name" | "collect" | "delete";
+type Panel =
+  | "studio"
+  | "layouts"
+  | "style"
+  | "paper"
+  | "materials"
+  | "layers"
+  | "comments"
+  | "options"
+  | "name"
+  | "collect"
+  | "delete";
 export function SheetEditor({
   item,
+  bookName,
+  shelf,
   exit,
   move,
   position,
@@ -63,6 +82,8 @@ export function SheetEditor({
   cover,
 }: {
   item: PaperItem;
+  bookName: string;
+  shelf: () => void;
   exit: () => void;
   move: (by: number) => void;
   position: number;
@@ -70,7 +91,7 @@ export function SheetEditor({
   cover: () => void;
 }) {
   const { words: w, port, view, saveFile, showError } = usePaper();
-  const { current, value: sheet, update, retry, failure } = useDraft<Sheet>(item);
+  const { current, value: sheet, update } = useDraft<Sheet>(item);
   const { jobs, pending, submit, refresh } = useJobs(item.id);
   const [panel, setPanel] = useState<Panel>();
   const [mode, setMode] = useState<Mode>("pick");
@@ -90,6 +111,7 @@ export function SheetEditor({
   const [busy, setBusy] = useState(false);
   const [overflow, setOverflow] = useState(false);
   const art = useRef<SVGSVGElement | null>(null);
+  const [zoomTarget, setZoomTarget] = useState<HTMLDivElement | null>(null);
   const past = useRef<Sheet[]>([]),
     future = useRef<Sheet[]>([]);
   const known = useRef(sheet);
@@ -310,38 +332,39 @@ export function SheetEditor({
   };
   return (
     <section className="pp-sheet">
-      <div className="pp-row pp-nav">
-        <button className="pp-name pp-grow" onClick={() => setPanel("name")}>
-          {sheet.title || sheet.date}
-        </button>
-        {!clean && !review && (
-          <>
-            <Btn label={w.undo} icon={Undo2} quiet disabled={!past.current.length} onClick={() => history()} />
-            <Btn label={w.redo} icon={Redo2} quiet disabled={!future.current.length} onClick={() => history(true)} />
-            <Btn
-              label={w.preview}
-              icon={Eye}
-              quiet
-              onClick={() => {
-                pick();
-                setClean(true);
-              }}
-            />
-            <Btn label={w.menu} icon={Ellipsis} onClick={() => setPanel("options")} quiet />
-          </>
-        )}
-        {clean && (
-          <>
-            <Btn label={w.png} icon={Download} primary disabled={busy} onClick={() => void savePNG()} />
-            <Btn label={w.done} onClick={done} />
-          </>
-        )}
-        {review && <Btn label={w.close} icon={X} onClick={() => setReview(undefined)} />}
-      </div>
-      {failure && (
-        <Btn label={w.retry} onClick={retry}>
-          {w.unsaved}
-        </Btn>
+      {!clean && !review ? (
+        <>
+          <LifeHeader title={w.journal}>
+            <Btn icon={BookOpen} label={w.life.browse} quiet onClick={shelf} />
+            <Btn icon={Share2} label={w.png} quiet disabled={busy} onClick={() => void savePNG()} />
+            <Btn icon={Ellipsis} label={w.menu} quiet onClick={() => setPanel("options")} />
+          </LifeHeader>
+          <div className="pp-row journal-detail">
+            <button type="button" aria-label={w.life.notebook} onClick={exit}>
+              <span>{bookName || w.defaultBook}</span>
+              <ChevronDown size={14} />
+            </button>
+            <div className="pp-grow" />
+            {item.pending || !view.connected ? <Sync item={item} /> : null}
+            <div ref={setZoomTarget} />
+            <small>
+              {String(position + 1).padStart(2, "0")} / {String(count).padStart(2, "0")}
+            </small>
+          </div>
+        </>
+      ) : (
+        <div className="pp-row pp-nav">
+          <BackAction />
+          <strong className="pp-grow">{sheet.title || sheet.date}</strong>
+          {clean && (
+            <>
+              <Btn label={w.png} icon={Download} primary disabled={busy} onClick={() => void savePNG()} />
+              <Btn label={w.done} onClick={done} />
+            </>
+          )}
+          {review && <div ref={setZoomTarget} />}
+          {review && <Btn label={w.close} icon={X} onClick={() => setReview(undefined)} />}
+        </div>
       )}
       {!clean && !review && (
         <>
@@ -375,11 +398,14 @@ export function SheetEditor({
               ))}
             </div>
           )}
-
         </>
       )}
       {!clean && !before && overflow && <small className="pp-message">{w.overflow}</small>}
       <Canvas
+        zoomTarget={zoomTarget}
+        turnPage={(step) => {
+          if (position + step >= 0 && position + step < count) move(step);
+        }}
         sheet={sheet}
         mode={mode}
         ink={ink}
@@ -517,68 +543,142 @@ export function SheetEditor({
               <small>{w.markHint}</small>
             </div>
           )}
-          <div className="pp-scroller pp-toolbar pp-bottom-tools">
-            <Btn icon={MousePointer2} label={w.pick} active={mode === "pick"} onClick={pick}>
-              {w.pick}
-            </Btn>
-            <Btn icon={Type} label={w.text} onClick={() => setProperty(readyLayer("text", sheet, w))}>
-              {w.text}
-            </Btn>
+          {(drawing || marking) && (
+            <div className="pp-row pp-toolbar">
+              <Btn icon={MousePointer2} label={w.pick} onClick={pick}>
+                {w.pick}
+              </Btn>
+              <div className="pp-grow" />
+              <Btn icon={Undo2} quiet label={w.undo} disabled={!past.current.length} onClick={() => history()} />
+              <Btn icon={Redo2} quiet label={w.redo} disabled={!future.current.length} onClick={() => history(true)} />
+            </div>
+          )}
+          {!drawing && !marking && (
+            <>
+              <div className="journal-pager">
+                <Btn icon={ChevronLeft} quiet label={w.moveForward} disabled={!position} onClick={() => move(-1)} />
+                <div>
+                  {Array.from(
+                    { length: Math.min(count, 7) },
+                    (_, i) => Math.min(Math.max(0, position - 3), Math.max(0, count - 7)) + i,
+                  ).map((n) => (
+                    <button
+                      key={n}
+                      type="button"
+                      aria-label={w.life.goPage.replace("{{n}}", String(n + 1))}
+                      aria-current={n === position ? "page" : undefined}
+                      onClick={() => move(n - position)}
+                    >
+                      <i />
+                    </button>
+                  ))}
+                </div>
+                <Btn
+                  icon={ChevronRight}
+                  quiet
+                  label={w.next}
+                  disabled={position === count - 1}
+                  onClick={() => move(1)}
+                />
+              </div>
+              <div className="journal-actions">
+                <div className="pp-toolbar pp-bottom-tools journal-rack">
+                  <Btn icon={Type} label={w.text} onClick={() => setProperty(readyLayer("text", sheet, w))}>
+                    {w.text}
+                  </Btn>
+                  <Btn icon={Sticker} label={w.materials} onClick={() => setPanel("materials")}>
+                    {w.materials}
+                  </Btn>
+                  <Btn icon={LayoutTemplate} label={w.life.layout} onClick={() => setPanel("layouts")}>
+                    {w.life.layout}
+                  </Btn>
+                  <Btn icon={Palette} label={w.life.style} onClick={() => setPanel("style")}>
+                    {w.life.style}
+                  </Btn>
+                  <Btn icon={Undo2} label={w.undo} disabled={!past.current.length} onClick={() => history()}>
+                    {w.undo}
+                  </Btn>
+                  {!!future.current.length && (
+                    <Btn icon={Redo2} label={w.redo} onClick={() => history(true)}>
+                      {w.redo}
+                    </Btn>
+                  )}
+                </div>
+                <LifeDock
+                  hint={w.life.studio}
+                  studio={() => setPanel("studio")}
+                  icon={Scan}
+                  text={w.life.mark}
+                  label={w.comment}
+                  action={() => {
+                    select([]);
+                    setMode("box");
+                  }}
+                />
+              </div>
+            </>
+          )}
+        </>
+      )}
+      {panel === "layouts" && (
+        <PageLayouts
+          sheet={sheet}
+          close={close}
+          add={(layers) => {
+            change([...layers, ...current.current.layers], current.current);
+            pick();
+            close();
+          }}
+        />
+      )}
+      {(panel === "studio" || panel === "style") && (
+        <Studio
+          style={panel === "style"}
+          open={setPanel}
+          close={close}
+          hasNotes={!!sheet.annotations.length}
+          draw={() => {
+            close();
+            select([]);
+            setMode("pen");
+          }}
+          comments={() => showComments()}
+          inspire={(message) => editMark({ id: uid(), message, x: 0, y: 0, w: sheet.width, h: sheet.height })}
+        />
+      )}
+      {panel === "options" && (
+        <Dialog title={w.editPage} close={close}>
+          <div className="pp-stack">
             <Btn
-              icon={PenLine}
-              label={w.sketch}
-              active={drawing}
+              icon={Eye}
+              label={w.preview}
               onClick={() => {
-                select([]);
-                setMode(drawing ? "pick" : "pen");
+                pick();
+                close();
+                setClean(true);
               }}
             >
-              {w.sketch}
-            </Btn>
-            <Btn icon={Shapes} label={w.materials} onClick={() => setPanel("materials")}>
-              {w.materials}
-            </Btn>
-            <Btn
-              icon={MessageCirclePlus}
-              label={w.comment}
-              active={marking}
-              onClick={() => {
-                select([]);
-                setMode(marking ? "pick" : "box");
-              }}
-            >
-              {w.messages}
+              {w.preview}
             </Btn>
             <Btn icon={LayersIcon} label={w.layers} onClick={() => setPanel("layers")}>
               {w.layers}
             </Btn>
+            <Btn
+              icon={PenLine}
+              label={w.sketch}
+              onClick={() => {
+                close();
+                select([]);
+                setMode("pen");
+              }}
+            >
+              {w.sketch}
+            </Btn>
             {!!sheet.annotations.length && (
-              <Btn icon={MessageSquare} label={w.draw} primary onClick={() => showComments()}>
+              <Btn icon={MessageSquare} label={w.draw} onClick={() => showComments()}>
                 {w.draw}
               </Btn>
             )}
-          </div>
-        </>
-      )}
-      <div className="pp-row pp-foot">
-        <Sync item={item} />
-        <div className="pp-grow" />
-        <Btn icon={ChevronLeft} small quiet label={w.moveForward} disabled={!position} onClick={() => move(-1)} />
-        <small>
-          {position + 1} / {count}
-        </small>
-        <Btn
-          icon={ChevronRight}
-          small
-          quiet
-          label={w.next}
-          disabled={position === count - 1}
-          onClick={() => move(1)}
-        />
-      </div>
-      {panel === "options" && (
-        <Dialog title={w.editPage} close={close}>
-          <div className="pp-stack">
             <Btn icon={Pencil} label={w.pageTitle} onClick={() => setPanel("name")}>
               {w.pageTitle}
             </Btn>
@@ -595,17 +695,7 @@ export function SheetEditor({
             >
               {w.cover}
             </Btn>
-            <Btn
-              icon={Download}
-              label={w.png}
-              disabled={busy}
-              onClick={() => {
-                close();
-                void savePNG();
-              }}
-            >
-              {w.png}
-            </Btn>
+            <Sync item={item} />
             <Btn icon={Trash2} label={w.delete} onClick={() => setPanel("delete")}>
               {w.delete}
             </Btn>

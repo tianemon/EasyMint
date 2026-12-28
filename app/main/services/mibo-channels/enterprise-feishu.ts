@@ -1,7 +1,7 @@
 import { channelPlainText, hasNativeMarkdown } from "./reply-text";
 import { feishuContent } from "./enterprise-images";
 import { randomUUID } from "node:crypto";
-import { groupDisplayName, channelImageLimit, type ChannelImage, type ChannelMessage, type ChannelOptions } from "./types";
+import {channelFileName,channelImageFile,type ChannelAttachment,groupDisplayName, channelImageLimit, type ChannelImage, type ChannelMessage, type ChannelOptions } from "./types";
 import { packet as object, request, string } from "./enterprise-http";
 import { cachedToken, connect, gateway, parseObject } from "./enterprise-connection";
 import { decodeFrame, encodeFrame, FeishuFragments } from "./enterprise-feishu-frame";
@@ -46,7 +46,7 @@ function messageFrom(
   appId: string,
   botId: string,
   origin: string, authorize: () => Promise<Record<string, string>>,
-  respond: (messageId: string, text: string) => Promise<void>,
+  respond: (messageId: string, text: string,signal?:AbortSignal,file?:ChannelAttachment) => Promise<void>,
   receiveOrdinary?: ChannelOptions["receiveOrdinaryGroup"],
 ): ChannelMessage | undefined {
   const header = object(event.header);
@@ -72,11 +72,12 @@ function messageFrom(
   text = text.trim();
   const attached = content.images ?? [];
   const images = [...attached, ...quotedImages(message, origin, authorize, peerId, channelImageLimit - attached.length)];
-  if (!text && !images.length) return;
+  if (!text && !images.length&&!content.files?.length) return;
   return {
     ...(ordinary ? {groupMentioned: false as const} : {}),
     direct: message.chat_type === "p2p", groupId: message.chat_type === "group" ? peerId : undefined,
-    images: images.length ? images : undefined, route: externalId, externalId, peerId, senderId, text, reply: content => respond(externalId, content),
+    images: images.length ? images : undefined,files:content.files,route:externalId,externalId,peerId,senderId,text,
+    reply:(text,active,file)=>respond(externalId,text,active,file),
   };
 }
 
@@ -119,12 +120,31 @@ export async function startFeishu(id: keyof typeof origins, options: ChannelOpti
   const fragments = new FeishuFragments();
   let interval = pingSeconds(object(data.ClientConfig).PingInterval, 120);
 
-  const respond = async (messageId: string, text: string) => {
+  const respond = async (messageId:string,text:string,cancel?:AbortSignal,file?:ChannelAttachment) => {
+    const active=cancel?AbortSignal.any([signal,cancel]):signal;
+    active.throwIfAborted();
     const endpoint = origin + "/open-apis/im/v1/messages/" + encodeURIComponent(messageId) + "/reply";
     const uuid=randomUUID();
     const headers=await authorization();
-    const msg=async(msg_type:"post"|"text", content:object)=>request(endpoint,signal,headers,
+    const msg=async(msg_type:"post"|"text"|"image"|"file", content:object)=>request(endpoint,active,headers,
       {msg_type,content:JSON.stringify(content),uuid},10_000,msg_type==="post"?400:undefined);
+    if(file){
+      const name=channelFileName(file.name);
+      if(!file.bytes.length||file.bytes.length>30*1024*1024)throw Error("CHANNEL_FILE_FAILED");
+      const image=channelImageFile(file)&&file.bytes.length<=10*1024*1024;
+      const kind=image?"image":"file";
+      const form=new FormData();
+      if(image)form.set("image_type","message");
+      else{form.set("file_type","stream");form.set("file_name",name)}
+      form.set(kind,new Blob([Uint8Array.from(file.bytes)]),name);
+      const uploaded=await request(origin+"/open-apis/im/v1/"+kind+"s",active,headers,form)
+        .catch(()=>{throw Error("CHANNEL_FILE_FAILED")});
+      const key=string(object(uploaded.data)[kind+"_key"]);
+      if(uploaded.code!==0||!key)throw Error("CHANNEL_FILE_FAILED");
+      const receipt=await msg(kind,{[kind+"_key"]:key});
+      if(receipt.code!==0||!string(object(receipt.data).message_id))throw Error("Feishu did not acknowledge attachment");
+      return;
+    }
     // Both platforms accept Markdown in post/md at this same reply endpoint. Do
     // not turn model-authored special tags into actual platform mentions.
     const literal=text.replace(/<(?=\/?at\b)/gi,"＜");

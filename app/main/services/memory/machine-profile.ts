@@ -10,7 +10,7 @@ export interface MachineProbe {
   arch: string;
   env?: Record<string, string | undefined>;
   /** 执行一次只读命令，返回去掉首尾空白的 stdout；失败返回 null。 */
-  run(command: string): string | null;
+  run(command: string): Promise<string | null> | string | null;
 }
 
 export interface MachineProfile {
@@ -43,39 +43,57 @@ function bytesToGb(value: string | null): number | undefined {
   return Math.round(bytes / 1024 ** 3);
 }
 
-function collectDarwin(probe: MachineProbe): Partial<MachineProfile> {
-  const name = probe.run("sw_vers -productName");
-  const version = probe.run("sw_vers -productVersion");
+async function collectDarwin(probe: MachineProbe): Promise<Partial<MachineProfile>> {
+  const [name, version, cpu, cores, bytes] = await Promise.all(
+    [
+      "sw_vers -productName",
+      "sw_vers -productVersion",
+      "sysctl -n machdep.cpu.brand_string",
+      "sysctl -n hw.ncpu",
+      "sysctl -n hw.memsize",
+    ].map((command) => probe.run(command)),
+  );
   return {
-    cpu: probe.run("sysctl -n machdep.cpu.brand_string") ?? undefined,
-    cores: number(probe.run("sysctl -n hw.ncpu")),
-    memoryGb: bytesToGb(probe.run("sysctl -n hw.memsize")),
+    cpu: cpu ?? undefined,
+    cores: number(cores),
+    memoryGb: bytesToGb(bytes),
     os: name ? `${name} ${version ?? ""}`.trim() : undefined,
   };
 }
 
-function collectLinux(probe: MachineProbe): Partial<MachineProfile> {
-  const cpuLine = probe.run("grep -m1 'model name' /proc/cpuinfo");
-  const pretty = probe.run("grep -m1 '^PRETTY_NAME=' /etc/os-release");
-  const memoryKb = number(probe.run("grep -m1 MemTotal /proc/meminfo"));
+async function collectLinux(probe: MachineProbe): Promise<Partial<MachineProfile>> {
+  const [cpuLine, pretty, memoryKb, cores] = await Promise.all(
+    [
+      "grep -m1 'model name' /proc/cpuinfo",
+      "grep -m1 '^PRETTY_NAME=' /etc/os-release",
+      "grep -m1 MemTotal /proc/meminfo",
+      "nproc",
+    ].map((command) => probe.run(command)),
+  );
+  const kb = number(memoryKb);
   return {
-    cpu: cpuLine ? cpuLine.split(":").slice(1).join(":").trim() : undefined,
-    cores: number(probe.run("nproc")),
-    memoryGb: memoryKb ? Math.round(memoryKb / 1024 ** 2) : undefined,
-    os: pretty ? pretty.replace(/^PRETTY_NAME=|"/gu, "") : probe.run("uname -srm") ?? undefined,
+    cpu: cpuLine?.split(":").slice(1).join(":").trim() || undefined,
+    cores: number(cores),
+    memoryGb: kb ? Math.round(kb / 1024 ** 2) : undefined,
+    os: pretty ? pretty.replace(/^PRETTY_NAME=|^"|"$/gu, "") : ((await probe.run("uname -srm")) ?? undefined),
   };
 }
 
 // Bundle the slow Windows queries in one process and emit UTF-8 across UI locales.
-const WINDOWS_MACHINE_PROFILE = Buffer.from([
-  "[Console]::OutputEncoding=[Text.UTF8Encoding]::new($false)",
-  "$ErrorActionPreference='SilentlyContinue'",
-  "[pscustomobject]@{cpu=(Get-CimInstance Win32_Processor | Select-Object -First 1 -ExpandProperty Name); os=(Get-CimInstance Win32_OperatingSystem).Caption; memory=(Get-CimInstance Win32_ComputerSystem).TotalPhysicalMemory} | ConvertTo-Json -Compress",
-].join("; "), "utf16le").toString("base64");
+const WINDOWS_MACHINE_PROFILE = Buffer.from(
+  [
+    "[Console]::OutputEncoding=[Text.UTF8Encoding]::new($false)",
+    "$ErrorActionPreference='SilentlyContinue'",
+    "[pscustomobject]@{cpu=(Get-CimInstance Win32_Processor | Select-Object -First 1 -ExpandProperty Name); os=(Get-CimInstance Win32_OperatingSystem).Caption; memory=(Get-CimInstance Win32_ComputerSystem).TotalPhysicalMemory} | ConvertTo-Json -Compress",
+  ].join("; "),
+  "utf16le",
+).toString("base64");
 
-function collectWindows(probe: MachineProbe): Partial<MachineProfile> {
+async function collectWindows(probe: MachineProbe): Promise<Partial<MachineProfile>> {
   const cores = number(probe.env?.NUMBER_OF_PROCESSORS ?? null);
-  const raw = probe.run(`powershell.exe -NoLogo -NoProfile -NonInteractive -EncodedCommand ${WINDOWS_MACHINE_PROFILE}`);
+  const raw = await probe.run(
+    `powershell.exe -NoLogo -NoProfile -NonInteractive -EncodedCommand ${WINDOWS_MACHINE_PROFILE}`,
+  );
   if (!raw) return { cores };
   try {
     const profile = JSON.parse(raw) as { cpu?: string; os?: string; memory?: number } | null;
@@ -85,13 +103,16 @@ function collectWindows(probe: MachineProbe): Partial<MachineProfile> {
       memoryGb: profile?.memory ? Math.round(profile.memory / 1024 ** 3) : undefined,
       cores,
     };
-  } catch { return { cores }; }
+  } catch {
+    return { cores };
+  }
 }
 
-function collectTools(probe: MachineProbe): Record<string, string> {
+async function collectTools(probe: MachineProbe): Promise<Record<string, string>> {
   const tools: Record<string, string> = {};
-  for (const { name, command, pattern } of MACHINE_TOOL_COMMANDS) {
-    const raw = probe.run(command);
+  const outputs = await Promise.all(MACHINE_TOOL_COMMANDS.map(({ command }) => probe.run(command)));
+  for (const [index, { name, pattern }] of MACHINE_TOOL_COMMANDS.entries()) {
+    const raw = outputs[index];
     const match = raw?.match(pattern);
     if (match) tools[name] = match[0].replace(/^v/u, "");
   }
@@ -114,19 +135,21 @@ export function machineFingerprint(profile: Omit<MachineProfile, "fingerprint">)
   return createHash("sha1").update(parts.join("|")).digest("hex").slice(0, 16);
 }
 
-export function collectMachineProfile(probe: MachineProbe): MachineProfile {
-  const base =
+export async function collectMachineProfile(probe: MachineProbe): Promise<MachineProfile> {
+  const [base, tools] = await Promise.all([
     probe.platform === "darwin"
       ? collectDarwin(probe)
       : probe.platform === "win32"
         ? collectWindows(probe)
-        : collectLinux(probe);
+        : collectLinux(probe),
+    collectTools(probe),
+  ]);
   const shell = probe.env?.SHELL ?? probe.env?.ComSpec;
   const partial: Omit<MachineProfile, "fingerprint"> = {
     ...base,
     arch: probe.arch,
     shell: shell || undefined,
-    tools: collectTools(probe),
+    tools,
   };
   return { ...partial, fingerprint: machineFingerprint(partial) };
 }

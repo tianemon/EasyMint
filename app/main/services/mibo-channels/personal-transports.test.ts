@@ -245,6 +245,32 @@ describe("QQ Bot", () => {
     expect(sockets).toHaveLength(0);
   });
 
+
+  it("preserves ordinary QQ C2C attachment bytes and never falls back to a fake text delivery",async()=>{
+    const {message,receive,running,abort}=await connect();
+    try{
+      const data=Buffer.from("远行笔记");
+      const url="//multimedia.nt.qq.com.cn/download?token=hidden";
+      const attachments=[{filename:"手账.md",content_type:"text/markdown",size:data.length,url},{filename:"小花.svg",content_type:"image/svg+xml",url}];
+      message({op:0,t:"C2C_MESSAGE_CREATE",s:12,d:{id:"file",author:{user_openid:"alice"},attachments}});
+      const dm=receive.mock.calls[0][0];
+      expect(JSON.stringify(dm.files)).not.toContain("hidden");
+      expect(dm.files?.map(f=>f.name)).toEqual(["手账.md","小花.svg"]);
+      expect(dm.images).toBeUndefined();
+      expect(web).toHaveBeenCalledTimes(2);
+      web.mockResolvedValueOnce(new Response(Uint8Array.from(data)));
+      const bytes=await dm.files![0].load(abort.signal);
+      expect(Buffer.from(bytes)).toEqual(data);
+      web.mockResolvedValueOnce(json({file_info:"qq-upload"})).mockResolvedValueOnce(json({id:"msg"}));
+      await dm.reply("",abort.signal,{name:"手账.md",bytes});
+      expect(body(3)).toMatchObject({file_type:4,file_data:data.toString("base64"),file_name:"手账.md",srv_send_msg:false});
+      expect(body(4)).toMatchObject({msg_id:"file",msg_type:7,media:{file_info:"qq-upload"}});
+      web.mockResolvedValueOnce(json({code:1001}));
+      await expect(dm.reply("",abort.signal,{name:"手账.md",bytes})).rejects.toThrow("CHANNEL_FILE_FAILED");
+      expect(web).toHaveBeenCalledTimes(6);
+    }finally{abort.abort();await running;}
+  });
+
   it("passes image-only direct and mentioned group photos lazily, without downloading other group events", async () => {
     const { message, receive, running, abort } = await connect();
     try {

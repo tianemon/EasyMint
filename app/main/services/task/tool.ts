@@ -79,8 +79,8 @@ export function formatDelegationResult(result: BatchResult, stopSource?: TaskSto
   }
   // 详细段:Mint 汇报用(前端只渲染 ● 摘要行)
   const detail: string[] = [];
-  for (const r of result.results) {
-    const title = r.title || r.task.slice(0, 40);
+  for (const [index,r] of result.results.entries()) {
+    const title = result.results.length === 1 ? "交付" : "第" + (index+1) + "项";
     if (r.error) detail.push(`${title}: 错误 ${r.error}`);
     if (r.warning) detail.push(`${title}: 注意 ${r.warning}`);
     if (r.output) detail.push(`${title}:\n${r.output}`);
@@ -100,8 +100,8 @@ export async function createTaskTool(ctx: TaskToolContext): Promise<ToolDefiniti
     name: "subAgent",
     label: "委派子 Agent",
     description:
-      "把一项或多项工作交给子 Agent 在后台执行，让主会话和子 Agent 同时推进。"
-      + "适用于有互不依赖、可以同时推进的工作，且委派有望缩短整体用时的场景。工作可以是同一目标下的不同部分，也可以是几件独立的任务。"
+      "默认由主会话自己完成工作。用户明确指定委派，或能通过并行提高效率时，将独立工作交给后台子 Agent。"
+      + "互不依赖、可以同时推进的部分适合并行；串行依赖或争用同一修改目标时优先自己推进。"
       + "用 description 或 prompt 委派单项工作，主会话可以同时推进另一项；用 tasks 一次并行委派多项工作。每项派单都要写清目标、必要背景、范围，以及要子 Agent 向主会话交回什么；需要时写明验证证据或返回格式。"
       + "联网使用当前环境中已配置并获准的能力；模型和思考等级沿用主会话。"
       + "调用立即返回启动回执（委派 ID、启动数量和受理状态），子 Agent 的结果随后异步返回主会话，不直接回复用户；由主会话核实和汇总。",
@@ -141,7 +141,7 @@ export async function createTaskTool(ctx: TaskToolContext): Promise<ToolDefiniti
           type: "boolean" as const,
           description: "以只读方式执行，适合调查或审查，默认 false。",
         },
-        disableWeb: { type: "boolean" as const, description: "以离线方式执行本次委派，默认 false。" },
+        disableWeb: { type: "boolean" as const, description: "关闭联网工具，默认 false。项目命令无法保证离线，设为 true 时需同时设置 readOnly=true。" },
         concurrency: {
           type: "number" as const,
           description: "批量执行的并发数，默认 4。",
@@ -176,14 +176,14 @@ export async function createTaskTool(ctx: TaskToolContext): Promise<ToolDefiniti
           });
         }
       } else {
-        const desc = (params.description as string) || (params.prompt as string) || "";
-        if (!desc) {
+        const desc = (params.description as string) || "";
+        if (!desc && !params.prompt) {
           return { content: [{ type: "text" as const, text: "请提供 description 或 prompt 描述子 Agent 的任务" }], details: undefined };
         }
         tasks.push({
           task: buildPrompt(desc, (params.prompt as string) || ""),
-          title: desc,
-          description: desc,
+          title: desc || "子任务",
+          description: desc || undefined,
           prompt: (params.prompt as string) || undefined,
           readOnly,
           outputSchema: (params.outputSchema as unknown) || undefined,
@@ -346,10 +346,11 @@ export async function createTaskTool(ctx: TaskToolContext): Promise<ToolDefiniti
   });
 }
 
-function buildPrompt(description: string, prompt: string): string {
+export function buildPrompt(description: string, prompt: string): string {
+  if (!description) return prompt;
   const parts: string[] = [];
   parts.push(`## 任务: ${description}`);
-  if (prompt) {
+  if (prompt && prompt !== description) {
     parts.push("");
     parts.push(prompt);
   }

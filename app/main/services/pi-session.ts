@@ -1,3 +1,4 @@
+import { workspacePaths } from "./workspace-paths";
 import {createMintPinTool} from "./mint-pin-tool";
 /**
  * Pi 单会话封装 — create/resume/prompt/steer/abort/dispose
@@ -41,7 +42,7 @@ import { Store } from "./store";
 import { wrapToolWithPermission } from "./permission/wrap-tool";
 import { createGuardedFileTool } from "./permission/structured-file-tools";
 import type { CanUseToolOptions, PermissionResult } from "./permission/agent-permission-service";
-import { mergeIntoPiSkills } from "./skill-service";
+import { sessionSkills, isGuidanceBranch } from "./skill-service";
 import { discoverAvailableExtensions, recordPiExtensionError, recordPiExtensionStats } from "./pi-extension-service";
 import { createPiExtensionUi } from "./pi-extension-ui";
 import { normalizePermissionMode } from "./permission/execution-context";
@@ -76,9 +77,10 @@ export interface PiSessionOptions {
   thinkingLevel?: ThinkingLevel;
   store: Store;
   resumeSessionFile?: string;
+  creationKind?: string;
   registeredEmpty?: { id: string; title: string };
   /** A Bot-owned project worker keeps its private journal and host inbox, with only EM's built-in tools. */
-  mintBotWorker?: { manager: SessionManager; inbox: InlineExtension };
+  mintBotWorker?: { manager: SessionManager; inbox: InlineExtension; shared?:ToolDefinition[] };
   workerRole?: { manager?: SessionManager; caller: TemplateCaller; role: PreparedRole; signal?: AbortSignal; checkTarget?: () => void; registerOwner?: (id: string) => void; createPermission?: (owner: string) => NonNullable<PiSessionOptions["canUseTool"]> };
   /** 会话落盘目录（缺省 getPiSessionDir(cwd)）；子 Agent 传 subagents/ 子目录避免平级出现在列表 */
   sessionDir?: string;
@@ -86,11 +88,12 @@ export interface PiSessionOptions {
   /** 主对话设置按可见版本追加到消息尾部。 */
   getConversationSettings?: () => Record<string, string>;
   canReadMemory?: () => boolean;
-  getMemoryReference?: (prompt: string) => Promise<string | undefined>;
+  getMemoryReference?: (prompt: string, expectedRevision?: string) => Promise<string | undefined>;
   /** 对话角色默认 conversation；后台任务与委派入口显式传 task，不按模板文字猜测。 */
   deliveryMode?: AgentDeliveryMode;
   /** The chat host can persist and restore inline pages in this project. */
   inlineChatPages?: boolean;
+  projectInteractive?:()=>boolean;
   isDesigner?: boolean;
   /** 额外的工具（task 等）。createPiSession 会自动追加基础 coding 工具 */
   extraTools?: ToolDefinition[];
@@ -206,9 +209,22 @@ async function buildSession(
   const wrapAll = (tools: ToolDefinition[]): ToolDefinition[] =>
     opts.canUseTool ? tools.map((t) => wrapToolWithPermission(t, { canUseTool: opts.canUseTool, changeOwner: opts.changeOwner ?? opts.executionOwner })) : tools;
   const pins = (opts.deliveryMode ?? "conversation") === "conversation" && !worker && !opts.mintBotWorker ? createMintPinTool(sessionManager,opts.cwd) : undefined;
+  let bindings:ReturnType<typeof import("./project-plugins/sdk").projectBindings>|undefined;
+  if(process.env.EASYMINT_STANDALONE!=="true"&&opts.projectInteractive?.()&&!worker&&!opts.mintBotWorker&&opts.deliveryMode==="conversation"&&opts.canUseTool){
+    try{
+      const project=(await import("./project-plugins/host")).projectPlugins(opts.store,opts.cwd);
+      await project.packages.ready;
+      bindings=(await import("./project-plugins/sdk")).projectBindings(project,sessionManager,liveMode,opts.projectInteractive);
+    }catch(error){
+      const message=error instanceof Error?error.message:String(error);
+      console.error("[project-plugins] cannot initialize:",message);
+      opts.onExtensionError?.({extensionPath:"easymint-project-plugins",event:"load",error:message});
+    }
+  }
   const tools = [
     ...(pins ? [pins.tool] : []),
-    ...wrapAll(opts.extraTools ?? []),
+    ...wrapAll(bindings ? bindings.definitions(opts.extraTools??[]) : opts.extraTools??[]),
+    ...wrapAll(bindings?.tools??[]),
     ...wrapAll(codingToolsReplaced),
     ...wrapAll([
       ...(enhancedPowerShell ? [enhancedPowerShell] : []),
@@ -222,7 +238,15 @@ async function buildSession(
     ]),
   ].filter(admitted);
 
+  // Only MiBo supplies these trusted host bindings. They have no workspace
+  // handles and cannot shadow or replace a coding tool or its sandbox check.
   const ownToolNames = new Set(tools.map((tool) => tool.name));
+  for(const tool of opts.mintBotWorker?.shared??[]){
+    if(ownToolNames.has(tool.name)||codingTools.some(t=>t.name===tool.name)||opts.extraTools?.some(t=>t.name===tool.name))
+      throw Error("MiBo 工具名称冲突："+tool.name);
+    ownToolNames.add(tool.name);
+    tools.push(tool);
+  }
   const permissionExtension: InlineExtension = {
     name: "easymint-permission",
     hidden: true,
@@ -300,7 +324,7 @@ async function buildSession(
     additionalSkillPaths: packagePaths(installedPackages.skills),
     additionalPromptTemplatePaths: packagePaths(installedPackages.prompts),
     additionalThemePaths: packagePaths(installedPackages.themes),
-    extensionFactories: [...mcpExtensions, permissionExtension, ...(opts.mintBotWorker ? [opts.mintBotWorker.inbox] : []), {
+    extensionFactories: [...mcpExtensions, ...(bindings?[bindings.extension]:[]), permissionExtension, ...(opts.mintBotWorker ? [opts.mintBotWorker.inbox] : []), {
       name: "easymint-project-visual", hidden: true, factory: pi => {
         const withoutOldMemory = <T extends { role: string }>(messages: T[]) => messages.filter(message =>
           message.role !== "custom" || !("customType" in message) || message.customType !== "easymint_memory");
@@ -310,8 +334,8 @@ async function buildSession(
         let snapshot:Snapshot|undefined;
         let checkedRevision:string|undefined;
         const allowed = () => !!opts.getMemoryReference && (opts.canReadMemory?.() ?? true);
-        const readSnapshot=async():Promise<Snapshot|undefined>=>{
-          const content=await opts.getMemoryReference?.("");
+        const readSnapshot=async(expectedRevision?: string):Promise<Snapshot|undefined>=>{
+          const content=await opts.getMemoryReference?.("", expectedRevision);
           if(!content || !allowed())return;
           return {revision:createHash("sha256").update(content).digest("hex"),content};
         };
@@ -328,7 +352,7 @@ async function buildSession(
               checkedRevision=undefined;
             }else if(revision && snapshot?.revision!==revision && checkedRevision!==revision){
               checkedRevision=revision;
-              const restored=await readSnapshot();
+              const restored=await readSnapshot(revision);
               snapshot=restored?.revision===revision?restored:undefined;
             }
             const value=snapshot;
@@ -385,7 +409,8 @@ async function buildSession(
         if (getSettings) {
           let currentSettings: ReturnType<typeof getSettings> | undefined;
           pi.on("before_agent_start", () => {
-            currentSettings = getSettings();
+            const roots = confined ? [] : workspacePaths(opts.cwd);
+            currentSettings = { ...getSettings(), ...(roots.length ? { "附加工作目录": JSON.stringify(roots) } : {}) };
             const message = conversationSettingsUpdate(currentSettings, sessionManager.buildSessionProjection().entries, opts.deliveryMode);
             if (message) return { message };
           });
@@ -409,10 +434,16 @@ async function buildSession(
       readRules(true);
       return {agentsFiles:ruleFiles};
     },
-    skillsOverride: (base) => ({
-      skills: confined ? [] : [...base.skills, ...mergeIntoPiSkills(opts.cwd, base.skills)],
-      diagnostics: base.diagnostics,
-    }),
+    skillsOverride: (base) => {
+      if (confined) return { skills: [], diagnostics: base.diagnostics };
+      const main = !worker && !opts.mintBotWorker && opts.deliveryMode !== "task";
+      const guided = main && (opts.creationKind === "project-created" || opts.creationKind === "direct-create"
+        || isGuidanceBranch(sessionManager.getBranch()));
+      return {
+        skills: sessionSkills(opts.cwd, base.skills, guided, main, sessionManager),
+        diagnostics: base.diagnostics,
+      };
+    },
   });
   for (const extensionPath of extensionPaths) recordPiExtensionError(extensionPath);
   await clearPiExtensionCache();
@@ -420,6 +451,7 @@ async function buildSession(
   if (worker && extensionPaths.length && liveMode() !== "full") throw new Error("执行权限已收紧，停止加载扩展。");
   await guardedLoader.reload();
   checkWorker();
+  bindings?.prepare([...ownToolNames,...guardedLoader.getExtensions().extensions.flatMap(e=>[...e.tools.keys()])]);
   for (const extension of guardedLoader.getExtensions().extensions) {
     recordPiExtensionStats(extension.resolvedPath, extension.tools.size, extension.commands.size);
   }
@@ -475,6 +507,7 @@ async function buildSession(
         console.error(`[pi-extension] ${error.extensionPath} ${error.event}: ${error.error}`);
       },
     });
+    await bindings?.bind(session);
     checkWorker();
   } catch (error) {
     await disposePiSession(session);
@@ -537,9 +570,14 @@ async function buildSessionWithDraft(opts: PiSessionOptions, sessionManager: Ses
 }
 
 
-export async function listPiSessions(cwd: string) {
+// Display metadata can be reused independently of the Pi session state.
+// Keep the original SDK enumeration for resume, writes, exports and cleanup.
+export function listPiSessions(cwd: string): Promise<import("@earendil-works/pi-coding-agent").SessionInfo[]>;
+export function listPiSessions(cwd: string, view: { sidebar: true; id?: string }): Promise<import("./session-preview").SidebarSession[]>;
+export async function listPiSessions(cwd: string, view?: { sidebar: true; id?: string }) {
   const SM = await ensureSessionManagerClass();
   const sessionDir = getPiSessionDir(cwd);
+  if (view) return (await import("./session-catalog")).sidebarSessions(cwd, sessionDir, view.id);
   return SM.list(cwd, sessionDir);
 }
 

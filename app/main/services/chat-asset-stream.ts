@@ -21,6 +21,12 @@ interface Lease {
 }
 const leases = new Map<string, Lease>();
 type PageOwner = Pick<Lease, "owner" | "valid">;
+const pluginPages=new Map<string,PageOwner & {html:string}>();
+export function leasePluginPage(html:string,scope:PageOwner) {
+  const url="em-asset://project-plugin/"+randomUUID();
+  pluginPages.set(url,{...scope,html});
+  return url;
+}
 const pages = new Map<string, ProjectPagePreview & PageOwner>();
 
 export function registerAssetScheme(): void {
@@ -49,10 +55,12 @@ export function leaseProjectPage(page: ProjectPagePreview, owner: PageOwner): st
 }
 export function releaseAsset(owner: number, url?: string): void {
   if (url) {
+    if(pluginPages.get(url)?.owner===owner)pluginPages.delete(url);
     if (leases.get(url)?.owner === owner) leases.delete(url);
     const grant = lookupPage(url);
     if (grant?.page.owner === owner && url === grant.origin + grant.page.entry) pages.delete(grant.origin);
   } else {
+    for(const [key,page] of pluginPages)if(page.owner===owner)pluginPages.delete(key);
     for (const [key, lease] of leases) if (lease.owner === owner) leases.delete(key);
     for (const [origin, page] of pages) if (page.owner === owner) pages.delete(origin);
   }
@@ -100,6 +108,14 @@ function staticPageResponse(req: Request, html: string, origin: string): Respons
 /** Serve only opaque grants. Chromium can seek without buffering an entire movie in IPC. */
 export async function assetResponse(req: Request): Promise<Response> {
   if (req.method !== "GET" && req.method !== "HEAD") return new Response(null, { status: 403 });
+  const plugin=pluginPages.get(req.url);
+  if(plugin){
+    if(!plugin.valid()){pluginPages.delete(req.url);return new Response(null,{status:403});}
+    return new Response(req.method==="HEAD"?null:plugin.html,{headers:{
+      "Content-Type":"text/html; charset=utf-8","Content-Security-Policy":pagePolicy,
+      "Referrer-Policy":"no-referrer","Cache-Control":"no-store","X-Content-Type-Options":"nosniff",
+    }});
+  }
   const project = lookupPage(req.url);
   const inline = !project && req.url.endsWith("?inline");
   let lease: Lease | undefined;

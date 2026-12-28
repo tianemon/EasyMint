@@ -31,7 +31,7 @@ describe('creation guidance transport and context budget', () => {
       expect(text.startsWith('[系统消息]')).toBe(true);
       expect(occurrences(text, ctx)).toBe(1);
       expect(occurrences(text, CREATION_COLLABORATION)).toBe(1);
-      expect(text).not.toContain('全部信息需在对话中收集');
+      expect(text).not.toMatch(/全部信息需在对话中收集|加载 creation-guide|Gate|判档/);
     }
   });
 

@@ -1,3 +1,6 @@
+import {Card as ProjectCard,cardRows} from "./project-plugins/Card";
+import {useCardTarget} from "./project-plugins/use-project-plugins";
+import {useProjectCommands} from "./project-plugins/Dock";
 import { preparePickerFile, hasPickerFiles, materializePickerFiles } from "./pending-chat-uploads";
 import { DEFAULT_CONTEXT_THRESHOLD } from "@shared/platform-presets";
 import { chatUploadKind } from "@shared/chat-upload-types";
@@ -77,6 +80,8 @@ import type { Selection } from "./chat-assets/asset-context";
 
 
 interface ChatPanelProps {
+  searchJump?: { sessionId: string; entryId: string };
+  onSearchJumpHandled?: () => void;
   projectPath: string;
   projectId?: string;
   active?: boolean;
@@ -204,7 +209,7 @@ function FlowErrorCardView({ card, onRetry, onRecoverImages, onDismiss }: {
 /** 压缩弹窗「写交接提示词」:让 Mint 总结当前会话,输出可复制的交接内容(不压缩) */
 const HANDOFF_PROMPT = "请总结当前会话的全部内容，并写一份交接提示词（包含项目状态、已完成的工作、当前进度、遇到的问题、下一步计划），以便在新会话中继续工作。请直接输出交接提示词内容，使用用户所用的语言。";
 
-export function ChatPanel({ projectPath, projectId, active = true, deferSandboxPrewarm = false, sessionId: existingSid, tabId, isDesigner, initialPrompt, onInitialPromptConsumed, onSessionCreated, onActivity }: ChatPanelProps): JSX.Element {
+export function ChatPanel({ searchJump, onSearchJumpHandled, projectPath, projectId, active = true, deferSandboxPrewarm = false, sessionId: existingSid, tabId, isDesigner, initialPrompt, onInitialPromptConsumed, onSessionCreated, onActivity }: ChatPanelProps): JSX.Element {
   const locale = useUiLocale();
   const newConversationDraftKey = projectId ? `project:${projectId}` : "workspace";
   const tempSidRef = useRef<string | null>(null);
@@ -839,6 +844,7 @@ export function ChatPanel({ projectPath, projectId, active = true, deferSandboxP
   const replyTimeline = useMemo(() => ({versions: deliveries ?? [], pending: !deliveries || busy}), [deliveries,busy]);
   const imageRows=useMemo(()=>imageGenerationRows(messages,turnPresentations,busy),[messages,turnPresentations,busy]);
   const deliveryCards=useMemo(()=>deliveryRows(messages,turnPresentations,deliveries ?? []),[messages,turnPresentations,deliveries]);
+  const projectCards=useMemo(()=>cardRows(messages),[messages]);
   const fileChangeCards = useMemo(() => turnFileChangeRows(messages, turnPresentations, fileChanges), [messages, turnPresentations, fileChanges]);
   const linksByEntry = useMemo(() => {
     const entries = new Map<string, Map<string, string>>();
@@ -869,7 +875,8 @@ export function ChatPanel({ projectPath, projectId, active = true, deferSandboxP
   }, [turnPresentations, sid, closeProcess]);
   const hasSupplementalCard = (index: number): boolean => {
     const message = messages[index];
-    return !!message && (imageRows.has(index) || errorsByAnchor.has(message.id) || delegationList.length > 0 &&
+    return !!message && ((active && imageRows.has(index)) || projectCards.has(index) || deliveryCards.has(index) || fileChangeCards.has(index)
+      || errorsByAnchor.has(message.id) || delegationList.length > 0 &&
       (anchorMsgId === message.id || anchorMsgId === undefined && index === messages.length - 1 && message.role === "ai"));
   };
   const isProcessHidden = (index: number): boolean => {
@@ -881,6 +888,10 @@ export function ChatPanel({ projectPath, projectId, active = true, deferSandboxP
     }
     return true;
   };
+  // Folding can hide the assistant body while leaving a visible standalone card.
+  // Use one row-visibility rule for layout spacing and virtual height measurement.
+  const rowHasVisibleContent = (index: number): boolean =>
+    !isProcessHidden(index) || turnPresentations.get(index)?.first === index || hasSupplementalCard(index);
   const inspectProcess = useCallback(() => {
     autoScrollRef.current = false;
     setInspectingProcess(true);
@@ -888,7 +899,7 @@ export function ChatPanel({ projectPath, projectId, active = true, deferSandboxP
   const virtualizer = useVirtualizer({
     count: messages.length,
     getScrollElement: () => scrollEl,
-    estimateSize: (index) => isProcessHidden(index) && !hasSupplementalCard(index) && turnPresentations.get(index)?.first !== index ? 0 : 100,
+    estimateSize: (index) => rowHasVisibleContent(index) ? 100 : 0,
     overscan: 8,
     // 正规手段(替代手写贴底链):anchorTo: "end" 是库原生聊天列表机制——
     // 用户在底部时内容测量变化(流式增长)自动保持贴底;用户滚动离开自动停止跟随。
@@ -909,7 +920,7 @@ export function ChatPanel({ projectPath, projectId, active = true, deferSandboxP
   }).join(",");
   const hiddenProcessRowsRef = useRef(new Set<number>());
   useLayoutEffect(() => {
-    const hidden = new Set(Array.from(turnPresentations.keys()).filter(index => isProcessHidden(index) && !hasSupplementalCard(index) && turnPresentations.get(index)?.first !== index));
+    const hidden = new Set(Array.from(turnPresentations.keys()).filter(index => !rowHasVisibleContent(index)));
     for (const index of hiddenProcessRowsRef.current) {
       if (hidden.has(index) || index >= messages.length) continue;
       const row = containerRef.current?.querySelector(`[data-index="${index}"]`);
@@ -976,6 +987,14 @@ export function ChatPanel({ projectPath, projectId, active = true, deferSandboxP
     if (highlightTimerRef.current) clearTimeout(highlightTimerRef.current);
     highlightTimerRef.current = setTimeout(() => setLocatedMessage(null), 1500);
   }, [messages, virtualizer, turnPresentations, expandedTurns, sid, toggleProcess]);
+  useEffect(() => {
+    if (!active || !scrollEl || !searchJump || searchJump.sessionId !== sid || sessionLoading) return;
+    const message = messages.find(item => item.entryId === searchJump.entryId);
+    if (message) jumpToMessage(message.id);
+    else toast(uiText("sessionSearch.missing"));
+    onSearchJumpHandled?.();
+  }, [active, scrollEl, searchJump, sid, sessionLoading, messages, jumpToMessage, onSearchJumpHandled]);
+
   useEffect(()=>{
     const target=assets?.jump;
     if(!active || !scrollEl || !target || target.sessionId!==sid)return;
@@ -2596,6 +2615,12 @@ export function ChatPanel({ projectPath, projectId, active = true, deferSandboxP
     }
   }, [active, assets?.session, assets?.selection, busy, attaches, composerOwnerKey, projectPath, permissionMode, collaboration.getIds, collaboration.cancelCreation, tabId, applyStopRewind, clearSentPasteDrafts, draftOutputMode]);
 
+  const submitCard = useCallback((text: string) => {
+    if (!active || sidRef.current !== sid) return Promise.resolve(false);
+    return sendText(text, { standalone: true, queueWhenBusy: true });
+  }, [active, sid, sendText]);
+  useCardTarget(projectPath, sid, active, submitCard);
+
   const initialPromptSent = useRef(false);
   useEffect(() => {
     if (!active || !initialPrompt || existingSid || initialPromptSent.current || (projectId && !projectPath)) return;
@@ -2913,6 +2938,7 @@ export function ChatPanel({ projectPath, projectId, active = true, deferSandboxP
   },[sid,projectPath,showPinToast]);
 
   // 消息右键菜单：有选区时复制/钉住选区（markdown 还原），无选区时复制/钉住全文
+  const messageCommands=useProjectCommands(projectPath,"em.message.actions");
   const handleMsgContextMenu = useCallback((msg: ChatMessage, e: React.MouseEvent) => {
     // Only actual content opens a menu. Process rows retain context controls; text actions belong to conclusions.
     if (!(e.target as HTMLElement).closest(".msg-bubble-user, .msg-conclusion, .msg-process-stack")) return;
@@ -2957,8 +2983,9 @@ export function ChatPanel({ projectPath, projectId, active = true, deferSandboxP
     if (msg.imageStripped && msg.entryId && !msg.outOfContext) {
       items.push({ label: uiText("ui.ChatPanel.restoreOriginalImageToContext"), onClick: () => { void setEntryInContext(msg, true); } });
     }
+    if(textActions)for(const c of messageCommands)items.push({...c,onClick:()=>c.run({text:selInMsg?selText:copyText})});
     if (items.length) setCtxMenu({ x: e.clientX, y: e.clientY, items });
-  }, [setEntryInContext,handlePin]);
+  }, [setEntryInContext,handlePin,messageCommands]);
 
   // 输入卡片(空态与非空态共用同一实例,仅外层容器不同)——包裹层做 FLIP 位移测量
   const inputWrapRef = useRef<HTMLDivElement>(null);
@@ -3144,7 +3171,7 @@ export function ChatPanel({ projectPath, projectId, active = true, deferSandboxP
                     ref={virtualizer.measureElement}
                     style={{ position: "absolute", top: 0, left: 0, width: "100%", transform: `translateY(${vi.start}px)` }}
                     // Identity owns animation lifetime independently of this virtual row.
-                    className={!hidden || header ? "chat-flow-row" : undefined}
+                    className={rowHasVisibleContent(vi.index) ? "chat-flow-row" : undefined}
                   >
                     {originalMsg.role === "ai" && (header || !turn && !hidden && !!originalMsg.entries?.length && startsMessageIdentity(messages, vi.index)) && (
                       <AssistantIdentity msg={originalMsg} live={vi.index === activeTurnFirst} />
@@ -3186,6 +3213,8 @@ export function ChatPanel({ projectPath, projectId, active = true, deferSandboxP
                       {v.inlineOnly || v.display==="inline" ? <InlineAsset content={v.assetId+"/"+v.version+"\n"+v.title} at={{sessionId:v.sessionId,entryId:v.entryId,slot:-1}}/> :
                         <AssetCard item={{target:{assetId:v.assetId,version:v.version},name:v.filename}}/>}
                     </div>)}
+                    {projectCards.get(vi.index)?.map(card=><ProjectCard key={sid+card.uiId+card.revision} {...card} project={projectPath} sessionId={sid}
+                      onSubmit={active ? submitCard : undefined}/>)}
                     {fileChangeCards.get(vi.index)?.map(record => <TurnFileChangesCard key={record.id} root={projectPath} sessionId={sid} record={record} busy={executionBusy} />)}
                     {/* 委派进度卡片：任意时刻最多一张(跨批次合并,含所有委派的任务行),
                         固定在「最新 triggerMsgId」对应消息下方(左对齐气泡)；全部委派缺

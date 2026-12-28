@@ -94,7 +94,10 @@ const mintBot: MintBotApi = {
   },
   petPacks:(request,instanceId)=>ipcRenderer.invoke("mintbot:pet-packs",request,instanceId),
   listTodos:()=>ipcRenderer.invoke("mintbot:list-todos"),
+  plugins:request=>ipcRenderer.invoke("mintbot:plugins",request),
   setExtension:change=>ipcRenderer.invoke("mintbot:set-extension",change),
+  pluginRuntime:(request,instanceId,deviceId)=>ipcRenderer.invoke("mintbot:plugin-runtime",request,instanceId,deviceId),
+  pluginFrame:(html,digest,instanceId,deviceId)=>ipcRenderer.invoke("mintbot:plugin-frame",html,digest,instanceId,deviceId),
   paper:(request,instanceId,deviceId)=>ipcRenderer.invoke("mintbot:paper",request,instanceId,deviceId),
   mutateTodo:(change,instanceId)=>ipcRenderer.invoke("mintbot:mutate-todo",change,...(instanceId?[instanceId]:[])),
   setPinChecklist:change=>ipcRenderer.invoke("mintbot:set-pin-checklist",change),
@@ -272,6 +275,14 @@ const desktopApi = {
   },
   linkBrowser,
   composerDrafts:workspaceDrafts,
+  projectPlugins: {
+    request: (project,payload)=>ipcRenderer.invoke("project-plugins:request",{project,payload}),
+    changed(listener){
+      const handler=(_event: Electron.IpcRendererEvent, project:string,uiId?:string)=>listener(project,uiId);
+      ipcRenderer.on("project-plugins:changed",handler);
+      return ()=>{ipcRenderer.removeListener("project-plugins:changed",handler);};
+    },
+  } satisfies import("../shared/project-plugins").ProjectApi,
   turnFileChanges: {
     list: (project, sessionId) => ipcRenderer.invoke("turn-file-changes:list", { project, sessionId }),
     details: (project, sessionId, id) => ipcRenderer.invoke("turn-file-changes:details", { project, sessionId, id }),
@@ -316,6 +327,13 @@ const desktopApi = {
     openDirectory: () => ipcRenderer.invoke("dialog:openDirectory"),
   },
   project: {
+    workspaces: (projectId: string, action: import("../shared/project-workspaces").WorkspaceAction) =>
+      ipcRenderer.invoke("project:workspaces", { projectId, action }),
+    onWorkspacesChanged: (callback: (projectId: string) => void) => {
+      const handler = (_event: unknown, id: string) => callback(id);
+      ipcRenderer.on("project:workspaces-changed", handler);
+      return () => ipcRenderer.removeListener("project:workspaces-changed", handler);
+    },
     list: () => ipcRenderer.invoke("project:list"),
     create: (opts: { name: string; path: string; directoryName?: string; kind?: "blank" }) => ipcRenderer.invoke("project:create", opts),
     checkDir: (dir: string, name: string, projectName?: string) => ipcRenderer.invoke("project:check-dir", { dir, name, projectName }) as Promise<{
@@ -420,6 +438,7 @@ const desktopApi = {
       ipcRenderer.on("conv:session-created",handler);
       return () => ipcRenderer.removeListener("conv:session-created",handler);
     },
+    search: (projectId: string, query: string) => ipcRenderer.invoke("conv:search", { projectId, query }) as Promise<import("../shared/session-search").SessionSearchResult>,
     list: (projectPath: string) => ipcRenderer.invoke("conv:list", { projectPath }),
     listDesign: (projectPath: string) => ipcRenderer.invoke("conv:listDesign", { projectPath }) as Promise<Array<{ sessionId: string; title: string; createdAt: number; updatedAt: number; pinnedAt?: number; archivedAt?: number }>>,
     get: (id: string, projectPath: string) => ipcRenderer.invoke("conv:get", { id, projectPath }),
@@ -480,7 +499,13 @@ const desktopApi = {
       ipcRenderer.on("settings:uiLanguageChanged", handler);
       return () => ipcRenderer.removeListener("settings:uiLanguageChanged", handler);
     },
-    piImport: (input: { sourceDir?: string; apply?: boolean; probe?: boolean } = {}) => ipcRenderer.invoke("settings:piImport", input),
+    piImport: (input: import("../shared/pi-config-import").PiImportRequest = {}) => ipcRenderer.invoke("settings:piImport", input),
+    cancelPiImport: (id:string) => ipcRenderer.send("settings:cancelPiImport",id),
+    onPiImportProgress: (callback:(p: import("../shared/pi-config-import").PiProgress)=>void) => {
+      const handler=(_event: Electron.IpcRendererEvent,p:import("../shared/pi-config-import").PiProgress)=>callback(p);
+      ipcRenderer.on("settings:piImportProgress",handler);
+      return ()=>{ ipcRenderer.removeListener("settings:piImportProgress",handler); };
+    },
     get: () => ipcRenderer.invoke("settings:get"),
     webAccess: {
       get: () => ipcRenderer.invoke("settings:web-access"),
@@ -606,7 +631,9 @@ const desktopApi = {
     import: (source: string, name?: string, overwrite?: boolean) => ipcRenderer.invoke("skill:import", { source, name, overwrite }) as Promise<{ ok: boolean; error?: string; name?: string; path?: string }>,
 
     get: (skillPath: string) => ipcRenderer.invoke("skill:get", { skillPath }),
-    toggle: (name: string, enabled: boolean) => ipcRenderer.invoke("skill:toggle", { name, enabled }),
+    toggle: (name: string, enabled: boolean, skillPath?: string, projectPath?: string) =>
+      ipcRenderer.invoke("skill:toggle", { name, enabled, skillPath, projectPath }),
+    restoreDefaults: () => ipcRenderer.invoke("skill:restoreDefaults"),
     createManaged: (name: string, description: string, body: string, projectPath?: string) =>
       ipcRenderer.invoke("skill:createManaged", { name, description, body, projectPath }),
     updateManaged: (name: string, description?: string, body?: string) =>

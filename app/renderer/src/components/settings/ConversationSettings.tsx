@@ -1,6 +1,5 @@
 import { avatarImage } from "../../lib/avatar-image";
 import { useEffect, useId, useRef, useState } from "react";
-import { createPortal } from "react-dom";
 import type { CollaborationMode, MainChatProfile } from "@shared/collaboration";
 import { uiText, useUiLocale, appMessage, appText } from "../../lib/i18n";
 import { useConversationConfig, useConversationStore } from "../../stores/conversation-store";
@@ -11,18 +10,17 @@ import { PromptEditorDialog } from "../PromptEditorDialog";
 import { Checkbox } from "../ui/Checkbox";
 
 import { ConversationRoleFields, roleInputClass as inputClass, roleLabelClass as labelClass } from "./ConversationRoleFields";
-export interface RoleFooterSlots { restore: HTMLElement | null; save: HTMLElement | null }
 function reloadAfterConflict(): void {
   void useConversationStore.getState().load().catch(error => console.error("[conversation] reload", error));
 }
 
-export function MainChatSettings({ onSaved, onSavingChange, roleFooter }: { onSaved?: () => void; onSavingChange?:(saving:boolean)=>void; roleFooter?: RoleFooterSlots }): JSX.Element {
+export function MainChatSettings({ onSaved, onSavingChange }: { onSaved?: () => void; onSavingChange?:(saving:boolean)=>void }): JSX.Element {
   const config = useConversationConfig();
   if (!config) return <p className="text-xs text-text-secondary">{uiText("ui.AgentTemplateSettings.loading")}</p>;
-  return <MainChatForm initial={config.main} initialRevision={config.mainRevision} warning={config.warning} onSaved={onSaved} onSavingChange={onSavingChange} roleFooter={roleFooter} />;
+  return <MainChatForm initial={config.main} initialRevision={config.mainRevision} warning={config.warning} onSaved={onSaved} onSavingChange={onSavingChange} />;
 }
 
-function MainChatForm({ initial, initialRevision, warning, onSaved, onSavingChange, roleFooter }: { initial: MainChatProfile; initialRevision?: string; warning?: string; onSaved?: () => void;onSavingChange?:(saving:boolean)=>void; roleFooter?: RoleFooterSlots }): JSX.Element {
+function MainChatForm({ initial, initialRevision, warning, onSaved, onSavingChange }: { initial: MainChatProfile; initialRevision?: string; warning?: string; onSaved?: () => void;onSavingChange?:(saving:boolean)=>void }): JSX.Element {
   useUiLocale();
   const formId = useId();
   const [profile, setProfile] = useState(initial);
@@ -62,7 +60,7 @@ function MainChatForm({ initial, initialRevision, warning, onSaved, onSavingChan
   };
   const restoreAction = <button type="button" disabled={saving} onClick={() => void save(true)} className="settings-action mr-auto" data-tone="quiet">{uiText("collaboration.restore")}</button>;
   const saveAction = <button type="submit" form={formId} disabled={saving || !profile.nickname.trim()} className="btn-accent rounded-[var(--radius-lg)] px-5 py-1.5 text-sm font-medium disabled:opacity-50">{uiText("ui.AgentTemplateSettings.save")}</button>;
-  return <form id={formId} noValidate aria-label={uiText("collaboration.developmentChat")} className="flex flex-col gap-3" onSubmit={event => { event.preventDefault(); event.stopPropagation(); void save(); }}>
+  return <form id={formId} noValidate aria-label={uiText("collaboration.developmentChat")} className="em-agent-profile-form flex flex-col gap-3" onSubmit={event => { event.preventDefault(); event.stopPropagation(); void save(); }}>
     <div className="settings-body em-flat-settings flex flex-col gap-3">
     {warning && <p role="alert" className="text-sm text-warning break-words">{appText(warning)}</p>}
     <div className="flex items-center gap-4 shrink-0 pb-1">
@@ -81,10 +79,8 @@ function MainChatForm({ initial, initialRevision, warning, onSaved, onSavingChan
       </div>
     </div>
     <ConversationRoleFields value={profile} disabled={saving} onChange={edit} />
+    <div className="em-agent-profile-actions flex justify-end items-center gap-3 shrink-0">{restoreAction}{saveAction}</div>
     </div>
-    {roleFooter?.restore && roleFooter.save
-      ? <>{createPortal(restoreAction, roleFooter.restore)}{createPortal(saveAction, roleFooter.save)}</>
-      : <div className="flex justify-end items-center gap-3 shrink-0">{restoreAction}{saveAction}</div>}
   </form>;
 }
 

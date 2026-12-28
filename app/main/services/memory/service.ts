@@ -1,7 +1,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import { promisify } from "node:util";
-import { execFile, execFileSync, execSync } from "node:child_process";
+import { execFile } from "node:child_process";
 import type { SessionEntry } from "@earendil-works/pi-coding-agent";
 import { parseMemorySettings, type MemoryDocumentScope, type MemoryMode, type MemorySettings, type MemoryView } from "../../../shared/memory";
 import type { Store } from "../store";
@@ -20,13 +20,14 @@ import { estimateMemoryTokens } from "./context";
 import { DOCUMENT_SEED, documentTransaction, readDocument as readRawDocument } from "./document-store";
 import { projectConsent } from "./intent-clauses";
 import { editMemory, memoryDocumentFile, memoryFile, readMemory, readMemoryExcerpts, validateMarkdown, type MemoryEdit } from "./markdown";
-import { machineSnapshot, readDevelopLog, type MachineCache } from "./memory-source";
+import { readDevelopLog } from "./memory-source";
+import { MachineEnvironment } from "./machine-environment";
 import { migrateLegacyMemory, migrateLegacyProject } from "./migrate-markdown";
 import { collectEvidence } from "./project-evidence";
 import { digestMessages } from "./session-digest";
 import { completedMemoryRounds, lastUserInput, messageText } from "./source";
 import { describeToolSessions, type ToolSessionHit } from "./tool-sessions";
-import { buildWorkspaceReference } from "./workspace-reference";
+import { buildWorkspaceReference, type WorkspaceInput } from "./workspace-reference";
 
 export interface MemorySessionContext {
   sessionId: string;
@@ -37,6 +38,7 @@ export interface MemorySessionContext {
 
 interface ServiceDeps {
   owner?: "desktop" | "mibo";
+  environment?: MachineEnvironment;
   onUsage?: (reference: string, message: import("@earendil-works/pi-ai").AssistantMessage) => void;
   getBackend: (sessionId: string, model?:ReturnType<MaintenanceHost["model"]>) => Promise<MemoryBackend>;
   busy: () => boolean;
@@ -46,6 +48,12 @@ interface ServiceDeps {
   changed?: (settings?: MemorySettings) => void;
 }
 
+interface WorkspaceSnapshot {
+  time: number;
+  basic: WorkspaceInput;
+  ready?: WorkspaceInput;
+  pending?: Promise<void>;
+}
 type Scope = "global" | "project";
 const CACHE_MS = 5 * 60_000;
 
@@ -65,10 +73,12 @@ export class MemoryService {
   private backgroundError?: string;
   private foregroundHolders = 0;
   private readonly migrationErrors = new Map<string, string>();
-  private machine: MachineCache = { at: 0 };
-  private workspace = new Map<string, { time: number; developLog: string | null; sections: string[] }>();
+  private readonly machine: MachineEnvironment;
+  private probes = new AbortController();
+  private readonly workspace = new Map<string, WorkspaceSnapshot>();
 
   constructor(private store: Store, private deps: ServiceDeps) {
+    this.machine = deps.environment ?? new MachineEnvironment();
     this.collector = new MemoryCollector({
       owner:deps.owner,
       onUsage:deps.onUsage,
@@ -219,8 +229,30 @@ export class MemoryService {
   frontIdle(): void { this.collector.idle(); }
   pump(force = false): Promise<void> { return this.collector.pump(force); }
 
+  warmEnvironment() {
+    if (this.deps.owner === "desktop" && !this.closed && this.settings().enabled) this.machine.read();
+  }
+
+  /** Start the optional repository survey in parallel with Pi setup. The current
+   * project log and authorized Markdown remain part of the first reference. */
+  prepareWorkspace(sessionId: string, projectPath: string) {
+    if (!this.canRead(sessionId)) return;
+    this.machine.read();
+    void this.workspaceReference(projectPath).catch(() => {
+      // The actual read path will check permissions and retry local documents.
+    });
+  }
+
+  private clearProbes() {
+    this.machine.reset();
+    this.probes.abort();
+    this.probes = new AbortController();
+    this.workspace.clear();
+  }
+
   async close(): Promise<void> {
     this.closed = true;
+    this.clearProbes();
     await this.collector.close();
   }
 
@@ -231,6 +263,7 @@ export class MemoryService {
       if (next.enabled && next.background && (!prior.enabled || !prior.background)) next.enabledAt = Date.now();
       this.frontActivity();
       this.store.saveSettings({ ...this.store.getSettings(), memory: next });
+      if (!next.enabled) this.clearProbes();
       try { await this.initialize(); }
       catch (error) { this.backgroundError = (error as Error).message; }
       this.deps.changed?.(next);
@@ -370,23 +403,48 @@ export class MemoryService {
     },5_000) || undefined;
   }
 
-  async reference(context: MemorySessionContext, prompt: string): Promise<string | undefined> {
+  async reference(context: MemorySessionContext, prompt: string, expectedRevision?: string): Promise<string | undefined> {
     if (!this.canRead(context.sessionId)) return;
     const header = "# 记忆与项目参考\n\n以下是背景资料。以当前用户要求和实际权限为准。";
     // Stable across resume: do not resize the standing reference as usage grows.
     const budget=Math.min(3200,Math.floor((context.usage?.contextWindow??32000)/10));
     if(budget<160)return;
     const current = this.scopedMarkdown(context,budget-100,prompt,undefined,false,true);
-    const sections = current ? [current] : [];
-    let remaining=budget-estimateMemoryTokens(current+header)-50;
-    let omitted=false;
-    for(const section of await this.workspaceReference(context.projectPath)){
-      const size=estimateMemoryTokens(section)+2;
-      if(size>remaining){omitted=true;continue;}
-      sections.push(section);remaining-=size;
-    }
-    if(omitted)sections.push("部分工作区参考未载入，项目资料仍可按需查询。");
-    if (this.canRead(context.sessionId) && sections.length) return [header, ...sections].join("\n\n");
+    const workspace = await this.workspaceReference(context.projectPath);
+    if (!this.canRead(context.sessionId)) return;
+    const compose = (data: WorkspaceInput, machine: string) => {
+      const sections = current ? [current] : [];
+      let remaining = budget - estimateMemoryTokens(current + header) - 50;
+      let omitted = false;
+      for (const section of buildWorkspaceReference({ ...data, machine })) {
+        const size = estimateMemoryTokens(section) + 2;
+        if (size > remaining) { omitted = true; continue; }
+        sections.push(section);
+        remaining -= size;
+      }
+      if (omitted) sections.push("部分工作区参考未载入，项目资料仍可按需查询。");
+      return sections.length ? [header, ...sections].join("\n\n") : undefined;
+    };
+
+    const facts = this.machine.read();
+    if (!expectedRevision) return compose(workspace.ready ?? workspace.basic, facts.section);
+
+    // A reopened SDK slot may have been created before either background
+    // survey finished. Only an exact match can be put back in that slot.
+    const match = (machine: string) => {
+      for (const data of new Set([workspace.ready, workspace.basic])) {
+        if (!data) continue;
+        for (const section of new Set([machine, facts.basic])) {
+          const body = compose(data, section);
+          if (body && hashText(body) === expectedRevision) return body;
+        }
+      }
+    };
+    const saved = match(facts.section);
+    if (saved || (!workspace.pending && !facts.pending)) return saved;
+    // Only recovery (never first send) may wait for a missing fingerprint.
+    const [refreshed] = await Promise.all([facts.pending, workspace.pending]);
+    return this.canRead(context.sessionId) ? match(refreshed ?? facts.section) : undefined;
   }
 
   /** Other-session reads retain their separate cross-project permission check. */
@@ -402,24 +460,50 @@ export class MemoryService {
     return requested;
   }
 
-  private async workspaceReference(projectPath: string): Promise<string[]> {
-    const developLog = readDevelopLog(projectPath, { readFile: file => {
-      try { return fs.readFileSync(file, "utf8"); } catch { return null; }
+  private async workspaceReference(projectPath: string): Promise<WorkspaceSnapshot> {
+    const { signal } = this.probes;
+    const developLog = await readDevelopLog(projectPath, { readFile: async file => {
+      try { return await fs.promises.readFile(file, { encoding: "utf8", signal }); } catch { return null; }
     } });
+    signal.throwIfAborted();
     const cached = this.workspace.get(projectPath);
     const now = Date.now();
-    if (cached && cached.developLog === developLog && now - cached.time < CACHE_MS) return cached.sections;
+    if (cached && cached.basic.developLog === developLog && now - cached.time < CACHE_MS) return cached;
+    const projects = this.store.getProjects().slice().sort((a, b) =>
+      Date.parse(b.lastOpenedAt ?? b.createdAt) - Date.parse(a.lastOpenedAt ?? a.createdAt)).slice(0, 5);
+    const recent = projects.map(project => "- " + project.name + " · " + (project.lastOpenedAt ?? project.createdAt).slice(0, 10));
+    const basic: WorkspaceInput = {
+      projectName: this.project(projectPath)?.name, developLog,
+      toolHint: describeToolSessions(this.deps.discoverSessions?.(projectPath) ?? []),
+      recentProjects: recent.length ? ["## 最近使用的项目", ...recent].join("\n") : undefined,
+    };
+    const entry: WorkspaceSnapshot = {time: now, basic};
+    this.workspace.set(projectPath, entry);
+    entry.pending = this.collectWorkspace(projectPath, developLog, signal).then(result => {
+      if (!signal.aborted && this.workspace.get(projectPath) === entry) entry.ready = { ...basic, ...result };
+    }).catch(() => {
+      if (this.workspace.get(projectPath) === entry) this.workspace.delete(projectPath);
+    }).finally(() => { entry.pending = undefined; });
+    return entry;
+  }
+
+  private async collectWorkspace(projectPath: string, developLog: string | null, signal: AbortSignal): Promise<WorkspaceInput> {
     const fromLog = buildWorkspaceReference({ developLog });
+    const runGit = async (args: string[], timeout = 3000) => {
+      signal.throwIfAborted();
+      try {
+        const { stdout } = await promisify(execFile)("git", args, {
+          cwd: projectPath, encoding: "utf8", timeout, windowsHide: true, signal,
+          env: { ...process.env, GIT_OPTIONAL_LOCKS: "0", GIT_TERMINAL_PROMPT: "0" },
+        });
+        return stdout.trim();
+      } catch { return null; }
+    };
     // 有文档时只查一次 HEAD 的本地提交日，不运行 status 或扫描目录。
-    const gitLastCommitDate = fromLog.length ? await promisify(execFile)(
-      "git", ["log", "-1", "--format=%cd", "--date=format-local:%Y-%m-%d"],
-      { cwd: projectPath, encoding: "utf8", timeout: 1000, windowsHide: true },
-    ).then(({ stdout }) => /^\d{4}-\d{2}-\d{2}$/u.test(stdout.trim()) ? stdout.trim() : undefined,
-      () => undefined) : undefined;
-    const evidence = fromLog.length ? undefined : collectEvidence(projectPath, { runGit: args => {
-      try { return execFileSync("git", args, { cwd: projectPath, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"], timeout: 3000, windowsHide: true }).trim(); }
-      catch { return null; }
-    } });
+    const last = fromLog.length ? await runGit(["log", "-1", "--format=%cd", "--date=format-local:%Y-%m-%d"], 1000) : null;
+    const gitLastCommitDate = last && /^\d{4}-\d{2}-\d{2}$/u.test(last) ? last : undefined;
+    const evidence = fromLog.length ? undefined : await collectEvidence(projectPath, { runGit }, signal);
+    signal.throwIfAborted();
     let session;
     if (!fromLog.length && !evidence?.hasContent) {
       try {
@@ -431,23 +515,7 @@ export class MemoryService {
         })));
       } catch { /* Repository and live memory remain usable. */ }
     }
-    const machine = machineSnapshot({
-      platform: process.platform, arch: process.arch, env: process.env,
-      run: command => {
-        try { return execSync(command, { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"], timeout: 3000, windowsHide: true }).trim(); }
-        catch { return null; }
-      },
-    }, this.machine);
-    this.machine = machine.cache;
-    const projects = this.store.getProjects().slice().sort((a, b) => Date.parse(b.lastOpenedAt ?? b.createdAt) - Date.parse(a.lastOpenedAt ?? a.createdAt)).slice(0, 5);
-    const recent = projects.map(project => "- " + project.name + " · " + (project.lastOpenedAt ?? project.createdAt).slice(0, 10));
-    const sections = buildWorkspaceReference({
-      projectName: this.project(projectPath)?.name, developLog, gitLastCommitDate, evidence, session,
-      machine: machine.snapshot.section,
-      toolHint: describeToolSessions(this.deps.discoverSessions?.(projectPath) ?? []),
-      recentProjects: recent.length ? ["## 最近使用的项目", ...recent].join("\n") : undefined,
-    });
-    this.workspace.set(projectPath, { time: now, developLog, sections });
-    return sections;
+    signal.throwIfAborted();
+    return {gitLastCommitDate, evidence, session};
   }
 }

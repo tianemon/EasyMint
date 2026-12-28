@@ -173,7 +173,7 @@ describe("image provider presets with the installed Pi runtime",()=>{
    const runtime=await setup();
    const ep={...openai,protocol,baseUrl:spec.url,model:spec.models[0]!};
    syncCustomImageProviders(runtime,[ep]);
-   const request=vi.fn(async(target:unknown,init?:RequestInit)=>String(target)===url?new Response(Buffer.from(PNG,"base64")):Response.json(reply));
+   const request=vi.fn(async(target:unknown,_init?:RequestInit)=>String(target)===url?new Response(Buffer.from(PNG,"base64")):Response.json(reply));
    vi.stubGlobal("fetch",request);
    const m=runtime.getModelOfType("image",ep.id,ep.model)!;
    const result=await runtime.generateImages(m,{input:[{type:"text",text:"draw"},...(["siliconflow","bigmodel"].includes(protocol)?[]:[ref])]});

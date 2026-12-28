@@ -1,6 +1,6 @@
 import { dingContent, wecomContent } from "./enterprise-images";
-import { randomUUID } from "node:crypto";
-import { ChannelSupersededError, groupDisplayName, type ChannelOptions, type ChannelTransport } from "./types";
+import { createHash,randomUUID } from "node:crypto";
+import { channelFileName,channelImageFile,ChannelSupersededError, groupDisplayName, type ChannelOptions, type ChannelTransport } from "./types";
 import { packet as object, request, string } from "./enterprise-http";
 import { cachedToken, connect, gateway, parseObject, run } from "./enterprise-connection";
 import { startFeishu } from "./enterprise-feishu";
@@ -121,10 +121,29 @@ async function startDingTalk(options: ChannelOptions) {
 async function startWeCom(options: ChannelOptions) {
   const { credentials: { botId, secret } } = options;
   const subscribe = "aibot_subscribe_" + randomUUID();
-  const pending = new Map<string, (success: boolean) => void>();
+  const pending = new Map<string, (success:boolean,body?:Record<string,unknown>)=>void>();
   let authenticated = false;
   let pingId = "";
-  return connect(options, new URL("wss://openws.work.weixin.qq.com"), io => ({
+  return connect(options, new URL("wss://openws.work.weixin.qq.com"), io => {
+    function send(cmd:string,key:string,payload:object,active:AbortSignal){
+      return new Promise<Record<string,unknown>>((resolve,reject)=>{
+        active.throwIfAborted();
+        if(pending.has(key)||pending.size>=128)return reject(Error("WeCom reply busy"));
+        const cancel=()=>settle(false);
+        const timer=setTimeout(cancel,10_000);
+        function settle(ok:boolean,body?:Record<string,unknown>){
+          clearTimeout(timer);
+          pending.delete(key);
+          active.removeEventListener("abort",cancel);
+          if(ok)resolve(body??{});
+          else reject(Error("WeCom reply not acknowledged"));
+        }
+        pending.set(key,settle);
+        active.addEventListener("abort",cancel,{once:true});
+        try{io.send({cmd,headers:{req_id:key},body:payload})}catch{cancel()}
+      });
+    }
+    return {
     open() {
       io.send({ cmd: "aibot_subscribe", headers: { req_id: subscribe }, body: { bot_id: botId, secret } });
     },
@@ -151,7 +170,7 @@ async function startWeCom(options: ChannelOptions) {
         } else if (reqId === pingId) {
           if (frame.errcode !== 0) io.fail();
         } else {
-          pending.get(reqId)?.(frame.errcode === 0);
+          pending.get(reqId)?.(frame.errcode === 0,body);
         }
         return;
       }
@@ -165,35 +184,44 @@ async function startWeCom(options: ChannelOptions) {
         direct: body.chattype === "single", externalId: string(body.msgid), senderId,
         peerId: body.chattype === "group" ? string(body.chatid) : senderId,
         ...wecomContent(body),
-        reply(content) {
-          return new Promise<void>((resolve, reject) => {
-            if (pending.has(reqId) || pending.size >= 128) return reject(new Error("WeCom reply busy"));
-            const settle = (ok: boolean) => {
-              clearTimeout(timer);
-              pending.delete(reqId);
-              if (ok) resolve();
-              else reject(new Error("WeCom reply not acknowledged"));
-            };
-            const timer = setTimeout(() => settle(false), 10_000);
-            pending.set(reqId, settle);
-            try {
-              io.send({
-                cmd: "aibot_respond_msg", headers: { req_id: reqId },
-                body: { msgtype: "stream", stream: { id: randomUUID(), content, finish: true } },
-              });
-            } catch { settle(false); }
-          });
+        async reply(content,caller,file) {
+          const active=caller?AbortSignal.any([options.signal,caller]):options.signal;
+          if(!file){
+            await send("aibot_respond_msg",reqId,{msgtype:"stream",stream:{id:randomUUID(),content,finish:true}},active);
+            return;
+          }
+          // WeCom accepts up to 100 chunks at 512 KiB. Each ACK is scoped to
+          // its own request. Only the last reply uses the original callback ID.
+          const size=512*1024,bytes=Buffer.from(file.bytes),chunks=Math.ceil(bytes.length/size);
+          if(body.chattype!=="single"||!chunks||chunks>100)throw Error("CHANNEL_FILE_FAILED");
+          const type=channelImageFile(file)?"image":"file";
+          const upload=(step:string,data:object)=>send("aibot_upload_media_"+step,randomUUID(),data,active);
+          let mediaId:string;
+          try{
+            const lease=await upload("init",{type,filename:channelFileName(file.name),total_size:bytes.length,total_chunks:chunks,
+              md5:createHash("md5").update(bytes).digest("hex")});
+            const upload_id=string(lease.upload_id);
+            if(!upload_id)throw Error();
+            for(let i=0;i<chunks;i++){
+              const chunk=bytes.subarray(i*size,(i+1)*size);
+              await upload("chunk",{upload_id,chunk_index:i,base64_data:chunk.toString("base64")});
+            }
+            mediaId=string((await upload("finish",{upload_id})).media_id);
+            if(!mediaId)throw Error();
+          }catch{throw Error("CHANNEL_FILE_FAILED")}
+          await send("aibot_respond_msg",reqId,{msgtype:type,[type]:{media_id:mediaId}},active);
         },
       });
     },
-  }));
+    };
+  });
 }
 
 const field = (key: string, label: string, secret = false) => ({ key, label, secret, required: true });
 
 function feishuTransport(id: "feishu" | "lark"): ChannelTransport {
   return {
-    id, supportsGroups: true, supportsOrdinaryGroups: true, name: id === "feishu" ? "飞书" : "Lark",
+    id, fileReplies:true,supportsGroups: true, supportsOrdinaryGroups: true, name: id === "feishu" ? "飞书" : "Lark",
     description: "自建应用启用机器人，使用长连接订阅接收消息事件",
     fields: [field("appId", "App ID"), field("appSecret", "App Secret", true)],
     start: run(options => startFeishu(id, options)),
@@ -208,7 +236,7 @@ export const enterpriseTransports: ChannelTransport[] = [
     start: run(startDingTalk),
   },
   {
-    id: "wecom", supportsGroups: true, name: "企业微信", description: "创建智能机器人，选择 API 模式下的长连接",
+    id: "wecom", fileReplies:true,supportsGroups: true, name: "企业微信", description: "创建智能机器人，选择 API 模式下的长连接",
     fields: [field("botId", "Bot ID"), field("secret", "Secret", true)],
     start: run(startWeCom),
   },

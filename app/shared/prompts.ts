@@ -20,9 +20,7 @@ type StorageType = "sqlite" | "postgres" | "vector" | "none";
 /**
  * 维度组合的输入——2026-09-16 起**没有「复杂度」这一维**。
  *
- * 原 ComplexityLevel / COMPLEXITY_OVERRIDES 已整个删除：流程深度的判定权在 Mint
- * （creation-guide skill），而它残留的「平台型产品」规范因两个产生点都硬编码 medium
- * 而永远触发不到。**不要再加回表单字段**——判定权只允许一处。
+ * 产品选择只提供事实和技术偏好，不给开发过程定档或排序。
  */
 export interface ProjectDimensions {
   product: ProductType;
@@ -56,7 +54,7 @@ const BASE_PROFILES: Record<ProductType, ProjectProfile> = {
   desktop: {
     id: "desktop", label: "桌面应用",
     initSteps: `项目为桌面应用。\n- 需要架构说明时按实际框架记录进程、通信与窗口管理，不预设文档路径`,
-    platformSpec: `## 桌面应用开发规范\n- 主进程与渲染进程分离\n- IPC 通信使用结构化 channel 名\n- 窗口状态持久化\n- 自动更新机制`,
+    platformSpec: `## 桌面应用开发规范\n- 按实际框架处理窗口生命周期和跨进程通信，按需求选择是否保存窗口状态或提供更新功能`,
     evaluatorHint: `桌面应用：通过实际应用窗口验证界面行为和 IPC 通信，网页预览不能替代原生窗口验收`,
     suggestedStack: ["Electron", "React", "Vite"],
   },
@@ -138,12 +136,12 @@ const AI_OVERRIDES: Record<AIIntegration, ProfileOverride> = {
   },
   agent: {
     initSteps: `产品包含 Agent 能力（自主决策、工具调用）。\n- 按任务和平台核实模型、工具调用与执行边界，不默认固定供应商\n- 仅有实际检索需求时评估RAG与向量存储，不因Agent标签增加数据库\n- 需要架构文档时说明实际Agent职责、工具及必要记忆能力`,
-    platformSpec: `\n## Agent 开发规范\n- Agent 行为边界需明确定义\n- 工具调用需有超时和错误处理\n- 多步推理需有中间状态记录\n- API Key 使用环境变量`,
+    platformSpec: `\n## Agent 开发规范\n- Agent 行为边界需明确定义\n- 工具调用需有超时和错误处理\n- 需要恢复时保留任务进度和工具回执\n- API Key 使用环境变量`,
     suggestedStack: ["DeepSeek", "MiniMax"],
   },
   "multi-agent": {
-    initSteps: `产品包含多 Agent 协作能力。\n- 需定义 Agent 角色分工和执行顺序\n- 按实际并发和交接需求选择协调方式，不默认引入消息队列\n- 需要架构文档时说明实际多Agent交接、通信与冲突处理`,
-    platformSpec: `\n## 多 Agent 开发规范\n- 每个 Agent 职责单一、边界清晰\n- Agent 间通过结构化消息通信\n- 需有全局异常处理和回滚机制\n- 考虑并发和死锁场景`,
+    initSteps: `产品包含多 Agent 协作能力。\n- 按任务情况安排分工和交接，可并行或随进展调整\n- 按实际并发和交接需求选择协调方式，不默认引入消息队列\n- 需要架构文档时说明实际多Agent交接、通信与冲突处理`,
+    platformSpec: `\n## 多 Agent 开发规范\n- 明确各执行者的授权与交付范围，按实际并发和副作用处理冲突、失败与恢复`,
     suggestedStack: ["CrewAI", "LangGraph"],
   },
 };
@@ -245,11 +243,16 @@ export function buildInitInstruction(profile: ProjectProfile): string {
     ? `\n初始化时注意以下场景差异：\n${sceneDiffs}`
     : "";
 }
-/** 只随真实创建入口发送；共享基础提示词和表单辅助不注入这段。 */
-export const CREATION_COLLABORATION = `协作约定：沿用已填信息，只补关键缺口；能继续就继续。按本项目给简短建议和理由，必要时示范怎样描述修改或问题，不每轮教学、不讲完整生命周期。受阻先查已有证据，不把故障归咎于问法；不了解屏幕就不假装看见。交付给真实试用入口、关键操作和验证范围。后续按有效决定继续，不重启采集；恢复时核实项目资料，旧批准不复活。`;
+export const PROJECT_PROFILE_INTRO = "创建时的目标与技术参考，可随需求调整。预算偏好不代表付费授权。";
 
-/** 项目创建完毕后的初始化触发：引导 Mint 沿用已知信息判档推进（流程细节在 creation-guide skill） */
-export function buildInitTriggerPrompt(projectPath: string, ctx: string, instruction: string, targets?: string[], selectedProfile?: ProjectProfile): string {
+/** 只随真实创建入口发送；共享基础提示词和表单辅助不注入这段。 */
+export const CREATION_COLLABORATION = "用户选择了详细指引。表单记录的是当前想法，用户可以随时尝试、修改或回到之前的决定。沿用已有信息和授权，用易懂的语言说明重要选择。可运行的结果、直观示例和简短的试用说明都能帮助用户判断下一步。";
+
+/** The form supplies facts and preferences once to the originating chat. */
+export function buildInitTriggerPrompt(projectPath: string, ctx: string, instruction?: string, targets?: string[], selectedProfile?: ProjectProfile): string {
+  // Current creation persists the profile before startup. Legacy callers may
+  // supply the constraints inline if the project has no saved rules.
+  if (instruction === undefined) return `[系统消息] 项目已创建完毕。\n项目路径：${projectPath}\n${ctx}\n\n${CREATION_COLLABORATION}`;
   const profile = selectedProfile ?? detectProfile(targets && targets.length > 0 ? targets : ["web"]);
   const instructionLines = new Set(instruction.split("\n").map(line => line.trim()));
   const dimHighlights = profile.initSteps
@@ -264,8 +267,7 @@ ${ctx}
 ${dimHighlights ? `关键约束：\n${dimHighlights}\n` : ""}
 ${instruction}
 
-${CREATION_COLLABORATION}
-流程提示：加载 creation-guide 按实际内容判档，只读当前阶段；已有授权与 Gate 按该技能处理。`;
+${CREATION_COLLABORATION}`;
 }
 // ── 系统消息结构化(对齐 Pi sendCustomMessage)──────
 
@@ -351,14 +353,13 @@ export function compactionSummaryBody(notice: string): string {
 
 /** Legacy direct-create prompt retained for reading and testing old creation conversations. */
 export function buildDirectCreatePrompt(projectName: string, ctx: string): string {
-  const collected = ctx ? `已采集的结构化信息：${ctx}` : "已采集的结构化信息：无（用户未填写表单，全部信息需在对话中收集）";
-  return `[系统消息] 用户点击了「直接创建」项目，跳过后续未填部分。请按内置流程补齐缺失信息，沿用已采集的选择，不重复询问。
+  const collected = ctx ? `已采集的结构化信息：${ctx}` : "已采集的结构化信息：无";
+  return `[系统消息] 用户点击了「直接创建」项目，跳过后续未填部分。沿用已采集的选择。
 
 项目名：${projectName}
 ${collected}
 
-${CREATION_COLLABORATION}
-流程提示：加载 creation-guide，从已有信息开始，不重问整套表单。`;
+${CREATION_COLLABORATION}`;
 }
 
 /** 功能清单推荐 */

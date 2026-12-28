@@ -181,6 +181,23 @@ export class PaperService {
     const hello = { ...store.hello(), extensions };
     if (query.action === "hello") return hello;
     if (z.object({ library: z.uuid() }).parse(raw).library !== hello.library) throw new Error("原资料库已切换。");
+    if (query.action === "library") {
+      const check=()=>{
+        scope.guard();
+        if(this.options.enabled?.("library")===false)throw Error("资料库已关闭。");
+      };
+      check();
+      const value=await store.library.run(query.input,scope.device,check);
+      check();
+      return value;
+    }
+    if (query.action === "ledger") {
+      if (!extensions.ledger) throw Error("记账扩展已关闭。");
+      scope.guard();
+      const result = store.ledger.run(query.method, query.input, JSON.stringify(["device",scope.device,query.op]), scope.device);
+      if (query.method !== "query" && query.method !== "summary") changed();
+      return result;
+    }
     if (query.action === "jobs" || query.action === "previous") {
       const row = store.read(query.action === "jobs" ? query.page : query.id);
       if (row) this.requireExtension(paperSection(row.doc));

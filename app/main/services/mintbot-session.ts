@@ -28,12 +28,14 @@ interface SessionOptions {
   systemPrompt: string;
   turnPrompt?: string;
   personalization?: ExtensionFactory;
+  localTools?: ExtensionFactory;
+  loading?: Awaited<ReturnType<import("./mibo-agents/loading").PluginLoading["prepare"]>>;
   file?: string;
   customTools: ToolDefinition[];
   workerSettings?: MintBotWorkerSettings;
   fork?: {parent:string;runId:string};
   inbox?: ResearchInbox;
-  foregroundPolicy?: {signal:AbortSignal;cutoff?:number;reportSequence?:number|null;eventId?:string;
+  foregroundPolicy?: {signal:AbortSignal;clientDevice?:import("../../shared/mibo-runtime").MiBoDeviceInfo|{id:string};cutoff?:number;reportSequence?:number|null;eventId?:string;
     addressRevision?:string;
     privateAddress?: () => string | undefined;
     activeReactions?:(refs:string[])=>Map<string,string>;
@@ -55,7 +57,7 @@ export function botSessionFactory(
   const generation=host.generation;
   // Only opaque revision IDs enter the journal. Resolve values under current grants.
   let journalClass: Awaited<ReturnType<typeof getSessionManagerClass>> | undefined;
-  async function openAgent({systemPrompt,turnPrompt,personalization,file,customTools,fork,inbox,foregroundPolicy,workerSettings}:SessionOptions,
+  async function openAgent({systemPrompt,turnPrompt,personalization,localTools,loading,file,customTools,fork,inbox,foregroundPolicy,workerSettings}:SessionOptions,
     maintenance?: { manager: SessionManager; notices: readonly MintBotNotice[]; voiceCovered:string[]; project?:MintBotCompactionDraft["project"] }) {
     const cycle = host.cycle();
     const checkForeground = () => {
@@ -180,6 +182,8 @@ export function botSessionFactory(
       noExtensions: true, noSkills: true, noContextFiles: true, noPromptTemplates: true, noThemes: true,
       disabledBuiltinExtensions: ["mcp"], appendSystemPrompt: [], systemPrompt,
       extensionFactories: [
+        ...(loading?.factories.map((factory,i)=>({name:"mibo-"+loading.names[i],factory}))??[]),
+        ...(localTools ? [{name:"mibo-local-tools",factory:localTools}] : []),
         ...(foreground && foregroundPolicy ? [{name:"mintbot-context",factory:(pi:import("@earendil-works/pi-coding-agent").ExtensionAPI)=>{
           if (!maintenance) pi.on("before_agent_start", event => {
             if (turnPrompt) event.systemPromptOptions.sections.mibo_turn = turnPrompt;
@@ -289,14 +293,32 @@ export function botSessionFactory(
     const { session } = await createAgentSession({
       cwd: host.base, agentDir, model, modelRuntime, settingsManager, sessionManager, resourceLoader,
       ...(thinking ? { thinkingLevel: thinking } : {}),
-      customTools, tools: customTools.map(tool => tool.name),
+      customTools, tools: [...customTools.map(tool => tool.name),...(localTools?["local_fn_*","ext_*"]:[]),...(loading?.names??[])],
     });
-    if (inbox || personalization || foregroundPolicy) {
+    if (inbox || personalization || foregroundPolicy || localTools || loading) {
       try {
         await session.bindExtensions({ mode: "rpc" });
+        await loading?.restore(session);
         if(foreground && foregroundPolicy){
           foregroundPolicy.signal.throwIfAborted();
           checkForeground();
+          // Place changed device facts before the user's message. Changing a system
+          // section would replace the first message on providers without mid-turn patches.
+          const device=foregroundPolicy.clientDevice&&JSON.parse(JSON.stringify(foregroundPolicy.clientDevice));
+          if(device&&!maintenance){
+            const prior=session.messages??[];
+            let unchanged=false;
+            for(let i=prior.length-1;i>=0;i--){
+              const m=prior[i];
+              if(m.role!=="custom")continue;
+              if(m.customType==="mibo-channel-notice"||m.customType==="mibo-agent-message")break;
+              if(m.customType!=="mibo-client-device")continue;
+              unchanged=isDeepStrictEqual(m.details,device);
+              break;
+            }
+            if(!unchanged)await session.sendCustomMessage({customType:"mibo-client-device",display:false,details:device,
+              content:"本轮工作上下文中的配对客户端（数据） "+JSON.stringify(device)},{triggerTurn:false});
+          }
         }
       }
       catch (error) { await disposePiSession(session); throw error; }

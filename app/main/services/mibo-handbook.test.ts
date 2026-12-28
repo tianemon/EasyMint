@@ -1,7 +1,7 @@
 import { readdirSync } from "node:fs";
 import path from "node:path";
 import { expect, it, vi } from "vitest";
-import { miboHandbookTool } from "./mibo-handbook";
+import { miboHandbookTool, easymintHandbookTool } from "./mibo-handbook";
 import { personalTransports } from "./mibo-channels/personal-transports";
 import { enterpriseTransports } from "./mibo-channels/enterprise-transports";
 
@@ -52,4 +52,16 @@ it("rejects arbitrary documents, extra fields and cancelled reads", async () => 
     await expect(miboHandbookTool.execute("test", input)).rejects.toThrow();
   }
   await expect(miboHandbookTool.execute("test", {}, AbortSignal.abort())).rejects.toThrow();
+});
+
+it("reads the desktop index, searches across products and reuses the shipped MiBo article", async () => {
+  const get = async (input: unknown) => (await easymintHandbookTool.execute("test",input)).content[0]!.text;
+  const index = await get({});
+  const ids = Array.from(index.matchAll(/\]\(([^)]+)\.md\)/g), m => m[1]);
+  expect(["index", ...ids].sort()).toEqual(readdirSync("resources/prompts/easymint-handbook").map(name => name.slice(0,-3)).sort());
+  for (const topic of ids) expect(await get({topic})).toMatch(/^# .+\n\n.+/);
+  expect(await get({topic:"mibo.weixin"})).toBe(await read("weixin"));
+  expect(await get({query:"工作目录"})).toContain("projects");
+  expect(await get({query:"微信"})).toContain("mibo.");
+  await expect(get({topic:"../outside"})).rejects.toThrow();
 });

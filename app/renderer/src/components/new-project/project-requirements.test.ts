@@ -1,7 +1,7 @@
 import { expect, it, vi } from "vitest";
 vi.mock("../../stores/settings-store", () => ({ useSettingsStore: { getState: () => ({ defaultProjectDir: "/projects" }) } }));
 const { DEFAULT_DATA } = await import("./ProjectFormTypes");
-const { deliveryContext, projectProfile } = await import("./project-requirements");
+const { creationRulesText, deliveryContext, projectProfile } = await import("./project-requirements");
 const { parseProjectDraft } = await import("./project-draft");
 const { buildInitInstruction, buildInitTriggerPrompt } = await import("../../../../shared/prompts");
 
@@ -46,4 +46,14 @@ it("retains an explicitly requested database without inferring one from deployme
   const explicit={product:"web" as const,deploy:"cloud" as const,ai:"none" as const,storage:"postgres" as const,productUsesAI:false,needsAuth:false,needsPayment:false};
   expect(buildInitInstruction(composeProfile(explicit))).toContain("使用 PostgreSQL 数据库");
   expect(buildInitInstruction(composeProfile({...explicit,product:"cli",deploy:"local",storage:"sqlite"}))).toContain("使用 SQLite 本地数据库");
+});
+
+it("keeps untouched budget and MVP defaults out of durable rules and avoids duplicating SDK context", () => {
+  const data = { ...DEFAULT_DATA, targets:["windows-desktop"], name:"工具" };
+  const rules = creationRulesText(data);
+  expect(rules).not.toMatch(/预算「少量」|完成度「mvp」|自动更新机制/);
+  expect(creationRulesText({...data,deliveryTouched:{techBudget:true}})).toContain("预算「少量」");
+  const start = buildInitTriggerPrompt("/project", "用户已填的功能");
+  expect(start).toContain("用户已填的功能");
+  expect(start).not.toMatch(/关键约束|Web 应用|初始化时注意|Project visual contract/);
 });

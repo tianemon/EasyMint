@@ -791,7 +791,6 @@ html[data-platform="win32"] .sb-drag-strip { height: 35px; }
 .creation-preview-placeholder > span { font-size: var(--text-2xl); color: var(--color-text-secondary); margin-bottom: var(--s4); }
 .creation-preview-placeholder strong { font-size: var(--text-sm); color: var(--color-text-primary); }
 .creation-preview-placeholder p { margin-top: var(--s2); font-size: var(--text-xs); color: var(--color-text-secondary); line-height: 1.8; max-width: 280px; }
-.creation-style-picker button:focus-visible { outline-color: var(--color-text-primary); }
 @media (max-width: 840px) {
   .creation-style-layout { grid-template-columns: minmax(0,1fr); }
   .creation-style-options { display: grid; grid-template-columns: repeat(3,minmax(0,1fr)); }
@@ -828,7 +827,7 @@ html[data-platform="win32"] .sb-drag-strip { height: 35px; }
 .creation-spotlight-card { position: absolute; pointer-events: auto; padding: var(--s6); border-radius: var(--radius-lg); background: var(--color-surface-elevated); box-shadow: var(--shadow-menu); }
 .creation-spotlight-card h3 { font-size: var(--text-lg); font-weight: 500; color: var(--color-text-primary); margin-top: var(--s2); }
 .creation-spotlight-card p { font-size: var(--text-sm); color: var(--color-text-secondary); line-height: 1.8; margin: var(--s2) 0 var(--s4); }
-.creation-style-picker button:focus-visible, .creation-spotlight button:focus-visible, .creation-preview-dialog button:focus-visible { outline: 2px solid var(--color-accent); outline-offset: 2px; }
+.creation-style-picker button:focus-visible, .creation-spotlight button:focus-visible, .creation-preview-dialog button:focus-visible { outline: none; filter: brightness(.84); }
 @keyframes creation-step-in { from { opacity: 0; transform: translateY(5px); } to { opacity: 1; transform: translateY(0); } }
 @media (max-width: 600px) {
   .creation-progress-label { gap: var(--s1); font-size: var(--text-11); }
@@ -1251,7 +1250,7 @@ html[data-platform="win32"] .tabbar-v3 { padding-right: 120px; }
 .chat-attachment-glass-action:last-of-type { border-radius: 0 0 var(--attachment-menu-row-radius) var(--attachment-menu-row-radius); }
 .chat-attachment-glass-action:hover { background: color-mix(in srgb, var(--color-text-primary) 7%, transparent); }
 .chat-attachment-foreground { background: none; }
-.chat-attachment-glass-action:focus-visible { outline: 1px solid currentColor; outline-offset: -2px; }
+.chat-attachment-glass-action:focus-visible { outline: none; background-color: var(--color-surface-hover); }
 @media (prefers-reduced-transparency: reduce) {
   .chat-attachment-glass-menu.em-glass { background: var(--color-surface-elevated); backdrop-filter: none; }
 }
@@ -1303,10 +1302,10 @@ html[data-platform="win32"] .tabbar-v3 { padding-right: 120px; }
   background: color-mix(in oklab, var(--color-text-primary) 19%, transparent);
 }
 .settings-action:focus-visible {
-  outline: 2px solid var(--color-text-detail, var(--color-text-secondary));
-  outline-offset: 1px;
+  outline: none;
   box-shadow: none;
 }
+.settings-action.btn-accent:focus-visible { background-color: var(--color-accent-hover); }
 .settings-action[data-tone="accent"]:hover:not(:disabled) {
   background: color-mix(in oklab, var(--color-accent) 18%, transparent);
 }
@@ -1384,9 +1383,10 @@ html[data-platform="win32"] .tabbar-v3 { padding-right: 120px; }
 :is(.permission-mode-trigger, .composer-mode-trigger):is(:hover:not(:disabled), [aria-expanded="true"]) {
   background: var(--color-surface-hover);
 }
-.permission-mode-trigger:focus-visible,
-.permission-mode-option:focus-visible {
-  outline: 2px solid var(--color-accent); outline-offset: 2px;
+:is(.permission-mode-trigger, .permission-mode-option, .inp-sel):focus-visible:not(:disabled) {
+  outline: none;
+  background-color: var(--field-focus);
+  color: var(--color-text-primary);
 }
 .permission-mode-trigger-label { white-space: nowrap; }
 .permission-mode-chevron { flex-shrink: 0; opacity: .72; transition: transform 160ms var(--ease-smooth); }
@@ -1461,11 +1461,11 @@ html[data-platform="win32"] .tabbar-v3 { padding-right: 120px; }
 .dialog-close-button:disabled { opacity: .45; cursor: not-allowed; }
 .session-stats-header > .dialog-close-button { width: 24px; height: 24px; }
 
-/* 设置页和同类面板保留无边框的输入框；焦点不另换底色。 */
+/* Focus uses the field fill, never a border or a ring. */
 :is(.settings-body, .em-flat-fields) .em-input { border-color: transparent; }
 :is(.settings-body, .em-flat-fields) .em-input:focus-visible {
-  outline: 1px solid var(--color-border);
-  outline-offset: -1px;
+  outline: none;
+  background-color: var(--field-focus);
 }
 
 /* Select 触发(无边框拼色):默认与输入同 idle 底、聚焦同加深,无任何边框;hover 强档叠加 */
@@ -1486,13 +1486,13 @@ html[data-platform="win32"] .tabbar-v3 { padding-right: 120px; }
   width: 14px;
   height: 14px;
   margin: 0;
-  background: var(--color-surface);
-  border: 1px solid var(--color-border);
+  background: color-mix(in srgb, var(--color-text-primary) 17%, var(--color-surface));
+  border: 0;
   cursor: pointer;
 }
 #root input[type="radio"] { border-radius: 50%; }
 #root input[type="checkbox"] { border-radius: var(--radius-lg); }
-#root input:is([type="radio"], [type="checkbox"]):checked { border-color: var(--color-accent); }
+#root input:is([type="radio"], [type="checkbox"]):enabled:hover { background-color: color-mix(in srgb, var(--color-accent) 30%, var(--color-surface)); }
 #root input[type="radio"]:checked::before {
   content: "";
   width: 6px;
@@ -1500,7 +1500,7 @@ html[data-platform="win32"] .tabbar-v3 { padding-right: 120px; }
   border-radius: inherit;
   background: var(--color-accent);
 }
-#root input[type="checkbox"]:checked { background: var(--color-accent); color: var(--color-text-inverse); }
+#root input[type="checkbox"]:checked, #root input[type="checkbox"]:checked:hover { background: var(--color-accent); color: var(--color-text-inverse); }
 #root input[type="checkbox"]:checked::before {
   content: "";
   width: 7px;
@@ -1542,9 +1542,13 @@ html[data-platform="win32"] .tabbar-v3 { padding-right: 120px; }
 }
 #root input:is([type="radio"], [type="range"], [type="checkbox"]):disabled { cursor: not-allowed; opacity: .5; }
 #root input:is([type="radio"], [type="range"], [type="checkbox"]):focus-visible {
-  outline: 1px solid var(--color-text-detail, var(--color-text-secondary));
-  outline-offset: 2px;
+  outline: none;
+  box-shadow: none;
+  background-color: color-mix(in srgb, var(--color-accent) 44%, var(--color-surface));
 }
+#root input[type="checkbox"]:checked:focus-visible { background-color: var(--color-accent-hover); }
+#root input[type="range"]:focus-visible { background-color: transparent; }
+#root input[type="range"]:focus-visible::-webkit-slider-thumb { background-color: var(--color-text-primary); }
 
 /* ── Chat Empty ─────────────────────────────── */
 .chat-empty {
@@ -1647,20 +1651,20 @@ html.theme-vt-freeze[data-theme="light"]::view-transition-new(root) {
   background-color: var(--color-surface-hover);
   color: var(--color-text-primary);
 }
+.em-flat-menu [role="option"]:enabled:active {
+  background-color: color-mix(in srgb, var(--color-text-primary) 17%, transparent);
+}
 .em-flat-settings button[role="switch"]:focus-visible {
   outline: none;
   box-shadow: none;
   filter: brightness(.8);
 }
 
-/* ── Focus ring ──────────────────────────────────── */
-/* 输入框排除:用户明确要求输入框聚焦时外观完全不变(em-input/.input 已统一圆角/边框)。
-   光环只保留给按钮等自然可聚焦的交互控件。
-   不设 border-radius:光环 box-shadow 跟随元素自身圆角——强制 3px 会把
-   tabindex 容器(如 OutputWindow 窗口)聚焦时的圆角压成直角 */
-*:focus-visible:not(input):not(textarea) {
+/* Keep the fallback below component-specific focus states. Preserve floating
+   panel shadows and use the control's fill for keyboard navigation. */
+:where(button, a[href], summary, select, [role="button"], [role="option"]):focus-visible {
   outline: none;
-  box-shadow: 0 0 0 2px color-mix(in oklab, var(--color-accent) 40%, transparent);
+  background-color: var(--color-surface-hover);
 }
 /* 显式 tabindex 元素(弹窗/窗口容器等,不在 Tab 顺序中、只能程序化聚焦):
    清除聚焦光环 + Chromium 默认 outline——否则 Shift 等键盘操作触发 focus-visible 时,
@@ -1794,7 +1798,7 @@ button, a, select {
   /* padding 不在此定义:组件 className 自带 px/py 类(含 pr 图标留白),
      此处定义会因优先级高于 Tailwind utilities 而覆盖它们——内边距由组件控制 */
   border-radius: var(--radius-lg);
-  border: 1px solid var(--color-border);
+  border: 0;
   color: var(--color-text-primary);
   outline: none;
   font-size: var(--font-size-sm);
@@ -1828,7 +1832,7 @@ button, a, select {
   width: 100%;
   /* padding 由组件 className 控制(同 em-input,避免覆盖 px/pr 等) */
   border-radius: var(--radius-lg);
-  border: 1px solid var(--color-border);
+  border: 0;
   color: var(--color-text-primary);
   outline: none;
   font-size: var(--font-size-sm);
@@ -2498,7 +2502,7 @@ body:has(:is([class*="z-dialog"], [class*="z-modal"]):not([class*="pointer-event
 .environment-list { padding: 0; margin: 0; list-style: none; border-radius: var(--radius-lg); background: var(--color-surface-alt); }
 .environment-row + .environment-row { border-top: 1px solid var(--color-border-light); }
 .environment-row-target { border-radius: var(--radius-lg); background: color-mix(in srgb, var(--color-warning) 6%, var(--color-surface-alt)); }
-.environment-row:focus-visible { outline: 2px solid var(--color-accent); outline-offset: -2px; border-radius: var(--radius-lg); }
+.environment-row:focus-visible { outline: none; background-color: var(--color-surface-hover); border-radius: var(--radius-lg); }
 .environment-row-main {
   display: grid; grid-template-columns: minmax(0, 1fr) minmax(92px, auto) minmax(115px, auto);
   align-items: center; gap: 7px 12px; padding: 9px 12px; min-height: 46px;
@@ -2566,7 +2570,7 @@ body:has(:is([class*="z-dialog"], [class*="z-modal"]):not([class*="pointer-event
 .web-toolbar { padding: 6px 12px 7px 7px; gap: 1px; border-bottom: 1px solid var(--color-border-light); }
 .web-address { flex: 1; height: 28px; padding: 0 10px; margin-left: 6px; gap: 7px; background: var(--color-input-card); border-radius: var(--radius-lg); }
 .web-address input { min-width: 0; flex: 1; outline: none; text-overflow: ellipsis; user-select: text; }
-.web-address:focus-within { box-shadow: inset 0 0 0 1px var(--color-accent-border-strong); }
+.web-address:focus-within { background-color: var(--field-focus); }
 .web-viewport, .web-empty { flex: 1; min-height: 0; display: grid; place-items: center; }
 .web-empty, .web-viewport [role=alert] { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 12px; }
 .web-empty > svg, .web-viewport [role=alert] > svg { color: var(--color-text-muted); }

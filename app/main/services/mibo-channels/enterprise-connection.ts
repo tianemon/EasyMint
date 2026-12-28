@@ -105,7 +105,7 @@ export function connect(
         });
       },
       receive(message) {
-        if (!connected || closed || signal.aborted || (!message.text && !message.images?.length) || !message.externalId || !message.senderId || !message.peerId) return;
+        if (!connected || closed || signal.aborted || (!message.text && !message.images?.length && !message.files?.length) || !message.externalId || !message.senderId || !message.peerId) return;
         // Transport ACKs acknowledge the message, never the business result. A slow
         // model must not postpone protocol ACKs or cause a second model invocation.
         void options.receive(message).catch(() => {

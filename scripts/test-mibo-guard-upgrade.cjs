@@ -4,7 +4,7 @@ const assert=require("node:assert/strict");
 const fs=require("node:fs"),path=require("node:path"),os=require("node:os"),cp=require("node:child_process");
 const {createInterface}=require("node:readline"),{setTimeout:delay}=require("node:timers/promises");
 const {WebSocket}=require("ws");
-const {miboHostOptions}=require("./build.cjs"),{packageMiBo}=require("./package-mibo.cjs");
+const { buildHost, invitation, pair: pairClient, stopHost, runRehearsal } = require("./test-support/mibo-upgrade.cjs");
 const release=require("../resources/mibo/release.json");
 
 async function main(){
@@ -77,19 +77,10 @@ fs.renameSync=function(from,to){
   }
   return rename.apply(this,arguments);
 };`);
-    async function build(name,worker,guard,packageIt){
-      const dir=path.join(temp,name),entry=path.join(dir,"mibo-host.cjs");fs.mkdirSync(dir);
-      const opts=miboHostOptions({outfile:entry});
-      opts.define.__MIBO_BUILD_VERSION__=JSON.stringify(worker);opts.define.__MIBO_GUARD_VERSION__=JSON.stringify(guard);
-      await require("esbuild").build(opts);
-      if(!packageIt){fs.symlinkSync(path.join(root,"node_modules"),path.join(dir,"node_modules"),"junction");return entry;}
-      const file=await packageMiBo(entry,worker,guard),bytes=fs.readFileSync(file);
-      return {bytes,manifest:{...JSON.parse(fs.readFileSync(path.join(dir,"mibo-release.json"),"utf8")),size:bytes.length}};
-    }
-    const base=await build("anchor",from,initialGuard,false);
-    const worker=recoveryOnly?undefined:await build("worker",workerOnlyVersion,initialGuard,true);
-    const guard=recoveryOnly?undefined:await build("guard",release.version,nextGuard,true);
-    const bad=recoveryOnly?undefined:await build("bad",release.version,badGuard,true);
+    const base = await buildHost(path.join(temp, "anchor"), from, { guard: initialGuard, installed: true });
+    const worker = recoveryOnly ? undefined : await buildHost(path.join(temp, "worker"), workerOnlyVersion, { guard: initialGuard });
+    const guard = recoveryOnly ? undefined : await buildHost(path.join(temp, "guard"), release.version, { guard: nextGuard });
+    const bad = recoveryOnly ? undefined : await buildHost(path.join(temp, "bad"), release.version, { guard: badGuard });
     const env={...(runtime!==process.execPath?{ELECTRON_RUN_AS_NODE:"1"}:{}),PATH:process.env.PATH,HOME:temp,USERPROFILE:temp,SystemRoot:process.env.SystemRoot,NODE_OPTIONS:"--require "+JSON.stringify(preload),
       npm_config_cache:process.env.npm_config_cache||path.join(os.homedir(),".npm"),npm_config_offline:"true",npm_config_audit:"false"};
     async function start(port=0,expected="worker-starting",entry=base){
@@ -97,7 +88,7 @@ fs.renameSync=function(from,to){
       const stages=[];
 
       const child=cp.spawn(runtime,[entry,"serve","--root",data,"--port",String(port),"--bootstrap","true","--resources",path.join(root,"resources"),...(directTls?["--host","0.0.0.0","--cert",cert,"--key",key]:[])],
-        {env,stdio:["pipe","pipe","pipe","ipc"],detached:hardCut});
+        {env,stdio:["pipe","pipe","pipe","ipc"],detached:hardCut,windowsHide:true});
       const closed=new Promise(resolve=>{child.once("exit",resolve);child.once("close",resolve);});running={child,closed};
       child.stderr.on("data",data=>{logs=(logs+String(data)).slice(-6_000);});
       const onBoot=message=>{
@@ -145,8 +136,7 @@ fs.renameSync=function(from,to){
       const res=await realFetch(url+route,{method:body===undefined?"GET":"POST",headers:{...headers,connection:"close"},body:body===undefined?undefined:JSON.stringify(body),signal:AbortSignal.timeout(route==="/host-recovery/restart"?80_000:route==="/host-update/restart-guard"?16_000:4000)}).catch(e=>{throw new Error(route+": "+e.message,{cause:e});});
       const raw=await res.json();return {...raw,status:res.status};
     }
-    const invite=()=>cp.execFileSync(process.execPath,[legacyEntry??base,"invite","--root",data],{encoding:"utf8",env}).trim();
-    const paired=(label)=>call("/pair",{label,invite:invite()},{"x-easymint-platform":"darwin"}).then(r=>{assert.equal(r.status,200);return r.result;});
+    const paired = label => pairClient(call, invitation(legacyEntry ?? base, data, env), label, "darwin");
     const second=await paired("Fixture independent desktop");
     const hostInfo=async()=>{const r=await call("/status",undefined,auth(second));assert.equal(r.status,200);return r.result;};
     const discovery=async(asset)=>call("/host-update/status",{instanceId,components:true,progress:true,bundle:asset?.manifest},auth(second)).then(r=>{assert.equal(r.status,200);return r.result;});
@@ -173,7 +163,7 @@ fs.renameSync=function(from,to){
       console.log("PASS: real prior split launcher replaced, same instance, port and pairing retained");
     }
     if(recoveryOnly){
-      const phone=await call("/pair",{label:"Fixture phone",invite:cp.execFileSync(process.execPath,[base,"invite","--root",data],{encoding:"utf8",env}).trim()});
+      const phone=await call("/pair",{label:"Fixture phone",invite:invitation(base, data, env)});
       assert.equal(phone.status,200);
       assert.equal(phone.result.deviceCredential,undefined);
       const phoneAuth={authorization:"Bearer "+phone.result.credential};
@@ -348,11 +338,8 @@ fs.renameSync=function(from,to){
     fs.rmSync(holdCold,{force:true});fs.rmSync(hold,{force:true});
     fs.rmSync(holdGuard,{force:true});
     for(const ws of sockets)if(ws.readyState!==WebSocket.CLOSED)ws.terminate();
-    if(running){if(running.child.exitCode===null&&running.child.signalCode===null)running.child.kill("SIGTERM");await running.closed;}
+    await stopHost(running?.child, hardCut);
     fs.rmSync(temp,{recursive:true,force:true,maxRetries:3});
   }
 }
-// An unresolved shutdown promise must not count as a passing integration test.
-const incomplete=()=>{console.error("FAIL: fixture event loop ended before completion");process.exitCode=1;};
-process.once("beforeExit",incomplete);
-main().catch(()=>{process.exitCode=1;}).finally(()=>process.off("beforeExit",incomplete));
+if (require.main === module) runRehearsal(main);

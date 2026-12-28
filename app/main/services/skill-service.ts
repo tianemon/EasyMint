@@ -11,10 +11,11 @@
  */
 
 import { readFileSync, writeFileSync, existsSync, mkdirSync, readdirSync, statSync, cpSync, lstatSync, rmSync, unlinkSync, renameSync, realpathSync } from "node:fs";
+import { parse as parseYaml } from "yaml";
 import path from "node:path";
 import os from "node:os";
 import { getResourcesDir, emHome } from "../utils/paths";
-import { readExternalField, writeExternalField } from "./em-settings-schema";
+import { EM_PATH, getPath, readExternalField, writeExternalField } from "./em-settings-schema";
 import { atomicWrite, lockConfigDirectory } from "./native-config-storage";
 import { bundledWindowsToolchain, windowsToolchainEnvironment } from "./windows-toolchain";
 
@@ -27,6 +28,9 @@ export interface SkillManifest {
   level: "builtin" | "global" | "project";     // 磁盘位置
   source: "builtin" | "authored" | "imported" | "managed"; // 写入者
   enabled: boolean;
+  disableModelInvocation?: boolean;
+  native?: boolean;
+  nativeFile?: string;
   managedRoot?: string;                         // managed 专属
   shadowed?: boolean;                           // managed 被同名 authored/builtin 遮蔽
   /** imported 专属：来源平台（claude / codex / github），用于界面徽章 */
@@ -67,31 +71,72 @@ function projectSkillsDir(projectPath: string): string {
 
 const DISABLED_FILE = path.join(emHome(), "em-settings.json");
 
-function getHiddenSkills(): string[] {
-  if (!existsSync(DISABLED_FILE)) return [];
-  try {
-    const data = JSON.parse(readFileSync(DISABLED_FILE, "utf-8"));
-    const list = readExternalField(data, "hiddenSkills");
-    return Array.isArray(list) ? list.filter((n): n is string => typeof n === "string") : [];
-  } catch (e) {
-    // 设置文件损坏按未隐藏处理（skill 全量展示），不阻塞扫描
-    console.warn("[skill] hiddenSkills 读取失败（按未隐藏处理）:", (e as Error).message);
-    return [];
-  }
-}
+type SkillSettings = {
+  policy?: "legacy" | "selective";
+  importExternal?: boolean;
+  choices?: Record<string, boolean>;
+};
+type SkillDisk = Record<string, unknown> & { skills?: SkillSettings };
 
-function saveHiddenSkills(list: string[]): void {
-  // em-settings.json 是 store / native-config / mcp-service / 本模块共用的文件：同一把目录锁
-  // 内读-改-写 + 原子写（理由见 mcp-service 同名注释：双实例互相覆盖、半截 JSON 变配置损坏）
+function preferences(data: SkillDisk) {
+  const hidden = readExternalField(data, "hiddenSkills");
+  const legacy = data.skills?.policy !== "selective";
+  const external = getPath(data, EM_PATH.skillsImportExternal) ?? data.importExternalSkills;
+  return {
+    legacy, discover: typeof external === "boolean" ? external : legacy,
+    hidden: Array.isArray(hidden) ? hidden.filter((n): n is string => typeof n === "string") : [],
+    choices: data.skills?.choices ?? {},
+  };
+}
+function loadPreferences() {
+  try {
+    if (existsSync(DISABLED_FILE)) return preferences(JSON.parse(readFileSync(DISABLED_FILE, "utf8")));
+  } catch { console.warn("[skills] 无法读取技能设置"); }
+  return preferences({ skills: { policy: "selective" } });
+}
+let onCatalogChange: (projectPath?: string) => void = () => {};
+export function onSkillCatalogChange(listener: typeof onCatalogChange) { onCatalogChange = listener; }
+
+
+
+function changePreferences(edit: (data: SkillDisk, skills: SkillSettings) => void, projectPath?: string) {
   const release = lockConfigDirectory(emHome());
   try {
-    const data: Record<string, unknown> = {};
-    if (existsSync(DISABLED_FILE)) {
-      Object.assign(data, JSON.parse(readFileSync(DISABLED_FILE, "utf-8")));
-    }
-    writeExternalField(data, "hiddenSkills", list);
+    const data: SkillDisk = existsSync(DISABLED_FILE) ? JSON.parse(readFileSync(DISABLED_FILE, "utf8")) : { skills: { policy: "selective" } };
+    const previous = preferences(data);
+    const skills = data.skills ??= {};
+    skills.policy ??= "legacy";
+    skills.importExternal = previous.discover;
+    delete data.importExternalSkills;
+    writeExternalField(data, "hiddenSkills", previous.hidden);
+    edit(data, skills);
     atomicWrite(DISABLED_FILE, JSON.stringify(data, null, 2));
   } finally { release(); }
+  onCatalogChange(projectPath);
+}
+
+export function restoreSkillDefaults() {
+  changePreferences((_data, skills) => {
+    skills.policy = "selective";
+    skills.importExternal = false;
+    skills.choices = Object.fromEntries(Object.entries(skills.choices ?? {}).filter(([key]) =>
+      !key.startsWith("builtin:") && !key.startsWith("imported:")));
+  });
+}
+
+function choiceKey(s: SkillManifest) {
+  return s.source === "builtin" ? "builtin:" + s.name : s.source + ":" + path.resolve(s.nativeFile && path.basename(s.nativeFile) !== "SKILL.md" ? s.nativeFile : s.path);
+}
+const creationSkills = new Set(["creation-guide","creation-flow-intent","creation-flow-features","creation-flow-prototype","creation-flow-techspec","creation-flow-cost"]);
+export function isGuidanceBranch(branch: readonly { type: string; customType?: string; details?: unknown; content?: unknown }[]) {
+  return branch.some(entry => {
+    if (entry.type !== "custom_message" || entry.customType !== "system_message") return false;
+    const kind = (entry.details as {kind?:unknown} | undefined)?.kind;
+    if (kind) return kind === "project-created" || kind === "direct-create";
+    // Early versions persisted a custom system entry without structured details.
+    return typeof entry.content === "string" && (entry.content.startsWith("[系统消息] 用户点击了「直接创建」项目") ||
+      entry.content.startsWith("[系统消息] 项目已创建完毕。"));
+  });
 }
 
 // ── 外部生态目录发现（imported 来源，对齐 oh-my-pi 的多 provider 思路） ────
@@ -118,63 +163,42 @@ const EXTERNAL_SOURCES: ExternalSkillSource[] = [
   { resolve: (p) => path.join(p, ".github", "skills"), level: "project", platform: "github" },
 ];
 
-/** 是否发现外部生态目录（默认开启——只读发现不写文件；关闭后仅用 EM 目录） */
-function isExternalDiscoveryEnabled(): boolean {
-  if (!existsSync(DISABLED_FILE)) return true;
+function parseFrontmatter(content: string): { description?: string; model?: string; disableModelInvocation?: boolean; body: string } {
+  const match = content.match(/^---\r?\n([\s\S]*?)\r?\n---(?:\r?\n|$)([\s\S]*)$/);
+  if (!match) return { body: content };
+  const body = match[2]!.trim();
   try {
-    const data = JSON.parse(readFileSync(DISABLED_FILE, "utf-8")) as Record<string, unknown>;
-    return data.importExternalSkills !== false;
+    const fields = parseYaml(match[1]!) as Record<string, unknown>;
+    return {
+      description: typeof fields?.description === "string" ? fields.description.trim() : undefined,
+      model: typeof fields?.model === "string" ? fields.model.trim() : undefined,
+      disableModelInvocation: fields?.["disable-model-invocation"] === true,
+      body,
+    };
   } catch {
-    return true;
+    // Old managed skills used plain, unquoted values, even for "title: detail".
+    const field = (key: string) => match[1]!.split("\n").find(line => line.startsWith(key + ":"))?.slice(key.length + 1).trim();
+    return { body, description: field("description"), model: field("model"),
+      disableModelInvocation: /^true(?:\s|$)/i.test(field("disable-model-invocation") ?? "") };
   }
 }
 
-// ── YAML frontmatter parser ────────────────────────
-
-function parseFrontmatter(content: string): { name?: string; description?: string; model?: string; body: string } {
-  const match = content.match(/^---\r?\n([\s\S]*?)\r?\n---\r?\n?([\s\S]*)$/);
-  if (!match) {
-    // No frontmatter — treat entire file as body
-    return { body: content };
+type SkillMetadata = Pick<SkillManifest, "description" | "disableModelInvocation">;
+const metadata = new Map<string, { stamp: string; value: SkillMetadata }>();
+function readMetadata(file: string): SkillMetadata | undefined {
+  try {
+    const stat = statSync(file, { bigint: true });
+    const stamp = [stat.dev, stat.ino, stat.size, stat.mtimeNs, stat.ctimeNs].join(":");
+    const cached = metadata.get(file);
+    if (cached?.stamp === stamp) return cached.value;
+    const { description, disableModelInvocation } = parseFrontmatter(readFileSync(file, "utf8"));
+    const value = { description: description || "(无描述)", disableModelInvocation };
+    metadata.set(file, { stamp, value });
+    return value;
+  } catch {
+    metadata.delete(file);
+    return;
   }
-  const yamlBlock = match[1]!;
-  const body = match[2]!;
-
-  // Minimal YAML parser: handles single-line key:value and block scalars (>- |)
-  const fields: Record<string, string> = {};
-  const lines = yamlBlock.split("\n");
-  for (let i = 0; i < lines.length; i++) {
-    const line = lines[i]!;
-
-    // Block scalar: key: >-  or  key: |  (multi-line value follows, indented)
-    const blockMatch = line.match(/^(\w[\w-]*)\s*:\s*([|>][-]?)\s*$/);
-    if (blockMatch) {
-      const key = blockMatch[1]!;
-      const style = blockMatch[2]!; // >, >-, |, |-
-      const valueLines: string[] = [];
-      while (i + 1 < lines.length && /^\s{2,}/.test(lines[i + 1]!)) {
-        i++;
-        valueLines.push(lines[i]!.trim());
-      }
-      fields[key] = style.startsWith(">")
-        ? valueLines.join(" ")   // folded: join with spaces
-        : valueLines.join("\n"); // literal: keep newlines
-      continue;
-    }
-
-    // Single-line key: value
-    const kv = line.match(/^(\w[\w-]*)\s*:\s*(.+)$/);
-    if (kv) {
-      fields[kv[1]!] = kv[2]!.trim();
-    }
-  }
-
-  return {
-    name: fields.name,
-    description: fields.description,
-    model: fields.model,
-    body: body.trim(),
-  };
 }
 
 // ── Scan ───────────────────────────────────────────
@@ -189,13 +213,15 @@ function scanDir(
   source: SkillManifest["source"],
   seen?: Set<string>,
   importedFrom?: string,
+  include?: (name: string) => boolean,
 ): SkillManifest[] {
   if (!existsSync(dir)) return [];
   const results: SkillManifest[] = [];
   try {
     for (const entry of readdirSync(dir)) {
+      if (include && !include(entry)) continue;
       const entryPath = path.join(dir, entry);
-      if (!statSync(entryPath).isDirectory()) continue;
+      try { if (!statSync(entryPath).isDirectory()) continue; } catch { continue; }
       const skillFile = path.join(entryPath, "SKILL.md");
       if (!existsSync(skillFile)) continue;
       // realpath 去重：软链/硬链指向同一目录时只算一个（OMP 同为 realpath 去重）
@@ -209,10 +235,11 @@ function scanDir(
         if (seen.has(real)) continue;
         seen.add(real);
       }
-      const raw = readFileSync(skillFile, "utf-8");
-      const fm = parseFrontmatter(raw);
+      const fm = readMetadata(skillFile);
+      if (!fm) continue;
       results.push({
         name: entry,
+        disableModelInvocation: fm.disableModelInvocation,
         description: fm.description || "(无描述)",
         path: entryPath,
         level,
@@ -229,21 +256,21 @@ function scanDir(
 
 /** 扫外部生态目录（imported）：用户/项目级的 CC、Codex、GitHub Agent Skills 布局 */
 function scanExternalSkills(projectPath: string | undefined, disabled: string[], seen: Set<string>): SkillManifest[] {
-  if (!isExternalDiscoveryEnabled()) return [];
+
   const results: SkillManifest[] = [];
   for (const src of EXTERNAL_SOURCES) {
     if (src.level === "project" && !projectPath) continue;
     const dir = src.resolve(projectPath ?? "");
     results.push(...scanDir(dir, src.level, disabled, "imported", seen, src.platform));
   }
-  dedupeExternalSkills(results);
+
   return results;
 }
 
 /** 扫 managed 根（非递归一层）。symlink 条目跳过——managed 区只认真实目录，防 escape。 */
-export function scanManagedSkills(): SkillManifest[] {
+export function scanManagedSkills(prefs = loadPreferences()): SkillManifest[] {
   if (!existsSync(MANAGED_SKILLS_DIR)) return [];
-  const disabled = getHiddenSkills();
+  const disabled = prefs.hidden;
   const results: SkillManifest[] = [];
   try {
     for (const entry of readdirSync(MANAGED_SKILLS_DIR)) {
@@ -257,10 +284,11 @@ export function scanManagedSkills(): SkillManifest[] {
       if (!st.isDirectory()) continue;
       const skillFile = path.join(entryPath, "SKILL.md");
       if (!existsSync(skillFile)) continue;
-      const raw = readFileSync(skillFile, "utf-8");
-      const fm = parseFrontmatter(raw);
+      const fm = readMetadata(skillFile);
+      if (!fm) continue;
       results.push({
         name: entry,
+        disableModelInvocation: fm.disableModelInvocation,
         description: fm.description || "(无描述)",
         path: entryPath,
         level: "global",
@@ -272,52 +300,71 @@ export function scanManagedSkills(): SkillManifest[] {
   } catch {
     // Permission errors etc. — return what we have
   }
+  for (const row of results) row.enabled = skillEnabled(row, prefs);
   return results;
 }
 
-/** Scan built-in and installed skills. EM-owned skills take precedence over same-name global copies. */
-export function scanSkills(projectPath?: string): SkillManifest[] {
-  const disabled = getHiddenSkills();
-  // realpath 去重：跨目录（含外部生态目录）软链同一实体只算一次
+function skillEnabled(row: SkillManifest, prefs: ReturnType<typeof preferences>) {
+  const optional = row.source === "imported" || (row.source === "builtin" && !creationSkills.has(row.name));
+  return prefs.choices[choiceKey(row)] ?? (!prefs.hidden.includes(row.name) && (!optional || prefs.legacy));
+}
+
+type NativeSkill = { name: string; filePath: string; description: string; disableModelInvocation?: boolean; sourceInfo?: { scope?: string } };
+// The settings page displays the last SDK discovery for the project. Tool
+// execution uses the actual session's snapshot, including in parallel workers.
+const nativeCatalogs = new Map<string, NativeSkill[]>();
+const sessionCatalogs = new WeakMap<object, { guided: boolean; native: NativeSkill[] }>();
+
+export function skillsForInvocation(project: string | undefined, manager?: object) {
+  const catalog = manager && sessionCatalogs.get(manager);
+  return scanSkills(project, catalog?.guided ?? false, catalog?.native ?? []).filter(row => !row.shadowed);
+}
+function real(file: string) { try { return realpathSync(file); } catch { return path.resolve(file); } }
+function catalogKey(project?: string) { return project ? path.resolve(project) : ""; }
+
+export function scanSkills(projectPath?: string, guided = false, native = nativeCatalogs.get(catalogKey(projectPath)) ?? [], activeOnly = false): SkillManifest[] {
+  const prefs = loadPreferences();
   const seen = new Set<string>();
-
-  // Builtin skills (resources/skills/)
-  const result = scanDir(getBuiltinSkillsDir(), "builtin", disabled, "builtin", seen);
-  const emBuiltinNames = new Set(EM_SKILLS);
-
-  // Global skills
-  const globalSkills = scanDir(GLOBAL_SKILLS_DIR, "global", disabled, "authored", seen);
-  // Global skills — skip EM-owned names (those already shown as builtin above)
-  for (const s of globalSkills) {
-    if (!emBuiltinNames.has(s.name)) result.push(s);
+  const rows = scanDir(getBuiltinSkillsDir(), "builtin", prefs.hidden, "builtin", seen, undefined,
+    name => creationSkills.has(name) ? guided : !activeOnly ||
+      (prefs.choices["builtin:" + name] ?? (prefs.legacy && !prefs.hidden.includes(name))));
+  rows.push(...scanDir(GLOBAL_SKILLS_DIR, "global", prefs.hidden, "authored", seen));
+  if (projectPath) rows.push(...scanDir(projectSkillsDir(projectPath), "project", prefs.hidden, "authored", seen));
+  if (prefs.discover) rows.push(...scanExternalSkills(projectPath, prefs.hidden, seen));
+  rows.push(...scanManagedSkills(prefs));
+  const indexed = new Map<string, SkillManifest>();
+  for (const row of rows) {
+    const file = real(path.join(row.path, "SKILL.md"));
+    if (!indexed.has(file)) indexed.set(file, row);
   }
-
-  // Project-level skills
-  if (projectPath) {
-    result.push(...scanDir(projectSkillsDir(projectPath), "project", disabled, "authored", seen));
+  for (const item of native) {
+    const file = real(item.filePath);
+    let row = indexed.get(file);
+    if (row?.native) continue;
+    const external = EXTERNAL_SOURCES.find(src => (src.level === "global" || projectPath) &&
+      path.resolve(item.filePath).startsWith(path.resolve(src.resolve(projectPath ?? "")) + path.sep));
+    if (external && !prefs.discover && !row) continue;
+    if (!row && path.dirname(path.dirname(file)) === getBuiltinSkillsDir()) continue;
+    if (!row) {
+      row = { name: item.name, description: item.description, path: path.dirname(item.filePath),
+        level: external?.level ?? (item.sourceInfo?.scope === "project" ? "project" : "global"), source: external ? "imported" : "authored", importedFrom: external?.platform, enabled: true };
+      indexed.set(file, row);
+    }
+    row.native = true;
+    row.nativeFile = item.filePath;
+    row.name = item.name;
+    row.description = item.description;
+    row.disableModelInvocation = !!(row.disableModelInvocation || item.disableModelInvocation);
   }
-
-  // 三来源内部同名去重：全局与项目级同名原本会产出两条均未遮蔽的记录（界面出现同名两项，
-  // 且两条都进 skillsOverride → 模型看到重复 skill），此处收敛为一条
-  dedupeSelfSkills(result, emBuiltinNames);
-
-  // External skills（~/.claude/skills、~/.codex/skills、<p>/.claude/skills、<p>/.codex/skills、<p>/.github/skills）
-  // 排在 EM authored 之后：同名以 EM 自带/手写版本优先（对齐 OMP——自家 native 高于第三方）；
-  // 同名外部条目（含与 EM 核心内置同名）仍列出并标 shadowed——界面可见可处置，不静默吞掉
-  const takenNames = new Set(result.map(nameKey));
-  for (const s of scanExternalSkills(projectPath, disabled, seen)) {
-    // emBuiltinNames 兜底：builtin 目录缺失（dev/未打包）时也不让外部同名项顶替 EM 核心
-    result.push(takenNames.has(nameKey(s)) || emBuiltinNames.has(s.name) ? { ...s, shadowed: true } : s);
-    takenNames.add(nameKey(s));
+  const unique = [...indexed.values()];
+  for (const row of unique) {
+    row.enabled = skillEnabled(row, prefs);
   }
-
-  // Managed skills — 同名时 authored/builtin 优先（shadow 标记，仍列出供管理界面处置）
-  const existingNames = new Set(result.map(nameKey));
-  for (const s of scanManagedSkills()) {
-    result.push(existingNames.has(nameKey(s)) ? { ...s, shadowed: true } : s);
-  }
-
-  return result;
+  // Prefer the enabled version. Keep other sources visible and independently configurable.
+  dedupeByPriority(unique, row => (row.enabled && hasDescription(row) ? 0 : 100) +
+    (row.native ? 0 : row.source === "builtin" && EM_SKILLS.includes(row.name) ? 1 :
+      row.source === "managed" ? 10 : (row.source === "imported" ? 5 : 2) + LEVEL_PRIO[row.level]));
+  return unique;
 }
 
 /** 名称比较键：大小写不敏感（与 findSkillByName 一致），避免 Foo / foo 各注入一份 */
@@ -362,13 +409,18 @@ export function dedupeExternalSkills(list: SkillManifest[]): void {
 
 // ── Read detail ────────────────────────────────────
 
-export function readSkill(skillPath: string): SkillDetail | null {
-  const skillFile = path.join(skillPath, "SKILL.md");
+export function readSkill(skillPath: string, selected?: SkillManifest): SkillDetail | null {
+  const sdkFile = selected ? selected.nativeFile === skillPath :
+    [...nativeCatalogs.values()].some(items => items.some(item => item.filePath === skillPath));
+  const skillFile = sdkFile ? skillPath : path.join(skillPath, "SKILL.md");
+  if (sdkFile) skillPath = path.dirname(skillPath);
   if (!existsSync(skillFile)) return null;
   const raw = readFileSync(skillFile, "utf-8");
   const fm = parseFrontmatter(raw);
+  if (selected) return { ...selected, body: fm.body, model: fm.model,
+    disableModelInvocation: selected.disableModelInvocation || fm.disableModelInvocation };
   const name = path.basename(skillPath);
-  const disabled = getHiddenSkills();
+  const prefs = loadPreferences();
   const builtinDir = getBuiltinSkillsDir();
   let level: SkillManifest["level"] = "global";
   let source: SkillManifest["source"] = "authored";
@@ -395,25 +447,38 @@ export function readSkill(skillPath: string): SkillDetail | null {
       level = "project";
     }
   }
-  return {
+  const detail: SkillDetail = {
     name,
     description: fm.description || "(无描述)",
     path: skillPath,
     level,
     source,
     ...(importedFrom ? { importedFrom } : {}),
-    enabled: !disabled.includes(name),
+    enabled: !prefs.hidden.includes(name),
+    disableModelInvocation: fm.disableModelInvocation,
     model: fm.model,
     body: fm.body,
+    ...(sdkFile ? { nativeFile: skillFile, native: true } : {}),
   };
+  detail.enabled = skillEnabled(detail, prefs);
+  return detail;
 }
 
-export function toggleSkill(name: string, enabled: boolean): void {
-  const hidden = getHiddenSkills();
-  const next = enabled
-    ? hidden.filter((n) => n !== name)
-    : [...hidden, name];
-  saveHiddenSkills(next);
+export function toggleSkill(name: string, enabled: boolean, skillPath?: string, projectPath?: string): void {
+  const candidates = scanSkills(projectPath).filter(item => item.name === name);
+  const row = skillPath ? candidates.find(item => item.path === skillPath || item.nativeFile === skillPath) : undefined;
+  if (skillPath && !row) throw new Error("技能列表已变化，请刷新");
+  changePreferences((data, skills) => {
+    if (row) (skills.choices ??= {})[choiceKey(row)] = enabled;
+    else {
+      // v1.11 clients only supplied the name. Preserve that operation after
+      // migration, including when a source-specific choice already exists.
+      for (const item of candidates) (skills.choices ??= {})[choiceKey(item)] = enabled;
+      const hidden = new Set(preferences(data).hidden);
+      if (enabled) hidden.delete(name); else hidden.add(name);
+      writeExternalField(data, "hiddenSkills", [...hidden]);
+    }
+  }, row && row.level === "project" ? projectPath : undefined);
 }
 
 // ── Managed skill writes（AI 产物区）────────────────
@@ -469,16 +534,18 @@ export function writeManagedSkill(input: ManagedSkillInput, projectPath?: string
     } else {
       rmSync(skillDir, { recursive: true });
     }
+    onCatalogChange();
     return { ok: true };
   }
 
   if (action === "create") {
+    if (creationSkills.has(name)) return { ok: false, shadowed: true, error: "与项目引导资源同名，请换名" };
     // 撞 authored/builtin 同名 → shadowed，磁盘零写入
     const clash = scanSkills(projectPath).find(
       (s) => s.name === name && s.source !== "managed" && !s.shadowed,
     );
     if (clash) {
-      return { ok: false, shadowed: true, error: `与现有 ${clash.source} skill「${name}」同名，被遮蔽。请换名或删除原 skill` };
+      return { ok: false, shadowed: true, error: `与现有 ${clash.source} skill「${name}」同名，未写入。可使用其他名称` };
     }
     if (lstatSafe(skillDir)) return { ok: false, error: `skill「${name}」已存在于 managed 区` };
     const desc = sanitizeDescription(input.description || "");
@@ -491,6 +558,7 @@ export function writeManagedSkill(input: ManagedSkillInput, projectPath?: string
     }
     mkdirSync(skillDir);
     writeFileSync(skillFile, content);
+    onCatalogChange();
     return { ok: true };
   }
 
@@ -516,6 +584,7 @@ export function writeManagedSkill(input: ManagedSkillInput, projectPath?: string
   const tmp = path.join(skillDir, `.SKILL.md.tmp-${Date.now()}`);
   writeFileSync(tmp, content);
   renameSync(tmp, skillFile);
+  onCatalogChange();
   return { ok: true };
 }
 
@@ -530,14 +599,14 @@ function lstatSafe(p: string): boolean {
 }
 
 function renderSkillFile(name: string, description: string, body: string): string {
-  return `---\nname: ${name}\ndescription: ${description}\n---\n\n${body}\n`;
+  return `---\nname: ${name}\ndescription: ${JSON.stringify(description)}\n---\n\n${body}\n`;
 }
 
 // ── Lookup（供期 1 use_skill 工具复用）──────────────
 
 /** 四来源合并查找：精确名优先，大小写不敏感兜底；project > global > builtin > managed，shadowed 排除 */
-export function findSkillByName(name: string, projectPath?: string): SkillManifest | null {
-  const all = scanSkills(projectPath).filter((s) => !s.shadowed);
+export function findSkillByName(name: string, projectPath?: string, guided = false): SkillManifest | null {
+  const all = scanSkills(projectPath, guided).filter((s) => !s.shadowed);
   let pool = all.filter((s) => s.name === name);
   if (pool.length === 0) {
     const lower = name.toLowerCase();
@@ -572,6 +641,7 @@ export function deleteSkill(skillPath: string, projectPath?: string): { ok: bool
   } else {
     return { ok: false, error: "目标不是 skill 目录" };
   }
+  onCatalogChange();
   return { ok: true };
 }
 
@@ -592,7 +662,7 @@ function getBuiltinSkillsDir(): string {
 
 /** Skills owned by EM — only injected as builtin, never installed to global. CC cannot see them.
  *  导出供测试断言（含各名字必须有对应资源目录）。 */
-export const EM_SKILLS = ["easymint-guide", "mibo-setup", "creation-guide", "creation-flow-intent", "creation-flow-features", "creation-flow-cost", "creation-flow-prototype", "creation-flow-techspec", "dev-docs", "ui-aesthetic", "ui-ux-pro-max", "untrusted-source-check", "brand-tokens"];
+export const EM_SKILLS = [...creationSkills, "dev-docs", "ui-aesthetic", "ui-ux-pro-max", "untrusted-source-check", "brand-tokens"];
 
 // buildSkillsPrompt 已退役（期 1b）：skill 注入收敛到 Pi 原生 <available_skills>，
 // 四来源经 pi-session 的 skillsOverride 并入（authored/managed 不在 Pi 扫描路径）。
@@ -616,18 +686,35 @@ export function toPiSkill(s: SkillManifest) {
       scope: s.level === "project" ? ("project" as const) : ("user" as const),
       origin: "top-level" as const,
     },
-    disableModelInvocation: false,
+    disableModelInvocation: !!s.disableModelInvocation,
   };
 }
 
 /** skillsOverride 合并体：EM 四来源（启用、非 shadow）并入 Pi 原生发现，原生同名优先。
  *  缺 description 的不注入——无描述模型无法判断何时用，属噪声（对齐 OMP requireDescription）；
  *  管理界面仍列出并标注，供用户补全后自动恢复。 */
-export function mergeIntoPiSkills(projectPath: string | undefined, baseSkills: Array<{ name: string }>): ReturnType<typeof toPiSkill>[] {
+export function mergeIntoPiSkills(projectPath: string | undefined, baseSkills: Array<{ name: string }>, guided = false): ReturnType<typeof toPiSkill>[] {
   const seen = new Set(baseSkills.map(nameKey));
-  return scanSkills(projectPath)
+  return scanSkills(projectPath, guided, [])
     .filter((s) => s.enabled && !s.shadowed && !seen.has(nameKey(s)) && hasDescription(s))
     .map(toPiSkill);
+}
+
+/** Use Pi's original object for native skills, including package metadata and invocation flags. */
+export function sessionSkills<T extends NativeSkill>(project: string, base: T[], guided: boolean, remember = true, manager?: object) {
+  if (manager) sessionCatalogs.set(manager, { guided, native: base });
+  if (remember) nativeCatalogs.set(catalogKey(project), base);
+  const active = scanSkills(project, guided, base, true).filter(row => row.enabled && !row.shadowed && hasDescription(row));
+  const native = new Map(active.flatMap(row => row.nativeFile ? [[real(row.nativeFile), row] as const] : []));
+  const emitted = new Set<string>();
+  const kept = base.filter(skill => {
+    const file = real(skill.filePath);
+    if (!native.has(file) || emitted.has(file)) return false;
+    emitted.add(file);
+    return true;
+  }).map(skill => native.get(real(skill.filePath))?.disableModelInvocation && !skill.disableModelInvocation
+    ? { ...skill, disableModelInvocation: true } : skill);
+  return [...kept, ...active.filter(row => !row.native).map(toPiSkill)];
 }
 
 // ── Skill 导入（粘贴链接/目录 → 校验 → 拷入 authored 区） ────
@@ -666,6 +753,7 @@ export function importSkillFromDir(sourceDir: string, opts?: { name?: string; ov
   try {
     mkdirSync(dest, { recursive: true });
     cpSync(src, dest, { recursive: true, force: true });
+    onCatalogChange();
     return { ok: true, name, path: dest };
   } catch (e) {
     return { ok: false, error: "拷贝失败：" + (e as Error).message };

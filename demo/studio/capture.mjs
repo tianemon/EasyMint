@@ -1,4 +1,4 @@
-import { chromium } from "playwright-core";
+import { launchHeadless } from "../headless.mjs";
 import { readFileSync, mkdirSync, writeFileSync, existsSync } from "node:fs";
 import path from "node:path";
 import { take } from "./steps.mjs";
@@ -32,13 +32,7 @@ const server = process.env.EM_DEMO_URL ? null : await preview();
 const base = new URL("demo/", process.env.EM_DEMO_URL || server.url);
 if (!["127.0.0.1", "localhost", "[::1]"].includes(base.hostname))
   throw Error("Only a local preview is supported.");
-const chrome = "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome";
-const browser = await chromium.launch({
-  executablePath:
-    process.env.EM_CHROME || (existsSync(chrome) ? chrome : undefined),
-  headless: true,
-  args: ["--no-proxy-server", "--enable-unsafe-swiftshader"],
-});
+const browser = await launchHeadless(["--no-proxy-server", "--enable-unsafe-swiftshader"]);
 const catalog = JSON.parse(
   readFileSync(path.join(root, "scenes.json"), "utf8"),
 );

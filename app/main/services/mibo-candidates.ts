@@ -15,7 +15,7 @@ export const candidateBody=z.object({
   scene:short,action:short,response:short,reason:short,
 }).strict().refine(value=>Object.values(value).every(text=>maskSecrets(text)===text&&!/-----BEGIN .*PRIVATE KEY-----/u.test(text)),"请勿记录凭据");
 const candidate=z.object({
-  id:z.string().length(64),requestId:z.uuid(),clientId:z.uuid(),at:z.number().finite(),body:candidateBody,
+  id:z.string().length(64),requestId:z.uuid(),clientId:z.union([z.uuid(),z.literal("owner-dm")]),at:z.number().finite(),body:candidateBody,
 }).strict();
 const attemptSchema=z.object({
   id:z.uuid(),day:z.string(),ids:z.array(z.string().length(64)),digest:z.string().length(64).optional(),

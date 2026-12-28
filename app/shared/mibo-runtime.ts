@@ -36,7 +36,7 @@ export const miboConnectionMethods = [
 ] as const;
 
 export const miboChatMethods = [
-  "paper", "set-extension",
+  "paper", "set-extension","plugins","plugin-runtime",
   "availability", "configure", "activity", "profile", "role-settings", "save-role-settings", "persona-settings", "save-persona-settings", "reset-personalization", "preview-persona", "unread", "companion-state", "pet-direct", "pet-throw",
   "pet-packs",
   "list-todos", "mutate-todo", "mark-read", "set-user-reaction", "set-pin", "set-pin-checklist", "set-pin-check-item", "save-appearance", "save-profile", "view", "history-page", "models", "add-attachments", "attachment-image", "sent-attachment-images",
@@ -150,7 +150,7 @@ export const miBoDocumentWrite = z.object({
     !/[\x00\p{Cs}]/u.test(text) && utf8.encode(text).length <= 65536, "请提供 64 KiB 内的 UTF-8 文本"),
 }).strict();
 
-export const deviceActions = ["perform-pet", "device-status", "device-command", "projects", "history", "create", "send", "follow", "stop", "receipt", "conversation", "guide", "hold", "request-project-access", "export-file", "ordinary-file-search", "ordinary-file-read", "ordinary-file-export", "ordinary-file-write"] as const;
+export const deviceActions = ["project-controls", "perform-pet", "device-status", "device-command", "projects", "history", "create", "send", "follow", "stop", "receipt", "conversation", "guide", "hold", "request-project-access", "export-file", "ordinary-file-search", "ordinary-file-read", "ordinary-file-export", "ordinary-file-write"] as const;
 export type MiBoDeviceAction = typeof deviceActions[number];
 export const deviceRequest = z.object({
   id: z.uuid(), action: z.enum(deviceActions), payload: z.unknown(), expiresAt: z.number().int(),

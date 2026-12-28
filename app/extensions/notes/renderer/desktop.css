@@ -1,0 +1,217 @@
+.pp-root[data-mobile="false"][data-section="notes"][data-look] {
+  & .pp-stack > textarea + small {
+    display: none;
+  }
+
+  /* Tags stay reachable with a mouse even when the editor narrows the list. */
+  & .pp-list .note-tags {
+    flex-wrap: wrap;
+    overflow-y: auto;
+    gap: 3px;
+    padding-block: 0 4px;
+    max-height: min(69px, 16dvh);
+    scrollbar-width: thin;
+  }
+  & .pp-list .note-tags button {
+    min-height: 29px;
+    padding: 4px 9px;
+    white-space: normal;
+    overflow-wrap: anywhere;
+  }
+  & .pp-list .note-items {
+    gap: 3px;
+  }
+  & .note-strip h2 {
+    padding: 12px 10px 7px;
+    margin: 0;
+    font-weight: 530;
+  }
+  & .pp-list .note-strip[data-pinned] .pp-list-row {
+    flex-direction: row;
+    align-items: center;
+    padding: 12px;
+    gap: 12px;
+    margin: 0;
+    background: transparent;
+    box-shadow: none;
+    border-radius: 12px;
+  }
+  & .pp-list .note-strip .pp-list-row:is(:hover, :focus-visible) {
+    background: var(--pp-over);
+  }
+  & .pp-list .note-strip .pp-list-row[aria-current="true"] {
+    background: var(--pp-tint);
+  }
+  & .pp-list .note-strip[data-pinned] .note-copy {
+    padding: 0;
+    gap: 4px;
+  }
+  & .note-copy strong {
+    font-size: 15px;
+    font-weight: 610;
+  }
+  & .note-copy .pp-clamp {
+    font-size: 13px;
+  }
+  & .note-meta {
+    gap: 3px 9px;
+    color: var(--pp-low);
+  }
+  & .pp-list .note-strip .life-cover:not(:empty) {
+    width: 26%;
+    max-width: 96px;
+  }
+  & .pp-list .note-strip[data-pinned] .life-cover img {
+    border-radius: 9px;
+    aspect-ratio: 1;
+  }
+  & .note-format {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    flex: none;
+    gap: 2px;
+    min-width: 0;
+  }
+  & .note-format > button {
+    min-width: 30px;
+    min-height: 30px;
+    padding: 6px;
+    border-radius: 8px;
+  }
+  & .note-format > button:disabled {
+    visibility: hidden;
+  }
+  & .pp-editor .pp-toolbar {
+    width: min(100% - 74px, 750px);
+    width: calc(round(down, min(100% - 74px, 752px), 33px) - 4px);
+    padding: 5px 0;
+    background: transparent;
+    order: 0;
+    scroll-snap-type: x mandatory;
+    overflow-y: hidden;
+  }
+  & .note-format-track {
+    display: flex;
+    gap: 4px;
+    flex: none;
+  }
+  & .note-format-track .pp-btn {
+    scroll-snap-align: start;
+  }
+  @media (prefers-reduced-motion: no-preference) {
+    & .note-format .pp-scroller { scroll-behavior: smooth; }
+  }
+  & .pp-editor .pp-toolbar .pp-btn {
+    min-width: 29px;
+    min-height: 29px;
+    padding: 6px;
+    border-radius: 7px;
+  }
+  & .pp-editor .pp-toolbar .pp-btn svg {
+    width: 16px;
+    height: 16px;
+  }
+  & .pp-editor .pp-toolbar .pp-btn:enabled:is(:hover, :focus-visible, [aria-pressed="true"]) {
+    color: var(--pp-tone);
+    background: var(--pp-tint);
+  }
+  & .pp-body .tiptap {
+    line-height: 1.8;
+  }
+}
+
+@container pages (min-width: 700px) {
+  .pp-root[data-mobile="false"][data-section="notes"][data-look] {
+    & .pp-notes[data-open="false"] .pp-list {
+      display: grid;
+      grid-template-columns: minmax(0, 1fr) auto;
+      grid-template-rows: auto auto auto auto minmax(0, 1fr) auto;
+      max-width: 1040px;
+    }
+    & .pp-notes[data-open="false"] .pp-list > .life-heading {
+      grid-area: 1 / 1;
+      padding-right: 16px;
+    }
+    & .pp-notes[data-open="false"] .pp-list > .life-dock {
+      grid-area: 1 / 2;
+      align-self: center;
+      padding: 0 var(--page-inset) 0 0;
+    }
+    & .pp-notes[data-open="false"] .pp-list > .pp-search { grid-area: 2 / 1 / 3 / -1; }
+    & .pp-notes[data-open="false"] .pp-list > .note-tags { grid-area: 3 / 1 / 4 / -1; }
+    & .pp-notes[data-open="false"] .note-tags + .pp-row {
+      grid-area: 4 / 1 / 5 / -1;
+      padding-inline: var(--page-inset);
+    }
+    & .pp-notes[data-open="false"] .note-items {
+      display: grid;
+      grid-area: 5 / 1 / 6 / -1;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      gap: 10px 14px;
+      align-content: start;
+    }
+    & .pp-notes[data-open="false"] .note-strip {
+      display: contents;
+    }
+    & .pp-notes[data-open="false"] .note-items :is(h2, .pp-empty) {
+      grid-column: 1 / -1;
+    }
+    & .pp-notes[data-open="false"] .note-strip .pp-list-row {
+      background: var(--pp-panel);
+      padding: 16px;
+    }
+    & .pp-notes[data-open="false"] .note-strip:first-child[data-pinned="true"]:not(:has(+ [data-pinned="true"])) {
+      & .pp-list-row {
+        grid-column: 1 / -1;
+        background: var(--pp-tint);
+      }
+      & .life-cover:not(:empty) {
+        max-width: 176px;
+      }
+      & .life-cover img {
+        aspect-ratio: 1.8;
+      }
+    }
+    & .pp-notes[data-open="false"] .pp-list .note-strip[data-pinned] .pp-list-row:is(:focus-visible, :hover) {
+      background: var(--pp-over);
+    }
+    & .pp-notes[data-open="true"] .pp-list {
+      flex: 0 0 clamp(276px, 32%, 354px);
+      --page-inset: 16px;
+    }
+    & .pp-notes[data-open="true"] .note-items {
+      padding-inline: 10px;
+    }
+    & .pp-notes[data-open="true"] .pp-list .life-heading {
+      padding-inline: 20px 16px;
+    }
+    & .pp-notes[data-open="true"] .pp-list .life-dock button {
+      padding-inline: 10px;
+      min-height: 36px;
+    }
+    & .pp-notes .pp-editor {
+      --writing-inset: max(clamp(22px, 3cqw, 40px), (100% - 750px) / 2);
+      margin: 12px 14px 14px 0;
+      background: var(--pp-paper);
+      box-shadow: none;
+    }
+    & .pp-editor > .pp-nav {
+      padding: 4px 10px;
+      gap: 5px;
+    }
+    & .pp-editor .pp-title:not([type]) {
+      padding: 12px var(--writing-inset) 8px;
+      font-size: 24px;
+    }
+    & .pp-body .tiptap {
+      padding: 14px var(--writing-inset) 100px;
+    }
+  }
+  .pp-root[data-mobile="false"][data-section="notes"]:is([data-look="mono"], [data-look="classic"])[data-dark="false"] .pp-notes[data-open="true"] {
+    background-color: var(--pp-soft);
+  }
+  .pp-root[data-mobile="false"][data-section="notes"]:is([data-look="mono"], [data-look="classic"])[data-dark="false"] .pp-notes[data-open="true"] .pp-list :is(.pp-search, .life-mibo:not(:hover, :focus-visible)) {
+    background-color: var(--pp-paper);
+  }
+}

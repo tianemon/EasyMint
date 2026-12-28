@@ -3,15 +3,24 @@ import { createRoot } from "react-dom/client";
 import { createRef } from "react";
 import { emptyView, type Command, type PaperPort, type PaperView } from "@shared/paper/client";
 import type { Section } from "@shared/paper/model";
+import type { PaperAppearance } from "@shared/paper/appearance";
 import PaperWorkspace from "./Workspace";
 import type { Jump } from "./common";
 
 interface Appearance {
   colors: Record<string, string>;
   dark: boolean;
+  insets?: { top: number; bottom: number; left: number; right: number };
 }
 type Message =
-  | { type: "init"; section: Section; jump?: Jump; appearance: Appearance; view: PaperView }
+  | {
+      type: "init";
+      preference?: PaperAppearance;
+      section: Section;
+      jump?: Jump;
+      appearance: Appearance;
+      view: PaperView;
+    }
   | { type: "view"; view: PaperView; order: string[] }
   | { type: "appearance"; appearance: Appearance }
   | { type: "back" }
@@ -46,7 +55,9 @@ const port: PaperPort = {
   },
   command: request,
 };
-const onChat = () => send({ type: "chat" });
+const onChat = (draft?: string) => send({ type: "chat", draft });
+const onClose = () => send({ type: "close" });
+const onAppearanceChange = (value: PaperAppearance) => send({ type: "preference", value });
 const saveFile = async (name: string, blob: Blob) => {
   const data = await new Promise<string>((resolve, reject) => {
     const reader = new FileReader();
@@ -56,10 +67,14 @@ const saveFile = async (name: string, blob: Blob) => {
   });
   await request({ type: "export", name, data });
 };
-function theme({ colors, dark }: Appearance) {
+function theme({ colors, dark, insets }: Appearance) {
+  for (const side of ["top", "bottom", "left", "right"] as const) {
+    document.documentElement.style.setProperty("--paper-" + side, (insets?.[side] ?? 0) + "px");
+  }
   for (const [token, value] of Object.entries(colors))
     document.documentElement.style.setProperty("--color-" + token, value);
   document.documentElement.style.colorScheme = dark ? "dark" : "light";
+  document.documentElement.dataset.theme = dark ? "dark" : "light";
 }
 window.receivePaper = (message) => {
   switch (message.type) {
@@ -76,6 +91,9 @@ window.receivePaper = (message) => {
           jump={message.jump}
           saveFile={saveFile}
           onChat={onChat}
+          onClose={onClose}
+          initialAppearance={message.preference}
+          onAppearanceChange={onAppearanceChange}
         />,
       );
       break;

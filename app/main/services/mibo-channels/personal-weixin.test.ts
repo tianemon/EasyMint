@@ -25,14 +25,14 @@ const incoming = (items: unknown[], extra?: Record<string, unknown>) => ({
   message_type: 1, from_user_id: "paired-sender@im.wechat", to_user_id: "bot@im.wechat",
   context_token: "private-route", message_id: "private-message-id", item_list: items, ...extra,
 });
-async function receive(updates: unknown[], onMessage: (msg: ChannelMessage, active: AbortSignal) => Promise<void>, raw = false, restoreReply?: ChannelOptions["restoreReply"]) {
+async function receive(updates: unknown[], onMessage: (msg: ChannelMessage, active: AbortSignal) => Promise<void>, raw = false, restoreReply?: ChannelOptions["restoreReply"],registerOwnerSend?:ChannelOptions["registerOwnerSend"]) {
   const ctrl = new AbortController();
   const received = vi.fn(async (msg: ChannelMessage) => onMessage(msg, ctrl.signal));
   const cursor = vi.fn(() => ctrl.abort());
   const payload = JSON.stringify({ ret: 0, msgs: updates, get_updates_buf: "after" });
   web.mockResolvedValueOnce(new Response(raw ? payload.replace(/"UINT64_(\d+)"/gu,"$1") : payload));
   await weixin.start({ credentials: { botToken: "private-bot-token" }, signal: ctrl.signal, receive: received,
-    saveCursor: cursor, restoreReply, status: () => {} });
+    saveCursor: cursor, restoreReply,registerOwnerSend, status: () => {} });
   expect(cursor).toHaveBeenCalledExactlyOnceWith("after");
   return received;
 }
@@ -386,4 +386,70 @@ it("serializes concurrent live replies without mixing content or credentials bet
     ["paired-sender@im.wechat","private-route",1],
     ["other@im.wechat","other-route",1],
   ]);
+});
+
+it("receives a file-only iLink message lazily and sends the exact bytes on its original route",async()=>{
+  const bytes=Buffer.from("<svg>旅行</svg>"),name="旅行.svg";
+  const file={type:4,file_item:{file_name:name,len:String(bytes.length),media:{full_url:cdn+"?sig=hidden",aes_key:Buffer.from(key.toString("hex")).toString("base64")}}};
+  let received:Uint8Array|undefined;
+  await receive([incoming([file])],async(msg,signal)=>{
+    expect(JSON.stringify(msg.files)).not.toContain("hidden");
+    expect(web).toHaveBeenCalledTimes(1);
+    web.mockResolvedValueOnce(encrypted(bytes));
+    received=await msg.files![0].load(signal);
+    uploadReady("receipt-key");ack();
+    await msg.reply("",signal,{name,bytes:received});
+  });
+  expect(Buffer.from(received!)).toEqual(bytes);
+  const lease=JSON.parse(String(web.mock.calls.find(([url])=>url===api+"getuploadurl")![1]!.body));
+  expect(lease.media_type).toBe(3);
+  const payload=web.mock.calls.find(([url])=>String(url).startsWith(uploadUrl))![1]!.body as Buffer;
+  const dec=createDecipheriv("aes-128-ecb",Buffer.from(lease.aeskey,"hex"),null);
+  expect(Buffer.concat([dec.update(payload),dec.final()])).toEqual(bytes);
+  expect(sent()).toMatchObject([{context_token:"private-route",to_user_id:"paired-sender@im.wechat",
+    item_list:[{type:4,file_item:{file_name:name,len:String(bytes.length),media:{encrypt_query_param:"receipt-key"}}}]}]);
+});
+
+it("retains copyable math, a real rendered PNG and the suffix on a file-bearing iLink request",async()=>{
+  const {planChannelFormulaReply}=await vi.importActual<typeof import("./formula-reply")>("./formula-reply");
+  plan.mockImplementationOnce(source=>planChannelFormulaReply(source));
+  const raw="$$\\frac{a}{b}=c$$";
+  const document={type:4,file_item:{file_name:"题目.md",media:{full_url:cdn+"?request"}}};
+  await receive([incoming([document,text("解释一下")])],async(msg,signal)=>{
+    ack();uploadReady("formula-attachment");ack();ack();
+    await msg.reply("解题\n\n"+raw+"\n\n结论",signal);
+  });
+  expect(sent().map(typeOf)).toEqual([1,2,1]);
+  expect(sent()[0].item_list[0].text_item.text).toContain(raw);
+  expect(sent()[2].item_list[0].text_item.text).toBe("结论");
+  const meta=JSON.parse(String(web.mock.calls.find(([url])=>url===api+"getuploadurl")![1]?.body));
+  expect(meta.media_type).toBe(1);
+  const encoded=web.mock.calls.find(([url])=>String(url).startsWith(uploadUrl))![1]!.body as Buffer;
+  const dec=createDecipheriv("aes-128-ecb",Buffer.from(meta.aeskey,"hex"),null);
+  const rendered=Buffer.concat([dec.update(encoded),dec.final()]);
+  expect(rendered.subarray(0,8).toString("hex")).toBe("89504e470d0a1a0a");
+  expect(rendered.readUInt32BE(16)).toBeGreaterThan(1);
+  expect(web.mock.calls.some(([url])=>String(url).includes("?request"))).toBe(false);
+});
+
+it("sends a standalone owner message without reusing a passive reply token",async()=>{
+  let send!:Parameters<NonNullable<ChannelOptions["registerOwnerSend"]>>[0];
+  await receive([incoming([text("earlier")])],async(_msg,signal)=>{
+    ack();
+    await send("paired-sender@im.wechat","本月汇总",signal);
+  },false,undefined,fn=>{send=fn});
+  expect(sent()).toHaveLength(1);
+  expect(sent()[0]).toMatchObject({to_user_id:"paired-sender@im.wechat",item_list:[{type:1,text_item:{text:"本月汇总"}}]});
+  expect(sent()[0]).not.toHaveProperty("context_token");
+});
+
+it("uploads a standalone PDF to the bound iLink owner, without a prior context token",async()=>{
+  let send!:Parameters<NonNullable<ChannelOptions["registerOwnerSend"]>>[0];
+  const name="本月汇总.pdf",bytes=Buffer.from("%PDF-1.4\nfixture");
+  await receive([incoming([text("昨天的消息")])],async(_msg,signal)=>{
+    uploadReady("report-key");ack();
+    await send("paired-sender@im.wechat","",signal,{name,bytes});
+  },false,undefined,fn=>{send=fn});
+  expect(sent()).toMatchObject([{to_user_id:"paired-sender@im.wechat",item_list:[{type:4,file_item:{file_name:name,len:String(bytes.length)}}]}]);
+  expect(sent()[0]).not.toHaveProperty("context_token");
 });

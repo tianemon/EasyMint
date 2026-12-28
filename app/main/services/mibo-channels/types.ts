@@ -2,6 +2,21 @@ import type { MiBoChannelField } from "../../../shared/mibo-connections";
 
 export const channelImageMaxBytes = 5 * 1024 * 1024;
 export const channelImageLimit = 4;
+// File uploads have a different provider budget from model vision inputs.
+export const channelFileMaxBytes=100*1024*1024;
+export type ChannelAttachment={name:string;bytes:Uint8Array};
+export type ChannelFile={name:string;load(signal:AbortSignal):Promise<Uint8Array>};
+export interface ChannelFileRef {fileId:string;name:string;size:number;sha256:string}
+export function channelImageFile(file:ChannelAttachment) {
+  const b=file.bytes;
+  return (/\.png$/iu.test(file.name) && b.length>=8 && Buffer.from(b.subarray(0,8)).equals(Buffer.from([137,80,78,71,13,10,26,10]))) ||
+    (/\.jpe?g$/iu.test(file.name)&&b[0]===255&&b[1]===216&&b[2]===255);
+}
+export function channelFileName(raw:unknown){
+  if(typeof raw!=="string"||!raw.trim()||raw==="."||raw===".."||/[\\/\x00-\x1f\x7f]/u.test(raw)||raw.length>255) throw Error("平台文件名无效。");
+  return raw;
+}
+
 
 /** Adapter-validated media reference. Resolving it is an authorized ingress action. */
 export interface ChannelImage {
@@ -34,13 +49,14 @@ export interface ChannelMessage {
   senderId: string;
   text: string;
   images?: readonly ChannelImage[];
+  files?: readonly ChannelFile[];
   /** 只使用收到这条消息时的平台会话及凭据，禁止按模型输出选择目的地。 */
-  reply(text: string, signal?: AbortSignal): Promise<void>;
+  reply(text: string, signal?: AbortSignal,file?:ChannelAttachment): Promise<void>;
 }
 
 export type GroupNameLookup = (groupId: string, signal: AbortSignal) => Promise<string | undefined>;
 
-export type RestoreChannelReply = (route: string, text: string, signal?: AbortSignal) => Promise<void>;
+export type RestoreChannelReply = (route: string, text: string, signal?: AbortSignal,file?:ChannelAttachment) => Promise<void>;
 
 export interface ChannelOptions {
   credentials: Record<string, string>;
@@ -49,6 +65,7 @@ export interface ChannelOptions {
   cursor?: string;
   receiveOrdinaryGroup?(id: string): boolean;
   resolveGroupName?(lookup: GroupNameLookup): void;
+  registerOwnerSend?(send:(sender:string,text:string,signal:AbortSignal,file?:ChannelAttachment)=>Promise<void>):void;
   restoreReply?(send: RestoreChannelReply): void;
   saveCursor?(cursor: string): void;
   observePairingSender?(id: string, receivedAt: number): void;
@@ -57,6 +74,7 @@ export interface ChannelOptions {
 }
 
 export interface ChannelTransport {
+  fileReplies?: boolean;
   supportsGroups?: boolean;
   supportsOrdinaryGroups?: true;
   id: string;

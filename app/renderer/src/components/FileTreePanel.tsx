@@ -1,3 +1,4 @@
+import {useProjectCommands} from "./project-plugins/Dock";
 import { File as FileIcon, Folder, FolderOpen } from "lucide-react";
 import { useVirtualizer } from "@tanstack/react-virtual";
 import { useEffect, useEffectEvent, useMemo, useRef, useState, type CSSProperties } from "react";
@@ -8,6 +9,7 @@ import type { ProjectDirectoryBookmark } from "@shared/project-files";
 
 interface FileTreePanelProps {
   projectPath: string;
+  additionalRoots?: string[];
   active?: boolean;
   onReferenceFile?: (file: FileNode) => void;
   onOpenFile?: (file: FileNode) => void;
@@ -30,7 +32,7 @@ type FileRow =
 const rowHeight = 28;
 const virtualizationThreshold = 150;
 
-function getVisibleRows(root: string, directories: Map<string, DirectoryListing>, expanded: Set<string>): FileRow[] {
+function getVisibleRows(root: string, additional: string[], directories: Map<string, DirectoryListing>, expanded: Set<string>): FileRow[] {
   const rows: FileRow[] = [];
   function append(directory: string, depth: number) {
     const listing = directories.get(directory);
@@ -41,25 +43,30 @@ function getVisibleRows(root: string, directories: Map<string, DirectoryListing>
     if (listing?.error) rows.push({ kind: "error", directory, error: listing.error, depth });
     else if (listing?.cursor) rows.push({ kind: "more", directory, cursor: listing.cursor, depth });
   }
-  append(root, 0);
+  if (!additional.length) append(root, 0);
+  else for (const path of [root, ...additional]) {
+    const name = path.split(/[\\/]/).filter(Boolean).pop() || path;
+    rows.push({ kind: "node", node: { name, path, isDirectory: true }, depth: 0 });
+    if (expanded.has(path)) append(path, 1);
+  }
   return rows;
 }
 
 export function FileTreePanel(props: FileTreePanelProps): JSX.Element {
-  return <ProjectFileTree key={props.projectPath} {...props} />;
+  return <ProjectFileTree key={JSON.stringify([props.projectPath, props.additionalRoots])} {...props} />;
 }
 
-function ProjectFileTree({ projectPath, active = true, onReferenceFile, onOpenFile }: FileTreePanelProps): JSX.Element {
+function ProjectFileTree({ projectPath, additionalRoots = [], active = true, onReferenceFile, onOpenFile }: FileTreePanelProps): JSX.Element {
   useUiLocale();
   const [directories, setDirectories] = useState(() => new Map<string, DirectoryListing>());
-  const [expanded, setExpanded] = useState(() => new Set<string>());
+  const [expanded, setExpanded] = useState(() => new Set<string>(additionalRoots.length ? [projectPath] : []));
   const [selectedPath, setSelectedPath] = useState<string>();
   const [menu, setMenu] = useState<ContextMenuData | null>(null);
   const scrollRef = useRef<HTMLDivElement>(null);
   const listings = useRef(directories);
   const pending = useRef(new Map<string, { append: boolean }>());
   const cursors = useRef(new Set<string>());
-  const rows = useMemo(() => getVisibleRows(projectPath, directories, expanded), [projectPath, directories, expanded]);
+  const rows = useMemo(() => getVisibleRows(projectPath, additionalRoots, directories, expanded), [projectPath, additionalRoots, directories, expanded]);
   const virtualized = rows.length > virtualizationThreshold;
   const virtualizer = useVirtualizer({
     count: rows.length,
@@ -139,7 +146,7 @@ function ProjectFileTree({ projectPath, active = true, onReferenceFile, onOpenFi
     loadDirectory(projectPath);
     if (expanded.size === 0) return;
     for (const row of rows) {
-      if (row.kind === "node" && row.node.isDirectory && expanded.has(row.node.path)) loadDirectory(row.node.path);
+      if (row.kind === "node" && row.node.path !== projectPath && row.node.isDirectory && expanded.has(row.node.path)) loadDirectory(row.node.path);
     }
   });
 
@@ -189,6 +196,7 @@ function ProjectFileTree({ projectPath, active = true, onReferenceFile, onOpenFi
     }
   }
 
+  const fileCommands=useProjectCommands(projectPath,"em.file.actions");
   function openMenu(node: FileNode, x: number, y: number, anchor?: HTMLElement) {
     setSelectedPath(node.path);
     const items: ContextMenuData["items"] = [
@@ -197,6 +205,7 @@ function ProjectFileTree({ projectPath, active = true, onReferenceFile, onOpenFi
     if (onReferenceFile) {
       items.push({ id: "reference", label: uiText("ui.FileTreePanel.referenceInChat"), onClick: () => onReferenceFile(node) });
     }
+    for(const c of fileCommands)items.push({...c,onClick:()=>c.run({path:node.path})});
     setMenu({ x, y, anchor, items });
   }
 
@@ -274,16 +283,16 @@ function ProjectFileTree({ projectPath, active = true, onReferenceFile, onOpenFi
   const root = directories.get(projectPath);
   return (
     <div ref={scrollRef} className="sb-content" hidden={!active} onScroll={menu ? () => setMenu(null) : undefined}>
-      {root?.error && !root.nodes?.length ? (
+      {!additionalRoots.length && root?.error && !root.nodes?.length ? (
         <div className="p-4 text-center">
           <p role="alert" className="mb-2 text-sm text-danger">{root.error}</p>
           <button type="button" className="settings-action" onClick={() => loadDirectory(projectPath)}>
             {uiText("ui.ChatPanel.retry")}
           </button>
         </div>
-      ) : !projectPath || root?.nodes?.length === 0 ? (
+      ) : !projectPath || (!additionalRoots.length && root?.nodes?.length === 0) ? (
         <p className="py-8 text-center text-xs text-text-secondary">{uiText("ui.FileTreePanel.noProjectFiles")}</p>
-      ) : !root?.nodes ? (
+      ) : !additionalRoots.length && !root?.nodes ? (
         <p role="status" className="py-4 text-center text-xs text-text-secondary">{uiText("ui.FileTreePanel.loading")}</p>
       ) : virtualized ? (
         <div className="relative" style={{ height: virtualizer.getTotalSize() }}>

@@ -5,7 +5,7 @@ import { getDefineToolFn, type ToolDefinition } from "./pi-sdk";
 export async function createProjectDesignTool(projectPath?: string): Promise<ToolDefinition> {
     const defineTool = await getDefineToolFn();
     return defineTool({
-        name: "set_project_design", label: "调整项目设计", description: "读取或更新本项目的版本化视觉规范与实际样式包。更新后主会话/设计/实现必须复用该包，不另写一套主题。只修改受管理且未被用户编辑的文件；冲突会拒绝覆盖。浏览品牌原始资料仍用brand-tokens skill；仅可预览的品牌可作为brandId。",
+        name: "set_project_design", label: "调整项目设计", description: "读取或更新本项目的视觉规范与样式包。无参数时读取当前配置，output 可生成独立预览或源码包。只修改受管理且未被用户编辑的文件，遇到冲突拒绝覆盖。brandId 支持有预览的品牌。",
         parameters: { type: "object", properties: {
                 output: {type:"string", enum:[...designOutputs],description:"按需生成一项可携带资源：版式、展厅、独立单文件预览或液态玻璃源码包；不改变当前风格。"},
                 styleId: { type: "string", enum: STYLE_PRESETS.map(style=>style.id) },

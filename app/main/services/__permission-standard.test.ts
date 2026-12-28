@@ -1,3 +1,4 @@
+import { emHome } from "../utils/paths";
 import os from "node:os";
 import path from "node:path";
 import fs from "node:fs";
@@ -5,6 +6,7 @@ import { afterAll, describe, expect, it, vi } from "vitest";
 import { AgentPermissionService } from "./permission/agent-permission-service";
 import type { CanUseToolOptions } from "./permission/agent-permission-service";
 
+vi.mock("electron", () => ({ app: { isPackaged: false } }));
 const CWD = path.join(os.homedir(), "dev", "myproj");
 
 vi.mock("./session-cache", () => ({ readCache: () => ({ permissionMode: "standard" }) }));
@@ -66,9 +68,11 @@ describe("标准模式权限契约", () => {
     // 工作区内、运行区、系统临时目录、设备文件都不算越界
     expect((await bash("echo x > ./inside.txt")).behavior).toBe("allow");
     expect((await bash("echo x > /dev/null")).behavior).toBe("allow");
-    expect((await bash("echo x > /tmp/x.txt")).behavior).toBe("allow");
-    expect((await bash("echo x > /var/tmp/x.txt")).behavior).toBe("allow");
-    expect((await bash("mkdir -p /tmp/easymint-scratch")).behavior).toBe("allow");
+    // Windows MXC restricts temporary writes to the per-project runtime.
+    const systemTmp = process.platform === "win32" ? "deny" : "allow";
+    expect((await bash("echo x > /tmp/x.txt")).behavior).toBe(systemTmp);
+    expect((await bash("echo x > /var/tmp/x.txt")).behavior).toBe(systemTmp);
+    expect((await bash("mkdir -p /tmp/easymint-scratch")).behavior).toBe(systemTmp);
   });
 
   it("命令预检接住标准模式的凭据读取（原 denyRead 的职责）", async () => {
@@ -100,6 +104,13 @@ describe("标准模式权限契约", () => {
       // 走沙盒分支：初始化失败必须拒绝，不能静默放行
       sandboxMock.bypassed = false;
       sandboxMock.ensureSandbox.mockClear();
+      if (process.platform === "win32") {
+        // Native MXC initializes when launching the command, not during preflight.
+        const result = await check("powershell", { command: "Get-Location" }, opts);
+        expect(result).toMatchObject({ behavior: "allow", executionPolicy: { mode: "standard" } });
+        expect(sandboxMock.ensureSandbox).not.toHaveBeenCalled();
+        return;
+      }
       sandboxMock.ensureSandbox.mockResolvedValueOnce({ ok: false, reason: "测试注入的初始化失败" });
       const denied = await bash("npm run build");
       expect(denied.behavior).toBe("deny");
@@ -120,12 +131,12 @@ describe("标准模式权限契约", () => {
   it("把受保护的运行时搬走也算写：mv 的源同样过保护面", async () => {
     // 2026-11-15 现场：`mv ~/.easymint/runtime-tools/git D:/x` 只被记成"读"，保护面只看写目标 → 放行。
     // 搬走之后每条命令都要重新解压运行时，用户看到的是"一发送消息就未响应"。
-    const runtime = path.join(os.homedir(), ".easymint", "runtime-tools", "git", "2.56.0.4-x64");
+    const runtime = path.join(emHome(), "runtime-tools", "git", "2.56.0.4-x64");
     const moved = await bash(`mv "${runtime}" /tmp/elsewhere`);
     expect(moved.behavior).toBe("deny");
     if (moved.behavior === "deny") expect(moved.message).toContain("core.protected_write");
 
-    const intoProtected = await bash(`mv /tmp/some-dir "${path.join(os.homedir(), ".easymint", "runtime-tools")}"`);
+    const intoProtected = await bash(`mv /tmp/some-dir "${path.join(emHome(), "runtime-tools")}"`);
     expect(intoProtected.behavior).toBe("deny");
 
     // 普通 mv 不受影响：源不在保护面、目的地又在工作区内
@@ -136,7 +147,7 @@ describe("标准模式权限契约", () => {
     expect((await bash(`sh -c 'rm -rf "${runtime}"'`)).behavior).toBe("deny");
 
     // 用 $HOME 写路径也不能绕过（之前这类写法不以 / 或 ~ 开头，整条判定被跳过）
-    expect((await bash("mv $HOME/.easymint/runtime-tools/git /tmp/elsewhere")).behavior).toBe("deny");
+    expect((await bash("mv $HOME/.ssh /tmp/elsewhere")).behavior).toBe("deny");
   });
 
   it("提交说明和 grep 模式里的斜杠只是数据", async () => {
@@ -159,7 +170,7 @@ describe("标准模式权限契约", () => {
 
   it("配对记录含配对密钥，按凭据处理：标准模式不可读", async () => {
     for (const file of ["paired-devices.json", "paired-mobile-devices.json"]) {
-      const result = await read(path.join(os.homedir(), ".easymint", file));
+      const result = await read(path.join(emHome(), file));
       expect(result.behavior, file).toBe("deny");
     }
   });

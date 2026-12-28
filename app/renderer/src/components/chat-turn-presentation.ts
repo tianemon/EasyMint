@@ -1,3 +1,5 @@
+import { presentationGroups, selectFinalEntries } from "@shared/chat-turns";
+export { buildFinalAnswerEntries } from "@shared/chat-turns";
 import { uiI18n } from "../lib/i18n";
 import type { ChatMessage } from "./chat-utils";
 import type { StreamEntry } from "./StreamPanel";
@@ -35,103 +37,6 @@ function inputImagesForTurn(messages: readonly ChatMessage[], indices: readonly 
     const images = result.get(target) ?? [];
     images.push({ images: message.inputImages, timestamp: message.timestamp });
     result.set(target, images);
-  }
-  return result;
-}
-
-/** Explicit markers survive reloads. Legacy notifications split only after a terminal reply. */
-function startsExecution(message: ChatMessage, previousAi?: ChatMessage): boolean {
-  if (message.role !== "user") return false;
-  if (!message.customType) return true;
-  if (message.customType !== "system_message") return false;
-  if (typeof message.details?.startsExecution === "boolean") return message.details.startsExecution;
-  const kind = String(message.details?.kind);
-  if (["project-created", "direct-create", "flow"].includes(kind)) return true;
-  return ["delegation", "shell"].includes(kind) && !!previousAi && !previousAi.streaming
-    && (previousAi.turnOutcome !== undefined || previousAi.stopReason === "stop")
-    && !!previousAi.entries?.some(entry => entry.kind === "text" && entry.phase !== "commentary");
-}
-
-/** Same boundaries drive folding and the live clock, including system-triggered runs. */
-function executionGroups(messages: readonly ChatMessage[]): Array<{ start?: ChatMessage; indices: number[] }> {
-  const groups: Array<{ start?: ChatMessage; indices: number[] }> = [];
-  let group: { start?: ChatMessage; indices: number[] } = { indices: [] };
-  let previousAi: ChatMessage | undefined;
-  for (let index = 0; index < messages.length; index++) {
-    const message = messages[index]!;
-    if (startsExecution(message, previousAi)) {
-      groups.push(group);
-      group = { start: message, indices: [] };
-      previousAi = undefined;
-    } else if (message.role === "ai") {
-      // Completed runs may be followed by automatic output without a visible trigger.
-      if (previousAi?.turnOutcome !== undefined) {
-        groups.push(group);
-        group = { indices: [] };
-      }
-      group.indices.push(index);
-      previousAi = message;
-    } else if (group.indices.length && message.customType === "system_message") group.indices.push(index);
-  }
-  groups.push(group);
-  return groups;
-}
-
-function groupIsActive(messages: readonly ChatMessage[], indices: readonly number[], busy: boolean): boolean {
-  if (!busy) return false;
-  const lastAi = [...indices].reverse().find(i => messages[i]!.role === "ai");
-  if (lastAi === undefined) return true;
-  const last = messages[lastAi]!;
-  return last.turnOutcome !== "cancelled" && last.turnOutcome !== "failed" && last.stopReason !== "aborted";
-}
-
-function groupIsTerminal(messages: readonly ChatMessage[], indices: readonly number[]): boolean {
-  const lastAi = [...indices].reverse().find(i => messages[i]!.role === "ai");
-  if (lastAi === undefined) return true;
-  const last = messages[lastAi]!;
-  return !!last.turnOutcome || ["stop", "error", "aborted"].includes(last.stopReason ?? "");
-}
-
-/** User/system-triggered segments stay in one execution through settlement and history reload. */
-function presentationGroups(messages: readonly ChatMessage[], busy: boolean): Array<{ start?: ChatMessage; indices: number[]; active: boolean }> {
-  const groups: Array<{ start?: ChatMessage; indices: number[] }> = [];
-  for (const group of executionGroups(messages)) {
-    const previous = groups.at(-1);
-    if (previous && !groupIsTerminal(messages, previous.indices)) previous.indices.push(...group.indices);
-    else groups.push(group);
-  }
-  return groups.map((group, index) => ({ ...group,
-    active: index === groups.length - 1 && groupIsActive(messages, group.indices, busy),
-  }));
-}
-
-/** A finished model/tool step alone is not an authoritative conclusion. */
-function selectFinalEntries(messages: readonly ChatMessage[], indices: number[], active: boolean): Map<number, StreamEntry[]> {
-  const result = new Map<number, StreamEntry[]>();
-  const lastAi = [...indices].reverse().find(i => messages[i]!.role === 'ai');
-  if (active || lastAi === undefined) return result;
-  const last = messages[lastAi]!;
-  const interrupted = last.turnOutcome ? last.turnOutcome === 'cancelled' : last.stopReason === 'aborted';
-  const terminal = (!last.stopReason || last.stopReason === 'stop') &&
-    (last.turnOutcome === 'completed' || (!last.streaming && last.stopReason === 'stop'));
-  if (!interrupted && (!terminal || (last.turnOutcome && last.turnOutcome !== 'completed'))) return result;
-  const taggedIndex = [...indices].reverse().find(i => messages[i]!.entries?.some(e => e.kind === 'text' && e.phase === 'final_answer'));
-  // Only the latest conclusion stays outside the unified completed process.
-  const finalIndex = taggedIndex ?? lastAi;
-  for (const index of indices) {
-    if (messages[index]!.role !== 'ai' || index !== finalIndex) continue;
-    const selected = (messages[index]!.entries ?? []).filter(e => e.kind === 'text' &&
-      (taggedIndex !== undefined ? e.phase === 'final_answer' : !interrupted && e.phase !== 'commentary'));
-    if (selected.length) result.set(index, selected);
-  }
-  return result;
-}
-
-/** Shared with folding, including plain replies that do not need an execution heading. */
-export function buildFinalAnswerEntries(messages: readonly ChatMessage[], busy: boolean): Map<number, StreamEntry[]> {
-  const result = new Map<number, StreamEntry[]>();
-  for (const group of presentationGroups(messages, busy)) {
-    for (const [i, entries] of selectFinalEntries(messages, group.indices, group.active)) result.set(i, entries);
   }
   return result;
 }
