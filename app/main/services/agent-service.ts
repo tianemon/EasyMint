@@ -161,7 +161,11 @@ interface ActiveChat {
   /** 本会话压缩次数（用于日志统计） */
   compactCount: number;
   manualCompactPending?: boolean;
-  compactionNotifications?: Array<() => void>;
+  compactionNotifications?: {
+    items: Array<{ text: string; kind: SystemMessageKind; children?: DelegationChild[] }>;
+    wake: boolean;
+    stopped: boolean;
+  };
   manualCompactionDone?: Promise<void>;
   /** 本次激活后的首个 API usage 已记录（只记数量，不记录提示词和参数内容）。 */
   firstUsageLogged?: boolean;
@@ -1057,7 +1061,9 @@ export class AgentService {
     const bridge = createProjectRunEventBridge({ generationRate: createGenerationRateTracker(), onEvent: emitEvent },
       ({ result, error }) => { pendingResult = result; pendingError = error; });
     const unsub = session.subscribe((event: AgentSessionEvent) => {
-      if (chat && event.type === "compaction_start") chat.compactionNotifications ??= [];
+      if (chat && event.type === "compaction_start") {
+        chat.compactionNotifications ??= { items: [], wake: false, stopped: chat.abortController.signal.aborted };
+      }
       try {
         // Pi replaces images with placeholders for a text-only model. Record
         // this alongside the original blocks so reopening cannot claim they
@@ -1240,9 +1246,9 @@ export class AgentService {
         catch (error) { console.warn("[agent] 无法结清空会话登记:", error); }
       }
       if (chat) chat.waitingForUser = false;
-      if (chat) this.flushCompactionNotifications(chat, session);
       this.setPromptRunning(sessionId, false, chat);
       this.memory.frontIdle();
+      if (chat) this.flushCompactionNotifications(chat, session);
       // 输出中跳过了模型重绑(避免打断回合)的会话:回合结束(空闲)补一次刷新——
       // 这样改窗口/参数在会话空闲后自动生效,不用等下次保存/重启
       if (this._deferredRefreshNeeded) {
@@ -1408,6 +1414,9 @@ export class AgentService {
       return { rewound: false };
     }
     const hadCurrentPrompt = this.activePromptSessions.has(chat.sessionId) || !!chat.promptDone;
+    // A manual compaction has no active prompt. Stop revokes this batch's wake-up
+    // even if Pi is still cancelling its summary and more results arrive.
+    if (chat.compactionNotifications) chat.compactionNotifications.stopped = true;
     chat.abortController.abort();
     // 先清队列、再 abort：SDK 的回合后循环用「队列里还有消息」作为 agent.continue() 的依据
     // （agent-session 的 hasQueuedMessages）——反过来做会留竞态窗口：循环已看到消息 →
@@ -3318,7 +3327,8 @@ export class AgentService {
     const chat = this.findActiveChat(sessionId);
     if (!chat?.session || this.closingChats.has(chat.chatId)) return;
     if (chat.compactionNotifications) {
-      chat.compactionNotifications.push(() => this.injectSystemMessage(chat.sessionId, text, kind, opts));
+      chat.compactionNotifications.items.push({ text, kind, children: opts?.children });
+      chat.compactionNotifications.wake ||= opts?.triggerTurn === true;
       return;
     }
     // content 保留 [系统消息] 前缀(模型侧识别);结构身份走 customType/kind(JSONL/事件/前端)
@@ -3378,11 +3388,22 @@ export class AgentService {
 
   private flushCompactionNotifications(chat: ActiveChat, session: AgentSession): void {
     const pending = chat.compactionNotifications;
+    if (!pending) return;
+    const wake = pending.wake && !pending.stopped;
+    // Pi splits steering and history-only messages into different queues. A
+    // multi-message wake must wait for the owning bridge to settle, otherwise
+    // a later history-only notice can overtake the trigger at a turn boundary.
+    if (wake && pending.items.length > 1 && this.activePromptSessions.has(chat.sessionId)) return;
     chat.compactionNotifications = undefined;
-    if (!pending?.length || chat.session !== session || this.findActiveChat(chat.sessionId) !== chat) return;
-    for (const deliver of pending) {
-      try { deliver(); }
-      catch (error) { console.error("[agent] queued notification failed:", error); }
+    if (chat.session !== session || this.findActiveChat(chat.sessionId) !== chat) return;
+    // Idle Pi appends synchronously. Start one run only after its full input is
+    // available, keeping each notification and its original metadata separate.
+    for (const [index, item] of pending.items.entries()) {
+      try {
+        this.injectSystemMessage(chat.sessionId, item.text, item.kind, {
+          children: item.children, triggerTurn: wake && index === pending.items.length - 1,
+        });
+      } catch (error) { console.error("[agent] queued notification failed:", error); }
     }
   }
 
@@ -3609,7 +3630,7 @@ export class AgentService {
       return;
     }
     const session = chat.session;
-    chat.compactionNotifications = [];
+    chat.compactionNotifications = { items: [], wake: false, stopped: false };
     let finish!: () => void;
     chat.manualCompactionDone = new Promise<void>(resolve => { finish = resolve; });
     this.mutatingSessions.add(chat.sessionId);

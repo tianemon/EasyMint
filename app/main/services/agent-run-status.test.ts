@@ -58,6 +58,55 @@ describe("notifications during compaction", () => {
     } finally { rmSync(dir, { recursive: true, force: true }); }
   }
 
+  it.each(["manual", "auto", "stop"])("preserves Pi history and request order during %s compaction", mode =>
+    withPiSession(async (session, faux, manager, dir) => {
+      const { service, chat } = setup(async () => {});
+      Object.assign(chat, { session, sessionId: session.sessionId, projectPath: dir });
+      const requests: string[][] = [];
+      const notices = ["noticeA", "noticeB", "noticeC", "noticeD"];
+      const events: string[] = [];
+      let stopped: ReturnType<AgentService["abort"]> | undefined;
+      faux.setResponses([
+        fauxAssistantMessage("first"),
+        fauxAssistantMessage(mode === "auto" ? "z".repeat(32000) : "second"),
+        () => {
+          notices.forEach((text, index) => {
+            service.injectSystemMessage(session.sessionId, text, "delegation", { triggerTurn: index % 2 === 0 });
+          });
+          if (mode === "stop") stopped = service.abort(session.sessionId, { clearQueue: true, rewind: true });
+          return fauxAssistantMessage("summary");
+        },
+        ...["reply", "extra"].map(text => (context: unknown) => {
+          requests.push(JSON.stringify(context).match(/notice[A-D]/g) ?? []);
+          return fauxAssistantMessage(text);
+        }),
+      ]);
+      await session.prompt("a".repeat(84000));
+      if (mode !== "auto") await session.prompt("b".repeat(84000));
+      session.subscribe(event => {
+        if (event.type === "compaction_end") events.push(event.aborted ? "aborted" : "compacted");
+        if (event.type === "agent_start") events.push("start");
+      });
+      if (mode === "auto") service.injectSystemMessage(session.sessionId, "b".repeat(84000), "shell", { triggerTurn: true });
+      else await service.compact(session.sessionId);
+      await service.waitForConversationIdle(session.sessionId, new AbortController().signal);
+      if (mode === "stop") {
+        expect(await stopped).toEqual({ rewound: false });
+        expect(events).toEqual(["aborted"]);
+      } else expect(events).toContain("compacted");
+      expect(requests).toEqual(mode === "stop" ? [] : [notices]);
+      const reopened = SessionManager.open(manager.getSessionFile()!, dir);
+      expect(reopened.getBranch().flatMap(entry => entry.type === "custom_message"
+        ? String(entry.content).match(/notice[A-D]/g) ?? [] : [])).toEqual(notices);
+      expect(session.agent.hasQueuedMessages()).toBe(false);
+      if (mode === "stop") {
+        service.injectSystemMessage(session.sessionId, "new result", "shell", { triggerTurn: true });
+        await chat.promptDone;
+        expect(requests).toEqual([notices]);
+        expect(session.getLastAssistantText()).toBe("reply");
+      }
+    }));
+
   it("starts a real Pi notification run only after the summary is committed", () =>
     withPiSession(async (session, faux, manager, dir) => {
       faux.setResponses(["first", "second", "summary", "shell acknowledged"].map(text => fauxAssistantMessage(text)));
@@ -170,10 +219,10 @@ describe("notifications during compaction", () => {
     expect(replacement.session.sendCustomMessage).not.toHaveBeenCalled();
   });
 
-  it("returns notifications to the active SDK run after auto compaction", async () => {
+  it.each([false, true])("keeps single wakes live but delivers mixed batches after settlement (mixed=%s)", async mixed => {
     let emit!: (event: AgentSessionEvent) => void;
     let finish!: () => void;
-    const { service, session, chat } = setup(async send => {
+    const { service, session } = setup(async send => {
       emit = send;
       await new Promise<void>(resolve => { finish = resolve; });
     });
@@ -181,17 +230,20 @@ describe("notifications during compaction", () => {
     session.isStreaming = true;
     session.sendCustomMessage.mockImplementation(async () => {});
     emit({ type: "compaction_start", reason: "threshold" });
-    service.injectSystemMessage("session", "one", "flow");
+    if (mixed) service.injectSystemMessage("session", "one", "flow");
     service.injectSystemMessage("session", "two", "delegation", { triggerTurn: true });
     expect(session.sendCustomMessage).toHaveBeenCalledTimes(1);
     emit({ type: "compaction_end", reason: "threshold", aborted: false, willRetry: false,
       result: { summary: "summary", firstKeptEntryId: "id", tokensBefore: 10 } });
-    expect(session.sendCustomMessage).toHaveBeenCalledTimes(3);
-    expect(session.sendCustomMessage).toHaveBeenNthCalledWith(2, expect.objectContaining({ content: expect.stringContaining("one") }), { triggerTurn: false });
-    expect(session.sendCustomMessage).toHaveBeenNthCalledWith(3, expect.objectContaining({ content: expect.stringContaining("two") }), { triggerTurn: true });
+    expect(session.sendCustomMessage).toHaveBeenCalledTimes(mixed ? 1 : 2);
+    session.isStreaming = false;
     finish();
-    await chat.promptDone;
-    expect(session.sendCustomMessage).toHaveBeenCalledTimes(3);
+    await service.waitForConversationIdle("session", new AbortController().signal);
+    if (mixed) {
+      expect(session.sendCustomMessage).toHaveBeenNthCalledWith(2, expect.objectContaining({ content: expect.stringContaining("one") }), { triggerTurn: false });
+    }
+    expect(session.sendCustomMessage).toHaveBeenLastCalledWith(expect.objectContaining({ content: expect.stringContaining("two") }), { triggerTurn: true });
+    expect(session.sendCustomMessage).toHaveBeenCalledTimes(mixed ? 3 : 2);
   });
 });
 
