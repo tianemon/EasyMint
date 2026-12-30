@@ -1,8 +1,8 @@
 # EasyMint 产品手册
 
-- [EasyMint 使用说明](start.md)
+- [EasyMint 使用说明](start.md) · 桌面菜单、设置与窗口快捷键
 - [项目创建和工作目录](projects.md)
-- [会话与任务](sessions.md)
+- [会话与任务](sessions.md) · 侧栏宽度与上下文压缩
 - [模型和 Pi 导入](models.md)
 - [能力与工具](tools.md) · 联网搜索、网页抓取、密钥配置和保存位置
 - [技能、插件和扩展](plugins.md)

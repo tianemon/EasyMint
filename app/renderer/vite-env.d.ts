@@ -575,6 +575,7 @@ interface ElectronAPI {
   };
   win: {
     runWorkspaceCommand: (id: import("../shared/workspace-menu").WorkspaceCommandId) => Promise<void>;
+    onShowSettings: (callback: () => void) => () => void;
     onShowAbout: (callback: (checkUpdates: boolean) => void) => () => void;
     trayReady:(ready:boolean)=>Promise<void>;
     respondToTray:(response:import("../shared/window-tray").TrayCloseResponse)=>Promise<void>;

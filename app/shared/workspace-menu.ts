@@ -3,6 +3,7 @@ export const workspaceMenus = [
     id: "file", label: "menu.file",
     commands: [
       { id: "newWindow", label: "menu.newWindow", shortcut: "Ctrl+N" },
+      { id: "settings", label: "menu.settings", shortcut: "Ctrl+," },
       { id: "close", label: "menu.closeWindow", shortcut: "Alt+F4", separatorBefore: true },
       { id: "quit", label: "tray.quit" },
     ],
@@ -34,7 +35,9 @@ export const workspaceMenus = [
   {
     id: "help", label: "menu.help",
     commands: [
-      { id: "checkUpdates", label: "about.checkUpdates" },
+      { id: "handbook", label: "menu.handbook", shortcut: "F1" },
+      { id: "feedback", label: "menu.feedback" },
+      { id: "checkUpdates", label: "about.checkUpdates", separatorBefore: true },
       { id: "about", label: "menu.about" },
     ],
   },

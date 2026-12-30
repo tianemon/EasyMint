@@ -1,7 +1,5 @@
 import { useEffect, useState } from "react";
 
-export const defaultSidebarPercent = 15;
-
 export function useDisplayWidth() {
   const [displayWidth, setDisplayWidth] = useState(() => window.screen.width);
   useEffect(() => {

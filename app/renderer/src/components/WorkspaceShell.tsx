@@ -1,40 +1,43 @@
-import { useRef, useState, type CSSProperties, type ReactNode } from "react";
+import { useCallback, useEffect, useRef, useState, type CSSProperties, type ReactNode } from "react";
 import { useTranslation } from "react-i18next";
 import { workspaceMenus, type WorkspaceCommand } from "@shared/workspace-menu";
 import { ContextMenu } from "./ContextMenu";
 import { WindowControls } from "./WindowControls";
-import { defaultSidebarPercent as defaultPercent, useDisplayWidth } from "../lib/useDisplayWidth";
+import { useDisplayWidth } from "../lib/useDisplayWidth";
 
 const widthKey = "em.sidebar.screenPercent";
-const minPercent = 10;
-const maxPercent = 20;
-
-function clamp(percent: number) {
-  return Math.max(minPercent, Math.min(maxPercent, percent));
-}
-
-function readPercent() {
-  try {
-    const saved = Number(localStorage.getItem(widthKey));
-    if (saved >= minPercent && saved <= maxPercent) return saved;
-  } catch { /* Storage can be unavailable in a secondary window. */ }
-  return defaultPercent;
-}
+const menuKeys = { file: "f", edit: "e", view: "v", help: "h" } as const;
 
 function WorkspaceMenu() {
   const { t } = useTranslation();
   const [open, setOpen] = useState<number>();
   const triggers = useRef<Array<HTMLButtonElement | null>>([]);
   const previousFocus = useRef<HTMLElement | null>(null);
+  const headings = workspaceMenus.map(({ id, label }) => ({ id, label: t(label) }));
   const group = open === undefined ? undefined : workspaceMenus[open];
   const anchor = open === undefined ? null : triggers.current[open];
 
-  function show(index: number) {
+  const show = useCallback((index: number) => {
     if (open === undefined) {
       previousFocus.current = document.activeElement instanceof HTMLElement ? document.activeElement : null;
     }
     setOpen(index);
-  }
+  }, [open]);
+
+  useEffect(() => {
+    function accessMenu(event: KeyboardEvent) {
+      if (event.defaultPrevented || event.isComposing || event.ctrlKey || event.metaKey || event.shiftKey) return;
+      const index = event.altKey
+        ? workspaceMenus.findIndex(menu => menuKeys[menu.id] === event.key.toLowerCase())
+        : event.key === "F10" ? 0 : -1;
+      if (index < 0 || !triggers.current[index]?.getClientRects().length ||
+          document.querySelector('[aria-modal="true"]')) return;
+      event.preventDefault();
+      show(index);
+    }
+    window.addEventListener("keydown", accessMenu);
+    return () => window.removeEventListener("keydown", accessMenu);
+  }, [show]);
 
   function close(reason?: "escape" | "select") {
     setOpen(undefined);
@@ -52,16 +55,16 @@ function WorkspaceMenu() {
         if (open === undefined) triggers.current[next]?.focus();
         else show(next);
       }}>
-      {workspaceMenus.map(({ id, label }, index) => (
+      {headings.map(({ id, label }, index) => (
         <button key={id} ref={button => { triggers.current[index] = button; }}
-          type="button" role="menuitem" aria-haspopup="menu" aria-expanded={open === index}
+          type="button" role="menuitem" aria-haspopup="menu" aria-keyshortcuts={`Alt+${menuKeys[id].toUpperCase()}`} aria-expanded={open === index}
           onMouseDown={event => event.preventDefault()}
           onMouseEnter={() => { if (open !== undefined && open !== index) show(index); }}
           onClick={() => open === index ? close("escape") : show(index)}
           onKeyDown={event => {
             if (event.key === "ArrowDown") { event.preventDefault(); show(index); }
           }}>
-          {t(label)}
+          {label}
         </button>
       ))}
       {group && anchor && <ContextMenu key={group.id} keyboard ownsEscape onClose={close} menu={{
@@ -83,9 +86,28 @@ export function WorkspaceShell({ children, miBoOpen, settingsOpen }: {
   settingsOpen: boolean;
 }) {
   const { t } = useTranslation();
+  const mac = window.electronAPI?.platform === "darwin";
+  const minPercent = mac ? 15 : 10;
+  const defaultPercent = mac ? 22 : 15;
+  const maxPercent = mac ? 28 : 20;
+
+  function clamp(percent: number) {
+    return Math.max(minPercent, Math.min(maxPercent, percent));
+  }
+
+  function readPercent() {
+    try {
+      const saved = Number(localStorage.getItem(widthKey));
+      if (saved >= minPercent && saved <= maxPercent) return saved;
+    } catch { /* Storage can be unavailable in a secondary window. */ }
+    return defaultPercent;
+  }
+
   const displayWidth = useDisplayWidth();
   const [screenPercent, setScreenPercent] = useState(readPercent);
-  const drag = useRef<{ id: number; x: number; initial: number } | null>(null);
+  const drag = useRef<{ id: number; x: number; initial: number; last: number } | null>(null);
+
+  const moved = useRef(false);
 
   function save(value: number) {
     const next = clamp(value);
@@ -101,13 +123,20 @@ export function WorkspaceShell({ children, miBoOpen, settingsOpen }: {
     return clamp(start.initial + (x - start.x) * 100 / displayWidth);
   }
 
+  function finishDrag(id: number) {
+    const start = drag.current;
+    if (!start || start.id !== id) return;
+    drag.current = null;
+    save(start.last);
+  }
+
   const displayedPercent = Number(screenPercent.toFixed(2));
   // Both views use one divider. The preferred chat column stays fixed during a drag.
   const railWidth = Math.round(displayWidth * screenPercent / 100);
-  const defaultChatArea = displayWidth - Math.round(displayWidth * defaultPercent / 100);
+  const railDelta = railWidth - Math.round(displayWidth * defaultPercent / 100);
   return (
     <div className="shell-v3" data-mibo-open={miBoOpen || undefined} data-settings-open={settingsOpen || undefined}
-      style={{ "--em-workspace-rail": `${railWidth}px`, "--chat-reference-width": `${defaultChatArea}px` } as CSSProperties}>
+      style={{ "--em-workspace-rail": `${railWidth}px`, "--chat-rail-delta": `${railDelta}px` } as CSSProperties}>
       {window.electronAPI?.platform === "win32" && (
         <header className="workspace-caption">
           <WorkspaceMenu />
@@ -129,24 +158,19 @@ export function WorkspaceShell({ children, miBoOpen, settingsOpen }: {
           if (!event.isPrimary || event.button !== 0) return;
           event.preventDefault();
           event.currentTarget.setPointerCapture(event.pointerId);
-          drag.current = { id: event.pointerId, x: event.clientX, initial: screenPercent };
+          moved.current = false;
+          drag.current = { id: event.pointerId, x: event.clientX, initial: screenPercent, last: screenPercent };
         }}
         onPointerMove={event => {
           const next = dragPercent(event.pointerId, event.clientX);
-          if (next !== undefined) setScreenPercent(next);
+          if (next === undefined || !drag.current) return;
+          if (Math.abs(event.clientX - drag.current.x) > 2) moved.current = true;
+          drag.current.last = next;
+          setScreenPercent(next);
         }}
-        onPointerUp={event => {
-          const next = dragPercent(event.pointerId, event.clientX);
-          if (next === undefined) return;
-          drag.current = null;
-          save(next);
-        }}
-        onLostPointerCapture={event => {
-          if (drag.current?.id !== event.pointerId) return;
-          setScreenPercent(drag.current.initial);
-          drag.current = null;
-        }}
-        onDoubleClick={() => save(defaultPercent)}
+        onPointerUp={event => finishDrag(event.pointerId)}
+        onLostPointerCapture={event => finishDrag(event.pointerId)}
+        onDoubleClick={() => { if (!moved.current) save(defaultPercent); }}
         onKeyDown={event => {
           let next: number;
           switch (event.key) {

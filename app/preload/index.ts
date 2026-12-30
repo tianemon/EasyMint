@@ -259,6 +259,16 @@ const linkBrowser: import("../shared/link-browser").LinkBrowserApi = {
   },
 };
 
+// A Mac menu command can create a new workspace before React mounts ProjectPage.
+let pendingSettings = false;
+let showSettings: (() => void) | undefined;
+if (process.argv.includes("--em-workspace-window")) {
+  ipcRenderer.on("win:show-settings", () => {
+    if (showSettings) showSettings();
+    else pendingSettings = true;
+  });
+}
+
 const desktopApi = {
   workspaceConfirmation: {
     onRequest: (callback: (request: WorkspaceConfirmationRequest) => void) => {
@@ -461,6 +471,14 @@ const desktopApi = {
   win: {
     runWorkspaceCommand: (id: import("../shared/workspace-menu").WorkspaceCommandId) =>
       ipcRenderer.invoke("win:workspace-command", id) as Promise<void>,
+    onShowSettings: (callback: () => void) => {
+      showSettings = callback;
+      if (pendingSettings) {
+        pendingSettings = false;
+        callback();
+      }
+      return () => { if (showSettings === callback) showSettings = undefined; };
+    },
     onShowAbout: (callback: (checkUpdates: boolean) => void) => {
       const listener = (_event: unknown, checkUpdates: boolean) => callback(checkUpdates);
       ipcRenderer.on("win:show-about", listener);

@@ -460,6 +460,10 @@ export function install(scene, demo) {
     description:"核对手机上的布局和交互。",enabled:false,disableModelInvocation:true});
 
   const handlers = {
+    "win.runWorkspaceCommand": id => {
+      if (id === "settings") fire("win.onShowSettings");
+      if (id === "about") fire("win.onShowAbout", false);
+    },
     "skill.list":()=>structuredClone(skillRows.filter(row=>row.source!=="imported"||settings.importExternalSkills)),
     "skill.getStats":()=>({}),
     "skill.get":file=>({body:"示例技能 " + file.split("/").pop()}),

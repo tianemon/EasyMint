@@ -258,6 +258,13 @@ function ProjectWorkspace({ projectId }: { projectId?: string }): JSX.Element {
     if (tab) closeTab(tab.id);
   }, [activeSessionId, closeTab, tabs]);
 
+  const openSettings = useCallback(() => {
+    setEnvironmentTarget(undefined);
+    setSettingsTab(undefined);
+    setShowSettings(true);
+  }, []);
+  useEffect(() => window.electronAPI.win?.onShowSettings?.(openSettings), [openSettings]);
+
   const closeSettings = useCallback(() => {
     setShowSettings(false);
     setEnvironmentTarget(undefined);
@@ -439,7 +446,7 @@ function ProjectWorkspace({ projectId }: { projectId?: string }): JSX.Element {
         onOpenProject={handleOpenProject}
         onRenameProject={projectId && projectExists ? handleRenameProject : undefined}
         settingsOpen={showSettings}
-        onSettings={() => { setEnvironmentTarget(undefined); setSettingsTab(undefined); setShowSettings(true); }}
+        onSettings={openSettings}
         onEnvironmentRepair={id => { setEnvironmentTarget(id); setSettingsTab("general"); setShowSettings(true); }}
       />
 

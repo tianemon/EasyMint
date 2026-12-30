@@ -68,7 +68,7 @@ import { FileService } from "./services/file-service";
 import { AgentService } from "./services/agent-service";
 import { installLinkBrowser } from "./services/link-browser";
 import { installInputEditMenu } from "./services/input-edit-menu";
-import { installWorkspaceMenu, showWorkspaceAbout } from "./services/workspace-menu";
+import { installWorkspaceMenu, macApplicationMenu, showWorkspacePanel, type WorkspacePanel } from "./services/workspace-menu";
 import { Store } from "./services/store";
 import { getNativeConfig } from "./services/native-config";
 import { armSessionDirReady, primeSessionManagerClass } from "./services/pi-session-dir";
@@ -114,7 +114,7 @@ let miBoController:SetupController|undefined;
 let desktopCompanion:MiBoDesktopCompanion|undefined;
 let lastCompanionWorkspace:BrowserWindow|undefined;
 
-async function openApplicationAbout(checkUpdates: boolean) {
+async function openApplicationPanel(panel: WorkspacePanel) {
   const focused = BrowserWindow.getFocusedWindow();
   const target = [focused, lastCompanionWorkspace, ...BrowserWindow.getAllWindows()].find(
     win => win && !win.isDestroyed() && isMiBoWorkspace(win.webContents),
@@ -123,9 +123,9 @@ async function openApplicationAbout(checkUpdates: boolean) {
   target.show();
   target.focus();
   if (target.webContents.isLoadingMainFrame()) {
-    target.webContents.once("did-finish-load", () => showWorkspaceAbout(target, checkUpdates));
+    target.webContents.once("did-finish-load", () => showWorkspacePanel(target, panel));
   } else {
-    showWorkspaceAbout(target, checkUpdates);
+    showWorkspacePanel(target, panel);
   }
 }
 async function openCompanionWorkspace():Promise<void> {
@@ -567,32 +567,10 @@ app.whenReady().then(async () => {
 
   if (process.platform === "darwin") {
     const updateApplicationMenu = () => {
-      const template: Electron.MenuItemConstructorOptions[] = [
-        {
-          label: "EasyMint",
-          submenu: [
-            { label: t("menu.about"), click: () => { void openApplicationAbout(false); } },
-            { label: t("about.checkUpdates"), click: () => { void openApplicationAbout(true); } },
-            { type: "separator" as const },
-            { role: "quit" as const },
-          ],
-        },
-        {
-          label: t("menu.file"),
-          submenu: [
-            {
-              label: t("menu.newWindow"),
-              accelerator: "Cmd+N",
-              click: () => createWindow("/?fresh=1"),
-            },
-            { type: "separator" as const },
-            { role: "close" as const },
-          ],
-        },
-        { label: t("menu.edit"), submenu: [{ role: "undo" as const }, { role: "redo" as const }, { type: "separator" as const }, { role: "cut" as const }, { role: "copy" as const }, { role: "paste" as const }, { role: "selectAll" as const }] },
-        { label: t("menu.view"), submenu: [{ role: "reload" as const }, { role: "toggleDevTools" as const }, { type: "separator" as const }, { role: "zoomIn" as const }, { role: "zoomOut" as const }, { role: "resetZoom" as const }] },
-      ];
-      Menu.setApplicationMenu(Menu.buildFromTemplate(template));
+      Menu.setApplicationMenu(Menu.buildFromTemplate(macApplicationMenu(
+        () => { void createWindow("/?fresh=1"); },
+        panel => { void openApplicationPanel(panel); },
+      )));
     };
     updateApplicationMenu();
     mainUiI18n.on("languageChanged", updateApplicationMenu);

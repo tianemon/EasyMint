@@ -13,7 +13,8 @@ import {PinLayer} from './app/renderer/src/components/PinLayer';
 import {BubbleActions} from './app/renderer/src/components/ChatBubbleActions';
 import {usePinStore} from './app/renderer/src/stores/pin-store';
 import {useAssets} from './app/renderer/src/components/chat-assets/asset-context';
-import {TabBar} from './app/renderer/src/components/TabBar';
+import {WorkspaceTitle} from './app/renderer/src/components/WorkspaceTitle';
+import {WorkspaceShell} from './app/renderer/src/components/WorkspaceShell';
 import {AssetWorkspace} from './app/renderer/src/components/chat-assets/AssetWorkspace';
 import {AssetPanelContent} from './app/renderer/src/components/chat-assets/AssetPanel';
 import {UserBubble} from './app/renderer/src/components/UserBubble';import {AssistantIdentity} from './app/renderer/src/components/ChatPanel';
@@ -108,8 +109,8 @@ function ChatSampleBody({project,name,index}:{project?:ProjectDemo;name:string;i
  }
  useEffect(()=>{
   if(sample?.title==='文件与会话产物'&&!matchMedia('(max-width:600px)').matches){
-    shell.current?.querySelector<HTMLButtonElement>('.sb-actions .sb-action:last-child')?.click();
-    if(reference==='files')shell.current?.querySelector<HTMLButtonElement>('.em-asset-scope button:last-child')?.click();
+    shell.current?.parentElement?.querySelector<HTMLButtonElement>('.sb-actions .sb-action:last-child')?.click();
+    if(reference==='files')shell.current?.parentElement?.querySelector<HTMLButtonElement>('.em-asset-scope button:last-child')?.click();
   }
  },[]);
  function newChat(){if(index>5||index===0){hint('composer');return;}setFresh(true);setTurns([]);assets?.select(null);}
@@ -119,11 +120,11 @@ function ChatSampleBody({project,name,index}:{project?:ProjectDemo;name:string;i
  function bot(text:string,id:number){
   return <div key={id}><AssistantIdentity msg={{...a,text,id} as never} live={false}/><div className="msg-in msg-ai-flow"><div className="msg-agent-row"><div className="msg-agent-content min-w-0 relative"><div className="msg-conclusion"><TextBlockView block={{kind:'text',text}}/></div><BubbleActions text={text} onPin={addPin} sid={noteSession} visible/></div></div></div></div>;
  }
- return <div className="shell-v3" ref={shell}>
+ return <WorkspaceShell miBoOpen={false} settingsOpen={false}>
    <Sidebar projectPath={root} projectId={project?.id??'demo-xingzhou'} projectName={name} projectExists activeSessionId={sessionId} mintBotSessionId={sessionId}
     onNewProject={()=>hint('create')} onNewSession={newChat} onSessionClick={()=>setFresh(false)} onOpenProject={()=>hint('assets')} onSettings={()=>hint('searchconfig')} onRenameProject={()=>toast("这是固定的示例项目。可在「创建项目」中体验自定义名称。")}/>
-   <main className="main-area"><TabBar/>
-    <div className="demo-compact-launch"><button type="button" className="settings-action" onClick={()=>(shell.current?.querySelector<HTMLButtonElement>('.sb-back-action')??shell.current?.querySelector<HTMLButtonElement>('.sb-actions .sb-action:last-child'))?.click()}>文件</button></div>
+   <main ref={shell} className="main-area"><WorkspaceTitle/>
+    <div className="demo-compact-launch"><button type="button" className="settings-action" onClick={()=>(shell.current?.parentElement?.querySelector<HTMLButtonElement>('.sb-back-action')??shell.current?.parentElement?.querySelector<HTMLButtonElement>('.sb-actions .sb-action:last-child'))?.click()}>文件</button></div>
     <div className="project-chat-area relative min-h-0 flex-1 demo-sample">
      {fileTab?<section className="demo-file-tab" aria-label="文件预览"><h3>{fileTab.title}</h3><TextBlockView block={{kind:'text',text:'这是星舟项目的示例说明。\n\n- Windows 端验收通过\n- 打包产物已核对\n- 更新说明待整理'}}/><button className="settings-action" onClick={()=>useTabStore.getState().closeTab(fileTab.id)}>关闭文件</button></section>:
      <div className="absolute inset-0 flex flex-col" data-chat-active="true">
@@ -143,7 +144,7 @@ function ChatSampleBody({project,name,index}:{project?:ProjectDemo;name:string;i
     </div>
    </main>
    <AssetPanelContent/>
- </div>;
+ </WorkspaceShell>;
 }
 
 const targets={
@@ -166,10 +167,10 @@ function MintSetupChat({phase,target,onBack,onPair,onLocal,onRestart}:{phase:Set
  :phase==='target'?{id:'target',question:target==='local'?'使用这台电脑？':'选择要安装 MiBo 的主机',options:[{value:'sample',label:view.name,description:target==='local'?'直接在本机启动':view.address},{value:'back',label:'重新选择部署方式'}]}
  :phase==='review'?{id:'review',question:'按这个方案继续？',options:[{value:'run',label:'确认模拟部署'},{value:'back',label:'更换部署方式'}]}:null;
  useEffect(()=>{const e=scroller.current;if(e)e.scrollTop=e.scrollHeight;},[phase]);
- return <div className="shell-v3 demo-mint-config" data-setup-phase={phase}>
+ return <WorkspaceShell miBoOpen={false} settingsOpen={false}>
    <Sidebar projectExists={false} onNewProject={()=>hint('create')}/>
    <main className="main-area" aria-label="Mint 配置对话">
-    <TabBar/>
+    <WorkspaceTitle/>
     <div className="project-chat-area relative min-h-0 flex-1">
      <div className="absolute inset-0 flex flex-col" data-chat-active="true">
       <div className="demo-config-nav"><strong>Mint · 配置 MiBo</strong><button className="settings-action" type="button" onClick={onBack}>返回 MiBo</button></div>
@@ -190,7 +191,7 @@ function MintSetupChat({phase,target,onBack,onPair,onLocal,onRestart}:{phase:Set
      </div>
     </div>
    </main>
-  </div>;
+  </WorkspaceShell>;
 }
 
 function DemoViewer(){
@@ -333,9 +334,9 @@ function Demo(){
     </div>
    </>}
   </div>:scene==='schedule'||scene==='quota'||scene==='input'?<Snapshot kind={scene}/>:scene==='searchconfig'?<main className="demo-web-settings"><header className="demo-sample-header"><strong>联网搜索与网页抓取</strong><span>示例设置 · 请勿输入真实密钥</span></header><WebAccessSection/></main>:chatScenes.includes(scene)||(scene==='create'&&project)?<ChatSample key={scene+':'+resetKey} project={project} name={project?.name??'星舟项目'} index={scene==='create'?-1:exampleFor(scene)}/>
-  :<AssetWorkspace key={"home:"+resetKey} root={projectRoot} session={sessionId} onSource={noop}><div className="shell-v3 demo-home"><Sidebar projectExists projectPath={projectRoot} onNewProject={start} onNewSession={()=>setScreen('composer')} onOpenProject={()=>setScreen('assets')} onSettings={()=>setScreen('searchconfig')} onRenameProject={()=>toast('可在创建项目时填写自己的项目名称。')}/>
+  :<AssetWorkspace key={"home:"+resetKey} root={projectRoot} session={sessionId} onSource={noop}><WorkspaceShell miBoOpen={false} settingsOpen={false}><Sidebar projectExists projectPath={projectRoot} onNewProject={start} onNewSession={()=>setScreen('composer')} onOpenProject={()=>setScreen('assets')} onSettings={()=>setScreen('searchconfig')} onRenameProject={()=>toast('可在创建项目时填写自己的项目名称。')}/>
    <main className="main-area" tabIndex={-1}>
-    <TabBar/>
+    <WorkspaceTitle/>
     <div className="demo-compact-launch"><button type="button" className="settings-action" onClick={()=>hint('mibo')}>打开 MiBo</button></div>
     {activeFile?<section className="demo-file-tab" aria-label="文件预览"><h3>{activeFile.title}</h3><TextBlockView block={{kind:'text',text:'星舟 · 示例项目说明'}}/><button className="settings-action" onClick={()=>useTabStore.getState().closeTab(activeFile.id)}>关闭文件</button></section>:<div className="project-chat-area flex-1 min-h-0 relative demo-welcome">
      <div className="creation-welcome">
@@ -349,7 +350,7 @@ function Demo(){
     </div>}
    </main>
    <AssetPanelContent/>
-  </div></AssetWorkspace>}
+  </WorkspaceShell></AssetWorkspace>}
   {wizard && scene!=='mibo' && <NewProjectDialog key={"wizard:"+resetKey} onClose={()=>{setWizard(false);setScene('window');}} onCreated={p=>{
     setProject(p);setWizard(false);
     useTabStore.setState({tabs:[{type:'chat',id:'created-tab',sessionId,title:p.name}],activeTabId:'created-tab'});
