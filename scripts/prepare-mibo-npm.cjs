@@ -10,6 +10,14 @@ const npmVersion = "11.19.1";
 const integrity = "ztsxKxt/kkIaAs+2i0GU6I+DRmUdrNasxTZKJe9TCdSjKxlhah/4r/hl5ygMD6XAg1qZ9c2TNomR4qgOydp10g==";
 let npmArchive;
 
+// Git Bash can put GNU tar ahead of Windows tar.exe. Passing D:\... to -f
+// makes GNU tar contact a host named D. Keep both drive paths out of argv.
+function unpackArchive(bytes, target, extra = []) {
+  execFileSync("tar", ["-xzf", "-", ...extra], {
+    cwd: target, input: bytes, timeout: 30_000, windowsHide: true,
+  });
+}
+
 async function downloadNpm() {
   const response = await fetch(`https://registry.npmjs.org/npm/-/npm-${npmVersion}.tgz`, {
     redirect: "error", signal: AbortSignal.timeout(60_000),
@@ -25,10 +33,9 @@ async function stageMiBoNpm(resources, { download } = {}) {
   }
   const stage = fs.mkdtempSync(path.join(resources, ".mibo-npm-"));
   try {
-    const archive = path.join(stage, "npm.tgz"), target = path.join(stage, "npm");
+    const target = path.join(stage, "npm");
     fs.mkdirSync(target);
-    fs.writeFileSync(archive, bytes);
-    execFileSync("tar", ["-xzf", archive, "-C", target, "--strip-components=1"], { timeout: 30_000 });
+    unpackArchive(bytes, target, ["--strip-components=1"]);
     if (JSON.parse(fs.readFileSync(path.join(target, "package.json"), "utf8")).version !== npmVersion) {
       throw new Error("Packaged MiBo npm version does not match the pinned artifact");
     }
@@ -97,7 +104,7 @@ async function verifyPackagedMiBoNpm(resources, platform, electron, fullInstall 
     if (fullInstall) {
       const deploy = path.join(scratch, "deploy");
       fs.mkdirSync(deploy);
-      execFileSync("tar", ["-xzf", path.join(resources, "mibo-deploy", "mibo-deploy.tar.gz"), "-C", deploy], { timeout: 30_000 });
+      unpackArchive(fs.readFileSync(path.join(resources, "mibo-deploy", "mibo-deploy.tar.gz")), deploy);
       // Do not let a system node/npm or an ancestor dependency mask a broken desktop payload.
       for (const key of Object.keys(env)) if (key.toLowerCase() === "path") delete env[key];
       env.PATH = scratch;
