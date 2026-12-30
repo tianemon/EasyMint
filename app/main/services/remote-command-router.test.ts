@@ -424,8 +424,10 @@ it("only returns paired computer schedule summaries, without prompts, session pa
   const input={id:"test",revision:2,title:"库存核对",instructions:"private instruction",kind:"agent" as const,
     state:"active" as const,schedule:{repeat:"daily" as const,time:"09:00",timeZone:"Asia/Shanghai"},
     nextAt:1234,projectId:"project",model:{id:"model",provider:"provider"}};
-  const router=new RemoteCommandRouter({} as SessionCoordinator,{} as AgentService,{} as Store,
+  const router=new RemoteCommandRouter({} as SessionCoordinator,{} as AgentService,{getSettings:()=>({})} as unknown as Store,
     {} as Electron.BrowserWindow,undefined,undefined,undefined,()=>[scheduleSummary(input)]);
+  await expect(router.handle("device-1",envelope("capability.models",{})))
+    .resolves.toMatchObject({ features: { scheduleList: true } });
   const rows=await router.handle("device-1",envelope("schedule.list",{}));
   expect(rows).toEqual([{id:input.id,revision:2,title:input.title,kind:"agent",state:"active",schedule:input.schedule,nextAt:1234}]);
   await expect(createRouter().router.handle("device-1",envelope("schedule.list",{}))).rejects.toThrow("不支持");

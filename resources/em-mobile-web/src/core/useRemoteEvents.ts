@@ -387,6 +387,7 @@ export function useRemoteEvents(options: RemoteEventsOptions): void {
           messages: current.messages.some((item) => item.id === id)
             ? current.messages : insertMessageByTime(current.messages, {
               id, role: 'user', text: data.text as string, createdAt,
+              ...(details.source === 'mintbot' ? { forwardedByMiBo: true } : {}),
               ...attachments,
             }),
         }));

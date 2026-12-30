@@ -152,7 +152,7 @@ export interface BackgroundAgent {
 }
 
 export interface ModelCapabilities {
-  features?: { projectCards?: boolean; sessionView?: boolean; projectBrowse?: boolean; accountUsage?: boolean; promptOptimization?: boolean };
+  features?: { projectCards?: boolean; scheduleList?: boolean; sessionView?: boolean; projectBrowse?: boolean; accountUsage?: boolean; promptOptimization?: boolean };
   currentProvider: string | null;
   providers: Array<{
     id: string;

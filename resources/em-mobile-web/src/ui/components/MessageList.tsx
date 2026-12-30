@@ -40,6 +40,7 @@ function UserBubble({ message }: { message: DisplayMessage }): React.ReactElemen
   const flags = !!message.outOfContext || !!message.imageStripped || !!message.imagesPathOnly;
   return (
     <div className="user-bubble-wrap">
+      {message.forwardedByMiBo && <span className="user-badge">MiBo 转发</span>}
       <div className="user-bubble">
         {attachments.length > 0 && (
           <div className="user-attachments">

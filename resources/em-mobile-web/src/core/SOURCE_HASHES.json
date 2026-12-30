@@ -1,8 +1,8 @@
 {
   "protocol/types.ts": {
     "source": "protocol/types.ts",
-    "sha256": "0ecd7173313bf6cd11d5bc546871837ca75ced2e120409097ede4eb128c04453",
-    "localSha256": "ff76ebe2507f0243e47101c2286b2ae80defb072810705a58b50f96669dabdb3",
+    "sha256": "b7990ff18a9d5fdeade05d08604e4ef192f27b8b917194b96842a026767f7402",
+    "localSha256": "c8ddbad0134918e0418f22965b11adcfca051a4ad924049f937fedf6e11e106a",
     "adaptation": "Shared project commands, timestamp, and activity fields; excludes native MiBo pairing."
   },
   "protocol/crypto.ts": {
@@ -58,8 +58,8 @@
   },
   "core/messages.ts": {
     "source": "session/messages.ts",
-    "sha256": "628d88a345aa9737f3cb230d0d7a13026104ff2f01bd8abd065aaafe40138820",
-    "localSha256": "16934b30a3a0537cd8c682fda1ea9ec6889baa7debbfdb63f99c0df715ebf18f",
+    "sha256": "3107cbc7e327784ebb726318c071e56daeb90d71e2103d50734f2c7fffb0be80",
+    "localSha256": "ddb95eb2c94f6423bb02de7e462063bdaf56485316e8cf95711451806c437481",
     "adaptation": "Browser project chat consumes sanitized history timestamps and authorized user/tool image blocks; attachment presentation follows browser controls."
   },
   "core/runtime.ts": {
@@ -111,8 +111,8 @@
   },
   "core/useRemoteEvents.ts": {
     "source": "session/useRemoteEvents.ts",
-    "sha256": "2f8146021b5ffb919161b8809922d7085cb784bee837e2ff7617992cb9bac310",
-    "localSha256": "e0e79f4b8bc14c978eca8752183abd866c749dcc309b81610caabc908ea2af9e",
+    "sha256": "2d95cbeabf37b4f09ba98115395bede55120736c01300bcbbb61223fb57bdfe4",
+    "localSha256": "59d1f376843c34da88c49dd427e8c7cefdb0510bd690ac3ab057c944beb94670",
     "adaptation": "Browser retains worker stream coalescing, honors active stream kind, and uses authorized project image counts/bytes."
   },
   "core/useSessionActions.ts": {

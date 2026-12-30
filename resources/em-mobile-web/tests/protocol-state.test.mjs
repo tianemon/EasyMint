@@ -146,6 +146,34 @@ test('snapshotMessagesWithBuffer：buffered 与实时流同一 eventSequence 去
   assert.equal(messages.length, 1, '同一应用事件序号只保留一份，避免重复气泡');
 });
 
+test('快照与实时转发按操作去重，同文追问保留在回复后面', () => {
+  const forward = { type: 'user_message', eventSequence: 11, timestamp: 100, text: '核对导出',
+    details: { source: 'mintbot', messageId: 'op1' } };
+  const answer = { type: 'message', eventSequence: 12, blocks: [{ type: 'text', text: '已核对' }] };
+  const history = [{ type: 'user', uuid: 'entry1', message: { content: forward.text, details: forward.details } }];
+  const second = { ...forward, eventSequence: 13, details: { ...forward.details, messageId: 'op2' } };
+  for (const status of ['running', 'idle']) {
+    const snap = { status, messages: history, eventSequence: 10, bufferedEvents: [forward, answer] };
+    const { messages } = snapshotMessagesWithBuffer(snap, [forward, answer, second]);
+    assert.deepEqual(messages.map(row => row.id), ['op2', 'stream-recovered-run-12', 'op1']);
+    assert.equal(messages[1].streaming, false);
+    assert.equal(messages[0].forwardedByMiBo, true);
+    assert.equal(messages[2].forwardedByMiBo, true);
+    assert.equal(snapshotMessagesWithBuffer({ ...snap, messages: [] }, []).messages[1].text, forward.text);
+  }
+});
+
+test('旧桌面端缺少转发来源、操作 ID 或事件游标时仍沿用历史消息标识', () => {
+  const messages = [
+    { type: 'user', uuid: 'old', message: { content: '核对导出', details: { source: 'mintbot' } } },
+    { type: 'user', uuid: 'direct', message: { content: 'MiBo 转发' } },
+  ];
+  const { messages: rows } = snapshotMessagesWithBuffer({ status: 'idle', messages }, []);
+  assert.deepEqual(rows.map(row => row.id), ['direct', 'old']);
+  assert.equal(rows[0].forwardedByMiBo, undefined);
+  assert.equal(rows[1].forwardedByMiBo, true);
+});
+
 test('snapshotMessagesWithBuffer：对端不带 bufferedEvents 时不白屏', () => {
   const snap = { messages: [], pendingAsks: [], session: { title: 'x' }, status: 'idle', eventSequence: 3 };
   const { messages, running } = snapshotMessagesWithBuffer(snap, []);
